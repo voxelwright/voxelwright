@@ -39,6 +39,7 @@
 // go (host.ts `navigate`); flying free, O opens the board ahead. Each board is also a link in the page, for a
 // keyboard and a screen reader. A board that leads nowhere may do something instead (`does`): the PLAY sign (id
 // `explore`) takes the visitor into the realm, and whoever does that (explore.ts) is told of a click on it, and lights it.
+import { actions } from './actions.ts'
 import { rows, type Edit } from './edits.ts'
 import { thing } from './fine.ts'
 import { embedded, hear, tell } from './host.ts'
@@ -1981,9 +1982,21 @@ export async function boards(o: Needs): Promise<Boards> {
     }
     return best
   }
-  o.input.always('KeyO', () => { const s = ahead(); if (!s) return false; open(s.b.id); return true })
+  const onBillboardKey = () => { const s = ahead(); if (!s) return false; open(s.b.id); return true }
+  let boundBoardCode = ''
+  let unbindBoardKey: (() => void) | null = null
+  const syncBillboardKey = () => {
+    const next = actions.codeOf('billboard')
+    if (next === boundBoardCode) return
+    unbindBoardKey?.()
+    unbindBoardKey = null
+    boundBoardCode = next
+    if (next) unbindBoardKey = o.input.always(next, onBillboardKey) ?? null
+  }
+  syncBillboardKey()
+  actions.onChange(syncBillboardKey)
   let hinted: Stood | null = null
-  setInterval(() => { const s = o.input.locked ? ahead() : null; if (s && s !== hinted) o.hud.notice(`O opens ${s.b.name}`, 4000); hinted = s }, 500)
+  setInterval(() => { const s = o.input.locked ? ahead() : null; if (s && s !== hinted) o.hud.notice(`${actions.glyph('billboard', 'keyboard')} opens ${s.b.name}`, 4000); hinted = s }, 500)
 
   // ── Each board as a link of the page: for a keyboard and a screen reader. Seen only while one of them has the focus. ──
   const links = document.createElement('nav')

@@ -595,7 +595,7 @@ export async function enliven({ world, from, id, by = 'maker', journal = NOWHERE
   if (!thing) return { state: 'refused', why: 'nothing made is where the eye looks: look at what you made and ask again', note: 'Look at what you made, then ask again' }
   // Another's: nothing is done to it (the nearest thing met is the one meant, so none further off is looked for).
   if (thing.by !== text(by, 24)) return { state: 'refused', why: `it was made by ${thing.by || 'someone else'}`, note: `That ${thing.name} is ${thing.by || 'someone else'}'s: only they can make it drivable` }
-  if (thing.controls) return { state: 'there', id: thing.id, name: thing.name, origin: thing.at, size: thing.size, note: `Your ${thing.name} is alive already: walk up to it and press E` }
+  if (thing.controls) return { state: 'there', id: thing.id, name: thing.name, origin: thing.at, size: thing.size, note: `Your ${thing.name} is alive already: walk up to it and press F` }
   if (thing.held) return { state: 'refused', why: 'it is held', note: `Your ${thing.name} is held: put it down and ask again` }
   const got = await cellsOf(world, thing.id)
   if (!got) return { state: 'refused', why: 'what it is made of could not be read from the world' }
@@ -618,7 +618,7 @@ export async function enliven({ world, from, id, by = 'maker', journal = NOWHERE
   const made = await deliver({ out, thing: living, placed, world, by, journal, wish, facing, say, replaces: thing.id })
   // What the place says: and that nothing of it rolls, or that nobody can tell its front, if so.
   const told = [r.rolls ? '' : r.said[0], r.unsure].filter(Boolean)
-  if (made.state === 'there') return { ...made, said: r.said, note: `Your ${thing.name} is alive: ${told.length ? `${told.join('. ')}. Walk up to it and press E` : 'walk up to it and press E'}` }
+  if (made.state === 'there') return { ...made, said: r.said, note: `Your ${thing.name} is alive: ${told.length ? `${told.join('. ')}. Walk up to it and press F` : 'walk up to it and press F'}` }
   return { ...made, said: r.said, note: `Your ${thing.name}: ${made.state === 'unknown' ? 'the world did not say what it did, so look before asking again' : `it could not be brought to life (${made.why})`}` }
 }
 

@@ -734,7 +734,7 @@
     "engine/page/main/graphics-settings.ts": "lines:query\\.(get|has)\\('",
     "engine/page/main/living-wiring.ts": "lines:query\\.(get|has)\\('|!rollsOnCarWheels\\(",
     "engine/page/main/local-ui.ts": "lines:query\\.(get|has)\\('|^own\\.keys\\.set\\('",
-    "engine/page/main/map-nav.ts": "lines:^controls\\.always\\('",
+    "engine/page/main/map-nav.ts": "lines:controls\\.always\\(",
     "engine/page/main/physics-bridge.ts": "lines:query\\.(get|has)\\('|^controls\\.always\\('",
     "engine/page/main/pipelines.ts": "lines:query\\.(get|has)\\('",
     "engine/page/main/play-features.ts": "lines:query\\.(get|has)\\('|^controls\\.always\\('",

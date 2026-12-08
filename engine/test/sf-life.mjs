@@ -8,7 +8,7 @@
 //   - how many people and vehicles (parked, driving, cable cars) are within 150 m, and how many are in the eye's view;
 //   - frame gaps (p50, p99), the march's GPU time and the page's CPU time, with street life on and then off (`enabled`),
 //     and what street life itself costs on the CPU a frame;
-// then gets into a parked car on Taylor St on foot (E) and drives it 60 s by the graph, through a turn and up a hill,
+// then gets into a parked car on Taylor St on foot (F) and drives it 60 s by the graph, through a turn and up a hill,
 // and says how far it went, how high it climbed, how much it turned and whether it is whole; then sets off a charge
 // among people and cars and says who was thrown down and what kept driving; and the bytes of the libraries.
 // Pictures, and a contact sheet of them beside the street photographs of the same places where there are any (the
@@ -381,12 +381,12 @@ try {
   const start = onStreet('Taylor Street', 515900, 663000)
   await look({ x: start.x / 10, z: start.z / 10, h: 1.7, yaw: Math.atan2(start.dx, -start.dz), pitch: -0.1 })
   await page.waitForTimeout(1500); await settle()
-  // A car with no other parked within 16 m (beside someone on foot, the parked within 12 m wake): E takes the living thing nearest, and a van beside the car was taken.
+  // A car with no other parked within 16 m (beside someone on foot, the parked within 12 m wake): F takes the living thing nearest, and a van beside the car was taken.
   // (And none of the living things near: the realm sets its own van down on this street.)
   const car = await page.evaluate(({ x, z }) => { const e = globalThis.engine, all = e.street.cars(x, z, 1500).filter((c) => c.kind === 'parked'), alive = e.alive.things.map((t) => e.alive.where(t)).filter(Boolean).map((w) => w.at); return all.filter((c) => c.model === 'car' && Math.hypot(c.x - x, c.z - z) < 1200 && all.every((o) => o === c || Math.hypot(o.x - c.x, o.z - c.z) > 160) && alive.every((a) => Math.hypot(a[0] - c.x, a[2] - c.z) > 150)).sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))[0] ?? null }, { x: start.x, z: start.z })
   check(!!car, `a parked car on Taylor St to get into${car ? ` (${car.name})` : ''}`)
   if (car) {
-    // On foot beside it: it comes to life, and E gets in.
+    // On foot beside it: it comes to life, and F gets in.
     // (In the realm from here, #450: in its first view, a still picture, no key means anything.)
     await page.evaluate(() => globalThis.engine.first?.engage())
     // (The eye there first: on foot, the person is set down where the eye is, and moving the eye after leaves them.)
@@ -394,7 +394,7 @@ try {
     await page.evaluate(() => { const e = globalThis.engine; globalThis.__gaps = []; globalThis.__stop = e.watch((g) => globalThis.__gaps.push(g)) })
     const woke = await page.waitForFunction(() => globalThis.engine.alive.near !== null, null, { timeout: 30_000 }).then(() => true, () => false)
     await page.waitForTimeout(1000)
-    // What E would take is the living thing nearest; if that is another (a van woken beside it), from its other side.
+    // What F would take is the living thing nearest; if that is another (a van woken beside it), from its other side.
     const isIt = () => page.evaluate((c) => { const e = globalThis.engine, w = e.alive.near && e.alive.where(e.alive.near); return !!w && Math.hypot(w.at[0] - c.x, w.at[2] - c.z) < 20 }, car)
     if (woke && !(await isIt())) {
       await page.evaluate((c) => { const e = globalThis.engine, side = c.heading - Math.PI / 2, x = (c.x + Math.cos(side) * 30) / 10, z = (c.z + Math.sin(side) * 30) / 10; e.me.walk(false); Object.assign(e.pose, { x, z, y: e.ground(x, z) + 2, yaw: Math.atan2(-Math.cos(side), Math.sin(side)) }); e.me.walk(true) }, car)
@@ -403,17 +403,17 @@ try {
     results.nearIsChosen = woke && await isIt()
     results.wakeWorstGapMs = await page.evaluate(() => { globalThis.__stop(); return Math.round(Math.max(...globalThis.__gaps) * 10) / 10 })
     console.log(`  worst frame gap while the parked car came to life beside someone on foot: ${results.wakeWorstGapMs} ms`)
-    check(woke, 'standing beside it on foot, it is a living thing within reach (E)')
-    // (What E takes is the living thing nearest: a van woken beside it was taken once. Said, so the drive is the car's.)
+    check(woke, 'standing beside it on foot, it is a living thing within reach (F)')
+    // (What F takes is the living thing nearest: a van woken beside it was taken once. Said, so the drive is the car's.)
     results.nearToGetIn = await page.evaluate(() => globalThis.engine.alive.near?.name ?? null)
     await page.evaluate(() => { const e = globalThis.engine; globalThis.__gaps = []; globalThis.__stop = e.watch((g) => globalThis.__gaps.push(g)) })
-    await page.keyboard.press('KeyE')
+    await page.keyboard.press('KeyF')
     const riding = await page.waitForFunction(() => globalThis.engine.alive.riding !== null, null, { timeout: 10_000 }).then(() => true, () => false)
     await page.waitForTimeout(1500)
     results.getInWorstGapMs = await page.evaluate(() => { globalThis.__stop(); return Math.round(Math.max(...globalThis.__gaps) * 10) / 10 })
-    console.log(`  E took the ${results.nearToGetIn} (the parked one chosen: ${car.name}); worst frame gap getting in: ${results.getInWorstGapMs} ms`)
-    check(riding, 'E gets in')
-    check(results.nearIsChosen, `E gets into the car chosen (the ${results.nearToGetIn} was within reach)`)
+    console.log(`  F took the ${results.nearToGetIn} (the parked one chosen: ${car.name}); worst frame gap getting in: ${results.getInWorstGapMs} ms`)
+    check(riding, 'F gets in')
+    check(results.nearIsChosen, `F gets into the car chosen (the ${results.nearToGetIn} was within reach)`)
     await page.screenshot({ path: join(shots, 'in-car.png') })
     if (riding) {
       // The route: from the road the car stands on, on through the graph, the first junction with a turn taken, then uphill.

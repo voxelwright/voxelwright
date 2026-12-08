@@ -3,6 +3,7 @@
 // Opens via F8, the Settings panel "Report bug" button, or `/bug <note>` typed directly in the ask bar.
 // Immediately freeze-captures the WebGPU canvas (canvas only — never HTML DOM/API keys), crosshair pick,
 // and the last 30 s black-box trace before the user even finishes typing.
+import { actions } from './actions.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { FeedbackPayload, Recorder } from './recorder.ts'
@@ -112,7 +113,8 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   card.setAttribute('aria-label', 'Report an issue')
 
   const head = el('div', 'fb-head')
-  head.append(el('h2', '', 'Report what looks off'), el('span', 'fb-hint', 'F8 · canvas + last 30 s captured'))
+  const hintEl = el('span', 'fb-hint', `${actions.glyph('feedback', 'keyboard')} · canvas + last 30 s captured`)
+  head.append(el('h2', '', 'Report what looks off'), hintEl)
 
   const shotWrap = el('div', 'fb-shot-wrap')
   const shotImg = el('img', 'fb-shot')
@@ -164,7 +166,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   const statusLine = el('p', 'fb-status')
   statusLine.hidden = true
 
-  const actions = el('div', 'fb-row')
+  const actionRow = el('div', 'fb-row')
   const dlBtn = el('button', '', 'Download .json')
   dlBtn.type = 'button'
   dlBtn.hidden = true
@@ -172,9 +174,9 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   cancelBtn.type = 'button'
   const sendBtn = el('button', 'go', 'Send report')
   sendBtn.type = 'button'
-  actions.append(dlBtn, cancelBtn, sendBtn)
+  actionRow.append(dlBtn, cancelBtn, sendBtn)
 
-  card.append(head, shotWrap, catsRow, textIn, metaLine, statusLine, actions)
+  card.append(head, shotWrap, catsRow, textIn, metaLine, statusLine, actionRow)
   panel.append(card)
 
   let leave: (() => void) | null = null
@@ -447,14 +449,27 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     }
   })
 
-  // F8 opens feedback anywhere (not a letter key, so keys.ts and rule offers are unaffected).
-  o.input.always('F8', (e) => {
+  // Feedback shortcut opens anywhere (synced to actions.codeOf('feedback'), default F8).
+  const onFeedbackKey = (e: KeyboardEvent) => {
     e.preventDefault()
     if (e.repeat) return true
     if (panel.hidden) void open()
     else close()
     return true
-  })
+  }
+  let boundFeedbackCode = ''
+  let unbindFeedbackKey: (() => void) | null = null
+  const syncFeedbackKey = () => {
+    hintEl.textContent = `${actions.glyph('feedback', 'keyboard')} · canvas + last 30 s captured`
+    const next = actions.codeOf('feedback')
+    if (next === boundFeedbackCode) return
+    unbindFeedbackKey?.()
+    unbindFeedbackKey = null
+    boundFeedbackCode = next
+    if (next) unbindFeedbackKey = o.input.always(next, onFeedbackKey) ?? null
+  }
+  syncFeedbackKey()
+  actions.onChange(syncFeedbackKey)
 
   // One-line `/bug <message>` or `/feedback <message>` right in the existing ask bar!
   const BUG_CMD = /^\/(?:bug|feedback|report)\b(.*)$/i

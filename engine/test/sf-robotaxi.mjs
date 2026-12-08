@@ -442,14 +442,14 @@ try {
     Object.assign(e.pose, { x: (rt.x + 22) / 10, y: e.ground((rt.x + 22) / 10, (rt.z + 18) / 10) + 1.8, z: (rt.z + 18) / 10 })
     e.me.walk(true)
     await new Promise((r) => setTimeout(r, 900))
-    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE', bubbles: true }))
-    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyE', bubbles: true }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyF', bubbles: true }))
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyF', bubbles: true }))
     let riding = null
     for (let i = 0; i < 40; i++) {
       await new Promise((r) => setTimeout(r, 100))
       if (e.alive.riding) { riding = e.alive.riding; break }
     }
-    if (!riding) return { ok: false, why: 'did not mount robotaxi on E' }
+    if (!riding) return { ok: false, why: 'did not mount robotaxi on F' }
     const startAt = [...e.alive.where(riding).at]
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', bubbles: true }))
     await new Promise((r) => setTimeout(r, 1600))
@@ -459,7 +459,7 @@ try {
     e.alive.mount(null)
     return { ok: riding.name === expectedName && movedM > 2, name: riding.name, movedM: Math.round(movedM * 10) / 10 }
   }, { serviceId: primary.id, expectedName: primary.name })
-  check(driveResult.ok, `player took and drove ${primary.name} with E (${JSON.stringify(driveResult)})`)
+  check(driveResult.ok, `player took and drove ${primary.name} with F (${JSON.stringify(driveResult)})`)
 
   check(errors.length === 0, `zero runtime page/console errors (${errors.length}${errors.length ? ': ' + errors[0] : ''})`)
   writeFileSync(join(shots, 'report.json'), JSON.stringify({ registry, hasStationPlace, st1, trips, nearRate, farRate, react, framing, amber, driveResult, errors, failures }, null, 2))

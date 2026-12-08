@@ -1,4 +1,5 @@
 import type { PanelCrumbHeat } from './crumbs.ts'
+import { actions, type ActionId } from './actions.ts'
 import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from './hero-limits.mjs'
 import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, updateHeroOccupancy, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
 import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
@@ -85,7 +86,7 @@ export const numbers = (m: Motor) => Float32Array.from([
 export interface Binding { keys: string[]; shown: string; does: string; go?: number; turn?: number; rise?: number; once?: 'roll' | 'jump' | 'leave' }
 /** A control scheme: data, one of a small standard set. Keys in the first place of `keys` push the thing's way one way, in the second the other. */
 export interface Scheme { name: string; verb: string; lines: Binding[] }
-const LEAVE: Binding = { keys: ['KeyE'], shown: 'E', does: 'get off', once: 'leave' }
+const LEAVE: Binding = { keys: ['KeyF'], shown: 'F', does: 'get off', once: 'leave' }
 const GO: Binding = { keys: ['KeyW', 'KeyS'], shown: 'W S', does: 'forward and back', go: 1 }
 const TURN: Binding = { keys: ['KeyD', 'KeyA'], shown: 'A D', does: 'left and right', turn: 1 }
 const DRIFT: Binding = { keys: ['Space'], shown: 'Space', does: 'drift', rise: 1 }
@@ -95,6 +96,28 @@ export const SCHEMES: Record<'drive' | 'fly' | 'hover' | 'ride', Scheme> = {
   fly: { name: 'fly', verb: 'fly', lines: [GO, { ...TURN, does: 'turn' }, RISE, LEAVE] },
   hover: { name: 'hover', verb: 'ride', lines: [GO, { ...TURN, does: 'turn' }, RISE, { keys: ['KeyQ'], shown: 'Q', does: 'roll over', once: 'roll' }, LEAVE] },
   ride: { name: 'ride', verb: 'ride', lines: [GO, { ...TURN, does: 'turn' }, { keys: ['Space'], shown: 'Space', does: 'jump', once: 'jump' }, LEAVE] },
+}
+const SCHEME_ACTION_MAP: Readonly<Record<string, ActionId>> = {
+  KeyW: 'moveForward',
+  KeyS: 'moveBack',
+  KeyA: 'moveLeft',
+  KeyD: 'moveRight',
+  Space: 'jump',
+  KeyC: 'crouch',
+  KeyF: 'vehicle',
+  KeyQ: 'radio',
+}
+const schemeCodeOf = (key: string | undefined): string => {
+  if (!key) return ''
+  const id = SCHEME_ACTION_MAP[key]
+  return id ? actions.codeOf(id) : key
+}
+const schemeShown = (line: Binding): string => {
+  if (line.turn) return `${actions.glyph('moveLeft', 'keyboard')} ${actions.glyph('moveRight', 'keyboard')}`
+  return line.keys.map((k) => {
+    const id = SCHEME_ACTION_MAP[k]
+    return id ? actions.glyph(id, 'keyboard') : k
+  }).join(' ')
 }
 
 /**
@@ -1086,10 +1109,10 @@ export function living(o: {
     seat.hidden = !offered()
     buttons.replaceChildren(...rises, ...onces, seat, ...leaves)
   }
-  // Beside a thing, E gets on it: a mode that is there only while the cue is, and takes that one key.
+  // Beside a thing, F gets on it: a mode that is there only while the cue is, and takes that one key.
   let beside: (() => void) | null = null
   const reach = (on: boolean) => {
-    if (on && !beside) beside = o.input.push({ name: 'beside', keepHeld: true, key: (code) => { if (code !== 'KeyE' || !near || riding) return false; mount(near); return true } })
+    if (on && !beside) beside = o.input.push({ name: 'beside', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code) || !near || riding) return false; mount(near); return true } })
     else if (!on && beside) { beside(); beside = null }
   }
   const where: Living['where'] = (thing) => {
@@ -1981,6 +2004,10 @@ export function living(o: {
   let outside: DriveCamMode = 'close'
   /** Says the ridden thing's keys on its card again (set as it is mounted). */
   let refreshCard: (() => void) | null = null
+  actions.onChange(() => {
+    if (cue) { cue.remove(); cue = null }
+    refreshCard?.()
+  })
   const view = (on: boolean, next?: DriveCamMode) => {
     if (on && !offered()) return
     if (on === inside) return
@@ -2149,15 +2176,16 @@ export function living(o: {
     }
     // The card says the keys: by touch the keys are there to be touched instead (on a phone it lay under Credits and Back).
     refreshCard = () => {
-      const seatRow: readonly (readonly [string, string])[] = offered() ? [['V', inside ? `back to ${DRIVE_CAM_LABELS[outside]}` : 'look from the seat']] : []
-      const extraRows: readonly (readonly [string, string])[] = isDrive ? [['Shift', 'boost'], ['C', `camera · ${cam.label}`], ...seatRow, ['X', 'look back'], ['L', 'lights'], ['H', 'horn'], ['Q', 'radio'], ['F', 'repair']] : seatRow
-      o.hud.card(riding && scheme && !coarse.matches ? { title: riding.name, note: riding.facts, rows: [...scheme.lines.filter((l) => l.once !== 'leave').map((line) => [line.shown, line.does] as const), ...extraRows, ...scheme.lines.filter((l) => l.once === 'leave').map((line) => [line.shown, line.does] as const)] } : null)
+      const g = (id: ActionId) => actions.glyph(id, 'keyboard')
+      const seatRow: readonly (readonly [string, string])[] = offered() ? [[g('cameraView'), inside ? `back to ${DRIVE_CAM_LABELS[outside]}` : 'look from the seat']] : []
+      const extraRows: readonly (readonly [string, string])[] = isDrive ? [[g('sprint'), 'boost'], [g('cameraDrive'), `camera · ${cam.label}`], ...seatRow, [g('lookBack'), 'look back'], [g('headlights'), 'lights'], [g('horn'), 'horn'], [g('radio'), 'radio'], [g('vehicleAction'), 'repair']] : seatRow
+      o.hud.card(riding && scheme && !coarse.matches ? { title: riding.name, note: riding.facts, rows: [...scheme.lines.filter((l) => l.once !== 'leave').map((line) => [schemeShown(line), line.does] as const), ...extraRows, ...scheme.lines.filter((l) => l.once === 'leave').map((line) => [schemeShown(line), line.does] as const)] } : null)
     }
     refreshCard()
     // Riding is a mode of its own: the keys and the look are the thing's, and the keys that are pressed once are taken here.
     leave?.()
     reach(false)
-    leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (code === 'KeyV') { if (!offered()) return true; view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && code === 'KeyC') { nextView(); return true } if (isDrive && code === 'KeyL') { if (!e?.repeat) cycleLights(); return true } if (isDrive && code === 'KeyQ') { if (!e?.repeat) o.audio?.radio?.('open'); return true } if (isDrive && code === 'Period') { if (!e?.repeat) o.audio?.radio?.('next'); return true } if (isDrive && code === 'Comma') { if (!e?.repeat) o.audio?.radio?.('prev'); return true } if (isDrive && code === 'KeyF') { if (!e?.repeat) repairByHand(); return true } if (isDrive && (code === 'KeyX' || code === 'KeyH')) return true; const line = scheme.lines.find((l) => l.once && l.keys[0] === code); if (line) once = line.once; return !!line } }) : null
+    leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && actions.matches('radio', code)) { if (!e?.repeat) o.audio?.radio?.('open'); return true } if (isDrive && actions.matches('radioNextTrack', code)) { if (!e?.repeat) o.audio?.radio?.('next'); return true } if (isDrive && actions.matches('radioPrevTrack', code)) { if (!e?.repeat) o.audio?.radio?.('prev'); return true } if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) once = line.once; return !!line } }) : null
     once = undefined
     showButtons(scheme || null)
   }
@@ -2931,7 +2959,7 @@ export function living(o: {
         }
         reach(near !== null)
         if (cue && cue.thing !== near) { cue.remove(); cue = null }
-        if (near && !cue) { const thing = near; cue = { thing, remove: o.hud.cue(`${coarse.matches ? '' : 'E  '}${SCHEMES[thing.controls ?? 'drive'].verb} the ${thing.name}`, () => { const at = where(thing); return at && [at.at[0], at.at[1] + thing.size[1] / 2 + 4, at.at[2]] }, () => { if (!riding && thing.alive) mount(thing) }).remove } }
+        if (near && !cue) { const thing = near; cue = { thing, remove: o.hud.cue(`${coarse.matches ? '' : `${actions.glyph('vehicle', 'keyboard')}  `}${SCHEMES[thing.controls ?? 'drive'].verb} the ${thing.name}`, () => { const at = where(thing); return at && [at.at[0], at.at[1] + thing.size[1] / 2 + 4, at.at[2]] }, () => { if (!riding && thing.alive) mount(thing) }).remove } }
         return false
       }
       if (cue) { cue.remove(); cue = null }
@@ -2939,7 +2967,8 @@ export function living(o: {
       const isDrive = scheme.name === 'drive'
       for (const line of scheme.lines) {
         if (line.once) continue
-        const way = (o.input.held(line.keys[0]) ? 1 : 0) - (o.input.held(line.keys[1]) ? 1 : 0)
+        const k0 = schemeCodeOf(line.keys[0]), k1 = schemeCodeOf(line.keys[1])
+        const way = (k0 && o.input.held(k0) ? 1 : 0) - (k1 && o.input.held(k1) ? 1 : 0)
         for (const axis of AXES_3) if (line[axis]) axes[axis] += way * line[axis]
       }
       // A pad's analog axes (triggers and a curved left stick), and by touch the scheme's keys (drive-touch.ts), added to
@@ -2965,7 +2994,7 @@ export function living(o: {
       const asked = once
       once = undefined
       if (asked === 'leave') { mount(null); return false }
-      const boostAsk = isDrive && !race.hold && (race.boost ?? (o.input.held('ShiftLeft') || o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))
+      const boostAsk = isDrive && !race.hold && (race.boost ?? (actions.held(o.input, 'sprint') || o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))
       const rainWet = isDrive && o.fx ? Math.max(0, Math.min(1, o.fx.rain())) : 0
       // Said when it changes, and again four times a second: what a thing is told holds for a second only.
       // Rain wetness is owned by the core's `bodies_set_env` (`rain_intensity`) for every vehicle (#307), so
@@ -2990,7 +3019,7 @@ export function living(o: {
         const pt = powertrainOf(riding)
         const isCombustion = pt === 'combustion'
         const isPolice = Boolean(looks.get(riding)?.[0]?.piece.hero?.liveryOn)
-        const wantHorn = o.input.held('KeyH') || held.horn
+        const wantHorn = actions.held(o.input, 'horn') || held.horn
         stepPoliceHornSiren(policeHornSiren, isPolice, wantHorn, dt)
         if (policeHornSiren.hornOn !== hornOn) { hornOn = policeHornSiren.hornOn; o.audio?.horn(hornOn, pt) }
         riding.strobes = isPolice && policeHornSiren.sirenOn
@@ -3264,7 +3293,7 @@ export function living(o: {
           head[1] = Math.max(-1.4, Math.min(1.2, head[1] + up))
           o.pose.x = sitting[0] / M; o.pose.y = sitting[1] / M; o.pose.z = sitting[2] / M
           o.pose.tilt = [...at.rot]
-          o.pose.yaw = AHEADS[riding.motor.front] + head[0] + g.yaw + (gp?.lookBack || o.input.held('KeyX') ? Math.PI : 0)
+          o.pose.yaw = AHEADS[riding.motor.front] + head[0] + g.yaw + (gp?.lookBack || actions.held(o.input, 'lookBack') ? Math.PI : 0)
           o.pose.pitch = Math.max(-1.45, Math.min(1.25, head[1] + g.pitch))
           facing = Math.atan2(at.front[0], -at.front[2])
           was = null
@@ -3296,7 +3325,7 @@ export function living(o: {
           frontAxis: riding.motor.front, topSpeed: Math.max(120, riding.motor.top),
           place: (local) => placeOf(riding!, local),
           vel: velSm, fwdSpeed, latSpeed, horizSpeed, longAcc: longAcc + (boosting ? 75 : launching ? 45 : 0), steer: axes.turn, drifting,
-          feet: onWheels, touches: riding.state ? riding.state.touches : 0, turn: [right, up], lookBack: o.input.held('KeyX') || !!gp?.lookBack, reducedMotion: reducedMotion.matches,
+          feet: onWheels, touches: riding.state ? riding.state.touches : 0, turn: [right, up], lookBack: actions.held(o.input, 'lookBack') || !!gp?.lookBack, reducedMotion: reducedMotion.matches,
           smoke: tyreSmoke,
         })
         if (telemetryNow) telemetryNow.fovAdd = cam.fovAdd + boostFovPunch

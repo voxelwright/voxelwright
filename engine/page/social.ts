@@ -8,6 +8,7 @@
 //   - Never overlaps the character's box (`avoidBoxes`) or phone safe areas.
 //   - Instant 0 ms local barks for solo/offline SF pedestrians + authoritative `POST /world/social`
 //     and lightweight `GET /world/city` polling on shared worlds.
+import { actions, formatKeyCode } from './actions.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { Person } from './people.ts'
@@ -916,8 +917,10 @@ export function createSocial(opts: SocialOptions): SocialController {
   let promptEl: HTMLElement | null = null
   let whoEl: HTMLElement | null = null
   let greetBtn: HTMLButtonElement | null = null
+  let greetKbdEl: HTMLElement | null = null
   let antagonizeBtn: HTMLButtonElement | null = null
   let secondaryBtn: HTMLButtonElement | null = null
+  let secondaryKbdEl: HTMLElement | null = null
   let secondaryLabelEl: HTMLElement | null = null
   let talkBtn: HTMLButtonElement | null = null
 
@@ -927,7 +930,7 @@ export function createSocial(opts: SocialOptions): SocialController {
     keyText: string,
     labelText: string,
     onClick: () => void,
-  ): { btn: HTMLButtonElement; label: HTMLElement } => {
+  ): { btn: HTMLButtonElement; kbd: HTMLElement; label: HTMLElement } => {
     const btn = d.createElement('button')
     btn.type = 'button'
     btn.className = 'vw-social-btn'
@@ -943,7 +946,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       onClick()
       btn.blur?.()
     })
-    return { btn, label }
+    return { btn, kbd, label }
   }
 
   if (doc && root) {
@@ -991,16 +994,18 @@ export function createSocial(opts: SocialOptions): SocialController {
     whoEl = doc.createElement('span')
     whoEl.className = 'vw-social-who'
 
-    const g = makeBtn(doc, 'greet', 'G', 'Greet', () => void self.act('greet'))
+    const g = makeBtn(doc, 'greet', actions.glyph('grab', 'keyboard'), 'Greet', () => void self.act('greet'))
     greetBtn = g.btn
+    greetKbdEl = g.kbd
     const h = makeBtn(doc, 'antagonize', 'H', 'Antagonize', () => void self.act('antagonize'))
     antagonizeBtn = h.btn
-    const f = makeBtn(doc, 'defuse', 'F', 'Defuse', () => {
+    const f = makeBtn(doc, 'defuse', formatKeyCode(SOCIAL_KEYS.defuse), 'Defuse', () => {
       const cur = target
       if (!cur) return
       void self.act(cur.isWitness ? 'intimidate' : 'defuse', cur)
     })
     secondaryBtn = f.btn
+    secondaryKbdEl = f.kbd
     secondaryLabelEl = f.label
     secondaryBtn.hidden = true
 
@@ -1196,7 +1201,7 @@ export function createSocial(opts: SocialOptions): SocialController {
           if (hasWitness) {
             const count = status.witnesses.length
             // (F is a key's: a pad has no button for it, and is not told of one. #382)
-            const key = doc?.documentElement?.dataset?.input === 'pad' ? '' : ' [F]'
+            const key = doc?.documentElement?.dataset?.input === 'pad' ? '' : ` [${formatKeyCode(SOCIAL_KEYS.defuse)}]`
             witnessTextEl.textContent = count > 1
               ? `${count} witnesses reporting…${key}`
               : `Witness reporting…${key}`
@@ -1283,7 +1288,7 @@ export function createSocial(opts: SocialOptions): SocialController {
     key(code, e) {
       if (e?.repeat || isDisabled() || !target) return false
       if (opts.suppressKey?.(code)) return false
-      if (code === SOCIAL_KEYS.greet) {
+      if (actions.matches('grab', code)) {
         void self.act('greet')
         return true
       }
@@ -1305,6 +1310,12 @@ export function createSocial(opts: SocialOptions): SocialController {
       return false
     },
   }) ?? null
+
+  const unsubActions = actions.onChange(() => {
+    if (greetKbdEl) greetKbdEl.textContent = actions.glyph('grab', 'keyboard')
+    if (secondaryKbdEl) secondaryKbdEl.textContent = formatKeyCode(SOCIAL_KEYS.defuse)
+    renderDom(clock())
+  })
 
   const applyCitySnapshot = (raw: Record<string, unknown>, nowMs: number): CityStatus => {
     const heat = Number.isFinite(raw.heat) ? Math.max(0, Number(raw.heat)) : 0
@@ -1577,6 +1588,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         pollTimer = null
       }
       popInput?.()
+      unsubActions()
       statusEl?.remove()
       barkEl?.remove()
       promptEl?.remove()

@@ -1,4 +1,5 @@
 // 3D Minimap, Full-Screen Map, GPS Navigation, classicVisit & CarPlay wiring extracted from `engine/page/main.ts`.
+import { actions } from '../actions.ts'
 import { ON as BAY_ON, STREAM, mapData, placesData, releasePlacesData, underfoot } from '../bay.ts'
 import type { CarPlayFeature } from '../features/carplay.ts'
 import type { Cleave } from '../cleave.ts'
@@ -251,7 +252,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
     }
   })
 
-  controls.always('KeyM', (e) => {
+  const onMapKey = (e: KeyboardEvent) => {
     if (getResetInProgress()) return true
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false
     if (e.shiftKey) { setFlags(getFlags() ^ MIRRORS); return true }
@@ -259,6 +260,15 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
     if (mapSys) mapSys.toggle()
     else void ensureMapSystem().then((ms) => ms?.toggle())
     return true
+  }
+  let boundMapCode = actions.codeOf('map')
+  let unbindMap: (() => void) | void = controls.always(boundMapCode, onMapKey)
+  actions.onChange(() => {
+    const next = actions.codeOf('map')
+    if (next === boundMapCode) return
+    unbindMap?.()
+    boundMapCode = next
+    unbindMap = controls.always(boundMapCode, onMapKey)
   })
 
   return {

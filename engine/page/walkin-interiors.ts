@@ -3,6 +3,7 @@
 // fits procedural or 1:1 custom interior blueprints to each building's measured footprint & street angle,
 // and streams 5 cm sculpted furniture pieces, 3D interior signs, ceiling lights, and staff/shoppers as you approach!
 import type { Target } from '../probe/gpu.ts'
+import { actions } from './actions.ts'
 import { DEVICE } from './bay.ts'
 import { boxes as editBoxes, rows as editRows, type Edit } from './edits.ts'
 import type { Hud, Project } from './hud.ts'
@@ -1154,6 +1155,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     let wantAct: (() => void) | null = null
 
     if (taskBinding && taskBinding.placeId === currentInside.place.id) {
+      const interactPrefix = isTouch() ? '' : `${actions.glyph('interact', 'keyboard')}  `
       const shopTask = taskBinding.shopping
       if (shopTask) {
         let bestDist = 2.95
@@ -1165,8 +1167,8 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
           const d = Math.min(Math.hypot(lx - z.x, lz - z.z), Math.hypot(lx - sAt[0], lz - sAt[2]))
           if (d < bestDist) {
             bestDist = d
-            wantKey = `shop:${pending.id}`
-            wantText = `${isTouch() ? '' : 'E  '}${pending.name}${pending.price ? ` ($${pending.price})` : ''}`
+            wantKey = `shop:${pending.id}:${interactPrefix}`
+            wantText = `${interactPrefix}${pending.name}${pending.price ? ` ($${pending.price})` : ''}`
             wantAt = walkInLocalToWorld(currentInside!.fit, sAt[0], sAt[1], sAt[2])
             wantAct = () => { opts.onSfx?.('scan'); shopTask.onCollect(pending.id) }
           }
@@ -1178,14 +1180,14 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         const shopDone = !shopTask || shopTask.items.every((i) => i.collected)
         if (dPk < 2.8 && shopDone) {
           if (pk.ready) {
-            wantKey = `pickup:${pk.orderId}:ready`
-            wantText = `${isTouch() ? '' : 'E  '}${shopTask ? `Checkout & Load (${pk.label})` : `Pick up ${pk.label}`}`
+            wantKey = `pickup:${pk.orderId}:ready:${interactPrefix}`
+            wantText = `${interactPrefix}${shopTask ? `Checkout & Load (${pk.label})` : `Pick up ${pk.label}`}`
             wantAt = walkInLocalToWorld(currentInside.fit, currentInside.bp.pickupPoint[0], 1.55, currentInside.bp.pickupPoint[1] + 0.4)
             wantAct = pk.onPickup
           } else {
             const secs = Math.max(1, Math.ceil(pk.delayRemainingS ?? 5))
-            wantKey = `pickup:${pk.orderId}:wait:${secs}`
-            wantText = `${isTouch() ? '' : 'E  '}Ask staff (${pk.delayReason ?? 'Prepping'} · ${secs}s)`
+            wantKey = `pickup:${pk.orderId}:wait:${secs}:${interactPrefix}`
+            wantText = `${interactPrefix}Ask staff (${pk.delayReason ?? 'Prepping'} · ${secs}s)`
             wantAt = walkInLocalToWorld(currentInside.fit, currentInside.bp.pickupPoint[0], 1.55, currentInside.bp.pickupPoint[1] + 0.4)
             wantAct = () => pk.onNudge?.()
           }
@@ -1203,7 +1205,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         cueKeys = opts.input.push({
           name: 'walk-in',
           key: (code, e) => {
-            if (code !== 'KeyE' || e.repeat || !currentInside || !lastAction) return false
+            if (!actions.matches('interact', code) || e.repeat || !currentInside || !lastAction) return false
             lastAction()
             return true
           },

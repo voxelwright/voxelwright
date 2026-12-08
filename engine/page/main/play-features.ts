@@ -1,5 +1,6 @@
 // Client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
 // garages, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
+import { actions } from '../actions.ts'
 import { ON as BAY_ON, STREAM, holds, nameRoad, underfoot } from '../bay.ts'
 import type { CombatTools } from '../combat-tools.ts'
 import type { Crumbs } from '../crumbs.ts'
@@ -220,7 +221,10 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       },
       candidates: () => [...remoteActors.values()],
       disabled: () => Boolean((first && !first.engaged) || alive.riding || over.line.open || deps.getMapSys()?.open || deps.getPlayedHud()?.choosing),
-      suppressKey: (code) => (code === 'KeyG' && Boolean(grip.holding || grip.reach)) || grip.offered.some((o) => o.code === code),
+      suppressKey: (code) =>
+        (actions.matches('grab', code) && Boolean(grip.holding || grip.reach)) ||
+        (actions.matches('vehicle', code) && Boolean(alive.near)) ||
+        grip.offered.some((o) => Boolean(o.code) && (actions.dynamicCodeOf(`offer:${o.rule}/${o.id}`) || o.code) === code),
       avoidBoxes: () => deps.getPlayedHud()?.parts() ?? null,
       weather: () => march.rain > 0.25 ? 'rain' : marine.strength > 0.35 ? 'fog' : march.day < 0.25 ? 'night' : 'clear',
       district: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
@@ -233,7 +237,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       hour: () => deps.getHour() ?? 12,
       engaged: () => first?.engaged ?? true,
       driving: () => Boolean(alive.riding && (alive.riding.controls ?? 'drive') === 'drive'),
-      blocked: () => Boolean(deps.getMapSys()?.open || deps.getPlayedHud()?.choosing || over.line.open || document.documentElement.classList.contains('drawer')),
+      blocked: () => Boolean(deps.getMapSys()?.open || deps.getPlayedHud()?.choosing || deps.getPlayedHud()?.quickMenuOpen || over.line.open || document.documentElement.classList.contains('drawer')),
       sound: () => deps.getEars()?.voice ?? null,
       telemetry: () => alive.telemetry ? { kmh: alive.telemetry.kmh, slip: alive.telemetry.slip, drifting: alive.telemetry.drifting } : null,
       car: () => (alive.riding ? deps.getPlayedHud()?.body() ?? null : null),
@@ -485,6 +489,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
 
   Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({
     get phone() { return phoneOs },
+    ensurePlayFeatures,
     get delivery() { return delivery?.ctrl ?? null },
     get interiors() { return interiorSys },
     get walkIn() { return walkInSys },
@@ -598,14 +603,26 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   // Once the place round the start is drawn and the loader is told so (`loading.done`): not under the loader.
   if (garagesWanted && !far && introAsked) void nearPicture.then(() => { void startIntro() })
   if (!far) {
-    controls.always('KeyP', (e) => {
+    const onSoloPhoneKey = (e: KeyboardEvent) => {
       if (deps.getResetInProgress()) return true
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false
       if (first && !first.engaged) return false
       if (phoneOs) phoneOs.toggle()
       else void ensurePlayFeatures().then(() => phoneOs?.toggle())
       return true
-    })
+    }
+    let unbindSoloPhone: (() => void) | null = null
+    const syncSoloPhoneKey = () => {
+      const want = actions.codeOf('portal') === 'KeyP' && actions.codeOf('phone') !== 'KeyP'
+      if (want && !unbindSoloPhone) {
+        unbindSoloPhone = controls.always('KeyP', onSoloPhoneKey) ?? null
+      } else if (!want && unbindSoloPhone) {
+        unbindSoloPhone()
+        unbindSoloPhone = null
+      }
+    }
+    syncSoloPhoneKey()
+    actions.onChange(syncSoloPhoneKey)
   }
   resetting.add(() => {
     if (interiorSys?.active) interiorSys.exit()

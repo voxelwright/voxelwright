@@ -1,6 +1,7 @@
 // Shooting/ballistics, ragdoll knockback/limp slots, Small Magic (`startPillars`), cleave (`cleft`, `cut`),
 // weapon pose sync (`syncWeapon`), lazy combat/spells loader, `stepShooter`, `stepSpells`, `drawSpells`,
 // `stepFight`, and `shooterApi` extracted from `engine/page/main.ts` (#166, #226, #859, #863, #865).
+import { actions } from '../actions.ts'
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import type { Report } from '../../probe/tell.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
@@ -1103,7 +1104,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       }
     }
     if (rewind) {
-      if (!controls.held('KeyT')) timeKey = false
+      if (!actions.held(controls, 'rewind')) timeKey = false
       const was = rewind.state, r = rewind.step(dt, timeKey, view())
       rate *= r.rate
       // (time stopped: what moves stands where it is drawn, and is not drawn on ahead of the last step)
