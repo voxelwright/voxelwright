@@ -178,6 +178,7 @@ let checks = [
   ['wheel-spec', 'node', ['test/wheel-spec.mjs'], false],
   ['hero-modules', 'node', ['test/hero-modules.mjs'], false],
   ['asphalt-look', 'node', ['--test', 'test/asphalt-look.mjs'], false, here, { noCore: true }],
+  ['sill-edge-rule', 'node', ['test/sill-edge-rule.mjs'], false],
   ['env-probe', 'node', ['test/env-probe.mjs'], false],
   ['generate-car-glb', 'node', ['test/generate-car-glb.mjs'], false],
   ['workbench-tooling', 'node', ['test/workbench-tooling.mjs'], false],

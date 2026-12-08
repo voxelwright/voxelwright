@@ -18,7 +18,7 @@ import { richterK3Modules } from '../sf/cars/richter-k3-cuts.mjs'
 import { HERO_VEHICLES } from '../sf/hero-vehicles.mjs'
 import { decodeMesh, HERO_GPU_FLAG_BASELINE_SUPPORTED, HERO_SHADER, heroSurfaceMaskOn, heroSurfaceOccupancy, loadSurfaceMask, markBaselineSupported, PHONE_SURFACE_MASK_SIDE, setHeroSurfaceMask, setHeroSurfaceMaskTier, surfaceMaskLevels } from '../page/hero-mesh.ts'
 import { buildHeroPanelRims, HERO_RIM_PART_MASK, inspectHeroTopology, packHeroMesh, validateHeroMesh } from '../sf/hero-mesh.mjs'
-import { boltOnIslands, CABIN_TUCK, CABIN_TUCK_MAX, fairNormals, GLASS_FAIRING, heroShutLines, hiddenSurfaceFaces, MASK_SHUT_MIN_SPAN, MASK_TRIM_BAND, maskTrim, pruneMaskSpecks, SHUT_HALF_WIDTH, shutLineCoverage, shutMaskValues, triangleDistance, tuckHeroCabin } from '../sf/hero-atlas.mjs'
+import { boltOnIslands, CABIN_TUCK, CABIN_TUCK_MAX, fairNormals, GLASS_FAIRING, heroShutLines, hiddenSurfaceFaces, MASK_EDGE_COARSE, MASK_SHUT_MIN_SPAN, MASK_TRIM_BAND, maskTrim, pruneMaskSpecks, SHUT_HALF_WIDTH, shutLineCoverage, shutMaskValues, triangleDistance, tuckHeroCabin } from '../sf/hero-atlas.mjs'
 
 /** Minimal GLB: one mesh, one primitive per material range, optional UVs and base / metal-rough PNGs. */
 function glb({ positions, indices, uvs = null, materials = [{ name: 'Leather' }], ranges = null, base = null, mr = null }) {
@@ -984,6 +984,39 @@ test('mask trim follows the 4K texture inside a band along the label border, nev
   }
 })
 
+test('mask trim along a chart edge follows the coarse faces, not a ragged texture line on the fold (#584 rocker)', () => {
+  // A side chart whose lower edge is the sill turning under (rows under 4 are another chart). The coarse trim faces
+  // make a straight 2 px line along the edge; the texture draws the turn as a dark line 0-4 px thick that changes
+  // every 6 px and, every 18 px, a dark chip 4 px tall over the paint (the 0-4 px sliver the steiner's rocker drew);
+  // the labels follow the coarse faces. A chip taller than MASK_EDGE_COARSE is still drawn from the texture.
+  const side = 96, edge = 4
+  const grid = maskGrid(side, (x, y) => y < edge)
+  const lum = new Float32Array(side * side).fill(NaN)
+  const trimLabel = new Uint8Array(side * side), coarseTrim = new Uint8Array(side * side)
+  for (const i of grid.pixels) {
+    const x = i % side, y = (i - x) / side, depth = y - edge
+    const line = [0, 4, 1, 3][Math.floor(x / 6) % 4], chip = x % 18 < 4 ? MASK_EDGE_COARSE : 0
+    lum[i] = depth < Math.max(line, chip) ? 25 : 232
+    trimLabel[i] = coarseTrim[i] = depth < 2 ? 1 : 0
+  }
+  const trim = maskTrim({ ...grid, lum, trimLabel, coarseTrim, coarseEdge: () => true })
+  const heights = new Set()
+  for (let x = 0; x < side; x++) {
+    let h = 0
+    for (let y = edge; y < side; y++) if (trim[y * side + x] > 0.5) h++
+    heights.add(h)
+  }
+  assert.deepEqual([...heights], [2], `the trim along the edge is the coarse 2 px line in every column, not ${[...heights]} px`)
+  // Away from the edge the texture still draws the border: a dark band ending 12 px in, over coarse paint.
+  const deep = new Float32Array(side * side).fill(NaN)
+  for (const i of grid.pixels) { const y = Math.floor(i / side); deep[i] = y - edge < 12 ? 30 : 232 }
+  const labels = new Uint8Array(side * side)
+  for (const i of grid.pixels) labels[i] = Math.floor(i / side) - edge < 10 ? 1 : 0
+  const inner = maskTrim({ ...grid, lum: deep, trimLabel: labels, coarseTrim: new Uint8Array(side * side), coarseEdge: () => true })
+  assert.equal(inner[(edge + MASK_EDGE_COARSE + 4) * side + 40], 1, 'texture trim past the edge band')
+  assert.equal(inner[(edge + 1) * side + 40], 0, 'the edge band takes the coarse paint')
+})
+
 test('mask speck pruning keeps whole panel gaps and drops badge letters, dots and edge outlines (#584)', () => {
   const side = 200
   const grid = maskGrid(side)
@@ -1362,4 +1395,117 @@ test('hiddenSurfaceFaces drops overhanging trim above 2.5 cells while preserving
     tri(2, [[1, 1, 0], [4, 1, 0], [1, 4, 0]]),
   ]
   assert.deepEqual(hiddenSurfaceFaces(recessed), [1])
+})
+
+test('source thickening turns a thin mirror blade into a housing about its own mid-plane, its mount kept (#584)', async () => {
+  const { thickenBoxes } = await import('../sf/source-fair.mjs')
+  // A blade 1.2 cells thick about y = 38 (tilted 0.05 a cell along x), out from a door at z = 8 to z = 1 on the near
+  // side, mirrored on the far side of mid z = 40; and a door vertex below it that must not move.
+  const points = []
+  for (const side of [0, 1]) for (let x = 112; x <= 121; x++) for (let z = 1; z <= 8; z++) for (const dy of [-0.6, 0.6]) {
+    points.push([x, 38 + 0.05 * (x - 116) + dy, side ? 80 - z : z])
+  }
+  points.push([116, 33, 8], [116, 33, 72])
+  const posed = Float32Array.from(points.flat())
+  const normals = new Float32Array(posed.length)
+  points.forEach((p, i) => { normals[i * 3 + 1] = p[1] > 38 + 0.05 * (p[0] - 116) ? 1 : -1 })
+  const before = posed.slice()
+  const tip = points.findIndex((p) => p[0] === 117 && p[2] === 2 && p[1] > 38.05)
+  normals.set([0.6, 0.8, 0], tip * 3)
+  const { moved, reports } = thickenBoxes({ posed, normals, midZ: 40, specs: [{ box: [111, 122.5, 36.4, 39.6, 0.5, 8.5], mirror: true, axis: 'y', factor: 3.6, fade: { axis: 'z', full: 6.5, none: 8 } }] })
+  assert.equal(reports.length, 2, 'the box and its mirror')
+  const at = (x, z, top) => points.findIndex((p) => p[0] === x && p[2] === z && (p[1] > 38 + 0.05 * (x - 116)) === top)
+  for (const z of [1, 72 + 7]) {
+    const lo = at(116, z, false), hi = at(116, z, true)
+    assert.ok(Math.abs(posed[hi * 3 + 1] - posed[lo * 3 + 1] - 1.2 * 3.6) < 1e-4, `the tip is 3.6x as thick at z = ${z}`)
+    assert.ok(Math.abs((posed[hi * 3 + 1] + posed[lo * 3 + 1]) / 2 - 38) < 1e-4, 'about its own mid-plane')
+  }
+  const lo8 = at(116, 8, false), hi8 = at(116, 8, true)
+  assert.ok(Math.abs(posed[hi8 * 3 + 1] - posed[lo8 * 3 + 1] - 1.2) < 1e-4, 'the mount on the door keeps its thickness')
+  const door = points.length - 2
+  for (const i of [door, door + 1]) assert.equal(posed[i * 3 + 1], before[i * 3 + 1], 'the door below the box stays')
+  assert.equal(moved[door], 0)
+  // A tilted normal takes the scale's inverse transpose: flatter along y, still unit length.
+  const l = Math.hypot(0.6, 0.8 / 3.6)
+  assert.ok(Math.abs(normals[tip * 3] - 0.6 / l) < 1e-5 && Math.abs(normals[tip * 3 + 1] - 0.8 / 3.6 / l) < 1e-5, 'normal')
+  assert.throws(() => thickenBoxes({ posed, normals, midZ: 40, specs: [{ box: [0, 1, 0, 1, 0, 1], factor: 2 }] }), /has 0 vertices/)
+})
+
+test('lampSpill counts a LAMP label over bright paint and ignores a highlight inside the lens rim', async () => {
+  const { lampSpill, LAMP_SPILL_MAX } = await import('../sf/hero-mask-draft.mjs')
+  const { MASK_ID } = await import('../sf/asset-masks.mjs')
+  const W = 60, H = 40
+  const build = (wedge) => {
+    const rgba = new Uint8Array(W * H * 4), mask = new Uint8Array(W * H)
+    const put = (x, y, v, cls) => { const t = y * W + x; rgba.set([v, v, v, 255], t * 4); mask[t] = cls }
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) put(x, y, 235, MASK_ID.PAINT)
+    // A lens on the left: a dark LAMP disc with a bright highlight, ringed by a dark rim two pixels wide.
+    for (let y = 8; y < 28; y++) for (let x = 4; x < 24; x++) put(x, y, 40, MASK_ID.LAMP)
+    for (let y = 14; y < 22; y++) for (let x = 10; x < 18; x++) put(x, y, 240, MASK_ID.LAMP)
+    // A LAMP-labelled white wedge that touches the paint, as a trace polygon reaching over the hood does.
+    if (wedge) for (let y = 8; y < 28; y++) for (let x = 34; x < 34 + (y - 8) + 1 && x < 58; x++) put(x, y, 238, MASK_ID.LAMP)
+    return { W, H, rgba, mask }
+  }
+  const clean = lampSpill(build(false))
+  assert.equal(clean.pixels, 0, 'a highlight enclosed by the lens rim is not a spill')
+  assert.equal(clean.components, 0)
+  const spilled = lampSpill(build(true))
+  assert.ok(spilled.components === 1 && spilled.pixels > 0 && spilled.largest === spilled.pixels, 'the wedge counts as one spill')
+  assert.ok(spilled.pixels > LAMP_SPILL_MAX && clean.pixels <= LAMP_SPILL_MAX, 'the limit separates them')
+  // A thin white fringe where a lens meets paint (the light bar and anti-aliased edges) stays under the limit.
+  const fringe = build(false)
+  for (let x = 30; x < 50; x++) for (let y = 10; y < 13; y++) { const t = y * W + x; fringe.mask[t] = MASK_ID.LAMP }
+  assert.ok(lampSpill(fringe).pixels <= LAMP_SPILL_MAX, 'a 3 px bar is not a spill')
+})
+
+test('side protrusions read a blade mirror as too thin and a housing as a housing (#584 pious)', async () => {
+  const { MIN_PROTRUSION_RATIO, sideProtrusions } = await import('../sf/source-fair.mjs')
+  // A body 40 long, 20 tall, 20 wide (z 0..20), and a mirror out of each side above the belt (y 12): 4 cells out,
+  // 3 along x, `thick` cells tall.
+  const car = (thick) => {
+    const p = []
+    for (let x = 0; x <= 40; x += 1) for (let y = 0; y <= 20; y += 1) p.push([x, y, 0], [x, y, 20])
+    for (const [z0, dir] of [[0, -1], [20, 1]]) for (let x = 20; x <= 23; x += 0.5) for (let d = 0.5; d <= 4; d += 0.5) for (const dy of [0, thick]) p.push([x, 13 + dy, z0 + dir * d])
+    return Float32Array.from(p.flat())
+  }
+  const blade = sideProtrusions(car(0.8), [41, 21, 20]), housing = sideProtrusions(car(2.8), [41, 21, 20])
+  for (const side of ['near', 'far']) {
+    assert.ok(blade[side].ratio < MIN_PROTRUSION_RATIO, `a 0.8-cell blade 4 out: ${blade[side].ratio}`)
+    assert.ok(housing[side].ratio > MIN_PROTRUSION_RATIO, `a 2.8-cell housing 4 out: ${housing[side].ratio}`)
+  }
+  const bare = sideProtrusions(Float32Array.from([0, 5, 0, 10, 5, 20, 5, 18, 10]), [11, 21, 21])
+  assert.deepEqual(bare, { near: null, far: null }, 'nothing sticking out')
+})
+
+test('sillEdge reads a stepped, flecked rocker edge as ragged and a straight one as clean (#584 rocker)', async () => {
+  const { sillEdge } = await import('../sf/sill-edge.mjs')
+  const W = 400, H = 200
+  const frame = (ragged) => {
+    const data = new Uint8Array(W * H * 4)
+    for (let x = 0; x < W; x++) {
+      // wheels at both ends: paint stops high there
+      const arch = x < 60 || x >= 340
+      const step = ragged && Math.floor(x / 9) % 2 ? 4 : 0
+      const bottom = arch ? 110 : 150 - step
+      for (let y = 0; y < H; y++) {
+        const fleck = ragged && !arch && x % 7 === 0 && y === bottom + 6
+        const v = (y >= 60 && y <= bottom) || fleck ? 230 : 15
+        data.set([v, v, v, 255], (y * W + x) * 4)
+      }
+    }
+    return { width: W, height: H, data }
+  }
+  const clean = sillEdge(frame(false)), rough = sillEdge(frame(true))
+  assert.equal(clean.ragged, false, JSON.stringify(clean))
+  assert.equal(rough.ragged, true, JSON.stringify(rough))
+  assert.ok(rough.travel > 12 && rough.flecks > 0.1, JSON.stringify(rough))
+})
+
+test('lamp spill allowances need a reason and apply to their own view only (#584 pious lens)', async () => {
+  const { lampSpillLimit, LAMP_SPILL_MAX } = await import('../sf/hero-mask-draft.mjs')
+  const trace = { lampSpill: { top: { max: 560, why: 'the lens body is painted white from above' } } }
+  assert.equal(lampSpillLimit(trace, 'top'), 560)
+  assert.equal(lampSpillLimit(trace, 'front'), LAMP_SPILL_MAX)
+  assert.equal(lampSpillLimit({}, 'top'), LAMP_SPILL_MAX)
+  assert.throws(() => lampSpillLimit({ lampSpill: { top: { max: 560 } } }, 'top'), /needs a max and a why/)
 })

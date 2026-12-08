@@ -407,10 +407,12 @@ const HEROES = {
     powertrain: 'combustion',
     badges: false,
     colours: ['white', 'black', 'silver', 'blue', 'red', 'green'],
-    glbs: ['steiner-v1-fair.glb'],
-    glb: join(BENCH, 'steiner-v1', 'out', 'steiner-v1-fair.glb'),
-    // `glb` is the Tripo split faired by `node engine/sf/source-fair.mjs --id steiner` (paint normals only).
-    sourceFix: { from: join(BENCH, 'steiner-v1', 'out', 'steiner-v1-split.glb'), erase: [] },
+    glbs: ['steiner-v1-erased.glb', 'steiner-v1-fair.glb'],
+    glb: join(BENCH, 'steiner-v1', 'out', 'steiner-v1-erased.glb'),
+    // `glb` is the Tripo split faired by `node engine/sf/source-fair.mjs --id steiner` (paint normals), with the second
+    // door handle the generator put under each mirror flattened (a 0.2-0.3-cell bump at x 103.5-112, y 28-29.8; the
+    // real car has one flush handle by the rear shut line, which stays). Boxes are posed fine cells, mirrored.
+    sourceFix: { from: join(BENCH, 'steiner-v1', 'out', 'steiner-v1-split.glb'), erase: [[102.5, 113, 27.6, 30.3, 5.5, 8.5, true]] },
     refs: join(BENCH, 'steiner-refs'),
     workbench: {
       suites: {
@@ -462,10 +464,16 @@ const HEROES = {
     colours: ['white', 'silver', 'black', 'red', 'blue', 'green'],
     // Its references show a thin slit headlamp whose one guide turns at its outer end (strip is the nearest style; its guide runs along the top), no amber, and a full-width tail bar.
     lamps: { head: 'strip', brow: false, aux: 'white', tail: 'bar' },
-    glbs: ['pious-v1-fair.glb'],
-    glb: join(BENCH, 'pious-v1', 'out', 'pious-v1-fair.glb'),
-    // `glb` is the Tripo split faired by `node engine/sf/source-fair.mjs --id pious` (paint normals only).
-    sourceFix: { from: join(BENCH, 'pious-v1', 'out', 'pious-v1-split.glb'), erase: [] },
+    glbs: ['pious-v1-housed.glb', 'pious-v1-fair.glb'],
+    glb: join(BENCH, 'pious-v1', 'out', 'pious-v1-housed.glb'),
+    // `glb` is the Tripo split faired by `node engine/sf/source-fair.mjs --id pious` (paint normals), with each door
+    // mirror's flat 3-4 cm blade thickened about its mid-plane to a 5-cell (12 cm) housing like the real car's; the
+    // blade read as a snapped-off mirror at traffic distance (#584). The fade keeps its stalk welded to the door.
+    sourceFix: {
+      from: join(BENCH, 'pious-v1', 'out', 'pious-v1-split.glb'),
+      erase: [],
+      thicken: [{ box: [111, 122.5, 36.4, 39.6, 0.5, 8.5], mirror: true, axis: 'y', factor: 3.6, fade: { axis: 'z', full: 6.5, none: 8.2 } }],
+    },
     refs: join(BENCH, 'pious-refs'),
     workbench: {
       suites: {
