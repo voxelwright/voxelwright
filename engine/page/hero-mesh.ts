@@ -2456,7 +2456,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           let scatter = .14*exp(-max(d,0.0)*18.0)*(1.0-reverseBar);
           let guide = mix(vec3f(3.8,.035,.025)*ribbon,vec3f(6.5,.78,.10),core);
           m.emission = ((guide+vec3f(scatter,.01*scatter,.01*scatter))*panel
-            + vec3f(.48,.013,.009)*wrap)*gain;
+            + vec3f(.16,.005,.004)*wrap)*gain;
         } else {
           // Deep gloss-black smoked polycarbonate headlight housing matching rear LCI depth.
           let vDir = normalize(view.eye.xyz - in.world);
@@ -2499,10 +2499,10 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           let coatRough2 = 0.032 * 0.032;
           m.coatRough = sqrt(sqrt(coatRough2 * coatRough2 + variance));
           let amber = mix(vec3f(3.8, 1.15, 0.09), vec3f(5.4, 2.05, 0.22), optics.browCore) * optics.brow;
-          let drlEmit = (vec3f(8.2, 8.7, 9.5) * optics.drl
-            + vec3f(1.8, 2.0, 2.3) * optics.drlCore
-            + vec3f(0.16, 0.19, 0.24) * optics.drlGlow * (1.0 - optics.drl)) * knobs.lamps0.y;
-          let projector = vec3f(0.95, 1.05, 1.25) * optics.projDome * smoothstep(0.65, 1.0, gain);
+          let drlEmit = (vec3f(9.2, 9.3, 9.5) * optics.drl
+            + vec3f(3.8, 3.9, 4.0) * optics.drlCore
+            + vec3f(0.45, 0.46, 0.48) * optics.drlGlow * (1.0 - optics.drl)) * knobs.lamps0.y;
+          let projector = vec3f(1.65, 1.70, 1.82) * optics.projDome * smoothstep(0.65, 1.0, gain);
           m.emission = (amber + drlEmit) * gain + projector;
         }
       }

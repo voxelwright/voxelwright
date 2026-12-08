@@ -306,7 +306,7 @@ html:not(.first) #realm > #realm-sky.sky {
   transform: translate(-50%, -50%) scale(1);
   opacity: 1;
   inline-size: min(716px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
-  max-block-size: min(548px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px));
+  block-size: min(548px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px));
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -330,7 +330,7 @@ html.first #realm-sky.sky {
   right: max(16px, env(safe-area-inset-right));
   transform: translate(0, 0) scale(1);
   inline-size: min(312px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
-  max-block-size: min(460px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 88px));
+  block-size: min(460px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 88px));
 }
 html.first #realm-sky.sky.esc-entering {
   opacity: 0;
@@ -1212,7 +1212,7 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
 @media (max-width: 640px) {
   #realm-sky.sky {
     inline-size: min(420px, calc(100vw - 20px));
-    max-block-size: min(560px, calc(100dvh - max(24px, env(safe-area-inset-top) + env(safe-area-inset-bottom) + 20px)));
+    block-size: min(560px, calc(100dvh - max(24px, env(safe-area-inset-top) + env(safe-area-inset-bottom) + 20px)));
   }
   #realm-sky .esc-plate { padding: 8px 10px 8px; gap: 7px; }
   #realm-sky .esc-body {
@@ -1294,7 +1294,7 @@ html.first #realm-sky .part.acts .foot { inline-size: 100%; justify-content: fle
   html:not(.first) #realm > #realm-sky.sky {
     top: calc(50% + (env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) / 2);
     inline-size: min(560px, calc(100vw - 2 * max(76px, env(safe-area-inset-left, 0px) + 12px, env(safe-area-inset-right, 0px) + 72px)));
-    max-block-size: calc(100dvh - max(24px, env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px) + 20px));
+    block-size: calc(100dvh - max(24px, env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px) + 20px));
   }
   html:not(.first) #realm-sky .esc-plate { padding: 7px 10px 7px; gap: 6px; }
   html:not(.first) #realm-sky .esc-body { grid-template-columns: 108px minmax(0, 1fr); gap: 10px; }
@@ -2545,11 +2545,12 @@ export function realmControls(page: RealmPage) {
   // Escape opens the console on desktop when nothing else took it, and closes it when open (unless listening for a key rebind or a top-layer popover is open); Tab traps focus.
   let openedByUnlockAt = 0
   page.controls.onPointerEscape?.(() => {
-    if (!panel.hidden || coarse.matches) return
+    if (!panel.hidden) return
     if (document.querySelector('dialog[open], [popover]:popover-open')) return
     if (document.documentElement.classList.contains('phone-open')) return
     const active = document.activeElement
-    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return
+    if (active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return
+    if (active instanceof HTMLInputElement && !['button', 'checkbox', 'radio', 'range', 'submit', 'reset'].includes(active.type)) return
     openedByUnlockAt = performance.now()
     opened()
   })

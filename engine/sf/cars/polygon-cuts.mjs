@@ -39,6 +39,20 @@ export const POLYGON_OVERRIDES = Object.freeze({
   mid: MID,
   doors: 4,
   shutLines: POLYGON_SHUT_LINES,
+  // Black rocker skirt between the arches up to just above the rocker bevel's off-surface band (y ~17.5-18.5).
+  trimBands: Object.freeze([Object.freeze({ x: [64, 169], y: [0, 18.6] })]),
+  // Dark front bumper corner wheel-arch spat below the full-width lightbar.
+  trimBoxes: Object.freeze([Object.freeze({ x: [204, 211], y: [20, 26], z: [8, 12] })]),
+  // Smooth diagonal QEM facets across the horizontal lower grille slats so floor reflections do not fire trim-specks.
+  normalSmoothZones: Object.freeze([
+    Object.freeze({
+      bounds: [219, 229, 8, 21, 16, 80],
+      layer: 2,
+      passes: 10,
+      targetBlend: 0.45,
+      targetNormal: [0.99, 0.14, 0],
+    }),
+  ]),
   replaceCuts: Object.freeze({
     'rear-doors': {
       name: 'rear-doors',

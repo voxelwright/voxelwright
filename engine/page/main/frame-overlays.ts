@@ -1327,11 +1327,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       if (smoke) {
         smoke.billowsEnabled = billowsAsked && !off.has('billows')
         // Smoke, steam and flames are effects, not surfaces: the material, normal and other debug views leave them out (#584).
-        if (falling) {
-          if (!indoors && !off.has('puffs') && falling.debugView === 'beauty') smoke.draw(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
-        } else if (!indoors && !off.has('puffs')) {
-          smoke.draw(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
-        }
+        if (!indoors && !off.has('puffs') && (falling?.debugView ?? 'beauty') === 'beauty') smoke.draw(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
       }
       if (combat && !off.has('combat')) combat.draw(encoder, to, v, seconds)
 

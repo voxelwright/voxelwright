@@ -69,6 +69,8 @@ try {
   check(detectCarPlayProfile({ name: 'Marconi 3', controls: 'drive', size: [47, 14, 21], eye: [25.025, 9.8, 6.375] }, cabinParts) === 'saloon', 'detectCarPlayProfile identifies Marconi 3 as saloon')
   check(detectCarPlayProfile({ name: 'grey SUV', controls: 'drive', size: [47, 16, 22], eye: [25.025, 10.994, 6.461] }, cabinParts) === 'suv', 'detectCarPlayProfile identifies grey SUV as suv')
   check(detectCarPlayProfile({ name: 'Richter K3', controls: 'drive', size: [47, 16, 22], eye: [25.025, 10.994, 6.461] }, cabinParts) === 'suv', 'detectCarPlayProfile identifies Richter K3 as suv')
+  check(detectCarPlayProfile({ name: 'Adler V8 GT', controls: 'drive', size: [46, 13, 21], eye: [20.9, 9.7, 6.2], hero: {} }, cabinParts) === 'suv', 'detectCarPlayProfile routes low hero Adler V8 GT to centred suv layout')
+  check(detectCarPlayProfile({ name: 'Marconi Polygon', controls: 'drive', size: [57, 19, 24], eye: [32, 13, 7], hero: {} }, cabinParts) === 'suv', 'detectCarPlayProfile routes hero Marconi Polygon to suv despite marconi name')
   check(detectCarPlayProfile({ name: 'car', controls: 'drive', size: [42, 10, 18], eye: [19, 10, 5.5] }, [cabinParts[0]]) === null, 'detectCarPlayProfile skips vehicles without 1.25 cm cabin interior')
   check(detectCarPlayProfile({ name: 'grey saloon', controls: 'fly', size: [47, 14, 21] }, cabinParts) === null, 'detectCarPlayProfile skips non-drive control schemes')
 

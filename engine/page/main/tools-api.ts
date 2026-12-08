@@ -139,7 +139,7 @@ export interface ToolsApiDeps {
   readonly getDriveFov: () => number
   readonly getLampPhaseOverride: () => number | null
   readonly setLampPhaseOverride: (mask: number | null) => number | null
-  readonly applyHeroSurfaceMask: (on: boolean) => void
+  readonly applyHeroSurfaceMask: (on: boolean) => boolean
   readonly getPaused: () => boolean
   readonly setPaused: (on: boolean) => void
   readonly isMenuPaused: () => boolean
@@ -442,7 +442,9 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   // Time (#226): T with nothing in the hands to throw (hands.ts has it then). Tapped it stops, held it winds back.
   own.keys.set('KeyT', () => { setTimeKey(true) })
   own.use = () => {
-    const { name, use } = tools[tool]
+    const entry = tools[tool]
+    if (!entry) return false
+    const { name, use } = entry
     void Promise.resolve(use()).then((hit) => {
       getTelemetry()?.event('tool', { name, ...(hit && typeof hit === 'object' ? { at: (hit as { at?: number[] }).at, material: (hit as { material?: number }).material } : {}) })
       const ears = getEars()
@@ -743,7 +745,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       folk, folkClock, paced, burst, steps, stepsBy, marchShot, quiet, blast, strike, ignite, shoot, cut, place,
       set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at),
       pickTool,
-      get tool() { return tools[tool].name },
+      get tool() { return tools[tool]?.name ?? 'Holstered' },
       ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M,
       pick, debris, smoke,
       get burning() { return getBurning() },

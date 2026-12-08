@@ -675,6 +675,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const telemetry = getTelemetry()
       const mapSys = getMapSys()
       if (paused || isPendingSettingsApply()) {
+        getEars()?.setPaused(true)
         const dtPaused = Math.min(0.1, rawGap / 1000)
         for (const each of watchers) each(rawGap)
         telemetry?.frame(dtPaused, rawGap, now)
@@ -682,6 +683,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         return
       }
       if (mapSys?.opaque) {
+        getEars()?.setPaused(true)
         const dtMap = Math.min(0.1, rawGap / 1000)
         // A pad still steers the map's keys (#382: input.ts's menu layer); what its stick turned is the map's, not the eye's.
         if (!headlessSession) controls.poll?.(dtMap)
@@ -705,6 +707,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const ph = getPlayHooks()
       if (!headlessSession) controls.poll?.(dt)
       const menuPaused = isMenuPaused()
+      getEars()?.setPaused(menuPaused)
       if (wasMenuPaused && !menuPaused && getTicking() && getTickSentAt() > 0) setTickSentAt(began)
       wasMenuPaused = menuPaused
       const budget = pacing.interval ? Math.max(pacing.interval, screenMs) : fastestMs

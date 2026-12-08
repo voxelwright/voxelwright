@@ -143,7 +143,7 @@ process.on('exit', () => rmSync(tmp, { recursive: true, force: true }))
 // 96x64 at ss 1: white paint all over, a dark trim band along the bottom, a grille backing (GRILLE_INTAKE trim) at
 // x 28-67, y 20-35. The source is dark down to y 40 under the grille: the clean bake draws trim there, the faulty one
 // draws a 30x4 paint tab (120 px, the patrol's white tabs in small).
-function grilleCapture(tab) {
+function grilleCapture(tab, tabRaw = 35) {
   const W = 96, H = 64, N = W * H
   const planes = {
     bakedLayer: new Uint8Array(N), bakedAlbedo: new Uint8Array(N * 3), bakedNormal: new Int8Array(N * 3), bakedDepth: new Float32Array(N).fill(0.5),
@@ -158,7 +158,7 @@ function grilleCapture(tab) {
     planes.bakedLayer[p] = layer
     planes.bakedTags.set([layer, 0, grille ? GRILLE_INTAKE_SUBROLE : 0, 1], p * 4)
     planes.bakedAlbedo.fill(layer === LAYER.BODY_PAINT ? 230 : 30, p * 3, p * 3 + 3)
-    planes.rawAlbedo.fill(grille || under || band ? 35 : 215, p * 3, p * 3 + 3)
+    planes.rawAlbedo.fill(paintTab ? tabRaw : (grille || under || band ? 35 : 215), p * 3, p * 3 + 3)
     planes.bakedNormal[p * 3 + 2] = 127; planes.rawNormal[p * 3 + 2] = 127
   }
   return encodeCapture({ width: W, height: H, ss: 1, near: 1, far: 1000, cellScale: 1 }, planes)
@@ -176,6 +176,15 @@ function grilleCapture(tab) {
     if (tab) { assert.ok(r.measure >= 110 && r.measure <= 120, String(r.measure)); // 1 px misregistration forgiven at the tab's ends
       assert.match(r.where, /podium-white-front\.albedo\.png$/) } else assert.equal(r.measure, 0)
   }
+  const dir = join(tmp, 'grille-shaded-paint')
+  mkdirSync(dir, { recursive: true })
+  // Shaded white/silver paint (rawAlbedo=150 -> luma 0.59 >= MAX_DARK_TRIM_LUMA) under a grille must not fail as dark trim.
+  writeFileSync(join(dir, 'defects.json'), JSON.stringify({ top: 8, shots: [{ shot: 'podium-white-front' }] }))
+  writeFileSync(join(dir, 'podium-white-front.capture.bin'), grilleCapture(true, 150))
+  clearOracleShots()
+  const rs = await oracleGrillePaint.run({ oracleDir: dir })
+  assert.equal(rs.status, 'pass', `shaded paint should pass: ${JSON.stringify(rs)}`)
+  assert.equal(rs.measure, 0)
   const none = join(tmp, 'grille-none')
   mkdirSync(none, { recursive: true })
   writeFileSync(join(none, 'defects.json'), JSON.stringify({ shots: [{ shot: 'podium-white-front' }] }))

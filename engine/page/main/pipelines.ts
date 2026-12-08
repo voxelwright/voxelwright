@@ -234,7 +234,7 @@ export interface PipelinesController {
   loadHeroRenderer(): Promise<HeroRenderer>
   heroSceneCopy(encoder: GPUCommandEncoder, to: Offscreen, mirrored: boolean, index: number): GPUTextureView
   ensurePodiumRefl(): void
-  applyHeroSurfaceMask(on: boolean): void
+  applyHeroSurfaceMask(on: boolean): boolean
   bindSmokeSolidSampler(s: Puffs): void
   resetGi(): void
   resetRestir(): void
@@ -697,9 +697,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     })
   }
 
-  const applyHeroSurfaceMask = (on: boolean) => {
+  const applyHeroSurfaceMask = (on: boolean): boolean => {
     ctrl.heroSurfaceMaskOn = on
-    ctrl.heroMeshMod?.setHeroSurfaceMask(on)
+    return ctrl.heroMeshMod ? ctrl.heroMeshMod.setHeroSurfaceMask(on) : ctrl.heroSurfaceMaskOn
   }
 
   // Smoke that meets walls (#166, smoke-grid.ts): its 32^3 grid knows what is solid via batched `world_solid_box`

@@ -90,7 +90,6 @@ export interface StudioBootDeps {
   readonly clearPutting: () => void
   readonly setRunning: (running: boolean) => void
   readonly setFlames: (flames: Float32Array<ArrayBuffer>) => void
-  readonly setLastPoliceRadioClock: (clock: number) => void
   readonly setLastBlast: (blast: BlastFlashState | null) => void
   readonly setGrassNeedsRefresh: (refresh: boolean) => void
   readonly setWorkbenchLights: (fn: ((sink: LocalLightSink, phases: number) => void) | null) => void
@@ -221,7 +220,6 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         shocks.length = 0
         cuts.length = 0
         shotFolkSeeds.clear()
-        deps.setLastPoliceRadioClock(-100)
         roadTracks.clear()
         carWheels.clear()
         deps.getCleave()?.clear()

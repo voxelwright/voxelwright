@@ -257,7 +257,6 @@ export interface LocalRealmUiDeps {
   readonly getGrass: () => Grass | null
   readonly setGrassNeedsRefresh: (v: boolean) => void
   readonly setLastBlast: (v: null) => void
-  readonly setLastPoliceRadioClock: (v: number) => void
   readonly setHangOwed: (v: number) => void
   readonly setMoverHanging: (v: number) => void
   readonly setAsleepUnsupported: (v: null) => void
@@ -497,7 +496,6 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     getGrass,
     setGrassNeedsRefresh,
     setLastBlast,
-    setLastPoliceRadioClock,
     setHangOwed,
     setMoverHanging,
     setAsleepUnsupported,
@@ -679,7 +677,6 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         cuts.length = 0
         placedLamps.length = 0
         shotFolkSeeds.clear()
-        setLastPoliceRadioClock(-100)
         // Invariant (frame-worker-fixes D2): reset() clears ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0).
         setHeard(0)
         setWaiting(0)

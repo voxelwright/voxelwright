@@ -448,9 +448,6 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
             ears?.combat.bulletCrack({ at: shot.to, force: 0.55 })
           }
         },
-        onRadioChatter: (at) => {
-          deps.getEars()?.combat.policeShotsFired({ at, after: 0.25 })
-        },
         onSiren: (info) => {
           deps.getEars()?.policeSiren(deps.getPlayerSiren() ?? info)
         },

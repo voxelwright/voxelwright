@@ -54,7 +54,7 @@ import type {
   raycastFolkBones as raycastFolkBonesFn,
   resolveShotImpact as resolveShotImpactFn,
 } from '../ragdoll-live.ts'
-import type { resolvePoliceRadioTarget as resolvePoliceRadioTargetFn, traceWorldRay as traceWorldRayFn } from '../ray-hit.ts'
+import type { traceWorldRay as traceWorldRayFn } from '../ray-hit.ts'
 import type { Pose } from '../realms.ts'
 import type { Recorder } from '../recorder.ts'
 import type { Shock } from '../residents.ts'
@@ -204,7 +204,6 @@ export interface CombatSpellsDeps {
   readonly setShooterZoomBlend: (v: number) => void
   readonly recoilKickRad: [number, number]
   readonly traceWorldRay: typeof traceWorldRayFn
-  readonly resolvePoliceRadioTarget: typeof resolvePoliceRadioTargetFn
   readonly raycastFolkBones: typeof raycastFolkBonesFn
   readonly resolveShotImpact: typeof resolveShotImpactFn
   readonly rows: typeof rowsFn
@@ -236,7 +235,6 @@ export interface CombatSpellsController {
   moverHanging: number
   timeKey: boolean
   lastBlast: BlastFlashState | null
-  lastPoliceRadioClock: number
   manualZoomStage: ZoomStage
   adsZoom: boolean
   combatHitmarkers: boolean
@@ -294,7 +292,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     put, change, make, strike, jumpEye, resetTaa, setGrassNeedsRefresh,
     getFov, getDriveFov, getSpellFov, setSpellFov, setSpellJolt,
     getShooterZoomBlend, setShooterZoomBlend, recoilKickRad,
-    traceWorldRay, resolvePoliceRadioTarget, raycastFolkBones, resolveShotImpact, rows, BONE, RAGDOLL_MODE,
+    traceWorldRay, raycastFolkBones, resolveShotImpact, rows, BONE, RAGDOLL_MODE,
   } = deps
   const { device } = gpu
 
@@ -310,7 +308,6 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   const limp = new Map<number, LimpEntry>()
   let limpToken = 0
 
-  let lastPoliceRadioClock = -100
   /** Acoustic/visual gunfire shock for nearby crowds and traffic (distinct from cratering blast shocks, #859). */
   const emitGunshotShock = (at: readonly number[], radius: number) => {
     if (far || isResetInProgress()) return
@@ -323,12 +320,6 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     }
     shocks.push({ at: [at[0], at[1], at[2]], radius, t, kind: 'gunshot' })
     getPoliceFeat()?.reportCrime('gunfire', [at[0], at[1], at[2]])
-    const ears = getEars()
-    const streetLife = getStreetLife()
-    if (ears && (t - lastPoliceRadioClock >= 10 || t < lastPoliceRadioClock)) {
-      const copAt = streetLife ? resolvePoliceRadioTarget(at, streetLife.snapshot(at[0], at[2], 1200)) : null
-      if (copAt && ears.combat.policeShotsFired({ at: copAt, after: 0.35 })) lastPoliceRadioClock = t
-    }
   }
 
   /** How fast the world goes for the spells this frame (the Cleave's slowing times time's stopping), and the wall's seconds owed to what the Cleave holds up. */
@@ -1234,8 +1225,6 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     set timeKey(v: boolean) { timeKey = v },
     get lastBlast() { return lastBlast },
     set lastBlast(v: BlastFlashState | null) { lastBlast = v },
-    get lastPoliceRadioClock() { return lastPoliceRadioClock },
-    set lastPoliceRadioClock(v: number) { lastPoliceRadioClock = v },
     get manualZoomStage() { return manualZoomStage },
     set manualZoomStage(v: ZoomStage) { manualZoomStage = v },
     get adsZoom() { return adsZoom },
