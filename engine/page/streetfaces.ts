@@ -10,6 +10,7 @@ import { loadFineCore, wasmSculptCoupeBundle, wasmUnrunAndFaces } from './fine-c
 import { buildRobotaxiModel } from './robotaxi.ts'
 import { ROBOTAXI_SERVICES } from './robotaxi-services.ts'
 import { unrun } from './runs.ts'
+import { sortFaces } from './sort-faces.ts'
 import { releaseBuffer } from './wasm.ts'
 import { carveWheelWells, stripTyres, type CarveMotor, type WheelProfile } from './wheel-carve.ts'
 
@@ -32,6 +33,8 @@ type AskMsg = {
   cells?: boolean
   carve?: WorkerCarveSpec
   reach?: number
+  /** With `reach`: the faces sorted for the GPU as well (sort-faces.ts), for a look the page refits pieces to (#958). */
+  sort?: boolean
   kartPaint?: number
   sculptCoupe?: CoupeSpec
   coarserBy?: number
@@ -146,10 +149,11 @@ function handle(data: AskMsg) {
     if (data.reach) {
       const surfacePairs = meshSurface ?? (data.surface ? (typeof data.surface === 'string' ? decodeSurface(data.surface) : data.surface) : null)
       const made = facesWithSmooth(meshCells, size, data.reach, surfacePairs)
-      worker.postMessage(
-        { key, faces: made.faces, smooth: made.smooth, filled, ...(wheelProfile ? { wheelProfile } : {}) },
-        [made.faces.buffer, made.smooth.buffer],
-      )
+      // Sorted here, not on the page's thread: a car's 90 000 faces took 128 ms there in one frame on an Ally (#958).
+      const sortedFaces = data.sort ? sortFaces(made, undefined, []) : undefined
+      const xfer: Transferable[] = [made.faces.buffer, made.smooth.buffer]
+      if (sortedFaces) xfer.push(sortedFaces.sorted.buffer)
+      worker.postMessage({ key, faces: made.faces, smooth: made.smooth, filled, ...(sortedFaces ? { sortedFaces } : {}), ...(wheelProfile ? { wheelProfile } : {}) }, xfer)
       return
     }
     const made = faces(meshCells, size)

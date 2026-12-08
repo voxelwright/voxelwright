@@ -27,6 +27,9 @@ import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
 import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
 import type { Born } from './told.ts'
 import { releaseBuffer } from './wasm.ts'
+import { sortFaces, type SortFacesScratch, type SortedFaces } from './sort-faces.ts'
+
+export { sortFaces, type SortFacesScratch, type SortedFaces }
 
 const pieceCode = (probe: boolean) => /* wgsl */ `
 ${DEFORM_STRUCT}
@@ -1465,8 +1468,12 @@ export interface Pieces {
   list(): readonly Piece[]
   /** Takes a look's detail atlas (#257, sf/detail.mjs: 1416 x 1040, premultiplied), once a key (or replacing an existing layer when `replace` is true), and answers what a piece's `detail` is to be before the texels a cell are added. */
   detail(key: string, image: ImageBitmap, replace?: boolean): number
-  /** Gives a piece made unshared new faces (and smooth words) for the same look: its square faces once its smooth ones are made (#38). Nothing for one destroyed. */
-  refit(piece: Piece, faces: Uint32Array<ArrayBuffer>, smooth?: Uint32Array<ArrayBuffer>): void
+  /**
+   * Gives a piece made unshared new faces (and smooth words) for the same look: its square faces once its smooth ones
+   * are made (#38). Nothing for one destroyed. `sorted` is those faces already sorted (`sortFaces` with no dents,
+   * openings or hero, by the worker that made them, #958); without it they are sorted on this thread.
+   */
+  refit(piece: Piece, faces: Uint32Array<ArrayBuffer>, smooth?: Uint32Array<ArrayBuffer>, sorted?: SortedFaces): void
   /** Culls visible pieces (6-plane sphere + tight AABB, zero-GC) and writes per-piece uniform/deformed-mesh buffers before a render pass begins; when `encoder` is supplied, also dispatches `createIndirectCuller` on the GPU. Optional `minYCells` skips pieces below an elevation floor (e.g. outdoor street props while inside a sky-elevated interior). Returns true when at least one piece will draw. */
   prepare(to: Target, view: View, sun: readonly [number, number, number], mirrors?: boolean, encoder?: GPUCommandEncoder, minYCells?: number, temporal?: OverlayTemporal, advanceHistory?: boolean): boolean
   /** Records the prepared solid faces into an active `(to.color, to.depth)` render pass. */
@@ -1614,151 +1621,6 @@ const OWN = 192, DEFORM_AT = OWN / 4, CRACKS_BYTES = 16 * 4, CRACKS_AT = (OWN + 
 const LAMP_MASK_AT = CRACKS_AT + 16, TEX_OFF_CHAR_AT = LAMP_MASK_AT + 4, DETAIL_SPAN_AT = TEX_OFF_CHAR_AT + 4
 const TEMPORAL_AT = DETAIL_SPAN_AT + 4, TEMPORAL_BYTES = 32 * 4
 const UNIFORMS = OWN + DEFORM_BYTES + CRACKS_BYTES + 48 + TEMPORAL_BYTES // 640 bytes (fits uniformStride=768)
-
-/**
- * A look's faces as the GPU takes them, six words a face: the solid ones first, then the glass, each with its corners'
- * smooth words (#38), 0 where it has none. When `deform` is supplied, only merged rows whose bounding box overlaps an
- * active dent sphere (with conservative displacement margin) or a torn opening are split into 1-cell unit faces (#37);
- * undamaged regions stay merged, cutting dented-vehicle vertex load several-fold with identical geometry.
- */
-/** Optional bounded scratch buffers for `sortFaces` so repeated uploads reuse backing stores without V8 external-memory churn (#544). */
-export interface SortFacesScratch {
-  words(need: number): Uint32Array<ArrayBuffer>
-  mask(need: number): Uint8Array<ArrayBuffer>
-}
-
-export function sortFaces(born: Born, deform: DeformState | undefined, openings: readonly CrashOpening[], scratch?: SortFacesScratch, heroPiece?: Piece) {
-  const all = born.faces, smooth = born.smooth, total = all.length / 2
-  const spheres: number[] = []
-  if (deform?.dentCount) {
-    const n = Math.min(deform.dentCount, deform.dents.length)
-    for (let i = 0; i < n; i++) {
-      const d = deform.dents[i]
-      if (d.radius <= 0.0001) continue
-      const r = d.radius + 1.2 * d.depth + 2.0
-      spheres.push(d.center[0], d.center[1], d.center[2], r * r)
-    }
-  }
-  const boxes: number[] = []
-  for (const op of openings) {
-    if (!op.removed.size) continue
-    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity
-    for (const where of op.removed) {
-      const x = where & 1023, y = (where >>> 10) & 1023, z = (where >>> 20) & 1023
-      if (x < x0) x0 = x; if (x > x1) x1 = x
-      if (y < y0) y0 = y; if (y > y1) y1 = y
-      if (z < z0) z0 = z; if (z > z1) z1 = z
-    }
-    boxes.push(x0, y0, z0, x1, y1, z1)
-  }
-  const coverer = heroPiece ? createHeroFaceCoverer(heroPiece) : null
-  if (coverer?.allCovered && openings.length === 0) {
-    return { sorted: new Uint32Array(0), count: 0, glass: 0, hasLamp: false }
-  }
-  const hasSplit = coverer !== null || spheres.length > 0 || boxes.length > 0
-  const needsSplit = (a: number, b: number): boolean => {
-    const long = (b & 255) || 1
-    if (coverer !== null) return true
-    if (long <= 1 && !boxes.length) return false
-    const sx = a & 1023, sy = (a >>> 10) & 1023, sz = (a >>> 20) & 1023
-    const axis = (b >>> 8) & 3
-    // Cell-coordinate bounding box of the row's cells [x0..x1] x [y0..y1] x [z0..z1] (inclusive cell indices).
-    const x1 = axis === 0 ? sx : sx + long - 1
-    const z1 = axis === 0 ? sz + long - 1 : sz
-    for (let i = 0; i < boxes.length; i += 6) {
-      if (x1 >= boxes[i] && sx <= boxes[i + 3] && sy >= boxes[i + 1] && sy <= boxes[i + 4] && z1 >= boxes[i + 2] && sz <= boxes[i + 5]) return true
-    }
-    if (long <= 1) return false
-    // Vertex-coordinate AABB of the quad row for dent sphere overlap test.
-    const vx1 = x1 + 1, vy1 = sy + 1, vz1 = z1 + 1
-    for (let i = 0; i < spheres.length; i += 4) {
-      const cx = spheres[i], cy = spheres[i + 1], cz = spheres[i + 2], r2 = spheres[i + 3]
-      const dx = cx < sx ? sx - cx : cx > vx1 ? cx - vx1 : 0
-      const dy = cy < sy ? sy - cy : cy > vy1 ? cy - vy1 : 0
-      const dz = cz < sz ? sz - cz : cz > vz1 ? cz - vz1 : 0
-      if (dx * dx + dy * dy + dz * dz <= r2) return true
-    }
-    return false
-  }
-  let splitMask: Uint8Array | null = null
-  let ownSplitMask = false
-  let size = total
-  if (hasSplit) {
-    if (scratch) {
-      splitMask = scratch.mask(total)
-      splitMask.fill(0, 0, total)
-    } else {
-      splitMask = new Uint8Array(total)
-      ownSplitMask = true
-    }
-    size = 0
-    for (let f = 0; f < total; f++) {
-      const a = all[f * 2], b = all[f * 2 + 1]
-      if (needsSplit(a, b)) {
-        splitMask[f] = 1
-        size += (b & 255) || 1
-      } else {
-        size++
-      }
-    }
-  }
-  const neededWords = (size + openings.reduce((sum, opening) => sum + opening.walls.length / 2, 0)) * 6
-  const sorted = scratch ? scratch.words(neededWords) : new Uint32Array(neededWords)
-  let at = 0, glass = 0, hasLamp = false
-  try {
-  for (const glassy of [false, true]) {
-    // Interior walls are solid and draw before the glass. Their square normals
-    // catch light on the recessed edge of the broken lamp surround.
-    if (glassy) for (const opening of openings) for (let w = 0; w < opening.walls.length; w += 2) {
-      const wb = opening.walls[w + 1]
-      if (((wb >>> 16) & 15) === 15) hasLamp = true
-      sorted[at * 6] = opening.walls[w]
-      sorted[at * 6 + 1] = wb
-      sorted[at * 6 + 2] = 0; sorted[at * 6 + 3] = 0; sorted[at * 6 + 4] = 0; sorted[at * 6 + 5] = 0
-      at++
-    }
-    for (let f = 0; f < total; f++) {
-      const a = all[f * 2], b = all[f * 2 + 1]
-      const mat = (b >>> 16) & 15
-      if ((mat === 11) !== glassy) continue
-      if (mat === 15) hasLamp = true
-      const split = splitMask !== null && splitMask[f] === 1
-      if (!split) {
-        sorted[at * 6] = a; sorted[at * 6 + 1] = b
-        if (smooth) {
-          sorted[at * 6 + 2] = smooth[f * 4]; sorted[at * 6 + 3] = smooth[f * 4 + 1]
-          sorted[at * 6 + 4] = smooth[f * 4 + 2]; sorted[at * 6 + 5] = smooth[f * 4 + 3]
-        } else {
-          sorted[at * 6 + 2] = 0; sorted[at * 6 + 3] = 0; sorted[at * 6 + 4] = 0; sorted[at * 6 + 5] = 0
-        }
-        at++
-        if (glassy) glass++
-        continue
-      }
-      const long = (b & 255) || 1, axis = (b >>> 8) & 3
-      for (let k = 0; k < long; k++) {
-        // Along x for faces that look along y or z, along z for those that look along x (pieces.ts `vs`).
-        const start = axis === 0 ? a + (k << 20) : a + k
-        if (coverer !== null && (coverer.allCovered || coverer.covered(start & 1023, (start >>> 10) & 1023, (start >>> 20) & 1023, axis, (b >>> 10) & 1, mat))) continue
-        if (openings[0]?.removed.has(start) || openings[1]?.removed.has(start)) continue
-        sorted[at * 6] = start >>> 0; sorted[at * 6 + 1] = ((b & ~255) | 1) >>> 0
-        if (smooth) {
-          sorted[at * 6 + 2] = smooth[f * 4]; sorted[at * 6 + 4] = smooth[f * 4 + 2]
-          const last = k === long - 1
-          sorted[at * 6 + 3] = smooth[f * 4 + (last ? 1 : 0)]; sorted[at * 6 + 5] = smooth[f * 4 + (last ? 3 : 2)]
-        } else {
-          sorted[at * 6 + 2] = 0; sorted[at * 6 + 3] = 0; sorted[at * 6 + 4] = 0; sorted[at * 6 + 5] = 0
-        }
-        at++
-        if (glassy) glass++
-      }
-    }
-  }
-  return { sorted: at * 6 < sorted.length ? sorted.subarray(0, at * 6) : sorted, count: at, glass, hasLamp }
-  } finally {
-    if (ownSplitMask && splitMask) releaseBuffer(splitMask.buffer)
-  }
-}
 
 /**
  * Whether a cached `piece.bent` mesh must be rebuilt: while `piece.hero` is active and handling the vehicle
@@ -2078,7 +1940,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     unpooledMasks.length = 0
     let sorted: Uint32Array<ArrayBuffer> | null = null
     try {
-      const res = sortFaces(born, deform, openings, sortScratch, heroPiece)
+      const res = sortFaces(born, deform, openings, sortScratch, heroPiece ? createHeroFaceCoverer(heroPiece) : undefined)
       sorted = res.sorted
       const { count, glass, hasLamp } = res
       if (useSlab && count > 0 && count <= SLAB_MAX_PIECE) {
@@ -2103,20 +1965,41 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     // bound earlier in the same encoder (e.g. `castShadows` before `prepare`) is never destroyed before submit (#544).
     else queueMicrotask(() => deferDestroy(held.faces))
   }
-  /** A refit's faces on their way to the GPU: sorted when its turn comes, then written a slab a frame to a buffer nothing draws yet. */
+  /**
+   * A refitted look's sorted words, one for every piece refitted to the same faces: sorted once, by the worker that
+   * made them (smoother.ts) or here when the first of its pieces' turn comes, and let go when the last has them.
+   */
+  interface RefitLook {
+    faces: Uint32Array<ArrayBuffer>
+    smooth: Uint32Array<ArrayBuffer> | undefined
+    res: SortedFaces | null
+    users: number
+  }
+  const refitLooks = new Map<Uint32Array, RefitLook>()
+  /** Takes a hold on the look of these faces, with the worker's sorted words when they are whole and its own are not yet. */
+  const holdLook = (faces: Uint32Array<ArrayBuffer>, smooth: Uint32Array<ArrayBuffer> | undefined, sorted: SortedFaces | undefined): RefitLook => {
+    let look = refitLooks.get(faces)
+    if (!look || look.smooth !== smooth) refitLooks.set(faces, look = { faces, smooth, res: null, users: 0 })
+    // Words that are not one sorted copy of these faces (an older worker, a detached buffer) are not used: sorted here.
+    if (!look.res && sorted && sorted.count * 2 === faces.length && sorted.sorted.length === sorted.count * 6 && sorted.glass <= sorted.count) look.res = sorted
+    look.users++
+    return look
+  }
+  const letLook = (look: RefitLook) => {
+    if (--look.users > 0) return
+    if (refitLooks.get(look.faces) === look) refitLooks.delete(look.faces)
+    if (look.res) releaseBuffer(look.res.sorted.buffer)
+    look.res = null
+  }
+  /** A refit's faces on their way to the GPU: written a slab a frame to a buffer nothing draws yet. */
   interface Refitting {
     piece: Held
     /** What the piece was drawing when asked: the swap is made only if it still is. */
     from: Shared
-    faces: Uint32Array<ArrayBuffer>
-    smooth: Uint32Array<ArrayBuffer> | undefined
-    sorted: Uint32Array<ArrayBuffer> | null
+    look: RefitLook
     buffer: GPUBuffer | null
     /** Bytes written so far. */
     at: number
-    count: number
-    glass: number
-    hasLamp: boolean
   }
   const refitting: Refitting[] = []
   /** Bytes of refitted faces written to the GPU a frame, all pieces together: 2 MB in one call held the page 40 to 48 ms on a busy GPU. */
@@ -2124,8 +2007,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const dropRefit = (r: Refitting) => {
     const buffer = r.buffer
     if (buffer) queueMicrotask(() => deferDestroy(buffer))
-    if (r.sorted) releaseBuffer(r.sorted.buffer)
-    r.buffer = null; r.sorted = null
+    r.buffer = null
+    letLook(r.look)
   }
   const cancelRefit = (piece: Held) => {
     const i = refitting.findIndex((r) => r.piece === piece)
@@ -2133,35 +2016,39 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     dropRefit(refitting[i])
     refitting.splice(i, 1)
   }
-  /** Sorts the next refit's faces (one a frame), writes up to the frame's bytes of them, and swaps in each that is whole. */
+  /**
+   * Writes up to the frame's bytes of the refits owed, and swaps in each that is whole. A look the worker did not sort
+   * (an older worker, a look refitted from this thread) is sorted here, one a frame: a car's took 128 ms on an Ally.
+   */
   const pumpRefits = () => {
     let budget = REFIT_BYTES_PER_FRAME
     let sortedNow = false
     while (budget > 0 && refitting.length) {
       const r = refitting[0]
       if (!live.has(r.piece) || r.piece.held !== r.from) { refitting.shift(); dropRefit(r); continue }
-      if (!r.sorted) {
+      const look = r.look
+      if (!look.res) {
         if (sortedNow) break
         sortedNow = true
-        const res = sortFaces({ ...r.piece.born, faces: r.faces, smooth: r.smooth }, undefined, [])
-        r.sorted = res.sorted; r.count = res.count; r.glass = res.glass; r.hasLamp = res.hasLamp
-        r.buffer = device.createBuffer({ label: 'piece faces', size: Math.max(24, res.sorted.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+        look.res = sortFaces(look, undefined, [])
       }
-      const left = r.sorted.byteLength - r.at
+      const res = look.res
+      if (!r.buffer) r.buffer = device.createBuffer({ label: 'piece faces', size: Math.max(24, res.sorted.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+      const left = res.sorted.byteLength - r.at
       const n = Math.min(left, budget)
       if (n > 0) {
-        device.queue.writeBuffer(r.buffer!, r.at, r.sorted, r.at >>> 2, n >>> 2)
+        device.queue.writeBuffer(r.buffer, r.at, res.sorted, r.at >>> 2, n >>> 2)
         r.at += n; budget -= n
       }
-      if (r.at < r.sorted.byteLength) break
+      if (r.at < res.sorted.byteLength) break
       refitting.shift()
       const piece = r.piece
       release(piece.held)
-      piece.held = { faces: r.buffer!, first: 0, count: r.count, glass: r.glass, hasLamp: r.hasLamp, users: 1 }
-      piece.faces = piece.held.faces; piece.first = 0; piece.count = r.count; piece.glass = r.glass; piece.hasLamp = r.hasLamp
+      piece.held = { faces: r.buffer, first: 0, count: res.count, glass: res.glass, hasLamp: res.hasLamp, users: 1 }
+      piece.faces = piece.held.faces; piece.first = 0; piece.count = res.count; piece.glass = res.glass; piece.hasLamp = res.hasLamp
       piece.hasPrev = false
-      releaseBuffer(r.sorted.buffer)
-      r.sorted = null; r.buffer = null
+      r.buffer = null
+      letLook(look)
     }
   }
   const releaseBent = (piece: Held) => {
@@ -2396,16 +2283,18 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       liveList.push(piece)
       return piece
     },
-    refit(p, faces, smooth) {
+    refit(p, faces, smooth, sorted) {
       const piece = p as Held
       if (!live.has(piece) || piece.held.users !== 1 || common.get(piece.born.faces) === piece.held) return
       if (piece.bent) releaseBent(piece)
       piece.born.faces = faces
       piece.born.smooth = smooth
-      // The new faces are sorted and written to a buffer of their own a slab a frame (`pumpRefits`, #958); the old
-      // ones keep drawing until the last byte is there. A car's smooth faces are 2 MB, which one call held for 48 ms.
+      // The new faces are written to a buffer of their own a slab a frame (`pumpRefits`, #958); the old ones keep
+      // drawing until the last byte is there. A car's smooth faces are 2 MB, which one call held for 48 ms. They come
+      // sorted from the worker that made them; sorting them here took 128 ms in one frame on an Ally.
+      const look = holdLook(faces, smooth, sorted)
       cancelRefit(piece)
-      refitting.push({ piece, from: piece.held, faces, smooth, sorted: null, buffer: null, at: 0, count: 0, glass: 0, hasLamp: false })
+      refitting.push({ piece, from: piece.held, look, buffer: null, at: 0 })
     },
     cull(encoder, to, view) {
       if (!culler || !liveList.length) {
