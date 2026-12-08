@@ -1465,12 +1465,15 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   bwEmit = bw.emit;
   // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
   if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
-  if (stuff == 6u && !bw.skipMarks) {
+  if ((stuff == 6u || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
     let bare = albedo;
-    albedo = marked(albedo, ro, rd, hit.t);
-    // Paint is the share of the pixel the mark brightened; beads flooded by rain return less.
-    let paint = clamp(dot(albedo - bare, vec3f(0.2126, 0.7152, 0.0722)) * 6.0, 0.0, 1.0);
-    retro = RETRO_PAINT * paint * (1.0 - 0.6 * g.weather.y);
+    let railsOnly = stuff == 7u;
+    albedo = marked(albedo, ro, rd, hit.t, railsOnly);
+    if (!railsOnly) {
+      // Paint is the share of the pixel the mark brightened; beads flooded by rain return less.
+      let paint = clamp(dot(albedo - bare, vec3f(0.2126, 0.7152, 0.0722)) * 6.0, 0.0, 1.0);
+      retro = RETRO_PAINT * paint * (1.0 - 0.6 * g.weather.y);
+    }
   }
   }` : ''}
   let wide = 1.0 / (lvh.scale * max(hit.t, 1.0) * g.pixel);
