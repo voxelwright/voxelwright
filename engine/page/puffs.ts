@@ -1020,8 +1020,9 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       // with fire-underlit lower billows grading smoothly into softer translucent upper smoke and bright rising embers.
       const s3 = Math.max(0, Math.min(1, (level - ENGINE_FIRE) / (1 - ENGINE_FIRE)))
       if (thermal) {
-        thermal.field.deposit(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
-        thermal.mirror?.deposit(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
+        // (A fire burns on: its heat is laid a slab of the car's volume a frame, `HeroHeat.burn`.)
+        thermal.field.burn(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
+        thermal.mirror?.burn(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
       }
       const rx = hasOut ? -oz : 0.85, rz = hasOut ? ox : 0.45
       const curl = Math.sin(flamePhase * 0.45) * 2.2

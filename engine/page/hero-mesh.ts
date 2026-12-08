@@ -3417,6 +3417,11 @@ export class HeroHeat {
   private bytes?: Uint8Array<ArrayBuffer>
   private exposure?: Float32Array<ArrayBuffer>
   private blastSeeded = false
+  /** The source that burns on (`burn`): where it is, the seconds each slab is owed, the strength that last filled each, and the slab laid next. */
+  private burning?: { readonly at: readonly [number, number, number, number]; readonly owed: Float32Array; readonly full: Float32Array; next: number }
+  /** The rows changed since `takeDirty`. */
+  private dirtyFrom = Infinity
+  private dirtyTo = -Infinity
   revision = 0
 
   constructor(size: V3) {
@@ -3463,38 +3468,108 @@ export class HeroHeat {
     deposit(.12,.32,.38,.32,1.06)
   }
 
-  /** Integrate simulated exposure, keeping the strongest local Gaussian contribution. */
+  /**
+   * Integrate simulated exposure, keeping the strongest local Gaussian contribution: each cell rises by its share of
+   * the Gaussian for each second, up to that share (or 1). The whole of it at once: a blow, a blast's seed.
+   */
   deposit(center: V3, sigma: number, seconds: number, gain = 1): void {
     if (!center.every(Number.isFinite) || !(sigma > 0 && seconds > 0 && gain > 0)
         || !Number.isFinite(sigma+seconds+gain)) return
+    this.lay(center,sigma,seconds,gain,0,this.size[1])
+  }
+
+  /**
+   * A source that burns on (an engine fire): `deposit`'s exposure, laid a slab of the volume a call. A burning engine
+   * reaches nearly the whole car (3.5 sigma of 0.18 body lengths each way) for as long as it burns, and laying all of
+   * it every frame was 24 ms a call in a chase, twice a frame (#942). Here each call adds its seconds to what every
+   * slab is owed and lays one slab with what that slab is owed, so every cell is given the same seconds, a few frames
+   * apart, and a frame pays for a twelfth of the volume. A slab that a strength has already filled is skipped until
+   * the strength rises.
+   */
+  burn(center: V3, sigma: number, seconds: number, gain = 1): void {
+    if (!center.every(Number.isFinite) || !(sigma > 0 && seconds > 0 && gain > 0)
+        || !Number.isFinite(sigma+seconds+gain)) return
+    let b = this.burning
+    if (!b || b.at[0] !== center[0] || b.at[1] !== center[1] || b.at[2] !== center[2] || b.at[3] !== sigma) {
+      b = this.burning = { at: [center[0],center[1],center[2],sigma], owed: new Float32Array(BURN_SLABS), full: new Float32Array(BURN_SLABS), next: 0 }
+    }
+    for (let j = 0; j < BURN_SLABS; j++) b.owed[j] += seconds
+    const j = b.next
+    b.next = (j+1)%BURN_SLABS
+    const owed = b.owed[j]
+    b.owed[j] = 0
+    if (gain <= b.full[j]) return
+    const from = Math.max(0,Math.floor(center[1]-sigma*3.5)), to = Math.min(this.size[1],Math.ceil(center[1]+sigma*3.5))
+    const y0 = from+Math.floor((to-from)*j/BURN_SLABS), y1 = from+Math.floor((to-from)*(j+1)/BURN_SLABS)
+    if (y1 <= y0) return
+    b.full[j] = this.lay(center,sigma,owed,gain,y0,y1) ? 0 : gain
+  }
+
+  /** The rows changed since they were last taken (for an upload of only those), or null; taking them clears them. */
+  takeDirty(): { readonly low: V3; readonly size: V3 } | null {
+    if (this.dirtyTo <= this.dirtyFrom) return null
+    const box = { low: [0,this.dirtyFrom,0] as V3, size: [this.size[0],this.dirtyTo-this.dirtyFrom,this.size[2]] as V3 }
+    this.dirtyFrom = Infinity; this.dirtyTo = -Infinity
+    return box
+  }
+
+  /**
+   * Lays `seconds` of the Gaussian on rows `yFrom` to `yTo` of its box; whether any cell rose. The Gaussian is
+   * separable, so each axis's part is made once a call and a cell is two multiplies (it was `Math.exp` a cell), and
+   * a row whose best cell would not reach half a byte is not walked.
+   */
+  private lay(center: V3, sigma: number, seconds: number, gain: number, yFrom: number, yTo: number): boolean {
     const [sx,sy,sz] = this.size
     const from = center.map(p => Math.max(0,Math.floor(p-sigma*3.5)))
     const to = center.map((p,i) => Math.min(this.size[i],Math.ceil(p+sigma*3.5)))
-    if (from.some((n,i) => n >= to[i])) return
+    if (from.some((n,i) => n >= to[i])) return false
     const values = this.bytes ??= new Uint8Array(sx*sy*sz)
     const dose = this.exposure ??= new Float32Array(values.length)
     const inv = 0.5/(sigma*sigma)
-    let changed = false
-    for (let y = from[1]; y < to[1]; y++) {
-      const yy = (y+.5-center[1])**2
+    // Each axis's part of the Gaussian over the box, x then y then z in one scratch array.
+    const nx = to[0]-from[0], ny = to[1]-from[1], nz = to[2]-from[2]
+    if (heatWeights.length < nx+ny+nz) heatWeights = new Float64Array(nx+ny+nz)
+    const w = heatWeights
+    for (let a = 0, at = 0; a < 3; a++) for (let p = from[a]; p < to[a]; p++) w[at++] = Math.exp(-((p+.5-center[a])**2)*inv)
+    let changedFrom = Infinity, changedTo = -Infinity, grew = false
+    for (let y = Math.max(from[1],yFrom), yEnd = Math.min(to[1],yTo); y < yEnd; y++) {
+      const gy = gain*w[nx+y-from[1]]
+      let changed = false
       for (let z = from[2]; z < to[2]; z++) {
-        const yz = yy+(z+.5-center[2])**2
-        for (let x = from[0]; x < to[0]; x++) {
-          const i = (y*sz+z)*sx+x
+        const gyz = gy*w[nx+ny+z-from[2]]
+        // (No cell of this row reaches half a byte: its doses stay under what a byte can show.)
+        if (gyz < HEAT_UNSEEN) continue
+        let i = (y*sz+z)*sx+from[0]
+        for (let x = 0; x < nx; x++, i++) {
           if (values[i] === 255) continue
-          const peak = gain*Math.exp(-((x+.5-center[0])**2+yz)*inv)
-          const next = Math.max(dose[i],Math.min(1,peak,dose[i]+peak*seconds))
+          const peak = gyz*w[x], cap = peak < 1 ? peak : 1, was = dose[i]
+          // (The dose is kept in 32 bits: a cell at its cap holds the cap rounded to them.)
+          if (was >= Math.fround(cap)) continue
+          const risen = was+peak*seconds, next = risen < cap ? risen : cap
           dose[i] = next
+          grew = true
           const byte = Math.round(next*255)
           if (values[i] === byte) continue
           values[i] = byte
           changed = true
         }
       }
+      if (changed) { if (y < changedFrom) changedFrom = y; changedTo = y+1 }
     }
-    if (changed) this.revision++
+    if (changedTo > changedFrom) {
+      if (changedFrom < this.dirtyFrom) this.dirtyFrom = changedFrom
+      if (changedTo > this.dirtyTo) this.dirtyTo = changedTo
+      this.revision++
+    }
+    return grew
   }
 }
+/** A burning source's volume is laid in this many slabs, one a call (`HeroHeat.burn`). */
+const BURN_SLABS = 12
+/** A dose under this never shows: it rounds to no byte of heat. */
+const HEAT_UNSEEN = 0.5/255
+/** `HeroHeat.lay`'s scratch: each axis's part of a Gaussian, grown to the longest box asked for. */
+let heatWeights = new Float64Array(0)
 
 export interface HeroSkin {
   readonly id: number | string
@@ -4238,9 +4313,18 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           }
           const field = heat.values
           if (field && heat.revision > 0 && lineage.heatTexture?.revision !== heat.revision) {
-            const texture = volume(device,heat.size,'r8unorm',field)
-            lineage.heatTexture?.gpu.release()
-            lineage.heatTexture = { revision: heat.revision, gpu: hold(texture,t => t.destroy()), view: texture.createView() }
+            // The field's size never changes, so its texture is made once and written again as the field changes: a
+            // burning car's field changes for as long as it burns, and a new 3D texture each time was a texture made
+            // and one destroyed on every one of those frames (#942).
+            // Only the rows that changed are sent: a fire lays a slab of the field a frame (`HeroHeat.burn`).
+            const dirty = heat.takeDirty()
+            if (lineage.heatTexture) {
+              if (dirty) writeVolume(device,lineage.heatTexture.gpu.value,heat.size,field,dirty)
+              lineage.heatTexture.revision = heat.revision
+            } else {
+              const texture = volume(device,heat.size,'r8unorm',field)
+              lineage.heatTexture = { revision: heat.revision, gpu: hold(texture,t => t.destroy()), view: texture.createView() }
+            }
           }
           if (allPlanes.length === 0) {
             if (state.cap?.gpu) { state.cap.gpu.release(); state.cap = undefined }
