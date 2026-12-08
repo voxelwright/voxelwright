@@ -23,16 +23,83 @@ export function censusScript() {
     if (typeof made !== 'function') return
     proto[name] = function () { return around(this, arguments, made) }
   }
+  // The GPU's own time in each pass, where the device times passes (`timestamp-query`): a pass the page does not time
+  // itself is given a query at its start and its end, resolved when its encoder finishes and read back after the
+  // submit. On a tile-based GPU (Apple's) a pass's vertex work and the next pass's may run together, so these are a
+  // pass's share of the GPU and need not add up to the frame; they say which pass to look at.
+  // (A page makes more than one device: its boot probe's and its own. A query set is its device's, so each encoder
+  // is timed with its own device's.)
+  wrap(g.GPUAdapter?.prototype, 'requestDevice', (self, args, made) => {
+    const asked = args[0] ?? {}
+    const features = [...(asked.requiredFeatures ?? [])]
+    if (self.features?.has('timestamp-query') && !features.includes('timestamp-query')) features.push('timestamp-query')
+    return made.call(self, { ...asked, requiredFeatures: features })
+  })
+  const PASSES = 96, deviceOf = new WeakMap(), pools = new WeakMap(), timedOf = new WeakMap()
+  wrap(g.GPUDevice?.prototype, 'createCommandEncoder', (self, args, made) => {
+    const encoder = made.apply(self, args)
+    if (self.features?.has('timestamp-query')) deviceOf.set(encoder, self)
+    return encoder
+  })
+  const timerOf = (encoder) => {
+    let t = timedOf.get(encoder)
+    const device = deviceOf.get(encoder)
+    if (t || !device) return t
+    let pool = pools.get(device)
+    if (!pool) pools.set(device, pool = [])
+    t = pool.pop() ?? {
+      pool,
+      set: device.createQuerySet({ label: 'census', type: 'timestamp', count: PASSES * 2 }),
+      resolve: device.createBuffer({ label: 'census-resolve', size: PASSES * 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+      read: device.createBuffer({ label: 'census-read', size: PASSES * 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }),
+      rows: [],
+    }
+    t.rows.length = 0
+    timedOf.set(encoder, t)
+    return t
+  }
   for (const [kind, name] of [['render', 'beginRenderPass'], ['compute', 'beginComputePass']]) {
     wrap(g.GPUCommandEncoder?.prototype, name, (self, args, made) => {
-      const pass = made.apply(self, args)
-      if (on()) {
-        const row = (C.passes[`${kind} ${fold(args[0]?.label)}`] ??= { n: 0, draws: 0, indirect: 0, verts: 0, binds: 0, pipelines: 0, buffers: 0, other: 0 })
-        row.n++
-        passOf.set(pass, row)
+      if (!on()) return made.apply(self, args)
+      const row = (C.passes[`${kind} ${fold(args[0]?.label)}`] ??= { n: 0, draws: 0, indirect: 0, verts: 0, binds: 0, pipelines: 0, buffers: 0, other: 0, gpuNs: 0, timed: 0, own: 0 })
+      row.n++
+      let descriptor = args[0]
+      if (descriptor?.timestampWrites) row.own++
+      else {
+        const t = timerOf(self)
+        if (t && t.rows.length < PASSES) {
+          const i = t.rows.length
+          t.rows.push(row)
+          descriptor = { ...descriptor, timestampWrites: { querySet: t.set, beginningOfPassWriteIndex: i * 2, endOfPassWriteIndex: i * 2 + 1 } }
+        }
       }
+      const pass = made.call(self, descriptor)
+      passOf.set(pass, row)
       return pass
     })
+  }
+  wrap(g.GPUCommandEncoder?.prototype, 'finish', (self, args, made) => {
+    const t = timedOf.get(self)
+    if (t?.rows.length) {
+      self.resolveQuerySet(t.set, 0, t.rows.length * 2, t.resolve, 0)
+      self.copyBufferToBuffer(t.resolve, 0, t.read, 0, t.rows.length * 16)
+    }
+    const buffer = made.apply(self, args)
+    if (t) { timedOf.delete(self); if (t.rows.length) timedOf.set(buffer, t); else t.pool.push(t) }
+    return buffer
+  })
+  const readTimes = (t) => {
+    const rows = t.rows.slice()
+    t.read.mapAsync(GPUMapMode.READ, 0, rows.length * 16).then(() => {
+      const ns = new BigInt64Array(t.read.getMappedRange(0, rows.length * 16))
+      for (let i = 0; i < rows.length; i++) {
+        const took = Number(ns[i * 2 + 1] - ns[i * 2])
+        // (A pass the GPU ran nothing in reads zero or backwards: left out.)
+        if (took > 0 && took < 1e9) { rows[i].gpuNs += took; rows[i].timed++ }
+      }
+      t.read.unmap()
+      t.pool.push(t)
+    }).catch(() => {})
   }
   const counted = (proto, names, field, also) => {
     for (const name of names) {
@@ -67,16 +134,22 @@ export function censusScript() {
     if (on()) { const row = (C.writes[`texture ${fold(args[0]?.texture?.label)}`] ??= { n: 0, bytes: 0 }); row.n++; row.bytes += args[1]?.byteLength ?? 0 }
     return made.apply(self, args)
   })
-  wrap(g.GPUQueue?.prototype, 'submit', (self, args, made) => { if (on()) C.submits++; return made.apply(self, args) })
+  wrap(g.GPUQueue?.prototype, 'submit', (self, args, made) => {
+    if (on()) C.submits++
+    const out = made.apply(self, args)
+    for (const buffer of args[0] ?? []) { const t = timedOf.get(buffer); if (t) { timedOf.delete(buffer); readTimes(t) } }
+    return out
+  })
   // Things made while frames pass (a bind group or a buffer a frame is a command and a driver object a frame).
   for (const name of ['createBindGroup', 'createBuffer', 'createTexture']) {
     wrap(g.GPUDevice?.prototype, name, (self, args, made) => {
-      if (on()) { const key = `${name} ${fold(args[0]?.label)}`; C.made[key] = (C.made[key] ?? 0) + 1 }
+      if (on() && !String(args[0]?.label).startsWith('census')) { const key = `${name} ${fold(args[0]?.label)}`; C.made[key] = (C.made[key] ?? 0) + 1 }
       return made.apply(self, args)
     })
   }
   for (const name of ['copyBufferToBuffer', 'copyBufferToTexture', 'copyTextureToBuffer', 'copyTextureToTexture', 'clearBuffer', 'resolveQuerySet']) {
-    wrap(g.GPUCommandEncoder?.prototype, name, (self, args, made) => { if (on()) C.copies++; return made.apply(self, args) })
+    // (The census's own resolve and read-back copy are not the page's.)
+    wrap(g.GPUCommandEncoder?.prototype, name, (self, args, made) => { if (on() && args[0]?.label !== 'census' && args[0]?.label !== 'census-resolve') C.copies++; return made.apply(self, args) })
   }
 }
 
@@ -92,6 +165,8 @@ export function summarizeCensus(census, frames) {
     name, aFrame: r1(p.n / f), draws: r1(p.draws / f), indirect: r1(p.indirect / f), verts: Math.round(p.verts / f),
     binds: r1(p.binds / f), pipelines: r1(p.pipelines / f), buffers: r1(p.buffers / f),
     commands: r1((p.n * 2 + p.draws + p.binds + p.pipelines + p.buffers + p.other) / f),
+    // The GPU's time in it a frame: its mean where timed, times how often it runs a frame. null: the page times it itself, or nothing does.
+    gpuMs: p.timed ? Math.round((p.gpuNs / p.timed / 1e6) * (p.n / f) * 100) / 100 : null, own: (p.own ?? 0) > 0,
   })).sort((a, b) => b.commands - a.commands)
   const writes = Object.entries(census?.writes ?? {}).map(([name, w]) => ({ name, aFrame: r1(w.n / f), bytes: Math.round(w.bytes / f) })).sort((a, b) => b.aFrame - a.aFrame)
   const made = Object.entries(census?.made ?? {}).map(([name, n]) => ({ name, aFrame: r1(n / f) })).filter((m) => m.aFrame >= 0.1).sort((a, b) => b.aFrame - a.aFrame)
@@ -101,6 +176,7 @@ export function summarizeCensus(census, frames) {
     writes: r1(sum(writes, 'aFrame')), writeBytes: Math.round(sum(writes, 'bytes')), made: r1(sum(made, 'aFrame')),
     submits: r1((census?.submits ?? 0) / f), copies: r1((census?.copies ?? 0) / f),
   }
+  totals.gpuMs = Math.round(passes.reduce((n, p) => n + (p.gpuMs ?? 0), 0) * 100) / 100
   totals.commands = Math.round(sum(passes, 'commands') + totals.writes + totals.made + totals.submits + totals.copies)
   return { frames, totals, passes, writes, made }
 }
@@ -109,6 +185,13 @@ export function summarizeCensus(census, frames) {
 export function sayCensus(s, { top = 14 } = {}) {
   const t = s.totals
   const lines = [`  what a frame asks of the GPU (over ${s.frames} frames): ${t.commands} commands · ${t.passes} passes · ${t.draws} draws · ${t.verts.toLocaleString('en-US')} vertices · ${t.binds} bind-group sets · ${t.writes} buffer and texture writes (${t.writeBytes.toLocaleString('en-US')} bytes) · ${t.made} things made · ${t.submits} submits`]
+  const timed = s.passes.filter((p) => p.gpuMs !== null).sort((a, b) => b.gpuMs - a.gpuMs)
+  if (timed.length) {
+    lines.push(`    the GPU's time in the passes the page does not time itself, ms a frame (${t.gpuMs} in all; passes may overlap on a tile-based GPU):`)
+    lines.push(`      ${timed.slice(0, 24).map((p) => `${p.name} ${p.gpuMs}`).join(' · ')}`)
+    const own = s.passes.filter((p) => p.own).map((p) => p.name)
+    if (own.length) lines.push(`      timed by the page itself (its GPU clock): ${own.join(', ')}`)
+  }
   lines.push('    passes, by commands a frame:')
   for (const p of s.passes.slice(0, top)) lines.push(`      ${p.name}: ${p.commands} commands (${p.aFrame} a frame · ${p.draws} draws${p.indirect ? `, ${p.indirect} indirect` : ''} · ${p.verts.toLocaleString('en-US')} vertices · ${p.binds} bind groups · ${p.pipelines} pipelines · ${p.buffers} vertex/index buffers)`)
   if (s.passes.length > top) lines.push(`      and ${s.passes.length - top} more passes, ${r1(s.passes.slice(top).reduce((n, p) => n + p.commands, 0))} commands`)

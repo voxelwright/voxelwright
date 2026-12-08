@@ -137,6 +137,19 @@ await context.addInitScript((LAPS) => {
     }
   }
   const g = globalThis
+  // What the GPU refused (a validation error, memory, a lost device): a page whose commands are refused draws nothing
+  // and its frames come fast, so such a run is not judged.
+  G.gpuErrors = []
+  const asked = g.GPUAdapter?.prototype?.requestDevice
+  if (asked) {
+    g.GPUAdapter.prototype.requestDevice = function () {
+      return asked.apply(this, arguments).then((device) => {
+        device?.addEventListener?.('uncapturederror', (e) => { if (G.gpuErrors.length < 8) G.gpuErrors.push(String(e.error?.message ?? e.error).slice(0, 300)) })
+        device?.lost?.then((lost) => { if (lost.reason !== 'destroyed' && G.gpuErrors.length < 8) G.gpuErrors.push(`device lost: ${String(lost.message).slice(0, 200)}`) })
+        return device
+      })
+    }
+  }
   hold('queue', g.GPUQueue?.prototype, ['copyExternalImageToTexture', 'writeBuffer', 'writeTexture', 'submit'])
   hold('device', g.GPUDevice?.prototype, ['createShaderModule', 'createRenderPipeline', 'createComputePipeline', 'createTexture', 'createBuffer', 'createBindGroup'])
   hold('canvas', g.GPUCanvasContext?.prototype, ['getCurrentTexture', 'configure'])
@@ -227,7 +240,7 @@ try {
     await page.evaluate(() => { globalThis.__play.on = true; globalThis.__play.lastSample = performance.now() })
     await page.waitForTimeout(seconds * 1000)
   }
-  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { gaps: G.gaps, samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, governor: globalThis.engine.governor ?? null } })
+  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { gaps: G.gaps, samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, gpuErrors: G.gpuErrors, governor: globalThis.engine.governor ?? null } })
   const traced = trace ? await trace.stop() : null
   if (chromeTrace) { mkdirSync(dirname(chromeTrace), { recursive: true }); writeFileSync(chromeTrace, await browser.stopTracing()); console.log(`kept ${chromeTrace}`) }
   const peersAtEnd = peers()
@@ -328,6 +341,9 @@ try {
   } else if (chase && chase.driverWorstMs > DRIVER_TICK_MS) {
     console.error(`\nVOID: the check's own driver held the page's thread for ${chase.driverWorstMs} ms in one tick (over ${DRIVER_TICK_MS} ms): the timings include the check. Fix the driver (scenarios.mjs runHighSpeedDriveBeat).`)
     code = 2
+  } else if (got.gpuErrors?.length) {
+    console.error(`\nFAILED: nothing was judged\n  the GPU refused the page's commands ${got.gpuErrors.length} time(s), so its frames are not the game's: ${got.gpuErrors[0]}`)
+    code = 3
   } else if (pageErrors.length) {
     console.error(`\nFAILED\n  page errors: ${pageErrors.join(' | ')}`)
     code = 1
