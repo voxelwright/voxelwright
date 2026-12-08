@@ -197,7 +197,7 @@ check('every default letter binding in actions.ts is declared in keys.ts', () =>
 check('actions.ts formats glyphs across keyboard, touch, and gamepad', () => {
   const store = createActions(memStorage())
   assert.equal(store.glyph('interact', 'keyboard'), 'E')
-  assert.equal(store.glyph('interact', 'pad'), '—')
+  assert.equal(store.glyph('interact', 'pad'), 'Y')
   assert.equal(store.glyph('interact', 'touch'), 'Act')
   assert.equal(store.glyph('vehicle', 'keyboard'), 'F')
   assert.equal(store.glyph('vehicle', 'pad'), 'Y')
@@ -231,21 +231,29 @@ check('actions.ts rebinds, swaps same-scope conflicts, persists, and resets clea
   // Foot and drive scopes do not conflict (including special in foot vs lookBack in drive, both KeyX).
   assert.equal(store.codeOf('special'), 'KeyX')
   assert.equal(store.codeOf('lookBack'), 'KeyX')
-  const cross = store.rebind('radio', 'KeyW')
+  const cross = store.rebind('radio', 'KeyG')
   assert.equal(cross.ok, true)
   assert.equal(cross.swappedWith, undefined)
-  assert.equal(store.codeOf('moveForward'), 'KeyW')
+  assert.equal(store.codeOf('grab'), 'KeyG')
   const crossLook = store.rebind('lookBack', 'KeyB')
   assert.equal(crossLook.ok, true)
   assert.equal(crossLook.swappedWith, undefined)
   assert.equal(store.codeOf('fly'), 'KeyB')
   store.reset('lookBack')
 
+  // `both` scope conflicts and swaps with `drive` (moveForward vs headlights).
+  const bothSwap = store.rebind('moveForward', 'KeyL')
+  assert.deepEqual(bothSwap, { ok: true, swappedWith: 'headlights' })
+  assert.equal(store.codeOf('moveForward'), 'KeyL')
+  assert.equal(store.codeOf('headlights'), 'KeyW')
+  store.reset('moveForward')
+  store.reset('headlights')
+
   // Persists across reload.
   const reloaded = createActions(storage)
   assert.equal(reloaded.codeOf('jump'), 'KeyC')
   assert.equal(reloaded.codeOf('crouch'), 'Space')
-  assert.equal(reloaded.codeOf('radio'), 'KeyW')
+  assert.equal(reloaded.codeOf('radio'), 'KeyG')
 
   // Reset single & reset all remove stored blob cleanly.
   store.reset('radio')
@@ -402,10 +410,25 @@ check('actions.ts batch(fn) fires onChange once for multiple dynamic registratio
   })
   assert.equal(changes, 1)
   assert.equal(store.dynamicList().length, 3)
+
+  // Re-registering an identical DynamicActionSpec (directly or inside batch) skips emitting onChange.
+  const u1Same = store.registerDynamic({ id: 'offer:batch/one', label: 'One', defaultCode: 'KeyY', scope: 'foot' })
+  let u2Same = () => {}
+  let u3Same = () => {}
+  store.batch(() => {
+    u2Same = store.registerDynamic({ id: 'offer:batch/two', label: 'Two', defaultCode: 'KeyZ', scope: 'foot' })
+    u3Same = store.registerDynamic({ id: 'offer:batch/three', label: 'Three', defaultCode: 'KeyU', scope: 'foot' })
+  })
+  assert.equal(changes, 1)
+  assert.equal(store.dynamicList().length, 3)
+
   store.batch(() => {
     u1()
+    u1Same()
     u2()
+    u2Same()
     u3()
+    u3Same()
   })
   assert.equal(changes, 2)
   assert.deepEqual(store.dynamicList(), [])

@@ -137,6 +137,7 @@ check(lk0x === 0 && lk0y === 0 && approx(lk1x, 1) && approx(lk1y, 0), 'lookCurve
   const target = new EventTarget()
   let nowMs = 1000
   let mounted = true
+  let nearVehicle = false
   let textMode = false
   let firearmEquipped = false
   let currentPads = []
@@ -150,6 +151,7 @@ check(lk0x === 0 && lk0y === 0 && approx(lk1x, 1) && approx(lk1y, 0), 'lookCurve
     reducedMotion: () => false,
     now: () => nowMs,
     isMounted: () => mounted,
+    isNearVehicle: () => nearVehicle,
     isText: () => textMode,
     hasFirearm: () => firearmEquipped,
     key: (code) => keysFired.push(code),
@@ -291,6 +293,35 @@ check(lk0x === 0 && lk0y === 0 && approx(lk1x, 1) && approx(lk1y, 0), 'lookCurve
   currentPads = [makePad({ buttons: { 2: true } }).pad]
   gp.poll(1 / 60)
   check(keysFired.includes('KeyR') && usesFired === 0, 'on-foot X edge-triggers KeyR reload when firearm is equipped')
+
+  // Y (button 3) fires KeyE (interact) when !mounted && !isNearVehicle(), and KeyF (vehicle) when mounted || isNearVehicle().
+  currentPads = [makePad({ buttons: {} }).pad]
+  gp.poll(1 / 60)
+  keysFired.length = 0
+  nearVehicle = false
+  currentPads = [makePad({ buttons: { 3: true } }).pad]
+  gp.poll(1 / 60)
+  check(keysFired.includes('KeyE') && !keysFired.includes('KeyF'), 'on-foot Y fires KeyE (interact) when !isNearVehicle()')
+
+  currentPads = [makePad({ buttons: {} }).pad]
+  gp.poll(1 / 60)
+  keysFired.length = 0
+  nearVehicle = true
+  currentPads = [makePad({ buttons: { 3: true } }).pad]
+  gp.poll(1 / 60)
+  check(keysFired.includes('KeyF') && !keysFired.includes('KeyE'), 'on-foot Y fires KeyF (vehicle) when isNearVehicle()')
+
+  currentPads = [makePad({ buttons: {} }).pad]
+  gp.poll(1 / 60)
+  keysFired.length = 0
+  nearVehicle = false
+  mounted = true
+  currentPads = [makePad({ buttons: { 3: true } }).pad]
+  gp.poll(1 / 60)
+  check(keysFired.includes('KeyF') && !keysFired.includes('KeyE'), 'mounted Y fires KeyF (vehicle) when !isNearVehicle()')
+  mounted = false
+  currentPads = [makePad({ buttons: {} }).pad]
+  gp.poll(1 / 60)
 
   // Entering a vehicle while holding RT suppresses driveAxes.go until RT is released.
   currentPads = [makePad({ buttons: { 7: 0.9 } }).pad]

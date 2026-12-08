@@ -443,7 +443,8 @@ export function input(
   const runAlways = (code: string, e: KeyboardEvent): boolean => {
     const set = everywhere.get(code)
     if (!set) return false
-    for (const fn of [...set]) if (fn(e) === true) return true
+    const list = [...set]
+    for (let i = list.length - 1; i >= 0; i--) if (list[i](e) === true) return true
     return false
   }
   let mousePrefs = loadMousePrefs(storage)
@@ -595,6 +596,7 @@ export function input(
     secondary,
     hasFirearm: () => hasFirearmFn?.() ?? false,
     isMounted: () => live('mounted'),
+    isNearVehicle: () => live('beside') || live('take'),
     isText: () => !!top()?.text,
     nav,
     touched: () => used('pad'),

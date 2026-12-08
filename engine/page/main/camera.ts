@@ -262,10 +262,9 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     use: () => own.use(),
     key: (code, e) => {
       if (handleRadioKey(code, e)) return true
-      if (own.actionKey?.(code, e)) return true
       const act = own.keys.get(code)
-      act?.()
-      return !!act
+      if (act) { act(); return true }
+      return !!own.actionKey?.(code, e)
     },
     wheel: (deltaY) => {
       speed = Math.max(1, Math.min(400, speed * (deltaY < 0 ? 1.25 : 0.8)))

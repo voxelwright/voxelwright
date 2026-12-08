@@ -32,7 +32,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Switch between walking and flying | B | Fly / Walk key | D-pad down |
 | Camera behind you or in your head | V | - | R3 |
 | Get in a car (parked or traffic) | F, beside it | Tap its cue | Y / Triangle |
-| Use an egg's thing | E, beside it | Tap its cue | - |
+| Use an egg's thing | E, beside it | Tap its cue | Y / Triangle (when not beside a car) |
 | Summon a sports coupe | G (not in a shared world, when not facing an NPC) | - | - |
 | Greet, antagonize, defuse or intercept an NPC (within 6 m ahead) | G (Greet), H (Antagonize), F (Defuse after antagonism, or Intercept an active witness) | Tap the contextual prompt buttons | - |
 | **Flying** | | | |
@@ -86,7 +86,7 @@ The desktop weapon wheel groups tools into six default slots — **Pistols** (`S
 | Open the billboard ahead | O | Tap the board | - |
 | Pull up or stow the smartphone (DoorSmash & apps) | Up Arrow, or P (solo) | Tap the Phone button | D-pad up |
 | Open Quick Menu (World & Sandbox actions) | K | - | D-pad right (on foot) |
-| Interact with doors, stores, eggs, and world prompts (enter a store or restaurant, grab aisle item, or deliver) | E, beside a prompt, at the shelf or drop-off, or within 3.5 m of a store's front while looking at its door (the cue shows only then) | Tap its cue | - |
+| Interact with doors, stores, eggs, and world prompts (enter a store or restaurant, grab aisle item, or deliver) | E, beside a prompt, at the shelf or drop-off, or within 3.5 m of a store's front while looking at its door (the cue shows only then) | Tap its cue | Y / Triangle (when not beside a car) |
 | Back to the first view | Backquote (under Esc) | Back to the view, in settings | - |
 | Hour back or forward 30 minutes | [ and ] | Hour fader, in settings | - |
 | Rain on or off | - (World & Sky in settings) | Rain, in settings | - |

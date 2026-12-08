@@ -1939,7 +1939,7 @@ export function playHud(o: {
   let quickOpen = false
   let quickPrevFocus: HTMLElement | null = null
   let leaveQuick: (() => void) | null = null
-  let quickHold: { hands: Hands; offer: Offer; timer?: ReturnType<typeof setTimeout> } | null = null
+  let quickHold: { hands: Hands; offer: Offer; timer?: ReturnType<typeof setTimeout>; unbindPointer?: () => void } | null = null
   let lastQuickOffersSig = ''
   let lastQuickWorldSig = ''
 
@@ -2022,6 +2022,10 @@ export function playHud(o: {
     const heldOffer = quickHold
     quickHold = null
     if (heldOffer.timer !== undefined) clearTimeout(heldOffer.timer)
+    heldOffer.unbindPointer?.()
+    for (const el of qmOffersHost.querySelectorAll<HTMLElement>('.qm-offer[aria-pressed="true"]')) {
+      el.removeAttribute('aria-pressed')
+    }
     heldOffer.hands.do(heldOffer.offer, 'up')
   }
 
@@ -2082,6 +2086,9 @@ export function playHud(o: {
       tag.textContent = offer.hold ? 'Hold' : 'Tap'
       b.append(main, tag)
       if (offer.hold) {
+        if (quickHold?.offer.rule === offer.rule && quickHold?.offer.id === offer.id) {
+          b.setAttribute('aria-pressed', 'true')
+        }
         b.addEventListener('pointerdown', (e) => {
           if (e.button !== 0 && e.pointerType === 'mouse') return
           e.preventDefault()
@@ -2089,12 +2096,24 @@ export function playHud(o: {
           endQuickHold()
           const cur = resolveHands()
           if (!cur) return
-          quickHold = { hands: cur, offer }
+          const pointerId = e.pointerId
+          const onWinPointerEnd = (ev: PointerEvent) => {
+            if (ev.pointerId !== pointerId) return
+            if (quickHold?.offer === offer && quickHold.timer === undefined) endQuickHold()
+          }
+          addEventListener('pointerup', onWinPointerEnd, true)
+          addEventListener('pointercancel', onWinPointerEnd, true)
+          const unbindPointer = () => {
+            removeEventListener('pointerup', onWinPointerEnd, true)
+            removeEventListener('pointercancel', onWinPointerEnd, true)
+          }
+          quickHold = { hands: cur, offer, unbindPointer }
           b.setAttribute('aria-pressed', 'true')
           cur.do(offer, 'down')
         })
         for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
           b.addEventListener(ev, () => {
+            if (ev === 'lostpointercapture' && !b.isConnected) return
             b.removeAttribute('aria-pressed')
             if (quickHold?.offer === offer && quickHold.timer === undefined) endQuickHold()
           })
@@ -2107,12 +2126,11 @@ export function playHud(o: {
           endQuickHold()
           cur.do(offer, 'down')
           b.setAttribute('aria-pressed', 'true')
-          const timer = setTimeout(() => {
-            b.removeAttribute('aria-pressed')
-            if (quickHold?.timer === timer) quickHold = null
-            cur.do(offer, 'up')
+          const hold: NonNullable<typeof quickHold> = { hands: cur, offer }
+          hold.timer = setTimeout(() => {
+            if (quickHold === hold) endQuickHold()
           }, 160)
-          quickHold = { hands: cur, offer, timer }
+          quickHold = hold
         })
       } else {
         b.addEventListener('click', () => {

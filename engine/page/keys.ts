@@ -12,7 +12,7 @@ export const OWN: Readonly<Record<string, string>> = {
   KeyQ: 'the wand in hand; open radio while driving',
   KeyX: 'what the wand shares; in a race, its special ability; look back (driving)',
   KeyG: 'pick up and put down', KeyT: 'throw what is held; with nothing held, stop time and hold to wind it back',
-  KeyB: 'on foot or flying', KeyP: 'phone (solo); portal (shared)',
+  KeyB: 'on foot or flying', KeyK: 'quick menu', KeyP: 'the portal (shared worlds); phone in solo SF',
   // On foot V is the eye's, and the foot's mode is put over the offers whenever the body is taken up again (after a
   // ride, through the portal): an offer on V worked or not by what the person had done since the page opened.
   KeyV: 'where the eye rides, on foot or driving',
@@ -30,8 +30,7 @@ export const YIELDED: Readonly<Record<string, string>> = {
   KeyR: 'reload equipped firearm; repair while driving; restart while a race runs',
   KeyF: 'enter / exit vehicle; defuse / intercept NPC; free roam from a race finish card',
   KeyH: 'antagonize NPC (on foot); horn (driving)',
-  KeyK: 'world / sandbox quick menu',
-  KeyL: 'headlights (driving); shadows',
+  KeyL: 'headlights while driving',
   KeyN: 'radio on foot; the next course from a race\'s finish card',
   KeyI: 'toggle Studio IDE (Cmd/Ctrl+Shift+I)',
 }

@@ -92,6 +92,8 @@ export interface GamepadOptions {
   hasFirearm?(): boolean
   /** Whether the player is currently riding/driving a vehicle (`mounted` mode). */
   isMounted?(): boolean
+  /** Whether the player is near a vehicle (`beside` or `take` mode) so Y enters instead of interacting. */
+  isNearVehicle?(): boolean
   /** Whether a text input mode is active (suppresses gamepad actions). */
   isText?(): boolean
   /** A menu button pressed (asked even in a text mode). True if a menu took it: that button then does nothing in play
@@ -438,8 +440,8 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       const eLeft = edge(14)
       const eRight = edge(15)
 
-      // Enter/exit vehicle (Y/Triangle -> vehicle)
-      if (eY) fireKey(actions.codeOf('vehicle'))
+      // Enter/exit vehicle when mounted or near a vehicle; otherwise interact (Y/Triangle)
+      if (eY) fireKey(actions.codeOf(mounted || options.isNearVehicle?.() ? 'vehicle' : 'interact'))
       // Driver seat / camera view (R3 -> cameraView)
       if (eR3) fireKey(actions.codeOf('cameraView'))
       // Phone (D-pad Up -> phone) in both foot & mounted

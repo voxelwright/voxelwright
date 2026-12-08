@@ -15,8 +15,8 @@ export interface ActionSpec {
   readonly group: ActionGroup
   /** Physical KeyboardEvent.code (layout-independent). */
   readonly defaultCode: string
-  /** Optional conflict scope: `'foot'` and `'fly'` conflict with each other and `'global'`; `'drive'` conflicts with `'drive'` and `'global'`. */
-  readonly scope: 'global' | 'foot' | 'drive' | 'fly'
+  /** Optional conflict scope: `'foot'` and `'fly'` conflict with each other and `'global'`; `'drive'` conflicts with `'drive'` and `'global'`; `'both'` conflicts with all scopes. */
+  readonly scope: 'global' | 'both' | 'foot' | 'fly' | 'drive'
   /** Whether Settings exposes this action for player rebinding. */
   readonly rebindable: boolean
   /** Default gamepad button label shown when `device === 'pad'`. */
@@ -27,12 +27,12 @@ export interface ActionSpec {
 
 export const DEFAULT_ACTIONS = [
   // Movement
-  { id: 'moveForward', label: 'Move forward', group: 'move', defaultCode: 'KeyW', scope: 'foot', rebindable: true, pad: 'LS ↑', touch: 'Stick' },
-  { id: 'moveBack', label: 'Move back', group: 'move', defaultCode: 'KeyS', scope: 'foot', rebindable: true, pad: 'LS ↓', touch: 'Stick' },
-  { id: 'moveLeft', label: 'Move left', group: 'move', defaultCode: 'KeyA', scope: 'foot', rebindable: true, pad: 'LS ←', touch: 'Stick' },
-  { id: 'moveRight', label: 'Move right', group: 'move', defaultCode: 'KeyD', scope: 'foot', rebindable: true, pad: 'LS →', touch: 'Stick' },
-  { id: 'jump', label: 'Jump / Parachute', group: 'move', defaultCode: 'Space', scope: 'foot', rebindable: true, pad: 'A', touch: 'Jump' },
-  { id: 'crouch', label: 'Descend / Crouch', group: 'move', defaultCode: 'KeyC', scope: 'foot', rebindable: true, pad: 'B', touch: 'Down' },
+  { id: 'moveForward', label: 'Move forward', group: 'move', defaultCode: 'KeyW', scope: 'both', rebindable: true, pad: 'LS ↑', touch: 'Stick' },
+  { id: 'moveBack', label: 'Move back', group: 'move', defaultCode: 'KeyS', scope: 'both', rebindable: true, pad: 'LS ↓', touch: 'Stick' },
+  { id: 'moveLeft', label: 'Move left', group: 'move', defaultCode: 'KeyA', scope: 'both', rebindable: true, pad: 'LS ←', touch: 'Stick' },
+  { id: 'moveRight', label: 'Move right', group: 'move', defaultCode: 'KeyD', scope: 'both', rebindable: true, pad: 'LS →', touch: 'Stick' },
+  { id: 'jump', label: 'Jump / Parachute', group: 'move', defaultCode: 'Space', scope: 'both', rebindable: true, pad: 'A', touch: 'Jump' },
+  { id: 'crouch', label: 'Descend / Crouch', group: 'move', defaultCode: 'KeyC', scope: 'both', rebindable: true, pad: 'B', touch: 'Down' },
   { id: 'sprint', label: 'Sprint / Boost', group: 'move', defaultCode: 'ShiftLeft', scope: 'global', rebindable: true, pad: 'L3', touch: 'Boost' },
   { id: 'fly', label: 'Toggle fly', group: 'move', defaultCode: 'KeyB', scope: 'foot', rebindable: true, pad: 'D-pad ↓', touch: 'Fly' },
   { id: 'cameraView', label: 'Switch camera', group: 'move', defaultCode: 'KeyV', scope: 'global', rebindable: true, pad: 'R3', touch: 'View' },
@@ -41,14 +41,14 @@ export const DEFAULT_ACTIONS = [
   { id: 'toolWheel', label: 'Tool wheel (hold) / Swap (tap)', group: 'tools', defaultCode: 'Tab', scope: 'global', rebindable: true, pad: 'LB', touch: 'Tools' },
   { id: 'makeBar', label: 'Open Make bar', group: 'tools', defaultCode: 'Enter', scope: 'global', rebindable: false, pad: '—', touch: 'Make' },
   { id: 'wand', label: 'Equip wand', group: 'tools', defaultCode: 'KeyQ', scope: 'foot', rebindable: true, pad: '—', touch: 'Wand' },
-  { id: 'special', label: 'Wand share / Race ability', group: 'tools', defaultCode: 'KeyX', scope: 'foot', rebindable: true, pad: '—', touch: 'Power' },
+  { id: 'special', label: 'Wand share / Race ability', group: 'tools', defaultCode: 'KeyX', scope: 'both', rebindable: true, pad: '—', touch: 'Power' },
   { id: 'grab', label: 'Pick up / Put down', group: 'tools', defaultCode: 'KeyG', scope: 'foot', rebindable: true, pad: '—', touch: 'Grab' },
   { id: 'rewind', label: 'Throw / Rewind time', group: 'tools', defaultCode: 'KeyT', scope: 'foot', rebindable: true, pad: 'D-pad ←', touch: 'Rewind' },
   { id: 'reload', label: 'Reload firearm', group: 'tools', defaultCode: 'KeyR', scope: 'foot', rebindable: true, pad: 'X', touch: 'Reload' },
   { id: 'ignite', label: 'Ignite ahead', group: 'tools', defaultCode: 'Semicolon', scope: 'foot', rebindable: true, pad: '—', touch: 'Use' },
 
   // World & Navigation
-  { id: 'interact', label: 'Interact / Door / Store', group: 'world', defaultCode: 'KeyE', scope: 'global', rebindable: true, pad: '—', touch: 'Act' },
+  { id: 'interact', label: 'Interact / Door / Store', group: 'world', defaultCode: 'KeyE', scope: 'global', rebindable: true, pad: 'Y', touch: 'Act' },
   { id: 'phone', label: 'Open phone', group: 'world', defaultCode: 'ArrowUp', scope: 'global', rebindable: true, pad: 'D-pad ↑', touch: 'Phone' },
   { id: 'quickMenu', label: 'Quick menu', group: 'world', defaultCode: 'KeyK', scope: 'global', rebindable: true, pad: 'D-pad →', touch: '—' },
   { id: 'map', label: 'Open SF map', group: 'world', defaultCode: 'KeyM', scope: 'global', rebindable: true, pad: 'View', touch: 'Map' },
@@ -192,7 +192,7 @@ const DYN_PREFIX = 'dyn:'
 
 const isOnFootScope = (s: ActionSpec['scope']): boolean => s === 'foot' || s === 'fly'
 const scopesConflict = (a: ActionSpec['scope'], b: ActionSpec['scope']): boolean =>
-  a === 'global' || b === 'global' || a === b || (isOnFootScope(a) && isOnFootScope(b))
+  a === 'global' || b === 'global' || a === 'both' || b === 'both' || a === b || (isOnFootScope(a) && isOnFootScope(b))
 
 const validateRebindTarget = (
   spec: { readonly label: string; readonly rebindable: boolean } | undefined,
@@ -285,10 +285,22 @@ export function createActions(storage: StorageLike | null = save.prefs): ActionS
     return dynMap.get(id) ?? s.defaultCode
   }
 
-  const registerDynamicEntry = (spec: DynamicActionSpec): ResolvedDynamicActionSpec | null => {
+  const sameDynamicSpec = (a: ResolvedDynamicActionSpec | undefined, b: ResolvedDynamicActionSpec): boolean =>
+    !!a &&
+    a.id === b.id &&
+    a.label === b.label &&
+    a.group === b.group &&
+    a.defaultCode === b.defaultCode &&
+    a.scope === b.scope &&
+    a.rebindable === b.rebindable &&
+    a.pad === b.pad &&
+    a.touch === b.touch
+
+  const registerDynamicEntry = (spec: DynamicActionSpec): { entry: ResolvedDynamicActionSpec; changed: boolean } | null => {
     if (!spec.id || typeof spec.id !== 'string' || !spec.defaultCode || typeof spec.defaultCode !== 'string' || BY_ID.has(spec.id as ActionId)) {
       return null
     }
+    const prev = dynSpecs.get(spec.id)
     const entry: ResolvedDynamicActionSpec = {
       id: spec.id,
       label: spec.label,
@@ -300,10 +312,14 @@ export function createActions(storage: StorageLike | null = save.prefs): ActionS
       touch: spec.touch ?? '—',
     }
     dynSpecs.set(entry.id, entry)
+    let overrideDeleted = false
     if (!entry.rebindable || dynMap.get(entry.id) === entry.defaultCode) {
-      if (dynMap.delete(entry.id)) persist()
+      if (dynMap.delete(entry.id)) {
+        persist()
+        overrideDeleted = true
+      }
     }
-    return entry
+    return { entry, changed: !sameDynamicSpec(prev, entry) || overrideDeleted }
   }
 
   return {
@@ -333,9 +349,14 @@ export function createActions(storage: StorageLike | null = save.prefs): ActionS
       for (const other of conflicts) {
         if (!other.rebindable) return { ok: false, reason: `${formatKeyCode(code)} is reserved for ${other.label}` }
       }
-      for (const dyn of dynSpecs.values()) {
-        if (!dyn.rebindable && scopesConflict(s.scope, dyn.scope) && dynamicCodeOf(dyn.id) === code) {
-          return { ok: false, reason: `${formatKeyCode(code)} is reserved for ${dyn.label}` }
+      for (const other of dynSpecs.values()) {
+        if (scopesConflict(s.scope, other.scope) && dynamicCodeOf(other.id) === code) {
+          return {
+            ok: false,
+            reason: other.rebindable
+              ? `${formatKeyCode(code)} is already bound to ${other.label}`
+              : `${formatKeyCode(code)} is reserved for ${other.label}`,
+          }
         }
       }
       if (conflicts.length > 1) {
@@ -349,7 +370,7 @@ export function createActions(storage: StorageLike | null = save.prefs): ActionS
           if (codeOf(x.id) === prev) return { ok: false, reason: `Rebind ${other.label} first` }
         }
         for (const dyn of dynSpecs.values()) {
-          if (!dyn.rebindable && scopesConflict(other.scope, dyn.scope) && dynamicCodeOf(dyn.id) === prev) {
+          if (scopesConflict(other.scope, dyn.scope) && dynamicCodeOf(dyn.id) === prev) {
             return { ok: false, reason: `Rebind ${other.label} first` }
           }
         }
@@ -374,9 +395,10 @@ export function createActions(storage: StorageLike | null = save.prefs): ActionS
       emit()
     },
     registerDynamic(spec) {
-      const entry = registerDynamicEntry(spec)
-      if (!entry) return () => {}
-      emit()
+      const res = registerDynamicEntry(spec)
+      if (!res) return () => {}
+      const { entry, changed } = res
+      if (changed) emit()
       return () => {
         if (dynSpecs.get(entry.id) === entry) {
           dynSpecs.delete(entry.id)
@@ -388,20 +410,22 @@ export function createActions(storage: StorageLike | null = save.prefs): ActionS
       const owned = new Map<string, ResolvedDynamicActionSpec>()
       batch(() => {
         let changed = false
+        const nextSynced = new Map<string, ResolvedDynamicActionSpec>()
+        for (const spec of specs) {
+          const res = registerDynamicEntry(spec)
+          if (!res) continue
+          nextSynced.set(res.entry.id, res.entry)
+          owned.set(res.entry.id, res.entry)
+          if (res.changed) changed = true
+        }
         for (const [id, entry] of syncedBatch) {
-          if (dynSpecs.get(id) === entry) {
+          if (!nextSynced.has(id) && dynSpecs.get(id) === entry) {
             dynSpecs.delete(id)
             changed = true
           }
         }
         syncedBatch.clear()
-        for (const spec of specs) {
-          const entry = registerDynamicEntry(spec)
-          if (!entry) continue
-          syncedBatch.set(entry.id, entry)
-          owned.set(entry.id, entry)
-          changed = true
-        }
+        for (const [id, entry] of nextSynced) syncedBatch.set(id, entry)
         if (changed) emit()
       })
       return () => {

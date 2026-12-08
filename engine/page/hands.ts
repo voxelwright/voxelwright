@@ -144,6 +144,7 @@ export function hands(far: Link | null, keys: Input, over: Hud, aim: () => { fro
     // letters the page never listens for (keys.ts). Overflow offers past FREE keep code === '' so they remain
     // clickable in the offers panel, aimable on the wand, and accessible via Quick Menu.
     const mine = all.filter((o) => o.to === null || o.to.includes(far.me)), taken = new Set<string>()
+    for (const code of Object.values(actions.dynamicOverrides())) taken.add(code)
     const next: Offered[] = []
     for (const o of mine) if (o.key && !taken.has(o.key)) { taken.add(o.key); next.push({ ...o, code: o.key }) } else next.push({ ...o, code: '' })
     for (const o of next) if (!o.code) { o.code = FREE.find((k) => !taken.has(k)) ?? ''; taken.add(o.code) }
