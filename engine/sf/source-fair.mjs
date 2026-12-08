@@ -34,6 +34,9 @@ export const SOURCE_FAIR_DEFAULTS = Object.freeze({
   ball: Object.freeze({ cell: 0.5, radius: 3, sigmaDeg: 12, passes: 2, tangentShare: 0.35 }),
 })
 
+/** Seam fairing's defaults in posed fine cells (about 2.5 cm): see `seamFairNormals`. */
+export const SEAM_FAIR_DEFAULTS = Object.freeze({ tensorRadius: 0.3, minTurn: 0.02, tensorRounds: 8, iterations: 40, sharpness: 8, plane: 0.5 })
+
 // ── GLB container ──
 
 export function parseGlb(bytes) {
@@ -196,6 +199,152 @@ export function ballFilterNormals(positions, normals, active, { cell, radius, si
     cur = out
   }
   return cur
+}
+
+/** Vertex ids bucketed on a grid of `size` (CSR over a hashed table); `near(x, y, z, fn)` visits the 27 buckets around. */
+function vertexGrid(positions, size) {
+  const n = positions.length / 3, bits = 21, mask = (1 << bits) - 1, key = new Int32Array(n), count = new Int32Array((1 << bits) + 1)
+  const hash = (x, y, z) => (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & mask
+  for (let i = 0; i < n; i++) count[(key[i] = hash(Math.floor(positions[i * 3] / size), Math.floor(positions[i * 3 + 1] / size), Math.floor(positions[i * 3 + 2] / size))) + 1]++
+  for (let b = 0; b < 1 << bits; b++) count[b + 1] += count[b]
+  const fill = count.slice(0, 1 << bits), ids = new Int32Array(n)
+  for (let i = 0; i < n; i++) ids[fill[key[i]]++] = i
+  return (x, y, z, fn) => {
+    const bx = Math.floor(x / size), by = Math.floor(y / size), bz = Math.floor(z / size)
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const h = hash(bx + dx, by + dy, bz + dz)
+      for (let e = count[h]; e < count[h + 1]; e++) fn(ids[e])
+    }
+  }
+}
+
+/**
+ * Seam fairing (#951): generated panel gaps and lamp borders are grooves whose walls wander a millimetre or two along
+ * their length, which clear coat reflects as rippled bright lines. A real gap is a smooth curve, so its across-gap
+ * normal profile slides along it unchanged. Per vertex, the covariance of normal differences within `tensorRadius`
+ * says which way the normals turn (the across direction) and how much (a seam where the mean squared difference is
+ * over `minTurn`); the covariances are averaged over `tensorRounds` one-ring rounds, so the seam's direction comes from
+ * a few centimetres of it and does not follow the wobble. Then `iterations` rounds of one-ring diffusion move each
+ * seam vertex's normal toward the neighbours that lie along the seam (weight `cos^sharpness` of the edge's angle to
+ * the seam direction, within `plane` of the tangent plane) and none from across it, so the groove's profile and the
+ * gap stay while its wobble along the seam averages out. Every vertex is read (seams are mostly dark trim, outside the
+ * paint mask). Units are the positions' (posed fine cells).
+ */
+export function seamFairNormals(positions, normals, rings, { tensorRadius, minTurn, tensorRounds, iterations, sharpness, plane, moveCells = 0, indices = null }) {
+  const n = positions.length / 3, { off, ring } = rings
+  const near = vertexGrid(positions, tensorRadius), r2 = tensorRadius * tensorRadius
+  let C = new Float32Array(n * 6)
+  for (let i = 0; i < n; i++) {
+    const px = positions[i * 3], py = positions[i * 3 + 1], pz = positions[i * 3 + 2]
+    const nx = normals[i * 3], ny = normals[i * 3 + 1], nz = normals[i * 3 + 2]
+    let cxx = 0, cxy = 0, cxz = 0, cyy = 0, cyz = 0, czz = 0, w = 0
+    near(px, py, pz, (j) => {
+      const ex = positions[j * 3] - px, ey = positions[j * 3 + 1] - py, ez = positions[j * 3 + 2] - pz
+      if (ex * ex + ey * ey + ez * ez > r2) return
+      if (nx * normals[j * 3] + ny * normals[j * 3 + 1] + nz * normals[j * 3 + 2] < 0) return
+      const ux = normals[j * 3] - nx, uy = normals[j * 3 + 1] - ny, uz = normals[j * 3 + 2] - nz
+      cxx += ux * ux; cxy += ux * uy; cxz += ux * uz; cyy += uy * uy; cyz += uy * uz; czz += uz * uz; w++
+    })
+    if (w) C.set([cxx / w, cxy / w, cxz / w, cyy / w, cyz / w, czz / w], i * 6)
+  }
+  for (let round = 0; round < tensorRounds; round++) {
+    const D = Float32Array.from(C)
+    for (let i = 0; i < n; i++) {
+      const d = off[i + 1] - off[i] + 1
+      for (let k = 0; k < 6; k++) {
+        let s = C[i * 6 + k]
+        for (let e = off[i]; e < off[i + 1]; e++) s += C[ring[e] * 6 + k]
+        D[i * 6 + k] = s / d
+      }
+    }
+    C = D
+  }
+  // The along-seam direction per seam vertex (zero elsewhere): n x (top eigenvector in the tangent plane).
+  const T = new Float32Array(n * 3)
+  let seams = 0
+  for (let i = 0; i < n; i++) {
+    const [cxx, cxy, cxz, cyy, cyz, czz] = C.subarray(i * 6, i * 6 + 6)
+    if (cxx + cyy + czz < minTurn) continue
+    let ax = 1, ay = 0.7, az = 0.4
+    for (let k = 0; k < 16; k++) {
+      const qx = cxx * ax + cxy * ay + cxz * az, qy = cxy * ax + cyy * ay + cyz * az, qz = cxz * ax + cyz * ay + czz * az
+      const l = Math.hypot(qx, qy, qz) || 1
+      ax = qx / l; ay = qy / l; az = qz / l
+    }
+    const nx = normals[i * 3], ny = normals[i * 3 + 1], nz = normals[i * 3 + 2]
+    const tx = ny * az - nz * ay, ty = nz * ax - nx * az, tz = nx * ay - ny * ax, l = Math.hypot(tx, ty, tz)
+    if (l < 0.3) continue
+    T[i * 3] = tx / l; T[i * 3 + 1] = ty / l; T[i * 3 + 2] = tz / l
+    seams++
+  }
+  let a = Float32Array.from(normals), b = Float32Array.from(normals)
+  let moved = null
+  if (moveCells > 0 && indices) {
+    // Straighten the groove itself: seam vertices move toward their along-seam neighbours (capped at moveCells), then
+    // take area-weighted face normals of the moved surface, which the normal diffusion below smooths along the seam.
+    const P = Float32Array.from(positions), Q = Float32Array.from(positions)
+    for (let it = 0; it < iterations; it++) {
+      for (let i = 0; i < n; i++) {
+        const tx = T[i * 3], ty = T[i * 3 + 1], tz = T[i * 3 + 2]
+        if (!tx && !ty && !tz) continue
+        let sx = 0, sy = 0, sz = 0, sw = 0
+        for (let e = off[i]; e < off[i + 1]; e++) {
+          const j = ring[e], ex = P[j * 3] - P[i * 3], ey = P[j * 3 + 1] - P[i * 3 + 1], ez = P[j * 3 + 2] - P[i * 3 + 2], el = Math.hypot(ex, ey, ez)
+          if (!el) continue
+          const w = Math.abs((ex * tx + ey * ty + ez * tz) / el) ** sharpness
+          sx += ex * w; sy += ey * w; sz += ez * w; sw += w
+        }
+        if (sw < 1e-3) continue
+        // Only the part of the move across the seam and off the surface: sliding along the seam changes nothing.
+        let mx = 0.5 * sx / sw, my = 0.5 * sy / sw, mz = 0.5 * sz / sw
+        const along = mx * tx + my * ty + mz * tz
+        mx -= along * tx; my -= along * ty; mz -= along * tz
+        let qx = P[i * 3] + mx - positions[i * 3], qy = P[i * 3 + 1] + my - positions[i * 3 + 1], qz = P[i * 3 + 2] + mz - positions[i * 3 + 2]
+        const ql = Math.hypot(qx, qy, qz)
+        if (ql > moveCells) { qx *= moveCells / ql; qy *= moveCells / ql; qz *= moveCells / ql }
+        Q[i * 3] = positions[i * 3] + qx; Q[i * 3 + 1] = positions[i * 3 + 1] + qy; Q[i * 3 + 2] = positions[i * 3 + 2] + qz
+      }
+      P.set(Q)
+    }
+    moved = P
+    const fn = new Float32Array(n * 3)
+    for (let t = 0; t < indices.length; t += 3) {
+      const i0 = indices[t], i1 = indices[t + 1], i2 = indices[t + 2]
+      const ux = P[i1 * 3] - P[i0 * 3], uy = P[i1 * 3 + 1] - P[i0 * 3 + 1], uz = P[i1 * 3 + 2] - P[i0 * 3 + 2]
+      const vx = P[i2 * 3] - P[i0 * 3], vy = P[i2 * 3 + 1] - P[i0 * 3 + 1], vz = P[i2 * 3 + 2] - P[i0 * 3 + 2]
+      const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx
+      for (const k of [i0, i1, i2]) { fn[k * 3] += cx; fn[k * 3 + 1] += cy; fn[k * 3 + 2] += cz }
+    }
+    for (let i = 0; i < n; i++) {
+      if (!T[i * 3] && !T[i * 3 + 1] && !T[i * 3 + 2]) continue
+      const l = Math.hypot(fn[i * 3], fn[i * 3 + 1], fn[i * 3 + 2])
+      // Keep the stored normal's side (the generator's winding is not trusted to agree).
+      if (l > 0) { const s = Math.sign(fn[i * 3] * a[i * 3] + fn[i * 3 + 1] * a[i * 3 + 1] + fn[i * 3 + 2] * a[i * 3 + 2]) || 1; for (let k = 0; k < 3; k++) a[i * 3 + k] = b[i * 3 + k] = s * fn[i * 3 + k] / l }
+    }
+  }
+  const positionsUsed = moved ?? positions
+  for (let it = 0; it < iterations; it++) {
+    for (let i = 0; i < n; i++) {
+      const tx = T[i * 3], ty = T[i * 3 + 1], tz = T[i * 3 + 2]
+      if (!tx && !ty && !tz) continue
+      const px = positionsUsed[i * 3], py = positionsUsed[i * 3 + 1], pz = positionsUsed[i * 3 + 2]
+      const nx = a[i * 3], ny = a[i * 3 + 1], nz = a[i * 3 + 2]
+      let sx = nx, sy = ny, sz = nz
+      for (let e = off[i]; e < off[i + 1]; e++) {
+        const j = ring[e], ex = positionsUsed[j * 3] - px, ey = positionsUsed[j * 3 + 1] - py, ez = positionsUsed[j * 3 + 2] - pz
+        const el = Math.hypot(ex, ey, ez)
+        if (!el || Math.abs(ex * nx + ey * ny + ez * nz) > plane * el) continue
+        const c = (ex * tx + ey * ty + ez * tz) / el, w = Math.abs(c) ** sharpness
+        if (w < 1e-3 || nx * a[j * 3] + ny * a[j * 3 + 1] + nz * a[j * 3 + 2] < 0) continue
+        sx += a[j * 3] * w; sy += a[j * 3 + 1] * w; sz += a[j * 3 + 2] * w
+      }
+      const l = Math.hypot(sx, sy, sz) || 1
+      b[i * 3] = sx / l; b[i * 3 + 1] = sy / l; b[i * 3 + 2] = sz / l
+    }
+    for (let i = 0; i < n; i++) if (!T[i * 3] && !T[i * 3 + 1] && !T[i * 3 + 2]) { b[i * 3] = a[i * 3]; b[i * 3 + 1] = a[i * 3 + 1]; b[i * 3 + 2] = a[i * 3 + 2] }
+    const t = a; a = b; b = t
+  }
+  return { normals: a, positions: moved, stats: { seamVertices: seams } }
 }
 
 /** Otsu split of byte luminances. */
@@ -545,11 +694,22 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   report.protrusions = sideProtrusions(posed, baked.size)
   const blades = Object.entries(report.protrusions).filter(([, p]) => p && p.ratio < MIN_PROTRUSION_RATIO)
   if (blades.length) throw new Error(`side protrusion too thin for a mirror housing (${blades.map(([side, p]) => `${side}: ${p.thickness} cells thick over ${p.reach} out, ratio ${p.ratio}`).join('; ')}; under ${MIN_PROTRUSION_RATIO}): thicken it (sourceFix.thicken)`)
-  let faired = normals
+  let faired = normals, seamMoved = null
   if (fair) {
     const t1 = performance.now()
     faired = diffuseNormals(faired, rings, active, fair.graph)
     faired = ballFilterNormals(posed, faired, active, fair.ball)
+    if (fair.seam) {
+      const t2 = performance.now(), seam = seamFairNormals(posed, faired, rings, { ...SEAM_FAIR_DEFAULTS, ...fair.seam, indices })
+      faired = seam.normals
+      if (seam.positions) {
+        seamMoved = new Uint8Array(n)
+        for (let i = 0; i < n * 3; i++) if (seam.positions[i] !== posed[i]) seamMoved[(i / 3) | 0] = 1
+        posed.set(seam.positions)
+      }
+      report.seam = { ...seam.stats, seconds: +((performance.now() - t2) / 1000).toFixed(1) }
+      log(`seam: ${JSON.stringify(report.seam)}`)
+    }
     report.fair = { ...fair, seconds: +((performance.now() - t1) / 1000).toFixed(1) }
     log(`fair: ${report.fair.seconds} s`)
   }
@@ -563,7 +723,7 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   const outPos = Float32Array.from(local), outNrm = new Float32Array(n * 3)
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
   for (let i = 0; i < n; i++) {
-    if (erased?.moved[i] || thickened?.moved[i]) {
+    if (erased?.moved[i] || thickened?.moved[i] || seamMoved?.[i]) {
       const d = [0, 1, 2].map((k) => posed[i * 3 + k] - M[k][3])
       for (let k = 0; k < 3; k++) outPos[i * 3 + k] = Li[k * 3] * d[0] + Li[k * 3 + 1] * d[1] + Li[k * 3 + 2] * d[2]
     }
@@ -575,7 +735,7 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   const posAcc = json.accessors[body.attributes.POSITION], nrmAcc = json.accessors[body.attributes.NORMAL]
   if ((posAcc.byteOffset ?? 0) || (nrmAcc.byteOffset ?? 0)) throw new Error('source fairing expects whole-view POSITION and NORMAL accessors')
   replace.set(nrmAcc.bufferView, new Uint8Array(outNrm.buffer))
-  if (erased || thickened) { replace.set(posAcc.bufferView, new Uint8Array(outPos.buffer)); posAcc.min = min; posAcc.max = max }
+  if (erased || thickened || seamMoved) { replace.set(posAcc.bufferView, new Uint8Array(outPos.buffer)); posAcc.min = min; posAcc.max = max }
   return { bytes: writeGlb(json, bin, replace), report }
 }
 
@@ -600,6 +760,7 @@ async function main(argv) {
   }
   argv.forEach((a, i) => { if (a === '--erase') erase.push(argv[i + 1].split(',').map((s, k) => (k === 6 ? s === 'mirror' : Number(s)))) })
   if (argv.includes('--no-fair')) fair = null
+  if (argv.includes('--seam') && fair) fair = { ...fair, seam: Object.fromEntries((flag('seam') ?? '').split(',').filter((kv) => kv.includes('=')).map((kv) => [kv.split('=')[0], Number(kv.split('=')[1])])) }
   if (!input || !out) throw new Error('usage: source-fair.mjs (--id <hero> | <in.glb> --out <out.glb>) [--erase x0,x1,y0,y1,z0,z1[,mirror]] [--no-fair]')
   const glbBytes = readFileSync(input)
   const { bytes, report } = await fairSourceGlb({ glbBytes, pose, erase, thicken, fair, log: (s) => console.error(`source-fair: ${s}`) })
