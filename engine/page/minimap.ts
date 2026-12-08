@@ -223,6 +223,8 @@ export interface MapSystem {
   readonly data: MapData | null
   /** Live 3D WebGPU minimap canvas (for in-car CarPlay dashboard blitting). */
   readonly canvas: HTMLCanvasElement
+  /** The live minimap's last frame as a texture of the page's device, for the car's screen to draw without leaving the GPU (map-gpu.ts `kept`); null until one is drawn after the first ask. */
+  readonly kept: { view: GPUTextureView; w: number; h: number } | null
   /** Live 2D minimap overlay canvas (player chevron, North compass, destination pins). */
   readonly overlayCanvas: HTMLCanvasElement
   /** True when the corner `#minimap` widget is docked onto the vehicle's 3D CarPlay screen. */
@@ -1798,7 +1800,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const mmGpu = mmRoot.querySelector<HTMLCanvasElement>('.mm-gpu')!
   const mmOv = mmRoot.querySelector<HTMLCanvasElement>('.mm-ov')!
   const mmKey = mmRoot.querySelector<HTMLElement>('.mm-key')!
-  const mmCtx = mmOv.getContext('2d')!
+  // Painted in memory: the car's screen draws this canvas on its own paper, which is in memory too (screens.ts), and a
+  // canvas the GPU holds drawn on one in memory is read back from the GPU while the page's thread waits (#942).
+  const mmCtx = mmOv.getContext('2d', { willReadFrequently: true })!
   // Cached layout & visibility for the corner HUD minimap to avoid per-frame `getComputedStyle` / `clientWidth` reflows.
   let mmCssW = 0, mmCssH = 0, mmVisOk = false, mmLayoutAt = -1e9
   const invalidateMmLayout = () => { mmLayoutAt = -1e9 }
@@ -4787,6 +4791,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     get ready() { return !!map },
     get data() { return map },
     get canvas() { return mmGpu },
+    get kept() { return gpu.kept(mmGpu) },
     get overlayCanvas() { return mmOv },
     get carPlayDocked() { return carPlayDocked },
     setCarPlayDocked,
