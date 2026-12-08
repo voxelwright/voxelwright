@@ -527,6 +527,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       reset: paceReset,
       resetWindow: paceProbe.resetStructuralWindow,
       structural: paceProbe.structuralSnapshot,
+      hook: () => paceProbe.installStructuralHooks(),
       analyseStructural: paceProbe.analyseStructuralPace,
       extension: paceExtension,
     },

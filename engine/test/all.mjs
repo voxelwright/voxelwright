@@ -67,6 +67,7 @@ let checks = [
   ['light-budget', 'node', ['test/light-budget.mjs'], false, here, { noCore: true }],
   ['frame-pace', 'node', ['test/frame-pace.mjs'], false, here, { noCore: true }],
   ['pipeline-chokepoint', 'node', ['test/pipeline-chokepoint.mjs'], false, here, { noCore: true }],
+  ['play-verdict', 'node', ['test/play-verdict.mjs'], false, here, { noCore: true }],
   ['stream-probe', 'node', ['test/stream-probe.mjs'], false, here, { noCore: true }],
   ['stream-at-speed', 'node', ['test/stream-at-speed.mjs'], false, here, { noCore: true }],
   ['traversal-stutter', 'node', ['--test', 'test/traversal-stutter.mjs'], false, here, { noCore: true }],

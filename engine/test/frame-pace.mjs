@@ -18,6 +18,10 @@
 //      bytes), as the growth of new space between 3,600 and 36,000 recorded frames. A POSITIVE CONTROL, the same
 //      loop allocating one small object a frame, must read above zero on the same counter in the same run, or the
 //      counter proves nothing (Node 25's `total_allocated_bytes` reads undefined).
+//   6. The structural window: layout reads and storage writes read null (never 0) until `installStructuralHooks` has
+//      wrapped every DOM and Storage method (fakes here), a budget on them fails while they are null, the wrappers run
+//      the originals with their receiver and count once each, a second install wraps nothing twice, and the other
+//      counters, window resets, the Studio tools and the verdict's messages.
 //
 //   node engine/test/frame-pace.mjs
 import assert from 'node:assert/strict'
@@ -30,7 +34,7 @@ import { fileURLToPath } from 'node:url'
 
 const probe = await import('../page/pace-probe.ts')
 const { analysePace, analyseStructuralPace, measurePeriod, percentile, createPaceRing, dumpPaceRing, paceProbe, paceRan, mark, paceDump, paceStatus, paceReset, paceClockWords, paceExtension,
-  resetStructuralWindow, noteStructuralFrame, noteSyncCompile, notePeakInFlightPostBoot, noteLayoutRead, noteStorageWrite, noteWasmCall, noteMoverStep, structuralSnapshot,
+  resetStructuralWindow, noteStructuralFrame, noteSyncCompile, notePeakInFlightPostBoot, noteLayoutRead, noteStorageWrite, noteMoverStep, installStructuralHooks, structuralSnapshot,
   PACE_SCHEMA, CPU_BUCKETS, GPU_BUCKETS,
   PACE_GPU_VIS_TRACE, PACE_GPU_SHADE, PACE_GPU_GI, PACE_GPU_RESTIR, PACE_GPU_FROXEL, PACE_GPU_ENV_PROBE, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX,
   PACE_CLOCK_PHASE, PACE_CLOCK_BUCKET_SLOTS, PACE_FRAMES_MAX, TILE_SWAP, SHADER_COMPILE, BODY_SPAWN, ENV_PROBE_WARMUP,
@@ -44,7 +48,6 @@ if (process.argv.includes('--alloc-child')) {
   const gaps = Array.from({ length: 3600 }, (_, i) => 16.5 + (i % 3) * 0.1)
   gaps.push('boxed')
   const structuralOff = (i) => {
-    paceProbe.noteWasmCall(2)
     paceProbe.noteLayoutRead()
     paceProbe.noteStorageWrite()
     paceProbe.notePeakInFlightPostBoot(2)
@@ -507,9 +510,103 @@ await ok('recording allocates 0 bytes a frame, and the positive control reads ab
 })
 
 // ── 6: structural smoothness counters, window reset, Studio extension, and verdict math ──
-await ok('structural counters record while paceProbe is off, reset cleanly, and derive per-second rates after 100 ms', () => {
-  assert.equal(paceStatus().on, true) // note: prior tests started paceProbe; test both off-semantics via reset and direct exports
+// Fakes of the browser's shapes: getters on the prototypes that own them (client* on Element, offset* on HTMLElement),
+// values that depend on `this`, so a wrapper that lost its receiver would return the wrong thing.
+class FakeElement {
+  constructor(w) { this.w = w }
+  getBoundingClientRect() { return { width: this.w } }
+  get clientWidth() { return this.w + 1 }
+  get clientHeight() { return this.w + 2 }
+}
+class FakeHTMLElement extends FakeElement {
+  get offsetWidth() { return this.w * 2 }
+  get offsetHeight() { return this.w * 3 }
+}
+class FakeStorage {
+  constructor() { this.m = new Map() }
+  setItem(k, v) { this.m.set(k, String(v)) }
+  removeItem(k) { this.m.delete(k) }
+}
+const fakeScope = { Element: FakeElement, HTMLElement: FakeHTMLElement, Storage: FakeStorage, getComputedStyle(el) { return { width: `${el.w}px` } } }
+const layoutBudgetMiss = /layoutReadsPerSec not counted: layout\/storage hooks not installed/
+const storageBudgetMiss = /storageWritesPerSec not counted: layout\/storage hooks not installed/
+
+await ok('unhooked, layout reads and storage writes read null (never 0), and a budget on them fails', () => {
+  assert.equal(paceStatus().on, true, 'paceProbe.start ran in Node, where its install finds no DOM')
   resetStructuralWindow(1000)
+  noteLayoutRead(7)
+  noteStorageWrite(3)
+  noteStructuralFrame(16.5)
+  const snap = structuralSnapshot(3000)
+  assert.equal(snap.hooked, false)
+  assert.equal(snap.layoutReads, null)
+  assert.equal(snap.storageWrites, null)
+  assert.equal(snap.layoutReadsPerSec, null)
+  assert.equal(snap.storageWritesPerSec, null)
+  assert.equal(snap.frames, 1, 'the other counters still count')
+  assert.ok(!('wasmCallsTotal' in snap) && !('wasmCallsPeakFrame' in snap), 'the Wasm call counters, which nothing fed, are gone')
+
+  const both = analyseStructuralPace(snap, { maxLayoutReadsPerSec: 1000, maxStorageWritesPerSec: 1000 })
+  assert.equal(both.ok, false, 'a generous budget on a counter nobody counts still fails')
+  assert.equal(both.failures.length, 2)
+  assert.match(both.failures[0], layoutBudgetMiss)
+  assert.match(both.failures[0], /engine\.pace\.hook\(\)/, 'the message says what to do next')
+  assert.match(both.failures[1], storageBudgetMiss)
+  assert.equal(analyseStructuralPace(snap, { maxWindowStalls: 0, maxMoverStepMs: 8 }).ok, true, 'budgets that need no hooks pass unhooked')
+})
+
+await ok('a scope missing a target installs nothing that counts: hooked stays false and the missing are named', () => {
+  class PartElement { getBoundingClientRect() { return { width: 1 } } }
+  const r = installStructuralHooks({ Element: PartElement })
+  assert.equal(r.hooked, false)
+  assert.deepEqual(r.missing, ['getComputedStyle', 'offsetWidth', 'offsetHeight', 'clientWidth', 'clientHeight', 'Storage.setItem', 'Storage.removeItem'])
+  assert.equal(structuralSnapshot().layoutReads, null)
+})
+
+await ok('installStructuralHooks wraps every layout and storage method: originals run with their receiver, each call counts once, twice installed is once', () => {
+  const first = installStructuralHooks(fakeScope)
+  assert.deepEqual(first, { hooked: true, installed: true, missing: [] })
+  resetStructuralWindow(-1e6)
+  const el = new FakeHTMLElement(10)
+  assert.deepEqual(el.getBoundingClientRect(), { width: 10 })
+  assert.deepEqual(fakeScope.getComputedStyle(el), { width: '10px' })
+  assert.equal(el.offsetWidth, 20)
+  assert.equal(el.offsetHeight, 30)
+  assert.equal(el.clientWidth, 11)
+  assert.equal(el.clientHeight, 12)
+  const store = new FakeStorage()
+  store.setItem('a', 1)
+  store.setItem('b', 2)
+  store.removeItem('a')
+  assert.deepEqual([...store.m], [['b', '2']], 'the real Storage methods ran')
+  let snap = structuralSnapshot()
+  assert.equal(snap.hooked, true)
+  assert.equal(snap.layoutReads, 6)
+  assert.equal(snap.storageWrites, 3)
+
+  // The same scope again, and a second scope sharing its prototypes: nothing is wrapped twice.
+  assert.deepEqual(installStructuralHooks(fakeScope), { hooked: true, installed: false, missing: [] })
+  assert.deepEqual(installStructuralHooks({ ...fakeScope }), { hooked: true, installed: false, missing: [] })
+  void el.offsetWidth
+  store.setItem('c', 3)
+  snap = structuralSnapshot()
+  assert.equal(snap.layoutReads, 7, 'one read counted once after a second install')
+  assert.equal(snap.storageWrites, 4)
+
+  // The window began long before the install: the rates count from the install, not from the window's start.
+  const t = performance.now() + 1000
+  const rated = structuralSnapshot(t)
+  assert.ok(rated.windowMs > 1e6)
+  assert.ok(rated.layoutReadsPerSec > 3 && rated.layoutReadsPerSec <= 7, `layoutReadsPerSec ${rated.layoutReadsPerSec} counts over the hooked span, not the ${rated.windowMs} ms window`)
+  assert.equal(analyseStructuralPace(rated, { maxLayoutReadsPerSec: 2 }).ok, false, 'a hooked rate over budget fails')
+  assert.equal(analyseStructuralPace(rated, { maxLayoutReadsPerSec: 100, maxStorageWritesPerSec: 100 }).ok, true, 'and under budget passes')
+})
+
+await ok('structural counters record, reset cleanly, and derive per-second rates after 100 ms', () => {
+  assert.equal(paceStatus().on, true) // note: prior tests started paceProbe; test both off-semantics via reset and direct exports
+  // Windows start after the hooks went in (real performance.now()), so the rates count over the whole window.
+  const T = Math.ceil(performance.now()) + 10_000
+  resetStructuralWindow(T + 1000)
   noteSyncCompile(false)
   noteSyncCompile(true)
   notePeakInFlightPostBoot(3)
@@ -518,23 +615,19 @@ await ok('structural counters record while paceProbe is off, reset cleanly, and 
   noteLayoutRead(4)
   noteStorageWrite(2)
   noteStorageWrite()
-  noteWasmCall()
-  noteWasmCall(3)
-  assert.equal(structuralSnapshot(1050).wasmCallsPeakFrame, 4, 'uncommitted frame calls are still visible as peak')
   noteStructuralFrame(16.5)
-  noteWasmCall(2)
   noteStructuralFrame(125.5)
   noteStructuralFrame(60, 50)
   noteMoverStep(2, 3.25)
   noteMoverStep(5, 11.5)
   noteMoverStep(3, 4.0)
 
-  const shortWin = structuralSnapshot(1050)
+  const shortWin = structuralSnapshot(T + 1050)
   assert.equal(shortWin.windowMs, 50)
   assert.equal(shortWin.layoutReadsPerSec, 0, 'rates stay 0 when windowMs < 100')
   assert.equal(shortWin.storageWritesPerSec, 0)
 
-  const snap = structuralSnapshot(3000)
+  const snap = structuralSnapshot(T + 3000)
   assert.deepEqual(snap, {
     windowMs: 2000,
     frames: 3,
@@ -543,10 +636,9 @@ await ok('structural counters record while paceProbe is off, reset cleanly, and 
     syncCompiles: 2,
     syncCompilesAfterReady: 1,
     peakInFlightPostBoot: 3,
+    hooked: true,
     layoutReads: 5,
     storageWrites: 3,
-    wasmCallsTotal: 6,
-    wasmCallsPeakFrame: 4,
     moverStepsTotal: 10,
     moverStepsPeak: 5,
     moverStepMsPeak: 11.5,
@@ -564,8 +656,8 @@ await ok('structural counters record while paceProbe is off, reset cleanly, and 
   toolReset.run({}, {})
   assert.equal(structuralSnapshot().frames, 0)
 
-  resetStructuralWindow(5000)
-  const cleared = structuralSnapshot(5500)
+  resetStructuralWindow(T + 5000)
+  const cleared = structuralSnapshot(T + 5500)
   assert.equal(cleared.windowMs, 500)
   assert.equal(cleared.frames, 0)
   assert.equal(cleared.stalls, 0)
@@ -575,8 +667,7 @@ await ok('structural counters record while paceProbe is off, reset cleanly, and 
   assert.equal(cleared.peakInFlightPostBoot, 0)
   assert.equal(cleared.layoutReads, 0)
   assert.equal(cleared.storageWrites, 0)
-  assert.equal(cleared.wasmCallsTotal, 0)
-  assert.equal(cleared.wasmCallsPeakFrame, 0)
+  assert.equal(cleared.hooked, true, 'a window reset keeps the hooks')
   assert.equal(cleared.moverStepsTotal, 0)
   assert.equal(cleared.moverStepsPeak, 0)
   assert.equal(cleared.moverStepMsPeak, 0)
@@ -591,10 +682,9 @@ await ok('analyseStructuralPace passes clean snapshots and fails with clear mess
     syncCompiles: 12,
     syncCompilesAfterReady: 0,
     peakInFlightPostBoot: 2,
+    hooked: true,
     layoutReads: 4,
     storageWrites: 2,
-    wasmCallsTotal: 480,
-    wasmCallsPeakFrame: 3,
     moverStepsTotal: 480,
     moverStepsPeak: 2,
     moverStepMsPeak: 4.5,
@@ -604,7 +694,6 @@ await ok('analyseStructuralPace passes clean snapshots and fails with clear mess
   const okVerdict = analyseStructuralPace(clean, {
     maxSyncCompilesAfterReady: 0,
     maxInFlightPostBoot: 2,
-    maxWasmCallsPerFrame: 4,
     maxLayoutReadsPerSec: 2,
     maxStorageWritesPerSec: 1,
     maxMoverStepMs: 8,
@@ -623,10 +712,9 @@ await ok('analyseStructuralPace passes clean snapshots and fails with clear mess
     syncCompiles: 14,
     syncCompilesAfterReady: 3,
     peakInFlightPostBoot: 5,
+    hooked: true,
     layoutReads: 40,
     storageWrites: 30,
-    wasmCallsTotal: 900,
-    wasmCallsPeakFrame: 22,
     moverStepsTotal: 300,
     moverStepsPeak: 8,
     moverStepMsPeak: 19.5,
@@ -636,7 +724,6 @@ await ok('analyseStructuralPace passes clean snapshots and fails with clear mess
   const checks = [
     ['maxSyncCompilesAfterReady', 0, /syncCompilesAfterReady 3 exceeded 0/],
     ['maxInFlightPostBoot', 2, /peakInFlightPostBoot 5 exceeded 2/],
-    ['maxWasmCallsPerFrame', 10, /wasmCallsPeakFrame 22 exceeded 10/],
     ['maxLayoutReadsPerSec', 5, /layoutReadsPerSec 20 exceeded 5/],
     ['maxStorageWritesPerSec', 5, /storageWritesPerSec 15 exceeded 5/],
     ['maxMoverStepMs', 10, /moverStepMsPeak 19\.5 exceeded 10/],

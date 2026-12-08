@@ -339,6 +339,7 @@ export function createAgentBridge(opts: {
     pace?: {
       structural?: () => StructuralPaceSnapshot
       resetWindow?: () => void
+      hook?: () => { hooked: boolean; installed: boolean; missing: string[] }
       analyseStructural?: (snap: StructuralPaceSnapshot, budgets?: StructuralPaceBudgets) => StructuralPaceVerdict
       extension?: () => Parameters<StudioExtensionRegistry['register']>[0]
     }
@@ -921,6 +922,23 @@ export function createAgentBridge(opts: {
           const s = engine.world?.stats
           failures.push(`World is not settled (settling=${Boolean(engine.settling)}, wanted=${s?.wanted ?? '?'}, stale=${s?.stale ?? '?'}, ready=${s?.ready ?? '?'})`)
         }
+        // Layout reads and storage writes are read before the HUD check below, whose own getBoundingClientRect calls
+        // would otherwise count once the hooks are in; the rest of the window is read after it, so a stall during its
+        // settle wait still counts.
+        const resetWindow = params.resetPaceWindow === true || params.resetWindow === true
+        const paceApi = enginePace()
+        const budgets: StructuralPaceBudgets = {}
+        if (params.noSyncPipelines === true) budgets.maxSyncCompilesAfterReady = 0
+        if (typeof params.maxInFlightPostBoot === 'number') budgets.maxInFlightPostBoot = params.maxInFlightPostBoot
+        if (typeof params.maxLayoutReadsPerSec === 'number') budgets.maxLayoutReadsPerSec = params.maxLayoutReadsPerSec
+        if (typeof params.maxStorageWritesPerSec === 'number') budgets.maxStorageWritesPerSec = params.maxStorageWritesPerSec
+        if (typeof params.maxMoverStepMs === 'number') budgets.maxMoverStepMs = params.maxMoverStepMs
+        if (typeof params.maxMoverStepsPeak === 'number') budgets.maxMoverStepsPeak = params.maxMoverStepsPeak
+        if (typeof params.maxWindowStalls === 'number') budgets.maxWindowStalls = params.maxWindowStalls
+        if (typeof params.maxWindowWorstGapMs === 'number') budgets.maxWindowWorstGapMs = params.maxWindowWorstGapMs
+        const hasStructuralBudgets = Object.keys(budgets).length > 0
+        if (resetWindow && !hasStructuralBudgets) paceApi?.resetWindow?.()
+        const preHud = paceApi?.structural?.() ?? null
         let hud: unknown = undefined
         if (params.hudClearOfBody === true) {
           const measureHud = () => {
@@ -959,24 +977,13 @@ export function createAgentBridge(opts: {
           const transient = m === first ? [] : [...new Set([...first.overBody, ...first.outside, ...first.inSafeArea])].filter((sel) => !m.overBody.has(sel) && !m.outside.has(sel) && !m.inSafeArea.has(sel))
           hud = { body: m.body, parts: m.parts, safeArea: m.safe, viewport: m.viewport, controls: m.boxes.length, overBody: list(m.overBody), outside: list(m.outside), inSafeArea: list(m.inSafeArea), transient, boxes: m.boxes.slice(0, 60) }
         }
-        const resetWindow = params.resetPaceWindow === true || params.resetWindow === true
         const shaders = (engine as unknown as {
           shaders?: { ready?: boolean; warmed?: number; total?: number; syncAfterReady?: number; syncCompiles?: number }
         }).shaders ?? null
-        const budgets: StructuralPaceBudgets = {}
-        if (params.noSyncPipelines === true) budgets.maxSyncCompilesAfterReady = 0
-        if (typeof params.maxInFlightPostBoot === 'number') budgets.maxInFlightPostBoot = params.maxInFlightPostBoot
-        if (typeof params.maxWasmCallsPerFrame === 'number') budgets.maxWasmCallsPerFrame = params.maxWasmCallsPerFrame
-        if (typeof params.maxLayoutReadsPerSec === 'number') budgets.maxLayoutReadsPerSec = params.maxLayoutReadsPerSec
-        if (typeof params.maxStorageWritesPerSec === 'number') budgets.maxStorageWritesPerSec = params.maxStorageWritesPerSec
-        if (typeof params.maxMoverStepMs === 'number') budgets.maxMoverStepMs = params.maxMoverStepMs
-        if (typeof params.maxMoverStepsPeak === 'number') budgets.maxMoverStepsPeak = params.maxMoverStepsPeak
-        if (typeof params.maxWindowStalls === 'number') budgets.maxWindowStalls = params.maxWindowStalls
-        if (typeof params.maxWindowWorstGapMs === 'number') budgets.maxWindowWorstGapMs = params.maxWindowWorstGapMs
-        const hasStructuralBudgets = Object.keys(budgets).length > 0
-        const paceApi = enginePace()
-        if (resetWindow && !hasStructuralBudgets) paceApi?.resetWindow?.()
-        const rawSnap = paceApi?.structural?.() ?? null
+        const postHud = paceApi?.structural?.() ?? null
+        const rawSnap = postHud && preHud
+          ? { ...postHud, hooked: preHud.hooked, layoutReads: preHud.layoutReads, storageWrites: preHud.storageWrites, layoutReadsPerSec: preHud.layoutReadsPerSec, storageWritesPerSec: preHud.storageWritesPerSec }
+          : postHud
         const snap = rawSnap && typeof shaders?.syncAfterReady === 'number'
           ? { ...rawSnap, syncCompilesAfterReady: Math.max(rawSnap.syncCompilesAfterReady, shaders.syncAfterReady) }
           : rawSnap
@@ -986,8 +993,25 @@ export function createAgentBridge(opts: {
         if (hasStructuralBudgets && !structuralVerdict.ok) {
           failures.push(...structuralVerdict.failures)
         }
-        if (resetWindow && hasStructuralBudgets) paceApi?.resetWindow?.()
-        return { passed: failures.length === 0, failures, status: buildStatus(), structural: structuralVerdict.snapshot, shaders, ...(hud !== undefined ? { hud } : {}) }
+        // A layout or storage budget asked of a window that was not counting has failed above (analyseStructuralPace
+        // owns that rule). Start counting now, so the next assert measures real reads and writes (their rates count
+        // from the install, pace-probe.ts `structuralSnapshot`).
+        let structuralHooks: string | undefined
+        const wantsHooks = typeof budgets.maxLayoutReadsPerSec === 'number' || typeof budgets.maxStorageWritesPerSec === 'number'
+        if (wantsHooks && snap && !snap.hooked) {
+          const hooked = paceApi?.hook?.()
+          if (resetWindow) paceApi?.resetWindow?.()
+          if (hooked?.hooked) {
+            structuralHooks = `layout/storage hooks installed by this assert at ${Math.round(performance.now())} ms: layout reads and storage writes are counted from that moment. Measure, then assert again.`
+          } else {
+            structuralHooks = hooked
+              ? `layout/storage hooks could not be installed (missing: ${hooked.missing.join(', ')})`
+              : 'layout/storage hooks unavailable on this engine build (no engine.pace.hook)'
+          }
+        } else if (resetWindow && hasStructuralBudgets) {
+          paceApi?.resetWindow?.()
+        }
+        return { passed: failures.length === 0, failures, status: buildStatus(), structural: structuralVerdict.snapshot, shaders, ...(structuralHooks !== undefined ? { structuralHooks } : {}), ...(hud !== undefined ? { hud } : {}) }
       }
 
       case 'eval': {

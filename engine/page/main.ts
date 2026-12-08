@@ -429,6 +429,7 @@ async function main() {
           reset: paceReset,
           resetWindow: paceProbe.resetStructuralWindow,
           structural: paceProbe.structuralSnapshot,
+          hook: () => paceProbe.installStructuralHooks(),
           analyseStructural: paceProbe.analyseStructuralPace,
           extension: paceExtension,
         },

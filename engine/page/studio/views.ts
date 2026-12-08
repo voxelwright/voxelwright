@@ -426,9 +426,9 @@ export function renderFrameGuardCard(ctx: StudioCtx, actions: StudioActions): HT
   const snap = readStructuralPace(ctx.engine) ?? {
     windowMs: 0, frames: 0, stalls: 0, worstGapMs: 0,
     syncCompiles: 0, syncCompilesAfterReady: 0, peakInFlightPostBoot: 0,
-    layoutReads: 0, storageWrites: 0, wasmCallsTotal: 0, wasmCallsPeakFrame: 0,
+    hooked: false, layoutReads: null, storageWrites: null,
     moverStepsTotal: 0, moverStepsPeak: 0, moverStepMsPeak: 0,
-    layoutReadsPerSec: 0, storageWritesPerSec: 0,
+    layoutReadsPerSec: null, storageWritesPerSec: null,
   }
   const shaders = readShaderStatus(ctx.engine)
   const card = h('div', { class: 'st-card', 'data-frame-guard': '1' })
@@ -451,9 +451,9 @@ export function renderFrameGuardCard(ctx: StudioCtx, actions: StudioActions): HT
     `stalls=${snap.stalls}`,
     `worstGapMs=${snap.worstGapMs.toFixed(1)}`,
     `moverStepMsPeak=${snap.moverStepMsPeak.toFixed(2)}`,
-    `wasmCallsPeakFrame=${snap.wasmCallsPeakFrame}`,
-    `layoutReads/s=${snap.layoutReadsPerSec.toFixed(1)}`,
-    `storageWrites/s=${snap.storageWritesPerSec.toFixed(1)}`,
+    // Layout reads and storage writes are only counted once engine.pace.hook() (or ?pace=1) wraps their methods.
+    snap.layoutReadsPerSec === null ? 'layoutReads/s=not counted' : `layoutReads/s=${snap.layoutReadsPerSec.toFixed(1)}`,
+    snap.storageWritesPerSec === null ? 'storageWrites/s=not counted (engine.pace.hook())' : `storageWrites/s=${snap.storageWritesPerSec.toFixed(1)}`,
   ].join(' · ')
   card.append(
     head,

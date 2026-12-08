@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { arg, has, here, realmShot, turn } from './kit.mjs'
-import { windowedStallCheck } from './soak-faults.mjs'
+import { judgePlay } from './play-verdict.mjs'
 import {
   asciiSeries,
   BUDGET,
@@ -60,26 +60,38 @@ function getBrowserScenariosSource() {
  * Works both on fresh builds (where `page/main.ts` attaches it natively) and on older static `--dist`
  * builds (injects `page/scenarios.ts` dynamically so `--all` works against origin/main builds too).
  */
-export async function ensurePageScenarios(page) {
+export async function ensurePageScenarios(page, { force = false } = {}) {
   const already = await page.evaluate(() => Boolean(globalThis.engine?.scenarios?.setup)).catch(() => false)
-  if (already) return true
+  if (already && !force) return true
   const src = getBrowserScenariosSource()
-  const ok = await page.evaluate((code) => {
+  const ok = await page.evaluate(([code, replace]) => {
     const e = globalThis.engine
     if (!e) return false
-    if (e.scenarios?.setup) return true
+    if (e.scenarios?.setup && !replace) return true
     const factory = new Function(`${code}\nreturn { createScenarios };`)
     const { createScenarios } = factory()
     e.scenarios = createScenarios(e)
     return Boolean(e.scenarios?.setup)
-  }, src)
+  }, [src, force])
   if (!ok) throw new Error('failed to initialize globalThis.engine.scenarios on page')
   return true
 }
 
+/** The night police chase's way round downtown (also what test/play-gate.mjs drives). */
+export const NIGHT_CHASE_WAYPOINTS = [
+  { name: 'Market & Montgomery', at: [52706, 67382] },
+  { name: 'Market & Fremont', at: [52987, 67236] },
+  { name: 'Embarcadero & Market', at: [53283, 66813] },
+  { name: 'Embarcadero Pier 7', at: [52947, 66258] },
+  { name: 'California & Battery', at: [52835, 66916] },
+  { name: 'Market & 3rd', at: [52539, 67550] },
+]
+
 /** Sets up a named scenario deterministically on a live SF page (or restores a saved ScenarioState). */
 export async function setupScenario(page, name, options = {}) {
-  await ensurePageScenarios(page)
+  // `inject`: this checkout's scenarios over the page's own, for a page of another build (the deployed site, `--code`)
+  // whose own list may not have the scenario asked for.
+  await ensurePageScenarios(page, { force: Boolean(options.inject) })
   const seed = Number.isFinite(Number(options.seed)) ? Math.floor(Number(options.seed)) : 1
   if (options.state) {
     const res = await page.evaluate((st) => globalThis.engine.scenarios.restore(st), options.state)
@@ -233,7 +245,7 @@ async function rocketNearbyHighrises(page, { targets = 2, rocketsPerTarget = 2 }
  * Installs an aggressive high-speed road-graph driver inside the page for `rush-hour-rain-night`
  * (weave & ram downtown for 60 s) and `streaming-dash` (flat-out cross-downtown tile streaming).
  */
-async function runHighSpeedDriveBeat(page, {
+export async function runHighSpeedDriveBeat(page, {
   durationSec,
   seed,
   waypoints,
@@ -809,14 +821,7 @@ async function runBeat(name, session, setupRes, outDir) {
   }
 
   if (name === 'night-police-chase') {
-    const chaseWaypoints = [
-      { name: 'Market & Montgomery', at: [52706, 67382] },
-      { name: 'Market & Fremont', at: [52987, 67236] },
-      { name: 'Embarcadero & Market', at: [53283, 66813] },
-      { name: 'Embarcadero Pier 7', at: [52947, 66258] },
-      { name: 'California & Battery', at: [52835, 66916] },
-      { name: 'Market & 3rd', at: [52539, 67550] },
-    ]
+    const chaseWaypoints = NIGHT_CHASE_WAYPOINTS
     setBeat('beat:night-police-chase', 'chase:Market-3rd-to-Embarcadero')
     const driveRes = await runHighSpeedDriveBeat(page, {
       durationSec: 40,
@@ -881,8 +886,15 @@ async function startSmoothnessWindow(page) {
         const r1 = (n) => Math.round(n * 10) / 10
         const structural = e?.pace?.status?.()?.structural ?? null
         const shaders = e?.shaders ? { ...e.shaders } : null
+        const g = e?.governor
         return {
           frames: gaps.length,
+          durationS: r1(gaps.reduce((n, x) => n + x, 0) / 1000),
+          targetFps: e?.graphics?.resolution?.target ?? 60,
+          stallsOver150Ms: gaps.filter((x) => x > 150).length,
+          gpuMs: typeof e?.gpuMs === 'number' ? r1(e.gpuMs) : null,
+          scale: typeof e?.scale === 'number' ? e.scale : null,
+          governor: g ? { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed } : null,
           p50Ms: r1(pct(0.5)),
           p95Ms: r1(pct(0.95)),
           p99Ms: r1(pct(0.99)),
@@ -902,26 +914,24 @@ async function finishSmoothnessWindow(page) {
   return page.evaluate(() => globalThis.__scenarioSmooth?.collect?.() ?? null).catch(() => null)
 }
 
-function evaluateSmoothnessGuard(smoothness, maxFreezeMs = null) {
+/**
+ * The beat judged as a person playing it would judge it (test/play-verdict.mjs, #940): bounds from the frame rate the
+ * page aims at, the same on every machine. Then the two things the page itself counts that a frame time cannot show
+ * the cause of: a pipeline compiled on the page's thread after the shaders were ready, and more than one compiling at once.
+ */
+function evaluateSmoothnessGuard(smoothness) {
   const failures = []
   if (!smoothness || smoothness.frames === 0) {
     failures.push('smoothness guard: no frames recorded during scenario beat')
     return failures
   }
-  // Hardware-adaptive catastrophic freeze ceiling: on a 16.7 ms GPU a 500 ms gap is 30 frames; on a 50 ms headless
-  // iGPU (e.g. UHD 770) compositor backpressure can batch several vsyncs while rawCpu is 2 ms, so default to
-  // max(1000, p50Ms * 16) unless an explicit `--max-freeze-ms` threshold is given.
-  const freezeLimitMs = maxFreezeMs !== null && Number.isFinite(maxFreezeMs)
-    ? maxFreezeMs
-    : Math.max(1000, Math.round((smoothness.p50Ms ?? 50) * 16))
-  const stallRes = windowedStallCheck(
-    { stalls: (smoothness.worstGapMs ?? 0) > freezeLimitMs ? 1 : 0, worstGapMs: smoothness.worstGapMs ?? 0 },
-    { maxStalls: 0, maxWorstGapMs: freezeLimitMs },
-    () => {},
-  )
-  if (!stallRes.ok) {
-    failures.push(`smoothness guard: catastrophic frame freeze worst ${smoothness.worstGapMs} ms > ${freezeLimitMs} ms`)
-  }
+  const fps = (ms) => (ms > 0 ? Math.round(1000 / ms) : 0)
+  const verdict = judgePlay({
+    summary: { durationS: smoothness.durationS, frames: smoothness.frames, fpsP50: fps(smoothness.p50Ms), fpsP95: fps(smoothness.p95Ms), worstGapMs: smoothness.worstGapMs, stalls: smoothness.stallsOver150Ms },
+    targetFps: smoothness.targetFps ?? 60,
+    samples: smoothness.governor || smoothness.gpuMs ? [{ gpuMs: smoothness.gpuMs, scale: smoothness.scale, governor: smoothness.governor }] : [],
+  })
+  for (const f of verdict.failures) failures.push(`smoothness guard: ${f.rule}: ${f.message}`)
   const s = smoothness.structural
   if (s && typeof s === 'object' && !Array.isArray(s)) {
     if (Number(s.syncCompilesAfterReady ?? 0) > 0) {
@@ -929,15 +939,6 @@ function evaluateSmoothnessGuard(smoothness, maxFreezeMs = null) {
     }
     if (Number(s.peakInFlightPostBoot ?? 0) > 1) {
       failures.push(`smoothness guard: post-boot async compile concurrency ${s.peakInFlightPostBoot} > 1`)
-    }
-    if (Number(s.wasmCallsPeakFrame ?? 0) > 2000) {
-      failures.push(`smoothness guard: wasmCallsPeakFrame ${s.wasmCallsPeakFrame} > 2000`)
-    }
-    if (Number(s.layoutReadsPerSec ?? 0) > 5) {
-      failures.push(`smoothness guard: layoutReadsPerSec ${s.layoutReadsPerSec} > 5`)
-    }
-    if (Number(s.storageWritesPerSec ?? 0) > 5) {
-      failures.push(`smoothness guard: storageWritesPerSec ${s.storageWritesPerSec} > 5`)
     }
   }
   if (smoothness.shaders && Number(smoothness.shaders.syncAfterReady ?? 0) > 0) {

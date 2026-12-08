@@ -3,14 +3,15 @@
 // counts it (test/webkit-footprint.mjs --guard, skipped off macOS), downtown driving/pile-up soak
 // (test/drive-soak.mjs --guard), the junction graph races use (test/junction-release.mjs), every course's grid on the
 // carriageway (test/racing-grid.mjs), seeded chaos soak (test/chaos-soak.mjs --guard --seeds 3 --minutes 4),
-// downtown preset scenarios (test/scenarios.mjs --all), and its loader (test/sf-loader.mjs).
+// downtown preset scenarios (test/scenarios.mjs --all), the realm played and judged as a player would (test/play-gate.mjs),
+// and its loader (test/sf-loader.mjs).
 // Arguments go to test/sf.mjs; test/sf-look.mjs is given `--headed` alone (run it by itself for its own flags).
 // `--only a,b` selects specific steps. `--changed` runs only what covers the branch's change against origin/main,
 // uncommitted files too (test/changed.mjs says which and why; `--list` only says), and names the closer checks of the
 // realm's parts it concerns (test/sf-boards.mjs and its kind), which this does not run. For iterating: run everything
 // once on the head you report.
 //
-//   npm run sf [-- --changed [--base <ref>] [--list]] [-- --only sf-drive,sf-chaos,sf-webkit,sf-scenarios] [-- <test/sf.mjs's own flags>]
+//   npm run sf [-- --changed [--base <ref>] [--list]] [-- --only sf-drive,sf-chaos,sf-webkit,sf-scenarios,sf-play] [-- <test/sf.mjs's own flags>]
 import { spawnSync } from 'node:child_process'
 import { arg, has, here, parseOnly } from './kit.mjs'
 import { pick } from './changed.mjs'
@@ -33,6 +34,7 @@ const STEPS = [
   ['sf-drive', 'drive-soak'],
   ['sf-chaos', 'chaos-soak'],
   ['sf-scenarios', 'scenarios'],
+  ['sf-play', 'play-gate'],
   ['sf-loader', 'sf-loader'],
 ]
 let selected = [...STEPS]
@@ -78,4 +80,15 @@ if (run.includes('sf-drive') && node('test/drive-soak.mjs', ['--guard', '--minut
 if (run.includes('sf-chaos') && node('test/chaos-soak.mjs', ['--guard', '--seeds', '3', '--minutes', '4', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
 // Pre-seeded downtown SF worst-case scenarios (#255): pile-ups, blasted high-rises, rain night, freeway chain, settings mid-chaos, streaming dash, tower collapse.
 if (run.includes('sf-scenarios') && node('test/scenarios.mjs', ['--all', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
-if (run.includes('sf-loader')) process.exit(node('test/sf-loader.mjs', [...(built || run.includes('sf-look') ? ['--no-build'] : []), ...distArgs, ...headedArgs]))
+// The realm played as its players play it and judged as they would (#940, test/play-gate.mjs): a first visit in the
+// owner's desktop window, then on a phone, each a night police chase, against bounds taken from the frame rate the
+// page aims at. A fail here does not stop the loader's check below, and fails the suite at its end.
+let unsmooth = false
+if (run.includes('sf-play')) {
+  for (const profile of ['desktop-ultrawide', 'phone']) {
+    if (node('test/play-gate.mjs', ['--built', '--profile', profile, '--prefs', 'auto', ...distArgs, ...headedArgs]) !== 0) unsmooth = true
+  }
+}
+if (run.includes('sf-loader') && node('test/sf-loader.mjs', [...(built || run.includes('sf-look') ? ['--no-build'] : []), ...distArgs, ...headedArgs]) !== 0) process.exit(1)
+if (unsmooth) { console.error('FAILED: sf-play (test/play-gate.mjs): the realm was not smooth'); process.exit(1) }
+

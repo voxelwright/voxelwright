@@ -253,7 +253,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_flight_recorder',
-    description: 'Read the built-in black-box flight recorder (engine.recorder): last 30s of 5 Hz keyframes (default maxKeyframes=150), discrete events, replay edits, all 23 passive anomaly detectors, and session summary.',
+    description: 'Read the built-in black-box flight recorder (engine.recorder): last 30s of 5 Hz keyframes (default maxKeyframes=150), discrete events, replay edits, all 25 passive anomaly detectors, and session summary.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -304,7 +304,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_assert',
-    description: 'Verify structured game invariants in one call: zero GPU faults, zero critical anomalies, frameMs under budget, settled sectors, structural smoothness & shader warmup budgets (noSyncPipelines, maxInFlightPostBoot, maxWasmCallsPerFrame, maxLayoutReadsPerSec, maxStorageWritesPerSec, maxMoverStepMs, maxMoverStepsPeak, maxWindowStalls, maxWindowWorstGapMs), every visible gameplay HUD control clear of the character body and inside the viewport and safe area (hudClearOfBody, naming each overlapping element), and on headless sessions zero page errors, console errors or failed requests.',
+    description: 'Verify structured game invariants in one call: zero GPU faults, zero critical anomalies, frameMs under budget, settled sectors, structural smoothness & shader warmup budgets (noSyncPipelines, maxInFlightPostBoot, maxLayoutReadsPerSec, maxStorageWritesPerSec, maxMoverStepMs, maxMoverStepsPeak, maxWindowStalls, maxWindowWorstGapMs), every visible gameplay HUD control clear of the character body and inside the viewport and safe area (hudClearOfBody, naming each overlapping element), and on headless sessions zero page errors, console errors or failed requests.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -321,9 +321,8 @@ export const CORE_GAME_TOOLS = [
         resetPaceWindow: { type: 'boolean', description: 'Reset the always-on structural pace window counters.' },
         noSyncPipelines: { type: 'boolean', description: 'Fail if any synchronous GPU pipeline compile occurred after shader warm-up ready.' },
         maxInFlightPostBoot: { type: 'integer', minimum: 0, description: 'Fail if peak post-boot in-flight GPU/worker queue depth exceeded this value.' },
-        maxWasmCallsPerFrame: { type: 'integer', minimum: 0, description: 'Fail if peak Wasm calls in a single frame exceeded this value.' },
-        maxLayoutReadsPerSec: { type: 'number', minimum: 0, description: 'Fail if DOM layout reads per second in the structural window exceeded this rate.' },
-        maxStorageWritesPerSec: { type: 'number', minimum: 0, description: 'Fail if storage writes per second in the structural window exceeded this rate.' },
+        maxLayoutReadsPerSec: { type: 'number', minimum: 0, description: 'Fail if DOM layout reads per second in the structural window exceeded this rate. Layout reads are only counted once hooks are installed (?pace=1 or engine.pace.hook()); without them this budget fails, and the assert installs the hooks so the next one measures (result field structuralHooks).' },
+        maxStorageWritesPerSec: { type: 'number', minimum: 0, description: 'Fail if storage writes per second in the structural window exceeded this rate. Counted only once hooks are installed, as for maxLayoutReadsPerSec.' },
         maxMoverStepMs: { type: 'number', minimum: 0, description: 'Fail if peak mover worker physics step duration (ms) exceeded this budget.' },
         maxMoverStepsPeak: { type: 'integer', minimum: 0, description: 'Fail if peak 120 Hz mover substeps in a single tick exceeded this count.' },
         maxWindowStalls: { type: 'integer', minimum: 0, description: 'Fail if frame stalls in the structural window exceeded this count.' },
