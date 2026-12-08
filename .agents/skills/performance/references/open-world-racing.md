@@ -1,6 +1,6 @@
 # Open-world racing at speed: what shipped engines do, against our measured frame
 
-Version 1, 2026-12-05 (#704, lane G3-F1). Read it beside the frame-cost ledger in
+Version 1.1, 2026-12-08 (#957: cars are the fixed cost in a chase). Version 1, 2026-12-05 (#704, lane G3-F1). Read it beside the frame-cost ledger in
 [guide/engine-page.md](../../../../guide/engine-page.md#the-frame-cost-ledger): every technique below is judged by
 whether it removes a cost that ledger measured. A technique that answers a cost we do not have is listed as such, so
 nobody builds it on the strength of its name.
@@ -141,7 +141,9 @@ Embarcadero and 1.1 ms in the tunnel with street traffic in view. The start grid
 their own, and what a race adds to a standing eye has no figure yet: Gate 2's race intervals, on a 165 Hz screen,
 bracket a frame at 18.2 to 24.2 ms where a standing eye at that canvas and scale costs 19 to 20.
 
-**Verdict.** Not the first cut: cars are under 2 ms of a 33 ms frame today. The two ideas to keep for a field of
+**Update, 2026-12-08 (#957).** In the night chase at Medium on a 1280x720 canvas, cars are the largest fixed cost: `pieces` saved 8.1 to 8.5 ms of a 27 ms frame, `fine` (fine-voxel pieces) 3.5 to 3.9, `streetCars` (hero-mesh street cars) 3.1 to 4.1, and fine pieces over 60 m away alone 1.6, with 450,000 to 590,000 faces in view and no level of detail by distance for fine pieces (`guide/engine-page.md`, the `--ablate` names). Forza's far proxy is now the first cut for fine pieces.
+
+**Verdict (2026-12-05).** Not the first cut: cars are under 2 ms of a 33 ms frame today. The two ideas to keep for a field of
 twenty are Forza's (one draw call and one baked material for the far ones) and GTA V's (a far car is its lamps).
 Measure the grid first (`frame-ledger.mjs --only cars`).
 

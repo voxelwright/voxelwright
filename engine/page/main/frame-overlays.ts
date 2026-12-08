@@ -52,6 +52,27 @@ export interface OverlayPasses {
   merged: number
   mask: number
   readonly stages: string[]
+  /** The last main frame's cars and pieces, counted (#957): what the fixed part of a frame is made of. */
+  readonly census: OverlayCensus
+}
+
+export interface OverlayCensus {
+  /** Sleeping street cars posed as meshes, and awake cars' hero meshes. */
+  streetCars: number
+  heroCars: number
+  /** Hero-mesh instances left after the frustum cull (sub-meshes count apart), and those drawn with see-through glass. */
+  heroInstances: number
+  heroGlassy: number
+  /** Hero-mesh car bodies drawn with their coarse far skin (LOD1), and with the full one. */
+  heroLod1: number
+  heroLod0: number
+  /** Hero-mesh draw calls and triangles in the main picture, every pass (opaque, glass, aux). */
+  heroCalls: number
+  heroTriangles: number
+  /** Fine-voxel pieces alive, in view, and their faces (each face one instanced quad). */
+  pieces: number
+  piecesVisible: number
+  pieceFaces: number
 }
 
 export interface OverlayTimestampClock {
@@ -433,6 +454,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     passes: 0,
     merged: 0,
     mask: 0,
+    census: { streetCars: 0, heroCars: 0, heroInstances: 0, heroGlassy: 0, heroLod1: 0, heroLod0: 0, heroCalls: 0, heroTriangles: 0, pieces: 0, piecesVisible: 0, pieceFaces: 0 },
     get stages() {
       const out: string[] = []
       for (let i = 0; i < OVERLAY_STAGES.length; i++) if (this.mask & (1 << i)) out.push(OVERLAY_STAGES[i])
@@ -441,6 +463,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   }
 
   // Persistent probe & froxel-carry state across frames.
+  let heroLodCount0 = 0, heroLodCount1 = 0
   let lastProbeHero: object | undefined
   let lastProbePosX = NaN
   let lastProbePosY = NaN
@@ -920,7 +943,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const heroPieces = heroPiecesScratch
       // Awake cars' worn pieces and sleeping street cars' poses, drawn by one path (#584).
       let heroPosed: readonly HeroPosed[] = heroPieces
-      if (heroRenderer && !off.has('pieces') && !indoors && streetMeshCars.length) {
+      if (heroRenderer && !off.has('pieces') && !off.has('streetCars') && !indoors && streetMeshCars.length) {
         heroPosedScratch.length = 0
         for (let i = 0; i < heroPieces.length; i++) heroPosedScratch.push(heroPieces[i])
         for (let i = 0; i < streetMeshCars.length; i++) heroPosedScratch.push(streetMeshCars[i])
@@ -940,7 +963,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           if (ax < bestAbs) { bestAbs = ax; probeHero = heroPieces[i] }
         }
       } else {
-        probeHero = heroPieces[0] ?? nearestPosed(streetMeshCars, v.eye)
+        probeHero = heroPieces[0] ?? (off.has('streetCars') ? undefined : nearestPosed(streetMeshCars, v.eye))
       }
       let probeHeroJumped = false
       if (probeHero !== undefined) {
@@ -992,6 +1015,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         const ex = camera.eye[0], ey = camera.eye[1], ez = camera.eye[2]
         // The rider's own car shows its cabin assemblies from inside regardless of distance LOD (#584).
         const riddenAt = ph?.alive.inside && ph.alive.riding !== null ? ph.alive.where(ph.alive.riding)?.at : undefined
+        if (!reflected) { heroLodCount0 = 0; heroLodCount1 = 0 }
         heroEntriesScratch.length = 0
         for (let i = 0; i < heroPosed.length; i++) {
           const p = heroPosed[i]
@@ -1010,6 +1034,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           const cameraDistCells = heroEyeDist(p, camera.eye)
           const instance = heroInstance(p, heroOriginScratch, { cameraDistCells, insideCabin })
           if (!instance) continue
+          if (!reflected) { if (p.hero && instance.skin === p.hero.lod1) heroLodCount1++; else heroLodCount0++ }
           acquireEntry(instance, depth, cameraDistCells)
           // Independent sub-mesh buffers (cockpit, engine bay, bolt-ons) ride the same pose and depth (#584).
           const subs = heroSubMeshInstances(p, heroOriginScratch, { eye: camera.eye, cameraDistCells, insideCabin })
@@ -1246,7 +1271,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const drawShade = Boolean(shade && ph && !indoors && !off.has('under') && (ph.alive.things.length > 0 || ph.alive.chunks().length > 0) && shade.prepare(to, v, ph.shades(), ph.groundUnder, shadeLight, march.sun.s, overlayTemporal, march.knobs.values.contactShadowStrength, march.knobs.values.scorchGain))
       const drawTracks = Boolean(roadTracks && ph && !indoors && !off.has('under') && roadTracks.prepare(to, v, ph.groundUnder, overlayTemporal))
       const drawWheels = Boolean(!hideWheels && carWheels && !indoors && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal))
-      const drawPieces = Boolean(!showSource && falling && !off.has('pieces') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal))
+      if (falling) falling.farCut = off.has('fineFar') ? 600 : Infinity
+      const drawPieces = Boolean(!showSource && falling && !off.has('pieces') && !off.has('fine') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal))
       const mainHero = showSource ? undefined : prepareHero(to, v, overlayTemporal)
       const heroFrame = mainHero?.frame
       const drawSource = showSource && prepareSourceDisplay(to, v, overlayTemporal, false)
@@ -1338,7 +1364,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         pass.end()
         if (mainHero) {
           if (!off.has('carplay')) drawCarplay(encoder, to, v, seconds, taaActive, overlayTemporal)
-          recordHeroGlass(encoder, to, mainHero, false)
+          if (!off.has('heroGlass')) recordHeroGlass(encoder, to, mainHero, false)
           if (drawPieces && falling) {
             if (taaActive) {
               voxelGlassColorAttach2[0].view = to.color
@@ -1354,7 +1380,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             falling.recordGlass(glass)
             glass.end()
           }
-          if (taaActive) {
+          if (taaActive && !off.has('heroAux')) {
             auxColorAttach[0].view = march.surfaceAuxView
             auxDepthAttach.view = to.depth
             const aux = encoder.beginRenderPass(auxPassDesc)
@@ -1394,6 +1420,21 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       }
       if (!mainHero && !indoors && !off.has('pieces') && !off.has('carplay')) {
         drawCarplay(encoder, to, v, seconds, taaActive, overlayTemporal)
+      }
+      const census = overlayPasses.census
+      census.streetCars = heroPosed.length - heroPieces.length
+      census.heroCars = heroPieces.length
+      census.heroInstances = mainHero ? heroFlatInstancesScratch.length : 0
+      census.heroGlassy = mainHero ? mainHero.glassSkins.length : 0
+      census.heroLod0 = mainHero ? heroLodCount0 : 0
+      census.heroLod1 = mainHero ? heroLodCount1 : 0
+      census.heroCalls = heroFrame ? heroFrame.drawn.calls : 0
+      census.heroTriangles = heroFrame ? Math.round(heroFrame.drawn.triangles) : 0
+      if (falling) {
+        const ps = falling.stats()
+        census.pieces = ps.total
+        census.piecesVisible = drawPieces ? ps.visible : 0
+        census.pieceFaces = drawPieces ? ps.faces : 0
       }
       if (smoke) {
         smoke.billowsEnabled = billowsAsked && !off.has('billows')
