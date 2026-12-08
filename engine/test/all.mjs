@@ -184,6 +184,7 @@ let checks = [
   ['workbench-tooling', 'node', ['test/workbench-tooling.mjs'], false],
   ['workbench-determinism', 'node', ['test/workbench-determinism.mjs'], false],
   ['gates-lights', 'node', ['test/gates-lights.mjs'], false],
+  ['lamp-mirror', 'node', ['test/lamp-mirror.mjs'], false],
   ['workbench-daemon', 'node', ['test/workbench-daemon.mjs'], false],
   ['heavy-queue', 'node', ['test/heavy-queue.mjs'], false],
   ['oracle-diff', 'node', ['test/oracle-diff.mjs'], false],

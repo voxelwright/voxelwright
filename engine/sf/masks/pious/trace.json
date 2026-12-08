@@ -9,8 +9,8 @@
       "why": "The pious headlamp blades: the source texture paints the upper lens body white from above, so its LAMP trace reads as paint-coloured (532 px core). Traced to the DRL strip only (2026-12-06), the lamp lost its lens and drew as broken white paint in podium-white-3q; this trace is the lens."
     },
     "front": {
-      "max": 70,
-      "why": "The same lens body seen from the front through the top-view cut (59 px core)."
+      "max": 90,
+      "why": "The same lens body seen from the front through the symmetric top-view cut (78 px core in 2 parts)."
     }
   },
   "shapes": [

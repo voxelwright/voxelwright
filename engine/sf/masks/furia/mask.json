@@ -141,7 +141,7 @@
       "aliases": []
     }
   },
-  "review": "Pearl-white studio source (Tripo H3.5, split and faired), texture-seeded and traced with engine/sf/hero-mask-draft.mjs: windscreen, side glass (the quarter-light divider stays trim, the white mirrors are not glass); the pop-up headlamp lids closed and painted; amber indicators with their clear inboard lenses, round fog lamps in the black intakes, side markers front and rear; twin round tail lamps each side in black panels, the high centre stop lamp; the rear plate. Wing, engine-cover louvres, mesh panels, diffuser and the source's quad tips are dark trim from the seed. Mask written back from the semantic cut.",
+  "review": "Pearl-white studio source (Tripo H3.5, split and faired), texture-seeded and traced with engine/sf/hero-mask-draft.mjs: windscreen, side glass (the quarter-light divider stays trim, the white mirrors are not glass); the pop-up headlamp lids closed and painted; amber indicators with their clear inboard lenses, round fog lamps in the black intakes, side markers front and rear; twin round tail lamps each side in black panels, the high centre stop lamp (the tail lamps' rims traced in the top view too, as four rectangles mirrored about y 196, the texture's own axis); the rear plate. Wing, engine-cover louvres, mesh panels, diffuser and the source's quad tips are dark trim from the seed. Mask written back from the semantic cut.",
   "sourceSha256": "42e13b9c0a7ffd77c6961127690e685c1ecfc5e499a584a114dc292b909d7178",
   "components": [
     3277524,
@@ -175,11 +175,11 @@
     "component": 0
   },
   "maskSha256": {
-    "front": "5cdbb296bcf80c85c893e840ceaeae3790ba48176db12a257b78f97f2ffe8fc7",
-    "rear": "fc624cbc91b6f188c0245fa5b4dca33a853d9ad6d8448ab5602c615d6c4c973d",
-    "left": "84548fa2b5968e7b60e02818dba1e7856196437d0e526e4f6bcd0fc4e3224561",
-    "right": "84548fa2b5968e7b60e02818dba1e7856196437d0e526e4f6bcd0fc4e3224561",
-    "top": "42e2c7463c179e6995fbe1b9dec4aabb624011d13675d172aaca59ffdf61b1e3"
+    "front": "ece38286fcb8af586dd9acc1b07438fa00df4c8116dbd5f3801cd701d204848f",
+    "rear": "de9980a0af64821b08fa08c7ec330f36c6b866d4b5caeba682eb4d358f4973c7",
+    "left": "098246c8d1c575977bdb3e351359a3b32f4299e0056390e53f645c1b8ab851d4",
+    "right": "098246c8d1c575977bdb3e351359a3b32f4299e0056390e53f645c1b8ab851d4",
+    "top": "dd0af76c9934afd21dc44e738492bfb17e44cd9332431489ae9ce28330da4ea3"
   },
   "seeds": [],
   "marks": []

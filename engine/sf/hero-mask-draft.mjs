@@ -27,6 +27,7 @@ import { readGlb } from './bake-mesh.mjs'
 import { readPng, writePng } from './detail.mjs'
 import { heroVehicle } from './hero-vehicles.mjs'
 import { inspectHeroTopology } from './hero-mesh.mjs'
+import { lampMirror, lampMirrorFault } from './lamp-mirror.mjs'
 import { segmentHeroMesh } from './hero-segment.mjs'
 
 const VIEWS = ['front', 'rear', 'left', 'right', 'top']
@@ -103,7 +104,7 @@ const ringPoly = ([cx, cy, r], n = 20) => Array.from({ length: n }, (_, i) => [c
 /**
  * Step 3: one traced shape `{ views: [...], cls, poly | ring: [cx, cy, r], when?: 'any'|'dark'|'light', mirror? }`
  * in upright pixels (y down) over the seed `m` of a view. `dark` skips texels of luminance 150 or more, `light`
- * texels under `trimLum`.
+ * texels under `trimLum`. `mirror` also draws the shape reflected about column `axis` (default the view's middle, `W / 2`).
  */
 export function applyShape(view, m, shape, { trimLum = 92 } = {}) {
   const { W, H, rgba } = view
@@ -111,7 +112,11 @@ export function applyShape(view, m, shape, { trimLum = 92 } = {}) {
   if (cls === undefined) throw new Error(`unknown mask class ${shape.cls}`)
   const poly = shape.poly ?? ringPoly(shape.ring)
   const when = shape.when ?? 'any'
-  for (const p of [poly, ...(shape.mirror ? [poly.map(([x, y]) => [W - x, y])] : [])]) {
+  // `axis`: the column the mirror copy is reflected about, the view's middle by default. A source whose lamps sit off its
+  // bounds' middle needs its own: the furia's tail rings are 4.8 px off, and a copy about the middle stood beside the
+  // texture's ring instead of on it, so the lamp read twice its size on that side (#584).
+  const axis2 = 2 * (shape.axis ?? W / 2)
+  for (const p of [poly, ...(shape.mirror ? [poly.map(([x, y]) => [axis2 - x, y])] : [])]) {
     const ys = p.map((q) => q[1])
     for (let y = Math.max(0, Math.floor(Math.min(...ys))); y <= Math.min(H - 1, Math.ceil(Math.max(...ys))); y++) {
       const cy = y + 0.5, xs = []
@@ -132,6 +137,20 @@ export function applyShape(view, m, shape, { trimLum = 92 } = {}) {
       }
     }
   }
+}
+
+/**
+ * The views a traced shape is applied to. The bake draws the right side from the left view's mask ("the right view is
+ * the left one's mask", below), so the cut must see the same: a shape traced on `left` is applied to `right` too (both
+ * views are laid out alike, front at the right edge) and the other way round. Left alone, the right view kept its
+ * texture seed only: the cut then drew every lamp, marker and trim piece traced on the left on that side only, and the
+ * car's two sides came out different (the pious's headlamps, the furia's tail lamps; #584).
+ */
+export function tracedViews(views) {
+  const out = new Set(views)
+  if (out.has('left')) out.add('right')
+  if (out.has('right')) out.add('left')
+  return [...out]
 }
 
 const upright = (W, H, rgba) => {
@@ -248,7 +267,7 @@ async function main(argv) {
   const seedOpts = { trimLum: trace.seed?.trimLum ?? 92 }
   const draft = {}
   for (const view of VIEWS) draft[view] = seedView(stage.views[view], seedOpts)
-  for (const shape of trace.shapes) for (const view of shape.views) applyShape(stage.views[view], draft[view], shape, seedOpts)
+  for (const shape of trace.shapes) for (const view of tracedViews(shape.views)) applyShape(stage.views[view], draft[view], shape, seedOpts)
   t0 = performance.now()
   const masks = Object.fromEntries(VIEWS.map((v) => [v, { W: stage.views[v].W, H: stage.views[v].H, mask: draft[v] }]))
   const cut = segmentHeroMesh({ positions: stage.positions, indices: stage.indices, size: stage.size, scale: 4, masks })
@@ -298,11 +317,16 @@ async function main(argv) {
     maskSha256,
     seeds: [],
     marks: trace.marks ?? [],
+    ...(trace.lampMirror ? { lampMirror: trace.lampMirror } : {}),
   }, null, 2)}\n`)
   console.error(`masks -> ${out} (review overlays in ${reviewDir})`)
-  // Thrown after the writes on purpose: the overlays and masks are what a human needs to see the spill.
+  // Thrown after the writes on purpose: the overlays and masks are what a human needs to see the spill / lopsided lamps.
   const spilled = Object.keys(spill).filter((v) => spill[v].pixels > lampSpillLimit(trace, v))
   if (spilled.length) throw new Error(`lamp spill over the limit in view(s) ${spilled.join(', ')}: a LAMP trace reaches over paint; tighten it in trace.json, or, where the texture paints a real lens in body colour, give the view a reviewed lampSpill allowance`)
+  const lopsided = Object.fromEntries(Object.entries(classified).map(([v, c]) => [v, { W: c.W, H: c.H, mask: c.maskCls }]))
+  for (const [view, r] of Object.entries(lampMirror(lopsided, trace.lampMirror))) console.error(`${view}: lamp sides ${r.a} / ${r.b}, ratio ${r.ratio.toFixed(2)} (least ${r.min})`)
+  const fault = lampMirrorFault(lopsided, trace.lampMirror, id)
+  if (fault) throw new Error(fault)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
