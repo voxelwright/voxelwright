@@ -243,7 +243,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.88, 1.00, r2),
         speedBias: lerp(1.16, 1.22, r3),
         rainBrakeScale: lerp(1.15, 1.26, r4),
-        hornImpatience: lerp(0.50, 0.90, r5),
+        hornImpatience: lerp(1.50, 2.40, r5),
         laneChangeWillingness: lerp(0.94, 0.99, r6),
         followGapCells: lerp(16, 20, r1),
       }
@@ -254,7 +254,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.84, 0.98, r2),
         speedBias: lerp(1.14, 1.22, r3),
         rainBrakeScale: lerp(1.15, 1.24, r4),
-        hornImpatience: lerp(0.55, 0.90, r5),
+        hornImpatience: lerp(1.60, 2.50, r5),
         laneChangeWillingness: lerp(0.92, 0.99, r6),
         followGapCells: lerp(17, 22, r1),
       }
@@ -265,7 +265,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.80, 0.96, r2),
         speedBias: lerp(1.15, 1.22, r3),
         rainBrakeScale: lerp(1.15, 1.28, r4),
-        hornImpatience: lerp(0.60, 0.95, r5),
+        hornImpatience: lerp(1.70, 2.60, r5),
         laneChangeWillingness: lerp(0.92, 0.99, r6),
         followGapCells: lerp(19, 24, r1),
       }
@@ -276,7 +276,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.28, 0.56, r2),
         speedBias: lerp(0.88, 1.00, r3),
         rainBrakeScale: lerp(1.36, 1.65, r4),
-        hornImpatience: lerp(1.75, 2.85, r5),
+        hornImpatience: lerp(2.80, 4.40, r5),
         laneChangeWillingness: lerp(0.48, 0.72, r6),
         followGapCells: lerp(28, 35, r1),
       }
@@ -288,7 +288,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.05, isRT ? 0.20 : 0.28, r2),
         speedBias: lerp(0.82, 0.94, r3),
         rainBrakeScale: lerp(1.48, 1.75, r4),
-        hornImpatience: lerp(isRT ? 3.8 : 3.2, 4.6, r5),
+        hornImpatience: lerp(isRT ? 6.5 : 5.5, 8.0, r5),
         laneChangeWillingness: lerp(0.40, 0.62, r6),
         followGapCells: lerp(30, 38, r1),
       }
@@ -300,7 +300,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.26, 0.56, r2),
         speedBias: lerp(0.94, 1.06, r3),
         rainBrakeScale: lerp(1.30, 1.54, r4),
-        hornImpatience: lerp(2.00, 3.20, r5),
+        hornImpatience: lerp(3.50, 5.20, r5),
         laneChangeWillingness: lerp(0.56, 0.80, r6),
         followGapCells: lerp(24, 31, r1),
       }
@@ -311,7 +311,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.56, 0.80, r2),
         speedBias: lerp(1.04, 1.15, r3),
         rainBrakeScale: lerp(1.20, 1.42, r4),
-        hornImpatience: lerp(1.20, 2.05, r5),
+        hornImpatience: lerp(2.20, 3.60, r5),
         laneChangeWillingness: lerp(0.74, 0.92, r6),
         followGapCells: lerp(20, 26, r1),
       }
@@ -322,7 +322,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.78, 1.00, r2),
         speedBias: lerp(1.12, 1.22, r3),
         rainBrakeScale: lerp(1.15, 1.32, r4),
-        hornImpatience: lerp(0.72, 1.30, r5),
+        hornImpatience: lerp(1.60, 2.60, r5),
         laneChangeWillingness: lerp(0.85, 0.99, r6),
         followGapCells: lerp(18, 23, r1),
       }

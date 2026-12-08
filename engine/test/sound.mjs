@@ -396,8 +396,8 @@ console.log('Traffic horns match the player car horn')
   const annoyed = played.splice(0)
   const expectedPitches = HORN_TONES.map((t) => t.pitch)
   check(held.length === HORN_TONES.length && held.every((h, i) => h.p === WORLD.carHorn && h.pitch === expectedPitches[i]), `player horn holds the ${expectedPitches.join('+')} Hz dual-tone pair`)
-  check(single.length === HORN_TONES.length && single.every((s, i) => s.p === WORLD.carHorn && s.pitch === expectedPitches[i] && s.gain === HORN_TONES[i].gain && s.force === HORN_TONES[i].force), 'single traffic horn plays the exact player dual-tone horn')
-  check(annoyed.length === HORN_TONES.length * 2 && annoyed.every((s) => s.p === WORLD.carHorn && expectedPitches.includes(s.pitch)), 'annoyed traffic double-honk reuses the exact player dual-tone pitches without detune')
+  check(single.length === HORN_TONES.length && single.every((s, i) => s.p === WORLD.carHorn && s.pitch === expectedPitches[i] && s.gain === HORN_TONES[i].gain && s.force === HORN_TONES[i].force && s.synth === true), 'single traffic horn plays the exact player dual-tone synth horn')
+  check(annoyed.length === HORN_TONES.length * 2 && annoyed.every((s) => s.p === WORLD.carHorn && expectedPitches.includes(s.pitch) && s.synth === true), 'annoyed traffic double-honk reuses the exact player dual-tone synth pitches without AI SFX pitch-shift')
 }
 
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }

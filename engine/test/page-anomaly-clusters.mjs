@@ -4,7 +4,8 @@
 //   2. pedestrian_glitch: interior NPCs in synthesizeInteriorBlueprint & fitBlueprintToWalkIn (including
 //      narrow SF walk-in rooms) must never place worker-main/worker-cook or any pair closer than 0.70 m.
 //   3. vehicle_overlap: parked & spawned cars must stay clear of tramLines and cable-car lines (both
-//      when transit.json is already loaded and when it arrives after initial parking).
+//      when transit.json is already loaded and when it arrives after initial parking), and one-way
+//      kerb parking must face with traffic while dropping divided-boulevard center-median slots.
 //   4. hud_overlap:
 //      - 440x755 portrait phone: #realm .cue.on must stay clear of center #aim reticle.
 //      - 1280x720 desktop (/city) driving: #hud vs [data-panel="summon"] button, #hud vs #card,
@@ -14,7 +15,7 @@
 //
 // Usage:
 //   node engine/test/page-anomaly-clusters.mjs [--node-only] [--browser-only] [--dist /tmp/dist-sf-304-qa] [--shots-dir DIR]
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inflateSync } from 'node:zlib'
@@ -570,6 +571,181 @@ if (isMain && !browserOnly) {
       )
       const inTrackApi = typeof st.inTrack === 'function' && st.inTrack(500, 12, 10) === true && st.inTrack(500, 80, 10) === false
       check(inTrackApi, 'street.inTrack(x, z, half) reports track envelope accurately for spawners/summon')
+    } finally {
+      globalThis.fetch = origFetch
+      globalThis.matchMedia = origMatchMedia
+      globalThis.document = origDocument
+    }
+  }
+
+  console.log('3b. parked_heading: one-way parked slots face traffic and skip divided-boulevard medians')
+  {
+    const hasAlign = typeof streetMod.alignParkedSlot === 'function'
+    check(hasAlign, 'street.ts exports alignParkedSlot helper')
+    if (hasAlign) {
+      const onewayEast = [{ way: 1, flags: 1, p: [0, 200, 2000, 200], highway: 'secondary', layer: 0 }]
+      const flippedLeft = streetMod.alignParkedSlot(500, 160, Math.PI, true, onewayEast)
+      check(flippedLeft.keep && Math.cos(flippedLeft.yaw) > 0.99, `one-way left-side slot facing west flips to eastbound (keep=${flippedLeft.keep}, cos=${Math.cos(flippedLeft.yaw).toFixed(3)})`)
+
+      const okRight = streetMod.alignParkedSlot(500, 240, 0, false, onewayEast)
+      check(okRight.keep && Math.cos(okRight.yaw) > 0.99, `one-way right-side slot facing east stays eastbound (keep=${okRight.keep}, cos=${Math.cos(okRight.yaw).toFixed(3)})`)
+
+      const twoWay = [
+        { way: 2, flags: 0, p: [0, 200, 2000, 200], highway: 'residential', layer: 0 },
+        { way: 2, flags: 0, p: [2000, 200, 0, 200], highway: 'residential', layer: 0 },
+      ]
+      const twoWayLeft = streetMod.alignParkedSlot(500, 160, Math.PI, true, twoWay)
+      check(twoWayLeft.keep && Math.cos(twoWayLeft.yaw) < -0.99, `two-way left-side slot keeps westbound heading (keep=${twoWayLeft.keep}, cos=${Math.cos(twoWayLeft.yaw).toFixed(3)})`)
+
+      const crossCheck = streetMod.alignParkedSlot(500, 240, 0, false, [
+        { way: 3, flags: 1, p: [500, 0, 500, 1000], highway: 'secondary', layer: 0 },
+      ])
+      check(crossCheck.keep && Math.cos(crossCheck.yaw) > 0.99, `perpendicular one-way cross-street leaves heading untouched (cos=${Math.cos(crossCheck.yaw).toFixed(3)})`)
+
+      const vanNess = [
+        { way: 10, flags: 1, p: [100, 0, 100, 2000], highway: 'trunk', layer: 0 }, // southbound (+z)
+        { way: 20, flags: 1, p: [270, 2000, 270, 0], highway: 'trunk', layer: 0 }, // northbound (-z)
+      ]
+      const medianSlot = streetMod.alignParkedSlot(175, 500, -Math.PI / 2, false, vanNess)
+      check(medianSlot.keep === false, `divided trunk median slot between opposing carriageways is dropped (keep=${medianSlot.keep})`)
+      const outerSlot = streetMod.alignParkedSlot(60, 500, Math.PI / 2, false, vanNess)
+      check(outerSlot.keep && Math.sin(outerSlot.yaw) > 0.99, `divided trunk outer right-kerb slot stays southbound (keep=${outerSlot.keep}, sin=${Math.sin(outerSlot.yaw).toFixed(3)})`)
+
+      const motorwaySlot = streetMod.alignParkedSlot(500, 240, 0, false, [
+        { way: 30, flags: 1, p: [0, 200, 2000, 200], highway: 'motorway', layer: 0 },
+      ])
+      check(motorwaySlot.keep === false, `unmapped motorway slot is dropped (keep=${motorwaySlot.keep})`)
+    }
+
+    // Verify every square in engine/sf/pilot-life has zero wrong-way mapped one-way slots
+    // and zero wrong-way unmapped slots requiring alignment.
+    const pilotLifeDir = resolve(fileURLToPath(import.meta.url), '../../sf/pilot-life')
+    let checkedSlots = 0, wrongMapped = 0, wrongUnmapped = 0
+    for (const fileName of readdirSync(pilotLifeDir)) {
+      if (!fileName.endsWith('.json') || fileName === 'index.json' || fileName === 'transit.json') continue
+      const sq = JSON.parse(readFileSync(join(pilotLifeDir, fileName), 'utf8'))
+      const rtags = sq.roadTags ?? {}
+      const sqRoads = []
+      for (const r of sq.roads ?? []) {
+        const tag = rtags[String(r[0])] ?? {}
+        sqRoads.push({
+          way: r[0],
+          flags: r[4],
+          p: r.slice(7),
+          highway: tag.highway,
+          bridge: tag.bridge && tag.bridge !== 'no' && tag.bridge !== 'None',
+          tunnel: tag.tunnel && tag.tunnel !== 'no' && tag.tunnel !== 'None',
+          layer: Number(tag.layer ?? 0) || 0,
+        })
+      }
+      const pk = sq.park ?? []
+      for (let i = 0; i + 3 < pk.length; i += 4) {
+        checkedSlots++
+        const x = pk[i], z = pk[i + 1], yaw = pk[i + 2] / 100, mapped = pk[i + 3] === 1
+        // Skip slots sitting inside a carriageway centerline (< 22 cells), which street.ts inLane drops at spawn time.
+        let inCarriageway = false
+        for (const r of sqRoads) {
+          if (r.layer === 0 && !r.bridge && !r.tunnel && streetMod.offLine(r.p, x, z) < 22) { inCarriageway = true; break }
+        }
+        if (inCarriageway) continue
+        const res = streetMod.alignParkedSlot(x, z, yaw, mapped, sqRoads)
+        if (!res.keep || Math.cos(res.yaw - yaw) < 0.99) {
+          if (mapped) wrongMapped++
+          else wrongUnmapped++
+        }
+      }
+    }
+    check(
+      checkedSlots > 5000 && wrongMapped === 0 && wrongUnmapped === 0,
+      `engine/sf/pilot-life has zero wrong-way one-way or median slots (checked=${checkedSlots}, wrongMapped=${wrongMapped}, wrongUnmapped=${wrongUnmapped})`,
+    )
+
+    // Integration check with real street(): ingesting an unpatched square with a wrong-way one-way
+    // left-side slot and a Van Ness divided-trunk median slot must flip the left slot and drop the median slot.
+    const origFetch = globalThis.fetch
+    const origMatchMedia = globalThis.matchMedia
+    const origDocument = globalThis.document
+    globalThis.matchMedia = () => ({ matches: false })
+    globalThis.document = { documentElement: { classList: { contains: () => false } }, querySelector: () => null }
+    const fakeCar = {
+      name: 'sedan', kind: 'car', size: [44, 14, 20],
+      motor: { front: 0, grip: 1.1, power: 100, top: 420, steer: 0.5, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 300, feet: [] },
+      body: { palette: [0, 12], runs: '' },
+      looks: [{ per: 1, low: [0, 0, 0], size: [44, 14, 20], runs: '', palette: [0, 12] }],
+      variants: [{ name: 'red', body: [0, 12], looks: [[0, 12]] }],
+    }
+    globalThis.fetch = async (url) => {
+      const s = String(url)
+      if (s.includes('cars/index.json')) return new Response(JSON.stringify({ cars: [{ id: 'sedan', kind: 'car', path: 'sedan.json' }] }), { status: 200 })
+      if (s.includes('sedan.json')) return new Response(JSON.stringify(fakeCar), { status: 200 })
+      if (s.includes('life/index.json')) return new Response(JSON.stringify({ life: { '500.0_4249.0': { path: '500.0_4249.0.json' } } }), { status: 200 })
+      if (s.includes('500.0_4249.0.json')) {
+        // Two opposing trunk carriageways along z (Van Ness style): SB at x=500, NB at x=670.
+        // Slot 1 at x=455 (outer right kerb of SB) facing SB (+PI/2) -> keep facing +PI/2.
+        // Slot 2 at x=575 (center median of SB) facing NB (-PI/2) -> drop!
+        // One-way eastbound street at z=1200 (Turk style):
+        // Slot 3 at x=500..900, z=1160 (left kerb, mapped=1) facing WB (PI) -> flip to EB (0)!
+        const park = []
+        for (let k = 0; k < 6; k++) {
+          park.push(455, 300 + k * 70, Math.round((Math.PI / 2) * 100), 0)
+          park.push(575, 300 + k * 70, Math.round((-Math.PI / 2) * 100), 0)
+          park.push(400 + k * 70, 1135, Math.round(Math.PI * 100), 1)
+        }
+        return new Response(JSON.stringify({
+          walk: [],
+          roads: [
+            [10, 1, 2, 2, 1, [], 0, 500, 0, 500, 1000],
+            [20, 3, 4, 2, 1, [], 0, 670, 1000, 670, 0],
+            [30, 5, 6, 3, 1, [], 0, 200, 1200, 1000, 1200],
+          ],
+          roadTags: {
+            '10': { highway: 'trunk', layer: '0', bridge: 'no', tunnel: 'no' },
+            '20': { highway: 'trunk', layer: '0', bridge: 'no', tunnel: 'no' },
+            '30': { highway: 'secondary', layer: '0', bridge: 'no', tunnel: 'no' },
+          },
+          park,
+          rail: [],
+        }), { status: 200 })
+      }
+      return new Response('{}', { status: 404 })
+    }
+    try {
+      const st = streetMod.street({
+        life: new URL('http://fake.local/life/'),
+        cars: new URL('http://fake.local/cars/'),
+        land: { ground_at: () => 40, feet_at: () => 40, top_at: () => 6, world_kind: () => 0 },
+        pieces: { put: () => ({ show() {}, drop() {} }), fine: () => 1, size: () => 0 },
+        alive: { things: [], riding: null, spawn: async () => ({ id: 0, alive: false }), place() {}, kick() {}, vanish() {}, where: () => null },
+        hud: { notice() {}, cue: () => ({ text: '', remove() {} }), card() {}, panel: () => null },
+        input: { held: () => false, live: () => false, always() {}, bind() {} },
+        fine: () => true,
+        hour: () => 12,
+        rain: () => 0,
+        clock: () => 0,
+        bodies: () => [],
+        feet: () => null,
+        shocks: [],
+        robotaxis: Promise.resolve([]),
+        facePool: { attach: () => ({ get: () => ({ postMessage() {} }), touch() {}, end() {}, live: false }) },
+      })
+      const view = { eye: [550, 45, 700], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], aspect: 1.5, tanHalf: 0.6 }
+      for (let i = 0; i < 15; i++) {
+        await new Promise((r) => setTimeout(r, 10))
+        st.frame(0.05, view)
+      }
+      const parkedAll = st.snapshot(550, 700, 1200).filter((v) => v.kind === 'parked')
+      const outerSb = parkedAll.filter((v) => Math.abs(v.x - 455) < 5)
+      const medianCars = parkedAll.filter((v) => Math.abs(v.x - 575) < 5)
+      const turkLeft = parkedAll.filter((v) => Math.abs(v.z - 1135) < 5)
+      check(
+        outerSb.length > 0 && outerSb.every((v) => Math.sin(v.heading) > 0.99),
+        `street() keeps outer southbound trunk cars facing south (count=${outerSb.length})`,
+      )
+      check(medianCars.length === 0, `street() drops divided-trunk center-median cars (median=${medianCars.length})`)
+      check(
+        turkLeft.length > 0 && turkLeft.every((v) => Math.cos(v.heading) > 0.99),
+        `street() flips wrong-way mapped left-side one-way cars to face eastbound traffic (count=${turkLeft.length})`,
+      )
     } finally {
       globalThis.fetch = origFetch
       globalThis.matchMedia = origMatchMedia

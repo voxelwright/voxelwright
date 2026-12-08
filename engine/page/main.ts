@@ -11,7 +11,7 @@ import type { StreetMeshCar } from './street-mesh.ts'
 //   ?fly=1 (on by default at the address /): the flight that measures this device and posts what it found; ?seconds=40 how long it flies
 //   ?shadows=0  ?mirrors=0  ?heat=1 (show how many steps each pixel took)  ?detail=1 (pixels a thing must be wide to be drawn as itself)
 import { FAR, NEAR, offscreen, openGpu, pace, readMappedTimestampBuffer, viewProjection, type Offscreen } from '../probe/gpu.ts'
-import { blastCanInk, createInkGate, fxLive, glow, postFx, type BlastFlashState, type GlowSource } from './glow.ts'
+import { createInkGate, fxLive, glow, postFx, type BlastFlashState, type GlowSource } from './glow.ts'
 import type { Cleave, CleaveCut } from './cleave.ts'
 import type { Rewind } from './rewind.ts'
 import type { Grass } from './grass.ts'
@@ -418,11 +418,13 @@ async function main() {
   let savedResPrefs: ReturnType<typeof readResolutionPrefs> = null
   let savedLegacyGfx: string | null = null
   let savedUpPrefs: { mode?: unknown; sharpness?: unknown } | null = null
+  let savedBlurPref: string | null = null
   if (LOCAL || podiumHost) {
     try {
       savedLegacyGfx = save.prefs.getItem('village.graphics')
       savedUpPrefs = JSON.parse(save.prefs.getItem('village.upscaler') ?? 'null') as { mode?: unknown; sharpness?: unknown } | null
       savedResPrefs = readResolutionPrefs(JSON.parse(save.prefs.getItem('village.resolution') ?? 'null'))
+      savedBlurPref = save.prefs.getItem('vw.motionblur')
     } catch { /* storage may be unavailable */ }
   }
   const urlQuality = parseQualityTier(query.get('quality'))
@@ -570,9 +572,15 @@ async function main() {
     Math.max(1, Math.round(initMax[0] * initRenderScale)),
     Math.max(1, Math.round(initMax[1] * initRenderScale)),
   ]
-  const taaAsked = query.has('taa') ? query.get('taa') !== '0' : (savedResPrefs?.setup === 'custom' && typeof savedUpPrefs?.mode === 'string' ? savedUpPrefs.mode !== 'off' : bootSpec.upscale !== 'off')
+  const savedUpMode = typeof savedUpPrefs?.mode === 'string' && (UPSCALE_MODES as readonly string[]).includes(savedUpPrefs.mode)
+    ? (savedUpPrefs.mode as UpscaleMode)
+    : null
+  const savedSharpness = typeof savedUpPrefs?.sharpness === 'number' && Number.isFinite(savedUpPrefs.sharpness)
+    ? Math.round(Math.max(0, Math.min(1, savedUpPrefs.sharpness)) * 100) / 100
+    : null
+  const taaAsked = query.has('taa') ? query.get('taa') !== '0' : (savedUpMode !== null ? savedUpMode !== 'off' : bootSpec.upscale !== 'off')
   const upscalePinned = query.has('taa')
-  let upscaleMode: UpscaleMode = hasCompute && taaAsked ? 'tsr' : 'off'
+  let upscaleMode: UpscaleMode = hasCompute && taaAsked ? (savedUpMode && savedUpMode !== 'off' && !upscalePinned ? savedUpMode : 'tsr') : 'off'
   /** The governor's range for an upscaler and quality tier: Performance goes below the tier's minimum only with TSR (#704). */
   const scaleRangeFor = (mode: UpscaleMode, tier: QualityTier = bootTier, fastShade = bootFeatures.fastShade) => {
     const ultraFloor = tier === 'ultra' && !fastShade
@@ -586,7 +594,10 @@ async function main() {
   }
   let taaEnabled = upscaleMode !== 'off' && hasCompute
   const sharpPinned = query.has('taa_sharp')
-  let taaSharpness = sharpPinned ? bounded(query.get('taa_sharp'), 0.30, 0, 1) : (bootSpec.taaSharp && !bootFeatures.fastShade ? 0.30 : 0)
+  let taaSharpness = sharpPinned ? bounded(query.get('taa_sharp'), 0.30, 0, 1) : (savedSharpness ?? (bootSpec.taaSharp && !bootFeatures.fastShade ? 0.30 : 0))
+  let userSetUpscale = savedUpMode !== null || upscalePinned
+  let userSetSharpness = savedSharpness !== null || sharpPinned
+  let userSetMotionBlur = savedBlurPref !== null
   const clusterLightsAsked = query.get('cluster_lights') !== '0'
   const dynShadowsParam = query.get('dyn_shadows')
   const dynShadowsAsked = dynShadowsParam !== null ? dynShadowsParam !== '0' : (bootFeatures.shadows && !bootFeatures.fastShade && bootSpec.dynShadows)
@@ -1520,6 +1531,7 @@ async function main() {
     blur: (strength, maxPx) => march.setMotionBlur(strength, maxPx),
     reducedMotion: () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches,
   })
+  if (!userSetMotionBlur && !bootSpec.motionBlur) pacing.setMotionBlur(0, false)
   // `?scale=` pins the governor for the visit; otherwise the page opens at the governor's scale.
   if (fixed) pacing.governor.pin(scale); else scale = pacing.governor.scale
   /** The eye's ground velocity (cells a second) for streaming ahead of it (#651): bay `near`, the mover and street life read it. */
@@ -1716,6 +1728,7 @@ async function main() {
   const keepResolution = () => { try { save.prefs.setItem('village.resolution', JSON.stringify({ ...choice.kept(), auto: steered(), scale })) } catch { /* this visit only */ } }
   const keepUpscaler = () => { try { save.prefs.setItem('village.upscaler', JSON.stringify({ mode: upscaleMode, sharpness: taaSharpness })) } catch { /* this visit only */ } }
   const setUpscaleMode = (next: UpscaleMode, keep = true) => {
+    if (keep) userSetUpscale = true
     if (!(UPSCALE_MODES as readonly string[]).includes(next)) return
     if (next !== 'off' && !taaPass && hasCompute) {
       upscaleMode = next
@@ -1738,6 +1751,7 @@ async function main() {
     if (keep) keepUpscaler()
   }
   const setUpscaleSharpness = (v: number, keep = true) => {
+    if (keep) userSetSharpness = true
     const clamped = Math.round(Math.max(0, Math.min(1, Number(v) || 0)) * 100) / 100
     taaSharpness = clamped
     if (keep) keepUpscaler()
@@ -1788,7 +1802,7 @@ async function main() {
     if (volCloudsEnabled && !volClouds && canWarmNow) ensureVolClouds()
     froxelFogEnabled = hasCompute && (froxelFogParam !== null ? froxelFogParam !== '0' : (wantVol && spec.froxelFog))
     if (froxelFogEnabled && froxelFog && canWarmNow) ensureFroxelFog(spec.froxelDims)
-    if (!sharpPinned) taaSharpness = spec.taaSharp && !features.fastShade ? 0.30 : 0
+    if (!sharpPinned && !userSetSharpness) taaSharpness = spec.taaSharp && !features.fastShade ? 0.30 : 0
     if ((giOverride ?? wantGi) && hasCompute && !giPass && giParam !== '0' && canWarmNow) ensureGiPass()
     if ((restirOverride ?? (wantGi && budgetTier !== 'xr')) && hasCompute && !restirPass && restirParam !== '0' && canWarmNow) ensureRestirPass()
     if (!isEnvProbeSize(probeSizeAsked)) void march.setEnvProbeSize(probeSizeFor(tier))
@@ -1800,20 +1814,17 @@ async function main() {
     pacing,
     detect: () => autoTier,
     applyTier: (tier, features, keep) => applyTier(tier, features, keep),
-    dynamicResolution: () => { if (!fixed) { pacing.governor.unpin(); scale = pacing.governor.scale } },
-    upscaler: (mode, keep) => { if (!upscalePinned) setUpscaleMode(hasCompute ? mode : 'off', keep) },
     changed: (setup, meta) => telemetry?.event('graphics_preset', { setup, ...(meta?.autoDetect !== undefined ? { autoDetect: meta.autoDetect } : {}) }),
   }, () => keepResolution(), bootTier)
-  /** The preset and Custom's values: `setup` picks the tier/custom, `autoDetect` re-runs hardware detection, `features` updates Custom toggles, `limit` sets Custom's FPS limit, `auto`/`scale` control resolution. */
+  /** Graphics preset and Screen controls: `setup` picks the tier/custom, `autoDetect` re-runs hardware detection, `features` updates Custom graphics toggles, `limit` sets FPS limit, `auto`/`scale` control dynamic/manual resolution. */
   const resolve = (to: { scale?: number; auto?: boolean; target?: number; setup?: GraphicsSetup; autoDetect?: boolean; features?: Partial<QualityFeatures>; limit?: FpsLimit }, keep = true) => {
     const prevScale = scale, prevAuto = steered(), prevRate = pacing.rate
     if (to.autoDetect) choice.autoDetect(keep)
     if (to.setup !== undefined && parseSetup(to.setup)) choice.choose(to.setup, keep)
     if (to.features !== undefined) choice.setFeatures(to.features, keep)
     if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) choice.setEngineerRate(to.target as 0 | 30 | 60)
-    if (to.limit !== undefined) { if (keep) choice.custom(); choice.setLimit(to.limit, keep) }
+    if (to.limit !== undefined) choice.setLimit(to.limit, keep)
     if (!fixed) {
-      if (keep && (to.auto !== undefined || to.scale !== undefined)) choice.custom()
       if (to.auto === true) { pacing.governor.unpin(); scale = pacing.governor.scale }
       else if (to.auto === false || to.scale !== undefined) { scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 100) / 100; pacing.governor.pin(scale) }
     }
@@ -1828,16 +1839,15 @@ async function main() {
       const keptFx = save.prefs.getItem('village.windowEffect')
       if (keptFx && (WINDOW_EFFECTS as readonly string[]).includes(keptFx)) setWindowEffect(keptFx as WindowEffect, false)
       const prefs = savedResPrefs
-      // Restore Custom upscaler/scale before `choice.load(prefs)` when Custom was saved; presets re-apply their own defaults.
-      if (prefs?.setup === 'custom') {
-        if (savedUpPrefs && typeof savedUpPrefs === 'object') {
-          if (!upscalePinned && typeof savedUpPrefs.mode === 'string' && (UPSCALE_MODES as readonly string[]).includes(savedUpPrefs.mode)) {
-            setUpscaleMode(savedUpPrefs.mode as UpscaleMode, false)
-          }
-          if (!sharpPinned && typeof savedUpPrefs.sharpness === 'number' && Number.isFinite(savedUpPrefs.sharpness)) {
-            setUpscaleSharpness(savedUpPrefs.sharpness, false)
-          }
+      if (savedUpPrefs && typeof savedUpPrefs === 'object') {
+        if (!upscalePinned && typeof savedUpPrefs.mode === 'string' && (UPSCALE_MODES as readonly string[]).includes(savedUpPrefs.mode)) {
+          setUpscaleMode(savedUpPrefs.mode as UpscaleMode, false)
         }
+        if (!sharpPinned && typeof savedUpPrefs.sharpness === 'number' && Number.isFinite(savedUpPrefs.sharpness)) {
+          setUpscaleSharpness(savedUpPrefs.sharpness, false)
+        }
+      }
+      if (prefs && (prefs.auto !== undefined || prefs.scale !== undefined)) {
         const next: { scale?: number; auto?: boolean } = {}
         if (prefs.auto !== undefined) next.auto = prefs.auto
         if (prefs.scale !== undefined) next.scale = prefs.scale
@@ -1887,6 +1897,12 @@ async function main() {
     setPaused: (p) => { paused = p },
     applyAutoTier: (tier, reason) => {
       autoTier = tier
+      if (reason !== 'manual-probe') {
+        const spec = QUALITY_SPECS[tier]
+        if (!userSetUpscale && !upscalePinned) setUpscaleMode(hasCompute ? spec.upscale : 'off', false)
+        if (!userSetSharpness && !sharpPinned) taaSharpness = spec.taaSharp && !spec.fastShade ? 0.30 : 0
+        if (!userSetMotionBlur) pacing.setMotionBlur(spec.motionBlur ? 1 : 0, false)
+      }
       if (!choice.autoDetected || choice.setup === 'custom') return
       choice.autoDetect(reason === 'manual-probe')
     },
@@ -1940,14 +1956,14 @@ async function main() {
       }),
       set: resolve,
     },
-    motionBlur: { get: () => pacing.motionBlur, set: (strength: number) => { choice.custom(); pacing.setMotionBlur(strength) } },
+    motionBlur: { get: () => pacing.motionBlur, set: (strength: number) => { userSetMotionBlur = true; pacing.setMotionBlur(strength) } },
     upscaler: {
       modes: UPSCALE_MODES,
       presets: UPSCALE_PRESETS,
       get: () => ({ mode: upscaleMode, preset: currentUpscalePreset(), sharpness: taaSharpness, available: !!taaPass || (hasCompute && !taaFailed) }),
-      setMode: (m: UpscaleMode) => { choice.custom(); setUpscaleMode(m) },
-      setPreset: (p: UpscalePreset) => { choice.custom(); setUpscalePreset(p) },
-      setSharpness: (s: number) => { choice.custom(); setUpscaleSharpness(s) },
+      setMode: (m: UpscaleMode) => { userSetUpscale = true; setUpscaleMode(m) },
+      setPreset: (p: UpscalePreset) => { setUpscalePreset(p) },
+      setSharpness: (s: number) => { userSetSharpness = true; setUpscaleSharpness(s) },
     },
   }
   own.keys.set('KeyH', () => { flags ^= HEAT })
@@ -5485,9 +5501,7 @@ async function main() {
     const r = radius * 2 + 16
     smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
     if (radius >= 10) {
-      const v = view(), aspect = canvas.width / Math.max(1, canvas.height)
-      const ink = blastCanInk(at, radius, v, aspect) && inkGate.allow(performance.now() / 1000, reducedMotion?.matches ?? false)
-      lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0, ink }
+      lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0, ink: false }
     }
     knock(at, radius * 3 + 20, 40 + radius * 4)
     if (radius >= 10) policeFeat?.reportCrime('explosion', [at[0], at[1], at[2]])

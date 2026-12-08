@@ -689,7 +689,7 @@ check('kept resolution (village.resolution) is read whatever version wrote it: v
   assert.deepEqual(readResolutionPrefs({ v: 4, setup: 'ultra', autoDetect: true, auto: true }), { setup: 'ultra', autoDetect: true, auto: true })
   assert.deepEqual(readResolutionPrefs({ v: 4, setup: 'custom', autoDetect: false, base: 'med', features: { gi: true }, limit: { fps: 120 }, auto: false, scale: 0.75 }), { setup: 'custom', autoDetect: false, base: 'med', features: { gi: true }, limit: { fps: 120 }, auto: false, scale: 0.75 })
   assert.equal(readResolutionPrefs({ v: 3, setup: 'custom', limit: { fps: 'x' } }).limit, undefined)
-  assert.equal(readResolutionPrefs({ v: 4, setup: 'min', limit: { fps: 100 } }).limit, undefined, 'a preset has no limit of its own')
+  assert.deepEqual(readResolutionPrefs({ v: 4, setup: 'min', limit: { fps: 100 } }).limit, { fps: 100 }, 'v4 Screen FPS limit is preserved alongside any Graphics preset')
   assert.equal(readResolutionPrefs({ v: 4, setup: 'fast' }).setup, undefined)
   assert.equal(readResolutionPrefs({ v: 2, target: 45 }).setup, undefined, 'a frame rate that was never offered is no preset')
   assert.equal(readResolutionPrefs(null), null); assert.equal(readResolutionPrefs('x'), null)
