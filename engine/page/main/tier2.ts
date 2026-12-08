@@ -316,7 +316,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
 
   // 4. Async mesh/surface smoother worker pool.
   const smoother = createSmoother({
-    lent, sharedLent, refit: (piece, faces, smooth) => falling.refit(piece, faces, smooth),
+    lent, sharedLent, refit: (...args) => falling.refit(...args),
     fineCarSpec: FINE_CAR_SPEC, adoptFineCarLook, setFineCarLoader, firstPicture: pipelines.firstPicture,
   })
   const { lookFaces, smoothing, facePool, askSmoother, prebakeLook, smoothen } = smoother

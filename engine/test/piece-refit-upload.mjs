@@ -2,9 +2,13 @@
 // written in one `queue.writeBuffer` they held the page's thread 40 to 48 ms on a busy GPU, once or more in a chase.
 // This stands a GPU queue in that counts the bytes written a call and a frame, with one piece refitted among many,
 // and holds the bytes to a budget, the old faces to drawing until the new are whole, and the new to be the same bytes.
+// Then the sort (#958): a car's faces sorted on the page's thread took 128 ms in one frame on an Ally. The worker that
+// makes them (streetfaces.ts, asked by main/smoother.ts) sorts them; `refit` writes those words as they are, one copy
+// for every piece wearing the look, and sorts on the page's thread only when no words came.
 //
 //   node test/piece-refit-upload.mjs
-import { pieces as createPieces } from '../page/pieces.ts'
+import { createSmoother } from '../page/main/smoother.ts'
+import { pieces as createPieces, sortFaces } from '../page/pieces.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -128,6 +132,88 @@ for (let i = 0; i < 400 && twice.count !== 50_000; i++) frame()
 check(twice.count === 50_000, 'a second refit takes the first one\'s place')
 const stray = calls.filter((c) => c.bytes > 0).reduce((s, c) => s + c.bytes, 0)
 check(stray === 50_000 * 24, `and nothing of the first, or of a piece let go, is written after (${stray} of ${50_000 * 24})`)
+
+// ── The sort (#958) ──────────────────────────────────────────────────────────────────────────────────────────────
+// A look whose sort moves faces: every third is glass (drawn after the solid), every seventh a lamp.
+const glassyLook = (rows, tag) => {
+  const l = look(rows, tag)
+  for (let i = 0; i < rows; i++) l.faces[i * 2 + 1] = 1 | ((i % 3 === 0 ? 11 : i % 7 === 0 ? 15 : 12) << 16)
+  return l
+}
+/** The bytes the page's own sort makes of a look (pieces.ts `sortFaces`, as `refit` was before #958). */
+const sortedBytes = (l) => { const r = sortFaces({ faces: l.faces, smooth: l.smooth }, undefined, []); return new Uint8Array(r.sorted.buffer, r.sorted.byteOffset, r.sorted.byteLength).slice() }
+const holds = (piece, want) => piece.faces?.bytes !== undefined && piece.faces.bytes.length >= want.length && piece.faces.bytes.subarray(0, want.length).every((v, i) => v === want[i])
+const pump = (done) => { for (let i = 0; i < 400 && !done(); i++) frame() }
+
+// (c) No sorted words (an older worker, a look refitted from this thread): sorted here, and the right bytes written.
+const plain = glassyLook(30_000, 800), plainWant = sortedBytes(plain)
+const plainPiece = ps.add(bornOf(look(100, 9)))
+frame()
+ps.refit(plainPiece, plain.faces, plain.smooth)
+pump(() => plainPiece.count === 30_000)
+check(plainPiece.count === 30_000 && holds(plainPiece, plainWant), 'without sorted words the faces are sorted on the page\'s thread, as before, to the same bytes')
+// Words that are not a sort of these faces (a detached buffer, a short answer) are not used.
+const bad = glassyLook(20_000, 900), badWant = sortedBytes(bad)
+const badPiece = ps.add(bornOf(look(100, 10)))
+frame()
+ps.refit(badPiece, bad.faces, bad.smooth, { sorted: new Uint32Array(6), count: 1, glass: 0, hasLamp: false })
+pump(() => badPiece.count === 20_000)
+check(badPiece.count === 20_000 && holds(badPiece, badWant), 'sorted words that do not fit the faces are put aside and the faces sorted here')
+
+// (a), (b) With the worker's words: three pieces wearing one look. The faces given are zeroed, so a sort on the page's
+// thread would write zeros; the words written are the worker's, and they are `sortFaces`'s own bytes for the look.
+const one = glassyLook(40_000, 1000), sharedWant = sortedBytes(one)
+const given = sortFaces({ faces: one.faces, smooth: one.smooth }, undefined, [])
+const blankFaces = new Uint32Array(one.faces.length), blankSmooth = new Uint32Array(one.smooth.length)
+const wearers = [0, 1, 2].map((i) => ps.add(bornOf(look(100, 11 + i))))
+frame()
+for (const w of wearers) ps.refit(w, blankFaces, blankSmooth, given)
+frame()
+wearers[0].destroy()
+// One asked again mid-way, with no words: the look's words, still held for the third, are used, not sorted again.
+ps.refit(wearers[1], blankFaces, blankSmooth)
+pump(() => wearers[2].count === 40_000)
+check(wearers[2].count === 40_000 && holds(wearers[2], sharedWant), 'with sorted words, the bytes written are sortFaces\'s own for the look, and nothing is sorted on the page\'s thread')
+check(given.sorted.buffer.byteLength > 0, 'the words are kept while another piece still owes them')
+pump(() => wearers[1].count === 40_000)
+check(wearers[1].count === 40_000 && holds(wearers[1], sharedWant), 'a piece asked again mid-way gets the same words, not a sort of its own')
+check(given.sorted.buffer.byteLength === 0, 'and the words are let go once the last piece has them')
+
+// The worker and the smoother: `smoothen` asks for the sort, the worker answers with it, and every piece wearing the
+// look is refitted with that one answer.
+const answers = []
+globalThis.self = globalThis
+globalThis.postMessage = (m) => answers.push(m)
+await import('../page/streetfaces.ts')
+const asks = []
+const fakeWorker = { postMessage: (m) => asks.push(m) }
+const refits = []
+const fakeLent = () => ({ get: () => fakeWorker, rest() {}, end() {}, fail() {}, quiet: () => 0, live: true })
+const smoother = createSmoother({ lent: fakeLent, sharedLent: fakeLent, refit: (...args) => { refits.push(args); ps.refit(...args) }, fineCarSpec: {}, adoptFineCarLook() {} })
+const kSize = [40, 30, 48]
+const kinds = new Uint16Array(kSize[0] * kSize[1] * kSize[2])
+for (let z = 4; z < 44; z++) for (let y = 3; y < 26; y++) for (let x = 4; x < 36; x++) {
+  const d = Math.hypot(x - 20, (y - 3) * 1.4, z - 24)
+  if (d < 20) kinds[x + kSize[0] * (y + kSize[1] * z)] = y > 16 && Math.abs(z - 24) < 12 ? 11 : 12
+}
+const born = { faces: new Uint32Array(2), low: [0, 0, 0], size: kSize, com: [0, 0, 0] }
+const riders = [ps.add(bornOf(look(100, 20))), ps.add(bornOf(look(100, 21)))]
+frame()
+smoother.smoothen(kinds, kSize, born)
+smoother.smoothing.get(born).push(...riders)
+check(asks.length === 1 && asks[0].sort === true, 'the smoother asks the worker to sort the faces it makes')
+self.onmessage({ data: asks[0] })
+for (let i = 0; i < 100 && !answers.length; i++) await new Promise((r) => setTimeout(r, 10))
+const ans = answers[0]
+check(ans?.sortedFaces !== undefined && ans.sortedFaces.count * 2 === ans.faces.length, `the worker answers with the faces sorted (${ans?.sortedFaces?.count ?? 0} faces, ${ans?.sortedFaces?.glass ?? 0} glass)`)
+const workerWant = ans ? sortedBytes(ans) : new Uint8Array(0)
+const ansWords = ans?.sortedFaces ? new Uint8Array(ans.sortedFaces.sorted.buffer, ans.sortedFaces.sorted.byteOffset, ans.sortedFaces.sorted.byteLength) : new Uint8Array(0)
+check(ans?.sortedFaces !== undefined && ansWords.length === workerWant.length && ansWords.every((v, i) => v === workerWant[i]), 'its words are sortFaces\'s own bytes for its faces')
+if (ans) smoother.heardSmoothNow({ data: ans })
+check(refits.length === 2 && ans?.sortedFaces !== undefined && refits.every((r) => r[3] === ans.sortedFaces), 'each piece wearing the look is refitted with that one sorted answer')
+const count = ans?.sortedFaces?.count ?? -1
+pump(() => riders.every((r) => r.count === count))
+check(riders.every((r) => r.count === count && holds(r, workerWant)), 'and draws those bytes')
 
 if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('\npiece-refit-upload: ok')
