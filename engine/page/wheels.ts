@@ -9,6 +9,8 @@ import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_BYTES, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, rollsOnCarWheels, stripTyres, type FootProfile, type WheelProfile } from './wheel-carve.ts'
+import { releaseBuffer } from './wasm.ts'
+import { LIP_OVER_SEAT, TYRE_CROWN } from './wheel-spec.ts'
 
 export { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, rollsOnCarWheels, stripTyres, type FootProfile, type WheelProfile }
 
@@ -142,7 +144,25 @@ fn evalFs(in: Out) -> vec4f {
   var metal = in.fx.z;
   var rough = in.fx.w;
   var rotorGlow = 1.0;
-  if (kind == ${TREAD}u) {
+  if (kind == ${TREAD}u && in.finish.y > 1.5) {
+    // A slick's crown: plain rubber, a touch less rough where it is scrubbed.
+    rough = rough * 0.94;
+  } else if (kind == ${TREAD}u && in.finish.y > 0.5) {
+    // Blocks (an all-terrain tyre): staggered lugs across the crown parted by wide voids, fading to their mean far off.
+    let z = p.z;
+    let rows = 36.0;
+    let u = ang / TAU * rows;
+    let lane = floor((z + 0.5) * 4.0);
+    let a = fract(u + lane * 0.5);
+    let aw = px / max(r, 0.5) * rows / TAU;
+    let gapA = 1.0 - smoothstep(0.16 - aw, 0.16 + aw, a) * (1.0 - smoothstep(0.84 - aw, 0.84 + aw, a));
+    let lz = fract((z + 0.5) * 4.0);
+    let gapZ = 1.0 - smoothstep(0.06 - pz * 4.0, 0.06 + pz * 4.0, lz) * (1.0 - smoothstep(0.94 - pz * 4.0, 0.94 + pz * 4.0, lz));
+    let fine = (1.0 - smoothstep(0.15, 0.7, aw));
+    let void_ = max(gapA, gapZ) * fine;
+    albedo *= mix(1.0, 0.35, void_);
+    rough = mix(rough, 1.0, void_);
+  } else if (kind == ${TREAD}u) {
     // Tread: four ribs parted by three grooves round the tyre, cut across by sipes; it fades to its mean far off.
     let z = abs(p.z);
     let grooveW = 0.022;
@@ -155,7 +175,8 @@ fn evalFs(in: Out) -> vec4f {
     albedo *= mix(1.0, 0.45, max(groove, sipe * 0.8) * fine);
     rough = mix(rough, 1.0, groove);
   } else if (kind == ${SIDEWALL}u) {
-    // Sidewall: matte rubber with two fine moulded rings, and a band of raised lettering on two arcs of it.
+    // Sidewall: matte rubber with two fine moulded rings, and a band of raised lettering on two arcs of it (a tyre kind
+    // without lettering runs its \`along\` past 1.5: no rings, no letters).
     let t = in.finish.y;
     let ringW = max(px * 1.5, 0.004);
     let ring = (1.0 - smoothstep(0.0, ringW * 4.0, abs(t - 0.16))) + (1.0 - smoothstep(0.0, ringW * 4.0, abs(t - 0.88)));
@@ -571,6 +592,16 @@ export function decodeRimMesh(rim: NonNullable<WheelLook['rimMesh']>): Float32Ar
   return out
 }
 
+/** The look foot `foot` of a vehicle draws: a staggered car's rear look on the feet that do not steer. */
+export function axleLook(look: WheelLook | undefined, foot: { steers?: boolean }): WheelLook | undefined {
+  if (!look?.rear || foot.steers) return look
+  let rear = rearLooks.get(look)
+  // A baked rim centre is the car's, on both axles.
+  if (!rear) rearLooks.set(look, rear = { ...look.rear, ...(look.rimMesh && !look.rear.rimMesh ? { rimMesh: look.rimMesh } : {}) })
+  return rear
+}
+const rearLooks = new WeakMap<WheelLook, WheelLook>()
+
 export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
   const m = makeMeshBuilder()
   const TAU = Math.PI * 2
@@ -607,34 +638,40 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
   const M_CALIPER: Meta = [0, 0, 0.28, 0.36]
   const M_CAP: Meta = [1, 0, 0.62, 0.22]
 
-  // How much of the wheel the rim is (0.64 a tall tyre; 0.72 a low one): the bead seat's radius.
+  // How much of the wheel the rim is (0.64 a tall tyre; 0.72 a low one): the bead seat's radius. A car's wheel spec
+  // derives it from its tyre size (page/wheel-spec.ts `rimShare`), with its tyre kind's tread, shoulder and lettering.
   const R = look.size ?? 0.64
   const SEG = 48
-  const crown = 0.985, h = crown - R
+  const crown = TYRE_CROWN, h = crown - R
+  // The crown's `along` tells the shader its tread (0 ribs, 1 blocks, 2 a slick's plain rubber); a sidewall without
+  // lettering runs its `along` past 1, beyond the moulded rings and the lettering band.
+  const treadAlong = look.tread === 'block' ? 1 : look.tread === 'slick' ? 2 : 0
+  const letterOff = look.lettering === false ? 2 : 0
 
   // 1. Tyre, inner bead to outer bead: inner sidewall, inner shoulder, crown, outer shoulder, outer sidewall.
-  const sh = Math.min(0.1, h * 0.4), shZ = 0.17, flat = 0.3
+  // A round shoulder (an all-terrain's) runs further round onto the crown and down the wall than a square one.
+  const sh = Math.min(0.1, h * 0.4) * (0.6 + 0.8 * (look.shoulder ?? 0.5)), shZ = 0.17, flat = 0.3
   const ellipse = (from: number, to: number, sign: number, n: number): Ring[] => Array.from({ length: n + 1 }, (_, i) => {
     const phi = from + ((to - from) * i) / n
-    return { r: crown - sh + sh * Math.cos(phi), z: sign * (flat + shZ * Math.sin(phi)), col: RUBBER_SIDE, along: 1 }
+    return { r: crown - sh + sh * Math.cos(phi), z: sign * (flat + shZ * Math.sin(phi)), col: RUBBER_SIDE, along: 1 + letterOff }
   })
   const top = crown - sh
   const wall = (f: number) => 0.47 + 0.014 * Math.sin(Math.PI * Math.min(1, f * 1.25)) - 0.045 * smooth(0.7, 1, f)
-  const outerWall: Ring[] = [0, 0.25, 0.5, 0.75, 0.9, 1].map((f) => ({ r: top - (top - (R + 0.006)) * f, z: wall(f), col: RUBBER_SIDE, along: 1 - f }))
+  const outerWall: Ring[] = [0, 0.25, 0.5, 0.75, 0.9, 1].map((f) => ({ r: top - (top - (R + 0.006)) * f, z: wall(f), col: RUBBER_SIDE, along: 1 - f + letterOff }))
   lathe(m, [
     { r: R + 0.006, z: -0.425, col: RUBBER_SIDE },
     { r: R + (top - R) * 0.5, z: -0.482, col: RUBBER_SIDE },
     { r: top, z: -0.47, col: RUBBER_SIDE },
   ], SEG, M_RUBBER, PLAIN)
   lathe(m, ellipse(Math.PI / 2, 0, -1, 2), SEG, M_RUBBER, PLAIN)
-  lathe(m, [{ r: crown, z: -flat, col: RUBBER_TREAD }, { r: crown, z: 0, col: RUBBER_TREAD }, { r: crown, z: flat, col: RUBBER_TREAD }], SEG, M_TREAD, TREAD)
+  lathe(m, [{ r: crown, z: -flat, col: RUBBER_TREAD, along: treadAlong }, { r: crown, z: 0, col: RUBBER_TREAD, along: treadAlong }, { r: crown, z: flat, col: RUBBER_TREAD, along: treadAlong }], SEG, M_TREAD, TREAD)
   lathe(m, ellipse(0, Math.PI / 2, 1, 3), SEG, M_RUBBER, SIDEWALL)
   lathe(m, outerWall, SEG, M_RUBBER, SIDEWALL)
 
   // 2. Rim: the lip over the bead, its machined face, and the barrel going in to a dark back.
   lathe(m, [
     { r: R + 0.013, z: 0.428, col: LIP },
-    { r: R + 0.016, z: 0.452, col: LIP },
+    { r: R + LIP_OVER_SEAT, z: 0.452, col: LIP },
     { r: R + 0.004, z: 0.47, col: LIP },
     { r: R - 0.022, z: 0.474, col: LIP },
     { r: R - 0.042, z: 0.464, col: LIP },
@@ -697,30 +734,49 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
   // 5. Spokes, dished out towards the lip, wider at the rim than at the hub; a paired look is a V of two arms.
   // A baked hero rim centre replaces only these procedural spokes; tyre, lip, barrel, rotor and caliper stay.
   const rimCentre = look.rimMesh ? decodeRimMesh(look.rimMesh) : undefined
-  const SPOKES = look.spokes ?? 5
+  // A steel wheel's spokes are under its hubcap.
+  const hubcap = look.hubcap === true || look.shape === 'steelie'
+  const SPOKES = hubcap ? 0 : look.spokes ?? 5
   const r0 = 0.2 * R, r1 = R - 0.03
-  const face = (t: number) => 0.398 + 0.057 * t
+  // How far the hub sits in from the lip: a deep dish's spokes rise from well inside it.
+  const dish = 0.057 * (0.6 + 1.4 * (look.dish ?? 0.3))
+  const face = (t: number) => 0.455 - dish * (1 - t)
   const deep = (t: number) => 0.11 - 0.05 * t
   const bend = look.swept ?? 0
+  // A mesh's arms part wide enough that a neighbour's nearly meets them.
+  const part = look.shape === 'mesh' ? Math.PI / SPOKES * 0.82 : 0.24
   for (let s = 0; s < (rimCentre ? 0 : SPOKES); s++) {
     const ang = (s / SPOKES) * TAU
     if (look.paired) {
       for (const [k, drop] of [[-1, 0], [1, 0.004]] as const) {
-        // The two arms share a stem out of the hub, then part in straight lines to the rim, 0.24 rad either side.
-        const fork = 0.4 * R, split = (fork - r0) / (r1 - r0), end = ang + k * 0.24 + bend
+        // The two arms share a stem out of the hub, then part in straight lines to the rim, `part` rad either side.
+        const fork = 0.4 * R, split = (fork - r0) / (r1 - r0), end = ang + k * part + bend
         const x0 = fork * Math.cos(ang), y0 = fork * Math.sin(ang), x1 = r1 * Math.cos(end), y1 = r1 * Math.sin(end)
         const at = (t: number) => {
           if (t <= split) return [r0 + (r1 - r0) * t, ang] as const
           const f = (t - split) / (1 - split), x = x0 + (x1 - x0) * f, y = y0 + (y1 - y0) * f
           return [Math.hypot(x, y), Math.atan2(y, x)] as const
         }
-        spoke(m, at, (t) => 0.048 + 0.014 * t, (t) => face(t) - drop, deep, ALLOY, M_ALLOY)
+        const thin = look.shape === 'mesh' ? 0.6 : 1
+        spoke(m, at, (t) => (0.048 + 0.014 * t) * thin, (t) => face(t) - drop, deep, ALLOY, M_ALLOY)
       }
     } else {
       const wide = look.wide ?? Math.min(0.06, 0.3 / SPOKES)
       const half = bend ? (t: number) => wide * (0.4 + 0.6 * t) : (t: number) => wide * (0.72 + 0.28 * t)
       spoke(m, (t) => [r0 + (r1 - r0) * t, ang + bend * t * t], half, face, deep, ALLOY, M_ALLOY, bend ? 0.03 : 0)
     }
+  }
+
+  // A hubcap: a pressed disc over the steel wheel, domed to its middle, with a ring of vents near its edge.
+  if (hubcap && !rimCentre) {
+    lathe(m, [
+      { r: R - 0.035, z: 0.40, col: scale(ALLOY, 0.7) },
+      { r: R - 0.06, z: 0.43, col: ALLOY },
+      { r: 0.62 * R, z: 0.436, col: scale(ALLOY, 0.85) },
+      { r: 0.55 * R, z: 0.425, col: scale(ALLOY, 0.6) },
+      { r: 0.45 * R, z: 0.44, col: ALLOY },
+      { r: 0.13 * R, z: 0.452, col: ALLOY },
+    ], SEG, M_ALLOY, MACHINED)
   }
 
   // 6. Hub: its face over the spokes' roots, the cap, and five lug nuts between the spokes.
@@ -740,7 +796,7 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
     { r: 0, z: 0.456, col: CAP, along: capR },
   ], 24, M_CAP, CAP_KIND)
   const lugR = (look.paired ? 0.19 : 0.235) * R, nut = look.paired ? 0.026 : 0.03
-  for (let k = 0; k < (rimCentre ? 0 : 5); k++) {
+  for (let k = 0; k < (rimCentre || hubcap ? 0 : 5); k++) {
     const a = (k / 5) * TAU + Math.PI / SPOKES
     const cx = lugR * Math.cos(a), cy = lugR * Math.sin(a)
     const corner = (j: number, z: number): V3 => [cx + nut * Math.cos((j / 6) * TAU), cy + nut * Math.sin((j / 6) * TAU), z]
@@ -841,7 +897,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let rimCount = 0
   const keyOf = (look?: WheelLook) => {
     if (!look) return ''
-    const { rimMesh, ...rest } = look
+    // A front look's mesh does not depend on the rear axle's look it carries.
+    const { rimMesh, rear: _rear, ...rest } = look
     if (!rimMesh) return JSON.stringify(rest)
     let rim = rimKeys.get(rimMesh)
     if (rim === undefined) rimKeys.set(rimMesh, rim = ++rimCount)
@@ -1302,7 +1359,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             az,
             roll: ws.roll,
             heat: isWrecked ? -1.0 : ws.heat,
-            mesh: meshOf(v.look),
+            mesh: meshOf(axleLook(v.look, foot)),
             state: ws,
           })
         }

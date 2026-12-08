@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MODULAR_PART_START } from '../page/hero-limits.mjs'
 import { buildWheelMesh, decodeRimMesh } from '../page/wheels.ts'
+import { wheelLook } from '../page/wheel-spec.ts'
 import { computeHeroSubMeshVisible, hasHeroCockpit, hasHeroEngineBay, HERO_DAY_TAIL_LIFT, HERO_LOD1_DIST, heroEyeDist, heroFaceCovered, heroInstance, heroRearLamp, heroSubMeshInstances, parseHeroSubMeshes, releaseWornHero, selectHeroSkin, vehicleHero } from '../page/hero-vehicle.ts'
 import { anchoredPixels, computeCarPlayScreenLocal } from '../page/carplay.ts'
 import { writeBakedCar } from '../sf/bake-mesh.mjs'
@@ -435,7 +436,7 @@ test("every hero's drawn tyres are rough near-black rubber that gives back less 
   // is spread thin by its roughness, so it gives back its diffuse colour.
   const give = (c, metal) => c * (1 - metal) + Math.max(0.04, 0.04 + (c - 0.04) * metal)
   for (const hero of Object.values(HERO_VEHICLES)) {
-    const look = hero.wheels, mesh = buildWheelMesh(look)
+    const look = wheelLook(hero.wheels), mesh = buildWheelMesh(look)
     const alloy = look.rim.map((c) => c ** 2.2)
     let tyre = 0, tyres = 0, rim = 0, rims = 0, roughest = 1
     for (let o = 0; o < mesh.length; o += 15) {

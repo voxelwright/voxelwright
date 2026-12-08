@@ -41,6 +41,7 @@ import { buildMechanicalInterior } from './chassis.mjs'
 import { DETAIL_SIZE, detailOf, readPng, writePng } from './detail.mjs'
 import { HANDLING } from './fleet.mjs'
 import { HERO_VEHICLES } from './hero-vehicles.mjs'
+import { footStart, wheelLook } from '../page/wheel-spec.ts'
 import { paintBase, paintColour } from './paints.mjs'
 import { clipInteriorToShell, fillPockets, hollowShell, lightOf, paintOf } from './sculpt-cars.mjs'
 
@@ -135,10 +136,13 @@ const SEAM_LONG = 24, SEAM_WIDE = 6
 const MAT_PLASTER = 9, MAT_GLASS = 11, MAT_STEEL = 12, MAT_ROOFING = 14, MAT_LAMP = 15
 
 
-/** Drawn wheels by cabin (page/wheels.ts): the Marconi 3's silver turbine wheels, and each hero's own (sf/hero-vehicles.mjs). */
+/**
+ * Drawn wheels by cabin (page/wheels.ts): the Marconi 3's silver turbine wheels, and each hero's, derived from its wheel
+ * spec (sf/hero-vehicles.mjs `wheels`, page/wheel-spec.ts `wheelLook`).
+ */
 export const WHEEL_PRESETS = {
   saloon: { spokes: 10, swept: 0.4, wide: 0.085, rim: [0.76, 0.77, 0.8], caliper: [0.66, 0.07, 0.05], cap: [0.16, 0.16, 0.17], size: 0.72 },
-  ...Object.fromEntries(Object.values(HERO_VEHICLES).map((h) => [h.id, h.wheels])),
+  ...Object.fromEntries(Object.values(HERO_VEHICLES).map((h) => [h.id, wheelLook(h.wheels)])),
 }
 
 // ── Zero-dependency GLB v2 reader ──
@@ -5401,6 +5405,11 @@ export function bakeGlbToCar(opts) {
   const footZRight = +((wheelRow?.[1].z ?? zMax - 4) / per).toFixed(2)
   const footY = +((frontW.y) / per).toFixed(2)
   const footReach = +Math.max(5.5, (frontW.r + 6.5) / per).toFixed(2)
+  // A hero's feet start so that standing still each hub rests its tyre's radius over the road (its wheel spec,
+  // page/wheel-spec.ts `footStart`); any other car's at its measured hub.
+  const spec = HERO_VEHICLES[cabin]?.wheels
+  const rearHubY = +(rearW.y / per).toFixed(2)
+  const startOf = (axle) => (spec ? footStart(spec, axle, axle === 'rear' ? rearHubY : footY, footReach) : footY)
   const frontX = +(frontW.x / per).toFixed(2)
   const rearX = +(rearW.x / per).toFixed(2)
 
@@ -5420,10 +5429,10 @@ export function bakeGlbToCar(opts) {
     tough: arch.tough,
     ...(opts.handling ? { sport: arch.sport ?? 0, heavy: arch.heavy ?? 0 } : {}),
     feet: [
-      { at: [frontX, footY, footZLeft], reach: footReach, steers: true, drives: false },
-      { at: [frontX, footY, footZRight], reach: footReach, steers: true, drives: false },
-      { at: [rearX, footY, footZLeft], reach: footReach, steers: false, drives: true },
-      { at: [rearX, footY, footZRight], reach: footReach, steers: false, drives: true },
+      { at: [frontX, startOf('front'), footZLeft], reach: footReach, steers: true, drives: false },
+      { at: [frontX, startOf('front'), footZRight], reach: footReach, steers: true, drives: false },
+      { at: [rearX, startOf('rear'), footZLeft], reach: footReach, steers: false, drives: true },
+      { at: [rearX, startOf('rear'), footZRight], reach: footReach, steers: false, drives: true },
     ],
     wheels,
   }
@@ -5489,7 +5498,7 @@ export function bakeGlbToCar(opts) {
   const cabSurfaceB64 = cabinLook?.surface?.length ? encodeSurface(cabinLook.surface) : ''
   // A mesh car's arches are baked empty, for the wheels page/wheels.ts draws; its outside looks get tyres and rims in
   // the same cylinders (`fillTyres`, #584), on copies: the physics body, the hero bake and the detail picture keep none.
-  const tyreProfile = stage1.hero ? { feet: heroWheelsOf(stage1.hero.source) } : null
+  const tyreProfile = stage1.hero ? { feet: heroWheelsOf(stage1.hero.source, spec) } : null
   const tyreKinds = tyreProfile ? tyreKindsOf(wheels, paintKind) : null
   const tyred = (kinds, size, lookPer) => {
     if (!tyreProfile) return kinds

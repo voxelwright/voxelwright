@@ -175,6 +175,7 @@ let checks = [
   ['hero-mesh', 'node', ['test/hero-mesh.mjs'], false],
   ['street-mesh', 'node', ['test/street-mesh.mjs'], false],
   ['street-mesh-page', 'node', ['test/street-mesh-page.mjs', '--mode', 'on'], true, here, { timeoutSec: 1200 }],
+  ['wheel-spec', 'node', ['test/wheel-spec.mjs'], false],
   ['hero-modules', 'node', ['test/hero-modules.mjs'], false],
   ['asphalt-look', 'node', ['--test', 'test/asphalt-look.mjs'], false, here, { noCore: true }],
   ['env-probe', 'node', ['test/env-probe.mjs'], false],

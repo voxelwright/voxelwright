@@ -8,6 +8,7 @@
 // and the field. Importing it loads no wasm.
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { specFaults } from '../page/wheel-spec.ts'
 import { cabinKind as k, grey, hue } from './cabin-kinds.mjs'
 import { buildPatrolCuts } from './cars/patrol-cuts.mjs'
 import { buildPiousCuts } from './cars/pious-cuts.mjs'
@@ -186,7 +187,8 @@ const civilian = (paint, { badges = true } = {}) => [
  * mask's `projection.pose` is bound to); `cuts` (its cut spec, `(landmarks) => spec`); `cabin` (`look`, the colours
  * cabin.mjs lays its voxel cabin in; `panes`, the glass sockets the hero cabin returns; `dPillarBaffles`; `seals`, see
  * `RICHTER_SEALS`; optional `windscreenApron`, false to keep a raked windscreen's side returns out of the side
- * view); `wheels` (its drawn wheels, page/wheels.ts); `handling` (its motor, sf/fleet.mjs's form);
+ * view); `wheels` (its wheel spec, page/wheel-spec.ts: tyre sizes, kinds, rims and finishes per axle, from which its
+ * drawn wheels, `heroWheels` and foot reach derive); `handling` (its motor, sf/fleet.mjs's form);
  * `colours` (its variants); `glbs` (file names `sf/cars.mjs --baked <dir>` looks for); `glb` (the workbench's default
  * source); `refs` (the reference pack whose `manifest.json` `--refs` compares against); `workbench` (`suites`, built-in
  * suite name to shots, and `crops`, shot name to 4x crop boxes at `ROI_REF_SIZE`).
@@ -254,7 +256,15 @@ const HEROES = {
       seals: RICHTER_SEALS,
     },
     // Bright machined double-spoke Y wheels with cobalt calipers and crimson centre caps.
-    wheels: { spokes: 5, paired: true, rim: [0.60, 0.62, 0.66], caliper: [0.05, 0.20, 0.58], cap: [0.58, 0.12, 0.16], size: 0.72 },
+    // Real car (the references): BMW X3 M40i (G01 LCI) on 20 in staggered performance tyres, 245/45R20 and
+    // 275/40R20 (BMW's spec); its side reference reads .333 (sf/gates/tyres.mjs), the front tyre .334. Both fit the
+    // split's arches (+3.8%, wheel-fit.mjs). Offsets nominal.
+    wheels: {
+      front: { tyre: '245/45R20', kind: 'performance', rim: 'split-5', finish: 'machined-silver', offset: 27 },
+      rear: { tyre: '275/40R20', kind: 'performance', rim: 'split-5', finish: 'machined-silver', offset: 43 },
+      caliper: [0.05, 0.20, 0.58], cap: [0.58, 0.12, 0.16],
+      oem: { car: 'BMW X3 M40i (G01 LCI)', front: '245/45R20', rear: '275/40R20', source: 'https://www.goodyear.com/en-us/vehicles/BMW/X3/2023/M40i (also michelinman.com 2022 X3 M40i, original equipment 245/45R20 + 275/40R20); photos: web/g01-lci-m40i-3q.jpg, the 20 in staggered M40i fitment' },
+    },
     // Twin angular blades and an amber brow; its corner lenses are indicators; the raised pincer tail lamps.
     lamps: { head: 'blade', brow: true, aux: 'amber', tail: 'pincer' },
     // Its reference's black sill (richter-refs/generated/side-profile-studio.jpg, 6.5 px a cell): 4,960 near-black pixels in
@@ -308,9 +318,17 @@ const HEROES = {
       },
     },
     // Split five-spoke Y wheels in satin black paint over red calipers.
-    // Rim .78 of the wheel: its reference's tyre stands .24 of the rim's radius above it (ref-left.jpg, 350 against 282 px);
-    // at .72 every car draws .338, 41% taller (m13, sf/gates/tyres.mjs).
-    wheels: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.45], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.78 },
+    // Real car: a Chevrolet Camaro SS 1LE (2019-, facelift), read off the source's own views: the large black front
+    // splitter, the black rear spoiler with end flags, black split-spoke 20 in wheels over red Brembo calipers. Its
+    // factory tyres are 285/30R20 front and 305/30R20 rear (Goodyear Eagle F1 Supercar 3R); the fit below says whether
+    // the arches clear them (wheel-fit.mjs patrol). Offsets nominal. (The photos/ were Mustang GTs, the wrong car; an
+    // earlier pass took their 255/40R19 and 275/40R19, which are not this car's.)
+    wheels: {
+      front: { tyre: '285/30R20', kind: 'performance', rim: 'split-5', finish: 'satin-black', offset: 23 },
+      rear: { tyre: '305/30R20', kind: 'performance', rim: 'split-5', finish: 'satin-black', offset: 43 },
+      caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034],
+      oem: { car: 'Chevrolet Camaro SS 1LE (2019-, facelift)', front: '285/30R20', rear: '305/30R20', source: 'https://www.goodyear.com/en-us/vehicles/Chevrolet/Camaro/2019/SS-with-1LE-Package (SS with 1LE Package: front 285/30R20, rear 305/30R20; tiresize.com 2019 SS 1LE Track Package agrees)' },
+    },
     // A slim lamp with its guide along the lower edge; white running hooks in the bumper; twin-ring tail lamps.
     lamps: { head: 'strip', brow: false, aux: 'white', tail: 'rings' },
     // From its reference (ref-left.jpg, 5.86 px a cell): the tall red reflector on each rear flank, 182 red pixels, 5.3
@@ -373,7 +391,14 @@ const HEROES = {
       },
     },
     // Ten thin graphite spokes in five pairs over yellow calipers.
-    wheels: { spokes: 5, paired: true, rim: [0.32, 0.33, 0.345], caliper: [0.85, 0.66, 0.05], cap: [0.03, 0.031, 0.034], size: 0.72 },
+    // Real car: Porsche 911 Turbo S (992) on 255/35ZR20 and 315/30ZR21. Both are worn as they are: the rear
+    // clears its arch by 10.1 mm though it is 7.9% taller than the split's wheel (wheel-fit.mjs).
+    wheels: {
+      front: { tyre: '255/35R20', kind: 'performance', rim: 'split-5', finish: 'graphite', offset: 50 },
+      rear: { tyre: '315/30R21', kind: 'performance', rim: 'split-5', finish: 'graphite', offset: 54 },
+      caliper: [0.85, 0.66, 0.05], cap: [0.03, 0.031, 0.034],
+      oem: { car: 'Porsche 911 Turbo S (992)', front: '255/35ZR20', rear: '315/30ZR21', source: 'https://www.goodyear.com/en-us/vehicles/Porsche/911/2022/Turbo-S (also tirerack.com/tires/porsche/911-turbo-s; Porsche bulletin lists rear 315/30 ZR 21 for the Turbo S)' },
+    },
     // Round lamps with four light-guide points; white blades over the intakes; one light bar across the tail.
     lamps: { head: 'ring', brow: false, aux: 'white', tail: 'bar' },
     // Rear-engine, all-wheel grip, the quickest off the line (209 km/h).
@@ -422,7 +447,13 @@ const HEROES = {
       },
     },
     // Ten machined spokes in five pairs, dark pockets, grey calipers.
-    wheels: { spokes: 5, paired: true, rim: [0.60, 0.62, 0.66], rimFinish: [0.78, 0.36], caliper: [0.20, 0.21, 0.22], cap: [0.03, 0.031, 0.034], size: 0.72 },
+    // Real car: Toyota Prius Limited (2023) on 195/50R19 all-season tyres, 6.8% taller than the split's wheel and clearing
+    // its arches by 13.6 and 20.8 mm, so worn as they are (wheel-fit.mjs).
+    wheels: {
+      front: { tyre: '195/50R19', kind: 'all-season', rim: 'split-5', finish: 'machined-silver', offset: 40 },
+      caliper: [0.20, 0.21, 0.22], cap: [0.03, 0.031, 0.034],
+      oem: { car: 'Toyota Prius Limited (2023, XW60)', front: '195/50R19', rear: '195/50R19', source: 'https://www.goodyear.com/en-us/vehicles/Toyota/Prius/2023/Limited (also mavis.com 2023 Limited; the 19 in wheel is the Limited, the photo-front-3q car)' },
+    },
     // A light front-drive hybrid hatch: gentle power, sure-footed (137 km/h).
     handling: { power: 72, top: 380, grip: 1.30, steer: 0.56, tough: 380, sport: 0.10, heavy: 0.0 },
     panoramicRoof: false,
@@ -467,7 +498,13 @@ const HEROES = {
       },
     },
     // Five split spokes in gloss black over black calipers.
-    wheels: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.30], caliper: [0.05, 0.05, 0.055], cap: [0.03, 0.031, 0.034], size: 0.72 },
+    // Real car: Toyota RAV4 Hybrid XSE (2019-) on 225/60R18 all-season tyres, 5.2% taller than the split's wheel and clearing
+    // its arches by 41 mm or more, so worn as they are (wheel-fit.mjs).
+    wheels: {
+      front: { tyre: '225/60R18', kind: 'all-season', rim: 'split-5', finish: 'gloss-black', offset: 35 },
+      caliper: [0.05, 0.05, 0.055], cap: [0.03, 0.031, 0.034],
+      oem: { car: 'Toyota RAV4 Hybrid XSE (XA50, 2019-)', front: '225/60R18', rear: '225/60R18', source: 'https://www.goodyear.com/en-us/vehicles/Toyota/RAV4/2019/Hybrid-XSE (the two-tone roof and 18 in multi-spoke alloys of photo-front-3q; the XLE is on 225/65R17, so the old XLE label was wrong)' },
+    },
     // A tall all-wheel-drive hybrid: steady, tough, a little heavy (144 km/h).
     handling: { power: 80, top: 400, grip: 1.32, steer: 0.52, tough: 440, sport: 0.05, heavy: 0.20 },
     panoramicRoof: false,
@@ -510,7 +547,13 @@ const HEROES = {
       seals: { columns: [[163.0, 48.5, 31.0], [158.0, 48.5, 31.0], [148.0, 48.1, 31.0], [130.0, 47.7, 31.0], [112.0, 47.5, 31.0]], inset: 2.8 },
     },
     // Satin black aero wheels over dark calipers.
-    wheels: { spokes: 6, paired: false, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.45], caliper: [0.10, 0.10, 0.11], cap: [0.030, 0.031, 0.034], size: 0.72 },
+    // Real car: Tesla Cybertruck Foundation Series on 285/65R20 all-terrain tyres, 10.9% taller than the split's
+    // wheel and clearing its arches by 34 mm, so worn as they are (wheel-fit.mjs).
+    wheels: {
+      front: { tyre: '285/65R20', kind: 'all-terrain', rim: 'aero-6', finish: 'satin-black', offset: 40 },
+      caliper: [0.10, 0.10, 0.11], cap: [0.030, 0.031, 0.034],
+      oem: { car: 'Tesla Cybertruck Foundation Series', front: '285/65R20', rear: '285/65R20', source: 'https://www.tesla.cn/ownersmanual/cybertruck/en_ae/GUID-9284C9F2-A2F2-4604-83BF-6599F47766B7.html (20x9.0J ET58.5 all variants; 285/65R20 per shop.teslarati.com wheel and tyre guide)' },
+    },
     // A heavy, quick electric truck (180 km/h).
     handling: { power: 150, top: 500, grip: 1.25, steer: 0.48, tough: 620, sport: 0.3, heavy: 0.7 },
     panoramicRoof: false,
@@ -555,7 +598,14 @@ const HEROES = {
       seals: { columns: [[131.0, 25.5, 19.0], [126.0, 26.0, 19.0], [116.0, 26.8, 19.0], [100.0, 28.2, 19.0], [84.0, 29.6, 19.0]], inset: 2.8 },
     },
     // Black five-spoke wheels with a polished lip over red calipers.
-    wheels: { spokes: 5, paired: false, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.4], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.72 },
+    // Real car: Lamborghini Diablo SV (1998) on 245/40ZR17 and 335/35ZR17, 5.8% and 9.5% taller than the split's
+    // wheels, clearing the arches by 11.4 and 21.8 mm, so worn as they are (wheel-fit.mjs).
+    wheels: {
+      front: { tyre: '245/40R17', kind: 'performance', rim: 'star-5', finish: 'black', offset: 30 },
+      rear: { tyre: '335/35R17', kind: 'performance', rim: 'star-5', finish: 'black', offset: 45 },
+      caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034],
+      oem: { car: 'Lamborghini Diablo SV (1998)', front: '245/40ZR17', rear: '335/35ZR17', source: 'https://tiresize.com/tires/Lamborghini/Diablo/1998/SV/ (Goodyear and BFGoodrich fitment give 245/40ZR17; tiresize.com says 235/40R17, the original size; rear 335/35ZR17 everywhere; the 18 in sizes are the 1999 MY, the photos are a 1998 SV)' },
+    },
     // A mid-engine V12 wedge: the fastest top end, a handful to steer (225 km/h).
     handling: { power: 165, top: 625, grip: 1.45, steer: 0.56, tough: 380, sport: 1.0, heavy: 0.05 },
     panoramicRoof: false,
@@ -595,7 +645,14 @@ const HEROES = {
       seals: { columns: [[110.0, 35.0, 23.0], [105.0, 35.0, 23.0], [95.0, 34.8, 23.0], [80.0, 34.5, 23.0], [64.0, 34.2, 23.0]], inset: 2.8 },
     },
     // Black ten-spoke wheels over red calipers.
-    wheels: { spokes: 5, paired: true, rim: [0.035, 0.036, 0.040], rimFinish: [0, 0.4], caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034], size: 0.72 },
+    // Real car: Aston Martin Vantage (2019-) on 255/40ZR20 and 295/35ZR20, 4.8% and 5.2% taller than the split's
+    // wheels, clearing the arches by 19.9 and 23.6 mm, so worn as they are (wheel-fit.mjs).
+    wheels: {
+      front: { tyre: '255/40R20', kind: 'performance', rim: 'split-5', finish: 'black', offset: 41 },
+      rear: { tyre: '295/35R20', kind: 'performance', rim: 'split-5', finish: 'black', offset: 61 },
+      caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034],
+      oem: { car: 'Aston Martin Vantage (2018-, V8 coupe)', front: '255/40ZR20', rear: '295/35ZR20', source: 'https://www.goodyear.com/en-us/vehicles/Aston-Martin/Vantage/2022 (also tiresize.com 2022 V8; the F1 Edition 21 in is a different trim; photos are a 2022 coupe)' },
+    },
     // A front-engine V8 grand tourer: strong and planted (212 km/h).
     handling: { power: 150, top: 590, grip: 1.40, steer: 0.55, tough: 440, sport: 0.8, heavy: 0.15 },
     panoramicRoof: false,
@@ -667,6 +724,8 @@ export function defineHeroVehicles(table) {
       for (const s of list) shots.add(s.name)
     }
     for (const shot of Object.keys(hero.workbench.crops)) if (!shots.has(shot)) throw fail(`crops for shot "${shot}", which none of its suites has`)
+    const wheelFaults = specFaults(hero.wheels)
+    if (wheelFaults.length) throw fail(`"wheels": ${wheelFaults.join('; ')}`)
     if (hero.lamps !== undefined) {
       const lamps = hero.lamps
       if (!lamps || typeof lamps !== 'object') throw fail('"lamps" is not an object')
