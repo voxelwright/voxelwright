@@ -136,7 +136,7 @@ export function sayTrace(a, { budgetMs, slowAt = 1.5 } = {}) {
   if (!a.lateCount) return lines.join('\n')
   const l = a.late
   lines.push(`  the late frames (${r1(l.ms)} ms in all): script ${share(l.script, l.ms)}, waiting ${share(l.idle, l.ms)} (the GPU, the screen or another process), collector ${share(l.gc, l.ms)}, browser ${share(l.browser, l.ms)}`)
-  lines.push('  in the late frames, with what each called:')
+  lines.push('  in the late frames, with what each called (a row holds the rows it calls: these overlap and do not add up):')
   for (const x of l.within) lines.push(row(x))
   lines.push('  in the late frames, each function alone:')
   for (const x of l.self) lines.push(row(x))
