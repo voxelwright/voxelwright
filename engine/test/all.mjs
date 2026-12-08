@@ -346,6 +346,7 @@ let checks = [
   ['probe', 'node', ['test/probe.mjs', '--heat', '2'], true],
   ['stunts-delivery-regressions', 'node', ['test/stunts-delivery-regressions.mjs'], false, here, { noCore: true }],
   ['doorway-walkin', 'node', ['test/doorway-walkin.mjs'], false, here, { noCore: true }],
+  ['walkin-offframe', 'node', ['test/walkin-offframe.mjs'], false, here, { noCore: true }],
   ['combat-spells-regressions', 'node', ['test/combat-spells-regressions.mjs'], false, here, { noCore: true }],
   ['weapon-roster-recoil', 'node', ['test/weapon-roster-recoil.mjs'], false],
   ['bullet-carve-decals', 'node', ['test/bullet-carve-decals.mjs'], false],
