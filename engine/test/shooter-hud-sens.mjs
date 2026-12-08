@@ -122,6 +122,14 @@ const HARNESS = `<!doctype html>
   const watchers = new Set()
   const tools = ['Hammer', 'Charge', 'Big charge', 'Cannon', 'Torch', 'Cleave', 'Brick', 'Lightsaber', 'Rifle', 'Rocket', 'Laser', 'Grapple', 'Tennis']
   let tool = 1
+  const actionsLog = { pressDown: 0, pressUp: 0, secondary: 0, reload: 0 }
+  controls.push({
+    name: 'test-weapons',
+    pointerDown: () => { actionsLog.pressDown++; return true },
+    pointerUp: () => { actionsLog.pressUp++; return true },
+    rightClick: () => { actionsLog.secondary++; return true },
+    key: (code) => { if (code === 'KeyR') { actionsLog.reload++; return true } return false },
+  })
   const me = {
     on: true, aloft: false, canopy: false, view: 'behind', visible: true,
     feet: { at: [0, 0, 0], yaw: 0, speed: 0 },
@@ -147,6 +155,7 @@ const HARNESS = `<!doctype html>
       hud.setExperimental(enabled)
     },
   })
+  ui.root.querySelector('.act .up')?.before(Object.assign(document.createElement('button'), { className: 'vx-button walks', type: 'button', textContent: 'Fly' }))
   const hud = playHud({
     ui,
     me,
@@ -166,6 +175,7 @@ const HARNESS = `<!doctype html>
   window.__ui = ui
   window.__hud = hud
   window.__tool = () => tool
+  window.__actions = actionsLog
   window.__ready = true
 </script></body></html>`
 
@@ -505,6 +515,231 @@ try {
 
   check(errors.length === 0, `zero page errors (${errors.join('; ')})`)
   await ctx.close()
+
+  // ── 3. Mobile touch weapon cluster (Shoot, Reload, Aim/ADS + Scope) in portrait & landscape ──
+  for (const [label, vp] of [['portrait', { width: 390, height: 844 }], ['landscape', { width: 844, height: 390 }]]) {
+    const mCtx = await browser.newContext({ viewport: vp, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
+    const mPage = await mCtx.newPage()
+    mPage.on('pageerror', (e) => errors.push(String(e)))
+    await mPage.route('**/__shooter-hud-harness__*', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: HARNESS }))
+    await mPage.goto(`${server.url}/__shooter-hud-harness__`)
+    await mPage.waitForFunction(() => window.__ready === true)
+    await mPage.evaluate(() => { window.__ui.fold(true); window.__tick() })
+
+    // Non-weapon tool -> Use shown, Shoot/Reload/Aim hidden
+    const nonWeapon = await mPage.evaluate(() => {
+      const vis = (sel) => {
+        const el = document.querySelector(sel)
+        return Boolean(el && !el.hidden && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+      }
+      return { use: vis('#realm .act .use'), shoot: vis('#realm .act .shoot'), reload: vis('#realm .act .reload'), aim: vis('#realm .act .aim') }
+    })
+    check(
+      nonWeapon.use && !nonWeapon.shoot && !nonWeapon.reload && !nonWeapon.aim,
+      `mobile (${label}): non-weapon shows Use and hides Shoot/Reload/Aim (${JSON.stringify(nonWeapon)})`,
+    )
+
+    // Firearm equipped -> Shoot (bigger, left & higher), Reload (smaller, bottom-right), Aim (ADS) replace Use
+    await mPage.evaluate(() => {
+      window.__hud.setShooter({
+        weaponName: 'AK47',
+        active: true,
+        spreadRad: 0.002,
+        moveSpeed: 0,
+        accurateThreshold: 15.5,
+        accurate: true,
+        recoilPitchDeg: 0,
+        recoilYawDeg: 0,
+        mag: 12,
+        magSize: 30,
+        reserve: 90,
+        reloading: false,
+        hasScope: false,
+        zoomStage: 0,
+        zoomFactor: 1,
+        ads: false,
+        fovDeg: 70,
+      })
+      window.__tick()
+    })
+    const firearmBoxes = await mPage.evaluate(() => {
+      const box = (sel) => {
+        const el = document.querySelector(sel)
+        if (!el || el.hidden || !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null
+        const r = el.getBoundingClientRect()
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, w: Math.round(r.width), h: Math.round(r.height), lbl: el.textContent.trim() }
+      }
+      const items = {
+        use: box('#realm .act .use'),
+        shoot: box('#realm .act .shoot'),
+        reload: box('#realm .act .reload'),
+        aim: box('#realm .act .aim'),
+        up: box('#realm .act .up'),
+        walks: box('#realm .act .walks'),
+        tool: box('#realm .act .toolkey'),
+      }
+      const list = Object.entries(items).filter(([, b]) => b)
+      const overlaps = []
+      for (let i = 0; i < list.length; i++) {
+        for (let j = i + 1; j < list.length; j++) {
+          const [na, a] = list[i], [nb, b] = list[j]
+          if (a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5) overlaps.push(`${na}×${nb}`)
+        }
+      }
+      return { items, overlaps }
+    })
+    const { shoot, reload, aim, up, walks } = firearmBoxes.items
+    check(
+      !firearmBoxes.items.use &&
+        !!shoot && !!reload && !!aim && !!up && !!walks &&
+        shoot.w >= 56 && shoot.h >= 56 && shoot.w <= 64 && shoot.h <= 64 &&
+        reload.w >= 44 && reload.h >= 44 && reload.w < shoot.w &&
+        aim.w >= 44 && aim.h >= 44 &&
+        shoot.right < reload.right && shoot.top < reload.top &&
+        aim.bottom <= shoot.top &&
+        firearmBoxes.overlaps.length === 0,
+      `mobile (${label}): firearm shows bigger Shoot left/higher of smaller Reload, Aim above Shoot, zero overlap (${JSON.stringify(firearmBoxes)})`,
+    )
+
+    // Tap Shoot, Reload, Aim and verify actions fire cleanly without double-triggering
+    await mPage.touchscreen.tap(shoot.left + shoot.w / 2, shoot.top + shoot.h / 2)
+    await mPage.touchscreen.tap(reload.left + reload.w / 2, reload.top + reload.h / 2)
+    await mPage.touchscreen.tap(aim.left + aim.w / 2, aim.top + aim.h / 2)
+    const tapped = await mPage.evaluate(() => ({ ...window.__actions }))
+    check(
+      tapped.pressDown === 1 && tapped.pressUp === 1 && tapped.reload === 1 && tapped.secondary === 1,
+      `mobile (${label}): tapping Shoot, Reload, Aim fires primary press, KeyR reload, and secondary ADS once each (${JSON.stringify(tapped)})`,
+    )
+
+    // Non-scoped ADS sets Aim pressed & ADS badge without opening AWP scope
+    await mPage.evaluate(() => {
+      window.__hud.setShooter({
+        weaponName: 'AK47',
+        active: true,
+        spreadRad: 0.002,
+        moveSpeed: 0,
+        accurateThreshold: 15.5,
+        accurate: true,
+        recoilPitchDeg: 0,
+        recoilYawDeg: 0,
+        mag: 12,
+        magSize: 30,
+        reserve: 90,
+        reloading: false,
+        hasScope: false,
+        zoomStage: 0,
+        zoomFactor: 1.45,
+        ads: true,
+        fovDeg: 51,
+      })
+    })
+    const adsState = await mPage.evaluate(() => ({
+      aimPressed: document.querySelector('#realm .act .aim')?.getAttribute('aria-pressed'),
+      aimLbl: document.querySelector('#realm .act .aim .hud-lbl')?.textContent,
+      scoped: document.documentElement.classList.contains('scoped'),
+      scopeVis: getComputedStyle(document.querySelector('[data-panel="awp-scope"]')).display,
+      badge: document.querySelector('[data-panel="ammo-vitals"] .av-badge')?.textContent,
+    }))
+    check(
+      adsState.aimPressed === 'true' && adsState.aimLbl === 'Aim' && !adsState.scoped && adsState.scopeVis === 'none' && adsState.badge === 'ADS',
+      `mobile (${label}): non-scoped Aim lights ADS without sniper scope vignette (${JSON.stringify(adsState)})`,
+    )
+
+    // Scoped AWP shows Scope label at 1x, 2.2x / 4.5x when scoped, and Rocket hides Reload
+    await mPage.evaluate(() => {
+      window.__hud.setShooter({
+        weaponName: 'AWP',
+        active: true,
+        spreadRad: 0.0005,
+        moveSpeed: 0,
+        accurateThreshold: 12,
+        accurate: true,
+        recoilPitchDeg: 0,
+        recoilYawDeg: 0,
+        mag: 5,
+        magSize: 5,
+        reserve: 30,
+        reloading: false,
+        hasScope: true,
+        zoomStage: 1,
+        zoomFactor: 2.2,
+        ads: true,
+        fovDeg: 35.3,
+      })
+    })
+    const awpMob = await mPage.evaluate(() => ({
+      aimLbl: document.querySelector('#realm .act .aim .hud-lbl')?.textContent,
+      aimPressed: document.querySelector('#realm .act .aim')?.getAttribute('aria-pressed'),
+      scoped: document.documentElement.classList.contains('scoped'),
+    }))
+    check(
+      awpMob.aimLbl === '2.2×' && awpMob.aimPressed === 'true' && awpMob.scoped,
+      `mobile (${label}): AWP scoped shows 2.2× on Aim button and activates scope overlay (${JSON.stringify(awpMob)})`,
+    )
+
+    await mPage.evaluate(() => {
+      window.__hud.setShooter({
+        weaponName: 'Rocket',
+        active: true,
+        spreadRad: 0.004,
+        moveSpeed: 0,
+        accurateThreshold: 15.5,
+        accurate: true,
+        recoilPitchDeg: 0,
+        recoilYawDeg: 0,
+        mag: null,
+        magSize: null,
+        reserve: null,
+        reloading: false,
+        hasScope: false,
+        zoomStage: 0,
+        zoomFactor: 1,
+        ads: false,
+        fovDeg: 70,
+      })
+    })
+    const rocketMob = await mPage.evaluate(() => {
+      const vis = (sel) => Boolean(document.querySelector(sel)?.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+      return { shoot: vis('#realm .act .shoot'), aim: vis('#realm .act .aim'), reload: vis('#realm .act .reload') }
+    })
+    check(
+      rocketMob.shoot && rocketMob.aim && !rocketMob.reload,
+      `mobile (${label}): Rocket shows Shoot & Aim and hides Reload (${JSON.stringify(rocketMob)})`,
+    )
+
+    // Verify touch look scaling when zoomed
+    const touchZoomDelta = await mPage.evaluate(() => {
+      const c = document.getElementById('c')
+      const rx = Math.round(innerWidth * 0.75)
+      const base = (() => {
+        window.__controls.turn()
+        c.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 71, pointerType: 'touch', clientX: rx, clientY: 200 }))
+        c.dispatchEvent(new PointerEvent('pointermove', { pointerId: 71, pointerType: 'touch', clientX: rx + 40, clientY: 200 }))
+        c.dispatchEvent(new PointerEvent('pointerup', { pointerId: 71, pointerType: 'touch', clientX: rx + 40, clientY: 200 }))
+        return window.__controls.turn()[0]
+      })()
+      const zoomed = (() => {
+        const fovZoom = (2 * Math.atan(Math.tan((70 * Math.PI) / 360) / 2.2) * 180) / Math.PI
+        window.__controls.setZoomFov(fovZoom, 70)
+        window.__controls.turn()
+        c.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 72, pointerType: 'touch', clientX: rx, clientY: 200 }))
+        c.dispatchEvent(new PointerEvent('pointermove', { pointerId: 72, pointerType: 'touch', clientX: rx + 40, clientY: 200 }))
+        c.dispatchEvent(new PointerEvent('pointerup', { pointerId: 72, pointerType: 'touch', clientX: rx + 40, clientY: 200 }))
+        const out = window.__controls.turn()[0]
+        window.__controls.setZoomFov(null, 70)
+        return out
+      })()
+      return { base, zoomed, ratio: zoomed / base }
+    })
+    check(
+      Math.abs(touchZoomDelta.ratio - 1 / 2.2) < 1e-6,
+      `mobile (${label}): touch camera pan scales proportionally with active zoom FOV (${touchZoomDelta.ratio.toFixed(4)})`,
+    )
+
+    await mCtx.close()
+  }
+
+  check(errors.length === 0, `zero page errors after mobile checks (${errors.join('; ')})`)
 } finally {
   await browser.close()
   server.stop()

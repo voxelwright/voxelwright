@@ -474,6 +474,9 @@ export function saveExperimentalTools(enabled: boolean, storage: StorageLike | n
 
 export type ZoomStage = 0 | 1 | 2
 
+/** Default magnification factor when aiming down sights (ADS) on non-scoped weapons. */
+export const ADS_ZOOM_FACTOR = 1.5
+
 /** AWP 2-stage zoom magnification factors: hipfire (1x), stage 1 (2.2x), stage 2 (4.5x). */
 export const AWP_ZOOM_FACTORS = [1, 2.2, 4.5] as const
 
@@ -564,5 +567,7 @@ export interface ShooterTelemetry {
   readonly hasScope: boolean
   readonly zoomStage: ZoomStage
   readonly zoomFactor: number
+  /** True when aiming down sights (ADS) on either a non-scoped firearm zoom or a scoped optic. */
+  readonly ads?: boolean
   readonly fovDeg?: number
 }
