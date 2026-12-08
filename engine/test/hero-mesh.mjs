@@ -41,7 +41,7 @@ import { fairLensNormals, fairPaintNormals, fairRearLenses, roleOf } from '../sf
 import { HERO_INSTANCE_BYTES, HERO_SHADER, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale } from '../page/hero-mesh.ts'
 import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
 import { ENGINE_FIRE } from '../page/deform.ts'
-import { shouldEmitPatrolFlashers } from '../page/living.ts'
+import { shouldEmitPatrolFlashers, createPoliceHornSirenState, stepPoliceHornSiren, POLICE_HONK_HOLD_S } from '../page/living.ts'
 
 const tetra = [
   [0, 0, 0], [2, 0, 0], [0, 2, 0], [0, 0, 2],
@@ -1529,7 +1529,47 @@ test('only a live patrol car being driven emits living emergency flashers, never
   assert.equal(shouldEmitPatrolFlashers(true, true, false), false, 'driven civilian interceptor stays dark')
   assert.equal(shouldEmitPatrolFlashers(true, true, undefined), false, 'driven car without livery stays dark')
   assert.equal(shouldEmitPatrolFlashers(true, false, true), false, 'destroyed patrol car stays dark')
-  assert.equal(shouldEmitPatrolFlashers(true, true, true), true, 'driven live patrol car emits flashers')
+  assert.equal(shouldEmitPatrolFlashers(true, true, true, false), false, 'driven live patrol car with siren off stays dark')
+  assert.equal(shouldEmitPatrolFlashers(true, true, true, true), true, 'driven live patrol car with siren on emits flashers')
+})
+
+test('police car honk click toggles wail/lights, hold with sirens on enables fast yelp, hold with sirens off honks', () => {
+  const s = createPoliceHornSirenState()
+  assert.deepEqual([s.sirenOn, s.sirenYelp, s.hornOn], [false, false, false])
+
+  // 1. Click honk (< POLICE_HONK_HOLD_S) with sirens off -> enables wailing siren + lights, no horn.
+  stepPoliceHornSiren(s, true, true, 0.016)
+  assert.deepEqual([s.sirenOn, s.sirenYelp, s.hornOn], [false, false, false], 'no premature horn or siren on press')
+  stepPoliceHornSiren(s, true, true, 0.08)
+  assert.deepEqual([s.sirenOn, s.sirenYelp, s.hornOn], [false, false, false])
+  stepPoliceHornSiren(s, true, false, 0.016)
+  assert.deepEqual([s.sirenOn, s.sirenYelp, s.hornOn], [true, false, false], 'click enables wail siren and lights')
+
+  // 2. Hold honk (>= POLICE_HONK_HOLD_S) with sirens on -> enables fast siren (yelp) while held, returns to wail on release.
+  stepPoliceHornSiren(s, true, true, 0.016)
+  stepPoliceHornSiren(s, true, true, POLICE_HONK_HOLD_S)
+  assert.deepEqual([s.sirenOn, s.sirenYelp, s.hornOn], [true, true, false], 'hold with sirens on enables fast yelp siren')
+  stepPoliceHornSiren(s, true, false, 0.016)
+  assert.deepEqual([s.sirenOn, s.sirenYelp, s.hornOn], [true, false, false], 'releasing fast siren returns to wailing')
+
+  // 3. Click honk again (< POLICE_HONK_HOLD_S) -> disables siren and lights.
+  stepPoliceHornSiren(s, true, true, 0.016)
+  stepPoliceHornSiren(s, true, true, 0.05)
+  stepPoliceHornSiren(s, true, false, 0.016)
+  assert.deepEqual([s.sirenOn, s.sirenYelp, s.hornOn], [false, false, false], 'second click disables siren and lights')
+
+  // 4. Hold honk (>= POLICE_HONK_HOLD_S) with sirens off -> honks while held, stops on release, keeps sirens off.
+  stepPoliceHornSiren(s, true, true, 0.016)
+  stepPoliceHornSiren(s, true, true, POLICE_HONK_HOLD_S)
+  assert.deepEqual([s.sirenOn, s.sirenYelp, s.hornOn], [false, false, true], 'hold with sirens off makes police car honk')
+  stepPoliceHornSiren(s, true, false, 0.016)
+  assert.deepEqual([s.sirenOn, s.sirenYelp, s.hornOn], [false, false, false], 'releasing honk stops horn')
+
+  // 5. Non-police car passes horn straight through and clears any siren state.
+  stepPoliceHornSiren(s, false, true, 0.016)
+  assert.deepEqual([s.sirenOn, s.sirenYelp, s.hornOn], [false, false, true], 'non-police car honks immediately')
+  stepPoliceHornSiren(s, false, false, 0.016)
+  assert.deepEqual([s.sirenOn, s.sirenYelp, s.hornOn], [false, false, false])
 })
 
 test('a smashed headlamp is dense hairline cracks over visible internals, not a stained-glass mosaic', () => {

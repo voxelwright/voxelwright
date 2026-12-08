@@ -256,12 +256,77 @@ export interface Making {
 }
 /**
  * Whether `living.ts` should project dynamic police emergency flasher point lights for a living vehicle:
- * only when the player is actively driving a live patrol car wearing its patrol livery (`liveryOn`).
+ * only when the player is actively driving a live patrol car wearing its patrol livery (`liveryOn`)
+ * with its emergency strobes enabled (`strobesOn`).
  * Civilian Caliber Interceptors (`liveryOn === false`) and parked patrol cars (`!isRiding`) stay dark;
  * AI-driven emergency vehicles emit their own flashers in `street.ts`.
  */
-export function shouldEmitPatrolFlashers(isRiding: boolean, alive: boolean, liveryOn: boolean | undefined): boolean {
-  return isRiding && alive && Boolean(liveryOn)
+export function shouldEmitPatrolFlashers(isRiding: boolean, alive: boolean, liveryOn: boolean | undefined, strobesOn = true): boolean {
+  return isRiding && alive && Boolean(liveryOn) && Boolean(strobesOn)
+}
+/** Hold duration (seconds) that distinguishes a horn hold from a quick click on a police car. */
+export const POLICE_HONK_HOLD_S = 0.25
+/** Per-ride state for police car honk/siren/lightbar controls. */
+export interface PoliceHornSirenState {
+  sirenOn: boolean
+  sirenYelp: boolean
+  hornOn: boolean
+  honkWas: boolean
+  honkHeldS: number
+  holdTriggered: boolean
+}
+/** Initial police honk/siren state (siren, fast yelp, and horn all off). */
+export const createPoliceHornSirenState = (): PoliceHornSirenState => ({
+  sirenOn: false, sirenYelp: false, hornOn: false, honkWas: false, honkHeldS: 0, holdTriggered: false,
+})
+/**
+ * Advances police car honk/siren/lightbar controls for one frame:
+ * - Click honk (< 0.25 s): toggles wailing siren & flashing lights on/off.
+ * - Hold honk (>= 0.25 s) with sirens on: enables fast siren (yelp) while held, returning to wail on release.
+ * - Hold honk (>= 0.25 s) with sirens off: sounds the police car horn while held.
+ * Non-police vehicles pass `wantHorn` straight through to `hornOn`.
+ */
+export function stepPoliceHornSiren(s: PoliceHornSirenState, isPolice: boolean, wantHorn: boolean, dt: number): PoliceHornSirenState {
+  if (!isPolice) {
+    s.sirenOn = false; s.sirenYelp = false; s.hornOn = wantHorn
+    s.honkWas = wantHorn; s.honkHeldS = 0; s.holdTriggered = false
+    return s
+  }
+  if (wantHorn) {
+    if (!s.honkWas) {
+      s.honkHeldS = 0
+      s.holdTriggered = false
+    } else {
+      s.honkHeldS += Math.max(0, dt)
+      if (!s.holdTriggered && s.honkHeldS >= POLICE_HONK_HOLD_S) {
+        s.holdTriggered = true
+        if (s.sirenOn) {
+          s.sirenYelp = true
+          s.hornOn = false
+        } else {
+          s.hornOn = true
+        }
+      }
+    }
+  } else {
+    if (s.honkWas) {
+      if (!s.holdTriggered) {
+        s.sirenOn = !s.sirenOn
+        s.sirenYelp = false
+        s.hornOn = false
+      } else {
+        s.hornOn = false
+        s.sirenYelp = false
+      }
+    } else {
+      s.hornOn = false
+      s.sirenYelp = false
+    }
+    s.honkHeldS = 0
+    s.holdTriggered = false
+  }
+  s.honkWas = wantHorn
+  return s
 }
 /** What a thing was asked to do and was measured doing (its record's `facts`, make/alive.mjs): names of numbers. */
 export interface Facts { asked?: Record<string, number>; measured?: Record<string, number> }
@@ -750,6 +815,7 @@ export function living(o: {
     drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: Powertrain; car?: string } | null): void
     event(kind: 'door' | 'start' | 'shift' | 'pop' | 'thump' | 'exit', force?: number, powertrain?: Powertrain): void
     horn(on: boolean, powertrain?: Powertrain): void
+    siren?(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null): void
     radio?(action: 'cycle' | 'next' | 'prev' | 'open' | 'enter' | 'exit'): void
   }
 }): Living {
@@ -794,7 +860,8 @@ export function living(o: {
   })
   let prevAt: [number, number, number] | null = null, velSm: [number, number, number] = [0, 0, 0], prevFwd = 0
   const air: Air = { up: false, fall: 0 }
-  let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, wasThrottle = 0, wasDrifting = false, hornOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
+  let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, wasThrottle = 0, wasDrifting = false, hornOn = false, sirenAudioOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
+  const policeHornSiren = createPoliceHornSirenState()
   let lightMode: 'auto' | 'off' | 'low' | 'high' = 'auto'
   const lampState: [number, number, number, number] = [0, 0, 0, 0]
   let telemetryNow: { kmh: number; gear: number; rpm: number; slip: number; drifting: boolean; cam: DriveCamMode; fovAdd: number; boost: number; boosting: boolean; burnout: number; surface: 'paved' | 'wet' | 'offroad' } | null = null
@@ -862,6 +929,8 @@ export function living(o: {
     telemetryNow = null
     wheelDriveNow = null
     if (hornOn) { hornOn = false; o.audio?.horn(false) }
+    if (sirenAudioOn) { sirenAudioOn = false; o.audio?.siren?.(null) }
+    Object.assign(policeHornSiren, createPoliceHornSirenState())
     held.rise = 0; held.horn = false
     touch.release()
     lastNote = ''; dhNote.hidden = true
@@ -1495,7 +1564,7 @@ export function living(o: {
       if ((thing.controls ?? 'drive') === 'drive') {
         piece.lamps = [0, 0, 0, thing.motor.front + 1]
         piece.parked = thing === riding ? false : (thing.parked ?? true)
-        piece.strobes = thing === riding ? Boolean(piece.hero?.liveryOn) : (thing.strobes ?? false)
+        piece.strobes = thing === riding ? (Boolean(piece.hero?.liveryOn) && policeHornSiren.sirenOn) : (thing.strobes ?? false)
       }
       // Its detail atlas: four of its texels to a cell of 2.5 cm, so sixteen over this look's cells to the 10 cm.
       if (f.detail && !interior) piece.detail = f.detail + Math.round(16 / f.per)
@@ -1732,7 +1801,7 @@ export function living(o: {
       const farInterior = body && thing !== riding && ((body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2) > 120 * 120
       const driveable = (thing.controls ?? 'drive') === 'drive'
       const isParked = driveable ? (thing === riding ? false : (thing.parked ?? true)) : undefined
-      const strobesOn = driveable ? (thing === riding ? Boolean(worn[0]?.piece.hero?.liveryOn) : (thing.strobes ?? false)) : undefined
+      const strobesOn = driveable ? (thing === riding ? (Boolean(worn[0]?.piece.hero?.liveryOn) && policeHornSiren.sirenOn) : (thing.strobes ?? false)) : undefined
       for (let i = 0; i < worn.length; i++) {
         const w = worn[i]
         if (driveable) { w.piece.parked = isParked; w.piece.strobes = strobesOn }
@@ -1933,7 +2002,7 @@ export function living(o: {
     riding = thing?.alive ? thing : null
     if (riding && (riding.controls ?? 'drive') === 'drive') {
       riding.parked = false
-      riding.strobes = Boolean(looks.get(riding)?.[0]?.piece.hero?.liveryOn)
+      riding.strobes = false
     }
     said = ''
     resetDriveState()
@@ -2647,7 +2716,7 @@ export function living(o: {
         }
         // Only an active patrol car (wearing its patrol livery, driven by the player) emits roof/body strobes here;
         // civilian Caliber Interceptors and parked patrol cars stay dark, and AI emergency vehicles emit in street.ts.
-        if (shouldEmitPatrolFlashers(car === riding, car.alive, p?.hero?.liveryOn)) {
+        if (shouldEmitPatrolFlashers(car === riding, car.alive, p?.hero?.liveryOn, car.strobes)) {
           const at = where(car)
           if (at) {
             const fwd = turned(at.rot, FRONTS[car.motor.front])
@@ -2794,8 +2863,18 @@ export function living(o: {
       if (isDrive && at && dt > 0) {
         const pt = powertrainOf(riding)
         const isCombustion = pt === 'combustion'
+        const isPolice = Boolean(looks.get(riding)?.[0]?.piece.hero?.liveryOn)
         const wantHorn = o.input.held('KeyH') || held.horn
-        if (wantHorn !== hornOn) { hornOn = wantHorn; o.audio?.horn(hornOn, pt) }
+        stepPoliceHornSiren(policeHornSiren, isPolice, wantHorn, dt)
+        if (policeHornSiren.hornOn !== hornOn) { hornOn = policeHornSiren.hornOn; o.audio?.horn(hornOn, pt) }
+        riding.strobes = isPolice && policeHornSiren.sirenOn
+        if (isPolice && policeHornSiren.sirenOn) {
+          sirenAudioOn = true
+          o.audio?.siren?.({ at: at.at, intensity: 1, yelp: policeHornSiren.sirenYelp })
+        } else if (sirenAudioOn) {
+          sirenAudioOn = false
+          o.audio?.siren?.(null)
+        }
         if (prevAt) {
           const ivx = (at.at[0] - prevAt[0]) / dt, ivy = (at.at[1] - prevAt[1]) / dt, ivz = (at.at[2] - prevAt[2]) / dt
           if (Math.hypot(ivx, ivy, ivz) < 2500) {
