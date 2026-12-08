@@ -3550,6 +3550,32 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     })
     const passPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [passLayout] })
     const pipelines = new Map<GPUTextureFormat, GPURenderPipeline>()
+    const decalDesc = (format: GPUTextureFormat): GPURenderPipelineDescriptor => ({
+      label: `world-decals-${format}`,
+      layout: passPipelineLayout,
+      vertex: { module: passModule, entryPoint: 'vs' },
+      fragment: {
+        module: passModule,
+        entryPoint: 'fs',
+        targets: [{
+          format,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        }],
+      },
+    })
+    if (typeof device.createRenderPipelineAsync === 'function') {
+      const warmFmts: GPUTextureFormat[] = device.features?.has('rg11b10ufloat-renderable')
+        ? ['rg11b10ufloat', 'rgba16float']
+        : ['rgba16float']
+      for (const fmt of warmFmts) {
+        void device.createRenderPipelineAsync(decalDesc(fmt)).then((p) => {
+          if (!destroyed && !pipelines.has(fmt)) pipelines.set(fmt, p)
+        }, () => {})
+      }
+    }
     let cachedVis0: GPUTextureView | null = null, cachedVis1: GPUTextureView | null = null, cachedBind: GPUBindGroup | null = null
     let destroyed = false
     const sys: DecalSystem = {
@@ -3600,22 +3626,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         }
         let pipe = pipelines.get(params.format)
         if (!pipe) {
-          pipe = device.createRenderPipeline({
-            label: `world-decals-${params.format}`,
-            layout: passPipelineLayout,
-            vertex: { module: passModule, entryPoint: 'vs' },
-            fragment: {
-              module: passModule,
-              entryPoint: 'fs',
-              targets: [{
-                format: params.format,
-                blend: {
-                  color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-                },
-              }],
-            },
-          })
+          pipe = device.createRenderPipeline(decalDesc(params.format))
           pipelines.set(params.format, pipe)
         }
         const pass = encoder.beginRenderPass({

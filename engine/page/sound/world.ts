@@ -96,7 +96,12 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   const music = withMusic ? conductor(voice) : null
   const radio = createRadio(voice, { ambient: music, query, defaultStation })
   const probeVehicle = voice.vehicleAcoustics ? vehicleProbe(scene.kind) : null
-  let wasDriving = false
+  let wasDriving = false, vehLooked = -9, vehYaw = NaN, vehCarYaw = NaN
+  const vehSrc = [NaN, NaN, NaN], vehEye = [NaN, NaN, NaN]
+  let vehPacket: Float32Array | null = null
+  const SEA_DIST = [15, 45, 130] as const
+  const SEA_DX = Array.from({ length: 8 }, (_, a) => Math.sin((a * Math.PI) / 4))
+  const SEA_DZ = Array.from({ length: 8 }, (_, a) => -Math.cos((a * Math.PI) / 4))
   const combat = combatSound(voice)
   listenRacing(voice.mixer)
   /** How much is going wrong near by, 0 to 1: blasts, things coming down, fire. It dies away over some seconds. */
@@ -599,7 +604,27 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       const driving = scene.driving?.()
       const seal = probeVehicle && driving && !under ? scene.cabinSeal?.() ?? 0 : 0
       if (probeVehicle && voice.running && (driving || wasDriving)) {
-        voice.vehicleAcoustics?.(probeVehicle(driving?.at ?? null, eye, yaw, driving?.yaw ?? 0, seal), dt)
+        if (!driving) {
+          vehPacket = probeVehicle(null, eye, yaw, 0, seal)
+          vehSrc[0] = NaN; vehEye[0] = NaN; vehYaw = NaN; vehCarYaw = NaN; vehLooked = clock
+        } else {
+          const dxs = driving.at[0] - vehSrc[0], dys = driving.at[1] - vehSrc[1], dzs = driving.at[2] - vehSrc[2]
+          const dxe = eye[0] - vehEye[0], dye = eye[1] - vehEye[1], dze = eye[2] - vehEye[2]
+          const movedSq = dxs * dxs + dys * dys + dzs * dzs
+          const eyeSq = dxe * dxe + dye * dye + dze * dze
+          const sinceVeh = clock - vehLooked
+          const moved = movedSq > 16 || eyeSq > 16 || Math.abs(yaw - vehYaw) > 0.12 || Math.abs(driving.yaw - vehCarYaw) > 0.12
+          if (!vehPacket || !wasDriving || !Number.isFinite(movedSq) || (moved && sinceVeh >= 0.06) || sinceVeh >= 0.25) {
+            vehLooked = clock
+            vehSrc[0] = driving.at[0]; vehSrc[1] = driving.at[1]; vehSrc[2] = driving.at[2]
+            vehEye[0] = eye[0]; vehEye[1] = eye[1]; vehEye[2] = eye[2]
+            vehYaw = yaw; vehCarYaw = driving.yaw
+            vehPacket = probeVehicle(driving.at, eye, yaw, driving.yaw, seal)
+          } else {
+            vehPacket[0] = seal
+          }
+        }
+        voice.vehicleAcoustics?.(vehPacket, dt)
         wasDriving = !!driving
       }
       const cabin = probeVehicle ? seal > 0 : !under && !!scene.inside?.()
@@ -643,14 +668,18 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       if (clock - looked > 0.4) {
         looked = clock
         let level = 0, sx = 0, sz = 0
-        if (high < 300) for (const far of [15, 45, 130]) for (let a = 0; a < 8; a++) {
-          const dx = Math.sin((a * Math.PI) / 4), dz = -Math.cos((a * Math.PI) / 4)
-          if (scene.ground(Math.round(eye[0] + dx * far * M), Math.round(eye[2] + dz * far * M)) >= -1) continue
-          const w = 1 / (1 + far / 25)
-          level += w; sx += dx * w; sz += dz * w
+        if (high < 300) for (let fi = 0; fi < SEA_DIST.length; fi++) {
+          const far = SEA_DIST[fi], farM = far * M
+          for (let a = 0; a < 8; a++) {
+            const dx = SEA_DX[a], dz = SEA_DZ[a]
+            if (scene.ground(Math.round(eye[0] + dx * farM), Math.round(eye[2] + dz * farM)) >= -1) continue
+            const w = 1 / (1 + far / 25)
+            level += w; sx += dx * w; sz += dz * w
+          }
         }
         const pan = level ? voice.hear([eye[0] + (sx / level) * 300, eye[1], eye[2] + (sz / level) * 300]).pan * Math.min(1, Math.hypot(sx, sz) / level * 1.5) : 0
-        shore = { level: Math.min(1, level / 4) * Math.max(0, 1 - high / 300), pan }
+        shore.level = Math.min(1, level / 4) * Math.max(0, 1 - high / 300)
+        shore.pan = pan
       }
       voice.set(SET.surf, under ? 0 : shore.level)
       voice.set(SET.surfPan, shore.pan)
@@ -679,7 +708,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
           voice.play(sort >= 8 || sort >= 3 ? WORLD.step : sort === 1 ? WORLD.stepLoose : WORLD.stepSoft, { force: Math.min(0.8, 0.35 + speed / 14) * (0.85 + 0.3 * Math.random()), size: 0.92 + 0.16 * Math.random(), pan: foot ? 0.12 : -0.12 })
         }
       } else walked = 0
-      last = [eye[0], eye[1], eye[2]]
+      last[0] = eye[0]; last[1] = eye[1]; last[2] = eye[2]
       // The music follows the place. Danger first and at once; then making; then where the ears are.
       if (music) {
         threat = Math.max(threat * Math.exp(-dt / 7), Math.min(1, scene.bodies() / 150), fire > 6 ? 0.6 : 0)

@@ -1067,8 +1067,14 @@ pub fn clear() {
 }
 
 fn read(b: &[u8]) -> Option<Pack> {
-    let int = |i: usize| b.get(i * 4..i * 4 + 4).map(|w| i32::from_le_bytes([w[0], w[1], w[2], w[3]]));
-    let head: Vec<i32> = (0..16).map(int).collect::<Option<_>>()?;
+    let mut head = [0i32; 16];
+    if b.len() < 64 {
+        return None;
+    }
+    for (i, dst) in head.iter_mut().enumerate() {
+        let off = i * 4;
+        *dst = i32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]);
+    }
     if head[0] != 0x3159_4142 || head[4] <= 0 || head[5] <= 1 || head[8] < 0 || head[9] < 0 || head[12..15].iter().any(|&n| n < 0) {
         return None;
     }
@@ -1093,16 +1099,22 @@ fn read(b: &[u8]) -> Option<Pack> {
         from += n;
         Some(part)
     };
+    let i32_at = |p: &[u8], off: usize| i32::from_le_bytes([p[off], p[off + 1], p[off + 2], p[off + 3]]);
     let shorts = |p: &[u8]| p.chunks_exact(2).map(|w| i16::from_le_bytes([w[0], w[1]])).collect::<Vec<_>>();
-    let ints = |p: &[u8]| p.chunks_exact(4).map(|w| i32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect::<Vec<_>>();
     let ground = shorts(take(gw.checked_mul(gw)?.checked_mul(2)?)?);
     let top = shorts(take(top_bytes)?);
     let class = take(samples)?.to_vec();
     let tint = take(samples)?.to_vec();
     let walls = if head[15] & 1 == 1 { take(top_bytes)?.chunks_exact(2).map(|w| u16::from_le_bytes([w[0], w[1]])).collect() } else { Vec::new() };
-    let rows = ints(take(nb.checked_mul(24)?)?);
-    let mut verts: Vec<[i32; 3]> = ints(take(nv.checked_mul(12)?)?).chunks_exact(3).map(|v| [v[0], v[1], v[2]]).collect();
-    let trunks: Vec<[i32; 4]> = ints(take(nt.checked_mul(16)?)?).chunks_exact(4).map(|v| [v[0], v[1], v[2], v[3]]).collect();
+    let rows_bytes = take(nb.checked_mul(24)?)?;
+    let mut verts: Vec<[i32; 3]> = take(nv.checked_mul(12)?)?
+        .chunks_exact(12)
+        .map(|v| [i32_at(v, 0), i32_at(v, 4), i32_at(v, 8)])
+        .collect();
+    let trunks: Vec<[i32; 4]> = take(nt.checked_mul(16)?)?
+        .chunks_exact(16)
+        .map(|v| [i32_at(v, 0), i32_at(v, 4), i32_at(v, 8), i32_at(v, 12)])
+        .collect();
     let mut fixtures = Vec::new();
     if b.get(from..).is_some_and(|tail| tail.starts_with(b"SFST")) {
         let extra = b.get(from..)?;
@@ -1110,34 +1122,45 @@ fn read(b: &[u8]) -> Option<Pack> {
         let n = u32::from_le_bytes(extra.get(4..8)?.try_into().ok()?) as usize;
         let end = 8usize.checked_add(n.checked_mul(32)?)?;
         from = from.checked_add(end)?;
+        fixtures.reserve_exact(n);
         for chunk in extra.get(8..end)?.chunks_exact(32) {
-            let r: [i32; 8] = ints(chunk).try_into().ok()?;
+            let r = [
+                i32_at(chunk, 0), i32_at(chunk, 4), i32_at(chunk, 8), i32_at(chunk, 12),
+                i32_at(chunk, 16), i32_at(chunk, 20), i32_at(chunk, 24), i32_at(chunk, 28),
+            ];
             if !(1..=100).contains(&r[6]) || !(1..=65535).contains(&r[7])
                 || r[..6].iter().any(|v| v.unsigned_abs() > 10_000_000) { return None; }
             fixtures.push(r);
         }
     }
-    let mut paint = std::collections::BTreeMap::new();
+    let mut paint: Vec<Option<&[u8]>> = Vec::new();
     if from < b.len() {
         let mut tail = b.get(from..)?;
         if head[4] != 10 || tail.get(..4)? != b"SFPT" { return None; }
         let n = u32::from_le_bytes(tail.get(4..8)?.try_into().ok()?) as usize;
         if n > nv { return None; }
         tail = tail.get(8..)?;
+        if n > 0 {
+            paint.resize(nv, None);
+        }
         for _ in 0..n {
-            let edge = u32::from_le_bytes(tail.get(..4)?.try_into().ok()?);
+            let edge = u32::from_le_bytes(tail.get(..4)?.try_into().ok()?) as usize;
             // Bytes 4..8 are the wall's lowest cell: one colour for a building needs no place on its wall.
             let width = u16::from_le_bytes(tail.get(8..10)?.try_into().ok()?) as usize;
             let height = u16::from_le_bytes(tail.get(10..12)?.try_into().ok()?) as usize;
-            if edge as usize >= nv || width == 0 || height == 0 { return None; }
+            if edge >= nv || width == 0 || height == 0 { return None; }
             let end = 12usize.checked_add(width.checked_mul(height)?)?;
-            if paint.insert(edge, tail.get(12..end)?).is_some() { return None; }
+            if paint[edge].replace(tail.get(12..end)?).is_some() { return None; }
             tail = tail.get(end..)?;
         }
         if !tail.is_empty() { return None; }
     }
     let mut buildings = Vec::with_capacity(nb);
-    for r in rows.chunks_exact(6) {
+    for rb in rows_bytes.chunks_exact(24) {
+        let r = [
+            i32_at(rb, 0), i32_at(rb, 4), i32_at(rb, 8),
+            i32_at(rb, 12), i32_at(rb, 16), i32_at(rb, 20),
+        ];
         let (first, count) = (r[0] as usize, r[1] as usize);
         let own = verts.get_mut(first..first.checked_add(count)?)?;
         if own.is_empty() {
@@ -1148,16 +1171,20 @@ fn read(b: &[u8]) -> Option<Pack> {
         let has_surveyed_bays = ring_has_surveyed_bays(own);
         let style = r[4] as u32;
         let evidence = Evidence::of(r[3]);
+        let wall = if evidence.wall || paint.is_empty() {
+            r[2] as Kind
+        } else {
+            match painted_colour(paint[first..first + count].iter().copied().flatten()) {
+                Some(tint) => kind(material(r[2] as Kind), tint),
+                None => r[2] as Kind,
+            }
+        };
         buildings.push(Building {
             first,
             count,
             // Who says what a wall is, first to last: its photographs as evidence (a colour and a material several
             // views agree on), the majority of its painted cells, the bake's rule.
-            wall: match painted_colour((first..first + count).filter_map(|e| paint.get(&(e as u32)).copied())) {
-                _ if evidence.wall => r[2] as Kind,
-                Some(tint) => kind(material(r[2] as Kind), tint),
-                None => r[2] as Kind,
-            },
+            wall,
             trim: r[3] as Kind,
             glass: evidence.glass,
             storey: (style & 255).max(20) as i32 * if style >> 19 & 1 == 1 { 3 } else { 1 },
@@ -1753,6 +1780,12 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
     out
 }
 
+thread_local! {
+    static CLEAN_GROUND_SCRATCH: std::cell::RefCell<(Vec<u8>, Vec<i16>)> = const {
+        std::cell::RefCell::new((Vec::new(), Vec::new()))
+    };
+}
+
 /// Heal enclosed DEM sinkholes, BART/subway stairwell pits, and narrow sidewalk/road trenches on `Pack::ground`
 /// without flattening real hills, cliffs, highway underpasses/tunnels, or outdoor stairways connecting two grades.
 fn clean_ground(p: &mut Pack) {
@@ -1761,24 +1794,50 @@ fn clean_ground(p: &mut Pack) {
         return;
     }
     let gwi = gw as i32;
-    let class_at = |gi: i32, gj: i32| -> u8 {
-        let x = p.gx0 + gi * p.gstep;
-        let z = p.gz0 + gj * p.gstep;
-        p.cell(x, z).map_or(GRASS_HERE, |k| p.class[k])
-    };
+    let gn = gw * gw;
     let is_street = |c: u8| c & BUILT == 0 && matches!(c & 7, ROAD | PAVEMENT);
     let is_pit_fill = |c: u8| c & BUILT == 0 && matches!(c & 7, ROAD | PAVEMENT | GRASS_HERE | YARD);
 
     const AXES: [(i32, i32); 4] = [(1, 0), (0, 1), (1, 1), (1, -1)];
-    let mut cls_grid = vec![0u8; gw * gw];
-    for gj in 0..gwi {
-        for gi in 0..gwi {
-            cls_grid[gj as usize * gw + gi as usize] = class_at(gi, gj);
+    CLEAN_GROUND_SCRATCH.with(|cell| {
+    let mut guard = cell.borrow_mut();
+    let (cls_grid_vec, src_vec) = &mut *guard;
+    if cls_grid_vec.len() < gn { cls_grid_vec.resize(gn, 0); }
+    if src_vec.len() < gn { src_vec.resize(gn, 0); }
+    let cls_grid = &mut cls_grid_vec[..gn];
+    let src = &mut src_vec[..gn];
+    if p.gstep % p.tstep == 0 {
+        let ratio = p.gstep / p.tstep;
+        let ti0 = (p.gx0 - p.tx0).div_euclid(p.tstep);
+        let tj0 = (p.gz0 - p.tz0).div_euclid(p.tstep);
+        let tw = p.tw;
+        let twu = tw as usize;
+        for gj in 0..gwi {
+            let tj = tj0 + gj * ratio;
+            let row = gj as usize * gw;
+            if tj < 0 || tj >= tw {
+                cls_grid[row..row + gw].fill(GRASS_HERE);
+                continue;
+            }
+            let trow = tj as usize * twu;
+            for gi in 0..gwi {
+                let ti = ti0 + gi * ratio;
+                cls_grid[row + gi as usize] = if ti >= 0 && ti < tw { p.class[trow + ti as usize] } else { GRASS_HERE };
+            }
+        }
+    } else {
+        for gj in 0..gwi {
+            let z = p.gz0 + gj * p.gstep;
+            let row = gj as usize * gw;
+            for gi in 0..gwi {
+                let x = p.gx0 + gi * p.gstep;
+                cls_grid[row + gi as usize] = p.cell(x, z).map_or(GRASS_HERE, |k| p.class[k]);
+            }
         }
     }
 
     // Pass A: Narrow road/sidewalk potholes and slit trenches (radius <= 2 m), skipping stairways (`STEPS`).
-    let mut src = p.ground.clone();
+    src.copy_from_slice(&p.ground);
     for gj in 0..gwi {
         for gi in 0..gwi {
             let k = gj as usize * gw + gi as usize;
@@ -1877,8 +1936,9 @@ fn clean_ground(p: &mut Pack) {
                             }
                             if nc & STEPS == 0 {
                                 let step_jump = nv as i32 - prev as i32;
-                                let chord_grade = ((nv as i32 - cur as i32) * 10) / d;
-                                let eff_rim = if chord_grade >= 25 && nv as i32 - cur as i32 >= 8 {
+                                let rise = nv as i32 - cur as i32;
+                                // Exact equivalence for rise >= 0, d > 0: floor(rise * 10 / d) >= 25 <=> rise * 2 >= 5 * d.
+                                let eff_rim = if rise >= 8 && rise * 2 >= 5 * d {
                                     step_jump.max(7)
                                 } else {
                                     step_jump
@@ -1925,6 +1985,7 @@ fn clean_ground(p: &mut Pack) {
             break;
         }
     }
+    });
 }
 
 /// Restore sidewalks (`PAVEMENT`) along street-facing building fronts where `bake.py` flood-filled `ROAD`
@@ -2824,6 +2885,9 @@ fn repair_building_roofs(p: &mut Pack) {
             }
             flat_ground = (g_max as i32) <= cap_g;
         }
+        let stride = w + 2;
+        valid_pad.clear();
+        valid_pad.resize(stride * (h + 2), NONE);
         let mut has_dropout = false;
         for lj in 0..h {
             let j = j0 + lj as i32;
@@ -2841,6 +2905,7 @@ fn repair_building_roofs(p: &mut Pack) {
             xs.sort_unstable_by(f32::total_cmp);
             let row_top = (j * tw) as usize;
             let row_k = lj * w;
+            let dst_row = (lj + 1) * stride + 1;
             let mut idx = 0usize;
             while idx + 1 < xs.len() {
                 let x_lo = xs[idx];
@@ -2868,6 +2933,7 @@ fn repair_building_roofs(p: &mut Pack) {
                         repaired[k] = v;
                         if v != NONE && v >= base_floor {
                             valid_heights.push(v);
+                            valid_pad[dst_row + li] = v;
                         } else {
                             has_dropout = true;
                         }
@@ -2883,6 +2949,7 @@ fn repair_building_roofs(p: &mut Pack) {
                         repaired[k] = v;
                         if v != NONE && v >= floor_y {
                             valid_heights.push(v);
+                            valid_pad[dst_row + li] = v;
                         } else {
                             has_dropout = true;
                         }
@@ -2897,27 +2964,11 @@ fn repair_building_roofs(p: &mut Pack) {
         let (_, &mut roof_lo, _) = valid_heights.select_nth_unstable(q);
         // Pass A: Fill collapsed dropouts (< max(base, local_ground) + 22, i.e. ground/car/missing lidar inside
         // the footprint, including uphill hillside facades and narrow interior dark-roof holes).
-        // Mirror the Pass-B1-valid snapshot into `valid_pad` padded by a 1-cell border of NONE (`i16::MIN`) so Pass B1
+        // `valid_pad` was already populated above with a 1-cell border of NONE (`i16::MIN`) so Pass B1
         // has zero bounds checks, zero `inside[]` reads, and a single-branch 9-neighbor fast path while `filled` keeps
         // the exact unpadded `w * h` layout expected by Pass B2 (#868).
-        let stride = w + 2;
         filled.clear();
         filled.extend_from_slice(&repaired);
-        valid_pad.clear();
-        valid_pad.resize(stride * (h + 2), NONE);
-        for lj in 0..h {
-            let src_row = lj * w;
-            let dst_row = (lj + 1) * stride + 1;
-            for li in 0..w {
-                let k = src_row + li;
-                if inside[k] {
-                    let v = repaired[k];
-                    if v != NONE && v >= min_roof[k] {
-                        valid_pad[dst_row + li] = v;
-                    }
-                }
-            }
-        }
         if has_dropout {
             for lj in 0..h {
                 let j = j0 + lj as i32;
@@ -3078,6 +3129,8 @@ fn repair_building_roofs(p: &mut Pack) {
                 let min9 = a0.min(a1).min(a2).min(b0).min(b2).min(c0).min(c1).min(c2);
                 let mut out = cur;
                 if min9 != NONE {
+                    let max9 = a0.max(a1).max(a2).max(b0).max(b2).max(c0).max(c1).max(c2);
+                    if min9 != cur || max9 != cur {
                     let med = median9([a0, a1, a2, b0, cur, b2, c0, c1, c2]);
                     if cur != med {
                         let cur_i = cur as i32;
@@ -3113,6 +3166,7 @@ fn repair_building_roofs(p: &mut Pack) {
                                 }
                             }
                         }
+                    }
                     }
                 } else {
                     let mut n = 0usize;

@@ -184,6 +184,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   const racing = mixer()
   // The sample layer starts its music bus at 0.95 and nothing may ask for it before the radio does, so the duck starts from there.
   const raw = new Float32Array(53), seen = Float32Array.of(1, 1, 1, OPEN_HZ, OPEN_HZ, OPEN_HZ), sent = new Float32Array(53)
+  const workletSent = new Float32Array(53).fill(NaN)
   raw[SET.music] = sent[SET.music] = 0.95
   const tierOf = new Int8Array(53).fill(-1)
   for (const w of [SET.rain, SET.wind, SET.fire, SET.surf, SET.waymoAvas, SET.policeSiren]) tierOf[w] = TIER.ambience
@@ -329,7 +330,11 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       const scaled = tier < 0 ? value : value * racing.gain[tier]
       if (tier >= 0) sent[which] = scaled
       const handledByAi = ai.set(which, scaled)
-      sets.push(which, handledByAi ? 0 : value)
+      const outVal = handledByAi ? 0 : value
+      if (which < 0 || which >= workletSent.length || workletSent[which] !== outVal) {
+        if (which >= 0 && which < workletSent.length) workletSent[which] = outVal
+        sets.push(which, outVal)
+      }
     },
     hush(bus) {
       if (bus === BUS.music) ai.hushMusic(0.08)

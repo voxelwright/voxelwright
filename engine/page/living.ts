@@ -859,6 +859,12 @@ export function living(o: {
     lens: o.lens ? (fovAdd, rollAdd, energy, driftBlur = 0) => o.lens!(fovAdd + boostFovPunch, inside ? seatRoll : rollAdd, Math.min(1, energy + boostEnergyPunch), driftBlur) : undefined,
   })
   let prevAt: [number, number, number] | null = null, velSm: [number, number, number] = [0, 0, 0], prevFwd = 0
+  const prevAtScratch: [number, number, number] = [0, 0, 0]
+  const AXES_3 = ['go', 'turn', 'rise'] as const
+  const GEAR_RATIOS = [0, 0.21, 0.36, 0.52, 0.69, 0.85, 1.06] as const
+  const brokeSetScratch = new Set<number>()
+  const selfSkinClipsScratch = new Map<number, SkinClip>()
+  const preTickSkinsScratch = new Map<number, { kinds: Uint16Array; surface?: Uint32Array }>()
   const air: Air = { up: false, fall: 0 }
   let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, wasThrottle = 0, wasDrifting = false, hornOn = false, sirenAudioOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
   const policeHornSiren = createPoliceHornSirenState()
@@ -867,7 +873,7 @@ export function living(o: {
   let telemetryNow: { kmh: number; gear: number; rpm: number; slip: number; drifting: boolean; cam: DriveCamMode; fovAdd: number; boost: number; boosting: boolean; burnout: number; surface: 'paved' | 'wet' | 'offroad' } | null = null
   let wheelDriveNow: Living['wheelDrive'] = null
   // What was last said to the thing ridden and when, where the thing faced, and what is asked once (a roll, a jump, getting off).
-  let said = '', since = 0, facing = 0, once: 'roll' | 'jump' | 'leave' | undefined
+  let saidGo = NaN, saidTurn = NaN, saidRise = NaN, saidBoost = -1, since = 0, facing = 0, once: 'roll' | 'jump' | 'leave' | undefined
   let cue: { thing: Thing; remove(): void } | null = null, leave: (() => void) | null = null
   // A phone has no keys: the cue is touched to get on, the left thumb's stick drives, and what a scheme's other
   // keys do is a column of keys while riding (held ones for up and down, touched ones for what is done once). They
@@ -2004,7 +2010,7 @@ export function living(o: {
       riding.parked = false
       riding.strobes = false
     }
-    said = ''
+    saidGo = NaN; saidTurn = NaN; saidRise = NaN; saidBoost = -1
     resetDriveState()
     // The world is told who rides what, and a body on foot is taken up or set down.
     if (was !== riding) {
@@ -2192,11 +2198,18 @@ export function living(o: {
       for (const w of waiting.splice(0)) w.done({ ...w.making, id: 0, alive: false })
     },
     heard(answer, told) {
-      const brokeSet = new Set(told.broke)
-      const clips = told.skinClips ?? []
-      const selfSkinClips = new Map<number, SkinClip>()
-      for (const clip of clips) {
-        if (clip.childId === clip.parentId && origSkins.has(clip.parentId)) selfSkinClips.set(clip.childId, clip)
+      const brokeSet = brokeSetScratch
+      brokeSet.clear()
+      for (let i = 0; i < told.broke.length; i++) brokeSet.add(told.broke[i])
+      const clips = told.skinClips
+      const hasClips = Boolean(clips && clips.length > 0)
+      const selfSkinClips = selfSkinClipsScratch
+      if (selfSkinClips.size) selfSkinClips.clear()
+      if (hasClips && clips) {
+        for (let i = 0; i < clips.length; i++) {
+          const clip = clips[i]
+          if (clip.childId === clip.parentId && origSkins.has(clip.parentId)) selfSkinClips.set(clip.childId, clip)
+        }
       }
       // A thing cut and living on is born again under its own id, told as carved (#332): drawn on, its fine look
       // stays mounted and is clipped locally via SKIN_CLIP (#584) when origSkins has the parent's skin, falling back
@@ -2275,15 +2288,16 @@ export function living(o: {
       // Process fine-skin clips / breakaway panels / charred wreck hulks BEFORE `told.broke` clears parent `looks`/`dents` (#584).
       // Capture pre-tick parent skin references before `childId === parentId` clips mutate `w.kinds` so split islands
       // (cutKind <= 3) in the same batch still extract their voxels while preserving earlier ticks' panel/glass loss.
-      const preTickSkins = new Map<number, { kinds: Uint16Array; surface?: Uint32Array }>()
-      for (const clip of clips) {
+      const preTickSkins = preTickSkinsScratch
+      if (preTickSkins.size) preTickSkins.clear()
+      if (hasClips && clips) for (const clip of clips) {
         if (clip.childId !== clip.parentId && clip.cutKind <= 3 && !preTickSkins.has(clip.parentId)) {
           const pt = things.find((t) => t.id === clip.parentId)
           const pw = pt && looks.get(pt)?.[0]
           if (pw) preTickSkins.set(clip.parentId, { kinds: pw.kinds, surface: ensureWornSurface(clip.parentId, pw) })
         }
       }
-      for (const clip of clips) {
+      if (hasClips && clips) for (const clip of clips) {
         const orig = origSkins.get(clip.parentId)
         if (!orig || !o.look) continue
         const shift = fineShiftOf(orig, clip.parentId)
@@ -2817,7 +2831,7 @@ export function living(o: {
       for (const line of scheme.lines) {
         if (line.once) continue
         const way = (o.input.held(line.keys[0]) ? 1 : 0) - (o.input.held(line.keys[1]) ? 1 : 0)
-        for (const axis of ['go', 'turn', 'rise'] as const) if (line[axis]) axes[axis] += way * line[axis]
+        for (const axis of AXES_3) if (line[axis]) axes[axis] += way * line[axis]
       }
       // A pad's analog axes (triggers and a curved left stick), and by touch the scheme's keys (drive-touch.ts), added to
       // what the keys say. A car by touch never reads the move stick but through its scheme (slide steers by it, across only).
@@ -2847,11 +2861,14 @@ export function living(o: {
       // Said when it changes, and again four times a second: what a thing is told holds for a second only.
       // Rain wetness is owned by the core's `bodies_set_env` (`rain_intensity`) for every vehicle (#307), so
       // `tell` no longer duplicates wetness per rider.
-      const now = `${Math.round(axes.go * 1000)},${Math.round(axes.turn * 1000)},${Math.round(axes.rise * 1000)},${boostAsk ? 1 : 0}`
+      const qGo = Math.round(axes.go * 1000)
+      const qTurn = Math.round(axes.turn * 1000)
+      const qRise = Math.round(axes.rise * 1000)
+      const qBoost = boostAsk ? 1 : 0
       since += dt
-      if (now !== said || asked || (since > 0.25 && (axes.go !== 0 || axes.turn !== 0 || axes.rise !== 0 || boostAsk))) {
+      if (qGo !== saidGo || qTurn !== saidTurn || qRise !== saidRise || qBoost !== saidBoost || asked || (since > 0.25 && (axes.go !== 0 || axes.turn !== 0 || axes.rise !== 0 || boostAsk))) {
         tell(riding, axes.go, axes.turn, axes.rise, asked, isDrive ? boostAsk : undefined)
-        said = now
+        saidGo = qGo; saidTurn = qTurn; saidRise = qRise; saidBoost = qBoost
         since = 0
       }
       // The head still turns, round the thing.
@@ -2882,7 +2899,8 @@ export function living(o: {
             velSm[0] += (ivx - velSm[0]) * k; velSm[1] += (ivy - velSm[1]) * k; velSm[2] += (ivz - velSm[2]) * k
           }
         }
-        prevAt = [at.at[0], at.at[1], at.at[2]]
+        prevAtScratch[0] = at.at[0]; prevAtScratch[1] = at.at[1]; prevAtScratch[2] = at.at[2]
+        prevAt = prevAtScratch
         const rightX = -at.front[2], rightZ = at.front[0]
         const rawFwd = velSm[0] * at.front[0] + velSm[2] * at.front[2]
         fwdSpeed = riding.state ? riding.state.speed * 0.65 + rawFwd * 0.35 : rawFwd
@@ -2927,7 +2945,7 @@ export function living(o: {
         const slipFront = grounded ? Math.max(0, Math.min(1, Math.max(launchSlip, lockup, slideSlip))) : 0
         // 6-speed gearbox + rev limiter for combustion vehicles; smooth single-speed direct-drive curve for EVs & e-scooters.
         const top = Math.max(120, riding.motor.top)
-        const RATIOS = [0, 0.21, 0.36, 0.52, 0.69, 0.85, 1.06]
+        const RATIOS = GEAR_RATIOS
         shiftCool = Math.max(0, shiftCool - dt)
         popCool = Math.max(0, popCool - dt)
         const exhaustDir = [-at.front[0], 0.05, -at.front[2]] as const

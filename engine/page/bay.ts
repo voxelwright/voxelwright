@@ -2032,7 +2032,12 @@ function take(core: Core, body: TileBuffer | null): boolean {
   return true
 }
 
-/** Main-thread tile-ingest pacing queue: prevents multiple L0 bay_load() calls from stacking in one animation frame while driving. */
+/** Main-thread tile-ingest pacing queue: runs paced `bay_load()` calls in a post-frame macrotask with >= 16 ms spacing so tile decoding never stacks inside the rAF callback ahead of WebGPU submission. */
+const MAIN_TAKE_MIN_GAP_MS = 16
+const yieldAfterFrame = (): Promise<void> => new Promise<void>((r) => {
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(r, 0))
+  else setTimeout(r, 0)
+})
 let mainTakeChain: Promise<void> = Promise.resolve()
 let lastMainTakeAt = -1e9
 function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, stillWanted: () => boolean): Promise<boolean> {
@@ -2040,9 +2045,11 @@ function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, st
   let out = false
   const next = mainTakeChain.then(async () => {
     if (!stillWanted()) return
-    if (performance.now() - lastMainTakeAt < 10) {
-      await new Promise<void>((r) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r()) : setTimeout(r, 0)))
-    }
+    // Always yield past the current/next rAF callback so `bay_load()` executes after `frame()` submits GPU commands.
+    await yieldAfterFrame()
+    if (!stillWanted()) return
+    const wait = MAIN_TAKE_MIN_GAP_MS - (performance.now() - lastMainTakeAt)
+    if (wait > 0) await new Promise<void>((r) => setTimeout(r, Math.ceil(wait)))
     if (!stillWanted()) return
     const t0 = performance.now()
     out = take(core, body)

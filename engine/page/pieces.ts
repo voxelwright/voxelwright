@@ -1824,7 +1824,18 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           compile('fs_near_vel', undefined, true, true, true),
           compile('fs_tint_vel', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, true, false),
           compile('fs_glint_vel', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, true, false),
-        ])
+        ]).then((mainPipes) => {
+          // Pre-warm rgba16float reflection/alpha pipelines off the main frame loop when sceneFormat is rg11b10ufloat.
+          if (format !== 'rgba16float' && !alphaPipes) {
+            void Promise.all([
+              compile('fs', undefined, false, false, true, 'rgba16float'),
+              compile('fs_near', undefined, true, false, true, 'rgba16float'),
+              compile('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true, 'rgba16float'),
+              compile('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float'),
+            ]).then((ap) => { if (!alphaPipes) alphaPipes = ap }, () => {})
+          }
+          return mainPipes
+        })
       }),
       typeof device.createComputePipelineAsync === 'function'
         ? createIndirectCuller(device, { maxInstances: 4096, maxBuckets: 64, defaultVertexCount: 4 }).catch(() => null)

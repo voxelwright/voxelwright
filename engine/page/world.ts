@@ -221,10 +221,28 @@ class Level {
   whole: { low: [number, number, number]; high: [number, number, number] } = { low: [0, 0, 0], high: [0, 0, 0] }
   readonly index: number
   readonly grid: readonly [number, number, number]
+  private readonly gx: number
+  private readonly gy: number
+  private readonly gz: number
+  private readonly slots: number
+  private readonly pow2: boolean
+  private readonly maskX: number
+  private readonly maskY: number
+  private readonly maskZ: number
+  private readonly shiftX: number
+  private readonly shiftXZ: number
   constructor(index: number, grid: readonly [number, number, number]) {
     this.index = index
     this.grid = grid
-    const slots = grid[0] * grid[1] * grid[2]
+    const gx = grid[0], gy = grid[1], gz = grid[2]
+    this.gx = gx; this.gy = gy; this.gz = gz
+    const slots = gx * gy * gz
+    this.slots = slots
+    const isPow2 = (n: number) => n > 0 && (n & (n - 1)) === 0
+    this.pow2 = isPow2(gx) && isPow2(gy) && isPow2(gz)
+    this.maskX = gx - 1; this.maskY = gy - 1; this.maskZ = gz - 1
+    this.shiftX = this.pow2 ? Math.clz32(1) - Math.clz32(gx) : 0
+    this.shiftXZ = this.pow2 ? this.shiftX + (Math.clz32(1) - Math.clz32(gz)) : 0
     this.wanted = slots
     this.state = new Uint8Array(slots)
     this.key = new Int32Array(slots * 3)
@@ -232,22 +250,31 @@ class Level {
     this.size = new Int32Array(slots)
     this.asked = new Int32Array(slots)
     this.high = new Uint8Array(slots)
-    this.top = new Uint32Array(slots + (slots / 64) * 2 + grid[0] * grid[2] + (grid[0] * grid[2]) / 16)
+    this.top = new Uint32Array(slots + (slots / 64) * 2 + gx * gz + (gx * gz) / 16)
   }
   slot(sx: number, sy: number, sz: number): number {
-    const [gx, gy, gz] = this.grid
-    return mod(sx, gx) + gx * (mod(sz, gz) + gz * mod(sy, gy))
+    if (this.pow2) return (sx & this.maskX) | ((sz & this.maskZ) << this.shiftX) | ((sy & this.maskY) << this.shiftXZ)
+    return mod(sx, this.gx) + this.gx * (mod(sz, this.gz) + this.gz * mod(sy, this.gy))
   }
   holds(sx: number, sy: number, sz: number): boolean {
-    const o = this.origin, g = this.grid
-    return sx >= o[0] && sx < o[0] + g[0] && sy >= o[1] && sy < o[1] + g[1] && sz >= o[2] && sz < o[2] + g[2]
+    const o = this.origin
+    return sx >= o[0] && sx < o[0] + this.gx && sy >= o[1] && sy < o[1] + this.gy && sz >= o[2] && sz < o[2] + this.gz
   }
   /** Sets what the shader reads for a slot, and how high its contents reach in it. */
   show(slot: number, word: number, high: number) {
-    const [gx, gy, gz] = this.grid, slots = gx * gy * gz
+    const gx = this.gx, gz = this.gz, slots = this.slots
     this.top[slot] = word
     this.high[slot] = high
-    const wx = slot % gx, wz = Math.floor(slot / gx) % gz, wy = Math.floor(slot / (gx * gz))
+    let wx: number, wz: number, wy: number
+    if (this.pow2) {
+      wx = slot & this.maskX
+      wz = (slot >>> this.shiftX) & this.maskZ
+      wy = slot >>> this.shiftXZ
+    } else {
+      wx = slot % gx
+      wz = Math.floor(slot / gx) % gz
+      wy = Math.floor(slot / (gx * gz))
+    }
     const mask = slots + 2 * ((wx >> 2) + (gx >> 2) * ((wz >> 2) + (gz >> 2) * (wy >> 2)))
     const bit = (wx & 3) + 4 * (wz & 3) + 16 * (wy & 3)
     if (word) this.top[mask + (bit >> 5)] |= 1 << (bit & 31)
@@ -404,6 +431,17 @@ export class World {
    * loop is paused or the tab hidden (the plan is finite: it ends).
    */
   askOnAnswer = false
+  /**
+   * Main-thread budget (ms per `update()`) for applying incoming worker column answers (`take()`).
+   * `0` (default) applies every answer immediately inside `worker.onmessage` (fastest initial load and unit tests).
+   * Set > 0 during live play (e.g. `2.0` ms after `seen.near`) so bursts of worker completions spread across frames
+   * instead of creating 6-8 ms main-thread spikes in a single frame.
+   */
+  takeBudgetMs = 0
+  private pendingTakes: Answer[] = []
+  private pendingTakeHead = 0
+  private answerSendsThisFrame = 0
+  private static readonly MAX_PENDING_TAKES = 20
   /** The lead's seconds and its most, metres: the tier's (bay.ts `lookaheadOf`), as the far model's. */
   leadParams: LookaheadParams = lookaheadOf(TIER)
   private readonly eyeTracker = createVelocityTracker()
@@ -493,21 +531,24 @@ export class World {
       slot.asked.delete(msg.id)
       slot.askedAt.delete(msg.id)
       slot.askedInfo.delete(msg.id)
-      try {
-        this.take(msg)
-      } finally {
-        releaseBuffer(msg.words?.buffer)
-        releaseBuffer(msg.sizes?.buffer)
+      if (this.takeBudgetMs > 0) {
+        this.pendingTakes.push(msg)
+      } else {
+        this.applyAnswer(msg, began)
       }
       // With `askOnAnswer`, the maker that answered is asked for its next column now, not at the next frame's `update`
       // (#704): asked once a frame, a maker that makes a column in 13 ms stands idle for the rest of a 33 ms frame, and
-      // at 40 m/s the stream falls behind with half its makers idle.
-      if (this.askOnAnswer && this.asks.length && !this.resting) {
-        this.send()
+      // at 40 m/s the stream falls behind with half its makers idle. During live play (`takeBudgetMs > 0`), cap
+      // intra-frame refills per update (`workers.length * 2`) and refill only the answering maker so a burst of trivial
+      // empty/sky columns after a box shift cannot spin up a 6-8 ms `postMessage` ping-pong storm inside one frame.
+      const allowRefill = this.takeBudgetMs <= 0
+        || (this.pendingTakeCount < World.MAX_PENDING_TAKES && this.answerSendsThisFrame < Math.max(2, this.workers.length * 2))
+      if (this.askOnAnswer && allowRefill && this.asks.length && !this.resting) {
+        const sent = this.takeBudgetMs > 0 ? this.sendTo(slot, 1) : (this.send(), 1)
+        this.answerSendsThisFrame += sent
         // What this send spent on columns' edits is this interval's, said now (said at the next `update` it landed a row late).
         if (began && (this.sentReachMs > 0 || this.sentTidyMs > 0)) { streamUpdate(0, 0, 0, 0, this.sentReachMs, this.sentTidyMs); this.sentReachMs = 0; this.sentTidyMs = 0 }
       }
-      if (began) streamTake(performance.now() - began, this.tookWords, this.tookEvicts, this.tookFlushes, msg.ms)
       // Wasm linear memory can only grow; once a maker crosses its tier ceiling, drain in-flight asks and recycle it
       // cleanly with zero lost asks and without incrementing `stats.crashed` (#544).
       const recycleNow = performance.now()
@@ -741,6 +782,8 @@ export class World {
    * draws either binds its buffers again (march.ts `rebind`). Sectors that were being made are asked for again.
    */
   trade(other: World) {
+    this.dropPendingTakes()
+    other.dropPendingTakes()
     this.flush()
     other.flush()
     for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editsBytes', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
@@ -766,6 +809,7 @@ export class World {
    * made again by it. What was made before is shown until its like comes back, so the picture is never empty.
    */
   recore(url: string, module?: WebAssembly.Module) {
+    this.dropPendingTakes()
     this.core = url
     this.coreModule = module ?? null
     this.coreFails = 0
@@ -799,6 +843,7 @@ export class World {
     const want = !!on
     if (this.podium === want) return
     this.podium = want
+    this.dropPendingTakes()
     this.failTries.clear()
     this.holdOff.clear()
     this.lackingCols.clear()
@@ -1013,10 +1058,10 @@ export class World {
     const f = this.fineScale
     for (const level of this.levels) {
       const size = SIDE << level.index
-      const lo = [e.box[0], e.box[1], e.box[2]].map((v) => Math.floor((v * f) / size))
-      const hi = [e.box[3], e.box[4], e.box[5]].map((v) => Math.floor((v * f - 1) / size))
+      const lo0 = Math.floor((e.box[0] * f) / size), lo1 = Math.floor((e.box[1] * f) / size), lo2 = Math.floor((e.box[2] * f) / size)
+      const hi0 = Math.floor((e.box[3] * f - 1) / size), hi1 = Math.floor((e.box[4] * f - 1) / size), hi2 = Math.floor((e.box[5] * f - 1) / size)
       const columns = this.reach[level.index] ??= new Map()
-      if (keep) for (let sz = lo[2]; sz <= hi[2]; sz++) for (let sx = lo[0]; sx <= hi[0]; sx++) {
+      if (keep) for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
         const key = column(sx, sz), list = columns.get(key)
         if (list) {
           list.push(e)
@@ -1027,7 +1072,7 @@ export class World {
         }
       }
       let changed = false
-      for (let sy = lo[1]; sy <= hi[1]; sy++) for (let sz = lo[2]; sz <= hi[2]; sz++) for (let sx = lo[0]; sx <= hi[0]; sx++) {
+      for (let sy = lo1; sy <= hi1; sy++) for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
         if (!level.holds(sx, sy, sz)) continue
         const slot = level.slot(sx, sy, sz)
         if (level.state[slot] === READY) { level.state[slot] = STALE; changed = true }
@@ -1203,6 +1248,7 @@ export class World {
   private sentTidyMs = 0
   update(eye: readonly [number, number, number]) {
     const timed = streamOn(), t0 = timed ? performance.now() : 0
+    this.answerSendsThisFrame = 0
     this.moved.length = 0
     const ex = eye[0], ey = eye[1], ez = eye[2]
     this.lastEye = [ex, ey, ez]
@@ -1288,6 +1334,7 @@ export class World {
         })
       }
     }
+    if (this.pendingTakeHead < this.pendingTakes.length) this.drainPendingTakes()
     const t1 = timed ? performance.now() : 0
     if (this.plan) this.replan(eye)
     if (this.asks.length) this.wake()
@@ -1317,7 +1364,7 @@ export class World {
   private wholeSince = 0
   private restIfWhole() {
     const s = this.stats
-    const idle = !this.resting && !this.asks.length && !this.again.length && !this.rehires.length && s.made > 0 && s.wanted === 0 && s.stale === 0 && s.flying === 0
+    const idle = !this.resting && this.pendingTakeHead >= this.pendingTakes.length && !this.asks.length && !this.again.length && !this.rehires.length && s.made > 0 && s.wanted === 0 && s.stale === 0 && s.flying === 0
       && this.workers.every((w) => w.busy === 0 && w.pillarIds.size === 0)
     if (!idle) { this.wholeSince = 0; return }
     const now = performance.now()
@@ -1363,10 +1410,16 @@ export class World {
 
   /** The columns made without a tile they need, whose time has come: made again, unless something else has been. */
   private retry() {
-    const now = performance.now(), due = this.again.filter((a) => a.due <= now)
-    if (!due.length) return
-    this.again = this.again.filter((a) => a.due > now)
-    for (const a of due) {
+    const now = performance.now()
+    let keep = 0
+    let anyDue = false
+    for (let i = 0; i < this.again.length; i++) {
+      const a = this.again[i]
+      if (a.due > now) {
+        this.again[keep++] = a
+        continue
+      }
+      anyDue = true
       const level = this.levels[a.level]
       for (let sy = a.y0; sy <= a.y1; sy++) {
         if (!level.holds(a.sx, sy, a.sz)) continue
@@ -1374,6 +1427,7 @@ export class World {
         if (level.state[slot] === READY && level.asked[slot] === a.id) { level.state[slot] = STALE; level.statsDirty = true; this.plan = true }
       }
     }
+    if (anyDue) this.again.length = keep
   }
 
   /**
@@ -1483,7 +1537,7 @@ export class World {
   /** Lists what to ask for, nearest first within each box, the changed before the new. */
   private replan(eye: readonly [number, number, number]) {
     this.plan = false
-    this.asks = []
+    this.asks.length = 0
     const now = performance.now()
     for (const level of this.levels) {
       const g = level.grid, o = level.origin, size = SIDE << level.index
@@ -1528,9 +1582,13 @@ export class World {
   }
 
   private send() {
-    for (const w of this.workers) {
-      if (w.retiring) continue
-      while (w.busy < 2 && this.asks.length) {
+    for (const w of this.workers) this.sendTo(w, 2)
+  }
+
+  private sendTo(w: Maker, maxPerCall: number): number {
+    if (w.retiring) return 0
+    let dispatched = 0
+    while (w.busy < 2 && dispatched < maxPerCall && this.asks.length) {
         const ask = this.asks.pop()!
         const level = this.levels[ask.level]
         let any = false
@@ -1585,8 +1643,9 @@ export class World {
         w.askedInfo.set(askId, { level: ask.level, sx: ask.sx, sz: ask.sz })
         streamAsk()
         w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks } satisfies Ask, [edits.buffer, heights.buffer])
-      }
+        dispatched++
     }
+    return dispatched
   }
 
   /**
@@ -1842,6 +1901,61 @@ export class World {
   private tookWords = 0
   private tookEvicts = 0
   private tookFlushes = 0
+  /** Applies one worker column answer, releasing its transferred ArrayBuffers and logging stream timing. */
+  private applyAnswer(msg: Answer, began: number) {
+    try {
+      this.take(msg)
+    } finally {
+      releaseBuffer(msg.words?.buffer)
+      releaseBuffer(msg.sizes?.buffer)
+    }
+    if (began) streamTake(performance.now() - began, this.tookWords, this.tookEvicts, this.tookFlushes, msg.ms)
+  }
+
+  /** Number of worker column answers queued awaiting budgeted `take()` drain. */
+  get pendingTakeCount(): number { return this.pendingTakes.length - this.pendingTakeHead }
+
+  /** Drops any queued worker column answers and returns their backing buffers immediately. */
+  dropPendingTakes() {
+    for (let i = this.pendingTakeHead; i < this.pendingTakes.length; i++) {
+      const msg = this.pendingTakes[i]
+      releaseBuffer(msg.words?.buffer)
+      releaseBuffer(msg.sizes?.buffer)
+    }
+    this.pendingTakes.length = 0
+    this.pendingTakeHead = 0
+  }
+
+  /**
+   * Drains queued worker column answers up to `takeBudgetMs` (always at least one per call so streaming never stalls,
+   * and capping queue backlog at `MAX_PENDING_TAKES` so transferred ArrayBuffers cannot accumulate).
+   */
+  drainPendingTakes(budgetMs = this.takeBudgetMs): number {
+    const len = this.pendingTakes.length
+    if (this.pendingTakeHead >= len) return 0
+    const unlimited = budgetMs <= 0
+    const start = performance.now()
+    const timed = streamOn()
+    let drained = 0
+    while (this.pendingTakeHead < len) {
+      const backlog = len - this.pendingTakeHead
+      if (!unlimited && drained > 0 && backlog <= World.MAX_PENDING_TAKES && performance.now() - start >= budgetMs) break
+      const msg = this.pendingTakes[this.pendingTakeHead++]
+      const t0 = timed ? performance.now() : 0
+      this.applyAnswer(msg, t0)
+      drained++
+    }
+    if (this.pendingTakeHead >= len) {
+      this.pendingTakes.length = 0
+      this.pendingTakeHead = 0
+    } else if (this.pendingTakeHead >= 16) {
+      this.pendingTakes.copyWithin(0, this.pendingTakeHead, len)
+      this.pendingTakes.length = len - this.pendingTakeHead
+      this.pendingTakeHead = 0
+    }
+    return drained
+  }
+
   private take(answer: Answer) {
     mark(TILE_SWAP)
     this.tookWords = 0; this.tookEvicts = 0; this.tookFlushes = 0
@@ -1949,8 +2063,14 @@ export class World {
       this.tries.set(colKey, n)
       this.again.push({ level: answer.level, sx: answer.sx, sz: answer.sz, y0: answer.y0, y1: answer.y0 + answer.sizes.length - 1, id: answer.id, due: performance.now() + Math.min(30_000, 400 * 2 ** Math.min(n - 1, 6)) })
     } else if (this.tries.size) this.tries.delete(colKey)
-    // A sector changed while it was being made is wanted again.
-    if (!hadFull) this.plan ||= level.state.includes(STALE) || level.state.includes(MISSING)
+    // A sector changed while it was being made is wanted again. Single pass, skipped when `this.plan` is already queued.
+    if (!hadFull && !this.plan) {
+      const st = level.state
+      for (let i = 0; i < st.length; i++) {
+        const s = st[i]
+        if (s === STALE || s === MISSING) { this.plan = true; break }
+      }
+    }
   }
 
   /** Writes each changed box to the GPU, works out how much of it is whole, and returns deferred pool frees (#330). */

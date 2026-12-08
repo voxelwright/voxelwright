@@ -1106,26 +1106,38 @@ export async function createDecalSystem(
   })
   const passPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [passLayout] })
   const pipelines = new Map<GPUTextureFormat, GPURenderPipeline>()
+  const decalDesc = (format: GPUTextureFormat): GPURenderPipelineDescriptor => ({
+    label: `world-decals-${format}`,
+    layout: passPipelineLayout,
+    vertex: { module: passModule, entryPoint: 'vs' },
+    fragment: {
+      module: passModule,
+      entryPoint: 'fs',
+      targets: [{
+        format,
+        blend: {
+          // Premultiplied linear HDR blend: dst = src.rgb + dst * (1 - src.a).
+          color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      }],
+    },
+  })
+  // Pre-compile common HDR decal targets asynchronously so the first bullet hole or scorch mark never stalls `frame()`.
+  if (typeof device.createRenderPipelineAsync === 'function') {
+    const warmFormats: GPUTextureFormat[] = device.features?.has('rg11b10ufloat-renderable')
+      ? ['rg11b10ufloat', 'rgba16float']
+      : ['rgba16float']
+    for (const fmt of warmFormats) {
+      void device.createRenderPipelineAsync(decalDesc(fmt)).then((p) => {
+        if (!pipelines.has(fmt)) pipelines.set(fmt, p)
+      }, () => {})
+    }
+  }
   const getPipeline = (format: GPUTextureFormat): GPURenderPipeline => {
     let pipe = pipelines.get(format)
     if (!pipe) {
-      pipe = device.createRenderPipeline({
-        label: `world-decals-${format}`,
-        layout: passPipelineLayout,
-        vertex: { module: passModule, entryPoint: 'vs' },
-        fragment: {
-          module: passModule,
-          entryPoint: 'fs',
-          targets: [{
-            format,
-            blend: {
-              // Premultiplied linear HDR blend: dst = src.rgb + dst * (1 - src.a).
-              color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          }],
-        },
-      })
+      pipe = device.createRenderPipeline(decalDesc(format))
       pipelines.set(format, pipe)
     }
     return pipe

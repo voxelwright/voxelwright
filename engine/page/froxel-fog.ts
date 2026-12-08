@@ -1183,7 +1183,7 @@ export async function createFroxelFog(
     },
   })
 
-  const [injectPipeline, integratePipeline, defaultComposite] = await Promise.all([
+  const [injectPipeline, integratePipeline, defaultComposite, rg11Composite] = await Promise.all([
     device.createComputePipelineAsync({
       label: 'froxel-inject',
       layout: device.createPipelineLayout({ bindGroupLayouts: [injectLayout] }),
@@ -1195,8 +1195,12 @@ export async function createFroxelFog(
       compute: { module: integrateModule, entryPoint: 'cs_integrate' },
     }),
     device.createRenderPipelineAsync(compositeDesc('rgba16float')).catch(() => null),
+    device.features?.has('rg11b10ufloat-renderable')
+      ? device.createRenderPipelineAsync(compositeDesc('rg11b10ufloat')).catch(() => null)
+      : Promise.resolve(null),
   ])
   if (defaultComposite) compositePipelines.set('rgba16float', defaultComposite)
+  if (rg11Composite) compositePipelines.set('rg11b10ufloat', rg11Composite)
 
   const getCompositePipeline = (format: GPUTextureFormat): GPURenderPipeline => {
     let pipe = compositePipelines.get(format)
