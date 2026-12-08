@@ -962,9 +962,11 @@ export function createRadio(
         notify()
         return
       }
-      if (remembered?.kind === 'external') {
+      if (remembered?.kind === 'external' && isExternalProvider(remembered.playlist.provider)) {
         const pl = remembered.playlist
-        if (activeProvider === pl.provider && activePlaylist?.id === pl.id && !pausedByUser && !pendingAutoStart) {
+        const extProvider = pl.provider
+        if (!isExternalProvider(extProvider)) return
+        if (activeProvider === extProvider && activePlaylist?.id === pl.id && !pausedByUser && !pendingAutoStart) {
           notify()
           return
         }
@@ -976,7 +978,7 @@ export function createRadio(
           activePlaylist = null
           current = 0
         }
-        const snap = providerMap[pl.provider].snapshot()
+        const snap = providerMap[extProvider].snapshot()
         if (snap.status === 'ready' || snap.status === 'connected') {
           lastSource = { provider: pl.provider, stationId: undefined, stationIndex: lastSource.stationIndex, playlist: pl }
         } else {
