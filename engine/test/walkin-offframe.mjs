@@ -108,8 +108,9 @@ const budget = walkIn.SHELL_CELLS_PER_FRAME
 const layer = fit ? (fit.box[3] - fit.box[0]) * (fit.box[5] - fit.box[2]) : 0
 check(!!fit && fit.nx !== 0 && fit.nz !== 0, `the first shop fits an angled room (${fit ? `${fit.widthM.toFixed(1)} x ${fit.depthM.toFixed(1)} m, ${(shellCells / 1e6).toFixed(2)} M cells` : 'none'})`)
 check(framesToReady >= 0 && framesToReady <= 45, `on foot at its door it is ready within 45 frames (${framesToReady})`)
-check(laid.length >= 1 && laid[0].words.length === buildWalkInShellEdit(fitBlueprintToWalkIn(synthesizeInteriorBlueprint(shops[0], 2), fit), fit).words.length,
-  'the shell laid is the shell built whole')
+const whole = fit ? buildWalkInShellEdit(fitBlueprintToWalkIn(synthesizeInteriorBlueprint(shops[0], 2), fit), fit) : null
+check(laid.length >= 1 && !!whole && laid[0].words.length === whole.words.length && laid[0].words.every((w, i) => w === whole.words[i]),
+  `the shell laid is the shell built whole, word for word (${whole?.words.length ?? 0} words)`)
 check(typeof budget === 'number' && cellsSeen > 0 && worstCells <= Math.max(budget, layer), `no frame walks more than ${budget} cells of a shell (worst ${worstCells}, ${cellsSeen} in all)`)
 check(layAndFurnish === 0, `no frame both lays a shell and furnishes the room (${layAndFurnish})`)
 check(worstPaints <= 1, `no frame paints more than one sign (worst ${worstPaints})`)
