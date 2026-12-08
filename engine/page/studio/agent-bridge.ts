@@ -131,7 +131,7 @@ type PlayEngine = StudioEngineHandle & {
 /** HUD controls always measured (test/sf-hud.mjs's list, the tool bar, notices and Studio's pill), beside every painted element (`hudElements`). */
 const HUD_CONTROLS = [
   '#tools > button', '#hud', '#notices > *', '#where', '#minimap', '#card', '#ask-row', '#aim',
-  '#realm .cue.on', '#realm .act :is(.use, .up, .down, .walks, .toolkey)', '#realm .held', '#realm .fold', '#realm .sky', '#realm .tools button',
+  '#realm .cue.on', '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)', '#realm .held', '#realm .fold', '#realm .sky', '#realm .tools button',
   '#realm .egg-line', '#realm .lobbies', '#realm .wheel .slot', '#realm .stick.on',
   '#first .credits', '#first .corner a',
   '[data-panel="wand-take"] button', '[data-panel="living"] button', '[data-panel="living"] .vx-recess', '[data-panel="living"] .dt-wheel',

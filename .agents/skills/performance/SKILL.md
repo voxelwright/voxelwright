@@ -23,6 +23,9 @@ as constants. Depth lives in `references/`; read only the file the task needs:
   memory detachment, worker transfers and `SharedArrayBuffer`/COEP, CPU-side GPU uploads and pipeline stalls.
 - [references/city-scale-algorithms.md](references/city-scale-algorithms.md): complexity cliffs, spatial
   structures, incremental compaction, time-slicing, memory high-water reclamation.
+- [references/per-pixel-cost.md](references/per-pixel-cost.md): what a rendered pixel of the march costs, part by
+  part (#704), and how voxel and ray-marched renderers and open-world engines keep that down, each technique set
+  against the cost of ours it is aimed at.
 - [references/streaming-at-speed.md](references/streaming-at-speed.md): how shipped engines stream round a fast
   eye, what our streamer asks for at a speed, what the Gate 2 hitches were, and the stream probe's classes.
 - [references/dynamic-resolution.md](references/dynamic-resolution.md): how UE, Unity HDRP, Intel, FSR2 and Nixxes
@@ -61,11 +64,15 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
   12 MiB L2, E-core 64 KiB L1D / 4 MiB L2. x86 and most non-Apple ARM64 use **64-byte** lines. Never hardcode 64
   bytes when padding for false sharing.
 - **Rust/Wasm build.** `engine/core/Cargo.toml` sets `edition = "2024"`, `crate-type = ["cdylib", "rlib"]`,
-  `[profile.release]` `opt-level = 3`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `[profile.test]`
+  `[profile.release]` `opt-level = 3`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, `[profile.test]`
   `opt-level = 2`, and `[profile.fast-wasm]` (opt-level 2, no LTO, 16 codegen units, incremental: the local default of `build.mjs`;
   time and size claims are made on `build.mjs --release`). `engine/core/.cargo/config.toml` enables `+simd128,+bulk-memory` for `wasm32-unknown-unknown`.
-  `engine/core/build.mjs` passes `--remap-path-prefix` via `cargo --config` (never `RUSTFLAGS`, which wipes SIMD)
-  and caches clean builds with APFS clones; no `wasm-opt` or `wasm-bindgen` is used.
+  `engine/core/build.mjs` passes `--remap-path-prefix` via `cargo --config` (never `RUSTFLAGS`, which wipes SIMD),
+  runs `wasm-opt -O3 --enable-simd --enable-bulk-memory` post-link on `--release` when Binaryen is installed,
+  and caches clean builds with APFS clones; no `wasm-bindgen` is used. `engine/page/bay.ts` compiles the Wasm core once
+  on the main thread (`compileCore`) and shares the compiled `WebAssembly.Module` to workers (`share`, `shareCore`),
+  overlapping `kerbs.bin`/`bridges.bin` fetches with GPU/worker boot (`deferSurvey`) and sharing immutable survey and
+  tile buffers via `SharedArrayBuffer` when `crossOriginIsolated`.
 - **Where hot code and boundaries live.**
   - Wasm core: `engine/core/src/lib.rs` (`INSTANCE`, `edits_room`, `merge_rows`, `core_mem_stat`),
     `engine/core/src/scratch.rs` (`Scratch`, `BlastBounds`, `FINE_BLOCKS`, `TREE_WORDS`), `engine/core/src/fine.rs`

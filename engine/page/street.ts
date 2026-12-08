@@ -14,11 +14,15 @@
 // parked car within a few steps of someone on foot is brought to life where it stands, so E gets in and drives it;
 // a car stopped beside someone (it waits for whoever stands in its lane) can be taken the same way.
 // Lengths are the world's finest cells (10 cm); time is seconds.
-import { vehicleHero, type VehicleHero } from './hero-vehicle.ts'
-import { createStreetMesh, STREET_MESH_DIST, STREET_WHEEL_ID, streetMeshOn, streetMeshWanted, type StreetMeshCar } from './street-mesh.ts'
+import { parseHeroWheels, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
+import { introPlant } from './intro/plant.ts'
+import { createStreetMesh, STREET_MESH_CONSTRAINED_DIST, STREET_MESH_DIST, STREET_WHEEL_ID, streetMeshOn, streetMeshWanted, type StreetMeshCar } from './street-mesh.ts'
 import type { HeroRenderer } from './hero-mesh.ts'
 import type { WheelVehicle } from './wheels.ts'
+import { rollsOnCarWheels, type WheelProfile } from './wheel-carve.ts'
+import type { WorkerCarveSpec } from './streetfaces.ts'
 import { VEHICLE_IMPACT_SPEED } from './vehicle-pedestrian.ts'
+import { intersectRayObb, MAT, obbFromBottomCenter, type StreetCarHit } from './ray-hit.ts'
 import type { View } from './march.ts'
 import type { LocalLightSink } from './lights.ts'
 import type { Person } from './people.ts'
@@ -36,7 +40,7 @@ import { POLISHED } from './spells.ts'
 import { faces as facesOf } from './fine.ts'
 import { wasmView } from './wasm.ts'
 import { lent, type SharedLent } from './lent.ts'
-import { BUDGET, DEVICE, streamCentre } from './bay.ts'
+import { BUDGET, DEVICE, shareCore, streamCentre, WASM_SHARED_QUERY } from './bay.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, squarePackName } from './pack.ts'
 import { buildLidarDomeBorns, buildRobotaxiModel, buildStationBorns, ROBOTAXI_SERVICES, type RobotaxiModel, type RobotaxiService, type StationBorns } from './robotaxi.ts'
@@ -109,13 +113,13 @@ export interface CrowdAiStats {
 
 type Ring = Float64Array
 interface Road { key: string; way: number; a: number; b: number; lanes: number; flags: number; next: string[]; ctl: number; cls: number; wired: boolean; blocked: boolean; p: Ring; cum: Ring; len: number; open: boolean | null; weight: number; mx: number; mz: number; railShift?: number; highway?: string; bridge?: boolean; tunnel?: boolean; excavatedTunnel?: boolean; layer: number; hasBridge?: boolean }
-interface Slot { x: number; z: number; yaw: number; mapped: boolean; seed: number; key: string; square: string; y?: number; pitch?: number; ok?: boolean }
+interface Slot { x: number; z: number; yaw: number; mapped: boolean; seed: number; key: string; square: string; y?: number; pitch?: number; ok?: boolean; aligned?: boolean }
 interface Line { p: Ring; cum: Ring; len: number; seed: number; lights?: { s: number; node: number; dx: number; dz: number }[] }
 type SignalledLine = Line & { lights: NonNullable<Line['lights']> }
 /** A piece of one directed service, starting `offset` cells from its route's origin. */
 interface TramLine extends SignalledLine { route: number; offset: number; admitted: Set<number> }
 interface Look { size: [number, number, number]; per: number; low: [number, number, number]; palette: number[]; runs: string; roles?: string[]; surface?: string }
-interface Model { heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number; /** Its detail atlas as the library has it (sf/detail.mjs), and what pieces.ts answers once it holds it (0 until then). */ detail?: { png: string }; detailId?: number }
+interface Model { heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLivery?: { variant?: string }; id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number; /** Its detail atlas as the library has it (sf/detail.mjs), and what pieces.ts answers once it holds it (0 until then). */ detail?: { png: string }; detailId?: number }
 /** How a drawn car comes to life (`wake`): with its inside, the speed it is given, when it was struck, and what to do with it then. */
 interface Waking { inside: boolean; push?: [number, number, number]; asked?: number; then?: (t: Thing) => void }
 interface Car {
@@ -133,6 +137,8 @@ interface Car {
   road?: Road; prev?: Road | null; next?: Road | null; lane?: number; s?: number; hold?: number | null; stuck?: number; queued?: boolean
   /** Accumulated seconds stopped (v < 2) while holding an unsignalled junction > 40 cells back (#379). */
   holdStall?: number
+  /** Seconds it has stood in a queue behind queued cars (`wait` 'queue'): a ring of them through a junction never ends of itself (a queued car is never stuck), and in a race it is let go after RACE_GRIDLOCK_S. */
+  gridS?: number
   /** Marked to retire out of view rather than popping out onscreen (#379). */
   retiring?: boolean
   /** Active smooth visible U-turn interpolation (`from` -> `to` over `dur` seconds) so cars never flip 180° in one frame (#379). */
@@ -205,6 +211,10 @@ interface Car {
   racer?: number
   /** A race's car kept to a line (`spawnRacer` `line`, x, z cells): at each junction it takes the road nearest the line. */
   racerLine?: ArrayLike<number>
+  /** A race's car the game drives as a body (`drive`, #712): asked to wake (`toDrive`), then awake (`driven`), kept awake
+   * until it is taken off (`remove`) or let go to the street (`release`): looked at as a mover, never put to sleep here. */
+  toDrive?: (thing: Thing | null) => void
+  driven?: boolean
   /** Accumulated sim time (seconds) held behind a lane obstruction (crater, stalled robotaxi, or stopped car). */
   blockedAheadTime?: number
   /** True when queued behind an obstructed lane so trailing cars proactively change lanes or detour. */
@@ -220,6 +230,30 @@ interface Car {
 }
 /** A piece of a bus route in these squares: its roads in order, and its stops as [road index, cells along that road]. */
 interface BusPiece { keys: string[]; stops: [number, number][]; seed: number; apart: number; kind: 'bus' | 'trolley'; hours: [number, number]; ref: string }
+
+/** Variant name of a model's police/emergency livery, if any (e.g. `'patrol'` on the Caliber Interceptor). */
+export const policeLiveryName = (m: { id: string; heroLivery?: { variant?: string } }): string | null =>
+  m.heroLivery?.variant ?? (m.id === 'patrol' ? 'patrol' : null)
+
+/**
+ * Picks a civilian paint index for `park()` and non-emergency traffic `spawn()`.
+ * Models with a police livery (e.g. `patrol`, whose default `-1` and `'patrol'` variant wear Bay Highway Patrol
+ * black-and-white + roof lightbar) ALWAYS choose one of their non-livery civilian variants instead, so no
+ * non-police vehicle ever spawns wearing police livery or lightbars.
+ */
+export function pickCivilianPaint(
+  m: { id: string; variants: readonly { name: string }[]; heroLivery?: { variant?: string } },
+  defaultRoll: () => number,
+  variantRoll: () => number,
+): number {
+  const livery = policeLiveryName(m)
+  if (livery) {
+    const civilian: number[] = []
+    for (let i = 0; i < m.variants.length; i++) if (m.variants[i].name !== livery) civilian.push(i)
+    if (civilian.length > 0) return civilian[Math.min(civilian.length - 1, Math.floor(variantRoll() * civilian.length))]
+  }
+  return !m.variants.length || defaultRoll() < 0.3 ? -1 : Math.floor(variantRoll() * m.variants.length)
+}
 
 /** Leading colour word on a base car name ("grey saloon", "blue saloon", "grey SUV"). */
 const COLOUR_PREFIX = /^(grey|gray|blue|red|white|black|silver|green|beige|navy|yellow|orange|brown|gold|tan)\s+/i
@@ -239,12 +273,16 @@ const mix = (a: number, b: number) => (Math.imul(a | 0, 73856093) ^ Math.imul(b 
 const idSeed = (n: number) => mix(n % 2147483647, Math.floor(n / 2147483647))
 
 /** Cars are drawn this far off, and driven round the eye this far; parked ones are set down this far. */
-const DRAWN = 3600, DRIVEN = 2600, PARKED = 2200, CURVE = 60
+const DRAWN = 3600, DRIVEN = 2600, PARKED = DEVICE === 'phone' ? 2200 : 2800, CURVE = 60
 /** The Broadway Tunnel's OSM way (8921175): dug as twin bores where the land has them (`bay_tunnel_y`), so its road
  * is open to cars and to the city's router, unlike every other tunnel (#352). */
 export const BROADWAY_BORE_WAY = 8921175
 /** Moving traffic spawn/retire/draw bounds (cells): stays inside phone `nearMain`'s ±200 m L1 loaded ground window (#255). */
 export const TRAFFIC_DRIVEN = DEVICE === 'phone' ? 1900 : DRIVEN
+/** `holdLine` leaves a car on a held road that is in sight within this (cells): it would be seen to go. */
+const HOLD_SEEN = 4000
+/** A road on another layer than the one a racer kept to a line is on counts as this much further off the line (cells, `alongLine`). */
+const LINE_LAYER = 120
 export const TRAFFIC_DRAWN = DEVICE === 'phone' ? 2000 : DRAWN
 const TRAFFIC_RETIRE = DEVICE === 'phone' ? 2000 : DRIVEN * 1.25
 /** A junction's lights (seconds): one cycle, each phase's green and amber, and how long a walking sign shows at the start of a green. */
@@ -419,7 +457,7 @@ export function coordinateCablePhases<L extends { p: ArrayLike<number>; cum: Arr
   }
 
   const placed: { flat: Float32Array; sec: number; base: number; box: readonly [number, number, number, number] }[] = []
-  const minGap = (candFlat: Float32Array, candBase: number, candBox: readonly [number, number, number, number]) => {
+  const minGap = (candFlat: Float32Array, candBase: number, candBox: readonly [number, number, number, number], cutoff = -Infinity) => {
     const candSec = candFlat.length >> 2
     let worst = Infinity
     for (let pi = 0; pi < placed.length; pi++) {
@@ -427,9 +465,9 @@ export function coordinateCablePhases<L extends { p: ArrayLike<number>; cum: Arr
       const pb = prev.box
       if (candBox[1] + 200 < pb[0] || candBox[0] - 200 > pb[1] || candBox[3] + 200 < pb[2] || candBox[2] - 200 > pb[3]) continue
       const pf = prev.flat, pSec = prev.sec, pBase = prev.base
+      let dt0 = ((-candBase) % every + every) % every
+      let pdt0 = ((-pBase) % every + every) % every
       for (let t = 0; t < every; t++) {
-        const dt0 = ((t - candBase) % every + every) % every
-        const pdt0 = ((t - pBase) % every + every) % every
         for (let dt = dt0; dt < candSec; dt += every) {
           const co = dt * 4
           const cx = candFlat[co], cz = candFlat[co + 1], ctx = candFlat[co + 2], ctz = candFlat[co + 3]
@@ -438,9 +476,14 @@ export function coordinateCablePhases<L extends { p: ArrayLike<number>; cum: Arr
             const px = pf[po], pz = pf[po + 1]
             if (Math.abs(cx - px) > 200 || Math.abs(cz - pz) > 200) continue
             const g = boxGap(cx, cz, ctx, ctz, halfL, halfW, px, pz, pf[po + 2], pf[po + 3], halfL, halfW)
-            if (g < worst) worst = g
+            if (g < worst) {
+              worst = g
+              if (worst <= cutoff) return worst
+            }
           }
         }
+        if (++dt0 === every) dt0 = 0
+        if (++pdt0 === every) pdt0 = 0
       }
     }
     return worst
@@ -466,7 +509,7 @@ export function coordinateCablePhases<L extends { p: ArrayLike<number>; cum: Arr
     for (let k = 0; k < every; k += phaseStep) {
       const b = (seedStart + k) % every
       const cand = flatFor(b)
-      const g = minGap(cand, b, box)
+      const g = minGap(cand, b, box, bestGap)
       if (g > bestGap) { bestGap = g; bestBase = b; bestFlat = cand }
     }
     // If coarse search landed tight (< 5 cells), refine +-3 s at 1 s resolution around the best phase.
@@ -475,7 +518,7 @@ export function coordinateCablePhases<L extends { p: ArrayLike<number>; cum: Arr
         if (d === 0) continue
         const b = ((bestBase + d) % every + every) % every
         const cand = flatFor(b)
-        const g = minGap(cand, b, box)
+        const g = minGap(cand, b, box, bestGap)
         if (g > bestGap) { bestGap = g; bestBase = b; bestFlat = cand }
       }
     }
@@ -583,6 +626,87 @@ export interface LaneRoad {
 export function laneOffset(lanes: number, flags: number, lane: number, railShift: number): number {
   return (flags & 1 ? (lane - (lanes - 1) / 2) * LANE_CELLS : (lane + 0.5) * LANE_CELLS) + railShift
 }
+export interface ParkSlotRoad {
+  readonly way: number
+  readonly flags: number
+  readonly p: ArrayLike<number>
+  readonly highway?: string
+  readonly bridge?: boolean
+  readonly tunnel?: boolean
+  readonly layer?: number
+}
+
+/**
+ * Aligns a parked-car slot against nearby ground-level roads: flips any slot facing opposite its closest parallel
+ * one-way carriageway, drops unmapped motorway/ramp slots, and drops unmapped left-side slots on divided-boulevard
+ * center medians (e.g. Van Ness Ave BRT) where an opposing carriageway of the same class lies across the median.
+ */
+export function alignParkedSlot(
+  px: number,
+  pz: number,
+  yaw: number,
+  mapped: boolean,
+  roadsNear: Iterable<ParkSlotRoad>,
+): { keep: boolean; yaw: number } {
+  const fx = Math.cos(yaw), fz = Math.sin(yaw)
+  let bestD2 = 14401 // 120^2 cells (12 m)
+  let found = false
+  let bestOneWay = false
+  let bestUx = 0, bestUz = 0, bestDot = 0, bestWay = 0, bestRight = 0
+  let bestHw: string | undefined
+  for (const r of roadsNear) {
+    if ((r.layer ?? 0) !== 0 || r.bridge || r.tunnel) continue
+    const p = r.p
+    const oneway = (r.flags & 1) !== 0
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const ax = p[i], az = p[i + 1], dx = p[i + 2] - ax, dz = p[i + 3] - az
+      const l2 = dx * dx + dz * dz
+      if (l2 < 1) continue
+      const l = Math.sqrt(l2), ux = dx / l, uz = dz / l
+      const par = fx * ux + fz * uz
+      if (Math.abs(par) < 0.9) continue
+      const t = Math.max(0, Math.min(l, (px - ax) * ux + (pz - az) * uz))
+      const qx = ax + ux * t - px, qz = az + uz * t - pz
+      const d2 = qx * qx + qz * qz
+      if (d2 > 14400) continue
+      if (d2 < bestD2 - 1 || (Math.abs(d2 - bestD2) <= 1 && bestOneWay && !oneway)) {
+        found = true
+        bestD2 = d2
+        bestOneWay = oneway
+        bestUx = ux
+        bestUz = uz
+        bestDot = par
+        bestWay = r.way
+        bestHw = r.highway
+        bestRight = (px - ax) * -uz + (pz - az) * ux
+      }
+    }
+  }
+  if (!found) return { keep: true, yaw }
+  if (!mapped) {
+    if (bestHw === 'motorway' || bestHw === 'motorway_link' || bestHw === 'trunk_link') return { keep: false, yaw }
+    if (bestOneWay && (bestHw === 'trunk' || bestHw === 'primary') && bestRight < -15) {
+      const lx = bestUz, lz = -bestUx
+      for (const r of roadsNear) {
+        if ((r.layer ?? 0) !== 0 || r.bridge || r.tunnel || r.way === bestWay || r.highway !== bestHw) continue
+        const p = r.p
+        for (let i = 0; i + 3 < p.length; i += 2) {
+          const ax = p[i], az = p[i + 1], dx = p[i + 2] - ax, dz = p[i + 3] - az
+          const l2 = dx * dx + dz * dz
+          if (l2 < 1) continue
+          const l = Math.sqrt(l2), ux = dx / l, uz = dz / l
+          if (bestUx * ux + bestUz * uz > -0.85) continue
+          const t = Math.max(0, Math.min(l, (px - ax) * ux + (pz - az) * uz))
+          const vx = ax + ux * t - px, vz = az + uz * t - pz
+          if (vx * lx + vz * lz > 10 && vx * vx + vz * vz <= 57600) return { keep: false, yaw }
+        }
+      }
+    }
+  }
+  if (bestOneWay && bestDot < -0.9) return { keep: true, yaw: Math.atan2(-fz, -fx) }
+  return { keep: true, yaw }
+}
+
 /** How far a place is from a line of x, z pairs (cells). */
 export function offLine(line: ArrayLike<number>, x: number, z: number): number {
   let best = Infinity
@@ -608,6 +732,10 @@ export const RACE_MARSHAL_REACH = 1500
 export const RACE_WRECK_LINE = 45
 /** Seconds a wreck in a race's way stands still before it is shoved aside, and seconds after that before it is cleared. */
 export const RACE_WRECK_REST = 1, RACE_WRECK_CLEAR = 2.5
+/** Seconds a street car near a racer may stand in a queue behind queued cars before it goes (#704 Gate 3: a ring of queued cars at Columbus and Chestnut, a five-way with lights, held the pilot for 290 s). */
+export const RACE_GRIDLOCK_S = 20
+/** Seconds a street car crossing a race's line waits at a marshalled junction before the junction's own rules take it again. */
+export const RACE_MARSHAL_WAIT_S = 15
 /** Cells a second a wreck in the race's way is shoved aside at: a slide of two or three metres towards the nearer side. */
 export const RACE_WRECK_SHOVE = 80
 
@@ -820,11 +948,13 @@ export function laneGrid<R extends LaneRoad>(start: R, s0: number, n: number, of
 /** High-speed clean close pass past a street vehicle (speed in km/h, lateral clearance in metres, world position in cells). */
 export interface NearMiss { speedKmh: number; clearance: number; at: [number, number, number] }
 /** Contact between a living vehicle and a street vehicle (speed in cells/s, normalised force 0..1, ridden flag and striker thing id). */
-export interface StreetCrash { at: [number, number, number]; speed: number; force: number; car: string; woke: boolean; ridden: boolean; thingId?: number }
+export interface StreetCrash { at: [number, number, number]; speed: number; force: number; car: string; carId?: number; emergency?: EmergencyKind; woke: boolean; ridden: boolean; thingId?: number }
 /** A nearby traffic vehicle honking back in response to the player's horn or a stuck robotaxi. */
 export interface TrafficHorn { at: [number, number, number]; pitch: number; annoyed: boolean }
 /** A frustrated pedestrian yelling at a stuck robotaxi blocking traffic. */
 export interface CrowdShout { service: string; serviceName: string; name: string; text: string; at: [number, number, number] }
+
+export type { StreetCarHit }
 
 export interface Street {
   /** The people to draw, for people.ts `from`. Omit `seconds` to evaluate at the current sim clock without advancing it. */
@@ -842,6 +972,12 @@ export interface Street {
   meshWheels(): readonly WheelVehicle[]
   /** Everything as it was: the traffic begins again, every parked car is back at its kerb. */
   reset(): void
+  /** Intersects sleeping, driving, or landing street vehicle OBBs along `(from, dir)` within `maxDist` cells. */
+  raycast(from: readonly number[], dir: readonly number[], maxDist: number): StreetCarHit | null
+  /** Applies a weapon hit (rifle, rocket, laser, cannon) to a street vehicle, waking or jolting it visibly. */
+  hitCar(carId: number, at: readonly number[], dir: readonly number[], weapon: 'rifle' | 'rocket' | 'laser' | 'cannon', normal?: readonly number[]): boolean
+  /** Returns the street vehicle id, kind, and emergency class for a living `Thing.id`, or null if not owned by street life. */
+  carOfThing(thingId: number): { id: number; kind: Car['kind']; emergency?: EmergencyKind } | null
   /** Callback fired on a high-speed clean close pass (> 65 km/h within ~2.0 m lateral clearance, 3 s per-car cooldown). */
   onNearMiss?: (info: NearMiss) => void
   /** What is in sight: people and vehicles within `r` cells of a point (both counted on the ground plan) and in the eye's view. */
@@ -864,7 +1000,7 @@ export interface Street {
    * (-1 its base), its name, and the paint word its body is drawn in (the first of its look's paint). Null for a thing
    * that is not one of the street's cars.
    */
-  carOf(thing: Thing): { model: string; paint: number; name: string; coat?: number } | null
+  carOf(thing: Thing): { model: string; paint: number; name: string; coat?: number; emergency?: EmergencyKind } | null
   cars(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; service: string; x: number; y: number; z: number; heading: number; name: string; v: number; living: boolean; wait: string; stuck: number }[]
   /** Full vehicle state snapshot within `r` cells for black-box telemetry, overlap detection, and replay. */
   snapshot(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; modelId: string; name: string; x: number; y: number; z: number; heading: number; v: number; long: number; wide: number; road: string; lane: number; s: number; wait: string; waitReason?: 'obstruction-no-bypass'; stuck: number; blocked: boolean; living: boolean; emergency?: EmergencyKind; racer?: boolean; archetype?: string; laneShift?: number; sirenYieldShift?: number }[]
@@ -906,7 +1042,23 @@ export interface Street {
    * the road that keeps nearest the line (the intro's pack on its route, #712), unless the macro router steers it.
    * `speed` (cells a second): it starts at that speed and holds it until `pace` says otherwise (0, standing, when not said).
    */
-  spawnRacer(opts: { at: readonly [number, number]; heading: number; road?: string; lane?: number; s?: number; paint?: number; hidden?: boolean; model?: string; emergency?: EmergencyKind; line?: ArrayLike<number>; speed?: number }): { id: number; x: number; y: number; z: number; heading: number; road: string; paints: number } | null
+  spawnRacer(opts: { at: readonly [number, number]; heading: number; road?: string; lane?: number; s?: number; layer?: number; paint?: number; variant?: string; hidden?: boolean; model?: string; emergency?: EmergencyKind; line?: ArrayLike<number>; speed?: number }): { id: number; x: number; y: number; z: number; heading: number; road: string; paints: number } | null
+  /**
+   * Makes a race's car (`spawnRacer`) a body the game drives (#712: the intro's police, driven by the core's pilot):
+   * it comes to life where it is, going as it goes, with its look's hero (its livery, light bar and strobes), and is
+   * the game's from then on: the street draws, strikes and counts it (`snapshot`, `where`) but no longer drives it or
+   * puts it to sleep. Resolves with the body (null when the car is gone or cannot live), once it stands on the road.
+   */
+  drive(carId: number): Promise<Thing | null>
+  /**
+   * A car the game drives (`drive`) made where the street has no road (#712: the life squares leave parts of the Bay
+   * Bridge's west span out): `at` its place on the road's top (cells), `heading` as `cars` has it, going `speed`.
+   * `hidden`: only out of sight. It is not traffic at any moment; until it lives it is drawn standing. Null where it
+   * cannot be made (the model not ready, or it would be seen).
+   */
+  spawnDriven(opts: { at: readonly [number, number, number]; heading: number; model: string; variant?: string; emergency?: EmergencyKind; speed?: number; hidden?: boolean }): { id: number; body: Promise<Thing | null> } | null
+  /** Gives a driven car (`drive`) back to the street as a wreck: let go and put away out of reach, as a crash's are. */
+  release(carId: number): boolean
   /**
    * A race's grid (features/racing.ts): `n` slots back from `at` (cells) on the street's roads running within 60
    * degrees of `heading` (radians, as `cars` has it), each in a lane whose footprint is all asphalt (`laneGrid`). `against`
@@ -921,6 +1073,15 @@ export interface Street {
    */
   holdGrid(grid: { slots: readonly GridSlot[]; against: boolean; ahead: number } | null): readonly string[]
   /**
+   * Holds the street's own traffic off every road under a stretch of a line (x, z cells, a point at least every 20 m;
+   * `layers` the street-graph layer at each point, so the street under a deck is not held) from now until it or
+   * `holdGrid` is called with null (#712, the intro's route while the K3 is driven for the player): those on it now go
+   * (but those in sight within 400 m, which would be seen to go: called again as the eye goes on, it takes them then),
+   * none is made on it, and none turns onto it (those on a road into it wait at its end). Following the graph from
+   * road to road, as `holdGrid` does, stopped at a fork of the I-80 interchange. Returns the roads held.
+   */
+  holdLine(line: ArrayLike<number> | null, layers?: ArrayLike<number>): readonly string[]
+  /**
    * The street's own traffic while a race runs (features/racing.ts, from the grid until the race is cleared; null lets
    * it go), #704: traffic stays a hazard the player can read, never a wall. `density` (0 to 1, the menu's Traffic) scales
    * how many cars the street makes. The tunnels on `line` (the racing line, x, z cells) and the roads that lead only into
@@ -930,13 +1091,15 @@ export interface Street {
    * it was last in sight, not 180 m away. Returns the roads held.
    */
   raceTraffic(race: { line: ArrayLike<number> | null; density: number } | null): readonly string[]
-  /** Tells a race's car what speed to hold (cells a second). False when that car is no longer driving here (the street let it go). */
-  pace(carId: number, cellsPerSecond: number): boolean
+  /** Tells a race or emergency car what speed to hold (cells a second, or null to restore normal traffic pace). False when that car is no longer driving here. */
+  pace(carId: number, cellsPerSecond: number | null): boolean
+  /** Switches an emergency vehicle's siren and roof strobes on or off. False when that car is not found. */
+  setSiren(carId: number, active: boolean): boolean
   /** Whether a kept model is in and ready to put on the road (`spawnRacer` `model`). */
   hasModel(id: string): boolean
   /** Takes a car the game put on the road (a racer, an emergency vehicle) off it at once. False when it was not there. */
   remove(carId: number): boolean
-  /** Where a driving car is, into `out`: x, y, z (cells), heading (radians, as `cars` has it) and speed (cells a second). False when it is not driving here. */
+  /** Where a driving car is, into `out`: x, y, z (cells), heading (radians, as `cars` has it) and speed (cells a second). False when it is not driving here. A driven car (`drive`) is where its body is (y its middle). */
   where(carId: number, out: Float64Array): boolean
   /** Recent pedestrian near-miss reaction cues readable by street/HUD/sound (#164 Phase 3A). */
   readonly nearMissCues: readonly PedestrianNearMissCue[]
@@ -1389,6 +1552,8 @@ export function street(o: {
   shocks: readonly Shock[]
   /** Residents currently promoted to authoritative world actors: suppressed here so they never double-render (#164). */
   taken?: { has(seed: number): boolean }
+  /** Residents who have been struck by gunfire/weapons: never calmly film an incident (`panicRole = 'film'`). */
+  injured?: (seed: number) => boolean
   /** Where the cutter cut (main.ts `cut`): the road there is looked at as a blast's is. */
   cuts?: readonly { at: readonly [number, number, number]; radius: number }[]
   /** Where everyone else stands (their feet): people go round them, cars wait for them. */
@@ -1463,6 +1628,19 @@ export function street(o: {
   const cell = (gx: number, gz: number) => gx * 100003 + gz
   const file = (grid: Map<number, unknown[]>, x0: number, z0: number, x1: number, z1: number, v: unknown, keysOut?: Set<number>) => {
     for (let gx = Math.floor(x0 / GRID); gx <= Math.floor(x1 / GRID); gx++) for (let gz = Math.floor(z0 / GRID); gz <= Math.floor(z1 / GRID); gz++) { const k = cell(gx, gz); let l = grid.get(k); if (!l) grid.set(k, l = []); l.push(v); if (keysOut) keysOut.add(k) }
+  }
+  const EMPTY_ROADS: readonly Road[] = []
+  const alignScratch: Road[] = []
+  const roadsAroundSlot = (px: number, pz: number, radius: number): readonly Road[] => {
+    const gx0 = Math.floor((px - radius) / GRID), gx1 = Math.floor((px + radius) / GRID)
+    const gz0 = Math.floor((pz - radius) / GRID), gz1 = Math.floor((pz + radius) / GRID)
+    if (gx0 === gx1 && gz0 === gz1) return roadGrid.get(cell(gx0, gz0)) ?? EMPTY_ROADS
+    alignScratch.length = 0
+    for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) {
+      const bucket = roadGrid.get(cell(gx, gz))
+      if (bucket) for (let i = 0; i < bucket.length; i++) alignScratch.push(bucket[i])
+    }
+    return alignScratch
   }
   const box = (p: Ring) => { let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity; for (let i = 0; i < p.length; i += 2) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); z0 = Math.min(z0, p[i + 1]); z1 = Math.max(z1, p[i + 1]) } return [x0, z0, x1, z1] as const }
   const rebuildTrackGrid = () => {
@@ -1605,9 +1783,11 @@ export function street(o: {
         while (parkIdx < s.park.length) {
           const end = Math.min(s.park.length, parkIdx + 1024)
           for (; parkIdx < end; parkIdx += 4) {
-            const px = s.park[parkIdx], pz = s.park[parkIdx + 1]
+            const px = s.park[parkIdx], pz = s.park[parkIdx + 1], mapped = s.park[parkIdx + 3] === 1
             if (o.noParking?.(px, pz)) continue
-            const slot: Slot = { x: px, z: pz, yaw: s.park[parkIdx + 2] / 100, mapped: s.park[parkIdx + 3] === 1, seed: mix(px, pz), key: slotKey(px, pz), square: name }
+            const aligned = alignParkedSlot(px, pz, s.park[parkIdx + 2] / 100, mapped, roadsAroundSlot(px, pz, 240))
+            if (!aligned.keep) continue
+            const slot: Slot = { x: px, z: pz, yaw: aligned.yaw, mapped, seed: mix(px, pz), key: slotKey(px, pz), square: name }
             const n = nextSlotId++
             slots.set(n, slot)
             rec.slotIdxs.push(n)
@@ -1990,7 +2170,7 @@ export function street(o: {
     detourSign?: number
     yieldUntil?: number
   }
-  interface ActiveThreat { x: number; y: number; z: number; radius: number; age: number; crash: boolean }
+  interface ActiveThreat { x: number; y: number; z: number; radius: number; age: number; maxAge: number; crash: boolean; gunshot: boolean }
   const crowdAgents = new Map<number, CrowdAgentState>()
   const awningCache = new Map<number, { x: number; z: number; y: number } | null>()
   let lastFlowSig = '', lastFlowRefresh = -99, flowSpansActive = 0, flowFrames = 0, lastAwningShockLen = 0
@@ -2049,16 +2229,19 @@ export function street(o: {
   const syncPanicFlow = (eye: readonly number[], t: number): ActiveThreat[] => {
     const active: ActiveThreat[] = []
     const collect = (list: readonly Shock[], crash: boolean) => {
-      const maxAge = crash ? 12 : 22
-      const maxEyeDist = crash ? REACH + 300 : REACH + 450
       for (let i = list.length - 1; i >= 0 && active.length < 8; i--) {
         const s = list[i], age = t - s.t
+        const gunshot = !crash && s.kind === 'gunshot'
+        const maxAge = crash ? 12 : gunshot ? 14 : 22
+        const maxEyeDist = crash ? REACH + 300 : gunshot ? REACH + 360 : REACH + 450
         if (age < 0 || age > maxAge) continue
         if (Math.hypot(s.at[0] - eye[0], s.at[2] - eye[2]) > maxEyeDist) continue
         const radius = crash
           ? Math.max(160, Math.min(300, s.radius * 6 + 120))
-          : Math.max(220, Math.min(480, s.radius * 10 + 160))
-        active.push({ x: s.at[0], y: s.at[1], z: s.at[2], radius, age, crash })
+          : gunshot
+            ? Math.max(200, Math.min(420, s.radius * 8 + 140))
+            : Math.max(220, Math.min(480, s.radius * 10 + 160))
+        active.push({ x: s.at[0], y: s.at[1], z: s.at[2], radius, age, maxAge, crash, gunshot })
       }
     }
     collect(o.shocks, false)
@@ -2071,7 +2254,7 @@ export function street(o: {
       const a = active[i]
       if (Math.abs(a.y - feetAt(Math.round(a.x), Math.round(a.z))) > 120) continue
       flowThreats.push(a)
-      sig += `${Math.round(a.x / 32)},${Math.round(a.z / 32)},${Math.round(a.radius / 32)},${a.crash ? 1 : 0};`
+      sig += `${Math.round(a.x / 32)},${Math.round(a.z / 32)},${Math.round(a.radius / 32)},${a.crash ? 1 : a.gunshot ? 2 : 0};`
     }
     flowFrames++
     const clearing = flowThreats.length === 0 && lastFlowSig !== ''
@@ -2131,7 +2314,7 @@ export function street(o: {
   const activeCongested = new Set<string>()
   const blockedRoads = new Set<string>()
   let activeBlockedSig = ''
-  let lastCrowdShout = -99, crowdShoutsStat = 0, rtFilmersStat = 0, rtYellersStat = 0, stuckHonksStat = 0, lastStuckHorn = -99
+  let lastCrowdShout = -99, crowdShoutsStat = 0, rtFilmersStat = 0, rtYellersStat = 0, stuckHonksStat = 0, lastStuckHorn = -99, lastPedHorn = -99
   let peopleMs = 0
   const folk = (view: View, seconds: number = hasFolkStep ? lastSeconds : simTime): readonly Person[] => {
     if (!on) { shown.length = 0; return shown }
@@ -2148,9 +2331,11 @@ export function street(o: {
     hasFolkStep = true
     folkPass++
     wanted(eye)
-    if (o.shocks.length !== lastAwningShockLen) {
+    let blastShockCount = 0
+    for (let i = 0; i < o.shocks.length; i++) if (o.shocks[i].kind !== 'gunshot') blastShockCount++
+    if (blastShockCount !== lastAwningShockLen) {
       awningCache.clear()
-      lastAwningShockLen = o.shocks.length
+      lastAwningShockLen = blastShockCount
     }
     if (dt <= 0.075) {
       if (o.land.nav_rebake_budget && (!o.land.nav_dirty_count || o.land.nav_dirty_count() > 0)) {
@@ -2291,13 +2476,18 @@ export function street(o: {
       : undefined
 
     // Shared deterministic pedestrian evaluation + Three-Ring AI LOD classification & taken suppression (#164).
+    // Filter out non-cratering `gunshot` shocks from `walkGraph.query` so bystanders stay upright and immediately
+    // enter divergent panic roles (`flee`/`shelter`/`film`/`glance`) via `activeThreats` instead of blast-flopping (#859).
+    const blastShocks = o.shocks.some((s) => s.kind === 'gunshot')
+      ? o.shocks.filter((s) => s.kind !== 'gunshot')
+      : o.shocks
     const queried = walkGraph.query([eye[0], eye[2]], {
       reach: REACH,
       t,
       hour,
       rain,
       taken: o.taken,
-      shocks: o.shocks,
+      shocks: blastShocks,
       crashShocks,
       feetAt,
       ring3Feet: true,
@@ -2567,6 +2757,7 @@ export function street(o: {
         if (o.shocks.length && down <= 0.3) {
           for (let si = o.shocks.length - 1; si >= 0; si--) {
             const sh = o.shocks[si]
+            if (sh.kind === 'gunshot') continue
             const age = t - sh.t
             if (age > 6.5) break
             if (age < 0) continue
@@ -2580,7 +2771,7 @@ export function street(o: {
         }
         const effDown = Math.max(down, shockDown)
 
-        // Check active nearby blast/crash threat for divergent crowd reactions (with perimeter hysteresis so fleeing
+        // Check active nearby blast/crash/gunshot threat for divergent crowd reactions (with perimeter hysteresis so fleeing
         // pedestrians never oscillate back and forth across `th.radius` against the nominal-route pull, #255).
         let perimeterWait = false
         if (activeThreats.length && effDown <= 0.3) {
@@ -2595,11 +2786,14 @@ export function street(o: {
             }
           }
           if (bestTh) {
+            const wasShot = down > 0.05 || Boolean(o.injured?.(seed))
             panicThreat = bestTh
-            const maxAge = bestTh.crash ? 12 : 22
+            const maxAge = bestTh.maxAge
             panicEnv = ease(bestTh.age / 0.25) * (1 - ease((bestTh.age - (maxAge - 3)) / 3))
             const u = chance(seed, 513)
-            panicRole = u < 0.45 ? 'flee' : u < 0.65 ? 'shelter' : u < 0.90 ? 'film' : 'glance'
+            panicRole = wasShot
+              ? (u < 0.35 ? 'shelter' : 'flee')
+              : (u < 0.45 ? 'flee' : u < 0.65 ? 'shelter' : u < 0.90 ? 'film' : 'glance')
             mode = panicRole
             panicCounts[panicRole]++
             st!.panicAt ??= seconds
@@ -3187,12 +3381,13 @@ export function street(o: {
       p.running = paceVal > 16.5 && walkingVal > 0.2 ? Math.min(1, (paceVal - 16.5) / 8) : 0
       // Ring 3 skips phone reading & micro-animations; Ring 1 & 2 show posture/reading/umbrella cleanly.
       p.reading = lod <= 2 && !rtReact && !panicRole && ev.still && ev.far && chance(seed, 29) < 0.45 && !hornFlinch ? ease((ev.stood - 2.5) / 1.2) : 0
-      p.filming = panicRole === 'film' ? panicEnv : 0
+      const wasShot = Math.max(down, pr.shockDown) > 0.05 || Boolean(o.injured?.(seed))
+      p.filming = !wasShot && panicRole === 'film' ? panicEnv : 0
       p.robotaxiId = rtReact?.car.id
       p.move = panicRole === 'shelter' && pr.crouched ? { move: NAMED_MOVES.duck, t: Math.max(0.2, seconds - (pr.st?.panicAt ?? seconds)) } : undefined
       p.name = undefined
       p.says = undefined
-      if (rtReact && !panicRole && activeThreats.length === 0) {
+      if (rtReact && !panicRole && !wasShot && activeThreats.length === 0) {
         const svc = serviceOf(rtReact.car)
         const isFilmer = chance(seed, 71) < 0.54
         const phaseIdx = Math.floor((nowPerf + chance(seed, 72) * 10) / 5.5)
@@ -3332,7 +3527,9 @@ export function street(o: {
     if (protectKey) activeFaceScratch.add(protectKey)
     return activeFaceScratch
   }
+  const carvedProfiles = new Map<string, WheelProfile>()
   const noteFaceEvicted = (k: string, now: number) => {
+    carvedProfiles.delete(k)
     if (DEVICE !== 'phone') return
     evictedFaceUntil.set(k, now + 5000)
     if (evictedFaceUntil.size > 128) {
@@ -3375,7 +3572,7 @@ export function street(o: {
   }
   // Had only while a look is owed (lent.ts): its core was left holding 111 MB once the street's looks were made.
   let asking = 0
-  const madeFaces = (e: MessageEvent<{ key: string | number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled?: number; cells?: Uint16Array; error?: string }>) => {
+  const madeFaces = (e: MessageEvent<{ key: string | number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled?: number; cells?: Uint16Array; wheelProfile?: WheelProfile; carvedSurface?: Uint32Array<ArrayBuffer>; error?: string }>) => {
     if (typeof e.data?.key !== 'string') return
     if (e.data.error) {
       const req = cellsAsked.get(e.data.key)
@@ -3394,6 +3591,11 @@ export function street(o: {
     }
     if (e.data.cells) {
       const k = e.data.key
+      const result: FineCells = {
+        cells: e.data.cells,
+        ...(e.data.wheelProfile ? { wheelProfile: e.data.wheelProfile } : {}),
+        ...(e.data.carvedSurface ? { carvedSurface: e.data.carvedSurface } : {}),
+      }
       fineKept.delete(k)
       fineKeptAt.delete(k)
       while (fineKept.size >= BUDGET.maxFineKept) {
@@ -3401,11 +3603,11 @@ export function street(o: {
         fineKept.delete(dropKey)
         fineKeptAt.delete(dropKey)
       }
-      fineKept.set(k, Promise.resolve(e.data.cells))
+      fineKept.set(k, Promise.resolve(result))
       fineKeptAt.set(k, performance.now())
       const req = cellsAsked.get(k)
       cellsAsked.delete(k)
-      req?.done(e.data.cells)
+      req?.done(result)
       maker.rest()
       return
     }
@@ -3414,6 +3616,8 @@ export function street(o: {
     if (look) {
       faces.delete(e.data.key)
       evictedFaceUntil.delete(e.data.key)
+      if (e.data.wheelProfile) carvedProfiles.set(e.data.key, e.data.wheelProfile)
+      else carvedProfiles.delete(e.data.key)
       faces.set(e.data.key, { id: 0, cells: e.data.filled!, size: look.size, com: [0, 0, 0], low: [0, 0, 0], faces: e.data.faces!, smooth: e.data.smooth })
       trimFaces(e.data.key)
     } else if (faces.get(e.data.key) === 'asked') {
@@ -3448,7 +3652,7 @@ export function street(o: {
   }
   const maker = o.facePool
     ? o.facePool.attach({ busy: () => asking > 0 || cellsAsked.size > 0, onMessage: madeFaces, onError: resetMaker })
-    : lent(() => { const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }); w.onmessage = madeFaces; w.onerror = (ev) => { ev.preventDefault?.(); maker.end(); resetMaker() }; return w }, () => asking > 0 || cellsAsked.size > 0, DEVICE === 'phone' ? 350 : undefined)
+    : lent(() => { const w = shareCore(new Worker(new URL(`./streetfaces.ts${WASM_SHARED_QUERY}`, import.meta.url), { type: 'module' })); w.onmessage = madeFaces; w.onerror = (ev) => { ev.preventDefault?.(); maker.end(); resetMaker() }; return w }, () => asking > 0 || cellsAsked.size > 0, DEVICE === 'phone' ? 350 : undefined)
   let prewarmOn = false
   const warmQueue: { m: Model; paint: number; i: number }[] = []
   const warmQueued = new Set<string>()
@@ -3462,6 +3666,7 @@ export function street(o: {
     }
   }
   const enqueueModelWarm = (m: Model) => {
+    if (streetMeshOn() && DEVICE !== 'phone' && m.heroMesh && m.motor) streetMesh?.warm(m, -1)
     const ext = lods(m)
     if (!ext.length) return
     // On phones warm only one exterior LOD and one paint so boot stays well inside `BUDGET.maxStreetFaces` (#255).
@@ -3516,8 +3721,12 @@ export function street(o: {
       faces.set(key, 'asked')
       asking++
       const l = m.looks[i]
+      // Carve wheel wells on sleeping non-mesh cars' finest exterior LOD so 3D wheels draw before wake
+      // and waking/sleeping never pops between static voxel wheels and 3D alloy wheels (zero extra VRAM).
+      const ext = lods(m)
+      const carveSleeping = !m.heroMesh && ext.length > 0 && i === ext[ext.length - 1].i ? carveSpecOf(m, i) : undefined
       try {
-        maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, reach: Math.max(2, Math.round((5 * l.per) / 4)), ...(l.surface ? { surface: l.surface } : {}) })
+        maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, reach: Math.max(2, Math.round((5 * l.per) / 4)), ...(l.surface ? { surface: l.surface } : {}), ...(carveSleeping ? { carve: carveSleeping } : {}) })
       } catch {
         faces.delete(key)
         asking = Math.max(0, asking - 1)
@@ -3652,7 +3861,7 @@ export function street(o: {
    * frame): elsewhere the world is the rule's.
    */
   const changedNear = (x: number, z: number) => {
-    for (const s of o.shocks) if (Math.abs(s.at[0] - x) < s.radius * 2 + 80 && Math.abs(s.at[2] - z) < s.radius * 2 + 80) return true
+    for (const s of o.shocks) if (s.kind !== 'gunshot' && Math.abs(s.at[0] - x) < s.radius * 2 + 80 && Math.abs(s.at[2] - z) < s.radius * 2 + 80) return true
     for (const s of o.cuts ?? []) if (Math.abs(s.at[0] - x) < s.radius + 60 && Math.abs(s.at[2] - z) < s.radius + 60) return true
     return false
   }
@@ -3807,8 +4016,20 @@ export function street(o: {
       const dx = c.x - view.eye[0], dy = c.y - view.eye[1], dz = c.z - view.eye[2], ahead = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2]
       const side = Math.hypot(dx - view.forward[0] * ahead, dy - view.forward[1] * ahead, dz - view.forward[2] * ahead)
       if (ahead > -c.model.long && side < (ahead + c.model.long) * view.tanHalf * 1.9 + c.model.long && lod.length) {
-        const medDist = DEVICE === 'phone' ? 450 : 900
-        wantIdx = d < 200 ? lod.length - 1 : d < medDist ? Math.min(lod.length - 1, 1) : 0
+        const fineDist = DEVICE === 'phone' ? 280 : 450
+        const medDist = DEVICE === 'phone' ? 550 : 1300
+        const curIdx = c.shown ? lod.findIndex((x) => `${x.i}` === c.shown) : -1
+        const fineExit = curIdx === lod.length - 1 ? fineDist + 50 : fineDist
+        const medExit = curIdx >= 1 ? medDist + 100 : medDist
+        wantIdx = d < fineExit ? lod.length - 1 : d < medExit ? Math.min(lod.length - 1, 1) : 0
+        // On constrained devices, a hero-mesh car already drawn by streetMesh only uses its voxel piece for shadows;
+        // keep it on lod[0] so it never occupies heavyFaceCap slots needed by non-mesh vehicles.
+        if (DEVICE === 'phone' && c.model.heroMesh && streetMeshOn() && c.piece?.meshDrawn) wantIdx = 0
+        // Prefetch the next finer LOD before crossing the switch distance so exterior resolution upgrades silently.
+        if (wantIdx < lod.length - 1 && !(DEVICE === 'phone' && c.model.heroMesh && streetMeshOn() && c.piece?.meshDrawn)) {
+          const prefetchAt = wantIdx === 0 && lod.length > 2 ? medDist + 200 : fineDist + 160
+          if (d < prefetchAt) bornOf(c.model, c.paint, lod[wantIdx + 1].i)
+        }
       }
     }
     // The finest that is made, by way of coarser ones while it is made.
@@ -3856,6 +4077,7 @@ export function street(o: {
       // Always pass lampAxis (`front + 1`) even when off so pieces.ts keeps parked-car lamp voxels dark and skips generic LAMP spotlights.
       c.piece.lamps = [ls.brake, 0, ls.head, c.model.front + 1]
     }
+    if (c.beamFlash && nowShow >= c.beamFlash) c.beamFlash = undefined
   }
   const isDarkNow = () => {
     if (o.lights) return o.lights() > 0.2
@@ -3863,6 +4085,7 @@ export function street(o: {
     return hourNow < 6.5 || hourNow > 19.2
   }
   const carLampState = (c: Car, nowSec: number): { head: number; brake: number; hazard: number } => {
+    if (c.kind === 'parked' && !c.depot && !c.driven && c.racer === undefined) return { head: 0, brake: 0, hazard: 0 }
     const darkNow = isDarkNow()
     const beamFlashing = !!c.beamFlash && nowSec < c.beamFlash
     if (c.model.kind === 'robotaxi') {
@@ -3911,15 +4134,15 @@ export function street(o: {
   const headsShown = new Set<NonNullable<(typeof heads)[number]>>()
   const headsSeenScratch = new Set<NonNullable<(typeof heads)[number]>>()
   const HEAD_FRONT = { front: 0 } as Model
-  /** The heads within 120 m and in view, each showing its road's lights as they are now. */
+  /** The heads within 220 m (140 m phone) and in view, each showing its road's lights as they are now. */
   const showHeads = (view: View, t: number) => {
-    const eye = view.eye, R = 1200, R2 = R * R, seen = headsSeenScratch
+    const eye = view.eye, R = DEVICE === 'phone' ? 1400 : 2200, R2 = R * R, keepR2 = (R + 150) * (R + 150), seen = headsSeenScratch
     seen.clear()
-    for (let gx = Math.floor((eye[0] - R) / GRID); gx <= Math.floor((eye[0] + R) / GRID); gx++) for (let gz = Math.floor((eye[2] - R) / GRID); gz <= Math.floor((eye[2] + R) / GRID); gz++) for (const i of headGrid.get(cell(gx, gz)) ?? []) {
+    for (let gx = Math.floor((eye[0] - (R + 150)) / GRID); gx <= Math.floor((eye[0] + (R + 150)) / GRID); gx++) for (let gz = Math.floor((eye[2] - (R + 150)) / GRID); gz <= Math.floor((eye[2] + (R + 150)) / GRID); gz++) for (const i of headGrid.get(cell(gx, gz)) ?? []) {
       const h = heads[i]
       if (!h) continue
       const dx = h.x - eye[0], dz = h.z - eye[2]
-      if (dx * dx + dz * dz > R2) continue
+      if (dx * dx + dz * dz > (h.piece ? keepR2 : R2)) continue
       const r = roads.get(h.key)
       if (!r) continue
       const ahead = dx * view.forward[0] + dz * view.forward[2]
@@ -4010,7 +4233,14 @@ export function street(o: {
   const carModels = () => {
     const only = o.onlyModel ? ready.get(o.onlyModel) : undefined
     if (only) return [only]
-    return library.filter((c) => c.kind === 'car').map((c) => ready.get(c.id)).filter((m): m is Model => !!m)
+    return library
+      .filter((c) => c.kind === 'car')
+      .map((c) => ready.get(c.id))
+      .filter((m): m is Model => {
+        if (!m) return false
+        const livery = policeLiveryName(m)
+        return !livery || m.variants.some((v) => v.name !== livery)
+      })
   }
   /** What drives a road: registered robotaxi services (surging around each service's own depot), vans/trucks off small streets, and everyday SF cars. */
   const mixOf = (r: Road, cars: Model[]): Model => {
@@ -4061,13 +4291,16 @@ export function street(o: {
       })
     }
     const seen = new Set<number>()
-    for (let gx = Math.floor((eye[0] - PARKED) / GRID); gx <= Math.floor((eye[0] + PARKED) / GRID); gx++) for (let gz = Math.floor((eye[2] - PARKED) / GRID); gz <= Math.floor((eye[2] + PARKED) / GRID); gz++) {
+    const parkedKeep = PARKED + 300
+    for (let gx = Math.floor((eye[0] - parkedKeep) / GRID); gx <= Math.floor((eye[0] + parkedKeep) / GRID); gx++) for (let gz = Math.floor((eye[2] - parkedKeep) / GRID); gz <= Math.floor((eye[2] + parkedKeep) / GRID); gz++) {
       for (const i of slotGrid.get(cell(gx, gz)) ?? []) {
         const s = slots.get(i)
-        if (!s || Math.hypot(s.x - eye[0], s.z - eye[2]) > PARKED || gone.has(i) || takenSlots.has(s.key)) continue
+        if (!s || gone.has(i) || takenSlots.has(s.key)) continue
+        const existing = parked.get(i)
+        const dSlot = Math.hypot(s.x - eye[0], s.z - eye[2])
+        if (dSlot > (existing ? parkedKeep : PARKED)) continue
         seen.add(i)
         const isFine = o.fine ? o.fine(s.x, s.z) : true
-        const existing = parked.get(i)
         if (existing) {
           if (!existing.fineGround && !existing.thing && !existing.waking && isFine) {
             settle(existing, true)
@@ -4082,9 +4315,15 @@ export function street(o: {
           continue
         }
         if (chance(s.seed, 3) >= parkedFill(s, hour)) continue
+        if (!s.aligned) {
+          s.aligned = true
+          const aligned = alignParkedSlot(s.x, s.z, s.yaw, s.mapped, roadsAroundSlot(s.x, s.z, 240))
+          if (!aligned.keep) { gone.add(i); continue }
+          s.yaw = aligned.yaw
+        }
         const g = o.land.ground_at(Math.round(s.x), Math.round(s.z))
         if (g <= -25) continue
-        const van = o.onlyModel ? undefined : ready.get('van'), m = van && chance(s.seed, 8) < 0.08 ? van : cars[Math.floor(chance(s.seed, 4) * cars.length)], paint = chance(s.seed, 5) < 0.3 ? -1 : Math.floor(chance(s.seed, 6) * m.variants.length)
+        const van = o.onlyModel ? undefined : ready.get('van'), m = van && chance(s.seed, 8) < 0.08 ? van : cars[Math.floor(chance(s.seed, 4) * cars.length)], paint = pickCivilianPaint(m, () => chance(s.seed, 5), () => chance(s.seed, 6))
         if (liveBoxes.length && overlapsLiveVehicle({ x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide }, liveBoxes)) continue
         const c: Car = { id: ids++, model: m, paint, kind: 'parked', seed: s.seed, x: s.x, y: 0, z: s.z, heading: s.yaw, pitch: 0, roll: 0, fineGround: isFine, v: 0, piece: null, shown: '', slot: i, slotKey: s.key, square: s.square }
         settle(c, true)
@@ -4108,6 +4347,8 @@ export function street(o: {
 
   // ── Brought to life: what someone on foot can reach ──
   const living = new Set<Car>()
+  /** A car the game drives (`drive`) by its id. */
+  const drivenCar = (id: number): Car | undefined => { for (const c of living) if (c.driven && c.id === id) return c; return undefined }
   /** Makes a car a living thing where it stands (the solver's, living.ts), and says when it is. */
   /**
    * Makes a car a living thing where it stands (the solver's, living.ts). Its look's faces are made first, off the
@@ -4142,8 +4383,8 @@ export function street(o: {
     c.waking = true
     const kinds = c.paint >= 0 ? m.variants[c.paint].body : m.body.palette
     const body = unrun(m.body.runs, m.size[0] * m.size[1] * m.size[2], kinds)
-    // Its looks' cells, decoded off the page's thread.
-    let looks: Uint16Array[]
+    // Its looks' cells, decoded (and wheel-well carved for exterior car parts) off the page's thread (#731).
+    let looks: FineCells[]
     try {
       looks = await Promise.all(parts.map(({ i }) => fineCells(m, c.paint, i)))
     } catch {
@@ -4159,12 +4400,40 @@ export function street(o: {
       return false
     }
     const outside = new Set(lods(m).map((x) => x.i))
-    const fine = parts.map(({ l, i }, k) => { const cells = looks[k]; o.faces?.(cells, l.size, made[k]!); return { size: l.size, per: l.per, low: l.low, cells, ...(m.detailId && outside.has(i) ? { detail: m.detailId } : {}), ...(l.surface ? { surface: l.surface } : {}) } })
+    const fine = parts.map(({ l, i }, k) => {
+      const got = looks[k]
+      const pre = made[k]!
+      let carvedFallback: Uint16Array | undefined
+      if (got.wheelProfile && carvedProfiles.has(`${m.id}/${c.paint}/${i}`)) {
+        // The sleeping look's faces are already wheel-well carved: register them directly for the carved cells so wake
+        // reuses the identical GPU mesh buffer with zero re-mesh stutter or visual pop.
+        o.faces?.(got.cells, l.size, pre)
+      } else if (got.wheelProfile) {
+        let preKey = preFallbackKeys.get(pre)
+        if (!preKey) {
+          preKey = new Uint16Array(0)
+          preFallbackKeys.set(pre, preKey)
+          o.faces?.(preKey, l.size, pre)
+        }
+        carvedFallback = preKey
+      } else {
+        o.faces?.(got.cells, l.size, pre)
+      }
+      const surface = got.wheelProfile ? got.carvedSurface : l.surface
+      return {
+        size: l.size, per: l.per, low: l.low, cells: got.cells,
+        ...(m.detailId && outside.has(i) ? { detail: m.detailId } : {}),
+        ...(surface ? { surface } : {}),
+        ...(got.wheelProfile ? { wheelProfile: got.wheelProfile } : {}),
+        ...(carvedFallback ? { carvedFallback } : {}),
+      }
+    })
     const low: [number, number, number] = [Math.round(c.x - m.size[0] / 2), Math.round(c.y) + SKY, Math.round(c.z - m.size[2] / 2)]
     let hero: VehicleHero | undefined
-    try { hero = vehicleHero(m, new URL(`${m.id}.json`, o.cars).href, c.paint >= 0 ? { variant: m.variants[c.paint].name } : undefined, looks[parts.findIndex(({ i }) => outside.has(i))]) }
+    try { hero = vehicleHero(m, new URL(`${m.id}.json`, o.cars).href, c.paint >= 0 ? { variant: m.variants[c.paint].name } : undefined, looks[parts.findIndex(({ i }) => outside.has(i))]?.cells) }
     catch (error) { console.warn(`${m.id}: ${String(error)}`) }
-    const thing = await o.alive.spawn({ hero, name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine, ambient: true })
+    const isParked = c.kind === 'parked' && !c.toDrive
+    const thing = await o.alive.spawn({ hero, name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine, ambient: !c.toDrive, parked: isParked, strobes: !!(c.emergency && c.sirenActive) })
     c.waking = false
     if (c.evicted || !thing.alive) {
       if (thing.alive) o.alive.vanish(thing)
@@ -4185,6 +4454,13 @@ export function street(o: {
     if (c.piece?.meshDrawn && !o2.push) thing.lookHeld = true
     carByThing.set(thing, c)
     pending.delete(c)
+    if (c.toDrive) {
+      // The game's from now (`drive`): out of the street's traffic, going as it was, not thrown.
+      const i = traffic.indexOf(c)
+      if (i >= 0) traffic.splice(i, 1)
+      letGo(c)
+      c.driven = true; c.thrown = false; c.going = undefined
+    }
     // (Still drawn where it stood until its body is seen on the road, `landed`: the page sees it in the sky for an
     // answer or two yet, and put away now the car was not there at all for those frames.)
     c.landing = true
@@ -4204,8 +4480,10 @@ export function street(o: {
   let wakeLag = 0.05
   const wakeLags: number[] = []
   /** A look's cells in a colour, made once and kept: the page's faces for a look are kept by its cells (main.ts), so a second car of a kind makes nothing. */
-  type CellsReq = { done: (cells: Uint16Array) => void; fail: (err: Error) => void; retry: () => void; retries: number }
-  const fineKept = new Map<string, Promise<Uint16Array>>(), fineKeptAt = new Map<string, number>(), cellsAsked = new Map<string, CellsReq>()
+  type FineCells = { cells: Uint16Array; wheelProfile?: WheelProfile; carvedSurface?: Uint32Array<ArrayBuffer> }
+  type CellsReq = { done: (res: FineCells) => void; fail: (err: Error) => void; retry: () => void; retries: number }
+  const preFallbackKeys = new WeakMap<Born, Uint16Array>()
+  const fineKept = new Map<string, Promise<FineCells>>(), fineKeptAt = new Map<string, number>(), cellsAsked = new Map<string, CellsReq>()
   let lastFineTrimAt = 0
   const trimIdleFineKept = (now = performance.now()) => {
     if (DEVICE !== 'phone' || !fineKept.size) return
@@ -4217,13 +4495,35 @@ export function street(o: {
       }
     }
   }
-  const fineCells = (m: Model, paint: number, i: number): Promise<Uint16Array> => {
+  const carveSpecOf = (m: Model, i: number): WorkerCarveSpec | undefined => {
+    const l = m.looks[i]
+    const interior = i > 0 && l.per > 4
+    if (!m.motor || interior || !rollsOnCarWheels(m.motor, m.controls ?? 'drive')) return undefined
+    let heroFeet: WheelProfile | undefined
+    if (m.heroWheels !== undefined) {
+      try { heroFeet = parseHeroWheels(m.heroWheels, new URL(`${m.id}.json`, o.cars).href) } catch {}
+    }
+    return {
+      per: l.per,
+      low: l.low,
+      motor: {
+        front: m.motor.front,
+        upright: m.motor.upright,
+        feet: m.motor.feet.map((f) => ({ at: f.at, reach: f.reach })),
+      },
+      thingSize: m.size,
+      ...(heroFeet ? { heroFeet } : {}),
+      ...(l.surface ? { surface: l.surface } : {}),
+    }
+  }
+  const fineCells = (m: Model, paint: number, i: number): Promise<FineCells> => {
     const key = `${m.id}/${paint}/${i}`
     let k = fineKept.get(key)
     if (k) { fineKept.delete(key); fineKept.set(key, k); fineKeptAt.set(key, performance.now()); return k }
     if (!k) {
       const l = m.looks[i]
-      const post = () => maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, cells: true })
+      const carve = carveSpecOf(m, i)
+      const post = () => maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, cells: true, ...(carve ? { carve } : {}) })
       fineKept.set(key, k = new Promise((done, fail) => { cellsAsked.set(key, { done, fail, retry: post, retries: 0 }) }))
       fineKeptAt.set(key, performance.now())
       try {
@@ -4294,6 +4594,7 @@ export function street(o: {
         if (wasLanding || !retiredUnmoved || c.slot === undefined || c.evicted) hide(c)
         continue
       }
+      if (c.driven) continue
       if (c.thrown) {
         // In a race a wreck goes a second after it was last in sight (#704): kept until the eye was 180 m off, one in the
         // Broadway Tunnel stood across the racing line for two minutes while the player kept backing off it in view.
@@ -4599,15 +4900,21 @@ export function street(o: {
     for (const [n, like] of options) { pick -= like; if (pick <= 0) return n }
     return options[options.length - 1][0]
   }
-  /** Of the roads on from `r`, the open one whose first 30 m keeps nearest a line (x, z cells): null where none is within 15 m of it. */
+  /**
+   * Of the roads on from `r`, the open one whose first 30 m keeps nearest a line (x, z cells): null where none is within
+   * 15 m of it. A line has no heights, and where a ramp runs over a street both are under it: a road on another layer
+   * than `r`'s counts as `LINE_LAYER` cells further off a layer (#712: a racer on the I-80 to 101 ramp went down to the
+   * street beneath), so the deck it is on is kept wherever it goes on along the line.
+   */
   const alongLine = (r: Road, line: ArrayLike<number>): Road | null => {
-    let best: Road | null = null, bestD = 150
+    let best: Road | null = null, bestD = 150, bestScore = Infinity
     for (const k of r.next) {
       const n = roads.get(k)
       if (!n || n.blocked || !open(n)) continue
       let d = 0
       for (const at of [Math.min(n.len, 100), Math.min(n.len, 300)]) { along(n.p, n.cum, at, Q); d = Math.max(d, offLine(line, Q.x, Q.z)) }
-      if (d < bestD) { bestD = d; best = n }
+      const score = d + (introPlant('layerblind') ? 0 : LINE_LAYER * Math.abs(n.layer - r.layer))
+      if (d < bestD && score < bestScore) { bestScore = score; best = n }
     }
     return best
   }
@@ -4773,11 +5080,12 @@ export function street(o: {
         if (emergency === 'ambulance' && ready.get('van')) m = ready.get('van')!
         else if (emergency === 'police') m = patrolCar() ?? m
       }
-      const paint = emergency ? -1 : !m.variants.length || random() < 0.3 ? -1 : Math.floor(random() * m.variants.length)
+      const paint = emergency ? -1 : pickCivilianPaint(m, random, random)
       if (taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 40, m.wide / 2, 2, true, spawnY)) continue
       const seedId = ids + 1
       const prof = driverProfile(seedId, m.kind, emergency)
-      const c: Car = { id: ids++, model: m, paint, kind: 'traffic', seed: seedId, x: P.x, y: 0, z: P.z, heading: 0, pitch: 0, v: limit(r) * prof.speedBias * (0.5 + random() * 0.4), piece: null, shown: '', road: r, prev: null, next: null, lane, s, hold: null, stuck: 0, lidarAngle: random() * Math.PI * 2, profile: prof, emergency, sirenActive: !!emergency }
+      // Ambient patrolling police cruisers obey traffic calmly with sirens off until PoliceSystem engages them.
+      const c: Car = { id: ids++, model: m, paint, kind: 'traffic', seed: seedId, x: P.x, y: 0, z: P.z, heading: 0, pitch: 0, v: limit(r) * prof.speedBias * (0.5 + random() * 0.4), piece: null, shown: '', road: r, prev: null, next: null, lane, s, hold: null, stuck: 0, lidarAngle: random() * Math.PI * 2, profile: prof, emergency, sirenActive: emergency === 'ambulance' }
       c.next = choose(r, m.kind)
       pose(c)
       traffic.push(c)
@@ -5466,6 +5774,10 @@ export function street(o: {
       if (c.retiring) {
         const dRet = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
         if (dRet > TRAFFIC_RETIRE || unseen(c.x, c.z, view)) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+        // Frozen to retire out of sight, but a racer who stops here keeps it in sight for good, and it is a wall: near
+        // a racer it goes after RACE_GRIDLOCK_S, in sight, the cars queued behind it with it (#704 Gate 3).
+        c.gridS = (c.gridS ?? 0) + dt
+        if (racing?.line && c.racer === undefined && !c.macro && c.gridS > RACE_GRIDLOCK_S && marshalled(c.x, c.z)) { letGo(c); hide(c); traffic.splice(i, 1); continue }
         c.v = 0; c.stuck = 0; c.queued = true; c.wait = 'queue'
         continue
       }
@@ -5559,7 +5871,10 @@ export function street(o: {
       // A race's marshal at a junction on its line, while a racer is near (#704 Gate 3): the street's own cars along the
       // line go through its sign or lights and do not stop for a turn (a queue at a sign on the line pinned the player
       // between a bus and the kerb at Gate 1 and Gate 2); one crossing the line, or turning across it, waits at its line.
-      const marshal = left < 150 && racing?.line && !isEmergencyActive && busyJunction(r.b) ? raceMarshal(c, r) : ''
+      // (A racer who stops near it, stuck in a queue itself, would keep the cross traffic there for good: after
+      // RACE_MARSHAL_WAIT_S the junction's own rules take it again.)
+      let marshal = left < 150 && racing?.line && !isEmergencyActive && busyJunction(r.b) ? raceMarshal(c, r) : ''
+      if (marshal === 'hold' && (c.held ?? 0) > RACE_MARSHAL_WAIT_S) marshal = ''
       if (marshal === 'hold' && left > 25) line(30, 'marshal')
       if (left < 150 && busyJunction(r.b) && !marshal) {
         const j = junctionOf(r.b)
@@ -5789,12 +6104,14 @@ export function street(o: {
       c.held = held && c.v < 2 ? (c.held ?? 0) + dt : 0
       c.stuck = c.v < 2 && !queued && !c.rtStuck ? prevStuck + dt : 0
       c.wait = c.v < 2 ? (why === 'car' && leadYielding ? 'queue' : why) : ''
+      c.gridS = c.wait === 'queue' ? (c.gridS ?? 0) + dt : 0
 
       // Pedestrian crosswalk impatience: hurried drivers honk earlier when held up by pedestrians.
       if (!c.rtStuck && why === 'person' && c.v < 8) {
         c.pedBlockedTime = (c.pedBlockedTime ?? 0) + dt
-        if (c.pedBlockedTime > profile.hornImpatience && nowDrive - (c.honkedBack ?? -99) > 4.5 && Math.hypot(c.x - view.eye[0], c.z - view.eye[2]) < 560) {
+        if (c.pedBlockedTime > profile.hornImpatience && nowDrive - (c.honkedBack ?? -99) > 12.0 && nowDrive - lastPedHorn > 4.5 && Math.hypot(c.x - view.eye[0], c.z - view.eye[2]) < 560) {
           c.honkedBack = nowDrive
+          lastPedHorn = nowDrive
           const heavy = c.model.kind === 'bus' || c.model.kind === 'trolley' || c.model.kind === 'truck'
           const pitch = heavy ? 235 + chance(c.seed, 47) * 65 : 350 + chance(c.seed, 47) * 140
           hornQueue.push({ at: [c.x, c.y + 8, c.z], pitch, annoyed: profile.aggression > 0.55, when: nowDrive + 0.04 })
@@ -5814,7 +6131,7 @@ export function street(o: {
         })
         if (blockedByRT) {
           c.annoyedAt = (c.annoyedAt ?? 0) + dt
-          if (c.annoyedAt > profile.hornImpatience && nowDrive - (c.honkedBack ?? -99) > 5.0 && nowDrive - lastStuckHorn > 2.0 && Math.hypot(c.x - view.eye[0], c.z - view.eye[2]) < 560) {
+          if (c.annoyedAt > profile.hornImpatience && nowDrive - (c.honkedBack ?? -99) > 12.0 && nowDrive - lastStuckHorn > 5.5 && Math.hypot(c.x - view.eye[0], c.z - view.eye[2]) < 560) {
             c.honkedBack = nowDrive
             lastStuckHorn = nowDrive
             c.beamFlash = nowDrive + 0.65
@@ -6068,6 +6385,9 @@ export function street(o: {
       // Locked with a race's car for 10 s, the street's own car goes even in sight: frozen there to retire, it would
       // hold the race's car (never retired in sight) for good (#704).
       if (mutualDeadlock && deadCar!.racer !== undefined) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+      // A ring of queued cars through a junction waits on itself for good, since a queued car is never stuck: near a racer
+      // the street's own cars in it go, in sight too, as in the lock above, so the race's car is not held by a wall (#704).
+      if (racing?.line && c.racer === undefined && !c.macro && (c.gridS ?? 0) > RACE_GRIDLOCK_S && marshalled(c.x, c.z)) { letGo(c); hide(c); traffic.splice(i, 1); continue }
       if (mutualDeadlock || vehicleStall) { retireOrRemove(c, i, view, d); continue }
       // Someone held a junction a long time without moving (a person stands in front of them): let it go.
       if (c.stuck! > 6) letGo(c)
@@ -6206,6 +6526,9 @@ export function street(o: {
   // CABLE_EVERY is a multiple of CYCLE, every car on a line hits lights at the same phase and stays a rule of the clock.
   const cables: Car[] = []
   let cableBases = new Map<Line, number>()
+  let cableDirty = false
+  let cableWarmIdx = 0
+  let cableWarmLeft = 0
   let cableCoordAt = -1
   let cableWaitSince = -1
   const ensureCablePhases = () => {
@@ -6219,10 +6542,22 @@ export function street(o: {
       if (now - cableWaitSince < 1200) return
     }
     for (const ln of lines) freshLights(ln)
-    if (cableBases.size === lines.length) return
-    if (cableCoordAt >= 0 && now - cableCoordAt < 350) return
+    if (!cableDirty && cableBases.size === lines.length) return
+    if (cableCoordAt >= 0 && now - cableCoordAt < 350 && cableWarmIdx === 0 && cableWarmLeft === 0) return
+    // Pre-warm uncached 0.25 s timetables across frames (<= 2 ms/frame) so streaming street squares never stall one frame.
+    const warmStart = performance.now()
+    while (cableWarmIdx < lines.length) {
+      const ln = lines[cableWarmIdx]
+      timetable(ln, cableWarmLeft)
+      cableWarmLeft += 4
+      if (cableWarmLeft >= CYCLE) { cableWarmLeft = 0; cableWarmIdx++ }
+      if (performance.now() - warmStart >= 2.0) return
+    }
     cableWaitSince = -1
     cableCoordAt = now
+    cableDirty = false
+    cableWarmIdx = 0
+    cableWarmLeft = 0
     cableBases = coordinateCablePhases(lines, timetable)
   }
   /** A line's departures: shared cycle-aligned period, and its coordinated phase offset. */
@@ -6283,7 +6618,7 @@ export function street(o: {
   const freshLights = (l: Line) => {
     if (!cableLights || lightsDone.has(l)) return
     const sig = lightsOf(l as SignalledLine).map((L) => { const j = junctionOf(L.node); return `${L.node}:${L.s}:${j.phases}:${phaseOf(j, L.dx, L.dz)}:${j.offset}` }).join()
-    if (lightsSeen.get(l) !== sig) { lightsSeen.set(l, sig); timetables.delete(l); cableBases.clear() }
+    if (lightsSeen.get(l) !== sig) { lightsSeen.set(l, sig); timetables.delete(l); cableDirty = true; cableWarmIdx = 0; cableWarmLeft = 0 }
   }
   /** Each car on a line at a moment: how far along it is, how fast it goes, and its departure index `n`. */
   const cableAt = (l: Line, t: number, each: (s: number, v: number, dep: number) => void) => {
@@ -6632,6 +6967,12 @@ export function street(o: {
     if (o.shocks.length < heard) heard = 0
     for (; heard < o.shocks.length; heard++) {
       const s = o.shocks[heard], reach = s.radius * 3 + 40
+      if (s.kind === 'gunshot') {
+        // Acoustic/visual gunfire panic: alert/brake nearby traffic without tossing cars, hiding buses, or probing craters (#859).
+        const alertReach = Math.max(220, Math.min(520, s.radius * 10 + 180))
+        for (const c of traffic) if (Math.hypot(c.x - s.at[0], c.z - s.at[2]) < alertReach) c.shaken = Math.max(c.shaken ?? -Infinity, simTime - 1.5)
+        continue
+      }
       // Whatever stands in the blast itself goes, whatever it is (a bus is too big to throw: it is taken off, broken);
       // of the rest, the three nearest that can be are thrown.
       const inside = (c: Car) => Math.hypot(c.x - s.at[0], c.z - s.at[2]) < s.radius + c.model.long / 2 && Math.abs(c.y - s.at[1]) < s.radius + 20
@@ -6888,12 +7229,12 @@ export function street(o: {
             // Nudge stopped or slow traffic ahead to gently pull forward / clear shake.
             if (ahead > -10 && ahead < 240 && across < 50 && c.v < 22) c.honked = now
             // Candidate for a rate-limited friendly/annoyed horn response within ~18 m.
-            if (d < 185 && now - (c.honkedBack ?? -99) > 4.0) {
+            if (d < 185 && now - (c.honkedBack ?? -99) > 8.0) {
               const score = d - (c.v < 12 ? 35 : 0) - (ahead > 0 && across < 45 ? 25 : 0)
               if (score < bestScore) { bestScore = score; responder = c }
             }
           }
-          if (responder && now - lastTrafficHorn >= 1.6) {
+          if (responder && now - lastTrafficHorn >= 3.2) {
             lastTrafficHorn = now
             responder.honkedBack = now
             const heavy = responder.model.kind === 'bus' || responder.model.kind === 'trolley' || responder.model.kind === 'truck'
@@ -6908,7 +7249,7 @@ export function street(o: {
     }
     // Thrown cars the solver moves, and struck cars about to be: each goes on as the ridden one does.
     for (const c of living) {
-      if (!c.thing || c.thing === riding || !c.thrown) continue
+      if (!c.thing || c.thing === riding || !(c.thrown || c.driven)) continue
       const w = o.alive.where(c.thing)
       if (!w) continue
       // (Born in the sky and put down a message later: until the solver's answers show it on the road, it is not looked at.)
@@ -6918,7 +7259,8 @@ export function street(o: {
       movers.push({ thing: c.thing, car: c, how: null, ridden: false, x: w.at[0], y: w.at[1] - c.model.size[1] * 0.5, z: w.at[2], fx: w.front[0], fz: w.front[2], halfL: c.model.long * 0.5, halfW: c.model.wide * 0.5, vx: g.vx, vz: g.vz, mass: Math.max(1, c.model.size[0] * c.model.size[1] * c.model.size[2]) })
     }
     for (const [c, how] of pending) {
-      if (!how.push || Math.hypot(how.push[0], how.push[2]) < 3) continue
+      // (One the game will drive, `drive`, is still the street's traffic until it lives: it drives as traffic does.)
+      if (c.toDrive || !how.push || Math.hypot(how.push[0], how.push[2]) < 3) continue
       movers.push({ thing: null, car: null, how, ridden: false, x: c.x, y: c.y, z: c.z, fx: Math.cos(c.heading), fz: Math.sin(c.heading), halfL: c.model.long * 0.5, halfW: c.model.wide * 0.5, vx: how.push[0], vz: how.push[2], mass: Math.max(1, c.model.size[0] * c.model.size[1] * c.model.size[2]) })
     }
     if (!movers.length) return
@@ -7031,7 +7373,7 @@ export function street(o: {
         crashShocks.push({ at: hitAt, radius: 14 + force * 24, t: o.clock() })
         if (crashShocks.length > 16) crashShocks.shift()
         for (const tCar of traffic) if (Math.hypot(tCar.x - hitAt[0], tCar.z - hitAt[2]) < 260) tCar.shaken = simTime - 2.5
-        if (m.ridden || closing > 30) o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), woke: true, ridden: m.ridden, thingId: m.thing?.id })
+        if (m.ridden || closing > 30) o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: m.ridden, thingId: m.thing?.id })
       } else if (m.thing && closing > 0 && now - (c.hitAt ?? -99) > 0.45) {
         // What has no motor does not wake (cable cars, trams, buses): solid. The mover is thrown back off it; whoever
         // drives is dented, with sparks and the sound.
@@ -7042,7 +7384,7 @@ export function street(o: {
           o.alive.hit(m.thing, hitAt, [nx, 0, nz], hitSpeed, hitSpeed * 120)
           crashShocks.push({ at: hitAt, radius: 14 + force * 20, t: o.clock() })
           if (crashShocks.length > 16) crashShocks.shift()
-          o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), woke: false, ridden: m.ridden, thingId: m.thing?.id })
+          o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: false, ridden: m.ridden, thingId: m.thing?.id })
         }
       }
     }
@@ -7079,24 +7421,43 @@ export function street(o: {
       meshShown.length = 0
       meshWheelList.length = 0
       const mesh = streetMesh
-      if (!mesh) return meshShown
       const meshOn = streetMeshOn()
+      const meshMaxDist = DEVICE === 'phone' ? STREET_MESH_CONSTRAINED_DIST : STREET_MESH_DIST
       for (const c of drawn) {
         const p = c.piece, m = c.model, motor = m.motor
         if (!p) continue
         const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
-        const type = meshOn && motor && m.heroMesh ? mesh.type(m, c.paint) : undefined
-        const pose = type && motor && streetMeshWanted(true, d) ? mesh.pose(c.id, m, c.paint, [c.x, c.y, c.z], p.rot, p.lamps) : undefined
-        p.meshDrawn = !!pose
-        if (!pose || !type || !motor) {
-          if (!meshOn || d > STREET_MESH_DIST * 1.25) mesh.release(c.id)
-          continue
+        if (mesh && meshOn && motor && m.heroMesh) {
+          // Prewarm hero mesh skins & paint ahead of entry distance so cars never pop from voxels to mesh in view.
+          if (d < meshMaxDist * 1.4) mesh.warm(m, c.paint)
+          const type = mesh.type(m, c.paint)
+          const isParked = c.kind === 'parked' && !c.driven && c.racer === undefined
+          const pose = type && streetMeshWanted(true, d, meshMaxDist, !!p.meshDrawn)
+            ? mesh.pose(c.id, m, c.paint, [c.x, c.y, c.z], p.rot, p.lamps, { parked: isParked, strobes: !!(c.emergency && c.sirenActive) })
+            : undefined
+          p.meshDrawn = !!pose
+          if (pose && type) {
+            meshShown.push(pose)
+            // Its wheels as wheels.ts poses a living car's: the middle of its foot is `pos`, so `bornCom` is that middle.
+            meshWheelList.push({ id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot: p.rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
+              bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
+              look: motor.wheels, hasFine: true, ...(type.wheels ? { profile: type.wheels } : {}) })
+            continue
+          }
+          if (d > meshMaxDist * 1.35) mesh.release(c.id)
+        } else {
+          if (p.meshDrawn) p.meshDrawn = false
+          if (mesh && !meshOn) mesh.release(c.id)
         }
-        meshShown.push(pose)
-        // Its wheels as wheels.ts poses a living car's: the middle of its foot is `pos`, so `bornCom` is that middle.
-        meshWheelList.push({ id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot: p.rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
-          bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
-          look: motor.wheels, hasFine: true, ...(type.wheels ? { profile: type.wheels } : {}) })
+        // Sleeping non-mesh car drawn with its wheel-well-carved finest exterior LOD: give it 3D wheels before wake.
+        if (motor && c.shown) {
+          const carvedProfile = carvedProfiles.get(`${m.id}/${c.paint}/${c.shown}`)
+          if (carvedProfile) {
+            meshWheelList.push({ id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot: p.rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
+              bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
+              look: motor.wheels, hasFine: true, profile: carvedProfile })
+          }
+        }
       }
       return meshShown
     },
@@ -7187,12 +7548,12 @@ export function street(o: {
       crashShocks.length = 0; hornPulse = null; hornQueue.length = 0; nearMissAt.clear()
       prevRideId = 0; prevRideAt = null; rideDt = 0; rideVel[0] = 0; rideVel[1] = 0; rideVel[2] = 0
       hornWas = false; lastHornPulse = -99; lastTrafficHorn = -99
-      lastCrowdShout = -99; crowdShoutsStat = 0; rtFilmersStat = 0; rtYellersStat = 0; stuckHonksStat = 0; lastStuckHorn = -99
+      lastCrowdShout = -99; crowdShoutsStat = 0; rtFilmersStat = 0; rtYellersStat = 0; stuckHonksStat = 0; lastStuckHorn = -99; lastPedHorn = -99
       simTime = 0
       lastSeconds = 0; lastFolkClock = 0; hasFolkStep = false
       aiStats.laneChanges = 0; aiStats.detours = 0; aiStats.sirenYields = 0; aiStats.activeEmergency = 0; aiStats.deadlocksResolved = 0
       detourCache.map.clear(); nearMissCues.length = 0; pedNearMissCool.clear(); activeCongested.clear(); activeBlockedSig = ''
-      watching.clear(); crowdAgents.clear(); awningCache.clear(); lastFlowSig = ''; lastFlowRefresh = -99; flowSpansActive = 0; lastAwningShockLen = o.shocks.length
+      watching.clear(); crowdAgents.clear(); awningCache.clear(); lastFlowSig = ''; lastFlowRefresh = -99; flowSpansActive = 0; lastAwningShockLen = o.shocks.filter((s) => s.kind !== 'gunshot').length
       crowdStats.rvoAgents = 0; crowdStats.rvoStepMs = 0; crowdStats.flowActive = false
       crowdStats.panicRoles = { flee: 0, shelter: 0, film: 0, glance: 0 }; crowdStats.rainSheltered = 0
       if (o.land.nav_flow_clear) o.land.nav_flow_clear()
@@ -7376,7 +7737,7 @@ export function street(o: {
       if (!c || c.thing !== thing) return null
       const roles = c.model.looks[0]?.roles, palette = c.model.looks.length ? paletteOf(c.model, c.paint >= 0 && c.paint < c.model.variants.length ? c.paint : -1, 0) : []
       const at = roles ? roles.indexOf('paint') : -1, coat = at >= 0 ? palette[at] : undefined
-      return { model: c.model.id, paint: c.paint >= 0 && c.paint < c.model.variants.length ? c.paint : -1, name: carName(c.model, c.paint).slice(0, 128), ...(coat !== undefined && Number.isInteger(coat) && coat >= 0 ? { coat } : {}) }
+      return { model: c.model.id, paint: c.paint >= 0 && c.paint < c.model.variants.length ? c.paint : -1, name: carName(c.model, c.paint).slice(0, 128), ...(coat !== undefined && Number.isInteger(coat) && coat >= 0 ? { coat } : {}), ...(c.emergency ? { emergency: c.emergency } : {}) }
     },
     cars(x, z, r) {
       return [...parked.values(), ...traffic, ...depotCars, ...cables, ...trams].filter((c) => Math.hypot(c.x - x, c.z - z) < r).map((c) => ({ id: c.id, kind: c.kind, model: c.model.kind, service: c.model.serviceId ?? '', x: c.x, y: c.y, z: c.z, heading: c.heading, name: carName(c.model, c.paint), v: c.v, living: !!c.thing, wait: c.wait ?? '', stuck: c.stuck ?? 0 }))
@@ -7384,11 +7745,14 @@ export function street(o: {
     snapshot(x, z, r) {
       const out: ReturnType<Street['snapshot']> = []
       const push = (c: Car) => {
-        if (Math.hypot(c.x - x, c.z - z) >= r) return
+        // (A driven car, `drive`, is where its body is.)
+        const w = c.driven && c.thing?.alive ? o.alive.where(c.thing) : null
+        const cx = w ? w.at[0] : c.x, cy = w ? w.at[1] - c.model.size[1] * 0.5 : c.y, cz = w ? w.at[2] : c.z
+        if (Math.hypot(cx - x, cz - z) >= r) return
         out.push({
           id: c.id, kind: c.kind, model: c.model.kind, modelId: c.model.id, name: carName(c.model, c.paint),
-          x: Math.round(c.x * 10) / 10, y: Math.round(c.y * 10) / 10, z: Math.round(c.z * 10) / 10,
-          heading: Math.round(c.heading * 1000) / 1000, v: Math.round(c.v * 10) / 10,
+          x: Math.round(cx * 10) / 10, y: Math.round(cy * 10) / 10, z: Math.round(cz * 10) / 10,
+          heading: Math.round((w ? Math.atan2(w.front[2], w.front[0]) : c.heading) * 1000) / 1000, v: Math.round((w ? Math.abs(c.thing!.state?.speed ?? 0) : c.v) * 10) / 10,
           long: c.model.long, wide: c.model.wide,
           road: c.road?.key ?? '', lane: c.lane ?? 0, s: Math.round((c.s ?? 0) * 10) / 10,
           wait: c.wait ?? '', ...(c.waitReason ? { waitReason: c.waitReason } : {}), stuck: Math.round((c.stuck ?? 0) * 10) / 10,
@@ -7405,6 +7769,7 @@ export function street(o: {
       for (const c of depotCars) push(c)
       for (const c of cables) push(c)
       for (const c of trams) push(c)
+      for (const c of living) if (c.driven) push(c)
       return out
     },
     macro: {
@@ -7471,7 +7836,9 @@ export function street(o: {
       if (opts.hidden && lastEye && Math.hypot(x - lastEye[0], z - lastEye[2]) > TRAFFIC_DRIVEN) return null
       if (opts.hidden && lastView && !unseen(x, z, lastView)) return null
       const given = opts.road ? roads.get(opts.road) : undefined
-      const under = given ? { road: given, s: opts.s ?? onLine(given, x, z).s, right: onLine(given, x, z).right, against: false } : roadUnder(roadsNearPoint(x, z, 300), x, z, Math.cos(opts.heading), Math.sin(opts.heading), laneOff)
+      // (On `layer` when it is said: a deck and the street beneath it are both under a place.)
+      const near = roadsNearPoint(x, z, 300), onLayer = opts.layer !== undefined && !introPlant('layerblind') ? near.filter((r) => r.layer === opts.layer) : near
+      const under = given ? { road: given, s: opts.s ?? onLine(given, x, z).s, right: onLine(given, x, z).right, against: false } : roadUnder(onLayer.length ? onLayer : near, x, z, Math.cos(opts.heading), Math.sin(opts.heading), laneOff)
       if (!under || under.against) return null
       const r = under.road
       probes = Math.max(probes, 2)
@@ -7482,7 +7849,8 @@ export function street(o: {
       const s = Math.max(5, Math.min(r.len - 10, under.s))
       lanePoint(r, lane, s, P)
       if (opts.hidden && taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 10, m.wide / 2 + 1, 2)) return null
-      const paint = opts.paint !== undefined && opts.paint >= 0 && opts.paint < m.variants.length ? opts.paint : -1
+      const named = opts.variant !== undefined ? m.variants.findIndex((v) => v.name === opts.variant) : -1
+      const paint = named >= 0 ? named : opts.paint !== undefined && opts.paint >= 0 && opts.paint < m.variants.length ? opts.paint : -1
       const c = putOnRoad(m, { roadKey: r.key, lane, s }, opts.emergency, (car) => {
         // Standing (a grid's car), or already going at `speed` (one joining a chase at its pace).
         const v = Math.max(0, opts.speed ?? 0)
@@ -7542,6 +7910,31 @@ export function street(o: {
       }
       return [...heldRoads]
     },
+    holdLine(line, layers) {
+      heldRoads.clear()
+      if (!line || line.length < 4) return []
+      for (let i = 2; i + 1 < line.length; i += 2) {
+        const x0 = line[i - 2], z0 = line[i - 1], len = Math.hypot(line[i] - x0, line[i + 1] - z0) || 1, dx = (line[i] - x0) / len, dz = (line[i + 1] - z0) / len
+        const layer = layers ? layers[i / 2 - 1] : undefined
+        for (let t = 0; t < len; t += 100) {
+          const x = x0 + dx * t, z = z0 + dz * t
+          for (const r of roadsNearPoint(x, z, 200)) {
+            if (layer !== undefined && r.layer !== layer) continue
+            const at = onLine(r, x, z)
+            // (Under the line: within the road's own width of its middle, running the line's way.)
+            if (at.d > r.lanes * LANE_CELLS * 0.5 + 40 || at.tx * dx + at.tz * dz < 0.7) continue
+            heldRoads.add(r.key)
+          }
+        }
+      }
+      for (let i = traffic.length - 1; i >= 0; i--) {
+        const c = traffic[i]
+        if (c.racer !== undefined || !c.road || !heldRoads.has(c.road.key)) continue
+        if (lastView && lastEye && !unseen(c.x, c.z, lastView) && Math.hypot(c.x - lastEye[0], c.z - lastEye[2]) < HOLD_SEEN) continue
+        letGo(c); hide(c); traffic.splice(i, 1)
+      }
+      return [...heldRoads]
+    },
     raceTraffic(race) {
       if (!race) { racing = null; return [] }
       const held = new Set<string>()
@@ -7574,21 +7967,85 @@ export function street(o: {
     hasModel: (id) => ready.has(id),
     pace(carId, cellsPerSecond) {
       const c = traffic.find((t) => t.id === carId)
-      if (!c || c.racer === undefined) return false
-      c.racer = Number.isFinite(cellsPerSecond) ? Math.max(0, cellsPerSecond) : 0
+      if (!c || (c.racer === undefined && !c.emergency)) return false
+      c.racer = cellsPerSecond === null ? undefined : Number.isFinite(cellsPerSecond) ? Math.max(0, cellsPerSecond) : 0
+      return true
+    },
+    setSiren(carId, active) {
+      const c = traffic.find((t) => t.id === carId) ?? drivenCar(carId)
+      if (!c) return false
+      c.sirenActive = active
+      if (c.thing) c.thing.strobes = active
+      if (c.emergency) aiStats.activeEmergency = traffic.filter((t2) => !!(t2.emergency && t2.sirenActive)).length
       return true
     },
     where(carId, out) {
       let c: Car | undefined
       for (let i = 0; i < traffic.length; i++) if (traffic[i].id === carId) { c = traffic[i]; break }
-      if (!c) return false
+      if (!c) {
+        const d = drivenCar(carId), w = d?.thing?.alive ? o.alive.where(d.thing) : null
+        if (!d || !w) {
+          // (One made where there is no road, `spawnDriven`, on its way to life: where it stands.)
+          const p = [...pending.keys()].find((q) => q.id === carId && q.toDrive && !q.road)
+          if (!p) return false
+          out[0] = p.x; out[1] = p.y; out[2] = p.z; out[3] = p.heading; out[4] = p.v
+          return true
+        }
+        out[0] = w.at[0]; out[1] = w.at[1]; out[2] = w.at[2]; out[3] = Math.atan2(w.front[2], w.front[0]); out[4] = Math.abs(d.thing!.state?.speed ?? 0)
+        return true
+      }
       out[0] = c.x; out[1] = c.y; out[2] = c.z; out[3] = c.heading; out[4] = c.v
+      return true
+    },
+    drive(carId) {
+      const c = traffic.find((t) => t.id === carId)
+      if (!c || c.racer === undefined || !c.model.motor || c.toDrive || c.thing) return Promise.resolve(null)
+      return new Promise<Thing | null>((done) => {
+        c.toDrive = done
+        const how: Waking = { inside: false, push: [Math.cos(c.heading) * c.v, 0, Math.sin(c.heading) * c.v], asked: performance.now() / 1000, then: (thing) => done(thing) }
+        pending.set(c, how)
+        void wake(c, how)
+      })
+    },
+    spawnDriven(opts) {
+      const m = ready.get(opts.model)
+      if (!m?.motor) return null
+      const [x, y, z] = opts.at
+      if (opts.hidden && lastView && !unseen(x, z, lastView)) return null
+      const named = opts.variant !== undefined ? m.variants.findIndex((v) => v.name === opts.variant) : -1
+      const seed = ids + 1, v = Math.max(0, opts.speed ?? 0)
+      const c: Car = { id: ids++, model: m, paint: named, kind: 'parked', seed, x, y, z, heading: opts.heading, pitch: 0, v, piece: null, shown: '', racer: v, profile: driverProfile(seed, m.kind, opts.emergency) }
+      if (opts.emergency) { c.emergency = opts.emergency; c.sirenActive = true }
+      mark(BODY_SPAWN)
+      const body = new Promise<Thing | null>((done) => {
+        c.toDrive = done
+        const how: Waking = { inside: false, push: [Math.cos(c.heading) * v, 0, Math.sin(c.heading) * v], asked: performance.now() / 1000, then: (thing) => done(thing) }
+        pending.set(c, how)
+        void wake(c, how)
+      })
+      return { id: c.id, body }
+    },
+    release(carId) {
+      const c = drivenCar(carId)
+      if (!c) return false
+      c.driven = false; c.toDrive = undefined; c.thrown = true; c.crashed = simTime; c.going = undefined
+      if (c.thing) { c.thing.parked = true; c.thing.strobes = false }
       return true
     },
     remove(carId) {
       const i = traffic.findIndex((t) => t.id === carId)
-      if (i < 0) return false
+      if (i < 0) {
+        const d = drivenCar(carId) ?? [...pending.keys()].find((p) => p.id === carId && p.toDrive)
+        if (!d) return false
+        if (!d.driven) { d.evicted = true; pending.delete(d); d.toDrive?.(null); d.toDrive = undefined; hide(d); return true }
+        if (d.thing) { carByThing.delete(d.thing); o.alive.vanish(d.thing) }
+        d.thing = null; d.driven = false; d.toDrive = undefined; d.landing = false; d.then = undefined
+        living.delete(d); hide(d)
+        return true
+      }
       const c = traffic[i]
+      // (One on its way to being driven goes no further.)
+      if (c.toDrive) { c.evicted = true; pending.delete(c); c.toDrive(null); c.toDrive = undefined }
       letGo(c); hide(c); traffic.splice(i, 1)
       if (c.emergency) aiStats.activeEmergency = traffic.filter((t2) => !!(t2.emergency && t2.sirenActive)).length
       return true
@@ -7709,6 +8166,13 @@ export function street(o: {
           )
         }
       }
+      // A driven police car (`drive`) is drawn as its body: its flashers go where that is.
+      for (const c of living) {
+        if (!c.driven || !c.emergency || !c.sirenActive || !c.thing?.alive || c.landing) continue
+        const w = o.alive.where(c.thing)
+        if (!w) continue
+        emitEmergencyFlashers(sink, { x: w.at[0], y: w.at[1] - c.model.size[1] * 0.5, z: w.at[2], heading: Math.atan2(w.front[2], w.front[0]), height: c.model.size[1], emergency: c.emergency, sirenActive: true, seed: c.seed }, simTime)
+      }
       emitList(traffic)
       emitList(depotCars)
       emitList(trams)
@@ -7718,6 +8182,154 @@ export function street(o: {
     get ingestErrors() { return ingestErrors },
     get squares() { return squares.size },
     get ready() { return roads.size > 0 && ready.size > 0 && robotaxiModels.size === ROBOTAXI_SERVICES.length },
+    carOfThing(thingId) {
+      for (const c of living) if (c.thing?.id === thingId) return { id: c.id, kind: c.kind, ...(c.emergency ? { emergency: c.emergency } : {}) }
+      return null
+    },
+    raycast(from, dir, maxDist) {
+      if (!on || !Number.isFinite(maxDist) || maxDist <= 0) return null
+      const lenD = Math.hypot(dir[0], dir[1], dir[2])
+      if (!Number.isFinite(lenD) || lenD < 1e-12) return null
+      const dx = dir[0] / lenD, dy = dir[1] / lenD, dz = dir[2] / lenD
+      const unitDir: [number, number, number] = [dx, dy, dz]
+      let best = maxDist
+      let hit: StreetCarHit | null = null
+      const check = (c: Car) => {
+        if (c.evicted || (c.thing && !c.landing)) return
+        const sy = c.model.size[1]
+        const boundR = 0.5 * Math.hypot(c.model.size[0], sy, c.model.size[2]) + 1
+        const cx = c.x - from[0], cy = c.y + sy * 0.5 - from[1], cz = c.z - from[2]
+        const along = cx * dx + cy * dy + cz * dz
+        if (along < -boundR || along > best + boundR) return
+        if (cx * cx + cy * cy + cz * cz - along * along > boundR * boundR) return
+        const q = turnOf(c.model, c.heading, c.pitch, c.roll ?? 0)
+        const res = intersectRayObb(from, unitDir, best, obbFromBottomCenter([c.x, c.y, c.z], q, c.model.size))
+        if (res && res.dist < best) {
+          best = res.dist
+          const glassHit = res.pos[1] > c.y + c.model.size[1] * 0.52
+          hit = {
+            id: c.id,
+            kind: c.kind,
+            living: false,
+            ...(c.emergency ? { emergency: c.emergency } : {}),
+            pos: res.pos,
+            normal: res.normal,
+            dist: res.dist,
+            material: glassHit ? MAT.GLASS : MAT.STEEL,
+          }
+        }
+      }
+      for (const c of parked.values()) check(c)
+      for (let i = 0; i < traffic.length; i++) check(traffic[i])
+      for (let i = 0; i < depotCars.length; i++) check(depotCars[i])
+      for (let i = 0; i < cables.length; i++) check(cables[i])
+      for (let i = 0; i < trams.length; i++) check(trams[i])
+      for (let i = 0; i < showcase.length; i++) check(showcase[i])
+      for (const c of pending.keys()) check(c)
+      return hit
+    },
+    hitCar(carId, at, dir, weapon, normal) {
+      let c: Car | null = null
+      for (const p of parked.values()) if (p.id === carId) { c = p; break }
+      if (!c) for (let i = 0; i < traffic.length; i++) if (traffic[i].id === carId) { c = traffic[i]; break }
+      if (!c) for (let i = 0; i < depotCars.length; i++) if (depotCars[i].id === carId) { c = depotCars[i]; break }
+      if (!c) for (let i = 0; i < cables.length; i++) if (cables[i].id === carId) { c = cables[i]; break }
+      if (!c) for (let i = 0; i < trams.length; i++) if (trams[i].id === carId) { c = trams[i]; break }
+      if (!c) for (let i = 0; i < showcase.length; i++) if (showcase[i].id === carId) { c = showcase[i]; break }
+      if (!c) for (const p of pending.keys()) if (p.id === carId) { c = p; break }
+      if (!c) for (const l of living) if (l.id === carId) { c = l; break }
+      if (!c || c.evicted) return false
+
+      const dl = Math.hypot(dir[0], dir[1], dir[2])
+      const d: [number, number, number] = dl > 1e-12 ? [dir[0] / dl, dir[1] / dl, dir[2] / dl] : [1, 0, 0]
+      const nl = normal ? Math.hypot(normal[0], normal[1], normal[2]) : 0
+      const norm: [number, number, number] = nl > 1e-12 && normal
+        ? [normal[0] / nl, normal[1] / nl, normal[2] / nl]
+        : [-d[0], 0.1, -d[2]]
+      const hitAt: [number, number, number] = [at[0], at[1], at[2]]
+
+      if (weapon === 'laser' && simTime - (c.hitAt ?? -99) < 0.16) return true
+      c.hitAt = simTime
+
+      const isHeavy = weapon === 'cannon' || weapon === 'rocket'
+      const glassHit = hitAt[1] > c.y + c.model.size[1] * 0.52
+      const pushSpeed = weapon === 'rocket' ? 165 : weapon === 'cannon' ? 150 : weapon === 'rifle' ? 0.5 : 0
+      const pushUp = weapon === 'rocket' ? 55 : weapon === 'cannon' ? 16 : 0
+      const hitSpeed = weapon === 'rocket' ? 115 : weapon === 'cannon' ? 105 : weapon === 'rifle' ? 38 : 32
+      const hitPush = weapon === 'rocket' ? 11000 : weapon === 'cannon' ? 9500 : weapon === 'rifle' ? 2400 : 1800
+      const force = weapon === 'rocket' ? 0.95 : weapon === 'cannon' ? 0.85 : weapon === 'rifle' ? 0.28 : 0.22
+      const soundSpeed = isHeavy ? 95 : glassHit ? 65 : 34
+      c.beamFlash = Math.max(c.beamFlash ?? 0, simTime + (isHeavy ? 2.0 : weapon === 'rifle' ? 1.2 : 0.6))
+
+      if (c.thing?.alive) {
+        o.alive.hit(c.thing, hitAt, norm, hitSpeed, hitPush)
+        if (isHeavy) o.alive.kick(c.thing, [d[0] * pushSpeed, pushUp, d[2] * pushSpeed])
+        c.thrown = true
+        c.crashed = c.crashed ?? simTime
+        if (c.slot !== undefined) releaseParkedSlot(c, true)
+        o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: false, thingId: c.thing.id })
+        return true
+      }
+
+      if (c.model.motor && !(racing && c.racer !== undefined)) {
+        const wasMoving = c.kind === 'traffic' ? c.v : 0
+        let px = Math.cos(c.heading) * wasMoving + d[0] * pushSpeed
+        let pz = Math.sin(c.heading) * wasMoving + d[2] * pushSpeed
+        const ph = Math.hypot(px, pz)
+        if (ph > 420) { px = (px * 420) / ph; pz = (pz * 420) / ph }
+        makeCrashRoom(c.x, c.z, o.alive.riding, null, simTime)
+        if (c.kind === 'traffic') { const idx = traffic.indexOf(c); if (idx >= 0) traffic.splice(idx, 1); letGo(c); c.kind = 'parked' }
+        const di = depotCars.indexOf(c)
+        if (di >= 0) { depotCars.splice(di, 1); c.depot = undefined; c.kind = 'parked' }
+        const si = showcase.indexOf(c)
+        if (si >= 0) showcase.splice(si, 1)
+        c.rtStuck = undefined
+        releaseParkedSlot(c, true)
+        c.crashed = simTime
+        c.thrown = true
+        const ext = lods(c.model)
+        if (ext.length) bornOf(c.model, c.paint, ext[ext.length - 1].i, true)
+        const existing = pending.get(c)
+        if (existing) {
+          if (isHeavy) {
+            const prev = existing.push ?? [0, 0, 0]
+            let nx = prev[0] + d[0] * pushSpeed, nz = prev[2] + d[2] * pushSpeed
+            const nh = Math.hypot(nx, nz)
+            if (nh > 420) { nx = (nx * 420) / nh; nz = (nz * 420) / nh }
+            existing.push = [nx, Math.max(prev[1], pushUp), nz]
+          }
+          const prevThen = existing.then
+          existing.then = (thing: Thing) => { prevThen?.(thing); o.alive.hit(thing, hitAt, norm, hitSpeed, hitPush) }
+        } else {
+          const how: Waking = {
+            inside: false,
+            push: [px, pushUp, pz],
+            asked: performance.now() / 1000,
+            then: (thing: Thing) => o.alive.hit(thing, hitAt, norm, hitSpeed, hitPush),
+          }
+          pending.set(c, how)
+          void wake(c, how)
+        }
+        if (isHeavy) for (const tCar of traffic) if (Math.hypot(tCar.x - hitAt[0], tCar.z - hitAt[2]) < 260) tCar.shaken = simTime - 2.5
+        if ((weapon === 'rifle' || isHeavy) && simTime - (c.honkedBack ?? -99) > 6.0) {
+          c.honkedBack = simTime
+          const heavyHorn = c.model.kind === 'bus' || c.model.kind === 'trolley' || c.model.kind === 'truck'
+          const pitch = heavyHorn ? 235 + chance(c.seed, 41) * 65 : 345 + chance(c.seed, 41) * 145
+          o.onHorn?.({ at: [c.x, c.y + 8, c.z], pitch, annoyed: true })
+        }
+        o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: false, thingId: undefined })
+        return true
+      }
+
+      c.shaken = simTime
+      if (c.kind === 'traffic' && (weapon === 'rifle' || isHeavy) && simTime - (c.honkedBack ?? -99) > 6.0) {
+        c.honkedBack = simTime
+        const heavyHorn = c.model.kind === 'bus' || c.model.kind === 'trolley' || c.model.kind === 'truck'
+        o.onHorn?.({ at: [c.x, c.y + 8, c.z], pitch: heavyHorn ? 235 : 380, annoyed: true })
+      }
+      o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: false, ridden: false, thingId: undefined })
+      return true
+    },
   }
   return self
 }

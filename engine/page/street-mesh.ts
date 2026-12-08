@@ -10,13 +10,17 @@
 import type { HeroRenderer, HeroSkin } from './hero-mesh.ts'
 import { vehicleHero, type HeroPosed, type VehicleHero, type WornHero } from './hero-vehicle.ts'
 import type { Motor } from './living.ts'
-import { carveWheelWells, rollsOnCarWheels, type WheelProfile } from './wheels.ts'
+import { carveWheelWells, rollsOnCarWheels, type WheelProfile } from './wheel-carve.ts'
 
 type V3 = [number, number, number]
 type Q = [number, number, number, number]
 
-/** A sleeping car draws its mesh within this distance of the eye (80 m), its voxel look (with its voxel wheels) beyond. */
-export const STREET_MESH_DIST = 800
+/** A sleeping car draws its mesh within this distance of the eye on unconstrained desktops (160 m), its voxel look beyond. */
+export const STREET_MESH_DIST = 1600
+/** Sleeping street-mesh distance on constrained devices (iOS/iPadOS/mobile: 100 m, plus hysteresis to 115 m and 140 m prewarm). */
+export const STREET_MESH_CONSTRAINED_DIST = 1000
+/** Hysteresis factor past `max` before releasing a sleeping car's mesh back to voxels, preventing boundary flicker. */
+export const STREET_MESH_HYSTERESIS = 1.15
 /** Wheel ids for sleeping cars, clear of living things' and chunks' ids (wheels.ts keys its state by id). */
 export const STREET_WHEEL_ID = 1 << 30
 
@@ -73,10 +77,11 @@ export function streetMeshPose(at: readonly number[], rot: Q, modelSize: readonl
 
 /**
  * Whether a sleeping car is drawn as its mesh this frame: the switch on, its model's skins ready, and the eye within
- * `STREET_MESH_DIST`. Pure, so the rule is tested without a GPU (engine/test/street-mesh.mjs).
+ * `max` (or `max * STREET_MESH_HYSTERESIS` while already drawn, to prevent boundary flicker). Pure, so the rule is
+ * tested without a GPU (engine/test/street-mesh.mjs).
  */
-export function streetMeshWanted(ready: boolean, distCells: number, max = STREET_MESH_DIST): boolean {
-  return on && ready && distCells < max
+export function streetMeshWanted(ready: boolean, distCells: number, max = STREET_MESH_DIST, wasDrawn = false): boolean {
+  return on && ready && distCells < (wasDrawn ? max * STREET_MESH_HYSTERESIS : max)
 }
 
 /** The pose nearest the eye, for the hero env probe when no awake hero is in sight. */
@@ -95,7 +100,7 @@ export function createStreetMesh(o: {
   cars: URL
   /** A model's primary worn look index (street.ts `wakeParts(m, false)[0]`), and that look's cells in a paint. */
   primary: (m: StreetMeshModel) => number | undefined
-  cells: (m: StreetMeshModel, paint: number, i: number) => Promise<Uint16Array>
+  cells: (m: StreetMeshModel, paint: number, i: number) => Promise<{ cells: Uint16Array; wheelProfile?: WheelProfile } | Uint16Array>
 }) {
   const types = new Map<StreetMeshModel, TypeState>()
   const paints = new Map<string, PaintState>()
@@ -111,13 +116,15 @@ export function createStreetMesh(o: {
         const motor = m.motor
         if (i === undefined || !motor) throw new Error('no worn look')
         const look = m.looks[i]
-        const [r, cells] = await Promise.all([o.renderer(), o.cells(m, paint, i)])
+        const [r, rawCells] = await Promise.all([o.renderer(), o.cells(m, paint, i)])
         renderer = r
+        const cells = rawCells instanceof Uint16Array ? rawCells : rawCells.cells
+        const preProfile = rawCells instanceof Uint16Array ? undefined : rawCells.wheelProfile
         const hero = vehicleHero(m as Parameters<typeof vehicleHero>[0], new URL(`${m.id}.json`, o.cars).href, paint >= 0 ? { variant: m.variants[paint].name } : undefined, cells)
         if (!hero) throw new Error('no hero mesh')
         // The baseline living.ts wears (`wear`): the carved fine look. hero-mesh.ts keys its GPU asset by hash and keeps
         // whichever baseline loaded first, so this must be the same grid the awake car loads.
-        const carved = rollsOnCarWheels(motor, m.controls ?? 'drive') ? carveWheelWells(cells, look.size, look.per, look.low, motor, m.size) : null
+        const carved = !preProfile && rollsOnCarWheels(motor, m.controls ?? 'drive') ? carveWheelWells(cells, look.size, look.per, look.low, motor, m.size) : null
         const kinds = carved ? carved.kinds : cells
         const baseline = { kinds, size: look.size }
         const subConfigs = (hero.subMeshes ?? []).filter(sub => sub.slot !== 'rim')
@@ -132,7 +139,7 @@ export function createStreetMesh(o: {
         if (failed) { for (const skin of loaded) skin.release(); throw failed.reason }
         const lod1 = hero.lod1 ? loaded.pop() : undefined
         const [root, ...subRoots] = loaded
-        const wheels = hero.wheels && hero.wheels.feet.length === motor.feet.length ? hero.wheels : carved?.profile
+        const wheels = hero.wheels && hero.wheels.feet.length === motor.feet.length ? hero.wheels : (preProfile ?? carved?.profile)
         types.set(m, { status: 'ready', root, ...(lod1 ? { lod1 } : {}), subs: subConfigs.map((sub, k) => ({ sub, root: subRoots[k] })),
           look: { size: [...look.size], per: look.per, low: [...look.low] }, kinds, ...(wheels ? { wheels } : {}), front: motor.front & 3 })
         paints.set(`${m.id}/${paint}`, { status: 'ready', hero })
@@ -150,7 +157,8 @@ export function createStreetMesh(o: {
     const i = o.primary(m)
     if (i === undefined) return undefined
     paints.set(key, { status: 'loading' })
-    o.cells(m, paint, i).then(cells => {
+    o.cells(m, paint, i).then(rawCells => {
+      const cells = rawCells instanceof Uint16Array ? rawCells : rawCells.cells
       const hero = vehicleHero(m as Parameters<typeof vehicleHero>[0], new URL(`${m.id}.json`, o.cars).href, paint >= 0 ? { variant: m.variants[paint].name } : undefined, cells)
       paints.set(key, { status: hero ? 'ready' : 'failed', hero })
     }, () => paints.set(key, { status: 'failed' }))
@@ -165,6 +173,13 @@ export function createStreetMesh(o: {
     for (const { skin } of car.hero.subs ?? []) skin.release()
   }
   return {
+    /** Starts loading a model's mesh skins and optional paint appearance ahead of entry so cars never flash voxels. */
+    warm(m: StreetMeshModel, paint = -1): void {
+      if (!m.heroMesh || !m.motor) return
+      const state = types.get(m)
+      if (!state) { loadType(m, paint); return }
+      if (state.status === 'ready') paintOf(m, paint)
+    },
     /** The model's skins once loaded (and starts loading them); undefined while loading or when it has none. */
     type(m: StreetMeshModel, paint: number): TypeReady | undefined {
       if (!m.heroMesh || !m.motor) return undefined
@@ -176,7 +191,7 @@ export function createStreetMesh(o: {
      * This frame's pose of a sleeping car drawn as its mesh, forking its skins the first time. `at` is the middle of its
      * foot, `rot` its turn and `lamps` its piece's lamps. Undefined while its type or paint is still loading.
      */
-    pose(key: number, m: StreetMeshModel, paint: number, at: readonly number[], rot: Q, lamps: [number, number, number, number] | undefined): StreetMeshCar | undefined {
+    pose(key: number, m: StreetMeshModel, paint: number, at: readonly number[], rot: Q, lamps: [number, number, number, number] | undefined, opts?: { parked?: boolean; strobes?: boolean }): StreetMeshCar | undefined {
       const t = this.type(m, paint)
       const appearance = t && paintOf(m, paint)
       if (!t || !appearance || !renderer) return undefined
@@ -196,6 +211,8 @@ export function createStreetMesh(o: {
       car.pos = streetMeshPose(at, rot, m.size, t.look)
       car.rot = rot
       car.lamps = lamps
+      car.parked = opts?.parked
+      car.strobes = opts?.strobes
       return car
     },
     release,

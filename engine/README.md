@@ -96,7 +96,7 @@ The servers and tools at the top level:
 | `plugins.mjs`, `plug.mjs` | Load engine plugins; have a running world pick them up again |
 | `about.mjs` | How a body the world moves finds its way round things |
 | `text.mjs` | The one rule for showing text people or models wrote |
-| `inbox.mjs` | Same-origin `/api/feedback`, `/api/session` and `/api/inbox` storage: writes feedback bundles, sibling canvas/anomaly screenshots, session tags and session traces under `~/.village/engine/inbox` |
+| `inbox.mjs` | Same-origin `/api/feedback` (JSON or `multipart/form-data` with gzipped trace), `/api/session` and `/api/inbox` storage: writes feedback bundles, sibling canvas/anomaly screenshots, session tags and session traces under `~/.village/engine/inbox` |
 | `scan.mjs` | Scans recent feedback and play sessions in the local inbox (skipping `fault-injection`-tagged test sessions unless `--include-fault-injection` is passed), clusters anomalies by root signature and prints prompt-injection-hardened agent briefs (`--brief <id>`) |
 | `replay.mjs` | Replays a saved feedback or session bundle in Chrome with WebGPU, restoring world edits, exact camera pose, foot/driving inputs, traffic PRNG, and `unclean_exit` crash breadcrumbs (`replayKeyframes`, `replayUncleanExit`) |
 | `playtest.mjs` | Automated & AI-scriptable (`--script actions.json`) open-world GTA-style playtester (destroying buildings, stealing/driving/crashing cars, rubble parkour) that flushes telemetry to the inbox |

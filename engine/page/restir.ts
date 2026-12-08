@@ -34,7 +34,9 @@
 // Units: 1 cell = 0.1 m (10 cells = 1 m), matching lights.ts, lights-cluster.ts, march.ts, gpu.ts.
 // Screen UV: (0, 0) top-left -> (1, 1) bottom-right.
 import { FAR, NEAR, shader } from '../probe/gpu.ts'
-import { dtBlendAlpha, dtSampleCap } from './taa.ts'
+import { dtBlendAlpha, dtSampleCap } from './taa-config.ts'
+import { NIGHT_SURFACE_WGSL } from './march-shade-wgsl.ts'
+export { NIGHT_SURFACE_WGSL } from './march-shade-wgsl.ts'
 
 export type RestirVec3 = readonly [number, number, number]
 
@@ -89,19 +91,7 @@ const SPATIAL_PASS_DESC: GPUComputePassDescriptor = { label: 'restir-spatial-sha
  * `back` is the look mirrored in the road (`reflect(rd, up)`) and `side` the road's across-the-look direction
  * (`normalize(vec2f(-rd.z, rd.x))`), worked out once a pixel by the caller.
  */
-export const NIGHT_SURFACE_WGSL = /* wgsl */ `
-fn wetLightSheen(back: vec3f, side: vec2f, L: vec3f, ndh: f32, wet: f32) -> f32 {
-  let off = back - L;
-  let across = dot(off.xz, side);
-  let streak = exp(-across * across * 420.0 - max(dot(off, off) - across * across, 0.0) * mix(6.5, 2.6, wet));
-  return (pow(ndh, 24.0) * 0.22 + streak * (0.52 + 0.55 * wet)) * wet * 0.65;
-}
-fn retroReturn(L: vec3f, rd: vec3f, n: vec3f) -> f32 {
-  let facing = dot(n, L);
-  let entrance = select(step(0.0, facing), smoothstep(0.04, 0.4, facing), abs(n.y) < 0.5);
-  return exp((dot(L, -rd) - 1.0) * 140.0) * entrance;
-}
-`
+
 
 /**
  * Reusable WGSL structs & PBR direct-illumination math matching the 64-byte `ClusterLight`

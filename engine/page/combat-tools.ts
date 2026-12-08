@@ -8,8 +8,9 @@
 // The state machines run without a device (Node tests pass `null`), and an idle `draw` begins no pass.
 import { FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import type { View } from './march.ts'
-import type { CombatSound } from './sound/combat.ts'
+import type { BulletImpactMaterial, CombatSound, FirearmId } from './sound/combat.ts'
 import { SABER_GRIP_LOCAL, WEAPON_MUZZLE, type WeaponAction } from './weapon-pose.ts'
+import type { ShooterTelemetry, ZoomStage } from './hud-shell.ts'
 import {
   BALL_RADIUS_CELLS,
   ITF_COURT,
@@ -23,12 +24,478 @@ import {
   type RallyPhase,
 } from './sports-court.ts'
 
+export type { FirearmId }
 export type Vec3 = readonly [number, number, number]
 type V3 = [number, number, number]
 type Q = [number, number, number, number]
 
-export type ToolName = 'saber' | 'rifle' | 'rocket' | 'laser' | 'grapple' | 'tennis'
-export const TOOLS: readonly ToolName[] = ['saber', 'rifle', 'rocket', 'laser', 'grapple', 'tennis']
+export const FIREARM_IDS: readonly FirearmId[] = ['sixSeven', 'deagle', 'mac10', 'ak47', 'awp']
+export type ToolName = 'saber' | 'rifle' | FirearmId | 'rocket' | 'laser' | 'grapple' | 'tennis'
+export const TOOLS: readonly ToolName[] = ['saber', 'rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp', 'rocket', 'laser', 'grapple', 'tennis']
+
+/** Speed fraction below which moving inaccuracy drops to zero (~34% of weapon max mobility speed). */
+export const ACCURATE_SPEED_RATIO = 0.34
+
+export interface WeaponDef {
+  readonly id: FirearmId
+  readonly name: string
+  readonly category: 'pistol' | 'smg' | 'rifle' | 'sniper'
+  /** `'semi'` requires trigger release between shots; `'auto'` fires while held; `'bolt'` cycles bolt after each shot. */
+  readonly fireMode: 'semi' | 'auto' | 'bolt'
+  readonly magSize: number
+  readonly reserveMax: number
+  /** Cyclic fire rate in rounds per minute (`cycleInterval = 60 / rpm` s). */
+  readonly rpm: number
+  /** Full reload duration (s). */
+  readonly reloadSec: number
+  /** Bolt-action cycle duration (s, 0 for semi/auto). */
+  readonly boltSec: number
+  /** Core ballistics caliber ID passed to `ballistics_fire` (0=9mm, 1=5.56/7.62, 2=.50, 5=5.7mm AP, 6=.338 Sniper). */
+  readonly ballisticCaliber: number
+  /** Impact audio / decal tier (`0` light, `1` rifle, `2` heavy). */
+  readonly impactCaliber: 0 | 1 | 2
+  /** Bullet muzzle velocity (cells/s, 10 cells = 1 m). */
+  readonly muzzleSpeed: number
+  /** Maximum raycast/tracer range (cells). */
+  readonly range: number
+  /** Max on-foot run speed while carrying this weapon (cells/s; unarmed base is 45 cells/s). */
+  readonly maxMoveSpeed: number
+  /** Max on-foot speed while scoped (cells/s). */
+  readonly scopedMoveSpeed: number
+  /** Standing hipfire base inaccuracy half-angle (rad). */
+  readonly baseInaccuracyRad: number
+  /** Standing scoped base inaccuracy half-angle (rad). */
+  readonly scopedInaccuracyRad: number
+  /** Inaccuracy reduction while crouched on the ground (rad). */
+  readonly crouchBonusRad: number
+  /** Minimum inaccuracy floor (rad). */
+  readonly minInaccuracyRad: number
+  /** Peak moving inaccuracy penalty at `speed >= maxMoveSpeed` (rad). */
+  readonly moveInaccuracyRad: number
+  /** Peak moving inaccuracy penalty while scoped (rad). */
+  readonly scopedMoveInaccuracyRad: number
+  /** Airborne inaccuracy penalty (rad). */
+  readonly airInaccuracyRad: number
+  /** Per-shot firing bloom added to fire inaccuracy (rad). */
+  readonly fireInaccuracyRad: number
+  /** Maximum accumulated firing bloom (rad). */
+  readonly maxFireInaccuracyRad: number
+  /** Exponential recoil & inaccuracy recovery time constant while standing (s). */
+  readonly recoveryStandSec: number
+  /** Exponential recoil & inaccuracy recovery time constant while crouching (s). */
+  readonly recoveryCrouchSec: number
+  /** Fraction of bullet recoil pitch/yaw applied visually to camera viewkick (0.5 matches standard 2:1 recoil-to-viewkick scale). */
+  readonly viewKickScale: number
+  /** Muzzle flash visual radius (cells) and HDR linear RGB color. */
+  readonly flashRadius: number
+  readonly flashColor: Vec3
+  /** Scope magnification factors (`[1]` unscoped, `[1, 2.2, 4.5]` for 2-stage sniper scope). */
+  readonly zoomFactors: readonly number[]
+  /** Gunshot audio cue key on `CombatSound`. */
+  readonly soundCue: FirearmId
+  /**
+   * Deterministic cumulative angular spray table: `[pitchDeg, yawDeg]` per shot (`0..magSize-1`)
+   * in world degrees (`+pitchDeg` up, `+yawDeg` right). Shot `0` is `[0, 0]`; counter-pulling the
+   * mouse by `(-pitchDeg, -yawDeg)` along `m_yaw = 0.022°` keeps consecutive bullets tight on target.
+   */
+  readonly sprayPattern: readonly (readonly [number, number])[]
+}
+
+/**
+ * Extensible data-driven firearm registry (#863).
+ * Adding a new firearm requires only adding a `WeaponDef` entry here (or via `registerWeapon`) and its carry silhouette.
+ */
+export const WEAPONS: Record<FirearmId, WeaponDef> = {
+  sixSeven: {
+    id: 'sixSeven',
+    name: 'Six-Seven Pistol',
+    category: 'pistol',
+    fireMode: 'semi',
+    magSize: 20,
+    reserveMax: 100,
+    rpm: 400, // 0.150 s semi-auto cadence
+    reloadSec: 2.2,
+    boltSec: 0,
+    ballisticCaliber: 5, // 5.7 mm high-velocity AP
+    impactCaliber: 0,
+    muzzleSpeed: 6500,
+    range: 3600,
+    maxMoveSpeed: 43.2,
+    scopedMoveSpeed: 43.2,
+    baseInaccuracyRad: 0.0042,
+    scopedInaccuracyRad: 0.0042,
+    crouchBonusRad: 0.0014,
+    minInaccuracyRad: 0.0022,
+    moveInaccuracyRad: 0.0085, // high moving accuracy
+    scopedMoveInaccuracyRad: 0.0085,
+    airInaccuracyRad: 0.048,
+    fireInaccuracyRad: 0.0065,
+    maxFireInaccuracyRad: 0.032,
+    recoveryStandSec: 0.18, // fast recoil recovery
+    recoveryCrouchSec: 0.14,
+    viewKickScale: 0.5,
+    flashRadius: 0.34,
+    flashColor: [2.8, 2.0, 0.9],
+    zoomFactors: [1],
+    soundCue: 'sixSeven',
+    sprayPattern: [
+      [0.0, 0.0],
+      [0.65, 0.06],
+      [1.25, -0.08],
+      [1.8, 0.14],
+      [2.25, -0.18],
+      [2.65, 0.22],
+      [2.98, -0.24],
+      [3.24, 0.28],
+      [3.42, -0.32],
+      [3.56, 0.3],
+      [3.65, -0.26],
+      [3.72, 0.34],
+      [3.78, -0.38],
+      [3.82, 0.35],
+      [3.85, -0.3],
+      [3.88, 0.28],
+      [3.9, -0.34],
+      [3.92, 0.32],
+      [3.94, -0.25],
+      [3.95, 0.2],
+    ],
+  },
+  deagle: {
+    id: 'deagle',
+    name: 'Deagle .50',
+    category: 'pistol',
+    fireMode: 'semi',
+    magSize: 7,
+    reserveMax: 35,
+    rpm: 267, // ~0.225 s semi-auto cadence
+    reloadSec: 2.2,
+    boltSec: 0,
+    ballisticCaliber: 2, // .50 heavy hand cannon
+    impactCaliber: 2,
+    muzzleSpeed: 8800,
+    range: 4200,
+    maxMoveSpeed: 41.4,
+    scopedMoveSpeed: 41.4,
+    baseInaccuracyRad: 0.0018, // pinpoint stationary / counter-strafed first shot
+    scopedInaccuracyRad: 0.0018,
+    crouchBonusRad: 0.0008,
+    minInaccuracyRad: 0.001,
+    moveInaccuracyRad: 0.038,
+    scopedMoveInaccuracyRad: 0.038,
+    airInaccuracyRad: 0.115,
+    fireInaccuracyRad: 0.048, // heavy spam penalty
+    maxFireInaccuracyRad: 0.12,
+    recoveryStandSec: 0.52, // ~0.45-0.55 s long recovery punishing spam
+    recoveryCrouchSec: 0.36,
+    viewKickScale: 0.55,
+    flashRadius: 0.62,
+    flashColor: [3.6, 2.3, 0.85],
+    zoomFactors: [1],
+    soundCue: 'deagle',
+    sprayPattern: [
+      [0.0, 0.0],
+      [3.2, 0.35],
+      [6.1, -0.65],
+      [8.5, 0.95],
+      [10.4, -1.2],
+      [11.8, 1.35],
+      [12.8, -1.15],
+    ],
+  },
+  mac10: {
+    id: 'mac10',
+    name: 'Mac-10',
+    category: 'smg',
+    fireMode: 'auto',
+    magSize: 30,
+    reserveMax: 100,
+    rpm: 800, // exact 0.075 s cadence
+    reloadSec: 2.1,
+    boltSec: 0,
+    ballisticCaliber: 0, // 9mm / .45 SMG
+    impactCaliber: 0,
+    muzzleSpeed: 4200,
+    range: 3000,
+    maxMoveSpeed: 43.2,
+    scopedMoveSpeed: 43.2,
+    baseInaccuracyRad: 0.0068,
+    scopedInaccuracyRad: 0.0068,
+    crouchBonusRad: 0.002,
+    minInaccuracyRad: 0.004,
+    moveInaccuracyRad: 0.011, // tight close-range moving accuracy
+    scopedMoveInaccuracyRad: 0.011,
+    airInaccuracyRad: 0.042,
+    fireInaccuracyRad: 0.0042,
+    maxFireInaccuracyRad: 0.03,
+    recoveryStandSec: 0.16, // rapid reset
+    recoveryCrouchSec: 0.13,
+    viewKickScale: 0.45,
+    flashRadius: 0.36,
+    flashColor: [2.9, 2.0, 0.75],
+    zoomFactors: [1],
+    soundCue: 'mac10',
+    sprayPattern: [
+      [0.0, 0.0],
+      [0.65, 0.12],
+      [1.4, 0.32],
+      [2.2, 0.65],
+      [3.05, 1.1],
+      [3.85, 1.55],
+      [4.6, 1.95],
+      [5.25, 2.1],
+      [5.8, 1.65],
+      [6.25, 0.85],
+      [6.55, -0.15],
+      [6.75, -1.15],
+      [6.88, -1.95],
+      [6.95, -2.45],
+      [7.0, -2.35],
+      [7.02, -1.7],
+      [7.05, -0.75],
+      [7.08, 0.35],
+      [7.1, 1.35],
+      [7.12, 2.2],
+      [7.15, 2.65],
+      [7.16, 2.45],
+      [7.18, 1.75],
+      [7.18, 0.85],
+      [7.2, -0.2],
+      [7.2, -1.15],
+      [7.22, -1.85],
+      [7.22, -2.1],
+      [7.24, -1.55],
+      [7.25, -0.7],
+    ],
+  },
+  ak47: {
+    id: 'ak47',
+    name: 'AK47',
+    category: 'rifle',
+    fireMode: 'auto',
+    magSize: 30,
+    reserveMax: 90,
+    rpm: 600, // exact 0.100 s cadence
+    reloadSec: 2.4,
+    boltSec: 0,
+    ballisticCaliber: 1, // 7.62 / 5.56 rifle
+    impactCaliber: 1,
+    muzzleSpeed: 9400,
+    range: 4000,
+    maxMoveSpeed: 38.7,
+    scopedMoveSpeed: 38.7,
+    baseInaccuracyRad: 0.002, // sharp 1-tap headshot accuracy
+    scopedInaccuracyRad: 0.002,
+    crouchBonusRad: 0.0009,
+    minInaccuracyRad: 0.0011,
+    moveInaccuracyRad: 0.068, // severe moving inaccuracy unless counter-strafed
+    scopedMoveInaccuracyRad: 0.068,
+    airInaccuracyRad: 0.11,
+    fireInaccuracyRad: 0.0024,
+    maxFireInaccuracyRad: 0.015,
+    recoveryStandSec: 0.34,
+    recoveryCrouchSec: 0.26,
+    viewKickScale: 0.5,
+    flashRadius: 0.48,
+    flashColor: [3.2, 2.1, 0.8],
+    zoomFactors: [1],
+    soundCue: 'ak47',
+    // Iconic 30-round inverted-7 / T spray pattern (degrees: [+pitch up, +yaw right]).
+    sprayPattern: [
+      [0.0, 0.0],      // 1: dead center first tap
+      [1.05, 0.05],    // 2: steep climb
+      [2.45, 0.14],    // 3
+      [4.05, 0.24],    // 4
+      [5.65, 0.36],    // 5
+      [7.15, 0.72],    // 6: climb curves right
+      [8.45, 1.32],    // 7
+      [9.45, 1.98],    // 8
+      [10.15, 2.38],   // 9: right apex
+      [10.55, 1.85],   // 10: begins hard left sweep
+      [10.75, 0.92],   // 11
+      [10.85, -0.28],  // 12
+      [10.92, -1.48],  // 13
+      [10.98, -2.48],  // 14
+      [11.02, -3.12],  // 15
+      [11.05, -3.38],  // 16: left apex
+      [11.02, -3.05],  // 17: begins hard right sweep
+      [10.95, -2.18],  // 18
+      [10.88, -1.02],  // 19
+      [10.8, 0.28],    // 20
+      [10.72, 1.48],   // 21
+      [10.66, 2.48],   // 22
+      [10.62, 3.16],   // 23
+      [10.58, 3.46],   // 24: far right apex
+      [10.62, 3.1],    // 25: final hook back left
+      [10.68, 2.28],   // 26
+      [10.74, 1.32],   // 27
+      [10.8, 0.42],    // 28
+      [10.84, -0.38],  // 29
+      [10.88, -0.96],  // 30
+    ],
+  },
+  awp: {
+    id: 'awp',
+    name: 'AWP',
+    category: 'sniper',
+    fireMode: 'bolt',
+    magSize: 5,
+    reserveMax: 30,
+    rpm: 60 / 1.45, // 1.45 s bolt-action cycle
+    reloadSec: 3.5,
+    boltSec: 1.45,
+    ballisticCaliber: 6, // .338 magnum massive penetration & knockdown
+    impactCaliber: 2,
+    muzzleSpeed: 9800,
+    range: 8000,
+    maxMoveSpeed: 36.0,
+    scopedMoveSpeed: 18.0,
+    baseInaccuracyRad: 0.052, // severe unscoped hipfire inaccuracy
+    scopedInaccuracyRad: 0.0004, // pinpoint scoped stationary accuracy
+    crouchBonusRad: 0.0002,
+    minInaccuracyRad: 0.00025,
+    moveInaccuracyRad: 0.085,
+    scopedMoveInaccuracyRad: 0.065, // severe moving inaccuracy even while scoped
+    airInaccuracyRad: 0.13,
+    fireInaccuracyRad: 0.035,
+    maxFireInaccuracyRad: 0.065,
+    recoveryStandSec: 0.42,
+    recoveryCrouchSec: 0.34,
+    viewKickScale: 0.6,
+    flashRadius: 0.72,
+    flashColor: [4.0, 2.6, 1.0],
+    zoomFactors: [1, 2.2, 4.5],
+    soundCue: 'awp',
+    sprayPattern: [
+      [0.0, 0.0],
+      [4.2, 0.4],
+      [6.4, -0.5],
+      [7.8, 0.6],
+      [8.6, -0.4],
+    ],
+  },
+}
+
+const extraWeapons = new Map<string, WeaponDef>()
+
+/** Registers an additional custom firearm definition into the extensible weapon roster at runtime. */
+export function registerWeapon(def: WeaponDef): void {
+  if (def.id in WEAPONS) {
+    ;(WEAPONS as Record<string, WeaponDef>)[def.id] = def
+  } else {
+    extraWeapons.set(def.id, def)
+  }
+}
+
+/** Resolves a `ToolName` to its canonical `FirearmId` (`'rifle'` aliases `'ak47'`), or `null` for non-firearms. */
+export function firearmIdOf(tool: ToolName | null | undefined): FirearmId | null {
+  if (!tool) return null
+  if (tool === 'rifle') return 'ak47'
+  if (tool in WEAPONS) return tool as FirearmId
+  return null
+}
+
+/** Looks up a firearm definition by id or `'rifle'` alias. */
+export function getWeaponDef(id: ToolName | string | null | undefined): WeaponDef | null {
+  if (!id) return null
+  if (id === 'rifle') return WEAPONS.ak47
+  if (id in WEAPONS) return WEAPONS[id as FirearmId]
+  return extraWeapons.get(id) ?? null
+}
+
+export interface MovementSample {
+  /** Horizontal on-foot speed (cells/s). */
+  readonly speed: number
+  /** Whether the character has no foot on ground. */
+  readonly airborne: boolean
+  /** Whether crouch is held on foot. */
+  readonly crouching: boolean
+}
+
+export interface WeaponTelemetry extends ShooterTelemetry {
+  /** Full deterministic angular recoil offset `[pitchDeg, yawDeg]` applied to bullets (degrees). */
+  readonly recoilDeg: readonly [number, number]
+  readonly recoilIndex: number
+  readonly maxMoveSpeed: number
+  readonly boltProgress: number
+  readonly reloading: boolean
+  readonly reloadProgress: number
+}
+
+/**
+ * Pure tactical inaccuracy evaluator (#863):
+ * `inaccuracy = baseInaccuracy + crouchBonus + moveInaccuracy(speed, maxWeaponSpeed) + airInaccuracy + fireInaccuracy`
+ * with exact zero moving penalty at or below `ACCURATE_SPEED_RATIO` (34%) of `maxWeaponSpeed`.
+ */
+export function computeWeaponInaccuracy(
+  spec: WeaponDef,
+  params: {
+    moveSpeed: number
+    airborne: boolean
+    crouching: boolean
+    scoped: boolean
+    fireInaccuracyRad: number
+  },
+): {
+  spreadRad: number
+  movePenaltyRad: number
+  airPenaltyRad: number
+  accurateThreshold: number
+  maxMoveSpeed: number
+  accurate: boolean
+} {
+  const speed = Number.isFinite(params.moveSpeed) && params.moveSpeed > 0 ? params.moveSpeed : 0
+  const fire = Number.isFinite(params.fireInaccuracyRad) && params.fireInaccuracyRad > 0 ? params.fireInaccuracyRad : 0
+  const hasScope = spec.zoomFactors.length > 1
+  const scoped = hasScope && params.scoped
+  const maxMoveSpeed = scoped ? spec.scopedMoveSpeed : spec.maxMoveSpeed
+  const accurateThreshold = ACCURATE_SPEED_RATIO * maxMoveSpeed
+  const base = scoped ? spec.scopedInaccuracyRad : spec.baseInaccuracyRad
+  const crouchAdj = params.crouching && !params.airborne ? -spec.crouchBonusRad : 0
+  const standingBase = Math.max(spec.minInaccuracyRad, base + crouchAdj)
+  let movePenaltyRad = 0
+  if (!params.airborne && speed > accurateThreshold) {
+    const moveMax = scoped ? spec.scopedMoveInaccuracyRad : spec.moveInaccuracyRad
+    const frac = Math.min(1.25, (speed - accurateThreshold) / Math.max(1e-4, maxMoveSpeed - accurateThreshold))
+    movePenaltyRad = moveMax * Math.pow(frac, 1.35)
+  }
+  const airPenaltyRad = params.airborne ? spec.airInaccuracyRad : 0
+  const spreadRad = standingBase + movePenaltyRad + airPenaltyRad + fire
+  const accurate = !params.airborne && speed <= accurateThreshold && fire <= 0.006 && (!hasScope || scoped)
+  return { spreadRad, movePenaltyRad, airPenaltyRad, accurateThreshold, maxMoveSpeed, accurate }
+}
+
+/** Deterministic lookup of cumulative spray offset `[pitchDeg, yawDeg]` at `recoilIndex`. */
+export function sampleRecoilPattern(spec: WeaponDef, recoilIndex: number): readonly [number, number] {
+  const table = spec.sprayPattern
+  if (table.length === 0) return [0, 0]
+  const idx = Math.max(0, Math.min(table.length - 1, Math.floor(recoilIndex)))
+  return table[idx]
+}
+
+/**
+ * Rotates a unit aim direction `dir` by `(pitchDeg, yawDeg)` in world angular units matching
+ * `main.ts`'s camera convention (`yaw = atan2(dx, -dz)`, `pitch = asin(dy)`, `+pitch` up, `+yaw` right).
+ * Pulling the camera by `(-pitchDeg, -yawDeg)` cancels this offset 1:1 to floating-point precision.
+ */
+export function applyAngularOffset(dir: Vec3, pitchDeg: number, yawDeg: number): V3 {
+  const d = unit(dir)
+  const pRad = (Number.isFinite(pitchDeg) ? pitchDeg : 0) * (Math.PI / 180)
+  const yRad = (Number.isFinite(yawDeg) ? yawDeg : 0) * (Math.PI / 180)
+  if (Math.abs(pRad) < 1e-12 && Math.abs(yRad) < 1e-12) return d
+  const horiz = Math.hypot(d[0], d[2])
+  if (horiz > 1e-4) {
+    const basePitch = Math.asin(clamp(d[1], -1, 1))
+    const baseYaw = Math.atan2(d[0], -d[2])
+    const pitch = clamp(basePitch + pRad, -1.55, 1.55)
+    const yaw = baseYaw + yRad
+    const cp = Math.cos(pitch)
+    return [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp]
+  }
+  const { fwd, right, up } = eyeFrame(d)
+  const d1 = add(mul(fwd, Math.cos(yRad)), mul(right, Math.sin(yRad)))
+  return unit(add(mul(d1, Math.cos(pRad)), mul(up, Math.sin(pRad))))
+}
 
 // ── Melee arena bridge (core.wasm `melee_*`) ────────────────────────────────
 
@@ -186,6 +653,12 @@ export interface RayHit {
   mirror?: boolean
   /** Steel, stone or glass: a grazing bullet ricochets off it. */
   hard?: boolean
+  /** Seed of an NPC (`folkSeen`) if the ray met a pedestrian. */
+  npcSeed?: number
+  /** Street vehicle metadata if the ray met a vehicle in `streetLife`. */
+  car?: { id: number; kind: 'parked' | 'traffic' | 'cable' | 'tram'; living: boolean; emergency?: 'police' | 'ambulance' }
+  /** Core material id (0..15) or semantic impact material for per-material hit audio (#861). */
+  material?: number | BulletImpactMaterial
 }
 
 export interface BeamSegment { a: Vec3; b: Vec3; reflected?: boolean }
@@ -235,6 +708,8 @@ export interface CombatToolCallbacks {
   ballisticsFire?(caliber: number, origin: Vec3, dir: Vec3): number
   /** core `shockwave_blast`. */
   shockwaveBlast?(at: Vec3, radius: number, pressure: number, shrapnel: number): number
+  /** Called when a rocket detonates against a raycast hit (`hit`, incoming `dir`). */
+  onRocketHit?(hit: RayHit, dir: Vec3): void
   /** core `beams_fire`: its segment count, or the segments themselves when the host can read them. */
   beamsFire?(origin: Vec3, dir: Vec3, power: number, dt: number): number | readonly BeamSegment[] | void
   /** core `joints_add_rope`. Returns the joint id, `0` if refused. */
@@ -255,12 +730,18 @@ export interface CombatToolsOptions {
   courtSurface?: CourtSurface
   /** World cell scale relative to 10 cm cells (`1` normally; `?fine=1/2` passes `2` or `4` and disables tennis loudly). */
   cellScale?: number
+  /** Deterministic PRNG seed for firearm spread dispersion (default `0x5eeda11`). */
+  seed?: number
+  /** Whether stochastic spread dispersion is added atop angular recoil (default `true`). */
+  spreadEnabled?: boolean
 }
 
 export interface CombatToolsState {
   tool: ToolName | null
   saber: { id: number; physics: boolean; ignited: boolean; extension: number; tipSpeed: number; swinging: boolean; carved: number; clashes: number }
   rifle: { shots: number; tracers: number; ricochets: number }
+  /** Live firearm telemetry when a firearm is equipped, else null (#863). */
+  firearm: WeaponTelemetry | null
   rocket: { fired: number; inFlight: number; blasts: number }
   laser: { firing: boolean; segments: number; reflections: number }
   grapple: { phase: 'idle' | 'anchored' ; cables: number; refused: number; pending: Vec3 | null; winch: number }
@@ -273,13 +754,23 @@ export interface CombatTools {
   select(tool: ToolName | null): void
   /** Primary input: a click (down) and its release (up). What it does depends on the tool. */
   primary(eye: Vec3, dir: Vec3, down: boolean): void
-  /** Secondary input: saber on/off, grapple cancel, tennis new match. */
+  /** Secondary input: saber on/off, AWP 2-stage scope cycle, grapple cancel, tennis new match. */
   secondary(eye: Vec3, dir: Vec3): void
+  /** Starts reloading the active firearm (`KeyR`); returns true if a reload began. */
+  reload(): boolean
+  /** Cycles scope zoom stage (`0 -> 1 -> 2 -> 0`) for scoped firearms (AWP) and returns the new stage. */
+  cycleZoom(): ZoomStage
+  /** Feeds live on-foot movement state (speed in cells/s, airborne, crouching) into firearm inaccuracy (#863). */
+  setMovement(sample: Partial<MovementSample>): void
+  /** Live firearm telemetry (spread, recoil, zoom, mag/reserve, accuracy threshold) for shooter HUD & viewkick. */
+  telemetry(): WeaponTelemetry | null
   /** Scroll or keys: reels the newest cable in (positive) or out. */
   reel(amount: number): void
   ignite(on?: boolean): void
   swing(): void
   fireRifle(eye: Vec3, dir: Vec3): void
+  /** Adds a world-space bullet tracer streak (e.g. for police/NPC shootouts). */
+  addTracer(from: Vec3, to: Vec3, opts?: { speed?: number; ricochet?: boolean }): void
   fireRocket(eye: Vec3, dir: Vec3): void
   fireLaser(eye: Vec3, dir: Vec3, dt: number): void
   stopLaser(): void
@@ -387,7 +878,7 @@ const HOT: Vec3 = [1.0, 0.36, 0.06]
 interface Tracer { a: V3; b: V3; born: number; speed: number; life: number; ricochet: boolean }
 interface Rocket { origin: V3; pos: V3; dir: V3; born: number; hitAt: number; hit: RayHit | null; trail: V3[] }
 interface Spark { pos: V3; vel: V3; born: number; life: number; color: V3 }
-interface Flash { at: V3; born: number; life: number; radius: number; color: V3 }
+interface Flash { at: V3; born: number; life: number; radius: number; color: Vec3 }
 interface Cable { a: CableAnchor; b: CableAnchor; id: number; rest: number; winch: number }
 
 // ── The tools ───────────────────────────────────────────────────────────────
@@ -429,7 +920,7 @@ export async function createCombatTools(
   let lastFireTool: ToolName | null = null
   let lastFireAt = -1e9
 
-  // Ranged
+  // Ranged & tactical firearms (#863)
   const tracers: Tracer[] = []
   const rockets: Rocket[] = []
   const sparks: Spark[] = []
@@ -440,6 +931,64 @@ export async function createCombatTools(
   let laserSegs: { a: V3; b: V3 }[] = []
   let laserReflections = 0
   let lastLaserSpark = -1
+
+  interface FirearmRuntime {
+    mag: number
+    reserve: number
+    reloading: boolean
+    reloadTimer: number
+    boltTimer: number
+    pendingBoltZoom: ZoomStage
+    cooldown: number
+    recoilIndex: number
+    recoilPitchDeg: number
+    recoilYawDeg: number
+    recoilHoldTimer: number
+    fireInaccuracyRad: number
+    zoomStage: ZoomStage
+    lastDryFireAt: number
+  }
+  const makeFirearmRuntime = (spec: WeaponDef): FirearmRuntime => ({
+    mag: spec.magSize,
+    reserve: Infinity, // Infinite reserve for now; no ammo pickup/resupply exists yet.
+    reloading: false,
+    reloadTimer: 0,
+    boltTimer: 0,
+    pendingBoltZoom: 0,
+    cooldown: 0,
+    recoilIndex: 0,
+    recoilPitchDeg: 0,
+    recoilYawDeg: 0,
+    recoilHoldTimer: 0,
+    fireInaccuracyRad: 0,
+    zoomStage: 0,
+    lastDryFireAt: -1e9,
+  })
+  const firearms = new Map<FirearmId, FirearmRuntime>()
+  const firearmStateOf = (id: FirearmId): FirearmRuntime => {
+    let st = firearms.get(id)
+    if (!st) {
+      st = makeFirearmRuntime(WEAPONS[id])
+      firearms.set(id, st)
+    }
+    return st
+  }
+  for (const fid of FIREARM_IDS) firearmStateOf(fid)
+
+  const movement = { speed: 0, airborne: false, crouching: false }
+  let triggerHeld = false
+  let semiFired = false
+  const spreadEnabled = options.spreadEnabled !== false
+  let rngState = ((options.seed ?? 0x5eeda11) >>> 0) || 1
+  const nextRand = (): number => {
+    // Deterministic 32-bit xorshift PRNG for reproducible spread sampling.
+    let x = rngState
+    x ^= (x << 13) >>> 0
+    x ^= x >>> 17
+    x ^= (x << 5) >>> 0
+    rngState = x >>> 0
+    return (rngState >>> 8) / 16777216
+  }
 
   // Grapple
   const cables: Cable[] = []
@@ -659,32 +1208,198 @@ export async function createCombatTools(
     if (saberIgnited) audio?.saberUpdate?.(saberTip / 10, 0, false, pos)
   }
 
-  // ── Ranged ──
+  // ── Ranged & Tactical Firearms (#863) ──
   const muzzleOf = (from: Vec3, dir: Vec3, kind: ToolName, h: WeaponHolder | null = holder()): V3 => {
     if (h) return worldFromHand(h, WEAPON_MUZZLE[kind])
     const { fwd, right, up } = eyeFrame(dir)
     return add(add(add(from, mul(fwd, 2.5)), mul(right, 1.2)), mul(up, -1.0))
   }
 
-  const fireRifle = (from: Vec3, dir: Vec3) => {
+  const resetFirearmRecoil = (st: FirearmRuntime) => {
+    st.recoilIndex = 0
+    st.recoilPitchDeg = 0
+    st.recoilYawDeg = 0
+    st.recoilHoldTimer = 0
+    st.fireInaccuracyRad = 0
+  }
+
+  const telemetryOf = (activeTool: ToolName | null): WeaponTelemetry | null => {
+    const fid = firearmIdOf(activeTool)
+    if (!fid) return null
+    const spec = WEAPONS[fid]
+    const st = firearmStateOf(fid)
+    const hasScope = spec.zoomFactors.length > 1
+    const zoomStage: ZoomStage = hasScope ? st.zoomStage : 0
+    const zoomFactor = spec.zoomFactors[zoomStage] ?? 1
+    const inacc = computeWeaponInaccuracy(spec, {
+      moveSpeed: movement.speed,
+      airborne: movement.airborne,
+      crouching: movement.crouching,
+      scoped: zoomStage > 0,
+      fireInaccuracyRad: st.fireInaccuracyRad,
+    })
+    const reloadProgress = st.reloading && spec.reloadSec > 0
+      ? clamp(1 - st.reloadTimer / spec.reloadSec, 0, 1)
+      : 0
+    const boltProgress = st.boltTimer > 0 && spec.boltSec > 0
+      ? clamp(1 - st.boltTimer / spec.boltSec, 0, 1)
+      : 0
+    return {
+      weaponName: spec.name,
+      weaponId: fid,
+      active: true,
+      spreadRad: inacc.spreadRad,
+      moveSpeed: movement.speed,
+      accurateThreshold: inacc.accurateThreshold,
+      maxMoveSpeed: inacc.maxMoveSpeed,
+      accurate: inacc.accurate,
+      recoilDeg: [st.recoilPitchDeg, st.recoilYawDeg],
+      recoilPitchDeg: st.recoilPitchDeg * spec.viewKickScale,
+      recoilYawDeg: st.recoilYawDeg * spec.viewKickScale,
+      recoilIndex: Math.round(st.recoilIndex),
+      mag: st.mag,
+      magSize: spec.magSize,
+      reserve: st.reserve,
+      reloading: st.reloading,
+      reloadProgress,
+      boltProgress,
+      hasScope,
+      zoomStage,
+      zoomFactor,
+    }
+  }
+
+  const startReload = (): boolean => {
+    const fid = firearmIdOf(tool)
+    if (!fid) return false
+    const spec = WEAPONS[fid]
+    const st = firearmStateOf(fid)
+    if (st.reloading || st.mag >= spec.magSize || st.reserve <= 0) return false
+    st.reloading = true
+    st.reloadTimer = spec.reloadSec
+    st.boltTimer = 0
+    st.pendingBoltZoom = 0
+    st.zoomStage = 0
+    const muzzle = muzzleOf(eye, aim, tool ?? fid)
+    audio?.reload?.({ at: muzzle, weapon: fid })
+    return true
+  }
+
+  const cycleZoom = (): ZoomStage => {
+    const fid = firearmIdOf(tool)
+    if (!fid) return 0
+    const spec = WEAPONS[fid]
+    if (spec.zoomFactors.length <= 1) return 0
+    const st = firearmStateOf(fid)
+    if (st.reloading || st.boltTimer > 0) return st.zoomStage
+    const next = ((st.zoomStage + 1) % spec.zoomFactors.length) as ZoomStage
+    st.zoomStage = next
+    st.pendingBoltZoom = 0
+    audio?.awpZoom?.({ stage: next })
+    return next
+  }
+
+  const fireFirearm = (fid: FirearmId, from: Vec3, dir: Vec3, directCall = false, cadenceRem = 0): boolean => {
+    const spec = WEAPONS[fid]
+    const st = firearmStateOf(fid)
+    const activeKind: ToolName = tool === 'rifle' && fid === 'ak47' ? 'rifle' : fid
     const d = unit(dir)
     const h = holder()
-    const muzzle = muzzleOf(from, d, 'rifle', h)
+    const muzzle = muzzleOf(from, d, activeKind, h)
+
+    if (!directCall) {
+      if (st.reloading || st.boltTimer > 0 || st.cooldown > 0) return false
+      if (st.mag <= 0) {
+        if (now - st.lastDryFireAt >= 0.2) {
+          st.lastDryFireAt = now
+          audio?.dryFire?.({ at: muzzle })
+        }
+        return false
+      }
+    } else if (st.mag <= 0) {
+      // Direct `fireRifle` helper still clicks dry when mag is empty.
+      if (now - st.lastDryFireAt >= 0.2) {
+        st.lastDryFireAt = now
+        audio?.dryFire?.({ at: muzzle })
+      }
+      return false
+    }
+
+    const scoped = spec.zoomFactors.length > 1 && st.zoomStage > 0
+    const inacc = computeWeaponInaccuracy(spec, {
+      moveSpeed: movement.speed,
+      airborne: movement.airborne,
+      crouching: movement.crouching,
+      scoped,
+      fireInaccuracyRad: st.fireInaccuracyRad,
+    })
+
+    let spreadPitchDeg = 0
+    let spreadYawDeg = 0
+    if (spreadEnabled && inacc.spreadRad > 0) {
+      const r = Math.sqrt(nextRand()) * inacc.spreadRad * (180 / Math.PI)
+      const theta = nextRand() * Math.PI * 2
+      spreadYawDeg = Math.cos(theta) * r
+      spreadPitchDeg = Math.sin(theta) * r
+    }
+
+    const shotIdx = Math.min(spec.sprayPattern.length - 1, Math.max(0, Math.round(st.recoilIndex)))
+    const shotPitchDeg = st.recoilPitchDeg + spreadPitchDeg
+    const shotYawDeg = st.recoilYawDeg + spreadYawDeg
+    const aimOffsetDir = applyAngularOffset(d, shotPitchDeg, shotYawDeg)
+
     shots++
-    lastFireTool = 'rifle'
+    st.mag = Math.max(0, st.mag - 1)
+    lastFireTool = activeKind
     lastFireAt = now
-    // The eye's ray finds what the crosshair is on; the round flies from the character's rifle muzzle to it.
-    const aimRes = resolveAim(from, d, RIFLE_RANGE, h)
-    const shotDir = h ? unit(sub(aimRes.target, muzzle), d) : d
+
+    // The eye's ray (with angular recoil & spread applied) finds where the round lands; the bullet
+    // flies from the character's voxel muzzle straight to that world point.
+    const aimRes = resolveAim(from, aimOffsetDir, spec.range, h)
+    const shotDir = h ? unit(sub(aimRes.target, muzzle), aimOffsetDir) : aimOffsetDir
     const muzzleHit = h ? (cb.raycast?.(muzzle, shotDir, len(sub(aimRes.target, muzzle)) + 1) ?? aimRes.hit) : aimRes.hit
     const end = muzzleHit ? [...muzzleHit.pos] as V3 : aimRes.target
-    cb.ballisticsFire?.(1, muzzle, shotDir)
-    audio?.bulletCrack?.({ at: muzzle, speed: BULLET_SPEED / 10 })
-    flashes.push({ at: muzzle, born: now, life: 0.04, radius: 0.45, color: [3, 2.1, 0.8] })
+
+    cb.ballisticsFire?.(spec.ballisticCaliber, muzzle, shotDir)
+    if (activeKind === 'rifle') {
+      audio?.bulletCrack?.({ at: muzzle, speed: spec.muzzleSpeed / 10 })
+      audio?.ak47?.({ at: muzzle, crack: false })
+    } else {
+      audio?.[spec.soundCue]?.({ at: muzzle })
+    }
+    flashes.push({ at: muzzle, born: now, life: 0.045, radius: spec.flashRadius, color: spec.flashColor })
     const path = sub(end, muzzle)
-    tracers.push({ a: muzzle, b: end, born: now, speed: BULLET_SPEED, life: len(path) / BULLET_SPEED + 0.09, ricochet: false })
-    if (!muzzleHit) return
-    sparksOf(muzzleHit.pos, muzzleHit.normal, 10, [1, 0.75, 0.4], 50)
+    tracers.push({ a: muzzle, b: end, born: now, speed: spec.muzzleSpeed, life: len(path) / spec.muzzleSpeed + 0.09, ricochet: false })
+
+    // Advance recoil table & bloom for the next shot.
+    const nextIdx = Math.min(spec.sprayPattern.length - 1, shotIdx + 1)
+    const [nextPitch, nextYaw] = sampleRecoilPattern(spec, nextIdx)
+    st.recoilIndex = Math.min(spec.sprayPattern.length, shotIdx + 1)
+    st.recoilPitchDeg = nextPitch
+    st.recoilYawDeg = nextYaw
+    st.fireInaccuracyRad = Math.min(spec.maxFireInaccuracyRad, st.fireInaccuracyRad + spec.fireInaccuracyRad)
+
+    const cycle = 60 / spec.rpm
+    st.cooldown = Math.max(0, Math.max(cycle, spec.boltSec) + cadenceRem)
+    st.recoilHoldTimer = spec.fireMode === 'auto' ? cycle + 0.03 : Math.min(0.08, cycle * 0.4)
+
+    if (spec.boltSec > 0) {
+      st.boltTimer = spec.boltSec
+      if (st.zoomStage > 0) {
+        st.pendingBoltZoom = st.zoomStage
+        st.zoomStage = 0
+      }
+      audio?.awpBolt?.({ at: muzzle, after: 0.28 })
+    }
+
+    if (!muzzleHit) return true
+    sparksOf(muzzleHit.pos, muzzleHit.normal, spec.impactCaliber >= 2 ? 16 : 10, [1, 0.75, 0.4], 50)
+    if (muzzleHit.npcSeed === undefined || !cb.ballisticsFire) {
+      audio?.bulletImpact?.(
+        muzzleHit.material ?? (muzzleHit.npcSeed !== undefined ? 'flesh' : muzzleHit.car ? 'steel' : muzzleHit.mirror ? 'glass' : muzzleHit.hard ? 'steel' : 'concrete'),
+        { at: muzzleHit.pos, dist: muzzleHit.dist, caliber: spec.impactCaliber },
+      )
+    }
     const along = unit(path)
     const grazing = Math.abs(dot(along, muzzleHit.normal)) < 0.35
     if (muzzleHit.hard && grazing) {
@@ -692,8 +1407,71 @@ export async function createCombatTools(
       const out = unit(add(reflect(along, muzzleHit.normal), mul(muzzleHit.normal, 0.08)))
       const again = cb.raycast?.(add(muzzleHit.pos, mul(muzzleHit.normal, 0.2)), out, 600) ?? null
       const rEnd = again ? [...again.pos] as V3 : add(muzzleHit.pos, mul(out, 600))
-      tracers.push({ a: [...muzzleHit.pos] as V3, b: rEnd, born: now + len(path) / BULLET_SPEED, speed: BULLET_SPEED * 0.7, life: len(sub(rEnd, muzzleHit.pos)) / (BULLET_SPEED * 0.7) + 0.09, ricochet: true })
+      tracers.push({ a: [...muzzleHit.pos] as V3, b: rEnd, born: now + len(path) / spec.muzzleSpeed, speed: spec.muzzleSpeed * 0.7, life: len(sub(rEnd, muzzleHit.pos)) / (spec.muzzleSpeed * 0.7) + 0.09, ricochet: true })
       audio?.ricochet?.({ at: muzzleHit.pos })
+    }
+    return true
+  }
+
+  const fireRifle = (from: Vec3, dir: Vec3) => {
+    const fid = firearmIdOf(tool) ?? 'ak47'
+    fireFirearm(fid, from, dir, true)
+  }
+
+  const updateFirearms = (step: number) => {
+    const activeFid = firearmIdOf(tool)
+    for (const fid of FIREARM_IDS) {
+      const spec = WEAPONS[fid]
+      const st = firearmStateOf(fid)
+      if (st.reloading) {
+        st.reloadTimer -= step
+        if (st.reloadTimer <= 0) {
+          const need = Math.min(spec.magSize - st.mag, st.reserve)
+          st.mag += need
+          st.reserve -= need
+          st.reloading = false
+          st.reloadTimer = 0
+        }
+      }
+      if (st.boltTimer > 0) {
+        st.boltTimer = Math.max(0, st.boltTimer - step)
+        if (st.boltTimer === 0 && st.pendingBoltZoom > 0) {
+          if (fid === activeFid) st.zoomStage = st.pendingBoltZoom
+          st.pendingBoltZoom = 0
+        }
+      }
+      if (st.cooldown > 0) st.cooldown -= step
+      if (st.recoilHoldTimer > 0) {
+        st.recoilHoldTimer = Math.max(0, st.recoilHoldTimer - step)
+        // Fire inaccuracy still recovers gently on semi-auto between shots while recoil index holds briefly.
+        if (spec.fireMode !== 'auto') {
+          const rec = movement.crouching && !movement.airborne ? spec.recoveryCrouchSec : spec.recoveryStandSec
+          st.fireInaccuracyRad *= Math.exp(-step / rec)
+          if (st.fireInaccuracyRad < 1e-5) st.fireInaccuracyRad = 0
+        }
+      } else {
+        const rec = movement.crouching && !movement.airborne ? spec.recoveryCrouchSec : spec.recoveryStandSec
+        const decay = Math.exp(-step / rec)
+        st.recoilPitchDeg *= decay
+        st.recoilYawDeg *= decay
+        st.recoilIndex *= decay
+        st.fireInaccuracyRad *= decay
+        if (Math.abs(st.recoilPitchDeg) < 1e-3) st.recoilPitchDeg = 0
+        if (Math.abs(st.recoilYawDeg) < 1e-3) st.recoilYawDeg = 0
+        if (st.recoilIndex < 0.02) st.recoilIndex = 0
+        if (st.fireInaccuracyRad < 1e-5) st.fireInaccuracyRad = 0
+      }
+    }
+    if (activeFid && triggerHeld && tool !== 'rifle') {
+      const spec = WEAPONS[activeFid]
+      const st = firearmStateOf(activeFid)
+      if (spec.fireMode === 'auto' && !st.reloading && st.boltTimer <= 0) {
+        let guard = 0
+        while (st.cooldown <= 0 && guard++ < 4) {
+          const rem = Math.max(-0.05, st.cooldown)
+          if (!fireFirearm(activeFid, eye, aim, false, rem)) break
+        }
+      }
     }
   }
 
@@ -711,12 +1489,14 @@ export async function createCombatTools(
     const hit = cb.raycast?.(muzzle, shotDir, range) ?? null
     const hitAt = now + (hit ? hit.dist : range) / ROCKET_SPEED
     rockets.push({ origin: muzzle, pos: muzzle, dir: shotDir, born: now, hitAt, hit, trail: [muzzle] })
+    audio?.rocketLaunch?.({ at: muzzle })
     flashes.push({ at: muzzle, born: now, life: 0.07, radius: 0.8, color: [3, 1.8, 0.6] })
   }
 
   const detonate = (r: Rocket, at: V3) => {
     blasts++
     cb.shockwaveBlast?.(at, ROCKET_RADIUS, ROCKET_PRESSURE, 24)
+    if (r.hit) cb.onRocketHit?.(r.hit, r.dir)
     audio?.shockwaveBoom?.({ at, radius: ROCKET_RADIUS / 10, force: 1 })
     // A brief flash only: the fireball and smoke are the host's (shockwaveBlast and its puffs).
     flashes.push({ at, born: now, life: 0.18, radius: ROCKET_RADIUS * 0.3, color: [6, 3.4, 0.9] })
@@ -1362,6 +2142,7 @@ export async function createCombatTools(
     now += step
     eye = [at[0], at[1], at[2]]
     aim = unit(dir)
+    updateFirearms(step)
     updateSaber(step)
     if (tool !== 'saber' && melee && glow.length) {
       // Kerfs cut before the saber was put away still cool.
@@ -1612,6 +2393,9 @@ export async function createCombatTools(
       swingT = -1
       side = -swingSide
     }
+    const fid = firearmIdOf(tool)
+    const fst = fid ? firearmStateOf(fid) : null
+    const fspec = fid ? WEAPONS[fid] : null
     return {
       tool,
       now: tNow,
@@ -1624,6 +2408,11 @@ export async function createCombatTools(
       laserFiring: laserHeld,
       lastFireTool,
       lastFireAge: lastFireTool ? Math.max(0, tNow - lastFireAt) : Infinity,
+      crouching: movement.crouching,
+      reloading: fst?.reloading ?? false,
+      reloadProgress: fst && fspec && fst.reloading && fspec.reloadSec > 0 ? clamp(1 - fst.reloadTimer / fspec.reloadSec, 0, 1) : 0,
+      boltProgress: fst && fspec && fst.boltTimer > 0 && fspec.boltSec > 0 ? clamp(1 - fst.boltTimer / fspec.boltSec, 0, 1) : 0,
+      zoomStage: fst?.zoomStage ?? 0,
     }
   }
 
@@ -1631,6 +2420,7 @@ export async function createCombatTools(
     tool,
     saber: { id: saberId, physics: !!melee, ignited: saberIgnited, extension: saberExt, tipSpeed: saberTip, swinging: swingAt >= 0, carved: carvedCount, clashes },
     rifle: { shots, tracers: tracers.filter((t) => !t.ricochet).length, ricochets },
+    firearm: telemetryOf(tool),
     rocket: { fired: rocketsFired, inFlight: rockets.length, blasts },
     laser: { firing: laserHeld, segments: laserSegs.length, reflections: laserReflections },
     grapple: { phase: pending ? 'anchored' : 'idle', cables: cables.length, refused, pending: pending ? pending.pos : null, winch: reelSpeed },
@@ -1653,6 +2443,17 @@ export async function createCombatTools(
     get tool() { return tool },
     select(next) {
       if (next === tool) return
+      const prevFid = firearmIdOf(tool)
+      if (prevFid) {
+        const pst = firearmStateOf(prevFid)
+        // Switching away cancels an in-progress reload, drops scope zoom, and releases trigger.
+        pst.reloading = false
+        pst.reloadTimer = 0
+        pst.zoomStage = 0
+        pst.pendingBoltZoom = 0
+      }
+      triggerHeld = false
+      semiFired = false
       if (tool === 'laser') stopLaser()
       if (tool === 'saber' && next !== 'saber') {
         if (saberIgnited) ignite(false)
@@ -1666,16 +2467,38 @@ export async function createCombatTools(
       }
       if (tool === 'grapple') pending = null
       tool = next
+      const nextFid = firearmIdOf(next)
+      if (nextFid) {
+        const nst = firearmStateOf(nextFid)
+        nst.zoomStage = 0
+        nst.pendingBoltZoom = 0
+        resetFirearmRecoil(nst)
+      }
     },
     primary(at, dir, down) {
       if (!tool) return
+      eye = [at[0], at[1], at[2]]
+      aim = unit(dir)
+      const fid = firearmIdOf(tool)
+      if (fid) {
+        if (!down) {
+          triggerHeld = false
+          semiFired = false
+          return
+        }
+        triggerHeld = true
+        const spec = WEAPONS[fid]
+        if (spec.fireMode !== 'auto' && semiFired) return
+        fireFirearm(fid, at, dir, false, 0)
+        if (spec.fireMode !== 'auto') semiFired = true
+        return
+      }
       switch (tool) {
         case 'saber':
           if (!down) return
           if (!saberIgnited) ignite(true)
           if (swingAt < 0) swingAt = now
           return
-        case 'rifle': if (down) fireRifle(at, dir); return
         case 'rocket': if (down) fireRocket(at, dir); return
         case 'laser': if (down) fireLaser(at, dir, 1 / 60); else stopLaser(); return
         case 'grapple': if (down) grappleClick(at, dir); return
@@ -1684,14 +2507,35 @@ export async function createCombatTools(
     },
     secondary(at, dir) {
       void at; void dir
+      const fid = firearmIdOf(tool)
+      if (fid && WEAPONS[fid].zoomFactors.length > 1) {
+        cycleZoom()
+        return
+      }
       if (tool === 'saber') ignite()
       else if (tool === 'grapple') pending = null
       else if (tool === 'tennis' && court) court.resetMatch('near')
     },
+    reload: startReload,
+    cycleZoom,
+    setMovement(sample) {
+      if (typeof sample.speed === 'number' && Number.isFinite(sample.speed)) movement.speed = Math.max(0, sample.speed)
+      if (typeof sample.airborne === 'boolean') movement.airborne = sample.airborne
+      if (typeof sample.crouching === 'boolean') movement.crouching = sample.crouching
+    },
+    telemetry: () => telemetryOf(tool),
     reel,
     ignite,
     swing() { if (swingAt < 0) swingAt = now },
     fireRifle,
+    addTracer(from, to, opts) {
+      const a: V3 = [from[0], from[1], from[2]]
+      const b: V3 = [to[0], to[1], to[2]]
+      const speed = opts?.speed ?? BULLET_SPEED * 0.72
+      const dist = len(sub(b, a))
+      if (dist < 0.5) return
+      tracers.push({ a, b, born: now, speed, life: dist / speed + 0.09, ricochet: !!opts?.ricochet })
+    },
     fireRocket,
     fireLaser,
     stopLaser,
@@ -1730,6 +2574,9 @@ export async function createCombatTools(
       swingAt = -1
       lastBlade = null
       lastBladeDir = null
+      triggerHeld = false
+      semiFired = false
+      for (const fid of FIREARM_IDS) firearms.set(fid, makeFirearmRuntime(WEAPONS[fid]))
     },
     state,
     destroy() {

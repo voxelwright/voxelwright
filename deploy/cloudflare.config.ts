@@ -44,6 +44,7 @@ export default defineConfig(({ mode }) => {
   }
   const world = mode === "world";
   const negotiate = !world && site.negotiateMarkdown;
+  const feedbackR2 = process.env.FEEDBACK_R2 === "on" || process.env.FEEDBACK_STORAGE === "on";
   return {
     worker: {
       name: world ? "voxelwright" : "zahynailo",
@@ -52,17 +53,34 @@ export default defineConfig(({ mode }) => {
       // Each Worker answers only at its own domains: no *.workers.dev copy without the zones' rules in front.
       workersDev: false,
       // Each target binds apex and www. Both zones redirect www to the apex; zahynailo.dev also redirects old realm query links.
-      domains: world ? ["voxelwright.world", "www.voxelwright.world"] : ["zahynailo.dev", "www.zahynailo.dev"],
+      // voxelwright.world 301-redirects to voxels.world, so keep all four bound so triggers stay intact.
+      domains: world
+        ? ["voxels.world", "www.voxels.world", "voxelwright.world", "www.voxelwright.world"]
+        : ["zahynailo.dev", "www.zahynailo.dev"],
       assets: {
         htmlHandling: "auto-trailing-slash",
         notFoundHandling: "404-page",
         // Only the world target (or zahynailo.dev with negotiateMarkdown: true) runs Worker code (each call counts
         // against the Free plan's 100,000 requests a day).
-        // /releases/ is the city's pinned release; /bay/ the road's marks and landmarks; /weather San Francisco's weather now.
-        ...(world ? { runWorkerFirst: ["/releases/*", "/bay/*", "/weather"] } : negotiate ? { runWorkerFirst: PAGE_ROUTE_PATTERNS } : {}),
+        // /releases/ is the city's pinned release; /bay/ the road's marks and landmarks; /weather San Francisco's weather now;
+        // /api/feedback & /api/admin/* community pin-reporting and Access-gated hotspot triage.
+        ...(world ? { runWorkerFirst: ["/releases/*", "/bay/*", "/weather", "/api/feedback", "/api/admin/*"] } : negotiate ? { runWorkerFirst: PAGE_ROUTE_PATTERNS } : {}),
       },
       // With negotiateMarkdown off, zahynailo.dev is assets-only: no Worker code runs and static assets never count against Worker requests.
-      ...(world ? { entrypoint: "./world-worker.mjs", env: { ASSETS: bindings.assets() } } : negotiate ? { entrypoint: "../site/src/worker.mjs", env: { ASSETS: bindings.assets() } } : {}),
+      ...(world
+        ? {
+            entrypoint: "./world-worker.mjs",
+            env: {
+              ASSETS: bindings.assets(),
+              FEEDBACK_DB: bindings.d1({ id: "3b394a2f-5733-4822-bc01-3be5bfc7e57d", name: "voxelwright-feedback" }),
+              AI: bindings.ai(),
+              // R2 requires one-time Dashboard activation on the Cloudflare account; enable FEEDBACK_R2=on once active.
+              ...(feedbackR2 ? { FEEDBACK_R2: bindings.r2({ name: "voxelwright-feedback" }) } : {}),
+            },
+          }
+        : negotiate
+          ? { entrypoint: "../site/src/worker.mjs", env: { ASSETS: bindings.assets() } }
+          : {}),
     },
   };
 });

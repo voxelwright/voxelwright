@@ -1,0 +1,1040 @@
+// Community pin-reporting storage & async Jev classification for voxelwright.world.
+// Writes raw gzipped traces + screenshots to R2 and metadata/hotspots to D1 in parallel so
+// `POST /api/feedback` returns `202 Accepted` quickly (<30 ms at the edge), then runs the
+// async Jev JSON classifier inside `ctx.waitUntil(...)` keyed by `(city_id, grid_cell)`.
+
+import {
+  classifyFeedbackWithJev,
+  JEV_BUCKETS,
+  JEV_PIPELINE_SYSTEMS,
+  JEV_SEVERITIES,
+  sanitizeUntrustedText,
+  SEVERITY_RANK,
+} from './jev-classifier.mjs'
+
+export const FEEDBACK_BODY_MAX_BYTES = 5 * 1024 * 1024
+export const FEEDBACK_TRACE_MAX_BYTES = 2 * 1024 * 1024
+export const FEEDBACK_SHOT_MAX_BYTES = 2 * 1024 * 1024
+export const FEEDBACK_CONTEXT_MAX_BYTES = 8192
+export const GRID_CELL_SIZE_CELLS = 250 // 25 m grid cell (1 cell = 10 cm)
+export const VALID_HOTSPOT_STATUSES = new Set(['open', 'promoted', 'resolved', 'ignored'])
+
+const SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS feedback_reports (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    city_id TEXT NOT NULL,
+    grid_cell TEXT NOT NULL,
+    category TEXT NOT NULL,
+    message TEXT NOT NULL,
+    pin_u REAL,
+    pin_v REAL,
+    cell_x INTEGER,
+    cell_y INTEGER,
+    cell_z INTEGER,
+    lat REAL,
+    lon REAL,
+    tile TEXT,
+    street TEXT,
+    release_sha TEXT,
+    build TEXT,
+    r2_trace_key TEXT,
+    r2_shot_key TEXT,
+    trace_bytes INTEGER NOT NULL DEFAULT 0,
+    shot_bytes INTEGER NOT NULL DEFAULT 0,
+    context_json TEXT,
+    bucket TEXT,
+    pipeline_system TEXT,
+    canonical_issue TEXT,
+    severity TEXT,
+    classifier_status TEXT NOT NULL DEFAULT 'pending',
+    classified_at TEXT,
+    trust_level TEXT NOT NULL DEFAULT 'untrusted'
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_feedback_city_cell ON feedback_reports (city_id, grid_cell, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback_reports (created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS feedback_hotspots (
+    city_id TEXT NOT NULL,
+    grid_cell TEXT NOT NULL,
+    report_count INTEGER NOT NULL DEFAULT 1,
+    max_severity_rank INTEGER NOT NULL DEFAULT 1,
+    max_severity TEXT NOT NULL DEFAULT 'low',
+    top_bucket TEXT NOT NULL DEFAULT 'other',
+    top_pipeline_system TEXT NOT NULL DEFAULT 'other',
+    top_canonical_issue TEXT NOT NULL DEFAULT '',
+    sample_lat REAL,
+    sample_lon REAL,
+    sample_tile TEXT,
+    sample_street TEXT,
+    last_report_id TEXT NOT NULL,
+    last_report_at TEXT NOT NULL,
+    latest_shot_key TEXT,
+    latest_trace_key TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    github_issue_number INTEGER,
+    resolved_release TEXT,
+    resolved_at TEXT,
+    trust_level TEXT NOT NULL DEFAULT 'untrusted',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (city_id, grid_cell)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_hotspots_rank ON feedback_hotspots (city_id, max_severity_rank DESC, report_count DESC, last_report_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_hotspots_status ON feedback_hotspots (status, city_id, max_severity_rank DESC, report_count DESC)`,
+]
+
+const VALID_CATEGORIES = new Set(['spot', 'bug', 'feature', 'building', 'stuck', 'vehicle', 'perf', 'other'])
+
+let schemaInitialized = false
+
+export async function ensureFeedbackSchema(db) {
+  await db.batch(SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)))
+  schemaInitialized = true
+}
+
+async function withSchema(db, fn) {
+  try {
+    return await fn()
+  } catch (err) {
+    const msg = String(err?.message ?? err ?? '')
+    if (!/no such table/i.test(msg)) throw err
+    await ensureFeedbackSchema(db)
+    return await fn()
+  }
+}
+
+export function resetSchemaCacheForTests() {
+  schemaInitialized = false
+}
+
+function cleanSlug(raw, max = 40, fallback = 'sf') {
+  const s = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_:-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, max)
+  return s || fallback
+}
+
+function makeReportId(now = new Date()) {
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z').replace('T', '-')
+  const bytes = new Uint8Array(4)
+  crypto.getRandomValues(bytes)
+  let hex = ''
+  for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0')
+  return `fb-${stamp}-${hex}`
+}
+
+/** Resolves `(city_id, grid_cell)` and spatial metadata from a feedback payload/metadata object. */
+export function deriveCityAndCell(meta) {
+  const rawCity =
+    meta?.city_id ??
+    meta?.cityId ??
+    meta?.meta?.city_id ??
+    meta?.meta?.localRealm ??
+    (meta?.meta?.bay === false ? 'default' : 'sf')
+  const city_id = cleanSlug(rawCity, 40, 'sf')
+
+  const pickCell = Array.isArray(meta?.pick?.cell) && meta.pick.cell.length >= 3 ? meta.pick.cell : null
+  const lastKf = Array.isArray(meta?.keyframes) && meta.keyframes.length ? meta.keyframes[meta.keyframes.length - 1] : null
+  const poseCell =
+    Array.isArray(lastKf?.pose) && lastKf.pose.length >= 3
+      ? [Math.round(lastKf.pose[0] * 10), Math.round(lastKf.pose[1] * 10), Math.round(lastKf.pose[2] * 10)]
+      : null
+  const cell = pickCell ?? (Array.isArray(meta?.cell) && meta.cell.length >= 3 ? meta.cell : null) ?? lastKf?.foot?.at ?? lastKf?.ride?.at ?? poseCell
+
+  let cell_x = null
+  let cell_y = null
+  let cell_z = null
+  if (Array.isArray(cell) && cell.length >= 3 && cell.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+    cell_x = Math.round(cell[0])
+    cell_y = Math.round(cell[1])
+    cell_z = Math.round(cell[2])
+  }
+
+  let grid_cell = typeof meta?.grid_cell === 'string' && meta.grid_cell.trim() ? cleanSlug(meta.grid_cell, 48, '') : ''
+  if (!grid_cell) {
+    if (cell_x !== null && cell_z !== null) {
+      grid_cell = `${Math.floor(cell_x / GRID_CELL_SIZE_CELLS)}_${Math.floor(cell_z / GRID_CELL_SIZE_CELLS)}`
+    } else if (typeof meta?.pick?.geo?.tile === 'string' && meta.pick.geo.tile.trim()) {
+      grid_cell = cleanSlug(meta.pick.geo.tile, 48, 'global')
+    } else {
+      grid_cell = 'global'
+    }
+  }
+
+  const latLon = meta?.pick?.geo?.latLon ?? meta?.latLon
+  const lat = Array.isArray(latLon) && typeof latLon[0] === 'number' && Number.isFinite(latLon[0]) ? latLon[0] : null
+  const lon = Array.isArray(latLon) && typeof latLon[1] === 'number' && Number.isFinite(latLon[1]) ? latLon[1] : null
+  const tile = sanitizeUntrustedText(meta?.pick?.geo?.tile ?? meta?.tile ?? '', 40) || null
+  const street = sanitizeUntrustedText(meta?.pick?.geo?.street ?? meta?.street ?? '', 100) || null
+  const release_sha = sanitizeUntrustedText(meta?.meta?.release ?? meta?.release ?? '', 64) || null
+  const build = sanitizeUntrustedText(meta?.meta?.build ?? meta?.build ?? '', 40) || null
+
+  return { city_id, grid_cell, cell_x, cell_y, cell_z, lat, lon, tile, street, release_sha, build }
+}
+
+function decodeDataUrlImage(raw) {
+  if (typeof raw !== 'string') return null
+  const m = /^data:image\/(jpeg|webp|png);base64,([A-Za-z0-9+/=]+)$/.exec(raw)
+  if (!m) return null
+  const bin = atob(m[2])
+  if (bin.length < 32 || bin.length > FEEDBACK_SHOT_MAX_BYTES) return null
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  const ext = m[1] === 'jpeg' ? 'jpg' : m[1]
+  return { bytes, contentType: `image/${m[1]}`, ext }
+}
+
+function imageExtFromType(contentType = '', filename = '') {
+  const ct = String(contentType).toLowerCase()
+  if (ct.includes('webp') || filename.endsWith('.webp')) return { contentType: 'image/webp', ext: 'webp' }
+  if (ct.includes('png') || filename.endsWith('.png')) return { contentType: 'image/png', ext: 'png' }
+  return { contentType: 'image/jpeg', ext: 'jpg' }
+}
+
+async function parseSubmission(request) {
+  const cl = Number(request.headers.get('content-length') || '0')
+  if (Number.isFinite(cl) && cl > FEEDBACK_BODY_MAX_BYTES) {
+    return { ok: false, status: 413, error: 'Payload too large' }
+  }
+  const contentType = (request.headers.get('content-type') || '').toLowerCase()
+
+  if (contentType.includes('multipart/form-data')) {
+    let form
+    try {
+      form = await request.formData()
+    } catch {
+      return { ok: false, status: 400, error: 'Malformed multipart/form-data body' }
+    }
+    const metaField = form.get('meta')
+    if (typeof metaField !== 'string' && !(metaField instanceof Blob)) {
+      return { ok: false, status: 400, error: 'Missing meta field' }
+    }
+    let meta
+    try {
+      const rawText = typeof metaField === 'string' ? metaField : await metaField.text()
+      meta = JSON.parse(rawText)
+    } catch {
+      return { ok: false, status: 400, error: 'Malformed meta JSON' }
+    }
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+      return { ok: false, status: 400, error: 'meta must be a JSON object' }
+    }
+
+    let traceBlob = null
+    const traceField = form.get('trace')
+    if (traceField instanceof Blob) {
+      if (traceField.size > FEEDBACK_TRACE_MAX_BYTES) {
+        return { ok: false, status: 413, error: 'Trace exceeds 2 MiB limit' }
+      }
+      if (traceField.size > 0) {
+        const bytes = new Uint8Array(await traceField.arrayBuffer())
+        const isGzip = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b
+        traceBlob = {
+          bytes,
+          contentType: isGzip ? 'application/json' : (traceField.type || 'application/json'),
+          contentEncoding: isGzip ? 'gzip' : null,
+          ext: isGzip ? 'trace.json.gz' : 'trace.json',
+        }
+      }
+    }
+
+    let shotBlob = null
+    const shotField = form.get('screenshot')
+    if (shotField instanceof Blob && shotField.size > 0) {
+      if (shotField.size > FEEDBACK_SHOT_MAX_BYTES) {
+        return { ok: false, status: 413, error: 'Screenshot exceeds 2 MiB limit' }
+      }
+      const { contentType: shotType, ext } = imageExtFromType(shotField.type, shotField.name || '')
+      shotBlob = {
+        bytes: new Uint8Array(await shotField.arrayBuffer()),
+        contentType: shotType,
+        ext,
+      }
+    }
+
+    return { ok: true, meta, traceBlob, shotBlob }
+  }
+
+  let body
+  try {
+    const text = await request.text()
+    if (text.length > FEEDBACK_BODY_MAX_BYTES) {
+      return { ok: false, status: 413, error: 'Payload too large' }
+    }
+    body = JSON.parse(text)
+  } catch {
+    return { ok: false, status: 400, error: 'Body must be multipart/form-data or JSON' }
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, status: 400, error: 'Body must be a JSON object' }
+  }
+
+  const shotBlob = decodeDataUrlImage(body.screenshot)
+  const cleanJson = { ...body }
+  delete cleanJson.screenshot
+  const traceBytes = new TextEncoder().encode(JSON.stringify(cleanJson))
+  if (traceBytes.byteLength > FEEDBACK_TRACE_MAX_BYTES) {
+    return { ok: false, status: 413, error: 'Trace exceeds 2 MiB limit' }
+  }
+
+  return {
+    ok: true,
+    meta: body,
+    traceBlob: { bytes: traceBytes, contentType: 'application/json', contentEncoding: null, ext: 'trace.json' },
+    shotBlob,
+  }
+}
+
+async function runAsyncClassification({ db, env, id, createdAt, reportContext, spatial, shotKey, traceKey, fetchImpl }) {
+  const { classification, classifier } = await classifyFeedbackWithJev(
+    {
+      city_id: spatial.city_id,
+      grid_cell: spatial.grid_cell,
+      category: reportContext.category,
+      message: reportContext.message,
+      street: spatial.street,
+      tile: spatial.tile,
+      material: reportContext.material,
+      distance_m: reportContext.distance_m,
+      near_vehicle: reportContext.near_vehicle,
+      anomalies: reportContext.anomalies,
+    },
+    env,
+    { fetchImpl },
+  )
+
+  const classifiedAt = new Date().toISOString()
+  const sevRank = SEVERITY_RANK[classification.severity] ?? 1
+  const status = classifier === 'jev' ? 'classified' : 'fallback'
+
+  await withSchema(db, () =>
+    db.batch([
+      db
+        .prepare(
+          `UPDATE feedback_reports
+           SET bucket = ?, pipeline_system = ?, canonical_issue = ?, severity = ?, classifier_status = ?, classified_at = ?
+           WHERE id = ?`,
+        )
+        .bind(
+          classification.bucket,
+          classification.pipeline_system,
+          classification.canonical_issue,
+          classification.severity,
+          status,
+          classifiedAt,
+          id,
+        ),
+      db
+        .prepare(
+          `INSERT INTO feedback_hotspots (
+             city_id, grid_cell, report_count, max_severity_rank, max_severity,
+             top_bucket, top_pipeline_system, top_canonical_issue,
+             sample_lat, sample_lon, sample_tile, sample_street,
+             last_report_id, last_report_at, latest_shot_key, latest_trace_key,
+             trust_level, updated_at
+           ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'untrusted', ?)
+           ON CONFLICT(city_id, grid_cell) DO UPDATE SET
+             max_severity_rank = MAX(feedback_hotspots.max_severity_rank, excluded.max_severity_rank),
+             max_severity = CASE
+               WHEN excluded.max_severity_rank >= feedback_hotspots.max_severity_rank THEN excluded.max_severity
+               ELSE feedback_hotspots.max_severity
+             END,
+             top_bucket = CASE
+               WHEN excluded.max_severity_rank >= feedback_hotspots.max_severity_rank THEN excluded.top_bucket
+               ELSE feedback_hotspots.top_bucket
+             END,
+             top_pipeline_system = CASE
+               WHEN excluded.max_severity_rank >= feedback_hotspots.max_severity_rank THEN excluded.top_pipeline_system
+               ELSE feedback_hotspots.top_pipeline_system
+             END,
+             top_canonical_issue = CASE
+               WHEN excluded.max_severity_rank >= feedback_hotspots.max_severity_rank OR feedback_hotspots.top_canonical_issue = '' THEN excluded.top_canonical_issue
+               ELSE feedback_hotspots.top_canonical_issue
+             END,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(
+          spatial.city_id,
+          spatial.grid_cell,
+          sevRank,
+          classification.severity,
+          classification.bucket,
+          classification.pipeline_system,
+          classification.canonical_issue,
+          spatial.lat,
+          spatial.lon,
+          spatial.tile,
+          spatial.street,
+          id,
+          createdAt,
+          shotKey,
+          traceKey,
+          classifiedAt,
+        ),
+    ]),
+  )
+}
+
+const BLOCKED_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
+const SUMMARY_NUM_KEYS = [
+  'durationS', 'frames', 'fpsP50', 'fpsP95', 'worstGapMs', 'stalls',
+  'distanceM', 'blasts', 'crashes', 'nearMisses', 'vehiclesDriven',
+  'anomalyCount', 'criticalCount', 'highCount',
+]
+
+function finiteNum(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 1000) / 1000 : undefined
+}
+
+function finiteNums(arr, maxLen) {
+  if (!Array.isArray(arr) || !arr.length) return undefined
+  const out = []
+  for (let i = 0; i < arr.length && out.length < maxLen; i++) {
+    const n = finiteNum(arr[i])
+    if (n === undefined) return undefined
+    out.push(n)
+  }
+  return out.length ? out : undefined
+}
+
+function cleanKey(raw, max = 32) {
+  return String(raw ?? '').replace(/[^a-zA-Z0-9_-]+/g, '').slice(0, max)
+}
+
+function sanitizeDetailValue(v, allowNested) {
+  if (typeof v === 'number') return finiteNum(v)
+  if (typeof v === 'boolean') return v
+  if (typeof v === 'string') {
+    const s = sanitizeUntrustedText(v, 96)
+    return s || undefined
+  }
+  if (Array.isArray(v)) {
+    return finiteNums(v, 6)
+  }
+  if (allowNested && v && typeof v === 'object') {
+    const sub = {}
+    let count = 0
+    for (const [k, sv] of Object.entries(v)) {
+      if (BLOCKED_KEYS.has(k) || count >= 12) continue
+      const ck = cleanKey(k, 32)
+      if (!ck || BLOCKED_KEYS.has(ck)) continue
+      const cleanVal = sanitizeDetailValue(sv, false)
+      if (cleanVal !== undefined) {
+        sub[ck] = cleanVal
+        count++
+      }
+    }
+    return count > 0 ? sub : undefined
+  }
+  return undefined
+}
+
+function compactAnomaly(raw, { includeDetail = true, allowNested = true } = {}) {
+  if (typeof raw === 'string') return sanitizeUntrustedText(raw, 180)
+  if (!raw || typeof raw !== 'object') return null
+  const out = {}
+  const id = sanitizeUntrustedText(raw.id ?? '', 32)
+  if (id) out.id = id
+  const t = finiteNum(raw.t)
+  if (t !== undefined) out.t = t
+  const at = sanitizeUntrustedText(raw.at ?? '', 32)
+  if (at) out.at = at
+  const kind = sanitizeUntrustedText(raw.kind ?? '', 40)
+  if (kind) out.kind = kind
+  const severity = sanitizeUntrustedText(raw.severity ?? '', 16)
+  if (severity) out.severity = severity
+  const summary = sanitizeUntrustedText(raw.summary ?? '', 160)
+  if (summary) out.summary = summary
+  if (raw.where && typeof raw.where === 'object') {
+    const where = {}
+    const cell = finiteNums(raw.where.cell, 3)
+    if (cell && cell.length === 3) where.cell = cell
+    const tile = sanitizeUntrustedText(raw.where.tile ?? '', 40)
+    if (tile) where.tile = tile
+    const street = sanitizeUntrustedText(raw.where.street ?? '', 100)
+    if (street) where.street = street
+    if (Object.keys(where).length) out.where = where
+  }
+  if (includeDetail && raw.detail && typeof raw.detail === 'object') {
+    const detail = {}
+    let count = 0
+    for (const [k, v] of Object.entries(raw.detail)) {
+      if (BLOCKED_KEYS.has(k) || count >= 16) continue
+      const ck = cleanKey(k, 32)
+      if (!ck || BLOCKED_KEYS.has(ck)) continue
+      const cleanVal = sanitizeDetailValue(v, allowNested)
+      if (cleanVal !== undefined) {
+        detail[ck] = cleanVal
+        count++
+      }
+    }
+    if (count > 0) out.detail = detail
+  }
+  return Object.keys(out).length ? out : null
+}
+
+function compactSummary(raw) {
+  if (!raw || typeof raw !== 'object') return undefined
+  const out = {}
+  for (const key of SUMMARY_NUM_KEYS) {
+    const n = finiteNum(raw[key])
+    if (n !== undefined) out[key] = n
+  }
+  if (raw.anomaliesByKind && typeof raw.anomaliesByKind === 'object') {
+    const kinds = {}
+    let count = 0
+    for (const [k, v] of Object.entries(raw.anomaliesByKind)) {
+      if (BLOCKED_KEYS.has(k) || count >= 16) continue
+      const ck = cleanSlug(k, 40, '')
+      const n = finiteNum(v)
+      if (ck && n !== undefined && n > 0) {
+        kinds[ck] = Math.round(n)
+        count++
+      }
+    }
+    if (count > 0) out.anomaliesByKind = kinds
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function compactClient(rawMeta) {
+  if (!rawMeta || typeof rawMeta !== 'object') return undefined
+  const out = {}
+  const viewport = finiteNums(rawMeta.viewport, 2)
+  if (viewport && viewport.length === 2) out.viewport = viewport.map((n) => Math.round(n))
+  const dpr = finiteNum(rawMeta.dpr)
+  if (dpr !== undefined) out.dpr = dpr
+  const camera = finiteNums(rawMeta.camera, 6)
+  if (camera && camera.length >= 3) out.camera = camera
+  if (rawMeta.settings && typeof rawMeta.settings === 'object') {
+    const s = rawMeta.settings
+    const settings = {}
+    const graphics = sanitizeUntrustedText(s.graphics ?? '', 24)
+    if (graphics) settings.graphics = graphics
+    const hud = sanitizeUntrustedText(s.hud ?? '', 24)
+    if (hud) settings.hud = hud
+    for (const key of ['scale', 'fov', 'hour', 'rain', 'fog']) {
+      const n = finiteNum(s[key])
+      if (n !== undefined) settings[key] = n
+    }
+    if (Object.keys(settings).length) out.settings = settings
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function extractCodeCommit(meta, build) {
+  const explicit = sanitizeUntrustedText(meta?.meta?.commit ?? meta?.commit ?? '', 40)
+  if (/^[0-9a-f]{7,40}$/i.test(explicit)) return explicit.slice(0, 12).toLowerCase()
+  const m = /@([0-9a-f]{7,40})$/i.exec(String(build ?? ''))
+  return m ? m[1].slice(0, 12).toLowerCase() : undefined
+}
+
+export function buildBoundedContextJson(meta, spatial, anomalies) {
+  const pick = meta?.pick && typeof meta.pick === 'object'
+    ? {
+      cell: Array.isArray(meta.pick.cell) ? meta.pick.cell.slice(0, 3) : undefined,
+      ...(typeof meta.pick.material === 'number' && Number.isFinite(meta.pick.material) ? { material: meta.pick.material } : {}),
+      ...(typeof meta.pick.distanceM === 'number' && Number.isFinite(meta.pick.distanceM) ? { distanceM: meta.pick.distanceM } : {}),
+      ...(meta.pick.nearVehicle && typeof meta.pick.nearVehicle === 'object'
+        ? {
+          nearVehicle: {
+            kind: sanitizeUntrustedText(meta.pick.nearVehicle.kind ?? '', 32) || undefined,
+            name: sanitizeUntrustedText(meta.pick.nearVehicle.name ?? '', 48) || undefined,
+            distanceM: typeof meta.pick.nearVehicle.distanceM === 'number' && Number.isFinite(meta.pick.nearVehicle.distanceM)
+              ? meta.pick.nearVehicle.distanceM
+              : undefined,
+          },
+        }
+        : {}),
+      geo: meta.pick.geo && typeof meta.pick.geo === 'object'
+        ? {
+          tile: spatial.tile,
+          street: spatial.street,
+          latLon: spatial.lat !== null && spatial.lon !== null ? [spatial.lat, spatial.lon] : undefined,
+        }
+        : undefined,
+    }
+    : undefined
+
+  const sessionId = sanitizeUntrustedText(meta?.sessionId ?? '', 64) || undefined
+  const commit = extractCodeCommit(meta, spatial.build)
+  const summary = compactSummary(meta?.summary)
+  const client = compactClient(meta?.meta)
+  const recent = Array.isArray(anomalies) ? anomalies.slice(-12) : []
+
+  const core = {
+    version: typeof meta?.version === 'number' ? meta.version : 1,
+    ...(sessionId ? { sessionId } : {}),
+    release: spatial.release_sha,
+    build: spatial.build,
+    ...(commit ? { commit } : {}),
+    bay: meta?.meta?.bay ?? undefined,
+    localRealm: sanitizeUntrustedText(meta?.meta?.localRealm ?? '', 40) || undefined,
+    ...(pick ? { pick } : {}),
+    ...(client ? { client } : {}),
+    ...(summary ? { summary } : {}),
+  }
+
+  const encoder = new TextEncoder()
+  const candidates = [
+    () => ({ ...core, anomalies: recent.map((a) => compactAnomaly(a, { includeDetail: true, allowNested: true })).filter(Boolean) }),
+    () => ({ ...core, anomalies: recent.slice(-8).map((a) => compactAnomaly(a, { includeDetail: true, allowNested: false })).filter(Boolean) }),
+    () => ({ ...core, anomalies: recent.slice(-6).map((a) => compactAnomaly(a, { includeDetail: false, allowNested: false })).filter(Boolean) }),
+    () => ({ ...core, anomalies: [] }),
+    () => ({ version: core.version, release: core.release, build: core.build, ...(commit ? { commit } : {}) }),
+  ]
+  for (const buildCandidate of candidates) {
+    const raw = JSON.stringify(buildCandidate())
+    if (encoder.encode(raw).byteLength <= FEEDBACK_CONTEXT_MAX_BYTES) return raw
+  }
+  return JSON.stringify({ version: core.version, release: core.release, build: core.build })
+}
+
+/**
+ * Handles `POST /api/feedback`:
+ * Validates multipart/JSON payload, writes metadata + hotspot bump to D1 (and trace + screenshot to R2 when bound),
+ * schedules async Jev classification via `ctx.waitUntil`, and returns `202 Accepted` quickly.
+ */
+export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = {}) {
+  const db = env?.FEEDBACK_DB
+  const r2 = env?.FEEDBACK_R2 || null
+  if (!db) {
+    return { status: 503, body: { error: 'Feedback storage is not configured' } }
+  }
+
+  const parsed = await parseSubmission(request)
+  if (!parsed.ok) {
+    return { status: parsed.status, body: { error: parsed.error } }
+  }
+
+  const { meta, traceBlob, shotBlob } = parsed
+  const rawCategory = String(meta?.feedback?.category ?? meta?.category ?? '').trim().toLowerCase()
+  const category = VALID_CATEGORIES.has(rawCategory) ? rawCategory : (rawCategory ? 'other' : '')
+  const message = sanitizeUntrustedText(meta?.feedback?.message ?? meta?.message ?? '', 2000)
+
+  const rawPin = meta?.feedback?.pin ?? meta?.pin
+  const hasPin =
+    Array.isArray(rawPin) &&
+    rawPin.length === 2 &&
+    Number.isFinite(Number(rawPin[0])) &&
+    Number.isFinite(Number(rawPin[1]))
+  const pin_u = hasPin ? Math.max(0, Math.min(1, Math.round(Number(rawPin[0]) * 1000) / 1000)) : null
+  const pin_v = hasPin ? Math.max(0, Math.min(1, Math.round(Number(rawPin[1]) * 1000) / 1000)) : null
+
+  if (!message && !category && !hasPin) {
+    return { status: 400, body: { error: 'Feedback must include a message, category chip, or pin' } }
+  }
+
+  const now = new Date()
+  const createdAt = now.toISOString()
+  const id = makeReportId(now)
+  const spatial = deriveCityAndCell(meta)
+  const datePrefix = createdAt.slice(0, 10)
+  const traceKey = r2 && traceBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${traceBlob.ext}` : null
+  const shotKey = r2 && shotBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${shotBlob.ext}` : null
+
+  const normalizedCategory = category || (hasPin ? 'spot' : 'other')
+  const storedMessage = message || (normalizedCategory === 'spot' ? 'This spot looks wrong' : normalizedCategory === 'bug' ? 'Bug / glitch' : normalizedCategory === 'feature' ? 'Request a place / feature' : 'Pinned spot')
+  const anomalies = Array.isArray(meta?.anomalies) ? meta.anomalies.slice(-12) : []
+  const contextJson = buildBoundedContextJson(meta, spatial, anomalies)
+
+  const r2Meta = {
+    cityId: spatial.city_id,
+    gridCell: spatial.grid_cell,
+    trustLevel: 'untrusted',
+  }
+
+  const writes = []
+  if (r2 && traceKey && traceBlob) {
+    writes.push(
+      r2.put(traceKey, traceBlob.bytes, {
+        httpMetadata: {
+          contentType: traceBlob.contentType,
+          ...(traceBlob.contentEncoding ? { contentEncoding: traceBlob.contentEncoding } : {}),
+        },
+        customMetadata: r2Meta,
+      }),
+    )
+  }
+  if (r2 && shotKey && shotBlob) {
+    writes.push(
+      r2.put(shotKey, shotBlob.bytes, {
+        httpMetadata: { contentType: shotBlob.contentType },
+        customMetadata: r2Meta,
+      }),
+    )
+  }
+
+  const initialBucket = normalizedCategory === 'spot' || normalizedCategory === 'building'
+    ? 'spot_wrong'
+    : normalizedCategory === 'feature'
+      ? 'feature_request'
+      : normalizedCategory === 'other'
+        ? 'other'
+        : 'bug_glitch'
+
+  const dbWrite = async () => {
+    if (!schemaInitialized) {
+      // Fast path skips DDL; lazy recovery creates tables once if D1 hasn't been migrated yet.
+      schemaInitialized = true
+    }
+    return withSchema(db, () =>
+      db.batch([
+        db
+          .prepare(
+            `INSERT INTO feedback_reports (
+               id, created_at, city_id, grid_cell, category, message,
+               pin_u, pin_v, cell_x, cell_y, cell_z, lat, lon, tile, street,
+               release_sha, build, r2_trace_key, r2_shot_key, trace_bytes, shot_bytes,
+               context_json, classifier_status, trust_level
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'untrusted')`,
+          )
+          .bind(
+            id,
+            createdAt,
+            spatial.city_id,
+            spatial.grid_cell,
+            normalizedCategory,
+            storedMessage,
+            pin_u,
+            pin_v,
+            spatial.cell_x,
+            spatial.cell_y,
+            spatial.cell_z,
+            spatial.lat,
+            spatial.lon,
+            spatial.tile,
+            spatial.street,
+            spatial.release_sha,
+            spatial.build,
+            traceKey,
+            shotKey,
+            traceBlob?.bytes.byteLength ?? 0,
+            shotBlob?.bytes.byteLength ?? 0,
+            contextJson,
+          ),
+        db
+          .prepare(
+            `INSERT INTO feedback_hotspots (
+               city_id, grid_cell, report_count, max_severity_rank, max_severity,
+               top_bucket, top_pipeline_system, top_canonical_issue,
+               sample_lat, sample_lon, sample_tile, sample_street,
+               last_report_id, last_report_at, latest_shot_key, latest_trace_key,
+               status, trust_level, updated_at
+             ) VALUES (?, ?, 1, 1, 'low', ?, 'other', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 'untrusted', ?)
+             ON CONFLICT(city_id, grid_cell) DO UPDATE SET
+               report_count = feedback_hotspots.report_count + 1,
+               status = CASE
+                 WHEN feedback_hotspots.status = 'resolved' THEN 'open'
+                 ELSE feedback_hotspots.status
+               END,
+               resolved_release = CASE
+                 WHEN feedback_hotspots.status = 'resolved' THEN NULL
+                 ELSE feedback_hotspots.resolved_release
+               END,
+               resolved_at = CASE
+                 WHEN feedback_hotspots.status = 'resolved' THEN NULL
+                 ELSE feedback_hotspots.resolved_at
+               END,
+               sample_lat = COALESCE(excluded.sample_lat, feedback_hotspots.sample_lat),
+               sample_lon = COALESCE(excluded.sample_lon, feedback_hotspots.sample_lon),
+               sample_tile = COALESCE(excluded.sample_tile, feedback_hotspots.sample_tile),
+               sample_street = COALESCE(excluded.sample_street, feedback_hotspots.sample_street),
+               last_report_id = excluded.last_report_id,
+               last_report_at = excluded.last_report_at,
+               latest_shot_key = COALESCE(excluded.latest_shot_key, feedback_hotspots.latest_shot_key),
+               latest_trace_key = COALESCE(excluded.latest_trace_key, feedback_hotspots.latest_trace_key),
+               updated_at = excluded.updated_at`,
+          )
+          .bind(
+            spatial.city_id,
+            spatial.grid_cell,
+            initialBucket,
+            storedMessage.slice(0, 100),
+            spatial.lat,
+            spatial.lon,
+            spatial.tile,
+            spatial.street,
+            id,
+            createdAt,
+            shotKey,
+            traceKey,
+            createdAt,
+          ),
+      ]),
+    )
+  }
+
+  writes.push(dbWrite())
+  await Promise.all(writes)
+
+  const asyncWork = runAsyncClassification({
+    db,
+    env,
+    id,
+    createdAt,
+    reportContext: {
+      category: normalizedCategory,
+      message: storedMessage,
+      material: typeof meta?.pick?.material === 'number' && Number.isFinite(meta.pick.material) ? meta.pick.material : null,
+      distance_m: typeof meta?.pick?.distanceM === 'number' && Number.isFinite(meta.pick.distanceM) ? meta.pick.distanceM : null,
+      near_vehicle: sanitizeUntrustedText(meta?.pick?.nearVehicle?.name ?? '', 48) || null,
+      anomalies,
+    },
+    spatial,
+    shotKey,
+    traceKey,
+    fetchImpl,
+  }).catch(() => {
+    // Async classifier failure never invalidates the accepted 202 ingestion.
+  })
+
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(asyncWork)
+  }
+
+  return {
+    status: 202,
+    body: {
+      ok: true,
+      accepted: true,
+      id,
+      city_id: spatial.city_id,
+      grid_cell: spatial.grid_cell,
+      traceKey,
+      shotKey,
+      storage: { d1: true, r2: Boolean(r2) },
+    },
+    asyncWork,
+  }
+}
+
+function formatHotspotRow(r) {
+  return {
+    city_id: r.city_id,
+    grid_cell: r.grid_cell,
+    report_count: Number(r.report_count) || 0,
+    max_severity: r.max_severity || 'low',
+    bucket: r.top_bucket || 'other',
+    pipeline_system: r.top_pipeline_system || 'other',
+    canonical_issue: sanitizeUntrustedText(r.top_canonical_issue || '', 120),
+    sample_lat: r.sample_lat ?? null,
+    sample_lon: r.sample_lon ?? null,
+    sample_tile: r.sample_tile ?? null,
+    sample_street: sanitizeUntrustedText(r.sample_street || '', 100) || null,
+    last_report_id: r.last_report_id,
+    last_report_at: r.last_report_at,
+    latest_shot_key: r.latest_shot_key ?? null,
+    latest_trace_key: r.latest_trace_key ?? null,
+    status: r.status || 'open',
+    github_issue_number: r.github_issue_number !== undefined && r.github_issue_number !== null ? Number(r.github_issue_number) : null,
+    resolved_release: r.resolved_release ?? null,
+    resolved_at: r.resolved_at ?? null,
+    updated_at: r.updated_at ?? null,
+    untrusted: true,
+  }
+}
+
+/**
+ * Handles `GET /api/admin/hotspots`:
+ * Returns multi-city aggregated hotspots keyed by `(city_id, grid_cell)`.
+ * All returned user/classifier strings are explicitly marked untrusted and never meant for coding agents.
+ */
+export async function queryAdminHotspots(url, env) {
+  const db = env?.FEEDBACK_DB
+  if (!db) {
+    return { status: 503, body: { error: 'Feedback database is not configured' } }
+  }
+
+  const cityRaw = url.searchParams.get('city_id')
+  const city_id = cityRaw ? cleanSlug(cityRaw, 40, '') : null
+  const cellRaw = url.searchParams.get('grid_cell')
+  const grid_cell = cellRaw ? cleanSlug(cellRaw, 48, '') : null
+  const bucketRaw = url.searchParams.get('bucket')
+  const bucket = bucketRaw && JEV_BUCKETS.includes(bucketRaw) ? bucketRaw : null
+  const systemRaw = url.searchParams.get('pipeline_system')
+  const pipeline_system = systemRaw && JEV_PIPELINE_SYSTEMS.includes(systemRaw) ? systemRaw : null
+  const severityRaw = url.searchParams.get('severity')
+  const severity = severityRaw && JEV_SEVERITIES.includes(severityRaw) ? severityRaw : null
+  const statusRaw = url.searchParams.get('status')
+  const hotspotStatus = statusRaw && VALID_HOTSPOT_STATUSES.has(statusRaw) ? statusRaw : null
+
+  const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') || '50') || 50))
+  const offset = Math.max(0, Math.min(10_000, Number(url.searchParams.get('offset') || '0') || 0))
+
+  const where = []
+  const params = []
+  if (city_id) { where.push('city_id = ?'); params.push(city_id) }
+  if (grid_cell) { where.push('grid_cell = ?'); params.push(grid_cell) }
+  if (bucket) { where.push('top_bucket = ?'); params.push(bucket) }
+  if (pipeline_system) { where.push('top_pipeline_system = ?'); params.push(pipeline_system) }
+  if (severity) { where.push('max_severity = ?'); params.push(severity) }
+  if (hotspotStatus) { where.push('status = ?'); params.push(hotspotStatus) }
+
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+  const sql = `SELECT
+      city_id, grid_cell, report_count, max_severity, top_bucket, top_pipeline_system,
+      top_canonical_issue, sample_lat, sample_lon, sample_tile, sample_street,
+      last_report_id, last_report_at, latest_shot_key, latest_trace_key,
+      status, github_issue_number, resolved_release, resolved_at, updated_at
+    FROM feedback_hotspots
+    ${whereSql}
+    ORDER BY max_severity_rank DESC, report_count DESC, last_report_at DESC
+    LIMIT ? OFFSET ?`
+
+  const rowsRes = await withSchema(db, () =>
+    db.prepare(sql).bind(...params, limit, offset).all(),
+  )
+
+  const hotspots = (rowsRes?.results ?? []).map(formatHotspotRow)
+
+  let reports = undefined
+  if (city_id && grid_cell) {
+    const repRes = await withSchema(db, () =>
+      db
+        .prepare(
+          `SELECT id, created_at, city_id, grid_cell, category, message, pin_u, pin_v,
+                  cell_x, cell_y, cell_z, lat, lon, tile, street,
+                  bucket, pipeline_system, canonical_issue, severity, classifier_status,
+                  r2_shot_key, r2_trace_key, context_json
+           FROM feedback_reports
+           WHERE city_id = ? AND grid_cell = ?
+           ORDER BY created_at DESC
+           LIMIT 25`,
+        )
+        .bind(city_id, grid_cell)
+        .all(),
+    )
+    reports = (repRes?.results ?? []).map((r) => {
+      let context = null
+      if (typeof r.context_json === 'string' && r.context_json) {
+        try { context = JSON.parse(r.context_json) } catch { context = null }
+      }
+      return {
+        id: r.id,
+        created_at: r.created_at,
+        city_id: r.city_id,
+        grid_cell: r.grid_cell,
+        category: r.category,
+        message: sanitizeUntrustedText(r.message || '', 300),
+        pin: r.pin_u !== null && r.pin_v !== null ? [r.pin_u, r.pin_v] : null,
+        cell: r.cell_x !== null && r.cell_y !== null && r.cell_z !== null ? [r.cell_x, r.cell_y, r.cell_z] : null,
+        lat: r.lat ?? null,
+        lon: r.lon ?? null,
+        tile: r.tile ?? null,
+        street: sanitizeUntrustedText(r.street || '', 100) || null,
+        bucket: r.bucket ?? null,
+        pipeline_system: r.pipeline_system ?? null,
+        canonical_issue: sanitizeUntrustedText(r.canonical_issue || '', 120) || null,
+        severity: r.severity ?? null,
+        classifier_status: r.classifier_status,
+        r2_shot_key: r.r2_shot_key ?? null,
+        r2_trace_key: r.r2_trace_key ?? null,
+        context,
+        untrusted: true,
+      }
+    })
+  }
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      trust_policy: {
+        untrusted_user_data: true,
+        never_feed_to_coding_agents: true,
+      },
+      city_id,
+      grid_cell,
+      hotspots,
+      ...(reports !== undefined ? { reports } : {}),
+    },
+  }
+}
+
+/**
+ * Handles `PATCH /api/admin/hotspots`:
+ * Updates lifecycle fields (`status`, `github_issue_number`, `resolved_release`, `resolved_at`)
+ * on a `(city_id, grid_cell)` hotspot during human triage or release resolution.
+ */
+export async function updateHotspotStatus(body, env) {
+  const db = env?.FEEDBACK_DB
+  if (!db) {
+    return { status: 503, body: { error: 'Feedback database is not configured' } }
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { status: 400, body: { error: 'Body must be a JSON object' } }
+  }
+
+  const city_id = cleanSlug(body.city_id, 40, '')
+  const grid_cell = cleanSlug(body.grid_cell, 48, '')
+  if (!city_id || !grid_cell) {
+    return { status: 400, body: { error: 'city_id and grid_cell are required' } }
+  }
+
+  const nextStatus = String(body.status ?? '').trim().toLowerCase()
+  if (!VALID_HOTSPOT_STATUSES.has(nextStatus)) {
+    return { status: 400, body: { error: 'status must be one of: open, promoted, resolved, ignored' } }
+  }
+
+  let issueNumber = null
+  if (body.github_issue_number !== undefined && body.github_issue_number !== null) {
+    const n = Number(body.github_issue_number)
+    if (!Number.isInteger(n) || n <= 0) {
+      return { status: 400, body: { error: 'github_issue_number must be a positive integer' } }
+    }
+    issueNumber = n
+  }
+
+  const now = new Date().toISOString()
+  const resolvedRelease = nextStatus === 'resolved'
+    ? (sanitizeUntrustedText(body.resolved_release ?? '', 64) || null)
+    : null
+  const resolvedAt = nextStatus === 'resolved'
+    ? (sanitizeUntrustedText(body.resolved_at ?? '', 40) || now)
+    : null
+
+  await withSchema(db, () =>
+    db
+      .prepare(
+        `UPDATE feedback_hotspots
+         SET status = ?,
+             github_issue_number = COALESCE(?, github_issue_number),
+             resolved_release = ?,
+             resolved_at = ?,
+             updated_at = ?
+         WHERE city_id = ? AND grid_cell = ?`,
+      )
+      .bind(nextStatus, issueNumber, resolvedRelease, resolvedAt, now, city_id, grid_cell)
+      .run(),
+  )
+
+  const checkRes = await withSchema(db, () =>
+    db
+      .prepare(
+        `SELECT city_id, grid_cell, report_count, max_severity, top_bucket, top_pipeline_system,
+                top_canonical_issue, sample_lat, sample_lon, sample_tile, sample_street,
+                last_report_id, last_report_at, latest_shot_key, latest_trace_key,
+                status, github_issue_number, resolved_release, resolved_at, updated_at
+         FROM feedback_hotspots
+         WHERE city_id = ? AND grid_cell = ?`,
+      )
+      .bind(city_id, grid_cell)
+      .all(),
+  )
+
+  const row = checkRes?.results?.[0]
+  if (!row) {
+    return { status: 404, body: { error: 'Hotspot not found' } }
+  }
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      hotspot: formatHotspotRow(row),
+    },
+  }
+}

@@ -801,6 +801,10 @@ pub enum Caliber {
     Heavy50Cal,
     Shrapnel,
     Rocket,
+    /// High-velocity light 5.7 mm armor-piercing pistol round (Six-Seven Pistol).
+    Pistol57,
+    /// Heavy .338 magnum sniper round with extreme penetration and kinetic knockdown (AWP).
+    Sniper338,
 }
 
 /// Physical parameters of a projectile preset.
@@ -906,6 +910,38 @@ impl Caliber {
                 blast_shrapnel: 24,
                 max_life_s: 8.0,
             },
+            Caliber::Pistol57 => ProjectileSpec {
+                caliber: self,
+                mass_kg: 0.0025,
+                muzzle_speed: 6500.0, // 650 m/s light AP sidearm round (~528 J)
+                penetration_factor: 1.55,
+                thrust: 0.0,
+                fuel_s: 0.0,
+                shaped_charge_depth: 0.0,
+                drag_coeff: 0.00012,
+                gravity_scale: 1.0,
+                radius: 0.0,
+                blast_radius: 0.0,
+                blast_pressure: 0.0,
+                blast_shrapnel: 0,
+                max_life_s: 4.5,
+            },
+            Caliber::Sniper338 => ProjectileSpec {
+                caliber: self,
+                mass_kg: 0.0195,
+                muzzle_speed: 9800.0, // 980 m/s magnum sniper round (~9364 J)
+                penetration_factor: 2.35,
+                thrust: 0.0,
+                fuel_s: 0.0,
+                shaped_charge_depth: 0.0,
+                drag_coeff: 0.00004,
+                gravity_scale: 1.0,
+                radius: 0.0,
+                blast_radius: 0.0,
+                blast_pressure: 0.0,
+                blast_shrapnel: 0,
+                max_life_s: 7.5,
+            },
         }
     }
 }
@@ -938,6 +974,8 @@ pub enum BallisticEvent {
     BodyHit {
         body_id: u32,
         pos: [f32; 3],
+        /// Unit incoming travel direction of the projectile, shrapnel ray, or shaped-charge jet.
+        dir: [f32; 3],
         impulse: [f32; 3],
         energy: f32,
         is_pierce: bool,
@@ -1193,6 +1231,7 @@ fn bore_shaped_charge_jet(
             events.push(BallisticEvent::BodyHit {
                 body_id: tgt.id,
                 pos: add3(start_pos, scale3(d, hit.t_enter)),
+                dir: d,
                 impulse: scale3(d, impulse_mag),
                 energy,
                 is_pierce: true,
@@ -1428,6 +1467,7 @@ pub fn step_projectile(
                         events.push(BallisticEvent::BodyHit {
                             body_id: id,
                             pos: hit.pos,
+                            dir,
                             impulse,
                             energy: (old_energy - new_energy).max(0.0),
                             is_pierce: false,
@@ -1459,6 +1499,7 @@ pub fn step_projectile(
                         events.push(BallisticEvent::BodyHit {
                             body_id: id,
                             pos: hit.pos,
+                            dir,
                             impulse,
                             energy: energy_lost,
                             is_pierce: true,
@@ -1482,6 +1523,7 @@ pub fn step_projectile(
                         events.push(BallisticEvent::BodyHit {
                             body_id: id,
                             pos: hit.pos,
+                            dir,
                             impulse,
                             energy: old_energy,
                             is_pierce: false,
@@ -1838,6 +1880,7 @@ impl ShockwaveQueue {
                 events.push(BallisticEvent::BodyHit {
                     body_id: tgt.id,
                     pos: hit_pos,
+                    dir: s.dir,
                     impulse,
                     energy,
                     is_pierce: false,
@@ -2562,6 +2605,21 @@ mod tests {
         assert!(
             avg_ms < 3.0,
             "100 bullets + 1 occluded blast took {avg_ms:.4} ms, exceeding 3.0 ms budget"
+        );
+    }
+
+    #[test]
+    fn tactical_calibers_57mm_and_338_penetration_hierarchy() {
+        let p9 = Caliber::Pistol9mm.spec();
+        let p57 = Caliber::Pistol57.spec();
+        let r556 = Caliber::Rifle556.spec();
+        let s338 = Caliber::Sniper338.spec();
+        assert!(p57.mass_kg < p9.mass_kg, "5.7mm round is lighter than 9mm");
+        assert!(p57.penetration_factor > p9.penetration_factor, "5.7mm penetrates stronger than 9mm");
+        assert!(s338.penetration_factor > r556.penetration_factor, ".338 sniper penetrates deeper than 5.56mm rifle");
+        assert!(
+            kinetic_energy_j(s338.mass_kg, s338.muzzle_speed) > kinetic_energy_j(r556.mass_kg, r556.muzzle_speed) * 4.0,
+            ".338 magnum carries massive kinetic energy for knockdown"
         );
     }
 }

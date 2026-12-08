@@ -1,28 +1,49 @@
-// The Graphics preset (#704): which of Quality, Performance and Custom is chosen, and Custom's frame-rate limit.
+// The Graphics preset (#704, #811 follow-up): unified quality tiers (`min`, `med`, `high`, `ultra`) and `custom`,
+// plus `autoDetect` which runs before boot and can be re-triggered at any time from Settings.
 //
-// Quality and Performance are the two modes (perf-mode.ts): each draws at the whole fraction of the display's refresh its
-// rule picks (features/pacing.ts) and takes its settings from the mode (`perfProfile`): Graphics quality High, dynamic
-// resolution on, the full film shutter. Custom is the player's own Graphics quality, individual settings and frame-rate
-// limit. It starts from the preset it was chosen on, frame-rate lock included, so nothing jumps; and the controls only
-// Custom shows (Graphics quality, motion blur, dynamic resolution and its scale, the upscaler, the limit) switch a
-// preset to Custom when they are used, whatever way they are reached (`custom()`). Choosing Quality or Performance
-// again puts that preset's values back.
-// main.ts owns the picture's state (the level, the scale, the governor); this owns the choice, and tells main.ts what
-// to set through `GraphicsSetupWiring`. Strictly erasable TypeScript, so Node tests it as it is (engine/test/graphics-setup.mjs).
+// Each quality tier applies its tuned `QUALITY_SPECS` / `QualityFeatures` live. `custom` starts from the currently
+// active tier (its base tier and feature toggles) so nothing jumps, and exposes individual Graphics feature toggles in
+// Settings. Screen settings (dynamic resolution, upscaler, sharpness, motion blur, FPS limit) are independent of the
+// Graphics preset. Strictly erasable TypeScript, so Node tests it as it is (engine/test/graphics-setup.mjs).
 import { QUALITY_STEPS, type QualityStep } from './res-governor.ts'
-import { parseMode, parseSetup, RESOLUTION_VERSION, type FpsLimit, type GraphicsSetup, type PerfMode, type ResolutionPrefs } from './perf-mode.ts'
+import {
+  RESOLUTION_VERSION,
+  parseMode,
+  parseQualityTier,
+  parseSetup,
+  qualityFeaturesOf,
+  type FpsLimit,
+  type GraphicsSetup,
+  type PerfMode,
+  type QualityFeatures,
+  type QualityTier,
+  type ResolutionPrefs,
+} from './perf-mode.ts'
 
 /**
- * Graphics quality's levels (Custom) are the Graphics presets of main.ts (shadows, mirrors) and a count of the governor's
- * quality steps (`QUALITY_STEPS`, cheapest to lose first) held shed whatever the governor says: Low sheds all three
- * (the fog's refresh, the global lighting's, the sun's shadow tiles), Medium the fog's, High none.
+ * How many governor quality steps (`QUALITY_STEPS`, cheapest to lose first) a tier holds shed by default:
+ *   - `min` sheds all 7 (`lightsBudget`, `sunTilesHalfShare`, and unused GI/fog steps)
+ *   - `med` sheds `fogHalfRate` (and disables GI/ReSTIR via `QualityFeatures.gi`)
+ *   - `high` / `ultra` shed none (`0`)
  */
-export const LEVEL_SHED = { low: QUALITY_STEPS.length, medium: 1, high: 0 } as const
-export type GraphicsLevel = keyof typeof LEVEL_SHED
-/** Whether a Graphics quality level holds a quality step shed. */
-export const levelSheds = (level: GraphicsLevel, step: QualityStep): boolean => LEVEL_SHED[level] > QUALITY_STEPS.indexOf(step)
+export const LEVEL_SHED: Readonly<Record<QualityTier, number>> = {
+  min: QUALITY_STEPS.length,
+  med: 1,
+  high: 0,
+  ultra: 0,
+}
+export type GraphicsLevel = QualityTier
+/** Whether a quality tier (or custom feature set) holds a governor quality step shed. */
+export const levelSheds = (level: GraphicsLevel, step: QualityStep): boolean =>
+  LEVEL_SHED[level] > QUALITY_STEPS.indexOf(step)
 
-/** What the preset sets in the page: the pacing feature's lock, and the picture's own values. */
+export const featuresShed = (features: QualityFeatures, _base: QualityTier, step: QualityStep): boolean => {
+  if (features.fastShade) return true
+  if (!features.gi) return step === 'fogHalfRate' || step === 'giHalfRate' || step === 'giFarLean' || step === 'restirOff' || step === 'giOff'
+  return false
+}
+
+/** What the preset sets in the page: the pacing feature's lock and the picture's own values. */
 export interface GraphicsSetupWiring {
   readonly pacing: {
     readonly rate: number
@@ -32,70 +53,124 @@ export interface GraphicsSetupWiring {
     setLimit(fps: number): void
     setMotionBlur(strength: number, keep?: boolean): void
   }
-  /** The Graphics quality level (the Graphics presets, main.ts `draws`): the preset's is High. */
-  level(level: 'high', keep: boolean): void
-  /** Dynamic resolution on (the governor steers; a manual scale is let go). */
-  dynamicResolution(): void
-  /** The upscaler as the page opens it (TSR where it can, and the address's `?taa=` over it): a preset puts it back. */
-  upscaler(keep: boolean): void
-  /** What changed, for a record (telemetry). */
-  changed?(setup: GraphicsSetup): void
+  /** Hardware auto-detection (`detectQualityTier(budgetTier)`). Runs before boot and on Auto-detect click. */
+  detect(): QualityTier
+  /** Applies the active tier + feature toggles live to the engine (`march`, `main`, `flags`, `passes`). */
+  applyTier(tier: QualityTier, features: QualityFeatures, keep: boolean): void
+  /** Dynamic resolution on (optional legacy hook; Screen owns dynamic resolution independently). */
+  dynamicResolution?(): void
+  /** Sets the tier's upscaler (optional legacy hook; Screen owns upscaling independently). */
+  upscaler?(mode: 'tsr' | 'off', keep: boolean): void
+  /** What changed, for telemetry. */
+  changed?(setup: GraphicsSetup, meta?: { autoDetect?: boolean }): void
 }
 
 export interface GraphicsSetupState {
   readonly setup: GraphicsSetup
+  /** Active tier (`min | med | high | ultra`), or the tier `custom` started from. */
+  readonly base: QualityTier
+  /** True when the preset follows hardware auto-detection (on boot and when Auto-detect is clicked). */
+  readonly autoDetected: boolean
+  /** Current visual feature toggles. */
+  readonly features: QualityFeatures
   /** Custom's frame-rate limit (the last one set, or the preset's lock Custom started from). */
   readonly limit: FpsLimit
 }
 
 export interface GraphicsSetupChoice extends GraphicsSetupState {
-  /** The preset: Quality and Performance put their values back; Custom keeps what is. */
+  /** Selects `min`, `med`, `high`, `ultra`, or `custom`. Choosing a tier clears `autoDetected` and restores its values. */
   choose(next: GraphicsSetup, keep?: boolean): void
-  /** A control only Custom shows was used: Custom from here, with the values the preset had. */
+  /** Re-runs hardware auto-detection, sets `autoDetected = true`, and applies the detected tier live. */
+  autoDetect(keep?: boolean): QualityTier
+  /** A control only Custom shows was used: switches to `custom` from the active tier without jumping. */
   custom(): void
+  /** Updates one or more Custom feature toggles (switches to `custom`). */
+  setFeatures(patch: Partial<QualityFeatures>, keep?: boolean): void
   /** Custom's frame-rate limit. */
   setLimit(limit: FpsLimit, keep?: boolean): void
-  /** The engineer's frame rate (`engine.perf.rate`, frame-pace --fps): 30 is Quality, 60 Performance, 0 (every refresh) Custom, Match display. */
+  /** The engineer's frame rate (`engine.perf.rate`, frame-pace --fps): 30, 60, or 0 (every refresh). */
   setEngineerRate(fps: 0 | 30 | 60): void
-  /**
-   * What a kept choice says (perf-mode.ts `readResolutionPrefs`; null when nothing is kept): Custom as it was left, limit
-   * included, or else a preset with its own values, the default Performance when none is kept. (So a page that was
-   * opened by an older build with a kept Low, a motion blur or a manual scale is the preset it was migrated to.)
-   */
-  load(prefs: Pick<ResolutionPrefs, 'setup' | 'limit'> | null): void
-  /** The address: `?mode=` is that preset for the visit, over the kept one; `?fps=max` draws every refresh (Custom, Match display), for the visit. */
+  /** Restores saved preferences (`village.resolution`); when `autoDetect` is true or nothing is kept, runs `detect()`. */
+  load(prefs: ResolutionPrefs | null): void
+  /** Applies URL query overrides (`?quality=`, `?mode=`, `?fps=max`) for the current visit only. */
   address(query: { get(name: string): string | null }): void
-  /** What is kept of it (merged into `village.resolution`). */
-  kept(): { v: number; setup: GraphicsSetup; limit?: FpsLimit }
+  /** Serialized preference object merged into `village.resolution`. */
+  kept(): {
+    v: number
+    setup: GraphicsSetup
+    autoDetect: boolean
+    base?: QualityTier
+    features?: QualityFeatures
+    limit?: FpsLimit
+  }
 }
 
-export function createGraphicsSetup(wiring: GraphicsSetupWiring, keep: () => void, first: GraphicsSetup = 'performance'): GraphicsSetupChoice {
+export function createGraphicsSetup(
+  wiring: GraphicsSetupWiring,
+  keep: () => void,
+  first: GraphicsSetup = 'high',
+): GraphicsSetupChoice {
+  const initialBase: QualityTier = first === 'custom' ? wiring.detect() : first
+  let base: QualityTier = initialBase
   let setup: GraphicsSetup = first
-  let limit: FpsLimit = first === 'custom' ? { fps: 0 } : { fps: wiring.pacing.rate, from: first }
+  let autoDetected = first !== 'custom'
+  let features: QualityFeatures = qualityFeaturesOf(initialBase)
+  let limit: FpsLimit = first === 'custom' ? { fps: 0 } : { fps: wiring.pacing.rate, from: 'performance' }
   const { pacing } = wiring
-  const preset = (m: PerfMode, saving: boolean) => {
-    setup = m
-    pacing.setMode(m)
-    wiring.level('high', saving)
-    pacing.setMotionBlur(1, saving)
-    wiring.dynamicResolution()
-    wiring.upscaler(saving)
+
+  const applyPreset = (tier: QualityTier, saving: boolean, isAuto: boolean) => {
+    base = tier
+    setup = tier
+    autoDetected = isAuto
+    features = qualityFeaturesOf(tier)
+    wiring.applyTier(tier, features, saving)
   }
+
+  const enterCustom = () => {
+    if (setup === 'custom') return
+    setup = 'custom'
+    autoDetected = false
+  }
+
   const self: GraphicsSetupChoice = {
     get setup() { return setup },
+    get base() { return base },
+    get autoDetected() { return autoDetected },
+    get features() { return features },
     get limit() { return limit },
     choose(next, saving = true) {
       if (!parseSetup(next)) return
       if (next === 'custom') {
-        if (setup !== 'custom') {
-          limit = pacing.rate === 0 ? { fps: 0 } : { fps: pacing.rate, from: pacing.mode }
-          setup = 'custom'
-        }
-      } else preset(next, saving)
-      wiring.changed?.(setup)
+        enterCustom()
+      } else {
+        applyPreset(next, saving, false)
+      }
+      wiring.changed?.(setup, { autoDetect: autoDetected })
       if (saving) keep()
     },
-    custom() { if (setup !== 'custom') self.choose('custom') },
+    autoDetect(saving = true) {
+      const tier = wiring.detect()
+      applyPreset(tier, saving, true)
+      wiring.changed?.(tier, { autoDetect: true })
+      if (saving) keep()
+      return tier
+    },
+    custom() {
+      if (setup !== 'custom') self.choose('custom')
+    },
+    setFeatures(patch, saving = true) {
+      if (saving) enterCustom()
+      else {
+        setup = 'custom'
+        autoDetected = false
+      }
+      features = { ...features, ...patch }
+      wiring.applyTier(base, features, saving)
+      if (saving) {
+        wiring.changed?.(setup, { autoDetect: false })
+        keep()
+      }
+    },
     setLimit(next, saving = true) {
       limit = next
       if (next.from) pacing.setMode(next.from)
@@ -104,19 +179,43 @@ export function createGraphicsSetup(wiring: GraphicsSetupWiring, keep: () => voi
     },
     setEngineerRate(fps) {
       pacing.setRate(fps)
-      setup = fps === 30 ? 'quality' : fps === 60 ? 'performance' : 'custom'
-      if (setup === 'custom') limit = { fps: 0 }
+      if (fps === 0) {
+        limit = { fps: 0 }
+      }
     },
     load(prefs) {
-      if (prefs?.setup === 'custom') { setup = 'custom'; if (prefs.limit) self.setLimit(prefs.limit, false) }
-      else preset(prefs?.setup ?? 'performance', false)
+      if (prefs?.limit) self.setLimit(prefs.limit, false)
+      else pacing.setRate(60)
+      if (prefs?.setup === 'custom') {
+        autoDetected = false
+        base = prefs.base ?? wiring.detect()
+        setup = 'custom'
+        features = { ...qualityFeaturesOf(base), ...prefs.features }
+        wiring.applyTier(base, features, false)
+      } else if (prefs && prefs.autoDetect === false && parseQualityTier(prefs.setup)) {
+        applyPreset(prefs.setup as QualityTier, false, false)
+      } else {
+        applyPreset(wiring.detect(), false, true)
+      }
     },
     address(query) {
+      const q = parseQualityTier(query.get('quality'))
+      if (q) applyPreset(q, false, false)
       const mode = parseMode(query.get('mode'))
-      if (mode) self.choose(mode, false)
-      if (query.get('fps') === 'max') { self.choose('custom', false); self.setLimit({ fps: 0 }, false) }
+      if (mode) pacing.setMode(mode)
+      if (query.get('fps') === 'max') {
+        self.setLimit({ fps: 0 }, false)
+      }
     },
-    kept() { return { v: RESOLUTION_VERSION, setup, ...(setup === 'custom' ? { limit } : {}) } },
+    kept() {
+      return {
+        v: RESOLUTION_VERSION,
+        setup,
+        autoDetect: autoDetected,
+        ...(setup === 'custom' ? { base, features: { ...features } } : {}),
+        ...(!limit.from || setup === 'custom' ? { limit } : {}),
+      }
+    },
   }
   return self
 }

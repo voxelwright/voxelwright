@@ -22,6 +22,8 @@
 // body (the thumb is the mark then). What the help card said comes as a cue beside the body when it is of use: the
 // parachute while falling, flying while stood still and never flown. The place's name shows on arrival. Nothing is
 // ever laid over the body's parts (`parts()`, which test/sf-hud.mjs reads against every element of the page).
+import { actions } from './actions.ts'
+import { activeHudMode, loadExperimentalTools, loadShooterPrefs, scopeZoomFactor, spreadToCrosshairGapPx, type HudModeId, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
 import { PAD, type Input } from './input.ts'
 import type { Me } from './person.ts'
 import { CHUTE } from './people.ts'
@@ -32,11 +34,32 @@ import { save } from './save.ts'
 export const TOOL_WHEEL = 'ToolWheel'
 /** How long Tab is held before the tool wheel comes; let go sooner, it is a tap (the quick swap). */
 const TAB_HOLD_MS = 180
+/** Tools in the opt-in Experimental weapon wheel slot (hidden unless enabled in Settings). */
+export const EXPERIMENTAL_TOOLS: ReadonlySet<string> = new Set(['Tennis', 'Grapple', 'Wand', 'Torch'])
 /** Tools that share a wedge on a desk's wheel, gone through in place with Q / E or the mouse's wheel. Any other has one of its own. */
 const KIN: Readonly<Record<string, string>> = {
-  Hammer: 'blast', Charge: 'blast', 'Big charge': 'blast', Brick: 'blast',
-  Cannon: 'heavy', Rocket: 'heavy',
-  Rifle: 'guns', Laser: 'guns',
+  // 1. Pistols
+  'Six-Seven Pistol': 'pistols',
+  'Deagle .50': 'pistols',
+  // 2. SMGs
+  'Mac-10': 'smgs',
+  // 3. Assault Rifles
+  AK47: 'rifles',
+  AWP: 'rifles',
+  // 4. Melee
+  Lightsaber: 'melee',
+  // 5. Explosives
+  Rocket: 'explosives',
+  Charge: 'explosives',
+  'Big charge': 'explosives',
+  // 6. Spells
+  Fireball: 'spells',
+  Cleave: 'spells',
+  // 7. Experimental (opt-in)
+  Tennis: 'experimental',
+  Grapple: 'experimental',
+  Wand: 'experimental',
+  Torch: 'experimental',
 }
 
 export const HUDS = ['wheel', 'context', 'quiet'] as const
@@ -49,6 +72,8 @@ type Kit = { adopt(root?: Element): void; refresh?(el: Element): void }
 export interface PlayHud {
   /** Which way the controls are had. */
   readonly mode: HudMode
+  /** Resolved declarative HUD mode from `hud-shell.ts` (`'foot'`, `'shooter'`, `'drive'`, etc.). */
+  readonly hudMode: HudModeId
   /** Where the body is on the screen now (CSS px, a box round its every corner, the canopy's too while one is open), or null when it is not seen. */
   body(): Box | null
   /** The same in parts: the figure, and under a canopy its lines and its dome. Nothing may be over any of them. */
@@ -56,6 +81,26 @@ export interface PlayHud {
   /** The wheel of tools (wheel only): whether it is open, and opens or closes it. */
   readonly choosing: boolean
   choose(open: boolean): void
+  /** Enables or disables the opt-in Experimental weapon wheel slot (Tennis, Grapple, Wand, Torch). */
+  setExperimental(enabled: boolean): void
+  /** Whether the opt-in Experimental weapon wheel slot is currently enabled. */
+  readonly experimentalEnabled: boolean
+  /** Feeds live firearm telemetry (spread, ammo, zoom, accuracy) from `main.ts` / `#863`. */
+  setShooter(telemetry: ShooterTelemetry | null): void
+  /** Updates opt-in hitmarker preference (off by default). */
+  setHitmarkers(enabled: boolean): void
+  /** Flashes a brief hitmarker tick on confirmed hits (no-op unless hitmarkers are enabled). */
+  flashHitmarker(headshot?: boolean): void
+  /** Current shooter HUD snapshot for tests and Studio inspection. */
+  readonly shooterState: {
+    readonly hudMode: HudModeId
+    readonly reticle: 'dot' | 'cross' | 'scope' | 'none'
+    readonly gapPx: number
+    readonly zoomStage: ZoomStage
+    readonly hitmarkersEnabled: boolean
+    readonly reloading: boolean
+    readonly reloadProgress: number
+  }
 }
 
 const JUMP_SVG = '<svg class="hud-ic ic-jump" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 15V5"/><path d="M5.5 9.5L10 5l4.5 4.5"/></svg>'
@@ -63,6 +108,9 @@ const CHUTE_SVG = '<svg class="hud-ic ic-chute" viewBox="0 0 20 20" width="17" h
 const FLY_SVG = '<svg class="hud-ic ic-fly" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 13c2.5-5 6-7.5 15-8-1.8 4.2-4.8 7-9.2 7.5"/><path d="M7.5 12.5L5 16.5"/></svg>'
 const WALK_SVG = '<svg class="hud-ic ic-walk" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="4.2" r="1.6"/><path d="M10 6.5l-1 4.5-2.8 5"/><path d="M9.5 10l2.8 2 1.2 4"/><path d="M7 9l3.2-1.5 2.8 1.5"/></svg>'
 const DOWN_SVG = '<svg class="hud-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 5v10"/><path d="M5.5 10.5L10 15l4.5-4.5"/></svg>'
+const SHOOT_SVG = '<svg class="hud-ic ic-shoot" viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4.5c2.2 0 4.5 2.3 4.5 4.5l-6.8 6.8-4.5-4.5z" fill="currentColor" fill-opacity="0.22"/><path d="M14.5 4.5c2.2 0 4.5 2.3 4.5 4.5l-6.8 6.8-4.5-4.5z"/><path d="M6.2 12.8l4.5 4.5-2.2 2.2-4.5-4.5z" fill="currentColor"/><path d="M17.5 3.5l3-1M20 7.5l2.5-.5M16 1l.5-0.5" opacity="0.72"/></svg>'
+const RELOAD_SVG = '<svg class="hud-ic ic-reload" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.5 7.5A6 6 0 1 0 16 12"/><path d="M16 4v3.8h-3.8"/><path d="M10 7.5v5" stroke-width="2.1"/></svg>'
+const AIM_SVG = '<svg class="hud-ic ic-aim" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="5.5"/><path d="M10 2v3M10 15v3M2 10h3M15 10h3"/><circle cx="10" cy="10" r="1.2" fill="currentColor" stroke="none"/></svg>'
 const DRIVE_ICONS: Record<string, string> = {
   // Pedals as pedals (#140): Gas ribbed vertical pedal; Brake disc rotor with caliper arcs; Drift twin skid tracks.
   gas: '<svg class="hud-ic ic-gas" viewBox="0 0 24 30" width="22" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10l-1.5 21h-7z"/><path d="M9.5 8h5M9.7 12h4.6M9.9 16h4.2M10.1 20h3.8" stroke-width="1.8"/><path d="M5.5 27h13"/></svg>',
@@ -88,25 +136,26 @@ const toolSvg = (toolName: string) => {
 }
 
 const STYLE = /* css */ `
-/* ── Voxelmorphism v1 "slim" look, the first view's keys and panel as well as the HUD in play (#75): one product ── */
+/* ── Voxelmorphism 2.0 "slim" look: anodized gunmetal alloy, Carbon PBT, warm terracotta & mint-cyan Tide glow (#812) ── */
 html[data-hud] :is(#realm, #over, #lobby-tag, #first) {
   --vx-look: slim;
-  --vx-ink: #f0f4fa;
-  --vx-ink-quiet: #9eb0ca;
-  --lit-legend: #f0f4fa;
-  --vx-on-enamel: #ffffff;
+  --vx-ink: var(--vx-hw-ink, #e8eef2);
+  --vx-ink-quiet: var(--vx-hw-ink-dim, #9eb0bc);
+  --lit-legend: var(--vx-hw-cap-ink, #eef2f5);
+  --vx-on-enamel: #fff6f0;
   --vx-danger-text: #ff7e70;
   --vx-danger-legend: #ff8e80;
-  --vx-key: #242d3e;
-  --vx-chalk: #1a2130;
-  --vx-chalk-top: #37445a;
-  --vx-chalk-side: #111620;
-  --vx-slate: #151c28;
-  --vx-floor: #111620;
-  --vx-steel: #4e5d75;
-  --vx-enamel: #2154e4;
-  --vx-enamel-top: #4b79ff;
-  --vx-enamel-side: #173bb0;
+  --vx-key: #2c3136;
+  --vx-chalk: #212c34;
+  --vx-chalk-top: #3a4a54;
+  --vx-chalk-side: #13181d;
+  --vx-slate: #1b242b;
+  --vx-floor: #101519;
+  --vx-steel: #52636e;
+  --vx-enamel: #c46539;
+  --vx-enamel-top: #d47245;
+  --vx-enamel-side: #7a391c;
+  --vx-led: var(--vx-hw-cyan, #6ef7e6);
   --hud-font: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
 }
 
@@ -158,26 +207,29 @@ html:not(.first)[data-hud] [data-panel="wand-take"] .vx-button {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
   transition: opacity 0.25s ease-out;
 }
-html:not(.first)[data-hud] #realm .act .use,
+html:not(.first)[data-hud] #realm .act :is(.use, .shoot),
 html:not(.first)[data-hud] #realm .act .up.chute {
   color: #ffffff;
 }
 
-/* Settings gear button (first view and play): crisp low-profile slim voxel key with inlaid pearl-ivory gear relief. */
+/* Settings gear button (first view and play): whisper-slim voxel key top-right (32px desktop, 44px touch). */
 html[data-hud] #realm .fold {
   position: absolute;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  top: max(18px, env(safe-area-inset-top));
-  right: max(18px, env(safe-area-inset-right));
-  inline-size: 40px;
-  block-size: 40px;
-  min-inline-size: 40px;
-  min-block-size: 40px;
+  top: max(14px, env(safe-area-inset-top));
+  right: max(14px, env(safe-area-inset-right));
+  inline-size: 32px;
+  block-size: 32px;
+  min-inline-size: 32px;
+  min-block-size: 32px;
   padding: 0;
+  opacity: 0.78;
 }
-html:not(.first)[data-hud] #realm.folds .sky { top: calc(max(18px, env(safe-area-inset-top)) + 52px); right: max(18px, env(safe-area-inset-right)); }
+@media (hover: hover) and (pointer: fine) {
+  html[data-hud] #realm .fold:hover { opacity: 1; }
+}
 
 /* Servers / active lobby badge in play: slim voxel key at top-left. */
 html:not(.first)[data-hud] #realm .lobbies,
@@ -221,32 +273,60 @@ html:has(#choice:not([hidden]), #ask.open, #connect[open], #radio-picker[open], 
   color: #f4f7fc;
 }
 
-/* ── Floating hollow stepped octagonal voxel thumbstick gimbal + sculpted concave voxel cap ── */
+/* ── Floating hollow stepped octagonal voxel thumbstick gimbal + sculpted concave voxel cap ──
+   The interior MUST stay strictly open/transparent even under prefers-reduced-transparency so the street stays clear. */
 #realm .float {
   position: absolute;
   left: 0;
   top: 0;
-  inline-size: 108px;
-  block-size: 108px;
-  margin: -54px 0 0 -54px;
-  background: none;
-  box-shadow: none;
+  inline-size: 96px;
+  block-size: 96px;
+  margin: -48px 0 0 -48px;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   pointer-events: none !important;
   opacity: 0;
   transition: opacity 0.12s ease-out;
 }
 #realm .float.on { opacity: 1; }
+#realm .float .gimbal-ring {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+#realm .float[data-vx-live] .gimbal-ring { display: none; }
+#realm .float .gimbal-ring .gr-outer { fill: none !important; stroke: rgb(26 34 40 / 0.72); stroke-width: 7; stroke-linejoin: miter; }
+#realm .float .gimbal-ring .gr-bevel { fill: none !important; stroke: rgb(206 226 238 / 0.42); stroke-width: 1.5; stroke-linejoin: miter; }
+#realm .float .gimbal-ring .gr-pip { fill: var(--vx-hw-cyan, #6ef7e6); opacity: 0.9; }
+@media (prefers-reduced-transparency: reduce) {
+  #realm .float .gimbal-ring .gr-outer { stroke: #1a2228; }
+  #realm .float .gimbal-ring .gr-bevel { stroke: #c6dae6; }
+}
+html[data-vx-solid="1"] #realm .float .gimbal-ring .gr-outer { stroke: #1a2228; }
+html[data-vx-solid="1"] #realm .float .gimbal-ring .gr-bevel { stroke: #c6dae6; }
 #realm .float .cap {
   position: absolute;
   left: 50%;
   top: 50%;
-  inline-size: 40px;
-  block-size: 40px;
-  margin: -20px 0 0 -20px;
+  inline-size: 36px;
+  block-size: 36px;
+  margin: -18px 0 0 -18px;
   min-inline-size: 0;
   min-block-size: 0;
   padding: 0;
+  border-radius: 50%;
   pointer-events: none;
+}
+#realm .float .cap:not([data-vx-live]) {
+  background: radial-gradient(circle at 38% 32%, #48525b, #23282e 68%, #14181c);
+  border: 1.5px solid rgb(210 228 240 / 0.36);
+  box-shadow: 0 3px 8px rgb(0 0 0 / 0.56), inset 0 1px 0 rgb(255 255 255 / 0.24);
 }
 
 /* ── Held tool slim voxel key (desktop bottom-right) & pie wheel ── */
@@ -266,21 +346,24 @@ html:not(.first)[data-hud="wheel"] #realm .held {
   display: inline-flex;
   align-items: center;
   position: absolute;
-  right: max(18px, env(safe-area-inset-right));
-  bottom: max(18px, env(safe-area-inset-bottom));
-  block-size: 40px;
-  min-block-size: 40px;
-  padding: 0 14px 0 10px;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(14px, env(safe-area-inset-bottom));
+  block-size: 32px;
+  min-block-size: 32px;
+  padding: 0 10px 0 7px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
-html:not(.first)[data-hud="wheel"] #realm .held .vx-label { gap: 8px; }
-html:not(.first)[data-hud="wheel"].away #realm .held { opacity: 0.78; }
+html:not(.first)[data-hud="wheel"] #realm .held .vx-label { gap: 6px; }
+html:not(.first)[data-hud="wheel"].away #realm .held { opacity: 0.72; }
 #realm .held .vx-kbd {
   --vx: 2px;
-  min-inline-size: 20px;
-  min-block-size: 20px;
-  padding: 0 5px;
-  font: 600 11px/1 var(--vx-mono);
-  color: #f4f7fc;
+  min-inline-size: 18px;
+  min-block-size: 18px;
+  padding: 0 4px;
+  font: 600 10px/1 var(--vx-mono);
+  color: var(--vx-hw-cyan, #6ef7e6);
 }
 #realm .toolkey { touch-action: none; }
 html.in-interior #realm :is(.held, .tools) { display: none !important; }
@@ -316,6 +399,113 @@ html[data-hud] #realm .time-stop-pill[hidden] { display: none; }
 @media (pointer: coarse) and (orientation: portrait) {
   html[data-hud] #realm .time-stop-pill { top: calc(env(safe-area-inset-top, 0px) + 130px); }
 }
+
+/* ── Shooter ammo & weapon vitals readout (slim hardware bezel, shown only in 'shooter' HUD mode) ── */
+#realm [data-panel="ammo-vitals"] {
+  position: absolute;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 88px);
+  display: none;
+  flex-direction: column;
+  gap: 3px;
+  min-inline-size: 112px;
+  padding: 5px 9px 6px;
+  border-radius: 5px;
+  background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%));
+  border: 1px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28));
+  color: var(--vx-hw-ink, #e2ebf0);
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)) inset, 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.86)) inset, 0 8px 20px rgba(0, 0, 0, 0.44);
+}
+html.shooter-hud:not(.riding):not(.drawer):not(.choosing):not(.first):not(.map-open):not(.phone-open):not(.in-interior):not(.workbench):not(:has(#ask.open)):not(:has(#realm .egg-line:not([hidden]))) #realm [data-panel="ammo-vitals"] {
+  display: flex;
+}
+html.shooter-hud [data-panel="radio-toast"] {
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 156px);
+}
+#realm [data-panel="ammo-vitals"] .av-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font: 700 9.5px/1.1 var(--hud-font);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--vx-hw-ink-dim, rgba(212, 226, 236, 0.78));
+}
+#realm [data-panel="ammo-vitals"] .av-name {
+  max-inline-size: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--vx-hw-cyan, #6ef7e6);
+}
+#realm [data-panel="ammo-vitals"] .av-badge {
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: rgba(110, 247, 230, 0.14);
+  border: 1px solid rgba(110, 247, 230, 0.36);
+  color: var(--vx-hw-cyan, #6ef7e6);
+  font: 700 8.5px/1.1 var(--vx-mono, ui-monospace, monospace);
+}
+#realm [data-panel="ammo-vitals"] .av-badge[hidden] { display: none; }
+#realm [data-panel="ammo-vitals"] .av-well {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: #0a0e12;
+  box-shadow: 0 1.5px 4px rgb(0 0 0 / 0.88) inset, 0 0 0 1px rgb(255 255 255 / 0.06);
+}
+#realm [data-panel="ammo-vitals"] .av-mag {
+  font: 700 20px/1 var(--vx-mono, ui-monospace, monospace);
+  color: var(--vx-hw-amber, #ffbe66);
+  text-shadow: 0 0 8px var(--vx-hw-amber-glow, rgb(255 179 71 / 0.45));
+}
+#realm [data-panel="ammo-vitals"].low .av-mag {
+  color: #ff6e62;
+  text-shadow: 0 0 8px rgb(255 90 74 / 0.52);
+}
+#realm [data-panel="ammo-vitals"] .av-res {
+  font: 600 11px/1 var(--vx-mono, ui-monospace, monospace);
+  color: rgba(220, 232, 240, 0.68);
+}
+#realm [data-panel="ammo-vitals"] .av-state {
+  font: 700 9px/1 var(--vx-mono, ui-monospace, monospace);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(212, 226, 236, 0.72);
+}
+#realm [data-panel="ammo-vitals"].acc .av-state {
+  color: #5cff6a;
+}
+#realm [data-panel="ammo-vitals"].reloading .av-state {
+  color: var(--vx-hw-amber, #ffbe66);
+}
+@media (pointer: coarse) {
+  #realm [data-panel="ammo-vitals"] {
+    bottom: auto;
+    right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
+    top: calc(env(safe-area-inset-top, 0px) + 66px);
+    min-inline-size: 98px;
+    padding: 4px 7px 5px;
+  }
+  #realm [data-panel="ammo-vitals"] .av-mag { font-size: 16px; }
+  @media (orientation: landscape) {
+    #realm [data-panel="ammo-vitals"] {
+      right: auto;
+      left: calc(max(14px, env(safe-area-inset-left, 0px) + 14px) + 146px);
+      top: calc(env(safe-area-inset-top, 0px) + 12px);
+    }
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  #realm [data-panel="ammo-vitals"] { background: #1e272e; }
+}
+html[data-vx-solid="1"] #realm [data-panel="ammo-vitals"] { background: #1e272e; }
 
 /* ── context & quiet ── */
 #realm[data-hud="context"] .tools { left: auto; right: max(16px, env(safe-area-inset-right)); bottom: auto; top: 50%; transform: translateY(-50%); }
@@ -367,28 +557,36 @@ html:not(.first)[data-hud] #ask.open #ask-row .ask-voxel { display: none; }
 @media (pointer: fine) {
   html:not(.first)[data-hud] #ask:not(.open) {
     left: auto;
-    right: max(18px, env(safe-area-inset-right));
-    bottom: calc(max(18px, env(safe-area-inset-bottom)) + 48px);
+    right: max(14px, env(safe-area-inset-right));
+    bottom: calc(max(14px, env(safe-area-inset-bottom)) + 39px);
     transform: none;
     width: auto;
+    opacity: 0.76;
+  }
+  @media (hover: hover) {
+    html:not(.first)[data-hud] #ask:not(.open):hover { opacity: 1; }
   }
   html:not(.first)[data-hud] #ask:not(.open) #ask-row {
-    gap: 4px;
-    padding: 4px 8px 4px 10px;
-    block-size: 36px;
+    gap: 3px;
+    padding: 2px 6px 2px 7px;
+    block-size: 28px;
     box-sizing: border-box;
   }
   html:not(.first)[data-hud] #ask:not(.open) #line {
-    width: 46px;
+    width: 36px;
     flex: none;
-    padding: 0 2px;
-    font-size: 12.5px;
+    padding: 0 1px;
+    font-size: 11px;
     font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
     cursor: pointer;
   }
   html:not(.first)[data-hud] #ask:not(.open) :is(#ask-picture, #ask-camera, #ask-which) { display: none; }
-  html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 184px) !important; left: max(20px, env(safe-area-inset-left)) !important; font-size: 13px !important; letter-spacing: 0.01em; }
-  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 214px); left: max(18px, env(safe-area-inset-left)); }
+  html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 26px + var(--mm-h, 108px)) !important; left: max(16px, env(safe-area-inset-left)) !important; font-size: 11.5px !important; letter-spacing: 0.03em; }
+  html:not(.first):has(.police-hud:not([hidden]) .ph-health:not([hidden])) #where { bottom: calc(max(18px, env(safe-area-inset-bottom, 0px)) + 32px + var(--mm-h, 108px)) !important; }
+  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 52px + var(--mm-h, 108px)); left: max(14px, env(safe-area-inset-left)); }
+  html[data-hud]:has(.police-hud:not([hidden]) .ph-health:not([hidden])) [data-panel="wand-take"] { bottom: calc(max(18px, env(safe-area-inset-bottom, 0px)) + 58px + var(--mm-h, 108px)); }
 }
 
 /* Street name: appears smoothly on arrival and fades out cleanly with crisp backdrop contrast. */
@@ -417,8 +615,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 @media (pointer: coarse) {
   #realm[data-hud] .act { position: absolute; inset: 0; display: block; pointer-events: none !important; }
   #realm[data-hud] .act .fly { display: contents; }
-  #realm[data-hud] .act :is(.use, .up, .down, .walks) { top: auto; }
-  #realm[data-hud] .act :is(.use, .up, .down, .walks, .toolkey) {
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks) { top: auto; }
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) {
     position: absolute;
     right: calc(env(safe-area-inset-right, 0px) + 14px + var(--x) - var(--w) / 2);
     bottom: calc(env(safe-area-inset-bottom, 0px) + 14px + var(--y) - var(--h) / 2);
@@ -437,7 +635,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     -webkit-touch-callout: none;
     transition: opacity 0.28s ease-out, bottom 0.2s cubic-bezier(0.23, 1, 0.32, 1);
   }
-  #realm[data-hud] .act :is(.use, .up, .down, .walks, .toolkey) .vx-label {
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) .vx-label {
     display: inline-flex;
     flex-direction: column;
     align-items: center;
@@ -446,24 +644,28 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
   #realm[data-hud] .act .hud-lbl { font: 600 9.5px/1 var(--hud-font); letter-spacing: 0.02em; opacity: 0.9; }
   #realm[data-hud] .act .use {
-    --w: 58px;
-    --h: 58px;
-    --x: 29px;
-    --y: 29px;
+    --w: 52px;
+    --h: 52px;
+    --x: 26px;
+    --y: 26px;
   }
-  #realm[data-hud] .act .use .tool-ic { inline-size: 26px; block-size: 13px; }
-  #realm[data-hud] .act .use .hud-lbl { font-size: 10px; opacity: 0.95; }
+  #realm[data-hud] .act .use .tool-ic { inline-size: 23px; block-size: 11.5px; }
+  #realm[data-hud] .act .use .hud-lbl { font-size: 9px; opacity: 0.95; }
 
-  #realm[data-hud] .act :is(.up, .down, .walks) { --w: 48px; --h: 48px; --x: 29px; }
-  #realm[data-hud] .act .up { --y: 94px; }
-  #realm[data-hud] .act .walks { --y: 154px; }
-  #realm[data-hud] .act .down { --y: 214px; }
+  #realm[data-hud] .act :is(.shoot, .reload, .aim)[hidden] { display: none; }
+  html.shooter-hud #realm[data-hud] .act .use { display: none; }
+  html:not(.shooter-hud) #realm[data-hud] .act :is(.shoot, .reload, .aim) { display: none; }
+
+  #realm[data-hud] .act :is(.up, .down, .walks) { --w: 44px; --h: 44px; --x: 26px; }
+  #realm[data-hud] .act .up { --y: 84px; }
+  #realm[data-hud] .act .walks { --y: 138px; }
+  #realm[data-hud] .act .down { --y: 192px; }
   /* Down is shown only while the body is off its feet, and the column makes room for it by that same fact: its slot
      comes from the key being there, not from a class set by another state (#707: with the two apart, Down and the
      tool's key were drawn on one spot). */
-  #realm[data-hud] .act:has(.down:not([hidden])) .down { --y: 94px; }
-  #realm[data-hud] .act:has(.down:not([hidden])) .up { --y: 154px; }
-  #realm[data-hud] .act:has(.down:not([hidden])) .walks { --y: 214px; }
+  #realm[data-hud] .act:has(.down:not([hidden])) .down { --y: 84px; }
+  #realm[data-hud] .act:has(.down:not([hidden])) .up { --y: 138px; }
+  #realm[data-hud] .act:has(.down:not([hidden])) .walks { --y: 192px; }
   #realm[data-hud] .act .down[hidden] { display: none; }
 
   /* Contextual icon swapping on mobile action keys. */
@@ -474,45 +676,84 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud] .act .walks.flying .ic-fly { display: none; }
   #realm[data-hud] .act .walks.flying .ic-walk { display: block; }
 
-  /* Tool switcher: compact slim voxel key right in thumb reach above Fly (shifts up cleanly while flying). */
+  /* Tool switcher: slim voxel key right in thumb reach above Fly (44px min hit box, shifts up cleanly while flying). */
   #realm[data-hud] .act .toolkey {
-    --w: 54px;
-    --h: 48px;
-    --x: 29px;
-    --y: 214px;
-    padding: 0 4px;
+    --w: 48px;
+    --h: 44px;
+    --x: 26px;
+    --y: 192px;
+    padding: 0 3px;
   }
-  #realm[data-hud] .act:has(.down:not([hidden])) .toolkey { --y: 274px; }
-  #realm[data-hud] .act .toolkey .tool-ic { inline-size: 24px; block-size: 12px; }
-  #realm[data-hud] .act .toolkey .name { font: 600 9px/1 var(--hud-font); max-inline-size: 46px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.9; }
+  #realm[data-hud] .act:has(.down:not([hidden])) .toolkey { --y: 246px; }
+  #realm[data-hud] .act .toolkey .tool-ic { inline-size: 21px; block-size: 10.5px; }
+  #realm[data-hud] .act .toolkey .name { font: 600 8.5px/1 var(--hud-font); max-inline-size: 42px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.9; }
 
-  /* Landscape phone: compact 2x2 thumb cluster at bottom-right + compact slim voxel tool pill under top-right settings. */
+  /* Shooter touch cluster: bigger Shoot sits left and higher in the thumb's natural arc, smaller Reload sits in the
+     bottom-right corner, and Aim (ADS / Scope) sits directly above Shoot; right-edge Jump / Fly stay anchored. */
+  html.shooter-hud #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) {
+    right: calc(env(safe-area-inset-right, 0px) + 8px + var(--x) - var(--w) / 2);
+  }
+  html.shooter-hud #realm[data-hud] .act .shoot { --w: 58px; --h: 58px; --x: 78px; --y: 84px; }
+  html.shooter-hud #realm[data-hud] .act .shoot .ic-shoot { inline-size: 23px; block-size: 23px; }
+  html.shooter-hud #realm[data-hud] .act .shoot .hud-lbl { font-size: 9.5px; opacity: 0.96; }
+  html.shooter-hud #realm[data-hud] .act .aim { --w: 46px; --h: 46px; --x: 72px; --y: 148px; }
+  html.shooter-hud #realm[data-hud] .act .aim .hud-lbl { font-size: 9px; }
+  html.shooter-hud #realm[data-hud] .act .aim[aria-pressed="true"] { color: var(--vx-hw-cyan, #6ef7e6); }
+  html.shooter-hud #realm[data-hud] .act .reload { --w: 44px; --h: 44px; --x: 22px; --y: 22px; }
+  html.shooter-hud #realm[data-hud] .act .reload .hud-lbl { font-size: 8.5px; }
+  html.shooter-hud #realm[data-hud] .act .reload.reloading { color: var(--vx-hw-amber, #ffbe66); }
+  html.shooter-hud #realm[data-hud] .act .reload.empty:not(.reloading) { color: #ff8e80; }
+  html.shooter-hud #realm[data-hud] .act :is(.up, .walks) { --x: 22px; }
+  html.shooter-hud #realm[data-hud] .act .up { --y: 82px; }
+  html.shooter-hud #realm[data-hud] .act .walks { --y: 142px; }
+  html.shooter-hud #realm[data-hud] .act .down { --x: 78px; --y: 22px; }
+  html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 78px; --y: 22px; }
+  html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 22px; --y: 82px; }
+  html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 22px; --y: 142px; }
+  html.shooter-hud #realm[data-hud] .act .toolkey,
+  html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .toolkey { --x: 24px; --y: 202px; }
+
+  /* Landscape phone: slim 2x2 thumb cluster at bottom-right + compact slim voxel tool pill under top-right settings. */
   @media (orientation: landscape) {
-    #realm[data-hud] .act .use { --w: 56px; --h: 56px; --x: 28px; --y: 28px; }
-    #realm[data-hud] .act :is(.up, .down, .walks) { --w: 46px; --h: 46px; }
-    #realm[data-hud] .act .up { --x: 94px; --y: 28px; }
-    #realm[data-hud] .act .walks { --x: 28px; --y: 96px; }
-    #realm[data-hud] .act .down { --x: 94px; --y: 96px; }
-    #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 94px; --y: 96px; }
-    #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 94px; --y: 28px; }
-    #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 28px; --y: 96px; }
-    #realm[data-hud] .act .toolkey {
-      --w: 112px;
-      --h: 44px;
-      --x: 56px;
-      bottom: auto;
-      top: calc(env(safe-area-inset-top, 0px) + 66px);
-      padding: 0 10px;
+    #realm[data-hud] .act .use { --w: 50px; --h: 50px; --x: 25px; --y: 25px; }
+    #realm[data-hud] .act :is(.up, .down, .walks) { --w: 44px; --h: 44px; }
+    #realm[data-hud] .act .up { --x: 82px; --y: 25px; }
+    #realm[data-hud] .act .walks { --x: 25px; --y: 82px; }
+    #realm[data-hud] .act .down { --x: 82px; --y: 82px; }
+    #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 82px; --y: 82px; }
+    #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 82px; --y: 25px; }
+    #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 25px; --y: 82px; }
+    html.shooter-hud #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) {
+      right: calc(env(safe-area-inset-right, 0px) + 14px + var(--x) - var(--w) / 2);
     }
-    #realm[data-hud] .act .toolkey .vx-label { flex-direction: row; gap: 7px; }
-    #realm[data-hud] .act .toolkey .name { font-size: 11.5px; max-inline-size: 72px; }
+    html.shooter-hud #realm[data-hud] .act .shoot { --w: 60px; --h: 60px; --x: 88px; --y: 84px; }
+    html.shooter-hud #realm[data-hud] .act .aim { --w: 46px; --h: 46px; --x: 88px; --y: 148px; }
+    html.shooter-hud #realm[data-hud] .act .reload { --w: 44px; --h: 44px; --x: 22px; --y: 22px; }
+    html.shooter-hud #realm[data-hud] .act .up,
+    html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 22px; --y: 82px; }
+    html.shooter-hud #realm[data-hud] .act .walks,
+    html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 22px; --y: 142px; }
+    html.shooter-hud #realm[data-hud] .act .down,
+    html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 88px; --y: 22px; }
+    #realm[data-hud] .act .toolkey,
+    html.shooter-hud #realm[data-hud] .act .toolkey,
+    html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .toolkey {
+      --w: 96px;
+      --h: 44px;
+      --x: 48px;
+      bottom: auto;
+      top: calc(env(safe-area-inset-top, 0px) + 64px);
+      padding: 0 8px;
+    }
+    #realm[data-hud] .act .toolkey .vx-label { flex-direction: row; gap: 5px; }
+    #realm[data-hud] .act .toolkey .name { font-size: 10.5px; max-inline-size: 60px; }
   }
 
   #realm[data-hud].open .act .toolkey { display: none; }
-  html.in-interior #realm[data-hud] .act :is(.use, .up, .down, .walks, .toolkey) { display: none !important; }
+  html.in-interior #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) { display: none !important; }
   html.in-interior [data-panel="summon"] { display: none !important; }
   #realm[data-hud].choosing .act .toolkey { opacity: 0; }
-  #realm[data-hud].choosing .act :is(.use, .up, .down, .walks) { visibility: hidden; }
+  #realm[data-hud].choosing .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks) { visibility: hidden; }
   html:not(.first)[data-hud="wheel"] #realm .held,
   #realm[data-hud="wheel"] .held { display: none !important; }
   #realm:is([data-hud="context"], [data-hud="quiet"]) .tools { display: none; }
@@ -520,9 +761,9 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   /* Contextual auto-dimming when idle so the city shines through. */
   /* (quiet: each key rests at the least that keeps its words 4.5:1 over a white street, game-hud rule 24. At 0.22 Jump and
      Use could not be read over the crosswalk, #255. The slate keys rest at 0.74, Use's cobalt at 0.93.) */
-  #realm[data-hud="quiet"].rest .act :is(.up, .down, .walks, .toolkey) { opacity: 0.74; }
-  #realm[data-hud="quiet"].rest .act .use { opacity: 0.93; }
-  #realm[data-hud="wheel"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.93; }
+  #realm[data-hud="quiet"].rest .act :is(.up, .down, .walks, .toolkey, .reload, .aim) { opacity: 0.74; }
+  #realm[data-hud="quiet"].rest .act :is(.use, .shoot) { opacity: 0.93; }
+  #realm[data-hud="wheel"].rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) { opacity: 0.93; }
   html[data-hud="wheel"].away #realm .fold { opacity: 0.86 !important; pointer-events: auto !important; }
   html[data-hud="wheel"].away #ask:not(.open),
   html[data-hud="wheel"].away [data-panel="summon"] .vx-button { opacity: 0.72 !important; pointer-events: auto !important; }
@@ -576,33 +817,11 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     bottom: calc(max(14px, env(safe-area-inset-bottom) + 10px) + var(--lift, 0px));
   }
 
-  /* Sky panel drawer clears top utility icons cleanly (including its 3D slim bevel). */
-  html:not(.first)[data-hud] #realm .sky,
-  html:not(.first)[data-hud] #realm.folds .sky { top: calc(env(safe-area-inset-top, 0px) + 74px); right: max(12px, env(safe-area-inset-right)); }
-  @media (orientation: portrait) {
-    html:not(.first)[data-hud] #realm .sky,
-    html:not(.first)[data-hud] #realm.folds .sky {
-      top: calc(env(safe-area-inset-top, 0px) + 70px);
-      padding-block: calc(var(--vx) * 3) calc(var(--vx) * 3.5);
-      gap: calc(var(--vx) * 2.5);
-    }
-  }
   /* Say card (.egg-line) sits cleanly in the upper sky, compact and clear of the parachute canopy. */
   html:not(.first)[data-hud] #realm .egg-line { --vx: 2px; --vx-key-size: 12px; border-top: 0; padding: 10px 12px !important; gap: 6px !important; top: calc(env(safe-area-inset-top, 0px) + 74px) !important; }
   /* (44 px to hit by a finger, #387: the card's keys, upright and on its side.) */
   html:not(.first)[data-hud] #realm .egg-line .vx-button { --vx: 2px; min-block-size: 44px; padding: 0 12px; font-size: 13px; }
   @media (orientation: landscape) {
-    html:not(.first)[data-hud] #realm .sky,
-    html:not(.first)[data-hud] #realm.folds .sky,
-    html:not(.first)[data-hud] #realm .sky:has(.part.res) {
-      top: max(14px, calc(env(safe-area-inset-top, 0px) + 10px));
-      left: max(12px, calc(env(safe-area-inset-left, 0px) + 10px));
-      right: auto;
-      inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left, 0px)) - max(12px, env(safe-area-inset-right, 0px)) - 76px), 636px);
-      padding-block: calc(var(--vx) * 2.5);
-      gap: calc(var(--vx) * 2);
-      column-gap: calc(var(--vx) * 4);
-    }
     html[data-hud] [data-panel="wand"] { top: 68px; }
     html:not(.first)[data-hud] #realm .egg-line {
       top: calc(env(safe-area-inset-top, 0px) + 6px) !important;
@@ -617,6 +836,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   /* (Under the street's name, which stands at the top left by touch; 44 px tall to hit, game-hud rule 16.) */
   /* (138: the name's pill ends near 125, and the key's raised voxel cap needs a clear gap under it, as on its side.) */
   html[data-hud] [data-panel="wand-take"] { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 138px); left: max(14px, calc(env(safe-area-inset-left) + 14px)); }
+  html[data-hud]:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 164px); }
   html:not(.first)[data-hud] [data-panel="wand-take"] button.vx-button { block-size: 44px; min-block-size: 44px; }
   html[data-hud] [data-panel="wand-take"] .vx-kbd { display: none; }
   /* (Upright with a wand key, context and quiet, under that key; with the wheel, and on its side, where it was: lower it
@@ -625,18 +845,24 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   @media (orientation: portrait) { html[data-hud]:not([data-hud="wheel"]) [data-panel="wand"] { top: calc(env(safe-area-inset-top, 0px) + 180px); } }
 
   /* Sky drawer open: gameplay chrome steps aside cleanly. */
-  html[data-hud].drawer :is([data-panel="wand-take"], #where, #realm .lobbies, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .up, .down, .walks, .toolkey)) { visibility: hidden; }
+  html[data-hud].drawer :is([data-panel="wand-take"], #where, #realm .lobbies, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)) { visibility: hidden; }
   html:not(.first)[data-hud] #where {
     bottom: auto !important;
-    top: calc(env(safe-area-inset-top, 0px) + 104px) !important;
+    top: calc(env(safe-area-inset-top, 0px) + 107px) !important;
     left: max(16px, calc(env(safe-area-inset-left) + 16px)) !important;
     font-size: 12.5px !important;
   }
+  html:not(.first)[data-hud]:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) #where {
+    top: calc(env(safe-area-inset-top, 0px) + 133px) !important;
+  }
   @media (orientation: landscape) {
     html:not(.first)[data-hud] #where { top: calc(env(safe-area-inset-top, 0px) + 108px) !important; }
+    html:not(.first)[data-hud]:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) #where { top: calc(env(safe-area-inset-top, 0px) + 134px) !important; }
+    html:not(.first)[data-hud]:has([data-panel="radio-yt"]:not([hidden])) #where { visibility: hidden; }
     /* (The street's name stands 4 px lower on its side, under the wider minimap: the wand key under it goes down with it,
        and a few px more, so its voxel cap clears the name's pill.) */
     html[data-hud] [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 142px); }
+    html[data-hud]:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 168px); }
     html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where {
       max-inline-size: min(176px, calc(50vw - max(180px, env(safe-area-inset-left, 0px) + 180px)));
       overflow: hidden;
@@ -787,6 +1013,8 @@ export function playHud(o: {
   wand?: { held: boolean }
   /** While riding (living.ts): the corners of the thing ridden (cells), which are kept clear as the body is; none with the eye in the seat. Null on foot. */
   vehicle?: () => readonly (readonly [number, number, number])[] | null
+  /** Initial opt-in Experimental tools state (defaults to saved user pref). */
+  experimental?: boolean
 }): PlayHud {
   const asked = new URLSearchParams(location.search).get('hud')
   const mode: HudMode = (HUDS as readonly string[]).includes(asked ?? '') ? (asked as HudMode) : 'wheel'
@@ -911,14 +1139,23 @@ export function playHud(o: {
   const float = document.createElement('div')
   float.className = 'vx-recess float'
   float.setAttribute('aria-hidden', 'true')
-  float.innerHTML = '<span class="vx-button cap" data-vx-stick-cap tabindex="-1"></span>'
+  float.innerHTML =
+    '<svg class="gimbal-ring" viewBox="0 0 100 100" aria-hidden="true">' +
+      '<polygon class="gr-outer" points="31,6 69,6 94,31 94,69 69,94 31,94 6,69 6,31"/>' +
+      '<polygon class="gr-bevel" points="31,6 69,6 94,31 94,69 69,94 31,94 6,69 6,31"/>' +
+      '<rect class="gr-pip" x="48" y="3.5" width="4" height="5" rx="1"/>' +
+      '<rect class="gr-pip" x="48" y="91.5" width="4" height="5" rx="1"/>' +
+      '<rect class="gr-pip" x="3.5" y="48" width="5" height="4" rx="1"/>' +
+      '<rect class="gr-pip" x="91.5" y="48" width="5" height="4" rx="1"/>' +
+    '</svg>' +
+    '<span class="vx-button cap" data-vx-stick-cap tabindex="-1"></span>'
   root.append(float)
   const cap = float.querySelector<HTMLElement>('.cap')!
   kitDo((k) => k.adopt(float))
 
   // ── The tool's key: on a desk (wheel) the held tool and its key; by touch, among the thumb's keys ──
   const held = Object.assign(document.createElement('button'), { className: 'vx-button held', type: 'button', innerHTML: '<kbd class="vx-kbd">Tab</kbd><span class="ic"></span><span class="name"></span>' })
-  held.title = 'Tab (hold) · Choose tool   Tab (tap) · Swap back   T · Rewind time'
+  held.title = 'Tab (hold) · Choose tool   Tab (tap) · Toggle holster   T · Rewind time'
   held.setAttribute('aria-haspopup', 'dialog')
   held.dataset.playKey = ''
   const heldKbd = held.querySelector<HTMLElement>('.vx-kbd')!
@@ -938,9 +1175,235 @@ export function playHud(o: {
     ;(globalThis as { engine?: { rewind?: { end?: () => void } } }).engine?.rewind?.end?.()
   })
   root.append(timeStopPill)
+
+  // ── Shooter HUD (`ammo-vitals`), 4-pip dynamic crosshair (`#aim`), AWP 2-stage scope, & opt-in hitmarker ──
+  const ammoPanel = document.createElement('div')
+  ammoPanel.dataset.panel = 'ammo-vitals'
+  ammoPanel.setAttribute('aria-live', 'off')
+  ammoPanel.innerHTML =
+    '<div class="av-head"><span class="av-name">RIFLE</span><span class="av-badge" hidden></span></div>' +
+    '<div class="av-well"><span class="av-mag">∞</span><span class="av-res"></span><span class="av-state">READY</span></div>'
+  root.append(ammoPanel)
+  const avName = ammoPanel.querySelector<HTMLElement>('.av-name')!
+  const avBadge = ammoPanel.querySelector<HTMLElement>('.av-badge')!
+  const avMag = ammoPanel.querySelector<HTMLElement>('.av-mag')!
+  const avRes = ammoPanel.querySelector<HTMLElement>('.av-res')!
+  const avState = ammoPanel.querySelector<HTMLElement>('.av-state')!
+
+  const RELOAD_RING_R = 14
+  const RELOAD_RING_CIRCUMFERENCE = 2 * Math.PI * RELOAD_RING_R
+
+  const crosshairEl = document.getElementById('aim')
+  if (crosshairEl && !crosshairEl.querySelector('.pip')) {
+    for (const dir of ['t', 'r', 'b', 'l'] as const) {
+      const pip = document.createElement('i')
+      pip.className = `pip ${dir}`
+      crosshairEl.append(pip)
+    }
+  }
+  let reloadRingEl = crosshairEl?.querySelector<SVGSVGElement>('.reload-ring') ?? null
+  if (crosshairEl && !reloadRingEl) {
+    const ns = 'http://www.w3.org/2000/svg'
+    const svg = document.createElementNS(ns, 'svg')
+    svg.setAttribute('class', 'reload-ring')
+    svg.setAttribute('viewBox', '0 0 36 36')
+    svg.setAttribute('aria-hidden', 'true')
+    const arc = document.createElementNS(ns, 'circle')
+    arc.setAttribute('class', 'reload-arc')
+    arc.setAttribute('cx', '18')
+    arc.setAttribute('cy', '18')
+    arc.setAttribute('r', String(RELOAD_RING_R))
+    arc.setAttribute('fill', 'none')
+    arc.setAttribute('stroke', 'currentColor')
+    arc.setAttribute('stroke-width', '2.4')
+    arc.setAttribute('stroke-linecap', 'round')
+    arc.setAttribute('stroke-dasharray', `0.010 ${RELOAD_RING_CIRCUMFERENCE.toFixed(3)}`)
+    svg.append(arc)
+    crosshairEl.append(svg)
+    reloadRingEl = svg
+  }
+  const reloadArcEl = reloadRingEl?.querySelector<SVGCircleElement>('.reload-arc') ?? null
+
+  let scopeEl = document.querySelector<HTMLElement>('[data-panel="awp-scope"]')
+  if (!scopeEl) {
+    scopeEl = document.createElement('div')
+    scopeEl.dataset.panel = 'awp-scope'
+    scopeEl.setAttribute('aria-hidden', 'true')
+    scopeEl.hidden = true
+    scopeEl.innerHTML =
+      '<svg viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid slice">' +
+        '<line x1="0" y1="500" x2="1000" y2="500" stroke="#080b0e" stroke-width="1.6"/>' +
+        '<line x1="500" y1="0" x2="500" y2="1000" stroke="#080b0e" stroke-width="1.6"/>' +
+        '<line x1="420" y1="494" x2="420" y2="506" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<line x1="460" y1="495" x2="460" y2="505" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<line x1="540" y1="495" x2="540" y2="505" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<line x1="580" y1="494" x2="580" y2="506" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<line x1="494" y1="420" x2="506" y2="420" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<line x1="495" y1="460" x2="505" y2="460" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<line x1="495" y1="540" x2="505" y2="540" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<line x1="494" y1="580" x2="506" y2="580" stroke="#080b0e" stroke-width="1.4"/>' +
+        '<circle cx="500" cy="500" r="2.2" fill="#e83b32"/>' +
+        '<circle cx="500" cy="500" r="265" fill="none" stroke="rgba(16,22,28,0.85)" stroke-width="3"/>' +
+      '</svg>' +
+      '<span class="scope-zoom">2.2×</span>'
+    document.body.append(scopeEl)
+  }
+  const scopeZoomLbl = scopeEl.querySelector<HTMLElement>('.scope-zoom')!
+
+  let hitmarkerEl = document.querySelector<HTMLElement>('[data-panel="hitmarker"]')
+  if (!hitmarkerEl) {
+    hitmarkerEl = document.createElement('div')
+    hitmarkerEl.dataset.panel = 'hitmarker'
+    hitmarkerEl.setAttribute('aria-hidden', 'true')
+    hitmarkerEl.hidden = true
+    hitmarkerEl.innerHTML = '<i class="tl"></i><i class="tr"></i><i class="bl"></i><i class="br"></i>'
+    document.body.append(hitmarkerEl)
+  }
+
+  let hitmarkersEnabled = loadShooterPrefs().combatHitmarkers
+  let hitHideTimer: ReturnType<typeof setTimeout> | null = null
+  let hitFadeTimer: ReturnType<typeof setTimeout> | null = null
+  let shooterTelemetry: ShooterTelemetry | null = null
+  let currentHudMode: HudModeId = 'foot'
+  let currentGapPx = 5
+  let currentZoomStage: ZoomStage = 0
+  let currentReloading = false
+  let currentReloadProgress = 0
+
+  const syncShooterUi = (t: ShooterTelemetry | null) => {
+    shooterTelemetry = t
+    const active = Boolean(t?.active)
+    const hasScope = Boolean(active && t?.hasScope)
+    const zoomStage: ZoomStage = hasScope && t ? (t.zoomStage === 2 ? 2 : t.zoomStage === 1 ? 1 : 0) : 0
+    currentZoomStage = zoomStage
+    const scoped = active && hasScope && zoomStage > 0
+    const ads = Boolean(active && (scoped || t?.ads || (t?.zoomFactor ?? 1) > 1.01))
+    const hasMag = Boolean(active && t && t.magSize !== null && t.magSize !== undefined)
+    const reloading = Boolean(active && t?.reloading)
+    const rawProgress = t?.reloadProgress ?? 0
+    const reloadProgress = reloading && Number.isFinite(rawProgress) ? Math.max(0, Math.min(1, rawProgress)) : 0
+    currentReloading = reloading
+    currentReloadProgress = reloadProgress
+    html.classList.toggle('shooter-hud', active)
+    html.classList.toggle('shooter-aim', active)
+    html.classList.toggle('aim-reloading', reloading)
+    html.classList.toggle('scoped', scoped)
+
+    const useBtn = root.querySelector<HTMLElement>('.act .use')
+    const shootBtn = root.querySelector<HTMLElement>('.act .shoot')
+    const reloadBtn = root.querySelector<HTMLElement>('.act .reload')
+    const aimBtn = root.querySelector<HTMLElement>('.act .aim')
+    if (useBtn) useBtn.hidden = active
+    if (shootBtn) shootBtn.hidden = !active
+    if (reloadBtn) {
+      reloadBtn.hidden = !hasMag
+      reloadBtn.classList.toggle('reloading', reloading)
+      reloadBtn.classList.toggle('empty', hasMag && t?.mag === 0)
+      reloadBtn.setAttribute('aria-pressed', String(reloading))
+    }
+    if (aimBtn) {
+      aimBtn.hidden = !active
+      aimBtn.setAttribute('aria-pressed', String(ads))
+      const zf = t?.zoomFactor ?? scopeZoomFactor(zoomStage)
+      const aimText = hasScope ? (scoped ? `${zf.toFixed(1)}×` : 'Scope') : 'Aim'
+      const aimLbl = aimBtn.querySelector<HTMLElement>('.hud-lbl')
+      if (aimLbl) {
+        if (aimLbl.textContent !== aimText) aimLbl.textContent = aimText
+      } else if (aimBtn.textContent !== aimText) {
+        aimBtn.textContent = aimText
+      }
+      aimBtn.setAttribute('aria-label', hasScope ? (scoped ? `Scope zoom ${zf.toFixed(1)}×` : 'Cycle scope zoom') : (ads ? 'Exit aim zoom' : 'Aim closer'))
+    }
+
+    if (reloadArcEl) {
+      const dash = reloading ? Math.max(0.01, reloadProgress * RELOAD_RING_CIRCUMFERENCE) : 0.01
+      reloadArcEl.setAttribute('stroke-dasharray', `${dash.toFixed(3)} ${RELOAD_RING_CIRCUMFERENCE.toFixed(3)}`)
+    }
+    scopeEl!.hidden = !scoped
+    if (scoped) {
+      const zf = t?.zoomFactor ?? scopeZoomFactor(zoomStage)
+      scopeZoomLbl.textContent = `${zf.toFixed(1)}×`
+    }
+    if (active && t) {
+      const gapPx = spreadToCrosshairGapPx(t.spreadRad, t.fovDeg ?? 70, innerHeight || 720)
+      currentGapPx = gapPx
+      crosshairEl?.style.setProperty('--aim-gap', `${gapPx}px`)
+      html.classList.toggle('aim-accurate', t.accurate)
+      avName.textContent = t.weaponName.toUpperCase()
+      if (t.mag !== null && t.mag !== undefined) {
+        avMag.textContent = String(t.mag)
+        avRes.textContent = t.reserve !== null && t.reserve !== undefined ? `/ ${Number.isFinite(t.reserve) ? t.reserve : '∞'}` : ''
+        const lowCap = t.magSize ? Math.max(1, Math.floor(t.magSize * 0.25)) : 3
+        ammoPanel.classList.toggle('low', t.mag <= lowCap)
+      } else {
+        avMag.textContent = '∞'
+        avRes.textContent = ''
+        ammoPanel.classList.remove('low')
+      }
+      ammoPanel.classList.toggle('reloading', Boolean(t.reloading))
+      ammoPanel.classList.toggle('acc', Boolean(t.accurate && !t.reloading))
+      if (t.reloading) avState.textContent = 'RELOAD'
+      else if (scoped) avState.textContent = `${scopeZoomFactor(zoomStage).toFixed(1)}×`
+      else if (ads) avState.textContent = 'ADS'
+      else if (t.mag !== null && t.mag <= (t.magSize ? Math.max(1, Math.floor(t.magSize * 0.25)) : 3)) avState.textContent = 'LOW'
+      else avState.textContent = t.accurate ? 'ACC' : 'SPREAD'
+      if (scoped) {
+        avBadge.textContent = `S${zoomStage}`
+        avBadge.hidden = false
+      } else if (ads) {
+        avBadge.textContent = 'ADS'
+        avBadge.hidden = false
+      } else {
+        avBadge.hidden = true
+      }
+    } else {
+      currentGapPx = 5
+      html.classList.remove('aim-accurate')
+      crosshairEl?.style.removeProperty('--aim-gap')
+    }
+    currentHudMode = activeHudMode({
+      interior: html.classList.contains('in-interior'),
+      garage: html.classList.contains('garage-work'),
+      racing: html.classList.contains('racing'),
+      driving: html.classList.contains('driving'),
+      flying: !o.me.on && !o.vehicle?.(),
+      building: !!o.wand?.held,
+      shooter: active,
+      multiplayer: Boolean(document.getElementById('lobby-tag')),
+    }).id
+    html.dataset.hudMode = currentHudMode
+  }
+
+  const flashHitmarker = (headshot = false) => {
+    if (!hitmarkersEnabled || !hitmarkerEl) return
+    if (hitHideTimer !== null) { clearTimeout(hitHideTimer); hitHideTimer = null }
+    if (hitFadeTimer !== null) { clearTimeout(hitFadeTimer); hitFadeTimer = null }
+    hitmarkerEl.hidden = false
+    hitmarkerEl.dataset.kind = headshot ? 'headshot' : 'hit'
+    hitmarkerEl.classList.remove('on')
+    void hitmarkerEl.offsetWidth
+    hitmarkerEl.classList.add('on')
+    const reduce = reducedMotion.matches || html.dataset.vxMotion === 'reduce'
+    hitFadeTimer = setTimeout(() => {
+      hitFadeTimer = null
+      hitmarkerEl?.classList.remove('on')
+      hitHideTimer = setTimeout(() => {
+        hitHideTimer = null
+        if (hitmarkerEl) hitmarkerEl.hidden = true
+      }, reduce ? 16 : 150)
+    }, reduce ? 80 : 45)
+  }
   adoptOne(held)
   adoptOne(toolkey)
-  const next = (step: number) => { const n = o.tools.length; o.pickTool((((o.tool() + step) % n) + n) % n) }
+  let experimentalEnabled = o.experimental ?? loadExperimentalTools()
+  const activeToolIndices = () => o.tools.map((_, i) => i).filter((i) => experimentalEnabled || !EXPERIMENTAL_TOOLS.has(o.tools[i]))
+  const next = (step: number) => {
+    const avail = activeToolIndices()
+    if (!avail.length) return
+    const pos = avail.indexOf(o.tool())
+    const nextPos = pos < 0 ? 0 : (((pos + step) % avail.length) + avail.length) % avail.length
+    o.pickTool(avail[nextPos])
+  }
   // What the wheel chooses from: the tools, and the wand after them (with the wheel it is a tool as they are: Q still
   // takes it up and puts it away). Held, it is what is chosen; any other choice puts it away.
   const WAND = o.wand && mode === 'wheel' ? o.tools.length : -1
@@ -990,9 +1453,15 @@ export function playHud(o: {
     root.append(pie.el)
     return { pie, groups, pickIn }
   }
-  const kin: number[][] = [], kinOf = new Map<string, number>()
-  choices.forEach((c, i) => { const k = KIN[c] ?? c; let g = kinOf.get(k); if (g === undefined) { g = kin.length; kinOf.set(k, g); kin.push([]) } kin[g].push(i) })
-  const flat = layout(choices.map((_, i) => [i])), slotted = kin.length < choices.length ? layout(kin) : flat
+  const buildLayouts = () => {
+    const active = choices.map((_, i) => i).filter((i) => experimentalEnabled || !EXPERIMENTAL_TOOLS.has(choices[i]))
+    const kin: number[][] = [], kinOf = new Map<string, number>()
+    active.forEach((i) => { const c = choices[i], k = KIN[c] ?? c; let g = kinOf.get(k); if (g === undefined) { g = kin.length; kinOf.set(k, g); kin.push([]) } kin[g].push(i) })
+    const nextFlat = layout(active.map((i) => [i]))
+    const nextSlotted = kin.length < active.length ? layout(kin) : nextFlat
+    return { flat: nextFlat, slotted: nextSlotted }
+  }
+  let { flat, slotted } = buildLayouts()
   // (The layout had carries `had`, so a check finds its wedges.)
   let L = coarse.matches ? flat : slotted, pie = L.pie, wheel = pie.el, slots = pie.slots
   wheel.classList.add('had')
@@ -1023,12 +1492,19 @@ export function playHud(o: {
     L.pickIn[at] = g[(g.indexOf(L.pickIn[at]) + by + g.length) % g.length]
     paint(L, at)
   }
-  // The tools held, newest first, for the quick swap (whatever changed it: the wheel, a number, Q for the wand).
+  // The tools held, newest first, for restoring when unholstering.
   const recent: number[] = []
-  const swap = () => {
-    const cur = current(), ok = (i: number) => i !== cur && (pins.size === 0 || pins.has(i))
-    const to = recent.find(ok) ?? [...pins].find(ok)
-    if (to !== undefined) take(to)
+  let lastEquipped = current() >= 0 ? current() : 0
+  const toggleHolster = () => {
+    const cur = current()
+    if (cur >= 0) {
+      lastEquipped = cur
+      take(-1)
+      return
+    }
+    const ok = (i: number) => i >= 0 && (i === WAND || experimentalEnabled || !EXPERIMENTAL_TOOLS.has(choices[i]))
+    const to = ok(lastEquipped) ? lastEquipped : (recent.find(ok) ?? activeToolIndices()[0] ?? 0)
+    take(to)
   }
   let open = false, at = -1, aim: [number, number] = [0, 0], leave: (() => void) | null = null, byHold = false, byKeys = false
   /** Where the mouse was when the wheel came (a cursor at rest where the pie appears is no choice), CSS px, and whether it has moved since. */
@@ -1083,7 +1559,8 @@ export function playHud(o: {
         }
         if (e.repeat) return true
         const d = /^Digit([1-9])$/.exec(code)
-        if (d && Number(d[1]) <= count()) { point(Number(d[1]) - 1); choose(false, true); return true }
+        const pickSlot = d ? Number(d[1]) - 1 : code === 'Digit0' ? 9 : code === 'Minus' ? 10 : code === 'Equal' ? 11 : -1
+        if (pickSlot >= 0 && pickSlot < count()) { point(pickSlot); choose(false, true); return true }
         if (code === 'ArrowRight' || code === 'ArrowDown') { step(1); return true }
         if (code === 'ArrowLeft' || code === 'ArrowUp') { step(-1); return true }
         // Q and E go through the tools of the wedge marked, in place.
@@ -1123,48 +1600,73 @@ export function playHud(o: {
   let pressed = -1
   let touchPick: number | null = null
   let discSkipClickUntil = 0
-  for (const disc of new Set([flat, slotted].map((l) => l.pie.el.querySelector<HTMLElement>('.pie')!))) {
-  // (The free mouse's right click on a wedge pins it, as the held pointer's does.)
-  disc.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!open) return; const i = pie.at(e.clientX, e.clientY, true); if (i >= 0) { point(i); pin(i) } })
-  disc.addEventListener('pointerdown', (e) => {
-    pressed = pie.at(e.clientX, e.clientY, true)
-    if (e.pointerType === 'touch') {
+  const bindLayout = (l: typeof L) => {
+    const disc = l.pie.el.querySelector<HTMLElement>('.pie')!
+    // (The free mouse's right click on a wedge pins it, as the held pointer's does.)
+    disc.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!open) return; const i = pie.at(e.clientX, e.clientY, true); if (i >= 0) { point(i); pin(i) } })
+    disc.addEventListener('pointerdown', (e) => {
+      pressed = pie.at(e.clientX, e.clientY, true)
+      if (e.pointerType === 'touch') {
+        e.preventDefault()
+        e.stopPropagation()
+        touchPick = e.pointerId
+        try { disc.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
+        if (pressed >= 0) point(pressed)
+      }
+    })
+    disc.addEventListener('pointermove', (e) => {
+      if (touchPick === null || e.pointerId !== touchPick) return
+      const i = pie.at(e.clientX, e.clientY, true)
+      if (i !== at) point(i)
+    })
+    disc.addEventListener('pointerup', (e) => {
+      if (touchPick === null || e.pointerId !== touchPick) return
       e.preventDefault()
       e.stopPropagation()
-      touchPick = e.pointerId
-      try { disc.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
-      if (pressed >= 0) point(pressed)
-    }
-  })
-  disc.addEventListener('pointermove', (e) => {
-    if (touchPick === null || e.pointerId !== touchPick) return
-    const i = pie.at(e.clientX, e.clientY, true)
-    if (i !== at) point(i)
-  })
-  disc.addEventListener('pointerup', (e) => {
-    if (touchPick === null || e.pointerId !== touchPick) return
-    e.preventDefault()
-    e.stopPropagation()
-    touchPick = null
-    const i = pie.at(e.clientX, e.clientY, true)
-    pressed = -1
-    discSkipClickUntil = performance.now() + 400
-    if (i >= 0) { dismissedAt = performance.now(); point(i); choose(false, true) }
-  })
-  for (const ev of ['pointercancel', 'lostpointercapture'] as const) {
-    disc.addEventListener(ev, (e) => {
-      if (touchPick !== null && e.pointerId === touchPick) { touchPick = null; pressed = -1 }
+      touchPick = null
+      const i = pie.at(e.clientX, e.clientY, true)
+      pressed = -1
+      discSkipClickUntil = performance.now() + 400
+      if (i >= 0) { dismissedAt = performance.now(); point(i); choose(false, true) }
     })
+    for (const ev of ['pointercancel', 'lostpointercapture'] as const) {
+      disc.addEventListener(ev, (e) => {
+        if (touchPick !== null && e.pointerId === touchPick) { touchPick = null; pressed = -1 }
+      })
+    }
+    disc.addEventListener('click', (e) => {
+      if (e.detail === 0) return
+      if (performance.now() < discSkipClickUntil) { discSkipClickUntil = 0; e.preventDefault(); return }
+      const i = pie.at(e.clientX, e.clientY, true), was = pressed
+      pressed = -1
+      if (i >= 0 && i === was) { point(i); choose(false, true) }
+    })
+    l.pie.slots.forEach((s, i) => s.addEventListener('click', (e) => { if (e.detail === 0 && l === L) { point(i); choose(false, true) } }))
   }
-  disc.addEventListener('click', (e) => {
-    if (e.detail === 0) return
-    if (performance.now() < discSkipClickUntil) { discSkipClickUntil = 0; e.preventDefault(); return }
-    const i = pie.at(e.clientX, e.clientY, true), was = pressed
-    pressed = -1
-    if (i >= 0 && i === was) { point(i); choose(false, true) }
-  })
+  for (const l of new Set([flat, slotted])) bindLayout(l)
+  const setExperimental = (enabled: boolean) => {
+    const nextEnabled = Boolean(enabled)
+    if (nextEnabled === experimentalEnabled) return
+    if (open) choose(false)
+    experimentalEnabled = nextEnabled
+    if (!experimentalEnabled && EXPERIMENTAL_TOOLS.has(name(current()))) {
+      const firstSafe = activeToolIndices()[0] ?? 0
+      take(firstSafe)
+    }
+    for (const l of new Set([flat, slotted])) l.pie.el.remove()
+    const rebuilt = buildLayouts()
+    flat = rebuilt.flat
+    slotted = rebuilt.slotted
+    for (const l of new Set([flat, slotted])) {
+      l.groups.forEach((_, e) => paint(l, e))
+      bindLayout(l)
+    }
+    L = coarse.matches ? flat : slotted
+    pie = L.pie
+    wheel = pie.el
+    slots = pie.slots
+    wheel.classList.add('had')
   }
-  for (const l of new Set([flat, slotted])) l.pie.slots.forEach((s, i) => s.addEventListener('click', (e) => { if (e.detail === 0 && l === L) { point(i); choose(false, true) } }))
   // By touch, a tap away from the disc (not a thumb that steers: a short touch that stays where it was) puts it away as it was.
   const taps = new Map<number, { x: number; y: number; t: number }>()
   let dismissedAt = 0
@@ -1172,12 +1674,12 @@ export function playHud(o: {
   addEventListener('pointerup', (e) => { const t = taps.get(e.pointerId); taps.delete(e.pointerId); if (open && t && performance.now() - t.t < 350 && Math.hypot(e.clientX - t.x, e.clientY - t.y) < 12) { dismissedAt = performance.now(); choose(false) } }, true)
   addEventListener('click', (e) => { if (performance.now() - dismissedAt < 350) { dismissedAt = 0; e.preventDefault(); e.stopImmediatePropagation() } }, true)
   addEventListener('pointercancel', (e) => taps.delete(e.pointerId), true)
-  // Tab let go: before the pie came, a tap, which swaps back; after, what is pointed at is the choice, and nothing pointed
+  // Tab let go: before the pie came, a tap, which toggles holster; after, what is pointed at is the choice, and nothing pointed
   // at puts it away as it was.
   let tabTimer = 0
   addEventListener('keyup', (e) => {
     if (e.code !== 'Tab') return
-    if (tabTimer) { clearTimeout(tabTimer); tabTimer = 0; swap(); return }
+    if (tabTimer) { clearTimeout(tabTimer); tabTimer = 0; toggleHolster(); return }
     if (!open || !byHold) return
     if (at >= 0) choose(false, true)
     else choose(false)
@@ -1265,8 +1767,22 @@ export function playHud(o: {
   // ── Every frame ──
   let shownTool = -1, b: Box | null = null, inside = false, stickOver = false, panelWas = false
   let looked = false, floatShown = false, askWasOpen = false, lastTouch = coarse.matches
+  const CUES_PREF = 'vw.cuesRetired.v1'
   const did = { chute: 0, flew: false, landed: 0 }
+  try {
+    const raw = save.prefs.getItem(CUES_PREF)
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<typeof did>
+      if (typeof p.chute === 'number' && Number.isFinite(p.chute)) did.chute = Math.max(0, Math.min(99, p.chute | 0))
+      if (typeof p.flew === 'boolean') did.flew = p.flew
+      if (typeof p.landed === 'number' && Number.isFinite(p.landed)) did.landed = Math.max(0, Math.min(99, p.landed | 0))
+    }
+  } catch { /* unreadable pref starts fresh */ }
+  const saveDid = () => { try { save.prefs.setItem(CUES_PREF, JSON.stringify(did)) } catch { /* not kept */ } }
   let wasOn = true, wasCanopy = false, flyingSince = 0, afootMs = 0, offSince = 0
+  let lastKitScan = -Infinity, wasRiding = false, wasDriving = false, wasShooter = false, wasReloadVis = false, kitPending = false, touchDecorated = false
+  let lastHeldKey = ''
+  let askEl: HTMLElement | null = null
   let aimMetAt = -Infinity
   let cuePos: [number, number] | null = null
   const place = (el: HTMLElement, x: number, y: number) => { el.style.translate = `${Math.round(x)}px ${Math.round(y)}px` }
@@ -1278,77 +1794,112 @@ export function playHud(o: {
       refreshAll(o.ui.kit)
     }
     if (!eng) return
-    wandKeyed()
+    const now = performance.now(), touch = coarse.matches
+    if (wandKey) wandKeyed()
     // Ensure Ask collapsed trigger voxel backing & dynamically mounted riding keys are adopted into slim.
+    // Scan immediately on state transitions or while a batched vehicle mount is draining; otherwise poll at ~6 Hz
+    // so steady-state traversal avoids per-frame querySelectorAll + offsetWidth layout reads.
     if (o.ui.kit) {
-      const askVoxel = document.querySelector<HTMLElement>('#ask-row .ask-voxel')
-      const askOpen = !!document.getElementById('ask')?.classList.contains('open')
-      if (askVoxel && !askOpen && askVoxel.offsetWidth && askVoxel.offsetHeight) {
-        if (!askVoxel.hasAttribute('data-vx-live')) o.ui.kit.adopt(askVoxel)
-        else if (askWasOpen || lastTouch !== coarse.matches) o.ui.kit.refresh?.(askVoxel)
-      }
-      askWasOpen = askOpen
-      // The phone & radio keys beside Settings, slim voxel keys as the gear is (#255): made after the kit's first
-      // look round, and shown and put away by display, so each is taken up whenever it is seen and not yet drawn.
-      for (const el of document.querySelectorAll<HTMLElement>('[data-panel="phone-trigger"] .vx-button:not([data-vx-live]), [data-panel="radio-trigger"] .vx-button:not([data-vx-live])')) if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
-      if (html.classList.contains('riding')) {
-        const driving = html.classList.contains('driving')
-        const els = document.querySelectorAll<HTMLElement>('[data-panel="living"] :is(.vx-button, .vx-recess)')
-        // Pass 1: icon decoration (DOM writes only) before reading layout to avoid 12x style/layout thrashing on mount (#255).
-        if (driving && coarse.matches) {
+      if (!askEl || !askEl.isConnected) askEl = document.getElementById('ask')
+      const askOpen = !!askEl?.classList.contains('open')
+      const riding = html.classList.contains('riding')
+      const driving = riding && html.classList.contains('driving')
+      const shooterActive = html.classList.contains('shooter-hud')
+      const reloadEl = root.querySelector<HTMLElement>('.act .reload')
+      const reloadVis = Boolean(reloadEl && !reloadEl.hidden)
+      const stateChanged = askOpen !== askWasOpen || riding !== wasRiding || driving !== wasDriving || shooterActive !== wasShooter || reloadVis !== wasReloadVis || touch !== lastTouch
+      if (stateChanged || kitPending || now - lastKitScan >= 160) {
+        lastKitScan = now
+        kitPending = false
+        if (!wandKey) wandKeyed()
+        const askVoxel = document.querySelector<HTMLElement>('#ask-row .ask-voxel')
+        if (askVoxel && !askOpen && askVoxel.offsetWidth && askVoxel.offsetHeight) {
+          if (!askVoxel.hasAttribute('data-vx-live')) o.ui.kit.adopt(askVoxel)
+          else if (askWasOpen || lastTouch !== touch) o.ui.kit.refresh?.(askVoxel)
+        }
+        askWasOpen = askOpen
+        wasRiding = riding
+        wasDriving = driving
+        wasShooter = shooterActive
+        wasReloadVis = reloadVis
+        // The phone & radio keys beside Settings, slim voxel keys as the gear is (#255): made after the kit's first
+        // look round, and shown and put away by display, so each is taken up whenever it is seen and not yet drawn.
+        for (const el of document.querySelectorAll<HTMLElement>('[data-panel="phone-trigger"] .vx-button:not([data-vx-live]), [data-panel="radio-trigger"] .vx-button:not([data-vx-live])')) if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
+        if (riding) {
+          const els = document.querySelectorAll<HTMLElement>('[data-panel="living"] :is(.vx-button, .vx-recess)')
+          // Pass 1: icon decoration (DOM writes only) before reading layout to avoid 12x style/layout thrashing on mount (#255).
+          if (driving && touch) {
+            for (const el of els) {
+              const act = el.dataset.act ?? ''
+              if (DRIVE_ICONS[act]) decorateAction(el, DRIVE_ICONS[act], el.textContent?.trim() || act)
+            }
+          }
+          // Pass 2: budget kit.adopt() to 2 buttons per frame so mounting a vehicle on mobile never stalls the main thread.
+          const toAdopt: HTMLElement[] = []
           for (const el of els) {
-            const act = el.dataset.act ?? ''
-            if (DRIVE_ICONS[act]) decorateAction(el, DRIVE_ICONS[act], el.textContent?.trim() || act)
+            if (!el.hasAttribute('data-vx-live') && el.offsetWidth && el.offsetHeight) {
+              toAdopt.push(el)
+              if (toAdopt.length >= 2) { kitPending = true; break }
+            }
+          }
+          for (const el of toAdopt) o.ui.kit.adopt(el)
+        } else {
+          for (const el of document.querySelectorAll<HTMLElement>('[data-panel="summon"] .vx-button:not([data-vx-live]), #realm .act .vx-button:not([data-vx-live])')) {
+            if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
           }
         }
-        // Pass 2: budget kit.adopt() to 2 buttons per frame so mounting a vehicle on mobile never stalls the main thread.
-        const toAdopt: HTMLElement[] = []
-        for (const el of els) {
-          if (!el.hasAttribute('data-vx-live') && el.offsetWidth && el.offsetHeight) {
-            toAdopt.push(el)
-            if (toAdopt.length >= 2) break
-          }
-        }
-        for (const el of toAdopt) o.ui.kit.adopt(el)
-      } else {
-        for (const el of document.querySelectorAll<HTMLElement>('[data-panel="summon"] .vx-button:not([data-vx-live])')) {
-          if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
+        if (lastTouch !== touch) {
+          lastTouch = touch
+          refreshAll(o.ui.kit)
         }
       }
-      if (lastTouch !== coarse.matches) {
-        lastTouch = coarse.matches
-        refreshAll(o.ui.kit)
-      }
+    } else if (!wandKey && now - lastKitScan >= 160) {
+      lastKitScan = now
+      wandKeyed()
     }
     // Decorate touch action buttons with crisp SVG icons once mounted.
-    if (coarse.matches) {
-      decorateAction(root.querySelector<HTMLElement>('.act .use'), '<span class="ic"></span>', 'Use')
-      decorateAction(root.querySelector<HTMLElement>('.act .up'), JUMP_SVG + CHUTE_SVG, 'Jump')
-      decorateAction(root.querySelector<HTMLElement>('.act .walks'), FLY_SVG + WALK_SVG, 'Fly')
-      decorateAction(root.querySelector<HTMLElement>('.act .down'), DOWN_SVG, 'Down')
+    if (touch && !touchDecorated) {
+      const useEl = root.querySelector<HTMLElement>('.act .use')
+      const shootEl = root.querySelector<HTMLElement>('.act .shoot')
+      const reloadEl = root.querySelector<HTMLElement>('.act .reload')
+      const aimEl = root.querySelector<HTMLElement>('.act .aim')
+      const upEl = root.querySelector<HTMLElement>('.act .up')
+      const walksEl = root.querySelector<HTMLElement>('.act .walks')
+      const downEl = root.querySelector<HTMLElement>('.act .down')
+      decorateAction(useEl, '<span class="ic"></span>', 'Use')
+      decorateAction(shootEl, SHOOT_SVG, 'Shoot')
+      decorateAction(reloadEl, RELOAD_SVG, 'Reload')
+      decorateAction(aimEl, AIM_SVG, 'Aim')
+      decorateAction(upEl, JUMP_SVG + CHUTE_SVG, 'Jump')
+      decorateAction(walksEl, FLY_SVG + WALK_SVG, 'Fly')
+      decorateAction(downEl, DOWN_SVG, 'Down')
+      if (useEl && shootEl && reloadEl && aimEl && upEl && walksEl && downEl) touchDecorated = true
+    } else if (!touch) {
+      touchDecorated = false
     }
     // (Come in: where one is, said once on arrival.)
     if (!inside) { inside = true; named(); afootMs = 0; wasOn = o.me.on }
     if (tools && tools.dataset.vxWay !== 'down') { tools.dataset.vxWay = 'down'; o.ui.kit?.refresh?.(tools) }
-    const now = performance.now(), s = safe(), vw = innerWidth, vh = innerHeight, touch = coarse.matches
+    const s = safe(), vw = innerWidth, vh = innerHeight
     b = body()
     const all = parts()
     // The aim's dot is not laid over the body: where the eye comes in close behind it (a thumb on the body walks it
     // back, on a phone on its side) the middle of the picture is the body, and the body is the mark then. (The dot as
     // drawn, index.html #aim: 5 px and its 1 px ring. Standing on a phone on its side the head is 4 px under it.)
     // It comes back only once clear for 300 ms: walking, the head bobs across it (10 times a second, measured).
-    const dot: Box = { left: vw / 2 - 3.5, top: vh / 2 - 3.5, right: vw / 2 + 3.5, bottom: vh / 2 + 3.5 }
+    const aimHalf = shooterTelemetry?.active ? Math.min(20, Math.max(6, currentGapPx + 8)) : 3.5
+    const dot: Box = { left: vw / 2 - aimHalf, top: vh / 2 - aimHalf, right: vw / 2 + aimHalf, bottom: vh / 2 + aimHalf }
     if (all.some((p) => meets(dot, p))) aimMetAt = now
     html.classList.toggle('aim-body', now - aimMetAt < 300)
     // The tool's name and crisp icon on its keys (and on the mobile Use button).
     const t = current()
-    if (recent[0] !== t) { const k = recent.indexOf(t); if (k >= 0) recent.splice(k, 1); recent.unshift(t); recent.length = Math.min(recent.length, 16) }
+    if (t >= 0 && recent[0] !== t) { const k = recent.indexOf(t); if (k >= 0) recent.splice(k, 1); recent.unshift(t); recent.length = Math.min(recent.length, 16) }
     if (t !== shownTool) {
       shownTool = t
-      const label = name(t), ic = toolSvg(label)
+      const label = t < 0 ? 'Holstered' : name(t), ic = toolSvg(label)
       held.querySelector('.ic')!.innerHTML = ic
       held.querySelector('.name')!.textContent = label
-      held.setAttribute('aria-label', `Tool: ${label}. Choose another (hold Tab)`)
+      held.setAttribute('aria-label', t < 0 ? 'Holstered. Tap Tab to draw or hold Tab to choose a tool' : `Tool: ${label}. Tap Tab to holster or hold Tab to choose another`)
       toolkey.querySelector('.ic')!.innerHTML = ic
       toolkey.querySelector('.name')!.textContent = short(label)
       toolkey.setAttribute('aria-label', mode === 'wheel' ? `Tool: ${label}. Hold and slide to choose another` : `Tool: ${label}. Tap for the next`)
@@ -1362,19 +1913,21 @@ export function playHud(o: {
     // Ensure Use icon is populated once decorated even if tool did not change this frame.
     if (touch) {
       const useIc = root.querySelector<HTMLElement>('.act .use .ic')
-      if (useIc && !useIc.firstElementChild) useIc.innerHTML = toolSvg(name(t))
+      if (useIc && !useIc.firstElementChild) useIc.innerHTML = toolSvg(t < 0 ? 'Holstered' : name(t))
     }
     // What has been done, for the cues.
     const inInterior = html.classList.contains('in-interior')
-    if (o.me.canopy && !wasCanopy) did.chute++
+    let didChanged = false
+    if (o.me.canopy && !wasCanopy) { did.chute++; didChanged = true }
     wasCanopy = o.me.canopy
     // (Riding takes the body off its feet and puts it down again: that is neither a flight nor a landing.)
     if (o.vehicle?.() || inInterior) wasOn = true
     else {
-      if (!o.me.on && wasOn) { did.flew = true; flyingSince = now }
-      if (o.me.on && !wasOn) did.landed++
+      if (!o.me.on && wasOn) { if (!did.flew) didChanged = true; did.flew = true; flyingSince = now }
+      if (o.me.on && !wasOn) { did.landed++; didChanged = true }
       wasOn = o.me.on
     }
+    if (didChanged) saveDid()
     // (Off one's feet for more than half a second is a fall; a hop on a roof is over before then.)
     const off = !inInterior && o.me.on && o.me.aloft && !o.me.canopy
     if (!off) offSince = 0
@@ -1389,13 +1942,19 @@ export function playHud(o: {
     // (By touch the Chute key's picture, not its name: "[Chute] Parachute" said the same thing twice, #255.)
     // (Each cue names the key of the device used last: a pad's own button, not a key it does not have. #382)
     const pad = o.input.device === 'pad'
-    if (cueChute) say(chute, pad ? PAD.a : touch ? 'Chute' : 'Space', 'Parachute', touch && !pad ? CHUTE_SVG : undefined)
-    if (cueFly) say(fly, pad ? 'D-pad ↓' : 'B', 'Fly')
-    if (cueLand) say(land, pad ? 'D-pad ↓' : 'B', 'Walk')
-    const heldKey = pad ? PAD.lb : 'Tab'
-    const heldLbl = heldKbd.querySelector<HTMLElement>(':scope > .vx-label') ?? heldKbd
-    if (heldLbl.textContent !== heldKey) { heldLbl.textContent = heldKey; held.title = pad ? 'LB · Choose tool   D-pad ← · Stop or start time' : 'Tab (hold) · Choose tool   Tab (tap) · Swap back   T · Rewind time'; if (o.ui.kit) o.ui.kit.refresh?.(held) }
-    const drawer = touch && root.classList.contains('open'), free = !open && !drawer && !root.querySelector('.egg-line:not([hidden])') && !document.querySelector('#choice:not([hidden]), #ask.open, #connect[open], #radio-picker[open], #ai-line:not([hidden])')
+    const dev = pad ? 'pad' : touch ? 'touch' : 'keyboard'
+    if (cueChute) say(chute, pad ? PAD.a : touch ? 'Chute' : actions.glyph('jump', 'keyboard'), 'Parachute', touch && !pad ? CHUTE_SVG : undefined)
+    if (cueFly) say(fly, actions.glyph('fly', dev), 'Fly')
+    if (cueLand) say(land, actions.glyph('fly', dev), 'Walk')
+    const heldKey = pad ? PAD.lb : actions.glyph('toolWheel', 'keyboard')
+    if (heldKey !== lastHeldKey) {
+      lastHeldKey = heldKey
+      const heldLbl = heldKbd.querySelector<HTMLElement>(':scope > .vx-label') ?? heldKbd
+      if (heldLbl.textContent !== heldKey) { heldLbl.textContent = heldKey; held.title = pad ? 'LB · Choose tool   D-pad ← · Stop or start time' : `${heldKey} (hold) · Choose tool   ${heldKey} (tap) · Swap back   ${actions.glyph('rewind', 'keyboard')} · Rewind time`; if (o.ui.kit) o.ui.kit.refresh?.(held) }
+    }
+    const drawer = touch && root.classList.contains('open')
+    const anyCue = cueChute || cueFly || cueLand
+    const free = anyCue && !open && !drawer && !root.querySelector('.egg-line:not([hidden])') && !document.querySelector('#choice:not([hidden]), #ask.open, #connect[open], #radio-picker[open], #ai-line:not([hidden])')
     html.classList.toggle('drawer', drawer)
     for (const [el, want] of [[chute, cueChute && free], [fly, cueFly && free], [land, cueLand && free]] as const) {
       const was = el.classList.contains('on')
@@ -1424,7 +1983,7 @@ export function playHud(o: {
       // Clear of the keys, minimap, street name, phone/radio triggers, ask pill, and center #aim reticle too (#304):
       // keep a single crisp 14 px margin around #aim (avoiding double-padding) and hold clearance across transient
       // `aim-body` reticle hides so the cue stays steady instead of dropping into center screen and hopping back.
-      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"], [data-panel="radio-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
+      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .shoot, .act .reload, .act .aim, .act .up, .act .down, .act .walks, .act .toolkey, .held, [data-panel="ammo-vitals"]'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"], [data-panel="radio-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
       const aimEl = document.querySelector<HTMLElement>('#aim')
       const aimVisible = Boolean(aimEl && (aimEl.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true))
       const aimActive = Boolean(aimEl && (aimVisible || html.classList.contains('aim-body')))
@@ -1519,5 +2078,42 @@ export function playHud(o: {
     const stopText = o.input.device === 'pad' ? 'TIME STOPPED · D-pad ← to resume' : touch ? 'TIME STOPPED · Tap to resume' : 'TIME STOPPED · T to resume'
     if (frozen && timeStopPill.textContent !== stopText) timeStopPill.textContent = stopText
   })
-  return { mode, body, parts, get choosing() { return open }, choose: (on) => { byHold = false; choose(on) } }
+  return {
+    mode,
+    get hudMode() { return currentHudMode },
+    body,
+    parts,
+    get choosing() { return open },
+    choose: (on) => { byHold = false; choose(on) },
+    setExperimental,
+    get experimentalEnabled() { return experimentalEnabled },
+    setShooter: syncShooterUi,
+    setHitmarkers(enabled: boolean) {
+      hitmarkersEnabled = Boolean(enabled)
+      if (!hitmarkersEnabled && hitmarkerEl) {
+        hitmarkerEl.classList.remove('on')
+        hitmarkerEl.hidden = true
+      }
+    },
+    flashHitmarker,
+    get shooterState() {
+      const reticle: 'dot' | 'cross' | 'scope' | 'none' =
+        currentHudMode === 'drive' || currentHudMode === 'race' || currentHudMode === 'garage'
+          ? 'none'
+          : currentZoomStage > 0
+            ? 'scope'
+            : shooterTelemetry?.active || currentHudMode === 'build'
+              ? 'cross'
+              : 'dot'
+      return {
+        hudMode: currentHudMode,
+        reticle,
+        gapPx: currentGapPx,
+        zoomStage: currentZoomStage,
+        hitmarkersEnabled,
+        reloading: currentReloading,
+        reloadProgress: currentReloadProgress,
+      }
+    },
+  }
 }

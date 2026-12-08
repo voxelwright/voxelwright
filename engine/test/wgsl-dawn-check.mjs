@@ -1,4 +1,4 @@
-// Compile the #601 WGSL libraries in headless Chrome without starting the renderer.
+// Compile the #601 WGSL libraries (and #810's asphalt look and road marks) in headless Chrome without starting the renderer.
 // Run with node engine/test/wgsl-dawn-check.mjs.
 import { start } from './kit.mjs'
 
@@ -29,7 +29,9 @@ try {
       { TIME_BUBBLE_WGSL },
       { HOVER_HIGHLIGHT_WGSL },
       { VIS_SURF_TAG_WGSL },
-      { MARK_RAIN_WGSL },
+      { MARK_RAIN_WGSL, MARKS },
+      { ASPHALT_LOOK_WGSL },
+      { CATENARY_WIRES_WGSL, CATENARY_WIRE_SHADOW_CASTER_WGSL, WIRE_SHADOW_WGSL, wireShadowBindings },
     ] = await Promise.all([
       import('/probe/gpu.ts'),
       import('/page/lights-cluster.ts'),
@@ -42,6 +44,8 @@ try {
       import('/page/wand.ts'),
       import('/page/march-trace.ts'),
       import('/page/marks.ts'),
+      import('/page/asphalt-look.ts'),
+      import('/page/catenary-wires.ts'),
     ])
     const snippets = {
       CLUSTER_GOBO_WGSL: CLUSTER_LIGHTS_WGSL + clusterLightsBindings(0) + CLUSTER_GOBO_WGSL + clusterGoboBindings(0),
@@ -53,6 +57,14 @@ try {
       TIME_BUBBLE_WGSL: TIME_BUBBLE_WGSL + '\n@group(0) @binding(0) var<uniform> timeBubbles: TimeBubbleUniforms;',
       HOVER_HIGHLIGHT_WGSL: VIS_SURF_TAG_WGSL + HOVER_HIGHLIGHT_WGSL,
       MARK_RAIN_WGSL,
+      ASPHALT_LOOK_WGSL,
+      CATENARY_WIRES_WGSL,
+      CATENARY_WIRE_SHADOW_CASTER_WGSL,
+      WIRE_SHADOW_WGSL: WIRE_SHADOW_WGSL + wireShadowBindings(0, 0),
+      // The road's marks with stand-ins for the march's uniforms they read (g: the frame, looks: the palette).
+      MARKS: 'const SHADE_CUT: u32 = 0u;\nvar<private> tally: u32 = 0u;\n'
+        + 'struct MarkG { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }\n@group(0) @binding(0) var<uniform> g: MarkG;\n'
+        + 'struct MarkLooks { palette: array<vec4f, 64> }\n@group(0) @binding(1) var<uniform> looks: MarkLooks;\n' + MARKS,
     }
 
     const { device } = await openGpu()

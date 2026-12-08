@@ -1,8 +1,8 @@
 // Extensible GTA 6–inspired Handheld Smartphone OS for Voxelwright.
 // Designed so DoorSmash is the flagship app while any future apps/games register cleanly via `registerApp()`.
-// Opening the phone while driving puts the eye in the driver's seat where the seat view is offered (`alive.view(true)`,
-// living.ts `seat`, `?seat=1`); by touch it docks clear of the driving keys, the car and the road ahead of it
+// By touch while driving, it docks clear of the driving keys, the car and the road ahead of it
 // (`computeMobileDriveDock`, #255).
+import { MOMENTUM_DECAY, projectMomentum, rubberBand } from '../kit/src/core/motion.js'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import { playDeliverySfx, type DeliverySfx } from './delivery-sound.ts'
@@ -58,7 +58,7 @@ export interface PhoneOptions {
   driving: () => boolean
   /** True when inside a map, settings drawer, radial wheel, or ask composer. */
   blocked: () => boolean
-  /** Hook called when phone opens/closes so main.ts can switch driving into first-person seat & set on-foot reading pose. */
+  /** Hook called when phone opens/closes so main.ts can set on-foot reading pose. */
   onOpenChange?: (open: boolean, driving: boolean) => void
   /** Optional sound synthesizer getter. */
   sound?: () => Sound | null
@@ -176,12 +176,48 @@ html[data-hud="quiet"].away [data-panel="phone-trigger"],
 html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidden])) [data-panel="phone-trigger"] {
   display: none !important;
 }
+/* The shortcut owns these actions on desktop. A Tab focus or an unread message can surface the phone key. */
+@media (hover: hover) and (pointer: fine) {
+  html:not(.riding) [data-panel="phone-trigger"]:not(.has-unread, :focus-within),
+  html:not(.riding) [data-panel="radio-trigger"]:not(.podium-radio, :focus-within) {
+    opacity: 0;
+    pointer-events: none;
+  }
+  html:not(.riding) [data-panel="phone-trigger"]:not(.has-unread, :focus-within) button,
+  html:not(.riding) [data-panel="radio-trigger"]:not(.podium-radio, :focus-within) button { pointer-events: none; }
+}
+/* Radio is created lazily. Its HUD key takes these dimensions before the picker module has loaded. */
+@media (pointer: coarse) {
+  [data-panel="phone-trigger"] .ph-trig,
+  html:has([data-panel="phone-trigger"]) [data-panel="radio-trigger"] .rt-trig {
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+  [data-panel="phone-trigger"] .ph-trig::before,
+  [data-panel="radio-trigger"] .rt-trig::before {
+    content: '';
+    position: absolute;
+    inset: -4px;
+    border: 0;
+    z-index: auto;
+    pointer-events: auto;
+  }
+}
+[data-panel="radio-trigger"] .rt-trig-dot { background: #5eead4; box-shadow: none; }
+html.phone-open [data-panel="radio-trigger"] { display: none !important; }
 /* By touch it stands beside Settings (.fold), on foot and riding alike (#255: riding it jumped under the minimap):
    the speed (drive-hud) and the driving utility keys (.drive-util) leave its place to it. */
 @media (pointer: coarse) {
   [data-panel="phone-trigger"] {
-    top: calc(env(safe-area-inset-top, 0px) + 14px);
+    top: calc(env(safe-area-inset-top, 0px) + 18px);
     right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 56px);
+  }
+  html:has([data-panel="phone-trigger"]) [data-panel="radio-trigger"] {
+    top: calc(env(safe-area-inset-top, 0px) + 18px);
   }
 }
 .ph-trig {
@@ -206,7 +242,6 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
 }
 .ph-trig .vx-label { display: inline-flex; align-items: center; gap: 6px; }
 @media (pointer: coarse) {
-  .ph-trig { width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
   .ph-trig-lbl, .ph-trig-kbd { display: none; }
 }
 .ph-trig-badge {
@@ -217,11 +252,11 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   height: 17px;
   padding: 0 4px;
   border-radius: 999px;
-  background: #ff3b30;
-  color: #fff;
+  background: #d47245;
+  color: #211711;
   font: 800 10px/17px -apple-system, system-ui, sans-serif;
   text-align: center;
-  box-shadow: 0 2px 8px rgba(255, 59, 48, 0.65);
+  box-shadow: 0 2px 8px #16110e66;
 }
 .ph-trig-badge[hidden] { display: none; }
 /* A pad has no Up Arrow: its key is not named to it (#382). */
@@ -309,10 +344,10 @@ html.phone-open [data-panel="phone-toast"] { display: none !important; }
   padding: 9px 14px 9px 11px;
   border-radius: 22px;
   border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(11, 13, 18, 0.92);
+  background: rgba(23, 24, 28, 0.95);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  color: #f5f7fb;
+  color: #f2ece1;
   cursor: pointer;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
   text-align: left;
@@ -333,7 +368,7 @@ html.phone-open [data-panel="phone-toast"] { display: none !important; }
 }
 .ph-island-body {
   font: 500 11.5px/1.25 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-  color: rgba(235, 240, 248, 0.78);
+  color: #c8beb2;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -350,346 +385,346 @@ html.phone-open [data-panel="phone-toast"] { display: none !important; }
   flex: none;
 }
 
-/* ── Handheld Smartphone Shell (GTA 6 style bottom-right device) ── */
-[data-panel="phone"] {
+/* The scrim is visual only. The controls outside the phone remain usable while driving. */
+[data-panel="phone-scrim"] {
   position: fixed;
-  right: max(20px, calc(env(safe-area-inset-right, 0px) + 18px));
-  bottom: max(18px, calc(env(safe-area-inset-bottom, 0px) + 16px));
-  z-index: 30;
+  inset: 0;
+  z-index: 29;
   pointer-events: none;
-  perspective: 1100px;
+  background: #0c0908;
   opacity: 0;
-  transform: translateY(48px) scale(0.95);
-  transition: opacity 0.22s ease, transform 0.28s cubic-bezier(0.2, 0.9, 0.25, 1);
+  transition: opacity 220ms var(--vx-sheet-ease, cubic-bezier(0.32, 0.72, 0, 1));
 }
-[data-panel="phone"].open {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateY(0) scale(1);
+[data-panel="phone-scrim"].open { opacity: var(--ph-scrim, 0.36); }
+html.driving [data-panel="phone-scrim"].open { opacity: min(var(--ph-scrim, 0.36), 0.12); }
+[data-panel="phone"] {
+  --ph-ink: #f2ece1;
+  --ph-muted: #bdb4a8;
+  --ph-bg: #17181c;
+  --ph-surface: #212329;
+  --ph-line: #3b3938;
+  --ph-clay: #d47245;
+  --ph-mint: #5eead4;
+  --vx-sheet-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  position: fixed;
+  right: max(22px, calc(env(safe-area-inset-right, 0px) + 18px));
+  bottom: max(16px, calc(env(safe-area-inset-bottom, 0px) + 14px), var(--ph-keyboard, 0px));
+  z-index: 30;
+  perspective: 1100px;
+  pointer-events: none;
+  opacity: 0;
+  translate: 0 var(--ph-stow, 48px);
+  transition: opacity 220ms var(--vx-sheet-ease), translate 280ms var(--vx-sheet-ease);
 }
-html.first [data-panel="phone"],
-html.map-open [data-panel="phone"] { display: none !important; }
-@media (prefers-reduced-motion: reduce) {
-  [data-panel="phone"], [data-panel="phone-toast"] { transition: opacity 0.12s linear !important; transform: none !important; }
-}
-/* While driving in GTA 6 first-person cockpit view, lift above the drive-hud or dock hand-angled cleanly! */
+[data-panel="phone"].open { opacity: 1; pointer-events: auto; translate: 0 var(--ph-drag, 0px); }
+[data-panel="phone"].dragging, [data-panel="phone-scrim"].dragging { transition: none; }
+html.first [data-panel="phone"], html.first [data-panel="phone-scrim"],
+html.map-open [data-panel="phone"], html.map-open [data-panel="phone-scrim"] { display: none !important; }
 html.riding.driving [data-panel="phone"] {
-  bottom: max(106px, calc(env(safe-area-inset-bottom, 0px) + 102px));
+  bottom: max(106px, calc(env(safe-area-inset-bottom, 0px) + 102px), var(--ph-keyboard, 0px));
 }
 @media (max-height: 690px) {
   html.riding.driving [data-panel="phone"] {
-    bottom: max(14px, calc(env(safe-area-inset-bottom, 0px) + 12px));
+    bottom: max(14px, calc(env(safe-area-inset-bottom, 0px) + 12px), var(--ph-keyboard, 0px));
   }
 }
 @media (max-width: 520px) {
-  [data-panel="phone"]:not(.mobile-drive-dock) {
-    right: 50%;
-    transform: translateX(50%) translateY(40px) scale(0.95);
-    bottom: max(12px, calc(env(safe-area-inset-bottom, 0px) + 10px));
-  }
-  [data-panel="phone"]:not(.mobile-drive-dock).open {
-    transform: translateX(50%) translateY(0) scale(1);
-  }
+  [data-panel="phone"]:not(.mobile-drive-dock) { right: 50%; transform: translateX(50%); }
 }
 
 .ph-chassis {
-  position: relative;
   box-sizing: border-box;
-  width: min(326px, calc(100vw - 24px));
-  height: min(566px, calc(100dvh - 110px));
-  min-height: min(340px, calc(100dvh - 28px));
-  border-radius: 36px;
-  padding: 9px;
-  background: linear-gradient(145deg, #2d3442 0%, #171b24 45%, #0c0f15 100%);
-  box-shadow:
-    0 24px 60px rgba(0, 0, 0, 0.68),
-    0 0 0 1.5px rgba(255, 255, 255, 0.2),
-    inset 0 1px 1px rgba(255, 255, 255, 0.25),
-    inset 0 -2px 6px rgba(0, 0, 0, 0.65);
+  width: min(296px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
+  height: min(526px, calc(var(--ph-seen, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 30px));
+  border: 1px solid #a39b90;
+  border-radius: 30px;
+  padding: 4px;
+  background: linear-gradient(175deg, #938d84, #625e58 20%, #494743 80%, #938d84);
+  box-shadow: inset 0 0 0 1px #f2ece131, 0 18px 48px #0b0808a8, 0 2px 7px #080606af;
   display: flex;
   flex-direction: column;
   transform-origin: bottom right;
-  transition: transform 0.22s ease;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans", system-ui, sans-serif;
-  color: #f3f6fb;
+  transition: transform 220ms var(--vx-sheet-ease);
+  color: var(--ph-ink);
+  font: 500 13px/1.35 -apple-system, BlinkMacSystemFont, "IBM Plex Sans", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
   user-select: none;
   -webkit-user-select: none;
+  color-scheme: dark;
 }
-/* Compact mobile landscape on-foot fit so the chassis never overflows short screens */
-@media (pointer: coarse) and (orientation: landscape) {
-  [data-panel="phone"]:not(.mobile-drive-dock) {
-    bottom: max(10px, calc(env(safe-area-inset-bottom, 0px) + 8px));
-  }
-  [data-panel="phone"]:not(.mobile-drive-dock) .ph-chassis {
-    height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 20px);
-    min-height: 220px;
-    border-radius: 24px;
-    padding: 6px;
-  }
-  [data-panel="phone"]:not(.mobile-drive-dock) .ph-screen { border-radius: 19px; }
-  [data-panel="phone"]:not(.mobile-drive-dock) .ph-status { height: 24px; padding: 0 12px; }
-  [data-panel="phone"]:not(.mobile-drive-dock) .ph-notch { display: none; }
-}
-/* Mobile touch dashboard car-mount mode while driving: leaves steering, pedals & windshield completely clear! */
-[data-panel="phone"].mobile-drive-dock {
-  right: auto !important;
-  bottom: auto !important;
-  perspective: none;
-  transform: translateY(18px) scale(0.97);
-}
-[data-panel="phone"].mobile-drive-dock.open {
-  transform: translateY(0) scale(1);
-}
-[data-panel="phone"].mobile-drive-dock .ph-chassis {
-  min-height: 0;
-  border-radius: 20px;
-  padding: 5px;
-  box-shadow:
-    0 12px 32px rgba(0, 0, 0, 0.58),
-    0 0 0 1.5px rgba(255, 255, 255, 0.22),
-    inset 0 1px 1px rgba(255, 255, 255, 0.2);
-  transform: none !important;
-}
-[data-panel="phone"].mobile-drive-dock .ph-screen { border-radius: 15px; }
-[data-panel="phone"].mobile-drive-dock .ph-status { height: 22px; padding: 0 10px; font-size: 10px; }
-[data-panel="phone"].mobile-drive-dock .ph-notch { display: none; }
-/* (Docked, the phone is as tall as the room above the car or beside it, 175 to 190 px: the widget is a line or two and
-   gives way before the apps do, so the first app and its name stand whole above the foot.) */
-[data-panel="phone"].mobile-drive-dock .ph-home { padding: 6px 10px; gap: 6px; }
-[data-panel="phone"].mobile-drive-dock .ph-widget { flex: 0 1 auto; min-height: 0; overflow: hidden; padding: 6px 10px; border-radius: 12px; }
-[data-panel="phone"].mobile-drive-dock .ph-widget-big { font-size: 15px; margin-top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-[data-panel="phone"].mobile-drive-dock .ph-widget-sub { margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-html:not([data-phone-dock="top"]) [data-panel="phone"].mobile-drive-dock .ph-widget-sub { display: none; }
-[data-panel="phone"].mobile-drive-dock .ph-grid { flex: none; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 8px; }
-[data-panel="phone"].mobile-drive-dock .ph-slot-empty ~ .ph-slot-empty { display: none; }
-[data-panel="phone"].mobile-drive-dock .ph-app-name { max-width: 100%; }
-[data-panel="phone"].mobile-drive-dock .ph-app-ic { width: 42px; height: 42px; border-radius: 11px; }
-[data-panel="phone"].mobile-drive-dock .ph-foot { height: 24px; padding: 0 10px 2px; }
-[data-panel="phone"].mobile-drive-dock .ph-homebar { width: 64px; height: 3px; }
-/* Docked in the minimap's corner on a phone on its side (#255): the minimap, the speed beside it, the street's name and
-   the YouTube player that stand there step aside until the phone is put away. (With the speed kept, the corner left the
-   phone 126 px wide, and the right side only 120 px tall: its home screen was cut off.) */
-html[data-phone-dock="corner"] :is(#minimap, #where, [data-panel="radio-yt"], [data-panel="drive-hud"]) { visibility: hidden !important; }
-/* (Docked, the home screen keeps what matters: the kicker line over the widget goes, so the apps' names clear its foot.) */
-[data-panel="phone"].mobile-drive-dock .ph-widget-kicker { display: none; }
-/* First-person cockpit handheld angle when driving on desktop */
-[data-panel="phone"].driving-hand:not(.mobile-drive-dock) .ph-chassis {
-  transform: rotateY(-7deg) rotateX(4deg) rotateZ(-1.4deg);
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-panel="phone"].driving-hand .ph-chassis { transform: none !important; }
-}
-
 .ph-screen {
-  position: relative;
   flex: 1;
   min-height: 0;
-  border-radius: 28px;
-  overflow: hidden;
-  background: radial-gradient(circle at 20% 10%, #1d2c4b 0%, #0e1422 52%, #090c13 100%);
   display: flex;
   flex-direction: column;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  border-radius: 25px;
+  background: var(--ph-bg);
+  box-shadow: 0 0 0 1px #141311;
 }
-
-.ph-status {
-  position: relative;
+.ph-status, .ph-foot {
   flex: none;
-  height: 34px;
-  padding: 0 16px;
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font: 700 11.5px/1 -apple-system, system-ui, sans-serif;
-  color: rgba(245, 248, 252, 0.94);
-  z-index: 4;
-  background: linear-gradient(180deg, rgba(8, 10, 16, 0.62) 0%, rgba(8, 10, 16, 0) 100%);
+  gap: 6px;
+  background: var(--ph-bg);
 }
+.ph-status { height: 32px; padding: 0 13px; font-size: 11px; font-weight: 650; }
+.ph-status, .ph-homebar { touch-action: none; cursor: grab; }
+.dragging :is(.ph-status, .ph-homebar) { cursor: grabbing; }
 .ph-notch {
   position: absolute;
-  left: 50%;
-  top: 7px;
+  inset: 7px auto auto 50%;
   transform: translateX(-50%);
-  width: 82px;
-  height: 20px;
-  border-radius: 12px;
-  background: #06070a;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  padding-right: 7px;
+  width: 51px;
+  height: 14px;
+  border-radius: 10px;
+  background: #090909;
+  box-shadow: inset 0 0 0 1px #ffffff0f;
 }
-.ph-cam {
-  width: 7px;
-  height: 7px;
+.ph-notch::after {
+  content: '';
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  inset: 4.5px 5px auto auto;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #3c5b8c, #0a1020 70%);
+  background: radial-gradient(circle at 35% 35%, #59564f, #191817 72%);
 }
-.ph-status-r {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-}
-.ph-chip {
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: rgba(52, 211, 153, 0.2);
-  color: #6ee7b7;
-  font: 700 10px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-.ph-chip[hidden] { display: none; }
-
-.ph-body {
-  position: relative;
-  flex: 1;
-  min-height: 0;
+.ph-status-r { display: flex; align-items: center; gap: 4px; }
+.ph-body { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.ph-home, .ph-app-stage {
+  position: absolute;
+  inset: 0;
   display: flex;
   flex-direction: column;
+  transition: transform 220ms var(--vx-sheet-ease), opacity 220ms var(--vx-sheet-ease);
+}
+.ph-home {
+  padding: 14px 14px 12px;
+  gap: 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: radial-gradient(ellipse at 50% 20%, #876749 0%, #4e3c32 35%, #242021 65%, var(--ph-bg) 92%);
+}
+.ph-app-stage {
+  transform: translateX(100%);
+  background: var(--ph-bg);
   overflow: hidden;
 }
+.ph-body.app-view .ph-home { transform: translateX(-28%); opacity: 0; }
+.ph-body.app-view .ph-app-stage { transform: translateX(0); }
+.ph-home[inert], .ph-app-stage[inert] { pointer-events: none; }
+.ph-app-root { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ph-app-root:focus { outline: none; }
 
-/* Home Screen */
-.ph-home {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  padding: 14px 16px 12px;
-  gap: 14px;
-  overflow-y: auto;
-}
-.ph-home[hidden] { display: none; }
 .ph-widget {
-  padding: 13px 14px;
-  border-radius: 18px;
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.04));
-  border: 1px solid rgba(255, 255, 255, 0.13);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  flex: 1 0 auto;
+  min-height: 82px;
+  padding: 15px 6px 0;
+  text-align: center;
 }
-.ph-widget-kicker {
-  font: 700 10px/1.1 -apple-system, system-ui, sans-serif;
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
-  color: rgba(210, 224, 245, 0.72);
-}
-.ph-widget-big {
-  font: 800 22px/1.15 -apple-system, system-ui, sans-serif;
-  letter-spacing: -0.02em;
-  margin-top: 4px;
-}
-.ph-widget-sub {
-  font: 500 11.5px/1.3 -apple-system, system-ui, sans-serif;
-  color: rgba(226, 234, 246, 0.78);
-  margin-top: 3px;
-}
+.ph-widget-big { font-size: 52px; line-height: 1; font-weight: 420; letter-spacing: -0.045em; }
+.ph-widget-sub { margin-top: 6px; color: var(--ph-ink); font-size: 12px; }
 .ph-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 14px 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 4px;
+  padding-bottom: 4px;
 }
 .ph-app-btn {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
-  border: 0;
-  background: transparent;
+  justify-content: start;
+  gap: 6px;
+  min-width: 0;
   padding: 0;
-  color: #f3f6fb;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ph-ink);
   cursor: pointer;
   touch-action: manipulation;
 }
 .ph-app-ic {
   position: relative;
-  width: 54px;
-  height: 54px;
-  border-radius: 15px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.38), inset 0 1px 1px rgba(255, 255, 255, 0.32);
-  transition: transform 0.14s ease;
+  display: grid;
+  place-items: center;
+  width: 45px;
+  height: 45px;
+  border-radius: 11px;
+  border: 1px solid #f2ece125;
+  background: var(--ph-surface);
+  color: var(--ph-ink);
+  transition: transform 120ms var(--vx-sheet-ease), background-color 120ms ease;
 }
-.ph-app-btn:hover .ph-app-ic { transform: scale(1.06); }
-.ph-app-btn:active .ph-app-ic { transform: scale(0.95); }
-.ph-app-name {
-  font: 600 10.5px/1.15 -apple-system, system-ui, sans-serif;
-  color: rgba(242, 246, 252, 0.92);
-  text-align: center;
-  max-width: 68px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.ph-app-btn[data-app-id="doorsmash"] .ph-app-ic { background: var(--ph-clay); color: #191411; border-color: transparent; }
+.ph-app-btn:active .ph-app-ic { transform: scale(0.93); }
+.ph-app-name { max-width: 100%; font-size: 10px; font-weight: 650; text-align: center; overflow-wrap: anywhere; }
 .ph-app-badge {
   position: absolute;
   top: -5px;
   right: -5px;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  min-width: 17px;
+  box-sizing: border-box;
+  padding: 0 4px;
   border-radius: 999px;
-  background: #ff3b30;
-  color: #fff;
-  font: 800 10px/18px -apple-system, system-ui, sans-serif;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  background: var(--ph-ink);
+  color: #211c19;
+  font: 750 10px/17px system-ui, sans-serif;
 }
-.ph-app-badge[hidden] { display: none; }
-.ph-slot-empty .ph-app-ic {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px dashed rgba(255, 255, 255, 0.18);
-  box-shadow: none;
-  color: rgba(255, 255, 255, 0.32);
-}
-.ph-slot-empty { cursor: default; opacity: 0.72; }
-.ph-slot-empty:hover .ph-app-ic { transform: none; }
-
-.ph-app-stage {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.ph-app-stage[hidden] { display: none; }
-
-/* Bottom gesture bar + quick close/home controls */
-.ph-foot {
+.ph-live {
   flex: none;
-  height: 28px;
-  padding: 0 14px 4px;
   display: flex;
+  text-align: left;
   align-items: center;
-  justify-content: space-between;
-  background: rgba(8, 10, 16, 0.88);
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
-}
-.ph-foot-btn {
-  border: 0;
-  background: transparent;
-  color: rgba(215, 224, 240, 0.76);
-  font: 600 10.5px/1 -apple-system, system-ui, sans-serif;
+  gap: 8px;
+  min-height: 38px;
   padding: 4px 8px;
-  border-radius: 6px;
+  border: 1px solid var(--ph-line);
+  border-radius: 10px;
+  background: var(--ph-surface);
+  color: var(--ph-ink);
   cursor: pointer;
+  font: inherit;
+  font-size: 11px;
 }
-.ph-foot-btn:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
-.ph-homebar {
-  width: 96px;
-  height: 4px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.48);
+.ph-live[hidden], .ph-app-badge[hidden] { display: none; }
+.ph-live svg { flex: none; color: var(--ph-mint); }
+.ph-live span { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ph-app-loading { padding: 12px 14px; color: var(--ph-muted); }
+
+.ph-foot {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  height: 35px;
+  padding: 0 9px;
+  border-top: 1px solid var(--ph-line);
+}
+.ph-btn-home { justify-self: start; }
+.ph-btn-close { justify-self: end; }
+.ph-body:not(.app-view) + .ph-foot .ph-btn-home { visibility: hidden; }
+.ph-foot-btn {
+  min-width: 44px;
+  min-height: 28px;
   border: 0;
-  padding: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ph-muted);
+  font: 650 11px/1 system-ui, sans-serif;
   cursor: pointer;
 }
-.ph-homebar:hover { background: rgba(255, 255, 255, 0.85); }
+.ph-homebar { width: 80px; height: 100%; padding: 0; border: 0; background: transparent; }
+.ph-homebar::after {
+  content: '';
+  display: block;
+  width: 100%;
+  height: 4px;
+  border-radius: 3px;
+  background: var(--ph-muted);
+}
+.ph-screen :is(button, select, input, textarea):focus-visible { outline: 2px solid var(--ph-mint); outline-offset: -2px; }
+.ph-screen .ph-app-btn:focus-visible { outline: none; }
+.ph-app-btn:focus-visible .ph-app-ic { outline: 2px solid var(--ph-mint); outline-offset: 2px; }
+.ph-screen :is(input:not([type="radio"], [type="range"], [type="checkbox"], [type="color"]), textarea) {
+  font-size: 16px;
+  user-select: text;
+}
+@media (hover: hover) and (pointer: fine) {
+  .ph-app-btn:hover .ph-app-ic { transform: translateY(-2px); }
+  .ph-foot-btn:hover { background: var(--ph-surface); color: var(--ph-ink); }
+  .ph-live:hover { border-color: var(--ph-muted); }
+}
+
+/* Valet is mounted by garage.ts. Its software surfaces take the phone's finish. */
+.ph-app-root .garage {
+  --gold: var(--ph-clay);
+  background: var(--ph-bg);
+  color: var(--ph-ink);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.ph-app-root .garage header { height: 38px; background: var(--ph-bg); border-color: var(--ph-line); }
+.ph-app-root .garage h2 { font: 700 15px/1.2 system-ui, sans-serif; letter-spacing: 0; text-transform: none; }
+.ph-app-root .garage-model select { color: var(--ph-ink); font: 650 16px/1.2 system-ui, sans-serif; }
+.ph-app-root .garage-model select option { background: var(--ph-surface); color: var(--ph-ink); }
+.ph-app-root .garage-call { background: var(--ph-ink); color: var(--ph-bg); border: 0; border-radius: 9px; }
+
+.keyboard-up :is(.ph-status, .ph-foot) { display: none; }
+@media (max-height: 480px) {
+  .ph-widget-big { font-size: 38px; }
+  .ph-widget { padding-top: 4px; }
+}
+[data-panel="phone"].mobile-drive-dock {
+  right: auto;
+  bottom: auto !important;
+  perspective: none;
+}
+.mobile-drive-dock .ph-chassis { border-radius: 19px; padding: 3px; box-shadow: 0 10px 28px #0b080899; }
+.mobile-drive-dock .ph-screen { border-radius: 15px; }
+.mobile-drive-dock .ph-status { height: 22px; padding: 0 10px; font-size: 10px; }
+.mobile-drive-dock .ph-notch, .mobile-drive-dock .ph-live { display: none; }
+.mobile-drive-dock .ph-home { padding: 5px 8px; gap: 4px; }
+.mobile-drive-dock .ph-widget { min-height: 0; padding: 0; }
+.mobile-drive-dock .ph-widget-big { font-size: 21px; }
+.mobile-drive-dock .ph-widget-sub { display: none; }
+.mobile-drive-dock .ph-app-ic { width: 36px; height: 36px; }
+.mobile-drive-dock .ph-app-name { font-size: 9px; }
+.mobile-drive-dock .ph-foot { height: 25px; }
+.mobile-drive-dock .ph-foot-btn { min-height: 22px; }
+.mobile-drive-dock .ph-homebar { width: 54px; }
+html[data-phone-dock="corner"] :is(#minimap, #where, [data-panel="radio-yt"], [data-panel="drive-hud"]) { visibility: hidden !important; }
+[data-panel="phone"].driving-hand:not(.mobile-drive-dock) .ph-chassis { transform: rotateY(-7deg) rotateX(4deg) rotateZ(-1.4deg); }
+
+@media (prefers-reduced-transparency: reduce) {
+  [data-panel="phone-scrim"], .ph-island { backdrop-filter: none; }
+  .ph-island { background: #17181c; }
+  .ph-chassis .ph-home { background: #25201e; }
+}
+html[data-vx-solid="1"] .ph-island { background: #17181c; backdrop-filter: none; }
+html[data-vx-solid="1"] .ph-home { background: #25201e; }
+@media (prefers-contrast: more) {
+  [data-panel="phone"] { --ph-line: #9a9083; --ph-muted: #f2ece1; }
+  .ph-chassis { border-color: #f2ece1; }
+  .ph-app-ic { border-color: #c7bbae; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is([data-panel="phone"], [data-panel="phone-toast"], [data-panel="phone-scrim"], .ph-chassis, .ph-home, .ph-app-stage, .ph-app-ic) { transition: none !important; }
+  [data-panel="phone"].driving-hand .ph-chassis, .ph-app-btn:active .ph-app-ic { transform: none !important; }
+}
+html[data-vx-motion="reduce"] :is([data-panel="phone"], [data-panel="phone-toast"], [data-panel="phone-scrim"], .ph-chassis, .ph-home, .ph-app-stage, .ph-app-ic) { transition: none !important; }
+html[data-vx-motion="reduce"] :is([data-panel="phone"].driving-hand .ph-chassis, .ph-app-btn:active .ph-app-ic) { transform: none !important; }
 `
 
 const PHONE_ICON_SVG = `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="2.2" width="10" height="15.6" rx="2.4"/><path d="M8.5 4.8h3"/><circle cx="10" cy="14.9" r="0.8" fill="currentColor" stroke="none"/></svg>`
+
+const RADIO_ICON = '<rect x="3" y="9" width="18" height="11" rx="2"/><path d="m7 9 9-5M14 13h4m-4 3h4"/><circle cx="9" cy="14.5" r="2.2"/>'
+const MAP_ICON = '<path d="m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2ZM9 4v14m6-12v14"/>'
+const GARAGE_ICON = '<path d="m3 10 9-6 9 6v9H3Zm4 9v-6h10v6m-10-3h10"/>'
+const SIGNAL_ICON = '<path d="M3 19v-3m5 3v-6m5 6V9m5 10V5"/>'
+const BATTERY_ICON = '<rect x="2" y="7" width="17" height="10" rx="2"/><path d="M22 10v4"/><path d="M5 10h11v4H5z" fill="currentColor" stroke="none"/>'
+const icon = (path: string, size = 22) =>
+  `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`
+
+interface PhoneRadioView {
+  show(host: HTMLElement): void
+  hide(): void
+}
+interface PhoneRadioConnection {
+  phone: PhoneOS
+  takeLaunchRequest(): boolean
+}
+const radioHosts = new WeakMap<Input, (view: PhoneRadioView | null) => PhoneRadioConnection>()
+
+/** Join the lazily loaded picker to the phone that owns this game's input. */
+export function connectPhoneRadio(input: Input, view: PhoneRadioView | null): PhoneRadioConnection | undefined {
+  return radioHosts.get(input)?.(view)
+}
 
 function formatClock(hour: number): string {
   const norm = ((hour % 24) + 24) % 24
@@ -727,46 +762,49 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
   const islandBody = islandBtn.querySelector<HTMLElement>('.ph-island-body')!
   toastPanel.append(islandBtn)
 
+  const scrim = opts.hud.panel('phone-scrim')
+  scrim.setAttribute('aria-hidden', 'true')
   const panel = opts.hud.panel('phone')
+  panel.inert = true
   panel.setAttribute('role', 'dialog')
   panel.setAttribute('aria-label', 'Smartphone')
   panel.innerHTML = `
     <div class="ph-chassis">
       <div class="ph-screen">
-        <div class="ph-status">
+        <div class="ph-status" title="Drag down to stow">
           <span class="ph-time">12:00</span>
-          <div class="ph-notch"><span class="ph-cam"></span></div>
-          <div class="ph-status-r">
-            <span class="ph-chip" hidden></span>
-            <span>5G</span>
-            <span>94%</span>
+          <span class="ph-notch" aria-hidden="true"></span>
+          <div class="ph-status-r" aria-label="5G signal, battery 94%">
+            ${icon(SIGNAL_ICON, 13)}<span>5G</span>${icon(BATTERY_ICON, 16)}
           </div>
         </div>
         <div class="ph-body">
           <div class="ph-home">
             <div class="ph-widget">
-              <div class="ph-widget-kicker">San Francisco · BayOS 6</div>
-              <div class="ph-widget-big">Ready to roll</div>
-              <div class="ph-widget-sub">Choose an app.</div>
+              <div class="ph-widget-big" aria-hidden="true">12:00</div>
+              <div class="ph-widget-sub">San Francisco</div>
             </div>
+            <button type="button" class="ph-live" hidden>${icon('<path d="M5 8h14l2 13H3Zm4 0V6a3 3 0 0 1 6 0v2"/>', 18)}<span></span></button>
             <div class="ph-grid"></div>
           </div>
-          <div class="ph-app-stage" hidden></div>
+          <div class="ph-app-stage" inert></div>
         </div>
         <div class="ph-foot">
-          <button type="button" class="ph-foot-btn ph-btn-home">Apps</button>
-          <button type="button" class="ph-homebar" aria-label="Home"></button>
-          <button type="button" class="ph-foot-btn ph-btn-close">Stow ↓</button>
+          <button type="button" class="ph-foot-btn ph-btn-home" aria-label="Back to apps">Apps</button>
+          <button type="button" class="ph-homebar" aria-label="Home" title="Drag down to stow"></button>
+          <button type="button" class="ph-foot-btn ph-btn-close" aria-label="Stow phone" title="Stow phone (Esc)">Stow</button>
         </div>
       </div>
     </div>
   `
   const chassis = panel.querySelector<HTMLElement>('.ph-chassis')!
   const timeEl = panel.querySelector<HTMLElement>('.ph-time')!
-  const chipEl = panel.querySelector<HTMLElement>('.ph-chip')!
+  const homeAction = panel.querySelector<HTMLButtonElement>('.ph-live')!
+  const chipEl = homeAction.querySelector('span')!
+  const statusBar = panel.querySelector<HTMLElement>('.ph-status')!
+  const body = panel.querySelector<HTMLElement>('.ph-body')!
   const homeEl = panel.querySelector<HTMLElement>('.ph-home')!
   const widgetBig = panel.querySelector<HTMLElement>('.ph-widget-big')!
-  const widgetSub = panel.querySelector<HTMLElement>('.ph-widget-sub')!
   const gridEl = panel.querySelector<HTMLElement>('.ph-grid')!
   const stageEl = panel.querySelector<HTMLElement>('.ph-app-stage')!
   const btnHome = panel.querySelector<HTMLButtonElement>('.ph-btn-home')!
@@ -784,6 +822,17 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
   let lastDriving = false
   let vibePhase = 0
   let clockAcc = 0
+  let focusBefore: HTMLElement | null = null
+  let radioView: PhoneRadioView | null = null
+  let launchingRadio = false
+  const radioTrigger = document.querySelector<HTMLButtonElement>('[data-panel="radio-trigger"]:not(.podium-radio) .rt-trig')
+  const still = matchMedia('(prefers-reduced-motion: reduce)')
+  const reducedMotion = () => still.matches || document.documentElement.dataset.vxMotion === 'reduce'
+
+  const syncClock = () => {
+    const clock = formatClock(opts.hour())
+    if (timeEl.textContent !== clock) timeEl.textContent = widgetBig.textContent = clock
+  }
 
   const play = (k: DeliverySfx) => playDeliverySfx(opts.sound?.(), k)
 
@@ -813,33 +862,31 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     } else {
       trigBadge.hidden = true
     }
+    trigPanel.classList.toggle('has-unread', !trigBadge.hidden)
   }
 
   const renderHomeGrid = () => {
     gridEl.replaceChildren()
     const sorted = [...apps.values()].sort((a, b) => (a.order ?? 10) - (b.order ?? 10))
-    for (const app of sorted) {
+    const addIcon = (app: Pick<PhoneApp, 'id' | 'name' | 'iconSvg'>, activate: () => void) => {
       const btn = document.createElement('button')
       btn.type = 'button'
       btn.className = 'ph-app-btn'
       btn.dataset.appId = app.id
-      btn.innerHTML = `<span class="ph-app-ic" style="background:${app.accent}">${app.iconSvg}<span class="ph-app-badge" hidden></span></span><span class="ph-app-name"></span>`
+      btn.innerHTML = `<span class="ph-app-ic">${app.id === 'garage' ? icon(GARAGE_ICON) : app.iconSvg}<span class="ph-app-badge" hidden></span></span><span class="ph-app-name"></span>`
       btn.querySelector('.ph-app-name')!.textContent = app.name
       btn.addEventListener('click', () => {
         play('tap')
-        openApp(app.id)
+        activate()
       })
       gridEl.append(btn)
     }
-    // Show extensible future slots so the OS communicates its multi-app architecture cleanly.
-    const placeholders = Math.max(0, 4 - sorted.length)
-    for (let i = 0; i < placeholders; i++) {
-      const slot = document.createElement('div')
-      slot.className = 'ph-app-btn ph-slot-empty'
-      slot.setAttribute('aria-hidden', 'true')
-      slot.innerHTML = `<span class="ph-app-ic"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 5v10M5 10h10"/></svg></span><span class="ph-app-name">${i === 0 ? 'More Apps' : 'Slot'}</span>`
-      gridEl.append(slot)
-    }
+    for (const app of sorted) addIcon(app, () => openApp(app.id))
+    const map = document.getElementById('minimap')
+    if (map) addIcon({ id: 'map', name: 'Map', iconSvg: icon(MAP_ICON) }, () => {
+      closePhone()
+      map.click()
+    })
     syncBadges()
   }
 
@@ -847,7 +894,8 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     const existing = mounted.get(app.id)
     if (existing) return existing
     const root = document.createElement('div')
-    root.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;'
+    root.className = 'ph-app-root'
+    root.tabIndex = -1
     root.dataset.phoneApp = app.id
     const ctx: PhoneAppContext = {
       close: closePhone,
@@ -865,45 +913,131 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     return entry
   }
 
+  const FOCUSABLE_SEL = 'button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])'
+  const isVisibleFocusable = (el: HTMLElement) => {
+    if (el.matches(':disabled') || el.closest('[hidden], [inert]')) return false
+    if (el instanceof HTMLInputElement && el.type === 'hidden') return false
+    if (el.checkVisibility) {
+      if (!el.checkVisibility({ visibilityProperty: true })) return false
+    } else if (getComputedStyle(el).visibility === 'hidden') {
+      return false
+    }
+    const r = el.getBoundingClientRect()
+    return r.width > 0 && r.height > 0
+  }
+  const phoneFocusables = (scope: Element = panel): HTMLElement[] =>
+    [...scope.querySelectorAll<HTMLElement>(FOCUSABLE_SEL)].filter(isVisibleFocusable)
+
+  const focusControl = (el: HTMLElement) => {
+    el.focus({ preventScroll: true })
+    el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }
+
+  const moveFocus = (dir: 'up' | 'down' | 'left' | 'right') => {
+    const list = phoneFocusables(panel)
+    if (!list.length) return
+    const cur = document.activeElement instanceof HTMLElement && panel.contains(document.activeElement) ? document.activeElement : null
+    if (!cur || cur === panel || cur.classList.contains('ph-app-root')) {
+      focusControl(dir === 'up' || dir === 'left' ? list[list.length - 1] : list[0])
+      return
+    }
+    const cr = cur.getBoundingClientRect()
+    const cx = (cr.left + cr.right) * 0.5
+    const cy = (cr.top + cr.bottom) * 0.5
+    let best: HTMLElement | null = null
+    let bestScore = Infinity
+    for (const el of list) {
+      if (el === cur) continue
+      const r = el.getBoundingClientRect()
+      const x = (r.left + r.right) * 0.5
+      const y = (r.top + r.bottom) * 0.5
+      let score = Infinity
+      if (dir === 'up' && y < cy - 2) {
+        const xGap = Math.min(r.right, cr.right) > Math.max(r.left, cr.left) ? 0 : Math.abs(x - cx)
+        score = (cy - y) + xGap * 2.5
+      } else if (dir === 'down' && y > cy + 2) {
+        const xGap = Math.min(r.right, cr.right) > Math.max(r.left, cr.left) ? 0 : Math.abs(x - cx)
+        score = (y - cy) + xGap * 2.5
+      } else if (dir === 'left' && x < cx - 2) {
+        const vOverlap = Math.min(r.bottom, cr.bottom) - Math.max(r.top, cr.top)
+        if (vOverlap > 0 || Math.abs(y - cy) < Math.max(cr.height, r.height) * 0.6) {
+          score = (cx - x) + Math.abs(y - cy) * 2.5
+        }
+      } else if (dir === 'right' && x > cx + 2) {
+        const vOverlap = Math.min(r.bottom, cr.bottom) - Math.max(r.top, cr.top)
+        if (vOverlap > 0 || Math.abs(y - cy) < Math.max(cr.height, r.height) * 0.6) {
+          score = (x - cx) + Math.abs(y - cy) * 2.5
+        }
+      }
+      if (score < bestScore) {
+        bestScore = score
+        best = el
+      }
+    }
+    if (!best) {
+      if (dir === 'left' || dir === 'right') {
+        const idx = list.indexOf(cur)
+        best = list[(idx + (dir === 'right' ? 1 : -1) + list.length) % list.length]
+      } else {
+        // Wrap vertically to the opposite edge, preferring horizontal alignment.
+        let edgeScore = Infinity
+        for (const el of list) {
+          if (el === cur) continue
+          const r = el.getBoundingClientRect()
+          const x = (r.left + r.right) * 0.5
+          const y = (r.top + r.bottom) * 0.5
+          const s = (dir === 'down' ? y : -y) + Math.abs(x - cx) * 0.25
+          if (s < edgeScore) { edgeScore = s; best = el }
+        }
+      }
+    }
+    if (best) focusControl(best)
+  }
+
   const openApp = (appId: string) => {
     const app = apps.get(appId)
     if (!app) return
-    if (activeAppId && activeAppId !== appId) {
-      mounted.get(activeAppId)?.inst.onHide?.()
+    if (!isOpen) {
+      openPhone(appId)
+      return
     }
+    if (activeAppId && activeAppId !== appId) mounted.get(activeAppId)?.inst.onHide?.()
     activeAppId = appId
     const entry = ensureMounted(app)
-    stageEl.replaceChildren(entry.root)
-    homeEl.hidden = true
-    stageEl.hidden = false
+    if (stageEl.firstChild !== entry.root) stageEl.replaceChildren(entry.root)
+    homeEl.inert = true
+    stageEl.inert = false
+    body.classList.add('app-view')
     entry.inst.onShow?.()
-    if (!isOpen) openPhone(appId)
+    if (!entry.root.contains(document.activeElement) || document.activeElement === entry.root) {
+      const first = phoneFocusables(entry.root)[0]
+      ;(first ?? entry.root).focus({ preventScroll: true })
+    }
   }
 
   const goHome = () => {
-    if (activeAppId) {
-      mounted.get(activeAppId)?.inst.onHide?.()
-      activeAppId = null
-    }
-    stageEl.hidden = true
-    homeEl.hidden = false
+    const previous = activeAppId
+    if (previous) mounted.get(previous)?.inst.onHide?.()
+    activeAppId = null
+    stageEl.inert = true
+    homeEl.inert = false
+    body.classList.remove('app-view')
     syncBadges()
+    const target = previous ? gridEl.querySelector<HTMLElement>(`[data-app-id="${CSS.escape(previous)}"]`) : null
+    ;(target ?? phoneFocusables(homeEl)[0] ?? btnClose).focus({ preventScroll: true })
   }
 
   const setStatusChip = (text: string | null) => {
-    if (text) {
-      chipEl.textContent = text
-      chipEl.hidden = false
-    } else {
-      chipEl.hidden = true
-    }
+    chipEl.textContent = text ? `DoorSmash · ${text.startsWith('● ') ? `On shift · ${text.slice(2)}` : text}` : ''
+    homeAction.hidden = !text
   }
+  homeAction.addEventListener('click', () => openApp('doorsmash'))
 
   const notify = (n: PhoneNotification) => {
     if (!opts.engaged()) return
     if (n.sound) play(n.sound)
-    islandDot.style.color = n.accent ?? '#ff4d3d'
-    islandDot.style.background = n.accent ?? '#ff4d3d'
+    islandDot.style.color = n.accent ?? '#d47245'
+    islandDot.style.background = n.accent ?? '#d47245'
     islandTitle.textContent = n.title
     islandBody.textContent = n.body
     toastAction = () => {
@@ -959,6 +1093,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       return
     }
     // (Placed once as it docks, and again when the screen turns: the car's box moves a little every frame, the phone does not.)
+    if (panel.classList.contains('keyboard-up')) { clearMobileDock(); return }
     if (lastDockSig && lastDockSize === `${innerWidth}x${innerHeight}`) return
     const boxes = (sel: string) => {
       const out: RectBox[] = []
@@ -989,17 +1124,34 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     }
   }
 
-  const onResize = () => { if (isOpen) syncMobileDriveDock() }
+  const onResize = () => {
+    const seen = visualViewport?.height ?? innerHeight
+    panel.style.setProperty('--ph-seen', `${seen}px`)
+    panel.style.setProperty('--ph-keyboard', `${Math.max(0, innerHeight - seen - (visualViewport?.offsetTop ?? 0))}px`)
+    panel.classList.toggle('keyboard-up', innerHeight - seen > 80)
+    if (isOpen) syncMobileDriveDock()
+  }
   addEventListener('resize', onResize)
   addEventListener('orientationchange', onResize)
+  visualViewport?.addEventListener('resize', onResize)
+  visualViewport?.addEventListener('scroll', onResize)
 
   /** Whether the picture held the pointer as the phone opened: put away by a key, it is asked for again (#383). */
   let heldPointer = false
   const openPhone = (appId?: string) => {
     if (!opts.engaged() || opts.blocked()) return
     const wasOpen = isOpen
-    if (!wasOpen) heldPointer = typeof document !== 'undefined' && !!document.pointerLockElement
+    if (!wasOpen) {
+      heldPointer = !!document.pointerLockElement
+      focusBefore = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      panel.style.removeProperty('--ph-stow')
+      lastDockSig = ''
+    }
     isOpen = true
+    panel.inert = false
+    scrim.classList.add('open')
+    syncClock()
+    onResize()
     lastDriving = opts.driving()
     document.documentElement.classList.add('phone-open')
     panel.classList.add('open')
@@ -1009,15 +1161,11 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     if (typeof document !== 'undefined' && document.pointerLockElement) {
       try { document.exitPointerLock() } catch { /* ignore */ }
     }
-    if (appId && apps.has(appId)) {
-      openApp(appId)
-    } else if (activeAppId && apps.has(activeAppId)) {
-      mounted.get(activeAppId)?.inst.onShow?.()
-    } else if (apps.size === 1) {
-      // Single installed app (DoorSmash) opens cleanly into the home screen or straight in on explicit appId
+    if (appId && apps.has(appId)) openApp(appId)
+    else if (activeAppId && apps.has(activeAppId)) openApp(activeAppId)
+    else {
       goHome()
-    } else {
-      goHome()
+      if (!wasOpen) (phoneFocusables(homeEl)[0] ?? gridEl.querySelector('button') ?? btnClose).focus({ preventScroll: true })
     }
     if (!wasOpen) {
       play('tap')
@@ -1025,13 +1173,19 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     }
   }
 
-  const closePhone = () => {
+  const closePhone = (distance?: number) => {
     if (!isOpen) return
+    if (distance !== undefined) panel.style.setProperty('--ph-stow', `${distance}px`)
     isOpen = false
-    document.documentElement.classList.remove('phone-open')
-    panel.classList.remove('open', 'driving-hand')
-    clearMobileDock()
     if (activeAppId) mounted.get(activeAppId)?.inst.onHide?.()
+    panel.inert = true
+    document.documentElement.classList.remove('phone-open', 'phone-drive-dock')
+    delete document.documentElement.dataset.phoneDock
+    panel.classList.remove('open', 'driving-hand')
+    scrim.classList.remove('open')
+    resetDrag()
+    if (focusBefore?.isConnected && !panel.contains(focusBefore)) focusBefore.focus({ preventScroll: true })
+    focusBefore = null
     play('tap')
     opts.onOpenChange?.(false, opts.driving())
   }
@@ -1045,45 +1199,151 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     }
   }
 
+  let drag: { id: number; start: number; y: number; at: number; speed: number; moved: boolean } | null = null
+  let suppressHomeClick = false
+  const resetDrag = () => {
+    drag = null
+    panel.classList.remove('dragging')
+    scrim.classList.remove('dragging')
+    panel.style.removeProperty('--ph-drag')
+    scrim.style.removeProperty('--ph-scrim')
+  }
+  for (const handle of [statusBar, homeBar]) {
+    handle.addEventListener('pointerdown', (e) => {
+      if (!isOpen || drag || e.button !== 0) return
+      const y = Number.parseFloat(getComputedStyle(panel).translate.split(' ')[1]) || 0
+      drag = { id: e.pointerId, start: e.clientY - y, y: e.clientY, at: e.timeStamp, speed: 0, moved: false }
+      suppressHomeClick = false
+      handle.setPointerCapture(e.pointerId)
+      panel.style.setProperty('--ph-drag', `${y}px`)
+      panel.classList.add('dragging')
+      scrim.classList.add('dragging')
+    })
+    handle.addEventListener('pointermove', (e) => {
+      if (!drag || drag.id !== e.pointerId) return
+      const raw = e.clientY - drag.start
+      const height = chassis.offsetHeight
+      const y = raw >= 0 ? raw : rubberBand(raw, height)
+      const dt = e.timeStamp - drag.at
+      if (dt > 0) drag.speed = (e.clientY - drag.y) / dt
+      drag.y = e.clientY
+      drag.at = e.timeStamp
+      drag.moved ||= Math.abs(raw) > 4
+      panel.style.setProperty('--ph-drag', `${y}px`)
+      scrim.style.setProperty('--ph-scrim', String(0.36 * Math.max(0, 1 - Math.max(0, y) / height)))
+    })
+    const release = (e: PointerEvent) => {
+      if (!drag || drag.id !== e.pointerId) return
+      const distance = e.clientY - drag.start
+      const speed = e.timeStamp - drag.at < 85 ? drag.speed : 0
+      const projected = projectMomentum(distance, speed, MOMENTUM_DECAY)
+      suppressHomeClick = drag.moved
+      if (e.type === 'pointerup' && drag.moved && distance > 4 && projected > Math.min(120, chassis.offsetHeight * 0.35)) {
+        const offscreen = innerHeight - panel.getBoundingClientRect().top + distance + 16
+        closePhone(offscreen)
+      } else {
+        resetDrag()
+      }
+    }
+    handle.addEventListener('pointerup', release)
+    handle.addEventListener('pointercancel', release)
+    handle.addEventListener('lostpointercapture', release)
+  }
+
   trigBtn.addEventListener('click', (e) => {
     e.stopPropagation()
     openPhone(activeAppId ?? undefined)
   })
   btnHome.addEventListener('click', () => { play('tap'); goHome() })
-  homeBar.addEventListener('click', () => { play('tap'); if (activeAppId) goHome(); else closePhone() })
+  homeBar.addEventListener('click', (e) => {
+    if (e.detail && suppressHomeClick) { suppressHomeClick = false; return }
+    play('tap')
+    if (activeAppId) goHome()
+    else closePhone()
+  })
   btnClose.addEventListener('click', () => closePhone())
 
-  // Keyboard shortcuts: GTA classic ArrowUp toggles phone; Escape/ArrowDown stows it.
+  // Keyboard shortcuts: ArrowUp opens phone; when open, arrows/Tab/Enter/Backspace/Escape navigate all phone menus.
   // Non-blocking while driving so WASD / Space / Shift still drive smoothly in first-person!
   const onKeyDown = (e: KeyboardEvent) => {
     if (!opts.engaged() || opts.blocked()) return
     const target = e.target as HTMLElement | null
-    const inText = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
-    if (inText) {
+    const isRadioOrRange = target instanceof HTMLInputElement && (target.type === 'radio' || target.type === 'range')
+    const isNativeTextOrSelect = target && (
+      (target.tagName === 'INPUT' && !isRadioOrRange && !['button', 'submit', 'reset', 'checkbox'].includes((target as HTMLInputElement).type)) ||
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT' ||
+      target.isContentEditable
+    )
+    if (isNativeTextOrSelect) {
       if (isOpen && e.code === 'Escape') {
-        ;(target as HTMLElement).blur()
+        target.blur()
         e.preventDefault()
+        e.stopImmediatePropagation()
       }
       return
     }
-    if (e.code === 'ArrowUp' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      e.preventDefault()
-      toggle()
+    if (!isOpen) {
+      if (e.code === 'ArrowUp' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        openPhone()
+      }
       return
     }
-    if (isOpen && (e.code === 'Escape' || (e.code === 'ArrowDown' && !e.repeat))) {
+    if (e.code === 'Escape') {
       e.preventDefault()
       e.stopImmediatePropagation()
-      const relock = heldPointer && e.code === 'ArrowDown'
       closePhone()
-      // (Put away by ↓, the mouse looks round again, as it did before. Not by Escape: a browser refuses the pointer to a
-      // page right after the Escape that let it go, game-ux rule 5. A click on the picture takes it then.)
-      if (relock) void Promise.resolve(document.querySelector<HTMLCanvasElement>('canvas')?.requestPointerLock()).catch(() => {})
       return
     }
-    if (isOpen && activeAppId) {
+    if (e.code === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const list = phoneFocusables(panel)
+      if (list.length) {
+        const cur = document.activeElement instanceof HTMLElement ? document.activeElement : null
+        const idx = cur ? list.indexOf(cur) : -1
+        if (idx < 0 || (e.shiftKey && idx === 0) || (!e.shiftKey && idx === list.length - 1)) {
+          e.preventDefault()
+          focusControl(e.shiftKey ? list[list.length - 1] : list[0])
+        }
+      }
+      return
+    }
+    if (activeAppId) {
       const handled = mounted.get(activeAppId)?.inst.onKey?.(e.code)
-      if (handled) e.preventDefault()
+      if (handled) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        return
+      }
+    }
+    if (e.code === 'Backspace' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      if (activeAppId) {
+        play('tap')
+        goHome()
+      } else {
+        const relock = heldPointer
+        closePhone()
+        if (relock) void Promise.resolve(document.querySelector<HTMLCanvasElement>('canvas')?.requestPointerLock()).catch(() => {})
+      }
+      return
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.code === 'ArrowUp') { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('up'); return }
+      if (e.code === 'ArrowDown') { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('down'); return }
+      if (e.code === 'ArrowLeft' && !isRadioOrRange) { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('left'); return }
+      if (e.code === 'ArrowRight' && !isRadioOrRange) { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('right'); return }
+    }
+    if ((e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'Space') && !isRadioOrRange) {
+      const list = phoneFocusables(panel)
+      const cur = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      if (!cur || !list.includes(cur)) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        if (list[0]) focusControl(list[0])
+      }
     }
   }
   addEventListener('keydown', onKeyDown, true)
@@ -1096,12 +1356,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     clockAcc += dt
     if (clockAcc > 0.5) {
       clockAcc = 0
-      const hr = opts.hour()
-      timeEl.textContent = formatClock(hr)
-      widgetBig.textContent = hr < 11 ? 'Morning rush' : hr < 15 ? 'Lunch rush' : hr < 21 ? 'Dinner peak' : 'Late-night cravings'
-      widgetSub.textContent = opts.driving()
-        ? 'Driving · keep eyes on the road'
-        : `${apps.size} app${apps.size === 1 ? '' : 's'} installed · press ↑ anytime`
+      syncClock()
       syncBadges()
     }
     if (!isOpen) return
@@ -1118,7 +1373,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       clearMobileDock()
       if (drv && opts.telemetry) {
         const tel = opts.telemetry()
-        if (tel && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        if (tel && !reducedMotion()) {
           vibePhase += dt * (8 + tel.kmh * 0.25)
           const j = Math.min(2.2, tel.kmh * 0.014)
           const sway = Math.max(-5, Math.min(5, tel.slip * 6))
@@ -1133,7 +1388,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     if (activeAppId) mounted.get(activeAppId)?.inst.onTick?.(dt)
   }
 
-  return {
+  const phone: PhoneOS = {
     get open() { return isOpen },
     get activeAppId() { return activeAppId },
     get apps() { return [...apps.values()] },
@@ -1162,6 +1417,11 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       removeEventListener('keydown', onKeyDown, true)
       removeEventListener('resize', onResize)
       removeEventListener('orientationchange', onResize)
+      visualViewport?.removeEventListener('resize', onResize)
+      visualViewport?.removeEventListener('scroll', onResize)
+      closePhone()
+      resetDrag()
+      radioHosts.delete(opts.input)
       hideToast()
       clearMobileDock()
       for (const m of mounted.values()) m.inst.destroy?.()
@@ -1169,7 +1429,39 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       trigPanel.replaceChildren()
       toastPanel.replaceChildren()
       panel.replaceChildren()
+      scrim.classList.remove('open')
       document.documentElement.classList.remove('phone-open', 'phone-drive-dock')
     },
   }
+  if (radioTrigger) {
+    const connection: PhoneRadioConnection = {
+      phone,
+      takeLaunchRequest() {
+        const requested = launchingRadio
+        launchingRadio = false
+        return requested
+      },
+    }
+    radioHosts.set(opts.input, (view) => { radioView = view; return connection })
+    phone.registerApp({
+      id: 'radio', name: 'Radio', order: 30, accent: '#d47245', iconSvg: icon(RADIO_ICON),
+      mount(host) {
+        const loading = document.createElement('div')
+        loading.className = 'ph-app-loading'
+        loading.textContent = 'Opening radio…'
+        host.append(loading)
+        return {
+          onShow() {
+            if (radioView) radioView.show(host)
+            else {
+              launchingRadio = true
+              radioTrigger.click()
+            }
+          },
+          onHide() { radioView?.hide() },
+        }
+      },
+    })
+  }
+  return phone
 }

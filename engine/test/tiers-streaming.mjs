@@ -4,21 +4,21 @@
 //   node test/tiers-streaming.mjs
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { BUDGETS, budgetTierFor, lookaheadOf, profileOf, streamCentre } from '../page/bay.ts'
+import { BUDGET, BUDGETS, HOLD, budgetTierFor, capCanvasSize, isIntegratedGpu, lookaheadOf, profileOf, setBudgetTier, streamCentre } from '../page/bay.ts'
 import { boxAway, prefetchAway } from '../page/far.ts'
 import { PACE, blend, clampLimit, createFixedStep, createFramePacer, createRefreshMeter, LIMIT_ROUNDING, LOCK_ROUNDING, PERFORMANCE_OVER_QUALITY, limitRefreshes, parseLimit, readResolutionPrefs, refreshesPerFrame, createVelocityTracker, lookahead, parseMode, parseTier, perfProfile, readMode, readTier, shutterBlur, writeMode, writeTier } from '../page/perf-mode.ts'
 
 let n = 0
 const check = (what, fn) => { fn(); n++; console.log(`  ok   ${what}`) }
 const MiB = 2 ** 20
-const TIERS = ['phone', 'tablet', 'desktop', 'ultra', 'xr']
+const TIERS = ['phone', 'tablet', 'igpu', 'desktop', 'ultra', 'xr']
 const MPH = 0.44704 // metres a second
 const cellsPerS = (mph) => mph * MPH * 10
 
 // --- 1. Memory ceilings and what each tier is for ----------------------------------------------------------------
 // Ceilings in MiB: far faces (20 B each, the GPU's), then everything a tier holds at once (tiles, packs, audio, faces).
-const FACES_MIB = { phone: 60, tablet: 100, desktop: 240, ultra: 480, xr: 160 }
-const TOTAL_MIB = { phone: 128, tablet: 256, desktop: 700, ultra: 1280, xr: 512 }
+const FACES_MIB = { phone: 60, tablet: 100, igpu: 120, desktop: 240, ultra: 480, xr: 160 }
+const TOTAL_MIB = { phone: 128, tablet: 256, igpu: 384, desktop: 700, ultra: 1280, xr: 512 }
 for (const tier of TIERS) {
   const b = BUDGETS[tier]
   check(`${tier}: far faces <= ${FACES_MIB[tier]} MiB and the whole hold <= ${TOTAL_MIB[tier]} MiB`, () => {
@@ -88,7 +88,46 @@ check('budgetTierFor: xr wins, a 4090-class desktop is ultra, phones and tablets
 
 const auto = { override: null, saved: 'auto' }
 const rtx4090 = { adapterInfo: { vendor: 'nvidia', architecture: 'ada-lovelace', device: '', description: 'NVIDIA GeForce RTX 4090' }, limits: { maxTextureDimension2D: 32768 } }
-check('tier choice: parseTier takes the five tiers and auto, nothing else', () => {
+check('igpu: caps backing canvas, disables heavy desktop passes and sparseVis, enables fastShade (#811)', () => {
+  const g = BUDGETS.igpu
+  assert.equal(g.gi, false); assert.equal(g.restir, false); assert.equal(g.gtao, false)
+  assert.equal(g.volClouds, false); assert.equal(g.froxelFog, false); assert.equal(g.dynShadows, false)
+  assert.equal(g.mirrors, true); assert.equal(g.taa, false); assert.equal(g.sparseVis, false); assert.equal(g.splitRefl, false)
+  assert.equal(g.fastShade, true); assert.ok(g.marchDetail > 1); assert.equal(g.qualityRenderScale, 0.80); assert.equal(g.minRenderScale, 0.50)
+  assert.equal(g.maxCanvasPixels, 921_600)
+  assert.equal(BUDGETS.phone.maxCanvasPixels, 2_073_600, 'phone/constrained caps backing canvas to 1080p for WebKit jetsam safety')
+  for (const t of ['tablet', 'desktop', 'ultra', 'xr']) assert.equal(BUDGETS[t].maxCanvasPixels, Infinity, t)
+})
+check('capCanvasSize: caps backing pixels while preserving aspect ratio and even dimensions (#811)', () => {
+  assert.deepEqual(capCanvasSize(3440, 1440, 921_600), [1484, 622])
+  assert.deepEqual(capCanvasSize(1920, 1080, 921_600), [1280, 720])
+  assert.deepEqual(capCanvasSize(1280, 720, 921_600), [1280, 720])
+  assert.deepEqual(capCanvasSize(3440, 1440, Infinity), [3440, 1440])
+})
+check('isIntegratedGpu and budgetTierFor: Intel Gen12LP / UHD / Iris / Vega / fallback resolve to igpu; Arc, Apple, RTX stay desktop/ultra (#811)', () => {
+  const uhd770 = { adapterInfo: { vendor: 'intel', architecture: 'gen-12lp', device: '', description: '' } }
+  assert.equal(isIntegratedGpu(uhd770), true)
+  assert.equal(isIntegratedGpu({ adapterInfo: { vendor: 'intel', architecture: 'gen-11' } }), true)
+  assert.equal(isIntegratedGpu({ adapterInfo: { vendor: 'intel', architecture: 'xe-lpg' } }), true)
+  assert.equal(isIntegratedGpu({ gpu: 'Intel(R) UHD Graphics 770' }), true)
+  assert.equal(isIntegratedGpu({ gpu: 'AMD Radeon Vega 8 Graphics' }), true)
+  assert.equal(isIntegratedGpu({ isFallbackAdapter: true }), true)
+  assert.equal(isIntegratedGpu({ adapterInfo: { vendor: 'intel', architecture: 'xe-hpg', description: 'Intel Arc A770' } }), false)
+  assert.equal(isIntegratedGpu({ adapterInfo: { vendor: 'apple', architecture: 'metal-3' } }), false)
+  assert.equal(isIntegratedGpu({ gpu: 'NVIDIA GeForce RTX 4060' }), false)
+  assert.equal(budgetTierFor('desktop', { override: null, saved: 'auto', ...uhd770 }), 'igpu')
+  assert.equal(budgetTierFor('desktop', { override: 'desktop', saved: 'auto', ...uhd770 }), 'desktop')
+  assert.equal(budgetTierFor('desktop', { override: null, saved: 'desktop', ...uhd770 }), 'desktop')
+  assert.equal(budgetTierFor('phone', { override: null, saved: 'auto', ...uhd770 }), 'phone')
+  assert.equal(budgetTierFor('tablet', { override: null, saved: 'auto', ...uhd770 }), 'tablet')
+})
+check('setBudgetTier updates live BUDGET binding and HOLD caps (#811)', () => {
+  setBudgetTier('igpu')
+  assert.equal(BUDGET, BUDGETS.igpu); assert.equal(HOLD.bytes, BUDGETS.igpu.bytes)
+  setBudgetTier('desktop')
+  assert.equal(BUDGET, BUDGETS.desktop); assert.equal(HOLD.bytes, BUDGETS.desktop.bytes)
+})
+check('tier choice: parseTier takes the six tiers and auto, nothing else', () => {
   for (const t of [...TIERS, 'auto']) assert.equal(parseTier(t), t)
   for (const bad of ['Ultra', '', 'max', null, undefined, 4090]) assert.equal(parseTier(bad), null)
 })
@@ -263,8 +302,10 @@ check('xr: both modes hold the 72 fps stereo floor and draw no motion blur', () 
   }
   assert.equal(profileOf('xr', 'quality').tier, 'xr')
 })
-check('sim runs at 120 Hz (desktop, xr) or 240 Hz (ultra), 60 on phones, apart from the frame rate', () => {
-  assert.deepEqual(TIERS.map((t) => PACE[t].simHz), [60, 60, 120, 240, 120])
+check('sim runs at 120 Hz (desktop, xr) or 240 Hz (ultra), 60 on phones/tablets/igpu, apart from the frame rate', () => {
+  assert.deepEqual(TIERS.map((t) => PACE[t].simHz), [60, 60, 60, 120, 240, 120])
+  assert.equal(perfProfile('igpu', 'quality').look.motionBlur, 0, 'igpu spares motion blur in quality too')
+  assert.equal(perfProfile('igpu', 'performance').look.motionBlur, 0, 'igpu spares motion blur in performance')
   for (const t of TIERS) for (const m of ['quality', 'performance']) assert.equal(perfProfile(t, m).simHz, PACE[t].simHz)
 })
 check('shutterBlur calibrates: 0 deg none, 180 deg half a frame, 360 deg a whole one, clamped', () => {
@@ -631,22 +672,25 @@ check('a frame-rate limit holds to the whole fraction of the refresh at or under
   feed(hundred, 144, 4)
   assert.ok(Math.abs(hundred.lockedFps - 72) < 0.4, `${hundred.lockedFps}`)
 })
-check('kept resolution (village.resolution) is read whatever version wrote it: 30 is Quality, 60 Performance, 0 Custom with Match display; a v3 keeps its preset and limit', () => {
-  assert.deepEqual(readResolutionPrefs({ v: 2, auto: true, scale: 0.7, target: 30 }), { setup: 'quality', auto: true })
-  assert.deepEqual(readResolutionPrefs({ v: 2, auto: true, scale: 0.7, target: 60 }), { setup: 'performance', auto: true })
-  assert.deepEqual(readResolutionPrefs({ v: 2, auto: true, target: 0 }), { setup: 'custom', limit: { fps: 0 }, auto: true })
-  assert.deepEqual(readResolutionPrefs({ v: 2, auto: false, scale: 0.5, target: 30 }), { setup: 'quality', auto: false, scale: 0.5 })
-  assert.deepEqual(readResolutionPrefs({ auto: true, target: 60 }), { setup: 'performance', auto: true }, 'a v1 with no version')
-  assert.deepEqual(readResolutionPrefs({ auto: false, scale: 0.67, target: 30 }), { setup: 'quality', auto: true }, 'a v1 pin at the old landing default is dynamic resolution')
-  assert.deepEqual(readResolutionPrefs({ v: 2, auto: false, scale: 0.67, target: 30 }), { setup: 'quality', auto: false, scale: 0.67 }, 'a v2 pin is the player\'s')
-  assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'quality', auto: true }), { setup: 'quality', auto: true })
-  assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'custom', auto: false, scale: 0.8, limit: { fps: 100 } }), { setup: 'custom', auto: false, scale: 0.8, limit: { fps: 100 } })
-  assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'custom', auto: true, limit: { fps: 30, from: 'quality' } }), { setup: 'custom', auto: true, limit: { fps: 30, from: 'quality' } })
+check('kept resolution (village.resolution) is read whatever version wrote it: v4 keeps setup, autoDetect, base, features and limit; v1-v3 quality/performance migrate to autoDetect', () => {
+  assert.deepEqual(readResolutionPrefs({ v: 2, auto: true, scale: 0.7, target: 30 }), { autoDetect: true, auto: true })
+  assert.deepEqual(readResolutionPrefs({ v: 2, auto: true, scale: 0.7, target: 60 }), { autoDetect: true, auto: true })
+  assert.deepEqual(readResolutionPrefs({ v: 2, auto: true, target: 0 }), { setup: 'custom', autoDetect: false, limit: { fps: 0 }, auto: true })
+  assert.deepEqual(readResolutionPrefs({ v: 2, auto: false, scale: 0.5, target: 30 }), { autoDetect: true, auto: false, scale: 0.5 })
+  assert.deepEqual(readResolutionPrefs({ auto: true, target: 60 }), { autoDetect: true, auto: true }, 'a v1 with no version')
+  assert.deepEqual(readResolutionPrefs({ auto: false, scale: 0.67, target: 30 }), { autoDetect: true, auto: true }, 'a v1 pin at the old landing default is dynamic resolution')
+  assert.deepEqual(readResolutionPrefs({ v: 2, auto: false, scale: 0.67, target: 30 }), { autoDetect: true, auto: false, scale: 0.67 }, 'a v2 pin is the player\'s')
+  assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'quality', auto: true }), { autoDetect: true, auto: true })
+  assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'custom', auto: false, scale: 0.8, limit: { fps: 100 } }), { setup: 'custom', autoDetect: false, auto: false, scale: 0.8, limit: { fps: 100 } })
+  assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'custom', auto: true, limit: { fps: 30, from: 'quality' } }), { setup: 'custom', autoDetect: false, auto: true, limit: { fps: 30, from: 'quality' } })
   assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'custom', auto: true, limit: { fps: 0, unlimited: true } }).limit, { fps: 0 })
   assert.deepEqual(readResolutionPrefs({ v: 3, setup: 'custom', auto: true, limit: { fps: 9000 } }).limit, { fps: 360 }, 'a limit kept out of range is clamped')
+  assert.deepEqual(readResolutionPrefs({ v: 4, setup: 'min', autoDetect: false, auto: true }), { setup: 'min', autoDetect: false, auto: true })
+  assert.deepEqual(readResolutionPrefs({ v: 4, setup: 'ultra', autoDetect: true, auto: true }), { setup: 'ultra', autoDetect: true, auto: true })
+  assert.deepEqual(readResolutionPrefs({ v: 4, setup: 'custom', autoDetect: false, base: 'med', features: { gi: true }, limit: { fps: 120 }, auto: false, scale: 0.75 }), { setup: 'custom', autoDetect: false, base: 'med', features: { gi: true }, limit: { fps: 120 }, auto: false, scale: 0.75 })
   assert.equal(readResolutionPrefs({ v: 3, setup: 'custom', limit: { fps: 'x' } }).limit, undefined)
-  assert.equal(readResolutionPrefs({ v: 3, setup: 'quality', limit: { fps: 100 } }).limit, undefined, 'a preset has no limit of its own')
-  assert.equal(readResolutionPrefs({ v: 3, setup: 'fast' }).setup, undefined)
+  assert.deepEqual(readResolutionPrefs({ v: 4, setup: 'min', limit: { fps: 100 } }).limit, { fps: 100 }, 'v4 Screen FPS limit is preserved alongside any Graphics preset')
+  assert.equal(readResolutionPrefs({ v: 4, setup: 'fast' }).setup, undefined)
   assert.equal(readResolutionPrefs({ v: 2, target: 45 }).setup, undefined, 'a frame rate that was never offered is no preset')
   assert.equal(readResolutionPrefs(null), null); assert.equal(readResolutionPrefs('x'), null)
   assert.deepEqual(parseLimit({ fps: 0 }), { fps: 0 }); assert.equal(parseLimit({ fps: Infinity }), null)

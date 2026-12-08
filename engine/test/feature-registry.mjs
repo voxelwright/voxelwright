@@ -56,6 +56,24 @@ ok('phases run in manifest order, only for features that define them', () => {
   assert.throws(() => new FeatureRegistry([a, a], { frame, perf: null }), /twice/)
 })
 
+ok('dynamically registered features preserve canonical order and prevent double-start', () => {
+  const log = []
+  const mk = (id) => ({ id, init: () => log.push(`init ${id}`), onTick: () => log.push(`tick ${id}`), destroy: () => log.push(`destroy ${id}`) })
+  const a = mk('a'), b = mk('b'), c = mk('c')
+  const frame = emptyFrame()
+  const reg = new FeatureRegistry([a, c], { frame, perf: { tier: 'desktop', mode: 'performance', profile: null } }, ['a', 'b', 'c'])
+  reg.start('c', undefined)
+  assert.equal(reg.has('b'), false)
+  reg.registerAndStart(b, undefined)
+  assert.equal(reg.has('b'), true)
+  assert.equal(reg.started('b'), true)
+  reg.start('a', undefined)
+  assert.throws(() => reg.registerAndStart(b, undefined), /already started/)
+  log.length = 0
+  reg.tick()
+  assert.deepEqual(log, ['tick a', 'tick b', 'tick c'])
+})
+
 ok('the frame rate locks drawing and sets the mode; motion blur is its own kept strength', () => {
   const blur = []
   const store = new Map()
@@ -200,7 +218,7 @@ ok('steering curve and drift bias', () => {
   assert.equal(curveSteer(0.5, 1), 0.5)
   assert.equal(curveSteer(-0.5, 2), -0.25)
   assert.equal(curveSteer(1, 2), 1, 'full lock is full lock')
-  assert.deepEqual(DEFAULT_DRIVE_TUNE, { tireGrip: 1, driftBias: 0, steerCurve: 1, chaseSpring: 1, chaseFov: 0 })
+  assert.deepEqual(DEFAULT_DRIVE_TUNE, { tireGrip: 1, driftBias: 0, steerCurve: 1, chaseSpring: 1, chaseFov: 0, chaseDistance: 1, chaseHeight: 0, chasePitch: 0 })
   assert.equal(driftRise(0, 1, 1, 90, 0), 0, 'no bias, no handbrake')
   assert.ok(Math.abs(driftRise(0, 1, 1, 90, 1) - 0.4) < 1e-9, 'full bias, full lock: a light handbrake')
   assert.equal(driftRise(0, 0.2, 1, 90, 1), 0, 'not in a gentle turn')

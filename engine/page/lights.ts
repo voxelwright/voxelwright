@@ -20,6 +20,7 @@
 //                 (compiled only on High via LOCAL_OCCLUDE, skipped on mirror/through-pane rays and past 60 m).
 import type { View } from './march.ts'
 import type { FroxelFogPass } from './froxel-fog.ts'
+import { lightBudget, lightImportance, orderByBands } from './light-budget.ts'
 import {
   CLUSTER_COUNT,
   CLUSTER_LIGHTS_WGSL,
@@ -31,13 +32,14 @@ import {
   MAX_CLUSTER_LIGHTS,
   clusterLightsBindings,
   clusterZToDepth,
-  createClusteredLights,
   depthToClusterZ,
-  type ClusterCameraParams,
-  type ClusterLightKind,
-  type ClusterTimingWrites,
-  type ClusteredLights,
-  type ClusteredLightsStats,
+} from './march-shade-wgsl.ts'
+import type {
+  ClusterCameraParams,
+  ClusterLightKind,
+  ClusterTimingWrites,
+  ClusteredLights,
+  ClusteredLightsStats,
 } from './lights-cluster.ts'
 
 export {
@@ -214,7 +216,8 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
   if ((masks.x | masks.y) == 0u) { return vec3f(0.0); }
   let quality = localLights.info.y;
   ${opts.withOcclusion ? 'let occOn = LOCAL_OCCLUDE && allowOcc && hitDist < 600.0 && (localLights.info.z & 1u) != 0u;' : ''}
-  var sum = vec3f(0.0);
+  var diffSum = vec3f(0.0);
+  var specSum = vec3f(0.0);
   ${opts.withWet ? `let wet = wetGround * localLights.grid.w;
   let back = reflect(rd, vec3f(0.0, 1.0, 0.0));
   let side = normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0));` : ''}
@@ -254,32 +257,36 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
         if (vis <= 0.01) { continue; }
         rad *= vis;
       }` : ''}
-      sum += albedo * rad * diff;
+      diffSum += albedo * rad * diff;
       // Specular & clearcoat reflections on Medium/High: car paint, wet asphalt, metallic rims, leather.
       if (quality >= 1u && ndl > 0.0) {
         let hv = normalize(L - rd);
         let ndh = max(dot(n, hv), 0.0);
         if (clearcoat > 0.05) {
           let fres = 0.06 + 0.94 * pow(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 4.0);
-          let sharp = pow(ndh, 64.0) * 0.28 + pow(ndh, 16.0) * 0.055;
-          sum += rad * sharp * (0.35 + 0.75 * fres) * clearcoat * l.shape.w;
+          let sharp = pow(ndh, 96.0) * 0.55 + pow(ndh, 20.0) * 0.09;
+          specSum += rad * sharp * (0.35 + 0.85 * fres) * clearcoat * l.shape.w;
         } else {
           let smoothness = max(1.0 - rough, 0.0);
           let shininess = mix(8.0, 64.0, smoothness);
           let spec = pow(ndh, shininess) * smoothness * smoothness * 0.38;
-          sum += rad * spec * l.shape.w;
+          diffSum += rad * spec * l.shape.w;
         }
         ${opts.withWet ? `if (wet > 0.02) {
           // Elongated wet-asphalt reflection streak toward the eye for car lights, signals, and street lamps.
-          sum += rad * (wetLightSheen(back, side, L, ndh, wet) * l.shape.w);
+          specSum += rad * (wetLightSheen(back, side, L, ndh, wet) * l.shape.w);
         }` : ''}
       }
     }
   }
-  // Smooth highlight shoulder: zero loss on dark asphalt & red taillight pools (<= 0.12 linear), while compressing
-  // close-range overlapping beams on high-albedo white vehicle paint so cars never blow out or glow neon coral-red.
-  let peak = max(sum.r, max(sum.g, sum.b));
-  return sum / (1.0 + max(peak - 0.12, 0.0) * 1.55);
+  // Separate diffuse and specular shoulders: diffuse compresses overlapping close-range beams on bright paint
+  // above 0.12 linear (keeping dark asphalt & taillight pools lossless), while clearcoat/specular glints preserve
+  // crisp streetlamp & headlight highlights up to 0.65 linear before gentle compression.
+  let diffPeak = max(diffSum.r, max(diffSum.g, diffSum.b));
+  let specPeak = max(specSum.r, max(specSum.g, specSum.b));
+  let diffOut = diffSum / (1.0 + max(diffPeak - 0.12, 0.0) * 1.55);
+  let specOut = specSum / (1.0 + max(specPeak - 0.65, 0.0) * 0.55);
+  return diffOut + specOut;
 }
 `
 
@@ -408,6 +415,13 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   const clCandKind = new Uint8Array(MAX_CLUSTER_CANDIDATES)
   const clCandIdx = new Int32Array(MAX_CLUSTER_CANDIDATES)
   let clCandCount = 0
+  // The lighting budget's scratch (light-budget.ts, `lightsBudget`): importance, kept flags, bands and the staged order.
+  const clCandImp = new Float32Array(MAX_CLUSTER_CANDIDATES)
+  const clCandKept = new Uint8Array(MAX_CLUSTER_CANDIDATES)
+  const clCandBand = new Uint8Array(MAX_CLUSTER_CANDIDATES)
+  const clCandOrder = new Int32Array(MAX_CLUSTER_CANDIDATES)
+  const fogImp = new Float32Array(MAX_CANDIDATES)
+  const fogIdx = new Int32Array(MAX_CANDIDATES)
 
   // Pre-allocated mutable camera parameter struct reused every frame in dispatchCluster() (zero GC).
   const camEye: [number, number, number] = [0, 0, 0]
@@ -487,10 +501,28 @@ export function createLocalLights(device: GPUDevice): LocalLights {
     if (clustered === null) { clusterStagedCount = 0; stats.clustered = 0; return }
     const count = clCandCount
     if (count === 0) { clusterStagedCount = 0; stats.clustered = 0; return }
-    const take = partitionTopK(clCandIdx, count, clCandScore, clustered.maxLights)
+    const budget = lightBudget().clusterLights
+    let order = clCandIdx
+    let take: number
+    if (budget >= clustered.maxLights) {
+      take = partitionTopK(clCandIdx, count, clCandScore, clustered.maxLights)
+    } else {
+      // Under the budget: the most important lights to this picture (light-budget.ts `lightImportance`), staged by
+      // importance band so a cluster's cap keeps the brightest, in an order that holds from frame to frame.
+      for (let i = 0; i < count; i++) {
+        const o = i * CLUSTER_CAND_STRIDE
+        const vx = clCandF32[o] - frameEyeX, vy = clCandF32[o + 1] - frameEyeY, vz = clCandF32[o + 2] - frameEyeZ
+        clCandImp[i] = lightImportance(clCandScore[i], vx, vy, vz, Math.hypot(vx, vy, vz), clCandF32[o + 9], frameFwdX, frameFwdY, frameFwdZ)
+      }
+      const kept = partitionTopK(clCandIdx, count, clCandImp, Math.max(1, budget))
+      clCandKept.fill(0, 0, count)
+      for (let i = 0; i < kept; i++) clCandKept[clCandIdx[i]] = 1
+      take = orderByBands(clCandKept, clCandImp, count, clCandBand, clCandOrder)
+      order = clCandOrder
+    }
     let staged = 0
     for (let i = 0; i < take; i++) {
-      const ci = clCandIdx[i]
+      const ci = order[i]
       const o = ci * CLUSTER_CAND_STRIDE
       const dHalf = clCandF32[o + 10]
       const scale = dHalf > 1 ? dHalf * dHalf : 1
@@ -570,7 +602,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
     initClustered(maxLights = MAX_CLUSTER_LIGHTS) {
       if (clustered !== null) return Promise.resolve(clustered)
       if (clusterInitPromise !== null) return clusterInitPromise
-      clusterInitPromise = createClusteredLights(device, maxLights).then((c) => {
+      clusterInitPromise = import('./lights-cluster.ts').then(({ createClusteredLights }) => createClusteredLights(device, maxLights)).then((c) => {
         const bgl = device.createBindGroupLayout({
           label: 'local-lights-cluster-bgl',
           entries: [
@@ -1040,9 +1072,24 @@ export function createLocalLights(device: GPUDevice): LocalLights {
     feedFroxel(froxel, maxLights = 64) {
       froxel.beginLights()
       if (activeCount <= 0) return
-      const limit = Math.min(activeCount, Math.max(0, maxLights))
+      const limit = Math.min(activeCount, Math.max(0, maxLights), lightBudget().froxelLights)
+      // Under the lighting budget the fog takes the most important lights (light-budget.ts), not the first: the uniform
+      // list puts every car's lamps before the street's.
+      let pick = mergedIdx
+      if (limit < Math.min(activeCount, Math.max(0, maxLights))) {
+        for (let i = 0; i < activeCount; i++) {
+          const ci = mergedIdx[i]
+          const o = ci * CAND_STRIDE
+          const vx = candF32[o] - frameEyeX, vy = candF32[o + 1] - frameEyeY, vz = candF32[o + 2] - frameEyeZ
+          fogImp[i] = lightImportance(candScore[ci], vx, vy, vz, Math.hypot(vx, vy, vz), candF32[o + 9], frameFwdX, frameFwdY, frameFwdZ)
+          fogIdx[i] = i
+        }
+        selectTop(fogIdx, activeCount, fogImp, limit)
+        for (let i = 0; i < limit; i++) fogIdx[i] = mergedIdx[fogIdx[i]]
+        pick = fogIdx
+      }
       for (let i = 0; i < limit; i++) {
-        const ci = mergedIdx[i]
+        const ci = pick[i]
         const o = ci * CAND_STRIDE
         const kind = candKind[ci]
         const px = candF32[o], py = candF32[o + 1], pz = candF32[o + 2]

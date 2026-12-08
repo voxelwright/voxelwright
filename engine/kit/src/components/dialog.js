@@ -69,7 +69,9 @@ export const dialog = {
     const opened = () => {
       if (!el.open) return;
       live.visible = true;
+      const instant = el.hasAttribute('data-vx-instant');
       const resume = deck ? rouse(live) : live.rebuild();
+      if (instant) return;
       cue(deck ? 'press' : 'build');
       if (!deck || !reducedMotion()) assemble(resume);
     };

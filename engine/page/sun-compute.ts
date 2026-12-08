@@ -6,7 +6,7 @@
 // via `texture_storage_2d_array<r32float, write>` (`STORAGE_BINDING` write-only is core WebGPU
 // on both Chrome and Safari Metal). On Apple TBDR GPUs this eliminates per-tile full-attachment
 // load/store bandwidth and per-tile uniform buffer juggling.
-import { shader } from '../probe/gpu.ts'
+import { withShader } from '../probe/gpu.ts'
 import { SUN_SIDE, SUN_TILE, type SunMaps, type SunTile } from './sun.ts'
 
 /** Maximum dirty sun-map tiles updated in a single compute dispatch. */
@@ -351,8 +351,21 @@ export async function createComputeSunUpdater(
     bindGroupLayouts: [...worldLayouts, batchLayout],
   })
 
-  let module = options.module
-  if (!module) {
+  const makePipeline = (module: GPUShaderModule) =>
+    device.createComputePipelineAsync({
+      label: `${label}-pipeline`,
+      layout: pipelineLayout,
+      compute: {
+        module,
+        entryPoint,
+        ...(options.constants ? { constants: options.constants } : {}),
+      },
+    })
+
+  let pipeline: GPUComputePipeline
+  if (options.module) {
+    pipeline = await makePipeline(options.module)
+  } else {
     if (!options.traceWgsl) {
       throw new Error('createComputeSunUpdater requires either `traceWgsl` or a pre-compiled `module`')
     }
@@ -366,18 +379,8 @@ export async function createComputeSunUpdater(
             customEvaluator: options.customEvaluator,
             entryPoint,
           })
-    module = await shader(device, label, `${options.traceWgsl}\n${batchWgsl}`)
+    pipeline = await withShader(device, label, `${options.traceWgsl}\n${batchWgsl}`, makePipeline)
   }
-
-  const pipeline = await device.createComputePipelineAsync({
-    label: `${label}-pipeline`,
-    layout: pipelineLayout,
-    compute: {
-      module,
-      entryPoint,
-      ...(options.constants ? { constants: options.constants } : {}),
-    },
-  })
 
   const batchBuffer = device.createBuffer({
     label: `${label}-batch`,

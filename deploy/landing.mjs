@@ -49,14 +49,12 @@ export function landingFront(front, landing) {
   const r = document.documentElement, q = new URLSearchParams(location.search).get("view");
   const live = !!navigator.gpu && !r.hasAttribute("data-vx-plain") && q !== "2d" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
   const front = () => import(${JSON.stringify(frontScript[1])});
+  const plain = () => (document.readyState === "loading" ? addEventListener("DOMContentLoaded", front, { once: true }) : front());
   if (live) {
     r.classList.add("landing-live");
     document.getElementById("front-style").media = "not all";
     document.getElementById("landing-style").media = "all";
     document.querySelector('meta[name="viewport"]').content = ${JSON.stringify(viewport)};
-    const ahead = document.createElement("link");
-    ahead.rel = "modulepreload"; ahead.href = ${JSON.stringify(script[1])};
-    document.head.append(ahead);
     for (const [href, as, type, cross] of ${JSON.stringify(preloads.map(([, href, as, type, cross]) => [href, as, type ?? "", !!cross]))}) {
       const l = document.createElement("link");
       l.rel = "preload"; l.href = href; l.as = as;
@@ -72,10 +70,12 @@ export function landingFront(front, landing) {
       document.getElementById("landing-style").media = "not all";
       document.getElementById("front-style").media = "all";
       document.querySelector('meta[name="viewport"]').content = "width=device-width, initial-scale=1";
-      front();
+      plain();
     }).observe(r, { attributes: true, attributeFilter: ["data-failed"] });
+    import(${JSON.stringify(script[1])}).catch(() => { r.dataset.failed = "1"; });
+  } else {
+    plain();
   }
-  addEventListener("DOMContentLoaded", () => (live ? import(${JSON.stringify(script[1])}) : front()));
 }
 </script>`;
   const head = f.head

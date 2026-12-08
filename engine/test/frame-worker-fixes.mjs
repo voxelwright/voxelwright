@@ -1145,6 +1145,41 @@ await check('D21: told.ts fits() enforces trailing strides for EDIT/EDIT_BOXES/B
 
 // D22 (the smoother given up on when hung, kept when slow) is run in the page on a phone: frame-worker-page.mjs cases 1 and 2.
 
+// ── D23: World frustum-first scheduling defers back-hemisphere & coarse levels before seen.near ──
+await check('D23: World setFrustum/frustumProgress prioritizes opening frustum and defers back-hemisphere until cleared', async () => {
+  await withMockWorld({ grid: [8, 4, 8], levels: 2, workers: 1 }, async ({ world, workers }) => {
+    world.farFrom = 1
+    // Camera at origin looking strictly +X (east) with narrow horizontal half-FOV.
+    world.setFrustum({ eye: [0, 0, 0], forward: [1, 0, 0], right: [0, 0, 1], tanHalfX: 0.4 }, true)
+    world.update([0, 0, 0])
+    const askedCols = []
+    // Drain all asks while frustumOnly=true.
+    for (let step = 0; step < 80; step++) {
+      const sent = workers[0].sent.splice(0)
+      if (!sent.length) break
+      for (const m of sent) {
+        askedCols.push({ level: m.level, sx: m.sx, sz: m.sz })
+        const count = m.y1 - m.y0 + 1
+        workers[0].onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes: new Uint32Array(count), words: new Uint32Array(0), ms: 1, refused: 0 } })
+      }
+      world.update([0, 0, 0])
+    }
+    assert.ok(askedCols.length > 0 && askedCols.length < 16, `only in-frustum inner half-box columns were scheduled (${askedCols.length} of 64)`)
+    assert.equal(askedCols.some((c) => c.level >= 1), false, 'coarse levels >= farFrom are deferred while frustumOnly=true')
+    assert.equal(askedCols.some((c) => c.sx < -1), false, 'back-hemisphere columns behind the camera (sx < -1) are deferred while frustumOnly=true')
+    const fp = world.frustumProgress([world.levels[0]])
+    assert.equal(fp.done, true, `frustumProgress reports done once in-frustum inner half-box completes (${fp.ready}/${fp.total})`)
+    const w0 = world.levels[0].whole
+    assert.equal(w0.high[0] - w0.low[0] >= 3 && w0.high[2] - w0.low[2] >= 3, true, `level.whole grew cleanly across the forward AABB (${w0.low}..${w0.high})`)
+    assert.equal(w0.high.every((h, a) => h - w0.low[a] >= world.levels[0].grid[a] / 2), false, 'symmetric 360° half-box is not yet complete while back hemisphere is deferred')
+    // Clearing frustumOnly immediately queues back-hemisphere and coarse levels.
+    world.setFrustum(null, false)
+    world.update([0, 0, 0])
+    const afterSent = workers[0].sent.splice(0)
+    assert.ok(afterSent.length > 0, 'clearing frustumOnly immediately resumes back-hemisphere and coarse streaming')
+  })
+})
+
 console.log(`\n${results.filter((r) => r.ok).length}/${results.length} frame-worker-fixes checks passed`)
 if (failures.length) {
   console.error(`\nFAILED:\n  ${failures.join('\n  ')}`)

@@ -681,6 +681,41 @@ struct DvOut {
     const bloomHaloG = nightBloomPx[haloI + cG] / 255
     const bloomHaloB = nightBloomPx[haloI + cB] / 255
 
+    // Render-resolution bloom sizing (#704): bloom scratch allocates at bloomAllocSize (render backing cap)
+    // and blooms at bloomSize while still compositing onto full output size with intact crimson lamp halo.
+    let fullBloomBytes = 0
+    let scaledBloomBytes = 0
+    let scaledHaloR = 0, scaledHaloG = 0, scaledHaloB = 0
+    {
+      const gFull = await glowMod.glow(gpu)
+      const b0 = gpu.ledger.snapshot().textureBytes
+      const enc0 = device.createCommandEncoder()
+      gFull(enc0, { ...srcA, bloomSize: [W, H], bloomAllocSize: [W, H] }, outView, 0, 0, [1.0, 0.0], 0.85, [1, 1, 1], 0, 0, null, depthView, null, {
+        theme: 'natural',
+        buffers,
+        albedoPreserveBloom: true,
+      })
+      device.queue.submit([enc0.finish()])
+      fullBloomBytes = gpu.ledger.snapshot().textureBytes - b0
+      gFull.destroy()
+
+      const gScaled = await glowMod.glow(gpu)
+      const b1 = gpu.ledger.snapshot().textureBytes
+      const enc1 = device.createCommandEncoder()
+      gScaled(enc1, { ...srcA, bloomSize: [W >> 1, H >> 1], bloomAllocSize: [W >> 1, H >> 1] }, outView, 0, 0, [1.0, 0.0], 0.85, [1, 1, 1], 0, 0, null, depthView, null, {
+        theme: 'natural',
+        buffers,
+        albedoPreserveBloom: true,
+      })
+      device.queue.submit([enc1.finish()])
+      scaledBloomBytes = gpu.ledger.snapshot().textureBytes - b1
+      const scaledBloomPx = await readRgba8(outTex)
+      scaledHaloR = scaledBloomPx[haloI + cR] / 255
+      scaledHaloG = scaledBloomPx[haloI + cG] / 255
+      scaledHaloB = scaledBloomPx[haloI + cB] / 255
+      gScaled.destroy()
+    }
+
     // ── Test 5: True McGuire Velocity-Tile Per-Object Motion Blur + Reduced-Motion / Cut Guards ────
     renderScene(1, { velPx: 18 })
     // 5a: Motion blur OFF baseline
@@ -1002,6 +1037,29 @@ struct DvOut {
       }
     }
 
+    // ── Test 10: No legacy 8-tap radial/drift blur in glow.ts when Motion Blur is off ────────────
+    renderScene(0, { velPx: 0 })
+    const capturePlain = async (drive, drift) => {
+      const enc = device.createCommandEncoder()
+      blit(enc, srcA, outView, 0, 0, [1.0, 0.0], 0, [1, 1, 1], drive, drift)
+      device.queue.submit([enc.finish()])
+      return readRgba8(outTex)
+    }
+    const pxRest = await capturePlain(0, 0)
+    const pxDrift = await capturePlain(0, 1)
+    const pxDrive = await capturePlain(0.85, 1)
+    let driftMaxDiff = 0
+    for (let i = 0; i < pxRest.length; i += 4) {
+      const d = Math.max(
+        Math.abs(pxRest[i + cR] - pxDrift[i + cR]),
+        Math.abs(pxRest[i + cG] - pxDrift[i + cG]),
+        Math.abs(pxRest[i + cB] - pxDrift[i + cB]),
+      )
+      if (d > driftMaxDiff) driftMaxDiff = d
+    }
+    const brickContrastRest = measureBrickContrast(pxRest)
+    const brickContrastDrive = measureBrickContrast(pxDrive)
+
     await device.queue.onSubmittedWorkDone()
 
     // Clean teardown
@@ -1027,11 +1085,13 @@ struct DvOut {
       ink: { spCornerInk, spInteriorL, spInteriorR, spSkyEdgeInk, spSkyOutside, spOnePxCheck, bpCornerInk, bpInteriorL, bpOnePxCheck },
       worldLockDiff,
       bloomHalo: { r: bloomHaloR, g: bloomHaloG, b: bloomHaloB },
+      renderResBloom: { fullBytes: fullBloomBytes, scaledBytes: scaledBloomBytes, r: scaledHaloR, g: scaledHaloG, b: scaledHaloB },
       motionBlur: { mbStaticMaxDiff, mbTrailOff, mbTrailOn, mbReducedMaxDiff, mbCutMaxDiff },
       dof: { maxFgRedBleed, maxFgSharpDiff, dofBgContrastOff, dofBgContrastOn, streakOffLuma, streakOnLuma },
       easu: { visRmse: easuVisStats.rmse, plainRmse: easuPlainStats.rmse, nonFinite: easuVisStats.nonFinite },
       interp: { midRmse: interpStats.rmse, crossfadeRmse: crossfadeStats.rmse, nonFinite: interpStats.nonFinite, resetRmse: interpResetStats.rmse, gpuMs: interpGpuMs },
       photo: { rmse1: photo1Err.rmse, rmse32: photo32Err.rmse, dropPct: photoRmseDropPct, nonFinite: photo32Err.nonFinite, stats: photoStats, letterboxTopSum, letterboxMidSum },
+      noLegacyBlur: { driftMaxDiff, brickContrastRest, brickContrastDrive },
       faults: [...gpu.faults],
     }
   })
@@ -1076,6 +1136,16 @@ struct DvOut {
     `Test 4 (3D world-locked grain & albedo-preserving bloom): ghibli shiftDiff=${report.worldLockDiff.toFixed(4)}, bloomHaloRGB=[${report.bloomHalo.r.toFixed(3)},${report.bloomHalo.g.toFixed(3)},${report.bloomHalo.b.toFixed(3)}]`,
   )
 
+  const rb = report.renderResBloom
+  check(
+    rb.fullBytes > 0 &&
+    rb.scaledBytes > 0 &&
+    rb.scaledBytes <= rb.fullBytes * 0.40 &&
+    rb.r > rb.g * 1.15 &&
+    rb.r > rb.b * 1.20,
+    `Test 4b (render-res bloom sizing, #704): scaledBytes=${rb.scaledBytes} vs fullBytes=${rb.fullBytes} (${(rb.scaledBytes / Math.max(1, rb.fullBytes)).toFixed(2)}x), haloRGB=[${rb.r.toFixed(3)},${rb.g.toFixed(3)},${rb.b.toFixed(3)}]`,
+  )
+
   const mb = report.motionBlur
   check(
     mb.mbTrailOn > mb.mbTrailOff + 0.08 &&
@@ -1115,6 +1185,12 @@ struct DvOut {
     ph.letterboxTopSum === 0 &&
     ph.letterboxMidSum > 30,
     `Test 9 (32x Cinema Photo Mode): RMSE ${ph.rmse1.toFixed(4)} -> ${ph.rmse32.toFixed(4)} (-${ph.dropPct.toFixed(1)}%), samples=${ph.stats.samplesAccumulated}/32, letterboxTop=${ph.letterboxTopSum}, mid=${ph.letterboxMidSum}`,
+  )
+
+  const nb = report.noLegacyBlur
+  check(
+    nb.driftMaxDiff === 0 && nb.brickContrastDrive >= nb.brickContrastRest * 0.88,
+    `Test 10 (no legacy 8-tap drift/speed smear when Motion Blur is off): driftMaxDiff=${nb.driftMaxDiff} (expected 0), brickContrast ${nb.brickContrastRest.toFixed(4)} -> ${nb.brickContrastDrive.toFixed(4)}`,
   )
 
   check(

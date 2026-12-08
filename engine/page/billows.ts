@@ -530,6 +530,7 @@ export interface Billows {
   clear(): void
   readonly stats: BillowsStats
   dispose(): void
+  warm?(): Promise<void>
 }
 
 function makeBlastAttrs(seed: number): { iA: Float32Array<ArrayBuffer>; iB: Float32Array<ArrayBuffer> } {
@@ -557,12 +558,7 @@ function makeBlastAttrs(seed: number): { iA: Float32Array<ArrayBuffer>; iB: Floa
 
 const frac = (v: number) => v - Math.floor(v)
 
-export async function createBillows(device: GPUDevice, format: GPUTextureFormat): Promise<Billows> {
-  const [billowMod, tongueMod] = await Promise.all([
-    shader(device, 'billows', BILLOW_CODE),
-    shader(device, 'flame-tongues', TONGUE_CODE),
-  ])
-
+export async function createBillows(device: GPUDevice, format: GPUTextureFormat, options?: { defer?: boolean }): Promise<Billows> {
   const viewLayout = device.createBindGroupLayout({
     entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }],
   })
@@ -573,27 +569,23 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
   // Instance buffer stride for tongues: 2 x vec4f = 32 bytes per instance (iP, iS).
   const TONGUE_INST_FLOATS = 8
 
-  const billowVertex: GPUVertexState = {
-    module: billowMod,
-    entryPoint: 'vs',
-    buffers: [
-      {
-        arrayStride: 12,
-        stepMode: 'vertex',
-        attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
-      },
-      {
-        arrayStride: BILLOW_INST_FLOATS * 4,
-        stepMode: 'instance',
-        attributes: [
-          { shaderLocation: 1, offset: 0, format: 'float32x4' },
-          { shaderLocation: 2, offset: 16, format: 'float32x4' },
-          { shaderLocation: 3, offset: 32, format: 'float32x4' },
-          { shaderLocation: 4, offset: 48, format: 'float32x4' },
-        ],
-      },
-    ],
-  }
+  const billowBuffers: GPUVertexBufferLayout[] = [
+    {
+      arrayStride: 12,
+      stepMode: 'vertex',
+      attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
+    },
+    {
+      arrayStride: BILLOW_INST_FLOATS * 4,
+      stepMode: 'instance',
+      attributes: [
+        { shaderLocation: 1, offset: 0, format: 'float32x4' },
+        { shaderLocation: 2, offset: 16, format: 'float32x4' },
+        { shaderLocation: 3, offset: 32, format: 'float32x4' },
+        { shaderLocation: 4, offset: 48, format: 'float32x4' },
+      ],
+    },
+  ]
   const billowTarget: GPUColorTargetState = {
     format,
     blend: {
@@ -601,59 +593,77 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
     },
   }
-  const tongueVertex: GPUVertexState = {
-    module: tongueMod,
-    entryPoint: 'vs',
-    buffers: [
-      {
-        arrayStride: 12,
-        stepMode: 'vertex',
-        attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
-      },
-      {
-        arrayStride: TONGUE_INST_FLOATS * 4,
-        stepMode: 'instance',
-        attributes: [
-          { shaderLocation: 1, offset: 0, format: 'float32x4' },
-          { shaderLocation: 2, offset: 16, format: 'float32x4' },
-        ],
-      },
-    ],
+  const tongueBuffers: GPUVertexBufferLayout[] = [
+    {
+      arrayStride: 12,
+      stepMode: 'vertex',
+      attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
+    },
+    {
+      arrayStride: TONGUE_INST_FLOATS * 4,
+      stepMode: 'instance',
+      attributes: [
+        { shaderLocation: 1, offset: 0, format: 'float32x4' },
+        { shaderLocation: 2, offset: 16, format: 'float32x4' },
+      ],
+    },
+  ]
+  let billowPipe: GPURenderPipeline | null = null
+  let billowPipeVel: GPURenderPipeline | null = null
+  let tonguePipe: GPURenderPipeline | null = null
+  let tonguePipeVel: GPURenderPipeline | null = null
+  let warming: Promise<void> | null = null
+  const warm = (): Promise<void> => {
+    if (billowPipe && billowPipeVel && tonguePipe && tonguePipeVel) return Promise.resolve()
+    return (warming ??= Promise.all([
+      shader(device, 'billows', BILLOW_CODE).then((billowMod) => {
+        const billowVertex: GPUVertexState = { module: billowMod, entryPoint: 'vs', buffers: billowBuffers }
+        return Promise.all([
+          device.createRenderPipelineAsync({
+            label: 'billows-solid',
+            layout: pipeLayout,
+            vertex: billowVertex,
+            fragment: { module: billowMod, entryPoint: 'fs', targets: [billowTarget] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less' },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'billows-solid-vel',
+            layout: pipeLayout,
+            vertex: billowVertex,
+            fragment: { module: billowMod, entryPoint: 'fs_vel', targets: [billowTarget, { format: VELOCITY_FORMAT, writeMask: 0 }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less' },
+          }),
+        ])
+      }),
+      shader(device, 'flame-tongues', TONGUE_CODE).then((tongueMod) => {
+        const tongueVertex: GPUVertexState = { module: tongueMod, entryPoint: 'vs', buffers: tongueBuffers }
+        return Promise.all([
+          device.createRenderPipelineAsync({
+            label: 'flame-tongues-solid',
+            layout: pipeLayout,
+            vertex: tongueVertex,
+            fragment: { module: tongueMod, entryPoint: 'fs', targets: [{ format }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'flame-tongues-solid-vel',
+            layout: pipeLayout,
+            vertex: tongueVertex,
+            fragment: { module: tongueMod, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+          }),
+        ])
+      }),
+    ]).then(
+      ([[bp, bpv], [tp, tpv]]) => { billowPipe = bp; billowPipeVel = bpv; tonguePipe = tp; tonguePipeVel = tpv },
+      (e) => { warming = null; console.error('billows pipeline failed', e) },
+    ))
   }
-  const [billowPipe, billowPipeVel, tonguePipe, tonguePipeVel] = await Promise.all([
-    device.createRenderPipelineAsync({
-      label: 'billows-solid',
-      layout: pipeLayout,
-      vertex: billowVertex,
-      fragment: { module: billowMod, entryPoint: 'fs', targets: [billowTarget] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less' },
-    }),
-    device.createRenderPipelineAsync({
-      label: 'billows-solid-vel',
-      layout: pipeLayout,
-      vertex: billowVertex,
-      fragment: { module: billowMod, entryPoint: 'fs_vel', targets: [billowTarget, { format: VELOCITY_FORMAT, writeMask: 0 }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less' },
-    }),
-    device.createRenderPipelineAsync({
-      label: 'flame-tongues-solid',
-      layout: pipeLayout,
-      vertex: tongueVertex,
-      fragment: { module: tongueMod, entryPoint: 'fs', targets: [{ format }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
-    }),
-    device.createRenderPipelineAsync({
-      label: 'flame-tongues-solid-vel',
-      layout: pipeLayout,
-      vertex: tongueVertex,
-      fragment: { module: tongueMod, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
-    }),
-  ])
+  if (!options?.defer) await warm()
 
   const ico = buildIcosphere(3)
   const icoVB = device.createBuffer({ label: 'billow-ico-vb', size: ico.positions.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
@@ -793,7 +803,9 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
       lastTongueInstances = 0
       lastActiveBlasts = 0
     },
+    warm,
     draw(encoder, to, view, sun = [0.52, 0.62, 0.59], day = 1, velocityView = null, temporal) {
+      if (!billowPipe || !billowPipeVel || !tonguePipe || !tonguePipeVel) { void warm(); return }
       const anchorX = Math.floor(view.eye[0] / 64) * 64
       const anchorY = Math.floor(view.eye[1] / 64) * 64
       const anchorZ = Math.floor(view.eye[2] / 64) * 64

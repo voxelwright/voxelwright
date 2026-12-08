@@ -11,6 +11,16 @@ import { buildRobotaxiModel } from './robotaxi.ts'
 import { ROBOTAXI_SERVICES } from './robotaxi-services.ts'
 import { unrun } from './runs.ts'
 import { releaseBuffer } from './wasm.ts'
+import { carveWheelWells, stripTyres, type CarveMotor, type WheelProfile } from './wheel-carve.ts'
+
+export interface WorkerCarveSpec {
+  per: number
+  low: [number, number, number]
+  motor: CarveMotor
+  thingSize: [number, number, number]
+  heroFeet?: WheelProfile
+  surface?: string
+}
 
 type AskMsg = {
   key: string | number
@@ -20,6 +30,7 @@ type AskMsg = {
   surface?: string | Uint32Array
   size?: [number, number, number]
   cells?: boolean
+  carve?: WorkerCarveSpec
   reach?: number
   kartPaint?: number
   sculptCoupe?: CoupeSpec
@@ -29,7 +40,10 @@ type AskMsg = {
 
 const worker = self as unknown as Worker
 let coreReady = false
-const boot = loadFineCore().finally(() => { coreReady = true })
+const sharedWasm = new URLSearchParams(globalThis.location?.search ?? '').get('wasm') === '1'
+let wasmCame: (m: WebAssembly.Module | null) => void = () => {}
+const wasmReady = sharedWasm ? new Promise<WebAssembly.Module | null>((r) => (wasmCame = r)) : Promise.resolve(null)
+const boot = wasmReady.then((mod) => loadFineCore(mod)).finally(() => { coreReady = true })
 let chain: Promise<void> = boot.then(() => {})
 
 function handle(data: AskMsg) {
@@ -61,8 +75,8 @@ function handle(data: AskMsg) {
 
   const { runs, kinds, size } = data
   if (!size) { worker.postMessage({ key, error: 'asked with no size' }); return }
-  // Zero-copy Wasm decode + face meshing when runs are sent and raw cells aren't requested.
-  if (!data.raw && !data.cells && runs !== undefined && kinds) {
+  // Zero-copy Wasm decode + face meshing when runs are sent and neither raw cells nor wheel-well carving are requested.
+  if (!data.raw && !data.cells && !data.carve && runs !== undefined && kinds) {
     const surfaceB64 = typeof data.surface === 'string' ? data.surface : undefined
     const fast = wasmUnrunAndFaces(runs, size, kinds, data.reach, surfaceB64)
     if (fast) {
@@ -73,21 +87,88 @@ function handle(data: AskMsg) {
   }
   // (Or the cells themselves, `raw`: a look the page has already, carved for its wheels, main.ts `look`.)
   const cells = data.raw ?? unrun(runs!, size[0] * size[1] * size[2], kinds!)
-  if (data.cells) { worker.postMessage({ key, cells }, [cells.buffer]); return }
-  let filled = 0
-  for (let i = 0; i < cells.length; i++) if (cells[i]) filled++
-  if (data.reach) {
-    const surfacePairs = data.surface ? (typeof data.surface === 'string' ? decodeSurface(data.surface) : data.surface) : null
-    const made = facesWithSmooth(cells, size, data.reach, surfacePairs)
-    worker.postMessage({ key, faces: made.faces, smooth: made.smooth, filled }, [made.faces.buffer, made.smooth.buffer])
+  if (data.cells) {
+    if (data.carve) {
+      const { per, low, motor, thingSize, heroFeet, surface } = data.carve
+      const uncarved = heroFeet && heroFeet.feet.length === motor.feet.length
+        ? stripTyres(cells, size, per, low, motor, heroFeet) : cells
+      const rawSurface = surface ? decodeSurface(surface) : null
+      try {
+        const carved = carveWheelWells(uncarved, size, per, low, motor, thingSize, rawSurface, { cache: false })
+        if (carved) {
+          const outCells = carved.kinds
+          const outSurf = carved.surface
+          if (uncarved !== cells) releaseBuffer(uncarved.buffer)
+          releaseBuffer(cells.buffer)
+          const xfer: Transferable[] = outSurf ? [outCells.buffer, outSurf.buffer] : [outCells.buffer]
+          worker.postMessage({
+            key,
+            cells: outCells,
+            wheelProfile: carved.profile,
+            ...(outSurf ? { carvedSurface: outSurf } : {}),
+          }, xfer)
+          return
+        }
+      } finally {
+        if (rawSurface) releaseBuffer(rawSurface.buffer)
+      }
+      if (uncarved !== cells) releaseBuffer(uncarved.buffer)
+    }
+    worker.postMessage({ key, cells }, [cells.buffer])
     return
   }
-  const made = faces(cells, size)
-  worker.postMessage({ key, faces: made, filled }, [made.buffer])
+  // Wheel-well carving for sleeping non-mesh cars' finest exterior LOD so waking/sleeping never pops wheels.
+  let meshCells = cells
+  let meshSurface: Uint32Array | null = null
+  let wheelProfile: WheelProfile | undefined
+  let carvedTemp = false
+  if (data.carve) {
+    const { per, low, motor, thingSize, heroFeet, surface } = data.carve
+    const uncarved = heroFeet && heroFeet.feet.length === motor.feet.length
+      ? stripTyres(cells, size, per, low, motor, heroFeet) : cells
+    const rawSurface = surface ? decodeSurface(surface) : null
+    try {
+      const carved = carveWheelWells(uncarved, size, per, low, motor, thingSize, rawSurface, { cache: false })
+      if (carved) {
+        meshCells = carved.kinds
+        meshSurface = carved.surface ?? null
+        wheelProfile = carved.profile
+        carvedTemp = true
+      }
+    } finally {
+      if (rawSurface) releaseBuffer(rawSurface.buffer)
+      if (uncarved !== cells) releaseBuffer(uncarved.buffer)
+    }
+  }
+  try {
+    let filled = 0
+    for (let i = 0; i < meshCells.length; i++) if (meshCells[i]) filled++
+    if (data.reach) {
+      const surfacePairs = meshSurface ?? (data.surface ? (typeof data.surface === 'string' ? decodeSurface(data.surface) : data.surface) : null)
+      const made = facesWithSmooth(meshCells, size, data.reach, surfacePairs)
+      worker.postMessage(
+        { key, faces: made.faces, smooth: made.smooth, filled, ...(wheelProfile ? { wheelProfile } : {}) },
+        [made.faces.buffer, made.smooth.buffer],
+      )
+      return
+    }
+    const made = faces(meshCells, size)
+    worker.postMessage({ key, faces: made, filled, ...(wheelProfile ? { wheelProfile } : {}) }, [made.buffer])
+  } finally {
+    if (carvedTemp) {
+      releaseBuffer(meshCells.buffer)
+      if (meshSurface) releaseBuffer(meshSurface.buffer)
+    }
+  }
 }
 
-self.onmessage = (e: MessageEvent<AskMsg>) => {
-  const data = e.data
+self.onmessage = (e: MessageEvent<AskMsg | { wasm?: WebAssembly.Module | null }>) => {
+  const raw = e.data
+  if (raw && typeof raw === 'object' && 'wasm' in raw && !('key' in raw)) {
+    wasmCame(raw.wasm ?? null)
+    return
+  }
+  const data = raw as AskMsg
   const run = () => {
     try {
       handle(data)

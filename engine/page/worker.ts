@@ -241,8 +241,16 @@ async function handle(data: WorkerAsk): Promise<void> {
     return
   }
   // The core built again (#264, world.ts `recore`): what is asked for from here on is made by the new one.
-  const anew = (data as unknown as { core?: string }).core
-  if (anew) { const prev = ready; ready = watched(applyPodium(open<Core>(anew))); void prev.then((c) => dropped(c), () => {}); return }
+  const recoreMsg = data as unknown as { core?: string; module?: WebAssembly.Module }
+  if (recoreMsg.core || recoreMsg.module) {
+    const prev = ready
+    const next = recoreMsg.module
+      ? open<Core>(recoreMsg.core ?? '', { module: recoreMsg.module })
+      : open<Core>(recoreMsg.core!, { fresh: true })
+    ready = watched(applyPodium(next))
+    void prev.then((c) => dropped(c), () => {})
+    return
+  }
   if (isPillarAsk(data)) { await handlePillars(data); return }
   if ('kind' in data && data.kind === 'tidy') { await handleTidy(data); return }
   const ask = data, t0 = performance.now()

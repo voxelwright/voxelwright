@@ -64,7 +64,7 @@ export interface CarSummon {
    * floor's top, facing `yaw`, 0 north), as the one car this keeps. `swap` is called once it is made and before the
    * old car (`old`, and the car this kept) goes: the player gets out of it there. Null if it could not be made.
    */
-  remake(car: Remade, at: { x: number; y: number; z: number; yaw: number }, old?: Thing, swap?: () => void): Promise<Thing | null>
+  remake(car: Remade, at: { x: number; y: number; z: number; yaw: number }, old?: Thing | null, swap?: () => void, keep?: boolean): Promise<Thing | null>
   /** Pre-sculpts and caches the sports coupe off-thread (or on an idle tick) for the default selection. */
   prewarm(): void
   /** Clears any stale "delivered nearby" notice as soon as the player mounts a vehicle. */
@@ -369,19 +369,19 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       active = thing
       return thing
     },
-    async remake(car, at, old, swap) {
+    async remake(car, at, old, swap, keep = false) {
       const request = ++generation
       dismissNotice()
       const data = await dataOf(car).catch((e: unknown) => { console.warn(`the car could not be made again: ${String(e)}`); return null })
       if (!data || request !== generation) return null
       swap?.()
-      if (old?.alive) opts.alive.vanish(old)
-      if (active?.alive && active !== old) opts.alive.vanish(active)
-      active = null
+      if (!keep && old?.alive) opts.alive.vanish(old)
+      if (!keep && active?.alive && active !== old) opts.alive.vanish(active)
+      if (!keep) active = null
       const thing = await deliver(data, { x: at.x, y: at.y, z: at.z, heading: headingOf(at.yaw) })
       if (!thing) return null
       if (request !== generation) { opts.alive.vanish(thing); return null }
-      active = thing
+      if (!keep) active = thing
       return thing
     },
     async summon(choice) {

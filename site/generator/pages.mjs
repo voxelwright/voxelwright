@@ -55,7 +55,7 @@ ${elsewhere}
 </footer>`;
 }
 
-export function layout(page, site, { dev }) {
+export function layout(page, site, { dev, kitCss = "voxelmorphism.css", siteCss = "site.css" } = {}) {
   const at = (p) => sitePath(site.base, p);
   const twin = markdownTwin(page.path, site.base);
   const canonical = site.origin + page.path;
@@ -74,8 +74,8 @@ ${twin ? `<link rel="canonical" href="${e(canonical)}">
 <link rel="alternate" type="text/markdown" href="${e(twin)}" title="This page as Markdown">` : ""}
 <link rel="alternate" type="application/atom+xml" href="${at("/feed.xml")}" title="${e(site.title)}">
 <link rel="icon" href="${at("/favicon.svg")}" type="image/svg+xml">
-<link rel="stylesheet" href="${at(KIT)}/voxelmorphism.css">
-<link rel="stylesheet" href="${at("/site.css")}">
+<link rel="stylesheet" href="${at(KIT)}/${kitCss}">
+<link rel="stylesheet" href="${at(`/${siteCss}`)}">
 ${(page.stylesheets ?? []).map((href) => `<link rel="stylesheet" href="${e(at(href))}">`).join("\n")}
 ${EARLY}${CLEAR_REALM_KEY}${between(site.base)}${speculation(site.base)}</head>
 <body class="vx-page" data-page="${page.kind}"${page.script ? ' data-boot="page"' : ""}>

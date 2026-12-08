@@ -2,7 +2,8 @@
 // page server holds (`/bay/<square>.bay`, baked by engine/bay/bake.py; the core's bay.rs reads them). Every core
 // that makes or asks about the world (this page's, each maker of sectors, the mover) must hold the same packs
 // before it is asked anything, so each opens its core through `open`.
-import { createVelocityTracker, lookahead, parseTier, perfProfile, readTier, type BudgetTier, type Lookahead, type LookaheadParams, type PerfMode, type VelocityTracker } from './perf-mode.ts'
+import { createVelocityTracker, detectQualityTier, lookahead, parseTier, perfProfile, readTier, type BudgetTier, type Lookahead, type LookaheadParams, type PerfMode, type QualityTier, type VelocityTracker } from './perf-mode.ts'
+import { CONSTRAINED_MAX_CANVAS_PIXELS, isTouchOnlyInput, memoryTierOf, memoryTierToBudgetTier, type MemoryTier } from './auto-detect.ts'
 import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
@@ -12,6 +13,8 @@ import { save } from './save.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
 const query = new URLSearchParams(globalThis.location?.search ?? '')
+/** Analytic overhead catenary wires (#836): enabled by default; `?catenary=0` restores legacy voxel wire rods for A/B. */
+export const CATENARY_WIRES_ON = query.get('catenary') !== '0'
 
 /**
  * What a world the page server keeps says of its ground (#526, serve.mjs `--release`): the release it holds (its
@@ -76,6 +79,10 @@ export const setFetchTimeout = (ms: number) => { fetchTimeout = ms }
 let taken: (core: object, x0: number, z0: number, size: number) => void = () => {}
 /** Registers a callback invoked when a core ingests a streamed Bay tile (`ground`), so callers (e.g. `mover.ts`) can regrow cached cells there (#398). */
 export function setTaken(fn: (core: object, x0: number, z0: number, size: number) => void): void { taken = fn }
+/** Told that a streamed Bay tile finished fetching on the page, so `World` can wake overlapping `lacking` columns immediately. */
+let tileArrived: (level: number, x0: number, z0: number, size: number) => void = () => {}
+/** Registers a callback invoked whenever a Bay tile finishes fetching and enters `bytesHeld` on the page. */
+export function setTileArrived(fn: (level: number, x0: number, z0: number, size: number) => void): void { tileArrived = fn }
 /** Where tiles that did not come are not asked for again until a while has passed (the world's process, `hold`): by `level/key`, until when (Infinity: still on its way after it was given up on). */
 const resting = new Map<string, number>()
 /** How long each tile that did not come rests next time: doubled each time it fails again, up to a minute. */
@@ -118,8 +125,23 @@ export const llAsked = (said: string | null): [number, number] | null => {
   return v?.length === 2 && v.every(Number.isFinite) && Math.abs(v[0]) <= 90 && Math.abs(v[1]) <= 180 ? [v[0], v[1]] : null
 }
 const asked_ll = llAsked(ll)
-/** What a worker's address ends in, so that it opens its core as this page does. */
-export const BAY = (STREAM ? `?bay=${encodeURIComponent(asked!)}${asked_ll ? `&ll=${encodeURIComponent(asked_ll.join(','))}` : ''}` : SQUARES.length ? `?bay=${SQUARES.map(encodeURIComponent).join(',')}` : '') + (ON && query.get('heroes') === '0' ? '&heroes=0' : '')
+/** Whether this worker was spawned by `share()` / `shareCore()` and expects the page's compiled `WebAssembly.Module`. */
+const SHARED_WASM = query.get('wasm') === '1'
+/** What a worker's address ends in, so that it opens its core as this page does and receives the page's compiled Wasm module. */
+export const BAY = (() => {
+  const parts: string[] = []
+  if (STREAM) {
+    parts.push(`bay=${encodeURIComponent(asked!)}`)
+    if (asked_ll) parts.push(`ll=${encodeURIComponent(asked_ll.join(','))}`)
+  } else if (SQUARES.length) {
+    parts.push(`bay=${SQUARES.map(encodeURIComponent).join(',')}`)
+  }
+  if (ON && query.get('heroes') === '0') parts.push('heroes=0')
+  parts.push('wasm=1')
+  return `?${parts.join('&')}`
+})()
+/** Query string for standalone fine-core workers (`streetfaces.ts`, `robotaxi-maker.ts`) receiving the page's compiled Wasm module. */
+export const WASM_SHARED_QUERY = '?wasm=1'
 
 /**
  * Where on Earth a latitude and longitude are, as the world's cells have it (bay/earth.py `frame_of`, which this
@@ -204,6 +226,8 @@ export interface Source {
   manifest: string | null
   /** Whether the release holds a far model (its manifest's `far`). */
   far: boolean
+  /** Parsed `manifest.far` listing from the release manifest so `far.ts` skips a duplicate 800 KB fetch/parse. */
+  farListing: unknown | null
   /** Whether the manifest's hash was checked (crypto.subtle is only in secure contexts: https and localhost). */
   checked: boolean
   /** Whether the release lists a tile (its level, `tx_tz`): land it holds, not sea and not past its edge. Under the page server, never. */
@@ -265,10 +289,20 @@ async function readReleasedBytes(url: URL, init?: RequestInit): Promise<ArrayBuf
   }
 }
 
-async function released(pointer: URL): Promise<Source> {
-  // Asked once a page load, past any cache: the pointer is the one file that changes between releases.
-  const pBytes = await readReleasedBytes(pointer, { cache: 'no-cache' })
-  const at = JSON.parse(new TextDecoder().decode(pBytes)) as { version: number; release: string; manifest: string }
+async function released(pointer: URL, inlined?: { version: number; release: string; manifest: string } | null): Promise<Source> {
+  // Use build-inlined release pointer when present to save a full RTT before fetching manifest.json;
+  // still revalidate current.json lazily in the background so the service worker prunes old releases.
+  let at: { version: number; release: string; manifest: string }
+  if (inlined && inlined.version === 1 && /^[0-9a-f]{64}$/.test(inlined.release) && typeof inlined.manifest === 'string') {
+    at = inlined
+    if (typeof document !== 'undefined') {
+      setTimeout(() => { void get(pointer, { cache: 'no-cache' }).catch(() => {}) }, 2500)
+    }
+  } else {
+    // Asked once a page load, past any cache: the pointer is the one file that changes between releases.
+    const pBytes = await readReleasedBytes(pointer, { cache: 'no-cache' })
+    at = JSON.parse(new TextDecoder().decode(pBytes)) as { version: number; release: string; manifest: string }
+  }
   if (at.version !== 1 || !/^[0-9a-f]{64}$/.test(at.release)) throw new Error(`${pointer.pathname} is not a release pointer this page reads`)
   const where = new URL(at.manifest, pointer), bytes = await readReleasedBytes(where), sum = await digest(bytes)
   if (sum !== null && sum !== at.release) throw new Error(`the manifest is not release ${at.release.slice(0, 12)}`)
@@ -287,6 +321,7 @@ async function released(pointer: URL): Promise<Source> {
     release: at.release,
     manifest: where.href,
     far: !!manifest.far,
+    farListing: manifest.far ?? null,
     checked: sum !== null,
     record: (path) => { const r = listed.get(path); return r ? { url: new URL(r.path, where).href, bytes: r.bytes, sha256: r.sha256, listed: true } : null },
   }
@@ -313,6 +348,7 @@ async function served(): Promise<Source> {
     release: null,
     manifest: null,
     far: false,
+    farListing: null,
     checked: false,
     record: () => null,
   }
@@ -324,7 +360,7 @@ export const water = () => ({ sea: seaKeys, unlisted })
 /** Where the tiles come from, read once: in the page only (a worker is told what it needs by the page). Clears on failure so callers can retry (#330). */
 export const where = (): Promise<Source> => {
   if (!source) {
-    const p = WORLD?.pointer ? released(new URL(WORLD.pointer, location.href)) : LOCAL?.release ? released(new URL(LOCAL.release, location.href)) : served()
+    const p = WORLD?.pointer ? released(new URL(WORLD.pointer, location.href)) : LOCAL?.release ? released(new URL(LOCAL.release, location.href), LOCAL.pinned ?? null) : served()
     source = p
     p.catch(() => { if (source === p) source = null })
   }
@@ -341,11 +377,35 @@ export function tierOf(d: { touch: number; short: number; memory?: number }): 'p
   if (d.short < 600) return 'phone'
   return d.short < 900 || (d.memory !== undefined && d.memory <= 4) ? 'tablet' : 'desktop'
 }
-export const TIER = typeof navigator === 'undefined' ? 'desktop' : tierOf({ touch: navigator.maxTouchPoints ?? 0, short: Math.min(globalThis.screen?.width ?? 1e4, globalThis.screen?.height ?? 1e4), memory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory })
-/** Numeric tier code passed to Rust `world_budget` (`0` desktop, `1` tablet, `2` phone, #255). */
-export const TIER_CODE: 0 | 1 | 2 = TIER === 'phone' ? 2 : TIER === 'tablet' ? 1 : 0
-/** The device class most of the page asks about: a tablet draws as a desktop does, and holds less (`HOLD`, `BUDGET`). */
-export const DEVICE: 'phone' | 'desktop' = TIER === 'phone' ? 'phone' : 'desktop'
+/**
+ * OS memory & streaming ceiling (`constrained | standard | large`, auto-detect.ts): unifies iOS and iPadOS WebKit
+ * (both face the 2048 MB `WebContent` jetsam wall), Android phones / Playwright `PHONE_CONTEXT`, and `<= 4 GB`
+ * devices under `'constrained'`, honoring `?tier=` at module load so import-time caches stay aligned.
+ */
+export const MEMORY_TIER: MemoryTier = typeof navigator === 'undefined'
+  ? 'standard'
+  : memoryTierOf({
+      touch: navigator.maxTouchPoints ?? 0,
+      shortSide: Math.min(globalThis.screen?.width ?? 1e4, globalThis.screen?.height ?? 1e4),
+      ua: navigator.userAgent ?? '',
+      hasUaData: 'userAgentData' in navigator,
+      deviceMemory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory,
+      hardwareConcurrency: navigator.hardwareConcurrency,
+      override: query.get('tier'),
+    })
+/** True only on touch-only phone screens without a fine pointer (keeps mouse/pointer-lock working on 4 GB laptops and iPad trackpads). */
+export const TOUCH_ONLY: boolean = typeof navigator === 'undefined'
+  ? false
+  : isTouchOnlyInput({
+      touch: navigator.maxTouchPoints ?? 0,
+      shortSide: Math.min(globalThis.screen?.width ?? 1e4, globalThis.screen?.height ?? 1e4),
+      finePointer: typeof matchMedia === 'function' ? matchMedia('(any-pointer: fine)').matches : false,
+    })
+export const TIER: 'phone' | 'tablet' | 'desktop' = MEMORY_TIER === 'constrained' ? 'phone' : 'desktop'
+/** Numeric tier code passed to Rust `world_budget` (`0` desktop, `1` tablet, `2` phone/constrained, #255). */
+export let TIER_CODE: 0 | 1 | 2 = TIER === 'phone' ? 2 : 0
+/** Memory-safety device class (`'phone'` = 2 GB jetsam-safe ceilings for both iPhones and iPads; `'desktop'` = unconstrained). */
+export let DEVICE: 'phone' | 'desktop' = TIER === 'phone' ? 'phone' : 'desktop'
 /**
  * Fixed per-tier memory map (#255, #450, #81): every major GPU, Wasm, JS cache, streaming, and play cap is owned
  * here in one place per device class (`phone`, `tablet`, `desktop`, plus `ultra` for an RTX 4090-class GPU and `xr` for a headset; `budgetTierFor` picks them). Distances (`streetRadius`) are in 0.1 m world
@@ -366,11 +426,23 @@ export const BUDGETS = {
     // Quality rests at qualityRenderScale (the TSR Quality preset) and lowers only while its lock is missed. max sizes the targets.
     maxRenderScale: 0.75,
     minRenderScale: 0.5,
+    driveMinRenderScale: 0.5,
     qualityRenderScale: 0.67,
+    // Cap constrained-memory backing canvas to 1080p pixel area (2,073,600 px) so 13" iPad Pro G-buffers
+    // never blow WebKit's 2048 MB per-process jetsam ceiling.
+    maxCanvasPixels: CONSTRAINED_MAX_CANVAS_PIXELS,
     sunSide: 512,
     dynShadowSize: 512,
     gi: false,
     restir: false,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    dynShadows: true,
+    mirrors: true,
+    taa: true,
+    fastShade: false,
+    marchDetail: 1,
     froxelDims: [80, 48, 32] as readonly [number, number, number],
     taaSharp: false,
     taaMeta: false,
@@ -409,11 +481,21 @@ export const BUDGETS = {
     faces: 5_000_000,
     maxRenderScale: 0.85,
     minRenderScale: 0.5,
+    driveMinRenderScale: 0.5,
     qualityRenderScale: 0.67,
+    maxCanvasPixels: Infinity,
     sunSide: 1024,
     dynShadowSize: 1024,
     gi: true,
     restir: true,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    dynShadows: true,
+    mirrors: true,
+    taa: true,
+    fastShade: false,
+    marchDetail: 1,
     froxelDims: [120, 68, 48] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: true,
@@ -440,6 +522,65 @@ export const BUDGETS = {
     lookaheadMaxM: 300,
     lighting: { indirect: 'full', bounce: 0.85, mood: 1, hemisphere: true },
   },
+  /**
+   * An integrated desktop GPU (e.g. Intel UHD Graphics 770 / gen-12lp, Iris Xe, Vega 3–8, #811): plenty of system RAM
+   * for city streaming, but low ALU & shared-memory bandwidth. Caps the backing canvas to 720p pixel count (921,600 px:
+   * 1484x622 on 21:9 3440x1440, 1280x720 on 16:9, compositor-upscaled for free), disables bandwidth-heavy GI/ReSTIR/
+   * GTAO/TSR/mirrors/sparseVis, and enables `fastShade` + coarser octree LOD so the game holds 30+ fps out of the box.
+   */
+  igpu: {
+    keep: [16, 8, 6],
+    pageKeep: [16, 8, 6],
+    bytes: 64 << 20,
+    packCache: 16,
+    packBytes: 64 << 20,
+    audioCacheBytes: 96 << 20,
+    pool: 192,
+    workers: 4,
+    faces: 6_000_000,
+    maxRenderScale: 1.0,
+    minRenderScale: 0.50,
+    driveMinRenderScale: 0.50,
+    qualityRenderScale: 0.80,
+    maxCanvasPixels: 921_600,
+    sunSide: 512,
+    dynShadowSize: 512,
+    gi: false,
+    restir: false,
+    gtao: false,
+    volClouds: false,
+    froxelFog: false,
+    dynShadows: false,
+    mirrors: true,
+    taa: false,
+    fastShade: true,
+    marchDetail: 1.75,
+    froxelDims: [80, 48, 32] as readonly [number, number, number],
+    taaSharp: false,
+    taaMeta: false,
+    sparseVis: false,
+    splitRefl: false,
+    signSlot: [512, 128] as readonly [number, number],
+    peopleSignSlots: [4, 8] as readonly [number, number],
+    mapBldgMinH: 0,
+    mapBldgBoxBelow: 10,
+    mapRasterDiv: 1,
+    mainKeeps: 24,
+    moverKeeps: 48,
+    maxLiving: 20,
+    maxBodies: 160,
+    maxFires: 12_000,
+    maxFineKept: 6,
+    maxStreetFaces: 96,
+    streetRadius: 12_000,
+    maxStreetSquares: 16,
+    namesKept: 16,
+    eyes: 1,
+    taaHistory: 0.9,
+    lookaheadSeconds: 5,
+    lookaheadMaxM: 300,
+    lighting: { indirect: 'lite', bounce: 0.55, mood: 1, hemisphere: true },
+  },
   desktop: {
     keep: [28, 12, 8],
     pageKeep: [28, 12, 8],
@@ -452,11 +593,23 @@ export const BUDGETS = {
     faces: 12_000_000,
     maxRenderScale: 1.0,
     minRenderScale: 0.5,
+    // Performance with TSR goes lower (#704): the prepared resolve keeps the output-size cost small, and 0.35 is
+    // the Ultra Performance preset. Quality, Spatial and Off keep minRenderScale.
+    driveMinRenderScale: 0.35,
     qualityRenderScale: 0.67,
+    maxCanvasPixels: Infinity,
     sunSide: 1024,
     dynShadowSize: 1024,
     gi: true,
     restir: true,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    dynShadows: true,
+    mirrors: true,
+    taa: true,
+    fastShade: false,
+    marchDetail: 1,
     froxelDims: [160, 90, 64] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: true,
@@ -496,11 +649,23 @@ export const BUDGETS = {
     faces: 24_000_000,
     maxRenderScale: 1.0,
     minRenderScale: 0.5,
+    // Performance with TSR goes lower (#704): the prepared resolve keeps the output-size cost small, and 0.35 is
+    // the Ultra Performance preset. Quality, Spatial and Off keep minRenderScale.
+    driveMinRenderScale: 0.35,
     qualityRenderScale: 0.67,
+    maxCanvasPixels: Infinity,
     sunSide: 2048,
     dynShadowSize: 2048,
     gi: true,
     restir: true,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    dynShadows: true,
+    mirrors: true,
+    taa: true,
+    fastShade: false,
+    marchDetail: 1,
     froxelDims: [240, 135, 96] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: true,
@@ -544,11 +709,21 @@ export const BUDGETS = {
     faces: 8_000_000,
     maxRenderScale: 1.0,
     minRenderScale: 0.6,
+    driveMinRenderScale: 0.6,
     qualityRenderScale: 1.0,
+    maxCanvasPixels: Infinity,
     sunSide: 1024,
     dynShadowSize: 1024,
     gi: true,
     restir: false,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    dynShadows: true,
+    mirrors: true,
+    taa: true,
+    fastShade: false,
+    marchDetail: 1,
     froxelDims: [120, 68, 48] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: false,
@@ -576,9 +751,11 @@ export const BUDGETS = {
     lighting: { indirect: 'full', bounce: 0.8, mood: 1, hemisphere: true },
   },
 } as const
-export const BUDGET = BUDGETS[TIER]
-export type { BudgetTier, PerfMode }
-/** `?tier=` (QA and tests): `phone`, `tablet`, `desktop`, `ultra`, `xr` or `auto`. */
+export type Budget = (typeof BUDGETS)[BudgetTier]
+export let BUDGET: Budget = BUDGETS[TIER]
+export type { BudgetTier, MemoryTier, PerfMode, QualityTier }
+export { detectQualityTier, memoryTierOf, memoryTierToBudgetTier }
+/** `?tier=` (QA and tests): `phone`, `tablet`, `igpu`, `desktop`, `ultra`, `xr` or `auto`. */
 export const TIER_OVERRIDE: string | null = query.get('tier')
 /** What a page knows of its hardware, from the adapter (`adapter.info`, `adapter.limits`) and the XR session. */
 export interface TierHints {
@@ -591,16 +768,41 @@ export interface TierHints {
   adapterInfo?: { vendor?: string; architecture?: string; device?: string; description?: string }
   /** `adapter.limits`: a card that cannot make a 16384 texture is not an `ultra`. */
   limits?: { maxTextureDimension2D?: number }
+  /** True when WebGPU gave a software fallback adapter (`adapter.isFallbackAdapter`). */
+  isFallbackAdapter?: boolean
   /** The adapter's description when `adapterInfo` is not to hand. */
   gpu?: string
   vramGiB?: number
 }
 /**
+ * True when `adapter.info` or `gpu` identifies a low-throughput integrated or software GPU (Intel Gen9/11/12LP
+ * UHD/HD/Iris Xe, AMD Vega 3–8, or a software fallback adapter). Discrete Intel Arc (`xe-hpg`/`xe2-hpg`) and
+ * Apple Silicon stay on `desktop` (#811).
+ */
+export function isIntegratedGpu(hints: TierHints): boolean {
+  if (hints.isFallbackAdapter) return true
+  const vendor = (hints.adapterInfo?.vendor ?? '').toLowerCase()
+  const arch = (hints.adapterInfo?.architecture ?? '').toLowerCase()
+  const name = [hints.adapterInfo?.description, hints.adapterInfo?.device, hints.gpu].filter(Boolean).join(' ')
+  if (vendor === 'intel' && /^(gen-(9|11|12lp)|xe-?lpg?)$/.test(arch)) return true
+  if (/\bintel\b/i.test(name) && /\b(uhd|hd\s+graphics|iris|integrated)\b/i.test(name) && !/\barc\b/i.test(name)) return true
+  if (/\b(uhd\s+graphics|hd\s+graphics|iris\s+(?:plus|xe)|radeon\s+vega\s+[3678]\b|llvmpipe|swiftshader)\b/i.test(name)) return true
+  return false
+}
+/** Caps canvas backing dimensions to `maxPixels` while preserving aspect ratio (even pixel counts, #811). */
+export function capCanvasSize(w: number, h: number, maxPixels: number): [number, number] {
+  const cw = Math.max(1, Math.round(w)), ch = Math.max(1, Math.round(h))
+  if (!(maxPixels > 0) || !Number.isFinite(maxPixels) || cw * ch <= maxPixels) return [cw, ch]
+  const s = Math.sqrt(maxPixels / (cw * ch))
+  return [Math.max(2, Math.round((cw * s) / 2) * 2), Math.max(2, Math.round((ch * s) / 2) * 2)]
+}
+/**
  * The budget a page runs on, in this order: the `?tier=` override (QA and tests), then the player's saved tier
- * (`readTier`, `writeTier`), then the hardware: the browser's class (`TIER`), lifted to `xr` inside an immersive session
- * and to `ultra` on a desktop whose adapter is an RTX 4090-class card (named by `adapterInfo` or `gpu`, or `vramGiB` of
- * 20 or more; refused when `limits` says it cannot make a 16384 texture), never on a phone or tablet. An explicit
- * choice is taken as given, whatever the hardware. A worker, or a page that has not asked the adapter yet, stays on its class.
+ * (`readTier`, `writeTier`), then the hardware: the browser's class (`TIER`), lifted to `xr` inside an immersive session,
+ * lifted to `ultra` on a desktop whose adapter is an RTX 4090-class card (named by `adapterInfo` or `gpu`, or `vramGiB` of
+ * 20 or more; refused when `limits` says it cannot make a 16384 texture), or lowered to `igpu` on an integrated/software
+ * desktop GPU (`isIntegratedGpu`), never on a phone or tablet. An explicit choice is taken as given, whatever the hardware.
+ * A worker, or a page that has not asked the adapter yet, stays on its class.
  */
 export function budgetTierFor(base: 'phone' | 'tablet' | 'desktop', hints: TierHints = {}): BudgetTier {
   const asked = parseTier(hints.override === undefined ? TIER_OVERRIDE : hints.override)
@@ -614,7 +816,20 @@ export function budgetTierFor(base: 'phone' | 'tablet' | 'desktop', hints: TierH
   const name = [hints.adapterInfo?.description, hints.adapterInfo?.device, hints.gpu].filter(Boolean).join(' ')
   const capable = (hints.limits?.maxTextureDimension2D ?? 16384) >= 16384
   const big = /\brtx\s*(4090|5090|5080)\b|\b7900\s*xtx\b/i.test(name) || (hints.vramGiB ?? 0) >= 20
-  return big && capable ? 'ultra' : 'desktop'
+  if (big && capable) return 'ultra'
+  if (isIntegratedGpu(hints)) return 'igpu'
+  return 'desktop'
+}
+/** Updates the live `BUDGET` binding, `HOLD` caps, `TIER_CODE`/`DEVICE`, and pack cache budget once `budgetTierFor` resolves (#811). */
+export function setBudgetTier(tier: BudgetTier): Budget {
+  BUDGET = BUDGETS[tier]
+  TIER_CODE = tier === 'phone' ? 2 : tier === 'tablet' ? 1 : 0
+  DEVICE = tier === 'phone' ? 'phone' : 'desktop'
+  setPackBudget(BUDGET.packCache, BUDGET.packBytes)
+  HOLD.keep = [...BUDGET.keep]
+  HOLD.pageKeep = [...BUDGET.pageKeep]
+  HOLD.bytes = BUDGET.bytes
+  return BUDGET
 }
 /** What a tier's lookahead is asked for: the tier's seconds of travel, capped by its metres. */
 export const lookaheadOf = (tier: BudgetTier): LookaheadParams => ({ seconds: BUDGETS[tier].lookaheadSeconds, maxM: BUDGETS[tier].lookaheadMaxM })
@@ -633,11 +848,23 @@ export const profileOf = (tier: BudgetTier, mode: PerfMode) => perfProfile(tier,
 setPackBudget(BUDGET.packCache, BUDGET.packBytes)
 export const HOLD: { keep: number[]; pageKeep: number[]; bytes: number } = { keep: [...BUDGET.keep], pageKeep: [...BUDGET.pageKeep], bytes: BUDGET.bytes }
 
+type TileBuffer = ArrayBuffer | SharedArrayBuffer
+const canShareBuffer = (): boolean =>
+  globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer === 'function'
+/** Moves an immutable `ArrayBuffer` into a `SharedArrayBuffer` when `crossOriginIsolated` so workers read it zero-copy. */
+function toShared(buf: ArrayBuffer | null): TileBuffer | null {
+  if (!buf || !buf.byteLength || !canShareBuffer()) return buf
+  const sab = new SharedArrayBuffer(buf.byteLength)
+  new Uint8Array(sab).set(new Uint8Array(buf))
+  releaseBuffer(buf)
+  return sab
+}
+
 interface HeldTile {
   /** In-flight fetch or cold-decompression promise; cleared once settled so cold demotion frees raw bytes. */
-  pending: Promise<ArrayBuffer | null> | null
+  pending: Promise<TileBuffer | null> | null
   /** Hot uncompressed tile bytes (null while fetching, for water, or while demoted to `packed`). */
-  raw: ArrayBuffer | null
+  raw: TileBuffer | null
   /** Cold deflate-raw compressed tile bytes (counted honestly in `heldTotal`). */
   packed: ArrayBuffer | null
   /** Bytes currently counted in `heldTotal` (`raw.byteLength` or `packed.byteLength`). */
@@ -659,10 +886,21 @@ const canPackTiles = () => TIER !== 'phone' && HOLD.bytes > 0
   && typeof CompressionStream === 'function'
   && typeof DecompressionStream === 'function'
   && typeof Blob === 'function'
-const deflateTile = async (raw: ArrayBuffer): Promise<ArrayBuffer> =>
-  new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()
-const inflateTile = async (packed: ArrayBuffer): Promise<ArrayBuffer> =>
-  new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()
+const deflateTile = async (raw: TileBuffer): Promise<ArrayBuffer> => {
+  if (raw instanceof SharedArrayBuffer) {
+    // Blob rejects SharedArrayBuffer views; stage a temporary copy for cold deflation and free it immediately.
+    const copy = new Uint8Array(raw.byteLength)
+    copy.set(new Uint8Array(raw))
+    try {
+      return await new Response(new Blob([copy]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()
+    } finally {
+      releaseBuffer(copy.buffer)
+    }
+  }
+  return new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()
+}
+const inflateTile = async (packed: ArrayBuffer): Promise<TileBuffer> =>
+  toShared(await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer())!
 const tileScore = (e: HeldTile) => e.used + Math.min(e.hits, 12) * 24
 function tryReleaseTile(e: HeldTile) {
   if (!e.evicted || e.packing || e.pending) return
@@ -681,6 +919,7 @@ function tryReleaseTile(e: HeldTile) {
 function dropHeld(k: string, e: HeldTile) {
   bytesHeld.delete(k)
   evictLamps(k)
+  evictWires(k)
   heldTotal -= e.size
   e.evicted = true
   tryReleaseTile(e)
@@ -799,7 +1038,7 @@ function evictLamps(name: string) {
     if (b) { b.delete(name); if (b.size === 0) lampBuckets.delete(keys[i]) }
   }
 }
-function extractLamps(name: string, body: ArrayBuffer | null) {
+function extractLamps(name: string, body: TileBuffer | null) {
   if (!body || body.byteLength < 72 || lampTiles.has(name)) return
   const view = new DataView(body)
   if (view.getInt32(0, true) !== 0x31594142) return
@@ -864,8 +1103,365 @@ export function streetLamps(x: number, z: number, radius: number): readonly numb
   }
   return lampScratch
 }
+
+/** Overhead catenary wire spans `[ax, ay, az, bx, by, bz, sagCells, radiusCells]` (world cells) bucketed into 125 m spatial cells (#836). */
+const WIRE_CELL = 1250
+const WIRE_DARK_KIND = 12 | (14 << 8)
+const WIRE_MAX_RADIUS = 3
+const WIRE_MIN_CLEARANCE = 45
+const WIRE_MAGIC = 0x52574653 // 'SFWR'
+const WIRE_VERSION = 1
+const WIRE_RECORD_BYTES = 28
+const WIRE_FLOATS = 8
+const wireTiles = new Map<string, string[]>()
+const wireBuckets = new Map<string, Map<string, Float64Array>>()
+let wireRevision = 0
+
+function evictWires(name: string) {
+  const keys = wireTiles.get(name)
+  if (!keys) return
+  wireTiles.delete(name)
+  for (let i = 0; i < keys.length; i++) {
+    const b = wireBuckets.get(keys[i])
+    if (b) { b.delete(name); if (b.size === 0) wireBuckets.delete(keys[i]) }
+  }
+  wireRevision++
+}
+
+function storeWireBuckets(name: string, perCell: Map<string, number[]>) {
+  if (!perCell.size) return
+  const touched: string[] = []
+  for (const [ck, spans] of perCell) {
+    touched.push(ck)
+    let bucket = wireBuckets.get(ck)
+    if (!bucket) { bucket = new Map(); wireBuckets.set(ck, bucket) }
+    bucket.set(name, new Float64Array(spans))
+  }
+  wireTiles.set(name, touched)
+  wireRevision++
+}
+
+/** Parses compact `SFWR` catenary wire binary metadata into spatial buckets (for wire-free future tiles or standalone tests). */
+export function loadWireSpans(name: string, body: ArrayBuffer | null): number {
+  if (!body || body.byteLength < 12) return 0
+  if (wireTiles.has(name)) evictWires(name)
+  const view = new DataView(body)
+  if (view.getUint32(0, true) !== WIRE_MAGIC || view.getUint32(4, true) !== WIRE_VERSION) return 0
+  const count = view.getUint32(8, true)
+  if (12 + count * WIRE_RECORD_BYTES > body.byteLength) return 0
+  const perCell = new Map<string, number[]>()
+  for (let i = 0, o = 12; i < count; i++, o += WIRE_RECORD_BYTES) {
+    const ax = view.getInt32(o, true), ay = view.getInt32(o + 4, true), az = view.getInt32(o + 8, true)
+    const bx = view.getInt32(o + 12, true), by = view.getInt32(o + 16, true), bz = view.getInt32(o + 20, true)
+    const sagCells = view.getUint16(o + 24, true) * 0.01
+    const flags = view.getUint16(o + 26, true)
+    const radiusMm = (flags >> 4) & 0xff
+    const radiusCells = (radiusMm > 0 ? radiusMm : 15) * 0.01
+    const mx = (ax + bx) * 0.5, mz = (az + bz) * 0.5
+    const ck = `${Math.floor(mx / WIRE_CELL)}_${Math.floor(mz / WIRE_CELL)}`
+    let list = perCell.get(ck)
+    if (!list) { list = []; perCell.set(ck, list) }
+    list.push(ax, ay, az, bx, by, bz, sagCells, radiusCells)
+  }
+  storeWireBuckets(name, perCell)
+  return count
+}
+
+/**
+ * Strips voxelized overhead cable segments (`r <= 3 && mat === DARK`) from a `.bay` tile's `SFST` trailer while
+ * keeping all poles, crossarms, lamps, signs, hydrants, and any trailing `SFPT` wall paint intact (#836).
+ */
+export function stripWireFixtures(body: ArrayBuffer): ArrayBuffer {
+  if (body.byteLength < 72) return body
+  const view = new DataView(body)
+  if (view.getInt32(0, true) !== 0x31594142) return body
+  const gw = view.getInt32(20, true), tstep = view.getInt32(32, true), tw = tstep > 0 ? view.getInt32(36, true) : 0
+  const nb = view.getInt32(48, true), nv = view.getInt32(52, true), nt = view.getInt32(56, true)
+  const flags = view.getInt32(60, true)
+  if (gw <= 1 || gw > 8192 || tw < 0 || tw > 8192 || nb < 0 || nv < 0 || nt < 0) return body
+  const samples = tw * tw, topBytes = samples * 2
+  const from = 64 + gw * gw * 2 + topBytes + samples + samples + ((flags & 1) === 1 ? topBytes : 0) + nb * 24 + nv * 12 + nt * 16
+  if (from + 8 > body.byteLength) return body
+  const src = new Uint8Array(body)
+  if (src[from] !== 0x53 || src[from + 1] !== 0x46 || src[from + 2] !== 0x53 || src[from + 3] !== 0x54) return body
+  const n = view.getUint32(from + 4, true)
+  const sfstEnd = from + 8 + n * 32
+  if (sfstEnd > body.byteLength) return body
+  let kept = 0
+  for (let i = 0, o = from + 8; i < n; i++, o += 32) {
+    const r = view.getInt32(o + 24, true)
+    const mat = view.getInt32(o + 28, true)
+    if (!(r <= WIRE_MAX_RADIUS && mat === WIRE_DARK_KIND)) kept++
+  }
+  if (kept === n) return body
+  const tailBytes = body.byteLength - sfstEnd
+  const newSfstBytes = kept > 0 ? 8 + kept * 32 : 0
+  const out = new ArrayBuffer(from + newSfstBytes + tailBytes)
+  const dst = new Uint8Array(out)
+  dst.set(src.subarray(0, from), 0)
+  if (kept > 0) {
+    dst[from] = 0x53; dst[from + 1] = 0x46; dst[from + 2] = 0x53; dst[from + 3] = 0x54
+    new DataView(out).setUint32(from + 4, kept, true)
+    let w = from + 8
+    for (let i = 0, o = from + 8; i < n; i++, o += 32) {
+      const r = view.getInt32(o + 24, true)
+      const mat = view.getInt32(o + 28, true)
+      if (r <= WIRE_MAX_RADIUS && mat === WIRE_DARK_KIND) continue
+      dst.set(src.subarray(o, o + 32), w)
+      w += 32
+    }
+  }
+  if (tailBytes > 0) dst.set(src.subarray(sfstEnd), from + newSfstBytes)
+  return out
+}
+
+function extractWires(name: string, body: ArrayBuffer | null) {
+  if (!body || body.byteLength < 72 || wireTiles.has(name)) return
+  const view = new DataView(body)
+  if (view.getInt32(0, true) !== 0x31594142) return
+  const gstep = view.getInt32(16, true), gw = view.getInt32(20, true)
+  const gx0 = view.getInt32(24, true), gz0 = view.getInt32(28, true)
+  const tstep = view.getInt32(32, true), tw = tstep > 0 ? view.getInt32(36, true) : 0
+  const nb = view.getInt32(48, true), nv = view.getInt32(52, true), nt = view.getInt32(56, true)
+  const flags = view.getInt32(60, true)
+  if (gw <= 1 || gw > 8192 || gstep <= 0 || tw < 0 || tw > 8192 || nb < 0 || nv < 0 || nt < 0) return
+  const samples = tw * tw, topBytes = samples * 2
+  let from = 64 + gw * gw * 2 + topBytes + samples + samples + ((flags & 1) === 1 ? topBytes : 0) + nb * 24 + nv * 12 + nt * 16
+  if (from + 8 > body.byteLength) return
+  const b = new Uint8Array(body)
+
+  // Check optional SFST trailer for inline cable segments (existing SF releases).
+  const raw: number[][] = []
+  if (b[from] === 0x53 && b[from + 1] === 0x46 && b[from + 2] === 0x53 && b[from + 3] === 0x54) {
+    const n = view.getUint32(from + 4, true)
+    const sfstEnd = from + 8 + n * 32
+    if (sfstEnd > body.byteLength) return
+    for (let i = 0, o = from + 8; i < n; i++, o += 32) {
+      const r = view.getInt32(o + 24, true)
+      const mat = view.getInt32(o + 28, true)
+      if (r > WIRE_MAX_RADIUS || mat !== WIRE_DARK_KIND) continue
+      const ax = view.getInt32(o, true), ay = view.getInt32(o + 4, true), az = view.getInt32(o + 8, true)
+      const bx = view.getInt32(o + 12, true), by = view.getInt32(o + 16, true), bz = view.getInt32(o + 20, true)
+      if (ax === bx && ay === by && az === bz) continue
+      raw.push([ax, ay, az, bx, by, bz])
+    }
+    from = sfstEnd
+  }
+
+  // Also support future tiles carrying an explicit SFWR trailer directly after SFST.
+  if (raw.length === 0 && from + 12 <= body.byteLength && view.getUint32(from, true) === WIRE_MAGIC) {
+    loadWireSpans(name, body.slice(from))
+    return
+  }
+  if (!raw.length) return
+
+  const groundAt = (x: number, z: number) => {
+    const i = Math.max(0, Math.min(gw - 1, Math.round((x - gx0) / gstep)))
+    const j = Math.max(0, Math.min(gw - 1, Math.round((z - gz0) / gstep)))
+    return view.getInt16(64 + (j * gw + i) * 2, true)
+  }
+
+  const adj = new Map<string, [number, number, number, number][]>()
+  for (let i = 0; i < raw.length; i++) {
+    const s = raw[i]
+    const ka = `${s[0]},${s[1]},${s[2]}`, kb = `${s[3]},${s[4]},${s[5]}`
+    let la = adj.get(ka); if (!la) { la = []; adj.set(ka, la) }
+    la.push([i, s[3], s[4], s[5]])
+    let lb = adj.get(kb); if (!lb) { lb = []; adj.set(kb, lb) }
+    lb.push([i, s[0], s[1], s[2]])
+  }
+
+  const used = new Uint8Array(raw.length)
+  const perCell = new Map<string, number[]>()
+  const emit = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, sagCells: number, radiusCells: number) => {
+    const len = Math.hypot(bx - ax, bz - az)
+    if (len < 1) return
+    const ga = groundAt(ax, az), gb = groundAt(bx, bz), gm = groundAt((ax + bx) * 0.5, (az + bz) * 0.5)
+    if (Math.min(ay - ga, by - gb) < WIRE_MIN_CLEARANCE - 10) return
+    const midY = (ay + by) * 0.5
+    const maxSag = Math.max(0.1, midY - (gm + WIRE_MIN_CLEARANCE))
+    const clampedSag = Math.min(sagCells, maxSag)
+    let x0 = ax, y0 = ay, z0 = az, x1 = bx, y1 = by, z1 = bz
+    if (x1 < x0 || (x1 === x0 && (z1 < z0 || (z1 === z0 && y1 < y0)))) {
+      x0 = bx; y0 = by; z0 = bz; x1 = ax; y1 = ay; z1 = az
+    }
+    const ck = `${Math.floor(((x0 + x1) * 0.5) / WIRE_CELL)}_${Math.floor(((z0 + z1) * 0.5) / WIRE_CELL)}`
+    let list = perCell.get(ck)
+    if (!list) { list = []; perCell.set(ck, list) }
+    list.push(x0, y0, z0, x1, y1, z1, clampedSag, radiusCells)
+  }
+
+  // Collapse V-midpoint lidar spans into smooth pole-to-pole catenary curves.
+  for (const [k, links] of adj) {
+    if (links.length !== 2) continue
+    const [i0, ax, ay, az] = links[0]
+    const [i1, bx, by, bz] = links[1]
+    if (used[i0] || used[i1] || (ax === bx && ay === by && az === bz)) continue
+    const parts = k.split(',')
+    const mx = Number(parts[0]), my = Number(parts[1]), mz = Number(parts[2])
+    const ex = 0.5 * (ax + bx), ey = 0.5 * (ay + by), ez = 0.5 * (az + bz)
+    if (Math.abs(mx - ex) <= 2.5 && Math.abs(mz - ez) <= 2.5 && my < ey - 2.0 && Math.hypot(bx - ax, bz - az) >= 20) {
+      used[i0] = 1; used[i1] = 1
+      emit(ax, ay, az, bx, by, bz, ey - my, 0.16)
+    }
+  }
+
+  for (let i = 0; i < raw.length; i++) {
+    if (used[i]) continue
+    const s = raw[i]
+    const len = Math.hypot(s[3] - s[0], s[5] - s[2])
+    const sagCells = Math.max(0.12, Math.min(3.2, len * len * 0.000025))
+    emit(s[0], s[1], s[2], s[3], s[4], s[5], sagCells, 0.15)
+  }
+
+  storeWireBuckets(name, perCell)
+}
+
+const wireScratch: number[] = []
+const wireSeen = new Set<string>()
+
+/**
+ * Peels overlapping collinear duplicate wire chains from their free (`degree <= 1`) ends (#836).
+ * Overlapping OSM trolleybus relations often emit two slightly longitudinally shifted 12 m chains
+ * along the exact same 3D cable (`< 0.25 m` lateral/vertical offset), creating dangling stubs and
+ * double-vision forks where one chain starts mid-block. Peeling only from `degree <= 1` endpoints
+ * removes the duplicate chain cleanly while never breaking continuous wires or merging real `0.6 m`
+ * parallel twin trolley wires. Mutates and returns `flat`.
+ */
+export function peelCollinearWireDuplicates(flat: number[]): number[] {
+  const n = (flat.length / WIRE_FLOATS) | 0
+  if (n < 2) return flat
+  const ux = new Float64Array(n), uy = new Float64Array(n), uz = new Float64Array(n), lens = new Float64Array(n)
+  const alive = new Uint8Array(n)
+  const aKeys = new Array<string>(n), bKeys = new Array<string>(n)
+  const deg = new Map<string, number>()
+  const grid = new Map<string, number[]>()
+  const CELL = 256 // 25.6 m spatial bucket for O(1) neighbor checks
+  for (let i = 0; i < n; i++) {
+    const o = i * WIRE_FLOATS
+    const ax = flat[o], ay = flat[o + 1], az = flat[o + 2]
+    const bx = flat[o + 3], by = flat[o + 4], bz = flat[o + 5]
+    const dx = bx - ax, dy = by - ay, dz = bz - az
+    const len = Math.hypot(dx, dy, dz) || 1
+    ux[i] = dx / len; uy[i] = dy / len; uz[i] = dz / len; lens[i] = len
+    alive[i] = 1
+    const ak = `${Math.round(ax)},${Math.round(ay)},${Math.round(az)}`
+    const bk = `${Math.round(bx)},${Math.round(by)},${Math.round(bz)}`
+    aKeys[i] = ak; bKeys[i] = bk
+    deg.set(ak, (deg.get(ak) ?? 0) + 1)
+    deg.set(bk, (deg.get(bk) ?? 0) + 1)
+    const gx0 = Math.floor(Math.min(ax, bx) / CELL), gx1 = Math.floor(Math.max(ax, bx) / CELL)
+    const gz0 = Math.floor(Math.min(az, bz) / CELL), gz1 = Math.floor(Math.max(az, bz) / CELL)
+    for (let gz = gz0; gz <= gz1; gz++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const gk = `${gx}_${gz}`
+        let list = grid.get(gk)
+        if (!list) { list = []; grid.set(gk, list) }
+        list.push(i)
+      }
+    }
+  }
+  const perpMax2 = 2.5 * 2.5 // 0.25 m lateral/vertical tolerance (twin trolley wires are ~0.6 m apart)
+  let droppedAny = false
+  for (let pass = 0; pass < 24; pass++) {
+    let droppedPass = 0
+    for (let i = 0; i < n; i++) {
+      if (!alive[i]) continue
+      const da = deg.get(aKeys[i]) ?? 0
+      const db = deg.get(bKeys[i]) ?? 0
+      if (da > 1 && db > 1) continue
+      const oi = i * WIRE_FLOATS
+      const ax = flat[oi], ay = flat[oi + 1], az = flat[oi + 2]
+      const bx = flat[oi + 3], by = flat[oi + 4], bz = flat[oi + 5]
+      const mx = (ax + bx) * 0.5, mz = (az + bz) * 0.5
+      const candidates = grid.get(`${Math.floor(mx / CELL)}_${Math.floor(mz / CELL)}`)
+      if (!candidates) continue
+      let dup = false
+      for (let c = 0; c < candidates.length; c++) {
+        const j = candidates[c]
+        if (j === i || !alive[j]) continue
+        const dot = ux[i] * ux[j] + uy[i] * uy[j] + uz[i] * uz[j]
+        if (Math.abs(dot) < 0.992) continue
+        const oj = j * WIRE_FLOATS
+        const jx = flat[oj], jy = flat[oj + 1], jz = flat[oj + 2]
+        const rx = ax - jx, ry = ay - jy, rz = az - jz
+        const ta = rx * ux[j] + ry * uy[j] + rz * uz[j]
+        const px = rx - ta * ux[j], py = ry - ta * uy[j], pz = rz - ta * uz[j]
+        if (px * px + py * py + pz * pz > perpMax2) continue
+        const tb = (bx - jx) * ux[j] + (by - jy) * uy[j] + (bz - jz) * uz[j]
+        const lo = Math.min(ta, tb), hi = Math.max(ta, tb)
+        const overlap = Math.min(hi, lens[j]) - Math.max(lo, 0)
+        if (overlap > 0.45 * Math.min(lens[i], lens[j])) { dup = true; break }
+      }
+      if (dup) {
+        alive[i] = 0
+        deg.set(aKeys[i], da - 1)
+        deg.set(bKeys[i], db - 1)
+        droppedPass++
+        droppedAny = true
+      }
+    }
+    if (!droppedPass) break
+  }
+  if (!droppedAny) return flat
+  let w = 0
+  for (let i = 0; i < n; i++) {
+    if (!alive[i]) continue
+    const o = i * WIRE_FLOATS
+    if (w !== o) {
+      for (let k = 0; k < WIRE_FLOATS; k++) flat[w + k] = flat[o + k]
+    }
+    w += WIRE_FLOATS
+  }
+  flat.length = w
+  return flat
+}
+
+/** Monotonic revision incremented whenever streamed L0 wire spans are extracted or evicted. */
+export function overheadWiresRevision(): number { return wireRevision }
+/**
+ * Deduplicated nearby San Francisco overhead catenary wire spans within `radius` cells of `(x, z)`.
+ * Flat stride-8 tuple list: `[ax, ay, az, bx, by, bz, sagCells, radiusCells, ...]`.
+ */
+export function overheadWires(x: number, z: number, radius: number): readonly number[] {
+  wireScratch.length = 0
+  if (!wireBuckets.size) return wireScratch
+  wireSeen.clear()
+  const r2 = radius * radius
+  const gx0 = Math.floor((x - radius) / WIRE_CELL), gx1 = Math.floor((x + radius) / WIRE_CELL)
+  const gz0 = Math.floor((z - radius) / WIRE_CELL), gz1 = Math.floor((z + radius) / WIRE_CELL)
+  for (let gz = gz0; gz <= gz1; gz++) {
+    for (let gx = gx0; gx <= gx1; gx++) {
+      const bucket = wireBuckets.get(`${gx}_${gz}`)
+      if (!bucket) continue
+      for (const a of bucket.values()) {
+        for (let i = 0; i < a.length; i += WIRE_FLOATS) {
+          const ax = a[i], ay = a[i + 1], az = a[i + 2]
+          const bx = a[i + 3], by = a[i + 4], bz = a[i + 5]
+          const mx = (ax + bx) * 0.5 - x, mz = (az + bz) * 0.5 - z
+          if (mx * mx + mz * mz > r2) continue
+          const key = `${ax},${ay},${az}|${bx},${by},${bz}`
+          if (wireSeen.has(key)) continue
+          wireSeen.add(key)
+          wireScratch.push(ax, ay, az, bx, by, bz, a[i + 6], a[i + 7])
+        }
+      }
+    }
+  }
+  return peelCollinearWireDuplicates(wireScratch)
+}
 /** What the page has done for its tiles, for the checks: requests, failures, retries, timeouts, and how many asks were answered from what it held. */
-export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, lastError: '' }
+export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, digests: 0, verifiedHits: 0, lastError: '' }
+const MAX_VERIFIED_KEYS = 4096
+const verifiedTiles = new Set<string>()
+function markVerified(url: string, bytes: number, sha256: string) {
+  if (verifiedTiles.size >= MAX_VERIFIED_KEYS) verifiedTiles.clear()
+  verifiedTiles.add(`${url}\0${bytes}\0${sha256}`)
+  try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'MARK_VERIFIED', url, bytes, sha256 }) } catch {}
+}
+function evictCorruptAsset(url: string) {
+  try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'EVICT_RELEASE_ASSET', url }) } catch {}
+}
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
@@ -881,7 +1477,7 @@ export async function listed(path: string): Promise<ArrayBuffer | null> {
  * Internal refcounted tile lookup for `share()` and `ground()`: keeps the cached `ArrayBuffer` alive while
  * any caller is cloning or ingesting it, and detaches evicted tile buffers immediately once readers finish (#544).
  */
-async function acquireTile(level: number, key: string, pin = false): Promise<{ body: ArrayBuffer | null; release: () => void }> {
+async function acquireTile(level: number, key: string, pin = false): Promise<{ body: TileBuffer | null; release: () => void }> {
   const source = await where()
   // Publish the in-flight request in the same turn as the lookup, even when several workers arrive together.
   const name = `${level}/${key}`, had = bytesHeld.get(name)
@@ -946,7 +1542,14 @@ async function acquireTile(level: number, key: string, pin = false): Promise<{ b
   }
   const found = source.find(level, key)
   if (!found) { tally.water++; return { body: null, release: () => {} } }
-  const req = fetchTile(found)
+  const req = fetchTile(found).then((raw) => {
+    if (level === 0 && raw) {
+      extractLamps(name, raw)
+      extractWires(name, raw)
+      return toShared(CATENARY_WIRES_ON ? stripWireFixtures(raw) : raw)
+    }
+    return toShared(raw)
+  })
   const entry: HeldTile = { pending: req, raw: null, packed: null, size: 0, used: ++heldClock, hits: 1, readers: 1, evicted: false, pinned: pin }
   bytesHeld.set(name, entry)
   const release = makeRelease(entry)
@@ -954,10 +1557,12 @@ async function acquireTile(level: number, key: string, pin = false): Promise<{ b
     const body = await req
     entry.pending = null
     entry.raw = body
-    if (level === 0 && body) extractLamps(name, body)
     entry.size = body?.byteLength ?? 0
     heldTotal += entry.size
     trimHeld(entry)
+    const parts = key.split('_')
+    const tx = Number(parts[0]), tz = Number(parts[1]), sz = source.levels[level]?.size ?? 0
+    if (sz > 0 && Number.isFinite(tx) && Number.isFinite(tz)) tileArrived(level, tx * sz, tz * sz, sz)
     return { body, release }
   } catch (e) {
     // Not kept: the next core to want it asks again.
@@ -970,7 +1575,7 @@ async function acquireTile(level: number, key: string, pin = false): Promise<{ b
 }
 
 /** A tile's bytes, fetched once however many cores want it. Null for water. Throws where a tile that should come does not. */
-export async function tile(level: number, key: string): Promise<ArrayBuffer | null> {
+export async function tile(level: number, key: string): Promise<ArrayBufferLike | null> {
   const { body, release } = await acquireTile(level, key, true)
   release()
   return body
@@ -1003,10 +1608,34 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
         if (found.bytes === undefined) { tally.bytes += body.byteLength; return body }
         if (body.byteLength !== found.bytes) {
           mismatch = `size mismatch (got ${body.byteLength}, expected ${found.bytes})`
+          evictCorruptAsset(found.url)
+        } else if (!found.sha256) {
+          tally.bytes += body.byteLength
+          return body
         } else {
-          const sum = found.sha256 ? await digest(body) : null
-          if (!found.sha256 || (sum ?? found.sha256) === found.sha256) { tally.bytes += body.byteLength; if (sum) passed(found.url, body); return body }
+          // Skip redundant SHA-256 on already-verified SW-immutable cache hits or in-session immutable cache hits
+          // (exact byteLength was just checked above); network-fetched tiles always run full SHA-256 verification.
+          const swActive = !!globalThis.navigator?.serviceWorker?.controller
+          const swVerified = swActive && answer.headers?.get('x-vw-verified') === found.sha256
+          const immutableHit = verifiedTiles.has(`${found.url}\0${found.bytes}\0${found.sha256}`)
+            && /\bimmutable\b/i.test(answer.headers?.get('cache-control') ?? '')
+          if (swVerified || immutableHit) {
+            tally.bytes += body.byteLength
+            tally.verifiedHits++
+            return body
+          }
+          tally.digests++
+          const sum = await digest(body)
+          if ((sum ?? found.sha256) === found.sha256) {
+            tally.bytes += body.byteLength
+            if (sum) {
+              markVerified(found.url, found.bytes, found.sha256)
+              passed(found.url, body)
+            }
+            return body
+          }
           mismatch = `sha256 mismatch (got ${String(sum).slice(0, 12)}, expected ${found.sha256.slice(0, 12)})`
+          evictCorruptAsset(found.url)
         }
       }
     } catch {
@@ -1027,22 +1656,34 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
 }
 
 // ── A worker's side: it asks the page for tiles over a port the page gives it (`share`) ──
-type Said = { id: number; body?: ArrayBuffer | null; error?: string }
+type Said = { id: number; body?: TileBuffer | null; error?: string }
 let port: MessagePort | null = null, portCame: (p: MessagePort) => void = () => {}
 const portReady = new Promise<MessagePort>((r) => (portCame = r))
+let wasmCame: (m: WebAssembly.Module | null) => void = () => {}
+const wasmReady = new Promise<WebAssembly.Module | null>((r) => (wasmCame = r))
+let wasmResolved = false
+const deliverWasm = (m: WebAssembly.Module | null) => { if (!wasmResolved) { wasmResolved = true; wasmCame(m) } }
 let toldLevels: Level[] = LEVELS, toldKeep = HOLD.keep
-let toldHeroes: Landmark[] | undefined, toldSquares: ArrayBuffer | null | undefined, toldKerbs: ArrayBuffer | null | undefined, toldBridges: ArrayBuffer | null | undefined
+let toldHeroes: Landmark[] | undefined, toldSquares: TileBuffer | null | undefined, toldKerbs: TileBuffer | null | undefined, toldBridges: TileBuffer | null | undefined
 const waiting = new Map<number, (s: Said) => void>()
 let asks = 0
 /** The cores this context opened: what they hold is reported to the page (`memory`). */
 const opened: Core[] = []
 if (typeof document === 'undefined' && typeof self !== 'undefined') {
-  // The page's first message to a worker that streams the Bay. It is this module's alone: the worker's own handler
-  // (worker.ts, mover.ts) never sees it, since this listener was added first, when this module was evaluated.
+  // The page's first messages to a worker that streams the Bay (`{ wasm }` then `{ tiles, ... }`).
+  // These belong to this module alone: the worker's own handler (worker.ts, mover.ts) never sees them,
+  // since this listener was added first, when this module was evaluated.
   self.addEventListener('message', (e: MessageEvent) => {
-    const told = e.data as { tiles?: MessagePort; levels?: Level[]; keep?: number[]; heroes?: Landmark[]; squares?: ArrayBuffer | null; kerbs?: ArrayBuffer | null; bridges?: ArrayBuffer | null } | null
-    if (!told?.tiles) return
+    const told = e.data as { wasm?: WebAssembly.Module | null; tiles?: MessagePort; levels?: Level[]; keep?: number[]; heroes?: Landmark[]; squares?: TileBuffer | null; kerbs?: TileBuffer | null; bridges?: TileBuffer | null } | null
+    if (!told) return
+    if ('wasm' in told && !told.tiles) {
+      e.stopImmediatePropagation()
+      deliverWasm(told.wasm ?? null)
+      return
+    }
+    if (!told.tiles) return
     e.stopImmediatePropagation()
+    if ('wasm' in told) deliverWasm(told.wasm ?? null)
     port = told.tiles; toldLevels = told.levels ?? LEVELS; toldKeep = told.keep ?? HOLD.keep
     toldHeroes = told.heroes; toldSquares = told.squares; toldKerbs = told.kerbs; toldBridges = told.bridges
     port.onmessage = (m: MessageEvent<Said | { memory: true } | { ping: number }>) => {
@@ -1056,21 +1697,92 @@ if (typeof document === 'undefined' && typeof self !== 'undefined') {
   })
 }
 /** A tile's bytes in a worker: asked of the page. */
-async function fromPage(level: number, key: string): Promise<ArrayBuffer | null> {
+async function fromPage(level: number, key: string): Promise<TileBuffer | null> {
   const p = await portReady, id = ++asks
   const s = await new Promise<Said>((r) => { waiting.set(id, r); p.postMessage({ id, level, key }) })
   if (s.error) throw new Error(s.error)
   return s.body ?? null
 }
+
+// ── Compiled WebAssembly.Module cache on the page (compile once, instantiate in every worker) ──
+const compiledModules = new Map<string, Promise<WebAssembly.Module>>()
+let defaultCoreModule: Promise<WebAssembly.Module> | null = null
+
+async function fetchAndCompile(url: string): Promise<WebAssembly.Module> {
+  const req = fetch(url)
+  if (typeof WebAssembly.compileStreaming === 'function') {
+    try {
+      return await WebAssembly.compileStreaming(req)
+    } catch (err) {
+      const res = await req.catch(() => null)
+      if (!res || !res.ok) throw err
+      if (res.bodyUsed) {
+        const retry = await fetch(url)
+        if (!retry.ok) throw new Error(`${url}: ${retry.status}`)
+        return WebAssembly.compile(await retry.arrayBuffer())
+      }
+      return WebAssembly.compile(await res.arrayBuffer())
+    }
+  }
+  const res = await req
+  if (!res.ok) throw new Error(`${url}: ${res.status}`)
+  return WebAssembly.compile(await res.arrayBuffer())
+}
+
+/** Compiles `core.wasm` once per URL via `compileStreaming` (with `compile(arrayBuffer)` fallback) and caches the module. */
+export function compileCore(url: string): Promise<WebAssembly.Module> {
+  let p = compiledModules.get(url)
+  if (!p) {
+    p = fetchAndCompile(url)
+    compiledModules.set(url, p)
+    p.catch(() => {
+      if (compiledModules.get(url) === p) compiledModules.delete(url)
+      if (defaultCoreModule === p) defaultCoreModule = null
+    })
+  }
+  if (!defaultCoreModule) defaultCoreModule = p
+  return p
+}
+
+/** Returns the cached compiled `WebAssembly.Module` promise for `url` (or the default core), if any. */
+export const compiledCore = (url?: string): Promise<WebAssembly.Module> | null =>
+  url ? (compiledModules.get(url) ?? null) : defaultCoreModule
+
+/** Sends the page's compiled `WebAssembly.Module` to a standalone fine-core worker (`streetfaces.ts`, `robotaxi-maker.ts`). */
+export function shareCore(worker: Worker): Worker {
+  const modPromise = defaultCoreModule
+  if (modPromise) {
+    void modPromise.then(
+      (wasm) => { try { worker.postMessage({ wasm }) } catch {} },
+      () => { try { worker.postMessage({ wasm: null }) } catch {} },
+    )
+  } else {
+    try { worker.postMessage({ wasm: null }) } catch {}
+  }
+  return worker
+}
+
 /**
- * The page's side: gives a worker a port to ask for tiles on (where it streams the Bay), answers it, and asks it
- * every second whether it is there: a worker ended without a word (a tab out of memory) is known by its silence.
+ * The page's side: gives a worker the compiled Wasm module immediately, then a port to ask for tiles on (where it
+ * streams the Bay), answers it, and asks it every second whether it is there: a worker ended without a word (a tab
+ * out of memory) is known by its silence.
  */
 export function share(worker: Worker): Worker {
   const { port1, port2 } = new MessageChannel()
   const entry = { port: port1, memory: { bytes: 0 }, owed: false, missed: 0 }
   let ping: ReturnType<typeof setInterval> | null = null
   let terminated = false
+  // Hand down the page's compiled WebAssembly.Module right away when available so workers instantiate immediately
+  // with zero re-fetch and zero re-compile, without waiting for kerbs.bin / bridges.bin / manifest.json.
+  let sentWasm = false
+  const modPromise = defaultCoreModule
+  if (modPromise) {
+    sentWasm = true
+    void modPromise.then(
+      (wasm) => { if (!terminated) worker.postMessage({ wasm }) },
+      () => { if (!terminated) worker.postMessage({ wasm: null }) },
+    )
+  }
   port1.onmessage = async (m: MessageEvent<{ id: number; level: number; key: string } | { memory: number } | { pong: number }>) => {
     entry.owed = false; entry.missed = 0
     if ('pong' in m.data) return
@@ -1081,8 +1793,8 @@ export function share(worker: Worker): Worker {
       try { port1.postMessage({ id, body } satisfies Said) } finally { release() }
     } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
   }
-  const give = (levels: Level[], h: Landmark[], sq: ArrayBuffer | null, kb: ArrayBuffer | null, br: ArrayBuffer | null) =>
-    worker.postMessage({ tiles: port2, levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br }, [port2])
+  const give = (levels: Level[], h: Landmark[], sq: TileBuffer | null, kb: TileBuffer | null, br: TileBuffer | null) =>
+    worker.postMessage({ tiles: port2, ...(sentWasm ? {} : { wasm: null }), levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br }, [port2])
   // Hand levels, landmarks, marked squares, surveyed kerbs and elevated bridges once from the page so workers never duplicate /bay/ fetches (#82, #228).
   // Start the 1 Hz ping watchdog only after `port2` is transferred so slow bootstrap or metadata fetches never kill healthy workers (#330).
   void Promise.all([
@@ -1119,26 +1831,95 @@ export async function memory(): Promise<{ page: number; workers: number[]; tiles
   return { page: opened.reduce((n, c) => n + c.memory.buffer.byteLength, 0), workers: [...sharing.values()].map((s) => s.memory.bytes), tiles: heldTotal }
 }
 
-/** A core from its address, holding the Bay's packs where the page asked for the Bay. */
-export async function open<T>(url: string): Promise<T> {
-  const core = (await WebAssembly.instantiateStreaming(fetch(url), {})).instance.exports as unknown as Core
-  return prepare<T>(core)
+export interface OpenOptions {
+  /** Pre-compiled module to instantiate directly (zero fetch, zero compile). */
+  module?: WebAssembly.Module
+  /** On the page, skip awaiting `kerbs.bin` and `bridges.bin` during `open()`; overlap them with GPU/worker boot and await `surveyReady(core)` before ground queries. */
+  deferSurvey?: boolean
+  /** Force fetching `url` on a worker (e.g. `{ core: url }` hot-swap without a pre-compiled module). */
+  fresh?: boolean
 }
+
+async function instantiateFromUrl(url: string): Promise<Core> {
+  if (owns) {
+    const mod = await compileCore(url)
+    return (await WebAssembly.instantiate(mod, {})).exports as unknown as Core
+  }
+  if (typeof WebAssembly.instantiateStreaming === 'function') {
+    try {
+      return (await WebAssembly.instantiateStreaming(fetch(url), {})).instance.exports as unknown as Core
+    } catch (err) {
+      if (err instanceof TypeError || /mime|wasm|streaming/i.test(String(err))) {
+        const res = await fetch(url)
+        if (!res.ok) throw new Error(`${url}: ${res.status}`)
+        return (await WebAssembly.instantiate(await res.arrayBuffer(), {})).instance.exports as unknown as Core
+      }
+      throw err
+    }
+  }
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`${url}: ${res.status}`)
+  return (await WebAssembly.instantiate(await res.arrayBuffer(), {})).instance.exports as unknown as Core
+}
+
+/** A core from its address (or pre-compiled module), holding the Bay's packs where the page asked for the Bay. */
+export async function open<T>(url: string, opts?: OpenOptions): Promise<T> {
+  let core: Core
+  if (opts?.module) {
+    core = (await WebAssembly.instantiate(opts.module, {})).exports as unknown as Core
+  } else if (!owns && SHARED_WASM && !opts?.fresh) {
+    const mod = await wasmReady
+    core = mod
+      ? (await WebAssembly.instantiate(mod, {})).exports as unknown as Core
+      : await instantiateFromUrl(url)
+  } else {
+    core = await instantiateFromUrl(url)
+  }
+  return prepare<T>(core, opts)
+}
+
+const surveyWait = new WeakMap<object, Promise<void>>()
+/** Resolves once deferred `kerbs.bin` and `bridges.bin` have been ingested into `core` (no-op if already loaded). */
+export const surveyReady = (core: object): Promise<void> => surveyWait.get(core) ?? Promise.resolve()
+
+function applySurvey(core: Core, kerbs: TileBuffer | null, bridges: TileBuffer | null): void {
+  if (!opened.includes(core)) return
+  if (kerbs && core.bay_kerbs) {
+    const at = core.bay_room(kerbs.byteLength)
+    wasmView(Uint8Array, core.memory, at, kerbs.byteLength).set(new Uint8Array(kerbs))
+    if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read')
+  }
+  if (bridges && core.bay_bridges) {
+    const at = core.bay_room(bridges.byteLength)
+    wasmView(Uint8Array, core.memory, at, bridges.byteLength).set(new Uint8Array(bridges))
+    if (core.bay_bridges() < 0) throw new Error('bridges this core does not read')
+  }
+}
+
 /** Has a core just made hold what every core of this world holds before it is asked anything: the Bay begun, its landmarks, the squares its road's marks cover, any squares held whole. */
-export async function prepare<T>(instance: object): Promise<T> {
+export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolean }): Promise<T> {
   const core = instance as Core
   opened.push(core)
   if (STREAM) core.bay_begin()
   // Landmarks by rule (#450, core/src/heroes.rs): every core is told where each stands before it makes a sector.
   // `?heroes=0` leaves them out (as the tiles have the place), for what they cost.
   if (query.get('heroes') === '0') core.bay_landmarks(0)
-  for (const h of await heroes()) { if (h.only === 'night') continue; const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1]); core.bay_hero(h.sort, Math.round(at.x), Math.round(at.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - at.z, toward.x - at.x) * 1e6)) }
+  // Start kerbs.bin + bridges.bin fetches immediately so they overlap heroes/marks, GPU pipelines, and worker spin-up.
+  const kerbsP = surveyedKerbs()
+  const bridgesP = surveyedBridges()
+  const [hList, lines] = await Promise.all([heroes(), markedSquares()])
+  for (const h of hList) { if (h.only === 'night') continue; const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1]); core.bay_hero(h.sort, Math.round(at.x), Math.round(at.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - at.z, toward.x - at.x) * 1e6)) }
   // Which squares the road's marks cover (#450, sf/marks.mjs): there the bake's own paint is not drawn. The marks
   // themselves come later, for the march alone (`marks`).
-  const [lines, kerbs, bridges] = await Promise.all([markedSquares(), surveyedKerbs(), surveyedBridges()])
   if (lines) { const at = core.bay_room(lines.byteLength); wasmView(Uint8Array, core.memory, at, lines.byteLength).set(new Uint8Array(lines)); if (core.bay_marks() < 0) throw new Error('marks this core does not read') }
-  if (kerbs && core.bay_kerbs) { const at = core.bay_room(kerbs.byteLength); wasmView(Uint8Array, core.memory, at, kerbs.byteLength).set(new Uint8Array(kerbs)); if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read') }
-  if (bridges && core.bay_bridges) { const at = core.bay_room(bridges.byteLength); wasmView(Uint8Array, core.memory, at, bridges.byteLength).set(new Uint8Array(bridges)); if (core.bay_bridges() < 0) throw new Error('bridges this core does not read') }
+  if (opts?.deferSurvey && owns) {
+    const pending = Promise.all([kerbsP, bridgesP]).then(([kerbs, bridges]) => { applySurvey(core, kerbs, bridges) })
+    pending.catch(() => {})
+    surveyWait.set(core, pending)
+  } else {
+    const [kerbs, bridges] = await Promise.all([kerbsP, bridgesP])
+    applySurvey(core, kerbs, bridges)
+  }
   for (const name of SQUARES) await take(core, await whole(`${BASE}${name}.bay`))
   return core as unknown as T
 }
@@ -1163,49 +1944,49 @@ export const heroes = () => (landmarks ??= (
  * are counted in frame 10n4250), so a world in another frame asks for none. Where it is missing or cannot be had, what
  * the roads look like for it is said, not left to be noticed.
  */
-const markFile = (name: string, without: string) => (ON && FRAME === '10n4250' ? readTimed(`${BASE}${name}`, (r) => {
+const markFile = (name: string, without: string, timeoutMs = fetchTimeout) => (ON && FRAME === '10n4250' ? readTimed(`${BASE}${name}`, (r) => {
   if (r.ok) return r.arrayBuffer()
   console.error(`no road marks (${BASE}${name}: ${r.status}): ${without}`)
   return null
-}).catch((e: Error) => { console.error(`no road marks (${BASE}${name}: ${e.message}): ${without}`); return null }) : Promise.resolve(null))
+}, timeoutMs).catch((e: Error) => { console.error(`no road marks (${BASE}${name}: ${e.message}): ${without}`); return null }) : Promise.resolve(null))
 /** The squares the marks cover, and no segments (marks-squares.bin, 2.5 KB): what every core needs before it makes a sector. */
-let squaring: Promise<ArrayBuffer | null> | null = null
+let squaring: Promise<TileBuffer | null> | null = null
 // Asked three times, a second apart, before a core goes on without them: a core that missed them keeps the bake's paint
 // under the page's lines in its own sectors.
 const markedSquares = () => (squaring ??= (
   !(ON && FRAME === '10n4250') ? Promise.resolve(null)
-    : typeof LOCAL?.bay?.marksSquares === 'string' ? Promise.resolve(fromBase64(LOCAL.bay.marksSquares))
+    : typeof LOCAL?.bay?.marksSquares === 'string' ? Promise.resolve(toShared(fromBase64(LOCAL.bay.marksSquares)))
       : !owns ? portReady.then(() => (toldSquares !== undefined ? toldSquares : markFile('marks-squares.bin', "this core keeps the bake's 50 cm paint")))
         : (async () => {
           for (let tries = 3; ; tries--) {
             const bytes = await markFile('marks-squares.bin', tries > 1 ? 'asking again' : "this core keeps the bake's 50 cm paint")
-            if (bytes || tries <= 1 || !(ON && FRAME === '10n4250')) return bytes
+            if (bytes || tries <= 1 || !(ON && FRAME === '10n4250')) return toShared(bytes)
             await new Promise((r) => setTimeout(r, 1000))
           }
         })()
 ))
 /** Surveyed kerb polylines (kerbs.bin, sf/kerbs.mjs): loaded once on the page and shared with every core before it makes sectors (#150). */
-let kerbing: Promise<ArrayBuffer | null> | null = null
+let kerbing: Promise<TileBuffer | null> | null = null
 const surveyedKerbs = () => (kerbing ??= (
   !(ON && FRAME === '10n4250') ? Promise.resolve(null)
     : !owns ? portReady.then(() => (toldKerbs !== undefined ? toldKerbs : markFile('kerbs.bin', "sidewalks keep the bake's 50 cm raster")))
       : (async () => {
         for (let tries = 3; ; tries--) {
           const bytes = await markFile('kerbs.bin', tries > 1 ? 'asking again' : "sidewalks keep the bake's 50 cm raster")
-          if (bytes || tries <= 1 || !(ON && FRAME === '10n4250')) return bytes
+          if (bytes || tries <= 1 || !(ON && FRAME === '10n4250')) return toShared(bytes)
           await new Promise((r) => setTimeout(r, 1000))
         }
       })()
 ))
 /** Surveyed elevated bridges, viaducts, ramps and piers (bridges.bin, sf/bridges.mjs): loaded once on the page and shared with every core (#228). */
-let bridging: Promise<ArrayBuffer | null> | null = null
+let bridging: Promise<TileBuffer | null> | null = null
 const surveyedBridges = () => (bridging ??= (
   !(ON && FRAME === '10n4250') ? Promise.resolve(null)
     : !owns ? portReady.then(() => (toldBridges !== undefined ? toldBridges : markFile('bridges.bin', 'elevated highways keep bare-earth DEM')))
       : (async () => {
         for (let tries = 3; ; tries--) {
           const bytes = await markFile('bridges.bin', tries > 1 ? 'asking again' : 'elevated highways keep bare-earth DEM')
-          if (bytes || tries <= 1 || !(ON && FRAME === '10n4250')) return bytes
+          if (bytes || tries <= 1 || !(ON && FRAME === '10n4250')) return toShared(bytes)
           await new Promise((r) => setTimeout(r, 1000))
         }
       })()
@@ -1218,7 +1999,7 @@ const surveyedBridges = () => (bridging ??= (
 export const marks = () => markFile('marks.bin', 'the roads are bare asphalt until they come')
 /** The 3D minimap and road navigation graph (map.bin, sf/map.mjs): fetched lazily once the visitor engages so cold load stays lean. */
 // Use a fresh cache key so an older map without featured markers cannot shadow the updated map.
-export const mapData = () => markFile('map.bin?featured=1', 'the 3D minimap and GPS map are unavailable until loaded')
+export const mapData = () => markFile('map.bin?featured=1', 'the 3D minimap and GPS map are unavailable until loaded', Math.max(fetchTimeout, 30_000))
 /** Neighborhood storefronts, GTA-style parody brands, and civic plazas (places.json, sf/places.mjs): fetched lazily once after first view. */
 let placesCache: Promise<ArrayBuffer | null> | null = null
 export const placesData = () => (placesCache ??= markFile('places.json', 'neighborhood storefronts and plazas are unavailable until loaded').then((buf) => {
@@ -1236,11 +2017,12 @@ async function whole(url: string): Promise<ArrayBuffer | null> {
   if (!answer.ok) throw new Error(`${url}: ${answer.status}`)
   const body = await answer.arrayBuffer()
   extractLamps(url, body)
-  return body
+  extractWires(url, body)
+  return CATENARY_WIRES_ON ? stripWireFixtures(body) : body
 }
 
 /** Has a core take a pack. False where there is none to take: a tile that is all sea. */
-function take(core: Core, body: ArrayBuffer | null): boolean {
+function take(core: Core, body: TileBuffer | null): boolean {
   if (!body || !body.byteLength) return false
   const bytes = new Uint8Array(body)
   // The core's memory moves when it grows: ask for the room first, then look at the memory.
@@ -1250,17 +2032,24 @@ function take(core: Core, body: ArrayBuffer | null): boolean {
   return true
 }
 
-/** Main-thread tile-ingest pacing queue: prevents multiple L0 bay_load() calls from stacking in one animation frame while driving. */
+/** Main-thread tile-ingest pacing queue: runs paced `bay_load()` calls in a post-frame macrotask with >= 16 ms spacing so tile decoding never stacks inside the rAF callback ahead of WebGPU submission. */
+const MAIN_TAKE_MIN_GAP_MS = 16
+const yieldAfterFrame = (): Promise<void> => new Promise<void>((r) => {
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(r, 0))
+  else setTimeout(r, 0)
+})
 let mainTakeChain: Promise<void> = Promise.resolve()
 let lastMainTakeAt = -1e9
-function scheduleMainTake(core: Core, body: ArrayBuffer | null, pace: boolean, stillWanted: () => boolean): Promise<boolean> {
+function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, stillWanted: () => boolean): Promise<boolean> {
   if (!pace || !body || !body.byteLength) return Promise.resolve(stillWanted() ? take(core, body) : false)
   let out = false
   const next = mainTakeChain.then(async () => {
     if (!stillWanted()) return
-    if (performance.now() - lastMainTakeAt < 10) {
-      await new Promise<void>((r) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r()) : setTimeout(r, 0)))
-    }
+    // Always yield past the current/next rAF callback so `bay_load()` executes after `frame()` submits GPU commands.
+    await yieldAfterFrame()
+    if (!stillWanted()) return
+    const wait = MAIN_TAKE_MIN_GAP_MS - (performance.now() - lastMainTakeAt)
+    if (wait > 0) await new Promise<void>((r) => setTimeout(r, Math.ceil(wait)))
     if (!stillWanted()) return
     const t0 = performance.now()
     out = take(core, body)
@@ -1477,6 +2266,7 @@ export const dropped = (core: object) => { const at = opened.indexOf(core as Cor
  */
 export async function hold(o: { pointer: string; read: typeof get; passed?: (url: string, body: ArrayBuffer) => void; heroes: Landmark[]; squares: ArrayBuffer | null; kerbs?: ArrayBuffer | null; bridges?: ArrayBuffer | null; taken?: (core: object, x0: number, z0: number, size: number) => void; most?: number }): Promise<Source> {
   get = o.read; passed = o.passed ?? passed; owns = true; taken = o.taken ?? taken; most = o.most ?? most
+  verifiedTiles.clear()
   asked = '1'; STREAM = true; ON = true
   Object.assign(HOLD, { keep: [Infinity, Infinity, Infinity], pageKeep: [Infinity, Infinity, Infinity], bytes: 0 })
   // A tile is asked for once, and one that does not come rests before it is asked for again (longer each time): the
@@ -1559,11 +2349,26 @@ export function forgetFar<T extends { box: readonly [number, number, number, num
   }
 }
 
+/** The road a feature names for a while in place of the nearest way (`nameRoad`), and the label's repaint. */
+let namedRoad: string | null = null
+let repaintWhere: (() => void) | null = null
+/**
+ * Names the road in the place's label bottom left until called with null (the intro's chase, #712: the map's ways
+ * have no deck or carriageway, so on the elevated I-80 the nearest way is a street under it, and on 101 South it is
+ * the northbound side). The name replaces the whole line, the nearest address too, and is shown at once.
+ */
+export function nameRoad(name: string | null): void {
+  const next = name?.trim() || null
+  if (next === namedRoad) return
+  namedRoad = next
+  repaintWhere?.()
+}
+
 /**
  * Where one is, said as a map would: the street underfoot and the nearest address, bottom left, with whose data the
  * place is made from. `at` is the eye's place in cells. Nothing here says who lives anywhere: the data does not.
  */
-export async function whereabouts(at: () => [number, number], /** Whose else the place is made from (the far model's, far.ts). */ more: readonly string[] = [], /** Who shows the credits instead of the line under the street's name (first.ts): given each, said once. */ said?: (credits: string[]) => void): Promise<void> {
+export async function whereabouts(at: () => [number, number], /** Whose else the place is made from (the far model's, far.ts). */ more: readonly string[] = [], /** Who shows the credits instead of the line under the street's name (first.ts): given each, said once. */ said?: (credits: string[]) => void, /** Optional gate (e.g. `nearPicture`) to defer `names-*.pack` fetches until after first picture. */ ready?: Promise<void>): Promise<void> {
   const src = STREAM ? await where() : null
   const entries = (src ? src.names : SQUARES.map((square) => ({ square, url: `${BASE}${square}.json` }))).map((e) => ({ ...e, box: squareBox(e.square) }))
   const label = document.createElement('div')
@@ -1591,20 +2396,28 @@ export async function whereabouts(at: () => [number, number], /** Whose else the
     }
     return coming
   }
+  // Who the place is made from: the release's credits where there is one (they name every source in it, already in
+  // manifest.json with zero extra fetches), else the initial square's and the planet's; with `more`, each said once.
+  const credits = src?.credits ?? null
+  if (credits) {
+    const each = [...new Set([...credits, ...more])].filter(Boolean)
+    if (said) said(each); else credit.textContent = each.join('; ')
+  }
+  if (ready) await ready
   const initial = at()
   const firstBatch = ensure(initial[0], initial[1])
-  // Who the place is made from: the release's credits where there is one (they name every source in it), else the
-  // initial square's and the planet's; with whose else the place is made from (`more`), each said once.
-  const credits = src?.credits ?? null
-  if (!credits && firstBatch.length) await Promise.all(firstBatch)
-  const fallbackCredits = credits ?? [...[...loaded.values()].map((s) => s.data.credit), ...(STREAM ? ['© OpenStreetMap contributors, Overture Maps Foundation; terrain: Mapterhorn'] : [])]
-  // (Whole, as written: first.ts cuts them where a "; " stands outside brackets, credits.ts.)
-  const each = [...new Set([...fallbackCredits, ...more])].filter(Boolean)
-  if (said) said(each); else credit.textContent = each.join('; ')
+  if (!credits) {
+    if (firstBatch.length) await Promise.all(firstBatch)
+    const fallbackCredits = [...[...loaded.values()].map((s) => s.data.credit), ...(STREAM ? ['© OpenStreetMap contributors, Overture Maps Foundation; terrain: Mapterhorn'] : [])]
+    // (Whole, as written: first.ts cuts them where a "; " stands outside brackets, credits.ts.)
+    const each = [...new Set([...fallbackCredits, ...more])].filter(Boolean)
+    if (said) said(each); else credit.textContent = each.join('; ')
+  }
   const update = () => {
     const [x, z] = at()
     ensure(x, z)
     forgetFar(loaded, x, z, (square, url) => { asked.delete(square); namedCache.delete(url) }, entries)
+    if (namedRoad !== null) { if (line.textContent !== namedRoad) line.textContent = namedRoad; return }
     let street = '', least = 400 ** 2
     let address: Names['addresses'][number] | null = null, best = 300 ** 2
     for (const s of loaded.values()) {
@@ -1622,6 +2435,7 @@ export async function whereabouts(at: () => [number, number], /** Whose else the
     const neat = (s: string) => s.replace(/\b0?(\d+)(St|Nd|Rd|Th)\b/g, (_, n: string, suf: string) => n + suf.toLowerCase())
     line.textContent = [street, address ? `${address[2]} ${address[3]}` : ''].filter(Boolean).map(neat).join(' · ')
   }
+  repaintWhere = update
   void Promise.all(firstBatch).then(update)
   setInterval(update, 500)
 }

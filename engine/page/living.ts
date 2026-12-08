@@ -12,6 +12,7 @@ import { BUDGET, DEVICE } from './bay.ts'
 import { cockpit, type CockpitState } from './cockpit.ts'
 import { ENGINE_FIRE, engineLevel, VehicleDeformation, type CrashWheel, type DeformState } from './deform.ts'
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
+import { emitEmergencyFlashers } from './traffic-ai.ts'
 import { driveTouch, type DriveTouch } from './drive-touch.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
@@ -22,7 +23,8 @@ import type { Born, Placed, SkinClip, Struck, Told } from './told.ts'
 import type { Link } from './link.ts'
 import type { Things } from './things.ts'
 import { decodeSurface } from './fine.ts'
-import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, stripTyres, type WheelProfile } from './wheels.ts'
+import { clearVehicleSteer, setVehicleSteer } from './wheels.ts'
+import { carveWheelWells, rollsOnCarWheels, stripTyres, type WheelProfile } from './wheel-carve.ts'
 import { outsideAir, sculptCoupe } from './car-sculpt.ts'
 import {
   CUT_CAPSULE,
@@ -106,7 +108,7 @@ export interface Controls {
  * the body's own cells from the body's low corner (it may be fractional); `cells` are kinds laid
  * `cells[(y * d + z) * w + x]`, as base64 of the 16-bit kinds when a string.
  */
-export interface Fine { size: [number, number, number]; per: number; low: [number, number, number]; cells: string | Uint16Array; /** Its detail atlas (pieces.ts `Pieces.detail`'s answer), on its outside look. */ detail?: number; /** Baked true-surface corner words (`encodeSurface` base64 or flat `[corner_idx, word]` pairs, #262). */ surface?: string | Uint32Array }
+export interface Fine { size: [number, number, number]; per: number; low: [number, number, number]; cells: string | Uint16Array; /** Its detail atlas (pieces.ts `Pieces.detail`'s answer), on its outside look. */ detail?: number; /** Baked true-surface corner words (`encodeSurface` base64 or flat `[corner_idx, word]` pairs, #262). */ surface?: string | Uint32Array; /** Wheel-well profile when `cells` and `surface` were already carved off-thread (`streetfaces.ts`, #731). */ wheelProfile?: WheelProfile; /** Uncarved cells token for `o.look({ fallback })` when `cells` was already carved off-thread (`streetfaces.ts`, #731). */ carvedFallback?: Uint16Array }
 /** A part of a look as a shared world's record says it: its cells are fetched by `kept`, so a record of a car stays small. */
 export interface FineKept { size: [number, number, number]; per: number; low: [number, number, number]; kept: string }
 /** A look's cells as kinds, or null if they are not as many as its size says. */
@@ -249,6 +251,82 @@ export interface Making {
   /** Where its riders sit, and the driver's eye, in its own cells from its low corner (as `Controls` has them). */ seats?: [number, number, number][]; eye?: [number, number, number]
   /** The same when it is drawn as its own cells, cut (#332), if not where its look has them. */ bare?: Bare
   /** True only for ambient street traffic or parked cars woken by street.ts (eligible for tier vehicle caps); kept, summoned, and owned vehicles omit this and are never auto-retired (#255). */ ambient?: boolean
+  /** True when the vehicle is parked / engine off (running DRLs and tail lamps off); defaults to true for driveable vehicles until mounted unless explicitly false (workbench / AI traffic). */ parked?: boolean
+  /** True when a patrol vehicle's emergency lightbar strobes are active; defaults to false until mounted or explicitly enabled. */ strobes?: boolean
+}
+/**
+ * Whether `living.ts` should project dynamic police emergency flasher point lights for a living vehicle:
+ * only when the player is actively driving a live patrol car wearing its patrol livery (`liveryOn`)
+ * with its emergency strobes enabled (`strobesOn`).
+ * Civilian Caliber Interceptors (`liveryOn === false`) and parked patrol cars (`!isRiding`) stay dark;
+ * AI-driven emergency vehicles emit their own flashers in `street.ts`.
+ */
+export function shouldEmitPatrolFlashers(isRiding: boolean, alive: boolean, liveryOn: boolean | undefined, strobesOn = true): boolean {
+  return isRiding && alive && Boolean(liveryOn) && Boolean(strobesOn)
+}
+/** Hold duration (seconds) that distinguishes a horn hold from a quick click on a police car. */
+export const POLICE_HONK_HOLD_S = 0.25
+/** Per-ride state for police car honk/siren/lightbar controls. */
+export interface PoliceHornSirenState {
+  sirenOn: boolean
+  sirenYelp: boolean
+  hornOn: boolean
+  honkWas: boolean
+  honkHeldS: number
+  holdTriggered: boolean
+}
+/** Initial police honk/siren state (siren, fast yelp, and horn all off). */
+export const createPoliceHornSirenState = (): PoliceHornSirenState => ({
+  sirenOn: false, sirenYelp: false, hornOn: false, honkWas: false, honkHeldS: 0, holdTriggered: false,
+})
+/**
+ * Advances police car honk/siren/lightbar controls for one frame:
+ * - Click honk (< 0.25 s): toggles wailing siren & flashing lights on/off.
+ * - Hold honk (>= 0.25 s) with sirens on: enables fast siren (yelp) while held, returning to wail on release.
+ * - Hold honk (>= 0.25 s) with sirens off: sounds the police car horn while held.
+ * Non-police vehicles pass `wantHorn` straight through to `hornOn`.
+ */
+export function stepPoliceHornSiren(s: PoliceHornSirenState, isPolice: boolean, wantHorn: boolean, dt: number): PoliceHornSirenState {
+  if (!isPolice) {
+    s.sirenOn = false; s.sirenYelp = false; s.hornOn = wantHorn
+    s.honkWas = wantHorn; s.honkHeldS = 0; s.holdTriggered = false
+    return s
+  }
+  if (wantHorn) {
+    if (!s.honkWas) {
+      s.honkHeldS = 0
+      s.holdTriggered = false
+    } else {
+      s.honkHeldS += Math.max(0, dt)
+      if (!s.holdTriggered && s.honkHeldS >= POLICE_HONK_HOLD_S) {
+        s.holdTriggered = true
+        if (s.sirenOn) {
+          s.sirenYelp = true
+          s.hornOn = false
+        } else {
+          s.hornOn = true
+        }
+      }
+    }
+  } else {
+    if (s.honkWas) {
+      if (!s.holdTriggered) {
+        s.sirenOn = !s.sirenOn
+        s.sirenYelp = false
+        s.hornOn = false
+      } else {
+        s.hornOn = false
+        s.sirenYelp = false
+      }
+    } else {
+      s.hornOn = false
+      s.sirenYelp = false
+    }
+    s.honkHeldS = 0
+    s.holdTriggered = false
+  }
+  s.honkWas = wantHorn
+  return s
 }
 /** What a thing was asked to do and was measured doing (its record's `facts`, make/alive.mjs): names of numbers. */
 export interface Facts { asked?: Record<string, number>; measured?: Record<string, number> }
@@ -290,8 +368,23 @@ export interface DriveTune {
   chaseSpring: number
   /** Degrees added to the chase eye's field of view. */
   chaseFov: number
+  /** Multiplies how far behind the car the chase eye sits. */
+  chaseDistance: number
+  /** Metres added to the chase eye's height above the car. */
+  chaseHeight: number
+  /** Degrees added to the chase eye's base pitch. */
+  chasePitch: number
 }
-export const DEFAULT_DRIVE_TUNE: Readonly<DriveTune> = { tireGrip: 1, driftBias: 0, steerCurve: 1, chaseSpring: 1, chaseFov: 0 }
+export const DEFAULT_DRIVE_TUNE: Readonly<DriveTune> = {
+  tireGrip: 1,
+  driftBias: 0,
+  steerCurve: 1,
+  chaseSpring: 1,
+  chaseFov: 0,
+  chaseDistance: 1,
+  chaseHeight: 0,
+  chasePitch: 0,
+}
 
 /** The steering input shaped by the tuner's curve: `sign(turn) * |turn|^curve`. */
 export const curveSteer = (turn: number, curve: number): number =>
@@ -350,9 +443,10 @@ export interface Living {
    * Drives a car along a line itself (#712, core bodies/pilot.rs), stepped with the physics: `line` x, z pairs in the
    * world's cells (null keeps the line it has), held `offset` cells right of it at `speed` cells a second. What its
    * rider's keys and pad say is not heard meanwhile. `off` takes the pilot away: the car is the rider's again, as it
-   * moves. On this page's own solver only (false in a shared world).
+   * moves. On this page's own solver only (false in a shared world). `follow`: hold `gap` cells behind thing `lead`
+   * along the line instead (core pilot.rs `Follow`), `speed` then a cap; null stops following.
    */
-  pilot(thing: Thing, line: Float32Array | null, offset: number, speed: number): boolean
+  pilot(thing: Thing, line: Float32Array | null, offset: number, speed: number, follow?: { lead: Thing; gap: number } | null): boolean
   /** Takes the pilot off a car (`pilot`): from the next step it does what its rider says. */
   unpilot(thing: Thing): void
   readonly things: Thing[]
@@ -721,7 +815,8 @@ export function living(o: {
     drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: Powertrain; car?: string } | null): void
     event(kind: 'door' | 'start' | 'shift' | 'pop' | 'thump' | 'exit', force?: number, powertrain?: Powertrain): void
     horn(on: boolean, powertrain?: Powertrain): void
-    radio?(action: 'cycle' | 'next' | 'prev' | 'open' | 'enter' | 'exit'): void
+    siren?(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null): void
+    radio?(action: 'cycle' | 'next' | 'prev' | 'open' | 'enter' | 'exit', car?: { carId?: number; ambient?: boolean }): void
   }
 }): Living {
   const M = 10
@@ -764,14 +859,21 @@ export function living(o: {
     lens: o.lens ? (fovAdd, rollAdd, energy, driftBlur = 0) => o.lens!(fovAdd + boostFovPunch, inside ? seatRoll : rollAdd, Math.min(1, energy + boostEnergyPunch), driftBlur) : undefined,
   })
   let prevAt: [number, number, number] | null = null, velSm: [number, number, number] = [0, 0, 0], prevFwd = 0
+  const prevAtScratch: [number, number, number] = [0, 0, 0]
+  const AXES_3 = ['go', 'turn', 'rise'] as const
+  const GEAR_RATIOS = [0, 0.21, 0.36, 0.52, 0.69, 0.85, 1.06] as const
+  const brokeSetScratch = new Set<number>()
+  const selfSkinClipsScratch = new Map<number, SkinClip>()
+  const preTickSkinsScratch = new Map<number, { kinds: Uint16Array; surface?: Uint32Array }>()
   const air: Air = { up: false, fall: 0 }
-  let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, wasThrottle = 0, wasDrifting = false, hornOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
+  let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, wasThrottle = 0, wasDrifting = false, hornOn = false, sirenAudioOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
+  const policeHornSiren = createPoliceHornSirenState()
   let lightMode: 'auto' | 'off' | 'low' | 'high' = 'auto'
   const lampState: [number, number, number, number] = [0, 0, 0, 0]
   let telemetryNow: { kmh: number; gear: number; rpm: number; slip: number; drifting: boolean; cam: DriveCamMode; fovAdd: number; boost: number; boosting: boolean; burnout: number; surface: 'paved' | 'wet' | 'offroad' } | null = null
   let wheelDriveNow: Living['wheelDrive'] = null
   // What was last said to the thing ridden and when, where the thing faced, and what is asked once (a roll, a jump, getting off).
-  let said = '', since = 0, facing = 0, once: 'roll' | 'jump' | 'leave' | undefined
+  let saidGo = NaN, saidTurn = NaN, saidRise = NaN, saidBoost = -1, since = 0, facing = 0, once: 'roll' | 'jump' | 'leave' | undefined
   let cue: { thing: Thing; remove(): void } | null = null, leave: (() => void) | null = null
   // A phone has no keys: the cue is touched to get on, the left thumb's stick drives, and what a scheme's other
   // keys do is a column of keys while riding (held ones for up and down, touched ones for what is done once). They
@@ -833,6 +935,8 @@ export function living(o: {
     telemetryNow = null
     wheelDriveNow = null
     if (hornOn) { hornOn = false; o.audio?.horn(false) }
+    if (sirenAudioOn) { sirenAudioOn = false; o.audio?.siren?.(null) }
+    Object.assign(policeHornSiren, createPoliceHornSirenState())
     held.rise = 0; held.horn = false
     touch.release()
     lastNote = ''; dhNote.hidden = true
@@ -1037,7 +1141,6 @@ export function living(o: {
   const glassCache = new WeakMap<Uint16Array, Int16Array>()
   const filledCache = new WeakMap<Uint16Array, number>()
   const facesCache = new WeakMap<Uint16Array, number>()
-  const carvedCache = new WeakMap<Uint16Array, ReturnType<typeof carveWheelWells>>()
   /** A mesh car's look without its tyres (`stripTyres`), one per look, so `carveWheelWells`' own cache (keyed by
    * the array it is given) is hit for every car of one look. */
   const stripped = new WeakMap<Uint16Array, Uint16Array>()
@@ -1273,12 +1376,14 @@ export function living(o: {
     if (o.refitLook) {
       o.refitLook(current, newKinds, newSize, newSurface)
     } else if (o.look) {
-      const next = o.look(newKinds, newSize, { smooth: true, surface: newSurface })
+      const next = o.look(newKinds, newSize, { smooth: current.skin !== undefined, surface: newSurface })
       next.born.com = [0, 0, 0]
       next.pos = [...current.pos] as [number, number, number]
       next.rot = [...current.rot] as [number, number, number, number]
       next.cell = current.cell
       next.lamps = current.lamps
+      next.parked = current.parked
+      next.strobes = current.strobes
       next.detail = current.detail
       next.deform = current.deform
       next.cracks = current.cracks
@@ -1412,7 +1517,7 @@ export function living(o: {
       repairLook(thing)
     }
   }
-  const wear = (thing: Thing, parts: { kinds: Uint16Array; size: [number, number, number]; per: number; low: [number, number, number]; detail?: number; surface?: string | Uint32Array }[]) => {
+  const wear = (thing: Thing, parts: { kinds: Uint16Array; size: [number, number, number]; per: number; low: [number, number, number]; detail?: number; surface?: string | Uint32Array; wheelProfile?: WheelProfile; carvedFallback?: Uint16Array }[]) => {
     if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || isCarved(thing) || !parts.length) return
     // Within what a look may be, counted before any of it is made into faces: its parts' boxes, and their exposed faces.
     let faces = 0
@@ -1426,18 +1531,23 @@ export function living(o: {
       // High-resolution interior cabin parts (i > 0 && per > 4, the kept cars' 1.25 cm seats and dash) need no wheel-well
       // carving; they are drawn smooth as the outside is (sf/cabin.mjs makes them solids for it, #257), but not pictured.
       const interior = i > 0 && f.per > 4
-      const decodedRawSurface = typeof f.surface === 'string'
       const carving = carveWheels && !interior
-      // A car of a model and paint already worn: its carve is kept (wheels.ts) and so is its carved surface.
-      const kept = carving && f.surface ? carvedSurfaces.get(f.kinds)?.get(f.surface) : undefined
-      const rawSurface = kept !== undefined ? (decodedRawSurface ? undefined : f.surface as Uint32Array) : f.surface ? (decodedRawSurface ? decodeSurface(f.surface as string) : f.surface as Uint32Array) : undefined
+      const preCarved = carving && f.wheelProfile !== undefined
+      const decodedRawSurface = !preCarved && typeof f.surface === 'string'
+      // A car of a model and paint already worn: its carve is kept (wheel-carve.ts) and so is its carved surface.
+      const kept = carving && !preCarved && f.surface ? carvedSurfaces.get(f.kinds)?.get(f.surface) : undefined
+      const rawSurface = preCarved
+        ? (typeof f.surface === 'string' ? undefined : f.surface as Uint32Array | undefined)
+        : kept !== undefined ? (decodedRawSurface ? undefined : f.surface as Uint32Array)
+        : f.surface ? (decodedRawSurface ? decodeSurface(f.surface as string) : f.surface as Uint32Array) : undefined
       // A mesh car's looks carry tyres for the street and the garage (sf/bake-mesh.mjs `fillTyres`, #584); awake, its
       // wheels are drawn by the wheel pass in the same cylinders, so its look is carved from a copy without them.
       const heroFeet = thing.hero?.wheels
-      const uncarved = carving && heroFeet && heroFeet.feet.length === thing.motor.feet.length
+      const uncarved = carving && !preCarved && heroFeet && heroFeet.feet.length === thing.motor.feet.length
         ? strippedTyres(f.kinds, f.size, f.per, f.low, thing.motor, heroFeet) : f.kinds
-      let carved = carving ? carveWheelWells(uncarved, f.size, f.per, f.low, thing.motor, thing.size, kept !== undefined ? null : rawSurface) : null
-      if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
+      let carved = carving && !preCarved ? carveWheelWells(uncarved, f.size, f.per, f.low, thing.motor, thing.size, kept !== undefined ? null : rawSurface) : null
+      if (preCarved && !thing.wheelProfile) thing.wheelProfile = f.wheelProfile
+      else if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
       if (carved && f.surface && kept === undefined) {
         let bySource = carvedSurfaces.get(f.kinds)
         if (!bySource) carvedSurfaces.set(f.kinds, (bySource = new Map()))
@@ -1447,7 +1557,7 @@ export function living(o: {
       const surface = carved ? (kept !== undefined ? kept ?? undefined : carved.surface) : rawSurface
       let piece: Piece
       try {
-        piece = o.look!(kinds, f.size, { smooth: true, fallback: carved ? f.kinds : undefined, surface })
+        piece = o.look!(kinds, f.size, { smooth: true, fallback: f.carvedFallback ?? (carved ? f.kinds : undefined), surface })
       } finally {
         if (decodedRawSurface && rawSurface) releaseBuffer(rawSurface.buffer)
         // (A carved surface is kept for the next car of this model and paint: never let go here.)
@@ -1457,7 +1567,11 @@ export function living(o: {
       piece.born.com = [0, 0, 0]
       piece.cell = 0
       // Keep unmounted/woken parked vehicle lamps explicitly off (lampAxis = front + 1) so pieces.ts never lights them as generic lamps.
-      if ((thing.controls ?? 'drive') === 'drive') piece.lamps = [0, 0, 0, thing.motor.front + 1]
+      if ((thing.controls ?? 'drive') === 'drive') {
+        piece.lamps = [0, 0, 0, thing.motor.front + 1]
+        piece.parked = thing === riding ? false : (thing.parked ?? true)
+        piece.strobes = thing === riding ? (Boolean(piece.hero?.liveryOn) && policeHornSiren.sirenOn) : (thing.strobes ?? false)
+      }
       // Its detail atlas: four of its texels to a cell of 2.5 cm, so sixteen over this look's cells to the 10 cm.
       if (f.detail && !interior) piece.detail = f.detail + Math.round(16 / f.per)
       if (i === 0 && !interior) {
@@ -1470,7 +1584,7 @@ export function living(o: {
           ...(decodedRawSurface ? { surfaceB64: f.surface as string } : rawSurface ? { surfaceRef: rawSurface } : {}),
           carveWheels,
           motor: thing.motor,
-          wheelProfile: carved?.profile ?? thing.wheelProfile,
+          wheelProfile: f.wheelProfile ?? carved?.profile ?? thing.wheelProfile,
           thingLow: [thing.low[0], thing.low[1], thing.low[2]],
           coarseSize: [thing.size[0], thing.size[1], thing.size[2]],
           front: (thing.motor.front & 3) as VehicleFront,
@@ -1691,8 +1805,12 @@ export function living(o: {
       // Its own cells are not drawn while it wears a look; broken, its pieces are drawn as they are.
       if (body) body.cell = 0
       const farInterior = body && thing !== riding && ((body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2) > 120 * 120
+      const driveable = (thing.controls ?? 'drive') === 'drive'
+      const isParked = driveable ? (thing === riding ? false : (thing.parked ?? true)) : undefined
+      const strobesOn = driveable ? (thing === riding ? (Boolean(worn[0]?.piece.hero?.liveryOn) && policeHornSiren.sirenOn) : (thing.strobes ?? false)) : undefined
       for (let i = 0; i < worn.length; i++) {
         const w = worn[i]
+        if (driveable) { w.piece.parked = isParked; w.piece.strobes = strobesOn }
         if (thing.lookHeld || (i > 0 && w.per > 4 && farInterior)) { w.piece.cell = 0; continue }
         const at = body && placeOf(thing, w.low)
         if (at && body) { w.piece.pos = at; w.piece.rot = body.rot; w.piece.cell = 1 / w.per } else w.piece.cell = 0
@@ -1882,10 +2000,17 @@ export function living(o: {
       if (at) { const off = offAt(riding, at); o.pose.x = off[0]; o.pose.y = off[1]; o.pose.z = off[2] }
     }
     const was = riding
-    if (was && was !== thing) setLamps(was, (was.controls ?? 'drive') === 'drive' ? [0, 0, 0, was.motor.front + 1] : undefined)
+    if (was && was !== thing) {
+      if ((was.controls ?? 'drive') === 'drive') { was.parked = true; was.strobes = false }
+      setLamps(was, (was.controls ?? 'drive') === 'drive' ? [0, 0, 0, was.motor.front + 1] : undefined)
+    }
     view(false)
     riding = thing?.alive ? thing : null
-    said = ''
+    if (riding && (riding.controls ?? 'drive') === 'drive') {
+      riding.parked = false
+      riding.strobes = false
+    }
+    saidGo = NaN; saidTurn = NaN; saidRise = NaN; saidBoost = -1
     resetDriveState()
     // The world is told who rides what, and a body on foot is taken up or set down.
     if (was !== riding) {
@@ -1919,7 +2044,7 @@ export function living(o: {
       if (isDrive && was !== riding) {
         const mounted = riding
         const pt = powertrainOf(mounted)
-        if (pt !== 'scooter') o.audio?.radio?.('enter')
+        if (pt !== 'scooter') o.audio?.radio?.('enter', { carId: mounted.id, ambient: !!mounted.ambient })
         o.audio?.event('door', 0.72, pt)
         setTimeout(() => { if (riding === mounted) o.audio?.event('start', 0.85, pt) }, pt === 'scooter' ? 40 : 140)
       }
@@ -1927,14 +2052,14 @@ export function living(o: {
     // The card says the keys: by touch the keys are there to be touched instead (on a phone it lay under Credits and Back).
     refreshCard = () => {
       const seatRow: readonly (readonly [string, string])[] = offered() ? [['V', inside ? `back to ${DRIVE_CAM_LABELS[outside]}` : 'look from the seat']] : []
-      const extraRows: readonly (readonly [string, string])[] = isDrive ? [['Shift', 'boost'], ['C', `camera · ${cam.label}`], ...seatRow, ['X', 'look back'], ['L', 'lights'], ['H', 'horn'], ['N', 'radio station'], ['R', 'playlists'], ['F', 'repair']] : seatRow
+      const extraRows: readonly (readonly [string, string])[] = isDrive ? [['Shift', 'boost'], ['C', `camera · ${cam.label}`], ...seatRow, ['X', 'look back'], ['L', 'lights'], ['H', 'horn'], ['Q', 'radio'], ['F', 'repair']] : seatRow
       o.hud.card(riding && scheme && !coarse.matches ? { title: riding.name, note: riding.facts, rows: [...scheme.lines.filter((l) => l.once !== 'leave').map((line) => [line.shown, line.does] as const), ...extraRows, ...scheme.lines.filter((l) => l.once === 'leave').map((line) => [line.shown, line.does] as const)] } : null)
     }
     refreshCard()
     // Riding is a mode of its own: the keys and the look are the thing's, and the keys that are pressed once are taken here.
     leave?.()
     reach(false)
-    leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (code === 'KeyV') { if (!offered()) return true; view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && code === 'KeyC') { nextView(); return true } if (isDrive && code === 'KeyL') { if (!e?.repeat) cycleLights(); return true } if (isDrive && code === 'KeyN') { if (!e?.repeat) o.audio?.radio?.(e?.shiftKey ? 'open' : 'cycle'); return true } if (isDrive && code === 'KeyR') { if (!e?.repeat) o.audio?.radio?.('open'); return true } if (isDrive && code === 'Period') { if (!e?.repeat) o.audio?.radio?.('next'); return true } if (isDrive && code === 'Comma') { if (!e?.repeat) o.audio?.radio?.('prev'); return true } if (isDrive && code === 'KeyF') { if (!e?.repeat) repairByHand(); return true } if (isDrive && (code === 'KeyX' || code === 'KeyH')) return true; const line = scheme.lines.find((l) => l.once && l.keys[0] === code); if (line) once = line.once; return !!line } }) : null
+    leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (code === 'KeyV') { if (!offered()) return true; view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && code === 'KeyC') { nextView(); return true } if (isDrive && code === 'KeyL') { if (!e?.repeat) cycleLights(); return true } if (isDrive && code === 'KeyQ') { if (!e?.repeat) o.audio?.radio?.('open'); return true } if (isDrive && code === 'Period') { if (!e?.repeat) o.audio?.radio?.('next'); return true } if (isDrive && code === 'Comma') { if (!e?.repeat) o.audio?.radio?.('prev'); return true } if (isDrive && code === 'KeyF') { if (!e?.repeat) repairByHand(); return true } if (isDrive && (code === 'KeyX' || code === 'KeyH')) return true; const line = scheme.lines.find((l) => l.once && l.keys[0] === code); if (line) once = line.once; return !!line } }) : null
     once = undefined
     showButtons(scheme || null)
   }
@@ -2010,9 +2135,9 @@ export function living(o: {
     }),
     drive: tell,
     kick(thing, speed) { if (o.world) return; o.send({ kick: { id: thing.id, speed: [speed[0], speed[1], speed[2]] } }); o.wake() },
-    pilot(thing, line, offset, speed) {
+    pilot(thing, line, offset, speed, follow) {
       if (o.world || !thing.alive) return false
-      o.send({ pilot: { id: thing.id, ...(line ? { line } : {}), offset, speed: Math.max(0, speed) } })
+      o.send({ pilot: { id: thing.id, ...(line ? { line } : {}), offset, speed: Math.max(0, speed), ...(follow !== undefined ? { follow: follow ? { lead: follow.lead.id, gap: follow.gap } : null } : {}) } })
       o.wake()
       return true
     },
@@ -2073,11 +2198,18 @@ export function living(o: {
       for (const w of waiting.splice(0)) w.done({ ...w.making, id: 0, alive: false })
     },
     heard(answer, told) {
-      const brokeSet = new Set(told.broke)
-      const clips = told.skinClips ?? []
-      const selfSkinClips = new Map<number, SkinClip>()
-      for (const clip of clips) {
-        if (clip.childId === clip.parentId && origSkins.has(clip.parentId)) selfSkinClips.set(clip.childId, clip)
+      const brokeSet = brokeSetScratch
+      brokeSet.clear()
+      for (let i = 0; i < told.broke.length; i++) brokeSet.add(told.broke[i])
+      const clips = told.skinClips
+      const hasClips = Boolean(clips && clips.length > 0)
+      const selfSkinClips = selfSkinClipsScratch
+      if (selfSkinClips.size) selfSkinClips.clear()
+      if (hasClips && clips) {
+        for (let i = 0; i < clips.length; i++) {
+          const clip = clips[i]
+          if (clip.childId === clip.parentId && origSkins.has(clip.parentId)) selfSkinClips.set(clip.childId, clip)
+        }
       }
       // A thing cut and living on is born again under its own id, told as carved (#332): drawn on, its fine look
       // stays mounted and is clipped locally via SKIN_CLIP (#584) when origSkins has the parent's skin, falling back
@@ -2129,7 +2261,11 @@ export function living(o: {
               maybePruneOrigSkin(victim.id)
             }
             things.push(thing)
-            const parts = (m.fine ?? []).flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail, surface: f.surface }] : [] })
+            const toWearParts = (fine: readonly Fine[]) => fine.flatMap((f) => {
+              const kinds = kindsOf(f)
+              return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail, surface: f.surface, ...(f.wheelProfile ? { wheelProfile: f.wheelProfile } : {}), ...(f.carvedFallback ? { carvedFallback: f.carvedFallback } : {}) }] : []
+            })
+            const parts = toWearParts(m.fine ?? [])
             if (parts.length) wear(thing, parts)
             else if (m.finePending) {
               void m.finePending.then((fine) => {
@@ -2137,7 +2273,7 @@ export function living(o: {
                 thing.finePending = undefined
                 if (!fine?.length || isCarved(thing)) { pendingDents.delete(thing); return }
                 thing.fine = fine
-                wear(thing, fine.flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail, surface: f.surface }] : [] }))
+                wear(thing, toWearParts(fine))
               }, () => {
                 thing.finePending = undefined
                 pendingDents.delete(thing)
@@ -2152,15 +2288,16 @@ export function living(o: {
       // Process fine-skin clips / breakaway panels / charred wreck hulks BEFORE `told.broke` clears parent `looks`/`dents` (#584).
       // Capture pre-tick parent skin references before `childId === parentId` clips mutate `w.kinds` so split islands
       // (cutKind <= 3) in the same batch still extract their voxels while preserving earlier ticks' panel/glass loss.
-      const preTickSkins = new Map<number, { kinds: Uint16Array; surface?: Uint32Array }>()
-      for (const clip of clips) {
+      const preTickSkins = preTickSkinsScratch
+      if (preTickSkins.size) preTickSkins.clear()
+      if (hasClips && clips) for (const clip of clips) {
         if (clip.childId !== clip.parentId && clip.cutKind <= 3 && !preTickSkins.has(clip.parentId)) {
           const pt = things.find((t) => t.id === clip.parentId)
           const pw = pt && looks.get(pt)?.[0]
           if (pw) preTickSkins.set(clip.parentId, { kinds: pw.kinds, surface: ensureWornSurface(clip.parentId, pw) })
         }
       }
-      for (const clip of clips) {
+      if (hasClips && clips) for (const clip of clips) {
         const orig = origSkins.get(clip.parentId)
         if (!orig || !o.look) continue
         const shift = fineShiftOf(orig, clip.parentId)
@@ -2581,14 +2718,30 @@ export function living(o: {
       if (riding && riding.alive && (riding.controls ?? 'drive') === 'drive') {
         emitFor(riding, lampState[2], lampState[0], lampState[1], telemetryNow?.boosting ? 1 : 0, true)
       }
-      // Also project real headlight cones & brake-light road glow for unmounted vehicles whose piece lamps are explicitly lit (e.g. workbench night scenarios).
+      // Also project real headlight cones, brake-light road glow, and police emergency strobes for all living vehicles.
       for (const car of things) {
-        if (car === riding || !car.alive || (car.controls ?? 'drive') !== 'drive') continue
+        if (!car.alive || (car.controls ?? 'drive') !== 'drive') continue
         const p = looks.get(car)?.[0]?.piece ?? o.piece(car.id)
-        const lamps = p?.lamps
-        if (!lamps) continue
-        if (lamps[2] > 0.05 || lamps[0] > 0.05 || lamps[1] > 0.05) {
-          emitFor(car, lamps[2], lamps[0], lamps[1], 0, true)
+        if (car !== riding) {
+          const lamps = p?.lamps
+          if (lamps && (lamps[2] > 0.05 || lamps[0] > 0.05 || lamps[1] > 0.05)) {
+            emitFor(car, lamps[2], lamps[0], lamps[1], 0, true)
+          }
+        }
+        // Only an active patrol car (wearing its patrol livery, driven by the player) emits roof/body strobes here;
+        // civilian Caliber Interceptors and parked patrol cars stay dark, and AI emergency vehicles emit in street.ts.
+        if (shouldEmitPatrolFlashers(car === riding, car.alive, p?.hero?.liveryOn, car.strobes)) {
+          const at = where(car)
+          if (at) {
+            const fwd = turned(at.rot, FRONTS[car.motor.front])
+            const hdg = Math.atan2(fwd[2], fwd[0])
+            const up = turned(at.rot, [0, 1, 0])
+            const by = at.at[1] - up[1] * car.size[1] * 0.5
+            emitEmergencyFlashers(sink, {
+              x: at.at[0], y: by, z: at.at[2], heading: hdg, height: car.size[1],
+              emergency: 'police', sirenActive: true, seed: car.id,
+            }, lampClock)
+          }
         }
       }
     },
@@ -2678,7 +2831,7 @@ export function living(o: {
       for (const line of scheme.lines) {
         if (line.once) continue
         const way = (o.input.held(line.keys[0]) ? 1 : 0) - (o.input.held(line.keys[1]) ? 1 : 0)
-        for (const axis of ['go', 'turn', 'rise'] as const) if (line[axis]) axes[axis] += way * line[axis]
+        for (const axis of AXES_3) if (line[axis]) axes[axis] += way * line[axis]
       }
       // A pad's analog axes (triggers and a curved left stick), and by touch the scheme's keys (drive-touch.ts), added to
       // what the keys say. A car by touch never reads the move stick but through its scheme (slide steers by it, across only).
@@ -2708,11 +2861,14 @@ export function living(o: {
       // Said when it changes, and again four times a second: what a thing is told holds for a second only.
       // Rain wetness is owned by the core's `bodies_set_env` (`rain_intensity`) for every vehicle (#307), so
       // `tell` no longer duplicates wetness per rider.
-      const now = `${Math.round(axes.go * 1000)},${Math.round(axes.turn * 1000)},${Math.round(axes.rise * 1000)},${boostAsk ? 1 : 0}`
+      const qGo = Math.round(axes.go * 1000)
+      const qTurn = Math.round(axes.turn * 1000)
+      const qRise = Math.round(axes.rise * 1000)
+      const qBoost = boostAsk ? 1 : 0
       since += dt
-      if (now !== said || asked || (since > 0.25 && (axes.go !== 0 || axes.turn !== 0 || axes.rise !== 0 || boostAsk))) {
+      if (qGo !== saidGo || qTurn !== saidTurn || qRise !== saidRise || qBoost !== saidBoost || asked || (since > 0.25 && (axes.go !== 0 || axes.turn !== 0 || axes.rise !== 0 || boostAsk))) {
         tell(riding, axes.go, axes.turn, axes.rise, asked, isDrive ? boostAsk : undefined)
-        said = now
+        saidGo = qGo; saidTurn = qTurn; saidRise = qRise; saidBoost = qBoost
         since = 0
       }
       // The head still turns, round the thing.
@@ -2724,8 +2880,18 @@ export function living(o: {
       if (isDrive && at && dt > 0) {
         const pt = powertrainOf(riding)
         const isCombustion = pt === 'combustion'
+        const isPolice = Boolean(looks.get(riding)?.[0]?.piece.hero?.liveryOn)
         const wantHorn = o.input.held('KeyH') || held.horn
-        if (wantHorn !== hornOn) { hornOn = wantHorn; o.audio?.horn(hornOn, pt) }
+        stepPoliceHornSiren(policeHornSiren, isPolice, wantHorn, dt)
+        if (policeHornSiren.hornOn !== hornOn) { hornOn = policeHornSiren.hornOn; o.audio?.horn(hornOn, pt) }
+        riding.strobes = isPolice && policeHornSiren.sirenOn
+        if (isPolice && policeHornSiren.sirenOn) {
+          sirenAudioOn = true
+          o.audio?.siren?.({ at: at.at, intensity: 1, yelp: policeHornSiren.sirenYelp })
+        } else if (sirenAudioOn) {
+          sirenAudioOn = false
+          o.audio?.siren?.(null)
+        }
         if (prevAt) {
           const ivx = (at.at[0] - prevAt[0]) / dt, ivy = (at.at[1] - prevAt[1]) / dt, ivz = (at.at[2] - prevAt[2]) / dt
           if (Math.hypot(ivx, ivy, ivz) < 2500) {
@@ -2733,7 +2899,8 @@ export function living(o: {
             velSm[0] += (ivx - velSm[0]) * k; velSm[1] += (ivy - velSm[1]) * k; velSm[2] += (ivz - velSm[2]) * k
           }
         }
-        prevAt = [at.at[0], at.at[1], at.at[2]]
+        prevAtScratch[0] = at.at[0]; prevAtScratch[1] = at.at[1]; prevAtScratch[2] = at.at[2]
+        prevAt = prevAtScratch
         const rightX = -at.front[2], rightZ = at.front[0]
         const rawFwd = velSm[0] * at.front[0] + velSm[2] * at.front[2]
         fwdSpeed = riding.state ? riding.state.speed * 0.65 + rawFwd * 0.35 : rawFwd
@@ -2778,7 +2945,7 @@ export function living(o: {
         const slipFront = grounded ? Math.max(0, Math.min(1, Math.max(launchSlip, lockup, slideSlip))) : 0
         // 6-speed gearbox + rev limiter for combustion vehicles; smooth single-speed direct-drive curve for EVs & e-scooters.
         const top = Math.max(120, riding.motor.top)
-        const RATIOS = [0, 0.21, 0.36, 0.52, 0.69, 0.85, 1.06]
+        const RATIOS = GEAR_RATIOS
         shiftCool = Math.max(0, shiftCool - dt)
         popCool = Math.max(0, popCool - dt)
         const exhaustDir = [-at.front[0], 0.05, -at.front[2]] as const
@@ -2862,7 +3029,9 @@ export function living(o: {
           if (burnout > 0 || !grounded) want = Math.max(want, 0.22 + Math.max(0, axes.go) * 0.74)
           if (boosting) want = Math.max(want, 0.78 + Math.min(0.2, fwdSpeed / top * 0.2))
           if (drifting && axes.go > 0.2) want = Math.max(want, 0.68 + slipAmt * 0.24)
-          if (gear < 6 && want > 0.91 && shiftCool <= 0 && axes.go > 0.2 && grounded && burnout === 0) {
+          // Up on the throttle near the top of the gear, or past its top whatever the keys say: a car driven by the core
+          // (pilot.rs, #712) or rolling downhill gets there with no throttle of the rider's, and held 1 at 150 km/h.
+          if (gear < 6 && shiftCool <= 0 && grounded && burnout === 0 && ((want > 0.91 && axes.go > 0.2) || fwdSpeed > hi)) {
             gear++
             shiftCool = 0.32
             rpm = Math.max(0.46, rpm - 0.34)

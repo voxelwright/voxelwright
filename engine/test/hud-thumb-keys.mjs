@@ -42,7 +42,8 @@ const HARNESS = `<!doctype html>
   const up = ui.root.querySelector('.act .up')
   up.before(Object.assign(document.createElement('button'), { className: 'vx-button walks', type: 'button', textContent: 'Fly' }))
   const me = { get on() { return true }, walk() {}, aloft: false, canopy: false, feet: { at: [0, 0, 0], yaw: 0, speed: 0 }, figure: { at: [0, 0, 0], yaw: 0, seed: 1, own: true } }
-  playHud({ ui, me, input: controls, project: () => null, fine: 1, tools, tool: () => tool, pickTool: (i) => { tool = i }, watch: (fn) => watchers.add(fn), engaged: () => true })
+  const hud = playHud({ ui, me, input: controls, project: () => null, fine: 1, tools, tool: () => tool, pickTool: (i) => { tool = i }, watch: (fn) => watchers.add(fn), engaged: () => true })
+  window.__hud = hud
   for (const fn of watchers) fn(16)
   window.__ready = true
 </script></body></html>`
@@ -51,19 +52,21 @@ const HARNESS = `<!doctype html>
 // also set `html.flying` once the visitor had engaged, which moved the column; a class left over (or set late) must not
 // move it, so each state is tried with and without one.
 const STATES = [
-  { name: 'on foot', down: false, flying: false, riding: false },
-  { name: 'flying, a flying class', down: true, flying: true, riding: false },
-  { name: 'flying, no class (the report)', down: true, flying: false, riding: false },
-  { name: 'on foot, a stale flying class', down: false, flying: true, riding: false },
-  { name: 'as built, before the first tick', down: null, flying: false, riding: false },
-  { name: 'in a car', down: false, flying: false, riding: true },
+  { name: 'on foot', down: false, flying: false, riding: false, shooter: false },
+  { name: 'flying, a flying class', down: true, flying: true, riding: false, shooter: false },
+  { name: 'flying, no class (the report)', down: true, flying: false, riding: false, shooter: false },
+  { name: 'on foot, a stale flying class', down: false, flying: true, riding: false, shooter: false },
+  { name: 'as built, before the first tick', down: null, flying: false, riding: false, shooter: false },
+  { name: 'weapon on foot', down: false, flying: false, riding: false, shooter: true },
+  { name: 'weapon flying', down: true, flying: true, riding: false, shooter: true },
+  { name: 'in a car', down: false, flying: false, riding: true, shooter: false },
 ]
 const SCREENS = [
   { name: '440 x 755', width: 440, height: 755, safe: { top: 0, right: 0, bottom: 0, left: 0 } },
   { name: '390 x 844', width: 390, height: 844, safe: { top: 47, right: 0, bottom: 34, left: 0 } },
   { name: '844 x 390 on its side', width: 844, height: 390, safe: { top: 0, right: 47, bottom: 21, left: 47 } },
 ]
-const SELECTOR = '#realm .act :is(.use, .up, .down, .walks, .toolkey)'
+const SELECTOR = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)'
 
 const server = await serve()
 const browser = await chromium.launch({ headless: true })
@@ -85,6 +88,25 @@ try {
         const down = document.querySelector('#realm .act .down')
         html.classList.toggle('flying', state.flying)
         html.classList.toggle('riding', state.riding)
+        window.__hud.setShooter(state.shooter ? {
+          weaponName: 'AK47',
+          active: true,
+          spreadRad: 0.002,
+          moveSpeed: 0,
+          accurateThreshold: 15.5,
+          accurate: true,
+          recoilPitchDeg: 0,
+          recoilYawDeg: 0,
+          mag: 18,
+          magSize: 30,
+          reserve: 90,
+          reloading: false,
+          hasScope: false,
+          zoomStage: 0,
+          zoomFactor: 1,
+          ads: false,
+          fovDeg: 70,
+        } : null)
         // `null`: the key as the markup built it, which nothing has yet shown or hidden.
         if (state.down !== null) down.hidden = !state.down
         else down.hidden = window.__builtHidden
@@ -104,7 +126,8 @@ try {
         const small = keys.filter((k) => Math.min(k.right - k.left, k.bottom - k.top) < 44)
         check(small.length === 0, `${state.name}: each shown key is 44 px or more (${small.map((k) => k.name).join(', ') || 'all'})`)
         const names = keys.map((k) => k.name)
-        check(['.use', '.up', '.walks', '.toolkey'].every((n) => names.includes(n)), `${state.name}: Use, Up, Fly and the tool's key are all shown, none hidden to pass (${names.join(' ')})`)
+        const expect = state.shooter ? ['.shoot', '.reload', '.aim', '.up', '.walks', '.toolkey'] : ['.use', '.up', '.walks', '.toolkey']
+        check(expect.every((n) => names.includes(n)), `${state.name}: expected thumb keys shown (${names.join(' ')})`)
         if (state.down === true) check(names.includes('.down'), `${state.name}: Down is shown where the body is off its feet`)
       }
     }

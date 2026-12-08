@@ -87,8 +87,8 @@ const NEAR = 9
 /** No move at all: what a body comes to rest in. */
 const REST: Move = { keys: [{ t: 0 }], hold: true }
 
-/** How high the eyes are over the feet, and what share of a run a walk is. */
-const EYES = 16.5, WALK = 0.32
+/** How high the eyes are over the feet, what share of a run a walk or crouch is, and crouch eye drop (cells). */
+const EYES = 16.5, WALK = 0.32, CROUCH = 0.30, CROUCH_DROP = 5.2
 
 export interface Me {
   /** Whether the person is on their feet (and not flying as an eye). */
@@ -107,6 +107,12 @@ export interface Me {
   edit(words: Int32Array): void
   /** Where the feet are (cells) and which way the body faces (0 north, a quarter turn east), or null in the air as an eye. */
   readonly feet: { at: [number, number, number]; yaw: number; speed: number; /** The turn from its own upright to the world's, when its down is not the world's. */ frame?: [number, number, number, number] } | null
+  /** Responsive horizontal speed on foot (cells/s) for shooter spread and counter-strafe accuracy feedback (#863). */
+  readonly moveSpeed: number
+  /** Whether crouch (`KeyC` / `ControlLeft`) is currently held on foot (#863). */
+  readonly crouching: boolean
+  /** Optional weapon mobility cap on foot (cells/s; null uses full `can.pace`). */
+  weaponSpeed: number | null
   /** What the body can do; set (any of the numbers) to change it. */
   can: Partial<Can>
   /** What a rule gave the figure: a look, and a move (`world.person`). In the console: `engine.me.limbs = {move: {n: 1, name: 'strike'}}`. */
@@ -186,7 +192,8 @@ export function person(o: {
   let room = 1, backNow = 0
   const stands = standsBy(o.kind)
   // Which way it faces (the core's heading: its front at cos, 0, sin), a jump still to ask, and its walk for the drawing.
-  let heading = 0, jump = false, stride = 0, speed = 0, walking = 0
+  let heading = 0, jump = false, stride = 0, speed = 0, moveSpeed = 0, walking = 0
+  let crouching = false, crouchBlend = 0, weaponSpeed: number | null = null
   let downUntil = 0, lying = 0
   let waiting = false, owed = 0, since = 0, awake = true, leave: (() => void) | null = null
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
@@ -259,7 +266,7 @@ export function person(o: {
       if (id) o.send({ vanish: id })
       // Up from where the body stood, the eye where the head was.
       if (at) { o.pose.x = at[0] / M; o.pose.z = at[2] / M; o.pose.y = (at[1] - com[1] - LEG + EYES) / M }
-      id = 0; at = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; aloft = false; off = false; canopy = false; visible = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
+      id = 0; at = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; aloft = false; off = false; canopy = false; visible = false; crouching = false; crouchBlend = 0; moveSpeed = 0; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
       return
     }
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
@@ -284,6 +291,10 @@ export function person(o: {
     get view() { return view },
     set view(v) { view = v },
     get feet() { return on ? feet() : null },
+    get moveSpeed() { return on ? moveSpeed : 0 },
+    get crouching() { return on && crouching },
+    get weaponSpeed() { return weaponSpeed },
+    set weaponSpeed(v) { weaponSpeed = typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null },
     get aloft() { return on && off },
     get canopy() { return canopy },
     set canopy(to) { if (to) open(); else canopy = false },
@@ -337,14 +348,16 @@ export function person(o: {
       o.pose.yaw += right
       o.pose.pitch = Math.max(-1.5, Math.min(1.5, o.pose.pitch + up))
       // Forward and to the right as the eye looks: the keys, or a phone's left thumb. Shift runs; a thumb pushed right over runs.
-      // Flying there is no walk: the keys go at the fly pace.
+      // Flying there is no walk: the keys go at the fly pace. On foot, KeyC / ControlLeft crouches for higher weapon accuracy (#863).
       const held = o.input.held, stick = o.input.stick
-      let go = (held('KeyW') ? 1 : 0) - (held('KeyS') ? 1 : 0), side = (held('KeyD') ? 1 : 0) - (held('KeyA') ? 1 : 0)
-      const pace = flying() || held('ShiftLeft') || held('ShiftRight') ? 1 : WALK
-      go = go * pace - stick[1]
-      side = side * pace + stick[0]
-      // On the ground it goes nowhere until it is up.
       const isDown = performance.now() < downUntil
+      crouching = !flying() && !canopy && !off && !isDown && (held('KeyC') || held('ControlLeft'))
+      let go = (held('KeyW') ? 1 : 0) - (held('KeyS') ? 1 : 0), side = (held('KeyD') ? 1 : 0) - (held('KeyA') ? 1 : 0)
+      const weaponScale = !flying() && weaponSpeed !== null ? Math.min(1, weaponSpeed / Math.max(1, can.pace)) : 1
+      const pace = (flying() ? 1 : crouching ? CROUCH : (held('ShiftLeft') || held('ShiftRight') ? 1 : WALK)) * weaponScale
+      go = go * pace - stick[1] * weaponScale
+      side = side * pace + stick[0] * weaponScale
+      // On the ground it goes nowhere until it is up.
       lying += ((isDown ? 1 : 0) - lying) * Math.min(1, dt * (isDown ? 7 : 2.2))
       if (isDown) { go = 0; side = 0; jump = false }
       const long = Math.hypot(go, side)
@@ -386,9 +399,17 @@ export function person(o: {
         // How far along its own floor: a fall is not a walk, whichever way down is for it.
         const mine = turned(frame, [0, 1, 0]), d = [f.at[0] - was[0], f.at[1] - was[1], f.at[2] - was[2]], rise = d[0] * mine[0] + d[1] * mine[1] + d[2] * mine[2]
         const step = Math.hypot(d[0] - mine[0] * rise, d[1] - mine[1] * rise, d[2] - mine[2] * rise)
-        if (step < 20) { stride += step / strideAt(speed); speed += ((dt > 0 ? step / dt : 0) - speed) * Math.min(1, dt * 10) }
+        if (step < 20) {
+          const instSpeed = dt > 1e-4 ? step / dt : 0
+          stride += step / strideAt(speed)
+          speed += (instSpeed - speed) * Math.min(1, dt * 10)
+          moveSpeed += (instSpeed - moveSpeed) * (1 - Math.exp(-dt * 45))
+          if (instSpeed < 0.5 && moveSpeed < 1.5) moveSpeed = 0
+        }
         if (dt > 0 && Math.abs(rise) < 60) sinking += (-rise / dt - sinking) * Math.min(1, dt * 10)
         walking += ((speed > 3 ? 1 : 0) - walking) * Math.min(1, dt * 8)
+        crouchBlend += ((crouching ? 1 : 0) - crouchBlend) * (1 - Math.exp(-dt * 14))
+        if (!crouching && crouchBlend < 1e-3) crouchBlend = 0
         shown.at = f.at
         // The eye: in the head, or behind and above it, the height eased so that a kerb is not a jolt.
         // The eye's frame comes round to the body's over a fifth of a second: at once, the world snapped a quarter turn.
@@ -400,9 +421,10 @@ export function person(o: {
         const up = turned(tilt, [0, 1, 0]), cp = Math.cos(o.pose.pitch)
         const look = turned(tilt, [Math.sin(o.pose.yaw) * cp, Math.sin(o.pose.pitch), -Math.cos(o.pose.yaw) * cp]), right = turned(tilt, [Math.cos(o.pose.yaw), 0, Math.sin(o.pose.yaw)])
         // The eye: in the head, or behind and above it. Level, its height is eased so that a kerb is not a jolt.
-        const want = f.at[1] + EYES
+        const eyesNow = EYES - CROUCH_DROP * crouchBlend
+        const want = f.at[1] + eyesNow
         eyeY += (want - eyeY) * (Math.abs(want - eyeY) > 30 || !level ? 1 : 1 - Math.exp(-dt * 14))
-        const head = level ? [f.at[0], eyeY, f.at[2]] : [f.at[0] + up[0] * EYES, f.at[1] + up[1] * EYES, f.at[2] + up[2] * EYES]
+        const head = level ? [f.at[0], eyeY, f.at[2]] : [f.at[0] + up[0] * eyesNow, f.at[1] + up[1] * eyesNow, f.at[2] + up[2] * eyesNow]
         // Behind: back from the head, over it, and a little to the right, so that what is aimed at is not behind one's own head.
         // On a wall the eye is in the head: behind and above, it would be inside the wall or the ground as often as not (nothing keeps the eye out of what is solid).
         // Under a canopy it stands off further and higher: from close behind, the cloth was the top half of the picture.

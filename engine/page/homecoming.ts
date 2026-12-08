@@ -243,9 +243,10 @@ export function veil(doc: Document = document, mostMs = 25_000): () => void {
   el.style.cssText = 'position:fixed;inset:0;z-index:39;background:#0d4b82;pointer-events:none;transition:opacity .25s ease-out'
   doc.body.append(el)
   let on = true
-  const off = () => { if (!on) return; on = false; clearTimeout(most); el.style.opacity = '0'; setTimeout(() => el.remove(), 300) }
-  // An arrival that never began (no map, no way in) never leaves the page covered.
-  const most = setTimeout(off, mostMs)
+  const off = () => { if (!on) return; on = false; if (most !== undefined) clearTimeout(most); el.style.opacity = '0'; setTimeout(() => el.remove(), 300) }
+  // An arrival that never began (no map, no way in) never leaves the page covered; pass `mostMs <= 0` when the caller
+  // owns dismissal alongside `#loading` so a slow mobile load never drops the veil onto the first view early.
+  const most = mostMs > 0 ? setTimeout(off, mostMs) : undefined
   return off
 }
 

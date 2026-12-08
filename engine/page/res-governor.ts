@@ -3,8 +3,9 @@
 // GPU clock's readings and each frame's interval, and draws at its `scale` with its `shed` quality steps.
 //
 // Roles, from the frame rate's mode and the Dynamic resolution switch (features/pacing.ts):
-//   drive  Performance mode with Dynamic resolution on: the scale follows the GPU's cost between the tier's `min` and
-//          `max`, aiming the measured GPU time at `aimShare` of the frame. At `min` and still over, it sheds quality
+//   drive  Performance mode with Dynamic resolution on: the scale follows the GPU's cost between the tier's floor
+//          (`driveMin` when TSR upscales, else `min`) and `max`, aiming the measured GPU time at `aimShare` of the frame.
+//          At the floor and still over, it sheds quality
 //          steps (`QUALITY_STEPS`, in order) and gives them back in reverse once their measured cost fits again.
 //   guard  Quality mode (a locked 30): a safety net. The scale rests at the mode's ceiling and is lowered only while
 //          the lock is being missed (late intervals) and the CPU is not the cause; it never moves while the lock holds.
@@ -32,20 +33,37 @@
 
 export type GovernorRole = 'drive' | 'guard' | 'off'
 
-/** The quality steps shed at the minimum scale, cheapest-to-lose first; main.ts applies each (`shed >= i + 1`). */
+/**
+ * The quality steps shed at the minimum scale, in order of what each saves for what it changes on screen, the cheapest
+ * to lose first; main.ts applies each (`shed >= i + 1`). The lighting steps' numbers are light-budget.ts's (`LEAN`);
+ * guide/engine-page.md gives each step's measured saving.
+ */
 export const QUALITY_STEPS = [
   /** The froxel fog's volume is refreshed every other frame (its temporal blend carries the frame between). */
   'fogHalfRate',
   /** The GI cascades are re-traced at half the rate (amortised over 16 frames, not 8). */
   'giHalfRate',
+  /** The medium and coarse GI cascades re-traced 4 times less often, with 4 gather rays and 2 a-trous passes. */
+  'giFarLean',
   /** The sun's shadow tiles get half their share of a moving frame. */
   'sunTilesHalfShare',
+  /** 48 local lights by importance to the picture (the road ahead first), 8 in the fog (no per-cluster truncation). */
+  'lightsBudget',
+  /** ReSTIR-DI off: the shading loops each cluster's (capped) lights itself. */
+  'restirOff',
+  /** The voxel GI off: the frame is lit as Graphics quality Medium lights it. The last step, and the dearest to lose. */
+  'giOff',
 ] as const
 export type QualityStep = (typeof QUALITY_STEPS)[number]
 
 export interface GovernorRange {
   /** The lowest scale the governor drives to (per axis; 0.5 is a quarter of the pixels). */
   readonly min: number
+  /**
+   * Performance's (`drive`) floor when it is below `min` (#704): with a temporal upscaler the output-size passes cost
+   * little, so the scale may go further down (0.35 is TSR Ultra Performance). Quality (`guard`) keeps `min`. Unset: `min`.
+   */
+  readonly driveMin?: number
   /** The highest: the tier's `maxRenderScale`, what the targets are allocated for. */
   readonly max: number
   /** Where Quality mode rests (capped at `max`). */
@@ -148,6 +166,10 @@ export interface Governor {
   /** The smoothed GPU cost per unit of scale squared, ms, and of the output-size passes, ms (0 before a sample). */
   readonly costPerScale2: number
   readonly fixedMs: number
+  /** Active minimum render scale floor (`driveMin` in `drive` role when set, else `range.min`). */
+  readonly floor: number
+  /** Smoothed share (`0..1`) of recent non-calm frames whose interval exceeded `budgetMs * lateFactor`. */
+  readonly lateShare: number
   readonly range: GovernorRange
   setRange(range: GovernorRange): void
   /** `drive` or `guard` (from the mode); `guard` lowers its resting scale to the mode's ceiling. Ignored while pinned. */
@@ -169,8 +191,9 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   let r = range
   let role: GovernorRole = 'drive', wantRole: 'drive' | 'guard' = 'drive', pinned = false
   const ceiling = () => (wantRole === 'guard' ? Math.min(r.max, r.quality) : r.max)
+  const floor = () => (wantRole === 'drive' ? Math.min(r.min, r.driveMin ?? r.min) : r.min)
   const snap = (v: number) => Math.round(Math.floor(v / c.quantum + 1e-6) * c.quantum * 1e4) / 1e4
-  const bound = (v: number) => clamp(snap(v), r.min, ceiling())
+  const bound = (v: number) => clamp(snap(v), floor(), ceiling())
   // A page opens at the Quality scale (capped at the max) and climbs: a phone without a clock would need several backoffs to come down.
   let scale = Math.min(ceiling(), r.quality), shed = 0, clocked = false
   // The GPU model: cost = fixed + k * scale^2.
@@ -221,6 +244,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   }
 
   const driveClocked = (f: GovernorFrame): boolean => {
+    lateness(f)
     const w = want(f.budgetMs)
     let changed = false
     if (panic) {
@@ -236,11 +260,11 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       }
     } else raiseRun = 0
     // Quality steps: at the minimum and still over, shed the next; give the last back when its saving fits.
-    if (measureIn > 0 && --measureIn === 0) savings[shed - 1] = Math.max(0.25, before - costAt(r.min))
-    if (scale <= r.min + 1e-6 && w < r.min - 1e-6) {
+    if (measureIn > 0 && --measureIn === 0) savings[shed - 1] = Math.max(0.25, before - costAt(floor()))
+    if (scale <= floor() + 1e-6 && w < floor() - 1e-6) {
       restoreRun = 0
       if (++overMinRun >= c.shedDwell && shed < QUALITY_STEPS.length && measureIn === 0) {
-        before = costAt(r.min)
+        before = costAt(floor())
         shed++
         measureIn = c.shedDwell
         overMinRun = 0
@@ -249,7 +273,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     } else {
       overMinRun = 0
       if (shed > 0 && measureIn === 0) {
-        const lift = Math.min(ceiling(), r.min + c.restoreMargin)
+        const lift = Math.min(ceiling(), floor() + c.restoreMargin)
         if (aim(f.budgetMs) - costAt(lift) - savings[shed - 1] >= 0) {
           if (++restoreRun >= c.restoreDwell) { shed--; restoreRun = 0; changed = true }
         } else restoreRun = 0
@@ -272,7 +296,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (late > c.lateShare && !cpuBound) {
       calmRun = 0
       if (sinceChange < hold) return false
-      if (scale > r.min + 1e-6) {
+      if (scale > floor() + 1e-6) {
         hold = c.dropHolds[Math.min(backoffs, c.dropHolds.length - 1)]
         backoffs++
         late = 0
@@ -311,7 +335,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     const gpuNear = !clocked || cost > f.budgetMs * 0.7
     if (late > c.lateShare && !cpuBound && gpuNear) {
       calmRun = 0
-      if (sinceChange < Math.max(hold, c.minChangeFrames) || scale <= r.min + 1e-6) return false
+      if (sinceChange < Math.max(hold, c.minChangeFrames) || scale <= floor() + 1e-6) return false
       late = 0
       // The scale the model says fits the aim, if that is more than a creep's step below; else the creep (the model
       // thinks it fits, so the passes the clock does not time are the cost: lower slowly and let the lock say when to stop).
@@ -343,11 +367,13 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     get clocked() { return clocked },
     get costPerScale2() { return k },
     get fixedMs() { return fixed },
+    get floor() { return floor() },
+    get lateShare() { return late },
     get range() { return r },
     get pinned() { return pinned },
     setRange(next: GovernorRange) {
       r = next
-      if (!pinned) scale = clamp(scale, r.min, ceiling())
+      if (!pinned) scale = clamp(scale, floor(), ceiling())
     },
     setRole(next: 'drive' | 'guard') {
       if (next === wantRole && role !== 'off') return
@@ -356,7 +382,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       role = next
       shed = 0; late = 0; calmRun = 0; raiseRun = 0; overMinRun = 0; restoreRun = 0; measureIn = 0
       // Quality rests at its ceiling; Performance starts from where it was (or the ceiling) and finds its level.
-      scale = next === 'guard' ? ceiling() : clamp(scale, r.min, ceiling())
+      scale = next === 'guard' ? ceiling() : clamp(scale, floor(), ceiling())
       sinceChange = 1e6
     },
     pin(at: number) {
@@ -369,7 +395,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       if (!pinned) return
       pinned = false
       role = wantRole
-      scale = clamp(snap(scale), r.min, ceiling())
+      scale = clamp(snap(scale), floor(), ceiling())
       sinceChange = 1e6
     },
     sample(at: number, scaledMs: number, fixedMs: number) {

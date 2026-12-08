@@ -218,6 +218,12 @@ struct BodyEval { lit: Lit, seen: vec3f }
 fn evalBody(in: Out) -> BodyEval {
   let made = u32(in.more.w);
   let far = max(length(in.seen), 1.0);
+  // Smooth screen-space IGN dissolve over the last 22 m before the 140 m street-people draw cutoff (REACH = 1400).
+  if (far > 1180.0) {
+    let distFade = 1.0 - smoothstep(1180.0, 1400.0, far);
+    let ign = fract(52.9829189 * fract(dot(floor(in.pos.xy), vec2f(0.06711056, 0.00583715))));
+    if (distFade <= 0.001 || ign > distFade) { discard; }
+  }
   let rd = in.seen / far;
   let e = in.colour.a;
   let c2 = cross(in.c0, in.c1);
@@ -462,8 +468,19 @@ type V3 = readonly [number, number, number]
 /** A joint's frame: its three axes in the world (right, up, back) and where it is. */
 type Frame = Float64Array
 
-/** Colours as light, not as a screen shows them. */
-const tint = (hex: string): V3 => [0, 1, 2].map((c) => (parseInt(hex.slice(1 + c * 2, 3 + c * 2), 16) / 255) ** 2.2) as unknown as V3
+/** Colours as light, not as a screen shows them (memoized to keep per-frame `figure()` allocation-free). */
+const TINT_CACHE = new Map<string, V3>()
+const tint = (hex: string): V3 => {
+  const hit = TINT_CACHE.get(hex)
+  if (hit) return hit
+  const out: V3 = [
+    (parseInt(hex.slice(1, 3), 16) / 255) ** 2.2,
+    (parseInt(hex.slice(3, 5), 16) / 255) ** 2.2,
+    (parseInt(hex.slice(5, 7), 16) / 255) ** 2.2,
+  ]
+  if (TINT_CACHE.size < 256) TINT_CACHE.set(hex, out)
+  return out
+}
 // The colours a figure's own number picks from are in wear.ts (OWN), where a rule can be told them.
 const COATS = OWN.coats.map(tint), LEGS = OWN.legs.map(tint), SKINS = OWN.skins.map(tint), HAIRS = OWN.hairs.map(tint), BRIGHT = OWN.bright.map(tint)
 const EYE: V3 = [0.012, 0.01, 0.01]
@@ -474,24 +491,43 @@ const UNDER = ['#d8d4c8', '#b9b2a2', '#8fa3b5', '#3b3f45', '#6b2f2c', '#2f4a44',
 const pick = <T>(from: readonly T[], seed: number, ask: number): T => from[Math.floor(chance(seed, ask) * from.length)]
 
 const child = (out: Frame, of: Frame, x: number, y: number, z: number): Frame => {
-  out.set(of)
-  for (let a = 0; a < 3; a++) out[9 + a] = of[9 + a] + of[a] * x + of[3 + a] * y + of[6 + a] * z
+  const o0 = of[0], o1 = of[1], o2 = of[2]
+  const o3 = of[3], o4 = of[4], o5 = of[5]
+  const o6 = of[6], o7 = of[7], o8 = of[8]
+  out[0] = o0; out[1] = o1; out[2] = o2
+  out[3] = o3; out[4] = o4; out[5] = o5
+  out[6] = o6; out[7] = o7; out[8] = o8
+  out[9] = of[9] + o0 * x + o3 * y + o6 * z
+  out[10] = of[10] + o1 * x + o4 * y + o7 * z
+  out[11] = of[11] + o2 * x + o5 * y + o8 * z
   return out
 }
 /** Turns a frame about its own right: a limb that hangs swings forward. */
 const pitch = (f: Frame, by: number) => {
+  if (by === 0) return
   const c = Math.cos(by), s = Math.sin(by)
-  for (let a = 0; a < 3; a++) { const y = f[3 + a], z = f[6 + a]; f[3 + a] = y * c + z * s; f[6 + a] = z * c - y * s }
+  const y0 = f[3], z0 = f[6], y1 = f[4], z1 = f[7], y2 = f[5], z2 = f[8]
+  f[3] = y0 * c + z0 * s; f[6] = z0 * c - y0 * s
+  f[4] = y1 * c + z1 * s; f[7] = z1 * c - y1 * s
+  f[5] = y2 * c + z2 * s; f[8] = z2 * c - y2 * s
 }
 /** About its own up: to the right. */
 const turn = (f: Frame, by: number) => {
+  if (by === 0) return
   const c = Math.cos(by), s = Math.sin(by)
-  for (let a = 0; a < 3; a++) { const x = f[a], z = f[6 + a]; f[a] = x * c + z * s; f[6 + a] = z * c - x * s }
+  const x0 = f[0], z0 = f[6], x1 = f[1], z1 = f[7], x2 = f[2], z2 = f[8]
+  f[0] = x0 * c + z0 * s; f[6] = z0 * c - x0 * s
+  f[1] = x1 * c + z1 * s; f[7] = z1 * c - x1 * s
+  f[2] = x2 * c + z2 * s; f[8] = z2 * c - x2 * s
 }
 /** About its own back: leaning to the right. */
 const roll = (f: Frame, by: number) => {
+  if (by === 0) return
   const c = Math.cos(by), s = Math.sin(by)
-  for (let a = 0; a < 3; a++) { const x = f[a], y = f[3 + a]; f[a] = x * c - y * s; f[3 + a] = y * c + x * s }
+  const x0 = f[0], y0 = f[3], x1 = f[1], y1 = f[4], x2 = f[2], y2 = f[5]
+  f[0] = x0 * c - y0 * s; f[3] = y0 * c + x0 * s
+  f[1] = x1 * c - y1 * s; f[4] = y1 * c + x1 * s
+  f[2] = x2 * c - y2 * s; f[5] = y2 * c + x2 * s
 }
 
 const T = new Float64Array(12), AX = new Float64Array(12), TOES = [0, 0], CAN = new Float64Array(12), GRIPS = [new Float64Array(3), new Float64Array(3)]
@@ -548,6 +584,18 @@ export const strideAt = (pace: number) => STRIDE + Math.max(0, Math.min(56, (pac
 /** How much of a run a pace is, 0 a walk to 1 a run. */
 export const runningAt = (pace: number) => smooth((pace - 18) / 16)
 const NO_EXTRAS: Extra[] = []
+const SIDES_2 = [-1, 1] as const
+const SHADE_TMP: [number, number, number] = [0, 0, 0]
+const FACE_SHADOW: [number, number, number] = [0, 0, 0]
+const FACE_BROW: [number, number, number] = [0, 0, 0]
+const PHONE_SCREEN_COL: V3 = [0.72, 0.94, 1.0]
+const PHONE_REC_COL: V3 = [1.0, 0.18, 0.10]
+const shadeInto = (c: V3, by: number, out: [number, number, number] = SHADE_TMP): V3 => {
+  out[0] = c[0] * by; out[1] = c[1] * by; out[2] = c[2] * by
+  return out
+}
+const ROLES_SCRATCH: Record<string, V3> = { coat: EYE, legs: EYE, skin: EYE, hair: EYE, shoes: EYE }
+const ANCHOR_SCRATCH: [number, number, number] = [0, 0, 0]
 
 /**
  * Writes a person's boxes into `out` from float `at`, places taken from `anchor`. Returns the float after the last.
@@ -558,42 +606,56 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
   const s = p.seed
   // Build: how tall, how broad.
   const inCar = p.inCar === true
-  const chosen = p.look, tinted = (hex: string | undefined, or: V3): V3 => (hex ? tint(hex) : or)
+  const chosen = p.look
   const sc = inCar ? Math.max(0.66, Math.min(1, ((p.cabinHeight ?? 10.2) - 0.65) / 11.45)) : 1
   const tall = inCar ? 0.88 : (0.93 + 0.12 * chance(s, 1)) * (chosen?.tall ?? 1)
   const rawBroad = (0.9 + 0.22 * chance(s, 2)) * (chosen?.broad ?? 1)
   const broad = inCar ? Math.min(rawBroad, Math.max(0.76, (((p.cabinHalfW ?? 3.4) - 0.25) / sc - 1.32) / (2.05 * 1.05))) : rawBroad
-  const coat = tinted(chosen?.coat, pick(COATS, s, 3)), skin = tinted(chosen?.skin, pick(SKINS, s, 5)), hair = tinted(chosen?.hair, pick(HAIRS, s, 6)), shoe = tinted(chosen?.shoes, pick(SHOES, s, 7))
-  let legs = tinted(chosen?.legs, pick(LEGS, s, 4)), hands = skin
+  const coat = chosen?.coat ? tint(chosen.coat) : pick(COATS, s, 3)
+  const skin = chosen?.skin ? tint(chosen.skin) : pick(SKINS, s, 5)
+  const hair = chosen?.hair ? tint(chosen.hair) : pick(HAIRS, s, 6)
+  const shoe = chosen?.shoes ? tint(chosen.shoes) : pick(SHOES, s, 7)
+  let legs = chosen?.legs ? tint(chosen.legs) : pick(LEGS, s, 4), hands = skin
   const bright = pick(BRIGHT, s, 8)
   let long = !inCar && chance(s, 9) < 0.45, hairstyle = Math.floor(chance(s, 10) * 5), scarf = chance(s, 11) < 0.3, bag = inCar ? 0 : Math.floor(chance(s, 12) * 4), plain = false, suit = false
   const beard = chance(s, 43) < 0.16 && (hairstyle === 1 || hairstyle === 2)
   // What is worn and carried by name is boxes on parts of the body, and now and then a change to the figure itself.
   let extras = NO_EXTRAS
-  const roles: Record<string, V3> = { coat, legs, skin, hair, shoes: shoe }
-  const put = (thing: { thing: { boxes: Extra[] }; own: string }) => { for (const b of thing.thing.boxes) (extras === NO_EXTRAS ? (extras = []) : extras).push(b.colour === 'own' ? { ...b, colour: thing.own } : b) }
-  if (chosen?.wear) for (const sent of chosen.wear) {
-    const w = named(WORN, sent)
-    if (!w) continue
-    const set = w.thing.set
-    if (set?.long !== undefined) long = !inCar && set.long
-    if (set?.legs === 'coat') legs = coat
-    if (set?.hands === 'own') hands = tint(w.own)
-    if (set?.hair) hairstyle = set.hair === 'bald' ? -1 : set.hair === 'short' ? 1 : 3
-    if (set?.plain) { scarf = false; bag = 0; plain = true; if (hairstyle === 0) hairstyle = 1 }
-    if (set?.lapels) suit = true
-    if (!inCar) put(w)
-  }
-  if (!inCar) {
-    if (typeof chosen?.carry === 'string') { const c = named(CARRIED, chosen.carry); if (c) put(c) } else if (chosen?.carry) for (const b of chosen.carry) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
-    if (chosen?.extra) for (const b of chosen.extra) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
+  if (chosen) {
+    const put = (thing: { thing: { boxes: Extra[] }; own: string }) => { for (const b of thing.thing.boxes) (extras === NO_EXTRAS ? (extras = []) : extras).push(b.colour === 'own' ? { ...b, colour: thing.own } : b) }
+    if (chosen.wear) for (const sent of chosen.wear) {
+      const w = named(WORN, sent)
+      if (!w) continue
+      const set = w.thing.set
+      if (set?.long !== undefined) long = !inCar && set.long
+      if (set?.legs === 'coat') legs = coat
+      if (set?.hands === 'own') hands = tint(w.own)
+      if (set?.hair) hairstyle = set.hair === 'bald' ? -1 : set.hair === 'short' ? 1 : 3
+      if (set?.plain) { scarf = false; bag = 0; plain = true; if (hairstyle === 0) hairstyle = 1 }
+      if (set?.lapels) suit = true
+      if (!inCar) put(w)
+    }
+    if (!inCar) {
+      if (typeof chosen.carry === 'string') { const c = named(CARRIED, chosen.carry); if (c) put(c) } else if (chosen.carry) for (const b of chosen.carry) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
+      if (chosen.extra) for (const b of chosen.extra) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
+    }
+    if (extras !== NO_EXTRAS) {
+      ROLES_SCRATCH.coat = coat; ROLES_SCRATCH.legs = legs; ROLES_SCRATCH.skin = skin; ROLES_SCRATCH.hair = hair; ROLES_SCRATCH.shoes = shoe
+    }
   }
   // A hat of any kind goes over the hair, not through a knitted cap of the figure's own.
-  if (hairstyle === 0 && extras.some((b) => b.on === 'head' && b.at[1] > 2.4)) hairstyle = 1
+  if (hairstyle === 0 && extras !== NO_EXTRAS) {
+    for (let ei = 0; ei < extras.length; ei++) { if (extras[ei].on === 'head' && extras[ei].at[1] > 2.4) { hairstyle = 1; break } }
+  }
   const walking = p.walking ?? 0, running = walking * (p.running ?? 0), flinch = p.flinch ?? 0, down = p.down ?? 0, reading = p.reading ?? 0, filming = p.filming ?? 0, time = p.time ?? 0
   const stride = (p.stride ?? 0) * Math.PI * 2
   const rag = p.ragdollPose
   const feet = rag?.feetPos[1] ?? p.at[1]
+  const ax = anchor[0], ay = anchor[1], az = anchor[2]
+  const feetRel = feet - ay
+  const seedHash = (s % 9973) / 9973
+  const halfSc = sc * 0.5
+  const outLen = out.length
   let n = at
   const place = (outFrame: Frame, of: Frame, x: number, y: number, z: number): Frame => child(outFrame, of, x * sc, y * sc, z * sc)
   /**
@@ -602,20 +664,23 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
    * its length at each end. A limb is two of these that end round on the joint between them.
    */
   const shape = (f: Frame, x: number, y: number, z: number, w: number, h: number, d: number, colour: V3, made: number, e = 0, top = 1, low = 1, capT = 0, capB = 0) => {
-    if (n + EACH > out.length || (rag && f === HEAD && !rag.visibility.segments.head)) return
+    if (n + EACH > outLen || (rag && f === HEAD && !rag.visibility.segments.head)) return
     const sx = x * sc, sy = y * sc, sz = z * sc
-    for (let a = 0; a < 3; a++) out[n + a] = f[9 + a] + f[a] * sx + f[3 + a] * sy + f[6 + a] * sz - anchor[a]
-    out[n + 3] = (s % 9973) / 9973
-    out[n + 4] = (w * sc) / 2; out[n + 5] = (h * sc) / 2; out[n + 6] = (d * sc) / 2; out[n + 7] = CELL
-    out[n + 8] = f[0]; out[n + 9] = f[1]; out[n + 10] = f[2]; out[n + 11] = feet - anchor[1]
-    out[n + 12] = f[3]; out[n + 13] = f[4]; out[n + 14] = f[5]; out[n + 15] = made
+    const f0 = f[0], f1 = f[1], f2 = f[2], f3 = f[3], f4 = f[4], f5 = f[5]
+    out[n] = f[9] + f0 * sx + f3 * sy + f[6] * sz - ax
+    out[n + 1] = f[10] + f1 * sx + f4 * sy + f[7] * sz - ay
+    out[n + 2] = f[11] + f2 * sx + f5 * sy + f[8] * sz - az
+    out[n + 3] = seedHash
+    out[n + 4] = w * halfSc; out[n + 5] = h * halfSc; out[n + 6] = d * halfSc; out[n + 7] = CELL
+    out[n + 8] = f0; out[n + 9] = f1; out[n + 10] = f2; out[n + 11] = feetRel
+    out[n + 12] = f3; out[n + 13] = f4; out[n + 14] = f5; out[n + 15] = made
     out[n + 16] = colour[0]; out[n + 17] = colour[1]; out[n + 18] = colour[2]; out[n + 19] = e
     out[n + 20] = top; out[n + 21] = low; out[n + 22] = capT; out[n + 23] = capB
     n += EACH
   }
   const box = (f: Frame, x: number, y: number, z: number, w: number, h: number, d: number, colour: V3, made: number) => shape(f, x, y, z, w, h, d, colour, made)
   /** The boxes worn or carried on a part, drawn in that part's frame (a hand's from the hand, down the forearm). */
-  const wornOn = (part: Part, f: Frame, dy = 0, wider = 1) => { for (const b of extras) if (b.on === part) { const r = b.form; shape(f, b.at[0] * wider, b.at[1] + dy, b.at[2], b.size[0] * (b.size[0] > 2 ? wider : 1), b.size[1], b.size[2], roles[b.colour] ?? tint(b.colour), b.shiny ? LEATHER : CLOTH, r?.[0], r?.[1], r?.[2], r?.[3], r?.[4]) } }
+  const wornOn = (part: Part, f: Frame, dy = 0, wider = 1) => { for (let ei = 0; ei < extras.length; ei++) { const b = extras[ei]; if (b.on === part) { const r = b.form; shape(f, b.at[0] * wider, b.at[1] + dy, b.at[2], b.size[0] * (b.size[0] > 2 ? wider : 1), b.size[1], b.size[2], ROLES_SCRATCH[b.colour] ?? tint(b.colour), b.shiny ? LEATHER : CLOTH, r?.[0], r?.[1], r?.[2], r?.[3], r?.[4]) } } }
 
   // ── The pose: what each joint would be doing anyway, then whatever move is laid over it. ──
   const P = POSE
@@ -641,7 +706,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
   const front = travel * 0.38, behind = travel - front
   const lowest = Math.sqrt(Math.max(1, (most * 0.992) ** 2 - front * front))
   const heel = Math.max(0, Math.min(stood, lowest) - Math.sqrt(Math.max(0, (most * 0.992) ** 2 - behind * behind))) + 0.15
-  for (const side of [-1, 1]) {
+  for (const side of SIDES_2) {
     let at = turns + (side < 0 ? 0 : 0.5)
     at -= Math.floor(at)
     let ahead: number, up: number, toe: number
@@ -682,7 +747,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
   // One arm holds an umbrella up, films ahead with a raised phone, or holds a phone down while reading.
   if (p.umbrella) { P[J.liftR] = 0.25 + flinch * 1.5; P[J.bendR] = 1.75 }
   // A hand that grips a thing picked up (held.ts) carries it up: the elbow bent, the forearm level, so the thing stands out of the fist where it is seen.
-  else if (extras.some((b) => b.on === 'gripR')) { P[J.liftR] = 0.12 + P[J.liftR] * 0.25; P[J.bendR] = 1.45 + running * 0.2 + flinch * 0.4 }
+  else if (extras !== NO_EXTRAS && extras.some((b) => b.on === 'gripR')) { P[J.liftR] = 0.12 + P[J.liftR] * 0.25; P[J.bendR] = 1.45 + running * 0.2 + flinch * 0.4 }
   else if (filming > 0) {
     // Arm extended cleanly forward toward the street incident (not folded back into the face!), left arm relaxed.
     const sway = Math.sin(time * 1.7 + s * 3.1) * 0.04
@@ -705,7 +770,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     P[J.crouch] += 0.2 * hard
     // The leg on the side it goes to takes a step that way to hold it up.
     P[ahead < 0 ? J.swingR : J.swingL] += -ahead * 0.35 * hard
-    for (const side of [-1, 1]) {
+    for (const side of SIDES_2) {
       P[side < 0 ? J.liftL : J.liftR] += (0.3 - ahead * 0.3) * hard
       P[side < 0 ? J.outL : J.outR] += (0.45 + side * right * 0.35) * hard
       P[side < 0 ? J.bendL : J.bendR] += 0.6 * hard
@@ -741,19 +806,24 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
   // ground, the body rises and falls as it walks, and someone who sits is at the height of a seat.
   // Inside an enclosed car (`inCar`), legs extend forward into the footwell with low hips so feet stay above the floorpan and head stays under the roof.
   const crouch = P[J.crouch], sit = P[J.sit], lie = P[J.lie]
-  const legOf = (side: number) => {
-    if (inCar) {
-      const swing = 1.74, knee = 0.86
-      return { swing, knee, drop: THIGH * tall * Math.cos(swing) + CALF * tall * Math.cos(swing - knee) + SOLE + 0.12 }
-    }
-    let swing = P[side < 0 ? J.swingL : J.swingR] + crouch * 0.9, knee = P[side < 0 ? J.kneeL : J.kneeR] + crouch * 1.7
-    swing += (1.5 - swing) * sit; knee += (1.5 - knee) * sit
-    return { swing, knee, drop: THIGH * tall * Math.cos(swing) + CALF * tall * Math.cos(swing - knee) + SOLE }
+  let lSwing: number, lKnee: number, lDrop: number
+  let rSwing: number, rKnee: number, rDrop: number
+  if (inCar) {
+    lSwing = rSwing = 1.74; lKnee = rKnee = 0.86
+    lDrop = rDrop = thigh * Math.cos(1.74) + calf * Math.cos(1.74 - 0.86) + SOLE + 0.12
+  } else {
+    lSwing = P[J.swingL] + crouch * 0.9; lKnee = P[J.kneeL] + crouch * 1.7
+    lSwing += (1.5 - lSwing) * sit; lKnee += (1.5 - lKnee) * sit
+    lDrop = thigh * Math.cos(lSwing) + calf * Math.cos(lSwing - lKnee) + SOLE
+    rSwing = P[J.swingR] + crouch * 0.9; rKnee = P[J.kneeR] + crouch * 1.7
+    rSwing += (1.5 - rSwing) * sit; rKnee += (1.5 - rKnee) * sit
+    rDrop = thigh * Math.cos(rSwing) + calf * Math.cos(rSwing - rKnee) + SOLE
   }
-  const left = legOf(-1), right = legOf(1)
-  const hipHigh = Math.max(left.drop, right.drop, inCar ? 2.15 : 1.2) + (inCar ? 0 : P[J.rise])
-  ROOT.fill(0)
-  ROOT[0] = Math.cos(p.yaw); ROOT[2] = Math.sin(p.yaw); ROOT[4] = 1; ROOT[6] = -Math.sin(p.yaw); ROOT[8] = Math.cos(p.yaw)
+  const hipHigh = Math.max(lDrop, rDrop, inCar ? 2.15 : 1.2) + (inCar ? 0 : P[J.rise])
+  const cosYaw = Math.cos(p.yaw), sinYaw = Math.sin(p.yaw)
+  ROOT[0] = cosYaw; ROOT[1] = 0; ROOT[2] = sinYaw
+  ROOT[3] = 0; ROOT[4] = 1; ROOT[5] = 0
+  ROOT[6] = -sinYaw; ROOT[7] = 0; ROOT[8] = cosYaw
   ROOT[9] = p.at[0]; ROOT[10] = p.at[1]; ROOT[11] = p.at[2]
   // By its own up: the whole figure is turned about the feet, and all that hangs from the root turns with it.
   if (p.frame && Math.abs(p.frame[3]) < 0.99999) { const [x, y, z, w] = p.frame; for (let a = 0; a < 9; a += 3) { const vx = ROOT[a], vy = ROOT[a + 1], vz = ROOT[a + 2], tx = 2 * (y * vz - z * vy), ty = 2 * (z * vx - x * vz), tz = 2 * (x * vy - y * vx); ROOT[a] = vx + w * tx + (y * tz - z * ty); ROOT[a + 1] = vy + w * ty + (z * tx - x * tz); ROOT[a + 2] = vz + w * tz + (x * ty - y * tx) } }
@@ -773,17 +843,18 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
   }
   // How much of it is drawn: all of it near, less across a street, the least from far off.
   const close = level === 0, near = level <= 1, fine = level <= 2
-  const shade = (c: V3, by: number): V3 => [c[0] * by, c[1] * by, c[2] * by]
+  const shade = shadeInto
   // What the figure's own number says of its build and how it is dressed besides: broad in the shoulder or the hip,
   // a jacket open over something, a jumper, or a shirt tucked in.
   const wide = chance(s, 41), shoulders = 1.05 - 0.1 * wide, hips = 0.95 + 0.12 * wide
   const waist = 0.8 + 0.16 * chance(s, 42) ** 2
   const top = long ? 0 : suit ? 5 : plain ? 1 : 2 + Math.floor(chance(s, 40) * 3)
   const under = pick(UNDER, s, 44)
-  for (const side of [-1, 1]) {
-    const leg = side < 0 ? left : right
+  for (let si = 0; si < 2; si++) {
+    const side = SIDES_2[si]
+    const legSwing = side < 0 ? lSwing : rSwing, legKnee = side < 0 ? lKnee : rKnee
     place(LEG, HIP, side * 1.02 * broad * hips, 0, 0)
-    pitch(LEG, leg.swing)
+    pitch(LEG, legSwing)
     if (rag) {
       const thigh = rag.limbs[side < 0 ? BONE.ThighL : BONE.ThighR]
       if (!thigh.visible) continue
@@ -792,7 +863,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     // A thigh ends round at the hip and at the knee, and a shin begins round there: bent, the knee is whole.
     shape(LEG, 0, -THIGH * tall / 2 + 0.05, 0, 1.65, THIGH * tall + 1.1, 1.9, legs, CLOTH, 2.6, 1, 0.82, 0.2, 0.2)
     place(SHIN, LEG, 0, -THIGH * tall, 0)
-    pitch(SHIN, -leg.knee)
+    pitch(SHIN, -legKnee)
     if (rag) {
       const shin = rag.limbs[side < 0 ? BONE.ShinL : BONE.ShinR]
       if (!shin.visible) continue
@@ -801,15 +872,17 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     shape(SHIN, 0, -CALF * tall / 2 + 0.3, 0.08, 1.45, CALF * tall + 0.6, 1.55, legs, CLOTH, 2.6, 1, 0.8, 0.3, 0)
     place(FOOT, SHIN, 0, -CALF * tall, 0)
     // The foot lies level on the ground but as the walk has it: toes up as it lands, down as it leaves.
-    pitch(FOOT, leg.knee - leg.swing - TOES[side < 0 ? 0 : 1])
+    pitch(FOOT, legKnee - legSwing - TOES[si])
     // A shoe is long the way the foot points: its shape is told along that (right, ahead, up).
     if (rag) {
       const foot = rag.limbs[side < 0 ? BONE.FootL : BONE.FootR]
       if (!foot.visible) continue
       FOOT.set(foot.frame)
     }
-    AX.set(FOOT)
-    for (let a = 0; a < 3; a++) { AX[3 + a] = -FOOT[6 + a]; AX[6 + a] = FOOT[3 + a] }
+    AX[0] = FOOT[0]; AX[1] = FOOT[1]; AX[2] = FOOT[2]
+    AX[3] = -FOOT[6]; AX[4] = -FOOT[7]; AX[5] = -FOOT[8]
+    AX[6] = FOOT[3]; AX[7] = FOOT[4]; AX[8] = FOOT[5]
+    AX[9] = FOOT[9]; AX[10] = FOOT[10]; AX[11] = FOOT[11]
     shape(AX, 0, 0.62, -0.08, 1.3, 2.8, 0.85, shoe, LEATHER, 3, 0.8, 0.95, 0.3, 0.12)
     if (fine) box(FOOT, 0, -0.5, -0.62, 1.36, 0.14, 2.84, shade(shoe, 0.5), LEATHER)
   }
@@ -832,10 +905,10 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     // leg stays inside its panel through a stride, and the coat opens between them as the legs part. (#255: hung
     // stiff from the hips as one box, the forward thigh came out through it mid-stride.)
     const coatWide = 4.05 * broad * hips, skirtLong = 4.3 * (1 - sit * 0.6)
-    for (const side of [-1, 1]) {
+    for (const side of SIDES_2) {
       const pivot = side * 1.02 * broad * hips
       child(T, HIP, pivot, 0, 0)
-      pitch(T, rag ? 0 : (side < 0 ? left : right).swing * SKIRT_SWING)
+      pitch(T, rag ? 0 : (side < 0 ? lSwing : rSwing) * SKIRT_SWING)
       shape(T, side * coatWide / 4 - pivot, -1.9, 0.08, coatWide / 2 + 0.1, skirtLong, 2.9, coat, CLOTH, 6, 0.92, 1, 0, 0)
       if (fine) box(T, side * 0.06 - pivot, -1.7, -1.38, 0.12, skirtLong * 0.84, 0.1, shade(coat, 0.55), CLOTH)
     }
@@ -843,11 +916,11 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     // skirt is one cloth from behind, with a vent up from its hem, not two tubes with a groove down between them.
     // (Its top is a hair under the panels', where the hips cover it, so that world-art tells it from them.)
     child(T, HIP, 0, 0, 0)
-    pitch(T, rag ? 0 : (left.swing + right.swing) / 2 * SKIRT_SWING)
+    pitch(T, rag ? 0 : (lSwing + rSwing) / 2 * SKIRT_SWING)
     shape(T, 0, -1.9 - skirtLong * 0.0025, 0.35, 2.4, skirtLong * 0.995, 2.4, coat, CLOTH, 6, 0.92, 1, 0, 0)
     if (fine) box(T, 0, -1.9 - skirtLong * 0.3, 1.56, 0.1, skirtLong * 0.4, 0.06, shade(coat, 0.55), CLOTH)
     if (fine) {
-      for (const lapel of [-1, 1]) { place(T, CHEST, lapel * 0.62, 4.0, -1.24); roll(T, lapel * 0.42); box(T, 0, 0, 0, 0.7, 1.9, 0.14, shade(coat, 0.82), CLOTH) }
+      for (const lapel of SIDES_2) { place(T, CHEST, lapel * 0.62, 4.0, -1.24); roll(T, lapel * 0.42); box(T, 0, 0, 0, 0.7, 1.9, 0.14, shade(coat, 0.82), CLOTH) }
       box(CHEST, 0, 4.55, -1.16, 0.75, 0.9, 0.1, under, CLOTH)
       if (near) for (let k = 0; k < 3; k++) box(CHEST, 0.45, 2.7 - k * 1.05, -1.25, 0.25, 0.25, 0.1, shade(coat, 0.45), LEATHER)
       box(HIP, 0, 1.15, 0, 3.6 * broad * waist + 0.25, 0.4, 2.5, shade(coat, 0.7), CLOTH)
@@ -858,13 +931,13 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     if (fine) {
       box(CHEST, 0, 2.3, -1.16, 1.0, 4.7, 0.1, under, CLOTH)
       box(HIP, 0, 0.75, -1.16, 1.0, 1.5, 0.1, under, CLOTH)
-      for (const lapel of [-1, 1]) { place(T, CHEST, lapel * 0.78, 4.25, -1.24); roll(T, lapel * 0.3); box(T, 0, 0, 0, 0.6, 1.3, 0.12, shade(coat, 0.8), CLOTH) }
+      for (const lapel of SIDES_2) { place(T, CHEST, lapel * 0.78, 4.25, -1.24); roll(T, lapel * 0.3); box(T, 0, 0, 0, 0.6, 1.3, 0.12, shade(coat, 0.8), CLOTH) }
     }
   } else if (top === 5) {
     // A suit's jacket: its hem over the hips, lapels down to the button, the shirt between them.
     shape(HIP, 0, 0.75, 0, 3.7 * broad * hips, 1.5, 2.25, coat, CLOTH, 4, 0.96, 1, 0, 0)
     if (fine) {
-      for (const lapel of [-1, 1]) { place(T, CHEST, lapel * 0.66, 3.95, -1.2); roll(T, lapel * 0.36); box(T, 0, 0, 0, 0.55, 2.1, 0.14, shade(coat, 1.35), CLOTH) }
+      for (const lapel of SIDES_2) { place(T, CHEST, lapel * 0.66, 3.95, -1.2); roll(T, lapel * 0.36); box(T, 0, 0, 0, 0.55, 2.1, 0.14, shade(coat, 1.35), CLOTH) }
       if (near) for (let k = 0; k < 2; k++) box(CHEST, 0, 2.3 - k * 0.9, -1.2, 0.25, 0.25, 0.1, shade(coat, 0.5), LEATHER)
       box(HIP, 0, 0.5, -1.16, 0.1, 1, 0.1, shade(coat, 0.5), CLOTH)
     }
@@ -876,7 +949,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     // A shirt tucked in: a belt and its buckle, a collar, buttons.
     box(HIP, 0, 1.2, 0, 3.5 * broad * waist + 0.3, 0.4, 2.3, BELT, LEATHER)
     if (near) box(HIP, 0, 1.2, -1.18, 0.5, 0.4, 0.1, BUCKLE, LEATHER)
-    for (const wing of [-1, 1]) { place(T, CHEST, wing * 0.5, 4.75, -1.15); roll(T, wing * -0.5); box(T, 0, 0, 0, 0.8, 0.45, 0.14, shade(coat, 1.15), CLOTH) }
+    for (const wing of SIDES_2) { place(T, CHEST, wing * 0.5, 4.75, -1.15); roll(T, wing * -0.5); box(T, 0, 0, 0, 0.8, 0.45, 0.14, shade(coat, 1.15), CLOTH) }
     if (near) for (let k = 0; k < 4; k++) box(CHEST, 0, 3.9 - k * 0.95, -1.22, 0.2, 0.2, 0.08, shade(coat, 0.6), LEATHER)
   }
   if (scarf) {
@@ -888,13 +961,13 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     shape(CHEST, 0, 2.6, 1.85, 2.75, 3.75, 1.5, pick(LEGS, s, 13), CLOTH, 4, 0.9, 1, 0.25, 0.1)
     if (fine) {
       box(CHEST, 0, 1.9, 2.62, 1.9, 1.5, 0.2, shade(pick(LEGS, s, 13), 0.7), CLOTH)
-      for (const strap of [-1, 1]) { box(CHEST, strap * 1.15 * broad, 3.3, -1.24, 0.4, 3.2, 0.1, shade(pick(LEGS, s, 13), 0.7), CLOTH); box(CHEST, strap * 1.15 * broad, 4.98, 0.2, 0.4, 0.12, 2.9, shade(pick(LEGS, s, 13), 0.7), CLOTH) }
+      for (const strap of SIDES_2) { box(CHEST, strap * 1.15 * broad, 3.3, -1.24, 0.4, 3.2, 0.1, shade(pick(LEGS, s, 13), 0.7), CLOTH); box(CHEST, strap * 1.15 * broad, 4.98, 0.2, 0.4, 0.12, 2.9, shade(pick(LEGS, s, 13), 0.7), CLOTH) }
     }
   } else if (bag === 2 && fine) {
     // A bag at the hip, its strap across the chest.
     shape(HIP, 2.15 * broad * hips, 0.2, 0.1, 0.95, 2.5, 3, pick(BRIGHT, s, 14), LEATHER, 5, 1, 1, 0, 0.2)
     box(HIP, 2.68 * broad * hips, 0.9, 0.1, 0.1, 1.1, 3.05, shade(pick(BRIGHT, s, 14), 0.7), LEATHER)
-    for (const face of [-1, 1]) { place(T, CHEST, 0.15, 2.9, face * 1.24); roll(T, -0.62 * face); box(T, 0, 0, 0, 0.35, 5.9, 0.1, shade(pick(BRIGHT, s, 14), 0.6), LEATHER) }
+    for (const face of SIDES_2) { place(T, CHEST, 0.15, 2.9, face * 1.24); roll(T, -0.62 * face); box(T, 0, 0, 0, 0.35, 5.9, 0.1, shade(pick(BRIGHT, s, 14), 0.6), LEATHER) }
   }
   // What is worn on the trunk is as broad as the trunk is (it was told for a body of the usual breadth).
   if (extras !== NO_EXTRAS) { wornOn('hip', HIP, 0, Math.max(1, broad * hips)); wornOn('chest', CHEST, 0, Math.max(1, across / 3.7)) }
@@ -907,8 +980,9 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
   shape(HEAD, 0, 1.75, -0.05, 1.75, 2.25, 2, skin, SKIN, 4, 1, 0.86, 0.3, 0)
   if (fine) {
     // Brows, eyes with their whites, a nose that stands out, a mouth: what makes it a face from across a street.
-    const shadow: V3 = [skin[0] * 0.62, skin[1] * 0.55, skin[2] * 0.52], brow = hairstyle < 0 ? shade(hair, 0.6) : shade(hair, 0.75)
-    for (const eye of [-1, 1]) {
+    FACE_SHADOW[0] = skin[0] * 0.62; FACE_SHADOW[1] = skin[1] * 0.55; FACE_SHADOW[2] = skin[2] * 0.52
+    const shadow: V3 = FACE_SHADOW, brow = shade(hair, hairstyle < 0 ? 0.6 : 0.75, FACE_BROW)
+    for (const eye of SIDES_2) {
       box(HEAD, eye * 0.42, 1.95, -1.08, 0.25, 0.25, 0.1, EYE, LEATHER)
       if (near) box(HEAD, eye * 0.47, 2.2, -1.08, 0.6, 0.1, 0.12, brow, HAIR)
       if (near) box(HEAD, eye * 0.93, 1.75, 0, 0.16, 0.6, 0.45, skin, SKIN)
@@ -929,12 +1003,12 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     // Hair: a cap of it over the crown and down the back of the head, and what each cut adds.
     shape(HEAD, 0, 2.7, 0.1, 2, 0.75, 2.25, hair, HAIR, 3, 1, 1, 0.65, 0)
     shape(HEAD, 0, 1.75, 0.75, 2, 1.75, 1, hair, HAIR, 3.4, 1, 0.9, 0.2, 0.3)
-    if (fine) for (const lock of [-1, 1]) box(HEAD, lock * 0.93, 2.15, 0.25, 0.2, 0.5, 1.1, hair, HAIR)
-    if (hairstyle === 2 && fine) { box(HEAD, 0.35, 2.5, -1.0, 1.2, 0.3, 0.25, hair, HAIR); for (const lock of [-1, 1]) box(HEAD, lock * 0.94, 1.9, 0.3, 0.25, 1, 1.25, hair, HAIR) }
+    if (fine) for (const lock of SIDES_2) box(HEAD, lock * 0.93, 2.15, 0.25, 0.2, 0.5, 1.1, hair, HAIR)
+    if (hairstyle === 2 && fine) { box(HEAD, 0.35, 2.5, -1.0, 1.2, 0.3, 0.25, hair, HAIR); for (const lock of SIDES_2) box(HEAD, lock * 0.94, 1.9, 0.3, 0.25, 1, 1.25, hair, HAIR) }
     if (hairstyle === 3) {
       // Long, to the shoulders, and down beside the face.
       shape(HEAD, 0, 0.75, 0.9, 2.1, 2.7, 0.8, hair, HAIR, 3.4, 1, 0.85, 0.1, 0.35)
-      if (fine) for (const lock of [-1, 1]) shape(HEAD, lock * 0.95, 1.45, 0.1, 0.4, 2.3, 1.3, hair, HAIR, 3, 1, 0.7, 0.1, 0.4)
+      if (fine) for (const lock of SIDES_2) shape(HEAD, lock * 0.95, 1.45, 0.1, 0.4, 2.3, 1.3, hair, HAIR, 3, 1, 0.7, 0.1, 0.4)
     } else if (hairstyle === 4) {
       // Tied back: a knot behind the crown, a fringe.
       shape(HEAD, 0, 2.35, 1.35, 1.05, 1.05, 1.05, hair, HAIR, 2, 1, 1, 0.5, 0.5)
@@ -944,7 +1018,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
   if (extras !== NO_EXTRAS) wornOn('head', HEAD)
   // Arms: each lifts, goes out from the body and bends as the pose says; one that aims lies straight along the
   // line from its shoulder to what is aimed at.
-  for (const side of [-1, 1]) {
+  for (const side of SIDES_2) {
     const holds = !inCar && side > 0 && (p.umbrella || reading > 0 || filming > 0)
     let lift = inCar ? 0.62 : P[side < 0 ? J.liftL : J.liftR], bend = inCar ? 0.63 : P[side < 0 ? J.bendL : J.bendR], out = inCar ? -0.14 : P[side < 0 ? J.outL : J.outR], round = 0
     const aims = inCar ? 0 : P[side < 0 ? J.aimL : J.aimR]
@@ -1001,8 +1075,8 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
       for (let a = 0; a < 3; a++) { HELD[a] = ROOT[a]; HELD[3 + a] = a === 1 ? 1 : 0; HELD[6 + a] = ROOT[6 + a] }
       pitch(HELD, -0.10)
       box(HELD, 0, 0.72, -0.20, 0.96, 1.82, 0.22, SHOES[0], LEATHER)
-      box(HELD, 0, 0.74, -0.06, 0.78, 1.54, 0.08, [0.72, 0.94, 1.0], SCREEN)
-      box(HELD, 0.22, 1.32, -0.34, 0.26, 0.26, 0.08, [1.0, 0.18, 0.10], SCREEN)
+      box(HELD, 0, 0.74, -0.06, 0.78, 1.54, 0.08, PHONE_SCREEN_COL, SCREEN)
+      box(HELD, 0.22, 1.32, -0.34, 0.26, 0.26, 0.08, PHONE_REC_COL, SCREEN)
     } else if (holds && fine) {
       box(FORE, 0, -3.9, -0.5, 0.75, 1.5, 0.2, SHOES[0], LEATHER)
     }
@@ -1014,7 +1088,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     const rx = C.across / 2 * wide, rz = C.deep / 2 * wide, high = C.high * (0.55 + 0.45 * open)
     box(CHEST, 0, 3.1, 1.75, 3.1, 4.2, 1.5, CHUTE_WEB, CLOTH)
     box(CHEST, 0, 2.2, 0, across + 0.2, 0.4, 2.45, CHUTE_WEB, CLOTH)
-    for (const side of [-1, 1]) {
+    for (const side of SIDES_2) {
       const grip = GRIPS[side < 0 ? 0 : 1], shoulder = placed(CHEST, side * 1.25 * broad, 4.85, 0.35)
       box(T, 0, 0, 0, 0.4, along(T, shoulder, grip), 0.16, CHUTE_WEB, CLOTH)
     }
@@ -1060,10 +1134,10 @@ export interface People {
   castShadows(shadows: DynamicShadows): number
   /** How many people and boxes the last frame drew, and what working them out cost this thread (ms, smoothed). */
   readonly drawn: { people: number; boxes: number; ms: number }
+  warm?(): Promise<void>
 }
 
-export async function people(device: GPUDevice, format: GPUTextureFormat, march: Marcher): Promise<People> {
-  const module = await shader(device, 'people', CODE)
+export async function people(device: GPUDevice, format: GPUTextureFormat, march: Marcher, options?: { defer?: boolean }): Promise<People> {
   const bgl0 = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
@@ -1080,58 +1154,96 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl0, bgl1] })
   const floats = (n: number, from: number): GPUVertexAttribute[] => Array.from({ length: n }, (_, i) => ({ shaderLocation: i, offset: from + i * 16, format: 'float32x4' as const }))
-  const bodyVertex: GPUVertexState = {
-    module,
-    entryPoint: 'vs',
-    buffers: [
-      { arrayStride: EACH * 4, stepMode: 'instance', attributes: floats(6, 0) },
-      { arrayStride: 4, stepMode: 'instance', attributes: [{ shaderLocation: 6, offset: 0, format: 'uint32' }] },
-    ],
-  }
-  const shadowVertex: GPUVertexState = {
-    module,
-    entryPoint: 'shadowVs',
-    buffers: [{ arrayStride: 32, stepMode: 'instance', attributes: floats(2, 0) }],
-  }
+  const bodyBuffers: GPUVertexBufferLayout[] = [
+    { arrayStride: EACH * 4, stepMode: 'instance', attributes: floats(6, 0) },
+    { arrayStride: 4, stepMode: 'instance', attributes: [{ shaderLocation: 6, offset: 0, format: 'uint32' }] },
+  ]
+  const shadowBuffers: GPUVertexBufferLayout[] = [{ arrayStride: 32, stepMode: 'instance', attributes: floats(2, 0) }]
   const shadowBlend: GPUBlendState = {
     color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' },
     alpha: { srcFactor: 'zero', dstFactor: 'one' },
   }
-  const [bodies, bodiesVel, shadows, shadowsVel] = await Promise.all([
-    device.createRenderPipelineAsync({
-      label: 'people', layout,
-      vertex: bodyVertex,
-      fragment: { module, entryPoint: 'fs', targets: [{ format }] },
-      primitive: { topology: 'triangle-list', cullMode: 'back' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
-    }),
-    device.createRenderPipelineAsync({
-      label: 'people-vel', layout,
-      vertex: bodyVertex,
-      fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
-      primitive: { topology: 'triangle-list', cullMode: 'back' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
-    }),
-    device.createRenderPipelineAsync({
-      label: 'people shadows', layout,
-      vertex: shadowVertex,
-      fragment: { module, entryPoint: 'shadowFs', targets: [{ format, blend: shadowBlend }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-    }),
-    device.createRenderPipelineAsync({
-      label: 'people shadows-vel', layout,
-      vertex: shadowVertex,
-      fragment: { module, entryPoint: 'shadowFs_vel', targets: [{ format, blend: shadowBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-    }),
-  ])
-  const uniforms = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const boxes = device.createBuffer({ size: MOST * EACH * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  const boxPersonBuf = device.createBuffer({ size: MOST * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  const personPrevBuf = device.createBuffer({ size: MAX_PEOPLE_TEMPORAL * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-  const lain = device.createBuffer({ size: 1024 * 32, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const signBgl0 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
+  const signBgl1 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} }] })
+  const signLayout = device.createPipelineLayout({ bindGroupLayouts: [signBgl0, signBgl1] })
+  const signBuffers: GPUVertexBufferLayout[] = [{ arrayStride: 48, stepMode: 'instance', attributes: floats(3, 0) }]
+  const signBlend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
+  let bodies: GPURenderPipeline | null = null
+  let bodiesVel: GPURenderPipeline | null = null
+  let shadows: GPURenderPipeline | null = null
+  let shadowsVel: GPURenderPipeline | null = null
+  let signed: GPURenderPipeline | null = null
+  let signedVel: GPURenderPipeline | null = null
+  let warming: Promise<void> | null = null
+  const warm = (): Promise<void> => {
+    if (bodies && bodiesVel && shadows && shadowsVel && signed && signedVel) return Promise.resolve()
+    return (warming ??= Promise.all([
+      shader(device, 'people', CODE).then((module) => {
+        const bodyVertex: GPUVertexState = { module, entryPoint: 'vs', buffers: bodyBuffers }
+        const shadowVertex: GPUVertexState = { module, entryPoint: 'shadowVs', buffers: shadowBuffers }
+        return Promise.all([
+          device.createRenderPipelineAsync({
+            label: 'people', layout,
+            vertex: bodyVertex,
+            fragment: { module, entryPoint: 'fs', targets: [{ format }] },
+            primitive: { topology: 'triangle-list', cullMode: 'back' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'people-vel', layout,
+            vertex: bodyVertex,
+            fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+            primitive: { topology: 'triangle-list', cullMode: 'back' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'people shadows', layout,
+            vertex: shadowVertex,
+            fragment: { module, entryPoint: 'shadowFs', targets: [{ format, blend: shadowBlend }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'people shadows-vel', layout,
+            vertex: shadowVertex,
+            fragment: { module, entryPoint: 'shadowFs_vel', targets: [{ format, blend: shadowBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+          }),
+        ])
+      }),
+      shader(device, 'people signs', SIGN).then((signs) => {
+        const signVertex: GPUVertexState = { module: signs, entryPoint: 'vs', buffers: signBuffers }
+        return Promise.all([
+          device.createRenderPipelineAsync({
+            label: 'people signs', layout: signLayout,
+            vertex: signVertex,
+            fragment: { module: signs, entryPoint: 'fs', targets: [{ format, blend: signBlend }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'people signs-vel', layout: signLayout,
+            vertex: signVertex,
+            fragment: { module: signs, entryPoint: 'fs_vel', targets: [{ format, blend: signBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+          }),
+        ])
+      }),
+    ]).then(
+      ([[b, bv, sh, shv], [sg, sgv]]) => {
+        bodies = b; bodiesVel = bv; shadows = sh; shadowsVel = shv; signed = sg; signedVel = sgv
+      },
+      (e) => { warming = null; console.error('people pipeline failed', e) },
+    ))
+  }
+  if (!options?.defer) await warm()
+  const uniforms = device.createBuffer({ label: 'people-uniforms', size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const boxes = device.createBuffer({ label: 'people-boxes', size: MOST * EACH * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const boxPersonBuf = device.createBuffer({ label: 'people-box-person', size: MOST * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const personPrevBuf = device.createBuffer({ label: 'people-prev', size: MAX_PEOPLE_TEMPORAL * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  const lain = device.createBuffer({ label: 'people-shadows', size: 1024 * 32, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const view0 = device.createBindGroup({
     layout: bgl0,
     entries: [
@@ -1160,28 +1272,6 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   const prevPeople = new Map<number, { pos: [number, number, number]; yaw: number; seenTick: number }>()
   let personSeenTick = 0
   // Names and words: each is drawn once into a slot of the sheet, and the slot longest unused is the next to go.
-  const signs = await shader(device, 'people signs', SIGN)
-  const signBgl0 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
-  const signBgl1 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} }] })
-  const signLayout = device.createPipelineLayout({ bindGroupLayouts: [signBgl0, signBgl1] })
-  const signVertex: GPUVertexState = { module: signs, entryPoint: 'vs', buffers: [{ arrayStride: 48, stepMode: 'instance', attributes: floats(3, 0) }] }
-  const signBlend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
-  const [signed, signedVel] = await Promise.all([
-    device.createRenderPipelineAsync({
-      label: 'people signs', layout: signLayout,
-      vertex: signVertex,
-      fragment: { module: signs, entryPoint: 'fs', targets: [{ format, blend: signBlend }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-    }),
-    device.createRenderPipelineAsync({
-      label: 'people signs-vel', layout: signLayout,
-      vertex: signVertex,
-      fragment: { module: signs, entryPoint: 'fs_vel', targets: [{ format, blend: signBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-    }),
-  ])
   // The sheet (8 MB on a desk) is made when the first name or word is shown (#708: a view with nobody in it, as the
   // landing's, never needs it); `signSheet` binds it, and a sign is drawn only after `write` has made it.
   let sheet: GPUTexture | null = null, signSheet: GPUBindGroup | null = null
@@ -1191,17 +1281,21 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     signSheet = device.createBindGroup({ layout: signBgl1, entries: [{ binding: 0, resource: sheet.createView() }, { binding: 1, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear' }) }] })
     return sheet
   }
-  const paper = new OffscreenCanvas(SLOT[0], SLOT[1]), pen = paper.getContext('2d')!
+  const paper = new OffscreenCanvas(SLOT[0], SLOT[1]), pen = paper.getContext('2d', { willReadFrequently: true })!
   const signView = device.createBindGroup({ layout: signBgl0, entries: [{ binding: 0, resource: { buffer: uniforms } }] })
-  const boards = device.createBuffer({ size: SLOTS[0] * SLOTS[1] * 48, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const boards = device.createBuffer({ label: 'people-boards', size: SLOTS[0] * SLOTS[1] * 48, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const board = new Float32Array(SLOTS[0] * SLOTS[1] * 12)
   const written = new Map<string, { slot: number; wide: number; tall: number; used: number }>()
   let frames = 0
-  /** The slot a name and its words are written in: written now, if they were not there. Sizes are the sheet's pixels. */
+  const MAX_SIGN_WRITES_PER_FRAME = 4
+  let signWritesThisFrame = 0
+  /** The slot a name and its words are written in: written now if cached or under this frame's upload budget, else null (deferred to next frame). */
   const write = (name: string, says: string) => {
     const key = `${name}\n${says}`
     let w = written.get(key)
     if (!w) {
+      if (signWritesThisFrame >= MAX_SIGN_WRITES_PER_FRAME) return null
+      signWritesThisFrame++
       let slot = written.size
       if (slot >= SLOTS[0] * SLOTS[1]) {
         let oldest = ''
@@ -1259,26 +1353,60 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   const shadowPeople = new Float32Array(MAX_SHADOW_PEOPLE * 6)
   let shadowPeopleCount = 0
   const self: People = {
+    warm,
     from: [],
     drawn,
     prepare(to, view, seconds, skipGroundDecal = false, temporal) {
+      if (!self.from.length || !bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) {
+        shadowPeopleCount = 0
+        if (self.from.length) void warm()
+        return false
+      }
       const began = performance.now()
       preparedWriteVel = Boolean(temporal?.writeVelocity)
       shadowPeopleCount = 0
       personSeenTick++
-      const anchor = view.eye.map((e) => Math.floor(e / 64) * 64) as unknown as V3
+      ANCHOR_SCRATCH[0] = Math.floor(view.eye[0] / 64) * 64
+      ANCHOR_SCRATCH[1] = Math.floor(view.eye[1] / 64) * 64
+      ANCHOR_SCRATCH[2] = Math.floor(view.eye[2] / 64) * 64
+      const anchor: V3 = ANCHOR_SCRATCH
       const sun = march.sun.s
       // Which way a shadow lies on the ground, and how long a figure's is: no longer than six of its heights.
       const flat = Math.hypot(sun[0], sun[2]) || 1, reach = sun[1] > 0.02 ? Math.min(100, 17 * flat / sun[1]) : 0
+      const aspect = to.size[0] / Math.max(1, to.size[1])
+      const tanY = view.tanHalf, tanX = tanY * aspect
+      const fx = view.forward[0], fy = view.forward[1], fz = view.forward[2]
+      const rx = view.right[0], ry = view.right[1], rz = view.right[2]
+      const ux = view.up[0], uy = view.up[1], uz = view.up[2]
+      const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
       let n = 0, count = 0, lies = 0, named = 0
+      signWritesThisFrame = 0
       frames++
       for (const source of self.from) for (const p of source(view, seconds)) {
         const at = p.ragdollPose?.feetPos ?? p.at
         const curYaw = p.ragdollPose?.yaw ?? p.yaw
-        const dx = at[0] - view.eye[0], dy = at[1] + 9 - view.eye[1], dz = at[2] - view.eye[2]
-        const ahead = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2], off = Math.hypot(dx, dy, dz)
+        const dx = at[0] - ex, dy = at[1] + 9 - ey, dz = at[2] - ez
+        const ahead = dx * fx + dy * fy + dz * fz
+        const offSq = dx * dx + dy * dy + dz * dz
         // Out of sight behind the eye, or too far to be a pixel.
-        if (ahead < -30 || off > 4000) continue
+        if (ahead < -30 || offSq > 4000 * 4000) continue
+        // Horizontal/vertical frustum cull so off-screen pedestrians skip full kinematic `figure()` & GPU box uploads
+        // while preserving `p.own`/`p.handR` (weapon anchor), open canopies, and dynamic shadow casters.
+        if (!p.own && !p.handR && !(p.canopy && p.canopy > 0) && offSq > 60 * 60) {
+          const depth = ahead > 0 ? ahead : 0
+          const pad = p.umbrella ? 30 : 22
+          const side = dx * rx + dy * ry + dz * rz
+          const vert = dx * ux + dy * uy + dz * uz
+          if (Math.abs(side) > depth * tanX + pad || Math.abs(vert) > depth * tanY + pad) {
+            if (shadowPeopleCount < MAX_SHADOW_PEOPLE && offSq < 1400 * 1400) {
+              const so = shadowPeopleCount++ * 6
+              shadowPeople[so] = at[0]; shadowPeople[so + 1] = at[1]; shadowPeople[so + 2] = at[2]
+              shadowPeople[so + 3] = curYaw; shadowPeople[so + 4] = p.down ?? 0; shadowPeople[so + 5] = p.umbrella ? 1 : 0
+            }
+            continue
+          }
+        }
+        const off = Math.sqrt(offSq)
         // Within arm's reach of the eye, someone else is not drawn (#255: a body lying against the eye filled a corner of
         // the picture and covered the thumb keys), as the page's own body is not: measured to the nearest part of them.
         if (!p.own && off < NEAR_EYE + 20 && nearEye(p, view.eye) < NEAR_EYE) continue
@@ -1316,7 +1444,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         count++
         if ((p.name || p.says) && off < 900 && off > 6 && named < SLOTS[0] * SLOTS[1]) {
           // Over the head, the size letters should be on the screen: no smaller than can be read, no bigger than a hand.
-          const w = write(p.name ?? '', p.says ?? ''), o = named++ * 12
+          const w = write(p.name ?? '', p.says ?? '')
+          if (!w) continue
+          const o = named++ * 12
           const high = to.size[1] / (2 * view.tanHalf * Math.max(ahead, 1)), tall = Math.max(to.size[1] * 0.034, Math.min(to.size[1] * 0.05, 2.4 * high)) * (w.tall / 44) / high
           const lift = (p.umbrella ? 29 : 19.5) * (1 - (p.down ?? 0) * 0.8), q = p.frame, ux = q ? 2 * (q[0] * q[1] - q[3] * q[2]) : 0, uy = q ? 1 - 2 * (q[0] * q[0] + q[2] * q[2]) : 1, uz = q ? 2 * (q[1] * q[2] + q[3] * q[0]) : 0
           board[o] = at[0] + ux * lift - anchor[0]; board[o + 1] = at[1] + uy * lift - anchor[1]; board[o + 2] = at[2] + uz * lift - anchor[2]
@@ -1393,6 +1523,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       if (!preparedBoxes || !preparedPanes) return
       pass.setBindGroup(0, view0)
       pass.setBindGroup(1, litFor(preparedPanes))
+      if (!bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) return
       if (preparedLies) {
         pass.setPipeline(preparedWriteVel ? shadowsVel : shadows)
         pass.setVertexBuffer(0, lain)

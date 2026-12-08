@@ -41,16 +41,13 @@ our code where it is wrong and change this file. What does not bend: float spaci
   reversed-Z `depth32float`. A 24-bit step at distance d is about d² × 6e-8 cells: 0.06 cells at 100 m, 1.5 cells at
   500 m (where the far model takes over), 6 cells at 1 km. That is arithmetic, not a measurement.
 - **Light scale.** No physical units. Static exposure is the default; `?adapt=1` enables bounded eye adaptation. Base exposure: `DAY_EXPOSURE = 1.08`,
-  `NIGHT_EXPOSURE = 0.70`. The march scales the direct sun by 3.6, the sky LUT has `sunIlluminance` 20 and its own
+  `NIGHT_EXPOSURE = 0.65`. The march scales the direct sun by 3.6, the sky LUT has `sunIlluminance` 20 and its own
   `skyExposure`, GI injects sun at `7.2 + 4.8 * day` and replaces the 34 % `ROOM_LIGHT` + outdoor floor with `nightFill + GI_FLOOR` (`0.042`) while scaling `envSpec` by `giOpenness` (#407), and lamps and headlights are numbers tuned by eye.
-- **Colour.** Linear HDR (`rg11b10ufloat` or `rgba16float`), bloom, then calibrated GT7 (AgX on `?tonemap=agx`, ACES on `?tonemap=aces`), then grade and
-  tint in display space, written to a non-sRGB swapchain with no dither. Rain streaks go on after the tone map.
+- **Colour.** Linear HDR (`rg11b10ufloat` or `rgba16float`), bloom, then calibrated GT7 (AgX on `?tonemap=agx`, ACES on `?tonemap=aces`), then grade, tint and triangular IGN 8-bit dither (`dither8Bit`, ±0.5/255) in display space, written to a non-sRGB swapchain. Rain streaks go on after the tone map.
 - **Time.** 16-sample Halton(2, 3) jitter on the march only. Motion vectors are camera-only; anything drawn by
   raster in front of the march gets the sentinel `(2, 2)` and skips TAA history. GI, SVGF, ReSTIR, clouds and froxels
   each keep their own history; GTAO keeps none and relies on TAA.
-- **What runs.** Default preset `high`. Phones get no GI or ReSTIR. `low` turns off GTAO, dynamic shadows, clouds and
-  froxels. Built but unused by the page: the sky's SH irradiance, GI's demand passes and specular,
-  `evalClusterLightGGX`.
+- **What runs.** Graphics preset is selected before boot via `detectQualityTier` (`igpu` -> `min`, `phone` -> `med`, `ultra` -> `ultra`, `tablet`/`desktop`/`xr` -> `high`) and can be switched live across `min | med | high | ultra | custom` + `Auto-detect` (`perf-mode.ts` `QUALITY_SPECS`). `min` (`igpu` default) caps the backing canvas at 720p pixel count (921,600 px), uses 512 sun maps and 64 px env probes, disables GI, ReSTIR, GTAO, clouds, froxels, dynamic shadows, sparse visibility, motion blur and TSR, keeps see-through glass with sky/Fresnel reflections, and enables `FAST_SHADE` (compiling out micro-bevel normals, soft sun PCF, legacy openness AO, SSS, and inline secondary reflection traces) with `1.75` march detail. `med` enables TSR, GTAO, clouds, 512 dynamic shadows and `80x48x32` froxels without GI/ReSTIR. `high` adds GI, ReSTIR, sparse vis, split reflections, 1024 dynamic shadows and `120x68x48` froxels; `ultra` raises dynamic shadows to 2048, env probes to 256 px, `minRenderScale` to `0.67`, `160x90x64` froxels and `taaMeta`. Built but unused by the page: GI's demand passes and specular, `evalClusterLightGGX` (`skySh` L2 irradiance is now sampled in `march-shade.ts` via `skyShIrr`).
 
 ## Rules
 

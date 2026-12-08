@@ -15,11 +15,18 @@
 import type { Edit } from './edits.ts'
 import { BUDGET } from './bay.ts'
 
-export const SUN_SIDE = BUDGET.sunSide, SUN_TILE = 64
-const TILES = SUN_SIDE / SUN_TILE
+export const SUN_TILE = 64
+/** Sun shadow map texture side in texels (`512` or `1024`, capped by the 256-bit `drawn0`/`drawn1` tile mask). */
+export let SUN_SIDE = Math.min(1024, BUDGET.sunSide)
 /** Tiles each side of the camera's that a map covers: one fewer than half the ring each side, so none meets itself coming round. */
-export const SUN_AROUND = (TILES >> 1) - 1
-const AROUND = SUN_AROUND
+export let SUN_AROUND = ((SUN_SIDE / SUN_TILE) >> 1) - 1
+
+/** Updates `SUN_SIDE` and `SUN_AROUND` before `marcher()` allocates `SunMaps` (#811). */
+export function setSunSide(side: number): void {
+  const clamped = side <= 512 ? 512 : 1024
+  SUN_SIDE = clamped
+  SUN_AROUND = ((clamped / SUN_TILE) >> 1) - 1
+}
 
 type V3 = readonly [number, number, number]
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -28,6 +35,9 @@ const mod = (a: number, n: number) => ((a % n) + n) % n
 export interface SunTile { level: number; slotX: number; slotY: number; tx: number; ty: number }
 
 export class SunMaps {
+  readonly side: number
+  readonly tiles: number
+  readonly around: number
   readonly texture: GPUTexture
   /** Every map, for the march to read. */
   readonly all: GPUTextureView
@@ -43,21 +53,35 @@ export class SunMaps {
   /** Which drawn tiles an edit has since made wrong: used as they are until drawn again, which is soon. */
   private wrong: Uint32Array[]
   private when: Float64Array[]
+  private readonly tileMask: number
+  private readonly wantRank: Float64Array
+  private readonly wantData: Int32Array
+  private readonly wrongRank = new Float64Array(2)
+  private readonly wrongData = new Int32Array(10)
+  private readonly agedRank = new Float64Array(2)
+  private readonly agedData = new Int32Array(10)
   private clock = 0
   private levels: number
   /** How many tiles round the eye are not drawn yet, as of the last plan; and how many are drawn but wrong since an edit. */
   undrawn = 0
   spoiled = 0
 
-  constructor(device: GPUDevice, levels: number, sun: V3) {
+  constructor(device: GPUDevice, levels: number, sun: V3, side = SUN_SIDE) {
     this.levels = levels
-    this.texture = device.createTexture({ label: 'sun maps', size: [SUN_SIDE, SUN_SIDE, levels], format: 'r32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST })
+    this.side = side <= 512 ? 512 : 1024
+    this.tiles = this.side / SUN_TILE
+    this.tileMask = this.tiles - 1
+    this.around = (this.tiles >> 1) - 1
+    // Pre-allocated top-K buffers for `plan()`: `tiles` is always 8 or 16 (power of two).
+    this.wantRank = new Float64Array(16)
+    this.wantData = new Int32Array(16 * 5)
+    this.texture = device.createTexture({ label: 'sun maps', size: [this.side, this.side, levels], format: 'r32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST })
     this.all = this.texture.createView({ dimension: '2d-array' })
     this.layers = Array.from({ length: levels }, (_, i) => this.texture.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }))
-    this.held = Array.from({ length: levels }, () => new Int32Array(TILES * TILES * 2).fill(0x7fffffff))
+    this.held = Array.from({ length: levels }, () => new Int32Array(this.tiles * this.tiles * 2).fill(0x7fffffff))
     this.drawn = Array.from({ length: levels }, () => new Uint32Array(8))
     this.wrong = Array.from({ length: levels }, () => new Uint32Array(8))
-    this.when = Array.from({ length: levels }, () => new Float64Array(TILES * TILES))
+    this.when = Array.from({ length: levels }, () => new Float64Array(this.tiles * this.tiles))
     this.turn(sun)
   }
 
@@ -81,7 +105,7 @@ export class SunMaps {
    * Whoever binds either texture goes on reading the one it bound.
    */
   trade(other: SunMaps, device: GPUDevice) {
-    const size = [SUN_SIDE, SUN_SIDE, this.levels], spare = device.createTexture({ size, format: 'r32float', usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST })
+    const size = [this.side, this.side, this.levels], spare = device.createTexture({ size, format: 'r32float', usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST })
     const encoder = device.createCommandEncoder()
     encoder.copyTextureToTexture({ texture: this.texture }, { texture: spare }, size)
     encoder.copyTextureToTexture({ texture: other.texture }, { texture: this.texture }, size)
@@ -107,39 +131,101 @@ export class SunMaps {
    */
   plan(eye: V3, most: number, ready: boolean | number): SunTile[] {
     this.clock++
-    const want: (SunTile & { rank: number })[] = [], wrong: (SunTile & { rank: number })[] = [], aged: (SunTile & { rank: number })[] = []
-    let oldest: (SunTile & { rank: number }) | null = null, undrawn = 0, spoiled = 0
+    const cap = most > 0 ? Math.floor(most) : 0
+    const wantRank = cap <= this.wantRank.length ? this.wantRank : new Float64Array(cap)
+    const wantData = cap <= this.wantRank.length ? this.wantData : new Int32Array(cap * 5)
+    const wrongRank = this.wrongRank, wrongData = this.wrongData
+    const agedRank = this.agedRank, agedData = this.agedData
+    let wantCount = 0, wantTotal = 0, wrongCount = 0, agedCount = 0
+    let hasOldest = false, oldestRank = Infinity, oldestLevel = 0, oldestSlotX = 0, oldestSlotY = 0, oldestTx = 0, oldestTy = 0
+    let undrawn = 0, spoiled = 0
     const from = ready === true ? 0 : ready === false ? Infinity : ready
+    const tiles = this.tiles, mask = this.tileMask, around = this.around
+    const ex = eye[0], ey = eye[1], ez = eye[2]
+    const ux = this.u[0], uy = this.u[1], uz = this.u[2]
+    const vx = this.v[0], vy = this.v[1], vz = this.v[2]
+    const eyeU = ex * ux + ey * uy + ez * uz
+    const eyeV = ex * vx + ey * vy + ez * vz
+    const insertTop = (ranks: Float64Array, data: Int32Array, count: number, limit: number, rank: number, level: number, slotX: number, slotY: number, tx: number, ty: number): number => {
+      if (limit <= 0) return 0
+      if (count === limit && rank >= ranks[count - 1]) return count
+      let pos = count < limit ? count : limit - 1
+      // Strict `<` keeps scan order on equal ranks, matching stable Array.prototype.sort.
+      while (pos > 0 && rank < ranks[pos - 1]) {
+        ranks[pos] = ranks[pos - 1]
+        const dst = pos * 5, src = dst - 5
+        data[dst] = data[src]; data[dst + 1] = data[src + 1]; data[dst + 2] = data[src + 2]; data[dst + 3] = data[src + 3]; data[dst + 4] = data[src + 4]
+        pos--
+      }
+      ranks[pos] = rank
+      const at = pos * 5
+      data[at] = level; data[at + 1] = slotX; data[at + 2] = slotY; data[at + 3] = tx; data[at + 4] = ty
+      return count < limit ? count + 1 : limit
+    }
     for (let level = 0; level < this.levels; level++) {
-      const texel = 1 << level, held = this.held[level]
-      const cx = Math.floor(dot(eye, this.u) / texel / SUN_TILE), cy = Math.floor(dot(eye, this.v) / texel / SUN_TILE)
-      for (let ty = cy - AROUND; ty <= cy + AROUND; ty++) for (let tx = cx - AROUND; tx <= cx + AROUND; tx++) {
-        const slotX = mod(tx, TILES), slotY = mod(ty, TILES), slot = slotX + TILES * slotY
-        if (held[slot * 2] !== tx || held[slot * 2 + 1] !== ty) { held[slot * 2] = tx; held[slot * 2 + 1] = ty; this.clear(level, slot) }
-        const drawn = this.isDrawn(level, slot)
-        // (Counted before anything is left out: what is not drawn is not drawn, whoever may draw it.)
-        if (!drawn) undrawn++
-        else if (this.isWrong(level, slot)) spoiled++
-        if (level < from) continue
-        const tile = { level, slotX, slotY, tx, ty }
-        const rank = (tx - cx) ** 2 + (ty - cy) ** 2 + level * 6
-        if (!drawn) want.push({ ...tile, rank })
-        else if (this.isWrong(level, slot)) wrong.push({ ...tile, rank })
-        else if (this.when[level][slot] === 0) aged.push({ ...tile, rank })
-        else if (!oldest || this.when[level][slot] < oldest.rank) oldest = { ...tile, rank: this.when[level][slot] }
+      const invStep = 1 / ((1 << level) * SUN_TILE)
+      const held = this.held[level], drawnBits = this.drawn[level], wrongBits = this.wrong[level], when = this.when[level]
+      const cx = Math.floor(eyeU * invStep), cy = Math.floor(eyeV * invStep)
+      const consider = level >= from && cap > 0
+      const levelBias = level * 6
+      for (let ty = cy - around; ty <= cy + around; ty++) {
+        const slotY = ty & mask, row = tiles * slotY, dy = ty - cy, dy2 = dy * dy + levelBias
+        for (let tx = cx - around; tx <= cx + around; tx++) {
+          const slotX = tx & mask, slot = slotX + row, hOff = slot << 1
+          const word = slot >> 5, bit = 1 << (slot & 31)
+          if (held[hOff] !== tx || held[hOff + 1] !== ty) {
+            held[hOff] = tx; held[hOff + 1] = ty
+            drawnBits[word] &= ~bit; wrongBits[word] &= ~bit
+          }
+          const isDrawn = (drawnBits[word] & bit) !== 0
+          const isWrong = isDrawn && (wrongBits[word] & bit) !== 0
+          // (Counted before anything is left out: what is not drawn is not drawn, whoever may draw it.)
+          if (!isDrawn) undrawn++
+          else if (isWrong) spoiled++
+          if (!consider) continue
+          if (!isDrawn) {
+            wantTotal++
+            const dx = tx - cx
+            wantCount = insertTop(wantRank, wantData, wantCount, cap, dx * dx + dy2, level, slotX, slotY, tx, ty)
+          } else if (isWrong) {
+            const dx = tx - cx
+            wrongCount = insertTop(wrongRank, wrongData, wrongCount, 2, dx * dx + dy2, level, slotX, slotY, tx, ty)
+          } else {
+            const w = when[slot]
+            if (w === 0) {
+              const dx = tx - cx
+              agedCount = insertTop(agedRank, agedData, agedCount, 2, dx * dx + dy2, level, slotX, slotY, tx, ty)
+            } else if (!hasOldest || w < oldestRank) {
+              hasOldest = true; oldestRank = w; oldestLevel = level; oldestSlotX = slotX; oldestSlotY = slotY; oldestTx = tx; oldestTy = ty
+            }
+          }
+        }
       }
     }
     this.undrawn = undrawn
     this.spoiled = spoiled
-    if (most <= 0 || (!want.length && !wrong.length && !aged.length && !oldest)) return []
-    want.sort((a, b) => a.rank - b.rank)
-    wrong.sort((a, b) => a.rank - b.rank)
-    aged.sort((a, b) => a.rank - b.rank)
+    if (cap <= 0 || (!wantCount && !wrongCount && !agedCount && !hasOldest)) return []
     // A tile that is used meanwhile is not worth a frame's time: two of those a frame, each a pass of long rays.
-    const out: SunTile[] = [...want, ...wrong, ...aged].slice(0, Math.min(most, want.length + 2))
-    if (out.length < most && oldest && this.clock - oldest.rank > 600) out.push(oldest)
-    for (const t of out) {
-      const slot = t.slotX + TILES * t.slotY
+    const limit = Math.min(cap, wantTotal + 2)
+    const out: SunTile[] = []
+    for (let i = 0; i < wantCount && out.length < limit; i++) {
+      const a = i * 5
+      out.push({ level: wantData[a], slotX: wantData[a + 1], slotY: wantData[a + 2], tx: wantData[a + 3], ty: wantData[a + 4] })
+    }
+    for (let i = 0; i < wrongCount && out.length < limit; i++) {
+      const a = i * 5
+      out.push({ level: wrongData[a], slotX: wrongData[a + 1], slotY: wrongData[a + 2], tx: wrongData[a + 3], ty: wrongData[a + 4] })
+    }
+    for (let i = 0; i < agedCount && out.length < limit; i++) {
+      const a = i * 5
+      out.push({ level: agedData[a], slotX: agedData[a + 1], slotY: agedData[a + 2], tx: agedData[a + 3], ty: agedData[a + 4] })
+    }
+    if (out.length < cap && hasOldest && this.clock - oldestRank > 600) {
+      out.push({ level: oldestLevel, slotX: oldestSlotX, slotY: oldestSlotY, tx: oldestTx, ty: oldestTy })
+    }
+    for (let i = 0; i < out.length; i++) {
+      const t = out[i]
+      const slot = t.slotX + tiles * t.slotY
       this.drawn[t.level][slot >> 5] |= 1 << (slot & 31)
       this.wrong[t.level][slot >> 5] &= ~(1 << (slot & 31))
       this.when[t.level][slot] = this.clock
@@ -159,7 +245,7 @@ export class SunMaps {
     for (let level = 0; level < this.levels; level++) {
       const size = (1 << level) * SUN_TILE, held = this.held[level]
       for (let ty = Math.floor((v - r) / size); ty <= Math.floor((v + r) / size); ty++) for (let tx = Math.floor((u - r) / size); tx <= Math.floor((u + r) / size); tx++) {
-        const slot = mod(tx, TILES) + TILES * mod(ty, TILES)
+        const slot = mod(tx, this.tiles) + this.tiles * mod(ty, this.tiles)
         if (held[slot * 2] === tx && held[slot * 2 + 1] === ty && this.isDrawn(level, slot)) this.wrong[level][slot >> 5] |= 1 << (slot & 31)
       }
     }
@@ -178,7 +264,7 @@ export class SunMaps {
   /** Where a map's texels are counted from, for the shader: the anchor's place in the map, in texels, wrapped. And which tiles are drawn. */
   tell(level: number, anchor: V3): { base: [number, number]; drawn: Uint32Array } {
     const texel = 1 << level
-    return { base: [mod(dot(anchor, this.u) / texel, SUN_SIDE), mod(dot(anchor, this.v) / texel, SUN_SIDE)], drawn: this.drawn[level] }
+    return { base: [mod(dot(anchor, this.u) / texel, this.side), mod(dot(anchor, this.v) / texel, this.side)], drawn: this.drawn[level] }
   }
 
   /** Where a tile's first texel's middle is from the anchor, across and up, in the finest cells. */

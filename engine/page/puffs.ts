@@ -444,13 +444,12 @@ export interface Puffs {
   /** Emits flickering warm firelight from active blasts, burning buildings, crash engine flames, and fireballs. */
   lights(sink: LocalLightSink): void
   readonly live: number
+  warm?(): Promise<void>
 }
 
-export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?: Marcher): Promise<Puffs> {
-  const [module, billowsInst] = await Promise.all([
-    shader(device, 'puffs', CODE),
-    createBillows(device, format),
-  ])
+export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?: Marcher, options?: { defer?: boolean }): Promise<Puffs> {
+  const defer = Boolean(options?.defer)
+  const billowsInst = await createBillows(device, format, { defer })
   let billowsEnabled = new URLSearchParams(globalThis.location?.search ?? '').get('billows') !== '0'
   let smokeGain = 1.0
   let flameGain = 1.0
@@ -470,12 +469,24 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [ownLayout, worldLayout] })
   const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
-  const pipeline = await device.createRenderPipelineAsync({
-    label: 'puffs', layout,
-    vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: EACH * 4, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }, { shaderLocation: 2, offset: 32, format: 'float32x4' }] }] },
-    fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
-    primitive: { topology: 'triangle-strip', cullMode: 'none' },
-  })
+  let pipeline: GPURenderPipeline | null = null
+  let warming: Promise<void> | null = null
+  const warm = (): Promise<void> => {
+    if (pipeline) return billowsInst.warm?.() ?? Promise.resolve()
+    return (warming ??= Promise.all([
+      shader(device, 'puffs', CODE).then((module) => device.createRenderPipelineAsync({
+        label: 'puffs', layout,
+        vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: EACH * 4, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }, { shaderLocation: 2, offset: 32, format: 'float32x4' }] }] },
+        fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
+        primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      })),
+      billowsInst.warm?.() ?? Promise.resolve(),
+    ]).then(
+      ([p]) => { pipeline = p },
+      (e) => { warming = null; console.error('puffs pipeline failed', e) },
+    ))
+  }
+  if (!defer) await warm()
   const uniforms = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const instances = device.createBuffer({ label: 'puff instances', size: MOST * EACH * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   // Fallback world lighting group for standalone tests without a bound Marcher.
@@ -663,6 +674,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   const fireX = new Float64Array(6), fireY = new Float64Array(6), fireZ = new Float64Array(6)
   const fireW = new Float32Array(6), fireHeat = new Float32Array(6), fireSize = new Float32Array(6)
   return {
+    warm,
     get live() { return live + (grid ? grid.activeCount : 0) },
     get smokeGrid() { return grid },
     get billows() { return billowsInst },
@@ -1264,6 +1276,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
 
       if (!n) return
+      if (!pipeline) { void warm(); return }
       const { group: wGroup, hasWorld } = worldFor()
       uF32.set([
         view.eye[0] - anchor[0], view.eye[1] - anchor[1], view.eye[2] - anchor[2], view.tanHalf,

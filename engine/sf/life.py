@@ -392,6 +392,105 @@ def near_crossing(p, r=70):
     return False
 
 
+def parking_slot_reversed(pk, ids):
+    """Whether an OSM parking-side segment runs opposite to the car's legal facing direction."""
+    parts = pk["id"].split("/")
+    side = pk.get("side")
+    if len(parts) < 4:
+        return side == "left"
+    way, a, b = parts[0], parts[1], parts[2]
+    fwd, rev = f"{way}/{a}/{b}" in ids, f"{way}/{b}/{a}" in ids
+    if fwd and not rev:
+        return False
+    if rev and not fwd:
+        return True
+    return side == "left"
+
+
+def build_road_grid(roads):
+    """Spatial index of all road segments for median and opposing-lane checks."""
+    rgrid = defaultdict(list)
+    for r in roads:
+        hw = r.get("highway") or raw_ways.get(r["id"].split("/")[0], {}).get("tags", {}).get("highway")
+        line = r["line"]
+        for i in range(len(line) - 1):
+            (ax, az), (bx, bz) = line[i], line[i + 1]
+            dx, dz = bx - ax, bz - az
+            m = math.hypot(dx, dz)
+            if not m:
+                continue
+            seg = (ax, az, dx / m, dz / m, m, hw)
+            for gx in range(int(min(ax, bx) // 300), int(max(ax, bx) // 300) + 1):
+                for gz in range(int(min(az, bz) // 300), int(max(az, bz) // 300) + 1):
+                    rgrid[(gx, gz)].append(seg)
+    return rgrid
+
+
+def build_median_grid(graphs, roads):
+    """Spatial index of busways and divided arterial carriageways so one-way left slots skip center medians."""
+    mgrid = defaultdict(list)
+    for g in graphs.values():
+        for c in g.get("closed", ()):
+            if c.get("highway") != "busway" or len(c.get("line", ())) < 2:
+                continue
+            for i in range(len(c["line"]) - 1):
+                (ax, az), (bx, bz) = c["line"][i], c["line"][i + 1]
+                dx, dz = bx - ax, bz - az
+                m = math.hypot(dx, dz)
+                if not m:
+                    continue
+                seg = (ax, az, dx / m, dz / m, m, "busway")
+                for gx in range(int(min(ax, bx) // 300), int(max(ax, bx) // 300) + 1):
+                    for gz in range(int(min(az, bz) // 300), int(max(az, bz) // 300) + 1):
+                        mgrid[(gx, gz)].append(seg)
+    for r in roads:
+        hw = r.get("highway") or raw_ways.get(r["id"].split("/")[0], {}).get("tags", {}).get("highway")
+        if hw not in ("trunk", "primary"):
+            continue
+        line = r["line"]
+        for i in range(len(line) - 1):
+            (ax, az), (bx, bz) = line[i], line[i + 1]
+            dx, dz = bx - ax, bz - az
+            m = math.hypot(dx, dz)
+            if not m:
+                continue
+            seg = (ax, az, dx / m, dz / m, m, hw)
+            for gx in range(int(min(ax, bx) // 300), int(max(ax, bx) // 300) + 1):
+                for gz in range(int(min(az, bz) // 300), int(max(az, bz) // 300) + 1):
+                    mgrid[(gx, gz)].append(seg)
+    return mgrid
+
+
+def has_median_left(x, z, dx, dz, nx, nz, highway, mgrid):
+    """True when the left kerb of a one-way carriageway borders a busway or opposing divided-boulevard median."""
+    cx, cz = int(x // 300), int(z // 300)
+    for gx in range(cx - 1, cx + 2):
+        for gz in range(cz - 1, cz + 2):
+            for ax, az, ux, uz, ln, kind in mgrid[(gx, gz)]:
+                if kind != "busway" and (kind != highway or dx * ux + dz * uz > -0.85):
+                    continue
+                t = max(0.0, min(ln, (x - ax) * ux + (z - az) * uz))
+                px, pz = ax + ux * t, az + uz * t
+                vx, vz = px - x, pz - z
+                if vx * nx + vz * nz > 10 and math.hypot(vx, vz) <= (220 if kind == "busway" else 280):
+                    return True
+    return False
+
+
+def opposing_road_closer(qx, qz, dx, dz, max_dist, rgrid):
+    """True when a left-side candidate slot is closer to an opposing parallel road than to its source road."""
+    cx, cz = int(qx // 300), int(qz // 300)
+    for gx in range(cx - 1, cx + 2):
+        for gz in range(cz - 1, cz + 2):
+            for ax, az, ux, uz, ln, _ in rgrid[(gx, gz)]:
+                if dx * ux + dz * uz > -0.7:
+                    continue
+                t = max(0.0, min(ln, (qx - ax) * ux + (qz - az) * uz))
+                if math.hypot(qx - (ax + ux * t), qz - (az + uz * t)) < max_dist:
+                    return True
+    return False
+
+
 slots = []
 for g in graphs.values():
     for pk in g["parking"]:
@@ -400,9 +499,10 @@ for g in graphs.values():
         seen.add(pk["id"])
         line, L = pk["line"], length(pk["line"])
         n = int(L // 58)
+        rev = parking_slot_reversed(pk, ids)
         for i in range(n):
             (x, z), (dx, dz) = at_along(line, (i + 0.5) * L / n)
-            yaw = math.atan2(dz, dx) + (math.pi if pk.get("side") == "left" else 0)
+            yaw = math.atan2(-dz, -dx) if rev else math.atan2(dz, dx)
             slots.append((x, z, yaw, 1))
 mapped = defaultdict(list)
 for x,z,_,_ in slots:
@@ -413,8 +513,16 @@ def mapped_near(q):
     x,z=math.floor(q[0]/60),math.floor(q[1]/60)
     return any(math.dist(q,p)<45 for i in range(x-1,x+2) for j in range(z-1,z+2) for p in mapped[(i,j)])
 
+
+NO_PARK_HIGHWAYS = {"motorway", "motorway_link", "trunk_link"}
+mgrid = build_median_grid(graphs, roads)
+rgrid = build_road_grid(roads)
+
 for r in roads:
     way, a, b = r["id"].split("/")
+    hw = r.get("highway") or raw_ways.get(way, {}).get("tags", {}).get("highway")
+    if hw in NO_PARK_HIGHWAYS:
+        continue
     oneway = f"{way}/{b}/{a}" not in ids
     line, L = r["line"], length(r["line"])
     if L < 300:
@@ -425,13 +533,17 @@ for r in roads:
         dx, dz = dx / m, dz / m
         for side in ((1,) if not oneway else (1, -1)):
             nx, nz = -dz * side, dx * side
+            if side == -1 and has_median_left(x, z, dx, dz, nx, nz, hw, mgrid):
+                continue
             k = ray((x, z), (nx, nz))
             if k is None or k < 35:
                 continue
             q = (x + nx * (k - 11), z + nz * (k - 11))
+            if side == -1 and opposing_road_closer(q[0], q[1], dx, dz, k - 11, rgrid):
+                continue
             if near_crossing(q) or mapped_near(q):
                 continue
-            slots.append((q[0], q[1], math.atan2(dz * side, dx * side), 0))
+            slots.append((q[0], q[1], math.atan2(dz, dx), 0))
 # Two places closer than a car's length: the second goes.
 kept = []
 pgrid = defaultdict(list)

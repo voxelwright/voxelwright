@@ -123,7 +123,7 @@
     "toward": [37.775829, -122.432667],
     "foot": 60.6,
     "step": 4,
-    "from": "710-722 Steiner Street (1892-1896): seven stepped Queen Anne Victorian rowhouses facing Alamo Square, the dark corner house (722) under a flat-crowned hipped roof and six front-gabled houses south of it. Lot positions and the two bays at 722 follow OSM ways 261412887, 261412899, 261412879, 261412894, 261412900, 261412895 and 261412896 (© OpenStreetMap contributors). The lidar in square 549.7_4180.5 separates the low square bay from the taller angled bay. The May 2022 Alamo Square panorama (image 1520309078384954) shows the silhouettes. Glazing and trim are illustrative. Rule in engine/core/src/heroes.rs."
+    "from": "710-722 Steiner Street (1892-1896): seven stepped Queen Anne Victorian rowhouses facing Alamo Square—the sage-green Shannon-Kavanaugh corner house (722) with its square north bay, balcony balustrade, hipped main roof and conical witch's-hat turret over the south-west octagonal bay, plus six front-gabled houses south of it (720-710) with north entry porches/stairs, south two-story polygonal bays, finial spires, dentil cornices, spindlework valances, and individualized gable pediments (including 710's golden sunburst lattice and 716's crimson spandrels and stair cheeks). Lot positions and the two bays at 722 follow OSM ways 261412887, 261412899, 261412879, 261412894, 261412900, 261412895 and 261412896 (© OpenStreetMap contributors). Landmark ownership stops behind the Steiner St sidewalk tree wells (w = 12.1-13.2 m) so the surveyed street trees stand grounded on their trunks. Built on the shared 10 cm Victorian architectural grammar in engine/core/src/arch.rs and engine/core/src/heroes.rs."
   },
   {
     "name": "de Young Museum",

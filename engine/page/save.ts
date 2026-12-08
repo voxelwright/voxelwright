@@ -119,6 +119,13 @@ export const PREFS = {
   'vw.motionblur': 'features/pacing.ts',
   'vw.toolPins.v1': 'play-hud.ts',
   'vw.engineSound': 'main.ts',
+  'vw.uiFinish': 'realm-ui.ts',
+  'vw.keybinds.v1': 'actions.ts',
+  'vw.cuesRetired.v1': 'play-hud.ts',
+  'vw.uiAccess.v1': 'realm-ui.ts',
+  'vw.mousePrefs.v1': 'input.ts',
+  'vw.shooterPrefs.v1': 'hud-shell.ts',
+  'vw.experimentalTools.v1': 'hud-shell.ts',
 } as const
 export type PrefKey = keyof typeof PREFS
 const isPref = (k: string): k is PrefKey => Object.hasOwn(PREFS, k)

@@ -396,8 +396,95 @@ console.log('Traffic horns match the player car horn')
   const annoyed = played.splice(0)
   const expectedPitches = HORN_TONES.map((t) => t.pitch)
   check(held.length === HORN_TONES.length && held.every((h, i) => h.p === WORLD.carHorn && h.pitch === expectedPitches[i]), `player horn holds the ${expectedPitches.join('+')} Hz dual-tone pair`)
-  check(single.length === HORN_TONES.length && single.every((s, i) => s.p === WORLD.carHorn && s.pitch === expectedPitches[i] && s.gain === HORN_TONES[i].gain && s.force === HORN_TONES[i].force), 'single traffic horn plays the exact player dual-tone horn')
-  check(annoyed.length === HORN_TONES.length * 2 && annoyed.every((s) => s.p === WORLD.carHorn && expectedPitches.includes(s.pitch)), 'annoyed traffic double-honk reuses the exact player dual-tone pitches without detune')
+  check(single.length === HORN_TONES.length && single.every((s, i) => s.p === WORLD.carHorn && s.pitch === expectedPitches[i] && s.gain === HORN_TONES[i].gain && s.force === HORN_TONES[i].force && s.synth === true), 'single traffic horn plays the exact player dual-tone synth horn')
+  check(annoyed.length === HORN_TONES.length * 2 && annoyed.every((s) => s.p === WORLD.carHorn && expectedPitches.includes(s.pitch) && s.synth === true), 'annoyed traffic double-honk reuses the exact player dual-tone synth pitches without AI SFX pitch-shift')
+}
+
+console.log('Pause while driving')
+{
+  const sr = 48000
+  const s = new Synth(sr)
+  let nextId = 0, flushes = 0
+  const ids = new Map(), released = [], sets = new Map()
+  const patchId = (p) => {
+    let n = ids.get(p)
+    if (n === undefined) { n = ++nextId; ids.set(p, n); s.define(n, compile(p)) }
+    return n
+  }
+  const pendingSets = []
+  const voice = {
+    context: { currentTime: 0, sampleRate: sr },
+    running: true,
+    told: null,
+    spent: 0,
+    out: null,
+    hear: () => ({ gain: 1, pan: 0, lp: 20000, late: 0, far: 0 }),
+    set(w, v) { sets.set(w, v); pendingSets.push(w, v) },
+    flush() {
+      flushes++
+      for (let i = 0; i < pendingSets.length; i += 2) s.set(pendingSets[i], pendingSets[i + 1])
+      pendingSets.length = 0
+    },
+    listen() { this.flush() },
+    play(p, how = {}, name = 0) {
+      const g = how.gain ?? 1
+      s.notes([s.frame, patchId(p), how.pitch ?? 0, how.size ?? 1, how.force ?? 0.7, how.dur ?? 0, g * 0.7, g * 0.7, 0, how.room ?? 0, how.bus ?? 0, name])
+      return true
+    },
+    head(p, how = {}) { return this.play(p, { ...how, bus: 3 }) },
+    hold(p, how = {}) { const id = ++nextId + 100; this.play(p, { bus: 2, ...how }, id); return id },
+    release(id) { released.push(id); s.release(id) },
+    glide() {},
+    place: () => 1,
+    forget() {},
+    hush() {},
+  }
+  const h = hearing(voice, {
+    ground: () => 0, paving: () => 8, rain: () => 0, under: () => false,
+    flames: () => new Float32Array(0), bodies: () => 0, hour: () => 12,
+    making: () => false, kind: () => 0,
+  }, { music: false })
+  const renderDb = (secs) => {
+    const l = new Float32Array(Math.round(sr * secs)), r = new Float32Array(l.length)
+    s.render(l, r)
+    const half = l.subarray(Math.floor(l.length / 2))
+    let sum = 0
+    for (let i = 0; i < half.length; i++) sum += half[i] * half[i]
+    return ears.db(Math.sqrt(sum / half.length))
+  }
+  h.drive({ rpm: 0.68, load: 0.85, tone: 0.55, slip: 0.25, roll: 0.5, rough: 0.2, boost: 0.3, kind: 'combustion', car: 'Mustang' })
+  h.horn(true)
+  h.frame([0, 20, 0], 0, 1 / 60)
+  const drivingDb = renderDb(0.35)
+  check(drivingDb > -35, `driving engine + horn is clearly audible before pause (${drivingDb.toFixed(1)} dB)`)
+
+  const flushesBefore = flushes
+  if (typeof h.setPaused === 'function') h.setPaused(true)
+  const flushedImmediately = flushes > flushesBefore
+  // Simulate paused frames: alive.frame() stops calling drive(), while frame() may receive dt=0 or be skipped.
+  h.waymoNear({ at: [20, 20, 0], speed: 30, stuck: false })
+  h.policeSiren({ at: [20, 20, 0], intensity: 1, yelp: false })
+  h.frame([0, 20, 0], 0, 0)
+  const pausedDb = renderDb(0.6)
+  check(typeof h.setPaused === 'function', 'hearing exposes setPaused(on) for pause transitions')
+  check(flushedImmediately, 'setPaused(true) flushes immediately so early-return pause loops silence the worklet')
+  check(sets.get(SET.engineRpm) === 0 && sets.get(SET.worldHush) === 1, `pausing zeroes engineRpm (${sets.get(SET.engineRpm)}) and hushes world bus (${sets.get(SET.worldHush)})`)
+  check(released.length >= 2, `pausing releases held car horn tones (${released.length} released)`)
+  check(pausedDb < -80, `engine hum is silent while paused (${pausedDb.toFixed(1)} dB)`)
+
+  // Head/UI bus remains audible while world is paused.
+  voice.head(WORLD.cleaveAim, { force: 0.7, gain: 0.6 })
+  const headL = new Float32Array(Math.round(sr * 0.15)), headR = new Float32Array(headL.length)
+  s.render(headL, headR)
+  let headPeak = 0
+  for (let i = 0; i < headL.length; i++) headPeak = Math.max(headPeak, Math.abs(headL[i]))
+  check(headPeak > 0.01, `head/UI bus still sounds while paused (peak ${headPeak.toFixed(3)})`)
+
+  if (typeof h.setPaused === 'function') h.setPaused(false)
+  h.drive({ rpm: 0.68, load: 0.85, tone: 0.55, slip: 0.25, roll: 0.5, rough: 0.2, boost: 0.3, kind: 'combustion', car: 'Mustang' })
+  h.frame([0, 20, 0], 0, 1 / 60)
+  const resumedDb = renderDb(0.35)
+  check(resumedDb > -35, `engine sound returns cleanly after unpause (${resumedDb.toFixed(1)} dB)`)
 }
 
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }

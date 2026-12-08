@@ -25,7 +25,7 @@ function run({ frames, load, budget = B60, role = 'drive', config = {}, clocked 
     const l = load(i)
     const fixed = l.fixed ?? 4
     const s = g.scale
-    const cost = fixed + l.k * s * s * (1 - 0.06 * Math.min(g.shed, 3))
+    const cost = fixed + l.k * s * s * (1 - 0.04 * g.shed)
     drawnAt.push(s)
     costs.push(cost)
     // A reading of the frame drawn two frames ago, on every third frame.
@@ -114,8 +114,10 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
   const a = run({ frames: 3600, load })
   const order = []
   for (let i = 1; i < a.sheds.length; i++) if (a.sheds[i] !== a.sheds[i - 1]) order.push(a.sheds[i])
-  assert.deepEqual(order, [1, 2, 3, 2, 1, 0], `steps: shed then restored as ${order.join(',')}`)
-  assert.equal(QUALITY_STEPS.length, 3)
+  const all = QUALITY_STEPS.length
+  const up = Array.from({ length: all }, (_, i) => i + 1)
+  assert.deepEqual(order, [...up, ...up.slice(0, -1).reverse(), 0], `steps: shed then restored as ${order.join(',')}`)
+  assert.equal(all, 7)
   const firstShed = a.sheds.findIndex((s) => s > 0)
   assert.ok(a.scales[firstShed] <= RANGE.min + 1e-9, 'steps: shed only at the minimum scale')
   const quick = run({ frames: 3600, load: (i) => ({ k: Math.floor(i / 150) % 2 ? 40 : 8, fixed: Math.floor(i / 150) % 2 ? 6 : 4 }), config: { restoreDwell: 0, shedDwell: 1 } })
@@ -208,6 +210,35 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
   // Quality to Performance and back: the guard rests at its ceiling again.
   r.setRole('guard'); assert.equal(r.scale, 0.67); r.setRole('drive'); r.setRole('guard'); assert.equal(r.scale, 0.67)
   console.log('res-governor pinned and resting: held')
+}
+
+// ── 9. Performance's floor below the tier's minimum with TSR (#704). ─────────────────────────────────────────────
+// A load no scale fits: Performance drives to `driveMin` (0.35) before it sheds; Quality's guard and a range without
+// `driveMin` (Spatial or Off) stop at `min` (0.5). Holds the floor: on the old governor `driveMin` is ignored and it stops at 0.5.
+{
+  const TSR = { ...RANGE, driveMin: 0.35 }
+  const heavy = () => ({ sample: (g, at) => g.sample(at, 120 * at * at, 6) })
+  const settle = (g, budget, frames = 900) => { for (let i = 0; i < frames; i++) { if (i % 3 === 0) heavy().sample(g, g.scale); g.frame({ budgetMs: budget, intervalMs: budget * 2, workCpuMs: 2 }) } }
+  const drive = createGovernor(TSR)
+  settle(drive, B60)
+  assert.equal(drive.scale, 0.35, `Performance with TSR drives to its floor (got ${drive.scale})`)
+  assert.equal(drive.floor, 0.35, `Governor.floor exposes driveMin in drive role (got ${drive.floor})`)
+  assert.ok(drive.lateShare > 0.5, `Governor.lateShare tracks late intervals in clocked drive role (got ${drive.lateShare})`)
+  assert.equal(drive.range.driveMin, 0.35)
+  const plain = createGovernor(RANGE)
+  settle(plain, B60)
+  assert.equal(plain.scale, 0.5, `without driveMin Performance stops at min (got ${plain.scale})`)
+  assert.equal(plain.floor, 0.5)
+  const guard = createGovernor(TSR)
+  guard.setRole('guard')
+  assert.equal(guard.floor, 0.5, `Governor.floor keeps min in guard role (got ${guard.floor})`)
+  settle(guard, B30)
+  assert.ok(guard.scale >= 0.5 - 1e-9, `Quality keeps min as its floor (got ${guard.scale})`)
+  // The upscaler switched to Spatial: the range loses driveMin and the scale comes back up to min at once.
+  drive.setRange({ ...RANGE, driveMin: 0.5 })
+  assert.equal(drive.scale, 0.5, `leaving TSR lifts the scale to min (got ${drive.scale})`)
+  assert.equal(drive.floor, 0.5)
+  console.log('res-governor TSR floor: held (Performance 0.35, Quality and Spatial 0.5)')
 }
 
 console.log('res-governor: PASS')

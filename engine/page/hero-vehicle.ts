@@ -6,7 +6,7 @@ import { palette } from './march.ts'
 import { CUT_PLANE } from './skin-clip.ts'
 import type { SkinClip } from './told.ts'
 import type { Piece } from './pieces.ts'
-import type { FootProfile, WheelProfile } from './wheels.ts'
+import type { FootProfile, WheelProfile } from './wheel-carve.ts'
 
 type V3 = readonly [number, number, number]
 /**
@@ -178,6 +178,14 @@ export function heroAppearance(livery: HeroLivery | undefined, paint: HeroPaint,
     : { ...(livery ? { liveryOn } : {}), ...heroPaintFinish(paint, outside, frequencies) }
 }
 
+export function parseHeroWheels(feet: unknown, url: string): WheelProfile | undefined {
+  if (feet === undefined) return undefined
+  if (!Array.isArray(feet) || feet.length !== 4 || feet.some(foot => !foot || typeof foot !== 'object'
+      || ![foot.centerLat, foot.restHubY, foot.minY, foot.radius, foot.width, foot.maxBump].every(Number.isFinite)
+      || foot.radius <= 0 || foot.width <= 0 || foot.maxBump < 0)) throw new Error(`Invalid hero wheel profile for ${url}`)
+  return { feet: feet as FootProfile[] }
+}
+
 /**
  * The hero of a car record `url` holds, in `paint` (every caller names it, so no spawn path forgets the livery rule),
  * finished as `heroPaintFinish` says from `outside`, the cells of its outside look as spawned (undefined when the
@@ -189,14 +197,7 @@ export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: reado
   if (!descriptor || typeof descriptor.url !== 'string' || descriptor.url !== `${descriptor.sha256}.hms`) {
     throw new Error(`Invalid heroMesh sidecar for ${url}`)
   }
-  const feet = doc.heroWheels
-  let wheels: WheelProfile | undefined
-  if (feet !== undefined) {
-    if (!Array.isArray(feet) || feet.length !== 4 || feet.some(foot => !foot || typeof foot !== 'object'
-        || ![foot.centerLat, foot.restHubY, foot.minY, foot.radius, foot.width, foot.maxBump].every(Number.isFinite)
-        || foot.radius <= 0 || foot.width <= 0 || foot.maxBump < 0)) throw new Error(`Invalid hero wheel profile for ${url}`)
-    wheels = { feet: feet as FootProfile[] }
-  }
+  const wheels = parseHeroWheels(doc.heroWheels, url)
   const base = new URL(url, location.href)
   const subMeshes = parseHeroSubMeshes(doc.heroSubMeshes, base, url)
   const cockpit = parseHeroCockpit(doc.heroCockpit, url)
@@ -325,7 +326,7 @@ export function releaseWornHero(hero: WornHero | undefined) {
  * What a hero is posed from: an awake car's worn piece, or a sleeping street car's pose (street-mesh.ts). The same
  * fields either way, so one path draws a car whatever level it is simulated at (#584).
  */
-export type HeroPosed = Pick<Piece, 'hero' | 'pos' | 'rot' | 'cell' | 'texOffset' | 'lamps' | 'lampMask' | 'charred' | 'deform' | 'cracks'>
+export type HeroPosed = Pick<Piece, 'hero' | 'pos' | 'rot' | 'cell' | 'texOffset' | 'lamps' | 'lampMask' | 'parked' | 'strobes' | 'charred' | 'deform' | 'cracks'>
   & { readonly born: Pick<Piece['born'], 'com' | 'size'> }
 
 /** Eye distance (world cells, 26 m) from which an intact hero car draws its coarse far exterior. */
@@ -461,6 +462,19 @@ export function heroEyeDist(piece: HeroPosed, eye: V3): number {
   return Math.hypot(piece.pos[0] + cx - eye[0], piece.pos[1] + cy - eye[1], piece.pos[2] + cz - eye[2])
 }
 
+/** How much brighter a car's running tail lamps burn by day than with its headlamps on (#810). */
+export const HERO_DAY_TAIL_LIFT = 0.65
+
+/**
+ * A rear lamp's level (`lampMask` z and w): the brightest of brake, reverse and the running tails, with a little of the
+ * headlamps' light. With the headlamps off (day, golden hour) the running tails are lifted by `HERO_DAY_TAIL_LIFT`, to
+ * about where they burn at night with the headlamps on, so they read warm against a sunlit street and reach the bloom's
+ * soft knee; with the headlamps on (night) the level is what it was, and brakes stay well above both (#810).
+ */
+export function heroRearLamp(tail: number, reverse: number, running: number, head: number): number {
+  return Math.max(tail, reverse, running * (1 + HERO_DAY_TAIL_LIFT * Math.max(0, 1 - head))) + 0.18 * head
+}
+
 /** The piece's hero pose; `lod` picks the skin (`selectHeroSkin`), the full one when omitted. */
 export function heroInstance(piece: HeroPosed, origin: V3, lod?: HeroLodOptions): HeroInstance | undefined {
   const hero = piece.hero
@@ -476,7 +490,7 @@ export function heroInstance(piece: HeroPosed, origin: V3, lod?: HeroLodOptions)
   const lamps = piece.lamps
   const mask = piece.lampMask ?? [1, 1, 1, 1]
   const head = lamps?.[2] ?? 0, tail = lamps?.[0] ?? 0, reverse = lamps?.[1] ?? 0
-  const running = piece.charred ? 0 : 0.23
+  const running = piece.charred || piece.parked ? 0 : 0.23
   const damaged = !piece.charred && (piece.deform?.dentCount ?? 0) > 0
   const lampOut = (idx: number, base: number) => (damaged && mask[idx] < 0.05 ? -1.0 : base * mask[idx])
   let zone = 0
@@ -486,13 +500,13 @@ export function heroInstance(piece: HeroPosed, origin: V3, lod?: HeroLodOptions)
   const skin = lod ? selectHeroSkin(hero, lod) : hero.skin
   return {
     // The coarse skin has no cabin behind its panes: they draw as opaque smoked glass, never see-through.
-    skin, opaqueGlass: skin === hero.lod1, wrecked: !!hero.hulk || !!piece.charred, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
+    skin, opaqueGlass: skin === hero.lod1, wrecked: !!hero.hulk || !!piece.charred, ...(piece.strobes !== undefined ? { strobes: piece.strobes } : {}), worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
     deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, hasEngineBay: hasHeroEngineBay(hero), partMask: hero.partMask, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
     // A plain paint hides the livery's own kit (light bar, strobes); its grille and plates stay the car's.
     ...(hero.livery ? { livery: hero.livery, liveryOn: !!hero.liveryOn,
       ...(hero.liveryOn ? {} : { partMask: ((hero.partMask ?? HERO_ALL_PARTS) & ~hero.livery.equipmentParts) >>> 0 }) } : {}),
     ...(hero.lamps ? { lamps: hero.lamps } : {}),
-    paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [lampOut(0, head + 1.65 * running), lampOut(1, head + 1.65 * running), lampOut(2, Math.max(tail, reverse, running) + 0.18 * head), lampOut(3, Math.max(tail, reverse, running) + 0.18 * head)],
+    paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [lampOut(0, head + 1.65 * running), lampOut(1, head + 1.65 * running), lampOut(2, heroRearLamp(tail, reverse, running, head)), lampOut(3, heroRearLamp(tail, reverse, running, head))],
     glassCrack: crack?.[zone],
     crackCenter: center ? [center[0] + crop[0], center[1] + crop[1], center[2] + crop[2], 1] : undefined,
   }

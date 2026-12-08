@@ -76,7 +76,7 @@ try {
       stats,
     }
   })
-  check(loaded.visible && loaded.rect.w >= 240 && loaded.stats.edges > 5000 && loaded.stats.buildings > 5000,
+  check(loaded.visible && loaded.rect.w >= 148 && loaded.rect.w <= 184 && loaded.stats.edges > 5000 && loaded.stats.buildings > 5000,
     `3D minimap visible at ${JSON.stringify(loaded.rect)} with ${loaded.stats.edges} road edges, ${loaded.stats.buildings} 3D buildings, render ${loaded.stats.renderMs} ms`)
   await page.screenshot({ path: join(shots, '01-desk-minimap-idle.png') })
 
@@ -342,7 +342,7 @@ try {
   await pPage.screenshot({ path: join(shots, '06-phone-portrait-minimap.png') })
 
   const pBox = await pPage.locator('#minimap').boundingBox()
-  check(!!pBox && pBox.y >= 59 && pBox.width >= 120, `portrait phone minimap clears safe area top (y=${pBox?.y}, w=${pBox?.width})`)
+  check(!!pBox && pBox.y >= 59 && pBox.width >= 96 && pBox.width <= 120, `portrait phone minimap clears safe area top and stays slim (y=${pBox?.y}, w=${pBox?.width})`)
   if (pBox) await pPage.touchscreen.tap(pBox.x + pBox.width / 2, pBox.y + pBox.height / 2)
   await pPage.waitForTimeout(550)
   check(await pPage.evaluate(() => globalThis.engine.map.open), 'tapping minimap on phone opens fullscreen map')
@@ -386,7 +386,7 @@ try {
   await sPage.waitForTimeout(700)
   await sPage.screenshot({ path: join(shots, '08-phone-landscape-minimap.png') })
   const sBox = await sPage.locator('#minimap').boundingBox()
-  check(!!sBox && sBox.x >= 59 && sBox.width >= 120, `landscape phone minimap clears safe area left (x=${sBox?.x}, w=${sBox?.width})`)
+  check(!!sBox && sBox.x >= 59 && sBox.width >= 96 && sBox.width <= 124, `landscape phone minimap clears safe area left and stays slim (x=${sBox?.x}, w=${sBox?.width})`)
   if (sBox) await sPage.touchscreen.tap(sBox.x + sBox.width / 2, sBox.y + sBox.height / 2)
   await sPage.waitForTimeout(550)
   await until(sPage, () => (globalThis.engine.map.searchState?.pois ?? 0) > 10_000, 15_000)

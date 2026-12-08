@@ -255,8 +255,32 @@ export function picture(url: unknown, base: string = globalThis.location?.href ?
   return at.origin === here.origin && /^https?:$/.test(at.protocol) ? at.href : at.protocol === 'https:' ? at.href : null
 }
 
+const MIP_CODE = /* wgsl */ `
+@group(0) @binding(0) var src: texture_2d<f32>;
+@vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+  let x = f32((vi & 1u) << 2u) - 1.0;
+  let y = f32((vi & 2u) << 1u) - 1.0;
+  return vec4f(x, y, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let dim = vec2i(textureDimensions(src, 0));
+  let base = vec2i(pos.xy) * 2;
+  let p00 = clamp(base, vec2i(0), dim - 1);
+  let p10 = clamp(base + vec2i(1, 0), vec2i(0), dim - 1);
+  let p01 = clamp(base + vec2i(0, 1), vec2i(0), dim - 1);
+  let p11 = clamp(base + vec2i(1, 1), vec2i(0), dim - 1);
+  let c00 = textureLoad(src, p00, 0);
+  let c10 = textureLoad(src, p10, 0);
+  let c01 = textureLoad(src, p01, 0);
+  let c11 = textureLoad(src, p11, 0);
+  let sumA = c00.a + c10.a + c01.a + c11.a;
+  let rgb = select(vec3f(0.0), (c00.rgb * c00.a + c10.rgb * c10.a + c01.rgb * c01.a + c11.rgb * c11.a) / max(sumA, 1e-5), sumA > 1e-5);
+  return vec4f(rgb, sumA * 0.25);
+}
+`
+
 export async function screens(device: GPUDevice, format: GPUTextureFormat): Promise<Screens> {
-  const module = await shader(device, 'screens', CODE)
+  const [module, mipModule] = await Promise.all([shader(device, 'screens', CODE), shader(device, 'screens-mip', MIP_CODE)])
   const bgl = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
@@ -265,8 +289,12 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
     ],
   })
+  const mipBgl = device.createBindGroupLayout({
+    entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } }],
+  })
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl] })
-  const [pipeline, pipelineVel] = await Promise.all([
+  const mipPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [mipBgl] })
+  const [pipeline, pipelineVel, mipPipeline] = await Promise.all([
     device.createRenderPipelineAsync({
       label: 'screens', layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
@@ -281,6 +309,12 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
     }),
+    device.createRenderPipelineAsync({
+      label: 'screens-mip', layout: mipPipelineLayout,
+      vertex: { module: mipModule, entryPoint: 'vs' },
+      fragment: { module: mipModule, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    }),
   ])
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 })
   const nearest = device.createSampler({ magFilter: 'nearest', minFilter: 'nearest' })
@@ -288,8 +322,10 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
   const nothing = device.createTexture({ size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
   { const enc = device.createCommandEncoder(); enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: nothing.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } }).end(); device.queue.submit([enc.finish()]) }
   const none = nothing.createView()
-  interface Held extends Screen { uniforms: GPUBuffer; bind(faced: GPUTextureView, crisp: boolean): GPUBindGroup; tiles: [number, number]; both: boolean; leds: [number, number]; style: Style; tick(): void }
+  interface MipStep { bind: GPUBindGroup; dst: GPUTextureView }
+  interface Held extends Screen { uniforms: GPUBuffer; bind(faced: GPUTextureView, crisp: boolean): GPUBindGroup; tiles: [number, number]; both: boolean; leds: [number, number]; style: Style; tick(): void; mipsDirty: boolean; mipSteps: MipStep[] }
   const live = new Set<Held>()
+  const block = new ArrayBuffer(176), f = new Float32Array(block), u = new Uint32Array(block)
   return {
     get count() { return live.size },
     add({ pixels, tiles = [1, 1], both = false, leds = false, style }) {
@@ -297,6 +333,12 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
       const texture = device.createTexture({ size: pixels, mipLevelCount: mipCount, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
       const uniforms = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       const pictured = texture.createView()
+      const mipSteps: MipStep[] = []
+      for (let lvl = 1; lvl < mipCount; lvl++) {
+        const srcView = texture.createView({ baseMipLevel: lvl - 1, mipLevelCount: 1 })
+        const dstView = texture.createView({ baseMipLevel: lvl, mipLevelCount: 1 })
+        mipSteps.push({ bind: device.createBindGroup({ layout: mipBgl, entries: [{ binding: 0, resource: srcView }] }), dst: dstView })
+      }
       let bound: { faced: GPUTextureView; source: GPUTextureView; crisp: boolean; group: GPUBindGroup } | null = null
       const bind = (faced: GPUTextureView, crisp: boolean) => {
         const source = held.feed?.view ?? pictured
@@ -305,26 +347,13 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
         bound = { faced, source, crisp, group }
         return group
       }
-      const paper = new OffscreenCanvas(pixels[0], pixels[1]), pen = paper.getContext('2d')!
-      const mipCanvases: { canvas: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D; w: number; h: number }[] = []
-      for (let lvl = 1; lvl < mipCount; lvl++) {
-        const mw = Math.max(1, pixels[0] >> lvl), mh = Math.max(1, pixels[1] >> lvl)
-        const mc = new OffscreenCanvas(mw, mh), mctx = mc.getContext('2d')!
-        mctx.imageSmoothingEnabled = true
-        mctx.imageSmoothingQuality = 'high'
-        mipCanvases.push({ canvas: mc, ctx: mctx, w: mw, h: mh })
-      }
+      // Keep the 2D backing store in CPU RAM (`willReadFrequently: true`) so `copyExternalImageToTexture` uploads
+      // straight into Dawn's wire staging buffer without a synchronous cross-API Skia/GPU flush on the main thread.
+      // Mip levels 1..mipCount-1 are generated lazily on the GPU inside `draw()` before sampling.
+      const paper = new OffscreenCanvas(pixels[0], pixels[1]), pen = paper.getContext('2d', { willReadFrequently: true })!
       const sent = () => {
         device.queue.copyExternalImageToTexture({ source: paper }, { texture, mipLevel: 0 }, pixels)
-        let prevCanvas: OffscreenCanvas = paper
-        let pw = pixels[0], ph = pixels[1]
-        for (let i = 0; i < mipCanvases.length; i++) {
-          const m = mipCanvases[i]
-          m.ctx.clearRect(0, 0, m.w, m.h)
-          m.ctx.drawImage(prevCanvas, 0, 0, pw, ph, 0, 0, m.w, m.h)
-          device.queue.copyExternalImageToTexture({ source: m.canvas }, { texture, mipLevel: i + 1 }, [m.w, m.h])
-          prevCanvas = m.canvas; pw = m.w; ph = m.h
-        }
+        held.mipsDirty = mipSteps.length > 0
       }
       /** A picture laid over the whole of it, cut to fit and not squeezed. */
       const cover = (source: CanvasImageSource, w: number, h: number) => {
@@ -356,7 +385,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
       let video: HTMLVideoElement | null = null, frame = -1, asked = 0, showing = { kind: 'nothing', ready: false }
       const held: Held = {
         at: [0, 0, 0], hu: [1, 0, 0], hv: [0, 1, 0], mask: 0xffffffff, hidden: false, unlit: false, crisp: false, wave: 0, push: 0, aspect: 0, bend: [0, 0, 0], twist: 0, uniforms, bind, tiles, both, leds: leds ? pixels : [0, 0], style,
-        feed: null,
+        feed: null, mipsDirty: false, mipSteps,
         get showing() { return held.feed ? { kind: 'camera', ready: true } : showing },
         show(content) {
           const mine = ++asked
@@ -389,6 +418,20 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
     },
     draw(encoder, to, view, time, day, dull = 0, faced = null, velocityView = null, temporal) {
       if (!live.size) return
+      for (const s of live) {
+        s.tick()
+        if (s.mipsDirty && !s.hidden && s.mask && !s.feed) {
+          s.mipsDirty = false
+          for (let i = 0; i < s.mipSteps.length; i++) {
+            const step = s.mipSteps[i]
+            const mp = encoder.beginRenderPass({ label: 'screens-mip', colorAttachments: [{ view: step.dst, loadOp: 'clear', storeOp: 'store' }] })
+            mp.setPipeline(mipPipeline)
+            mp.setBindGroup(0, step.bind)
+            mp.draw(3)
+            mp.end()
+          }
+        }
+      }
       const writeVel = Boolean(velocityView && temporal?.writeVelocity)
       const pass = encoder.beginRenderPass({
         colorAttachments: writeVel
@@ -399,22 +442,34 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       pass.setPipeline(writeVel ? pipelineVel : pipeline)
-      const block = new ArrayBuffer(176), f = new Float32Array(block), u = new Uint32Array(block)
       const jx = temporal?.ndcJitter[0] ?? 0
       const jy = temporal?.ndcJitter[1] ?? 0
+      const aspect = to.size[0] / to.size[1]
+      const r0 = view.right[0], r1 = view.right[1], r2 = view.right[2]
+      const u0 = view.up[0], u1 = view.up[1], u2 = view.up[2]
+      const f0 = view.forward[0], f1 = view.forward[1], f2 = view.forward[2]
+      const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
       for (const s of live) {
-        s.tick()
         if (s.hidden || !s.mask) continue
-        const from = [s.at[0] - view.eye[0], s.at[1] - view.eye[1], s.at[2] - view.eye[2]], far = Math.hypot(from[0], from[1], from[2])
+        const fx = s.at[0] - ex, fy = s.at[1] - ey, fz = s.at[2] - ez
+        const far = Math.hypot(fx, fy, fz)
         const glows = s.style.glows && !s.unlit
-        f.set([...view.right, view.tanHalf, ...view.up, to.size[0] / to.size[1], ...view.forward, time, ...from, glows ? 0.94 * (day * (s.style.day ?? 1) + (1 - day) * (s.style.dim ?? 1)) : Math.max(s.unlit ? 0 : s.style.least ?? 0, (0.2 + 0.58 * day) * (1 - 0.3 * dull)), ...s.hu, s.wave, ...s.hv, s.style.glows ? Math.max(0.6, far * 0.0015, s.push) : 0])
-        u.set([s.mask >>> 0, s.tiles[0], s.tiles[1], s.both ? 1 : 0], 24)
+        f[0] = r0; f[1] = r1; f[2] = r2; f[3] = view.tanHalf
+        f[4] = u0; f[5] = u1; f[6] = u2; f[7] = aspect
+        f[8] = f0; f[9] = f1; f[10] = f2; f[11] = time
+        f[12] = fx; f[13] = fy; f[14] = fz
+        f[15] = glows ? 0.94 * (day * (s.style.day ?? 1) + (1 - day) * (s.style.dim ?? 1)) : Math.max(s.unlit ? 0 : s.style.least ?? 0, (0.2 + 0.58 * day) * (1 - 0.3 * dull))
+        f[16] = s.hu[0]; f[17] = s.hu[1]; f[18] = s.hu[2]; f[19] = s.wave
+        f[20] = s.hv[0]; f[21] = s.hv[1]; f[22] = s.hv[2]; f[23] = s.style.glows ? Math.max(0.6, far * 0.0015, s.push) : 0
+        u[24] = s.mask >>> 0; u[25] = s.tiles[0]; u[26] = s.tiles[1]; u[27] = s.both ? 1 : 0
         // (By night a tenth of its light is over what a lit wall gives back: the last pass spreads that.)
-        f.set([s.leds[0], s.leds[1], glows ? 0.1 * (s.style.glow ?? 1) * (1 - day) : 0, s.twist, s.bend[0], s.bend[1], s.bend[2], 0, jx, jy, 0, 0], 28)
+        f[28] = s.leds[0]; f[29] = s.leds[1]; f[30] = glows ? 0.1 * (s.style.glow ?? 1) * (1 - day) : 0; f[31] = s.twist
+        f[32] = s.bend[0]; f[33] = s.bend[1]; f[34] = s.bend[2]; f[35] = 0
+        f[36] = jx; f[37] = jy; f[39] = 0
         const feed = s.feed
         u[38] = feed ? (feed.projection === 'scene' ? 2 : 1) : 0
-        if (feed) f.set([feed.uvScale[0] * (feed.mirrorX ? -1 : 1), feed.uvScale[1], to.size[0], to.size[1]], 40)
-        device.queue.writeBuffer(s.uniforms, 0, block.slice(0))
+        if (feed) { f[40] = feed.uvScale[0] * (feed.mirrorX ? -1 : 1); f[41] = feed.uvScale[1]; f[42] = to.size[0]; f[43] = to.size[1] }
+        device.queue.writeBuffer(s.uniforms, 0, block)
         pass.setBindGroup(0, s.bind(faced ?? none, s.crisp))
         pass.draw((SEGMENTS + 1) * 2)
       }

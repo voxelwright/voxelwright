@@ -95,15 +95,26 @@ export interface Fog {
   strength: number
   /** Lays the bank over `to`: after the march (whose depth `to` holds) and the far model (whose depth is `faced`, or none). */
   draw(encoder: GPUCommandEncoder, to: Target, faced: GPUTextureView | null, view: View, time: number): void
+  warm?(): Promise<void>
 }
 
-export async function fog(device: GPUDevice, format: GPUTextureFormat, march: Marcher): Promise<Fog> {
-  const module = await shader(device, 'fog', CODE)
-  const pipeline = await device.createRenderPipelineAsync({
-    label: 'fog', layout: 'auto', vertex: { module, entryPoint: 'vs' },
-    // Over the picture; the march's glow in alpha (glow.ts) is kept as it was.
-    fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
-  })
+export async function fog(device: GPUDevice, format: GPUTextureFormat, march: Marcher, options?: { defer?: boolean }): Promise<Fog> {
+  let pipeline: GPURenderPipeline | null = null
+  let warming: Promise<void> | null = null
+  const warm = (): Promise<void> => {
+    if (pipeline) return Promise.resolve()
+    return (warming ??= shader(device, 'fog', CODE).then((module) =>
+      device.createRenderPipelineAsync({
+        label: 'fog', layout: 'auto', vertex: { module, entryPoint: 'vs' },
+        // Over the picture; the march's glow in alpha (glow.ts) is kept as it was.
+        fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
+      }),
+    ).then(
+      (p) => { pipeline = p },
+      (e) => { warming = null; console.error('fog pipeline failed', e) },
+    ))
+  }
+  if (!options?.defer) await warm()
   const uniforms = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   // Where there is no far model: a depth that says nothing was drawn.
   const nothing = device.createTexture({ size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
@@ -114,8 +125,10 @@ export async function fog(device: GPUDevice, format: GPUTextureFormat, march: Ma
   const binds = new Map<string, { a: GPUTextureView; b: GPUTextureView; bind: GPUBindGroup }>()
   const self: Fog = {
     strength: Math.max(0, Math.min(1, Number(new URLSearchParams(globalThis.location?.search ?? '').get('fog') ?? 0))),
+    warm,
     draw(encoder, to, faced, view, time) {
       if (self.strength <= 0) return
+      if (!pipeline) { void warm(); return }
       const b = faced ?? none
       let held = binds.get('last')
       if (!held || held.a !== to.depth || held.b !== b) {

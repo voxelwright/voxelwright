@@ -210,13 +210,12 @@ fn unfold(word: u32) -> vec3f {
   return out;
 }
 // Whether a face is lit smooth: it has smooth words, and its smooth normal looks at the eye. On smooth exterior
-// shells, keep smooth shading active down to grazing angles so curved horizontal bevel treads never snap back to raw
-// square axis normals (+Y bright-sky sawtooth triangles).
+// shells seen from outside, keep smooth shading active down to grazing angles so curved horizontal bevel treads never
+// snap back to raw square axis normals. From inside the cabin, faces pointing away from the eye (outside of A-pillars
+// and roof edge seen through the glass) stay square so they never mirror the sky (#255, #731).
 fn smoothSeen(in: Out, rd: vec3f) -> bool {
   if (in.hasSmooth == 0u) { return false; }
-  if (u.cell < 1.0 && eyeInsidePiece() && (in.inner != 0u || (in.kind & 15u) == 14u)) { return true; }
-  if (u.cell < 1.0 && in.inner == 0u && (in.kind & 128u) != 0u && eyeInsidePiece()) { return dot(in.lit, -rd) > -0.22; }
-  if (u.cell < 1.0 && in.inner == 0u) { return dot(in.lit, -rd) > -0.35; }
+  if (u.cell < 1.0 && !eyeInsidePiece() && in.inner == 0u) { return dot(in.lit, -rd) > -0.35; }
   return dot(in.lit, -rd) > 0.0;
 }
 // The normal a smooth face is lit by: on smooth exterior faces, gently bend grazing normals slightly toward the eye
@@ -275,11 +274,13 @@ fn streetEnv(back: vec3f, open: f32, edge: f32) -> vec3f {
 }
 // Crisp horizon transition so curved fenders and doors catch an unmistakable liquid clearcoat horizon reflection line.
 fn street(back: vec3f, open: f32) -> vec3f { return streetEnv(back, open, 0.026); }
-// A smooth car's paint: glossy dielectric clearcoat over metallic basecoat with vivid sky/ground reflection contrast
-// and tight specular sun highlights so daylight vehicles read as wet automotive lacquer rather than matte clay.
+// A smooth car's paint: the clear coat mirrors as Schlick says, the colour under it has a metal's sheen, and the sun is
+// a hard small spot in the coat. At a glance the coat mirrors no more than about a third (#255): the chase camera sees the
+// roof nearly along it, where Schlick's whole mirror of a blue sky turned a red roof lilac; and what it mirrors there is
+// the sky's light more than its blue, so the paint under it keeps its own colour, as a red car's roof does in a photograph (#731).
 fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: f32, nSpread: f32) -> vec3f {
   let ndv = clamp(dot(-rd, n), 0.0, 1.0);
-  var f = 0.115 + 0.66 * pow(1.0 - ndv, 3.0);
+  var f = 0.04 + 0.35 * pow(1.0 - ndv, 5.0);
   var envGain = 1.0;
   var coatGain = 1.0;
   var coatExp = 190.0;
@@ -294,8 +295,7 @@ fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: 
   let back = reflect(rd, n);
   let env = street(back, open) * envGain;
   let luma = vec3f(dot(env, vec3f(0.2126, 0.7152, 0.0722)));
-  let horizonBand = smoothstep(-0.04, 0.03, back.y) * (1.0 - smoothstep(0.05, 0.26, back.y)) * g.day * open;
-  let mirrored = mix(env, luma, 0.24) + g.lightFill.rgb * (horizonBand * 0.58 * envGain);
+  let mirrored = mix(env, luma, 0.8);
   let toSun = max(dot(back, u.sun), 0.0);
   let sunScale = g.lightSun.rgb * mix(0.25, 1.50, g.day);
   // Specular anti-aliasing on high-curvature edges (A-pillars, mirror rims, fender creases) so sharp clearcoat
@@ -303,8 +303,7 @@ fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: 
   let specAA = 1.0 / (1.0 + nSpread * nSpread * 14.0);
   let sheen = sunScale * (pow(toSun, 26.0) * direct * 0.56 * mix(vec3f(1.0), albedo, 0.42) * (0.40 + 0.60 * specAA));
   let coat = sunScale * (pow(toSun, coatExp) * direct * 3.4 * specAA);
-  // Darken basecoat slightly under strong clearcoat Fresnel to preserve rich automotive color depth under sky bounce.
-  return col * (1.0 - f * 0.88 * clamp(coatGain, 0.0, 1.0)) + (mirrored * f * mix(0.78, 1.0, open) + sheen + coat) * coatGain;
+  return col * (1.0 - f * clamp(coatGain, 0.0, 1.0)) + (mirrored * f * mix(0.7, 1.0, open) + sheen + coat) * coatGain;
 }
 // The colour of a smooth car's paint: as made, with a flake in it a fine cell across, not the town's blotches of wear.
 fn factoryPaint(kind: u32, fine: vec3f) -> vec3f {
@@ -1079,10 +1078,7 @@ fn pane(in: Out) -> bool {
   if ((in.kind & 15u) != 11u) { return false; }
   let towards = dot(in.facing, in.seen) < 0.0;
   if (u.cell >= 1.0) { return towards; }
-  if (eyeInsidePiece()) {
-    if (u.smoothOn > 0.0) { return in.hasSmooth != 0u; }
-    return (u.smoothOn == 0.0 || in.inner != 0u) && towards;
-  }
+  if (eyeInsidePiece()) { return (u.smoothOn == 0.0 || in.inner != 0u) && towards; }
   // On a smooth fine piece seen from outside, only smooth outer skin faces are panes (never raw inner stair back-faces).
   if (u.smoothOn > 0.0) { return in.hasSmooth != 0u; }
   return (u.smoothOn == 0.0 || in.inner == 0u) && towards && dot(in.n, in.at - vec3f(u.midX, u.midY, u.midZ)) > 0.0;
@@ -1414,6 +1410,10 @@ export interface Piece {
    * `frontAxis` 1:+x, 2:-x, 3:+z, 4:-z (0 or omitted: inactive static lamp material).
    */
   lamps?: [number, number, number, number]
+  /** True when this vehicle is parked / engine off so hero running DRLs and tail lamps stay dark. */
+  parked?: boolean
+  /** False when a patrol vehicle's emergency lightbar and strobes are switched off (e.g. parked). */
+  strobes?: boolean
   /** Its detail atlas (#257): what `Pieces.detail` answered for it, plus how many of the atlas's texels lie along one of its cells (4 for a look of 2.5 cm, 8 for one of 5 cm). None: its cells' own colours. */
   detail?: number
   /** Its dents, scuffs and cracks (#37, deform.ts), kept by whoever records what struck it; none or no dents draws it as made. */
@@ -1500,6 +1500,7 @@ export interface Pieces {
   shaped: boolean
   /** False-color inspection mode (`'beauty'`, `'role'`, `'material'`, `'atlas'`, `'normal'`, `'deform'`) (#630). */
   debugView: PieceDebugView
+  warm?(): Promise<void>
 }
 
 /** One local-space light cluster automatically extracted from a Born's LAMP (material 15) faces. */
@@ -1755,9 +1756,8 @@ export function sortFaces(born: Born, deform: DeformState | undefined, openings:
   }
 }
 
-export async function pieces(device: GPUDevice, format: GPUTextureFormat, march: Marcher): Promise<Pieces> {
+export async function pieces(device: GPUDevice, format: GPUTextureFormat, march: Marcher, options?: { defer?: boolean }): Promise<Pieces> {
   const looks = march.looks
-  const module = await shader(device, 'pieces', CODE)
   // One layout for the solid faces and the glass, with dynamic uniform offsets so all visible pieces share one
   // uniform buffer and one bind group updated via a single `queue.writeBuffer` per frame.
   const both = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
@@ -1781,11 +1781,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const detailView = () => detailTexture.createView({ dimension: '2d-array' })
   const shared = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: both, buffer: {} }, { binding: 1, visibility: both, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} }, { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: {} }, { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [own, shared] })
-  const drawn = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true, targetFormat = format): GPURenderPipelineDescriptor => ({
+  const drawn = (mod: GPUShaderModule, entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true, targetFormat = format): GPURenderPipelineDescriptor => ({
     label: `pieces ${entryPoint}`, layout,
-    vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 24, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }, { shaderLocation: 1, offset: 4, format: 'uint32' }, { shaderLocation: 2, offset: 8, format: 'uint32x4' }] }] },
+    vertex: { module: mod, entryPoint: 'vs', buffers: [{ arrayStride: 24, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }, { shaderLocation: 1, offset: 4, format: 'uint32' }, { shaderLocation: 2, offset: 8, format: 'uint32x4' }] }] },
     fragment: {
-      module,
+      module: mod,
       entryPoint,
       targets: [
         { format: targetFormat, ...(near ? { writeMask: 0 } : glass ? { blend: { color: glass, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } } } : {}) },
@@ -1796,20 +1796,61 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     // The glass after everything solid: its nearest pane's depth laid (near), then tinted and lit at that depth only.
     depthStencil: { format: 'depth24plus', depthWriteEnabled: !glass || near, depthCompare: glass && !near ? 'less-equal' : 'less' },
   })
-  const compile = (...args: Parameters<typeof drawn>) => device.createRenderPipelineAsync(drawn(...args))
-  const [pipeline, nearest, tint, glint, pipelineVel, nearestVel, tintVel, glintVel, culler] = await Promise.all([
-    compile('fs'),
-    compile('fs_near', undefined, true),
-    compile('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }),
-    compile('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }),
-    compile('fs_vel', undefined, false, true, true),
-    compile('fs_near_vel', undefined, true, true, true),
-    compile('fs_tint_vel', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, true, false),
-    compile('fs_glint_vel', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, true, false),
-    typeof device.createComputePipelineAsync === 'function'
-      ? createIndirectCuller(device, { maxInstances: 4096, maxBuckets: 64, defaultVertexCount: 4 }).catch(() => null)
-      : Promise.resolve(null),
-  ])
+  let piecesMod: GPUShaderModule | null = null
+  let pipeline: GPURenderPipeline | null = null
+  let nearest: GPURenderPipeline | null = null
+  let tint: GPURenderPipeline | null = null
+  let glint: GPURenderPipeline | null = null
+  let pipelineVel: GPURenderPipeline | null = null
+  let nearestVel: GPURenderPipeline | null = null
+  let tintVel: GPURenderPipeline | null = null
+  let glintVel: GPURenderPipeline | null = null
+  let culler: IndirectCuller | null = null
+  let onCullerReady: ((c: IndirectCuller | null) => void) | null = null
+  let warming: Promise<void> | null = null
+  const warm = (): Promise<void> => {
+    if (pipeline && nearest && tint && glint && pipelineVel && nearestVel && tintVel && glintVel) return Promise.resolve()
+    return (warming ??= Promise.all([
+      shader(device, 'pieces', CODE).then((mod) => {
+        piecesMod = mod
+        const compile = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true, targetFormat = format) =>
+          device.createRenderPipelineAsync(drawn(mod, entryPoint, glass, near, writeVel, velWriteMask, targetFormat))
+        return Promise.all([
+          compile('fs'),
+          compile('fs_near', undefined, true),
+          compile('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }),
+          compile('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }),
+          compile('fs_vel', undefined, false, true, true),
+          compile('fs_near_vel', undefined, true, true, true),
+          compile('fs_tint_vel', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, true, false),
+          compile('fs_glint_vel', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, true, false),
+        ]).then((mainPipes) => {
+          // Pre-warm rgba16float reflection/alpha pipelines off the main frame loop when sceneFormat is rg11b10ufloat.
+          if (format !== 'rgba16float' && !alphaPipes) {
+            void Promise.all([
+              compile('fs', undefined, false, false, true, 'rgba16float'),
+              compile('fs_near', undefined, true, false, true, 'rgba16float'),
+              compile('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true, 'rgba16float'),
+              compile('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float'),
+            ]).then((ap) => { if (!alphaPipes) alphaPipes = ap }, () => {})
+          }
+          return mainPipes
+        })
+      }),
+      typeof device.createComputePipelineAsync === 'function'
+        ? createIndirectCuller(device, { maxInstances: 4096, maxBuckets: 64, defaultVertexCount: 4 }).catch(() => null)
+        : Promise.resolve(null),
+    ]).then(
+      ([[p, nr, tn, gl, pv, nrv, tnv, glv], c]) => {
+        pipeline = p; nearest = nr; tint = tn; glint = gl
+        pipelineVel = pv; nearestVel = nrv; tintVel = tnv; glintVel = glv
+        culler = c
+        onCullerReady?.(c)
+      },
+      (e) => { warming = null; console.error('pieces pipeline failed', e) },
+    ))
+  }
+  if (!options?.defer) await warm()
   let alphaPipes: readonly GPURenderPipeline[] | undefined
   let preparedAlpha = false
   let lit: { panes: GPUTextureView; group: GPUBindGroup } | null = null
@@ -1877,7 +1918,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const detailUpload = (image: ImageBitmap, layer: number) => {
     for (let level = 0; level < DETAIL_MIPS; level++) {
       const w = DETAIL_SIZE[0] >> level, h = DETAIL_SIZE[1] >> level
-      const canvas = new OffscreenCanvas(w, h), ctx = canvas.getContext('2d')!
+      const canvas = new OffscreenCanvas(w, h), ctx = canvas.getContext('2d', { willReadFrequently: true })!
       ctx.imageSmoothingQuality = 'high'
       ctx.drawImage(image, 0, 0, image.width, image.height, 0, 0, image.width >> level, image.height >> level)
       const target: GPUCopyExternalImageDestInfo = { texture: detailTexture, mipLevel: level, origin: [0, 0, layer], premultipliedAlpha: true }
@@ -2086,17 +2127,22 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     up: [0, 1, 0],
     tanHalf: 1,
   }
+  const initCuller = culler as IndirectCuller | null
   const telemetry: PiecesStats = {
     total: 0,
     visible: 0,
     culled: 0,
     faces: 0,
     glassPieces: 0,
-    gpuCullerReady: culler !== null,
-    gpuCullerSubgroups: culler?.usesSubgroups ?? false,
+    gpuCullerReady: initCuller !== null,
+    gpuCullerSubgroups: initCuller?.usesSubgroups ?? false,
     gpuCullerDispatches: 0,
     lastStagedCount: 0,
     lastPrepareMs: 0,
+  }
+  onCullerReady = (c) => {
+    telemetry.gpuCullerReady = c !== null
+    telemetry.gpuCullerSubgroups = c?.usesSubgroups ?? false
   }
 
   /** Exact 6-plane sphere + tight world AABB frustum test matching `gpu-particles.ts` `testFrustumSphereAabb`. */
@@ -2279,28 +2325,32 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       }
       return staged
     },
+    warm,
     prepare(to, view, sun, mirrors = true, encoder, minYCells, temporal, advanceHistory = true) {
       const t0 = performance.now()
+      const n = liveList.length
+      if (!n || !pipeline || !pipelineVel || !piecesMod || !nearest || !tint || !glint || !nearestVel || !tintVel || !glintVel) {
+        visibleCount = 0
+        preparedGlass = false
+        if (visiblePieces.length) { visiblePieces.length = 0; visibleFaces.length = 0; visibleOffsets.length = 0 }
+        telemetry.total = n; telemetry.visible = 0; telemetry.culled = 0
+        telemetry.faces = 0; telemetry.glassPieces = 0; telemetry.lastStagedCount = 0
+        telemetry.lastPrepareMs = performance.now() - t0
+        if (n) void warm()
+        return false
+      }
       preparedAlpha = format !== 'rgba16float' && to.format === 'rgba16float'
       if (preparedAlpha && !alphaPipes) alphaPipes = [
-        device.createRenderPipeline(drawn('fs', undefined, false, false, true, 'rgba16float')),
-        device.createRenderPipeline(drawn('fs_near', undefined, true, false, true, 'rgba16float')),
-        device.createRenderPipeline(drawn('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true, 'rgba16float')),
-        device.createRenderPipeline(drawn('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float')),
+        device.createRenderPipeline(drawn(piecesMod, 'fs', undefined, false, false, true, 'rgba16float')),
+        device.createRenderPipeline(drawn(piecesMod, 'fs_near', undefined, true, false, true, 'rgba16float')),
+        device.createRenderPipeline(drawn(piecesMod, 'fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true, 'rgba16float')),
+        device.createRenderPipeline(drawn(piecesMod, 'fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float')),
       ]
       visibleCount = 0
       preparedGlass = false
       preparedWriteVel = Boolean(temporal?.writeVelocity)
       const jx = temporal?.ndcJitter[0] ?? 0
       const jy = temporal?.ndcJitter[1] ?? 0
-      const n = liveList.length
-      if (!n) {
-        if (visiblePieces.length) { visiblePieces.length = 0; visibleFaces.length = 0; visibleOffsets.length = 0 }
-        telemetry.total = 0; telemetry.visible = 0; telemetry.culled = 0
-        telemetry.faces = 0; telemetry.glassPieces = 0; telemetry.lastStagedCount = 0
-        telemetry.lastPrepareMs = performance.now() - t0
-        return false
-      }
       const aspect = to.size[0] / to.size[1]
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
       const anchorX = Math.floor(ex / 64) * 64, anchorY = Math.floor(ey / 64) * 64, anchorZ = Math.floor(ez / 64) * 64
@@ -2502,6 +2552,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     },
     record(pass) {
       if (!visibleCount || !preparedPanes) return
+      if (!pipeline || !pipelineVel) return
       pass.setPipeline(preparedAlpha && alphaPipes ? alphaPipes[0] : preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(1, litFor(preparedPanes))
       let boundVbo: GPUBuffer | null = null
@@ -2523,7 +2574,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       // The glass of those that have any: its nearest pane's depth, what is behind it tinted, then what it adds of
       // itself. With mirrors off it is still seen through (#74): a pale face there was a car's every window opaque
       // from its own seat.
-      if (preparedGlass) {
+      if (preparedGlass && nearest && tint && glint && nearestVel && tintVel && glintVel) {
         pass.setBindGroup(1, litFor(preparedPanes))
         const pipes = preparedAlpha && alphaPipes ? alphaPipes.slice(1, preparedMirrors ? 4 : 3) : preparedWriteVel
           ? (preparedMirrors ? [nearestVel, tintVel, glintVel] : [nearestVel, tintVel])

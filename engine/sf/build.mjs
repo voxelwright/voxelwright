@@ -34,6 +34,7 @@ import { brotliCompressSync, constants } from 'node:zlib'
 import { coreDecks, marksBytes, marksIn, said, squaresBytes, underDecks } from './marks.mjs'
 import { kerbsBytes, kerbsIn, said as kerbsSaid } from './kerbs.mjs'
 import { bridgesBin, said as bridgesSaid } from './bridges.mjs'
+import { said as wiresSaid, wiresForRelease } from './wires.mjs'
 import { buildMap } from './map.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
@@ -62,6 +63,9 @@ if (reuse && !fast) { console.error('--reuse goes with --fast'); process.exit(1)
 if (fast && (!arg('out', null) || out === resolve(root, 'dist-sf'))) { console.error('--fast needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)'); process.exit(1) }
 if (reuse && (reuse === out || reuse.startsWith(out + sep))) { console.error(`--reuse ${reuse} is inside --out ${out}, which the build clears first`); process.exit(1) }
 const realm = JSON.parse(readFileSync(join(root, 'sf', 'realm.json'), 'utf8'))
+// Stamp the built code commit so telemetry & F8 feedback tie each report to the exact deployed commit (not only the SF data pin).
+const rawCommit = (process.env.GITHUB_SHA || spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dirname(root), encoding: 'utf8' }).stdout || '').trim()
+if (/^[0-9a-f]{7,40}$/i.test(rawCommit)) realm.commit = rawCommit.slice(0, 12).toLowerCase()
 // Its billboards and banner (sf/boards.json, edited with sf/boards.mjs): in the page's own record, so nothing more is asked for.
 realm.signs = seated(JSON.parse(readFileSync(join(root, 'sf', 'boards.json'), 'utf8')))
 
@@ -121,6 +125,7 @@ if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built
 
 const sheet = readFileSync(join(root, 'kit/voxelmorphism.css'), 'utf8')
 let mainScriptHref = '../page/main.js'
+let coreAssetHref = '../page/core.wasm'
 /** The landing's bundle under assets/ (#708): written only where the page is bundled. */
 let landingScript = null
 let bundleCount = 0
@@ -129,7 +134,9 @@ if (esbuild) {
   // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit
   // revalidations to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
   // `landing` adds the landing's bundle (#708, page/landing.ts, sf/landing.mjs) beside the realm's.
-  ;({ mainScriptHref, bundleCount, landingScript } = await bundlePage({ root, out, esbuild, fail, landing: true }))
+  let coreAsset = ''
+  ;({ mainScriptHref, coreAsset, bundleCount, landingScript } = await bundlePage({ root, out, esbuild, fail, landing: true }))
+  coreAssetHref = `../assets/${coreAsset}`
 } else {
   cpSync(join(root, 'page/core.wasm'), join(out, 'page/core.wasm'))
   // ── The realm's controls (page/realm-ui.ts): the Voxelmorphism kit beside the page ──
@@ -264,6 +271,14 @@ writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
 console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)
 writeFileSync(join(out, 'bay/bridges.bin'), bridges)
 console.log(`  elevated bridges: ${bridgesSaid(bridges)}`)
+// Compact pole-to-pole catenary wire metadata (#836, sf/wires.mjs): exported beside tiles so future wire-free packs
+// and tools share one SFWR binary format; in `--fast --reuse` mode reuse the cached file when the release matches.
+const reusedWires = reuse && existsSync(join(reuse, 'bay/wires.bin')) && existsSync(join(reuse, 'sf', pointer.manifest))
+  && readFileSync(join(reuse, 'sf', pointer.manifest)).equals(readFileSync(join(out, 'sf', pointer.manifest)))
+  ? join(reuse, 'bay/wires.bin') : null
+const wiresBytes = reusedWires ? readFileSync(reusedWires) : wiresForRelease(join(out, 'sf', dirname(pointer.manifest)), manifest).bytes
+writeFileSync(join(out, 'bay/wires.bin'), wiresBytes)
+console.log(`  catenary wires: ${wiresSaid(wiresBytes)}${reusedWires ? ' (reused)' : ''}`)
 // The city's junction graph (#704, sf/junctions.mjs), folded from this release's own street graphs: races route their
 // rivals and police on it, and the page asks for it only when a race starts. A realm with street life and no graph
 // would race alone, so a build without one fails.
@@ -367,9 +382,17 @@ console.log(`  3D map & GPS: ${mapMade.summary}`)
 // script is asked for from the head (modulepreload), so that the loader's bytes before its tag do not hold its
 // request back on a slow link.
 const loader = loaderPage({ root, name: realm.name, release: pointer.release, put })
+// Inline the pinned release pointer so bay.ts fetches manifest.json immediately (0-RTT instead of waiting on current.json).
+// Keep <head> fetch preloads minimal and low-priority so the loader's first picture (fetchPriority="high" in <body>)
+// always arrives within 1 s of first paint without being queued behind 25+ chunk/binary preloads.
+realm.pinned = { version: pointer.version, release: pointer.release, manifest: pointer.manifest }
+const preloads = [
+  `<link rel="preload" href="${coreAssetHref}" as="fetch" crossorigin fetchpriority="low">`,
+  `<link rel="preload" href="${pointer.manifest}" as="fetch" crossorigin fetchpriority="low">`,
+].join('')
 // The engine's page with the realm's record in it (as the release made it), and its script beside it.
 if (!page.includes('<body>\n<canvas></canvas>\n')) fail('page/index.html no longer opens its body with its canvas: change where the loader goes')
-put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}">`).replace('<body>\n<canvas></canvas>\n', () => `<body${eggOverlay ? ' data-egg-media' : ''}>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/page/main.ts">', `<script type="application/json" id="realm">${JSON.stringify(realm).replace(/</g, '\\u003c')}</script>\n<script type="module" src="${mainScriptHref}">`))
+put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}"><!--vw-preloads-->${preloads}<!--/vw-preloads-->`).replace('<body>\n<canvas></canvas>\n', () => `<body${eggOverlay ? ' data-egg-media' : ''}>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/page/main.ts">', `<script type="application/json" id="realm">${JSON.stringify(realm).replace(/</g, '\\u003c')}</script>\n<script type="module" src="${mainScriptHref}">`))
 
 // Only the private build installs media and gives its clips lockers.
 const MEMES = eggOverlay ? memes() : []

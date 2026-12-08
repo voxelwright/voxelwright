@@ -41,6 +41,8 @@ try {
     check(soft.fringe > hard.fringe && soft.core > 0 && hard.faceDiff === 0 && soft.faceDiff === 0 && said.shadowOmitted === 0 && said.shadowOff === 0, `ground softness widens the fringe, keeps a contact shadow and leaves faces, legacy radius and shadow-off intact: ${JSON.stringify(said.shadows)}`)
     check(said.filled && said.aloneApart <= 2, `40 parts drawn in one turn, on ${said.sheets} sheet${said.sheets === 1 ? '' : 's'}, are the same drawn each alone (apart by ${said.aloneApart} of 255 at most)`)
     check(said.underPage === 0 && said.throughWell === 255, `a slab under the page is not seen (${said.underPage}), and is seen through a well (${said.throughWell})`)
+    const b = said.bounce
+    check(b && b.off === b.unlit && b.rest > b.unlit + 2 && b.pressed > b.rest + 12 && b.clustered > b.unlit + 12 && b.topPressed > b.topUnlit + 2, `local emissive bounce lights a cap sidewall & shoulder in a cyan groove and brightens on press (side unlit ${b?.unlit}, off ${b?.off}, rest ${b?.rest}, pressed ${b?.pressed}, clustered ${b?.clustered}; top ${b?.topUnlit}->${b?.topPressed})`)
     check(said.drawnAtRest.every((n) => n === 0) && said.heldAtRest < said.heldDrawing / 4, `at rest nothing is drawn (${said.drawnAtRest}), and ${(said.heldDrawing / 2 ** 20).toFixed(1)} MB held while drawing is ${(said.heldAtRest / 2 ** 20).toFixed(1)} MB`)
     check(said.lost.times === 1 && said.lost.told === 1 && said.lost.apart >= 0 && said.lost.apart <= 2, `a lost device is opened again, the parts are asked for once, and the picture is the same (${JSON.stringify(said.lost)})`)
     check(said.faults.length === 0, `the device reported no fault (${said.faults.join('; ')})`)

@@ -277,9 +277,10 @@ export function readMappedTimestampBuffer(opts: {
   faults: string[]
   onWords: (words: BigUint64Array) => void
   onDone: () => void
+  into?: BigUint64Array
   lostGraceMs?: number
 }): Promise<void> {
-  const { buffer, device, isLost, faults, onWords, onDone, lostGraceMs = 250 } = opts
+  const { buffer, device, isLost, faults, onWords, onDone, into, lostGraceMs = 250 } = opts
   const readMode = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 1
   const handleError = (stage: 'mapAsync' | 'getMappedRange', err: unknown) => {
     if (isLost()) return
@@ -301,7 +302,13 @@ export function readMappedTimestampBuffer(opts: {
     }
     let words: BigUint64Array
     try {
-      words = new BigUint64Array(buffer.getMappedRange().slice(0))
+      const mapped = buffer.getMappedRange()
+      if (into && mapped.byteLength === into.byteLength) {
+        into.set(new BigUint64Array(mapped))
+        words = into
+      } else {
+        words = new BigUint64Array(mapped.slice(0))
+      }
       buffer.unmap()
     } catch (err) {
       handleError('getMappedRange', err)
@@ -347,13 +354,31 @@ export async function openGpu(): Promise<Gpu> {
   return { adapter, device, format: navigator.gpu.getPreferredCanvasFormat(), sceneFormat, canF16, canTime, faults, ledger, onLost }
 }
 
-/** A shader module, or an error that says what the compiler said. */
-export async function shader(device: GPUDevice, label: string, code: string): Promise<GPUShaderModule> {
-  const module = device.createShaderModule({ label, code })
+/** Validates a shader module's compilation info and throws formatted WGSL errors if any. */
+export async function checkShader(module: GPUShaderModule, label: string): Promise<GPUShaderModule> {
   const info = await module.getCompilationInfo()
   const errors = info.messages.filter((m) => m.type === 'error')
   if (errors.length) throw new Error(`${label}: ${errors.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
   return module
+}
+
+/** A shader module, or an error that says what the compiler said. */
+export function shader(device: GPUDevice, label: string, code: string): Promise<GPUShaderModule> {
+  return checkShader(device.createShaderModule({ label, code }), label)
+}
+
+/**
+ * Starts `build(module)` immediately without waiting for the `getCompilationInfo()` IPC round-trip first,
+ * while still running `checkShader` concurrently so any WGSL syntax/type error surfaces with line numbers.
+ */
+export async function withShader<T>(device: GPUDevice, label: string, code: string, build: (module: GPUShaderModule) => Promise<T>): Promise<T> {
+  const module = device.createShaderModule({ label, code })
+  const check = checkShader(module, label)
+  const [result] = await Promise.all([
+    build(module).catch(async (err) => { await check; throw err }),
+    check,
+  ])
+  return result
 }
 
 /** Somewhere to draw: a colour texture and a depth texture, with an active viewport sub-rect (`size`) inside `allocSize`. */
@@ -389,6 +414,19 @@ export const NEAR = 1, FAR = 100000
 export const DEPTH: GPUTextureFormat = 'depth24plus'
 /** Exposed linear HDR luminance threshold above which the bloom pass extracts glow (glow.ts). */
 export const GLOWS_OVER = 1.0
+/**
+ * Daytime bloom extraction (#810), after exposure; night is 1.10 for everything (`mix(day, 1.10, nightMask)`).
+ * Lamps, emissives, glossy paint and the sky (the horizon's warm Mie glow at golden hour) bloom from `BLOOM_DAY_OVER`
+ * with a wide soft knee, so a car's tail lamps and a low sun get a gentle halation. Matte surfaces in the
+ * albedo-preserving pass are judged by their light, not their colour, against `BLOOM_DAY_MATTE_OVER` with the narrow
+ * knee they always had, so a sunlit pastel wall or midday concrete does not glow; so is every pixel of the plain
+ * `bright` pass, which cannot tell a wall from a lamp.
+ */
+export const BLOOM_DAY_OVER = GLOWS_OVER * 1.9
+export const BLOOM_DAY_KNEE = 0.48
+export const BLOOM_DAY_MATTE_OVER = GLOWS_OVER * 2.35
+export const BLOOM_MATTE_KNEE = 0.35
+export const BLOOM_NIGHT_OVER = 1.10
 
 export const depthFor = (device: GPUDevice, size: readonly [number, number]) => device.createTexture({ size: [size[0], size[1]], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
 

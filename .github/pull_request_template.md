@@ -12,4 +12,5 @@ Avoid: file paths, symbol names, root-cause internals, or check results. -->
 
 - `npm run check -- --ci --webgl --timeout 240`: 
 
+<!-- Keep `Closes #<issue>` so merging closes the issue and lets wave-trigger.yml advance chained milestones. -->
 Closes #

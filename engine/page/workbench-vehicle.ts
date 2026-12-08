@@ -2,6 +2,7 @@ import { heroAppearance, heroEyeDist, heroInstance, heroSubMeshInstances, vehicl
 // Vehicle Workbench adapter (#630): specialized vehicle inspection, destruction staging,
 // camera presets, and lighting states built atop the generalized Asset Workbench (`workbench.ts`).
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
+import { SEAT_FOV } from './workbench-camera.ts'
 import { LIGHT_CAR, type LocalLightSink } from './lights.ts'
 import { HERO_ALL_PARTS, HERO_SUBROLES } from './hero-limits.mjs'
 import type { HeroInstance } from './hero-mesh.ts'
@@ -267,7 +268,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
 
     const { making, primarySurface, primaryKinds } = buildMakingFromDoc(doc, variantIdx, low, detailId, spec.url ?? location.href, exteriorCounts)
     const before = new Set(host.pieces.list())
-    const thing = await alive.spawn(making)
+    const thing = await alive.spawn({ ...making, parked: false, strobes: true })
     if (!thing.alive || thing.id === 0) throw new Error(`failed to spawn vehicle "${doc.name || spec.id || 'vehicle'}"`)
 
     // Wait until its fine exterior shell wears cleanly, has smooth words uploaded, and suspension settles onto the floor.
@@ -598,7 +599,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         { name: 'engine-bay', offset: off(len * 0.88, tall * 0.44 + 7.5, wide * 0.5 + 15), lookOffset: off(len * 0.24, -1.0, 0), fov: 42 },
         { name: 'wreck-front', offset: off(len * 0.5 + 36, tall * 0.62 + 9, -(wide * 0.5 + 30)), lookOffset: off(len * 0.22, -1.5, 0), fov: 48 },
         { name: 'wreck-rear', offset: off(-(len * 0.5 + 34), tall * 0.65 + 9, wide * 0.5 + 26), lookOffset: off(-len * 0.05, -1.5, 0), fov: 48 },
-        { name: 'seat', offset: behind, lookOffset: [seat[0] - behind[0], seat[1] - behind[1], seat[2] - behind[2]], fov: 68, seat: true },
+        { name: 'seat', offset: behind, lookOffset: [seat[0] - behind[0], seat[1] - behind[1], seat[2] - behind[2]], fov: SEAT_FOV, seat: true },
         { name: 'night-front', offset: off(len * 0.5 + 38, 10.5, -20), lookOffset: off(len * 0.35, -4.0, 0), fov: 50, hour: 22.5 },
         { name: 'night-braking', offset: off(-(len * 0.5 + 38), 10.5, -16), lookOffset: off(-len * 0.35, -4.0, 0), fov: 50, hour: 22.5 },
         // On the car's axis (#584): the same framings with no sideways offset, so the left and right lamps are the same
@@ -689,6 +690,9 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
             alive.mount(st.thing)
             await nextFrames(2)
           }
+          // A seat already taken is left and taken again: the head and the cabin's sway start from rest, as on a first
+          // entry, whatever the last shot left (`view(true)` is a no-op from inside).
+          if (alive.inside) alive.view(false)
           alive.view(true)
         } else {
           alive.view(false)

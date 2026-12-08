@@ -28,8 +28,14 @@ export interface DriveCamDeps {
   stands(x: number, y: number, z: number): boolean
   /** Dynamic camera lens offsets: extra FOV (degrees), roll (radians), speed-energy (0..1), and signed drift/yaw lateral blur (-1..1). */
   lens?(fovAdd: number, rollAdd: number, energy: number, driftBlur?: number): void
-  /** The Race Tuner's chase knobs, read live (living.ts `DriveTune`): `chaseSpring` multiplies how fast the chase eye follows the heading, `chaseFov` adds degrees to its field of view. */
-  tune?: { readonly chaseSpring: number; readonly chaseFov: number }
+  /** The Race Tuner's chase knobs, read live (living.ts `DriveTune`): `chaseSpring` multiplies how fast the chase eye follows the heading, `chaseFov` adds degrees to its field of view, `chaseDistance` multiplies distance behind, `chaseHeight` adds metres of height, `chasePitch` adds degrees of pitch. */
+  tune?: {
+    readonly chaseSpring: number
+    readonly chaseFov: number
+    readonly chaseDistance?: number
+    readonly chaseHeight?: number
+    readonly chasePitch?: number
+  }
 }
 
 export interface DriveCamInput {
@@ -173,32 +179,47 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let exitFromYaw = 0, exitFromPitch = -0.14
   let wasCineLookBack = false
 
+  const probeOff: [number, number, number] = [0, 0, 0]
+  const probeHead: [number, number, number] = [0, 0, 0]
+  const wasHeadBuf: [number, number, number] = [0, 0, 0]
   /** Multi-ray probe: center, top, immediate inner shoulders, and eased outer shoulders from `head` to `head + off`. */
   const clearMulti = (head: readonly [number, number, number], off: readonly [number, number, number], dt: number): number => {
-    const horiz = Math.hypot(off[0], off[2])
+    const ox = off[0], oy = off[1], oz = off[2]
+    const horiz = Math.hypot(ox, oz)
     const freeC = clearWay(deps.stands, head, off)
-    const freeTop = clearWay(deps.stands, head, [off[0], off[1] + 2.5, off[2]])
+    probeOff[0] = ox; probeOff[1] = oy + 2.5; probeOff[2] = oz
+    const freeTop = clearWay(deps.stands, head, probeOff)
     let hardFree = Math.min(freeC, freeTop)
     let outerFree = 1
     if (horiz > 2) {
-      const ux = -off[2] / horiz, uz = off[0] / horiz
+      const ux = -oz / horiz, uz = ox / horiz
       const irx = ux * INNER_SHOULDER, irz = uz * INNER_SHOULDER
-      const innerL = clearWay(deps.stands, head, [off[0] - irx, off[1], off[2] - irz])
-      const innerR = clearWay(deps.stands, head, [off[0] + irx, off[1], off[2] + irz])
+      probeOff[0] = ox - irx; probeOff[1] = oy; probeOff[2] = oz - irz
+      const innerL = clearWay(deps.stands, head, probeOff)
+      probeOff[0] = ox + irx; probeOff[2] = oz + irz
+      const innerR = clearWay(deps.stands, head, probeOff)
       hardFree = Math.min(hardFree, innerL, innerR)
 
       const orx = ux * SHOULDER, orz = uz * SHOULDER
-      const outerL = clearWay(deps.stands, head, [off[0] - orx, off[1], off[2] - orz])
-      const outerR = clearWay(deps.stands, head, [off[0] + orx, off[1], off[2] + orz])
+      probeOff[0] = ox - orx; probeOff[2] = oz - orz
+      const outerL = clearWay(deps.stands, head, probeOff)
+      probeOff[0] = ox + orx; probeOff[2] = oz + orz
+      const outerR = clearWay(deps.stands, head, probeOff)
       outerFree = Math.min(outerL, outerR)
     }
     // The center, overhead and inner frustum rays bring the eye in at once (zero clip frames); the outer shoulders,
     // like what will be in the way a third of a second on, bring it in over that time (#333: they were eased and then
     // clamped to in the same frame, a 0.86 m snap). The look ahead holds to 300 cells (100 km/h), past which it was off.
-    const going = wasHead && dt > 0 ? [(head[0] - wasHead[0]) / dt * AHEAD, (head[2] - wasHead[2]) / dt * AHEAD] : [0, 0]
-    const far = Math.hypot(going[0], going[1])
-    wasHead = [head[0], head[1], head[2]]
-    const ahead = far > 0.5 && far < 300 ? clearWay(deps.stands, [head[0] + going[0], head[1], head[2] + going[1]], off) : 1
+    const gx = wasHead && dt > 0 ? (head[0] - wasHead[0]) / dt * AHEAD : 0
+    const gz = wasHead && dt > 0 ? (head[2] - wasHead[2]) / dt * AHEAD : 0
+    const far = Math.hypot(gx, gz)
+    wasHeadBuf[0] = head[0]; wasHeadBuf[1] = head[1]; wasHeadBuf[2] = head[2]
+    wasHead = wasHeadBuf
+    let ahead = 1
+    if (far > 0.5 && far < 300) {
+      probeHead[0] = head[0] + gx; probeHead[1] = head[1]; probeHead[2] = head[2] + gz
+      ahead = clearWay(deps.stands, probeHead, off)
+    }
     room = roomAfter(room, hardFree, Math.min(outerFree, ahead), dt)
     return room
   }
@@ -625,13 +646,18 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const halfLenM = Math.max(visLen, len) * 0.5 / M
       const visTallM = Math.max(visTall, size[1]) / M
       const roofAboveComM = Math.max(size[1] * 0.5, visualBox[4] - size[1] * 0.5) / M
-      // The lens is vertical, so a screen wider than 16:9 (a phone on its side, ~2.17:1) shows more road at each
-      // side and the car shrinks across it: bring the chase in so the car keeps a 16:9 desktop's share of the width.
-      const screenBack = tallScreen ? 1.28 : clamp(WIDE_ASPECT * innerHeight / innerWidth, 0.8, 1)
-      const closeBack = (halfLenM + 3.63 + visTallM * 0.55) * screenBack
-      const farBack = (halfLenM + 4.35 + visTallM * 0.72) * screenBack
-      const closeHigh = roofAboveComM + (tallScreen ? 1.12 : 0.90)
-      const farHigh = roofAboveComM + (tallScreen ? 1.28 : 1.08)
+      // The lens is vertical, so a small landscape screen (a phone on its side, ~2.17:1) shows more road at each side
+      // while the car is tiny: bring the chase in there, but leave wide desktop monitors at full 16:9 distance so the
+      // car does not loom too close or too high.
+      const landscapePhone = !tallScreen && innerHeight <= 520
+      const screenBack = tallScreen ? 1.28 : landscapePhone ? clamp(WIDE_ASPECT * innerHeight / innerWidth, 0.8, 1) : 1
+      const chaseDistScale = deps.tune?.chaseDistance ?? 1
+      const chaseHeightAdd = deps.tune?.chaseHeight ?? 0
+      const chasePitchAdd = (deps.tune?.chasePitch ?? 0) * (Math.PI / 180)
+      const closeBack = (halfLenM + 3.63 + visTallM * 0.55) * screenBack * chaseDistScale
+      const farBack = (halfLenM + 4.35 + visTallM * 0.72) * screenBack * chaseDistScale
+      const closeHigh = roofAboveComM + (tallScreen ? 1.12 : 0.90) + chaseHeightAdd
+      const farHigh = roofAboveComM + (tallScreen ? 1.28 : 1.08) + chaseHeightAdd
 
       // Air-cam framing adjustments for chase cameras: widen back, tilt slightly lower/wider over SF skyline
       // while rising, and fade out the skyward tilt/drop while moving downward so the landing road stays clear.
@@ -650,7 +676,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       if (mode === 'far') {
         targetFwdOff = -(farBack + camPull + airBack)
         targetUpOff = farHigh - airDrop
-        targetBasePitch = (tallScreen ? -0.165 : -0.115) + camHill + airPitch - smokeRise
+        targetBasePitch = (tallScreen ? -0.165 : -0.115) + camHill + airPitch - smokeRise + chasePitchAdd
         targetFovBias = 4.0 + airFov
         targetMountMix = 0
       } else if (mode === 'hood') {
@@ -669,7 +695,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         // 'close' (and cinema look-back fallback, and a seat that cannot be placed)
         targetFwdOff = -(closeBack + camPull + airBack)
         targetUpOff = closeHigh - airDrop
-        targetBasePitch = (tallScreen ? -0.145 : -0.105) + camHill + airPitch - smokeRise
+        targetBasePitch = (tallScreen ? -0.145 : -0.105) + camHill + airPitch - smokeRise + chasePitchAdd
         targetFovBias = airFov
         targetMountMix = 0
       }

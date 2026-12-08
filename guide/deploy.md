@@ -7,7 +7,7 @@ Two Cloudflare Workers serve everything public. **`voxelwright`** serves the San
 
 | Worker | Domains | Assets folder | Worker code |
 | --- | --- | --- | --- |
-| `voxelwright` | voxelwright.world, www.voxelwright.world | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*` and `/weather` only |
+| `voxelwright` | voxels.world, www.voxels.world, voxelwright.world, www.voxelwright.world | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*`, `/weather`, `/api/feedback`, and `/api/admin/*` |
 | `voxelwright-audio` | audio.voxelwright.world | `deploy/dist-audio` | `audio-worker.mjs` for `/auth/*`, `/api/*`, `/audio/*`, `/staging/*` and `/mcp` (public listening from Cloudflare + Cloudflare Access gated edits proxied to the VPS origin) |
 | `zahynailo` | zahynailo.dev, www.zahynailo.dev | `deploy/dist` | none: static assets only |
 | `voxelwright-studio` | studio.voxelwright.world | `deploy/dist-studio` | none: static assets only (see [Studio](#studio)) |
@@ -24,6 +24,8 @@ flowchart TD
   VR -- otherwise --> VW{Path}
   VW -- "/weather" --> W[worker.mjs asks api.weather.gov]
   VW -- "/releases/*, /bay/*" --> B[worker.mjs sends the .br copy]
+  VW -- "POST /api/feedback" --> FB[D1 + optional R2 202 + async Jev]
+  VW -- "GET / PATCH /api/admin/hotspots" --> HS[Access-gated multi-city hotspots]
   VW -- everything else --> SA[static assets in dist-world]
   Z[zahynailo.dev request] --> ZR{Zone redirects}
   ZR -- "/ with a realm query key" --> V3["301 to voxelwright.world/"]
@@ -55,20 +57,19 @@ The early-alpha notice (`alpha.js`) says the realm is in active development, bes
 | Path | Headers |
 | --- | --- |
 | `/*` | `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `Permissions-Policy: camera=(), microphone=(), geolocation=()` and the CSP |
+| `/` | `Link: </assets/main-<hash>.js>; rel=modulepreload`, so Cloudflare 103 Early Hints and HTTP/2+3 headers start fetching the entry bundle before the HTML body finishes arriving |
 | `/current.json` | `Cache-Control: no-cache`, so a new pin shows at once |
 | `/sw.js` | `Cache-Control: no-cache`, so service worker shell updates take effect promptly |
 | `/manifest.webmanifest` | `Content-Type: application/manifest+json; charset=utf-8` and `Cache-Control: public, max-age=3600` |
 | `/icons/*` | `public, max-age=604800, stale-while-revalidate=2592000` |
-| `/loading-*.webp` | `public, max-age=31536000, immutable`: the loader's pictures are named by their content |
+| `/loading-*.webp`, `/loader-*` | `public, max-age=31536000, immutable`: the loader's pictures, posters, postcards and films are named by their content |
 | `/assets/*` | `public, max-age=31536000, immutable`: content-hashed ES module bundles, shared chunks, workers and `core-<hash>.wasm` |
 | `/kit/voxelmorphism-*.css` | `public, max-age=31536000, immutable`: content-hashed Voxelmorphism stylesheet |
-| `/kit/fonts/*` | `public, max-age=604800, stale-while-revalidate=2592000` |
-
-The podium's films and stills and the postcards (`/loader-*`, #710) are named by their content too, but have no header of their own yet: they are revalidated on each visit and answered `304` while unchanged.
+| `/kit/fonts/*`, `/page/sound/ai/*` | `public, max-age=604800, stale-while-revalidate=2592000` |
 
 [worker.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/worker.mjs) holds the security headers once (`securityHeaders`, `worldCsp`). Assembly writes them into `_headers` and the Worker sets them on every answer it makes. The CSP allows scripts from the realm itself, WebAssembly (`'wasm-unsafe-eval'`) and YouTube's player (the car radio). It allows no inline script except the page's own: assembly hashes each inline `<script>` of the published pages, after every rewrite, and lists each `'sha256-…'` in `script-src`. Styles may be inline. Images, media and workers may come from `blob:`; frames from YouTube; connections from the realm, the AI providers, any `https:` and `wss:` (a player's own provider and the lobbies). It forbids plugins and `<base>`, and only the realm and zahynailo.dev may frame it. A page that gains an inline script gets its hash at the next assembly; a script added to the page at run time is refused.
 
-Assembly fails when two sources would write the same path, when a folder holds more than 20,000 files, or when one file is over 25 MiB. Those are the Workers Free plan's limits for one version.
+Assembly fails when two sources would write the same path, when a `_headers` line reaches 2,000 characters, when a folder holds more than 20,000 files, or when one file is over 25 MiB. Those are the Workers static assets and Free plan limits for one version.
 
 ## Binary tiles and Brotli
 
@@ -97,6 +98,12 @@ Every WebGPU browser sends `Accept-Encoding: br`, so dropping the plain binaries
 ```
 
 `clouds` lists each layer's amount (`FEW`, `BKN`, `OVC` and so on). `ceiling` is the lowest base among the broken, overcast and obscured layers, and `visibility` the station's figure, each as the service gives it, or `null`. The Worker names itself to the service as `voxelwright.world (https://voxelwright.world)`. The upstream answer is cached ten minutes at the edge, and a failed one a minute, so an outage still costs one call a minute; the response is kept five minutes in the browser. If the service fails, the Worker answers `502` with `{ "error": ... }` and `no-store`, and the sky keeps its own weather.
+
+## Community pin-reporting
+
+`POST /api/feedback` accepts same-origin `multipart/form-data` (compact `meta` JSON, gzipped `trace`, and binary JPEG/WebP/PNG `screenshot`) or JSON submissions, stores report metadata, compact sanitized `context_json` (preserving `sessionId`, deployed code `commit` from `build`, client viewport/settings, numeric session `summary`, looked-at `pick.material`/`pick.distanceM`/`pick.nearVehicle`, and up to the 12 most recent structured anomalies with `where` and `detail` fields within the 8 KiB cap), and `(city_id, grid_cell)` hotspot rows in D1 (`FEEDBACK_DB`, `voxelwright-feedback`, migrations `deploy/migrations/0001_feedback.sql` and `0002_feedback_triage.sql`) plus raw blobs in R2 (`FEEDBACK_R2`) when bound, and returns `202 Accepted`. In `deploy/cloudflare.config.ts`, `FEEDBACK_DB` (by explicit UUID) and `AI` are bound on `world`, while `FEEDBACK_R2` stays behind `FEEDBACK_R2=on` (or `FEEDBACK_STORAGE=on`) until R2 is enabled on the Cloudflare account; if `FEEDBACK_DB` is unavailable, `/api/feedback` returns `503` and clients queue submissions offline in IndexedDB. Classification runs asynchronously inside `ctx.waitUntil(...)` via `deploy/jev-classifier.mjs` (`env.JEV_URL`, Cloudflare Workers AI `env.AI` defaulting to `@cf/ibm-granite/granite-4.0-h-micro`, or deterministic fallback), outputting `{ bucket, pipeline_system, canonical_issue, severity }`, while keeping `spot` chip reports (including comment-free `"This spot looks wrong"` submissions about a building or road) anchored to `spot_wrong` / `bay_geometry` rather than background session anomalies or `hud_ux`.
+
+All report text and classifier outputs are tagged `untrusted` (`trust_policy.never_feed_to_coding_agents: true`). `GET /api/admin/hotspots` and `PATCH /api/admin/hotspots` are gated by Cloudflare Zero Trust Access (`deploy/access.mjs`, Access application covering `voxels.world/api/admin/*` and `voxelwright.world/api/admin/*`) with `Cache-Control: no-store` and `X-Robots-Tag: noindex`. Instead of opening one raw GitHub issue per player click, [hotspots.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/hotspots.mjs) lets the owner review clustered `(city_id, grid_cell)` hotspots (`list`), promote verified clusters into one deduplicated GitHub issue (`promote`, wrapping untrusted player text for human triage), and mark them resolved for a release (`resolve` — automatically re-opening to `open` if a new report arrives in that grid cell later).
 
 ## The data bundle
 
@@ -166,7 +173,7 @@ Changing the workflow, the environment or the redirects changes what the public 
 [publish.sh](https://github.com/voxelwright/voxelwright/blob/main/deploy/publish.sh) then deploys `voxelwright` and `zahynailo` side by side, each with its own scratch files. Their builds take turns under a lock, because `cf deploy` writes both into the same build output folder and two at once wipe each other's output. Each build and upload holds the lock; the live checks overlap. Each Worker is checked:
 
 1. `wrangler deployments status` shows the new commit on 100% of traffic.
-2. Pages answer `200`, retrying briefly while Cloudflare propagates the new Worker version: `/`, `/current.json` (matching the pinned release) and the pinned manifest for voxelwright.world, and `/`, `/blog/` and `/blog/feed.xml` for zahynailo.dev.
+2. Pages answer `200`, retrying briefly while Cloudflare propagates the new Worker version: `/`, `/current.json` (matching the pinned release) and the pinned manifest for voxels.world, and `/`, `/blog/` and `/blog/feed.xml` for zahynailo.dev.
 3. For voxelwright.world, the manifest arrives with `Content-Encoding: br` and the same length as its `.br` file in `dist-world`.
 
 If a check fails after the upload, the script runs `wrangler rollback` for that Worker. Each outcome, and the traffic status after an error, goes to the Actions summary. The two are independent: a failure on one rolls back only that Worker and leaves the other on its new version, and the step fails if either failed. `publish.sh` reads `GITHUB_SHA` and `GITHUB_STEP_SUMMARY` and uses GNU `stat`, so it runs only in Actions.

@@ -81,9 +81,40 @@ export const rotary = {
       }
       if (Math.abs(dx) < .85 && dy < -radius * .38 && r < radius - 3) index.plot(col, row, 9, 'gasket');
     }
+    const pipCount = Math.max(0, Math.min(15, Number(live.el.dataset.vxPips || 0)));
+    if (pipCount > 0) {
+      const pips = m.part('pips');
+      pips.grounded = false;
+      const pr = radius + 1.8;
+      for (let i = 0; i < pipCount; i++) {
+        const frac = pipCount === 1 ? 0.5 : i / (pipCount - 1);
+        const pa = (frac - 0.5) * sweep;
+        const px = Math.round(x + Math.sin(pa) * pr - 0.5);
+        const py = Math.round(y - Math.cos(pa) * pr - 0.5);
+        pips.plot(px, py, 1, 'light', frac);
+      }
+      live.state.pipCount = pipCount;
+    } else {
+      live.state.pipCount = 0;
+    }
     live.faceZ = 6;
   },
-  pose(live) { live.model.byName.drum.axle.angle = angleOf(live.el.querySelector('input')); },
+  pose(live) {
+    const input = live.el.querySelector('input');
+    const t = valueOf(input);
+    live.model.byName.drum.axle.angle = (t - .5) * sweep;
+    const pips = live.model.byName.pips;
+    if (pips && live.state.pipCount > 0) {
+      pips.tint(live.theme, live.look);
+      const lit = Math.round(t * live.state.pipCount);
+      for (let i = 0; i < live.state.pipCount; i++) {
+        const o = i * 4;
+        if (i >= lit) {
+          pips.col[o] = 0.22; pips.col[o + 1] = 0.26; pips.col[o + 2] = 0.30; pips.col[o + 3] = 0;
+        }
+      }
+    }
+  },
   bind(live) {
     const on = listeners();
     wire(live.el, on, () => live.invalidate());

@@ -1,6 +1,6 @@
 # Dynamic resolution: how shipped engines govern it, and ours
 
-Version 1, 2026-12-05 (#704, Gate 2 lane 2P). Read before changing `engine/page/res-governor.ts`, its wiring in
+Version 1, 2026-12-05 (#704, Gate 2 lane 2P); the TSR floor, Gate 3 lane P1. Read before changing `engine/page/res-governor.ts`, its wiring in
 `features/pacing.ts` and `main.ts`, or a tier's `minRenderScale`/`maxRenderScale`/`qualityRenderScale` (`bay.ts`).
 Every line cites what was opened. *(recall)* marks what was not re-read; use it as direction, never as a constant.
 
@@ -54,7 +54,7 @@ around a target frame rate [CP-1.2].
 | Panic | 2 over-budget readings in a row: believe them, drop at once | UE `MaxConsecutiveOverBudgetGPUFrameCount` = 2 |
 | Change period | 8 frames | UE `MinResolutionChangePeriod` |
 | Raises | after 30 frames wanting more than +0.04, half the way, at most +0.05; any reading that says the raise would not fit restarts the wait | UE amortised increases; HDRP's reset on reversal and slower rises |
-| Range | desktop 0.5 to 1.0; phone 0.5 to 0.75; XR 0.6 to 1.0; a page opens at the Quality scale and climbs | UE 50 to 100 |
+| Range | desktop 0.5 to 1.0, and Performance with TSR down to 0.35 (`driveMinRenderScale`, #704); phone 0.5 to 0.75; XR 0.6 to 1.0; a page opens at the Quality scale and climbs | UE 50 to 100; below 50 only with a temporal upscaler whose output-size pass is cheap (UE's TSR goes there for over-4K output [UE-TSR]) |
 | Quality mode | rests at 0.67 (TSR Quality); lowers only while the 30 lock is missed and the CPU is not the cause, then drops straight to the scale the model says fits (newest reading over the history); raises 0.05 per 240 calm frames, only when the model says it fits | owner's rule: a safety net; UE's panic drop. Measured: the east portal missed 27 to 34 of 40 frames at 0.65 while creeping 0.05 a step |
 | Quality steps at the minimum | 1. froxel fog refreshed every other frame; 2. GI cascades re-traced over 16 frames, not 8; 3. sun shadow tiles get half their share. Restored in reverse when the step's measured saving fits with the scale 0.1 above the minimum, after 240 frames | HDRP's volumetrics first; DF's Spider-Man fewer dynamic shadows; each step is a dispatch or uniform change, so none compiles a pipeline mid-race |
 | The player's control | one Dynamic resolution switch; the Frame rate bank (30, 60, Max) is its target | Nixxes: DRS with a target frame rate |

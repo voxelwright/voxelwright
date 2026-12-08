@@ -225,7 +225,7 @@ export function sign(pen: Pen, mark: Mark, w: number, h: number, legs = 0, seen?
   // Drawn at its own size and sampled 10 to 25 times over, a pixel shown was one point of it, and Twitch's eyes, the
   // X's strokes and the "in" fell between the points (#450, ~/.village/engine/sf/logos). Under ART pixels tall, as
   // pixel art (`art`); over, its own lines, smoothed.
-  const up = Math.max(1, Math.min(h, Math.floor(seen[1]))), across = Math.max(1, Math.min(w, Math.floor(seen[0]))), small = new OffscreenCanvas(across, up), drawn = small.getContext('2d')!
+  const up = Math.max(1, Math.min(h, Math.floor(seen[1]))), across = Math.max(1, Math.min(w, Math.floor(seen[0]))), small = new OffscreenCanvas(across, up), drawn = small.getContext('2d', { willReadFrequently: true })!
   if (up < ART) art(drawn, mark, across, up)
   else { drawn.scale(across / w, up / h); mark.draw(drawn, w, h) }
   pen.save(); pen.imageSmoothingEnabled = false; pen.drawImage(small, 0, 0, w, h); pen.restore()

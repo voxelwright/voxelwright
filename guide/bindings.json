@@ -71,8 +71,9 @@
     ]
   },
   ".agents/skills/google-ai-audio/SKILL.md": {
-    "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MODEL_COST_USD|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES)",
+    "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MODEL_COST_USD|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES|PACK_SFX_CUES|PACK_SFX_ITEMS)",
     "engine/sound/generate-ai-audio.mjs": "lines:^export (async )?function (resolveApiKey|extractAudioFromInteraction|generateLyriaClip|importLocalAudio|generateCatalog)",
+    "engine/sound/packs/extract.mjs": "lines:^export (const|function) (SAMPLE_RATE|MAX_PEAK_LINEAR|MAX_ONSET_MS|extractPackCues)",
     "engine/page/sound/ai.ts": "lines:^export (interface|function) (AiManifest|AiAudio|createAiAudio|tagCue|tagCues|cueOf|makeCeilingCurve)"
   },
   ".agents/skills/jolt-physics/SKILL.md": {
@@ -80,6 +81,9 @@
       "dependencies.jolt-physics"
     ],
     "home/src/engine/jolt.ts": "lines:^import .*jolt-physics"
+  },
+  ".agents/skills/juice/SKILL.md": {
+    "AGENTS.md": "lines:^Before building or changing UI"
   },
   ".agents/skills/lead-orchestration/SKILL.md": {
     "AGENTS.md": "lines:^- The lead decides|^- GitHub's check workflows"
@@ -132,12 +136,12 @@
   ".agents/skills/rendering/SKILL.md": {
     "engine/probe/gpu.ts": "lines:^export const (NEAR|DEPTH|GLOWS_OVER)\\b",
     "engine/page/glow.ts": "lines:^const (DAY_EXPOSURE|NIGHT_EXPOSURE) =|let threshold = mix\\(",
-    "engine/page/taa.ts": "lines:^export const HALTON_COUNT",
+    "engine/page/taa-config.ts": "lines:^export const HALTON_COUNT",
     "engine/page/march-trace.ts": "lines:if \\(finalD < staticD",
     "engine/page/sky-lut.ts": "lines:^(planetRadiusKm|atmosphereRadiusKm|aerialMaxDistanceKm|sunIlluminance):",
     "engine/page/dynamic-shadows.ts": "lines:^export const DEFAULT_CASCADE_RADII|depthBiasSlopeScale:",
     "engine/page/gi.ts": "lines:^traceF32\\[(8|9|10)\\] = ",
-    "engine/page/main.ts": "lines:^const PRESETS = |let fov = Number\\(",
+    "engine/page/main.ts": "lines:^const PRESETS = |(?:const earlyFov|let fov) = Number\\(",
     "engine/page/bay.ts": "lines:^(gi|restir|maxRenderScale|froxelDims): ",
     "engine/page/lights.ts": "lines:const scale = dHalf > 1 \\? dHalf \\* dHalf : 1",
     "engine/page/march-shade.ts": "lines:let srcR = max\\(l\\.extra\\.x, 1\\.0\\);|let ripple = vec2f\\(noise2\\(p\\.xz",
@@ -510,6 +514,11 @@
     "engine/bay/transport.py": "lines:\"0\" if k == \"layer\"|allWay=|cli.add_argument",
     "engine/sf/life.py": "lines:^ap.add_argument"
   },
+  "engine/sound/packs/README.md": {
+    "engine/sound/packs/inventory.mjs": "lines:^export (const|function) ",
+    "engine/sound/packs/extract.mjs": "lines:^export (const|function) ",
+    "engine/sound/ai-catalog.mjs": "lines:^export const (PACK_SFX_CUES|PACK_SFX_ITEMS)"
+  },
   "engine/studio/README.md": {
     "engine/studio/bridge.mjs": "lines:^export async function createStudioBridge|flag\\('(port|game|secret)'|--no-auto-t3",
     "engine/studio/mcp.mjs": "lines:name: 'game_",
@@ -714,7 +723,8 @@
     "engine/core/src/bodies/living.rs": "lines:^let boost_(thrust|top) =|^let (in_burnout|min_fuel|bonus|mult) = |^self\\.launch_timer = 0\\.8;|^self\\.(boost_fuel|burnout_charge) = \\(self\\.(boost_fuel|burnout_charge) [-+] |^if rolls > self\\.top \\* 0\\.45|^if self\\.on >= 2 && self\\.air_time >= |^GRASS [|] EARTH|^WATER => |^1\\.0 - 0\\.22 \\* wet|^self\\.surf_base = if|^\\(\\(self\\.(top|wheelbase) - ",
     "engine/page/summon.ts": "lines:^const MAX_R =|^if \\(opts\\.land\\.feet_at|^if \\(maxG - minG >|^candidates\\.sort|^if \\(w && Math\\.hypot|^front: 0, grip:",
     "engine/page/cockpit.ts": "lines:^const (WIPER_PARK|WIPER_PEAK|RAIN_ON|NIGHT_ON) =|^const (sweepDur|dwell) =",
-    "engine/page/wheels.ts": "lines:^const MAX_WHEELS =|^export function carveWheelWells|^export const rollsOnCarWheels|^export function wheelsFirst",
+    "engine/page/wheel-carve.ts": "lines:^export function carveWheelWells|^export const rollsOnCarWheels",
+    "engine/page/wheels.ts": "lines:^const MAX_WHEELS =|^export function wheelsFirst",
     "engine/page/sound/radio.ts": "lines:^\\{ id: '|^let remembered =|^if \\(raw === |^const TOAST_MS =",
     "engine/page/intro/chase-route.ts": "lines:^(name|release|metres|marks): |^\\{ at: ",
     "engine/sf/intro/route.mjs": "lines:^const (VIA|END|SKIP_M|MARKS) =",
@@ -904,8 +914,9 @@
     "engine/test/judged.mjs": "lines:^const hard|^const fresh|^check\\(",
     "engine/test/all.mjs": "lines:^\\['(sound|music|heard|played|judged|sounded|radio|ai-audio)',",
     "engine/page/sound/ai.ts": "lines:^export function (createAiAudio|tagCue|tagCues|cueOf|makeCeilingCurve)",
-    "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES)",
+    "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES|PACK_SFX_CUES|PACK_SFX_ITEMS)",
     "engine/sound/generate-ai-audio.mjs": "lines:^export (async )?function (generateLyriaClip|importLocalAudio|generateCatalog)",
+    "engine/sound/packs/extract.mjs": "lines:^export (const|function) (MAX_PEAK_LINEAR|MAX_ONSET_MS|extractPackCues)",
     "engine/page/sound/radio.ts": "lines:^\\{ id: '|^(click|static|whoosh|whooshTail): \\{ how|^const (MIN_WHOOSH_KMH|TOAST_MS) =|^const (targetGain|amt) =|^let remembered =|^autoStartDelay = 0\\.|^for \\(const lateral of|^if \\(absSide > |^nearCarCool\\.set|^if \\(scanAcc <|^if \\(s [<>] 0\\) whooshCool",
     "engine/page/sound/music/conductor.ts": "lines:^cut\\(mood|^const \\[lo, hi\\] = steady",
     "engine/test/radio.mjs": "lines:^b?check\\(",

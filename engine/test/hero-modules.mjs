@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MODULAR_PART_START } from '../page/hero-limits.mjs'
 import { buildWheelMesh, decodeRimMesh } from '../page/wheels.ts'
-import { computeHeroSubMeshVisible, hasHeroCockpit, hasHeroEngineBay, HERO_LOD1_DIST, heroEyeDist, heroFaceCovered, heroInstance, heroSubMeshInstances, parseHeroSubMeshes, releaseWornHero, selectHeroSkin, vehicleHero } from '../page/hero-vehicle.ts'
+import { computeHeroSubMeshVisible, hasHeroCockpit, hasHeroEngineBay, HERO_DAY_TAIL_LIFT, HERO_LOD1_DIST, heroEyeDist, heroFaceCovered, heroInstance, heroRearLamp, heroSubMeshInstances, parseHeroSubMeshes, releaseWornHero, selectHeroSkin, vehicleHero } from '../page/hero-vehicle.ts'
 import { anchoredPixels, computeCarPlayScreenLocal } from '../page/carplay.ts'
 import { writeBakedCar } from '../sf/bake-mesh.mjs'
 import { writePng } from '../sf/detail.mjs'
@@ -101,6 +101,18 @@ const triNormal = (verts, [a, b, c]) => {
   const e = pb.map((x, i) => x - pa[i]), g = pc.map((x, i) => x - pa[i])
   return [e[1] * g[2] - e[2] * g[1], e[2] * g[0] - e[0] * g[2], e[0] * g[1] - e[1] * g[0]]
 }
+
+test('running tail lamps are lifted by day and unchanged at night; brakes stay well above them (#810)', () => {
+  const running = 0.23
+  const day = heroRearLamp(0, 0, running, 0)
+  const night = heroRearLamp(0, 0, running, 1)
+  assert.ok(Math.abs(day - running * (1 + HERO_DAY_TAIL_LIFT)) < 1e-9, `day running ${day}`)
+  assert.ok(Math.abs(night - (running + 0.18)) < 1e-9, `night running ${night} is what it was before #810`)
+  assert.ok(day <= night + 1e-9, `day running (${day}) is no brighter than night running (${night})`)
+  assert.ok(heroRearLamp(1, 0, running, 0) >= 2.5 * day, 'a brake by day reads clearly over the running tails')
+  assert.ok(heroRearLamp(0, 0, running, 1.8) >= night, 'high beams do not dim the tails')
+  assert.equal(heroRearLamp(0, 0, 0, 0), 0, 'a charred car (no running lamps) stays dark')
+})
 
 test('buildHeroPanelRims emits double-sided TRIM_MATTE flanges on masked panel borders only', () => {
   const { positions, indices } = closedBox(4, 8)
@@ -324,6 +336,11 @@ test('selectHeroSkin draws the coarse far exterior only for an intact car seen f
   assert.equal(heroInstance(piece, [0, 0, 0]).wrecked, false, 'an intact car is no wreck')
   assert.equal(heroInstance({ ...piece, hero: { ...piece.hero, hulk: true } }, [0, 0, 0]).wrecked, true, 'a hulk is a wreck')
   assert.equal(heroInstance({ ...piece, charred: 0.4 }, [0, 0, 0]).wrecked, true, 'a charred car is a wreck')
+  // A parked car has its running DRLs and running tail lamps off; a non-parked car keeps them on.
+  assert.deepEqual(heroInstance({ ...piece, parked: true, lamps: [0, 0, 0, 1] }, [0, 0, 0]).lampMask, [0, 0, 0, 0], 'parked car has all lamps off')
+  assert.ok(heroInstance({ ...piece, parked: false, lamps: [0, 0, 0, 1] }, [0, 0, 0]).lampMask.every((v) => v > 0), 'active car keeps running lamps on')
+  assert.equal(heroInstance({ ...piece, strobes: false }, [0, 0, 0]).strobes, false, 'strobes off passes through to hero instance')
+  assert.equal(heroInstance({ ...piece, strobes: true }, [0, 0, 0]).strobes, true, 'strobes on passes through to hero instance')
   const subs = (lod) => heroSubMeshInstances(piece, [0, 0, 0], lod).map((i) => i.skin.id)
   assert.deepEqual(subs({ cameraDistCells: 100 }), ['dash'])
   assert.deepEqual(subs({ cameraDistCells: 300 }), [], 'the coarse skin carries no sub-meshes')

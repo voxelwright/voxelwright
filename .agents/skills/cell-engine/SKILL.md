@@ -3249,3 +3249,106 @@ street's frame 0.02 to 0.06 ms for what strikes what and at most 0.24 ms for the
   set down on a vehicle (`taken`).
 - **Not done**: a car sent away to make room is gone, not drawn again where it lay; cable cars run to their
   clock and stop for nothing; a streetcar and a car that meet nose to nose on one lane both wait.
+
+## What a pixel of the march costs, and cuts that change no pixel (#704, December 5)
+
+The frame-cost ledger said the march was the frame and gave it one figure. `scripts/frame-ledger.mjs --only march`
+takes it apart at the Embarcadero chase view (10 PM, M1 Pro, every turn held, two repeats up to 1.3 ms apart at
+scale 0.5 and 2.5 at 0.8): the frame was 15.9 ms + 31.4 a rendered megapixel, and of the second figure the march is
+three quarters.
+
+| Part | ms a rendered megapixel | How it was costed |
+|---|---|---|
+| The beam (a quarter of the size each way) | 1.4 | its pass frozen (`march.ablate`) |
+| Visibility: one ray in four pixels | 2.8 | frozen |
+| Visibility: the flat fill between them | 1.0 | frozen |
+| Visibility: the rays the fill could not answer for | 5.5 | frozen |
+| GTAO and its depth pre-pass | 0.3 | frozen |
+| Split reflections | 1.5 | left out |
+| Shading | 15.2, and about 1 ms fixed | left out |
+| of which: the sun's shadow taps | 5.1 | compiled out (`SHADE_CUT`) |
+| normals fitted from neighbour cells | 3.4 | compiled out |
+| autotile and bevels | 2.7 | compiled out |
+| road marks | 2.1 | compiled out |
+| mirrors' sky and glints | 1.5 | compiled out |
+| haze and aerial perspective | 1.2 | compiled out |
+| the night's own lights on walls | 0 (0.7 ms fixed) | compiled out |
+| all of those at once | 11.5 | compiled out |
+| what is left: the lighting itself, the lookups of GI, ReSTIR and GTAO | 3.8 | by difference |
+| The last pass (bloom, tone map) | 1.8, and 1.1 fixed | left out |
+
+- **Shading pays for reads, not arithmetic.** With everything compiled out of it but the loads and the writes, the
+  pass costs about a millisecond at any size. Its dear parts each ask the tree or a map many times a pixel.
+- **Freeze a pass to cost it.** Leaving a pass out changes what every later pass does (no visibility, nothing to
+  shade). Not running it and leaving what it last wrote bound costs it alone, on a still view. A frozen pass must
+  be frozen only after one whole frame at the scale being measured, or its outputs are another size's.
+- **Compile a part out, do not branch round it** (as for mirrors, above): the ledger swaps a `const` line through
+  `march.reshade` and waits until the pipeline that draws is the one asked for (`march.shadeDrawn`). A variant
+  still compiling is stood in for by another, and a timing taken then is of the wrong shader.
+- **Count steps as a frame takes them.** `engine.steps()` counts one plain ray a pixel, which no frame traces.
+  `engine.stepsBy()` counts with the beam's head start and the sparse fill at work (`march.countAsDrawn`) and
+  sorts the steps by how far off what the ray met is.
+- **At a racer's render size the rays are already short, and almost nothing is far.** At 960 x 540 a pixel takes
+  7.6 steps at the Embarcadero, 9.2 in the tunnel, 7.2 on Broadway and 9.1 at the start line, where one plain ray a
+  pixel takes 22.6, 16.6, 13.1 and 21.2: the beam and the fill save half to two thirds of the steps. So the trace's
+  6.8 ms a megapixel is mostly what a ray costs to set out and to walk down the tree where it lands, not steps
+  through air, and a cut that saves steps saves little. The fill answers 15 to 24% of pixels without a ray: 34 to
+  51% of those within 10 m, 1 to 12% of those from 30 to 100 m, where a pole, a tree or a car stands in nearly
+  every beam and the fill may not trust its four corners. 47 to 98% of pixels meet something within 30 m, under 6%
+  anything past 100 m and 0.3% anything past 300 m, so a coarser world far off has next to no pixels to save on
+  from a chase camera. The sky is 25 to 32% of the picture at the two open stations and takes 28 to 29% of the
+  steps there (7 to 11 a pixel: a ray the beam could not call sky climbs out through every box).
+
+Four cuts came of it, each a switch, each held by `engine/test/march-cuts.mjs` to the same picture with no clock in
+the check (`engine.marchShot`: the march alone, no jitter, no histories, compared to the byte):
+
+1. **Near probes** (`solidNear`, `kindNear` in `march-shade.ts`; `?nearprobes=0`). A wall off the grid asked 16
+   cells round it and a hill's step up to 38, each a walk from the top of the sector's tree: 13 reads in six hops.
+   All of them lie in one or two blocks of sixteen. The walk is kept as far as the block (the sector's entry and
+   the block's node) and made again only for a cell in another; the cells are asked a side at a time so those of
+   one block follow each other. Autotile's and the bevels' neighbours go the same way. Walks from the top, counted a pixel: 0.97 for 4.1 at the Embarcadero, 1.7 for 7.4 on
+   Broadway (76 to 77% fewer), and the audit finds every one of 1,089 cells round each pixel answered alike. The
+   group it serves (fitted normals, autotile, bevels) costs 6.1 ms a megapixel; it was expected to save a third of
+   that, about 2 ms. Not resolved by the clock on a shared GPU (below).
+2. **The octant skip** (`emptyOctant` in `march-trace.ts`; `?octskip=0`). In an empty child of a node the ray
+   stepped a child at a time. One test of the node's mask against a pattern says the 2 x 2 x 2 round it is empty,
+   and the step is as wide as two: at sectors, blocks of sixteen and blocks of four. Off under `PLAIN`, so
+   `test/skips.mjs` asks with it and without. A plain ray takes 22.3 steps for 24.6 at the Embarcadero (9% fewer)
+   and 12.9 for 13.1 on Broadway uphill (1.6%), and Broadway's picture is the same to the byte. It was expected
+   to take 10 to 20% off the trace (its source measured 21% on a tree with no tight boxes and no roofs); with the
+   beam's head start a ray is 7 to 9 steps and the saving is less than that again. Honest work, not a lever.
+3. **The sky a mirror shows** was worked out for every mirror pixel and thrown away where a traced reflection
+   took its place (`?lazysky=0`). Expected under 0.5 ms a megapixel; too small to time beside other work.
+4. **A road mark's crossings** were looked for by walking a square's segments a second time, on most asphalt.
+   Where every line of a kind runs within 14 degrees of the first, none can cross another (a crossing is over 30
+   degrees off), and the second walk is skipped (`MARK_CROSSINGS_LAZY` in `marks.ts`). Segments walked a pixel: 1.96 for 2.28 at the
+   Embarcadero (14% fewer); none fewer on Broadway, whose marks cross. Expected a tenth of the marks' 2.1 ms a
+   megapixel.
+
+Timed together, interleaved A B A B on one ordinary GPU turn (`frame-ledger.mjs --shared --paired`, five pairs,
+load average over 100, frames of 80 to 150 ms), all of them off cost 4.7 ms more at scale 0.5 (spread 0.3 to
+15.5) and 2.8 more at 0.8 (-5.3 to 16.9): the sign expected, the size inside the noise. No single cut came out
+of the noise alone. The quiet figure is the gate's. **The march is not halved by these**: they take out work that
+was wasted, a few per cent; what is left is reads of the tree and the sun maps that depend on where a surface is,
+not on the eye, done again for every pixel every frame.
+
+- **A cut that was built, counted and taken out: spans beside the sun's maps.** The sun's shadow taps are the
+  dearest part of shading (5.1 ms a megapixel), and a soft shadow reads 8 texels to learn that a point is nowhere
+  near an edge. A second map an eighth of the side held the least and greatest depth of each 8 x 8 texels and four
+  round them, so that one read could answer for the 8, exactly: lit past the greatest by the six texels a tap's
+  slope can take off, dark short of the least by as much. The picture was the same to the byte, and it read more
+  texels, not fewer: 6.3 a pixel for 5.7 at the Embarcadero, 8.3 for 8.0 on Broadway. A lit point is itself the last
+  solid thing on its sun line: its own texel holds its own depth, so it is never six texels past the greatest of its
+  neighbourhood, and only deep shade answered early (about one lookup in fifty). It had been expected to save 3 ms a
+  megapixel. An early answer for lit ground has to know the ground's own plane; a span of raw depths cannot.
+  Count the work before timing it: the count took a minute and needed no quiet GPU.
+- **`from` is a reserved word in WGSL**, and a shader that does not compile fails the whole page. The queue for the
+  GPU was twenty minutes that evening; the error came after it. `node test/march-cuts.mjs --soft` opens the page on
+  Chrome's software adapter (`--use-webgpu-adapter=swiftshader`), which takes no GPU turn, and swaps every switch
+  in once: a compile error in a minute. The place never becomes whole there in any time worth waiting, so it
+  compares nothing.
+- **Not done, and why the march is not halved.** Everything above changes no pixel. What is left of the shading
+  is mostly work that depends on where a surface is and not on the eye (its colour, trims, marks, fitted normal,
+  shadow), done again for every pixel every frame; shading it once in the surface's own space is a project
+  (`performance/references/per-pixel-cost.md`). Fewer pixels is the upscaler's question. The edge rays (5.5 ms a
+  megapixel) are the largest part untouched.

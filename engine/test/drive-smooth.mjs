@@ -116,11 +116,21 @@ await page.addInitScript(() => {
   const port = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage')
   Object.defineProperty(MessagePort.prototype, 'onmessage', { get: port.get, set(f) { port.set.call(this, wrap('tile asks', f)) } })
   // The core's part in taking and dropping a tile on this thread (bay.ts `take`): its exports cannot be written over, so a copy with those timed.
+  const wrapExports = (ex) => {
+    const exports = Object.create(null)
+    for (const [k, v] of Object.entries(ex)) exports[k] = /^bay_(load|drop)$/.test(k) ? wrap(k, v, false) : v
+    return exports
+  }
   const streaming = WebAssembly.instantiateStreaming.bind(WebAssembly)
   WebAssembly.instantiateStreaming = async (...a) => {
-    const made = await streaming(...a), exports = Object.create(null)
-    for (const [k, v] of Object.entries(made.instance.exports)) exports[k] = /^bay_(load|drop)$/.test(k) ? wrap(k, v, false) : v
-    return { module: made.module, instance: { exports } }
+    const made = await streaming(...a)
+    return { module: made.module, instance: { exports: wrapExports(made.instance.exports) } }
+  }
+  const inst = WebAssembly.instantiate.bind(WebAssembly)
+  WebAssembly.instantiate = async (...a) => {
+    const made = await inst(...a)
+    if (a[0] instanceof WebAssembly.Module) return { exports: wrapExports(made.exports) }
+    return { module: made.module, instance: { exports: wrapExports(made.instance.exports) } }
   }
   if (globalThis.GPUQueue) {
     const note = (who, bytes, ms) => { const b = (P.buffers[who] ??= { n: 0, bytes: 0, ms: 0, most: 0 }); b.n++; b.bytes += bytes; b.ms += ms; b.most = Math.max(b.most, bytes) }

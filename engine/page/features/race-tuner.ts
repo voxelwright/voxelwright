@@ -1,7 +1,7 @@
 // The Race Tuner (race-tuner.ts) in the running game as a feature (#661): live knobs for free-roam driving, every one
 // reaching the engine. main.ts hands the appliers (grip, drift bias and steering curve to the driven car, the chase
-// eye's spring and FOV, motion blur, street neon, audio ducking); this keeps the tuner, keeps its preset in this
-// browser, registers its Studio tools, and mounts the drawer the first time it is opened (F7 in main.ts).
+// eye's spring, FOV, distance, height and pitch, motion blur, street neon, audio ducking); this keeps the tuner, keeps its preset in this
+// browser, registers its Studio tools, and mounts the drawer the first time it is opened (F9 in main.ts).
 import { createRaceTuner, mountRaceTuner, raceTunerExtension, type KnobAppliers, type RaceTuner, type RaceTunerMount } from '../race-tuner.ts'
 import type { Feature } from '../feature-registry.ts'
 import type { StudioExtension } from '../studio/types.ts'

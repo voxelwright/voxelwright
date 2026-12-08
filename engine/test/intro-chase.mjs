@@ -3,7 +3,8 @@
 //
 //   node test/intro-chase.mjs
 import { CHASE_ROUTE } from '../page/intro/chase-route.ts'
-import { BLOCK_STAGE_M, CITY_COP_MS, HANDOVER_M, LANE, LOST_M, M, PACK, PURSUIT_SPEED, RETRY_M, ROADBLOCK_M, Route, START_M, boxesBox, cityPace, k3Lane, laneOffset, lostFor, packLane, packPace, roadblockBoxes } from '../page/intro/chase.ts'
+import { DECK_SLACK, deckJudge } from './intro-deck.mjs'
+import { BLOCK_STAGE_M, CITY_COP_MS, HANDOVER_M, LANE, LOST_M, M, PACK, PURSUIT_SPEED, RETRY_M, ROADBLOCK_M, Route, START_M, boxesBox, cityPace, k3Lane, laneOffset, lostFor, packLane, roadblockBoxes, PACK_TOP } from '../page/intro/chase.ts'
 
 let passed = 0
 const failures = []
@@ -38,12 +39,10 @@ for (const lanes of [3, 4, 5]) {
   check(k >= 0 && k < lanes && all.every((l) => l >= 0 && l < lanes) && Math.abs(laneOffset(k, lanes)) <= LANE / 2, `${lanes} lanes: the K3 in lane ${k} (${(laneOffset(k, lanes) / M).toFixed(2)} m), the pack in ${all.join(', ')}`)
 }
 
-// Pace: a pack car behind its gap closes, one ahead of it drops back, within bounds and never backwards.
+// Pace: on the route the core's pilot holds each pack car at its gap (core bodies/pilot.rs, cargo test --lib pilot);
+// in the city the police follow slower than the K3 can go.
 {
-  const v = PURSUIT_SPEED
-  check(packPace(v, 40, 24) > v && packPace(v, 10, 24) < v, 'a pack car behind its gap goes faster than the K3, one too close slower')
-  check(packPace(v, 1000, 24) <= v + 22 * M && packPace(0, -50, 24) === 0, 'the pull is bounded, and a pack car is never told to reverse')
-  check(packPace(v, 24, 24) === v, 'at its gap it holds the K3\'s speed')
+  check(PACK_TOP > PURSUIT_SPEED && PACK_TOP < 600, `the pack can pull on the K3 (${PACK_TOP} over ${PURSUIT_SPEED}) under the Interceptor's top`)
   check(cityPace(600, 500) <= CITY_COP_MS * M && cityPace(0, 10) === 0, `in the city the police follow at no more than ${CITY_COP_MS} m/s`)
 }
 
@@ -71,6 +70,18 @@ for (const lanes of [3, 4, 5]) {
   let gaps = 0
   for (let a = left; a <= right; a += 0.5) { const x = Math.round(p.x + rx * a), z = Math.round(p.z + rz * a); if (!cols.has(`${x},${z}`)) gaps++ }
   check(gaps === 0, `no gap across it (${gaps} missing columns)`)
+}
+
+// The ramp's deck judge (test/intro-deck.mjs), as the drive check feeds it: a car on the deck passes, one on the street
+// beneath (the ramp is some 6 m over it where they cross) fails, and none seen on the ramp is none judged.
+{
+  const on = deckJudge(), under = deckJudge(), none = deckJudge()
+  for (const j of [on, under, none]) for (let m = 5900; m <= 6060; m += 10) j.road(m, 300)
+  for (let m = 5935; m <= 6040; m += 15) { on.car(m + 3, 302); under.car(m + 3, m > 5980 ? 240 : 302) }
+  none.car(5800, 240)
+  check(on.result().judged > 0 && on.result().off.length === 0, `a police car on the ramp's deck is judged and passes (${on.result().judged} judged, at most ${on.result().worst} cells off)`)
+  check(under.result().off.length > 0 && under.result().off[0].deck - under.result().off[0].y > DECK_SLACK, `one that drops to the street beneath is off the deck (${under.result().off.length} of ${under.result().judged})`)
+  check(none.result().judged === 0, 'a car before the ramp is not judged (the drive check fails when none is)')
 }
 
 console.log(failures.length ? `intro-chase: ${failures.length} failed, ${passed} passed` : `intro-chase: ${passed} passed`)

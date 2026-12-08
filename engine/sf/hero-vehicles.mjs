@@ -71,7 +71,9 @@ const PATROL_LIVERY_SHOTS = [
   { name: 'patrol-livery-rear', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'rear', variant: 'patrol' },
   { name: 'patrol-livery-side', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'side', variant: 'patrol' },
   { name: 'patrol-city-noon', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'pristine', preset: 'three-quarter', variant: 'patrol' },
-  { name: 'patrol-night-front', env: 'city', scenario: 'night-front', preset: 'night-front', variant: 'patrol' },
+  // Both colours of the strobes lit, one frame each (#584): the strobe gate reads these two.
+  { name: 'patrol-night-front', env: 'city', scenario: 'night-front', preset: 'night-front', variant: 'patrol', strobe: 'red' },
+  { name: 'patrol-night-front-blue', env: 'city', scenario: 'night-front', preset: 'night-front', variant: 'patrol', strobe: 'blue' },
 ]
 /** A car in civilian gloss black on the podium, where dented-looking reflections show first (#584 B2). */
 const blackShots = () => ['3q', 'front', 'rear', 'side'].map((view) => ({
@@ -337,8 +339,8 @@ const HEROES = {
     workbench: {
       suites: {
         'patrol-livery': PATROL_LIVERY_SHOTS,
-        // The livery, then the pearl-white civilian paint (no livery, no kit) on the podium and the noon street.
-        'patrol-all': [...PATROL_LIVERY_SHOTS, ...civilian('white', { badges: false }), ...PATROL_BLACK_SHOTS],
+        // The livery, then the pearl-white civilian paint (no livery, no kit) on the podium and the noon street, and from its driver's seat.
+        'patrol-all': [...PATROL_LIVERY_SHOTS, ...civilian('white', { badges: false }), { ...CITY_SHOTS.find((s) => s.name === 'driver-seat'), variant: 'white' }, ...PATROL_BLACK_SHOTS],
       },
       crops: PATROL_CROPS,
     },

@@ -40,6 +40,23 @@ const RETURN_DAMPING = 0.51;
 export const RELEASE = { k: 1000, c: 2 * Math.sqrt(1000) * RETURN_DAMPING };
 export const SLIDE = { k: 420, c: 30 };    // toggles, tabs: about 220 ms with a little carry
 export const CALM = { k: 170, c: 26 };
+// Large panels, consoles and sheets: critically damped (damping ratio 1.0, zero overshoot, ~298 ms).
+export const PANEL = { k: 520, c: 2 * Math.sqrt(520) };
+
+/** Exponential deceleration constant used by Apple-style flick momentum projection. */
+export const MOMENTUM_DECAY = 0.998;
+
+/** Project a drag release position forward from velocity (px/ms) for flick dismissal & snap points. */
+export function projectMomentum(position, velocityPxPerMs, decay = MOMENTUM_DECAY) {
+  return position + velocityPxPerMs * decay / (1 - decay);
+}
+
+/** Rubber-band an overshoot distance past a drag boundary (1:1 inside bounds, asymptotic outside). */
+export function rubberBand(overshoot, dimension, coeff = 0.55) {
+  const abs = Math.abs(overshoot);
+  if (abs === 0 || dimension <= 0) return 0;
+  return Math.sign(overshoot) * ((abs * dimension * coeff) / (dimension + coeff * abs));
+}
 
 /**
  * A spring as a CSS easing, so the plain version moves by the same physics as the voxels:
