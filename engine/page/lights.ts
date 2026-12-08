@@ -216,7 +216,8 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
   if ((masks.x | masks.y) == 0u) { return vec3f(0.0); }
   let quality = localLights.info.y;
   ${opts.withOcclusion ? 'let occOn = LOCAL_OCCLUDE && allowOcc && hitDist < 600.0 && (localLights.info.z & 1u) != 0u;' : ''}
-  var sum = vec3f(0.0);
+  var diffSum = vec3f(0.0);
+  var specSum = vec3f(0.0);
   ${opts.withWet ? `let wet = wetGround * localLights.grid.w;
   let back = reflect(rd, vec3f(0.0, 1.0, 0.0));
   let side = normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0));` : ''}
@@ -256,32 +257,36 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
         if (vis <= 0.01) { continue; }
         rad *= vis;
       }` : ''}
-      sum += albedo * rad * diff;
+      diffSum += albedo * rad * diff;
       // Specular & clearcoat reflections on Medium/High: car paint, wet asphalt, metallic rims, leather.
       if (quality >= 1u && ndl > 0.0) {
         let hv = normalize(L - rd);
         let ndh = max(dot(n, hv), 0.0);
         if (clearcoat > 0.05) {
           let fres = 0.06 + 0.94 * pow(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 4.0);
-          let sharp = pow(ndh, 64.0) * 0.28 + pow(ndh, 16.0) * 0.055;
-          sum += rad * sharp * (0.35 + 0.75 * fres) * clearcoat * l.shape.w;
+          let sharp = pow(ndh, 96.0) * 0.55 + pow(ndh, 20.0) * 0.09;
+          specSum += rad * sharp * (0.35 + 0.85 * fres) * clearcoat * l.shape.w;
         } else {
           let smoothness = max(1.0 - rough, 0.0);
           let shininess = mix(8.0, 64.0, smoothness);
           let spec = pow(ndh, shininess) * smoothness * smoothness * 0.38;
-          sum += rad * spec * l.shape.w;
+          diffSum += rad * spec * l.shape.w;
         }
         ${opts.withWet ? `if (wet > 0.02) {
           // Elongated wet-asphalt reflection streak toward the eye for car lights, signals, and street lamps.
-          sum += rad * (wetLightSheen(back, side, L, ndh, wet) * l.shape.w);
+          specSum += rad * (wetLightSheen(back, side, L, ndh, wet) * l.shape.w);
         }` : ''}
       }
     }
   }
-  // Smooth highlight shoulder: zero loss on dark asphalt & red taillight pools (<= 0.12 linear), while compressing
-  // close-range overlapping beams on high-albedo white vehicle paint so cars never blow out or glow neon coral-red.
-  let peak = max(sum.r, max(sum.g, sum.b));
-  return sum / (1.0 + max(peak - 0.12, 0.0) * 1.55);
+  // Separate diffuse and specular shoulders: diffuse compresses overlapping close-range beams on bright paint
+  // above 0.12 linear (keeping dark asphalt & taillight pools lossless), while clearcoat/specular glints preserve
+  // crisp streetlamp & headlight highlights up to 0.65 linear before gentle compression.
+  let diffPeak = max(diffSum.r, max(diffSum.g, diffSum.b));
+  let specPeak = max(specSum.r, max(specSum.g, specSum.b));
+  let diffOut = diffSum / (1.0 + max(diffPeak - 0.12, 0.0) * 1.55);
+  let specOut = specSum / (1.0 + max(specPeak - 0.65, 0.0) * 0.55);
+  return diffOut + specOut;
 }
 `
 

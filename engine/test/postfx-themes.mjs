@@ -1037,6 +1037,29 @@ struct DvOut {
       }
     }
 
+    // ── Test 10: No legacy 8-tap radial/drift blur in glow.ts when Motion Blur is off ────────────
+    renderScene(0, { velPx: 0 })
+    const capturePlain = async (drive, drift) => {
+      const enc = device.createCommandEncoder()
+      blit(enc, srcA, outView, 0, 0, [1.0, 0.0], 0, [1, 1, 1], drive, drift)
+      device.queue.submit([enc.finish()])
+      return readRgba8(outTex)
+    }
+    const pxRest = await capturePlain(0, 0)
+    const pxDrift = await capturePlain(0, 1)
+    const pxDrive = await capturePlain(0.85, 1)
+    let driftMaxDiff = 0
+    for (let i = 0; i < pxRest.length; i += 4) {
+      const d = Math.max(
+        Math.abs(pxRest[i + cR] - pxDrift[i + cR]),
+        Math.abs(pxRest[i + cG] - pxDrift[i + cG]),
+        Math.abs(pxRest[i + cB] - pxDrift[i + cB]),
+      )
+      if (d > driftMaxDiff) driftMaxDiff = d
+    }
+    const brickContrastRest = measureBrickContrast(pxRest)
+    const brickContrastDrive = measureBrickContrast(pxDrive)
+
     await device.queue.onSubmittedWorkDone()
 
     // Clean teardown
@@ -1068,6 +1091,7 @@ struct DvOut {
       easu: { visRmse: easuVisStats.rmse, plainRmse: easuPlainStats.rmse, nonFinite: easuVisStats.nonFinite },
       interp: { midRmse: interpStats.rmse, crossfadeRmse: crossfadeStats.rmse, nonFinite: interpStats.nonFinite, resetRmse: interpResetStats.rmse, gpuMs: interpGpuMs },
       photo: { rmse1: photo1Err.rmse, rmse32: photo32Err.rmse, dropPct: photoRmseDropPct, nonFinite: photo32Err.nonFinite, stats: photoStats, letterboxTopSum, letterboxMidSum },
+      noLegacyBlur: { driftMaxDiff, brickContrastRest, brickContrastDrive },
       faults: [...gpu.faults],
     }
   })
@@ -1161,6 +1185,12 @@ struct DvOut {
     ph.letterboxTopSum === 0 &&
     ph.letterboxMidSum > 30,
     `Test 9 (32x Cinema Photo Mode): RMSE ${ph.rmse1.toFixed(4)} -> ${ph.rmse32.toFixed(4)} (-${ph.dropPct.toFixed(1)}%), samples=${ph.stats.samplesAccumulated}/32, letterboxTop=${ph.letterboxTopSum}, mid=${ph.letterboxMidSum}`,
+  )
+
+  const nb = report.noLegacyBlur
+  check(
+    nb.driftMaxDiff === 0 && nb.brickContrastDrive >= nb.brickContrastRest * 0.88,
+    `Test 10 (no legacy 8-tap drift/speed smear when Motion Blur is off): driftMaxDiff=${nb.driftMaxDiff} (expected 0), brickContrast ${nb.brickContrastRest.toFixed(4)} -> ${nb.brickContrastDrive.toFixed(4)}`,
   )
 
   check(
