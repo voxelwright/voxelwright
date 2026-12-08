@@ -2606,6 +2606,7 @@ async function main() {
       if (ticking && tickSentAt > 0) tickSentAt = began
     }
     if (paused || pendingSettingsApply) {
+      ears?.setPaused(true)
       const dtPaused = Math.min(0.1, rawGap / 1000)
       for (const each of watchers) each(rawGap)
       telemetry?.frame(dtPaused, rawGap, now)
@@ -2613,6 +2614,7 @@ async function main() {
       return
     }
     if (mapSys?.opaque) {
+      ears?.setPaused(true)
       const dtMap = Math.min(0.1, rawGap / 1000)
       // A pad still steers the map's keys (#382: input.ts's menu layer); what its stick turned is the map's, not the eye's.
       if (!headlessSession) controls.poll?.(dtMap)
@@ -2635,6 +2637,7 @@ async function main() {
     const ph = playHooks
     if (!headlessSession) controls.poll?.(dt)
     const menuPaused = isMenuPaused()
+    ears?.setPaused(menuPaused)
     if (wasMenuPaused && !menuPaused && ticking && tickSentAt > 0) tickSentAt = began
     wasMenuPaused = menuPaused
     const budget = pacing.interval ? Math.max(pacing.interval, screenMs) : fastestMs
