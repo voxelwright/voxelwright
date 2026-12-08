@@ -51,7 +51,7 @@ const traceDir = tracing ? resolve(!traceGiven || traceGiven.startsWith('--') ? 
 const chromeTrace = arg('chrome-trace', '') ? resolve(arg('chrome-trace', '')) : null
 const CHROME_TRACE = ['toplevel', 'gpu', 'viz', 'cc', 'benchmark', 'latencyInfo', 'blink', 'disabled-by-default-gpu.dawn', 'disabled-by-default-gpu.service', 'disabled-by-default-gpu.debug']
 /** `--ablate`: the parts `engine.off` leaves out (scripts/frame-ledger.mjs `PARTS`, and the overlays a chase has). */
-const ABLATE = ['shade', 'refl', 'gi', 'restir', 'taa', 'froxelFog', 'far', 'lights', 'clusterLights', 'skyLut', 'dynShadows', 'sun', 'volClouds', 'pieces', 'hero', 'wheels', 'people', 'signs', 'carplay', 'water', 'grass', 'puffs', 'glow', 'postfx', 'envProbe', 'catenary', 'shedAll']
+const ABLATE = ['shade', 'refl', 'gi', 'restir', 'taa', 'froxelFog', 'far', 'lights', 'clusterLights', 'skyLut', 'dynShadows', 'sun', 'volClouds', 'pieces', 'fine', 'fineFar', 'streetCars', 'heroGlass', 'heroAux', 'pieceShadows', 'hero', 'wheels', 'people', 'signs', 'carplay', 'water', 'grass', 'puffs', 'glow', 'postfx', 'envProbe', 'catenary', 'shedAll']
 const SCALES = [1, 0.8, 0.65, 0.5, 0.35]
 const ablating = has('ablate'), ablateNames = ablating && arg('ablate', '') ? arg('ablate', '').split(',').filter(Boolean) : ABLATE
 /** The laps of the page's thread kept for every frame (`engine.laps`), in this order. */

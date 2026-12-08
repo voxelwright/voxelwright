@@ -898,7 +898,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       if (dynShadowActive && dynShadows) {
         dynShadows.beginFrame()
         dynShadows.updateView(v.eye, march.sun.s)
-        const hasShadowMeshes = Boolean(fallingRef && !off.has('pieces') && fallingRef.castShadows(dynShadows, v))
+        const hasShadowMeshes = Boolean(fallingRef && !off.has('pieces') && !off.has('pieceShadows') && fallingRef.castShadows(dynShadows, v))
         if (drawPeople && folkRef) folkRef.castShadows(dynShadows)
         dynShadows.render(
           encoder,
