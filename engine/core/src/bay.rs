@@ -122,6 +122,8 @@ fn marked_place(x: i32, z: i32) -> bool {
 /// Reach in 10 cm cells around a surveyed kerb polyline within which its exact signed distance overrides the
 /// 50 cm road/pavement raster (1.8 m, wide enough to straighten every 0.5-1.0 m raster step without crossing a lane).
 const KERB_REACH: f32 = 18.0;
+/// Maximum reach (6.5 m) to strip continuous raster ROAD bleed past a surveyed kerb into an adjoining sidewalk.
+const KERB_BLEED_REACH: f32 = 65.0;
 /// Spatial bucket size for surveyed kerb segments: 512 cells (51.2 m) in a compact CSR grid.
 const KERB_BUCKET_SHIFT: i32 = 9;
 const KERB_POLY_CLOSED: u32 = 1 << 31;
@@ -167,15 +169,17 @@ struct KerbEval {
 struct KerbHit {
     d2: f32,
     signed: f32,
+    cx: f32,
+    cz: f32,
     open_end: bool,
 }
 
 impl KerbHit {
-    const NONE: Self = Self { d2: f32::MAX, signed: 0.0, open_end: true };
+    const NONE: Self = Self { d2: f32::MAX, signed: 0.0, cx: 0.0, cz: 0.0, open_end: true };
 }
 
 #[inline]
-fn eval_kerb_seg(e: &KerbEval, px: f32, pz: f32, best: &mut KerbHit) {
+fn eval_kerb_seg(e: &KerbEval, px: f32, pz: f32, reach: f32, best: &mut KerbHit) {
     let vx = px - e.ax;
     let vz = pz - e.az;
     let raw_t = (vx * e.dx + vz * e.dz) / e.len2;
@@ -186,10 +190,12 @@ fn eval_kerb_seg(e: &KerbEval, px: f32, pz: f32, best: &mut KerbHit) {
         }
     }
     let t = raw_t.clamp(0.0, 1.0);
-    let rx = px - (e.ax + e.dx * t);
-    let rz = pz - (e.az + e.dz * t);
+    let cx = e.ax + e.dx * t;
+    let cz = e.az + e.dz * t;
+    let rx = px - cx;
+    let rz = pz - cz;
     let d2 = rx * rx + rz * rz;
-    if d2 > KERB_REACH * KERB_REACH {
+    if d2 > reach * reach {
         return;
     }
     let open_end = (e.open_a && raw_t <= 0.0) || (e.open_b && raw_t >= 1.0);
@@ -214,19 +220,24 @@ fn eval_kerb_seg(e: &KerbEval, px: f32, pz: f32, best: &mut KerbHit) {
     };
     let dot = rx * pnx + rz * pnz;
     let dist = d2.sqrt();
-    *best = KerbHit { d2, signed: if dot >= 0.0 { dist } else { -dist }, open_end };
+    *best = KerbHit { d2, signed: if dot >= 0.0 { dist } else { -dist }, cx, cz, open_end };
 }
 
 #[inline]
-fn signed_distance_in_slice(kerbs: &[KerbEval], px: f32, pz: f32) -> Option<f32> {
+fn signed_distance_in_slice_reach(kerbs: &[KerbEval], px: f32, pz: f32, reach: f32) -> Option<KerbHit> {
     if kerbs.is_empty() {
         return None;
     }
     let mut best = KerbHit::NONE;
     for e in kerbs {
-        eval_kerb_seg(e, px, pz, &mut best);
+        eval_kerb_seg(e, px, pz, reach, &mut best);
     }
-    (best.d2 < f32::MAX).then_some(best.signed)
+    (best.d2 < f32::MAX).then_some(best)
+}
+
+#[inline]
+fn signed_distance_in_slice(kerbs: &[KerbEval], px: f32, pz: f32) -> Option<f32> {
+    signed_distance_in_slice_reach(kerbs, px, pz, KERB_REACH).map(|h| h.signed)
 }
 
 impl Kerbs {
@@ -288,7 +299,7 @@ impl Kerbs {
         if self.verts.is_empty() || self.bw <= 0 || self.bh <= 0 {
             return Vec::new();
         }
-        let m = KERB_REACH as i32 + 2;
+        let m = KERB_BLEED_REACH as i32 + 2;
         let b_x0 = ((x0 - m) >> KERB_BUCKET_SHIFT).max(self.bx0);
         let b_x1 = ((x1 + m) >> KERB_BUCKET_SHIFT).min(self.bx0 + self.bw - 1);
         let b_z0 = ((z0 - m) >> KERB_BUCKET_SHIFT).max(self.bz0);
@@ -334,10 +345,13 @@ impl Kerbs {
     }
 
     fn signed_distance(&self, px: f32, pz: f32) -> Option<f32> {
+        self.signed_distance_within(px, pz, KERB_REACH).map(|h| h.signed)
+    }
+
+    fn signed_distance_within(&self, px: f32, pz: f32, reach: f32) -> Option<KerbHit> {
         if self.verts.is_empty() || self.bw <= 0 || self.bh <= 0 {
             return None;
         }
-        let reach = KERB_REACH;
         let reach2 = reach * reach;
         let m = reach + 1.0;
         let b_x0 = ((px - m).floor() as i32 >> KERB_BUCKET_SHIFT).max(self.bx0);
@@ -393,8 +407,10 @@ impl Kerbs {
                         }
                     }
                     let t = raw_t.clamp(0.0, 1.0);
-                    let rx = px - (ax + dx * t);
-                    let rz = pz - (az + dz * t);
+                    let cx = ax + dx * t;
+                    let cz = az + dz * t;
+                    let rx = px - cx;
+                    let rz = pz - cz;
                     let d2 = rx * rx + rz * rz;
                     if d2 > reach2 {
                         continue;
@@ -445,11 +461,11 @@ impl Kerbs {
                     };
                     let dot = rx * pnx + rz * pnz;
                     let dist = d2.sqrt();
-                    best = KerbHit { d2, signed: if dot >= 0.0 { dist } else { -dist }, open_end };
+                    best = KerbHit { d2, signed: if dot >= 0.0 { dist } else { -dist }, cx, cz, open_end };
                 }
             }
         }
-        (best.d2 < f32::MAX).then_some(best.signed)
+        (best.d2 < f32::MAX).then_some(best)
     }
 }
 
@@ -3934,6 +3950,137 @@ impl Pack {
         self.surface_inner(x, z, kerb_sdf)
     }
 
+    /// Returns true when a `ROAD` cell lies on the `PAVEMENT` (`signed > 0`) side of a surveyed kerb
+    /// with continuous `ROAD` back to that kerb and `PAVEMENT` within `KERB_BLEED_REACH` beyond it (raster bleed).
+    fn is_raster_bleed(&self, px: f32, pz: f32, hit: KerbHit) -> bool {
+        if hit.signed <= 0.0 || hit.signed > KERB_BLEED_REACH {
+            return false;
+        }
+        let (dx, dz) = (px - hit.cx, pz - hit.cz);
+        let dist = hit.signed.max(1e-3);
+        let (ux, uz) = (dx / dist, dz / dist);
+        let mut d = 5.0f32;
+        while d < dist - 2.0 {
+            let sx = (hit.cx + ux * d).floor() as i32;
+            let sz = (hit.cz + uz * d).floor() as i32;
+            if !self.cell(sx, sz).is_some_and(|k| self.class[k] & 7 == ROAD) {
+                return false;
+            }
+            d += 5.0;
+        }
+        let mut out = dist + 5.0;
+        while out <= KERB_BLEED_REACH + 5.0 {
+            let sx = (hit.cx + ux * out).floor() as i32;
+            let sz = (hit.cz + uz * out).floor() as i32;
+            if let Some(k) = self.cell(sx, sz) {
+                let s = self.class[k] & 7;
+                if s == PAVEMENT {
+                    return true;
+                }
+                if s != ROAD {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+            out += 5.0;
+        }
+        false
+    }
+
+    /// Smoothed 3x3 tent-filtered `ROAD` fraction across `{ROAD, PAVEMENT}` boundaries when no surveyed kerb is present.
+    /// Returns `None` if the 2x2 cell contains non-street classes or the 4x4 window has no `ROAD <-> PAVEMENT` transition.
+    fn unkerbed_road_at(&self, px: f32, pz: f32) -> Option<f32> {
+        if self.tw < 4 {
+            return None;
+        }
+        let half = self.tstep as f32 / 2.0;
+        let fx = (px - self.tx0 as f32 - half) / self.tstep as f32;
+        let fz = (pz - self.tz0 as f32 - half) / self.tstep as f32;
+        let (i, j) = ((fx.floor() as i32).clamp(0, self.tw - 2), (fz.floor() as i32).clamp(0, self.tw - 2));
+        let (u, v) = ((fx - i as f32).clamp(0.0, 1.0), (fz - j as f32).clamp(0.0, 1.0));
+        let tw = self.tw as usize;
+        let is_street = |c: u8| matches!(c & 7, ROAD | PAVEMENT) && (c & (7 | STEPS) != PAVEMENT | STEPS);
+        for dj in 0..=1i32 {
+            let row = (j + dj) as usize * tw;
+            for di in 0..=1i32 {
+                if !is_street(self.class[row + (i + di) as usize]) {
+                    return None;
+                }
+            }
+        }
+        let (mut any_road, mut any_pave) = (false, false);
+        for dj in -1..=2i32 {
+            let nj = (j + dj).clamp(0, self.tw - 1) as usize;
+            let row = nj * tw;
+            for di in -1..=2i32 {
+                let ni = (i + di).clamp(0, self.tw - 1) as usize;
+                let c = self.class[row + ni];
+                if !is_street(c) { continue; }
+                if c & 7 == ROAD { any_road = true; } else { any_pave = true; }
+            }
+        }
+        if !any_road || !any_pave {
+            return None;
+        }
+        let smooth_corner = |ci: i32, cj: i32| -> f32 {
+            let (mut road_w, mut tot_w) = (0.0f32, 0.0f32);
+            for oj in -1..=1i32 {
+                let nj = cj + oj;
+                if nj < 0 || nj >= self.tw { continue; }
+                let wy = if oj == 0 { 2.0 } else { 1.0 };
+                let row = nj as usize * tw;
+                for oi in -1..=1i32 {
+                    let ni = ci + oi;
+                    if ni < 0 || ni >= self.tw { continue; }
+                    let c = self.class[row + ni as usize];
+                    if !is_street(c) { continue; }
+                    let w = wy * if oi == 0 { 2.0 } else { 1.0 };
+                    tot_w += w;
+                    if c & 7 == ROAD { road_w += w; }
+                }
+            }
+            if tot_w > 0.0 { road_w / tot_w } else { 0.0 }
+        };
+        let s00 = smooth_corner(i, j);
+        let s10 = smooth_corner(i + 1, j);
+        let s01 = smooth_corner(i, j + 1);
+        let s11 = smooth_corner(i + 1, j + 1);
+        let r0 = s00 + (s10 - s00) * u;
+        let r1 = s01 + (s11 - s01) * u;
+        Some(r0 + (r1 - r0) * v)
+    }
+
+    fn resolve_kerb_slice(&self, kerbs: &[KerbEval], x: i32, z: i32) -> Option<f32> {
+        let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
+        if let Some(sdf) = signed_distance_in_slice(kerbs, px, pz) {
+            return Some(sdf);
+        }
+        if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
+            if let Some(hit) = signed_distance_in_slice_reach(kerbs, px, pz, KERB_BLEED_REACH) {
+                if self.is_raster_bleed(px, pz, hit) {
+                    return Some(hit.signed);
+                }
+            }
+        }
+        None
+    }
+
+    fn resolve_kerb_global(&self, kb: &Kerbs, x: i32, z: i32) -> Option<f32> {
+        let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
+        if let Some(sdf) = kb.signed_distance(px, pz) {
+            return Some(sdf);
+        }
+        if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
+            if let Some(hit) = kb.signed_distance_within(px, pz, KERB_BLEED_REACH) {
+                if self.is_raster_bleed(px, pz, hit) {
+                    return Some(hit.signed);
+                }
+            }
+        }
+        None
+    }
+
     fn surface_inner(&self, x: i32, z: i32, kerb_sdf: Option<f32>) -> (u8, u8, Option<f32>) {
         let Some(here) = self.cell(x, z) else { return (GRASS_HERE, 0, None) };
         let (c, tint) = (self.class[here], self.tint[here]);
@@ -4008,6 +4155,11 @@ impl Pack {
                 let surface = if sdf < 0.0 { ROAD } else { PAVEMENT };
                 let flags = settled(surface);
                 return (flags | surface, tint, Some(sdf));
+            }
+            if let Some(road) = self.unkerbed_road_at(x as f32 + 0.5, z as f32 + 0.5) {
+                let surface = if road > 0.5 { ROAD } else { PAVEMENT };
+                let flags = settled(surface);
+                return (flags | surface, tint, None);
             }
             let half = self.tstep as f32 / 2.0;
             let (fx, fz) = (((x - self.tx0) as f32 + 0.5 - half) / self.tstep as f32, ((z - self.tz0) as f32 + 0.5 - half) / self.tstep as f32);
@@ -5477,6 +5629,7 @@ struct CurbCarve {
     base_top4: i32,
     road_kind: Kind,
     pave_kind: Kind,
+    pack_idx: Option<u16>,
 }
 
 struct OwnedColumn {
@@ -5678,7 +5831,8 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     let tread = tread_ground(&heroes[..hero_n as usize]);
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
     let g = p.ground_cells(x, z, ground_height);
-    let raw_sdf = signed_distance_in_slice(kerbs, x as f32 + 0.5, z as f32 + 0.5);
+    let raw_sdf = p.resolve_kerb_slice(kerbs, x, z);
+    let raw_sort = p.cell(x, z).map_or(GRASS_HERE, |here| p.class[here] & 7);
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
         h.sort == heroes::GOLDEN_GATE && heroes::draped_north_highway(*u, *w, ground_height * 0.1)
@@ -5695,7 +5849,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
             let w = p.tw as usize;
             road_grey(p.under_leaf_road[(i / w / 16) * w.div_ceil(16) + (i % w) / 16])
         })
-    } else if class & 7 == ROAD && kerb_sdf.is_some() {
+    } else if class & 7 == ROAD && (kerb_sdf.is_some() || raw_sort != ROAD) {
         p.nearby_asphalt(x, z).map(road_grey)
     } else { None };
     let (mut ground, mut kerb) = match class & 7 {
@@ -5817,11 +5971,16 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !p.steps(x, z, class) && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..));
     let road_top4 = ramped.then(|| ((ground_height + 1.0 + kerb as f32) * 4.0).round() as i32);
     let curb = if ramped && !bridges.has_deck() {
-        kerb_sdf.filter(|&d| d.abs() < 0.78).map(|_| {
-            let base_top4 = ((ground_height + 1.0) * 4.0).round() as i32;
-            let road_kind = kind(ASPHALT, asphalt.or_else(|| p.nearby_asphalt(x, z).map(road_grey)).unwrap_or(OWN));
-            CurbCarve { base_top4, road_kind, pave_kind: kind(CONCRETE, grey(5)) }
-        })
+        let base_top4 = ((ground_height + 1.0) * 4.0).round() as i32;
+        let road_kind = kind(ASPHALT, asphalt.or_else(|| p.nearby_asphalt(x, z).map(road_grey)).unwrap_or(OWN));
+        let pave_kind = kind(CONCRETE, grey(5));
+        if kerb_sdf.is_some_and(|d| d.abs() < 0.78) {
+            Some(CurbCarve { base_top4, road_kind, pave_kind, pack_idx: None })
+        } else if kerb_sdf.is_none() && p.unkerbed_road_at(x as f32 + 0.5, z as f32 + 0.5).is_some_and(|r| (r - 0.5).abs() < 0.28) {
+            Some(CurbCarve { base_top4, road_kind, pave_kind, pack_idx: Some(pi as u16) })
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -6203,10 +6362,11 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     let need_kerbs = kerb_eligible && (min_y.is_none_or(|y| y <= g + 1) || raw_class & CANOPY != 0);
     let skipped_kerbs = kerb_eligible && !need_kerbs;
     let raw_sdf = if need_kerbs {
-        KERBS.with_borrow(|kb| kb.signed_distance(x as f32 + 0.5, z as f32 + 0.5))
+        KERBS.with_borrow(|kb| p.resolve_kerb_global(kb, x, z))
     } else {
         None
     };
+    let raw_sort = raw_class & 7;
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
         h.sort == heroes::GOLDEN_GATE && heroes::draped_north_highway(*u, *w, ground_height * 0.1)
@@ -6228,7 +6388,7 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
             let w = p.tw as usize;
             road_grey(p.under_leaf_road[(i / w / 16) * w.div_ceil(16) + (i % w) / 16])
         })
-    } else if class & 7 == ROAD && kerb_sdf.is_some() {
+    } else if class & 7 == ROAD && (kerb_sdf.is_some() || raw_sort != ROAD) {
         p.nearby_asphalt(x, z).map(road_grey)
     } else { None };
     let (mut ground, mut kerb) = match class & 7 {
@@ -8085,7 +8245,7 @@ fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
         return (g + 1, true);
     }
     let raw_sdf = if p.cell(x, z).is_some_and(|here| matches!(p.class[here] & 7, ROAD | PAVEMENT)) {
-        KERBS.with_borrow(|kb| kb.signed_distance(x as f32 + 0.5, z as f32 + 0.5))
+        KERBS.with_borrow(|kb| p.resolve_kerb_global(kb, x, z))
     } else {
         None
     };
@@ -8589,7 +8749,7 @@ fn grade_rows(c: &Column, x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) {
 
 /// Carve a kerb-straddling 10 cm column at 1.25 cm (8x8x8, shift 3) so diagonal block edges and rounded corners
 /// run straight and smooth instead of 10 cm staircases (#150). Returns true when fine runs were emitted.
-fn curb_rows(c: &Column, curb: CurbCarve, kerbs: &[KerbEval], x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) -> bool {
+fn curb_rows(c: &Column, curb: CurbCarve, kerbs: &[KerbEval], packs: &[Pack], x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) -> bool {
     let road_top8 = curb.base_top4 * 2;
     let pave_top8 = road_top8 + 8;
     let y_lo = road_top8.div_euclid(8).min(c.g).max(low_y);
@@ -8612,7 +8772,10 @@ fn curb_rows(c: &Column, curb: CurbCarve, kerbs: &[KerbEval], x: i32, z: i32, lo
         let mut bits = 0u8;
         for sx in 0..8 {
             let px = x as f32 + (sx as f32 + 0.5) * 0.125;
-            let is_pave = signed_distance_in_slice(kerbs, px, pz).map_or(c.kerb > 0, |d| d >= 0.0);
+            let is_pave = match curb.pack_idx {
+                None => signed_distance_in_slice(kerbs, px, pz).map_or(c.kerb > 0, |d| d >= 0.0),
+                Some(pi) => packs[pi as usize].unkerbed_road_at(px, pz).map_or(c.kerb > 0, |r| r <= 0.5),
+            };
             if is_pave {
                 bits |= 1 << sx;
                 all_road = false;
@@ -8775,7 +8938,7 @@ pub fn make(s: &mut Scratch) {
                             if let Some(curb) = oc.curb {
                                 let mut c = oc.as_column(packs);
                                 if has_fixtures { c.fixtures = oc.fixtures.clone(); }
-                                carved = curb_rows(&c, curb, &cache.kerbs, x, z, s.low[1], &mut curbs);
+                                carved = curb_rows(&c, curb, &cache.kerbs, packs, x, z, s.low[1], &mut curbs);
                             }
                             if !carved && oc.road_top4.is_some() {
                                 let mut c = oc.as_column(packs);
@@ -10425,6 +10588,79 @@ mod tests {
             let gy = ground(x, z);
             assert_eq!(kind_single(x, gy, z), s.cells[at((x - 64) as usize, (gy - 64) as usize, (z - 64) as usize)] & !FINE);
         }
+        clear();
+    }
+
+    #[test]
+    fn unkerbed_diagonal_road_carves_smooth_subcells() {
+        let mut bytes = pack();
+        let tops = 64 + 65 * 65 * 2;
+        let classes = tops + 128 * 128 * 2;
+        let tints = classes + 128 * 128;
+        for j in 0..128usize {
+            for i in 0..128usize {
+                let k = j * 128 + i;
+                if i + j < 44 {
+                    bytes[classes + k] = ROAD | 128;
+                    bytes[tints + k] = 7;
+                }
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()); }
+        assert_eq!(load(), 1);
+
+        let mut s = Scratch::new();
+        s.finer = true;
+        s.start(1, 1, 1, 0);
+        make(&mut s);
+        let fine_curb_cells = s.cells.iter().filter(|&&c| c & FINE != 0 && (material(c) == CONCRETE || material(c) == ASPHALT)).count();
+        assert!(fine_curb_cells >= 20, "expected sub-cell carved unkerbed diagonal kerb columns, got {fine_curb_cells}");
+        for (x, z) in [(75, 75), (115, 115), (120, 120)] {
+            let gy = ground(x, z);
+            assert_eq!(kind_single(x, gy, z), s.cells[at((x - 64) as usize, (gy - 64) as usize, (z - 64) as usize)] & !FINE);
+        }
+        clear();
+    }
+
+    #[test]
+    fn surveyed_kerb_strips_raster_bleed_only_when_continuous() {
+        // Kerb along x = 100 running south -> north: LEFT (+x) = PAVEMENT, RIGHT (-x) = ROAD.
+        // Raster has continuous ROAD bleed to x < 140 (4.0 m past kerb), then PAVEMENT for x >= 140.
+        let mut bytes = pack();
+        let tops = 64 + 65 * 65 * 2;
+        let classes = tops + 128 * 128 * 2;
+        let tints = classes + 128 * 128;
+        for j in 0..128usize {
+            for i in 0..28usize {
+                let k = j * 128 + i;
+                bytes[classes + k] = ROAD | 128;
+                bytes[tints + k] = 7;
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()); }
+        assert_eq!(load(), 1);
+        assert_eq!(take_kerbs(&[(false, vec![[100, 200], [100, 60]])]), 1);
+
+        // Continuous bleed at x = 125 (2.5 m past kerb, > 1.8 m KERB_REACH) must be stripped to CONCRETE.
+        assert_eq!(material(top(125, 110)), CONCRETE);
+        // If a PAVEMENT median exists at x = 105..120 before another ROAD at x = 125..150, keep the far ROAD.
+        clear();
+        for j in 0..128usize {
+            for i in 0..128usize {
+                let k = j * 128 + i;
+                let x = i * 5;
+                if x < 105 || (120..160).contains(&x) {
+                    bytes[classes + k] = ROAD | 128;
+                    bytes[tints + k] = 7;
+                } else {
+                    bytes[classes + k] = PAVEMENT;
+                }
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()); }
+        assert_eq!(load(), 1);
+        assert_eq!(take_kerbs(&[(false, vec![[100, 200], [100, 60]])]), 1);
+        assert_eq!(material(top(130, 110)), ASPHALT);
         clear();
     }
 

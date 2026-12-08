@@ -16,7 +16,7 @@ const scanAll = process.argv.includes('--all')
 
 const ROAD = 0, PAVEMENT = 1, WATER_HERE = 5, YARD = 6, BUILT = 16, STEPS = 64
 const WOOD = 10, GLASS = 11, LEAVES = 13, ROOFING = 14
-const DEFAULT_TILES = ['208_271', '209_271', '210_269', '209_266', '207_265', '209_265']
+const DEFAULT_TILES = ['208_271', '209_271', '210_269', '209_266', '207_265', '209_265', '213_267']
 const TILE_ARG = arg('tiles', null)?.split(',').filter(Boolean) ?? null
 
 const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
@@ -260,6 +260,30 @@ if (tiles.has('207_265')) {
   if (highAwnings > 0) failures.push(`sloped awning: ${highAwnings} cols above +4.4 m ceiling (max +${(maxRelY / 10).toFixed(1)} m at [${maxAt}])`)
   if (beltSpread > 3) failures.push(`sloped awning diagonal: y=${minBeltY}..${maxBeltY} (spread=${beltSpread} dm along 3 m sloped facade)`)
   console.log(`(4) Green St sloped awning check: highHits=${highAwnings}, beltSpread=${beltSpread} dm (${((Date.now() - t0) / 1000).toFixed(2)}s)`)
+}
+
+// 5. The Embarcadero near Steuart St / Ferry Building (#899): no inverted-kerb concrete wall inside NB lanes,
+//    no stranded asphalt bleed past the waterfront kerb, and no inverted-kerb asphalt moat inside Harry Bridges Plaza.
+if (tiles.has('213_267')) {
+  const ASPHALT = 6, CONCRETE = 7
+  const mat = (x, z) => api.world_kind(x, api.ground_at(x, z), z) & 15
+  // NB Embarcadero across z=667538 (sf/2134_2670): lanes in [533755..533812] must be ASPHALT; waterfront promenade [533820..533875] must be CONCRETE.
+  let nbConcrete = 0, promenadeAsphalt = 0
+  for (let x = 533755; x <= 533812; x++) if (mat(x, 667538) === CONCRETE) nbConcrete++
+  for (let x = 533820; x <= 533875; x++) if (mat(x, 667538) === ASPHALT) promenadeAsphalt++
+  if (nbConcrete > 0) failures.push(`Embarcadero NB concrete gap: ${nbConcrete} CONCRETE cells in [533755..533812, 667538]`)
+  if (promenadeAsphalt > 0) failures.push(`Embarcadero promenade asphalt bleed: ${promenadeAsphalt} ASPHALT cells in [533820..533875, 667538]`)
+  // SB Embarcadero & Harry Bridges Plaza across z=667586 (sf/2133_2670): plaza [533352..533385] must have zero ASPHALT moat, SB lanes [533180..533342] zero CONCRETE shelves.
+  let sbConcrete = 0, plazaAsphalt = 0
+  for (let x = 533180; x <= 533342; x++) if (mat(x, 667586) === CONCRETE) sbConcrete++
+  for (let x = 533352; x <= 533385; x++) if (mat(x, 667586) === ASPHALT) plazaAsphalt++
+  if (sbConcrete > 0) failures.push(`Embarcadero SB concrete shelf: ${sbConcrete} CONCRETE cells in [533180..533342, 667586]`)
+  if (plazaAsphalt > 0) failures.push(`Harry Bridges Plaza asphalt moat: ${plazaAsphalt} ASPHALT cells in [533352..533385, 667586]`)
+  // Also check NB Embarcadero across z=667586 [533790..533850] has zero CONCRETE wall inside lanes
+  let nbConcrete586 = 0
+  for (let x = 533790; x <= 533850; x++) if (mat(x, 667586) === CONCRETE) nbConcrete586++
+  if (nbConcrete586 > 0) failures.push(`Embarcadero NB concrete wall: ${nbConcrete586} CONCRETE cells in [533790..533850, 667586]`)
+  console.log(`(5) Embarcadero kerbs & carriageway: nbConcrete=${nbConcrete}/${nbConcrete586}, promenadeAsphalt=${promenadeAsphalt}, sbConcrete=${sbConcrete}, plazaAsphalt=${plazaAsphalt}`)
 }
 
 if (failures.length) {
