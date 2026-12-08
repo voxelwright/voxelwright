@@ -47,6 +47,7 @@ let checks = [
   ['core', 'cargo', ['test', '--release', '--quiet'], false, `${here}core`, { noCore: true, ciSkip: 'covered by CI engine-core job' }],
   ['types', 'npx', ['tsc', '--noEmit'], false, here, { noCore: true, ciSkip: 'covered by CI engine-types job' }],
   ['runners', 'node', ['--test', 'test/runners.test.mjs'], false, here, { noCore: true }],
+  ['main-structure', 'node', ['--test', 'test/main-structure.mjs'], false, here, { noCore: true }],
   ['acoustics', 'node', ['test/acoustics.mjs'], false],
   ['wasm-pillars-ffi', 'node', ['test/wasm-pillars-ffi.mjs'], false],
   ['ffi-abi', 'node', ['test/ffi-abi.mjs'], false],

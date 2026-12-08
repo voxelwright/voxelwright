@@ -1161,14 +1161,19 @@ console.log('9. Stopped, slowed, and rewound time freeze cars, walkers, crowd_st
     void honkKeyHeld
   })
 
-  // Verify main.ts passes scaled `dt * worldRate` (never raw `dt`) to `streetLife?.frame(...)` and
-  // drives solo `folkClock` from sim time rather than wall `Date.now()`.
-  const mainSrc = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
-  const rawStreetCalls = mainSrc.match(/streetLife\?\.frame\(\s*dt\s*,/g) ?? []
-  const scaledStreetCalls = mainSrc.match(/streetLife\?\.frame\(\s*dt\s*\*\s*worldRate\s*,/g) ?? []
+  // Verify main/frame-loop.ts (and no other main module) passes raw `dt` to `streetLife?.frame(...)`, using scaled `dt * worldRate`.
+  const mainSrcs = [
+    readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8'),
+    ...readdirSync(new URL('../page/main/', import.meta.url))
+      .filter((f) => f.endsWith('.ts'))
+      .map((f) => readFileSync(new URL(`../page/main/${f}`, import.meta.url), 'utf8')),
+  ]
+  const rawStreetCalls = mainSrcs.flatMap((src) => src.match(/streetLife\?\.frame\(\s*dt\s*,/g) ?? [])
+  const frameLoopSrc = readFileSync(new URL('../page/main/frame-loop.ts', import.meta.url), 'utf8')
+  const scaledStreetCalls = frameLoopSrc.match(/streetLife\?\.frame\(\s*dt\s*\*\s*worldRate\s*,/g) ?? []
   check(
     rawStreetCalls.length === 0 && scaledStreetCalls.length >= 2,
-    `main.ts passes dt * worldRate to every streetLife?.frame call (raw=${rawStreetCalls.length}, scaled=${scaledStreetCalls.length})`,
+    `main/frame-loop.ts passes dt * worldRate to every streetLife?.frame call (raw=${rawStreetCalls.length}, scaled=${scaledStreetCalls.length})`,
   )
 }
 

@@ -1,0 +1,1462 @@
+// Per-frame overlay, hero/street mesh, Studio Podium planar reflection, shared TBDR overlay pass,
+// 3D froxel volumetric fog, and plugin draw orchestration extracted from `engine/page/main.ts` (#165, #584, #630).
+import { FAR, NEAR, type Offscreen } from '../../probe/gpu.ts'
+import type { CarPlay } from '../carplay.ts'
+import type { CatenaryLighting, CatenaryWires } from '../catenary-wires.ts'
+import type { CombatTools } from '../combat-tools.ts'
+import type { Crumbs } from '../crumbs.ts'
+import type { Far } from '../far.ts'
+import type { RacingFeature } from '../features/racing.ts'
+import type { FroxelFogApplyParams, FroxelFogPass, FroxelFogUpdateParams, FroxelOrographicParams } from '../froxel-fog.ts'
+import type {
+  HeroFrame,
+  HeroInstance,
+  HeroRenderer,
+  HeroSkin,
+  HeroTarget,
+  HeroTemporal,
+  HeroView,
+} from '../hero-mesh.ts'
+import type { HeroPosed } from '../hero-vehicle.ts'
+import type { InteriorSystem } from '../interiors.ts'
+import { MIRRORS, SHADOWS, type Marcher, type OverlayTemporal, type View } from '../march.ts'
+import type { Neighborhood } from '../neighborhood.ts'
+import { PACE_GPU_PIECES_HERO, paceRan } from '../pace-probe.ts'
+import type { People } from '../people.ts'
+import type { Piece, Pieces } from '../pieces.ts'
+import type { Passes } from '../plugins.ts'
+import type { PodiumReflection } from '../podium-refl.ts'
+import type { Puffs } from '../puffs.ts'
+import type { QualityStep } from '../res-governor.ts'
+import type { ShaderProbeGpu } from '../shader-probe.ts'
+import type { SkyLut } from '../sky-lut.ts'
+import type { StreetMeshCar } from '../street-mesh.ts'
+import type { TaaPass } from '../taa.ts'
+import type { UpscaleMode } from '../taa-config.ts'
+import type { Tracks } from '../tracks.ts'
+import type { Under } from '../under.ts'
+import type { WalkInManager } from '../walkin-interiors.ts'
+import type { Wand } from '../wand.ts'
+import type { Wheels } from '../wheels.ts'
+import { SIDE } from '../world.ts'
+import { nearestPosed, type PlayHooks } from './types.ts'
+
+export const OVERLAY_STAGES = ['under', 'tracks', 'wheels', 'pieces', 'signs', 'people', 'crumbs'] as const
+
+export type OverlayStage = (typeof OVERLAY_STAGES)[number]
+
+/** Last frame's merged TBDR overlay render pass stats (#165): `passes` (0 or 1), `merged` sub-passes recorded into it, and active stage names. */
+export interface OverlayPasses {
+  passes: number
+  merged: number
+  mask: number
+  readonly stages: string[]
+}
+
+export interface OverlayTimestampClock {
+  readonly set: GPUQuerySet
+}
+
+export interface OverlayProbeTarget {
+  readonly scissor: readonly [number, number, number, number]
+}
+
+export interface OverlayFrameInput {
+  readonly encoder: GPUCommandEncoder
+  readonly to: Offscreen
+  readonly view: View
+  readonly overlayTemporal: OverlayTemporal
+  readonly seconds: number
+  readonly dt: number
+  readonly aspect: number
+  readonly flags: number
+  readonly indoors: boolean
+  readonly podiumActive: boolean
+  readonly podiumDarkroom: boolean
+  readonly studioDarkBackdrop: boolean
+  readonly isDebugOrPlain: boolean
+  readonly cameraCut: boolean
+  readonly taaActive: boolean
+  readonly taaReset: boolean
+  readonly upscaleActive: boolean
+  readonly upscaleMode: UpscaleMode
+  readonly fogLvl: number
+  readonly overcast: number
+  readonly goldenHaze: number
+  readonly twilight: number
+  readonly dayFade: number
+  readonly physSun: readonly [number, number, number]
+  readonly skyLutActive: boolean
+  readonly skyExposure: number
+  readonly aerialStrength: number
+  readonly shownDirect: number
+  readonly shownLow: number
+  readonly lampPhases: number
+  readonly drawPeople: boolean
+  readonly catenaryWanted: boolean
+  readonly froxelFogActive: boolean
+  readonly timedBase: boolean
+  readonly timedPace: boolean
+  readonly streetMeshCars: readonly StreetMeshCar[]
+  readonly activeProbe: OverlayProbeTarget | null
+}
+
+export interface OverlayDrawResult {
+  heroFrame: HeroFrame | undefined
+  drewPieces: boolean
+  lastCatenaryActive: boolean
+  froxelFogRan: boolean
+  deferredFroxelSkyWeight: number | null
+}
+
+export interface OverlayRendererDeps {
+  readonly device: GPUDevice
+  readonly sceneFormat: GPUTextureFormat
+  readonly canvas: Pick<HTMLCanvasElement, 'width' | 'height'>
+  readonly phone: boolean
+  readonly query: Pick<URLSearchParams, 'get'>
+  readonly heroGlassMax?: number
+  readonly off: ReadonlySet<string>
+  readonly march: Marcher
+  readonly farModel: Pick<Far, 'depth'>
+  readonly billowsAsked: boolean
+  readonly podiumHost: boolean
+  readonly pluginDraws: Pick<Passes, 'draw'>
+  readonly heroSceneCopy: (encoder: GPUCommandEncoder, to: Offscreen, mirrored: boolean, index: number) => GPUTextureView
+  readonly getHeroRenderer: () => HeroRenderer | undefined
+  readonly getHeroVehicleMod: () => typeof import('../hero-vehicle.ts') | null
+  readonly getStreetMeshOn: () => boolean
+  readonly getFalling: () => Pieces | null
+  readonly getCarWheels: () => Wheels | null
+  readonly getShade: () => Under | null
+  readonly getRoadTracks: () => Tracks | null
+  readonly getFolk: () => People | null
+  readonly getDebris: () => Crumbs | null
+  readonly getSmoke: () => Puffs | null
+  readonly getCombat: () => CombatTools | null
+  readonly getStaff: () => Wand | null
+  readonly getPodiumRefl: () => PodiumReflection | null
+  readonly getSkyLut: () => SkyLut | null
+  readonly getFroxelFog: () => FroxelFogPass | null
+  readonly getCatenaryWires: () => CatenaryWires | null
+  readonly getNeighborhood: () => Neighborhood | null
+  readonly getWalkInSys: () => WalkInManager | null
+  readonly getInteriorSys: () => InteriorSystem | null
+  readonly getCarplayUnit: () => CarPlay | null
+  readonly getRacing: () => RacingFeature | null
+  readonly getPlayHooks: () => PlayHooks | null
+  readonly getShaderProbeGpu: () => ShaderProbeGpu | null
+  readonly getTaaPass: () => TaaPass | null
+  readonly getClock: () => OverlayTimestampClock | null
+  readonly getEagerAll: () => boolean
+  readonly getSeenFirst: () => number
+  readonly getFroxelFogNeedsReset: () => boolean
+  readonly setFroxelFogNeedsReset: (needsReset: boolean) => void
+  readonly shedding: (step: QualityStep) => boolean
+}
+
+export interface OverlayRenderer {
+  readonly overlayPasses: OverlayPasses
+  readonly lastCatenaryActive: boolean
+  resetStats(): void
+  draw(frame: OverlayFrameInput): OverlayDrawResult
+}
+
+interface HeroEntry {
+  instance: HeroInstance
+  depth: number
+  dist: number
+}
+
+interface HeroPrepResult {
+  frame: HeroFrame
+  glassSkins: readonly HeroSkin[]
+}
+
+interface MutableHeroInstance {
+  skin: HeroInstance['skin']
+  worldMat: HeroInstance['worldMat']
+  deform: HeroInstance['deform']
+  deformScale: HeroInstance['deformScale']
+  deformOrigin: HeroInstance['deformOrigin']
+  live: HeroInstance['live']
+  planes: HeroInstance['planes']
+  sheetThickness: HeroInstance['sheetThickness']
+  ejected: HeroInstance['ejected']
+  hasEngineBay: HeroInstance['hasEngineBay']
+  frontZ: HeroInstance['frontZ']
+  frontNegative: HeroInstance['frontNegative']
+  paintTint: HeroInstance['paintTint']
+  paintMaterialId: HeroInstance['paintMaterialId']
+  lampMask: HeroInstance['lampMask']
+  glassCrack: HeroInstance['glassCrack']
+  crackCenter: HeroInstance['crackCenter']
+  heatGain: HeroInstance['heatGain']
+  partMask: HeroInstance['partMask']
+  opaqueGlass: HeroInstance['opaqueGlass']
+  wrecked: HeroInstance['wrecked']
+  strobes: HeroInstance['strobes']
+  livery: HeroInstance['livery']
+  liveryOn: HeroInstance['liveryOn']
+  lamps: HeroInstance['lamps']
+}
+
+interface MutableHeroView {
+  localLightOffset: [number, number, number]
+  lampPhases: number
+  vp: Float32Array
+  origin: [number, number, number]
+  eye: [number, number, number]
+  sun: [number, number, number, number]
+  sunColour: readonly [number, number, number, number]
+  ambient: readonly [number, number, number, number]
+  tubeAnchor: readonly [number, number, number]
+  clipBelowY: number | undefined
+  tubeLights: GPUBuffer
+  knobs: GPUBuffer
+  sky: {
+    lut: Pick<SkyLut, 'skyView' | 'skyViewSampler' | 'shBuffer'>
+    sun: readonly [number, number, number]
+    exposure: number
+    blend: number
+  } | undefined
+  envProbe: {
+    texture: GPUTextureView
+    sampler: GPUSampler
+    weight: number
+    maxMip: number
+    exposureScale: number
+    softboxGain: number
+  } | undefined
+  lighting: {
+    globals: GPUBuffer
+    sunMap: GPUTextureView
+    localLights: GPUBuffer
+    reflected: boolean
+  }
+}
+
+interface MutableHeroTarget {
+  width: number
+  height: number
+  format: GPUTextureFormat
+}
+
+interface MutableHeroTemporal {
+  ndcJitter: readonly [number, number]
+  prevVP: Float32Array | undefined
+  previousOrigin: [number, number, number]
+  writeVelocity: boolean
+  cameraCut: boolean
+  main: boolean
+}
+
+interface MutableCatenaryLighting {
+  sunDir: readonly [number, number, number]
+  sunColor: [number, number, number]
+  ambientColor: [number, number, number]
+  hazeColor: [number, number, number]
+  hazeDensity: number
+  hazeNear: number
+  day: number
+  goldenLow: number
+  fadeStart: number
+  maxDist: number
+}
+
+interface MutableFroxelUpdateParams {
+  view: View
+  aspect: number
+  time: number
+  nearDist: number
+  maxDist: number
+  baseDensity: number
+  heightDensity: number
+  heightBase: number
+  heightTop: number
+  heightFalloff: number
+  noiseAmount: number
+  albedo: [number, number, number]
+  extinctionScale: number
+  sunDir: readonly [number, number, number]
+  sunColor: [number, number, number]
+  sunAnisotropy: number
+  sunVisibility: number
+  ambientSky: [number, number, number]
+  ambientGround: [number, number, number]
+  temporalAlpha: number
+  dt: number
+  temporalJitter: boolean
+  reset: boolean
+  injectTimestampWrites: GPUComputePassTimestampWrites | undefined
+  integrateTimestampWrites: GPUComputePassTimestampWrites | undefined
+}
+
+interface MutableFroxelApplyParams {
+  target: GPUTextureView
+  format: GPUTextureFormat
+  depth: GPUTextureView
+  farDepth: GPUTextureView | null
+  viewportSize: readonly [number, number]
+  skyWeight: number
+}
+
+const FOUR_PI = 12.5663706
+const HERO_GLASS_SIDES = [1, 2] as const
+const ZERO_V3: readonly [number, number, number] = [0, 0, 0]
+const NDC_ZERO: readonly [number, number] = [0, 0]
+
+const vpViewScratch = new Float32Array(16)
+const vpProjScratch = new Float32Array(16)
+
+function writeViewProjection(out: Float32Array, c: View, aspect: number, near: number, far: number): Float32Array {
+  const f = 1 / c.tanHalf
+  const bx = -c.forward[0], by = -c.forward[1], bz = -c.forward[2]
+  const rx = c.right[0], ry = c.right[1], rz = c.right[2]
+  const ux = c.up[0], uy = c.up[1], uz = c.up[2]
+  const ex = c.eye[0], ey = c.eye[1], ez = c.eye[2]
+
+  vpViewScratch[0] = rx; vpViewScratch[1] = ux; vpViewScratch[2] = bx; vpViewScratch[3] = 0
+  vpViewScratch[4] = ry; vpViewScratch[5] = uy; vpViewScratch[6] = by; vpViewScratch[7] = 0
+  vpViewScratch[8] = rz; vpViewScratch[9] = uz; vpViewScratch[10] = bz; vpViewScratch[11] = 0
+  vpViewScratch[12] = -(rx * ex + ry * ey + rz * ez)
+  vpViewScratch[13] = -(ux * ex + uy * ey + uz * ez)
+  vpViewScratch[14] = -(bx * ex + by * ey + bz * ez)
+  vpViewScratch[15] = 1
+
+  vpProjScratch[0] = f / aspect; vpProjScratch[1] = 0; vpProjScratch[2] = 0; vpProjScratch[3] = 0
+  vpProjScratch[4] = 0; vpProjScratch[5] = f; vpProjScratch[6] = 0; vpProjScratch[7] = 0
+  vpProjScratch[8] = 0; vpProjScratch[9] = 0; vpProjScratch[10] = far / (near - far); vpProjScratch[11] = -1
+  vpProjScratch[12] = 0; vpProjScratch[13] = 0; vpProjScratch[14] = (far * near) / (near - far); vpProjScratch[15] = 0
+
+  for (let col = 0; col < 4; col++) {
+    for (let row = 0; row < 4; row++) {
+      let sum = 0
+      for (let k = 0; k < 4; k++) sum += vpProjScratch[k * 4 + row] * vpViewScratch[col * 4 + k]
+      out[col * 4 + row] = sum
+    }
+  }
+  return out
+}
+
+const compareDepthDesc = (a: HeroEntry, b: HeroEntry): number => b.depth - a.depth
+const compareDistAsc = (a: HeroEntry, b: HeroEntry): number => a.dist - b.dist
+
+const froxelGeoLerp = (night: number, dayLevel: number, fogDayT: number): number =>
+  night * Math.pow(Math.max(dayLevel, 1e-6) / night, fogDayT)
+
+function copyHeroInstanceOpaque(dst: MutableHeroInstance, src: HeroInstance): HeroInstance {
+  dst.skin = src.skin
+  dst.worldMat = src.worldMat
+  dst.deform = src.deform
+  dst.deformScale = src.deformScale
+  dst.deformOrigin = src.deformOrigin
+  dst.live = src.live
+  dst.planes = src.planes
+  dst.sheetThickness = src.sheetThickness
+  dst.ejected = src.ejected
+  dst.hasEngineBay = src.hasEngineBay
+  dst.frontZ = src.frontZ
+  dst.frontNegative = src.frontNegative
+  dst.paintTint = src.paintTint
+  dst.paintMaterialId = src.paintMaterialId
+  dst.lampMask = src.lampMask
+  dst.glassCrack = src.glassCrack
+  dst.crackCenter = src.crackCenter
+  dst.heatGain = src.heatGain
+  dst.partMask = src.partMask
+  dst.opaqueGlass = true
+  dst.wrecked = src.wrecked
+  dst.strobes = src.strobes
+  dst.livery = src.livery
+  dst.liveryOn = src.liveryOn
+  dst.lamps = src.lamps
+  return dst
+}
+
+/**
+ * Builds the zero-allocation per-frame overlay, hero/street mesh, Studio Podium reflection,
+ * shared TBDR overlay pass, 3D froxel fog, and plugin draw orchestrator.
+ */
+export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRenderer {
+  const {
+    device,
+    sceneFormat,
+    canvas,
+    phone,
+    query,
+    off,
+    march,
+    farModel,
+    billowsAsked,
+    podiumHost,
+    pluginDraws,
+    heroSceneCopy,
+    getHeroRenderer,
+    getHeroVehicleMod,
+    getStreetMeshOn,
+    getFalling,
+    getCarWheels,
+    getShade,
+    getRoadTracks,
+    getFolk,
+    getDebris,
+    getSmoke,
+    getCombat,
+    getStaff,
+    getPodiumRefl,
+    getSkyLut,
+    getFroxelFog,
+    getCatenaryWires,
+    getNeighborhood,
+    getWalkInSys,
+    getInteriorSys,
+    getCarplayUnit,
+    getRacing,
+    getPlayHooks,
+    getShaderProbeGpu,
+    getTaaPass,
+    getClock,
+    getEagerAll,
+    getSeenFirst,
+    getFroxelFogNeedsReset,
+    setFroxelFogNeedsReset,
+    shedding,
+  } = deps
+
+  const HERO_GLASS_MAX = deps.heroGlassMax ?? Math.max(0, Number(query.get('heroGlassMax') ?? (phone ? 3 : 6)) || 0)
+
+  const overlayPasses: OverlayPasses = {
+    passes: 0,
+    merged: 0,
+    mask: 0,
+    get stages() {
+      const out: string[] = []
+      for (let i = 0; i < OVERLAY_STAGES.length; i++) if (this.mask & (1 << i)) out.push(OVERLAY_STAGES[i])
+      return out
+    },
+  }
+
+  // Persistent probe & froxel-carry state across frames.
+  let lastProbeHero: object | undefined
+  let lastProbePosX = NaN
+  let lastProbePosY = NaN
+  let lastProbePosZ = NaN
+  let fogCarried = 0
+  let fogCarriedDt = 0
+  let lastCatenaryActive = false
+
+  // Pre-allocated scratch containers for zero per-frame heap allocations.
+  const heroPiecesScratch: Piece[] = []
+  const heroPosedScratch: HeroPosed[] = []
+  const heroGlassSkinSet = new Set<object>()
+  const heroEntryPool: HeroEntry[] = []
+  const heroEntriesScratch: HeroEntry[] = []
+  const heroGlassyScratch: HeroEntry[] = []
+  const heroFlatInstancesScratch: HeroInstance[] = []
+  const heroGlassSkinsScratch: HeroSkin[] = []
+  const heroOpaqueOverridePool: MutableHeroInstance[] = []
+
+  const heroOriginScratch: [number, number, number] = [0, 0, 0]
+  const heroLocalEyeScratch: [number, number, number] = [0, 0, 0]
+  const heroLocalViewScratch: {
+    eye: [number, number, number]
+    forward: readonly [number, number, number]
+    right: readonly [number, number, number]
+    up: readonly [number, number, number]
+    tanHalf: number
+  } = {
+    eye: heroLocalEyeScratch,
+    forward: [0, 0, 1],
+    right: [1, 0, 0],
+    up: [0, 1, 0],
+    tanHalf: 1,
+  }
+  const heroPrevLocalEyeScratch: [number, number, number] = [0, 0, 0]
+  const heroPrevLocalViewScratch: {
+    eye: [number, number, number]
+    forward: readonly [number, number, number]
+    right: readonly [number, number, number]
+    up: readonly [number, number, number]
+    tanHalf: number
+  } = {
+    eye: heroPrevLocalEyeScratch,
+    forward: [0, 0, 1],
+    right: [1, 0, 0],
+    up: [0, 1, 0],
+    tanHalf: 1,
+  }
+  const heroVpScratch = new Float32Array(16)
+  const heroPrevVpScratch = new Float32Array(16)
+  const heroSunScratch: [number, number, number, number] = [0, 0, 0, 1]
+  const heroLocalLightOffsetScratch: [number, number, number] = [0, 0, 0]
+  const heroLightingScratch: MutableHeroView['lighting'] = {
+    globals: march.globals,
+    sunMap: march.sun.all,
+    localLights: march.localLights.buffer,
+    reflected: false,
+  }
+  const heroSkyScratch: NonNullable<MutableHeroView['sky']> = {
+    lut: null as unknown as SkyLut,
+    sun: ZERO_V3,
+    exposure: 1,
+    blend: 1,
+  }
+  const heroEnvProbeScratch: NonNullable<MutableHeroView['envProbe']> = {
+    texture: null as unknown as GPUTextureView,
+    sampler: null as unknown as GPUSampler,
+    weight: 1,
+    maxMip: 0,
+    exposureScale: 1,
+    softboxGain: 1,
+  }
+  const heroViewScratch: MutableHeroView = {
+    localLightOffset: heroLocalLightOffsetScratch,
+    lampPhases: 0,
+    vp: heroVpScratch,
+    origin: heroOriginScratch,
+    eye: heroLocalEyeScratch,
+    sun: heroSunScratch,
+    sunColour: march.overlaySun,
+    ambient: march.overlayAmbient,
+    tubeAnchor: ZERO_V3,
+    clipBelowY: undefined,
+    tubeLights: march.tubeLights.buffer,
+    knobs: march.knobs.buffer,
+    sky: undefined,
+    envProbe: undefined,
+    lighting: heroLightingScratch,
+  }
+  const heroTargetScratch: MutableHeroTarget = {
+    width: 0,
+    height: 0,
+    format: sceneFormat,
+  }
+  const heroTemporalScratch: MutableHeroTemporal = {
+    ndcJitter: NDC_ZERO,
+    prevVP: undefined,
+    previousOrigin: heroOriginScratch,
+    writeVelocity: false,
+    cameraCut: false,
+    main: true,
+  }
+  const heroPrepScratch: HeroPrepResult = {
+    frame: null as unknown as HeroFrame,
+    glassSkins: heroGlassSkinsScratch,
+  }
+
+  const envProbeOptsScratch = {
+    cameraCut: false,
+    fog: 0,
+    shadows: false,
+    podiumDarkroom: false,
+  }
+
+  // Reusable GPU render pass attachments and descriptors.
+  const reflColorAttach: [GPURenderPassColorAttachment] = [
+    { view: null as unknown as GPUTextureView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+  ]
+  const reflDepthAttach: GPURenderPassDepthStencilAttachment = {
+    view: null as unknown as GPUTextureView,
+    depthLoadOp: 'clear',
+    depthClearValue: 1,
+    depthStoreOp: 'store',
+  }
+  const reflPassDesc: GPURenderPassDescriptor = {
+    label: 'podium-refl-scene',
+    colorAttachments: reflColorAttach,
+    depthStencilAttachment: reflDepthAttach,
+  }
+
+  const glassColorAttach1: [GPURenderPassColorAttachment] = [
+    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
+  ]
+  const glassColorAttach2: [GPURenderPassColorAttachment, GPURenderPassColorAttachment] = [
+    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
+    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
+  ]
+  const glassDepthAttach: GPURenderPassDepthStencilAttachment = {
+    view: null as unknown as GPUTextureView,
+    depthLoadOp: 'load',
+    depthStoreOp: 'store',
+  }
+  const glassPassDesc: GPURenderPassDescriptor = {
+    label: 'hero-glass',
+    colorAttachments: glassColorAttach1,
+    depthStencilAttachment: glassDepthAttach,
+  }
+
+  const clearPanesColorAttach: [GPURenderPassColorAttachment] = [
+    { view: null as unknown as GPUTextureView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+  ]
+  const clearPanesPassDesc: GPURenderPassDescriptor = {
+    label: 'clear-world-panes-indoors',
+    colorAttachments: clearPanesColorAttach,
+  }
+
+  const tbdrColorAttach1: [GPURenderPassColorAttachment] = [
+    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
+  ]
+  const tbdrColorAttach2: [GPURenderPassColorAttachment, GPURenderPassColorAttachment] = [
+    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
+    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
+  ]
+  const tbdrDepthAttach: GPURenderPassDepthStencilAttachment = {
+    view: null as unknown as GPUTextureView,
+    depthLoadOp: 'load',
+    depthClearValue: 1,
+    depthStoreOp: 'store',
+  }
+  const tbdrPassDesc: GPURenderPassDescriptor = {
+    label: 'overlay-tbdr',
+    colorAttachments: tbdrColorAttach1,
+    depthStencilAttachment: tbdrDepthAttach,
+  }
+
+  const voxelGlassColorAttach1: [GPURenderPassColorAttachment] = [
+    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
+  ]
+  const voxelGlassColorAttach2: [GPURenderPassColorAttachment, GPURenderPassColorAttachment] = [
+    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
+    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
+  ]
+  const voxelGlassDepthAttach: GPURenderPassDepthStencilAttachment = {
+    view: null as unknown as GPUTextureView,
+    depthLoadOp: 'load',
+    depthStoreOp: 'store',
+  }
+  const voxelGlassPassDesc: GPURenderPassDescriptor = {
+    label: 'overlay-voxel-glass',
+    colorAttachments: voxelGlassColorAttach1,
+    depthStencilAttachment: voxelGlassDepthAttach,
+  }
+
+  const auxColorAttach: [GPURenderPassColorAttachment] = [
+    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
+  ]
+  const auxDepthAttach: GPURenderPassDepthStencilAttachment = {
+    view: null as unknown as GPUTextureView,
+    depthReadOnly: true,
+  }
+  const auxPassDesc: GPURenderPassDescriptor = {
+    label: 'hero-surface-aux',
+    colorAttachments: auxColorAttach,
+    depthStencilAttachment: auxDepthAttach,
+  }
+
+  const probeColorAttach: [GPURenderPassColorAttachment] = [
+    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
+  ]
+  const probePassDesc: GPURenderPassDescriptor = {
+    label: 'workbench-shader-probe',
+    colorAttachments: probeColorAttach,
+  }
+
+  const heroProbeColorAttach: [GPURenderPassColorAttachment] = [
+    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
+  ]
+  const heroProbePassDesc: GPURenderPassDescriptor = {
+    label: 'hero-shader-probe',
+    colorAttachments: heroProbeColorAttach,
+  }
+
+  // Pre-allocated catenary and froxel fog parameter blocks.
+  const catenarySunScratch: [number, number, number] = [0, 0, 0]
+  const catenaryAmbientScratch: [number, number, number] = [0, 0, 0]
+  const catenaryHazeScratch: [number, number, number] = [0, 0, 0]
+  const catenaryLightingScratch: MutableCatenaryLighting = {
+    sunDir: ZERO_V3,
+    sunColor: catenarySunScratch,
+    ambientColor: catenaryAmbientScratch,
+    hazeColor: catenaryHazeScratch,
+    hazeDensity: 0,
+    hazeNear: 360,
+    day: 1,
+    goldenLow: 0,
+    fadeStart: 1500,
+    maxDist: 2750,
+  }
+
+  const fSunColScratch: [number, number, number] = [0, 0, 0]
+  const fAmbSkyScratch: [number, number, number] = [0, 0, 0]
+  const fAmbGndScratch: [number, number, number] = [0, 0, 0]
+  const fAlbedoScratch: [number, number, number] = [0, 0, 0]
+  const froxelInjectTsScratch: GPUComputePassTimestampWrites = {
+    querySet: null as unknown as GPUQuerySet,
+    beginningOfPassWriteIndex: 16,
+  }
+  const froxelIntegrateTsScratch: GPUComputePassTimestampWrites = {
+    querySet: null as unknown as GPUQuerySet,
+    endOfPassWriteIndex: 17,
+  }
+  const froxelUpdateParamsScratch: MutableFroxelUpdateParams = {
+    view: null as unknown as View,
+    aspect: 1,
+    time: 0,
+    nearDist: 110,
+    maxDist: 6000,
+    baseDensity: 0,
+    heightDensity: 0,
+    heightBase: 0,
+    heightTop: 1200,
+    heightFalloff: 360,
+    noiseAmount: 0.12,
+    albedo: fAlbedoScratch,
+    extinctionScale: 1.0,
+    sunDir: ZERO_V3,
+    sunColor: fSunColScratch,
+    sunAnisotropy: 0.65,
+    sunVisibility: 1.0,
+    ambientSky: fAmbSkyScratch,
+    ambientGround: fAmbGndScratch,
+    temporalAlpha: 0.10,
+    dt: 0,
+    temporalJitter: true,
+    reset: false,
+    injectTimestampWrites: undefined,
+    integrateTimestampWrites: undefined,
+  }
+  const froxelApplyParamsScratch: MutableFroxelApplyParams = {
+    target: null as unknown as GPUTextureView,
+    format: sceneFormat,
+    depth: null as unknown as GPUTextureView,
+    farDepth: null,
+    viewportSize: ZERO_V3 as unknown as readonly [number, number],
+    skyWeight: 0,
+  }
+
+  const resultScratch: OverlayDrawResult = {
+    heroFrame: undefined,
+    drewPieces: false,
+    lastCatenaryActive: false,
+    froxelFogRan: false,
+    deferredFroxelSkyWeight: null,
+  }
+
+  const acquireEntry = (instance: HeroInstance, depth: number, dist: number): HeroEntry => {
+    const idx = heroEntriesScratch.length
+    let entry = heroEntryPool[idx]
+    if (!entry) {
+      entry = { instance, depth, dist }
+      heroEntryPool[idx] = entry
+    } else {
+      entry.instance = instance
+      entry.depth = depth
+      entry.dist = dist
+    }
+    heroEntriesScratch.push(entry)
+    return entry
+  }
+
+  const acquireOpaqueInstance = (idx: number, src: HeroInstance): HeroInstance => {
+    let slot = heroOpaqueOverridePool[idx]
+    if (!slot) {
+      slot = {
+        skin: src.skin,
+        worldMat: src.worldMat,
+        deform: src.deform,
+        deformScale: src.deformScale,
+        deformOrigin: src.deformOrigin,
+        live: src.live,
+        planes: src.planes,
+        sheetThickness: src.sheetThickness,
+        ejected: src.ejected,
+        hasEngineBay: src.hasEngineBay,
+        frontZ: src.frontZ,
+        frontNegative: src.frontNegative,
+        paintTint: src.paintTint,
+        paintMaterialId: src.paintMaterialId,
+        lampMask: src.lampMask,
+        glassCrack: src.glassCrack,
+        crackCenter: src.crackCenter,
+        heatGain: src.heatGain,
+        partMask: src.partMask,
+        opaqueGlass: true,
+        wrecked: src.wrecked,
+        strobes: src.strobes,
+        livery: src.livery,
+        liveryOn: src.liveryOn,
+        lamps: src.lamps,
+      }
+      heroOpaqueOverridePool[idx] = slot
+      return slot
+    }
+    return copyHeroInstanceOpaque(slot, src)
+  }
+
+  const drawCarplay = (
+    encoder: GPUCommandEncoder,
+    to: Offscreen,
+    v: View,
+    seconds: number,
+    taaActive: boolean,
+    overlayTemporal: OverlayTemporal,
+  ): void => {
+    getCarplayUnit()?.draw(
+      encoder,
+      to,
+      v,
+      seconds,
+      march.day,
+      Math.max(march.rain, march.cloud, 0.2 * march.fog),
+      farModel.depth,
+      taaActive ? march.velocityView : null,
+      overlayTemporal,
+    )
+  }
+
+  return {
+    overlayPasses,
+    get lastCatenaryActive() { return lastCatenaryActive },
+    resetStats() {
+      lastCatenaryActive = false
+      overlayPasses.passes = 0
+      overlayPasses.merged = 0
+      overlayPasses.mask = 0
+    },
+    draw(frameInput: OverlayFrameInput): OverlayDrawResult {
+      const {
+        encoder,
+        to,
+        view: v,
+        overlayTemporal,
+        seconds,
+        dt,
+        aspect,
+        flags,
+        indoors,
+        podiumActive,
+        podiumDarkroom,
+        studioDarkBackdrop,
+        isDebugOrPlain,
+        cameraCut,
+        taaActive,
+        taaReset,
+        upscaleActive,
+        upscaleMode,
+        fogLvl,
+        overcast,
+        goldenHaze,
+        twilight,
+        dayFade,
+        physSun,
+        skyLutActive,
+        skyExposure,
+        aerialStrength,
+        shownDirect,
+        shownLow,
+        lampPhases,
+        drawPeople,
+        catenaryWanted,
+        froxelFogActive,
+        timedBase,
+        timedPace,
+        streetMeshCars,
+        activeProbe,
+      } = frameInput
+
+      const heroRenderer = getHeroRenderer()
+      const heroVehicleMod = getHeroVehicleMod()
+      const falling = getFalling()
+      const carWheels = getCarWheels()
+      const shade = getShade()
+      const roadTracks = getRoadTracks()
+      const folk = getFolk()
+      const debris = getDebris()
+      const smoke = getSmoke()
+      const combat = getCombat()
+      const staff = getStaff()
+      const podiumRefl = getPodiumRefl()
+      const skyLut = getSkyLut()
+      const froxelFog = getFroxelFog()
+      const catenaryWires = getCatenaryWires()
+      const neighborhood = getNeighborhood()
+      const walkInSys = getWalkInSys()
+      const interiorSys = getInteriorSys()
+      const racing = getRacing()
+      const ph = getPlayHooks()
+      const shaderProbeGpu = getShaderProbeGpu()
+      const taaPass = getTaaPass()
+      const clock = getClock()
+      const eagerAll = getEagerAll()
+      const seenFirst = getSeenFirst()
+
+      let drewPieces = false
+      let froxelFogRan = false
+      let deferredFroxelSkyWeight: number | null = null
+
+      heroPiecesScratch.length = 0
+      if (heroRenderer && falling && !off.has('pieces') && !off.has('hero') && !indoors) {
+        const list = falling.list()
+        for (let i = 0; i < list.length; i++) {
+          const p = list[i]
+          if (p.hero && p.cell > 0) heroPiecesScratch.push(p)
+        }
+      }
+      const heroPieces = heroPiecesScratch
+      // Awake cars' worn pieces and sleeping street cars' poses, drawn by one path (#584).
+      let heroPosed: readonly HeroPosed[] = heroPieces
+      if (heroRenderer && !off.has('pieces') && !indoors && streetMeshCars.length) {
+        heroPosedScratch.length = 0
+        for (let i = 0; i < heroPieces.length; i++) heroPosedScratch.push(heroPieces[i])
+        for (let i = 0; i < streetMeshCars.length; i++) heroPosedScratch.push(streetMeshCars[i])
+        heroPosed = heroPosedScratch
+      }
+
+      // Update the tiered (64/128/256) HDR city environment reflection cubemap around the active hero vehicle (+1.2 m).
+      // Skipped completely in darkroom Studio Podium mode; rolls faces while driving and warms all 6 on the first
+      // frame, a cut, a weather change, a podium turntable swap, or a large probe origin jump (> 60 m). Switching
+      // between adjacent street cars lets the rolling schedule re-center without a 6-face cubemap frame spike.
+      let probeHero: HeroPosed | undefined
+      if (podiumHost && heroPieces.length > 1) {
+        probeHero = heroPieces[0]
+        let bestAbs = Math.abs(probeHero.pos[0])
+        for (let i = 1; i < heroPieces.length; i++) {
+          const ax = Math.abs(heroPieces[i].pos[0])
+          if (ax < bestAbs) { bestAbs = ax; probeHero = heroPieces[i] }
+        }
+      } else {
+        probeHero = heroPieces[0] ?? nearestPosed(streetMeshCars, v.eye)
+      }
+      let probeHeroJumped = false
+      if (probeHero !== undefined) {
+        const px = probeHero.pos[0], py = probeHero.pos[1], pz = probeHero.pos[2]
+        if (probeHero !== lastProbeHero) {
+          if (podiumHost || !Number.isFinite(lastProbePosX)) {
+            probeHeroJumped = true
+          } else {
+            const dx = px - lastProbePosX, dy = py - lastProbePosY, dz = pz - lastProbePosZ
+            probeHeroJumped = dx * dx + dy * dy + dz * dz > 600 * 600
+          }
+          lastProbeHero = probeHero
+        }
+        lastProbePosX = px; lastProbePosY = py; lastProbePosZ = pz
+      }
+      envProbeOptsScratch.cameraCut = cameraCut || taaReset || probeHeroJumped
+      envProbeOptsScratch.fog = fogLvl
+      envProbeOptsScratch.shadows = (flags & SHADOWS) !== 0
+      envProbeOptsScratch.podiumDarkroom = podiumDarkroom
+      const envProbeNow = probeHero !== undefined && !podiumDarkroom && !isDebugOrPlain && !off.has('envProbe')
+        ? march.updateEnvProbe(encoder, probeHero.pos, envProbeOptsScratch)
+        : null
+
+      const prepareHero = (
+        target: Offscreen,
+        camera: View,
+        temporal?: OverlayTemporal,
+        reflected = false,
+      ): HeroPrepResult | undefined => {
+        if (!heroRenderer || !heroVehicleMod || !heroPosed.length) return undefined
+        const { heroEyeDist, heroInstance, heroSubMeshInstances } = heroVehicleMod
+        const ox = Math.floor(camera.eye[0] / 64) * 64
+        const oy = Math.floor(camera.eye[1] / 64) * 64
+        const oz = Math.floor(camera.eye[2] / 64) * 64
+        heroOriginScratch[0] = ox; heroOriginScratch[1] = oy; heroOriginScratch[2] = oz
+        heroLocalEyeScratch[0] = camera.eye[0] - ox
+        heroLocalEyeScratch[1] = camera.eye[1] - oy
+        heroLocalEyeScratch[2] = camera.eye[2] - oz
+        heroLocalViewScratch.forward = camera.forward
+        heroLocalViewScratch.right = camera.right
+        heroLocalViewScratch.up = camera.up
+        heroLocalViewScratch.tanHalf = camera.tanHalf
+
+        const aspectLocal = target.size[0] / target.size[1]
+        const tanY = camera.tanHalf, tanX = tanY * aspectLocal
+        const fx = camera.forward[0], fy = camera.forward[1], fz = camera.forward[2]
+        const ux = camera.up[0], uy = camera.up[1], uz = camera.up[2]
+        const rx = camera.right[0], ry = camera.right[1], rz = camera.right[2]
+        const ex = camera.eye[0], ey = camera.eye[1], ez = camera.eye[2]
+        // The rider's own car shows its cabin assemblies from inside regardless of distance LOD (#584).
+        const riddenAt = ph?.alive.inside && ph.alive.riding !== null ? ph.alive.where(ph.alive.riding)?.at : undefined
+        heroEntriesScratch.length = 0
+        for (let i = 0; i < heroPosed.length; i++) {
+          const p = heroPosed[i]
+          const bs = p.born.size
+          const radius = Math.hypot(bs[0], bs[1], bs[2]) * p.cell
+          const dx = p.pos[0] - ex, dy = p.pos[1] - ey, dz = p.pos[2] - ez
+          const depth = dx * fx + dy * fy + dz * fz
+          const posDepth = depth > 0 ? depth : 0
+          const pad = radius * 2
+          if (depth + radius < NEAR || depth - radius > FAR
+              || Math.abs(dx * ux + dy * uy + dz * uz) > posDepth * tanY + pad
+              || Math.abs(dx * rx + dy * ry + dz * rz) > posDepth * tanX + pad) continue
+          // An intact car seen from outside at HERO_LOD1_DIST or more draws its coarse far exterior alone (#584);
+          // both calls get the same distance so the exterior and its sub-meshes agree.
+          const insideCabin = riddenAt !== undefined && Math.hypot(p.pos[0] - riddenAt[0], p.pos[1] - riddenAt[1], p.pos[2] - riddenAt[2]) < radius
+          const cameraDistCells = heroEyeDist(p, camera.eye)
+          const instance = heroInstance(p, heroOriginScratch, { cameraDistCells, insideCabin })
+          if (!instance) continue
+          acquireEntry(instance, depth, cameraDistCells)
+          // Independent sub-mesh buffers (cockpit, engine bay, bolt-ons) ride the same pose and depth (#584).
+          const subs = heroSubMeshInstances(p, heroOriginScratch, { eye: camera.eye, cameraDistCells, insideCabin })
+          for (let j = 0; j < subs.length; j++) acquireEntry(subs[j], depth, cameraDistCells)
+        }
+        if (!heroEntriesScratch.length) return undefined
+        heroEntriesScratch.sort(compareDepthDesc)
+        // Each hero with see-through glass costs two copies of the target and two passes (`recordHeroGlass`): with the
+        // street's cars drawn as meshes, only the nearest `heroGlassMax` keep it and the rest draw dark smoked panes.
+        // The same rule for an awake car and a sleeping one, so waking changes nothing (#584).
+        if (getStreetMeshOn()) {
+          let glassyCount = 0
+          for (let i = 0; i < heroEntriesScratch.length; i++) if (!heroEntriesScratch[i].instance.opaqueGlass) glassyCount++
+          if (glassyCount > HERO_GLASS_MAX) {
+            heroGlassyScratch.length = 0
+            for (let i = 0; i < heroEntriesScratch.length; i++) {
+              if (!heroEntriesScratch[i].instance.opaqueGlass) heroGlassyScratch.push(heroEntriesScratch[i])
+            }
+            heroGlassyScratch.sort(compareDistAsc)
+            heroGlassSkinSet.clear()
+            for (let i = 0; i < HERO_GLASS_MAX; i++) heroGlassSkinSet.add(heroGlassyScratch[i].instance.skin as unknown as object)
+            let overrideIdx = 0
+            for (let i = 0; i < heroEntriesScratch.length; i++) {
+              const inst = heroEntriesScratch[i].instance
+              if (!inst.opaqueGlass && !heroGlassSkinSet.has(inst.skin as unknown as object)) {
+                heroEntriesScratch[i].instance = acquireOpaqueInstance(overrideIdx++, inst)
+              }
+            }
+          }
+        }
+        heroFlatInstancesScratch.length = 0
+        heroGlassSkinsScratch.length = 0
+        for (let i = 0; i < heroEntriesScratch.length; i++) {
+          const inst = heroEntriesScratch[i].instance
+          heroFlatInstancesScratch.push(inst)
+          if (!inst.opaqueGlass) heroGlassSkinsScratch.push(inst.skin)
+        }
+        const prevView = temporal?.prevView
+        let prevVP: Float32Array | undefined
+        if (prevView) {
+          heroPrevLocalEyeScratch[0] = prevView.eye[0] - ox
+          heroPrevLocalEyeScratch[1] = prevView.eye[1] - oy
+          heroPrevLocalEyeScratch[2] = prevView.eye[2] - oz
+          heroPrevLocalViewScratch.forward = prevView.forward
+          heroPrevLocalViewScratch.right = prevView.right
+          heroPrevLocalViewScratch.up = prevView.up
+          heroPrevLocalViewScratch.tanHalf = prevView.tanHalf
+          prevVP = writeViewProjection(heroPrevVpScratch, heroPrevLocalViewScratch, temporal!.prevAspect, NEAR, FAR)
+        }
+
+        writeViewProjection(heroVpScratch, heroLocalViewScratch, aspectLocal, NEAR, FAR)
+        heroSunScratch[0] = march.sun.s[0]
+        heroSunScratch[1] = march.sun.s[1]
+        heroSunScratch[2] = march.sun.s[2]
+        heroSunScratch[3] = reflected ? 0 : 1
+        heroLocalLightOffsetScratch[0] = ox - Math.floor(v.eye[0] / SIDE) * SIDE
+        heroLocalLightOffsetScratch[1] = oy - Math.floor(v.eye[1] / SIDE) * SIDE
+        heroLocalLightOffsetScratch[2] = oz - Math.floor(v.eye[2] / SIDE) * SIDE
+        heroLightingScratch.globals = march.globals
+        heroLightingScratch.sunMap = march.sun.all
+        heroLightingScratch.localLights = march.localLights.buffer
+        heroLightingScratch.reflected = reflected
+
+        if (skyLutActive && skyLut) {
+          heroSkyScratch.lut = skyLut
+          heroSkyScratch.sun = physSun
+          heroSkyScratch.exposure = skyExposure
+          heroSkyScratch.blend = dayFade * (1 - 0.90 * overcast)
+          heroViewScratch.sky = heroSkyScratch
+        } else {
+          heroViewScratch.sky = undefined
+        }
+
+        if (envProbeNow) {
+          heroEnvProbeScratch.texture = envProbeNow.texture
+          heroEnvProbeScratch.sampler = envProbeNow.sampler
+          heroEnvProbeScratch.weight = 1
+          heroEnvProbeScratch.maxMip = envProbeNow.maxMip
+          heroEnvProbeScratch.exposureScale = 1
+          heroEnvProbeScratch.softboxGain = 1
+          heroViewScratch.envProbe = heroEnvProbeScratch
+        } else {
+          heroViewScratch.envProbe = undefined
+        }
+
+        heroViewScratch.lampPhases = lampPhases
+        heroViewScratch.sunColour = march.overlaySun
+        heroViewScratch.ambient = march.overlayAmbient
+        heroViewScratch.clipBelowY = reflected ? march.tubeLights.stageCenter[1] - oy : undefined
+        heroViewScratch.tubeLights = march.tubeLights.buffer
+        heroViewScratch.knobs = march.knobs.buffer
+
+        heroTargetScratch.width = target.size[0]
+        heroTargetScratch.height = target.size[1]
+        heroTargetScratch.format = target.format
+
+        heroTemporalScratch.ndcJitter = temporal?.ndcJitter ?? NDC_ZERO
+        heroTemporalScratch.writeVelocity = temporal?.writeVelocity ?? false
+        heroTemporalScratch.prevVP = prevVP
+        heroTemporalScratch.cameraCut = taaReset
+        heroTemporalScratch.main = !reflected
+
+        const heroFrame = heroRenderer.prepare(
+          heroViewScratch as unknown as HeroView,
+          heroTargetScratch as HeroTarget,
+          heroTemporalScratch as HeroTemporal,
+          heroFlatInstancesScratch,
+          falling?.debugView ?? 'beauty',
+        )
+        // Coarse far skins draw opaque glass (`opaqueGlass`): no behind-pane copy and no hero-glass pass for them.
+        heroPrepScratch.frame = heroFrame
+        return heroPrepScratch
+      }
+
+      const recordHeroGlass = (
+        enc: GPUCommandEncoder,
+        target: Offscreen,
+        prepared: HeroPrepResult,
+        reflected: boolean,
+      ): void => {
+        for (let index = 0; index < prepared.glassSkins.length; index++) {
+          const skin = prepared.glassSkins[index]
+          heroGlassSkinSet.clear()
+          heroGlassSkinSet.add(skin)
+          for (let si = 0; si < 2; si++) {
+            const side = HERO_GLASS_SIDES[si]
+            const copy = heroSceneCopy(enc, target, reflected, !reflected && activeProbe ? 2 * index + side - 1 : 0)
+            if (!reflected && taaActive) {
+              glassColorAttach2[0].view = target.color
+              glassColorAttach2[1].view = march.velocityView
+              glassPassDesc.colorAttachments = glassColorAttach2
+            } else {
+              glassColorAttach1[0].view = target.color
+              glassPassDesc.colorAttachments = glassColorAttach1
+            }
+            glassDepthAttach.view = target.depth
+            const pass = enc.beginRenderPass(glassPassDesc)
+            pass.setViewport(0, 0, target.size[0], target.size[1], 0, 1)
+            prepared.frame.recordGlass(pass, copy, heroGlassSkinSet as unknown as ReadonlySet<typeof skin>, side)
+            pass.end()
+          }
+        }
+      }
+
+      // Real-time planar wet-floor Studio Podium reflection (#630): render reflected vehicle (pieces + wheels) into a
+      // half-res HDR target with an exact det=+1 Y-mirrored camera BEFORE main overlay prepare(), then composite onto
+      // the wet concrete floor inside overlay-tbdr so the real car occludes its reflection cleanly.
+      let drawPodiumRefl = false
+      if (podiumActive && podiumRefl && falling && carWheels && !indoors && !off.has('pieces') && march.tubeLights.floorGloss > 0.2 && (falling.count > 0 || carWheels.count > 0 || heroPieces.length > 0)) {
+        const floorY = march.tubeLights.stageCenter[1]
+        if (v.eye[1] > floorY + 0.5) {
+          const reflView = podiumRefl.mirrorView(v, floorY)
+          const reflTarget = podiumRefl.acquireTarget(to.size, heroPieces.length > 0)
+          const rAx = Math.floor(reflView.eye[0] / 64) * 64
+          const rAy = Math.floor(reflView.eye[1] / 64) * 64
+          const rAz = Math.floor(reflView.eye[2] / 64) * 64
+          march.tubeLights.upload(rAx, rAy, rAz)
+          const rw = !off.has('wheels') && carWheels.prepare(reflTarget, reflView, undefined, false)
+          const rp = falling.prepare(reflTarget, reflView, march.sun.s, (flags & MIRRORS) !== 0, undefined, undefined, undefined, false)
+          const reflected = prepareHero(reflTarget, reflView, undefined, true)
+          if (rw || rp || reflected) {
+            const reflEnc = device.createCommandEncoder({ label: 'podium-refl' })
+            reflColorAttach[0].view = reflTarget.color
+            reflDepthAttach.view = reflTarget.depth
+            const rpass = reflEnc.beginRenderPass(reflPassDesc)
+            rpass.setViewport(0, 0, reflTarget.size[0], reflTarget.size[1], 0, 1)
+            rpass.setScissorRect(0, 0, reflTarget.size[0], reflTarget.size[1])
+            if (rw) carWheels.record(rpass)
+            if (rp) falling.record(rpass)
+            reflected?.frame.recordOpaque(rpass)
+            if (rp) falling.recordGlass(rpass)
+            rpass.end()
+            if (reflected) recordHeroGlass(reflEnc, reflTarget, reflected, true)
+            device.queue.submit([reflEnc.finish()])
+            reflected?.frame.submitted()
+            drawPodiumRefl = podiumRefl.prepareComposite(
+              to.size,
+              v,
+              march.tubeLights.stageCenter,
+              march.tubeLights.fadeRadius,
+              march.tubeLights.floorGloss,
+              march.tubeLights.darkBackdrop,
+              overlayTemporal,
+              march.knobs.values.podiumReflGain,
+              march.knobs.values.podiumReflBlur,
+            )
+          }
+          // Restore main camera's anchor-relative tube lights before the main encoder submits.
+          march.tubeLights.upload(Math.floor(v.eye[0] / 64) * 64, Math.floor(v.eye[1] / 64) * 64, Math.floor(v.eye[2] / 64) * 64)
+        }
+      }
+
+      // Shared TBDR overlay pass (#165): run all CPU prep, queue.writeBuffer uploads, and crumbs-compute BEFORE
+      // beginning ONE shared GPURenderPassEncoder over (to.color, to.depth) (plus velocityView when TSR is active).
+      const shadeLight = Math.max(march.day, march.tubeLights.active ? 0.94 : 0.52)
+      const drawShade = Boolean(shade && ph && !indoors && !off.has('under') && (ph.alive.things.length > 0 || ph.alive.chunks().length > 0) && shade.prepare(to, v, ph.shades(), ph.groundUnder, shadeLight, march.sun.s, overlayTemporal, march.knobs.values.contactShadowStrength, march.knobs.values.scorchGain))
+      const drawTracks = Boolean(roadTracks && ph && !indoors && !off.has('under') && roadTracks.prepare(to, v, ph.groundUnder, overlayTemporal))
+      const drawWheels = Boolean(carWheels && !indoors && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal))
+      const drawPieces = Boolean(falling && !off.has('pieces') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal))
+      const mainHero = prepareHero(to, v, overlayTemporal)
+      const heroFrame = mainHero?.frame
+      const drawSigns = !podiumActive && !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)
+      const drawWalkInSigns = !podiumActive && !indoors && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
+      const drawInteriorSigns = !podiumActive && !off.has('signs') && (interiorSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
+      let drawCrumbs = false
+      if (debris && (seenFirst > 0 || eagerAll) && !indoors && !off.has('crumbs')) {
+        // (crumbs and sparks bounce off what the picture shows, #166)
+        debris.setDepthSource(off.has('crumbdepth') ? null : to.depth)
+        debris.defer(overlayTemporal)
+        debris.draw(encoder, to, v, overlayTemporal)
+        drawCrumbs = debris.ready
+      }
+      const drawTubes = !indoors && march.tubeLights.prepare(to.size, v, overlayTemporal)
+      // A race's checkpoint beacons (#704): added light, depth-tested against the world, no depth written.
+      const drawBeacons = !indoors && !off.has('beacons') && (racing?.prepareBeacons(to, v, overlayTemporal) ?? false)
+      // Analytic overhead catenary wires (#836): thin screen-space AA ribbons in linear HDR before froxel fog & TAA.
+      let drawWires = false
+      if (catenaryWanted && catenaryWires && catenaryWires.count > 0) {
+        const sunC = march.overlaySun
+        const ambC = march.overlayAmbient
+        const horC = march.overlayHorizon
+        const fogC = march.overlayFogTint
+        const fogMix = Math.min(1, fogLvl * 1.15 + march.rain * 0.55 + march.cloud * 0.35)
+        const gMix = goldenHaze * (1 - fogMix)
+        // Ground distant wire haze in shaded ambient + damped horizon/fog so wires never glow brighter than shadowed streets behind them (`froxelFog` also runs after `overlay-tbdr`).
+        const hScale = 0.24 + 0.20 * fogMix
+        catenaryHazeScratch[0] = ambC[0] * 0.32 + (horC[0] + (fogC[0] - horC[0]) * fogMix) * hScale + gMix * 0.14
+        catenaryHazeScratch[1] = ambC[1] * 0.32 + (horC[1] + (fogC[1] - horC[1]) * fogMix) * hScale + gMix * 0.07
+        catenaryHazeScratch[2] = ambC[2] * 0.32 + (horC[2] + (fogC[2] - horC[2]) * fogMix) * hScale - gMix * 0.03
+        const hazeNear = fogLvl > 0.45 ? 240 : 360
+        const hazeDensity = 0.00007 * aerialStrength + gMix * 0.00010 + fogLvl * 0.00042 + march.rain * 0.00022
+        catenarySunScratch[0] = sunC[0]; catenarySunScratch[1] = sunC[1]; catenarySunScratch[2] = sunC[2]
+        catenaryAmbientScratch[0] = ambC[0]; catenaryAmbientScratch[1] = ambC[1]; catenaryAmbientScratch[2] = ambC[2]
+        catenaryLightingScratch.sunDir = march.sun.s
+        catenaryLightingScratch.hazeDensity = hazeDensity
+        catenaryLightingScratch.hazeNear = hazeNear
+        catenaryLightingScratch.day = march.day
+        catenaryLightingScratch.goldenLow = shownLow * march.day * shownDirect * (1 - fogMix * 0.85)
+        catenaryLightingScratch.fadeStart = phone ? 1100 : 1500
+        catenaryLightingScratch.maxDist = phone ? 1900 : 2750
+        drawWires = catenaryWires.prepare(to, v, catenaryLightingScratch as CatenaryLighting, farModel.depth, overlayTemporal)
+      }
+      lastCatenaryActive = drawWires
+      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0)
+      overlayPasses.mask = overlayMask
+      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0)
+      overlayPasses.passes = (overlayMask ? 1 : 0) + 2 * (mainHero?.glassSkins.length ?? 0) + (mainHero && drawPieces ? 1 : 0) + (mainHero && taaActive ? 1 : 0)
+      if (overlayMask) {
+        if (indoors) {
+          // Clear street-level world glass panes so exterior buildings never tint interior walls or NPCs via behindPane().
+          clearPanesColorAttach[0].view = march.panes(to.allocSize ?? to.size)
+          encoder.beginRenderPass(clearPanesPassDesc).end()
+        }
+        paceRan(PACE_GPU_PIECES_HERO)
+        if (taaActive) {
+          tbdrColorAttach2[0].view = to.color
+          tbdrColorAttach2[1].view = march.velocityView
+          tbdrPassDesc.colorAttachments = tbdrColorAttach2
+        } else {
+          tbdrColorAttach1[0].view = to.color
+          tbdrPassDesc.colorAttachments = tbdrColorAttach1
+        }
+        tbdrDepthAttach.view = to.depth
+        // Indoors, the exterior street backdrop was rendered at ground level into to.color; clear depth so the room
+        // geometry at y = 420 m always renders cleanly over it and reveals the street only through storefront glass.
+        tbdrDepthAttach.depthLoadOp = indoors ? 'clear' : 'load'
+        const pass = encoder.beginRenderPass(tbdrPassDesc)
+        pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+        pass.setScissorRect(0, 0, to.size[0], to.size[1])
+        if (drawPodiumRefl && podiumRefl) podiumRefl.recordComposite(pass)
+        if (drawShade && shade) shade.record(pass)
+        if (drawTracks && roadTracks) roadTracks.record(pass)
+        if (drawWheels && carWheels) carWheels.record(pass)
+        if (drawPieces && falling) { falling.record(pass); drewPieces = true }
+        heroFrame?.recordOpaque(pass)
+        if (drawSigns && neighborhood) neighborhood.recordSigns(pass)
+        if (drawWalkInSigns && walkInSys) walkInSys.recordSigns(pass)
+        if (drawInteriorSigns && interiorSys) interiorSys.recordSigns(pass)
+        if (drawPeople && folk) folk.record(pass)
+        if (drawWires && catenaryWires) catenaryWires.record(pass)
+        if (drawCrumbs && debris) debris.record(pass)
+        if (drawTubes) march.tubeLights.record(pass)
+        if (drawBeacons) racing?.recordBeacons(pass)
+        // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
+        if (!mainHero && drawPieces && falling) falling.recordGlass(pass)
+        pass.end()
+        if (mainHero) {
+          if (!off.has('carplay')) drawCarplay(encoder, to, v, seconds, taaActive, overlayTemporal)
+          recordHeroGlass(encoder, to, mainHero, false)
+          if (drawPieces && falling) {
+            if (taaActive) {
+              voxelGlassColorAttach2[0].view = to.color
+              voxelGlassColorAttach2[1].view = march.velocityView
+              voxelGlassPassDesc.colorAttachments = voxelGlassColorAttach2
+            } else {
+              voxelGlassColorAttach1[0].view = to.color
+              voxelGlassPassDesc.colorAttachments = voxelGlassColorAttach1
+            }
+            voxelGlassDepthAttach.view = to.depth
+            const glass = encoder.beginRenderPass(voxelGlassPassDesc)
+            glass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+            falling.recordGlass(glass)
+            glass.end()
+          }
+          if (taaActive) {
+            auxColorAttach[0].view = march.surfaceAuxView
+            auxDepthAttach.view = to.depth
+            const aux = encoder.beginRenderPass(auxPassDesc)
+            aux.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+            mainHero.frame.recordAux(aux)
+            aux.end()
+          }
+        }
+        // On-demand scissored workbench shader probe pass reading final `to.depth` explicitly so occluded interior faces
+        // can never overwrite frontmost visible surface samples regardless of driver early-Z behavior (#584).
+        if (activeProbe && shaderProbeGpu && (drawShade || drawPieces || heroFrame)) {
+          probeColorAttach[0].view = to.color
+          const probePass = encoder.beginRenderPass(probePassDesc)
+          probePass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+          probePass.setScissorRect(activeProbe.scissor[0], activeProbe.scissor[1], activeProbe.scissor[2], activeProbe.scissor[3])
+          if (drawShade && shade) shade.probe(probePass, shaderProbeGpu.queryBuffer, shaderProbeGpu.outBuffer, to.depth)
+          if (drawPieces && falling) {
+            falling.probeSolid(probePass, shaderProbeGpu.queryBuffer, shaderProbeGpu.outBuffer, to.depth)
+            falling.probeGlass(probePass, shaderProbeGpu.queryBuffer, shaderProbeGpu.outBuffer, to.depth)
+          }
+          probePass.end()
+          if (heroFrame) {
+            heroProbeColorAttach[0].view = march.surfaceAuxView
+            const heroProbe = encoder.beginRenderPass(heroProbePassDesc)
+            heroProbe.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+            heroFrame.recordProbe(heroProbe, shaderProbeGpu, to.depth, activeProbe.scissor)
+            heroProbe.end()
+          }
+        }
+      }
+      if (!mainHero && !indoors && !off.has('pieces') && !off.has('carplay')) {
+        drawCarplay(encoder, to, v, seconds, taaActive, overlayTemporal)
+      }
+      if (smoke) {
+        smoke.billowsEnabled = billowsAsked && !off.has('billows')
+        // Smoke, steam and flames are effects, not surfaces: the material, normal and other debug views leave them out (#584).
+        if (falling) {
+          if (!indoors && !off.has('puffs') && falling.debugView === 'beauty') smoke.draw(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
+        } else if (!indoors && !off.has('puffs')) {
+          smoke.draw(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
+        }
+      }
+      if (combat && !off.has('combat')) combat.draw(encoder, to, v, seconds)
+
+      // 6. 3D Froxel Volumetric Fog & Clear-Day Golden-Hour Haze (composited onto linear HDR BEFORE TAA & bloom).
+      if (froxelFogActive && froxelFog && !studioDarkBackdrop) {
+        march.localLights.feedFroxel(froxelFog, 64)
+        const cloudMist = Math.max(0, march.cloud - 0.15)
+        const weatherBlend = Math.min(1, fogLvl * 2.5 + march.rain * 2.0 + cloudMist * 2.0)
+        const clearGolden = goldenHaze * (1 - weatherBlend)
+        const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) + march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.000032
+        const heightDens = fogLvl * (0.0049 + 0.0048 * fogLvl) + march.rain * 0.0014 + cloudMist * 0.00045 + clearGolden * 0.00014
+        // Push fog onset past the immediate foreground (13 m in dense coastal fog, 19 m in light mist, 16 m in golden haze) so the
+        // hero vehicle stays razor-crisp while mid-ground SF city blocks dissolve smoothly into atmospheric depth.
+        const nearDist = fogLvl > 0.45 ? Math.round(190 - 65 * Math.min(1, (fogLvl - 0.45) / 0.45)) : (fogLvl > 0.05 ? 190 : (clearGolden > 0.04 ? 160 : 110))
+        const wNoise = fogLvl > 0.05 ? 0.65 : (march.rain > 0.05 ? 0.52 : (weatherBlend > 0.05 ? 0.32 : 0.12))
+        // froxel-fog.ts multiplies ambientSky/ambientGround by INV_4PI (1 / 12.566): the day's ambient is scaled by 4*PI
+        // for cool coastal mist, while night fog stays moody, dark navy (unscaled). Day and night were switched at
+        // day = 0.03, a step of about x17 (#407): they are now blended through twilight, the ambient geometrically so
+        // that each moment of dawn is the same small ratio brighter than the one before.
+        const fogDayT = Math.max(0, Math.min(1, twilight / 0.5))
+        const fogDayBlend = fogDayT * fogDayT * (3 - 2 * fogDayT)
+        const sunVis = Math.max(0, (1.0 - fogLvl * 0.85) * (1.0 - march.rain * 0.55) * (1.0 - march.cloud * 0.35))
+        const sunAniso = (0.65 - 0.12 * clearGolden) * (1.0 - fogLvl) + 0.25 * fogLvl
+        const sunMul = march.day * shownDirect * (1.0 - fogLvl * 0.65) * (1.0 - march.rain * 0.45) * (1.0 - march.cloud * 0.30)
+        const lowMix = shownLow * (1.0 - fogLvl * 0.85)
+        const daySunR = ((3.4 + 1.55 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.84 * fogLvl) * sunMul
+        const daySunG = ((3.4 - 0.55 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.88 * fogLvl) * sunMul
+        const daySunB = ((3.4 - 1.85 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.95 * fogLvl) * sunMul
+        const nightSunR = 0.055 * march.moon.light
+        const nightSunG = 0.075 * march.moon.light
+        const nightSunB = 0.13 * march.moon.light
+        fSunColScratch[0] = nightSunR + (daySunR - nightSunR) * fogDayBlend
+        fSunColScratch[1] = nightSunG + (daySunG - nightSunG) * fogDayBlend
+        fSunColScratch[2] = nightSunB + (daySunB - nightSunB) * fogDayBlend
+        const dayLit = 0.16 + 0.84 * twilight
+        const rainDim = 1.0 - 0.24 * march.rain
+        // Clear golden-hour air ambient in-scatter stays warm-neutral (B/R <= 1.0) so distant shaded roads
+        // never accumulate a blue haze cast when looking away from the low sun (#810).
+        const coolSkyR = (0.66 * (1.0 - fogLvl) + 0.84 * fogLvl) * dayLit * rainDim * FOUR_PI * (1 - 0.16 * clearGolden)
+        const coolSkyG = (0.72 * (1.0 - fogLvl) + 0.88 * fogLvl) * dayLit * rainDim * FOUR_PI * (1 - 0.24 * clearGolden)
+        const coolSkyB = (0.80 * (1.0 - fogLvl) + 0.95 * fogLvl) * dayLit * rainDim * FOUR_PI * (1 - 0.34 * clearGolden)
+        fAmbSkyScratch[0] = froxelGeoLerp(0.09, coolSkyR, fogDayT)
+        fAmbSkyScratch[1] = froxelGeoLerp(0.12, coolSkyG, fogDayT)
+        fAmbSkyScratch[2] = froxelGeoLerp(0.21, coolSkyB, fogDayT)
+        fAmbGndScratch[0] = froxelGeoLerp(0.08, coolSkyR * (0.78 + 0.35 * clearGolden), fogDayT)
+        fAmbGndScratch[1] = froxelGeoLerp(0.09, coolSkyG * (0.79 + 0.18 * clearGolden), fogDayT)
+        fAmbGndScratch[2] = froxelGeoLerp(0.13, coolSkyB * (0.81 - 0.14 * clearGolden), fogDayT)
+        fAlbedoScratch[0] = 0.92 + 0.08 * clearGolden
+        fAlbedoScratch[1] = 0.94 - 0.02 * clearGolden
+        fAlbedoScratch[2] = 0.97 - 0.18 * clearGolden
+        const fogSkyWeight = Math.min(1, Math.max(0, fogLvl * 1.15 + march.rain * 0.65 + cloudMist * 0.45))
+        // Quality step `fogHalfRate` (res-governor.ts): the volume is refreshed every other frame and composited every
+        // frame; its temporal blend carries the frame between (a reset always refreshes).
+        const froxelFogNeedsReset = getFroxelFogNeedsReset()
+        const fogRefresh = froxelFogNeedsReset || taaReset || !shedding('fogHalfRate') || fogCarried >= 1
+        if (!fogRefresh) { fogCarried++; fogCarriedDt += dt }
+        if (fogRefresh) {
+          froxelUpdateParamsScratch.view = v
+          froxelUpdateParamsScratch.aspect = aspect
+          froxelUpdateParamsScratch.time = seconds
+          froxelUpdateParamsScratch.nearDist = nearDist
+          froxelUpdateParamsScratch.maxDist = 6000
+          froxelUpdateParamsScratch.baseDensity = baseDens
+          froxelUpdateParamsScratch.heightDensity = heightDens
+          froxelUpdateParamsScratch.heightBase = 0
+          froxelUpdateParamsScratch.heightTop = fogLvl < 0.05 && clearGolden > 0.04 ? 1050 : 1200
+          froxelUpdateParamsScratch.heightFalloff = fogLvl < 0.05 && clearGolden > 0.04 ? 300 : 360
+          froxelUpdateParamsScratch.noiseAmount = wNoise
+          froxelUpdateParamsScratch.extinctionScale = 1.0
+          froxelUpdateParamsScratch.sunDir = march.sun.s
+          froxelUpdateParamsScratch.sunAnisotropy = sunAniso
+          froxelUpdateParamsScratch.sunVisibility = sunVis
+          froxelUpdateParamsScratch.temporalAlpha = 0.10
+          froxelUpdateParamsScratch.dt = dt + fogCarriedDt
+          froxelUpdateParamsScratch.temporalJitter = true
+          froxelUpdateParamsScratch.reset = taaReset || froxelFogNeedsReset
+          if ((timedBase || timedPace) && clock) {
+            froxelInjectTsScratch.querySet = clock.set
+            froxelIntegrateTsScratch.querySet = clock.set
+            froxelUpdateParamsScratch.injectTimestampWrites = froxelInjectTsScratch
+            froxelUpdateParamsScratch.integrateTimestampWrites = froxelIntegrateTsScratch
+          } else {
+            froxelUpdateParamsScratch.injectTimestampWrites = undefined
+            froxelUpdateParamsScratch.integrateTimestampWrites = undefined
+          }
+          march.updateFroxelFog(
+            encoder,
+            froxelUpdateParamsScratch as Omit<FroxelFogUpdateParams, 'orographic'> & { orographic?: FroxelOrographicParams },
+          )
+          setFroxelFogNeedsReset(false)
+          fogCarried = 0
+          fogCarriedDt = 0
+        }
+        // In 1:1 TSR Native with depth history + surfaceAux, composite froxel fog onto TSR's post-remodulate output
+        // so TSR accumulates clean albedo-demodulated irradiance even while volumetric fog is active.
+        const deferFroxelAfterTaa = upscaleActive && !!taaPass && upscaleMode === 'tsr' && to.size[0] === canvas.width && to.size[1] === canvas.height && Boolean(march.vis0View && march.vis1View && march.surfaceAuxView) && taaPass.stats().depthHistory && !activeProbe
+        if (deferFroxelAfterTaa) {
+          deferredFroxelSkyWeight = fogSkyWeight
+        } else {
+          froxelApplyParamsScratch.target = to.color
+          froxelApplyParamsScratch.format = sceneFormat
+          froxelApplyParamsScratch.depth = to.depth
+          froxelApplyParamsScratch.farDepth = farModel.depth
+          froxelApplyParamsScratch.viewportSize = to.size
+          froxelApplyParamsScratch.skyWeight = fogSkyWeight
+          froxelFog.apply(encoder, froxelApplyParamsScratch as FroxelFogApplyParams)
+        }
+        // (Timed only when refreshed: a carried frame writes no froxel stamps.)
+        froxelFogRan = fogRefresh
+      }
+
+      // What the engine's plugins draw (plugins.ts `passes`): after the world and whoever is in it, before the wand's marker.
+      if (!podiumActive) pluginDraws.draw(encoder, to, v, seconds)
+      staff?.draw(encoder, to, v, seconds)
+      if (activeProbe && shaderProbeGpu) {
+        shaderProbeGpu.captureHdr(encoder, to.color)
+        shaderProbeGpu.copyForReadback(encoder)
+      }
+
+      resultScratch.heroFrame = heroFrame
+      resultScratch.drewPieces = drewPieces
+      resultScratch.lastCatenaryActive = lastCatenaryActive
+      resultScratch.froxelFogRan = froxelFogRan
+      resultScratch.deferredFroxelSkyWeight = deferredFroxelSkyWeight
+      return resultScratch
+    },
+  }
+}

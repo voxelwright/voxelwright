@@ -62,7 +62,7 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   `noFallthroughCasesInSwitch`. `allowJs` is on but `checkJs` is not, and no file has `// @ts-check`, so
   **no `.mjs` file is type-checked**: not `engine/world.mjs` (the multiplayer host, 1,859 lines), not
   `engine/rules/*.mjs`, not `serve.mjs` or `engine/test/*.mjs` even though `include` names them.
-- **Escape hatches in `engine/page`:** 118 `as unknown as`, 20 `as never` (19 in `main.ts`), no `as any`, 9
+- **Escape hatches in `engine/page`:** 118 `as unknown as`, 20 `as never` (19 in `main.ts`, now split under `main/`), no `as any`, 9
   `: any` (all in `models.ts`), no `@ts-ignore`; 42 `.catch(() => {})`; 123 `Math.random()` calls.
 - **Worker messages.** `mover.ts` `AskFields` is one interface of about 30 optional fields (`blast?`, `tick?`,
   `cleave?`, `spawn?`, ...). Since #398 `Ask` lets through at most one primary of them (`blast`, `release`,
@@ -73,7 +73,7 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
 - **When a core call fails.** `worker.ts` and `mover.ts` catch around every call and post `{ failed }`.
   `world.ts` `hire` answers a failed sector worker by backing off that column and replacing the worker (and
   stops handing new workers its other `core` URL after three failures); makers lost to `onerror` one after another
-  are hired again 0, 1, 2, 4 ... 30 s later. A mover that fails marks itself dead and closes; `main.ts` replaces it on
+  are hired again 0, 1, 2, 4 ... 30 s later. A mover that fails marks itself dead and closes; `main/physics-bridge.ts` replaces it on
   every failure (`loseMover`), at once and then, while none takes a clean step, 1, 2, 4 ... 30 s later, as it does a
   shadow (`worker-recovery.ts` `rehireDelay`, #398).
   `world.mjs` is fail-stop: `fail` sets `stopped` and rethrows, and `serve.mjs` logs "the world stopped".

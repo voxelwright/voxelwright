@@ -57,7 +57,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
    `1 / (2^EV100 × 1.2)`. *Broken:* each pass gets its own multiplier; the sky drifts from the ground it lights,
    fog glows brighter than the sky behind it, GI outshines direct light after a tweak, and bloom thresholds stop
    meaning anything. *Spot:* a new bare constant multiplying radiance (`* 7.2`, `* 3.6`, `* 10.5`) or a second
-   exposure (`skyExposure` now shares `DEFAULT_SKY_EXPOSURE = 1.12` across `march.ts` and `main.ts`). *Does not apply:* we need not adopt lux; a fixed exposure makes
+   exposure (`skyExposure` now shares `DEFAULT_SKY_EXPOSURE = 1.12` across `march.ts` and `main/frame-scene.ts`). *Does not apply:* we need not adopt lux; a fixed exposure makes
    relative scales enough. Adding auto-exposure would change that, because absolute values then decide what is
    seen.
 
@@ -127,7 +127,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
 
 9. **One sun, one moon, one direction.** The direction that lights, shadows, scatters in fog and paints the sky's
    bright spot must be the same vector, or the scene contradicts itself. *Broken:* holding the march's sun at y ≥ 0.06
-   while the sky's sets sends shadows away from the glow (`main.ts` `lightBy` now fades the sun's own light, `direct`,
+   while the sky's sets sends shadows away from the glow (`main/atmosphere.ts` `lightBy` now fades the sun's own light, `direct`,
    to zero over `rawSun.y` in `[0, 0.06]`, while `day`, the sky's share of the day, keeps its pace through twilight).
    *Spot:* two copies (`sun`, `rawSun`) feeding different passes without fading direct light before the hold takes over. *Does not
    apply:* a deliberate artistic hold, if the sky is held the same way.
@@ -193,7 +193,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
 ## Review rubric
 
 This rubric is a floor, not the list of what to look for. Reviewers handed a list in batch 1 found fewer defects
-than those who read the code freely (#304, status of 2026-12-01: 8 to 10 against 13 and 14). Read the whole pass and its caller in `main.ts` first, then check at least:
+than those who read the code freely (#304, status of 2026-12-01: 8 to 10 against 13 and 14). Read the whole pass and its caller in `main/` (`frame-scene.ts`, `frame-overlays.ts`, `pipelines.ts`) first, then check at least:
 
 1. **Scale and units.** Convert every constant you cite into cells, metres, linear radiance or pixels. Which preset,
    tier and switch does the code run under?

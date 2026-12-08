@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import * as steerMod from '../page/steer.ts'
 import { createGovernor } from '../page/res-governor.ts'
@@ -36,7 +36,14 @@ const wasmBytes = readFileSync(wasmPath)
 // Read as text for the parts of D2, D11, D12, D14 and D16 that live in main.ts and are not yet driven in a page (#330): a
 // ragdoll pending as the mover is lost needs people struck, the shadow a shared world, the rewind's pose a moving body
 // read between steps, and recore a second core. The PR says which. Everything else is run, here or in the page.
-const mainSource = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
+const mainPageDir = new URL('../page/main/', import.meta.url)
+const readMain = (rel) => readFileSync(new URL(rel, new URL('../page/', import.meta.url)), 'utf8')
+const mainModules = ['main.ts', ...readdirSync(mainPageDir).filter((f) => f.endsWith('.ts')).sort().map((f) => `main/${f}`)].map((rel) => ({ rel, src: readMain(rel) }))
+const localUiSource = readMain('main/local-ui.ts')
+const tier2Source = readMain('main/tier2.ts')
+const physicsBridgeSource = readMain('main/physics-bridge.ts')
+const combatSpellsSource = readMain('main/combat-spells.ts')
+const toolsApiSource = readMain('main/tools-api.ts')
 
 const sha = (buf) => createHash('sha256').update(buf).digest('hex')
 const makeBayPack = (x0 = 0, z0 = 0) => {
@@ -302,8 +309,21 @@ await check('D2: non-step mover replies never masquerade as step; bare { edit } 
 
     // The page's side is run in the page too (frame-worker-page.mjs case 5), but that case does not fail on the base
     // (aa8cb36d), so it is also read here: an ignite sets no `ticking`, and reset() clears `tickSentAt`.
-    assert.ok(!/ticking\s*=\s*true[^\n;]*[\n;]\s*mover\.postMessage\(\{\s*ignite/.test(mainSource), 'main.ts must not set ticking = true for ignite')
-    assert.ok(mainSource.includes('ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0)'), 'main.ts reset() clears tickSentAt = 0')
+    for (const { rel, src } of mainModules) {
+      assert.ok(!/(?:ticking\s*=\s*true|setTicking\(true\))[^\n;]*[\n;]\s*mover\.postMessage\(\{\s*ignite/.test(src), `${rel} must not set ticking = true for ignite`)
+    }
+    const resetBlock = localUiSource.slice(localUiSource.indexOf('const reset ='), localUiSource.indexOf('const moverLost ='))
+    assert.ok(
+      resetBlock.includes('setTicking(false)') && resetBlock.includes('setTickSentAt(0)') && resetBlock.includes('setOwed(0)') && resetBlock.includes('setFlames(new Float32Array(0))'),
+      'local-ui.ts reset() clears ticking, tickSentAt, owed, and flames',
+    )
+    assert.ok(
+      tier2Source.includes('setTicking: (v) => { slots.ticking = v }')
+        && tier2Source.includes('setTickSentAt: (v) => { slots.tickSentAt = v }')
+        && tier2Source.includes('setOwed: (v) => { moverBridge.owed = v }')
+        && tier2Source.includes('setFlames: (v) => { slots.flames = v }'),
+      'tier2.ts wires reset() setters to slots.ticking, slots.tickSentAt, moverBridge.owed, and slots.flames',
+    )
   } finally {
     w.restoreFetch()
   }
@@ -399,7 +419,7 @@ await check('D3: bay.ts ground() post-evict honors free() and deferred bay_drop 
 // ── D4: mover.ts serializes onmessage FIFO so { forget: true } never wipes later spawns ──────
 await check('D4: mover.ts FIFO queue prevents { forget: true } from reordering behind later { bay }/{ spawn }', async () => {
   const res = runFreshWorkerProbe(`
-    import { readFileSync } from 'node:fs'
+    import { readdirSync, readFileSync } from 'node:fs'
     const wasmBytes = readFileSync('./page/core.wasm')
     const listeners = []
     const posted = []
@@ -522,7 +542,7 @@ const treeWords = (n) => {
 // ── F4: { forget } still waits for a jump's tiles, so what a reset spawns after it stands on loaded ground ──
 await check('F4: mover.ts { forget } waits for the tiles of a jump before later asks run', async () => {
   const res = runFreshWorkerProbe(`
-    import { readFileSync } from 'node:fs'
+    import { readdirSync, readFileSync } from 'node:fs'
     const wasmBytes = readFileSync('./page/core.wasm')
     const listeners = []
     const posted = []
@@ -788,8 +808,8 @@ await check('D11: mover.ts catch replies ragdoll: 0 on failure and main.ts mover
     assert.ok(await waitFor(() => w.posted.some((m) => m.failed)), 'ragdoll catch posted failed reply')
     const ans = w.posted.find((m) => m.failed)
     assert.equal(ans.ragdoll, 0, `failed ragdoll ask must echo ragdoll: 0 (got ${ans.ragdoll})`)
-    assert.ok(mainSource.includes('ragdolls.clear(); limp.clear(); wheelsOff.clear()'), 'moverLost clears ragdolls/limp/wheelsOff')
-    assert.ok((mainSource.match(/ragdollMade\.splice\(0\)/g) ?? []).length >= 2, 'both reset() and moverLost() drain ragdollMade')
+    assert.ok(localUiSource.includes('ragdolls.clear(); limp.clear(); wheelsOff.clear()'), 'moverLost clears ragdolls/limp/wheelsOff')
+    assert.ok((localUiSource.match(/ragdollMade\.splice\(0\)/g) ?? []).length >= 2, 'both reset() and moverLost() drain ragdollMade')
   } finally {
     w.restoreFetch()
   }
@@ -823,7 +843,7 @@ await check('D12: person.ts walk(false) resets waiting and main.ts handles shado
     sent.length = 0
     me.frame(1 / 60)
     assert.equal(sent.filter((a) => a.walk && a.tick !== undefined).length, 1, 'after walk(false)->walk(true), waiting is cleared and steps resume')
-    assert.ok(mainSource.includes('loseShadow(') && mainSource.includes('silent(shadow) > moverPatience'), 'main.ts watches and recovers shadow worker')
+    assert.ok(physicsBridgeSource.includes('loseShadow(') && physicsBridgeSource.includes('silent(shadow) > moverPatience'), 'physics-bridge.ts watches and recovers shadow worker')
   } finally {
     globalThis.matchMedia = origMatch
   }
@@ -852,7 +872,7 @@ await check('D14: extrapolatePose clamps k<=2 & took>=4ms and rewind.record uses
   assert.equal(toldMod.extrapolatePose([0, 0, 0], [0, 0, 0, 1], [1, 0, 0], [0, 0, 0, 1], 0.1, 0.005, outPos, outRot), true)
   assert.ok(Math.abs(outPos[0] - (1 + toldMod.AHEAD_K_MOST)) < 1e-6, `position clamped to k=${toldMod.AHEAD_K_MOST} (got x=${outPos[0]})`)
   assert.equal(toldMod.AHEAD_MIN_TOOK, 4e-3)
-  assert.ok(mainSource.includes('w && w.step >= 0 ? w.toPos : p.pos'), 'rewind.record reads solver pose toPos rather than extrapolated piece.pos')
+  assert.ok(combatSpellsSource.includes('w && w.step >= 0 ? w.toPos : p.pos'), 'rewind.record reads solver pose toPos rather than extrapolated piece.pos')
 })
 
 // ── D15: World.refreshFar leaves FLYING slots as FLYING (not STALE_FLYING >= READY) ───────────
@@ -876,7 +896,7 @@ await check('D15: World.refreshFar leaves FLYING slots unready instead of promot
 // ── D16: recore calls dropped(prev) in workers/page and World caps bad recore URL respawns ────
 await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad recore URL after failures', async () => {
   const res = runFreshWorkerProbe(`
-    import { readFileSync } from 'node:fs'
+    import { readdirSync, readFileSync } from 'node:fs'
     const wasmBytes = readFileSync('./page/core.wasm')
     const listeners = []
     globalThis.self = {
@@ -925,13 +945,15 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
     const latest = workers.at(-1)
     assert.equal(latest.sent.some((m) => m.core === '/bad/core.wasm'), false, 'World clears failing recore URL after 3 failures')
   })
-  // Verify main.ts recore calls dropped, useFineCore, fine_cells, tellCore, and nearMain.
-  const recoreIdx = mainSource.indexOf('const recore = async')
-  const recoreSnippet = mainSource.slice(recoreIdx, recoreIdx + 900)
-  assert.ok(recoreSnippet.includes('dropped(prev)'), 'main.ts recore calls dropped(prev)')
-  assert.ok(recoreSnippet.includes('useFineCore(inner)'), 'main.ts recore calls useFineCore(inner)')
-  assert.ok(recoreSnippet.includes('tellCore('), 'main.ts recore replays world.done() via tellCore')
-  assert.ok(recoreSnippet.includes('nearMain('), 'main.ts recore reloads Bay tiles')
+  // Verify tools-api.ts recore calls dropped, useFineCore, fine_cells, tellCore, and nearMain.
+  const recoreIdx = toolsApiSource.indexOf('const recore = async')
+  assert.ok(recoreIdx >= 0, 'tools-api.ts defines recore')
+  const recoreSnippet = toolsApiSource.slice(recoreIdx, recoreIdx + 900)
+  assert.ok(recoreSnippet.includes('dropped(prev)'), 'tools-api.ts recore calls dropped(prev)')
+  assert.ok(recoreSnippet.includes('useFineCore(inner)'), 'tools-api.ts recore calls useFineCore(inner)')
+  assert.ok(recoreSnippet.includes('fine_cells'), 'tools-api.ts recore reapplies fine_cells')
+  assert.ok(recoreSnippet.includes('tellCore('), 'tools-api.ts recore replays world.done() via tellCore')
+  assert.ok(recoreSnippet.includes('nearMain('), 'tools-api.ts recore reloads Bay tiles')
 })
 
 // D17 (the frame loop survives a frame that throws) is run in the page: frame-worker-page.mjs case 4.

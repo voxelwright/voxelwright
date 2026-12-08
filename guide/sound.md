@@ -39,8 +39,8 @@ These hold everywhere in the sound code:
 
 - Browsers only allow sound after a gesture. The context is resumed by the first `pointerup`, `touchend`, `click` or `keydown` anywhere (or immediately if `navigator.userActivation.hasBeenActive` is already true when deferred audio finishes starting), and again after a call, a lock or an app switch has stopped it. A touch going down is not enough; its coming up is.
 - On an iPhone the ringer switch silences page audio unless the page says it is playing media, so `sound()` sets `navigator.audioSession.type = 'playback'` where it exists.
-- The page suspends the context while it is hidden. On fatal GPU loss, `main.ts` calls `voice.silence()` so gesture and `visibilitychange` wake listeners are removed, `out.gain` is muted, and the context stays suspended instead of resuming ambient beds over a stopped canvas.
-- The picture never waits for sound. [main.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/main.ts) defers starting `sound()` until after the loader dissolve (`afterDissolve`) so `AudioContext` creation and audio prefetches never compete with cold launch or arrival; a worklet that fails to load leaves a silent page, not a broken one.
+- The page suspends the context while it is hidden. On fatal GPU loss, `main/fail-card.ts` calls `silenceAudio` (`voice.silence()` in `main/pipelines.ts`) so gesture and `visibilitychange` wake listeners are removed, `out.gain` is muted, and the context stays suspended instead of resuming ambient beds over a stopped canvas.
+- The picture never waits for sound. [pipelines.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/main/pipelines.ts) defers starting `sound()` until after the loader dissolve (`afterDissolve`) so `AudioContext` creation and audio prefetches never compete with cold launch or arrival; a worklet that fails to load leaves a silent page, not a broken one.
 
 `dsp.ts` has no runtime imports, so the same file runs in Node as `new Synth(rate).render(left, right)`. Sample-rate filter and envelope coefficients are precomputed in the constructor, and undriven modal resonators and unity-cutoff voices take fast paths. The checks and the benchmark render the exact code the page plays.
 
@@ -195,7 +195,7 @@ The limiter's look-ahead is why a key on an instrument leaves the synthesiser 3 
 | Glass turning to dust | the glass `BREAK` patch (`amount >= 1`, including single-cell bullet glass chips) | `told()` |
 | Each frame | rain, wind (stronger with height and speed), fire (louder and closer with more flames nearby), surf (the sea looked for in eight directions), the sea overhead | `frame()` |
 | Walking | a step every 75 cm with the eye at head height, hard, soft or loose by the ground's paving | `frame()` |
-| Driving | engine, tyre and road beds from `drive()`, whose `boost` sets the turbo whine; one-shots from `carEvent()` (door, start, shift, pop, landing); damped collisions from `carCrash()`; a two-note `horn()` | called from `engine/page/living.ts`, through the hooks `main.ts` hands it |
+| Driving | engine, tyre and road beds from `drive()`, whose `boost` sets the turbo whine; one-shots from `carEvent()` (door, start, shift, pop, landing); damped collisions from `carCrash()`; a two-note `horn()` | called from `engine/page/living.ts`, through the hooks `main/living-wiring.ts` / `main/tools-api.ts` hand it |
 | Driving fast past something | a pass-by whoosh, and the radio | `radio.ts`, below |
 | A made thing | its own `hit` and `break` in place of its material's; one with a surface can be played | [things.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/things.ts) |
 | A rule's sound | a kept word or the rule's own patch, placed where the rule says, or following someone | `sounded()`, `follows()` |

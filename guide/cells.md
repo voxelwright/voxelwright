@@ -9,7 +9,7 @@ A world in [the engine](/engine) is a function plus a history. A function (the g
 
 - **Cell.** 10 cm a side at level 0. It holds a **kind**: a 16-bit number, with the material in the low 4 bits, flags in bits 4 to 7 and the palette colour in the high byte (`engine/core/src/kinds.rs`).
 - **Sector.** 64 cells a side. The unit that is made, stored on the GPU and marched.
-- **Level.** A copy of the world at cells 2^level times larger. The page keeps 9 levels on a desktop and 8 on a phone (`levels` in `engine/page/main.ts`), so the coarsest box has cells of 25.6 m or 12.8 m.
+- **Level.** A copy of the world at cells 2^level times larger. The page keeps 9 levels on a desktop and 8 on a phone (`levels` in `engine/page/main/boot.ts`), so the coarsest box has cells of 25.6 m or 12.8 m.
 - **History.** The ordered edits. A shared world appends them to its world file. The page holds them in `engine/page/world.ts`, and each ask to a sector worker carries the edits that reach that column.
 - **Release.** A content-addressed set of San Francisco tiles and their manifest, named by the SHA-256 of the manifest. A world on San Francisco is pinned to one release ([the San Francisco release](/sf-release)).
 

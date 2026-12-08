@@ -47,10 +47,10 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
 
 ## Our ground truth
 
-- **Frame budgets and pacing.** 60 Hz = **16.67 ms**, 120 Hz = **8.33 ms**. `engine/page/main.ts` tracks smoothed
-  `frameMs`, `gpuMs`, `cpuMs`, `workCpuMs`, and `presentWaitMs` inside `frame()`, drops to `REST_MS = 1000 / 30`
+- **Frame budgets and pacing.** 60 Hz = **16.67 ms**, 120 Hz = **8.33 ms**. `engine/page/main/frame-loop.ts` tracks smoothed
+  `frameMs`, `gpuMs`, `cpuMs`, `workCpuMs`, and `presentWaitMs` inside `frame()`, drops to `REST_MS = 1000 / 30` (`engine/page/main/camera.ts`)
   (30 Hz) when idle at arrival, and leaves resolution to the dynamic resolution governor (`engine/page/res-governor.ts`,
-  owned by `features/pacing.ts`, #704). On clocked desktops (`gpu.canTime && navigator.maxTouchPoints === 0`) it aims
+  owned by `features/pacing.ts`, #704; wired in `engine/page/main/graphics-settings.ts`). On clocked desktops (`gpu.canTime && navigator.maxTouchPoints === 0`) it aims
   the clock's march plus timed output-size passes at 85% of the frame; on phones, iOS `timestamp-query` is untrusted
   (`raw-webgpu`), so it backs off on late intervals only when not CPU-bound (`workCpuMs <= budget * 0.72`). See
   [references/dynamic-resolution.md](references/dynamic-resolution.md).
@@ -78,7 +78,7 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
     `engine/core/src/scratch.rs` (`Scratch`, `BlastBounds`, `FINE_BLOCKS`, `TREE_WORDS`), `engine/core/src/fine.rs`
     (`i32x4_add`), `engine/core/src/solver.rs` (`FastMix`), `engine/core/src/joints.rs` (`f32x4`),
     `engine/core/src/broadphase.rs` (`SpatialHash`, `DynamicBvh`, `IslandSolver`).
-  - Page & workers: `engine/page/main.ts` (`frame`, `sunMost`, `SUN_SHARE = 1 / 12`, `drawAhead`),
+  - Page & workers: `engine/page/main/frame-loop.ts` (`frame`, `sunMost`, `SUN_SHARE = 1 / 12`), `engine/page/main/physics-bridge.ts` (`drawAhead`),
     `engine/page/world.ts` (`World.update`, `replan`, `send`, `take`, `flush`, `Pool`; a column's edits merged on a maker,
     `tidyAway`), `engine/page/tidy.ts` (`planTidy`, `mergeRows`, shared by the page and `worker.ts`'s `TidyAsk`, #704),
     `engine/page/worker.ts`, `engine/page/mover.ts`, `engine/page/told.ts`, `engine/page/bay.ts` (`share`,
@@ -198,7 +198,7 @@ apply.
 12. **Bound GPU upload bytes, readbacks, and resource churn per frame.** Pre-allocate grow-only targets
     (`engine/probe/gpu.ts` `offscreen`, `engine/page/march.ts` G-buffers) so `steerScale` only updates viewports
     with zero texture reallocations. Never write the same uniform buffer twice before `queue.submit`
-    (`raw-webgpu`). Keep `mapAsync(READ)` off the critical path (gated like `clock.busy` in `engine/page/main.ts`)
+    (`raw-webgpu`). Keep `mapAsync(READ)` off the critical path (gated like `clock.busy` in `engine/page/main/frame-loop.ts`)
     and upload only dirty slices (`engine/page/crumbs.ts`, `engine/page/pieces.ts`). *Broken:* reallocating
     textures on scale changes stalls drivers and fragments WebKit memory; sync readbacks serialize CPU and GPU.
     *Spot:* `createTexture`/`createBuffer` in `frame()`/`resize()` without grow-only guard, `await mapAsync` in
