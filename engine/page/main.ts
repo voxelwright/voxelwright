@@ -346,8 +346,30 @@ async function main() {
 
   // The page's own core, behind a handle that stays the same when the core is built again and swapped in (#264,
   // `recore` below): whoever was handed `core`, or one of its functions, goes on using the one that is in.
+  // Fixed-arity dispatch avoids per-call rest-args array allocations and dynamic `inner[k]` lookups on hot Wasm queries.
   let inner = innerInit
-  const core = Object.defineProperties({}, Object.fromEntries(Object.keys(inner).map((k) => [k, typeof (inner as never)[k] === 'function' ? { value: (...a: number[]) => (inner as unknown as Record<string, (...a: number[]) => number>)[k](...a) } : { get: () => (inner as never)[k] }]))) as Core
+  const rebindCore: (() => void)[] = []
+  const CORE_ARITY: Record<string, number> = {
+    world_forget: 0, merged_words: 0, fine_refused: 0,
+    edits_room: 1, world_edit: 1, world_podium: 1, world_memory_budget: 1, core_mem_stat: 1, fine_cells: 1,
+    ground_at: 2, top_at: 2, feet_at: 2, paving_at: 2, bay_tunnel_y: 2, hero_night: 2, hero_reach: 2,
+    world_kind: 3, world_solid: 3, town_shop_front: 3, bay_bridge_y: 3,
+    world_under: 4, world_budget: 4, world_regrow: 4, make_sector: 4,
+  }
+  const core = Object.defineProperties({}, Object.fromEntries(Object.keys(inner).map((k) => {
+    const raw = (inner as unknown as Record<string, unknown>)[k]
+    if (typeof raw !== 'function') return [k, { get: () => (inner as unknown as Record<string, unknown>)[k] }]
+    let fn = raw as (...a: number[]) => number
+    rebindCore.push(() => { fn = (inner as unknown as Record<string, (...a: number[]) => number>)[k] })
+    const arity = CORE_ARITY[k]
+    const value = arity === 0 ? () => (fn as () => number)()
+      : arity === 1 ? (a: number) => (fn as (a: number) => number)(a)
+      : arity === 2 ? (a: number, b: number) => (fn as (a: number, b: number) => number)(a, b)
+      : arity === 3 ? (a: number, b: number, c: number) => (fn as (a: number, b: number, c: number) => number)(a, b, c)
+      : arity === 4 ? (a: number, b: number, c: number, d: number) => (fn as (a: number, b: number, c: number, d: number) => number)(a, b, c, d)
+      : (...a: number[]) => fn(...a)
+    return [k, { value }]
+  }))) as Core
   // Resolve hardware memory ceiling, GPU/display auto-detect tier, and saved/URL overrides before allocating World, workers, SunMaps, or GPU passes (#704, #811).
   const adapterInfo = (gpu.adapter as GPUAdapter & { info?: GPUAdapterInfo }).info
   const adapterFallback = (gpu.adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter
@@ -941,6 +963,7 @@ async function main() {
   let lastClusterActive = false, lastDynShadowActive = false, lastSkyLutActive = false, lastVolCloudsActive = false, lastFroxelFogActive = false
   /** The hero piece the env probe last traced around (#584): a different one re-warms all 6 faces. */
   let lastProbeHero: object | undefined
+  let lastProbePosX = NaN, lastProbePosY = NaN, lastProbePosZ = NaN
   let lastGiActive = false, lastRestirActive = false
   let clusterHadLights = false, volCloudsNeedsReset = true, froxelFogNeedsReset = true
   /** Frames the froxel fog's volume was carried without a refresh (quality step `fogHalfRate`), and the time they spanned. */
@@ -1135,6 +1158,9 @@ async function main() {
         ensureSkyEggs()
         void blit.warmFx()
       },
+      () => {
+        if (!phone) void blit.warmLook()
+      },
     ]
     let i = 0
     const next = () => {
@@ -1192,7 +1218,9 @@ async function main() {
         const glass = aliveNow.damage(car)?.glassCrack
         return glass ? 1 - Math.max(...glass) : 1
       }
-      ears = rawHearing(voice, { acoustics: pillars?.acoustics ?? null, ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => (playHooks?.getWishes().busy ?? 0) > 0, kind: core.world_kind, riding: () => !!playHooks?.alive.riding, inside: () => !!playHooks?.alive.inside, cabinSeal, person: (id) => id !== 0 && id === playHooks?.me.id, driving: () => { const aliveNow = playHooks?.alive; const r = aliveNow?.riding; if (!aliveNow || !r || (r.controls ?? 'drive') !== 'drive') return null; const w = aliveNow.where(r); if (!w) return null; const nearby: [number, number, number][] = []; for (const t of aliveNow.things) { if (t === r || !t.alive) continue; const tw = aliveNow.where(t); if (tw) nearby.push(tw.at) } return { at: w.at, yaw: Math.atan2(w.front[0], -w.front[2]), kmh: aliveNow.telemetry?.kmh ?? 0, nearby } }, seam: () => ({ things: playHooks!.getMade(), hud: over, input: controls }), who: (id) => { const f = playHooks?.getFar(); if (f && id === f.me) return 'here'; const o = playHooks?.getOthers()?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const aliveNow = playHooks?.alive; const t = aliveNow?.things.find((t) => t.alive && t.ref === id), w = t && aliveNow?.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query: soundQuery, defaultStation: podiumHost ? 'baydrive' : undefined })
+      const driveNearby: [number, number, number][] = []
+      const driveSnap = { at: [0, 0, 0] as readonly [number, number, number], yaw: 0, kmh: 0, nearby: driveNearby }
+      ears = rawHearing(voice, { acoustics: pillars?.acoustics ?? null, ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => (playHooks?.getWishes().busy ?? 0) > 0, kind: core.world_kind, riding: () => !!playHooks?.alive.riding, inside: () => !!playHooks?.alive.inside, cabinSeal, person: (id) => id !== 0 && id === playHooks?.me.id, driving: () => { const aliveNow = playHooks?.alive; const r = aliveNow?.riding; if (!aliveNow || !r || (r.controls ?? 'drive') !== 'drive') return null; const w = aliveNow.where(r); if (!w) return null; driveNearby.length = 0; for (let i = 0; i < aliveNow.things.length; i++) { const t = aliveNow.things[i]; if (t === r || !t.alive) continue; const tw = aliveNow.where(t); if (tw) driveNearby.push(tw.at) } driveSnap.at = w.at; driveSnap.yaw = Math.atan2(w.front[0], -w.front[2]); driveSnap.kmh = aliveNow.telemetry?.kmh ?? 0; return driveSnap }, seam: () => ({ things: playHooks!.getMade(), hud: over, input: controls }), who: (id) => { const f = playHooks?.getFar(); if (f && id === f.me) return 'here'; const o = playHooks?.getOthers()?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const aliveNow = playHooks?.alive; const t = aliveNow?.things.find((t) => t.alive && t.ref === id), w = t && aliveNow?.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query: soundQuery, defaultStation: podiumHost ? 'baydrive' : undefined })
       ears.radio.onOpenPicker((tab) => openRadioPicker(tab))
       ears.radio.subscribe((st) => {
         first?.syncRadio(st)
@@ -1556,7 +1584,7 @@ async function main() {
     if (outdoorOnly && interiorSys?.active) return EMPTY_PEOPLE
     const list = src(v, s)
     social?.observeLocal(list)
-    for (const p of list) folkSeen.set(p.seed, p)
+    for (let i = 0; i < list.length; i++) { const p = list[i]; folkSeen.set(p.seed, p) }
     if (!ragdollsRef || (!limp.size && !ragdollsRef.activeCount && !shotFolkSeeds.size)) return list
     const r = ragdollsRef
     return list.map((p) => {
@@ -2124,13 +2152,19 @@ async function main() {
   // The picture is right meanwhile: a place whose tile is not drawn is answered from the next coarser box's map.
   // An eye that stands has eight a frame as before: nothing passes for a late frame to be seen in, and the first
   // picture's shadows are traced ray by ray until its tiles are drawn.
+  /** Estimated GPU frames still awaiting completion, used to shed optional shadow-tile refreshes before queue depth builds latency. Uses `clock.busy` directly (zero IPC) when timestamps exist, or a single non-overlapping `onSubmittedWorkDone` fence otherwise. */
+  let gpuInFlight = 0
+  let gpuFenceArmed = false
+  let gpuSubmitSeq = 0
   const sunRoom = { tileMs: 1, share: 0, owed: 0, most: 0, drew: 0, moving: false, /** `?suntiles=n`: so many tiles a frame whatever they cost (8: as it was before #73), for measuring what the share is worth. */ fixed: query.has('suntiles') ? bounded(query.get('suntiles'), 8, 0, 64, true) : null as number | null }
   const SUN_SHARE = 1 / 12
   /** How many tiles this frame has room for: `budget` is the frame's time (ms), `moving` whether the eye moved. */
   const sunMost = (budget: number, moving: boolean): number => {
     if (sunRoom.fixed !== null) return sunRoom.fixed
     if (off.has('sun')) return 0
-    if (!moving) { sunRoom.owed = 0; return SUN_TILES_A_FRAME }
+    if (!moving) { sunRoom.owed = 0; return gpuInFlight >= 3 ? Math.min(2, SUN_TILES_A_FRAME) : SUN_TILES_A_FRAME }
+    // When 2+ submitted frames are already queued on the GPU, pause optional sun-tile ray work so queue latency drains.
+    if (gpuInFlight >= 2) return 0
     // Quality step `sunTilesHalfShare` (res-governor.ts): half the share while the governor sheds it.
     const share = sunRoom.share = SUN_SHARE * budget * (shedding('sunTilesHalfShare') ? 0.5 : 1)
     sunRoom.owed = Math.min(sunRoom.owed + share, Math.max(share, sunRoom.tileMs))
@@ -2164,12 +2198,25 @@ async function main() {
     if (neighborhood && !podiumActive) neighborhood.enabled = true
   }
   // An eye that turned, or a window screen that is up (an egg playing, eggs.ts), stirs it as a hand does.
-  let looked = ''
+  let lookYaw = NaN, lookPitch = NaN, lookFov = NaN
   const restful = (now: number) => {
-    const look = `${pose.yaw} ${pose.pitch} ${fov}`
-    if (look !== looked || march.screen.up > 0) { looked = look; stirred = now }
+    if (pose.yaw !== lookYaw || pose.pitch !== lookPitch || fov !== lookFov || march.screen.up > 0) {
+      lookYaw = pose.yaw; lookPitch = pose.pitch; lookFov = fov; stirred = now
+    }
     return rests && seen.near > 0 && now - seen.near > 4000 && now - stirred > 2000 && firstStill()
   }
+  // Reusable per-frame scratch containers to keep `frame()` allocation-free.
+  const frustumScratch: { eye: readonly [number, number, number]; forward: readonly [number, number, number]; right: readonly [number, number, number]; tanHalfX: number } = { eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], tanHalfX: 1 }
+  const ndcJitterScratch: [number, number] = [0, 0]
+  const overlayTemporalScratch: { ndcJitter: readonly [number, number]; prevView: View | null; prevAspect: number; writeVelocity: boolean } = { ndcJitter: ndcJitterScratch, prevView: null, prevAspect: 1, writeVelocity: false }
+  const groundAtFloor = (x: number, z: number) => core.ground_at(Math.floor(x), Math.floor(z))
+  const clockWordsScratch = new BigUint64Array(18)
+  const heroGlassSkinSet = new Set<object>()
+  const heroGlassSides = [1, 2] as const
+  const heroPiecesScratch: Piece[] = []
+  const heroPosedScratch: HeroPosed[] = []
+  const EMPTY_FLAMES = new Float32Array(0)
+  const livingIdsScratch = new Set<number>()
 
   const watchers = new Set<(gap: number) => void>()
   let mapSys: MapSystem | null = null
@@ -2637,7 +2684,9 @@ async function main() {
     if (!podiumActive) {
       // Keep frustum-first column prioritization active after `seen.near` (`only = false`) so buildings in view always
       // stream ahead of back-hemisphere columns while still streaming the full box around the camera.
-      world.setFrustum({ eye: worldEye, forward: v.forward, right: v.right, tanHalfX: v.tanHalf * (to.size[0] / Math.max(1, to.size[1])) }, !seen.near)
+      frustumScratch.eye = worldEye; frustumScratch.forward = v.forward; frustumScratch.right = v.right
+      frustumScratch.tanHalfX = v.tanHalf * (to.size[0] / Math.max(1, to.size[1]))
+      world.setFrustum(frustumScratch, !seen.near)
     }
     world.update(worldEye)
     lap('update')
@@ -2652,8 +2701,8 @@ async function main() {
       if (!nearReady && !farNeedsTick && now - lastCoveredDraw < 250) return
       lastCoveredDraw = now
     }
-    if (giEditPending && world.stats.stale === 0) { giEditPending = false; giForceFullFrames = Math.max(giForceFullFrames, 8); giSvgfReset = true }
-    if (spoiled.length && !off.has('spoil') && world.stats.stale === 0 && world.stats.wanted === 0) { for (const edit of spoiled) march.sun.spoil(edit); spoiled.length = 0; giSunPending = true; giForceFullFrames = Math.max(giForceFullFrames, 8) }
+    if (giEditPending && world.stats.stale === 0) { giEditPending = false; giForceFullFrames = Math.max(giForceFullFrames, 2); giSvgfReset = true }
+    if (spoiled.length && !off.has('spoil') && world.stats.stale === 0 && world.stats.wanted === 0) { for (const edit of spoiled) march.sun.spoil(edit); spoiled.length = 0; giSunPending = true; giForceFullFrames = Math.max(giForceFullFrames, 2) }
     lap('spoil')
     const encoder = device.createCommandEncoder()
     const timed = clock && !clock.busy
@@ -2672,7 +2721,7 @@ async function main() {
     let deferredFroxelSkyWeight: number | null = null
     let giRan = false, restirRan = false
     if (!indoors) {
-      debrisRef?.step(dt * worldRate, (x, z) => core.ground_at(Math.floor(x), Math.floor(z)))
+      debrisRef?.step(dt * worldRate, groundAtFloor)
       ph?.gathering.step(dt * worldRate)
       smokeRef?.step(dt * worldRate)
       if (rewind && smokeRef) smokeRef.setClock(rewind.clock)
@@ -2686,7 +2735,7 @@ async function main() {
     sunRoom.moving = moving
     sunRoom.most = sunMost(budget, moving)
     const sunDrew = sunRoom.drew = indoors ? 0 : march.tend(encoder, v, world.wholeFrom(), sunRoom.most, timed ? { querySet: clock.set, begin: 4, end: 5 } : undefined)
-    if (!indoors && giSunPending && sunDrew === 0) { giSunPending = false; giForceFullFrames = Math.max(giForceFullFrames, 8); giSvgfReset = true }
+    if (!indoors && giSunPending && sunDrew === 0) { giSunPending = false; giForceFullFrames = Math.max(giForceFullFrames, 2); giSvgfReset = true }
     if (moving) sunRoom.owed -= sunDrew * sunRoom.tileMs
     lap('tend')
     const eyeJumpM = taaPrevEye ? Math.hypot(v.eye[0] - taaPrevEye[0], v.eye[1] - taaPrevEye[1], v.eye[2] - taaPrevEye[2]) / M : 0
@@ -2705,12 +2754,12 @@ async function main() {
     } else if (taaWasActive) {
       resetTaa()
     }
-    const overlayTemporal: OverlayTemporal = {
-      ndcJitter: taaActive ? [(2 * jitter[0]) / to.size[0], -(2 * jitter[1]) / to.size[1]] : [0, 0],
-      prevView: taaActive && !taaReset && prevOverlayValid ? prevOverlayView : null,
-      prevAspect: prevOverlayAspect,
-      writeVelocity: taaActive,
-    }
+    ndcJitterScratch[0] = taaActive ? (2 * jitter[0]) / to.size[0] : 0
+    ndcJitterScratch[1] = taaActive ? -(2 * jitter[1]) / to.size[1] : 0
+    overlayTemporalScratch.prevView = taaActive && !taaReset && prevOverlayValid ? prevOverlayView : null
+    overlayTemporalScratch.prevAspect = prevOverlayAspect
+    overlayTemporalScratch.writeVelocity = taaActive
+    const overlayTemporal: OverlayTemporal = overlayTemporalScratch
     let drewPieces = false
     let heroFrame: HeroFrame | undefined
     let activeProbe: {
@@ -3082,22 +3131,55 @@ async function main() {
         grass.draw(encoder, to, v, undefined, taaActive ? march.velocityView : null, overlayTemporal)
       }
       if (!indoors && !off.has('carplay')) carplay.unit?.frame(now, seconds, v.eye)
-      const heroPieces = heroRenderer && fallingRef && !off.has('pieces') && !off.has('hero') && !indoors
-        ? fallingRef.list().filter(p => p.hero && p.cell > 0) : []
+      heroPiecesScratch.length = 0
+      if (heroRenderer && fallingRef && !off.has('pieces') && !off.has('hero') && !indoors) {
+        const list = fallingRef.list()
+        for (let i = 0; i < list.length; i++) {
+          const p = list[i]
+          if (p.hero && p.cell > 0) heroPiecesScratch.push(p)
+        }
+      }
+      const heroPieces = heroPiecesScratch
       // Awake cars' worn pieces and sleeping street cars' poses, drawn by one path (#584).
-      const heroPosed: HeroPosed[] = heroRenderer && !off.has('pieces') && !indoors && streetMeshCars.length ? [...heroPieces, ...streetMeshCars] : heroPieces
+      let heroPosed: HeroPosed[] = heroPieces
+      if (heroRenderer && !off.has('pieces') && !indoors && streetMeshCars.length) {
+        heroPosedScratch.length = 0
+        for (let i = 0; i < heroPieces.length; i++) heroPosedScratch.push(heroPieces[i])
+        for (let i = 0; i < streetMeshCars.length; i++) heroPosedScratch.push(streetMeshCars[i])
+        heroPosed = heroPosedScratch
+      }
       // Update the tiered (64/128/256) HDR city environment reflection cubemap around the active hero vehicle (+1.2 m).
       // Skipped completely in darkroom Studio Podium mode; rolls faces while driving and warms all 6 on the first
-      // frame, a cut, a weather change, or when the probed car changes (its origin jumps without a camera cut).
-      // Resident podium cars keep their skins in offstage bays. Reflections follow the one on the turntable.
-      const probeHero = podiumHost && heroPieces.length > 1
-        ? heroPieces.reduce((nearest, piece) => Math.abs(piece.pos[0]) < Math.abs(nearest.pos[0]) ? piece : nearest)
-        : heroPieces[0] ?? nearestPosed(streetMeshCars, v.eye)
-      const probeHeroChanged = probeHero !== undefined && probeHero !== lastProbeHero
-      if (probeHero !== undefined) lastProbeHero = probeHero
+      // frame, a cut, a weather change, a podium turntable swap, or a large probe origin jump (> 60 m). Switching
+      // between adjacent street cars lets the rolling schedule re-center without a 6-face cubemap frame spike.
+      let probeHero: HeroPosed | undefined
+      if (podiumHost && heroPieces.length > 1) {
+        probeHero = heroPieces[0]
+        let bestAbs = Math.abs(probeHero.pos[0])
+        for (let i = 1; i < heroPieces.length; i++) {
+          const ax = Math.abs(heroPieces[i].pos[0])
+          if (ax < bestAbs) { bestAbs = ax; probeHero = heroPieces[i] }
+        }
+      } else {
+        probeHero = heroPieces[0] ?? nearestPosed(streetMeshCars, v.eye)
+      }
+      let probeHeroJumped = false
+      if (probeHero !== undefined) {
+        const px = probeHero.pos[0], py = probeHero.pos[1], pz = probeHero.pos[2]
+        if (probeHero !== lastProbeHero) {
+          if (podiumHost || !Number.isFinite(lastProbePosX)) {
+            probeHeroJumped = true
+          } else {
+            const dx = px - lastProbePosX, dy = py - lastProbePosY, dz = pz - lastProbePosZ
+            probeHeroJumped = dx * dx + dy * dy + dz * dz > 600 * 600
+          }
+          lastProbeHero = probeHero
+        }
+        lastProbePosX = px; lastProbePosY = py; lastProbePosZ = pz
+      }
       const envProbeNow = probeHero !== undefined && !podiumDarkroom && !isDebugOrPlain && !off.has('envProbe')
         ? march.updateEnvProbe(encoder, probeHero.pos, {
-            cameraCut: cameraCut || taaReset || probeHeroChanged,
+            cameraCut: cameraCut || taaReset || probeHeroJumped,
             fog: fogLvl,
             shadows: (flags & SHADOWS) !== 0,
             podiumDarkroom,
@@ -3106,66 +3188,113 @@ async function main() {
       const prepareHero = (target: Offscreen, camera: View, temporal?: OverlayTemporal, reflected = false) => {
         if (!heroRenderer || !heroVehicleMod || !heroPosed.length) return undefined
         const { heroEyeDist, heroInstance, heroSubMeshInstances } = heroVehicleMod
-        const origin: [number, number, number] = [Math.floor(camera.eye[0] / 64) * 64, Math.floor(camera.eye[1] / 64) * 64, Math.floor(camera.eye[2] / 64) * 64]
-        const rebase = (c: View): View => ({ ...c, eye: [c.eye[0] - origin[0], c.eye[1] - origin[1], c.eye[2] - origin[2]] })
-        const local = rebase(camera)
+        const ox = Math.floor(camera.eye[0] / 64) * 64
+        const oy = Math.floor(camera.eye[1] / 64) * 64
+        const oz = Math.floor(camera.eye[2] / 64) * 64
+        const origin: [number, number, number] = [ox, oy, oz]
+        const local: View = {
+          eye: [camera.eye[0] - ox, camera.eye[1] - oy, camera.eye[2] - oz],
+          forward: camera.forward, right: camera.right, up: camera.up, tanHalf: camera.tanHalf,
+        }
+        const aspect = target.size[0] / target.size[1]
+        const tanY = camera.tanHalf, tanX = tanY * aspect
+        const fx = camera.forward[0], fy = camera.forward[1], fz = camera.forward[2]
+        const ux = camera.up[0], uy = camera.up[1], uz = camera.up[2]
+        const rx = camera.right[0], ry = camera.right[1], rz = camera.right[2]
+        const ex = camera.eye[0], ey = camera.eye[1], ez = camera.eye[2]
         // The rider's own car shows its cabin assemblies from inside regardless of distance LOD (#584).
         const riddenAt = ph?.alive.inside && ph.alive.riding !== null ? ph.alive.where(ph.alive.riding)?.at : undefined
-        const instances = heroPosed.flatMap(p => {
-          const radius = Math.hypot(...p.born.size) * p.cell
-          const delta = p.pos.map((n, i) => n - camera.eye[i])
-          const dot = (axis: readonly number[]) => delta[0] * axis[0] + delta[1] * axis[1] + delta[2] * axis[2]
-          const depth = dot(camera.forward)
+        type Inst = NonNullable<ReturnType<typeof heroInstance>>
+        const entries: { instance: Inst; depth: number; dist: number }[] = []
+        for (let i = 0; i < heroPosed.length; i++) {
+          const p = heroPosed[i]
+          const bs = p.born.size
+          const radius = Math.hypot(bs[0], bs[1], bs[2]) * p.cell
+          const dx = p.pos[0] - ex, dy = p.pos[1] - ey, dz = p.pos[2] - ez
+          const depth = dx * fx + dy * fy + dz * fz
+          const posDepth = depth > 0 ? depth : 0
+          const pad = radius * 2
           if (depth + radius < NEAR || depth - radius > FAR
-              || Math.abs(dot(camera.up)) > Math.max(0, depth) * camera.tanHalf + radius * 2
-              || Math.abs(dot(camera.right)) > Math.max(0, depth) * camera.tanHalf * target.size[0] / target.size[1] + radius * 2) return []
+              || Math.abs(dx * ux + dy * uy + dz * uz) > posDepth * tanY + pad
+              || Math.abs(dx * rx + dy * ry + dz * rz) > posDepth * tanX + pad) continue
           // An intact car seen from outside at HERO_LOD1_DIST or more draws its coarse far exterior alone (#584);
           // both calls get the same distance so the exterior and its sub-meshes agree.
           const insideCabin = riddenAt !== undefined && Math.hypot(p.pos[0] - riddenAt[0], p.pos[1] - riddenAt[1], p.pos[2] - riddenAt[2]) < radius
           const cameraDistCells = heroEyeDist(p, camera.eye)
           const instance = heroInstance(p, origin, { cameraDistCells, insideCabin })
-          if (!instance) return []
+          if (!instance) continue
+          entries.push({ instance, depth, dist: cameraDistCells })
           // Independent sub-mesh buffers (cockpit, engine bay, bolt-ons) ride the same pose and depth (#584).
-          return [instance, ...heroSubMeshInstances(p, origin, { eye: camera.eye, cameraDistCells, insideCabin })].map(instance => ({ instance, depth, dist: cameraDistCells }))
-        }).sort((a, b) => b.depth - a.depth)
-        if (!instances.length) return undefined
+          const subs = heroSubMeshInstances(p, origin, { eye: camera.eye, cameraDistCells, insideCabin })
+          for (let j = 0; j < subs.length; j++) entries.push({ instance: subs[j], depth, dist: cameraDistCells })
+        }
+        if (!entries.length) return undefined
+        entries.sort((a, b) => b.depth - a.depth)
         // Each hero with see-through glass costs two copies of the target and two passes (`recordHeroGlass`): with the
         // street's cars drawn as meshes, only the nearest `heroGlassMax` keep it and the rest draw dark smoked panes.
         // The same rule for an awake car and a sleeping one, so waking changes nothing (#584).
         if (streetMeshOn()) {
-          const glassy = instances.filter(({ instance }) => !instance.opaqueGlass)
-          if (glassy.length > HERO_GLASS_MAX) {
-            const keep = new Set(glassy.slice().sort((a, b) => a.dist - b.dist).slice(0, HERO_GLASS_MAX).map(e => e.instance.skin))
-            for (const e of instances) if (!e.instance.opaqueGlass && !keep.has(e.instance.skin)) e.instance = { ...e.instance, opaqueGlass: true }
+          let glassyCount = 0
+          for (let i = 0; i < entries.length; i++) if (!entries[i].instance.opaqueGlass) glassyCount++
+          if (glassyCount > HERO_GLASS_MAX) {
+            const glassy: { instance: Inst; dist: number }[] = []
+            for (let i = 0; i < entries.length; i++) if (!entries[i].instance.opaqueGlass) glassy.push(entries[i])
+            glassy.sort((a, b) => a.dist - b.dist)
+            heroGlassSkinSet.clear()
+            for (let i = 0; i < HERO_GLASS_MAX; i++) heroGlassSkinSet.add(glassy[i].instance.skin as unknown as object)
+            for (let i = 0; i < entries.length; i++) {
+              const inst = entries[i].instance
+              if (!inst.opaqueGlass && !heroGlassSkinSet.has(inst.skin as unknown as object)) {
+                entries[i].instance = { ...inst, opaqueGlass: true }
+              }
+            }
           }
         }
+        const flatInstances: Inst[] = new Array(entries.length)
+        const glassSkins: Inst['skin'][] = []
+        for (let i = 0; i < entries.length; i++) {
+          const inst = entries[i].instance
+          flatInstances[i] = inst
+          if (!inst.opaqueGlass) glassSkins.push(inst.skin)
+        }
+        const prevView = temporal?.prevView
+        const prevLocal: View | undefined = prevView
+          ? { eye: [prevView.eye[0] - ox, prevView.eye[1] - oy, prevView.eye[2] - oz], forward: prevView.forward, right: prevView.right, up: prevView.up, tanHalf: prevView.tanHalf }
+          : undefined
         const frame = heroRenderer.prepare({
-          vp: viewProjection(local, target.size[0] / target.size[1], NEAR, FAR), eye: local.eye, origin,
-          sun: [...march.sun.s, reflected ? 0 : 1], sunColour: march.overlaySun, ambient: march.overlayAmbient,
-          lampPhases, localLightOffset: [origin[0] - Math.floor(v.eye[0]/SIDE)*SIDE, origin[1] - Math.floor(v.eye[1]/SIDE)*SIDE, origin[2] - Math.floor(v.eye[2]/SIDE)*SIDE],
+          vp: viewProjection(local, aspect, NEAR, FAR), eye: local.eye, origin,
+          sun: [march.sun.s[0], march.sun.s[1], march.sun.s[2], reflected ? 0 : 1], sunColour: march.overlaySun, ambient: march.overlayAmbient,
+          lampPhases, localLightOffset: [ox - Math.floor(v.eye[0]/SIDE)*SIDE, oy - Math.floor(v.eye[1]/SIDE)*SIDE, oz - Math.floor(v.eye[2]/SIDE)*SIDE],
           lighting: { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer, reflected },
           sky: skyLutActive && skyLut ? { lut: skyLut, sun: physSun, exposure: skyExposure, blend: dayFade * (1 - .90 * overcast) } : undefined,
           envProbe: envProbeNow ? { texture: envProbeNow.texture, sampler: envProbeNow.sampler, weight: 1, maxMip: envProbeNow.maxMip, exposureScale: 1, softboxGain: 1 } : undefined,
-          clipBelowY: reflected ? march.tubeLights.stageCenter[1] - origin[1] : undefined,
+          clipBelowY: reflected ? march.tubeLights.stageCenter[1] - oy : undefined,
           tubeAnchor: [0, 0, 0], tubeLights: march.tubeLights.buffer, knobs: march.knobs.buffer,
         }, { width: target.size[0], height: target.size[1], format: target.format }, {
           ndcJitter: temporal?.ndcJitter ?? [0, 0], writeVelocity: temporal?.writeVelocity ?? false,
-          prevVP: temporal?.prevView ? viewProjection(rebase(temporal.prevView), temporal.prevAspect, NEAR, FAR) : undefined,
+          prevVP: prevLocal ? viewProjection(prevLocal, temporal!.prevAspect, NEAR, FAR) : undefined,
           previousOrigin: origin, cameraCut: taaReset, main: !reflected,
-        }, instances.map(({ instance }) => instance), fallingRef?.debugView ?? 'beauty')
+        }, flatInstances, fallingRef?.debugView ?? 'beauty')
         // Coarse far skins draw opaque glass (`opaqueGlass`): no behind-pane copy and no hero-glass pass for them.
-        return { frame, glassSkins: instances.filter(({ instance }) => !instance.opaqueGlass).map(({ instance }) => instance.skin) }
+        return { frame, glassSkins }
       }
       const recordHeroGlass = (enc: GPUCommandEncoder, target: Offscreen, prepared: NonNullable<ReturnType<typeof prepareHero>>, reflected: boolean) => {
-        for (const [index, skin] of prepared.glassSkins.entries()) for (const side of [1, 2] as const) {
-          const copy = heroSceneCopy(enc, target, reflected, !reflected && activeProbe ? 2 * index + side - 1 : 0)
-          const colours: GPURenderPassColorAttachment[] = [{ view: target.color, loadOp: 'load', storeOp: 'store' }]
-          if (!reflected && taaActive) colours.push({ view: march.velocityView, loadOp: 'load', storeOp: 'store' })
-          const pass = enc.beginRenderPass({ label: 'hero-glass', colorAttachments: colours,
-            depthStencilAttachment: { view: target.depth, depthLoadOp: 'load', depthStoreOp: 'store' } })
-          pass.setViewport(0, 0, target.size[0], target.size[1], 0, 1)
-          prepared.frame.recordGlass(pass, copy, new Set([skin]), side)
-          pass.end()
+        for (let index = 0; index < prepared.glassSkins.length; index++) {
+          const skin = prepared.glassSkins[index]
+          heroGlassSkinSet.clear()
+          heroGlassSkinSet.add(skin)
+          for (let si = 0; si < 2; si++) {
+            const side = heroGlassSides[si]
+            const copy = heroSceneCopy(enc, target, reflected, !reflected && activeProbe ? 2 * index + side - 1 : 0)
+            const colours: GPURenderPassColorAttachment[] = !reflected && taaActive
+              ? [{ view: target.color, loadOp: 'load', storeOp: 'store' }, { view: march.velocityView, loadOp: 'load', storeOp: 'store' }]
+              : [{ view: target.color, loadOp: 'load', storeOp: 'store' }]
+            const pass = enc.beginRenderPass({ label: 'hero-glass', colorAttachments: colours,
+              depthStencilAttachment: { view: target.depth, depthLoadOp: 'load', depthStoreOp: 'store' } })
+            pass.setViewport(0, 0, target.size[0], target.size[1], 0, 1)
+            prepared.frame.recordGlass(pass, copy, heroGlassSkinSet as unknown as ReadonlySet<typeof skin>, side)
+            pass.end()
+          }
         }
       }
       // Real-time planar wet-floor Studio Podium reflection (#630): render reflected vehicle (pieces + wheels) into a
@@ -3560,6 +3689,23 @@ async function main() {
     if (timed) { encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0); encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144) }
     const subBegan = performance.now()
     device.queue.submit([encoder.finish()])
+    if (clock) {
+      // Piggyback on the existing timestamp-readback `mapAsync` fence with zero extra `onSubmittedWorkDone` IPC overhead.
+      gpuInFlight = clock.busy ? Math.min(4, gpuInFlight + 1) : 1
+    } else if (typeof device.queue.onSubmittedWorkDone === 'function') {
+      const seq = ++gpuSubmitSeq
+      if (!gpuFenceArmed && (frameMs > budget * 0.85 || (seq & 3) === 0)) {
+        gpuFenceArmed = true
+        void device.queue.onSubmittedWorkDone().then(
+          () => { gpuFenceArmed = false; gpuInFlight = Math.max(0, gpuSubmitSeq - seq) },
+          () => { gpuFenceArmed = false; gpuInFlight = 0 },
+        )
+      } else if (gpuFenceArmed) {
+        gpuInFlight = Math.min(4, gpuInFlight + 1)
+      }
+    } else {
+      gpuInFlight = 0
+    }
     heroFrame?.submitted()
     if (podiumPicturePending === 'hero' && heroFrame || podiumPicturePending === 'pieces' && drewPieces) {
       podiumPicturePending = null
@@ -3613,7 +3759,8 @@ async function main() {
         device,
         isLost: () => lost,
         faults: gpu.faults,
-        onDone: () => { clock.busy = false },
+        into: clockWordsScratch,
+        onDone: () => { clock.busy = false; gpuInFlight = 0 },
         onWords: (words) => {
           if (paceFrame) paceClockWords(paceFrame, sampledPhase, words)
           const [a, b, c, d, e, f, g0, g1, t0, t1, cl0, cl1, ds0, ds1, vc0, vc1, ff0, ff1] = words
@@ -3668,6 +3815,9 @@ async function main() {
       if (mainSurveyReady && world.stats.stale === 0 && world.stats.made > 0 && (farModel.ready || pose.y > SPACE) && fp.done) {
         seen.near = performance.now()
         world.askOnAnswer = askNowDefault
+        // Time-budget incoming worker column `take()` uploads once the opening view is up so bursts of completions
+        // spread across frames instead of stalling one frame for 6-8 ms while leaving initial load unthrottled.
+        world.takeBudgetMs = 2.0
         world.setFrustum(
           !podiumActive
             ? { eye: worldEye, forward: v.forward, right: v.right, tanHalfX: v.tanHalf * (to.size[0] / Math.max(1, to.size[1])) }
@@ -4123,6 +4273,7 @@ async function main() {
   const ballCarHits = new WeakMap<Piece, Map<number, number>>()
   mover.onmessage = (e: MessageEvent<Answer>) => {
     const answer = e.data, t0 = performance.now()
+    let countHeard = false
     try {
     if (typeof answer.wasmBytes === 'number') moverWasmBytes = answer.wasmBytes
     // An answer about the world as it was before it was put back, or arriving mid-reset teardown: never apply to the new world.
@@ -4130,7 +4281,7 @@ async function main() {
     // A ragdoll made (#166): its id, and nothing else.
     // A ragdoll that failed (#330: out of memory, a trap) is answered 0 and then handled as any failure: the mover is lost.
     if (answer.ragdoll !== undefined) { ragdollMade.shift()?.(answer.ragdoll); if (!answer.failed) { bodies = Math.max(bodies, answer.bodies); return } }
-    queueMicrotask(() => { spent.heard += performance.now() - t0 })
+    countHeard = true
     // Explicit `step` flag distinguishes real `fallOn` step replies from ball/ignite/figure/spawn/edit replies (#330).
     const step = !far && ticking && !!answer.step
     if (far) { if (answer.released && asked.shift()) waiting-- }
@@ -4264,8 +4415,10 @@ async function main() {
     if (step && streetLife && stepDt > 0) {
       const minStepSq = (150 * stepDt) ** 2
       const nowMs = performance.now()
+      livingIdsScratch.clear()
+      for (let i = 0; i < alive.things.length; i++) livingIdsScratch.add(alive.things[i].id)
       for (const [id, piece] of moving) {
-        if (piece.born.cells > 512 || alive.things.some((t) => t.id === id)) continue
+        if (piece.born.cells > 512 || livingIdsScratch.has(id)) continue
         const motion = went.get(piece)
         if (!motion?.hasFrom || motion.step !== stepped) continue
         const dx = motion.toPos[0] - motion.fromPos[0]
@@ -4387,7 +4540,7 @@ async function main() {
     running = answer.flowing || answer.released
     if (told.water) water.set(told.water)
     if (told.fire) flames = told.fire
-    if (!burning) flames = new Float32Array(0)
+    if (!burning && flames.length) flames = EMPTY_FLAMES
     fell.most = Math.max(fell.most, bodies)
     if (answer.released) {
       fell.ms = answer.ms
@@ -4399,8 +4552,10 @@ async function main() {
       fell.tried = answer.tried
     }
     } finally {
+      const elapsed = performance.now() - t0
+      if (countHeard) spent.heard += elapsed
       if (answer.words?.buffer) releaseBuffer(answer.words.buffer)
-      streamHeld(HELD.mover, performance.now() - t0)
+      streamHeld(HELD.mover, elapsed)
     }
   }
   // A world that refuses this page's ask says why, as text: a thing of someone else's in a lobby, or ground that has not come (#526).
@@ -6499,6 +6654,7 @@ async function main() {
     const mod = await compileCore(url)
     const next = await open<Core>(url, { module: mod })
     inner = next
+    for (let i = 0; i < rebindCore.length; i++) rebindCore[i]()
     dropped(prev)
     useFineCore(inner)
     applyMainBudget()

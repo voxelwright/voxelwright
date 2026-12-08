@@ -927,14 +927,21 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         }),
       ])
     }).then(
-      ([p, pv]) => { pipeline = p; pipelineVel = pv },
+      ([p, pv]) => {
+        pipeline = p; pipelineVel = pv
+        if (format !== 'rgba16float' && !alphaPipeline && wheelMod) {
+          void device.createRenderPipelineAsync(wheelColour(wheelMod, 'rgba16float')).then((ap) => {
+            if (!alphaPipeline) alphaPipeline = ap
+          }, () => {})
+        }
+      },
       (e) => { warming = null; console.error('wheels pipeline failed', e) },
     ))
   }
   if (!options?.defer) await warm()
 
-  const instBuf = device.createBuffer({ size: MAX_WHEELS * INST_FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  const uniforms = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const instBuf = device.createBuffer({ label: 'wheels-instances', size: MAX_WHEELS * INST_FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const uniforms = device.createBuffer({ label: 'wheels-uniforms', size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const fallbackTubes = tubeLightsBuffer ?? device.createBuffer({ label: 'wheels-tubes-fallback', size: TUBE_LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
   const bind = device.createBindGroup({ layout: bindLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: localLightsBuffer } }, { binding: 2, resource: { buffer: fallbackTubes } }] })
 

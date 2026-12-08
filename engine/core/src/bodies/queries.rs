@@ -1202,6 +1202,23 @@ impl Ground {
             };
         }
         if !crate::bay::on() {
+            let slot = if key == self.last.0 {
+                Some(self.last.1 as usize)
+            } else {
+                self.sectors.get(&key).map(|&s| s as usize)
+            };
+            if let Some(s) = slot {
+                match &self.slots[s] {
+                    Sector::Air => return 0,
+                    Sector::Bits(bits, _, _) => {
+                        let i = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);
+                        if bits[i >> 6] >> (i & 63) & 1 == 0 {
+                            return 0;
+                        }
+                    }
+                    Sector::Solid => {}
+                }
+            }
             return self.kind(x, y, z);
         }
         if !self.sector_edits.contains_key(&key) {

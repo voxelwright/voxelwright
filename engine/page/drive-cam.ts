@@ -179,32 +179,47 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let exitFromYaw = 0, exitFromPitch = -0.14
   let wasCineLookBack = false
 
+  const probeOff: [number, number, number] = [0, 0, 0]
+  const probeHead: [number, number, number] = [0, 0, 0]
+  const wasHeadBuf: [number, number, number] = [0, 0, 0]
   /** Multi-ray probe: center, top, immediate inner shoulders, and eased outer shoulders from `head` to `head + off`. */
   const clearMulti = (head: readonly [number, number, number], off: readonly [number, number, number], dt: number): number => {
-    const horiz = Math.hypot(off[0], off[2])
+    const ox = off[0], oy = off[1], oz = off[2]
+    const horiz = Math.hypot(ox, oz)
     const freeC = clearWay(deps.stands, head, off)
-    const freeTop = clearWay(deps.stands, head, [off[0], off[1] + 2.5, off[2]])
+    probeOff[0] = ox; probeOff[1] = oy + 2.5; probeOff[2] = oz
+    const freeTop = clearWay(deps.stands, head, probeOff)
     let hardFree = Math.min(freeC, freeTop)
     let outerFree = 1
     if (horiz > 2) {
-      const ux = -off[2] / horiz, uz = off[0] / horiz
+      const ux = -oz / horiz, uz = ox / horiz
       const irx = ux * INNER_SHOULDER, irz = uz * INNER_SHOULDER
-      const innerL = clearWay(deps.stands, head, [off[0] - irx, off[1], off[2] - irz])
-      const innerR = clearWay(deps.stands, head, [off[0] + irx, off[1], off[2] + irz])
+      probeOff[0] = ox - irx; probeOff[1] = oy; probeOff[2] = oz - irz
+      const innerL = clearWay(deps.stands, head, probeOff)
+      probeOff[0] = ox + irx; probeOff[2] = oz + irz
+      const innerR = clearWay(deps.stands, head, probeOff)
       hardFree = Math.min(hardFree, innerL, innerR)
 
       const orx = ux * SHOULDER, orz = uz * SHOULDER
-      const outerL = clearWay(deps.stands, head, [off[0] - orx, off[1], off[2] - orz])
-      const outerR = clearWay(deps.stands, head, [off[0] + orx, off[1], off[2] + orz])
+      probeOff[0] = ox - orx; probeOff[2] = oz - orz
+      const outerL = clearWay(deps.stands, head, probeOff)
+      probeOff[0] = ox + orx; probeOff[2] = oz + orz
+      const outerR = clearWay(deps.stands, head, probeOff)
       outerFree = Math.min(outerL, outerR)
     }
     // The center, overhead and inner frustum rays bring the eye in at once (zero clip frames); the outer shoulders,
     // like what will be in the way a third of a second on, bring it in over that time (#333: they were eased and then
     // clamped to in the same frame, a 0.86 m snap). The look ahead holds to 300 cells (100 km/h), past which it was off.
-    const going = wasHead && dt > 0 ? [(head[0] - wasHead[0]) / dt * AHEAD, (head[2] - wasHead[2]) / dt * AHEAD] : [0, 0]
-    const far = Math.hypot(going[0], going[1])
-    wasHead = [head[0], head[1], head[2]]
-    const ahead = far > 0.5 && far < 300 ? clearWay(deps.stands, [head[0] + going[0], head[1], head[2] + going[1]], off) : 1
+    const gx = wasHead && dt > 0 ? (head[0] - wasHead[0]) / dt * AHEAD : 0
+    const gz = wasHead && dt > 0 ? (head[2] - wasHead[2]) / dt * AHEAD : 0
+    const far = Math.hypot(gx, gz)
+    wasHeadBuf[0] = head[0]; wasHeadBuf[1] = head[1]; wasHeadBuf[2] = head[2]
+    wasHead = wasHeadBuf
+    let ahead = 1
+    if (far > 0.5 && far < 300) {
+      probeHead[0] = head[0] + gx; probeHead[1] = head[1]; probeHead[2] = head[2] + gz
+      ahead = clearWay(deps.stands, probeHead, off)
+    }
     room = roomAfter(room, hardFree, Math.min(outerFree, ahead), dt)
     return room
   }

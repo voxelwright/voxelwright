@@ -458,6 +458,271 @@ test('warm release Wasm bay_load stays under 22 ms on dense SF L0 tile when stag
   samples.sort((a, b) => a - b)
   const median = samples[2]
   // With #868 roof-integrity passes (B2 closing, B3a/B3b, all-edge C, D), unoptimized 210_267.bay takes ~40-46 ms;
-  // padded median9/b2_pad + sparse perimeter rings + thread-local scratch bring it to ~15 ms.
+  // padded median9/b2_pad + sparse perimeter rings + thread-local scratch bring it under 22 ms.
   assert.ok(median < 22.0, `expected warm bay_load median < 22.0 ms on 210_267.bay, got ${median.toFixed(2)} ms`)
+})
+
+test('SunMaps.plan() top-K bitmask buffers match reference full sort including tie breaks', async () => {
+  const prevUsage = globalThis.GPUTextureUsage
+  globalThis.GPUTextureUsage = { RENDER_ATTACHMENT: 1, STORAGE_BINDING: 2, TEXTURE_BINDING: 4, COPY_SRC: 8, COPY_DST: 16 }
+  try {
+    const { SunMaps, SUN_TILE } = await import('../page/sun.ts')
+    const mockDevice = {
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+    }
+    const mod = (a, n) => ((a % n) + n) % n
+    for (const side of [512, 1024]) {
+      const levels = 3
+      const sunDir = [0.52, 0.62, 0.59]
+      const sm = new SunMaps(mockDevice, levels, sunDir, side)
+      const tiles = sm.tiles, around = sm.around
+      const refHeld = Array.from({ length: levels }, () => new Int32Array(tiles * tiles * 2).fill(0x7fffffff))
+      const refDrawn = Array.from({ length: levels }, () => new Uint32Array(8))
+      const refWrong = Array.from({ length: levels }, () => new Uint32Array(8))
+      const refWhen = Array.from({ length: levels }, () => new Float64Array(tiles * tiles))
+      let refClock = 0
+      const refPlan = (eye, most, ready) => {
+        refClock++
+        const cap = most > 0 ? Math.floor(most) : 0
+        const want = [], wrong = [], aged = []
+        let oldest = null
+        let undrawn = 0, spoiled = 0
+        const from = ready === true ? 0 : ready === false ? Infinity : ready
+        const eyeU = eye[0] * sm.u[0] + eye[1] * sm.u[1] + eye[2] * sm.u[2]
+        const eyeV = eye[0] * sm.v[0] + eye[1] * sm.v[1] + eye[2] * sm.v[2]
+        for (let level = 0; level < levels; level++) {
+          const step = (1 << level) * SUN_TILE
+          const cx = Math.floor(eyeU / step), cy = Math.floor(eyeV / step)
+          const consider = level >= from && cap > 0
+          for (let ty = cy - around; ty <= cy + around; ty++) {
+            for (let tx = cx - around; tx <= cx + around; tx++) {
+              const slotX = mod(tx, tiles), slotY = mod(ty, tiles), slot = slotX + tiles * slotY
+              const w = slot >> 5, bit = 1 << (slot & 31)
+              if (refHeld[level][slot * 2] !== tx || refHeld[level][slot * 2 + 1] !== ty) {
+                refHeld[level][slot * 2] = tx; refHeld[level][slot * 2 + 1] = ty
+                refDrawn[level][w] &= ~bit; refWrong[level][w] &= ~bit
+              }
+              const isDrawn = (refDrawn[level][w] & bit) !== 0
+              const isWrong = isDrawn && (refWrong[level][w] & bit) !== 0
+              if (!isDrawn) undrawn++
+              else if (isWrong) spoiled++
+              if (!consider) continue
+              const rank = (tx - cx) ** 2 + (ty - cy) ** 2 + level * 6
+              const tile = { level, slotX, slotY, tx, ty }
+              if (!isDrawn) want.push({ ...tile, rank })
+              else if (isWrong) wrong.push({ ...tile, rank })
+              else if (refWhen[level][slot] === 0) aged.push({ ...tile, rank })
+              else if (!oldest || refWhen[level][slot] < oldest.rank) oldest = { ...tile, rank: refWhen[level][slot] }
+            }
+          }
+        }
+        want.sort((a, b) => a.rank - b.rank)
+        wrong.sort((a, b) => a.rank - b.rank)
+        aged.sort((a, b) => a.rank - b.rank)
+        const list = [...want, ...wrong, ...aged].slice(0, Math.min(cap, want.length + 2))
+        if (list.length < cap && oldest && refClock - oldest.rank > 600) list.push(oldest)
+        for (const t of list) {
+          const slot = t.slotX + tiles * t.slotY
+          refDrawn[t.level][slot >> 5] |= 1 << (slot & 31)
+          refWrong[t.level][slot >> 5] &= ~(1 << (slot & 31))
+          refWhen[t.level][slot] = refClock
+        }
+        return { list: list.map(({ level, slotX, slotY, tx, ty }) => ({ level, slotX, slotY, tx, ty })), undrawn, spoiled }
+      }
+      // Exercise negative wrapped coords, partial ready levels, want > cap (including cap > 16 overflow), aged, wrong, and oldest.
+      const probes = [
+        { eye: [-1234, 42, -5678], most: 8, ready: true },
+        { eye: [-1234, 42, -5678], most: 20, ready: 1 },
+        { eye: [320, 10, -90], most: 12, ready: 0 },
+      ]
+      for (const p of probes) {
+        const got = sm.plan(p.eye, p.most, p.ready)
+        const exp = refPlan(p.eye, p.most, p.ready)
+        assert.deepEqual(got, exp.list, `SunMaps.plan(${side}, most=${p.most}) mismatch`)
+        assert.equal(sm.undrawn, exp.undrawn)
+        assert.equal(sm.spoiled, exp.spoiled)
+      }
+      // Fill all tiles on level 2, then test spoil (wrong), age (when === 0), and oldest (> 600 ticks).
+      const eye = [320, 10, -90]
+      for (let step = 0; step < 30; step++) {
+        const g = sm.plan(eye, 32, 2)
+        const e = refPlan(eye, 32, 2)
+        assert.deepEqual(g, e.list, `SunMaps.plan(${side}) fill step ${step} mismatch`)
+        if (g.length === 0) break
+      }
+      sm.age(2)
+      refWhen[2].fill(0)
+      const gAged = sm.plan(eye, 8, 2)
+      const eAged = refPlan(eye, 8, 2)
+      assert.deepEqual(gAged, eAged.list, `SunMaps.plan(${side}) aged tie-break mismatch`)
+      // Advance clock past 600 ticks and verify oldest refresh selection parity.
+      for (let k = 0; k < 605; k++) { sm.plan(eye, 0, 2); refPlan(eye, 0, 2) }
+      const gOld = sm.plan(eye, 8, 2)
+      const eOld = refPlan(eye, 8, 2)
+      assert.deepEqual(gOld, eOld.list, `SunMaps.plan(${side}) oldest selection mismatch`)
+    }
+  } finally {
+    if (prevUsage === undefined) delete globalThis.GPUTextureUsage
+    else globalThis.GPUTextureUsage = prevUsage
+  }
+})
+
+test('residents() reuses single paving_at per block and clearWay() pulls back cleanly from walls', async () => {
+  const { residents } = await import('../page/residents.ts')
+  const { clearWay } = await import('../page/eye.ts')
+  let pavingCalls = 0
+  let feetCalls = 0
+  const land = {
+    paving_at() { pavingCalls++; return 3 }, // Homes (no paved square spots, isolates walker counts)
+    feet_at() { feetCalls++; return 10 },
+    world_kind() { return 0 },
+  }
+  const into = []
+  const count = residents(land, [640, 400], 500, 123.4, 13, into)
+  assert.ok(count > 0, 'expected active midday residents')
+  // Eye at (640, 400) with reach 500 covers bx=0, bz in [-1, 1] -> 3 blocks, 1 paving_at call per block (not 2).
+  assert.equal(pavingCalls, 3, `expected exactly 1 paving_at call per visited block, got ${pavingCalls}`)
+  const feetNoBodies = feetCalls
+  assert.equal(feetNoBodies, count * 3, `expected 3 kerb-smoothing feet_at calls per walker, got ${feetNoBodies} for ${count}`)
+  // With a distant body (here === 0), centerFeet must be reused instead of adding a 4th feet_at call per walker.
+  feetCalls = 0
+  const countWithBody = residents(land, [640, 400], 500, 123.4, 13, into, [], undefined, [[99999, 10, 99999]])
+  assert.equal(countWithBody, count)
+  assert.equal(feetCalls, count * 3, `expected reused centerFeet (3 feet_at/walker) when here===0, got ${feetCalls} for ${count}`)
+  for (let i = 0; i < count; i++) {
+    const r = into[i]
+    assert.ok(Number.isFinite(r.at[0]) && Number.isFinite(r.at[1]) && Number.isFinite(r.at[2]))
+    assert.ok(Number.isFinite(r.yaw))
+  }
+  // clearWay(): unobstructed ray returns 1, zero ray returns 1, wall at x=12 pulls back by CLEAR=3 + side clearance 2.
+  assert.equal(clearWay(() => false, [0, 10, 0], [0, 0, 0]), 1)
+  assert.equal(clearWay(() => false, [0, 10, 0], [20, 0, 0]), 1)
+  const hitWall = clearWay((x) => x >= 12, [0, 10, 0], [20, 0, 0])
+  assert.ok(hitWall > 0 && hitWall < 0.55, `expected clearWay pullback before x=12 wall, got ${hitWall}`)
+  assert.equal(clearWay((x) => x >= 1, [0, 10, 0], [20, 0, 0]), 0)
+})
+
+test('World budgeted pendingTakes queues bursts, drains incrementally, and releases buffers on drop', async () => {
+  const prevWorker = globalThis.Worker
+  const prevUsage = globalThis.GPUBufferUsage
+  const prevPerf = globalThis.performance
+  const prevSetInterval = globalThis.setInterval
+  const workers = []
+  const intervals = []
+  globalThis.setInterval = (...args) => {
+    const id = prevSetInterval(...args)
+    id?.unref?.()
+    intervals.push(id)
+    return id
+  }
+  class FakeWorker {
+    onmessage = null
+    onerror = null
+    posted = []
+    constructor() { workers.push(this) }
+    postMessage(msg, transfer) {
+      this.posted.push(msg)
+      if (Array.isArray(transfer)) for (const x of transfer) x?.close?.()
+    }
+    terminate() {}
+  }
+  globalThis.Worker = FakeWorker
+  globalThis.GPUBufferUsage = { STORAGE: 1, COPY_DST: 2, COPY_SRC: 4 }
+  const { end } = await import('../page/bay.ts')
+  try {
+    const { World } = await import('../page/world.ts')
+    const mockDevice = {
+      createBuffer: (d) => ({ label: d.label, size: d.size, destroy() {} }),
+      queue: { writeBuffer() {} },
+    }
+    const world = new World(mockDevice, { grid: [4, 4, 4], levels: 1, poolWords: 4096, workers: 1, merge: () => new Int32Array(0) })
+    world.takeBudgetMs = 0.0001
+    world.update([0, 0, 0])
+    const w = workers[0]
+    const makeAns = (id) => ({
+      id, level: 0, sx: id, sz: 0, y0: 0,
+      words: new Uint32Array(16),
+      sizes: new Uint32Array([0, 0, 0, 0]),
+      ms: 1, refused: 0, lacking: false,
+    })
+    for (let i = 1; i <= 5; i++) w.onmessage({ data: makeAns(i) })
+    assert.equal(world.pendingTakeCount, 5, 'answers must queue instead of running synchronously when takeBudgetMs > 0')
+    // Always drains at least 1 answer per call so streaming cannot stall even under tight budget.
+    const first = world.drainPendingTakes(0.00001)
+    assert.ok(first >= 1 && first <= 5, `expected incremental drain >= 1, got ${first}`)
+    // Dropping pending answers empties the queue immediately (called on recore/setPodium/trade).
+    const qAns = makeAns(99)
+    const buf = qAns.words.buffer
+    w.onmessage({ data: qAns })
+    assert.ok(world.pendingTakeCount >= 1)
+    world.setPodium(true)
+    assert.equal(world.pendingTakeCount, 0, 'setPodium() must clear queued pendingTakes')
+    // On engines supporting ArrayBuffer.prototype.transfer/releaseBuffer, detached byteLength becomes 0.
+    assert.equal(buf.byteLength, 0, 'dropPendingTakes() must release queued ArrayBuffers')
+  } finally {
+    await new Promise((r) => setTimeout(r, 0))
+    for (const w of workers) end(w)
+    for (const id of intervals) clearInterval(id)
+    globalThis.setInterval = prevSetInterval
+    globalThis.Worker = prevWorker
+    globalThis.GPUBufferUsage = prevUsage
+    globalThis.performance = prevPerf
+  }
+})
+
+test('readMappedTimestampBuffer() writes directly into reusable into buffer without slicing', async () => {
+  const { readMappedTimestampBuffer } = await import('../probe/gpu.ts')
+  const raw = new BigUint64Array([100n, 250n, 500n, 900n])
+  let unmapped = 0, done = 0, seen = null
+  const mockBuf = {
+    mapAsync: async () => {},
+    getMappedRange: () => raw.buffer,
+    unmap: () => { unmapped++ },
+  }
+  const into = new BigUint64Array(4)
+  await readMappedTimestampBuffer({
+    buffer: mockBuf,
+    device: {},
+    isLost: () => false,
+    faults: [],
+    into,
+    onWords: (w) => { seen = w },
+    onDone: () => { done++ },
+  })
+  assert.equal(seen, into, 'expected callback to receive caller-supplied BigUint64Array')
+  assert.deepEqual([...into], [100n, 250n, 500n, 900n])
+  assert.equal(unmapped, 1)
+  assert.equal(done, 1)
+})
+
+test('gameplay stutter & latency guards stay wired across rendering, audio, streaming, HUD, and input', () => {
+  // Async pipeline pre-warming for sceneFormat (rg11b10ufloat) and reflection/alpha (rgba16float) variants.
+  assert.match(read('page/froxel-fog.ts'), /rg11b10ufloat-renderable/, 'froxel-fog.ts must pre-warm rg11b10ufloat composite pipeline')
+  assert.match(read('page/decals.ts'), /rg11b10ufloat-renderable/, 'decals.ts must pre-warm rg11b10ufloat world-decals pipeline')
+  assert.match(read('page/pieces.ts'), /rgba16float/, 'pieces.ts must pre-warm rgba16float alpha pipeline')
+  assert.match(read('page/wheels.ts'), /rgba16float/, 'wheels.ts must pre-warm rgba16float alpha pipeline')
+  const mainSrc = read('page/main.ts')
+  assert.match(mainSrc, /blit\.warmLook\(\)/, 'main.ts must pre-warm glow look pipelines in secondary warmup')
+  assert.match(mainSrc, /world\.takeBudgetMs\s*=\s*2/, 'main.ts must enable budgeted World column take() after seen.near')
+  assert.match(mainSrc, /gpuInFlight\s*=\s*clock\.busy/, 'main.ts must piggyback GPU backpressure on clock.busy instead of per-frame onSubmittedWorkDone')
+  assert.match(mainSrc, /giForceFullFrames,\s*2\)/, 'main.ts must keep post-edit giForceFullFrames <= 2')
+  assert.match(mainSrc, /600 \* 600/, 'main.ts must gate envProbe cameraCut on large probe origin jump (> 60 m)')
+  // Post-frame Bay tile take scheduling and unbuffered raw pointer input.
+  assert.match(read('page/bay.ts'), /setTimeout\(.*0\)/, 'bay.ts scheduleMainTake must yield to a post-rAF macrotask')
+  assert.match(read('page/input.ts'), /pointerrawupdate/, 'input.ts must listen to pointerrawupdate under pointer lock')
+  // Audio dirty tracking & coalescing + throttled vehicleProbe.
+  assert.match(read('page/sound/sound.ts'), /workletSent/, 'sound.ts must skip unchanged AudioWorklet SET posts')
+  assert.match(read('page/sound/ai.ts'), /scheduleRefreshBeds/, 'sound/ai.ts must coalesce refreshBeds() via microtask')
+  assert.match(read('page/sound/world.ts'), /sinceVeh >= 0\.06/, 'sound/world.ts must throttle vehicleProbe refreshes while keeping seal live')
+  // Minimap GPU/marker decoupling & layout caching + HUD cache + recorder periodic staggering.
+  const mmSrc = read('page/minimap.ts')
+  assert.match(mmSrc, /readMmLayout/, 'minimap.ts must cache layout/visibility reads')
+  assert.match(mmSrc, /gpuUnchanged/, 'minimap.ts must decouple 4x MSAA terrain renders from 2D markers')
+  assert.match(read('page/hud.ts'), /noticeClearTop/, 'hud.ts must keep obstacle rect caching for notice layout')
+  assert.match(read('page/recorder.ts'), /stagger|ranPeriodic|periodic/, 'recorder.ts must stagger low-frequency periodic checks')
+  // People frustum cull must NOT push behind-eye (ahead < -30) pedestrians into shadowPeople.
+  assert.match(read('page/people.ts'), /if \(ahead < -30 \|\| offSq > 4000 \* 4000\) continue/)
+  // Non-Bay Ground::kind_no_alloc checks warm sectors in O(1) for air cells before allocating Kept::Cells.
+  const qSrc = read('core/src/bodies/queries.rs')
+  assert.match(qSrc, /Sector::Air => return 0/)
 })

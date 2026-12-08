@@ -663,14 +663,41 @@ export function input(
   })
   if (useButton) bindUseButton(useButton, { use, press })
   enableMultiTouchClicks(canvas)
+  const mouseOpts: { zoomSensitivity: number; zoomFovDeg: number | null; baseFovDeg: number } = { zoomSensitivity: mousePrefs.zoomSensitivity, zoomFovDeg: activeZoomFov, baseFovDeg: activeBaseFov }
+  const applyMouseDelta = (dx: number, dy: number) => {
+    if (dx === 0 && dy === 0) return
+    mouseOpts.zoomSensitivity = mousePrefs.zoomSensitivity
+    mouseOpts.zoomFovDeg = activeZoomFov
+    mouseOpts.baseFovDeg = activeBaseFov
+    turned(
+      mouseDeltaRad(dx, mousePrefs.sensitivity, mouseOpts),
+      mouseDeltaRad(-dy, mousePrefs.sensitivity, mouseOpts),
+    )
+  }
+  let lastRawPointerAt = -1e9
+  // Prefer unbuffered `pointerrawupdate` under pointer lock (Chromium) to avoid waiting for vsync-aligned `mousemove`
+  // dispatch (saves up to 1 frame of look latency); keep `mousemove` for browsers without it and synthetic events.
+  if (typeof window !== 'undefined' && 'onpointerrawupdate' in window) {
+    addEventListener('pointerrawupdate', (ev) => {
+      if (document.pointerLockElement !== canvas) return
+      const pe = ev as PointerEvent
+      if (!pe.isTrusted) return
+      lastRawPointerAt = performance.now()
+      const coalesced = typeof pe.getCoalescedEvents === 'function' ? pe.getCoalescedEvents() : null
+      if (coalesced && coalesced.length > 0) {
+        let dx = 0, dy = 0
+        for (let i = 0; i < coalesced.length; i++) { dx += coalesced[i].movementX; dy += coalesced[i].movementY }
+        applyMouseDelta(dx, dy)
+      } else {
+        applyMouseDelta(pe.movementX, pe.movementY)
+      }
+    }, { passive: true })
+  }
   addEventListener('mousemove', (e) => {
     if (document.pointerLockElement !== canvas) return
-    const opts = { zoomSensitivity: mousePrefs.zoomSensitivity, zoomFovDeg: activeZoomFov, baseFovDeg: activeBaseFov }
-    turned(
-      mouseDeltaRad(e.movementX, mousePrefs.sensitivity, opts),
-      mouseDeltaRad(-e.movementY, mousePrefs.sensitivity, opts),
-    )
-  })
+    if (e.isTrusted && performance.now() - lastRawPointerAt < 100) return
+    applyMouseDelta(e.movementX, e.movementY)
+  }, { passive: true })
   addEventListener('wheel', (e) => { if (!written(e.target)) each((m) => m.wheel?.(e.deltaY)) }, { passive: true })
   // A phone: the left half of the screen is a stick to move by, the right half turns the head.
   canvas.addEventListener('pointerdown', (e) => {

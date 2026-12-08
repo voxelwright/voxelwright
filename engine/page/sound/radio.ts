@@ -167,6 +167,7 @@ export interface Radio {
 
 const M = 10
 const MIN_WHOOSH_KMH = 70
+const WHOOSH_LATERALS = [26, 46] as const
 const TOAST_MS = 2500
 const POSITION_SAVE_SEC = 1.5
 const PREF_STORAGE_KEY = 'voxelwright.radio.pref'
@@ -1200,7 +1201,7 @@ export function createRadio(
     if (kind) {
       let solidL = false, closeL = 0
       let solidR = false, closeR = 0
-      for (const lateral of [26, 46]) {
+      for (const lateral of WHOOSH_LATERALS) {
         const lx = Math.round(at[0] - rx * lateral + fx * 10)
         const lz = Math.round(at[2] - rz * lateral + fz * 10)
         if ((kind(lx, baseY, lz) & 15) > 0 || (kind(lx, baseY + 12, lz) & 15) > 0) {
