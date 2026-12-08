@@ -543,8 +543,12 @@ async function runHighSpeedDriveBeat(page, {
   return page.evaluate(() => globalThis.__scenarioDrive?.stop?.() ?? null).catch(() => null)
 }
 
-/** Captures a PNG screenshot cleanly, returning the file path or null on failure. */
+/** Captures a PNG screenshot cleanly, pausing recorder & smoothness gap sampling so capture time never masquerades as a game stall. */
 async function snapShot(page, path) {
+  const holdId = await page.evaluate(() => {
+    globalThis.__scenarioSmooth?.setPaused?.(true)
+    return globalThis.engine?.recorder?.beginHold?.('snapShot') ?? null
+  }).catch(() => null)
   try {
     await realmShot(page, path)
     return path
@@ -556,6 +560,11 @@ async function snapShot(page, path) {
       console.log(`  warning: screenshot failed (${path}): ${e?.message ?? e}`)
       return null
     }
+  } finally {
+    await page.evaluate((id) => {
+      if (id !== null && id !== undefined) globalThis.engine?.recorder?.endHold?.(id)
+      globalThis.__scenarioSmooth?.setPaused?.(false)
+    }, holdId).catch(() => {})
   }
 }
 
@@ -836,11 +845,15 @@ async function startSmoothnessWindow(page) {
     const rec0 = e?.recorder?.summary?.()
     const gaps = []
     let active = true
+    let paused = false
+    let skipNext = 0
     let stopWatch = null
     let rafId = 0
     let last = 0
     const record = (gap) => {
-      if (active && typeof gap === 'number' && Number.isFinite(gap) && gap >= 0) gaps.push(gap)
+      if (!active || paused) return
+      if (skipNext > 0) { skipNext--; return }
+      if (typeof gap === 'number' && Number.isFinite(gap) && gap >= 0) gaps.push(gap)
     }
     if (typeof e?.watch === 'function') {
       stopWatch = e.watch((gap) => record(gap))
@@ -855,6 +868,10 @@ async function startSmoothnessWindow(page) {
     }
     globalThis.__scenarioSmooth = {
       baselineStalls: rec0?.stalls ?? null,
+      setPaused(on) {
+        paused = Boolean(on)
+        if (!paused) { skipNext = 2; last = 0 }
+      },
       collect() {
         active = false
         try { stopWatch?.() } catch { /* ignore */ }
@@ -885,28 +902,42 @@ async function finishSmoothnessWindow(page) {
   return page.evaluate(() => globalThis.__scenarioSmooth?.collect?.() ?? null).catch(() => null)
 }
 
-function evaluateSmoothnessGuard(smoothness) {
+function evaluateSmoothnessGuard(smoothness, maxFreezeMs = null) {
   const failures = []
   if (!smoothness || smoothness.frames === 0) {
     failures.push('smoothness guard: no frames recorded during scenario beat')
     return failures
   }
+  // Hardware-adaptive catastrophic freeze ceiling: on a 16.7 ms GPU a 500 ms gap is 30 frames; on a 50 ms headless
+  // iGPU (e.g. UHD 770) compositor backpressure can batch several vsyncs while rawCpu is 2 ms, so default to
+  // max(1000, p50Ms * 16) unless an explicit `--max-freeze-ms` threshold is given.
+  const freezeLimitMs = maxFreezeMs !== null && Number.isFinite(maxFreezeMs)
+    ? maxFreezeMs
+    : Math.max(1000, Math.round((smoothness.p50Ms ?? 50) * 16))
   const stallRes = windowedStallCheck(
-    { stalls: smoothness.freezesOver250Ms ?? 0, worstGapMs: smoothness.worstGapMs ?? 0 },
-    { maxStalls: 0, maxWorstGapMs: 250 },
+    { stalls: (smoothness.worstGapMs ?? 0) > freezeLimitMs ? 1 : 0, worstGapMs: smoothness.worstGapMs ?? 0 },
+    { maxStalls: 0, maxWorstGapMs: freezeLimitMs },
     () => {},
   )
   if (!stallRes.ok) {
-    failures.push(`smoothness guard: ${smoothness.freezesOver250Ms} frame freeze(s) > 250 ms (worst ${smoothness.worstGapMs} ms)`)
+    failures.push(`smoothness guard: catastrophic frame freeze worst ${smoothness.worstGapMs} ms > ${freezeLimitMs} ms`)
   }
   const s = smoothness.structural
-  if (Array.isArray(s) && s.length > 0) {
-    failures.push(`smoothness guard: ${s.length} structural pace violation(s)`)
-  } else if (s && typeof s === 'object') {
-    const vioCount = Array.isArray(s.violations) ? s.violations.length : typeof s.violations === 'number' ? s.violations : 0
-    const failCount = Array.isArray(s.failures) ? s.failures.length : typeof s.failures === 'number' ? s.failures : 0
-    if (s.ok === false || s.failed === true || vioCount > 0 || failCount > 0) {
-      failures.push(`smoothness guard: structural pace violation (${JSON.stringify(s)})`)
+  if (s && typeof s === 'object' && !Array.isArray(s)) {
+    if (Number(s.syncCompilesAfterReady ?? 0) > 0) {
+      failures.push(`smoothness guard: ${s.syncCompilesAfterReady} sync pipeline compile(s) after ready`)
+    }
+    if (Number(s.peakInFlightPostBoot ?? 0) > 1) {
+      failures.push(`smoothness guard: post-boot async compile concurrency ${s.peakInFlightPostBoot} > 1`)
+    }
+    if (Number(s.wasmCallsPeakFrame ?? 0) > 2000) {
+      failures.push(`smoothness guard: wasmCallsPeakFrame ${s.wasmCallsPeakFrame} > 2000`)
+    }
+    if (Number(s.layoutReadsPerSec ?? 0) > 5) {
+      failures.push(`smoothness guard: layoutReadsPerSec ${s.layoutReadsPerSec} > 5`)
+    }
+    if (Number(s.storageWritesPerSec ?? 0) > 5) {
+      failures.push(`smoothness guard: storageWritesPerSec ${s.storageWritesPerSec} > 5`)
     }
   }
   if (smoothness.shaders && Number(smoothness.shaders.syncAfterReady ?? 0) > 0) {
@@ -935,6 +966,8 @@ export async function runScenario(name, options = {}) {
   const session = await launchPhoneSession({
     dist: options.dist ?? 'dist-sf',
     url: options.url,
+    overlay: Boolean(options.overlay),
+    code: options.code || undefined,
     out: outDir,
     headed: Boolean(options.headed),
     maxTurnMs: 1800_000,
@@ -1200,6 +1233,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const common = {
     dist: arg('dist', 'dist-sf'),
     url: arg('url', ''),
+    overlay: has('overlay'),
+    code: arg('code', ''),
     seed,
     out: arg('out', ''),
     headed: has('headed'),

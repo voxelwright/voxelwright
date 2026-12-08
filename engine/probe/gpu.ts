@@ -43,6 +43,7 @@ export interface PipelineMetrics {
 }
 
 export interface PipelineTracker {
+  readonly peakInFlightPostBoot: number
   snapshot(): PipelineMetrics
   resetWindow(): void
   setPostBootQueue(on: boolean): void
@@ -388,6 +389,9 @@ export function installPipelineChokepoint(device: GPUDevice): PipelineTracker {
   }
 
   const tracker: PipelineTracker = {
+    get peakInFlightPostBoot() {
+      return peakInFlightPostBoot
+    },
     snapshot: () => ({
       syncTotal,
       syncAfterReady,

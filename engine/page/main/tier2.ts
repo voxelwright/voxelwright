@@ -62,6 +62,7 @@ import { createStreetAndKept, type StreetKeptController } from './street-kept.ts
 import { bootWorkbenchAndStudio } from './stage-boot.ts'
 import { createTelemetrySystem } from './telemetry.ts'
 import { EXPERIMENTAL_NAMES, createToolsAndApi } from './tools-api.ts'
+import { paceExtension, paceProbe, paceReset, paceStatus } from '../pace-probe.ts'
 import type { PlayHooks } from './types.ts'
 
 declare global {
@@ -519,6 +520,17 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
   })
   slots.playHooks = toolsApi.playHooks
+  Object.assign((globalThis as { engine?: Record<string, unknown> }).engine ?? {}, {
+    shaders: pipelines.shaders,
+    pace: {
+      status: paceStatus,
+      reset: paceReset,
+      resetWindow: paceProbe.resetStructuralWindow,
+      structural: paceProbe.structuralSnapshot,
+      analyseStructural: paceProbe.analyseStructuralPace,
+      extension: paceExtension,
+    },
+  })
 
   // 11. Street life, neighborhood, kept library placement & storefront signboards.
   let setDownGen = 0

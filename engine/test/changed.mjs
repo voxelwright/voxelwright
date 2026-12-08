@@ -76,6 +76,7 @@ export const OUTSIDE_RUNNERS = {
   // Runners
   'all.mjs': { kind: 'runner', reason: 'engine check runner (npm --prefix engine run check)' },
   'changed.mjs': { kind: 'runner', reason: 'changed-file to check mapper imported by runners' },
+  'sf-overlay.mjs': { kind: 'helper', reason: 'shared live TS-stripping SF overlay server imported by test/drive-smooth.mjs and studio/game-hub.mjs' },
   'sf-suite.mjs': { kind: 'runner', reason: 'SF realm suite runner (npm --prefix engine run sf)' },
   'lobby-suite.mjs': { kind: 'runner', reason: 'lobby suite runner (npm --prefix engine run lobby)' },
   // Helpers imported by checks

@@ -4,7 +4,7 @@
 // & `engine.recorder`, detects live human input for instant `SessionControl` takeover, and maintains
 // an optional rolling WebM video ring buffer for `F10` ("What Just Happened?") & `game_record_*`.
 import type { BufferFrame } from '../buffer-qa.ts'
-import { analyseStructuralPace, paceExtension, paceProbe, type StructuralPaceBudgets } from '../pace-probe.ts'
+import type { StructuralPaceBudgets, StructuralPaceSnapshot, StructuralPaceVerdict } from '../pace-probe.ts'
 import type { PieceDebugView } from '../pieces.ts'
 import type { PickInfo, VehicleSnap } from '../recorder.ts'
 import type { StudioExtensionRegistry } from './ext.ts'
@@ -334,10 +334,19 @@ export function createAgentBridge(opts: {
   onAgentActivity: (info: { agentId: string; op: string }) => void
 }): AgentBridgeHandle {
   const { canvas, bridgeUrl, secret, headless, registry } = opts
-  if (!registry.list().some((e) => e.id === 'pace')) {
-    registry.register(paceExtension())
-  }
   const engine = opts.engine as PlayEngine
+  const enginePace = () => (engine as unknown as {
+    pace?: {
+      structural?: () => StructuralPaceSnapshot
+      resetWindow?: () => void
+      analyseStructural?: (snap: StructuralPaceSnapshot, budgets?: StructuralPaceBudgets) => StructuralPaceVerdict
+      extension?: () => Parameters<StudioExtensionRegistry['register']>[0]
+    }
+  }).pace
+  if (!registry.list().some((e) => e.id === 'pace')) {
+    const ext = enginePace()?.extension?.()
+    if (ext) registry.register(ext)
+  }
   // Uncaught errors in this page, for a live tab's status (a headless session's are also seen by the hub's browser).
   const pageErrors: Array<{ at: string; message: string }> = []
   let pageErrorCount = 0
@@ -816,7 +825,7 @@ export function createAgentBridge(opts: {
           flags: engine.flags,
           worldStats: engine.world?.stats ?? null,
           recorderSummary: engine.recorder?.summary?.() ?? null,
-          structural: paceProbe.structuralSnapshot(),
+          structural: enginePace()?.structural?.() ?? null,
           shaders,
         }
         if (params.benchmark) {
@@ -965,16 +974,19 @@ export function createAgentBridge(opts: {
         if (typeof params.maxWindowStalls === 'number') budgets.maxWindowStalls = params.maxWindowStalls
         if (typeof params.maxWindowWorstGapMs === 'number') budgets.maxWindowWorstGapMs = params.maxWindowWorstGapMs
         const hasStructuralBudgets = Object.keys(budgets).length > 0
-        if (resetWindow && !hasStructuralBudgets) paceProbe.resetStructuralWindow()
-        const rawSnap = paceProbe.structuralSnapshot()
-        const snap = typeof shaders?.syncAfterReady === 'number'
+        const paceApi = enginePace()
+        if (resetWindow && !hasStructuralBudgets) paceApi?.resetWindow?.()
+        const rawSnap = paceApi?.structural?.() ?? null
+        const snap = rawSnap && typeof shaders?.syncAfterReady === 'number'
           ? { ...rawSnap, syncCompilesAfterReady: Math.max(rawSnap.syncCompilesAfterReady, shaders.syncAfterReady) }
           : rawSnap
-        const structuralVerdict = analyseStructuralPace(snap, budgets)
+        const structuralVerdict = snap && paceApi?.analyseStructural
+          ? paceApi.analyseStructural(snap, budgets)
+          : { ok: !hasStructuralBudgets, failures: hasStructuralBudgets ? ['structural pace probe unavailable on this engine build'] : [], snapshot: snap }
         if (hasStructuralBudgets && !structuralVerdict.ok) {
           failures.push(...structuralVerdict.failures)
         }
-        if (resetWindow && hasStructuralBudgets) paceProbe.resetStructuralWindow()
+        if (resetWindow && hasStructuralBudgets) paceApi?.resetWindow?.()
         return { passed: failures.length === 0, failures, status: buildStatus(), structural: structuralVerdict.snapshot, shaders, ...(hud !== undefined ? { hud } : {}) }
       }
 

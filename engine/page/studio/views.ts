@@ -5,7 +5,7 @@
 //     Queue controls, Voice Dictation, @ File Mentions, Game Context Chips)
 //   - Review / Verify Fix Here (Before/After wipe & blink comparator, live worktree hot-swap,
 //     1-click Regression Check export, Turn & Full Diffs, Checkpoints, Files, Git/VCS)
-import { paceProbe } from '../pace-probe.ts'
+import type { StructuralPaceSnapshot } from '../pace-probe.ts'
 import type {
   GameBookmark,
   GameContextRecord,
@@ -399,19 +399,37 @@ function renderNewTaskSheet(state: StudioState, ctx: StudioCtx, actions: StudioA
 
 function readShaderStatus(engine: StudioCtx['engine']): {
   ready?: boolean
+  compiled?: number
   warmed?: number
   total?: number
   syncAfterReady?: number
   syncCompiles?: number
 } | null {
   const s = (engine as unknown as {
-    shaders?: { ready?: boolean; warmed?: number; total?: number; syncAfterReady?: number; syncCompiles?: number }
+    shaders?: { ready?: boolean; compiled?: number; warmed?: number; total?: number; syncAfterReady?: number; syncCompiles?: number }
   }).shaders
   return s && typeof s === 'object' ? s : null
 }
 
+function readStructuralPace(engine: StudioCtx['engine']): StructuralPaceSnapshot | null {
+  const pace = (engine as unknown as { pace?: { structural?: () => StructuralPaceSnapshot } }).pace
+  return typeof pace?.structural === 'function' ? pace.structural() : null
+}
+
+function resetStructuralPace(engine: StudioCtx['engine']): void {
+  const pace = (engine as unknown as { pace?: { resetWindow?: () => void; reset?: () => void } }).pace
+  if (typeof pace?.resetWindow === 'function') pace.resetWindow()
+  else pace?.reset?.()
+}
+
 export function renderFrameGuardCard(ctx: StudioCtx, actions: StudioActions): HTMLElement {
-  const snap = paceProbe.structuralSnapshot()
+  const snap = readStructuralPace(ctx.engine) ?? {
+    windowMs: 0, frames: 0, stalls: 0, worstGapMs: 0,
+    syncCompiles: 0, syncCompilesAfterReady: 0, peakInFlightPostBoot: 0,
+    layoutReads: 0, storageWrites: 0, wasmCallsTotal: 0, wasmCallsPeakFrame: 0,
+    moverStepsTotal: 0, moverStepsPeak: 0, moverStepMsPeak: 0,
+    layoutReadsPerSec: 0, storageWritesPerSec: 0,
+  }
   const shaders = readShaderStatus(ctx.engine)
   const card = h('div', { class: 'st-card', 'data-frame-guard': '1' })
   const head = h('div', { class: 'st-row st-space' },
@@ -419,7 +437,7 @@ export function renderFrameGuardCard(ctx: StudioCtx, actions: StudioActions): HT
     (() => {
       const resetBtn = h('button', { class: 'st-btn sm', type: 'button' }, 'Reset Window')
       resetBtn.onclick = () => {
-        paceProbe.resetStructuralWindow()
+        resetStructuralPace(ctx.engine)
         ctx.notice('Frame Guard window reset', 1500)
         actions.render()
       }
@@ -427,7 +445,7 @@ export function renderFrameGuardCard(ctx: StudioCtx, actions: StudioActions): HT
     })(),
   )
   const shaderLine = shaders
-    ? `Shaders: ready=${String(Boolean(shaders.ready))} · warmed=${shaders.warmed ?? 0}/${shaders.total ?? 0} · syncAfterReady=${shaders.syncAfterReady ?? 0}`
+    ? `Shaders: ready=${String(Boolean(shaders.ready))} · warmed=${shaders.compiled ?? shaders.warmed ?? 0}/${shaders.total ?? 0} · syncAfterReady=${shaders.syncAfterReady ?? 0}`
     : `Shaders: ready=n/a · syncAfterReady=${snap.syncCompilesAfterReady}`
   const paceLine = [
     `stalls=${snap.stalls}`,
@@ -462,7 +480,7 @@ function renderGameContextAttachRow(state: StudioState, ctx: StudioCtx, actions:
           frameMs: ctx.engine.frameMs,
           gpuMs: ctx.engine.gpuMs,
           cpuMs: ctx.engine.cpuMs,
-          structural: paceProbe.structuralSnapshot(),
+          structural: readStructuralPace(ctx.engine),
           shaders: readShaderStatus(ctx.engine),
         },
       } as unknown as Record<string, unknown>,
@@ -494,7 +512,7 @@ function renderGameContextAttachRow(state: StudioState, ctx: StudioCtx, actions:
           anomalies: tr.anomalies.slice(-15),
           events: tr.events.slice(-40),
           keyframes: tr.keyframes.slice(-20),
-          structural: paceProbe.structuralSnapshot(),
+          structural: readStructuralPace(ctx.engine),
           shaders: readShaderStatus(ctx.engine),
         },
       })
@@ -503,11 +521,11 @@ function renderGameContextAttachRow(state: StudioState, ctx: StudioCtx, actions:
   }
   const addPerf = h('button', { class: 'st-btn sm', type: 'button' }, '+ Perf')
   addPerf.onclick = () => {
-    const structural = paceProbe.structuralSnapshot()
+    const structural = readStructuralPace(ctx.engine)
     const shaders = readShaderStatus(ctx.engine)
     d.contextRecords.push({
       kind: 'game-perf',
-      label: `Perf ${ctx.engine.frameMs.toFixed(1)} ms (${structural.stalls} stalls)`,
+      label: `Perf ${ctx.engine.frameMs.toFixed(1)} ms (${structural?.stalls ?? 0} stalls)`,
       payload: {
         frameMs: Number((ctx.engine.frameMs ?? 0).toFixed(2)),
         gpuMs: Number((ctx.engine.gpuMs ?? 0).toFixed(2)),
