@@ -417,6 +417,25 @@ try {
           return { lone, marks }
         })
         check(dots.lone.length === 0 && dots.marks.length === 1 && !dots.marks[0].round, `no stray dot on the pie: every round part of a tool's picture touches the rest of it${dots.lone.length ? ` (apart: ${dots.lone.join(', ')})` : ''}, and the tool in hand is marked once, not by a round dot (${JSON.stringify(dots.marks)})`)
+        const poly = await page.evaluate(() => {
+          const bezel = document.querySelector('#realm .wheel.had svg.disc .outer-bezel')
+          const well = document.querySelector('#realm .wheel.had svg.disc .outer-well')
+          const hole = document.querySelector('#realm .wheel.had svg.disc .hole')
+          const wedges = [...document.querySelectorAll('#realm .wheel.had svg.disc .wedge')]
+          const pts = (el) => (el?.getAttribute('points') ?? '').trim().split(/\s+/).filter(Boolean).map((p) => { const [x, y] = p.split(/\s+/).map(Number); return [x, y] })
+          const bPts = (bezel?.getAttribute('points') ?? '').trim().split(/\s+/).map(Number)
+          const wPts = (well?.getAttribute('points') ?? '').trim().split(/\s+/).map(Number)
+          const hPts = (hole?.getAttribute('points') ?? '').trim().split(/\s+/).map(Number)
+          const bezelSides = bPts.length / 2, wellSides = wPts.length / 2, holeSides = hPts.length / 2
+          const maxR = (arr) => { let m = 0; for (let i = 0; i < arr.length; i += 2) m = Math.max(m, Math.hypot(arr[i], arr[i + 1])); return m }
+          const wedgeMaxR = Math.max(...wedges.map((w) => {
+            const nums = (w.getAttribute('d') ?? '').match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? []
+            let m = 0; for (let i = 0; i + 1 < nums.length; i += 2) m = Math.max(m, Math.hypot(nums[i], nums[i + 1])); return m
+          }))
+          return { n: wedges.length, bezelSides, wellSides, holeSides, bezelR: maxR(bPts), wellR: maxR(wPts), wedgeMaxR }
+        })
+        check(poly.n < 6 || (poly.bezelSides === poly.n && poly.wellSides === poly.n && poly.holeSides === poly.n), `the wheel bezel, well and hub match the ${poly.n} wedges (bezel ${poly.bezelSides}, well ${poly.wellSides}, hub ${poly.holeSides})`)
+        check(poly.wedgeMaxR <= poly.wellR + 0.5 && poly.wellR < poly.bezelR, `all wedges stay inside the outer well and bezel (wedgeR ${poly.wedgeMaxR.toFixed(1)}, wellR ${poly.wellR.toFixed(1)}, bezelR ${poly.bezelR.toFixed(1)})`)
       }
       // (The body as it is in play: where it arrives the eye stands off from it, until it walks (explore.ts, sf-explore.mjs).)
       await page.evaluate(() => { globalThis.engine.me.standOff = 0; globalThis.__backPrev = -1 })
@@ -987,17 +1006,18 @@ try {
           const hold = async () => { await page.keyboard.down('Tab'); await page.waitForFunction(() => globalThis.engine.playHud.choosing, null, { timeout: 5000 }).catch(() => {}) }
           const held = await now()
           check(!held.choosing, `holding Tab and letting it go closes the wheel with a choice (${held.tool})`)
-          // (Two tools held one after the other, so there is one to swap back to.)
-          // (Each held for two frames: the wheel learns what was held as it draws, and a slow machine can go a second without one.)
+          // Tapping Tab toggles holster: puts the held tool away (Holstered), and tapping again draws it back.
           const frames = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
-          await page.evaluate(() => globalThis.engine.pickTool(0)); await frames()
           await page.evaluate(() => globalThis.engine.pickTool(3)); await frames()
           await page.keyboard.press('Tab'); await page.waitForTimeout(300)
-          const tapped = await now()
-          check(!tapped.choosing && tapped.tool === 'Six-Seven Pistol', `a tap of Tab swaps back to the tool held before, the wheel not opened (AK47 to ${tapped.tool})`)
+          const holstered = await now()
+          check(!holstered.choosing && holstered.tool === 'Holstered', `a tap of Tab holsters the held tool without opening the wheel (AK47 to ${holstered.tool})`)
+          await page.keyboard.press('Tab'); await page.waitForTimeout(300)
+          const unholstered = await now()
+          check(!unholstered.choosing && unholstered.tool === 'AK47', `a second tap of Tab unholsters back to the tool held before (${unholstered.tool})`)
           await hold(); await page.keyboard.press('ArrowRight'); await page.keyboard.press('Enter'); await page.keyboard.up('Tab'); await page.waitForTimeout(150)
           const arrowed = await now()
-          check(!arrowed.choosing && arrowed.tool !== tapped.tool && !(await page.evaluate(() => ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName))), `held open, the arrow and Enter pick the next, not the line to ask on (${tapped.tool} to ${arrowed.tool})`)
+          check(!arrowed.choosing && arrowed.tool !== unholstered.tool && !(await page.evaluate(() => ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName))), `held open, the arrow and Enter pick the next, not the line to ask on (${unholstered.tool} to ${arrowed.tool})`)
           const slot = (i) => page.evaluate((i) => { const el = document.querySelectorAll('#realm .wheel.had .slot')[i], r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, name: el.querySelector('.name').textContent.trim() } }, i)
           const n = await page.evaluate(() => document.querySelectorAll('#realm .wheel.had .slot').length)
           // Q / E go through a slot's tools in place: the pistols' wedge (Six-Seven Pistol, Deagle .50), E once.
@@ -1014,13 +1034,12 @@ try {
           const aimed = await slot(3 % n); await page.mouse.move(aimed.x, aimed.y, { steps: 4 }); await page.waitForTimeout(250)
           await page.keyboard.up('Tab'); await page.waitForTimeout(150)
           check((await now()).tool === aimed.name && !(await now()).choosing, `holding Tab, pointing at ${aimed.name} and letting go picks it (${(await now()).tool})`)
-          // A right click on a wedge pins what it shows: a tap of Tab then swaps only among the pinned.
+          // A right click on a wedge pins it.
           await hold()
           const pinned = await slot(1); await page.mouse.move(pinned.x, pinned.y, { steps: 4 }); await page.mouse.click(pinned.x, pinned.y, { button: 'right' }); await page.waitForTimeout(100)
           const dot = await page.evaluate(() => document.querySelectorAll('#realm .wheel.had .slot')[1].classList.contains('pinned'))
           await page.keyboard.press('Escape'); await page.keyboard.up('Tab'); await page.waitForTimeout(120)
-          await page.keyboard.press('Tab'); await page.waitForTimeout(150)
-          check(dot && (await now()).tool === pinned.name, `a right click pins ${pinned.name}, and a tap of Tab goes to it (${(await now()).tool})`)
+          check(dot, `a right click pins ${pinned.name}`)
           await page.evaluate(() => { try { globalThis.engine.save.prefs.removeItem('vw.toolPins.v1') } catch { /* none */ } })
           // A number; Escape leaves it as it was; a click on a wedge.
           await hold(); await page.keyboard.press('Digit2'); await page.keyboard.up('Tab'); await page.waitForTimeout(120)
