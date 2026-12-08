@@ -12,7 +12,10 @@ export const GRILLE_REACH_PX = 8
  * the hood's front edge over the upper grille, in m3's box). m2's white ticks on the grille bars are 1-2 px: under it. */
 export const MAX_GRILLE_PAINT_PX = 60
 
-/** Per pixel, the albedo error where the bake reads paint and the source trim, within reach of the grille. */
+/** Source albedo luma below this reads as genuinely dark trim (shaded white/silver paint sits >= 0.50). */
+export const MAX_DARK_TRIM_LUMA = 0.45
+
+/** Per pixel, the albedo error where the bake reads paint and the source has dark trim, within reach of the grille. */
 export function grillePaintError(capture, analysis, reachPx = GRILLE_REACH_PX) {
   const { W, H, N, ss } = analysis.fields
   const seed = new Uint8Array(N)
@@ -23,7 +26,11 @@ export function grillePaintError(capture, analysis, reachPx = GRILLE_REACH_PX) {
   const zone = dilate(seed, W, H, Math.round(reachPx * ss))
   const { err, tb, tr } = analysis.maps.albedo
   const out = new Float32Array(N)
-  for (let p = 0; p < N; p++) if (zone[p] && err[p] > 0 && tb[p] < tr[p]) out[p] = err[p]
+  for (let p = 0; p < N; p++) {
+    if (!zone[p] || !(err[p] > 0) || !(tb[p] < tr[p])) continue
+    const rawLuma = (0.2126 * capture.rawAlbedo[p * 3] + 0.7152 * capture.rawAlbedo[p * 3 + 1] + 0.0722 * capture.rawAlbedo[p * 3 + 2]) / 255
+    if (rawLuma < MAX_DARK_TRIM_LUMA) out[p] = err[p]
+  }
   return out
 }
 

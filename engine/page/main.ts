@@ -153,9 +153,9 @@ setCrashTier(phone)
 let heroSurfaceMaskOn = query.get('surfaceMask') !== '0'
 let heroMeshMod: typeof import('./hero-mesh.ts') | null = null
 let heroVehicleMod: typeof import('./hero-vehicle.ts') | null = null
-const applyHeroSurfaceMask = (on: boolean) => {
+const applyHeroSurfaceMask = (on: boolean): boolean => {
   heroSurfaceMaskOn = on
-  heroMeshMod?.setHeroSurfaceMask(on)
+  return heroMeshMod ? heroMeshMod.setHeroSurfaceMask(on) : heroSurfaceMaskOn
 }
 const headingQuat = (front: number, heading: number): [number, number, number, number] => {
   const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][front] ?? 0

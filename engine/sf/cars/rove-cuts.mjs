@@ -33,11 +33,20 @@ export const ROVE_OVERRIDES = Object.freeze({
   doors: 4,
   engine: 'front',
   shutLines: ROVE_SHUT_LINES,
+  // Black rocker cladding between the arches up to the door bottoms at y 18.6, clearing flecks inside the cladding.
+  trimBands: Object.freeze([Object.freeze({ x: [58, 132], y: [0, 18.5] })]),
   badges: false,
   minIslandTris: 16,
   semanticPasses: 6,
   panelRecessCells: 0.0,
   reduceTarget: 42_000,
+  // Recessed black valance above the silver skid plate and outer foglight bevels hidden under overhangs.
+  trimBoxes: Object.freeze([
+    Object.freeze({ x: [180, 187.5], y: [12.5, 18.5], z: [25, 44], maxLuma: 0.38 }),
+    Object.freeze({ x: [180, 187.5], y: [23.8, 27.0], z: [22, 44], maxLuma: 0.38 }),
+    Object.freeze({ x: [168, 174], y: [18, 26], z: [9, 14.5], maxLuma: 0.38 }),
+    Object.freeze({ x: [171.5, 174.0], y: [14.6, 18.0], z: [11.2, 13.5], maxLuma: 0.38 }),
+  ]),
   paintFairing: true,
 })
 

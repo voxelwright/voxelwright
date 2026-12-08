@@ -12,6 +12,7 @@ import { heroPaintFinish, mechanicalOwnership, vehicleHero } from '../page/hero-
 import { palette } from '../page/march.ts'
 import { createVehicleWorkbenchAdapter, emitWorkbenchLamps } from '../page/workbench-vehicle.ts'
 import { HERO_SUBROLES, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
+import { lensComponents } from '../sf/hero-atlas.mjs'
 import { heroMaterialLayer, heroViewEvidence, segmentHeroMesh, HERO_LAYER, HERO_UNKNOWN } from '../sf/hero-segment.mjs'
 import { MASK_CLASSES, MASK_ID, MASK_VIEWS } from '../sf/asset-masks.mjs'
 import { decodeReviewedHeroMask, resolveHeroCutSpec, reviewedHeroRecipe } from '../sf/hero-bake.mjs'
@@ -29,6 +30,7 @@ import { defineHeroVehicles, HERO_VEHICLES, heroBakeOptions, REQUIRED } from '..
 import { heroKeptLines, mergePrimaryWithExistingCabin } from '../sf/cars.mjs'
 import { CABINS } from '../sf/cabin.mjs'
 import { WHEEL_PRESETS } from '../sf/bake-mesh.mjs'
+import { wheelLook } from '../page/wheel-spec.ts'
 import { HANDLING } from '../sf/fleet.mjs'
 import { CUT_SPECS } from '../sf/hero-bake.mjs'
 import { WORKBENCH_SUITE_ASSETS } from '../sf/workbench-suites.mjs'
@@ -255,6 +257,35 @@ test('reviewed trim seeds hold against a conflicting glass mask', () => {
   const labels = segmentHeroMesh(withTrim).labels
   assert.equal(labels[0], HERO_LAYER.TRIM_MATTE)
   assert.deepEqual(segmentHeroMesh(withTrim).labels, labels)
+})
+
+test('trimBoxes seed mirrored occluded faces without overriding explicit materials', () => {
+  // Three faces on z=1 and mirrored z=3 (size=[6,4,4], mid=2): face 0 inside box, face 1 mirrored z=3, face 2 outside box.
+  const positions = Float32Array.of(
+    1, 0, 1, 2, 0, 1, 1, 2, 1,
+    1, 0, 3, 2, 0, 3, 1, 2, 3,
+    4, 0, 1, 5, 0, 1, 4, 2, 1,
+  )
+  const indices = Uint32Array.of(0, 1, 2, 3, 4, 5, 6, 7, 8)
+  const mask = new Uint8Array(24).fill(MASK_ID.GLASS)
+  const trimBoxes = [{ x: [0.5, 2.5], y: [0, 2], z: [0.5, 1.5] }]
+  const { labels } = segmentHeroMesh({ positions, indices, size: [6, 4, 4], scale: 1, masks: { right: { W: 6, H: 4, mask } }, trimBoxes })
+  assert.deepEqual([...labels], [HERO_LAYER.TRIM_MATTE, HERO_LAYER.TRIM_MATTE, HERO_LAYER.GLASS])
+  // Explicit GLB material on face 0 still wins over trimBoxes.
+  const metadata = {
+    primitives: [{ firstTriangle: 0, triangleCount: 1, material: 0 }, { firstTriangle: 1, triangleCount: 2, material: 1 }],
+    materials: [{ material: { extensions: { KHR_materials_transmission: { transmissionFactor: 1 } } } }, { material: {} }],
+  }
+  const withExplicit = segmentHeroMesh({ positions, indices, size: [6, 4, 4], scale: 1, masks: { right: { W: 6, H: 4, mask } }, metadata, trimBoxes })
+  assert.equal(withExplicit.labels[0], HERO_LAYER.GLASS)
+  assert.equal(withExplicit.labels[1], HERO_LAYER.TRIM_MATTE)
+  // maxLuma restricts trimBoxes to dark-textured faces so adjacent curved paint stays untouched.
+  const lumaFiltered = segmentHeroMesh({
+    positions, indices, size: [6, 4, 4], scale: 1, masks: { right: { W: 6, H: 4, mask } },
+    trimBoxes: [{ x: [0.5, 2.5], y: [0, 2], z: [0.5, 1.5], maxLuma: 0.35 }],
+    faceLuma: (f) => (f === 0 ? 0.15 : 0.85),
+  })
+  assert.deepEqual([...lumaFiltered.labels], [HERO_LAYER.TRIM_MATTE, HERO_LAYER.GLASS, HERO_LAYER.GLASS])
 })
 
 function fixtureGlb() {
@@ -923,7 +954,7 @@ test('a hero is one registry entry: every table reads it, and a missing field th
   for (const h of Object.values(HERO_VEHICLES)) {
     assert.equal(CUT_SPECS[h.id], h.cuts, `${h.id} cut spec`)
     assert.equal(CABINS[h.id], h.cabin.look, `${h.id} cabin colours`)
-    assert.equal(WHEEL_PRESETS[h.id], h.wheels, `${h.id} wheels`)
+    assert.deepEqual(WHEEL_PRESETS[h.id], wheelLook(h.wheels), `${h.id} wheels, drawn from its wheel spec`)
     assert.equal(HANDLING[h.id], h.handling, `${h.id} handling`)
     assert.ok(Object.keys(h.workbench.suites).every((suite) => WORKBENCH_SUITE_ASSETS[suite] === h.id), `${h.id} suites`)
     // A registered hero with no reviewed mask would bake as a plain car without complaint.
@@ -1432,7 +1463,7 @@ test('a cold crash leaves no soot, and debug views draw no smoke', () => {
   assert.ok(gate > 0 && deposit - gate < 400, 'the blow deposit sits under its gate')
   assert.match(living.slice(gate, deposit), /engineLevel\(state\.hoodDamage, chassisOf\(thing\), state\.health\) >= ENGINE_FIRE/)
   const main = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
-  assert.match(main, /if \(!indoors && !off\.has\('puffs'\) && falling\.debugView === 'beauty'\) smoke\.draw\(/)
+  assert.match(main, /if \(!indoors && !off\.has\('puffs'\) && \(fallingRef\?\.debugView \?\? 'beauty'\) === 'beauty'\) smokeRef\.draw\(/)
   const puffs = readFileSync(new URL('../page/puffs.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(puffs, /if \(level < 0\.78\)|\(level - 0\.78\)/, 'puffs read the fire stage from ENGINE_FIRE')
 })
@@ -1628,4 +1659,25 @@ test('a skin with no rig drawing first after a new impact reuses the last rig, s
   // Every later impact: one build, with the kept rig, whoever draws first.
   draw(2, null); draw(2, rig); draw(3, null); draw(3, rig)
   assert.deepEqual(builds.slice(2), [{ revision: 2, rigged: true }, { revision: 3, rigged: true }])
+})
+
+test('lensComponents keeps peer twin rear lenses in the same housing while dropping distant high stop lamps and side markers', () => {
+  const pos = [], idx = [], labels = [], normals = []
+  const addQuad = (x, y0, y1, z0, z1, nx = -1) => {
+    const base = pos.length / 3
+    pos.push(x, y0, z0, x, y0, z1, x, y1, z1, x, y1, z0)
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
+    labels.push(4, 4)
+    const a = (y1 - y0) * (z1 - z0)
+    normals.push([nx * a, 0, 0], [nx * a, 0, 0])
+  }
+  // Outer and inner twin round tail lamps on the left rear (separated in z, same y).
+  addQuad(8, 28, 32, 14, 19)
+  addQuad(8, 28, 32, 20, 25)
+  // High centre stop lamp far forward and higher up.
+  addQuad(40, 39, 40, 42, 47)
+  // Side marker facing -Z (|nx| ~ 0).
+  addQuad(18, 17, 19, 8, 9, 0.01)
+  const roles = lensComponents({ positions: new Float32Array(pos), indices: new Uint16Array(idx), labels: new Uint8Array(labels) }, new Uint8Array(labels.length), [182, 49, 96], normals)
+  assert.deepEqual([...roles], [HERO_SUBROLES.LAMP.RL, HERO_SUBROLES.LAMP.RL, HERO_SUBROLES.LAMP.RL, HERO_SUBROLES.LAMP.RL, 0, 0, 0, 0])
 })

@@ -35,6 +35,8 @@ export const RULES = [
   [/^engine\/(sf\/oracle-diff\.mjs|page\/oracle-glb\.ts)$/, 'the workbench diff oracle (bake against its source GLB)', ['types', 'oracle-diff', 'gates-oracle', 'workbench-tooling']],
   [/^engine\/sf\/(ref-identity\.mjs|ref_identity\.py)$/, "the reference-identity check (do a car's photos show that car, #584)", ['ref-identity']],
   [/^engine\/sf\/gates\//, "the output gates and the car's scorecard (#584)", ['gates-oracle', 'gates-geometry', 'gates-geometry-2', 'gates-lights', 'workbench-determinism']],
+  [/^engine\/sf\/(sill-edge\.mjs|hero-atlas\.mjs)$/, "the hero's chart atlas, surface mask, and sill-edge rule", ['hero-mesh', 'hero-modules', 'sill-edge-rule', 'bake-mesh', 'workbench-tooling']],
+  [/^engine\/sf\/(lamp-mirror|hero-mask-draft)\.mjs$/, "the lamp mirror check and the mask draft (#584)", ['lamp-mirror', 'bake-mesh', 'asset-workbench', 'hero-mesh', 'hero-modules']],
   [/^engine\/sf\/(asset-masks|bake-mesh|workbench)\.mjs$/, 'asset bake, semantic masks, and warm workbench CLI', ['bake-mesh', 'mesh-car-wheels', 'asset-workbench', 'studio', 'workbench-daemon', 'workbench-tooling', 'workbench-determinism']],
   [/^engine\/sf\/(workbench-shots|workbench-suites|capture-pins|pose-diff)\.mjs$/, "the workbench's shots and suites, and the pins a capture's manifest must carry (#584)", ['workbench-tooling', 'workbench-determinism', 'gates-lights']],
   [/^engine\/test\/workbench-determinism\.mjs$/, "the check that a workbench shot depends on the car and its spec alone", ['workbench-determinism']],

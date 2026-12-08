@@ -38,6 +38,8 @@ export const ADLER_OVERRIDES = Object.freeze({
   semanticPasses: 6,
   panelRecessCells: 0.0,
   reduceTarget: 42_000,
+  // Dark inner bevels around the recessed oval grille where top/side views vote paint over overhang.
+  trimBoxes: Object.freeze([Object.freeze({ x: [175, 184], y: [11, 25], z: [20, 43], maxLuma: 0.38 })]),
 })
 
 /** The Adler V8 GT's cut specification from its detected landmarks. */

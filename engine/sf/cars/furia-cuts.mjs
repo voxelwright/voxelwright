@@ -41,6 +41,11 @@ export const FURIA_OVERRIDES = Object.freeze({
   semanticPasses: 6,
   panelRecessCells: 0.0,
   reduceTarget: 42_000,
+  // Recessed ceiling inside the front lower intakes (top.png sees the white chin overhang above it).
+  trimBoxes: Object.freeze([
+    Object.freeze({ x: [173, 179.0], y: [10.0, 12.1], z: [30, 40.5] }),
+    Object.freeze({ x: [173, 181.5], y: [4.0, 7.5], z: [35, 48], maxLuma: 0.35 }),
+  ]),
 })
 
 /** The Toro Furia's cut specification from its detected landmarks. */

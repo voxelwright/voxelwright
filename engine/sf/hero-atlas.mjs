@@ -26,6 +26,29 @@ export const MASK_TRIM_BAND = 10
 // the paint is shaded paint the labels call trim (the steiner's front arch lip: 203 beside 247), not trim, and a
 // texel is only "clearly darker" below 0.7 of the paint (#584).
 const MASK_TRIM_CONTRAST = 40
+// Within MASK_EDGE_COARSE pixels of its chart's edge (about 0.7 cells on a car's side chart) a pixel keeps its coarse
+// face's layer, not the texture's: where a sill, a lip or a splitter turns under, the side chart ends and the generated
+// texture draws the turn as a thin, ragged dark line on the fold. Read pixel for pixel it put a 0-4 px trim sliver with
+// cell-wide black chips and white gaps along the steiner's whole rocker in daylight (#584), while the coarse faces,
+// whose border is that edge, draw it smooth (`--no-surface-mask`).
+export const MASK_EDGE_COARSE = 4
+// ... but only along the sill: the rule is confined to the chart's lower edge between the wheel arches. Applied to every
+// chart edge it also redrew the arches, the side intake's outline and the nose, and gave the steiner a white rim round
+// its intake (#584). Below SILL_BAND_HEIGHT of the body's height and clear of each arch by SILL_ARCH_CLEARANCE wheel
+// radii along its length, an edge pixel is the sill (steiner: y under 10 of 56 cells, x 60-130 of 185).
+export const SILL_BAND_HEIGHT = 0.18
+export const SILL_ARCH_CLEARANCE = 1.2
+
+/**
+ * Where the sill is, as `(x, y) => boolean` over a point in the car's fine cells (x along it, y up): under
+ * SILL_BAND_HEIGHT of `size[1]` and between the two axles' arches. `wells` is the posed axles `[{ x, r }, ...]`.
+ */
+export function sillBand({ wells, size }) {
+  if (!Array.isArray(wells) || wells.length < 2) return () => false
+  const [front, rear] = [...wells].sort((a, b) => a.x - b.x)
+  const from = front.x + front.r * SILL_ARCH_CLEARANCE, to = rear.x - rear.r * SILL_ARCH_CLEARANCE, top = size[1] * SILL_BAND_HEIGHT
+  return (x, y) => x > from && x < to && y <= top
+}
 const MASK_TRIM_RATIO = 0.75
 // Narrowest trim island (mask pixels across, about 4 cm on the Richter's side) the mask keeps.
 const MASK_TRIM_MIN_SPAN = 16
@@ -114,11 +137,14 @@ export function roleOf(layer, point, size, intake = null, badges = null) {
 }
 
 // Classifier spill can leave an isolated lamp-colored facet far below the
-// housing. Fit each optical chart to the largest continuous lens surface.
-function lensComponents(exterior, roles, size, geometricNormals) {
+// housing. Fit each optical chart to the largest continuous lens surface, plus
+// any peer rear lens sitting side-by-side in the same tail housing (e.g. Furia
+// twin round tail lamps) so neither lens stays an unlit reflector (#584).
+export function lensComponents(exterior, roles, size, geometricNormals) {
   const byEdge = new Map()
   const parent = new Int32Array(exterior.labels.length).fill(-1)
   const lampRoles = new Uint8Array(exterior.labels.length)
+  const centers = new Float64Array(exterior.labels.length * 3)
   const root = (face) => {
     while (parent[face] !== face) {
       parent[face] = parent[parent[face]]
@@ -131,6 +157,7 @@ function lensComponents(exterior, roles, size, geometricNormals) {
     if (exterior.labels[face] !== 4) continue
     const ids = exterior.indices.subarray(face * 3, face * 3 + 3)
     const center = blend(Array.from(ids,id => pointAt(exterior.positions,id)),[1/3,1/3,1/3])
+    centers[face * 3] = center[0]; centers[face * 3 + 1] = center[1]; centers[face * 3 + 2] = center[2]
     const role = roles[face] || roleOf(4,center,size)
     lampRoles[face] = role
     parent[face] = face
@@ -144,16 +171,34 @@ function lensComponents(exterior, roles, size, geometricNormals) {
   }
 
   const area = new Float64Array(parent.length)
+  const sumPos = new Float64Array(parent.length * 3)
   const dominant = new Int32Array(5).fill(-1)
   for (let face = 0; face < parent.length; face++) {
-    if (parent[face] >= 0) area[root(face)] += Math.abs(geometricNormals[face][0])
+    if (parent[face] < 0) continue
+    const r = root(face), w = Math.abs(geometricNormals[face][0])
+    area[r] += w
+    sumPos[r * 3] += centers[face * 3] * w
+    sumPos[r * 3 + 1] += centers[face * 3 + 1] * w
+    sumPos[r * 3 + 2] += centers[face * 3 + 2] * w
   }
   for (let face = 0; face < parent.length; face++) {
     if (parent[face] !== face) continue
     const role = lampRoles[face]
     if (dominant[role] < 0 || area[face] > area[dominant[role]]) dominant[role] = face
   }
-  return lampRoles.map((role,face) => role && root(face) === dominant[role] ? role : 0)
+  const kept = new Uint8Array(parent.length)
+  for (let face = 0; face < parent.length; face++) {
+    if (parent[face] !== face) continue
+    const role = lampRoles[face], dom = dominant[role]
+    if (!role || dom < 0) continue
+    if (face === dom) { kept[face] = 1; continue }
+    if (role < HERO_SUBROLES.LAMP.RL || !(area[dom] > 0) || area[face] < 0.45 * area[dom]) continue
+    const dx = Math.abs(sumPos[face * 3] / area[face] - sumPos[dom * 3] / area[dom])
+    const dy = Math.abs(sumPos[face * 3 + 1] / area[face] - sumPos[dom * 3 + 1] / area[dom])
+    const dz = Math.abs(sumPos[face * 3 + 2] / area[face] - sumPos[dom * 3 + 2] / area[dom])
+    if (dx <= 4 && dy <= 2.5 && dz <= 12) kept[face] = 1
+  }
+  return lampRoles.map((role,face) => role && kept[root(face)] ? role : 0)
 }
 
 export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null, surfaceMask = false, intake = null, paintFairing = null, trimBands = [] }) {
@@ -1774,9 +1819,11 @@ export function maskChartDistance({ side, pixels, chart, seed, max, outside = fa
  * (a dark shadow on a door or a mirror cap stays paint), more than `band` from any paint-labelled texel is trim (a
  * bright highlight inside a bumper or diffuser stays trim), and between them the texture's own luminance draws the
  * border, so the labels' facet staircase never shows. Distances stay inside a chart: its edge is a wall, so a thin
- * trim strip against glass or another chart still reads deep.
+ * trim strip against glass or another chart still reads deep. With `coarseTrim` (1 where a pixel's coarse face is
+ * trim), a trusted pixel within MASK_EDGE_COARSE of its chart's edge takes that instead of the texture, where
+ * `coarseEdge(i)` says that edge is one the coarse faces should draw (the sill, see `sillBand`; there is no default).
  */
-export function maskTrim({ side, pixels, chart, lum, trimLabel, band = MASK_TRIM_BAND }) {
+export function maskTrim({ side, pixels, chart, lum, trimLabel, coarseTrim = null, coarseEdge = null, band = MASK_TRIM_BAND }) {
   const valid = (i) => !Number.isNaN(lum[i])
   const paintDistance = maskChartDistance({ side, pixels, chart, seed: (i) => valid(i) && !trimLabel[i], max: band })
   const trimLabelDistance = maskChartDistance({ side, pixels, chart, seed: (i) => valid(i) && trimLabel[i] === 1, max: band })
@@ -1812,6 +1859,11 @@ export function maskTrim({ side, pixels, chart, lum, trimLabel, band = MASK_TRIM
     } else {
       trim[i] = smooth(185, 115, lum[i])
     }
+  }
+  // Along the sill's own chart edge the coarse faces draw the border (see MASK_EDGE_COARSE).
+  if (coarseTrim && coarseEdge) {
+    const edge = maskChartDistance({ side, pixels, chart, seed: () => false, max: MASK_EDGE_COARSE + 1, outside: true })
+    for (const i of pixels) if (valid(i) && edge[i] <= MASK_EDGE_COARSE && coarseEdge(i)) trim[i] = coarseTrim[i]
   }
   return trim
 }
@@ -1957,8 +2009,14 @@ function rasterSurfaceMask({ maskFaces, source, glb, size, shutLines, trimBands 
   }
   // Trim from the 4K texture inside a band along the source's paint/trim label border; a pixel without a trusted
   // texel keeps its coarse layer.
-  const trim = maskTrim({ side, pixels, chart, lum, trimLabel })
-  for (const i of pixels) if (Number.isNaN(lum[i])) trim[i] = maskFaces[owner[i]].layer === 2 ? 1 : 0
+  const coarseTrim = new Uint8Array(side * side)
+  for (const i of pixels) coarseTrim[i] = maskFaces[owner[i]].layer === 2 ? 1 : 0
+  const inSill = sillBand({ wells: source.wells, size })
+  const at = new Int32Array(side * side).fill(-1)
+  pixels.forEach((i, k) => { at[i] = k })
+  const coarseEdge = (i) => inSill(positions[at[i] * 3], positions[at[i] * 3 + 1])
+  const trim = maskTrim({ side, pixels, chart, lum, trimLabel, coarseTrim, coarseEdge })
+  for (const i of pixels) if (Number.isNaN(lum[i])) trim[i] = coarseTrim[i]
   // A trim island of trusted texels under MASK_TRIM_MIN_SPAN pixels across is a badge letter or a dark texel beside a
   // stray trim-labelled source facet, never a part: it turns paint. One touching a coarse pixel stays.
   pruneMaskSpecks({ side, pixels, chart, values: trim, keep: (i) => Number.isNaN(lum[i]), threshold: 0.1, minSpan: MASK_TRIM_MIN_SPAN, edgeShare: Infinity })

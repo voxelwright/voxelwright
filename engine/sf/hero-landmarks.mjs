@@ -569,6 +569,8 @@ export function deriveGenericVehicleCuts(landmarks, overrides = {}) {
     paintFairing: overrides.paintFairing ?? null,
     // Boxes of the side wall the surface mask draws as trim whatever the source's texture says (`rasterSurfaceMask`).
     ...(overrides.trimBands ? { trimBands: Object.freeze([...overrides.trimBands]) } : {}),
+    // 3D posed-space boxes seeded as TRIM_MATTE when view projection is occluded (e.g. overhang intake shelves).
+    ...(overrides.trimBoxes ? { trimBoxes: Object.freeze([...overrides.trimBoxes]) } : {}),
     // Every car gets solid rimmed opening/breakaway panels; `false` turns the flanges off.
     panelRims: overrides.panelRims === false ? false : Object.freeze({ depth: 0.55, inset: 0.25, ...(overrides.panelRims ?? {}) }),
     undertrayClips: Object.freeze([...(overrides.undertrayClips ?? [])]),
