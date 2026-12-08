@@ -2,6 +2,7 @@
 // rubble edit clustering (`put`, `change`), per-frame physics stepping (`fallOn`),
 // blast/strike helpers, and local player body/arrival (`me`, `settle`, `seated`)
 // extracted from `engine/page/main.ts`.
+import { actions } from '../actions.ts'
 import { BAY, STREAM, lists, share, silent } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { Crumbs } from '../crumbs.ts'
@@ -1252,7 +1253,16 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     seated.look = me.carry ? { ...(me.limbs.look ?? {}), carry: me.carry } : me.limbs.look
     return [seated]
   })
-  controls.always('KeyB', () => { if (getResetInProgress()) return true; me.walk(!me.on); return true })
+  const onFlyKey = () => { if (getResetInProgress()) return true; me.walk(!me.on); return true }
+  let boundFlyCode = actions.codeOf('fly')
+  let unbindFly: (() => void) | void = controls.always(boundFlyCode, onFlyKey)
+  actions.onChange(() => {
+    const next = actions.codeOf('fly')
+    if (next === boundFlyCode) return
+    unbindFly?.()
+    boundFlyCode = next
+    unbindFly = controls.always(boundFlyCode, onFlyKey)
+  })
 
   return {
     others,

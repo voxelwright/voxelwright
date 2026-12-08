@@ -1,5 +1,5 @@
 // A thing that lives and is driven (#245): the city page in the installed Chrome with WebGPU, nothing stubbed.
-// A car written by hand is brought to life in the street; it stands on its feet and sleeps; with E the eye gets on,
+// A car written by hand is brought to life in the street; it stands on its feet and sleeps; with F the eye gets on,
 // the scheme is shown, and the keys drive it up the street, round, and into something built, which breaks and is
 // told as an impact; let go, it stops and sleeps again.
 //
@@ -35,10 +35,10 @@ try {
   check(/drive the car/.test(cue), `near it a cue says how to get on ("${cue}")`)
   await shot('parked')
   // On, and up the street.
-  await tap('KeyE')
+  await tap('KeyF')
   await page.waitForFunction(() => globalThis.engine.alive.riding, null, { timeout: 5000 })
   const card = await page.evaluate(() => document.querySelector('#card').textContent)
-  check(/car.*W S.*drive.*A D.*steer.*E.*get off/.test(card), `riding, the scheme is shown ("${card}")`)
+  check(/car.*W S.*drive.*A D.*steer.*F.*get off/.test(card), `riding, the scheme is shown ("${card}")`)
   const drive = async () => {
     await page.keyboard.down('KeyW')
     await page.waitForTimeout(2000)
@@ -133,10 +133,10 @@ try {
   const righted = await where()
   check(righted && righted.up > 0.85, `steering rolls an overturned car back onto its wheels (up=${righted?.up?.toFixed(2)})`)
   // Off again.
-  await tap('KeyE')
+  await tap('KeyF')
   await page.waitForTimeout(300)
   const off = await page.evaluate(() => ({ riding: !!globalThis.engine.alive.riding, card: document.querySelector('#card').hidden }))
-  check(!off.riding && off.card === true, 'E gets off, and the scheme is put away')
+  check(!off.riding && off.card === true, 'F gets off, and the scheme is put away')
   // On a phone, with no keys: `?living=car` stands a car in the street, the cue is touched to get on, and a button gets off.
   const phone = await city('fire=0&people=0&living=car', { size: [844, 390], dpr: 1, phone: true })
   await phone.waitForFunction(() => globalThis.engine.alive.things.length === 1 && globalThis.engine.alive.where(globalThis.engine.alive.things[0]), null, { timeout: 30_000 })

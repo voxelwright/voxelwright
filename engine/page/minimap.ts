@@ -2,6 +2,7 @@
 // Renders on the engine's existing GPUDevice via MapGpu (4x MSAA WebGPU) with a razor-sharp 2D Canvas
 // overlay for border-gliding compass & destination pips, directional player arrow, street/landmark labels,
 // and interactive click-to-route GPS navigation.
+import { actions } from './actions.ts'
 import { MapGpu, cameraMatrices, projectMapPoint, unprojectToGround, type MapCamera } from './map-gpu.ts'
 import { computeMultiStopRoute, computeRoute, describeSpot, formatDistance, snapToRoad, trackRoute, type GpsRoute, type GpsStop, type MultiStopRoute, type RouteProgress } from './gps.ts'
 import { MOMENTUM_DECAY, projectMomentum, rubberBand } from '../kit/src/core/motion.js'
@@ -1796,6 +1797,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   document.body.append(mmRoot)
   const mmGpu = mmRoot.querySelector<HTMLCanvasElement>('.mm-gpu')!
   const mmOv = mmRoot.querySelector<HTMLCanvasElement>('.mm-ov')!
+  const mmKey = mmRoot.querySelector<HTMLElement>('.mm-key')!
   const mmCtx = mmOv.getContext('2d')!
   // Cached layout & visibility for the corner HUD minimap to avoid per-frame `getComputedStyle` / `clientWidth` reflows.
   let mmCssW = 0, mmCssH = 0, mmVisOk = false, mmLayoutAt = -1e9
@@ -1999,9 +2001,21 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const updateHint = () => {
     wmHintEl.textContent = coarse.matches
       ? 'Search or tap anywhere to set GPS route · Drag to pan'
-      : 'Search (/) or click anywhere to route · Drag to pan · Scroll to zoom · M to close'
+      : `Search (/) or click anywhere to route · Drag to pan · Scroll to zoom · ${actions.glyph('map', 'keyboard')} to close`
   }
-  updateHint()
+  const syncMapKeyLabels = () => {
+    const g = actions.glyph('map', 'keyboard')
+    mmRoot.setAttribute('aria-label', `Open interactive map (${g})`)
+    mmKey.textContent = g
+    updateHint()
+    if (!entrySession) {
+      const kbd = document.createElement('kbd')
+      kbd.textContent = g
+      wmCloseBtn.replaceChildren('Close ', kbd)
+    }
+  }
+  syncMapKeyLabels()
+  actions.onChange(syncMapKeyLabels)
   coarse.addEventListener('change', updateHint)
 
   // Active GPS state
@@ -2365,7 +2379,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     wmHead.after(wmRouteCard)
     html.classList.remove('map-open')
     wmLoading.hidden = true
-    wmCloseBtn.innerHTML = 'Close <kbd>M</kbd>'
+    const closeKbd = document.createElement('kbd')
+    closeKbd.textContent = actions.glyph('map', 'keyboard')
+    wmCloseBtn.replaceChildren('Close ', closeKbd)
     wmCloseBtn.setAttribute('aria-label', 'Close map')
     wmCenterBtn.title = 'Center on player'
     wmCenterBtn.setAttribute('aria-label', 'Center on player')
@@ -2449,7 +2465,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
           else cancelEntry()
           return true
         }
-        if (code === 'KeyM' && !e.shiftKey && !e.repeat) {
+        if (actions.matches('map', code) && !e.shiftKey && !e.repeat) {
           e.preventDefault()
           cancelEntry()
           return true
@@ -2463,7 +2479,13 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         if (code === 'Minus' || code === 'NumpadSubtract') { wmCam.tSpan *= 1.28; clampTargetToMap(); return true }
         if (code === 'Digit2') { setMode('2d'); return true }
         if (code === 'Digit3') { setMode('3d'); return true }
-        if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
+        if (
+          ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code) ||
+          actions.matches('moveForward', code) ||
+          actions.matches('moveBack', code) ||
+          actions.matches('moveLeft', code) ||
+          actions.matches('moveRight', code)
+        ) {
           wmHeld.add(code)
           return true
         }
@@ -2540,7 +2562,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
             else toggle(false)
             return true
           }
-          if (code === 'KeyM' && !e.shiftKey && !e.repeat) {
+          if (actions.matches('map', code) && !e.shiftKey && !e.repeat) {
             e.preventDefault()
             toggle(false)
             return true
@@ -2553,7 +2575,13 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
           if (code === 'Minus' || code === 'NumpadSubtract') { wmCam.tSpan *= 1.28; clampTargetToMap(); return true }
           if (code === 'Digit2') { setMode('2d'); return true }
           if (code === 'Digit3') { setMode('3d'); return true }
-          if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
+          if (
+            ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code) ||
+            actions.matches('moveForward', code) ||
+            actions.matches('moveBack', code) ||
+            actions.matches('moveLeft', code) ||
+            actions.matches('moveRight', code)
+          ) {
             wmHeld.add(code)
             return true
           }
@@ -4556,8 +4584,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     // 2. Fullscreen Map Mode (interactive pan/zoom/tilt + crisp 4x MSAA full-viewport render)
     if (isOpen) {
       // Smooth keyboard WASD / Arrow panning
-      const moveFwd = (wmHeld.has('KeyW') || wmHeld.has('ArrowUp') ? 1 : 0) - (wmHeld.has('KeyS') || wmHeld.has('ArrowDown') ? 1 : 0)
-      const moveSide = (wmHeld.has('KeyD') || wmHeld.has('ArrowRight') ? 1 : 0) - (wmHeld.has('KeyA') || wmHeld.has('ArrowLeft') ? 1 : 0)
+      const moveFwd = (wmHeld.has(actions.codeOf('moveForward')) || wmHeld.has('ArrowUp') ? 1 : 0) - (wmHeld.has(actions.codeOf('moveBack')) || wmHeld.has('ArrowDown') ? 1 : 0)
+      const moveSide = (wmHeld.has(actions.codeOf('moveRight')) || wmHeld.has('ArrowRight') ? 1 : 0) - (wmHeld.has(actions.codeOf('moveLeft')) || wmHeld.has('ArrowLeft') ? 1 : 0)
       if (moveFwd || moveSide) {
         const panSpeed = wmCam.tSpan * 1.35 * dt
         const fx = Math.sin(wmCam.yaw), fz = -Math.cos(wmCam.yaw)

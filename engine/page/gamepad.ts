@@ -4,6 +4,7 @@
 //
 // Zero overhead when no gamepad is connected: `navigator.getGamepads()` is never called
 // until a `gamepadconnected` event fires, and stops again once the last pad disconnects.
+import { actions } from './actions.ts'
 
 /** Left-stick radial/axial deadzone for standard console controllers. */
 export const STICK_DEADZONE = 0.12
@@ -77,11 +78,18 @@ export interface GamepadLike {
   readonly vibrationActuator?: HapticActuator | null
 }
 
+/** Buttons guarded across mounted/on-foot transitions so held vehicle triggers don't leak into play. */
+const MODE_GUARD_BUTTONS = [0, 1, 2, 3, 6, 7] as const
+
 export interface GamepadOptions {
   /** Dispatches a single key-down press through `input`'s mode stack. */
   key?(code: string): void
   /** Triggers tool use (`input.use()`). */
   use?(): void
+  /** Triggers secondary action / aim (`input.secondary()`). */
+  secondary?(): void
+  /** Whether the player currently has a firearm equipped (X reloads instead of primary use). */
+  hasFirearm?(): boolean
   /** Whether the player is currently riding/driving a vehicle (`mounted` mode). */
   isMounted?(): boolean
   /** Whether a text input mode is active (suppresses gamepad actions). */
@@ -202,6 +210,9 @@ const btnPressed = (pad: GamepadLike, index: number, threshold = 0.5): boolean =
   return Boolean(b.pressed || (typeof b.value === 'number' && b.value >= threshold))
 }
 
+const isButtonDown = (pad: GamepadLike, idx: number): boolean =>
+  (idx === 6 || idx === 7) ? (btnPressed(pad, idx) || btnValue(pad, idx) > TRIGGER_DEADZONE) : btnPressed(pad, idx)
+
 function sendDualRumble(pad: GamepadLike | null, duration: number, weak: number, strong: number): void {
   const actuator = pad?.vibrationActuator
   if (!actuator || typeof actuator.playEffect !== 'function') return
@@ -250,8 +261,9 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
   const axes: DriveAxes = { go: 0, turn: 0, handbrake: 0, boost: 0, lookBack: false }
   const heldCodes = new Set<string>()
   const prev = new Uint8Array(18)
-  /** Buttons a menu took as they went down: nothing in play until they are let go. */
+  /** Buttons a menu or mode transition took: nothing in play until they are let go. */
   const taken = new Uint8Array(18)
+  let wasMounted: boolean | null = null
 
   let lastRumbleAt = -Infinity
   let pulseUntil = -Infinity
@@ -265,6 +277,7 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
     heldCodes.clear()
     prev.fill(0)
     taken.fill(0)
+    wasMounted = null
   }
 
   const pickPad = (): GamepadLike | null => {
@@ -337,7 +350,16 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       // until it is let go. (Read before the edges below, which keep `prev`.)
       let used = false
       for (let i = 0; i < pad.buttons.length && i < prev.length; i++) if (btnPressed(pad, i) && !prev[i]) used = true
-      for (let i = 0; i < taken.length; i++) if (taken[i] && !btnPressed(pad, i)) taken[i] = 0
+      for (let i = 0; i < taken.length; i++) if (taken[i] && !isButtonDown(pad, i)) taken[i] = 0
+      if (wasMounted === null) {
+        wasMounted = mounted
+      } else if (mounted !== wasMounted) {
+        wasMounted = mounted
+        for (let i = 0; i < MODE_GUARD_BUTTONS.length; i++) {
+          const idx = MODE_GUARD_BUTTONS[i]
+          if (isButtonDown(pad, idx)) taken[idx] = 1
+        }
+      }
       if (options.nav) for (const [idx, act] of NAV) if (btnPressed(pad, idx) && !prev[idx] && options.nav(act)) taken[idx] = 1
       const free = (idx: number) => taken[idx] === 0
 
@@ -355,8 +377,8 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       }
 
       // Analog triggers (RT = 7 throttle, LT = 6 brake/reverse) & steering curve.
-      const rt = triggerCurve(btnValue(pad, 7))
-      const lt = triggerCurve(btnValue(pad, 6))
+      const rt = !free(7) ? 0 : triggerCurve(btnValue(pad, 7))
+      const lt = !free(6) ? 0 : triggerCurve(btnValue(pad, 6))
       const handbrake = !free(0) ? 0 : btnValue(pad, 0) > 0.08 ? btnValue(pad, 0) : (btnPressed(pad, 0) ? 1 : 0)
       const boost = !free(1) ? 0 : btnValue(pad, 1) > 0.08 ? btnValue(pad, 1) : (btnPressed(pad, 1) ? 1 : 0)
       const lookBack = btnPressed(pad, 4)
@@ -375,15 +397,15 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       heldCodes.clear()
       if (!text) {
         if (mounted) {
-          if (btnPressed(pad, 10)) heldCodes.add('KeyH')        // L3: horn
-          if (btnPressed(pad, 1) && free(1)) heldCodes.add('ShiftLeft')    // B/Circle: boost
+          if (btnPressed(pad, 10)) heldCodes.add(actions.codeOf('horn'))                  // L3: horn
+          if (btnPressed(pad, 1) && free(1)) heldCodes.add(actions.codeOf('sprint'))      // B/Circle: boost
         } else {
-          if (btnPressed(pad, 0) && free(0)) heldCodes.add('Space')        // A/Cross: jump / fly up
-          if ((btnPressed(pad, 1) && free(1)) || btnPressed(pad, 6)) heldCodes.add('KeyC') // B/Circle or LT: fly down
-          if (btnPressed(pad, 4) || btnPressed(pad, 10)) heldCodes.add('ShiftLeft') // LB or L3: sprint
+          if (btnPressed(pad, 0) && free(0)) heldCodes.add(actions.codeOf('jump'))        // A/Cross: jump / fly up
+          if (btnPressed(pad, 1) && free(1)) heldCodes.add(actions.codeOf('crouch'))      // B/Circle: crouch / fly down
+          if (btnPressed(pad, 10)) heldCodes.add(actions.codeOf('sprint'))                // L3: sprint
         }
-        // D-pad left: T, which stops time and starts it again (main.ts reads it held, as the key is). #382
-        if (btnPressed(pad, 14) && free(14)) heldCodes.add('KeyT')
+        // D-pad left: rewind, which stops time and starts it again (main.ts reads it held, as the key is). #382
+        if (btnPressed(pad, 14) && free(14)) heldCodes.add(actions.codeOf('rewind'))
       }
 
       // Rising-edge button triggers.
@@ -397,14 +419,15 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
 
       const fireKey = (code: string) => options.key?.(code)
       const fireUse = () => options.use?.()
+      const fireSecondary = () => options.secondary?.()
 
       const eA = edge(0)
-      edge(1)
+      const eB = edge(1)
       const eX = edge(2)
       const eY = edge(3)
       const eLB = edge(4)
       const eRB = edge(5)
-      edge(6)
+      const eLT = edge(6)
       const eRT = edge(7)
       const eSelect = edge(8)
       edge(9)
@@ -415,29 +438,42 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       const eLeft = edge(14)
       const eRight = edge(15)
 
-      // Enter/exit vehicle (Y/Triangle -> KeyE)
-      if (eY) fireKey('KeyE')
-      // Driver seat / first-person view (R3 or D-pad Up -> KeyV)
-      if (eR3 || eUp) fireKey('KeyV')
-      // Map (View/Share -> KeyM)
-      if (eSelect) fireKey('KeyM')
-      // Time (D-pad left -> KeyT)
-      if (eLeft) fireKey('KeyT')
+      // Enter/exit vehicle (Y/Triangle -> vehicle)
+      if (eY) fireKey(actions.codeOf('vehicle'))
+      // Driver seat / camera view (R3 -> cameraView)
+      if (eR3) fireKey(actions.codeOf('cameraView'))
+      // Phone (D-pad Up -> phone) in both foot & mounted
+      if (eUp) fireKey(actions.codeOf('phone'))
+      // Map (View/Share -> map)
+      if (eSelect) fireKey(actions.codeOf('map'))
+      // Time (D-pad left -> rewind)
+      if (eLeft) fireKey(actions.codeOf('rewind'))
 
       if (mounted) {
-        // Cycle chase camera (RB/R1 or D-pad Down -> KeyC)
-        if (eRB || eDown) fireKey('KeyC')
-        // Repair vehicle (D-pad Right -> KeyF)
-        if (eRight) fireKey('KeyF')
-        // Hover/special roll (X/Square -> KeyQ)
-        if (eX) fireKey('KeyQ')
+        // Cycle chase camera (RB/R1 or D-pad Down -> cameraDrive)
+        if (eRB || eDown) fireKey(actions.codeOf('cameraDrive'))
+        // Repair vehicle (D-pad Right -> vehicleAction)
+        if (eRight) fireKey(actions.codeOf('vehicleAction'))
+        // Car radio / hover roll (X/Square -> radio)
+        if (eX) fireKey(actions.codeOf('radio'))
       } else {
-        // On-foot jump / canopy (A/Cross -> Space)
-        if (eA) fireKey('Space')
-        // Tool use (RT/R2, X/Square, or RB/R1)
-        if (eRT || eX || eRB) fireUse()
-        // Walk/fly toggle (D-pad Down -> KeyB)
-        if (eDown) fireKey('KeyB')
+        // On-foot jump / canopy (A/Cross -> jump)
+        if (eA) fireKey(actions.codeOf('jump'))
+        // On-foot crouch / descend (B/Circle -> crouch)
+        if (eB) fireKey(actions.codeOf('crouch'))
+        // Secondary / aim (LT/L2 -> secondary())
+        if (eLT) fireSecondary()
+        // Reload equipped firearm (X/Square -> reload) or primary tool use
+        if (eX) {
+          if (options.hasFirearm?.()) fireKey(actions.codeOf('reload'))
+          else if (!eRT && !eRB) fireUse()
+        }
+        // Tool use (RT/R2 or RB/R1)
+        if (eRT || eRB) fireUse()
+        // Walk/fly toggle (D-pad Down -> fly)
+        if (eDown) fireKey(actions.codeOf('fly'))
+        // Quick menu (D-pad Right -> quickMenu)
+        if (eRight) fireKey(actions.codeOf('quickMenu'))
         // Tool wheel (LB/L1): opens it, and again picks what is marked (play-hud.ts `TOOL_WHEEL`; a pad sends no key up to hold Tab by)
         if (eLB) fireKey('ToolWheel')
       }

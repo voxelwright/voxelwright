@@ -1,6 +1,7 @@
 // Racing bootstrap extracted from engine/page/main.ts (#704, #661):
 // starts tyre rubber and racing mix, lazily loads the Race Tuner (F9), and in Bay free-roam
 // wires the Quick Race feature (F6 menu, grid/reset placement, checkpoint beacons, and race always-keys).
+import { actions } from '../actions.ts'
 import { ON as BAY_ON } from '../bay.ts'
 import { boxes as boxEdit, type Edit } from '../edits.ts'
 import type { Feature } from '../feature-registry.ts'
@@ -209,8 +210,8 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
           return true
         },
         mend: () => { const r = drivenCar(); if (r) alive.repair(r) },
-        throttle: () => controls.held('KeyW') || controls.held('ArrowUp'),
-        nitroKey: () => controls.held('ShiftLeft') || controls.held('ShiftRight'),
+        throttle: () => actions.held(controls, 'moveForward') || controls.held('ArrowUp'),
+        nitroKey: () => actions.held(controls, 'sprint') || controls.held('ShiftRight'),
         look: (config) => {
           const was = { hour: getHour(), rain: march.rain, fog: marine.strength }
           setHour(config.timeOfDay.hour); march.rain = config.weather.rain; marine.strength = config.timeOfDay.fog
@@ -235,15 +236,42 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
     if (!LOCAL) await ensureRacing()
     // (`always` keeps one act a key: the menu takes its Enter and Escape on its own dialog, so the race claims no key
     // another part of the page has, such as Enter for the Make bar, hud.ts. test/racing-feature.mjs holds this.)
+    const RACE_ACTIONS = ['reload', 'special', 'radioNext', 'vehicleAction'] as const
     const raceKey = (e: KeyboardEvent) => {
-      if (racing) return racing.key(e)
+      if (racing) {
+        if (e.code !== 'F6' && !racing.menu?.isOpen) {
+          for (const id of RACE_ACTIONS) {
+            if (!actions.matches(id, e.code)) continue
+            const def = actions.spec(id).defaultCode
+            const mapped = def === e.code ? e : { code: def, repeat: e.repeat, target: e.target, preventDefault: () => e.preventDefault() }
+            if (racing.key(mapped)) return true
+          }
+          return false
+        }
+        return racing.key(e)
+      }
       if (e.code === 'F6' && !e.repeat) {
         void ensureRacing!().then((r) => r.key(e))
         return true
       }
       return false
     }
-    for (const code of ['F6', 'KeyR', 'KeyX', 'KeyN', 'KeyF']) controls.always(code, raceKey)
+    controls.always('F6', raceKey)
+    let unbindRace: (() => void)[] = []
+    const syncRaceKeys = () => {
+      for (const u of unbindRace) u()
+      unbindRace = []
+      const seen = new Set<string>(['F6'])
+      for (const id of RACE_ACTIONS) {
+        const code = actions.codeOf(id)
+        if (seen.has(code)) continue
+        seen.add(code)
+        const u = controls.always(code, raceKey)
+        if (typeof u === 'function') unbindRace.push(u)
+      }
+    }
+    syncRaceKeys()
+    actions.onChange(syncRaceKeys)
   }
 
   return {

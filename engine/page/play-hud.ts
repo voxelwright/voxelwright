@@ -22,9 +22,11 @@
 // body (the thumb is the mark then). What the help card said comes as a cue beside the body when it is of use: the
 // parachute while falling, flying while stood still and never flown. The place's name shows on arrival. Nothing is
 // ever laid over the body's parts (`parts()`, which test/sf-hud.mjs reads against every element of the page).
-import { actions } from './actions.ts'
+import { actions, formatKeyCode } from './actions.ts'
+import type { Hands } from './hands.ts'
 import { activeHudMode, loadExperimentalTools, loadShooterPrefs, scopeZoomFactor, spreadToCrosshairGapPx, type HudModeId, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
 import { PAD, type Input } from './input.ts'
+import type { Offer } from './link.ts'
 import type { Me } from './person.ts'
 import { CHUTE } from './people.ts'
 import { radial, TOOL_ICONS } from './radial.ts'
@@ -69,6 +71,17 @@ export type HudMode = (typeof HUDS)[number]
 export interface Box { left: number; top: number; right: number; bottom: number }
 type Kit = { adopt(root?: Element): void; refresh?(el: Element): void }
 
+export interface QuickMenuActions {
+  summonCar?: () => unknown
+  canSummonCar?: () => boolean
+  repairCar?: () => unknown
+  canRepairCar?: () => boolean
+  toggleRain?: () => void
+  stepHour?: (deltaHours: number) => void
+  openSettings?: () => void
+  openPhone?: () => void
+}
+
 export interface PlayHud {
   /** Which way the controls are had. */
   readonly mode: HudMode
@@ -81,6 +94,10 @@ export interface PlayHud {
   /** The wheel of tools (wheel only): whether it is open, and opens or closes it. */
   readonly choosing: boolean
   choose(open: boolean): void
+  /** Whether the GTA-style quick world & sandbox menu is open, and opens/closes/toggles it. */
+  readonly quickMenuOpen: boolean
+  quickMenu(open?: boolean): void
+  setQuickMenuActions(next: QuickMenuActions): void
   /** Enables or disables the opt-in Experimental weapon wheel slot (Tennis, Grapple, Wand, Torch). */
   setExperimental(enabled: boolean): void
   /** Whether the opt-in Experimental weapon wheel slot is currently enabled. */
@@ -992,6 +1009,222 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     }
   }
 }
+
+/* ── Quick World & Sandbox Menu (KeyK / D-pad ->): zero HUD clutter at rest, slim top-left hardware plate when open ── */
+html.quick-menu-open #over > #cues,
+html.quick-menu-open #realm .cues,
+html.quick-menu-open #aim { visibility: hidden !important; }
+#realm .quick-menu[hidden] { display: none !important; }
+#realm .quick-menu {
+  position: fixed;
+  z-index: 9;
+  left: max(14px, env(safe-area-inset-left, 0px));
+  top: max(52px, calc(env(safe-area-inset-top, 0px) + 52px));
+  inline-size: min(276px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
+  max-block-size: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 188px);
+  display: flex;
+  flex-direction: column;
+  padding: 3.5px;
+  border-radius: 8px;
+  background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%));
+  border: 1px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.34));
+  box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)) inset, 0 14px 32px rgb(0 0 0 / 0.56);
+  color: var(--vx-hw-ink, #e8eef2);
+  font-family: var(--hud-font);
+  pointer-events: auto;
+}
+#realm .quick-menu .qm-plate {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 11px 8px;
+  min-block-size: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  border-radius: 5.5px;
+  background-image: var(--vx-hw-face, linear-gradient(180deg, #27343d 0%, #1b242b 100%));
+  background-color: #1b242b;
+}
+#realm .quick-menu .qm-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block-end: 6px;
+  border-block-end: 1px solid var(--vx-hw-rule, rgb(180 206 222 / 0.16));
+  flex: none;
+}
+#realm .quick-menu .qm-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  font: 600 10.5px/1.15 var(--vx-mono, ui-monospace, monospace);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--vx-hw-ink, #e8eef2);
+}
+#realm .quick-menu .qm-bind-pill {
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: #0a0e12;
+  color: var(--vx-hw-cyan, #6ef7e6);
+  font: 700 9.5px/1.1 var(--vx-mono, ui-monospace, monospace);
+  border: 1px solid rgb(110 247 230 / 0.26);
+}
+#realm .quick-menu .qm-close {
+  inline-size: 26px;
+  block-size: 26px;
+  padding: 0;
+  flex: none;
+  border: 0;
+  border-radius: 4px;
+  background: var(--vx-hw-cap-top, #2e3942);
+  color: var(--vx-hw-cap-ink, #eef2f5);
+  font: 600 15px/1 var(--hud-font);
+  cursor: pointer;
+}
+#realm .quick-menu .qm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  min-block-size: 0;
+  padding-inline-end: 2px;
+  scrollbar-width: thin;
+}
+#realm .quick-menu .qm-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+#realm .quick-menu .qm-sec-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font: 600 9.5px/1.15 var(--vx-mono, ui-monospace, monospace);
+  letter-spacing: 0.085em;
+  text-transform: uppercase;
+  color: var(--vx-hw-ink-dim, #9eb0bc);
+}
+#realm .quick-menu .qm-clock {
+  font: 700 10px/1 var(--vx-mono, ui-monospace, monospace);
+  color: var(--vx-hw-amber, #ffbe66);
+  font-variant-numeric: tabular-nums;
+}
+#realm .quick-menu .qm-offers,
+#realm .quick-menu .qm-world-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+#realm .quick-menu .qm-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+#realm .quick-menu .qm-btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  inline-size: 100%;
+  min-block-size: 30px;
+  padding: 5px 8px;
+  border: 1px solid rgb(196 222 236 / 0.16);
+  border-radius: 4.5px;
+  background: var(--vx-hw-cap-top, linear-gradient(180deg, #323e47 0%, #242d34 100%));
+  color: var(--vx-hw-cap-ink, #eef2f5);
+  font: 600 11.5px/1.2 var(--hud-font);
+  text-align: start;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.1) inset, 0 1.5px 0 var(--vx-hw-cap-side, #12171b);
+}
+#realm .quick-menu .qm-btn.is-on,
+#realm .quick-menu .qm-btn[aria-pressed="true"] {
+  border-color: var(--vx-hw-cyan, #6ef7e6);
+  box-shadow: 0 0 0 1px rgb(110 247 230 / 0.45), 0 1px 0 rgb(180 255 248 / 0.2) inset;
+}
+#realm .quick-menu .qm-btn:focus-visible,
+#realm .quick-menu .qm-close:focus-visible {
+  outline: 2px solid var(--vx-hw-cyan, #6ef7e6);
+  outline-offset: 2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  #realm .quick-menu .qm-btn:hover,
+  #realm .quick-menu .qm-close:hover { filter: brightness(1.1); }
+}
+#realm .quick-menu .qm-btn-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+}
+#realm .quick-menu .qm-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#realm .quick-menu .qm-kbd {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 20px;
+  block-size: 18px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #0a0e12;
+  border: 1px solid rgb(196 222 236 / 0.22);
+  color: var(--vx-hw-cyan, #6ef7e6);
+  font: 700 10px/1 var(--vx-mono, ui-monospace, monospace);
+}
+#realm .quick-menu .qm-tag {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgb(255 255 255 / 0.08);
+  color: var(--vx-hw-ink-dim, #9eb0bc);
+  font: 600 9.5px/1.2 var(--vx-mono, ui-monospace, monospace);
+  text-transform: uppercase;
+}
+#realm .quick-menu .qm-empty {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: rgb(10 14 18 / 0.45);
+  color: var(--vx-hw-ink-dim, #9eb0bc);
+  font: 500 11px/1.3 var(--hud-font);
+}
+#realm .quick-menu .qm-foot {
+  padding-block-start: 5px;
+  border-block-start: 1px solid var(--vx-hw-rule, rgb(180 206 222 / 0.16));
+  font: 500 9.5px/1.2 var(--vx-mono, ui-monospace, monospace);
+  color: var(--vx-hw-ink-dim, #9eb0bc);
+  flex: none;
+}
+@media (pointer: coarse) {
+  #realm .quick-menu .qm-btn { min-block-size: 44px; padding: 6px 10px; }
+  #realm .quick-menu .qm-close { inline-size: 36px; block-size: 36px; }
+}
+@media (max-height: 520px) {
+  #realm .quick-menu {
+    top: max(10px, env(safe-area-inset-top, 0px));
+    max-block-size: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 20px);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  #realm .quick-menu,
+  #realm .quick-menu .qm-plate { background: #1a232a; }
+}
+html[data-vx-solid="1"] #realm .quick-menu,
+html[data-vx-solid="1"] #realm .quick-menu .qm-plate { background: #1a232a; }
 `
 
 export function playHud(o: {
@@ -1015,6 +1248,10 @@ export function playHud(o: {
   vehicle?: () => readonly (readonly [number, number, number])[] | null
   /** Initial opt-in Experimental tools state (defaults to saved user pref). */
   experimental?: boolean
+  /** Optional Hands instance for Quick Menu sandbox offers (falls back to global engine.hands). */
+  hands?: Hands | null
+  /** Optional Quick Menu world/vehicle action callbacks (fall back to global engine APIs). */
+  quickActions?: QuickMenuActions
 }): PlayHud {
   const asked = new URLSearchParams(location.search).get('hud')
   const mode: HudMode = (HUDS as readonly string[]).includes(asked ?? '') ? (asked as HudMode) : 'wheel'
@@ -1154,11 +1391,14 @@ export function playHud(o: {
   kitDo((k) => k.adopt(float))
 
   // ── The tool's key: on a desk (wheel) the held tool and its key; by touch, among the thumb's keys ──
-  const held = Object.assign(document.createElement('button'), { className: 'vx-button held', type: 'button', innerHTML: '<kbd class="vx-kbd">Tab</kbd><span class="ic"></span><span class="name"></span>' })
-  held.title = 'Tab (hold) · Choose tool   Tab (tap) · Toggle holster   T · Rewind time'
+  const initialWheelKey = actions.glyph('toolWheel', 'keyboard')
+  const initialRewindKey = actions.glyph('rewind', 'keyboard')
+  const held = Object.assign(document.createElement('button'), { className: 'vx-button held', type: 'button', innerHTML: '<kbd class="vx-kbd"></kbd><span class="ic"></span><span class="name"></span>' })
+  held.title = `${initialWheelKey} (hold) · Choose tool   ${initialWheelKey} (tap) · Swap back   ${initialRewindKey} · Rewind time`
   held.setAttribute('aria-haspopup', 'dialog')
   held.dataset.playKey = ''
   const heldKbd = held.querySelector<HTMLElement>('.vx-kbd')!
+  heldKbd.textContent = initialWheelKey
   root.append(held)
   const toolkey = Object.assign(document.createElement('button'), { className: 'vx-button toolkey', type: 'button', innerHTML: '<span class="ic"></span><span class="name"></span>' })
   root.querySelector('.act')?.append(toolkey)
@@ -1166,7 +1406,7 @@ export function playHud(o: {
     type: 'button',
     className: 'time-stop-pill',
     hidden: true,
-    textContent: coarse.matches ? 'TIME STOPPED · Tap to resume' : 'TIME STOPPED · T to resume',
+    textContent: coarse.matches ? 'TIME STOPPED · Tap to resume' : `TIME STOPPED · ${initialRewindKey} to resume`,
   })
   timeStopPill.setAttribute('role', 'status')
   timeStopPill.setAttribute('aria-label', 'Resume time')
@@ -1433,8 +1673,14 @@ export function playHud(o: {
     if (!wandKey) {
       wandKey = el
       el.classList.add('vx-button')
-      el.querySelector('i')?.replaceWith(Object.assign(document.createElement('kbd'), { className: 'vx-kbd', textContent: 'Q' }))
+      el.querySelector('i')?.replaceWith(Object.assign(document.createElement('kbd'), { className: 'vx-kbd', textContent: actions.glyph('wand', 'keyboard') }))
       adoptOne(el)
+    }
+    const kbd = el.querySelector<HTMLElement>('.vx-kbd')
+    const wandGlyph = actions.glyph('wand', 'keyboard')
+    if (kbd) {
+      const lbl = kbd.querySelector<HTMLElement>(':scope > .vx-label') ?? kbd
+      if (lbl.textContent !== wandGlyph) { lbl.textContent = wandGlyph; o.ui.kit?.refresh?.(kbd) }
     }
     const on = String(el.classList.contains('on'))
     if (el.getAttribute('aria-pressed') !== on) el.setAttribute('aria-pressed', on)
@@ -1526,6 +1772,7 @@ export function playHud(o: {
     if (on === open) return
     // (By touch the sky's panel open hides the tool's key: no wheel until it is folded.)
     if (on && coarse.matches && root.classList.contains('open')) return
+    if (on && quickOpen) setQuickMenu(false)
     if (!on) {
       if (pick && at >= 0) take(L.pickIn[at])
       // (The focus was on a tool of the wheel, which is now hidden: it goes back to the key that opened it.)
@@ -1550,9 +1797,9 @@ export function playHud(o: {
       // held down that repeats is not pressed again: holding E to aim must not pick on its first repeat.
       name: 'choosing', solid: true, every: true,
       key(code, e) {
-        // (Opened by the keys, Tab goes round the wedges and stays in the wheel: the one focused is always the one marked,
-        // which Enter picks. Held open by Tab, Tab is the hold's: its letting go picks.)
-        if (code === 'Tab') {
+        // (Opened by the keys, toolWheel goes round the wedges and stays in the wheel: the one focused is always the one marked,
+        // which Enter picks. Held open by toolWheel, toolWheel is the hold's: its letting go picks.)
+        if (actions.matches('toolWheel', code)) {
           e.preventDefault()
           if (!e.repeat && !byHold) step(e.shiftKey ? -1 : 1)
           return true
@@ -1563,12 +1810,12 @@ export function playHud(o: {
         if (pickSlot >= 0 && pickSlot < count()) { point(pickSlot); choose(false, true); return true }
         if (code === 'ArrowRight' || code === 'ArrowDown') { step(1); return true }
         if (code === 'ArrowLeft' || code === 'ArrowUp') { step(-1); return true }
-        // Q and E go through the tools of the wedge marked, in place.
-        if (code === 'KeyE' || code === 'KeyQ') { cycle(code === 'KeyE' ? 1 : -1); return true }
+        // interact / wand go through the tools of the wedge marked, in place.
+        if (actions.matches('interact', code) || actions.matches('wand', code)) { cycle(actions.matches('interact', code) ? 1 : -1); return true }
         // A pad's LB again takes what is marked; nothing marked, the wheel goes as it was.
         if (code === TOOL_WHEEL) { choose(false, true); return true }
-        if (code === 'Space') { e.preventDefault(); return true }
-        // (Not Space: by touch the key that jumps sends one, and a jump is not a choice.) Enter picks what is marked;
+        if (actions.matches('jump', code)) { e.preventDefault(); return true }
+        // (Not Jump: by touch the key that jumps sends one, and a jump is not a choice.) Enter picks what is marked;
         // with nothing marked it puts the wheel away as it was.
         if (code === 'Enter') { e.preventDefault(); choose(false, true); return true }
         if (code === 'Escape') { choose(false); return true }
@@ -1674,20 +1921,403 @@ export function playHud(o: {
   addEventListener('pointerup', (e) => { const t = taps.get(e.pointerId); taps.delete(e.pointerId); if (open && t && performance.now() - t.t < 350 && Math.hypot(e.clientX - t.x, e.clientY - t.y) < 12) { dismissedAt = performance.now(); choose(false) } }, true)
   addEventListener('click', (e) => { if (performance.now() - dismissedAt < 350) { dismissedAt = 0; e.preventDefault(); e.stopImmediatePropagation() } }, true)
   addEventListener('pointercancel', (e) => taps.delete(e.pointerId), true)
-  // Tab let go: before the pie came, a tap, which toggles holster; after, what is pointed at is the choice, and nothing pointed
+  // toolWheel let go: before the pie came, a tap, which toggles holster; after, what is pointed at is the choice, and nothing pointed
   // at puts it away as it was.
   let tabTimer = 0
   addEventListener('keyup', (e) => {
-    if (e.code !== 'Tab') return
+    if (!actions.matches('toolWheel', e.code)) return
     if (tabTimer) { clearTimeout(tabTimer); tabTimer = 0; toggleHolster(); return }
     if (!open || !byHold) return
     if (at >= 0) choose(false, true)
     else choose(false)
   })
-  // (A window left never hears Tab come up: a pie it held open goes as it was.)
+  // (A window left never hears toolWheel come up: a pie it held open goes as it was.)
   addEventListener('blur', () => { if (tabTimer) { clearTimeout(tabTimer); tabTimer = 0 } if (open && byHold) choose(false) })
 
-  // Keys: Tab opens the wheel when held, swaps back when tapped (wheel), or goes to the next tool (context, quiet).
+  // ── GTA-style Quick World / Sandbox Menu (KeyK / D-pad ->): hidden at rest, slim top-left hardware plate when open ──
+  let quickActions: QuickMenuActions = o.quickActions ? { ...o.quickActions } : {}
+  let quickOpen = false
+  let quickPrevFocus: HTMLElement | null = null
+  let leaveQuick: (() => void) | null = null
+  let quickHold: { hands: Hands; offer: Offer; timer?: ReturnType<typeof setTimeout> } | null = null
+  let lastQuickOffersSig = ''
+  let lastQuickWorldSig = ''
+
+  type GlobalEngineQuick = {
+    hands?: Hands
+    summonCar?: () => unknown
+    realmControls?: {
+      sky?: { weather: string; set(w: string): void; hour: number | null; glide(h: number): void }
+      fold?(on: boolean): void
+    }
+    phone?: { toggle?(): void }
+    rewind?: { state?: string; end?: () => void }
+  }
+  const getGlobalEngine = (): GlobalEngineQuick | undefined => (globalThis as { engine?: GlobalEngineQuick }).engine
+  const resolveHands = (): Hands | null => o.hands ?? getGlobalEngine()?.hands ?? null
+
+  const quickEl = document.createElement('section')
+  quickEl.className = 'vx-deck quick-menu'
+  quickEl.setAttribute('role', 'dialog')
+  quickEl.setAttribute('aria-modal', 'true')
+  quickEl.setAttribute('aria-label', 'Quick menu')
+  quickEl.hidden = true
+  quickEl.innerHTML =
+    '<div class="qm-plate">' +
+      '<div class="qm-hdr">' +
+        '<div class="qm-title"><strong>Quick Menu</strong><span class="qm-bind-pill"></span></div>' +
+        '<button class="vx-hw-key qm-close" type="button" aria-label="Close quick menu" title="Close (Esc)">&times;</button>' +
+      '</div>' +
+      '<div class="qm-body">' +
+        '<div class="qm-sec">' +
+          '<div class="qm-sec-hdr"><span>Sandbox &amp; Rules</span><span class="qm-count"></span></div>' +
+          '<div class="qm-offers"></div>' +
+        '</div>' +
+        '<div class="qm-sec">' +
+          '<div class="qm-sec-hdr"><span>World &amp; Vehicle</span><output class="qm-clock" aria-live="off"></output></div>' +
+          '<div class="qm-world-grid">' +
+            '<button class="vx-hw-key qm-btn qm-summon" type="button"><span class="qm-btn-main"><span class="qm-lbl">Summon car</span></span><span class="qm-tag qm-summon-kbd"></span></button>' +
+            '<button class="vx-hw-key qm-btn qm-repair" type="button" hidden><span class="qm-btn-main"><span class="qm-lbl">Repair car</span></span><span class="qm-tag qm-repair-kbd"></span></button>' +
+            '<button class="vx-hw-key qm-btn qm-rain" type="button" aria-pressed="false"><span class="qm-btn-main"><span class="qm-lbl">Rain</span></span><span class="qm-tag qm-rain-state">Off</span></button>' +
+            '<div class="qm-row-2">' +
+              '<button class="vx-hw-key qm-btn qm-hour-back" type="button"><span class="qm-btn-main"><span class="qm-lbl">Time -30m</span></span></button>' +
+              '<button class="vx-hw-key qm-btn qm-hour-fwd" type="button"><span class="qm-btn-main"><span class="qm-lbl">Time +30m</span></span></button>' +
+            '</div>' +
+            '<div class="qm-row-2">' +
+              '<button class="vx-hw-key qm-btn qm-phone" type="button"><span class="qm-btn-main"><span class="qm-lbl">Phone</span></span><span class="qm-tag qm-phone-kbd"></span></button>' +
+              '<button class="vx-hw-key qm-btn qm-settings" type="button"><span class="qm-btn-main"><span class="qm-lbl">Settings</span></span><span class="qm-tag qm-settings-kbd"></span></button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="qm-foot"><span class="qm-hint"></span></div>' +
+    '</div>'
+  root.append(quickEl)
+
+  const qmBindPill = quickEl.querySelector<HTMLElement>('.qm-bind-pill')!
+  const qmCloseBtn = quickEl.querySelector<HTMLButtonElement>('.qm-close')!
+  const qmCount = quickEl.querySelector<HTMLElement>('.qm-count')!
+  const qmOffersHost = quickEl.querySelector<HTMLElement>('.qm-offers')!
+  const qmClockOut = quickEl.querySelector<HTMLOutputElement>('.qm-clock')!
+  const qmSummonBtn = quickEl.querySelector<HTMLButtonElement>('.qm-summon')!
+  const qmSummonKbd = quickEl.querySelector<HTMLElement>('.qm-summon-kbd')!
+  const qmRepairBtn = quickEl.querySelector<HTMLButtonElement>('.qm-repair')!
+  const qmRepairKbd = quickEl.querySelector<HTMLElement>('.qm-repair-kbd')!
+  const qmRainBtn = quickEl.querySelector<HTMLButtonElement>('.qm-rain')!
+  const qmRainState = quickEl.querySelector<HTMLElement>('.qm-rain-state')!
+  const qmHourBackBtn = quickEl.querySelector<HTMLButtonElement>('.qm-hour-back')!
+  const qmHourFwdBtn = quickEl.querySelector<HTMLButtonElement>('.qm-hour-fwd')!
+  const qmPhoneBtn = quickEl.querySelector<HTMLButtonElement>('.qm-phone')!
+  const qmPhoneKbd = quickEl.querySelector<HTMLElement>('.qm-phone-kbd')!
+  const qmSettingsBtn = quickEl.querySelector<HTMLButtonElement>('.qm-settings')!
+  const qmSettingsKbd = quickEl.querySelector<HTMLElement>('.qm-settings-kbd')!
+  const qmHint = quickEl.querySelector<HTMLElement>('.qm-hint')!
+
+  const QUICK_FOCUSABLE = 'button:not(:disabled), [tabindex]:not([tabindex="-1"])'
+  const quickFocusables = (): HTMLElement[] =>
+    [...quickEl.querySelectorAll<HTMLElement>(QUICK_FOCUSABLE)].filter((el) => !el.closest('[hidden]') && el.getClientRects().length > 0)
+
+  const endQuickHold = () => {
+    if (!quickHold) return
+    const heldOffer = quickHold
+    quickHold = null
+    if (heldOffer.timer !== undefined) clearTimeout(heldOffer.timer)
+    heldOffer.hands.do(heldOffer.offer, 'up')
+  }
+
+  const formatQuickHour = (h: number | null | undefined): string => {
+    if (h === null || h === undefined || !Number.isFinite(h)) return '--:--'
+    const mins = Math.round((((h % 24) + 24) % 24) * 60) % 1440
+    return `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`
+  }
+
+  const offerGlyph = (offer: Offer & { code?: string }): string => {
+    const dyn = actions.dynamicCodeOf(`offer:${offer.rule}/${offer.id}`)
+    const code = dyn || offer.code || ''
+    return code ? formatKeyCode(code) : '—'
+  }
+
+  const renderQuickOffers = (force = false) => {
+    const h = resolveHands()
+    const offered = h?.offered ?? []
+    const sig = offered.map((of) => `${of.rule}/${of.id}\0${of.word}\0${of.hold ? 1 : 0}\0${offerGlyph(of)}`).join('\n')
+    if (!force && sig === lastQuickOffersSig) return
+    lastQuickOffersSig = sig
+    qmCount.textContent = offered.length ? String(offered.length) : '0'
+
+    const activeEl = document.activeElement
+    const focusedOffer = activeEl instanceof HTMLElement && qmOffersHost.contains(activeEl)
+      ? activeEl.dataset.qmOffer ?? null
+      : null
+
+    if (!offered.length) {
+      const empty = document.createElement('p')
+      empty.className = 'qm-empty'
+      empty.textContent = 'No active rule offers right now.'
+      qmOffersHost.replaceChildren(empty)
+      if (focusedOffer) {
+        const items = quickFocusables()
+        ;(items.find((el) => el !== qmCloseBtn) ?? items[0])?.focus()
+      }
+      return
+    }
+
+    const buttons = offered.map((offer) => {
+      const id = `${offer.rule}/${offer.id}`
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'vx-hw-key qm-btn qm-offer'
+      b.dataset.qmOffer = id
+      const main = document.createElement('span')
+      main.className = 'qm-btn-main'
+      const kbd = document.createElement('kbd')
+      kbd.className = 'qm-kbd'
+      kbd.textContent = offerGlyph(offer)
+      const lbl = document.createElement('span')
+      lbl.className = 'qm-lbl'
+      lbl.textContent = offer.word
+      main.append(kbd, lbl)
+      const tag = document.createElement('span')
+      tag.className = 'qm-tag'
+      tag.textContent = offer.hold ? 'Hold' : 'Tap'
+      b.append(main, tag)
+      if (offer.hold) {
+        b.addEventListener('pointerdown', (e) => {
+          if (e.button !== 0 && e.pointerType === 'mouse') return
+          e.preventDefault()
+          try { b.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
+          endQuickHold()
+          const cur = resolveHands()
+          if (!cur) return
+          quickHold = { hands: cur, offer }
+          b.setAttribute('aria-pressed', 'true')
+          cur.do(offer, 'down')
+        })
+        for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
+          b.addEventListener(ev, () => {
+            b.removeAttribute('aria-pressed')
+            if (quickHold?.offer === offer && quickHold.timer === undefined) endQuickHold()
+          })
+        }
+        // Keyboard / gamepad A (`detail === 0`) tap route for held offers so nothing sticks down.
+        b.addEventListener('click', (e) => {
+          if (e.detail !== 0) return
+          const cur = resolveHands()
+          if (!cur) return
+          endQuickHold()
+          cur.do(offer, 'down')
+          b.setAttribute('aria-pressed', 'true')
+          const timer = setTimeout(() => {
+            b.removeAttribute('aria-pressed')
+            if (quickHold?.timer === timer) quickHold = null
+            cur.do(offer, 'up')
+          }, 160)
+          quickHold = { hands: cur, offer, timer }
+        })
+      } else {
+        b.addEventListener('click', () => {
+          resolveHands()?.do(offer)
+        })
+      }
+      return b
+    })
+    qmOffersHost.replaceChildren(...buttons)
+    if (focusedOffer) {
+      const restoreBtn = buttons.find((b) => b.dataset.qmOffer === focusedOffer) ?? buttons[0]
+      restoreBtn?.focus()
+    }
+  }
+
+  const syncQuickWorld = (force = false) => {
+    const dev = o.input.device === 'pad' ? 'pad' : coarse.matches ? 'touch' : 'keyboard'
+    const eng = getGlobalEngine()
+    const sky = eng?.realmControls?.sky
+    const raining = sky?.weather === 'rain'
+    const clockText = formatQuickHour(sky?.hour)
+    const bindPill = actions.glyph('quickMenu', dev)
+    const summonGlyph = actions.glyph('grab', 'keyboard')
+    const canSummon = quickActions.canSummonCar ? quickActions.canSummonCar() : true
+    const canRepair = Boolean(quickActions.repairCar && (quickActions.canRepairCar ? quickActions.canRepairCar() : true))
+    const repairGlyph = actions.glyph('vehicleAction', dev)
+    const phoneGlyph = actions.glyph('phone', dev)
+    const settingsGlyph = actions.glyph('settings', dev)
+    const hintText = dev === 'pad'
+      ? 'D-pad Navigate · A Select · B Close'
+      : dev === 'touch'
+        ? 'Tap action · × Close'
+        : '↑↓ Navigate · ↵ Select · Esc Close'
+    const sig = `${dev}|${raining ? 1 : 0}|${clockText}|${bindPill}|${summonGlyph}|${canSummon ? 1 : 0}|${canRepair ? 1 : 0}|${repairGlyph}|${phoneGlyph}|${settingsGlyph}|${hintText}`
+    if (!force && sig === lastQuickWorldSig) return
+    lastQuickWorldSig = sig
+    qmBindPill.textContent = bindPill
+    qmSummonBtn.hidden = !canSummon
+    qmSummonBtn.disabled = !canSummon
+    qmSummonKbd.textContent = summonGlyph
+    qmRepairBtn.hidden = !canRepair
+    qmRepairBtn.disabled = !canRepair
+    qmRepairKbd.textContent = repairGlyph
+    qmRainBtn.setAttribute('aria-pressed', String(raining))
+    qmRainState.textContent = raining ? 'On' : 'Off'
+    qmClockOut.value = clockText
+    qmPhoneKbd.textContent = phoneGlyph
+    qmSettingsKbd.textContent = settingsGlyph
+    qmHint.textContent = hintText
+  }
+
+  const syncQuickMenu = (force = false) => {
+    renderQuickOffers(force)
+    syncQuickWorld(force)
+  }
+
+  const hasOtherQuickModal = () =>
+    html.classList.contains('phone-open') ||
+    [...document.querySelectorAll('dialog[open], [aria-modal="true"], [popover]:popover-open, #ask.open')]
+      .some((el) => el !== quickEl && !el.closest('[hidden]'))
+
+  const setQuickMenu = (on: boolean) => {
+    if (on === quickOpen) return
+    if (on) {
+      if (!o.engaged()) return
+      if (open || root.classList.contains('open') || hasOtherQuickModal()) return
+      if (document.pointerLockElement) document.exitPointerLock?.()
+      quickPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      quickOpen = true
+      quickEl.hidden = false
+      quickEl.dataset.padMenu = ''
+      html.classList.add('quick-menu-open')
+      leaveQuick = o.input.push({
+        name: 'quick-menu',
+        solid: true,
+        still: true,
+        text: true,
+        cancel: () => setQuickMenu(false),
+      })
+      syncQuickMenu(true)
+      const items = quickFocusables()
+      const first = items.find((el) => el !== qmCloseBtn) ?? items[0]
+      first?.focus({ focusVisible: true } as FocusOptions)
+      return
+    }
+    endQuickHold()
+    quickOpen = false
+    quickEl.hidden = true
+    delete quickEl.dataset.padMenu
+    html.classList.remove('quick-menu-open')
+    leaveQuick?.()
+    leaveQuick = null
+    const restore = quickPrevFocus
+    quickPrevFocus = null
+    if (restore && restore.isConnected && restore.getClientRects().length > 0 && !quickEl.contains(restore)) {
+      restore.focus()
+    } else if (document.activeElement instanceof HTMLElement && quickEl.contains(document.activeElement)) {
+      document.activeElement.blur()
+    }
+  }
+
+  qmCloseBtn.addEventListener('click', () => setQuickMenu(false))
+  qmSummonBtn.addEventListener('click', () => {
+    setQuickMenu(false)
+    if (quickActions.summonCar) quickActions.summonCar()
+    else getGlobalEngine()?.summonCar?.()
+  })
+  qmRepairBtn.addEventListener('click', () => {
+    setQuickMenu(false)
+    quickActions.repairCar?.()
+  })
+  qmRainBtn.addEventListener('click', () => {
+    if (quickActions.toggleRain) quickActions.toggleRain()
+    else {
+      const sky = getGlobalEngine()?.realmControls?.sky
+      if (sky) sky.set(sky.weather === 'rain' ? 'clear' : 'rain')
+    }
+    syncQuickWorld(true)
+  })
+  const stepQuickHour = (delta: number) => {
+    if (quickActions.stepHour) quickActions.stepHour(delta)
+    else {
+      const sky = getGlobalEngine()?.realmControls?.sky
+      if (sky) sky.glide((sky.hour ?? 12) + delta)
+    }
+    syncQuickWorld(true)
+  }
+  qmHourBackBtn.addEventListener('click', () => stepQuickHour(-0.5))
+  qmHourFwdBtn.addEventListener('click', () => stepQuickHour(0.5))
+  qmPhoneBtn.addEventListener('click', () => {
+    setQuickMenu(false)
+    if (quickActions.openPhone) quickActions.openPhone()
+    else getGlobalEngine()?.phone?.toggle?.()
+  })
+  qmSettingsBtn.addEventListener('click', () => {
+    setQuickMenu(false)
+    if (quickActions.openSettings) quickActions.openSettings()
+    else getGlobalEngine()?.realmControls?.fold?.(false)
+  })
+
+  // Capture-phase keyboard handling while Quick Menu is open: prevents Escape from falling through to Settings
+  // and ArrowUp from leaking through to Phone.
+  addEventListener('keydown', (e) => {
+    if (!quickOpen) return
+    if (e.code === 'Escape' || e.key === 'Escape') {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      setQuickMenu(false)
+      return
+    }
+    if (!e.repeat && !e.altKey && !e.ctrlKey && !e.metaKey && actions.matches('quickMenu', e.code)) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      setQuickMenu(false)
+      return
+    }
+    if (e.code === 'Tab' || e.code === 'ArrowDown' || e.code === 'ArrowUp') {
+      const items = quickFocusables()
+      if (!items.length) return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      const cur = document.activeElement instanceof HTMLElement ? items.indexOf(document.activeElement) : -1
+      const stepBy = (e.code === 'ArrowUp' || (e.code === 'Tab' && e.shiftKey)) ? -1 : 1
+      const nextIdx = cur < 0 ? (stepBy < 0 ? items.length - 1 : 0) : (cur + stepBy + items.length) % items.length
+      items[nextIdx]?.focus({ focusVisible: true } as FocusOptions)
+    }
+  }, true)
+
+  addEventListener('pointerdown', (e) => {
+    if (!quickOpen) return
+    if (e.target instanceof Node && quickEl.contains(e.target)) return
+    setQuickMenu(false)
+  }, true)
+
+  const onQuickMenuKey = (e: KeyboardEvent) => {
+    if (!o.engaged() || e.altKey || e.ctrlKey || e.metaKey) return false
+    if (e.repeat) return quickOpen
+    if (quickOpen) {
+      setQuickMenu(false)
+      return true
+    }
+    if (open || root.classList.contains('open') || hasOtherQuickModal()) return false
+    setQuickMenu(true)
+    return quickOpen
+  }
+  let boundQuickCode = ''
+  let unbindQuickKey: (() => void) | null = null
+  const syncQuickKeyBinding = () => {
+    const next = actions.codeOf('quickMenu')
+    if (next === boundQuickCode) return
+    unbindQuickKey?.()
+    unbindQuickKey = null
+    boundQuickCode = next
+    if (next) unbindQuickKey = o.input.always(next, onQuickMenuKey) ?? null
+  }
+  syncQuickKeyBinding()
+
+  actions.onChange(() => {
+    wandKeyed()
+    lastHeldKey = ''
+    syncQuickKeyBinding()
+    if (quickOpen) syncQuickMenu(true)
+  })
+
+  // Keys: toolWheel opens the wheel when held, swaps back when tapped (wheel), or goes to the next tool (context, quiet).
   const tools = mode === 'wheel' ? null : root.querySelector<HTMLElement>('.tools')
   // (realm-ui lays the bank along the bottom on a desk; here it stands in a column at the right edge.)
   // (Set every frame it is not so, below: realm-ui lays the bank again when the pointer's kind changes.)
@@ -1698,7 +2328,7 @@ export function playHud(o: {
     key(code, e) {
       if (!o.engaged()) return false
       if (code === TOOL_WHEEL) { if (mode === 'wheel') { byHold = false; choose(!open) } else { next(1); flash() } return true }
-      if (code !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return false
+      if (!actions.matches('toolWheel', code) || e.altKey || e.ctrlKey || e.metaKey) return false
       e.preventDefault()
       if (e.repeat || tabTimer) return true
       if (mode !== 'wheel') { next(e.shiftKey ? -1 : 1); flash(); return true }
@@ -1713,11 +2343,11 @@ export function playHud(o: {
   // (Opened from the keyboard, a click with no pointer, the focus goes to the tool held, so a reader says where it is.)
   held.addEventListener('click', () => { byHold = false; choose(!open) })
   // Enter on the focused key opens the wheel there, the focus on the tool held: the key has it before the page's own (Enter
-  // opens the line to ask on). Space is the world's even here (it jumps, and opens the canopy): the key does not take it.
+  // opens the line to ask on). Jump is the world's even here (it jumps, and opens the canopy): the key does not take it.
   // Escape gives the keys back to the world.
   held.addEventListener('keydown', (e) => {
     if (open) return
-    if (e.code === 'Space') { e.preventDefault(); return }
+    if (actions.matches('jump', e.code)) { e.preventDefault(); return }
     if (e.code === 'Escape') { held.blur(); return }
     if (e.code !== 'Enter') return
     e.preventDefault(); e.stopPropagation()
@@ -1906,7 +2536,8 @@ export function playHud(o: {
       const label = t < 0 ? 'Holstered' : name(t), ic = toolSvg(label)
       held.querySelector('.ic')!.innerHTML = ic
       held.querySelector('.name')!.textContent = label
-      held.setAttribute('aria-label', t < 0 ? 'Holstered. Tap Tab to draw or hold Tab to choose a tool' : `Tool: ${label}. Tap Tab to holster or hold Tab to choose another`)
+      const wheelGlyph = o.input.device === 'pad' ? PAD.lb : actions.glyph('toolWheel', 'keyboard')
+      held.setAttribute('aria-label', t < 0 ? `Holstered. Tap ${wheelGlyph} to draw or hold ${wheelGlyph} to choose a tool` : `Tool: ${label}. Tap ${wheelGlyph} to holster or hold ${wheelGlyph} to choose another`)
       toolkey.querySelector('.ic')!.innerHTML = ic
       toolkey.querySelector('.name')!.textContent = short(label)
       toolkey.setAttribute('aria-label', mode === 'wheel' ? `Tool: ${label}. Hold and slide to choose another` : `Tool: ${label}. Tap for the next`)
@@ -1954,14 +2585,17 @@ export function playHud(o: {
     if (cueFly) say(fly, actions.glyph('fly', dev), 'Fly')
     if (cueLand) say(land, actions.glyph('fly', dev), 'Walk')
     const heldKey = pad ? PAD.lb : actions.glyph('toolWheel', 'keyboard')
+    const rewindKey = actions.glyph('rewind', pad ? 'pad' : 'keyboard')
     if (heldKey !== lastHeldKey) {
       lastHeldKey = heldKey
       const heldLbl = heldKbd.querySelector<HTMLElement>(':scope > .vx-label') ?? heldKbd
-      if (heldLbl.textContent !== heldKey) { heldLbl.textContent = heldKey; held.title = pad ? 'LB · Choose tool   D-pad ← · Stop or start time' : `${heldKey} (hold) · Choose tool   ${heldKey} (tap) · Swap back   ${actions.glyph('rewind', 'keyboard')} · Rewind time`; if (o.ui.kit) o.ui.kit.refresh?.(held) }
+      if (heldLbl.textContent !== heldKey) { heldLbl.textContent = heldKey; if (o.ui.kit) o.ui.kit.refresh?.(held) }
+      held.title = pad ? `LB · Choose tool   ${rewindKey} · Stop or start time` : `${heldKey} (hold) · Choose tool   ${heldKey} (tap) · Swap back   ${rewindKey} · Rewind time`
+      held.setAttribute('aria-label', t < 0 ? `Holstered. Tap ${heldKey} to draw or hold ${heldKey} to choose a tool` : `Tool: ${name(t)}. Tap ${heldKey} to holster or hold ${heldKey} to choose another`)
     }
     const drawer = touch && root.classList.contains('open')
     const anyCue = cueChute || cueFly || cueLand
-    const free = anyCue && !open && !drawer && !root.querySelector('.egg-line:not([hidden])') && !document.querySelector('#choice:not([hidden]), #ask.open, #connect[open], #radio-picker[open], #ai-line:not([hidden])')
+    const free = anyCue && !open && !quickOpen && !drawer && !root.querySelector('.egg-line:not([hidden])') && !document.querySelector('#choice:not([hidden]), #ask.open, #connect[open], #radio-picker[open], #ai-line:not([hidden])')
     html.classList.toggle('drawer', drawer)
     for (const [el, want] of [[chute, cueChute && free], [fly, cueFly && free], [land, cueLand && free]] as const) {
       const was = el.classList.contains('on')
@@ -2062,11 +2696,18 @@ export function playHud(o: {
     // While the radial tool wheel is open, the body stands: what is held to move it is let go each frame, before
     // it is read (person.ts). (Keys only: by touch a thumb on the stick still steers, as one moves while changing a weapon
     // in a game on a phone.)
-    if (open) for (const code of MOVES) o.input.hold(code, false)
+    if (open) {
+      for (const code of MOVES) o.input.hold(code, false)
+      for (const moveId of ['moveForward', 'moveBack', 'moveLeft', 'moveRight', 'sprint', 'jump', 'crouch'] as const) {
+        o.input.hold(actions.codeOf(moveId), false)
+      }
+    }
     // The sky's panel opened over the tools: the choice is left as it was. (As it opens: on a desk that came in by no
     // roof, the panel is open from the start, and was found to close the wheel the frame after E opened it.)
     const panelOpen = root.classList.contains('open')
     if (open && panelOpen && !panelWas) choose(false)
+    if (quickOpen && (panelOpen || open)) setQuickMenu(false)
+    if (quickOpen) syncQuickMenu()
     panelWas = panelOpen
     // The head is not turned while a tool is chosen. With the picture holding the pointer, what the mouse moved is the
     // wheel's: a direction from the middle, kept within reach, shown by a dot (inside the ring nothing is marked).
@@ -2080,9 +2721,9 @@ export function playHud(o: {
     html.classList.toggle('arrived', now - arrived < 4500)
     // Under the canopy the middle of the picture is the cloth: the aim's dot is put away until the feet are down.
     html.classList.toggle('hung', o.me.canopy)
-    const frozen = (globalThis as { engine?: { rewind?: { state?: string } } }).engine?.rewind?.state === 'frozen'
+    const frozen = getGlobalEngine()?.rewind?.state === 'frozen'
     if (timeStopPill.hidden === frozen) timeStopPill.hidden = !frozen
-    const stopText = o.input.device === 'pad' ? 'TIME STOPPED · D-pad ← to resume' : touch ? 'TIME STOPPED · Tap to resume' : 'TIME STOPPED · T to resume'
+    const stopText = pad ? `TIME STOPPED · ${actions.glyph('rewind', 'pad')} to resume` : touch ? 'TIME STOPPED · Tap to resume' : `TIME STOPPED · ${actions.glyph('rewind', 'keyboard')} to resume`
     if (frozen && timeStopPill.textContent !== stopText) timeStopPill.textContent = stopText
   })
   return {
@@ -2092,6 +2733,9 @@ export function playHud(o: {
     parts,
     get choosing() { return open },
     choose: (on) => { byHold = false; choose(on) },
+    get quickMenuOpen() { return quickOpen },
+    quickMenu: (nextOpen) => setQuickMenu(nextOpen === undefined ? !quickOpen : nextOpen),
+    setQuickMenuActions(nextActions) { quickActions = { ...nextActions } },
     setExperimental,
     get experimentalEnabled() { return experimentalEnabled },
     setShooter: syncShooterUi,

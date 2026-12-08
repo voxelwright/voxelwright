@@ -2,6 +2,7 @@
 // (`if (LOCAL)`), `globalThis.engine` gameplay/world properties, `carSummon` / `summonCarNow`,
 // saved-place memory & `arriveHome`, and mobile summon / radio triggers extracted from `engine/page/main.ts`
 // (#255, #385, #450, #524, #526, #709, #711, #715).
+import { actions } from '../actions.ts'
 import {
   CATENARY_WIRES_ON,
   DEVICE,
@@ -1050,6 +1051,30 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         wand: staff,
         vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null,
         experimental: getExperimentalTools(),
+        quickActions: {
+          summonCar: () => {
+            if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow()
+          },
+          canSummonCar: () => !alive.riding && !(first && !first.engaged) && !far,
+          repairCar: () => {
+            const car = alive.riding
+            if (car && !alive.race.keep) alive.repair(car)
+          },
+          canRepairCar: () => {
+            const car = alive.riding
+            if (!car || alive.race.keep) return false
+            const dmg = alive.damage(car)
+            return Boolean((!far && car.state?.needsRepair) || (dmg && (dmg.dentCount > 0 || dmg.scuff > 0.05 || dmg.hoodDamage > 0.05 || dmg.glassCrack.some((c) => c > 0.05))))
+          },
+          toggleRain: () => realmUi.sky.set(realmUi.sky.weather === 'rain' ? 'clear' : 'rain'),
+          stepHour: (delta) => realmUi.sky.glide((realmUi.sky.hour ?? getHour() ?? 12) + delta),
+          openSettings: () => realmUi.fold(false),
+          openPhone: () => {
+            const eng = engineObj as { phone?: { toggle(): void } | null; ensurePlayFeatures?: () => Promise<void> }
+            if (eng.phone) eng.phone.toggle()
+            else void eng.ensurePlayFeatures?.().then(() => eng.phone?.toggle())
+          },
+        },
       })
       playedHud = played
       played.setHitmarkers(getCombatHitmarkers())
@@ -1420,9 +1445,11 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   }
   Object.assign(engineObj, { save, remembering, savedGame })
   watchers.add(() => carSummon.sync())
-  own.keys.set('KeyG', () => {
+  const onSummonKey = () => {
     if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow()
-  })
+  }
+  let boundSummonCode = actions.codeOf('grab')
+  own.keys.set(boundSummonCode, onSummonKey)
 
   // Mobile touch trigger for Summon Car (G): sleek 44x44 slim voxel key beside Make at bottom-left (play-hud.ts).
   const summonPanel = over.panel('summon')
@@ -1430,21 +1457,36 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   summonBtn.dataset.vxIcon = 'car'
   summonBtn.setAttribute('data-vx-icon-only', '')
   summonBtn.setAttribute('aria-label', 'Summon car')
-  summonBtn.title = 'Summon car (G)'
+  summonBtn.title = `Summon car (${actions.glyph('grab', 'keyboard')})`
   summonBtn.addEventListener('click', () => {
     if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow()
   })
   summonPanel.append(summonBtn)
+
+  let syncRadioBinding: (() => void) | null = null
+  actions.onChange(() => {
+    summonBtn.title = `Summon car (${actions.glyph('grab', 'keyboard')})`
+    const nextSummon = actions.codeOf('grab')
+    if (nextSummon !== boundSummonCode) {
+      if (own.keys.get(boundSummonCode) === onSummonKey) own.keys.delete(boundSummonCode)
+      boundSummonCode = nextSummon
+      own.keys.set(boundSummonCode, onSummonKey)
+    }
+    syncRadioBinding?.()
+  })
 
   // On-foot & desktop HUD trigger for Radio (slim voxel key beside Phone & Settings; touch driving uses `.drive-util`).
   if (soundEnabled) {
     const radioPanel = over.panel('radio-trigger')
     const radioTrig = Object.assign(document.createElement('button'), { type: 'button', className: 'vx-button rt-trig' })
     radioTrig.setAttribute('aria-haspopup', 'dialog')
-    radioTrig.setAttribute('aria-label', 'Open Radio (N)')
-    radioTrig.title = 'Radio (N to tune, Shift+N for playlists)'
-    radioTrig.innerHTML = '<svg class="rt-trig-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="14" height="9" rx="1.5"/><path d="M6 7l7-3.5"/><circle cx="7.5" cy="11.5" r="2"/><path d="M12 10h2.5M12 13h2.5"/></svg><span class="rt-trig-lbl">Radio</span><span class="rt-trig-kbd">N</span><span class="rt-trig-dot" hidden></span>'
+    const rk0 = actions.glyph('radioNext', 'keyboard')
+    radioTrig.setAttribute('aria-label', `Open Radio (${rk0})`)
+    radioTrig.title = `Radio (${rk0} to tune, Shift+${rk0} for playlists)`
+    radioTrig.innerHTML = '<svg class="rt-trig-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="14" height="9" rx="1.5"/><path d="M6 7l7-3.5"/><circle cx="7.5" cy="11.5" r="2"/><path d="M12 10h2.5M12 13h2.5"/></svg><span class="rt-trig-lbl">Radio</span><span class="rt-trig-kbd"></span><span class="rt-trig-dot" hidden></span>'
     const radioLabel = radioTrig.querySelector<HTMLElement>('.rt-trig-lbl')!
+    const radioKbd = radioTrig.querySelector<HTMLElement>('.rt-trig-kbd')
+    if (radioKbd) radioKbd.textContent = rk0
     if (podiumHost) radioTrig.querySelector('.rt-trig-kbd')?.remove()
     const radioDot = radioTrig.querySelector<HTMLElement>('.rt-trig-dot')!
     radioTrig.addEventListener('pointerdown', (e) => e.stopPropagation())
@@ -1459,6 +1501,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       document.body.append(radioPanel)
     }
     syncRadioTriggers = (st) => {
+      const rk = actions.glyph('radioNext', 'keyboard')
+      if (radioKbd && !podiumHost) radioKbd.textContent = rk
       radioTrig.style.setProperty('--radio-accent', st.station.accent)
       radioTrig.classList.toggle('playing', st.playing)
       radioDot.hidden = !st.playing
@@ -1466,9 +1510,19 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       radioTrig.title = podiumHost
         ? 'Choose a radio station'
         : st.playing
-          ? `Radio · ${st.station.name} (N to tune, Shift+N for playlists)`
-          : 'Radio (N to tune, Shift+N for playlists)'
-      radioTrig.setAttribute('aria-label', st.playing ? `Radio: ${st.station.name}` : podiumHost ? 'Open radio' : 'Open Radio (N)')
+          ? `Radio · ${st.station.name} (${rk} to tune, Shift+${rk} for playlists)`
+          : `Radio (${rk} to tune, Shift+${rk} for playlists)`
+      radioTrig.setAttribute('aria-label', st.playing ? `Radio: ${st.station.name}` : podiumHost ? 'Open radio' : `Open Radio (${rk})`)
+    }
+    syncRadioBinding = () => {
+      const earsNow = getEars()
+      if (earsNow && syncRadioTriggers) { syncRadioTriggers(earsNow.radio.state); return }
+      const rk = actions.glyph('radioNext', 'keyboard')
+      if (radioKbd && !podiumHost) radioKbd.textContent = rk
+      if (!podiumHost) {
+        radioTrig.title = `Radio (${rk} to tune, Shift+${rk} for playlists)`
+        radioTrig.setAttribute('aria-label', `Open Radio (${rk})`)
+      }
     }
     const ears = getEars()
     if (ears) syncRadioTriggers(ears.radio.state)

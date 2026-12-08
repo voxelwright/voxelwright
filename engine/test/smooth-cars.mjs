@@ -308,11 +308,11 @@ if (has('page')) {
       return [steps.map((v) => v / Math.max(n, 1)), n]
     }, [bare, square, smooth])
     kit.check(pixels > 20_000 && banding[1] < banding[0] * 0.8, `the fine car's paint changes less from row to row lit smooth (${banding[1].toFixed(4)} a row) than square (${banding[0].toFixed(4)}), over ${pixels} of its pixels`)
-    // From the seat (E, then V): the cabin keeps its square faces, and the windscreen is seen through, smooth on or off.
+    // From the seat (F, then V): the cabin keeps its square faces, and the windscreen is seen through, smooth on or off.
     await page.evaluate(() => { const e = globalThis.engine, w = e.alive.where(e.alive.things[0]); Object.assign(e.pose, { x: w.at[0] / 10 - 1.5, y: w.at[1] / 10 + 1.5, z: w.at[2] / 10 + 3.5 }) })
     await page.waitForFunction(() => globalThis.engine.alive.near, null, { timeout: 5000 }).catch(() => {})
     const tap = async (code) => { await page.keyboard.down(code); await page.waitForTimeout(80); await page.keyboard.up(code) }
-    await tap('KeyE')
+    await tap('KeyF')
     await page.waitForFunction(() => globalThis.engine.alive.riding, null, { timeout: 5000 })
     await tap('KeyV')
     await page.waitForTimeout(1200)

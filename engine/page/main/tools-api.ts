@@ -1,6 +1,7 @@
 // Tools roster, fighting input mode, diagnostic step/screenshot probes, spells & hands wiring,
 // live WASM core hot-swap (`recore`), `globalThis.engine` public console/test API, `ownHold`,
 // `fine`/`beside` cell handover, and `playHooks` assembly extracted from `engine/page/main.ts`.
+import { actions } from '../actions.ts'
 import { offscreen, pace, type Gpu } from '../../probe/gpu.ts'
 import type { Asker } from '../ask.ts'
 import { compileCore, dropped, open, STREAM } from '../bay.ts'
@@ -211,7 +212,7 @@ export interface ToolsApiDeps {
   readonly view: () => View
   readonly baseAimForward: () => readonly [number, number, number]
   readonly controls: Input
-  readonly own: { use: () => boolean | void; readonly keys: Map<string, () => void> }
+  readonly own: { use: () => boolean | void; actionKey?: (code: string, e?: KeyboardEvent) => boolean; readonly keys: Map<string, () => void> }
   readonly over: Hud
   readonly alive: Living
   readonly me: Me
@@ -410,7 +411,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     },
     key: (code) => {
       const combat = getCombat()
-      if (code === 'KeyR' && combat?.tool && FIREARM_TOOLS.has(combat.tool)) {
+      if (actions.matches('reload', code) && combat?.tool && FIREARM_TOOLS.has(combat.tool)) {
         combat.reload()
         return true
       }
@@ -437,10 +438,17 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     if (weapon && combat) { putWeaponAway ??= controls.push(fighting) } else { putWeaponAway?.(); putWeaponAway = null }
   }
   pickTool(tool)
+  controls.setHasFirearm?.(() => {
+    const c = getCombat()
+    return Boolean(c?.tool && FIREARM_TOOLS.has(c.tool))
+  })
   tools.forEach((t, i) => { if (i < TOOL_HOTKEYS.length) own.keys.set(TOOL_HOTKEYS[i], () => { if (!experimentalTools && EXPERIMENTAL_NAMES.has(t.name)) return; pickTool(i) }) })
-  own.keys.set('KeyF', () => void ignite())
   // Time (#226): T with nothing in the hands to throw (hands.ts has it then). Tapped it stops, held it winds back.
-  own.keys.set('KeyT', () => { setTimeKey(true) })
+  own.actionKey = (code) => {
+    if (actions.matches('ignite', code)) { void ignite(); return true }
+    if (actions.matches('rewind', code)) { setTimeKey(true); return true }
+    return false
+  }
   own.use = () => {
     const entry = tools[tool]
     if (!entry) return false
@@ -914,7 +922,15 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     world.recore(url, mod)
     const shadow = getShadow()
     if (shadow) {
-      const on = me.on, held = on ? ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight'].filter((code) => controls.held(code)) : []
+      const moveCodes = [
+        actions.codeOf('moveForward'),
+        actions.codeOf('moveLeft'),
+        actions.codeOf('moveBack'),
+        actions.codeOf('moveRight'),
+        actions.codeOf('sprint'),
+        'ShiftRight',
+      ]
+      const on = me.on, held = on ? moveCodes.filter((code) => controls.held(code)) : []
       if (on) me.walk(false)
       shadow.postMessage({ core: url, module: mod } as never)
       shadow.postMessage({ env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask)

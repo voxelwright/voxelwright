@@ -46,7 +46,7 @@ try {
   // The later page gets on and drives; the first sees it go, and both agree where it stopped.
   await ben.evaluate(() => { const e = globalThis.engine, w = e.alive.where(e.alive.things[0]); e.pose.x = w.at[0] / 10 - 2.5; e.pose.y = w.at[1] / 10 + 1.5; e.pose.z = w.at[2] / 10 + 4.5 })
   await ben.waitForFunction(() => globalThis.engine.alive.near, null, { timeout: 5000 })
-  await ben.keyboard.press('KeyE')
+  await ben.keyboard.press('KeyF')
   await ben.keyboard.down('KeyW')
   await ben.waitForTimeout(1500)
   await ben.keyboard.up('KeyW')
@@ -54,11 +54,11 @@ try {
   const [a, b] = [await car(ada), await car(ben)]
   const went = Math.hypot(a.at[0] - first.at[0], a.at[2] - first.at[2])
   check(went > 30 && near(a, b, 0.5), `one page drives it ${(went / 10).toFixed(1)} m and the other sees it go: both have it at the same place`)
-  // One seat, two pages (#410): Ben is still on it, so Ada's E is refused by the world, and her page lets go of it and
+  // One seat, two pages (#410): Ben is still on it, so Ada's F is refused by the world, and her page lets go of it and
   // says why. (Before, it got on without asking, and both steered.)
   await ada.evaluate(() => { const e = globalThis.engine, w = e.alive.where(e.alive.things[0]); e.pose.x = w.at[0] / 10 - 2.5; e.pose.y = w.at[1] / 10 + 1.5; e.pose.z = w.at[2] / 10 + 4.5 })
   await ada.waitForFunction(() => globalThis.engine.alive.near, null, { timeout: 5000 })
-  await ada.keyboard.press('KeyE')
+  await ada.keyboard.press('KeyF')
   await ada.waitForFunction(() => !globalThis.engine.alive.riding, null, { timeout: 5000 }).catch(() => {})
   const second = await ada.evaluate(() => ({ riding: !!globalThis.engine.alive.riding, said: [...document.querySelectorAll('#notices p')].map((p) => p.textContent).join(' | ') }))
   const benRides = await ben.evaluate(() => !!globalThis.engine.alive.riding)

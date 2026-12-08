@@ -1,4 +1,5 @@
 // Realms, making, wishes, kept ghost, portal window, realm wheel, and measurement flight extracted from `engine/page/main.ts` (#140, #220, #243, #244, #264, #526).
+import { actions } from '../actions.ts'
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import { cadence, type Report } from '../../probe/tell.ts'
 import type { Ask as AskPayload, Asker, asker as askerFn, later as laterFn } from '../ask.ts'
@@ -243,7 +244,15 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
       // On foot, the body is taken up first: its own core is about to forget the world it stands on, and it is set down again on arriving.
       afoot = me.on
       // Taking the body up lets go of every key (input.ts `push`): those held to move are held still when it is set down.
-      heldKeys = afoot ? ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight'].filter((code) => controls.held(code)) : []
+      const moveCodes = [
+        actions.codeOf('moveForward'),
+        actions.codeOf('moveLeft'),
+        actions.codeOf('moveBack'),
+        actions.codeOf('moveRight'),
+        actions.codeOf('sprint'),
+        'ShiftRight',
+      ]
+      heldKeys = afoot ? moveCodes.filter((code) => controls.held(code)) : []
       if (afoot) me.walk(false)
       getShadow()?.postMessage({ forget: true })
       for (const piece of moving.values()) piece.destroy()
@@ -398,11 +407,13 @@ export async function bootPortalAndFlight(deps: PortalFlightDeps): Promise<Porta
     const { wheel } = await import('../wheel.ts')
     portalToggle = () => { void gate.toggle() }
     setPortalToggle(portalToggle)
-    controls.always('KeyP', () => { void gate.toggle(); return true })
+    const onPortalKey = () => { void gate.toggle(); return true }
+    let boundPortalCode = actions.codeOf('portal')
+    let unbindPortal: (() => void) | void = controls.always(boundPortalCode, onPortalKey)
     const buttons = over.panel('realms')
     buttons.style.cssText = 'position:absolute;right:16px;top:64px;display:flex;flex-direction:column;gap:10px;pointer-events:auto'
     const button = document.createElement('button')
-    button.type = 'button'; button.textContent = 'Portal'; button.title = 'Open or close a portal (P)'
+    button.type = 'button'; button.textContent = 'Portal'; button.title = `Open or close a portal (${actions.glyph('portal', 'keyboard')})`
     button.style.cssText = 'font:600 14px system-ui;padding:10px 14px;border-radius:999px;border:0;background:rgba(20,22,28,.72);color:#fff'
     button.onclick = () => void gate.toggle()
     // Shift+Tab shows the wheel of realms: picking one selects it and opens a window to it; its last entry makes a new realm from words.
@@ -415,10 +426,28 @@ export async function bootPortalAndFlight(deps: PortalFlightDeps): Promise<Porta
     // Stepping in leaves the person free to walk: the line they typed the realm on is put away.
     setEnterRealm((id) => { over.line.hide(); realm!.selected = id; void gate.lead(id) })
     // (Shift+Tab: Tab alone is the tool wheel's, play-hud.ts.)
-    controls.always('Tab', (e) => { if (!e.shiftKey) return false; e.preventDefault(); void currentRing.toggle(); return true })
+    const onRealmWheelKey = (e: KeyboardEvent) => { if (!e.shiftKey) return false; e.preventDefault(); void currentRing.toggle(); return true }
+    let boundWheelCode = actions.codeOf('toolWheel')
+    let unbindWheel: (() => void) | void = controls.always(boundWheelCode, onRealmWheelKey)
     const realmsButton = button.cloneNode() as HTMLButtonElement
-    realmsButton.textContent = 'Realms'; realmsButton.title = 'Pick or make a realm (Shift+Tab)'
+    realmsButton.textContent = 'Realms'; realmsButton.title = `Pick or make a realm (Shift+${actions.glyph('toolWheel', 'keyboard')})`
     realmsButton.onclick = () => void currentRing.toggle()
+    actions.onChange(() => {
+      button.title = `Open or close a portal (${actions.glyph('portal', 'keyboard')})`
+      const nextPortal = actions.codeOf('portal')
+      if (nextPortal !== boundPortalCode) {
+        unbindPortal?.()
+        boundPortalCode = nextPortal
+        unbindPortal = controls.always(boundPortalCode, onPortalKey)
+      }
+      realmsButton.title = `Pick or make a realm (Shift+${actions.glyph('toolWheel', 'keyboard')})`
+      const nextWheel = actions.codeOf('toolWheel')
+      if (nextWheel !== boundWheelCode) {
+        unbindWheel?.()
+        boundWheelCode = nextWheel
+        unbindWheel = controls.always(boundWheelCode, onRealmWheelKey)
+      }
+    })
     // Shown on a desktop too, small in the corner: they say that there are keys for these. Not in a lobby (#526): a
     // door keeps realms for its admins (door.mjs `ROUTES`), who have the keys, and a visitor is shown nothing they
     // would only be refused; on a phone the two lay over the Charge key there.

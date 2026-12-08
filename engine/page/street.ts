@@ -14,6 +14,7 @@
 // parked car within a few steps of someone on foot is brought to life where it stands, so E gets in and drives it;
 // a car stopped beside someone (it waits for whoever stands in its lane) can be taken the same way.
 // Lengths are the world's finest cells (10 cm); time is seconds.
+import { actions } from './actions.ts'
 import { heroPaintFinish, parseHeroWheels, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
 import { introPlant } from './intro/plant.ts'
 import { createStreetMesh, STREET_MESH_CONSTRAINED_DIST, STREET_MESH_DIST, STREET_WHEEL_ID, streetMeshOn, streetMeshWanted, type StreetMeshCar } from './street-mesh.ts'
@@ -7173,13 +7174,11 @@ export function street(o: {
     void view
   }
 
-  // ── Taking a car that stops beside someone (including robotaxis parked/charging at a depot!) ──
-  // On desktop with the play HUD active (#75), KeyE opens the radial tool wheel (or cycles tools): stopped live traffic
-  // cars bind KeyF ("F  Take the …") so nearby traffic never steals E from the tool wheel, while charging depot
-  // robotaxis and woken parked cars (living.ts) keep KeyE.
+  // ── Taking a parked car, charging robotaxi, or stopped traffic car ──
   const coarse = matchMedia('(pointer: coarse)')
   let cue: { car: Car; key: string; remove(): void } | null = null, beside: (() => void) | null = null
   const dropCue = () => { cue?.remove(); cue = null; beside?.(); beside = null }
+  actions.onChange(() => { if (cue) dropCue() })
   const offer = (feet: readonly number[] | null) => {
     const wheelOpen = document.documentElement.classList.contains('choosing')
     let best: Car | null = null, bestSource: 'none' | 'parked' | 'depot' | 'traffic' = 'none', far = 45
@@ -7200,8 +7199,7 @@ export function street(o: {
         if (c.v < 25 && d < Math.min(far, 28)) { far = d; best = c; bestSource = 'traffic' }
       }
     }
-    const useF = bestSource === 'traffic' && !!document.documentElement.dataset.hud && !coarse.matches
-    const key = useF ? 'KeyF' : 'KeyE'
+    const key = actions.codeOf('vehicle')
     if (cue && (cue.car !== best || cue.key !== key)) dropCue()
     if (!best || cue) return
     const car = best, source = bestSource
@@ -7225,9 +7223,9 @@ export function street(o: {
       dropCue()
     }
     const action = source === 'parked' ? `Drive the ${carName(car.model, car.paint)}` : `Take the ${carName(car.model, car.paint)}`
-    const label = coarse.matches ? action : `${useF ? 'F' : 'E'}  ${action}`
+    const label = coarse.matches ? action : `${actions.glyph('vehicle', 'keyboard')}  ${action}`
     cue = { car, key, remove: o.hud.cue(label, () => [car.x, car.y + car.model.size[1] + 4, car.z], takeIt).remove }
-    beside = o.input.push({ name: 'take', keepHeld: true, key: (code) => { if (code !== key) return false; takeIt(); return true } })
+    beside = o.input.push({ name: 'take', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code)) return false; takeIt(); return true } })
   }
 
   // ── Reactive driving: crash waking on impact, horn reactions, and high-speed near-miss detection ──
@@ -7395,7 +7393,7 @@ export function street(o: {
 
       // 1. Horn reactions (H): scatter/startle nearby pedestrians & nudge/elicit horn from traffic ahead.
       if (isDrive) {
-        const honking = o.input.held('KeyH')
+        const honking = actions.held(o.input, 'horn')
         if (honking && (!hornWas || now - lastHornPulse >= 1.15)) {
           lastHornPulse = now
           hornPulse = { x: rx, y: ry - riding.size[1] * 0.5, z: rz, fx: rfx, fz: rfz, t: now }

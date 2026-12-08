@@ -178,8 +178,8 @@ export interface Input {
   readonly top: string
   /** Whether the picture holds the pointer. */
   readonly locked: boolean
-  /** A key that means the same in every mode but a text one (Enter opens the ask bar). It is asked before the modes. */
-  always(code: string, act: (e: KeyboardEvent) => boolean | void): void
+  /** A key that means the same in every mode but a text one (Enter opens the ask bar). It is asked before the modes. Returns what unbinds it again. */
+  always(code: string, act: (e: KeyboardEvent) => boolean | void): () => void
   /** Does what a click with the pointer held does: for the checks and for buttons a lane adds. */
   use(): void
   /** Dispatches a single key press through the active mode stack (e.g. mobile Reload tapping `KeyR`). */
@@ -187,6 +187,8 @@ export interface Input {
   /** Does what the picture's button going down (true) or coming up does, and what a right click does: for the checks and for buttons a lane adds. Returns whether a mode took the press. */
   press?(down: boolean): boolean
   secondary?(): void
+  /** Registers whether the player currently holds a firearm (used by gamepad X reload vs use). */
+  setHasFirearm?(fn: (() => boolean) | null): void
   /** Turns the head by so much (radians: right, up), as the mouse would: a live mode's `move` may take it. For the checks. */
   turnBy?(dx: number, dy: number): void
   /** Holds a key down or lets it up, as a key on the keyboard would be (an on-screen key for a thumb: up and down in flight). Nothing in a text mode. */
@@ -220,15 +222,15 @@ export interface Input {
 
 /** Whether keys typed there are letters of the page's own DOM (a line someone is writing on). A key, a fader or a radio in focus takes no letters: W still walks (#450). */
 const PRESSED = new Set(['radio', 'checkbox', 'range', 'button'])
-export const written = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || (target instanceof HTMLInputElement && !PRESSED.has(target.type)) || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)
+export const written = (target: EventTarget | null) => typeof HTMLElement !== 'undefined' && target instanceof HTMLElement && (target.isContentEditable || (target instanceof HTMLInputElement && !PRESSED.has(target.type)) || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)
 
 /** Keys that press whatever control has the focus (a key, a link, a toggle): there they are the control's, not the world's (#383). */
 const PRESSES = new Set(['Enter', 'NumpadEnter', 'Space'])
 const CONTROL = 'button, a[href], summary, input, [role="button"], [role="link"], [role="option"], [role="tab"], [role="radio"], [role="checkbox"], [role="switch"], [role="menuitem"]'
 /** Whether a key pressed with the focus there presses a control of the page's own DOM (the picture and the page itself are no control). */
-export const pressable = (target: EventTarget | null) => target instanceof Element && target !== document.body && target.tagName !== 'CANVAS' && !!target.closest(CONTROL)
+export const pressable = (target: EventTarget | null) => typeof Element !== 'undefined' && target instanceof Element && target !== document.body && target.tagName !== 'CANVAS' && !!target.closest(CONTROL)
 /** Whether the focus is inside an open dialog: keys there are the dialog's, and none means what it means everywhere (#383). */
-const inDialog = (target: EventTarget | null) => target instanceof Element && !!target.closest('dialog[open], [aria-modal="true"]')
+export const inDialog = (target: EventTarget | null) => typeof Element !== 'undefined' && target instanceof Element && !!target.closest('dialog[open], [aria-modal="true"]')
 
 /** Selectors for interactive DOM controls that expect a `click` on a touch tap (even while another finger is held down). */
 const MULTI_TOUCH_CLICKABLE = 'button, a[href], label, input:not([type="range"]), select, textarea, summary, [role="button"], [role="option"], [role="tab"], [role="radio"], [role="checkbox"], [role="switch"], [tabindex]:not([tabindex="-1"]), #minimap, #ask-row, .tap, .says, [data-panel="radio-toast"], .ryt-lbl'
@@ -436,7 +438,14 @@ export function input(
   canvas: HTMLCanvasElement,
   { phone = false, useButton = null as Element | null, storage = save.prefs as StorageLike | null } = {},
 ): Input {
-  const stack: Mode[] = [], down = new Set<string>(), everywhere = new Map<string, (e: KeyboardEvent) => boolean | void>()
+  type AlwaysHandler = (e: KeyboardEvent) => boolean | void
+  const stack: Mode[] = [], down = new Set<string>(), everywhere = new Map<string, Set<AlwaysHandler>>()
+  const runAlways = (code: string, e: KeyboardEvent): boolean => {
+    const set = everywhere.get(code)
+    if (!set) return false
+    for (const fn of [...set]) if (fn(e) === true) return true
+    return false
+  }
   let mousePrefs = loadMousePrefs(storage)
   let activeZoomFov: number | null = null
   let activeBaseFov = 70
@@ -490,7 +499,7 @@ export function input(
   const dispatchKey = (code: string) => {
     if (top()?.text) return
     const synth = typeof KeyboardEvent === 'function' ? new KeyboardEvent('keydown', { code }) : ({ code, preventDefault() {} } as unknown as KeyboardEvent)
-    if (!top()?.every && !still() && everywhere.get(code)?.(synth) === true) return
+    if (!top()?.every && !still() && runAlways(code, synth)) return
     each((m) => m.key?.(code, synth))
   }
   // ── The device used last (#382) ──
@@ -537,7 +546,7 @@ export function input(
     if (act === 'menu' && (!scope || scope === document.body)) {
       const waiting = [...document.querySelectorAll<HTMLElement>('[data-pad-ask]')].find(shown)
       if (waiting) { delete waiting.dataset.padAsk; waiting.dataset.padMenu = ''; const first = focusables(waiting)[0]; if (first) padFocus(first); return true }
-      if (everywhere.get('PadMenu')?.(synthetic('PadMenu')) === true) return true
+      if (runAlways('PadMenu', synthetic('PadMenu'))) return true
     }
     if (!scope) {
       // A solid mode that takes every key (the tool wheel, an instrument) is steered by its keys: the d-pad is the arrows.
@@ -579,7 +588,17 @@ export function input(
   function synthetic(code: string) {
     return typeof KeyboardEvent === 'function' ? new KeyboardEvent('keydown', { code }) : ({ code, preventDefault() {} } as unknown as KeyboardEvent)
   }
-  const pad = gamepad({ key: dispatchKey, use, isMounted: () => live('mounted'), isText: () => !!top()?.text, nav, touched: () => used('pad') })
+  let hasFirearmFn: (() => boolean) | null = null
+  const pad = gamepad({
+    key: dispatchKey,
+    use,
+    secondary,
+    hasFirearm: () => hasFirearmFn?.() ?? false,
+    isMounted: () => live('mounted'),
+    isText: () => !!top()?.text,
+    nav,
+    touched: () => used('pad'),
+  })
 
   addEventListener('keydown', (e) => { if (e.isTrusted) used('keys') }, true)
   addEventListener('pointerdown', (e) => { if (e.isTrusted) used(e.pointerType === 'touch' ? 'touch' : 'mouse') }, true)
@@ -602,7 +621,7 @@ export function input(
     // (With ⌘ down a Mac sends no keyup for the letter: it is not held, or it would walk on for good. #383)
     if (!e.metaKey || !/^(Key|Digit)/.test(e.code)) down.add(e.code)
     if (e.code === 'Escape') cancel()
-    if (!top()?.every && !still() && !inDialog(e.target) && everywhere.get(e.code)?.(e) === true) return
+    if (!top()?.every && !still() && !inDialog(e.target) && runAlways(e.code, e)) return
     each((m) => m.key?.(e.code, e))
   })
   // The control the pointer last pressed, while it keeps the focus that press gave it (any other focus forgets it).
@@ -780,11 +799,22 @@ export function input(
     live,
     get top() { return top()?.name ?? '' },
     get locked() { return document.pointerLockElement === canvas },
-    always(code, act) { everywhere.set(code, act) },
+    always(code, act) {
+      let set = everywhere.get(code)
+      if (!set) { set = new Set(); everywhere.set(code, set) }
+      set.add(act)
+      return () => {
+        const cur = everywhere.get(code)
+        if (!cur) return
+        cur.delete(act)
+        if (cur.size === 0) everywhere.delete(code)
+      }
+    },
     use,
     tap: dispatchKey,
     press,
     secondary: () => { secondary() },
+    setHasFirearm(fn) { hasFirearmFn = fn },
     turnBy: turned,
     hold(code, on) {
       if (!on) { down.delete(code); return }

@@ -138,9 +138,11 @@ check(lk0x === 0 && lk0y === 0 && approx(lk1x, 1) && approx(lk1y, 0), 'lookCurve
   let nowMs = 1000
   let mounted = true
   let textMode = false
+  let firearmEquipped = false
   let currentPads = []
   const keysFired = []
   let usesFired = 0
+  let secondaryFired = 0
 
   const gp = gamepad({
     target,
@@ -149,8 +151,10 @@ check(lk0x === 0 && lk0y === 0 && approx(lk1x, 1) && approx(lk1y, 0), 'lookCurve
     now: () => nowMs,
     isMounted: () => mounted,
     isText: () => textMode,
+    hasFirearm: () => firearmEquipped,
     key: (code) => keysFired.push(code),
     use: () => { usesFired++ },
+    secondary: () => { secondaryFired++ },
   })
 
   const connect = (m) => {
@@ -174,41 +178,131 @@ check(lk0x === 0 && lk0y === 0 && approx(lk1x, 1) && approx(lk1y, 0), 'lookCurve
   check(approx(da1.handbrake, 0.75, 1e-3) && approx(da1.boost, 1, 1e-3) && da1.lookBack === true,
     'A handbrake, B boost, and LB lookBack map cleanly into driveAxes')
   check(gp.held('KeyH') && gp.held('ShiftLeft'), 'L3 holds KeyH (horn) and B holds ShiftLeft (boost) while mounted')
-  check(keysFired.includes('KeyE') && keysFired.includes('KeyC') && keysFired.includes('KeyV'),
-    `rising edge triggers Y->KeyE, RB->KeyC, R3->KeyV (fired: ${keysFired.join(', ')})`)
+  check(keysFired.includes('KeyF') && keysFired.includes('KeyC') && keysFired.includes('KeyV'),
+    `rising edge triggers Y->KeyF, RB->KeyC, R3->KeyV (fired: ${keysFired.join(', ')})`)
 
   // Holding the same buttons on the next frame MUST NOT re-fire edge-triggered keys!
   const countBefore = keysFired.length
   gp.poll(1 / 60)
   check(keysFired.length === countBefore, 'holding buttons does not repeat edge-triggered keys')
 
-  // Release and press D-pad Up (12) -> KeyV again.
+  // Release and press D-pad Up (12) -> ArrowUp (Phone), while R3 (11) owns KeyV.
   currentPads = [makePad({ buttons: {} }).pad]
   gp.poll(1 / 60)
   check(!gp.held('KeyH') && gp.driveAxes.lookBack === false && gp.driveAxes.go === 0, 'releasing buttons clears held keys and zeroes driveAxes')
   currentPads = [makePad({ buttons: { 12: true } }).pad]
   gp.poll(1 / 60)
-  check(keysFired.at(-1) === 'KeyV', 'D-pad Up edge-triggers KeyV (driver seat)')
+  check(keysFired.at(-1) === 'ArrowUp', 'D-pad Up edge-triggers ArrowUp (Phone) while mounted')
+  currentPads = [makePad({ buttons: { 11: true } }).pad]
+  gp.poll(1 / 60)
+  check(keysFired.at(-1) === 'KeyV', 'R3 edge-triggers KeyV (driver seat) while mounted')
 
-  // D-pad Right (15) -> KeyF (repair vehicle) while mounted.
+  // D-pad Right (15) -> KeyR (repair vehicle) while mounted.
   currentPads = [makePad({ buttons: { 15: true } }).pad]
   gp.poll(1 / 60)
-  check(keysFired.at(-1) === 'KeyF', 'D-pad Right edge-triggers KeyF (repair vehicle) while mounted')
+  check(keysFired.at(-1) === 'KeyR', 'D-pad Right edge-triggers KeyR (repair vehicle) while mounted')
+
+  // X/Square (2) -> KeyQ (car radio) while mounted.
+  currentPads = [makePad({ buttons: { 2: true } }).pad]
+  gp.poll(1 / 60)
+  check(keysFired.at(-1) === 'KeyQ', 'X/Square edge-triggers KeyQ (car radio) while mounted')
 
   // Full reverse on LT alone.
   currentPads = [makePad({ buttons: { 6: 0.9 } }).pad]
   gp.poll(1 / 60)
   check(gp.driveAxes.go < -0.6 && gp.driveAxes.go >= -1, `LT brake/reverse produces negative go (${gp.driveAxes.go.toFixed(3)})`)
 
-  // On-foot mode: left stick walks, A jumps (Space), RT/X uses tool, L3/LB sprints, Y enters vehicle (KeyE).
+  // Mode-transition guard: exiting a car while holding RT/A/LT puts [0, 1, 2, 3, 6, 7] into taken until released.
+  currentPads = [makePad({ buttons: { 0: true, 6: 0.85, 7: 0.9 } }).pad]
+  gp.poll(1 / 60)
   mounted = false
   keysFired.length = 0
   usesFired = 0
-  currentPads = [makePad({ axes: [0.5, -0.8, 0, 0], buttons: { 0: true, 2: true, 4: true, 7: 0.9, 13: true } }).pad]
+  secondaryFired = 0
+  gp.poll(1 / 60)
+  check(!gp.held('Space') && !keysFired.includes('Space') && usesFired === 0 && secondaryFired === 0,
+    'exiting car while holding RT/LT/A suppresses weapon fire, secondary, and jump until released')
+  // Still held on next poll -> remains suppressed.
+  gp.poll(1 / 60)
+  check(!gp.held('Space') && usesFired === 0 && secondaryFired === 0,
+    'guarded buttons stay suppressed while held after mode transition')
+  // Release all buttons before testing partial-trigger mode-transition guard.
+  currentPads = [makePad({ buttons: {} }).pad]
+  gp.poll(1 / 60)
+
+  // Analog trigger partial pull (> TRIGGER_DEADZONE = 0.04, < 0.5) held across mounted -> !mounted stays guarded in taken until released below TRIGGER_DEADZONE.
+  mounted = true
+  currentPads = [makePad({ buttons: { 6: 0.25, 7: 0.25 } }).pad]
+  gp.poll(1 / 60)
+  mounted = false
+  usesFired = 0
+  secondaryFired = 0
+  gp.poll(1 / 60)
+  currentPads = [makePad({ buttons: { 6: 0.9, 7: 0.9 } }).pad]
+  gp.poll(1 / 60)
+  check(usesFired === 0 && secondaryFired === 0 && gp.driveAxes.go === 0,
+    'partial LT/RT pull (0.25 > TRIGGER_DEADZONE) across mounted -> !mounted stays guarded until released below TRIGGER_DEADZONE')
+  currentPads = [makePad({ buttons: { 6: 0.02, 7: 0.02 } }).pad]
+  gp.poll(1 / 60)
+  currentPads = [makePad({ buttons: { 6: 0.9, 7: 0.9 } }).pad]
+  gp.poll(1 / 60)
+  check(usesFired === 1 && secondaryFired === 1,
+    'after releasing LT/RT below TRIGGER_DEADZONE, full trigger pull fires use and secondary again')
+
+  // Release all buttons before testing fresh on-foot presses.
+  currentPads = [makePad({ buttons: {} }).pad]
+  gp.poll(1 / 60)
+
+  // On-foot mode: left stick walks, A jumps (Space), RT uses tool, L3 sprints, LB opens ToolWheel, B crouches (KeyC), LT triggers secondary, D-pad Up -> ArrowUp, D-pad Right -> KeyK.
+  keysFired.length = 0
+  usesFired = 0
+  secondaryFired = 0
+  currentPads = [makePad({ axes: [0.5, -0.8, 0, 0], buttons: { 0: true, 1: true, 4: true, 6: 0.8, 7: 0.9, 10: true, 12: true, 13: true, 15: true } }).pad]
   gp.poll(1 / 60)
   check(gp.stick[0] > 0 && gp.stick[1] < 0, `on-foot left stick drives stick [${gp.stick[0].toFixed(2)}, ${gp.stick[1].toFixed(2)}]`)
-  check(gp.held('Space') && gp.held('ShiftLeft') && keysFired.includes('Space') && keysFired.includes('KeyB') && usesFired >= 1,
-    `on-foot bindings fire Space jump, ShiftLeft sprint, KeyB walk/fly, and tool use() (uses=${usesFired})`)
+  check(
+    gp.held('Space') && gp.held('KeyC') && gp.held('ShiftLeft') &&
+    keysFired.includes('Space') && keysFired.includes('KeyB') && keysFired.includes('ToolWheel') &&
+    keysFired.includes('ArrowUp') && keysFired.includes('KeyK') &&
+    usesFired === 1 && secondaryFired === 1,
+    `on-foot bindings fire Space, KeyB, ToolWheel, ArrowUp, KeyK, hold KeyC (B) & ShiftLeft (L3), use=${usesFired}, secondary=${secondaryFired}`,
+  )
+
+  // On-foot LB alone does NOT sprint (L3 owns sprint) and LT alone does NOT hold KeyC.
+  currentPads = [makePad({ buttons: { 4: true, 6: 0.85 } }).pad]
+  gp.poll(1 / 60)
+  check(!gp.held('ShiftLeft') && !gp.held('KeyC'), 'on-foot LB does not hold ShiftLeft and LT does not hold KeyC')
+
+  // X fires use() unarmed and KeyR when firearm is equipped.
+  currentPads = [makePad({ buttons: {} }).pad]
+  gp.poll(1 / 60)
+  keysFired.length = 0
+  usesFired = 0
+  firearmEquipped = false
+  currentPads = [makePad({ buttons: { 2: true } }).pad]
+  gp.poll(1 / 60)
+  check(usesFired === 1 && !keysFired.includes('KeyR'), 'on-foot X triggers use() when unarmed')
+
+  currentPads = [makePad({ buttons: {} }).pad]
+  gp.poll(1 / 60)
+  keysFired.length = 0
+  usesFired = 0
+  firearmEquipped = true
+  currentPads = [makePad({ buttons: { 2: true } }).pad]
+  gp.poll(1 / 60)
+  check(keysFired.includes('KeyR') && usesFired === 0, 'on-foot X edge-triggers KeyR reload when firearm is equipped')
+
+  // Entering a vehicle while holding RT suppresses driveAxes.go until RT is released.
+  currentPads = [makePad({ buttons: { 7: 0.9 } }).pad]
+  gp.poll(1 / 60)
+  mounted = true
+  gp.poll(1 / 60)
+  check(gp.driveAxes.go === 0, 'entering vehicle while holding RT keeps driveAxes.go at 0 until released')
+  currentPads = [makePad({ buttons: {} }).pad]
+  gp.poll(1 / 60)
+  currentPads = [makePad({ buttons: { 7: 0.9 } }).pad]
+  gp.poll(1 / 60)
+  check(gp.driveAxes.go > 0.6, `after releasing RT on foot->drive transition, RT throttles normally (${gp.driveAxes.go.toFixed(3)})`)
 
   // Text mode suppresses all gamepad actions.
   textMode = true
@@ -404,7 +498,7 @@ if (process.argv.includes('--browser')) {
       window.dispatchEvent(ev)
     })
 
-    // Position eye beside the car so Y/Triangle (KeyE) mounts it.
+    // Position eye beside the car so Y/Triangle (KeyF) mounts it.
     await page.evaluate(() => {
       const e = globalThis.engine, w = e.alive.where(e.alive.things[0])
       e.pose.x = w.at[0] / 10 - 1.8; e.pose.y = w.at[1] / 10 + 1.5; e.pose.z = w.at[2] / 10 + 3.5; e.pose.yaw = 0.8; e.pose.pitch = -0.2

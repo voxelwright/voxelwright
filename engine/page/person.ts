@@ -9,6 +9,7 @@
 // away by the tailnet's relay at that hour, so every step would come a quarter of a second late. So the page moves
 // its own body against the world as it knows it (a core fed every edit the world tells of) and says where its feet
 // are, as it always said where its eye was; the world's process is the judge of what that body is struck by.
+import { actions } from './actions.ts'
 import type { Extra } from './wear.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
@@ -287,7 +288,14 @@ export function person(o: {
     o.wake()
     // On foot the page's own keys still do what they did (tools, the wand); Space jumps and V changes where the eye rides.
     // (In the air Space opens a canopy, where there is room for one.)
-    leave = o.input.push({ name: 'afoot', key: (code) => { if (code === 'Space') { if (!open()) jump = true; return true } if (code === 'KeyV') { view = view === 'behind' ? 'head' : 'behind'; return true } return false } })
+    leave = o.input.push({
+      name: 'afoot',
+      key: (code) => {
+        if (actions.matches('jump', code)) { if (!open()) jump = true; return true }
+        if (actions.matches('cameraView', code)) { view = view === 'behind' ? 'head' : 'behind'; return true }
+        return false
+      },
+    })
   }
   return {
     get on() { return on },
@@ -358,10 +366,10 @@ export function person(o: {
       // Flying there is no walk: the keys go at the fly pace. On foot, KeyC / ControlLeft crouches for higher weapon accuracy (#863).
       const held = o.input.held, stick = o.input.stick
       const isDown = performance.now() < downUntil
-      crouching = !flying() && !canopy && !off && !isDown && (held('KeyC') || held('ControlLeft'))
-      let go = (held('KeyW') ? 1 : 0) - (held('KeyS') ? 1 : 0), side = (held('KeyD') ? 1 : 0) - (held('KeyA') ? 1 : 0)
+      crouching = !flying() && !canopy && !off && !isDown && (actions.held(o.input, 'crouch') || held('ControlLeft'))
+      let go = (actions.held(o.input, 'moveForward') ? 1 : 0) - (actions.held(o.input, 'moveBack') ? 1 : 0), side = (actions.held(o.input, 'moveRight') ? 1 : 0) - (actions.held(o.input, 'moveLeft') ? 1 : 0)
       const weaponScale = !flying() && weaponSpeed !== null ? Math.min(1, weaponSpeed / Math.max(1, can.pace)) : 1
-      const pace = (flying() ? 1 : crouching ? CROUCH : (held('ShiftLeft') || held('ShiftRight') ? 1 : WALK)) * weaponScale
+      const pace = (flying() ? 1 : crouching ? CROUCH : (actions.held(o.input, 'sprint') || held('ShiftRight') ? 1 : WALK)) * weaponScale
       go = go * pace - stick[1] * weaponScale
       side = side * pace + stick[0] * weaponScale
       // On the ground it goes nowhere until it is up.
@@ -386,7 +394,7 @@ export function person(o: {
       }
       if (id) {
         // One who flies rises with Space and sinks with C; a canopy only sinks (the air takes what is told to rise: a touch up as it opens).
-        const rise = canopy ? (aloft ? -1 : 0.05) : can.fly > 0 ? (held('Space') ? 1 : 0) - (held('KeyC') ? 1 : 0) : 0
+        const rise = canopy ? (aloft ? -1 : 0.05) : can.fly > 0 ? (actions.held(o.input, 'jump') ? 1 : 0) - (actions.held(o.input, 'crouch') ? 1 : 0) : 0
         if (view === 'head' || tilted() || (weapon?.strafe && !phoneReading)) { heading = looks; ask = { id, heading, go: Math.max(-1, Math.min(1, go)), side: Math.max(-1, Math.min(1, side)), rise, jump } }
         else { if (long > 0.01) heading = looks + Math.atan2(side, go); ask = { id, heading, go: Math.min(1, long), side: 0, rise, jump } }
       }
