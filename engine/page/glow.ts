@@ -1097,14 +1097,9 @@ export function createInkGate() {
       if (rewindInk === 'idle') rewindInk = allow(nowSec, reducedMotion) ? 'allowed' : 'blocked'
       if (rewindInk !== 'allowed' || reducedMotion) fx.ink = 0
     },
-    /** Applies a blast's ink (when allowed and non-zero), warm blaze (`max`), and air shock ring onto `fx`. */
-    applyBlast(fx: PostFx, blast: BlastFlashState, reducedMotion: boolean): void {
+    /** Applies a blast's air shock ring onto `fx` (no full-screen ink/blaze flash). */
+    applyBlast(fx: PostFx, blast: BlastFlashState, _reducedMotion: boolean): void {
       const k = blast.t / 0.7
-      const blastInk = blast.ink && !reducedMotion
-        ? (blast.t < 1 / 30 ? 1 : blast.t < 2 / 30 ? -1 : 0)
-        : 0
-      if (blastInk !== 0) fx.ink = blastInk
-      fx.blaze = Math.max(fx.blaze, Math.max(0, 0.6 * (1 - k * 3)))
       fx.shock.at[0] = blast.at[0]; fx.shock.at[1] = blast.at[1]; fx.shock.at[2] = blast.at[2]
       fx.shock.radius = blast.radius * (1.5 + 14 * k)
       fx.shock.power = (1 - k) * Math.min(1, blast.radius / 24)

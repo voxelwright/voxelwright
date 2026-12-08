@@ -414,12 +414,12 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         hornIds = []
       }
     },
-    /** Plays a spatialized short blast (or double-honk when annoyed) using the player car's dual-tone horn. */
+    /** Plays a spatialized short blast (or double-honk when annoyed) using the player car's dual-tone synth horn. */
     trafficHorn(at: readonly [number, number, number], annoyed = false) {
       const dur = annoyed ? 0.15 : 0.22
       for (const t of HORN_TONES) {
-        voice.play(WORLD.carHorn, { ...t, at, dur, reach: 18, travels: false, room: 0.2, bus: BUS.ambient })
-        if (annoyed) voice.play(WORLD.carHorn, { ...t, at, dur: 0.18, after: 0.21, reach: 18, travels: false, room: 0.2, bus: BUS.ambient })
+        voice.play(WORLD.carHorn, { ...t, at, dur, reach: 18, travels: false, room: 0.2, bus: BUS.ambient, synth: true })
+        if (annoyed) voice.play(WORLD.carHorn, { ...t, at, dur: 0.18, after: 0.21, reach: 18, travels: false, room: 0.2, bus: BUS.ambient, synth: true })
       }
     },
     /** Plays a spatialized lifelike autonomous robotaxi (Waymo/PayMo) exterior or stuck-in-traffic cue. */

@@ -197,6 +197,11 @@ const firstView = async (page, phone, safe) => {
   const laidGfx = await panelLaid(page)
   const banks = await panelBanks(page)
   check(laidGfx.parts.includes('gfx') && laidGfx.meet.length === 0 && laidGfx.out.length === 0 && !!banks && banks.kit && banks.ears.length === 0 && banks.offLine.length === 0 && banks.gfxRows === (phone ? 3 : 2) && banks.spill.length === 0, `first view: Graphics tab keys have no raised ends, words in one line, Graphics in ${phone ? '2+2+1' : '4+1'} rows (${JSON.stringify(banks)})`)
+  const scrTab = await page.evaluate(() => { const b = document.querySelector('#esc-tab-screen')?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null })
+  if (scrTab) { if (phone) await page.touchscreen.tap(scrTab[0], scrTab[1]); else await page.mouse.click(scrTab[0], scrTab[1]); await page.waitForTimeout(300) }
+  const laidScr = await panelLaid(page)
+  const scrBanks = await panelBanks(page)
+  check(laidScr.parts.includes('screen') && laidScr.meet.length === 0 && laidScr.out.length === 0 && !!scrBanks && scrBanks.kit && scrBanks.ears.length === 0 && scrBanks.offLine.length === 0 && scrBanks.spill.length === 0, `first view: Screen tab keys have no raised ends, words aligned (${JSON.stringify(scrBanks)})`)
   const worldTab = await page.evaluate(() => { const b = document.querySelector('#esc-tab-world')?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null })
   if (worldTab) { if (phone) await page.touchscreen.tap(worldTab[0], worldTab[1]); else await page.mouse.click(worldTab[0], worldTab[1]); await page.waitForTimeout(200) }
   // Open Credits from Settings: Mapillary lives inside Credits and nothing overflows the card box.
@@ -939,7 +944,7 @@ try {
         // (Read while Tab is still held: letting it go is a choice, below.)
         const after = await page.evaluate(() => { const all = [...document.querySelectorAll('#realm .wheel.had .slot')]; return { tool: globalThis.engine.wand?.held ? 'Wand' : globalThis.engine.tool, choosing: globalThis.engine.playHud.choosing, slots: all.filter((s) => s.checkVisibility()).length, expected: all.length } })
         if (!phone) await page.keyboard.up('Tab')
-        if (wheel) check(after.choosing && after.expected >= 8 && after.slots === after.expected, `the wheel is open with all its ${phone ? 'tools and the wand' : 'slots'} (${after.slots}/${after.expected} seen)`)
+        if (wheel) check(after.choosing && after.expected >= (phone ? 11 : 6) && after.slots === after.expected, `the wheel is open with all its ${phone ? 'tools' : 'slots'} (${after.slots}/${after.expected} seen)`)
         else check(after.tool !== before, `the next tool is taken (${before} to ${after.tool})`)
         await page.waitForTimeout(200)
         // The ways to choose on a desk, each read back: let go of Tab after holding it, a tap (the quick swap), the arrows
@@ -957,20 +962,20 @@ try {
           await page.evaluate(() => globalThis.engine.pickTool(3)); await frames()
           await page.keyboard.press('Tab'); await page.waitForTimeout(300)
           const tapped = await now()
-          check(!tapped.choosing && tapped.tool === 'Hammer', `a tap of Tab swaps back to the tool held before, the wheel not opened (Cannon to ${tapped.tool})`)
+          check(!tapped.choosing && tapped.tool === 'Six-Seven Pistol', `a tap of Tab swaps back to the tool held before, the wheel not opened (AK47 to ${tapped.tool})`)
           await hold(); await page.keyboard.press('ArrowRight'); await page.keyboard.press('Enter'); await page.keyboard.up('Tab'); await page.waitForTimeout(150)
           const arrowed = await now()
           check(!arrowed.choosing && arrowed.tool !== tapped.tool && !(await page.evaluate(() => ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName))), `held open, the arrow and Enter pick the next, not the line to ask on (${tapped.tool} to ${arrowed.tool})`)
           const slot = (i) => page.evaluate((i) => { const el = document.querySelectorAll('#realm .wheel.had .slot')[i], r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, name: el.querySelector('.name').textContent.trim() } }, i)
           const n = await page.evaluate(() => document.querySelectorAll('#realm .wheel.had .slot').length)
-          // Q / E go through a slot's tools in place: the blasts' wedge (Hammer, Charge, Big charge, Brick), E twice and Q once.
+          // Q / E go through a slot's tools in place: the pistols' wedge (Six-Seven Pistol, Deagle .50), E once.
           await page.evaluate(() => globalThis.engine.pickTool(0)); await page.waitForTimeout(100)
           await hold()
-          const blasts = await slot(0); await page.mouse.move(blasts.x + 40, blasts.y + 40); await page.mouse.move(blasts.x, blasts.y, { steps: 4 }); await page.waitForTimeout(150)
-          await page.keyboard.press('KeyE'); await page.keyboard.press('KeyE'); await page.keyboard.press('KeyQ'); await page.waitForTimeout(100)
+          const pistols = await slot(0); await page.mouse.move(pistols.x + 40, pistols.y + 40); await page.mouse.move(pistols.x, pistols.y, { steps: 4 }); await page.waitForTimeout(150)
+          await page.keyboard.press('KeyE'); await page.waitForTimeout(100)
           const cycled = await slot(0)
           await page.keyboard.up('Tab'); await page.waitForTimeout(150)
-          check(blasts.name === 'Hammer' && cycled.name === 'Charge' && (await now()).tool === 'Charge', `Q and E go through a slot in place, and letting go takes what it shows (${blasts.name} to ${cycled.name}, ${(await now()).tool} taken)`)
+          check(pistols.name === 'Six-Seven Pistol' && cycled.name === 'Deagle .50' && (await now()).tool === 'Deagle .50', `Q and E go through a slot in place, and letting go takes what it shows (${pistols.name} to ${cycled.name}, ${(await now()).tool} taken)`)
           // Held, the mouse over a wedge (the pointer free), let go: what it shows, three round from the one held.
           await page.evaluate(() => globalThis.engine.pickTool(0)); await page.waitForTimeout(100)
           await hold()
@@ -1050,10 +1055,10 @@ try {
           await page.touchscreen.tap(safe.left + 30, vh - safe.bottom - 30); await page.waitForTimeout(200)
           check(away && !(await now()).choosing && (await now()).tool === six.name, `a tap away from the disc puts it away as it was (${(await now()).tool})`)
         }
-        // The wand is the wheel's last choice: chosen, it is in hand, the tool's key says so, and its bar is not over the
-        // body; another choice puts it away.
+        // The wand is in the opt-in Experimental slot: enable Experimental, pick Wand, and verify choosing another tool puts it away.
         if (wheel) {
           await page.evaluate(() => globalThis.engine.playHud.choose(false))
+          await page.evaluate(() => globalThis.engine.playHud.setExperimental(true))
           const pickAt = async (i) => {
             if (phone) {
               const k = await page.evaluate(() => { const r = document.querySelector('#realm .toolkey').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })
@@ -1069,14 +1074,28 @@ try {
             }
             await page.waitForTimeout(300)
           }
-          const wandIdx = await page.evaluate(() => [...document.querySelectorAll('#realm .wheel.had .slot')].findIndex((el) => el.querySelector('.name')?.textContent?.trim() === 'Wand'))
-          await pickAt(wandIdx >= 0 ? wandIdx : 7)
+          let wandIdx = await page.evaluate(() => [...document.querySelectorAll('#realm .wheel.had .slot')].findIndex((el) => el.querySelector('.name')?.textContent?.trim() === 'Wand'))
+          if (wandIdx < 0 && !phone) {
+            // Desktop: Wand is inside the Experimental slot (index 6); cycle to it with E.
+            await page.keyboard.down('Tab'); await page.waitForFunction(() => globalThis.engine.playHud.choosing, null, { timeout: 5000 }).catch(() => {})
+            const expAt = await page.evaluate(() => { const r = document.querySelectorAll('#realm .wheel.had .slot')[6].getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })
+            await page.mouse.move(expAt[0], expAt[1], { steps: 4 }); await page.waitForTimeout(100)
+            for (let k = 0; k < 4; k++) {
+              const curName = await page.evaluate(() => document.querySelectorAll('#realm .wheel.had .slot')[6].querySelector('.name')?.textContent?.trim())
+              if (curName === 'Wand') break
+              await page.keyboard.press('KeyE'); await page.waitForTimeout(60)
+            }
+            await page.keyboard.up('Tab'); await page.waitForTimeout(300)
+          } else {
+            await pickAt(wandIdx >= 0 ? wandIdx : 6)
+          }
           const inHand = await page.evaluate(() => ({ held: globalThis.engine.wand.held, says: document.querySelector(matchMedia('(pointer: coarse)').matches ? '#realm .toolkey' : '#realm .held')?.textContent.trim() }))
           await look('wand', 'the wand in hand')
           const firstShown = await page.evaluate(() => document.querySelectorAll('#realm .wheel.had .slot')[0].querySelector('.name').textContent.trim())
           await pickAt(0)
           const away = await page.evaluate(() => ({ held: globalThis.engine.wand.held, tool: globalThis.engine.wand?.held ? 'Wand' : globalThis.engine.tool }))
           check(inHand.held && /Wand/.test(inHand.says) && !away.held && away.tool === firstShown, `the wand is chosen from the wheel (${inHand.says}), and choosing a tool puts it away (${away.tool})`)
+          await page.evaluate(() => globalThis.engine.playHud.setExperimental(false))
         }
         await page.evaluate(() => globalThis.engine.playHud.choose(false))
       }
@@ -1189,14 +1208,14 @@ try {
           setupText: document.querySelector('#realm .sky .gfx-setup')?.innerText ?? '',
         }), sayVisible)
         check(opened && keys.say && laidGfx.parts.includes('gfx') && laidGfx.meet.length === 0 && laidGfx.out.length === 0 && keys.setups.join() === 'min,med,high,ultra,custom' && keys.autoBtn && /^Auto \(/.test(keys.autoText) && !keys.togglesShown && !/fps/i.test(keys.setupText), `Preset is Min, Med, High, Ultra and Custom with Auto-detect, Custom hidden, Say in Audio & Sys, and no frame-rate number (${JSON.stringify(keys)})`)
-        // Graphics features and the rest are Custom's: the switches and faders are not shown until it is chosen.
+        // Graphics features belong to Graphics Custom; Screen holds Dynamic resolution, Upscaling, Sharpness, Motion blur and FPS limit.
         await press('#realm .sky label:has(input[name=realm-setup][value=custom])')
         const customShown = await page.evaluate(() => ({
           toggles: [...document.querySelectorAll('#realm .sky input.gfx-feature')].map((el) => el.dataset.feature),
           fpsShown: !!document.querySelector('#realm .sky .fps-limit')?.checkVisibility(),
           autoShown: !!document.querySelector('#realm .sky label.res-auto')?.checkVisibility(),
         }))
-        check(customShown.toggles.join() === 'shadows,mirrors,volumetrics,gi,fastShade' && customShown.fpsShown && customShown.autoShown, `Custom shows Graphics features, FPS limit and Dynamic resolution (${JSON.stringify(customShown)})`)
+        check(customShown.toggles.join() === 'shadows,mirrors,volumetrics,gi,fastShade' && !customShown.fpsShown && !customShown.autoShown, `Graphics Custom shows Graphics features and leaves Screen controls on Screen tab (${JSON.stringify(customShown)})`)
         // Toggling Shadows in Custom never changes resolution (scale or dynamic resolution state).
         await press('#realm .sky label:has(input[name=realm-setup][value=high])')
         const beforeCustom = await page.evaluate(() => ({ scale: globalThis.engine.scale, res: globalThis.engine.graphics.resolution }))
@@ -1207,7 +1226,16 @@ try {
         await press('#realm .sky .gfx-toggles label:has(input[data-feature=shadows])')
         const shadowsBack = await page.evaluate(() => ({ res: globalThis.engine.graphics.resolution, scale: globalThis.engine.scale, flags: globalThis.engine.flags }))
         check(shadowsBack.res.setup === 'custom' && shadowsBack.scale === beforeCustom.scale && (shadowsBack.flags & 3) === 3, `Shadows toggled back on: mirrors + shadows back, resolution untouched (${JSON.stringify(shadowsBack)})`)
-        // FPS limit and dynamic resolution (Custom's): dynamic resolution Off shows the slider, On hides it.
+        // Screen tab: Dynamic resolution, Upscaling, Sharpness, Motion blur and FPS limit are always visible.
+        await press('#realm .sky #esc-tab-screen')
+        const screenShown = await page.evaluate(() => ({
+          fpsShown: !!document.querySelector('#realm .sky .fps-limit')?.checkVisibility(),
+          autoShown: !!document.querySelector('#realm .sky label.res-auto')?.checkVisibility(),
+          upscaleShown: !!document.querySelector('#realm .sky .res-upscale')?.checkVisibility(),
+          sharpShown: !!document.querySelector('#realm .sky .res-sharpness')?.checkVisibility(),
+          blurShown: !!document.querySelector('#realm .sky .blur-amount')?.checkVisibility(),
+        }))
+        check(screenShown.fpsShown && screenShown.autoShown && screenShown.upscaleShown && screenShown.sharpShown && screenShown.blurShown, `Screen tab shows Dynamic resolution, Upscaling, Sharpness, Motion blur and FPS limit (${JSON.stringify(screenShown)})`)
         await press('#realm .sky label.res-auto')
         const dynOff = await page.evaluate(() => ({
           res: globalThis.engine.graphics.resolution,
@@ -1224,7 +1252,12 @@ try {
         }))
         check(dynOn.res.auto && dynOn.fpsShown && !dynOn.sliderShown && dynOn.limits.join() === 'display,30,60,120', `Dynamic resolution On shows the FPS limit keys and hides the resolution slider (${JSON.stringify(dynOn)})`)
         const laidDyn = await panelLaid(page)
-        check(laidDyn.meet.length === 0 && laidDyn.out.length === 0 && laidDyn.bottom <= vh - safe.bottom + 0.5, `Dynamic resolution On: Settings panel fits cleanly with Custom open (${laidDyn.controls} controls, bottom ${laidDyn.bottom}/${vh - safe.bottom}${laidDyn.meet.length ? `, meet: ${laidDyn.meet.join('; ')}` : ''}${laidDyn.out.length ? `, outside: ${laidDyn.out.join(', ')}` : ''})`)
+        check(laidDyn.meet.length === 0 && laidDyn.out.length === 0 && laidDyn.bottom <= vh - safe.bottom + 0.5, `Dynamic resolution On: Settings panel fits cleanly on Screen tab (${laidDyn.controls} controls, bottom ${laidDyn.bottom}/${vh - safe.bottom}${laidDyn.meet.length ? `, meet: ${laidDyn.meet.join('; ')}` : ''}${laidDyn.out.length ? `, outside: ${laidDyn.out.join(', ')}` : ''})`)
+        await page.evaluate(() => { const el = document.querySelector('#realm .sky input.blur'); el.value = '40'; el.dispatchEvent(new Event('input', { bubbles: true })) })
+        const blurSet = await page.evaluate(() => ({ strength: globalThis.engine.perf.motionBlur, setup: globalThis.engine.graphics.resolution.setup, rate: globalThis.engine.perf.rate, shown: document.querySelector('#realm .sky output.blur')?.value, kept: (() => { try { return globalThis.engine.save.prefs.getItem('vw.motionblur') } catch { return null } })(), checkboxes: [...document.querySelectorAll('#realm label')].filter((l) => /motion blur/i.test(l.textContent)).length }))
+        check(blurSet.strength === 0.4 && blurSet.kept === '0.4' && blurSet.shown === '40%' && blurSet.setup === autoBack.detected && blurSet.checkboxes === 0, `Motion blur is one strength fader, kept, without altering Graphics preset (${JSON.stringify(blurSet)})`)
+        await page.evaluate(() => { globalThis.engine.perf.motionBlur = 1 })
+        await press('#realm .sky #esc-tab-graphics')
         await press('#realm .sky label:has(input[name=realm-setup][value=med])')
         const med = await page.evaluate(() => ({ res: globalThis.engine.graphics.resolution, preset: globalThis.engine.graphics.preset, togglesShown: !!document.querySelector('#realm .sky .gfx-toggles')?.checkVisibility() }))
         check(med.preset === 'med' && med.res.setup === 'med' && !med.res.autoDetected && !med.togglesShown, `Med applies live, clears Auto and hides Custom (${JSON.stringify(med)})`)
@@ -1237,10 +1270,6 @@ try {
         await press('#realm .sky button.auto-detect')
         const autoBack = await page.evaluate(() => ({ preset: globalThis.engine.graphics.preset, autoDetected: globalThis.engine.graphics.autoDetected, detected: globalThis.engine.graphics.resolution.detected }))
         check(autoBack.autoDetected && autoBack.preset === autoBack.detected, `Auto-detect button restores detected tier ${autoBack.detected} (${JSON.stringify(autoBack)})`)
-        await page.evaluate(() => { const el = document.querySelector('#realm .sky input.blur'); el.value = '40'; el.dispatchEvent(new Event('input', { bubbles: true })) })
-        const blurSet = await page.evaluate(() => ({ strength: globalThis.engine.perf.motionBlur, setup: globalThis.engine.graphics.resolution.setup, rate: globalThis.engine.perf.rate, shown: document.querySelector('#realm .sky output.blur')?.value, kept: (() => { try { return globalThis.engine.save.prefs.getItem('vw.motionblur') } catch { return null } })(), checkboxes: [...document.querySelectorAll('#realm label')].filter((l) => /motion blur/i.test(l.textContent)).length }))
-        check(blurSet.strength === 0.4 && blurSet.kept === '0.4' && blurSet.shown === '40%' && blurSet.setup === 'custom' && blurSet.checkboxes === 0, `Motion blur is one strength fader, kept, switching to Custom (${JSON.stringify(blurSet)})`)
-        await page.evaluate(() => { globalThis.engine.perf.motionBlur = 1 })
         // (Pinned again for the pictures that follow, as at the start.)
         await page.evaluate((s) => { globalThis.engine.scale = s; try { globalThis.engine.save.prefs.removeItem('village.resolution') } catch {} }, saveShots ? 0.75 : (phone ? 0.35 : 0.5))
         // Say: the line opens with the focus in it (a phone's keyboard comes up for that), stays, and takes what is typed.

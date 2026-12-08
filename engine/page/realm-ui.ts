@@ -1,5 +1,5 @@
 // In-game Settings Console (`Esc`) & realm controls (#812, #631, #450): a slim centered bolted Voxelmorphism 2.0
-// hardware console with 5 latching tabs (World & Sky, Graphics, Controls, Comfort, Audio & System), live hardware
+// hardware console with 6 latching tabs (World & Sky, Graphics, Screen, Controls, Comfort, Audio & System), live hardware
 // finish switching (`alloy`, `walnut`, `smoke`, `opal`), central action rebinding (`actions.ts`), independent comfort
 // and accessibility controls (`hud-shell.ts`), hold-to-confirm world reset, plus the realm's tools and touch thumbs.
 //
@@ -16,7 +16,7 @@ import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, type LookThemeId } f
 import { legends } from './typeface.ts'
 import { loaderChoice } from './loaders/choice.ts'
 import { actions, formatKeyCode, type ActionGroup, type ActionId } from './actions.ts'
-import { applyUiAccess, loadShooterPrefs, loadUiAccess, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
+import { applyUiAccess, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
 import { save } from './save.ts'
 
 export interface RealmLookOptions {
@@ -130,6 +130,8 @@ export interface RealmPage extends RealmLookOptions {
   onSettings?(open: boolean): void
   /** Called when shooter combat preferences (such as opt-in hitmarkers) change in Settings. */
   onShooterPrefs?(prefs: ShooterPrefs): void
+  /** Called when the opt-in Experimental weapon wheel slot preference changes in Settings. */
+  onExperimentalTools?(enabled: boolean): void
   /** The saved game (#709, remember.ts): forgets the saved place and car, or plays the intro now. Without it the panel has no such row. */
   saved?: { forget(): void; playIntro(): void }
 }
@@ -179,7 +181,7 @@ export const SETUP_TITLES: Record<GraphicsSetup, string> = {
   med: 'Medium: full shader, shadows, clouds and TSR without global illumination',
   high: 'High: shadows, reflections, volumetrics and voxel global illumination',
   ultra: 'Ultra: maximum shadow, fog and global illumination detail',
-  custom: 'Your own graphics toggles, upscaling, motion blur and frame-rate limit',
+  custom: 'Your own graphics feature toggles',
 }
 const CUSTOM_TOGGLES: readonly { key: keyof QualityFeatures; label: string; title: string }[] = [
   { key: 'shadows', label: 'Shadows', title: 'Sun shadow maps and dynamic entity shadows' },
@@ -188,7 +190,7 @@ const CUSTOM_TOGGLES: readonly { key: keyof QualityFeatures; label: string; titl
   { key: 'gi', label: 'Global illumination', title: 'Voxel global illumination and local bounce lighting' },
   { key: 'fastShade', label: 'Fast mode (720p)', title: 'Cap resolution to 720p and use lightweight shading for integrated GPUs' },
 ]
-/** Custom's frame-rate limit keys: every refresh of the screen (a browser draws no faster than it shows), or a few common rates. */
+/** Screen's frame-rate limit keys: every refresh of the screen (a browser draws no faster than it shows), or a few common rates. */
 const LIMIT_KEYS = [{ id: 'display', label: 'Match display', title: 'One frame for every refresh of your screen', wide: true }, { id: '30', label: '30', title: 'At most 30 frames a second' }, { id: '60', label: '60', title: 'At most 60 frames a second' }, { id: '120', label: '120', title: 'At most 120 frames a second' }] as const
 /** The limit key a limit is, or null when it is a typed number or still the preset's own lock. */
 export const limitKeyOf = (l: FpsLimit): string | null => (l.from ? null : l.fps === 0 ? 'display' : [30, 60, 120].includes(l.fps) ? String(l.fps) : null)
@@ -228,10 +230,11 @@ const MANUAL_PRESETS: readonly UpscalePreset[] = ['native', 'quality', 'balanced
 const NAMES: Record<Weather, string> = { clear: 'Clear', overcast: 'Overcast', fog: 'Fog', rain: 'Rain' }
 const clock = (h: number) => { const m = Math.round(h * 60) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}` }
 
-type TabId = 'world' | 'graphics' | 'controls' | 'comfort' | 'system'
+type TabId = 'world' | 'graphics' | 'screen' | 'controls' | 'comfort' | 'system'
 const TABS: readonly { id: TabId; label: string; shortLabel: string }[] = [
   { id: 'world', label: 'World & Sky', shortLabel: 'World' },
   { id: 'graphics', label: 'Graphics', shortLabel: 'Gfx' },
+  { id: 'screen', label: 'Screen', shortLabel: 'Screen' },
   { id: 'controls', label: 'Controls', shortLabel: 'Keys' },
   { id: 'comfort', label: 'Comfort', shortLabel: 'Comfort' },
   { id: 'system', label: 'Audio & Sys', shortLabel: 'System' },
@@ -708,10 +711,10 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
 #realm-sky .engine-sound { grid-auto-flow: column; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #realm-sky .vision-bank { grid-auto-flow: column; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 
-/* ── Graphics Custom section spacing (keeps >= 10px between groups for graphics-preset-ui.mjs) ── */
-#realm-sky .part.gfx { gap: 11px; }
+/* ── Graphics & Screen section spacing (keeps >= 10px between groups for graphics-preset-ui.mjs) ── */
+#realm-sky :is(.part.gfx, .part.screen) { gap: 11px; }
 #realm-sky .part.gfx .custom { display: flex; flex-direction: column; gap: 11px; }
-#realm-sky :is(.gfx-setup, .gfx-level, .fps-limit, .res-dynamic, .res-manual, .res-upscale, .blur-amount) {
+#realm-sky :is(.gfx-setup, .gfx-level, .fps-limit, .res-dynamic, .res-manual, .res-upscale, .res-sharpness, .blur-amount) {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1173,7 +1176,7 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   }
   #realm-sky .esc-rail {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 2px;
   }
   #realm-sky .esc-tab {
@@ -1210,7 +1213,7 @@ html.first #realm-sky .esc-body {
 }
 html.first #realm-sky .esc-rail {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 2px;
 }
 html.first #realm-sky .esc-tab {
@@ -1418,6 +1421,7 @@ export function realmControls(page: RealmPage) {
   let uiAccess: UiAccessPrefs = loadUiAccess()
   applyUiAccess(uiAccess, html)
   let shooterPrefs: ShooterPrefs = loadShooterPrefs()
+  let experimentalTools = loadExperimentalTools()
   const initSens = clampMouseSensitivity(page.controls.sensitivity ?? DEFAULT_MOUSE_SENSITIVITY)
   const initZoomSens = clampZoomSensitivity(page.controls.zoomSensitivity ?? DEFAULT_ZOOM_SENSITIVITY)
   const initSensSlider = Math.max(0.1, Math.min(8, initSens))
@@ -1519,42 +1523,50 @@ export function realmControls(page: RealmPage) {
                     <header class="sub g"><h3>Graphics quality</h3></header>
                     ${gfx.levels}
                   </div>`}
-                  ${page.graphics.resolution ? `<div class="fps-limit">
-                    <header class="sub g"><h3>FPS limit</h3><output class="fps-here" aria-live="off"></output></header>
-                    ${gfx.limit}
-                  </div>
-                  <div class="res-dynamic">
-                    <label class="vx-toggle res-auto" title="Draws fewer pixels when a view gets demanding, so the game stays smooth. With a low limit it steps in only when the frame rate slips.">
-                      <span class="r-title">Dynamic resolution</span>
-                      <input type="checkbox" role="switch" class="res-auto">
-                      <span class="vx-switch"></span>
-                    </label>
-                    <div class="res-manual" hidden>
-                      ${page.graphics.upscaler ? `<div class="vx-toggle-group res-presets" role="radiogroup" aria-label="Upscaling quality preset">
-                        ${page.graphics.upscaler.presets.filter((p) => MANUAL_PRESETS.includes(p.id)).map((p) => `<label title="${p.label}"><input type="radio" name="realm-up-preset" value="${p.id}">${p.shortLabel}</label>`).join('')}
-                      </div>` : ''}
-                      <header class="sub"><h3>Resolution</h3><output class="vx-oled cyan res" aria-live="off"></output></header>
-                      ${sliderMarkup('<input class="res" type="range" min="30" max="100" step="1" aria-label="Resolution, percent of the screen\'s pixels">', 'cyan')}
-                    </div>
-                  </div>
-                  ${page.graphics.upscaler ? `<div class="res-upscale">
-                    <header class="sub"><h3>Upscaling</h3></header>
-                    <div class="vx-toggle-group upscale-modes" role="radiogroup" aria-label="Upscaling">
-                      ${page.graphics.upscaler.modes.map((m) => `<label title="${UPSCALE_TITLES[m]}"><input type="radio" name="realm-upscale" value="${m}">${UPSCALE_NAMES[m]}</label>`).join('')}
-                    </div>
-                    <header class="sub"><h4>Sharpness</h4><output class="vx-oled cyan sharp" aria-live="off"></output></header>
-                    ${sliderMarkup('<input class="sharp" type="range" min="0" max="100" step="5" aria-label="Upscaling sharpness">', 'cyan')}
-                  </div>` : ''}` : ''}
-                  ${page.graphics.motionBlur ? `<div class="blur-amount" title="Motion blur: smear what moves fast across a frame, as a camera's shutter does. 100% is the film shutter for the frame rate; 0 is off">
-                    <header class="sub"><h3>Motion blur</h3><output class="vx-oled cyan blur" aria-live="off"></output></header>
-                    ${sliderMarkup('<input class="blur" type="range" min="0" max="100" step="5" aria-label="Motion blur strength, percent of the film shutter">', 'cyan')}
-                  </div>` : ''}
                 </div>
               ` : '<p class="esc-sub-note">Graphics controls are not available in this view.</p>'}
               ${postFxList.length ? '<div class="esc-postfx" role="group" aria-label="Post-processing"></div>' : ''}
             </div>
 
-            <!-- 3. CONTROLS -->
+            <!-- 3. SCREEN -->
+            <div class="esc-pane part screen" id="esc-pane-screen" role="tabpanel" aria-labelledby="esc-tab-screen" hidden>
+              ${page.graphics && (page.graphics.resolution || page.graphics.upscaler || page.graphics.motionBlur) ? `
+                ${page.graphics.resolution ? `<div class="res-dynamic">
+                  <label class="vx-toggle res-auto" title="Draws fewer pixels when a view gets demanding, so the game stays smooth. With a low limit it steps in only when the frame rate slips.">
+                    <span class="r-title">Dynamic resolution</span>
+                    <input type="checkbox" role="switch" class="res-auto">
+                    <span class="vx-switch"></span>
+                  </label>
+                  <div class="res-manual" hidden>
+                    ${page.graphics.upscaler ? `<div class="vx-toggle-group res-presets" role="radiogroup" aria-label="Upscaling quality preset">
+                      ${page.graphics.upscaler.presets.filter((p) => MANUAL_PRESETS.includes(p.id)).map((p) => `<label title="${p.label}"><input type="radio" name="realm-up-preset" value="${p.id}">${p.shortLabel}</label>`).join('')}
+                    </div>` : ''}
+                    <header class="sub"><h3>Resolution</h3><output class="vx-oled cyan res" aria-live="off"></output></header>
+                    ${sliderMarkup('<input class="res" type="range" min="30" max="100" step="1" aria-label="Resolution, percent of the screen\'s pixels">', 'cyan')}
+                  </div>
+                </div>` : ''}
+                ${page.graphics.upscaler ? `<div class="res-upscale">
+                  <header class="sub"><h3>Upscaling</h3></header>
+                  <div class="vx-toggle-group upscale-modes" role="radiogroup" aria-label="Upscaling">
+                    ${page.graphics.upscaler.modes.map((m) => `<label title="${UPSCALE_TITLES[m]}"><input type="radio" name="realm-upscale" value="${m}">${UPSCALE_NAMES[m]}</label>`).join('')}
+                  </div>
+                </div>
+                <div class="res-sharpness">
+                  <header class="sub"><h3>Sharpness</h3><output class="vx-oled cyan sharp" aria-live="off"></output></header>
+                  ${sliderMarkup('<input class="sharp" type="range" min="0" max="100" step="5" aria-label="Upscaling sharpness">', 'cyan')}
+                </div>` : ''}
+                ${page.graphics.motionBlur ? `<div class="blur-amount" title="Motion blur: smear what moves fast across a frame, as a camera's shutter does. 100% is the film shutter for the frame rate; 0 is off">
+                  <header class="sub"><h3>Motion blur</h3><output class="vx-oled cyan blur" aria-live="off"></output></header>
+                  ${sliderMarkup('<input class="blur" type="range" min="0" max="100" step="5" aria-label="Motion blur strength, percent of the film shutter">', 'cyan')}
+                </div>` : ''}
+                ${page.graphics.resolution ? `<div class="fps-limit">
+                  <header class="sub g"><h3>FPS limit</h3><output class="fps-here" aria-live="off"></output></header>
+                  ${gfx.limit}
+                </div>` : ''}
+              ` : '<p class="esc-sub-note">Screen controls are not available in this view.</p>'}
+            </div>
+
+            <!-- 4. CONTROLS -->
             <div class="esc-pane" id="esc-pane-controls" role="tabpanel" aria-labelledby="esc-tab-controls" hidden>
               <div class="esc-field mouse-aim">
                 <div class="esc-field-hdr"><h2>Mouse &amp; Aim</h2></div>
@@ -1577,6 +1589,11 @@ export function realmControls(page: RealmPage) {
                   <input type="checkbox" role="switch" class="acc-hitmarkers"${shooterPrefs.combatHitmarkers ? ' checked' : ''}>
                   <span class="vx-switch"></span>
                 </label>
+                <label class="vx-toggle">
+                  <span class="esc-toggle-copy"><strong>Experimental tools (opt-in)</strong><small>Show Tennis, Grapple, Wand, and Torch in the weapon wheel</small></span>
+                  <input type="checkbox" role="switch" class="acc-experimental-tools"${experimentalTools ? ' checked' : ''}>
+                  <span class="vx-switch"></span>
+                </label>
               </div>
               <div class="bind-head">
                 <h2>Key bindings</h2>
@@ -1590,7 +1607,7 @@ export function realmControls(page: RealmPage) {
               </div>` : ''}
             </div>
 
-            <!-- 4. COMFORT -->
+            <!-- 5. COMFORT -->
             <div class="esc-pane" id="esc-pane-comfort" role="tabpanel" aria-labelledby="esc-tab-comfort" hidden>
               <div class="esc-field">
                 <div class="esc-field-hdr"><h2>Hardware UI finish</h2></div>
@@ -1638,7 +1655,7 @@ export function realmControls(page: RealmPage) {
               </div>
             </div>
 
-            <!-- 5. AUDIO & SYSTEM -->
+            <!-- 6. AUDIO & SYSTEM -->
             <div class="esc-pane" id="esc-pane-system" role="tabpanel" aria-labelledby="esc-tab-system" hidden>
               ${page.engineSound ? `<div class="esc-field engine-snd">
                 <header class="sub"><h3>Engine sound</h3></header>
@@ -1802,7 +1819,7 @@ export function realmControls(page: RealmPage) {
   // The kit's voxels, once the world is drawing: the page is plain until they come, and stays so with ?kit=plain.
   let kit: KitApi | null = null
 
-  // ── 5-tab navigation (0ms instant swap, Arrow keys + Home/End) ──
+  // ── 6-tab navigation (0ms instant swap, Arrow keys + Home/End) ──
   let activeTab: TabId = 'world'
   panel.dataset.activeTab = activeTab
   const selectTab = (id: TabId, focusTab = false) => {
@@ -1849,6 +1866,7 @@ export function realmControls(page: RealmPage) {
   const zoomSensRange = $<HTMLInputElement>('input.zoom-sens-range')
   const zoomSensNum = $<HTMLInputElement>('input.zoom-sens-num')
   const accHitmarkers = $<HTMLInputElement>('input.acc-hitmarkers')
+  const accExperimentalTools = $<HTMLInputElement>('input.acc-experimental-tools')
   syncSliderVisual(sensRange)
   syncSliderVisual(zoomSensRange)
 
@@ -1890,6 +1908,11 @@ export function realmControls(page: RealmPage) {
     shooterPrefs = { combatHitmarkers: accHitmarkers.checked }
     saveShooterPrefs(shooterPrefs)
     page.onShooterPrefs?.(shooterPrefs)
+  })
+  accExperimentalTools.addEventListener('change', () => {
+    experimentalTools = accExperimentalTools.checked
+    saveExperimentalTools(experimentalTools)
+    page.onExperimentalTools?.(experimentalTools)
   })
 
   // ── Key Rebinding table (CONTROLS tab, wired to actions.ts) ──
@@ -2233,18 +2256,18 @@ export function realmControls(page: RealmPage) {
     syncRes()
   })
 
-  // Dynamic resolution On/Off & Custom graphics sync
+  // Dynamic resolution On/Off, Screen controls & Custom graphics sync
   let sizing = false, shownRes = '', shownUp = '', shownFps = '', shownCustom: boolean | null = null
   const fpsOut = root.querySelector<HTMLOutputElement>('output.fps-here')
   const syncRes = () => {
     if (!res || !resAuto || !resManual || !resIn || !resOut) return
     const r = res.get(), at = String(Math.round(r.scale * 100)), u = up?.get()
     const custom = r.setup === 'custom'
-    const here = custom && r.lockedFps ? `${Math.round(r.lockedFps)} fps on this display` : ''
+    const here = r.lockedFps ? `${Math.round(r.lockedFps)} fps on this display` : ''
     if (fpsOut && here !== shownFps) { shownFps = here; fpsOut.value = here }
     const limitKey = limitKeyOf(r.limit)
     const featKey = r.features ? `${Number(r.features.shadows)}${Number(r.features.mirrors)}${Number(r.features.volumetrics)}${Number(r.features.gi)}${Number(r.features.fastShade)}` : ''
-    const key = `${at},${r.auto},${r.setup},${r.autoDetected ?? ''},${featKey},${limitKey},${r.limit.fps},${r.fixed},${u?.preset ?? ''}`
+    const key = `${at},${r.auto},${r.setup},${r.autoDetected ?? ''},${featKey},${limitKey},${r.limit.fps},${r.limit.from ?? ''},${r.fixed},${u?.preset ?? ''}`
     if (key !== shownRes) {
       const toggled = resManual.hidden !== r.auto
       shownRes = key
@@ -2256,8 +2279,8 @@ export function realmControls(page: RealmPage) {
           if (k) el.checked = r.features[k]
         }
       }
-      for (const el of limitKeys) el.checked = custom && el.value === limitKey
-      if (limitIn && document.activeElement !== limitIn) limitIn.value = custom && !limitKey && !r.limit.from && r.limit.fps ? String(r.limit.fps) : ''
+      for (const el of limitKeys) el.checked = el.value === limitKey
+      if (limitIn && document.activeElement !== limitIn) limitIn.value = !limitKey && !r.limit.from && r.limit.fps ? String(r.limit.fps) : ''
       resAuto.checked = r.auto
       resManual.hidden = r.auto
       if (!sizing) resIn.value = at
@@ -2271,12 +2294,12 @@ export function realmControls(page: RealmPage) {
         kit.refresh?.(panel)
       }
     }
-    // Quality tiers show no more than the preset; Custom opens its own controls.
+    // Quality tiers show no more than the preset; Custom opens Graphics features toggles.
     if (custom !== shownCustom) {
       shownCustom = custom
       if (customBox) customBox.hidden = !custom
       if (custom && !panel.hidden && kit) {
-        for (const el of panel.querySelectorAll('.vx-slider, .vx-toggle-group, .vx-switch')) if (!el.closest('[hidden]')) kit.refresh?.(el)
+        for (const el of customBox?.querySelectorAll('.vx-slider, .vx-toggle-group, .vx-switch') ?? []) if (!el.closest('[hidden]')) kit.refresh?.(el)
         kit.refresh?.(panel)
       }
     }
@@ -2289,6 +2312,7 @@ export function realmControls(page: RealmPage) {
           el.disabled = !u.available && el.value !== 'off'
         }
         showSharp(u.sharpness)
+        if (!panel.hidden && kit && sharpIn && !sharpIn.closest('[hidden]')) kit.refresh?.(sharpIn.closest('.vx-slider')!)
       }
     }
   }
@@ -2574,6 +2598,13 @@ export function realmControls(page: RealmPage) {
     syncShooterPrefs(next: ShooterPrefs) {
       shooterPrefs = { combatHitmarkers: Boolean(next.combatHitmarkers) }
       accHitmarkers.checked = shooterPrefs.combatHitmarkers
+    },
+    /** Whether the opt-in Experimental weapon wheel slot is enabled. */
+    get experimentalTools() { return experimentalTools },
+    /** Syncs the Experimental tools preference in the Settings UI when toggled externally. */
+    syncExperimentalTools(enabled: boolean) {
+      experimentalTools = Boolean(enabled)
+      accExperimentalTools.checked = experimentalTools
     },
     /** Light, Dark or San Francisco now (modes.ts), where the realm has them. */
     modes: mode,

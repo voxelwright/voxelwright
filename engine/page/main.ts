@@ -11,12 +11,12 @@ import type { StreetMeshCar } from './street-mesh.ts'
 //   ?fly=1 (on by default at the address /): the flight that measures this device and posts what it found; ?seconds=40 how long it flies
 //   ?shadows=0  ?mirrors=0  ?heat=1 (show how many steps each pixel took)  ?detail=1 (pixels a thing must be wide to be drawn as itself)
 import { FAR, NEAR, offscreen, openGpu, pace, readMappedTimestampBuffer, viewProjection, type Offscreen } from '../probe/gpu.ts'
-import { blastCanInk, createInkGate, fxLive, glow, postFx, type BlastFlashState, type GlowSource } from './glow.ts'
+import { createInkGate, fxLive, glow, postFx, type BlastFlashState, type GlowSource } from './glow.ts'
 import type { Cleave, CleaveCut } from './cleave.ts'
 import type { Rewind } from './rewind.ts'
 import type { Grass } from './grass.ts'
 import type { AvbdRubble } from './avbd-rubble.ts'
-import { activeHudMode, isShooterWeaponName, loadShooterPrefs, saveShooterPrefs, scopeZoomFactor, scopeZoomFovDeg, weaponHasScope, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
+import { activeHudMode, isShooterWeaponName, loadExperimentalTools, loadShooterPrefs, saveShooterPrefs, scopeZoomFactor, scopeZoomFovDeg, weaponHasScope, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
 import type { CableAnchor, CombatTools, RayHit, ToolName, WeaponHolder } from './combat-tools.ts'
 import type { SportsWasm } from './sports-court.ts'
 import type { RagdollLiveController, RagdollMoverCallbacks, HitOrBlast, HitOptions, ShotWeapon } from './ragdoll-live.ts'
@@ -119,6 +119,7 @@ import type { GaragesFeature } from './features/garages.ts'
 import type { RaceTunerFeature } from './features/race-tuner.ts'
 import type { RacingFeature } from './features/racing.ts'
 import type { PillarsLoop } from './pillars-loop.ts'
+import type { LookThemeId } from './looks.ts'
 import type { PodiumReflection } from './podium-refl.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from './shader-probe.ts'
 import { save, type CarKind } from './save.ts'
@@ -415,11 +416,13 @@ async function main() {
   let savedResPrefs: ReturnType<typeof readResolutionPrefs> = null
   let savedLegacyGfx: string | null = null
   let savedUpPrefs: { mode?: unknown; sharpness?: unknown } | null = null
+  let savedBlurPref: string | null = null
   if (LOCAL || podiumHost) {
     try {
       savedLegacyGfx = save.prefs.getItem('village.graphics')
       savedUpPrefs = JSON.parse(save.prefs.getItem('village.upscaler') ?? 'null') as { mode?: unknown; sharpness?: unknown } | null
       savedResPrefs = readResolutionPrefs(JSON.parse(save.prefs.getItem('village.resolution') ?? 'null'))
+      savedBlurPref = save.prefs.getItem('vw.motionblur')
     } catch { /* storage may be unavailable */ }
   }
   const urlQuality = parseQualityTier(query.get('quality'))
@@ -567,9 +570,15 @@ async function main() {
     Math.max(1, Math.round(initMax[0] * initRenderScale)),
     Math.max(1, Math.round(initMax[1] * initRenderScale)),
   ]
-  const taaAsked = query.has('taa') ? query.get('taa') !== '0' : (savedResPrefs?.setup === 'custom' && typeof savedUpPrefs?.mode === 'string' ? savedUpPrefs.mode !== 'off' : bootSpec.upscale !== 'off')
+  const savedUpMode = typeof savedUpPrefs?.mode === 'string' && (UPSCALE_MODES as readonly string[]).includes(savedUpPrefs.mode)
+    ? (savedUpPrefs.mode as UpscaleMode)
+    : null
+  const savedSharpness = typeof savedUpPrefs?.sharpness === 'number' && Number.isFinite(savedUpPrefs.sharpness)
+    ? Math.round(Math.max(0, Math.min(1, savedUpPrefs.sharpness)) * 100) / 100
+    : null
+  const taaAsked = query.has('taa') ? query.get('taa') !== '0' : (savedUpMode !== null ? savedUpMode !== 'off' : bootSpec.upscale !== 'off')
   const upscalePinned = query.has('taa')
-  let upscaleMode: UpscaleMode = hasCompute && taaAsked ? 'tsr' : 'off'
+  let upscaleMode: UpscaleMode = hasCompute && taaAsked ? (savedUpMode && savedUpMode !== 'off' && !upscalePinned ? savedUpMode : 'tsr') : 'off'
   /** The governor's range for an upscaler and quality tier: Performance goes below the tier's minimum only with TSR (#704). */
   const scaleRangeFor = (mode: UpscaleMode, tier: QualityTier = bootTier, fastShade = bootFeatures.fastShade) => {
     const ultraFloor = tier === 'ultra' && !fastShade
@@ -583,7 +592,10 @@ async function main() {
   }
   let taaEnabled = upscaleMode !== 'off' && hasCompute
   const sharpPinned = query.has('taa_sharp')
-  let taaSharpness = sharpPinned ? bounded(query.get('taa_sharp'), 0.30, 0, 1) : (bootSpec.taaSharp && !bootFeatures.fastShade ? 0.30 : 0)
+  let taaSharpness = sharpPinned ? bounded(query.get('taa_sharp'), 0.30, 0, 1) : (savedSharpness ?? (bootSpec.taaSharp && !bootFeatures.fastShade ? 0.30 : 0))
+  let userSetUpscale = savedUpMode !== null || upscalePinned
+  let userSetSharpness = savedSharpness !== null || sharpPinned
+  let userSetMotionBlur = savedBlurPref !== null
   const clusterLightsAsked = query.get('cluster_lights') !== '0'
   const dynShadowsParam = query.get('dyn_shadows')
   const dynShadowsAsked = dynShadowsParam !== null ? dynShadowsParam !== '0' : (bootFeatures.shadows && !bootFeatures.fastShade && bootSpec.dynShadows)
@@ -1516,6 +1528,7 @@ async function main() {
     blur: (strength, maxPx) => march.setMotionBlur(strength, maxPx),
     reducedMotion: () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches,
   })
+  if (!userSetMotionBlur && !bootSpec.motionBlur) pacing.setMotionBlur(0, false)
   // `?scale=` pins the governor for the visit; otherwise the page opens at the governor's scale.
   if (fixed) pacing.governor.pin(scale); else scale = pacing.governor.scale
   /** The eye's ground velocity (cells a second) for streaming ahead of it (#651): bay `near`, the mover and street life read it. */
@@ -1712,6 +1725,7 @@ async function main() {
   const keepResolution = () => { try { save.prefs.setItem('village.resolution', JSON.stringify({ ...choice.kept(), auto: steered(), scale })) } catch { /* this visit only */ } }
   const keepUpscaler = () => { try { save.prefs.setItem('village.upscaler', JSON.stringify({ mode: upscaleMode, sharpness: taaSharpness })) } catch { /* this visit only */ } }
   const setUpscaleMode = (next: UpscaleMode, keep = true) => {
+    if (keep) userSetUpscale = true
     if (!(UPSCALE_MODES as readonly string[]).includes(next)) return
     if (next !== 'off' && !taaPass && hasCompute) {
       upscaleMode = next
@@ -1734,6 +1748,7 @@ async function main() {
     if (keep) keepUpscaler()
   }
   const setUpscaleSharpness = (v: number, keep = true) => {
+    if (keep) userSetSharpness = true
     const clamped = Math.round(Math.max(0, Math.min(1, Number(v) || 0)) * 100) / 100
     taaSharpness = clamped
     if (keep) keepUpscaler()
@@ -1784,7 +1799,7 @@ async function main() {
     if (volCloudsEnabled && !volClouds && canWarmNow) ensureVolClouds()
     froxelFogEnabled = hasCompute && (froxelFogParam !== null ? froxelFogParam !== '0' : (wantVol && spec.froxelFog))
     if (froxelFogEnabled && froxelFog && canWarmNow) ensureFroxelFog(spec.froxelDims)
-    if (!sharpPinned) taaSharpness = spec.taaSharp && !features.fastShade ? 0.30 : 0
+    if (!sharpPinned && !userSetSharpness) taaSharpness = spec.taaSharp && !features.fastShade ? 0.30 : 0
     if ((giOverride ?? wantGi) && hasCompute && !giPass && giParam !== '0' && canWarmNow) ensureGiPass()
     if ((restirOverride ?? (wantGi && budgetTier !== 'xr')) && hasCompute && !restirPass && restirParam !== '0' && canWarmNow) ensureRestirPass()
     if (!isEnvProbeSize(probeSizeAsked)) void march.setEnvProbeSize(probeSizeFor(tier))
@@ -1796,20 +1811,17 @@ async function main() {
     pacing,
     detect: () => autoTier,
     applyTier: (tier, features, keep) => applyTier(tier, features, keep),
-    dynamicResolution: () => { if (!fixed) { pacing.governor.unpin(); scale = pacing.governor.scale } },
-    upscaler: (mode, keep) => { if (!upscalePinned) setUpscaleMode(hasCompute ? mode : 'off', keep) },
     changed: (setup, meta) => telemetry?.event('graphics_preset', { setup, ...(meta?.autoDetect !== undefined ? { autoDetect: meta.autoDetect } : {}) }),
   }, () => keepResolution(), bootTier)
-  /** The preset and Custom's values: `setup` picks the tier/custom, `autoDetect` re-runs hardware detection, `features` updates Custom toggles, `limit` sets Custom's FPS limit, `auto`/`scale` control resolution. */
+  /** Graphics preset and Screen controls: `setup` picks the tier/custom, `autoDetect` re-runs hardware detection, `features` updates Custom graphics toggles, `limit` sets FPS limit, `auto`/`scale` control dynamic/manual resolution. */
   const resolve = (to: { scale?: number; auto?: boolean; target?: number; setup?: GraphicsSetup; autoDetect?: boolean; features?: Partial<QualityFeatures>; limit?: FpsLimit }, keep = true) => {
     const prevScale = scale, prevAuto = steered(), prevRate = pacing.rate
     if (to.autoDetect) choice.autoDetect(keep)
     if (to.setup !== undefined && parseSetup(to.setup)) choice.choose(to.setup, keep)
     if (to.features !== undefined) choice.setFeatures(to.features, keep)
     if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) choice.setEngineerRate(to.target as 0 | 30 | 60)
-    if (to.limit !== undefined) { if (keep) choice.custom(); choice.setLimit(to.limit, keep) }
+    if (to.limit !== undefined) choice.setLimit(to.limit, keep)
     if (!fixed) {
-      if (keep && (to.auto !== undefined || to.scale !== undefined)) choice.custom()
       if (to.auto === true) { pacing.governor.unpin(); scale = pacing.governor.scale }
       else if (to.auto === false || to.scale !== undefined) { scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 100) / 100; pacing.governor.pin(scale) }
     }
@@ -1824,16 +1836,15 @@ async function main() {
       const keptFx = save.prefs.getItem('village.windowEffect')
       if (keptFx && (WINDOW_EFFECTS as readonly string[]).includes(keptFx)) setWindowEffect(keptFx as WindowEffect, false)
       const prefs = savedResPrefs
-      // Restore Custom upscaler/scale before `choice.load(prefs)` when Custom was saved; presets re-apply their own defaults.
-      if (prefs?.setup === 'custom') {
-        if (savedUpPrefs && typeof savedUpPrefs === 'object') {
-          if (!upscalePinned && typeof savedUpPrefs.mode === 'string' && (UPSCALE_MODES as readonly string[]).includes(savedUpPrefs.mode)) {
-            setUpscaleMode(savedUpPrefs.mode as UpscaleMode, false)
-          }
-          if (!sharpPinned && typeof savedUpPrefs.sharpness === 'number' && Number.isFinite(savedUpPrefs.sharpness)) {
-            setUpscaleSharpness(savedUpPrefs.sharpness, false)
-          }
+      if (savedUpPrefs && typeof savedUpPrefs === 'object') {
+        if (!upscalePinned && typeof savedUpPrefs.mode === 'string' && (UPSCALE_MODES as readonly string[]).includes(savedUpPrefs.mode)) {
+          setUpscaleMode(savedUpPrefs.mode as UpscaleMode, false)
         }
+        if (!sharpPinned && typeof savedUpPrefs.sharpness === 'number' && Number.isFinite(savedUpPrefs.sharpness)) {
+          setUpscaleSharpness(savedUpPrefs.sharpness, false)
+        }
+      }
+      if (prefs && (prefs.auto !== undefined || prefs.scale !== undefined)) {
         const next: { scale?: number; auto?: boolean } = {}
         if (prefs.auto !== undefined) next.auto = prefs.auto
         if (prefs.scale !== undefined) next.scale = prefs.scale
@@ -1883,6 +1894,12 @@ async function main() {
     setPaused: (p) => { paused = p },
     applyAutoTier: (tier, reason) => {
       autoTier = tier
+      if (reason !== 'manual-probe') {
+        const spec = QUALITY_SPECS[tier]
+        if (!userSetUpscale && !upscalePinned) setUpscaleMode(hasCompute ? spec.upscale : 'off', false)
+        if (!userSetSharpness && !sharpPinned) taaSharpness = spec.taaSharp && !spec.fastShade ? 0.30 : 0
+        if (!userSetMotionBlur) pacing.setMotionBlur(spec.motionBlur ? 1 : 0, false)
+      }
       if (!choice.autoDetected || choice.setup === 'custom') return
       choice.autoDetect(reason === 'manual-probe')
     },
@@ -1936,14 +1953,14 @@ async function main() {
       }),
       set: resolve,
     },
-    motionBlur: { get: () => pacing.motionBlur, set: (strength: number) => { choice.custom(); pacing.setMotionBlur(strength) } },
+    motionBlur: { get: () => pacing.motionBlur, set: (strength: number) => { userSetMotionBlur = true; pacing.setMotionBlur(strength) } },
     upscaler: {
       modes: UPSCALE_MODES,
       presets: UPSCALE_PRESETS,
       get: () => ({ mode: upscaleMode, preset: currentUpscalePreset(), sharpness: taaSharpness, available: !!taaPass || (hasCompute && !taaFailed) }),
-      setMode: (m: UpscaleMode) => { choice.custom(); setUpscaleMode(m) },
-      setPreset: (p: UpscalePreset) => { choice.custom(); setUpscalePreset(p) },
-      setSharpness: (s: number) => { choice.custom(); setUpscaleSharpness(s) },
+      setMode: (m: UpscaleMode) => { userSetUpscale = true; setUpscaleMode(m) },
+      setPreset: (p: UpscalePreset) => { setUpscalePreset(p) },
+      setSharpness: (s: number) => { userSetSharpness = true; setUpscaleSharpness(s) },
     },
   }
   own.keys.set('KeyH', () => { flags ^= HEAT })
@@ -5335,7 +5352,8 @@ async function main() {
     onSettled: (npc) => { limp.delete(npc) },
     combatAudio: { bluntHit: (o) => ears?.combat.bluntHit(o) ?? false, bladeStab: (o) => ears?.combat.bladeStab(o) ?? false, shockwaveBoom: (o) => ears?.combat.shockwaveBoom(o) ?? false, npcVocal: (o) => ears?.combat.npcVocal(o) ?? false },
   }
-  const startPillars = () => import('./pillars-loop.ts').then(({ createPillarsLoop }) => {
+  let pillarsPromise: Promise<PillarsLoop | null> | null = null
+  const startPillars = () => (pillarsPromise ??= import('./pillars-loop.ts').then(({ createPillarsLoop }) => {
     pillars = createPillarsLoop({
       gpu, world, march, core: core as never, hud: over, staff, alive, moving, smoke, debris, water,
       ragdolls, limbs, folkSeen, pose, tempo, query, phone, bayOn: BAY_ON, far, view,
@@ -5363,7 +5381,7 @@ async function main() {
     if (ears) pillars.onSoundReady(ears)
     void firstPicture.then(() => { void pillars?.restoreHashSnapshot() })
     return pillars
-  }).catch((e: unknown) => { console.warn('pillars init failed:', e); return null })
+  }).catch((e: unknown) => { console.warn('pillars init failed:', e); return null }))
   if (!LOCAL || stageWorkbench) await startPillars()
   else if (!globalThis.VW_LANDING) void afterDissolve.then(startPillars)
   /** The most people down at once. */
@@ -5452,9 +5470,7 @@ async function main() {
     const r = radius * 2 + 16
     smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
     if (radius >= 10) {
-      const v = view(), aspect = canvas.width / Math.max(1, canvas.height)
-      const ink = blastCanInk(at, radius, v, aspect) && inkGate.allow(performance.now() / 1000, reducedMotion?.matches ?? false)
-      lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0, ink }
+      lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0, ink: false }
     }
     knock(at, radius * 3 + 20, 40 + radius * 4)
     pillars?.onBlast(at, radius)
@@ -5864,21 +5880,27 @@ async function main() {
   }
 
   // ── Tools ───────────────────────────────────────────────────────────────
-  // What a click, a tap on the red button, or the space of a touch does: one of these, picked by key or from the bar.
-  // The first seven keep their keys (1 to 7); the weapons (#166, #863) come after them (indices 7..12 preserve
-  // Lightsaber, primary rifle AK47, Rocket, Laser, Grapple, Tennis; indices 13..16 add the rest of the firearm roster).
+  // Reorganized weapon wheel slots:
+  // 1. Pistols (Six-Seven Pistol, Deagle .50)
+  // 2. SMGs (Mac-10)
+  // 3. Assault Rifles (AK47, AWP)
+  // 4. Melee (Lightsaber)
+  // 5. Explosives (Rocket, Charge, Big charge)
+  // 6. Spells (Fireball, Cleave)
+  // 7. Experimental (Tennis, Grapple, Wand, Torch) — opt-in in Settings
+  let experimentalTools = loadExperimentalTools()
   const FIGHTS: Readonly<Record<string, ToolName>> = {
-    Lightsaber: 'saber',
-    AK47: 'ak47',
-    Rocket: 'rocket',
-    Laser: 'laser',
-    Grapple: 'grapple',
-    Tennis: 'tennis',
     'Six-Seven Pistol': 'sixSeven',
     'Deagle .50': 'deagle',
     'Mac-10': 'mac10',
+    AK47: 'ak47',
     AWP: 'awp',
+    Lightsaber: 'saber',
+    Rocket: 'rocket',
+    Tennis: 'tennis',
+    Grapple: 'grapple',
   }
+  const EXPERIMENTAL_NAMES = new Set(['Tennis', 'Grapple', 'Torch'])
   const FIREARM_TOOLS = new Set<ToolName>(['rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp'])
   const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['saber', 'rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp', 'laser', 'grapple'])
   let toldLocalWeapon = false
@@ -5889,15 +5911,38 @@ async function main() {
   }
   /** A weapon used once (a tap, a check): pressed and let go. */
   const fire = () => { noteLocalWeapon(combat?.tool ?? null); const v = view(), aim = baseAimForward(); combat?.primary(v.eye, aim, true); combat?.primary(v.eye, aim, false); return null }
+  const castFireball = () => {
+    const v = view()
+    void march.pick(v).then(async (hit) => {
+      if (!hit) { over.notice('Aim at something first'); return }
+      const { mod } = await ensureSpellsMod()
+      const to: [number, number, number] = [v.eye[0] + v.forward[0] * hit.t, v.eye[1] + v.forward[1] * hit.t, v.eye[2] + v.forward[2] * hit.t]
+      spell(mod.LIBRARY[0], { how: 'point', at: to, cell: null, normal: [0, 1, 0] })
+    })
+    return null
+  }
   const tools: { name: string; use: () => unknown }[] = [
-    { name: 'Hammer', use: () => blast(5, false) },
+    // 1. Pistols
+    { name: 'Six-Seven Pistol', use: fire },
+    { name: 'Deagle .50', use: fire },
+    // 2. SMGs
+    { name: 'Mac-10', use: fire },
+    // 3. Assault Rifles
+    { name: 'AK47', use: fire },
+    { name: 'AWP', use: fire },
+    // 4. Melee
+    { name: 'Lightsaber', use: fire },
+    // 5. Explosives
+    { name: 'Rocket', use: fire },
     { name: 'Charge', use: () => blast(12) },
     { name: 'Big charge', use: () => blast(32) },
-    { name: 'Cannon', use: shoot },
-    { name: 'Torch', use: () => ignite(4) },
+    // 6. Spells
+    { name: 'Fireball', use: castFireball },
     { name: 'Cleave', use: () => { cleave?.tap(); return null } },
-    { name: 'Brick', use: place },
-    ...Object.keys(FIGHTS).map((name) => ({ name, use: fire })),
+    // 7. Experimental (opt-in)
+    { name: 'Tennis', use: fire },
+    { name: 'Grapple', use: fire },
+    { name: 'Torch', use: () => ignite(4) },
   ]
   /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and right click scopes/toggles. */
   const fighting: Mode = {
@@ -5923,7 +5968,7 @@ async function main() {
     wheel: (deltaY) => { if (combat?.tool !== 'grapple') return false; combat.reel(deltaY < 0 ? 1 : -1); return true },
     use: () => { fire(); return true },
   }
-  let tool = 1, putCleaveAway: (() => void) | null = null, putWeaponAway: (() => void) | null = null
+  let tool = 0, putCleaveAway: (() => void) | null = null, putWeaponAway: (() => void) | null = null
   const bar = over.tools(tools.map((t) => t.name), (i) => pickTool(i))
   const pickTool = (i: number) => {
     tool = i; bar.picked(i)
@@ -5939,7 +5984,7 @@ async function main() {
   }
   pickTool(tool)
   const TOOL_HOTKEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'Minus', 'Equal'] as const
-  tools.forEach((_, i) => { if (i < TOOL_HOTKEYS.length) own.keys.set(TOOL_HOTKEYS[i], () => pickTool(i)) })
+  tools.forEach((t, i) => { if (i < TOOL_HOTKEYS.length) own.keys.set(TOOL_HOTKEYS[i], () => { if (!experimentalTools && EXPERIMENTAL_NAMES.has(t.name)) return; pickTool(i) }) })
   own.keys.set('KeyF', () => void ignite())
   // Time (#226): T with nothing in the hands to throw (hands.ts has it then). Tapped it stops, held it winds back.
   own.keys.set('KeyT', () => { timeKey = true })
@@ -6987,8 +7032,31 @@ async function main() {
       import('./realm-ui.ts'),
       import('./play-hud.ts'),
     ])).then(([{ realmControls }, { playHud }]) => {
-      const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, engineSound: engineSoundSetting, report: () => void ensureTelemetry().then(() => feedback?.open()), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), onShooterPrefs: (p) => { combatHitmarkers = p.combatHitmarkers; playedHud?.setHitmarkers(p.combatHitmarkers) }, say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
-        ...((pillars as PillarsLoop | null)?.realmLookOptions ?? {}),
+      const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, engineSound: engineSoundSetting, report: () => void ensureTelemetry().then(() => feedback?.open()), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), onShooterPrefs: (p) => { combatHitmarkers = p.combatHitmarkers; playedHud?.setHitmarkers(p.combatHitmarkers) }, onExperimentalTools: (enabled) => { experimentalTools = enabled; playedHud?.setExperimental(enabled); if (!enabled) { if (staff.held) staff.held = false; if (EXPERIMENTAL_NAMES.has(tools[tool]?.name ?? '')) pickTool(0) } }, say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
+        ...(!globalThis.VW_LANDING ? {
+          onLookTheme: (theme: LookThemeId) => {
+            if (pillars) pillars.realmLookOptions.onLookTheme?.(theme)
+            else {
+              march.setLookTheme(theme, true)
+              void startPillars()
+            }
+          },
+          get dof() { return pillars?.realmLookOptions.dof ?? false },
+          get frameInterp() { return pillars?.realmLookOptions.frameInterp ?? march.frameInterp },
+          onDof: (on: boolean) => {
+            if (pillars) pillars.realmLookOptions.onDof?.(on)
+            else void startPillars().then((p) => p?.realmLookOptions.onDof?.(on))
+          },
+          onFrameInterp: (on: boolean) => {
+            if (pillars) pillars.realmLookOptions.onFrameInterp?.(on)
+            else {
+              march.setFrameInterp(on)
+              void startPillars()
+            }
+          },
+          photo: () => { void startPillars().then((p) => p?.realmLookOptions.photo?.()) },
+          snapshot: () => { void startPillars().then((p) => p?.realmLookOptions.snapshot?.()) },
+        } : {}),
         // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
         modes: localCfg.air?.sun ? { setSky, claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(), weather: new URL('/weather', location.href).href, pinned: query.has('hour') || query.has('rain') || localCfg.look?.hour !== undefined || localCfg.look?.rain !== undefined } : undefined, ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}), ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
         // The servers (#526, lobbies.ts): where the realm's rule allows lobbies and a master is known, out of any lobby; fetched when first pressed.
@@ -6997,7 +7065,7 @@ async function main() {
       realmUiRef = realmUi
       first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
       if (joined || directLL || deliveryAsked || introAsked) realmUi.fold(true)
-      const played = playHud({ ui: realmUi, me, input: controls, project, fine: 1, tools: tools.map((t) => t.name), tool: () => tool, pickTool, watch: (each) => void watchers.add(each), engaged: () => first?.engaged ?? true, wand: staff, vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null })
+      const played = playHud({ ui: realmUi, me, input: controls, project, fine: 1, tools: tools.map((t) => t.name), tool: () => tool, pickTool, watch: (each) => void watchers.add(each), engaged: () => first?.engaged ?? true, wand: staff, vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null, experimental: experimentalTools })
       playedHud = played
       played.setHitmarkers(combatHitmarkers)
       // The kept sky, once the park is shown: the loader clears onto the day it was pictured in, and the clock goes on from there.

@@ -336,7 +336,7 @@ export function readResolutionPrefs(kept: unknown): ResolutionPrefs | null {
     const features = parseQualityFeatures(r.features)
     if (features && out.setup === 'custom') out.features = features
     const limit = parseLimit(r.limit)
-    if (limit && out.setup === 'custom') out.limit = limit
+    if (limit) out.limit = limit
   } else if (ver >= 3) {
     if (r.setup === 'custom') {
       out.setup = 'custom'
