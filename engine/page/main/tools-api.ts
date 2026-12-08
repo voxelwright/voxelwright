@@ -781,7 +781,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       get scale() { return getScale() },
       set scale(v: number) { setScale(v); pacing.governor.pin(v) },
       /** The dynamic resolution governor (res-governor.ts): role, scale, shed quality steps, its cost model. */
-      get governor() { const g = pacing.governor; return { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, lateShare: g.lateShare, unevenShare: g.unevenShare, clockGain: g.clockGain, holdMs: g.holdMs, heldFps: pacing.held ? pacing.lockedFps : 0, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range } },
+      get governor() { const g = pacing.governor; return { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, lateShare: g.lateShare, unevenShare: g.unevenShare, unevenGpuShare: g.unevenGpuShare, clockGain: g.clockGain, holdMs: g.holdMs, heldFps: pacing.held ? pacing.lockedFps : 0, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range } },
       /** Frames drawn since the page began (features/pacing.ts `drawn`): a refresh the pacer let go by is not one. */
       get frames() { return pacing.drawn },
       /** The display's time of the last frame drawn, ms (features/pacing.ts `drawnAt`): a check reads frame gaps from it. */

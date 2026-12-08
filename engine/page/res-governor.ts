@@ -238,6 +238,8 @@ export interface Governor {
   readonly lateShare: number
   /** The slow share (`0..1`) of late frames, whoever made them late: over `unevenShare` the frames are felt as uneven. */
   readonly unevenShare: number
+  /** The slow share of late frames the main thread did not hold: what the scale, the steps and the hold answer. */
+  readonly unevenGpuShare: number
   /** How many times the clock's cost a frame takes, learned from late frames the clock did not explain (1: the clock is believed). */
   readonly clockGain: number
   /**
@@ -286,8 +288,9 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   // The clock's gain (see the header): `gain` times the clock's cost is what a frame takes. `gainFloor` is as far as a
   // calm stretch eases it: `easeFloor` of what the late frames last said.
   let gain = 1, gainFloor = 1, easeRun = 0, learnRun = 0
-  // The mean interval since the last change (what a frame takes, in whole refreshes), and the slow share of late frames.
-  let iv = 0, ivN = 0, uneven = 0
+  // The mean interval since the last change (what a frame takes, in whole refreshes), and the slow share of late frames:
+  // all of them (`uneven`, what the player sees) and those the main thread did not hold (`unevenGpu`).
+  let iv = 0, ivN = 0, uneven = 0, unevenGpu = 0
   // The hold: the frame locked to (0: the mode's own, whose budget is `base`), and its dwells in milliseconds.
   let holdMs = 0, base = 0, stuckMs = 0, roomMs = 0, upFails = 0, sinceUpMs = 1e9
 
@@ -312,7 +315,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     return Math.max(iv - (f.budgetMs > r * 1.5 ? r * 0.5 : 0), f.budgetMs)
   }
   /** A change of what is drawn: the intervals and the slow share before it say nothing of what comes after. */
-  const changedNow = () => { ivN = 0; uneven = 0; learnRun = 0 }
+  const changedNow = () => { ivN = 0; uneven = 0; unevenGpu = 0; learnRun = 0 }
 
   const setScale = (next: number): boolean => {
     if (Math.abs(next - scale) < 1e-6) return false
@@ -355,7 +358,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   const learn = (f: GovernorFrame, cpuBound: boolean): void => {
     if (!c.learnGain || f.calm || f.busy || !(k > 0)) { learnRun = 0; return }
     if (cpuBound || sinceChange < c.minChangeFrames || costAt(scale) > aim(f.budgetMs)) { learnRun = 0; return }
-    if (late > c.lateShare || uneven > c.unevenShare) learnRun++
+    if (late > c.lateShare || unevenGpu > c.unevenShare) learnRun++
     else learnRun = Math.max(0, learnRun - 1)
     if (learnRun < c.learnFrames) return
     learnRun = 0
@@ -373,7 +376,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   const ease = (f: GovernorFrame, cpuBound: boolean): void => {
     if (c.easeGain >= 1 || gain <= Math.max(1, gainFloor) + 1e-6 || f.calm || f.busy) return
     const holding = scale < ceiling() - 1e-6 || shed > 0 || holdMs > 0
-    if (!holding || cpuBound || late >= 0.02 || uneven >= 0.02 || f.intervalMs > f.budgetMs + slackOf(f)) { easeRun = 0; return }
+    if (!holding || cpuBound || late >= 0.02 || unevenGpu >= 0.02 || f.intervalMs > f.budgetMs + slackOf(f)) { easeRun = 0; return }
     if (++easeRun < c.probeDwell) return
     easeRun = 0
     gain = Math.max(1, gainFloor, gain * c.easeGain)
@@ -388,12 +391,16 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (holdMs === 0) base = f.budgetMs
     const dt = Math.min(f.intervalMs, 100)
     sinceUpMs += dt
-    const missing = uneven > c.unevenShare || late > c.lateShare
+    // Late frames the GPU made (the scale and the steps answer those, and at the floor only a longer frame does), and
+    // late frames at all (a main thread over its share makes them, and fewer pixels would not help).
+    const gpuLate = unevenGpu > c.unevenShare || late > c.lateShare
+    const missing = gpuLate || uneven > c.unevenShare
     // The dwell runs from the floor, while the steps are still going: late frames there are already seconds of them.
-    if (missing && (scale <= floor() + 1e-6 || cpuBound)) {
+    if ((gpuLate && scale <= floor() + 1e-6) || (missing && cpuBound)) {
       roomMs = 0
       stuckMs += dt
-      if (!(exhausted || cpuBound) || stuckMs < c.holdDwellMs * (exhausted ? 1 : 2)) return false
+      const gpuStuck = gpuLate && exhausted
+      if (!(gpuStuck || cpuBound) || stuckMs < c.holdDwellMs * (gpuStuck ? 1 : 2)) return false
       stuckMs = 0
       // The shortest whole number of refreshes the frame fits, at least one more than now.
       const est = taken(f)
@@ -405,12 +412,14 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       holdMs = n * r
       // What a frame takes here is known now, at this scale: the model is set by it (up or down), so what the longer
       // frame gives back is measured from here and not from the scale the gain was first learned at.
-      if (exhausted && clocked && k > 0 && c.learnGain) setGain(est / seenAt(scale))
+      if (gpuStuck && clocked && k > 0 && c.learnGain) setGain(est / seenAt(scale))
       late = 0
       changedNow()
       return true
     }
     if (!missing) stuckMs = Math.max(0, stuckMs - dt)
+    // (Late frames that are only the thread's hitches run no dwell: no rate would have made them even.)
+    else if (!gpuLate && !cpuBound) stuckMs = Math.max(0, stuckMs - dt)
     if (holdMs === 0) return false
     // Room for the next faster rate: on time, the main thread at half of it, and the cost at the floor well inside its
     // aim (without a clock: everything already given back).
@@ -451,7 +460,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (scale <= floor() + 1e-6 && w < floor() - 1e-6) {
       restoreRun = 0
       // Frames late as well as the model over: the steps go sooner (seven at the full dwell is ten seconds of late frames at 30 a second).
-      const dwell = late > c.lateShare || uneven > c.unevenShare ? Math.max(1, Math.round(c.shedDwell * c.shedHaste)) : c.shedDwell
+      const dwell = late > c.lateShare || unevenGpu > c.unevenShare ? Math.max(1, Math.round(c.shedDwell * c.shedHaste)) : c.shedDwell
       if (++overMinRun >= dwell && shed < QUALITY_STEPS.length && measureIn === 0) {
         before = costAt(floor())
         shed++
@@ -477,9 +486,14 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     const lateNow = !f.calm && f.intervalMs > f.budgetMs + slackOf(f)
     if (!f.calm) {
       uneven += ((lateNow ? 1 : 0) - uneven) * c.unevenWeight
-      // A late frame the main thread held says nothing of the GPU: it is in the slow share (the player saw it) and nowhere else.
-      if (!(lateNow && (f.heldMs ?? 0) > f.budgetMs * c.cpuBoundShare)) {
+      // A late frame the main thread held says nothing of the GPU: it is in the slow share of all late frames (the
+      // player saw it) and nowhere else. Held: the thread had most of the frame, or a hitch a quarter of a frame over
+      // its usual work (under a lock the thread's work and the GPU's come one after the other, so a hitch makes a
+      // frame late that the GPU alone would not have).
+      const held = f.heldMs ?? 0
+      if (!(lateNow && (held > f.budgetMs * c.cpuBoundShare || held > f.workCpuMs + f.budgetMs * 0.25))) {
         late += ((lateNow ? 1 : 0) - late) * c.lateWeight
+        unevenGpu += ((lateNow ? 1 : 0) - unevenGpu) * c.unevenWeight
         ivN++
         // (A stall is not what a frame takes: held to 100 ms, or three frames where that is longer.)
         iv += (Math.min(f.intervalMs, Math.max(100, f.budgetMs * 3)) - iv) * Math.max(c.lateWeight, 1 / ivN)
@@ -574,6 +588,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     get floor() { return floor() },
     get lateShare() { return late },
     get unevenShare() { return uneven },
+    get unevenGpuShare() { return unevenGpu },
     get clockGain() { return gain },
     get holdMs() { return holdMs },
     resetHold() { holdMs = 0; stuckMs = 0; roomMs = 0; upFails = 0; sinceUpMs = 1e9; late = 0; changedNow() },

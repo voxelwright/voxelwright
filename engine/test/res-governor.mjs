@@ -345,7 +345,7 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
       const frames = []
       const drawn = []
       // The GPU draws one frame at a time; the browser offers the next refresh while at most one frame waits behind it.
-      let free = 0, freeBefore = 0, last = -Infinity, n = 0, lastWork = 0
+      let free = 0, freeBefore = 0, last = -Infinity, n = 0, lastWork = 0, workSmooth = cpu(0)
       for (let i = 0; i * period < seconds * 1000; i++) {
         const t = i * period
         // (And the main thread must be done with the last frame's own work.)
@@ -366,7 +366,9 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
         }
         const budget = governorBudgetMs({ interval: pacer.interval, refreshMs: pacer.period, refreshKnown: meter.known, rate: 60, mode: 'performance', held: pacer.held })
         const interval = last === -Infinity ? budget : t - last
-        g.frame({ budgetMs: budget, intervalMs: interval, workCpuMs: work, refreshMs: pacer.period, heldMs: lastWork, busy: arriving })
+        // (The thread's work as the page gives it: smoothed over about twenty frames, frame-loop.ts `workCpuMs`.)
+        workSmooth += (work - workSmooth) * 0.05
+        g.frame({ budgetMs: budget, intervalMs: interval, workCpuMs: workSmooth, refreshMs: pacer.period, heldMs: lastWork, busy: arriving })
         frames.push({ t, interval, budget, scale: g.scale, shed: g.shed, hold: g.holdMs ?? 0 })
         last = t; lastWork = work; n++
       }
@@ -461,7 +463,12 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
       const hitch = play({ hz: 60, seconds: 120, gpu: light, cpu: (t) => (Math.floor(t / 16.6) % 12 === 0 ? 30 : 3) })
       assert.equal(hitch.frames.at(-1).hold, 0, 'hitches: a held frame in twelve lowered the rate')
       assert.ok(Math.abs(hitch.g.clockGain - 1) < 1e-9, `hitches: learned a gain from the thread's own late frames (${hitch.g.clockGain})`)
-      console.log(`res-governor thread: CPU-bound held at ${fpsOf(end.hold)} fps with the scale kept at ${end.scale}; hitches teach nothing`)
+      // The M1 Pro held at 30, with one frame in six held 45 ms by the thread (the chase's `draw` and `street` laps did
+      // this on 2026-12-08, and the governor took them for the GPU's and went on down to 20): the rate stays at 30.
+      let k6 = 0
+      const rough = play({ hz: 60, seconds: 120, gpu: m1, cpu: () => (++k6 % 6 === 0 ? 45 : 3) })
+      assert.equal(fpsOf(rough.frames.at(-1).hold), 30, `hitches at a held rate: ended at ${fpsOf(rough.frames.at(-1).hold)} fps, want 30 (the thread's late frames are not the GPU's)`)
+      console.log(`res-governor thread: CPU-bound held at ${fpsOf(end.hold)} fps with the scale kept at ${end.scale}; hitches teach nothing and lower no held rate`)
     }
 
     // 11e. A tier the player saved is theirs: told once that Auto would do better, where it would. The words are all it does.
