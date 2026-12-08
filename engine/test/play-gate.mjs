@@ -19,7 +19,7 @@
 // Nothing here is relative to the machine: a GPU too slow for the tier the page chose is the page's fault (its tier,
 // its governor), and the verdict names which. What does void a run is another check drawing on the same GPU: then it
 // exits 2 and says who, and proves nothing either way.
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './kit.mjs'
 import { judgePlay, sayVerdict } from './play-verdict.mjs'
@@ -44,7 +44,13 @@ else {
   if (has('built')) {
     const { plain } = await import('../player/serve.mjs')
     const served = await plain(dist, '127.0.0.1', 0)
-    site = { ...served, commit: 'the built folder', address: `${served.url}/sf/index.html` }
+    // Which build is judged, said: a folder built days ago is not the head the claim is made for.
+    let which = 'the built folder'
+    try {
+      const release = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8')).release
+      which = `the built folder, release ${String(release).slice(0, 8)}, built ${statSync(join(dist, 'sf', 'index.html')).mtime.toISOString().slice(0, 10)}`
+    } catch { /* said as the folder alone */ }
+    site = { ...served, commit: which, address: `${served.url}/sf/index.html` }
   } else {
     const { overlay } = await import('./sf-overlay.mjs')
     const served = await overlay(dist, resolve(arg('code', here)))
@@ -120,6 +126,16 @@ try {
     const setup = await setupScenario(page, 'night-police-chase', { seed, inject: Boolean(url) || has('built') || resolve(arg('code', here)) !== resolve(here) })
     if (!setup?.ok) throw new Error('the night police chase could not be set up')
     console.log(`the chase was set up in ${Math.round(setup.setupMs / 100) / 10} s`)
+    // The driver's first look at the roads builds the street's index (40 ms on a bundled page): done here, before the
+    // window opens, so the check's own start is not counted as the game's.
+    const warmMs = await page.evaluate(async () => {
+      const e = globalThis.engine, t0 = performance.now()
+      try { e.street?.roads?.(e.pose.x * 10, e.pose.z * 10, 3000) } catch { /* the driver will say */ }
+      const took = performance.now() - t0
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      return Math.round(took * 10) / 10
+    })
+    console.log(`the driver's first look at the roads took ${warmMs} ms (before the window)`)
     await page.evaluate(() => { globalThis.__play.on = true; globalThis.__play.lastSample = performance.now() })
     chase = await runHighSpeedDriveBeat(page, { durationSec: seconds, seed: setup.seed, waypoints: NIGHT_CHASE_WAYPOINTS, targetKmh: 165, weave: true })
   } else {
@@ -143,14 +159,21 @@ try {
   const verdict = judgePlay({ summary, targetFps: device.targetFps ?? 60, samples: got.samples, stalls: got.stalls })
   const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}, ${stand ? 'standing' : 'night chase'}`
   console.log(`\n${sayVerdict(verdict, label)}`)
-  if (chase) console.log(`  the chase: ${JSON.stringify({ distM: chase.distM, maxKmh: chase.maxKmh, avgKmh: chase.avgKmh, unsticks: chase.unsticks })}`)
+  if (chase) console.log(`  the chase: ${JSON.stringify({ distM: chase.distM, maxKmh: chase.maxKmh, avgKmh: chase.avgKmh, unsticks: chase.unsticks, driverMs: chase.driverMs, driverWorstMs: chase.driverWorstMs })}`)
   if (got.told) console.log(`  the recorder's own summary of the whole session: median ${got.told.fpsP50} fps, slow frames ${got.told.fpsP95} fps, ${got.told.stalls} stalls, worst ${got.told.worstGapMs} ms, anomalies ${JSON.stringify(got.told.anomaliesByKind ?? {})}`)
   const contended = [...new Set([...peersAtStart, ...peersAtEnd])]
   const out = { profile: profileName, prefs, stand, seconds, seed, site: url || site.commit, device, summary, verdict, governor: got.governor, recorder: got.told, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
   const json = arg('json', '')
   if (json) { mkdirSync(dirname(resolve(json)), { recursive: true }); writeFileSync(resolve(json), JSON.stringify(out, null, 1)) }
+  // The chase's driver steers from the page's own thread (scenarios.mjs): if it ever held that thread, the check was
+  // part of the stutter it reports.
+  // A quarter of a frame: less than that cannot by itself make the slow frame (two frame times) the verdict counts.
+  const DRIVER_TICK_MS = Math.round((1000 / (device.targetFps ?? 60) / 4) * 10) / 10
   if (contended.length) {
     console.error(`\nVOID: other checks drew on this GPU during the run (${contended.join('; ')}): the timings prove nothing either way. Run it again alone.`)
+    code = 2
+  } else if (chase && chase.driverWorstMs > DRIVER_TICK_MS) {
+    console.error(`\nVOID: the check's own driver held the page's thread for ${chase.driverWorstMs} ms in one tick (over ${DRIVER_TICK_MS} ms): the timings include the check. Fix the driver (scenarios.mjs runHighSpeedDriveBeat).`)
     code = 2
   } else if (pageErrors.length) {
     console.error(`\nFAILED\n  page errors: ${pageErrors.join(' | ')}`)

@@ -83,12 +83,18 @@ if (run.includes('sf-scenarios') && node('test/scenarios.mjs', ['--all', ...dist
 // The realm played as its players play it and judged as they would (#940, test/play-gate.mjs): a first visit in the
 // owner's desktop window, then on a phone, each a night police chase, against bounds taken from the frame rate the
 // page aims at. A fail here does not stop the loader's check below, and fails the suite at its end.
-let unsmooth = false
+// play-gate.mjs exits 1 for a realm that was not smooth and 2 for a void run (another check drew beside it, or its own
+// driver held the thread): both fail the suite, each under its own name.
+const unsmooth = [], voided = []
 if (run.includes('sf-play')) {
   for (const profile of ['desktop-ultrawide', 'phone']) {
-    if (node('test/play-gate.mjs', ['--built', '--profile', profile, '--prefs', 'auto', ...distArgs, ...headedArgs]) !== 0) unsmooth = true
+    const status = node('test/play-gate.mjs', ['--built', '--profile', profile, '--prefs', 'auto', ...distArgs, ...headedArgs])
+    if (status === 2) voided.push(profile)
+    else if (status !== 0) unsmooth.push(profile)
   }
 }
 if (run.includes('sf-loader') && node('test/sf-loader.mjs', [...(built || run.includes('sf-look') ? ['--no-build'] : []), ...distArgs, ...headedArgs]) !== 0) process.exit(1)
-if (unsmooth) { console.error('FAILED: sf-play (test/play-gate.mjs): the realm was not smooth'); process.exit(1) }
+if (unsmooth.length) console.error(`FAILED: sf-play (test/play-gate.mjs): the realm was not smooth (${unsmooth.join(', ')})`)
+if (voided.length) console.error(`FAILED: sf-play (test/play-gate.mjs): void, nothing was judged (${voided.join(', ')}): run it again alone`)
+if (unsmooth.length || voided.length) process.exit(1)
 

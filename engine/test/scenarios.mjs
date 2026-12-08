@@ -283,6 +283,8 @@ export async function runHighSpeedDriveBeat(page, {
       recoverDir: 1,
       recoverTries: 0,
       unsticks: 0,
+      driverMs: 0,
+      driverWorstMs: 0,
       maxKmh: 0,
       speedSum: 0,
       speedN: 0,
@@ -307,7 +309,9 @@ export async function runHighSpeedDriveBeat(page, {
       const now = performance.now()
       if (!force && state.roads.length && now - state.roadCacheAt < 1400) return
       state.roadCacheAt = now
-      const list = (e.street?.roads?.(cx, cz, 5000) ?? []).filter((r) => r.open !== false && !(r.flags & 4) && r.line && r.line.length >= 4)
+      // 300 m around the car: the driver looks 42 m ahead and picks among roads within 160 m, and a wider ask cost the
+      // page's thread 4.5 ms a refresh (#940).
+      const list = (e.street?.roads?.(cx, cz, 3000) ?? []).filter((r) => r.open !== false && !(r.flags & 4) && r.line && r.line.length >= 4)
       state.roads = list
       state.byKey = new Map(list.map((r) => [r.key, r]))
     }
@@ -403,7 +407,7 @@ export async function runHighSpeedDriveBeat(page, {
       return true
     }
 
-    const timer = setInterval(() => {
+    const step = () => {
       if (!state.running) return
       const now = performance.now()
       const dt = Math.min(0.2, Math.max(0.01, (now - state.lastTick) / 1000))
@@ -479,6 +483,16 @@ export async function runHighSpeedDriveBeat(page, {
       if (state.steerAccum > 0.42) { state.steerAccum -= 1; setSteer(1) }
       else if (state.steerAccum < -0.42) { state.steerAccum += 1; setSteer(-1) }
       else setSteer(0)
+    }
+    // The driver runs on the page's own thread, so what it costs is counted and told: a check of smoothness must not
+    // be the stutter it reports (play-gate.mjs voids a run whose driver held the thread).
+    const timer = setInterval(() => {
+      const t0 = performance.now()
+      try { step() } finally {
+        const took = performance.now() - t0
+        state.driverMs += took
+        if (took > state.driverWorstMs) state.driverWorstMs = took
+      }
     }, 50)
 
     globalThis.__scenarioDrive = {
@@ -491,6 +505,8 @@ export async function runHighSpeedDriveBeat(page, {
           avgKmh: state.speedN ? Math.round((state.speedSum / state.speedN) * 10) / 10 : 0,
           maxKmh: Math.round(state.maxKmh * 10) / 10,
           unsticks: state.unsticks,
+          driverMs: Math.round(state.driverMs * 10) / 10,
+          driverWorstMs: Math.round(state.driverWorstMs * 10) / 10,
           visited: state.visited,
           current: waypoints[state.wpIdx].name,
         }
@@ -501,6 +517,8 @@ export async function runHighSpeedDriveBeat(page, {
           avgKmh: state.speedN ? Math.round((state.speedSum / state.speedN) * 10) / 10 : 0,
           maxKmh: Math.round(state.maxKmh * 10) / 10,
           unsticks: state.unsticks,
+          driverMs: Math.round(state.driverMs * 10) / 10,
+          driverWorstMs: Math.round(state.driverWorstMs * 10) / 10,
           visited: state.visited,
           current: waypoints[state.wpIdx].name,
         }
