@@ -2699,6 +2699,11 @@ pub extern "C" fn bake_mesh(
     paint_kind: u32,
 ) -> usize {
     INSTANCE.with_borrow_mut(|i| {
+        i.bake_buf.error.clear();
+        if let Some(why) = bake::source_size_error(i.bake_buf.verts.len() / 3, i.bake_buf.indices.len() / 3) {
+            i.bake_buf.error = why;
+            return 0;
+        }
         let spec = bake::BakeSpec {
             long,
             pad,
@@ -2742,6 +2747,28 @@ pub extern "C" fn bake_mesh(
         ];
         1
     })
+}
+
+/// UTF-8 bytes of why the last `bake_mesh` returned 0 (`bake_error_len` long; 0 when the bake gave no reason).
+#[unsafe(no_mangle)]
+pub extern "C" fn bake_error_ptr() -> *const u8 {
+    INSTANCE.with_borrow(|i| i.bake_buf.error.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bake_error_len() -> usize {
+    INSTANCE.with_borrow(|i| i.bake_buf.error.len())
+}
+
+/// The largest source mesh `bake_mesh` and `hero_topology_room` take (vertices, then triangles below).
+#[unsafe(no_mangle)]
+pub extern "C" fn source_max_vertices() -> usize {
+    bake::MAX_SOURCE_VERTS
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn source_max_triangles() -> usize {
+    bake::MAX_SOURCE_TRIS
 }
 
 #[unsafe(no_mangle)]

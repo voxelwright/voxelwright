@@ -57,6 +57,11 @@ interface SurfaceState {
   msaaView: GPUTextureView | null
   depthTex: GPUTexture | null
   depthView: GPUTextureView | null
+  /** The last frame drawn, kept as a texture for another pass to sample (`kept`): a canvas's own texture is gone once it is shown. */
+  keptTex: GPUTexture | null
+  keptView: GPUTextureView | null
+  /** Whether anything has asked for the kept frame (`kept`): until then no copy is made. */
+  keep: boolean
   w: number
   h: number
 }
@@ -1201,14 +1206,16 @@ export class MapGpu {
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
       const context = canvas.getContext('webgpu')
       if (!context) return null
-      context.configure({ device: this.device, format: this.format, alphaMode: 'opaque' })
-      s = { canvas, context, msaaTex: null, msaaView: null, depthTex: null, depthView: null, w: 0, h: 0 }
+      // (COPY_SRC: a frame is copied to `keptTex` where one is asked for.)
+      context.configure({ device: this.device, format: this.format, alphaMode: 'opaque', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+      s = { canvas, context, msaaTex: null, msaaView: null, depthTex: null, depthView: null, keptTex: null, keptView: null, keep: false, w: 0, h: 0 }
       this.surfaces.set(canvas, s)
     }
     if (canvas.width !== w || canvas.height !== h || s.w !== w || s.h !== h) {
       canvas.width = w; canvas.height = h
       s.w = w; s.h = h
-      s.msaaTex?.destroy(); s.depthTex?.destroy()
+      s.msaaTex?.destroy(); s.depthTex?.destroy(); s.keptTex?.destroy()
+      s.keptTex = null; s.keptView = null
       s.msaaTex = this.device.createTexture({ label: 'map-msaa', size: [w, h], sampleCount: SAMPLE_COUNT, format: this.format, usage: GPUTextureUsage.RENDER_ATTACHMENT })
       s.msaaView = s.msaaTex.createView()
       s.depthTex = this.device.createTexture({ label: 'map-depth', size: [w, h], sampleCount: SAMPLE_COUNT, format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT })
@@ -1248,11 +1255,12 @@ export class MapGpu {
     const clearCol = cam.style < 0.5
       ? { r: 0.11, g: 0.28, b: 0.34, a: 1 }
       : { r: 0.055, g: 0.34, b: 0.60, a: 1 }
+    const shown = surf.context.getCurrentTexture()
     const pass = enc.beginRenderPass({
       label: 'map-pass',
       colorAttachments: [{
         view: surf.msaaView,
-        resolveTarget: surf.context.getCurrentTexture().createView(),
+        resolveTarget: shown.createView(),
         clearValue: clearCol,
         loadOp: 'clear',
         storeOp: 'discard',
@@ -1310,8 +1318,28 @@ export class MapGpu {
     }
 
     pass.end()
+    if (surf.keep) {
+      if (!surf.keptTex) {
+        surf.keptTex = this.device.createTexture({ label: 'map-kept', size: [w, h], format: this.format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+        surf.keptView = surf.keptTex.createView()
+      }
+      enc.copyTextureToTexture({ texture: shown }, { texture: surf.keptTex }, [w, h])
+    }
     this.device.queue.submit([enc.finish()])
     return vp
+  }
+
+  /**
+   * The last frame drawn to `canvas`, as a texture another pass of this device may sample, with its size: null until a
+   * frame has been drawn since this was first asked. A picture on the GPU that is wanted in another WebGPU texture
+   * stays on the GPU this way: drawn on a 2D canvas and uploaded again it crossed to the browser's own renderer and
+   * back, which the page's thread waits for (7 ms a time on Vulkan with the GPU idle, 40 ms with it busy: #942).
+   */
+  kept(canvas: HTMLCanvasElement): { view: GPUTextureView; w: number; h: number } | null {
+    const s = this.surfaces.get(canvas)
+    if (!s) return null
+    s.keep = true
+    return s.keptView && s.w > 1 && s.h > 1 ? { view: s.keptView, w: s.w, h: s.h } : null
   }
 
   /** Frees GPU attachments & swapchain textures for a canvas when hidden or removed (#83). */
@@ -1320,6 +1348,7 @@ export class MapGpu {
     if (!s) return
     s.msaaTex?.destroy()
     s.depthTex?.destroy()
+    s.keptTex?.destroy()
     s.context.unconfigure()
     canvas.width = 1
     canvas.height = 1
