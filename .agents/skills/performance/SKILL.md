@@ -102,7 +102,10 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
   (usual, slow one in twenty, worst) and the browser's calls that held the thread, the longest with its caller; that
   alone named a 112 ms `copyExternalImageToTexture` on the deployed, bundled page. `--trace` lays Chrome's samples
   over the run's frames and names the functions in the late ones (`engine/test/play-trace.mjs`); `--ablate` reads
-  what each part of the frame costs by leaving it out; `--chrome-trace` keeps every process's trace. Measured on
+  what each part of the frame costs by leaving it out; `--census` counts the frame's passes, draw calls, vertices and
+  buffer writes by pass (`engine/test/play-census.mjs`); `--query` passes a page switch; `--chrome-trace` keeps every
+  process's trace. Run the gate on a Vulkan machine as well as a Metal one before calling a hold fixed: an upload of a
+  2D canvas the GPU holds took 0.2 ms on an M1 Pro and 40 ms on an AMD APU (#942). Measured on
   2026-12-08 on an M1 Pro (Medium, 1920 by 1080 window, a 1280 by 720 canvas): the frame took 26 to 28 ms while the
   page's GPU clock read 5.5 ms, the cost by render scale fitted 17 ms + 25 ms x scale^2, and the GPU process spent
   23 ms a frame waiting for the page's commands before it could present. The clock times some passes only and reads
