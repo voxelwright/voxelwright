@@ -23,6 +23,7 @@ import { materials, palette, type View } from '../march.ts'
 import type { MapSystem } from '../minimap.ts'
 import type { Ask } from '../mover.ts'
 import type { Neighborhood } from '../neighborhood.ts'
+import type { SourceDisplayPass } from '../oracle-glb.ts'
 import type { Person } from '../people.ts'
 import type { PhoneOS } from '../phone.ts'
 import type { PillarsLoop } from '../pillars-loop.ts'
@@ -98,6 +99,7 @@ export interface Tier2Slots {
   getPlayedHud: () => PlayHud | null
   getSyncRadioTriggers: () => ((st: RadioState) => void) | null
   getStreetMeshOn: () => boolean
+  sourceDisplay: SourceDisplayPass | null
 }
 
 export interface Tier1State {
@@ -753,6 +755,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     setGrassNeedsRefresh: (r) => { tier1.scene.grassNeedsRefresh = r },
     setWorkbenchLights: (fn) => localLights.setWorkbenchLights(fn),
     setPodiumPicturePending: (p) => { frameLoop.podiumPicturePending = p },
+    setSourceDisplay: (pass) => { slots.sourceDisplay = pass },
     ensurePodiumRefl: () => pipelines.ensurePodiumRefl(), resetTaa: () => pipelines.resetTaa(),
     applyKnobsToSubsystems, probePixels, smoothen, loadHeroRenderer: () => pipelines.loadHeroRenderer(),
   })

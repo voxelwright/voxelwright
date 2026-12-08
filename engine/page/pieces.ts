@@ -1827,6 +1827,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   let glintVel: GPURenderPipeline | null = null
   let culler: IndirectCuller | null = null
   let onCullerReady: ((c: IndirectCuller | null) => void) | null = null
+  let alphaPipes: readonly GPURenderPipeline[] | undefined
   let warming: Promise<void> | null = null
   const warm = (): Promise<void> => {
     if (pipeline && nearest && tint && glint && pipelineVel && nearestVel && tintVel && glintVel) return Promise.resolve()
@@ -1871,7 +1872,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     ))
   }
   if (!options?.defer) await warm()
-  let alphaPipes: readonly GPURenderPipeline[] | undefined
   let preparedAlpha = false
   let lit: { panes: GPUTextureView; group: GPUBindGroup } | null = null
   const litFor = (panes: GPUTextureView) => {

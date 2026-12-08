@@ -8,8 +8,10 @@
 // depth; the planes are read back, packed and posted to serve.mjs (`/workbench/oracle/capture`).
 import type { HeroInstance, HeroRenderer, ShaderDebugView } from './hero-mesh.ts'
 import { heroInstance, heroSubMeshInstances } from './hero-vehicle.ts'
-import type { View } from './march.ts'
+import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT, type View } from './march.ts'
 import type { Piece } from './pieces.ts'
+import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
+import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
 import { DEPTH, FAR, NEAR, viewProjection } from '../probe/gpu.ts'
 
 export interface OracleHost {
@@ -37,9 +39,37 @@ export interface OracleCaptureResult {
   readonly height: number
   readonly ms: number
 }
-export interface DiffOracle {
+export interface SourceDisplayInput {
+  readonly width: number
+  readonly height: number
+  readonly format: GPUTextureFormat
+  readonly view: View
+  readonly prevView?: View
+  readonly prevAspect?: number
+  readonly ndcJitter: readonly [number, number]
+  readonly writeVelocity: boolean
+  readonly cameraCut: boolean
+  readonly main: boolean
+  readonly reflected: boolean
+  readonly piece: Piece
+  readonly sun: readonly [number, number, number, number]
+  readonly sunColour: readonly [number, number, number, number]
+  readonly ambient: readonly [number, number, number, number]
+  readonly clipBelowY: number
+  readonly tubeLights: GPUBuffer
+  readonly knobs: GPUBuffer
+}
+export interface SourceDisplayPass {
+  readonly active: boolean
+  prepare(input: SourceDisplayInput): boolean
+  record(pass: GPURenderPassEncoder): void
+  recordAux(pass: GPURenderPassEncoder): void
+}
+export interface DiffOracle extends SourceDisplayPass {
   load(url: string): Promise<{ vertexCount: number; indexCount: number; texture: readonly [number, number]; mips: number }>
   capture(opts: OracleCaptureOptions): Promise<OracleCaptureResult>
+  setDisplay(on: boolean): void
+  isDisplayed(): boolean
   unload(): void
 }
 
@@ -91,6 +121,221 @@ struct V { @builtin(position) clip: vec4f, @location(0) @interpolate(flat) tags:
   return o;
 }
 @fragment fn fs(i: V) -> @location(0) vec4u { return i.tags; }`
+
+const LIT_WGSL = /* wgsl */ `
+const PI = 3.14159265;
+${TUBE_LIGHTS_STRUCT}
+${TUBE_LIGHTS_EVAL_WGSL}
+${WORKBENCH_KNOBS_STRUCT}
+
+struct LitU {
+  vp: mat4x4f,
+  world: mat4x4f,
+  prevVP: mat4x4f,
+  prevWorld: mat4x4f,
+  jitterSize: vec4f,
+  eye: vec4f,
+  sun: vec4f,
+  sunColour: vec4f,
+  ambient: vec4f,
+  clipState: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> u: LitU;
+@group(0) @binding(1) var albedoTex: texture_2d<f32>;
+@group(0) @binding(2) var albedoSampler: sampler;
+@group(0) @binding(3) var<uniform> tubeLights: TubeLights;
+@group(0) @binding(4) var<uniform> knobs: WorkbenchKnobs;
+
+struct LitV {
+  @builtin(position) position: vec4f,
+  @location(0) world: vec3f,
+  @location(1) worldNormal: vec3f,
+  @location(2) uv: vec2f,
+  @location(3) current: vec4f,
+  @location(4) previous: vec4f,
+  @location(5) wheel: f32,
+}
+
+@vertex fn vs(
+  @location(0) p: vec3f,
+  @location(1) n: vec3f,
+  @location(2) uv: vec2f,
+  @location(3) wheel: f32,
+) -> LitV {
+  let world = u.world * vec4f(p, 1.0);
+  let cur = u.vp * world;
+  var prev = vec4f(0.0);
+  if (u.eye.w > 0.5) {
+    prev = u.prevVP * (u.prevWorld * vec4f(p, 1.0));
+  }
+  let clip = vec4f(cur.xy - u.jitterSize.xy * cur.w, cur.zw);
+  return LitV(clip, world.xyz, (u.world * vec4f(n, 0.0)).xyz, uv, cur, prev, wheel);
+}
+
+fn schlickF(c: f32, f0: vec3f) -> vec3f {
+  let x = 1.0 - clamp(c, 0.0, 1.0);
+  let x2 = x * x;
+  return f0 + (vec3f(1.0) - f0) * (x2 * x2 * x);
+}
+
+fn ggxSpec(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
+  let a = rough * rough;
+  let a2 = a * a;
+  let nh2 = nh * nh;
+  let d = (1.0 - nh2) + a2 * nh2;
+  let gV = nl * sqrt(nv * nv * (1.0 - a2) + a2);
+  let gL = nv * sqrt(nl * nl * (1.0 - a2) + a2);
+  return a2 / (PI * d * d) * 0.5 / max(gV + gL, 1e-5);
+}
+
+fn litShade(in: LitV, front: bool) -> vec3f {
+  let baseCol = textureSample(albedoTex, albedoSampler, in.uv).rgb;
+  let nLen = length(in.worldNormal);
+  let nRaw = select(vec3f(0.0, 1.0, 0.0), in.worldNormal / max(nLen, 1e-6), nLen > 1e-6);
+  let n = nRaw * select(-1.0, 1.0, front);
+  let v = normalize(u.eye.xyz - in.world);
+  let l = u.sun.xyz;
+  let h0 = v + l;
+  let h = h0 * inverseSqrt(max(dot(h0, h0), 1e-12));
+  let nl = max(dot(n, l), 0.0);
+  let nv = max(dot(n, v), 0.001);
+  let nh = clamp(dot(n, h), 0.0, 1.0);
+  let vh = max(dot(v, h), 0.0);
+
+  let isWheel = in.wheel > 0.5;
+  let rough = select(clamp(u.clipState.y * knobs.paint0.x + knobs.paint0.y, 0.03, 0.98), 0.92, isWheel);
+  let coat = select(clamp(u.clipState.z * knobs.paint0.z, 0.0, 1.0), 0.0, isWheel);
+  let coatR = clamp(select(u.clipState.w, knobs.paint0.w, knobs.paint0.w >= 0.0), 0.03, 0.98);
+  let dielectricCoat = vec3f(0.04);
+
+  let studio = 1.0 - min(tubeLights.header.w, 1.0) * 0.90;
+  let anchorP = in.world;
+  let solar = u.sunColour.rgb * u.sun.w * knobs.lighting0.y * PI;
+  let sunIrrad = solar * studio;
+  let reflectionDir = reflect(-v, n);
+
+  let coatV = schlickF(nv, dielectricCoat).r * coat;
+  let exitT = 1.0 - coatV;
+  let entryTDiff = 1.0 - coat * schlickF(0.7, dielectricCoat).r;
+  let coatTransSpec = exitT * exitT;
+  let coatTransDiff = exitT * entryTDiff;
+  let baseF = schlickF(nv, dielectricCoat);
+
+  var directDiff = vec3f(0.0);
+  var directBaseSpec = vec3f(0.0);
+  var directCoat = vec3f(0.0);
+  if (nl > 0.0 && any(sunIrrad > vec3f(0.0))) {
+    let sunF = schlickF(vh, dielectricCoat);
+    let tDir = (1.0 - coat * schlickF(nv, dielectricCoat).r) * (1.0 - coat * schlickF(nl, dielectricCoat).r);
+    directDiff = tDir * (1.0 - sunF) * baseCol * (nl / PI) * sunIrrad;
+    directBaseSpec = tDir * sunF * ggxSpec(rough, nv, nl, nh) * nl * sunIrrad;
+    directCoat = coat * sunF * ggxSpec(coatR, nv, nl, nh) * nl * sunIrrad;
+  }
+
+  let amb = u.ambient.rgb * knobs.lighting0.z * studio;
+  let reflectGain = knobs.paint1.y;
+  let environmentGain = knobs.lamps0.w;
+  var sky = amb * environmentGain * studio;
+  var skyCoat = amb * environmentGain * studio;
+  if (tubeLights.header.w > 1.2) {
+    sky = evalZebraDome(reflectionDir, rough * rough) * environmentGain;
+    skyCoat = evalZebraDome(reflectionDir, coatR * coatR) * environmentGain;
+  } else if (tubeLights.header.y > 0.15) {
+    let sbGain = environmentGain * knobs.lighting0.w;
+    sky += evalStudioSoftboxes(anchorP, reflectionDir, rough) * sbGain;
+    skyCoat += evalStudioSoftboxes(anchorP, reflectionDir, coatR) * sbGain;
+  } else if (studio > 0.11) {
+    let ground = 0.058 * (amb + solar * max(l.y, 0.0) / PI);
+    let hemiRefl = mix(ground, amb * 1.4, smoothstep(0.0, 0.4, reflectionDir.y));
+    sky = hemiRefl * environmentGain * studio;
+    skyCoat = hemiRefl * environmentGain * studio;
+  }
+
+  let exposure = u.ambient.w * knobs.lighting0.x;
+  let diffuse = (directDiff + baseCol * amb * (1.0 - baseF) * coatTransDiff) * exposure;
+  var env = (directBaseSpec + sky * baseF * coatTransSpec) * reflectGain * exposure;
+  env += evalTubeLights(anchorP, n, -v, baseCol, rough, 0.0, 0.0, 0.0)
+    * coatTransDiff * knobs.lighting0.w * 0.32 * exposure;
+  var coatTerm = vec3f(0.0);
+  if (coat > 0.001) {
+    let studioCoat = evalTubeGlass(anchorP, n, -v, coatV) * knobs.lighting0.w;
+    coatTerm = (directCoat + skyCoat * coatV + studioCoat) * reflectGain * exposure;
+  }
+  return diffuse + coatTerm + env;
+}
+
+fn litMotion(in: LitV) -> vec2f {
+  if (u.eye.w < 0.5 || min(in.previous.w, in.current.w) <= 0.0001) { return vec2f(0.0); }
+  return (in.previous.xy / in.previous.w - in.current.xy / in.current.w) * vec2f(0.5, -0.5);
+}
+
+struct LitVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+
+@fragment fn fs_lit(in: LitV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  if (in.world.y < u.clipState.x) { discard; }
+  return vec4f(litShade(in, front), 1.0);
+}
+
+@fragment fn fs_lit_vel(in: LitV, @builtin(front_facing) front: bool) -> LitVelOut {
+  if (in.world.y < u.clipState.x) { discard; }
+  return LitVelOut(vec4f(litShade(in, front), 1.0), litMotion(in));
+}
+
+@fragment fn fs_aux(in: LitV) -> @location(0) vec4f {
+  let albedo = textureSample(albedoTex, albedoSampler, in.uv).rgb;
+  return vec4f(clamp(albedo, vec3f(0.25), vec3f(1.0)), 0.0);
+}
+`
+
+const litVpViewScratch = new Float32Array(16)
+const litVpProjScratch = new Float32Array(16)
+function writeLitViewProj(out: Float32Array, eye: readonly [number, number, number], c: View, aspect: number, near: number, far: number): Float32Array {
+  const f = 1 / c.tanHalf
+  const bx = -c.forward[0], by = -c.forward[1], bz = -c.forward[2]
+  const rx = c.right[0], ry = c.right[1], rz = c.right[2]
+  const ux = c.up[0], uy = c.up[1], uz = c.up[2]
+  const ex = eye[0], ey = eye[1], ez = eye[2]
+  litVpViewScratch[0] = rx; litVpViewScratch[1] = ux; litVpViewScratch[2] = bx; litVpViewScratch[3] = 0
+  litVpViewScratch[4] = ry; litVpViewScratch[5] = uy; litVpViewScratch[6] = by; litVpViewScratch[7] = 0
+  litVpViewScratch[8] = rz; litVpViewScratch[9] = uz; litVpViewScratch[10] = bz; litVpViewScratch[11] = 0
+  litVpViewScratch[12] = -(rx * ex + ry * ey + rz * ez)
+  litVpViewScratch[13] = -(ux * ex + uy * ey + uz * ez)
+  litVpViewScratch[14] = -(bx * ex + by * ey + bz * ez)
+  litVpViewScratch[15] = 1
+  litVpProjScratch[0] = f / aspect; litVpProjScratch[1] = 0; litVpProjScratch[2] = 0; litVpProjScratch[3] = 0
+  litVpProjScratch[4] = 0; litVpProjScratch[5] = f; litVpProjScratch[6] = 0; litVpProjScratch[7] = 0
+  litVpProjScratch[8] = 0; litVpProjScratch[9] = 0; litVpProjScratch[10] = far / (near - far); litVpProjScratch[11] = -1
+  litVpProjScratch[12] = 0; litVpProjScratch[13] = 0; litVpProjScratch[14] = (far * near) / (near - far); litVpProjScratch[15] = 0
+  for (let col = 0; col < 4; col++) {
+    for (let row = 0; row < 4; row++) {
+      let sum = 0
+      for (let k = 0; k < 4; k++) sum += litVpProjScratch[k * 4 + row] * litVpViewScratch[col * 4 + k]
+      out[col * 4 + row] = sum
+    }
+  }
+  return out
+}
+
+function writePieceWorldMat(out: Float32Array, piece: Piece, ox: number, oy: number, oz: number): Float32Array {
+  const [x, y, z, w] = piece.rot
+  const s = piece.cell
+  const ax = (1 - 2 * (y * y + z * z)) * s, ay = 2 * (x * y + w * z) * s, az = 2 * (x * z - w * y) * s
+  const bx = 2 * (x * y - w * z) * s, by = (1 - 2 * (x * x + z * z)) * s, bz = 2 * (y * z + w * x) * s
+  const cx = 2 * (x * z + w * y) * s, cy = 2 * (y * z - w * x) * s, cz = (1 - 2 * (x * x + y * y)) * s
+  const crop = piece.texOffset
+  const tx = piece.born.com[0] + (crop ? crop[0] : 0)
+  const ty = piece.born.com[1] + (crop ? crop[1] : 0)
+  const tz = piece.born.com[2] + (crop ? crop[2] : 0)
+  out[0] = ax; out[1] = ay; out[2] = az; out[3] = 0
+  out[4] = bx; out[5] = by; out[6] = bz; out[7] = 0
+  out[8] = cx; out[9] = cy; out[10] = cz; out[11] = 0
+  out[12] = piece.pos[0] - ox - (ax * tx + bx * ty + cx * tz)
+  out[13] = piece.pos[1] - oy - (ay * tx + by * ty + cy * tz)
+  out[14] = piece.pos[2] - oz - (az * tx + bz * ty + cz * tz)
+  out[15] = 1
+  return out
+}
 
 const HALF = (() => {
   const t = new Float32Array(65536)
@@ -144,8 +389,27 @@ interface Loaded {
   index: GPUBuffer
   indexCount: number
   texture: GPUTexture
+  textureView: GPUTextureView
   bind: GPUBindGroup
   uniform: GPUBuffer
+}
+
+interface LitSlot {
+  uniform: GPUBuffer
+  group: GPUBindGroup | null
+  textureView: GPUTextureView | null
+  tubeLights: GPUBuffer | null
+  knobs: GPUBuffer | null
+}
+
+interface LitGpu {
+  bindLayout: GPUBindGroupLayout
+  pipelineLayout: GPUPipelineLayout
+  module: GPUShaderModule
+  vertexState: GPUVertexState
+  pipelines: Map<string, GPURenderPipeline>
+  auxPipeline: GPURenderPipeline
+  slots: readonly [LitSlot, LitSlot]
 }
 
 export function createDiffOracle(host: OracleHost): DiffOracle {
@@ -200,7 +464,94 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
   }
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 16 })
 
+  let displayOn = false
+  let litGpu: LitGpu | null = null
+  let activeSlot: LitSlot | null = null
+  let activePipeline: GPURenderPipeline | null = null
+  let hasPrevPose = false
+  const litWords = new Float32Array(88)
+  const vpScratch = new Float32Array(16)
+  const prevVpScratch = new Float32Array(16)
+  const worldScratch = new Float32Array(16)
+  const prevWorldScratch = new Float32Array(16)
+  const prevOriginScratch: [number, number, number] = [0, 0, 0]
+  const localEyeScratch: [number, number, number] = [0, 0, 0]
+  const prevLocalEyeScratch: [number, number, number] = [0, 0, 0]
+
+  const ensureLitGpu = (): LitGpu => {
+    if (litGpu) return litGpu
+    const bindLayout = device.createBindGroupLayout({
+      label: 'oracle-lit-bgl',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      ],
+    })
+    const pipelineLayout = device.createPipelineLayout({ label: 'oracle-lit-layout', bindGroupLayouts: [bindLayout] })
+    const module = device.createShaderModule({ label: 'oracle-lit', code: LIT_WGSL })
+    const vertexState: GPUVertexState = {
+      module,
+      entryPoint: 'vs',
+      buffers: [{
+        arrayStride: VERTEX_FLOATS * 4,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x3' },
+          { shaderLocation: 2, offset: 24, format: 'float32x2' },
+          { shaderLocation: 3, offset: 32, format: 'float32' },
+        ],
+      }],
+    }
+    const auxPipeline = device.createRenderPipeline({
+      label: 'oracle-lit-aux',
+      layout: pipelineLayout,
+      vertex: vertexState,
+      fragment: { module, entryPoint: 'fs_aux', targets: [{ format: VIS_NORMAL_FORMAT }] },
+      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less-equal' },
+    })
+    const makeSlot = (name: string): LitSlot => ({
+      uniform: device.createBuffer({ label: `oracle-lit-u-${name}`, size: litWords.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      group: null,
+      textureView: null,
+      tubeLights: null,
+      knobs: null,
+    })
+    litGpu = { bindLayout, pipelineLayout, module, vertexState, pipelines: new Map(), auxPipeline, slots: [makeSlot('main'), makeSlot('refl')] }
+    return litGpu
+  }
+
+  const litPipelineFor = (gpuState: LitGpu, format: GPUTextureFormat, writeVelocity: boolean): GPURenderPipeline => {
+    const key = `${format}:${writeVelocity ? 1 : 0}`
+    let pipe = gpuState.pipelines.get(key)
+    if (pipe) return pipe
+    pipe = device.createRenderPipeline({
+      label: `oracle-lit-${key}`,
+      layout: gpuState.pipelineLayout,
+      vertex: gpuState.vertexState,
+      fragment: {
+        module: gpuState.module,
+        entryPoint: writeVelocity ? 'fs_lit_vel' : 'fs_lit',
+        targets: writeVelocity ? [{ format }, { format: VELOCITY_FORMAT }] : [{ format }],
+      },
+      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+    })
+    gpuState.pipelines.set(key, pipe)
+    return pipe
+  }
+
   function unload() {
+    hasPrevPose = false
+    activeSlot = null
+    activePipeline = null
+    if (litGpu) {
+      litGpu.slots[0].group = null; litGpu.slots[0].textureView = null
+      litGpu.slots[1].group = null; litGpu.slots[1].textureView = null
+    }
     if (!loaded) return
     loaded.vertex.destroy(); loaded.index.destroy(); loaded.texture.destroy(); loaded.uniform.destroy()
     loaded = null
@@ -234,12 +585,14 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     const size = [full.width, full.height] as const
     full.close()
     const uniform = device.createBuffer({ label: 'oracle-uniform', size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    const textureView = texture.createView()
     const bind = device.createBindGroup({ layout: rawPipeline.getBindGroupLayout(0), entries: [
-      { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: texture.createView() }, { binding: 2, resource: sampler },
+      { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: textureView }, { binding: 2, resource: sampler },
     ] })
     const error = await device.popErrorScope()
     if (error) throw new Error(`oracle load: ${error.message}`)
-    loaded = { vertex, index, indexCount, texture, bind, uniform }
+    loaded = { vertex, index, indexCount, texture, textureView, bind, uniform }
+    hasPrevPose = false
     return { vertexCount, indexCount, texture: size, mips }
   }
 
@@ -422,5 +775,113 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     }
   }
 
-  return { load, capture, unload }
+  function setDisplay(on: boolean) {
+    displayOn = on
+    if (!on) hasPrevPose = false
+  }
+
+  function isDisplayed() {
+    return displayOn
+  }
+
+  function prepare(input: SourceDisplayInput): boolean {
+    if (!displayOn || !loaded) return false
+    const gpuState = ensureLitGpu()
+    const slot = gpuState.slots[input.reflected ? 1 : 0]
+    if (!slot.group || slot.textureView !== loaded.textureView || slot.tubeLights !== input.tubeLights || slot.knobs !== input.knobs) {
+      slot.group = device.createBindGroup({
+        layout: gpuState.bindLayout,
+        entries: [
+          { binding: 0, resource: { buffer: slot.uniform } },
+          { binding: 1, resource: loaded.textureView },
+          { binding: 2, resource: sampler },
+          { binding: 3, resource: { buffer: input.tubeLights } },
+          { binding: 4, resource: { buffer: input.knobs } },
+        ],
+      })
+      slot.textureView = loaded.textureView
+      slot.tubeLights = input.tubeLights
+      slot.knobs = input.knobs
+    }
+    const v = input.view
+    const ox = Math.floor(v.eye[0] / 64) * 64
+    const oy = Math.floor(v.eye[1] / 64) * 64
+    const oz = Math.floor(v.eye[2] / 64) * 64
+    localEyeScratch[0] = v.eye[0] - ox
+    localEyeScratch[1] = v.eye[1] - oy
+    localEyeScratch[2] = v.eye[2] - oz
+    const aspect = input.width / input.height
+    writeLitViewProj(vpScratch, localEyeScratch, v, aspect, NEAR, FAR)
+    writePieceWorldMat(worldScratch, input.piece, ox, oy, oz)
+
+    const usePrev = input.main && !input.cameraCut && hasPrevPose && input.prevView !== undefined
+    if (usePrev && input.prevView) {
+      const pv = input.prevView
+      prevLocalEyeScratch[0] = pv.eye[0] - ox
+      prevLocalEyeScratch[1] = pv.eye[1] - oy
+      prevLocalEyeScratch[2] = pv.eye[2] - oz
+      writeLitViewProj(prevVpScratch, prevLocalEyeScratch, pv, input.prevAspect ?? aspect, NEAR, FAR)
+      prevWorldScratch[12] += prevOriginScratch[0] - ox
+      prevWorldScratch[13] += prevOriginScratch[1] - oy
+      prevWorldScratch[14] += prevOriginScratch[2] - oz
+      prevOriginScratch[0] = ox; prevOriginScratch[1] = oy; prevOriginScratch[2] = oz
+    } else {
+      prevVpScratch.set(vpScratch)
+      prevWorldScratch.set(worldScratch)
+    }
+
+    litWords.set(vpScratch, 0)
+    litWords.set(worldScratch, 16)
+    litWords.set(prevVpScratch, 32)
+    litWords.set(prevWorldScratch, 48)
+    litWords[64] = input.ndcJitter[0]; litWords[65] = input.ndcJitter[1]
+    litWords[66] = input.width; litWords[67] = input.height
+    litWords[68] = localEyeScratch[0]; litWords[69] = localEyeScratch[1]; litWords[70] = localEyeScratch[2]
+    litWords[71] = usePrev ? 1 : 0
+    litWords[72] = input.sun[0]; litWords[73] = input.sun[1]; litWords[74] = input.sun[2]; litWords[75] = input.sun[3]
+    litWords[76] = input.sunColour[0]; litWords[77] = input.sunColour[1]; litWords[78] = input.sunColour[2]; litWords[79] = input.sunColour[3]
+    litWords[80] = input.ambient[0]; litWords[81] = input.ambient[1]; litWords[82] = input.ambient[2]; litWords[83] = input.ambient[3]
+    litWords[84] = input.clipBelowY; litWords[85] = 0.35; litWords[86] = 1.0; litWords[87] = 0.04
+    device.queue.writeBuffer(slot.uniform, 0, litWords)
+
+    if (input.main) {
+      prevWorldScratch.set(worldScratch)
+      prevOriginScratch[0] = ox; prevOriginScratch[1] = oy; prevOriginScratch[2] = oz
+      hasPrevPose = true
+    }
+
+    activeSlot = slot
+    activePipeline = litPipelineFor(gpuState, input.format, input.writeVelocity)
+    return true
+  }
+
+  function record(pass: GPURenderPassEncoder) {
+    if (!loaded || !activeSlot?.group || !activePipeline) return
+    pass.setPipeline(activePipeline)
+    pass.setBindGroup(0, activeSlot.group)
+    pass.setVertexBuffer(0, loaded.vertex)
+    pass.setIndexBuffer(loaded.index, 'uint32')
+    pass.drawIndexed(loaded.indexCount)
+  }
+
+  function recordAux(pass: GPURenderPassEncoder) {
+    if (!loaded || !litGpu || !litGpu.slots[0].group) return
+    pass.setPipeline(litGpu.auxPipeline)
+    pass.setBindGroup(0, litGpu.slots[0].group)
+    pass.setVertexBuffer(0, loaded.vertex)
+    pass.setIndexBuffer(loaded.index, 'uint32')
+    pass.drawIndexed(loaded.indexCount)
+  }
+
+  return {
+    get active() { return displayOn && loaded !== null },
+    load,
+    capture,
+    setDisplay,
+    isDisplayed,
+    prepare,
+    record,
+    recordAux,
+    unload,
+  }
 }

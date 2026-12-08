@@ -35,6 +35,7 @@ import type { PlayHooks } from './main/types.ts'
 import { FLAT, HEAT, MIRRORS, SHADOWS } from './march.ts'
 import type { MapSystem } from './minimap.ts'
 import type { Neighborhood } from './neighborhood.ts'
+import type { SourceDisplayPass } from './oracle-glb.ts'
 import type { Person } from './people.ts'
 import { QUALITY_SPECS } from './perf-mode.ts'
 import type { PhoneOS } from './phone.ts'
@@ -126,6 +127,7 @@ async function main() {
     getPlayedHud: () => null as PlayHud | null,
     getSyncRadioTriggers: () => null as ((st: RadioState) => void) | null,
     getStreetMeshOn: () => streetMeshFlag,
+    sourceDisplay: null as SourceDisplayPass | null,
   }
 
   let deviceLoss: DeviceLossState | null = null
@@ -366,6 +368,7 @@ async function main() {
     billowsAsked: query.get('billows') !== '0', podiumHost: !!podiumHost, pluginDraws,
     heroSceneCopy: pipelines.heroSceneCopy,
     getHeroRenderer: () => pipelines.heroRenderer, getHeroVehicleMod: () => pipelines.heroVehicleMod,
+    getSourceDisplay: () => slots.sourceDisplay,
     getStreetMeshOn: () => slots.getStreetMeshOn(), getFalling: () => pipelines.falling,
     getCarWheels: () => pipelines.carWheels, getShade: () => pipelines.shade, getRoadTracks: () => pipelines.roadTracks,
     getFolk: () => pipelines.folk, getDebris: () => pipelines.debris, getSmoke: () => pipelines.smoke,
