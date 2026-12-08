@@ -116,8 +116,10 @@ import { racingMixFeature } from './features/racing-mix.ts'
 import { tireRubberFeature } from './features/tire-rubber.ts'
 import type { DeliveryFeature } from './features/delivery.ts'
 import type { GaragesFeature } from './features/garages.ts'
+import type { PoliceFeature } from './features/police.ts'
 import type { RaceTunerFeature } from './features/race-tuner.ts'
 import type { RacingFeature } from './features/racing.ts'
+import { isPoliceSeed } from './police.ts'
 import type { PillarsLoop } from './pillars-loop.ts'
 import type { LookThemeId } from './looks.ts'
 import type { PodiumReflection } from './podium-refl.ts'
@@ -1515,13 +1517,14 @@ async function main() {
   let walkInSys: WalkInManager | null = null
   // The optional features (#661, features/index.ts): started where they used to be made, ticked at one point of the frame.
   // One frame object, rewritten in place each frame (feature-registry.ts `EngineFrame`); the profile is pacing's.
-  const FEATURE_ORDER = ['pacing', 'delivery', 'intro', 'garages', 'carplay', 'tireRubber', 'racing', 'racingMix', 'raceTuner'] as const
+  const FEATURE_ORDER = ['pacing', 'delivery', 'intro', 'garages', 'police', 'carplay', 'tireRubber', 'racing', 'racingMix', 'raceTuner'] as const
   const BOOT_FEATURES = [pacingFeature, carplayFeature, tireRubberFeature, racingMixFeature] as const
   const engineFrame = emptyFrame()
   const features: FeatureRegistry<typeof BOOT_FEATURES> = new FeatureRegistry(BOOT_FEATURES, { frame: engineFrame, get perf() { return features.get('pacing') } }, FEATURE_ORDER)
   const tireRubber = features.get('tireRubber'), racingMix = features.get('racingMix')
   let delivery: DeliveryFeature | null = null
   let garagesFeat: GaragesFeature | null = null
+  let policeFeat: PoliceFeature | null = null
   let raceTuner: RaceTunerFeature | null = null
   let racing: RacingFeature | null = null
   // The frame rate and motion blur (#659, features/pacing.ts) on the tier the hardware (or `?tier=`, or the saved
@@ -4497,7 +4500,21 @@ async function main() {
     input: controls, hud: over, pose,
     ground: (x, z) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M,
     world: far, made: () => made,
-    ridden: (on) => { if (on) { wasAfoot = me.on; if (wasAfoot) me.walk(false) } else if (wasAfoot) { wasAfoot = false; me.walk(true) } },
+    ridden: (on) => {
+      if (on) {
+        wasAfoot = me.on
+        if (wasAfoot) me.walk(false)
+        const r = alive.riding
+        if (r && streetLife?.carOf(r) && !takenStreetCars.has(r)) {
+          takenStreetCars.add(r)
+          const w = alive.where(r)
+          if (w) policeFeat?.reportCrime('carjack', [w.at[0], w.at[1], w.at[2]])
+        }
+      } else if (wasAfoot) {
+        wasAfoot = false
+        me.walk(true)
+      }
+    },
     dropped: (id) => moving.delete(id),
     // (The seat view is off unless asked for, #255: see living.ts `seat`.)
     seat: query.get('seat') !== '0',
@@ -4667,6 +4684,7 @@ async function main() {
   }
   /** Whether the person was on foot when they got on what they ride: they are set down on foot again. */
   let wasAfoot = false
+  const takenStreetCars = new WeakSet<Thing>()
   /** How many bodies are on their way down: every body but the living, which are bodies for as long as they live. */
   const loose = () => moving.size - alive.things.reduce((n, t) => n + (moving.has(t.id) ? 1 : 0), 0)
   /** Moves what is loose on by `dt` seconds: the worker is asked once a frame, and not again until it has answered. */
@@ -4945,7 +4963,7 @@ async function main() {
       navDataMod = navMod
       mapSys = createMapSystem({
         device, format: gpu.format, input: controls, hud: over,
-        layer: (ctx, map) => racing?.mapLayer(ctx, map),
+        layer: (ctx, map) => { racing?.mapLayer(ctx, map); policeFeat?.mapLayer(ctx, map) },
         markers: () => garagesFeat?.markers() ?? [],
         day: () => march.day,
         engaged: () => first?.engaged ?? true,
@@ -5182,6 +5200,7 @@ async function main() {
       if (dtShock >= 0 && dtShock < 0.35 && Math.hypot(prev.at[0] - at[0], prev.at[1] - at[1], prev.at[2] - at[2]) < 60) return
     }
     shocks.push({ at: [at[0], at[1], at[2]], radius, t, kind: 'gunshot' })
+    policeFeat?.reportCrime('gunfire', [at[0], at[1], at[2]])
     if (ears && (t - lastPoliceRadioClock >= 10 || t < lastPoliceRadioClock)) {
       const copAt = streetLife ? resolvePoliceRadioTarget(at, streetLife.snapshot(at[0], at[2], 1200)) : null
       if (copAt && ears.combat.policeShotsFired({ at: copAt, after: 0.35 })) lastPoliceRadioClock = t
@@ -5316,7 +5335,9 @@ async function main() {
   const livingLaserAt = new WeakMap<Thing, number>()
   const hitVehicleBody = (hit: RayHit, dir: readonly number[], weapon: 'rifle' | 'rocket' | 'laser' | 'cannon') => {
     if (hit.car) {
+      const isPoliceCar = streetLife?.snapshot(hit.pos[0], hit.pos[2], 90).some((c) => c.id === hit.car!.id && c.emergency === 'police') ?? false
       streetLife?.hitCar(hit.car.id, hit.pos, dir, weapon, hit.normal)
+      policeFeat?.onVehicleHit(hit.car.id, isPoliceCar, weapon, hit.pos)
       if (weapon !== 'laser' || performance.now() - lastLaserHitmarkerAt > 360) {
         lastLaserHitmarkerAt = performance.now()
         triggerHitmarker(false)
@@ -5433,7 +5454,11 @@ async function main() {
     }, failed)
   }
   const knockByVehicle = (p: Person, impulse: V3) => {
-    if (!limp.has(p.seed) && !blockIfShielded() && ensureLimpSlot(p.seed)) knockPerson(p, impulse, BONE.Pelvis)
+    if (!limp.has(p.seed) && !blockIfShielded() && ensureLimpSlot(p.seed)) {
+      knockPerson(p, impulse, BONE.Pelvis)
+      if (isPoliceSeed(p.seed)) policeFeat?.onOfficerHit(p.seed, 90, true)
+      else policeFeat?.reportCrime('assault_civilian', [p.at[0], p.at[1], p.at[2]])
+    }
   }
   /** People within `radius` of a place go limp, thrown out from it (`power`: their speed, cells a second); with `cut`, a blade's. */
   const knock = (at: readonly number[], radius: number, power: number, cut = 0) => {
@@ -5446,6 +5471,7 @@ async function main() {
       if (!ensureLimpSlot(p.seed)) return
       const k = power * 70 * (1 - d / radius) ** 0.5, w = unitV([o[0], Math.abs(o[1]) + d * 0.6 + 1, o[2]])
       knockPerson(p, [w[0] * k, w[1] * k, w[2] * k], cut > 0 ? { bone: BONE.Chest, cutEnergy: cut } : { radius: radius / M })
+      if (isPoliceSeed(p.seed)) policeFeat?.onOfficerHit(p.seed, cut > 0 ? 120 : Math.round(power * 2), cut > 0 || power >= 35)
     }
   }
   /** Resolves per-bone capsule hits along a weapon ray (including already-downed ragdolls) and applies directional bone-scaled impulse (#859). */
@@ -5464,6 +5490,11 @@ async function main() {
     })
     const target: HitOrBlast = impact.cutEnergy > 0 ? { bone: impact.bone, cutEnergy: impact.cutEnergy } : impact.bone
     knockPerson(hit.person, impact.impulse, target, { damage: impact.damage, ko: impact.fatal, enableReflexes: false, suppressBlunt: weapon === 'rifle' })
+    if (isPoliceSeed(hit.person.seed)) {
+      policeFeat?.onOfficerHit(hit.person.seed, Math.max(25, Math.round(impact.damage * 100)), impact.fatal || hit.bone === BONE.Head)
+    } else {
+      policeFeat?.reportCrime('assault_civilian', hit.pos)
+    }
     if (weapon === 'rifle') {
       const impactCal = opts?.caliber === 5 ? 0 : opts?.caliber === 6 ? 2 : opts?.caliber
       ears?.combat.bulletImpact(hit.bone === BONE.Head ? 'headshot' : 'flesh', { at: hit.pos, dist: hit.dist, caliber: impactCal })
@@ -5485,6 +5516,7 @@ async function main() {
       lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0, ink: false }
     }
     knock(at, radius * 3 + 20, 40 + radius * 4)
+    if (radius >= 10) policeFeat?.reportCrime('explosion', [at[0], at[1], at[2]])
     pillars?.onBlast(at, radius)
   }
 
@@ -5498,6 +5530,7 @@ async function main() {
     const hit = rayHit(cut.eye, mid, cut.reach), d = hit?.dist ?? cut.reach * 0.6, at: V3 = [Math.round(cut.eye[0] + mid[0] * d), Math.round(cut.eye[1] + mid[1] * d), Math.round(cut.eye[2] + mid[2] * d)]
     telemetry?.edit({ op: 'cut', at, radius: 44 })
     cuts.push({ at, radius: 44 })
+    policeFeat?.reportCrime('explosion', [at[0], at[1], at[2]], { scale: 1.15 })
     grass?.setShock(at, 600, 1.4)
     if (rubble && !off.has('avbd')) rubble.spawnBurst(at, 30, 96, core.ground_at(at[0], at[2]), [0.55, 0.5, 0.42], { emberHeat: 0.9, speedScale: 1.4 })
     // (whoever the sheet passed through: within a metre and a half of it, within 45 m)
@@ -5885,6 +5918,7 @@ async function main() {
     fx.seam.glow = 0; fx.rings.age = 0; fx.shock.power = 0; fx.hole.power = 0
     cleave?.postFx(fx)
     rewind?.postFx(fx)
+    policeFeat?.postFx(fx)
     const nowSec = performance.now() / 1000, reduced = reducedMotion?.matches ?? false
     inkGate.gateRewind(fx, nowSec, reduced)
     if (lastBlast) inkGate.applyBlast(fx, lastBlast, reduced)
@@ -6759,6 +6793,11 @@ async function main() {
           smoke.glint(info.at, 4 + info.force * 6)
           ears?.carCrash(info.at, info.force, info.speed)
           window.dispatchEvent(new CustomEvent('voxelwright:crash', { detail: info }))
+          if (info.ridden && info.force >= 0.35) {
+            const hitCop = streetLife?.snapshot(info.at[0], info.at[2], 70).find((c) => c.emergency === 'police')
+            if (hitCop) policeFeat?.onVehicleHit(hitCop.id, true, 'crash', [info.at[0], info.at[1], info.at[2]])
+            else policeFeat?.reportCrime('reckless_crash', [info.at[0], info.at[1], info.at[2]])
+          }
         },
         onHorn: (info) => {
           ears?.trafficHorn(info.at, info.annoyed)
@@ -7358,7 +7397,8 @@ async function main() {
     import('./features/delivery.ts'),
     garagesWanted ? import('./garages.ts') : Promise.resolve(null),
     garagesWanted && !far ? import('./features/garages.ts') : Promise.resolve(null),
-  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, garagesMod, garagesFeatMod]) => {
+    !far && BAY_ON && lively && query.get('police') !== '0' ? import('./features/police.ts') : Promise.resolve(null),
+  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, garagesMod, garagesFeatMod, policeFeatMod]) => {
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
       garagesOpen = garagesMod.openGarages()
@@ -7491,7 +7531,7 @@ async function main() {
           return thing
         },
         paint: (t) => { const k = carKindOf(t); return k.from === 'other' ? null : k.respray ?? null },
-        done: () => telemetry?.event('garage'),
+        done: () => { telemetry?.event('garage'); policeFeat?.onGarageRespray() },
         phase: (phase) => telemetry?.event('garage_phase', { phase }),
         shot: (by) => { shot = by },
         eye: () => ({ at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch }),
@@ -7511,6 +7551,119 @@ async function main() {
       resetting.add(() => g.reset())
       if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((_view, seconds) => g.folk(seconds)))
     }
+    if (policeFeatMod && !far && BAY_ON && lively) {
+      const p = features.registerAndStart(policeFeatMod.policeFeature, {
+        mount: over.panel('police'),
+        street: () => streetLife,
+        groundAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
+        hasLos: (from, to) => {
+          const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2]
+          const dist = Math.hypot(dx, dy, dz)
+          if (dist < 2) return true
+          const hit = traceWorldRay(from, [dx / dist, dy / dist, dz / dist], dist - 2, {
+            worldKind: (x, y, z) => core.world_kind(x, y, z),
+          })
+          return hit === null
+        },
+        player: () => {
+          const r = alive.riding, f = me.feet
+          if (r && r.alive) {
+            const w = alive.where(r)
+            const k = carKindOf(r)
+            const paintTag = k.from === 'other' ? '' : (k.respray?.colour ?? '')
+            if (w) {
+              return {
+                x: w.at[0], y: w.at[1], z: w.at[2],
+                yaw: Math.atan2(w.front[0], -w.front[2]),
+                speed: ((alive.telemetry?.kmh ?? 0) / 3.6) * M,
+                driving: true,
+                vehicleKey: `${r.id}:${paintTag}`,
+                indoors: false,
+              }
+            }
+          }
+          const indoors = Boolean(interiorSys?.active || (f && walkInSys?.containsCellXZ(Math.round(f.at[0]), Math.round(f.at[2]))))
+          if (f) {
+            return {
+              x: f.at[0], y: f.at[1], z: f.at[2],
+              yaw: f.yaw, speed: me.moveSpeed, driving: false, vehicleKey: null, indoors,
+            }
+          }
+          return {
+            x: pose.x * M, y: pose.y * M, z: pose.z * M,
+            yaw: pose.yaw, speed: 0, driving: false, vehicleKey: null, indoors,
+          }
+        },
+        suspended: () => {
+          const introSt = (globalThis as unknown as { engine?: { intro?: { state?: string } } }).engine?.intro?.state
+          return Boolean(
+            far ||
+            podiumActive ||
+            (first && !first.engaged) ||
+            (racing && racing.state !== 'idle') ||
+            introSt === 'pursuit' ||
+            introSt === 'chase'
+          )
+        },
+        civiliansNear: (at, radius) => {
+          let count = 0
+          for (const person of folkSeen.values()) {
+            if (person.own || isPoliceSeed(person.seed) || shotFolkSeeds.has(person.seed) || limp.has(person.seed)) continue
+            if (Math.hypot(person.at[0] - at[0], person.at[2] - at[2]) <= radius) count++
+          }
+          if (count === 0 && streetLife) {
+            for (const c of streetLife.snapshot(at[0], at[2], radius)) {
+              if (c.kind === 'traffic' && c.emergency !== 'police') { count++; break }
+            }
+          }
+          return count
+        },
+        onOfficerShot: (shot) => {
+          smoke.glint(shot.from, 3.0)
+          combat?.addTracer(shot.from, shot.to, { speed: shot.role === 'patrol' ? 5800 : 7600 })
+          const weaponId = shot.role === 'patrol' ? 'sixSeven' : 'ak47'
+          ears?.combat.gunshot(weaponId, { at: shot.from, force: 0.72, crack: true, shell: false })
+          if (shot.hitPlayer) {
+            if (shot.inVehicle && alive.riding?.alive) {
+              const dir = unitV([shot.to[0] - shot.from[0], shot.to[1] - shot.from[1], shot.to[2] - shot.from[2]])
+              alive.hit(alive.riding, [shot.to[0], shot.to[1], shot.to[2]], [-dir[0], 0.1, -dir[2]], 22, 950)
+              debris.spark(shot.to, 6, { dir: [-dir[0], 0.25, -dir[2]], speed: 55, spread: 0.7, lasts: 0.25, size: 0.12 })
+              ears?.combat.bulletImpact('metal', { at: shot.to, dist: 15, caliber: 1 })
+            } else {
+              ears?.combat.bulletImpact('flesh', { at: shot.to, dist: 5, caliber: 1 })
+              ears?.combat.bulletCrack({ at: shot.to, force: 0.75 })
+            }
+          } else {
+            const dir = unitV([shot.to[0] - shot.from[0], shot.to[1] - shot.from[1], shot.to[2] - shot.from[2]])
+            debris.spark(shot.to, 5, { dir: [-dir[0], 0.4, -dir[2]], speed: 45, spread: 0.65, lasts: 0.24, size: 0.1 })
+            ears?.combat.bulletCrack({ at: shot.to, force: 0.55 })
+          }
+        },
+        onRadioChatter: (at) => {
+          ears?.combat.policeShotsFired({ at, after: 0.25 })
+        },
+        onSiren: (info) => {
+          ears?.policeSiren(info)
+        },
+        onRelease: (kind) => {
+          if (alive.riding) alive.mount(null)
+          if (!me.on) me.walk(true)
+          const f = me.feet
+          if (f) {
+            const gx = Math.round(f.at[0]), gz = Math.round(f.at[2])
+            const gy = core.ground_at(gx, gz)
+            jumpEye({ x: gx / M, y: gy / M + 1.7, z: gz / M, yaw: f.yaw, pitch: 0 })
+          }
+          over.notice(kind === 'busted' ? 'Released by SFPD — wanted level cleared.' : 'Recovered — wanted level cleared.', 3200)
+        },
+        routeTo: (xM, zM, name) => ensureMap().then((ok) => !!ok && !!mapSys?.setDestination(xM, zM, name)),
+        notice: (text, ms) => over.notice(text, ms),
+      })
+      policeFeat = p
+      phoneOs.registerApp(p.phoneApp())
+      resetting.add(() => p.reset())
+      if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(() => p.folk(), true))
+    }
   }).catch((e: unknown) => { playFeaturesPromise = null; console.warn('play features init failed:', e) }))
   Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({
     get phone() { return phoneOs },
@@ -7518,6 +7671,7 @@ async function main() {
     get interiors() { return interiorSys },
     get walkIn() { return walkInSys },
     get garages() { return garagesFeat },
+    get police() { return policeFeat },
     carSummon,
   }))
   if (!LOCAL || deliveryAsked || introAsked) await ensurePlayFeatures()
@@ -7751,7 +7905,7 @@ async function main() {
   // Racing (features/): rubber that lasts lap after lap where the driven car slides, what the race does to the mix,
   // and the Race Tuner (F9), each knob reaching the engine.
   features.start('tireRubber', { stamp: (st) => pillars?.onTireSkid(st) })
-  features.start('racingMix', { mixer: () => ears?.mixer, pursuit: () => (streetLife?.trafficAiStats().activeEmergency ?? 0) > 0 })
+  features.start('racingMix', { mixer: () => ears?.mixer, pursuit: () => (streetLife?.trafficAiStats().activeEmergency ?? 0) > 0 || Boolean(policeFeat?.active) })
   let raceTunerPromise: Promise<RaceTunerFeature> | null = null
   const ensureRaceTuner = () => (raceTunerPromise ??= import('./features/race-tuner.ts').then(({ raceTunerFeature }) => {
     const rt = features.registerAndStart(raceTunerFeature, {

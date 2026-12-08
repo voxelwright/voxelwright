@@ -119,6 +119,7 @@ let checks = [
   ['save-page', 'node', ['test/save-page.mjs'], true],
   ['homecoming', 'node', ['test/homecoming.mjs'], false, here, { noCore: true }],
   ['garages', 'node', ['test/garages.mjs'], false, here, { noCore: true }],
+  ['police', 'node', ['test/police.mjs'], false, here, { noCore: true }],
   ['hud-thumb-keys', 'node', ['test/hud-thumb-keys.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['touch-multitouch', 'node', ['test/touch-multitouch.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['pwa', 'node', ['test/pwa.mjs'], false],
