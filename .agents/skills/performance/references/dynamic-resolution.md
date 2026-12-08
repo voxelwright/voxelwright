@@ -1,6 +1,6 @@
 # Dynamic resolution: how shipped engines govern it, and ours
 
-Version 1, 2026-12-05 (#704, Gate 2 lane 2P); the TSR floor, Gate 3 lane P1. Read before changing `engine/page/res-governor.ts`, its wiring in
+Version 2, 2026-12-08 (#941: the clock's gain and the held rate); version 1, 2026-12-05 (#704, Gate 2 lane 2P); the TSR floor, Gate 3 lane P1. Read before changing `engine/page/res-governor.ts`, its wiring in
 `features/pacing.ts` and `main.ts`, or a tier's `minRenderScale`/`maxRenderScale`/`qualityRenderScale` (`bay.ts`).
 Every line cites what was opened. *(recall)* marks what was not re-read; use it as direction, never as a constant.
 
@@ -59,8 +59,17 @@ around a target frame rate [CP-1.2].
 | Quality steps at the minimum | 1. froxel fog refreshed every other frame; 2. GI cascades re-traced over 16 frames, not 8; 3. sun shadow tiles get half their share. Restored in reverse when the step's measured saving fits with the scale 0.1 above the minimum, after 240 frames | HDRP's volumetrics first; DF's Spider-Man fewer dynamic shadows; each step is a dispatch or uniform change, so none compiles a pipeline mid-race |
 | The player's control | one Dynamic resolution switch; the Frame rate bank (30, 60, Max) is its target | Nixxes: DRS with a target frame rate |
 
-Not done: a learned headroom for untimed passes (the aim is fixed); mip bias for the render ratio; quality steps
-below 0.5 for the GI and ReSTIR resolution (they would compile pipeline variants).
+| Clock gain (#941) | a frame takes `clockGain` times what the clock says; learned after 20 frames in which the model says the frame fits and over 25% of intervals (or 10% of the slow share) are late and the main thread is not why; it only rises on late frames, and calm stretches ease it 5% per 240 frames to no less than 90% of what was learned | ours. Measured 2026-12-08 on an M1 Pro (Chrome, Metal) at Medium: the clock read 2.6 + 9.4 s² ms where the time between frames at a pinned scale was 17 + 25 s² ms, and the governor sat at 0.5 to 0.625 with nothing shed at a median 30 fps |
+| What a frame takes, from intervals | drawing every refresh: the mean interval (a browser keeps a frame in flight behind the GPU, so 22 ms comes as 16.7 and 33.3); under a lock of two refreshes or more: the mean less half a refresh (a late frame restarts the pacer's schedule, so intervals are the cost rounded up); never less than the frame missed | Intel: vsynced intervals say "late", not "how much"; so they are used only where late |
+| A late frame | over the frame by `lateFactor`'s quarter or by half a refresh, whichever is less (a fifth refresh in a lock of four is late); one the main thread held is in the slow share only | ours |
+| Held rate (#941) | at the floor with every step shed (or CPU-bound, at twice the dwell) and still late for 2.5 s: lock to the fewest whole refreshes whose frame, times 0.92, covers what a frame takes, down to 15 a second; the model is set by that measurement; the budget is then the held frame | owner's rule: uneven frames are stutter where a steady lower rate is fine. In that M1 Pro chase 689 of 990 gaps were 33.3 ms, 243 were 25 and 28 were 16.7 |
+| Back to a faster rate | 30 s on time with the cost at the floor inside 80% of the faster aim and the thread at half of it; a try that fails within a minute doubles the wait (to 32 times) | HDRP's slower rises, taken further: a rate that flaps is worse than either rate |
+
+Not done: mip bias for the render ratio; quality steps below 0.5 for the GI and ReSTIR resolution (they would compile
+pipeline variants); a hold in Quality mode (its locked 30 is not lowered); a way for the gain to come down past 90%
+of what was learned without late frames (there is no signal of room under a lock: a vsynced interval says "on time",
+not "by how much"); the true shape of the untimed cost (the M1 Pro's is 14 ms + 16 s² ms, neither a fixed sum nor a
+ratio, so the gain learned at one scale is 10 to 25% off at another and is set again where the rate is held).
 
 ## Sources
 
