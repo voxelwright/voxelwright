@@ -6,7 +6,8 @@
 //
 //   node test/play-gate.mjs [--profile desktop-ultrawide|desktop|phone] [--prefs auto|min|med|high|ultra]
 //                           [--url https://voxels.world/ | --dist <folder> [--built | --code <engine folder>]]
-//                           [--seconds 30] [--stand] [--seed 1] [--wait 600] [--json file] [--headed]
+//                           [--seconds 30] [--stand] [--seed 1] [--wait 600] [--json file] [--headed] [--trace [folder]]
+//                           [--ablate [part,part,...]] [--chrome-trace file]
 //
 //   --profile  the window: `desktop-ultrawide` is the owner's (3384 x 1289 at 1), `desktop` 1920 x 1080, `phone` an
 //              iPhone's (440 x 755 at 3, touch)
@@ -15,14 +16,25 @@
 //   --url      a deployed site (what players have now); otherwise this checkout's page (or `--code`'s) over a built
 //              folder (`--dist`, ENGINE_SF_DIST or dist-sf), or with `--built` that folder as it was built
 //   --stand    no chase: the page stands where it lands for `--seconds` (what the place itself costs)
+//   --ablate   after the verdict, in the scene the chase ended in: each part of the frame left out in turn
+//              (`engine.off`, or the names given) and each render scale pinned in turn, with the time between frames
+//              read for each. Where the GPU is what holds the frame, that time is the frame's whole cost on the GPU
+//              (the page's own GPU clock times only some passes, and on Apple GPUs reads low), so the difference is
+//              what the part costs. A minute or two more; it changes no verdict.
+//   --trace    why, not only whether: Chrome's samples of the page's thread laid over the run's frames
+//              (test/play-trace.mjs), so the late frames have the functions that held them by name and line, and
+//              `play.cpuprofile` is kept in the folder (DevTools opens it). The profiler costs frame time: a traced
+//              run says where the time goes, and a claim that play is smooth cites a run without it.
 //
 // Nothing here is relative to the machine: a GPU too slow for the tier the page chose is the page's fault (its tier,
 // its governor), and the verdict names which. What does void a run is another check drawing on the same GPU: then it
 // exits 2 and says who, and proves nothing either way. Exit 3: the page crashed or could not be played, nothing judged.
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './kit.mjs'
 import { judgePlay, sayVerdict } from './play-verdict.mjs'
+import { attribute, markScript, sayTrace, startTrace } from './play-trace.mjs'
 
 export const PROFILES = {
   'desktop-ultrawide': { viewport: { width: 3384, height: 1289 }, deviceScaleFactor: 1 },
@@ -33,6 +45,17 @@ const TIERS = ['min', 'med', 'high', 'ultra']
 
 const profileName = arg('profile', 'desktop-ultrawide'), prefs = arg('prefs', 'auto')
 const seconds = Number(arg('seconds', '30')), seed = Number(arg('seed', '1')), stand = has('stand')
+const tracing = has('trace'), traceGiven = arg('trace', '')
+const traceDir = tracing ? resolve(!traceGiven || traceGiven.startsWith('--') ? join(tmpdir(), 'voxelwright-play-trace') : traceGiven) : null
+// Every process's own trace (the GPU process, the compositor), for when the page's thread was waiting: `--chrome-trace file`.
+const chromeTrace = arg('chrome-trace', '') ? resolve(arg('chrome-trace', '')) : null
+const CHROME_TRACE = ['toplevel', 'gpu', 'viz', 'cc', 'benchmark', 'latencyInfo', 'blink', 'disabled-by-default-gpu.dawn', 'disabled-by-default-gpu.service', 'disabled-by-default-gpu.debug']
+/** `--ablate`: the parts `engine.off` leaves out (scripts/frame-ledger.mjs `PARTS`, and the overlays a chase has). */
+const ABLATE = ['shade', 'refl', 'gi', 'restir', 'taa', 'froxelFog', 'far', 'lights', 'clusterLights', 'skyLut', 'dynShadows', 'sun', 'volClouds', 'pieces', 'hero', 'wheels', 'people', 'signs', 'carplay', 'water', 'grass', 'puffs', 'glow', 'postfx', 'envProbe', 'catenary', 'shedAll']
+const SCALES = [1, 0.8, 0.65, 0.5, 0.35]
+const ablating = has('ablate'), ablateNames = ablating && arg('ablate', '') ? arg('ablate', '').split(',').filter(Boolean) : ABLATE
+/** The laps of the page's thread kept for every frame (`engine.laps`), in this order. */
+const LAPS = ['steer', 'fallOn', 'street', 'update', 'spoil', 'step', 'tend', 'draw', 'present']
 if (!PROFILES[profileName]) { console.error(`--profile is one of ${Object.keys(PROFILES).join(', ')}`); process.exit(1) }
 if (prefs !== 'auto' && !TIERS.includes(prefs)) { console.error(`--prefs is auto or one of ${TIERS.join(', ')}`); process.exit(1) }
 
@@ -74,11 +97,61 @@ if (prefs !== 'auto') {
   }, prefs)
 }
 // Every frame, from before the page's own code: its gap, and once a second what the page says of itself.
-await context.addInitScript(() => {
-  const G = (globalThis.__play = { on: false, gaps: [], samples: [], stalls: [], lapMost: {}, gpuSum: 0, gpuN: 0, lastSample: 0 })
+await context.addInitScript(markScript)
+await context.addInitScript((LAPS) => {
+  // Every frame's start on the page's clock and its laps, in arrays made once: nothing is allocated as frames pass.
+  const CAP = 40_000
+  const G = (globalThis.__play = { on: false, gaps: [], samples: [], stalls: [], lapMost: {}, gpuSum: 0, gpuN: 0, lastSample: 0, n: 0, ticks: new Float64Array(CAP), laps: new Float32Array(CAP * LAPS.length), calls: {} })
+  // The browser's own calls that can hold the page's thread (an upload that reads back from the GPU, a pipeline
+  // compiled where it is made, a layout forced), each timed where it is called: how often, how long in all, and the
+  // longest one. It needs no profiler, so it says the same of a deployed, bundled page and of a phone's. Two clock
+  // reads a call: under a microsecond, on calls made a few hundred times a frame at most.
+  const hold = (label, proto, names) => {
+    if (!proto) return
+    for (const name of names) {
+      const made = proto[name]
+      if (typeof made !== 'function') continue
+      const row = (G.calls[`${label}.${name}`] = { n: 0, ms: 0, worst: 0 })
+      proto[name] = function () {
+        if (!G.on) return made.apply(this, arguments)
+        const t = performance.now()
+        try { return made.apply(this, arguments) } finally {
+          const d = performance.now() - t
+          row.n++; row.ms += d
+          if (d > row.worst) {
+            row.worst = d
+            // The longest one, if it is long: who called it (this wrapper is still on their stack) and with what.
+            if (d >= 8) {
+              const a0 = arguments[0], a2 = arguments[2]
+              row.what = [a0?.label ?? a0?.texture?.label ?? a0?.source?.constructor?.name, typeof arguments[4] === 'number' ? `${arguments[4]} of` : null, a2?.byteLength !== undefined ? `${a2.byteLength} bytes` : null].filter(Boolean).join(' ')
+              row.from = String(new Error().stack).split('\n').slice(2, 6).map((l) => l.trim().replace(/^at /, '').replace(/https?:\/\/[^/]+\//, '')).join(' < ')
+            }
+          }
+        }
+      }
+    }
+  }
+  const g = globalThis
+  hold('queue', g.GPUQueue?.prototype, ['copyExternalImageToTexture', 'writeBuffer', 'writeTexture', 'submit'])
+  hold('device', g.GPUDevice?.prototype, ['createShaderModule', 'createRenderPipeline', 'createComputePipeline', 'createTexture', 'createBuffer', 'createBindGroup'])
+  hold('canvas', g.GPUCanvasContext?.prototype, ['getCurrentTexture', 'configure'])
+  hold('encoder', g.GPUCommandEncoder?.prototype, ['finish'])
+  for (const [label, C] of [['2d', g.CanvasRenderingContext2D], ['2d', g.OffscreenCanvasRenderingContext2D]]) hold(label, C?.prototype, ['drawImage', 'getImageData', 'putImageData', 'measureText', 'fillText'])
+  hold('layout', g.Element?.prototype, ['getBoundingClientRect', 'getClientRects'])
+  hold('storage', g.Storage?.prototype, ['setItem', 'getItem', 'removeItem'])
+  hold('worker', g.Worker?.prototype, ['postMessage'])
+  hold('json', g.JSON, ['parse', 'stringify'])
+  hold('text', g.TextDecoder?.prototype, ['decode'])
+  hold('page', g, ['structuredClone', 'getComputedStyle'])
   let last = 0
   const tick = (now) => {
     const e = globalThis.engine
+    if (G.on && e && G.n < CAP) {
+      // (The laps read at a frame's start are those of the frame before it.)
+      const laps = e.laps ?? {}, at = G.n * LAPS.length
+      for (let i = 0; i < LAPS.length; i++) G.laps[at + i] = laps[LAPS[i]] ?? 0
+      G.ticks[G.n++] = performance.now()
+    }
     if (G.on && last && e) {
       const gap = now - last
       G.gaps.push(gap)
@@ -97,7 +170,7 @@ await context.addInitScript(() => {
     requestAnimationFrame(tick)
   }
   requestAnimationFrame(tick)
-})
+}, LAPS)
 const page = await context.newPage()
 const pageErrors = []
 page.on('pageerror', (e) => { pageErrors.push(e.message.slice(0, 200)); console.log(`  page error: ${e.message.slice(0, 200)}`) })
@@ -121,7 +194,7 @@ try {
   console.log(`in the city in ${Math.round((Date.now() - t0) / 100) / 10} s (${site.commit ?? 'this checkout'}): ${JSON.stringify(device)}`)
   if (prefs !== 'auto' && device.preset !== prefs) throw new Error(`the page runs ${device.preset}, not the ${prefs} it was given: the saved setting was not read`)
 
-  let chase = null
+  let chase = null, trace = null
   if (!stand) {
     const { NIGHT_CHASE_WAYPOINTS, runHighSpeedDriveBeat, setupScenario } = await import('./scenarios.mjs')
     const setup = await setupScenario(page, 'night-police-chase', { seed, inject: Boolean(url) || has('built') || resolve(arg('code', here)) !== resolve(here) })
@@ -137,13 +210,19 @@ try {
       return Math.round(took * 10) / 10
     })
     console.log(`the driver's first look at the roads took ${warmMs} ms (before the window)`)
+    if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
+    if (tracing) trace = await startTrace(context, page)
     await page.evaluate(() => { globalThis.__play.on = true; globalThis.__play.lastSample = performance.now() })
     chase = await runHighSpeedDriveBeat(page, { durationSec: seconds, seed: setup.seed, waypoints: NIGHT_CHASE_WAYPOINTS, targetKmh: 165, weave: true })
   } else {
+    if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
+    if (tracing) trace = await startTrace(context, page)
     await page.evaluate(() => { globalThis.__play.on = true; globalThis.__play.lastSample = performance.now() })
     await page.waitForTimeout(seconds * 1000)
   }
-  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { gaps: G.gaps, samples: G.samples, stalls: G.stalls, told: globalThis.engine.recorder?.summary?.() ?? null, governor: globalThis.engine.governor ?? null } })
+  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { gaps: G.gaps, samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, governor: globalThis.engine.governor ?? null } })
+  const traced = trace ? await trace.stop() : null
+  if (chromeTrace) { mkdirSync(dirname(chromeTrace), { recursive: true }); writeFileSync(chromeTrace, await browser.stopTracing()); console.log(`kept ${chromeTrace}`) }
   const peersAtEnd = peers()
 
   const sorted = [...got.gaps].sort((a, b) => a - b)
@@ -160,10 +239,72 @@ try {
   const verdict = judgePlay({ summary, targetFps: device.targetFps ?? 60, samples: got.samples, stalls: got.stalls })
   const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}, ${stand ? 'standing' : 'night chase'}`
   console.log(`\n${sayVerdict(verdict, label)}`)
+  // Each lap over the run's frames: the usual frame, the slow one in twenty, and the worst.
+  const lapRows = LAPS.map((name, i) => {
+    const xs = []
+    for (let f = 0; f * LAPS.length < got.laps.length; f++) xs.push(got.laps[f * LAPS.length + i])
+    xs.sort((a, b) => a - b)
+    const q = (p) => xs[Math.min(xs.length - 1, Math.floor(xs.length * p))] ?? 0
+    return { name, p50: r1(q(0.5)), p95: r1(q(0.95)), worst: r1(xs.at(-1) ?? 0) }
+  })
+  console.log(`  the thread's laps, usual / slow one in twenty / worst (ms): ${lapRows.filter((x) => x.worst >= 1).map((x) => `${x.name} ${x.p50}/${x.p95}/${x.worst}`).join(' · ')}`)
+  // The browser's calls that held the thread: any that took a quarter of a frame in one call, or a millisecond a frame in all.
+  const frameMs = 1000 / (device.targetFps ?? 60)
+  const calls = Object.entries(got.calls ?? {}).map(([name, c]) => ({ name, n: c.n, ms: r1(c.ms), worst: r1(c.worst), aFrame: r1(c.ms / Math.max(1, got.gaps.length)), what: c.what, from: c.from })).filter((c) => c.n > 0).sort((a, b) => b.worst - a.worst)
+  const callsMade = calls.reduce((n, c) => n + c.n, 0)
+  const held = calls.filter((c) => c.worst >= frameMs / 4 || c.aFrame >= 1)
+  console.log(`  the browser's calls that held the thread (${Math.round(callsMade / Math.max(1, got.gaps.length))} timed a frame): ${held.length ? held.map((c) => `${c.name} ${c.worst} ms at worst, ${c.aFrame} ms a frame over ${c.n}`).join(' · ') : `none over ${r1(frameMs / 4)} ms`}`)
+  for (const c of held) if (c.from) console.log(`    ${c.name}'s longest${c.what ? ` (${c.what})` : ''}: ${c.from}`)
   if (chase) console.log(`  the chase: ${JSON.stringify({ distM: chase.distM, maxKmh: chase.maxKmh, avgKmh: chase.avgKmh, unsticks: chase.unsticks, driverMs: chase.driverMs, driverWorstMs: chase.driverWorstMs })}`)
   if (got.told) console.log(`  the recorder's own summary of the whole session: median ${got.told.fpsP50} fps, slow frames ${got.told.fpsP95} fps, ${got.told.stalls} stalls, worst ${got.told.worstGapMs} ms, anomalies ${JSON.stringify(got.told.anomaliesByKind ?? {})}`)
   const contended = [...new Set([...peersAtStart, ...peersAtEnd])]
-  const out = { profile: profileName, prefs, stand, seconds, seed, site: url || site.commit, device, summary, verdict, governor: got.governor, recorder: got.told, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
+  let attribution = null
+  if (traced) {
+    const budgetMs = 1000 / (device.targetFps ?? 60)
+    attribution = attribute({ profile: traced.profile, marks: traced.marks, ticks: got.ticks, budgetMs })
+    console.log(`\n${sayTrace(attribution, { budgetMs })}`)
+    mkdirSync(traceDir, { recursive: true })
+    writeFileSync(join(traceDir, 'play.cpuprofile'), JSON.stringify(traced.profile))
+    writeFileSync(join(traceDir, 'frames.json'), JSON.stringify({ laps: LAPS, ticks: got.ticks, lapRows: got.laps, marks: traced.marks }))
+    console.log(`  kept ${join(traceDir, 'play.cpuprofile')} (DevTools, Performance, Load profile) and frames.json`)
+  }
+  let ablation = null
+  if (ablating) {
+    // In one page, one after another: the scene as it stands (again between every four parts, since the scene and
+    // the GPU drift), then without a part. The governor is held where it stood so only the part changes.
+    ablation = await page.evaluate(async ({ names, scales }) => {
+      const e = globalThis.engine, raf = () => new Promise((r) => requestAnimationFrame(r))
+      const read = async (settleMs = 500, ms = 2200) => {
+        const until = performance.now() + settleMs
+        while (performance.now() < until) await raf()
+        const t0 = await raf(); let n = 0, last = t0
+        while (last - t0 < ms) { last = await raf(); n++ }
+        return (last - t0) / n
+      }
+      const scaleWas = e.scale, r2 = (n) => Math.round(n * 100) / 100
+      e.scale = scaleWas // pinned: the governor stops driving it
+      const parts = [], bases = []
+      let base = await read(800)
+      bases.push(base)
+      for (let i = 0; i < names.length; i++) {
+        if (i && i % 4 === 0) { base = await read(); bases.push(base) }
+        e.off.add(names[i])
+        const without = await read()
+        e.off.delete(names[i])
+        parts.push({ part: names[i], ms: r2(without), saves: r2(base - without) })
+      }
+      const atScale = []
+      for (const s of scales) { e.scale = s; atScale.push({ scale: s, ms: r2(await read(700)) }) }
+      e.scale = scaleWas
+      return { scale: scaleWas, baseMs: bases.map(r2), parts, atScale, gpuClockMs: r2(e.gpuMs ?? 0) }
+    }, { names: ablateNames, scales: SCALES })
+    const b = ablation.baseMs
+    console.log(`\nablation at scale ${ablation.scale} (the time between frames, ms; the page's GPU clock says ${ablation.gpuClockMs}): as it stands ${Math.min(...b)} to ${Math.max(...b)} over ${b.length} readings`)
+    const noise = Math.max(...b) - Math.min(...b)
+    for (const x of [...ablation.parts].sort((p, q) => q.saves - p.saves)) console.log(`  ${String(x.saves).padStart(7)} ms saved without ${x.part.padEnd(14)} (${x.ms})${Math.abs(x.saves) <= noise ? '  within the readings\' spread' : ''}`)
+    console.log(`  by render scale: ${ablation.atScale.map((x) => `${x.scale}: ${x.ms}`).join(' · ')}`)
+  }
+  const out = { profile: profileName, prefs, stand, seconds, seed, site: url || site.commit, device, summary, verdict, laps: lapRows, calls, traced: tracing, attribution, ablation, governor: got.governor, recorder: got.told, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
   const json = arg('json', '')
   if (json) { mkdirSync(dirname(resolve(json)), { recursive: true }); writeFileSync(resolve(json), JSON.stringify(out, null, 1)) }
   // The chase's driver steers from the page's own thread (scenarios.mjs): if it ever held that thread, the check was
