@@ -1525,6 +1525,7 @@ async function main() {
   let delivery: DeliveryFeature | null = null
   let garagesFeat: GaragesFeature | null = null
   let policeFeat: PoliceFeature | null = null
+  let playerSiren: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null = null
   let raceTuner: RaceTunerFeature | null = null
   let racing: RacingFeature | null = null
   // The frame rate and motion blur (#659, features/pacing.ts) on the tier the hardware (or `?tier=`, or the saved
@@ -4695,6 +4696,11 @@ async function main() {
       drive: (v) => ears?.drive(v),
       event: (kind, force, powertrain) => ears?.carEvent(kind, force, powertrain),
       horn: (on, powertrain) => ears?.horn(on, powertrain),
+      siren: (info) => {
+        playerSiren = info
+        if (info) ears?.policeSiren(info)
+        else ears?.policeSiren(null)
+      },
       radio: (action) => { if (action === 'cycle') ears?.radio.cycle(1); else if (action === 'next') void ears?.radio.nextTrack(); else if (action === 'prev') void ears?.radio.prevTrack(); else if (action === 'open') openRadioPicker(); else ears?.radio.setDriving(action === 'enter') },
     },
   })
@@ -7785,7 +7791,7 @@ async function main() {
           ears?.combat.policeShotsFired({ at, after: 0.25 })
         },
         onSiren: (info) => {
-          ears?.policeSiren(info)
+          ears?.policeSiren(playerSiren ?? info)
         },
         onRelease: (kind) => {
           if (alive.riding) alive.mount(null)
