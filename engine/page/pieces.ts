@@ -2103,6 +2103,67 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     // bound earlier in the same encoder (e.g. `castShadows` before `prepare`) is never destroyed before submit (#544).
     else queueMicrotask(() => deferDestroy(held.faces))
   }
+  /** A refit's faces on their way to the GPU: sorted when its turn comes, then written a slab a frame to a buffer nothing draws yet. */
+  interface Refitting {
+    piece: Held
+    /** What the piece was drawing when asked: the swap is made only if it still is. */
+    from: Shared
+    faces: Uint32Array<ArrayBuffer>
+    smooth: Uint32Array<ArrayBuffer> | undefined
+    sorted: Uint32Array<ArrayBuffer> | null
+    buffer: GPUBuffer | null
+    /** Bytes written so far. */
+    at: number
+    count: number
+    glass: number
+    hasLamp: boolean
+  }
+  const refitting: Refitting[] = []
+  /** Bytes of refitted faces written to the GPU a frame, all pieces together: 2 MB in one call held the page 40 to 48 ms on a busy GPU. */
+  const REFIT_BYTES_PER_FRAME = DEVICE === 'phone' ? 49_152 : 196_608
+  const dropRefit = (r: Refitting) => {
+    const buffer = r.buffer
+    if (buffer) queueMicrotask(() => deferDestroy(buffer))
+    if (r.sorted) releaseBuffer(r.sorted.buffer)
+    r.buffer = null; r.sorted = null
+  }
+  const cancelRefit = (piece: Held) => {
+    const i = refitting.findIndex((r) => r.piece === piece)
+    if (i < 0) return
+    dropRefit(refitting[i])
+    refitting.splice(i, 1)
+  }
+  /** Sorts the next refit's faces (one a frame), writes up to the frame's bytes of them, and swaps in each that is whole. */
+  const pumpRefits = () => {
+    let budget = REFIT_BYTES_PER_FRAME
+    let sortedNow = false
+    while (budget > 0 && refitting.length) {
+      const r = refitting[0]
+      if (!live.has(r.piece) || r.piece.held !== r.from) { refitting.shift(); dropRefit(r); continue }
+      if (!r.sorted) {
+        if (sortedNow) break
+        sortedNow = true
+        const res = sortFaces({ ...r.piece.born, faces: r.faces, smooth: r.smooth }, undefined, [])
+        r.sorted = res.sorted; r.count = res.count; r.glass = res.glass; r.hasLamp = res.hasLamp
+        r.buffer = device.createBuffer({ label: 'piece faces', size: Math.max(24, res.sorted.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+      }
+      const left = r.sorted.byteLength - r.at
+      const n = Math.min(left, budget)
+      if (n > 0) {
+        device.queue.writeBuffer(r.buffer!, r.at, r.sorted, r.at >>> 2, n >>> 2)
+        r.at += n; budget -= n
+      }
+      if (r.at < r.sorted.byteLength) break
+      refitting.shift()
+      const piece = r.piece
+      release(piece.held)
+      piece.held = { faces: r.buffer!, first: 0, count: r.count, glass: r.glass, hasLamp: r.hasLamp, users: 1 }
+      piece.faces = piece.held.faces; piece.first = 0; piece.count = r.count; piece.glass = r.glass; piece.hasLamp = r.hasLamp
+      piece.hasPrev = false
+      releaseBuffer(r.sorted.buffer)
+      r.sorted = null; r.buffer = null
+    }
+  }
   const releaseBent = (piece: Held) => {
     const bent = piece.bent
     if (!bent) return
@@ -2318,6 +2379,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
             last.slot = piece.slot
           }
           piece.slot = -1
+          cancelRefit(piece)
           releaseWornHero(piece.hero)
           piece.hero = undefined
           piece.skin = undefined
@@ -2337,13 +2399,13 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     refit(p, faces, smooth) {
       const piece = p as Held
       if (!live.has(piece) || piece.held.users !== 1 || common.get(piece.born.faces) === piece.held) return
-      release(piece.held)
       if (piece.bent) releaseBent(piece)
       piece.born.faces = faces
       piece.born.smooth = smooth
-      piece.held = { ...upload(piece.born, undefined, [], false), users: 1 }
-      piece.faces = piece.held.faces; piece.first = piece.held.first; piece.count = piece.held.count; piece.glass = piece.held.glass; piece.hasLamp = piece.held.hasLamp
-      piece.hasPrev = false
+      // The new faces are sorted and written to a buffer of their own a slab a frame (`pumpRefits`, #958); the old
+      // ones keep drawing until the last byte is there. A car's smooth faces are 2 MB, which one call held for 48 ms.
+      cancelRefit(piece)
+      refitting.push({ piece, from: piece.held, faces, smooth, sorted: null, buffer: null, at: 0, count: 0, glass: 0, hasLamp: false })
     },
     cull(encoder, to, view) {
       if (!culler || !liveList.length) {
@@ -2407,6 +2469,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     warm,
     prepare(to, view, sun, mirrors = true, encoder, minYCells, temporal, advanceHistory = true) {
       const t0 = performance.now()
+      pumpRefits()
       const n = liveList.length
       if (!n || !pipeline || !pipelineVel || !piecesMod || !nearest || !tint || !glint || !nearestVel || !tintVel || !glintVel) {
         visibleCount = 0
