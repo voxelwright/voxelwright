@@ -6,7 +6,6 @@ export const fleetModels = {
   "suv": "Richter K3",
   "steiner": "Steiner 990 Turbo",
   "pious": "Kensho Pious",
-  "rove": "Kensho Rove",
   "polygon": "Marconi Polygon",
   "furia": "Toro Furia",
   "adler": "Adler V8 GT",
@@ -14,4 +13,4 @@ export const fleetModels = {
   "turbo": "Apex Courier RS"
 } as const
 /** The fleet's mesh cars (#584): summoned from the release's cars folder, where their mesh files are. */
-export const meshFleet: readonly string[] = ["patrol","suv","steiner","pious","rove","polygon","furia","adler"]
+export const meshFleet: readonly string[] = ["patrol","suv","steiner","pious","polygon","furia","adler"]
