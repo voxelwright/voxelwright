@@ -1202,13 +1202,24 @@ export async function createFroxelFog(
   if (defaultComposite) compositePipelines.set('rgba16float', defaultComposite)
   if (rg11Composite) compositePipelines.set('rg11b10ufloat', rg11Composite)
 
-  const getCompositePipeline = (format: GPUTextureFormat): GPURenderPipeline => {
-    let pipe = compositePipelines.get(format)
-    if (!pipe) {
-      pipe = device.createRenderPipeline(compositeDesc(format))
-      compositePipelines.set(format, pipe)
+  let destroyed = false
+  const compositeWarming = new Map<GPUTextureFormat, Promise<void>>()
+  const getCompositePipeline = (format: GPUTextureFormat): GPURenderPipeline | null => {
+    const pipe = compositePipelines.get(format)
+    if (pipe) return pipe
+    if (typeof device.createRenderPipelineAsync === 'function') {
+      if (!compositeWarming.has(format)) {
+        const p = device.createRenderPipelineAsync(compositeDesc(format)).then(
+          (compiled) => { if (!destroyed && !compositePipelines.has(format)) compositePipelines.set(format, compiled) },
+          () => {},
+        ).finally(() => { compositeWarming.delete(format) })
+        compositeWarming.set(format, p)
+      }
+      return null
     }
-    return pipe
+    const syncPipe = device.createRenderPipeline(compositeDesc(format))
+    compositePipelines.set(format, syncPipe)
+    return syncPipe
   }
 
   const volumeUsage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC
@@ -1494,7 +1505,6 @@ export async function createFroxelFog(
   let frame = 0
   let activeLights = 0
   let activeWakes = 0
-  let destroyed = false
 
   const wgX = Math.ceil(width / 8)
   const wgY = Math.ceil(height / 8)
@@ -2056,6 +2066,7 @@ export async function createFroxelFog(
         })
       }
       const pipe = getCompositePipeline(params.format)
+      if (!pipe) return
       const renderPass = encoder.beginRenderPass({
         label: 'froxel-composite',
         colorAttachments: [{ view: params.target, loadOp: 'load', storeOp: 'store' }],
@@ -2107,6 +2118,7 @@ export async function createFroxelFog(
       fullViewport.destroy()
       edgeMask.destroy()
       compositePipelines.clear()
+      compositeWarming.clear()
       cachedCompositeBind = null
       cachedDepthView = null
       cachedFarDepthView = null

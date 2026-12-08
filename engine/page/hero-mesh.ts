@@ -3851,12 +3851,29 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       },
     }
   }
-  function pipe(kind: PassKind, format: GPUTextureFormat, mirrored: boolean, cap: boolean, debug: ShaderDebugView, sceneLighting: boolean, side: number, detailAtlas: boolean) {
+  const inBrowser = typeof requestAnimationFrame === 'function'
+  const pipeWarming = new Map<string, Promise<void>>()
+  function warmPipeDescriptor(key: string, desc: GPURenderPipelineDescriptor): Promise<void> {
+    if (dead || pipes.has(key)) return Promise.resolve()
+    const existing = pipeWarming.get(key)
+    if (existing) return existing
+    const p = device.createRenderPipelineAsync(desc).then(
+      (compiled) => { if (!dead && !pipes.has(key)) pipes.set(key, compiled) },
+      () => {},
+    ).finally(() => { pipeWarming.delete(key) })
+    pipeWarming.set(key, p)
+    return p
+  }
+  function pipe(kind: PassKind, format: GPUTextureFormat, mirrored: boolean, cap: boolean, debug: ShaderDebugView, sceneLighting: boolean, side: number, detailAtlas: boolean): GPURenderPipeline | null {
     const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, debug, sceneLighting, side, detailAtlas)
     let pipeline = pipes.get(key)
     if (pipeline) return pipeline
+    if (inBrowser && typeof device.createRenderPipelineAsync === 'function') {
+      void warmPipeDescriptor(key, desc)
+      return null
+    }
     pipeline = device.createRenderPipeline(desc)
-    pipes.set(key,pipeline)
+    pipes.set(key, pipeline)
     return pipeline
   }
   // Pre-compile scene-lighting pipeline variants sequentially (max 1 in-flight, paced across rAF + delay in browsers)
@@ -3864,7 +3881,6 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   // work queue for 7-8 seconds on iPhone when the first hero car loaded (#903).
   // Core beauty + glass + aux variants compile first; `loadSkin` awaits only `warmCoreReady` in browsers so street
   // cars appear immediately while secondary (`detailAtlas`, `cap`, `mirrored`) variants finish pacing in the background.
-  const inBrowser = typeof requestAnimationFrame === 'function'
   const ua = typeof navigator !== 'undefined' ? (navigator.userAgent ?? '') : ''
   const isWebKitBrowser = inBrowser && (/AppleWebKit/i.test(ua) && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(ua))
   const warmDelayMs = isWebKitBrowser ? 50 : inBrowser ? 16 : 0
@@ -3879,12 +3895,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     if (dead) return
     const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, 'beauty', true, side, detailAtlas)
     if (pipes.has(key)) return
-    try {
-      const compiled = await device.createRenderPipelineAsync(desc)
-      if (!dead && !pipes.has(key)) pipes.set(key, compiled)
-    } catch {
-      // Ignore prewarm failures; synchronous fallback in `pipe()` handles unsupported/mocked variants.
-    }
+    await warmPipeDescriptor(key, desc)
   }
   const coreVariants: readonly (readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean])[] = warmFormat
     ? [
@@ -4025,6 +4036,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     for (const slot of freeSlots) destroySlot(slot)
     freeSlots.length = 0
     pipes.clear()
+    pipeWarming.clear()
     history.clear()
     forgetCrashGrids(true)
     dummyOcc.destroy(); dummyHeat.destroy(); dummyScene.destroy(); dummyDetail.destroy(); dummyCrash.destroy()
@@ -4354,35 +4366,42 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
         requireFrame()
         if (!draws.length) return
         const format = kind === 'aux' || kind === 'probe' ? VIS_NORMAL_FORMAT : target.format
-        pass.setPipeline(pipe(kind,format,mirrored,false,debug,!!view.lighting,side,!!view.detailAtlas))
-        pass.setBindGroup(0,viewGroup)
-        for (const draw of draws) {
-          if (only && !only.has(draw.skin)) continue
-          if (glass && draw.opaqueGlass) continue
-          const paneCopy = scene ?? (kind === 'probe' ? paneCopies.get(draw.skin)?.get(side) : undefined)
-          if (glass && scene && kind !== 'probe') {
-            let copies = paneCopies.get(draw.skin)
-            if (!copies) { copies = new Map(); paneCopies.set(draw.skin,copies) }
-            copies.set(side,scene)
-          }
-          pass.setBindGroup(1,glass ? (paneCopy ? groupFor(draw.asset,paneCopy) : draw.glassGroup) : draw.opaqueGroup)
-          pass.setBindGroup(2,draw.objectGroup,[draw.offset])
-          pass.setVertexBuffer(0,draw.asset.vertex)
-          pass.setIndexBuffer(draw.asset.index,'uint16')
-          for (const [k,range] of draw.asset.draws.entries()) {
-            if ((range.layer === 1 && !draw.opaqueGlass) !== glass) continue
-            pass.setVertexBuffer(1,draw.asset.chart,k*16,16)
-            pass.drawIndexed(range.count,1,range.first)
+        const mainPipe = pipe(kind,format,mirrored,false,debug,!!view.lighting,side,!!view.detailAtlas)
+        if (mainPipe) {
+          pass.setPipeline(mainPipe)
+          pass.setBindGroup(0,viewGroup)
+          for (const draw of draws) {
+            if (only && !only.has(draw.skin)) continue
+            if (glass && draw.opaqueGlass) continue
+            const paneCopy = scene ?? (kind === 'probe' ? paneCopies.get(draw.skin)?.get(side) : undefined)
+            if (glass && scene && kind !== 'probe') {
+              let copies = paneCopies.get(draw.skin)
+              if (!copies) { copies = new Map(); paneCopies.set(draw.skin,copies) }
+              copies.set(side,scene)
+            }
+            pass.setBindGroup(1,glass ? (paneCopy ? groupFor(draw.asset,paneCopy) : draw.glassGroup) : draw.opaqueGroup)
+            pass.setBindGroup(2,draw.objectGroup,[draw.offset])
+            pass.setVertexBuffer(0,draw.asset.vertex)
+            pass.setIndexBuffer(draw.asset.index,'uint16')
+            for (const [k,range] of draw.asset.draws.entries()) {
+              if ((range.layer === 1 && !draw.opaqueGlass) !== glass) continue
+              pass.setVertexBuffer(1,draw.asset.chart,k*16,16)
+              pass.drawIndexed(range.count,1,range.first)
+            }
           }
         }
         if (!glass && draws.some(draw => draw.cap)) {
-          pass.setPipeline(pipe(kind,format,mirrored,true,debug,!!view.lighting,0,false))
-          for (const draw of draws) {
-            if (!draw.cap) continue
-            pass.setBindGroup(1,draw.opaqueGroup)
-            pass.setBindGroup(2,draw.objectGroup,[draw.offset])
-            pass.setVertexBuffer(0,draw.cap)
-            pass.draw(draw.cap.size/CAP_VERTEX_BYTES)
+          const capPipe = pipe(kind,format,mirrored,true,debug,!!view.lighting,0,false)
+          if (capPipe) {
+            pass.setPipeline(capPipe)
+            pass.setBindGroup(0,viewGroup)
+            for (const draw of draws) {
+              if (!draw.cap) continue
+              pass.setBindGroup(1,draw.opaqueGroup)
+              pass.setBindGroup(2,draw.objectGroup,[draw.offset])
+              pass.setVertexBuffer(0,draw.cap)
+              pass.draw(draw.cap.size/CAP_VERTEX_BYTES)
+            }
           }
         }
       }

@@ -1607,6 +1607,15 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     return false
   }))
 
+  const ensureLookAsync = (): LookState | null => {
+    if (lookState) return lookState
+    if (typeof device.createRenderPipelineAsync === 'function' && typeof device.createComputePipelineAsync === 'function') {
+      void warmLook()
+      return null
+    }
+    return ensureLookSync()
+  }
+
   const ensureLookComputeTargets = (ls: LookState, w: number, h: number, needMotion: boolean, needDof: boolean) => {
     const rw = Math.max(1, w)
     const rh = Math.max(1, h)
@@ -1654,7 +1663,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     const wantAlbedoBloom = Boolean(look?.buffers?.surfaceAux && look.albedoPreserveBloom !== false)
     const anyLookPass = wantMotion || wantDof || wantLookComposite || wantAlbedoBloom
 
-    const ls = anyLookPass ? ensureLookSync() : null
+    const ls = anyLookPass ? ensureLookAsync() : null
     const buffers = look?.buffers ?? null
     const effDepth = buffers?.depth ?? depth ?? null
     const srcW = from.size[0], srcH = from.size[1]
