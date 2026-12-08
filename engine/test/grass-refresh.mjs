@@ -72,9 +72,15 @@ check(Math.max(...jumped) <= REBUILD_ROWS * PATCH_TEXELS, `a jump over the patch
 check(grass.stats.grassTexels === ALL, `and the new place is all grass once it is done (${grass.stats.grassTexels})`)
 check(frames(grass, far, 1)[0] === 0, 'and then nothing is asked')
 
+// A shorter jump (an unstick: 20 m, 40 texels): the strips that come in are not all asked for on the frame either.
+const near = [far[0] + 200, 200, far[2]]
+const hopped = frames(grass, near, 12)
+check(Math.max(...hopped) <= REBUILD_ROWS * PATCH_TEXELS, `a 20 m hop asks about at most ${REBUILD_ROWS * PATCH_TEXELS} texels a frame (the most was ${Math.max(...hopped)}; it was ${40 * PATCH_TEXELS} on one frame)`)
+check(grass.stats.grassTexels === ALL, `and the patch is all grass again after it (${grass.stats.grassTexels})`)
+
 // Driving: a car at 160 km/h moves 0.74 m a frame, 1.5 texels: a strip a frame, not a refresh.
 let driven = 0, worst = 0
-for (let i = 0; i < 120; i++) { calls = 0; grass.update([far[0] + i * 7.4, 200, far[2]], ground, { dt: 1 / 60 }); driven += calls; worst = Math.max(worst, calls) }
+for (let i = 0; i < 120; i++) { calls = 0; grass.update([near[0] + i * 7.4, 200, near[2]], ground, { dt: 1 / 60 }); driven += calls; worst = Math.max(worst, calls) }
 check(worst <= 3 * PATCH_TEXELS, `driving at 160 km/h samples a strip a frame (${worst} texels at most)`)
 
 if (failures.length) { console.log(`\n${failures.length} failed`); process.exit(1) }

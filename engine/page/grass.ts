@@ -942,6 +942,24 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
     if (wasScorched) scorchedTexels--
   }
 
+  /** Leaves a texel that has just come into the patch out (no grass, no marks) until its row is re-sampled, without asking the ground. */
+  const forgetTexel = (tx: number, tz: number) => {
+    const idx = (tz & (PATCH_TEXELS - 1)) * PATCH_TEXELS + (tx & (PATCH_TEXELS - 1))
+    const m4 = idx * 4
+    if (maskCpu[m4] > 0) grassTexels--
+    if (maskCpu[m4 + 1] > 0) scorchedTexels--
+    heightCpu[idx] = -1e4
+    maskCpu[m4] = 0
+    maskCpu[m4 + 1] = 0
+    maskCpu[m4 + 2] = 0
+    maskCpu[m4 + 3] = 0
+  }
+
+  const enterTexel = (tx: number, tz: number, late: boolean, sampleGround: SampleGround) => {
+    if (late) forgetTexel(tx, tz)
+    else sampleTexel(tx, tz, sampleGround)
+  }
+
   /** Starts a refresh of the whole patch: the marks go now, the heights and grass are re-sampled `REBUILD_ROWS` rows an update. */
   const beginRebuild = (blank: boolean) => {
     grassTexels = 0
@@ -1079,15 +1097,17 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
             originTz = targetTz
             beginRebuild(true)
           } else {
-            // Incrementally resample only newly entered columns and rows in toroidal storage.
+            // Newly entered columns and rows in toroidal storage: sampled now when a few (driving), else left out until
+            // the rebuild reaches them (an unstick or a teleport moves the eye tens of texels at once).
+            const late = (Math.abs(shiftX) + Math.abs(shiftZ)) * PATCH_TEXELS > REBUILD_ROWS * PATCH_TEXELS
             if (shiftX > 0) {
               const startX = originTx + PATCH_TEXELS
               for (let tz = originTz; tz < originTz + PATCH_TEXELS; tz++) {
-                for (let tx = startX; tx < startX + shiftX; tx++) sampleTexel(tx, tz, sampleGround)
+                for (let tx = startX; tx < startX + shiftX; tx++) enterTexel(tx, tz, late, sampleGround)
               }
             } else if (shiftX < 0) {
               for (let tz = originTz; tz < originTz + PATCH_TEXELS; tz++) {
-                for (let tx = targetTx; tx < originTx; tx++) sampleTexel(tx, tz, sampleGround)
+                for (let tx = targetTx; tx < originTx; tx++) enterTexel(tx, tz, late, sampleGround)
               }
             }
             originTx = targetTx
@@ -1095,14 +1115,15 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
             if (shiftZ > 0) {
               const startZ = originTz + PATCH_TEXELS
               for (let tz = startZ; tz < startZ + shiftZ; tz++) {
-                for (let tx = originTx; tx < originTx + PATCH_TEXELS; tx++) sampleTexel(tx, tz, sampleGround)
+                for (let tx = originTx; tx < originTx + PATCH_TEXELS; tx++) enterTexel(tx, tz, late, sampleGround)
               }
             } else if (shiftZ < 0) {
               for (let tz = targetTz; tz < originTz; tz++) {
-                for (let tx = originTx; tx < originTx + PATCH_TEXELS; tx++) sampleTexel(tx, tz, sampleGround)
+                for (let tx = originTx; tx < originTx + PATCH_TEXELS; tx++) enterTexel(tx, tz, late, sampleGround)
               }
             }
             originTz = targetTz
+            if (late) { rebuildTz = originTz; rebuildNext = 0 }
           }
           heightDirty = true
           maskDirty = true
