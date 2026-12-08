@@ -954,3 +954,54 @@ fn what_a_resting_scene_costs() {
     let b = best.unwrap();
     eprintln!("least of three: coming to rest {:.4} ms a call (p95 {:.4}), all asleep {:.4} (p95 {:.4}), one car driven past {:.4} (p95 {:.4})", b[0], b[1], b[2], b[3], b[4], b[5]);
 }
+
+/// A living `figure` walking straight into a living vehicle's open side window/cabin is blocked outside its solid
+/// `Hull` OBB instead of passing through hollow 1-cell door/window openings.
+#[test]
+fn living_figure_cannot_walk_through_living_vehicle_cabin() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    // Vehicle with open side windows (x=14..34, y=9..14 at z=0 and z=21) and hollow interior.
+    let size = [48usize, 16, 22];
+    let mut cells = super::living::tests::shell(size, kind(STEEL, OWN));
+    let at = |x: usize, y: usize, z: usize| x + size[0] * (z + size[2] * y);
+    for y in 0..2 { for z in 0..size[2] { for x in 0..size[0] { cells[at(x, y, z)] = 0; } } }
+    for y in 4..14 { for x in 14..34 { for z in [0, size[2] - 1] { cells[at(x, y, z)] = 0; } } }
+    let veh = bodies.spawn(cells, size, low, false);
+    let mut numbers = vec![0.0, 0.88, 56.0, 420.0, 0.716, 0.0, 0.0, 0.0, 0.0, 0.0, 280.0];
+    for (x, z, reach, front) in [(38.56, 2.7, 5.94, true), (38.56, 19.3, 5.94, true), (9.62, 2.7, 7.09, false), (9.62, 19.3, 7.09, false)] {
+        numbers.extend([x, 3.88, z, reach, front as u32 as f32, 1.0]);
+    }
+    assert!(bodies.motor(veh, &numbers));
+    steps(&mut bodies, 180);
+
+    // Spawn a pedestrian directly beside the open side window (`z = low[2] + size[2] + 3`) and walk straight -Z into it.
+    let walker = person(&mut bodies, [low[0] + 22, low[1] + 2, low[2] + size[2] as i32 + 4], 45.0);
+    steps(&mut bodies, 60);
+    for _ in 0..180 {
+        bodies.walk(walker, -std::f32::consts::FRAC_PI_2, 1.0, 0.0, 0.0, false);
+        steps(&mut bodies, 1);
+        let car_b = the(&bodies, veh);
+        let p_b = the(&bodies, walker);
+        assert!(
+            !car_b.holds_place(p_b.pos),
+            "figure entered vehicle hull cabin at {:?} (car at {:?})",
+            p_b.pos,
+            car_b.pos
+        );
+    }
+    let car_z = spot(&bodies, veh)[2];
+    let p_z = spot(&bodies, walker)[2];
+    assert!(p_z > car_z + size[2] as f32 * 0.5, "figure walked through vehicle side: p_z={p_z:.2}, car_z={car_z:.2}");
+}
+
+/// With a living vehicle awake, `Bodies::advance` caps rigid-body substeps to `FEW_STEPS` (`5`) to prevent
+/// substep death spirals on frame hitches.
+#[test]
+fn vehicle_substep_cap_bounds_advance_catchup_to_few_steps() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let _veh = car(&mut bodies, low);
+    bodies.advance(0.1);
+    assert!(bodies.steps <= FEW_STEPS as u32 && bodies.steps <= 5, "expected <= 5 substeps, got {}", bodies.steps);
+}

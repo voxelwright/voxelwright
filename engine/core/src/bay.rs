@@ -4585,17 +4585,19 @@ impl Pack {
     /// a narrow wire across the cell width so a diagonal remains connected.
     fn fixture_spans(&self, x: i32, z: i32, size: i32) -> Vec<FixtureSpan> {
         let mut spans = Vec::new();
-        if size > 4 || self.fixtures_near.is_empty() { return spans; }
+        if size > 8 || self.fixtures_near.is_empty() { return spans; }
         let px = ((x-self.gx0)>>PATCH).clamp(0,self.pw-1);
         let pz = ((z-self.gz0)>>PATCH).clamp(0,self.pw-1);
         for &i in self.fixtures_near.get((pz * self.pw + px) as usize) {
             let r = self.fixtures[i as usize];
+            let cable = r[6] <= 3;
+            // Thin aerial cables stop at L2 (size <= 4); lamp masts/poles (r[6] > 3) stay visible through L3 (size = 8).
+            if size > 4 && cable { continue; }
             let (dx,dz) = ((r[3]-r[0]) as f32,(r[5]-r[2]) as f32);
             let middle = if size == 1 { 0.5 } else { 0.0 };
             let (ux,uz) = ((x-r[0]) as f32 + middle,(z-r[2]) as f32 + middle);
             let length = dx*dx+dz*dz;
             let t = if length > 0.0 { ((ux*dx+uz*dz)/length).clamp(0.0,1.0) } else { 0.0 };
-            let cable = r[6] <= 3;
             // Thin aerial cables (<= 3 cm radius) are rasterized into fine subcell blocks at L0..L2 (size <= 4):
             // 2.5 cm subcells at L0 (shift 2) and L1 (shift 3), and 5 cm subcells at L2 (shift 3), so overhead
             // trolley/utility wires continue down the street instead of vanishing at the L0 boundary (#154).
@@ -6930,12 +6932,13 @@ fn palm_column(
     let r_lim = reach * 1.16 + 2.0 + half_cell;
     if r2 <= r_lim * r_lim {
         if size >= 8 {
-            // Coarse LOD (>0.8 m): compact palm crown tuft anchored above crownshaft.
-            let r_coarse = reach * 0.68 + half_cell;
+            // Coarse LOD (>=0.8 m): widened palm crown (~0.92 * reach) with a stepped arch profile matching L2's canopy.
+            let r_coarse = reach * 0.92 + half_cell;
             if r2 <= r_coarse * r_coarse {
-                let lo = (head_y - 3).max(min_clear);
-                let hi = head_y + (bud_rise * 0.85).round() as i32;
-                let col = if measured_foliage(tint) { tint } else { colour(6, 6) };
+                let u = (r2.sqrt() / r_coarse.max(1.0)).clamp(0.0, 1.0);
+                let lo = (head_y - 2 - (bud_rise * 0.25 * u).round() as i32).max(min_clear);
+                let hi = (head_y + (bud_rise * (0.98 - 0.48 * u * u)).round() as i32).max(lo + size / 2);
+                let col = if measured_foliage(tint) { tint } else if u < 0.5 { colour(6, 5) } else { colour(6, 6) };
                 push_frond(lo, hi, col);
             }
         } else {
@@ -10366,7 +10369,7 @@ mod tests {
             assert!(matches!(whole, crate::tree::Whole::Tree(_)), "L{lod} sector with fine wires must encode to a tree");
         }
 
-        // L3 (k=3, 80 cm cells) omits aerial cables (fixture_spans stops at size <= 4).
+        // L3 (k=3, 80 cm cells) omits aerial cables (r[6] <= 3) while keeping lamp masts/poles (r[6] > 3).
         s.start(0, 0, 0, 3);
         make(&mut s);
         assert!(s.fine_of.is_empty(), "L3 must not emit fine cable blocks");
@@ -10380,6 +10383,32 @@ mod tests {
             assert!(s.cells.iter().all(|&k| material(k) != STEEL), "L{lod} without finer must not emit coarse solid cable beams");
         }
         clear();
+    }
+
+    #[test]
+    fn lamp_masts_emit_at_l3_and_palm_coarse_crown_widens_past_old_radius() {
+        let mut b = pack();
+        let mast: [i32; 8] = [120, 160, 120, 120, 265, 120, 12, kind(STEEL, grey(12)) as i32];
+        b.extend_from_slice(b"SFST");
+        b.extend_from_slice(&1u32.to_le_bytes());
+        for w in mast { b.extend_from_slice(&w.to_le_bytes()); }
+        let at = room(b.len());
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), at, b.len()) };
+        assert_eq!(load(), 1);
+        let spans_l3 = PACKS.with_borrow(|ps| ps[0].fixture_spans(120, 120, 8));
+        assert!(
+            spans_l3.iter().any(|s| s.low <= 180 && s.high >= 265 && material(s.rod[7] as Kind) == STEEL),
+            "fixture_spans at size=8 (L3) must emit lamp mast spans (count={})",
+            spans_l3.len()
+        );
+        clear();
+
+        // L3 palm crown at size=8 must cover ~0.92 * reach rather than popping down to 0.68 * reach.
+        let trunk = [100, 100, 240, 1 | TRUNK_PALM];
+        let reach = palm_reach(trunk, 100) as f32;
+        let outer_dx = (reach * 0.82).round() as i32;
+        let col = palm_column(trunk, 100, 100 + outer_dx, 100, 100, 8, false, colour(6, 5));
+        assert!(col.is_some_and(|pc| pc.frond_n > 0), "L3 palm_column at 0.82*reach ({outer_dx}) must still emit coarse crown fronds");
     }
 
     #[test]

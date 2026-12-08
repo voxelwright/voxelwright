@@ -1517,6 +1517,18 @@ pub extern "C" fn world_solid(x: i32, y: i32, z: i32) -> u32 {
     })
 }
 
+/// Fast single-call 3D DDA line-of-sight check between `(ax, ay, az)` and `(bx, by, bz)`.
+/// Returns `1` if clear (air, water, glass, foliage) and `0` if blocked by an opaque solid voxel.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_los(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) -> i32 {
+    INSTANCE.with_borrow_mut(|i| {
+        if i.last_focus_xz.is_none() && ax.is_finite() && az.is_finite() {
+            i.last_focus_xz = Some([ax.floor() as i32, az.floor() as i32]);
+        }
+        moving(i).ground.world_los([ax, ay, az], [bx, by, bz]) as i32
+    })
+}
+
 /// Samples a 3D strided grid of solidity flags (`0`/`1`) at `(ox + ix * step, oy + iy * step, oz + iz * step)`
 /// laid out as `ix + nx * (iz + nz * iy)`, returning the byte pointer (or null on invalid/empty bounds).
 #[unsafe(no_mangle)]
@@ -6457,6 +6469,24 @@ mod tests {
         assert_eq!(perception_media_add(80.5, sky_y, 1820.5, 12.0, 0.25, 0.25), 1);
         let smoky_vis = perception_sample_sight(60.5, sky_y, 1820.5, 100.5, sky_y, 1820.5, 1.0);
         assert!(smoky_vis < 0.25, "dense smoke+steam cloud must strongly attenuate visibility, got {smoky_vis}");
+
+        // Single-call world_los FFI export: clear across sky/glass, blocked by solid brick wall.
+        assert_eq!(world_los(60.5, sky_y + 10.0, 1820.5, 100.5, sky_y + 10.0, 1820.5), 1);
+        let wall_y = (sky_y + 10.0).floor() as i32;
+        let glass_runs = [80, 81, wall_y, 1820, kinds::kind(kinds::GLASS, kinds::OWN) as i32];
+        let mut glass_words = vec![1i32, 1i32];
+        glass_words.extend_from_slice(&glass_runs);
+        let room = edits_room(glass_words.len());
+        unsafe { std::ptr::copy_nonoverlapping(glass_words.as_ptr(), room, glass_words.len()) };
+        world_edit(-1);
+        assert_eq!(world_los(60.5, sky_y + 10.0, 1820.5, 100.5, sky_y + 10.0, 1820.5), 1);
+        let brick_runs = [90, 91, wall_y, 1820, kinds::kind(kinds::BRICK, kinds::OWN) as i32];
+        let mut brick_words = vec![1i32, 1i32];
+        brick_words.extend_from_slice(&brick_runs);
+        let room = edits_room(brick_words.len());
+        unsafe { std::ptr::copy_nonoverlapping(brick_words.as_ptr(), room, brick_words.len()) };
+        world_edit(-1);
+        assert_eq!(world_los(60.5, sky_y + 10.0, 1820.5, 100.5, sky_y + 10.0, 1820.5), 0);
 
         world_forget();
     }

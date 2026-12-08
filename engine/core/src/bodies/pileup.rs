@@ -487,3 +487,41 @@ fn what_a_pile_of_cars_costs() {
         }
     }
 }
+
+/// Deeply penetrated fast car whose center crossed the target's midpoint is pushed back out against its velocity,
+/// and crushed/offset hulls never pass through each other.
+#[test]
+fn crushed_and_deep_penetrated_cars_do_not_pass_through_each_other() {
+    let mut bodies = Bodies::new();
+    let low = plain(&mut bodies);
+    let striker = suv(&mut bodies, low);
+    let target = suv(&mut bodies, [low[0] + 150, low[1], low[2]]);
+    let stands = settle(&mut bodies, &[striker, target]);
+    // Crush striker's nose and offset vertically/laterally slightly, then send it past target's midpoint at 150 km/h.
+    {
+        let b = bodies.list.iter_mut().find(|b| b.id == striker).unwrap();
+        let h = b.live.as_mut().unwrap().hull.as_mut().unwrap();
+        h.crush_local([1.0, 0.0, 0.0], 8.0);
+    }
+    let pt = spot(&bodies, target);
+    // Place crushed striker past target's midpoint (`a.mid > b.mid`) at 150 km/h (+420 cells/s).
+    assert!(bodies.place(striker, [pt[0] + 8.0, stands + 1.0, pt[2]], [0.0, 0.0, 0.0, 1.0]));
+    speed(&mut bodies, striker, [420.0, 0.0, 0.0]);
+    bodies.out.clear();
+    bodies.advance(1.0 / 60.0);
+    let (v_striker, v_target) = (the(&bodies, striker).vel[0], the(&bodies, target).vel[0]);
+    assert!(
+        v_striker < 250.0 && v_target > 170.0,
+        "striker past midpoint must push BACK against +vel and transfer momentum to target (v_striker={v_striker:.1}, v_target={v_target:.1})"
+    );
+    for _ in 0..89 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    let gap_x = (spot(&bodies, striker)[0] - spot(&bodies, target)[0]).abs();
+    let deep = into(the(&bodies, striker), the(&bodies, target));
+    assert!(
+        gap_x < 30.0 && deep < 1.0,
+        "striker must not pass through target and cars must part cleanly (gap_x={gap_x:.1}, deep={deep:.2})"
+    );
+}
