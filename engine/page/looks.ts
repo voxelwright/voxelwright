@@ -962,9 +962,9 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   let bloomScale = select(u.strength, u.strength * 0.45, mode == 4u);
   exposed += bloom * bloomScale;
 
-  // Lens vignette in linear space (gentle in blueprint so drafting lines stay even across frame).
+  // Lens vignette in linear space (gentle across themes so night corners never crush).
   let d = outUv - 0.5;
-  let vigAmt = select(0.42, 0.16, mode == 4u);
+  let vigAmt = select(0.26, 0.14, mode == 4u);
   exposed *= max(0.0, 1.0 - dot(d, d) * vigAmt);
 
   // Tonemap linear HDR -> sRGB display space.
@@ -1129,8 +1129,9 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
     }
   }
 
-  // Realm tint + optional cinema letterbox bars.
-  var finalRgb = clamp(outCol * u.tint.rgb, vec3f(0.0), vec3f(1.0));
+  // Realm tint, 8-bit triangular dither (skipped on Retro 16-bit palette quantization), and cinema letterbox bars.
+  let dither = select(dither8Bit(in.pos.xy), 0.0, mode == 5u && pixelGrid > 0.5);
+  var finalRgb = clamp(outCol * u.tint.rgb + vec3f(dither), vec3f(0.0), vec3f(1.0));
   if (inBars) {
     finalRgb = vec3f(0.0);
   }

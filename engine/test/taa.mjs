@@ -1467,6 +1467,51 @@ struct DvOut {
     sMarch.destroy?.()
     world.destroy?.()
 
+    // ── Test 12: Quality (0.67x) & Native (1.0x) motion sharpness through the upgraded prepared TSR path ──
+    const runMotionPreset = async (rw, rh) => {
+      const taaP = await taaMod.createTaa(device, [OUT_W, OUT_H], { depthHistory: true, prepared: true })
+      let mCam = [0.0, 0.0]
+      let mBox = [0.34, 0.50]
+      let pCam = [0.0, 0.0]
+      let pBox = [0.34, 0.50]
+      const cStep = [0.0045, 0.0018]
+      const bStep = [0.0135, -0.0015]
+      for (let f = 0; f < 12; f++) {
+        if (f > 0) {
+          pCam = [mCam[0], mCam[1]]
+          pBox = [mBox[0], mBox[1]]
+          mCam = [mCam[0] + cStep[0], mCam[1] + cStep[1]]
+          mBox = [mBox[0] + bStep[0], mBox[1] + bStep[1]]
+        }
+        const j = taaMod.upscaleJitter(f, rw, OUT_W)
+        writeSceneUniforms(rw, rh, mCam, pCam, mBox, pBox, j)
+        const enc = device.createCommandEncoder()
+        encodeScene(enc, rw, rh)
+        if (f === 11) encodeBilin(enc)
+        taaP.resolve(enc, {
+          color: colorView,
+          depth: depthView,
+          velocity: velView,
+          renderSize: [rw, rh],
+          allocSize: [OUT_W, OUT_H],
+          outputSize: [OUT_W, OUT_H],
+          jitter: j,
+          reset: f === 0,
+          sharpness: 0.38,
+        })
+        device.queue.submit([enc.finish()])
+      }
+      const outPx = await readRgba16f(taaP.texture)
+      const bilPx = await readRgba16f(bilinTex)
+      const refPx = await renderRef(mCam, mBox)
+      const taaRmse = rmseTone(outPx, refPx)
+      const bilRmse = rmseTone(bilPx, refPx)
+      taaP.destroy()
+      return { taaRmse, bilRmse }
+    }
+    const qualMotion = await runMotionPreset(Math.round(OUT_W * 0.67), Math.round(OUT_H * 0.67))
+    const nativeMotion = await runMotionPreset(OUT_W, OUT_H)
+
     await device.queue.onSubmittedWorkDone()
 
     // Clean teardown
@@ -1543,6 +1588,7 @@ struct DvOut {
       test9: { demodBrickErr, noDemodBrickErr, maxSkyHaloErr, reactYesErr, reactNoErr },
       test10: { sparseRmse, denseMs: denseRes.medianMs, sparseMs: sparseRes.medianMs },
       test11: { prepParityRmse, prepNonFinite, prepPaths, prepCost },
+      test12: { qualMotion, nativeMotion },
       passGpuMs,
       faults: [...gpu.faults],
     }
@@ -1640,6 +1686,11 @@ struct DvOut {
     t11.prepCost === null
       ? 'Test 11b (prepared resolve cost): timestamp-query unavailable, not timed'
       : `Test 11b (prepared resolve cost, 640x360 -> 1920x1080): legacy ${t11.prepCost.legacyMs.toFixed(3)} ms, prepared ${t11.prepCost.preparedMs.toFixed(3)} ms (bound 0.6x)`,
+  )
+  const t12 = report.test12
+  check(
+    t12.qualMotion.taaRmse < t12.qualMotion.bilRmse * 0.72 && t12.nativeMotion.taaRmse < 0.036,
+    `Test 12 (Quality 0.67x & Native 1.0x motion sharpness): quality ${t12.qualMotion.taaRmse.toFixed(4)} vs bilin ${t12.qualMotion.bilRmse.toFixed(4)}, native ${t12.nativeMotion.taaRmse.toFixed(4)} vs bilin ${t12.nativeMotion.bilRmse.toFixed(4)}`,
   )
   check(
     report.faults.length === 0,

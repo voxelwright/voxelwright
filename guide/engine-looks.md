@@ -45,7 +45,7 @@ Key invariants:
 
 1. **`cs_tile_max`** (`@workgroup_size(16, 16)`): exact workgroup tree reduction finding the dominant pixel velocity per `16×16` tile (rejecting `(2, 2)` sentinels and non-finite inputs).
 2. **`cs_neighbor_max`** (`@workgroup_size(8, 8)`): `3×3` tile dilation so moving silhouettes streak smoothly past tile borders.
-3. **`cs_motion_blur`** (`@workgroup_size(8, 8)`): soft depth-aware bidirectional gather along `neighborMax` and center velocity. Static tiles fast-path untouched, static foregrounds never bleed into moving backgrounds, and `motionBlur <= 0`, `reducedMotion: true`, or `cameraCut: true` bypass all three passes cleanly.
+3. **`cs_motion_blur`** (`@workgroup_size(8, 8)`): soft depth-aware bidirectional gather along `neighborMax` and center velocity. Static tiles fast-path untouched, static foregrounds never bleed into moving backgrounds, and `motionBlur <= 0`, `reducedMotion: true`, or `cameraCut: true` bypass all three passes cleanly. `glow.ts` no longer runs any screen-space radial or drift smear in the final composite pass, and applies triangular interleaved gradient noise dithering (`±0.5/255`) before writing the 8-bit swapchain.
 
 ## Halo-free Depth of Field and anamorphic bokeh
 

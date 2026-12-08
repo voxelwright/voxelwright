@@ -1310,9 +1310,20 @@ fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 
   let u = select(p.x, p.z, sideways) * 0.1;
   let v = p.y * 0.1;
   // Procedural building windows (ci >= 248) already have real 10 cm voxel mullions from bay.rs:
-  // avoid overlaying misaligned world-grid mullion bars or fine >> 4u curtain cuts (#352).
+  // add room-coherent ceiling falloff, partial blinds, and soft interior depth without misaligned world mullions (#352).
+  // Use exact integer cell height (fine.y, 30 cells = 3 m floor) so blinds and gradients stay world-locked across anchor steps.
   if (ci >= 248u) {
-    return 0.86 + 0.14 * soft(vec2f(u * 0.65 + select(shadeExtra.patPaneS.x, shadeExtra.patPaneS.z, sideways), v * 0.65 + shadeExtra.patPaneS.y), 31u);
+    let roomH = hash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 53u);
+    let floorCell = f32(((fine.y % 30) + 30) % 30);
+    let floorV = floorCell * (1.0 / 30.0);
+    let ceilGrad = 0.56 + 0.44 * smoothstep(0.10, 0.88, floorV);
+    let slatFade = smoothstep(800.0, 200.0, dist);
+    let hasBlinds = step(0.55, roomH);
+    let blindDrop = 0.52 + 0.28 * fract(roomH * 13.7);
+    let slats = 0.44 + 0.10 * sin(floorCell * 2.6) * slatFade;
+    let blinds = mix(1.0, slats, hasBlinds * smoothstep(blindDrop - 0.04, blindDrop + 0.04, floorV));
+    let interior = 0.78 + 0.22 * soft(vec2f(u * 0.72 + select(shadeExtra.patPaneS.x, shadeExtra.patPaneS.z, sideways), v * 0.72 + shadeExtra.patPaneS.y), 31u);
+    return clamp(ceilGrad * blinds * interior * 1.18, 0.25, 1.15);
   }
   let pxM = max(dist, 1.0) * g.pixel * 0.1;
   let bayPx = 0.75 / max(pxM, 1e-4);

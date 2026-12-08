@@ -34,7 +34,7 @@ const GT7 = tonemap !== 'agx' && !TONEMAP_ACES
 const ADAPT = query?.get('adapt') === '1'
 /** Base scene exposure before display mapping: keeps midday asphalt/shadows deep while holding sunlit whites & clouds crisp. */
 const DAY_EXPOSURE = 1.08
-const NIGHT_EXPOSURE = 0.70
+const NIGHT_EXPOSURE = 0.65
 
 /** What every pass of this file starts with: the picture, the uniforms, the triangle that covers the view. */
 const HEAD = /* wgsl */ `@group(0) @binding(0) var picture: texture_2d<f32>;
@@ -145,6 +145,13 @@ fn tonemapGt7(rgb: vec3f) -> vec3f {
 `
 const DISPLAY = TONE + (GT7 ? GT7_WGSL : '') + `
 fn displayColor(x: vec3f) -> vec3f { return ${GT7 ? 'tonemapGt7' : TONEMAP_ACES ? 'tonemapAces' : 'tonemapAgX'}(x); }
+// Triangular interleaved gradient noise dither (±0.5/255) before 8-bit swapchain quantization.
+fn dither8Bit(p: vec2f) -> f32 {
+  let n = fract(52.9829189 * fract(dot(floor(p), vec2f(0.06711056, 0.00583715))));
+  let tri = n * 2.0 - 1.0;
+  let r = sign(tri) * (1.0 - sqrt(max(1.0 - abs(tri), 0.0)));
+  return r * (0.5 / 255.0);
+}
 `
 
 const LAST_RGB = /* wgsl */ `
@@ -154,63 +161,24 @@ fn lastRgb(in: Out) -> vec3f {
   let srcHi = max(srcLo, u.uvClamp);
   let sprHi = max(srcLo, u.spreadMax - vec2f(0.001));
   let baseUv = clamp(in.uv * u.uvMax, srcLo, srcHi);
-  var c = max(textureSampleLevel(picture, smooth_, baseUv, 0.0).rgb, vec3f(0.0));
+  let c = max(textureSampleLevel(picture, smooth_, baseUv, 0.0).rgb, vec3f(0.0));
 
-  // High-speed driving lens energy (u.pad = 0..1) and rotational/lateral drift blur (u.tint.a = -1..1).
+  // Expose scene into working HDR space, add linear HDR bloom, then gentle vignette before tonemapping.
+  // Per-object & camera motion blur belongs exclusively to the depth-aware velocity-tile pass in looks.ts.
   let energy = u.pad;
-  let drift = u.tint.a;
-  let driftMag = abs(drift);
-  var blurVec = vec2f(0.0);
-  if (energy > 0.001 || driftMag > 0.001) {
-    let vp = vec2f(0.5, 0.44);
-    let rd = in.uv - vp;
-    let carD = (in.uv - vec2f(0.5, 0.72)) / vec2f(0.18, 0.20);
-    let carMask = smoothstep(0.52, 1.38, dot(carD, carD));
-    let sideRoad = smoothstep(0.45, 0.96, in.uv.y) * smoothstep(0.09, 0.28, abs(in.uv.x - 0.5));
-    let radAmt = clamp((smoothstep(0.022, 0.34, dot(rd, rd)) + sideRoad * 0.72) * carMask * energy, 0.0, 1.0);
-    let radVec = rd * radAmt * 0.028;
-    let driftSign = select(-1.0, 1.0, drift >= 0.0);
-    let driftBg = mix(0.65, 1.22, smoothstep(0.84, 0.18, in.uv.y)) * carMask * driftMag;
-    let driftDir = vec2f(driftSign, rd.x * 0.14 * driftSign);
-    let driftVec = driftDir * driftBg * 0.018;
-    blurVec = radVec + driftVec;
-    if (dot(blurVec, blurVec) > 1e-7) {
-      var acc = c * 0.22;
-      var wSum = 0.22;
-      for (var k = 1; k <= 8; k++) {
-        let t = f32(k) / 8.0;
-        let w = (1.0 - t * 0.65) * 0.20;
-        let off = blurVec * (t * 1.25 - 0.14);
-        let suv = clamp((in.uv - off) * u.uvMax, srcLo, srcHi);
-        acc += max(textureSampleLevel(picture, smooth_, suv, 0.0).rgb, vec3f(0.0)) * w;
-        wSum += w;
-      }
-      c = acc / wSum;
-      let ca = rd * radAmt * (1.0 - driftMag * 0.85) * 0.0009;
-      c.r = mix(c.r, max(textureSampleLevel(picture, smooth_, clamp((in.uv + ca) * u.uvMax, srcLo, srcHi), 0.0).r, 0.0), 0.22);
-      c.b = mix(c.b, max(textureSampleLevel(picture, smooth_, clamp((in.uv - ca) * u.uvMax, srcLo, srcHi), 0.0).b, 0.0), 0.22);
-    }
-  }
-
-  // Expose scene into working HDR space, add linear HDR bloom, then vignette before tonemapping.
   var exposed = c * u.extra.y;
-  var bloom = max(textureSampleLevel(spread, smooth_, clamp(in.uv * u.spreadMax, srcLo, sprHi), 0.0).rgb, vec3f(0.0));
-  if (driftMag > 0.04 || energy > 0.15) {
-    let b1 = max(textureSampleLevel(spread, smooth_, clamp((in.uv - blurVec * 0.55) * u.spreadMax, srcLo, sprHi), 0.0).rgb, vec3f(0.0));
-    let b2 = max(textureSampleLevel(spread, smooth_, clamp((in.uv - blurVec * 1.10) * u.spreadMax, srcLo, sprHi), 0.0).rgb, vec3f(0.0));
-    bloom = bloom * 0.50 + b1 * 0.32 + b2 * 0.18;
-  }
+  let bloom = max(textureSampleLevel(spread, smooth_, clamp(in.uv * u.spreadMax, srcLo, sprHi), 0.0).rgb, vec3f(0.0));
   exposed += bloom * u.strength;
-  // Lens vignette in linear space (tightens subtly at high speed/drift).
-  exposed *= max(0.0, 1.0 - dot(d, d) * (0.42 + max(energy, driftMag * 0.85) * 0.20));
+  // Gentle lens vignette in linear space (tightens subtly at high speed without crushing night corners).
+  exposed *= max(0.0, 1.0 - dot(d, d) * (0.26 + energy * 0.10));
 
   // Tonemap linear HDR -> sRGB display space.
   var outCol = displayColor(exposed);
 
-  // Hour-dependent subtle colour/contrast grade and realm tint.
+  // Hour-dependent subtle colour/contrast grade, realm tint, and 8-bit triangular dither.
   outCol = mix(vec3f(dot(outCol, vec3f(0.3, 0.59, 0.11))), outCol, u.step.x);
   outCol = mix(outCol, outCol * outCol * (3.0 - 2.0 * outCol), u.step.y);
-  return clamp(outCol * u.tint.rgb, vec3f(0.0), vec3f(1.0));
+  return clamp(outCol * u.tint.rgb + vec3f(dither8Bit(in.pos.xy)), vec3f(0.0), vec3f(1.0));
 }
 `
 
@@ -656,34 +624,7 @@ fn tone1(uv: vec2f) -> f32 { let l = luma(scene(uv)); return 1.5 * l / (1.0 + l)
   let cLod = cEdge * cFocus * 2.4;
   var c = sceneSoft(at, cLod);
 
-  // Driving fast, as the plain pass has it: the road drawn out from where it vanishes, and across as the car slides.
   let energy = u.pad;
-  let drift = u.tint.a;
-  let driftMag = abs(drift);
-  var blurVec = vec2f(0.0);
-  if (energy > 0.001 || driftMag > 0.001) {
-    let rd = in.uv - vec2f(0.5, 0.44);
-    let carD = (in.uv - vec2f(0.5, 0.72)) / vec2f(0.18, 0.20);
-    let carMask = smoothstep(0.52, 1.38, dot(carD, carD));
-    let sideRoad = smoothstep(0.45, 0.96, in.uv.y) * smoothstep(0.09, 0.28, abs(in.uv.x - 0.5));
-    let radAmt = clamp((smoothstep(0.022, 0.34, dot(rd, rd)) + sideRoad * 0.72) * carMask * energy, 0.0, 1.35);
-    let driftSign = select(-1.0, 1.0, drift >= 0.0);
-    let driftBg = mix(0.65, 1.22, 1.0 - smoothstep(0.18, 0.84, in.uv.y)) * carMask * driftMag;
-    blurVec = rd * radAmt * 0.052 + vec2f(driftSign, rd.x * 0.14 * driftSign) * driftBg * 0.030;
-    if (dot(blurVec, blurVec) > 1.0e-7) {
-      // (this pass's own measure has y up: the same smear, turned)
-      let bv = vec2f(blurVec.x, -blurVec.y);
-      var acc = c * 0.22;
-      var wSum = 0.22;
-      for (var k = 1; k <= 8; k++) {
-        let t = f32(k) / 8.0;
-        let w = (1.0 - t * 0.65) * 0.20;
-        acc += scene(at - bv * (t * 1.25 - 0.14)) * w;
-        wSum += w;
-      }
-      c = acc / wSum;
-    }
-  }
 
   // (the colours part toward the edge of the view: as it is aimed, and as it comes back from the instant)
   let cSplit = fx.cutFx.w + cFocus * cEdge * 2.6;
@@ -730,12 +671,7 @@ fn tone1(uv: vec2f) -> f32 { let l = luma(scene(uv)); return 1.5 * l / (1.0 + l)
   let srcLo = vec2f(0.0005);
   let sprHi = max(srcLo, u.spreadMax - vec2f(0.001));
   let glowAt = vec2f(at.x, 1.0 - at.y);
-  var bloom = max(textureSampleLevel(spread, smooth_, clamp(glowAt * u.spreadMax, srcLo, sprHi), 0.0).rgb, vec3f(0.0));
-  if (driftMag > 0.04 || energy > 0.15) {
-    let b1 = max(textureSampleLevel(spread, smooth_, clamp((glowAt - blurVec * 0.55) * u.spreadMax, srcLo, sprHi), 0.0).rgb, vec3f(0.0));
-    let b2 = max(textureSampleLevel(spread, smooth_, clamp((glowAt - blurVec * 1.10) * u.spreadMax, srcLo, sprHi), 0.0).rgb, vec3f(0.0));
-    bloom = bloom * 0.50 + b1 * 0.32 + b2 * 0.18;
-  }
+  let bloom = max(textureSampleLevel(spread, smooth_, clamp(glowAt * u.spreadMax, srcLo, sprHi), 0.0).rgb, vec3f(0.0));
   c += bloom * u.strength;
 
   // The cut's seam, where the sheet of it meets whatever is there: white hot, then gold, cooling. Found from the
@@ -781,7 +717,7 @@ fn tone1(uv: vec2f) -> f32 { let l = luma(scene(uv)); return 1.5 * l / (1.0 + l)
 
   // Seen: the lens, the screen's range and the hour's grade, as the plain pass has them.
   let d = in.uv - 0.5;
-  c *= max(0.0, 1.0 - dot(d, d) * (0.42 + max(energy, driftMag * 0.85) * 0.20));
+  c *= max(0.0, 1.0 - dot(d, d) * (0.26 + energy * 0.10));
   var o = displayColor(c);
   o = mix(vec3f(dot(o, vec3f(0.3, 0.59, 0.11))), o, u.step.x);
   o = mix(o, o * o * (3.0 - 2.0 * o), u.step.y);
@@ -920,7 +856,7 @@ fn tone1(uv: vec2f) -> f32 { let l = luma(scene(uv)); return 1.5 * l / (1.0 + l)
       o = mix(o, select(mix(GOLD, LIGHT, 0.4), INDIGO, circle > 2.5), min(I, 1.0));
     }
   }
-  return vec4f(clamp(o * u.tint.rgb, vec3f(0.0), vec3f(1.0)), 1.0);
+  return vec4f(clamp(o * u.tint.rgb + vec3f(dither8Bit(in.pos.xy)), vec3f(0.0), vec3f(1.0)), 1.0);
 }
 `
 
@@ -1882,7 +1818,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     const baseExposure = TONEMAP_ACES ? 0.43 : (NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * dayCurve) * noonScale
     const exposure = exposureScale === 1.0 ? baseExposure : baseExposure * exposureScale
     const nightBloom = Math.min(1, night * 1.45)
-    const bloomGain = 0.42 + nightBloom * 1.45
+    const bloomGain = 0.38 + nightBloom * 0.88
 
     let fastWeight = 1, lower = exposure, upper = exposure
     if (meter) {
@@ -1964,7 +1900,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       writeU(4, qStepX, qStepY, 0, 0, 1, 1, 1, 1, qUvX, qUvY, Math.max(qStepX * 0.5, qUvX - qStepX * 0.5), Math.max(qStepY * 0.5, qUvY - qStepY * 0.5))
       writeU(5, sStepX, 0, 0, 0, 1, 1, 1, 1, sUvX, sUvY, Math.max(sStepX * 0.5, sUvX - sStepX * 0.5), Math.max(sStepY * 0.5, sUvY - sStepY * 0.5))
       writeU(6, 0, sStepY, 0, 0, 1, 1, 1, 1, sUvX, sUvY, Math.max(sStepX * 0.5, sUvX - sStepX * 0.5), Math.max(sStepY * 0.5, sUvY - sStepY * 0.5))
-      writeU(7, 0, 0, 0.85, 0, 1, 1, 1, 1, sUvX, sUvY, Math.max(sStepX * 0.5, sUvX - sStepX * 0.5), Math.max(sStepY * 0.5, sUvY - sStepY * 0.5))
+      writeU(7, 0, 0, 0.62, 0, 1, 1, 1, 1, sUvX, sUvY, Math.max(sStepX * 0.5, sUvX - sStepX * 0.5), Math.max(sStepY * 0.5, sUvY - sStepY * 0.5))
       pass(encoder, down, binds[4], k.views[2], false, sActive)
       pass(encoder, blur, binds[5], k.views[3], false, sActive)
       pass(encoder, blur, binds[6], k.views[2], false, sActive)

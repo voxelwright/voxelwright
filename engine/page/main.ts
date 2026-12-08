@@ -599,7 +599,7 @@ async function main() {
   }
   let taaEnabled = upscaleMode !== 'off' && hasCompute
   const sharpPinned = query.has('taa_sharp')
-  let taaSharpness = sharpPinned ? bounded(query.get('taa_sharp'), 0.30, 0, 1) : (savedSharpness ?? (bootSpec.taaSharp && !bootFeatures.fastShade ? 0.30 : 0))
+  let taaSharpness = sharpPinned ? bounded(query.get('taa_sharp'), 0.34, 0, 1) : (savedSharpness ?? (bootSpec.taaSharp && !bootFeatures.fastShade ? 0.34 : 0))
   let userSetUpscale = savedUpMode !== null || upscalePinned
   let userSetSharpness = savedSharpness !== null || sharpPinned
   let userSetMotionBlur = savedBlurPref !== null
@@ -1615,9 +1615,9 @@ async function main() {
     shown = { sun, rawSun: rs, day, low, direct }
     march.light(sun, day, low, direct)
     march.moon = effMoon
-    // Full day is 1, dusk and night 0.
+    // Full day is 1, dusk and night 0. Keep night saturation natural (1.05) and contrast gentler (0.22 vs 0.35) so dark car paint stays readable without oversaturating red cars.
     const noon = day * (1 - low)
-    grade = own ?? [1.25 - 0.2 * noon, 0.35 - 0.1 * noon]
+    grade = own ?? [1.05, 0.22]
     smokeRef?.light(sun, day)
     debrisRef?.light(sun, day, direct)
     waterRef?.light(sun, day)
@@ -1807,7 +1807,7 @@ async function main() {
     if (volCloudsEnabled && !volClouds && canWarmNow) ensureVolClouds()
     froxelFogEnabled = hasCompute && (froxelFogParam !== null ? froxelFogParam !== '0' : (wantVol && spec.froxelFog))
     if (froxelFogEnabled && froxelFog && canWarmNow) ensureFroxelFog(spec.froxelDims)
-    if (!sharpPinned && !userSetSharpness) taaSharpness = spec.taaSharp && !features.fastShade ? 0.30 : 0
+    if (!sharpPinned && !userSetSharpness) taaSharpness = spec.taaSharp && !features.fastShade ? 0.34 : 0
     if ((giOverride ?? wantGi) && hasCompute && !giPass && giParam !== '0' && canWarmNow) ensureGiPass()
     if ((restirOverride ?? (wantGi && budgetTier !== 'xr')) && hasCompute && !restirPass && restirParam !== '0' && canWarmNow) ensureRestirPass()
     if (!isEnvProbeSize(probeSizeAsked)) void march.setEnvProbeSize(probeSizeFor(tier))
@@ -2552,6 +2552,7 @@ async function main() {
     // time is counted only then (counted always, a window long closed went on costing the picture its size).
     let windowed = false, gtaoRan = false, taaRan = false
     let clusterRan = false, dynShadowRan = false, volCloudsRan = false, froxelFogRan = false
+    let deferredFroxelSkyWeight: number | null = null
     let giRan = false, restirRan = false
     if (!indoors) {
       debrisRef?.step(dt * worldRate, (x, z) => core.ground_at(Math.floor(x), Math.floor(z)))
@@ -3336,14 +3337,21 @@ async function main() {
           integrateTimestampWrites: timedBase || timedPace ? { querySet: clock.set, endOfPassWriteIndex: 17 } : undefined,
         })
         if (fogRefresh) { froxelFogNeedsReset = false; fogCarried = 0; fogCarriedDt = 0 }
-        froxelFog.apply(encoder, {
-          target: to.color,
-          format: gpu.sceneFormat,
-          depth: to.depth,
-          farDepth: farModel.depth,
-          viewportSize: to.size,
-          skyWeight: fogSkyWeight,
-        })
+        // In 1:1 TSR Native with depth history + surfaceAux, composite froxel fog onto TSR's post-remodulate output
+        // so TSR accumulates clean albedo-demodulated irradiance even while volumetric fog is active.
+        const deferFroxelAfterTaa = upscaleActive && !!taaPass && upscaleMode === 'tsr' && to.size[0] === canvas.width && to.size[1] === canvas.height && Boolean(march.vis0View && march.vis1View && march.surfaceAuxView) && taaPass.stats().depthHistory && !activeProbe
+        if (deferFroxelAfterTaa) {
+          deferredFroxelSkyWeight = fogSkyWeight
+        } else {
+          froxelFog.apply(encoder, {
+            target: to.color,
+            format: gpu.sceneFormat,
+            depth: to.depth,
+            farDepth: farModel.depth,
+            viewportSize: to.size,
+            skyWeight: fogSkyWeight,
+          })
+        }
         // (Timed only when refreshed: a carried frame writes no froxel stamps.)
         froxelFogRan = fogRefresh
       }
@@ -3370,7 +3378,7 @@ async function main() {
           vis0: march.vis0View,
           vis1: march.vis1View,
           surfaceAux: march.surfaceAuxView,
-          disableDemod: lastFroxelFogActive,
+          disableDemod: lastFroxelFogActive && deferredFroxelSkyWeight === null,
           renderSize: to.size,
           allocSize: to.allocSize,
           outputSize: [canvas.width, canvas.height],
@@ -3382,6 +3390,16 @@ async function main() {
         },
         timedBase || timedPace ? { querySet: clock.set, beginningOfPassWriteIndex: 8, endOfPassWriteIndex: 9 } : undefined,
       )
+      if (deferredFroxelSkyWeight !== null && froxelFog) {
+        froxelFog.apply(encoder, {
+          target: resolvedView,
+          format: 'rgba16float',
+          depth: to.depth,
+          farDepth: farModel.depth,
+          viewportSize: [canvas.width, canvas.height],
+          skyWeight: deferredFroxelSkyWeight,
+        })
+      }
       const cap = taaPass.stats().capacity
       taaGlowSrc.texture = taaPass.texture
       taaGlowSrc.color = resolvedView
