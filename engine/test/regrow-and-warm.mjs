@@ -12,7 +12,7 @@
 //
 //   node test/regrow-and-warm.mjs
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 
 const failures = []
@@ -81,17 +81,18 @@ try {
   globalThis.fetch = realFetch
   WebAssembly.instantiateStreaming = realInstantiate
 
-  // ── 2. main.ts ──
-  console.log('2. main.ts regrows the page\'s core where a tile lands')
+  // ── 2. main/boot.ts ──
+  console.log('2. main/boot.ts regrows the page\'s core where a tile lands')
   {
-    const main = source('main.ts')
-    const wired = main.match(/setTaken\(\(c, x0, z0, size\) => \(c as Core\)\.world_regrow\?\.\(x0 - 96, z0 - 96, x0 \+ size \+ 96, z0 \+ size \+ 96\)\)/g) ?? []
-    check(wired.length === 1, `main.ts registers setTaken -> world_regrow with the ±96 margin once (${wired.length})`)
+    const mainBoot = source('main/boot.ts')
+    const wired = mainBoot.match(/setTaken\(\(c, x0, z0, size\) => \(c as Core\)\.world_regrow\?\.\(x0 - 96, z0 - 96, x0 \+ size \+ 96, z0 \+ size \+ 96\)\)/g) ?? []
+    check(wired.length === 1, `main/boot.ts registers setTaken -> world_regrow with the ±96 margin once (${wired.length})`)
   }
 
   // ── 3. Views ──
   console.log('3. every view of a core\'s memory goes through wasmView')
-  for (const name of ['mover.ts', 'worker.ts', 'main.ts', 'bay.ts', 'fine-core.ts']) {
+  const mainSubs = readdirSync(new URL('main/', page)).filter((f) => f.endsWith('.ts')).sort().map((f) => `main/${f}`)
+  for (const name of ['mover.ts', 'worker.ts', 'main.ts', ...mainSubs, 'bay.ts', 'fine-core.ts']) {
     const raw = source(name).match(/new \w+Array\([^)]*memory\.buffer,/g) ?? []
     check(raw.length === 0, `${name}: no raw view at a signed offset (${raw.length}${raw.length ? `: ${raw[0]}` : ''})`)
   }

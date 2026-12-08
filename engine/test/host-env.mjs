@@ -90,11 +90,11 @@ try {
     `wood body dropped into the Bay still floats after core hot swap (y = ${latestY === null ? 'none' : latestY.toFixed(2)})`,
   )
 
-  // 3. Static check: main.ts sends `env` to `shadow` worker as well as `mover`.
-  const mainSrc = readFileSync(fileURLToPath(new URL('../page/main.ts', import.meta.url)), 'utf8')
+  // 3. Static check: main/physics-bridge.ts sends `env` to `shadow` worker as well as `mover`.
+  const physicsBridgeSrc = readFileSync(fileURLToPath(new URL('../page/main/physics-bridge.ts', import.meta.url)), 'utf8')
   check(
-    /shadow\?\.postMessage\(msg\)|shadow\.postMessage\(\{\s*env:/.test(mainSrc),
-    'engine/page/main.ts sends env to the on-foot shadow worker',
+    /shadow\?\.postMessage\(msg\)|shadow\.postMessage\(\{\s*env:/.test(physicsBridgeSrc),
+    'engine/page/main/physics-bridge.ts sends env to the on-foot shadow worker',
   )
 } finally {
   await w.terminate()

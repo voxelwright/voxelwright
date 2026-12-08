@@ -1,0 +1,311 @@
+// Local-dev T3 Studio & Asset Workbench bootstrap extracted from `engine/page/main.ts` (#98, #630).
+// Computed dynamic import URLs keep workbench, oracle, and studio modules unreachable from static `sf/build.mjs` deploys.
+import { STREAM, underfoot } from '../bay.ts'
+import { LOCAL } from '../local.ts'
+import type { AvbdRubble } from '../avbd-rubble.ts'
+import type { Cleave } from '../cleave.ts'
+import type { Crumbs } from '../crumbs.ts'
+import type { Edit } from '../edits.ts'
+import type { Fog } from '../fog.ts'
+import type { BlastFlashState } from '../glow.ts'
+import type { HeroRenderer } from '../hero-mesh.ts'
+import type { Input } from '../input.ts'
+import type { LocalLightSink } from '../lights.ts'
+import type { Link } from '../link.ts'
+import type { Living } from '../living.ts'
+import type { Marcher, View } from '../march.ts'
+import type { Ask } from '../mover.ts'
+import type { Neighborhood } from '../neighborhood.ts'
+import type { DiffOracle } from '../oracle-glb.ts'
+import type { Piece, Pieces } from '../pieces.ts'
+import type { PodiumGraphics, PodiumHost } from '../podium.ts'
+import type { Puffs } from '../puffs.ts'
+import type { Shock } from '../residents.ts'
+import type { ShaderProbeBreakdown } from '../shader-probe.ts'
+import type { SkyLut } from '../sky-lut.ts'
+import type { Street } from '../street.ts'
+import type { StudioExtension } from '../studio/types.ts'
+import type { Born } from '../told.ts'
+import type { Tracks } from '../tracks.ts'
+import type { Wheels } from '../wheels.ts'
+import type { StudioLightPresetId } from '../workbench-lights.ts'
+import type { World } from '../world.ts'
+import { FINE, M, type Core } from './types.ts'
+
+export interface StudioBootDeps {
+  readonly stageWorkbench: boolean
+  readonly studioWanted: boolean
+  readonly podiumHost: PodiumHost | undefined
+  readonly query: URLSearchParams
+  readonly canvas: HTMLCanvasElement
+  readonly device: GPUDevice
+  readonly core: Pick<Core, 'ground_at' | 'world_forget'>
+  readonly getInner: () => Pick<Core, 'world_podium'>
+  readonly world: World
+  readonly nearLevels: World['levels']
+  readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
+  readonly march: Marcher
+  readonly marine: Fog
+  readonly falling: Pieces
+  readonly alive: Living
+  readonly pose: { x: number; y: number; z: number; yaw: number; pitch: number; tilt?: [number, number, number, number] }
+  readonly view: () => View
+  readonly controls: Input
+  readonly watchers: Set<(gap: number) => void>
+  readonly graphics: PodiumGraphics
+  readonly firstPicture: Promise<void>
+  readonly roadTracks: Tracks
+  readonly carWheels: Wheels
+  readonly smoke: Puffs
+  readonly debris: Crumbs
+  readonly moving: Map<number, Piece>
+  readonly asked: boolean[]
+  readonly shocks: Shock[]
+  readonly cuts: { at: [number, number, number]; radius: number }[]
+  readonly shotFolkSeeds: Set<number>
+  readonly spoiled: Pick<Edit, 'box'>[]
+  readonly far: Link | null
+  readonly mover: { postMessage(ask: Ask): void }
+  readonly studioWaiting: StudioExtension[]
+  readonly registerStudio: (ext: StudioExtension) => unknown
+  readonly getPodiumActive: () => boolean
+  readonly setPodiumActive: (active: boolean) => void
+  readonly getStreetLife: () => Street | null
+  readonly getNeighborhood: () => Neighborhood | null
+  readonly getMoverWorker: () => Worker | null
+  readonly getSkyLut: () => SkyLut | null
+  readonly getCleave: () => Cleave | null
+  readonly getRubble: () => AvbdRubble | null
+  readonly getHour: () => number | null
+  readonly setHour: (hour: number | null) => void
+  readonly setSunAngles: (azimuthDeg: number, elevationDeg: number) => void
+  readonly getFov: () => number
+  readonly setFov: (fov: number) => void
+  readonly getBodies: () => number
+  readonly setBodies: (bodies: number) => void
+  readonly getBurning: () => number
+  readonly setBurning: (burning: number) => void
+  readonly getLying: () => readonly { piece: Piece; shown: number }[]
+  readonly clearLying: () => void
+  readonly clearPutting: () => void
+  readonly setRunning: (running: boolean) => void
+  readonly setFlames: (flames: Float32Array<ArrayBuffer>) => void
+  readonly setLastBlast: (blast: BlastFlashState | null) => void
+  readonly setGrassNeedsRefresh: (refresh: boolean) => void
+  readonly setWorkbenchLights: (fn: ((sink: LocalLightSink, phases: number) => void) | null) => void
+  readonly setPodiumPicturePending: (pending: 'hero' | 'pieces' | null) => void
+  readonly ensurePodiumRefl: () => void
+  readonly resetTaa: () => void
+  readonly applyKnobsToSubsystems: () => void
+  readonly probePixels: (uvs: readonly (readonly [number, number])[]) => Promise<ShaderProbeBreakdown[]>
+  readonly smoothen: (kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs?: number, surface?: Uint32Array, onDrop?: () => void) => void
+  readonly loadHeroRenderer: () => Promise<HeroRenderer>
+}
+
+const nextTwoFrames = (): Promise<void> =>
+  new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+
+/** Boots the Asset Workbench, Diff Oracle, Podium host wiring, and T3 Studio in non-local dev sessions. */
+export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
+  if (LOCAL || (!deps.stageWorkbench && !deps.studioWanted)) return
+
+  const wbMod = ['../workbench', 'ts'].join('.')
+  const wbVehMod = ['../workbench-vehicle', 'ts'].join('.')
+  const {
+    stageWorkbench, studioWanted, podiumHost, query, canvas, device, core, world,
+    nearLevels, nearMain, march, marine, falling, alive, pose, view, controls, watchers,
+    graphics, firstPicture, roadTracks, carWheels, smoke, debris, moving, asked, shocks,
+    cuts, shotFolkSeeds, spoiled, far, mover, studioWaiting, registerStudio,
+  } = deps
+
+  const wbReady = Promise.all([
+    (podiumHost ? podiumHost.workbench() : import(wbMod)) as Promise<typeof import('../workbench.ts')>,
+    (podiumHost ? podiumHost.vehicle() : import(wbVehMod)) as Promise<typeof import('../workbench-vehicle.ts')>,
+  ]).then(([wb, wbVeh]) => {
+    const setWorkbenchEnvironment = async (env: 'podium' | 'city') => {
+      const wantPodium = env === 'podium'
+      if (wantPodium === deps.getPodiumActive()) return
+      deps.setPodiumActive(wantPodium)
+      const streetLife = deps.getStreetLife()
+      if (streetLife) {
+        streetLife.enabled = !wantPodium
+        if (wantPodium) streetLife.reset()
+      }
+      const neighborhood = deps.getNeighborhood()
+      if (neighborhood) neighborhood.enabled = !wantPodium
+      const inner = deps.getInner()
+      inner.world_podium?.(wantPodium ? 1 : 0)
+      march.maps = wantPodium ? false : query.get('maps') !== '0'
+      march.sun.spoilAll()
+      world.setPodium(wantPodium)
+      deps.getMoverWorker()?.postMessage({ podium: wantPodium })
+      if (wantPodium) {
+        deps.ensurePodiumRefl()
+        pose.x = 5.8
+        pose.y = core.ground_at(0, 0) / M + 2.1
+        pose.z = 5.0
+        pose.yaw = (-131 * Math.PI) / 180
+        pose.pitch = (-8.5 * Math.PI) / 180
+      } else {
+        if (STREAM) {
+          await underfoot(inner, 740, 4060)
+          await nearMain(inner, 740, 4060)
+          deps.getMoverWorker()?.postMessage({ bay: [740, 4060] })
+        }
+        pose.x = 81.5
+        pose.y = Math.max(-2, core.ground_at(740, 4060) / M) + 2.4
+        pose.z = 411.5
+        pose.yaw = (-53.75 * Math.PI) / 180
+        pose.pitch = (-8.56 * Math.PI) / 180
+      }
+      deps.setGrassNeedsRefresh(true)
+      world.update([pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE])
+      deps.resetTaa()
+      deps.getSkyLut()?.invalidate()
+      march.invalidateEnvProbe()
+      await nextTwoFrames()
+      const checkLevels = wantPodium
+        ? world.levels.slice(0, Math.min(3, world.levels.length))
+        : nearLevels
+      const levelsReady = () =>
+        world.stats.stale === 0 &&
+        world.stats.made > 0 &&
+        checkLevels.every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] >= l.grid[a] / 2))
+      const waitEnd = performance.now() + (wantPodium ? 6000 : 15_000)
+      while (performance.now() < waitEnd && !levelsReady()) {
+        await new Promise<void>((r) => requestAnimationFrame(() => r()))
+      }
+      deps.resetTaa()
+      await nextTwoFrames()
+    }
+
+    const workbench = wb.createAssetWorkbench({
+      pieces: falling,
+      pose,
+      canvas,
+      view,
+      groundAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
+      setHour: deps.setHour,
+      getHour: deps.getHour,
+      setSunAngles: deps.setSunAngles,
+      setCloud: (v) => { march.cloud = Math.max(0, Math.min(1, v)); march.invalidateEnvProbe(); deps.resetTaa() },
+      getCloud: () => march.cloud,
+      setRain: (v) => { march.rain = v; march.invalidateEnvProbe() },
+      getRain: () => march.rain,
+      setFog: (v) => { marine.strength = Math.max(0, Math.min(1, v)); march.invalidateEnvProbe() },
+      getFog: () => marine.strength,
+      setWeather: (w) => {
+        const sky = (globalThis as unknown as { engine: { realmControls?: { sky?: { set?(s: string): void } } } }).engine?.realmControls?.sky
+        sky?.set?.(w)
+      },
+      setFov: (v) => { deps.setFov(Math.max(20, Math.min(120, v))) },
+      getFov: deps.getFov,
+      tubeLights: march.tubeLights,
+      knobs: march.knobs,
+      onKnobsChange: () => { deps.applyKnobsToSubsystems(); deps.resetTaa() },
+      probePixels: deps.probePixels,
+      setWorkbenchLights: deps.setWorkbenchLights,
+      setEnvironment: setWorkbenchEnvironment,
+      getEnvironment: () => (deps.getPodiumActive() ? 'podium' : 'city'),
+      clearStage: async () => {
+        const hasDirt = alive.chunks().length > 0 || deps.getBodies() > 0 || deps.getBurning() > 0 || moving.size > 0 || world.done().length > 0
+        if (!hasDirt) return
+        for (const t of [...alive.things]) alive.vanish(t)
+        for (const piece of moving.values()) piece.destroy()
+        for (const l of deps.getLying()) l.piece.destroy()
+        moving.clear()
+        deps.clearLying()
+        deps.clearPutting()
+        asked.length = 0
+        shocks.length = 0
+        cuts.length = 0
+        shotFolkSeeds.clear()
+        roadTracks.clear()
+        carWheels.clear()
+        deps.getCleave()?.clear()
+        deps.getRubble()?.clear()
+        smoke.clear()
+        debris.clear()
+        deps.setLastBlast(null)
+        deps.setBodies(0)
+        deps.setBurning(0)
+        deps.setRunning(false)
+        deps.setFlames(new Float32Array(0))
+        deps.getMoverWorker()?.postMessage({ forget: true })
+        for (const e of world.swap([])) spoiled.push({ box: e.box })
+        core.world_forget()
+        const podiumNow = deps.getPodiumActive()
+        deps.getInner().world_podium?.(podiumNow ? 1 : 0)
+        world.setPodium(podiumNow)
+        deps.getMoverWorker()?.postMessage({ podium: podiumNow })
+        world.update([pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE])
+        deps.resetTaa()
+        await nextTwoFrames()
+      },
+      resetTaa: deps.resetTaa,
+      smoothen: deps.smoothen,
+    })
+
+    workbench.registerAdapter(wbVeh.createVehicleWorkbenchAdapter({
+      alive,
+      previewPaint: !!podiumHost,
+      send: (ask) => { if (!far) mover.postMessage(ask) },
+      wake: () => { deps.setBodies(Math.max(deps.getBodies(), 1)) },
+    }))
+    Object.assign((globalThis as unknown as { engine: object }).engine, { workbench })
+
+    // A person at the podium orbits with the mouse; headless capture sessions keep the plain pose.
+    if (podiumHost) podiumHost.attachCamera(canvas, workbench, controls, pose, deps.getFov, deps.setFov, (frame) => { watchers.add(frame) })
+    else if (stageWorkbench && query.get('headless') !== '1' && query.get('orbit') !== '0') wb.attachOrbitControls(canvas, workbench)
+
+    // Diff oracle (#696): the dev-only raw-GLB renderer, imported by a joined name only when a workbench page asks.
+    if (stageWorkbench) {
+      const oracleMod = ['../oracle-glb', 'ts'].join('.')
+      let oracle: Promise<DiffOracle> | null = null
+      Object.assign((globalThis as unknown as { engine: object }).engine, {
+        oracle: () => oracle ??= (import(oracleMod) as Promise<typeof import('../oracle-glb.ts')>).then((m) => m.createDiffOracle({
+          device, renderer: deps.loadHeroRenderer, heroes: () => falling.list().filter((p) => p.hero && p.cell > 0), view,
+          size: () => [canvas.width, canvas.height], tubeLights: () => march.tubeLights.buffer, knobs: () => march.knobs.buffer,
+        })),
+      })
+    }
+
+    const lightAsked = query.get('light')?.trim() as StudioLightPresetId | undefined
+    const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-cyber' : stageWorkbench && deps.getPodiumActive() && !query.has('hour') ? 'nfs-white' : undefined)
+    const assetAsked = podiumHost?.asset ?? query.get('asset')?.trim()
+    if (stageWorkbench && (assetAsked || defaultLightPreset)) {
+      void firstPicture.then(async () => {
+        if (assetAsked) {
+          podiumHost?.loadingCar()
+          await workbench.load({
+            url: assetAsked,
+            // A hosted podium ships no bake provenance (pick and provenance are the workshop's).
+            ...(podiumHost ? { provenanceUrl: '' } : {}),
+            ...(query.get('assetType') ? { type: query.get('assetType')! } : {}),
+            ...(query.get('variant') ? { variant: query.get('variant')! } : {}),
+          })
+          if (!query.has('at') && !query.has('look')) {
+            try { await workbench.setCamera('three-quarter') } catch {}
+          }
+        }
+        if (defaultLightPreset) {
+          await workbench.setLighting({ preset: defaultLightPreset })
+        }
+        await podiumHost?.ready(workbench, graphics)
+        if (podiumHost) {
+          const asset = workbench.status().asset as { heroMesh?: unknown }
+          deps.setPodiumPicturePending(asset.heroMesh ? 'hero' : 'pieces')
+        }
+      }).catch((e: unknown) => { podiumHost?.failed(e); console.warn(`workbench boot: ${e instanceof Error ? e.message : String(e)}`) })
+    }
+    return workbench
+  }).catch((e: unknown) => { podiumHost?.failed(e); console.warn(`workbench: ${e instanceof Error ? e.message : String(e)}`) })
+
+  if (studioWanted) {
+    const studioEntry = ['../studio', 'index.ts'].join('/')
+    void wbReady.then(() => import(studioEntry)).then((m: { bootStudio: (o: { engine: unknown; canvas: HTMLCanvasElement }) => Promise<unknown> }) =>
+      m.bootStudio({ engine: (globalThis as unknown as { engine: unknown }).engine, canvas }),
+    ).then(() => { for (const ext of studioWaiting.splice(0)) registerStudio(ext) })
+      .catch((e: unknown) => console.warn(`studio: ${e instanceof Error ? e.message : String(e)}`))
+  }
+}

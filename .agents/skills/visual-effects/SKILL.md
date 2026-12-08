@@ -174,7 +174,7 @@ the cost of shading a pixel many times, units, and a person's eyes (flash thresh
 ## Review rubric
 
 This rubric is a floor, not the list of what to look for. Reviewers handed a list in batch 1 found fewer defects
-than those who read the code freely (#304, status of 2026-12-01: 8 to 10 against 13 and 14). Read the effect, its spawner and its draw call in `main.ts` first, then check
+than those who read the code freely (#304, status of 2026-12-01: 8 to 10 against 13 and 14). Read the effect, its spawner and its draw call in `main/frame-overlays.ts` / `main/frame-scene.ts` first, then check
 at least:
 
 1. **Units and clocks.** Every rate, lifetime and acceleration in cells and seconds; which of the four clocks

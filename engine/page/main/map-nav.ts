@@ -1,0 +1,275 @@
+// 3D Minimap, Full-Screen Map, GPS Navigation, classicVisit & CarPlay wiring extracted from `engine/page/main.ts`.
+import { ON as BAY_ON, STREAM, mapData, placesData, releasePlacesData, underfoot } from '../bay.ts'
+import type { CarPlayFeature } from '../features/carplay.ts'
+import type { Cleave } from '../cleave.ts'
+import type { EntryController } from '../entry.ts'
+import type { First } from '../first.ts'
+import type { GaragesFeature } from '../features/garages.ts'
+import type { PoliceFeature } from '../features/police.ts'
+import type { RacingFeature } from '../features/racing.ts'
+import type { Hud } from '../hud.ts'
+import type { Input } from '../input.ts'
+import type { InteriorSystem } from '../interiors.ts'
+import { LOCAL } from '../local.ts'
+import { loading } from '../loading.ts'
+import type { Living } from '../living.ts'
+import { MIRRORS, type Marcher } from '../march.ts'
+import type { MapSystem } from '../minimap.ts'
+import type { Ask } from '../mover.ts'
+import type { PlacesPayload } from '../neighborhood.ts'
+import type { Me } from '../person.ts'
+import type { PillarsLoop } from '../pillars-loop.ts'
+import type { Pose } from '../realms.ts'
+import type { Recorder } from '../recorder.ts'
+import type { RadioState } from '../sound/radio.ts'
+import type { WalkInManager } from '../walkin-interiors.ts'
+import { M, type Core } from './types.ts'
+
+declare global { var VW_LANDING: boolean | undefined }
+
+/** Minimal FeatureRegistry surface needed to start CarPlay alongside the minimap. */
+export interface MapNavFeatures {
+  started(id: 'carplay'): boolean
+  start(id: 'carplay', init: CarPlayInit): CarPlayFeature
+}
+
+type CarPlayInit = Parameters<CarPlayFeature['init']>[0]
+
+export interface MapNavDeps {
+  readonly device: GPUDevice
+  readonly gpu: { readonly format: GPUTextureFormat; readonly sceneFormat: GPUTextureFormat }
+  readonly controls: Input
+  readonly over: Hud
+  readonly march: Pick<Marcher, 'day'>
+  readonly alive: Living
+  readonly me: Me
+  readonly pose: Pose
+  readonly core: Pick<Core, 'ground_at' | 'feet_at' | 'top_at' | 'paving_at'>
+  readonly getInner: () => object
+  readonly mover: { postMessage(ask: Ask): void }
+  readonly getShadow: () => { postMessage(msg: unknown): void } | null
+  readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
+  readonly jumpEye: (to: Partial<Pose>) => void
+  readonly first: First | null
+  readonly seen: { readonly near: number }
+  readonly arrivalAsked: boolean
+  readonly stageWorkbench: boolean
+  readonly nearPicture: Promise<void>
+  readonly afterDissolve: Promise<void>
+  readonly watchers: Set<(gap: number) => void>
+  readonly features: MapNavFeatures
+  readonly getRacing: () => Pick<RacingFeature, 'mapLayer'> | null
+  readonly getPoliceFeat: () => Pick<PoliceFeature, 'mapLayer'> | null
+  readonly getGaragesFeat: () => Pick<GaragesFeature, 'markers'> | null
+  readonly getPaused: () => boolean
+  readonly getCleave: () => Pick<Cleave, 'clear'> | null
+  readonly getResetTeardown: () => Promise<void> | null
+  readonly getResetGen: () => number
+  readonly getResetInProgress: () => boolean
+  readonly getTelemetry: () => Pick<Recorder, 'noteTeleport'> | null
+  readonly getInteriorSys: () => Pick<InteriorSystem, 'indoorMapState'> | null
+  readonly getWalkInSys: () => Pick<WalkInManager, 'indoorMapState'> | null
+  readonly getLoaderDismissed: () => boolean
+  readonly getEars: () => { readonly radio: { readonly state: RadioState } } | null
+  readonly getHour: () => number | null
+  readonly getPillars: () => Pick<PillarsLoop, 'cameraFeed'> | null
+  readonly getFlags: () => number
+  readonly setFlags: (flags: number) => void
+  readonly onMapSys?: (mapSys: MapSystem) => void
+}
+
+export interface MapNavController {
+  readonly mapSys: MapSystem | null
+  readonly cachedPlaces: PlacesPayload | null
+  readonly visiting: number
+  entryCtrl: EntryController | null
+  ensurePlacesPayload(): Promise<PlacesPayload | null>
+  ensureMapSystem(): Promise<MapSystem | null>
+  ensureMap(): Promise<boolean>
+  classicVisit(x: number, z: number, name: string): Promise<void>
+}
+
+/** Sets up the 3D minimap, fullscreen map, GPS navigation, `classicVisit`, CarPlay startup, and `KeyM` binding. */
+export function createMapNav(deps: MapNavDeps): MapNavController {
+  const {
+    device, gpu, controls, over, march, alive, me, pose, core,
+    getInner, mover, getShadow, nearMain, jumpEye, first, seen,
+    arrivalAsked, stageWorkbench, nearPicture, afterDissolve, watchers, features,
+    getRacing, getPoliceFeat, getGaragesFeat, getPaused, getCleave,
+    getResetTeardown, getResetGen, getResetInProgress, getTelemetry,
+    getInteriorSys, getWalkInSys, getLoaderDismissed, getEars, getHour,
+    getPillars, getFlags, setFlags, onMapSys,
+  } = deps
+
+  let mapSys: MapSystem | null = null
+  let cachedPlaces: PlacesPayload | null = null
+  let mapLastX = pose.x, mapLastZ = pose.z, mapLastT = performance.now(), mapSpeed = 0
+  let townCenter: [number, number] | null = null
+  let entryCtrl: EntryController | null = null
+  /** Trips from the map under way (`onVisit`): the Cleave is held over while any is (#332). */
+  let visiting = 0
+  let sfMapPromise: Promise<boolean> | null = null
+  let sfPlacesPromise: Promise<PlacesPayload | null> | null = null
+
+  const ensurePlacesPayload = (): Promise<PlacesPayload | null> => {
+    if (!BAY_ON) return Promise.resolve(null)
+    return (sfPlacesPromise ??= placesData().then((buf) => {
+      if (!buf) { sfPlacesPromise = null; return null }
+      try {
+        const parsed = JSON.parse(new TextDecoder().decode(buf)) as PlacesPayload
+        if (!parsed || !Array.isArray(parsed.shops) || !Array.isArray(parsed.plazas)) { sfPlacesPromise = null; return null }
+        cachedPlaces = parsed
+        mapSys?.setPlacesData(parsed)
+        releasePlacesData()
+        return parsed
+      } catch {
+        sfPlacesPromise = null
+        return null
+      }
+    }).catch(() => { sfPlacesPromise = null; return null }))
+  }
+
+  let navDataMod: typeof import('../nav-data.ts') | null = null
+  let mapSysPromise: Promise<MapSystem | null> | null = null
+  const ensureMapSystem = (): Promise<MapSystem | null> => {
+    if (mapSys) return Promise.resolve(mapSys)
+    return (mapSysPromise ??= Promise.all([import('../minimap.ts'), import('../nav-data.ts')]).then(([{ createMapSystem }, navMod]) => {
+      navDataMod = navMod
+      mapSys = createMapSystem({
+        device, format: gpu.format, input: controls, hud: over,
+        layer: (ctx, map) => { getRacing()?.mapLayer(ctx, map); getPoliceFeat()?.mapLayer(ctx, map) },
+        markers: () => getGaragesFeat()?.markers() ?? [],
+        day: () => march.day,
+        engaged: () => first?.engaged ?? true,
+        paused: () => getPaused(),
+        player: () => {
+          const r = alive.rider, f = me.feet
+          const x = r ? r.at[0] / M : f ? f.at[0] / M : pose.x
+          const y = r ? r.at[1] / M : f ? f.at[1] / M : pose.y
+          const z = r ? r.at[2] / M : f ? f.at[2] / M : pose.z
+          // Heading: use rider yaw when driving, camera yaw when walking/flying so minimap rotates responsively with look!
+          const yaw = r ? r.yaw : pose.yaw
+          const now = performance.now(), dt = Math.max(0.016, (now - mapLastT) / 1000)
+          if (dt > 0.04) {
+            const inst = Math.hypot(x - mapLastX, z - mapLastZ) / dt
+            mapSpeed += (Math.min(120, inst) - mapSpeed) * 0.25
+            mapLastX = x; mapLastZ = z; mapLastT = now
+          }
+          const tel = alive.telemetry
+          const liveSpeed = tel ? tel.kmh / 3.6 : mapSpeed
+          return { x, y, z, yaw, speed: liveSpeed, driving: !!r, flying: !r && !me.on, drifting: tel?.drifting ?? false, slip: tel?.slip ?? 0 }
+        },
+        onEngage: () => { void ensureMap() },
+        onOpen: () => { entryCtrl?.cancelDive() },
+        onVisit: async (x, z, name, cam) => {
+          // The trip is asked for: the Cleave is over, and held so until the eye is there (`stepSpells`, #332). The mover's
+          // world goes ahead to where it ends at once, and the eye follows seconds later (a dive, a still, a plain wait).
+          getCleave()?.clear()
+          visiting++
+          try {
+            const teardown = getResetTeardown()
+            if (teardown) await teardown
+            getTelemetry()?.noteTeleport({ reason: 'visit' })
+            if (entryCtrl) await entryCtrl.visit(x, z, name, cam)
+            else await classicVisit(x, z, name)
+          } finally { visiting-- }
+        },
+        interior: () => getInteriorSys()?.indoorMapState() ?? getWalkInSys()?.indoorMapState() ?? null,
+      })
+      if (cachedPlaces) mapSys.setPlacesData(cachedPlaces)
+      onMapSys?.(mapSys)
+      return mapSys
+    }).catch((e: unknown) => { mapSysPromise = null; console.warn('minimap init failed:', e); return null }))
+  }
+
+  const loadSfMap = (tries: number): Promise<boolean> => Promise.all([ensureMapSystem(), mapData()]).then(([ms, bytes]) => {
+    const parsed = bytes && navDataMod ? navDataMod.parseMap(bytes, LOCAL?.name ?? 'San Francisco') : null
+    if (parsed && ms) {
+      ms.setMapData(parsed)
+      if (arrivalAsked && !getLoaderDismissed()) loading.progress(0.96)
+      if (seen.near) void ensurePlacesPayload()
+      return true
+    }
+    if (tries > 1) return new Promise<boolean>((r) => setTimeout(() => void loadSfMap(tries - 1).then(r), 8000))
+    return false
+  })
+
+  const ensureMap = (): Promise<boolean> => {
+    if (mapSys?.ready) { if (seen.near) void ensurePlacesPayload(); return Promise.resolve(true) }
+    if (!BAY_ON) return ensureMapSystem().then((ms) => { if (!ms || !navDataMod) return false; townCenter = [pose.x, pose.z]; ms.setMapData(navDataMod.buildTownMap(core, pose.x, pose.z)); return true })
+    return (sfMapPromise ??= loadSfMap(3).then((ok) => { if (!ok) sfMapPromise = null; return ok }))
+  }
+
+  const classicVisit = async (x: number, z: number, name: string) => {
+    const teardown = getResetTeardown()
+    if (teardown) await teardown
+    const gen = getResetGen()
+    const gx = Math.round(x * M), gz = Math.round(z * M)
+    over.notice(`Going to ${name}…`, 2500)
+    if (alive.riding) alive.mount(null)
+    if (me.on) me.walk(false)
+    if (STREAM) {
+      const inner = getInner()
+      mover.postMessage({ bay: [gx, gz] } as never)
+      getShadow()?.postMessage({ bay: [gx, gz] } as never)
+      await Promise.race([underfoot(inner, gx, gz), new Promise((r) => setTimeout(r, 6000))])
+      if (getResetGen() !== gen) return
+      void nearMain(inner, gx, gz)
+    }
+    const floor = Math.max(core.ground_at(gx, gz), core.feet_at(gx, gz)) / M
+    jumpEye({ x, y: Math.max(12, floor + 22), z, pitch: -0.22 })
+    over.notice(`Arrived at ${name}`, 3000)
+  }
+
+  const startCarplay = () => {
+    if (features.started('carplay')) return
+    features.start('carplay', {
+      device, format: gpu.sceneFormat, living: alive,
+      minimap: () => mapSys,
+      radio: () => getEars()?.radio.state ?? null,
+      hour: () => getHour() ?? 12,
+      district: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
+      cameraFeed: (id: string) => getPillars()?.cameraFeed(id) ?? null,
+    })
+  }
+
+  if (!LOCAL) void ensureMapSystem().then(() => startCarplay())
+  // The arrival opens on the map (#711): defer minimap + map.bin until after `nearPicture` so it overlaps the loader dissolve instead of stalling cold boot (#840).
+  else if (!globalThis.VW_LANDING) {
+    void nearPicture.then(() => { setTimeout(() => { void (arrivalAsked ? ensureMap() : ensureMapSystem()) }, 0) })
+    if (stageWorkbench) startCarplay()
+    else void afterDissolve.then(startCarplay)
+  } else if (stageWorkbench) {
+    startCarplay()
+  }
+
+  watchers.add((gap) => {
+    mapSys?.frame(gap / 1000)
+    if (!BAY_ON && townCenter && navDataMod && Math.hypot(pose.x - townCenter[0], pose.z - townCenter[1]) > 650) {
+      townCenter = [pose.x, pose.z]
+      mapSys?.setMapData(navDataMod.buildTownMap(core, pose.x, pose.z))
+    }
+  })
+
+  controls.always('KeyM', (e) => {
+    if (getResetInProgress()) return true
+    if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false
+    if (e.shiftKey) { setFlags(getFlags() ^ MIRRORS); return true }
+    if (first && !first.engaged) return false
+    if (mapSys) mapSys.toggle()
+    else void ensureMapSystem().then((ms) => ms?.toggle())
+    return true
+  })
+
+  return {
+    get mapSys() { return mapSys },
+    get cachedPlaces() { return cachedPlaces },
+    get visiting() { return visiting },
+    get entryCtrl() { return entryCtrl },
+    set entryCtrl(ctrl: EntryController | null) { entryCtrl = ctrl },
+    ensurePlacesPayload,
+    ensureMapSystem,
+    ensureMap,
+    classicVisit,
+  }
+}

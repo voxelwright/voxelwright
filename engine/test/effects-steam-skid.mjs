@@ -48,8 +48,8 @@ check(debris.live > cubes0, `concrete dust still throws cubes (${debris.live - c
 const splash0 = debris.live, told0 = told
 debris.dust([0, 40, 0], 5 | (3 << 8), 4, [0.3, 0.5, 0.8])
 check(debris.live > splash0 && told === told0, `other water still splashes as drops, not steam (${debris.live - splash0} drops, ${told - told0} told as steam)`)
-// The page joins the two where it makes them (main.ts); without that line steam would be dropped.
-check(/debris\.steam\s*=.*smoke\.steam/.test(readFileSync(`${here}page/main.ts`, 'utf8')), 'main.ts hands the debris\'s steam to the smoke')
+// The page joins the two where it makes them (main/tier2.ts); without that line steam would be dropped.
+check(/debris\.steam\s*=.*smoke\.steam/.test(readFileSync(`${here}page/main/tier2.ts`, 'utf8')), 'main/tier2.ts hands the debris\'s steam to the smoke')
 
 // ── 2. Skid marks over steps ──
 const { tracks } = await import(`${here}page/tracks.ts`)

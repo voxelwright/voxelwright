@@ -21,7 +21,7 @@ The engine in `engine/` stores a world as cells and draws it in the browser. Its
 flowchart LR
   Core["engine/core<br/>Rust, built to page/core.wasm"]
   subgraph Browser["The page (engine/page)"]
-    Main["main.ts<br/>frame loop"]
+    Main["main.ts + main/<br/>entry &amp; frame loop"]
     World["world.ts<br/>boxes of sectors, tree pool"]
     Worker["worker.ts<br/>makes sectors"]
     Mover["mover.ts<br/>moves loose bodies"]
@@ -59,7 +59,7 @@ The core in each place is the same `page/core.wasm`. The page compiles it once w
 
 ## How a frame is made
 
-`frame` in `engine/page/main.ts` runs once per animation frame. It skips the frame while the page is paused or the full-screen map covers the picture.
+`frame` in `engine/page/main/frame-loop.ts` runs once per animation frame. It skips the frame while the page is paused or the full-screen map covers the picture.
 
 1. Step the spells by the wall's clock (`stepSpells`): the Cleave (`cleave.ts`) and time stopped or wound back (`rewind.ts`) say how fast the world goes this frame, and the Cleave widens and shakes the eye. Everything the world moves (the mover's step, crumbs, smoke, skidmarks, wheels, the weapons) goes at `tempo.rate` times that, with `Bodies::advance` as the single owner of the simulation step cap (`bodies_flush` emits poses and events when `dt` is 0 without pumping queues). While time is stopped or wound back the mover is not stepped; what the Cleave holds up is moved on by real time with each step (`hang`).
 2. Move the eye and step what the page simulates itself: an active walkable store interior (`interiors.ts`), the car or body you control (or the free eye), stunts, the handheld smartphone OS and DoorSmash delivery loop (`phone.ts`, `delivery.ts`), the wand, sound and (when outdoors) street life and neighborhood streaming.
