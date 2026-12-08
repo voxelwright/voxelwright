@@ -61,11 +61,15 @@ export interface SourceDisplayInput {
 }
 export interface SourceDisplayPass {
   readonly active: boolean
+  /** The loaded pack has no wheels of its own (a reduced copy, #947): the engine's wheels stay drawn beside it. */
+  readonly bodyOnly: boolean
   prepare(input: SourceDisplayInput): boolean
   record(pass: GPURenderPassEncoder): void
   recordAux(pass: GPURenderPassEncoder): void
 }
 export type NormalMapMode = 'on' | 'off' | 'flip-green'
+/** A pack with no wheel triangles is a body only (a reduced copy, #947), so the engine's wheels stay drawn beside it. */
+export const packIsBodyOnly = (header: Readonly<Record<string, unknown>>): boolean => Number(header.wheelTriangles) === 0
 export interface DiffOracle extends SourceDisplayPass {
   load(url: string): Promise<{ vertexCount: number; indexCount: number; texture: readonly [number, number]; mips: number; normalMapped: boolean }>
   capture(opts: OracleCaptureOptions): Promise<OracleCaptureResult>
@@ -431,6 +435,8 @@ interface Loaded {
   normalView: GPUTextureView
   bind: GPUBindGroup
   uniform: GPUBuffer
+  /** The pack's header says it holds no wheel triangles (a reduced copy is the body only). */
+  bodyOnly: boolean
 }
 
 interface LitSlot {
@@ -663,7 +669,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     ] })
     const error = await device.popErrorScope()
     if (error) throw new Error(`oracle load: ${error.message}`)
-    loaded = { vertex, index, indexCount, texture, textureView, bind, uniform, frame, normalTexture, normalView: normalTexture?.createView() ?? flatNormalView }
+    loaded = { vertex, index, indexCount, texture, textureView, bind, uniform, frame, normalTexture, normalView: normalTexture?.createView() ?? flatNormalView, bodyOnly: packIsBodyOnly(header) }
     hasPrevPose = false
     return { vertexCount, indexCount, texture: size, mips, normalMapped: frame !== null }
   }
@@ -951,6 +957,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
 
   return {
     get active() { return displayOn && loaded !== null },
+    get bodyOnly() { return loaded?.bodyOnly ?? false },
     load,
     capture,
     setDisplay,

@@ -1156,6 +1156,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
 
       const sourceDisplay = getSourceDisplay?.() ?? null
       const showSource = Boolean(sourceDisplay?.active && heroPieces.length > 0 && !off.has('hero'))
+      // A reduced copy is the body only (#947): the engine's own wheels stand in its arches. The full source has its own.
+      const hideWheels = showSource && !sourceDisplay?.bodyOnly
       const prepareSourceDisplay = (
         target: Offscreen,
         camera: View,
@@ -1201,7 +1203,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           const rAy = Math.floor(reflView.eye[1] / 64) * 64
           const rAz = Math.floor(reflView.eye[2] / 64) * 64
           march.tubeLights.upload(rAx, rAy, rAz)
-          const rw = !showSource && !off.has('wheels') && carWheels.prepare(reflTarget, reflView, undefined, false)
+          const rw = !hideWheels && !off.has('wheels') && carWheels.prepare(reflTarget, reflView, undefined, false)
           const rp = !showSource && falling.prepare(reflTarget, reflView, march.sun.s, (flags & MIRRORS) !== 0, undefined, undefined, undefined, false)
           const reflected = showSource ? undefined : prepareHero(reflTarget, reflView, undefined, true)
           const rSource = showSource && prepareSourceDisplay(reflTarget, reflView, undefined, true)
@@ -1243,7 +1245,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const shadeLight = Math.max(march.day, march.tubeLights.active ? 0.94 : 0.52)
       const drawShade = Boolean(shade && ph && !indoors && !off.has('under') && (ph.alive.things.length > 0 || ph.alive.chunks().length > 0) && shade.prepare(to, v, ph.shades(), ph.groundUnder, shadeLight, march.sun.s, overlayTemporal, march.knobs.values.contactShadowStrength, march.knobs.values.scorchGain))
       const drawTracks = Boolean(roadTracks && ph && !indoors && !off.has('under') && roadTracks.prepare(to, v, ph.groundUnder, overlayTemporal))
-      const drawWheels = Boolean(!showSource && carWheels && !indoors && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal))
+      const drawWheels = Boolean(!hideWheels && carWheels && !indoors && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal))
       const drawPieces = Boolean(!showSource && falling && !off.has('pieces') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal))
       const mainHero = showSource ? undefined : prepareHero(to, v, overlayTemporal)
       const heroFrame = mainHero?.frame

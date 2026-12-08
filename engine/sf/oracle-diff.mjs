@@ -316,6 +316,81 @@ export async function buildLevelPack({ glbPath, sourceGlbPath, outDir, id, pose,
   return { path, file, cached: false, header }
 }
 
+/** Fine cells a coarse cell (the car's frame, `motor.feet`, `heroWheels`, is coarse; a pack is fine). */
+const FINE_PER_COARSE = 4
+
+/**
+ * The drawn wheels' rest centres in a pack's fine-cell frame (#947): along from the car's `motor.feet`, up and across
+ * from its `heroWheels` profile, as page/wheels.ts places them before suspension and dents. Front left/right, then rear.
+ */
+export function packWheels(car) {
+  const feet = car?.motor?.feet ?? [], prof = car?.heroWheels ?? []
+  if (feet.length !== prof.length || feet.length === 0) throw new Error(`the car lists ${feet.length} feet and ${prof.length} wheel profiles`)
+  return feet.map((foot, i) => ({
+    centre: [foot.at[0], prof[i].restHubY, prof[i].centerLat].map((c) => c * FINE_PER_COARSE),
+    radius: prof[i].radius * FINE_PER_COARSE, width: prof[i].width * FINE_PER_COARSE,
+  }))
+}
+
+/**
+ * How each wheel sits in its arch opening of a body-only pack (#947), from the pack's vertices: in the side view of the
+ * wheel's own slab (its width plus `slab` fine cells either side), the nearest body vertex in each `binDeg` sector above
+ * the hub (from `fromDeg` to `180 - fromDeg`) is the arch's rim. A circle fitted to the rim is the opening. Reports, in
+ * cm: the hub's offset from the opening's centre (`dx` forward, `dy` up), the tightest gap between tyre and rim
+ * (`clearance`, negative where the body cuts the tyre) and the tyre's bottom against the floor the pack stands on
+ * (y 0, `bottom`).
+ */
+export function wheelArchFit(vertex, wheels, { slab = 6, binDeg = 5, fromDeg = 20, cmPerCell = 2.5 } = {}) {
+  const bins = Math.round((180 - 2 * fromDeg) / binDeg)
+  return wheels.map(({ centre: [X, Y, Z], radius, width }) => {
+    const best = new Float64Array(bins).fill(Infinity), bx = new Float64Array(bins), by = new Float64Array(bins)
+    const half = width / 2 + slab
+    for (let i = 0; i < vertex.length; i += PACK_VERTEX_FLOATS) {
+      if (Math.abs(vertex[i + 2] - Z) > half) continue
+      const dx = vertex[i] - X, dy = vertex[i + 1] - Y
+      if (dy <= 0) continue
+      const deg = (Math.atan2(dy, dx) * 180) / Math.PI - fromDeg
+      if (deg < 0 || deg >= 180 - 2 * fromDeg) continue
+      const b = Math.floor(deg / binDeg), d = Math.hypot(dx, dy)
+      if (d < best[b]) { best[b] = d; bx[b] = dx; by[b] = dy }
+    }
+    // Kasa circle fit: x² + y² + D x + E y + F = 0 by least squares over the rim points.
+    const m = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], r = [0, 0, 0]
+    let n = 0
+    for (let b = 0; b < bins; b++) {
+      if (!Number.isFinite(best[b])) continue
+      const row = [bx[b], by[b], 1], z = -(bx[b] * bx[b] + by[b] * by[b])
+      for (let a = 0; a < 3; a++) { r[a] += row[a] * z; for (let c = 0; c < 3; c++) m[a][c] += row[a] * row[c] }
+      n++
+    }
+    if (n < bins / 2) return { rimPoints: n, found: false }
+    const [D, E, F] = solve3(m, r)
+    const cx = -D / 2, cy = -E / 2, archRadius = Math.sqrt(Math.max(0, cx * cx + cy * cy - F))
+    const nearest = Math.min(...best.filter(Number.isFinite))
+    const cm = (v) => +(v * cmPerCell).toFixed(1)
+    return {
+      found: true, rimPoints: n,
+      dx: cm(-cx), dy: cm(-cy), archRadius: cm(archRadius), radius: cm(radius),
+      clearance: cm(nearest - radius), bottom: cm(Y - radius),
+    }
+  })
+}
+
+function solve3(m, r) {
+  const a = m.map((row, i) => [...row, r[i]])
+  for (let c = 0; c < 3; c++) {
+    let p = c
+    for (let k = c + 1; k < 3; k++) if (Math.abs(a[k][c]) > Math.abs(a[p][c])) p = k
+    ;[a[c], a[p]] = [a[p], a[c]]
+    for (let k = 0; k < 3; k++) {
+      if (k === c) continue
+      const f = a[k][c] / a[c][c]
+      for (let j = c; j < 4; j++) a[k][j] -= f * a[c][j]
+    }
+  }
+  return [a[0][3] / a[0][0], a[1][3] / a[1][1], a[2][3] / a[2][2]]
+}
+
 export function decodePack(buf) {
   const { header, section } = readContainer(buf, PACK_MAGIC)
   const v = section('vertex'), ix = section('index')
