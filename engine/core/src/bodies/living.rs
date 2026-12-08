@@ -2684,7 +2684,7 @@ impl Bodies {
         if let Some(live) = &mut b.live {
             // Carried by it for a third of a second: legs that stopped it at once made a blow a twitch.
             live.reel = 0.35;
-            if live.rides() {
+            if live.rides() && dot(speed, speed) >= 25.0 {
                 live.impact_cool = live.impact_cool.max(0.35);
             }
         }
@@ -8101,6 +8101,109 @@ mod handling_307_tests {
             assert!(steer_fl_dmg < -0.05 && steer_fl_dmg >= -0.16, "front={front}: damaged FL biases steering left (steer={steer_fl_dmg:.4})");
             assert!(lat_fl_dmg < -8.0, "front={front}: damaged FL pulls car left (lat={lat_fl_dmg:.2})");
             assert!(steer_fr_det > 0.08 && lat_fr_det > 10.0, "front={front}: detached FR pulls car right (steer={steer_fr_det:.4}, lat={lat_fr_det:.2})");
+        }
+    }
+
+    /// #900: Small-arms ballistic hits and tiny wake nudges must neither arm `impact_cool`
+    /// (preserving driven yaw/airborne stabilization) nor topple/roll vehicles, even under sustained bursts
+    /// beside a kerb or on a steep slope, while heavy anti-materiel rounds and large kicks still arm `impact_cool`.
+    #[test]
+    fn small_arms_ballistic_hits_preserve_vehicle_stability_and_stay_upright() {
+        // Part A: Small-arms calibers (Pistol9mm, Pistol57, Rifle556, Shrapnel) do not arm `impact_cool`
+        // on riding vehicles, while Heavy50Cal and Sniper338 still do.
+        for (cal, expect_cool) in [
+            (crate::ballistics::Caliber::Pistol9mm, false),
+            (crate::ballistics::Caliber::Pistol57, false),
+            (crate::ballistics::Caliber::Rifle556, false),
+            (crate::ballistics::Caliber::Shrapnel, false),
+            (crate::ballistics::Caliber::Sniper338, true),
+            (crate::ballistics::Caliber::Heavy50Cal, true),
+        ] {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 0.8, id, [0.0; 3]);
+            assert_eq!(the(&bodies, id).live.as_ref().unwrap().impact_cool, 0.0);
+            let p = spot(&bodies, id);
+            let top_world = bodies.origin.told(the(&bodies, id).aabb().max)[1];
+            bodies.ballistics_fire(cal, [p[0] + 15.0, top_world - 1.5, p[2] + 35.0], [0.0, 0.0, -1.0]);
+            let mut peak_cool = 0.0f32;
+            for _ in 0..30 {
+                bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+                peak_cool = peak_cool.max(the(&bodies, id).live.as_ref().unwrap().impact_cool);
+            }
+            if expect_cool {
+                assert!(
+                    peak_cool >= 0.40,
+                    "{cal:?} heavy ballistic hit must arm impact_cool (>= 0.40), got {peak_cool:.3}"
+                );
+            } else {
+                assert_eq!(
+                    peak_cool, 0.0,
+                    "{cal:?} small-arms ballistic hit must not arm impact_cool (got {peak_cool:.3})"
+                );
+            }
+        }
+
+        // Part B: 20-round Rifle556 burst into upper side of parked car next to a curb and on a 13% SF slope stays upright.
+        for on_slope in [false, true] {
+            let mut bodies = Bodies::new();
+            let low = if on_slope { street() } else { level(&mut bodies) };
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            if !on_slope {
+                let cz = low[2] - 4;
+                let runs: Vec<Run> = (2400..2402)
+                    .flat_map(|y| (cz - 20..cz).map(move |z| Run { x0: low[0] - 100, x1: low[0] + 200, y, z, kind: kind(crate::kinds::CONCRETE, OWN) }))
+                    .collect();
+                bodies.ground.push(Edit::Runs(runs), false, None);
+            }
+            let start = spot(&bodies, id);
+            let mut min_up_y = 1.0f32;
+            for _ in 0..20 {
+                let p = spot(&bodies, id);
+                let top_world = bodies.origin.told(the(&bodies, id).aabb().max)[1];
+                bodies.ballistics_fire(
+                    crate::ballistics::Caliber::Rifle556,
+                    [p[0], top_world - 1.2, p[2] + 35.0],
+                    [0.0, 0.0, -1.0],
+                );
+                for _ in 0..6 {
+                    bodies.out.clear();
+                    bodies.advance(STEP);
+                    min_up_y = min_up_y.min(turn(the(&bodies, id).rot, [0.0, 1.0, 0.0])[1]);
+                }
+            }
+            for _ in 0..60 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+                min_up_y = min_up_y.min(turn(the(&bodies, id).rot, [0.0, 1.0, 0.0])[1]);
+            }
+            let end = spot(&bodies, id);
+            let drift = dot(sub(end, start), sub(end, start)).sqrt();
+            assert!(min_up_y > 0.98, "on_slope={on_slope}: 20-round small-arms burst must not tilt/roll car (min_up_y={min_up_y:.3})");
+            assert!(drift < 0.25, "on_slope={on_slope}: 20-round small-arms burst must not shove car off spot (drift={drift:.3})");
+        }
+
+        // Part C: Tiny wake nudges via `kick` do not arm `impact_cool`, whereas heavy shoves still do.
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 0.8, id, [0.0; 3]);
+            assert!(bodies.kick(id, [0.5, 0.0, 0.0]));
+            assert_eq!(
+                the(&bodies, id).live.as_ref().unwrap().impact_cool,
+                0.0,
+                "tiny wake kick (< 5 cells/s) must not arm impact_cool"
+            );
+            assert!(bodies.kick(id, [150.0, 0.0, 0.0]));
+            assert!(
+                the(&bodies, id).live.as_ref().unwrap().impact_cool >= 0.30,
+                "heavy kick must arm impact_cool"
+            );
         }
     }
 }

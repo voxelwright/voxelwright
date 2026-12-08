@@ -3,6 +3,7 @@
 //   2. Floating 6-disconnected WOOD/LEAVES components (e.g. clipped palm fronds or severed trunks)
 //   3. Sheer > 2.0 m vertical ROOFING curtains on non-pitched stepped setbacks
 //   4. Sloped-street diagonal storefronts/awnings climbing across windows (`y - ground > 4.4 m` or ramping across floors)
+//   5. Missing sidewalks along unkerbed wide streets (e.g. 7th St / 30 7th St, #901)
 //
 //   node sf/check-spots.mjs [--dist dist-sf] [--wasm page/core.wasm] [--tiles k1,k2,...] [--all]
 import { existsSync, readFileSync } from 'node:fs'
@@ -15,8 +16,8 @@ const wasmPath = resolve(here, arg('wasm', 'page/core.wasm'))
 const scanAll = process.argv.includes('--all')
 
 const ROAD = 0, PAVEMENT = 1, WATER_HERE = 5, YARD = 6, BUILT = 16, STEPS = 64
-const WOOD = 10, GLASS = 11, LEAVES = 13, ROOFING = 14
-const DEFAULT_TILES = ['208_271', '209_271', '210_269', '209_266', '207_265', '209_265', '213_267']
+const ASPHALT = 6, CONCRETE = 7, WOOD = 10, GLASS = 11, LEAVES = 13, ROOFING = 14
+const DEFAULT_TILES = ['207_273', '208_271', '209_271', '210_269', '209_266', '207_265', '209_265', '213_267']
 const TILE_ARG = arg('tiles', null)?.split(',').filter(Boolean) ?? null
 
 const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
@@ -51,9 +52,22 @@ for (const key of tileKeys) {
   const offG = 64
   const offT = offG + gw * gw * 2
   const offC = offT + tw * tw * 2
+  const [nb, nv, nt, flags] = [h[12], h[13], h[14], h[15]]
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  let offB = offC + tw * tw * 2 + (flags & 1 ? tw * tw * 2 : 0)
+  const buildings = []
+  for (let i = 0; i < nb; i++) {
+    buildings.push([dv.getInt32(offB + i * 24, true), dv.getInt32(offB + i * 24 + 4, true)])
+  }
+  offB += nb * 24
+  const verts = []
+  for (let i = 0; i < nv; i++) {
+    verts.push([dv.getInt32(offB + i * 12, true), dv.getInt32(offB + i * 12 + 4, true), dv.getInt32(offB + i * 12 + 8, true)])
+  }
   tiles.set(key, {
     key, gstep, gw, gx0, gz0, tstep, tw, tx0, tz0,
     cls: new Uint8Array(bytes.buffer, bytes.byteOffset + offC, tw * tw),
+    buildings, verts,
   })
 }
 
@@ -265,7 +279,6 @@ if (tiles.has('207_265')) {
 // 5. The Embarcadero near Steuart St / Ferry Building (#899): no inverted-kerb concrete wall inside NB lanes,
 //    no stranded asphalt bleed past the waterfront kerb, and no inverted-kerb asphalt moat inside Harry Bridges Plaza.
 if (tiles.has('213_267')) {
-  const ASPHALT = 6, CONCRETE = 7
   const mat = (x, z) => api.world_kind(x, api.ground_at(x, z), z) & 15
   // NB Embarcadero across z=667538 (sf/2134_2670): lanes in [533755..533812] must be ASPHALT; waterfront promenade [533820..533875] must be CONCRETE.
   let nbConcrete = 0, promenadeAsphalt = 0
@@ -284,6 +297,116 @@ if (tiles.has('213_267')) {
   for (let x = 533790; x <= 533850; x++) if (mat(x, 667586) === CONCRETE) nbConcrete586++
   if (nbConcrete586 > 0) failures.push(`Embarcadero NB concrete wall: ${nbConcrete586} CONCRETE cells in [533790..533850, 667586]`)
   console.log(`(5) Embarcadero kerbs & carriageway: nbConcrete=${nbConcrete}/${nbConcrete586}, promenadeAsphalt=${promenadeAsphalt}, sbConcrete=${sbConcrete}, plazaAsphalt=${plazaAsphalt}`)
+}
+
+// 6. Missing sidewalks along unkerbed wide streets (e.g. west side of 7th St at 30 7th St, #901)
+{
+  const kgrid = new Map()
+  const BUCKET = 200
+  const kerbsPath = join(bay, 'kerbs.bin')
+  if (existsSync(kerbsPath)) {
+    const kb = readFileSync(kerbsPath)
+    const dv = new DataView(kb.buffer, kb.byteOffset, kb.byteLength)
+    if (kb.length >= 16 && dv.getInt32(0, true) === 0x4252454b) {
+      const nPolys = dv.getInt32(8, true)
+      let off = 16
+      for (let p = 0; p < nPolys; p++) {
+        const fl = dv.getUint32(off, true); off += 4
+        const closed = (fl >>> 31) !== 0, m = fl & 0x7fffffff
+        let x = dv.getInt32(off, true), z = dv.getInt32(off + 4, true); off += 8
+        const pts = [[x * 0.25, z * 0.25]]
+        for (let i = 1; i < m; i++) {
+          x += dv.getInt16(off, true); z += dv.getInt16(off + 2, true); off += 4
+          pts.push([x * 0.25, z * 0.25])
+        }
+        if (closed && pts.length >= 2) pts.push(pts[0])
+        for (let i = 0; i + 1 < pts.length; i++) {
+          const [ax, az] = pts[i], [bx, bz] = pts[i + 1]
+          for (let gx = Math.floor(Math.min(ax, bx) / BUCKET); gx <= Math.floor(Math.max(ax, bx) / BUCKET); gx++) {
+            for (let gz = Math.floor(Math.min(az, bz) / BUCKET); gz <= Math.floor(Math.max(az, bz) / BUCKET); gz++) {
+              const k = `${gx}_${gz}`
+              let list = kgrid.get(k)
+              if (!list) kgrid.set(k, (list = []))
+              list.push([ax, az, bx, bz])
+            }
+          }
+        }
+      }
+    }
+  }
+  const hasKerbNear = (px, pz, maxD) => {
+    const gx = Math.floor(px / BUCKET), gz = Math.floor(pz / BUCKET), max2 = maxD * maxD
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      for (const [ax, az, bx, bz] of kgrid.get(`${gx + dx}_${gz + dz}`) ?? []) {
+        const vx = bx - ax, vz = bz - az, l2 = vx * vx + vz * vz
+        const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * vx + (pz - az) * vz) / l2)) : 0
+        const d2 = (px - (ax + vx * t)) ** 2 + (pz - (az + vz * t)) ** 2
+        if (d2 <= max2) return true
+      }
+    }
+    return false
+  }
+  const surfaceAt = (x, z) => {
+    const g = api.ground_at(x, z)
+    return [api.world_kind(x, g, z) & 15, api.world_kind(x, g + 5, z) === 0]
+  }
+
+  let zeroSidewalks = 0
+  for (const t of tiles.values()) {
+    const [ti, tj] = t.key.split('_').map(Number)
+    const x0 = ti * size, z0 = tj * size
+    for (const [first, count] of t.buildings) {
+      for (let i = 0; i < count; ) {
+        let j = i
+        while (j < count && (t.verts[first + j][2] & 4) === 0 && j + 1 < count) j++
+        const ring = t.verts.slice(first + i, first + j + 1)
+        let area = 0
+        for (let k = 0; k < ring.length; k++) {
+          const a = ring[k], c = ring[(k + 1) % ring.length]
+          area += a[0] * c[1] - c[0] * a[1]
+        }
+        const sgn = area > 0 ? 1 : -1
+        for (let k = 0; k < ring.length; k++) {
+          const a = ring[k], c = ring[(k + 1) % ring.length]
+          if ((a[2] & 2) === 0) continue
+          const dx = c[0] - a[0], dz = c[1] - a[1], len = Math.hypot(dx, dz)
+          if (len < 50) continue
+          const nx = (dz / len) * sgn, nz = (-dx / len) * sgn
+          const mx = (a[0] + c[0]) * 0.5, mz = (a[1] + c[1]) * 0.5
+          if (mx < x0 + 10 || mx >= x0 + size - 10 || mz < z0 + 10 || mz >= z0 + size - 10) continue
+          const [m8, open8] = surfaceAt(Math.round(mx + nx * 8), Math.round(mz + nz * 8))
+          const [m12, open12] = surfaceAt(Math.round(mx + nx * 12), Math.round(mz + nz * 12))
+          if ((m8 === ASPHALT || m12 === ASPHALT) && !hasKerbNear(mx + nx * 8, mz + nz * 8, 25)) {
+            let rSpan = 0
+            for (let d = 8; d <= 250; d += 5) {
+              const [md] = surfaceAt(Math.round(mx + nx * d), Math.round(mz + nz * d))
+              if (md === ASPHALT) rSpan = d
+              else if (rSpan > 0) break
+            }
+            if (rSpan >= 115) {
+              zeroSidewalks++
+              failures.push(`zero sidewalk: unkerbed ${(rSpan / 10).toFixed(1)} m road at [${Math.round(mx)},${Math.round(mz)}] (m8=${m8} open8=${open8}, m12=${m12} open12=${open12})`)
+            }
+          }
+        }
+        i = j + 1
+      }
+    }
+  }
+  if (tiles.has('207_273')) {
+    for (const [label, xWall, z] of [['6-26 7th St', 517655, 684266], ['30 7th St', 517687, 684315]]) {
+      let clearConcr = 0
+      for (let d = 6; d <= 28; d++) {
+        const [mat, open] = surfaceAt(xWall + d, z)
+        if (mat === CONCRETE && open) clearConcr++
+        else if (mat === ASPHALT) break
+      }
+      if (clearConcr < 15) {
+        failures.push(`30 7th St sidewalk: ${label} at [${xWall},${z}] has only ${(clearConcr / 10).toFixed(1)} m walkable CONCRETE before ASPHALT (expected >= 1.5 m)`)
+      }
+    }
+  }
+  console.log(`(6) Unkerbed wide-street sidewalks (${tileKeys.length} tiles): ${zeroSidewalks} missing (${((Date.now() - t0) / 1000).toFixed(2)}s)`)
 }
 
 if (failures.length) {

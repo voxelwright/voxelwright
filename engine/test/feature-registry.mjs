@@ -218,7 +218,7 @@ ok('steering curve and drift bias', () => {
   assert.equal(curveSteer(0.5, 1), 0.5)
   assert.equal(curveSteer(-0.5, 2), -0.25)
   assert.equal(curveSteer(1, 2), 1, 'full lock is full lock')
-  assert.deepEqual(DEFAULT_DRIVE_TUNE, { tireGrip: 1, driftBias: 0, steerCurve: 1, chaseSpring: 1, chaseFov: 0 })
+  assert.deepEqual(DEFAULT_DRIVE_TUNE, { tireGrip: 1, driftBias: 0, steerCurve: 1, chaseSpring: 1, chaseFov: 0, chaseDistance: 1, chaseHeight: 0, chasePitch: 0 })
   assert.equal(driftRise(0, 1, 1, 90, 0), 0, 'no bias, no handbrake')
   assert.ok(Math.abs(driftRise(0, 1, 1, 90, 1) - 0.4) < 1e-9, 'full bias, full lock: a light handbrake')
   assert.equal(driftRise(0, 0.2, 1, 90, 1), 0, 'not in a gentle turn')

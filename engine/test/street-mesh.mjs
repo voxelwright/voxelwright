@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { heroInstance, heroSubMeshInstances, HERO_LOD1_DIST, selectHeroSkin } from '../page/hero-vehicle.ts'
-import { nearestPosed, setStreetMesh, STREET_MESH_DIST, streetMeshPose, streetMeshWanted } from '../page/street-mesh.ts'
+import { nearestPosed, setStreetMesh, STREET_MESH_CONSTRAINED_DIST, STREET_MESH_DIST, streetMeshPose, streetMeshWanted } from '../page/street-mesh.ts'
 import { wheelsFirst } from '../page/wheels.ts'
 
 // street.ts `rotate`, as `show` places a car's look and `wake` places its body.
@@ -35,7 +35,10 @@ test('the switch, the type being ready and the distance decide whether a sleepin
     assert.equal(streetMeshWanted(true, 200), true, 'a parked car 20 m off is its mesh')
     assert.equal(streetMeshWanted(true, 600), true, 'and 60 m off')
     assert.equal(streetMeshWanted(false, 50), false, 'not while its skins load')
-    assert.equal(streetMeshWanted(true, STREET_MESH_DIST + 1), false, 'beyond 80 m its voxel look, with its voxel wheels')
+    assert.equal(streetMeshWanted(true, STREET_MESH_DIST + 1), false, 'beyond STREET_MESH_DIST its voxel look')
+    assert.equal(streetMeshWanted(true, STREET_MESH_DIST + 1, STREET_MESH_DIST, true), true, 'already drawn stays mesh through hysteresis')
+    assert.equal(streetMeshWanted(true, 950, STREET_MESH_CONSTRAINED_DIST, false), true, 'constrained (iOS/iPadOS/mobile) draws mesh within 100 m')
+    assert.equal(streetMeshWanted(true, STREET_MESH_CONSTRAINED_DIST + 1, STREET_MESH_CONSTRAINED_DIST, true), true, 'constrained keeps mesh through hysteresis past 100 m')
   } finally { setStreetMesh(false) }
 })
 

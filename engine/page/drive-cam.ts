@@ -28,8 +28,14 @@ export interface DriveCamDeps {
   stands(x: number, y: number, z: number): boolean
   /** Dynamic camera lens offsets: extra FOV (degrees), roll (radians), speed-energy (0..1), and signed drift/yaw lateral blur (-1..1). */
   lens?(fovAdd: number, rollAdd: number, energy: number, driftBlur?: number): void
-  /** The Race Tuner's chase knobs, read live (living.ts `DriveTune`): `chaseSpring` multiplies how fast the chase eye follows the heading, `chaseFov` adds degrees to its field of view. */
-  tune?: { readonly chaseSpring: number; readonly chaseFov: number }
+  /** The Race Tuner's chase knobs, read live (living.ts `DriveTune`): `chaseSpring` multiplies how fast the chase eye follows the heading, `chaseFov` adds degrees to its field of view, `chaseDistance` multiplies distance behind, `chaseHeight` adds metres of height, `chasePitch` adds degrees of pitch. */
+  tune?: {
+    readonly chaseSpring: number
+    readonly chaseFov: number
+    readonly chaseDistance?: number
+    readonly chaseHeight?: number
+    readonly chasePitch?: number
+  }
 }
 
 export interface DriveCamInput {
@@ -625,13 +631,18 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const halfLenM = Math.max(visLen, len) * 0.5 / M
       const visTallM = Math.max(visTall, size[1]) / M
       const roofAboveComM = Math.max(size[1] * 0.5, visualBox[4] - size[1] * 0.5) / M
-      // The lens is vertical, so a screen wider than 16:9 (a phone on its side, ~2.17:1) shows more road at each
-      // side and the car shrinks across it: bring the chase in so the car keeps a 16:9 desktop's share of the width.
-      const screenBack = tallScreen ? 1.28 : clamp(WIDE_ASPECT * innerHeight / innerWidth, 0.8, 1)
-      const closeBack = (halfLenM + 3.63 + visTallM * 0.55) * screenBack
-      const farBack = (halfLenM + 4.35 + visTallM * 0.72) * screenBack
-      const closeHigh = roofAboveComM + (tallScreen ? 1.12 : 0.90)
-      const farHigh = roofAboveComM + (tallScreen ? 1.28 : 1.08)
+      // The lens is vertical, so a small landscape screen (a phone on its side, ~2.17:1) shows more road at each side
+      // while the car is tiny: bring the chase in there, but leave wide desktop monitors at full 16:9 distance so the
+      // car does not loom too close or too high.
+      const landscapePhone = !tallScreen && innerHeight <= 520
+      const screenBack = tallScreen ? 1.28 : landscapePhone ? clamp(WIDE_ASPECT * innerHeight / innerWidth, 0.8, 1) : 1
+      const chaseDistScale = deps.tune?.chaseDistance ?? 1
+      const chaseHeightAdd = deps.tune?.chaseHeight ?? 0
+      const chasePitchAdd = (deps.tune?.chasePitch ?? 0) * (Math.PI / 180)
+      const closeBack = (halfLenM + 3.63 + visTallM * 0.55) * screenBack * chaseDistScale
+      const farBack = (halfLenM + 4.35 + visTallM * 0.72) * screenBack * chaseDistScale
+      const closeHigh = roofAboveComM + (tallScreen ? 1.12 : 0.90) + chaseHeightAdd
+      const farHigh = roofAboveComM + (tallScreen ? 1.28 : 1.08) + chaseHeightAdd
 
       // Air-cam framing adjustments for chase cameras: widen back, tilt slightly lower/wider over SF skyline
       // while rising, and fade out the skyward tilt/drop while moving downward so the landing road stays clear.
@@ -650,7 +661,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       if (mode === 'far') {
         targetFwdOff = -(farBack + camPull + airBack)
         targetUpOff = farHigh - airDrop
-        targetBasePitch = (tallScreen ? -0.165 : -0.115) + camHill + airPitch - smokeRise
+        targetBasePitch = (tallScreen ? -0.165 : -0.115) + camHill + airPitch - smokeRise + chasePitchAdd
         targetFovBias = 4.0 + airFov
         targetMountMix = 0
       } else if (mode === 'hood') {
@@ -669,7 +680,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         // 'close' (and cinema look-back fallback, and a seat that cannot be placed)
         targetFwdOff = -(closeBack + camPull + airBack)
         targetUpOff = closeHigh - airDrop
-        targetBasePitch = (tallScreen ? -0.145 : -0.105) + camHill + airPitch - smokeRise
+        targetBasePitch = (tallScreen ? -0.145 : -0.105) + camHill + airPitch - smokeRise + chasePitchAdd
         targetFovBias = airFov
         targetMountMix = 0
       }
