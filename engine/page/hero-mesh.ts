@@ -491,6 +491,13 @@ interface Asset {
   readonly vertex: GPUBuffer
   readonly index: GPUBuffer
   readonly chart: GPUBuffer
+  /** Each draw range's chart rectangle (u, v, w, h), as `chart` holds them. */
+  readonly rects: Float32Array<ArrayBuffer>
+  /**
+   * The same rectangles a vertex, so a skin drawn whole (`opaqueGlass`) is one call a pass, not one a range (#957).
+   * Made the first time it is drawn so; null when a vertex is shared by two charts and the skin keeps its range draws.
+   */
+  vertexCharts?: GPUBuffer | null
   readonly atlas: GPUTexture
   atlasView?: GPUTextureView
   readonly surfaceMask: GPUTexture | null
@@ -1052,7 +1059,7 @@ function uploadPreparedAsset(device: GPUDevice, prep: PreparedAsset): Asset {
   }
   const { texture: baselineTexture, release: releaseBaseline } = acquireBaselineTexture(device, baselineKey, size, backing, volumeBytes)
   const bytes = { vertices: vertex.size, indices: index.size, atlas: mipBytes, charts: chart.size, baseline: backing.length, surfaceMask: maskBytes }
-  return { mesh, draws, vertex, index, chart, atlas, surfaceMask, backing, baseline: baselineTexture, releaseBaseline, size,
+  return { mesh, draws, vertex, index, chart, rects, atlas, surfaceMask, backing, baseline: baselineTexture, releaseBaseline, size,
     bytes: { ...bytes, total: bytes.vertices + bytes.indices + bytes.atlas + bytes.charts + bytes.baseline + bytes.surfaceMask } }
 }
 
@@ -1060,6 +1067,7 @@ function destroyAsset(asset: Asset) {
   asset.vertex.destroy()
   asset.index.destroy()
   asset.chart.destroy()
+  asset.vertexCharts?.destroy()
   asset.atlas.destroy()
   asset.surfaceMask?.destroy()
   if (asset.releaseBaseline) asset.releaseBaseline()
@@ -3784,6 +3792,8 @@ const meshLayout: GPUVertexBufferLayout[] = [
   ] },
   { arrayStride: 16, stepMode: 'instance', attributes: [{ shaderLocation: 4, offset: 0, format: 'float32x4' }] },
 ]
+/** A skin drawn whole reads its chart rectangle a vertex (`Asset.vertexCharts`) instead of a range (#957). */
+const mergedLayout: GPUVertexBufferLayout[] = [meshLayout[0], { arrayStride: 16, stepMode: 'vertex', attributes: [{ shaderLocation: 4, offset: 0, format: 'float32x4' }] }]
 const capLayout: GPUVertexBufferLayout[] = [{ arrayStride: CAP_VERTEX_BYTES, attributes: [
   { shaderLocation: 0, offset: 0, format: 'float32x3' },
   { shaderLocation: 1, offset: 12, format: 'float32x3' },
@@ -3916,15 +3926,15 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   function requireAlive() {
     if (dead) throw new Error('Hero renderer is destroyed')
   }
-  function pipeDescriptor(kind: PassKind, format: GPUTextureFormat, mirrored: boolean, cap: boolean, debug: ShaderDebugView, sceneLighting: boolean, side: number, detailAtlas: boolean): { key: string; desc: GPURenderPipelineDescriptor } {
-    const key = `${kind}/${format}/${mirrored}/${cap}/${debug}/${sceneLighting}/${side}/${detailAtlas}`
+  function pipeDescriptor(kind: PassKind, format: GPUTextureFormat, mirrored: boolean, cap: boolean, debug: ShaderDebugView, sceneLighting: boolean, side: number, detailAtlas: boolean, merged = false): { key: string; desc: GPURenderPipelineDescriptor } {
+    const key = `${kind}/${format}/${mirrored}/${cap}/${debug}/${sceneLighting}/${side}/${detailAtlas}${merged ? '/merged' : ''}`
     const targets: GPUColorTargetState[] = [{ format, writeMask: kind === 'probe' ? 0 : GPUColorWrite.ALL }]
     if (kind === 'colourVel') targets.push({ format: VELOCITY_FORMAT })
     return {
       key,
       desc: {
         label: `hero-${key}`, layout: kind === 'probe' ? probePipeLayout : beautyLayout,
-        vertex: { module, entryPoint: cap ? 'capVertex' : 'meshVertex', buffers: cap ? capLayout : meshLayout,
+        vertex: { module, entryPoint: cap ? 'capVertex' : 'meshVertex', buffers: cap ? capLayout : merged ? mergedLayout : meshLayout,
           constants: { PREVIOUS: Number(kind === 'colourVel' || kind === 'probe') } },
         fragment: { module, entryPoint: kind, targets,
           constants: { CAP: Number(cap), PANE_SIDE: side, DETAIL_ATLAS: Number(detailAtlas), ...(kind !== 'aux' ? { SCENE_LIGHTING: Number(sceneLighting) } : {}),
@@ -3944,6 +3954,10 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     pipes.set(key,pipeline)
     return pipeline
   }
+  /** The whole-skin pipeline only once it is compiled (rule 11): until then a skin keeps its range draws. */
+  function mergedPipe(kind: PassKind, format: GPUTextureFormat, mirrored: boolean, debug: ShaderDebugView, sceneLighting: boolean, detailAtlas: boolean) {
+    return pipes.get(pipeDescriptor(kind, format, mirrored, false, debug, sceneLighting, 0, detailAtlas, true).key)
+  }
   // Pre-compile scene-lighting pipeline variants sequentially (max 1 in-flight, paced across rAF + delay in browsers)
   // instead of dumping 24 `createRenderPipelineAsync` calls into `Promise.all`, which starved WebKit's serial Metal
   // work queue for 7-8 seconds on iPhone when the first hero car loaded (#903).
@@ -3960,9 +3974,10 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       else resolve()
     })
   })
-  const compileVariant = async ([kind, format, mirrored, cap, side, detailAtlas]: readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean]) => {
+  type Variant = readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean, boolean?]
+  const compileVariant = async ([kind, format, mirrored, cap, side, detailAtlas, merged]: Variant) => {
     if (dead) return
-    const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, 'beauty', true, side, detailAtlas)
+    const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, 'beauty', true, side, detailAtlas, merged)
     if (pipes.has(key)) return
     try {
       const compiled = await device.createRenderPipelineAsync(desc)
@@ -3971,17 +3986,24 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       // Ignore prewarm failures; synchronous fallback in `pipe()` handles unsupported/mocked variants.
     }
   }
-  const coreVariants: readonly (readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean])[] = warmFormat
+  const coreVariants: readonly Variant[] = warmFormat
     ? [
         ['colourVel', warmFormat, false, false, 0, false],
         ['colourVel', warmFormat, false, false, 1, false],
         ['colourVel', warmFormat, false, false, 2, false],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, false],
         ['colour', warmFormat, false, false, 0, false],
+        // A street's far cars drawn whole (#957).
+        ['colourVel', warmFormat, false, false, 0, false, true],
+        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, true],
+        ['colour', warmFormat, false, false, 0, false, true],
       ]
     : []
-  const secondaryVariants: readonly (readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean])[] = warmFormat
+  const secondaryVariants: readonly Variant[] = warmFormat
     ? [
+        ['colourVel', warmFormat, false, false, 0, true, true],
+        ['aux', VIS_NORMAL_FORMAT, false, false, 0, true, true],
+        ['colour', warmFormat, false, false, 0, true, true],
         ['colour', warmFormat, false, false, 1, false],
         ['colour', warmFormat, false, false, 2, false],
         ['colourVel', warmFormat, false, false, 0, true],
@@ -4030,6 +4052,30 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   // Persistent per-asset bind-group cache (keyed by scene texture view + current `surfaceMaskOn` flag)
   // so steady-state hero draws avoid per-frame `createView()` + `createBindGroup()` churn.
   const cachedAssetGroups = new WeakMap<Asset, { maskOn: boolean; byScene: WeakMap<GPUTextureView, GPUBindGroup> }>()
+  /** `Asset.vertexCharts`, made once: each vertex takes its range's chart; a vertex two charts claim keeps range draws. */
+  function vertexChartsOf(asset: Asset): GPUBuffer | null {
+    if (asset.vertexCharts !== undefined) return asset.vertexCharts
+    const { mesh, draws, rects } = asset
+    const count = mesh.vertices.byteLength / VERTEX_BYTES
+    const out = new Float32Array(count * 4), claimed = new Uint8Array(count)
+    const index = new DataView(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength)
+    for (let k = 0; k < draws.length; k++) {
+      const { first, count: n } = draws[k]
+      const u = rects[k*4], v = rects[k*4+1], w = rects[k*4+2], h = rects[k*4+3]
+      for (let i = first; i < first + n; i++) {
+        const at = index.getUint16(i * 2, true) * 4
+        if (claimed[at >> 2]) {
+          if (out[at] !== u || out[at+1] !== v || out[at+2] !== w || out[at+3] !== h) return asset.vertexCharts = null
+          continue
+        }
+        claimed[at >> 2] = 1
+        out[at] = u; out[at+1] = v; out[at+2] = w; out[at+3] = h
+      }
+    }
+    const buffer = device.createBuffer({ label: 'hero-vertex-charts', size: out.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+    device.queue.writeBuffer(buffer, 0, out)
+    return asset.vertexCharts = buffer
+  }
   function assetGroup(asset: Asset, scene: GPUTextureView) {
     let rec = cachedAssetGroups.get(asset)
     if (!rec || rec.maskOn !== surfaceMaskOn) {
@@ -4449,11 +4495,32 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
         requireFrame()
         if (!draws.length) return
         const format = kind === 'aux' || kind === 'probe' ? VIS_NORMAL_FORMAT : target.format
+        // A skin whose panes draw opaque has every range in this pass: with each vertex's chart bound it is one call,
+        // not one a range (#957: ten far street cars made about 300 calls a frame).
+        const whole = !glass && kind !== 'probe' ? mergedPipe(kind,format,mirrored,debug,!!view.lighting,!!view.detailAtlas) : undefined
+        let wholeDrawn = 0
+        if (whole) {
+          for (const draw of draws) {
+            if (!draw.opaqueGlass || (only && !only.has(draw.skin))) continue
+            const charts = vertexChartsOf(draw.asset)
+            if (!charts) continue
+            if (!wholeDrawn++) { pass.setPipeline(whole); pass.setBindGroup(0,viewGroup) }
+            pass.setBindGroup(1,draw.opaqueGroup)
+            pass.setBindGroup(2,draw.objectGroup,[draw.offset])
+            pass.setVertexBuffer(0,draw.asset.vertex)
+            pass.setVertexBuffer(1,charts)
+            pass.setIndexBuffer(draw.asset.index,'uint16')
+            const n = draw.asset.mesh.indices.byteLength / 2
+            pass.drawIndexed(n)
+            drawn.calls++; drawn.triangles += n / 3
+          }
+        }
         pass.setPipeline(pipe(kind,format,mirrored,false,debug,!!view.lighting,side,!!view.detailAtlas))
         pass.setBindGroup(0,viewGroup)
         for (const draw of draws) {
           if (only && !only.has(draw.skin)) continue
           if (glass && draw.opaqueGlass) continue
+          if (wholeDrawn && draw.opaqueGlass && draw.asset.vertexCharts) continue
           const paneCopy = scene ?? (kind === 'probe' ? paneCopies.get(draw.skin)?.get(side) : undefined)
           if (glass && scene && kind !== 'probe') {
             let copies = paneCopies.get(draw.skin)
