@@ -192,7 +192,7 @@ export const START: [number, number] | null = there ? [there.x, there.z] : WORLD
 /** `?bay=earth`: nothing baked from lidar is used, only what is made from the planet's data. */
 const BAKED = asked === '1' && FRAME === '10n4250'
 
-interface Core { memory: WebAssembly.Memory; bay_room(bytes: number): number; bay_load(): number; bay_marks(): number; bay_kerbs?(): number; bay_bridges?(): number; bay_begin(): void; bay_drop(x0: number, z0: number, gstep: number): number; bay_hero(sort: number, x: number, z: number, foot: number, turn: number): number; bay_landmarks(on: number): void }
+interface Core { memory: WebAssembly.Memory; bay_room(bytes: number): number; bay_load(): number; bay_cook?(stripWires: number): number; bay_cooked?(): number; bay_marks(): number; bay_kerbs?(): number; bay_bridges?(): number; bay_begin(): void; bay_drop(x0: number, z0: number, gstep: number): number; bay_hero(sort: number, x: number, z: number, foot: number, turn: number): number; bay_landmarks(on: number): void }
 
 /** A level of the tiles: `size` cells a side, with a ground sample every `gstep`. */
 export interface Level { size: number; gstep: number }
@@ -1473,6 +1473,96 @@ export async function listed(path: string): Promise<ArrayBuffer | null> {
   return found ? fetchTile(found) : null
 }
 
+// ── Off-thread once-per-tile Bay pre-cooking (`BAY1` -> `BAYC`) ──
+const MAGIC_BAYC = 0x43594142
+const isCookedBay = (body: TileBuffer): boolean =>
+  body.byteLength >= 4 && new DataView(body, 0, 4).getUint32(0, true) === MAGIC_BAYC
+
+let cookWorker: Worker | null = null
+let cookSeq = 0
+let cookFailures = 0
+let cookIdleTimer: ReturnType<typeof setTimeout> | null = null
+const cooking = new Map<number, { resolve: (out: ArrayBuffer) => void; reject: (err: Error) => void }>()
+
+function clearCookIdle() {
+  if (cookIdleTimer !== null) { clearTimeout(cookIdleTimer); cookIdleTimer = null }
+}
+function scheduleCookIdle() {
+  if (TIER !== 'phone' || cooking.size > 0 || !cookWorker) return
+  clearCookIdle()
+  cookIdleTimer = setTimeout(() => {
+    cookIdleTimer = null
+    if (cooking.size === 0 && cookWorker) {
+      cookWorker.terminate()
+      cookWorker = null
+    }
+  }, 5000)
+}
+function stopCookWorker(reason: string) {
+  clearCookIdle()
+  const w = cookWorker
+  cookWorker = null
+  if (w) { try { w.terminate() } catch {} }
+  const err = new Error(reason)
+  for (const job of cooking.values()) job.reject(err)
+  cooking.clear()
+}
+function ensureCookWorker(): Worker | null {
+  if (!owns || typeof Worker !== 'function' || cookFailures >= 3) return null
+  clearCookIdle()
+  if (cookWorker) return cookWorker
+  try {
+    const w = shareCore(new Worker(new URL(`./bay-cook.ts${WASM_SHARED_QUERY}`, import.meta.url), { type: 'module' }))
+    w.onmessage = (e: MessageEvent<{ id: number; cooked?: ArrayBuffer; invalid?: boolean; error?: string; buf?: ArrayBuffer }>) => {
+      const job = cooking.get(e.data.id)
+      if (!job) return
+      cooking.delete(e.data.id)
+      scheduleCookIdle()
+      if (e.data.cooked) {
+        cookFailures = 0
+        job.resolve(e.data.cooked)
+      } else if (e.data.invalid && e.data.buf) {
+        job.resolve(e.data.buf)
+      } else {
+        cookFailures++
+        if (e.data.buf) job.resolve(e.data.buf)
+        else job.reject(new Error(e.data.error ?? 'bay cook failed'))
+      }
+    }
+    w.onerror = () => {
+      cookFailures++
+      stopCookWorker('bay cook worker failed')
+    }
+    cookWorker = w
+    return w
+  } catch {
+    cookFailures = 3
+    return null
+  }
+}
+/**
+ * Pre-cooks a raw `BAY1` tile into a flat `BAYC` pack once on the cook worker so main, mover, and sector cores
+ * ingest it in < 0.5 ms. Falls back cleanly to raw `BAY1` (with `stripWireFixtures` on L0) when workers are absent
+ * (Node tests) or if the cook worker fails.
+ */
+async function cookTile(raw: ArrayBuffer, stripWires: boolean): Promise<ArrayBuffer> {
+  if (raw.byteLength < 64 || new DataView(raw, 0, 4).getUint32(0, true) !== 0x31594142) return raw
+  const w = ensureCookWorker()
+  if (!w) return stripWires ? stripWireFixtures(raw) : raw
+  const id = ++cookSeq
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    cooking.set(id, { resolve, reject })
+    try {
+      w.postMessage({ id, buf: raw, stripWires }, [raw])
+    } catch (err) {
+      cooking.delete(id)
+      cookFailures++
+      stopCookWorker(String((err as Error)?.message ?? err))
+      resolve(stripWires ? stripWireFixtures(raw) : raw)
+    }
+  })
+}
+
 /**
  * Internal refcounted tile lookup for `share()` and `ground()`: keeps the cached `ArrayBuffer` alive while
  * any caller is cloning or ingesting it, and detaches evicted tile buffers immediately once readers finish (#544).
@@ -1542,13 +1632,15 @@ async function acquireTile(level: number, key: string, pin = false): Promise<{ b
   }
   const found = source.find(level, key)
   if (!found) { tally.water++; return { body: null, release: () => {} } }
-  const req = fetchTile(found).then((raw) => {
-    if (level === 0 && raw) {
+  const req = fetchTile(found).then(async (raw) => {
+    if (!raw) return null
+    if (level === 0) {
       extractLamps(name, raw)
       extractWires(name, raw)
-      return toShared(CATENARY_WIRES_ON ? stripWireFixtures(raw) : raw)
     }
-    return toShared(raw)
+    const stripWires = level === 0 && CATENARY_WIRES_ON
+    const cooked = await cookTile(raw, stripWires)
+    return toShared(cooked)
   })
   const entry: HeldTile = { pending: req, raw: null, packed: null, size: 0, used: ++heldClock, hits: 1, readers: 1, evicted: false, pinned: pin }
   bytesHeld.set(name, entry)
@@ -2048,9 +2140,12 @@ function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, st
     // Always yield past the current/next rAF callback so `bay_load()` executes after `frame()` submits GPU commands.
     await yieldAfterFrame()
     if (!stillWanted()) return
-    const wait = MAIN_TAKE_MIN_GAP_MS - (performance.now() - lastMainTakeAt)
-    if (wait > 0) await new Promise<void>((r) => setTimeout(r, Math.ceil(wait)))
-    if (!stillWanted()) return
+    // Cooked `BAYC` tiles ingest in < 0.5 ms so they need no 16 ms inter-tile throttle; keep spacing for raw `BAY1` fallback.
+    if (!isCookedBay(body)) {
+      const wait = MAIN_TAKE_MIN_GAP_MS - (performance.now() - lastMainTakeAt)
+      if (wait > 0) await new Promise<void>((r) => setTimeout(r, Math.ceil(wait)))
+      if (!stillWanted()) return
+    }
     const t0 = performance.now()
     out = take(core, body)
     lastMainTakeAt = performance.now()
@@ -2138,7 +2233,7 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
             if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
             return false
           }
-          const pace = owns && level === 0 && mine!.size > 4
+          const pace = owns && mine!.size > 4
           const took = await scheduleMainTake(core as Core, b, pace, () => mine!.get(key) === entry)
           if (mine!.get(key) !== entry) {
             if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)

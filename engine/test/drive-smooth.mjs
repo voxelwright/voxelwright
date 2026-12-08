@@ -38,7 +38,7 @@ const sf = has('sf'), profile = has('profile'), reportOnly = has('report-only'),
  * wanted over the last third of the way). The town's bounds; San Francisco's thread is busier (street life, the far
  * model), and its makers fall behind from about 180 km/h.
  */
-const BOUND = { late: 0.04, thread99: sf ? 16 : 12, threadMost: 34, march: 1.35, share: 1.5, drawn: 20, wanted: 1500 }
+const BOUND = { late: 0.04, thread99: sf ? 16 : 12, threadMost: 34, bayLoadMost: 4, march: 1.35, share: 1.5, drawn: 20, wanted: 1500 }
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -376,6 +376,7 @@ function summary(frames) {
     late: gaps.filter((g) => g > 33).length / Math.max(1, gaps.length),
     p50: round(at(gaps, 0.5)), p95: round(at(gaps, 0.95)), p99: round(at(gaps, 0.99)), worst: round(gaps.at(-1) ?? 0),
     march: round(mean(frames, (f) => f.gpu), 2), thread: round(mean(frames, (f) => f.cat.thread ?? 0), 2), thread99: round(at(thread, 0.99)), threadMost: round(thread.at(-1) ?? 0),
+    bayLoadMost: round(frames.reduce((n, f) => Math.max(n, f.cat.bay_load ?? 0), 0), 1),
     wanted: Math.round(mean(frames, (f) => f.wanted)), wantedEnd: Math.round(mean(frames.slice(-third), (f) => f.wanted)),
     sun: Math.round(mean(frames, (f) => f.sun)), sunEnd: Math.round(mean(frames.slice(-third), (f) => f.sun)),
     scale: round(mean(frames, (f) => f.scale), 2), tiles: round(mean(frames, (f) => f.cat.tiles ?? 0), 2), kb: Math.round(mean(frames, (f) => f.cat['written KB'] ?? 0)),
@@ -454,6 +455,7 @@ function judged(r, say) {
   const timings = [
     { ok: s.late - rest.late <= BOUND.late, what: `frames over 33 ms going at ${median} km/h: ${round(s.late * 100)}% (${s.over33} of ${s.frames}), standing ${round(rest.late * 100)}% (no more than ${BOUND.late * 100} points over)` },
     { ok: s.thread99 <= BOUND.thread99 && s.threadMost <= BOUND.threadMost, what: `the page's thread ${s.thread} ms a frame, ${s.thread99} at the 99th of a hundred (${BOUND.thread99} allowed), ${s.threadMost} at most (${BOUND.threadMost})` },
+    ...(sf ? [{ ok: s.bayLoadMost <= BOUND.bayLoadMost, what: `main-thread bay_load ${s.bayLoadMost} ms at most (${BOUND.bayLoadMost} allowed)` }] : []),
     { ok: s.march <= Math.max(rest.march * BOUND.march, rest.march + 1), what: `the march ${s.march} ms going, ${rest.march} standing (no more than ${BOUND.march} times it)` },
     // (The makers are six threads of this machine, which other checks' work slows as it slows the GPU. In San Francisco
     // they fall behind from about 180 km/h, before this check and after: said, and held to nothing there.)

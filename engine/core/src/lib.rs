@@ -974,10 +974,24 @@ pub extern "C" fn sector_span(sx: i32, sz: i32, lod: u32) -> *const i32 {
     })
 }
 
-/// Room for the bytes of a pack of the Bay (#373, bay.rs): write them at the address returned, then `bay_load`.
+/// Room for the bytes of a pack of the Bay (#373, bay.rs): write them at the address returned, then `bay_load` or `bay_cook`.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_room(bytes: usize) -> *mut u8 {
     bay::room(bytes)
+}
+
+/// Pre-cooks raw `BAY1` bytes in `bay_room` into a flat `BAYC` buffer (all clean/repair/index passes already applied)
+/// so main, mover, and sector cores ingest the tile in sub-millisecond time via `bay_load`. Returns cooked byte length
+/// (read from `bay_cooked()`), or -1 on invalid bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_cook(strip_wires: i32) -> i32 {
+    bay::cook(strip_wires != 0)
+}
+
+/// Address of the cooked `BAYC` bytes last written by `bay_cook`.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_cooked() -> *const u8 {
+    bay::cooked_ptr()
 }
 
 /// Takes the pack in the room: from then on this core's world is the Bay's, not the town's. Returns how many packs

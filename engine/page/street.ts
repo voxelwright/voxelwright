@@ -3488,13 +3488,14 @@ export function street(o: {
     return fetch(new URL(relPath, o.cars)).then((r) => (r.ok ? (r.json() as Promise<T>) : null), () => null)
   }
   /** The kept vehicles' listing, and each of them: as the life files are, the first time street life is on (#81). */
+  const EXCLUDED_STREET_CARS = new Set(['rove'])
   let carsAsked = false
   const askCars = () => {
     if (carsAsked) return
     carsAsked = true
     void carsJson<{ cars: { id: string; kind: string }[] }>('index.json').then((l) => {
       if (!l) return
-      library = l.cars
+      library = l.cars.filter((c) => !EXCLUDED_STREET_CARS.has(c.id))
       for (const c of library) if (!serviceById.has(c.id)) model(c.id)
       for (const svc of ROBOTAXI_SERVICES) {
         if (!library.some((c) => c.id === svc.id)) library = [...library, { id: svc.id, kind: 'robotaxi' }]
