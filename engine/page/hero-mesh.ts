@@ -11,6 +11,7 @@ import { SHADER_PROBE_STRUCTS_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_QUERY_B
 
 import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } from './sky-lut.ts'
 import { buildCrashField, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, crashSettings, crashSettingsRevision } from './crash-field.ts'
+import { DEVICE } from './bay.ts'
 
 export const HERO_INSTANCE_BYTES = 1136
 export const HERO_VIEW_BYTES = 272
@@ -491,6 +492,7 @@ interface Asset {
   readonly surfaceMask: GPUTexture | null
   readonly backing: Uint8Array<ArrayBuffer>
   readonly baseline: GPUTexture
+  readonly releaseBaseline?: () => void
   readonly bytes: HeroArchetypeBytes
 }
 function resolveDrawCharts(mesh: MeshData, charts: readonly HeroChart[]) {
@@ -596,8 +598,29 @@ export function vertexOcclusion(vertices: Uint8Array<ArrayBuffer>, backing: Uint
   return result
 }
 
+/** Shared baseline occupancy + 3x3x3 dilation keyed by the immutable baseline grid (`#929`). */
+const baselineOccCache = new WeakMap<object, { readonly size: V3; readonly backing: Uint8Array<ArrayBuffer> }>()
+const dilatedByBacking = new WeakMap<Uint8Array, { readonly size: V3; readonly dilated: Uint8Array }>()
+
+export function heroBaselineOccupancy(grid: HeroGrid): Uint8Array<ArrayBuffer> {
+  const key = typeof grid.kinds === 'object' && grid.kinds !== null ? grid.kinds : null
+  if (key) {
+    const cached = baselineOccCache.get(key)
+    if (cached && cached.size[0] === grid.size[0] && cached.size[1] === grid.size[1] && cached.size[2] === grid.size[2]) {
+      return cached.backing
+    }
+  }
+  const backing = heroSurfaceOccupancy(grid)
+  if (key) baselineOccCache.set(key, { size: [grid.size[0], grid.size[1], grid.size[2]], backing })
+  return backing
+}
+
 /** Separable 3x3x3 OR dilation of fine occupancy in (y, z, x) order so interior `hasCell` checks are O(1). */
 function dilateOccupancy3x3x3(backing: Uint8Array, sx: number, sy: number, sz: number): Uint8Array {
+  const cached = dilatedByBacking.get(backing)
+  if (cached && cached.size[0] === sx && cached.size[1] === sy && cached.size[2] === sz) {
+    return cached.dilated
+  }
   const n = sx * sy * sz
   const slice = sx * sz
   const a = new Uint8Array(n)
@@ -630,6 +653,7 @@ function dilateOccupancy3x3x3(backing: Uint8Array, sx: number, sy: number, sz: n
     const next = y + 1 < sy ? yOff + slice : yOff
     for (let i = 0; i < slice; i++) a[yOff + i] = b[prev + i] | b[yOff + i] | b[next + i]
   }
+  dilatedByBacking.set(backing, { size: [sx, sy, sz], dilated: a })
   return a
 }
 
@@ -773,16 +797,36 @@ export async function loadSurfaceMask(get: typeof fetch, mask: HeroSurfaceMaskDe
   }
 }
 /** Decode the PNG mask without premultiplying or colour-converting it; its alpha is 0 or 255 only. */
-async function decodeSurfaceMask(payload: ArrayBuffer, side: number) {
-  const image = await createImageBitmap(new Blob([payload], { type: 'image/png' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+export async function decodeSurfaceMask(payload: ArrayBuffer, side: number, maxSide = surfaceMaskSide): Promise<Uint8Array<ArrayBuffer>> {
+  const cap = DEVICE === 'phone' ? Math.min(maxSide, PHONE_SURFACE_MASK_SIDE) : maxSide
+  const targetSide = Math.min(side, cap)
+  const blob = new Blob([payload], { type: 'image/png' })
+  let image: ImageBitmap
+  if (targetSide < side) {
+    try {
+      image = await createImageBitmap(blob, {
+        premultiplyAlpha: 'none',
+        colorSpaceConversion: 'none',
+        resizeWidth: targetSide,
+        resizeHeight: targetSide,
+        resizeQuality: 'medium',
+      })
+    } catch {
+      image = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+    }
+  } else {
+    image = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+  }
   try {
-    if (image.width !== side || image.height !== side) throw new Error('Hero surface mask size mismatch')
+    const validNative = image.width === side && image.height === side
+    const validResized = targetSide < side && image.width === targetSide && image.height === targetSide
+    if (!validNative && !validResized) throw new Error('Hero surface mask size mismatch')
     return await scheduleHeroSlice(() => {
-      const canvas = new OffscreenCanvas(side, side)
+      const canvas = new OffscreenCanvas(targetSide, targetSide)
       const context = canvas.getContext('2d', { willReadFrequently: true })
       if (!context) throw new Error('Hero surface mask cannot be decoded')
-      context.drawImage(image, 0, 0)
-      return new Uint8Array(context.getImageData(0, 0, side, side).data.buffer)
+      context.drawImage(image, 0, 0, targetSide, targetSide)
+      return new Uint8Array(context.getImageData(0, 0, targetSide, targetSide).data.buffer)
     })
   } finally {
     image.close()
@@ -805,8 +849,88 @@ interface PreparedAsset {
   readonly atlasMips: Uint8Array<ArrayBuffer>[]
   readonly maskData: { side: number; levels: Uint8Array<ArrayBuffer>[] } | null
   readonly backing: Uint8Array<ArrayBuffer>
-  readonly volumeBytes: Uint8Array<ArrayBuffer>
+  readonly volumeBytes: Uint8Array<ArrayBuffer> | null
+  readonly baselineKey: object | null
   readonly size: V3
+}
+
+interface BaselineTexEntry {
+  readonly size: V3
+  readonly texture: GPUTexture
+  refs: number
+}
+const deviceBaselineTextures = new WeakMap<GPUDevice, WeakMap<object, BaselineTexEntry>>()
+const deviceBaselineCounts = new WeakMap<GPUDevice, Set<BaselineTexEntry>>()
+
+function baselineTexStore(device: GPUDevice) {
+  let map = deviceBaselineTextures.get(device)
+  let active = deviceBaselineCounts.get(device)
+  if (!map || !active) {
+    map = new WeakMap()
+    active = new Set()
+    deviceBaselineTextures.set(device, map)
+    deviceBaselineCounts.set(device, active)
+  }
+  return { map, active }
+}
+
+function hasBaselineTexture(device: GPUDevice, baselineKey: object | null, size: V3): boolean {
+  if (!baselineKey) return false
+  const entry = deviceBaselineTextures.get(device)?.get(baselineKey)
+  return Boolean(entry && entry.size[0] === size[0] && entry.size[1] === size[1] && entry.size[2] === size[2])
+}
+
+function acquireBaselineTexture(
+  device: GPUDevice,
+  baselineKey: object | null,
+  size: V3,
+  backing: Uint8Array<ArrayBuffer>,
+  volumeBytes: Uint8Array<ArrayBuffer> | null,
+): { texture: GPUTexture; release: () => void } {
+  if (baselineKey) {
+    const { map, active } = baselineTexStore(device)
+    const existing = map.get(baselineKey)
+    if (existing && existing.size[0] === size[0] && existing.size[1] === size[1] && existing.size[2] === size[2]) {
+      existing.refs++
+      return {
+        texture: existing.texture,
+        release: () => {
+          if (--existing.refs === 0) {
+            active.delete(existing)
+            if (map.get(baselineKey) === existing) map.delete(baselineKey)
+            existing.texture.destroy()
+          }
+        },
+      }
+    }
+    const texture = device.createTexture({ label: 'hero-r8uint', size, dimension: '3d', format: 'r8uint',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    const bytes = volumeBytes ?? packVolumeBytes(size, backing, true, undefined, true)
+    device.queue.writeTexture({ texture, origin: [0, 0, 0] }, bytes, { bytesPerRow: size[0], rowsPerImage: size[1] }, size)
+    const entry: BaselineTexEntry = { size: [size[0], size[1], size[2]], texture, refs: 1 }
+    map.set(baselineKey, entry)
+    active.add(entry)
+    return {
+      texture,
+      release: () => {
+        if (--entry.refs === 0) {
+          active.delete(entry)
+          if (map.get(baselineKey) === entry) map.delete(baselineKey)
+          entry.texture.destroy()
+        }
+      },
+    }
+  }
+  const texture = device.createTexture({ label: 'hero-r8uint', size, dimension: '3d', format: 'r8uint',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+  const bytes = volumeBytes ?? packVolumeBytes(size, backing, true, undefined, true)
+  device.queue.writeTexture({ texture, origin: [0, 0, 0] }, bytes, { bytesPerRow: size[0], rowsPerImage: size[1] }, size)
+  return { texture, release: () => texture.destroy() }
+}
+
+/** Number of active shared `hero-r8uint` 3D baseline textures on `device` (for tests and memory telemetry). */
+export function heroBaselineTextureCount(device: GPUDevice): number {
+  return deviceBaselineCounts.get(device)?.size ?? 0
 }
 
 /**
@@ -847,12 +971,13 @@ async function prepareAssetPaced(
   checkLive: () => void,
 ): Promise<PreparedAsset> {
   const { baseline, charts = [] } = input
+  const baselineKey = typeof baseline.kinds === 'object' && baseline.kinds !== null ? baseline.kinds : null
   const step1 = await scheduleHeroSlice(() => {
     checkLive()
     const mesh = decodeMesh(payload)
     if (extent(device, baseline.size) !== baseline.kinds.length) throw new RangeError('Invalid hero baseline grid')
     const { draws, rects } = resolveDrawCharts(mesh, charts)
-    const backing = heroSurfaceOccupancy(baseline)
+    const backing = heroBaselineOccupancy(baseline)
     return { mesh, draws, rects, backing }
   })
   const occluded = await scheduleHeroSlice(() => {
@@ -863,10 +988,11 @@ async function prepareAssetPaced(
     checkLive()
     return markBaselineSupported(occluded, step1.mesh.indices, step1.backing, baseline.size)
   })
-  const maskData = mask && input.surfaceMask
+  const maskSide = mask ? Math.round(Math.sqrt(mask.byteLength / 4)) : 0
+  const maskData = mask && input.surfaceMask && maskSide > 0
     ? await scheduleHeroSlice(() => {
       checkLive()
-      return surfaceMaskLevels(mask, input.surfaceMask!.side, surfaceMaskSide)
+      return surfaceMaskLevels(mask, maskSide, surfaceMaskSide)
     })
     : null
   const { atlasMips, volumeBytes } = await scheduleHeroSlice(() => {
@@ -879,16 +1005,17 @@ async function prepareAssetPaced(
       const side = step1.mesh.atlasSide >> level
       if (side > 1) mip = atlasMip(mip, side, step1.mesh.hasAlbedoAtlas)
     }
-    return { atlasMips: levels, volumeBytes: packVolumeBytes(baseline.size, step1.backing, true, undefined, true) }
+    const needVolume = !hasBaselineTexture(device, baselineKey, baseline.size)
+    return { atlasMips: levels, volumeBytes: needVolume ? packVolumeBytes(baseline.size, step1.backing, true, undefined, true) : null }
   })
   return {
     mesh: step1.mesh, draws: step1.draws, rects: step1.rects, vertices,
-    atlasMips, maskData, backing: step1.backing, volumeBytes, size: [...baseline.size],
+    atlasMips, maskData, backing: step1.backing, volumeBytes, baselineKey, size: [...baseline.size],
   }
 }
 
 function uploadPreparedAsset(device: GPUDevice, prep: PreparedAsset): Asset {
-  const { mesh, draws, rects, vertices, atlasMips, maskData, backing, volumeBytes, size } = prep
+  const { mesh, draws, rects, vertices, atlasMips, maskData, backing, volumeBytes, baselineKey, size } = prep
   const vertex = uploadBuffer(device, 'hero-vertices', vertices, GPUBufferUsage.VERTEX)
   const index = uploadBuffer(device, 'hero-indices', mesh.indices, GPUBufferUsage.INDEX)
   const chart = uploadBuffer(device, 'hero-charts', rects, GPUBufferUsage.VERTEX)
@@ -912,11 +1039,9 @@ function uploadPreparedAsset(device: GPUDevice, prep: PreparedAsset): Asset {
       maskBytes += levels[i].byteLength
     }
   }
-  const baselineTexture = device.createTexture({ label: 'hero-r8uint', size, dimension: '3d', format: 'r8uint',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
-  device.queue.writeTexture({ texture: baselineTexture, origin: [0, 0, 0] }, volumeBytes, { bytesPerRow: size[0], rowsPerImage: size[1] }, size)
+  const { texture: baselineTexture, release: releaseBaseline } = acquireBaselineTexture(device, baselineKey, size, backing, volumeBytes)
   const bytes = { vertices: vertex.size, indices: index.size, atlas: mipBytes, charts: chart.size, baseline: backing.length, surfaceMask: maskBytes }
-  return { mesh, draws, vertex, index, chart, atlas, surfaceMask, backing, baseline: baselineTexture, size,
+  return { mesh, draws, vertex, index, chart, atlas, surfaceMask, backing, baseline: baselineTexture, releaseBaseline, size,
     bytes: { ...bytes, total: bytes.vertices + bytes.indices + bytes.atlas + bytes.charts + bytes.baseline + bytes.surfaceMask } }
 }
 
@@ -926,7 +1051,8 @@ function destroyAsset(asset: Asset) {
   asset.chart.destroy()
   asset.atlas.destroy()
   asset.surfaceMask?.destroy()
-  asset.baseline.destroy()
+  if (asset.releaseBaseline) asset.releaseBaseline()
+  else asset.baseline.destroy()
 }
 
 interface CacheEntry {
@@ -3611,7 +3737,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   const dummyCrash = device.createTexture({ label: 'hero-no-crash', size: [1,1,1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
   const dummyCrashView = dummyCrash.createView()
   const crashSampler = device.createSampler({ label: 'hero-crash', minFilter: 'linear', magFilter: 'linear' })
-  interface CrashEntry { readonly revision: number; readonly settings: number; readonly gpu: Held<GPUTexture> | null; readonly texel: number
+  interface CrashEntry { readonly revision: number; readonly settings: number; readonly gpu: Held<GPUTexture> | null; readonly dims: readonly [number, number, number] | null; readonly texel: number
     /** The rig read from the same grid (`CRASH_RIG_OUT_FLOATS`), in the field's cells, shared by every skin of the car. */
     readonly rig: Float32Array<ArrayBuffer> | null
     /** A rig input was given to this build (asked once: a refused field or a core with no rig is not asked again). */
@@ -3623,26 +3749,37 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   /** The state's grid, rebuilt in the core only when its impacts or the settings change. */
   // `rig` is the drawing skin's rig input in the field's cells: a grid first built for a skin with no front parts (the
   // engine bay) builds again for the first one that has them, so the exterior always gets its rigid kidneys and hood.
-  function crashGridFor(state: DeformState | undefined, rig: Float32Array | null): CrashEntry | undefined {
+  function crashGridFor(state: DeformState | undefined, rig: Float32Array | null, allowRebuild = true): CrashEntry | undefined {
     if (!state || !(state.impactCount ?? 0) || crashSettings().mode !== 'field') return undefined
     let entry = crashGrids.get(state)
     const settingsRevision = crashSettingsRevision()
-    if (!entry || crashGridStale(entry, state.revision, settingsRevision, rig)) {
+    if ((!entry || crashGridStale(entry, state.revision, settingsRevision, rig)) && allowRebuild) {
       const rigIn = crashRigInput(rig, entry?.rigIn)
       const built = buildCrashField(state,crashSettings().halfRes,rigIn)
       let gpu: Held<GPUTexture> | null = null
+      let dims: readonly [number, number, number] | null = null
       if (built) {
-        const texture = device.createTexture({ label: 'hero-crash-field', size: built.dims, dimension: '3d', format: 'rgba16float',
-          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+        dims = [built.dims[0], built.dims[1], built.dims[2]]
+        const canReuse = entry?.gpu && entry.dims
+          && entry.dims[0] === dims[0] && entry.dims[1] === dims[1] && entry.dims[2] === dims[2]
+        if (canReuse) {
+          gpu = entry!.gpu
+        } else {
+          const texture = device.createTexture({ label: 'hero-crash-field', size: built.dims, dimension: '3d', format: 'rgba16float',
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+          gpu = hold(texture,t => t.destroy())
+          entry?.gpu?.release()
+        }
         // `built.view` lives in the core's memory: upload before anything else calls the core.
-        device.queue.writeTexture({ texture }, built.view, { bytesPerRow: built.dims[0]*8, rowsPerImage: built.dims[1] }, built.dims)
-        gpu = hold(texture,t => t.destroy())
+        device.queue.writeTexture({ texture: gpu!.value }, built.view, { bytesPerRow: built.dims[0]*8, rowsPerImage: built.dims[1] }, built.dims)
+      } else {
+        entry?.gpu?.release()
       }
-      entry?.gpu?.release()
-      entry = { revision: state.revision, settings: settingsRevision, gpu, texel: built?.texel ?? 0, rig: built?.rig ?? null,
+      entry = { revision: state.revision, settings: settingsRevision, gpu, dims, texel: built?.texel ?? 0, rig: built?.rig ?? null,
         rigAsked: !!rigIn, rigIn, used: crashFrame }
       crashGrids.set(state,entry)
     }
+    if (!entry) return undefined
     entry.used = crashFrame
     // A grid the core refused leaves the dents to draw the damage.
     return entry.gpu ? entry : undefined
@@ -3700,30 +3837,39 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     pipes.set(key,pipeline)
     return pipeline
   }
-  // Pre-compile the main scene-lighting pipeline variants asynchronously off the GPU queue so encountering the
-  // first hero mesh car while driving does not trigger synchronous Vulkan pipeline compilation stalls.
+  // Pre-compile the main scene-lighting pipeline variants asynchronously off the GPU queue (including detailAtlas,
+  // mirrored reflection, and cleave cap variants) so first crash/cleave or reflection never triggers a sync freeze.
   const warmReady: Promise<void> = warmFormat && typeof device.createRenderPipelineAsync === 'function'
     ? (async () => {
-      const variants: readonly [PassKind, GPUTextureFormat, number][] = [
-        ['colour', warmFormat, 0],
-        ['colour', warmFormat, 1],
-        ['colour', warmFormat, 2],
-        ['colourVel', warmFormat, 0],
-        ['colourVel', warmFormat, 1],
-        ['colourVel', warmFormat, 2],
-        ['aux', VIS_NORMAL_FORMAT, 0],
+      const variants: readonly (readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean])[] = [
+        ...([false, true] as const).flatMap((detailAtlas) => [
+          ['colour', warmFormat, false, false, 0, detailAtlas] as const,
+          ['colour', warmFormat, false, false, 1, detailAtlas] as const,
+          ['colour', warmFormat, false, false, 2, detailAtlas] as const,
+          ['colourVel', warmFormat, false, false, 0, detailAtlas] as const,
+          ['colourVel', warmFormat, false, false, 1, detailAtlas] as const,
+          ['colourVel', warmFormat, false, false, 2, detailAtlas] as const,
+          ['aux', VIS_NORMAL_FORMAT, false, false, 0, detailAtlas] as const,
+          ['colour', warmFormat, true, false, 0, detailAtlas] as const,
+          ['colour', warmFormat, true, false, 1, detailAtlas] as const,
+          ['colour', warmFormat, true, false, 2, detailAtlas] as const,
+        ]),
+        ['colour', warmFormat, false, true, 0, false],
+        ['colourVel', warmFormat, false, true, 0, false],
+        ['aux', VIS_NORMAL_FORMAT, false, true, 0, false],
+        ['colour', warmFormat, true, true, 0, false],
       ]
-      for (const [kind, format, side] of variants) {
+      await Promise.all(variants.map(async ([kind, format, mirrored, cap, side, detailAtlas]) => {
         if (dead) return
-        const { key, desc } = pipeDescriptor(kind, format, false, false, 'beauty', true, side, false)
-        if (pipes.has(key)) continue
+        const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, 'beauty', true, side, detailAtlas)
+        if (pipes.has(key)) return
         try {
           const compiled = await device.createRenderPipelineAsync(desc)
           if (!dead && !pipes.has(key)) pipes.set(key, compiled)
         } catch {
-          return
+          // Ignore prewarm failures; synchronous fallback in `pipe()` handles unsupported/mocked variants.
         }
-      }
+      }))
     })()
     : Promise.resolve()
   function assetGroup(asset: Asset, scene: GPUTextureView) {
@@ -3878,6 +4024,44 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
 
       crashFrame++
       if ((crashFrame & 63) === 0) forgetCrashGrids(false)
+      // Rate-limit crash-field rebuilds to at most 1 dirty vehicle per frame, prioritizing the nearest car to the camera (#929).
+      let priorityCrashState: DeformState | null = null
+      let priorityCrashRig: Float32Array | null = null
+      let priorityCrashDistSq = Infinity
+      if (crashSettings().mode === 'field') {
+        const settingsRevision = crashSettingsRevision()
+        const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
+        for (let k = 0; k < instances.length; k++) {
+          const inst = instances[k]
+          const st = inst.deform
+          if (!st || !(st.impactCount ?? 0)) continue
+          const skinState = skins.get(inst.skin.id)
+          if (!skinState || skinState.skin !== inst.skin) continue
+          const rig = crashRigLocalOf(skinState.lineage.value.asset.mesh, inst.deformOrigin ?? [0, 0, 0], inst.deformScale ?? 1)
+          const entry = crashGrids.get(st)
+          if (entry && !crashGridStale(entry, st.revision, settingsRevision, rig)) continue
+          const dx = inst.worldMat[12] - ex, dy = inst.worldMat[13] - ey, dz = inst.worldMat[14] - ez
+          const distSq = dx * dx + dy * dy + dz * dz
+          if (st === priorityCrashState) {
+            if (distSq < priorityCrashDistSq) priorityCrashDistSq = distSq
+            if (!priorityCrashRig && rig) priorityCrashRig = rig
+          } else if (distSq < priorityCrashDistSq) {
+            priorityCrashState = st
+            priorityCrashDistSq = distSq
+            priorityCrashRig = rig
+          }
+        }
+        if (priorityCrashState && !priorityCrashRig) {
+          for (let k = 0; k < instances.length; k++) {
+            const inst = instances[k]
+            if (inst.deform !== priorityCrashState) continue
+            const skinState = skins.get(inst.skin.id)
+            if (!skinState || skinState.skin !== inst.skin) continue
+            const rig = crashRigLocalOf(skinState.lineage.value.asset.mesh, inst.deformOrigin ?? [0, 0, 0], inst.deformScale ?? 1)
+            if (rig) { priorityCrashRig = rig; break }
+          }
+        }
+      }
       const words = new Float32Array(required/4)
       const ints = new Int32Array(words.buffer)
       const uints = new Uint32Array(words.buffer)
@@ -3973,7 +4157,9 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           parts[1] = (parts[1] | packLamps(instance.lamps)) >>> 0
           uints.set(parts,base+176)
           const deformOrigin = instance.deformOrigin ?? [0,0,0], deformScale = instance.deformScale ?? 1
-          const crash = crashGridFor(instance.deform, crashRigLocalOf(asset.mesh, deformOrigin, deformScale))
+          const localRig = crashRigLocalOf(asset.mesh, deformOrigin, deformScale)
+          const allowCrashRebuild = instance.deform === priorityCrashState
+          const crash = crashGridFor(instance.deform, allowCrashRebuild ? (priorityCrashRig ?? localRig) : localRig, allowCrashRebuild)
           words.set([...deformOrigin,deformScale],base+180)
           words.set([crash?.texel ?? 1,Number(!!crash?.gpu),Number(crashSettings().detail),0],base+184)
           // Absent rig: every group, the hood and the seams read zero and the field bends every vertex as before.

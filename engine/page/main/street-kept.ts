@@ -220,7 +220,12 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     const body = paint === undefined && !matte ? m.body : { ...m.body, palette: palette(m.body) }
     const cells = unrun(body, m.size[0] * m.size[1] * m.size[2], Int32Array)
     const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(file, img), () => 0) : 0
-    const keptLooks = m.fine ?? (m.heroMesh ? (m.looks ? wornLooks(m.looks) : undefined) : undefined)
+    const hasCockpitSubMesh = Boolean(m.heroMesh && Array.isArray(m.heroSubMeshes) && m.heroSubMeshes.some(
+      (sub) => Boolean(sub && typeof sub === 'object' && (sub as { slot?: unknown }).slot === 'cockpit'),
+    ))
+    const rawLooks = m.fine ?? (m.heroMesh ? (m.looks ? wornLooks(m.looks) : undefined) : undefined)
+    // Skip decoding & smooth-baking the multi-million-cell interior voxel skin when a hero cockpit sub-mesh renders it (#929).
+    const keptLooks = hasCockpitSubMesh && rawLooks ? rawLooks.filter((f, idx) => !(idx > 0 && f.per > 4)) : rawLooks
     const fine = keptLooks ? await Promise.all(keptLooks.map(async (f, idx) => {
       const polished = f.roles ? palette(f) : f.palette
       // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
