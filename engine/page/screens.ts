@@ -235,7 +235,7 @@ export interface Screen {
   destroy(): void
 }
 export interface Screens {
-  add(o: { /** Across and up, in pixels of its picture: for a panel of LEDs, one each. */ pixels: [number, number]; tiles?: [number, number]; both?: boolean; /** A panel of LEDs, a pixel of its picture each. */ leds?: boolean; style: Style }): Screen
+  add(o: { /** Across and up, in pixels of its picture: for a panel of LEDs, one each. */ pixels: [number, number]; tiles?: [number, number]; both?: boolean; /** A panel of LEDs, a pixel of its picture each. */ leds?: boolean; /** What `paint` draws on it comes from pictures the GPU holds (a WebGPU canvas, an accelerated 2D canvas): its paper is kept on the GPU too, so no upload waits for a readback. */ fromGpu?: boolean; style: Style }): Screen
   /** `day` is how far it is day (0 to 1), `dull` how far cloud, rain or fog take the daylight off cloth (0 to 1). */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, time: number, day: number, dull?: number, /** The far model's depth, where there is one (far.ts). */ faced?: GPUTextureView | null, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal): void
   readonly count: number
@@ -328,7 +328,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
   const block = new ArrayBuffer(176), f = new Float32Array(block), u = new Uint32Array(block)
   return {
     get count() { return live.size },
-    add({ pixels, tiles = [1, 1], both = false, leds = false, style }) {
+    add({ pixels, tiles = [1, 1], both = false, leds = false, fromGpu = false, style }) {
       const mipCount = leds ? 1 : Math.min(5, Math.floor(Math.log2(Math.max(pixels[0], pixels[1]))) + 1)
       const texture = device.createTexture({ size: pixels, mipLevelCount: mipCount, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
       const uniforms = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -347,10 +347,22 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
         bound = { faced, source, crisp, group }
         return group
       }
-      // Keep the 2D backing store in CPU RAM (`willReadFrequently: true`) so `copyExternalImageToTexture` uploads
-      // straight into Dawn's wire staging buffer without a synchronous cross-API Skia/GPU flush on the main thread.
+      // Where the paper is kept follows what is drawn on it. Words, washes and a loaded image are painted in memory
+      // (`willReadFrequently: true`), and `copyExternalImageToTexture` is then a plain copy with no flush of a GPU
+      // canvas on the page's thread (0.6 ms for 1024 x 600). A picture the GPU holds (a WebGPU canvas, another
+      // accelerated canvas, a video's frame) drawn on paper in memory has to be read back from the GPU first, and the
+      // page's thread waits for the GPU to finish everything it was sent: 27 to 47 ms a time standing still, 90 to
+      // 125 ms in a chase, for the car's screen with its map, 4 to 20 times a second (#942). Paper on the GPU keeps
+      // the drawing and the upload there: 0.2 ms. Changing where it is kept empties it; every painter fills it whole.
       // Mip levels 1..mipCount-1 are generated lazily on the GPU inside `draw()` before sampling.
-      const paper = new OffscreenCanvas(pixels[0], pixels[1]), pen = paper.getContext('2d', { willReadFrequently: true })!
+      let paper!: OffscreenCanvas, pen!: OffscreenCanvasRenderingContext2D, paperOnGpu: boolean | null = null
+      const lay = (onGpu: boolean) => {
+        if (paperOnGpu === onGpu) return
+        paper = new OffscreenCanvas(pixels[0], pixels[1])
+        pen = paper.getContext('2d', { willReadFrequently: !onGpu })!
+        paperOnGpu = onGpu
+      }
+      lay(fromGpu)
       const sent = () => {
         device.queue.copyExternalImageToTexture({ source: paper }, { texture, mipLevel: 0 }, pixels)
         held.mipsDirty = mipSteps.length > 0
@@ -390,6 +402,8 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
         show(content) {
           const mine = ++asked
           video = null
+          // (A video's frames are the GPU's: its paper is kept there for as long as it plays.)
+          lay(fromGpu || 'video' in (content ?? {}))
           if (!content) { showing = { kind: 'nothing', ready: true }; ground(); sent(); return }
           if ('text' in content) { showing = { kind: 'text', ready: true }; words(content.text); sent(); return }
           if ('video' in content) { showing = { kind: 'video', ready: false }; video = content.video; frame = -1; return }
@@ -404,7 +418,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
           image.onerror = () => { if (mine === asked) console.warn(`a sign's image did not come: ${content.image}`) }
           image.src = src
         },
-        paint(draw) { asked++; video = null; draw(pen, pixels[0], pixels[1]); sent(); showing = { kind: 'image', ready: true } },
+        paint(draw) { asked++; video = null; lay(fromGpu); draw(pen, pixels[0], pixels[1]); sent(); showing = { kind: 'image', ready: true } },
         tick() {
           // A video's frame, when it has a new one.
           if (!video || video.readyState < 2 || video.currentTime === frame) return

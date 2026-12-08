@@ -1314,7 +1314,9 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
     const key = `${role}:${pixels[0]}x${pixels[1]}`
     let screen = pool.get(key)
     if (!screen) {
-      screen = scr.add({ pixels: [pixels[0], pixels[1]], both: false, style })
+      // The main screen's picture has the map on it, drawn from the map's own WebGPU canvas and its accelerated
+      // overlay: its paper is kept on the GPU, or every repaint reads both back while the page's thread waits (#942).
+      screen = scr.add({ pixels: [pixels[0], pixels[1]], both: false, fromGpu: role === 'main', style })
       screen.hidden = true
       pool.set(key, screen)
     }
