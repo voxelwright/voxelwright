@@ -3994,7 +3994,7 @@ async function main() {
     { rollsOnCarWheels, wheels },
     { RagdollLiveController, raycastFolkBones, resolveShotImpact },
     { BONE, RAGDOLL_MODE },
-    { traceWorldRay, resolvePoliceRadioTarget },
+    { traceWorldRay },
     { strikePedestrians },
     { realms },
     { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, living, setFineCarLoader, wornLooks },
@@ -5532,7 +5532,6 @@ async function main() {
     return { at, ...hit }
   }
 
-  let lastPoliceRadioClock = -100
   /** Acoustic/visual gunfire shock for nearby crowds and traffic (distinct from cratering blast shocks, #859). */
   const emitGunshotShock = (at: readonly number[], radius: number) => {
     if (far || resetInProgress) return
@@ -5545,10 +5544,6 @@ async function main() {
     }
     shocks.push({ at: [at[0], at[1], at[2]], radius, t, kind: 'gunshot' })
     policeFeat?.reportCrime('gunfire', [at[0], at[1], at[2]])
-    if (ears && (t - lastPoliceRadioClock >= 10 || t < lastPoliceRadioClock)) {
-      const copAt = streetLife ? resolvePoliceRadioTarget(at, streetLife.snapshot(at[0], at[2], 1200)) : null
-      if (copAt && ears.combat.policeShotsFired({ at: copAt, after: 0.35 })) lastPoliceRadioClock = t
-    }
   }
 
   /** A cannon's shot: a steel ball 80 cm across, sent the way the eye looks at 42 m a second. What it strikes breaks. */
@@ -7314,7 +7309,7 @@ async function main() {
         releaseResetInput ??= controls.push({ name: 'resetting', solid: true, key: (code) => { if (code === 'Backspace') { void reset(); return true } return true } })
         for (const piece of moving.values()) piece.destroy()
         for (const l of lying) l.piece.destroy()
-        moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0; shotFolkSeeds.clear(); lastPoliceRadioClock = -100
+        moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0; shotFolkSeeds.clear()
         heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0)
         for (const e of world.swap([])) spoiled.push({ box: e.box })
         farModel.forget()
@@ -8025,9 +8020,6 @@ async function main() {
             ears?.combat.bulletCrack({ at: shot.to, force: 0.55 })
           }
         },
-        onRadioChatter: (at) => {
-          ears?.combat.policeShotsFired({ at, after: 0.25 })
-        },
         onSiren: (info) => {
           ears?.policeSiren(playerSiren ?? info)
         },
@@ -8535,7 +8527,7 @@ async function main() {
           for (const t of [...alive.things]) alive.vanish(t)
           for (const piece of moving.values()) piece.destroy()
           for (const l of lying) l.piece.destroy()
-          moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; shotFolkSeeds.clear(); lastPoliceRadioClock = -100
+          moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; shotFolkSeeds.clear()
           roadTracks.clear(); carWheels.clear(); cleave?.clear(); rubble?.clear(); smoke.clear(); debris.clear(); lastBlast = null
           bodies = 0; burning = 0; running = false; flames = new Float32Array(0)
           if (moverWorker) moverWorker.postMessage({ forget: true })
