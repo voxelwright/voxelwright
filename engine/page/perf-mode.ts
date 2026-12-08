@@ -567,6 +567,13 @@ export interface FramePacer {
   reset(): void
   /** Forget the display too (the window moved to another one): its refresh is measured again. */
   redetect(): void
+  /**
+   * Holds drawing to a longer frame than the rate's own (#941, res-governor.ts `holdMs`): the whole number of refreshes
+   * nearest `ms`, never fewer than the rate's. 0 lets go. The schedule restarts when the lock changes.
+   */
+  hold(ms: number): void
+  /** Whether a hold is lengthening the frame (`hold`). */
+  readonly held: boolean
 }
 /**
  * Locks drawing to a whole number of display refreshes (#704): the fraction of the refresh `refreshesPerFrame`
@@ -585,17 +592,25 @@ export interface FramePacer {
  * `fps` at or above the display's rate (or `0`) draws every refresh. `quality` is Quality's rate when `fps` is Performance's.
  * When the meter is told the window may have moved (`redetect`) the lock it has stays until a new refresh is agreed on,
  * and the schedule restarts, so a display being measured again never gets a half-measured lock.
+ * `hold` lengthens the frame to a whole number of refreshes of the governor's choosing when the rate cannot be held
+ * (#941): kept in milliseconds, so a refresh measured later gives the same frame in its own refreshes.
  */
 export function createFramePacer(fps: number, rounding: number | 'nearest' = LOCK_ROUNDING.performance, meter: RefreshMeter = createRefreshMeter(), quality = 0): FramePacer {
   const want = fps > 0 && Number.isFinite(fps) ? fps : 0
   let seen = NaN, vsyncs = 1, interval = 0
   let next = -Infinity
+  let holdMs = 0, held = false
   const fit = () => {
     const period = meter.periodMs
     if (period === seen) return
     seen = period
-    vsyncs = want > 0 ? refreshesPerFrame(1000 / period, want, rounding, quality) : 1
-    interval = want > 0 ? vsyncs * period : 0
+    const own = want > 0 ? refreshesPerFrame(1000 / period, want, rounding, quality) : 1
+    const longer = holdMs > 0 ? Math.max(1, Math.round(holdMs / period)) : 0
+    held = longer > own
+    const was = vsyncs
+    vsyncs = held ? longer : own
+    interval = want > 0 || held ? vsyncs * period : 0
+    if (vsyncs !== was) next = -Infinity
   }
   fit()
   return {
@@ -618,7 +633,27 @@ export function createFramePacer(fps: number, rounding: number | 'nearest' = LOC
     },
     reset() { next = -Infinity },
     redetect() { meter.reset(true); next = -Infinity },
+    hold(ms: number) {
+      const to = ms > 0 && Number.isFinite(ms) ? ms : 0
+      if (to === holdMs) return
+      holdMs = to
+      seen = NaN
+      fit()
+    },
+    get held() { return held },
   }
+}
+
+/**
+ * What a player is told, once, when the page has had to hold a lower rate than their mode's (#941, res-governor.ts
+ * `holdMs`): only on a tier they chose themselves, and only where Auto's tier is a lower one. A tier that was detected is
+ * the page's own to step down, and says nothing here. The setting is never changed by this: the words are all it does.
+ * `said` is the tier the hint was last given for (kept in `village.rateHint`): once a tier, not once a visit.
+ */
+export function rateHoldNotice(to: { readonly fps: number; readonly tier: QualityTier; readonly autoTier: QualityTier; readonly autoDetected: boolean; readonly custom: boolean; readonly said: string | null }): string | null {
+  if (!(to.fps > 0) || to.autoDetected || to.custom || to.said === to.tier) return null
+  if (QUALITY_TIERS.indexOf(to.autoTier) >= QUALITY_TIERS.indexOf(to.tier)) return null
+  return `Holding a steady ${Math.round(to.fps)} here. Auto graphics in Settings would run smoother.`
 }
 
 export interface FixedStepResult {

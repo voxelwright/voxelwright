@@ -19,6 +19,7 @@ import {
   QUALITY_TIERS,
   parseSetup,
   qualitySpecFor,
+  rateHoldNotice,
   type BudgetTier,
   type FpsLimit,
   type GraphicsSetup,
@@ -236,7 +237,7 @@ export interface GraphicsSettingsController {
   readonly engineGraphics: EngineGraphicsApi
   readonly windowEffectSetting: WindowEffectSetting
   fixedGpuMs(): number
-  steer(budget: number, gap: number, calm?: boolean): void
+  steer(budget: number, gap: number, calm?: boolean, heldMs?: number, busy?: boolean): void
   shedding(step: QualityStep): boolean
   fit(): Offscreen
   setWindowEffect(mode: WindowEffect, keep?: boolean): void
@@ -327,18 +328,39 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     + (getLastDynShadowActive() ? getDynShadowsMs() : 0)
     + (getLastVolCloudsActive() ? getVolCloudsMs() : 0)
 
-  const governorFrameInput = { budgetMs: 0, intervalMs: 0, workCpuMs: 0, calm: false }
-  const steer = (budget: number, gap: number, calm = false) => {
-    const governor = pacing.governor, prevShed = governor.shed, was = scale
+  const governorFrameInput = { budgetMs: 0, intervalMs: 0, workCpuMs: 0, calm: false, refreshMs: 0, heldMs: 0, busy: false }
+  /** Said once for a tier the player saved, when the page has had to hold a lower rate on it (`village.rateHint` keeps which tier). */
+  const RATE_HINT_KEY = 'village.rateHint'
+  const steer = (budget: number, gap: number, calm = false, heldMs = 0, busy = false) => {
+    const governor = pacing.governor, prevShed = governor.shed, was = scale, holdWas = governor.holdMs
     governorFrameInput.budgetMs = budget
     governorFrameInput.intervalMs = gap
     governorFrameInput.workCpuMs = getWorkCpuMs()
     governorFrameInput.calm = calm
+    // The display's refresh as the pacer has it (60 Hz until it is measured: the pacer keeps a hold in milliseconds, so
+    // one taken before then is the same frame in the display's own refreshes once they are known).
+    governorFrameInput.refreshMs = pacing.refreshMs
+    governorFrameInput.heldMs = heldMs
+    governorFrameInput.busy = busy
     const changed = governor.frame(governorFrameInput)
     scale = governor.scale
     if (changed && (Math.abs(scale - was) >= 0.045 || governor.shed !== prevShed)) {
       getTelemetry()?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: true, shed: governor.shed })
     }
+    if (governor.holdMs !== holdWas) onHold(governor.holdMs, holdWas)
+  }
+  /** The governor began, changed or let go of a hold (res-governor.ts `holdMs`): recorded, and a saved tier's player told once. */
+  const onHold = (holdMs: number, was: number) => {
+    const fps = holdMs > 0 ? Math.round(1000 / holdMs) : pacing.rate
+    getTelemetry()?.event('rate_held', { fps, holdMs: Math.round(holdMs * 10) / 10, scale: Math.round(scale * 100) / 100, shed: pacing.governor.shed, tier: activeTier, autoDetected: choice.autoDetected })
+    // A tier the player chose is theirs: it is paced evenly and left as it is, and they are told once that Auto would do better here.
+    if (!(holdMs > 0) || was > 0) return
+    let said: string | null = null
+    try { said = storage.getItem?.(RATE_HINT_KEY) ?? null } catch { /* this visit only */ }
+    const words = rateHoldNotice({ fps, tier: activeTier, autoTier, autoDetected: choice.autoDetected, custom: choice.setup === 'custom', said })
+    if (!words) return
+    try { storage.setItem?.(RATE_HINT_KEY, activeTier) } catch { /* this visit only */ }
+    over.notice(words, 7000)
   }
 
   let target: Offscreen | null = null
@@ -570,7 +592,11 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     setFroxelFogEnabled(nextFroxelFogEnabled)
     if (!sharpPinned && !userSetSharpness) taaSharpness = spec.taaSharp && !features.fastShade ? 0.34 : 0
     pacing.governor.setRange(scaleRangeFor(upscaleMode, tier, features.fastShade, phone))
-    if (prev !== tier) getTelemetry()?.event('graphics_changed', { from: prev, to: tier })
+    if (prev !== tier) {
+      getTelemetry()?.event('graphics_changed', { from: prev, to: tier })
+      // Another tier costs another frame: the mode's own rate is tried again on it.
+      pacing.governor.resetHold()
+    }
     if (keep) try { storage.setItem?.('village.graphics', tier) } catch { /* this visit only */ }
 
     const nextFastShade = fastShadeParam === null ? features.fastShade : march.fastShade
@@ -774,7 +800,8 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
         base: choice.base,
         features: choice.features,
         limit: choice.limit,
-        target: pacing.rate,
+        // The rate aimed at now: the governor's hold when it has one (#941), else the mode's.
+        target: pacing.held ? Math.round(pacing.lockedFps) : pacing.rate,
         fixed,
         lockedFps: pacing.lockedFps,
         refreshHz: pacing.refreshHz,

@@ -143,9 +143,19 @@ await context.addInitScript((LAPS) => {
   hold('json', g.JSON, ['parse', 'stringify'])
   hold('text', g.TextDecoder?.prototype, ['decode'])
   hold('page', g, ['structuredClone', 'getComputedStyle'])
-  let last = 0
-  const tick = (now) => {
+  let last = 0, drawnWas = -1
+  const tick = (seen) => {
     const e = globalThis.engine
+    // A frame the page drew, not a refresh its pacer let go by (#941): a rate the governor holds at 30 on a 120 Hz
+    // display is 30 frames a second, and read from every refresh it was 120. Its time is the page's own (`frameAt`,
+    // the refresh it was drawn on), not the refresh this reader saw it on. (A page without `engine.frames` is read as before.)
+    const frames = e?.frames
+    let now = seen
+    if (typeof frames === 'number') {
+      if (frames === drawnWas) { requestAnimationFrame(tick); return }
+      drawnWas = frames
+      if (typeof e.frameAt === 'number' && e.frameAt > 0) now = e.frameAt
+    }
     if (G.on && e && G.n < CAP) {
       // (The laps read at a frame's start are those of the frame before it.)
       const laps = e.laps ?? {}, at = G.n * LAPS.length
@@ -162,7 +172,7 @@ await context.addInitScript((LAPS) => {
       if (gap > 150 && G.stalls.length < 40) G.stalls.push({ gapMs: gap, gpuMs, scale: e.scale, laps: { ...laps } })
       if (now - G.lastSample >= 1000) {
         const g = e.governor
-        G.samples.push({ at: now, gpuMs: G.gpuN ? G.gpuSum / G.gpuN : 0, scale: e.scale, governor: g ? { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed } : null, laps: G.lapMost, kmh: Math.abs(e.alive?.telemetry?.kmh ?? 0) })
+        G.samples.push({ at: now, gpuMs: G.gpuN ? G.gpuSum / G.gpuN : 0, scale: e.scale, governor: g ? { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, holdMs: g.holdMs ?? 0, clockGain: g.clockGain ?? 1, lateShare: g.lateShare, unevenShare: g.unevenShare ?? null } : null, frames: G.gaps.length, laps: G.lapMost, kmh: Math.abs(e.alive?.telemetry?.kmh ?? 0) })
         G.lapMost = {}; G.gpuSum = 0; G.gpuN = 0; G.lastSample = now
       }
     }
@@ -171,6 +181,32 @@ await context.addInitScript((LAPS) => {
   }
   requestAnimationFrame(tick)
 }, LAPS)
+/**
+ * How even the frames were once the governor's rate had settled (#941): when its hold last changed (to the second, from
+ * the samples), and of the gaps a second after that, the share within half a refresh of the usual one (so any two of
+ * them are within a refresh of each other), with the gaps counted in whole refreshes.
+ */
+function paceOf(got, targetAtStart, targetAtEnd) {
+  const r1 = (n) => Math.round(n * 10) / 10
+  const samples = got.samples ?? []
+  let changedAt = -1
+  for (let i = 1; i < samples.length; i++) if ((samples[i].governor?.holdMs ?? 0) !== (samples[i - 1].governor?.holdMs ?? 0)) changedAt = i
+  const first = samples[0]?.at ?? 0
+  const settledS = changedAt >= 0 ? r1((samples[changedAt].at - first) / 1000 + 1) : samples.length && (samples[0].governor?.holdMs ?? 0) > 0 ? 0 : null
+  // (A second of frames past the change: the pacer's schedule restarts with it.)
+  const after = got.gaps.slice(changedAt >= 0 ? Math.min(got.gaps.length, (samples[changedAt].frames ?? 0) + Math.round(targetAtEnd)) : 0)
+  const refreshMs = got.resolution?.refreshHz > 0 ? 1000 / got.resolution.refreshHz : 1000 / 60
+  const sorted = [...after].sort((a, b) => a - b)
+  const usual = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0
+  const gapsInRefreshes = {}
+  for (const g of after) { const k = Math.max(1, Math.round(g / refreshMs)); gapsInRefreshes[k] = (gapsInRefreshes[k] ?? 0) + 1 }
+  return {
+    targetAtStart, targetAtEnd, settledS, refreshMs: r1(refreshMs), usualGapMs: r1(usual), framesAfter: after.length,
+    evenShare: after.length >= 60 ? after.filter((g) => Math.abs(g - usual) <= refreshMs * 0.5).length / after.length : null,
+    gapsInRefreshes,
+  }
+}
+
 const page = await context.newPage()
 const pageErrors = []
 page.on('pageerror', (e) => { pageErrors.push(e.message.slice(0, 200)); console.log(`  page error: ${e.message.slice(0, 200)}`) })
@@ -220,7 +256,7 @@ try {
     await page.evaluate(() => { globalThis.__play.on = true; globalThis.__play.lastSample = performance.now() })
     await page.waitForTimeout(seconds * 1000)
   }
-  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { gaps: G.gaps, samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, governor: globalThis.engine.governor ?? null } })
+  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { gaps: G.gaps, samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, governor: globalThis.engine.governor ?? null, resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null, lockedFps: r.lockedFps ?? null } })() } })
   const traced = trace ? await trace.stop() : null
   if (chromeTrace) { mkdirSync(dirname(chromeTrace), { recursive: true }); writeFileSync(chromeTrace, await browser.stopTracing()); console.log(`kept ${chromeTrace}`) }
   const peersAtEnd = peers()
@@ -236,9 +272,16 @@ try {
     worstGapMs: r1(sorted.at(-1) ?? 0),
     stalls: got.gaps.filter((g) => g > 150).length,
   }
+  // The rate the page aims at is read again here (#941): a governor that cannot hold the mode's rate settles on a lower,
+  // even one, and says so in `engine.graphics.resolution.target`. The session is judged against where it ended, and
+  // `pace` below says how long it took to get there and how even the frames were after.
+  const targetAtStart = device.targetFps ?? 60
+  if (typeof got.resolution?.target === 'number' && got.resolution.target > 0) device.targetFps = got.resolution.target
+  const pace = paceOf(got, targetAtStart, device.targetFps ?? 60)
   const verdict = judgePlay({ summary, targetFps: device.targetFps ?? 60, samples: got.samples, stalls: got.stalls })
   const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}, ${stand ? 'standing' : 'night chase'}`
   console.log(`\n${sayVerdict(verdict, label)}`)
+  console.log(`  the pace: aimed at ${pace.targetAtStart} fps, ends aiming at ${pace.targetAtEnd}${pace.settledS !== null ? `, the governor's rate last changed ${pace.settledS} s in` : ''}; after it ${pace.evenShare !== null ? `${Math.round(pace.evenShare * 1000) / 10}% of ${pace.framesAfter} gaps are within half a refresh (${pace.refreshMs} ms) of the usual ${pace.usualGapMs} ms` : 'too few frames to say'}; gaps in refreshes ${JSON.stringify(pace.gapsInRefreshes)}; governor ${JSON.stringify(got.governor ? { scale: got.governor.scale, shed: got.governor.shed, holdMs: got.governor.holdMs, clockGain: got.governor.clockGain } : null)}`)
   // Each lap over the run's frames: the usual frame, the slow one in twenty, and the worst.
   const lapRows = LAPS.map((name, i) => {
     const xs = []
@@ -304,7 +347,7 @@ try {
     for (const x of [...ablation.parts].sort((p, q) => q.saves - p.saves)) console.log(`  ${String(x.saves).padStart(7)} ms saved without ${x.part.padEnd(14)} (${x.ms})${Math.abs(x.saves) <= noise ? '  within the readings\' spread' : ''}`)
     console.log(`  by render scale: ${ablation.atScale.map((x) => `${x.scale}: ${x.ms}`).join(' · ')}`)
   }
-  const out = { profile: profileName, prefs, stand, seconds, seed, site: url || site.commit, device, summary, verdict, laps: lapRows, calls, traced: tracing, attribution, ablation, governor: got.governor, recorder: got.told, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
+  const out = { profile: profileName, prefs, stand, seconds, seed, site: url || site.commit, device, summary, verdict, pace, laps: lapRows, calls, traced: tracing, attribution, ablation, governor: got.governor, recorder: got.told, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
   const json = arg('json', '')
   if (json) { mkdirSync(dirname(resolve(json)), { recursive: true }); writeFileSync(resolve(json), JSON.stringify(out, null, 1)) }
   // The chase's driver steers from the page's own thread (scenarios.mjs): if it ever held that thread, the check was

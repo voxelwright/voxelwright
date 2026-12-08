@@ -14,6 +14,19 @@
 //          It climbs back to the rest slowly, 0.05 after each 240 calm frames, and only when the model says it fits.
 //   off    pinned: the Settings' manual resolution, `?scale=`, or a check. `scale` is whatever it was pinned to.
 //
+// Two things `drive` does when its clock or its rate is wrong (#941):
+//   clock gain  The clock times some passes and reads low on some GPUs (an M1 Pro's read 5 ms of a 25 ms frame). When
+//               frames keep coming late that the model says fit, and the main thread is not why, the governor learns
+//               `clockGain`: what a frame takes by its intervals over what the clock says, and the model is the clock's
+//               cost times it from then on. It only rises on late frames; calm stretches ease it 5% at a time, and
+//               never more than `easeFloor` under what was learned, so it does not creep back to the edge it found.
+//   hold        With the scale at its floor and every step shed (or the main thread over its share) and frames still
+//               late for `holdDwellMs`, no setting holds the rate: `holdMs` becomes the shortest whole number of
+//               refreshes the frame does fit, pacing locks drawing to it (features/pacing.ts), and every frame is on
+//               screen as long as the next. The budget is then the held frame, so the scale and the steps come back
+//               where it leaves room. A faster rate is tried again only after `holdUpMs` of clear room for it, and
+//               each try that fails doubles that wait.
+//
 // The cost signal, by name:
 //   GPU sample      a reading of the frame clock (main.ts `clock`, timestamp-query): `scaledMs`, the march's own span
 //                   (it grows with the pixels drawn), and `fixedMs`, the timed passes drawn at the output size (TAA,
@@ -28,7 +41,8 @@
 //   smoothing (`history`), a lone outlier held back until confirmed (`outlierRatio`), a panic drop only after
 //   `panicConfirm` over-budget readings in a row, `minChangeFrames` between changes, a deadband and a dwell before any
 //   raise (`deadband`, `raiseDwell`), raises amortised (`raiseShare`, `maxRaise`), quality steps shed and restored on
-//   long dwells with their measured saving. Sources: .agents/skills/performance/references/dynamic-resolution.md.
+//   long dwells with their measured saving; the gain learned only after `learnFrames` of contradiction and the rate
+//   lowered only after seconds of it. Sources: .agents/skills/performance/references/dynamic-resolution.md.
 // Strictly erasable TypeScript (Node strips the types): engine/test/res-governor.mjs imports it as it is.
 
 export type GovernorRole = 'drive' | 'guard' | 'off'
@@ -115,6 +129,32 @@ export interface GovernorConfig {
   readonly guardJump: boolean
   /** Quality mode: a reading older than this many frames is not trusted over the smoothed cost. */
   readonly freshFrames: number
+  /** Performance learns how far the clock under-reads from late frames the model says fit (false: the clock is believed, as before #941). */
+  readonly learnGain: boolean
+  /** Frames the model must be contradicted by late frames before the gain is learned. */
+  readonly learnFrames: number
+  /** The most the clock may be said to under-read by. */
+  readonly maxGain: number
+  /** After `probeDwell` calm frames the gain is eased by this factor (1: never), down to `easeFloor` of what was learned. */
+  readonly easeGain: number
+  readonly easeFloor: number
+  /** Weight of one interval in the slow share of late ones (`uneven`), and the share over which frames are felt as uneven. */
+  readonly unevenWeight: number
+  readonly unevenShare: number
+  /** Performance lowers the rate it holds when nothing else is left (false: never, as before #941). */
+  readonly holdRate: boolean
+  /** Milliseconds exhausted and still late before the rate is lowered (twice this when the main thread is why). */
+  readonly holdDwellMs: number
+  /** A rate is taken when what a frame is estimated to take is within this share of its interval. */
+  readonly holdFit: number
+  /** The longest frame a hold locks to, ms (15 a second). */
+  readonly holdMaxMs: number
+  /** Milliseconds of clear room before a faster rate is tried again; each try that failed doubles it. */
+  readonly holdUpMs: number
+  /** Clear room: the cost at the floor within this share of the faster rate's aim. */
+  readonly holdUpShare: number
+  /** While frames are late (`lateShare`, `unevenShare`), a quality step is shed after this share of `shedDwell`. */
+  readonly shedHaste: number
 }
 
 export const GOVERNOR_DEFAULTS: GovernorConfig = {
@@ -141,6 +181,20 @@ export const GOVERNOR_DEFAULTS: GovernorConfig = {
   dropHolds: [90, 180, 360],
   guardJump: true,
   freshFrames: 12,
+  learnGain: true,
+  learnFrames: 20,
+  maxGain: 8,
+  easeGain: 0.95,
+  easeFloor: 0.9,
+  unevenWeight: 0.02,
+  unevenShare: 0.1,
+  holdRate: true,
+  holdDwellMs: 2500,
+  holdFit: 0.92,
+  holdMaxMs: 67,
+  holdUpMs: 30000,
+  holdUpShare: 0.8,
+  shedHaste: 0.45,
 }
 
 /** One frame's signals (see the header). */
@@ -153,6 +207,18 @@ export interface GovernorFrame {
   readonly workCpuMs: number
   /** Resting (the first view left alone at 30 a second): intervals are long on purpose and say nothing. */
   readonly calm?: boolean
+  /**
+   * The display's refresh period, ms (features/pacing.ts `refreshMs`). Given, a frame is late when it is half a refresh
+   * over (a fifth refresh in a lock of four is late), and the governor may lower the rate (`holdMs`). Not given, it never does.
+   */
+  readonly refreshMs?: number
+  /**
+   * What the main thread held of this interval, ms: the last frame's own work and how long after its refresh this
+   * frame began. A late frame it explains says nothing of the GPU.
+   */
+  readonly heldMs?: number
+  /** The world is still arriving (loading, a reset, pipelines compiling): late frames teach nothing and lower no rate. */
+  readonly busy?: boolean
 }
 
 export interface Governor {
@@ -170,6 +236,17 @@ export interface Governor {
   readonly floor: number
   /** Smoothed share (`0..1`) of recent non-calm frames whose interval exceeded `budgetMs * lateFactor`. */
   readonly lateShare: number
+  /** The slow share (`0..1`) of late frames, whoever made them late: over `unevenShare` the frames are felt as uneven. */
+  readonly unevenShare: number
+  /** How many times the clock's cost a frame takes, learned from late frames the clock did not explain (1: the clock is believed). */
+  readonly clockGain: number
+  /**
+   * The frame drawing should be locked to, ms, when the mode's own rate cannot be held: a whole number of refreshes
+   * (33.3 for 30 a second). 0: the mode's own rate. Pacing applies it, and `budgetMs` is then this frame.
+   */
+  readonly holdMs: number
+  /** Forgets the hold (the tier or the rate changed: the mode's own rate is tried again). */
+  resetHold(): void
   readonly range: GovernorRange
   setRange(range: GovernorRange): void
   /** `drive` or `guard` (from the mode); `guard` lowers its resting scale to the mode's ceiling. Ignored while pinned. */
@@ -206,16 +283,43 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   let late = 0, calmRun = 0, backoffs = 0, hold = 0, sinceDrop = 1e6, lastRaise = false
   let overMinRun = 0, restoreRun = 0, measureIn = 0, before = 0
   const savings = new Float64Array(QUALITY_STEPS.length)
+  // The clock's gain (see the header): `gain` times the clock's cost is what a frame takes. `gainFloor` is as far as a
+  // calm stretch eases it: `easeFloor` of what the late frames last said.
+  let gain = 1, gainFloor = 1, easeRun = 0, learnRun = 0
+  // The mean interval since the last change (what a frame takes, in whole refreshes), and the slow share of late frames.
+  let iv = 0, ivN = 0, uneven = 0
+  // The hold: the frame locked to (0: the mode's own, whose budget is `base`), and its dwells in milliseconds.
+  let holdMs = 0, base = 0, stuckMs = 0, roomMs = 0, upFails = 0, sinceUpMs = 1e9
 
   const aim = (budget: number) => budget * c.aimShare
-  const want = (budget: number) => (k > 0 ? Math.sqrt(Math.max(0, aim(budget) - fixed) / k) : scale)
-  const costAt = (s: number) => fixed + k * s * s
+  /** What the clock says a frame at `s` costs, and what it takes (the clock's cost times the learned gain). */
+  const seenAt = (s: number) => fixed + k * s * s
+  const costAt = (s: number) => gain * seenAt(s)
+  const want = (budget: number) => (k > 0 ? Math.sqrt(Math.max(0, aim(budget) / gain - fixed) / k) : scale)
+  /** The slack before a frame is late: `lateFactor`'s, and never more than half a refresh where the refresh is known. */
+  const slackOf = (f: GovernorFrame) => {
+    const slack = f.budgetMs * (c.lateFactor - 1)
+    return f.refreshMs !== undefined && f.refreshMs > 0 ? Math.min(slack, f.refreshMs * 0.5) : slack
+  }
+  /**
+   * What a frame takes by its intervals, and no less than the frame missed. Drawing every refresh, a browser keeps a
+   * frame in flight behind the GPU and the mean interval is what a frame takes (the M1 Pro's 22 ms came as 16.7 and
+   * 33.3 on a 60 Hz display). Under a lock of two refreshes or more a late frame starts the schedule again, so the
+   * intervals are the cost rounded up to whole refreshes: half a refresh under their mean.
+   */
+  const taken = (f: GovernorFrame) => {
+    const r = f.refreshMs !== undefined && f.refreshMs > 0 ? f.refreshMs : f.budgetMs
+    return Math.max(iv - (f.budgetMs > r * 1.5 ? r * 0.5 : 0), f.budgetMs)
+  }
+  /** A change of what is drawn: the intervals and the slow share before it say nothing of what comes after. */
+  const changedNow = () => { ivN = 0; uneven = 0; learnRun = 0 }
 
   const setScale = (next: number): boolean => {
     if (Math.abs(next - scale) < 1e-6) return false
     if (next < scale) { sinceDrop = 0; raiseRun = 0 }
     scale = next
     sinceChange = 0
+    changedNow()
     return true
   }
 
@@ -226,11 +330,11 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     clocked = true
     const kS = pScaled / (pScale * pScale)
     newK = kS; newFixed = pFixed; newAge = 0
-    const over = pFixed + kS * scale * scale > aim(budget) * c.panicRatio
+    const over = gain * (pFixed + kS * scale * scale) > aim(budget) * c.panicRatio
     overRun = over ? overRun + 1 : 0
     // A reading that says a raise would not fit starts the raise's dwell again (a load that flips is judged by its dear half).
     const up = scale + c.deadband
-    if (pFixed + kS * up * up > aim(budget)) raiseRun = 0
+    if (gain * (pFixed + kS * up * up) > aim(budget)) raiseRun = 0
     if (k === 0) { k = kS; fixed = pFixed; return }
     if (overRun >= c.panicConfirm) {
       // Over budget twice in a row: believe it now and forget the history (UE's panic drop).
@@ -243,8 +347,91 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     fixed += (pFixed - fixed) * c.history
   }
 
+  /**
+   * Learns the clock's gain. The model says the frame fits its aim and frames keep coming late, not by the main thread:
+   * the clock is not the frame's GPU time. After `learnFrames` of that, the gain is what the intervals say a frame takes
+   * over what the clock says, and it only rises here (a gain that followed every late frame down again would chase noise).
+   */
+  const learn = (f: GovernorFrame, cpuBound: boolean): void => {
+    if (!c.learnGain || f.calm || f.busy || !(k > 0)) { learnRun = 0; return }
+    if (cpuBound || sinceChange < c.minChangeFrames || costAt(scale) > aim(f.budgetMs)) { learnRun = 0; return }
+    if (late > c.lateShare || uneven > c.unevenShare) learnRun++
+    else learnRun = Math.max(0, learnRun - 1)
+    if (learnRun < c.learnFrames) return
+    learnRun = 0
+    const next = Math.min(c.maxGain, taken(f) / seenAt(scale))
+    if (!(next > gain)) return
+    setGain(next)
+  }
+  const setGain = (next: number) => {
+    gain = Math.max(1, Math.min(c.maxGain, next))
+    gainFloor = Math.max(1, gain * c.easeFloor)
+    easeRun = 0; raiseRun = 0
+  }
+
+  /** Eases the gain after a long calm stretch, where it holds something back: the intervals it was learned from are whole refreshes, so it may be a little high. */
+  const ease = (f: GovernorFrame, cpuBound: boolean): void => {
+    if (c.easeGain >= 1 || gain <= Math.max(1, gainFloor) + 1e-6 || f.calm || f.busy) return
+    const holding = scale < ceiling() - 1e-6 || shed > 0 || holdMs > 0
+    if (!holding || cpuBound || late >= 0.02 || uneven >= 0.02 || f.intervalMs > f.budgetMs + slackOf(f)) { easeRun = 0; return }
+    if (++easeRun < c.probeDwell) return
+    easeRun = 0
+    gain = Math.max(1, gainFloor, gain * c.easeGain)
+  }
+
+  /**
+   * The hold (see the header). `exhausted`: the scale is at its floor with every step shed. Returns whether `holdMs` changed.
+   */
+  const pace = (f: GovernorFrame, cpuBound: boolean, exhausted: boolean): boolean => {
+    const r = f.refreshMs
+    if (!c.holdRate || r === undefined || !(r > 0) || f.calm || f.busy) return false
+    if (holdMs === 0) base = f.budgetMs
+    const dt = Math.min(f.intervalMs, 100)
+    sinceUpMs += dt
+    const missing = uneven > c.unevenShare || late > c.lateShare
+    // The dwell runs from the floor, while the steps are still going: late frames there are already seconds of them.
+    if (missing && (scale <= floor() + 1e-6 || cpuBound)) {
+      roomMs = 0
+      stuckMs += dt
+      if (!(exhausted || cpuBound) || stuckMs < c.holdDwellMs * (exhausted ? 1 : 2)) return false
+      stuckMs = 0
+      // The shortest whole number of refreshes the frame fits, at least one more than now.
+      const est = taken(f)
+      let n = Math.round(f.budgetMs / r) + 1
+      while (n * r * c.holdFit < est && (n + 1) * r <= c.holdMaxMs) n++
+      if (n * r > c.holdMaxMs) return false
+      // Back down soon after coming up: that try failed, and the next waits twice as long.
+      if (sinceUpMs < c.holdUpMs * 2) upFails++
+      holdMs = n * r
+      // What a frame takes here is known now, at this scale: the model is set by it (up or down), so what the longer
+      // frame gives back is measured from here and not from the scale the gain was first learned at.
+      if (exhausted && clocked && k > 0 && c.learnGain) setGain(est / seenAt(scale))
+      late = 0
+      changedNow()
+      return true
+    }
+    if (!missing) stuckMs = Math.max(0, stuckMs - dt)
+    if (holdMs === 0) return false
+    // Room for the next faster rate: on time, the main thread at half of it, and the cost at the floor well inside its
+    // aim (without a clock: everything already given back).
+    const faster = Math.max(base, (Math.round(holdMs / r) - 1) * r)
+    const fits = clocked ? costAt(floor()) <= aim(faster) * c.holdUpShare : scale >= ceiling() - 1e-6 && shed === 0
+    const roomy = !missing && late < 0.02 && fits && f.workCpuMs <= faster * c.cpuBoundShare * 0.7
+    roomMs = roomy ? roomMs + dt : 0
+    if (roomMs < c.holdUpMs * (1 << Math.min(5, upFails))) return false
+    roomMs = 0
+    sinceUpMs = 0
+    holdMs = faster <= base + 0.5 ? 0 : faster
+    late = 0
+    changedNow()
+    return true
+  }
+  const exhaustedNow = () => scale <= floor() + 1e-6 && shed >= QUALITY_STEPS.length
+
   const driveClocked = (f: GovernorFrame): boolean => {
-    lateness(f)
+    const { cpuBound } = lateness(f)
+    learn(f, cpuBound)
+    ease(f, cpuBound)
     const w = want(f.budgetMs)
     let changed = false
     if (panic) {
@@ -263,11 +450,15 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (measureIn > 0 && --measureIn === 0) savings[shed - 1] = Math.max(0.25, before - costAt(floor()))
     if (scale <= floor() + 1e-6 && w < floor() - 1e-6) {
       restoreRun = 0
-      if (++overMinRun >= c.shedDwell && shed < QUALITY_STEPS.length && measureIn === 0) {
+      // Frames late as well as the model over: the steps go sooner (seven at the full dwell is ten seconds of late frames at 30 a second).
+      const dwell = late > c.lateShare || uneven > c.unevenShare ? Math.max(1, Math.round(c.shedDwell * c.shedHaste)) : c.shedDwell
+      if (++overMinRun >= dwell && shed < QUALITY_STEPS.length && measureIn === 0) {
         before = costAt(floor())
         shed++
-        measureIn = c.shedDwell
+        measureIn = dwell
         overMinRun = 0
+        // (A step is a small change at the same scale: the slow share of late frames carries over it, or seven steps would each start it again.)
+        ivN = 0; learnRun = 0
         changed = true
       }
     } else {
@@ -275,21 +466,34 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       if (shed > 0 && measureIn === 0) {
         const lift = Math.min(ceiling(), floor() + c.restoreMargin)
         if (aim(f.budgetMs) - costAt(lift) - savings[shed - 1] >= 0) {
-          if (++restoreRun >= c.restoreDwell) { shed--; restoreRun = 0; changed = true }
+          if (++restoreRun >= c.restoreDwell) { shed--; restoreRun = 0; changedNow(); changed = true }
         } else restoreRun = 0
       }
     }
-    return changed
+    return pace(f, cpuBound, exhaustedNow()) || changed
   }
 
   const lateness = (f: GovernorFrame): { lateNow: boolean; cpuBound: boolean } => {
-    const lateNow = !f.calm && f.intervalMs > f.budgetMs * c.lateFactor
-    if (!f.calm) late += ((lateNow ? 1 : 0) - late) * c.lateWeight
+    const lateNow = !f.calm && f.intervalMs > f.budgetMs + slackOf(f)
+    if (!f.calm) {
+      uneven += ((lateNow ? 1 : 0) - uneven) * c.unevenWeight
+      // A late frame the main thread held says nothing of the GPU: it is in the slow share (the player saw it) and nowhere else.
+      if (!(lateNow && (f.heldMs ?? 0) > f.budgetMs * c.cpuBoundShare)) {
+        late += ((lateNow ? 1 : 0) - late) * c.lateWeight
+        ivN++
+        // (A stall is not what a frame takes: held to 100 ms, or three frames where that is longer.)
+        iv += (Math.min(f.intervalMs, Math.max(100, f.budgetMs * 3)) - iv) * Math.max(c.lateWeight, 1 / ivN)
+      }
+    }
     return { lateNow, cpuBound: f.workCpuMs > f.budgetMs * c.cpuBoundShare }
   }
 
   const driveUnclocked = (f: GovernorFrame): boolean => {
     const { cpuBound } = lateness(f)
+    const changed = stepUnclocked(f, cpuBound)
+    return pace(f, cpuBound, exhaustedNow()) || changed
+  }
+  const stepUnclocked = (f: GovernorFrame, cpuBound: boolean): boolean => {
     // A probing raise that held for ten seconds was right: the next drop starts the backoff afresh.
     if (lastRaise && sinceChange > 600) backoffs = 0
     if (f.calm) return false
@@ -328,7 +532,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (f.calm) return false
     // The cost to believe: the smoothed model, or the newest reading when it is fresh and dearer. Only a missed lock
     // reads it, so a noisy reading cannot lower the scale while the lock holds.
-    const fresh = c.guardJump && newAge <= c.freshFrames && newFixed + newK * scale * scale > costAt(scale)
+    const fresh = c.guardJump && newAge <= c.freshFrames && newFixed + newK * scale * scale > seenAt(scale)
     const kUse = fresh ? newK : k, fixedUse = fresh ? newFixed : fixed
     const cost = fixedUse + kUse * scale * scale
     // The lock is being missed, and not by the main thread (and, with a clock, the GPU is near the frame).
@@ -352,7 +556,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (scale < top && late < 0.02) {
       if (++calmRun < c.probeDwell || sinceChange < hold) return false
       const next = bound(scale + 2 * c.quantum)
-      if (clocked && costAt(next) > aim(f.budgetMs)) return false
+      if (clocked && seenAt(next) > aim(f.budgetMs)) return false
       calmRun = 0
       return setScale(next)
     }
@@ -369,6 +573,10 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     get fixedMs() { return fixed },
     get floor() { return floor() },
     get lateShare() { return late },
+    get unevenShare() { return uneven },
+    get clockGain() { return gain },
+    get holdMs() { return holdMs },
+    resetHold() { holdMs = 0; stuckMs = 0; roomMs = 0; upFails = 0; sinceUpMs = 1e9; late = 0; changedNow() },
     get range() { return r },
     get pinned() { return pinned },
     setRange(next: GovernorRange) {
@@ -381,6 +589,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       if (pinned) return
       role = next
       shed = 0; late = 0; calmRun = 0; raiseRun = 0; overMinRun = 0; restoreRun = 0; measureIn = 0
+      holdMs = 0; stuckMs = 0; roomMs = 0; changedNow()
       // Quality rests at its ceiling; Performance starts from where it was (or the ceiling) and finds its level.
       scale = next === 'guard' ? ceiling() : clamp(scale, floor(), ceiling())
       sinceChange = 1e6
@@ -389,6 +598,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       pinned = true
       role = 'off'
       shed = 0
+      holdMs = 0; stuckMs = 0; roomMs = 0
       scale = at
     },
     unpin() {

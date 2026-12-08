@@ -22,6 +22,8 @@
 // The dynamic resolution governor (res-governor.ts, #704) is pacing's: the mode sets its role (Performance drives the
 // scale between the tier's min and max to hold the rate; Quality is a safety net resting at its ceiling), Settings'
 // Dynamic resolution switch and `?scale=` pin and unpin it (main.ts `resolve`), and main.ts feeds it each frame.
+// When the governor cannot hold the mode's rate with anything it has, it asks for a longer frame (`holdMs`, #941) and
+// the pacer locks to it (`held`, `lockedFps`): every frame on screen as long as the next. A new rate or mode lets go.
 // Strictly erasable TypeScript, so Node tests it as it is (engine/test/feature-registry.mjs).
 import { createFixedStep, createFramePacer, createRefreshMeter, LIMIT_ROUNDING, LOCK_ROUNDING, parseMode, perfProfile, type BudgetTier, type FixedStep, type FramePacer, type PerfMode, type PerfProfile } from '../perf-mode.ts'
 import type { EngineFrame, EnginePerf, Feature } from '../feature-registry.ts'
@@ -71,6 +73,12 @@ export interface PacingFeature extends Feature<'pacing', PacingInit>, EnginePerf
   readonly refreshKnown: boolean
   /** Frames a second the lock gives on this display (33 for 30 on 165 Hz); the refresh when every refresh is drawn. */
   readonly lockedFps: number
+  /** Whether the governor is holding drawing under the mode's own rate (res-governor.ts `holdMs`): `lockedFps` is then the held rate. */
+  readonly held: boolean
+  /** Frames the pacer has let through since the page began: what a check counts as drawn (a display refresh let go by is not one). */
+  readonly drawn: number
+  /** The display's time of the last frame let through (its requestAnimationFrame timestamp), ms. */
+  readonly drawnAt: number
   /** Feeds a drawn frame's milliseconds into the fixed step and writes `steps`, `stepDt` and `alpha` into `frame`. */
   advance(frameMs: number, frame: EngineFrame): void
   /** Forgets the pacer's schedule and the step's remainder (a hidden tab, a jump). */
@@ -138,6 +146,7 @@ let pacer: FramePacer = createFramePacer(0, LOCK_ROUNDING.performance, meter)
 /** The screen the window was on when last looked (`moved`): a change is another display, whose refresh is measured again. */
 let screenKey = ''
 let calls = 0
+let drawn = 0, drawnAt = 0
 let display: DisplayEnv = {}
 let unwatch = () => {}
 const screenOf = (): string => {
@@ -175,6 +184,8 @@ const apply = () => {
   pacer = limited ? createFramePacer(rate, LIMIT_ROUNDING, meter) : createFramePacer(rate, LOCK_ROUNDING[mode], meter, mode === 'performance' ? perfProfile(tier, 'quality').targetFps : 0)
   if (profile.simHz !== simHz) fixed = createFixedStep(profile.simHz)
   governor.setRole(mode === 'quality' ? 'guard' : 'drive')
+  // A new rate is tried as it is: what could not be held was the old one.
+  governor.resetHold()
   applyBlur()
 }
 
@@ -190,6 +201,9 @@ export const pacingFeature: PacingFeature = {
   get refreshMs() { return pacer.period },
   get refreshKnown() { return meter.known },
   get lockedFps() { return pacer.lockedFps },
+  get held() { return pacer.held },
+  get drawn() { return drawn },
+  get drawnAt() { return drawnAt },
   get governor() { return governor },
   init(init: PacingInit) {
     unwatch()
@@ -237,7 +251,12 @@ export const pacingFeature: PacingFeature = {
       if (screenKey && key !== screenKey) pacer.redetect()
       screenKey = key
     }
-    return pacer.due(nowMs)
+    // The governor's hold (0: none): the pacer locks to that frame, in this display's refreshes.
+    pacer.hold(governor.holdMs)
+    if (!pacer.due(nowMs)) return false
+    drawn++
+    drawnAt = nowMs
+    return true
   },
   remeasure() {
     pacer.redetect()

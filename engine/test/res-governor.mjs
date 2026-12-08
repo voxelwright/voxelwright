@@ -1,4 +1,4 @@
-// The dynamic resolution governor (page/res-governor.ts, #704) on synthetic frame-time traces.
+// The dynamic resolution governor (page/res-governor.ts, #704, #941) on synthetic frame-time traces.
 // A simulated GPU costs `fixed + K(t) * scale^2` ms a frame; the clock's readings arrive two frames late on every third
 // frame, tagged with the scale their frame was drawn at, as main.ts's clock gives them. Each case also runs with the
 // mechanism it covers turned off and asserts that run fails, so the case holds that mechanism and not luck.
@@ -313,6 +313,185 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
     assert.ok(phoneSpec.froxelDims[0] <= 120, `phone ultra froxelDims capped (got ${phoneSpec.froxelDims.join('x')})`)
     assert.equal(qualitySpecFor('ultra', false), QUALITY_SPECS.ultra, 'desktop ultra spec stays unchanged')
     console.log('res-governor #903 guards: PASS (budget, refresh meter, phone ultra floor & VRAM caps)')
+  } finally {
+    if (prevLoc === undefined) delete globalThis.location
+    else globalThis.location = prevLoc
+  }
+}
+
+// ── 11. A clock that is not the frame's GPU time, and a rate no setting holds (#941). ─────────────────────────────
+// The whole loop, as the page runs it: a display that offers a refresh every `1000 / hz` ms, the page's own pacer and
+// refresh meter (perf-mode.ts), the budget frame-loop.ts hands the governor, and a GPU that takes `cost(scale, shed)` ms a
+// frame while its clock says `clock(scale, shed)`. A frame is offered at the first refresh after the GPU is done with
+// the one before last (Chrome holds requestAnimationFrame back behind the GPU with one frame in flight), so intervals
+// are whole refreshes and, drawing every refresh, their mean is what a frame takes.
+{
+  const prevLoc = globalThis.location
+  if (!prevLoc) globalThis.location = new URL('http://127.0.0.1/sf/index.html')
+  try {
+    const { governorBudgetMs } = await import('../page/main/frame-loop.ts')
+    const { createFramePacer, createRefreshMeter, LOCK_ROUNDING, rateHoldNotice } = await import('../page/perf-mode.ts')
+    const DESK = { min: 0.5, driveMin: 0.35, max: 1, quality: 0.67 }
+
+    /**
+     * Plays `seconds`. `gpu(t)` gives `{ cost(s, shed), clock(s, shed) -> [scaledMs, fixedMs] }`; `cpu(t)` the main thread's
+     * work, ms. The first 1.5 s are the page arriving (cheap frames, `busy`), as a page's loading is: the meter learns the display there.
+     */
+    function play({ hz, seconds, gpu, cpu = () => 3, range = DESK, config = {}, jitter = 0.05 }) {
+      const period = 1000 / hz
+      const meter = createRefreshMeter()
+      const pacer = createFramePacer(60, LOCK_ROUNDING.performance, meter, 30)
+      const g = createGovernor(range, config)
+      const frames = []
+      const drawn = []
+      // The GPU draws one frame at a time; the browser offers the next refresh while at most one frame waits behind it.
+      let free = 0, freeBefore = 0, last = -Infinity, n = 0, lastWork = 0
+      for (let i = 0; i * period < seconds * 1000; i++) {
+        const t = i * period
+        // (And the main thread must be done with the last frame's own work.)
+        if (t < freeBefore - 1e-6 || t < last + lastWork - 1e-6) continue
+        pacer.hold?.(g.holdMs ?? 0)
+        if (!pacer.due(t)) continue
+        const arriving = t < 1500
+        const now = gpu(t), s = g.scale, shed = g.shed
+        const work = cpu(t)
+        // The frame is on the GPU after the main thread's work, and done `cost` later.
+        const cost = arriving ? 2 : now.cost(s, shed) * (1 + jitter * noise(n))
+        freeBefore = free
+        free = Math.max(t + work, free) + cost
+        drawn.push({ s, shed, now })
+        if (n >= 2 && n % 3 === 0 && !arriving) {
+          const was = drawn[n - 2], [scaledMs, fixedMs] = was.now.clock(was.s, was.shed), j = 1 + jitter * noise(n + 7)
+          g.sample(was.s, scaledMs * j, fixedMs * j)
+        }
+        const budget = governorBudgetMs({ interval: pacer.interval, refreshMs: pacer.period, refreshKnown: meter.known, rate: 60, mode: 'performance', held: pacer.held })
+        const interval = last === -Infinity ? budget : t - last
+        g.frame({ budgetMs: budget, intervalMs: interval, workCpuMs: work, refreshMs: pacer.period, heldMs: lastWork, busy: arriving })
+        frames.push({ t, interval, budget, scale: g.scale, shed: g.shed, hold: g.holdMs ?? 0 })
+        last = t; lastWork = work; n++
+      }
+      return { g, frames, period }
+    }
+    /** When the rate, the scale and the steps last changed (ms), and how often each changed after `from` ms. */
+    const moves = (frames, key, from = 0) => { let count = 0, at = 0; for (let i = 1; i < frames.length; i++) if (Math.abs(frames[i][key] - frames[i - 1][key]) > 1e-9 && frames[i].t >= from) { count++; at = frames[i].t } return { count, at } }
+    /** Share of the frames after `from` ms that were on screen for the frame the governor aims at, within half a refresh. */
+    const evenShare = ({ frames, period }, from) => { const xs = frames.filter((f) => f.t >= from); return xs.filter((f) => Math.abs(f.interval - f.budget) <= period * 0.5 + 1e-6).length / Math.max(1, xs.length) }
+    const fpsOf = (hold) => (hold > 0 ? Math.round(1000 / hold) : 60)
+    /** How often `key` turned round (rose after falling, or fell after rising) after `from` ms. */
+    const turns = (frames, key, from = 0) => { let n = 0, dir = 0; for (let i = 1; i < frames.length; i++) { const d = Math.sign(Math.round((frames[i][key] - frames[i - 1][key]) * 1e6)); if (!d || frames[i].t < from) continue; if (dir && d !== dir) n++; dir = d } return n }
+
+    // 11a. The MacBook Pro (M1 Pro) at Medium, measured 2026-12-08: a frame takes 17 + 25 s^2 ms, the clock says
+    // 2.6 + 9.4 s^2. No scale reaches 60. Medium has little to shed: a step saves 1% of the frame.
+    const m1 = () => ({ cost: (s, shed) => (17 + 25 * s * s) * (1 - 0.01 * shed), clock: (s, shed) => [9.4 * s * s * (1 - 0.02 * shed), 2.6] })
+    for (const [hz, wantFps] of [[120, 40], [60, 30]]) {
+      const a = play({ hz, seconds: 300, gpu: m1 })
+      const rate = moves(a.frames, 'hold'), scaleMoves = moves(a.frames, 'scale'), stepMoves = moves(a.frames, 'shed')
+      const settled = Math.max(rate.at, 1500)
+      const end = a.frames.at(-1)
+      assert.ok(end.hold > 0, `M1 Pro ${hz} Hz: the governor holds a lower rate (holdMs ${end.hold})`)
+      assert.equal(fpsOf(end.hold), wantFps, `M1 Pro ${hz} Hz: held at ${fpsOf(end.hold)} fps, want ${wantFps}`)
+      assert.ok(settled <= 15_000, `M1 Pro ${hz} Hz: the rate settled after ${(settled / 1000).toFixed(1)} s (want <= 15)`)
+      const even = evenShare(a, settled + 1000)
+      assert.ok(even >= 0.99, `M1 Pro ${hz} Hz: ${(even * 100).toFixed(1)}% of frames even after settling (want >= 99)`)
+      assert.ok(rate.count <= 2, `M1 Pro ${hz} Hz: the rate changed ${rate.count} times in five minutes`)
+      assert.equal(a.frames.filter((f, i) => i > 0 && f.hold < a.frames[i - 1].hold).length, 0, `M1 Pro ${hz} Hz: the rate came back up on a load that never eased`)
+      // Giving back is slow and one way: after the rate settles the scale and the steps may each turn round twice at most,
+      // and the last two minutes are still.
+      const turned = turns(a.frames, 'scale', settled) + turns(a.frames, 'shed', settled)
+      assert.ok(turned <= 2, `M1 Pro ${hz} Hz: the scale and the steps turned round ${turned} times after the rate settled (flapping)`)
+      const lateMoves = moves(a.frames, 'scale', 180_000).count + moves(a.frames, 'shed', 180_000).count
+      assert.ok(lateMoves <= 1, `M1 Pro ${hz} Hz: ${lateMoves} changes of scale or steps in the last two minutes`)
+      assert.ok(a.g.clockGain > 2, `M1 Pro ${hz} Hz: learned that the clock under-reads (gain ${a.g.clockGain.toFixed(2)})`)
+      assert.deepEqual(a.g.range, DESK, 'the governor leaves the tier and its range alone')
+      // Controls: without the learned gain the clock is believed and nothing is shed or held; without the hold the frames stay late.
+      const blind = play({ hz, seconds: 60, gpu: m1, config: { learnGain: false } })
+      assert.ok(evenShare(blind, 20_000) < 0.9, `M1 Pro ${hz} Hz control: believing the clock should leave the frames late`)
+      const noHold = play({ hz, seconds: 60, gpu: m1, config: { holdRate: false } })
+      assert.ok(noHold.frames.at(-1).scale <= 0.35 + 1e-9 && noHold.frames.at(-1).shed === QUALITY_STEPS.length, `M1 Pro ${hz} Hz control: with the gain it reaches its floor and sheds every step (${noHold.frames.at(-1).scale}, ${noHold.frames.at(-1).shed})`)
+      assert.ok(evenShare(noHold, 20_000) < 0.9, `M1 Pro ${hz} Hz control: without the hold the frames should stay late`)
+      console.log(`res-governor M1 Pro ${hz} Hz: ${fpsOf(end.hold)} fps held after ${(settled / 1000).toFixed(1)} s at scale ${end.scale} with ${end.shed} steps shed, ${(even * 100).toFixed(1)}% even, gain ${a.g.clockGain.toFixed(2)}; ${rate.count} rate, ${scaleMoves.count} scale and ${stepMoves.count} step changes in 5 min (clock believed: ${(evenShare(blind, 20_000) * 100).toFixed(0)}% even, no hold: ${(evenShare(noHold, 20_000) * 100).toFixed(0)}%)`)
+    }
+
+    // 11b. The owner's desktop (Intel UHD 770) at Min: an honest clock, the floor reached, every step shed, and the
+    // frame still 50 ms. Nothing holds 60, 30 or 20 there; 15 does, evenly, and the scale comes back up inside it.
+    {
+      const RANGE_MIN = { min: 0.5, max: 1, quality: 0.67 }
+      const intel = () => ({ cost: (s, shed) => (34 + 96 * s * s) * (1 - 0.02 * shed), clock: (s, shed) => [96 * s * s * (1 - 0.02 * shed), 34 * (1 - 0.02 * shed)] })
+      const a = play({ hz: 60, seconds: 300, gpu: intel, range: RANGE_MIN })
+      const rate = moves(a.frames, 'hold'), settled = Math.max(rate.at, 1500), end = a.frames.at(-1)
+      assert.ok(end.hold > 0, 'Intel: the governor holds a lower rate')
+      assert.ok(settled <= 20_000, `Intel: the rate settled after ${(settled / 1000).toFixed(1)} s (want <= 20)`)
+      const even = evenShare(a, settled + 1000)
+      assert.ok(even >= 0.99, `Intel: ${(even * 100).toFixed(1)}% of frames even after settling (want >= 99)`)
+      assert.equal(fpsOf(end.hold), 15, `Intel: held at ${fpsOf(end.hold)} fps, want 15 (a 50 ms frame does not hold 20)`)
+      assert.ok(rate.count <= 2, `Intel: the rate changed ${rate.count} times in five minutes`)
+      assert.ok(turns(a.frames, 'scale', settled) + turns(a.frames, 'shed', settled) <= 2, 'Intel: the scale or the steps flapped after the rate settled')
+      assert.ok(a.g.clockGain < 1.5, `Intel: an honest clock is not said to under-read by much (gain ${a.g.clockGain.toFixed(2)})`)
+      const noHold = play({ hz: 60, seconds: 60, gpu: intel, range: RANGE_MIN, config: { holdRate: false } })
+      assert.ok(evenShare(noHold, 20_000) < 0.9, 'Intel control: without the hold the frames should stay late')
+      console.log(`res-governor Intel 60 Hz: ${fpsOf(end.hold)} fps held after ${(settled / 1000).toFixed(1)} s at scale ${end.scale} with ${end.shed} steps shed, ${(even * 100).toFixed(1)}% even (no hold: ${(evenShare(noHold, 20_000) * 100).toFixed(0)}%)`)
+    }
+
+    // 11c. Coming back up: only on long, clear room, once. The M1 Pro's frame gets three times cheaper after a minute.
+    {
+      const eased = (t) => { const f = t < 60_000 ? 1 : 0.3; return { cost: (s, shed) => (17 + 25 * s * s) * f * (1 - 0.01 * shed), clock: (s, shed) => [9.4 * s * s * f * (1 - 0.02 * shed), 2.6 * f] } }
+      const a = play({ hz: 120, seconds: 300, gpu: eased })
+      const ups = a.frames.filter((f, i) => i > 0 && f.hold < a.frames[i - 1].hold)
+      assert.ok(ups.length >= 1 && a.frames.at(-1).hold === 0, `return: back at the mode's own rate once the frame is cheap (hold ${a.frames.at(-1).hold})`)
+      assert.ok(ups[0].t >= 60_000 + GOVERNOR_DEFAULTS.holdUpMs - 1000, `return: came up after ${((ups[0].t - 60_000) / 1000).toFixed(1)} s of room (want >= ${GOVERNOR_DEFAULTS.holdUpMs / 1000})`)
+      assert.ok(moves(a.frames, 'hold').count <= 3, `return: the rate changed ${moves(a.frames, 'hold').count} times`)
+      assert.ok(evenShare(a, ups.at(-1).t + 2000) >= 0.99, 'return: even at 60 afterwards')
+      // A load that flips between dear and cheap every 20 s never gives 30 s of room: the rate stays where it holds.
+      const flip = (t) => { const f = t > 30_000 && Math.floor(t / 20_000) % 2 ? 0.3 : 1; return { cost: (s, shed) => (17 + 25 * s * s) * f * (1 - 0.01 * shed), clock: (s, shed) => [9.4 * s * s * f * (1 - 0.02 * shed), 2.6 * f] } }
+      const b = play({ hz: 120, seconds: 300, gpu: flip })
+      assert.ok(moves(b.frames, 'hold').count <= 2, `return: a flipping load moved the rate ${moves(b.frames, 'hold').count} times (flapping)`)
+      console.log(`res-governor return: 60 again ${((ups[0].t - 60_000) / 1000).toFixed(1)} s after the frame got cheap, ${moves(a.frames, 'hold').count} rate changes; a load flipping every 20 s: ${moves(b.frames, 'hold').count}`)
+    }
+
+    // 11d. The main thread is why: fewer pixels would not help, so none are taken, and the frames are still made even.
+    {
+      const light = () => ({ cost: (s) => 3 + 6 * s * s, clock: (s) => [6 * s * s, 3] })
+      const a = play({ hz: 60, seconds: 120, gpu: light, cpu: () => 20 })
+      const end = a.frames.at(-1)
+      assert.equal(fpsOf(end.hold), 30, `thread: held at ${fpsOf(end.hold)} fps, want 30`)
+      assert.equal(moves(a.frames, 'scale').count ? a.frames.some((f, i) => i > 0 && f.scale < a.frames[i - 1].scale) : false, false, 'thread: lowered the scale for a CPU-bound miss')
+      assert.ok(Math.abs(a.g.clockGain - 1) < 1e-9, `thread: learned a gain from frames the thread held (${a.g.clockGain})`)
+      assert.ok(evenShare(a, moves(a.frames, 'hold').at + 1000) >= 0.99, 'thread: even after the hold')
+      // A frame in twelve held by the thread, on a GPU with room: nothing is learned and nothing is held.
+      const hitch = play({ hz: 60, seconds: 120, gpu: light, cpu: (t) => (Math.floor(t / 16.6) % 12 === 0 ? 30 : 3) })
+      assert.equal(hitch.frames.at(-1).hold, 0, 'hitches: a held frame in twelve lowered the rate')
+      assert.ok(Math.abs(hitch.g.clockGain - 1) < 1e-9, `hitches: learned a gain from the thread's own late frames (${hitch.g.clockGain})`)
+      console.log(`res-governor thread: CPU-bound held at ${fpsOf(end.hold)} fps with the scale kept at ${end.scale}; hitches teach nothing`)
+    }
+
+    // 11e. A tier the player saved is theirs: told once that Auto would do better, where it would. The words are all it does.
+    {
+      const saved = { fps: 30, tier: 'ultra', autoTier: 'med', autoDetected: false, custom: false, said: null }
+      const words = rateHoldNotice(saved)
+      assert.ok(typeof words === 'string' && /30/.test(words) && /Auto/.test(words) && words.length <= 80, `saved tier: told, shortly (${words})`)
+      assert.equal(rateHoldNotice({ ...saved, said: 'ultra' }), null, 'saved tier: told once a tier')
+      assert.equal(rateHoldNotice({ ...saved, autoDetected: true }), null, 'a detected tier is the page\'s own to step down: nothing is said')
+      assert.equal(rateHoldNotice({ ...saved, tier: 'med' }), null, 'Auto would pick the same tier: nothing to say')
+      assert.equal(rateHoldNotice({ ...saved, tier: 'min', autoTier: 'med' }), null, 'Auto would pick a dearer tier: nothing to say')
+      assert.equal(rateHoldNotice({ ...saved, custom: true }), null, 'Custom is left alone')
+      console.log(`res-governor saved tier: "${words}" once; the tier is not touched`)
+    }
+
+    // 11f. The pacer's hold: a whole number of this display's refreshes, never fewer than the rate's own, let go at 0.
+    {
+      const meter = createRefreshMeter()
+      for (let i = 0, t = 0; i < 64; i++) { t += 1000 / 120; meter.sample(t) }
+      const pacer = createFramePacer(60, LOCK_ROUNDING.performance, meter, 30)
+      assert.equal(pacer.vsyncs, 2); assert.equal(pacer.held, false)
+      pacer.hold(25); assert.equal(pacer.vsyncs, 3); assert.equal(pacer.lockedFps, 40); assert.equal(pacer.held, true)
+      pacer.hold(1000 / 30); assert.equal(pacer.vsyncs, 4); assert.equal(pacer.lockedFps, 30)
+      pacer.hold(10); assert.equal(pacer.vsyncs, 2, 'a hold shorter than the rate\'s own frame is no hold'); assert.equal(pacer.held, false)
+      pacer.hold(0); assert.equal(pacer.vsyncs, 2); assert.equal(pacer.held, false)
+      const max = createFramePacer(0, LOCK_ROUNDING.performance, meter)
+      max.hold(25); assert.ok(Math.abs(max.interval - 25) < 0.01, 'every-refresh drawing is held too')
+      assert.ok(Math.abs(governorBudgetMs({ interval: 1000 / 15, refreshMs: 1000 / 60, refreshKnown: true, rate: 60, mode: 'performance', held: true }) - 1000 / 15) < 0.02, 'a held 15 is the budget')
+      console.log('res-governor pacer hold: 60 -> 40 -> 30 on 120 Hz, let go at 0')
+    }
   } finally {
     if (prevLoc === undefined) delete globalThis.location
     else globalThis.location = prevLoc

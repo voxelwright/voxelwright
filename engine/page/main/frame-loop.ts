@@ -63,8 +63,10 @@ export const SUN_SHARE = 1 / 12
  * Computes the governor's target frame budget (ms) from display/target pacing rather than observed `screenMs`,
  * so GPU-bound 70-88 ms rAF gaps never inflate `budget` and convince `res-governor` that 80 ms/frame is healthy.
  */
-export function governorBudgetMs(pacing: Pick<PacingFeature, 'interval' | 'refreshMs' | 'refreshKnown' | 'rate' | 'mode'>): number {
+export function governorBudgetMs(pacing: Pick<PacingFeature, 'interval' | 'refreshMs' | 'refreshKnown' | 'rate' | 'mode'> & { readonly held?: boolean }): number {
   const target = pacing.interval > 0 ? pacing.interval : pacing.refreshMs
+  // The governor's own hold (#941) is a frame it chose, down to 15 a second: its budget is that frame, whatever the mode.
+  if (pacing.held && pacing.interval > 0) return Math.max(REFRESH_MIN_MS, Math.min(target, 1000 / 15 + 0.01))
   const lowLock = pacing.mode === 'quality' || (pacing.rate > 0 && pacing.rate <= 45)
   const cap = !pacing.refreshKnown && !lowLock ? 1000 / 60 + 0.01 : lowLock ? 1000 / 20 + 0.01 : 1000 / 30 + 0.01
   return Math.max(REFRESH_MIN_MS, Math.min(target, cap))
@@ -200,7 +202,7 @@ export interface FrameLoopDeps {
   readonly getScale: () => number
   readonly getFlags: () => number
   readonly fit: () => Offscreen
-  readonly steer: (budget: number, gap: number, calm?: boolean) => void
+  readonly steer: (budget: number, gap: number, calm?: boolean, heldMs?: number, busy?: boolean) => void
   readonly shedding: (step: QualityStep) => boolean
   readonly fixedGpuMs: () => number
   readonly drawnScale: { renderScale: number; shed: number }
@@ -424,7 +426,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let frameMs = frameClock.frameMs, screenMs = frameClock.screenMs, fastestMs = frameClock.fastestMs
 
   /** What a frame costs this thread, smoothed, in ms; split into real JS/encode work vs swapchain/submit wait (#155). `heard` is the mover's answers, summed. */
-  let cpuMs = 0, lastRawCpuMs = 0, workCpuMs = 0, presentWaitMs = 0, mark = 0
+  let cpuMs = 0, lastRawCpuMs = 0, workCpuMs = 0, lastWorkMs = 0, presentWaitMs = 0, mark = 0
   const spent: Record<string, number> = { heard: 0 }
   /** The same parts for the frame now being drawn, or the last one drawn, each as it was and not smoothed: one long frame shows here and hardly at all in `spent` (#367). */
   const laps: Record<string, number> = {
@@ -761,7 +763,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         ph?.stuntHud.frame(dt)
         getPhoneOs()?.frame(dt)
         shot?.after(dt)
-        if (!discontinuity) steer(budget, gap, nowResting)
+        // What the main thread held of this interval (the last frame's own work, and how long after its refresh this
+        // one began), and whether the world is still arriving: late frames then teach the governor nothing (#941).
+        const arriving = !(seen.near > 0) || resetInProgress || getResetWarmFrames() > 0 || now - lastColdShadeDrawAt < 4000
+        if (!discontinuity) steer(budget, gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving)
         // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
         ph?.stepSpells(dt)
       } else {
@@ -1210,6 +1215,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const workMs = Math.max(0, frameCpuMs - presentMs)
       cpuMs += (frameCpuMs - cpuMs) * 0.05
       workCpuMs += (workMs - workCpuMs) * 0.05
+      lastWorkMs = workMs
       presentWaitMs += (presentMs - presentWaitMs) * 0.05
       drawnScale.renderScale = to.size[0] / Math.max(1, canvas.width)
       drawnScale.shed = pacing.governor.shed
