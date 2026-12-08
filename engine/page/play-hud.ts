@@ -1155,7 +1155,7 @@ export function playHud(o: {
 
   // ── The tool's key: on a desk (wheel) the held tool and its key; by touch, among the thumb's keys ──
   const held = Object.assign(document.createElement('button'), { className: 'vx-button held', type: 'button', innerHTML: '<kbd class="vx-kbd">Tab</kbd><span class="ic"></span><span class="name"></span>' })
-  held.title = 'Tab (hold) · Choose tool   Tab (tap) · Swap back   T · Rewind time'
+  held.title = 'Tab (hold) · Choose tool   Tab (tap) · Toggle holster   T · Rewind time'
   held.setAttribute('aria-haspopup', 'dialog')
   held.dataset.playKey = ''
   const heldKbd = held.querySelector<HTMLElement>('.vx-kbd')!
@@ -1492,12 +1492,19 @@ export function playHud(o: {
     L.pickIn[at] = g[(g.indexOf(L.pickIn[at]) + by + g.length) % g.length]
     paint(L, at)
   }
-  // The tools held, newest first, for the quick swap (whatever changed it: the wheel, a number, Q for the wand).
+  // The tools held, newest first, for restoring when unholstering.
   const recent: number[] = []
-  const swap = () => {
-    const cur = current(), ok = (i: number) => i !== cur && (experimentalEnabled || !EXPERIMENTAL_TOOLS.has(choices[i])) && (pins.size === 0 || pins.has(i))
-    const to = recent.find(ok) ?? [...pins].find(ok)
-    if (to !== undefined) take(to)
+  let lastEquipped = current() >= 0 ? current() : 0
+  const toggleHolster = () => {
+    const cur = current()
+    if (cur >= 0) {
+      lastEquipped = cur
+      take(-1)
+      return
+    }
+    const ok = (i: number) => i >= 0 && (i === WAND || experimentalEnabled || !EXPERIMENTAL_TOOLS.has(choices[i]))
+    const to = ok(lastEquipped) ? lastEquipped : (recent.find(ok) ?? activeToolIndices()[0] ?? 0)
+    take(to)
   }
   let open = false, at = -1, aim: [number, number] = [0, 0], leave: (() => void) | null = null, byHold = false, byKeys = false
   /** Where the mouse was when the wheel came (a cursor at rest where the pie appears is no choice), CSS px, and whether it has moved since. */
@@ -1667,12 +1674,12 @@ export function playHud(o: {
   addEventListener('pointerup', (e) => { const t = taps.get(e.pointerId); taps.delete(e.pointerId); if (open && t && performance.now() - t.t < 350 && Math.hypot(e.clientX - t.x, e.clientY - t.y) < 12) { dismissedAt = performance.now(); choose(false) } }, true)
   addEventListener('click', (e) => { if (performance.now() - dismissedAt < 350) { dismissedAt = 0; e.preventDefault(); e.stopImmediatePropagation() } }, true)
   addEventListener('pointercancel', (e) => taps.delete(e.pointerId), true)
-  // Tab let go: before the pie came, a tap, which swaps back; after, what is pointed at is the choice, and nothing pointed
+  // Tab let go: before the pie came, a tap, which toggles holster; after, what is pointed at is the choice, and nothing pointed
   // at puts it away as it was.
   let tabTimer = 0
   addEventListener('keyup', (e) => {
     if (e.code !== 'Tab') return
-    if (tabTimer) { clearTimeout(tabTimer); tabTimer = 0; swap(); return }
+    if (tabTimer) { clearTimeout(tabTimer); tabTimer = 0; toggleHolster(); return }
     if (!open || !byHold) return
     if (at >= 0) choose(false, true)
     else choose(false)
@@ -1886,13 +1893,13 @@ export function playHud(o: {
     html.classList.toggle('aim-body', now - aimMetAt < 300)
     // The tool's name and crisp icon on its keys (and on the mobile Use button).
     const t = current()
-    if (recent[0] !== t) { const k = recent.indexOf(t); if (k >= 0) recent.splice(k, 1); recent.unshift(t); recent.length = Math.min(recent.length, 16) }
+    if (t >= 0 && recent[0] !== t) { const k = recent.indexOf(t); if (k >= 0) recent.splice(k, 1); recent.unshift(t); recent.length = Math.min(recent.length, 16) }
     if (t !== shownTool) {
       shownTool = t
-      const label = name(t), ic = toolSvg(label)
+      const label = t < 0 ? 'Holstered' : name(t), ic = toolSvg(label)
       held.querySelector('.ic')!.innerHTML = ic
       held.querySelector('.name')!.textContent = label
-      held.setAttribute('aria-label', `Tool: ${label}. Choose another (hold Tab)`)
+      held.setAttribute('aria-label', t < 0 ? 'Holstered. Tap Tab to draw or hold Tab to choose a tool' : `Tool: ${label}. Tap Tab to holster or hold Tab to choose another`)
       toolkey.querySelector('.ic')!.innerHTML = ic
       toolkey.querySelector('.name')!.textContent = short(label)
       toolkey.setAttribute('aria-label', mode === 'wheel' ? `Tool: ${label}. Hold and slide to choose another` : `Tool: ${label}. Tap for the next`)
@@ -1906,7 +1913,7 @@ export function playHud(o: {
     // Ensure Use icon is populated once decorated even if tool did not change this frame.
     if (touch) {
       const useIc = root.querySelector<HTMLElement>('.act .use .ic')
-      if (useIc && !useIc.firstElementChild) useIc.innerHTML = toolSvg(name(t))
+      if (useIc && !useIc.firstElementChild) useIc.innerHTML = toolSvg(t < 0 ? 'Holstered' : name(t))
     }
     // What has been done, for the cues.
     const inInterior = html.classList.contains('in-interior')

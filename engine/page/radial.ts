@@ -35,6 +35,7 @@ export const TOOL_ICONS: Record<string, string> = {
   Grapple: '<path d="M4 28C14 20 26 14 40 12" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/><path d="M44 4v18M44 22c-5 0-8-3-8-7M44 22c5 0 8-3 8-7M44 4l-4 4M44 4l4 4" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/>',
   Tennis: '<ellipse cx="19" cy="15" rx="15" ry="11" fill="none" stroke="#fff" stroke-width="3"/><path d="M11 6.5v17M15 5v20M19 4.5v21M23 5v20M27 6.5v17M7 10h24M5.5 15h27M7 20h24" fill="none" stroke="#fff" stroke-width="1.4" stroke-opacity=".8"/><path d="M32 9.5L42 15l-10 5.5" fill="none" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/><rect x="41" y="13" width="21" height="4" rx="2"/><rect x="50" y="12" width="12" height="6" rx="2"/><circle cx="45.5" cy="6" r="5"/><path d="M42 3c2.4 1.6 2.4 4.4 0 6" fill="none" stroke="#0c0e14" stroke-width="1.2" stroke-opacity=".5"/>',
   Wand: '<path d="M8 28L40 10" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/><path d="M47 1l2.2 5.8L55 9l-5.8 2.2L47 17l-2.2-5.8L39 9l5.8-2.2z"/><path d="M58 17l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1z"/><path d="M34 2l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>',
+  Holstered: '<path d="M23 14v9a9 9 0 0 0 18 0V11.5a1.8 1.8 0 0 0-3.6 0V16h-1.4V8.5a1.8 1.8 0 0 0-3.6 0V16H31V7.5a1.8 1.8 0 0 0-3.6 0V16H26v-5.5a1.8 1.8 0 0 0-3 0z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>',
 }
 const ICONS = TOOL_ICONS
 
@@ -146,7 +147,7 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
   disc.setAttribute('viewBox', '-104 -104 208 208')
   disc.setAttribute('aria-hidden', 'true')
   const R = 96, r0 = R * HOLE
-  const sides = Math.max(8, n)
+  const sides = n >= 6 ? n : 8
   const pt = (a: number, r: number) => `${(Math.cos(a) * r).toFixed(3)} ${(Math.sin(a) * r).toFixed(3)}`
   const poly = (r: number, count: number, startAngle: number) =>
     Array.from({ length: count }, (_, k) => pt(startAngle + (k * Math.PI * 2) / count, r)).join(' ')
@@ -223,6 +224,11 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
   let marked = -1, inHand = -1
   const tell = () => {
     const i = marked >= 0 ? marked : inHand
+    if (i < 0) {
+      word.textContent = 'Holstered'
+      hint.textContent = ''
+      return
+    }
     word.textContent = shown[i] ?? ''
     hint.textContent = (marked >= 0 && marked !== inHand ? `Take · ${marked + 1}` : 'In hand') + (marked >= 0 && ofs[marked] ? ` · ${ofs[marked]} · Q E` : '')
   }
@@ -233,9 +239,16 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
     if (i >= 0) {
       wedges[i].classList.add('at'); slots[i].classList.add('at')
       // The glowing mint-cyan diffuser rim along the marked wedge's outer edge.
-      const a0 = mid(i) - step / 2 + 0.03, a1 = mid(i) + step / 2 - 0.03
-      const rr = n >= 6 ? (R + 1.4) / Math.cos(step / 2) : R + 1.6
-      rim.setAttribute('d', n === 1 ? '' : n >= 6 ? `M ${pt(a0, rr)} L ${pt(a1, rr)}` : `M ${pt(a0, rr)} A ${rr} ${rr} 0 ${step > Math.PI ? 1 : 0} 1 ${pt(a1, rr)}`)
+      if (n >= 6) {
+        const c0 = mid(i) - step / 2, c1 = mid(i) + step / 2, rr = (R + 1.4) / Math.cos(step / 2), t = 0.04
+        const x0 = Math.cos(c0) * rr, y0 = Math.sin(c0) * rr, x1 = Math.cos(c1) * rr, y1 = Math.sin(c1) * rr
+        const qx0 = (x0 + (x1 - x0) * t).toFixed(3), qy0 = (y0 + (y1 - y0) * t).toFixed(3)
+        const qx1 = (x1 - (x1 - x0) * t).toFixed(3), qy1 = (y1 - (y1 - y0) * t).toFixed(3)
+        rim.setAttribute('d', `M ${qx0} ${qy0} L ${qx1} ${qy1}`)
+      } else {
+        const a0 = mid(i) - step / 2 + 0.03, a1 = mid(i) + step / 2 - 0.03, rr = R + 1.6
+        rim.setAttribute('d', n === 1 ? '' : `M ${pt(a0, rr)} A ${rr} ${rr} 0 ${step > Math.PI ? 1 : 0} 1 ${pt(a1, rr)}`)
+      }
     }
     rim.classList.toggle('on', i >= 0 && n > 1)
     tell()
