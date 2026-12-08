@@ -39,6 +39,8 @@ export interface FineCore {
   fine_decode_surface_b64(): number
   fine_encode_surface_b64(): number
   fine_coarser(w: number, h: number, d: number, by: number): number
+  fine_faces_room?(words: number): number
+  fine_shell_lod?(nFaces: number, w: number, h: number, d: number, by: number, reach: number): number
   fine_sculpt_coupe(): number
   fine_sculpt_kart(paint: number, per: number): number
   fine_sculpt_ojai(): number
@@ -336,6 +338,23 @@ export function wasmCoarser(kinds: ArrayLike<number>, [w, h, d]: readonly [numbe
   const size = unpackSize(packed)
   const out = wasmView(Uint16Array, c.memory, c.fine_out_cells_ptr(), size[0] * size[1] * size[2]).slice()
   return { kinds: out, size }
+}
+
+/**
+ * A look's shell `by` times coarser, from its faces alone (fine.rs `shell_lod`, #957): the far level pieces.ts draws a
+ * small fine piece with. `size` is the look's grid; the answer's `size` is the coarse grid's. Null without the core.
+ */
+export function wasmShellLod(faces: Uint32Array, [w, h, d]: readonly [number, number, number], by: number, reach = 2): { faces: Uint32Array<ArrayBuffer>; smooth: Uint32Array<ArrayBuffer>; size: [number, number, number] } | null {
+  const c = getFineCore()
+  if (!c || typeof c.fine_faces_room !== 'function' || typeof c.fine_shell_lod !== 'function') return null
+  const ptr = c.fine_faces_room(faces.length)
+  wasmView(Uint32Array, c.memory, ptr, faces.length).set(faces)
+  const count = c.fine_shell_lod(faces.length >>> 1, w, h, d, by, reach)
+  return {
+    faces: wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice(),
+    smooth: wasmView(Uint32Array, c.memory, c.fine_smooth_ptr(), count * 4).slice(),
+    size: [Math.ceil(w / by), Math.ceil(h / by), Math.ceil(d / by)],
+  }
 }
 
 export function wasmSculptCoupe(o: FineCoupeParams): { cells: Uint16Array<ArrayBuffer>; size: [number, number, number] } | null {

@@ -20,12 +20,13 @@ import { DEFORM_BYTES, DEFORM_STRUCT, DEFORM_WGSL, packDeformUniforms, type Defo
 import { createIndirectCuller, writeFrustumPlanesFromCamera, type GpuCamera, type IndirectCuller } from './gpu-particles.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { GLASS, GLOBALS, LIGHT, PAINT, SUNLIT, VELOCITY_FORMAT, palette, type Marcher, type OverlayTemporal, type View } from './march.ts'
-import { DEVICE } from './bay.ts'
+import { DEVICE, shareCore, WASM_SHARED_QUERY } from './bay.ts'
 import { LIGHT_EXTRA, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
 import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
 import type { Born } from './told.ts'
+import type { PieceLodAnswer, PieceLodAsk } from './piece-lod.ts'
 import { releaseBuffer } from './wasm.ts'
 
 const pieceCode = (probe: boolean) => /* wgsl */ `
@@ -75,6 +76,9 @@ struct Looks { palette: array<vec4f, 256>, material: array<Material, 16> }
 @group(0) @binding(1) var<uniform> looks: Looks;
 @group(0) @binding(2) var detailTex: texture_2d_array<f32>;
 @group(0) @binding(3) var detailSamp: sampler;
+// Whether it is a thing of cells finer than the world's: smooth, polished and lit as one. A fine piece's far level
+// (#957) keeps this though its coarse cells may be a world cell or more across (bit 8 of ghost).
+fn fineCells() -> bool { return u.cell < 1.0 || (u.ghost & 256) != 0; }
 ${GLOBALS}
 ${LOCAL_LIGHTS_STRUCT}
 ${TUBE_LIGHTS_STRUCT}
@@ -175,8 +179,8 @@ fn unfold(word: u32) -> vec3f {
   // (Only on things finer than the world's cells: the core's bodies, a held block of the world, stay as they were.)
   let word = words[vi & 3u];
   // (smoothOn: 0 for a thing with no smooth words, under 0 for one whose smooth faces are turned off, else 1 or 2.)
-  out.hasSmooth = select(0u, word >> 31u, u.smoothOn > 0.0 && u.cell < 1.0);
-  out.inner = select(0u, 1u - (word >> 31u), u.smoothOn != 0.0 && u.cell < 1.0);
+  out.hasSmooth = select(0u, word >> 31u, u.smoothOn > 0.0 && fineCells());
+  out.inner = select(0u, 1u - (word >> 31u), u.smoothOn != 0.0 && fineCells());
   var lit = n;
   var shaped = p;
   if (out.hasSmooth != 0u) {
@@ -215,7 +219,7 @@ fn unfold(word: u32) -> vec3f {
 // and roof edge seen through the glass) stay square so they never mirror the sky (#255, #731).
 fn smoothSeen(in: Out, rd: vec3f) -> bool {
   if (in.hasSmooth == 0u) { return false; }
-  if (u.cell < 1.0 && !eyeInsidePiece() && in.inner == 0u) { return dot(in.lit, -rd) > -0.35; }
+  if (fineCells() && !eyeInsidePiece() && in.inner == 0u) { return dot(in.lit, -rd) > -0.35; }
   return dot(in.lit, -rd) > 0.0;
 }
 // The normal a smooth face is lit by: on smooth exterior faces, gently bend grazing normals slightly toward the eye
@@ -225,11 +229,11 @@ fn litBy(in: Out, rd: vec3f) -> vec3f {
   let nRaw = normalize(in.lit);
   let flipCab = eyeInsidePiece() && (in.inner != 0u || (in.kind & 15u) == 14u) && dot(nRaw, -rd) < 0.0;
   let n = select(nRaw, -nRaw, flipCab);
-  if (u.cell < 1.0 && in.inner == 0u && !eyeInsidePiece()) {
+  if (fineCells() && in.inner == 0u && !eyeInsidePiece()) {
     let nd = dot(n, -rd);
     return select(n, normalize(n - rd * (0.08 - nd)), nd < 0.08);
   }
-  let w = select(smoothstep(0.0, 0.06, dot(n, -rd)), max(0.75, smoothstep(-0.22, 0.06, dot(n, -rd))), u.cell < 1.0 && ((in.inner != 0u) || ((in.kind & 15u) == 14u) || ((in.kind & 128u) != 0u)) && eyeInsidePiece());
+  let w = select(smoothstep(0.0, 0.06, dot(n, -rd)), max(0.75, smoothstep(-0.22, 0.06, dot(n, -rd))), fineCells() && ((in.inner != 0u) || ((in.kind & 15u) == 14u) || ((in.kind & 128u) != 0u)) && eyeInsidePiece());
   return normalize(mix(in.facing, n, w));
 }
 ${PAINT}
@@ -240,7 +244,7 @@ ${PAINT}
 // In cells finer than the world's a curved panel is a stair of small faces, half of them seen nearly along: the
 // glance counts for no more than at 57 degrees, as a pane's does, or a door would be bands of sky.
 fn carPaint(col: vec3f, n: vec3f, rd: vec3f, direct: f32) -> vec3f {
-  let glance = min(1.0 - clamp(dot(-rd, n), 0.0, 1.0), select(1.0, 0.45, u.cell < 1.0));
+  let glance = min(1.0 - clamp(dot(-rd, n), 0.0, 1.0), select(1.0, 0.45, fineCells()));
   var f = 0.04 + 0.96 * pow(glance, 5.0);
   var envGain = 1.0;
   var coatGain = 1.0;
@@ -655,7 +659,7 @@ fn evalSolid(in: Out) -> vec4f {
   // From the driver's seat looking at grazing angles across the car's own hood, tame extreme Fresnel sky glare
   // so dark hoods read as calm painted metal rather than a blinding silver foil strip along the windshield base,
   // and keep cabin lining strictly matte.
-  let fromSeat = u.cell < 1.0 && eyeInsidePiece();
+  let fromSeat = fineCells() && eyeInsidePiece();
   // Interior-facing backsides of a car's outer shell (A/B/C-pillar inner walls, roof headliner, cowl back) seen
   // either from the driver's seat or through the windshields are dark matte cabin trim, never exterior car paint (#262).
   // Strictly exclude protruding exterior wing mirrors (abs(z - midZ) >= midZ * 0.78) and exterior roof rails (y >= midY * 1.78)
@@ -1077,7 +1081,7 @@ fn glassCulled(in: Out, front: bool) -> bool {
 fn pane(in: Out) -> bool {
   if ((in.kind & 15u) != 11u) { return false; }
   let towards = dot(in.facing, in.seen) < 0.0;
-  if (u.cell >= 1.0) { return towards; }
+  if (!fineCells()) { return towards; }
   if (eyeInsidePiece()) { return (u.smoothOn == 0.0 || in.inner != 0u) && towards; }
   // On a smooth fine piece seen from outside, only smooth outer skin faces are panes (never raw inner stair back-faces).
   if (u.smoothOn > 0.0) { return in.hasSmooth != 0u; }
@@ -1104,7 +1108,7 @@ fn pane(in: Out) -> bool {
 // corners still turn cell by cell, and every turn of a mirror at a glance was a bright fleck).
 fn paneMirror(rd: vec3f, n: vec3f, soft: bool) -> f32 {
   if (soft) { return min(glassMirror(rd, n), 0.72 * looks.material[11].mirror); }
-  if (u.cell >= 1.0) { return glassMirror(rd, n); }
+  if (!fineCells()) { return glassMirror(rd, n); }
   let facing = min(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 0.4);
   return looks.material[11].mirror * (0.08 + 0.92 * pow(facing, 5.0));
 }
@@ -1226,7 +1230,7 @@ fn paneCrack(in: Out) -> vec2f {
 // eye looks through the windscreen, which lets most light through, as a real one must. A lantern's glass, a gem, a
 // house front's panes stay as they were.
 fn carGlass() -> vec3f {
-  if (u.lampAxis == 0.0 || u.cell >= 1.0) { return vec3f(1.0); }
+  if (u.lampAxis == 0.0 || !fineCells()) { return vec3f(1.0); }
   // Smoked factory automotive privacy glass seen from outside: deep glossy tint showing subtle interior silhouette
   // without harsh bright-sky cutouts, while keeping first-person driver visibility crystal-clear from the seat (#255, #262).
   return select(vec3f(0.042, 0.052, 0.056), vec3f(0.82, 0.86, 0.85), eyeInsidePiece());
@@ -1254,14 +1258,14 @@ fn evalTint(in: Out, front: bool) -> vec4f {
   let through = 1.0 - block * cracked;
   // (From the seat of a finer thing its glass is seen by the stair of its inner faces, each mirroring by its own
   // square normal: bars across the windscreen. Seen from within it lets the light through evenly and mirrors nothing.)
-  let within = u.cell < 1.0 && eyeInsidePiece();
+  let within = fineCells() && eyeInsidePiece();
   let mirrored = select(0.0, paneMirror(rd, n, soft), u.mirrors > 0.5 && !within);
   // Tinted glass (a pane painted a grey, on a thing of finer cells) is dark from outside, as a car's is by day: the
   // cabin behind it is dim. From the seat it is seen through as clear glass is; glass of its own colour (0) is clear
   // both ways, and a loose piece of the world's glass is as it was.
   let ci = (in.kind >> 8u) & 255u;
   var dim = 1.0;
-  if (ci != 0u && u.cell < 1.0 && !eyeInsidePiece()) {
+  if (ci != 0u && fineCells() && !eyeInsidePiece()) {
     let c = looks.palette[ci].rgb;
     dim = mix(0.05, 1.0, pow(clamp(pow(max(max(c.r, c.g), c.b), 1.0 / 2.2) / 0.86, 0.0, 1.0), 1.5));
   }
@@ -1339,7 +1343,7 @@ fn evalGlint(in: Out, front: bool) -> vec4f {
   if (zebraMode > 0.01) {
     tubeGlass = mix(tubeGlass, evalZebraDome(back, 0.05) * 0.85, zebraMode);
   }
-  let add = (own * 0.1 + sky * mir + tubeGlass) * select(1.0, 0.0, u.cell < 1.0 && eyeInsidePiece()) + crackLight * cracked * crackStrength;
+  let add = (own * 0.1 + sky * mir + tubeGlass) * select(1.0, 0.0, fineCells() && eyeInsidePiece()) + crackLight * cracked * crackStrength;
   return vec4f(max(add, vec3f(0.0)), 0.0);
 }
 @fragment fn fs_glint(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
@@ -1445,6 +1449,13 @@ export interface PiecesStats {
   gpuCullerDispatches: number
   lastStagedCount: number
   lastPrepareMs: number
+  /** Pieces drawn at a far level this frame (#957), and the faces that spared. */
+  far: number
+  farSpared: number
+  /** Far levels kept on the GPU, their bytes, and how many are being made. */
+  farLevels: number
+  farBytes: number
+  farAsked: number
 }
 
 export type PieceDebugView = 'beauty' | 'role' | 'material' | 'atlas' | 'normal' | 'deform'
@@ -1778,6 +1789,40 @@ export function bentMeshStale(
   return bent.nose !== nose || bent.state !== state || bent.revision !== state?.revision
 }
 
+// ── Far levels (#957) ──
+// A fine piece small on screen is drawn from its shell two or four times coarser (fine.rs `shell_lod`, made on a
+// worker, piece-lod.ts), chosen by how big one of its own cells is on the picture: a level is drawn once its coarse
+// cell is under half a render pixel, and kept until it is over 0.6, so a piece moving along the switch does not
+// flicker between them. In a night chase most fine faces are street cars 200 m off, a few pixels long, each face far
+// under a pixel.
+/** A level's coarse cell, in render pixels, under which it is drawn; over which it is left (hysteresis); and under which it is made ahead. */
+export const FAR_ENTER_PX = 0.5, FAR_LEAVE_PX = 0.6, FAR_ASK_PX = 0.7
+/** How much coarser each far level is, coarsest first. */
+export const FAR_LEVELS = [4, 2] as const
+/** A piece with fewer faces than this is drawn as it is: its far level would spare less than it costs to keep. */
+export const FAR_MIN_FACES = 1200
+/** Far levels kept on the GPU at most (bytes; least lately drawn go first), and how long one undrawn is kept. */
+const FAR_BYTES_CAP = DEVICE === 'phone' ? 8 << 20 : 32 << 20
+const FAR_IDLE_MS = 20_000
+/** The far worker is ended after this long with nothing asked, so its core's memory goes back. */
+const FAR_WORKER_REST_MS = 10_000
+
+/** How big one of a piece's own cells is on the picture, in render pixels: its cell (in world cells), how far its middle is (world cells), the view's tangent of half its height, the picture's height. */
+export function pieceCellPx(cell: number, dist: number, tanHalf: number, height: number): number {
+  return (cell / (Math.max(dist, 1) * tanHalf)) * height * 0.5
+}
+
+/** Which level a piece is to be drawn at (1: as it is, else how much coarser), from its cell's size on the picture and the level it is drawn at now. */
+export function farLevel(cellPx: number, now: number): number {
+  for (const by of FAR_LEVELS) if (cellPx * by <= (by <= now ? FAR_LEAVE_PX : FAR_ENTER_PX)) return by
+  return 1
+}
+
+/** The smooth words' reach for a look's level `by` times coarser (street.ts asks `max(2, round(5 per / 4))` of a look of `per` cells to the world's). */
+export function farReach(cell: number, by: number): number {
+  return Math.min(16, Math.max(2, Math.round(5 / (4 * cell * by))))
+}
+
 export async function pieces(device: GPUDevice, format: GPUTextureFormat, march: Marcher, options?: { defer?: boolean }): Promise<Pieces> {
   const looks = march.looks
   // One layout for the solid faces and the glass, with dynamic uniform offsets so all visible pieces share one
@@ -2044,6 +2089,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     prevPos: [number, number, number]
     prevRot: [number, number, number, number]
     hasPrev: boolean
+    /** The far level it was drawn at last (1: as it is). */
+    farBy: number
   }
   // Bounded reusable upload staging buffers for `sortFaces` (`queue.writeBuffer` copies synchronously per WebGPU spec, #544).
   const MAX_SORT_WORDS = DEVICE === 'phone' ? 524_288 : 1_048_576
@@ -2185,6 +2232,121 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const liveList: Held[] = []
   /** Faces already on the GPU, by the array they came from: many pieces of one look (the street's cars, #450) draw from one buffer. */
   const common = new WeakMap<Uint32Array, Shared>()
+  // A look's far levels, kept with its faces on the GPU (`Shared`), made once for all pieces of it.
+  interface FarLevel extends Faces { bytes: number }
+  interface FarSet { source: Uint32Array; levels: Map<number, FarLevel | 'asked' | 'failed'>; usedAt: number }
+  const farSets = new Map<Shared, FarSet>()
+  const farOn = !/[?&]pieceLod=0(&|$)/.test(globalThis.location?.search ?? '')
+  let farBytes = 0, farWorker: Worker | null = null, farRest: ReturnType<typeof setTimeout> | null = null, farKey = 0, farSweptAt = 0
+  const farAsks = new Map<number, { set: FarSet; by: number }>()
+  const dropLevel = (set: FarSet, by: number) => {
+    const level = set.levels.get(by)
+    set.levels.delete(by)
+    if (level && typeof level === 'object') { farBytes -= level.bytes; release(level) }
+  }
+  const dropFar = (held: Shared) => {
+    const set = farSets.get(held)
+    if (!set) return
+    farSets.delete(held)
+    for (const by of [...set.levels.keys()]) dropLevel(set, by)
+  }
+  const restFarWorker = () => {
+    if (farRest) clearTimeout(farRest)
+    farRest = setTimeout(() => {
+      farRest = null
+      if (farAsks.size || !farWorker) return
+      farWorker.terminate()
+      farWorker = null
+    }, FAR_WORKER_REST_MS)
+  }
+  const farFailed = (why: string) => {
+    for (const { set, by } of farAsks.values()) set.levels.set(by, 'failed')
+    farAsks.clear()
+    farWorker?.terminate()
+    farWorker = null
+    console.warn(`pieces: far levels are off: ${why}`)
+  }
+  const takeFar = (answer: PieceLodAnswer) => {
+    const asked = farAsks.get(answer.key)
+    if (!asked) return
+    farAsks.delete(answer.key)
+    if (!farAsks.size) restFarWorker()
+    const { set, by } = asked
+    // Dropped while it was made (its look gone, or an older ask): nothing to keep.
+    if (set.levels.get(by) !== 'asked') return
+    if ('error' in answer || !answer.faces.length) { set.levels.set(by, 'failed'); return }
+    const count = answer.faces.length >>> 1, words = new Uint32Array(count * 6)
+    let hasLamp = false
+    for (let f = 0; f < count; f++) {
+      const b = answer.faces[f * 2 + 1]
+      if (((b >>> 16) & 15) === 15) hasLamp = true
+      words[f * 6] = answer.faces[f * 2]; words[f * 6 + 1] = b
+      words[f * 6 + 2] = answer.smooth[f * 4]; words[f * 6 + 3] = answer.smooth[f * 4 + 1]
+      words[f * 6 + 4] = answer.smooth[f * 4 + 2]; words[f * 6 + 5] = answer.smooth[f * 4 + 3]
+    }
+    const faces = device.createBuffer({ label: 'piece far level', size: words.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+    device.queue.writeBuffer(faces, 0, words)
+    set.levels.set(by, { faces, first: 0, count, glass: 0, hasLamp, bytes: words.byteLength })
+    farBytes += words.byteLength
+  }
+  /** Asks the worker for a look's level `by` times coarser; false when two are being made already. */
+  const askFar = (set: FarSet, born: Born, cell: number, by: number): boolean => {
+    if (farAsks.size >= 2) return false
+    if (!farWorker) {
+      try {
+        farWorker = shareCore(new Worker(new URL(`./piece-lod.ts${WASM_SHARED_QUERY}`, import.meta.url), { type: 'module' }))
+      } catch (e) {
+        farFailed(e instanceof Error ? e.message : String(e))
+        return false
+      }
+      farWorker.onmessage = (e: MessageEvent<PieceLodAnswer>) => takeFar(e.data)
+      farWorker.onerror = (e) => farFailed(`worker error: ${e.message || 'unknown'}`)
+    }
+    if (farRest) { clearTimeout(farRest); farRest = null }
+    const key = ++farKey
+    const faces = born.faces.slice()
+    set.levels.set(by, 'asked')
+    farAsks.set(key, { set, by })
+    farWorker.postMessage({ key, faces, size: born.size, by, reach: farReach(cell, by) } satisfies PieceLodAsk, [faces.buffer])
+    return true
+  }
+  /** Once a second: levels not drawn for a while go, and the least lately drawn while over the cap. */
+  const sweepFar = (now: number) => {
+    if (now - farSweptAt < 1000) return
+    farSweptAt = now
+    for (const [held, set] of farSets) if (now - set.usedAt > FAR_IDLE_MS) dropFar(held)
+    if (farBytes <= FAR_BYTES_CAP) return
+    const byAge = [...farSets].sort((a, b) => a[1].usedAt - b[1].usedAt)
+    for (const [held] of byAge) {
+      if (farBytes <= FAR_BYTES_CAP) break
+      dropFar(held)
+    }
+  }
+  /** Whether a piece may be drawn at a far level: a plain fine look, unbroken, made of enough faces, not a cropped or hero one. */
+  const farFits = (piece: Held): boolean =>
+    farOn && piece.cell < 4 && piece.count >= FAR_MIN_FACES && piece.held.count === piece.count && !piece.hero && !piece.bent && !piece.ghost
+    && !piece.deform?.dentCount && !piece.opening && !piece.texOffset && !piece.detailSpan && !piece.croppedDetail
+    && !!piece.born.smooth && piece.born.size[0] <= 1024 && piece.born.size[1] <= 1024 && piece.born.size[2] <= 1024
+  /** The level a visible piece is drawn at this frame (asking for the levels it will want soon), and that level's faces; `piece.farBy` is set. */
+  const farFaces = (piece: Held, cellPx: number, now: number): FarLevel | null => {
+    if (!farFits(piece)) { piece.farBy = 1; return null }
+    // (Nothing to make or keep for a piece that will not want a level soon.)
+    if (cellPx * FAR_LEVELS[FAR_LEVELS.length - 1] > FAR_ASK_PX && piece.farBy === 1) return null
+    let set = farSets.get(piece.held)
+    if (set && set.source !== piece.born.faces) { dropFar(piece.held); set = undefined }
+    if (!set) farSets.set(piece.held, (set = { source: piece.born.faces, levels: new Map(), usedAt: now }))
+    set.usedAt = now
+    for (const by of FAR_LEVELS) if (cellPx * by <= FAR_ASK_PX && !set.levels.has(by) && !askFar(set, piece.born, piece.cell, by)) break
+    const want = farLevel(cellPx, piece.farBy)
+    // The coarsest made that is no coarser than wanted; as it is until one is.
+    for (const by of FAR_LEVELS) {
+      if (by > want) continue
+      const level = set.levels.get(by)
+      if (level && typeof level === 'object') { piece.farBy = by; return level }
+    }
+    piece.farBy = 1
+    return null
+  }
   // Pre-allocated parallel arrays for visible pieces (zero per-frame `{ piece, faces }` allocations).
   const visiblePieces: Held[] = []
   const visibleFaces: Faces[] = []
@@ -2220,6 +2382,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     gpuCullerDispatches: 0,
     lastStagedCount: 0,
     lastPrepareMs: 0,
+    far: 0,
+    farSpared: 0,
+    farLevels: 0,
+    farBytes: 0,
+    farAsked: 0,
   }
   onCullerReady = (c) => {
     telemetry.gpuCullerReady = c !== null
@@ -2315,6 +2482,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         prevPos: [born.low[0] + born.com[0], born.low[1] + born.com[1], born.low[2] + born.com[2]],
         prevRot: [0, 0, 0, 1],
         hasPrev: false,
+        farBy: 1,
         destroy() {
           if (!live.delete(piece)) return
           const last = liveList.pop()!
@@ -2330,6 +2498,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           piece.cracks = undefined
           if (piece.bent) releaseBent(piece)
           if (--piece.held.users === 0) {
+            dropFar(piece.held)
             release(piece.held)
             if (common.get(piece.born.faces) === piece.held) common.delete(piece.born.faces)
           }
@@ -2474,6 +2643,9 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       let culled = 0
       let drawnFaces = 0
       let glassPieces = 0
+      let farPieces = 0, farSpared = 0
+      const pxHigh = to.size[1]
+      if (farSets.size) sweepFar(t0)
 
       const sweepBent = DEVICE === 'phone' && minYCells === undefined
       const uploadBudget = { remaining: 1 }
@@ -2529,6 +2701,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           continue
         }
 
+        // Its far level (#957), by how big one of its cells is on the picture.
+        const far = farFaces(piece, pieceCellPx(cell, Math.hypot(cx - eye0, cy - eye1, cz - eye2), view.tanHalf, pxHigh), t0)
         const base = visibleCount * uniformFloats
         const lamps = piece.lamps
         f[base + 0] = eye0; f[base + 1] = eye1; f[base + 2] = eye2; f[base + 3] = tanHalf
@@ -2584,7 +2758,21 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         f[tOff + 12] = pm02; f[tOff + 13] = pm12; f[tOff + 14] = pm22; f[tOff + 15] = hasPrevCam ? 1 : 0
         if (prevVP) f.set(prevVP, tOff + 16)
         else f.fill(0, tOff + 16, tOff + 32)
-        const faces = facesOf(piece, true, t0, uploadBudget)
+        let faces = facesOf(piece, true, t0, uploadBudget)
+        if (far) {
+          // The same piece in cells `by` times bigger: its middle, its middle of mass and its detail atlas's texels a
+          // cell in those, and still lit as a fine thing (fineCells) where it is one.
+          const by = piece.farBy, inv = 1 / by
+          f[base + 11] = midX * inv; f[base + 15] = midY * inv; f[base + 19] = midZ * inv
+          f[base + 23] = cell * by
+          f[base + 28] = b.com[0] * inv; f[base + 29] = b.com[1] * inv; f[base + 30] = b.com[2] * inv
+          if (cell < 1) i32[base + 27] |= 256
+          const detail = piece.detail ?? 0, texels = detail & 63
+          f[base + 47] = detail >= 64 && texels * by < 64 ? detail - texels + texels * by : 0
+          farPieces++
+          farSpared += faces.count - far.count
+          faces = far
+        }
         if (faces.glass) { preparedGlass = true; glassPieces++ }
         drawnFaces += faces.count
         visiblePieces[visibleCount] = piece
@@ -2624,6 +2812,12 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       telemetry.faces = drawnFaces
       telemetry.glassPieces = glassPieces
       telemetry.lastStagedCount = staged
+      telemetry.far = farPieces
+      telemetry.farSpared = farSpared
+      telemetry.farLevels = 0
+      for (const set of farSets.values()) for (const level of set.levels.values()) if (typeof level === 'object') telemetry.farLevels++
+      telemetry.farBytes = farBytes
+      telemetry.farAsked = farAsks.size
       telemetry.lastPrepareMs = performance.now() - t0
 
       if (advanceHistory) for (let idx = 0; idx < n; idx++) {

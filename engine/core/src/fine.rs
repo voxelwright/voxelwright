@@ -1873,6 +1873,137 @@ pub fn coarser(buf: &mut FineBuf, w: usize, h: usize, d: usize, by: usize) -> us
     cw | (ch << 10) | (cd << 20)
 }
 
+/// What a far shell's glass is drawn as (#957): a dark polished coat. A pane a few pixels across is the dark cabin
+/// behind it with the sky in it; drawn as glass, the shell (solid behind it) showed the street through the car.
+const FAR_GLASS: Kind = k_kind(STEEL, grey(13)) | 128;
+/// What a far shell's cells that are wholly inside it are (never seen: no face of them is outside).
+const FAR_FILL: Kind = k_kind(ROOFING, grey(13));
+
+/// A look's shell `by` times coarser, made from its own faces alone (pieces.ts far level, #957): what a fine piece far
+/// away is drawn as. `buf.faces[..2 * n_faces]` holds the look's faces as the page draws them (two words a face:
+/// `fine.ts` `faces`, rows along x, or along z for faces that look along x) in a grid of `w * h * d` cells.
+///
+/// Each face's own cell is put back, so the look's every cell that touches air is known; the air the outside reaches
+/// is flooded, and everything it does not reach (a cabin behind its glass, a body's inside) counts as inside. A coarse
+/// cell is solid when at least half of it is inside the look (a quarter where a lamp is, so lamps keep their place),
+/// and it is the kind most of its outside cells are (lamps counted twice, cells only an inner surface touches a
+/// twentieth). Glass becomes `FAR_GLASS`. The coarse grid's faces and smooth words come from `faces_with_smooth` with
+/// `reach`, in `buf.faces` and `buf.smooth`; `buf.out_size` is the coarse grid's size. Returns how many faces, 0 for
+/// a bad ask (`by` outside 2..=8, a grid over `MAX_FINE_CELLS`, too few words).
+pub fn shell_lod(buf: &mut FineBuf, n_faces: usize, w: usize, h: usize, d: usize, by: usize, reach: usize) -> usize {
+    buf.out_size = [0, 0, 0];
+    let bad = |buf: &mut FineBuf| {
+        buf.faces.clear();
+        buf.smooth.clear();
+        buf.filled = 0;
+        0
+    };
+    if !(2..=8).contains(&by) || w == 0 || h == 0 || d == 0 || w > 1024 || h > 1024 || d > 1024 || reach > MAX_REACH {
+        return bad(buf);
+    }
+    let Some(n) = checked_volume(w, h, d) else { return bad(buf) };
+    let Some(words) = n_faces.checked_mul(2) else { return bad(buf) };
+    if buf.faces.len() < words {
+        return bad(buf);
+    }
+    // The look's cells that touch air, from its faces.
+    resize_exact_zero(&mut buf.cells, n);
+    for f in 0..n_faces {
+        let a = buf.faces[f * 2] as usize;
+        let b = buf.faces[f * 2 + 1] as usize;
+        let kind = (b >> 16) as Kind;
+        if kind == 0 {
+            continue;
+        }
+        let (sx, sy, sz) = (a & 1023, (a >> 10) & 1023, (a >> 20) & 1023);
+        if sy >= h || sz >= d || sx >= w {
+            continue;
+        }
+        let long = (b & 255).max(1);
+        if (b >> 8) & 3 == 0 {
+            let row = sy * d;
+            for z in sz..(sz + long).min(d) {
+                buf.cells[(row + z) * w + sx] = kind;
+            }
+        } else {
+            let row = (sy * d + sz) * w;
+            for x in sx..(sx + long).min(w) {
+                buf.cells[row + x] = kind;
+            }
+        }
+    }
+    outside_air_u16(&buf.cells[..n], w, h, d, &mut buf.out_air, &mut buf.queue);
+    let (cw, ch, cd) = (w.div_ceil(by), h.div_ceil(by), d.div_ceil(by));
+    let cn = cw * ch * cd;
+    resize_exact_zero(&mut buf.out_cells, cn);
+    let wd = w * d;
+    let cells = &buf.cells[..n];
+    let air = &buf.out_air[..n];
+    let outside_at = |i: usize, x: usize, y: usize, z: usize| -> bool {
+        (x == 0 || air[i - 1] != 0)
+            || (x + 1 == w || air[i + 1] != 0)
+            || (z == 0 || air[i - w] != 0)
+            || (z + 1 == d || air[i + w] != 0)
+            || (y == 0 || air[i - wd] != 0)
+            || (y + 1 == h || air[i + wd] != 0)
+    };
+    let mut counts: Vec<(Kind, f32)> = Vec::with_capacity(16);
+    for cy in 0..ch {
+        let (y0, y1) = (cy * by, ((cy + 1) * by).min(h));
+        for cz in 0..cd {
+            let (z0, z1) = (cz * by, ((cz + 1) * by).min(d));
+            for cx in 0..cw {
+                let (x0, x1) = (cx * by, ((cx + 1) * by).min(w));
+                counts.clear();
+                let (mut inside, mut lamps) = (0usize, 0usize);
+                for y in y0..y1 {
+                    for z in z0..z1 {
+                        let row = (y * d + z) * w;
+                        for x in x0..x1 {
+                            let i = row + x;
+                            let k = cells[i];
+                            if k == 0 {
+                                if air[i] == 0 {
+                                    inside += 1;
+                                }
+                                continue;
+                            }
+                            inside += 1;
+                            let lamp = (k & 15) == LAMP;
+                            if lamp {
+                                lamps += 1;
+                            }
+                            let wt = if outside_at(i, x, y, z) { if lamp { 2.0 } else { 1.0 } } else { 0.05 };
+                            if let Some(e) = counts.iter_mut().find(|e| e.0 == k) {
+                                e.1 += wt;
+                            } else {
+                                counts.push((k, wt));
+                            }
+                        }
+                    }
+                }
+                let vol = (y1 - y0) * (z1 - z0) * (x1 - x0);
+                if inside * 2 < vol && (lamps == 0 || inside * 4 < vol) {
+                    continue;
+                }
+                let mut best = 0 as Kind;
+                let mut most = 0.0f32;
+                for &(k, wt) in &counts {
+                    if wt > most || (wt == most && k < best) {
+                        most = wt;
+                        best = k;
+                    }
+                }
+                let kind = if best == 0 { FAR_FILL } else if (best & 15) == GLASS { FAR_GLASS } else { best };
+                buf.out_cells[cx + cw * (cz + cd * cy)] = kind;
+            }
+        }
+    }
+    std::mem::swap(&mut buf.cells, &mut buf.out_cells);
+    buf.out_size = [cw, ch, cd];
+    faces_with_smooth(buf, cw, ch, cd, reach)
+}
+
 // ── Procedural vehicle sculptors (`car-sculpt.ts`, `ojai-sculpt.ts`) ────────
 
 struct CoupeKinds {
@@ -3487,6 +3618,61 @@ mod tests {
             }
         }
         assert!(mid_len >= 12, "middle flat row merged to {mid_len}");
+    }
+
+    #[test]
+    fn shell_lod_of_a_car_is_its_shape_in_far_fewer_faces() {
+        // A coupe in 2.5 cm cells, meshed as the street meshes it, then its far shell from those faces alone.
+        let mut buf = FineBuf::new();
+        buf.params = vec![4.5, 1.28, 1.92, 4.0, 0.95, 3.55, 0.34, 0.34, 0.25, 1.95, 0.98, 0.55, (12 | (16 << 8) | 128) as f64];
+        let packed = sculpt_coupe(&mut buf);
+        let (w, h, d) = (packed & 1023, (packed >> 10) & 1023, (packed >> 20) & 1023);
+        let fine = buf.cells[..w * h * d].to_vec();
+        let nf = faces_with_smooth(&mut buf, w, h, d, 5);
+        let lamps_fine = (0..nf).filter(|&f| (buf.faces[f * 2 + 1] >> 16) & 15 == LAMP as u32).count();
+        assert!(lamps_fine > 0);
+        let faces = buf.faces[..nf * 2].to_vec();
+        for (by, most) in [(2usize, 0.35f64), (4, 0.12)] {
+            buf.faces.clone_from(&faces);
+            let n = shell_lod(&mut buf, nf, w, h, d, by, 2);
+            assert_eq!(buf.out_size, [w.div_ceil(by), h.div_ceil(by), d.div_ceil(by)]);
+            assert_eq!(buf.smooth.len(), n * 4);
+            assert!(n > 200 && (n as f64) < nf as f64 * most, "by {by}: {n} faces of {nf}");
+            let [cw, ch, cd] = buf.out_size;
+            // Its outline: every column the car fills from above is filled in the shell, give or take its edge.
+            let (mut fine_cols, mut coarse_cols, mut both) = (0usize, 0usize, 0usize);
+            for cz in 0..cd {
+                for cx in 0..cw {
+                    let coarse = (0..ch).any(|cy| buf.cells[cx + cw * (cz + cd * cy)] != 0);
+                    let mut solid = 0usize;
+                    for z in cz * by..((cz + 1) * by).min(d) {
+                        for x in cx * by..((cx + 1) * by).min(w) {
+                            if (0..h).any(|y| fine[(y * d + z) * w + x] != 0) {
+                                solid += 1;
+                            }
+                        }
+                    }
+                    let fine_col = solid * 2 >= by * by;
+                    fine_cols += fine_col as usize;
+                    coarse_cols += coarse as usize;
+                    both += (fine_col && coarse) as usize;
+                }
+            }
+            assert!(both as f64 >= fine_cols as f64 * 0.95 && coarse_cols as f64 <= fine_cols as f64 * 1.1, "by {by}: outline {fine_cols} fine, {coarse_cols} coarse, {both} both");
+            // Its lamps are still lamps, its paint still paint, and no glass is left to see through.
+            let kinds: Vec<u32> = (0..n).map(|f| buf.faces[f * 2 + 1] >> 16).collect();
+            assert!(kinds.iter().any(|k| k & 15 == LAMP as u32), "by {by}: lamps lost");
+            assert!(kinds.iter().any(|&k| k == (12 | (16 << 8) | 128)), "by {by}: paint lost");
+            assert!(kinds.iter().all(|k| k & 15 != GLASS as u32), "by {by}: glass kept");
+            // Seen from outside: nearly every face has smooth words (an inner face has none).
+            let outer = (0..n).filter(|&f| buf.smooth[f * 4] >> 31 != 0).count();
+            assert!(outer as f64 >= n as f64 * 0.9, "by {by}: {outer} of {n} faces outer");
+        }
+        // Bad asks answer nothing.
+        assert_eq!(shell_lod(&mut buf, 1, w, h, d, 1, 2), 0);
+        assert_eq!(shell_lod(&mut buf, 1, w, h, d, 9, 2), 0);
+        assert_eq!(shell_lod(&mut buf, 10, 4, 4, 4, 2, 2), 0);
+        assert_eq!(shell_lod(&mut buf, 0, 2000, 4, 4, 2, 2), 0);
     }
 
     #[test]

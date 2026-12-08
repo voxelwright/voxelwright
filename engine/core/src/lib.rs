@@ -2809,6 +2809,24 @@ pub extern "C" fn fine_coarser(w: usize, h: usize, d: usize, by: usize) -> usize
     INSTANCE.with_borrow_mut(|i| fine::coarser(&mut i.fine_buf, w, h, d, by))
 }
 
+/// Room for a look's faces (two words a face) before `fine_shell_lod` (#957).
+#[unsafe(no_mangle)]
+pub extern "C" fn fine_faces_room(words: usize) -> *mut u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let faces = &mut i.fine_buf.faces;
+        faces.clear();
+        faces.resize(words, 0);
+        faces.as_mut_ptr()
+    })
+}
+
+/// A look's shell `by` times coarser from its own faces (fine.rs `shell_lod`, pieces.ts far level, #957): its faces
+/// and smooth words at `fine_faces_ptr` and `fine_smooth_ptr`. Returns how many faces.
+#[unsafe(no_mangle)]
+pub extern "C" fn fine_shell_lod(n_faces: usize, w: usize, h: usize, d: usize, by: usize, reach: usize) -> usize {
+    INSTANCE.with_borrow_mut(|i| fine::shell_lod(&mut i.fine_buf, n_faces, w, h, d, by, reach))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn fine_sculpt_coupe() -> usize {
     INSTANCE.with_borrow_mut(|i| fine::sculpt_coupe(&mut i.fine_buf))
