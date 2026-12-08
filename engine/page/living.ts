@@ -37,7 +37,9 @@ import {
   keepExteriorPanelShell,
   stripAllGlass,
   stripPanelFromSkin,
+  glassPaneSteps,
   stripWindowGlass,
+  type GlassPanes,
   type VehicleFront,
   type WindowZone,
 } from './skin-clip.ts'
@@ -154,6 +156,9 @@ const cachedOutsideAir = (kinds: Uint16Array, size: readonly [number, number, nu
   }
   return mask
 }
+
+/** What finding a look's windows ahead of a crash may take of a frame (#958, living's `tendPanes`). */
+const PANE_BUDGET_MS = 1.5
 
 /** Filters a flat `[x, y, z, ...]` glass coordinate list against `kinds` (O(|glass|) instead of O(w*h*d)). */
 const filterGlassCoords = (glass: Int16Array, kinds: Uint16Array, [w, , d]: readonly [number, number, number]): Int16Array => {
@@ -1144,6 +1149,8 @@ export function living(o: {
     heroPartMask?: number
     shatteredGlass: number
     detail?: number
+    /** Its kinds and glass as it was worn, which cars of one model share: what its panes are found from (#958). */
+    pristine: { readonly kinds: Uint16Array; readonly size: readonly [number, number, number]; readonly glass: Int16Array }
   }
   interface OrigSkin {
     hero?: { root: HeroSkin; subs: { sub: HeroSubMeshDescriptor; root: HeroSkin }[]; lod1?: HeroSkin; original: HeroOwnership; paint: Pick<VehicleHero, 'tint' | 'paintMaterialId' | 'livery' | 'liveryOn' | 'lamps'> }
@@ -1695,7 +1702,8 @@ export function living(o: {
           ...(decodedRawSurface ? { surfaceB64: f.surface as string } : rawSurface ? { surfaceRef: rawSurface.slice() } : {}),
         }
       }
-      return { piece, kinds, size: f.size, low: f.low, per: f.per, glass: interior ? EMPTY_GLASS : glassOf(kinds, f.size), shatteredGlass: 0, ...(piece.detail !== undefined ? { detail: piece.detail } : {}) }
+      const glass = interior ? EMPTY_GLASS : glassOf(kinds, f.size)
+      return { piece, kinds, size: f.size, low: f.low, per: f.per, glass, shatteredGlass: 0, pristine: { kinds, size: f.size, glass }, ...(piece.detail !== undefined ? { detail: piece.detail } : {}) }
     }))
     if (primaryOrig && insideOrig) primaryOrig.inside = insideOrig
     if (primaryOrig && thing.hero) loadHero(thing, primaryOrig)
@@ -1776,6 +1784,51 @@ export function living(o: {
     }
     return out
   }
+  /**
+   * Each look's windows (#958): which window each glass cell is, found once per look before a crash rather than in the
+   * blow's frame, where it held the page's thread 10 to 12 ms a window. Keyed by the look's glass as worn, which the
+   * cars of one model share; `tendPanes` finds them a slice at a time, under `PANE_BUDGET_MS` a frame.
+   */
+  const panes = new WeakMap<Int16Array, { steps: Generator<void, GlassPanes | null, void> | null; found: GlassPanes | null }>()
+  function* paneSteps(thing: Thing, w: Worn): Generator<void, GlassPanes | null, void> {
+    const { kinds, size, glass } = w.pristine, orig = origSkins.get(thing.id)
+    let outside: Uint8Array | undefined
+    if (orig && kinds.length === orig.kinds.length) {
+      if (!orig.exteriorAir) { orig.exteriorAir = cachedOutsideAir(orig.kinds, orig.size); yield }
+      outside = orig.exteriorAir
+    }
+    return yield* glassPaneSteps(kinds, size, w.per, (thing.motor.front & 3) as VehicleFront, { outside, glass })
+  }
+  const paneJob = (thing: Thing, w: Worn) => {
+    let job = panes.get(w.pristine.glass)
+    if (!job) { job = { steps: paneSteps(thing, w), found: null }; panes.set(w.pristine.glass, job) }
+    return job
+  }
+  /** A look's panes now: those found ahead, else the rest found here (the blow came first). */
+  const panesNow = (thing: Thing, w: Worn): GlassPanes | null => {
+    const job = paneJob(thing, w)
+    while (job.steps) { const step = job.steps.next(); if (step.done) { job.found = step.value; job.steps = null } }
+    return job.found
+  }
+  /** Finds the panes of the looks worn near the eye, the ridden thing's first, under a budget a frame. */
+  const tendPanes = () => {
+    const until = performance.now() + PANE_BUDGET_MS
+    const tend = (thing: Thing, worn: readonly Worn[]) => {
+      for (const w of worn) {
+        if (!w.pristine.glass.length) continue
+        const job = paneJob(thing, w)
+        while (job.steps) {
+          if (performance.now() >= until) return false
+          const step = job.steps.next()
+          if (step.done) { job.found = step.value; job.steps = null }
+        }
+      }
+      return true
+    }
+    const mine = riding ? looks.get(riding) : undefined
+    if (riding && mine && !tend(riding, mine)) return
+    for (const [thing, worn] of looks) if (thing !== riding && !tend(thing, worn)) return
+  }
   const applyDent = (thing: Thing, hitAt: readonly [number, number, number], worldNormal: readonly [number, number, number] | undefined, speed: number, push: number, pose: Placed | undefined) => {
     const worn = looks.get(thing), body = o.piece(thing.id)
     if (!worn || !body) {
@@ -1842,8 +1895,11 @@ export function living(o: {
           w.shatteredGlass |= 1 << z
           const heroActive = Boolean(w.piece.hero)
           const surf = heroActive ? w.surface : ensureWornSurface(thing.id, w)
-          const outside = orig && w.kinds.length === orig.kinds.length ? (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)) : undefined
-          const res = stripWindowGlass(w.kinds, w.size, w.per, (thing.motor.front & 3) as VehicleFront, z as WindowZone, surf, { outside, glass: w.glass })
+          // Its panes, found ahead (`tendPanes`): the outside air is only needed to find them here, for a look cut since.
+          const found = panesNow(thing, w)
+          const fits = found && found.size.every((n, a) => n === w.size[a])
+          const outside = !fits && orig && w.kinds.length === orig.kinds.length ? (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)) : undefined
+          const res = stripWindowGlass(w.kinds, w.size, w.per, (thing.motor.front & 3) as VehicleFront, z as WindowZone, surf, { outside, glass: w.glass, panes: found })
           if (res.removedCount > 0) {
             if (w.piece.cracks) w.piece.cracks[z] = null
             if (heroActive) {
@@ -2884,6 +2940,7 @@ export function living(o: {
     },
     frame(dt) {
       follow()
+      tendPanes()
       syncGrip()
       syncKeep()
       const rawRate = o.rate ? o.rate() : 1

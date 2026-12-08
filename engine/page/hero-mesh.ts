@@ -298,11 +298,14 @@ export function heroCrashRig(mesh: Pick<MeshData, 'vertices'>): Float32Array<Arr
 }
 /** Each mesh's rig input (`heroCrashRig`), found on first use. */
 const crashRigs = new WeakMap<MeshData, Float32Array<ArrayBuffer> | null>()
+let crashRigsFound = 0
 function crashRigOf(mesh: MeshData): Float32Array<ArrayBuffer> | null {
   let rig = crashRigs.get(mesh)
-  if (rig === undefined) { rig = heroCrashRig(mesh); crashRigs.set(mesh, rig) }
+  if (rig === undefined) { rig = heroCrashRig(mesh); crashRigs.set(mesh, rig); crashRigsFound++ }
   return rig
 }
+/** How many meshes' crash rigs have been found (for checks: they are found as a mesh is prepared, never in a frame). */
+export function heroCrashRigsFound(): number { return crashRigsFound }
 /** The rig's input moved from a mesh's rest cells into the crash field's (rest = field * scale + origin). */
 export function crashRigLocal(rig: Float32Array, origin: V3, scale: number): Float32Array<ArrayBuffer> {
   const out = new Float32Array(rig)
@@ -982,6 +985,11 @@ async function prepareAssetPaced(
     const { draws, rects } = resolveDrawCharts(mesh, charts)
     const backing = heroBaselineOccupancy(baseline)
     return { mesh, draws, rects, backing }
+  })
+  // The crash rig is found here, a slice of its own, not in the first crash's frame (#958: 3.8 ms there, cold).
+  await scheduleHeroSlice(() => {
+    checkLive()
+    crashRigOf(step1.mesh)
   })
   const occluded = await scheduleHeroSlice(() => {
     checkLive()
