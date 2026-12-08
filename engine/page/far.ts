@@ -36,6 +36,7 @@ import { createVelocityTracker, lookahead } from './perf-mode.ts'
 import { LOCAL } from './local.ts'
 import { mark, FAR_UPLOAD } from './pace-probe.ts'
 import { streamFar } from './stream-probe.ts'
+import { uploadFaces } from './far-upload.ts'
 import { LOCKERS, SLOTS } from './lockers.ts'
 import { PACKS_ENABLED, isPackCached, readPackedBytes } from './pack.ts'
 import { releaseBuffer } from './wasm.ts'
@@ -1043,7 +1044,8 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       const wireBytes = raw.byteLength
       const { head, faces } = await unpack(raw)
       try {
-        await withUploadSlot(faces.byteLength, () => {
+        // A slice a call (far-upload.ts, #958): the tile is held once its last slice is in, never before.
+        await uploadFaces(device, `far ${t.key}/${band}`, faces, withUploadSlot, (buffer) => {
           // The windows' styles from the first object that has them (a cut's are its bands').
           if (!styled && head.styles?.length) {
             const s = new Float32Array(16 * 8)
@@ -1052,8 +1054,6 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
             styled = true
           }
           if (head.sun && !sunBaked) sunBaked = head.sun.vector
-          const buffer = device.createBuffer({ label: `far ${t.key}/${band}`, size: Math.max(20, faces.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-          device.queue.writeBuffer(buffer, 0, faces)
           mark(FAR_UPLOAD)
           const bornSec = !first && band < C ? Math.max(0.01, (performance.now() - startPerf) * 0.001) : 0
           const sections = head.sections.map((s) => {
