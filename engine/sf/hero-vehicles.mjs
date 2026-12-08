@@ -633,11 +633,13 @@ const HEROES = {
     pose: { long: 182, pad: 2, fitTall: 0.283, fitWide: 0.427, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
     cuts: buildAdlerCuts,
     cabin: {
+      // Its interior references (adler-refs/interior-*.png, drawn for it): black leather seats and dash with grey
+      // stitching, a brushed aluminium strip across the dash and bright rings round the vents and on the wheel's spokes.
       look: {
-        seat: k(grey(13)), bolster: k(grey(14)), seam: k(grey(9)), base: k(grey(13)),
-        dashTop: k(grey(14)), dashFace: k(grey(13)), strip: k(grey(7)), slot: k(grey(14)), lower: k(grey(14)),
+        seat: k(grey(14)), bolster: k(grey(14)), seam: k(grey(9)), base: k(grey(13)),
+        dashTop: k(grey(14)), dashFace: k(grey(13)), strip: k(grey(5)), slot: k(grey(14)), lower: k(grey(14)),
         card: k(grey(13)), cap: k(grey(14)), insert: k(grey(12)), armrest: k(grey(13)), floor: k(grey(14)),
-        rim: k(grey(14)), spoke: k(grey(12)), hub: k(grey(13)), accent: k(grey(8)),
+        rim: k(grey(14)), spoke: k(grey(12)), hub: k(grey(13)), accent: k(grey(5)),
         screen: 'richter', spokes: 'three', headrest: 'one-piece',
       },
       panes: 6,
