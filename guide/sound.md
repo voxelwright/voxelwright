@@ -39,8 +39,8 @@ These hold everywhere in the sound code:
 
 - Browsers only allow sound after a gesture. The context is resumed by the first `pointerup`, `touchend`, `click` or `keydown` anywhere (or immediately if `navigator.userActivation.hasBeenActive` is already true when deferred audio finishes starting), and again after a call, a lock or an app switch has stopped it. A touch going down is not enough; its coming up is.
 - On an iPhone the ringer switch silences page audio unless the page says it is playing media, so `sound()` sets `navigator.audioSession.type = 'playback'` where it exists.
-- The page suspends the context while it is hidden.
-- The picture never waits for sound. [main.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/main.ts) defers starting `sound()` until right after the first picture is drawn so `AudioContext` creation never blocks cold launch; a worklet that fails to load leaves a silent page, not a broken one.
+- The page suspends the context while it is hidden. On fatal GPU loss, `main.ts` calls `voice.silence()` so gesture and `visibilitychange` wake listeners are removed, `out.gain` is muted, and the context stays suspended instead of resuming ambient beds over a stopped canvas.
+- The picture never waits for sound. [main.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/main.ts) defers starting `sound()` until after the loader dissolve (`afterDissolve`) so `AudioContext` creation and audio prefetches never compete with cold launch or arrival; a worklet that fails to load leaves a silent page, not a broken one.
 
 `dsp.ts` has no runtime imports, so the same file runs in Node as `new Synth(rate).render(left, right)`. Sample-rate filter and envelope coefficients are precomputed in the constructor, and undriven modal resonators and unity-cutoff voices take fast paths. The checks and the benchmark render the exact code the page plays.
 
