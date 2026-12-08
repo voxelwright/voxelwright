@@ -138,13 +138,16 @@ export function cockpitQuadSpec(profile: CarPlayProfile, anchor: CockpitQuadAnch
  * without a physical dashboard screen bezel (e.g. hand-written coupe, hatch, van, truck, scooter) stay clean.
  */
 export function detectCarPlayProfile(
-  thing: { name?: string; controls?: string; size: readonly [number, number, number]; eye?: readonly [number, number, number] },
+  thing: { name?: string; controls?: string; size: readonly [number, number, number]; eye?: readonly [number, number, number]; hero?: unknown },
   parts: readonly { per: number; low: readonly [number, number, number]; size: readonly [number, number, number] }[],
 ): CarPlayProfile | null {
   if ((thing.controls ?? 'drive') !== 'drive') return null
   if (!parts.length) return null
   const hasCabin = parts.some((p, i) => i > 0 && p.per >= 8)
   if (!hasCabin) return null
+  // Hero vehicles all use cabin.mjs's centred dashDisplay layout ('suv' profile), regardless of roof height or name
+  // (e.g. "Adler V8 GT", "Marconi Polygon" whose name contains "marconi").
+  if (thing.hero) return 'suv'
   const n = (thing.name ?? '').toLowerCase()
   if (/\b(suv|richter)\b/.test(n)) return 'suv'
   if (/\b(saloon|marconi|sedan)\b/.test(n)) return 'saloon'

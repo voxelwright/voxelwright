@@ -137,11 +137,14 @@ export function roleOf(layer, point, size, intake = null, badges = null) {
 }
 
 // Classifier spill can leave an isolated lamp-colored facet far below the
-// housing. Fit each optical chart to the largest continuous lens surface.
-function lensComponents(exterior, roles, size, geometricNormals) {
+// housing. Fit each optical chart to the largest continuous lens surface, plus
+// any peer rear lens sitting side-by-side in the same tail housing (e.g. Furia
+// twin round tail lamps) so neither lens stays an unlit reflector (#584).
+export function lensComponents(exterior, roles, size, geometricNormals) {
   const byEdge = new Map()
   const parent = new Int32Array(exterior.labels.length).fill(-1)
   const lampRoles = new Uint8Array(exterior.labels.length)
+  const centers = new Float64Array(exterior.labels.length * 3)
   const root = (face) => {
     while (parent[face] !== face) {
       parent[face] = parent[parent[face]]
@@ -154,6 +157,7 @@ function lensComponents(exterior, roles, size, geometricNormals) {
     if (exterior.labels[face] !== 4) continue
     const ids = exterior.indices.subarray(face * 3, face * 3 + 3)
     const center = blend(Array.from(ids,id => pointAt(exterior.positions,id)),[1/3,1/3,1/3])
+    centers[face * 3] = center[0]; centers[face * 3 + 1] = center[1]; centers[face * 3 + 2] = center[2]
     const role = roles[face] || roleOf(4,center,size)
     lampRoles[face] = role
     parent[face] = face
@@ -167,16 +171,34 @@ function lensComponents(exterior, roles, size, geometricNormals) {
   }
 
   const area = new Float64Array(parent.length)
+  const sumPos = new Float64Array(parent.length * 3)
   const dominant = new Int32Array(5).fill(-1)
   for (let face = 0; face < parent.length; face++) {
-    if (parent[face] >= 0) area[root(face)] += Math.abs(geometricNormals[face][0])
+    if (parent[face] < 0) continue
+    const r = root(face), w = Math.abs(geometricNormals[face][0])
+    area[r] += w
+    sumPos[r * 3] += centers[face * 3] * w
+    sumPos[r * 3 + 1] += centers[face * 3 + 1] * w
+    sumPos[r * 3 + 2] += centers[face * 3 + 2] * w
   }
   for (let face = 0; face < parent.length; face++) {
     if (parent[face] !== face) continue
     const role = lampRoles[face]
     if (dominant[role] < 0 || area[face] > area[dominant[role]]) dominant[role] = face
   }
-  return lampRoles.map((role,face) => role && root(face) === dominant[role] ? role : 0)
+  const kept = new Uint8Array(parent.length)
+  for (let face = 0; face < parent.length; face++) {
+    if (parent[face] !== face) continue
+    const role = lampRoles[face], dom = dominant[role]
+    if (!role || dom < 0) continue
+    if (face === dom) { kept[face] = 1; continue }
+    if (role < HERO_SUBROLES.LAMP.RL || !(area[dom] > 0) || area[face] < 0.45 * area[dom]) continue
+    const dx = Math.abs(sumPos[face * 3] / area[face] - sumPos[dom * 3] / area[dom])
+    const dy = Math.abs(sumPos[face * 3 + 1] / area[face] - sumPos[dom * 3 + 1] / area[dom])
+    const dz = Math.abs(sumPos[face * 3 + 2] / area[face] - sumPos[dom * 3 + 2] / area[dom])
+    if (dx <= 4 && dy <= 2.5 && dz <= 12) kept[face] = 1
+  }
+  return lampRoles.map((role,face) => role && kept[root(face)] ? role : 0)
 }
 
 export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null, surfaceMask = false, intake = null, paintFairing = null, trimBands = [] }) {

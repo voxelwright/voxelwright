@@ -421,7 +421,13 @@ export function alignmentStats(f) {
 export function albedoChannel(capture, f) {
   const lb = lumaPlane(capture.bakedAlbedo, f.N), lr = lumaPlane(capture.rawAlbedo, f.N)
   const levelsB = paintTrimLevels(lb, f.paintTrim), levelsR = paintTrimLevels(lr, f.paintTrim)
-  const tb = normalizePaintTrim(lb, levelsB), tr = normalizePaintTrim(lr, levelsR)
+  // When a frame has only bright paint in f.paintTrim (e.g. all exterior trim is GRILLE_INTAKE),
+  // keep the floor at 0 so normal shaded paint is not stretched into false errors while dark leaks still hit >= 0.3.
+  const floorSpan = (lv) => (lv.lo > 0.5 && lv.hi - lv.lo < 0.3
+    ? { ...lv, lo: 0 }
+    : lv)
+  const tb = normalizePaintTrim(lb, floorSpan(levelsB))
+  const tr = normalizePaintTrim(lr, floorSpan(levelsR))
   const err = tolerantDifference(tb, tr, f.paintTrim, f.W, f.H, f.tol, (a, p, b, q) => Math.abs(a[p] - b[q]))
   for (let p = 0; p < f.N; p++) err[p] = err[p] >= f.o.albedoThreshold && (!f.nearUpgrade[p] || tb[p] > tr[p]) ? err[p] : 0
   return { err, levels: { baked: levelsB, raw: levelsR }, tb, tr }

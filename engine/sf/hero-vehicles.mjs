@@ -176,6 +176,16 @@ const FURIA_CROPS = {
   'podium-wheel': [{ roi: 'wheel-corner', x: 490, y: 190, w: 240, h: 220, scale: 4 }],
 }
 
+/** The Marconi Polygon's 4x crops (1280 x 720): the full dark lower bumper and honeycomb intake below the light strip. */
+const POLYGON_CROPS = {
+  ...STEINER_CROPS,
+  'podium-white-front': [
+    { roi: 'front-bumper', x: 310, y: 430, w: 660, h: 160, scale: 4 },
+    { roi: 'headlight-l', x: 315, y: 440, w: 190, h: 80, scale: 4 },
+    { roi: 'grille', x: 340, y: 470, w: 600, h: 110, scale: 4 },
+  ],
+}
+
 /** A car's civilian frames: the podium shots (less the badge close-ups on a car with no badges) and the noon city shot, in `paint`. */
 const civilian = (paint, { badges = true } = {}) => [
   ...PODIUM_SHOTS.filter((s) => badges || !s.name.startsWith('podium-badge')),
@@ -582,8 +592,7 @@ const HEROES = {
       suites: {
         'polygon-all': [...civilian('steel', { badges: false }), ...blackShots()],
       },
-      // First boxes are the Steiner's; each is moved onto this car's parts after its first frames.
-      crops: STEINER_CROPS,
+      crops: POLYGON_CROPS,
     },
   },
   // Car #5: the Toro Furia (working name), a two-door mid-engine wedge supercar with its pop-up lamps closed. Off by
