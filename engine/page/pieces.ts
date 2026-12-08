@@ -1500,6 +1500,8 @@ export interface Pieces {
   shaped: boolean
   /** False-color inspection mode (`'beauty'`, `'role'`, `'material'`, `'atlas'`, `'normal'`, `'deform'`) (#630). */
   debugView: PieceDebugView
+  /** Diagnostic (`engine.off` `fineFar`, #957): pieces whose middle is farther than this from the eye, in world cells, are not drawn. Infinity draws all. */
+  farCut: number
   warm?(): Promise<void>
 }
 
@@ -2250,6 +2252,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   let smooth = true
   let shaped = true
   let debugView: PieceDebugView = 'beauty'
+  let farCut = Infinity
   const self: Pieces = {
     detail(key, image, replace = false) {
       let layer = detailHeld.findIndex((d) => d.key === key)
@@ -2282,6 +2285,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     set shaped(on: boolean) { shaped = on },
     get debugView() { return debugView },
     set debugView(mode: PieceDebugView) { debugView = mode in DEBUG_VIEW_CODES ? mode : 'beauty' },
+    get farCut() { return farCut },
+    set farCut(cells: number) { farCut = cells > 0 ? cells : Infinity },
     list() { return liveList },
     get count() { return liveList.length },
     get culler() { return culler },
@@ -2482,6 +2487,10 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         if (minYCells !== undefined && piece.pos[1] < minYCells) {
           culled++
           continue
+        }
+        if (farCut !== Infinity) {
+          const fdx = piece.pos[0] - ex, fdy = piece.pos[1] - ey, fdz = piece.pos[2] - ez
+          if (fdx * fdx + fdy * fdy + fdz * fdz > farCut * farCut) { culled++; continue }
         }
         activeTotal++
         const [x, y, z, w] = piece.rot, b = piece.born, cell = piece.cell
