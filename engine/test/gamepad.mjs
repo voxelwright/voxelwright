@@ -311,11 +311,11 @@ check(lk0x === 0 && lk0y === 0 && approx(lk1x, 1) && approx(lk1y, 0), 'lookCurve
   gp.poll(1 / 60)
   check(keysFired.includes('KeyF') && !keysFired.includes('KeyE'), 'on-foot Y fires KeyF (vehicle) when isNearVehicle()')
 
+  nearVehicle = false
+  mounted = true
   currentPads = [makePad({ buttons: {} }).pad]
   gp.poll(1 / 60)
   keysFired.length = 0
-  nearVehicle = false
-  mounted = true
   currentPads = [makePad({ buttons: { 3: true } }).pad]
   gp.poll(1 / 60)
   check(keysFired.includes('KeyF') && !keysFired.includes('KeyE'), 'mounted Y fires KeyF (vehicle) when !isNearVehicle()')

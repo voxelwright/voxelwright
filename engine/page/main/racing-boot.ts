@@ -236,7 +236,7 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
     if (!LOCAL) await ensureRacing()
     // (`always` keeps one act a key: the menu takes its Enter and Escape on its own dialog, so the race claims no key
     // another part of the page has, such as Enter for the Make bar, hud.ts. test/racing-feature.mjs holds this.)
-    const RACE_ACTIONS = ['reload', 'special', 'radioNext', 'vehicle'] as const
+    const RACE_ACTIONS = ['reload', 'special', 'radioNext', 'vehicle', 'vehicleAction'] as const
     const raceKey = (e: KeyboardEvent) => {
       if (racing) {
         if (e.code !== 'F6' && !racing.menu?.isOpen) {

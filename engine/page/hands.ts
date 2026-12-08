@@ -59,7 +59,6 @@ export function hands(far: Link | null, keys: Input, over: Hud, aim: () => { fro
   const name = (o: Offer) => `${o.rule}/${o.id}`
   const dynId = (o: Offer) => `offer:${o.rule}/${o.id}`
   const boundCode = (o: Offered) => (o.code ? actions.dynamicCodeOf(dynId(o)) || o.code : '')
-  const unregisterDyn: (() => void)[] = []
   let syncingOffers = false
   const send = (o: Offer, phase: 'down' | 'up') => { const a = aim(); far?.act(o.rule, o.id, phase, a.from, a.to) }
   const press = (o: Offered, key: boolean) => { if (down.has(name(o))) return; down.set(name(o), { offer: o, key }); send(o, 'down'); draw() }
@@ -144,7 +143,8 @@ export function hands(far: Link | null, keys: Input, over: Hud, aim: () => { fro
     // letters the page never listens for (keys.ts). Overflow offers past FREE keep code === '' so they remain
     // clickable in the offers panel, aimable on the wand, and accessible via Quick Menu.
     const mine = all.filter((o) => o.to === null || o.to.includes(far.me)), taken = new Set<string>()
-    for (const code of Object.values(actions.dynamicOverrides())) taken.add(code)
+    const dynOverrides = actions.dynamicOverrides()
+    for (const o of mine) { const c = dynOverrides[dynId(o)]; if (c) taken.add(c) }
     const next: Offered[] = []
     for (const o of mine) if (o.key && !taken.has(o.key)) { taken.add(o.key); next.push({ ...o, code: o.key }) } else next.push({ ...o, code: '' })
     for (const o of next) if (!o.code) { o.code = FREE.find((k) => !taken.has(k)) ?? ''; taken.add(o.code) }
@@ -153,19 +153,15 @@ export function hands(far: Link | null, keys: Input, over: Hud, aim: () => { fro
     offered = next
     syncingOffers = true
     try {
-      actions.batch(() => {
-        while (unregisterDyn.length) unregisterDyn.pop()!()
-        for (const o of offered) {
-          if (!o.code) continue
-          unregisterDyn.push(actions.registerDynamic({
-            id: dynId(o),
-            label: o.word,
-            group: 'world',
-            defaultCode: o.code,
-            scope: 'foot',
-          }))
-        }
-      })
+      actions.syncDynamic(
+        offered.filter((o) => o.code).map((o) => ({
+          id: dynId(o),
+          label: o.word,
+          group: 'world' as const,
+          defaultCode: o.code,
+          scope: 'foot' as const,
+        })),
+      )
     } finally {
       syncingOffers = false
     }
