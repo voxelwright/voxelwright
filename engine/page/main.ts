@@ -4283,6 +4283,7 @@ async function main() {
         if (nowMs - (hitMap.get(carHit.id) ?? -9999) < 350) continue
         hitMap.set(carHit.id, nowMs)
         streetLife.hitCar(carHit.id, carHit.pos, dir, 'cannon', carHit.normal)
+        policeFeat?.onVehicleHit(carHit.id, carHit.emergency === 'police', 'cannon', carHit.pos)
         debris.spark(carHit.pos, 14, { dir: carHit.normal, speed: 95, spread: 0.65, lasts: 0.4, size: 0.16 })
         smoke.paint(carHit.pos, [carHit.normal[0] * 14, carHit.normal[1] * 14 + 5, carHit.normal[2] * 14], [0.48, 0.46, 0.44], true)
         const vn = dir[0] * carHit.normal[0] + dir[1] * carHit.normal[1] + dir[2] * carHit.normal[2]
@@ -4640,10 +4641,11 @@ async function main() {
         wasAfoot = me.on
         if (wasAfoot) me.walk(false)
         const r = alive.riding
-        if (r && streetLife?.carOf(r) && !takenStreetCars.has(r)) {
+        const stolen = r ? streetLife?.carOf(r) : null
+        if (r && stolen && !takenStreetCars.has(r)) {
           takenStreetCars.add(r)
           const w = alive.where(r)
-          if (w) policeFeat?.reportCrime('carjack', [w.at[0], w.at[1], w.at[2]])
+          if (w) policeFeat?.reportCrime('carjack', [w.at[0], w.at[1], w.at[2]], { policeWitness: stolen.emergency === 'police' })
         }
       } else if (wasAfoot) {
         wasAfoot = false
@@ -5475,7 +5477,7 @@ async function main() {
   const livingLaserAt = new WeakMap<Thing, number>()
   const hitVehicleBody = (hit: RayHit, dir: readonly number[], weapon: 'rifle' | 'rocket' | 'laser' | 'cannon') => {
     if (hit.car) {
-      const isPoliceCar = streetLife?.snapshot(hit.pos[0], hit.pos[2], 90).some((c) => c.id === hit.car!.id && c.emergency === 'police') ?? false
+      const isPoliceCar = hit.car.emergency === 'police' || (streetLife?.snapshot(hit.pos[0], hit.pos[2], 90).some((c) => c.id === hit.car!.id && c.emergency === 'police') ?? false)
       streetLife?.hitCar(hit.car.id, hit.pos, dir, weapon, hit.normal)
       policeFeat?.onVehicleHit(hit.car.id, isPoliceCar, weapon, hit.pos)
       if (weapon !== 'laser' || performance.now() - lastLaserHitmarkerAt > 360) {
@@ -6933,10 +6935,14 @@ async function main() {
           smoke.glint(info.at, 4 + info.force * 6)
           ears?.carCrash(info.at, info.force, info.speed)
           window.dispatchEvent(new CustomEvent('voxelwright:crash', { detail: info }))
-          if (info.ridden && info.force >= 0.35) {
-            const hitCop = streetLife?.snapshot(info.at[0], info.at[2], 70).find((c) => c.emergency === 'police')
-            if (hitCop) policeFeat?.onVehicleHit(hitCop.id, true, 'crash', [info.at[0], info.at[1], info.at[2]])
-            else policeFeat?.reportCrime('reckless_crash', [info.at[0], info.at[1], info.at[2]])
+          if (info.ridden && info.force >= 0.22) {
+            if (info.emergency === 'police' && info.carId !== undefined) {
+              policeFeat?.onVehicleHit(info.carId, true, 'crash', [info.at[0], info.at[1], info.at[2]])
+            } else if (info.force >= 0.35) {
+              const hitCop = streetLife?.snapshot(info.at[0], info.at[2], 70).find((c) => c.emergency === 'police')
+              if (hitCop) policeFeat?.onVehicleHit(hitCop.id, true, 'crash', [info.at[0], info.at[1], info.at[2]])
+              else policeFeat?.reportCrime('reckless_crash', [info.at[0], info.at[1], info.at[2]])
+            }
           }
         },
         onHorn: (info) => {

@@ -36,7 +36,7 @@ export type CrimeKind =
 export type ClearReason = 'escaped' | 'respray' | 'fixer' | 'busted' | 'wasted' | 'reset'
 
 /** Cruiser tactical state. */
-export type CruiserState = 'pursuing' | 'searching' | 'stopped' | 'wrecked' | 'standing_down'
+export type CruiserState = 'patrolling' | 'pursuing' | 'searching' | 'stopped' | 'wrecked' | 'standing_down'
 
 /** Foot officer role and state. */
 export type OfficerRole = 'patrol' | 'rifle' | 'swat'
@@ -182,6 +182,8 @@ export interface CruiserUnit {
   /** Street car id (owned by street.ts), or synthetic id in unit tests. */
   id: number
   state: CruiserState
+  /** True when adopted from ambient street patrol traffic (or returned to patrol after escape). */
+  ambient?: boolean
   x: number
   y: number
   z: number
@@ -258,6 +260,17 @@ export type PoliceEvent =
   | { type: 'wasted_respawn' }
   | { type: 'radio_chatter'; at: readonly [number, number, number] }
 
+/** A live police cruiser currently driving on the street (ambient patrol or spawned reinforcement). */
+export interface StreetPoliceCar {
+  id: number
+  x: number
+  y: number
+  z: number
+  /** Heading in radians from +x (cos, sin), matching street.ts `Car.heading`. */
+  heading: number
+  speed: number
+}
+
 /** Host callbacks provided by features/police.ts (or deterministic mocks in Node tests). */
 export interface PoliceWorldAdapter {
   /** Ground height in cells at (x, z) cells. */
@@ -266,6 +279,8 @@ export interface PoliceWorldAdapter {
   hasLos(from: readonly [number, number, number], to: readonly [number, number, number]): boolean
   /** Spawn a police cruiser near (x, z) cells; returns its id & initial pose, or null. */
   spawnCruiser(nearX: number, nearZ: number, headingRad: number): { id: number; x: number; y: number; z: number; heading: number } | null
+  /** Optional list of all live police traffic cruisers currently on the street near (x, z) within `radiusCells`. */
+  streetCruisers?(x: number, z: number, radiusCells: number): readonly StreetPoliceCar[]
   /** Read live cruiser pose into `out` [x, y, z, heading, speed]; false if removed/gone. */
   whereCruiser(id: number, out: Float64Array): boolean
   /** Route cruiser to target (x, z) cells and set desired pursuit speed (cells/s, or null for traffic default). */
@@ -470,12 +485,18 @@ export class PoliceSystem {
   onCruiserHit(carId: number, weapon: 'rifle' | 'rocket' | 'laser' | 'cannon' | 'crash', at: readonly [number, number, number]): void {
     const heavy = weapon === 'rocket' || weapon === 'cannon' || weapon === 'crash'
     const unit = this.cruisers.find((c) => c.id === carId)
-    if (unit && unit.state !== 'wrecked') {
-      if (heavy) {
+    if (heavy) {
+      if (unit && unit.state !== 'wrecked') {
         unit.state = 'wrecked'
         this.cruisersWrecked++
         this.world.setCruiserSiren(unit.id, false)
         this.world.guideCruiser(unit.id, unit.x, unit.z, 0)
+        this.reportCrime({ kind: 'cruiser_wrecked', at, policeWitness: true })
+        return
+      }
+      if (!unit) {
+        this.cruisersWrecked++
+        this.world.setCruiserSiren(carId, false)
         this.reportCrime({ kind: 'cruiser_wrecked', at, policeWitness: true })
         return
       }
@@ -600,9 +621,10 @@ export class PoliceSystem {
       }
     }
 
-    // Nothing active when clear (still clean up residual downed officers).
+    // Nothing active when clear (still clean up residual downed officers & track ambient patrolling cruisers).
     if (this.phase === 'clear' && this.stars === 0) {
       this.stepStandDown(dt)
+      this.syncPatrollingCruisers(player)
       // Slow residual heat decay below 1★.
       if (this.heat > 0) this.heat = Math.max(0, this.heat - 0.06 * dt)
       return
@@ -624,7 +646,7 @@ export class PoliceSystem {
     let nearestSeeingCopDist = Infinity
 
     for (const c of this.cruisers) {
-      if (c.state === 'wrecked' || c.state === 'standing_down') { c.seesPlayer = false; continue }
+      if (c.state === 'wrecked' || c.state === 'standing_down' || c.state === 'patrolling') { c.seesPlayer = false; continue }
       const d = Math.hypot(c.x - player.x, c.z - player.z)
       if (d < nearestCopDist) nearestCopDist = d
       const inRange = d <= sightRange && !player.indoors
@@ -755,7 +777,7 @@ export class PoliceSystem {
     let best: CruiserUnit | null = null
     let bestD = Infinity
     for (const c of this.cruisers) {
-      if (c.state === 'wrecked' || c.state === 'standing_down') continue
+      if (c.state === 'wrecked' || c.state === 'standing_down' || c.state === 'patrolling') continue
       const d = Math.hypot(c.x - eyeX, c.z - eyeZ)
       if (d < bestD) { bestD = d; best = c }
     }
@@ -799,7 +821,7 @@ export class PoliceSystem {
       fixerReady: this.stars > 0 && this.stars <= FIXER_MAX_STARS && fixerCooldown <= 0 && this.fixerTimer <= 0 && this.phase !== 'busted' && this.phase !== 'wasted',
       fixerCooldown: Math.ceil(fixerCooldown),
       fixerDialing: this.fixerTimer > 0,
-      cruisers: this.cruisers.filter((c) => c.state !== 'wrecked' && c.state !== 'standing_down').length,
+      cruisers: this.cruisers.filter((c) => c.state !== 'wrecked' && c.state !== 'standing_down' && c.state !== 'patrolling').length,
       officers: this.officers.filter((o) => o.state !== 'down').length,
       officersDown: this.officersDown,
       cruisersWrecked: this.cruisersWrecked,
@@ -812,18 +834,20 @@ export class PoliceSystem {
 
   /** Map data (metres) for `drawPoliceMapLayer`. */
   mapSnapshot(): PoliceMapSnapshot {
+    const showCones = this.stars > 0 && (this.phase === 'wanted' || this.phase === 'evading' || this.phase === 'searching')
     const sightM = (SIGHT_RANGE_CELLS[this.stars] * (this.vehicleSwappedUnseen ? SWAP_VEHICLE_SIGHT_MULT : 1)) / CELLS_PER_M
     const units: PoliceMapUnit[] = []
     for (const c of this.cruisers) {
-      if (c.state === 'wrecked' || c.state === 'standing_down') continue
+      if (c.state === 'wrecked') continue
+      if (c.state === 'standing_down' && !this.world.streetCruisers) continue
       units.push({
         kind: 'cruiser',
         x: c.x / CELLS_PER_M,
         z: c.z / CELLS_PER_M,
         yaw: streetHeadingToYaw(c.heading),
-        rangeM: sightM,
+        rangeM: showCones ? sightM : 0,
         fov: 1.15,
-        alert: c.seesPlayer,
+        alert: showCones && c.seesPlayer,
       })
     }
     for (const o of this.officers) {
@@ -833,9 +857,9 @@ export class PoliceSystem {
         x: o.x / CELLS_PER_M,
         z: o.z / CELLS_PER_M,
         yaw: o.yaw,
-        rangeM: sightM * 0.65,
+        rangeM: showCones ? sightM * 0.65 : 0,
         fov: 1.35,
-        alert: o.seesPlayer,
+        alert: showCones && o.seesPlayer,
       })
     }
     return {
@@ -941,12 +965,17 @@ export class PoliceSystem {
   }
 
   private clearAllUnits(removeCruisers: boolean): void {
+    const keepPatrolling = !removeCruisers && Boolean(this.world.streetCruisers)
     for (const c of this.cruisers) {
       this.world.setCruiserSiren(c.id, false)
+      c.seesPlayer = false
+      c.deployed = false
+      c.stuckFor = 0
       if (removeCruisers) {
         this.world.removeCruiser(c.id)
       } else {
-        c.state = 'standing_down'
+        c.state = keepPatrolling && c.state !== 'wrecked' ? 'patrolling' : 'standing_down'
+        if (keepPatrolling) c.ambient = true
         this.world.guideCruiser(c.id, c.x, c.z, null)
       }
     }
@@ -955,20 +984,76 @@ export class PoliceSystem {
   }
 
   private stepStandDown(dt: number): void {
-    // Drop standing-down cruisers once they drift away or after cleanup.
+    // Drop standing-down cruisers once they drift away or after cleanup (patrolling cruisers are synced by `syncPatrollingCruisers`).
     for (let i = this.cruisers.length - 1; i >= 0; i--) {
       const c = this.cruisers[i]
+      if (c.state === 'patrolling') continue
       if (!this.world.whereCruiser(c.id, this.poseBuf)) {
         this.cruisers.splice(i, 1)
       } else if (c.state === 'standing_down' || c.state === 'wrecked') {
-        // Keep in street traffic calmly, stop tracking after a moment.
-        c.stuckFor += dt
-        if (c.stuckFor > 6) this.cruisers.splice(i, 1)
+        if (this.world.streetCruisers && c.state === 'standing_down') {
+          c.state = 'patrolling'
+          c.ambient = true
+          c.stuckFor = 0
+        } else {
+          // Keep in street traffic calmly, stop tracking after a moment.
+          c.stuckFor += dt
+          if (c.stuckFor > 6) this.cruisers.splice(i, 1)
+        }
       }
     }
     for (let i = this.officers.length - 1; i >= 0; i--) {
       this.officers[i].downAge += dt
       if (this.officers[i].downAge > 8) this.officers.splice(i, 1)
+    }
+  }
+
+  /** Syncs all live ambient police cruisers on the street while `phase === 'clear'` so they witness crimes and appear on the minimap. */
+  private syncPatrollingCruisers(player: PlayerContext): void {
+    if (!this.world.streetCruisers) return
+    const live = this.world.streetCruisers(player.x, player.z, CRUISER_RECYCLE_DIST)
+    const liveById = new Map<number, StreetPoliceCar>()
+    for (const sc of live) liveById.set(sc.id, sc)
+
+    for (let i = this.cruisers.length - 1; i >= 0; i--) {
+      const c = this.cruisers[i]
+      const sc = liveById.get(c.id)
+      if (!sc) {
+        this.cruisers.splice(i, 1)
+        continue
+      }
+      liveById.delete(c.id)
+      c.x = sc.x
+      c.y = sc.y
+      c.z = sc.z
+      c.heading = sc.heading
+      c.speed = sc.speed
+      c.seesPlayer = false
+      if (c.state !== 'wrecked') {
+        c.state = 'patrolling'
+        c.ambient = true
+      }
+    }
+
+    for (const sc of liveById.values()) {
+      this.cruisers.push({
+        id: sc.id,
+        state: 'patrolling',
+        ambient: true,
+        x: sc.x,
+        y: sc.y,
+        z: sc.z,
+        heading: sc.heading,
+        speed: sc.speed,
+        seesPlayer: false,
+        deployed: false,
+        targetX: sc.x,
+        targetZ: sc.z,
+        replanAt: 0,
+        lastMoveX: sc.x,
+        lastMoveZ: sc.z,
+        stuckFor: 0,
+      })
     }
   }
 
@@ -984,6 +1069,16 @@ export class PoliceSystem {
       c.z = this.poseBuf[2]
       c.heading = this.poseBuf[3]
       c.speed = this.poseBuf[4]
+
+      if (c.state === 'patrolling' || c.state === 'standing_down') {
+        c.state = this.phase === 'searching' ? 'searching' : 'pursuing'
+        c.deployed = false
+        c.replanAt = 0
+        c.stuckFor = 0
+        c.lastMoveX = c.x
+        c.lastMoveZ = c.z
+        this.world.setCruiserSiren(c.id, true)
+      }
 
       const d = Math.hypot(c.x - player.x, c.z - player.z)
       if (c.state === 'wrecked') {
@@ -1009,11 +1104,40 @@ export class PoliceSystem {
         this.cruisers.splice(i, 1)
       }
     }
+
+    // Adopt any ambient street police interceptors that are not yet tracked so every police car on the street joins the pursuit.
+    if (this.world.streetCruisers) {
+      const tracked = new Set<number>()
+      for (const c of this.cruisers) tracked.add(c.id)
+      for (const sc of this.world.streetCruisers(player.x, player.z, CRUISER_RECYCLE_DIST)) {
+        if (tracked.has(sc.id)) continue
+        tracked.add(sc.id)
+        this.world.setCruiserSiren(sc.id, true)
+        this.cruisers.push({
+          id: sc.id,
+          state: this.phase === 'searching' ? 'searching' : 'pursuing',
+          ambient: true,
+          x: sc.x,
+          y: sc.y,
+          z: sc.z,
+          heading: sc.heading,
+          speed: sc.speed,
+          seesPlayer: false,
+          deployed: false,
+          targetX: this.lastKnownX,
+          targetZ: this.lastKnownZ,
+          replanAt: 0,
+          lastMoveX: sc.x,
+          lastMoveZ: sc.z,
+          stuckFor: 0,
+        })
+      }
+    }
   }
 
   private spawnReinforcements(player: PlayerContext): void {
     const wantedCount = CRUISERS_FOR_STARS[this.stars]
-    const live = this.cruisers.filter((c) => c.state !== 'wrecked' && c.state !== 'standing_down').length
+    const live = this.cruisers.filter((c) => c.state !== 'wrecked' && c.state !== 'standing_down' && c.state !== 'patrolling').length
     if (live >= wantedCount) return
     // Pace spawns so cruisers arrive smoothly rather than all on one frame.
     if (this.simTime - this.lastSpawnAt < 1.1 && live > 0) return
@@ -1056,7 +1180,7 @@ export class PoliceSystem {
 
     for (let i = 0; i < this.cruisers.length; i++) {
       const c = this.cruisers[i]
-      if (c.state === 'wrecked' || c.state === 'standing_down') continue
+      if (c.state === 'wrecked' || c.state === 'standing_down' || c.state === 'patrolling') continue
 
       const distToPlayer = Math.hypot(c.x - player.x, c.z - player.z)
       const shouldStopForFoot =

@@ -60,6 +60,7 @@ export interface StreetCarHit {
   id: number
   kind: 'parked' | 'traffic' | 'cable' | 'tram'
   living: boolean
+  emergency?: 'police' | 'ambulance'
   pos: V3
   normal: V3
   dist: number
@@ -121,7 +122,7 @@ export interface RayWorldInput {
   /** Optional predicate identifying living vehicle `bodyId`s whose hulls are hard steel. */
   isVehicleBody?(bodyId: number): boolean
   /** Optional lookup mapping a living `bodyId` in `moving` to its street vehicle record. */
-  streetCarOfBody?(bodyId: number): { id: number; kind: 'parked' | 'traffic' | 'cable' | 'tram' } | null
+  streetCarOfBody?(bodyId: number): { id: number; kind: 'parked' | 'traffic' | 'cable' | 'tram'; emergency?: 'police' | 'ambulance' } | null
   ignoreBodyId?: number
 }
 
@@ -458,7 +459,7 @@ export function traceWorldRay(
           mirror: vehGlass || (firstKind ? isMirrorKind(firstKind) : false),
           hard: (isVeh && !vehGlass) || (firstKind ? isHardMaterial(firstKind) : false),
           material: mat,
-          ...(streetCar ? { car: { id: streetCar.id, kind: streetCar.kind, living: true } } : {}),
+          ...(streetCar ? { car: { id: streetCar.id, kind: streetCar.kind, living: true, ...(streetCar.emergency ? { emergency: streetCar.emergency } : {}) } } : {}),
         }
       }
     }
@@ -496,7 +497,7 @@ export function traceWorldRay(
         mirror: mat === MAT.GLASS,
         hard: mat !== MAT.GLASS,
         material: mat,
-        car: { id: carHit.id, kind: carHit.kind, living: carHit.living },
+        car: { id: carHit.id, kind: carHit.kind, living: carHit.living, ...(carHit.emergency ? { emergency: carHit.emergency } : {}) },
       }
     }
   }

@@ -16,6 +16,7 @@ import {
   type OfficerShotEvent,
   type PlayerContext,
   type PoliceSnapshot,
+  type StreetPoliceCar,
 } from '../police.ts'
 import { createFixerApp, createPoliceHud, drawPoliceMapLayer, type PoliceHud } from '../police-ui.ts'
 import type { RaceMapContext, RaceMapTransform } from '../racing/race-minimap.ts'
@@ -174,6 +175,17 @@ export const policeFeature: PoliceFeature = {
         if (!c) return null
         return { id: c.id, x: c.x, y: c.y, z: c.z, heading: c.heading }
       },
+      streetCruisers: (x, z, radiusCells) => {
+        const st = init.street()
+        if (!st) return []
+        const out: StreetPoliceCar[] = []
+        for (const c of st.snapshot(x, z, radiusCells)) {
+          if (c.emergency === 'police' && c.kind === 'traffic') {
+            out.push({ id: c.id, x: c.x, y: c.y, z: c.z, heading: c.heading, speed: c.v })
+          }
+        }
+        return out
+      },
       whereCruiser: (id, out) => init.street()?.where(id, out) ?? false,
       guideCruiser: (id, toX, toZ, speedCells) => {
         const st = init.street()
@@ -278,8 +290,9 @@ export const policeFeature: PoliceFeature = {
 
   mapLayer(ctx, map) {
     if (!sys || !o || o.suspended()) return
-    if (sys.phase === 'clear' && sys.cruisers.length === 0 && sys.officers.length === 0) return
-    drawPoliceMapLayer(ctx, map, sys.mapSnapshot())
+    const snap = sys.mapSnapshot()
+    if (snap.phase === 'clear' && snap.units.length === 0) return
+    drawPoliceMapLayer(ctx, map, snap)
   },
 
   postFx(fx) {
