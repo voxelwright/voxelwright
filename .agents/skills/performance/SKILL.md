@@ -50,7 +50,7 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
 - **Frame budgets and pacing.** 60 Hz = **16.67 ms**, 120 Hz = **8.33 ms**. `engine/page/main/frame-loop.ts` tracks smoothed
   `frameMs`, `gpuMs`, `cpuMs`, `workCpuMs`, and `presentWaitMs` inside `frame()`, drops to `REST_MS = 1000 / 30` (`engine/page/main/camera.ts`)
   (30 Hz) when idle at arrival, and leaves resolution to the dynamic resolution governor (`engine/page/res-governor.ts`,
-  owned by `features/pacing.ts`, #704; wired in `engine/page/main/graphics-settings.ts`). On clocked desktops (`gpu.canTime && navigator.maxTouchPoints === 0`) it aims
+  owned by `features/pacing.ts`, #704; wired in `engine/page/main/graphics-settings.ts`). On clocked desktops (`gpu.canTime && DEVICE !== 'phone'`) it aims
   the clock's march plus timed output-size passes at 85% of the frame; on phones, iOS `timestamp-query` is untrusted
   (`raw-webgpu`), so it backs off on late intervals only when not CPU-bound (`workCpuMs <= budget * 0.72`). See
   [references/dynamic-resolution.md](references/dynamic-resolution.md).

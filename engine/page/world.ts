@@ -49,6 +49,29 @@ export function askAway(cx: number, cz: number, ex: number, ez: number, lx: numb
   return (a < d ? a : d) / size
 }
 
+export interface ColumnAskRankInput {
+  readonly far: number
+  readonly levelIndex: number
+  readonly inFrustum: boolean
+  readonly inDriveCone: boolean
+  readonly movingFast: boolean
+  readonly farFrom: number
+  readonly stale: boolean
+}
+
+/**
+ * Priority rank for a sector column ask (lower ranks are popped and sent first).
+ * When moving fast, columns inside the forward frustum/driving cone invert level bias so finer
+ * L0/L1/L2 levels finish ahead of rear/side coarse columns rather than lagging behind the bumper.
+ */
+export function columnAskRank(input: ColumnAskRankInput): number {
+  if (input.stale) return -1
+  const inForward = input.movingFast && input.inFrustum && input.inDriveCone
+  const levelBias = inForward ? input.levelIndex * 0.15 : -input.levelIndex * 0.05
+  const conePenalty = input.movingFast && !input.inDriveCone ? 6 : 0
+  return input.far + levelBias + conePenalty + (input.inFrustum ? 0 : 25) + (input.levelIndex >= input.farFrom ? 100 : 0)
+}
+
 export const columnKey = (level: number, sx: number, sz: number) => level * 4294967296 + (sx & 0xffff) * 65536 + (sz & 0xffff)
 
 /** Camera horizontal frustum for frustum-first sector scheduling and `seen.near` readiness (#840). */
@@ -1550,6 +1573,8 @@ export class World {
       // Where the eye is heading, held inside this box: no further than half a sector short of its leading face.
       const reach = (Math.min(g[0], g[2]) / 2 - 0.5) * size, lead = Math.hypot(this.leadX, this.leadZ), held = lead > reach ? reach / lead : 1
       const lx = eye[0] + this.leadX * held, lz = eye[2] + this.leadZ * held
+      const movingFast = lead > 0
+      const hx = movingFast ? this.leadX / lead : 0, hz = movingFast ? this.leadZ / lead : 0
       // While `frustumOnly` is active before `seen.near`, scope strictly to the forward in-frustum half-box AABB
       // so workers never spend boot time or tile fetches on back-hemisphere or outer-rim sectors before `seen.near`.
       const [sx0, sx1, sz0, sz1] = this.frustumOnly ? this.frustumHalfBox(level) : [o[0], o[0] + g[0], o[2], o[2] + g[2]]
@@ -1568,9 +1593,13 @@ export class World {
           stale ||= state === STALE
         }
         if (y0 > y1) continue
-        // How far the column is from the eye, in this level's sectors: in-frustum columns first, then every box fills from its middle outwards (boxes past the far model's handover come last).
-        const far = askAway((sx + 0.5) * size, (sz + 0.5) * size, eye[0], eye[2], lx, lz, size)
-        this.asks.push({ level: level.index, sx, sz, y0, y1, rank: stale ? -1 : far - level.index * 0.05 + (inF ? 0 : 25) + (level.index >= this.farFrom ? 100 : 0) })
+        // How far the column is from the eye, in this level's sectors: in-frustum/forward-cone columns first (finer levels first when moving fast), then every box fills from its middle outwards.
+        const cx = (sx + 0.5) * size, cz = (sz + 0.5) * size
+        const far = askAway(cx, cz, eye[0], eye[2], lx, lz, size)
+        const dx = cx - eye[0], dz = cz - eye[2], dist = Math.hypot(dx, dz)
+        const inDriveCone = movingFast && (dist <= size * 1.5 || dx * hx + dz * hz >= dist * 0.5)
+        const rank = columnAskRank({ far, levelIndex: level.index, inFrustum: inF, inDriveCone, movingFast, farFrom: this.farFrom, stale })
+        this.asks.push({ level: level.index, sx, sz, y0, y1, rank })
         for (let sy = y0; sy <= y1; sy++) {
           const slot = level.slot(sx, sy, sz)
           if (level.state[slot] === MISSING) { level.state[slot] = QUEUED; changed = true }

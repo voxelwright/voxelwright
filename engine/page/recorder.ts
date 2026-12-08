@@ -879,7 +879,7 @@ export interface RecorderDeps {
   tileFails: () => number
   /** Optional last tile fetch/ingest failure reason for `tile_load_failure` detail (#392). */
   tileLastError?: () => string
-  perf: () => { frameMs: number; gpuMs: number; cpuMs: number; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean; /** Bodies asleep with nothing under them, as the mover's core last counted them (#370). */ asleepUnsupported?: { count: number; id: number; at: readonly [number, number, number]; unjudged?: number } | null }
+  perf: () => { frameMs: number; gpuMs: number; cpuMs: number; rawCpuMs?: number; laps?: Readonly<Record<string, number>>; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean; /** Bodies asleep with nothing under them, as the mover's core last counted them (#370). */ asleepUnsupported?: { count: number; id: number; at: readonly [number, number, number]; unjudged?: number } | null }
   settings: () => { hour: number | null; rain: number; fog: number; graphics: string; hud: string | null }
   clock: () => number
   groundAt: (x: number, z: number) => number
@@ -957,7 +957,7 @@ export interface Recorder {
   /** Adds a session-level tag (such as `fault-injection`) carried into snapshots and inbox flushes. */
   tag(name: string): void
   /** Called once per animation frame in main.ts. */
-  frame(dt: number, gapMs: number, now: number): void
+  frame(dt: number, gapMs: number, now: number, rawPerf?: { readonly rawCpuMs?: number; readonly laps?: Readonly<Record<string, number>> }): void
   /** Called immediately after `device.queue.submit()` inside main.ts's frame loop so canvas captures are never blank. */
   onPresented(canvas: HTMLCanvasElement): void
   /** Records a discrete gameplay/system event into the rolling log. */
@@ -2595,13 +2595,46 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       if (clean) tags.add(clean)
     },
 
-    frame(dt, gapMs, now) {
+    frame(dt, gapMs, now, rawPerf) {
       if (!enabled) return
       frames++
       worldSinceWatch += dt
       const p = deps.perf()
       const perfNow = performance.now()
       const heldNow = isHeld(perfNow)
+      const recordFrameStall = (stallMs: number) => {
+        stalls++
+        const rawCpuMs = p.rawCpuMs ?? rawPerf?.rawCpuMs
+        const lapsSrc = p.laps ?? rawPerf?.laps
+        let lapsDetail: Record<string, number> | undefined
+        if (lapsSrc) {
+          const picked: Record<string, number> = {}
+          for (const k of ['update', 'street', 'fallOn', 'draw', 'present'] as const) {
+            const v = lapsSrc[k]
+            if (typeof v === 'number' && Number.isFinite(v)) picked[k] = r1(v)
+          }
+          for (const [k, v] of Object.entries(lapsSrc)) {
+            if (!(k in picked) && typeof v === 'number' && Number.isFinite(v) && v >= 0.5) picked[k] = r1(v)
+          }
+          if (Object.keys(picked).length) lapsDetail = picked
+        }
+        pushAnomaly(
+          'frame_stall',
+          'medium',
+          `Frame stall ${Math.round(stallMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies})`,
+          {
+            gapMs: r1(stallMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
+            ...(rawCpuMs !== undefined && Number.isFinite(rawCpuMs) ? { rawCpuMs: r1(rawCpuMs) } : {}),
+            ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
+            ...(p.presentWaitMs !== undefined ? { presentWaitMs: r1(p.presentWaitMs) } : {}),
+            ...(lapsDetail ? { laps: lapsDetail } : {}),
+            scale: r2(p.scale), bodies: p.bodies, loose: p.loose,
+          },
+          playerCell(),
+          'frame_stall',
+          5000,
+        )
+      }
       if (heldNow) {
         holdSpanned = true
       } else {
@@ -2613,44 +2646,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
             // First frame after a harness hold ended: its rAF gap spans the held window.
             // Only report a stall if unheld time *after* the hold itself exceeded STALL_MS.
             const postHoldMs = Math.min(gapMs, Math.max(0, perfNow - lastHoldEndedAt))
-            if (postHoldMs > STALL_MS && now - startedMs > 3000) {
-              stalls++
-              pushAnomaly(
-                'frame_stall',
-                'medium',
-                `Frame stall ${Math.round(postHoldMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies})`,
-                {
-                  gapMs: r1(postHoldMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
-                  ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
-                  ...(p.presentWaitMs !== undefined ? { presentWaitMs: r1(p.presentWaitMs) } : {}),
-                  scale: r2(p.scale), bodies: p.bodies, loose: p.loose,
-                },
-                playerCell(),
-                'frame_stall',
-                5000,
-              )
-            }
+            if (postHoldMs > STALL_MS && now - startedMs > 3000) recordFrameStall(postHoldMs)
           } else {
             gaps.push(gapMs)
             if (gaps.length > GAPS_MAX) gaps.shift()
             if (gapMs > worstGapMs) worstGapMs = gapMs
-            if (gapMs > STALL_MS && now - startedMs > 3000) {
-              stalls++
-              pushAnomaly(
-                'frame_stall',
-                'medium',
-                `Frame stall ${Math.round(gapMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies})`,
-                {
-                  gapMs: r1(gapMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
-                  ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
-                  ...(p.presentWaitMs !== undefined ? { presentWaitMs: r1(p.presentWaitMs) } : {}),
-                  scale: r2(p.scale), bodies: p.bodies, loose: p.loose,
-                },
-                playerCell(),
-                'frame_stall',
-                5000,
-              )
-            }
+            if (gapMs > STALL_MS && now - startedMs > 3000) recordFrameStall(gapMs)
           }
         }
       }

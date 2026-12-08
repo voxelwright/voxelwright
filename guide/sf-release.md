@@ -164,7 +164,7 @@ On loading a fine tile, the core samples the roof inside each ordinary building'
 
 Two trailers may follow the trunks, in this order. Any other trailing bytes make the pack invalid.
 
-**`SFST`, street fixtures.** Lamps, poles, signs, wires. When loading a tile, `bay.rs` relocates standing fixtures (lamps, stop signs, hydrants, utility and sensed poles) whose base falls on asphalt onto the nearest street-grade pavement or verge clear of buildings—re-aiming relocated lamp arms back over the carriageway—and drops any with no off-road spot within reach. Overhead aerial cables (`radius <= 3 cm`) rasterize one subcell thick across L0–L2 (`2.5 cm` at L0/L1, `5 cm` at L2, whole at any slant) so wires stay slender and continue down the street past the L0 boundary on pinned tiles too, and are never drawn under 4.5 m over the ground beneath them (`CABLE_CLEAR`).
+**`SFST`, street fixtures.** Lamps, poles, signs, wires. When loading a tile, `bay.rs` relocates standing fixtures (lamps, stop signs, hydrants, utility and sensed poles) whose base falls on asphalt onto the nearest street-grade pavement or verge clear of buildings—re-aiming relocated lamp arms back over the carriageway—and drops any with no off-road spot within reach. Standing lamp masts and poles stay visible through L3 (`size <= 8`) so fast-driving views keep solid obstacles visible ahead of the bumper, while overhead aerial cables (`radius <= 3 cm`) rasterize one subcell thick across L0–L2 (`2.5 cm` at L0/L1, `5 cm` at L2, whole at any slant) so wires stay slender and continue down the street past the L0 boundary on pinned tiles too, and are never drawn under 4.5 m over the ground beneath them (`CABLE_CLEAR`).
 
 | Offset | Type | Meaning |
 | --- | --- | --- |

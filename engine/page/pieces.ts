@@ -1756,6 +1756,22 @@ export function sortFaces(born: Born, deform: DeformState | undefined, openings:
   }
 }
 
+/**
+ * Whether a cached `piece.bent` mesh must be rebuilt: while `piece.hero` is active and handling the vehicle
+ * visual, collisions only update the hero crash-field/deform uniforms, so skip rebuilding `bent.mesh` on
+ * `state`/`revision` changes unless voxel fallback (`hero === undefined`) is active (#929).
+ */
+export function bentMeshStale(
+  bent: { readonly state?: DeformState; readonly revision?: number; readonly hero?: WornHero; readonly nose?: CrashOpening },
+  hero: WornHero | undefined,
+  state: DeformState | undefined,
+  nose: CrashOpening | undefined,
+): boolean {
+  if (bent.hero !== hero) return true
+  if (hero) return false
+  return bent.nose !== nose || bent.state !== state || bent.revision !== state?.revision
+}
+
 export async function pieces(device: GPUDevice, format: GPUTextureFormat, march: Marcher, options?: { defer?: boolean }): Promise<Pieces> {
   const looks = march.looks
   // One layout for the solid faces and the glass, with dynamic uniform offsets so all visible pieces share one
@@ -2083,7 +2099,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       return piece
     }
     const nose = (state?.hoodDamage ?? 0) >= 0.35 ? piece.opening : undefined
-    if (piece.bent && (piece.bent.state !== state || piece.bent.revision !== state?.revision || piece.bent.nose !== nose || piece.bent.hero !== piece.hero)) {
+    if (piece.bent && bentMeshStale(piece.bent, piece.hero, state, nose)) {
       release(piece.bent.mesh)
       piece.bent = undefined
     }

@@ -241,4 +241,82 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
   console.log('res-governor TSR floor: held (Performance 0.35, Quality and Spatial 0.5)')
 }
 
+// ── 10. Budget inflation guard, RefreshMeter boot stall immunity, and phone ultra floor/VRAM caps (#903) ──────
+{
+  const prevLoc = globalThis.location
+  if (!prevLoc) globalThis.location = new URL('http://127.0.0.1/sf/index.html')
+  try {
+    const { governorBudgetMs } = await import('../page/main/frame-loop.ts')
+    const { createRefreshMeter, qualitySpecFor, QUALITY_SPECS } = await import('../page/perf-mode.ts')
+    const { scaleRangeFor } = await import('../page/main/boot.ts')
+    const { setBudgetTier } = await import('../page/bay.ts')
+
+    // 10a. Budget must NOT inflate to 80 ms when GPU-bound frames push screenMs to 80+ ms.
+    const bootPerfBudget = governorBudgetMs({ interval: 16.67, refreshMs: 16.67, refreshKnown: false, rate: 60, mode: 'performance' })
+    assert.ok(bootPerfBudget <= 16.68, `bootstrapping performance budget stays <= 16.68 ms (got ${bootPerfBudget})`)
+    const maxBootBudget = governorBudgetMs({ interval: 0, refreshMs: 85, refreshKnown: false, rate: 0, mode: 'performance' })
+    assert.ok(maxBootBudget <= 16.68, `inflated refreshMs while bootstrapping clamps to <= 16.68 ms (got ${maxBootBudget})`)
+    const settledMaxBudget = governorBudgetMs({ interval: 0, refreshMs: 85, refreshKnown: true, rate: 0, mode: 'performance' })
+    assert.ok(settledMaxBudget <= 33.35, `settled performance budget never inflates past 33.35 ms (got ${settledMaxBudget})`)
+    const qualityBudget = governorBudgetMs({ interval: 33.33, refreshMs: 16.67, refreshKnown: true, rate: 30, mode: 'quality' })
+    assert.ok(Math.abs(qualityBudget - 33.33) < 0.05, `quality 30 fps lock keeps 33.33 ms budget (got ${qualityBudget})`)
+
+    // Under 80 ms GPU frames, using governorBudgetMs drops scale to 0.50 (whereas an inflated 85 ms budget holds 0.67).
+    const healthy = createGovernor({ min: 0.5, max: 1, quality: 0.67 })
+    for (let i = 0; i < 60; i++) {
+      if (i % 3 === 0) healthy.sample(healthy.scale, 74 * healthy.scale * healthy.scale, 6)
+      healthy.frame({ budgetMs: bootPerfBudget, intervalMs: 80, workCpuMs: 4 })
+    }
+    assert.equal(healthy.scale, 0.5, `80 ms GPU frames with un-inflated budget drop scale to 0.50 (got ${healthy.scale})`)
+    const inflated = createGovernor({ min: 0.5, max: 1, quality: 0.67 })
+    for (let i = 0; i < 60; i++) {
+      if (i % 3 === 0) inflated.sample(inflated.scale, 74 * inflated.scale * inflated.scale, 6)
+      inflated.frame({ budgetMs: 85, intervalMs: 80, workCpuMs: 4 })
+    }
+    assert.ok(inflated.scale > 0.6, `control: inflated 85 ms budget falsely holds scale up (${inflated.scale})`)
+
+    // 10b. createRefreshMeter must NEVER latch 80 ms (12 Hz) or 33.3 ms (30 Hz) GPU-bound boot frames.
+    const meter = createRefreshMeter()
+    let t = 0
+    for (let i = 0; i < 64; i++) { t += 80; meter.sample(t) }
+    assert.equal(meter.known, false, '80 ms boot gaps must not latch RefreshMeter as known')
+    assert.ok(Math.abs(meter.periodMs - 1000 / 60) < 0.05, `80 ms boot gaps leave default 60 Hz period (got ${meter.periodMs})`)
+    for (let i = 0; i < 64; i++) { t += 33.33; meter.sample(t) }
+    assert.equal(meter.known, false, '33.3 ms GPU-bound boot gaps must not latch RefreshMeter as 30 Hz')
+    for (let i = 0; i < 48; i++) { t += 1000 / 120; meter.sample(t) }
+    assert.equal(meter.known, true, 'real 120 Hz frames latch RefreshMeter')
+    assert.ok(Math.abs(meter.periodMs - 1000 / 120) < 0.1, `measured 120 Hz period (got ${meter.periodMs})`)
+
+    // Also verify downward refinement from 60 Hz to 120 Hz when faster frames arrive.
+    const refineMeter = createRefreshMeter()
+    let t2 = 0
+    for (let i = 0; i < 20; i++) { t2 += 1000 / 60; refineMeter.sample(t2) }
+    assert.ok(Math.abs(refineMeter.periodMs - 1000 / 60) < 0.1)
+    for (let i = 0; i < 80; i++) { t2 += 1000 / 120; refineMeter.sample(t2) }
+    assert.ok(Math.abs(refineMeter.periodMs - 1000 / 120) < 0.1, `refined downward to 120 Hz (got ${refineMeter.periodMs})`)
+
+    // 10c. Phone ultra scale range allows 0.50 floor and caps VRAM-heavy pass specs.
+    setBudgetTier('phone')
+    const phoneUltraRange = scaleRangeFor('tsr', 'ultra', false, true)
+    assert.equal(phoneUltraRange.min, 0.5, `phone ultra min scale allows 0.50 (got ${phoneUltraRange.min})`)
+    assert.equal(phoneUltraRange.driveMin, 0.5, `phone ultra driveMin allows 0.50 (got ${phoneUltraRange.driveMin})`)
+    setBudgetTier('ultra')
+    const deskUltraRange = scaleRangeFor('tsr', 'ultra', false, false)
+    assert.equal(deskUltraRange.min, 0.67, `desktop ultra keeps 0.67 min scale (got ${deskUltraRange.min})`)
+    setBudgetTier('desktop')
+
+    const phoneSpec = qualitySpecFor('ultra', true)
+    assert.ok(phoneSpec.dynShadowSize <= 1024, `phone ultra dynShadowSize <= 1024 (got ${phoneSpec.dynShadowSize})`)
+    assert.ok(phoneSpec.sunSide <= 512, `phone ultra sunSide <= 512 (got ${phoneSpec.sunSide})`)
+    assert.ok(phoneSpec.envProbeSize <= 64, `phone ultra envProbeSize <= 64 (got ${phoneSpec.envProbeSize})`)
+    assert.equal(phoneSpec.taaMeta, false, 'phone ultra disables taaMeta')
+    assert.ok(phoneSpec.froxelDims[0] <= 120, `phone ultra froxelDims capped (got ${phoneSpec.froxelDims.join('x')})`)
+    assert.equal(qualitySpecFor('ultra', false), QUALITY_SPECS.ultra, 'desktop ultra spec stays unchanged')
+    console.log('res-governor #903 guards: PASS (budget, refresh meter, phone ultra floor & VRAM caps)')
+  } finally {
+    if (prevLoc === undefined) delete globalThis.location
+    else globalThis.location = prevLoc
+  }
+}
+
 console.log('res-governor: PASS')
