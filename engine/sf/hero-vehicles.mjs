@@ -408,6 +408,7 @@ const HEROES = {
       rear: { tyre: '315/30R21', kind: 'performance', rim: 'split-5', finish: 'graphite', offset: 54 },
       caliper: [0.85, 0.66, 0.05], cap: [0.03, 0.031, 0.034],
       oem: { car: 'Porsche 911 Turbo S (992)', front: '255/35ZR20', rear: '315/30ZR21', source: 'https://www.goodyear.com/en-us/vehicles/Porsche/911/2022/Turbo-S (also tirerack.com/tires/porsche/911-turbo-s; Porsche bulletin lists rear 315/30 ZR 21 for the Turbo S)' },
+      dims: { length: 4535, width: 1900, height: 1303, wheelbase: 2450, trackFront: 1583, trackRear: 1600, source: 'https://newsroom.porsche.com/dam/jcr:8b531ae3-48f0-4d00-bfb9-c29f2676959b/Copy%20of%20U.S.%20Technical%20Specifications%202021%20911%20Turbo%20S%20Coupe%20and%20Cabriolet.pdf (Porsche Cars North America, 2021 911 Turbo S Coupe: width without mirrors, height on standard PASM; the 992.2 of 2025 is 4,551 long with a 1,588 rear track; ground clearance and overhangs not published)' },
     },
     // Round lamps with four light-guide points; white blades over the intakes; one light bar across the tail.
     lamps: { head: 'ring', brow: false, aux: 'white', tail: 'bar' },
@@ -465,6 +466,7 @@ const HEROES = {
       front: { tyre: '195/50R19', kind: 'all-season', rim: 'split-5', finish: 'machined-silver', offset: 40 },
       caliper: [0.20, 0.21, 0.22], cap: [0.03, 0.031, 0.034],
       oem: { car: 'Toyota Prius Limited (2023, XW60)', front: '195/50R19', rear: '195/50R19', source: 'https://www.goodyear.com/en-us/vehicles/Toyota/Prius/2023/Limited (also mavis.com 2023 Limited; the 19 in wheel is the Limited, the photo-front-3q car)' },
+      dims: { length: 4599, width: 1782, height: 1430, wheelbase: 2750, trackFront: 1563, trackRear: 1580, overhangFront: 974, overhangRear: 875, clearance: 144, source: 'https://media.toyota.co.uk/wp-content/uploads/sites/5/pdf/240830-PriusTechSpecs.pdf (Toyota GB technical specification, 2024: the UK car is the plug-in, the same XW60 body on the same 195/50R19; height, rear track and clearance are its 19 in figures; Toyota USA publishes no track)' },
     },
     // A light front-drive hybrid hatch: gentle power, sure-footed (137 km/h).
     handling: { power: 72, top: 380, grip: 1.30, steer: 0.56, tough: 380, sport: 0.10, heavy: 0.0 },
@@ -522,6 +524,9 @@ const HEROES = {
       front: { tyre: '225/60R18', kind: 'all-season', rim: 'split-5', finish: 'gloss-black', offset: 35 },
       caliper: [0.05, 0.05, 0.055], cap: [0.03, 0.031, 0.034],
       oem: { car: 'Toyota RAV4 Hybrid XSE (XA50, 2019-)', front: '225/60R18', rear: '225/60R18', source: 'https://www.goodyear.com/en-us/vehicles/Toyota/RAV4/2019/Hybrid-XSE (the two-tone roof and 18 in multi-spoke alloys of photo-front-3q; the XLE is on 225/65R17, so the old XLE label was wrong)' },
+      // No `archPhoto`: photo-side is the only real side photograph and is not square-on (#952: wheelbase over length reads
+      // 0.602 in it against the published 0.585, 2.9%, and the rear hub sits 24 px lower), so its arch gap is not used.
+      dims: { length: 4595, width: 1855, height: 1701, wheelbase: 2690, trackFront: 1600, trackRear: 1619, clearance: 206, source: 'https://media.toyota.ca/en/specifications/2019/2019-toyota-rav4-hybrid-specifications.html (Toyota Canada, 2019 RAV4 Hybrid, April 24, 2019: one figure for the LE, XLE and Limited Hybrid; the XSE is not a column there but shares the body; overhangs not published)' },
     },
     // A tall all-wheel-drive hybrid: steady, tough, a little heavy (144 km/h).
     handling: { power: 80, top: 400, grip: 1.32, steer: 0.52, tough: 440, sport: 0.05, heavy: 0.20 },

@@ -194,6 +194,7 @@ let checks = [
   ['heavy-queue', 'node', ['test/heavy-queue.mjs'], false],
   ['oracle-diff', 'node', ['test/oracle-diff.mjs'], false],
   ['oracle-level-wheels', 'node', ['test/oracle-level-wheels.mjs'], false],
+  ['wheel-stance', 'node', ['test/wheel-stance.mjs'], false],
   ['source-gate', 'node', ['test/source-gate.mjs'], false],
   ['gates-oracle', 'node', ['test/gates-oracle.mjs'], false],
   ['ref-identity', 'node', ['test/ref-identity.mjs'], false],
