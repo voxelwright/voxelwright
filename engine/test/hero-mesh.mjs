@@ -40,10 +40,13 @@ import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
 import { fairLensNormals, fairPaintNormals, fairRearLenses, roleOf } from '../sf/hero-atlas.mjs'
-import { HERO_INSTANCE_BYTES, HERO_SHADER, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale } from '../page/hero-mesh.ts'
+import { HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, setHeroSurfaceMaskTier } from '../page/hero-mesh.ts'
 import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
-import { ENGINE_FIRE } from '../page/deform.ts'
-import { shouldEmitPatrolFlashers, createPoliceHornSirenState, stepPoliceHornSiren, POLICE_HONK_HOLD_S } from '../page/living.ts'
+import { ENGINE_FIRE, VehicleDeformation } from '../page/deform.ts'
+import { createPoliceHornSirenState, living, POLICE_HONK_HOLD_S, shouldEmitPatrolFlashers, stepPoliceHornSiren } from '../page/living.ts'
+import { bentMeshStale } from '../page/pieces.ts'
+import { inBay, standing as garageStanding } from '../page/garages.ts'
+import { createCarSummon } from '../page/summon.ts'
 
 const tetra = [
   [0, 0, 0], [2, 0, 0], [0, 2, 0], [0, 0, 2],
@@ -1680,4 +1683,373 @@ test('lensComponents keeps peer twin rear lenses in the same housing while dropp
   addQuad(18, 17, 19, 8, 9, 0.01)
   const roles = lensComponents({ positions: new Float32Array(pos), indices: new Uint16Array(idx), labels: new Uint8Array(labels) }, new Uint8Array(labels.length), [182, 49, 96], normals)
   assert.deepEqual([...roles], [HERO_SUBROLES.LAMP.RL, HERO_SUBROLES.LAMP.RL, HERO_SUBROLES.LAMP.RL, HERO_SUBROLES.LAMP.RL, 0, 0, 0, 0])
+})
+
+test('repairLook clears heroPartMask and heroPlanes, fast-paths loaded orig.hero, and skips cockpit voxel cabin wear (#929)', async () => {
+  const prevDoc = globalThis.document
+  const prevWin = globalThis.window
+  const prevMatch = globalThis.matchMedia
+  const prevAdd = globalThis.addEventListener
+  const el = () => ({
+    hidden: false, textContent: '', innerHTML: '', dataset: {}, className: '',
+    style: { setProperty() {}, removeProperty() {} },
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    append() {}, replaceChildren() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {},
+    querySelector: () => el(), querySelectorAll: () => Array.from({ length: 12 }, el),
+  })
+  globalThis.document = { documentElement: el(), head: el(), body: el(), createElement: el, getElementById: () => null, querySelector: () => null, addEventListener() {}, removeEventListener() {}, hidden: false }
+  globalThis.window = globalThis
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  globalThis.addEventListener = () => {}
+  try {
+    let loadCalls = 0, forkCalls = 0
+    const makeSkin = (id, gen) => ({
+      id, generation: gen, skinParent: id,
+      heat: { revision: 0, size: [8, 4, 4], deposit() {}, seedBlast() {}, at: () => 0 },
+      lampSources: [], bytes: { vertices: 0, indices: 0, atlas: 0, charts: 0, baseline: 0, surfaceMask: 0, total: 0 },
+      hasEngineBay: false, pick: () => null, release() {},
+    })
+    const renderer = {
+      async loadSkin(id, gen) { loadCalls++; return makeSkin(id, gen) },
+      forkSkin(parent, id, gen) { forkCalls++; return makeSkin(id, gen) },
+      releaseSkin() {},
+      prepare() { throw new Error('unused') },
+      destroy() {},
+    }
+    const pieces = new Map(), looksCreated = [], refits = []
+    const alive = living({
+      heroRenderer: async () => renderer,
+      send() {}, wake() {},
+      piece: (id) => pieces.get(id),
+      look(kinds, size) {
+        const piece = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 0.25, skin: kinds, born: { id: 0, cells: 1, low: [0, 0, 0], size: [...size], com: [0, 0, 0], faces: new Uint32Array(0) }, destroy() {} }
+        looksCreated.push(piece)
+        return piece
+      },
+      refitLook(piece, kinds, size) {
+        refits.push(kinds)
+        piece.skin = kinds
+        piece.born.size = [...size]
+      },
+      input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => true, top: 'moving', locked: false, always() {}, use() {}, hold() {}, thumb: null, stickSide: 'left' },
+      hud: { panel: el, cue: () => ({ remove() {} }), card() {}, notice() {} },
+      pose: { x: 0, y: 10, z: 0, yaw: 0, pitch: 0 },
+      ground: () => 0,
+    })
+
+    const extCells = new Uint16Array(8 * 4 * 4).fill(0x010c)
+    const cabCells = new Uint16Array(16 * 8 * 8).fill(0x010c)
+    const sha = 'a'.repeat(64)
+    const making = {
+      name: 'polygon',
+      cells: new Int32Array(4 * 2 * 2).fill(12),
+      size: [4, 2, 2],
+      low: [10, 1, 10],
+      controls: 'drive',
+      motor: { front: 0, grip: 1, power: 100, top: 200, steer: 0.5, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 200, feet: [] },
+      fine: [
+        { size: [8, 4, 4], per: 2, low: [0, 0, 0], cells: extCells },
+        { size: [16, 8, 8], per: 9, low: [0, 0, 0], cells: cabCells },
+      ],
+      hero: {
+        descriptor: { version: 1, url: `${sha}.hms`, sha256: sha, byteLength: 100 },
+        mechanical: undefined,
+        subMeshes: [{ slot: 'cockpit', id: 'cockpit', descriptor: { version: 1, url: `${'b'.repeat(64)}.hms`, sha256: 'b'.repeat(64), byteLength: 100 } }],
+      },
+    }
+    const spawnPromise = alive.spawn(making)
+    pieces.set(1, { pos: [12, 2, 11], rot: [0, 0, 0, 1], cell: 1, born: { id: 1, cells: 16, low: [10, 1, 10], size: [4, 2, 2], com: [2, 1, 1], faces: new Uint32Array(0) }, destroy() {} })
+    const emptyTold = { edits: [], born: [], broke: [], moves: [], gone: [], live: [], struck: [], dust: [], bursts: [], figures: [], poses: [], skinClips: [] }
+    alive.heard({ age: 0, words: new Int32Array(0), bodies: 1, burning: 0, flowing: false, released: false, ms: 0, tried: 0, spawned: 1 }, emptyTold)
+    const thing = await spawnPromise
+    await new Promise((r) => setTimeout(r, 20))
+
+    assert.equal(looksCreated.length, 1, 'high-res voxel cabin fine[1] is skipped when cockpit sub-mesh exists')
+    assert.equal(loadCalls, 2, 'loadHero loads exterior + cockpit sub-mesh once')
+    assert.equal(forkCalls, 2)
+    const look0 = alive.look(thing)
+    assert.equal(look0.parts.length, 1)
+
+    // Detach hood (panelIdx 2 -> bit 1<<3) and apply a cleave plane (cutKind 2).
+    const maskWords = new Uint32Array(Math.ceil((4 * 2 * 2) / 32)).fill(0xffffffff)
+    maskWords[0] &= ~1 // remove at least one cell so clipFineSkin reports removedCount > 0
+    alive.heard({ age: 0, words: new Int32Array(0), bodies: 1, burning: 0, flowing: false, released: false, ms: 0, tried: 0 }, {
+      ...emptyTold,
+      skinClips: [
+        { parentId: 1, childId: 1, cutKind: 5, params: [2, 1, 0], off: [10, 1, 10], size: [4, 2, 2], mask: maskWords },
+        { parentId: 1, childId: 1, cutKind: 2, params: [11, 1, 10, 1, 0, 0, 0], off: [10, 1, 10], size: [4, 2, 2], mask: maskWords },
+      ],
+    })
+    const heroPiece = looksCreated[0]
+    assert.ok(heroPiece?.hero, 'primary piece has hero binding')
+    assert.equal(heroPiece.hero.planes?.length, 1, 'cleave plane recorded before repair')
+    assert.equal((heroPiece.hero.partMask & (1 << 3)) === 0, true, 'hood part bit cleared before repair')
+    // Verify repairLook restores partMask, planes, and skin via synchronous fork without re-calling loadSkin.
+    const loadsBeforeRepair = loadCalls
+    const forksBeforeRepair = forkCalls
+    alive.heard({ age: 0, words: new Int32Array(0), bodies: 1, burning: 0, flowing: false, released: false, ms: 0, tried: 0, repaired: thing.id }, emptyTold)
+    assert.equal(loadCalls, loadsBeforeRepair, 'repairLook fast-paths already-loaded orig.hero without re-fetching')
+    assert.equal(forkCalls, forksBeforeRepair + 2, 'repairLook synchronously forks fresh exterior + cockpit skins')
+    assert.equal(alive.heroStatus(thing).status, 'ready')
+    assert.ok(refits.length >= 2 && refits.at(-1) === extCells, 'repairLook restores original exterior cells')
+    assert.equal(heroPiece.hero.partMask, undefined, 'repairLook clears heroPartMask on the primary hero binding')
+    assert.equal(heroPiece.hero.planes?.length ?? 0, 0, 'repairLook clears heroPlanes on the primary hero binding')
+    alive.forget()
+  } finally {
+    globalThis.document = prevDoc
+    globalThis.window = prevWin
+    globalThis.matchMedia = prevMatch
+    globalThis.addEventListener = prevAdd
+  }
+})
+
+test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, warmReady precompiles cap/mirrored/detailAtlas, and crash-field budgets 1 car/frame with texture reuse (#929)', async () => {
+  const prevGpuDefs = {
+    GPUShaderStage: globalThis.GPUShaderStage,
+    GPUBufferUsage: globalThis.GPUBufferUsage,
+    GPUTextureUsage: globalThis.GPUTextureUsage,
+    GPUColorWrite: globalThis.GPUColorWrite,
+  }
+  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128 }
+  globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+  globalThis.GPUColorWrite = { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 }
+  try {
+    const texCreated = []
+    const texWrites = []
+    const texDestroyed = []
+    const precompiledLabels = []
+    const mockDevice = {
+      limits: { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 },
+      lost: new Promise(() => {}),
+      pushErrorScope() {},
+      popErrorScope: async () => null,
+      createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createSampler: () => ({}),
+      createBindGroup: () => ({}),
+      createBuffer: ({ size }) => ({ size, destroy() {} }),
+      createTexture: (desc) => {
+        const tex = { label: desc.label, size: desc.size, format: desc.format, destroyed: false, createView: () => ({}), destroy() { tex.destroyed = true; texDestroyed.push(tex) } }
+        texCreated.push(tex)
+        return tex
+      },
+      createRenderPipeline: (desc) => ({ label: desc.label }),
+      createRenderPipelineAsync: async (desc) => { precompiledLabels.push(desc.label); return { label: desc.label } },
+      queue: {
+        writeBuffer() {},
+        writeTexture(dst) { texWrites.push(dst.texture) },
+        onSubmittedWorkDone: () => Promise.resolve(),
+      },
+    }
+
+    const hmsA = packHeroMesh(mesh)
+    const shaA = createHash('sha256').update(hmsA).digest('hex')
+    const hmsB = packHeroMesh({ ...mesh, tags: Uint8Array.of(6, 0, 5, 10, 6, 0, 5, 10, 6, 0, 5, 10) })
+    const shaB = createHash('sha256').update(hmsB).digest('hex')
+    const hmsC = packHeroMesh({ ...mesh, tags: Uint8Array.of(6, 0, 5, 0, 6, 0, 5, 0, 6, 0, 5, 0), ranges: Uint32Array.of(0, 3, 6, 5) })
+    const shaC = createHash('sha256').update(hmsC).digest('hex')
+    const payloads = new Map([[`/a.hms`, hmsA.buffer.slice(hmsA.byteOffset, hmsA.byteOffset + hmsA.byteLength)], [`/b.hms`, hmsB.buffer.slice(hmsB.byteOffset, hmsB.byteOffset + hmsB.byteLength)], [`/c.hms`, hmsC.buffer.slice(hmsC.byteOffset, hmsC.byteOffset + hmsC.byteLength)]])
+    const mockFetch = async (url) => {
+      const buf = payloads.get(url)
+      if (!buf) return new Response(null, { status: 404 })
+      return { ok: true, status: 200, arrayBuffer: async () => buf }
+    }
+
+    const size = [4, 4, 4]
+    const kinds = new Uint16Array(64).fill(0x010c)
+    const baseline = { size, kinds }
+    assert.equal(heroBaselineOccupancy(baseline), heroBaselineOccupancy({ size, kinds }), 'occupancy array is cached per baseline.kinds')
+
+    const renderer = await createHeroRenderer(mockDevice, mockFetch, 'rgba16float')
+    const [extSkin, subSkin, lod1Skin] = await Promise.all([
+      renderer.loadSkin('car:ext', 1, { descriptor: { version: 1, url: '/a.hms', sha256: shaA, byteLength: hmsA.byteLength }, baseline }),
+      renderer.loadSkin('car:sub', 1, { descriptor: { version: 1, url: '/b.hms', sha256: shaB, byteLength: hmsB.byteLength }, baseline }),
+      renderer.loadSkin('car:lod1', 1, { descriptor: { version: 1, url: '/c.hms', sha256: shaC, byteLength: hmsC.byteLength }, baseline }),
+    ])
+
+    // Verify warmReady precompiled detailAtlas=true, mirrored=true, and cap=true variants asynchronously.
+    assert.ok(precompiledLabels.some((l) => l.includes('/false/false/beauty/true/0/true')), 'warmReady precompiles detailAtlas=true')
+    assert.ok(precompiledLabels.some((l) => l.includes('/true/false/beauty/true/0/false')), 'warmReady precompiles mirrored=true')
+    assert.ok(precompiledLabels.some((l) => l.includes('/false/true/beauty/true/0/false')), 'warmReady precompiles cap=true')
+
+    const baselineTextures = texCreated.filter((t) => t.label === 'hero-r8uint' && t.size[0] === 4)
+    assert.equal(baselineTextures.length, 1, 'shared baseline creates exactly 1 hero-r8uint 3D texture across exterior, sub-mesh, and lod1')
+    assert.equal(heroBaselineTextureCount(mockDevice), 1)
+    extSkin.release()
+    assert.equal(heroBaselineTextureCount(mockDevice), 1, 'shared hero-r8uint survives until all skins release')
+    assert.equal(baselineTextures[0].destroyed, false)
+    subSkin.release()
+    lod1Skin.release()
+    assert.equal(heroBaselineTextureCount(mockDevice), 0, 'last skin release frees shared hero-r8uint texture')
+    assert.equal(baselineTextures[0].destroyed, true)
+
+    // Crash-field rebuild budget (1 car/frame, prioritizing nearest to view.eye) + texture reuse on matching dims.
+    const skinNear = await renderer.loadSkin('near', 1, { descriptor: { version: 1, url: '/a.hms', sha256: shaA, byteLength: hmsA.byteLength }, baseline })
+    const skinFar = await renderer.loadSkin('far', 1, { descriptor: { version: 1, url: '/b.hms', sha256: shaB, byteLength: hmsB.byteLength }, baseline })
+    const tracker = new VehicleDeformation()
+    const bodyNear = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [40, 20, 20] }, front: 0 }
+    const bodyFar = { pos: [100, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [40, 20, 20] }, front: 0 }
+    const cabinBox = { min: [12, 6, 4], max: [26, 16, 16] }
+    const deformNear = tracker.recordImpact(1, bodyNear, [39, 10, 10], [1, 0, 0], 120, 4000, cabinBox)
+    const deformFar = tracker.recordImpact(2, bodyFar, [139, 10, 10], [1, 0, 0], 120, 4000, cabinBox)
+    const dummy = {}
+    const view = {
+      vp: new Float32Array(16), eye: [0, 0, 0], sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1],
+      ambient: [0.2, 0.2, 0.2, 1], tubeAnchor: [0, 0, 0], tubeLights: dummy, knobs: dummy,
+    }
+    const target = { width: 64, height: 64, format: 'rgba16float' }
+    const temporal = { ndcJitter: [0, 0], writeVelocity: false, main: true }
+    const matAt = (x) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1]
+
+    // Frame 1: far car is first in list, near car is second -> near car gets the 1-car budget first!
+    const f1 = renderer.prepare(view, target, temporal, [
+      { skin: skinFar, worldMat: matAt(100), deform: deformFar },
+      { skin: skinNear, worldMat: matAt(2), deform: deformNear },
+    ])
+    f1.discard()
+    const crashTexAfterF1 = texCreated.filter((t) => t.label === 'hero-crash-field')
+    assert.equal(crashTexAfterF1.length, 1, 'Frame 1 builds at most 1 crash-field texture')
+
+    // Frame 2: second dirty car builds on the next frame.
+    const f2 = renderer.prepare(view, target, temporal, [
+      { skin: skinFar, worldMat: matAt(100), deform: deformFar },
+      { skin: skinNear, worldMat: matAt(2), deform: deformNear },
+    ])
+    f2.discard()
+    const crashTexAfterF2 = texCreated.filter((t) => t.label === 'hero-crash-field')
+    assert.equal(crashTexAfterF2.length, 2, 'Frame 2 builds the remaining dirty car crash-field texture')
+
+    // Frame 3: dent near car again (revision++): must reuse existing 3D texture via writeTexture, not allocate a 3rd!
+    const writesBeforeDent2 = texWrites.filter((t) => t === crashTexAfterF1[0]).length
+    tracker.recordImpact(1, bodyNear, [38, 10, 10], [1, 0, 0], 130, 4200, cabinBox)
+    const f3 = renderer.prepare(view, target, temporal, [
+      { skin: skinFar, worldMat: matAt(100), deform: deformFar },
+      { skin: skinNear, worldMat: matAt(2), deform: deformNear },
+    ])
+    f3.discard()
+    assert.equal(texCreated.filter((t) => t.label === 'hero-crash-field').length, 2, 'subsequent dent reuses existing rgba16float crash-field texture')
+    assert.equal(texWrites.filter((t) => t === crashTexAfterF1[0]).length, writesBeforeDent2 + 1, 'reused texture updated via queue.writeTexture')
+    assert.equal(crashTexAfterF1[0].destroyed, false)
+
+    renderer.destroy()
+  } finally {
+    globalThis.GPUShaderStage = prevGpuDefs.GPUShaderStage
+    globalThis.GPUBufferUsage = prevGpuDefs.GPUBufferUsage
+    globalThis.GPUTextureUsage = prevGpuDefs.GPUTextureUsage
+    globalThis.GPUColorWrite = prevGpuDefs.GPUColorWrite
+  }
+})
+
+test('pieces bentMeshStale skips bent.mesh rebuilds when piece.hero is active (#929)', () => {
+  const hero = { skin: {}, original: {}, front: 0, planes: [] }
+  const d1 = { revision: 1, dentCount: 1 }
+  const d2 = { revision: 2, dentCount: 2 }
+  assert.equal(bentMeshStale({ hero, nose: undefined, state: undefined, revision: undefined }, hero, d1, undefined), false, 'active hero ignores initial dent state transition')
+  assert.equal(bentMeshStale({ hero, nose: undefined, state: d1, revision: 1 }, hero, d2, undefined), false, 'active hero ignores subsequent dent revision increments')
+  assert.equal(bentMeshStale({ hero, nose: undefined, state: d1, revision: 1 }, undefined, d1, undefined), true, 'switching to voxel fallback rebuilds bent.mesh')
+  assert.equal(bentMeshStale({ hero: undefined, nose: undefined, state: d1, revision: 1 }, undefined, d1, undefined), false)
+  assert.equal(bentMeshStale({ hero: undefined, nose: undefined, state: d1, revision: 1 }, undefined, d2, undefined), true, 'voxel fallback rebuilds on revision change')
+})
+
+test('garages standing keeps 56-cell cars clear of rear tool chests and summon spawns high before wheel-rest place (#929)', async () => {
+  const bay70 = {
+    site: { id: 'test', name: 'Test', street: 'St', x: 100, z: 200, nx: -1, nz: 0, widthM: 6 },
+    fit: { widthM: 5.4, heightM: 3.6, depthM: 7.0, floorYCells: 400, doorX: 100, doorZ: 200, doorLocalX: 2.7, nx: -1, nz: 0, compact: false },
+    door: { left: 6, right: 48, high: 31 },
+    lane: 27,
+    box: [1000, 396, 1970, 1075, 437, 2030],
+  }
+  const s70 = garageStanding(bay70, 28)
+  const lz70 = s70.x - 1000
+  assert.ok(lz70 + 28 < 70 - 7, `56-cell car rear (${lz70 + 28}) stays clear of tool chests at D - 7 (${70 - 7}) in 7m bay`)
+  assert.ok(lz70 - 28 >= 2, `56-cell car front (${lz70 - 28}) stays inside bay door`)
+  assert.ok(inBay(bay70, [s70.x, 406, s70.z]), 'standing spot remains inside bay')
+
+  const bay100 = { ...bay70, fit: { ...bay70.fit, depthM: 10.0 } }
+  const s100 = garageStanding(bay100) // default halfLength = 28 covers 56-cell polygon
+  const lz100 = s100.x - 1000
+  assert.ok(lz100 + 28 < 100 - 7, `default standing keeps 56-cell car rear (${lz100 + 28}) clear of D - 7 (${100 - 7})`)
+
+  // Verify summon.ts remake spawns at SKY (spot.y + 3000), suppresses dismount on vanish(old), and places at wheel-rest clearance above floorYCells + 1.
+  const calls = []
+  const oldCar = { id: 10, alive: true, motor: { front: 0, feet: [] }, size: [56, 16, 22], low: [0, 0, 0], cells: new Int32Array(0), name: 'polygon', controls: 'drive' }
+  const fakeAlive = {
+    things: [oldCar],
+    riding: oldCar,
+    async spawn(making) {
+      calls.push({ op: 'spawn', low: making.low })
+      return { ...making, id: 11, alive: true }
+    },
+    where: () => ({ at: [1033, 405, 2000], rot: [0, 0, 0, 1], front: [1, 0, 0], com: [28, 6.5, 11] }),
+    place(thing, at, rot) { calls.push({ op: 'place', id: thing.id, at, rot }) },
+    vanish(thing, opts) { calls.push({ op: 'vanish', id: thing.id, opts }) },
+    mount(thing) { calls.push({ op: 'mount', id: thing?.id ?? null }) },
+  }
+  const fleetData = {
+    name: 'polygon',
+    size: [56, 16, 22],
+    cells: new Int32Array(56 * 16 * 22),
+    controls: 'drive',
+    motor: {
+      front: 0, grip: 1.2, power: 140, top: 500, steer: 0.6, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 400,
+      feet: [
+        { at: [12, 3.0, 2], reach: 6.0, steers: false, drives: true },
+        { at: [12, 3.0, 20], reach: 6.0, steers: false, drives: true },
+        { at: [44, 3.0, 2], reach: 6.0, steers: true, drives: false },
+        { at: [44, 3.0, 20], reach: 6.0, steers: true, drives: false },
+      ],
+    },
+  }
+  const summon = createCarSummon({
+    land: { ground_at: () => 400, feet_at: () => 400, top_at: () => 7, world_kind: () => 0 },
+    alive: fakeAlive,
+    hud: { notice() {} },
+    origin: () => ({ x: 1000, z: 2000, yaw: 0 }),
+    street: () => null,
+    loadFleetCar: async () => fleetData,
+  })
+  const remade = await summon.remake({ model: 'polygon', coat: 0 }, s70, oldCar)
+  assert.ok(remade?.alive)
+  const vanishCall = calls.find((c) => c.op === 'vanish')
+  assert.deepEqual(vanishCall?.opts, { suppressDismount: true }, 'remake vanishes ridden car with suppressDismount')
+  const spawnCall = calls.find((c) => c.op === 'spawn')
+  assert.equal(spawnCall?.low[1], s70.y + 3000, 'deliver spawns at spot.y + 3000 (SKY) clear of bay walls')
+  const placeCall = calls.find((c) => c.op === 'place')
+  // ride = 0.6 * 6.0 - 3.0 = 0.6; floor top = 400 + 1; comY = 6.5 -> placed y = 408.1
+  assert.ok(Math.abs(placeCall.at[1] - (400 + 1 + 6.5 + 0.6)) < 1e-6, `place sets wheel-rest clearance above floorYCells + 1 (got ${placeCall.at[1]})`)
+})
+
+test('decodeSurfaceMask downscales 2048x2048 masks during createImageBitmap on phone tier (#929)', async () => {
+  const prevCreateBitmap = globalThis.createImageBitmap
+  const prevOffscreen = globalThis.OffscreenCanvas
+  const prevTier = setHeroSurfaceMaskTier(true)
+  try {
+    const bitmapCalls = []
+    globalThis.createImageBitmap = async (_blob, opts) => {
+      bitmapCalls.push(opts)
+      const w = opts?.resizeWidth ?? 2048
+      const h = opts?.resizeHeight ?? 2048
+      return { width: w, height: h, close() {} }
+    }
+    globalThis.OffscreenCanvas = class {
+      constructor(w, h) { this.width = w; this.height = h }
+      getContext() {
+        const w = this.width, h = this.height
+        return {
+          drawImage() {},
+          getImageData: () => ({ data: new Uint8ClampedArray(w * h * 4).fill(255) }),
+        }
+      }
+    }
+    const decoded = await decodeSurfaceMask(new ArrayBuffer(64), 2048)
+    assert.equal(bitmapCalls.length, 1)
+    assert.deepEqual(bitmapCalls[0], { premultiplyAlpha: 'none', colorSpaceConversion: 'none', resizeWidth: PHONE_SURFACE_MASK_SIDE, resizeHeight: PHONE_SURFACE_MASK_SIDE, resizeQuality: 'medium' })
+    assert.equal(decoded.byteLength, PHONE_SURFACE_MASK_SIDE * PHONE_SURFACE_MASK_SIDE * 4)
+  } finally {
+    setHeroSurfaceMaskTier(prevTier > 0 && prevTier <= PHONE_SURFACE_MASK_SIDE)
+    globalThis.createImageBitmap = prevCreateBitmap
+    globalThis.OffscreenCanvas = prevOffscreen
+  }
 })
