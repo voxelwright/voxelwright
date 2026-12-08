@@ -489,9 +489,12 @@ interface Asset {
   readonly index: GPUBuffer
   readonly chart: GPUBuffer
   readonly atlas: GPUTexture
+  atlasView?: GPUTextureView
   readonly surfaceMask: GPUTexture | null
+  surfaceMaskView?: GPUTextureView
   readonly backing: Uint8Array<ArrayBuffer>
   readonly baseline: GPUTexture
+  baselineView?: GPUTextureView
   readonly releaseBaseline?: () => void
   readonly bytes: HeroArchetypeBytes
 }
@@ -3615,15 +3618,17 @@ interface Lineage {
   readonly originId: HeroSkin['id']
   readonly asset: Asset
   readonly heat: HeroHeat
-  heatTexture?: { revision: number; gpu: Held<GPUTexture> }
+  heatTexture?: { revision: number; gpu: Held<GPUTexture>; view: GPUTextureView }
 }
 interface SkinState {
   readonly skin: HeroSkin
   readonly lineage: Held<Lineage>
   /** Keep just the old pose key. The parent may release its own GPU resources on split. */
   readonly parent?: HeroSkin
-  live?: { readonly grid: HeroCrop; readonly revision: number; readonly gpu: Held<GPUTexture> }
+  live?: { readonly grid: HeroCrop; readonly revision: number; readonly gpu: Held<GPUTexture>; readonly view: GPUTextureView }
   cap?: { readonly key: string; readonly gpu: Held<GPUBuffer> | null }
+  /** Cached per-slot `objectGroup` keyed by `slot.instances` buffer + bound views to avoid per-frame `createBindGroup`. */
+  objGroups?: WeakMap<GPUBuffer, { occ: GPUTextureView; heat: GPUTextureView; crash: GPUTextureView; group: GPUBindGroup }>
 }
 interface Draw {
   readonly asset: Asset
@@ -3638,6 +3643,20 @@ interface Draw {
 interface Slot {
   readonly view: GPUBuffer
   readonly instances: GPUBuffer
+  viewGroup?: {
+    readonly tubeLights: GPUBuffer
+    readonly knobs: GPUBuffer
+    readonly globals: GPUBuffer
+    readonly sunMap: GPUTextureView
+    readonly localLights: GPUBuffer
+    readonly skyView: GPUTextureView
+    readonly skySampler: GPUSampler
+    readonly skySh: GPUBuffer
+    readonly detailAtlas: GPUTextureView
+    readonly envTex: GPUTextureView
+    readonly envSampler: GPUSampler
+    readonly group: GPUBindGroup
+  }
 }
 
 export interface HeroFrame {
@@ -3737,7 +3756,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   const dummyCrash = device.createTexture({ label: 'hero-no-crash', size: [1,1,1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
   const dummyCrashView = dummyCrash.createView()
   const crashSampler = device.createSampler({ label: 'hero-crash', minFilter: 'linear', magFilter: 'linear' })
-  interface CrashEntry { readonly revision: number; readonly settings: number; readonly gpu: Held<GPUTexture> | null; readonly dims: readonly [number, number, number] | null; readonly texel: number
+  interface CrashEntry { readonly revision: number; readonly settings: number; readonly gpu: Held<GPUTexture> | null; readonly view: GPUTextureView | null; readonly dims: readonly [number, number, number] | null; readonly texel: number
     /** The rig read from the same grid (`CRASH_RIG_OUT_FLOATS`), in the field's cells, shared by every skin of the car. */
     readonly rig: Float32Array<ArrayBuffer> | null
     /** A rig input was given to this build (asked once: a refused field or a core with no rig is not asked again). */
@@ -3757,6 +3776,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       const rigIn = crashRigInput(rig, entry?.rigIn)
       const built = buildCrashField(state,crashSettings().halfRes,rigIn)
       let gpu: Held<GPUTexture> | null = null
+      let view: GPUTextureView | null = null
       let dims: readonly [number, number, number] | null = null
       if (built) {
         dims = [built.dims[0], built.dims[1], built.dims[2]]
@@ -3764,10 +3784,12 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           && entry.dims[0] === dims[0] && entry.dims[1] === dims[1] && entry.dims[2] === dims[2]
         if (canReuse) {
           gpu = entry!.gpu
+          view = entry!.view
         } else {
           const texture = device.createTexture({ label: 'hero-crash-field', size: built.dims, dimension: '3d', format: 'rgba16float',
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
           gpu = hold(texture,t => t.destroy())
+          view = texture.createView()
           entry?.gpu?.release()
         }
         // `built.view` lives in the core's memory: upload before anything else calls the core.
@@ -3775,7 +3797,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       } else {
         entry?.gpu?.release()
       }
-      entry = { revision: state.revision, settings: settingsRevision, gpu, dims, texel: built?.texel ?? 0, rig: built?.rig ?? null,
+      entry = { revision: state.revision, settings: settingsRevision, gpu, view, dims, texel: built?.texel ?? 0, rig: built?.rig ?? null,
         rigAsked: !!rigIn, rigIn, used: crashFrame }
       crashGrids.set(state,entry)
     }
@@ -3837,50 +3859,137 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     pipes.set(key,pipeline)
     return pipeline
   }
-  // Pre-compile the main scene-lighting pipeline variants asynchronously off the GPU queue (including detailAtlas,
-  // mirrored reflection, and cleave cap variants) so first crash/cleave or reflection never triggers a sync freeze.
-  const warmReady: Promise<void> = warmFormat && typeof device.createRenderPipelineAsync === 'function'
-    ? (async () => {
-      const variants: readonly (readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean])[] = [
-        ...([false, true] as const).flatMap((detailAtlas) => [
-          ['colour', warmFormat, false, false, 0, detailAtlas] as const,
-          ['colour', warmFormat, false, false, 1, detailAtlas] as const,
-          ['colour', warmFormat, false, false, 2, detailAtlas] as const,
-          ['colourVel', warmFormat, false, false, 0, detailAtlas] as const,
-          ['colourVel', warmFormat, false, false, 1, detailAtlas] as const,
-          ['colourVel', warmFormat, false, false, 2, detailAtlas] as const,
-          ['aux', VIS_NORMAL_FORMAT, false, false, 0, detailAtlas] as const,
-          ['colour', warmFormat, true, false, 0, detailAtlas] as const,
-          ['colour', warmFormat, true, false, 1, detailAtlas] as const,
-          ['colour', warmFormat, true, false, 2, detailAtlas] as const,
-        ]),
-        ['colour', warmFormat, false, true, 0, false],
+  // Pre-compile scene-lighting pipeline variants sequentially (max 1 in-flight, paced across rAF + delay in browsers)
+  // instead of dumping 24 `createRenderPipelineAsync` calls into `Promise.all`, which starved WebKit's serial Metal
+  // work queue for 7-8 seconds on iPhone when the first hero car loaded (#903).
+  // Core beauty + glass + aux variants compile first; `loadSkin` awaits only `warmCoreReady` in browsers so street
+  // cars appear immediately while secondary (`detailAtlas`, `cap`, `mirrored`) variants finish pacing in the background.
+  const inBrowser = typeof requestAnimationFrame === 'function'
+  const ua = typeof navigator !== 'undefined' ? (navigator.userAgent ?? '') : ''
+  const isWebKitBrowser = inBrowser && (/AppleWebKit/i.test(ua) && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(ua))
+  const warmDelayMs = isWebKitBrowser ? 50 : inBrowser ? 16 : 0
+  const yieldWarm = (): Promise<void> => new Promise<void>((resolve) => {
+    if (!inBrowser) { resolve(); return }
+    requestAnimationFrame(() => {
+      if (warmDelayMs > 0) setTimeout(resolve, warmDelayMs)
+      else resolve()
+    })
+  })
+  const compileVariant = async ([kind, format, mirrored, cap, side, detailAtlas]: readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean]) => {
+    if (dead) return
+    const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, 'beauty', true, side, detailAtlas)
+    if (pipes.has(key)) return
+    try {
+      const compiled = await device.createRenderPipelineAsync(desc)
+      if (!dead && !pipes.has(key)) pipes.set(key, compiled)
+    } catch {
+      // Ignore prewarm failures; synchronous fallback in `pipe()` handles unsupported/mocked variants.
+    }
+  }
+  const coreVariants: readonly (readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean])[] = warmFormat
+    ? [
+        ['colourVel', warmFormat, false, false, 0, false],
+        ['colourVel', warmFormat, false, false, 1, false],
+        ['colourVel', warmFormat, false, false, 2, false],
+        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false],
+        ['colour', warmFormat, false, false, 0, false],
+      ]
+    : []
+  const secondaryVariants: readonly (readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean])[] = warmFormat
+    ? [
+        ['colour', warmFormat, false, false, 1, false],
+        ['colour', warmFormat, false, false, 2, false],
+        ['colourVel', warmFormat, false, false, 0, true],
+        ['colourVel', warmFormat, false, false, 1, true],
+        ['colourVel', warmFormat, false, false, 2, true],
+        ['aux', VIS_NORMAL_FORMAT, false, false, 0, true],
+        ['colour', warmFormat, false, false, 0, true],
+        ['colour', warmFormat, false, false, 1, true],
+        ['colour', warmFormat, false, false, 2, true],
         ['colourVel', warmFormat, false, true, 0, false],
+        ['colour', warmFormat, false, true, 0, false],
         ['aux', VIS_NORMAL_FORMAT, false, true, 0, false],
+        ['colour', warmFormat, true, false, 0, false],
+        ['colour', warmFormat, true, false, 1, false],
+        ['colour', warmFormat, true, false, 2, false],
+        ['colour', warmFormat, true, false, 0, true],
+        ['colour', warmFormat, true, false, 1, true],
+        ['colour', warmFormat, true, false, 2, true],
         ['colour', warmFormat, true, true, 0, false],
       ]
-      await Promise.all(variants.map(async ([kind, format, mirrored, cap, side, detailAtlas]) => {
-        if (dead) return
-        const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, 'beauty', true, side, detailAtlas)
-        if (pipes.has(key)) return
-        try {
-          const compiled = await device.createRenderPipelineAsync(desc)
-          if (!dead && !pipes.has(key)) pipes.set(key, compiled)
-        } catch {
-          // Ignore prewarm failures; synchronous fallback in `pipe()` handles unsupported/mocked variants.
+    : []
+  let warmCoreReady: Promise<void> = Promise.resolve()
+  let warmReady: Promise<void> = Promise.resolve()
+  if (warmFormat && typeof device.createRenderPipelineAsync === 'function') {
+    let resolveCore!: () => void
+    warmCoreReady = new Promise<void>((r) => { resolveCore = r })
+    warmReady = (async () => {
+      try {
+        for (let i = 0; i < coreVariants.length; i++) {
+          if (dead) return
+          await compileVariant(coreVariants[i])
+          if (inBrowser && i + 1 < coreVariants.length && !dead) await yieldWarm()
         }
-      }))
+      } finally {
+        resolveCore()
+      }
+      for (let i = 0; i < secondaryVariants.length; i++) {
+        if (dead) return
+        if (inBrowser) await yieldWarm()
+        if (dead) return
+        await compileVariant(secondaryVariants[i])
+      }
     })()
-    : Promise.resolve()
-  function assetGroup(asset: Asset, scene: GPUTextureView) {
-    return device.createBindGroup({ layout: assetLayout, entries: [
-      { binding: 0, resource: asset.atlas.createView() }, { binding: 1, resource: sampler },
-      { binding: 2, resource: scene }, { binding: 3, resource: asset.baseline.createView() },
-      // No mask (sub-meshes, the LOD1, older bakes, a failed load, or switched off): the shared zero texel, whose
-      // alpha keeps the coarse layers. Frames build their groups afresh, so the switch shows on the next one.
-      { binding: 4, resource: (surfaceMaskOn ? asset.surfaceMask?.createView() : undefined) ?? dummyDetailView },
-    ] })
   }
+  const warmGate = inBrowser ? warmCoreReady : warmReady
+  // Persistent per-asset bind-group cache (keyed by scene texture view + current `surfaceMaskOn` flag)
+  // so steady-state hero draws avoid per-frame `createView()` + `createBindGroup()` churn.
+  const cachedAssetGroups = new WeakMap<Asset, { maskOn: boolean; byScene: WeakMap<GPUTextureView, GPUBindGroup> }>()
+  function assetGroup(asset: Asset, scene: GPUTextureView) {
+    let rec = cachedAssetGroups.get(asset)
+    if (!rec || rec.maskOn !== surfaceMaskOn) {
+      rec = { maskOn: surfaceMaskOn, byScene: new WeakMap() }
+      cachedAssetGroups.set(asset, rec)
+    }
+    let group = rec.byScene.get(scene)
+    if (group) return group
+    const atlasView = (asset.atlasView ??= asset.atlas.createView())
+    const baselineView = (asset.baselineView ??= asset.baseline.createView())
+    const maskView = surfaceMaskOn && asset.surfaceMask ? (asset.surfaceMaskView ??= asset.surfaceMask.createView()) : dummyDetailView
+    group = device.createBindGroup({ layout: assetLayout, entries: [
+      { binding: 0, resource: atlasView }, { binding: 1, resource: sampler },
+      { binding: 2, resource: scene }, { binding: 3, resource: baselineView },
+      // No mask (sub-meshes, the LOD1, older bakes, a failed load, or switched off): the shared zero texel, whose
+      // alpha keeps the coarse layers.
+      { binding: 4, resource: maskView },
+    ] })
+    rec.byScene.set(scene, group)
+    return group
+  }
+  function objectGroupFor(state: SkinState, slotBuf: GPUBuffer, occ: GPUTextureView, heat: GPUTextureView, crash: GPUTextureView): GPUBindGroup {
+    let map = state.objGroups
+    if (!map) { map = new WeakMap(); state.objGroups = map }
+    const cached = map.get(slotBuf)
+    if (cached && cached.occ === occ && cached.heat === heat && cached.crash === crash) return cached.group
+    const group = device.createBindGroup({ layout: objectLayout, entries: [
+      { binding: 0, resource: { buffer: slotBuf, size: HERO_INSTANCE_BYTES } },
+      { binding: 1, resource: occ },
+      { binding: 2, resource: heat },
+      { binding: 3, resource: crash },
+      { binding: 4, resource: crashSampler },
+    ] })
+    map.set(slotBuf, { occ, heat, crash, group })
+    return group
+  }
+  const viewWordsScratch = new Float32Array(HERO_VIEW_BYTES / 4)
+  let instWordsBuf = new ArrayBuffer(Math.max(1, stride))
+  let instWordsF32 = new Float32Array(instWordsBuf)
+  let instWordsI32 = new Int32Array(instWordsBuf)
+  let instWordsU32 = new Uint32Array(instWordsBuf)
+  const EMPTY_PLANES: readonly HeroPlane[] = []
+  const ZERO_V3_LOCAL: V3 = [0, 0, 0]
+  const ZERO_V4_LOCAL: V4 = [0, 0, 0, 0]
+  const ONE_V4_LOCAL: V4 = [1, 1, 1, 1]
 
   function dropSkin(state: SkinState) {
     if (skins.get(state.skin.id) !== state) return
@@ -3931,7 +4040,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       pending.get(id)?.release()
       pending.set(id,request)
       try {
-        const [asset] = await Promise.all([request.loaded, warmReady])
+        const [asset] = await Promise.all([request.loaded, warmGate])
         if (pending.get(id) !== request || dead) throw new Error('Hero skin generation superseded')
         if (asset.size.some((n,i) => n !== input.baseline.size[i])) throw new Error('Hero baseline extent differs for the same hash')
         const lineage = hold<Lineage>({ originId: id, asset, heat: new HeroHeat(asset.size) }, value => {
@@ -3975,7 +4084,6 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       const releases: (() => void)[] = []
       const poses = new Map<HeroSkin,Pose>()
       const draws: Draw[] = []
-      const sceneGroups = new Map<Asset, Map<GPUTextureView,GPUBindGroup>>()
       const paneCopies = new Map<HeroSkin,Map<number,GPUTextureView>>()
       let ended = false
       const release = () => {
@@ -3985,42 +4093,64 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
         else freeSlots.push(slot)
       }
       activeFrames.add(release)
-      const groupFor = (asset: Asset, scene: GPUTextureView) => {
-        let groups = sceneGroups.get(asset)
-        if (!groups) { groups = new Map(); sceneGroups.set(asset,groups) }
-        let group = groups.get(scene)
-        if (!group) { group = assetGroup(asset,scene); groups.set(scene,group) }
-        return group
-      }
-      const origin = view.origin ?? [0,0,0]
-      const viewWords = new Float32Array(HERO_VIEW_BYTES/4)
+      const groupFor = (asset: Asset, scene: GPUTextureView) => assetGroup(asset, scene)
+      const origin = view.origin ?? ZERO_V3_LOCAL
+      const viewWords = viewWordsScratch
       viewWords.set(view.vp,0)
       viewWords.set(temporal.prevVP ?? view.vp,16)
-      viewWords.set([...temporal.ndcJitter,target.width,target.height],32)
-      viewWords.set([...view.eye,view.sky?.blend ?? 0],36)
-      viewWords.set(view.sun,40)
-      viewWords.set(view.sunColour,44)
-      viewWords.set(view.ambient,48)
-      viewWords.set([...view.tubeAnchor, view.clipBelowY ?? -1e9],52)
-      viewWords.set(view.sky ? [...view.sky.sun,view.sky.exposure] : [1,0,0,0],56)
-      viewWords.set(view.envProbe
-        ? [view.envProbe.weight,view.envProbe.maxMip,view.envProbe.exposureScale ?? 1,view.envProbe.softboxGain ?? 1]
-        : [0,4,1,1],60)
-      viewWords.set([...(view.localLightOffset ?? [0,0,0]), view.lampPhases ?? patrolPulseMask(0)], 64)
+      viewWords[32] = temporal.ndcJitter[0]; viewWords[33] = temporal.ndcJitter[1]; viewWords[34] = target.width; viewWords[35] = target.height
+      viewWords[36] = view.eye[0]; viewWords[37] = view.eye[1]; viewWords[38] = view.eye[2]; viewWords[39] = view.sky?.blend ?? 0
+      viewWords[40] = view.sun[0]; viewWords[41] = view.sun[1]; viewWords[42] = view.sun[2]; viewWords[43] = view.sun[3]
+      viewWords[44] = view.sunColour[0]; viewWords[45] = view.sunColour[1]; viewWords[46] = view.sunColour[2]; viewWords[47] = view.sunColour[3]
+      viewWords[48] = view.ambient[0]; viewWords[49] = view.ambient[1]; viewWords[50] = view.ambient[2]; viewWords[51] = view.ambient[3]
+      viewWords[52] = view.tubeAnchor[0]; viewWords[53] = view.tubeAnchor[1]; viewWords[54] = view.tubeAnchor[2]; viewWords[55] = view.clipBelowY ?? -1e9
+      if (view.sky) {
+        viewWords[56] = view.sky.sun[0]; viewWords[57] = view.sky.sun[1]; viewWords[58] = view.sky.sun[2]; viewWords[59] = view.sky.exposure
+      } else {
+        viewWords[56] = 1; viewWords[57] = 0; viewWords[58] = 0; viewWords[59] = 0
+      }
+      if (view.envProbe) {
+        viewWords[60] = view.envProbe.weight; viewWords[61] = view.envProbe.maxMip; viewWords[62] = view.envProbe.exposureScale ?? 1; viewWords[63] = view.envProbe.softboxGain ?? 1
+      } else {
+        viewWords[60] = 0; viewWords[61] = 4; viewWords[62] = 1; viewWords[63] = 1
+      }
+      const llo = view.localLightOffset ?? ZERO_V3_LOCAL
+      viewWords[64] = llo[0]; viewWords[65] = llo[1]; viewWords[66] = llo[2]; viewWords[67] = view.lampPhases ?? patrolPulseMask(0)
       device.queue.writeBuffer(slot.view,0,viewWords)
-      const viewGroup = device.createBindGroup({ layout: viewLayout, entries: [
-        { binding: 0, resource: { buffer: slot.view } }, { binding: 1, resource: { buffer: view.tubeLights } },
-        { binding: 2, resource: { buffer: view.knobs } },
-        { binding: 3, resource: { buffer: view.lighting?.globals ?? dummyGlobals } },
-        { binding: 4, resource: view.lighting && !view.lighting.reflected ? view.lighting.sunMap : dummySunView },
-        { binding: 5, resource: { buffer: view.lighting?.localLights ?? dummyLights } },
-        { binding: 6, resource: view.sky?.lut.skyView ?? dummySceneView },
-        { binding: 7, resource: view.sky?.lut.skyViewSampler ?? sampler },
-        { binding: 8, resource: { buffer: view.sky?.lut.shBuffer ?? dummySkySh } },
-        { binding: 9, resource: view.detailAtlas ?? dummyDetailView },
-        { binding: 10, resource: view.envProbe?.texture ?? dummyEnvProbeView },
-        { binding: 11, resource: view.envProbe?.sampler ?? sampler },
-      ] })
+      const vGlobals = view.lighting?.globals ?? dummyGlobals
+      const vSunMap = view.lighting && !view.lighting.reflected ? view.lighting.sunMap : dummySunView
+      const vLocalLights = view.lighting?.localLights ?? dummyLights
+      const vSkyView = view.sky?.lut.skyView ?? dummySceneView
+      const vSkySampler = view.sky?.lut.skyViewSampler ?? sampler
+      const vSkySh = view.sky?.lut.shBuffer ?? dummySkySh
+      const vDetailAtlas = view.detailAtlas ?? dummyDetailView
+      const vEnvTex = view.envProbe?.texture ?? dummyEnvProbeView
+      const vEnvSampler = view.envProbe?.sampler ?? sampler
+      let vg = slot.viewGroup
+      if (!vg || vg.tubeLights !== view.tubeLights || vg.knobs !== view.knobs || vg.globals !== vGlobals
+          || vg.sunMap !== vSunMap || vg.localLights !== vLocalLights || vg.skyView !== vSkyView
+          || vg.skySampler !== vSkySampler || vg.skySh !== vSkySh || vg.detailAtlas !== vDetailAtlas
+          || vg.envTex !== vEnvTex || vg.envSampler !== vEnvSampler) {
+        const group = device.createBindGroup({ layout: viewLayout, entries: [
+          { binding: 0, resource: { buffer: slot.view } }, { binding: 1, resource: { buffer: view.tubeLights } },
+          { binding: 2, resource: { buffer: view.knobs } },
+          { binding: 3, resource: { buffer: vGlobals } },
+          { binding: 4, resource: vSunMap },
+          { binding: 5, resource: { buffer: vLocalLights } },
+          { binding: 6, resource: vSkyView },
+          { binding: 7, resource: vSkySampler },
+          { binding: 8, resource: { buffer: vSkySh } },
+          { binding: 9, resource: vDetailAtlas },
+          { binding: 10, resource: vEnvTex },
+          { binding: 11, resource: vEnvSampler },
+        ] })
+        vg = slot.viewGroup = {
+          tubeLights: view.tubeLights, knobs: view.knobs, globals: vGlobals, sunMap: vSunMap,
+          localLights: vLocalLights, skyView: vSkyView, skySampler: vSkySampler, skySh: vSkySh,
+          detailAtlas: vDetailAtlas, envTex: vEnvTex, envSampler: vEnvSampler, group,
+        }
+      }
+      const viewGroup = vg.group
 
       crashFrame++
       if ((crashFrame & 63) === 0) forgetCrashGrids(false)
@@ -4037,7 +4167,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           if (!st || !(st.impactCount ?? 0)) continue
           const skinState = skins.get(inst.skin.id)
           if (!skinState || skinState.skin !== inst.skin) continue
-          const rig = crashRigLocalOf(skinState.lineage.value.asset.mesh, inst.deformOrigin ?? [0, 0, 0], inst.deformScale ?? 1)
+          const rig = crashRigLocalOf(skinState.lineage.value.asset.mesh, inst.deformOrigin ?? ZERO_V3_LOCAL, inst.deformScale ?? 1)
           const entry = crashGrids.get(st)
           if (entry && !crashGridStale(entry, st.revision, settingsRevision, rig)) continue
           const dx = inst.worldMat[12] - ex, dy = inst.worldMat[13] - ey, dz = inst.worldMat[14] - ez
@@ -4057,20 +4187,29 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
             if (inst.deform !== priorityCrashState) continue
             const skinState = skins.get(inst.skin.id)
             if (!skinState || skinState.skin !== inst.skin) continue
-            const rig = crashRigLocalOf(skinState.lineage.value.asset.mesh, inst.deformOrigin ?? [0, 0, 0], inst.deformScale ?? 1)
+            const rig = crashRigLocalOf(skinState.lineage.value.asset.mesh, inst.deformOrigin ?? ZERO_V3_LOCAL, inst.deformScale ?? 1)
             if (rig) { priorityCrashRig = rig; break }
           }
         }
       }
-      const words = new Float32Array(required/4)
-      const ints = new Int32Array(words.buffer)
-      const uints = new Uint32Array(words.buffer)
+      if (instWordsBuf.byteLength < required) {
+        instWordsBuf = new ArrayBuffer(required)
+        instWordsF32 = new Float32Array(instWordsBuf)
+        instWordsI32 = new Int32Array(instWordsBuf)
+        instWordsU32 = new Uint32Array(instWordsBuf)
+      }
+      const words = instWordsF32
+      const ints = instWordsI32
+      const uints = instWordsU32
+      words.fill(0, 0, required / 4)
       try {
-        for (const [j, instance] of instances.entries()) {
+        for (let j = 0; j < instances.length; j++) {
+          const instance = instances[j]
           const state = requireSkin(instance.skin)
           const lineage = state.lineage.value, { asset, heat } = lineage
           const { live } = instance
-          const allPlanes = normalizePlanes(instance.planes ?? [])
+          const rawPlanes = instance.planes
+          const allPlanes = rawPlanes && rawPlanes.length ? normalizePlanes(rawPlanes) : EMPTY_PLANES
           if (allPlanes.length > 4 && !live) throw new Error('More than four hero cuts require authoritative occupancy')
           const priorLive = state.live
           if (priorLive && !live) throw new Error('Repair a damaged hero with a fresh skin generation')
@@ -4089,11 +4228,11 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
               if (sameLayout && priorLive.gpu.exclusive) {
                 writeVolume(device,priorLive.gpu.value,live.size,live.kinds,
                   priorLive.revision+1 === live.revision ? dirty : undefined)
-                state.live = { grid: live, revision: live.revision, gpu: priorLive.gpu }
+                state.live = { grid: live, revision: live.revision, gpu: priorLive.gpu, view: priorLive.view }
               } else {
                 const texture = volume(device,live.size,'r8uint',live.kinds)
                 priorLive?.gpu.release()
-                state.live = { grid: live, revision: live.revision, gpu: hold(texture,t => t.destroy()) }
+                state.live = { grid: live, revision: live.revision, gpu: hold(texture,t => t.destroy()), view: texture.createView() }
               }
             }
           }
@@ -4101,16 +4240,20 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           if (field && heat.revision > 0 && lineage.heatTexture?.revision !== heat.revision) {
             const texture = volume(device,heat.size,'r8unorm',field)
             lineage.heatTexture?.gpu.release()
-            lineage.heatTexture = { revision: heat.revision, gpu: hold(texture,t => t.destroy()) }
+            lineage.heatTexture = { revision: heat.revision, gpu: hold(texture,t => t.destroy()), view: texture.createView() }
           }
-          const thick = capThickness(instance.sheetThickness)
-          const backWall = !!instance.ejected && (instance.hasEngineBay ?? asset.mesh.hasEngineBay)
-          const capKey = JSON.stringify([allPlanes,thick,backWall])
-          if (state.cap?.key !== capKey) {
-            const data = makeCaps(asset.mesh,allPlanes,thick,backWall)
-            const cap = data.length ? hold(uploadBuffer(device,'hero-cut-strip',data,GPUBufferUsage.VERTEX),b => b.destroy()) : null
-            state.cap?.gpu?.release()
-            state.cap = { key: capKey, gpu: cap }
+          if (allPlanes.length === 0) {
+            if (state.cap?.gpu) { state.cap.gpu.release(); state.cap = undefined }
+          } else {
+            const thick = capThickness(instance.sheetThickness)
+            const backWall = !!instance.ejected && (instance.hasEngineBay ?? asset.mesh.hasEngineBay)
+            const capKey = JSON.stringify([allPlanes,thick,backWall])
+            if (state.cap?.key !== capKey) {
+              const data = makeCaps(asset.mesh,allPlanes,thick,backWall)
+              const cap = data.length ? hold(uploadBuffer(device,'hero-cut-strip',data,GPUBufferUsage.VERTEX),b => b.destroy()) : null
+              state.cap?.gpu?.release()
+              state.cap = { key: capKey, gpu: cap }
+            }
           }
 
           const offset = j*stride
@@ -4120,28 +4263,36 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           const previous = temporal.prevVP && !temporal.cameraCut
             ? history.get(instance.skin) ?? (state.parent ? history.get(state.parent) : undefined)
             : undefined
-          const lamps = instance.lampMask ?? [0,0,0,0]
+          const lamps = instance.lampMask ?? ZERO_V4_LOCAL
           if (previous) {
             words.set(previous.world,base+16)
             const oldOrigin = temporal.previousOrigin ?? previous.origin
             for (let a = 0; a < 3; a++) words[base+28+a] += previous.origin[a]-oldOrigin[a]
             words.set(previous.deform,base+100)
           }
-          const planes = allPlanes.slice(-4)
-          for (const [k, plane] of planes.entries()) words.set(plane,base+32+k*4)
+          const planeCount = allPlanes.length > 4 ? 4 : allPlanes.length
+          const planeStart = allPlanes.length - planeCount
+          for (let k = 0; k < planeCount; k++) words.set(allPlanes[planeStart + k], base + 32 + k * 4)
           packRestDeform(instance.deform,words,base+48,instance.deformScale,instance.deformOrigin)
           const materialId = instance.paintMaterialId
           if (materialId !== undefined && (!Number.isInteger(materialId) || materialId < 0 || materialId >= OEM_MATERIALS.length)) {
             throw new RangeError('Hero paint material ID is outside the OEM catalog')
           }
-          const tint = instance.paintTint ?? [1,1,1,1]
+          const tint = instance.paintTint ?? ONE_V4_LOCAL
           const customColour = tint[0] !== 1 || tint[1] !== 1 || tint[2] !== 1
           const paintColour = materialId === undefined && !customColour ? ALPINE_WHITE : tint
-          words.set([paintColour[0],paintColour[1],paintColour[2],tint[3]],base+152)
-          words.set(lamps,base+156)
-          const status = previous ? (lamps.some((value,k) => value !== previous.lamps[k]) ? 2 : 1) : 0
-          words.set([status,instance.glassCrack ?? 0,instance.heatGain ?? 1,Number(instance.frontZ ?? ((instance.deform?.front ?? 0) >= 2))],base+160)
-          ints.set([...(live?.origin ?? [0,0,0]),planes.length],base+164)
+          words[base+152] = paintColour[0]; words[base+153] = paintColour[1]; words[base+154] = paintColour[2]; words[base+155] = tint[3]
+          words[base+156] = lamps[0]; words[base+157] = lamps[1]; words[base+158] = lamps[2]; words[base+159] = lamps[3]
+          const status = previous
+            ? (lamps[0] !== previous.lamps[0] || lamps[1] !== previous.lamps[1] || lamps[2] !== previous.lamps[2] || lamps[3] !== previous.lamps[3] ? 2 : 1)
+            : 0
+          words[base+160] = status; words[base+161] = instance.glassCrack ?? 0; words[base+162] = instance.heatGain ?? 1; words[base+163] = Number(instance.frontZ ?? ((instance.deform?.front ?? 0) >= 2))
+          if (live) {
+            ints[base+164] = live.origin[0]; ints[base+165] = live.origin[1]; ints[base+166] = live.origin[2]
+          } else {
+            ints[base+164] = 0; ints[base+165] = 0; ints[base+166] = 0
+          }
+          ints[base+167] = planeCount
           const mode = Number(!!live) | (Number(heat.revision > 0)<<1) | (Number(!!instance.ejected)<<2) | (Number(!!instance.frontNegative)<<3)
             | (materialId === undefined ? 0 : HAS_PAINT_MATERIAL | (materialId << PAINT_MATERIAL_SHIFT))
             | (customColour || materialId === undefined ? HAS_PAINT_TINT : 0)
@@ -4149,43 +4300,45 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
             | (instance.opaqueGlass ? OPAQUE_GLASS : 0)
             | (instance.wrecked ? WRECKED : 0)
             | (instance.strobes === false ? STROBES_OFF : 0)
-          uints.set([...(live?.size ?? empty),mode],base+168)
-          words.set(instance.crackCenter ?? [0,0,0,0],base+172)
+          const lsz = live?.size ?? empty
+          uints[base+168] = lsz[0]; uints[base+169] = lsz[1]; uints[base+170] = lsz[2]; uints[base+171] = mode
+          const cc = instance.crackCenter ?? ZERO_V4_LOCAL
+          words[base+172] = cc[0]; words[base+173] = cc[1]; words[base+174] = cc[2]; words[base+175] = cc[3]
           const partMask = instance.partMask ?? HERO_ALL_PARTS
           if (!Number.isInteger(partMask) || partMask < -0x80000000 || partMask > 0xffffffff) throw new RangeError('Hero part mask must be a 32-bit integer')
           const parts = packLivery(partMask, instance.livery, instance.liveryOn)
           parts[1] = (parts[1] | packLamps(instance.lamps)) >>> 0
-          uints.set(parts,base+176)
-          const deformOrigin = instance.deformOrigin ?? [0,0,0], deformScale = instance.deformScale ?? 1
+          uints[base+176] = parts[0]; uints[base+177] = parts[1]; uints[base+178] = parts[2]; uints[base+179] = parts[3]
+          const deformOrigin = instance.deformOrigin ?? ZERO_V3_LOCAL, deformScale = instance.deformScale ?? 1
           const localRig = crashRigLocalOf(asset.mesh, deformOrigin, deformScale)
           const allowCrashRebuild = instance.deform === priorityCrashState
           const crash = crashGridFor(instance.deform, allowCrashRebuild ? (priorityCrashRig ?? localRig) : localRig, allowCrashRebuild)
-          words.set([...deformOrigin,deformScale],base+180)
-          words.set([crash?.texel ?? 1,Number(!!crash?.gpu),Number(crashSettings().detail),0],base+184)
+          words[base+180] = deformOrigin[0]; words[base+181] = deformOrigin[1]; words[base+182] = deformOrigin[2]; words[base+183] = deformScale
+          words[base+184] = crash?.texel ?? 1; words[base+185] = Number(!!crash?.gpu); words[base+186] = Number(crashSettings().detail); words[base+187] = 0
           // Absent rig: every group, the hood and the seams read zero and the field bends every vertex as before.
           words.set(crash?.rig ?? CRASH_RIG_NONE,base+188)
           poses.set(instance.skin,{ world: words.slice(base,base+16), deform: words.slice(base+48,base+100),
-            origin: [...origin], lamps: [...lamps] })
+            origin: [origin[0], origin[1], origin[2]], lamps: [lamps[0], lamps[1], lamps[2], lamps[3]] })
 
-          const occupancy = live ? state.live?.gpu : undefined
-          const heatGpu = lineage.heatTexture?.gpu
+          const occupancy = live ? state.live : undefined
+          const heatEntry = lineage.heatTexture
           const cap = state.cap?.gpu
           releases.push(state.lineage.retain())
-          if (occupancy) releases.push(occupancy.retain())
-          if (heatGpu) releases.push(heatGpu.retain())
+          if (occupancy) releases.push(occupancy.gpu.retain())
+          if (heatEntry) releases.push(heatEntry.gpu.retain())
           if (crash?.gpu) releases.push(crash.gpu.retain())
           if (cap) releases.push(cap.retain())
-          const objectGroup = device.createBindGroup({ layout: objectLayout, entries: [
-            { binding: 0, resource: { buffer: slot.instances, size: HERO_INSTANCE_BYTES } },
-            { binding: 1, resource: occupancy?.value.createView() ?? dummyOccView },
-            { binding: 2, resource: heatGpu?.value.createView() ?? dummyHeatView },
-            { binding: 3, resource: crash?.gpu?.value.createView() ?? dummyCrashView },
-            { binding: 4, resource: crashSampler },
-          ] })
+          const objectGroup = objectGroupFor(
+            state,
+            slot.instances,
+            occupancy?.view ?? dummyOccView,
+            heatEntry?.view ?? dummyHeatView,
+            crash?.view ?? dummyCrashView,
+          )
           draws.push({ asset, skin: instance.skin, opaqueGroup: groupFor(asset,dummySceneView), glassGroup: groupFor(asset,target.opaqueScene ?? dummySceneView),
             objectGroup, offset, cap: cap?.value ?? null, opaqueGlass: !!instance.opaqueGlass })
         }
-        if (draws.length) device.queue.writeBuffer(slot.instances,0,words)
+        if (draws.length) device.queue.writeBuffer(slot.instances,0,words,0,required/4)
       } catch (error) {
         release()
         throw error

@@ -1381,6 +1381,11 @@ export interface Marcher {
   setEnvProbeSize(size: EnvProbeSize): Promise<EnvProbeSize | null>
   /** Starts asynchronous background compilation of deferred non-Frame-1 pipelines (idempotent). */
   warmSecondary(): void
+  /**
+   * Returns individual async warmup steps for deferred non-Frame-1 pipelines so callers can pace them
+   * one slice per rAF + delay on WebKit/phones instead of queuing 12+ Metal compiles at once (#903).
+   */
+  warmSecondarySteps(): readonly (() => Promise<void>)[]
 }
 
 export interface MarcherOptions {
@@ -4787,13 +4792,15 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         && lastDrawnShade.format === targetFormat
         && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)))
         && (
-          (!activeShade && !deferWarmThisFrame && (lastDrawnShade.useFastShade !== fastShadeOn || lastDrawnShade.useAutotile !== autotileOn))
+          !activeShade
           || (coldShadePending && lastDrawnShade.useFastShade === fastShadeOn && lastDrawnShade.useAutotile === autotileOn)
         )
       if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
         // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain and compile missing
-        // interactive variants asynchronously while reusing the last compatible pipeline so the thread never stalls (#431).
-        if (!activeShade) warmShadeWith(mirrors, useFog, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
+        // interactive variants asynchronously while reusing the last compatible pipeline so the thread never stalls (#431, #903).
+        if (!activeShade && !deferWarmThisFrame) {
+          warmShadeWith(mirrors, useFog, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
+        }
         activeShade = lastDrawnShade!.pipeline
         lastShadeWanted = false
         mirrors = lastDrawnShade!.mirrors
@@ -5562,6 +5569,72 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         if (!pending.length) break
         await Promise.allSettled(pending)
       }
+    },
+    warmSecondarySteps() {
+      if (secondaryWarmStarted) return []
+      secondaryWarmStarted = true
+      const wait = () => self.whenWarm()
+      if (!hasCompute) {
+        if (!mirrorsReady && !behind) {
+          return [async () => {
+            mirrorsStarted = true
+            warmShadeWith(true, false, false, under, false, () => { mirrorsReady = true }, format, false, false, false, false, false, false)
+            await wait()
+          }]
+        }
+        return []
+      }
+      const steps: (() => Promise<void>)[] = []
+      if (!podiumBoot) steps.push(async () => { ensureBeam(); await wait() })
+      steps.push(async () => { ensurePatchVel(); await wait() })
+      const targetGtao = gtaoWanted && !behind
+      const targetSplit = defaultSplitRefl(true)
+      if (targetGtao) steps.push(async () => { ensureGtaoSize(gtaoMax[0], gtaoMax[1]); await wait() })
+      if ((giOn || extGi || extRestir) && !behind) steps.push(async () => { ensureHalfGbuf(); await wait() })
+      if ((giOn || extGi) && !behind) steps.push(async () => { ensureVoxelizer(); await wait() })
+      if (splitReflOn && !behind) {
+        steps.push(async () => { ensureReflPipelines(); await wait() })
+        if (day < 0.35 || lightsNow() > 0 || screen.up > 0) {
+          steps.push(async () => { ensureReflNightPipelines(); await wait() })
+        }
+      }
+      steps.push(async () => {
+        const hasFar = farMap[3] > 0
+        warmVis(true, hasFar, under)
+        await wait()
+      })
+      steps.push(async () => {
+        const hasFar = farMap[3] > 0
+        if (hasFar) { warmVis(false, true, under); await wait() }
+      })
+      if (sparseVisOn && !under) {
+        steps.push(async () => { warmSparseVis(false, farMap[3] > 0, under); await wait() })
+        steps.push(async () => { warmSparseVis(true, farMap[3] > 0, under); await wait() })
+      }
+      if (!behind && !podiumBoot) {
+        steps.push(async () => {
+          mirrorsStarted = true
+          const wantNightNow = lightsNow() > 0 || screen.up > 0 || localLights.count > 0
+          // Warm the active lighting mode first so night boots never block behind a daytime shade compile.
+          warmShadeWith(true, false, wantNightNow, under, false, () => { mirrorsReady = true }, format, false, targetGtao, false, false, false, targetSplit)
+          await wait()
+        })
+        if (giOn) {
+          steps.push(async () => {
+            const wantNightNow = lightsNow() > 0 || screen.up > 0 || localLights.count > 0
+            warmShadeWith(true, false, wantNightNow, under, false, () => { mirrorsReady = true }, format, false, targetGtao, false, true, false, targetSplit)
+            await wait()
+          })
+        }
+        steps.push(async () => {
+          const wantNightNow = lightsNow() > 0 || screen.up > 0 || localLights.count > 0
+          if (wantNightNow) {
+            warmShadeWith(true, false, false, under, false, () => { mirrorsReady = true }, format, false, targetGtao, false, false, false, targetSplit)
+            await wait()
+          }
+        })
+      }
+      return steps
     },
     warmSecondary() {
       if (secondaryWarmStarted) return

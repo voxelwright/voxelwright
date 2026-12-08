@@ -1800,7 +1800,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   // Cached layout & visibility for the corner HUD minimap to avoid per-frame `getComputedStyle` / `clientWidth` reflows.
   let mmCssW = 0, mmCssH = 0, mmVisOk = false, mmLayoutAt = -1e9
   const invalidateMmLayout = () => { mmLayoutAt = -1e9 }
-  if (typeof ResizeObserver === 'function') {
+  const hasResizeObserver = typeof ResizeObserver === 'function'
+  if (hasResizeObserver) {
     const ro = new ResizeObserver((entries) => {
       const e = entries[0]
       if (!e) return
@@ -1812,7 +1813,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   }
   if (typeof addEventListener === 'function') addEventListener('resize', invalidateMmLayout, { passive: true })
   const readMmLayout = (docked: boolean, nowMs: number): { w: number; h: number; visible: boolean } => {
-    if (nowMs - mmLayoutAt >= 120 || (mmCssW < 10 && !mmRoot.hidden)) {
+    const refreshMs = hasResizeObserver && mmCssW >= 10 && mmCssH >= 10 ? 2000 : 120
+    if (nowMs - mmLayoutAt >= refreshMs || (mmCssW < 10 && !mmRoot.hidden)) {
       mmLayoutAt = nowMs
       mmCssW = mmRoot.clientWidth
       mmCssH = mmRoot.clientHeight
@@ -4347,7 +4349,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   }
 
   const renderDive = (state: MapDiveState) => {
-    if (!mmRoot.hidden) mmRoot.hidden = true
+    if (!mmRoot.hidden) { mmRoot.hidden = true; invalidateMmLayout() }
     if (!map || opts.paused()) return
     const gpuDpr = Math.min(1.5, devicePixelRatio || 1)
     const w = Math.round((wmStage.clientWidth || innerWidth) * gpuDpr)
@@ -4826,7 +4828,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         snapEntryCamera(entryTarget)
         pinDropAt = time
       }
-      if (opts.engaged()) mmRoot.hidden = false
+      if (opts.engaged()) { mmRoot.hidden = false; invalidateMmLayout() }
       // If a destination or multi-stop route was active before a map refresh, re-route on the new graph.
       if (waypoints.length > 0) recomputeWaypoints()
       else if (destination) setDestination(destination.x, destination.z, destination.name)

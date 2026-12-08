@@ -1783,6 +1783,8 @@ export function playHud(o: {
   let lastKitScan = -Infinity, wasRiding = false, wasDriving = false, wasShooter = false, wasReloadVis = false, kitPending = false, touchDecorated = false
   let lastHeldKey = ''
   let askEl: HTMLElement | null = null
+  let reloadEl: HTMLElement | null = null
+  let askVoxelEl: HTMLElement | null = null
   let aimMetAt = -Infinity
   let cuePos: [number, number] | null = null
   const place = (el: HTMLElement, x: number, y: number) => { el.style.translate = `${Math.round(x)}px ${Math.round(y)}px` }
@@ -1797,25 +1799,30 @@ export function playHud(o: {
     const now = performance.now(), touch = coarse.matches
     if (wandKey) wandKeyed()
     // Ensure Ask collapsed trigger voxel backing & dynamically mounted riding keys are adopted into slim.
-    // Scan immediately on state transitions or while a batched vehicle mount is draining; otherwise poll at ~6 Hz
-    // so steady-state traversal avoids per-frame querySelectorAll + offsetWidth layout reads.
+    // Scan immediately on state transitions or while a batched vehicle mount is draining; otherwise poll at ~0.7 Hz
+    // so steady-state traversal avoids frequent querySelectorAll + offsetWidth layout reads.
     if (o.ui.kit) {
       if (!askEl || !askEl.isConnected) askEl = document.getElementById('ask')
+      if (!reloadEl || !reloadEl.isConnected) reloadEl = root.querySelector<HTMLElement>('.act .reload')
       const askOpen = !!askEl?.classList.contains('open')
       const riding = html.classList.contains('riding')
       const driving = riding && html.classList.contains('driving')
       const shooterActive = html.classList.contains('shooter-hud')
-      const reloadEl = root.querySelector<HTMLElement>('.act .reload')
       const reloadVis = Boolean(reloadEl && !reloadEl.hidden)
       const stateChanged = askOpen !== askWasOpen || riding !== wasRiding || driving !== wasDriving || shooterActive !== wasShooter || reloadVis !== wasReloadVis || touch !== lastTouch
-      if (stateChanged || kitPending || now - lastKitScan >= 160) {
+      if (stateChanged || kitPending || now - lastKitScan >= 1500) {
         lastKitScan = now
         kitPending = false
         if (!wandKey) wandKeyed()
-        const askVoxel = document.querySelector<HTMLElement>('#ask-row .ask-voxel')
-        if (askVoxel && !askOpen && askVoxel.offsetWidth && askVoxel.offsetHeight) {
-          if (!askVoxel.hasAttribute('data-vx-live')) o.ui.kit.adopt(askVoxel)
-          else if (askWasOpen || lastTouch !== touch) o.ui.kit.refresh?.(askVoxel)
+        if (!askVoxelEl || !askVoxelEl.isConnected) askVoxelEl = document.querySelector<HTMLElement>('#ask-row .ask-voxel')
+        const askVoxel = askVoxelEl
+        if (askVoxel && !askOpen) {
+          const needAdopt = !askVoxel.hasAttribute('data-vx-live')
+          const needRefresh = !needAdopt && (askWasOpen || lastTouch !== touch)
+          if ((needAdopt || needRefresh) && askVoxel.offsetWidth && askVoxel.offsetHeight) {
+            if (needAdopt) o.ui.kit.adopt(askVoxel)
+            else o.ui.kit.refresh?.(askVoxel)
+          }
         }
         askWasOpen = askOpen
         wasRiding = riding

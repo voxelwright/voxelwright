@@ -121,6 +121,31 @@ export interface Controls {
 export interface Fine { size: [number, number, number]; per: number; low: [number, number, number]; cells: string | Uint16Array; /** Its detail atlas (pieces.ts `Pieces.detail`'s answer), on its outside look. */ detail?: number; /** Baked true-surface corner words (`encodeSurface` base64 or flat `[corner_idx, word]` pairs, #262). */ surface?: string | Uint32Array; /** Wheel-well profile when `cells` and `surface` were already carved off-thread (`streetfaces.ts`, #731). */ wheelProfile?: WheelProfile; /** Uncarved cells token for `o.look({ fallback })` when `cells` was already carved off-thread (`streetfaces.ts`, #731). */ carvedFallback?: Uint16Array }
 /** A part of a look as a shared world's record says it: its cells are fetched by `kept`, so a record of a car stays small. */
 export interface FineKept { size: [number, number, number]; per: number; low: [number, number, number]; kept: string }
+/** Cached outside-air masks keyed by immutable original car skin `Uint16Array` so cars of the same model compute it once. */
+const exteriorAirCache = new WeakMap<Uint16Array, Uint8Array>()
+const cachedOutsideAir = (kinds: Uint16Array, size: readonly [number, number, number]): Uint8Array => {
+  let mask = exteriorAirCache.get(kinds)
+  if (!mask) {
+    mask = outsideAir(kinds, size)
+    exteriorAirCache.set(kinds, mask)
+  }
+  return mask
+}
+
+/** Filters a flat `[x, y, z, ...]` glass coordinate list against `kinds` (O(|glass|) instead of O(w*h*d)). */
+const filterGlassCoords = (glass: Int16Array, kinds: Uint16Array, [w, , d]: readonly [number, number, number]): Int16Array => {
+  const strideY = w * d
+  const tmp = new Int16Array(glass.length)
+  let out = 0
+  for (let g = 0; g + 2 < glass.length; g += 3) {
+    const x = glass[g], y = glass[g + 1], z = glass[g + 2]
+    if ((kinds[y * strideY + z * w + x] & 15) === 11) {
+      tmp[out++] = x; tmp[out++] = y; tmp[out++] = z
+    }
+  }
+  return out === tmp.length ? tmp : tmp.slice(0, out)
+}
+
 /** A look's cells as kinds, or null if they are not as many as its size says. */
 export const kindsOf = (f: Fine): Uint16Array | null => {
   let kinds = f.cells
@@ -1355,7 +1380,7 @@ export function living(o: {
             kinds: orig.kinds,
             size: orig.size,
             mechanical,
-            get exteriorAir() { return (orig.exteriorAir ??= outsideAir(orig.kinds, orig.size)) },
+            get exteriorAir() { return (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)) },
             cabinSill,
           },
         }
@@ -1788,14 +1813,26 @@ export function living(o: {
           w.piece.cracks[z] = [w.glass[near] + 0.5, w.glass[near + 1] + 0.5, w.glass[near + 2] + 0.5]
         }
         // Heavy glass crack (>= 0.72): cleanly blow that window out into reflective shards (#584).
+        const orig = origSkins.get(thing.id)
         for (let z = 0; z < 4; z++) {
           if (state.glassCrack[z] < 0.72 || (w.shatteredGlass & (1 << z)) !== 0 || !w.glass.length) continue
           w.shatteredGlass |= 1 << z
-          const surf = ensureWornSurface(thing.id, w)
-          const res = stripWindowGlass(w.kinds, w.size, w.per, (thing.motor.front & 3) as VehicleFront, z as WindowZone, surf)
+          const heroActive = Boolean(w.piece.hero)
+          const surf = heroActive ? w.surface : ensureWornSurface(thing.id, w)
+          const outside = orig && w.kinds.length === orig.kinds.length ? (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)) : undefined
+          const res = stripWindowGlass(w.kinds, w.size, w.per, (thing.motor.front & 3) as VehicleFront, z as WindowZone, surf, { outside, glass: w.glass })
           if (res.removedCount > 0) {
             if (w.piece.cracks) w.piece.cracks[z] = null
-            remeshWorn(w, res.kinds, w.size, res.surface)
+            if (heroActive) {
+              // Hero mesh owns the glass surface via occupancy clipping (`heroFaceCovered` already hides MAT_GLASS
+              // and glass-adjacent voxel faces on `w.piece`), so update occupancy + glass list without remeshing voxels.
+              w.kinds = res.kinds
+              w.surface = res.surface
+              w.glass = filterGlassCoords(w.glass, res.kinds, w.size)
+              updateHeroOccupancy(w.piece, res.kinds, w.size, res.dirty)
+            } else {
+              remeshWorn(w, res.kinds, w.size, res.surface)
+            }
             for (const [fx, fy, fz] of res.centroids) {
               const offset = turned(rot, [fx / w.per, fy / w.per, fz / w.per])
               o.fx?.shatterGlass?.([at[0] + offset[0], at[1] + offset[1], at[2] + offset[2]], Math.min(1, speed / 95))
@@ -2389,7 +2426,8 @@ export function living(o: {
               rawBox[0] - shift[0], rawBox[1] - shift[1], rawBox[2] - shift[2],
               rawBox[3] - shift[0], rawBox[4] - shift[1], rawBox[5] - shift[2],
             ]
-            const res = stripPanelFromSkin(w.kinds, w.size, w.per, ensureWornSurface(thing.id, w), shiftedBox, 2)
+            const panelOutside = w.kinds.length === orig.kinds.length ? (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)) : undefined
+            const res = stripPanelFromSkin(w.kinds, w.size, w.per, ensureWornSurface(thing.id, w), shiftedBox, 2, panelOutside)
             if (res.removedCount > 0) remeshWorn(w, res.kinds, w.size, res.surface)
           } else if (clip.cutKind <= 3) {
             const maskOffset: [number, number, number] = [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]]
