@@ -12,15 +12,24 @@ impl Bodies {
             return;
         }
         // Single owner for the simulation step cap (#334): compute one shared clamped `world_dt`
-        // and feed it to every coupled subsystem (rigid bodies, queues, ballistics, ragdolls, fire, water, cooling).
-        // With few bodies awake a step costs next to nothing, and a call is given all the time it is owed up to a tenth
-        // of a second (#367): held to three steps, a frame of 33 ms moved everything on by 25, so at thirty frames a
-        // second a person walked at three quarters of their pace, and at twenty at half.
-        let most = if self.list.iter().filter(|b| !b.asleep).take(MANY + 1).count() > MANY { STEPS } else { FEW_STEPS };
-        let cap = STEP * most;
-        let world_dt = dt.min(cap);
+        // and feed it to coupled subsystems (queues, ballistics, fire, water, cooling), while capping rigid-body
+        // substeps to `FEW_STEPS = 5` whenever vehicles or >= 3 bodies are awake (or `STEPS = 3` past `MANY`) so
+        // frame hitches during multi-car crashes never cascade into 150–240 ms substep death spirals. A lone
+        // non-vehicle actor (e.g. a walking pedestrian at 15 fps) retains up to 8 substeps (1/15 s).
+        let awake_count = self.list.iter().filter(|b| !b.asleep).take(MANY + 1).count();
+        let has_vehicles = self.list.iter().any(|b| !b.asleep && b.live.as_ref().is_some_and(|l| l.rides()));
+        let most = if awake_count > MANY {
+            STEPS
+        } else if has_vehicles || awake_count > 2 {
+            FEW_STEPS
+        } else {
+            8.0
+        };
+        let world_cap = if awake_count > MANY { STEP * STEPS } else { 0.1 };
+        let step_cap = STEP * most;
+        let world_dt = dt.min(world_cap);
         self.last_dt = world_dt;
-        self.owed = (self.owed + world_dt).min(cap);
+        self.owed = (self.owed + dt.min(step_cap)).min(step_cap);
         // Queued work runs in 60 Hz slices of simulated time, at most `QUEUE_SLICES` a call so a slow frame never
         // multiplies sector and support cost on a phone; what a call owes beyond that is carried, so 30 frames a second
         // keep pace and a sped-up clock catches up over the next calls.
@@ -54,7 +63,7 @@ impl Bodies {
             };
             let gather_fast = 24usize;
             let support_cap: u32 = if bay_on { 3 } else if self.tier == Tier::Phone { 4 } else { 6 };
-            let frame_dt = dt.min(STEP * FEW_STEPS);
+            let frame_dt = dt.min(0.1);
             let support_backlog = QUEUE_TICK * (support_cap as f32 + 1.0);
             self.support_owed = (self.support_owed + frame_dt).min(support_backlog);
             let mut support_slices = 0u32;
@@ -832,7 +841,8 @@ impl Bodies {
         // was driven into the road, and the one on its roof into it (#335, #370).
         let mut turn_of: Vec<bool> = self.list.iter().map(|b| !b.asleep).collect();
         let mut tried_pair = vec![false; pairs.len()];
-        loop {
+        const MAX_WAKE_PASSES: usize = 3;
+        for wake_pass in 0..MAX_WAKE_PASSES {
         // (who sleeps as this time through begins: whoever of them is awake at its end was woken in it)
         let slept: Vec<bool> = self.list.iter().map(|b| b.asleep && !b.ghostly()).collect();
         for i in 0..self.list.len() {
@@ -1044,14 +1054,31 @@ impl Bodies {
             }
             // Two rolling vehicles meet as whole hulls, parted one way (hull.rs): cell by cell a car in another's
             // hollow cabin touched nothing, and its shell was pushed the short way, into the cabin or up over the roof.
-            let hulls = a.live.as_ref().and_then(|live| live.hull.as_ref()).zip(b.live.as_ref().and_then(|live| live.hull.as_ref()));
-            if let Some((ha, hb)) = hulls {
+            // When a living vehicle (`hull`) meets a non-hulled living body (`figure` / `ghost`), collide against the
+            // solid `Hull` OBB instead of hollow 1-cell walls so people cannot walk through doors/windows.
+            let hull_a = a.live.as_ref().and_then(|live| live.hull.as_ref());
+            let hull_b = b.live.as_ref().and_then(|live| live.hull.as_ref());
+            let mut skip_cells = false;
+            if let (Some(ha), Some(hb)) = (hull_a, hull_b) {
                 self.paired += (a.points.len() + b.points.len()) as u32;
                 if let Some((n, deep)) = hull::meet(a, ha, b, hb, &mut found) {
                     self.parted.push((i, j, n, deep));
                 }
+                skip_cells = true;
+            } else if let Some(ha) = hull_a {
+                if b.live.is_some() {
+                    self.paired += (a.points.len() + b.points.len()) as u32;
+                    hull::meet_body(a, ha, b, true, &mut found);
+                    skip_cells = true;
+                }
+            } else if let Some(hb) = hull_b {
+                if a.live.is_some() {
+                    self.paired += (a.points.len() + b.points.len()) as u32;
+                    hull::meet_body(b, hb, a, false, &mut found);
+                    skip_cells = true;
+                }
             }
-            for (one, other, flip) in [(i, j, false), (j, i, true)].into_iter().take(if hulls.is_some() { 0 } else { 2 }) {
+            for (one, other, flip) in [(i, j, false), (j, i, true)].into_iter().take(if skip_cells { 0 } else { 2 }) {
                 let (a, b) = (&self.list[one], &self.list[other]);
                 self.paired += a.points.len() as u32;
                 // Precompute b's inverse rotation matrix (columns of b's rotation = rows of b^T) ONCE per pair
@@ -1114,6 +1141,19 @@ impl Bodies {
             keep(&mut found, i, j, self.list[i].rot, &mut self.touches);
         }
         // Whoever that woke has its turn: moved by its motor if it lives, then as everything awake was above.
+        // Bounded to `MAX_WAKE_PASSES` so a cascaded crash never stalls a substep; on the final pass, sync `live.was`
+        // for any newly woken body so next step's delta-V accounting is clean without running an un-collided motor step.
+        if wake_pass + 1 == MAX_WAKE_PASSES {
+            for i in 0..self.list.len() {
+                if slept[i] && !self.list[i].asleep {
+                    let vel = self.list[i].vel;
+                    if let Some(live) = &mut self.list[i].live {
+                        live.was = vel;
+                    }
+                }
+            }
+            break;
+        }
         let mut woke = false;
         for i in 0..self.list.len() {
             turn_of[i] = slept[i] && !self.list[i].asleep;
@@ -1348,7 +1388,9 @@ impl Bodies {
             while to < self.touches.len() && self.touches[to].a == a && self.touches[to].b == b {
                 let t = &self.touches[to];
                 to += 1;
-                let ease = ((t.depth - 0.05) * 0.2).clamp(0.0, 0.3);
+                let is_live = self.list[a].live.is_some() || (b != NONE && self.list[b].live.is_some());
+                let max_ease = if is_live && t.depth > 1.0 { 1.5 } else { 0.3 };
+                let ease = ((t.depth - 0.05) * 0.2).clamp(0.0, max_ease);
                 let mut face = faces[..count].iter().position(|f| dot(f.0, t.n) >= 0.8);
                 if face.is_none() && count == FACES {
                     face = (0..FACES).max_by(|&x, &y| dot(faces[x].0, t.n).total_cmp(&dot(faces[y].0, t.n)));
