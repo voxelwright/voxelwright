@@ -3744,6 +3744,8 @@ interface Slot {
 
 export interface HeroFrame {
   readonly count: number
+  /** What this frame's record calls have drawn so far: draw calls and triangles (#957 census). */
+  readonly drawn: { calls: number; triangles: number }
   recordOpaque(pass: GPURenderPassEncoder): void
   /** Supply the latest behind-pane copy for layered coloured transmission. */
   recordGlass(pass: GPURenderPassEncoder, sceneCopy?: GPUTextureView, skins?: ReadonlySet<HeroSkin>, side?: 0 | 1 | 2): void
@@ -4442,6 +4444,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
         requireAlive()
         if (ended) throw new Error('Hero frame slot already released')
       }
+      const drawn = { calls: 0, triangles: 0 }
       function record(pass: GPURenderPassEncoder, kind: PassKind, glass: boolean, scene?: GPUTextureView, only?: ReadonlySet<HeroSkin>, side = 0) {
         requireFrame()
         if (!draws.length) return
@@ -4465,6 +4468,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
             if ((range.layer === 1 && !draw.opaqueGlass) !== glass) continue
             pass.setVertexBuffer(1,draw.asset.chart,k*16,16)
             pass.drawIndexed(range.count,1,range.first)
+            drawn.calls++; drawn.triangles += range.count / 3
           }
         }
         if (!glass && draws.some(draw => draw.cap)) {
@@ -4475,12 +4479,14 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
             pass.setBindGroup(2,draw.objectGroup,[draw.offset])
             pass.setVertexBuffer(0,draw.cap)
             pass.draw(draw.cap.size/CAP_VERTEX_BYTES)
+            drawn.calls++; drawn.triangles += draw.cap.size / CAP_VERTEX_BYTES / 3
           }
         }
       }
 
       return {
         count: draws.length,
+        drawn,
         recordOpaque(pass) { record(pass,beauty,false) },
         recordGlass(pass,sceneCopy,only,side) {
           if (!sceneCopy && !target.opaqueScene && draws.some(d => (!only || only.has(d.skin)) && !d.opaqueGlass && d.asset.mesh.ranges.some(r => r.layer === 1))) {
