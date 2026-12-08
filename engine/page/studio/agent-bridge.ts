@@ -4,6 +4,7 @@
 // & `engine.recorder`, detects live human input for instant `SessionControl` takeover, and maintains
 // an optional rolling WebM video ring buffer for `F10` ("What Just Happened?") & `game_record_*`.
 import type { BufferFrame } from '../buffer-qa.ts'
+import { analyseStructuralPace, paceExtension, paceProbe, type StructuralPaceBudgets } from '../pace-probe.ts'
 import type { PieceDebugView } from '../pieces.ts'
 import type { PickInfo, VehicleSnap } from '../recorder.ts'
 import type { StudioExtensionRegistry } from './ext.ts'
@@ -333,6 +334,9 @@ export function createAgentBridge(opts: {
   onAgentActivity: (info: { agentId: string; op: string }) => void
 }): AgentBridgeHandle {
   const { canvas, bridgeUrl, secret, headless, registry } = opts
+  if (!registry.list().some((e) => e.id === 'pace')) {
+    registry.register(paceExtension())
+  }
   const engine = opts.engine as PlayEngine
   // Uncaught errors in this page, for a live tab's status (a headless session's are also seen by the hub's browser).
   const pageErrors: Array<{ at: string; message: string }> = []
@@ -803,6 +807,7 @@ export function createAgentBridge(opts: {
       }
 
       case 'perf': {
+        const shaders = (engine as unknown as { shaders?: unknown }).shaders ?? null
         const base = {
           frameMs: Number((engine.frameMs ?? 0).toFixed(2)),
           gpuMs: Number((engine.gpuMs ?? 0).toFixed(2)),
@@ -811,6 +816,8 @@ export function createAgentBridge(opts: {
           flags: engine.flags,
           worldStats: engine.world?.stats ?? null,
           recorderSummary: engine.recorder?.summary?.() ?? null,
+          structural: paceProbe.structuralSnapshot(),
+          shaders,
         }
         if (params.benchmark) {
           const pacedMs = typeof engine.paced === 'function' ? await engine.paced(engine.flags) : null
@@ -943,7 +950,32 @@ export function createAgentBridge(opts: {
           const transient = m === first ? [] : [...new Set([...first.overBody, ...first.outside, ...first.inSafeArea])].filter((sel) => !m.overBody.has(sel) && !m.outside.has(sel) && !m.inSafeArea.has(sel))
           hud = { body: m.body, parts: m.parts, safeArea: m.safe, viewport: m.viewport, controls: m.boxes.length, overBody: list(m.overBody), outside: list(m.outside), inSafeArea: list(m.inSafeArea), transient, boxes: m.boxes.slice(0, 60) }
         }
-        return { passed: failures.length === 0, failures, status: buildStatus(), ...(hud !== undefined ? { hud } : {}) }
+        const resetWindow = params.resetPaceWindow === true || params.resetWindow === true
+        const shaders = (engine as unknown as {
+          shaders?: { ready?: boolean; warmed?: number; total?: number; syncAfterReady?: number; syncCompiles?: number }
+        }).shaders ?? null
+        const budgets: StructuralPaceBudgets = {}
+        if (params.noSyncPipelines === true) budgets.maxSyncCompilesAfterReady = 0
+        if (typeof params.maxInFlightPostBoot === 'number') budgets.maxInFlightPostBoot = params.maxInFlightPostBoot
+        if (typeof params.maxWasmCallsPerFrame === 'number') budgets.maxWasmCallsPerFrame = params.maxWasmCallsPerFrame
+        if (typeof params.maxLayoutReadsPerSec === 'number') budgets.maxLayoutReadsPerSec = params.maxLayoutReadsPerSec
+        if (typeof params.maxStorageWritesPerSec === 'number') budgets.maxStorageWritesPerSec = params.maxStorageWritesPerSec
+        if (typeof params.maxMoverStepMs === 'number') budgets.maxMoverStepMs = params.maxMoverStepMs
+        if (typeof params.maxMoverStepsPeak === 'number') budgets.maxMoverStepsPeak = params.maxMoverStepsPeak
+        if (typeof params.maxWindowStalls === 'number') budgets.maxWindowStalls = params.maxWindowStalls
+        if (typeof params.maxWindowWorstGapMs === 'number') budgets.maxWindowWorstGapMs = params.maxWindowWorstGapMs
+        const hasStructuralBudgets = Object.keys(budgets).length > 0
+        if (resetWindow && !hasStructuralBudgets) paceProbe.resetStructuralWindow()
+        const rawSnap = paceProbe.structuralSnapshot()
+        const snap = typeof shaders?.syncAfterReady === 'number'
+          ? { ...rawSnap, syncCompilesAfterReady: Math.max(rawSnap.syncCompilesAfterReady, shaders.syncAfterReady) }
+          : rawSnap
+        const structuralVerdict = analyseStructuralPace(snap, budgets)
+        if (hasStructuralBudgets && !structuralVerdict.ok) {
+          failures.push(...structuralVerdict.failures)
+        }
+        if (resetWindow && hasStructuralBudgets) paceProbe.resetStructuralWindow()
+        return { passed: failures.length === 0, failures, status: buildStatus(), structural: structuralVerdict.snapshot, shaders, ...(hud !== undefined ? { hud } : {}) }
       }
 
       case 'eval': {

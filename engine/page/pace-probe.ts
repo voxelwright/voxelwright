@@ -265,15 +265,203 @@ export function registerWhenStudio(ext: StudioExtension): void {
   ;(timer as unknown as { unref?: () => void }).unref?.()
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Always-on structural smoothness window (zero GPU clocks, zero per-frame allocations)
+
+export interface StructuralPaceSnapshot {
+  windowMs: number
+  frames: number
+  stalls: number
+  worstGapMs: number
+  syncCompiles: number
+  syncCompilesAfterReady: number
+  peakInFlightPostBoot: number
+  layoutReads: number
+  storageWrites: number
+  wasmCallsTotal: number
+  wasmCallsPeakFrame: number
+  moverStepsTotal: number
+  moverStepsPeak: number
+  moverStepMsPeak: number
+  /** Per-second rates derived from windowMs (0 if windowMs < 100). */
+  layoutReadsPerSec: number
+  storageWritesPerSec: number
+}
+
+export interface StructuralPaceBudgets {
+  maxSyncCompilesAfterReady?: number
+  maxInFlightPostBoot?: number
+  maxWasmCallsPerFrame?: number
+  maxLayoutReadsPerSec?: number
+  maxStorageWritesPerSec?: number
+  maxMoverStepMs?: number
+  maxMoverStepsPeak?: number
+  maxWindowStalls?: number
+  maxWindowWorstGapMs?: number
+}
+
+export interface StructuralPaceVerdict {
+  ok: boolean
+  failures: string[]
+  snapshot: StructuralPaceSnapshot
+}
+
+const SW_START = 0
+const SW_WORST_GAP = 1
+const SW_MOVER_STEP_MS_PEAK = 2
+const SW_FRAMES = 3
+const SW_STALLS = 4
+const SW_SYNC = 5
+const SW_SYNC_AFTER = 6
+const SW_PEAK_INFLIGHT = 7
+const SW_LAYOUT_READS = 8
+const SW_STORAGE_WRITES = 9
+const SW_WASM_TOTAL = 10
+const SW_WASM_FRAME = 11
+const SW_WASM_PEAK = 12
+const SW_MOVER_STEPS_TOTAL = 13
+const SW_MOVER_STEPS_PEAK = 14
+
+const perfNow = (): number => (typeof performance !== 'undefined' ? performance.now() : 0)
+const round3 = (v: number): number => Math.round(v * 1000) / 1000
+
+/** All structural counters live in one typed array so hot-path updates never box HeapNumbers. */
+const structData = new Float64Array(15)
+structData[SW_START] = perfNow()
+
+export function resetStructuralWindow(nowMs?: number): void {
+  const t = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : perfNow()
+  structData.fill(0)
+  structData[SW_START] = t
+}
+
+export function noteStructuralFrame(gapMs: number, stallMsThreshold = 100): void {
+  const g = Number.isFinite(gapMs) && gapMs > 0 ? gapMs : 0
+  structData[SW_FRAMES] += 1
+  if (g > structData[SW_WORST_GAP]) structData[SW_WORST_GAP] = g
+  const thresh = Number.isFinite(stallMsThreshold) && stallMsThreshold > 0 ? stallMsThreshold : 100
+  if (g >= thresh) structData[SW_STALLS] += 1
+  const wf = structData[SW_WASM_FRAME]
+  if (wf > structData[SW_WASM_PEAK]) structData[SW_WASM_PEAK] = wf
+  structData[SW_WASM_FRAME] = 0
+}
+
+export function noteSyncCompile(afterReady: boolean): void {
+  structData[SW_SYNC] += 1
+  if (afterReady) structData[SW_SYNC_AFTER] += 1
+}
+
+export function notePeakInFlightPostBoot(n: number): void {
+  if (Number.isFinite(n) && n > structData[SW_PEAK_INFLIGHT]) structData[SW_PEAK_INFLIGHT] = n
+}
+
+export function noteLayoutRead(n = 1): void {
+  if (Number.isFinite(n) && n > 0) structData[SW_LAYOUT_READS] += n
+}
+
+export function noteStorageWrite(n = 1): void {
+  if (Number.isFinite(n) && n > 0) structData[SW_STORAGE_WRITES] += n
+}
+
+export function noteWasmCall(n = 1): void {
+  if (Number.isFinite(n) && n > 0) {
+    structData[SW_WASM_TOTAL] += n
+    structData[SW_WASM_FRAME] += n
+  }
+}
+
+export function noteMoverStep(steps: number, stepMs: number): void {
+  if (Number.isFinite(steps) && steps > 0) {
+    structData[SW_MOVER_STEPS_TOTAL] += steps
+    if (steps > structData[SW_MOVER_STEPS_PEAK]) structData[SW_MOVER_STEPS_PEAK] = steps
+  }
+  if (Number.isFinite(stepMs) && stepMs > structData[SW_MOVER_STEP_MS_PEAK]) {
+    structData[SW_MOVER_STEP_MS_PEAK] = stepMs
+  }
+}
+
+export function structuralSnapshot(nowMs?: number): StructuralPaceSnapshot {
+  const t = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : perfNow()
+  const windowMs = Math.max(0, t - structData[SW_START])
+  const layoutReads = structData[SW_LAYOUT_READS]
+  const storageWrites = structData[SW_STORAGE_WRITES]
+  const wasmCallsPeakFrame = Math.max(structData[SW_WASM_PEAK], structData[SW_WASM_FRAME])
+  return {
+    windowMs: round3(windowMs),
+    frames: structData[SW_FRAMES],
+    stalls: structData[SW_STALLS],
+    worstGapMs: round3(structData[SW_WORST_GAP]),
+    syncCompiles: structData[SW_SYNC],
+    syncCompilesAfterReady: structData[SW_SYNC_AFTER],
+    peakInFlightPostBoot: structData[SW_PEAK_INFLIGHT],
+    layoutReads,
+    storageWrites,
+    wasmCallsTotal: structData[SW_WASM_TOTAL],
+    wasmCallsPeakFrame,
+    moverStepsTotal: structData[SW_MOVER_STEPS_TOTAL],
+    moverStepsPeak: structData[SW_MOVER_STEPS_PEAK],
+    moverStepMsPeak: round3(structData[SW_MOVER_STEP_MS_PEAK]),
+    layoutReadsPerSec: windowMs >= 100 ? round3((layoutReads * 1000) / windowMs) : 0,
+    storageWritesPerSec: windowMs >= 100 ? round3((storageWrites * 1000) / windowMs) : 0,
+  }
+}
+
+export function analyseStructuralPace(snap: StructuralPaceSnapshot, budgets: StructuralPaceBudgets = {}): StructuralPaceVerdict {
+  const failures: string[] = []
+  if (typeof budgets.maxSyncCompilesAfterReady === 'number' && snap.syncCompilesAfterReady > budgets.maxSyncCompilesAfterReady) {
+    failures.push(`syncCompilesAfterReady ${snap.syncCompilesAfterReady} exceeded ${budgets.maxSyncCompilesAfterReady}`)
+  }
+  if (typeof budgets.maxInFlightPostBoot === 'number' && snap.peakInFlightPostBoot > budgets.maxInFlightPostBoot) {
+    failures.push(`peakInFlightPostBoot ${snap.peakInFlightPostBoot} exceeded ${budgets.maxInFlightPostBoot}`)
+  }
+  if (typeof budgets.maxWasmCallsPerFrame === 'number' && snap.wasmCallsPeakFrame > budgets.maxWasmCallsPerFrame) {
+    failures.push(`wasmCallsPeakFrame ${snap.wasmCallsPeakFrame} exceeded ${budgets.maxWasmCallsPerFrame}`)
+  }
+  if (typeof budgets.maxLayoutReadsPerSec === 'number' && snap.layoutReadsPerSec > budgets.maxLayoutReadsPerSec) {
+    failures.push(`layoutReadsPerSec ${snap.layoutReadsPerSec} exceeded ${budgets.maxLayoutReadsPerSec}`)
+  }
+  if (typeof budgets.maxStorageWritesPerSec === 'number' && snap.storageWritesPerSec > budgets.maxStorageWritesPerSec) {
+    failures.push(`storageWritesPerSec ${snap.storageWritesPerSec} exceeded ${budgets.maxStorageWritesPerSec}`)
+  }
+  if (typeof budgets.maxMoverStepMs === 'number' && snap.moverStepMsPeak > budgets.maxMoverStepMs) {
+    failures.push(`moverStepMsPeak ${snap.moverStepMsPeak} exceeded ${budgets.maxMoverStepMs}`)
+  }
+  if (typeof budgets.maxMoverStepsPeak === 'number' && snap.moverStepsPeak > budgets.maxMoverStepsPeak) {
+    failures.push(`moverStepsPeak ${snap.moverStepsPeak} exceeded ${budgets.maxMoverStepsPeak}`)
+  }
+  if (typeof budgets.maxWindowStalls === 'number' && snap.stalls > budgets.maxWindowStalls) {
+    failures.push(`window stalls ${snap.stalls} exceeded ${budgets.maxWindowStalls}`)
+  }
+  if (typeof budgets.maxWindowWorstGapMs === 'number' && snap.worstGapMs > budgets.maxWindowWorstGapMs) {
+    failures.push(`window worstGapMs ${snap.worstGapMs} exceeded ${budgets.maxWindowWorstGapMs}`)
+  }
+  return { ok: failures.length === 0, failures, snapshot: snap }
+}
+
 /** The Studio extension: tools agents (MCP `game_ext_pace_*`) and scripts/frame-pace.mjs read the ring through. */
 export function paceExtension(): StudioExtension {
   return {
     id: 'pace',
     title: 'Frame pace',
     gameTools: [
-      { name: 'status', access: 'observe', description: 'Frame-pace probe (?pace=1): whether it records, frames held, GPU timing (untimed: which passes ran, no durations) and the measured display rate.', schema: { type: 'object', properties: {} }, run: () => paceStatus() },
+      { name: 'status', access: 'observe', description: 'Frame-pace probe (?pace=1) and always-on structural smoothness window: whether it records, frames held, GPU timing (untimed: which passes ran, no durations), measured display rate, and structural counters.', schema: { type: 'object', properties: {} }, run: () => paceStatus() },
       { name: 'dump', access: 'observe', description: 'The frame-pace ring (up to 3,600 frames, oldest first) as columns: presentDtMs, targetMs, simSteps, CPU buckets, GPU buckets with status (which passes ran), events, eye in SF metres. scripts/frame-pace.mjs --dump reads it.', schema: { type: 'object', properties: { last: { type: 'number', description: 'Only the newest N frames.' } } }, run: (_ctx, args) => paceDump(typeof args.last === 'number' ? args.last : undefined) },
-      { name: 'reset', access: 'act', description: 'Empties the frame-pace ring so a measurement starts now.', schema: { type: 'object', properties: {} }, run: () => { paceReset(); return paceStatus() } },
+      { name: 'reset', access: 'act', description: 'Empties the frame-pace ring and resets the structural smoothness window so a measurement starts now.', schema: { type: 'object', properties: {} }, run: () => { paceReset(); return paceStatus() } },
+      { name: 'structural', access: 'observe', description: 'Read the always-on structural smoothness window counters (stalls, worstGapMs, syncCompiles, layoutReads, storageWrites, wasmCalls, moverSteps).', schema: { type: 'object', properties: {} }, run: () => structuralSnapshot() },
+      { name: 'resetWindow', access: 'act', description: 'Reset the always-on structural smoothness window counters without touching the ?pace=1 ring.', schema: { type: 'object', properties: {} }, run: () => { resetStructuralWindow(); return structuralSnapshot() } },
+    ],
+    collectors: [
+      {
+        kind: 'game-pace',
+        label: 'Frame Guard & Shaders',
+        collect(ctx) {
+          const eng = ctx.engine as unknown as { shaders?: unknown }
+          return {
+            structural: structuralSnapshot(),
+            shaders: eng.shaders ?? null,
+          }
+        },
+      },
     ],
   }
 }
@@ -286,6 +474,7 @@ export function paceStatus() {
     gpuTiming: !on ? 'off' : clocked ? 'clock' : 'untimed',
     ...stats,
     startedAt,
+    structural: structuralSnapshot(),
   }
 }
 
@@ -294,6 +483,7 @@ export function paceReset(): void {
   if (ring) clearPaceRing(ring)
   clocks[0] = NaN; clocks[1] = NaN; row = -1; pendingEvents = 0; ran = 0
   stats.framesRecorded = 0; stats.clockFrames = 0; stats.clockLate = 0; stats.gpuTickNs = 0
+  resetStructuralWindow()
 }
 
 /** The probe's entry points; main.ts calls each once a frame at its one place. */
@@ -364,6 +554,17 @@ export const paceProbe = {
     stats.framesRecorded++
     clocks[1] = performance.now()
   },
+
+  resetStructuralWindow,
+  noteStructuralFrame,
+  noteSyncCompile,
+  notePeakInFlightPostBoot,
+  noteLayoutRead,
+  noteStorageWrite,
+  noteWasmCall,
+  noteMoverStep,
+  structuralSnapshot,
+  analyseStructuralPace,
 }
 
 // ---------------------------------------------------------------------------------------------------------------

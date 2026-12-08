@@ -5,6 +5,7 @@
 //     Queue controls, Voice Dictation, @ File Mentions, Game Context Chips)
 //   - Review / Verify Fix Here (Before/After wipe & blink comparator, live worktree hot-swap,
 //     1-click Regression Check export, Turn & Full Diffs, Checkpoints, Files, Git/VCS)
+import { paceProbe } from '../pace-probe.ts'
 import type {
   GameBookmark,
   GameContextRecord,
@@ -396,6 +397,53 @@ function renderNewTaskSheet(state: StudioState, ctx: StudioCtx, actions: StudioA
   return box
 }
 
+function readShaderStatus(engine: StudioCtx['engine']): {
+  ready?: boolean
+  warmed?: number
+  total?: number
+  syncAfterReady?: number
+  syncCompiles?: number
+} | null {
+  const s = (engine as unknown as {
+    shaders?: { ready?: boolean; warmed?: number; total?: number; syncAfterReady?: number; syncCompiles?: number }
+  }).shaders
+  return s && typeof s === 'object' ? s : null
+}
+
+export function renderFrameGuardCard(ctx: StudioCtx, actions: StudioActions): HTMLElement {
+  const snap = paceProbe.structuralSnapshot()
+  const shaders = readShaderStatus(ctx.engine)
+  const card = h('div', { class: 'st-card', 'data-frame-guard': '1' })
+  const head = h('div', { class: 'st-row st-space' },
+    h('div', { class: 'st-card-title' }, 'Frame Guard & Shaders'),
+    (() => {
+      const resetBtn = h('button', { class: 'st-btn sm', type: 'button' }, 'Reset Window')
+      resetBtn.onclick = () => {
+        paceProbe.resetStructuralWindow()
+        ctx.notice('Frame Guard window reset', 1500)
+        actions.render()
+      }
+      return resetBtn
+    })(),
+  )
+  const shaderLine = shaders
+    ? `Shaders: ready=${String(Boolean(shaders.ready))} · warmed=${shaders.warmed ?? 0}/${shaders.total ?? 0} · syncAfterReady=${shaders.syncAfterReady ?? 0}`
+    : `Shaders: ready=n/a · syncAfterReady=${snap.syncCompilesAfterReady}`
+  const paceLine = [
+    `stalls=${snap.stalls}`,
+    `worstGapMs=${snap.worstGapMs.toFixed(1)}`,
+    `moverStepMsPeak=${snap.moverStepMsPeak.toFixed(2)}`,
+    `wasmCallsPeakFrame=${snap.wasmCallsPeakFrame}`,
+    `layoutReads/s=${snap.layoutReadsPerSec.toFixed(1)}`,
+    `storageWrites/s=${snap.storageWritesPerSec.toFixed(1)}`,
+  ].join(' · ')
+  card.append(
+    head,
+    h('pre', { class: 'st-mono' }, `${shaderLine}\n${paceLine}`),
+  )
+  return card
+}
+
 function renderGameContextAttachRow(state: StudioState, ctx: StudioCtx, actions: StudioActions): HTMLElement {
   const row = h('div', { class: 'st-row' })
   const d = state.composerDraft
@@ -405,7 +453,20 @@ function renderGameContextAttachRow(state: StudioState, ctx: StudioCtx, actions:
     const shot = await ctx.captureFrame('color')
     d.bookmark = bm
     d.files.push({ name: 'frame.png', mimeType: 'image/png', dataBase64: shot.dataUrl, label: 'Game Frame', type: 'image' })
-    d.contextRecords.push({ kind: 'game-frame', label: `Scene @ ${bm.where || bm.at.join(',')}`, payload: bm as unknown as Record<string, unknown> })
+    d.contextRecords.push({
+      kind: 'game-frame',
+      label: `Scene @ ${bm.where || bm.at.join(',')}`,
+      payload: {
+        ...bm,
+        perf: {
+          frameMs: ctx.engine.frameMs,
+          gpuMs: ctx.engine.gpuMs,
+          cpuMs: ctx.engine.cpuMs,
+          structural: paceProbe.structuralSnapshot(),
+          shaders: readShaderStatus(ctx.engine),
+        },
+      } as unknown as Record<string, unknown>,
+    })
     state.beforeShot = { dataUrl: shot.dataUrl, label: `Before (${bm.where || bm.at.join(',')})`, bookmark: bm }
     actions.render()
   }
@@ -428,14 +489,40 @@ function renderGameContextAttachRow(state: StudioState, ctx: StudioCtx, actions:
       d.contextRecords.push({
         kind: 'game-timeline',
         label: `Trace (${tr.keyframes.length} kf, ${tr.anomalies.length} anomalies)`,
-        payload: { summary: tr.summary, anomalies: tr.anomalies.slice(-15), events: tr.events.slice(-40), keyframes: tr.keyframes.slice(-20) },
+        payload: {
+          summary: tr.summary,
+          anomalies: tr.anomalies.slice(-15),
+          events: tr.events.slice(-40),
+          keyframes: tr.keyframes.slice(-20),
+          structural: paceProbe.structuralSnapshot(),
+          shaders: readShaderStatus(ctx.engine),
+        },
       })
       actions.render()
     }
   }
+  const addPerf = h('button', { class: 'st-btn sm', type: 'button' }, '+ Perf')
+  addPerf.onclick = () => {
+    const structural = paceProbe.structuralSnapshot()
+    const shaders = readShaderStatus(ctx.engine)
+    d.contextRecords.push({
+      kind: 'game-perf',
+      label: `Perf ${ctx.engine.frameMs.toFixed(1)} ms (${structural.stalls} stalls)`,
+      payload: {
+        frameMs: Number((ctx.engine.frameMs ?? 0).toFixed(2)),
+        gpuMs: Number((ctx.engine.gpuMs ?? 0).toFixed(2)),
+        cpuMs: Number((ctx.engine.cpuMs ?? 0).toFixed(2)),
+        scale: ctx.engine.scale,
+        flags: ctx.engine.flags,
+        structural,
+        shaders,
+      },
+    })
+    actions.render()
+  }
   const clearCtx = h('button', { class: 'st-btn sm', type: 'button' }, 'Clear')
   clearCtx.onclick = () => { d.contextRecords = []; d.files = []; actions.render() }
-  row.append(addFrame, addPick, addHeat, addTrace, clearCtx)
+  row.append(addFrame, addPick, addHeat, addTrace, addPerf, clearCtx)
   return row
 }
 
@@ -819,7 +906,7 @@ export function renderReviewView(state: StudioState, ctx: StudioCtx, actions: St
         h('pre', { class: 'st-mono' }, state.regressionPreview.source),
       )
     }
-    wrap.append(card)
+    wrap.append(card, renderFrameGuardCard(ctx, actions))
     return wrap
   }
 

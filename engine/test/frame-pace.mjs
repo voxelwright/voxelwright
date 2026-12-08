@@ -29,7 +29,9 @@ import { getHeapSpaceStatistics } from 'node:v8'
 import { fileURLToPath } from 'node:url'
 
 const probe = await import('../page/pace-probe.ts')
-const { analysePace, measurePeriod, percentile, createPaceRing, dumpPaceRing, paceProbe, paceRan, mark, paceDump, paceStatus, paceReset, paceClockWords, PACE_SCHEMA, CPU_BUCKETS, GPU_BUCKETS,
+const { analysePace, analyseStructuralPace, measurePeriod, percentile, createPaceRing, dumpPaceRing, paceProbe, paceRan, mark, paceDump, paceStatus, paceReset, paceClockWords, paceExtension,
+  resetStructuralWindow, noteStructuralFrame, noteSyncCompile, notePeakInFlightPostBoot, noteLayoutRead, noteStorageWrite, noteWasmCall, noteMoverStep, structuralSnapshot,
+  PACE_SCHEMA, CPU_BUCKETS, GPU_BUCKETS,
   PACE_GPU_VIS_TRACE, PACE_GPU_SHADE, PACE_GPU_GI, PACE_GPU_RESTIR, PACE_GPU_FROXEL, PACE_GPU_ENV_PROBE, PACE_GPU_PIECES_HERO, PACE_GPU_POST_FX,
   PACE_CLOCK_PHASE, PACE_CLOCK_BUCKET_SLOTS, PACE_FRAMES_MAX, TILE_SWAP, SHADER_COMPILE, BODY_SPAWN, ENV_PROBE_WARMUP,
   BREAKER_SMASH, CHECKPOINT_BURST, HUD_REFLOW, FAR_UPLOAD, BOX_SHIFT, POOL_EVICT, EVENT_NAMES } = probe
@@ -37,6 +39,27 @@ const { analysePace, measurePeriod, percentile, createPaceRing, dumpPaceRing, pa
 // ── 5 (child): the allocation measurement ──
 if (process.argv.includes('--alloc-child')) {
   const newSpace = () => { for (const s of getHeapSpaceStatistics()) if (s.space_name === 'new_space') return s.space_used_size; return NaN }
+  const run = (fn, n) => { globalThis.gc(); const a = newSpace(); for (let i = 0; i < n; i++) fn(i); return newSpace() - a }
+  const out = {}
+  const gaps = Array.from({ length: 3600 }, (_, i) => 16.5 + (i % 3) * 0.1)
+  gaps.push('boxed')
+  const structuralOff = (i) => {
+    paceProbe.noteWasmCall(2)
+    paceProbe.noteLayoutRead()
+    paceProbe.noteStorageWrite()
+    paceProbe.notePeakInFlightPostBoot(2)
+    paceProbe.noteMoverStep(2, 4.5)
+    paceProbe.noteStructuralFrame(gaps[i % 3600])
+  }
+  out.structuralWasOff = !paceStatus().on
+  for (let i = 0; i < 50_000; i++) structuralOff(i)
+  {
+    const x1 = [], x10 = []
+    for (let r = 0; r < 5; r++) { x1.push(run(structuralOff, 3600)); x10.push(run(structuralOff, 36_000)) }
+    out.structuralOff = { x1: Math.min(...x1), x10: Math.min(...x10), extraFrames: 32_400 }
+  }
+  out.structuralFrames = structuralSnapshot().frames
+
   // (Asked for more than the most a page may have: the ring is held to PACE_FRAMES_MAX.)
   paceProbe.start({ on: true, rate: () => 30, frames: PACE_FRAMES_MAX + 1000 })
   const laps = { steer: 1.25, fallOn: 0.5, street: 0.75, update: 0.25, spoil: 0, step: 0.5, tend: 0.25, draw: 3.5, present: 1.5 }
@@ -56,8 +79,6 @@ if (process.argv.includes('--alloc-child')) {
   }
   const control = (i) => { record(i); sink[i & 7] = { at: i } }
   const empty = () => {}
-  const run = (fn, n) => { globalThis.gc(); const a = newSpace(); for (let i = 0; i < n; i++) fn(i); return newSpace() - a }
-  const out = {}
   for (const [name, fn] of [['empty', empty], ['record', record], ['control', control]]) {
     for (let i = 0; i < 50_000; i++) fn(i) // past the interpreter: what the page's frames run is optimized code
     const x1 = [], x10 = []
@@ -477,9 +498,158 @@ await ok('recording allocates 0 bytes a frame, and the positive control reads ab
   assert.ok(perFrame('control') >= 12, `the positive control read ${perFrame('control')} B a frame: the counter is blind, so 0 for the recorder proves nothing`)
   // One heap number a frame would be 12+ bytes x 32,400 = 388 KB; what is left is the harness's own few bytes.
   assert.ok(m.record.x10 - m.record.x1 < 4096, `recording grew new space by ${m.record.x10 - m.record.x1} B over 32,400 frames`)
+  assert.equal(m.structuralWasOff, true, 'structural counters ran while ?pace=1 was off')
+  assert.ok(m.structuralOff.x10 - m.structuralOff.x1 < 4096, `structural recording with ?pace=1 off grew new space by ${m.structuralOff.x10 - m.structuralOff.x1} B over 32,400 frames`)
+  assert.ok(m.structuralFrames > 200_000, 'structural counters recorded all frames')
   assert.ok(m.frames > 300_000, 'the recorder ran')
   assert.equal(m.lastEvents, (1 << EVENT_NAMES.length) - 1, 'every event bit landed in the row')
   assert.equal(m.capacity, PACE_FRAMES_MAX, 'a ring asked for past the most is held to it')
+})
+
+// ── 6: structural smoothness counters, window reset, Studio extension, and verdict math ──
+await ok('structural counters record while paceProbe is off, reset cleanly, and derive per-second rates after 100 ms', () => {
+  assert.equal(paceStatus().on, true) // note: prior tests started paceProbe; test both off-semantics via reset and direct exports
+  resetStructuralWindow(1000)
+  noteSyncCompile(false)
+  noteSyncCompile(true)
+  notePeakInFlightPostBoot(3)
+  notePeakInFlightPostBoot(2)
+  noteLayoutRead()
+  noteLayoutRead(4)
+  noteStorageWrite(2)
+  noteStorageWrite()
+  noteWasmCall()
+  noteWasmCall(3)
+  assert.equal(structuralSnapshot(1050).wasmCallsPeakFrame, 4, 'uncommitted frame calls are still visible as peak')
+  noteStructuralFrame(16.5)
+  noteWasmCall(2)
+  noteStructuralFrame(125.5)
+  noteStructuralFrame(60, 50)
+  noteMoverStep(2, 3.25)
+  noteMoverStep(5, 11.5)
+  noteMoverStep(3, 4.0)
+
+  const shortWin = structuralSnapshot(1050)
+  assert.equal(shortWin.windowMs, 50)
+  assert.equal(shortWin.layoutReadsPerSec, 0, 'rates stay 0 when windowMs < 100')
+  assert.equal(shortWin.storageWritesPerSec, 0)
+
+  const snap = structuralSnapshot(3000)
+  assert.deepEqual(snap, {
+    windowMs: 2000,
+    frames: 3,
+    stalls: 2,
+    worstGapMs: 125.5,
+    syncCompiles: 2,
+    syncCompilesAfterReady: 1,
+    peakInFlightPostBoot: 3,
+    layoutReads: 5,
+    storageWrites: 3,
+    wasmCallsTotal: 6,
+    wasmCallsPeakFrame: 4,
+    moverStepsTotal: 10,
+    moverStepsPeak: 5,
+    moverStepMsPeak: 11.5,
+    layoutReadsPerSec: 2.5,
+    storageWritesPerSec: 1.5,
+  })
+  assert.equal(paceStatus().structural.frames, 3)
+
+  const ext = paceExtension()
+  const toolNames = ext.gameTools.map((t) => t.name)
+  assert.ok(toolNames.includes('structural') && toolNames.includes('resetWindow'), 'paceExtension registers structural and resetWindow tools')
+  const toolReset = ext.gameTools.find((t) => t.name === 'resetWindow')
+  const toolStructural = ext.gameTools.find((t) => t.name === 'structural')
+  assert.equal(toolStructural.run({}, {}).frames, 3)
+  toolReset.run({}, {})
+  assert.equal(structuralSnapshot().frames, 0)
+
+  resetStructuralWindow(5000)
+  const cleared = structuralSnapshot(5500)
+  assert.equal(cleared.windowMs, 500)
+  assert.equal(cleared.frames, 0)
+  assert.equal(cleared.stalls, 0)
+  assert.equal(cleared.worstGapMs, 0)
+  assert.equal(cleared.syncCompiles, 0)
+  assert.equal(cleared.syncCompilesAfterReady, 0)
+  assert.equal(cleared.peakInFlightPostBoot, 0)
+  assert.equal(cleared.layoutReads, 0)
+  assert.equal(cleared.storageWrites, 0)
+  assert.equal(cleared.wasmCallsTotal, 0)
+  assert.equal(cleared.wasmCallsPeakFrame, 0)
+  assert.equal(cleared.moverStepsTotal, 0)
+  assert.equal(cleared.moverStepsPeak, 0)
+  assert.equal(cleared.moverStepMsPeak, 0)
+})
+
+await ok('analyseStructuralPace passes clean snapshots and fails with clear messages on each breached budget', () => {
+  const clean = {
+    windowMs: 4000,
+    frames: 240,
+    stalls: 0,
+    worstGapMs: 18.2,
+    syncCompiles: 12,
+    syncCompilesAfterReady: 0,
+    peakInFlightPostBoot: 2,
+    layoutReads: 4,
+    storageWrites: 2,
+    wasmCallsTotal: 480,
+    wasmCallsPeakFrame: 3,
+    moverStepsTotal: 480,
+    moverStepsPeak: 2,
+    moverStepMsPeak: 4.5,
+    layoutReadsPerSec: 1,
+    storageWritesPerSec: 0.5,
+  }
+  const okVerdict = analyseStructuralPace(clean, {
+    maxSyncCompilesAfterReady: 0,
+    maxInFlightPostBoot: 2,
+    maxWasmCallsPerFrame: 4,
+    maxLayoutReadsPerSec: 2,
+    maxStorageWritesPerSec: 1,
+    maxMoverStepMs: 8,
+    maxMoverStepsPeak: 3,
+    maxWindowStalls: 0,
+    maxWindowWorstGapMs: 33,
+  })
+  assert.equal(okVerdict.ok, true)
+  assert.deepEqual(okVerdict.failures, [])
+
+  const dirty = {
+    windowMs: 2000,
+    frames: 60,
+    stalls: 2,
+    worstGapMs: 145,
+    syncCompiles: 14,
+    syncCompilesAfterReady: 3,
+    peakInFlightPostBoot: 5,
+    layoutReads: 40,
+    storageWrites: 30,
+    wasmCallsTotal: 900,
+    wasmCallsPeakFrame: 22,
+    moverStepsTotal: 300,
+    moverStepsPeak: 8,
+    moverStepMsPeak: 19.5,
+    layoutReadsPerSec: 20,
+    storageWritesPerSec: 15,
+  }
+  const checks = [
+    ['maxSyncCompilesAfterReady', 0, /syncCompilesAfterReady 3 exceeded 0/],
+    ['maxInFlightPostBoot', 2, /peakInFlightPostBoot 5 exceeded 2/],
+    ['maxWasmCallsPerFrame', 10, /wasmCallsPeakFrame 22 exceeded 10/],
+    ['maxLayoutReadsPerSec', 5, /layoutReadsPerSec 20 exceeded 5/],
+    ['maxStorageWritesPerSec', 5, /storageWritesPerSec 15 exceeded 5/],
+    ['maxMoverStepMs', 10, /moverStepMsPeak 19\.5 exceeded 10/],
+    ['maxMoverStepsPeak', 5, /moverStepsPeak 8 exceeded 5/],
+    ['maxWindowStalls', 0, /window stalls 2 exceeded 0/],
+    ['maxWindowWorstGapMs', 50, /window worstGapMs 145 exceeded 50/],
+  ]
+  for (const [key, val, pat] of checks) {
+    const v = analyseStructuralPace(dirty, { [key]: val })
+    assert.equal(v.ok, false, `${key} should fail`)
+    assert.equal(v.failures.length, 1)
+    assert.match(v.failures[0], pat)
+  }
 })
 
 console.log(`frame-pace: ok (${n} checks)`)
