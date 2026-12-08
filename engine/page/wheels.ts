@@ -972,7 +972,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let preparedAlpha = false
   const warmAlpha = () => {
     if (alphaPipeline || alphaWarming || !wheelMod || typeof device.createRenderPipelineAsync !== 'function') return
-    alphaWarming = device.createRenderPipelineAsync(wheelColour(wheelMod, 'rgba16float')).then(
+    // (`Promise.resolve`: the node checks' stand-in devices answer at once, with no promise.)
+    alphaWarming = Promise.resolve(device.createRenderPipelineAsync(wheelColour(wheelMod, 'rgba16float'))).then(
       (ap) => { if (!alphaPipeline) alphaPipeline = ap },
       () => { alphaWarming = null },
     )
