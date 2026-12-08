@@ -45,7 +45,7 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 
 | Address | What it is |
 | --- | --- |
-| `/` and `/index.md` | The personal front page (`generator/front.mjs`): name, one line, links to Voxelwright World, the blog and the socials. `SITE_PERSONAL_HOME=0` leaves it out. On zahynailo.dev, [deploy](/deploy) lays the realm's first view over it (see [The realm's first view at /](#the-realms-first-view-at-)). |
+| `/` and `/index.md` | The personal front page (`generator/front.mjs`): name, one line, links to Voxelwright World, the blog and the socials. `SITE_PERSONAL_HOME=0` leaves it out. On zahynailo.dev, [deploy](/deploy) lays the realm's first view over it (see [The realm's first view at /](#the-realm%E2%80%99s-first-view-at-%2F)). |
 | `/lite/` and `/lite.md` | The same front page at its own address: the quick, plain page, unchanged when `/` shows the realm's first view. Listed in `llms.txt` and the sitemap beside `/`. |
 | `/blog/` | The list of posts. |
 | `/blog/<slug>/` | A post, with every file from its folder beside it. |
