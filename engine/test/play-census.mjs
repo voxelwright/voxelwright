@@ -118,3 +118,52 @@ export function sayCensus(s, { top = 14 } = {}) {
   if (s.made.length) lines.push(`    made while frames pass: ${s.made.slice(0, 8).map((m) => `${m.name} ${m.aFrame}`).join(' · ')}`)
   return lines.join('\n')
 }
+
+// Run alone, it checks itself: stand-in GPU classes counted through the same wrappers the page gets.
+if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+  let failed = 0
+  const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++ }
+  const g = globalThis
+  class Pass { draw() {} drawIndexed() {} drawIndirect() {} setBindGroup() {} setPipeline() {} setVertexBuffer() {} setIndexBuffer() {} setViewport() {} end() {} }
+  class Compute { dispatchWorkgroups() {} setBindGroup() {} setPipeline() {} end() {} }
+  g.GPURenderPassEncoder = Pass; g.GPUComputePassEncoder = Compute
+  g.GPUCommandEncoder = class { beginRenderPass() { return new Pass() } beginComputePass() { return new Compute() } copyTextureToTexture() {} }
+  g.GPUQueue = class { writeBuffer() {} writeTexture() {} submit() {} }
+  g.GPUDevice = class { createBindGroup() { return {} } createBuffer() { return {} } createTexture() { return {} } }
+  g.__play = { on: false }
+  censusScript()
+  const enc = new g.GPUCommandEncoder(), queue = new g.GPUQueue(), device = new g.GPUDevice()
+  const frame = () => {
+    const far = enc.beginRenderPass({ label: 'far' })
+    far.setPipeline(); far.setBindGroup(0)
+    for (let i = 0; i < 3; i++) { far.setBindGroup(1); far.setVertexBuffer(0); far.draw(4, 1000) }
+    far.drawIndirect()
+    far.end()
+    const beam = enc.beginComputePass({ label: 'march-beam' })
+    beam.setPipeline(); beam.setBindGroup(0); beam.dispatchWorkgroups(8, 8); beam.end()
+    enc.copyTextureToTexture()
+    queue.writeBuffer({ label: 'far 104_136/1' }, 0, new Uint32Array(100), 0, 50)
+    queue.writeBuffer({ label: 'far 105_133/1' }, 0, new Uint8Array(64))
+    queue.writeTexture({ texture: { label: 'sheet' } }, new Uint8Array(400))
+    device.createBindGroup({ label: 'tile 7' })
+    queue.submit([])
+  }
+  frame() // before the window: not counted
+  g.__play.on = true
+  frame(); frame()
+  g.__play.on = false
+  frame()
+  const s = summarizeCensus(g.__census, 2)
+  const far = s.passes.find((p) => p.name === 'render far'), beam = s.passes.find((p) => p.name === 'compute march-beam')
+  check(far?.aFrame === 1 && far.draws === 4 && far.indirect === 1 && far.verts === 12000, `a pass's draws and vertices a frame, an indirect draw counted as a draw only (${JSON.stringify(far)})`)
+  check(far?.binds === 4 && far.pipelines === 1 && far.buffers === 3 && far.commands === 14, `its state changes, and its commands with its begin and end (${far?.commands})`)
+  check(beam?.draws === 1 && beam.commands === 5, `a compute pass's dispatches (${JSON.stringify(beam)})`)
+  const tiles = s.writes.find((w) => w.name === 'far #_#/#')
+  check(tiles?.aFrame === 2 && tiles.bytes === 264, `writes by label with the numbers folded, and their bytes: 50 elements of 4 and 64 of 1 (${JSON.stringify(tiles)})`)
+  check(s.writes.find((w) => w.name === 'texture sheet')?.bytes === 400, 'a texture write is a write')
+  check(s.made[0]?.name === 'createBindGroup tile #' && s.made[0].aFrame === 1, 'a thing made a frame is said')
+  check(s.totals.commands === 14 + 5 + 3 + 1 + 1 + 1 && s.totals.submits === 1 && s.totals.copies === 1, `the frame's commands are all of them (${s.totals.commands})`)
+  check(/2 frames/.test(sayCensus(s)) && /render far: 14 commands/.test(sayCensus(s)), 'and it is said in words')
+  console.log(failed ? `play-census: ${failed} FAILED` : 'play-census: ok')
+  process.exit(failed ? 1 : 0)
+}
