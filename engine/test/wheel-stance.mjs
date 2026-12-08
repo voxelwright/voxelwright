@@ -5,6 +5,8 @@
 //   node test/wheel-stance.mjs
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { tyreDims } from '../page/wheel-spec.ts'
 import { heroVehicle } from '../sf/hero-vehicles.mjs'
 import { compareStance, measureStance, STANCE_EXCEPTIONS, STANCE_LIMITS } from '../sf/wheel-stance.mjs'
@@ -55,4 +57,25 @@ for (const id of ['rove', 'steiner', 'pious']) {
   const fixed = listed.filter((k) => !faults.some((f) => keyOf(f) === k))
   assert.deepEqual(fixed, [], `${id}: these listed exceptions now pass: take them off STANCE_EXCEPTIONS`)
   ok(`${id}: wheelbase ${model.wheelbase} (real ${hero.wheels.dims.wheelbase}), tracks ${model.trackFront}/${model.trackRear} (real ${hero.wheels.dims.trackFront}/${hero.wheels.dims.trackRear}) mm; ${faults.length ? `listed exceptions (#952): ${faults.join('; ')}` : 'within limits'}`)
+}
+
+// ── The stretch rule against the bake's own output ──
+// engine/sf/wheel-fit.mjs `bakeStretch` restates a rule of core/src/bake.rs `pose_and_fit`. Where a workbench bake of
+// the rove is cached (`VW_WORKBENCH_DIR`, else <tmpdir>/vw-workbench), its tracks as the bake wrote them (`heroWheels`,
+// 10 cm units across the car) must agree with what this tool measures, or the copy has drifted from the bake.
+{
+  const carPath = join(process.env.VW_WORKBENCH_DIR || join(tmpdir(), 'vw-workbench'), 'rove.json')
+  const hero = heroVehicle('rove')
+  if (!existsSync(carPath) || !existsSync(hero.glb)) console.log(`  skip the bake parity (no ${carPath} or no split source)`)
+  else {
+    const baked = JSON.parse(readFileSync(carPath, 'utf8')).heroWheels
+    assert.equal(baked?.length, 4, 'the cached bake holds four hero wheels')
+    const lat = baked.map((w) => w.centerLat * 100).sort((a, b) => a - b)
+    const bakedTrack = (lat[2] + lat[3]) / 2 - (lat[0] + lat[1]) / 2
+    const model = await measureStance(readFileSync(hero.glb), hero.pose, hero.wheels)
+    for (const key of ['trackFront', 'trackRear']) {
+      assert.ok(Math.abs(model[key] - bakedTrack) <= 5, `rove ${key} ${model[key]} mm against the bake's ${bakedTrack.toFixed(1)} mm: bakeStretch no longer matches the bake`)
+    }
+    ok(`the bake's own track (${bakedTrack.toFixed(1)} mm) agrees with the measured ${model.trackFront}/${model.trackRear} mm within 5 mm`)
+  }
 }
