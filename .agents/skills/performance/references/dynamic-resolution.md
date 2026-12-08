@@ -65,6 +65,10 @@ around a target frame rate [CP-1.2].
 | Held rate (#941) | at the floor with every step shed (or CPU-bound, at twice the dwell) and still late for 2.5 s: lock to the fewest whole refreshes whose frame, times 0.92, covers what a frame takes, down to 15 a second; the model is set by that measurement; the budget is then the held frame | owner's rule: uneven frames are stutter where a steady lower rate is fine. In that M1 Pro chase 689 of 990 gaps were 33.3 ms, 243 were 25 and 28 were 16.7 |
 | Back to a faster rate | 30 s on time with the cost at the floor inside 80% of the faster aim and the thread at half of it; a try that fails within a minute doubles the wait (to 32 times) | HDRP's slower rises, taken further: a rate that flaps is worse than either rate |
 
+A held rate is not a target. `engine.graphics.resolution.target` stays the mode's rate and `resolution.held` says what
+the governor holds: `play-gate.mjs` and the recorder judge against the target, so a hold of 15 a second reads as 15
+against 60 and never as smooth (#940). Evenness at the held rate is the gate's `pace` line, apart from its verdict.
+
 Not done: mip bias for the render ratio; quality steps below 0.5 for the GI and ReSTIR resolution (they would compile
 pipeline variants); a hold in Quality mode (its locked 30 is not lowered); a way for the gain to come down past 90%
 of what was learned without late frames (there is no signal of room under a lock: a vsynced interval says "on time",

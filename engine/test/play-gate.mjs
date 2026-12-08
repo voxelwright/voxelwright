@@ -186,7 +186,7 @@ await context.addInitScript((LAPS) => {
  * the samples), and of the gaps a second after that, the share within half a refresh of the usual one (so any two of
  * them are within a refresh of each other), with the gaps counted in whole refreshes.
  */
-function paceOf(got, targetAtStart, targetAtEnd) {
+function paceOf(got, targetFps) {
   const r1 = (n) => Math.round(n * 10) / 10
   const samples = got.samples ?? []
   let changedAt = -1
@@ -194,14 +194,15 @@ function paceOf(got, targetAtStart, targetAtEnd) {
   const first = samples[0]?.at ?? 0
   const settledS = changedAt >= 0 ? r1((samples[changedAt].at - first) / 1000 + 1) : samples.length && (samples[0].governor?.holdMs ?? 0) > 0 ? 0 : null
   // (A second of frames past the change: the pacer's schedule restarts with it.)
-  const after = got.gaps.slice(changedAt >= 0 ? Math.min(got.gaps.length, (samples[changedAt].frames ?? 0) + Math.round(targetAtEnd)) : 0)
+  const heldFps = got.resolution?.held > 0 ? got.resolution.held : 0
+  const after = got.gaps.slice(changedAt >= 0 ? Math.min(got.gaps.length, (samples[changedAt].frames ?? 0) + Math.round(heldFps || targetFps)) : 0)
   const refreshMs = got.resolution?.refreshHz > 0 ? 1000 / got.resolution.refreshHz : 1000 / 60
   const sorted = [...after].sort((a, b) => a - b)
   const usual = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0
   const gapsInRefreshes = {}
   for (const g of after) { const k = Math.max(1, Math.round(g / refreshMs)); gapsInRefreshes[k] = (gapsInRefreshes[k] ?? 0) + 1 }
   return {
-    targetAtStart, targetAtEnd, settledS, refreshMs: r1(refreshMs), usualGapMs: r1(usual), framesAfter: after.length,
+    targetFps, heldFps, settledS, refreshMs: r1(refreshMs), usualGapMs: r1(usual), framesAfter: after.length,
     evenShare: after.length >= 60 ? after.filter((g) => Math.abs(g - usual) <= refreshMs * 0.5).length / after.length : null,
     gapsInRefreshes,
   }
@@ -256,7 +257,7 @@ try {
     await page.evaluate(() => { globalThis.__play.on = true; globalThis.__play.lastSample = performance.now() })
     await page.waitForTimeout(seconds * 1000)
   }
-  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { gaps: G.gaps, samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, governor: globalThis.engine.governor ?? null, resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null, lockedFps: r.lockedFps ?? null } })() } })
+  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { gaps: G.gaps, samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, governor: globalThis.engine.governor ?? null, resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, held: r.held ?? 0, refreshHz: r.refreshHz ?? null, lockedFps: r.lockedFps ?? null } })() } })
   const traced = trace ? await trace.stop() : null
   if (chromeTrace) { mkdirSync(dirname(chromeTrace), { recursive: true }); writeFileSync(chromeTrace, await browser.stopTracing()); console.log(`kept ${chromeTrace}`) }
   const peersAtEnd = peers()
@@ -272,16 +273,15 @@ try {
     worstGapMs: r1(sorted.at(-1) ?? 0),
     stalls: got.gaps.filter((g) => g > 150).length,
   }
-  // The rate the page aims at is read again here (#941): a governor that cannot hold the mode's rate settles on a lower,
-  // even one, and says so in `engine.graphics.resolution.target`. The session is judged against where it ended, and
-  // `pace` below says how long it took to get there and how even the frames were after.
-  const targetAtStart = device.targetFps ?? 60
-  if (typeof got.resolution?.target === 'number' && got.resolution.target > 0) device.targetFps = got.resolution.target
-  const pace = paceOf(got, targetAtStart, device.targetFps ?? 60)
+  // The session is judged against the rate its mode aims at (`device.targetFps`, read before the run), never against a
+  // lower rate the governor settled on (#941): a page that holds an even 15 is still not smooth (#940). `pace` says on
+  // its own line what the governor held, how long it took to get there and how even the frames were after, and changes no verdict.
+  const pace = paceOf(got, device.targetFps ?? 60)
+  const targetFollowedHold = got.governor?.holdMs > 0 && typeof got.resolution?.target === 'number' && got.resolution.target > 0 && got.resolution.target < (device.targetFps ?? 60)
   const verdict = judgePlay({ summary, targetFps: device.targetFps ?? 60, samples: got.samples, stalls: got.stalls })
   const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}, ${stand ? 'standing' : 'night chase'}`
   console.log(`\n${sayVerdict(verdict, label)}`)
-  console.log(`  the pace: aimed at ${pace.targetAtStart} fps, ends aiming at ${pace.targetAtEnd}${pace.settledS !== null ? `, the governor's rate last changed ${pace.settledS} s in` : ''}; after it ${pace.evenShare !== null ? `${Math.round(pace.evenShare * 1000) / 10}% of ${pace.framesAfter} gaps are within half a refresh (${Math.round(pace.refreshMs * 5) / 10} of ${pace.refreshMs} ms) of the usual ${pace.usualGapMs} ms` : 'too few frames to say'}; gaps in refreshes ${JSON.stringify(pace.gapsInRefreshes)}; governor ${JSON.stringify(got.governor ? { scale: got.governor.scale, shed: got.governor.shed, holdMs: got.governor.holdMs, clockGain: got.governor.clockGain } : null)}`)
+  console.log(`  the pace (no part of the verdict): aims at ${pace.targetFps} fps, ${pace.heldFps ? `the governor ends holding ${pace.heldFps}` : 'the governor holds no lower rate'}${pace.settledS !== null ? `, the governor's rate last changed ${pace.settledS} s in` : ''}; after it ${pace.evenShare !== null ? `${Math.round(pace.evenShare * 1000) / 10}% of ${pace.framesAfter} gaps are within half a refresh (${Math.round(pace.refreshMs * 5) / 10} of ${pace.refreshMs} ms) of the usual ${pace.usualGapMs} ms` : 'too few frames to say'}; gaps in refreshes ${JSON.stringify(pace.gapsInRefreshes)}; governor ${JSON.stringify(got.governor ? { scale: got.governor.scale, shed: got.governor.shed, holdMs: got.governor.holdMs, clockGain: got.governor.clockGain } : null)}`)
   // Each lap over the run's frames: the usual frame, the slow one in twenty, and the worst.
   const lapRows = LAPS.map((name, i) => {
     const xs = []
@@ -364,6 +364,11 @@ try {
     code = 2
   } else if (pageErrors.length) {
     console.error(`\nFAILED\n  page errors: ${pageErrors.join(' | ')}`)
+    code = 1
+  } else if (targetFollowedHold) {
+    // The bar a session is judged against is the mode's, fixed (#940). A page whose target drops to the governor's own
+    // held rate would have every later reader (the recorder, a report's verdict) judge 15 fps against 15.
+    console.error(`\nFAILED: the page's target followed the governor (engine.graphics.resolution.target was ${device.targetFps} before the run and ${got.resolution.target} after, with the governor holding ${Math.round(1000 / got.governor.holdMs)} fps): the target is the mode's rate, and the held rate goes in resolution.held`)
     code = 1
   } else if (!verdict.ok) {
     console.error(`\nFAILED: not smooth (${verdict.failures.map((x) => x.rule).join(', ')})`)

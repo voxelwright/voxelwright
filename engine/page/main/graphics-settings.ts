@@ -78,6 +78,7 @@ export interface GraphicsResolutionSnapshot {
   features: QualityFeatures
   limit: FpsLimit
   target: number
+  held: number
   fixed: boolean
   lockedFps: number
   refreshHz: number
@@ -800,8 +801,10 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
         base: choice.base,
         features: choice.features,
         limit: choice.limit,
-        // The rate aimed at now: the governor's hold when it has one (#941), else the mode's.
-        target: pacing.held ? Math.round(pacing.lockedFps) : pacing.rate,
+        // The rate the mode aims at, whatever the governor holds (#941): a check judges a session against this, so a
+        // page that settled on 15 a second is not called smooth for holding 15 (#940). `held` is the governor's rate, 0 with none.
+        target: pacing.rate,
+        held: pacing.held ? Math.round(pacing.lockedFps) : 0,
         fixed,
         lockedFps: pacing.lockedFps,
         refreshHz: pacing.refreshHz,
