@@ -149,7 +149,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   // ── The Cleave and Time (#226) ──────────────────────────────────────────
   // Their own sounds are heard in the head (BUS.head): the world's bus is hushed and dulled round them, and they are not.
   /** How far the world is hushed for the Cleave's instant and for a blast's landing (each with how long it holds before it eases back), how dull a blast has left the ears, and how much the hills send back. */
-  let cutHush = 0, cutFor = 0, blastHush = 0, blastFor = 0, deaf = 0, hills = 0
+  let cutHush = 0, cutFor = 0, blastHush = 0, blastFor = 0, deaf = 0, hills = 0, simPaused = false
   let drawing = 0, time: 'live' | 'frozen' | 'rewinding' = 'live', wound = 1, tockIn = 0, tockAlt = false
   const inHead = (p: Patch, how: Play = {}) => voice.play(p, { ...how, bus: BUS.head })
   /** How hard the seam's held tone is begun, and how loud the synthesiser then makes it (dsp.ts `hold`: half the patch's gain times its force to the power 1.2). */
@@ -157,7 +157,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   const stopDrawing = () => { if (drawing) voice.release(drawing); drawing = 0 }
   /** How hushed the world's bus is now, and how dull (Hz), and what the hills send back: told to the synthesiser. */
   const tellWorldBus = () => {
-    const hush = Math.max(cutHush, blastHush, time === 'live' ? 0 : 0.7)
+    const hush = simPaused ? 1 : Math.max(cutHush, blastHush, time === 'live' ? 0 : 0.7)
     voice.set(SET.worldHush, hush < 0.004 ? 0 : hush)
     voice.set(SET.earMuffle, Math.min(time === 'live' ? 20000 : 380, 20000 * (700 / 20000) ** deaf))
     voice.set(SET.hillGain, hills < 0.004 ? 0 : hills)
@@ -296,7 +296,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   }
   /** Each frame: every sound that follows is put where its maker is shown, the nearest few sounded. */
   const followed = (eye: readonly [number, number, number], dt: number) => {
-    if (!following.size) return
+    if (simPaused || !following.size) return
     const now = voice.context.currentTime, placed: { f: Follow; at: readonly [number, number, number] }[] = []
     for (const f of following.values()) {
       const w = scene.who?.(f.on) ?? null
@@ -353,8 +353,33 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
     racingPulse(flag: RacingFlag, seconds?: number) { voice.mixer?.pulse(flag, seconds) },
     get mixer() { return voice.mixer },
     cleave, rewind, blastHush: blastHushed,
+    /** Silences continuous vehicle/world beds and hushes the world bus while the game is paused (music/radio and head/UI buses stay live). */
+    setPaused(on: boolean) {
+      if (on === simPaused) return
+      simPaused = on
+      if (on) {
+        voice.set(SET.engineRpm, 0)
+        voice.set(SET.engineLoad, 0)
+        voice.set(SET.engineTone, 0)
+        voice.set(SET.tireSlip, 0)
+        voice.set(SET.roadRoll, 0)
+        voice.set(SET.roadRough, 0)
+        voice.set(SET.turboBoost, 0)
+        voice.set(SET.policeSiren, 0)
+        voice.set(SET.waymoAvas, 0)
+        if (sirenId) { voice.release(sirenId); sirenId = 0 }
+        if (hornIds.length) {
+          for (const id of hornIds) voice.release(id)
+          hornIds = []
+          radio.setHorn(false)
+        }
+      }
+      tellWorldBus()
+      voice.flush()
+    },
     /** Updates the driven vehicle's continuous engine/motor, tire screech, and road roll beds (null silences them). */
     drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: VehiclePowertrain; car?: string } | null) {
+      if (simPaused && v) return
       // The car's own simulated engine, by its name (only combustion cars have one).
       voice.ai?.engineCar(v && (v.kind ?? 'combustion') === 'combustion' ? v.car ?? '' : null)
       if (v?.kind) voice.set(SET.engineKind, POWERTRAIN_CODE[v.kind] ?? 0)
@@ -444,7 +469,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
     },
     /** Updates the continuous spatialized police siren (wail at low heat, fast yelp during hot pursuit; null silences). */
     policeSiren(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null) {
-      if (!info || info.intensity <= 0.02) {
+      if (simPaused || !info || info.intensity <= 0.02) {
         voice.set(SET.policeSiren, 0)
         if (sirenId) { voice.release(sirenId); sirenId = 0 }
         return
@@ -476,7 +501,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
     },
     /** Updates the spatialized exterior AVAS hum for the nearest moving/maneuvering Waymo robotaxi in street traffic. */
     waymoNear(info: { at: readonly [number, number, number]; speed: number; stuck: boolean } | null) {
-      if (!info) {
+      if (simPaused || !info) {
         voice.set(SET.waymoAvas, 0)
         return
       }
