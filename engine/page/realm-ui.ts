@@ -277,7 +277,17 @@ const STYLE = /* css */ `
   z-index: 1;
 }
 #realm .esc-backdrop.esc-entering { opacity: 0; }
+/* On desktop landing (html.first) keep the skyline clickable so PLAY/BLOG boards work while Settings is docked;
+   on touch (pointer: coarse) show an interactive scrim when open so tapping outside Settings always dismisses it. */
 html.first #realm .esc-backdrop { display: none !important; }
+@media (pointer: coarse) {
+  html.first #realm.open > .esc-backdrop:not([hidden]) {
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    background: rgb(8 12 16 / 0.28);
+  }
+}
 
 /* ── Slim centered bolted Voxelmorphism 2.0 Settings Console (#realm-sky) ── */
 html:not(.first) #realm.open > .fold {
@@ -360,8 +370,11 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
 #realm-sky .esc-title {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font: 600 10.5px/1 var(--vx-mono);
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  gap: 5px 7px;
+  font: 600 10.5px/1.15 var(--vx-mono);
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--vx-hw-ink-dim);
@@ -382,12 +395,14 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.72) inset, 0 0 0 1px rgb(255 255 255 / 0.08);
 }
 #realm-sky .esc-close {
+  flex: none;
   inline-size: 26px;
   block-size: 26px;
   padding: 0;
   font: 600 14px/1 var(--vx-font);
   letter-spacing: 0;
   text-transform: none;
+  touch-action: manipulation;
 }
 #realm-sky .esc-applying {
   display: flex;
@@ -1386,6 +1401,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   #realm .lobbies { top: calc(env(safe-area-inset-top, 0px) + 20px); left: calc(max(22px, calc(env(safe-area-inset-left) + 16px)) + 98px); --vx: 3px; --vx-key-size: var(--vx-key-small); min-inline-size: 64px; }
   html[data-hud="wheel"].away #realm .lobbies { opacity: 1 !important; pointer-events: auto !important; }
   #realm .fold { display: block; position: absolute; right: max(12px, env(safe-area-inset-right)); top: max(12px, env(safe-area-inset-top)); z-index: 3; }
+  #realm-sky .esc-close { inline-size: 36px; block-size: 36px; font-size: 18px; }
   #realm .egg-line { bottom: auto !important; top: calc(env(safe-area-inset-top, 0px) + 140px) !important; z-index: 2; }
   @media (orientation: landscape) {
     #realm .egg-line { inline-size: min(424px, calc(100vw - 240px)) !important; }

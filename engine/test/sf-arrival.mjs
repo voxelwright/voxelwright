@@ -7,9 +7,11 @@
 //   - A first visit (no save) lands at North Beach, with no car.
 //   - Reduced motion: fewer drops, still pictures.
 //   - A phone held upright lands the same way.
+//   - On a throttled phone with `boards.js` failing, `#loading` stays up until the 3D arrival map is drawn (never
+//     dismissing early onto the blue veil or Ina Coolbrith Park) and the arrival still completes.
 // Frames along the way are saved for looking at (`--shots`).
 //
-//   node test/sf-arrival.mjs [--no-build] [--dist dist-sf] [--shots ~/.village/engine/sf/arrival] [--only desk,first,still,phone] [--headed]
+//   node test/sf-arrival.mjs [--no-build] [--dist dist-sf] [--shots ~/.village/engine/sf/arrival] [--only desk,first,still,phone,throttled] [--headed]
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -209,6 +211,51 @@ try {
     check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)
     await trip(r, 'phone')
     await r.ctx.close()
+  }
+
+  console.log('\nthrottled phone (10 Mbit/s, 80 ms) with boards.js aborted: honest loader + resilient arrival')
+  if (runs('throttled')) {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
+    await ctx.addInitScript(() => {
+      const watch = globalThis.__loaderHonesty = { sawLoading: false, doneAt: null, mapReadyAtDone: false, exploreAtDone: null, veilAfterDone: 0 }
+      const tick = () => {
+        const l = document.getElementById('loading'), e = globalThis.engine
+        if (l) watch.sawLoading = true
+        const done = watch.sawLoading && (!l || l.classList.contains('done'))
+        if (done && watch.doneAt === null) {
+          watch.doneAt = Math.round(performance.now())
+          watch.mapReadyAtDone = Boolean(e?.map?.ready)
+          watch.exploreAtDone = e?.explore?.state ?? null
+        }
+        if (watch.sawLoading && !l && document.getElementById('arrival-veil')) watch.veilAfterDone++
+        if (!e?.homecoming?.landed || e?.explore?.state !== 'in') requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+    })
+    const page = await ctx.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    await ctx.route('**/boards*.js', (r) => r.abort())
+    const cdp = await ctx.newCDPSession(page)
+    await cdp.send('Network.enable')
+    await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 80, downloadThroughput: 10e6 / 8, uploadThroughput: 2e6 / 8 })
+    await page.goto(`${site.url}/sf/index.html`)
+    await page.waitForFunction(() => globalThis.engine?.homecoming?.landed === true && globalThis.engine?.explore?.state === 'in', null, { timeout: 60_000 })
+    const res = await page.evaluate(() => ({
+      honesty: globalThis.__loaderHonesty,
+      engaged: Boolean(globalThis.engine?.first?.engaged),
+      state: globalThis.engine?.explore?.state ?? null,
+      veilLeft: !!document.getElementById('arrival-veil'),
+      loadingLeft: !!document.getElementById('loading'),
+    }))
+    check(res.honesty.doneAt !== null && res.honesty.mapReadyAtDone && res.honesty.exploreAtDone === 'going',
+      `throttled phone: #loading stays up until the 3D arrival map is drawn (doneAt ${res.honesty.doneAt} ms, mapReady ${res.honesty.mapReadyAtDone}, explore ${res.honesty.exploreAtDone})`)
+    check(res.honesty.veilAfterDone === 0 && !res.veilLeft,
+      `throttled phone: #arrival-veil is never left bare after #loading goes (veilAfterDone ${res.honesty.veilAfterDone}, veilLeft ${res.veilLeft})`)
+    check(res.engaged && res.state === 'in',
+      `throttled phone: arrival still completes when boards.js fails (engaged ${res.engaged}, state ${res.state})`)
+    check(errors.length === 0, `throttled phone: no page errors (${errors.slice(0, 3).join(' | ')})`)
+    await ctx.close()
   }
 } finally {
   await browser.close()

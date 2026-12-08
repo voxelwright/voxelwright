@@ -289,6 +289,53 @@ try {
   check(escRes.stayedClosedOnBlur, 'pointer lock release on focus loss does not open settings menu')
   await escPage.close()
 
+  // Mobile portrait html.first Settings console: close button stays >=36px (un-squished) and tapping [x] or outside backdrop dismisses it.
+  const mpage = await open({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  await mpage.evaluate(async () => {
+    const { firstView } = await import('/page/first.ts')
+    const { realmControls } = await import('/page/realm-ui.ts')
+    firstView(true)
+    const ui = realmControls({
+      march: { day: 1, rain: 0, cloud: 0, fog: 0, front: 0 },
+      controls: window.__controls,
+      hour: () => 12,
+      setHour() {},
+      east: () => 0,
+      tools: ['Hammer'],
+      tool: () => 0,
+      pickTool() {},
+      reset() {},
+      watch() {},
+    })
+    ui.fold(true)
+  })
+  await mpage.locator('#realm .fold').tap()
+  await mpage.waitForTimeout(200)
+  const mOpen = await mpage.evaluate(() => {
+    const sky = document.getElementById('realm-sky')
+    const close = document.querySelector('#realm-sky .esc-close')
+    const cr = close.getBoundingClientRect()
+    const bd = document.querySelector('#realm .esc-backdrop')
+    return {
+      hidden: sky.hidden,
+      closeW: Math.round(cr.width),
+      closeH: Math.round(cr.height),
+      backdropDisplay: getComputedStyle(bd).display,
+      backdropVis: getComputedStyle(bd).visibility,
+    }
+  })
+  check(!mOpen.hidden && mOpen.closeW >= 36 && mOpen.closeH >= 36, `mobile html.first Settings close button is un-squished (${mOpen.closeW}x${mOpen.closeH} px)`)
+  check(mOpen.backdropDisplay === 'block' && mOpen.backdropVis === 'visible', `mobile html.first Settings backdrop is active (${mOpen.backdropDisplay}/${mOpen.backdropVis})`)
+  await mpage.locator('#realm-sky .esc-close').tap()
+  await mpage.waitForTimeout(150)
+  check(await mpage.evaluate(() => document.getElementById('realm-sky').hidden), 'tapping [x] closes Settings on mobile html.first')
+  await mpage.locator('#realm .fold').tap()
+  await mpage.waitForTimeout(200)
+  await mpage.touchscreen.tap(360, 420)
+  await mpage.waitForTimeout(150)
+  check(await mpage.evaluate(() => document.getElementById('realm-sky').hidden), 'tapping outside backdrop closes Settings on mobile html.first')
+  await mpage.close()
+
   // On a phone the stalled loader's card keeps its margin on the right too.
   const lphone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })).newPage()
   await lphone.route('**/__loader__*', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body>${loader}</body></html>` }))
