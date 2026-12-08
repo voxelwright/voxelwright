@@ -1071,7 +1071,7 @@ export function living(o: {
     const piece = o.piece(thing.id)
     if (!piece) return null
     const f = turned(piece.rot, FRONTS[thing.motor.front]), flat = Math.hypot(f[0], f[2]) || 1
-    return { at: piece.pos, rot: piece.rot, front: [f[0] / flat, 0, f[2] / flat], com: piece.born.com }
+    return { at: piece.pos, rot: piece.rot, front: [f[0] / flat, 0, f[2] / flat], com: piece.born?.com }
   }
   /** Where a place in a thing's own cells (from its low corner) is in the world now (cells), or null. */
   const placeOf = (thing: Thing, p: readonly number[]): [number, number, number] | null => {
@@ -2219,7 +2219,16 @@ export function living(o: {
       smolderingWrecks.delete(thing.id)
       maybePruneOrigSkin(thing.id)
     },
-    place(thing, at, rot) { if (o.world) return; o.send({ place: { id: thing.id, at: [at[0], at[1], at[2]], rot: [rot[0], rot[1], rot[2], rot[3]] } }); o.wake() },
+    place(thing, at, rot) {
+      if (o.world) return
+      const piece = o.piece(thing.id)
+      if (piece) {
+        piece.pos = [at[0], at[1], at[2]]
+        piece.rot = [rot[0], rot[1], rot[2], rot[3]]
+      }
+      o.send({ place: { id: thing.id, at: [at[0], at[1], at[2]], rot: [rot[0], rot[1], rot[2], rot[3]] } })
+      o.wake()
+    },
     chunks: () => [...chunkSkins.entries()].map(([id, c]) => {
       const orig = c.cutKind === 4 ? origSkins.get(c.parentId) : undefined
       const ob = orig ? (origBorns.get(c.parentId) ?? orig.thingLow) : undefined
