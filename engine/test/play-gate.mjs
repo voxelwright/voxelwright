@@ -168,8 +168,10 @@ try {
   if (json) { mkdirSync(dirname(resolve(json)), { recursive: true }); writeFileSync(resolve(json), JSON.stringify(out, null, 1)) }
   // The chase's driver steers from the page's own thread (scenarios.mjs): if it ever held that thread, the check was
   // part of the stutter it reports.
-  // A quarter of a frame: less than that cannot by itself make the slow frame (two frame times) the verdict counts.
-  const DRIVER_TICK_MS = Math.round((1000 / (device.targetFps ?? 60) / 4) * 10) / 10
+  // Half a frame: the verdict's smallest fault is a slow frame of two frame times, so a frame that was on time needs a
+  // whole extra frame time to become one; half of that leaves a margin of two. (A quarter voided honest runs on a busy
+  // GPU-bound page, where the driver's 1.4 s road refresh took 5 to 7 ms.)
+  const DRIVER_TICK_MS = Math.round((1000 / (device.targetFps ?? 60) / 2) * 10) / 10
   if (contended.length) {
     console.error(`\nVOID: other checks drew on this GPU during the run (${contended.join('; ')}): the timings prove nothing either way. Run it again alone.`)
     code = 2
