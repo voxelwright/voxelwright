@@ -440,6 +440,17 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
     /** Updates the continuous spatialized police siren (wail at low heat, fast yelp during hot pursuit; null silences). */
     policeSiren(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null) {
       if (!info || info.intensity <= 0.02) {
+        voice.set(SET.policeSiren, 0)
+        if (sirenId) { voice.release(sirenId); sirenId = 0 }
+        return
+      }
+      const bed = info.yelp ? 'police_yelp' : 'police_wail'
+      const h = voice.hear(info.at, 26)
+      const bedLevel = Math.min(1, h.gain * (0.28 + info.intensity * 0.72))
+      voice.set(SET.policeSirenYelp, info.yelp ? 1 : 0)
+      voice.set(SET.policeSirenPan, h.pan)
+      voice.set(SET.policeSiren, bedLevel < 0.01 ? 0 : bedLevel)
+      if (voice.ai?.hasBed(bed)) {
         if (sirenId) { voice.release(sirenId); sirenId = 0 }
         return
       }

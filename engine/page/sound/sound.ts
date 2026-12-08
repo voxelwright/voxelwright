@@ -171,10 +171,10 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   // given what was asked, the samples what was asked times the tier's gain).
   const racing = mixer()
   // The sample layer starts its music bus at 0.95 and nothing may ask for it before the radio does, so the duck starts from there.
-  const raw = new Float32Array(32), seen = Float32Array.of(1, 1, 1, OPEN_HZ, OPEN_HZ, OPEN_HZ), sent = new Float32Array(32)
+  const raw = new Float32Array(53), seen = Float32Array.of(1, 1, 1, OPEN_HZ, OPEN_HZ, OPEN_HZ), sent = new Float32Array(53)
   raw[SET.music] = sent[SET.music] = 0.95
-  const tierOf = new Int8Array(32).fill(-1)
-  for (const w of [SET.rain, SET.wind, SET.fire, SET.surf, SET.waymoAvas]) tierOf[w] = TIER.ambience
+  const tierOf = new Int8Array(53).fill(-1)
+  for (const w of [SET.rain, SET.wind, SET.fire, SET.surf, SET.waymoAvas, SET.policeSiren]) tierOf[w] = TIER.ambience
   tierOf[SET.rumble] = TIER.world; tierOf[SET.music] = TIER.radio
   let mixAt = context.currentTime
   const duckTargets = [DUCK.world, DUCK.radio, DUCK.ambience, DUCK.worldLp, DUCK.radioLp, DUCK.ambienceLp]
@@ -193,7 +193,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       }
     }
     // What the sample layer plays is scaled the same way, when the scale moved.
-    for (let w = 0; w < 32; w++) {
+    for (let w = 0; w < raw.length; w++) {
       const tier = tierOf[w]
       if (tier < 0) continue
       const v = raw[w] * g[tier]

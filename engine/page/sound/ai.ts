@@ -109,6 +109,8 @@ export interface AiAudio {
   readonly stations: readonly AiRadioStation[]
   /** Returns true if a Google AI music or radio track exists for `mood` in the loaded manifest. */
   hasTrack(mood: string): boolean
+  /** Returns true if a sampled loop bed exists and is ready to play in `ai` mode. */
+  hasBed(name: BedName): boolean
   /** Returns metadata for a music or radio track, if present. */
   trackInfo(mood: string): AiTrackEntry | null
   /** Returns the currently playing or selected track metadata for a radio station mood, if multi-track. */
@@ -197,6 +199,8 @@ type BedName =
   | 'ev_hum'
   | 'ev_motor'
   | 'waymo_avas'
+  | 'police_wail'
+  | 'police_yelp'
   | 'scooter_motor'
   | 'scooter_roll'
 
@@ -215,6 +219,8 @@ const ALL_BEDS: readonly BedName[] = [
   'ev_hum',
   'ev_motor',
   'waymo_avas',
+  'police_wail',
+  'police_yelp',
   'scooter_motor',
   'scooter_roll',
 ]
@@ -231,6 +237,7 @@ const BED_SET_INDEX: Record<number, BedName> = {
   [SET.tireSlip]: 'tire',
   [SET.roadRoll]: 'road',
   [SET.waymoAvas]: 'waymo_avas',
+  [SET.policeSiren]: 'police_wail',
 }
 
 interface ActiveBed {
@@ -457,7 +464,7 @@ export function createAiAudio(
   }
 
   // Cached SET parameter values for smooth cross-parameter beds (cover, engine kind/load/boost, waymo AVAS, fire pan/lp, etc.).
-  const setVals = new Float32Array(31)
+  const setVals = new Float32Array(53)
   setVals[SET.muffle] = 20000
   setVals[SET.earMuffle] = 20000
   setVals[SET.fireLp] = 20000
@@ -871,7 +878,7 @@ export function createAiAudio(
 
   /** Where the racing mix has dulled the city's beds to (Hz); the cabin, the sea and the fire's own distance dull them further. */
   let ambienceCut = 20000
-  const AMBIENCE_BEDS: ReadonlySet<string> = new Set(['rain', 'wind', 'fire', 'surf', 'waymo_avas'])
+  const AMBIENCE_BEDS: ReadonlySet<string> = new Set(['rain', 'wind', 'fire', 'surf', 'waymo_avas', 'police_wail', 'police_yelp'])
   const ensureBed = (name: BedName): ActiveBed | null => {
     if (mode !== 'ai' || !manifest) return null
     const entry = manifest.beds[name]
@@ -966,6 +973,14 @@ export function createAiAudio(
       case 'waymo_avas': {
         return clamp(setVals[SET.waymoAvas], 0, 1) * 0.32 * ext
       }
+      case 'police_wail': {
+        if (setVals[SET.policeSirenYelp] >= 0.5) return 0
+        return clamp(setVals[SET.policeSiren], 0, 1) * 0.55 * ext
+      }
+      case 'police_yelp': {
+        if (setVals[SET.policeSirenYelp] < 0.5) return 0
+        return clamp(setVals[SET.policeSiren], 0, 1) * 0.55 * ext
+      }
       case 'scooter_motor': {
         if (engineKind !== 2) return 0
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
@@ -1002,6 +1017,10 @@ export function createAiAudio(
         bed.panner.pan.setTargetAtTime(clamp(setVals[SET.waymoAvasPan], -1, 1), now, 0.07)
         bed.source.playbackRate.setTargetAtTime(0.92 + 0.22 * level, now, 0.08)
         bed.filter.frequency.setTargetAtTime(Math.min(1400 + 6800 * level, ambienceCut), now, 0.08)
+      } else if (name === 'police_wail' || name === 'police_yelp') {
+        const level = clamp(setVals[SET.policeSiren], 0, 1)
+        bed.panner.pan.setTargetAtTime(clamp(setVals[SET.policeSirenPan], -1, 1), now, 0.07)
+        bed.filter.frequency.setTargetAtTime(Math.min(1800 + 8200 * level, ambienceCut), now, 0.08)
       } else if (name === 'engine') {
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
         const load = clamp(setVals[SET.engineLoad], 0, 1)
@@ -1127,7 +1146,9 @@ export function createAiAudio(
       which === SET.engineTone ||
       which === SET.engineKind ||
       which === SET.roadRough ||
-      which === SET.waymoAvasPan
+      which === SET.waymoAvasPan ||
+      which === SET.policeSirenPan ||
+      which === SET.policeSirenYelp
     ) {
       refreshBeds()
       return false
@@ -1139,6 +1160,8 @@ export function createAiAudio(
       bedName = engineKind === 1 ? 'ev_hum' : engineKind === 2 ? 'scooter_motor' : 'engine'
     } else if (which === SET.roadRoll && engineKind === 2) {
       bedName = 'scooter_roll'
+    } else if (which === SET.policeSiren) {
+      bedName = setVals[SET.policeSirenYelp] >= 0.5 ? 'police_yelp' : 'police_wail'
     }
     if (!bedName) return false
     if (mode !== 'ai' || !manifest?.beds[bedName]) return false
@@ -1147,6 +1170,10 @@ export function createAiAudio(
     if (which === SET.engineRpm && value > 0.005 && context.state === 'running') {
       const companion: BedName | null = engineKind === 0 ? 'engine_high' : engineKind === 1 ? 'ev_motor' : 'scooter_roll'
       const comp = companion ? manifest.beds[companion] : undefined
+      if (comp && !cache.has(comp.file)) void loadBuffer(comp.file).then((decoded) => { if (decoded) refreshBeds() })
+    } else if (which === SET.policeSiren && value > 0.005 && context.state === 'running') {
+      const companion: BedName = bedName === 'police_yelp' ? 'police_wail' : 'police_yelp'
+      const comp = manifest.beds[companion]
       if (comp && !cache.has(comp.file)) void loadBuffer(comp.file).then((decoded) => { if (decoded) refreshBeds() })
     }
 
@@ -1295,8 +1322,8 @@ export function createAiAudio(
       if (tier === 'radio') { rampFreq(musicTierLp.frequency, f, now, 0.05); return }
       ambienceCut = f
       // The fire's and the robotaxi's filters follow their own distance and speed: they take the cut in `refreshBeds`.
-      for (const [name, bed] of activeBeds) if (AMBIENCE_BEDS.has(name) && name !== 'fire' && name !== 'waymo_avas') rampFreq(bed.filter.frequency, f, now, 0.05)
-      if (activeBeds.has('fire') || activeBeds.has('waymo_avas')) refreshBeds()
+      for (const [name, bed] of activeBeds) if (AMBIENCE_BEDS.has(name) && name !== 'fire' && name !== 'waymo_avas' && name !== 'police_wail' && name !== 'police_yelp') rampFreq(bed.filter.frequency, f, now, 0.05)
+      if (activeBeds.has('fire') || activeBeds.has('waymo_avas') || activeBeds.has('police_wail') || activeBeds.has('police_yelp')) refreshBeds()
     },
     get enabled() { return mode === 'ai' && manifestLoaded },
     get stats(): AiAudioStats {
@@ -1317,6 +1344,7 @@ export function createAiAudio(
       return manifest?.stations ?? []
     },
     hasTrack: (mood) => trackEntry(mood) !== null,
+    hasBed: (name) => mode === 'ai' && !!(manifest?.beds[name] && cache.has(manifest.beds[name].file)),
     trackInfo: (mood) => trackEntry(mood),
     currentRadioTrack,
     getTrackPosition,
