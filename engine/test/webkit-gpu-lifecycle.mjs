@@ -506,6 +506,14 @@ console.log('\n4. march.ts Phase 2B deferred Frame-1 pipelines and USE_GTAO=1 gu
     asyncCompute.some((p) => p.label.toLowerCase().includes('night')),
     `m.light(night) after warmSecondary() warms night reflection/env-probe pipelines asynchronously`,
   )
+
+  // Live fastShade tier switch reuses the compatible pipeline while warming asynchronously with 0 sync compiles.
+  const syncBeforeTier = syncPipes.length
+  m2.fastShade = true
+  m2.draw(dev2.createCommandEncoder(), tgt2, view2, S2 | M2, 0)
+  check(syncPipes.length === syncBeforeTier, `live fastShade switch during draw() performs zero sync compiles (sync=${syncPipes.length - syncBeforeTier})`)
+  await m2.whenWarm()
+  check(syncPipes.length === syncBeforeTier, `whenWarm() drains async tier switch with zero sync compiles (sync=${syncPipes.length - syncBeforeTier})`)
 }
 
 console.log(failures.length ? `\n${failures.length} failed` : '\nall passed')

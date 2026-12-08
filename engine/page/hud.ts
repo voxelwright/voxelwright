@@ -392,7 +392,18 @@ export function hud(input: Input): Hud {
     choosing = mine
     return mine
   }
-  const shown = new Set<{ text: string; at: () => readonly [number, number, number] | null; el: HTMLElement }>()
+  const shown = new Set<{ text: string; at: () => readonly [number, number, number] | null; el: HTMLElement; w: number; h: number; lastX: number; lastY: number }>()
+  type HudRect = { left: number; top: number; right: number; bottom: number }
+  const CHROME_SEL = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held, [data-panel="ammo-vitals"], #minimap, #where, #aim, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
+  let cachedClear: HudRect[] = []
+  let cachedChrome: HudRect[] = []
+  let cachedRightCol: HudRect[] = []
+  let cachedAimBox: HudRect | null = null
+  let cachedChromeAt = -1e9
+  let cachedNoticeAt = -1e9
+  let cachedVw = 0, cachedVh = 0
+  const invalidateHudCache = () => { cachedChromeAt = -1e9; cachedNoticeAt = -1e9 }
+  if (typeof addEventListener === 'function') addEventListener('resize', invalidateHudCache, { passive: true })
   const panels = new Map<string, HTMLElement>()
   return {
     status(text) { status.textContent = text },
@@ -454,13 +465,13 @@ export function hud(input: Input): Hud {
       card.replaceChildren(head, ...(c.note ? [note] : []), ...c.rows.map(([key, what]) => { const p = document.createElement('p'), k = document.createElement('kbd'); k.textContent = key; p.append(k, what); return p }))
     },
     cue(text, at, tap) {
-      const e = document.createElement('p'), cue = { text, at, el: e }
+      const e = document.createElement('p'), cue = { text, at, el: e, w: 0, h: 0, lastX: NaN, lastY: NaN }
       e.textContent = text
       if (tap) { e.style.pointerEvents = 'auto'; e.classList.add('tap'); e.addEventListener('click', tap) }
       e.hidden = true
       cues.append(e)
       shown.add(cue)
-      return { get text() { return cue.text }, set text(t: string) { cue.text = t; e.textContent = t; if (!t) e.hidden = true }, remove() { shown.delete(cue); e.remove() } }
+      return { get text() { return cue.text }, set text(t: string) { if (t === cue.text) return; cue.text = t; cue.w = 0; cue.h = 0; e.textContent = t; if (!t) e.hidden = true }, remove() { shown.delete(cue); e.remove() } }
     },
     panel(name) {
       let p = panels.get(name)
@@ -468,46 +479,80 @@ export function hud(input: Input): Hud {
       return p
     },
     frame(project, avoid) {
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : 0
       // Keep any live notice clear of top-center [data-hud-clear] panels (such as stunts) that appear or grow while it is up.
+      // Throttled to ~8 Hz while displayed (notice() already positions immediately on insertion) to avoid per-frame layout reflows.
       if (notices.childElementCount > 0) {
-        const need = noticeClearTop()
-        if (need > 0) {
-          const curTop = notices.getBoundingClientRect().top
-          if (need > curTop + 0.5) notices.style.top = `${Math.ceil(need)}px`
+        if (nowMs - cachedNoticeAt >= 120) {
+          cachedNoticeAt = nowMs
+          const need = noticeClearTop()
+          if (need > 0) {
+            const curTop = notices.getBoundingClientRect().top
+            if (need > curTop + 0.5) notices.style.top = `${Math.ceil(need)}px`
+          }
         }
+      } else {
+        cachedNoticeAt = -1e9
       }
       if (!shown.size) return
-      // What the page lays over the picture and asks cues to keep clear of (`data-hud-clear`, live corner/action
-      // chrome, plus any caller-supplied avoidance boxes such as the player's body): a cue that would overlap moves clear or hides.
-      type HudRect = { left: number; top: number; right: number; bottom: number }
-      const visibleRect = (el: Element): HudRect | null => {
-        const node = el as HTMLElement & { checkVisibility?: (o?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }
-        if (!node || node.hidden || node.closest?.('[hidden]')) return null
-        if (typeof node.checkVisibility === 'function') {
-          if (!node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null
-        } else if (typeof getComputedStyle === 'function') {
-          const st = getComputedStyle(node)
-          if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return null
-        }
-        const b = node.getBoundingClientRect?.()
-        return b && b.width > 1 && b.height > 1 ? { left: b.left, top: b.top, right: b.right, bottom: b.bottom } : null
-      }
-      const clear = [...document.querySelectorAll('[data-hud-clear]')].map(visibleRect).filter((b): b is HudRect => b !== null)
-      const chromeSel = '#realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held, [data-panel="ammo-vitals"], #minimap, #where, #aim, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
-      const chrome = [...document.querySelectorAll(chromeSel)].map(visibleRect).filter((b): b is HudRect => b !== null)
-      const aimBox = (() => { const a = document.querySelector('#aim'); return a ? visibleRect(a) : null })()
-      const bodies = avoid ?? []
-      const obstacles: HudRect[] = [...bodies, ...chrome]
-      const hits = (l: number, t: number, r: number, b: number, box: HudRect, pad = 0) => l < box.right + pad && r > box.left - pad && t < box.bottom + pad && b > box.top - pad
       const vw = typeof innerWidth === 'number' && innerWidth > 0 ? innerWidth : 1280
       const vh = typeof innerHeight === 'number' && innerHeight > 0 ? innerHeight : 720
-      const rightColChrome = chrome.filter((b) => b.right > vw * 0.55 && b.bottom > vh * 0.45)
+      // Cache static/slow-changing HUD obstacle rects (~7 Hz, invalidated on resize) instead of running a 15-selector
+      // querySelectorAll + checkVisibility + getBoundingClientRect pass every single frame.
+      if (nowMs - cachedChromeAt >= 150 || vw !== cachedVw || vh !== cachedVh) {
+        cachedChromeAt = nowMs; cachedVw = vw; cachedVh = vh
+        const visibleRect = (el: Element): HudRect | null => {
+          const node = el as HTMLElement & { checkVisibility?: (o?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }
+          if (!node || node.hidden || node.closest?.('[hidden]')) return null
+          if (typeof node.checkVisibility === 'function') {
+            if (!node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null
+          } else if (typeof getComputedStyle === 'function') {
+            const st = getComputedStyle(node)
+            if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return null
+          }
+          const b = node.getBoundingClientRect?.()
+          return b && b.width > 1 && b.height > 1 ? { left: b.left, top: b.top, right: b.right, bottom: b.bottom } : null
+        }
+        cachedClear = []
+        for (const el of document.querySelectorAll('[data-hud-clear]')) { const r = visibleRect(el); if (r) cachedClear.push(r) }
+        cachedChrome = []
+        cachedRightCol = []
+        cachedAimBox = null
+        for (const el of document.querySelectorAll(CHROME_SEL)) {
+          const r = visibleRect(el)
+          if (!r) continue
+          cachedChrome.push(r)
+          if (r.right > vw * 0.55 && r.bottom > vh * 0.45) cachedRightCol.push(r)
+          if (el.id === 'aim') cachedAimBox = r
+        }
+      }
+      const clear = cachedClear
+      const chrome = cachedChrome
+      const aimBox = cachedAimBox
+      const rightColChrome = cachedRightCol
+      const obstacles: HudRect[] = avoid && avoid.length ? [...avoid, ...chrome] : chrome
+      const hits = (l: number, t: number, r: number, b: number, box: HudRect, pad = 0) => l < box.right + pad && r > box.left - pad && t < box.bottom + pad && b > box.top - pad
+      // Phase 1: project & toggle visibility first, batching any unmeasured cue reads together to avoid write/read layout thrashing.
+      const pending: { cue: { text: string; at: () => readonly [number, number, number] | null; el: HTMLElement; w: number; h: number; lastX: number; lastY: number }; on: readonly [number, number] }[] = []
+      let needMeasure = false
       for (const cue of shown) {
-        const place = cue.at(), on = !!cue.text && place && project(place)
-        cue.el.hidden = !on
+        const place = cue.at(), on = cue.text && place ? project(place) : null
+        const hide = !on
+        if (cue.el.hidden !== hide) cue.el.hidden = hide
         if (!on) continue
-        // (Kept inside the screen: a thing near its edge has its cue whole, never cut off by it.)
-        const w = cue.el.offsetWidth, h = cue.el.offsetHeight, half = w / 2 + 8
+        if (cue.w <= 0 || cue.h <= 0) needMeasure = true
+        pending.push({ cue, on })
+      }
+      if (needMeasure) {
+        for (let i = 0; i < pending.length; i++) {
+          const c = pending[i].cue
+          if (c.w <= 0 || c.h <= 0) { c.w = c.el.offsetWidth; c.h = c.el.offsetHeight }
+        }
+      }
+      // Phase 2: resolve collisions & apply transform only when moved >= 0.1 px.
+      for (let i = 0; i < pending.length; i++) {
+        const { cue, on } = pending[i]
+        const w = cue.w, h = cue.h, half = w / 2 + 8
         let x = Math.max(half, Math.min(vw - half, on[0]))
         let y = on[1]
         for (const r of clear) if (hits(x - w / 2, y - 1.4 * h, x + w / 2, y - 0.4 * h, r)) y = r.bottom + 8 + 1.4 * h
@@ -537,10 +582,14 @@ export function hud(input: Input): Hud {
               if (cx - w / 2 < 8 || cx + w / 2 > vw - 8 || cy - 1.4 * h < 8 || cy - 0.4 * h > vh - 8) continue
               if (!overlapsObstacle(cx, cy)) { x = cx; y = cy; placed = true; break }
             }
-            if (!placed) { cue.el.hidden = true; continue }
+            if (!placed) { if (!cue.el.hidden) cue.el.hidden = true; continue }
           }
         }
-        cue.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -140%)`
+        const rx = Math.round(x * 10) / 10, ry = Math.round(y * 10) / 10
+        if (rx !== cue.lastX || ry !== cue.lastY) {
+          cue.lastX = rx; cue.lastY = ry
+          cue.el.style.transform = `translate(${rx.toFixed(1)}px, ${ry.toFixed(1)}px) translate(-50%, -140%)`
+        }
       }
     },
   }

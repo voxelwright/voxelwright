@@ -277,9 +277,10 @@ export function readMappedTimestampBuffer(opts: {
   faults: string[]
   onWords: (words: BigUint64Array) => void
   onDone: () => void
+  into?: BigUint64Array
   lostGraceMs?: number
 }): Promise<void> {
-  const { buffer, device, isLost, faults, onWords, onDone, lostGraceMs = 250 } = opts
+  const { buffer, device, isLost, faults, onWords, onDone, into, lostGraceMs = 250 } = opts
   const readMode = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 1
   const handleError = (stage: 'mapAsync' | 'getMappedRange', err: unknown) => {
     if (isLost()) return
@@ -301,7 +302,13 @@ export function readMappedTimestampBuffer(opts: {
     }
     let words: BigUint64Array
     try {
-      words = new BigUint64Array(buffer.getMappedRange().slice(0))
+      const mapped = buffer.getMappedRange()
+      if (into && mapped.byteLength === into.byteLength) {
+        into.set(new BigUint64Array(mapped))
+        words = into
+      } else {
+        words = new BigUint64Array(mapped.slice(0))
+      }
       buffer.unmap()
     } catch (err) {
       handleError('getMappedRange', err)

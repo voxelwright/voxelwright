@@ -23,7 +23,7 @@ import {
   planLocalDetour,
   rainDrivingFactors,
 } from '../page/traffic-ai.ts'
-import { boxGap, street, trafficObstacleGap } from '../page/street.ts'
+import { boxGap, pickCivilianPaint, street, trafficObstacleGap } from '../page/street.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -517,6 +517,39 @@ for (const withPatrol of [true, false]) {
     const car = pol && st.snapshot(pol.x, pol.z, 5).find((c) => c.id === pol.id)
     const want = withPatrol ? 'grey patrol' : 'grey suv'
     check(car?.name === want, `police dispatch ${withPatrol ? 'with' : 'without'} a patrol car sends a ${want} (${car?.name})`)
+    if (pol) {
+      const hit = st.raycast([pol.x, pol.y + 6, pol.z + 80], [0, 0, -1], 200)
+      check(hit?.id === pol.id && hit?.emergency === 'police', `raycast on police cruiser carries emergency='police' (got ${hit?.emergency})`)
+    }
+  })
+}
+
+// ── 5c. No civilian traffic or parked car wears the police interceptor livery ──
+console.log('5c. Civilian spawns never wear the police interceptor livery')
+{
+  const patrolSpec = {
+    id: 'patrol',
+    heroLivery: { variant: 'patrol' },
+    variants: ['patrol', 'black', 'white', 'red', 'blue', 'silver'].map((name) => ({ name })),
+  }
+  let leaked = 0
+  for (let i = 0; i < 100; i++) {
+    const p = pickCivilianPaint(patrolSpec, () => (i % 10) / 10, () => i / 100)
+    if (p < 0 || patrolSpec.variants[p].name === 'patrol') leaked++
+  }
+  check(leaked === 0, `pickCivilianPaint never selects police livery (-1 or 'patrol') across 100 rolls (leaked=${leaked})`)
+
+  const patrolModel = {
+    ...createMockCarModel('patrol', 'car', 48, 20, 14),
+    name: 'Caliber Interceptor',
+    heroLivery: { variant: 'patrol' },
+    variants: ['patrol', 'black', 'white', 'red', 'blue', 'silver'].map((name) => ({ name, body: [12], looks: [[12]] })),
+  }
+  await runHeadlessStreet({ square: buildTestSquare({ r2Lanes: 2, signalNode: 2 }), extraCars: { patrol: patrolModel } }, async ({ st, step }) => {
+    for (let i = 0; i < 20; i++) step(0.1)
+    const all = st.snapshot(650, 250, 3000)
+    const fakeCops = all.filter((c) => c.modelId === 'patrol' && c.emergency !== 'police' && (c.name === 'Caliber Interceptor' || c.name.startsWith('patrol ')))
+    check(fakeCops.length === 0, `0 civilian parked/traffic cars wear the police interceptor livery (checked ${all.length} vehicles, fake=${fakeCops.length})`)
   })
 }
 

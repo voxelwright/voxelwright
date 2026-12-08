@@ -133,7 +133,7 @@ fn markLines(col: vec3f, slot: u32, d: f32, w: f32, wear: f32) -> vec3f {
 // A crossing is a segment over 30 degrees off the nearest one, so lines all within 14 degrees of one of them (a
 // straight road's lanes) have none, and most asphalt was walking its square twice to learn so. The same picture.
 const MARK_CROSSINGS_LAZY: bool = ${MARK_CROSSINGS_LAZY ? 'true' : 'false'};
-fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32) -> vec3f {
+fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32, railsOnly: bool) -> vec3f {
   let nx = marks[2];
   if (nx == 0u || t > 4000.0) { return col; }
   // The march's numbers are measured from a corner near the eye (march.ts \`tell\`), which the fog's terms carry.
@@ -195,6 +195,7 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32) -> vec3f {
     let wq = max(0.5 * length(vec2f(along * dot(q, v), across * (q.x * v.y - q.y * v.x))), 0.01);
     let wu = max(0.5 * length(vec2f(along * dot(u, v), across * (u.x * v.y - u.y * v.x))), 0.01);
     let kind = style & 15u;
+    if (railsOnly && kind != 6u && kind != 7u) { continue; }
     let colour = (style >> 4u) & 3u;
     var paint = select(white, yellow, colour == 1u);
     var cover = 0.0;
@@ -231,6 +232,7 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32) -> vec3f {
       if ((SHADE_CUT & 16384u) != 0u) { tally += 1u; }
       let s = segs + marks[marks[5] + i] * 5u;
       let kind = marks[s + 4u] & 15u;
+      if (railsOnly && kind != 6u && kind != 7u) { continue; }
       let ceiling = (marks[s + 4u] >> ${CEILING_SHIFT}u) & 0xffffu;
       if (ceiling != 0u && wy >= f32(ceiling) - ${1 + CEILING_CLEAR}.0) { continue; }
       var slot = -1;

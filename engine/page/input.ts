@@ -143,6 +143,8 @@ export interface Mode {
   readonly every?: boolean
   /** While this mode is live the picture does not take the pointer (a click on it is only a click) and no key means what it means everywhere (#450: a realm's first view, a still picture). Whatever a lane lays over it that is not solid leaves it so. */
   readonly still?: boolean
+  /** Fatal mode (such as GPU loss): stays on top of the stack even if deferred modules push modes after it. */
+  readonly terminal?: boolean
   /** A key going down (its `code`). True if this mode took it. */
   key?(code: string, e: KeyboardEvent): boolean | void
   /** A click with the pointer held, or a tap on the use button. True if this mode took it. */
@@ -180,6 +182,8 @@ export interface Input {
   always(code: string, act: (e: KeyboardEvent) => boolean | void): void
   /** Does what a click with the pointer held does: for the checks and for buttons a lane adds. */
   use(): void
+  /** Dispatches a single key press through the active mode stack (e.g. mobile Reload tapping `KeyR`). */
+  tap?(code: string): void
   /** Does what the picture's button going down (true) or coming up does, and what a right click does: for the checks and for buttons a lane adds. Returns whether a mode took the press. */
   press?(down: boolean): boolean
   secondary?(): void
@@ -638,7 +642,10 @@ export function input(
     const wasProgrammatic = programmaticUnlock
     programmaticUnlock = false
     cancel()
-    if (wasProgrammatic || still() || top()?.solid || top()?.every) return
+    // Active play modes like `mounted` (driving) and `interior` use `solid: true` to shadow
+    // lower movement keys; only `still`, `text`, and `every` modes are modals/overlays that
+    // should suppress opening Settings when Escape releases pointer lock.
+    if (wasProgrammatic || still() || top()?.text || top()?.every) return
     // Defer one tick so blur / visibilitychange / focus state has settled (e.g. Alt-Tab)
     // and any synchronous Escape keydown in the same turn runs first.
     setTimeout(() => {
@@ -663,14 +670,41 @@ export function input(
   })
   if (useButton) bindUseButton(useButton, { use, press })
   enableMultiTouchClicks(canvas)
+  const mouseOpts: { zoomSensitivity: number; zoomFovDeg: number | null; baseFovDeg: number } = { zoomSensitivity: mousePrefs.zoomSensitivity, zoomFovDeg: activeZoomFov, baseFovDeg: activeBaseFov }
+  const applyMouseDelta = (dx: number, dy: number) => {
+    if (dx === 0 && dy === 0) return
+    mouseOpts.zoomSensitivity = mousePrefs.zoomSensitivity
+    mouseOpts.zoomFovDeg = activeZoomFov
+    mouseOpts.baseFovDeg = activeBaseFov
+    turned(
+      mouseDeltaRad(dx, mousePrefs.sensitivity, mouseOpts),
+      mouseDeltaRad(-dy, mousePrefs.sensitivity, mouseOpts),
+    )
+  }
+  let lastRawPointerAt = -1e9
+  // Prefer unbuffered `pointerrawupdate` under pointer lock (Chromium) to avoid waiting for vsync-aligned `mousemove`
+  // dispatch (saves up to 1 frame of look latency); keep `mousemove` for browsers without it and synthetic events.
+  if (typeof window !== 'undefined' && 'onpointerrawupdate' in window) {
+    addEventListener('pointerrawupdate', (ev) => {
+      if (document.pointerLockElement !== canvas) return
+      const pe = ev as PointerEvent
+      if (!pe.isTrusted) return
+      lastRawPointerAt = performance.now()
+      const coalesced = typeof pe.getCoalescedEvents === 'function' ? pe.getCoalescedEvents() : null
+      if (coalesced && coalesced.length > 0) {
+        let dx = 0, dy = 0
+        for (let i = 0; i < coalesced.length; i++) { dx += coalesced[i].movementX; dy += coalesced[i].movementY }
+        applyMouseDelta(dx, dy)
+      } else {
+        applyMouseDelta(pe.movementX, pe.movementY)
+      }
+    }, { passive: true })
+  }
   addEventListener('mousemove', (e) => {
     if (document.pointerLockElement !== canvas) return
-    const opts = { zoomSensitivity: mousePrefs.zoomSensitivity, zoomFovDeg: activeZoomFov, baseFovDeg: activeBaseFov }
-    turned(
-      mouseDeltaRad(e.movementX, mousePrefs.sensitivity, opts),
-      mouseDeltaRad(-e.movementY, mousePrefs.sensitivity, opts),
-    )
-  })
+    if (e.isTrusted && performance.now() - lastRawPointerAt < 100) return
+    applyMouseDelta(e.movementX, e.movementY)
+  }, { passive: true })
   addEventListener('wheel', (e) => { if (!written(e.target)) each((m) => m.wheel?.(e.deltaY)) }, { passive: true })
   // A phone: the left half of the screen is a stick to move by, the right half turns the head.
   canvas.addEventListener('pointerdown', (e) => {
@@ -688,7 +722,8 @@ export function input(
   canvas.addEventListener('pointermove', (e) => {
     if (touch.move?.id === e.pointerId) { touch.move.dx = (e.clientX - touch.move.x) / 60; touch.move.dy = (e.clientY - touch.move.y) / 60 }
     if (touch.turn?.id === e.pointerId) {
-      turned((e.clientX - touch.turn.x) * 0.005, -(e.clientY - touch.turn.y) * 0.005)
+      const zScale = zoomSensitivityScale(activeZoomFov, activeBaseFov, mousePrefs.zoomSensitivity)
+      turned((e.clientX - touch.turn.x) * 0.005 * zScale, -(e.clientY - touch.turn.y) * 0.005 * zScale)
       touch.turn.x = e.clientX
       touch.turn.y = e.clientY
     }
@@ -728,7 +763,10 @@ export function input(
     push(mode) {
       // A press held under a solid mode ends as it is covered: its owner would not hear what comes next (#383).
       if (mode.solid) release()
-      stack.push(mode)
+      // A terminal mode (e.g. fatal GPU loss) stays at the top so deferred imports cannot steal keys from it.
+      const termAt = mode.terminal ? -1 : stack.findIndex((m) => m.terminal)
+      if (termAt >= 0) stack.splice(termAt, 0, mode)
+      else stack.push(mode)
       resetForMode(mode)
       if (mode.text) { document.exitPointerLock?.(); pad.stopRumble() }
       return () => {
@@ -744,6 +782,7 @@ export function input(
     get locked() { return document.pointerLockElement === canvas },
     always(code, act) { everywhere.set(code, act) },
     use,
+    tap: dispatchKey,
     press,
     secondary: () => { secondary() },
     turnBy: turned,

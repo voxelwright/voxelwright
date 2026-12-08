@@ -295,7 +295,7 @@ const measure = (page, safe) => page.evaluate((safe) => {
     }
     return box
   }
-  const controls = [...document.querySelectorAll('#realm .cue.on, #realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held, #realm .tools, #realm .fold, #realm .sky, #realm .egg-line, #realm .lobbies, #first .credits, #first .corner a, #first .corner .first-radio, #realm .wheel.had .slot, [data-panel="wand-take"] button, [data-panel="living"] button, [data-panel="living"] .vx-recess, [data-panel="drive-hud"], [data-panel="radio-yt"], [data-panel="phone"].open .ph-chassis, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, #card, #where, #minimap, #ask-row')].filter((el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2)
+  const controls = [...document.querySelectorAll('#realm .cue.on, #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held, #realm .tools, #realm .fold, #realm .sky, #realm .egg-line, #realm .lobbies, #first .credits, #first .corner a, #first .corner .first-radio, #realm .wheel.had .slot, [data-panel="wand-take"] button, [data-panel="living"] button, [data-panel="living"] .vx-recess, [data-panel="drive-hud"], [data-panel="radio-yt"], [data-panel="phone"].open .ph-chassis, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, .police-hud .ph-wanted, .police-hud .ph-health, #card, #where, #minimap, #ask-row')].filter((el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2)
   const name = (el) => el.id ? `#${el.id}` : el.closest('[data-panel]') ? `[data-panel=${el.closest('[data-panel]').dataset.panel}]` : `.${[...el.classList].filter((c) => !c.startsWith('vx-')).join('.')}`
   const clash = []
   for (let i = 0; i < controls.length; i++) for (let j = i + 1; j < controls.length; j++) { const a = controls[i], b = controls[j]; if (a.contains(b) || b.contains(a)) continue; if (meets(solid(a), solid(b))) clash.push(`${name(a)} on ${name(b)}`) }
@@ -417,6 +417,25 @@ try {
           return { lone, marks }
         })
         check(dots.lone.length === 0 && dots.marks.length === 1 && !dots.marks[0].round, `no stray dot on the pie: every round part of a tool's picture touches the rest of it${dots.lone.length ? ` (apart: ${dots.lone.join(', ')})` : ''}, and the tool in hand is marked once, not by a round dot (${JSON.stringify(dots.marks)})`)
+        const poly = await page.evaluate(() => {
+          const bezel = document.querySelector('#realm .wheel.had svg.disc .outer-bezel')
+          const well = document.querySelector('#realm .wheel.had svg.disc .outer-well')
+          const hole = document.querySelector('#realm .wheel.had svg.disc .hole')
+          const wedges = [...document.querySelectorAll('#realm .wheel.had svg.disc .wedge')]
+          const pts = (el) => (el?.getAttribute('points') ?? '').trim().split(/\s+/).filter(Boolean).map((p) => { const [x, y] = p.split(/\s+/).map(Number); return [x, y] })
+          const bPts = (bezel?.getAttribute('points') ?? '').trim().split(/\s+/).map(Number)
+          const wPts = (well?.getAttribute('points') ?? '').trim().split(/\s+/).map(Number)
+          const hPts = (hole?.getAttribute('points') ?? '').trim().split(/\s+/).map(Number)
+          const bezelSides = bPts.length / 2, wellSides = wPts.length / 2, holeSides = hPts.length / 2
+          const maxR = (arr) => { let m = 0; for (let i = 0; i < arr.length; i += 2) m = Math.max(m, Math.hypot(arr[i], arr[i + 1])); return m }
+          const wedgeMaxR = Math.max(...wedges.map((w) => {
+            const nums = (w.getAttribute('d') ?? '').match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? []
+            let m = 0; for (let i = 0; i + 1 < nums.length; i += 2) m = Math.max(m, Math.hypot(nums[i], nums[i + 1])); return m
+          }))
+          return { n: wedges.length, bezelSides, wellSides, holeSides, bezelR: maxR(bPts), wellR: maxR(wPts), wedgeMaxR }
+        })
+        check(poly.n < 6 || (poly.bezelSides === poly.n && poly.wellSides === poly.n && poly.holeSides === poly.n), `the wheel bezel, well and hub match the ${poly.n} wedges (bezel ${poly.bezelSides}, well ${poly.wellSides}, hub ${poly.holeSides})`)
+        check(poly.wedgeMaxR <= poly.wellR + 0.5 && poly.wellR < poly.bezelR, `all wedges stay inside the outer well and bezel (wedgeR ${poly.wedgeMaxR.toFixed(1)}, wellR ${poly.wellR.toFixed(1)}, bezelR ${poly.bezelR.toFixed(1)})`)
       }
       // (The body as it is in play: where it arrives the eye stands off from it, until it walks (explore.ts, sf-explore.mjs).)
       await page.evaluate(() => { globalThis.engine.me.standOff = 0; globalThis.__backPrev = -1 })
@@ -464,12 +483,14 @@ try {
           check(focusShown, 'stand: desktop Phone trigger and keyboard ↑ badge reveal on keyboard focus')
         }
         if (phone && !upright) {
-          const flyUseGap = await page.evaluate(() => {
+          const flyGap = await page.evaluate(() => {
             const fly = document.querySelector('#realm .act .walks')?.getBoundingClientRect()
-            const use = document.querySelector('#realm .act .use')?.getBoundingClientRect()
-            return fly && use ? Math.round((use.top - fly.bottom) * 10) / 10 : null
+            const target = (document.querySelector('#realm .act .use')?.checkVisibility({ visibilityProperty: true })
+              ? document.querySelector('#realm .act .use')
+              : document.querySelector('#realm .act .up'))?.getBoundingClientRect()
+            return fly && target ? Math.round((target.top - fly.bottom) * 10) / 10 : null
           })
-          check(flyUseGap !== null && flyUseGap >= 6, `side: Fly (.walks) clears Use (.use) vertically by >= 6 px (gap ${flyUseGap} px)`)
+          check(flyGap !== null && flyGap >= 6, `side: Fly (.walks) clears key below vertically by >= 6 px (gap ${flyGap} px)`)
         }
       }
       await look('stand', 'standing on the roof')
@@ -505,10 +526,10 @@ try {
             const rgb = (c) => { c = c.trim(); if (c.startsWith('#')) { const n = parseInt(c.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255] } return c.match(/[\d.]+/g).slice(0, 3).map(Number) }
             const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]) }
             const onWhite = (c, a) => c.map((v) => a * v + (1 - a) * 255)
-            const keys = [...document.querySelectorAll('#realm .act :is(.use, .up, .walks, .toolkey)')].filter((el) => el.checkVisibility({ visibilityProperty: true })).map((el) => {
+            const keys = [...document.querySelectorAll('#realm .act :is(.use, .shoot, .reload, .aim, .up, .walks, .toolkey)')].filter((el) => el.checkVisibility({ visibilityProperty: true })).map((el) => {
               const cs = getComputedStyle(el), words = el.querySelector('.hud-lbl') ?? el, a = eff(el)
               const face = lum(onWhite(rgb(cs.getPropertyValue(el.dataset.vxKind === 'main' ? '--vx-enamel' : '--vx-key')), a)), ink = lum(onWhite(rgb(getComputedStyle(words).color), eff(words)))
-              return { key: ['use', 'up', 'walks', 'toolkey'].find((c) => el.classList.contains(c)), a: Math.round(a * 100) / 100, ratio: Math.round(((Math.max(face, ink) + 0.05) / (Math.min(face, ink) + 0.05)) * 10) / 10 }
+              return { key: ['use', 'shoot', 'reload', 'aim', 'up', 'walks', 'toolkey'].find((c) => el.classList.contains(c)), a: Math.round(a * 100) / 100, ratio: Math.round(((Math.max(face, ink) + 0.05) / (Math.min(face, ink) + 0.05)) * 10) / 10 }
             })
             const w = document.querySelector('[data-panel="wand-take"] button'), r = w?.getBoundingClientRect()
             const hit = r?.width ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null
@@ -693,7 +714,7 @@ try {
         const shown = await page.evaluate(() => {
           const seen = (el) => !!el && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
           const keys = [...document.querySelectorAll('[data-panel="living"] [data-act]')].filter(seen).map((el) => { const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y); return { act: el.dataset.act, w: Math.round(r.width), h: Math.round(r.height), x, y, reached: !!hit && el.contains(hit), kit: el.hasAttribute('data-vx-live') } })
-          return { servers: seen(document.querySelector('#realm .lobbies')), keys, afoot: [...document.querySelectorAll('#realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held')].filter(seen).map((el) => el.className), card: seen(document.querySelector('#card')) }
+          return { servers: seen(document.querySelector('#realm .lobbies')), keys, afoot: [...document.querySelectorAll('#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held')].filter(seen).map((el) => el.className), card: seen(document.querySelector('#card')) }
         })
         check(shown.afoot.length === 0, `${scheme}: the keys of one on foot are not shown while riding${shown.afoot.length ? ` (${shown.afoot.join(', ')})` : ''}`)
         if (phone) {
@@ -816,9 +837,9 @@ try {
           await page.keyboard.press('KeyE')
         }
         const off = await until(page, () => !globalThis.engine.alive.riding, 3000)
-        await until(page, () => [...document.querySelectorAll(matchMedia('(pointer: coarse)').matches ? '#realm .act .use' : '#realm .held')].some((el) => el.checkVisibility({ visibilityProperty: true })), 1500)
+        await until(page, () => [...document.querySelectorAll(matchMedia('(pointer: coarse)').matches ? '#realm .act :is(.use, .shoot)' : '#realm .held')].some((el) => el.checkVisibility({ visibilityProperty: true })), 1500)
         await page.waitForTimeout(120)
-        const after = await page.evaluate(() => ({ choosing: globalThis.engine.playHud.choosing, ask: !!document.querySelector('#ask-row')?.checkVisibility({ visibilityProperty: true }), afoot: [...document.querySelectorAll(matchMedia('(pointer: coarse)').matches ? '#realm .act .use' : '#realm .held')].some((el) => el.checkVisibility({ visibilityProperty: true })) }))
+        const after = await page.evaluate(() => ({ choosing: globalThis.engine.playHud.choosing, ask: !!document.querySelector('#ask-row')?.checkVisibility({ visibilityProperty: true }), afoot: [...document.querySelectorAll(matchMedia('(pointer: coarse)').matches ? '#realm .act :is(.use, .shoot)' : '#realm .held')].some((el) => el.checkVisibility({ visibilityProperty: true })) }))
         check(off && !after.choosing && after.afoot && after.ask, `${scheme}: ${phone ? 'Get off' : 'E'} sets the body down, the wheel not opened, and the keys of one on foot and the ask bar are back (${JSON.stringify({ off, ...after })})`)
         await page.evaluate(() => { const e = globalThis.engine; for (const t of e.alive.things) if (t.alive) e.alive.vanish(t); document.querySelector('#realm .lobbies.stand-in')?.remove() })
       }
@@ -850,14 +871,44 @@ try {
         }
         // (The wheel has no bank; quiet's is put away only while the picture holds the pointer, which a check cannot take.)
         if (!phone && wheel) check(!bank?.on, 'the tools\' bank is put away')
-        if (phone) check(!!(await seen('#realm .act .use'))?.on && (await seen('#realm .act .use')).right > vw - safe.right - 40, 'Use is in the right corner')
-        // By touch, the keys are sized by the touch guidance (game-hud rule 16): 44 px a side or more to hit, and no larger
-        // than a key needs (Use 64, the others 48 tall). Main's wheel had Use at 84 and Jump and Fly at 76 by 52.
         if (phone) {
-          const sized = await page.evaluate(() => Object.fromEntries(Object.entries({ use: '#realm .act .use', up: '#realm .act .up', walks: '#realm .act .walks', tool: '#realm .toolkey', sky: '#realm .fold', credits: '#first .credits', wand: '[data-panel="wand-take"] button' }).map(([k, sel]) => { const el = document.querySelector(sel), r = el?.getBoundingClientRect(); return [k, r && el.checkVisibility() ? [Math.round(r.width), Math.round(r.height)] : null] })))
-          const most = { use: [64, 64], up: [72, 48], walks: [72, 48], tool: [120, 48], sky: [80, 48], credits: [120, 48], wand: [120, 48] }
+          const shooterUi = await page.evaluate(() => {
+            const box = (sel) => { const el = document.querySelector(sel); if (!el || !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null; const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, wide: r.width, tall: r.height, live: el.hasAttribute('data-vx-live') } }
+            return { use: box('#realm .act .use'), shoot: box('#realm .act .shoot'), reload: box('#realm .act .reload'), aim: box('#realm .act .aim') }
+          })
+          check(!shooterUi.use && !!shooterUi.shoot?.live && !!shooterUi.reload?.live && !!shooterUi.aim?.live && shooterUi.shoot.wide > shooterUi.reload.wide && shooterUi.shoot.right < shooterUi.reload.right && shooterUi.shoot.top < shooterUi.reload.top && shooterUi.aim.bottom <= shooterUi.shoot.top, `weapon equipped: bigger Shoot left/higher of smaller Reload, Aim above Shoot, Use hidden (${JSON.stringify(shooterUi)})`)
+          if (mode === 'default') {
+            // Verify Aim zooms closer without sniper scope on Six-Seven Pistol, and opens 2-stage scope on AWP.
+            const fovBefore = await page.evaluate(() => globalThis.engine.shooter.telemetry.fovDeg ?? globalThis.engine.fov)
+            const aimPt = [shooterUi.aim.left + shooterUi.aim.wide / 2, shooterUi.aim.top + shooterUi.aim.tall / 2]
+            await page.touchscreen.tap(aimPt[0], aimPt[1])
+            await page.waitForFunction((b) => (globalThis.engine.shooter.telemetry.fovDeg ?? 999) < b - 10, fovBefore, { timeout: 2500 }).catch(() => {})
+            const adsOn = await page.evaluate(() => ({ ads: globalThis.engine.shooter.ads, scoped: document.documentElement.classList.contains('scoped'), fov: globalThis.engine.shooter.telemetry.fovDeg, zoomFactor: globalThis.engine.shooter.telemetry.zoomFactor }))
+            check(adsOn.ads && !adsOn.scoped && adsOn.zoomFactor > 1 && adsOn.fov < fovBefore - 10, `weapon Aim zooms closer without scope overlay (base ${fovBefore.toFixed(1)} -> ${JSON.stringify(adsOn)})`)
+            await page.touchscreen.tap(aimPt[0], aimPt[1])
+            await page.waitForFunction(() => !globalThis.engine.shooter.ads, null, { timeout: 2500 }).catch(() => {})
+            await page.evaluate(() => globalThis.engine.pickTool(4)) // AWP
+            await page.waitForFunction(() => globalThis.engine.tool === 'AWP' && globalThis.engine.shooter.telemetry.hasScope, null, { timeout: 2500 }).catch(() => {})
+            await page.touchscreen.tap(aimPt[0], aimPt[1])
+            await page.waitForFunction(() => globalThis.engine.shooter.zoomStage === 1 && document.documentElement.classList.contains('scoped'), null, { timeout: 2500 }).catch(() => {})
+            const awpOn = await page.evaluate(() => ({ zoomStage: globalThis.engine.shooter.zoomStage, scoped: document.documentElement.classList.contains('scoped') }))
+            check(awpOn.zoomStage === 1 && awpOn.scoped, `AWP Aim opens 2.2x ADS scope (${JSON.stringify(awpOn)})`)
+            // Switch to non-weapon tool (Charge) and confirm Use returns in the bottom-right corner.
+            await page.evaluate(() => globalThis.engine.pickTool(7))
+            await page.waitForFunction(() => globalThis.engine.tool === 'Charge' && !document.documentElement.classList.contains('shooter-hud'), null, { timeout: 2500 }).catch(() => {})
+            const nonWeaponUse = await seen('#realm .act .use')
+            check(!!nonWeaponUse?.on && nonWeaponUse.right > vw - safe.right - 40, `non-weapon tool restores Use in the right corner (${JSON.stringify(nonWeaponUse)})`)
+            await page.evaluate(() => globalThis.engine.pickTool(0))
+            await page.waitForFunction(() => globalThis.engine.tool === 'Six-Seven Pistol' && document.documentElement.classList.contains('shooter-hud'), null, { timeout: 2500 }).catch(() => {})
+          }
+        }
+        // By touch, the keys are sized by the touch guidance (game-hud rule 16): 44 px a side or more to hit, and no larger
+        // than a key needs (Use/Shoot 64, the others 48 tall). Main's wheel had Use at 84 and Jump and Fly at 76 by 52.
+        if (phone) {
+          const sized = await page.evaluate(() => Object.fromEntries(Object.entries({ use: '#realm .act .use', shoot: '#realm .act .shoot', reload: '#realm .act .reload', aim: '#realm .act .aim', up: '#realm .act .up', walks: '#realm .act .walks', tool: '#realm .toolkey', sky: '#realm .fold', credits: '#first .credits', wand: '[data-panel="wand-take"] button' }).map(([k, sel]) => { const el = document.querySelector(sel), r = el?.getBoundingClientRect(); return [k, r && el.checkVisibility() ? [Math.round(r.width), Math.round(r.height)] : null] })))
+          const most = { use: [64, 64], shoot: [64, 64], reload: [48, 48], aim: [52, 52], up: [72, 48], walks: [72, 48], tool: [120, 48], sky: [80, 48], credits: [120, 48], wand: [120, 48] }
           const wrong = Object.entries(sized).filter(([k, b]) => b && (b[0] < 44 || b[1] < 44 || b[0] > most[k][0] || b[1] > most[k][1])).map(([k]) => k)
-          check(wrong.length === 0 && !!sized.use && !!sized.up && !!sized.walks, `the keys are 44 px a side or more and no larger than they need${wrong.length ? `: not ${wrong.join(', ')}` : ''} (${Object.entries(sized).filter(([, b]) => b).map(([k, b]) => `${k} ${b.join('x')}`).join(', ')})`)
+          check(wrong.length === 0 && (!!sized.use || !!sized.shoot) && !!sized.up && !!sized.walks, `the keys are 44 px a side or more and no larger than they need${wrong.length ? `: not ${wrong.join(', ')}` : ''} (${Object.entries(sized).filter(([, b]) => b).map(([k, b]) => `${k} ${b.join('x')}`).join(', ')})`)
         }
         // The wand: with the wheel it is chosen among the tools and has no key of its own; else its key is a key of the kit
         // as the others are (main's was a dark pill of its own).
@@ -877,7 +928,7 @@ try {
       // The Make bar (#75): opened by its key, it goes away again by its × key, a press on the picture and Escape, each time
       // giving the keys back to the world (no line being typed on) and the keys of play shown again.
       if (wheel) {
-        const playing = () => page.evaluate((phone) => ({ open: !!document.querySelector('#ask')?.classList.contains('open'), typing: !globalThis.engine.input.live('moving'), keys: !!document.querySelector(phone ? '#realm .act .use' : '#realm .held')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }), trigger: !!document.querySelector('#ask-row')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) }), phone)
+        const playing = () => page.evaluate((phone) => ({ open: !!document.querySelector('#ask')?.classList.contains('open'), typing: !globalThis.engine.input.live('moving'), keys: [...document.querySelectorAll(phone ? '#realm .act :is(.use, .shoot)' : '#realm .held')].some((el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })), trigger: !!document.querySelector('#ask-row')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) }), phone)
         const press = async (x, y) => { if (phone) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y); await page.waitForTimeout(200) }
         const at = (sel) => page.evaluate((sel) => { const b = document.querySelector(sel)?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null }, sel)
         const tool = await page.evaluate(() => globalThis.engine.tool)
@@ -955,17 +1006,18 @@ try {
           const hold = async () => { await page.keyboard.down('Tab'); await page.waitForFunction(() => globalThis.engine.playHud.choosing, null, { timeout: 5000 }).catch(() => {}) }
           const held = await now()
           check(!held.choosing, `holding Tab and letting it go closes the wheel with a choice (${held.tool})`)
-          // (Two tools held one after the other, so there is one to swap back to.)
-          // (Each held for two frames: the wheel learns what was held as it draws, and a slow machine can go a second without one.)
+          // Tapping Tab toggles holster: puts the held tool away (Holstered), and tapping again draws it back.
           const frames = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
-          await page.evaluate(() => globalThis.engine.pickTool(0)); await frames()
           await page.evaluate(() => globalThis.engine.pickTool(3)); await frames()
           await page.keyboard.press('Tab'); await page.waitForTimeout(300)
-          const tapped = await now()
-          check(!tapped.choosing && tapped.tool === 'Six-Seven Pistol', `a tap of Tab swaps back to the tool held before, the wheel not opened (AK47 to ${tapped.tool})`)
+          const holstered = await now()
+          check(!holstered.choosing && holstered.tool === 'Holstered', `a tap of Tab holsters the held tool without opening the wheel (AK47 to ${holstered.tool})`)
+          await page.keyboard.press('Tab'); await page.waitForTimeout(300)
+          const unholstered = await now()
+          check(!unholstered.choosing && unholstered.tool === 'AK47', `a second tap of Tab unholsters back to the tool held before (${unholstered.tool})`)
           await hold(); await page.keyboard.press('ArrowRight'); await page.keyboard.press('Enter'); await page.keyboard.up('Tab'); await page.waitForTimeout(150)
           const arrowed = await now()
-          check(!arrowed.choosing && arrowed.tool !== tapped.tool && !(await page.evaluate(() => ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName))), `held open, the arrow and Enter pick the next, not the line to ask on (${tapped.tool} to ${arrowed.tool})`)
+          check(!arrowed.choosing && arrowed.tool !== unholstered.tool && !(await page.evaluate(() => ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName))), `held open, the arrow and Enter pick the next, not the line to ask on (${unholstered.tool} to ${arrowed.tool})`)
           const slot = (i) => page.evaluate((i) => { const el = document.querySelectorAll('#realm .wheel.had .slot')[i], r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, name: el.querySelector('.name').textContent.trim() } }, i)
           const n = await page.evaluate(() => document.querySelectorAll('#realm .wheel.had .slot').length)
           // Q / E go through a slot's tools in place: the pistols' wedge (Six-Seven Pistol, Deagle .50), E once.
@@ -982,13 +1034,12 @@ try {
           const aimed = await slot(3 % n); await page.mouse.move(aimed.x, aimed.y, { steps: 4 }); await page.waitForTimeout(250)
           await page.keyboard.up('Tab'); await page.waitForTimeout(150)
           check((await now()).tool === aimed.name && !(await now()).choosing, `holding Tab, pointing at ${aimed.name} and letting go picks it (${(await now()).tool})`)
-          // A right click on a wedge pins what it shows: a tap of Tab then swaps only among the pinned.
+          // A right click on a wedge pins it.
           await hold()
           const pinned = await slot(1); await page.mouse.move(pinned.x, pinned.y, { steps: 4 }); await page.mouse.click(pinned.x, pinned.y, { button: 'right' }); await page.waitForTimeout(100)
           const dot = await page.evaluate(() => document.querySelectorAll('#realm .wheel.had .slot')[1].classList.contains('pinned'))
           await page.keyboard.press('Escape'); await page.keyboard.up('Tab'); await page.waitForTimeout(120)
-          await page.keyboard.press('Tab'); await page.waitForTimeout(150)
-          check(dot && (await now()).tool === pinned.name, `a right click pins ${pinned.name}, and a tap of Tab goes to it (${(await now()).tool})`)
+          check(dot, `a right click pins ${pinned.name}`)
           await page.evaluate(() => { try { globalThis.engine.save.prefs.removeItem('vw.toolPins.v1') } catch { /* none */ } })
           // A number; Escape leaves it as it was; a click on a wedge.
           await hold(); await page.keyboard.press('Digit2'); await page.keyboard.up('Tab'); await page.waitForTimeout(120)

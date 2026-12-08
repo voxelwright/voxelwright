@@ -2933,7 +2933,11 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
     coat = (directCoat + skyCoat * (coatV + glossLacquerRibbon * 0.45) + studioCoat) * reflectGain * exposure;
   }
   if (SCENE_LIGHTING && localLights.info.x > 0u) {
-    diffuse += evalLocalLights(in.world + view.localLampFrame.xyz, n, -v, baseCol, m.rough, m.coat, 0.0) * coatTransDiff * knobs.lighting1.x * exposure;
+    // Glossy solid paints (m.coat == 0, low rough) also catch clearcoat streetlamp ribbons at night,
+    // and clearcoated surfaces keep full grazing specular instead of dimming through coatTransDiff.
+    let localCoat = max(m.coat, select(0.0, 0.65, m.metal < 0.5 && m.rough < 0.25));
+    let coatKeep = mix(coatTransDiff, vec3f(1.0), clamp(localCoat + glossLacquerRibbon, 0.0, 1.0));
+    diffuse += evalLocalLights(in.world + view.localLampFrame.xyz, n, -v, baseCol, m.rough, localCoat, 0.0) * coatKeep * knobs.lighting1.x * exposure;
   }
   var trans = vec3f(0);
   var opacity = 1.0;

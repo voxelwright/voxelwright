@@ -69,8 +69,9 @@ const visit = async (name, view, mobile) => {
     for (;;) {
       if (Date.now() > until) { check(false, `${name}: the park is shown within 120 s`); return }
       const r = await page.evaluate(() => {
-        const shown = globalThis.engine?.seen?.near > 0, canvas = document.querySelector('#loading canvas')
-        if (shown || !canvas?.width || document.getElementById('loading').classList.contains('done')) return { shown }
+        const l = document.getElementById('loading')
+        const shown = !l || l.classList.contains('done'), canvas = document.querySelector('#loading canvas')
+        if (shown || !canvas?.width) return { shown }
         const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data, W = canvas.width, H = canvas.height
         let same = 0, all = 0
         for (let y = 0; y + 4 <= H; y += 4) for (let x = 0; x + 4 <= W; x += 4) {
@@ -166,7 +167,8 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
     for (;;) {
       if (Date.now() > until) { check(false, `${name}: the place is shown within 120 s`); return }
       const r = await page.evaluate(() => {
-        const shown = globalThis.engine?.seen?.near > 0, video = document.querySelector('#loading .reel video')
+        const l = document.getElementById('loading')
+        const shown = !l || l.classList.contains('done'), video = document.querySelector('#loading .reel video')
         // The first picture: when its bytes had come (the loader shows it as soon as it is decoded), after the first paint.
         const paint = performance.getEntriesByName('first-contentful-paint')[0]?.startTime
         const img = document.querySelector('#loading .reel img')

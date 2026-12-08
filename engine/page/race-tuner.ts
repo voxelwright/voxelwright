@@ -20,7 +20,7 @@ import type { StudioExtension } from './studio/types.ts'
 
 export const PRESET_SCHEMA = 'voxelwright.race-tuner/1'
 
-export type KnobKey = 'tireGrip' | 'driftBias' | 'steerCurve' | 'chaseSpring' | 'chaseFov' | 'motionBlur' | 'neonIntensity' | 'duckGain'
+export type KnobKey = 'tireGrip' | 'driftBias' | 'steerCurve' | 'chaseSpring' | 'chaseFov' | 'chaseDistance' | 'chaseHeight' | 'chasePitch' | 'motionBlur' | 'neonIntensity' | 'duckGain'
 export type KnobGroup = 'Handling' | 'Camera' | 'Look' | 'Sound'
 
 export interface KnobDef {
@@ -45,6 +45,9 @@ export const KNOBS: readonly KnobDef[] = [
   { key: 'steerCurve', label: 'Steering curve', group: 'Handling', min: 0.5, max: 2, step: 0.05, default: 1, unit: '', hint: 'Exponent on the steering input: below 1 is quick off centre, above 1 is calm near centre.' },
   { key: 'chaseSpring', label: 'Chase-cam spring', group: 'Camera', min: 0.3, max: 3, step: 0.05, default: 1, unit: '×', hint: 'Multiplies how fast the chase camera follows the car\'s heading. Low swings wide, high is rigid.' },
   { key: 'chaseFov', label: 'Chase-cam FOV', group: 'Camera', min: -20, max: 30, step: 1, default: 0, unit: '°', hint: 'Degrees added to the chase camera\'s field of view.' },
+  { key: 'chaseDistance', label: 'Chase-cam distance', group: 'Camera', min: 0.6, max: 2, step: 0.05, default: 1, unit: '×', hint: 'Multiplies how far behind the car the chase camera sits.' },
+  { key: 'chaseHeight', label: 'Chase-cam height', group: 'Camera', min: -0.6, max: 2, step: 0.05, default: 0, unit: 'm', hint: 'Metres added to the chase camera\'s height above the car.' },
+  { key: 'chasePitch', label: 'Chase-cam pitch', group: 'Camera', min: -15, max: 15, step: 0.5, default: 0, unit: '°', hint: 'Degrees added to the chase camera\'s vertical tilt. Negative looks lower, positive looks higher.' },
   { key: 'motionBlur', label: 'Motion blur', group: 'Look', min: 0, max: 1, step: 0.01, default: 0.3, unit: '', hint: 'Strength of the velocity-tile motion blur (march.setMotionBlur).' },
   { key: 'neonIntensity', label: 'Street neon', group: 'Look', min: 0, max: 3, step: 0.05, default: 1, unit: '×', hint: 'Multiplies the glow of storefront and street neon.' },
   { key: 'duckGain', label: 'Audio ducking', group: 'Sound', min: 0, max: 2, step: 0.05, default: 1, unit: '×', hint: 'Multiplies how far the radio and music dip under the horn and crashes. 0 never ducks.' },
@@ -224,7 +227,7 @@ export function raceTunerExtension(tuner: RaceTuner): StudioExtension {
     gameTools: [
       {
         name: 'get_preset',
-        description: 'Read the live Race Tuner preset (tire grip, drift bias, steering curve, chase-cam spring and FOV, motion blur, street neon, audio ducking): the schema-tagged preset object, its exported JSON text, and which knobs reach the engine.',
+        description: 'Read the live Race Tuner preset (tire grip, drift bias, steering curve, chase-cam spring, FOV, distance, height and pitch, motion blur, street neon, audio ducking): the schema-tagged preset object, its exported JSON text, and which knobs reach the engine.',
         access: 'observe',
         schema: { type: 'object', properties: {} },
         run: () => ({ preset: tuner.get(), json: tuner.export(), wiring: tuner.status(), knobs: knobsSchema() }),

@@ -401,6 +401,48 @@
       "loop": true,
       "source": "fal-ai/elevenlabs/sound-effects/v3",
       "sha256": "2375921435c6e411"
+    },
+    "police_wail": {
+      "file": "beds/police_wail.mp3",
+      "duration": 14.92,
+      "loop": true,
+      "source": "freesound-3714-guitarguy1985-cc0",
+      "sha256": "1a35f6b59a297162"
+    },
+    "police_yelp": {
+      "file": "beds/police_yelp.mp3",
+      "duration": 4.54,
+      "loop": true,
+      "source": "freesound-3714-guitarguy1985-cc0",
+      "sha256": "fbbe370c4a6f6e9f"
+    },
+    "police_hilo": {
+      "file": "beds/police_hilo.mp3",
+      "duration": 5.18,
+      "loop": true,
+      "source": "freesound-3714-guitarguy1985-cc0",
+      "sha256": "8f3795f1b1279dfb"
+    },
+    "police_piercer": {
+      "file": "beds/police_piercer.mp3",
+      "duration": 4.32,
+      "loop": true,
+      "source": "freesound-3714-guitarguy1985-cc0",
+      "sha256": "0dc2ccbd0ce21dab"
+    },
+    "police_wail_alt": {
+      "file": "beds/police_wail_alt.mp3",
+      "duration": 24.99,
+      "loop": true,
+      "source": "freesound-3714-guitarguy1985-cc0",
+      "sha256": "1eaa1041455bc8d0"
+    },
+    "police_yelp_alt": {
+      "file": "beds/police_yelp_alt.mp3",
+      "duration": 24.94,
+      "loop": true,
+      "source": "freesound-3714-guitarguy1985-cc0",
+      "sha256": "d52bb51924de5b13"
     }
   },
   "sfx": {
@@ -1313,6 +1355,20 @@
       ],
       "duration": 0.983,
       "source": "sonniss-gdc-2026"
+    },
+    "police_airhorn": {
+      "files": [
+        "sfx/police_airhorn_0.mp3"
+      ],
+      "duration": 1.01,
+      "source": "freesound-3714-guitarguy1985-cc0"
+    },
+    "police_manual_blip": {
+      "files": [
+        "sfx/police_manual_blip_0.mp3"
+      ],
+      "duration": 4.32,
+      "source": "freesound-3714-guitarguy1985-cc0"
     }
   },
   "stations": [

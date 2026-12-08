@@ -79,6 +79,10 @@ export const setFetchTimeout = (ms: number) => { fetchTimeout = ms }
 let taken: (core: object, x0: number, z0: number, size: number) => void = () => {}
 /** Registers a callback invoked when a core ingests a streamed Bay tile (`ground`), so callers (e.g. `mover.ts`) can regrow cached cells there (#398). */
 export function setTaken(fn: (core: object, x0: number, z0: number, size: number) => void): void { taken = fn }
+/** Told that a streamed Bay tile finished fetching on the page, so `World` can wake overlapping `lacking` columns immediately. */
+let tileArrived: (level: number, x0: number, z0: number, size: number) => void = () => {}
+/** Registers a callback invoked whenever a Bay tile finishes fetching and enters `bytesHeld` on the page. */
+export function setTileArrived(fn: (level: number, x0: number, z0: number, size: number) => void): void { tileArrived = fn }
 /** Where tiles that did not come are not asked for again until a while has passed (the world's process, `hold`): by `level/key`, until when (Infinity: still on its way after it was given up on). */
 const resting = new Map<string, number>()
 /** How long each tile that did not come rests next time: doubled each time it fails again, up to a minute. */
@@ -1556,6 +1560,9 @@ async function acquireTile(level: number, key: string, pin = false): Promise<{ b
     entry.size = body?.byteLength ?? 0
     heldTotal += entry.size
     trimHeld(entry)
+    const parts = key.split('_')
+    const tx = Number(parts[0]), tz = Number(parts[1]), sz = source.levels[level]?.size ?? 0
+    if (sz > 0 && Number.isFinite(tx) && Number.isFinite(tz)) tileArrived(level, tx * sz, tz * sz, sz)
     return { body, release }
   } catch (e) {
     // Not kept: the next core to want it asks again.
@@ -2025,7 +2032,12 @@ function take(core: Core, body: TileBuffer | null): boolean {
   return true
 }
 
-/** Main-thread tile-ingest pacing queue: prevents multiple L0 bay_load() calls from stacking in one animation frame while driving. */
+/** Main-thread tile-ingest pacing queue: runs paced `bay_load()` calls in a post-frame macrotask with >= 16 ms spacing so tile decoding never stacks inside the rAF callback ahead of WebGPU submission. */
+const MAIN_TAKE_MIN_GAP_MS = 16
+const yieldAfterFrame = (): Promise<void> => new Promise<void>((r) => {
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(r, 0))
+  else setTimeout(r, 0)
+})
 let mainTakeChain: Promise<void> = Promise.resolve()
 let lastMainTakeAt = -1e9
 function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, stillWanted: () => boolean): Promise<boolean> {
@@ -2033,9 +2045,11 @@ function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, st
   let out = false
   const next = mainTakeChain.then(async () => {
     if (!stillWanted()) return
-    if (performance.now() - lastMainTakeAt < 10) {
-      await new Promise<void>((r) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r()) : setTimeout(r, 0)))
-    }
+    // Always yield past the current/next rAF callback so `bay_load()` executes after `frame()` submits GPU commands.
+    await yieldAfterFrame()
+    if (!stillWanted()) return
+    const wait = MAIN_TAKE_MIN_GAP_MS - (performance.now() - lastMainTakeAt)
+    if (wait > 0) await new Promise<void>((r) => setTimeout(r, Math.ceil(wait)))
     if (!stillWanted()) return
     const t0 = performance.now()
     out = take(core, body)

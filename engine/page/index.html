@@ -317,7 +317,8 @@
   @media (pointer: coarse) {
     /* By touch the bottom corners are the thumbs' (drive-touch.ts): the player stands at the top left, in the minimap's
        place on a phone on its side and under it upright, and the keys of that corner go under it (drive-touch.ts `below`). */
-    [data-panel="radio-yt"] { right: auto; left: max(12px, env(safe-area-inset-left)); bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 12px); z-index: 2; }
+    [data-panel="radio-yt"],
+    html.driving [data-panel="radio-yt"] { right: auto; left: max(12px, env(safe-area-inset-left)); bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 12px); z-index: 2; }
     @media (orientation: portrait) { [data-panel="radio-yt"] { top: calc(env(safe-area-inset-top, 0px) + 150px); } }
     html.first [data-panel="radio-yt"] { left: max(12px, env(safe-area-inset-left)); right: auto; bottom: auto; top: calc(var(--first-corner-bottom, 68px) + 10px); }
     /* (On its side the player stands where the minimap is: the minimap steps aside while it plays.) */

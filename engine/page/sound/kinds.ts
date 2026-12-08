@@ -71,6 +71,7 @@ export const WORLD: Record<string, Patch> = {
   carBump: { how: 'struck', hard: 0.32, rough: 0.55, shape: 'skin', pitch: 66, ring: 0.11, damp: 0.9, bend: -0.25, air: { from: 520, to: 110, for: 0.1, gain: 0.55, q: 0.65 }, gain: 0.8 },
   carCrunch: { how: 'struck', hard: 0.72, rough: 0.95, shape: 'plate', pitch: 155, ring: 0.16, damp: 0.82, bend: -0.2, pieces: { count: 6, over: 0.22, spread: 0.45 }, air: { from: 2400, to: 260, for: 0.22, gain: 0.85, q: 0.5 }, gain: 0.88 },
   carHorn: { how: 'blown', hard: 0.9, rough: 0.15, shape: 'tube', pitch: 415, ring: 0.08, damp: 0.28, gain: 0.55 },
+  policeSiren: { how: 'blown', hard: 0.72, rough: 0.08, shape: 'tube', pitch: 680, ring: 0.12, damp: 0.3, gain: 0.42 },
   // Electric cars (EV) foley & motor surges: soft power-latch door, welcome chime + contactor click, electric torque surge.
   evDoor: { how: 'struck', hard: 0.25, rough: 0.2, shape: 'lump', pitch: 118, ring: 0.06, damp: 0.85, air: { from: 900, to: 220, for: 0.11, gain: 0.3, q: 1.1 }, gain: 0.65 },
   evStart: { how: 'struck', hard: 0.45, rough: 0.05, shape: 'cup', pitch: 587, ring: 0.55, damp: 0.25, bend: 0.18, gain: 0.65 },

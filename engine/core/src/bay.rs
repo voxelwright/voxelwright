@@ -122,6 +122,8 @@ fn marked_place(x: i32, z: i32) -> bool {
 /// Reach in 10 cm cells around a surveyed kerb polyline within which its exact signed distance overrides the
 /// 50 cm road/pavement raster (1.8 m, wide enough to straighten every 0.5-1.0 m raster step without crossing a lane).
 const KERB_REACH: f32 = 18.0;
+/// Maximum reach (6.5 m) to strip continuous raster ROAD bleed past a surveyed kerb into an adjoining sidewalk.
+const KERB_BLEED_REACH: f32 = 65.0;
 /// Spatial bucket size for surveyed kerb segments: 512 cells (51.2 m) in a compact CSR grid.
 const KERB_BUCKET_SHIFT: i32 = 9;
 const KERB_POLY_CLOSED: u32 = 1 << 31;
@@ -167,15 +169,17 @@ struct KerbEval {
 struct KerbHit {
     d2: f32,
     signed: f32,
+    cx: f32,
+    cz: f32,
     open_end: bool,
 }
 
 impl KerbHit {
-    const NONE: Self = Self { d2: f32::MAX, signed: 0.0, open_end: true };
+    const NONE: Self = Self { d2: f32::MAX, signed: 0.0, cx: 0.0, cz: 0.0, open_end: true };
 }
 
 #[inline]
-fn eval_kerb_seg(e: &KerbEval, px: f32, pz: f32, best: &mut KerbHit) {
+fn eval_kerb_seg(e: &KerbEval, px: f32, pz: f32, reach: f32, best: &mut KerbHit) {
     let vx = px - e.ax;
     let vz = pz - e.az;
     let raw_t = (vx * e.dx + vz * e.dz) / e.len2;
@@ -186,10 +190,12 @@ fn eval_kerb_seg(e: &KerbEval, px: f32, pz: f32, best: &mut KerbHit) {
         }
     }
     let t = raw_t.clamp(0.0, 1.0);
-    let rx = px - (e.ax + e.dx * t);
-    let rz = pz - (e.az + e.dz * t);
+    let cx = e.ax + e.dx * t;
+    let cz = e.az + e.dz * t;
+    let rx = px - cx;
+    let rz = pz - cz;
     let d2 = rx * rx + rz * rz;
-    if d2 > KERB_REACH * KERB_REACH {
+    if d2 > reach * reach {
         return;
     }
     let open_end = (e.open_a && raw_t <= 0.0) || (e.open_b && raw_t >= 1.0);
@@ -214,19 +220,24 @@ fn eval_kerb_seg(e: &KerbEval, px: f32, pz: f32, best: &mut KerbHit) {
     };
     let dot = rx * pnx + rz * pnz;
     let dist = d2.sqrt();
-    *best = KerbHit { d2, signed: if dot >= 0.0 { dist } else { -dist }, open_end };
+    *best = KerbHit { d2, signed: if dot >= 0.0 { dist } else { -dist }, cx, cz, open_end };
 }
 
 #[inline]
-fn signed_distance_in_slice(kerbs: &[KerbEval], px: f32, pz: f32) -> Option<f32> {
+fn signed_distance_in_slice_reach(kerbs: &[KerbEval], px: f32, pz: f32, reach: f32) -> Option<KerbHit> {
     if kerbs.is_empty() {
         return None;
     }
     let mut best = KerbHit::NONE;
     for e in kerbs {
-        eval_kerb_seg(e, px, pz, &mut best);
+        eval_kerb_seg(e, px, pz, reach, &mut best);
     }
-    (best.d2 < f32::MAX).then_some(best.signed)
+    (best.d2 < f32::MAX).then_some(best)
+}
+
+#[inline]
+fn signed_distance_in_slice(kerbs: &[KerbEval], px: f32, pz: f32) -> Option<f32> {
+    signed_distance_in_slice_reach(kerbs, px, pz, KERB_REACH).map(|h| h.signed)
 }
 
 impl Kerbs {
@@ -288,7 +299,7 @@ impl Kerbs {
         if self.verts.is_empty() || self.bw <= 0 || self.bh <= 0 {
             return Vec::new();
         }
-        let m = KERB_REACH as i32 + 2;
+        let m = KERB_BLEED_REACH as i32 + 2;
         let b_x0 = ((x0 - m) >> KERB_BUCKET_SHIFT).max(self.bx0);
         let b_x1 = ((x1 + m) >> KERB_BUCKET_SHIFT).min(self.bx0 + self.bw - 1);
         let b_z0 = ((z0 - m) >> KERB_BUCKET_SHIFT).max(self.bz0);
@@ -334,10 +345,13 @@ impl Kerbs {
     }
 
     fn signed_distance(&self, px: f32, pz: f32) -> Option<f32> {
+        self.signed_distance_within(px, pz, KERB_REACH).map(|h| h.signed)
+    }
+
+    fn signed_distance_within(&self, px: f32, pz: f32, reach: f32) -> Option<KerbHit> {
         if self.verts.is_empty() || self.bw <= 0 || self.bh <= 0 {
             return None;
         }
-        let reach = KERB_REACH;
         let reach2 = reach * reach;
         let m = reach + 1.0;
         let b_x0 = ((px - m).floor() as i32 >> KERB_BUCKET_SHIFT).max(self.bx0);
@@ -393,8 +407,10 @@ impl Kerbs {
                         }
                     }
                     let t = raw_t.clamp(0.0, 1.0);
-                    let rx = px - (ax + dx * t);
-                    let rz = pz - (az + dz * t);
+                    let cx = ax + dx * t;
+                    let cz = az + dz * t;
+                    let rx = px - cx;
+                    let rz = pz - cz;
                     let d2 = rx * rx + rz * rz;
                     if d2 > reach2 {
                         continue;
@@ -445,11 +461,11 @@ impl Kerbs {
                     };
                     let dot = rx * pnx + rz * pnz;
                     let dist = d2.sqrt();
-                    best = KerbHit { d2, signed: if dot >= 0.0 { dist } else { -dist }, open_end };
+                    best = KerbHit { d2, signed: if dot >= 0.0 { dist } else { -dist }, cx, cz, open_end };
                 }
             }
         }
-        (best.d2 < f32::MAX).then_some(best.signed)
+        (best.d2 < f32::MAX).then_some(best)
     }
 }
 
@@ -858,6 +874,9 @@ struct Pack {
     fixtures: Vec<[i32; 8]>,
     fixtures_near: PatchIndex,
     skybridges: Vec<Skybridge>,
+    /// Bitset over `tw * tw` marking `ROAD` samples restored to `PAVEMENT` along unkerbed wide-street building fronts
+    /// so `surface_inner` still yields to surveyed `kerbs.bin` boundaries wherever one exists.
+    restored_sidewalk: Vec<u64>,
     pw: i32,
     /// The lowest ground and the highest thing in each patch of 6.4 m.
     lows: Vec<i16>,
@@ -976,6 +995,7 @@ pub fn packs_mem() -> (usize, usize) {
                 + p.stems.heap_bytes()
                 + p.fixtures.capacity() * 32
                 + p.fixtures_near.heap_bytes()
+                + p.restored_sidewalk.capacity() * 8
                 + p.lows.capacity() * 2
                 + p.highs.capacity() * 2;
         }
@@ -1047,8 +1067,14 @@ pub fn clear() {
 }
 
 fn read(b: &[u8]) -> Option<Pack> {
-    let int = |i: usize| b.get(i * 4..i * 4 + 4).map(|w| i32::from_le_bytes([w[0], w[1], w[2], w[3]]));
-    let head: Vec<i32> = (0..16).map(int).collect::<Option<_>>()?;
+    let mut head = [0i32; 16];
+    if b.len() < 64 {
+        return None;
+    }
+    for (i, dst) in head.iter_mut().enumerate() {
+        let off = i * 4;
+        *dst = i32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]);
+    }
     if head[0] != 0x3159_4142 || head[4] <= 0 || head[5] <= 1 || head[8] < 0 || head[9] < 0 || head[12..15].iter().any(|&n| n < 0) {
         return None;
     }
@@ -1073,16 +1099,22 @@ fn read(b: &[u8]) -> Option<Pack> {
         from += n;
         Some(part)
     };
+    let i32_at = |p: &[u8], off: usize| i32::from_le_bytes([p[off], p[off + 1], p[off + 2], p[off + 3]]);
     let shorts = |p: &[u8]| p.chunks_exact(2).map(|w| i16::from_le_bytes([w[0], w[1]])).collect::<Vec<_>>();
-    let ints = |p: &[u8]| p.chunks_exact(4).map(|w| i32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect::<Vec<_>>();
     let ground = shorts(take(gw.checked_mul(gw)?.checked_mul(2)?)?);
     let top = shorts(take(top_bytes)?);
     let class = take(samples)?.to_vec();
     let tint = take(samples)?.to_vec();
     let walls = if head[15] & 1 == 1 { take(top_bytes)?.chunks_exact(2).map(|w| u16::from_le_bytes([w[0], w[1]])).collect() } else { Vec::new() };
-    let rows = ints(take(nb.checked_mul(24)?)?);
-    let mut verts: Vec<[i32; 3]> = ints(take(nv.checked_mul(12)?)?).chunks_exact(3).map(|v| [v[0], v[1], v[2]]).collect();
-    let trunks: Vec<[i32; 4]> = ints(take(nt.checked_mul(16)?)?).chunks_exact(4).map(|v| [v[0], v[1], v[2], v[3]]).collect();
+    let rows_bytes = take(nb.checked_mul(24)?)?;
+    let mut verts: Vec<[i32; 3]> = take(nv.checked_mul(12)?)?
+        .chunks_exact(12)
+        .map(|v| [i32_at(v, 0), i32_at(v, 4), i32_at(v, 8)])
+        .collect();
+    let trunks: Vec<[i32; 4]> = take(nt.checked_mul(16)?)?
+        .chunks_exact(16)
+        .map(|v| [i32_at(v, 0), i32_at(v, 4), i32_at(v, 8), i32_at(v, 12)])
+        .collect();
     let mut fixtures = Vec::new();
     if b.get(from..).is_some_and(|tail| tail.starts_with(b"SFST")) {
         let extra = b.get(from..)?;
@@ -1090,34 +1122,45 @@ fn read(b: &[u8]) -> Option<Pack> {
         let n = u32::from_le_bytes(extra.get(4..8)?.try_into().ok()?) as usize;
         let end = 8usize.checked_add(n.checked_mul(32)?)?;
         from = from.checked_add(end)?;
+        fixtures.reserve_exact(n);
         for chunk in extra.get(8..end)?.chunks_exact(32) {
-            let r: [i32; 8] = ints(chunk).try_into().ok()?;
+            let r = [
+                i32_at(chunk, 0), i32_at(chunk, 4), i32_at(chunk, 8), i32_at(chunk, 12),
+                i32_at(chunk, 16), i32_at(chunk, 20), i32_at(chunk, 24), i32_at(chunk, 28),
+            ];
             if !(1..=100).contains(&r[6]) || !(1..=65535).contains(&r[7])
                 || r[..6].iter().any(|v| v.unsigned_abs() > 10_000_000) { return None; }
             fixtures.push(r);
         }
     }
-    let mut paint = std::collections::BTreeMap::new();
+    let mut paint: Vec<Option<&[u8]>> = Vec::new();
     if from < b.len() {
         let mut tail = b.get(from..)?;
         if head[4] != 10 || tail.get(..4)? != b"SFPT" { return None; }
         let n = u32::from_le_bytes(tail.get(4..8)?.try_into().ok()?) as usize;
         if n > nv { return None; }
         tail = tail.get(8..)?;
+        if n > 0 {
+            paint.resize(nv, None);
+        }
         for _ in 0..n {
-            let edge = u32::from_le_bytes(tail.get(..4)?.try_into().ok()?);
+            let edge = u32::from_le_bytes(tail.get(..4)?.try_into().ok()?) as usize;
             // Bytes 4..8 are the wall's lowest cell: one colour for a building needs no place on its wall.
             let width = u16::from_le_bytes(tail.get(8..10)?.try_into().ok()?) as usize;
             let height = u16::from_le_bytes(tail.get(10..12)?.try_into().ok()?) as usize;
-            if edge as usize >= nv || width == 0 || height == 0 { return None; }
+            if edge >= nv || width == 0 || height == 0 { return None; }
             let end = 12usize.checked_add(width.checked_mul(height)?)?;
-            if paint.insert(edge, tail.get(12..end)?).is_some() { return None; }
+            if paint[edge].replace(tail.get(12..end)?).is_some() { return None; }
             tail = tail.get(end..)?;
         }
         if !tail.is_empty() { return None; }
     }
     let mut buildings = Vec::with_capacity(nb);
-    for r in rows.chunks_exact(6) {
+    for rb in rows_bytes.chunks_exact(24) {
+        let r = [
+            i32_at(rb, 0), i32_at(rb, 4), i32_at(rb, 8),
+            i32_at(rb, 12), i32_at(rb, 16), i32_at(rb, 20),
+        ];
         let (first, count) = (r[0] as usize, r[1] as usize);
         let own = verts.get_mut(first..first.checked_add(count)?)?;
         if own.is_empty() {
@@ -1128,16 +1171,20 @@ fn read(b: &[u8]) -> Option<Pack> {
         let has_surveyed_bays = ring_has_surveyed_bays(own);
         let style = r[4] as u32;
         let evidence = Evidence::of(r[3]);
+        let wall = if evidence.wall || paint.is_empty() {
+            r[2] as Kind
+        } else {
+            match painted_colour(paint[first..first + count].iter().copied().flatten()) {
+                Some(tint) => kind(material(r[2] as Kind), tint),
+                None => r[2] as Kind,
+            }
+        };
         buildings.push(Building {
             first,
             count,
             // Who says what a wall is, first to last: its photographs as evidence (a colour and a material several
             // views agree on), the majority of its painted cells, the bake's rule.
-            wall: match painted_colour((first..first + count).filter_map(|e| paint.get(&(e as u32)).copied())) {
-                _ if evidence.wall => r[2] as Kind,
-                Some(tint) => kind(material(r[2] as Kind), tint),
-                None => r[2] as Kind,
-            },
+            wall,
             trim: r[3] as Kind,
             glass: evidence.glass,
             storey: (style & 255).max(20) as i32 * if style >> 19 & 1 == 1 { 3 } else { 1 },
@@ -1169,7 +1216,7 @@ fn read(b: &[u8]) -> Option<Pack> {
             }
         }
     }
-    let mut p = Pack { gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0 };
+    let mut p = Pack { gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0 };
     clean_ground(&mut p);
     despike_roofs(&mut p.top, &p.class, tw, p.tstep);
     clean_canopy(&mut p);
@@ -1226,6 +1273,7 @@ fn read(b: &[u8]) -> Option<Pack> {
             }
         })
     };
+    p.skybridges = detect_skybridges(&p, &[]);
     let valid_trunks: Vec<u32> = p
         .trunks
         .iter()
@@ -1380,7 +1428,7 @@ fn read(b: &[u8]) -> Option<Pack> {
             }
         }
     }
-    p.skybridges = detect_skybridges(&p, &[]);
+    clean_sidewalks(&mut p);
     Some(p)
 }
 
@@ -1415,6 +1463,31 @@ fn refresh_adjacent_skybridges(packs: &mut [Pack], added_key: (i32, i32, i32)) {
         .map(|i| (i, detect_skybridges(&packs[i], packs)))
         .collect();
     for (i, sbs) in updated {
+        if !sbs.is_empty() && !packs[i].restored_sidewalk.is_empty() {
+            let p = &mut packs[i];
+            let tw = p.tw;
+            let tstep = p.tstep;
+            let half = tstep / 2;
+            for s in &sbs {
+                let i0 = ((s.low[0] - 28 - p.tx0) / tstep).clamp(0, tw - 1);
+                let i1 = ((s.high[0] + 28 - p.tx0) / tstep).clamp(0, tw - 1);
+                let j0 = ((s.low[1] - 28 - p.tz0) / tstep).clamp(0, tw - 1);
+                let j1 = ((s.high[1] + 28 - p.tz0) / tstep).clamp(0, tw - 1);
+                for j in j0..=j1 {
+                    let sz = (p.tz0 + j * tstep + half) as f32;
+                    for ci in i0..=i1 {
+                        let k = (j * tw + ci) as usize;
+                        if p.is_restored_sidewalk(k) {
+                            let sx = (p.tx0 + ci * tstep + half) as f32;
+                            if s.contains(s.bldg, sx, sz, 28.0) {
+                                p.class[k] = (p.class[k] & CANOPY) | ROAD;
+                                p.restored_sidewalk[k >> 6] &= !(1u64 << (k & 63));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         packs[i].skybridges = sbs;
     }
 }
@@ -1436,7 +1509,8 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
         let c = (x.floor() as i32 - q.tx0).div_euclid(q.tstep);
         let r = (z.floor() as i32 - q.tz0).div_euclid(q.tstep);
         if c >= 0 && c < q.tw && r >= 0 && r < q.tw {
-            q.class[(r * q.tw + c) as usize] & 7
+            let k = (r * q.tw + c) as usize;
+            if q.is_restored_sidewalk(k) { ROAD } else { q.class[k] & 7 }
         } else {
             255
         }
@@ -1706,6 +1780,12 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
     out
 }
 
+thread_local! {
+    static CLEAN_GROUND_SCRATCH: std::cell::RefCell<(Vec<u8>, Vec<i16>)> = const {
+        std::cell::RefCell::new((Vec::new(), Vec::new()))
+    };
+}
+
 /// Heal enclosed DEM sinkholes, BART/subway stairwell pits, and narrow sidewalk/road trenches on `Pack::ground`
 /// without flattening real hills, cliffs, highway underpasses/tunnels, or outdoor stairways connecting two grades.
 fn clean_ground(p: &mut Pack) {
@@ -1714,24 +1794,50 @@ fn clean_ground(p: &mut Pack) {
         return;
     }
     let gwi = gw as i32;
-    let class_at = |gi: i32, gj: i32| -> u8 {
-        let x = p.gx0 + gi * p.gstep;
-        let z = p.gz0 + gj * p.gstep;
-        p.cell(x, z).map_or(GRASS_HERE, |k| p.class[k])
-    };
+    let gn = gw * gw;
     let is_street = |c: u8| c & BUILT == 0 && matches!(c & 7, ROAD | PAVEMENT);
     let is_pit_fill = |c: u8| c & BUILT == 0 && matches!(c & 7, ROAD | PAVEMENT | GRASS_HERE | YARD);
 
     const AXES: [(i32, i32); 4] = [(1, 0), (0, 1), (1, 1), (1, -1)];
-    let mut cls_grid = vec![0u8; gw * gw];
-    for gj in 0..gwi {
-        for gi in 0..gwi {
-            cls_grid[gj as usize * gw + gi as usize] = class_at(gi, gj);
+    CLEAN_GROUND_SCRATCH.with(|cell| {
+    let mut guard = cell.borrow_mut();
+    let (cls_grid_vec, src_vec) = &mut *guard;
+    if cls_grid_vec.len() < gn { cls_grid_vec.resize(gn, 0); }
+    if src_vec.len() < gn { src_vec.resize(gn, 0); }
+    let cls_grid = &mut cls_grid_vec[..gn];
+    let src = &mut src_vec[..gn];
+    if p.gstep % p.tstep == 0 {
+        let ratio = p.gstep / p.tstep;
+        let ti0 = (p.gx0 - p.tx0).div_euclid(p.tstep);
+        let tj0 = (p.gz0 - p.tz0).div_euclid(p.tstep);
+        let tw = p.tw;
+        let twu = tw as usize;
+        for gj in 0..gwi {
+            let tj = tj0 + gj * ratio;
+            let row = gj as usize * gw;
+            if tj < 0 || tj >= tw {
+                cls_grid[row..row + gw].fill(GRASS_HERE);
+                continue;
+            }
+            let trow = tj as usize * twu;
+            for gi in 0..gwi {
+                let ti = ti0 + gi * ratio;
+                cls_grid[row + gi as usize] = if ti >= 0 && ti < tw { p.class[trow + ti as usize] } else { GRASS_HERE };
+            }
+        }
+    } else {
+        for gj in 0..gwi {
+            let z = p.gz0 + gj * p.gstep;
+            let row = gj as usize * gw;
+            for gi in 0..gwi {
+                let x = p.gx0 + gi * p.gstep;
+                cls_grid[row + gi as usize] = p.cell(x, z).map_or(GRASS_HERE, |k| p.class[k]);
+            }
         }
     }
 
     // Pass A: Narrow road/sidewalk potholes and slit trenches (radius <= 2 m), skipping stairways (`STEPS`).
-    let mut src = p.ground.clone();
+    src.copy_from_slice(&p.ground);
     for gj in 0..gwi {
         for gi in 0..gwi {
             let k = gj as usize * gw + gi as usize;
@@ -1830,8 +1936,9 @@ fn clean_ground(p: &mut Pack) {
                             }
                             if nc & STEPS == 0 {
                                 let step_jump = nv as i32 - prev as i32;
-                                let chord_grade = ((nv as i32 - cur as i32) * 10) / d;
-                                let eff_rim = if chord_grade >= 25 && nv as i32 - cur as i32 >= 8 {
+                                let rise = nv as i32 - cur as i32;
+                                // Exact equivalence for rise >= 0, d > 0: floor(rise * 10 / d) >= 25 <=> rise * 2 >= 5 * d.
+                                let eff_rim = if rise >= 8 && rise * 2 >= 5 * d {
                                     step_jump.max(7)
                                 } else {
                                     step_jump
@@ -1878,6 +1985,135 @@ fn clean_ground(p: &mut Pack) {
             break;
         }
     }
+    });
+}
+
+/// Restore sidewalks (`PAVEMENT`) along street-facing building fronts where `bake.py` flood-filled `ROAD`
+/// up to the building wall for lack of a surveyed curb on a wide street (e.g. west side of 7th St at 30 7th St).
+/// Preserves narrow alleys (< 9 m across) and lets surveyed `kerbs.bin` boundaries win via `restored_sidewalk`.
+fn clean_sidewalks(p: &mut Pack) {
+    if p.tstep <= 0 || p.tstep > 10 || p.tw < 5 || p.buildings.is_empty() || p.class.is_empty() {
+        return;
+    }
+    const SIDEWALK_WIDE: f32 = 25.0; // 2.5 m along wide streets (>= 11.5 m road span)
+    const SIDEWALK_MED: f32 = 20.0;  // 2.0 m along medium streets (9.0..11.5 m road span)
+    const PAD: i32 = 28;
+    let tw = p.tw;
+    let tstep = p.tstep;
+    let orig_class = p.class.clone();
+    let mut mark = Vec::new();
+    let half = tstep / 2;
+
+    for bi in 0..p.buildings.len() {
+        let b = &p.buildings[bi];
+        let mut start = 0usize;
+        let first = b.first;
+        let count = b.count;
+        for idx in 0..count {
+            let a = p.verts[first + idx];
+            let last = a[2] & 4 != 0 || idx + 1 == count;
+            let c = if last { p.verts[first + start] } else { p.verts[first + idx + 1] };
+            if last {
+                start = idx + 1;
+            }
+            if a[2] & 2 == 0 {
+                continue;
+            }
+            let len = p.edge_len[first + idx];
+            if len < 10.0 {
+                continue;
+            }
+            let (ax, az, cx, cz) = (a[0] as f32, a[1] as f32, c[0] as f32, c[1] as f32);
+            let (dx, dz) = (cx - ax, cz - az);
+            let (mx, mz) = ((ax + cx) * 0.5, (az + cz) * 0.5);
+            if p.in_skybridge(bi, mx, mz, 4.0) {
+                continue;
+            }
+            let (n1x, n1z) = (-dz / len, dx / len);
+            let out1 = !p.point_inside(b, (mx + n1x * 3.0).floor() as i32, (mz + n1z * 3.0).floor() as i32);
+            let out2 = !p.point_inside(b, (mx - n1x * 3.0).floor() as i32, (mz - n1z * 3.0).floor() as i32);
+            if out1 == out2 {
+                continue;
+            }
+            let (nx, nz) = if out1 { (n1x, n1z) } else { (-n1x, -n1z) };
+
+            let min_x = ax.min(cx).floor() as i32 - PAD;
+            let max_x = ax.max(cx).ceil() as i32 + PAD;
+            let min_z = az.min(cz).floor() as i32 - PAD;
+            let max_z = az.max(cz).ceil() as i32 + PAD;
+            let i0 = ((min_x - p.tx0) / tstep).clamp(0, tw - 1);
+            let i1 = ((max_x - p.tx0) / tstep).clamp(0, tw - 1);
+            let j0 = ((min_z - p.tz0) / tstep).clamp(0, tw - 1);
+            let j1 = ((max_z - p.tz0) / tstep).clamp(0, tw - 1);
+
+            for j in j0..=j1 {
+                let sz = p.tz0 + j * tstep + half;
+                let row = (j * tw) as usize;
+                for i in i0..=i1 {
+                    let k = row + i as usize;
+                    let cls = orig_class[k];
+                    if cls & 7 != ROAD || cls & 64 != 0 {
+                        continue;
+                    }
+                    let sx = p.tx0 + i * tstep + half;
+                    let (vx0, vz0) = (sx as f32 - ax, sz as f32 - az);
+                    let t = ((vx0 * dx + vz0 * dz) / (len * len)).clamp(0.0, 1.0);
+                    let (qx, qz) = (ax + dx * t, az + dz * t);
+                    let (vx, vz) = (sx as f32 - qx, sz as f32 - qz);
+                    if vx * nx + vz * nz < -3.0 {
+                        continue;
+                    }
+                    let d2 = vx * vx + vz * vz;
+                    if d2 > SIDEWALK_WIDE * SIDEWALK_WIDE {
+                        continue;
+                    }
+                    if p.in_skybridge(bi, qx, qz, 4.0) {
+                        continue;
+                    }
+                    let d = d2.sqrt();
+                    let (ux, uz) = if d >= 1.0 { (vx / d, vz / d) } else { (nx, nz) };
+
+                    // Walk outward across the street to verify this is a wide street rather than a narrow alley.
+                    let mut road_end = d.round() as i32;
+                    let mut hit_edge = false;
+                    let mut r = (d.ceil() as i32).max(5);
+                    while r <= 250 {
+                        let px = (qx + ux * r as f32).floor() as i32;
+                        let pz = (qz + uz * r as f32).floor() as i32;
+                        let ci = (px - p.tx0).div_euclid(tstep);
+                        let cj = (pz - p.tz0).div_euclid(tstep);
+                        if ci < 0 || cj < 0 || ci >= tw || cj >= tw {
+                            hit_edge = true;
+                            break;
+                        }
+                        if orig_class[(cj * tw + ci) as usize] & 7 == ROAD {
+                            road_end = r;
+                        } else {
+                            break;
+                        }
+                        r += 5;
+                    }
+                    let effective_end = if hit_edge && road_end >= 60 { road_end.max(120) } else { road_end };
+                    let target = if effective_end >= 115 {
+                        SIDEWALK_WIDE
+                    } else if effective_end >= 90 {
+                        SIDEWALK_MED
+                    } else {
+                        continue;
+                    };
+                    if d > target {
+                        continue;
+                    }
+                    if mark.is_empty() {
+                        mark.resize((tw * tw) as usize / 64 + 1, 0u64);
+                    }
+                    p.class[k] = (cls & CANOPY) | PAVEMENT;
+                    mark[k >> 6] |= 1u64 << (k & 63);
+                }
+            }
+        }
+    }
+    p.restored_sidewalk = mark;
 }
 
 thread_local! {
@@ -2649,6 +2885,9 @@ fn repair_building_roofs(p: &mut Pack) {
             }
             flat_ground = (g_max as i32) <= cap_g;
         }
+        let stride = w + 2;
+        valid_pad.clear();
+        valid_pad.resize(stride * (h + 2), NONE);
         let mut has_dropout = false;
         for lj in 0..h {
             let j = j0 + lj as i32;
@@ -2666,6 +2905,7 @@ fn repair_building_roofs(p: &mut Pack) {
             xs.sort_unstable_by(f32::total_cmp);
             let row_top = (j * tw) as usize;
             let row_k = lj * w;
+            let dst_row = (lj + 1) * stride + 1;
             let mut idx = 0usize;
             while idx + 1 < xs.len() {
                 let x_lo = xs[idx];
@@ -2693,6 +2933,7 @@ fn repair_building_roofs(p: &mut Pack) {
                         repaired[k] = v;
                         if v != NONE && v >= base_floor {
                             valid_heights.push(v);
+                            valid_pad[dst_row + li] = v;
                         } else {
                             has_dropout = true;
                         }
@@ -2708,6 +2949,7 @@ fn repair_building_roofs(p: &mut Pack) {
                         repaired[k] = v;
                         if v != NONE && v >= floor_y {
                             valid_heights.push(v);
+                            valid_pad[dst_row + li] = v;
                         } else {
                             has_dropout = true;
                         }
@@ -2722,27 +2964,11 @@ fn repair_building_roofs(p: &mut Pack) {
         let (_, &mut roof_lo, _) = valid_heights.select_nth_unstable(q);
         // Pass A: Fill collapsed dropouts (< max(base, local_ground) + 22, i.e. ground/car/missing lidar inside
         // the footprint, including uphill hillside facades and narrow interior dark-roof holes).
-        // Mirror the Pass-B1-valid snapshot into `valid_pad` padded by a 1-cell border of NONE (`i16::MIN`) so Pass B1
+        // `valid_pad` was already populated above with a 1-cell border of NONE (`i16::MIN`) so Pass B1
         // has zero bounds checks, zero `inside[]` reads, and a single-branch 9-neighbor fast path while `filled` keeps
         // the exact unpadded `w * h` layout expected by Pass B2 (#868).
-        let stride = w + 2;
         filled.clear();
         filled.extend_from_slice(&repaired);
-        valid_pad.clear();
-        valid_pad.resize(stride * (h + 2), NONE);
-        for lj in 0..h {
-            let src_row = lj * w;
-            let dst_row = (lj + 1) * stride + 1;
-            for li in 0..w {
-                let k = src_row + li;
-                if inside[k] {
-                    let v = repaired[k];
-                    if v != NONE && v >= min_roof[k] {
-                        valid_pad[dst_row + li] = v;
-                    }
-                }
-            }
-        }
         if has_dropout {
             for lj in 0..h {
                 let j = j0 + lj as i32;
@@ -2903,6 +3129,8 @@ fn repair_building_roofs(p: &mut Pack) {
                 let min9 = a0.min(a1).min(a2).min(b0).min(b2).min(c0).min(c1).min(c2);
                 let mut out = cur;
                 if min9 != NONE {
+                    let max9 = a0.max(a1).max(a2).max(b0).max(b2).max(c0).max(c1).max(c2);
+                    if min9 != cur || max9 != cur {
                     let med = median9([a0, a1, a2, b0, cur, b2, c0, c1, c2]);
                     if cur != med {
                         let cur_i = cur as i32;
@@ -2938,6 +3166,7 @@ fn repair_building_roofs(p: &mut Pack) {
                                 }
                             }
                         }
+                    }
                     }
                 } else {
                     let mut n = 0usize;
@@ -3928,10 +4157,147 @@ impl Pack {
         (c, t)
     }
 
+    #[inline]
+    fn is_restored_sidewalk(&self, k: usize) -> bool {
+        let word = k >> 6;
+        word < self.restored_sidewalk.len() && (self.restored_sidewalk[word] >> (k & 63)) & 1 != 0
+    }
+
     /// Surface classification overridden by surveyed vector kerbs (`sdf < 0` = ROAD, `sdf >= 0` = PAVEMENT)
     /// whenever the tile sample is ROAD or PAVEMENT, leaving grass, water, yards and buildings untouched (#150).
     fn surface_with_kerbs(&self, x: i32, z: i32, kerb_sdf: Option<f32>) -> (u8, u8, Option<f32>) {
         self.surface_inner(x, z, kerb_sdf)
+    }
+
+    /// Returns true when a `ROAD` cell lies on the `PAVEMENT` (`signed > 0`) side of a surveyed kerb
+    /// with continuous `ROAD` back to that kerb and `PAVEMENT` within `KERB_BLEED_REACH` beyond it (raster bleed).
+    fn is_raster_bleed(&self, px: f32, pz: f32, hit: KerbHit) -> bool {
+        if hit.signed <= 0.0 || hit.signed > KERB_BLEED_REACH {
+            return false;
+        }
+        let (dx, dz) = (px - hit.cx, pz - hit.cz);
+        let dist = hit.signed.max(1e-3);
+        let (ux, uz) = (dx / dist, dz / dist);
+        let mut d = 5.0f32;
+        while d < dist - 2.0 {
+            let sx = (hit.cx + ux * d).floor() as i32;
+            let sz = (hit.cz + uz * d).floor() as i32;
+            if !self.cell(sx, sz).is_some_and(|k| self.class[k] & 7 == ROAD) {
+                return false;
+            }
+            d += 5.0;
+        }
+        let mut out = dist + 5.0;
+        while out <= KERB_BLEED_REACH + 5.0 {
+            let sx = (hit.cx + ux * out).floor() as i32;
+            let sz = (hit.cz + uz * out).floor() as i32;
+            if let Some(k) = self.cell(sx, sz) {
+                let s = self.class[k] & 7;
+                if s == PAVEMENT {
+                    return true;
+                }
+                if s != ROAD {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+            out += 5.0;
+        }
+        false
+    }
+
+    /// Smoothed 3x3 tent-filtered `ROAD` fraction across `{ROAD, PAVEMENT}` boundaries when no surveyed kerb is present.
+    /// Returns `None` if the 2x2 cell contains non-street classes or the 4x4 window has no `ROAD <-> PAVEMENT` transition.
+    fn unkerbed_road_at(&self, px: f32, pz: f32) -> Option<f32> {
+        if self.tw < 4 {
+            return None;
+        }
+        let half = self.tstep as f32 / 2.0;
+        let fx = (px - self.tx0 as f32 - half) / self.tstep as f32;
+        let fz = (pz - self.tz0 as f32 - half) / self.tstep as f32;
+        let (i, j) = ((fx.floor() as i32).clamp(0, self.tw - 2), (fz.floor() as i32).clamp(0, self.tw - 2));
+        let (u, v) = ((fx - i as f32).clamp(0.0, 1.0), (fz - j as f32).clamp(0.0, 1.0));
+        let tw = self.tw as usize;
+        let is_street = |c: u8| matches!(c & 7, ROAD | PAVEMENT) && (c & (7 | STEPS) != PAVEMENT | STEPS);
+        for dj in 0..=1i32 {
+            let row = (j + dj) as usize * tw;
+            for di in 0..=1i32 {
+                if !is_street(self.class[row + (i + di) as usize]) {
+                    return None;
+                }
+            }
+        }
+        let (mut any_road, mut any_pave) = (false, false);
+        for dj in -1..=2i32 {
+            let nj = (j + dj).clamp(0, self.tw - 1) as usize;
+            let row = nj * tw;
+            for di in -1..=2i32 {
+                let ni = (i + di).clamp(0, self.tw - 1) as usize;
+                let c = self.class[row + ni];
+                if !is_street(c) { continue; }
+                if c & 7 == ROAD { any_road = true; } else { any_pave = true; }
+            }
+        }
+        if !any_road || !any_pave {
+            return None;
+        }
+        let smooth_corner = |ci: i32, cj: i32| -> f32 {
+            let (mut road_w, mut tot_w) = (0.0f32, 0.0f32);
+            for oj in -1..=1i32 {
+                let nj = cj + oj;
+                if nj < 0 || nj >= self.tw { continue; }
+                let wy = if oj == 0 { 2.0 } else { 1.0 };
+                let row = nj as usize * tw;
+                for oi in -1..=1i32 {
+                    let ni = ci + oi;
+                    if ni < 0 || ni >= self.tw { continue; }
+                    let c = self.class[row + ni as usize];
+                    if !is_street(c) { continue; }
+                    let w = wy * if oi == 0 { 2.0 } else { 1.0 };
+                    tot_w += w;
+                    if c & 7 == ROAD { road_w += w; }
+                }
+            }
+            if tot_w > 0.0 { road_w / tot_w } else { 0.0 }
+        };
+        let s00 = smooth_corner(i, j);
+        let s10 = smooth_corner(i + 1, j);
+        let s01 = smooth_corner(i, j + 1);
+        let s11 = smooth_corner(i + 1, j + 1);
+        let r0 = s00 + (s10 - s00) * u;
+        let r1 = s01 + (s11 - s01) * u;
+        Some(r0 + (r1 - r0) * v)
+    }
+
+    fn resolve_kerb_slice(&self, kerbs: &[KerbEval], x: i32, z: i32) -> Option<f32> {
+        let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
+        if let Some(sdf) = signed_distance_in_slice(kerbs, px, pz) {
+            return Some(sdf);
+        }
+        if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
+            if let Some(hit) = signed_distance_in_slice_reach(kerbs, px, pz, KERB_BLEED_REACH) {
+                if self.is_raster_bleed(px, pz, hit) {
+                    return Some(hit.signed);
+                }
+            }
+        }
+        None
+    }
+
+    fn resolve_kerb_global(&self, kb: &Kerbs, x: i32, z: i32) -> Option<f32> {
+        let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
+        if let Some(sdf) = kb.signed_distance(px, pz) {
+            return Some(sdf);
+        }
+        if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
+            if let Some(hit) = kb.signed_distance_within(px, pz, KERB_BLEED_REACH) {
+                if self.is_raster_bleed(px, pz, hit) {
+                    return Some(hit.signed);
+                }
+            }
+        }
+        None
     }
 
     fn surface_inner(&self, x: i32, z: i32, kerb_sdf: Option<f32>) -> (u8, u8, Option<f32>) {
@@ -3940,7 +4306,7 @@ impl Pack {
         let sort = c & 7;
         // A kerb settles where road meets pavement. It never lays road where the bake has none within a metre, as along
         // the kerbs of a paper street or a stairway (#364).
-        let kerb_sdf = kerb_sdf.filter(|_| sort != PAVEMENT || self.road_within(here, 2));
+        let kerb_sdf = kerb_sdf.filter(|_| sort != PAVEMENT || self.is_restored_sidewalk(here) || self.road_within(here, 2));
         // A sample settled as another surface keeps its leaves, its building and its paint, but not what only its own
         // surface means: a kerb (128), and on pavement the steps (64), which on a road would be a rail.
         let settled = |surface: u8| if surface == sort { c & !7 } else if sort == PAVEMENT { c & !(135 | STEPS) } else { c & !135 };
@@ -4009,6 +4375,11 @@ impl Pack {
                 let flags = settled(surface);
                 return (flags | surface, tint, Some(sdf));
             }
+            if let Some(road) = self.unkerbed_road_at(x as f32 + 0.5, z as f32 + 0.5) {
+                let surface = if road > 0.5 { ROAD } else { PAVEMENT };
+                let flags = settled(surface);
+                return (flags | surface, tint, None);
+            }
             let half = self.tstep as f32 / 2.0;
             let (fx, fz) = (((x - self.tx0) as f32 + 0.5 - half) / self.tstep as f32, ((z - self.tz0) as f32 + 0.5 - half) / self.tstep as f32);
             let (i, j) = ((fx.floor() as i32).clamp(0, self.tw - 2), (fz.floor() as i32).clamp(0, self.tw - 2));
@@ -4075,12 +4446,12 @@ impl Pack {
         let cls_at = |px: f32, pz: f32| -> u8 {
             let (xi, zi) = (px.floor() as i32, pz.floor() as i32);
             if let Some(here) = self.cell(xi, zi) {
-                return self.class[here] & 7;
+                return if self.is_restored_sidewalk(here) { ROAD } else { self.class[here] & 7 };
             }
             for q in packs {
                 if q.tstep > 0 && q.tstep <= 10 && !q.class.is_empty() {
                     if let Some(here) = q.cell(xi, zi) {
-                        return q.class[here] & 7;
+                        return if q.is_restored_sidewalk(here) { ROAD } else { q.class[here] & 7 };
                     }
                 }
             }
@@ -5477,6 +5848,7 @@ struct CurbCarve {
     base_top4: i32,
     road_kind: Kind,
     pave_kind: Kind,
+    pack_idx: Option<u16>,
 }
 
 struct OwnedColumn {
@@ -5678,7 +6050,8 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     let tread = tread_ground(&heroes[..hero_n as usize]);
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
     let g = p.ground_cells(x, z, ground_height);
-    let raw_sdf = signed_distance_in_slice(kerbs, x as f32 + 0.5, z as f32 + 0.5);
+    let raw_sdf = p.resolve_kerb_slice(kerbs, x, z);
+    let raw_sort = p.cell(x, z).map_or(GRASS_HERE, |here| p.class[here] & 7);
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
         h.sort == heroes::GOLDEN_GATE && heroes::draped_north_highway(*u, *w, ground_height * 0.1)
@@ -5695,7 +6068,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
             let w = p.tw as usize;
             road_grey(p.under_leaf_road[(i / w / 16) * w.div_ceil(16) + (i % w) / 16])
         })
-    } else if class & 7 == ROAD && kerb_sdf.is_some() {
+    } else if class & 7 == ROAD && (kerb_sdf.is_some() || raw_sort != ROAD) {
         p.nearby_asphalt(x, z).map(road_grey)
     } else { None };
     let (mut ground, mut kerb) = match class & 7 {
@@ -5817,11 +6190,16 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !p.steps(x, z, class) && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..));
     let road_top4 = ramped.then(|| ((ground_height + 1.0 + kerb as f32) * 4.0).round() as i32);
     let curb = if ramped && !bridges.has_deck() {
-        kerb_sdf.filter(|&d| d.abs() < 0.78).map(|_| {
-            let base_top4 = ((ground_height + 1.0) * 4.0).round() as i32;
-            let road_kind = kind(ASPHALT, asphalt.or_else(|| p.nearby_asphalt(x, z).map(road_grey)).unwrap_or(OWN));
-            CurbCarve { base_top4, road_kind, pave_kind: kind(CONCRETE, grey(5)) }
-        })
+        let base_top4 = ((ground_height + 1.0) * 4.0).round() as i32;
+        let road_kind = kind(ASPHALT, asphalt.or_else(|| p.nearby_asphalt(x, z).map(road_grey)).unwrap_or(OWN));
+        let pave_kind = kind(CONCRETE, grey(5));
+        if kerb_sdf.is_some_and(|d| d.abs() < 0.78) {
+            Some(CurbCarve { base_top4, road_kind, pave_kind, pack_idx: None })
+        } else if kerb_sdf.is_none() && p.unkerbed_road_at(x as f32 + 0.5, z as f32 + 0.5).is_some_and(|r| (r - 0.5).abs() < 0.28) {
+            Some(CurbCarve { base_top4, road_kind, pave_kind, pack_idx: Some(pi as u16) })
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -6203,10 +6581,11 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     let need_kerbs = kerb_eligible && (min_y.is_none_or(|y| y <= g + 1) || raw_class & CANOPY != 0);
     let skipped_kerbs = kerb_eligible && !need_kerbs;
     let raw_sdf = if need_kerbs {
-        KERBS.with_borrow(|kb| kb.signed_distance(x as f32 + 0.5, z as f32 + 0.5))
+        KERBS.with_borrow(|kb| p.resolve_kerb_global(kb, x, z))
     } else {
         None
     };
+    let raw_sort = raw_class & 7;
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
         h.sort == heroes::GOLDEN_GATE && heroes::draped_north_highway(*u, *w, ground_height * 0.1)
@@ -6228,7 +6607,7 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
             let w = p.tw as usize;
             road_grey(p.under_leaf_road[(i / w / 16) * w.div_ceil(16) + (i % w) / 16])
         })
-    } else if class & 7 == ROAD && kerb_sdf.is_some() {
+    } else if class & 7 == ROAD && (kerb_sdf.is_some() || raw_sort != ROAD) {
         p.nearby_asphalt(x, z).map(road_grey)
     } else { None };
     let (mut ground, mut kerb) = match class & 7 {
@@ -8085,7 +8464,7 @@ fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
         return (g + 1, true);
     }
     let raw_sdf = if p.cell(x, z).is_some_and(|here| matches!(p.class[here] & 7, ROAD | PAVEMENT)) {
-        KERBS.with_borrow(|kb| kb.signed_distance(x as f32 + 0.5, z as f32 + 0.5))
+        KERBS.with_borrow(|kb| p.resolve_kerb_global(kb, x, z))
     } else {
         None
     };
@@ -8589,7 +8968,7 @@ fn grade_rows(c: &Column, x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) {
 
 /// Carve a kerb-straddling 10 cm column at 1.25 cm (8x8x8, shift 3) so diagonal block edges and rounded corners
 /// run straight and smooth instead of 10 cm staircases (#150). Returns true when fine runs were emitted.
-fn curb_rows(c: &Column, curb: CurbCarve, kerbs: &[KerbEval], x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) -> bool {
+fn curb_rows(c: &Column, curb: CurbCarve, kerbs: &[KerbEval], packs: &[Pack], x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) -> bool {
     let road_top8 = curb.base_top4 * 2;
     let pave_top8 = road_top8 + 8;
     let y_lo = road_top8.div_euclid(8).min(c.g).max(low_y);
@@ -8612,7 +8991,10 @@ fn curb_rows(c: &Column, curb: CurbCarve, kerbs: &[KerbEval], x: i32, z: i32, lo
         let mut bits = 0u8;
         for sx in 0..8 {
             let px = x as f32 + (sx as f32 + 0.5) * 0.125;
-            let is_pave = signed_distance_in_slice(kerbs, px, pz).map_or(c.kerb > 0, |d| d >= 0.0);
+            let is_pave = match curb.pack_idx {
+                None => signed_distance_in_slice(kerbs, px, pz).map_or(c.kerb > 0, |d| d >= 0.0),
+                Some(pi) => packs[pi as usize].unkerbed_road_at(px, pz).map_or(c.kerb > 0, |r| r <= 0.5),
+            };
             if is_pave {
                 bits |= 1 << sx;
                 all_road = false;
@@ -8775,7 +9157,7 @@ pub fn make(s: &mut Scratch) {
                             if let Some(curb) = oc.curb {
                                 let mut c = oc.as_column(packs);
                                 if has_fixtures { c.fixtures = oc.fixtures.clone(); }
-                                carved = curb_rows(&c, curb, &cache.kerbs, x, z, s.low[1], &mut curbs);
+                                carved = curb_rows(&c, curb, &cache.kerbs, packs, x, z, s.low[1], &mut curbs);
                             }
                             if !carved && oc.road_top4.is_some() {
                                 let mut c = oc.as_column(packs);
@@ -10425,6 +10807,79 @@ mod tests {
             let gy = ground(x, z);
             assert_eq!(kind_single(x, gy, z), s.cells[at((x - 64) as usize, (gy - 64) as usize, (z - 64) as usize)] & !FINE);
         }
+        clear();
+    }
+
+    #[test]
+    fn unkerbed_diagonal_road_carves_smooth_subcells() {
+        let mut bytes = pack();
+        let tops = 64 + 65 * 65 * 2;
+        let classes = tops + 128 * 128 * 2;
+        let tints = classes + 128 * 128;
+        for j in 0..128usize {
+            for i in 0..128usize {
+                let k = j * 128 + i;
+                if i + j < 44 {
+                    bytes[classes + k] = ROAD | 128;
+                    bytes[tints + k] = 7;
+                }
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()); }
+        assert_eq!(load(), 1);
+
+        let mut s = Scratch::new();
+        s.finer = true;
+        s.start(1, 1, 1, 0);
+        make(&mut s);
+        let fine_curb_cells = s.cells.iter().filter(|&&c| c & FINE != 0 && (material(c) == CONCRETE || material(c) == ASPHALT)).count();
+        assert!(fine_curb_cells >= 20, "expected sub-cell carved unkerbed diagonal kerb columns, got {fine_curb_cells}");
+        for (x, z) in [(75, 75), (115, 115), (120, 120)] {
+            let gy = ground(x, z);
+            assert_eq!(kind_single(x, gy, z), s.cells[at((x - 64) as usize, (gy - 64) as usize, (z - 64) as usize)] & !FINE);
+        }
+        clear();
+    }
+
+    #[test]
+    fn surveyed_kerb_strips_raster_bleed_only_when_continuous() {
+        // Kerb along x = 100 running south -> north: LEFT (+x) = PAVEMENT, RIGHT (-x) = ROAD.
+        // Raster has continuous ROAD bleed to x < 140 (4.0 m past kerb), then PAVEMENT for x >= 140.
+        let mut bytes = pack();
+        let tops = 64 + 65 * 65 * 2;
+        let classes = tops + 128 * 128 * 2;
+        let tints = classes + 128 * 128;
+        for j in 0..128usize {
+            for i in 0..28usize {
+                let k = j * 128 + i;
+                bytes[classes + k] = ROAD | 128;
+                bytes[tints + k] = 7;
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()); }
+        assert_eq!(load(), 1);
+        assert_eq!(take_kerbs(&[(false, vec![[100, 200], [100, 60]])]), 1);
+
+        // Continuous bleed at x = 125 (2.5 m past kerb, > 1.8 m KERB_REACH) must be stripped to CONCRETE.
+        assert_eq!(material(top(125, 110)), CONCRETE);
+        // If a PAVEMENT median exists at x = 105..120 before another ROAD at x = 125..150, keep the far ROAD.
+        clear();
+        for j in 0..128usize {
+            for i in 0..128usize {
+                let k = j * 128 + i;
+                let x = i * 5;
+                if x < 105 || (120..160).contains(&x) {
+                    bytes[classes + k] = ROAD | 128;
+                    bytes[tints + k] = 7;
+                } else {
+                    bytes[classes + k] = PAVEMENT;
+                }
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()); }
+        assert_eq!(load(), 1);
+        assert_eq!(take_kerbs(&[(false, vec![[100, 200], [100, 60]])]), 1);
+        assert_eq!(material(top(130, 110)), ASPHALT);
         clear();
     }
 
@@ -12564,6 +13019,7 @@ mod tests {
             fixtures: Vec::new(),
             fixtures_near: PatchIndex::default(),
             skybridges: Vec::new(),
+            restored_sidewalk: Vec::new(),
             pw: 1, lows: vec![100], highs: vec![200], bw: 1,
         };
         // Crown sits slightly offset from trunk (105..120, 95..115), leaving (100, 100) without CANOPY.
@@ -12618,7 +13074,7 @@ mod tests {
             verts: Vec::new(), edge_len: Vec::new(), trunks: Vec::new(),
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-            skybridges: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
+            skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
         };
         // 1. Enclosed 8x8 m road crater (like 5th St Powell BART sinkhole: 100 -> 14 -> 100) + narrow sidewalk trench.
         for j in 0..tw {
@@ -12741,6 +13197,82 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_alleys() {
+        let gw = 40i32;
+        let tw = 80i32; // 400 x 400 cells (40 m x 40 m)
+        let mut cls = vec![PAVEMENT; (tw * tw) as usize];
+        // 1. Wide street on west (x = 120..300, 18.0 m) flooded up to building A (x = 40..120, z = 40..160).
+        // 2. Narrow alley on south (x = 40..120, z = 220..270, 5.0 m) against building B (x = 40..120, z = 170..220).
+        for j in 0..tw {
+            let z = j * 5;
+            for i in 0..tw {
+                let x = i * 5;
+                if (120..300).contains(&x) && (40..160).contains(&z) {
+                    cls[(j * tw + i) as usize] = ROAD;
+                } else if (40..120).contains(&x) && (220..270).contains(&z) {
+                    cls[(j * tw + i) as usize] = ROAD;
+                }
+            }
+        }
+        let verts = vec![
+            // Building A: front edge (120, 40) -> (120, 160) facing +x (wide street)
+            [40, 40, 1],
+            [120, 40, 3],
+            [120, 160, 1],
+            [40, 160, 5],
+            // Building B: front edge (120, 220) -> (40, 220) facing +z (5 m narrow alley)
+            [40, 170, 1],
+            [120, 170, 1],
+            [120, 220, 3],
+            [40, 220, 5],
+        ];
+        let mut edge_len = vec![0.0f32; verts.len()];
+        let mut start = 0usize;
+        for i in 0..verts.len() {
+            let a = verts[i];
+            let last = a[2] & 4 != 0 || i + 1 == verts.len();
+            let c = if last { verts[start] } else { verts[i + 1] };
+            edge_len[i] = (((c[0] - a[0]) as f32).powi(2) + ((c[1] - a[1]) as f32).powi(2)).sqrt();
+            if last { start = i + 1; }
+        }
+        let buildings = vec![
+            Building {
+                first: 0, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
+                storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 1, base: 100,
+                has_surveyed_bays: false, eave_med: 200, low: [40, 40], high: [120, 160],
+            },
+            Building {
+                first: 4, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
+                storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 2, base: 100,
+                has_surveyed_bays: false, eave_med: 200, low: [40, 170], high: [120, 220],
+            },
+        ];
+        let mut p = Pack {
+            gstep: 10, gw, gx0: 0, gz0: 0,
+            ground: vec![100; (gw * gw) as usize],
+            tstep: 5, tw, tx0: 0, tz0: 0,
+            top: vec![200; (tw * tw) as usize],
+            class: cls,
+            tint: vec![grey(5); (tw * tw) as usize],
+            under_leaf_road: Vec::new(), walls: Vec::new(), buildings, verts, edge_len, trunks: Vec::new(),
+            near: PatchIndex::default(), stems: PatchIndex::default(),
+            fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
+            skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![100], highs: vec![200], bw: 1,
+        };
+        clean_sidewalks(&mut p);
+
+        // Wide street restores 2.5 m (x = 120..145) as PAVEMENT while leaving carriageway (x >= 150) as ROAD.
+        for x in [122, 130, 140] {
+            assert_eq!(p.surface_with_kerbs(x, 100, None).0 & 7, PAVEMENT, "expected restored PAVEMENT at x={x}");
+        }
+        assert_eq!(p.surface_with_kerbs(160, 100, None).0 & 7, ROAD, "carriageway beyond 2.5 m must remain ROAD");
+        // Surveyed kerb still overrides restored sidewalk when present (`sdf < 0` => ROAD).
+        assert_eq!(p.surface_with_kerbs(140, 100, Some(-0.4)).0 & 7, ROAD, "surveyed kerb must override restored sidewalk");
+        // Narrow 5 m alley (z = 220..270) is preserved as ROAD.
+        assert_eq!(p.surface_with_kerbs(80, 227, None).0 & 7, ROAD, "narrow alley must not be paved over");
     }
 }
 

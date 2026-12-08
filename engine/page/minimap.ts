@@ -290,9 +290,11 @@ html.first #minimap { display: none !important; }
 html.map-open #minimap { opacity: 0; pointer-events: none; }
 #minimap.carplay-docked { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
 html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: none !important; }
-/* Lift the minimap only when the legacy #tools bar is actually visible on desktop. */
+/* Lift the minimap on desktop when the legacy #tools bar is visible, or to seat the always-visible health bar beneath it. */
 @media (pointer: fine) {
+  html:has(.police-hud:not([hidden]) .ph-health:not([hidden])) #minimap { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 24px); }
   html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not(:empty):not([style*="display: none"]):not([style*="display:none"])) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
+  html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not(:empty):not([style*="display: none"]):not([style*="display:none"])):has(.police-hud:not([hidden]) .ph-health:not([hidden])) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 76px); }
 }
 
 #minimap .mm-screw {
@@ -1795,6 +1797,49 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const mmGpu = mmRoot.querySelector<HTMLCanvasElement>('.mm-gpu')!
   const mmOv = mmRoot.querySelector<HTMLCanvasElement>('.mm-ov')!
   const mmCtx = mmOv.getContext('2d')!
+  // Cached layout & visibility for the corner HUD minimap to avoid per-frame `getComputedStyle` / `clientWidth` reflows.
+  let mmCssW = 0, mmCssH = 0, mmVisOk = false, mmLayoutAt = -1e9
+  const invalidateMmLayout = () => { mmLayoutAt = -1e9 }
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver((entries) => {
+      const e = entries[0]
+      if (!e) return
+      mmCssW = Math.round(e.contentRect.width)
+      mmCssH = Math.round(e.contentRect.height)
+      mmLayoutAt = -1e9
+    })
+    ro.observe(mmRoot)
+  }
+  if (typeof addEventListener === 'function') addEventListener('resize', invalidateMmLayout, { passive: true })
+  const readMmLayout = (docked: boolean, nowMs: number): { w: number; h: number; visible: boolean } => {
+    if (nowMs - mmLayoutAt >= 120 || (mmCssW < 10 && !mmRoot.hidden)) {
+      mmLayoutAt = nowMs
+      mmCssW = mmRoot.clientWidth
+      mmCssH = mmRoot.clientHeight
+      if (docked) {
+        mmVisOk = true
+      } else if (mmCssW >= 10 && mmCssH >= 10) {
+        const cs = getComputedStyle(mmRoot)
+        mmVisOk = cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) >= 0.02
+      } else {
+        mmVisOk = false
+      }
+    }
+    const w = mmCssW || (docked ? 244 : 0)
+    const h = mmCssH || (docked ? 150 : 0)
+    return { w, h, visible: docked ? (w >= 10 && h >= 10) : (w >= 10 && h >= 10 && mmVisOk) }
+  }
+  const mmCamScratch: MapCamera = {
+    cx: 0, cz: 0, yaw: 0, tilt: 0.88, span: 132, style: 0, extrude: 0.92, targetOffsetY: -0.24,
+    playerX: 0, playerZ: 0, routeAlong: 0, routeFadeLen: 18, time: 0, destActive: false, destX: 0, destZ: 0, night: 0,
+  }
+  let lastMmRenderAt = -1e9
+  let lastMmW = 0, lastMmH = 0, lastMmPx = NaN, lastMmPz = NaN, lastMmYaw = NaN, lastMmPYaw = NaN
+  let lastMmSpan = NaN, lastMmAhead = NaN, lastMmTilt = NaN, lastMmNight = NaN, lastMmRoute = NaN
+  let lastMmSpd = NaN, lastMmDrift = NaN, lastMmDest = false, lastMmDocked = false
+  let lastMmRouteOn = false, lastMmMarkerHash = NaN
+  const lastMmVp = new Float32Array(16)
+  let hasLastMmVp = false
 
   // ── Fullscreen Interactive Map DOM ──
   const wmRoot = document.createElement('div')
@@ -3572,9 +3617,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     mmRoot.classList.toggle('carplay-docked', next)
     html.classList.toggle('carplay-docked', next)
   }
-  const drawMinimapOverlay = (vp: Float32Array, cam: MapCamera, playerYaw: number, speedGlow: number, driftGlow: number) => {
-    const cssW = mmRoot.clientWidth || (carPlayDocked ? 244 : 0)
-    const cssH = mmRoot.clientHeight || (carPlayDocked ? 150 : 0)
+  const drawMinimapOverlay = (vp: Float32Array, cam: MapCamera, playerYaw: number, speedGlow: number, driftGlow: number, cssWArg?: number, cssHArg?: number) => {
+    const cssW = cssWArg ?? (mmRoot.clientWidth || (carPlayDocked ? 244 : 0))
+    const cssH = cssHArg ?? (mmRoot.clientHeight || (carPlayDocked ? 150 : 0))
     if (cssW < 10 || cssH < 10) return
     const pad = cssW < 130 ? 5 : 6
     const ovW = cssW + pad * 2, ovH = cssH + pad * 2
@@ -3591,7 +3636,13 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (opts.layer) {
       const a = projectMapPoint(vp, cam.playerX, 0, cam.playerZ, cssW, cssH), b = projectMapPoint(vp, cam.playerX + 10, 0, cam.playerZ, cssW, cssH)
       const pxPerMetre = a && b ? Math.hypot(b[0] - a[0], b[1] - a[1]) / 10 : 1
+      const clipInset = cssW < 130 ? 2.5 : 3
+      const clipR = cssW < 130 ? 3.5 : 4
       ctx.save()
+      ctx.translate(pad, pad)
+      ctx.beginPath()
+      ctx.roundRect(clipInset, clipInset, cssW - clipInset * 2, cssH - clipInset * 2, clipR)
+      ctx.clip()
       try { opts.layer(ctx, { project: (x, z) => projectMapPoint(vp, x, 1, z, cssW, cssH), pxPerMetre, bounds: null }) } catch (e) { console.warn('minimap layer failed', e) }
       ctx.restore()
     }
@@ -4460,16 +4511,16 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     const indoor = engaged ? (opts.interior?.() ?? null) : null
 
     if (!engaged) {
-      if (!mmRoot.hidden) { mmRoot.hidden = true; gpu.release(mmGpu); mmOv.width = 0; mmOv.height = 0 }
+      if (!mmRoot.hidden) { mmRoot.hidden = true; invalidateMmLayout(); lastMmPx = NaN; gpu.release(mmGpu); mmOv.width = 0; mmOv.height = 0 }
       if (!entrySession) {
         if (isOpen) toggle(false)
         return
       }
     }
-    if (engaged && mmRoot.hidden && (map || indoor)) mmRoot.hidden = false
+    const nowPerf = performance.now()
+    if (engaged && mmRoot.hidden && (map || indoor)) { mmRoot.hidden = false; invalidateMmLayout(); lastMmPx = NaN }
     if (!isOpen && indoor && !opts.paused()) {
-      const cs = getComputedStyle(mmRoot)
-      if (mmRoot.clientWidth >= 10 && mmRoot.clientHeight >= 10 && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) >= 0.02) {
+      if (readMmLayout(false, nowPerf).visible) {
         drawIndoorMinimap(indoor)
       }
       return
@@ -4548,13 +4599,11 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
     // 3. GTA VI 3D Minimap HUD Mode (renders when visible, OR offscreen while docked into 3D CarPlay!)
     const docked = carPlayDocked && !isOpen
-    const cssW = mmRoot.clientWidth || (docked ? 244 : 0)
-    const cssH = mmRoot.clientHeight || (docked ? 150 : 0)
-    if (cssW < 10 || cssH < 10) return
-    if (!docked) {
-      const cs = getComputedStyle(mmRoot)
-      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.02) return
-    }
+    if (docked !== lastMmDocked) { lastMmDocked = docked; invalidateMmLayout(); lastMmPx = NaN }
+    const mmLayout = readMmLayout(docked, nowPerf)
+    if (!mmLayout.visible) return
+    const cssW = mmLayout.w
+    const cssH = mmLayout.h
 
     if (!mmYawInit) { mmYaw = p.yaw; mmYawInit = true }
     else mmYaw = wrapAngle(mmYaw + wrapAngle(p.yaw - mmYaw) * (1 - Math.exp(-dt * (p.driving ? 8.5 : 10))))
@@ -4601,29 +4650,75 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     const dpr = Math.min(2, devicePixelRatio || 1)
     const w = Math.round(cssW * dpr)
     const h = Math.round(cssH * dpr)
-    const mmCam: MapCamera = {
-      cx: p.x + fwdX * mmLookAhead,
-      cz: p.z + fwdZ * mmLookAhead,
-      yaw: mmYaw,
-      tilt: mmTilt,
-      span: mmSpan,
-      style: 0,
-      extrude: 0.92,
-      targetOffsetY: -0.24,
-      playerX: p.x,
-      playerZ: p.z,
-      routeAlong: progress?.alongM ?? 0,
-      routeFadeLen: 18,
-      time,
-      destActive: !!destination,
-      destX: destination?.x ?? 0,
-      destZ: destination?.z ?? 0,
-      night,
+    const routeAlong = progress?.alongM ?? 0
+    const destActive = !!destination
+    const routeOn = !!route
+    const gpuUnchanged =
+      hasLastMmVp &&
+      w === lastMmW && h === lastMmH &&
+      Math.abs(p.x - lastMmPx) < 0.05 && Math.abs(p.z - lastMmPz) < 0.05 &&
+      Math.abs(mmYaw - lastMmYaw) < 5e-4 &&
+      Math.abs(mmSpan - lastMmSpan) < 0.05 && Math.abs(mmLookAhead - lastMmAhead) < 0.05 &&
+      Math.abs(mmTilt - lastMmTilt) < 5e-4 && Math.abs(night - lastMmNight) < 5e-4 &&
+      Math.abs(routeAlong - lastMmRoute) < 0.1 &&
+      destActive === lastMmDest && routeOn === lastMmRouteOn && !destActive && !routeOn
+    let markerHash = 0
+    const mmMarkers = opts.markers?.()
+    if (mmMarkers && mmMarkers.length) {
+      markerHash = mmMarkers.length
+      for (let i = 0; i < mmMarkers.length; i++) {
+        const m = mmMarkers[i]
+        markerHash = (Math.imul(markerHash, 31) + Math.round(m.x * 10)) | 0
+        markerHash = (Math.imul(markerHash, 31) + Math.round(m.z * 10)) | 0
+      }
     }
-    const t0 = performance.now()
-    const vp = gpu.render(mmGpu, w, h, mmCam)
-    renderMs = renderMs * 0.85 + (performance.now() - t0) * 0.15
-    if (vp) drawMinimapOverlay(vp, mmCam, p.yaw, mmSpeedNorm, mmDriftNorm)
+    const overlayUnchanged =
+      gpuUnchanged &&
+      Math.abs(p.yaw - lastMmPYaw) < 5e-4 &&
+      Math.abs(mmSpeedNorm - lastMmSpd) < 5e-4 &&
+      Math.abs(mmDriftNorm - lastMmDrift) < 5e-4 &&
+      !opts.layer &&
+      markerHash === lastMmMarkerHash
+    // Skip redundant 4x MSAA GPU render + separate queue.submit when the corner HUD minimap terrain camera is static
+    // (decoupled from 2D markers so static scenes with landmarks/car markers avoid both GPU and 2D redraws),
+    // and cap moving corner HUD radar redraws at ~33 Hz (fullscreen interactive map stays at full native refresh rate).
+    if (overlayUnchanged) return
+    if (Number.isFinite(lastMmPx) && w === lastMmW && h === lastMmH && nowPerf - lastMmRenderAt < 30.0) return
+    const mmCam = mmCamScratch
+    mmCam.cx = p.x + fwdX * mmLookAhead
+    mmCam.cz = p.z + fwdZ * mmLookAhead
+    mmCam.yaw = mmYaw
+    mmCam.tilt = mmTilt
+    mmCam.span = mmSpan
+    mmCam.playerX = p.x
+    mmCam.playerZ = p.z
+    mmCam.routeAlong = routeAlong
+    mmCam.time = time
+    mmCam.destActive = destActive
+    mmCam.destX = destination?.x ?? 0
+    mmCam.destZ = destination?.z ?? 0
+    mmCam.night = night
+    let vp: Float32Array | null = null
+    if (gpuUnchanged) {
+      vp = lastMmVp
+    } else {
+      const t0 = performance.now()
+      const rendered = gpu.render(mmGpu, w, h, mmCam)
+      renderMs = renderMs * 0.85 + (performance.now() - t0) * 0.15
+      if (rendered) {
+        lastMmVp.set(rendered)
+        hasLastMmVp = true
+        vp = lastMmVp
+      }
+    }
+    if (vp) {
+      lastMmRenderAt = nowPerf
+      lastMmW = w; lastMmH = h; lastMmPx = p.x; lastMmPz = p.z; lastMmYaw = mmYaw; lastMmPYaw = p.yaw
+      lastMmSpan = mmSpan; lastMmAhead = mmLookAhead; lastMmTilt = mmTilt; lastMmNight = night; lastMmRoute = routeAlong
+      lastMmSpd = mmSpeedNorm; lastMmDrift = mmDriftNorm; lastMmDest = destActive; lastMmRouteOn = routeOn
+      lastMmMarkerHash = markerHash
+      drawMinimapOverlay(vp, mmCam, p.yaw, mmSpeedNorm, mmDriftNorm, cssW, cssH)
+    }
   }
 
   const setDive = (state: MapDiveState | null) => {

@@ -16,7 +16,7 @@ import type { Cleave, CleaveCut } from './cleave.ts'
 import type { Rewind } from './rewind.ts'
 import type { Grass } from './grass.ts'
 import type { AvbdRubble } from './avbd-rubble.ts'
-import { activeHudMode, isShooterWeaponName, loadExperimentalTools, loadShooterPrefs, saveShooterPrefs, scopeZoomFactor, scopeZoomFovDeg, weaponHasScope, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
+import { activeHudMode, ADS_ZOOM_FACTOR, isShooterWeaponName, loadExperimentalTools, loadShooterPrefs, saveShooterPrefs, scopeZoomFactor, scopeZoomFovDeg, weaponHasScope, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
 import type { CableAnchor, CombatTools, RayHit, ToolName, WeaponHolder } from './combat-tools.ts'
 import type { SportsWasm } from './sports-court.ts'
 import type { RagdollLiveController, RagdollMoverCallbacks, HitOrBlast, HitOptions, ShotWeapon } from './ragdoll-live.ts'
@@ -74,7 +74,7 @@ import { far as farOf, samePath } from './far.ts'
 import { unseen } from './landing-view.ts'
 import type { fog as fogFn } from './fog.ts'
 import type { eggSky as eggSkyFn } from './eggs-sky.ts'
-import { BAY, BUDGET, budgetTierFor, capCanvasSize, CATENARY_WIRES_ON, compileCore, DEVICE, HOLD, setBudgetTier, TIER, TOUCH_ONLY, trackEye, holds, heroes as landmarksOf, mapData, overheadWires, overheadWiresRevision, place as placeOf, placesData, releasePlacesData, names as streets, nameRoad, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, WASM_SHARED_QUERY, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, shareCore, silent, setTaken, streetLamps, surveyReady, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
+import { BAY, BUDGET, budgetTierFor, capCanvasSize, CATENARY_WIRES_ON, compileCore, DEVICE, HOLD, setBudgetTier, TIER, TOUCH_ONLY, trackEye, holds, heroes as landmarksOf, mapData, overheadWires, overheadWiresRevision, place as placeOf, placesData, releasePlacesData, names as streets, nameRoad, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, WASM_SHARED_QUERY, dropped, end, lists, marks as roadMarks, bayFile, memory, near, need, open, share, shareCore, silent, setTaken, setTileArrived, streetLamps, surveyReady, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
 import type { AutoSettlerSample, GpuRates, MemoryTier } from './auto-detect.ts'
 import { createAutoDetectController, resolveBootAutoDetect, type AutoDetectController } from './auto-detect-runtime.ts'
 import { probeGpuCapacity } from './gpu-probe.ts'
@@ -116,8 +116,10 @@ import { racingMixFeature } from './features/racing-mix.ts'
 import { tireRubberFeature } from './features/tire-rubber.ts'
 import type { DeliveryFeature } from './features/delivery.ts'
 import type { GaragesFeature } from './features/garages.ts'
+import type { PoliceFeature } from './features/police.ts'
 import type { RaceTunerFeature } from './features/race-tuner.ts'
 import type { RacingFeature } from './features/racing.ts'
+import { isPoliceSeed } from './police.ts'
 import type { PillarsLoop } from './pillars-loop.ts'
 import type { LookThemeId } from './looks.ts'
 import type { PodiumReflection } from './podium-refl.ts'
@@ -160,8 +162,9 @@ const headingQuat = (front: number, heading: number): [number, number, number, n
   return [0, Math.sin((own - heading) * 0.5), 0, Math.cos((own - heading) * 0.5)]
 }
 const POLISHED_BIT = 128
-// Sleeping street cars of a mesh model draw their hero mesh (#584, street-mesh.ts): off unless `?streetMesh=1`.
-let streetMeshFlag = query.get('streetMesh') === '1'
+// Sleeping street cars of a mesh model draw their hero mesh by default on all devices (#584, street-mesh.ts; `?streetMesh=0` opts out).
+// Unconstrained desktops draw them out to 160 m (`STREET_MESH_DIST`); constrained iOS/iPadOS/mobile devices draw them out to 100 m (`STREET_MESH_CONSTRAINED_DIST`).
+let streetMeshFlag = query.get('streetMesh') !== '0'
 let streetMeshMod: typeof import('./street-mesh.ts') | null = null
 const streetMeshOn = () => (streetMeshMod ? streetMeshMod.streetMeshOn() : streetMeshFlag)
 const setStreetMesh = (on: boolean) => { streetMeshFlag = on; streetMeshMod?.setStreetMesh(on) }
@@ -173,8 +176,8 @@ const nearestPosed = <T extends { pos: readonly number[] }>(posed: readonly T[],
   }
   return best
 }
-/** With `streetMesh` on, how many hero cars nearest the eye keep see-through glass (`?heroGlassMax=`). */
-const HERO_GLASS_MAX = Math.max(0, Number(query.get('heroGlassMax') ?? 6) || 0)
+/** With `streetMesh` on, how many hero cars nearest the eye keep see-through glass (`?heroGlassMax=`; 3 on constrained iOS/iPadOS/mobile, 6 on desktop). */
+const HERO_GLASS_MAX = Math.max(0, Number(query.get('heroGlassMax') ?? (phone ? 3 : 6)) || 0)
 // An unknown `?crashMode=` keeps the default rather than stopping the page.
 try { if (query.has('crashMode')) setCrashMode(query.get('crashMode') ?? 'field') } catch (error) { console.warn(String(error)) }
 /** The world's pool of cells on the GPU (MiB) and its makers of sectors are sized inside `main()` after hardware/preset auto-detect (#81, #811). */
@@ -309,19 +312,31 @@ async function main() {
   const [gpu, innerInit] = await Promise.all([openGpu(), open<Core>(new URL('./core.wasm', import.meta.url).href, { deferSurvey: true })])
   useFineCore(innerInit)
   let telemetry: Recorder | null = null
+  let pageUnloading = false
+  let dismissArrivalCover: (() => void) | null = null
+  let silenceAudio: (() => void) | null = null
+  if (typeof addEventListener === 'function') {
+    addEventListener('pagehide', () => { pageUnloading = true })
+    addEventListener('pageshow', () => { pageUnloading = false })
+  }
   // The device lost (#81: a GPU reset, a phone short of memory, a long while in the background): the frames stop and
   // the visitor is told, with a key that opens the realm again, rather than a picture that silently stands still.
+  // WebKit/iOS tears down RemoteGPU on app switch or IPC timeout with `reason: 'destroyed'` (main.ts never calls
+  // `device.destroy()` itself), so only skip the card when the page itself is unloading (`pagehide`).
   gpu.onLost((info) => {
     lost = true
     lostWhy = `${info.reason}: ${info.message}`
     telemetry?.deviceLost(info)
     report.notes.push(`device lost: ${info.reason}`)
-    if (info.reason === 'destroyed') return
+    if (pageUnloading) return
+    document.documentElement.classList.remove('arriving', 'entry-going')
+    dismissArrivalCover?.()
+    silenceAudio?.()
     podiumHost?.failed(info.message)
     // The mouse is given back and the keys are the card's (#385): with the pointer held, the card could be read but not
     // pressed, and keys went on to a world that had stopped.
     try { document.exitPointerLock?.() } catch { /* nothing held */ }
-    controls.push({ name: 'lost', solid: true, text: true })
+    controls.push({ name: 'lost', solid: true, text: true, terminal: true })
     const name = LOCAL?.name ?? 'The world'
     if (!LOCAL) { over.status(`The GPU was lost (${info.reason}). Reload to go on.`); return }
     loading.fail()
@@ -343,8 +358,30 @@ async function main() {
 
   // The page's own core, behind a handle that stays the same when the core is built again and swapped in (#264,
   // `recore` below): whoever was handed `core`, or one of its functions, goes on using the one that is in.
+  // Fixed-arity dispatch avoids per-call rest-args array allocations and dynamic `inner[k]` lookups on hot Wasm queries.
   let inner = innerInit
-  const core = Object.defineProperties({}, Object.fromEntries(Object.keys(inner).map((k) => [k, typeof (inner as never)[k] === 'function' ? { value: (...a: number[]) => (inner as unknown as Record<string, (...a: number[]) => number>)[k](...a) } : { get: () => (inner as never)[k] }]))) as Core
+  const rebindCore: (() => void)[] = []
+  const CORE_ARITY: Record<string, number> = {
+    world_forget: 0, merged_words: 0, fine_refused: 0,
+    edits_room: 1, world_edit: 1, world_podium: 1, world_memory_budget: 1, core_mem_stat: 1, fine_cells: 1,
+    ground_at: 2, top_at: 2, feet_at: 2, paving_at: 2, bay_tunnel_y: 2, hero_night: 2, hero_reach: 2,
+    world_kind: 3, world_solid: 3, town_shop_front: 3, bay_bridge_y: 3,
+    world_under: 4, world_budget: 4, world_regrow: 4, make_sector: 4,
+  }
+  const core = Object.defineProperties({}, Object.fromEntries(Object.keys(inner).map((k) => {
+    const raw = (inner as unknown as Record<string, unknown>)[k]
+    if (typeof raw !== 'function') return [k, { get: () => (inner as unknown as Record<string, unknown>)[k] }]
+    let fn = raw as (...a: number[]) => number
+    rebindCore.push(() => { fn = (inner as unknown as Record<string, (...a: number[]) => number>)[k] })
+    const arity = CORE_ARITY[k]
+    const value = arity === 0 ? () => (fn as () => number)()
+      : arity === 1 ? (a: number) => (fn as (a: number) => number)(a)
+      : arity === 2 ? (a: number, b: number) => (fn as (a: number, b: number) => number)(a, b)
+      : arity === 3 ? (a: number, b: number, c: number) => (fn as (a: number, b: number, c: number) => number)(a, b, c)
+      : arity === 4 ? (a: number, b: number, c: number, d: number) => (fn as (a: number, b: number, c: number, d: number) => number)(a, b, c, d)
+      : (...a: number[]) => fn(...a)
+    return [k, { value }]
+  }))) as Core
   // Resolve hardware memory ceiling, GPU/display auto-detect tier, and saved/URL overrides before allocating World, workers, SunMaps, or GPU passes (#704, #811).
   const adapterInfo = (gpu.adapter as GPUAdapter & { info?: GPUAdapterInfo }).info
   const adapterFallback = (gpu.adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter
@@ -513,13 +550,17 @@ async function main() {
   if (expectFar) {
     world.farFrom = world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < earlyFarReach * M).length
   }
-  const askNowPinned = query.get('asknow') === '1'
-  world.leadAsks = query.get('nearlead') === '1'
-  // Keep workers fed immediately on answer while booting before `seen.near` (no edits yet, zero tidy cost); restored once `seen.near` clears.
-  world.askOnAnswer = true
   // A column's edits merged by a maker, not in `World.update` (#704); `?tidyhere=1` merges them on this thread as before.
   // Phones keep the old way: a column's first ask would go out unmerged, against #544's bound on a maker's edits.
   world.tidyOnMakers = query.get('tidyhere') !== '1' && !phone
+  // Keep workers fed as they answer on unconstrained desktops (where tidy runs off-thread) and lead asks along travel velocity
+  // so buildings stay at full detail ahead of the player at driving/flying speeds (`?asknow=0` / `?nearlead=0` opt out).
+  const askNowDefault = query.has('asknow') ? query.get('asknow') === '1' : world.tidyOnMakers
+  world.leadAsks = query.get('nearlead') !== '0'
+  // Keep workers fed immediately on answer while booting before `seen.near` (no edits yet, zero tidy cost); restored once `seen.near` clears.
+  world.askOnAnswer = true
+  // Wake any `lacking` columns immediately as soon as their Bay tile finishes fetching on the page.
+  setTileArrived((_lvl, x0, z0, size) => world.wakeLacking(x0, z0, x0 + size, z0 + size))
   while (!BAY_ON && !podiumActive && core.ground_at(startX, startZ) < 120 && startX < 400_000) startX += 1280
   const earlyAt = arrive
     ? arrive.at.map((c) => c / M)
@@ -592,7 +633,7 @@ async function main() {
   }
   let taaEnabled = upscaleMode !== 'off' && hasCompute
   const sharpPinned = query.has('taa_sharp')
-  let taaSharpness = sharpPinned ? bounded(query.get('taa_sharp'), 0.30, 0, 1) : (savedSharpness ?? (bootSpec.taaSharp && !bootFeatures.fastShade ? 0.30 : 0))
+  let taaSharpness = sharpPinned ? bounded(query.get('taa_sharp'), 0.34, 0, 1) : (savedSharpness ?? (bootSpec.taaSharp && !bootFeatures.fastShade ? 0.34 : 0))
   let userSetUpscale = savedUpMode !== null || upscalePinned
   let userSetSharpness = savedSharpness !== null || sharpPinned
   let userSetMotionBlur = savedBlurPref !== null
@@ -934,6 +975,7 @@ async function main() {
   let lastClusterActive = false, lastDynShadowActive = false, lastSkyLutActive = false, lastVolCloudsActive = false, lastFroxelFogActive = false
   /** The hero piece the env probe last traced around (#584): a different one re-warms all 6 faces. */
   let lastProbeHero: object | undefined
+  let lastProbePosX = NaN, lastProbePosY = NaN, lastProbePosZ = NaN
   let lastGiActive = false, lastRestirActive = false
   let clusterHadLights = false, volCloudsNeedsReset = true, froxelFogNeedsReset = true
   /** Frames the froxel fog's volume was carried without a refresh (quality step `fogHalfRate`), and the time they spanned. */
@@ -1128,6 +1170,9 @@ async function main() {
         ensureSkyEggs()
         void blit.warmFx()
       },
+      () => {
+        if (!phone) void blit.warmLook()
+      },
     ]
     let i = 0
     const next = () => {
@@ -1139,11 +1184,20 @@ async function main() {
   }
   let podiumPicturePending: 'hero' | 'pieces' | null = null
   const nearPicture = new Promise<void>((r) => { nearPictured = r })
+  let loaderFinished!: () => void
+  const loaderDone = new Promise<void>((r) => { loaderFinished = r })
+  let loaderDismissed = false
+  const finishLoading = () => {
+    if (loaderDismissed) return
+    loaderDismissed = true
+    loading.done()
+    loaderFinished()
+  }
   /** Yields one frame + 50 ms past `nearPicture` on static SF realms so `firstPicture` paints and `loading.done()` starts dissolving before Tier 2 chunks & warmup fetch. */
   const afterNearPaint = LOCAL ? nearPicture.then(() => new Promise<void>((r) => requestAnimationFrame(() => setTimeout(() => { nearPainted = true; r() }, 50)))) : nearPicture.then(() => { nearPainted = true })
   void (LOCAL && !stageWorkbench ? afterNearPaint : firstPicture).then(startSecondaryWarmup)
-  /** Resolves after the loader's 950 ms dissolve clears (`loading.done()`), keeping heavy background fetches off the dissolve animation (#840). */
-  const afterDissolve = LOCAL ? nearPicture.then(() => new Promise<void>((r) => setTimeout(r, 1000))) : nearPicture
+  /** Resolves after the loader's 950 ms dissolve clears (`loading.done()`), keeping heavy background fetches off the dissolve animation and off arrival map downloads (#840). */
+  const afterDissolve = LOCAL ? loaderDone.then(() => new Promise<void>((r) => setTimeout(r, 1000))) : nearPicture
   let dissolved = !LOCAL
   void afterDissolve.then(() => { dissolved = true })
   const vehicleAcoustics = query.get('acoustics') !== '0'
@@ -1178,6 +1232,8 @@ async function main() {
     soundPromise = Promise.all([import('./sound/sound.ts'), import('./sound/world.ts')]).then(async ([{ sound }, { hearing: rawHearing }]) => {
       const voice = await sound({ vehicleAcoustics, simEngines: engineSound === 'sim' })
       soundVoice = voice
+      silenceAudio = () => voice.silence?.()
+      if (lost) voice.silence?.()
       const cabinSeal = () => {
         const aliveNow = playHooks?.alive
         const car = aliveNow?.riding
@@ -1185,7 +1241,9 @@ async function main() {
         const glass = aliveNow.damage(car)?.glassCrack
         return glass ? 1 - Math.max(...glass) : 1
       }
-      ears = rawHearing(voice, { acoustics: pillars?.acoustics ?? null, ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => (playHooks?.getWishes().busy ?? 0) > 0, kind: core.world_kind, riding: () => !!playHooks?.alive.riding, inside: () => !!playHooks?.alive.inside, cabinSeal, person: (id) => id !== 0 && id === playHooks?.me.id, driving: () => { const aliveNow = playHooks?.alive; const r = aliveNow?.riding; if (!aliveNow || !r || (r.controls ?? 'drive') !== 'drive') return null; const w = aliveNow.where(r); if (!w) return null; const nearby: [number, number, number][] = []; for (const t of aliveNow.things) { if (t === r || !t.alive) continue; const tw = aliveNow.where(t); if (tw) nearby.push(tw.at) } return { at: w.at, yaw: Math.atan2(w.front[0], -w.front[2]), kmh: aliveNow.telemetry?.kmh ?? 0, nearby } }, seam: () => ({ things: playHooks!.getMade(), hud: over, input: controls }), who: (id) => { const f = playHooks?.getFar(); if (f && id === f.me) return 'here'; const o = playHooks?.getOthers()?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const aliveNow = playHooks?.alive; const t = aliveNow?.things.find((t) => t.alive && t.ref === id), w = t && aliveNow?.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query: soundQuery, defaultStation: podiumHost ? 'baydrive' : undefined })
+      const driveNearby: [number, number, number][] = []
+      const driveSnap = { at: [0, 0, 0] as readonly [number, number, number], yaw: 0, kmh: 0, nearby: driveNearby, carId: 0, ambient: false }
+      ears = rawHearing(voice, { acoustics: pillars?.acoustics ?? null, ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => (playHooks?.getWishes().busy ?? 0) > 0, kind: core.world_kind, riding: () => !!playHooks?.alive.riding, inside: () => !!playHooks?.alive.inside, cabinSeal, person: (id) => id !== 0 && id === playHooks?.me.id, driving: () => { const aliveNow = playHooks?.alive; const r = aliveNow?.riding; if (!aliveNow || !r || (r.controls ?? 'drive') !== 'drive') return null; const w = aliveNow.where(r); if (!w) return null; driveNearby.length = 0; for (let i = 0; i < aliveNow.things.length; i++) { const t = aliveNow.things[i]; if (t === r || !t.alive) continue; const tw = aliveNow.where(t); if (tw) driveNearby.push(tw.at) } driveSnap.at = w.at; driveSnap.yaw = Math.atan2(w.front[0], -w.front[2]); driveSnap.kmh = aliveNow.telemetry?.kmh ?? 0; driveSnap.carId = r.id; driveSnap.ambient = !!r.ambient; return driveSnap }, seam: () => ({ things: playHooks!.getMade(), hud: over, input: controls }), who: (id) => { const f = playHooks?.getFar(); if (f && id === f.me) return 'here'; const o = playHooks?.getOthers()?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const aliveNow = playHooks?.alive; const t = aliveNow?.things.find((t) => t.alive && t.ref === id), w = t && aliveNow?.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query: soundQuery, defaultStation: podiumHost ? 'baydrive' : undefined })
       ears.radio.onOpenPicker((tab) => openRadioPicker(tab))
       ears.radio.subscribe((st) => {
         first?.syncRadio(st)
@@ -1227,7 +1285,7 @@ async function main() {
         () => { street.y = core.ground_at(startX, startZ) / M },
         () => {},
       ).finally(() => { mainSurveyReady = true })
-      void afterDissolve.then(() => { void nearMain(inner, startX, startZ) })
+      void afterDissolve.then(() => { if (!arrivalAsked) void nearMain(inner, startX, startZ) })
     } else {
       await Promise.all([underfootPromise, surveyReady(inner)])
       mainSurveyReady = true
@@ -1331,7 +1389,10 @@ async function main() {
   // comes down onto the player where they last were, their last car beside them, instead of the picker. Not for the
   // K3's delivery, the intro's chase, a scenario, a place given by the address or a world joined.
   const arrivalAsked = arrivalWanted && !!first && !first.engaged && !explored && !deliveryAsked && !introAsked && !scenarioAsked && !directLL && !joined
-  const unveil = arrivalAsked ? veil() : null
+  // While `#loading` owns the cover for `arrivalAsked`, hold the veil with no premature 25 s auto-drop so a slow mobile
+  // load never exposes the zahynailo.dev first-view landscape before the 3D arrival map is ready.
+  const unveil = arrivalAsked ? veil(document, 0) : null
+  dismissArrivalCover = () => { unveil?.() }
   if (!arrivalAsked && !globalThis.VW_LANDING && first && !first.engaged && document.documentElement.dataset.opens === 'map' && query.get('first') !== '1') enter(false)
   // A phone turned while its first view is up is framed for how it is held now (local.ts `upright`): turned upright
   // after it opened wide, the board that leads in would be off its picture. Asked once, the ask leans from the new
@@ -1510,13 +1571,15 @@ async function main() {
   let walkInSys: WalkInManager | null = null
   // The optional features (#661, features/index.ts): started where they used to be made, ticked at one point of the frame.
   // One frame object, rewritten in place each frame (feature-registry.ts `EngineFrame`); the profile is pacing's.
-  const FEATURE_ORDER = ['pacing', 'delivery', 'intro', 'garages', 'carplay', 'tireRubber', 'racing', 'racingMix', 'raceTuner'] as const
+  const FEATURE_ORDER = ['pacing', 'delivery', 'intro', 'garages', 'police', 'carplay', 'tireRubber', 'racing', 'racingMix', 'raceTuner'] as const
   const BOOT_FEATURES = [pacingFeature, carplayFeature, tireRubberFeature, racingMixFeature] as const
   const engineFrame = emptyFrame()
   const features: FeatureRegistry<typeof BOOT_FEATURES> = new FeatureRegistry(BOOT_FEATURES, { frame: engineFrame, get perf() { return features.get('pacing') } }, FEATURE_ORDER)
   const tireRubber = features.get('tireRubber'), racingMix = features.get('racingMix')
   let delivery: DeliveryFeature | null = null
   let garagesFeat: GaragesFeature | null = null
+  let policeFeat: PoliceFeature | null = null
+  let playerSiren: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null = null
   let raceTuner: RaceTunerFeature | null = null
   let racing: RacingFeature | null = null
   // The frame rate and motion blur (#659, features/pacing.ts) on the tier the hardware (or `?tier=`, or the saved
@@ -1547,7 +1610,7 @@ async function main() {
     if (outdoorOnly && interiorSys?.active) return EMPTY_PEOPLE
     const list = src(v, s)
     social?.observeLocal(list)
-    for (const p of list) folkSeen.set(p.seed, p)
+    for (let i = 0; i < list.length; i++) { const p = list[i]; folkSeen.set(p.seed, p) }
     if (!ragdollsRef || (!limp.size && !ragdollsRef.activeCount && !shotFolkSeeds.size)) return list
     const r = ragdollsRef
     return list.map((p) => {
@@ -1607,9 +1670,9 @@ async function main() {
     shown = { sun, rawSun: rs, day, low, direct }
     march.light(sun, day, low, direct)
     march.moon = effMoon
-    // Full day is 1, dusk and night 0.
+    // Full day is 1, dusk and night 0. Keep night saturation natural (1.05) and contrast gentler (0.22 vs 0.35) so dark car paint stays readable without oversaturating red cars.
     const noon = day * (1 - low)
-    grade = own ?? [1.25 - 0.2 * noon, 0.35 - 0.1 * noon]
+    grade = own ?? [1.05, 0.22]
     smokeRef?.light(sun, day)
     debrisRef?.light(sun, day, direct)
     waterRef?.light(sun, day)
@@ -1724,6 +1787,61 @@ async function main() {
   // (`v: 4` stores unified quality tiers `min | med | high | ultra | custom`, `autoDetect`, and Custom toggles.)
   const keepResolution = () => { try { save.prefs.setItem('village.resolution', JSON.stringify({ ...choice.kept(), auto: steered(), scale })) } catch { /* this visit only */ } }
   const keepUpscaler = () => { try { save.prefs.setItem('village.upscaler', JSON.stringify({ mode: upscaleMode, sharpness: taaSharpness })) } catch { /* this visit only */ } }
+  let settingsApplying = false
+  let pendingSettingsApply = false
+  let settingsApplyGen = 0
+  let settingsNoticeClear: (() => void) | void = undefined
+  const applyingListeners = new Set<(busy: boolean) => void>()
+  const setSettingsApplying = (busy: boolean) => {
+    if (settingsApplying === busy) return
+    settingsApplying = busy
+    if (!busy) {
+      settingsNoticeClear?.()
+      settingsNoticeClear = undefined
+    } else if (!realmUiRef?.settingsOpen) {
+      settingsNoticeClear?.()
+      settingsNoticeClear = over.notice('Applying graphics settings, please wait…', 15_000)
+    }
+    for (const fn of applyingListeners) {
+      try { fn(busy) } catch { /* ignore listener errors */ }
+    }
+  }
+  const waitForPaint = () => new Promise<void>((resolve) => {
+    let done = false
+    const finish = () => { if (done) return; done = true; resolve() }
+    const timer = setTimeout(finish, 80)
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => setTimeout(() => { clearTimeout(timer); finish() }, 0))
+    }
+  })
+  const finishSettingsApply = async (gen: number, startedAt: number, extra: readonly (Promise<unknown> | null)[] = []) => {
+    const deadline = startedAt + 15_000
+    const withTimeout = <T>(p: Promise<T>): Promise<T | void> => {
+      const left = Math.max(0, deadline - performance.now())
+      if (!left) return Promise.resolve()
+      return Promise.race([p, new Promise<void>((r) => setTimeout(r, left))])
+    }
+    const pending: Promise<unknown>[] = [
+      march.whenWarm(),
+      ...extra.filter((p): p is Promise<unknown> => p !== null),
+    ]
+    for (const p of [dynShadowsOpening, volCloudsGrowing, froxelFogOpening, giOpening, restirOpening, taaOpening, skyLutOpening, clusterOpening]) {
+      if (p) pending.push(p)
+    }
+    if (pending.length) await withTimeout(Promise.allSettled(pending))
+    if (gen !== settingsApplyGen) return
+    // Let one rendered frame submit with the newly warmed pipelines and wait for the GPU queue to drain.
+    await withTimeout(waitForPaint())
+    if (gen !== settingsApplyGen) return
+    if (typeof device.queue.onSubmittedWorkDone === 'function') {
+      await withTimeout(device.queue.onSubmittedWorkDone().catch(() => {}))
+    }
+    if (gen !== settingsApplyGen) return
+    const minWait = 220 - (performance.now() - startedAt)
+    if (minWait > 0) await new Promise<void>((r) => setTimeout(r, minWait))
+    if (gen !== settingsApplyGen) return
+    setSettingsApplying(false)
+  }
   const setUpscaleMode = (next: UpscaleMode, keep = true) => {
     if (keep) userSetUpscale = true
     if (!(UPSCALE_MODES as readonly string[]).includes(next)) return
@@ -1731,7 +1849,24 @@ async function main() {
       upscaleMode = next
       pendingUpscaleMode = next
       taaEnabled = false
-      if ((LOCAL && !stageWorkbench ? nearPainted : firstDrawn) || eagerAll) ensureTaa(next)
+      const canWarmTaa = (LOCAL && !stageWorkbench ? nearPainted : firstDrawn) || eagerAll
+      const canDeferTaa = (LOCAL && !stageWorkbench ? nearPainted : firstDrawn) && !bootingGraphics
+      if (canWarmTaa) {
+        if (canDeferTaa) {
+          const gen = ++settingsApplyGen
+          const startedAt = performance.now()
+          pendingSettingsApply = true
+          setSettingsApplying(true)
+          void waitForPaint().then(async () => {
+            if (gen !== settingsApplyGen) return
+            pendingSettingsApply = false
+            ensureTaa(next)
+            await finishSettingsApply(gen, startedAt)
+          })
+        } else {
+          ensureTaa(next)
+        }
+      }
       if (keep) keepUpscaler()
       return
     }
@@ -1779,33 +1914,75 @@ async function main() {
     activeTier = tier
     activeFeatures = features
     const spec = QUALITY_SPECS[tier]
-    const canWarmNow = (LOCAL && !stageWorkbench ? nearPainted : firstDrawn) || eagerAll
+    const painted = LOCAL && !stageWorkbench ? nearPainted : firstDrawn
+    const canWarmNow = painted || eagerAll
     activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, features.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : Infinity)
-    if (!query.has('detail')) march.detail = features.fastShade ? QUALITY_SPECS.min.marchDetail : 1
-    if (fastShadeParam === null) march.fastShade = features.fastShade
-    if (autotileParam === null) march.autotile = !features.fastShade
     const wantShadows = features.shadows && query.get('shadows') !== '0'
     const wantMirrors = features.mirrors && query.get('mirrors') !== '0'
     flags = (flags & ~(SHADOWS | MIRRORS)) | (wantShadows ? SHADOWS : 0) | (wantMirrors ? MIRRORS : 0)
     const wantVol = features.volumetrics && !features.fastShade
     const wantGi = features.gi && !features.fastShade
-    if (gtaoParam === null) march.gtao = wantVol
-    march.taaMeta = spec.taaMeta && !features.fastShade
-    march.sparseVis = wantGi && !phone
-    if (splitReflParam !== '0') march.splitRefl = wantGi && features.mirrors && !phone
     dynShadowsEnabled = dynShadowsParam !== null ? dynShadowsParam !== '0' : (features.shadows && !features.fastShade && spec.dynShadows)
-    if (dynShadowsEnabled && canWarmNow) ensureDynShadows(spec.dynShadowSize)
     volCloudsEnabled = hasCompute && (volCloudsParam !== null ? volCloudsParam !== '0' : (wantVol && spec.volClouds))
-    if (volCloudsEnabled && !volClouds && canWarmNow) ensureVolClouds()
     froxelFogEnabled = hasCompute && (froxelFogParam !== null ? froxelFogParam !== '0' : (wantVol && spec.froxelFog))
-    if (froxelFogEnabled && froxelFog && canWarmNow) ensureFroxelFog(spec.froxelDims)
-    if (!sharpPinned && !userSetSharpness) taaSharpness = spec.taaSharp && !features.fastShade ? 0.30 : 0
-    if ((giOverride ?? wantGi) && hasCompute && !giPass && giParam !== '0' && canWarmNow) ensureGiPass()
-    if ((restirOverride ?? (wantGi && budgetTier !== 'xr')) && hasCompute && !restirPass && restirParam !== '0' && canWarmNow) ensureRestirPass()
-    if (!isEnvProbeSize(probeSizeAsked)) void march.setEnvProbeSize(probeSizeFor(tier))
+    if (!sharpPinned && !userSetSharpness) taaSharpness = spec.taaSharp && !features.fastShade ? 0.34 : 0
     pacing.governor.setRange(scaleRangeFor(upscaleMode, tier, features.fastShade))
     if (prev !== tier) telemetry?.event('graphics_changed', { from: prev, to: tier })
     if (keep) try { save.prefs.setItem('village.graphics', tier) } catch { /* this visit only */ }
+
+    const nextFastShade = fastShadeParam === null ? features.fastShade : march.fastShade
+    const nextAutotile = autotileParam === null ? !features.fastShade : march.autotile
+    const nextGtao = gtaoParam === null ? wantVol : march.gtao
+    const nextSparseVis = wantGi && !phone
+    const nextSplitRefl = splitReflParam !== '0' ? (wantGi && features.mirrors && !phone) : march.splitRefl
+    const nextGi = (giOverride ?? wantGi) && hasCompute && giParam !== '0'
+    const nextRestir = (restirOverride ?? (wantGi && budgetTier !== 'xr')) && hasCompute && restirParam !== '0'
+    const needsGpuWork = painted && (
+      nextFastShade !== march.fastShade
+      || nextAutotile !== march.autotile
+      || nextGtao !== march.gtao
+      || nextSparseVis !== march.sparseVis
+      || nextSplitRefl !== march.splitRefl
+      || (dynShadowsEnabled && (!dynShadows || dynShadowsSize !== spec.dynShadowSize))
+      || (volCloudsEnabled && !volClouds)
+      || (froxelFogEnabled && !phone && !globalThis.VW_LANDING && (!froxelFog || froxelFog.dims[0] !== spec.froxelDims[0] || froxelFog.dims[1] !== spec.froxelDims[1] || froxelFog.dims[2] !== spec.froxelDims[2]))
+      || (nextGi && !giPass)
+      || (nextRestir && !restirPass)
+      || (!isEnvProbeSize(probeSizeAsked) && march.envProbeStats?.size !== probeSizeFor(tier))
+    )
+
+    const applyGpu = (): Promise<unknown> | null => {
+      if (!query.has('detail')) march.detail = features.fastShade ? QUALITY_SPECS.min.marchDetail : 1
+      if (fastShadeParam === null) march.fastShade = features.fastShade
+      if (autotileParam === null) march.autotile = !features.fastShade
+      if (gtaoParam === null) march.gtao = wantVol
+      march.taaMeta = spec.taaMeta && !features.fastShade
+      march.sparseVis = wantGi && !phone
+      if (splitReflParam !== '0') march.splitRefl = wantGi && features.mirrors && !phone
+      if (dynShadowsEnabled && canWarmNow) ensureDynShadows(spec.dynShadowSize)
+      if (volCloudsEnabled && !volClouds && canWarmNow) ensureVolClouds()
+      if (froxelFogEnabled && !phone && !globalThis.VW_LANDING && canWarmNow) ensureFroxelFog(spec.froxelDims)
+      if (nextGi && !giPass && canWarmNow) ensureGiPass()
+      if (nextRestir && !restirPass && canWarmNow) ensureRestirPass()
+      return !isEnvProbeSize(probeSizeAsked) ? march.setEnvProbeSize(probeSizeFor(tier)) : null
+    }
+
+    if (needsGpuWork) {
+      // Show the notice and yield one paint before mutating shader/pass state so the browser renders it
+      // immediately even if driver shader compilation stalls the thread.
+      const gen = ++settingsApplyGen
+      const startedAt = performance.now()
+      pendingSettingsApply = true
+      setSettingsApplying(true)
+      void waitForPaint().then(async () => {
+        if (gen !== settingsApplyGen) return
+        pendingSettingsApply = false
+        const envResize = applyGpu()
+        await finishSettingsApply(gen, startedAt, [envResize])
+      })
+    } else {
+      void applyGpu()
+    }
   }
   choice = createGraphicsSetup({
     pacing,
@@ -1935,6 +2112,8 @@ async function main() {
       const q = legacyPresetOf(p)
       if (q) choice.choose(q)
     },
+    get applying() { return settingsApplying },
+    onApplying: (fn: (applying: boolean) => void) => { applyingListeners.add(fn); return () => { applyingListeners.delete(fn) } },
     autoDetect: autoDetectApi,
     resolution: {
       get: () => ({
@@ -1999,13 +2178,19 @@ async function main() {
   // The picture is right meanwhile: a place whose tile is not drawn is answered from the next coarser box's map.
   // An eye that stands has eight a frame as before: nothing passes for a late frame to be seen in, and the first
   // picture's shadows are traced ray by ray until its tiles are drawn.
+  /** Estimated GPU frames still awaiting completion, used to shed optional shadow-tile refreshes before queue depth builds latency. Uses `clock.busy` directly (zero IPC) when timestamps exist, or a single non-overlapping `onSubmittedWorkDone` fence otherwise. */
+  let gpuInFlight = 0
+  let gpuFenceArmed = false
+  let gpuSubmitSeq = 0
   const sunRoom = { tileMs: 1, share: 0, owed: 0, most: 0, drew: 0, moving: false, /** `?suntiles=n`: so many tiles a frame whatever they cost (8: as it was before #73), for measuring what the share is worth. */ fixed: query.has('suntiles') ? bounded(query.get('suntiles'), 8, 0, 64, true) : null as number | null }
   const SUN_SHARE = 1 / 12
   /** How many tiles this frame has room for: `budget` is the frame's time (ms), `moving` whether the eye moved. */
   const sunMost = (budget: number, moving: boolean): number => {
     if (sunRoom.fixed !== null) return sunRoom.fixed
     if (off.has('sun')) return 0
-    if (!moving) { sunRoom.owed = 0; return SUN_TILES_A_FRAME }
+    if (!moving) { sunRoom.owed = 0; return gpuInFlight >= 3 ? Math.min(2, SUN_TILES_A_FRAME) : SUN_TILES_A_FRAME }
+    // When 2+ submitted frames are already queued on the GPU, pause optional sun-tile ray work so queue latency drains.
+    if (gpuInFlight >= 2) return 0
     // Quality step `sunTilesHalfShare` (res-governor.ts): half the share while the governor sheds it.
     const share = sunRoom.share = SUN_SHARE * budget * (shedding('sunTilesHalfShare') ? 0.5 : 1)
     sunRoom.owed = Math.min(sunRoom.owed + share, Math.max(share, sunRoom.tileMs))
@@ -2039,18 +2224,31 @@ async function main() {
     if (neighborhood && !podiumActive) neighborhood.enabled = true
   }
   // An eye that turned, or a window screen that is up (an egg playing, eggs.ts), stirs it as a hand does.
-  let looked = ''
+  let lookYaw = NaN, lookPitch = NaN, lookFov = NaN
   const restful = (now: number) => {
-    const look = `${pose.yaw} ${pose.pitch} ${fov}`
-    if (look !== looked || march.screen.up > 0) { looked = look; stirred = now }
+    if (pose.yaw !== lookYaw || pose.pitch !== lookPitch || fov !== lookFov || march.screen.up > 0) {
+      lookYaw = pose.yaw; lookPitch = pose.pitch; lookFov = fov; stirred = now
+    }
     return rests && seen.near > 0 && now - seen.near > 4000 && now - stirred > 2000 && firstStill()
   }
+  // Reusable per-frame scratch containers to keep `frame()` allocation-free.
+  const frustumScratch: { eye: readonly [number, number, number]; forward: readonly [number, number, number]; right: readonly [number, number, number]; tanHalfX: number } = { eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], tanHalfX: 1 }
+  const ndcJitterScratch: [number, number] = [0, 0]
+  const overlayTemporalScratch: { ndcJitter: readonly [number, number]; prevView: View | null; prevAspect: number; writeVelocity: boolean } = { ndcJitter: ndcJitterScratch, prevView: null, prevAspect: 1, writeVelocity: false }
+  const groundAtFloor = (x: number, z: number) => core.ground_at(Math.floor(x), Math.floor(z))
+  const clockWordsScratch = new BigUint64Array(18)
+  const heroGlassSkinSet = new Set<object>()
+  const heroGlassSides = [1, 2] as const
+  const heroPiecesScratch: Piece[] = []
+  const heroPosedScratch: HeroPosed[] = []
+  const EMPTY_FLAMES = new Float32Array(0)
+  const livingIdsScratch = new Set<number>()
 
   const watchers = new Set<(gap: number) => void>()
   let mapSys: MapSystem | null = null
   const carplay = features.get('carplay')
   let feedback: FeedbackUi | null = null
-  let realmUiRef: { readonly settingsOpen: boolean; syncShooterPrefs?(prefs: { readonly combatHitmarkers: boolean }): void } | null = null
+  let realmUiRef: { root: HTMLElement; readonly kit: { adopt(root?: Element): void; refresh?(el: Element): void } | null; fold(on: boolean): void; readonly settingsOpen: boolean; syncShooterPrefs?(prefs: { readonly combatHitmarkers: boolean }): void } | null = null
   let paused = false, saying = '', wasMenuPaused = false
   const MENU_MODES = new Set(['settings', 'race-menu', 'lobbies', 'feedback', 'connect', 'radio-picker'])
   const isMenuPaused = () => !joined && (!first || first.engaged) && (Boolean(realmUiRef?.settingsOpen) || MENU_MODES.has(controls.top))
@@ -2373,6 +2571,10 @@ async function main() {
       frameClock.last = now
       world.resetWatchdog(now)
       if (ticking && tickSentAt > 0) tickSentAt = now
+      // WebKit/iOS can invalidate the WebGPU canvas swapchain while backgrounded even when the device survives.
+      if (!lost) {
+        try { context.configure({ device, format: gpu.format, alphaMode: portalAlpha ? 'premultiplied' : 'opaque' }) } catch { /* handled on draw or device.lost */ }
+      }
     })
   }
   let rainTime = 0
@@ -2403,7 +2605,8 @@ async function main() {
       world.resetWatchdog(began)
       if (ticking && tickSentAt > 0) tickSentAt = began
     }
-    if (paused) {
+    if (paused || pendingSettingsApply) {
+      ears?.setPaused(true)
       const dtPaused = Math.min(0.1, rawGap / 1000)
       for (const each of watchers) each(rawGap)
       telemetry?.frame(dtPaused, rawGap, now)
@@ -2411,6 +2614,7 @@ async function main() {
       return
     }
     if (mapSys?.opaque) {
+      ears?.setPaused(true)
       const dtMap = Math.min(0.1, rawGap / 1000)
       // A pad still steers the map's keys (#382: input.ts's menu layer); what its stick turned is the map's, not the eye's.
       if (!headlessSession) controls.poll?.(dtMap)
@@ -2433,6 +2637,7 @@ async function main() {
     const ph = playHooks
     if (!headlessSession) controls.poll?.(dt)
     const menuPaused = isMenuPaused()
+    ears?.setPaused(menuPaused)
     if (wasMenuPaused && !menuPaused && ticking && tickSentAt > 0) tickSentAt = began
     wasMenuPaused = menuPaused
     const budget = pacing.interval ? Math.max(pacing.interval, screenMs) : fastestMs
@@ -2509,8 +2714,12 @@ async function main() {
       lap('street')
     }
     const worldEye = eyeFine(interiorSys?.streetAnchor ?? ahead ?? v.eye)
-    if (!seen.near && !podiumActive) {
-      world.setFrustum({ eye: worldEye, forward: v.forward, right: v.right, tanHalfX: v.tanHalf * (to.size[0] / Math.max(1, to.size[1])) }, true)
+    if (!podiumActive) {
+      // Keep frustum-first column prioritization active after `seen.near` (`only = false`) so buildings in view always
+      // stream ahead of back-hemisphere columns while still streaming the full box around the camera.
+      frustumScratch.eye = worldEye; frustumScratch.forward = v.forward; frustumScratch.right = v.right
+      frustumScratch.tanHalfX = v.tanHalf * (to.size[0] / Math.max(1, to.size[1]))
+      world.setFrustum(frustumScratch, !seen.near)
     }
     world.update(worldEye)
     lap('update')
@@ -2525,8 +2734,8 @@ async function main() {
       if (!nearReady && !farNeedsTick && now - lastCoveredDraw < 250) return
       lastCoveredDraw = now
     }
-    if (giEditPending && world.stats.stale === 0) { giEditPending = false; giForceFullFrames = Math.max(giForceFullFrames, 8); giSvgfReset = true }
-    if (spoiled.length && !off.has('spoil') && world.stats.stale === 0 && world.stats.wanted === 0) { for (const edit of spoiled) march.sun.spoil(edit); spoiled.length = 0; giSunPending = true; giForceFullFrames = Math.max(giForceFullFrames, 8) }
+    if (giEditPending && world.stats.stale === 0) { giEditPending = false; giForceFullFrames = Math.max(giForceFullFrames, 2); giSvgfReset = true }
+    if (spoiled.length && !off.has('spoil') && world.stats.stale === 0 && world.stats.wanted === 0) { for (const edit of spoiled) march.sun.spoil(edit); spoiled.length = 0; giSunPending = true; giForceFullFrames = Math.max(giForceFullFrames, 2) }
     lap('spoil')
     const encoder = device.createCommandEncoder()
     const timed = clock && !clock.busy
@@ -2542,9 +2751,10 @@ async function main() {
     // time is counted only then (counted always, a window long closed went on costing the picture its size).
     let windowed = false, gtaoRan = false, taaRan = false
     let clusterRan = false, dynShadowRan = false, volCloudsRan = false, froxelFogRan = false
+    let deferredFroxelSkyWeight: number | null = null
     let giRan = false, restirRan = false
     if (!indoors) {
-      debrisRef?.step(dt * worldRate, (x, z) => core.ground_at(Math.floor(x), Math.floor(z)))
+      debrisRef?.step(dt * worldRate, groundAtFloor)
       ph?.gathering.step(dt * worldRate)
       smokeRef?.step(dt * worldRate)
       if (rewind && smokeRef) smokeRef.setClock(rewind.clock)
@@ -2558,7 +2768,7 @@ async function main() {
     sunRoom.moving = moving
     sunRoom.most = sunMost(budget, moving)
     const sunDrew = sunRoom.drew = indoors ? 0 : march.tend(encoder, v, world.wholeFrom(), sunRoom.most, timed ? { querySet: clock.set, begin: 4, end: 5 } : undefined)
-    if (!indoors && giSunPending && sunDrew === 0) { giSunPending = false; giForceFullFrames = Math.max(giForceFullFrames, 8); giSvgfReset = true }
+    if (!indoors && giSunPending && sunDrew === 0) { giSunPending = false; giForceFullFrames = Math.max(giForceFullFrames, 2); giSvgfReset = true }
     if (moving) sunRoom.owed -= sunDrew * sunRoom.tileMs
     lap('tend')
     const eyeJumpM = taaPrevEye ? Math.hypot(v.eye[0] - taaPrevEye[0], v.eye[1] - taaPrevEye[1], v.eye[2] - taaPrevEye[2]) / M : 0
@@ -2577,12 +2787,12 @@ async function main() {
     } else if (taaWasActive) {
       resetTaa()
     }
-    const overlayTemporal: OverlayTemporal = {
-      ndcJitter: taaActive ? [(2 * jitter[0]) / to.size[0], -(2 * jitter[1]) / to.size[1]] : [0, 0],
-      prevView: taaActive && !taaReset && prevOverlayValid ? prevOverlayView : null,
-      prevAspect: prevOverlayAspect,
-      writeVelocity: taaActive,
-    }
+    ndcJitterScratch[0] = taaActive ? (2 * jitter[0]) / to.size[0] : 0
+    ndcJitterScratch[1] = taaActive ? -(2 * jitter[1]) / to.size[1] : 0
+    overlayTemporalScratch.prevView = taaActive && !taaReset && prevOverlayValid ? prevOverlayView : null
+    overlayTemporalScratch.prevAspect = prevOverlayAspect
+    overlayTemporalScratch.writeVelocity = taaActive
+    const overlayTemporal: OverlayTemporal = overlayTemporalScratch
     let drewPieces = false
     let heroFrame: HeroFrame | undefined
     let activeProbe: {
@@ -2954,22 +3164,55 @@ async function main() {
         grass.draw(encoder, to, v, undefined, taaActive ? march.velocityView : null, overlayTemporal)
       }
       if (!indoors && !off.has('carplay')) carplay.unit?.frame(now, seconds, v.eye)
-      const heroPieces = heroRenderer && fallingRef && !off.has('pieces') && !off.has('hero') && !indoors
-        ? fallingRef.list().filter(p => p.hero && p.cell > 0) : []
+      heroPiecesScratch.length = 0
+      if (heroRenderer && fallingRef && !off.has('pieces') && !off.has('hero') && !indoors) {
+        const list = fallingRef.list()
+        for (let i = 0; i < list.length; i++) {
+          const p = list[i]
+          if (p.hero && p.cell > 0) heroPiecesScratch.push(p)
+        }
+      }
+      const heroPieces = heroPiecesScratch
       // Awake cars' worn pieces and sleeping street cars' poses, drawn by one path (#584).
-      const heroPosed: HeroPosed[] = heroRenderer && !off.has('pieces') && !indoors && streetMeshCars.length ? [...heroPieces, ...streetMeshCars] : heroPieces
+      let heroPosed: HeroPosed[] = heroPieces
+      if (heroRenderer && !off.has('pieces') && !indoors && streetMeshCars.length) {
+        heroPosedScratch.length = 0
+        for (let i = 0; i < heroPieces.length; i++) heroPosedScratch.push(heroPieces[i])
+        for (let i = 0; i < streetMeshCars.length; i++) heroPosedScratch.push(streetMeshCars[i])
+        heroPosed = heroPosedScratch
+      }
       // Update the tiered (64/128/256) HDR city environment reflection cubemap around the active hero vehicle (+1.2 m).
       // Skipped completely in darkroom Studio Podium mode; rolls faces while driving and warms all 6 on the first
-      // frame, a cut, a weather change, or when the probed car changes (its origin jumps without a camera cut).
-      // Resident podium cars keep their skins in offstage bays. Reflections follow the one on the turntable.
-      const probeHero = podiumHost && heroPieces.length > 1
-        ? heroPieces.reduce((nearest, piece) => Math.abs(piece.pos[0]) < Math.abs(nearest.pos[0]) ? piece : nearest)
-        : heroPieces[0] ?? nearestPosed(streetMeshCars, v.eye)
-      const probeHeroChanged = probeHero !== undefined && probeHero !== lastProbeHero
-      if (probeHero !== undefined) lastProbeHero = probeHero
+      // frame, a cut, a weather change, a podium turntable swap, or a large probe origin jump (> 60 m). Switching
+      // between adjacent street cars lets the rolling schedule re-center without a 6-face cubemap frame spike.
+      let probeHero: HeroPosed | undefined
+      if (podiumHost && heroPieces.length > 1) {
+        probeHero = heroPieces[0]
+        let bestAbs = Math.abs(probeHero.pos[0])
+        for (let i = 1; i < heroPieces.length; i++) {
+          const ax = Math.abs(heroPieces[i].pos[0])
+          if (ax < bestAbs) { bestAbs = ax; probeHero = heroPieces[i] }
+        }
+      } else {
+        probeHero = heroPieces[0] ?? nearestPosed(streetMeshCars, v.eye)
+      }
+      let probeHeroJumped = false
+      if (probeHero !== undefined) {
+        const px = probeHero.pos[0], py = probeHero.pos[1], pz = probeHero.pos[2]
+        if (probeHero !== lastProbeHero) {
+          if (podiumHost || !Number.isFinite(lastProbePosX)) {
+            probeHeroJumped = true
+          } else {
+            const dx = px - lastProbePosX, dy = py - lastProbePosY, dz = pz - lastProbePosZ
+            probeHeroJumped = dx * dx + dy * dy + dz * dz > 600 * 600
+          }
+          lastProbeHero = probeHero
+        }
+        lastProbePosX = px; lastProbePosY = py; lastProbePosZ = pz
+      }
       const envProbeNow = probeHero !== undefined && !podiumDarkroom && !isDebugOrPlain && !off.has('envProbe')
         ? march.updateEnvProbe(encoder, probeHero.pos, {
-            cameraCut: cameraCut || taaReset || probeHeroChanged,
+            cameraCut: cameraCut || taaReset || probeHeroJumped,
             fog: fogLvl,
             shadows: (flags & SHADOWS) !== 0,
             podiumDarkroom,
@@ -2978,66 +3221,113 @@ async function main() {
       const prepareHero = (target: Offscreen, camera: View, temporal?: OverlayTemporal, reflected = false) => {
         if (!heroRenderer || !heroVehicleMod || !heroPosed.length) return undefined
         const { heroEyeDist, heroInstance, heroSubMeshInstances } = heroVehicleMod
-        const origin: [number, number, number] = [Math.floor(camera.eye[0] / 64) * 64, Math.floor(camera.eye[1] / 64) * 64, Math.floor(camera.eye[2] / 64) * 64]
-        const rebase = (c: View): View => ({ ...c, eye: [c.eye[0] - origin[0], c.eye[1] - origin[1], c.eye[2] - origin[2]] })
-        const local = rebase(camera)
+        const ox = Math.floor(camera.eye[0] / 64) * 64
+        const oy = Math.floor(camera.eye[1] / 64) * 64
+        const oz = Math.floor(camera.eye[2] / 64) * 64
+        const origin: [number, number, number] = [ox, oy, oz]
+        const local: View = {
+          eye: [camera.eye[0] - ox, camera.eye[1] - oy, camera.eye[2] - oz],
+          forward: camera.forward, right: camera.right, up: camera.up, tanHalf: camera.tanHalf,
+        }
+        const aspect = target.size[0] / target.size[1]
+        const tanY = camera.tanHalf, tanX = tanY * aspect
+        const fx = camera.forward[0], fy = camera.forward[1], fz = camera.forward[2]
+        const ux = camera.up[0], uy = camera.up[1], uz = camera.up[2]
+        const rx = camera.right[0], ry = camera.right[1], rz = camera.right[2]
+        const ex = camera.eye[0], ey = camera.eye[1], ez = camera.eye[2]
         // The rider's own car shows its cabin assemblies from inside regardless of distance LOD (#584).
         const riddenAt = ph?.alive.inside && ph.alive.riding !== null ? ph.alive.where(ph.alive.riding)?.at : undefined
-        const instances = heroPosed.flatMap(p => {
-          const radius = Math.hypot(...p.born.size) * p.cell
-          const delta = p.pos.map((n, i) => n - camera.eye[i])
-          const dot = (axis: readonly number[]) => delta[0] * axis[0] + delta[1] * axis[1] + delta[2] * axis[2]
-          const depth = dot(camera.forward)
+        type Inst = NonNullable<ReturnType<typeof heroInstance>>
+        const entries: { instance: Inst; depth: number; dist: number }[] = []
+        for (let i = 0; i < heroPosed.length; i++) {
+          const p = heroPosed[i]
+          const bs = p.born.size
+          const radius = Math.hypot(bs[0], bs[1], bs[2]) * p.cell
+          const dx = p.pos[0] - ex, dy = p.pos[1] - ey, dz = p.pos[2] - ez
+          const depth = dx * fx + dy * fy + dz * fz
+          const posDepth = depth > 0 ? depth : 0
+          const pad = radius * 2
           if (depth + radius < NEAR || depth - radius > FAR
-              || Math.abs(dot(camera.up)) > Math.max(0, depth) * camera.tanHalf + radius * 2
-              || Math.abs(dot(camera.right)) > Math.max(0, depth) * camera.tanHalf * target.size[0] / target.size[1] + radius * 2) return []
+              || Math.abs(dx * ux + dy * uy + dz * uz) > posDepth * tanY + pad
+              || Math.abs(dx * rx + dy * ry + dz * rz) > posDepth * tanX + pad) continue
           // An intact car seen from outside at HERO_LOD1_DIST or more draws its coarse far exterior alone (#584);
           // both calls get the same distance so the exterior and its sub-meshes agree.
           const insideCabin = riddenAt !== undefined && Math.hypot(p.pos[0] - riddenAt[0], p.pos[1] - riddenAt[1], p.pos[2] - riddenAt[2]) < radius
           const cameraDistCells = heroEyeDist(p, camera.eye)
           const instance = heroInstance(p, origin, { cameraDistCells, insideCabin })
-          if (!instance) return []
+          if (!instance) continue
+          entries.push({ instance, depth, dist: cameraDistCells })
           // Independent sub-mesh buffers (cockpit, engine bay, bolt-ons) ride the same pose and depth (#584).
-          return [instance, ...heroSubMeshInstances(p, origin, { eye: camera.eye, cameraDistCells, insideCabin })].map(instance => ({ instance, depth, dist: cameraDistCells }))
-        }).sort((a, b) => b.depth - a.depth)
-        if (!instances.length) return undefined
+          const subs = heroSubMeshInstances(p, origin, { eye: camera.eye, cameraDistCells, insideCabin })
+          for (let j = 0; j < subs.length; j++) entries.push({ instance: subs[j], depth, dist: cameraDistCells })
+        }
+        if (!entries.length) return undefined
+        entries.sort((a, b) => b.depth - a.depth)
         // Each hero with see-through glass costs two copies of the target and two passes (`recordHeroGlass`): with the
         // street's cars drawn as meshes, only the nearest `heroGlassMax` keep it and the rest draw dark smoked panes.
         // The same rule for an awake car and a sleeping one, so waking changes nothing (#584).
         if (streetMeshOn()) {
-          const glassy = instances.filter(({ instance }) => !instance.opaqueGlass)
-          if (glassy.length > HERO_GLASS_MAX) {
-            const keep = new Set(glassy.slice().sort((a, b) => a.dist - b.dist).slice(0, HERO_GLASS_MAX).map(e => e.instance.skin))
-            for (const e of instances) if (!e.instance.opaqueGlass && !keep.has(e.instance.skin)) e.instance = { ...e.instance, opaqueGlass: true }
+          let glassyCount = 0
+          for (let i = 0; i < entries.length; i++) if (!entries[i].instance.opaqueGlass) glassyCount++
+          if (glassyCount > HERO_GLASS_MAX) {
+            const glassy: { instance: Inst; dist: number }[] = []
+            for (let i = 0; i < entries.length; i++) if (!entries[i].instance.opaqueGlass) glassy.push(entries[i])
+            glassy.sort((a, b) => a.dist - b.dist)
+            heroGlassSkinSet.clear()
+            for (let i = 0; i < HERO_GLASS_MAX; i++) heroGlassSkinSet.add(glassy[i].instance.skin as unknown as object)
+            for (let i = 0; i < entries.length; i++) {
+              const inst = entries[i].instance
+              if (!inst.opaqueGlass && !heroGlassSkinSet.has(inst.skin as unknown as object)) {
+                entries[i].instance = { ...inst, opaqueGlass: true }
+              }
+            }
           }
         }
+        const flatInstances: Inst[] = new Array(entries.length)
+        const glassSkins: Inst['skin'][] = []
+        for (let i = 0; i < entries.length; i++) {
+          const inst = entries[i].instance
+          flatInstances[i] = inst
+          if (!inst.opaqueGlass) glassSkins.push(inst.skin)
+        }
+        const prevView = temporal?.prevView
+        const prevLocal: View | undefined = prevView
+          ? { eye: [prevView.eye[0] - ox, prevView.eye[1] - oy, prevView.eye[2] - oz], forward: prevView.forward, right: prevView.right, up: prevView.up, tanHalf: prevView.tanHalf }
+          : undefined
         const frame = heroRenderer.prepare({
-          vp: viewProjection(local, target.size[0] / target.size[1], NEAR, FAR), eye: local.eye, origin,
-          sun: [...march.sun.s, reflected ? 0 : 1], sunColour: march.overlaySun, ambient: march.overlayAmbient,
-          lampPhases, localLightOffset: [origin[0] - Math.floor(v.eye[0]/SIDE)*SIDE, origin[1] - Math.floor(v.eye[1]/SIDE)*SIDE, origin[2] - Math.floor(v.eye[2]/SIDE)*SIDE],
+          vp: viewProjection(local, aspect, NEAR, FAR), eye: local.eye, origin,
+          sun: [march.sun.s[0], march.sun.s[1], march.sun.s[2], reflected ? 0 : 1], sunColour: march.overlaySun, ambient: march.overlayAmbient,
+          lampPhases, localLightOffset: [ox - Math.floor(v.eye[0]/SIDE)*SIDE, oy - Math.floor(v.eye[1]/SIDE)*SIDE, oz - Math.floor(v.eye[2]/SIDE)*SIDE],
           lighting: { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer, reflected },
           sky: skyLutActive && skyLut ? { lut: skyLut, sun: physSun, exposure: skyExposure, blend: dayFade * (1 - .90 * overcast) } : undefined,
           envProbe: envProbeNow ? { texture: envProbeNow.texture, sampler: envProbeNow.sampler, weight: 1, maxMip: envProbeNow.maxMip, exposureScale: 1, softboxGain: 1 } : undefined,
-          clipBelowY: reflected ? march.tubeLights.stageCenter[1] - origin[1] : undefined,
+          clipBelowY: reflected ? march.tubeLights.stageCenter[1] - oy : undefined,
           tubeAnchor: [0, 0, 0], tubeLights: march.tubeLights.buffer, knobs: march.knobs.buffer,
         }, { width: target.size[0], height: target.size[1], format: target.format }, {
           ndcJitter: temporal?.ndcJitter ?? [0, 0], writeVelocity: temporal?.writeVelocity ?? false,
-          prevVP: temporal?.prevView ? viewProjection(rebase(temporal.prevView), temporal.prevAspect, NEAR, FAR) : undefined,
+          prevVP: prevLocal ? viewProjection(prevLocal, temporal!.prevAspect, NEAR, FAR) : undefined,
           previousOrigin: origin, cameraCut: taaReset, main: !reflected,
-        }, instances.map(({ instance }) => instance), fallingRef?.debugView ?? 'beauty')
+        }, flatInstances, fallingRef?.debugView ?? 'beauty')
         // Coarse far skins draw opaque glass (`opaqueGlass`): no behind-pane copy and no hero-glass pass for them.
-        return { frame, glassSkins: instances.filter(({ instance }) => !instance.opaqueGlass).map(({ instance }) => instance.skin) }
+        return { frame, glassSkins }
       }
       const recordHeroGlass = (enc: GPUCommandEncoder, target: Offscreen, prepared: NonNullable<ReturnType<typeof prepareHero>>, reflected: boolean) => {
-        for (const [index, skin] of prepared.glassSkins.entries()) for (const side of [1, 2] as const) {
-          const copy = heroSceneCopy(enc, target, reflected, !reflected && activeProbe ? 2 * index + side - 1 : 0)
-          const colours: GPURenderPassColorAttachment[] = [{ view: target.color, loadOp: 'load', storeOp: 'store' }]
-          if (!reflected && taaActive) colours.push({ view: march.velocityView, loadOp: 'load', storeOp: 'store' })
-          const pass = enc.beginRenderPass({ label: 'hero-glass', colorAttachments: colours,
-            depthStencilAttachment: { view: target.depth, depthLoadOp: 'load', depthStoreOp: 'store' } })
-          pass.setViewport(0, 0, target.size[0], target.size[1], 0, 1)
-          prepared.frame.recordGlass(pass, copy, new Set([skin]), side)
-          pass.end()
+        for (let index = 0; index < prepared.glassSkins.length; index++) {
+          const skin = prepared.glassSkins[index]
+          heroGlassSkinSet.clear()
+          heroGlassSkinSet.add(skin)
+          for (let si = 0; si < 2; si++) {
+            const side = heroGlassSides[si]
+            const copy = heroSceneCopy(enc, target, reflected, !reflected && activeProbe ? 2 * index + side - 1 : 0)
+            const colours: GPURenderPassColorAttachment[] = !reflected && taaActive
+              ? [{ view: target.color, loadOp: 'load', storeOp: 'store' }, { view: march.velocityView, loadOp: 'load', storeOp: 'store' }]
+              : [{ view: target.color, loadOp: 'load', storeOp: 'store' }]
+            const pass = enc.beginRenderPass({ label: 'hero-glass', colorAttachments: colours,
+              depthStencilAttachment: { view: target.depth, depthLoadOp: 'load', depthStoreOp: 'store' } })
+            pass.setViewport(0, 0, target.size[0], target.size[1], 0, 1)
+            prepared.frame.recordGlass(pass, copy, heroGlassSkinSet as unknown as ReadonlySet<typeof skin>, side)
+            pass.end()
+          }
         }
       }
       // Real-time planar wet-floor Studio Podium reflection (#630): render reflected vehicle (pieces + wheels) into a
@@ -3326,14 +3616,21 @@ async function main() {
           integrateTimestampWrites: timedBase || timedPace ? { querySet: clock.set, endOfPassWriteIndex: 17 } : undefined,
         })
         if (fogRefresh) { froxelFogNeedsReset = false; fogCarried = 0; fogCarriedDt = 0 }
-        froxelFog.apply(encoder, {
-          target: to.color,
-          format: gpu.sceneFormat,
-          depth: to.depth,
-          farDepth: farModel.depth,
-          viewportSize: to.size,
-          skyWeight: fogSkyWeight,
-        })
+        // In 1:1 TSR Native with depth history + surfaceAux, composite froxel fog onto TSR's post-remodulate output
+        // so TSR accumulates clean albedo-demodulated irradiance even while volumetric fog is active.
+        const deferFroxelAfterTaa = upscaleActive && !!taaPass && upscaleMode === 'tsr' && to.size[0] === canvas.width && to.size[1] === canvas.height && Boolean(march.vis0View && march.vis1View && march.surfaceAuxView) && taaPass.stats().depthHistory && !activeProbe
+        if (deferFroxelAfterTaa) {
+          deferredFroxelSkyWeight = fogSkyWeight
+        } else {
+          froxelFog.apply(encoder, {
+            target: to.color,
+            format: gpu.sceneFormat,
+            depth: to.depth,
+            farDepth: farModel.depth,
+            viewportSize: to.size,
+            skyWeight: fogSkyWeight,
+          })
+        }
         // (Timed only when refreshed: a carried frame writes no froxel stamps.)
         froxelFogRan = fogRefresh
       }
@@ -3360,7 +3657,7 @@ async function main() {
           vis0: march.vis0View,
           vis1: march.vis1View,
           surfaceAux: march.surfaceAuxView,
-          disableDemod: lastFroxelFogActive,
+          disableDemod: lastFroxelFogActive && deferredFroxelSkyWeight === null,
           renderSize: to.size,
           allocSize: to.allocSize,
           outputSize: [canvas.width, canvas.height],
@@ -3372,6 +3669,16 @@ async function main() {
         },
         timedBase || timedPace ? { querySet: clock.set, beginningOfPassWriteIndex: 8, endOfPassWriteIndex: 9 } : undefined,
       )
+      if (deferredFroxelSkyWeight !== null && froxelFog) {
+        froxelFog.apply(encoder, {
+          target: resolvedView,
+          format: 'rgba16float',
+          depth: to.depth,
+          farDepth: farModel.depth,
+          viewportSize: [canvas.width, canvas.height],
+          skyWeight: deferredFroxelSkyWeight,
+        })
+      }
       const cap = taaPass.stats().capacity
       taaGlowSrc.texture = taaPass.texture
       taaGlowSrc.color = resolvedView
@@ -3402,7 +3709,13 @@ async function main() {
     }
     easeMood(Math.min(resting ? gap : frameMs, 100) / 1000, grade)
     const texBegan = performance.now()
-    const backbufferView = context.getCurrentTexture().createView()
+    let backbufferView: GPUTextureView
+    try {
+      backbufferView = context.getCurrentTexture().createView()
+    } catch {
+      context.configure({ device, format: gpu.format, alphaMode: portalAlpha ? 'premultiplied' : 'opaque' })
+      backbufferView = context.getCurrentTexture().createView()
+    }
     const texMs = performance.now() - texBegan
     const portalMask = portalAlpha && march.screen.portal && march.screen.up > 0 && farModel.portalMask
       ? {
@@ -3415,6 +3728,23 @@ async function main() {
     if (timed) { encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0); encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144) }
     const subBegan = performance.now()
     device.queue.submit([encoder.finish()])
+    if (clock) {
+      // Piggyback on the existing timestamp-readback `mapAsync` fence with zero extra `onSubmittedWorkDone` IPC overhead.
+      gpuInFlight = clock.busy ? Math.min(4, gpuInFlight + 1) : 1
+    } else if (typeof device.queue.onSubmittedWorkDone === 'function') {
+      const seq = ++gpuSubmitSeq
+      if (!gpuFenceArmed && (frameMs > budget * 0.85 || (seq & 3) === 0)) {
+        gpuFenceArmed = true
+        void device.queue.onSubmittedWorkDone().then(
+          () => { gpuFenceArmed = false; gpuInFlight = Math.max(0, gpuSubmitSeq - seq) },
+          () => { gpuFenceArmed = false; gpuInFlight = 0 },
+        )
+      } else if (gpuFenceArmed) {
+        gpuInFlight = Math.min(4, gpuInFlight + 1)
+      }
+    } else {
+      gpuInFlight = 0
+    }
     heroFrame?.submitted()
     if (podiumPicturePending === 'hero' && heroFrame || podiumPicturePending === 'pieces' && drewPieces) {
       podiumPicturePending = null
@@ -3468,7 +3798,8 @@ async function main() {
         device,
         isLost: () => lost,
         faults: gpu.faults,
-        onDone: () => { clock.busy = false },
+        into: clockWordsScratch,
+        onDone: () => { clock.busy = false; gpuInFlight = 0 },
         onWords: (words) => {
           if (paceFrame) paceClockWords(paceFrame, sampledPhase, words)
           const [a, b, c, d, e, f, g0, g1, t0, t1, cl0, cl1, ds0, ds1, vc0, vc1, ff0, ff1] = words
@@ -3519,11 +3850,19 @@ async function main() {
     // then immediately un-gating back-hemisphere & coarse sectors to stream while the loader dissolves (#840).
     if (!seen.near) {
       const fp = world.frustumProgress(nearLevels)
-      loading.progress(fp.share)
+      loading.progress(arrivalAsked ? fp.share * 0.82 : fp.share)
       if (mainSurveyReady && world.stats.stale === 0 && world.stats.made > 0 && (farModel.ready || pose.y > SPACE) && fp.done) {
         seen.near = performance.now()
-        world.askOnAnswer = askNowPinned
-        world.setFrustum(null, false)
+        world.askOnAnswer = askNowDefault
+        // Time-budget incoming worker column `take()` uploads once the opening view is up so bursts of completions
+        // spread across frames instead of stalling one frame for 6-8 ms while leaving initial load unthrottled.
+        world.takeBudgetMs = 2.0
+        world.setFrustum(
+          !podiumActive
+            ? { eye: worldEye, forward: v.forward, right: v.right, tanHalfX: v.tanHalf * (to.size[0] / Math.max(1, to.size[1])) }
+            : null,
+          false,
+        )
         void afterDissolve.then(() => farModel.shown())
         nearPictured()
       }
@@ -3627,18 +3966,21 @@ async function main() {
       },
     })
     void nearPicture.then(() => {
-      loading.done()
+      // On `arrivalAsked` (voxels.world), keep `#loading` up until the 3D arrival map is drawn (arriveHome `shown`),
+      // instead of dissolving onto the blue veil or the zahynailo.dev first-view landscape before Tier 2 & map.bin load.
+      if (arrivalAsked) loading.progress(0.86)
+      else finishLoading()
       void afterDissolve.then(() => pwa.registerSw())
     })
   }
-  // Tier 2 post-picture split (#840): on normal static SF visits, yield past `nearPicture` + first paint so zero
-  // non-Frame-1 overlay/gameplay JS chunks fetch or parse ahead of `firstPictureMs`. Explicit interactive/test routes
-  // (`?delivery=1`, `?intro=1`, `?scenario=`, `?boards=edit`, workbench, or non-LOCAL test harnesses) load immediately.
+  // Tier 2 post-picture split (#840): on normal static SF visits, yield past `nearPicture` so zero non-Frame-1
+  // overlay/gameplay JS chunks fetch or parse ahead of `firstPictureMs`. When `arrivalAsked` is true, resume
+  // immediately on `nearPicture` (skipping the extra `afterNearPaint` delay) so arrival drops in without stalling.
   const deferTier2 = Boolean(
     LOCAL && !eagerAll && !deliveryAsked && !introAsked && !scenarioAsked && query.get('boards') !== 'edit'
     && !joined && !query.has('realm') && !query.has('shared'),
   )
-  if (deferTier2) await afterNearPaint
+  if (deferTier2) await (arrivalAsked ? nearPicture : afterNearPaint)
   const [
     { crumbs },
     { engineOut, engineVent, engineVentRest, puffs },
@@ -3652,7 +3994,7 @@ async function main() {
     { rollsOnCarWheels, wheels },
     { RagdollLiveController, raycastFolkBones, resolveShotImpact },
     { BONE, RAGDOLL_MODE },
-    { traceWorldRay, resolvePoliceRadioTarget },
+    { traceWorldRay },
     { strikePedestrians },
     { realms },
     { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, living, setFineCarLoader, wornLooks },
@@ -3973,6 +4315,7 @@ async function main() {
   const ballCarHits = new WeakMap<Piece, Map<number, number>>()
   mover.onmessage = (e: MessageEvent<Answer>) => {
     const answer = e.data, t0 = performance.now()
+    let countHeard = false
     try {
     if (typeof answer.wasmBytes === 'number') moverWasmBytes = answer.wasmBytes
     // An answer about the world as it was before it was put back, or arriving mid-reset teardown: never apply to the new world.
@@ -3980,7 +4323,7 @@ async function main() {
     // A ragdoll made (#166): its id, and nothing else.
     // A ragdoll that failed (#330: out of memory, a trap) is answered 0 and then handled as any failure: the mover is lost.
     if (answer.ragdoll !== undefined) { ragdollMade.shift()?.(answer.ragdoll); if (!answer.failed) { bodies = Math.max(bodies, answer.bodies); return } }
-    queueMicrotask(() => { spent.heard += performance.now() - t0 })
+    countHeard = true
     // Explicit `step` flag distinguishes real `fallOn` step replies from ball/ignite/figure/spawn/edit replies (#330).
     const step = !far && ticking && !!answer.step
     if (far) { if (answer.released && asked.shift()) waiting-- }
@@ -4114,8 +4457,10 @@ async function main() {
     if (step && streetLife && stepDt > 0) {
       const minStepSq = (150 * stepDt) ** 2
       const nowMs = performance.now()
+      livingIdsScratch.clear()
+      for (let i = 0; i < alive.things.length; i++) livingIdsScratch.add(alive.things[i].id)
       for (const [id, piece] of moving) {
-        if (piece.born.cells > 512 || alive.things.some((t) => t.id === id)) continue
+        if (piece.born.cells > 512 || livingIdsScratch.has(id)) continue
         const motion = went.get(piece)
         if (!motion?.hasFrom || motion.step !== stepped) continue
         const dx = motion.toPos[0] - motion.fromPos[0]
@@ -4133,6 +4478,7 @@ async function main() {
         if (nowMs - (hitMap.get(carHit.id) ?? -9999) < 350) continue
         hitMap.set(carHit.id, nowMs)
         streetLife.hitCar(carHit.id, carHit.pos, dir, 'cannon', carHit.normal)
+        policeFeat?.onVehicleHit(carHit.id, carHit.emergency === 'police', 'cannon', carHit.pos)
         debris.spark(carHit.pos, 14, { dir: carHit.normal, speed: 95, spread: 0.65, lasts: 0.4, size: 0.16 })
         smoke.paint(carHit.pos, [carHit.normal[0] * 14, carHit.normal[1] * 14 + 5, carHit.normal[2] * 14], [0.48, 0.46, 0.44], true)
         const vn = dir[0] * carHit.normal[0] + dir[1] * carHit.normal[1] + dir[2] * carHit.normal[2]
@@ -4236,7 +4582,7 @@ async function main() {
     running = answer.flowing || answer.released
     if (told.water) water.set(told.water)
     if (told.fire) flames = told.fire
-    if (!burning) flames = new Float32Array(0)
+    if (!burning && flames.length) flames = EMPTY_FLAMES
     fell.most = Math.max(fell.most, bodies)
     if (answer.released) {
       fell.ms = answer.ms
@@ -4248,8 +4594,10 @@ async function main() {
       fell.tried = answer.tried
     }
     } finally {
+      const elapsed = performance.now() - t0
+      if (countHeard) spent.heard += elapsed
       if (answer.words?.buffer) releaseBuffer(answer.words.buffer)
-      streamHeld(HELD.mover, performance.now() - t0)
+      streamHeld(HELD.mover, elapsed)
     }
   }
   // A world that refuses this page's ask says why, as text: a thing of someone else's in a lobby, or ground that has not come (#526).
@@ -4485,7 +4833,22 @@ async function main() {
     input: controls, hud: over, pose,
     ground: (x, z) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M,
     world: far, made: () => made,
-    ridden: (on) => { if (on) { wasAfoot = me.on; if (wasAfoot) me.walk(false) } else if (wasAfoot) { wasAfoot = false; me.walk(true) } },
+    ridden: (on) => {
+      if (on) {
+        wasAfoot = me.on
+        if (wasAfoot) me.walk(false)
+        const r = alive.riding
+        const stolen = r ? streetLife?.carOf(r) : null
+        if (r && stolen && !takenStreetCars.has(r)) {
+          takenStreetCars.add(r)
+          const w = alive.where(r)
+          if (w) policeFeat?.reportCrime('carjack', [w.at[0], w.at[1], w.at[2]], { policeWitness: stolen.emergency === 'police' })
+        }
+      } else if (wasAfoot) {
+        wasAfoot = false
+        me.walk(true)
+      }
+    },
     dropped: (id) => moving.delete(id),
     // (The seat view is off unless asked for, #255: see living.ts `seat`.)
     seat: query.get('seat') !== '0',
@@ -4532,7 +4895,12 @@ async function main() {
       drive: (v) => ears?.drive(v),
       event: (kind, force, powertrain) => ears?.carEvent(kind, force, powertrain),
       horn: (on, powertrain) => ears?.horn(on, powertrain),
-      radio: (action) => { if (action === 'cycle') ears?.radio.cycle(1); else if (action === 'next') void ears?.radio.nextTrack(); else if (action === 'prev') void ears?.radio.prevTrack(); else if (action === 'open') openRadioPicker(); else ears?.radio.setDriving(action === 'enter') },
+      siren: (info) => {
+        playerSiren = info
+        if (info) ears?.policeSiren(info)
+        else ears?.policeSiren(null)
+      },
+      radio: (action, car) => { if (action === 'cycle') ears?.radio.cycle(1); else if (action === 'next') void ears?.radio.nextTrack(); else if (action === 'prev') void ears?.radio.prevTrack(); else if (action === 'open') openRadioPicker(); else ears?.radio.setDriving(action === 'enter', car) },
     },
   })
   // No stunts while the intro's chase (#712) is on: it is set up after this (startIntro), so it is read when asked.
@@ -4639,7 +5007,7 @@ async function main() {
       })
     }
     // Sleeping street cars drawn as their mesh have their wheels drawn as a living car's are (#584).
-    for (const w of streetMeshCars.length && streetLife ? streetLife.meshWheels() : []) out.push(w)
+    for (const w of streetLife ? streetLife.meshWheels() : []) out.push(w)
     return out
   }
   /** The top of what is under a place, looked for down from `y` (cells): a kerb, a roof, a bridge as well as the ground. */
@@ -4655,6 +5023,7 @@ async function main() {
   }
   /** Whether the person was on foot when they got on what they ride: they are set down on foot again. */
   let wasAfoot = false
+  const takenStreetCars = new WeakSet<Thing>()
   /** How many bodies are on their way down: every body but the living, which are bodies for as long as they live. */
   const loose = () => moving.size - alive.things.reduce((n, t) => n + (moving.has(t.id) ? 1 : 0), 0)
   /** Moves what is loose on by `dt` seconds: the worker is asked once a frame, and not again until it has answered. */
@@ -4933,7 +5302,7 @@ async function main() {
       navDataMod = navMod
       mapSys = createMapSystem({
         device, format: gpu.format, input: controls, hud: over,
-        layer: (ctx, map) => racing?.mapLayer(ctx, map),
+        layer: (ctx, map) => { racing?.mapLayer(ctx, map); policeFeat?.mapLayer(ctx, map) },
         markers: () => garagesFeat?.markers() ?? [],
         day: () => march.day,
         engaged: () => first?.engaged ?? true,
@@ -4977,7 +5346,12 @@ async function main() {
   }
   const loadSfMap = (tries: number): Promise<boolean> => Promise.all([ensureMapSystem(), mapData()]).then(([ms, bytes]) => {
     const parsed = bytes && navDataMod ? navDataMod.parseMap(bytes, LOCAL?.name ?? 'San Francisco') : null
-    if (parsed && ms) { ms.setMapData(parsed); if (seen.near) void ensurePlacesPayload(); return true }
+    if (parsed && ms) {
+      ms.setMapData(parsed)
+      if (arrivalAsked && !loaderDismissed) loading.progress(0.96)
+      if (seen.near) void ensurePlacesPayload()
+      return true
+    }
     if (tries > 1) return new Promise<boolean>((r) => setTimeout(() => void loadSfMap(tries - 1).then(r), 8000))
     return false
   })
@@ -5158,7 +5532,6 @@ async function main() {
     return { at, ...hit }
   }
 
-  let lastPoliceRadioClock = -100
   /** Acoustic/visual gunfire shock for nearby crowds and traffic (distinct from cratering blast shocks, #859). */
   const emitGunshotShock = (at: readonly number[], radius: number) => {
     if (far || resetInProgress) return
@@ -5170,10 +5543,7 @@ async function main() {
       if (dtShock >= 0 && dtShock < 0.35 && Math.hypot(prev.at[0] - at[0], prev.at[1] - at[1], prev.at[2] - at[2]) < 60) return
     }
     shocks.push({ at: [at[0], at[1], at[2]], radius, t, kind: 'gunshot' })
-    if (ears && (t - lastPoliceRadioClock >= 10 || t < lastPoliceRadioClock)) {
-      const copAt = streetLife ? resolvePoliceRadioTarget(at, streetLife.snapshot(at[0], at[2], 1200)) : null
-      if (copAt && ears.combat.policeShotsFired({ at: copAt, after: 0.35 })) lastPoliceRadioClock = t
-    }
+    policeFeat?.reportCrime('gunfire', [at[0], at[1], at[2]])
   }
 
   /** A cannon's shot: a steel ball 80 cm across, sent the way the eye looks at 42 m a second. What it strikes breaks. */
@@ -5304,7 +5674,9 @@ async function main() {
   const livingLaserAt = new WeakMap<Thing, number>()
   const hitVehicleBody = (hit: RayHit, dir: readonly number[], weapon: 'rifle' | 'rocket' | 'laser' | 'cannon') => {
     if (hit.car) {
+      const isPoliceCar = hit.car.emergency === 'police' || (streetLife?.snapshot(hit.pos[0], hit.pos[2], 90).some((c) => c.id === hit.car!.id && c.emergency === 'police') ?? false)
       streetLife?.hitCar(hit.car.id, hit.pos, dir, weapon, hit.normal)
+      policeFeat?.onVehicleHit(hit.car.id, isPoliceCar, weapon, hit.pos)
       if (weapon !== 'laser' || performance.now() - lastLaserHitmarkerAt > 360) {
         lastLaserHitmarkerAt = performance.now()
         triggerHitmarker(false)
@@ -5421,7 +5793,11 @@ async function main() {
     }, failed)
   }
   const knockByVehicle = (p: Person, impulse: V3) => {
-    if (!limp.has(p.seed) && !blockIfShielded() && ensureLimpSlot(p.seed)) knockPerson(p, impulse, BONE.Pelvis)
+    if (!limp.has(p.seed) && !blockIfShielded() && ensureLimpSlot(p.seed)) {
+      knockPerson(p, impulse, BONE.Pelvis)
+      if (isPoliceSeed(p.seed)) policeFeat?.onOfficerHit(p.seed, 90, true)
+      else policeFeat?.reportCrime('assault_civilian', [p.at[0], p.at[1], p.at[2]])
+    }
   }
   /** People within `radius` of a place go limp, thrown out from it (`power`: their speed, cells a second); with `cut`, a blade's. */
   const knock = (at: readonly number[], radius: number, power: number, cut = 0) => {
@@ -5434,6 +5810,7 @@ async function main() {
       if (!ensureLimpSlot(p.seed)) return
       const k = power * 70 * (1 - d / radius) ** 0.5, w = unitV([o[0], Math.abs(o[1]) + d * 0.6 + 1, o[2]])
       knockPerson(p, [w[0] * k, w[1] * k, w[2] * k], cut > 0 ? { bone: BONE.Chest, cutEnergy: cut } : { radius: radius / M })
+      if (isPoliceSeed(p.seed)) policeFeat?.onOfficerHit(p.seed, cut > 0 ? 120 : Math.round(power * 2), cut > 0 || power >= 35)
     }
   }
   /** Resolves per-bone capsule hits along a weapon ray (including already-downed ragdolls) and applies directional bone-scaled impulse (#859). */
@@ -5452,6 +5829,11 @@ async function main() {
     })
     const target: HitOrBlast = impact.cutEnergy > 0 ? { bone: impact.bone, cutEnergy: impact.cutEnergy } : impact.bone
     knockPerson(hit.person, impact.impulse, target, { damage: impact.damage, ko: impact.fatal, enableReflexes: false, suppressBlunt: weapon === 'rifle' })
+    if (isPoliceSeed(hit.person.seed)) {
+      policeFeat?.onOfficerHit(hit.person.seed, Math.max(25, Math.round(impact.damage * 100)), impact.fatal || hit.bone === BONE.Head)
+    } else {
+      policeFeat?.reportCrime('assault_civilian', hit.pos)
+    }
     if (weapon === 'rifle') {
       const impactCal = opts?.caliber === 5 ? 0 : opts?.caliber === 6 ? 2 : opts?.caliber
       ears?.combat.bulletImpact(hit.bone === BONE.Head ? 'headshot' : 'flesh', { at: hit.pos, dist: hit.dist, caliber: impactCal })
@@ -5473,6 +5855,7 @@ async function main() {
       lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0, ink: false }
     }
     knock(at, radius * 3 + 20, 40 + radius * 4)
+    if (radius >= 10) policeFeat?.reportCrime('explosion', [at[0], at[1], at[2]])
     pillars?.onBlast(at, radius)
   }
 
@@ -5486,6 +5869,7 @@ async function main() {
     const hit = rayHit(cut.eye, mid, cut.reach), d = hit?.dist ?? cut.reach * 0.6, at: V3 = [Math.round(cut.eye[0] + mid[0] * d), Math.round(cut.eye[1] + mid[1] * d), Math.round(cut.eye[2] + mid[2] * d)]
     telemetry?.edit({ op: 'cut', at, radius: 44 })
     cuts.push({ at, radius: 44 })
+    policeFeat?.reportCrime('explosion', [at[0], at[1], at[2]], { scale: 1.15 })
     grass?.setShock(at, 600, 1.4)
     if (rubble && !off.has('avbd')) rubble.spawnBurst(at, 30, 96, core.ground_at(at[0], at[2]), [0.55, 0.5, 0.42], { emberHeat: 0.9, speedScale: 1.4 })
     // (whoever the sheet passed through: within a metre and a half of it, within 45 m)
@@ -5684,10 +6068,12 @@ async function main() {
     hasScope: false,
     zoomStage: 0,
     zoomFactor: 1,
+    ads: false,
     fovDeg: 70,
   }
   let lastShooterTelemetry: ShooterTelemetry = EMPTY_SHOOTER
   let manualZoomStage: ZoomStage = 0
+  let adsZoom = false
   let fallbackRifleShots = 0
   let fallbackBloomRad = 0
   let fallbackKickPitchDeg = 0
@@ -5732,6 +6118,7 @@ async function main() {
 
     if (!active) {
       manualZoomStage = 0
+      adsZoom = false
       me.weaponSpeed = null
       const targetFactor = 1
       shooterZoomBlend = reduce ? targetFactor : shooterZoomBlend + (targetFactor - shooterZoomBlend) * (1 - Math.exp(-dt / 0.04))
@@ -5771,12 +6158,16 @@ async function main() {
     }
 
     const hasScope = ext?.hasScope ?? weaponHasScope(ext?.weaponId ?? toolName)
-    const zoomStage: ZoomStage = ext?.zoomStage === 2 ? 2 : ext?.zoomStage === 1 ? 1 : ext?.zoomStage === 0 ? 0 : manualZoomStage
-    const zoomFactor = scopeZoomFactor(zoomStage)
+    if (hasScope || ext?.reloading) adsZoom = false
+    const zoomStage: ZoomStage = hasScope
+      ? (ext?.zoomStage === 2 ? 2 : ext?.zoomStage === 1 ? 1 : ext?.zoomStage === 0 ? 0 : manualZoomStage)
+      : 0
+    const zoomFactor = hasScope ? scopeZoomFactor(zoomStage) : (adsZoom ? ADS_ZOOM_FACTOR : 1)
+    const ads = hasScope ? zoomStage > 0 : adsZoom
     shooterZoomBlend = reduce ? zoomFactor : shooterZoomBlend + (zoomFactor - shooterZoomBlend) * (1 - Math.exp(-dt / 0.035))
     if (Math.abs(shooterZoomBlend - zoomFactor) < 1e-3) shooterZoomBlend = zoomFactor
     const scopedFov = scopeZoomFovDeg(baseFov, zoomFactor)
-    controls.setZoomFov?.(zoomStage > 0 ? scopedFov : null, baseFov)
+    controls.setZoomFov?.(zoomFactor > 1 ? scopedFov : null, baseFov)
 
     lastShooterTelemetry = {
       weaponName: ext?.weaponName ?? toolName,
@@ -5797,6 +6188,7 @@ async function main() {
       hasScope,
       zoomStage,
       zoomFactor,
+      ads,
       fovDeg: scopeZoomFovDeg(baseFov, shooterZoomBlend),
     }
     playedHud?.setShooter(lastShooterTelemetry)
@@ -5873,6 +6265,7 @@ async function main() {
     fx.seam.glow = 0; fx.rings.age = 0; fx.shock.power = 0; fx.hole.power = 0
     cleave?.postFx(fx)
     rewind?.postFx(fx)
+    policeFeat?.postFx(fx)
     const nowSec = performance.now() / 1000, reduced = reducedMotion?.matches ?? false
     inkGate.gateRewind(fx, nowSec, reduced)
     if (lastBlast) inkGate.applyBlast(fx, lastBlast, reduced)
@@ -5951,10 +6344,15 @@ async function main() {
     pointerUp: () => { const v = view(); combat?.primary(v.eye, baseAimForward(), false); return true },
     rightClick: () => {
       const v = view()
-      combat?.secondary(v.eye, baseAimForward())
       const combatTel = combat?.telemetry()
-      if (combatTel?.zoomStage === undefined && weaponHasScope(tools[tool]?.name)) {
-        manualZoomStage = ((manualZoomStage + 1) % 3) as ZoomStage
+      const hasScope = combatTel?.hasScope ?? weaponHasScope(tools[tool]?.name)
+      combat?.secondary(v.eye, baseAimForward())
+      if (hasScope) {
+        if (combatTel?.zoomStage === undefined) {
+          manualZoomStage = ((manualZoomStage + 1) % 3) as ZoomStage
+        }
+      } else if (isShooterWeaponName(tools[tool]?.name)) {
+        adsZoom = !adsZoom
       }
       return true
     },
@@ -5973,6 +6371,7 @@ async function main() {
   const pickTool = (i: number) => {
     tool = i; bar.picked(i)
     manualZoomStage = 0
+    adsZoom = false
     const name = tools[i]?.name ?? ''
     // The Cleave's gesture is the picture's while it is in hand; put away, whatever was begun comes to nothing.
     if (name === 'Cleave' && cleave) { putCleaveAway ??= controls.push(cleave.mode()) } else { cleave?.cancel(); putCleaveAway?.(); putCleaveAway = null }
@@ -5988,7 +6387,7 @@ async function main() {
   own.keys.set('KeyF', () => void ignite())
   // Time (#226): T with nothing in the hands to throw (hands.ts has it then). Tapped it stops, held it winds back.
   own.keys.set('KeyT', () => { timeKey = true })
-  own.use = () => { const { name, use } = tools[tool]; void Promise.resolve(use()).then((hit) => { telemetry?.event('tool', { name, ...(hit && typeof hit === 'object' ? { at: (hit as { at?: number[] }).at, material: (hit as { material?: number }).material } : {}) }); ears?.used(name, hit as Parameters<NonNullable<typeof ears>['used']>[1]) }); return true }
+  own.use = () => { const entry = tools[tool]; if (!entry) return false; const { name, use } = entry; void Promise.resolve(use()).then((hit) => { telemetry?.event('tool', { name, ...(hit && typeof hit === 'object' ? { at: (hit as { at?: number[] }).at, material: (hit as { material?: number }).material } : {}) }); ears?.used(name, hit as Parameters<NonNullable<typeof ears>['used']>[1]) }); return true }
 
   /** What is ahead when the head is turned a little (radians right and up) from where it looks: for the checks. */
   const pick = async (right = 0, up = 0, plain = false) => {
@@ -6287,7 +6686,7 @@ async function main() {
     /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */
     get pinned() { return fixed || pacing.governor.pinned },
   }
-  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, alive, stunts: stuntHud, car, fineCar, me, tempo, shots: streaks, wheels: carWheels, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, burst, steps, stepsBy, marchShot, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; pacing.governor.pin(v) }, /** The dynamic resolution governor (res-governor.ts): role, scale, shed quality steps, its cost model. */ get governor() { const g = pacing.governor; return { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, lateShare: g.lateShare, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range } }, graphics: engineGraphics, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { setUpscaleMode(v ? 'tsr' : 'off', false) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v, false) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, upscaler: { get modes() { return UPSCALE_MODES }, get presets() { return UPSCALE_PRESETS }, get mode() { return upscaleMode }, set mode(m: UpscaleMode) { setUpscaleMode(m) }, get preset() { return currentUpscalePreset() }, set preset(p: UpscalePreset | 'custom') { if (p !== 'custom') setUpscalePreset(p) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v) }, get phaseCount() { const rw = taaPass?.stats().renderSize[0] || Math.max(1, Math.round(canvas.width * scale)); return jitterPhaseCount(rw, canvas.width) }, get ms() { return taaMs }, reset: resetTaa, stats: () => taaPass?.stats() ?? null }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && hasCompute; if (clusterLightsEnabled && !march.localLights.clustered) ensureClusterLights() }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v; if (dynShadowsEnabled && !dynShadows) ensureDynShadows() }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && hasCompute; if (skyLutEnabled && !skyLut) ensureSkyLut() }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, envProbe: { stats: () => march.envProbeStats, invalidate: () => march.invalidateEnvProbe(), setSize: (size: number) => setEnvProbeSize(size) }, setEnvProbeSize, /** `legacy` (six analytic dents) or `field` (the 10 cm crash field, #584). */ setCrashMode, /** Draw hero exteriors with their per-pixel paint/trim mask or without it (#584). */ setSurfaceMask: applyHeroSurfaceMask, /** Pins the patrol's strobes to a 4-bit mask (bits 0-1 red, 2-3 blue) or, with null, frees them to the clock; returns the mask in force (#584). */ setLampPhases: (mask: number | null) => (lampPhaseOverride = mask === null ? null : mask & 15), /** The camera a capture was taken with, and the screen it was taken on (#584): the eye, its angles, the lens and the viewport, pixel ratio and canvas that must not change a shot. */ shotCamera: () => ({ x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, pitch: pose.pitch, tilt: pose.tilt ? [...pose.tilt] : null, fov, driveFov, lampPhases: lampPhaseOverride, viewport: [innerWidth, innerHeight], dpr: devicePixelRatio || 1, canvas: [canvas.width, canvas.height] }), crash: { get settings() { return crashSettings() }, status: crashFieldStatus }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && hasCompute; if (volCloudsEnabled && !volClouds) ensureVolClouds(); resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && hasCompute; if (froxelFogEnabled && !froxelFog) ensureFroxelFog(); resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : (activeFeatures.gi && !activeFeatures.fastShade) }, set enabled(v: boolean) { giOverride = !!v; if (v && !giPass && hasCompute) ensureGiPass(); resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : (activeFeatures.gi && !activeFeatures.fastShade && budgetTier !== 'xr') }, set enabled(v: boolean) { restirOverride = !!v; if (v && !restirPass && hasCompute) ensureRestirPass(); resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
+  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, alive, stunts: stuntHud, car, fineCar, me, tempo, shots: streaks, wheels: carWheels, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, burst, steps, stepsBy, marchShot, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool]?.name ?? 'Holstered' }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; pacing.governor.pin(v) }, /** The dynamic resolution governor (res-governor.ts): role, scale, shed quality steps, its cost model. */ get governor() { const g = pacing.governor; return { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, lateShare: g.lateShare, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range } }, graphics: engineGraphics, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { setUpscaleMode(v ? 'tsr' : 'off', false) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v, false) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, upscaler: { get modes() { return UPSCALE_MODES }, get presets() { return UPSCALE_PRESETS }, get mode() { return upscaleMode }, set mode(m: UpscaleMode) { setUpscaleMode(m) }, get preset() { return currentUpscalePreset() }, set preset(p: UpscalePreset | 'custom') { if (p !== 'custom') setUpscalePreset(p) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v) }, get phaseCount() { const rw = taaPass?.stats().renderSize[0] || Math.max(1, Math.round(canvas.width * scale)); return jitterPhaseCount(rw, canvas.width) }, get ms() { return taaMs }, reset: resetTaa, stats: () => taaPass?.stats() ?? null }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && hasCompute; if (clusterLightsEnabled && !march.localLights.clustered) ensureClusterLights() }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v; if (dynShadowsEnabled && !dynShadows) ensureDynShadows() }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && hasCompute; if (skyLutEnabled && !skyLut) ensureSkyLut() }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, envProbe: { stats: () => march.envProbeStats, invalidate: () => march.invalidateEnvProbe(), setSize: (size: number) => setEnvProbeSize(size) }, setEnvProbeSize, /** `legacy` (six analytic dents) or `field` (the 10 cm crash field, #584). */ setCrashMode, /** Draw hero exteriors with their per-pixel paint/trim mask or without it (#584). */ setSurfaceMask: applyHeroSurfaceMask, /** Pins the patrol's strobes to a 4-bit mask (bits 0-1 red, 2-3 blue) or, with null, frees them to the clock; returns the mask in force (#584). */ setLampPhases: (mask: number | null) => (lampPhaseOverride = mask === null ? null : mask & 15), /** The camera a capture was taken with, and the screen it was taken on (#584): the eye, its angles, the lens and the viewport, pixel ratio and canvas that must not change a shot. */ shotCamera: () => ({ x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw, pitch: pose.pitch, tilt: pose.tilt ? [...pose.tilt] : null, fov, driveFov, lampPhases: lampPhaseOverride, viewport: [innerWidth, innerHeight], dpr: devicePixelRatio || 1, canvas: [canvas.width, canvas.height] }), crash: { get settings() { return crashSettings() }, status: crashFieldStatus }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && hasCompute; if (volCloudsEnabled && !volClouds) ensureVolClouds(); resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && hasCompute; if (froxelFogEnabled && !froxelFog) ensureFroxelFog(); resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : (activeFeatures.gi && !activeFeatures.fastShade) }, set enabled(v: boolean) { giOverride = !!v; if (v && !giPass && hasCompute) ensureGiPass(); resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : (activeFeatures.gi && !activeFeatures.fastShade && budgetTier !== 'xr') }, set enabled(v: boolean) { restirOverride = !!v; if (v && !restirPass && hasCompute) ensureRestirPass(); resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'ears', { get: () => ears })
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'pillars', { get: () => pillars, configurable: true, enumerable: true })
   Object.assign((globalThis as unknown as { engine: object }).engine, {
@@ -6311,6 +6710,7 @@ async function main() {
     const mod = await compileCore(url)
     const next = await open<Core>(url, { module: mod })
     inner = next
+    for (let i = 0; i < rebindCore.length; i++) rebindCore[i]()
     dropped(prev)
     useFineCore(inner)
     applyMainBudget()
@@ -6747,6 +7147,15 @@ async function main() {
           smoke.glint(info.at, 4 + info.force * 6)
           ears?.carCrash(info.at, info.force, info.speed)
           window.dispatchEvent(new CustomEvent('voxelwright:crash', { detail: info }))
+          if (info.ridden && info.force >= 0.22) {
+            if (info.emergency === 'police' && info.carId !== undefined) {
+              policeFeat?.onVehicleHit(info.carId, true, 'crash', [info.at[0], info.at[1], info.at[2]])
+            } else if (info.force >= 0.35) {
+              const hitCop = streetLife?.snapshot(info.at[0], info.at[2], 70).find((c) => c.emergency === 'police')
+              if (hitCop) policeFeat?.onVehicleHit(hitCop.id, true, 'crash', [info.at[0], info.at[1], info.at[2]])
+              else policeFeat?.reportCrime('reckless_crash', [info.at[0], info.at[1], info.at[2]])
+            }
+          }
         },
         onHorn: (info) => {
           ears?.trafficHorn(info.at, info.annoyed)
@@ -6766,9 +7175,10 @@ async function main() {
       if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((view) => life.folk(view, soloSimTime), true))
     }).catch((e: unknown) => { console.warn('street life init failed:', e) })
   }
+  let neighborhoodReady: Promise<void> = Promise.resolve()
   if (BAY_ON && !far && query.get('neighborhood') !== '0' && !globalThis.VW_LANDING) {
     // (after the near picture, #412: places.json is not part of the first view's load, as bay.ts fetches it lazily)
-    void afterNearPaint.then(() => import('./neighborhood.ts')).then(({ createNeighborhood }) => createNeighborhood({
+    neighborhoodReady = (arrivalAsked ? nearPicture : afterNearPaint).then(() => import('./neighborhood.ts')).then(({ createNeighborhood }) => createNeighborhood({
       device, format: gpu.sceneFormat, pieces: falling, land: core,
       hour: () => hour ?? 11, rain: () => march.rain, clock: () => folkClock.now(), shocks,
       load: placesData,
@@ -6813,8 +7223,10 @@ async function main() {
       return b
     }).catch((e: unknown) => { console.warn(`no billboards: ${e instanceof Error ? e.message : String(e)}`); return null })
   }
+  // On `arrivalAsked`, defer Ina Coolbrith Park billboards past `afterDissolve` so their shader/screen loads never
+  // compete with `map.bin` and the 3D arrival drop.
   const boardsPromise: Promise<Signboards | null> = boardsWanted
-    ? (boardsEdit ? loadSignboards() : afterNearPaint.then(loadSignboards))
+    ? (boardsEdit ? loadSignboards() : (arrivalAsked ? afterDissolve : afterNearPaint).then(loadSignboards))
     : Promise.resolve(null)
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'boards', { get: () => signboards, configurable: true, enumerable: true })
   Object.assign((globalThis as unknown as { engine: object }).engine, { first })
@@ -6897,7 +7309,7 @@ async function main() {
         releaseResetInput ??= controls.push({ name: 'resetting', solid: true, key: (code) => { if (code === 'Backspace') { void reset(); return true } return true } })
         for (const piece of moving.values()) piece.destroy()
         for (const l of lying) l.piece.destroy()
-        moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0; shotFolkSeeds.clear(); lastPoliceRadioClock = -100
+        moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0; shotFolkSeeds.clear()
         heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0)
         for (const e of world.swap([])) spoiled.push({ box: e.box })
         farModel.forget()
@@ -7023,7 +7435,50 @@ async function main() {
       way?.disarm()
       said.open()
     })
-    if (!boardsWanted) noWayIn()
+    if (!boardsWanted && !arrivalAsked) noWayIn()
+    // Launch the entry/arrival controller immediately once Tier 2 is ready — never gated behind `boardsPromise`
+    // (billboards are unused by `entry.ts`) or `realm-ui.ts`, so `voxels.world` drops straight onto the 3D map.
+    if (first && !first.engaged && !globalThis.VW_LANDING && (arrivalAsked || boardsWanted)) {
+      void Promise.all([import('./entry.ts'), lists(), ensureMapSystem(), neighborhoodReady]).then(([{ createEntry }, within, readyMap]) => {
+        let sharedWarmed = false
+        entryCtrl = createEntry({
+          first, input: controls, canvas, pose, view, me,
+          get ui() { return realmUiRef },
+          home: firstEye, alight: () => { if (alive.riding) alive.mount(null) }, jumped,
+          fov: () => fov, setFov: (v) => { fov = v },
+          feet: (x, z) => core.feet_at(x, z),
+          // Round the destination: this page's own core and the mover hold it, and the finest tiles the makers of sectors
+          // will want there are fetched ahead of them (as far out as the boxes of cells up to 80 cm reach: bay.ts `need`).
+          near: (x, z) => { mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never); return Promise.all([nearMain(inner, x, z), warm(x, z, (grid[0] * SIDE * 8) / 2 + 96)]).then(([had]) => had) },
+          focus: (at) => { ahead = at }, whole: () => world.stats.wanted === 0 && world.stats.stale === 0 && farModel.whole,
+          shot: (by) => { shot = by }, watch: (each) => { watchers.add(each); return () => void watchers.delete(each) },
+          hush: () => { deaf = true },
+          map: readyMap,
+          ensureMap,
+          leaveFar: () => farModel.left(),
+          prewarmShared: () => {
+            if (sharedWarmed) return
+            sharedWarmed = true
+            farModel.left()
+            if (BAY_ON && !marksAsked) markRoads(4)
+            streetLife?.prewarm()
+            carSummon.prewarm()
+          },
+          prewarmSpot: (xM, zM) => {
+            streetLife?.warmAt(Math.round(xM * M), Math.round(zM * M))
+          },
+          ground: { within, feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)), kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) },
+          terrainAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
+          hold: (x, z) => { mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never); return STREAM ? underfoot(inner, x, z) : Promise.resolve(true) },
+          day: () => march.day,
+        })
+        way = entryCtrl.explore
+        Object.assign((globalThis as unknown as { engine: object }).engine, { explore: way, entry: entryCtrl })
+        if (meant) void way.go()
+        else if (askedAct) { askedAct = false; way.act() }
+        else if (arrivalAsked) { loading.progress(0.92); arriveHome(entryCtrl, within) }
+      }).catch((e) => { console.error('entry init failed:', e); finishLoading(); unveil?.(); noWayIn() })
+    }
     // Load realm-ui.ts, play-hud.ts (and the Voxelmorphism kit CSS/JS they adopt) right after `nearPicture` so the
     // loader reveals the city immediately without pulling ~155 KB JS + 157 KB kit ahead of the first picture.
     const windowEffectSetting = { modes: WINDOW_EFFECTS, get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m) }
@@ -7032,7 +7487,15 @@ async function main() {
       import('./realm-ui.ts'),
       import('./play-hud.ts'),
     ])).then(([{ realmControls }, { playHud }]) => {
-      const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, engineSound: engineSoundSetting, report: () => void ensureTelemetry().then(() => feedback?.open()), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), onShooterPrefs: (p) => { combatHitmarkers = p.combatHitmarkers; playedHud?.setHitmarkers(p.combatHitmarkers) }, onExperimentalTools: (enabled) => { experimentalTools = enabled; playedHud?.setExperimental(enabled); if (!enabled) { if (staff.held) staff.held = false; if (EXPERIMENTAL_NAMES.has(tools[tool]?.name ?? '')) pickTool(0) } }, say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
+      const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, engineSound: engineSoundSetting, report: () => void ensureTelemetry().then(() => feedback?.open()), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => {
+  telemetry?.event(open ? 'settings_opened' : 'settings_closed')
+  if (!open && settingsApplying && !settingsNoticeClear) {
+    settingsNoticeClear = over.notice('Applying graphics settings, please wait…', 15_000)
+  } else if (open && settingsNoticeClear) {
+    settingsNoticeClear()
+    settingsNoticeClear = undefined
+  }
+}, onShooterPrefs: (p) => { combatHitmarkers = p.combatHitmarkers; playedHud?.setHitmarkers(p.combatHitmarkers) }, onExperimentalTools: (enabled) => { experimentalTools = enabled; playedHud?.setExperimental(enabled); if (!enabled) { if (staff.held) staff.held = false; if (EXPERIMENTAL_NAMES.has(tools[tool]?.name ?? '')) pickTool(0) } }, say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
         ...(!globalThis.VW_LANDING ? {
           onLookTheme: (theme: LookThemeId) => {
             if (pillars) pillars.realmLookOptions.onLookTheme?.(theme)
@@ -7064,54 +7527,21 @@ async function main() {
         ...(MASTER && !joined ? { servers: () => { if (agreed('list')) void import('./lobbies.ts').then((l) => l.open({ master: MASTER!, hud: over, input: controls, door: null })) } } : {}) })
       realmUiRef = realmUi
       first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
-      if (joined || directLL || deliveryAsked || introAsked) realmUi.fold(true)
+      if (joined || directLL || deliveryAsked || introAsked || entryCtrl?.state === 'going' || entryCtrl?.state === 'in') realmUi.fold(true)
+      entryCtrl?.syncUi()
       const played = playHud({ ui: realmUi, me, input: controls, project, fine: 1, tools: tools.map((t) => t.name), tool: () => tool, pickTool, watch: (each) => void watchers.add(each), engaged: () => first?.engaged ?? true, wand: staff, vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null, experimental: experimentalTools })
       playedHud = played
       played.setHitmarkers(combatHitmarkers)
       // The kept sky, once the park is shown: the loader clears onto the day it was pictured in, and the clock goes on from there.
       realmUi.modes?.start()
-      void boardsPromise.then((sb) => {
-        const leads = sb?.records.find((b) => b.does === 'explore')
-        if (!leads) { noWayIn(); return }
-        if (first && sb && !first.engaged && !globalThis.VW_LANDING) void Promise.all([import('./entry.ts'), lists(), ensureMapSystem()]).then(([{ createEntry }, within, readyMap]) => {
-          let sharedWarmed = false
-          entryCtrl = createEntry({
-            board: leads, boards: sb, first, input: controls, canvas, pose, view, me, ui: realmUi, home: firstEye, alight: () => { if (alive.riding) alive.mount(null) }, jumped,
-            fov: () => fov, setFov: (v) => { fov = v },
-            feet: (x, z) => core.feet_at(x, z),
-            // Round the destination: this page's own core and the mover hold it, and the finest tiles the makers of sectors
-            // will want there are fetched ahead of them (as far out as the boxes of cells up to 80 cm reach: bay.ts `need`).
-            near: (x, z) => { mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never); return Promise.all([nearMain(inner, x, z), warm(x, z, (grid[0] * SIDE * 8) / 2 + 96)]).then(([had]) => had) },
-            focus: (at) => { ahead = at }, whole: () => world.stats.wanted === 0 && world.stats.stale === 0 && farModel.whole,
-            shot: (by) => { shot = by }, watch: (each) => { watchers.add(each); return () => void watchers.delete(each) },
-            hush: () => { deaf = true },
-            map: readyMap,
-            ensureMap,
-            leaveFar: () => farModel.left(),
-            prewarmShared: () => {
-              if (sharedWarmed) return
-              sharedWarmed = true
-              farModel.left()
-              if (BAY_ON && !marksAsked) markRoads(4)
-              streetLife?.prewarm()
-              carSummon.prewarm()
-            },
-            prewarmSpot: (xM, zM) => {
-              streetLife?.warmAt(Math.round(xM * M), Math.round(zM * M))
-            },
-            ground: { within, feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)), kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) },
-            terrainAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
-            hold: (x, z) => { mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never); return STREAM ? underfoot(inner, x, z) : Promise.resolve(true) },
-            day: () => march.day,
-          })
-          way = entryCtrl.explore
-          Object.assign((globalThis as unknown as { engine: object }).engine, { explore: way, entry: entryCtrl })
-          if (meant) void way.go()
-          else if (askedAct) { askedAct = false; way.act() }
-          else if (arrivalAsked) arriveHome(entryCtrl, within)
-        }).catch((e) => { console.error('entry init failed:', e); unveil?.(); noWayIn() })
-      })
+      if (!arrivalAsked) {
+        void boardsPromise.then((sb) => {
+          const leads = sb?.records.find((b) => b.does === 'explore')
+          if (!leads) noWayIn()
+        })
+      }
       void import('./eggs.ts').then(({ eggs }) => {
+        if (lost) return
         let savedScale: { scale: number; pinned: boolean } | null = null
         Object.assign((globalThis as unknown as { engine: object }).engine, { signs, eggs: said = eggs({
           device, march, controls, makes: makesHere, sky: realmUi.sky, ui: realmUi.root, hour: () => hour, setHour, ownLight, view, pose, signs,
@@ -7142,8 +7572,8 @@ async function main() {
             else if (!on && hushed) { voice.out.connect(hushed.destination); hushed = null }
           },
         }) })
-      })
-    }).catch((e: unknown) => { console.warn('realm UI init failed:', e); unveil?.(); noWayIn() })
+      }).catch((e: unknown) => { console.warn('eggs init failed:', e) })
+      }).catch((e: unknown) => { console.warn('realm UI init failed:', e); if (!arrivalAsked) noWayIn() })
   }
   // Small Magic (#226) and the live tools (#166), for the checks and the Studio: each null until it is made.
   const shooterApi = {
@@ -7163,6 +7593,8 @@ async function main() {
     get telemetry() { return lastShooterTelemetry },
     get zoomStage() { return lastShooterTelemetry.zoomStage },
     setZoomStage(stage: ZoomStage) { manualZoomStage = stage === 2 ? 2 : stage === 1 ? 1 : 0 },
+    get ads() { return Boolean(lastShooterTelemetry.ads || lastShooterTelemetry.zoomStage > 0) },
+    setAds(on: boolean) { adsZoom = Boolean(on) },
     get viewkickRad() { return [recoilKickRad[0], recoilKickRad[1]] as const },
     get hitmarkers() { return combatHitmarkers },
     setHitmarkers(on: boolean) {
@@ -7276,7 +7708,7 @@ async function main() {
       moving: () => !me.on || !!alive.riding || (me.feet?.speed ?? 0) > 3,
       watch: (each) => { watchers.add(each); return () => void watchers.delete(each) },
       drop: () => { const v = view(); ears?.voice.play(DROP_SOUND, { at: v.eye, force: 0.6, size: 1, reach: 40, travels: false }) },
-      shown: () => unveil?.(),
+      shown: () => { finishLoading(); unveil?.() },
       pointOut: () => {
         const car = carSummon.car, k = car ? carKindOf(car) : null
         // (In the colour it wears: a garage's respray, by its swatch's name, over the colour it was made in, #752.)
@@ -7346,7 +7778,8 @@ async function main() {
     import('./features/delivery.ts'),
     garagesWanted ? import('./garages.ts') : Promise.resolve(null),
     garagesWanted && !far ? import('./features/garages.ts') : Promise.resolve(null),
-  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, garagesMod, garagesFeatMod]) => {
+    !far && BAY_ON && lively && query.get('police') !== '0' ? import('./features/police.ts') : Promise.resolve(null),
+  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, garagesMod, garagesFeatMod, policeFeatMod]) => {
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
       garagesOpen = garagesMod.openGarages()
@@ -7479,7 +7912,7 @@ async function main() {
           return thing
         },
         paint: (t) => { const k = carKindOf(t); return k.from === 'other' ? null : k.respray ?? null },
-        done: () => telemetry?.event('garage'),
+        done: () => { telemetry?.event('garage'); policeFeat?.onGarageRespray() },
         phase: (phase) => telemetry?.event('garage_phase', { phase }),
         shot: (by) => { shot = by },
         eye: () => ({ at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch }),
@@ -7499,6 +7932,116 @@ async function main() {
       resetting.add(() => g.reset())
       if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((_view, seconds) => g.folk(seconds)))
     }
+    if (policeFeatMod && !far && BAY_ON && lively) {
+      const p = features.registerAndStart(policeFeatMod.policeFeature, {
+        mount: over.panel('police'),
+        street: () => streetLife,
+        groundAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
+        hasLos: (from, to) => {
+          const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2]
+          const dist = Math.hypot(dx, dy, dz)
+          if (dist < 2) return true
+          const hit = traceWorldRay(from, [dx / dist, dy / dist, dz / dist], dist - 2, {
+            worldKind: (x, y, z) => core.world_kind(x, y, z),
+          })
+          return hit === null
+        },
+        player: () => {
+          const r = alive.riding, f = me.feet
+          if (r && r.alive) {
+            const w = alive.where(r)
+            const k = carKindOf(r)
+            const paintTag = k.from === 'other' ? '' : (k.respray?.colour ?? '')
+            if (w) {
+              return {
+                x: w.at[0], y: w.at[1], z: w.at[2],
+                yaw: Math.atan2(w.front[0], -w.front[2]),
+                speed: ((alive.telemetry?.kmh ?? 0) / 3.6) * M,
+                driving: true,
+                vehicleKey: `${r.id}:${paintTag}`,
+                indoors: false,
+              }
+            }
+          }
+          const indoors = Boolean(interiorSys?.active || (f && walkInSys?.containsCellXZ(Math.round(f.at[0]), Math.round(f.at[2]))))
+          if (f) {
+            return {
+              x: f.at[0], y: f.at[1], z: f.at[2],
+              yaw: f.yaw, speed: me.moveSpeed, driving: false, vehicleKey: null, indoors,
+            }
+          }
+          return {
+            x: pose.x * M, y: pose.y * M, z: pose.z * M,
+            yaw: pose.yaw, speed: 0, driving: false, vehicleKey: null, indoors,
+          }
+        },
+        suspended: () => {
+          const introSt = (globalThis as unknown as { engine?: { intro?: { state?: string } } }).engine?.intro?.state
+          return Boolean(
+            far ||
+            podiumActive ||
+            (first && !first.engaged) ||
+            (racing && racing.state !== 'idle') ||
+            introSt === 'pursuit' ||
+            introSt === 'chase'
+          )
+        },
+        civiliansNear: (at, radius) => {
+          let count = 0
+          for (const person of folkSeen.values()) {
+            if (person.own || isPoliceSeed(person.seed) || shotFolkSeeds.has(person.seed) || limp.has(person.seed)) continue
+            if (Math.hypot(person.at[0] - at[0], person.at[2] - at[2]) <= radius) count++
+          }
+          if (count === 0 && streetLife) {
+            for (const c of streetLife.snapshot(at[0], at[2], radius)) {
+              if (c.kind === 'traffic' && c.emergency !== 'police') { count++; break }
+            }
+          }
+          return count
+        },
+        onOfficerShot: (shot) => {
+          smoke.glint(shot.from, 3.0)
+          combat?.addTracer(shot.from, shot.to, { speed: shot.role === 'patrol' ? 5800 : 7600 })
+          const weaponId = shot.role === 'patrol' ? 'sixSeven' : 'ak47'
+          ears?.combat.gunshot(weaponId, { at: shot.from, force: 0.72, crack: true, shell: false })
+          if (shot.hitPlayer) {
+            if (shot.inVehicle && alive.riding?.alive) {
+              const dir = unitV([shot.to[0] - shot.from[0], shot.to[1] - shot.from[1], shot.to[2] - shot.from[2]])
+              alive.hit(alive.riding, [shot.to[0], shot.to[1], shot.to[2]], [-dir[0], 0.1, -dir[2]], 22, 950)
+              debris.spark(shot.to, 6, { dir: [-dir[0], 0.25, -dir[2]], speed: 55, spread: 0.7, lasts: 0.25, size: 0.12 })
+              ears?.combat.bulletImpact('metal', { at: shot.to, dist: 15, caliber: 1 })
+            } else {
+              ears?.combat.bulletImpact('flesh', { at: shot.to, dist: 5, caliber: 1 })
+              ears?.combat.bulletCrack({ at: shot.to, force: 0.75 })
+            }
+          } else {
+            const dir = unitV([shot.to[0] - shot.from[0], shot.to[1] - shot.from[1], shot.to[2] - shot.from[2]])
+            debris.spark(shot.to, 5, { dir: [-dir[0], 0.4, -dir[2]], speed: 45, spread: 0.65, lasts: 0.24, size: 0.1 })
+            ears?.combat.bulletCrack({ at: shot.to, force: 0.55 })
+          }
+        },
+        onSiren: (info) => {
+          ears?.policeSiren(playerSiren ?? info)
+        },
+        onRelease: (kind) => {
+          if (alive.riding) alive.mount(null)
+          if (!me.on) me.walk(true)
+          const f = me.feet
+          if (f) {
+            const gx = Math.round(f.at[0]), gz = Math.round(f.at[2])
+            const gy = core.ground_at(gx, gz)
+            jumpEye({ x: gx / M, y: gy / M + 1.7, z: gz / M, yaw: f.yaw, pitch: 0 })
+          }
+          over.notice(kind === 'busted' ? 'Released by SFPD — wanted level cleared.' : 'Recovered — wanted level cleared.', 3200)
+        },
+        routeTo: (xM, zM, name) => ensureMap().then((ok) => !!ok && !!mapSys?.setDestination(xM, zM, name)),
+        notice: (text, ms) => over.notice(text, ms),
+      })
+      policeFeat = p
+      phoneOs.registerApp(p.phoneApp())
+      resetting.add(() => p.reset())
+      if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(() => p.folk(), true))
+    }
   }).catch((e: unknown) => { playFeaturesPromise = null; console.warn('play features init failed:', e) }))
   Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({
     get phone() { return phoneOs },
@@ -7506,6 +8049,7 @@ async function main() {
     get interiors() { return interiorSys },
     get walkIn() { return walkInSys },
     get garages() { return garagesFeat },
+    get police() { return policeFeat },
     carSummon,
   }))
   if (!LOCAL || deliveryAsked || introAsked) await ensurePlayFeatures()
@@ -7737,9 +8281,9 @@ async function main() {
   // Native in-game T3 Studio & Asset Workbench (#98, #630): local dev only; computed URLs keep them out of static sf/build.mjs deploys.
   const studioWanted = !podiumHost && query.get('studio') !== '0' && (query.get('studio') === '1' || /(?:^|#|&)studio=/.test(location.hash) || (!navigator.webdriver && !!document.querySelector('meta[name="vw-studio"]')))
   // Racing (features/): rubber that lasts lap after lap where the driven car slides, what the race does to the mix,
-  // and the Race Tuner (F7), each knob reaching the engine.
+  // and the Race Tuner (F9), each knob reaching the engine.
   features.start('tireRubber', { stamp: (st) => pillars?.onTireSkid(st) })
-  features.start('racingMix', { mixer: () => ears?.mixer, pursuit: () => (streetLife?.trafficAiStats().activeEmergency ?? 0) > 0 })
+  features.start('racingMix', { mixer: () => ears?.mixer, pursuit: () => (streetLife?.trafficAiStats().activeEmergency ?? 0) > 0 || Boolean(policeFeat?.active) })
   let raceTunerPromise: Promise<RaceTunerFeature> | null = null
   const ensureRaceTuner = () => (raceTunerPromise ??= import('./features/race-tuner.ts').then(({ raceTunerFeature }) => {
     const rt = features.registerAndStart(raceTunerFeature, {
@@ -7749,6 +8293,9 @@ async function main() {
         steerCurve: (v) => { alive.tune.steerCurve = v },
         chaseSpring: (v) => { alive.tune.chaseSpring = v },
         chaseFov: (v) => { alive.tune.chaseFov = v },
+        chaseDistance: (v) => { alive.tune.chaseDistance = v },
+        chaseHeight: (v) => { alive.tune.chaseHeight = v },
+        chasePitch: (v) => { alive.tune.chasePitch = v },
         // (The player's Motion blur strength at 0, off, wins over the knob.)
         motionBlur: (v) => march.setMotionBlur(pacing.motionBlur > 0 ? v : 0),
         neonIntensity: (v) => { march.neonGain = v },
@@ -7760,8 +8307,8 @@ async function main() {
     return rt
   }))
   if (!LOCAL || studioWanted) await ensureRaceTuner()
-  controls.always('F7', (e) => {
-    if (e.repeat) return true
+  controls.always('F9', (e) => {
+    if (e.repeat || studioWanted) return false
     if (raceTuner) raceTuner.toggle()
     else void ensureRaceTuner().then((rt) => rt.toggle())
     return true
@@ -7980,7 +8527,7 @@ async function main() {
           for (const t of [...alive.things]) alive.vanish(t)
           for (const piece of moving.values()) piece.destroy()
           for (const l of lying) l.piece.destroy()
-          moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; shotFolkSeeds.clear(); lastPoliceRadioClock = -100
+          moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; shotFolkSeeds.clear()
           roadTracks.clear(); carWheels.clear(); cleave?.clear(); rubble?.clear(); smoke.clear(); debris.clear(); lastBlast = null
           bodies = 0; burning = 0; running = false; flames = new Float32Array(0)
           if (moverWorker) moverWorker.postMessage({ forget: true })

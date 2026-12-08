@@ -700,11 +700,9 @@ impl Bodies {
                                     impulse
                                 };
                                 let mut dv = scale(eff_impulse, b.inv_mass);
-                                if b.live.is_none() {
-                                    let dv_len = dot(dv, dv).sqrt();
-                                    if dv_len > MAX_PROP_DV {
-                                        dv = scale(dv, MAX_PROP_DV / dv_len);
-                                    }
+                                let dv_len = dot(dv, dv).sqrt();
+                                if b.live.is_none() && dv_len > MAX_PROP_DV {
+                                    dv = scale(dv, MAX_PROP_DV / dv_len);
                                 }
                                 let r = sub(hit_pos, b.pos);
                                 let mut dspin = b.turn_resist(cross(r, eff_impulse));
@@ -717,8 +715,14 @@ impl Bodies {
                                 b.vel = add(b.vel, dv);
                                 b.spin = add(b.spin, dspin);
                                 b.still = 0.0;
-                                if let Some(live) = &mut b.live {
-                                    if live.rides() { live.impact_cool = live.impact_cool.max(0.45); }
+                                // Only heavy anti-materiel / shaped-charge hits (>= 90 kg*cells/s & >= 5 kJ)
+                                // or hits imparting a real velocity jolt (>= 0.5 cells/s) disarm vehicle assists.
+                                let imp_mag = dot(eff_impulse, eff_impulse).sqrt();
+                                let heavy_ballistic = (imp_mag >= 90.0 && energy >= 5_000.0) || dv_len >= 0.5;
+                                if heavy_ballistic {
+                                    if let Some(live) = &mut b.live {
+                                        if live.rides() { live.impact_cool = live.impact_cool.max(0.45); }
+                                    }
                                 }
                             }
                         }

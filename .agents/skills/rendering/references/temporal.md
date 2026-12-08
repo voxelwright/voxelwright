@@ -44,21 +44,25 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
   clamp"; clipped colours "don't collect in box corners like clamping does". Pedersen clips "towards aabb center",
   stricter at speed ("higher velocity ⇒ closer to center texel").
 - Variance clip (Salvi 2016): a box of mean ± γσ. "We typically use gamma = 1"; "Larger gammas produced more
-  temporally stable results at the cost of increased ghosting". Ours scales γ dynamically from `1.28` (`1.48` when
-  luma-locked) down to `0.78` in motion, tightens under high `surfaceAux` albedo variance or `surfReactive`, drops to
-  `0.30` on depth/plane disocclusion, and pads bounds by `clipEps = vec3f(5e-4, 1.5e-3, 1.5e-3)` so `rgba16float`
-  quantization on collinear neutral hues cannot collapse `clipTowardMu` `t -> 0`. Under 1:1 native mode without
-  froxel fog, `taa.ts` accumulates demodulated irradiance (`color / max(albedo, 0.25)`) and remodulates in `cs_sharpen`.
+  temporally stable results at the cost of increased ghosting". Ours uses a rounded (3×3 + 5-tap cross) mean, stddev,
+  and AABB in both `cs_prepare` and `cs_resolve`, scales γ dynamically from `1.28` (`1.48` when luma-locked) down to
+  `0.78` in motion, tightens under high `surfaceAux` albedo variance or `surfReactive`, drops to `0.30` on depth/plane
+  disocclusion, and pads bounds by `clipEps = vec3f(5e-4, 1.5e-3, 1.5e-3)` so `rgba16float` quantization on collinear
+  neutral hues cannot collapse `clipTowardMu` `t -> 0`. Under 1:1 native mode, `main.ts` defers `froxelFog.apply` onto
+  TSR's post-remodulate output (`sharpView`) so `taa.ts` accumulates clean demodulated irradiance (`color / max(albedo, 0.25)`)
+  even when volumetric froxel fog is active.
 - Tone-mapped weights. Karis weights samples by `1 / (1 + luma)`; it "Maintains chroma" and, applied before post,
   gives "No more flickering bloom". Ours resolves in that space.
 - Work per render texel once, not per output pixel (#704). The resolve's inputs are render-size, so every output
   pixel that lands on a texel re-reads it: 4 times at scale 0.5, 8 at 0.35. `taa.ts` `cs_prepare` runs a `10×10`
   workgroup-shared tile once per render texel and writes two `rgba32uint` render-size textures (`taa-prepared`:
-  Karis colour f16, 16-bit log depth, face, plane tag, reactive weight and albedo; `taa-prep-stat`: 3×3 YCoCg
-  moments, 5-bit Chebyshev AABB ratios, closest-depth dilated velocity, depth/albedo span and bypass flag).
-  `cs_accumulate` then does an unrolled 2×2 sub-pixel gather and a single stat load per output pixel instead of
-  repeating the 9-tap neighborhood loop. Anything new the resolve reads per tap belongs in `cs_prepare`, not in
-  `cs_accumulate`. `?tsr=legacy` keeps the single pass to compare.
+  Karis colour f16, 16-bit log depth, face, plane tag, reactive weight and albedo; `taa-prep-stat`: rounded 3×3 + cross
+  YCoCg moments, 5-bit Chebyshev AABB ratios, closest-depth dilated velocity, depth/albedo span and bypass flag).
+  `cs_accumulate` then does an unrolled 2×2 scale-adaptive sub-pixel gather (`exp(-5.5 d²)` at 1:1 native, `exp(-4.2 d²)`
+  upscaled), separates valid smooth camera motion from disocclusion/clip invalidation so Quality/Balanced/Performance
+  preserve sub-pixel detail in motion, and falls back to 12-tap Silhouette-Guided EASU on bypass overlays, resets, and
+  strong disocclusions while upscaling. `cs_sharpen` applies scale-aware perceptual FSR RCAS. Anything new the resolve
+  reads per tap belongs in `cs_prepare`, not in `cs_accumulate`. `?tsr=legacy` keeps the single pass to compare.
 - "Temporal AA is a firewall" (Karis): G-buffer, lighting and translucency come before it; bloom, depth of field
   and post come after, on an already stable image. Bloom scratch (`glow.ts` `bloomSize`/`bloomAllocSize`) still
   sizes to the render resolution rather than the upscaled output canvas so bloom cost and VRAM shrink with dynamic

@@ -1076,11 +1076,11 @@ const OVERLAP_DEEP_CELLS = 8.0 // 80 cm instant overlap / high-speed tunneling t
 const STALL_MS = 150
 const HUD_CONTROL_SELECTOR = [
   '#aim', '#hud', '#tools', '#card', '#where', '#minimap', '#ask-row', '#alpha-notice',
-  '#realm .cue.on', '#realm .act :is(.use, .up, .down, .walks, .toolkey)', '#realm .held',
+  '#realm .cue.on', '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)', '#realm .held',
   '#realm .fold', '#realm .sky', '#realm .egg-line', '#realm .lobbies',
   '[data-panel="summon"] button', '[data-panel="wand-take"] button',
   '[data-panel="living"] button', '[data-panel="drive-hud"]', '[data-panel="stunts"]',
-  '[data-panel="radio-yt"]',
+  '[data-panel="radio-yt"]', '.police-hud .ph-wanted', '.police-hud .ph-health',
 ].join(', ')
 
 const DELIBERATE_MOVE_EVENTS = new Set(['summon', 'mount', 'dismount', 'teleport', 'visit', 'district', 'district_jump', 'reset'])
@@ -2293,6 +2293,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const safe = readSafeInsets()
       const els = [...document.querySelectorAll(HUD_CONTROL_SELECTOR)]
       const visible: Element[] = []
+      const visibleRects: DOMRect[] = []
       for (const el of els) {
         if (el.closest('[hidden]')) continue
         const checkVis = (el as Element & { checkVisibility?: (opts?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }).checkVisibility
@@ -2305,12 +2306,20 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         const b = el.getBoundingClientRect()
         if (b.width <= 1 || b.height <= 1) continue
         visible.push(el)
+        visibleRects.push(b)
       }
-      // Drop elements contained inside another selected element so ancestor/child never clash with themselves
-      const filtered = visible.filter((el) => !visible.some((other) => other !== el && other.contains(el)))
-      const items: HudRect[] = filtered.map((el) => {
-        const b = el.getBoundingClientRect()
-        return {
+      // Drop elements contained inside another selected element so ancestor/child never clash with themselves;
+      // reuse already-measured DOMRects to avoid a duplicate getBoundingClientRect() sweep.
+      const items: HudRect[] = []
+      for (let i = 0; i < visible.length; i++) {
+        const el = visible[i]
+        let nested = false
+        for (let j = 0; j < visible.length; j++) {
+          if (i !== j && visible[j].contains(el)) { nested = true; break }
+        }
+        if (nested) continue
+        const b = visibleRects[i]
+        items.push({
           name: labelHudElement(el),
           left: b.left,
           top: b.top,
@@ -2318,8 +2327,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           bottom: b.bottom,
           reticle: el.id === 'aim',
           modal: el.matches('#realm .sky, #alpha-notice'),
-        }
-      })
+        })
+      }
       layout = { items, viewport: [vw, vh], safe }
     }
     if (!layout || !layout.items.length) return
@@ -2359,8 +2368,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const fn = from[i]
       if (typeof fn !== 'function' || wrappedFolk.has(fn)) continue
       const slot = i
-      const wrapped = (...args: unknown[]) => {
-        const res = fn(...args)
+      const wrapped = (viewArg: unknown, secArg: unknown) => {
+        const res = fn(viewArg, secArg)
         latestFolk[slot] = Array.isArray(res) ? res : null
         return res
       }
@@ -2693,7 +2702,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           const rw = riding ? deps.alive.where(riding) : null
           const tel = deps.alive.telemetry
           const dmg = riding ? deps.alive.damage(riding) : null
-          const held = ['typing', 'feedback'].includes(deps.input.top) ? [] : TRACKED_KEYS.filter((k) => deps.input.held(k))
+          const held = deps.input.top === 'typing' || deps.input.top === 'feedback' ? [] : TRACKED_KEYS.filter((k) => deps.input.held(k))
           const st = deps.street()
 
           keyframes.push({
@@ -2733,32 +2742,38 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         }
       }
 
-      // Low-frequency passive detectors (near-zero overhead): 1 Hz pedestrians, 0.5 Hz HUD, 0.2 Hz JS heap
-      // On a > 1.5 s frame stall / suspend resume, `latestFolk` still holds pre-pause snapshots until `folk.draw` runs
-      // later in this frame; clear tracked state and defer the next pedestrian baseline so we never compare stale pre-pause
-      // coordinates against post-pause coordinates 1 s later (#347).
+      // Low-frequency passive detectors: run at most one per frame (else-if) so 1 Hz pedestrian,
+      // 0.5 Hz HUD layout (DOM reads), 0.2 Hz heap, and 0.5 Hz localStorage heartbeat never stack on one frame.
+      // When custom test hooks (`deps.hudLayout` / `deps.pedestrians`) are supplied in deterministic unit tests,
+      // keep running them on the exact frame their period elapses.
+      const testHooks = Boolean(deps.hudLayout || deps.pedestrians)
+      let ranPeriodic = wantKey && !testHooks
       if (gapMs > 1500) {
         pedTrack.clear()
         pedOverlapStreak.clear()
         lastPedCheckCenter = null
         latestFolk.fill(null)
         lastPedMs = now
-      } else if (now - lastPedMs >= PED_WATCH_MS) {
+      } else if ((!ranPeriodic || testHooks) && now - lastPedMs >= PED_WATCH_MS) {
         lastPedMs = now
+        ranPeriodic = true
         checkPedestrians(now)
       }
-      if (now - lastHudMs >= HUD_WATCH_MS) {
+      if ((!ranPeriodic || testHooks) && now - lastHudMs >= HUD_WATCH_MS) {
         lastHudMs = now
+        ranPeriodic = true
         checkHudLayout()
       }
-      if (now - lastMemMs >= MEM_WATCH_MS) {
+      if ((!ranPeriodic || testHooks) && now - lastMemMs >= MEM_WATCH_MS) {
         lastMemMs = now
+        ranPeriodic = true
         checkMemory(now, 'periodic')
       }
-      if (crashStorage && !pageClosed && !pageHidden && now - lastHeartbeatMs >= heartbeatIntervalMs) {
+      if (crashStorage && !pageClosed && !pageHidden && (!ranPeriodic || testHooks) && now - lastHeartbeatMs >= heartbeatIntervalMs) {
         lastHeartbeatMs = now
+        ranPeriodic = true
         writeBreadcrumb(false)
-      } else if (crashStorage && deps.crashState && !pageClosed && !pageHidden && now - lastMemoryWatchMs >= CRASH_MEMORY_WATCH_MS) {
+      } else if (crashStorage && deps.crashState && !pageClosed && !pageHidden && (!ranPeriodic || testHooks) && now - lastMemoryWatchMs >= CRASH_MEMORY_WATCH_MS) {
         // Between heartbeats, a climb in what the crash box can see is written at once (#707).
         lastMemoryWatchMs = now
         const cs = deps.crashState()

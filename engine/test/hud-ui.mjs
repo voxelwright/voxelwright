@@ -281,13 +281,127 @@ try {
     document.hasFocus = origHasFocus
     const stayedClosedOnBlur = panel && panel.hidden
 
-    return { openedOnUnlock, closedByKey, stayedClosedOnExit, stayedClosedOnBlur }
+    // 5. Driving a car (`mounted` uses solid: true): Escape releasing pointer lock must still open settings menu
+    const leaveMounted = window.__controls.push({ name: 'mounted', solid: true, key: () => false })
+    locked = true
+    document.dispatchEvent(new Event('pointerlockchange'))
+    locked = false
+    document.dispatchEvent(new Event('pointerlockchange'))
+    await tick()
+    const openedWhileMounted = panel && !panel.hidden
+    if (openedWhileMounted) dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }))
+    leaveMounted()
+
+    // 6. Inside an interior (`interior` uses solid: true): Escape releasing pointer lock must still open settings menu
+    const leaveInterior = window.__controls.push({ name: 'interior', solid: true, key: () => false })
+    locked = true
+    document.dispatchEvent(new Event('pointerlockchange'))
+    locked = false
+    document.dispatchEvent(new Event('pointerlockchange'))
+    await tick()
+    const openedInInterior = panel && !panel.hidden
+    if (openedInInterior) dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }))
+    leaveInterior()
+
+    // 7. Modal `every: true` mode (e.g. tool wheel / map) must NOT open settings menu on pointer unlock
+    const leaveWheel = window.__controls.push({ name: 'wheel', solid: true, every: true, key: () => true })
+    locked = true
+    document.dispatchEvent(new Event('pointerlockchange'))
+    locked = false
+    document.dispatchEvent(new Event('pointerlockchange'))
+    await tick()
+    const stayedClosedOnEvery = panel && panel.hidden
+    leaveWheel()
+
+    return { openedOnUnlock, closedByKey, stayedClosedOnExit, stayedClosedOnBlur, openedWhileMounted, openedInInterior, stayedClosedOnEvery }
   })
   check(escRes.openedOnUnlock, 'Escape releasing pointer lock immediately opens settings menu')
   check(escRes.closedByKey, 'Escape keydown closes the opened settings menu')
   check(escRes.stayedClosedOnExit, 'programmatic document.exitPointerLock() does not open settings menu')
   check(escRes.stayedClosedOnBlur, 'pointer lock release on focus loss does not open settings menu')
+  check(escRes.openedWhileMounted, 'Escape releasing pointer lock while driving (mounted solid mode) immediately opens settings menu')
+  check(escRes.openedInInterior, 'Escape releasing pointer lock inside an interior (solid mode) immediately opens settings menu')
+  check(escRes.stayedClosedOnEvery, 'pointer lock release in an every:true modal mode does not open settings menu')
+
+  // Switching Settings tabs must not rescale the console or its tab buttons based on pane content.
+  const tabSizing = await escPage.evaluate(async () => {
+    const panel = document.getElementById('realm-sky')
+    const tabs = [...document.querySelectorAll('#realm-sky .esc-tab')]
+    const openBtn = document.querySelector('#realm .fold')
+    if (panel.hidden && openBtn) openBtn.click()
+    if (panel.hidden) {
+      // Trigger open via simulated pointerlock release
+      document.dispatchEvent(new Event('pointerlockchange'))
+    }
+    const tick = () => new Promise((r) => setTimeout(r, 40))
+    await tick()
+    const samples = []
+    for (const tab of tabs) {
+      tab.click()
+      await tick()
+      const pr = panel.getBoundingClientRect()
+      const trs = tabs.map((t) => {
+        const r = t.getBoundingClientRect()
+        return { w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 }
+      })
+      samples.push({ id: tab.dataset.tab, w: Math.round(pr.width * 10) / 10, h: Math.round(pr.height * 10) / 10, tabs: trs })
+    }
+    return samples
+  })
+  const basePanel = tabSizing[0]
+  const panelStable = tabSizing.every((s) => Math.abs(s.w - basePanel.w) <= 0.5 && Math.abs(s.h - basePanel.h) <= 0.5)
+  const tabsStable = tabSizing.every((s) => s.tabs.every((t, i) => Math.abs(t.w - basePanel.tabs[i].w) <= 0.5 && Math.abs(t.h - basePanel.tabs[i].h) <= 0.5))
+  check(panelStable, `Settings console keeps constant size across tabs (${tabSizing.map((s) => `${s.id}:${s.w}x${s.h}`).join(' ')})`)
+  check(tabsStable, `Settings tab buttons keep constant size across tabs (${tabSizing.map((s) => `${s.id}:${s.tabs[0].h}px`).join(' ')})`)
+
   await escPage.close()
+
+  // Mobile portrait html.first Settings console: close button stays >=36px (un-squished) and tapping [x] or outside backdrop dismisses it.
+  const mpage = await open({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  await mpage.evaluate(async () => {
+    const { firstView } = await import('/page/first.ts')
+    const { realmControls } = await import('/page/realm-ui.ts')
+    firstView(true)
+    const ui = realmControls({
+      march: { day: 1, rain: 0, cloud: 0, fog: 0, front: 0 },
+      controls: window.__controls,
+      hour: () => 12,
+      setHour() {},
+      east: () => 0,
+      tools: ['Hammer'],
+      tool: () => 0,
+      pickTool() {},
+      reset() {},
+      watch() {},
+    })
+    ui.fold(true)
+  })
+  await mpage.locator('#realm .fold').tap()
+  await mpage.waitForTimeout(200)
+  const mOpen = await mpage.evaluate(() => {
+    const sky = document.getElementById('realm-sky')
+    const close = document.querySelector('#realm-sky .esc-close')
+    const cr = close.getBoundingClientRect()
+    const bd = document.querySelector('#realm .esc-backdrop')
+    return {
+      hidden: sky.hidden,
+      closeW: Math.round(cr.width),
+      closeH: Math.round(cr.height),
+      backdropDisplay: getComputedStyle(bd).display,
+      backdropVis: getComputedStyle(bd).visibility,
+    }
+  })
+  check(!mOpen.hidden && mOpen.closeW >= 36 && mOpen.closeH >= 36, `mobile html.first Settings close button is un-squished (${mOpen.closeW}x${mOpen.closeH} px)`)
+  check(mOpen.backdropDisplay === 'block' && mOpen.backdropVis === 'visible', `mobile html.first Settings backdrop is active (${mOpen.backdropDisplay}/${mOpen.backdropVis})`)
+  await mpage.locator('#realm-sky .esc-close').tap()
+  await mpage.waitForTimeout(150)
+  check(await mpage.evaluate(() => document.getElementById('realm-sky').hidden), 'tapping [x] closes Settings on mobile html.first')
+  await mpage.locator('#realm .fold').tap()
+  await mpage.waitForTimeout(200)
+  await mpage.touchscreen.tap(360, 420)
+  await mpage.waitForTimeout(150)
+  check(await mpage.evaluate(() => document.getElementById('realm-sky').hidden), 'tapping outside backdrop closes Settings on mobile html.first')
+  await mpage.close()
 
   // On a phone the stalled loader's card keeps its margin on the right too.
   const lphone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })).newPage()

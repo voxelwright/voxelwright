@@ -50,11 +50,11 @@ const STRIDE = 14.4
 export const chance = (seed: number, ask: number) => { let h = Math.imul(seed ^ Math.imul(ask, 0x9e3779b1), 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16; return (h >>> 0) / 4294967296 }
 const mix = (a: number, b: number, c: number) => (Math.imul(a, 73856093) ^ Math.imul(b, 19349663) ^ Math.imul(c, 83492791)) | 0
 
+const HOUR_SHARE = [0.1, 0.07, 0.05, 0.05, 0.07, 0.15, 0.4, 0.8, 1, 0.85, 0.75, 0.8, 0.95, 0.9, 0.75, 0.75, 0.85, 1, 1, 0.9, 0.7, 0.5, 0.32, 0.18]
 /** What share of a block's residents are out at an hour of the day: few at night, most on the way to work and home. */
 export function out(hour: number): number {
-  const H = [0.1, 0.07, 0.05, 0.05, 0.07, 0.15, 0.4, 0.8, 1, 0.85, 0.75, 0.8, 0.95, 0.9, 0.75, 0.75, 0.85, 1, 1, 0.9, 0.7, 0.5, 0.32, 0.18]
   const h = ((hour % 24) + 24) % 24, a = Math.floor(h)
-  return H[a] + (H[(a + 1) % 24] - H[a]) * (h - a)
+  return HOUR_SHARE[a] + (HOUR_SHARE[(a + 1) % 24] - HOUR_SHARE[a]) * (h - a)
 }
 
 /** The two lanes, as cells out from the lots on each of a block's four sides (low z, high x, high z, low x). No line
@@ -65,20 +65,34 @@ const LANES = [[6, 6, 5, 6], [9, 10, 9, 10]]
  * (city.rs), on the outer lane's own line, and the lots' corner is as near again on the other side. */
 const CUTS = [6, 12]
 const SIDES = [[1, 0], [0, 1], [-1, 0], [0, -1]]
-/** A place on the walk round a block, `s` cells along it from its low corner, in a lane. Also which way the walk runs there and which way the lots are. */
-function along(x0: number, z0: number, lane: number, s: number, into: { x: number; z: number; dx: number; dz: number; ix: number; iz: number }) {
+/** A place on the walk round a block, `s` cells along it from its low corner, in a lane. Also which way the walk runs there and which way the lots are. Returns how far `s` is from the nearest corner of its side. */
+function along(x0: number, z0: number, lane: number, s: number, into: { x: number; z: number; dx: number; dz: number; ix: number; iz: number }): number {
   const d = LANES[lane], CUT = CUTS[lane]
   const xa = x0 + STREET - d[3], xb = x0 + BLOCK_X + d[1], za = z0 + STREET - d[0], zb = z0 + BLOCK_Z + d[2], w = xb - xa, h = zb - za
-  const side = s < w ? 0 : s < w + h ? 1 : s < 2 * w + h ? 2 : 3, a = s - [0, w, w + h, 2 * w + h][side], long = side & 1 ? h : w
-  const corner = (k: number) => [k === 1 || k === 2 ? xb : xa, k >= 2 ? zb : za]
-  const [dx, dz] = SIDES[side]
+  let side: number, a: number, long: number
+  if (s < w) { side = 0; a = s; long = w }
+  else if (s < w + h) { side = 1; a = s - w; long = h }
+  else if (s < 2 * w + h) { side = 2; a = s - (w + h); long = w }
+  else { side = 3; a = s - (2 * w + h); long = h }
+  const sd = SIDES[side], dx = sd[0], dz = sd[1]
   into.dx = dx; into.dz = dz; into.ix = -dz; into.iz = dx
+  const rem = long - a
+  const edgeDist = a < rem ? a : rem
   // Past a corner or coming to the next: across from one street's lane to the other's in a straight line.
-  const q = a < CUT ? a : long - a < CUT ? a - long : null
-  if (q === null) { const k = corner(side); into.x = k[0] + dx * a; into.z = k[1] + dz * a; return }
-  const k = corner((side + (q < 0 ? 1 : 0)) & 3), before = SIDES[(side + (q < 0 ? 0 : 3)) & 3], after = SIDES[(side + (q < 0 ? 1 : 0)) & 3], f = (q + CUT) / (2 * CUT)
-  into.x = k[0] - before[0] * CUT * (1 - f) + after[0] * CUT * f
-  into.z = k[1] - before[1] * CUT * (1 - f) + after[1] * CUT * f
+  if (edgeDist >= CUT) {
+    const kx = side === 1 || side === 2 ? xb : xa
+    const kz = side >= 2 ? zb : za
+    into.x = kx + dx * a; into.z = kz + dz * a
+    return edgeDist
+  }
+  const q = a < CUT ? a : a - long
+  const turnSide = (side + (q < 0 ? 1 : 0)) & 3
+  const kx = turnSide === 1 || turnSide === 2 ? xb : xa
+  const kz = turnSide >= 2 ? zb : za
+  const before = SIDES[(side + (q < 0 ? 0 : 3)) & 3], after = SIDES[turnSide], f = (q + CUT) / (2 * CUT)
+  into.x = kx - before[0] * CUT * (1 - f) + after[0] * CUT * f
+  into.z = kz - before[1] * CUT * (1 - f) + after[1] * CUT * f
+  return edgeDist
 }
 const A = { x: 0, z: 0, dx: 0, dz: 0, ix: 0, iz: 0 }, B = { ...A }, C = { ...A }
 const ease = (v: number) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c) }
@@ -87,7 +101,7 @@ const SHAKEN = 45
 
 /** One resident's walk at a moment, before anything startles them: where, heading, and what they are doing. */
 const W = { x: 0, z: 0, hx: 0, hz: 1, px: 0, pz: 1, s: 0, still: false, moving: 0, aside: 0, ix: 0, iz: 0, lot: 6 }
-function walk(x0: number, z0: number, seed: number, t: number) {
+function walk(x0: number, z0: number, seed: number, t: number, needPath = true) {
   // Keep right: the lane nearer the houses goes round one way, the other the other.
   const inner = chance(seed, 21) < 0.5, lane = inner ? 0 : 1, d = LANES[lane]
   const round = 2 * (BLOCK_X - STREET + d[1] + d[3] + BLOCK_Z - STREET + d[0] + d[2])
@@ -111,15 +125,27 @@ function walk(x0: number, z0: number, seed: number, t: number) {
   else { s = s2 + (tm - t2 - d2) * speed; moving = stay ? tm - t2 - d2 : 1e9 }
   // Round the other way in the outer lane.
   const way = inner ? 1 : -1, at = way > 0 ? s : round - s
-  along(x0, z0, lane, at, A)
-  // A corner is turned over a few steps, not on the spot: the heading is from a little behind to a little ahead.
-  along(x0, z0, lane, (at - 5 + round) % round, B)
-  along(x0, z0, lane, (at + 5) % round, C)
-  W.hx = (C.x - B.x) * way; W.hz = (C.z - B.z) * way
-  // And the way their path runs, taken over more of it: what they go round is told against this, which turns more slowly at a corner.
-  along(x0, z0, lane, (at - 16 + round) % round, B)
-  along(x0, z0, lane, (at + 16) % round, C)
-  W.px = (C.x - B.x) * way; W.pz = (C.z - B.z) * way
+  const edgeDist = along(x0, z0, lane, at, A)
+  const cut = CUTS[lane]
+  // Away from every corner bend (`edgeDist >= cut + offset`), the chord is identically collinear with the side.
+  if (edgeDist >= cut + 5) {
+    W.hx = A.dx * 10 * way; W.hz = A.dz * 10 * way
+  } else {
+    // A corner is turned over a few steps, not on the spot: the heading is from a little behind to a little ahead.
+    along(x0, z0, lane, (at - 5 + round) % round, B)
+    along(x0, z0, lane, (at + 5) % round, C)
+    W.hx = (C.x - B.x) * way; W.hz = (C.z - B.z) * way
+  }
+  if (needPath) {
+    if (edgeDist >= cut + 16) {
+      W.px = A.dx * 32 * way; W.pz = A.dz * 32 * way
+    } else {
+      // And the way their path runs, taken over more of it: what they go round is told against this, which turns more slowly at a corner.
+      along(x0, z0, lane, (at - 16 + round) % round, B)
+      along(x0, z0, lane, (at + 16) % round, C)
+      W.px = (C.x - B.x) * way; W.pz = (C.z - B.z) * way
+    }
+  }
   W.x = A.x; W.z = A.z; W.s = s; W.still = still; W.moving = moving; W.aside = aside; W.ix = A.ix; W.iz = A.iz; W.lot = d[0]
   if (still) {
     // Standing: out of the way (the lane by the houses has no room to step into, the other has two cells towards
@@ -232,21 +258,24 @@ export function residents(land: Land, eye: readonly [number, number], reach: num
   for (let bz = Math.floor((eye[1] - reach - 20) / BLOCK_Z); bz <= Math.floor((eye[1] + reach) / BLOCK_Z); bz++) {
     for (let bx = Math.floor((eye[0] - reach - 20) / BLOCK_X); bx <= Math.floor((eye[0] + reach) / BLOCK_X); bx++) {
       const x0 = bx * BLOCK_X, z0 = bz * BLOCK_Z
-      const live = LIVE[land.paving_at(x0 + BLOCK_X / 2, z0 + (BLOCK_Z + STREET) / 2) & 7]
+      const pav = land.paving_at(x0 + BLOCK_X / 2, z0 + (BLOCK_Z + STREET) / 2)
+      const live = LIVE[pav & 7]
+      const hasBodies = bodies.length > 0
       for (let i = 0; i < live; i++) {
         const seed = mix(bx, bz, i)
         if (chance(seed, 20) >= share || taken?.has(seed)) continue
-        if (shocks.length) startle(land, seed, t, shocks, (at) => walk(x0, z0, seed, at))
+        if (shocks.length) startle(land, seed, t, shocks, (at) => walk(x0, z0, seed, at, false))
         else { S.when = t; S.down = 0; S.flinch = 0; S.turned = 0; S.frozen = false }
         const when = S.when, down = S.down, flinch = S.flinch, towards = S.towards, turned = S.turned, frozen = S.frozen
-        walk(x0, z0, seed, when)
+        walk(x0, z0, seed, when, hasBodies && !down)
         if (Math.abs(W.x - eye[0]) > reach || Math.abs(W.z - eye[1]) > reach) continue
         const r = (into[n] ??= { seed: 0, at: [0, 0, 0], yaw: 0, stride: 0, walking: 0, reading: 0, carries: false, flinch: 0, down: 0, home: [0, 0, 0], aside: [0, 0, 0], glance: 0 })
         r.seed = seed; r.home[0] = bx; r.home[1] = bz; r.home[2] = i
         let x = W.x, z = W.z, long = Math.hypot(W.hx, W.hz) || 1, hx = W.hx / long, hz = W.hz / long
         const plain = Math.atan2(hx, -hz)
         r.aside[0] = 0; r.aside[1] = 0; r.aside[2] = 0
-        if (bodies.length && !down) {
+        let centerFeet: number | null = null
+        if (hasBodies && !down) {
           // They go round whoever is in the way, walking or standing: the same asked a little behind and a little ahead
           // along their way says which way they face as they do (the body turns less than the path does: a step to
           // the side is not a turn).
@@ -258,11 +287,15 @@ export function residents(land: Land, eye: readonly [number, number], reach: num
             x += ix * here; z += iz * here; r.aside[0] = ix * here; r.aside[1] = iz * here
             const fx = hx + ix * turned, fz = hz + iz * turned, f = Math.hypot(fx, fz) || 1
             hx = fx / f; hz = fz / f
+          } else {
+            centerFeet = high
           }
         }
         r.at[0] = x; r.at[2] = z
         // A kerb is stepped over two steps, not jumped.
-        r.at[1] = (land.feet_at(Math.round(x + hx * 2), Math.round(z + hz * 2)) + land.feet_at(Math.round(x - hx * 2), Math.round(z - hz * 2)) + land.feet_at(Math.round(x), Math.round(z))) / 3
+        const rx = Math.round(x), rz = Math.round(z)
+        const cFeet = centerFeet ?? land.feet_at(rx, rz)
+        r.at[1] = (land.feet_at(Math.round(x + hx * 2), Math.round(z + hz * 2)) + land.feet_at(Math.round(x - hx * 2), Math.round(z - hz * 2)) + cFeet) / 3
         let yaw = Math.atan2(hx, -hz)
         r.aside[2] = yaw - plain
         if (turned) { let by = towards - yaw; by -= Math.round(by / (Math.PI * 2)) * Math.PI * 2; yaw += by * turned }
@@ -286,7 +319,7 @@ export function residents(land: Land, eye: readonly [number, number], reach: num
         n++
       }
       // And those who stand about on the block's own paving, where it has any.
-      if (!(land.paving_at(x0 + BLOCK_X / 2, z0 + (BLOCK_Z + STREET) / 2) & 8)) continue
+      if (!(pav & 8)) continue
       const spots = standing(land, bx, bz)
       for (let j = 0; j < spots.length; j++) {
         const seed = mix(bx, bz, 9000 + j), [x, feet, z] = spots[j]

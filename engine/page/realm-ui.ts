@@ -69,6 +69,10 @@ export interface RealmPage extends RealmLookOptions {
   /** How the picture is drawn (main.ts `graphics`): the presets, and the one chosen. Without it the panel has no such row. */
   graphics?: {
     presets: readonly string[]; get(): string; set(preset: string): void
+    /** True while graphics pipelines or passes are compiling after a settings change. */
+    readonly applying?: boolean
+    /** Subscribes to applying-state updates; returns an unsubscribe function. */
+    onApplying?(fn: (applying: boolean) => void): () => void
     autoDetect?: (() => QualityTier) & { run?(): Promise<QualityTier>; readonly testing?: boolean }
     /** The Graphics preset (`Min`, `Med`, `High`, `Ultra` or `Custom`), auto-detect status, Custom feature toggles, dynamic resolution and Custom's frame-rate limit. */
     resolution?: {
@@ -273,7 +277,17 @@ const STYLE = /* css */ `
   z-index: 1;
 }
 #realm .esc-backdrop.esc-entering { opacity: 0; }
+/* On desktop landing (html.first) keep the skyline clickable so PLAY/BLOG boards work while Settings is docked;
+   on touch (pointer: coarse) show an interactive scrim when open so tapping outside Settings always dismisses it. */
 html.first #realm .esc-backdrop { display: none !important; }
+@media (pointer: coarse) {
+  html.first #realm.open > .esc-backdrop:not([hidden]) {
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    background: rgb(8 12 16 / 0.28);
+  }
+}
 
 /* ── Slim centered bolted Voxelmorphism 2.0 Settings Console (#realm-sky) ── */
 html:not(.first) #realm.open > .fold {
@@ -292,7 +306,7 @@ html:not(.first) #realm > #realm-sky.sky {
   transform: translate(-50%, -50%) scale(1);
   opacity: 1;
   inline-size: min(716px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
-  max-block-size: min(548px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px));
+  block-size: min(548px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px));
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -316,7 +330,7 @@ html.first #realm-sky.sky {
   right: max(16px, env(safe-area-inset-right));
   transform: translate(0, 0) scale(1);
   inline-size: min(312px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
-  max-block-size: min(460px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 88px));
+  block-size: min(460px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 88px));
 }
 html.first #realm-sky.sky.esc-entering {
   opacity: 0;
@@ -356,8 +370,11 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
 #realm-sky .esc-title {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font: 600 10.5px/1 var(--vx-mono);
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  gap: 5px 7px;
+  font: 600 10.5px/1.15 var(--vx-mono);
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--vx-hw-ink-dim);
@@ -378,12 +395,41 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.72) inset, 0 0 0 1px rgb(255 255 255 / 0.08);
 }
 #realm-sky .esc-close {
+  flex: none;
   inline-size: 26px;
   block-size: 26px;
   padding: 0;
   font: 600 14px/1 var(--vx-font);
   letter-spacing: 0;
   text-transform: none;
+  touch-action: manipulation;
+}
+#realm-sky .esc-applying {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 5px;
+  background: #0a0e12;
+  border: 1px solid color-mix(in srgb, var(--vx-hw-amber, #f5b947) 48%, transparent);
+  box-shadow: 0 1.5px 4px rgb(0 0 0 / 0.8) inset, 0 0 10px rgb(245 185 71 / 0.14);
+  color: #ffe8b8;
+  font: 600 11.5px/1.25 var(--vx-font);
+  flex: none;
+}
+#realm-sky .esc-applying[hidden] { display: none; }
+#realm-sky .esc-applying-led {
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--vx-hw-amber, #f5b947);
+  box-shadow: 0 0 8px var(--vx-hw-amber, #f5b947);
+  animation: esc-applying-pulse 1.1s ease-in-out infinite;
+}
+@keyframes esc-applying-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.42; transform: scale(0.82); }
 }
 
 /* ── Main console body: left rail + scrollable content ── */
@@ -1166,7 +1212,7 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
 @media (max-width: 640px) {
   #realm-sky.sky {
     inline-size: min(420px, calc(100vw - 20px));
-    max-block-size: min(560px, calc(100dvh - max(24px, env(safe-area-inset-top) + env(safe-area-inset-bottom) + 20px)));
+    block-size: min(560px, calc(100dvh - max(24px, env(safe-area-inset-top) + env(safe-area-inset-bottom) + 20px)));
   }
   #realm-sky .esc-plate { padding: 8px 10px 8px; gap: 7px; }
   #realm-sky .esc-body {
@@ -1248,7 +1294,7 @@ html.first #realm-sky .part.acts .foot { inline-size: 100%; justify-content: fle
   html:not(.first) #realm > #realm-sky.sky {
     top: calc(50% + (env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) / 2);
     inline-size: min(560px, calc(100vw - 2 * max(76px, env(safe-area-inset-left, 0px) + 12px, env(safe-area-inset-right, 0px) + 72px)));
-    max-block-size: calc(100dvh - max(24px, env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px) + 20px));
+    block-size: calc(100dvh - max(24px, env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px) + 20px));
   }
   html:not(.first) #realm-sky .esc-plate { padding: 7px 10px 7px; gap: 6px; }
   html:not(.first) #realm-sky .esc-body { grid-template-columns: 108px minmax(0, 1fr); gap: 10px; }
@@ -1303,6 +1349,10 @@ html[data-vx-solid="1"] #realm-sky.sky { backdrop-filter: none !important; -webk
   #realm-sky .esc-num {
     border-color: rgb(255 255 255 / 0.55);
   }
+  #realm-sky .esc-applying {
+    border-color: #ffd580;
+    color: #fff6df;
+  }
 }
 
 /* ── Reduced motion (OS media query + independent Comfort toggle) ── */
@@ -1319,6 +1369,7 @@ html[data-vx-solid="1"] #realm-sky.sky { backdrop-filter: none !important; -webk
   #realm-sky .vx-hold-fill {
     transition-duration: 0.001ms !important;
   }
+  #realm-sky .esc-applying-led { animation: none; }
 }
 html[data-vx-motion="reduce"] #realm .esc-backdrop,
 html[data-vx-motion="reduce"] #realm-sky.sky,
@@ -1332,6 +1383,7 @@ html[data-vx-motion="reduce"] #realm-sky .fin-chip,
 html[data-vx-motion="reduce"] #realm-sky .vx-hold-fill {
   transition-duration: 0.001ms !important;
 }
+html[data-vx-motion="reduce"] #realm-sky .esc-applying-led { animation: none; }
 
 /* ── Realm HUD controls outside Settings console (tools, lobbies, fold gear, touch thumbs) ── */
 #realm .tools { position: absolute; left: 50%; bottom: max(30px, env(safe-area-inset-bottom)); transform: translateX(-50%); --vx-key-size: var(--vx-key-small); }
@@ -1349,6 +1401,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   #realm .lobbies { top: calc(env(safe-area-inset-top, 0px) + 20px); left: calc(max(22px, calc(env(safe-area-inset-left) + 16px)) + 98px); --vx: 3px; --vx-key-size: var(--vx-key-small); min-inline-size: 64px; }
   html[data-hud="wheel"].away #realm .lobbies { opacity: 1 !important; pointer-events: auto !important; }
   #realm .fold { display: block; position: absolute; right: max(12px, env(safe-area-inset-right)); top: max(12px, env(safe-area-inset-top)); z-index: 3; }
+  #realm-sky .esc-close { inline-size: 36px; block-size: 36px; font-size: 18px; }
   #realm .egg-line { bottom: auto !important; top: calc(env(safe-area-inset-top, 0px) + 140px) !important; z-index: 2; }
   @media (orientation: landscape) {
     #realm .egg-line { inline-size: min(424px, calc(100vw - 240px)) !important; }
@@ -1452,6 +1505,11 @@ export function realmControls(page: RealmPage) {
             <span class="esc-finish-pill">${FINISH_LABELS[currentFinish]}</span>
           </div>
           <button class="vx-hw-key esc-close vx-hit-44" type="button" aria-label="Close settings" title="Close settings (Esc)">&times;</button>
+        </div>
+
+        <div class="esc-applying" role="status" aria-live="polite" hidden>
+          <i class="esc-applying-led" aria-hidden="true"></i>
+          <span class="esc-applying-text">Applying settings, please wait…</span>
         </div>
 
         <div class="esc-body">
@@ -1729,6 +1787,9 @@ export function realmControls(page: RealmPage) {
           <button class="vx-button down" type="button" aria-label="Fly down" hidden>Down</button>
         </div>
         <button class="vx-button use" type="button" data-vx-kind="main" aria-label="Use the tool">Use</button>
+        <button class="vx-button shoot" type="button" data-vx-kind="main" aria-label="Shoot" hidden>Shoot</button>
+        <button class="vx-button reload" type="button" aria-label="Reload" hidden>Reload</button>
+        <button class="vx-button aim" type="button" aria-label="Aim" aria-pressed="false" hidden>Aim</button>
       </div>
     </div>`
 
@@ -2226,7 +2287,38 @@ export function realmControls(page: RealmPage) {
     installBtn.addEventListener('click', () => closeAndRun(() => void page.install?.prompt()))
   }
 
-  for (const g of graphics) g.addEventListener('change', () => { if (g.checked) page.graphics?.set(g.value) })
+  const applyingBar = $<HTMLElement>('.esc-applying')
+  const applyingText = $<HTMLElement>('.esc-applying-text')
+  let applyingFallbackTimer: ReturnType<typeof setTimeout> | undefined
+  const showApplying = (on: boolean, text = 'Applying settings, please wait…') => {
+    if (applyingFallbackTimer !== undefined) { clearTimeout(applyingFallbackTimer); applyingFallbackTimer = undefined }
+    applyingText.textContent = text
+    applyingBar.hidden = !on
+    if (on) panel.setAttribute('aria-busy', 'true')
+    else panel.removeAttribute('aria-busy')
+  }
+  const hasApplyingFeed = typeof page.graphics?.onApplying === 'function'
+  if (hasApplyingFeed) {
+    if (page.graphics?.applying) showApplying(true)
+    page.graphics!.onApplying!((busy) => showApplying(busy))
+  }
+  const runApplying = (fn: () => void, text?: string) => {
+    showApplying(true, text)
+    fn()
+    if (hasApplyingFeed) {
+      if (!page.graphics?.applying) showApplying(false)
+    } else {
+      // Standalone harnesses without a GPU pipeline warmup clear on the next paint.
+      applyingFallbackTimer = setTimeout(() => showApplying(false), 0)
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          if (applyingFallbackTimer !== undefined) clearTimeout(applyingFallbackTimer)
+          applyingFallbackTimer = setTimeout(() => showApplying(false), 0)
+        })
+      }
+    }
+  }
+  for (const g of graphics) g.addEventListener('change', () => { if (g.checked) runApplying(() => page.graphics?.set(g.value)) })
   for (const fx of windowFx) fx.addEventListener('change', () => { if (fx.checked) page.windowEffect?.set(fx.value as WindowEffect) })
   for (const es of engineSounds) es.addEventListener('change', () => { if (es.checked) page.engineSound?.set(es.value as EngineSound) })
 
@@ -2324,8 +2416,16 @@ export function realmControls(page: RealmPage) {
     el.addEventListener('change', () => {
       if (!el.checked) return
       if (activeTab !== 'graphics') selectTab('graphics')
-      res?.set({ setup: el.value as GraphicsSetup })
-      syncRes()
+      const next = el.value as GraphicsSetup
+      if (next === 'custom') {
+        res?.set({ setup: next })
+        syncRes()
+      } else {
+        runApplying(() => {
+          res?.set({ setup: next })
+          syncRes()
+        })
+      }
     })
     // Clicking the already-checked tier when Auto is active locks that tier manually (`change` only fires on radio change).
     el.addEventListener('click', () => {
@@ -2339,8 +2439,10 @@ export function realmControls(page: RealmPage) {
   }
   autoDetectBtn?.addEventListener('click', () => {
     if (autoDetectBtn.disabled) return
-    res?.set({ autoDetect: true })
-    syncRes()
+    runApplying(() => {
+      res?.set({ autoDetect: true })
+      syncRes()
+    })
     const runProbe = page.graphics?.autoDetect?.run
     if (!runProbe) return
     autoDetectBtn.disabled = true
@@ -2356,7 +2458,7 @@ export function realmControls(page: RealmPage) {
   for (const el of featureToggles) {
     el.addEventListener('change', () => {
       const k = el.dataset.feature as keyof QualityFeatures | undefined
-      if (k) { res?.set({ features: { [k]: el.checked } }); syncRes() }
+      if (k) runApplying(() => { res?.set({ features: { [k]: el.checked } }); syncRes() })
     })
   }
   for (const el of limitKeys) el.addEventListener('change', () => { if (el.checked) { res?.set({ limit: limitOfKey(el.value) }); syncRes() } })
@@ -2367,7 +2469,7 @@ export function realmControls(page: RealmPage) {
     shownRes = ''
     syncRes()
   })
-  for (const el of upscaleModes) el.addEventListener('change', () => { if (el.checked) { up?.setMode(el.value as UpscaleMode); syncRes() } })
+  for (const el of upscaleModes) el.addEventListener('change', () => { if (el.checked) runApplying(() => { up?.setMode(el.value as UpscaleMode); syncRes() }) })
   for (const el of upPresets) el.addEventListener('change', () => { if (el.checked) { up?.setPreset(el.value as UpscalePreset); syncRes() } })
 
   root.querySelector('.say')?.addEventListener('click', () => {
@@ -2443,11 +2545,12 @@ export function realmControls(page: RealmPage) {
   // Escape opens the console on desktop when nothing else took it, and closes it when open (unless listening for a key rebind or a top-layer popover is open); Tab traps focus.
   let openedByUnlockAt = 0
   page.controls.onPointerEscape?.(() => {
-    if (!panel.hidden || coarse.matches) return
+    if (!panel.hidden) return
     if (document.querySelector('dialog[open], [popover]:popover-open')) return
     if (document.documentElement.classList.contains('phone-open')) return
     const active = document.activeElement
-    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return
+    if (active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return
+    if (active instanceof HTMLInputElement && !['button', 'checkbox', 'radio', 'range', 'submit', 'reset'].includes(active.type)) return
     openedByUnlockAt = performance.now()
     opened()
   })
@@ -2527,9 +2630,30 @@ export function realmControls(page: RealmPage) {
     for (const t of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) el.addEventListener(t, off)
     addEventListener('blur', clear)
   }
+  const bindTap = (el: HTMLElement, fn: () => void) => {
+    let skipClickUntil = 0
+    el.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return
+      e.preventDefault()
+      e.stopPropagation()
+      skipClickUntil = performance.now() + 450
+      fn()
+    })
+    el.addEventListener('click', (e) => {
+      if (performance.now() < skipClickUntil) {
+        skipClickUntil = 0
+        e.preventDefault()
+        return
+      }
+      fn()
+    })
+  }
   holding($('.up'), 'Space')
   holding($('.down'), 'KeyC')
   bindUseButton($<HTMLButtonElement>('.use'), page.controls)
+  bindUseButton($<HTMLButtonElement>('.shoot'), page.controls)
+  bindTap($('.reload'), () => page.controls.tap?.('KeyR'))
+  bindTap($('.aim'), () => page.controls.secondary?.())
 
   // Every frame: advance sky and sync visible controls from authoritative page state.
   let shownHour = NaN, shownTool = -1, shownWeather = '', shownGraphics = '', shownWindowFx = '', shownEngineSound = '', shownBlur: number | null = null, shownMode: Mode | null | undefined, night: boolean | null = null, stickAt = ''

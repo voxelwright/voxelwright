@@ -171,7 +171,7 @@ export interface TaaPass {
   destroy(): void
 }
 
-const DEFAULT_SHARPNESS = 0.30
+const DEFAULT_SHARPNESS = 0.34
 const PARAMS_FLOATS = 28
 const PARAMS_BYTES = PARAMS_FLOATS * 4
 const RESOLVE_PASS_DESC: GPUComputePassDescriptor = { label: 'taa-resolve' }
@@ -546,10 +546,10 @@ fn fetchHistoryBicubic(prevUV: vec2f, outSize: vec2f, invCap: vec2f) -> vec4f {
   let min5 = min(k2, min(min(k0, k1), min(k3, k4)));
   let max5 = max(k2, max(max(k0, k1), max(k3, k4)));
   let rawBicubic = (k0 * wt0 + k1 * wt1 + k2 * wt2 + k3 * wt3 + k4 * wt4) / wtSum;
-  // Soft anti-ringing: keep crisp Catmull-Rom detail on smooth/mid-contrast edges while strictly
-  // clamping high-contrast HDR edges (lights, neon, silhouettes) to [min5, max5] for zero halos.
+  // Soft anti-ringing: keep crisp Catmull-Rom detail on normal architectural/road edges while strictly
+  // clamping high-contrast HDR edges (lights, neon, bright silhouettes) to [min5, max5] for zero halos.
   let span5 = max5 - min5;
-  let hdrRingGuard = smoothstep(0.18, 0.45, max(span5.r, max(span5.g, span5.b)));
+  let hdrRingGuard = smoothstep(0.35, 0.72, max(span5.r, max(span5.g, span5.b)));
   let bicubic = mix(max(rawBicubic, vec3f(0.0)), clamp(rawBicubic, min5, max5), hdrRingGuard);
 
   // Confidence uses the central bilinear tap (no negative ringing on confidence).
@@ -717,13 +717,21 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   var fallbackSum = vec3f(0.0);
   var fallbackW = 0.0;
 
+  let upscaleT = smoothstep(1.02, 1.25, max(scaleRatio.x, scaleRatio.y));
+  let kSharp = mix(-5.5, -4.2, upscaleT);
+
   var m1 = vec3f(0.0);
   var m2 = vec3f(0.0);
   var boxMin = vec3f(1e6);
   var boxMax = vec3f(-1e6);
+  var cM1 = vec3f(0.0);
+  var cM2 = vec3f(0.0);
+  var cMin = vec3f(1e6);
+  var cMax = vec3f(-1e6);
   var albMin = vec3f(1.0);
   var albMax = vec3f(0.0);
   var statCount = 0.0;
+  var crossCount = 0.0;
 
   for (var dy = -1; dy <= 1; dy++) {
     for (var dx = -1; dx <= 1; dx++) {
@@ -771,6 +779,13 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
       m2 += cYcc * cYcc;
       boxMin = min(boxMin, cYcc);
       boxMax = max(boxMax, cYcc);
+      if (abs(dx) + abs(dy) <= 1) {
+        crossCount += 1.0;
+        cM1 += cYcc;
+        cM2 += cYcc * cYcc;
+        cMin = min(cMin, cYcc);
+        cMax = max(cMax, cYcc);
+      }
 
       // Anti-leak 90-degree voxel face bilateral factor (prevents bright walls bleeding onto shaded corners).
       let faceWeight = select(1.0, 0.15, hasVis && centerFace != 0u && tapFace != 0u && tapFace != centerFace);
@@ -782,7 +797,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
       let dist2Render = dot(dRender, dRender);
 
       if (dist2Out < 3.2) {
-        let ws = exp(-3.0 * dist2Out) * faceWeight;
+        let ws = exp(kSharp * dist2Out) * faceWeight;
         sharpSum += cKaris * ws;
         sharpW += ws;
       }
@@ -899,14 +914,20 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
     disocc = select(0.0, smoothstep(1.2, 4.0, velDiffPx) * 0.55, centerDepth > closestDepth + 1e-4);
   }
 
-  // 3x3 YCoCg variance clipping:
+  // Rounded (3x3 + 5-tap cross) YCoCg variance clipping:
   //   - Static: gamma ~ 1.28 (up to 1.48 when depth-stable & luma-locked for zero thin-line shimmer).
   //   - Moving: tightens to 0.78 (and tightens further where albedo texture variance is high under sub-native motion).
   //   - Depth/Plane disoccluded or property-reactive (water/lamps/mixed-glass): tightens fast for zero ghosts.
   let invStat = 1.0 / max(statCount, 1.0);
-  let mu = m1 * invStat;
-  let variance = max(m2 * invStat - mu * mu, vec3f(0.0));
-  let sigma = sqrt(variance);
+  let mu3 = m1 * invStat;
+  let sig3 = sqrt(max(m2 * invStat - mu3 * mu3, vec3f(0.0)));
+  let invCross = 1.0 / max(crossCount, 1.0);
+  let mu5 = cM1 * invCross;
+  let sig5 = sqrt(max(cM2 * invCross - mu5 * mu5, vec3f(0.0)));
+  let mu = select(mu3, 0.5 * (mu3 + mu5), crossCount > 0.5);
+  let sigma = select(sig3, 0.5 * (sig3 + sig5), crossCount > 0.5);
+  let rBoxMin = select(boxMin, 0.5 * (boxMin + cMin), crossCount > 0.5);
+  let rBoxMax = select(boxMax, 0.5 * (boxMax + cMax), crossCount > 0.5);
 
   let motionT = clamp(velPx * 0.16, 0.0, 1.0);
   let staticLock = prevLock * (1.0 - motionT) * (1.0 - disocc);
@@ -923,8 +944,8 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   // Guard zero-span / collinear-chroma axes against rgba16float history quantization (~5e-4 ULP),
   // preventing clipTowardMu from collapsing t -> 0 on neutral concrete, roads, sky, and fog.
   let clipEps = vec3f(5e-4, 1.5e-3, 1.5e-3);
-  let clipMin = min(max(boxMin, mu - gamma * sigma), mu) - clipEps;
-  let clipMax = max(min(boxMax, mu + gamma * sigma), mu) + clipEps;
+  let clipMin = min(max(rBoxMin, mu - gamma * sigma), mu) - clipEps;
+  let clipMax = max(min(rBoxMax, mu + gamma * sigma), mu) + clipEps;
 
   let histYcc = rgbToYCoCg(hist.rgb);
   let clipped = clipTowardMu(clipMin, clipMax, mu, histYcc);
@@ -932,24 +953,26 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
 
   // On strong depth/plane disocclusion, blend in crisp edge-adaptive EASU (when upscaling).
   var incomingKaris = curKaris;
-  if (disocc > 0.45 && !demodMode) {
+  if (disocc > 0.40 && !demodMode && upscaleT > 0.05) {
     let easuFresh = sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis);
-    incomingKaris = mix(curKaris, easuFresh, smoothstep(0.45, 0.90, disocc) * 0.7);
+    incomingKaris = mix(curKaris, easuFresh, smoothstep(0.40, 0.85, disocc) * 0.75 * upscaleT);
   }
 
   // Confidence-driven spatial-temporal accumulation:
   var hPrev = histConf * maxSamples;
   // Under motion history is held to the same time window at any rate. Rejection (clip, disocclusion, reactive) stays per
   // frame: a wrong history is wrong whenever it is seen, and spreading its rejection over time would ghost at 120 Hz.
-  let motionCap = mix(maxSamples, dtCap(5.5, fr), motionT);
+  let motionCap = mix(maxSamples, dtCap(mix(4.0, 7.5, upscaleT), fr), motionT);
   hPrev = min(hPrev, motionCap);
   hPrev *= (1.0 - 0.72 * clipped.amount);
   hPrev *= (1.0 - 0.94 * disocc);
   hPrev *= (1.0 - 0.80 * surfReactive);
 
-  let upscaleT = smoothstep(1.02, 1.25, max(scaleRatio.x, scaleRatio.y));
-  let baseFloor = mix(0.45, 0.015, upscaleT);
-  var wFloor = mix(baseFloor, 0.48, max(max(motionT, clipped.amount), disocc));
+  let invalidT = max(clipped.amount, disocc);
+  let baseFloor = mix(0.42, 0.018, upscaleT);
+  let motionFloor = mix(0.46, 0.11, upscaleT);
+  var wFloor = mix(baseFloor, motionFloor, motionT);
+  wFloor = mix(wFloor, 0.52, invalidT);
   wFloor = max(wFloor, surfReactive * 0.65);
   let wIn = max(sharpW, wFloor);
 
@@ -1071,6 +1094,10 @@ fn cs_prepare(
   var m2 = vec3f(0.0);
   var boxMin = vec3f(1e6);
   var boxMax = vec3f(-1e6);
+  var cM1 = vec3f(0.0);
+  var cM2 = vec3f(0.0);
+  var cMin = vec3f(1e6);
+  var cMax = vec3f(-1e6);
   var albMin = vec3f(1.0);
   var albMax = vec3f(0.0);
   var anyAlb = false;
@@ -1096,18 +1123,29 @@ fn cs_prepare(
       m2 += cYcc * cYcc;
       boxMin = min(boxMin, cYcc);
       boxMax = max(boxMax, cYcc);
+      if (abs(dx) + abs(dy) <= 1) {
+        cM1 += cYcc;
+        cM2 += cYcc * cYcc;
+        cMin = min(cMin, cYcc);
+        cMax = max(cMax, cYcc);
+      }
     }
   }
 
-  let mu = m1 * (1.0 / 9.0);
-  let variance = max(m2 * (1.0 / 9.0) - mu * mu, vec3f(0.0));
-  let sigma = sqrt(variance);
+  // Rounded (3x3 + 5-tap cross) moments and AABB: tightens diagonal silhouette ghosts with zero extra reads.
+  let mu3 = m1 * (1.0 / 9.0);
+  let sig3 = sqrt(max(m2 * (1.0 / 9.0) - mu3 * mu3, vec3f(0.0)));
+  let mu5 = cM1 * (1.0 / 5.0);
+  let sig5 = sqrt(max(cM2 * (1.0 / 5.0) - mu5 * mu5, vec3f(0.0)));
+  let mu = 0.5 * (mu3 + mu5);
+  let sigma = 0.5 * (sig3 + sig5);
+  let rBoxMin = min(0.5 * (boxMin + cMin), mu);
+  let rBoxMax = max(0.5 * (boxMax + cMax), mu);
 
-  // Chebyshev bound for N=9: max|x_i - mu| <= sqrt(8) * sigma = 2.82843 * sigma.
-  // Quantizing ratios to 5 bits with ceil guarantees the packed AABB never over-tightens clip bounds.
+  // Chebyshev bound for rounded 3x3 + cross: pack ratios against 3.2 * sigma with ceil so bounds never over-tighten.
   let safeSig = max(sigma, vec3f(1e-6));
-  let loR = clamp((mu - boxMin) / (safeSig * 2.83), vec3f(0.0), vec3f(1.0));
-  let hiR = clamp((boxMax - mu) / (safeSig * 2.83), vec3f(0.0), vec3f(1.0));
+  let loR = clamp((mu - rBoxMin) / (safeSig * 3.2), vec3f(0.0), vec3f(1.0));
+  let hiR = clamp((rBoxMax - mu) / (safeSig * 3.2), vec3f(0.0), vec3f(1.0));
   let bLo = vec3u(min(vec3f(31.0), ceil(loR * 31.0)));
   let bHi = vec3u(min(vec3f(31.0), ceil(hiR * 31.0)));
   let boxBits = bLo.x | (bLo.y << 5u) | (bLo.z << 10u) | (bHi.x << 15u) | (bHi.y << 20u) | (bHi.z << 25u);
@@ -1203,6 +1241,7 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let renderPos = curUV * renderSizeF;
   let unjitCenterI = clamp(vec2i(floor(renderPos)), vec2i(0), renderMaxI);
   let scaleRatio = outSizeF * invRender;
+  let upscaleT = smoothstep(1.02, 1.25, max(scaleRatio.x, scaleRatio.y));
 
   // Since |jitter| <= 0.5, both unjitCenterI = floor(renderPos) and centerI = floor(renderPos - jitter)
   // are guaranteed to lie inside the 2x2 cell [base2 .. base2 + (1,1)], so 4 unconditional prepTex loads
@@ -1225,8 +1264,9 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let unjitQ = select(select(q00, q10, uX), select(q01, q11, uX), uY);
 
   // Check center overlay bypass ((2,2) velocity sentinel packed into prepTex.w bit 19).
+  // Reconstruct upscaled overlays with 12-tap Silhouette-Guided EASU instead of blurry bilinear.
   if (((unjitQ.w >> 19u) & 1u) != 0u) {
-    let ovKaris = prepBilinKaris(renderPos, renderMaxI);
+    let ovKaris = select(prepCol(unjitQ), sampleEasuKaris(renderPos, renderMaxI, hasVis), upscaleT > 0.05);
     let ovDepth = f32(unjitQ.y >> 16u) / 65535.0;
     let ovTag = (unjitQ.w >> 3u) & 255u;
     textureStore(historyOut, px, vec4f(karisInv(ovKaris), 0.01));
@@ -1249,18 +1289,19 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   // Dilated velocity at closest foreground depth (precomputed in cs_prepare).
   let velRaw = unpack2x16float(centerQ.z);
   if (velRaw.x > 1.5 && velRaw.y > 1.5) {
-    let ovKaris = prepBilinKaris(renderPos, renderMaxI);
+    let ovKaris = select(prepCol(unjitQ), sampleEasuKaris(renderPos, renderMaxI, hasVis), upscaleT > 0.05);
     textureStore(historyOut, px, vec4f(karisInv(ovKaris), 0.01));
     storeMeta(px, hasMeta, minDepthNorm, centerTag, 0.0, 1.0);
     return;
   }
 
-  // Unrolled 4-tap sub-pixel Gaussian reconstruction over the 2x2 cell using hardware exp2.
+  // Unrolled 4-tap tight sub-pixel reconstruction over the 2x2 cell using hardware exp2.
+  // Tighter at 1:1 native (-5.5) so neighbor texels never pre-blur native AA; crisp FSR 2 footprint (-4.2) when upscaling.
   var sharpSum = vec3f(0.0);
   var sharpW = 0.0;
   var fallbackSum = vec3f(0.0);
   var fallbackW = 0.0;
-  let kSharp = -4.3280851; // -3.0 * log2(e)
+  let kSharp = mix(-5.5, -4.2, upscaleT) * 1.44269504;
   let kFall = -3.3903333;  // -2.35 * log2(e)
 
   {
@@ -1317,8 +1358,9 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let maxSamples = max(cap60, dtCap(cap60, fr));
 
   if (resetFlag > 0.5 || offScreen) {
+    let resetKaris = select(curKaris, mix(fallbackKaris, sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis), 0.65), upscaleT > 0.05);
     let initConf = clamp(max(sharpW, 0.08) / maxSamples, 0.01, 1.0);
-    textureStore(historyOut, px, vec4f(karisInv(fallbackKaris), initConf));
+    textureStore(historyOut, px, vec4f(karisInv(resetKaris), initConf));
     storeMeta(px, hasMeta, minDepthNorm, centerTag, 0.0, 1.0);
     return;
   }
@@ -1326,8 +1368,9 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let hist = fetchHistoryBicubic(prevUV, outSizeF, params.capInfo.zw);
   let histConf = hist.a;
   if (histConf <= 0.001) {
+    let resetKaris = select(curKaris, mix(fallbackKaris, sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis), 0.65), upscaleT > 0.05);
     let initConf = clamp(max(sharpW, 0.08) / maxSamples, 0.01, 1.0);
-    textureStore(historyOut, px, vec4f(karisInv(fallbackKaris), initConf));
+    textureStore(historyOut, px, vec4f(karisInv(resetKaris), initConf));
     storeMeta(px, hasMeta, minDepthNorm, centerTag, 0.0, 1.0);
     return;
   }
@@ -1402,8 +1445,8 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let mu = vec3f(unpack2x16float(st.x), s1.x);
   let sigma = vec3f(s1.y, unpack2x16float(st.z));
   let bb = st.w;
-  let loR = vec3f(f32(bb & 31u), f32((bb >> 5u) & 31u), f32((bb >> 10u) & 31u)) * (2.83 / 31.0);
-  let hiR = vec3f(f32((bb >> 15u) & 31u), f32((bb >> 20u) & 31u), f32((bb >> 25u) & 31u)) * (2.83 / 31.0);
+  let loR = vec3f(f32(bb & 31u), f32((bb >> 5u) & 31u), f32((bb >> 10u) & 31u)) * (3.2 / 31.0);
+  let hiR = vec3f(f32((bb >> 15u) & 31u), f32((bb >> 20u) & 31u), f32((bb >> 25u) & 31u)) * (3.2 / 31.0);
   let boxMin = mu - loR * sigma;
   let boxMax = mu + hiR * sigma;
 
@@ -1428,20 +1471,28 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let clipped = clipTowardMu(clipMin, clipMax, mu, histYcc);
   let clippedKaris = yCoCgToRgb(clipped.col);
 
-  // Incoming face-aware sub-pixel Gaussian sample (avoids inlining 12-tap EASU into cs_accumulate).
-  let incomingKaris = curKaris;
+  // On strong depth/plane disocclusion while upscaling, blend crisp 12-tap Silhouette-Guided EASU.
+  var incomingKaris = curKaris;
+  if (disocc > 0.40 && upscaleT > 0.05) {
+    let easuFresh = sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis);
+    incomingKaris = mix(curKaris, easuFresh, smoothstep(0.40, 0.85, disocc) * 0.75 * upscaleT);
+  }
 
   // Confidence-driven spatial-temporal accumulation:
+  // Separate valid smooth motion from actual disocclusion/clipping so Quality/Balanced/Perf retain
+  // accumulated sub-pixel super-resolution while driving instead of collapsing to single-frame blur.
   var hPrev = histConf * maxSamples;
-  let motionCap = mix(maxSamples, dtCap(5.5, fr), motionT);
+  let motionCap = mix(maxSamples, dtCap(mix(4.0, 7.5, upscaleT), fr), motionT);
   hPrev = min(hPrev, motionCap);
   hPrev *= (1.0 - 0.72 * clipped.amount);
   hPrev *= (1.0 - 0.94 * disocc);
   hPrev *= (1.0 - 0.80 * surfReactive);
 
-  let upscaleT = smoothstep(1.02, 1.25, max(scaleRatio.x, scaleRatio.y));
-  let baseFloor = mix(0.45, 0.015, upscaleT);
-  var wFloor = mix(baseFloor, 0.48, max(max(motionT, clipped.amount), disocc));
+  let invalidT = max(clipped.amount, disocc);
+  let baseFloor = mix(0.42, 0.018, upscaleT);
+  let motionFloor = mix(0.46, 0.11, upscaleT);
+  var wFloor = mix(baseFloor, motionFloor, motionT);
+  wFloor = mix(wFloor, 0.52, invalidT);
   wFloor = max(wFloor, surfReactive * 0.65);
   let wIn = max(sharpW, wFloor);
 
@@ -1541,10 +1592,15 @@ fn cs_sharpen(@builtin(global_invocation_id) gid: vec3u) {
   let lMax = max(lC, max(max(lN, lS), max(lW, lE)));
   let nz = 0.25 * (lN + lS + lW + lE) - lC;
   let noiseRatio = clamp(abs(nz) / max(lMax - lMin, 1e-4), 0.0, 1.0);
-  let noiseDamp = 1.0 - 0.5 * smoothstep(0.55, 1.0, noiseRatio);
+  let noiseDamp = 1.0 - 0.35 * smoothstep(0.65, 1.0, noiseRatio);
+
+  // Gently boost RCAS strength for upscaled presets (Quality/Balanced/Perf/Ultra) without oversharpening Native 1:1.
+  let upRatio = max(params.outputInfo.x * params.renderInfo.z, params.outputInfo.y * params.renderInfo.w);
+  let scaleBoost = mix(1.0, 1.28, smoothstep(1.05, 1.85, upRatio));
+  let effSharp = clamp(sharpness * scaleBoost, 0.0, 1.0);
 
   // FSR_RCAS_LIMIT = 0.25 - 1/16 = 0.1875.
-  let lobe = max(peak, -0.1875) * sharpness * noiseDamp;
+  let lobe = max(peak, -0.1875) * effSharp * noiseDamp;
 
   let sharpened = ((n + s + w + e) * lobe + c) / (1.0 + 4.0 * lobe);
   let safePerc = clamp(sharpened, min5, max5);
