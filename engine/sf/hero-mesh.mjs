@@ -10,7 +10,11 @@ export function stageHeroGeometry(positions, indices) {
   const core = getFineCore()
   if (!core?.hero_topology_room) throw new Error('hero topology requires a fresh npm --prefix engine run core')
   const positionPtr = core.hero_topology_room(positions.length / 3, indices.length / 3)
-  if (!positionPtr) throw new Error('hero topology input is empty or exceeds the core limits')
+  if (!positionPtr) {
+    const v = positions.length / 3, t = indices.length / 3
+    const limit = core.source_max_vertices ? ` of ${core.source_max_vertices()} vertices and ${core.source_max_triangles()} triangles` : ''
+    throw new Error(`hero topology input (${v} vertices, ${t} triangles) is empty or over the core's limit${limit}`)
+  }
   new Float32Array(core.memory.buffer, positionPtr, positions.length).set(positions)
   new Uint32Array(core.memory.buffer, core.hero_topology_indices(), indices.length).set(indices)
   return core

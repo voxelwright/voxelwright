@@ -1295,7 +1295,8 @@ try {
     }
     // A fresh worktree has no core.wasm: the failure says what to run (it was a bare `wasmBakeMesh failed`).
     assert.match(describeCoreFailure('wasmBakeMesh', { mode: 'ts', error: 'ENOENT core.wasm' }), /npm --prefix engine run core/)
-    assert.match(describeCoreFailure('wasmBakeMesh', { mode: 'wasm', error: null }), /rejected the mesh/)
+    assert.match(describeCoreFailure('wasmBakeMesh', { mode: 'wasm', error: null }, ''), /rejected the mesh \(no triangles/)
+    assert.match(describeCoreFailure('wasmBakeMesh', { mode: 'wasm', error: null }, 'mesh is too large: 1 vertices'), /rejected the mesh: mesh is too large/)
     for (const file of ['bake-mesh.mjs', 'source-fair.mjs', 'generate-car-glb.mjs', 'hero-mask-draft.mjs']) {
       const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'sf', file), 'utf8')
       assert.ok(!/new Error\(['`]wasmBakeMesh failed/.test(src), `${file} throws describeCoreFailure, not a bare wasmBakeMesh failed`)
