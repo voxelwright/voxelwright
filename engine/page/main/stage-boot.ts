@@ -288,7 +288,9 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
           deps.resetTaa()
           return false
         }
-        const isLevel = choice === undefined || /^(full|300k|150k|60k)$/.test(choice)
+        // Re-showing after a pack-URL override keeps that URL (its key is the URL itself).
+        if (choice === undefined && sourceLevel === 'url' && loadedPackKey) choice = loadedPackKey
+        const isLevel = choice === undefined ||/^(full|300k|150k|60k)$/.test(choice)
         const urlOverride = isLevel ? undefined : choice
         const level = isLevel ? choice ?? sourceLevel : 'url'
         const o = await ensureOracle()
