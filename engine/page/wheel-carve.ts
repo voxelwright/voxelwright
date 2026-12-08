@@ -24,7 +24,7 @@ const carvedCache = new WeakMap<Uint16Array, { kinds: Uint16Array<ArrayBuffer>; 
  * Drops baked surface corner entries touching any cell carved by `carveWheelWells` (#262) so freshly carved
  * wheel-well liner walls fall back cleanly to cell-based smoothing while untouched painted fender lips keep
  * their exact baked true surface. `box`, when given, holds every carved cell: a corner outside it by more than its
- * own cell is kept without looking (#958: a window's glass is a sliver of the car).
+ * own cell is kept without looking (#958: one pane of glass is a sliver of the car).
  */
 export function filterCarvedSurface(
   surface: Uint32Array,
