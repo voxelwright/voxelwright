@@ -530,7 +530,12 @@ try {
     assert.doesNotMatch(why, /no triangles/)
     wasmBakeMesh(new Float32Array(0), new Uint32Array(0)) // frees the buffers and leaves an empty-mesh reason
     assert.match(describeCoreFailure('wasmBakeMesh'), /empty/)
-    console.log('  ok   an over-limit mesh is named with its counts and the core limit, not as an empty one')
+    const { stageHeroGeometry } = await import('../sf/hero-mesh.mjs')
+    assert.throws(() => stageHeroGeometry(new Float32Array((maxV + 1) * 3), new Uint32Array(3)),
+      new RegExp(`too large: ${maxV + 1} vertices and 1 triangles, over the core's limit of ${maxV} vertices and ${maxT} triangles`))
+    assert.throws(() => stageHeroGeometry(new Float32Array(0), new Uint32Array(0)), /empty/)
+    stageHeroGeometry(new Float32Array(9), Uint32Array.of(0, 1, 2)) // frees the over-limit staging
+    console.log('  ok   an over-limit mesh is named with its counts and the core limit, not as an empty one (bake and hero topology)')
   }
   console.log('bake-mesh: ok')
 } finally {

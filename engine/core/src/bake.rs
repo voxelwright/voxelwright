@@ -24,8 +24,9 @@ const FINE: usize = 2;
 const OPEN_REACH: usize = 3;
 const MAX_BAKE_CELLS: usize = 8_388_608;
 /// Largest source mesh the bake and the hero topology stages take (#962). The 3D generator returns 3.3M–5M
-/// triangles a car; fairing a 4.94M-triangle car grew wasm memory to 892 MiB (about 180 B a triangle, so near 1.1 GiB
-/// at this limit), well under wasm32's 4 GiB. Raise it again only after measuring the same way.
+/// triangles a car; fairing a 4.94M-triangle car grew wasm memory to 892 MiB, and 1118 MiB with two hero topology
+/// checks of it in the same instance (as an erase or thicken run does); a linear estimate puts the limit near 1.4 GiB,
+/// well under wasm32's 4 GiB. Raise it again only after measuring the same way.
 /// `hero_topology_room` reads the same two numbers.
 pub(crate) const MAX_SOURCE_VERTS: usize = 3_000_000;
 pub(crate) const MAX_SOURCE_TRIS: usize = 6_000_000;
