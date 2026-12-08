@@ -353,8 +353,8 @@ export const policeFeature: PoliceFeature = {
 
   onOverlay() {
     if (!hud || !sys || !o) return
-    if (o.suspended()) hud.update(EMPTY_SNAP)
-    else hud.update(sys.snapshot())
+    if (o.suspended()) hud.update(EMPTY_SNAP, true)
+    else hud.update(sys.snapshot(), false)
   },
 
   destroy() {

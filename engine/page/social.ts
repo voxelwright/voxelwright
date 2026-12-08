@@ -1069,7 +1069,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       '#minimap',
       '#where',
       '#ask-row',
-      '#realm .act :is(.use, .up, .down, .walks, .toolkey)',
+      '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)',
       '#realm .held',
       '[data-panel="summon"] button',
       '[data-panel="phone-trigger"]',

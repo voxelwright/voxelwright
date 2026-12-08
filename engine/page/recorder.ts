@@ -1076,11 +1076,11 @@ const OVERLAP_DEEP_CELLS = 8.0 // 80 cm instant overlap / high-speed tunneling t
 const STALL_MS = 150
 const HUD_CONTROL_SELECTOR = [
   '#aim', '#hud', '#tools', '#card', '#where', '#minimap', '#ask-row', '#alpha-notice',
-  '#realm .cue.on', '#realm .act :is(.use, .up, .down, .walks, .toolkey)', '#realm .held',
+  '#realm .cue.on', '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)', '#realm .held',
   '#realm .fold', '#realm .sky', '#realm .egg-line', '#realm .lobbies',
   '[data-panel="summon"] button', '[data-panel="wand-take"] button',
   '[data-panel="living"] button', '[data-panel="drive-hud"]', '[data-panel="stunts"]',
-  '[data-panel="radio-yt"]',
+  '[data-panel="radio-yt"]', '.police-hud .ph-wanted', '.police-hud .ph-health',
 ].join(', ')
 
 const DELIBERATE_MOVE_EVENTS = new Set(['summon', 'mount', 'dismount', 'teleport', 'visit', 'district', 'district_jump', 'reset'])

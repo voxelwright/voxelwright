@@ -182,6 +182,8 @@ export interface Input {
   always(code: string, act: (e: KeyboardEvent) => boolean | void): void
   /** Does what a click with the pointer held does: for the checks and for buttons a lane adds. */
   use(): void
+  /** Dispatches a single key press through the active mode stack (e.g. mobile Reload tapping `KeyR`). */
+  tap?(code: string): void
   /** Does what the picture's button going down (true) or coming up does, and what a right click does: for the checks and for buttons a lane adds. Returns whether a mode took the press. */
   press?(down: boolean): boolean
   secondary?(): void
@@ -717,7 +719,8 @@ export function input(
   canvas.addEventListener('pointermove', (e) => {
     if (touch.move?.id === e.pointerId) { touch.move.dx = (e.clientX - touch.move.x) / 60; touch.move.dy = (e.clientY - touch.move.y) / 60 }
     if (touch.turn?.id === e.pointerId) {
-      turned((e.clientX - touch.turn.x) * 0.005, -(e.clientY - touch.turn.y) * 0.005)
+      const zScale = zoomSensitivityScale(activeZoomFov, activeBaseFov, mousePrefs.zoomSensitivity)
+      turned((e.clientX - touch.turn.x) * 0.005 * zScale, -(e.clientY - touch.turn.y) * 0.005 * zScale)
       touch.turn.x = e.clientX
       touch.turn.y = e.clientY
     }
@@ -776,6 +779,7 @@ export function input(
     get locked() { return document.pointerLockElement === canvas },
     always(code, act) { everywhere.set(code, act) },
     use,
+    tap: dispatchKey,
     press,
     secondary: () => { secondary() },
     turnBy: turned,

@@ -394,7 +394,7 @@ export function hud(input: Input): Hud {
   }
   const shown = new Set<{ text: string; at: () => readonly [number, number, number] | null; el: HTMLElement; w: number; h: number; lastX: number; lastY: number }>()
   type HudRect = { left: number; top: number; right: number; bottom: number }
-  const CHROME_SEL = '#realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held, [data-panel="ammo-vitals"], #minimap, #where, #aim, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
+  const CHROME_SEL = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held, [data-panel="ammo-vitals"], #minimap, #where, #aim, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
   let cachedClear: HudRect[] = []
   let cachedChrome: HudRect[] = []
   let cachedRightCol: HudRect[] = []

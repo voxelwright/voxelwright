@@ -1787,6 +1787,9 @@ export function realmControls(page: RealmPage) {
           <button class="vx-button down" type="button" aria-label="Fly down" hidden>Down</button>
         </div>
         <button class="vx-button use" type="button" data-vx-kind="main" aria-label="Use the tool">Use</button>
+        <button class="vx-button shoot" type="button" data-vx-kind="main" aria-label="Shoot" hidden>Shoot</button>
+        <button class="vx-button reload" type="button" aria-label="Reload" hidden>Reload</button>
+        <button class="vx-button aim" type="button" aria-label="Aim" aria-pressed="false" hidden>Aim</button>
       </div>
     </div>`
 
@@ -2626,9 +2629,30 @@ export function realmControls(page: RealmPage) {
     for (const t of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) el.addEventListener(t, off)
     addEventListener('blur', clear)
   }
+  const bindTap = (el: HTMLElement, fn: () => void) => {
+    let skipClickUntil = 0
+    el.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return
+      e.preventDefault()
+      e.stopPropagation()
+      skipClickUntil = performance.now() + 450
+      fn()
+    })
+    el.addEventListener('click', (e) => {
+      if (performance.now() < skipClickUntil) {
+        skipClickUntil = 0
+        e.preventDefault()
+        return
+      }
+      fn()
+    })
+  }
   holding($('.up'), 'Space')
   holding($('.down'), 'KeyC')
   bindUseButton($<HTMLButtonElement>('.use'), page.controls)
+  bindUseButton($<HTMLButtonElement>('.shoot'), page.controls)
+  bindTap($('.reload'), () => page.controls.tap?.('KeyR'))
+  bindTap($('.aim'), () => page.controls.secondary?.())
 
   // Every frame: advance sky and sync visible controls from authoritative page state.
   let shownHour = NaN, shownTool = -1, shownWeather = '', shownGraphics = '', shownWindowFx = '', shownEngineSound = '', shownBlur: number | null = null, shownMode: Mode | null | undefined, night: boolean | null = null, stickAt = ''

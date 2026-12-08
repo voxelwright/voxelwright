@@ -32,8 +32,7 @@ export interface PoliceHudView {
 export function derivePoliceHud(s: PoliceSnapshot): PoliceHudView {
   const wanted = s.stars > 0 && s.phase !== 'clear'
   const showStars = wanted && s.phase !== 'busted' && s.phase !== 'wasted'
-  const damaged = s.health < s.maxHealth
-  const showHealth = (damaged || (wanted && (s.officers > 0 || s.stars >= 2))) && s.phase !== 'busted' && s.phase !== 'wasted'
+  const showHealth = s.phase !== 'busted' && s.phase !== 'wasted'
   const banner: PoliceHudView['banner'] = s.phase === 'busted' ? 'busted' : s.phase === 'wasted' ? 'wasted' : 'none'
 
   let statusLabel = ''
@@ -198,6 +197,7 @@ export function drawPoliceMapLayer(ctx: RaceMapContext, map: RaceMapTransform, s
 // ── DOM Police HUD ───────────────────────────────────────────────────────────────────────────────────────────────
 
 const STYLE_ID = 'police-hud-style'
+const HEALTH_SEGMENTS = 10
 const STYLE = /* css */ `
 .police-hud, .police-hud * { box-sizing: border-box; }
 .police-hud {
@@ -205,161 +205,236 @@ const STYLE = /* css */ `
   inset: 0;
   pointer-events: none;
   z-index: 9;
-  font: 600 12px/1.15 "IBM Plex Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  font: 600 12px/1.15 var(--vx-font, "IBM Plex Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   user-select: none;
   -webkit-user-select: none;
 }
 .police-hud[hidden] { display: none !important; }
-html.first .police-hud, html.racing .police-hud, html.map-open .police-hud { display: none !important; }
+html.first .police-hud,
+html.racing .police-hud,
+html.map-open .police-hud,
+html.workbench .police-hud,
+html.garage-work .police-hud,
+html.entry-going .police-hud,
+html.arriving .police-hud { display: none !important; }
+
+html.drawer .police-hud .ph-stack,
+html.choosing .police-hud .ph-stack,
+html[data-hud="quiet"].away .police-hud .ph-stack,
+html[data-phone-dock="corner"] .police-hud .ph-stack,
+html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidden])) .police-hud .ph-stack {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+@media (pointer: coarse) {
+  html.phone-open .police-hud .ph-stack {
+    opacity: 0 !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+}
 
 .police-hud .ph-stack {
   position: fixed;
-  top: calc(max(14px, env(safe-area-inset-top)) + 48px);
-  right: max(14px, env(safe-area-inset-right));
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
+  inset: 0;
+  pointer-events: none;
 }
 
+/* ── Compact Voxelmorphism 2.0 Wanted Stars Strip (stars only, machined bezel + recessed LED well) ── */
 .police-hud .ph-wanted {
+  position: fixed;
+  top: calc(max(18px, env(safe-area-inset-top) + 14px) + 46px);
+  right: max(14px, env(safe-area-inset-right));
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 5px;
-  padding: 8px 11px;
-  min-width: 158px;
-  border-radius: 7px;
-  background: rgba(16, 21, 27, 0.84);
-  border: 1px solid rgba(158, 176, 188, 0.24);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  align-items: center;
+  justify-content: center;
+  padding: 3px 4px;
+  border-radius: 5px;
+  background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%));
+  border: 1px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30));
+  box-shadow:
+    0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset,
+    0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset,
+    0 6px 16px rgb(0 0 0 / 0.44);
+  backdrop-filter: var(--vx-hw-blur, none);
+  -webkit-backdrop-filter: var(--vx-hw-blur, none);
 }
 .police-hud .ph-wanted[hidden] { display: none !important; }
 
 .police-hud .ph-stars {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  width: 100%;
   gap: 5px;
+  padding: 2.5px 5px;
+  border-radius: 3px;
+  background: #0a0d11;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.86) inset, 0 0 0 1px rgb(255 255 255 / 0.05);
 }
 .police-hud .ph-star {
-  width: 19px;
-  height: 19px;
-  fill: rgba(255, 255, 255, 0.14);
-  stroke: rgba(255, 255, 255, 0.28);
-  stroke-width: 1.2;
-  transition: fill 0.14s ease, filter 0.14s ease;
+  display: block;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: rgba(255, 255, 255, 0.11);
+  transition: fill 0.14s ease, opacity 0.14s ease;
 }
 .police-hud .ph-star.on {
-  fill: #f6f9fc;
-  stroke: #ffffff;
-  filter: drop-shadow(0 0 6px rgba(255, 74, 94, 0.72));
+  fill: #ff4d5e;
 }
 .police-hud .ph-wanted[data-tone="wanted"] .ph-star.on {
   animation: ph-siren-star 0.55s steps(2) infinite;
 }
 .police-hud .ph-wanted[data-tone="evading"] .ph-star.on {
+  fill: #ffbe66;
   animation: ph-evade-star 0.85s ease-in-out infinite;
 }
 .police-hud .ph-wanted[data-tone="searching"] .ph-star.on {
-  fill: #7cb6ff;
-  stroke: #b5d6ff;
-  filter: drop-shadow(0 0 6px rgba(77, 141, 255, 0.65));
+  fill: #6ab0ff;
   animation: ph-search-star 1.2s ease-in-out infinite;
 }
 .police-hud .ph-wanted[data-tone="busted"] .ph-star.on {
   fill: #ff4d5e;
-  stroke: #ffb2ba;
   animation: ph-siren-star 0.26s steps(2) infinite;
 }
 .police-hud .ph-wanted[data-tone="fixer"] .ph-star.on {
-  fill: #6ef7e6;
-  stroke: #c4fff7;
+  fill: var(--vx-hw-cyan, #6ef7e6);
 }
 
-.police-hud .ph-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  gap: 10px;
-}
-.police-hud .ph-status {
-  font-size: 10.5px;
-  font-weight: 800;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: #f0f4f8;
-}
-.police-hud .ph-wanted[data-tone="wanted"] .ph-status { color: #ff6b78; }
-.police-hud .ph-wanted[data-tone="evading"] .ph-status { color: #ffd166; }
-.police-hud .ph-wanted[data-tone="searching"] .ph-status { color: #7cb6ff; }
-.police-hud .ph-wanted[data-tone="busted"] .ph-status { color: #ff4d5e; }
-.police-hud .ph-wanted[data-tone="fixer"] .ph-status { color: #6ef7e6; }
-
-.police-hud .ph-bar {
-  width: 100%;
-  height: 5px;
-  border-radius: 3px;
-  background: rgba(255, 255, 255, 0.12);
-  overflow: hidden;
-}
-.police-hud .ph-bar[hidden] { display: none !important; }
-.police-hud .ph-bar-fill {
-  display: block;
-  height: 100%;
-  width: calc(var(--p, 0) * 100%);
-  border-radius: 3px;
-  background: linear-gradient(90deg, #4d8dff, #ff4d5e);
-  transition: width 80ms linear;
-}
-.police-hud .ph-bar[data-kind="cooldown"] .ph-bar-fill { background: linear-gradient(90deg, #4d8dff, #6ef7e6); }
-.police-hud .ph-bar[data-kind="evading"] .ph-bar-fill { background: linear-gradient(90deg, #ffd166, #ff8f5a); }
-.police-hud .ph-bar[data-kind="busted"] .ph-bar-fill { background: #ff3b4a; }
-.police-hud .ph-bar[data-kind="fixer"] .ph-bar-fill { background: #6ef7e6; }
-
-.police-hud .ph-hint {
-  font-size: 10px;
-  font-weight: 500;
-  color: rgba(226, 236, 244, 0.72);
-  text-align: right;
-  max-width: 240px;
-}
-
+/* ── Always-Displayed Machined Hardware Health Meter (docked cleanly under #minimap) ── */
 .police-hud .ph-health {
+  position: fixed;
+  left: max(18px, env(safe-area-inset-left));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  width: var(--mm-w, min(164px, calc(100vw - 250px)));
+  height: 16px;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 9px;
-  border-radius: 6px;
-  background: rgba(16, 21, 27, 0.8);
-  border: 1px solid rgba(158, 176, 188, 0.22);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
+  gap: 4px;
+  padding: 2.5px 4px;
+  border-radius: 5px;
+  background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%));
+  border: 1px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30));
+  box-shadow:
+    0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset,
+    0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset,
+    0 6px 16px rgb(0 0 0 / 0.44);
+  backdrop-filter: var(--vx-hw-blur, none);
+  -webkit-backdrop-filter: var(--vx-hw-blur, none);
 }
 .police-hud .ph-health[hidden] { display: none !important; }
-.police-hud .ph-health-lbl {
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  color: rgba(232, 238, 242, 0.85);
+.police-hud .ph-health-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  color: var(--vx-hw-ink, #e2ebf0);
+}
+.police-hud .ph-health[data-tone="warn"] .ph-health-ic { color: var(--vx-hw-amber, #ffbe66); }
+.police-hud .ph-health[data-tone="low"] .ph-health-ic {
+  color: var(--vx-hw-stop, #e84f40);
+  animation: ph-low-hp 0.8s ease-in-out infinite;
 }
 .police-hud .ph-health-track {
-  width: 92px;
-  height: 6px;
-  border-radius: 3px;
-  background: rgba(255, 255, 255, 0.14);
-  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 2px;
+  padding: 1.5px;
+  border-radius: 2.5px;
+  background: #0a0d11;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.86) inset;
 }
-.police-hud .ph-health-fill {
+.police-hud .ph-health-seg {
+  position: relative;
   display: block;
   height: 100%;
-  width: calc(var(--hp, 100) * 1%);
-  background: #4cff9a;
-  transition: width 90ms linear, background-color 140ms ease;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
 }
-.police-hud .ph-health[data-tone="warn"] .ph-health-fill { background: #ffd166; }
-.police-hud .ph-health[data-tone="low"] .ph-health-fill { background: #ff4d5e; }
+.police-hud .ph-health-seg > i {
+  display: block;
+  height: 100%;
+  width: calc(var(--seg, 1) * 100%);
+  border-radius: 1px;
+  background: var(--vx-hw-go, #36d977);
+  box-shadow: 0 0 4px rgb(54 217 119 / 0.45);
+  transition: width 80ms linear, background-color 140ms ease;
+}
+.police-hud .ph-health[data-tone="warn"] .ph-health-seg > i {
+  background: var(--vx-hw-amber, #ffbe66);
+  box-shadow: 0 0 4px rgb(255 190 102 / 0.45);
+}
+.police-hud .ph-health[data-tone="low"] .ph-health-seg > i {
+  background: var(--vx-hw-stop, #e84f40);
+  box-shadow: 0 0 5px rgb(232 79 64 / 0.58);
+}
+
+/* ── Mobile Portrait & Landscape: unified top-left status stack (#minimap -> Health -> Stars), zero top-right overlap ── */
+@media (pointer: coarse) {
+  .police-hud .ph-health {
+    bottom: auto;
+    left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
+    height: 15px;
+    padding: 2px 3.5px;
+    border-radius: 4.5px;
+    gap: 3px;
+  }
+  .police-hud .ph-health-track { gap: 1.5px; padding: 1.5px; }
+  .police-hud .ph-wanted {
+    right: auto;
+    left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
+    padding: 2.5px 3px;
+    border-radius: 4.5px;
+  }
+  .police-hud .ph-stars { gap: 3px; padding: 2px 4px; }
+  .police-hud .ph-star { width: 13px; height: 13px; }
+}
+@media (pointer: coarse) and (orientation: portrait) {
+  .police-hud .ph-health {
+    top: calc(env(safe-area-inset-top, 0px) + 86px);
+    width: 104px;
+  }
+  .police-hud .ph-wanted {
+    top: calc(env(safe-area-inset-top, 0px) + 105px);
+    width: 104px;
+  }
+}
+@media (pointer: coarse) and (orientation: landscape) {
+  .police-hud .ph-health {
+    top: calc(env(safe-area-inset-top, 0px) + 88px);
+    width: 110px;
+  }
+  .police-hud .ph-wanted {
+    top: calc(env(safe-area-inset-top, 0px) + 107px);
+    width: 110px;
+  }
+  /* When YouTube mini-player replaces #minimap top-left in landscape, step clear beside it. */
+  html:has([data-panel="radio-yt"]:not([hidden])) .police-hud .ph-health {
+    left: calc(max(12px, env(safe-area-inset-left, 0px)) + 236px);
+    top: calc(env(safe-area-inset-top, 0px) + 14px);
+  }
+  html:has([data-panel="radio-yt"]:not([hidden])) .police-hud .ph-wanted {
+    left: calc(max(12px, env(safe-area-inset-left, 0px)) + 236px);
+    top: calc(env(safe-area-inset-top, 0px) + 33px);
+  }
+  html.driving:has([data-panel="radio-yt"]:not([hidden])) .police-hud .ph-health {
+    left: calc(max(12px, env(safe-area-inset-left, 0px)) + 228px);
+    top: calc(env(safe-area-inset-top, 0px) + 72px);
+  }
+  html.driving:has([data-panel="radio-yt"]:not([hidden])) .police-hud .ph-wanted {
+    left: calc(max(12px, env(safe-area-inset-left, 0px)) + 228px);
+    top: calc(env(safe-area-inset-top, 0px) + 91px);
+  }
+}
 
 .police-hud .ph-flash {
   position: fixed;
@@ -396,14 +471,15 @@ html.first .police-hud, html.racing .police-hud, html.map-open .police-hud { dis
   text-shadow: 0 0 28px rgba(255, 59, 74, 0.75), 0 6px 24px rgba(0, 0, 0, 0.75);
 }
 .police-hud .ph-banner-sub {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.04em;
-  color: rgba(240, 245, 250, 0.9);
+  color: var(--vx-hw-ink, #e2ebf0);
   padding: 6px 14px;
-  border-radius: 999px;
-  background: rgba(14, 18, 26, 0.76);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 5px;
+  background: var(--vx-hw-face, #212c34);
+  border: 1px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30));
+  box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.24)) inset, 0 8px 20px rgba(0, 0, 0, 0.48);
 }
 
 #minimap.police-wanted {
@@ -415,36 +491,63 @@ html.first .police-hud, html.racing .police-hud, html.map-open .police-hud { dis
 }
 
 @keyframes ph-siren-star {
-  0% { fill: #ff4d5e; stroke: #ffd4d8; filter: drop-shadow(0 0 7px rgba(255, 59, 74, 0.85)); }
-  50% { fill: #4d8dff; stroke: #cfe1ff; filter: drop-shadow(0 0 7px rgba(77, 141, 255, 0.85)); }
+  0% { fill: #ff4d5e; }
+  50% { fill: #4d8dff; }
 }
 @keyframes ph-evade-star {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.42; }
 }
 @keyframes ph-search-star {
-  0%, 100% { opacity: 0.9; }
-  50% { opacity: 0.3; }
+  0%, 100% { opacity: 0.92; }
+  50% { opacity: 0.34; }
+}
+@keyframes ph-low-hp {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.42; }
 }
 @keyframes ph-mm-siren {
   0% { box-shadow: 0 0 0 2px rgba(255, 59, 74, 0.9), 0 0 18px rgba(255, 59, 74, 0.45), 0 8px 22px rgba(0, 0, 0, 0.5); }
   50% { box-shadow: 0 0 0 2px rgba(77, 141, 255, 0.9), 0 0 18px rgba(77, 141, 255, 0.45), 0 8px 22px rgba(0, 0, 0, 0.5); }
 }
+
+@media (prefers-reduced-transparency: reduce) {
+  .police-hud :is(.ph-wanted, .ph-health) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+html[data-vx-solid="1"] .police-hud :is(.ph-wanted, .ph-health) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html[data-vx-solid="1"][data-vx-finish="smoke"] .police-hud :is(.ph-wanted, .ph-health) {
+  background: linear-gradient(180deg, #323842 0%, #1a1e24 100%);
+}
+html[data-vx-solid="1"][data-vx-finish="opal"] .police-hud :is(.ph-wanted, .ph-health) {
+  background: linear-gradient(180deg, #eef3f7 0%, #cbd7e0 100%);
+}
+@media (prefers-contrast: more) {
+  .police-hud :is(.ph-wanted, .ph-health) {
+    border-color: rgb(255 255 255 / 0.6);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .police-hud *, #minimap.police-wanted { animation: none !important; transition: none !important; }
 }
-@media (max-width: 640px) {
-  .police-hud .ph-stack { top: calc(max(14px, env(safe-area-inset-top)) + 56px); }
-  .police-hud .ph-wanted { min-width: 138px; padding: 6px 9px; }
-  .police-hud .ph-star { width: 16px; height: 16px; }
-  .police-hud .ph-hint { display: none; }
+html[data-vx-motion="reduce"] .police-hud *,
+html[data-vx-motion="reduce"] #minimap.police-wanted {
+  animation: none !important;
+  transition: none !important;
 }
 `
 
-const STAR_PATH = 'M12 2.2l2.85 5.78 6.38.93-4.62 4.5 1.09 6.35L12 16.77l-5.7 2.99 1.09-6.35-4.62-4.5 6.38-.93z'
+// Crisp 15x15 voxel-stepped 5-point star silhouette (shape-rendering="crispEdges").
+const STAR_PATH = 'M7 0h1v2h1v2h1v1h5v2h-1v1h-1v1h-1v1h-1v1h1v1h1v1h1v2h-1v-1h-2v-1h-1v-1h-2v-1h-1v1H5v1H4v1H2v1H1v-2h1v-1h1v-1h1v-1H3V9H2V8H1V7H0V5h5V4h1V2h1z'
+const CROSS_PATH = 'M3 1h2v2h2v2H5v2H3V5H1V3h2z'
 
 export interface PoliceHud {
-  update(snap: PoliceSnapshot): void
+  update(snap: PoliceSnapshot, suspended?: boolean): void
   destroy(): void
 }
 
@@ -479,7 +582,8 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
   const SVG_NS = 'http://www.w3.org/2000/svg'
   for (let i = 0; i < MAX_STARS; i++) {
     const svg = doc.createElementNS(SVG_NS, 'svg')
-    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('viewBox', '0 0 15 15')
+    svg.setAttribute('shape-rendering', 'crispEdges')
     svg.setAttribute('aria-hidden', 'true')
     svg.setAttribute('class', 'ph-star')
     const p = doc.createElementNS(SVG_NS, 'path')
@@ -488,37 +592,43 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
     starsRow.append(svg)
     starEls.push(svg)
   }
-
-  const statusRow = doc.createElement('div')
-  statusRow.className = 'ph-row'
-  const statusEl = doc.createElement('span')
-  statusEl.className = 'ph-status'
-  statusRow.append(statusEl)
-
-  const barEl = doc.createElement('div')
-  barEl.className = 'ph-bar'
-  barEl.hidden = true
-  const barFill = doc.createElement('i')
-  barFill.className = 'ph-bar-fill'
-  barEl.append(barFill)
-
-  const hintEl = doc.createElement('div')
-  hintEl.className = 'ph-hint'
-
-  wantedCard.append(starsRow, statusRow, barEl, hintEl)
+  wantedCard.append(starsRow)
 
   const healthCard = doc.createElement('div')
   healthCard.className = 'ph-health'
+  healthCard.setAttribute('role', 'progressbar')
+  healthCard.setAttribute('aria-label', 'Health')
+  healthCard.setAttribute('aria-valuemin', '0')
+  healthCard.setAttribute('aria-valuemax', '100')
+  healthCard.setAttribute('aria-valuenow', '100')
   healthCard.hidden = true
-  const hpLbl = doc.createElement('span')
-  hpLbl.className = 'ph-health-lbl'
-  hpLbl.textContent = 'HP'
+
+  const hpIc = doc.createElement('span')
+  hpIc.className = 'ph-health-ic'
+  hpIc.setAttribute('aria-hidden', 'true')
+  const hpSvg = doc.createElementNS(SVG_NS, 'svg')
+  hpSvg.setAttribute('viewBox', '0 0 8 8')
+  hpSvg.setAttribute('width', '8')
+  hpSvg.setAttribute('height', '8')
+  hpSvg.setAttribute('shape-rendering', 'crispEdges')
+  const hpPath = doc.createElementNS(SVG_NS, 'path')
+  hpPath.setAttribute('d', CROSS_PATH)
+  hpPath.setAttribute('fill', 'currentColor')
+  hpSvg.append(hpPath)
+  hpIc.append(hpSvg)
+
   const hpTrack = doc.createElement('div')
   hpTrack.className = 'ph-health-track'
-  const hpFill = doc.createElement('i')
-  hpFill.className = 'ph-health-fill'
-  hpTrack.append(hpFill)
-  healthCard.append(hpLbl, hpTrack)
+  const hpSegFills: HTMLElement[] = []
+  for (let i = 0; i < HEALTH_SEGMENTS; i++) {
+    const seg = doc.createElement('span')
+    seg.className = 'ph-health-seg'
+    const fill = doc.createElement('i')
+    seg.append(fill)
+    hpTrack.append(seg)
+    hpSegFills.push(fill)
+  }
+  healthCard.append(hpIc, hpTrack)
 
   stack.append(wantedCard, healthCard)
 
@@ -535,9 +645,20 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
   mount.append(root)
 
   let lastMmClass = ''
+  let lastHp = -1
 
   return {
-    update(snap) {
+    update(snap, suspended = false) {
+      if (suspended) {
+        if (!root.hidden) root.hidden = true
+        if (lastMmClass) {
+          const mm = doc.getElementById('minimap')
+          if (mm) mm.classList.remove('police-wanted', 'police-searching')
+          lastMmClass = ''
+        }
+        return
+      }
+
       const v = derivePoliceHud(snap)
       if (root.hidden !== !v.visible) root.hidden = !v.visible
 
@@ -559,23 +680,26 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
       if (wantedCard.hidden !== !v.showStars) wantedCard.hidden = !v.showStars
       if (v.showStars) {
         wantedCard.dataset.tone = v.statusTone
+        const label = `Wanted level ${v.stars} of ${MAX_STARS}`
+        if (wantedCard.getAttribute('aria-label') !== label) wantedCard.setAttribute('aria-label', label)
         for (let i = 0; i < starEls.length; i++) {
           const on = i < v.stars
           if (starEls[i].classList.contains('on') !== on) starEls[i].classList.toggle('on', on)
         }
-        if (statusEl.textContent !== v.statusLabel) statusEl.textContent = v.statusLabel
-        if (barEl.hidden !== !v.showBar) barEl.hidden = !v.showBar
-        if (v.showBar) {
-          barEl.dataset.kind = v.barTone
-          barFill.style.setProperty('--p', v.barProgress.toFixed(3))
-        }
-        if (hintEl.textContent !== v.hint) hintEl.textContent = v.hint
       }
 
       if (healthCard.hidden !== !v.showHealth) healthCard.hidden = !v.showHealth
       if (v.showHealth) {
         healthCard.dataset.tone = v.healthTone
-        hpFill.style.setProperty('--hp', String(v.healthPct))
+        if (v.healthPct !== lastHp) {
+          lastHp = v.healthPct
+          healthCard.setAttribute('aria-valuenow', String(v.healthPct))
+          const step = 100 / HEALTH_SEGMENTS
+          for (let i = 0; i < hpSegFills.length; i++) {
+            const frac = Math.max(0, Math.min(1, (v.healthPct - i * step) / step))
+            hpSegFills[i].style.setProperty('--seg', frac.toFixed(2))
+          }
+        }
       }
 
       const showBanner = v.banner !== 'none'
