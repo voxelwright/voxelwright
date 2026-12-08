@@ -11,7 +11,7 @@ A race is a course on the city's real streets and a set of racers driving it. Th
 | --- | --- |
 | F6 | Opens the Quick Race menu, and closes it. During a race it ends the race. |
 | Enter | Starts the race picked in the menu. Escape closes the menu. |
-| R | While racing, puts the car back on the course (respawn on track, see [Wrecks and resets](#wrecks-and-resets)). In the countdown and on the finish card, restarts the race from the grid. R wins over rain and the radio while a race runs, and is theirs again once the race has ended. |
+| R | While racing, puts the car back on the course (respawn on track, see [Wrecks and resets](#wrecks-and-resets)). In the countdown and on the finish card, restarts the race from the grid. R wins over rain while a race runs, and is theirs again once the race has ended. |
 | Shift | Fires a nitrous charge while racing. |
 | X | Fires the special ability picked in the menu (Zone, Roar or Agro) once its meter is full. |
 | R, N, F on the finish card | Race again, the next course, or free roam. |
@@ -112,7 +112,7 @@ stateDiagram-v2
 
 Events are `countdown`, `launch`, `checkpoint`, `lap`, `finish`, `reset` and `phase`, through `race.on(type, fn)` or the `listeners` option (`onCountdown`, `onCheckpoint` and so on). A listener that throws is logged, and the race and the other listeners carry on.
 
-R is also the page's key for rain and, while driving, the radio ([keys.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/keys.ts)). While a race runs, the race takes R first.
+R is also the page's key for rain ([keys.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/keys.ts)). While a race runs, the race takes R first.
 
 ## Beacons
 

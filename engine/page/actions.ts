@@ -52,8 +52,8 @@ export const DEFAULT_ACTIONS = [
   { id: 'billboard', label: 'Open billboard', group: 'world', defaultCode: 'KeyO', scope: 'foot', rebindable: true, pad: 'Y', touch: 'Open' },
 
   // Vehicle & Radio
-  { id: 'radio', label: 'Radio / Rain', group: 'vehicle', defaultCode: 'KeyR', scope: 'drive', rebindable: true, pad: 'D-pad →', touch: 'Radio' },
-  { id: 'radioNext', label: 'Next station / Next course', group: 'vehicle', defaultCode: 'KeyN', scope: 'drive', rebindable: true, pad: 'RB', touch: 'Next' },
+  { id: 'radio', label: 'Car radio', group: 'vehicle', defaultCode: 'KeyQ', scope: 'drive', rebindable: true, pad: 'D-pad →', touch: 'Radio' },
+  { id: 'radioNext', label: 'Next course', group: 'vehicle', defaultCode: 'KeyN', scope: 'drive', rebindable: true, pad: 'RB', touch: 'Next' },
   { id: 'vehicleAction', label: 'Repair / Take car / Fire', group: 'vehicle', defaultCode: 'KeyF', scope: 'drive', rebindable: true, pad: 'X', touch: 'Fix' },
 
   // System & Menus
