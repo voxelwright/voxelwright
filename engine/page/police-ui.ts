@@ -97,13 +97,14 @@ export interface PoliceMapDrawn {
   searchRing: boolean
 }
 
-/** Draws active free-roam police cruisers, foot officers, vision cones, and search perimeter on the minimap. */
+/** Draws all free-roam police units as highlighted blue dots, plus FOV cones and search ring only when wanted. */
 export function drawPoliceMapLayer(ctx: RaceMapContext, map: RaceMapTransform, snap: PoliceMapSnapshot): PoliceMapDrawn {
   const drawn: PoliceMapDrawn = { cruisers: 0, officers: 0, cones: 0, searchRing: false }
   if (snap.phase === 'clear' && snap.units.length === 0) return drawn
 
   const C = RACE_MAP_COLORS
   const unit = Math.max(1, Math.min(2, map.pxPerMetre * 4))
+  const showCones = snap.stars > 0 && (snap.phase === 'wanted' || snap.phase === 'evading' || snap.phase === 'searching')
   ctx.save()
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
@@ -130,63 +131,64 @@ export function drawPoliceMapLayer(ctx: RaceMapContext, map: RaceMapTransform, s
     }
   }
 
-  // 2. Cruisers & foot officers with sight cones.
-  for (const u of snap.units) {
-    const xy = map.project(u.x, u.z)
-    const ahead = map.project(u.x + Math.sin(u.yaw), u.z - Math.cos(u.yaw))
-    if (!xy || !ahead) continue
-    const [x, y] = xy
-    const reach = Math.max(4, u.rangeM * map.pxPerMetre)
-    const flash = copFlash(snap.time, u.alert)
-    const color = flash === 'red' ? C.copRed : C.copBlue
-    const heading = Math.atan2(ahead[0] - x, -(ahead[1] - y))
+  // 2. Vision FOV cones (ONLY when wanted), drawn underneath the unit dots.
+  if (showCones) {
+    for (const u of snap.units) {
+      if (u.rangeM <= 0 || u.fov <= 0) continue
+      const xy = map.project(u.x, u.z)
+      const ahead = map.project(u.x + Math.sin(u.yaw), u.z - Math.cos(u.yaw))
+      if (!xy || !ahead) continue
+      const [x, y] = xy
+      const reach = Math.max(4, u.rangeM * map.pxPerMetre)
+      const flash = copFlash(snap.time, u.alert)
+      const coneColor = flash === 'red' ? C.copRed : C.copBlue
+      const heading = Math.atan2(ahead[0] - x, -(ahead[1] - y))
 
-    // Vision cone.
-    ctx.save()
-    ctx.translate(x, y)
-    ctx.rotate(heading)
-    ctx.beginPath()
-    ctx.moveTo(0, 0)
-    ctx.arc(0, 0, reach, -Math.PI / 2 - u.fov / 2, -Math.PI / 2 + u.fov / 2)
-    ctx.closePath()
-    ctx.fillStyle = u.alert ? C.copRed : color
-    ctx.globalAlpha = u.alert ? 0.28 : 0.14
-    ctx.fill()
-    ctx.globalAlpha = 0.52
-    ctx.strokeStyle = color
-    ctx.lineWidth = 1
-    ctx.stroke()
-    ctx.restore()
-    drawn.cones++
-
-    if (u.kind === 'cruiser') {
-      const s = 5.2 * unit
       ctx.save()
       ctx.translate(x, y)
       ctx.rotate(heading)
       ctx.beginPath()
-      ctx.moveTo(0, -s * 1.25)
-      ctx.lineTo(s, s)
-      ctx.lineTo(-s, s)
+      ctx.moveTo(0, 0)
+      ctx.arc(0, 0, reach, -Math.PI / 2 - u.fov / 2, -Math.PI / 2 + u.fov / 2)
       ctx.closePath()
-      ctx.fillStyle = color
+      ctx.fillStyle = u.alert ? C.copRed : coneColor
+      ctx.globalAlpha = u.alert ? 0.28 : 0.14
       ctx.fill()
-      ctx.strokeStyle = '#ffffff'
-      ctx.lineWidth = 1.4
+      ctx.globalAlpha = 0.52
+      ctx.strokeStyle = coneColor
+      ctx.lineWidth = 1
       ctx.stroke()
       ctx.restore()
-      drawn.cruisers++
-    } else {
-      const r = 3.2 * unit
-      ctx.beginPath()
-      ctx.arc(x, y, r, 0, Math.PI * 2)
-      ctx.fillStyle = color
-      ctx.fill()
-      ctx.strokeStyle = '#ffffff'
-      ctx.lineWidth = 1.2
-      ctx.stroke()
-      drawn.officers++
+      drawn.cones++
     }
+  }
+
+  // 3. All police units (cruisers & foot officers) highlighted with crisp blue dots.
+  for (const u of snap.units) {
+    const xy = map.project(u.x, u.z)
+    if (!xy) continue
+    const [x, y] = xy
+    const r = (u.kind === 'cruiser' ? 4.4 : 3.2) * unit
+
+    ctx.save()
+    ctx.beginPath()
+    ctx.arc(x, y, r + 2.2, 0, Math.PI * 2)
+    ctx.fillStyle = C.copBlue
+    ctx.globalAlpha = 0.28
+    ctx.fill()
+
+    ctx.globalAlpha = 1
+    ctx.beginPath()
+    ctx.arc(x, y, r, 0, Math.PI * 2)
+    ctx.fillStyle = C.copBlue
+    ctx.fill()
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = u.kind === 'cruiser' ? 1.5 : 1.2
+    ctx.stroke()
+    ctx.restore()
+
+    if (u.kind === 'cruiser') drawn.cruisers++
+    else drawn.officers++
   }
 
   ctx.restore()

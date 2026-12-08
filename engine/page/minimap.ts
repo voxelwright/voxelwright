@@ -3591,7 +3591,13 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (opts.layer) {
       const a = projectMapPoint(vp, cam.playerX, 0, cam.playerZ, cssW, cssH), b = projectMapPoint(vp, cam.playerX + 10, 0, cam.playerZ, cssW, cssH)
       const pxPerMetre = a && b ? Math.hypot(b[0] - a[0], b[1] - a[1]) / 10 : 1
+      const clipInset = cssW < 130 ? 2.5 : 3
+      const clipR = cssW < 130 ? 3.5 : 4
       ctx.save()
+      ctx.translate(pad, pad)
+      ctx.beginPath()
+      ctx.roundRect(clipInset, clipInset, cssW - clipInset * 2, cssH - clipInset * 2, clipR)
+      ctx.clip()
       try { opts.layer(ctx, { project: (x, z) => projectMapPoint(vp, x, 1, z, cssW, cssH), pxPerMetre, bounds: null }) } catch (e) { console.warn('minimap layer failed', e) }
       ctx.restore()
     }

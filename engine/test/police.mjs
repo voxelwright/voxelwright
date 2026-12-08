@@ -26,6 +26,7 @@ const {
 } = await import('../page/police.ts')
 
 const { derivePoliceHud, drawPoliceMapLayer } = await import('../page/police-ui.ts')
+const { RACE_MAP_COLORS } = await import('../page/racing/race-minimap.ts')
 const { policeFeature } = await import('../page/features/police.ts')
 const { emptyFrame } = await import('../page/feature-registry.ts')
 
@@ -339,7 +340,7 @@ ok('HUD view derivation stays hidden at rest and maps all wanted/busted/wasted s
   assert.equal(bustedHud.bannerTitle, 'BUSTED')
 })
 
-ok('minimap layer draws cruiser chevrons, officer dots, sight cones, and search ring', () => {
+ok('minimap layer draws blue dots for all police units, with FOV cones only when wanted', () => {
   const h = makeHarness({ los: true, spawnAtOffset: [200, 0] })
   h.sys.setWantedLevel(2, [0, 100, 0])
   h.stepSec(1.5)
@@ -348,9 +349,14 @@ ok('minimap layer draws cruiser chevrons, officer dots, sight cones, and search 
   assert.equal(h.sys.phase, 'searching')
 
   const noop = () => {}
+  const fills = []
+  const arcs = []
   const ctx = {
     save: noop, restore: noop, clip: noop, beginPath: noop, closePath: noop,
-    moveTo: noop, lineTo: noop, arc: noop, fill: noop, stroke: noop,
+    moveTo: noop, lineTo: noop,
+    arc: (x, y, r, s, e) => arcs.push({ x, y, r, s, e }),
+    fill: function () { fills.push({ style: this.fillStyle, alpha: this.globalAlpha }) },
+    stroke: noop,
     translate: noop, rotate: noop, setLineDash: noop,
     fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: 'round', lineJoin: 'round', globalAlpha: 1,
   }
@@ -360,17 +366,116 @@ ok('minimap layer draws cruiser chevrons, officer dots, sight cones, and search 
   assert.ok(drawn.officers >= 1)
   assert.ok(drawn.cones >= 2)
   assert.equal(drawn.searchRing, true)
+  // Every opaque unit dot fill (excluding the translucent rgba search ring) must be solid copBlue.
+  const solidDotFills = fills.filter((f) => f.alpha === 1 && !String(f.style).startsWith('rgba('))
+  assert.equal(solidDotFills.length, drawn.cruisers + drawn.officers)
+  assert.ok(solidDotFills.every((f) => f.style === RACE_MAP_COLORS.copBlue), 'all police unit dots must be blue')
+  // Full circles drawn for dots (2*PI) as well as partial arcs for cones.
+  const fullCircles = arcs.filter((a) => Math.abs(a.e - a.s - Math.PI * 2) < 1e-6)
+  assert.ok(fullCircles.length >= (drawn.cruisers + drawn.officers) * 2, 'cruisers and officers should draw circular blue dots')
+})
+
+ok('ambient street police cruisers act as police (witness, pursue, sirens, minimap blue dots without cones when clear)', () => {
+  const streetPool = new Map([
+    [501, { id: 501, x: 180, y: 100, z: 0, heading: 0, speed: 60, siren: false }],
+    [502, { id: 502, x: -240, y: 100, z: 40, heading: Math.PI, speed: 55, siren: false }],
+  ])
+  const sirenCalls = []
+  const guided = []
+  const adapter = {
+    groundAt: () => 100,
+    hasLos: () => true,
+    spawnCruiser: () => null,
+    streetCruisers: () => [...streetPool.values()].map((c) => ({ id: c.id, x: c.x, y: c.y, z: c.z, heading: c.heading, speed: c.speed })),
+    whereCruiser(id, out) {
+      const c = streetPool.get(id)
+      if (!c) return false
+      out[0] = c.x; out[1] = c.y; out[2] = c.z; out[3] = c.heading; out[4] = c.speed
+      return true
+    },
+    guideCruiser(id, toX, toZ, speedCells) {
+      const c = streetPool.get(id)
+      if (c) c.speed = speedCells ?? 60
+      guided.push({ id, toX, toZ, speedCells })
+    },
+    setCruiserSiren(id, on) {
+      const c = streetPool.get(id)
+      if (c) c.siren = on
+      sirenCalls.push({ id, on })
+    },
+    removeCruiser(id) {
+      streetPool.delete(id)
+    },
+  }
+  const sys = new PoliceSystem(adapter, 4242)
+  const player = { x: 0, y: 100, z: 0, yaw: 0, speed: 0, driving: false, vehicleKey: null, indoors: false }
+
+  // 1. While clear: ambient street cruisers are tracked as patrolling and drawn as blue dots with ZERO FOV cones.
+  sys.step(0.1, player)
+  assert.equal(sys.phase, 'clear')
+  assert.equal(sys.cruisers.length, 2)
+  assert.ok(sys.cruisers.every((c) => c.state === 'patrolling'))
+  assert.equal(sys.snapshot().cruisers, 0, 'patrolling cruisers are not counted as active pursuit dispatch')
+
+  const noop = () => {}
+  const clearFills = []
+  const makeCtx = (fillsOut) => ({
+    save: noop, restore: noop, clip: noop, beginPath: noop, closePath: noop,
+    moveTo: noop, lineTo: noop, arc: noop,
+    fill: function () { fillsOut.push({ style: this.fillStyle, alpha: this.globalAlpha }) },
+    stroke: noop, translate: noop, rotate: noop, setLineDash: noop,
+    fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: 'round', lineJoin: 'round', globalAlpha: 1,
+  })
+  const map = { project: (x, z) => [80 + x, 50 + z], pxPerMetre: 1.5, bounds: null }
+  const clearDrawn = drawPoliceMapLayer(makeCtx(clearFills), map, sys.mapSnapshot())
+  assert.equal(clearDrawn.cruisers, 2, 'all patrolling police cruisers must appear on minimap')
+  assert.equal(clearDrawn.cones, 0, 'FOV cones must NOT be drawn when not wanted')
+  assert.ok(clearFills.filter((f) => f.alpha === 1).every((f) => f.style === RACE_MAP_COLORS.copBlue))
+
+  // 2. Crime with 0 civilians nearby is IMMEDIATELY witnessed by the patrolling street interceptor!
+  const reported = sys.reportCrime({ kind: 'assault_civilian', at: [0, 100, 0], policeWitness: false, civilianWitnesses: 0 })
+  assert.equal(reported, true, 'nearby patrolling street cruiser must witness the crime immediately')
+  assert.equal(sys.stars, 1)
+  assert.equal(sys.phase, 'wanted')
+
+  // 3. On step while wanted: ALL ambient street cruisers activate sirens, pursue/deploy, and show FOV cones on minimap.
+  sys.step(0.1, player)
+  assert.ok(streetPool.get(501).siren === true && streetPool.get(502).siren === true, 'all street interceptors must activate sirens when wanted')
+  assert.ok(sys.cruisers.every((c) => c.state === 'pursuing' || c.state === 'stopped'), 'all street interceptors must engage pursuit')
+  assert.ok(guided.some((g) => g.id === 501) && guided.some((g) => g.id === 502), 'all street interceptors must be routed/guided')
+
+  const wantedFills = []
+  const wantedDrawn = drawPoliceMapLayer(makeCtx(wantedFills), map, sys.mapSnapshot())
+  assert.equal(wantedDrawn.cruisers, 2)
+  assert.ok(wantedDrawn.cones >= 2, 'FOV cones must appear when wanted')
+
+  // 4. Clearing wanted returns both cruisers to calm patrol (sirens off, blue dots remain, 0 FOV cones).
+  sys.onGarageRespray()
+  sys.step(0.1, player)
+  assert.equal(sys.phase, 'clear')
+  assert.equal(streetPool.get(501).siren, false)
+  assert.equal(streetPool.get(502).siren, false)
+  const afterClearDrawn = drawPoliceMapLayer(makeCtx([]), map, sys.mapSnapshot())
+  assert.equal(afterClearDrawn.cruisers, 2, 'stood-down cruisers still on the street remain visible as blue dots')
+  assert.equal(afterClearDrawn.cones, 0, 'FOV cones disappear immediately when wanted clears')
+
+  // 5. Heavy crash/weapon hit on an untracked street cruiser still registers as cruiser_wrecked (2★+).
+  sys.onCruiserHit(999, 'crash', [0, 100, 0])
+  assert.ok(sys.stars >= 2)
+  assert.equal(sys.cruisersWrecked, 1)
 })
 
 ok('policeFeature lifecycle suspends cleanly during races/shared worlds and resets cleanly', () => {
   let suspended = false
   let sirenLast = null
-  const cars = new Map()
+  const cars = new Map([
+    [90, { id: 90, kind: 'traffic', x: 150, y: 0, z: 0, heading: 0, v: 40, emergency: 'police' }],
+  ])
   let cid = 1
   const street = {
     spawnEmergency: ({ at }) => {
       const id = cid++
-      cars.set(id, { id, x: at[0], y: 0, z: at[1], heading: 0, v: 0, emergency: 'police' })
+      cars.set(id, { id, kind: 'traffic', x: at[0], y: 0, z: at[1], heading: 0, v: 0, emergency: 'police' })
       return { id, kind: 'police', x: at[0], y: 0, z: at[1], heading: 0, road: 'r1', sirenActive: true }
     },
     where: (id, out) => {
@@ -395,6 +500,20 @@ ok('policeFeature lifecycle suspends cleanly during races/shared worlds and rese
     civiliansNear: () => 2,
     onSiren: (s) => { sirenLast = s },
   }, { frame, perf: { tier: 'desktop', mode: 'performance', profile: null } })
+
+  // Even while clear, mapLayer renders patrolling street police units as blue dots without FOV cones.
+  policeFeature.onTick(0.1, frame)
+  const clearArcs = []
+  const noop = () => {}
+  const mapCtx = {
+    save: noop, restore: noop, clip: noop, beginPath: noop, closePath: noop,
+    moveTo: noop, lineTo: noop, arc: (x, y, r, s, e) => clearArcs.push({ x, y, r, s, e }),
+    fill: noop, stroke: noop, translate: noop, rotate: noop, setLineDash: noop,
+    fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: 'round', lineJoin: 'round', globalAlpha: 1,
+  }
+  policeFeature.mapLayer(mapCtx, { project: (x, z) => [80 + x, 50 + z], pxPerMetre: 1.5, bounds: null })
+  assert.ok(clearArcs.length >= 2, 'policeFeature.mapLayer must draw patrolling street police dots when clear')
+  assert.ok(clearArcs.every((a) => Math.abs(a.e - a.s - Math.PI * 2) < 1e-6), 'no partial-arc FOV cones when clear')
 
   policeFeature.setWanted(2)
   assert.equal(policeFeature.stars, 2)

@@ -119,7 +119,7 @@ type SignalledLine = Line & { lights: NonNullable<Line['lights']> }
 /** A piece of one directed service, starting `offset` cells from its route's origin. */
 interface TramLine extends SignalledLine { route: number; offset: number; admitted: Set<number> }
 interface Look { size: [number, number, number]; per: number; low: [number, number, number]; palette: number[]; runs: string; roles?: string[]; surface?: string }
-interface Model { heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number; /** Its detail atlas as the library has it (sf/detail.mjs), and what pieces.ts answers once it holds it (0 until then). */ detail?: { png: string }; detailId?: number }
+interface Model { heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLivery?: { variant?: string }; id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number; /** Its detail atlas as the library has it (sf/detail.mjs), and what pieces.ts answers once it holds it (0 until then). */ detail?: { png: string }; detailId?: number }
 /** How a drawn car comes to life (`wake`): with its inside, the speed it is given, when it was struck, and what to do with it then. */
 interface Waking { inside: boolean; push?: [number, number, number]; asked?: number; then?: (t: Thing) => void }
 interface Car {
@@ -230,6 +230,30 @@ interface Car {
 }
 /** A piece of a bus route in these squares: its roads in order, and its stops as [road index, cells along that road]. */
 interface BusPiece { keys: string[]; stops: [number, number][]; seed: number; apart: number; kind: 'bus' | 'trolley'; hours: [number, number]; ref: string }
+
+/** Variant name of a model's police/emergency livery, if any (e.g. `'patrol'` on the Caliber Interceptor). */
+export const policeLiveryName = (m: { id: string; heroLivery?: { variant?: string } }): string | null =>
+  m.heroLivery?.variant ?? (m.id === 'patrol' ? 'patrol' : null)
+
+/**
+ * Picks a civilian paint index for `park()` and non-emergency traffic `spawn()`.
+ * Models with a police livery (e.g. `patrol`, whose default `-1` and `'patrol'` variant wear Bay Highway Patrol
+ * black-and-white + roof lightbar) ALWAYS choose one of their non-livery civilian variants instead, so no
+ * non-police vehicle ever spawns wearing police livery or lightbars.
+ */
+export function pickCivilianPaint(
+  m: { id: string; variants: readonly { name: string }[]; heroLivery?: { variant?: string } },
+  defaultRoll: () => number,
+  variantRoll: () => number,
+): number {
+  const livery = policeLiveryName(m)
+  if (livery) {
+    const civilian: number[] = []
+    for (let i = 0; i < m.variants.length; i++) if (m.variants[i].name !== livery) civilian.push(i)
+    if (civilian.length > 0) return civilian[Math.min(civilian.length - 1, Math.floor(variantRoll() * civilian.length))]
+  }
+  return !m.variants.length || defaultRoll() < 0.3 ? -1 : Math.floor(variantRoll() * m.variants.length)
+}
 
 /** Leading colour word on a base car name ("grey saloon", "blue saloon", "grey SUV"). */
 const COLOUR_PREFIX = /^(grey|gray|blue|red|white|black|silver|green|beige|navy|yellow|orange|brown|gold|tan)\s+/i
@@ -924,7 +948,7 @@ export function laneGrid<R extends LaneRoad>(start: R, s0: number, n: number, of
 /** High-speed clean close pass past a street vehicle (speed in km/h, lateral clearance in metres, world position in cells). */
 export interface NearMiss { speedKmh: number; clearance: number; at: [number, number, number] }
 /** Contact between a living vehicle and a street vehicle (speed in cells/s, normalised force 0..1, ridden flag and striker thing id). */
-export interface StreetCrash { at: [number, number, number]; speed: number; force: number; car: string; woke: boolean; ridden: boolean; thingId?: number }
+export interface StreetCrash { at: [number, number, number]; speed: number; force: number; car: string; carId?: number; emergency?: EmergencyKind; woke: boolean; ridden: boolean; thingId?: number }
 /** A nearby traffic vehicle honking back in response to the player's horn or a stuck robotaxi. */
 export interface TrafficHorn { at: [number, number, number]; pitch: number; annoyed: boolean }
 /** A frustrated pedestrian yelling at a stuck robotaxi blocking traffic. */
@@ -952,8 +976,8 @@ export interface Street {
   raycast(from: readonly number[], dir: readonly number[], maxDist: number): StreetCarHit | null
   /** Applies a weapon hit (rifle, rocket, laser, cannon) to a street vehicle, waking or jolting it visibly. */
   hitCar(carId: number, at: readonly number[], dir: readonly number[], weapon: 'rifle' | 'rocket' | 'laser' | 'cannon', normal?: readonly number[]): boolean
-  /** Returns the street vehicle id and kind for a living `Thing.id`, or null if not owned by street life. */
-  carOfThing(thingId: number): { id: number; kind: Car['kind'] } | null
+  /** Returns the street vehicle id, kind, and emergency class for a living `Thing.id`, or null if not owned by street life. */
+  carOfThing(thingId: number): { id: number; kind: Car['kind']; emergency?: EmergencyKind } | null
   /** Callback fired on a high-speed clean close pass (> 65 km/h within ~2.0 m lateral clearance, 3 s per-car cooldown). */
   onNearMiss?: (info: NearMiss) => void
   /** What is in sight: people and vehicles within `r` cells of a point (both counted on the ground plan) and in the eye's view. */
@@ -976,7 +1000,7 @@ export interface Street {
    * (-1 its base), its name, and the paint word its body is drawn in (the first of its look's paint). Null for a thing
    * that is not one of the street's cars.
    */
-  carOf(thing: Thing): { model: string; paint: number; name: string; coat?: number } | null
+  carOf(thing: Thing): { model: string; paint: number; name: string; coat?: number; emergency?: EmergencyKind } | null
   cars(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; service: string; x: number; y: number; z: number; heading: number; name: string; v: number; living: boolean; wait: string; stuck: number }[]
   /** Full vehicle state snapshot within `r` cells for black-box telemetry, overlap detection, and replay. */
   snapshot(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; modelId: string; name: string; x: number; y: number; z: number; heading: number; v: number; long: number; wide: number; road: string; lane: number; s: number; wait: string; waitReason?: 'obstruction-no-bypass'; stuck: number; blocked: boolean; living: boolean; emergency?: EmergencyKind; racer?: boolean; archetype?: string; laneShift?: number; sirenYieldShift?: number }[]
@@ -4209,7 +4233,14 @@ export function street(o: {
   const carModels = () => {
     const only = o.onlyModel ? ready.get(o.onlyModel) : undefined
     if (only) return [only]
-    return library.filter((c) => c.kind === 'car').map((c) => ready.get(c.id)).filter((m): m is Model => !!m)
+    return library
+      .filter((c) => c.kind === 'car')
+      .map((c) => ready.get(c.id))
+      .filter((m): m is Model => {
+        if (!m) return false
+        const livery = policeLiveryName(m)
+        return !livery || m.variants.some((v) => v.name !== livery)
+      })
   }
   /** What drives a road: registered robotaxi services (surging around each service's own depot), vans/trucks off small streets, and everyday SF cars. */
   const mixOf = (r: Road, cars: Model[]): Model => {
@@ -4292,7 +4323,7 @@ export function street(o: {
         }
         const g = o.land.ground_at(Math.round(s.x), Math.round(s.z))
         if (g <= -25) continue
-        const van = o.onlyModel ? undefined : ready.get('van'), m = van && chance(s.seed, 8) < 0.08 ? van : cars[Math.floor(chance(s.seed, 4) * cars.length)], paint = chance(s.seed, 5) < 0.3 ? -1 : Math.floor(chance(s.seed, 6) * m.variants.length)
+        const van = o.onlyModel ? undefined : ready.get('van'), m = van && chance(s.seed, 8) < 0.08 ? van : cars[Math.floor(chance(s.seed, 4) * cars.length)], paint = pickCivilianPaint(m, () => chance(s.seed, 5), () => chance(s.seed, 6))
         if (liveBoxes.length && overlapsLiveVehicle({ x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide }, liveBoxes)) continue
         const c: Car = { id: ids++, model: m, paint, kind: 'parked', seed: s.seed, x: s.x, y: 0, z: s.z, heading: s.yaw, pitch: 0, roll: 0, fineGround: isFine, v: 0, piece: null, shown: '', slot: i, slotKey: s.key, square: s.square }
         settle(c, true)
@@ -5049,11 +5080,12 @@ export function street(o: {
         if (emergency === 'ambulance' && ready.get('van')) m = ready.get('van')!
         else if (emergency === 'police') m = patrolCar() ?? m
       }
-      const paint = emergency ? -1 : !m.variants.length || random() < 0.3 ? -1 : Math.floor(random() * m.variants.length)
+      const paint = emergency ? -1 : pickCivilianPaint(m, random, random)
       if (taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 40, m.wide / 2, 2, true, spawnY)) continue
       const seedId = ids + 1
       const prof = driverProfile(seedId, m.kind, emergency)
-      const c: Car = { id: ids++, model: m, paint, kind: 'traffic', seed: seedId, x: P.x, y: 0, z: P.z, heading: 0, pitch: 0, v: limit(r) * prof.speedBias * (0.5 + random() * 0.4), piece: null, shown: '', road: r, prev: null, next: null, lane, s, hold: null, stuck: 0, lidarAngle: random() * Math.PI * 2, profile: prof, emergency, sirenActive: !!emergency }
+      // Ambient patrolling police cruisers obey traffic calmly with sirens off until PoliceSystem engages them.
+      const c: Car = { id: ids++, model: m, paint, kind: 'traffic', seed: seedId, x: P.x, y: 0, z: P.z, heading: 0, pitch: 0, v: limit(r) * prof.speedBias * (0.5 + random() * 0.4), piece: null, shown: '', road: r, prev: null, next: null, lane, s, hold: null, stuck: 0, lidarAngle: random() * Math.PI * 2, profile: prof, emergency, sirenActive: emergency === 'ambulance' }
       c.next = choose(r, m.kind)
       pose(c)
       traffic.push(c)
@@ -7341,7 +7373,7 @@ export function street(o: {
         crashShocks.push({ at: hitAt, radius: 14 + force * 24, t: o.clock() })
         if (crashShocks.length > 16) crashShocks.shift()
         for (const tCar of traffic) if (Math.hypot(tCar.x - hitAt[0], tCar.z - hitAt[2]) < 260) tCar.shaken = simTime - 2.5
-        if (m.ridden || closing > 30) o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), woke: true, ridden: m.ridden, thingId: m.thing?.id })
+        if (m.ridden || closing > 30) o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: m.ridden, thingId: m.thing?.id })
       } else if (m.thing && closing > 0 && now - (c.hitAt ?? -99) > 0.45) {
         // What has no motor does not wake (cable cars, trams, buses): solid. The mover is thrown back off it; whoever
         // drives is dented, with sparks and the sound.
@@ -7352,7 +7384,7 @@ export function street(o: {
           o.alive.hit(m.thing, hitAt, [nx, 0, nz], hitSpeed, hitSpeed * 120)
           crashShocks.push({ at: hitAt, radius: 14 + force * 20, t: o.clock() })
           if (crashShocks.length > 16) crashShocks.shift()
-          o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), woke: false, ridden: m.ridden, thingId: m.thing?.id })
+          o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: false, ridden: m.ridden, thingId: m.thing?.id })
         }
       }
     }
@@ -7705,7 +7737,7 @@ export function street(o: {
       if (!c || c.thing !== thing) return null
       const roles = c.model.looks[0]?.roles, palette = c.model.looks.length ? paletteOf(c.model, c.paint >= 0 && c.paint < c.model.variants.length ? c.paint : -1, 0) : []
       const at = roles ? roles.indexOf('paint') : -1, coat = at >= 0 ? palette[at] : undefined
-      return { model: c.model.id, paint: c.paint >= 0 && c.paint < c.model.variants.length ? c.paint : -1, name: carName(c.model, c.paint).slice(0, 128), ...(coat !== undefined && Number.isInteger(coat) && coat >= 0 ? { coat } : {}) }
+      return { model: c.model.id, paint: c.paint >= 0 && c.paint < c.model.variants.length ? c.paint : -1, name: carName(c.model, c.paint).slice(0, 128), ...(coat !== undefined && Number.isInteger(coat) && coat >= 0 ? { coat } : {}), ...(c.emergency ? { emergency: c.emergency } : {}) }
     },
     cars(x, z, r) {
       return [...parked.values(), ...traffic, ...depotCars, ...cables, ...trams].filter((c) => Math.hypot(c.x - x, c.z - z) < r).map((c) => ({ id: c.id, kind: c.kind, model: c.model.kind, service: c.model.serviceId ?? '', x: c.x, y: c.y, z: c.z, heading: c.heading, name: carName(c.model, c.paint), v: c.v, living: !!c.thing, wait: c.wait ?? '', stuck: c.stuck ?? 0 }))
@@ -8151,7 +8183,7 @@ export function street(o: {
     get squares() { return squares.size },
     get ready() { return roads.size > 0 && ready.size > 0 && robotaxiModels.size === ROBOTAXI_SERVICES.length },
     carOfThing(thingId) {
-      for (const c of living) if (c.thing?.id === thingId) return { id: c.id, kind: c.kind }
+      for (const c of living) if (c.thing?.id === thingId) return { id: c.id, kind: c.kind, ...(c.emergency ? { emergency: c.emergency } : {}) }
       return null
     },
     raycast(from, dir, maxDist) {
@@ -8179,6 +8211,7 @@ export function street(o: {
             id: c.id,
             kind: c.kind,
             living: false,
+            ...(c.emergency ? { emergency: c.emergency } : {}),
             pos: res.pos,
             normal: res.normal,
             dist: res.dist,
@@ -8234,7 +8267,7 @@ export function street(o: {
         c.thrown = true
         c.crashed = c.crashed ?? simTime
         if (c.slot !== undefined) releaseParkedSlot(c, true)
-        o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), woke: true, ridden: false, thingId: c.thing.id })
+        o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: false, thingId: c.thing.id })
         return true
       }
 
@@ -8284,7 +8317,7 @@ export function street(o: {
           const pitch = heavyHorn ? 235 + chance(c.seed, 41) * 65 : 345 + chance(c.seed, 41) * 145
           o.onHorn?.({ at: [c.x, c.y + 8, c.z], pitch, annoyed: true })
         }
-        o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), woke: true, ridden: false, thingId: undefined })
+        o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: false, thingId: undefined })
         return true
       }
 
@@ -8294,7 +8327,7 @@ export function street(o: {
         const heavyHorn = c.model.kind === 'bus' || c.model.kind === 'trolley' || c.model.kind === 'truck'
         o.onHorn?.({ at: [c.x, c.y + 8, c.z], pitch: heavyHorn ? 235 : 380, annoyed: true })
       }
-      o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), woke: false, ridden: false, thingId: undefined })
+      o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: false, ridden: false, thingId: undefined })
       return true
     },
   }

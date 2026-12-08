@@ -656,7 +656,7 @@ export interface RayHit {
   /** Seed of an NPC (`folkSeen`) if the ray met a pedestrian. */
   npcSeed?: number
   /** Street vehicle metadata if the ray met a vehicle in `streetLife`. */
-  car?: { id: number; kind: 'parked' | 'traffic' | 'cable' | 'tram'; living: boolean }
+  car?: { id: number; kind: 'parked' | 'traffic' | 'cable' | 'tram'; living: boolean; emergency?: 'police' | 'ambulance' }
   /** Core material id (0..15) or semantic impact material for per-material hit audio (#861). */
   material?: number | BulletImpactMaterial
 }
