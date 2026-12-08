@@ -2545,11 +2545,12 @@ export function realmControls(page: RealmPage) {
   // Escape opens the console on desktop when nothing else took it, and closes it when open (unless listening for a key rebind or a top-layer popover is open); Tab traps focus.
   let openedByUnlockAt = 0
   page.controls.onPointerEscape?.(() => {
-    if (!panel.hidden || coarse.matches) return
+    if (!panel.hidden) return
     if (document.querySelector('dialog[open], [popover]:popover-open')) return
     if (document.documentElement.classList.contains('phone-open')) return
     const active = document.activeElement
-    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return
+    if (active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return
+    if (active instanceof HTMLInputElement && !['button', 'checkbox', 'radio', 'range', 'submit', 'reset'].includes(active.type)) return
     openedByUnlockAt = performance.now()
     opened()
   })

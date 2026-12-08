@@ -642,7 +642,10 @@ export function input(
     const wasProgrammatic = programmaticUnlock
     programmaticUnlock = false
     cancel()
-    if (wasProgrammatic || still() || top()?.solid || top()?.every) return
+    // Active play modes like `mounted` (driving) and `interior` use `solid: true` to shadow
+    // lower movement keys; only `still`, `text`, and `every` modes are modals/overlays that
+    // should suppress opening Settings when Escape releases pointer lock.
+    if (wasProgrammatic || still() || top()?.text || top()?.every) return
     // Defer one tick so blur / visibilitychange / focus state has settled (e.g. Alt-Tab)
     // and any synchronous Escape keydown in the same turn runs first.
     setTimeout(() => {
