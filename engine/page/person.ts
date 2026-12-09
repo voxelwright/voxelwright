@@ -97,7 +97,7 @@ export interface Me {
   /** The body's id in the core while on foot, or 0 otherwise. */
   readonly id: number
   /** Gets down onto the feet where the eye is, or back up to fly. */
-  walk(on: boolean): void
+  walk(on: boolean, streamingGround?: boolean): void
   /** Where the eye rides: behind the body, or in its head. */
   view: 'behind' | 'head'
   /** A frame: what the keys ask of the body, and where the eye is. True while on foot (the eye is then not the page's to move). */
@@ -208,6 +208,7 @@ export function person(o: {
   const GETUP_DURATION = 1.65
   const STRUCK_DURATION = 0.85
   let waiting = false, owed = 0, since = 0, awake = true, leave: (() => void) | null = null
+  let spawnRetryMs = 2500
   let footPushOut: Me['footPushOut'] = null
   const footPushScratch: [number, number, number] = [0, 0, 0]
   let lastFootPushKickAt = 0, hasPrevFoot = false, prevFootX = 0, prevFootZ = 0, estFootVx = 0, estFootVz = 0
@@ -323,7 +324,7 @@ export function person(o: {
     awake = true
     return true
   }
-  const walk = (to: boolean) => {
+  const walk = (to: boolean, streamingGround = false) => {
     if (to === on) return
     on = to
     leave?.()
@@ -342,6 +343,8 @@ export function person(o: {
     eyeY = o.pose.y * M
     asked = true
     askedAt = performance.now()
+    // The mover holds a figure request during a terrain jump for up to 3 s. Let it finish before asking again.
+    spawnRetryMs = streamingGround ? 4000 : 2500
     askRetries = 0
     aloft = false
     o.send({ figure: { low, size: BODY, motor: numbers(motorOf(can, false)) } })
@@ -466,7 +469,7 @@ export function person(o: {
       // Behind it, the body turns to face the way it goes; in its head it faces where the eye looks and steps aside.
       const looks = o.pose.yaw - Math.PI / 2
       let ask: NonNullable<Ask['walk']> | null = null
-      if (asked && !id && askedAt > 0 && performance.now() - askedAt > 2500) {
+      if (asked && !id && askedAt > 0 && performance.now() - askedAt > spawnRetryMs) {
         if (askRetries < 2) {
           askRetries++
           askedAt = performance.now()

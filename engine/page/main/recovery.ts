@@ -1,17 +1,18 @@
 import { actions } from '../actions.ts'
-import { FRAME, ON as BAY_ON, STREAM, holds, place, underfoot } from '../bay.ts'
+import { FRAME, ON as BAY_ON, STREAM, holds, need, place } from '../bay.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
 import type { Living, Thing } from '../living.ts'
 import type { MapData } from '../nav-data.ts'
 import type { Me } from '../person.ts'
-import { findLanding, hospitalNear, nearestPlace, ON_FOOT_LANDING, shoreNear, stuckDetector, tipped, type Column, type Footprint, type RecoveryGround } from '../player-recovery.ts'
+import { findLanding, hospitalNear, LANDING_REACH, nearestPlace, ON_FOOT_LANDING, shoreNear, stuckDetector, tipped, type Column, type Footprint, type RecoveryGround } from '../player-recovery.ts'
 import type { Pose } from '../realms.ts'
 import { SF_POLICE_STATIONS } from '../sf-police-stations.ts'
 import { wasmView } from '../wasm.ts'
 import { headingQuat, M, type Core } from './types.ts'
 
 type RecoveryReason = 'unstuck' | 'shore' | 'busted' | 'wasted'
+type PoliceOutcome = 'busted' | 'wasted'
 
 interface RecoveryOptions {
   core: Core
@@ -57,14 +58,17 @@ export function createRecovery(o: RecoveryOptions) {
   document.body.append(prompt)
 
   let active: symbol | null = null, releaseInput: (() => void) | null = null
+  let pendingOutcome: PoliceOutcome | null = null
   let lastDry: Column | null = null, submerged = 0, retryDelay = 0
   let sampled = 0, embedded = false, stuck = false
   const jam = stuckDetector()
   const loaded = (x: number, z: number, radius: number) => holds(o.inner(), x - radius, z - radius, x + radius, z + radius, 1)
   const solid = (x: number, y: number, z: number) => core.world_solid ? Boolean(core.world_solid(x, y, z)) : Boolean(core.world_kind(x, y, z))
-  const canRecover = () => o.available() && !o.outcomePending() && !active
+  const ready = () => o.available() && !o.outcomePending() && !active && (!me.on || !!me.feet)
+  const canRecover = () => ready() && !pendingOutcome
   const reset = () => {
     active = null
+    pendingOutcome = null
     releaseInput?.()
     releaseInput = null
     scrim.classList.remove('covered')
@@ -76,7 +80,7 @@ export function createRecovery(o: RecoveryOptions) {
   }
 
   const recover = async (reason: RecoveryReason): Promise<void> => {
-    if (!canRecover()) return
+    if (!ready()) return
     const initialRide = alive.riding, seated = initialRide ? alive.where(initialRide) : null
     const feet = me.feet
     const at = seated?.at ?? feet?.at
@@ -90,14 +94,22 @@ export function createRecovery(o: RecoveryOptions) {
       rise: 5,
     } : ON_FOOT_LANDING
     const ground: RecoveryGround = {
-      loaded, ground: core.ground_at, feet: core.feet_at, kind: core.world_kind,
+      loaded, ground: core.ground_at, feet: core.feet_at, under: core.world_under, kind: core.world_kind,
       occupied(x, y, z, radius, height) {
         if (o.occupied(x, y, z, radius, car)) return true
         const width = radius * 2 + 1
-        const ptr = core.world_solid_box?.(x - radius, y + 1, z - radius, 1, width, height, width)
-        if (ptr) return wasmView(Uint8Array, core.memory, ptr, width * height * width).includes(1)
-        for (let dz = -radius; dz <= radius; dz++) for (let dx = -radius; dx <= radius; dx++) {
-          for (let dy = 1; dy <= height; dy++) if (solid(x + dx, y + dy, z + dz)) return true
+        // Stay within the solver's byte limit even for long vehicles.
+        const slab = Math.max(1, Math.floor(262144 / (width * width)))
+        for (let dy = 1; dy <= height; dy += slab) {
+          const rows = Math.min(slab, height - dy + 1)
+          const ptr = core.world_solid_box?.(x - radius, y + dy, z - radius, 1, width, rows, width)
+          if (ptr) {
+            if (wasmView(Uint8Array, core.memory, ptr, width * rows * width).includes(1)) return true
+          } else {
+            for (let dz = -radius; dz <= radius; dz++) for (let dx = -radius; dx <= radius; dx++) {
+              for (let h = dy, end = dy + rows; h < end; h++) if (solid(x + dx, y + h, z + dz)) return true
+            }
+          }
         }
         return false
       },
@@ -107,17 +119,19 @@ export function createRecovery(o: RecoveryOptions) {
     prompt.hidden = true
     releaseInput = controls.push({ name: 'recovery', solid: true, every: true, key: () => true, use: () => true, move: () => true })
     scrim.classList.add('covered')
-    const covered = wait(160)
     const current = () => active === token && o.available()
-    const search = (center: Column, nearest: Column, min = 0) => findLanding(ground, center, nearest, body, BAY_ON, min)
-    const searchThere = async (center: Column, nearest = center) => {
-      if (!loaded(Math.round(center.x), Math.round(center.z), 650)) {
-        await Promise.race([underfoot(o.inner(), center.x, center.z), wait(1800)])
+    const searchThere = async (center: Column, nearest = center, footprint = body) => {
+      const x = Math.round(center.x), z = Math.round(center.z), r = LANDING_REACH + footprint.radius
+      if (!loaded(x, z, r)) {
+        // The landing probe only needs its search disc. Loading the full view while black delays the move unnecessarily.
+        await need(o.inner(), x - r, z - r, x + r + 1, z + r + 1, 1, 2500)
       }
-      return current() ? search(center, nearest) : null
+      return current() ? findLanding(ground, center, nearest, footprint, BAY_ON) : null
     }
-    let destination = '', land = null
+    let destination = '', land = null, keepCar = !!car
     try {
+      await wait(160)
+      if (!current()) return
       if (reason === 'busted') {
         const station = nearestPlace(stations, from, (p) => p.frame === FRAME)
         if (station) {
@@ -132,16 +146,31 @@ export function createRecovery(o: RecoveryOptions) {
           if (land) destination = hospital.name
         }
       } else {
-        land = search(from, from, reason === 'unstuck' ? Math.max(10, body.radius) : 0)
+        const min = reason === 'unstuck' ? Math.max(10, body.radius) : 0
+        if (reason === 'unstuck' && at) {
+          const level = Math.round(at[1] - (seated?.com?.[1] ?? 0))
+          const gx = Math.round(from.x), gz = Math.round(from.z)
+          const tunnel = core.bay_tunnel_y?.(gx, gz) ?? -Infinity
+          if (level > core.ground_at(gx, gz) + 18 || Math.abs(tunnel - level) <= 18) {
+            land = findLanding(ground, from, from, body, BAY_ON, min, level)
+          }
+        }
+        land ??= findLanding(ground, from, from, body, BAY_ON, min)
         if (!land && reason === 'shore') {
           if (!o.map()) await Promise.race([o.ensureMap(), wait(1800)])
           const map = o.map(), shore = map ? shoreNear(map, from) : null
-          if (current() && shore) land = await searchThere(shore, from)
+          if (current() && shore) {
+            land = await searchThere(shore, from)
+            // A seawall or pier may have room to stand but no room to park the vehicle.
+            if (!land && car && current()) {
+              land = findLanding(ground, shore, from, ON_FOOT_LANDING, BAY_ON)
+              if (land) keepCar = false
+            }
+          }
         }
       }
       if (current() && !land && lastDry) land = await searchThere(lastDry)
       if (current() && !land) land = await searchThere(o.home)
-      await covered
       if (!current()) return
       if (!land) {
         o.hud.notice('No clear ground found. Try Unstuck again.', 3000)
@@ -150,22 +179,17 @@ export function createRecovery(o: RecoveryOptions) {
       }
       const { x, y, z } = land
       o.prepare(x, z)
-      if (car?.alive && alive.riding === car && seated) {
+      if (keepCar && car?.alive && alive.riding === car && seated) {
         // The solver's place command clears velocity, spin and water stall while retaining damage and the rider.
         alive.place(car, [x, y + (seated.com?.[1] ?? car.size[1] / 2) + 5, z], headingQuat(car.motor.front, yaw - Math.PI / 2))
       } else {
-        const ride = alive.riding
-        if (ride) {
-          alive.drive(ride, 0, 0, 0)
-          alive.mount(null, { suppressDismount: true })
-        }
         me.walk(false)
         me.down(0)
         me.standOff = 0
         o.jumpEye({ x: x / M, y: (y + 18.5) / M, z: z / M, yaw, pitch: 0 })
-        // Complete the dismount at the destination so the rider's foot body spawns there once.
-        if (ride) alive.mount(null)
-        me.walk(true)
+        me.walk(true, STREAM)
+        // Take the normal exit path, preserving the prepared foot spawn and stopping the car radio.
+        if (alive.riding) alive.mount(null, { keepEyePosition: true })
       }
       o.onRelocate()
       lastDry = { x, z }
@@ -197,6 +221,7 @@ export function createRecovery(o: RecoveryOptions) {
     void recover('unstuck')
     return true
   }
+  const release = (outcome: PoliceOutcome) => { pendingOutcome = outcome }
   touch.addEventListener('click', unstuck)
   let key = actions.codeOf('unstuck')
   const keydown = (e: KeyboardEvent) => {
@@ -215,10 +240,16 @@ export function createRecovery(o: RecoveryOptions) {
   return {
     get busy() { return active !== null },
     canRecover,
-    recover,
+    release,
     unstuck,
     reset,
     frame(dt: number) {
+      if (dt > 0 && pendingOutcome && ready()) {
+        const outcome = pendingOutcome
+        pendingOutcome = null
+        void recover(outcome)
+        return
+      }
       if (dt <= 0 || !canRecover() || !o.promptAllowed()) {
         prompt.hidden = true
         submerged = sampled = 0

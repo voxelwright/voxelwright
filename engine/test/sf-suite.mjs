@@ -26,6 +26,7 @@ const STEPS = [
   ['sf', 'sf'],
   ['sf-junctions', 'junction-release'],
   ['sf-grid', 'racing-grid'],
+  ['sf-recovery', 'sf-recovery'],
   ['sf-look', 'sf-look'],
   ['sf-terraces', 'sf-terraces'],
   ['sf-style-c', 'style-c-sky'],
@@ -66,6 +67,7 @@ if (run.includes('sf') && node('test/sf.mjs', passed) !== 0) process.exit(1)
 if (run.includes('sf-junctions') && node('test/junction-release.mjs', distArgs) !== 0) process.exit(1)
 // Every course's grid on the carriageway (#704): the street's grid judged by the city's own kerbs and parking.
 if (run.includes('sf-grid') && node('test/racing-grid.mjs', distArgs) !== 0) process.exit(1)
+if (run.includes('sf-recovery') && node('test/sf-recovery.mjs', distArgs) !== 0) process.exit(1)
 // The look, on the folder test/sf.mjs has just built (or `--dist`), rebuilding only when test/sf.mjs did not run.
 const built = run.includes('sf') || has('no-build')
 if (run.includes('sf-storefronts') && node('test/sf-storefronts.mjs', distArgs) !== 0) process.exit(1)

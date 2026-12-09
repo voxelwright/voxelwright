@@ -801,7 +801,10 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getPodiumActive, getRacing: () => racingBoot?.racing ?? null, folkSeen, shotFolkSeeds, limp: cs.limp,
     getPlayerSiren: () => playerSiren, getResetInProgress: () => slots.isResetInProgress(),
     recoveryBusy: () => recovery?.busy ?? false,
-    onPoliceRelease: (kind) => { void recovery?.recover(kind) },
+    onPoliceRelease: (kind) => {
+      playFeat?.interiors?.exit()
+      recovery?.release(kind)
+    },
     resetting: localUi.resetting, afterDissolve: pipelines.afterDissolve,
     firstPicture: pipelines.firstPicture, nearPicture: pipelines.nearPicture,
   })

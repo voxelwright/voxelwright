@@ -514,7 +514,7 @@ In solo San Francisco free roam (`engine/page/police.ts`, `engine/page/police-ui
 
 ## Getting back to dry ground
 
-In solo play, falling or driving into the Bay briefly fades the screen to black and returns you to clear ground by the nearest shore. If a rolling car lands on its side or roof, hold a steering direction when the flip prompt appears. The same steering control works on keyboard, gamepad and touch.
+In solo play, falling or driving into the Bay briefly fades the screen to black and returns you to clear ground by the nearest shore. You return on foot if the shore has no room for your car. If a rolling car lands on its side or roof, hold a steering direction when the flip prompt appears. The same steering control works on keyboard, gamepad and touch.
 
 If you get wedged, use the **Unstuck** prompt or choose **Unstuck** in the pause menu. The default keyboard binding is Backslash and can be changed in Controls. Unstuck moves you to nearby flat ground and brings your current car along if you're driving it.
 

@@ -649,6 +649,8 @@
     "engine/page/march-shade.ts": "lines:^override (AUTOTILE|TERRACE_SUN)|^if \\(AUTOTILE|^fn terraceUpSun|^var<private> sunBlock",
     "engine/page/main.ts": "lines:^async function main\\(\\)|bootTier2",
     "engine/page/main/tier2.ts": "lines:^export async function bootTier2\\(",
+    "engine/page/main/recovery.ts": "lines:^export function createRecovery",
+    "engine/page/player-recovery.ts": "lines:^export function (findLanding|landingAt|stuckDetector|shoreNear)",
     "engine/page/main/boot.ts": "lines:query\\.get\\('(pool|levels)'\\)|numbers\\(query, 'grid'",
     "engine/package.json": [
       "scripts.serve",
@@ -702,6 +704,7 @@
     "engine/anchor-zones.mjs": "lines:^export const (POLICY|ZONES_MOST)"
   },
   "guide/gameplay.md": {
+    "engine/page/actions.ts": "lines:id: 'unstuck'",
     "engine/page/keys.ts": "lines:^Key[A-Z]: '|^export const (OWN|YIELDED|FREE)",
     "engine/page/living.ts": "lines:^const (LEAVE|GO|TURN|DRIFT|RISE): Binding|^(drive|fly|hover|ride): \\{ name|^const headlightLevel|^const cycleLights|^const extraRows|^const boostAsk",
     "engine/page/drive-touch.ts": "lines:^export const (DEFAULTS|TILT_LOCK|WHEEL_LOCK)|^export type (Steer|Gas)|^const KEY =",

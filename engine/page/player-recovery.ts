@@ -8,6 +8,7 @@ export interface RecoveryGround {
   loaded(x: number, z: number, radius: number): boolean
   ground(x: number, z: number): number
   feet(x: number, z: number): number
+  under?(x: number, y: number, z: number, depth: number): number
   kind(x: number, y: number, z: number): number
   occupied(x: number, y: number, z: number, radius: number, height: number): boolean
 }
@@ -47,16 +48,20 @@ export function shoreNear(map: MapData, from: Column): Column | null {
 }
 
 /** World coordinates are in cells. A landing needs dry support, a flat footprint, and an empty body volume. */
-export function landingAt(g: RecoveryGround, x: number, z: number, body: Footprint, bay: boolean): Landing | null {
+export function landingAt(g: RecoveryGround, x: number, z: number, body: Footprint, bay: boolean, level?: number): Landing | null {
   const { radius, height, rise } = body
   if (!g.loaded(x, z, radius)) return null
-  const y = g.feet(x, z)
-  // A destination belongs at street height, including when the map pin is above a building's roof.
-  if ((bay && y < 1) || y - g.ground(x, z) > 5) return null
+  // A destination belongs at street height unless an Unstuck request came from another level.
+  // The actual ground query lets a car on a deck or in a tunnel stay there.
+  const feet = level === undefined ? g.feet : (cx: number, cz: number) => g.under?.(cx, level + 18, cz, 36) ?? NaN
+  const y = feet(x, z)
+  if (!Number.isFinite(y) || (level === undefined
+    ? (bay && y < 1) || y - g.ground(x, z) > 5
+    : Math.abs(y - level) > 18)) return null
   let floor = y
   for (let dx = -radius; dx <= radius; dx += radius) for (let dz = -radius; dz <= radius; dz += radius) {
-    const f = g.feet(x + dx, z + dz)
-    if (Math.abs(f - y) > rise) return null
+    const f = feet(x + dx, z + dz)
+    if (!Number.isFinite(f) || Math.abs(f - y) > rise) return null
     const under = g.kind(x + dx, f - 1, z + dz)
     if (!under || (under & 15) === 5) return null
     floor = Math.max(floor, f)
@@ -67,7 +72,8 @@ export function landingAt(g: RecoveryGround, x: number, z: number, body: Footpri
 
 // Search a 60 m disc with a 1.5 m lattice. Sorting by the request's origin also works when the search
 // is centered further inland, around a shoreline sample. Keep the search off the regular frame path.
-const LANDING_STEP = 15, LANDING_REACH = 600
+const LANDING_STEP = 15
+export const LANDING_REACH = 600
 const offsets: Column[] = []
 for (let z = -LANDING_REACH; z <= LANDING_REACH; z += LANDING_STEP) {
   for (let x = -LANDING_REACH; x <= LANDING_REACH; x += LANDING_STEP) {
@@ -75,7 +81,7 @@ for (let z = -LANDING_REACH; z <= LANDING_REACH; z += LANDING_STEP) {
   }
 }
 
-export function findLanding(g: RecoveryGround, center: Column, from: Column, body: Footprint, bay: boolean, minDistance = 0): Landing | null {
+export function findLanding(g: RecoveryGround, center: Column, from: Column, body: Footprint, bay: boolean, minDistance = 0, level?: number): Landing | null {
   const cx = Math.round(center.x), cz = Math.round(center.z)
   const points = offsets.map((o) => {
     const x = cx + o.x, z = cz + o.z
@@ -83,7 +89,7 @@ export function findLanding(g: RecoveryGround, center: Column, from: Column, bod
   }).sort((a, b) => a.distance - b.distance)
   for (const p of points) {
     if (p.distance < minDistance ** 2) continue
-    const land = landingAt(g, p.x, p.z, body, bay)
+    const land = landingAt(g, p.x, p.z, body, bay, level)
     if (land) return land
   }
   return null

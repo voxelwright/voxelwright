@@ -2,6 +2,7 @@
 import { deepEqual, equal, ok } from 'node:assert/strict'
 import { test } from 'node:test'
 import { place } from '../page/bay.ts'
+import { createRecovery } from '../page/main/recovery.ts'
 import { findLanding, hospitalNear, landingAt, nearestPlace, ON_FOOT_LANDING, shoreNear, stuckDetector, tipped } from '../page/player-recovery.ts'
 import { SF_POLICE_STATIONS } from '../page/sf-police-stations.ts'
 
@@ -60,6 +61,81 @@ test('Unstuck chooses the closest supported placement that fits the car', () => 
   const ground = { ...flat, occupied: (x, _y, z, radius) => Math.abs(x) < radius || z !== 0 }
   deepEqual(findLanding(ground, { x: 0, z: 0 }, { x: 0, z: 0 }, body, true, body.radius), { x: -30, y: 11, z: 0 })
   equal(findLanding({ ...ground, loaded: () => false }, { x: 0, z: 0 }, { x: 0, z: 0 }, body, true), null)
+})
+
+test('Unstuck can stay on the bridge deck above water', () => {
+  const bridge = {
+    ...flat,
+    ground: () => -30,
+    feet: () => -29,
+    under: (x) => (Math.abs(x) < 80 ? 180 : -29),
+    kind: (_x, y) => (y === 179 ? 7 : 0),
+  }
+  const body = { radius: 28, height: 25, rise: 5 }
+  equal(findLanding(bridge, { x: 0, z: 0 }, { x: 0, z: 0 }, body, true, 10), null)
+  deepEqual(findLanding(bridge, { x: 0, z: 0 }, { x: 0, z: 0 }, body, true, 10, 182), { x: 0, y: 180, z: -15 })
+  equal(landingAt(bridge, 0, 0, body, true, 140), null)
+})
+
+const central = place(37.798645, -122.409863)
+const hospitalX = central.x + 600, hospitalZ = central.z - 20
+for (const [outcome, x, z, message] of [
+  ['busted', central.x, central.z, 'Released at Central Station.'],
+  ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.'],
+]) test(`${outcome} waits for an active world, then exits the car at the destination`, { timeout: 4000 }, async () => {
+  const elements = new Map()
+  const makeElement = () => ({
+    classList: new Set(),
+    append() {},
+    setAttribute() {},
+    addEventListener() {},
+  })
+  globalThis.document = {
+    createElement() { const el = makeElement(); el.classList.remove = el.classList.delete; return el },
+    body: { append(el) { elements.set(el.id, el) } },
+  }
+  const vehicle = { alive: true }
+  const pose = { x: central.x / 10 + 100, y: 3, z: central.z / 10, yaw: 0, pitch: 0 }
+  const original = { ...pose }, calls = [], notes = []
+  let relocated
+  const arrived = new Promise((resolve) => { relocated = resolve })
+  let available = false
+  const controller = createRecovery({
+    core: { ground_at: flat.ground, feet_at: flat.feet, world_kind: flat.kind, world_solid: () => 0 },
+    inner: () => ({}),
+    controls: { push: () => () => {}, always: () => () => {} },
+    me: { on: false, feet: null, walk(on) { calls.push(['walk', on, pose.x, pose.z]) }, down() {} },
+    alive: {
+      riding: vehicle,
+      where: () => ({ at: [original.x * 10, 23, original.z * 10], front: [1, 0, 0] }),
+      mount(thing, opts) { calls.push(['mount', thing, opts]); this.riding = thing },
+    },
+    pose, home: { x: original.x * 10, z: original.z * 10 },
+    hud: { notice: (message) => notes.push(message) },
+    map: () => ({ places: [{ kind: 'hospital', name: 'Test Hospital', x: hospitalX / 10, z: hospitalZ / 10 }] }),
+    ensureMap: async () => false,
+    available: () => available, promptAllowed: () => true, outcomePending: () => false,
+    occupied: () => false, prepare: () => {},
+    jumpEye: (to) => Object.assign(pose, to), onRelocate: relocated,
+  })
+  try {
+    controller.release(outcome)
+    controller.frame(0.02)
+    equal(controller.busy, false)
+    deepEqual(calls, [])
+    available = true
+    controller.frame(0.02)
+    ok(elements.get('recovery-fade').classList.has('covered'))
+    await arrived
+    deepEqual(calls.slice(-2), [
+      ['walk', true, x / 10, z / 10],
+      ['mount', null, { keepEyePosition: true }],
+    ])
+    deepEqual(notes, [message])
+  } finally {
+    controller.reset()
+    delete globalThis.document
+  }
 })
 
 test('a jam needs sustained blocked input and leaves time to use the prompt', () => {

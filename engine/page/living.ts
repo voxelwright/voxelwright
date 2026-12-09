@@ -465,7 +465,7 @@ export interface Living {
   /** A frame: what the keys ask of the thing ridden, the cue for one near, and where the eye is if it rides. True while it rides (the eye is then not the page's to move). */
   frame(dt: number): boolean
   /** Gets on a thing, or off (null). */
-  mount(thing: Thing | null, opts?: { suppressDismount?: boolean }): void
+  mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean }): void
   /** Whether the eye of whoever rides from this page is in the seat (V): their own figure is then not drawn. */
   readonly inside: boolean
   /** Puts the eye of whoever rides in the seat (true) or behind (false), as V does. */
@@ -2258,13 +2258,13 @@ export function living(o: {
     return [at.at[0] / M, (at.at[1] + thing.size[1]) / M + 1.7, at.at[2] / M]
   }
   let dismountSuppressed = false
-  const mount = (thing: Thing | null, opts?: { suppressDismount?: boolean }) => {
+  const mount: Living['mount'] = (thing, opts) => {
     const suppress = Boolean(opts?.suppressDismount && !thing)
     if (!suppress && riding && riding !== thing) {
       // Set down beside it, a little above the ground.
       tell(riding, 0, 0, 0)
       const at = where(riding)
-      if (at) { const off = offAt(riding, at); o.pose.x = off[0]; o.pose.y = off[1]; o.pose.z = off[2] }
+      if (at && !opts?.keepEyePosition) { const off = offAt(riding, at); o.pose.x = off[0]; o.pose.y = off[1]; o.pose.z = off[2] }
     }
     const was = riding
     if (was && was !== thing) {
