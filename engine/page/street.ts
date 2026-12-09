@@ -1622,6 +1622,8 @@ export function street(o: {
   onRobotaxiAudio?: (info: { kind: 'stuck' | 'hazard' | 'lidar' | 'brake' | 'support' | 'reverse' | 'yield'; at: [number, number, number] }) => void
   /** Updated each frame with the nearest audible autonomous robotaxi for spatialized exterior AVAS hum, or null when none are nearby. */
   onWaymoNear?: (info: { at: [number, number, number]; speed: number; stuck: boolean } | null) => void
+  /** Updated each frame with the nearest active emergency vehicle (ambulance or chasing cruiser) emitting a siren, or null. */
+  onEmergencySiren?: (info: { at: [number, number, number]; intensity: number; yelp: boolean } | null) => void
   /** Optional shared `streetfaces.ts` lent worker pool (used on phones so two Wasm face workers never coexist, #255). */
   facePool?: SharedLent | null
   /** The eye's velocity in cells a second (x, z; bay.ts `trackEye`): street-life squares ahead of a fast eye load early and
@@ -6969,6 +6971,37 @@ export function street(o: {
       }
       o.onWaymoNear(best)
     }
+    // Report nearest active emergency vehicle (police cruiser or ambulance in traffic/driven) for spatialized ambient & intro chase sirens.
+    if (o.onEmergencySiren) {
+      let bestD = 2200
+      let bx = 0, by = 0, bz = 0, byelp = false
+      for (let i = 0; i < traffic.length; i++) {
+        const c = traffic[i]
+        if (!c.emergency || !c.sirenActive || c.thing) continue
+        const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
+        if (d < bestD) {
+          bestD = d
+          bx = c.x; by = c.y + 10; bz = c.z
+          byelp = d < 450 || Math.abs(c.v) > 140
+        }
+      }
+      for (const c of living) {
+        if (!c.emergency || !c.sirenActive || !c.thing?.alive || !c.thing.strobes || c.landing || c.thing === o.alive.riding) continue
+        const w = o.alive.where(c.thing)
+        if (!w) continue
+        const d = Math.hypot(w.at[0] - view.eye[0], w.at[1] - view.eye[1], w.at[2] - view.eye[2])
+        if (d < bestD) {
+          bestD = d
+          bx = w.at[0]; by = w.at[1] + 10; bz = w.at[2]
+          byelp = Boolean(c.driven) || d < 450 || Math.abs(c.v) > 140
+        }
+      }
+      if (bestD < 2200) {
+        o.onEmergencySiren({ at: [bx, by, bz], intensity: Math.max(0.18, Math.min(1, 1 - bestD / 2200)), yelp: byelp })
+      } else {
+        o.onEmergencySiren(null)
+      }
+    }
   }
 
   // ── Cable cars: a rule of the line and the clock ──
@@ -8094,6 +8127,7 @@ export function street(o: {
       for (const c of living) hide(c)
       traffic.length = 0; depotCars.length = 0; forgetTrams(); parked.clear(); gone.clear(); takenSlots.clear(); holds.clear(); living.clear(); cables.length = 0; pending.clear(); heard = o.shocks.length
       cue?.remove(); cue = null; beside?.(); beside = null
+      o.onEmergencySiren?.(null); o.onWaymoNear?.(null)
       rng = 0x2545f491; filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity
     },
     count(view, r = 1500) {
@@ -8744,7 +8778,7 @@ export function street(o: {
     get onNearMiss() { return nearMissCb },
     set onNearMiss(fn: ((info: NearMiss) => void) | undefined) { nearMissCb = fn },
     get enabled() { return on },
-    set enabled(v: boolean) { on = v; if (v) begin(); else dropCue() },
+    set enabled(v: boolean) { on = v; if (v) begin(); else { dropCue(); o.onEmergencySiren?.(null); o.onWaymoNear?.(null) } },
     prewarm() { begin(); prewarm() },
     warmAt(x: number, z: number) {
       pendingWarm = [x, 0, z]

@@ -296,8 +296,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       siren: (info) => {
         setPlayerSiren(info)
         const ears = getEars()
-        if (info) ears?.policeSiren(info)
-        else ears?.policeSiren(null)
+        ears?.policeSiren(info, 'player')
       },
       radio: (action, car) => {
         const ears = getEars()

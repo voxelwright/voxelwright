@@ -35,6 +35,7 @@ export interface YouTubePlayerLike {
   pauseVideo(): void
   stopVideo?(): void
   seekTo(seconds: number, allowSeekAhead?: boolean): void
+  setVolume?(volume: number): void
   mute(): void
   unMute(): void
   isMuted?(): boolean
@@ -385,6 +386,7 @@ export interface YouTubeSkylineSession {
   resume(): void
   seek(seconds: number): void
   setMuted(muted: boolean): void
+  setVolume(volume: number): void
   /** Silences and pauses immediately while keeping the last frame visible during fade-out. */
   freeze(): void
   destroy(): void
@@ -466,6 +468,7 @@ export function startYouTubeSkyline(
   let pollTimer = 0
   let wantPaused = false
   let wantMuted = false
+  let wantVolume = 100
   let state: YouTubeSkylineState = {
     source,
     ready: false,
@@ -531,6 +534,7 @@ export function startYouTubeSkyline(
     onReady: () => {
       if (destroyed || frozen) return
       setState({ ready: true })
+      try { player?.setVolume?.(wantVolume) } catch { /* ignore */ }
       if (wantMuted) player?.mute()
       if (!wantPaused) {
         try { player?.playVideo() } catch { /* ignore */ }
@@ -616,6 +620,11 @@ export function startYouTubeSkyline(
         }
       } catch { /* ignore */ }
       setState({ muted, blocked: muted ? state.blocked : false })
+    },
+    setVolume(volume) {
+      const clamped = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1
+      wantVolume = Math.round(clamped * 100)
+      try { player?.setVolume?.(wantVolume) } catch { /* ignore */ }
     },
     freeze() {
       frozen = true

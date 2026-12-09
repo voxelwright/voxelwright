@@ -1052,16 +1052,24 @@ export function createSpotifyProvider(opts: SpotifyProviderOptions = {}): MusicP
     try { await player.previousTrack(); return true } catch { return false }
   }
 
+  let pendingVolTimer: ReturnType<typeof setTimeout> | null = null
+  const flushVolume = () => {
+    if (!player) return
+    lastSentVolume = desiredVolume
+    lastVolumeAt = now()
+    void player.setVolume(desiredVolume).catch(() => {})
+  }
   const setVolume = (gain: number) => {
     desiredVolume = clamp01(gain)
     if (!player) return
     const t = now()
-    // Throttle SDK volume calls during smooth ducking ramps while still snapping immediately to target endpoints.
-    if (Math.abs(desiredVolume - lastSentVolume) < 0.015 && desiredVolume !== 0 && desiredVolume !== 1) return
-    if (t - lastVolumeAt < 55 && Math.abs(desiredVolume - lastSentVolume) < 0.12) return
-    lastSentVolume = desiredVolume
-    lastVolumeAt = t
-    void player.setVolume(desiredVolume).catch(() => {})
+    // Throttle SDK volume calls during smooth ducking ramps while still coalescing the final slider value cleanly.
+    if (desiredVolume !== 0 && desiredVolume !== 1 && ((Math.abs(desiredVolume - lastSentVolume) < 0.015) || (t - lastVolumeAt < 55 && Math.abs(desiredVolume - lastSentVolume) < 0.12))) {
+      if (!pendingVolTimer) pendingVolTimer = setTimeout(() => { pendingVolTimer = null; flushVolume() }, 60)
+      return
+    }
+    if (pendingVolTimer) { clearTimeout(pendingVolTimer); pendingVolTimer = null }
+    flushVolume()
   }
 
   const onStorage = (e: StorageEvent) => {
@@ -1092,6 +1100,7 @@ export function createSpotifyProvider(opts: SpotifyProviderOptions = {}): MusicP
     prevTrack,
     setVolume,
     dispose() {
+      if (pendingVolTimer) { clearTimeout(pendingVolTimer); pendingVolTimer = null }
       if (typeof removeEventListener !== 'undefined' && opts.storage === undefined) removeEventListener('storage', onStorage)
       try { player?.disconnect() } catch { /* ignore */ }
       listeners.clear()
@@ -1418,6 +1427,8 @@ export interface YouTubePlayerLike {
   nextVideo(): void
   previousVideo(): void
   setVolume(volume: number): void
+  mute?(): void
+  unMute?(): void
   getCurrentTime?(): number
   getPlaylistIndex?(): number
   seekTo?(seconds: number, allowSeekAhead?: boolean): void
@@ -1496,6 +1507,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
   let desiredVolume = 0.85
   let lastSentVol = -1
   let lastVolAt = 0
+  let mutedByZeroVol = false
   let consecutiveErrors = 0
   let lastPositionSec = 0
   let lastPlaylistIndex: number | undefined
@@ -1617,7 +1629,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
       host: hostEl,
       onReady: () => {
         playerReady = true
-        player?.setVolume(Math.round(desiredVolume * 100))
+        applyYtVolume(Math.round(desiredVolume * 100))
         resolveReady?.()
       },
       onStateChange: (state) => {
@@ -1655,7 +1667,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
       },
     })
     player = p
-    if (playerReady) p.setVolume(Math.round(desiredVolume * 100))
+    if (playerReady) applyYtVolume(Math.round(desiredVolume * 100), p)
     await Promise.race([readyPromise, new Promise<void>((r) => setTimeout(r, 8000))])
     return p
   }
@@ -1671,7 +1683,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
       const request = ++playbackRequest
       pendingPlayer ??= ensurePlayer().finally(() => { pendingPlayer = undefined })
       const p = await pendingPlayer
-      if (request !== playbackRequest) return false
+      if (request !== playbackRequest || (typeof document !== 'undefined' && document.hidden)) return false
       const sameLoaded = activePlaylistId === playlist.id && activeKind === parsed.kind && playerReady
       activePlaylistId = playlist.id
       activeKind = parsed.kind
@@ -1684,7 +1696,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
         artist: playlist.subtitle || 'YouTube Music',
         artwork: allowThumb ? (playlist.artwork ?? parsed.artwork) : undefined,
       }
-      p.setVolume(Math.round(desiredVolume * 100))
+      applyYtVolume(Math.round(desiredVolume * 100), p)
       const resumeSec = resumePos && Number.isFinite(resumePos.offsetSec) && resumePos.offsetSec > 0.5 ? resumePos.offsetSec : 0
       const resumeIdx = resumePos && typeof resumePos.trackIndex === 'number' && Number.isFinite(resumePos.trackIndex) && resumePos.trackIndex >= 0
         ? Math.floor(resumePos.trackIndex)
@@ -1733,7 +1745,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
   const resume = async (): Promise<void> => {
     if (!player) return
     try {
-      player.setVolume(Math.round(desiredVolume * 100))
+      applyYtVolume(Math.round(desiredVolume * 100), player)
       player.playVideo()
       playing = true
       emit()
@@ -1770,16 +1782,37 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
     }
   }
 
+  let pendingYtVolTimer: ReturnType<typeof setTimeout> | null = null
+  const applyYtVolume = (pct: number, target = player) => {
+    if (!target || (!playerReady && target === player)) return
+    lastSentVol = pct
+    lastVolAt = now()
+    try {
+      if (pct <= 0) {
+        mutedByZeroVol = true
+        target.mute?.()
+        target.setVolume(0)
+      } else {
+        if (mutedByZeroVol) {
+          mutedByZeroVol = false
+          target.unMute?.()
+        }
+        target.setVolume(pct)
+      }
+    } catch { /* ignore */ }
+  }
   const setVolume = (gain: number) => {
     desiredVolume = clamp01(gain)
     if (!player || !playerReady) return
     const pct = Math.round(desiredVolume * 100)
     const t = now()
     if (pct === lastSentVol) return
-    if (t - lastVolAt < 45 && Math.abs(pct - lastSentVol) < 10 && pct !== 0 && pct !== 100) return
-    lastSentVol = pct
-    lastVolAt = t
-    try { player.setVolume(pct) } catch { /* ignore */ }
+    if (t - lastVolAt < 45 && Math.abs(pct - lastSentVol) < 10 && pct !== 0 && pct !== 100) {
+      if (!pendingYtVolTimer) pendingYtVolTimer = setTimeout(() => { pendingYtVolTimer = null; applyYtVolume(Math.round(desiredVolume * 100)) }, 55)
+      return
+    }
+    if (pendingYtVolTimer) { clearTimeout(pendingYtVolTimer); pendingYtVolTimer = null }
+    applyYtVolume(pct)
   }
 
   const addSavedPlaylist = (input: string, label?: string): PlaylistItem | null => {
@@ -1834,6 +1867,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
     setVolume,
     dispose() {
       ++playbackRequest
+      if (pendingYtVolTimer) { clearTimeout(pendingYtVolTimer); pendingYtVolTimer = null }
       try { player?.destroy?.() } catch { /* ignore */ }
       player = null
       playerReady = false
