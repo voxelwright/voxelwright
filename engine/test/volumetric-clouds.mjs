@@ -10,9 +10,156 @@
 //             16-frame 4x4 Bayer temporal convergence, flight/pan reprojection, and reset full-frame fill
 //   - Test 4: Dynamic resolution switching (0.50x, 0.75x, 1.00x) with 0 reallocs, VOLUMETRIC_CLOUDS_WGSL
 //             composite verification, 0 WebGPU faults, and 1280x720 timestamp-query GPU timing (ms)
+//   - Test 5: Cloud edge continuity & anti-grain gate (#1096): verifies zero 4x4 Bayer block staircase
+//             and zero 2-px bilinear/IGN grain across both 60 fps and slow-frame wind drift, plus `--png`
+//             offline check on full-res SF captures
 //
-//   node engine/test/volumetric-clouds.mjs [--headed]
-import { start } from './kit.mjs'
+//   node engine/test/volumetric-clouds.mjs [--headed] [--png <frame.png>]
+import { readFileSync } from 'node:fs'
+import { arg, start } from './kit.mjs'
+import { decodePng } from './sf-towers.mjs'
+
+/**
+ * Measures cloud-edge 8-px block-boundary steps (4x4 cloud texels at 2x upsample), 2-px
+ * odd/even grain, and 4-/8-px periodic lattice spectral peaks along cloud edges in the
+ * upper sky band of a full-res SF capture PNG (#1096).
+ */
+export function measurePngCloudEdges(pngBuf) {
+  const { w, h, data } = decodePng(pngBuf)
+  const yMax = Math.floor(h * 0.22)
+  const ySpecMax = Math.floor(h * 0.32)
+  const luma = new Float32Array(w * (ySpecMax + 4))
+  for (let y = 0; y < ySpecMax + 4; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4
+      luma[y * w + x] = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]
+    }
+  }
+  const px = new Float64Array(8), py = new Float64Array(8)
+  const cx = new Float64Array(8), cy = new Float64Array(8)
+  let samples = 0
+  for (let y = 2; y < yMax - 2; y++) {
+    for (let x = 2; x < w - 2; x++) {
+      const i = (y * w + x) * 4
+      if (data[i + 2] < 100) continue
+      let lo = 255, hi = 0
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const L = luma[(y + dy) * w + (x + dx)]
+          if (L < lo) lo = L
+          if (L > hi) hi = L
+        }
+      }
+      const range = hi - lo
+      if (range < 4 || range > 65) continue
+      const gx = Math.abs(luma[y * w + x + 1] - luma[y * w + x])
+      const gy = Math.abs(luma[(y + 1) * w + x] - luma[y * w + x])
+      if (gx > 18 || gy > 18) continue
+      px[x & 7] += gx; cx[x & 7]++
+      py[y & 7] += gy; cy[y & 7]++
+      samples++
+    }
+  }
+  const xm = Array.from(px, (v, k) => v / Math.max(1, cx[k]))
+  const ym = Array.from(py, (v, k) => v / Math.max(1, cy[k]))
+  const xBlock = xm[7] / (xm.slice(0, 7).reduce((a, b) => a + b, 0) / 7 || 1e-9)
+  const yBlock = ym[7] / (ym.slice(0, 7).reduce((a, b) => a + b, 0) / 7 || 1e-9)
+  const xOE = (xm[1] + xm[3] + xm[5] + xm[7]) / ((xm[0] + xm[2] + xm[4] + xm[6]) || 1e-9)
+  const yOE = (ym[1] + ym[3] + ym[5] + ym[7]) / ((ym[0] + ym[2] + ym[4] + ym[6]) || 1e-9)
+
+  // Spectral peak at 4-px (k=8) and 8-px (k=4) periods in 32x8 cloud-edge patches (excludes hard building edges).
+  const clean = new Uint8Array(w * (ySpecMax + 4))
+  for (let y = 3; y < ySpecMax - 3; y++) {
+    for (let x = 3; x < w - 3; x++) {
+      if (data[(y * w + x) * 4 + 2] < 95) continue
+      let lo = 255, hi = 0, maxStep = 0
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const idx = (y + dy) * w + (x + dx)
+          const L = luma[idx]
+          if (L < lo) lo = L
+          if (L > hi) hi = L
+          const s = Math.max(Math.abs(luma[idx + 1] - L), Math.abs(luma[idx + w] - L))
+          if (s > maxStep) maxStep = s
+        }
+      }
+      const range = hi - lo
+      if (range >= 3 && range <= 55 && maxStep <= 10) clean[y * w + x] = 1
+    }
+  }
+  const W = 32
+  const cosT = Array.from({ length: 10 }, (_, k) => Float64Array.from({ length: W }, (_, n) => Math.cos((2 * Math.PI * k * n) / W)))
+  const sinT = Array.from({ length: 10 }, (_, k) => Float64Array.from({ length: W }, (_, n) => Math.sin((2 * Math.PI * k * n) / W)))
+  const peaks = []
+  for (let y = 4; y + 8 < ySpecMax - 4; y += 8) {
+    for (let x = 4; x + W < w - 4; x += 16) {
+      let cnt = 0
+      for (let dy = 0; dy < 8; dy++) for (let n = 0; n < W; n++) cnt += clean[(y + dy) * w + x + n]
+      if (cnt < 8 * W * 0.75) continue
+      const mag = new Float64Array(10)
+      for (let dy = 0; dy < 8; dy++) {
+        const row = (y + dy) * w + x
+        for (let k = 3; k <= 9; k++) {
+          let re = 0, im = 0
+          for (let n = 0; n < W; n++) {
+            const hp = luma[row + n] - 0.5 * (luma[row + n - 1] + luma[row + n + 1])
+            re += hp * cosT[k][n]; im += hp * sinT[k][n]
+          }
+          mag[k] += Math.hypot(re, im) / W
+        }
+      }
+      const bg4 = 0.5 * (mag[3] + mag[5])
+      const bg8 = 0.5 * (mag[7] + mag[9])
+      let p = 0
+      if (bg4 > 0.01) p = Math.max(p, mag[4] / bg4)
+      if (bg8 > 0.01) p = Math.max(p, mag[8] / bg8)
+      if (p > 0) peaks.push(p)
+    }
+  }
+  for (let x = 4; x + 8 < w - 4; x += 8) {
+    for (let y = 4; y + W < ySpecMax - 4; y += 16) {
+      let cnt = 0
+      for (let dx = 0; dx < 8; dx++) for (let n = 0; n < W; n++) cnt += clean[(y + n) * w + x + dx]
+      if (cnt < 8 * W * 0.75) continue
+      const mag = new Float64Array(10)
+      for (let dx = 0; dx < 8; dx++) {
+        for (let k = 3; k <= 9; k++) {
+          let re = 0, im = 0
+          for (let n = 0; n < W; n++) {
+            const idx = (y + n) * w + x + dx
+            const hp = luma[idx] - 0.5 * (luma[idx - w] + luma[idx + w])
+            re += hp * cosT[k][n]; im += hp * sinT[k][n]
+          }
+          mag[k] += Math.hypot(re, im) / W
+        }
+      }
+      const bg4 = 0.5 * (mag[3] + mag[5])
+      const bg8 = 0.5 * (mag[7] + mag[9])
+      let p = 0
+      if (bg4 > 0.01) p = Math.max(p, mag[4] / bg4)
+      if (bg8 > 0.01) p = Math.max(p, mag[8] / bg8)
+      if (p > 0) peaks.push(p)
+    }
+  }
+  peaks.sort((a, b) => a - b)
+  const latticeP95 = peaks.length ? peaks[Math.floor(peaks.length * 0.95)] : 0
+
+  return {
+    samples,
+    blockPeak: +Math.max(xBlock, yBlock).toFixed(3),
+    oddEven: +Math.max(xOE, yOE).toFixed(3),
+    latticePatches: peaks.length,
+    latticeP95: +latticeP95.toFixed(2),
+  }
+}
+
+const pngArg = arg('png', '')
+if (pngArg) {
+  const m = measurePngCloudEdges(readFileSync(pngArg))
+  const ok = m.samples >= 5000 && m.blockPeak < 1.20 && m.oddEven < 1.35 && m.latticePatches >= 40 && m.latticeP95 < 2.00
+  console.log(`${ok ? 'ok  ' : 'FAIL'} cloud-edges ${pngArg}: samples=${m.samples}, blockPeak=${m.blockPeak} (< 1.20), oddEven=${m.oddEven} (< 1.35), latticeP95=${m.latticeP95} (< 2.00) [patches=${m.latticePatches}]`)
+  process.exit(ok ? 0 : 1)
+}
 
 const { url, page: open, check, failures, finish } = await start()
 
@@ -607,6 +754,418 @@ fn main() {
       }
     }
 
+    // ── Test 5: Cloud Edge Continuity & Anti-Grain Gate (#1096) ────────────────
+    // Verifies that amortized reprojection and sampleVolumetricClouds() upsampling produce smooth,
+    // continuous cloud edges without 4x4 Bayer block steps (8-px full-res) or 2-px grain at both
+    // 60 fps and slow-frame wind drift (0.25 s/frame).
+    const UPSAMPLE_W = MAX_W
+    const UPSAMPLE_H = 360
+    const upsampleWgsl = /* wgsl */ `
+${cloudsMod.VOLUMETRIC_CLOUDS_WGSL}
+${cloudsMod.volumetricCloudsBindings(0, 0)}
+@group(0) @binding(3) var<storage, read_write> alphaOut: array<f32>;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= ${UPSAMPLE_W}u || gid.y >= ${UPSAMPLE_H}u) { return; }
+  let uv = (vec2f(gid.xy) + 0.5) / vec2f(${MAX_W}.0, ${MAX_H}.0);
+  let c = sampleVolumetricClouds(uv);
+  alphaOut[gid.y * ${UPSAMPLE_W}u + gid.x] = clamp(1.0 - c.a, 0.0, 1.0);
+}
+`
+    const upsampleMod = await gpuMod.shader(device, 'vol-clouds-upsample-probe', upsampleWgsl)
+    const upsamplePipe = await device.createComputePipelineAsync({
+      label: 'vol-clouds-upsample-probe',
+      layout: 'auto',
+      compute: { module: upsampleMod, entryPoint: 'main' },
+    })
+    const upsampleBytes = UPSAMPLE_W * UPSAMPLE_H * 4
+    const upsampleGpuBuf = device.createBuffer({
+      size: upsampleBytes,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    })
+    const upsampleReadBuf = device.createBuffer({
+      size: upsampleBytes,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    })
+
+    const pierYaw = (112 * Math.PI) / 180
+    const pierPitch = (-5 * Math.PI) / 180
+    const pierCam = basisFromForward([
+      Math.sin(pierYaw) * Math.cos(pierPitch),
+      Math.sin(pierPitch),
+      -Math.cos(pierYaw) * Math.cos(pierPitch),
+    ])
+    const measureEdgeContinuity = async (dtSec) => {
+      const edgeParams = {
+        renderSize: [MAX_W, MAX_H],
+        cameraPosKm: [53.39, 0.0105, 66.565],
+        ...pierCam,
+        tanHalfFovY: Math.tan((31 * Math.PI) / 180),
+        sunDir: [0.2, 0.78, 0.59],
+        coverage: 0.56,
+        densityScale: 7.4,
+        cloudType: 0.78,
+        detailErosion: 0.36,
+      }
+      runFrame({ ...edgeParams, time: 30.0, reset: true })
+      for (let f = 1; f <= 32; f++) {
+        runFrame({ ...edgeParams, time: 30.0 + f * dtSec, reset: false })
+      }
+      const enc = device.createCommandEncoder()
+      const uBg = device.createBindGroup({
+        layout: upsamplePipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: clouds.view },
+          { binding: 1, resource: clouds.sampler },
+          { binding: 2, resource: { buffer: clouds.compositeUniforms } },
+          { binding: 3, resource: { buffer: upsampleGpuBuf } },
+        ],
+      })
+      const up = enc.beginComputePass()
+      up.setPipeline(upsamplePipe)
+      up.setBindGroup(0, uBg)
+      up.dispatchWorkgroups(Math.ceil(UPSAMPLE_W / 8), Math.ceil(UPSAMPLE_H / 8))
+      up.end()
+      enc.copyBufferToBuffer(upsampleGpuBuf, 0, upsampleReadBuf, 0, upsampleBytes)
+      device.queue.submit([enc.finish()])
+
+      const maskRes = await readRgba16Rect(clouds.texture, MAX_W / 2, MAX_H / 2)
+      await upsampleReadBuf.mapAsync(GPUMapMode.READ)
+      const fullAlpha = new Float32Array(upsampleReadBuf.getMappedRange().slice(0))
+      upsampleReadBuf.unmap()
+
+      // 1) Half-res cloud-mask 4x4 Bayer block-boundary step ratio.
+      const mw = maskRes.width, mh = maskRes.height >> 1
+      const bx = new Float64Array(4), by = new Float64Array(4)
+      const bcx = new Float64Array(4), bcy = new Float64Array(4)
+      for (let y = 1; y < mh - 1; y++) {
+        for (let x = 1; x < mw - 1; x++) {
+          const a = 1 - maskRes.data[(y * mw + x) * 4 + 3]
+          const ax = 1 - maskRes.data[(y * mw + x + 1) * 4 + 3]
+          const ay = 1 - maskRes.data[((y + 1) * mw + x) * 4 + 3]
+          if (a > 0.02 || ax > 0.02) { bx[x & 3] += Math.abs(ax - a); bcx[x & 3]++ }
+          if (a > 0.02 || ay > 0.02) { by[y & 3] += Math.abs(ay - a); bcy[y & 3]++ }
+        }
+      }
+      const xm4 = Array.from(bx, (v, i) => v / Math.max(1, bcx[i]))
+      const ym4 = Array.from(by, (v, i) => v / Math.max(1, bcy[i]))
+      const blockStep4 = Math.max(
+        xm4[3] / ((xm4[0] + xm4[1] + xm4[2]) / 3 || 1e-9),
+        ym4[3] / ((ym4[0] + ym4[1] + ym4[2]) / 3 || 1e-9),
+      )
+
+      // 2) Full-res upsampled 8-px block-boundary peak & 2-px odd/even grain ratio on cloud edges.
+      const fx = new Float64Array(8), fy = new Float64Array(8)
+      const fcx = new Float64Array(8), fcy = new Float64Array(8)
+      let edgePx = 0
+      for (let y = 2; y < UPSAMPLE_H - 2; y++) {
+        for (let x = 2; x < UPSAMPLE_W - 2; x++) {
+          const a = fullAlpha[y * UPSAMPLE_W + x]
+          const ax = fullAlpha[y * UPSAMPLE_W + x + 1]
+          const ay = fullAlpha[(y + 1) * UPSAMPLE_W + x]
+          if (a > 0.02 && a < 0.98) {
+            fx[x & 7] += Math.abs(ax - a); fcx[x & 7]++
+            fy[y & 7] += Math.abs(ay - a); fcy[y & 7]++
+            edgePx++
+          }
+        }
+      }
+      const xm8 = Array.from(fx, (v, i) => v / Math.max(1, fcx[i]))
+      const ym8 = Array.from(fy, (v, i) => v / Math.max(1, fcy[i]))
+      const blockPeak8 = Math.max(
+        xm8[7] / (xm8.slice(0, 7).reduce((s, v) => s + v, 0) / 7 || 1e-9),
+        ym8[7] / (ym8.slice(0, 7).reduce((s, v) => s + v, 0) / 7 || 1e-9),
+      )
+      const oddEven2 = Math.max(
+        (xm8[1] + xm8[3] + xm8[5] + xm8[7]) / ((xm8[0] + xm8[2] + xm8[4] + xm8[6]) || 1e-9),
+        (ym8[1] + ym8[3] + ym8[5] + ym8[7]) / ((ym8[0] + ym8[2] + ym8[4] + ym8[6]) || 1e-9),
+      )
+      return { edgePx, blockStep4, blockPeak8, oddEven2 }
+    }
+
+    const edge60 = await measureEdgeContinuity(1 / 60)
+    const edgeSlow = await measureEdgeContinuity(0.25)
+    upsampleGpuBuf.destroy()
+    upsampleReadBuf.destroy()
+
+    // ── Test 6: Ground-Truth Reference Fidelity & Spectral Lattice Gate (#1096 r2) ──
+    // Renders pier-day and golden-hour at ultrawide aspect (1280x488, matching 3384x1289) against a
+    // full-resolution, every-pixel-traced, no-history 8-phase jitter-averaged reference, weighted by
+    // the same horizon elevFade = smoothstep(0.004, 0.065, rd.y) applied by compositeSky(). Measures:
+    //   1) cloud-mask alpha RMSE & normalized radiance RMSE (catches smears, wind drift, blur, holes)
+    //   2) cloud-edge sharpness ratio & normalized gradient error (catches out-of-focus blur & smears)
+    //   3) 32x8 patch 4-px & 8-px local spectral lattice peak (catches Bayer lattice & comb fringes)
+    const GT_W = 1280
+    const GT_H = 488
+    const refClouds = await cloudsMod.createVolumetricClouds(device, [GT_W * 2, GT_H * 2])
+    const gtProbeWgsl = /* wgsl */ `
+${cloudsMod.VOLUMETRIC_CLOUDS_WGSL}
+${cloudsMod.volumetricCloudsBindings(0, 0)}
+@group(0) @binding(3) var<storage, read_write> rgbaOut: array<vec4f>;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= ${GT_W}u || gid.y >= ${GT_H}u) { return; }
+  let uv = (vec2f(gid.xy) + 0.5) / vec2f(${GT_W}.0, ${GT_H}.0);
+  let c = sampleVolumetricClouds(uv);
+  rgbaOut[gid.y * ${GT_W}u + gid.x] = vec4f(c.rgb, clamp(1.0 - c.a, 0.0, 1.0));
+}
+`
+    const gtProbeMod = await gpuMod.shader(device, 'vol-clouds-gt-probe', gtProbeWgsl)
+    const gtProbePipe = await device.createComputePipelineAsync({
+      label: 'vol-clouds-gt-probe',
+      layout: 'auto',
+      compute: { module: gtProbeMod, entryPoint: 'main' },
+    })
+    const gtBytes = GT_W * GT_H * 16
+    const gtGpuBuf = device.createBuffer({ size: gtBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+    const gtReadBuf = device.createBuffer({ size: gtBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+
+    const camFromYawPitch = (yawDeg, pitchDeg) => {
+      const y = (yawDeg * Math.PI) / 180
+      const p = (pitchDeg * Math.PI) / 180
+      return basisFromForward([Math.sin(y) * Math.cos(p), Math.sin(p), -Math.cos(y) * Math.cos(p)])
+    }
+    const sunFromHour = (h) => {
+      const a = ((((h % 24) + 24) % 24 - 6) / 12) * Math.PI
+      const ca = Math.cos(a), sa = Math.sin(a)
+      return unit(ca * 0.8 + sa * -0.27, sa * 0.9, ca * 0.6 + sa * 0.36)
+    }
+
+    const gtW = 32
+    const gtCos = Array.from({ length: 10 }, (_, k) => Float64Array.from({ length: gtW }, (_, n) => Math.cos((2 * Math.PI * k * n) / gtW)))
+    const gtSin = Array.from({ length: 10 }, (_, k) => Float64Array.from({ length: gtW }, (_, n) => Math.sin((2 * Math.PI * k * n) / gtW)))
+    const measureAlphaLattice = (alphaBuf, w, h) => {
+      const gX = new Float64Array(10), gY = new Float64Array(10)
+      const peaks = []
+      for (let y = 2; y + 8 < h - 2; y += 8) {
+        for (let x = 2; x + gtW < w - 2; x += 16) {
+          let lo = 1, hi = 0
+          for (let dy = 0; dy < 8; dy++) for (let n = 0; n < gtW; n++) {
+            const v = alphaBuf[(y + dy) * w + x + n]
+            if (v < lo) lo = v
+            if (v > hi) hi = v
+          }
+          if (hi - lo < 0.05) continue
+          const mag = new Float64Array(10)
+          for (let dy = 0; dy < 8; dy++) {
+            const row = (y + dy) * w + x
+            for (let k = 3; k <= 9; k++) {
+              let re = 0, im = 0
+              for (let n = 0; n < gtW; n++) {
+                const hp = alphaBuf[row + n] - 0.5 * (alphaBuf[row + n - 1] + alphaBuf[row + n + 1])
+                re += hp * gtCos[k][n]; im += hp * gtSin[k][n]
+              }
+              const m = Math.hypot(re, im) / gtW
+              mag[k] += m; gX[k] += m
+            }
+          }
+          const bg4 = 0.5 * (mag[3] + mag[5])
+          const bg8 = 0.5 * (mag[7] + mag[9])
+          if (bg4 > 1e-4 && bg8 > 1e-4) peaks.push(Math.max(mag[4] / bg4, mag[8] / bg8))
+        }
+      }
+      for (let x = 2; x + 8 < w - 2; x += 8) {
+        for (let y = 2; y + gtW < h - 2; y += 16) {
+          let lo = 1, hi = 0
+          for (let dx = 0; dx < 8; dx++) for (let n = 0; n < gtW; n++) {
+            const v = alphaBuf[(y + n) * w + x + dx]
+            if (v < lo) lo = v
+            if (v > hi) hi = v
+          }
+          if (hi - lo < 0.05) continue
+          const mag = new Float64Array(10)
+          for (let dx = 0; dx < 8; dx++) {
+            for (let k = 3; k <= 9; k++) {
+              let re = 0, im = 0
+              for (let n = 0; n < gtW; n++) {
+                const idx = (y + n) * w + x + dx
+                const hp = alphaBuf[idx] - 0.5 * (alphaBuf[idx - w] + alphaBuf[idx + w])
+                re += hp * gtCos[k][n]; im += hp * gtSin[k][n]
+              }
+              const m = Math.hypot(re, im) / gtW
+              mag[k] += m; gY[k] += m
+            }
+          }
+          const bg4 = 0.5 * (mag[3] + mag[5])
+          const bg8 = 0.5 * (mag[7] + mag[9])
+          if (bg4 > 1e-4 && bg8 > 1e-4) peaks.push(Math.max(mag[4] / bg4, mag[8] / bg8))
+        }
+      }
+      peaks.sort((a, b) => a - b)
+      const gPeak = Math.max(
+        gX[4] / (0.5 * (gX[3] + gX[5]) + 1e-9),
+        gX[8] / (0.5 * (gX[7] + gX[9]) + 1e-9),
+        gY[4] / (0.5 * (gY[3] + gY[5]) + 1e-9),
+        gY[8] / (0.5 * (gY[7] + gY[9]) + 1e-9),
+      )
+      return {
+        patches: peaks.length,
+        gPeak,
+        p95: peaks.length ? peaks[Math.floor(peaks.length * 0.95)] : 0,
+      }
+    }
+
+    const smoothstep = (e0, e1, x) => {
+      const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)))
+      return t * t * (3 - 2 * t)
+    }
+    const measureGroundTruth = async (name, baseParams, dtSec, nFrames) => {
+      const t0 = 30.0
+      const tEnd = t0 + nFrames * dtSec
+      const elevFade = new Float32Array(GT_W * GT_H)
+      for (let y = 0; y < GT_H; y++) {
+        const ndcY = 1 - ((y + 0.5) / GT_H) * 2
+        for (let x = 0; x < GT_W; x++) {
+          const ndcX = ((x + 0.5) / GT_W) * 2 - 1
+          const rx = baseParams.cameraForward[0] + baseParams.cameraRight[0] * ndcX * baseParams.tanHalfFovY * baseParams.aspect + baseParams.cameraUp[0] * ndcY * baseParams.tanHalfFovY
+          const ry = baseParams.cameraForward[1] + baseParams.cameraRight[1] * ndcX * baseParams.tanHalfFovY * baseParams.aspect + baseParams.cameraUp[1] * ndcY * baseParams.tanHalfFovY
+          const rz = baseParams.cameraForward[2] + baseParams.cameraRight[2] * ndcX * baseParams.tanHalfFovY * baseParams.aspect + baseParams.cameraUp[2] * ndcY * baseParams.tanHalfFovY
+          elevFade[y * GT_W + x] = smoothstep(0.004, 0.065, ry / Math.hypot(rx, ry, rz))
+        }
+      }
+
+      // 1) Reference: full-resolution (GT_W x GT_H), every pixel traced, no history, 8 jitter phases averaged at tEnd.
+      const N_REF = 8
+      const refRgba = new Float64Array(GT_W * GT_H * 4)
+      for (let p = 0; p < N_REF; p++) {
+        if (p > 0) {
+          const enc = device.createCommandEncoder()
+          for (let d = 0; d < 15; d++) {
+            refClouds.update(enc, { ...baseParams, renderSize: [2, 2], coverage: 0, time: tEnd, reset: false })
+          }
+          device.queue.submit([enc.finish()])
+        }
+        const enc = device.createCommandEncoder()
+        refClouds.update(enc, { ...baseParams, renderSize: [GT_W * 2, GT_H * 2], time: tEnd, reset: true })
+        device.queue.submit([enc.finish()])
+        await device.queue.onSubmittedWorkDone()
+        const raw = await readRgba16Rect(refClouds.texture, GT_W, GT_H)
+        for (let i = 0; i < GT_W * GT_H; i++) {
+          const ef = elevFade[i]
+          refRgba[i * 4 + 0] += (raw.data[i * 4 + 0] * ef) / N_REF
+          refRgba[i * 4 + 1] += (raw.data[i * 4 + 1] * ef) / N_REF
+          refRgba[i * 4 + 2] += (raw.data[i * 4 + 2] * ef) / N_REF
+          refRgba[i * 4 + 3] += (clamp01(1 - raw.data[i * 4 + 3]) * ef) / N_REF
+        }
+      }
+
+      // 2) Production: reset at t0, run nFrames amortized frames at dtSec, upsample at GT_W x GT_H.
+      runFrame({ ...baseParams, renderSize: [GT_W, GT_H], time: t0, reset: true })
+      for (let f = 1; f <= nFrames; f++) {
+        runFrame({ ...baseParams, renderSize: [GT_W, GT_H], time: t0 + f * dtSec, reset: false })
+      }
+      const enc = device.createCommandEncoder()
+      const bg = device.createBindGroup({
+        layout: gtProbePipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: clouds.view },
+          { binding: 1, resource: clouds.sampler },
+          { binding: 2, resource: { buffer: clouds.compositeUniforms } },
+          { binding: 3, resource: { buffer: gtGpuBuf } },
+        ],
+      })
+      const pass = enc.beginComputePass()
+      pass.setPipeline(gtProbePipe)
+      pass.setBindGroup(0, bg)
+      pass.dispatchWorkgroups(Math.ceil(GT_W / 8), Math.ceil(GT_H / 8))
+      pass.end()
+      enc.copyBufferToBuffer(gtGpuBuf, 0, gtReadBuf, 0, gtBytes)
+      device.queue.submit([enc.finish()])
+      await gtReadBuf.mapAsync(GPUMapMode.READ)
+      const prodRgba = new Float32Array(gtReadBuf.getMappedRange().slice(0))
+      gtReadBuf.unmap()
+
+      const refAlpha = new Float32Array(GT_W * GT_H)
+      const prodAlpha = new Float32Array(GT_W * GT_H)
+      let maskCount = 0, aErrSq = 0, rgbErrSq = 0
+      for (let i = 0; i < GT_W * GT_H; i++) {
+        const ef = elevFade[i]
+        const ra = refRgba[i * 4 + 3]
+        const pa = prodRgba[i * 4 + 3] * ef
+        refAlpha[i] = ra
+        prodAlpha[i] = pa
+        if (ra > 0.02 || pa > 0.02) {
+          maskCount++
+          const da = pa - ra
+          aErrSq += da * da
+          const dr = prodRgba[i * 4 + 0] * ef - refRgba[i * 4 + 0]
+          const dg = prodRgba[i * 4 + 1] * ef - refRgba[i * 4 + 1]
+          const db = prodRgba[i * 4 + 2] * ef - refRgba[i * 4 + 2]
+          const refMag = Math.hypot(refRgba[i * 4 + 0], refRgba[i * 4 + 1], refRgba[i * 4 + 2]) / Math.sqrt(3)
+          const denom = 0.25 + refMag
+          rgbErrSq += (dr * dr + dg * dg + db * db) / (3 * denom * denom)
+        }
+      }
+      let refGradSq = 0, prodGradSq = 0, diffGradSq = 0
+      for (let y = 1; y < GT_H - 1; y++) {
+        for (let x = 1; x < GT_W - 1; x++) {
+          const i = y * GT_W + x
+          if (refAlpha[i] <= 0.02 && prodAlpha[i] <= 0.02) continue
+          const rgx = 0.5 * (refAlpha[i + 1] - refAlpha[i - 1])
+          const rgy = 0.5 * (refAlpha[i + GT_W] - refAlpha[i - GT_W])
+          const pgx = 0.5 * (prodAlpha[i + 1] - prodAlpha[i - 1])
+          const pgy = 0.5 * (prodAlpha[i + GT_W] - prodAlpha[i - GT_W])
+          refGradSq += rgx * rgx + rgy * rgy
+          prodGradSq += pgx * pgx + pgy * pgy
+          diffGradSq += (pgx - rgx) * (pgx - rgx) + (pgy - rgy) * (pgy - rgy)
+        }
+      }
+      const refLat = measureAlphaLattice(refAlpha, GT_W, GT_H)
+      const prodLat = measureAlphaLattice(prodAlpha, GT_W, GT_H)
+      return {
+        name,
+        slow: dtSec >= 0.5,
+        maskCount,
+        alphaRmse: Math.sqrt(aErrSq / Math.max(1, maskCount)),
+        rgbRmse: Math.sqrt(rgbErrSq / Math.max(1, maskCount)),
+        sharpnessRatio: Math.sqrt(prodGradSq / Math.max(1e-9, refGradSq)),
+        gradErr: Math.sqrt(diffGradSq / Math.max(1e-9, refGradSq)),
+        refLatticeGPeak: refLat.gPeak,
+        prodLatticeGPeak: prodLat.gPeak,
+        refLatticeP95: refLat.p95,
+        prodLatticeP95: prodLat.p95,
+        latticePatches: prodLat.patches,
+      }
+    }
+    const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v)
+
+    const gtPierBase = {
+      cameraPosKm: [53.39, 0.0105, 66.565],
+      ...camFromYawPitch(112, -5),
+      tanHalfFovY: Math.tan((31 * Math.PI) / 180),
+      aspect: 3384 / 1289,
+      sunDir: sunFromHour(12.5),
+      coverage: 0.62,
+      densityScale: 7.4,
+      cloudType: 0.78,
+      detailErosion: 0.36,
+    }
+    const gtGoldenBase = {
+      cameraPosKm: [51.9216, 0.0284, 66.1757],
+      ...camFromYawPitch(138, 5),
+      tanHalfFovY: Math.tan((28 * Math.PI) / 180),
+      aspect: 3384 / 1289,
+      sunDir: sunFromHour(17.55),
+      coverage: 0.62,
+      densityScale: 7.4,
+      cloudType: 0.78,
+      detailErosion: 0.36,
+      silverLiningG: 0.58,
+    }
+
+    const gtCases = [
+      await measureGroundTruth('pier-day@60fps', gtPierBase, 1 / 60, 48),
+      await measureGroundTruth('pier-day@4fps', gtPierBase, 0.25, 32),
+      await measureGroundTruth('golden-hour@60fps', gtGoldenBase, 1 / 60, 48),
+      await measureGroundTruth('golden-hour@4fps', gtGoldenBase, 0.25, 32),
+      await measureGroundTruth('golden-hour@3s-stall', gtGoldenBase, 3.0, 12),
+    ]
+    gtGpuBuf.destroy()
+    gtReadBuf.destroy()
+    refClouds.destroy()
+
     const finalStats = clouds.stats()
     clouds.destroy()
 
@@ -706,6 +1265,8 @@ fn main() {
         probeAllFinite,
         gpuTiming,
       },
+      test5: { edge60, edgeSlow },
+      test6: { gtCases },
       statsBefore16,
     }
   })
@@ -792,6 +1353,38 @@ fn main() {
     )
   } else {
     console.log('  (timestamp-query not available on this adapter)')
+  }
+
+  // Test 5: Cloud Edge Continuity & Anti-Grain Gate (#1096)
+  const { edge60, edgeSlow } = report.test5
+  check(
+    edge60.edgePx > 5000 && edge60.blockStep4 < 1.18 && edge60.blockPeak8 < 1.15 && edge60.oddEven2 < 1.25,
+    `Test 5 cloud edges @ 60 fps: blockStep4=${edge60.blockStep4.toFixed(3)} (< 1.18), blockPeak8=${edge60.blockPeak8.toFixed(3)} (< 1.15), oddEven2=${edge60.oddEven2.toFixed(3)} (< 1.25) [edgePx=${edge60.edgePx}]`,
+  )
+  check(
+    edgeSlow.edgePx > 5000 && edgeSlow.blockStep4 < 1.18 && edgeSlow.blockPeak8 < 1.15 && edgeSlow.oddEven2 < 1.25,
+    `Test 5 cloud edges @ 4 fps wind: blockStep4=${edgeSlow.blockStep4.toFixed(3)} (< 1.18), blockPeak8=${edgeSlow.blockPeak8.toFixed(3)} (< 1.15), oddEven2=${edgeSlow.oddEven2.toFixed(3)} (< 1.25) [edgePx=${edgeSlow.edgePx}]`,
+  )
+
+  // Test 6: Ground-Truth Reference Fidelity & 4-/8-px Spectral Lattice Gate (#1096 r2)
+  // Bounds come from the full-res jitter-averaged reference (elevFaded identically to compositeSky):
+  //   - alphaRmse < 0.050 and rgbRmse < 0.130 (catches smears, wind drift, and holes)
+  //   - sharpnessRatio in [0.78, 1.25] and gradErr < 0.60 (catches out-of-focus blur and smears)
+  //   - prodLatticeGPeak < 1.12 and prodLatticeP95 < 2.25
+  //     (catches 4- and 8-px Bayer lattice & comb fringes across 60 fps, 4 fps, and 3 s stalls)
+  for (const gt of report.test6.gtCases) {
+    const gradLimit = gt.slow ? 0.65 : 0.60
+    check(
+      gt.maskCount > 5000 &&
+        gt.alphaRmse < 0.050 &&
+        gt.rgbRmse < 0.130 &&
+        gt.sharpnessRatio >= 0.78 &&
+        gt.sharpnessRatio <= 1.25 &&
+        gt.gradErr < gradLimit &&
+        gt.prodLatticeGPeak < 1.12 &&
+        gt.prodLatticeP95 < 2.25,
+      `Test 6 GT ${gt.name}: alphaRmse=${gt.alphaRmse.toFixed(4)} (< 0.050), rgbRmse=${gt.rgbRmse.toFixed(4)} (< 0.130), sharp=${gt.sharpnessRatio.toFixed(2)} (0.78..1.25), gradErr=${gt.gradErr.toFixed(3)} (< ${gradLimit.toFixed(3)}), gPeak=${gt.prodLatticeGPeak.toFixed(3)} (< 1.12, ref=${gt.refLatticeGPeak.toFixed(3)}), latticeP95=${gt.prodLatticeP95.toFixed(2)} (< 2.25, ref=${gt.refLatticeP95.toFixed(2)}) [mask=${gt.maskCount}, patches=${gt.latticePatches}]`,
+    )
   }
 } catch (e) {
   failures.push(String(e))

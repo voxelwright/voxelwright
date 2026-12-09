@@ -459,7 +459,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   let signboards: Signboards | null = null
   const boardsWanted = Boolean(LOCAL?.signs && !far && planesHere(query))
   const roofBoards = boardsHere(query)
-  const boardsEdit = query.get('boards') === 'edit'
+  const boardsEdit = roofBoards && query.get('boards') === 'edit'
   const loadSignboards = (): Promise<Signboards | null> => {
     if (!boardsWanted) return Promise.resolve(null)
     return import('../boards.ts').then(({ boards }) => boards({
