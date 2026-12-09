@@ -21,7 +21,7 @@ import { createIndirectCuller, writeFrustumPlanesFromCamera, type GpuCamera, typ
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { GLASS, GLOBALS, LIGHT, PAINT, SUNLIT, VELOCITY_FORMAT, palette, type Marcher, type OverlayTemporal, type View } from './march.ts'
 import { DEVICE } from './bay.ts'
-import { LIGHT_EXTRA, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
+import { LIGHT_EXTRA, LOCAL_LIGHTS_STRUCT, VEHICLE_LAMP_GLOW_WGSL, localLightsEval, type LocalLightSink } from './lights.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
 import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
@@ -98,6 +98,7 @@ ${SHADER_PROBE_FIND_WGSL}
 ${SUNLIT}
 ${LIGHT}
 ${localLightsEval()}
+${VEHICLE_LAMP_GLOW_WGSL}
 ${TUBE_LIGHTS_EVAL_WGSL}
 // Procedural-town street lamps (city.rs 1280x800 block grid, within 3.5 km of HOME); in San Francisco real lamps arrive
 // via localLights. The world's rule for the same lamps (march-shade.ts): the pool squared, so it falls off between them,
@@ -367,10 +368,7 @@ fn vehicleLamp(in: Out, albedo: vec3f, lf: LampFrame, cornerMask: f32) -> vec3f 
       if (amp <= 0.01) { return vec3f(0.0); }
       return vec3f(2.4, 0.72, 0.04) * amp;
     }
-    if (head <= 0.01) { return vec3f(0.0); }
-    let hi = clamp(head - 1.0, 0.0, 1.0);
-    let tint = mix(vec3f(0.96, 0.97, 1.02), vec3f(1.0, 0.99, 0.96), hi);
-    return tint * (min(head, 1.0) * 2.65 + hi * 4.5);
+    return headLampGlow(head);
   }
   // Rear lamps: dedicated white reverse lenses, deep orange-amber hazard blinkers, inner reverse zone on red clusters when reversing, steady crimson tails, blazing crimson brakes.
   if (along < -0.35 && faceFwd < 0.5) {
@@ -384,12 +382,7 @@ fn vehicleLamp(in: Out, albedo: vec3f, lf: LampFrame, cornerMask: f32) -> vec3f 
     }
     // (Not the middle: a high brake lamp stays red.)
     if (rev > 0.05 && across > 0.25 && across < 0.62) { return vec3f(0.95, 0.98, 1.0) * (rev * 7.6); }
-    let tail = min(head, 1.0) * 2.5;
-    let stop = brake * 10.5;
-    let redPower = max(tail, stop);
-    if (redPower <= 0.01) { return vec3f(0.0); }
-    let hot = clamp(brake, 0.0, 1.0);
-    return vec3f(1.0, 0.004 + hot * 0.003, 0.001 + hot * 0.001) * redPower;
+    return tailLampGlow(head, brake);
   }
   // Side-mirror amber hazard repeaters & side/roof marker lamps.
   if (hazard > 0.05 && albedo.r > albedo.g * 1.4 && albedo.g > albedo.b * 2.2) {

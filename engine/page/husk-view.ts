@@ -27,11 +27,15 @@ interface PartMeta {
   triangles: number
   colour: string | null
   normal: string | null
+  /** Its mask map (sf/husk-pack.mjs, #961): R glass, G head lamp, B tail lamp, A reflector stored inverted. */
+  mask?: string | null
   frame: boolean
   tint: number[] | null
 }
 interface WheelMeta { name: string; axle: 'front' | 'rear'; centre: [number, number, number]; radius: number; width: number }
-export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number }
+/** Each side's head and tail lamp centre (fine cells, left then right), from the mask map; null without one. */
+export interface HuskLamps { head: ([number, number, number] | null)[] | null; tail: ([number, number, number] | null)[] | null }
+export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; lamps?: HuskLamps }
 
 /**
  * The world's light on the mesh car (#948), group 1: the march's globals and sun maps for the world's shadow on each
@@ -64,6 +68,12 @@ fn litAmbient(n: vec3f, v: vec3f, direct: f32, l: vec3f, fallback: vec3f) -> vec
 fn litLocal(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, coat: f32) -> vec3f {
   if (localLights.info.x == 0u) { return vec3f(0.0); }
   return evalLocalLights(p, n, rd, albedo, rough, coat, 0.0);
+}
+// The part's mask map (#961, sf/husk-pack.mjs), alpha stored inverted; a part without one binds a texel of nothing.
+@group(0) @binding(6) var maskTex: texture_2d<f32>;
+fn litMask(uv: vec2f) -> vec4f {
+  let m = textureSample(maskTex, albedoSampler, uv);
+  return vec4f(m.rgb, 1.0 - m.a);
 }
 `
 
@@ -117,7 +127,7 @@ export function huskDrawPlan(header: HuskHeader) {
     return r
   })
   // One draw per texture set: the opaque parts each have their own; panes sharing a tint are one draw.
-  const draws: { key: string; glass: boolean; firstIndex: number; indexCount: number; parts: string[]; colour: string | null; normal: string | null; tint: number[] | null }[] = []
+  const draws: { key: string; glass: boolean; firstIndex: number; indexCount: number; parts: string[]; colour: string | null; normal: string | null; mask: string | null; tint: number[] | null }[] = []
   for (const r of ranges) {
     const glass = r.part.kind === 'glass'
     const key = glass ? `glass:${JSON.stringify(r.part.tint)}` : `part:${r.part.name}`
@@ -125,7 +135,7 @@ export function huskDrawPlan(header: HuskHeader) {
     if (last && last.key === key && last.firstIndex + last.indexCount === r.firstIndex) {
       last.indexCount += r.part.indexCount; last.parts.push(r.part.name)
     } else {
-      draws.push({ key, glass, firstIndex: r.firstIndex, indexCount: r.part.indexCount, parts: [r.part.name], colour: r.part.colour, normal: r.part.normal, tint: r.part.tint })
+      draws.push({ key, glass, firstIndex: r.firstIndex, indexCount: r.part.indexCount, parts: [r.part.name], colour: r.part.colour, normal: r.part.normal, mask: r.part.mask ?? null, tint: r.part.tint })
     }
   }
   return { order, ranges, draws, vertices, indices }
@@ -155,6 +165,8 @@ function pieceForward(piece: Piece): [number, number, number] {
 export interface HuskView extends SourceDisplayPass {
   load(url: string): Promise<{ bytes: number; parts: number; triangles: number; uploadMs: number; header: HuskHeader }>
   setDisplay(on: boolean): void
+  /** The car's lamp state, as a street car's piece says it (pieces.ts `lamps`): head lamps 0..2, brake 0..1.5. Both 0 (the default) leaves the lamps dark. */
+  setLamps(head: number, brake: number): void
   /** Where the car's middle stands (world cells, x and z): the staged asset's origin. Left unset, the piece's own. */
   setAnchor(xz: readonly [number, number] | null): void
   stats(): { draws: number; pipelines: number }
@@ -162,7 +174,7 @@ export interface HuskView extends SourceDisplayPass {
 }
 
 /** A drawn pack's GPU side: its buffers, textures and one draw per texture set, with a bind group per slot. */
-export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; colour: GPUTextureView; normal: GPUTextureView; groups: [GPUBindGroup | null, GPUBindGroup | null] }
+export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; colour: GPUTextureView; normal: GPUTextureView; mask: GPUTextureView; groups: [GPUBindGroup | null, GPUBindGroup | null] }
 export interface HuskLoaded { vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; header: HuskHeader }
 
 /** What a pack's views share: the lit shader, its layout, its pipelines by target, and the pack loader. */
@@ -177,6 +189,7 @@ export function createHuskGpu(device: GPUDevice) {
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
     ],
   })
   const worldLayout = device.createBindGroupLayout({
@@ -234,6 +247,10 @@ export function createHuskGpu(device: GPUDevice) {
   const flat = device.createTexture({ label: 'husk-flat-normal', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: flat }, new Uint8Array([128, 128, 255, 255]), { bytesPerRow: 4 }, [1, 1])
   const flatView = flat.createView()
+  // No mask: nothing is glass or lamp (alpha is stored inverted, so 255 is no reflector).
+  const noMask = device.createTexture({ label: 'husk-no-mask', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+  device.queue.writeTexture({ texture: noMask }, new Uint8Array([0, 0, 0, 255]), { bytesPerRow: 4 }, [1, 1])
+  const noMaskView = noMask.createView()
   const mipped = async (bytes: Uint8Array, label: string, fmt: GPUTextureFormat) => {
     const full = await createImageBitmap(new Blob([bytes.slice()], { type: 'image/png' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
     const mips = Math.floor(Math.log2(Math.max(full.width, full.height))) + 1
@@ -291,7 +308,9 @@ export function createHuskGpu(device: GPUDevice) {
       textures.push(colourTex)
       let normal = flatView
       if (d.normal) { const t = await mipped(section(d.normal), `husk-normal-${d.parts[0]}`, 'rgba8unorm'); textures.push(t); normal = t.createView() }
-      draws.push({ glass: d.glass, firstIndex: d.firstIndex, indexCount: d.indexCount, colour: colourTex.createView(), normal, groups: [null, null] })
+      let mask = noMaskView
+      if (d.mask) { const t = await mipped(section(d.mask), `husk-mask-${d.parts[0]}`, 'rgba8unorm'); textures.push(t); mask = t.createView() }
+      draws.push({ glass: d.glass, firstIndex: d.firstIndex, indexCount: d.indexCount, colour: colourTex.createView(), normal, mask, groups: [null, null] })
     }
     await device.queue.onSubmittedWorkDone()
     const error = await device.popErrorScope()
@@ -313,6 +332,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
   let wheelsPending: Promise<Wheels> | null = null
   let wheelsReady = false
   let lastStep = 0
+  let lampHead = 0, lampBrake = 0
   let anchor: readonly [number, number] | null = null
   const slots = [0, 1].map((i) => ({ uniform: device.createBuffer({ label: `husk-u-${i}`, size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), tube: null as GPUBuffer | null, knobs: null as GPUBuffer | null }))
   const words = new Float32Array(LIT_WORDS)
@@ -356,6 +376,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
       d.groups[si] ??= device.createBindGroup({ layout: bindLayout, entries: [
         { binding: 0, resource: { buffer: slot.uniform } }, { binding: 1, resource: d.colour }, { binding: 2, resource: sampler },
         { binding: 3, resource: { buffer: input.tubeLights } }, { binding: 4, resource: { buffer: input.knobs } }, { binding: 5, resource: d.normal },
+        { binding: 6, resource: d.mask },
       ] })
     }
     const v = input.view
@@ -364,9 +385,10 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     const aspect = input.width / input.height
     writeLitViewProj(vp, eye, v, aspect, NEAR, FAR)
     // Its own pose (it has no bake): where the staged piece stands, turned to the piece's front, on the podium floor.
-    const f = pieceForward(input.piece)
+    // (With no staged piece, facing +x where the anchor and the stage's floor say.)
+    const f = input.piece ? pieceForward(input.piece) : [1, 0, 0]
     const yaw = Math.atan2(-f[2], f[0]), c = Math.cos(yaw), s = Math.sin(yaw)
-    const px = anchor?.[0] ?? input.piece.pos[0], pz = anchor?.[1] ?? input.piece.pos[2], floor = input.floorY ?? input.piece.pos[1]
+    const px = anchor?.[0] ?? input.piece?.pos[0] ?? 0, pz = anchor?.[1] ?? input.piece?.pos[2] ?? 0, floor = input.floorY ?? input.piece?.pos[1] ?? 0
     model.set([c * FINE, 0, -s * FINE, 0, 0, FINE, 0, 0, s * FINE, 0, c * FINE, 0, px - ox, floor - oy, pz - oz, 1])
     const usePrev = input.main && !input.cameraCut && input.prevView !== undefined
     if (usePrev && input.prevView) {
@@ -379,7 +401,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     words[68] = eye[0]; words[69] = eye[1]; words[70] = eye[2]; words[71] = usePrev ? 1 : 0
     words.set(input.sun, 72); words.set(input.sunColour, 76); words.set(input.ambient, 80)
     words[84] = input.clipBelowY; words[85] = 0.35; words[86] = 1.0; words[87] = 0.04
-    words[88] = 1; words[89] = 1; words[90] = 0; words[91] = 0
+    words[88] = 1; words[89] = 1; words[90] = lampHead; words[91] = lampBrake
     device.queue.writeBuffer(slot.uniform, 0, words)
 
     let drawWheels = false
@@ -429,7 +451,9 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     // The staged hero's own wheels stand at its arches, not this car's: hide them and draw this car's.
     get bodyOnly() { return false },
     load,
+    get standalone() { return displayOn },
     setDisplay(on: boolean) { displayOn = on; if (!on) active = null },
+    setLamps(head: number, brake: number) { lampHead = Math.max(0, head); lampBrake = Math.max(0, brake) },
     setAnchor(xz) { anchor = xz },
     stats() {
       const draws = loaded?.draws.length ?? 0

@@ -1170,7 +1170,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       }
 
       const sourceDisplay = getSourceDisplay?.() ?? null
-      const showSource = Boolean(sourceDisplay?.active && heroPieces.length > 0 && !off.has('hero'))
+      const showSource = Boolean(sourceDisplay?.active && (heroPieces.length > 0 || sourceDisplay.standalone) && !off.has('hero'))
       // A reduced copy is the body only (#947): the engine's own wheels stand in its arches. The full source has its own.
       const hideWheels = showSource && !sourceDisplay?.bodyOnly
       const prepareSourceDisplay = (

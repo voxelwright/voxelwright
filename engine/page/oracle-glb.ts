@@ -10,6 +10,7 @@ import type { HeroInstance, HeroRenderer, ShaderDebugView } from './hero-mesh.ts
 import { heroInstance, heroSubMeshInstances } from './hero-vehicle.ts'
 import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import type { Piece } from './pieces.ts'
+import { VEHICLE_LAMP_GLOW_WGSL } from './lights.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
 import { DEPTH, FAR, NEAR, viewProjection, type Offscreen } from '../probe/gpu.ts'
@@ -51,7 +52,8 @@ export interface SourceDisplayInput {
   readonly cameraCut: boolean
   readonly main: boolean
   readonly reflected: boolean
-  readonly piece: Piece
+  /** The staged hero car, if there is one: a pass that draws without it (`standalone`) stands where it is told. */
+  readonly piece?: Piece
   readonly sun: readonly [number, number, number, number]
   readonly sunColour: readonly [number, number, number, number]
   readonly ambient: readonly [number, number, number, number]
@@ -66,6 +68,8 @@ export interface SourceDisplayInput {
 }
 export interface SourceDisplayPass {
   readonly active: boolean
+  /** Draws where the stage says without a baked hero car staged beside it (a mesh pack on its own, #961). */
+  readonly standalone?: boolean
   /** The loaded pack has no wheels of its own (a reduced copy, #947): the engine's wheels stay drawn beside it. */
   readonly bodyOnly: boolean
   prepare(input: SourceDisplayInput): boolean
@@ -147,6 +151,7 @@ export const LIT_NO_WORLD_WGSL = /* wgsl */ `
 fn litSunSeen(p: vec3f, n: vec3f) -> f32 { return 1.0; }
 fn litAmbient(n: vec3f, v: vec3f, direct: f32, l: vec3f, fallback: vec3f) -> vec3f { return fallback; }
 fn litLocal(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, coat: f32) -> vec3f { return vec3f(0.0); }
+fn litMask(uv: vec2f) -> vec4f { return vec4f(0.0); }
 `
 
 export const LIT_WGSL = /* wgsl */ `
@@ -154,6 +159,7 @@ const PI = 3.14159265;
 ${TUBE_LIGHTS_STRUCT}
 ${TUBE_LIGHTS_EVAL_WGSL}
 ${WORKBENCH_KNOBS_STRUCT}
+${VEHICLE_LAMP_GLOW_WGSL}
 
 struct LitU {
   vp: mat4x4f,
@@ -166,7 +172,8 @@ struct LitU {
   sunColour: vec4f,
   ambient: vec4f,
   clipState: vec4f,
-  // x: 1 when the pack carries a tangent-space normal map and per-vertex frames and it is on (#947); y: green's sign.
+  // x: 1 when the pack carries a tangent-space normal map and per-vertex frames and it is on (#947); y: green's sign;
+  // z, w: the car's head lamps (0..2) and brake (0..1.5), as a piece's \`lamps\` says (#961; 0 where nothing drives them).
   material: vec4f,
 }
 
@@ -242,8 +249,21 @@ fn ggxSpec(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
   return a2 / (PI * d * d) * 0.5 / max(gV + gL, 1e-5);
 }
 
+// The glass, lamp lenses and reflectors the car's mask map marks (#961, a hook: R glass, G head lamp, B tail lamp, A
+// reflector; zero where there is no map): smooth and clear-coated, glass dark as the panes' tint.
+const MASK_GLASS_TINT = vec3f(0.02, 0.025, 0.03);
+// A mesh tail lamp's share of the voxel rule's red, as pieces.ts scales a pictured lamp's (#262): lit, not blown out.
+const MASK_TAIL_GAIN = 0.3;
+fn litLampGlow(mask: vec4f) -> vec3f {
+  let head = max(u.material.z, 0.0);
+  let brake = max(u.material.w, 0.0);
+  return headLampGlow(head) * mask.g + tailLampGlow(head, brake) * (mask.b * MASK_TAIL_GAIN);
+}
+
 fn litShade(in: LitV, front: bool) -> vec3f {
-  let baseCol = textureSample(albedoTex, albedoSampler, in.uv).rgb;
+  let mask = litMask(in.uv);
+  let smooth_ = max(mask.r, max(max(mask.g, mask.b), mask.a));
+  let baseCol = mix(textureSample(albedoTex, albedoSampler, in.uv).rgb, MASK_GLASS_TINT, mask.r);
   // Every layer below (diffuse, base specular, coat, softboxes, tubes) reads this one normal, so with a normal map the
   // coat follows the baked surface rather than the low mesh's triangle-sized kinks.
   let tn = (textureSample(normalTex, albedoSampler, in.uv).xyz * 2.0 - 1.0) * vec3f(1.0, u.material.y, 1.0);
@@ -267,9 +287,9 @@ fn litShade(in: LitV, front: bool) -> vec3f {
   // The vertex's ninth float: 1 an ORC1 wheel; 2 a multi-part pack's cabin (#961: its own colour, rougher, no coat).
   let isWheel = in.wheel > 0.5 && in.wheel < 1.5;
   let isCabin = in.wheel > 1.5;
-  let rough = select(select(clamp(u.clipState.y * knobs.paint0.x + knobs.paint0.y, 0.03, 0.98), 0.92, isWheel), 0.62, isCabin);
-  let coat = select(clamp(u.clipState.z * knobs.paint0.z, 0.0, 1.0), 0.0, isWheel || isCabin);
-  let coatR = clamp(select(u.clipState.w, knobs.paint0.w, knobs.paint0.w >= 0.0), 0.03, 0.98);
+  let rough = mix(select(select(clamp(u.clipState.y * knobs.paint0.x + knobs.paint0.y, 0.03, 0.98), 0.92, isWheel), 0.62, isCabin), 0.05, smooth_);
+  let coat = mix(select(clamp(u.clipState.z * knobs.paint0.z, 0.0, 1.0), 0.0, isWheel || isCabin), 1.0, smooth_);
+  let coatR = mix(clamp(select(u.clipState.w, knobs.paint0.w, knobs.paint0.w >= 0.0), 0.03, 0.98), 0.03, smooth_);
   let dielectricCoat = vec3f(0.04);
 
   let studio = 1.0 - min(tubeLights.header.w, 1.0) * 0.90;
@@ -328,7 +348,7 @@ fn litShade(in: LitV, front: bool) -> vec3f {
   }
   // The world's local lights (street lamps, shop fronts, other cars' lamps): a hook, as the sun's shadow is.
   let localLit = litLocal(anchorP, n, -v, baseCol, rough, coat) * exposure;
-  return diffuse + coatTerm + env + localLit;
+  return diffuse + coatTerm + env + localLit + litLampGlow(mask) * exposure;
 }
 
 fn litMotion(in: LitV) -> vec2f {
@@ -918,6 +938,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     localEyeScratch[2] = v.eye[2] - oz
     const aspect = input.width / input.height
     writeLitViewProj(vpScratch, localEyeScratch, v, aspect, NEAR, FAR)
+    if (!input.piece) return false
     writePieceWorldMat(worldScratch, input.piece, ox, oy, oz)
 
     const usePrev = input.main && !input.cameraCut && hasPrevPose && input.prevView !== undefined
