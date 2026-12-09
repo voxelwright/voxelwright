@@ -200,7 +200,8 @@ function main() {
     const ms = Date.now() - s
     if (res.status !== 0) {
       for (const p of [...r.outputs, ...(r.stdout ? [r.stdout] : [])]) rmSync(p, { force: true })
-      throw new Error(`node ${node.name} failed (${res.error?.message ?? `exit ${res.status ?? res.signal}`}) after ${ms} ms; its outputs are removed. Log: ${log}`)
+      const last = readFileSync(log, 'utf8').trim().split('\n').pop()   // a stage that stops on purpose (#1002) ends its log with the reason
+      throw new Error(`node ${node.name} failed (${res.error?.message ?? `exit ${res.status ?? res.signal}`}) after ${ms} ms; its outputs are removed. Log: ${log}${last ? `\n  last line: ${last}` : ''}`)
     }
     const missing = r.outputs.filter((p) => !existsSync(p))
     if (missing.length) throw new Error(`node ${node.name} exited 0 but did not write ${missing.join(', ')}. Log: ${log}`)
