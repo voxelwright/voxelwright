@@ -95,6 +95,7 @@ const EMPTY_STATS: CharacterRendererStats = {
   activePlayerTime: 0,
   override: null,
   lastError: null,
+  declined: {},
 }
 
 function slugFromName(name: string): string {
