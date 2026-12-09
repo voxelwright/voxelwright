@@ -14,7 +14,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
   return {
     id: 'garage', name: 'Valet', accent: 'linear-gradient(140deg,#384239,#121713)', order: 20,
     iconSvg: '<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="m4 7 8 1 6 13-2 5z" fill="#e1c599"/><path d="m22 8 6-1-10 17z" fill="#b99b69"/></svg>',
-    mount(container) {
+    mount(container, ctx) {
       container.innerHTML = `
         <div class="garage">
           <header><i aria-hidden="true">V</i><h2>Valet</h2></header>
@@ -74,7 +74,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
         radio.name = 'valet-finish'
         radio.setAttribute('aria-label', key)
         radio.checked = choice.color === key
-        radio.onchange = () => { choice.color = key; updateVehicle() }
+        radio.onchange = () => { ctx?.sfx('tap'); choice.color = key; updateVehicle() }
         label.append(radio, document.createElement('i'))
         chips.append(label)
       }
@@ -86,7 +86,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
         portrait.alt = `${carModels[choice.model]} in ${paint.name}`
         status.value = ''
       }
-      model.onchange = () => { choice.model = model.value as CarChoice['model']; updateVehicle() }
+      model.onchange = () => { ctx?.sfx('tap'); choice.model = model.value as CarChoice['model']; updateVehicle() }
       updateVehicle()
       let busy = false
       const refresh = () => {
@@ -98,12 +98,16 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       }
       button.onclick = async () => {
         if (busy || unavailable()) return
+        ctx?.sfx('tap')
         busy = model.disabled = colors.disabled = true
         status.value = ''
         refresh()
         try {
-          status.value = await summon() ? 'Your vehicle is parked nearby.' : 'Couldn’t deliver your vehicle. Try again.'
+          const ok = await summon()
+          ctx?.sfx(ok ? 'order' : 'spill')
+          status.value = ok ? 'Your vehicle is parked nearby.' : 'Couldn’t deliver your vehicle. Try again.'
         } catch {
+          ctx?.sfx('spill')
           status.value = 'Delivery failed. Try again.'
         } finally {
           busy = model.disabled = colors.disabled = false

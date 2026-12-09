@@ -49,6 +49,8 @@ export interface Scene {
   cabinSeal?(): number
   /** Whether a solver body id belongs to a person on foot (so bumps sound like a soft body thud, not a car crash). */
   person?(id: number): boolean
+  /** Live on-foot grounding state so footsteps follow body movement on bridges/roofs, stay silent on camera orbit or flying, and trigger jump landings (#1085). */
+  onFoot?(): { grounded: boolean; at?: readonly [number, number, number]; walking?: boolean; crouch?: boolean } | null
   /** Live driven car pose, speed (km/h), and nearby vehicles for car radio and Doppler pass-by whooshes. */
   driving?(): { at: readonly [number, number, number]; yaw: number; kmh: number; nearby?: readonly (readonly [number, number, number])[]; carId?: number; ambient?: boolean } | null
   /** The made things, the layer over the picture and the keys, once the page has them: for things that sound and are played. */
@@ -115,8 +117,11 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   const living = new Map<number, number>()
   let hornIds: number[] = []
   let sirenId = 0, sirenPhase = 0, sirenLastClock = 0
+  type SirenInfo = { at: readonly [number, number, number]; intensity: number; yelp: boolean }
+  const sirenSlots: Record<'player' | 'police' | 'street', SirenInfo | null> = { player: null, police: null, street: null }
   const eye = [0, 0, 0] as [number, number, number]
-  let yaw = 0, last = [0, 0, 0], walked = 0, foot = 0, shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
+  let yaw = 0, last = [0, 0, 0], walked = 0, foot = 0, wasGrounded = false, wasUnder = false, lastSplashAt = -10, firstStep = true, shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
+  const lastFoot = [NaN, NaN, NaN]
   let roomState: RoomAcoustics | null = null, roomLooked = -9, roomDirty = true, roomYaw = NaN
   const roomEye = [NaN, NaN, NaN]
   // (`scene.acoustics` may come after the hearing does: the voice is given it when it does, `step` below.)
@@ -355,7 +360,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
     racingPulse(flag: RacingFlag, seconds?: number) { voice.mixer?.pulse(flag, seconds) },
     get mixer() { return voice.mixer },
     cleave, rewind, blastHush: blastHushed,
-    /** Silences continuous vehicle/world beds and hushes the world bus while the game is paused (music/radio and head/UI buses stay live). */
+    /** Silences continuous vehicle/world beds, active combat loops, and held cues while paused (music/radio stay live). */
     setPaused(on: boolean) {
       if (on === simPaused) return
       simPaused = on
@@ -369,12 +374,25 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         voice.set(SET.turboBoost, 0)
         voice.set(SET.policeSiren, 0)
         voice.set(SET.waymoAvas, 0)
+        voice.set(SET.rumble, 0)
+        voice.set(SET.fire, 0)
+        voice.set(SET.surf, 0)
+        voice.set(SET.wind, 0)
+        voice.set(SET.rain, 0)
+        pendingGrind.length = 0
+        grind = 0
+        loose = 0
         if (sirenId) { voice.release(sirenId); sirenId = 0 }
         if (hornIds.length) {
           for (const id of hornIds) voice.release(id)
           hornIds = []
           radio.setHorn(false)
         }
+        stopDrawing()
+        combat.setPaused?.(true)
+        for (const f of following.values()) quiet(f)
+      } else {
+        combat.setPaused?.(false)
       }
       tellWorldBus()
       voice.flush()
@@ -469,8 +487,20 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       const c = cfg[kind]
       voice.play(c.patch, { at, force: c.force * (0.94 + 0.12 * Math.random()), size: 0.96 + 0.08 * Math.random(), reach: c.reach, travels: false, room: 0.18, bus: BUS.ambient })
     },
-    /** Updates the continuous spatialized police siren (wail at low heat, fast yelp during hot pursuit; null silences). */
-    policeSiren(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null) {
+    /** Updates the continuous spatialized emergency siren (`player` > closer of `police` / `street`; null clears that source). */
+    policeSiren(incoming: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null, source: 'player' | 'police' | 'street' = 'police') {
+      sirenSlots[source] = incoming && incoming.intensity > 0.02 ? incoming : null
+      let info: SirenInfo | null = sirenSlots.player
+      if (!info) {
+        const p = sirenSlots.police, s = sirenSlots.street
+        if (p && s) {
+          const dp = Math.hypot(p.at[0] - eye[0], p.at[1] - eye[1], p.at[2] - eye[2])
+          const ds = Math.hypot(s.at[0] - eye[0], s.at[1] - eye[1], s.at[2] - eye[2])
+          info = dp <= ds ? p : s
+        } else {
+          info = p ?? s
+        }
+      }
       if (simPaused || !info || info.intensity <= 0.02) {
         voice.set(SET.policeSiren, 0)
         if (sirenId) { voice.release(sirenId); sirenId = 0 }
@@ -628,6 +658,12 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       clock += dt
       const under = scene.under(), ground = scene.ground(Math.round(eye[0]), Math.round(eye[2])), high = Math.max(0, (eye[1] - Math.max(ground, 0)) / M)
       const speed = Math.hypot(eye[0] - last[0], eye[1] - last[1], eye[2] - last[2]) / M / Math.max(dt, 1e-3)
+      const vy = dt > 1e-4 ? (eye[1] - last[1]) / M / dt : 0
+      if (!firstStep && !wasUnder && under && clock - lastSplashAt >= 1.0 && (speed > 1.2 || Math.abs(vy) > 0.8)) {
+        lastSplashAt = clock
+        voice.play(HIT.water, { at: [eye[0], eye[1] - 4, eye[2]], force: Math.min(1, Math.max(0.4, 0.5 + speed / 12)), reach: 10, travels: false })
+      }
+      wasUnder = under
       const driving = scene.driving?.()
       const seal = probeVehicle && driving && !under ? scene.cabinSeal?.() ?? 0 : 0
       if (probeVehicle && voice.running && (driving || wasDriving)) {
@@ -726,16 +762,50 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       loose *= Math.exp(-dt * 8)
       voice.set(SET.rumble, scene.bodies() > 0 || grind > 0.02 ? Math.min(0.55, grind + Math.min(0.15, scene.bodies() / 3000)) : 0)
       voice.set(SET.rumblePan, grindPan)
-      // Steps: with the eye at head height over the ground and going at a walk or a run, a foot falls every 75 cm.
+      // Steps: on-foot steps cover bridges, roofs and stairs without firing while flying (`scene.onFoot`), plus jump landings.
       const along = Math.hypot(eye[0] - last[0], eye[2] - last[2]) / M
-      if (!under && !scene.riding?.() && high < 2.6 && speed > 0.4 && speed < 9) {
+      const stepPatch = () => {
+        const sort = scene.paving(Math.round(eye[0]), Math.round(eye[2]))
+        return sort >= 3 ? WORLD.step : sort === 1 ? WORLD.stepLoose : WORLD.stepSoft
+      }
+      if (scene.onFoot) {
+        const footInfo = scene.onFoot()
+        if (!footInfo || under || scene.riding?.()) {
+          walked = 0
+          wasGrounded = false
+          lastFoot[0] = NaN
+        } else {
+          const fp = footInfo.at
+          const hasPrevFoot = !!fp && Number.isFinite(lastFoot[0])
+          const footAlong = hasPrevFoot ? Math.hypot(fp[0] - lastFoot[0], fp[2] - lastFoot[2]) / M : fp ? 0 : along
+          const footSpeed = hasPrevFoot && dt > 1e-4 ? footAlong / dt : fp ? 0 : speed
+          const footVy = hasPrevFoot && dt > 1e-4 ? (fp[1] - lastFoot[1]) / M / dt : fp ? 0 : vy
+          if (fp) { lastFoot[0] = fp[0]; lastFoot[1] = fp[1]; lastFoot[2] = fp[2] } else { lastFoot[0] = NaN }
+          if (!firstStep && !wasGrounded && footInfo.grounded && footVy < -1.8) {
+            voice.play(stepPatch(), { force: Math.min(1, Math.max(0.28, (-footVy - 1.8) / 9)), size: 1.15, pan: 0 })
+          }
+          wasGrounded = footInfo.grounded
+          const stride = footInfo.crouch ? 0.58 : 0.75
+          if (footInfo.grounded && footInfo.walking !== false && footSpeed > 0.4 && footSpeed < 18) {
+            walked += footAlong
+            if (walked > stride) {
+              walked = 0; foot ^= 1
+              voice.play(stepPatch(), { force: Math.min(0.8, 0.35 + footSpeed / 14) * (0.85 + 0.3 * Math.random()), size: 0.92 + 0.16 * Math.random(), pan: foot ? 0.12 : -0.12 })
+            }
+          } else {
+            walked = 0
+          }
+        }
+      } else if (!under && !scene.riding?.() && high < 2.6 && speed > 0.4 && speed < 9) {
         walked += along
         if (walked > 0.75) {
           walked = 0; foot ^= 1
-          const sort = scene.paving(Math.round(eye[0]), Math.round(eye[2]))
-          voice.play(sort >= 8 || sort >= 3 ? WORLD.step : sort === 1 ? WORLD.stepLoose : WORLD.stepSoft, { force: Math.min(0.8, 0.35 + speed / 14) * (0.85 + 0.3 * Math.random()), size: 0.92 + 0.16 * Math.random(), pan: foot ? 0.12 : -0.12 })
+          voice.play(stepPatch(), { force: Math.min(0.8, 0.35 + speed / 14) * (0.85 + 0.3 * Math.random()), size: 0.92 + 0.16 * Math.random(), pan: foot ? 0.12 : -0.12 })
         }
-      } else walked = 0
+      } else {
+        walked = 0
+      }
+      firstStep = false
       last[0] = eye[0]; last[1] = eye[1]; last[2] = eye[2]
       // The music follows the place. Danger first and at once; then making; then where the ears are.
       if (music) {

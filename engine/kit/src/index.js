@@ -84,7 +84,7 @@ export { Spring, assemble, crumble, PRESS, RELEASE, SLIDE, CALM, PANEL, MOMENTUM
 export { FONTS, registerFont, makeFont, layout as layoutText, measure as measureText } from './core/fonts/index.js';
 
 export { plant, pot, STAGES, stageOf } from './core/plant.js';
-export { sound, cue } from './core/sound.js';
+export { sound, cue, volume as soundVolume } from './core/sound.js';
 
 export const components = [
   button, lampKey, toggle, slider, rotary, backplane, field, card, list, tabs, meter, menu, dialog, toastDef, lettering, block, groove, recess, lamp, pointer,

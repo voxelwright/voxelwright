@@ -114,7 +114,7 @@ Some parts are CSS only, with a sheet in `engine/kit/css/` and no script: badge,
 | `theme(t)`, `THEMES`, `fitInstrument(choice)` | The lit look's accent; the enclosure and caps |
 | `SLIM_FINISHES`, `applySlimFinish(name)`, `slimFinish()` | Switch the live 3D `slim` HUD look and `[data-vx-finish]` CSS tokens (`alloy`, `walnut`, `smoke`, `opal`) |
 | `toast(text, opts)`, `closeDialog(el, value)` | A toast that works plain too; close a dialog with its lowering motion |
-| `sound(on)`, `cue(name, opts)` | Turn sound on from a user gesture; play a cue |
+| `sound(on)`, `soundVolume(scale)`, `cue(name, opts)` | Turn sound on from a user gesture (suspending on hidden tabs); scale UI click volume (`0..1`); play a cue |
 | `Model`, `Part`, `Spring`, `assemble`, `crumble`, `PRESS`, `RELEASE`, `SLIDE`, `CALM`, `PANEL`, `MOMENTUM_DECAY`, `projectMomentum`, `rubberBand` | What parts are built and moved with (plus 2-phase direct-manipulation helpers) |
 | `MATERIALS`, `defineMaterial`, `LIGHTS`, `LOOKS`, `defineLook` | Materials, the light and looks |
 | `ring`, `cap`, `bezel`, `hole`, `halo`, `byTheme`, `warmth`, `lightName`, `kindOf` | Helpers for building lit parts (`engine/kit/src/core/light.js`) |

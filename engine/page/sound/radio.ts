@@ -276,6 +276,7 @@ export function createRadio(
   let activeProvider: ProviderId = 'fm'
   let activePlaylist: PlaylistItem | null = null
   let pausedByUser = false
+  let pausedByHide = false
   let explicitlyOff = initialStation === 0
   let pendingAutoStart = false
   let autoStartDelay = 0
@@ -349,6 +350,7 @@ export function createRadio(
               pausedByUser = true
               explicitlyOff = false
             } else {
+              pausedByHide = false
               pausedByUser = false
               explicitlyOff = false
               pendingAutoStart = true
@@ -771,18 +773,30 @@ export function createRadio(
     }
   }
 
+  const userMusicScale = () => {
+    const v = voice.getVolume?.()
+    return v ? (v.muted ? 0 : v.master * v.music) : 1
+  }
   const applyVolumeNow = () => {
     const effective = Math.max(0, Math.min(1, baseVolume * musicGain))
     if (activeProvider === 'fm') {
+      if (!isSourceActive()) {
+        if (musicGainTouched && effective === 1) {
+          voice.set(SET.music, 1)
+          musicGainTouched = false
+        }
+        return
+      }
       voice.set(SET.music, effective)
       musicGainTouched = effective !== 1
     } else {
-      // An external stream is outside the audio graph: the racing mix's radio tier is applied to its volume here.
+      // An external stream is outside the audio graph: scale by the user's Master * Music (and Mute) plus the racing tier.
       const tier = voice.mixer?.gain[TIER.radio] ?? 1
       tierSent = tier
-      providerMap[activeProvider].setVolume(effective * tier)
+      providerMap[activeProvider].setVolume(effective * tier * userMusicScale())
     }
   }
+  const unsubVoiceVol = voice.subscribeVolume?.(() => applyVolumeNow())
 
   const playTuneClick = (withStatic: boolean) => {
     if (!voice.running) return
@@ -798,6 +812,7 @@ export function createRadio(
     pauseAllExternal()
     activeProvider = 'fm'
     activePlaylist = null
+    pausedByHide = false
     pausedByUser = false
     pendingAutoStart = false
     current = clamped
@@ -836,6 +851,7 @@ export function createRadio(
   }
 
   const selectPlaylist = async (playlist: PlaylistItem, optsSel: { playSfx?: boolean; showUi?: boolean } = {}): Promise<boolean> => {
+    pausedByHide = false
     pendingAutoStart = false
     const playSfx = optsSel.playSfx ?? true
     const showUi = optsSel.showUi ?? true
@@ -865,6 +881,7 @@ export function createRadio(
     activeProvider = playlist.provider
     activePlaylist = playlist
     current = 0
+    pausedByHide = false
     pausedByUser = false
     explicitlyOff = false
     hadSavedPref = true
@@ -872,7 +889,7 @@ export function createRadio(
     saveActiveCarMemory()
     persistPref()
 
-    provider.setVolume(Math.max(0, Math.min(1, baseVolume * musicGain)))
+    applyVolumeNow()
     notify()
     const saved = savedPositions.get(sourceKey(playlist.provider, playlist.id))
     const ok = await provider.playPlaylist(playlist, saved)
@@ -955,6 +972,7 @@ export function createRadio(
           current = 0
         }
         lastSource = { provider: 'fm', stationId: remembered.stationId, stationIndex: idx, playlist: null }
+        pausedByHide = false
         pausedByUser = false
         explicitlyOff = false
         hadSavedPref = true
@@ -985,6 +1003,7 @@ export function createRadio(
         } else {
           lastSource = { provider: 'fm', stationId: 'baydrive', stationIndex: 1, playlist: null }
         }
+        pausedByHide = false
         pausedByUser = false
         explicitlyOff = false
         hadSavedPref = true
@@ -1097,11 +1116,12 @@ export function createRadio(
     }
     const provider = providerMap[activeProvider]
     if (pausedByUser) {
+      pausedByHide = false
       pausedByUser = false
       explicitlyOff = false
       suppressProcedural()
       syncAmbient(true)
-      provider.setVolume(Math.max(0, Math.min(1, baseVolume * musicGain)))
+      applyVolumeNow()
       if (activePlaylist && provider.snapshot().activePlaylistId !== activePlaylist.id) {
         const saved = savedPositions.get(sourceKey(activeProvider, activePlaylist.id))
         await provider.playPlaylist(activePlaylist, saved)
@@ -1112,6 +1132,7 @@ export function createRadio(
       persistPref()
     } else {
       snapshotCurrentPosition()
+      pausedByHide = false
       pausedByUser = true
       await provider.pause()
       snapshotCurrentPosition()
@@ -1232,10 +1253,33 @@ export function createRadio(
     snapshotCurrentPosition()
     persistPref()
   }
-  const onVisChange = () => { if (typeof document !== 'undefined' && document.hidden) saveOnLeave() }
+  const onBackground = () => {
+    saveOnLeave()
+    if (activeProvider !== 'fm') {
+      const p = providerMap[activeProvider]
+      if (p.snapshot().playing && !pausedByUser) {
+        pausedByHide = true
+        void p.pause()
+      }
+    }
+  }
+  const onForeground = () => {
+    if (!pausedByHide) return
+    pausedByHide = false
+    if (activeProvider !== 'fm' && !pausedByUser && !qSoundOff) {
+      applyVolumeNow()
+      void providerMap[activeProvider].resume()
+    }
+  }
+  const onVisChange = () => {
+    if (typeof document === 'undefined') return
+    if (document.hidden) onBackground()
+    else onForeground()
+  }
   if (typeof window !== 'undefined') {
     window.addEventListener('voxelwright:nearmiss', onNearMiss)
-    window.addEventListener('pagehide', saveOnLeave)
+    window.addEventListener('pagehide', onBackground)
+    window.addEventListener('pageshow', onForeground)
     window.addEventListener('beforeunload', saveOnLeave)
   }
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisChange)
@@ -1418,6 +1462,7 @@ export function createRadio(
 
   const dispose = () => {
     saveOnLeave()
+    unsubVoiceVol?.()
     hideToast()
     if (ytPanelEl) ytPanelEl.hidden = true
     if (typeof document !== 'undefined') {
@@ -1426,7 +1471,8 @@ export function createRadio(
     }
     if (typeof window !== 'undefined') {
       window.removeEventListener('voxelwright:nearmiss', onNearMiss)
-      window.removeEventListener('pagehide', saveOnLeave)
+      window.removeEventListener('pagehide', onBackground)
+      window.removeEventListener('pageshow', onForeground)
       window.removeEventListener('beforeunload', saveOnLeave)
     }
     suppressProcedural()
