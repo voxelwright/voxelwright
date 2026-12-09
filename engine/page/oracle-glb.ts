@@ -154,7 +154,27 @@ fn litLocal(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, coat: f32)
 fn litMask(uv: vec2f) -> vec4f { return vec4f(0.0); }
 `
 
-export const LIT_WGSL = /* wgsl */ `
+/**
+ * Where the lit shader reads a car's pose and lamps (#961). The source view draws one car from the uniform; the street's
+ * mesh cars draw every car of a model and level in one call, each reading its own record from a storage buffer by
+ * `instance_index` (group 0, binding 7: world and last frame's world, then head lamps and brake in `lamps.xy`).
+ */
+export const LIT_ONE_CAR_WGSL = /* wgsl */ `
+fn carWorld(i: u32) -> mat4x4f { return u.world; }
+fn carPrevWorld(i: u32) -> mat4x4f { return u.prevWorld; }
+fn carLamps(i: u32) -> vec2f { return u.material.zw; }
+`
+export const LIT_INSTANCED_WGSL = /* wgsl */ `
+struct CarRec { world: mat4x4f, prevWorld: mat4x4f, lamps: vec4f }
+@group(0) @binding(7) var<storage, read> cars: array<CarRec>;
+fn carWorld(i: u32) -> mat4x4f { return cars[i].world; }
+fn carPrevWorld(i: u32) -> mat4x4f { return cars[i].prevWorld; }
+fn carLamps(i: u32) -> vec2f { return cars[i].lamps.xy; }
+`
+/** Floats in one car's record (`CarRec`): two matrices and a vec4. */
+export const CAR_REC_WORDS = 36
+
+export const litWgsl = (instanced: boolean) => /* wgsl */ `
 const PI = 3.14159265;
 ${TUBE_LIGHTS_STRUCT}
 ${TUBE_LIGHTS_EVAL_WGSL}
@@ -184,6 +204,7 @@ struct LitU {
 @group(0) @binding(4) var<uniform> knobs: WorkbenchKnobs;
 // Linear rgba8unorm, glTF convention (+Y image-up); a 1x1 flat texel when the pack has none.
 @group(0) @binding(5) var normalTex: texture_2d<f32>;
+${instanced ? LIT_INSTANCED_WGSL : LIT_ONE_CAR_WGSL}
 
 struct LitV {
   @builtin(position) position: vec4f,
@@ -196,32 +217,37 @@ struct LitV {
   @location(6) worldT: vec3f,
   @location(7) worldB: vec3f,
   @location(8) worldN: vec3f,
+  // This car's head lamps (0..2) and brake (0..1.5): flat, as the lamps are read in the fragment stage.
+  @location(9) @interpolate(flat) lamps: vec2f,
 }
 
-fn litVertex(p: vec3f, n: vec3f, uv: vec2f, wheel: f32, t: vec3f, b: vec3f, fn_: vec3f) -> LitV {
-  let world = u.world * vec4f(p, 1.0);
+fn litVertex(inst: u32, p: vec3f, n: vec3f, uv: vec2f, wheel: f32, t: vec3f, b: vec3f, fn_: vec3f) -> LitV {
+  let m = carWorld(inst);
+  let world = m * vec4f(p, 1.0);
   let cur = u.vp * world;
   var prev = vec4f(0.0);
   if (u.eye.w > 0.5) {
-    prev = u.prevVP * (u.prevWorld * vec4f(p, 1.0));
+    prev = u.prevVP * (carPrevWorld(inst) * vec4f(p, 1.0));
   }
   let clip = vec4f(cur.xy - u.jitterSize.xy * cur.w, cur.zw);
   // The piece's world matrix is a rotation and translation (cells are cubes), so frame axes carry like directions.
-  return LitV(clip, world.xyz, (u.world * vec4f(n, 0.0)).xyz, uv, cur, prev, wheel,
-    (u.world * vec4f(t, 0.0)).xyz, (u.world * vec4f(b, 0.0)).xyz, (u.world * vec4f(fn_, 0.0)).xyz);
+  return LitV(clip, world.xyz, (m * vec4f(n, 0.0)).xyz, uv, cur, prev, wheel,
+    (m * vec4f(t, 0.0)).xyz, (m * vec4f(b, 0.0)).xyz, (m * vec4f(fn_, 0.0)).xyz, carLamps(inst));
 }
 
 @vertex fn vs(
+  @builtin(instance_index) inst: u32,
   @location(0) p: vec3f,
   @location(1) n: vec3f,
   @location(2) uv: vec2f,
   @location(3) wheel: f32,
 ) -> LitV {
-  return litVertex(p, n, uv, wheel, vec3f(0.0), vec3f(0.0), vec3f(0.0));
+  return litVertex(inst, p, n, uv, wheel, vec3f(0.0), vec3f(0.0), vec3f(0.0));
 }
 
 // Reduced copies (#947): T, B (image-up) and N per vertex, already carried into the posed frame by the pack.
 @vertex fn vs_nm(
+  @builtin(instance_index) inst: u32,
   @location(0) p: vec3f,
   @location(1) n: vec3f,
   @location(2) uv: vec2f,
@@ -230,7 +256,7 @@ fn litVertex(p: vec3f, n: vec3f, uv: vec2f, wheel: f32, t: vec3f, b: vec3f, fn_:
   @location(5) b: vec3f,
   @location(6) fn_: vec3f,
 ) -> LitV {
-  return litVertex(p, n, uv, wheel, t, b, fn_);
+  return litVertex(inst, p, n, uv, wheel, t, b, fn_);
 }
 
 fn schlickF(c: f32, f0: vec3f) -> vec3f {
@@ -254,9 +280,9 @@ fn ggxSpec(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
 const MASK_GLASS_TINT = vec3f(0.02, 0.025, 0.03);
 // A mesh tail lamp's share of the voxel rule's red, as pieces.ts scales a pictured lamp's (#262): lit, not blown out.
 const MASK_TAIL_GAIN = 0.3;
-fn litLampGlow(mask: vec4f) -> vec3f {
-  let head = max(u.material.z, 0.0);
-  let brake = max(u.material.w, 0.0);
+fn litLampGlow(mask: vec4f, lamps: vec2f) -> vec3f {
+  let head = max(lamps.x, 0.0);
+  let brake = max(lamps.y, 0.0);
   return headLampGlow(head) * mask.g + tailLampGlow(head, brake) * (mask.b * MASK_TAIL_GAIN);
 }
 
@@ -348,7 +374,7 @@ fn litShade(in: LitV, front: bool) -> vec3f {
   }
   // The world's local lights (street lamps, shop fronts, other cars' lamps): a hook, as the sun's shadow is.
   let localLit = litLocal(anchorP, n, -v, baseCol, rough, coat) * exposure;
-  return diffuse + coatTerm + env + localLit + litLampGlow(mask) * exposure;
+  return diffuse + coatTerm + env + localLit + litLampGlow(mask, in.lamps) * exposure;
 }
 
 fn litMotion(in: LitV) -> vec2f {
@@ -373,6 +399,9 @@ struct LitVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
   return vec4f(clamp(albedo, vec3f(0.25), vec3f(1.0)), 0.0);
 }
 `
+export const LIT_WGSL = litWgsl(false)
+/** The same shader reading each car from the storage buffer (husk-street.ts, husk-view.ts). */
+export const LIT_INSTANCED_SHADER_WGSL = litWgsl(true)
 
 const litVpViewScratch = new Float32Array(16)
 const litVpProjScratch = new Float32Array(16)
