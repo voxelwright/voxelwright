@@ -410,7 +410,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       ? import('../taa.ts').then(({ createTaa }) =>
           createTaa(device, initMax, {
             depthHistory: bootSpec.taaMeta && !bootFastShade,
-            prepared: BUDGET.taaMeta && query.get('tsr') !== 'legacy',
+            prepared: BUDGET.taaPrepared && query.get('tsr') !== 'legacy',
           }))
       : Promise.resolve<TaaPass | null>(null),
     eagerDynShadows && dynShadowsAsked
@@ -620,7 +620,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       .then(({ createTaa }) =>
         createTaa(device, targetSize, {
           depthHistory: qualitySpecFor(deps.getActiveTier(), phone).taaMeta && !deps.getActiveFeatures().fastShade,
-          prepared: BUDGET.taaMeta && query.get('tsr') !== 'legacy',
+          prepared: BUDGET.taaPrepared && query.get('tsr') !== 'legacy',
         }))
       .then(
         (pass) => {
