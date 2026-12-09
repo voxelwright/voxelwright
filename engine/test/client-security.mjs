@@ -17,6 +17,7 @@ import { bounded } from '../page/march.ts'
 import { keep, kept, remembered } from '../page/models.ts'
 import { BUDGETS, forgetFar, llAsked, tierOf } from '../page/bay.ts'
 import { decodeWorldSnapshot, encodeWorldSnapshot } from '../page/realms.ts'
+import { ball as blast, boxes, fineRows, rows } from '../page/edits.ts'
 import { DEFAULT_YT_EGG_ORIGIN, ytEggBase } from '../page/youtube-skyline.ts'
 
 let steps = 0
@@ -191,6 +192,17 @@ await step('snapshot: a link\'s edits reach only as much of the world as a page 
   await assert.rejects(decodeWorldSnapshot(link([[0, 0, 0, 5000, 1, 1, 1, 0]])), /too large/)
   await assert.rejects(decodeWorldSnapshot(link([[2e9, 0, 0, 2e9 + 1, 1, 1, 1, 0]])), /too large/)
   await assert.rejects(decodeWorldSnapshot(link([[0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 2e9, 0]])), /too large/)
+  // A small box over numbers that go far: the solver goes by the numbers.
+  for (const far of [
+    [0, 0, 0, 1, 1, 1, 1, 2, 0, 1, 0, 0, 1, 2_000_000, 2_000_001, 0, 2_000_000, 1], // two runs far apart
+    [0, 0, 0, 1, 1, 1, 5, 1, 0, 2e9, 0, 1, 0, 1, 1], // a box of tag 5
+    [0, 0, 0, 1, 1, 1, 3, 1, 0, 80_000, 0, 0, 1], // a run of quarter cells
+    [0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 5000, 0], // a blast
+  ]) await assert.rejects(decodeWorldSnapshot(link([far])), /too large/, JSON.stringify(far))
+  // What the page's own makers of edits make is taken, a blast wider than any tool's among them.
+  const row = Int32Array.of(100_000, 100_040, 50, 200_000, 8)
+  const honest = [blast(100_000, 50, 200_000, 257, 0), rows(row, [100_000, 50, 200_000, 100_040, 51, 200_001]), fineRows(row, [25_000, 12, 50_000, 25_010, 13, 50_001]), boxes(Int32Array.of(0, 40, 0, 40, 0, 40, 8), [0, 0, 0, 40, 40, 40])]
+  assert.equal((await decodeWorldSnapshot(await encodeWorldSnapshot({ look: 'day', physics: { gravityScale: 1, restitution: 0.5, timeScale: 1 }, rules: [], edits: honest }))).edits.length, 4)
   // Each within bounds, too much between them.
   const wide = [0, 0, 0, 4096, 4096, 4096, 1, 0]
   await assert.rejects(decodeWorldSnapshot(link([wide, wide, wide])), /too far/)

@@ -32,6 +32,8 @@ assert.ok(seatConflict(visitor, { id: 'bike' }, []))
 assert.equal(budgetOf({ edit: [1, 0], thing: { id: 'a' } }), 'made')
 for (const ask of [{ thing: { id: 'a' } }, { blast: [0, 0, 0] }, { ignite: [0, 0, 0] }, { ball: {} }, { hold: 'a' }, { put: true }, { throw: true, to: [1, 0, 0] }]) assert.equal(budgetOf(ask), 'changed', JSON.stringify(ask))
 assert.equal(budgetOf({ by: 'visitor' }), null)
+// Said to be a new thing as well, it is still done, and counted, as what it names.
+for (const ask of [{ blast: [0, 0, 0] }, { hold: 'a' }, { put: true }, { throw: true }, { ignite: [0, 0, 0] }, { ball: {} }, { edit: 0 }]) assert.equal(budgetOf({ edit: [1, 0], thing: { id: 'a' }, ...ask }), 'changed', JSON.stringify(ask))
 assert.equal(seatConflict(visitor, { id: 'bike', on: true }, []), null)
 for (const w of [{ at: [1, 2], facing: 'south' }, { at: [1, NaN, 3], facing: 'south' }, { at: [1, 2, 3], facing: 'up' }]) assert.equal(placement(w), undefined)
 assert.deepEqual(placement({ at: [1, 2, 3], facing: 'west' }), { at: [1, 2, 3], facing: 'west' })

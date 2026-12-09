@@ -172,8 +172,11 @@ export function seatConflict(c, { id, on }, peers) {
  * file, which has a most (serve.mjs `LOG_MOST`) and takes no more asks from anyone past it (#81).
  */
 export function budgetOf(ask) {
-  if (ask.edit !== undefined && ask.thing !== undefined) return 'made'
-  return ask.thing !== undefined || ask.blast || ask.ignite || ask.ball || ask.hold !== undefined || ask.put !== undefined || ask.throw !== undefined ? 'changed' : null
+  // In the order the world's server reads an ask (serve.mjs `allowed`): an ask that also says it makes a thing is still
+  // done as the blast or the throw it names, and is counted as that.
+  if (ask.blast || ask.throw !== undefined || ask.hold !== undefined || ask.put !== undefined || ask.ignite || ask.ball) return 'changed'
+  if (ask.edit && ask.thing !== undefined) return 'made'
+  return ask.thing !== undefined ? 'changed' : null
 }
 
 export function selectedAddress(pc) {
