@@ -3,7 +3,7 @@
 
 # Voxelwright
 
-Voxelwright is one systemic, multiplayer world that people make by talking, and the stack that builds it: its own engine (10 cm cells drawn with raw WebGPU, its core in Rust), UI kit (Voxelmorphism), fonts, sound, servers and site generator. Today the world is San Francisco, live at [voxelwright.world](https://voxelwright.world). Pavlo Zahynailo builds it with AI agents.
+Voxelwright is one systemic, multiplayer world that people make by talking, and the stack that builds it: its own engine (10 cm cells drawn with raw WebGPU, its core in Rust), UI kit (Voxelmorphism), fonts, sound, servers and site generator. Today the world is San Francisco, live at [voxels.world](https://voxels.world). Pavlo Zahynailo builds it with AI agents.
 
 ![San Francisco in voxels, seen from Ina Coolbrith Park](site/static/landing/ina.webp)
 
@@ -17,7 +17,7 @@ Install Node.js 25 or newer and stable Rust, then add the Wasm target once with 
 ./world
 ```
 
-It builds the core, downloads and verifies the pinned city data, builds the realm and serves it. Open the printed address in a WebGPU browser such as Chrome, click the **EXPLORE** board to open the 3D map, choose a spot (or keep the scenic default) and press **Start** to enter the city. The [quickstart](guide/quickstart.md) covers mirrors, the Dev Container and what to try first.
+It builds the core, downloads and verifies the pinned city data, builds the realm and serves it. Open the printed address in a WebGPU browser such as Chrome, click the neon **PLAY / FREE ROAM** sign to open the 3D map, choose a spot (or keep North Beach) and click **Play here** to enter the city. The [quickstart](guide/quickstart.md) covers mirrors, the Dev Container and what to try first.
 
 ## What works today
 
@@ -34,7 +34,7 @@ It builds the core, downloads and verifies the pinned city data, builds the real
 | [engine/kit/](engine/kit/README.md) | Voxelmorphism, the UI kit the realm and the site share. |
 | [master/](master/README.md) | The master server, which lists player-hosted lobbies and passes one WebRTC offer and one answer per join. |
 | [site/](site/README.md) | The site generator for the owner's front page and blog at zahynailo.dev. |
-| [deploy/](deploy/README.md) | The two Cloudflare Workers: the realm at voxelwright.world and the site at zahynailo.dev. |
+| [deploy/](deploy/README.md) | The two Cloudflare Workers: the realm at voxels.world and the site at zahynailo.dev. |
 | `guide/` | The documentation, published with Mintlify at [voxelwright.mintlify.app](https://voxelwright.mintlify.app/). |
 | `.agents/` | Skills for the agents that build the project. [AGENTS.md](AGENTS.md) holds the working rules. |
 

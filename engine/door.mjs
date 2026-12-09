@@ -166,6 +166,16 @@ export function seatConflict(c, { id, on }, peers) {
   return c.riding === id || c.seat === id ? null : 'you are not on that'
 }
 
+/**
+ * Which of a stranger's budgets an ask is counted against: `made` a new thing, `changed` anything else the world keeps
+ * for good. Picking up, putting down and throwing are changes too: each writes all of the thing's cells to the world's
+ * file, which has a most (serve.mjs `LOG_MOST`) and takes no more asks from anyone past it (#81).
+ */
+export function budgetOf(ask) {
+  if (ask.edit !== undefined && ask.thing !== undefined) return 'made'
+  return ask.thing !== undefined || ask.blast || ask.ignite || ask.ball || ask.hold !== undefined || ask.put !== undefined || ask.throw !== undefined ? 'changed' : null
+}
+
 export function selectedAddress(pc) {
   try {
     const address = pc.sctp?.transport?.iceTransport?.getSelectedCandidatePair()?.remote?.address ?? pc.selectedCandidatePair()?.remote?.address
@@ -716,8 +726,9 @@ export function door(o) {
         delete json.as
         if (!c.admin) {
           // (Given back if the world does not take it: only what was made or changed counts.)
-          if (json.edit !== undefined && json.thing !== undefined) { const why = mayMake(c); if (why || !makerOf(c).made.take()) return reply(c, h.n, 429, why ?? `you have made ${limits.thingsMinute} things this minute: wait a little`); untaken = () => makerOf(c).made.give() }
-          else if (json.thing !== undefined || json.blast || json.ignite || json.ball) { if (!makerOf(c).changed.take()) return reply(c, h.n, 429, `you have changed things ${limits.changesMinute} times this minute: wait a little`); untaken = () => makerOf(c).changed.give() }
+          const budget = budgetOf(json)
+          if (budget === 'made') { const why = mayMake(c); if (why || !makerOf(c).made.take()) return reply(c, h.n, 429, why ?? `you have made ${limits.thingsMinute} things this minute: wait a little`); untaken = () => makerOf(c).made.give() }
+          else if (budget === 'changed') { if (!makerOf(c).changed.take()) return reply(c, h.n, 429, `you have changed things ${limits.changesMinute} times this minute: wait a little`); untaken = () => makerOf(c).changed.give() }
           json.as = { things: limits.things, cells: limits.cells, at: c.at ?? null, reach: limits.reach }
         }
       }

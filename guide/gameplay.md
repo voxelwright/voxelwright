@@ -447,7 +447,7 @@ The bar holds seventeen tools (`engine/page/main/tools-api.ts`, hotkeys `1`–`9
 
 With **Clay** selected, choose a sphere, box or capsule and set the brush to union or carve. Adjust the shape, then choose **Bake**. The scale gun changes size and Paint changes material. A time bubble can slow, freeze or rewind its area. The time clone has separate record, play and clear controls.
 
-In realm settings, choose **Share snapshot…** to copy a link carrying the world's edits, rules, look and time scale. **Paste & Fork** applies a snapshot link. **Drop snapshot portal** places a portal to the current snapshot.
+In realm settings, choose **Share snapshot…** to copy a link carrying the world's edits, rules, look and time scale. **Paste & Fork** applies a snapshot link. A link is refused whole when an edit in it is wider than 4,096 cells (409 m), or when its edits together reach more of the world than a page can redraw at once (`readSnapshotEdits` in `engine/page/edits.ts`). **Drop snapshot portal** places a portal to the current snapshot.
 
 ### Look themes and photos
 

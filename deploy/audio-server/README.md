@@ -21,7 +21,7 @@ Cloudflare Workers Static Assets (`voxelwright-audio`, built by `node deploy/ass
 
 ```sh
 AUDIO_WORKBENCH_ORIGIN_SECRET=<32+ byte random secret shared with Worker>
-AUDIO_WORKBENCH_OWNER_EMAIL=pavlo.zahynailo@gmail.com
+AUDIO_WORKBENCH_OWNER_EMAIL=owner@example.com
 # Optional: set to enable live AI regeneration from the hosted workbench
 # FAL_KEY=...
 # GEMINI_API_KEY=...

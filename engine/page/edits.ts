@@ -374,6 +374,24 @@ export function clusterBoxes<T extends { box: readonly [number, number, number, 
   return clusters
 }
 
+// A snapshot comes from a link anyone can make, and the page walks every sector column an edit's box reaches (World.touch),
+// so a box is bounded before it is believed (#81). A blast reaches 223 cells and a built or fallen thing a few hundred.
+const SNAPSHOT_FAR = 1 << 24, SNAPSHOT_SPAN = 4096, SNAPSHOT_RADIUS = 256
+/** The most blocks of 16 cells a side (the smallest sector, #397) all of a snapshot's boxes may reach between them. */
+const SNAPSHOT_BLOCKS = 1 << 25
+const blocks = (lo: number, hi: number) => Math.ceil((hi - lo) / 16) + 1
+
+/** All of a snapshot's rows, refused as a whole when between them they reach more of the world than a page can walk at once. */
+export function readSnapshotEdits(list: readonly unknown[]): Edit[] {
+  let reached = 0
+  return list.map((row) => {
+    const edit = readSnapshotEdit(row), b = edit.box
+    reached += blocks(b[0], b[3]) * blocks(b[1], b[4]) * blocks(b[2], b[5])
+    if (reached > SNAPSHOT_BLOCKS) throw new Error('Snapshot edits reach too far')
+    return edit
+  })
+}
+
 /** Snapshot rows keep the original edit boundaries, including the bounds used for sector invalidation. */
 export function readSnapshotEdit(row: unknown): Edit {
   if (!Array.isArray(row) || row.length < 8 || !row.every(n => typeof n === 'number' && (n | 0) === n))
@@ -383,5 +401,8 @@ export function readSnapshotEdit(row: unknown): Edit {
   if (x > x1 || y > y1 || z > z1 || tag < 0 || tag > 5 ||
       (tag === 0 ? length !== 6 || row[10] < 0 : count < 0 || length !== 2 + count * (tag === 5 ? 7 : 5)))
     throw new Error('Invalid snapshot edit bounds or length')
+  if ([x, y, z, x1, y1, z1].some(n => Math.abs(n) > SNAPSHOT_FAR) ||
+      x1 - x > SNAPSHOT_SPAN || y1 - y > SNAPSHOT_SPAN || z1 - z > SNAPSHOT_SPAN || (tag === 0 && row[10] > SNAPSHOT_RADIUS))
+    throw new Error('Snapshot edit too large')
   return { box: [x, y, z, x1, y1, z1], words: Int32Array.from(row.slice(6)) }
 }

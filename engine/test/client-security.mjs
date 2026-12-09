@@ -2,11 +2,13 @@
 // the page uses, run here in Node: the solver's words read within their bounds (told.ts, against the real core's
 // output too), the host origins heard (host.ts), the pictures a sign may show (screens.ts), the far model's paths
 // (far.ts), the numbers an address may ask for (march.ts), where a visitor's key is kept (models.ts), what reaches a
-// worker's address (bay.ts) and what each class of device may hold (bay.ts).
+// worker's address (bay.ts), what each class of device may hold (bay.ts), how much of the world a shared snapshot
+// may reach (realms.ts) and whose server the YouTube egg may be sent to (youtube-skyline.ts).
 //
 //   node test/client-security.mjs
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { gzipSync } from 'node:zlib'
 import { fits, read } from '../page/told.ts'
 import { allowed } from '../page/host.ts'
 import { picture } from '../page/screens.ts'
@@ -14,6 +16,8 @@ import { samePath } from '../page/far.ts'
 import { bounded } from '../page/march.ts'
 import { keep, kept, remembered } from '../page/models.ts'
 import { BUDGETS, forgetFar, llAsked, tierOf } from '../page/bay.ts'
+import { decodeWorldSnapshot, encodeWorldSnapshot } from '../page/realms.ts'
+import { DEFAULT_YT_EGG_ORIGIN, ytEggBase } from '../page/youtube-skyline.ts'
 
 let steps = 0
 const step = async (name, run) => { await run(); steps++; console.log(`ok  ${name}`) }
@@ -175,6 +179,30 @@ await step('bay: street names keep the nearest squares, never one the eye is nea
   const near = new Map([['a', { box: [0, 0, 10, 10] }], ['b', { box: [0, 0, 10, 10] }]])
   forgetFar(near, 5, 5, () => assert.fail('a near square went'), [], 1)
   assert.equal(near.size, 2)
+})
+
+await step('snapshot: a link\'s edits reach only as much of the world as a page can walk', async () => {
+  // Written by hand: a hostile link is not made with this page's encoder, which refuses these too.
+  const link = (edits) => 'v1.' + gzipSync(JSON.stringify({ look: 'day', physics: { gravityScale: 1, restitution: 0.5, timeScale: 1 }, rules: [], edits })).toString('base64url')
+  const ball = (r) => [-r, -r, -r, r + 1, r + 1, r + 1, 0, 0, 0, 0, r, 0]
+  assert.equal((await decodeWorldSnapshot(link([ball(111), [300_000, 0, 300_000, 300_256, 40, 300_256, 1, 0]]))).edits.length, 2)
+  // Before: 158 characters of link, and World.touch walked 125 million columns along each side.
+  await assert.rejects(decodeWorldSnapshot(link([[-2e9, 0, -2e9, 2e9, 1, 2e9, 1, 0]])), /too large/)
+  await assert.rejects(decodeWorldSnapshot(link([[0, 0, 0, 5000, 1, 1, 1, 0]])), /too large/)
+  await assert.rejects(decodeWorldSnapshot(link([[2e9, 0, 0, 2e9 + 1, 1, 1, 1, 0]])), /too large/)
+  await assert.rejects(decodeWorldSnapshot(link([[0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 2e9, 0]])), /too large/)
+  // Each within bounds, too much between them.
+  const wide = [0, 0, 0, 4096, 4096, 4096, 1, 0]
+  await assert.rejects(decodeWorldSnapshot(link([wide, wide, wide])), /too far/)
+  await assert.rejects(encodeWorldSnapshot({ look: 'day', physics: { gravityScale: 1, restitution: 0.5, timeScale: 1 }, rules: [], edits: [{ box: [0, 0, 0, 5000, 1, 1], words: Int32Array.of(1, 0) }] }), /too large/)
+})
+
+await step('youtube egg: the public release asks only its own converter, whatever the address says', () => {
+  assert.equal(ytEggBase('?yt_egg=https://evil.example', true), DEFAULT_YT_EGG_ORIGIN)
+  assert.equal(ytEggBase('?yt_egg=http://127.0.0.1:9', true), DEFAULT_YT_EGG_ORIGIN)
+  assert.equal(ytEggBase('', true), DEFAULT_YT_EGG_ORIGIN)
+  assert.equal(ytEggBase('?yt_egg=off', true), null)
+  assert.equal(ytEggBase('?yt_egg=http://127.0.0.1:9/', false), 'http://127.0.0.1:9')
 })
 
 console.log(`\n${steps} steps passed.`)

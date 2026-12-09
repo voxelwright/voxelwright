@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { named } from '../guard.mjs'
-import { passwordTries, seatConflict, selectedAddress } from '../door.mjs'
+import { budgetOf, passwordTries, seatConflict, selectedAddress } from '../door.mjs'
 import askPlugin from '../plugins/ask/world.mjs'
 import { rowsOf } from '../plugins/build/world.mjs'
 import { placement } from '../workshop/route.mjs'
@@ -28,6 +28,10 @@ assert.ok(seatConflict(visitor, { id: 'bike', on: true }, [rider]))
 assert.ok(seatConflict(rider, { id: 'cart', on: true }, []))
 assert.equal(seatConflict(rider, { id: 'bike', on: false }, []), null)
 assert.ok(seatConflict(visitor, { id: 'bike' }, []))
+// Everything the world keeps for good is counted: picking up, putting down and throwing were not, and a loop of them filled its file.
+assert.equal(budgetOf({ edit: [1, 0], thing: { id: 'a' } }), 'made')
+for (const ask of [{ thing: { id: 'a' } }, { blast: [0, 0, 0] }, { ignite: [0, 0, 0] }, { ball: {} }, { hold: 'a' }, { put: true }, { throw: true, to: [1, 0, 0] }]) assert.equal(budgetOf(ask), 'changed', JSON.stringify(ask))
+assert.equal(budgetOf({ by: 'visitor' }), null)
 assert.equal(seatConflict(visitor, { id: 'bike', on: true }, []), null)
 for (const w of [{ at: [1, 2], facing: 'south' }, { at: [1, NaN, 3], facing: 'south' }, { at: [1, 2, 3], facing: 'up' }]) assert.equal(placement(w), undefined)
 assert.deepEqual(placement({ at: [1, 2, 3], facing: 'west' }), { at: [1, 2, 3], facing: 'west' })

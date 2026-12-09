@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // Repeatable combat, impact & vocal foley extractor from local Sonniss/Nox sound packs (#648, #860).
 //
-// Reads raw WAV entries directly from zip archives in `/home/pasha_knz/Downloads/` via a short-lived
+// Reads raw WAV entries directly from zip archives in `~/Downloads/` via a short-lived
 // temp directory (never commits or retains raw WAVs inside the repository), trims leading silence to
 // <5 ms onset transient, loudness-matches within strict -1 dBFS headroom (<= 0.891 linear), encodes
 // compact 44.1 kHz stereo MP3s under `engine/page/sound/ai/sfx/`, and updates `manifest.json` while
 // preserving all existing music, radio, stations, beds, engines, and fal.ai SFX entries.
 //
 // Usage:
-//   node engine/sound/packs/extract.mjs [--downloads /home/pasha_knz/Downloads] [--out engine/page/sound/ai]
+//   node engine/sound/packs/extract.mjs [--downloads ~/Downloads] [--out engine/page/sound/ai]
 //   node engine/sound/packs/extract.mjs --cue npc_hit_male
 //   node engine/sound/packs/extract.mjs --verify-only
 //   node engine/sound/packs/extract.mjs --dry-run
