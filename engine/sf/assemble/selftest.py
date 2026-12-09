@@ -441,6 +441,21 @@ def seam_verdict(bad):
         if (not fails) != want: bad.append(f'seamgate verdict, {name}: {"PASS" if not fails else "FAIL"} {fails}, want {"PASS" if want else "FAIL"}')
         else: print(f'  ok   seamgate verdict, {name}: {"PASS" if not fails else "FAIL " + "; ".join(fails)}')
 
+def seam_flat_runs(bad):
+    # seamgate.flat_runs (#951) on synthetic seam pixels: three 300 mm creases at 1 mm a pixel turning 20 deg each in the
+    # reference; on the tested car two keep their turn and one is flattened to 1 deg. The kind-wide ratio (0.68) passes the
+    # 0.5 floor, so only the local run can catch the flattened crease; with all three intact there is no run.
+    os.environ.setdefault('CAR_MM', '4600'); import seamgate
+    # each crease is a band 6 px wide, as seams() marks a seam (SEAM_MM each side of the edge)
+    H, W = 120, 400; rows = [r + d for r in (20, 60, 100) for d in range(-3, 3)]
+    ys, xs = np.concatenate([np.full(300, r) for r in rows]), np.tile(np.arange(50, 350), len(rows))
+    rs = np.full(ys.size, 20.0); kind = np.ones(ys.size, int); intact = rs * 0.95; flat = intact.copy(); flat[np.abs(ys - 60) <= 3] = 1.0
+    for name, ts, want in (('all creases intact', intact, False), ('one crease flattened', flat, True)):
+        run = seamgate.flat_runs(rs, ts, kind, ys, xs, (H, W), 1.0)['crease']; ratio = ts.sum() / rs.sum()
+        hit = run > seamgate.MAX_FLAT_RUN_MM
+        if hit != want: bad.append(f'seamgate flat run, {name}: {run} mm (ratio {ratio:.2f}), want {"a run" if want else "none"}')
+        else: print(f'  ok   seamgate flat run, {name}: longest {run} mm at kind-wide ratio {ratio:.2f}')
+
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -469,8 +484,9 @@ def main():
     paint_map_steps(bad)
     dark_paint_fair(bad)
     seam_verdict(bad)
+    seam_flat_runs(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
-    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away')
+    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time')
 if __name__ == '__main__':
     import shutil
     try: main()

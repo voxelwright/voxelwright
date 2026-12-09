@@ -31,6 +31,7 @@ LIMIT_STRAY_MM = float(os.environ.get('SEAM_LIMIT_STRAY_MM', '1.0'))
 MIN_COVERAGE = 0.8   # share of the reference's gap and crease pixels that must get a reading on the tested mesh
 LUMA = np.array([0.2126, 0.7152, 0.0722])
 SWING_MM, MIN_SWING_SHARE = 3.0, 0.5   # a seam kind must keep half the reference's normal turn across it, or it was melted
+LOCAL_MM, MIN_REF_SWING_DEG, MAX_FLAT_RUN_MM = 5.0, 5.0, 50.0   # ... and so must every stretch of it: no run this long kept under half
 
 def cameras(lo, hi, front):
     mid = (lo + hi) / 2; L = (hi - lo)[0]; fs = 1 if front == 'x>0' else -1
@@ -96,6 +97,24 @@ def swing(v, sm):
     P = [np.stack([nd.map_coordinates(N[..., c], [ys + g * h * ay, xs + g * h * ax], order=1, mode='nearest') for c in range(3)], -1) for g in (1, -1)]
     return np.degrees(np.arccos(np.clip((unit(P[0]) * unit(P[1])).sum(-1), -1, 1)))
 
+def flat_runs(rs, ts, kind, ys, xs, shape, mm):
+    """Longest run (mm of seam) of each kind where the tested turn across the seam, averaged with the reference's over LOCAL_MM, is
+    under MIN_SWING_SHARE of the reference's (and the reference turns at least MIN_REF_SWING_DEG there): one crease flattened
+    while the others stay, which a kind-wide ratio would hide."""
+    out = {}
+    for k in range(2):
+        m = kind == k
+        if not m.any(): continue
+        R = np.zeros(shape); T = np.zeros(shape); M = np.zeros(shape)
+        R[ys[m], xs[m]] = rs[m]; T[ys[m], xs[m]] = ts[m]; M[ys[m], xs[m]] = 1
+        sg = LOCAL_MM / mm; Mb = nd.gaussian_filter(M, sg).clip(1e-9)
+        Rb = nd.gaussian_filter(R, sg) / Mb; Tb = nd.gaussian_filter(T, sg) / Mb
+        flat = (M > 0) & (Rb >= MIN_REF_SWING_DEG) & (Tb < MIN_SWING_SHARE * Rb)
+        lab, n = nd.label(flat, np.ones((3, 3)))
+        px = nd.sum(flat, lab, np.arange(1, n + 1)) if n else np.zeros(0)
+        out[KINDS[k]] = round(float(px.max() * mm ** 2 / (2 * SEAM_MM)), 1) if n else 0.0
+    return out
+
 def measure(v, sm):
     """Wobble (deg) and colour stray (mm) at the seam pixels sm, on the tested render v."""
     mm = v['mmpx']; N = v['N']; lum = v['C'] @ LUMA; body = (v['valid'] & ~v['T']).astype(float)
@@ -129,15 +148,18 @@ def summarise(rows):
                      'stray_mm_p90': round(float(np.percentile(s, 90)), 2) if s.size else None}
     return out
 
-def verdict(car, cover, ref_has_gaps, kept=None):
+def verdict(car, cover, ref_has_gaps, kept=None, runs=None):
     """car: summarise()'s rows; cover: share of the reference's pixels of each kind (gap, crease) the tested mesh gave a reading
     for, over the kinds the reference has. Returns (length-weighted gap+crease wobble, fails). A seam kind the tested mesh lost
     (an opening, a melted panel) fails on its own, so it cannot read as smooth or hide behind another kind's readings.
     kept: the tested mesh's mean normal turn across each kind's seams over the reference's; a kind smoothed away (a crease
-    flattened into a plain panel reads no wobble) fails under MIN_SWING_SHARE."""
+    flattened into a plain panel reads no wobble) fails under MIN_SWING_SHARE. runs: flat_runs()'s longest flattened run of each
+    kind over the views (mm), so one flattened crease fails even while the rest keep the kind's ratio up."""
     fails = [f'measured {c:.2f} of the reference {k} pixels < {MIN_COVERAGE}' for k, c in cover.items() if c < MIN_COVERAGE]
     fails += [f'{k} seams keep {c:.2f} of the reference normal turn across them < {MIN_SWING_SHARE} (smoothed away)'
               for k, c in (kept or {}).items() if c < MIN_SWING_SHARE]
+    fails += [f'a {r} mm run of {k} seam keeps under {MIN_SWING_SHARE} of the reference turn (> {MAX_FLAT_RUN_MM} mm: flattened)'
+              for k, r in (runs or {}).items() if r > MAX_FLAT_RUN_MM]
     gc = [car[k] for k in ('gap', 'crease') if car[k]['wobble_deg_mean'] is not None]
     wl = sum(c['wobble_deg_mean'] * c['length_m'] for c in gc) / max(sum(c['length_m'] for c in gc), 1e-9)
     if wl > LIMIT_WOBBLE_DEG: fails.append(f'gap+crease wobble {wl:.2f} deg > {LIMIT_WOBBLE_DEG}')
@@ -155,13 +177,14 @@ def run(path, tag, out, ref=None, views=('side', 'front34', 'rear34'), mmpx=1.25
     rpaint, _ = paint_mask(rper)
     res = {'tag': tag, 'glb': path, 'ref': ref, 'control': control, 'normal_map': use_nmap, 'mm_per_px': mmpx,
            'limit_wobble_deg': LIMIT_WOBBLE_DEG, 'limit_stray_mm': LIMIT_STRAY_MM, 'views': {}}
-    rows = []; ref_px = [0, 0, 0]; got_px = [0, 0, 0]; ref_sw = [0.0, 0.0, 0.0]; got_sw = [0.0, 0.0, 0.0]
+    rows = []; ref_px = [0, 0, 0]; got_px = [0, 0, 0]; ref_sw = [0.0, 0.0, 0.0]; got_sw = [0.0, 0.0, 0.0]; runs = {}
     for vn in views:
         v, rv = per[vn], rper[vn]
         if v['N'].shape != rv['N'].shape: raise ValueError(f'seamgate: {vn} renders differ in size {v["N"].shape} vs {rv["N"].shape}')
         sm = seams(rv, rpaint[vn]); wob, stray = measure(v, sm)
         row = dict(wob=wob, stray=stray, kind=sm['kind'], mmpx=mmpx); rows.append(row)
         rs, ts_ = swing(rv, sm), swing(v, sm)
+        for kk, r in flat_runs(rs, ts_, sm['kind'], sm['ys'], sm['xs'], rv['N'].shape[:2], mmpx).items(): runs[kk] = max(runs.get(kk, 0.0), r)
         for k in range(3):
             m = sm['kind'] == k; ref_px[k] += int(m.sum()); got_px[k] += int((m & np.isfinite(wob)).sum())
             ref_sw[k] += float(rs[m].sum()); got_sw[k] += float(ts_[m].sum())
@@ -173,8 +196,8 @@ def run(path, tag, out, ref=None, views=('side', 'front34', 'rear34'), mmpx=1.25
     car = summarise(rows); res['car'] = car
     cover = {KINDS[k]: round(got_px[k] / ref_px[k], 3) for k in range(2) if ref_px[k]}
     kept = {KINDS[k]: round(got_sw[k] / ref_sw[k], 3) for k in range(2) if ref_sw[k] > 0}
-    wl, fails = verdict(car, cover, ref_px[0] > 0, kept)
-    res['gap_crease_wobble_deg'] = round(wl, 2); res['coverage'] = cover; res['swing_kept'] = kept
+    wl, fails = verdict(car, cover, ref_px[0] > 0, kept, runs)
+    res['gap_crease_wobble_deg'] = round(wl, 2); res['coverage'] = cover; res['swing_kept'] = kept; res['longest_flat_run_mm'] = runs
     res['verdict'] = 'FAIL' if fails else 'PASS'; res['fails'] = fails; res['seconds'] = round(time.time() - t0, 1)
     json.dump(res, open(f'{out}/seam-{tag}.json', 'w'), indent=1)
     print(tag, res['verdict'], res['gap_crease_wobble_deg'], json.dumps(car), res['seconds'], 's', flush=True)
