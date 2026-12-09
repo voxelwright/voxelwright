@@ -57,15 +57,15 @@ The base workflows are in [workflows/](workflows/) and change by pull request. [
 
 1. Draw the badge, only for a new brand with none.
 2. Draw a 2×2 sheet of the car (front, left, rear and right on mid-grey) from the photos.
-3. Remove the glass from the sheet.
-4. Remove the wheels from that.
-5. Cut all three sheets into views ([programs/cut_sheet.py](programs/cut_sheet.py)). The cut fails in seconds when a side view's ground shadow is as dark as the tyres and joins them where the assembler's wheel finder looks. Otherwise the assembler would fail on it minutes later. The sheet prompt asks for no shadow.
-6. Make two Tripo H3.5 meshes: the glassless, wheelless body, and the car with its glass.
-7. Fair both ([programs/fair.mjs](programs/fair.mjs), with `sourcePose` from `engine/sf/source-fair.mjs`).
-8. Assemble with [the car assembler](../sf/assemble/README.md).
+3. Remove the four wheels from that sheet while keeping the glass.
+4. Paint a key-colour copy of that wheel-less sheet (magenta glass, green head lamps, blue tail lamps, yellow markers and reflectors).
+5. Cut all three sheets into views ([programs/cut_sheet.py](programs/cut_sheet.py)): the photo views (`ref`), the wheel-less views (`views`) and the key-colour views (`key`). The cut fails in seconds when a side view's ground shadow is as dark as the tyres and joins them.
+6. Make one Tripo H3.5 mesh of the sealed wheel-less body from the wheel-less views.
+7. Fair it ([programs/fair.mjs](programs/fair.mjs), with `sourcePose` from `engine/sf/source-fair.mjs`).
+8. Assemble with [the car assembler](../sf/assemble/README.md) on its default `uncut` route (`--views`, `--key-views`, `--ref-views`), producing `car.glb` with the glass/lamp mask map, arch-fitted wheels, renders and the six uncut gate rows (`glass_iou`, `lamps`, `wheel_fit`, `paint_reflection`, `crease`, `tail_lamp_shape`).
 9. Pack it as HSK1 for the game (`engine/sf/husk-pack.mjs`).
 
-On fal that is five paid calls, about $1.95 a car, plus $0.15 when a badge is drawn.
+On fal that is four paid calls, about $1.20 a car, plus $0.15 when a badge is drawn.
 
 A step's fields can hold references: `{input.<name>}`, `{<step>.<output>}`, `{dir}` (the step's own folder), `{repo}`, `{python}` and `{blender}`. The factory refuses a workflow that does not hold: an unknown model, a missing program, a step that reads one that runs later or only sometimes.
 

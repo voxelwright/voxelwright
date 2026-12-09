@@ -20,7 +20,7 @@ const str = (description) => ({ type: 'string', description })
 
 export const TOOLS = [
   { name: 'factory_status', description: 'The Car Factory: whether it runs, where its data is, whether Python, Blender and the fal key are found, and how many jobs are queued, running, waiting, ready for review or failed.', inputSchema: obj({}) },
-  { name: 'factory_car_create', description: 'Ask for a new car: photos of it (local files), optionally a name, a brand from factory_brands or a new brand (with an optional badge picture; without one a badge is drawn), and its length in mm. Queues a job on the shared workflow and returns its id. Paid steps (image and 3D models on fal) run as soon as the job starts: about $1.95 a car with the base workflow.',
+  { name: 'factory_car_create', description: 'Ask for a new car: photos of it (local files), optionally a name, a brand from factory_brands or a new brand (with an optional badge picture; without one a badge is drawn), and its length in mm. Queues a job on the shared workflow and returns its id. Paid steps (image and 3D models on fal) run as soon as the job starts: about $1.20 a car with the base workflow.',
     inputSchema: obj({
       photos: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 8, description: 'absolute paths of photos of the car (PNG, JPEG or WebP)' },
       name: str('what the car is called in the game'),

@@ -5,8 +5,8 @@
 The first sheet sets the cut: its backdrop is the colour along its border, and the split lines are the column and row
 near the middle that the fewest car pixels cross. The cells are front (top left), left (top right), rear (bottom left)
 and right (bottom right). Every later sheet is an edit of the first ("change nothing else"), so it is cut at the same
-places, scaled to its size: the views of all the sheets then line up pixel for pixel, which the assembler's glass
-mask (glassmask.py) needs. Writes <out dir>/<view>.png for each sheet and cut.json in the working directory. Exits 1
+places, scaled to its size: the views of all the sheets then line up pixel for pixel, which the assembler's mask
+map (lampmask.py) and tail-lamp shape check (lampshape.py) need. Writes <out dir>/<view>.png for each sheet and cut.json in the working directory. Exits 1
 when the first sheet is not a 2x2 grid of four cars on one backdrop, or when a side view's ground shadow is as dark as
 its tyres and joins them (the assembler's wheel finder would fail on it minutes later).
 """

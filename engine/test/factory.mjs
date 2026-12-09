@@ -20,6 +20,7 @@ import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { estimate, listBases, resolveWorkflow, workflowFaults } from '../factory/workflow.mjs'
+import { gateRows } from '../factory/runner.mjs'
 import { createFactory, createHttp, missingPackages } from '../factory/server.mjs'
 import { callTool, handle } from '../factory/mcp.mjs'
 import { QUEUE } from '../factory/fal.mjs'
@@ -34,14 +35,19 @@ for (const base of listBases()) {
   assert.deepEqual(faults, [], `workflow ${base.id} does not hold:\n  ${faults.join('\n  ')}`)
 }
 const car = resolveWorkflow('car', undefined, () => null)
-assert.equal(estimate(car).total, 1.95, 'the car workflow costs $1.95 a car on fal (three edits at $0.15, two Tripo H3.5 meshes at $0.75)')
-ok(`${listBases().length} shipped workflow(s) hold; the car workflow is $${estimate(car).total} a car`)
+assert.equal(estimate(car).total, 1.2, 'the car workflow costs $1.20 a car on fal (three edits at $0.15, one Tripo H3.5 mesh at $0.75)')
+assert.equal(estimate(car).paid, 4, 'the car workflow runs four paid fal calls (sheet, nowheels, key, mesh)')
+assert.deepEqual(car.nodes.map((n) => n.id), ['badge', 'sheet', 'nowheels', 'key', 'cut', 'mesh', 'fair', 'assemble', 'pack'])
+assert.equal(car.nodes.find((n) => n.id === 'mesh').views, '{cut.views}')
+const asmArgs = car.nodes.find((n) => n.id === 'assemble').args
+assert.ok(!asmArgs.includes('--glass') && asmArgs.includes('--key-views') && asmArgs.includes('--ref-views'), 'assemble runs the default uncut route with key and ref views')
+ok(`${listBases().length} shipped workflow(s) hold; the car workflow is $${estimate(car).total} a car (${estimate(car).paid} paid calls)`)
 
 const broken = (f) => { const w = structuredClone(car); f(w); return workflowFaults(w) }
 assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'cut').program = 'engine/factory/programs/nope.py' }).some((f) => f.includes('is missing')))
 assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'sheet').images = ['{nowheels.image}'] }).some((f) => f.includes('is no earlier node')))
 assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'sheet').images = ['{badge.image}'] }).some((f) => f.includes('runs only when')))
-assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'mesh_body').model = 'no-such-model' }).some((f) => f.includes('is none of')))
+assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'mesh').model = 'no-such-model' }).some((f) => f.includes('is none of')))
 ok('a missing program, a step read before it runs, an optional step read by a plain one and an unknown model each fault')
 
 { // A job's or a step's status is also a class on its pill, dot or row: a rule that starts with a status name styles
@@ -63,10 +69,45 @@ ok('a missing program, a step read before it runs, an optional step read by a pl
   ok('the status names engine packages that are not installed')
 }
 
+{ // uncut gate.json rows (glass_iou, lamps, wheel_fit, paint_reflection, crease, tail_lamp_shape) are read without duplicating component gate files
+  const out = mkdtempSync(join(tmpdir(), 'vw-factory-uncut-gates-'))
+  mkdirSync(join(out, 'gates'), { recursive: true })
+  writeFileSync(join(out, 'gate.json'), JSON.stringify({
+    route: 'uncut',
+    rows: {
+      glass_iou: { pass: true, why: 'glass IoU holds in every view that shows glass' },
+      lamps: { pass: false, why: 'under 250.0 cm2: tail side_a_cm2' },
+      wheel_fit: { pass: true, why: 'every wheel sits in its arch, one ground plane' },
+      paint_reflection: { pass: true, why: 'paint reflection lines stray at most 15 mm (p95) in every view' },
+      crease: { pass: false, why: "the painted car keeps at least 80% of the packed car's crease turn" },
+      tail_lamp_shape: { pass: true, why: "each side's tail lamp has the reference lamp's shape" },
+    },
+    PASS: false,
+  }))
+  writeFileSync(join(out, 'wheelgate.json'), JSON.stringify({ pass: true }))
+  writeFileSync(join(out, 'gates', 'maskgate.json'), JSON.stringify({ PASS: true }))
+  writeFileSync(join(out, 'gates', 'lampgate.json'), JSON.stringify({ PASS: false }))
+  writeFileSync(join(out, 'gates', 'lampshape.json'), JSON.stringify({ PASS: true }))
+  const rows = gateRows(out)
+  assert.deepEqual(rows.map((r) => [r.row, r.pass]), [
+    ['glass_iou', true],
+    ['lamps', false],
+    ['wheel_fit', true],
+    ['paint_reflection', true],
+    ['crease', false],
+    ['tail_lamp_shape', true],
+  ])
+  assert.ok(rows.every((r) => r.gate === 'uncut' && typeof r.why === 'string' && r.why.length > 0))
+  rmSync(out, { recursive: true, force: true })
+  ok('uncut gate rows read all six rows (glass_iou, lamps, wheel_fit, paint_reflection, crease, tail_lamp_shape) with reasons and no duplicates')
+}
+
 // ---- the sheet cutter (when the assembler's Python is here) ----
 // A drawn contact shadow as dark as the tyres joins them where the assembler's wheel finder looks; the cut step fails
 // on it in seconds instead of the assembler failing minutes later (the Rove, December 2026).
-const python = process.env.VW_ASSEMBLE_PYTHON ?? join(homedir(), '.village/engine/assemble/venv/bin/python')
+const envPython = process.env.VW_ASSEMBLE_PYTHON
+const python = envPython || join(homedir(), '.village/engine/assemble/venv/bin/python')
+if (envPython && !existsSync(python)) assert.fail(`VW_ASSEMBLE_PYTHON points to missing Python: ${python}`)
 if (existsSync(python)) {
   const scratch = mkdtempSync(join(tmpdir(), 'vw-factory-cut-'))
   const draw = `
@@ -211,7 +252,10 @@ try {
   factory.runner.retry(id, { from: 'assemble', by: 'test' })
   job = await until(id, 'failed')
   assert.match(job.nodes.assemble.error, /^exited 1\nnode wheels failed \(exit 1\) after 5 ms\nTraceback[^\n]*\nKeyError: 'front'/, 'a failure inside the assembler leads with the failing stage and its log')
-  assert.deepEqual(factory.jobDetail(id).assembler.filter((a) => a.failed).map((a) => a.name), ['wheels'], 'the assembler step marks which of its nodes failed')
+  const asmDetail = factory.jobDetail(id).assembler
+  assert.deepEqual(asmDetail.filter((a) => a.failed).map((a) => a.name), ['wheels'], 'the assembler step marks which of its nodes failed')
+  assert.equal(new Set(asmDetail.map((a) => a.name)).size, asmDetail.length, 'assembler nodes are filtered to one route with no duplicate names')
+  assert.ok(asmDetail.some((a) => a.name === 'maskgate') && !asmDetail.some((a) => a.name === 'openings'), 'default assembler detail follows the uncut route')
   delete process.env.FACTORY_TEST_FAIL
   factory.runner.retry(id, { from: 'assemble', by: 'test' })
   job = await until(id, 'review')

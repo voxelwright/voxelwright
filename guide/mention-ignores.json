@@ -119,6 +119,9 @@
   "engine/ears/README.md": {
     ".venv/": "Python virtual environment created by uv sync, ignored by git."
   },
+  "engine/factory/README.md": {
+    "engine/page/core.wasm": "Build output of npm --prefix engine run core."
+  },
   "engine/landing/ina/README.md": {
     "engine/page/matte.ts": "Original renderer in the historical Ina checkout."
   },

@@ -80,13 +80,16 @@ export function takeLock(store) {
   throw new Error('could not take the factory lock')
 }
 
-/** The assembler's own nodes for one job, read from its list, its times and its logs. */
-function assemblerNodes(outDir, runLog) {
+/** The assembler's own nodes for one job, filtered to the route it ran, with times and logs. */
+function assemblerNodes(outDir, runLog, defaultRoute = 'uncut') {
   const list = JSON.parse(readFileSync(join(REPO, 'engine/sf/assemble/nodes.json'), 'utf8'))
+  let args = null
+  try { args = JSON.parse(readFileSync(join(outDir, 'work', 'args.json'), 'utf8')) } catch {}
+  const route = args?.route ?? (args?.glass ? 'twomesh' : defaultRoute)
   let times = {}
   try { times = JSON.parse(readFileSync(join(outDir, 'times.json'), 'utf8')) } catch {}
   const failed = [...tail(runLog, 400).matchAll(/^node (\w+) failed\b/gm)].at(-1)?.[1] ?? null
-  return list.nodes.map((n) => {
+  return (list.nodes ?? []).filter((n) => !n.routes || n.routes.includes(route)).map((n) => {
     const logPath = join(outDir, 'work', 'logs', `${n.name}.log`)
     return { name: n.name, tool: n.tool, program: n.program, when: n.when ?? null, ms: times[n.name]?.ms ?? null, at: times[n.name]?.at ?? null, log: existsSync(logPath), failed: n.name === failed }
   })
@@ -159,7 +162,10 @@ export function createFactory({ data = DEFAULT_DATA, flags = {}, fetchImpl = fet
     const out = { ...job, summary: runner.summary(job) }
     const asm = job.snapshot.nodes.find((n) => n.assembler)
     if (asm && existsSync(join(runner.nodeDir(job, asm.id), 'out'))) {
-      out.assembler = assemblerNodes(join(runner.nodeDir(job, asm.id), 'out'), job.nodes[asm.id].status === 'failed' ? join(runner.nodeDir(job, asm.id), 'log.txt') : null)
+      const asmArgs = asm.args ?? []
+      const rIdx = asmArgs.indexOf('--route')
+      const defaultRoute = asmArgs.includes('--glass') || (rIdx >= 0 && asmArgs[rIdx + 1] === 'twomesh') ? 'twomesh' : 'uncut'
+      out.assembler = assemblerNodes(join(runner.nodeDir(job, asm.id), 'out'), job.nodes[asm.id].status === 'failed' ? join(runner.nodeDir(job, asm.id), 'log.txt') : null, defaultRoute)
       if (!job.review) out.gates = gateRows(join(runner.nodeDir(job, asm.id), 'out'))
     }
     return out

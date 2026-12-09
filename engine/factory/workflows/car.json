@@ -1,7 +1,7 @@
 {
   "id": "car",
   "name": "Car from photos",
-  "about": "One or more photos of a car to the game car (#1028): a four-view reference sheet, the same sheet without glass and then without wheels, the views cut from each, one mesh with glass and one without, both faired, the car assembler (#1001), and the HSK1 pack the game draws (#961).",
+  "about": "One or more photos of a car to the game car (#1028): a four-view reference sheet, the same sheet with the wheels out and the glass kept, a key-colour copy for glass and lamps, the views cut from each, one sealed mesh, fairing, the car assembler (#1001, uncut route), and the HSK1 pack the game draws (#961).",
   "inputs": {
     "photos": { "type": "images", "label": "Photos", "min": 1, "max": 8, "about": "photos of the car from any angles; two three-quarter views are enough" },
     "name": { "type": "text", "label": "Name", "optional": true, "about": "what the car is called in the game" },
@@ -28,69 +28,52 @@
       "out": { "image": "sheet.png" }
     },
     {
-      "id": "noglass", "label": "Remove glass", "kind": "image",
-      "about": "the same sheet with the glass out, so the glassless mesh has open windows",
+      "id": "nowheels", "label": "Remove wheels", "kind": "image",
+      "about": "the same sheet with the wheels out and the glass kept, so the single mesh has empty wheel wells",
       "provider": "fal", "model": "fal-ai/nano-banana-pro/edit",
-      "prompt": "Remove all glass from the car in all four views, so the interior is visible through the open windows. Change nothing else.",
+      "prompt": "Remove all four wheels in all four views. In the front and rear views the tyres under the body are gone too. The wheel wells are empty and dark. Keep all window glass and everything else unchanged.",
       "params": { "resolution": "2K", "aspect_ratio": "16:9" },
       "images": ["{sheet.image}"],
       "out": { "image": "sheet.png" }
     },
     {
-      "id": "nowheels", "label": "Remove wheels", "kind": "image",
-      "about": "the glassless sheet with the wheels out, so the body mesh has empty wheel wells",
+      "id": "key", "label": "Key-colour sheet", "kind": "image",
+      "about": "the wheel-less sheet painted with flat key colours for glass and lamps, which the assembler turns into the car's mask map",
       "provider": "fal", "model": "fal-ai/nano-banana-pro/edit",
-      "prompt": "Remove all four wheels in all four views. In the front and rear views the tyres under the body are gone too. The wheel wells are empty and dark. Change nothing else.",
+      "prompt": "Edit all four views into a flat key-colour mask for glass and lamps while keeping everything else unchanged: paint all window glass solid flat magenta (#FF00FF), all head lamps solid flat green (#00FF00), all tail lamps solid flat blue (#0000FF), and all side markers, indicators and reflectors solid flat yellow (#FFFF00). Flat unshaded colours with crisp edges. Change nothing else.",
       "params": { "resolution": "2K", "aspect_ratio": "16:9" },
-      "images": ["{noglass.image}"],
+      "images": ["{nowheels.image}"],
       "out": { "image": "sheet.png" }
     },
     {
       "id": "cut", "label": "Cut views", "kind": "program", "tool": "python", "slot": "light",
-      "about": "cuts each sheet into front, left, rear and right views at the sheet's own split lines",
+      "about": "cuts the photo, wheel-less and key-colour sheets into front, left, rear and right views at the sheet's own split lines",
       "program": "engine/factory/programs/cut_sheet.py",
-      "args": ["{sheet.image}", "{dir}/views", "{noglass.image}", "{dir}/noglass", "{nowheels.image}", "{dir}/body"],
-      "out": { "views": "views", "noglass": "noglass", "body": "body", "report": "cut.json" }
+      "args": ["{sheet.image}", "{dir}/ref", "{nowheels.image}", "{dir}/views", "{key.image}", "{dir}/key"],
+      "out": { "ref": "ref", "views": "views", "key": "key", "report": "cut.json" }
     },
     {
-      "id": "mesh_body", "label": "Body mesh", "kind": "mesh",
-      "about": "the glassless, wheelless body from its four views",
-      "provider": "fal", "model": "tripo-h35",
-      "params": { "textureQuality": "extreme" },
-      "views": "{cut.body}",
-      "out": { "glb": "raw.glb" }
-    },
-    {
-      "id": "mesh_glass", "label": "Glass mesh", "kind": "mesh",
-      "about": "the same car with its glass, only its panes are kept",
+      "id": "mesh", "label": "3D mesh", "kind": "mesh",
+      "about": "the sealed body with glass and empty wheel wells from its four wheel-less views",
       "provider": "fal", "model": "tripo-h35",
       "params": { "textureQuality": "extreme" },
       "views": "{cut.views}",
       "out": { "glb": "raw.glb" }
     },
     {
-      "id": "fair_body", "label": "Fair body", "kind": "program", "tool": "node", "slot": "heavy",
+      "id": "fair", "label": "Fair mesh", "kind": "program", "tool": "node", "slot": "heavy",
       "about": "textures to PNG, then the source fairing at the car's length",
       "program": "engine/factory/programs/fair.mjs",
       "deps": ["engine/sf/source-fair.mjs", "engine/sf/generate-car-glb.mjs", "engine/page/fine-core.ts", "engine/page/core.wasm"],
-      "args": ["{mesh_body.glb}", "{dir}/fair.glb", "{input.lengthMm}"],
-      "out": { "glb": "fair.glb" }
-    },
-    {
-      "id": "fair_glass", "label": "Fair glass", "kind": "program", "tool": "node", "slot": "heavy",
-      "about": "textures to PNG, then the source fairing at the car's length",
-      "program": "engine/factory/programs/fair.mjs",
-      "deps": ["engine/sf/source-fair.mjs", "engine/sf/generate-car-glb.mjs", "engine/page/fine-core.ts", "engine/page/core.wasm"],
-      "args": ["{mesh_glass.glb}", "{dir}/fair.glb", "{input.lengthMm}"],
+      "args": ["{mesh.glb}", "{dir}/fair.glb", "{input.lengthMm}"],
       "out": { "glb": "fair.glb" }
     },
     {
       "id": "assemble", "label": "Assemble", "kind": "program", "tool": "node", "slot": "heavy", "assembler": true, "incremental": true,
-      "about": "the car assembler (engine/sf/assemble): paint, cabin, panes, wheels, the gates and the renders",
+      "about": "the car assembler (engine/sf/assemble, uncut route): paint, mask map for glass and lamps, arch wheels, the gates and the renders",
       "program": "engine/sf/assemble/run.mjs",
       "deps": ["engine/sf/assemble"],
-      "args": ["--body", "{fair_body.glb}", "--glass", "{fair_glass.glb}", "--views", "{cut.views}", "--length-mm", "{input.lengthMm}",
-        "--sheet-with-glass", "{cut.views}", "--sheet-no-glass", "{cut.noglass}", "--sheet-mesh-views", "{cut.body}",
+      "args": ["--body", "{fair.glb}", "--views", "{cut.views}", "--key-views", "{cut.key}", "--ref-views", "{cut.ref}", "--length-mm", "{input.lengthMm}",
         "--out", "{dir}/out", "--python", "{python}", "--blender", "{blender}"],
       "out": { "car": "out/car.glb", "manifest": "out/car.json", "gate": "out/gate.json", "wheelgate": "out/wheelgate.json", "gates": "out/gates", "pics": "out/work/pics" }
     },

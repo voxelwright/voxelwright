@@ -212,8 +212,8 @@ function renderGates(review) {
   const fails = review.rows.filter((r) => !r.pass)
   const pass = review.rows.filter((r) => r.pass)
   return `<div class="gates"><h3>Checks <span class="${fails.length ? 'bad' : 'ok'}">${fails.length ? `${fails.length} fail` : 'all pass'}</span> <small>${pass.length} of ${review.rows.length} pass</small></h3>
-    <ul>${fails.map((r) => `<li class="fail"><span>✕</span>${esc(r.row.replaceAll('_', ' '))} <small>${esc(r.gate)}</small></li>`).join('')}</ul>
-    <details><summary>Passing rows</summary><ul>${pass.map((r) => `<li class="pass"><span>✓</span>${esc(r.row.replaceAll('_', ' '))} <small>${esc(r.gate)}</small></li>`).join('')}</ul></details></div>`
+    <ul>${fails.map((r) => `<li class="fail"><span>✕</span>${esc(r.row.replaceAll('_', ' '))} <small>${esc(r.gate)}${r.why ? ` · ${esc(r.why)}` : ''}</small></li>`).join('')}</ul>
+    <details><summary>Passing rows</summary><ul>${pass.map((r) => `<li class="pass"><span>✓</span>${esc(r.row.replaceAll('_', ' '))} <small>${esc(r.gate)}${r.why ? ` · ${esc(r.why)}` : ''}</small></li>`).join('')}</ul></details></div>`
 }
 
 const PIC_ORDER = ['car-front34', 'car-side', 'car-rear34', 'car-front', 'car-rear', 'car-quarter', 'car-wheel', 'car-screen']
@@ -253,7 +253,7 @@ function renderStep(j, n) {
     if (st.error) parts.push(`<pre class="error">${esc(st.error)}</pre>`)
     if (n.kind === 'image' && st.status === 'done') parts.push(`<button class="out-img" data-img="${fileUrl(j.id, outs[0][1])}"><img src="${fileUrl(j.id, outs[0][1])}" alt="${esc(n.label)}"></button>`)
     if (n.id === 'cut' && st.status === 'done') {
-      parts.push(`<div class="views">${['views', 'noglass', 'body'].filter((k) => n.out[k]).map((k) => ['front', 'left', 'rear', 'right'].map((v) => { const u = fileUrl(j.id, `nodes/${n.id}/${n.out[k]}/${v}.png`); return `<button data-img="${u}" data-cap="${k} ${v}"><img src="${u}" alt="${k} ${v}" loading="lazy"></button>` }).join('')).join('')}</div>`)
+      parts.push(`<div class="views">${Object.keys(n.out).filter((k) => k !== 'report').map((k) => ['front', 'left', 'rear', 'right'].map((v) => { const u = fileUrl(j.id, `nodes/${n.id}/${n.out[k]}/${v}.png`); return `<button data-img="${u}" data-cap="${k} ${v}"><img src="${u}" alt="${k} ${v}" loading="lazy"></button>` }).join('')).join('')}</div>`)
     }
     if (n.kind === 'mesh' && st.status === 'done') parts.push(`<p class="small"><a href="${fileUrl(j.id, outs[0][1])}" download>Download the mesh</a></p>`)
     if (n.assembler && j.assembler) parts.push(`<table class="sub"><thead><tr><th>Assembler step</th><th>Time</th><th></th></tr></thead><tbody>${j.assembler.map((a) => `<tr class="${a.failed ? 'failed' : ''}"><td>${a.failed ? '✕ ' : ''}${esc(a.name)}${a.when ? ' <small>optional</small>' : ''}${a.failed ? ' <small>failed</small>' : ''}</td><td>${a.ms != null ? secs(a.ms) : ''}</td><td>${a.log ? `<button class="link" data-sublog="${esc(a.name)}">log</button>` : ''}</td></tr>`).join('')}</tbody></table><pre class="log" id="sublog" hidden></pre>`)

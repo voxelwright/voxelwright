@@ -51,13 +51,25 @@ export function contentHash(path) {
 export function gateRows(outDir) {
   const rows = []
   const read = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')) } catch { return null } }
+  const gateDoc = read(join(outDir, 'gate.json'))
+  if (gateDoc?.rows && typeof gateDoc.rows === 'object' && !Array.isArray(gateDoc.rows)) {
+    for (const [row, info] of Object.entries(gateDoc.rows)) {
+      rows.push({ gate: gateDoc.route ?? 'uncut', row, pass: info?.pass === true, ...(info?.why ? { why: info.why } : {}) })
+    }
+    return rows
+  }
   const add = (gate, doc) => {
     if (!doc) return
     if (doc.pass && typeof doc.pass === 'object') for (const [row, ok] of Object.entries(doc.pass)) rows.push({ gate, row, pass: ok === true })
     else if (typeof doc.pass === 'boolean') rows.push({ gate, row: gate, pass: doc.pass })
-    for (const [k, v] of Object.entries(doc)) if (/^pass_at_/.test(k) && typeof v === 'boolean') rows.push({ gate, row: k, pass: v })
+    else if (typeof doc.PASS === 'boolean') rows.push({ gate, row: gate, pass: doc.PASS, ...(doc.why ? { why: doc.why } : {}) })
+    for (const [k, v] of Object.entries(doc)) {
+      if (!/^pass_at_/.test(k)) continue
+      if (typeof v === 'boolean') rows.push({ gate, row: k, pass: v })
+      else if (v && typeof v === 'object' && typeof v.car === 'boolean') rows.push({ gate, row: k, pass: v.car })
+    }
   }
-  add('gate', read(join(outDir, 'gate.json')))
+  add('gate', gateDoc)
   add('wheelgate', read(join(outDir, 'wheelgate.json')))
   const gates = join(outDir, 'gates')
   if (existsSync(gates)) for (const f of readdirSync(gates).filter((f) => f.endsWith('.json')).sort()) add(f.slice(0, -5), read(join(gates, f)))
