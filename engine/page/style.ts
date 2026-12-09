@@ -47,6 +47,10 @@ export interface SkyControls {
   readonly fogLowLying: number
   /** 0..1: how far reflections (split reflections, hero env probe) see the sky with its channels lifted toward the brightest, so a cobalt sky does not tint paint. Default `0`. */
   readonly reflectedSkyWhiten: number
+  /** 0..1: golden-hour-only warm (rose to amber) grade of the Sky-View LUT's low sky, strongest toward a low sun and gone once the day sky fades in. Default `0`. */
+  readonly goldenHorizonWarm: number
+  /** 0..1: how far a low sun with the full Style C hue (a dawn fog bank) pulls the horizon band to its channel mean, so the cobalt scattering leaves no mint band there. Default `0`. */
+  readonly dawnHorizonWhiten: number
 }
 
 /** Baseline defaults matching pre-#1042 behaviour identically. */
@@ -61,6 +65,8 @@ export const DEFAULT_SKY_CONTROLS: SkyControls = Object.freeze({
   clearCloudCover: 0,
   fogLowLying: 0,
   reflectedSkyWhiten: 0,
+  goldenHorizonWarm: 0,
+  dawnHorizonWhiten: 0,
 })
 
 /** Style C day sky (#1051): deep cobalt zenith, lighter horizon band that stays off white. Values tuned against artbook W-01/C-02. */
@@ -75,6 +81,8 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   clearCloudCover: 0.56,
   fogLowLying: 1,
   reflectedSkyWhiten: 0.4,
+  goldenHorizonWarm: 0.9,
+  dawnHorizonWhiten: 1,
 })
 
 /** Default sky controls for a visual style: `'c'` takes the Style C day sky, anything else today's values. */
@@ -95,6 +103,24 @@ export function skyDayFade(sunY: number): number {
 export function fogBank(fogLvl: number): number {
   const t = Math.max(0, Math.min(1, (fogLvl - 0.1) / 0.3))
   return t * t * (3 - 2 * t)
+}
+
+/**
+ * Golden-hour horizon warm (C-04) handed to the Sky-View LUT: the control, scaled by how far the day sky has faded out
+ * (`skyDayFade`), and gone under fog (a dawn bank keeps its own warm cream). 0 with the switch off.
+ */
+export function goldenWarmAmount(controls: SkyControls, sunY: number, fogLvl: number): number {
+  return controls.goldenHorizonWarm * (1 - skyDayFade(sunY)) * (1 - Math.min(1, fogLvl * 2))
+}
+
+/**
+ * Horizon-band whitening handed to the Sky-View LUT. `controls` are the faded controls and `k` the style's fade (1 = the full
+ * Style C sky). A low sun under the full cobalt hue (dawn fog) lifts it toward `dawnHorizonWhiten`: the blue-poor scattering
+ * peaks in green there and read as a mint stripe above the far shore. 0 extra at golden hour (`k` = 0) and at a high sun.
+ */
+export function horizonWhitenAmount(controls: SkyControls, k: number, sunY: number): number {
+  const low = (1 - skyDayFade(sunY)) * Math.max(0, Math.min(1, k))
+  return controls.horizonWhiten + (Math.max(controls.horizonWhiten, controls.dawnHorizonWhiten) - controls.horizonWhiten) * low
 }
 
 /** Mutable twin of `SkyControls` for the per-frame day fade (zero allocation). */
@@ -125,6 +151,8 @@ export function fadeSkyControls(controls: SkyControls, k: number, out: MutableSk
   out.clearCloudCover = mix(d.clearCloudCover, controls.clearCloudCover)
   out.fogLowLying = controls.fogLowLying
   out.reflectedSkyWhiten = mix(d.reflectedSkyWhiten, controls.reflectedSkyWhiten)
+  out.goldenHorizonWarm = controls.goldenHorizonWarm
+  out.dawnHorizonWhiten = controls.dawnHorizonWhiten
   return out
 }
 
@@ -181,6 +209,8 @@ export function setSkyControls(patch: Partial<SkyControls>): SkyControls {
     clearCloudCover: Math.min(1, finiteNonNeg(patch.clearCloudCover, activeSkyControls.clearCloudCover)),
     horizonWhiten: Math.min(1, finiteNonNeg(patch.horizonWhiten, activeSkyControls.horizonWhiten)),
     reflectedSkyWhiten: Math.min(1, finiteNonNeg(patch.reflectedSkyWhiten, activeSkyControls.reflectedSkyWhiten)),
+    goldenHorizonWarm: Math.min(1, finiteNonNeg(patch.goldenHorizonWarm, activeSkyControls.goldenHorizonWarm)),
+    dawnHorizonWhiten: Math.min(1, finiteNonNeg(patch.dawnHorizonWhiten, activeSkyControls.dawnHorizonWhiten)),
     rayleighScale: Object.freeze([0, 1, 2].map((i) => finiteNonNeg(patch.rayleighScale?.[i], activeSkyControls.rayleighScale[i]))) as unknown as readonly [number, number, number],
   })
   return activeSkyControls

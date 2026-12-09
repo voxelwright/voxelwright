@@ -61,6 +61,8 @@ export interface AtmosphereParams {
   readonly aerialMaxDistanceKm: number
   /** Art-directed horizon band desaturation in the Sky-View LUT, 0..1 (default 0 = physical). Style C (#1051). */
   readonly horizonWhiten: number
+  /** Golden-hour warm (rose to amber) grade of the low sky toward the sun in the Sky-View LUT, 0..1 (default 0 = physical). Style C (#1051). */
+  readonly horizonWarm: number
 }
 
 /** Earth-scale Hillaire (EGSR 2020) physical defaults. */
@@ -80,6 +82,7 @@ export const DEFAULT_ATMOSPHERE: AtmosphereParams = {
   sunDir: [0.0, 0.8660254, 0.5],
   sunIlluminance: [20.0, 20.0, 20.0],
   horizonWhiten: 0,
+  horizonWarm: 0,
   groundAlbedo: [0.3, 0.3, 0.3],
   cameraAltitudeKm: 0.05,
   cameraForward: [0.0, 0.0, -1.0],
@@ -174,7 +177,7 @@ struct AtmosphereUniforms {
   camFwdAndTan: vec4f,
   // xyz: cameraRight, w: cameraAspect
   camRightAndAspect: vec4f,
-  // xyz: cameraUp, w: unused
+  // xyz: cameraUp, w: horizonWarm (golden-hour warm grade of the low sky toward the sun, 0 = physical)
   camUp: vec4f,
 }
 
@@ -546,6 +549,16 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let band = pow(1.0 - clamp(abs(sinLat), 0.0, 1.0), 6.0);
     let mean = (lum.r + lum.g + lum.b) * (1.0 / 3.0);
     lum = mix(lum, vec3f(mean), whiten * band);
+  }
+
+  // Golden-hour warm (#1051): the low sky grades rose to amber, most toward the sun, luminance kept. Zero leaves the radiance untouched.
+  let warm = u.camUp.w;
+  if (warm > 0.0 && sinLat > 0.0) {
+    let low = pow(1.0 - sinLat, 2.0);
+    let toSun = pow(0.5 + 0.5 * cos(az), 2.0);
+    let k = warm * low * (0.55 + 0.45 * toSun);
+    let y = dot(lum, vec3f(0.2126, 0.7152, 0.0722));
+    lum = mix(lum, vec3f(y) * vec3f(1.0, 0.62, 0.36) * (1.0 / 0.68), k);
   }
 
   let outRgb = clamp(lum, vec3f(0.0), vec3f(F16_CLAMP_MAX));
@@ -971,7 +984,7 @@ export async function createSkyLut(device: GPUDevice): Promise<SkyLut> {
     next[36] = cu[0] / uLen
     next[37] = cu[1] / uLen
     next[38] = cu[2] / uLen
-    next[39] = 0.0
+    next[39] = Math.max(0, Math.min(1, p?.horizonWarm ?? d.horizonWarm))
   }
 
   return {
@@ -997,6 +1010,7 @@ export async function createSkyLut(device: GPUDevice): Promise<SkyLut> {
         || Math.abs(next[19] - prev[19]) > SKY_EPS
         || diffExceeds(next, prev, 20, 23, SKY_EPS)
         || diffExceeds(next, prev, 24, 28, SKY_EPS)
+        || Math.abs(next[39] - prev[39]) > SKY_EPS
       const aerialDirty = skyDirty
         || Math.abs(next[23] - prev[23]) > SKY_EPS
         || diffExceeds(next, prev, 28, 39, SKY_EPS)
