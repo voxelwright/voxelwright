@@ -11,6 +11,7 @@ import { releaseBuffer, wasmView } from './wasm.ts'
 import { HELD, streamHeld } from './stream-probe.ts'
 import { save } from './save.ts'
 import { STYLE_C } from './style.ts'
+import { fetchStored } from './stored.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -67,7 +68,7 @@ export const bayFile = (name: string) => `${BASE}${name}`
  * How this context reads what a release names (sf/release.md): `fetch` in a page. The world's process (world.mjs,
  * `hold`) reads files on disk and an address's copies kept on disk with the same calls, through this.
  */
-let get: (url: string | URL, init?: RequestInit) => Promise<Response> = (url, init) => fetch(url, init)
+let get: (url: string | URL, init?: RequestInit) => Promise<Response> = fetchStored
 /** Told of each object of a release that came and passed its checks (the world's process keeps an address's on disk). */
 let passed: (url: string, body: ArrayBuffer) => void = () => {}
 /** Whether this context fetches its own tiles (a page, the world's process) or asks the page for them (a worker). */
@@ -245,11 +246,11 @@ const digest = async (b: ArrayBuffer): Promise<string | null> => (globalThis.cry
  * that then stalls held whatever waited on it for good (`share`'s metadata, so a worker never got its tiles' port).
  */
 async function readTimed<T>(url: string | URL, read: (r: Response) => Promise<T> | T, ms = fetchTimeout): Promise<T> {
-  if (!(ms > 0 && Number.isFinite(ms)) || typeof AbortController !== 'function') return read(await fetch(url))
+  if (!(ms > 0 && Number.isFinite(ms)) || typeof AbortController !== 'function') return read(await fetchStored(url))
   const ac = new AbortController()
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => { const err = new Error('fetch timeout'); ac.abort(err); reject(err) }, ms)
-    fetch(url, { signal: ac.signal }).then(read).then(
+    fetchStored(url, { signal: ac.signal }).then(read).then(
       (v) => { clearTimeout(timer); resolve(v) },
       (e) => { clearTimeout(timer); reject(e) },
     )
@@ -544,7 +545,8 @@ export const BUDGETS = {
     faces: 6_000_000,
     maxRenderScale: 1.0,
     minRenderScale: 0.50,
-    driveMinRenderScale: 0.50,
+    // Integrated GPUs may drop to 0.35 as an emergency floor when 0.50 still misses the frame (#941).
+    driveMinRenderScale: 0.35,
     qualityRenderScale: 0.80,
     maxCanvasPixels: 921_600,
     sunSide: 512,
@@ -1467,10 +1469,11 @@ const verifiedTiles = new Set<string>()
 function markVerified(url: string, bytes: number, sha256: string) {
   if (verifiedTiles.size >= MAX_VERIFIED_KEYS) verifiedTiles.clear()
   verifiedTiles.add(`${url}\0${bytes}\0${sha256}`)
-  try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'MARK_VERIFIED', url, bytes, sha256 }) } catch {}
+  // The service worker keeps what came over the wire: the stored `.br` copy when stored.ts asked for it (#1113).
+  try { for (const at of [url, `${url}.br`]) globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'MARK_VERIFIED', url: at, bytes, sha256 }) } catch {}
 }
 function evictCorruptAsset(url: string) {
-  try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'EVICT_RELEASE_ASSET', url }) } catch {}
+  try { for (const at of [url, `${url}.br`]) globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'EVICT_RELEASE_ASSET', url: at }) } catch {}
 }
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 

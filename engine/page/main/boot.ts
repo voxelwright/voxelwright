@@ -74,15 +74,18 @@ export const legacyFeaturesOf = (s: string | null): Partial<QualityFeatures> | u
         ? { shadows: true, mirrors: true, volumetrics: true, gi: true }
         : undefined
 
-/** The governor's range for an upscaler and quality tier: Performance goes below the tier's minimum only with TSR (#704). */
+/** The governor's range for an upscaler and quality tier: Performance goes below `min` with TSR (#704), and `min`/`fastShade` on non-phone tiers uses `BUDGET.driveMinRenderScale` even in Quality/guard mode (#941). */
 export function scaleRangeFor(mode: UpscaleMode, tier: QualityTier, fastShade: boolean, phone = DEVICE === 'phone') {
   const ultraFloor = tier === 'ultra' && !fastShade && !phone
-  const min = ultraFloor ? Math.max(BUDGET.minRenderScale, QUALITY_SPECS[tier].minRenderScale) : BUDGET.minRenderScale
+  const baseMin = ultraFloor ? Math.max(BUDGET.minRenderScale, QUALITY_SPECS[tier].minRenderScale) : BUDGET.minRenderScale
+  const min = fastShade && !phone ? Math.min(baseMin, BUDGET.driveMinRenderScale) : baseMin
+  const lowFloor = !ultraFloor && (mode === 'tsr' || (fastShade && !phone))
+  const driveMin = lowFloor ? Math.min(min, BUDGET.driveMinRenderScale) : min
   return {
     min,
     max: BUDGET.maxRenderScale,
     quality: BUDGET.qualityRenderScale,
-    driveMin: !ultraFloor && mode === 'tsr' ? BUDGET.driveMinRenderScale : min,
+    driveMin,
   }
 }
 

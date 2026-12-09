@@ -102,6 +102,31 @@ const doorOf = (page, site) => page.evaluate((site) => {
   return { x: f.doorX - f.nz * dl, z: f.doorZ + f.nx * dl, nx: f.nx, nz: f.nz, floor: f.floorYCells }
 }, site)
 
+/** Walkers within `radiusM` metres of `site`'s garage door who are knocked down or ragdolled (#738). */
+const downNearDoor = (page, site, radiusM = 15) => page.evaluate(({ site, radiusM }) => {
+  const e = globalThis.engine, b = e.garages.bays.find((b) => b.site.name === site), f = b?.fit
+  const hasStreet = typeof e.street?.folk === 'function'
+  if (!f || !hasStreet) return { bay: !!f, street: hasStreet, checked: 0, down: [] }
+  const dl = (b.lane - f.doorLocalX * 10) / 10
+  const dx0 = (f.doorX - f.nz * dl) * 10, dz0 = (f.doorZ + f.nx * dl) * 10
+  const rad = radiusM * 10
+  const people = e.street.folk(e.view())
+  const down = []
+  let checked = 0
+  for (const p of people) {
+    if (p.inCar || p.own) continue
+    const pose = e.ragdolls?.poseFor(p.seed)
+    const at = pose ? pose.pelvisPos : p.at
+    const dist = Math.hypot(at[0] - dx0, at[2] - dz0)
+    if (dist > rad) continue
+    checked++
+    if ((p.down ?? 0) > 0.05 || Boolean(pose && pose.mode !== 0)) {
+      down.push({ seed: p.seed, distM: +(dist / 10).toFixed(1), down: p.down ?? 0, mode: pose?.mode ?? null })
+    }
+  }
+  return { bay: true, street: true, checked, down }
+}, { site, radiusM })
+
 /**
  * The work at a garage, from the car brought in to the car driven out, as a player does it: the mechanic mends it,
  * a colour and a finish are picked on the card and sprayed, and it is driven out of the door. Frames as it goes.
@@ -171,6 +196,8 @@ async function work(page, { site, shot, mobile, drove, delivery, colour = RED })
     return { phase: e.garages.phase, hold: e.alive.race.hold, tip: !tip.hidden ? tip.textContent.trim() : null, work: document.documentElement.classList.contains('garage-work'), saved: e.save.get('car')?.car ?? null }
   })
   await shot('out')
+  const downOut = await downNearDoor(page, site)
+  check(downOut.bay && downOut.street && downOut.down.length === 0, `no walker near ${site}'s door is down after driving out (checked ${downOut.checked}, down ${JSON.stringify(downOut.down)})`)
   check(after.phase === 'idle' && !after.hold && !after.work, `driving out ends the work and lets the car go (${after.phase}, at ${out.at?.map((v) => v.toFixed(1))})`)
   check(after.saved?.respray?.colour === colourHex(colour[1]) && after.saved?.respray?.finish === SATIN, `the paint is saved with the car (${JSON.stringify(after.saved?.respray)})`)
   return after
@@ -209,6 +236,8 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
   // In through the door, as a player would drive (a frame as its nose goes through).
   const first = await drive(page, ROUTE, (e) => e.alive.where(e.alive.riding).at[0] > 51290 * 10)
   await shot('door')
+  const downDoor = await downNearDoor(page, 'Avenue Body Shop')
+  check(downDoor.bay && downDoor.street && downDoor.down.length === 0, `no walker near Avenue Body Shop's door is down as the K3 rolls in (checked ${downDoor.checked}, down ${JSON.stringify(downDoor.down)})`)
   const drove = await drive(page, ROUTE.slice(4), (e) => e.garages.phase !== 'idle')
   const after = await work(page, { site: 'Avenue Body Shop', shot, mobile, drove, delivery: true })
   check(!!after.tip?.includes('Garages fix and paint your car'), `the tip that garages across the city mend and paint cars shows ("${after.tip?.slice(0, 60)}…")`)
@@ -231,6 +260,8 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
     }, { site, far })
     await page.waitForTimeout(3000)
     await shot(what)
+    const downFront = await downNearDoor(page, site)
+    check(downFront.bay && downFront.street && downFront.down.length === 0, `no walker near ${site}'s door is down in the ${what} frame (checked ${downFront.checked}, down ${JSON.stringify(downFront.down)})`)
   }
   await front('Avenue Body Shop', 'front')
 

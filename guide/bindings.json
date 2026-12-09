@@ -671,9 +671,9 @@
     "engine/page/volumetric-clouds.ts": "lines:^fn (cs_cloud_occupancy|cloudOccupiedInterval)",
     "engine/probe/gpu.ts": "lines:^export function (attachGpuLedger|estimateTextureBytes)|^export interface GpuLedger",
     "engine/page/recorder.ts": "lines:^export const CRASH_",
-    "engine/page/auto-detect.ts": "lines:^(warmupMs|floorDwellMs|shedTrigger|cpuBoundShare|cooldownMs|maxDownshifts): |^const gpuLonger|^if \\(\\(atFloor && gpuExhausted\\) \\|\\| s\\.given\\)|^if \\(!s\\.whole\\)|^if \\(s\\.tier !== lastTier\\)",
-    "engine/page/graphics-setup.ts": "lines:^lower\\(tier\\)|^const from = autoDetected|^setup: chosen \\?\\? setup",
-    "engine/page/main/graphics-settings.ts": "lines:if \\(lowering\\) choice\\.lower|^pacing\\.governor\\.setRange\\(scaleRangeFor\\(upscaleMode, tier"
+    "engine/page/auto-detect.ts": "lines:^(warmupMs|floorDwellMs|shedTrigger|cpuBoundShare|cooldownMs|maxDownshifts): |^export function shouldDefaultTo30Fps|^const gpuLonger|^if \\(\\(atFloor && gpuExhausted\\) \\|\\| s\\.given\\)|^if \\(!s\\.whole\\)|^if \\(s\\.tier !== lastTier\\)",
+    "engine/page/graphics-setup.ts": "lines:^lower\\(tier\\)|^lowerRate\\(fps\\)|^const from = autoDetected|^setup: chosen \\?\\? setup",
+    "engine/page/main/graphics-settings.ts": "lines:if \\(lowering\\) \\{|choice\\.lower\\(tier\\)|^pacing\\.governor\\.setRange\\(scaleRangeFor\\(upscaleMode, tier"
   },
   "guide/engine-plugins.md": {
     "engine/rules/run.mjs": "lines:^export const (RULES_MOST|SOURCE_MOST)|^const (START_MOST|STRIKES|WAITING_MOST)",
@@ -829,6 +829,8 @@
     "engine/page/living.ts": "types:Controls",
     "engine/page/person.ts": "lines:^export const (BODY|ON_FOOT)",
     "engine/page/moves.ts": "lines:^export const CHANNELS",
+    "engine/page/vehicle-pedestrian.ts": "lines:^export const ROLL_YIELD_|^export function (rollingCarOf|evaluateRollingCarYield)|Math\\.abs\\(go\\) >|action: '(step|wait)'",
+    "engine/page/street.ts": "lines:evaluateRollingCarYield|carYield\\.action === 'step'|prefVx = carYield\\.dirX|ROLL_YIELD_MAX_SPEED",
     "engine/rules/bodies.mjs": "lines:^export const CAN",
     "engine/rules/kept.mjs": "lines:^(kart|car|broom|craft)\\(",
     "engine/helper.mjs": "lines:^//\\s+--(voice|no-voice) "

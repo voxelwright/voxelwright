@@ -1091,6 +1091,12 @@ fn evalClusteredLocalLights(
   let cell = clusterGrid[cIdx];
   if (cell.count == 0u) { return vec3f(0.0); }
   let quality = localLights.info.y;
+  let omv = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
+  let omv2 = omv * omv;
+  let coatFres = (0.35 + 0.75 * (0.06 + 0.94 * (omv2 * omv2))) * clearcoat;
+  let smoothness = max(1.0 - rough, 0.0);
+  let shininess = mix(8.0, 64.0, smoothness);
+  let specScale = smoothness * smoothness * 0.38;
   let occOn = LOCAL_OCCLUDE && allowOcclude && viewDist < 600.0 && (localLights.info.z & 1u) != 0u;
   let wet = localLights.grid.w * wetSurface;
   let back = reflect(rd, vec3f(0.0, 1.0, 0.0));
@@ -1142,13 +1148,15 @@ fn evalClusteredLocalLights(
       let ndh = max(dot(n, hv), 0.0);
       let specBoost = select(1.0, 1.15, l.extra.w > 0.5);
       if (clearcoat > 0.05) {
-        let fres = 0.06 + 0.94 * pow(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 4.0);
-        let sharp = pow(ndh, 64.0) * 0.28 + pow(ndh, 16.0) * 0.055;
-        sum += rad * sharp * (0.35 + 0.75 * fres) * clearcoat * specBoost;
+        let n2 = ndh * ndh;
+        let n4 = n2 * n2;
+        let n8 = n4 * n4;
+        let n16 = n8 * n8;
+        let n32 = n16 * n16;
+        let sharp = (n32 * n32) * 0.28 + n16 * 0.055;
+        sum += rad * sharp * coatFres * specBoost;
       } else {
-        let smoothness = max(1.0 - rough, 0.0);
-        let shininess = mix(8.0, 64.0, smoothness);
-        let spec = pow(ndh, shininess) * smoothness * smoothness * 0.38;
+        let spec = pow(ndh, shininess) * specScale;
         sum += rad * spec * specBoost;
       }
       if (wet > 0.02) {

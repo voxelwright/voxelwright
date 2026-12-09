@@ -72,8 +72,8 @@ function brotliCopy(url) {
 }
 
 // The road's marks, landmarks and map change only when the realm is rebuilt: a day fresh, then a week in the background.
-const BAY_CACHE = 'public, max-age=86400, stale-while-revalidate=604800'
-const RELEASE_CACHE = 'public, max-age=31536000, immutable'
+export const BAY_CACHE = 'public, max-age=86400, stale-while-revalidate=604800'
+export const RELEASE_CACHE = 'public, max-age=31536000, immutable'
 
 async function weather(fetchImpl = globalThis.fetch) {
   try {

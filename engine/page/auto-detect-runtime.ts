@@ -145,6 +145,8 @@ export async function resolveBootAutoDetect(input: BootAutoDetectInput): Promise
   }
 }
 
+export type ApplyTierOutcome = 'ok' | 'superseded' | 'failed'
+
 export interface AutoDetectControllerDeps {
   readonly gpu: Gpu
   readonly adapterHints: AdapterHints
@@ -160,8 +162,16 @@ export interface AutoDetectControllerDeps {
   readonly isLost: () => boolean
   /** Pauses `frame()` so live Settings re-probing never races against active city draws on `device.queue`. */
   readonly setPaused: (paused: boolean) => void
-  /** Applies a newly detected or settled quality tier live while keeping `autoDetected = true`. */
-  readonly applyAutoTier: (tier: AutoQualityTier, reason: 'manual-probe' | 'resize' | 'refresh' | 'settler') => void
+  /**
+   * Applies a newly detected or settled quality tier live while keeping `autoDetected = true`.
+   * May return a Promise resolving to `'ok' | 'superseded' | 'failed'` (or `boolean`) when GPU compilation/work runs asynchronously (#941).
+   */
+  readonly applyAutoTier: (
+    tier: AutoQualityTier,
+    reason: 'manual-probe' | 'resize' | 'refresh' | 'settler',
+  ) => void | Promise<ApplyTierOutcome | boolean | void>
+  /** Session-only locked 30 fps fallback once `'min'` cannot hold 60 fps (#941). */
+  readonly applyLock30?: () => void
   /** Optional subtle player-facing notice when the runtime settler steps quality down. */
   readonly notify?: (message: string) => void
   /** Optional telemetry hook. */
@@ -213,6 +223,7 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
   let lastPixels = effectiveDisplayPixels(tierDisplay(deps.initialDisplay), 'high', deps.memoryTier)
   let refreshEvaluated = false
   let inFlight: Promise<AutoQualityTier> | null = null
+  let settlingApply = false
   const settler = createAutoSettler(deps.settlerConfig)
 
   const evaluate = (display: DisplayHints) =>
@@ -304,20 +315,76 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
     },
 
     tickSettler(sample: AutoSettlerSample): AutoQualityTier | null {
-      if (inFlight) return null
+      if (inFlight || settlingApply) return null
+      const wasLocked30 = settler.locked30
       const next = settler.update(sample)
-      if (!next) return null
+      if (!next) {
+        if (!wasLocked30 && settler.locked30) {
+          deps.applyLock30?.()
+          deps.notify?.('Locked to 30 fps for smoother play')
+          deps.telemetry?.('auto_rate_locked', {
+            tier: sample.tier,
+            rate: 30,
+            scale: Math.round(sample.scale * 100) / 100,
+            shed: sample.shed,
+            lateShare: Math.round(sample.lateShare * 100) / 100,
+          })
+        }
+        return null
+      }
       // Session-only downshift: NEVER overwrite the 30-day cached probe rates in `village.autodetect`.
-      deps.applyAutoTier(next, 'settler')
-      deps.notify?.(`Adjusted graphics to ${TIER_LABEL[next]} for smoother play`)
-      deps.telemetry?.('auto_tier_settled', {
-        from: sample.tier,
-        to: next,
-        scale: Math.round(sample.scale * 100) / 100,
-        shed: sample.shed,
-        lateShare: Math.round(sample.lateShare * 100) / 100,
-        downshifts: settler.downshifts,
-      })
+      const reportDone = (outcome: ApplyTierOutcome | boolean | void) => {
+        if (outcome === 'superseded') return
+        if (outcome === 'failed' || outcome === false) {
+          deps.notify?.(`Could not finish adjusting graphics to ${TIER_LABEL[next]}`)
+          deps.telemetry?.('auto_tier_settle_failed', {
+            from: sample.tier,
+            to: next,
+            downshifts: settler.downshifts,
+          })
+          return
+        }
+        deps.notify?.(`Adjusted graphics to ${TIER_LABEL[next]} for smoother play`)
+        deps.telemetry?.('auto_tier_settled', {
+          from: sample.tier,
+          to: next,
+          scale: Math.round(sample.scale * 100) / 100,
+          shed: sample.shed,
+          lateShare: Math.round(sample.lateShare * 100) / 100,
+          downshifts: settler.downshifts,
+        })
+      }
+      let applied: void | Promise<ApplyTierOutcome | boolean | void>
+      try {
+        applied = deps.applyAutoTier(next, 'settler')
+      } catch (err) {
+        deps.notify?.(`Could not finish adjusting graphics to ${TIER_LABEL[next]}`)
+        deps.telemetry?.('auto_tier_settle_failed', {
+          from: sample.tier,
+          to: next,
+          downshifts: settler.downshifts,
+          error: err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120),
+        })
+        return next
+      }
+      if (applied && typeof (applied as PromiseLike<unknown>).then === 'function') {
+        settlingApply = true
+        void Promise.resolve(applied).then(
+          (outcome) => { settlingApply = false; reportDone(outcome) },
+          (err) => {
+            settlingApply = false
+            deps.notify?.(`Could not finish adjusting graphics to ${TIER_LABEL[next]}`)
+            deps.telemetry?.('auto_tier_settle_failed', {
+              from: sample.tier,
+              to: next,
+              downshifts: settler.downshifts,
+              error: err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120),
+            })
+          },
+        )
+      } else {
+        reportDone(undefined)
+      }
       return next
     },
   }
