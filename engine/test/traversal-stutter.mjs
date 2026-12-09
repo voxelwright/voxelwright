@@ -1,6 +1,6 @@
 // Regression checks for traversal stutter root causes:
 // 1. CPU-backed 2D OffscreenCanvas (`willReadFrequently: true`) + GPU mipmaps in screens.ts (no cross-API Skia flush).
-// 2. Shared per-frame storefront sign paint budget across sync() + prepare() and people label cache-miss cap.
+// 2. Shared per-frame budget of storefront signs asked of the sign worker across sync() + prepare(), and people label cache-miss cap.
 // 3. Board frustum culling, moving-camera sharpening debounce, and neon PoT height hysteresis (boards.ts).
 // 4. Hero-mesh vertexOcclusion, markBaselineSupported, and surfaceMaskLevels byte-exact parity + slice pacing + async pipeline prewarm.
 // 5. Cable-car phase coordination early-out exactness + retained cableBases warmup (street.ts).
@@ -62,13 +62,14 @@ const decodeOct = (ix, iy) => {
 
 test('offscreen 2D canvases feeding WebGPU uploads use willReadFrequently and screens.ts builds mips on GPU', () => {
   const screensSrc = read('page/screens.ts')
-  assert.match(screensSrc, /paper\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/)
+  // (Kept on the GPU only while a video plays: canvas-readback.mjs holds every `lay` call to that.)
+  assert.match(screensSrc, /paper\.getContext\('2d',\s*\{\s*willReadFrequently:\s*!onGpu\s*\}\)/)
   assert.doesNotMatch(screensSrc, /\bmipCanvases\b/, 'CPU mipCanvases loop should stay removed')
   assert.match(screensSrc, /screens-mip/, 'screens.ts should generate mip levels on the GPU')
   assert.match(screensSrc, /\bmipsDirty\b/, 'screens.ts should generate mips lazily inside draw()')
 
   for (const [rel, pattern] of [
-    ['page/storefront-signs.ts', /paper\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
+    ['page/sign-words.ts', /paper\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
     ['page/people.ts', /paper\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
     ['page/pieces.ts', /canvas\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
     ['page/neon.ts', /c\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
@@ -78,7 +79,7 @@ test('offscreen 2D canvases feeding WebGPU uploads use willReadFrequently and sc
   }
 })
 
-test('createStorefrontSigns shares a single per-frame paint budget across sync() and prepare()', async () => {
+test('createStorefrontSigns shares a single per-frame budget of signs asked for across sync() and prepare()', async () => {
   const { createStorefrontSigns } = await import('../page/storefront-signs.ts')
   const prevOffscreen = globalThis.OffscreenCanvas
   const prevShaderStage = globalThis.GPUShaderStage
@@ -121,10 +122,12 @@ test('createStorefrontSigns shares a single per-frame paint budget across sync()
       copyExternalImageToTexture() { copyCalls++ },
     },
   }
+  // The sign worker's stand-in: it counts what it is asked for and never answers (sign-words.mjs runs the real one).
+  let asks = 0
+  const painter = { paint: () => { asks++; return new Promise(() => {}) } }
   try {
-    const signs = await createStorefrontSigns(mockDevice, 'rgba16float')
-    assert.equal(ctxOptions.length, 1)
-    assert.equal(ctxOptions[0].opts?.willReadFrequently, true, 'storefront-signs atlas canvas must request CPU backing')
+    const signs = await createStorefrontSigns(mockDevice, 'rgba16float', { painter })
+    assert.equal(ctxOptions.length, 0, 'storefront-signs paints no canvas on the page\'s thread (sign-words.ts does)')
     const specs = Array.from({ length: 12 }, (_, i) => ({
       id: `s-${i}`,
       title: `Shop ${i}`,
@@ -142,17 +145,17 @@ test('createStorefrontSigns shares a single per-frame paint budget across sync()
 
     signs.sync(specs)
     signs.prepare(target, view, [0, 1, 0], 1, 0)
-    assert.ok(copyCalls <= 4, `expected sync()+prepare() in one frame to upload <= 4 signs, got ${copyCalls}`)
-    assert.equal(copyCalls, 4)
+    assert.equal(asks, 4, `expected sync()+prepare() in one frame to ask for 4 signs, got ${asks}`)
 
     signs.prepare(target, view, [0, 1, 0], 1, 0)
-    assert.equal(copyCalls, 8, 'second frame should drain next 4 pending signs')
+    assert.equal(asks, 8, 'second frame should ask for the next 4 signs')
 
     signs.prepare(target, view, [0, 1, 0], 1, 0)
-    assert.equal(copyCalls, 12, 'third frame should finish all 12 signs')
+    assert.equal(asks, 12, 'third frame should ask for all 12 signs')
 
     signs.prepare(target, view, [0, 1, 0], 1, 0)
-    assert.equal(copyCalls, 12, 'steady state should upload 0 signs')
+    assert.equal(asks, 12, 'steady state asks for none again')
+    assert.equal(copyCalls, 0, 'nothing is uploaded before a picture comes')
     signs.destroy()
   } finally {
     if (prevOffscreen === undefined) delete globalThis.OffscreenCanvas
