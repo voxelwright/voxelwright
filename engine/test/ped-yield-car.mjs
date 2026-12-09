@@ -23,6 +23,7 @@ import {
   ROLL_YIELD_MAX_SPEED,
   rollingCarOf,
   strikePedestrians,
+  vehicleBoxCenter,
 } from '../page/vehicle-pedestrian.ts'
 
 const failures = []
@@ -110,6 +111,22 @@ console.log('1. vehicle-pedestrian.ts rolling-car yield geometry, wall probe, re
   const keptAtHyst = hystCar ? evaluateRollingCarYield(45, 0, 0, 0, 12, 3.05, [hystCar], 7, 1, 'step') : null
   check(freshAtHyst === null && keptAtHyst?.action === 'step',
     `speed hysteresis ignores fresh car above ${ROLL_YIELD_MAX_SPEED} cells/s while holding active yield cleanly`)
+
+  // 1j. Damaged asymmetric COM shifts geometric box center laterally too (not just along front).
+  const dmgBox = vehicleBoxCenter([100, 8, 200], [1, 0, 0], [40, 16, 20], [16, 8, 6], 0)
+  check(dmgBox !== null && Math.abs(dmgBox.cx - 104) < 1e-6 && Math.abs(dmgBox.cz - 204) < 1e-6,
+    `damaged asymmetric COM shifts box center both forward and laterally (cx=${dmgBox?.cx}, cz=${dmgBox?.cz})`)
+  const dmgBoxZ = vehicleBoxCenter([100, 8, 200], [0, 0, 1], [20, 16, 40], [6, 8, 16], 2)
+  check(dmgBoxZ !== null && Math.abs(dmgBoxZ.cx - 104) < 1e-6 && Math.abs(dmgBoxZ.cz - 204) < 1e-6,
+    `damaged asymmetric COM on +Z frontAxis shifts box center accurately (cx=${dmgBoxZ?.cx}, cz=${dmgBoxZ?.cz})`)
+
+  // 1k. Reversing direction mid-yield preserves the same world-space escape side (+Z stays +Z instead of walking back into hull).
+  const fwdMid = rollingCarOf(77, [0, 8, 0], [1, 0, 0], carSize, 15, 0.4, carCom, 0)
+  const revMid = rollingCarOf(77, [0, 8, 0], [1, 0, 0], carSize, -15, -0.4, carCom, 0)
+  const sFwd = evaluateRollingCarYield(0, 0, 18, 0, -12, 3.05, [fwdMid])
+  const sRev = evaluateRollingCarYield(0, 0, 18, 0, -12, 3.05, [revMid], 77, sFwd?.side, sFwd?.action)
+  check(sFwd?.action === 'step' && sFwd.dirZ > 0.8 && sRev?.action === 'step' && sRev.dirZ > 0.8,
+    `reversing mid-yield keeps escaping +Z away from hull (fwd dirZ=${sFwd?.dirZ?.toFixed(2)}, rev dirZ=${sRev?.dirZ?.toFixed(2)})`)
 }
 
 // ── Shared Headless `street.ts` + Real `core.wasm` Driveway Harness ─────────
@@ -260,12 +277,13 @@ console.log('2. Slow car rolling across pavement into garage doorway: walkers yi
         car.state.go = 0
       }
       const toPos = [...car._where.at]
+      // Sweep against the prior pedestrian snapshot before stepping ORCA, matching production physics-bridge ordering.
+      strikePedestrians(body, { fromPos, toPos, fromRot: rot, toRot: rot }, dt, list, (p) => struckSeeds.add(p.seed))
       list = step(dt)
       for (const p of list) {
         if (p.activity === 'yielding_step') { yieldedSeeds.add(p.seed); steppedCount++ }
         if (p.activity === 'yielding_wait') { yieldedSeeds.add(p.seed); waitedCount++ }
       }
-      strikePedestrians(body, { fromPos, toPos, fromRot: rot, toRot: rot }, dt, list, (p) => struckSeeds.add(p.seed))
       if (getSimSec() >= nextGlitchCheck) {
         nextGlitchCheck += 1.0
         for (const fd of detectPedestrianGlitches(list, prevMap, overlapMap, getSimSec() * 1000, (x, z) => core.ground_at(x, z), (x, z) => core.top_at(x, z), [cx, fy, doorZ], 400)) {
@@ -334,12 +352,12 @@ console.log('3. Slow car pulling out of garage doorway (0 -> 7.2 km/h): 0 walker
         car.state.go = 0
       }
       const toPos = [...car._where.at]
+      strikePedestrians(body, { fromPos, toPos, fromRot: rot, toRot: rot }, dt, list, (p) => struckSeeds.add(p.seed))
       list = step(dt)
       for (const p of list) {
         if (p.activity === 'yielding_step') stepped++
         if (p.activity === 'yielding_wait') waited++
       }
-      strikePedestrians(body, { fromPos, toPos, fromRot: rot, toRot: rot }, dt, list, (p) => struckSeeds.add(p.seed))
     }
     check(Boolean(target) && (stepped > 0 || waited > 0), `walker right outside the doorway yielded as the car pulled out (stepFrames=${stepped}, waitFrames=${waited})`)
     check(struckSeeds.size === 0,
@@ -387,12 +405,12 @@ console.log('4. Car accelerating from rest past 52 cells/s: walker who stepped c
         car.state.go = 0.8
         car._where.at[0] += speed * dt
         const toPos = [...car._where.at]
+        strikePedestrians(body, { fromPos, toPos, fromRot: rot, toRot: rot }, dt, list, (p) => struckSeeds.add(p.seed))
         list = step(dt)
         if (speed > 52) {
           const w = list.find((p) => p.seed === target.seed)
           if (w?.activity === 'yielding_wait') waitedAboveRelease++
         }
-        strikePedestrians(body, { fromPos, toPos, fromRot: rot, toRot: rot }, dt, list, (p) => struckSeeds.add(p.seed))
       }
       check(waitedAboveRelease > 0, `walker who stepped clear stayed waiting as car passed above 52 cells/s (waitFrames=${waitedAboveRelease})`)
       check(!struckSeeds.has(target.seed), `walker did not walk back into the side of the accelerating car (struck=${struckSeeds.size})`)
@@ -437,8 +455,8 @@ console.log('5. Car at speed (27 km/h) still knocks down a walker directly in it
         car.state.go = 1
         car._where.at[0] += fastSpeed * dt
         const toPos = [...car._where.at]
-        list = step(dt)
         strikePedestrians(body, { fromPos, toPos, fromRot: rot, toRot: rot }, dt, list, (p) => struckSeeds.add(p.seed))
+        list = step(dt)
       }
       check(struckSeeds.size >= 1, `car at speed (75 cells/s = 27 km/h) still strikes walker (struck=${struckSeeds.size})`)
     }

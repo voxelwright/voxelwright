@@ -821,6 +821,8 @@
     "engine/page/living.ts": "types:Controls",
     "engine/page/person.ts": "lines:^export const (BODY|ON_FOOT)",
     "engine/page/moves.ts": "lines:^export const CHANNELS",
+    "engine/page/vehicle-pedestrian.ts": "lines:^export const ROLL_YIELD_|^export function evaluateRollingCarYield",
+    "engine/page/street.ts": "lines:evaluateRollingCarYield|ROLL_YIELD_MAX_SPEED",
     "engine/rules/bodies.mjs": "lines:^export const CAN",
     "engine/rules/kept.mjs": "lines:^(kart|car|broom|craft)\\(",
     "engine/helper.mjs": "lines:^//\\s+--(voice|no-voice) "

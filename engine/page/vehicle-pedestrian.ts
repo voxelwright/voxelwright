@@ -25,9 +25,11 @@ export const ROLL_YIELD_RADIUS_PAD = 6.5
 export const ROLL_YIELD_STEP_EXIT_PAD = 4.0
 /** Sidewalk wait band (cells) outside the swept corridor where walkers heading toward the corridor pause. */
 export const ROLL_YIELD_WAIT_BAND = 24
-/** Lookahead ahead of the leading bumper (cells: 3.4..5.4 m) scaled with rolling speed. */
+/** Lookahead ahead of the leading bumper (cells: 3.4..5.4 m) scaled as `24 cells + speed (cells/s) * 0.9 s`. */
 export const ROLL_YIELD_MIN_AHEAD = 34
 export const ROLL_YIELD_MAX_AHEAD = 54
+export const ROLL_YIELD_BASE_AHEAD_CELLS = 24
+export const ROLL_YIELD_LOOKAHEAD_S = 0.9
 
 /** A driven vehicle rolling at walking/driveway pace, in its horizontal travel frame (10 cm cells). */
 export interface RollingCar {
@@ -39,6 +41,8 @@ export interface RollingCar {
   /** Unit horizontal travel direction (`+front` forward, `-front` reversing). */
   readonly mx: number
   readonly mz: number
+  /** `+1` when moving along `+front`, `-1` when reversing along `-front` (maps vehicle-fixed side to travel frame). */
+  readonly travelSign: 1 | -1
   /** Half-length along travel axis and half-width across travel axis (cells). */
   readonly hl: number
   readonly hw: number
@@ -50,6 +54,7 @@ export interface RollingCar {
 export interface RollingCarYield {
   readonly carId: number
   readonly action: 'step' | 'wait'
+  /** Chosen escape/wait side in the vehicle's forward-right frame (`+1` vehicle right, `-1` vehicle left), stable across forward/reverse shifts. */
   readonly side: 1 | -1
   /** Unit step-aside direction in world XZ (`0, 0` when `action === 'wait'`). */
   readonly dirX: number
@@ -71,26 +76,31 @@ export function vehicleBoxCenter(
   const fl = Math.hypot(front[0], front[2])
   if (!(fl > 1e-4)) return null
   const fx = front[0] / fl, fz = front[2] / fl
-  let hl: number, hw: number, shift = 0
+  const rx = -fz, rz = fx // horizontal right = front × up
+  let hl: number, hw: number, fwdShift = 0, latShift = 0
   if (com && frontAxis !== undefined) {
     const axis = frontAxis & 3
     const isX = axis < 2
     const length = isX ? size[0] : size[2]
     const width = isX ? size[2] : size[0]
     const comAlong = isX ? com[0] : com[2]
+    const comAcross = isX ? com[2] : com[0]
     const frontExt = (axis & 1) === 0 ? length - comAlong : comAlong
     const rearExt = length - frontExt
     hl = length * 0.5
     hw = width * 0.5
-    shift = (frontExt - rearExt) * 0.5
+    fwdShift = (frontExt - rearExt) * 0.5
+    // Local +right for each front axis (`front × +y`): 0:+z, 1:-z, 2:-x, 3:+x.
+    const rightSign = axis === 0 || axis === 3 ? 1 : -1
+    latShift = (width * 0.5 - comAcross) * rightSign
   } else {
     hl = Math.max(size[0], size[2]) * 0.5
     hw = Math.min(size[0], size[2]) * 0.5
   }
   return {
-    cx: at[0] + fx * shift,
+    cx: at[0] + fx * fwdShift + rx * latShift,
     cy: at[1] - (com ? com[1] : size[1] * 0.5),
-    cz: at[2] + fz * shift,
+    cz: at[2] + fz * fwdShift + rz * latShift,
     fx,
     fz,
     hl,
@@ -113,12 +123,12 @@ export function rollingCarOf(
 ): RollingCar | null {
   if (!Number.isFinite(speed)) return null
   const absSpd = Math.abs(speed)
-  let sign = 1
+  let travelSign: 1 | -1 = 1
   let effSpeed = absSpd
   if (absSpd >= ROLL_YIELD_MIN_SPEED) {
-    sign = speed >= 0 ? 1 : -1
+    travelSign = speed >= 0 ? 1 : -1
   } else if (Number.isFinite(go) && Math.abs(go) > 0.1) {
-    sign = go >= 0 ? 1 : -1
+    travelSign = go >= 0 ? 1 : -1
     effSpeed = ROLL_YIELD_MIN_SPEED
   } else {
     return null
@@ -130,8 +140,9 @@ export function rollingCarOf(
     cx: box.cx,
     cy: box.cy,
     cz: box.cz,
-    mx: box.fx * sign,
-    mz: box.fz * sign,
+    mx: box.fx * travelSign,
+    mz: box.fz * travelSign,
+    travelSign,
     hl: box.hl,
     hw: box.hw,
     speed: effSpeed,
@@ -139,10 +150,11 @@ export function rollingCarOf(
 }
 
 /**
- * Evaluates whether a pedestrian at `(px, py, pz)` with intended walk velocity `(wantVx, wantVz)` should
- * step aside from or wait for any slow-rolling car (#738). Uses hysteresis (`prevCarId`, `prevSide`, `prevAction`)
- * so walkers never flicker at corridor boundaries or oscillate left-right in front of a bumper, and holds a
- * walker who already stepped clear until an accelerating car finishes passing.
+ * Evaluates whether a pedestrian at `(px, py, pz)` (world cells) with intended walk velocity
+ * `(wantVx, wantVz)` (cells/s) and radius `pedRadius` (cells) should step aside from or wait for any
+ * slow-rolling car (#738). Uses hysteresis (`prevCarId`, `prevSide` in vehicle-fixed right frame,
+ * `prevAction`) so walkers never flicker at corridor boundaries, reverse into the hull when a car shifts
+ * between forward and reverse, or walk back into an accelerating car before it clears.
  */
 export function evaluateRollingCarYield(
   px: number,
@@ -172,7 +184,10 @@ export function evaluateRollingCarYield(
     const along = dx * c.mx + dz * c.mz
     const across = dx * rx + dz * rz
     const bumperDist = along - c.hl
-    const baseAhead = Math.max(ROLL_YIELD_MIN_AHEAD, Math.min(ROLL_YIELD_MAX_AHEAD, 24 + c.speed * 0.9))
+    const baseAhead = Math.max(
+      ROLL_YIELD_MIN_AHEAD,
+      Math.min(ROLL_YIELD_MAX_AHEAD, ROLL_YIELD_BASE_AHEAD_CELLS + c.speed * ROLL_YIELD_LOOKAHEAD_S),
+    )
     const aheadPad = sameCar ? 8 : 0
 
     if (along < -c.hl - (sameCar ? 2 : 0)) continue
@@ -189,11 +204,11 @@ export function evaluateRollingCarYield(
     // never walks them back into the side of the accelerating car), but let a still-in-path walker be struck.
     if (sameCar && c.speed > ROLL_YIELD_RELEASE_SPEED) {
       if (absAcross >= c.hw + pedRadius + 1.5 && absAcross < corridorHalfW + ROLL_YIELD_WAIT_BAND + 6 && along >= -c.hl - 4) {
-        const sideOfCar: 1 | -1 = across >= 0 ? 1 : -1
+        const sideInTravel: 1 | -1 = across >= 0 ? 1 : -1
         const score = 100 + urgency * 50 - absAcross
         if (score > bestScore) {
           bestScore = score
-          best = { carId: c.id, action: 'wait', side: sideOfCar, dirX: 0, dirZ: 0, towardCar, urgency }
+          best = { carId: c.id, action: 'wait', side: (sideInTravel * c.travelSign) as 1 | -1, dirX: 0, dirZ: 0, towardCar, urgency }
         }
       }
       continue
@@ -212,26 +227,31 @@ export function evaluateRollingCarYield(
       const reqPlus = Math.min(needPlus, 18)
       const reqMinus = Math.min(needMinus, 18)
 
-      let side: 1 | -1
-      if (sameCar && (prevSide === 1 || prevSide === -1)) {
-        const curClear = prevSide > 0 ? clearPlus : clearMinus
-        const altClear = prevSide > 0 ? clearMinus : clearPlus
-        side = curClear < 6 && altClear >= 12 ? (prevSide > 0 ? -1 : 1) : prevSide
+      // Map stored vehicle-fixed `prevSide` into the current travel frame (`±rx, ±rz`) so shifting
+      // between forward and reverse keeps the walker stepping away on the same world-space side.
+      const prevTravelSide: 1 | -1 | undefined =
+        sameCar && (prevSide === 1 || prevSide === -1) ? ((prevSide * c.travelSign) as 1 | -1) : undefined
+
+      let sideInTravel: 1 | -1
+      if (prevTravelSide !== undefined) {
+        const curClear = prevTravelSide > 0 ? clearPlus : clearMinus
+        const altClear = prevTravelSide > 0 ? clearMinus : clearPlus
+        sideInTravel = curClear < 6 && altClear >= 12 ? (prevTravelSide > 0 ? -1 : 1) : prevTravelSide
       } else if (clearPlus < reqPlus && clearMinus >= reqMinus) {
-        side = -1
+        sideInTravel = -1
       } else if (clearMinus < reqMinus && clearPlus >= reqPlus) {
-        side = 1
+        sideInTravel = 1
       } else if (absAcross >= 3.5) {
-        side = across >= 0 ? 1 : -1
+        sideInTravel = across >= 0 ? 1 : -1
       } else {
         const latWant = wantVx * rx + wantVz * rz
-        if (Math.abs(latWant) > 1.5) side = latWant >= 0 ? 1 : -1
-        else side = across >= 0 ? 1 : -1
+        if (Math.abs(latWant) > 1.5) sideInTravel = latWant >= 0 ? 1 : -1
+        else sideInTravel = across >= 0 ? 1 : -1
       }
 
-      const chosenClear = side > 0 ? clearPlus : clearMinus
-      let dirX = rx * side
-      let dirZ = rz * side
+      const chosenClear = sideInTravel > 0 ? clearPlus : clearMinus
+      let dirX = rx * sideInTravel
+      let dirZ = rz * sideInTravel
       if (chosenClear < 6 && bumperDist > -2) {
         // Both lateral sides are tight (e.g. a recessed doorway): back away along car travel instead of pressing into a wall.
         dirX = dirX * 0.35 + c.mx
@@ -249,15 +269,15 @@ export function evaluateRollingCarYield(
       const score = 1000 + urgency * 100 - Math.max(0, bumperDist)
       if (score > bestScore) {
         bestScore = score
-        best = { carId: c.id, action: 'step', side, dirX, dirZ, towardCar, urgency }
+        best = { carId: c.id, action: 'step', side: (sideInTravel * c.travelSign) as 1 | -1, dirX, dirZ, towardCar, urgency }
       }
       continue
     }
 
     const waitMaxAcross = corridorHalfW + ROLL_YIELD_WAIT_BAND + (sameCar ? 6 : 0)
     if (absAcross < waitMaxAcross && along >= -c.hl - 4) {
-      const sideOfCar: 1 | -1 = across >= 0 ? 1 : -1
-      const towardCorridor = -sideOfCar * (wantVx * rx + wantVz * rz)
+      const sideInTravel: 1 | -1 = across >= 0 ? 1 : -1
+      const towardCorridor = -sideInTravel * (wantVx * rx + wantVz * rz)
       const shouldWait = wasStepping
         ? (absAcross < stepExitHalfW + 4 && bumperDist <= baseAhead + aheadPad)
         : (sameCar && prevAction === 'wait')
@@ -268,7 +288,7 @@ export function evaluateRollingCarYield(
         const score = 100 + urgency * 50 - absAcross
         if (score > bestScore) {
           bestScore = score
-          best = { carId: c.id, action: 'wait', side: sideOfCar, dirX: 0, dirZ: 0, towardCar, urgency }
+          best = { carId: c.id, action: 'wait', side: (sideInTravel * c.travelSign) as 1 | -1, dirX: 0, dirZ: 0, towardCar, urgency }
         }
       }
     }

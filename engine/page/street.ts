@@ -2248,6 +2248,8 @@ export function street(o: {
     [0.7071, 0.7071], [-0.7071, 0.7071], [0.7071, -0.7071], [-0.7071, -0.7071],
   ]
   const YIELD_PROBE_DISTS = [6, 12, 18, 24] as const
+  /** Route-return pull rate (1/s) used when estimating a walker's desired velocity toward their sidewalk route. */
+  const YIELD_ROUTE_PULL_PER_S = 3.2
   const probeYieldClearance = (sx: number, sy: number, sz: number, rx: number, rz: number, sign: 1 | -1): number => {
     let clear = 0
     for (let i = 0; i < YIELD_PROBE_DISTS.length; i++) {
@@ -2944,8 +2946,8 @@ export function street(o: {
         if (!panicRole && effDown <= 0.3 && lod === 1 && rollingCars.length > 0) {
           const nomRouteVx = !ev.frozen && ev.walking > 0.05 ? hx * ev.speed : 0
           const nomRouteVz = !ev.frozen && ev.walking > 0.05 ? hz * ev.speed : 0
-          const wantVx = nomRouteVx + (nomX - st!.x) * 3.2
-          const wantVz = nomRouteVz + (nomZ - st!.z) * 3.2
+          const wantVx = nomRouteVx + (nomX - st!.x) * YIELD_ROUTE_PULL_PER_S
+          const wantVz = nomRouteVz + (nomZ - st!.z) * YIELD_ROUTE_PULL_PER_S
           carYield = evaluateRollingCarYield(
             st!.x, st!.y, st!.z, wantVx, wantVz, PED_RVO_RADIUS, rollingCars,
             st!.yieldCarId, st!.yieldSide, st!.yieldAction,
@@ -3120,12 +3122,13 @@ export function street(o: {
         }
 
         let movedSpeed = ev.speed
+        const prevMode = st!.mode
         st!.mode = mode
         if (wasmRvo && rvoIndices.length < maxRvoPeds) {
           rvoSlot = rvoIndices.length
           rvoIndices.push(preps.length)
         } else if (!wasmRvo) {
-          // Graceful non-WASM fallback: smooth kinematic integration for panic/rain, existing `held` smoothing for normal walk.
+          // Graceful non-WASM fallback: smooth kinematic integration for panic/rain/yield, existing `held` smoothing for normal walk.
           if (mode !== 'walk') {
             if (dt > 1e-4) {
               const prevX = st!.x, prevZ = st!.z
@@ -3146,6 +3149,10 @@ export function street(o: {
           } else if (dt <= 1e-4 && !stale) {
             x = st!.x; z = st!.z; y = st!.y
           } else if (lod === 1) {
+            // Preserve kinematic yield displacement when returning to normal walk so non-WASM walkers glide back instead of jumping.
+            if (prevMode === 'yield' && !stale) {
+              held.set(seed, { x: st!.x - x, z: st!.z - z, at: seconds })
+            }
             let a = held.get(seed)
             if (want || hdx || hdz || rtdx || rtdz || a) {
               if (!a) held.set(seed, a = { x: 0, z: 0, at: seconds })
