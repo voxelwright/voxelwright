@@ -97,6 +97,14 @@ function read(): Local | null {
 export const LOCAL: Local | null = read()
 /** Set on the assembled public game by deploy/assemble.mjs. A URL cannot opt out of it. */
 export const PUBLIC_RELEASE = typeof document !== 'undefined' && document.documentElement?.dataset?.publicRelease !== undefined
+
+/** The public realm ignores server entry points and developer controls in shared links. */
+export function realmQuery(search = location.search): URLSearchParams {
+  const query = new URLSearchParams(search)
+  if (PUBLIC_RELEASE) for (const key of ['shared', 'realm', 'boards', 'debug', 'status', 'headless', 'scenario']) query.delete(key)
+  return query
+}
+
 /** What this page may do: the local realm's rules, or everything. */
 const realmRules = LOCAL?.rules ?? OPEN
 export const RULES: Rules = PUBLIC_RELEASE ? { ...realmRules, lobbies: false } : realmRules

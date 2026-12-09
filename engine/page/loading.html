@@ -123,11 +123,11 @@
   if (!KINDS[kind]) kind = PODIUM ? 'podium' : POSTCARDS ? 'postcards' : 'fog'
   const which = () => (!PICTURES ? null : told !== undefined ? told : ['at', 'look', 'fov', 'roll'].some((k) => asked.has(k)) ? null : innerHeight > innerWidth ? 'upright' : 'wide')
 
-  let reached = 0, share = 0, since = performance.now(), finishing = 0, over = false, shadersSkipped = false
+  let reached = 0, share = 0, since = performance.now(), finishing = 0, over = false, failed = false, shadersSkipped = false
   const skipCallbacks = []
   /** The reel's next turn, its film, its cards (each with its image, whether it has come, and its pans), the card on top, the layers' order, and how far the bar shows. */
   let ticking = 0, film = null, slides = null, onTop = -1, layer = 0, reach = 0
-  const syncSkip = () => { skipRow.hidden = html.hasAttribute('data-public-release') || !(reached === SHADERS_STAGE && !finishing && !shadersSkipped && !over && !root.classList.contains('failed')) }
+  const syncSkip = () => { skipRow.hidden = html.hasAttribute('data-public-release') || !(reached === SHADERS_STAGE && !finishing && !shadersSkipped && !over && !failed) }
   const say = () => {
     const now = Math.min(reached, STAGES.length - 1)
     card.textContent = STAGES[now][1]
@@ -232,7 +232,7 @@
     // (Without motion, a step's cross-fade goes on from the fog as it was shown, laid again for the new size.)
     if (changed && was) { was = new Uint8ClampedArray(field.data.length); fog(shownV, 0, 1, was); wasV = shownV; stepAt = performance.now() }
     // Failed: the view, clear, under the page's words (again as the window changes, and when the picture comes).
-    if (root.classList.contains('failed')) { field.data.fill(0); paint(1, 1, 1) }
+    if (failed) { field.data.fill(0); paint(1, 1, 1) }
     else render(performance.now(), false)
   }
 
@@ -326,7 +326,7 @@
    * fades from if it comes during this one.
    */
   let was = null, wasV = 0, stillV = 0, stepAt = 0, shownData = null, shownV = 0
-  const frame = (now) => { if (!over && !root.classList.contains('failed') && render(now, true)) requestAnimationFrame(frame) }
+  const frame = (now) => { if (!over && !failed && render(now, true)) requestAnimationFrame(frame) }
   /** One frame drawn: `advance` for the frame loop, which moves it on in time; false for one drawn again where it is (the canvas laid out anew). Whether to go on. */
   const render = (now, advance) => {
     const dt = advance ? Math.min(0.1, (now - (last || now)) / 1000) : 0, t = now / 1000
@@ -422,7 +422,7 @@
   /** A card asked for and decoded. Each asks for the one after it once it is on top, so the cards never take the link from the page's own bytes more than one at a time. */
   const fetchCard = (i) => {
     const c = slides?.[i]
-    if (!c || c.img) return
+    if (failed || !c || c.img) return
     c.img = new Image()
     c.img.alt = ''
     c.img.fetchPriority = i ? 'low' : 'high'
@@ -440,7 +440,7 @@
   /** The next card that has come dissolves in over the one on top; the one under it goes once covered. (Waits, the card on top still panning, while it has not come.) */
   const next = () => {
     clearTimeout(ticking)
-    if (over || !slides || root.classList.contains('failed')) return
+    if (over || failed || !slides) return
     let i = -1
     for (let k = 1; k <= slides.length && i < 0; k++) { const j = (onTop + k + slides.length) % slides.length; if (j !== onTop && slides[j].ready) i = j }
     if (i < 0) { ticking = setTimeout(next, 500); return }
@@ -457,6 +457,7 @@
   const cards = (list) => { slides = list.map((c) => ({ ...c, img: null, ready: false })); onTop = -1; fetchCard(0) }
   /** The podium's stills, each a slow push in. */
   const stills = () => {
+    if (over || failed) return
     if (film) { film.pause(); film.remove(); film = null }
     const set = PODIUM[framing()] ?? PODIUM.wide
     cards(set.stills.map((file) => ({ file, size: set.size, pan: { wide: [[0.5, 0.5, 1], [0.5, 0.5, 1.07]] } })))
@@ -465,19 +466,19 @@
   let poster = null, filmDelay = 0, filmPending = null
   const startFilm = () => {
     clearTimeout(filmDelay); filmDelay = 0
-    if (over || !film || !filmPending || slides) return
+    if (over || failed || !film || !filmPending || slides) return
     const src = filmPending
     filmPending = null
     film.src = src
     // (Refused, as on a phone saving its battery: the stills. A play cut short by a new source is no refusal.)
-    film.play()?.catch((e) => { if (!over && film && e?.name !== 'AbortError') stills() })
+    film.play()?.catch((e) => { if (film && e?.name !== 'AbortError') stills() })
   }
   const podium = () => {
     const set = PODIUM[framing()] ?? PODIUM.wide
     if (poster) poster.src = set.poster
     else {
       poster = reel.appendChild(Object.assign(new Image(), { alt: '', className: 'fill', fetchPriority: 'high', src: set.poster }))
-      poster.decode().then(() => { if (!over) poster.animate([{ opacity: 0 }, { opacity: 1 }], { duration: still ? 0 : 600, easing: 'ease-out', fill: 'forwards' }) }, () => {})
+      poster.decode().then(() => { if (!over && !failed) poster.animate([{ opacity: 0 }, { opacity: 1 }], { duration: still ? 0 : 600, easing: 'ease-out', fill: 'forwards' }) }, () => {})
     }
     if (still || thrifty || slides) { if (!slides) stills(); return }
     if (!film) {
@@ -496,7 +497,7 @@
   /** Laid again for a window that turns: the podium's other film or stills, the card on top's pan. */
   let turned = framing()
   const reframe = () => {
-    if (over) return
+    if (over || failed) return
     const now = framing()
     if (kind === 'podium' && !slides && now !== turned) podium()
     else if (slides?.[onTop]) pan(slides[onTop])
@@ -524,12 +525,12 @@
   slow.querySelector('button').addEventListener('click', () => location.reload())
   const STALL_MS = Number(asked.get('stall')) || 20_000
   const stalled = setInterval(() => {
-    if (over || finishing || root.classList.contains('failed')) { clearInterval(stalled); slow.hidden = true; return }
+    if (over || finishing || failed) { clearInterval(stalled); slow.hidden = true; return }
     mark()
     if (slow.hidden && performance.now() - since > STALL_MS) slow.hidden = false
   }, 1000)
   const triggerSkip = () => {
-    if (shadersSkipped || finishing || over) return
+    if (shadersSkipped || finishing || over || failed) return
     shadersSkipped = true
     syncSkip()
     const cbs = skipCallbacks.splice(0)
@@ -541,20 +542,26 @@
   }
   skipBtn.addEventListener('click', triggerSkip)
   globalThis.villageLoading = {
-    step(stage) { const i = STAGES.findIndex(([s]) => s === stage); if (i >= 0 && i + 1 > reached && !finishing) { reached = i + 1; share = 0; since = performance.now(); say(); slow.hidden = true; mark(); if (filmPending) startFilm() } },
-    progress(part) { if (reached <= VIEW_STAGE && Number.isFinite(part) && part >= 0 && Math.min(1, part) > share) { share = Math.min(1, part); since = performance.now(); slow.hidden = true; mark() } },
+    step(stage) {
+      if (over || failed || finishing) return
+      const i = STAGES.findIndex(([s]) => s === stage)
+      if (i < 0 || i + 1 <= reached) return
+      reached = i + 1; share = 0; since = performance.now(); say(); slow.hidden = true; mark()
+      if (filmPending) startFilm()
+    },
+    progress(part) { if (!over && !failed && reached <= VIEW_STAGE && Number.isFinite(part) && part >= 0 && Math.min(1, part) > share) { share = Math.min(1, part); since = performance.now(); slow.hidden = true; mark() } },
     shaderProgress(done, total) {
-      if (over || finishing || shadersSkipped || root.classList.contains('failed')) return
+      if (over || finishing || shadersSkipped || failed) return
       if (reached < SHADERS_STAGE) { reached = SHADERS_STAGE; share = 0; since = performance.now(); say(); if (filmPending) startFilm() }
       const part = total > 0 ? Math.max(0, Math.min(1, done / total)) : 1
       if (part > share) share = part
       since = performance.now(); slow.hidden = true; mark(); syncSkip()
     },
     onSkipShaders(cb) { if (typeof cb !== 'function') return; if (shadersSkipped) { try { cb() } catch {}; return } skipCallbacks.push(cb) },
-    view(eye) { if (over) return; told = eye; if (kind === 'fog') size() },
+    view(eye) { if (over || failed) return; told = eye; if (kind === 'fog') size() },
     // The place is ready: from now every touch and key is the page's, while the last of the fog clears over it.
     done() {
-      if (finishing || over) return
+      if (finishing || over || failed) return
       finishing = performance.now(); reached = STAGES.length; say(); slow.hidden = true; root.classList.add('done'); free()
       // A reel dissolves into the live picture under it, and goes.
       if (kind !== 'fog') { mark(); root.classList.add('out'); if (document.hidden) remove(); else setTimeout(remove, still ? 350 : 950); return }
@@ -565,12 +572,14 @@
     },
     // The view it would have opened on, clear and dimmed, under the page's own words.
     fail() {
-      if (over) return
+      if (over || failed) return
+      failed = true
       free()
       // (The site's notices read this, #81: nothing else is shown over why the realm did not open.)
       document.documentElement.dataset.failed = '1'
       root.classList.add('failed'); root.removeAttribute('aria-valuenow'); root.setAttribute('aria-valuetext', 'Could not open'); syncSkip()
       // (A reel stops where it is.)
+      clearTimeout(filmDelay); filmPending = null
       if (kind !== 'fog') { clearTimeout(ticking); film?.pause(); for (const x of reel.getAnimations({ subtree: true })) x.pause(); return }
       size()
     },

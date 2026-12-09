@@ -1,5 +1,5 @@
 // Run as a classic inline script so even browsers that cannot load the game can read the card.
-function startRealm(entry, preloads) {
+function startRealm(preloads) {
   var root = document.documentElement
   var inApp = /\b(?:Twitter(?:Android)?|XApp|X\/\d|Reddit(?:App)?|Discord(?:App)?|Instagram|FBAN|FBAV)|;\s*wv\)/i.test(navigator.userAgent)
   var gpu = navigator.gpu
@@ -26,18 +26,20 @@ function startRealm(entry, preloads) {
       } catch (_) { manual() }
     })
     card.querySelector('.retry').addEventListener('click', function () { location.reload() })
-    if (!supported) return
-
-    var script = document.createElement('script')
-    script.type = 'module'
-    script.src = entry
-    script.addEventListener('error', function () {
-      if (window.villageLoading) window.villageLoading.fail()
-      root.setAttribute('data-launch', 'load-error')
-      card.querySelector('h2').focus()
-    })
-    document.body.appendChild(script)
   })
+}
+
+// Dynamic import rejects for network, parse, linkage and evaluation failures.
+async function loadRealm(entry) {
+  const root = document.documentElement
+  if (root.getAttribute('data-launch') !== 'ready') return
+  try {
+    await import(entry)
+  } catch {
+    window.villageLoading?.fail()
+    root.setAttribute('data-launch', 'load-error')
+    document.getElementById('public-fallback-title').focus()
+  }
 }
 
 const LOGO = '<img class="world-logo" src="/logo.png" width="869" height="136" alt="voxels.world">'
@@ -79,9 +81,11 @@ export function withPublicLaunch(html) {
   const main = /<script type="module" src="([^"]+)"><\/script>/.exec(html)
   if (!main) throw new Error('public launch: realm page has no module entry')
   const preloads = []
-  const page = html.replace(main[0], CARD)
+  const entry = JSON.stringify(main[1]).replace(/</g, '\\u003c')
+  const module = `<script type="module">(${loadRealm.toString()})(${entry})</script>`
+  const page = html.replace(main[0], () => `${CARD}\n${module}`)
     .replace(/<div class="card"><h1>[^<]+<\/h1>/, `<div class="card"><h1>${LOGO}</h1>`)
     .replace(/<link rel="(?:modulepreload|preload)" [^>]+>/g, (link) => { preloads.push(link); return '' })
-  const script = `(${startRealm.toString()})(${JSON.stringify(main[1])}, ${JSON.stringify(preloads.join('')).replace(/</g, '\\u003c')})`
+  const script = `(${startRealm.toString()})(${JSON.stringify(preloads.join('')).replace(/</g, '\\u003c')})`
   return page.replace('</head>', () => `${STYLE}\n<script>${script}</script>\n</head>`)
 }

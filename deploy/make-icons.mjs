@@ -29,7 +29,7 @@ for (const [name, size, globeSize] of [
 
 // A narrow blue edge keeps the globe readable on light and dark tabs at 16–32 px.
 run(globe, '-resize', '28x28', '-gravity', 'center', '-background', 'none', '-extent', '32x32',
-  '-unsharp', '0x0.65+0.85+0.025', '(', '+clone', '-channel', 'A', '-morphology', 'Dilate', 'Diamond:1',
+  '(', '+clone', '-channel', 'A', '-morphology', 'Dilate', 'Diamond:1',
   '+channel', '-fill', '#82a3bc', '-colorize', '100', ')', '+swap', '-composite', '-strip', join(icons, 'favicon.png'))
 
 const scratch = mkdtempSync(join(tmpdir(), 'voxels-brand-'))

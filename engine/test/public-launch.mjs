@@ -1,6 +1,9 @@
 // Public runtime policy and recovery. No renderer or GPU is required.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import vm from 'node:vm'
+import { decodePng } from '../sf/corridor-shots.mjs'
 
 const browser = new EventTarget()
 globalThis.addEventListener = browser.addEventListener.bind(browser)
@@ -35,10 +38,11 @@ globalThis.document = {
 }
 
 const { boardsHere, planesHere } = await import('../page/boards-gate.ts')
-const { MASTER, RULES } = await import('../page/local.ts')
+const { MASTER, RULES, realmQuery } = await import('../page/local.ts')
 const { resolveLobbyJoin } = await import('../page/main/boot.ts')
 const { attachDeviceLoss } = await import('../page/main/fail-card.ts')
 const { initRacingBoot } = await import('../page/main/racing-boot.ts')
+const { making } = await import('../page/making.ts')
 const { save } = await import('../page/save.ts')
 const { openGpu, WebGpuUnavailable } = await import('../probe/gpu.ts')
 
@@ -65,6 +69,29 @@ test('public rooftop board overrides leave the Easter egg planes active', () => 
     assert.equal(boardsHere(query), false)
     assert.equal(planesHere(query), true)
   }
+})
+
+test('public shared-world links keep the solo realm and never start director polling', () => {
+  const original = location.search
+  const fetch = globalThis.fetch
+  const setInterval = globalThis.setInterval
+  let requests = 0
+  let polling = 0
+  try {
+    globalThis.fetch = async () => { requests++; return { ok: false } }
+    globalThis.setInterval = () => { polling++; return 0 }
+    for (const key of ['shared', 'realm']) {
+      location.search = `?${key}=fixture&hour=17&boards=edit`
+      assert.equal(realmQuery().toString(), 'hour=17')
+      making({ panel: () => new Element() })
+    }
+  } finally {
+    location.search = original
+    globalThis.fetch = fetch
+    globalThis.setInterval = setInterval
+  }
+  assert.equal(requests, 0)
+  assert.equal(polling, 0)
 })
 
 test('a blocked storage getter still allows progress for the visit', () => {
@@ -120,4 +147,50 @@ test('loss while cached stops drawing and shows one reload card when the page re
   assert.equal(button.focused, true)
   button.dispatchEvent(new Event('click'))
   assert.equal(reloads, 1)
+})
+
+test('failed loader cancels the scheduled film and ignores late boot stages', () => {
+  const html = readFileSync(new URL('../page/loading.html', import.meta.url), 'utf8')
+  const program = /<script>([\s\S]*?)<\/script>/.exec(html)[1]
+    .replace('/*podium*/null', '{"wide":{"film":"fixture.mp4","poster":"fixture.webp","size":[1200,630]}}')
+  const tasks = new Map()
+  const attrs = new Map()
+  const reel = {
+    append() {}, appendChild: (image) => image, getAnimations: () => [], setAttribute() {},
+  }
+  const classes = new Set()
+  const el = {
+    classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name), contains: (name) => classes.has(name) },
+    style: {}, dataset: {},
+    setAttribute: (name, value) => attrs.set(name, value), removeAttribute: (name) => attrs.delete(name),
+    addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [],
+    insertBefore: () => reel, querySelector: () => el,
+  }
+  const film = { addEventListener() {}, setAttribute() {}, pause() {}, play() {} }
+  const document = { ...el, documentElement: { ...el, hasAttribute: () => false }, getElementById: () => el, createElement: () => film }
+  const ctx = {
+    document, navigator: {}, location: { search: '' }, performance, URLSearchParams,
+    innerWidth: 1200, innerHeight: 630, matchMedia: () => ({ matches: false }),
+    Image: class { decode() { return new Promise(() => {}) } },
+    addEventListener() {}, removeEventListener() {}, setInterval() {},
+    setTimeout(fn, delay) { tasks.set(delay, fn); return delay },
+    clearTimeout(delay) { tasks.delete(delay) },
+  }
+  vm.runInNewContext(program, ctx)
+  assert.equal(tasks.has(800), true)
+  ctx.villageLoading.fail()
+  assert.equal(tasks.has(800), false)
+  ctx.villageLoading.step('gpu')
+  ctx.villageLoading.progress(1)
+  ctx.villageLoading.done()
+  assert.equal(film.src, undefined)
+  assert.equal(attrs.get('aria-valuetext'), 'Could not open')
+})
+
+test('favicon edge contains no fully saturated sharpening speckles', () => {
+  const { rgb } = decodePng(readFileSync(new URL('../../deploy/icons/favicon.png', import.meta.url)))
+  for (let at = 0; at < rgb.length; at += 3) {
+    const [r, g, b] = rgb.subarray(at, at + 3)
+    assert.ok(Math.max(r, g, b) < 255 || Math.min(r, g, b) > 8, `pixel ${at / 3} is clipped to a saturated color`)
+  }
 })

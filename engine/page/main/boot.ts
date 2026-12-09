@@ -935,6 +935,7 @@ export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootSh
   const lobby = await resolveLobbyJoin({ query: deps.query, over: deps.over, controls: deps.controls })
   const { gpu, innerInit } = await openGpuAndCore()
   deps.onGpuReady?.(gpu)
+  if (deps.isLost()) throw new Error('WebGPU device lost during startup')
   loading.step('gpu')
   const worldBoot = await bootWorldAndConfig({
     gpu,

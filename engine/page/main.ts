@@ -21,7 +21,7 @@ import { input } from './input.ts'
 import type { InteriorSystem } from './interiors.ts'
 import { loading } from './loading.ts'
 import { behind } from './main/behind-loader.ts'
-import { LOCAL, PUBLIC_RELEASE } from './local.ts'
+import { LOCAL, PUBLIC_RELEASE, realmQuery } from './local.ts'
 import { createAtmosphere } from './main/atmosphere.ts'
 import { bootEngineShell } from './main/boot.ts'
 import { createCameraAndEntry } from './main/camera.ts'
@@ -61,8 +61,7 @@ declare global {
   var VW_LANDING: boolean | undefined
 }
 
-const query = new URLSearchParams(location.search)
-if (PUBLIC_RELEASE) for (const key of ['boards', 'debug', 'status', 'headless', 'scenario']) query.delete(key)
+const query = realmQuery()
 const canvas = document.querySelector('canvas')!
 const laid = { w: canvas.clientWidth, h: canvas.clientHeight }
 let onCanvasResize: ((w: number, h: number) => void) | null = null

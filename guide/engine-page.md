@@ -355,9 +355,9 @@ Chrome's counters for the same build (`stress-memory.mjs --guard`) put the JS he
 
 ## When it cannot open, or the GPU is lost
 
-The assembled public realm checks for WebGPU and recognizable social in-app browsers before requesting the game. The fallback suggests opening the link in a WebGPU-capable browser and offers **Copy link**. If clipboard access is blocked, it selects the address for manual copying. If the game files fail to load, the page offers **Try again**. [The deploy guide](/deploy#assembly) describes the static check and its metadata.
+The assembled public realm checks for WebGPU and recognizable social in-app browsers before requesting the game. The fallback suggests opening the link in a WebGPU-capable browser and offers **Copy link**. If clipboard access is blocked, it selects the address for manual copying. If a game module fails to download or run, the page offers **Try again**. Public links always open the solo realm. The shared-world address options are available in development builds. [The deploy guide](/deploy#assembly) describes the static check and its metadata.
 
-Once the engine starts, `loading.fail()` dims the opening view and releases the loader's focus and input guard. `main/fail-card.ts` opens a modal dialog over the page with a focused reload button. A missing WebGPU adapter or failed device request also offers instructions for trying another browser.
+Once the engine starts, `loading.fail()` dims the opening view, cancels pending loader media, and releases the loader's focus and input guard. `main/fail-card.ts` opens a modal dialog over the page with a focused reload button. A missing WebGPU adapter or failed device request also offers instructions for trying another browser.
 
 On backgrounding, the frame loop skips drawing. On return it resets its timing and worker watchdog and reconfigures the canvas for a surviving device. If the browser loses the device, the frame loop stops and the recovery dialog gives the player a way to reload. If the loss happens after `pagehide`, the dialog appears when the cached page returns. Showing the dialog silences the game and releases pointer lock.
 

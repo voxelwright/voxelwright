@@ -135,6 +135,8 @@ test('assemble separates the personal site from the public realm', (t) => {
   const csp = all.match(/^ {2}Content-Security-Policy: (.+)$/m)[1]
   const gate = /<script>(\(function startRealm[\s\S]*?)<\/script>/.exec(index)?.[1]
   assert.ok(gate && csp.includes(sha(gate)), 'the compatibility gate is allowed by its hash')
+  const entry = /<script type="module">(\(async function loadRealm[\s\S]*?)<\/script>/.exec(index)?.[1]
+  assert.ok(entry && csp.includes(sha(entry)), 'the guarded module import is allowed by its hash')
   assert.ok(csp.includes(sha(loader)), 'the loader script is allowed by its hash')
   assert.ok(csp.includes(sha('{"to":"https://zahynailo.dev/blog/"}')), 'hashes are of the published bytes, after the blog links move')
   const scriptSrc = csp.split('; ').find((d) => d.startsWith('script-src '))
