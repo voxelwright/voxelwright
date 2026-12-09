@@ -183,6 +183,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   assert.match(LIT_INSTANCED_SHADER_WGSL, /@location\(9\) @interpolate\(flat\) lamps: vec2f/, 'the car\'s lamps reach the fragment stage flat')
   assert.doesNotMatch(LIT_WGSL, /var<storage/, 'the source view still draws one car from its uniform')
   assert.match(view, /HUSK_UPLOAD_CHUNK = 1 << 20/, 'a geometry chunk is at most 1 MB')
+  assert.match(view, /HUSK_COPY_PIXELS = 1 << 20/, 'a texture copy is at most 4 MB of texels: a 2K mip is four bands (10 ms in one copy on an integrated GPU)')
   assert.match(view, /const order = \[\.\.\.uploads\]\.sort\(\(a, b\) => b\.level - a\.level\)/, 'the coarsest level uploads first')
 
   assert.equal(typeof huskCar.planHuskLevels, 'function', 'the street plans a level for every car of the model')

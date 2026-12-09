@@ -209,13 +209,15 @@ export interface HuskSlices {
 }
 /** Bytes of geometry a frame may upload, and the level order: the coarsest first, so every car is a mesh as soon as it can be. */
 export const HUSK_UPLOAD_CHUNK = 1 << 20
+/** Texels of a texture one frame copies (4 MB): a 2K mip goes in four bands. */
+export const HUSK_COPY_PIXELS = 1 << 20
 
 interface TexJob {
   label: string; bytes: Uint8Array; fmt: GPUTextureFormat; w: number; h: number; mips: number; tex: GPUTexture
   /** The first mip of the view that level 2 and below sample from (mip 2: 512 px), until the whole chain is in. */
   lowBase: number
   state: 'idle' | 'decoding' | 'copying' | 'done'
-  queue: { level: number; bitmap: ImageBitmap }[]
+  queue: { level: number; bitmap: ImageBitmap; y?: number }[]
   low: boolean; full: boolean
   sets: Set<HuskTextureSet>; slot: 'colour' | 'normal' | 'mask'
   left: number
@@ -322,13 +324,20 @@ export function createHuskGpu(device: GPUDevice) {
       job.state = 'copying'
     } catch (e) { job.error = e instanceof Error ? e.message : String(e) }
   }
-  /** One mip of a texture to the GPU; its views are made as the 512 px mips and then the whole chain are in. */
+  /**
+   * A slice of a texture to the GPU: a mip level, or at most `HUSK_COPY_PIXELS` of its rows (a 2K mip is one
+   * copy of 10 ms on an integrated GPU, which holds the page's thread). Its views are made as the 512 px mips and
+   * then the whole chain are in.
+   */
   function copyOne(job: TexJob) {
-    const m = job.queue.shift()!
+    const m = job.queue[0]
     const w = Math.max(1, job.w >> m.level), h = Math.max(1, job.h >> m.level)
-    device.queue.copyExternalImageToTexture({ source: m.bitmap }, { texture: job.tex, mipLevel: m.level }, [w, h])
+    const y = m.y ?? 0, rows = Math.min(h - y, Math.max(1, Math.floor(HUSK_COPY_PIXELS / w)))
+    device.queue.copyExternalImageToTexture({ source: m.bitmap, origin: [0, y] }, { texture: job.tex, mipLevel: m.level, origin: [0, y] }, [w, rows])
+    job.left -= w * rows * 4
+    if (y + rows < h) { m.y = y + rows; return }
+    job.queue.shift()
     m.bitmap.close()
-    job.left -= w * h * 4
     const show = (view: GPUTextureView) => { for (const set of job.sets) { set[job.slot] = view; set.version++ } }
     if (m.level === job.lowBase && job.lowBase > 0) { show(job.tex.createView({ baseMipLevel: job.lowBase })); job.low = true }
     if (m.level === 0) { show(job.tex.createView()); job.low = job.full = true; job.state = 'done'; job.left = 0 }
@@ -362,7 +371,7 @@ export function createHuskGpu(device: GPUDevice) {
       if (!j) {
         const bytes = section(name), { w, h } = pngSize(bytes)
         const mips = Math.floor(Math.log2(Math.max(w, h))) + 1
-        const tex = device.createTexture({ label: `husk-${slot}-${name}`, size: [w, h], format: fmt, mipLevelCount: mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+        const tex = device.createTexture({ label: `husk-${slot}-${name}`, size: [w, h], format: fmt, mipLevelCount: mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
         textures.push(tex)
         j = { label: name, bytes, fmt, w, h, mips, tex, lowBase: Math.min(2, mips - 1), state: 'idle', queue: [], low: false, full: false, sets: new Set(), slot, left: Math.round(w * h * 4 * 4 / 3), error: null }
         jobs.set(`${slot}:${name}`, j)
