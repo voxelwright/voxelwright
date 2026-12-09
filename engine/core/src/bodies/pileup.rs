@@ -44,7 +44,7 @@ fn into(a: &Body, b: &Body) -> f32 {
 
 /// How far the live collision hulls on the road of two cars are into each other (falling back to `long` and `wide`
 /// half-extents when a body has no hull): uses each car's current `hull_bounds()` so legitimate physical nose/rear
-/// crush (`against_hull`, #1141) is not mistaken for interpenetration while any real clipping still fails the bounds.
+/// crush from car-vs-car impacts (#1141) is not mistaken for interpenetration while real clipping still fails.
 fn outlines(a: &Body, b: &Body, long: f32, wide: f32) -> f32 {
     let box_of = |body: &Body| -> (V, f32, f32) {
         if let Some((lo, hi)) = body.live.as_ref().and_then(|l| l.hull_bounds()) {

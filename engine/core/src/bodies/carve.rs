@@ -251,7 +251,7 @@ fn after_crop(body: &mut Body, lo: [usize; 3], old_com: V, old_hull: Option<supe
         }
         live.carved_wheels |= gone;
         live.detached_wheels |= gone;
-        for saved in &mut live.detached_panel_cells {
+        for (p_idx, saved) in live.detached_panel_cells.iter_mut().enumerate() {
             if saved.is_empty() {
                 continue;
             }
@@ -267,6 +267,9 @@ fn after_crop(body: &mut Body, lo: [usize; 3], old_com: V, old_hull: Option<supe
                 }
                 false
             });
+            if saved.is_empty() {
+                live.carved_panels |= 1u8 << p_idx;
+            }
         }
     }
     sync_hull_after_carve(body);

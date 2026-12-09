@@ -354,6 +354,8 @@ pub struct Live {
     pub wheel_health: [f32; 4],
     /// Breakaway body panels detached (`0..5` bits: `0=frontBumper, 1=rearBumper, 2=hood, 3=trunk, 4=doorL, 5=doorR`, #584).
     pub detached_panels: u8,
+    /// Breakaway panels permanently gone because a subsequent carve cropped away their mounting cells (#1141).
+    pub(super) carved_panels: u8,
     /// Remaining structural integrity of each breakaway body panel (`1.0` intact, `0.0` detached, #584).
     pub panel_health: [f32; 6],
     /// Coarse 10 cm cells cleared from the parent chassis when each breakaway panel detached, kept for `repair()` (#1141).
@@ -382,7 +384,7 @@ impl Live {
             boost_ask: false, boost_fuel: 1.0, boost_on: false, boost_cd: 0.0, air_time: 0.0, overturned: 0.0,
             wetness: 0.0, surface_grip: 0.0, surf_base: 1.0, wheelbase: 28.0, road_grade: 0.0, road_cross: 0.0, hull: None, given: [0.0; 3],
             detached_wheels: 0, carved_wheels: 0, wheel_health: [1.0; 4],
-            detached_panels: 0, panel_health: [1.0; 6],
+            detached_panels: 0, carved_panels: 0, panel_health: [1.0; 6],
             detached_panel_cells: std::array::from_fn(|_| Vec::new()),
             elec_stall: 0.0,
             keep: false, wrecked: false,
@@ -2243,7 +2245,7 @@ impl Bodies {
                 let live = b.live.as_mut().unwrap();
                 live.detached_wheels = live.carved_wheels;
                 live.wheel_health = [1.0; 4];
-                live.detached_panels = 0;
+                live.detached_panels = live.carved_panels;
                 live.panel_health = [1.0; 6];
                 live.elec_stall = 0.0;
                 live.hurt = false;
@@ -2449,8 +2451,9 @@ impl Bodies {
                     }
                 }
             }
-            // Clear detached breakaway panel cells from the parent's 10 cm coarse grid so detached panels leave no
-            // phantom residual collision hull or points on the chassis, while saving them for `repair()` (#1141).
+            // Clear detached breakaway panel cells (plus any small disconnected slivers stranded by the panel cutout)
+            // from the parent's 10 cm coarse grid so detached panels leave no phantom residual collision hull or
+            // points on the chassis, while saving them for `repair()` (#1141).
             let mut parent_born = None;
             if let Some(panel_idx) = part.panel {
                 const MIN_CHASSIS_CELLS: usize = 16;
@@ -2458,6 +2461,63 @@ impl Bodies {
                     for &(c, _) in &cleared {
                         let idx = src.at(c[0], c[1], c[2]);
                         src.cells[idx] = 0;
+                    }
+                    // Prune any disconnected non-largest components stranded by clearing the panel box so the
+                    // parent chassis stays one connected component and its hull shrinks cleanly.
+                    let [sx, sy, sz] = src.size;
+                    let total = src.cells.len();
+                    let stride_y = sx * sz;
+                    let mut comp = vec![0u32; total];
+                    let mut queue: Vec<usize> = Vec::new();
+                    let mut comp_id = 0u32;
+                    let mut best_id = 0u32;
+                    let mut best_len = 0usize;
+                    for start in 0..total {
+                        if src.cells[start] == 0 || comp[start] != 0 {
+                            continue;
+                        }
+                        comp_id += 1;
+                        comp[start] = comp_id;
+                        queue.clear();
+                        queue.push(start);
+                        let mut head = 0usize;
+                        while head < queue.len() {
+                            let cur = queue[head];
+                            head += 1;
+                            let x = cur % sx;
+                            let rem = cur / sx;
+                            let z = rem % sz;
+                            let y = rem / sz;
+                            let mut visit = |ni: usize| {
+                                if src.cells[ni] != 0 && comp[ni] == 0 {
+                                    comp[ni] = comp_id;
+                                    queue.push(ni);
+                                }
+                            };
+                            if x > 0 { visit(cur - 1); }
+                            if x + 1 < sx { visit(cur + 1); }
+                            if z > 0 { visit(cur - sx); }
+                            if z + 1 < sz { visit(cur + sx); }
+                            if y > 0 { visit(cur - stride_y); }
+                            if y + 1 < sy { visit(cur + stride_y); }
+                        }
+                        if queue.len() > best_len {
+                            best_len = queue.len();
+                            best_id = comp_id;
+                        }
+                    }
+                    if comp_id > 1 && best_len >= MIN_CHASSIS_CELLS {
+                        for idx in 0..total {
+                            if comp[idx] != 0 && comp[idx] != best_id {
+                                let k = src.cells[idx];
+                                src.cells[idx] = 0;
+                                let x = idx % sx;
+                                let rem = idx / sx;
+                                let z = rem % sz;
+                                let y = rem / sz;
+                                cleared.push(([x, y, z], k));
+                            }
+                        }
                     }
                     if let Some(live) = src.live.as_mut() {
                         let slot = (panel_idx as usize).min(5);
@@ -8116,9 +8176,16 @@ mod handling_307_tests {
         let id = car(&mut bodies, low);
         run(&mut bodies, 1.0, id, [0.0; 3]);
 
-        let (size, front, count_before) = {
+        let (size, front, count_before, com_before, pos_before, hi_before) = {
             let b = the(&bodies, id);
-            (b.size, b.live.as_ref().unwrap().front, b.count)
+            (
+                b.size,
+                b.live.as_ref().unwrap().front,
+                b.count,
+                b.com,
+                b.pos,
+                b.live.as_ref().unwrap().hull_bounds().unwrap().1,
+            )
         };
         let (lo, hi) = panel_local_box(size, front, 0);
         let panel_non_glass_before = {
@@ -8150,18 +8217,21 @@ mod handling_307_tests {
             speed: 140.0,
             push: 28_000.0,
         });
-        let panel_part = parts.iter().find(|p| p.panel == Some(0)).expect("frontBumper must detach");
+        assert!(parts.iter().any(|p| p.panel == Some(0)), "frontBumper must detach");
 
         bodies.out.clear();
-        let _panel_body_id = bodies.spawn_detached_part(id, panel_part).expect("spawn detached frontBumper");
+        for part in &parts {
+            if part.panel.is_some() {
+                bodies.spawn_detached_part(id, part).expect("spawn detached panel");
+            }
+        }
 
-        // Detached panel cells must be cleared from the parent's 10 cm coarse grid and parent BORN emitted.
+        // Detached panel cells (and any stranded slivers) must be cleared from the parent's 10 cm coarse grid,
+        // COM and world pos stay invariant, hull/points shrink, and parent BORN is emitted.
         let parent_after = the(&bodies, id);
-        assert_eq!(
-            parent_after.count,
-            count_before - panel_non_glass_before,
-            "parent cell count must drop by exact detached panel cells"
-        );
+        assert!(parent_after.count <= count_before - panel_non_glass_before);
+        assert_eq!(parent_after.com, com_before, "panel detach must not shift parent COM");
+        assert_eq!(parent_after.pos, pos_before, "panel detach must not jump parent pos");
         let mut remaining_in_panel = 0usize;
         for y in lo[1]..hi[1] {
             for z in lo[2]..hi[2] {
@@ -8174,6 +8244,39 @@ mod handling_307_tests {
             }
         }
         assert_eq!(remaining_in_panel, 0, "detached frontBumper cells must be cleared in parent coarse grid");
+        // Verify single connected component remains (zero stranded slivers).
+        let mut visited = vec![false; parent_after.cells.len()];
+        let first_solid = parent_after.cells.iter().position(|&k| k != 0).unwrap();
+        let mut q = vec![first_solid];
+        visited[first_solid] = true;
+        let [sx, sy, sz] = parent_after.size;
+        let stride_y = sx * sz;
+        let mut head = 0;
+        while head < q.len() {
+            let cur = q[head];
+            head += 1;
+            let x = cur % sx;
+            let rem = cur / sx;
+            let z = rem % sz;
+            let y = rem / sz;
+            let mut push = |ni: usize| {
+                if parent_after.cells[ni] != 0 && !visited[ni] {
+                    visited[ni] = true;
+                    q.push(ni);
+                }
+            };
+            if x > 0 { push(cur - 1); }
+            if x + 1 < sx { push(cur + 1); }
+            if z > 0 { push(cur - sx); }
+            if z + 1 < sz { push(cur + sx); }
+            if y > 0 { push(cur - stride_y); }
+            if y + 1 < sy { push(cur + stride_y); }
+        }
+        assert_eq!(q.len(), parent_after.count, "parent chassis must remain a single connected component after panel detach");
+        let (_, hi_after) = parent_after.live.as_ref().unwrap().hull_bounds().unwrap();
+        assert!(hi_after[0] < hi_before[0] - 0.5, "parent front hull must shrink after front panel detach: {hi_before:?} -> {hi_after:?}");
+        let max_pt_x = parent_after.points.iter().map(|p| p[0]).fold(f32::MIN, f32::max);
+        assert!(max_pt_x <= hi_after[0] + 1e-4, "parent collision points must not protrude past shrunk front hull");
         let saw_parent_born = records(&bodies.out, BORN).iter().any(|r| r[0] == id);
         assert!(saw_parent_born, "detaching a panel must emit BORN for the updated parent chassis");
 
