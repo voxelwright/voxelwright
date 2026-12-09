@@ -37,6 +37,16 @@ export interface SkyControls {
   readonly aerialGain: number
   /** Lower bound on `atmoHaze` fed to `skyLut.update`. Default `0.65`. */
   readonly atmoHazeFloor: number
+  /** Per-channel multiplier on the sky LUT's sea-level Rayleigh scattering (the sky's hue). Default `[1, 1, 1]`. */
+  readonly rayleighScale: readonly [number, number, number]
+  /** Horizon band desaturation baked into the Sky-View LUT (0 = physical, 1 = band fully at its channel mean). Default `0`. */
+  readonly horizonWhiten: number
+  /** Minimum volumetric cloud coverage on a clear day with some cloud (0 = leave the weather's own coverage). Default `0`. */
+  readonly clearCloudCover: number
+  /** 0..1: how far fog keeps to a low bank (1 = clear sky, clouds and air above it, bank ceiling ~45 m). Default `0`. */
+  readonly fogLowLying: number
+  /** 0..1: how far reflections (split reflections, hero env probe) see the sky with its channels lifted toward the brightest, so a cobalt sky does not tint paint. Default `0`. */
+  readonly reflectedSkyWhiten: number
 }
 
 /** Baseline defaults matching pre-#1042 behaviour identically. */
@@ -46,11 +56,76 @@ export const DEFAULT_SKY_CONTROLS: SkyControls = Object.freeze({
   skyShGain: 1.0,
   aerialGain: 1.0,
   atmoHazeFloor: DEFAULT_ATMO_HAZE_FLOOR,
+  rayleighScale: Object.freeze([1, 1, 1]) as readonly [number, number, number],
+  horizonWhiten: 0,
+  clearCloudCover: 0,
+  fogLowLying: 0,
+  reflectedSkyWhiten: 0,
 })
 
-/** Default sky controls for a visual style. Under #1042, `'c'` keeps today's exact values (no hue tuning yet). */
+/** Style C day sky (#1051): deep cobalt zenith, lighter horizon band that stays off white. Values tuned against artbook W-01/C-02. */
+export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
+  visibleSkyGain: 0.8,
+  reflectedSkyGain: 1.0,
+  skyShGain: 1.0,
+  aerialGain: 1.0,
+  atmoHazeFloor: 0.15,
+  rayleighScale: Object.freeze([0.1, 0.45, 1.4]) as readonly [number, number, number],
+  horizonWhiten: 0.4,
+  clearCloudCover: 0.48,
+  fogLowLying: 1,
+  reflectedSkyWhiten: 0.25,
+})
+
+/** Default sky controls for a visual style: `'c'` takes the Style C day sky, anything else today's values. */
 export function defaultSkyControls(style: VisualStyle = STYLE): SkyControls {
-  return style === 'c' ? DEFAULT_SKY_CONTROLS : DEFAULT_SKY_CONTROLS
+  return style === 'c' ? STYLE_C_SKY_CONTROLS : DEFAULT_SKY_CONTROLS
+}
+
+/** Sun heights (`rawSun.y`) between which Style C's day sky fades in: none at `lo` (golden hour, C-04's sun is 0.106 high), all of it from `hi` (16:00 is 0.45). Live for sweeps through `engine.style.fadeRange`. */
+export const skyFadeRange = { lo: 0.1, hi: 0.35 }
+
+/** How much of the Style C day sky a sun this high (`rawSun.y`) keeps: 0 at or below `lo`, 1 at or above `hi`, smooth between. */
+export function skyDayFade(sunY: number): number {
+  const t = Math.max(0, Math.min(1, (sunY - skyFadeRange.lo) / Math.max(1e-6, skyFadeRange.hi - skyFadeRange.lo)))
+  return t * t * (3 - 2 * t)
+}
+
+/** How much of the fog is a real bank (0 below 0.1, 1 from 0.4): only a bank is kept low (`fogLowLying`); golden hour's thin haze stays haze (#1051). */
+export function fogBank(fogLvl: number): number {
+  const t = Math.max(0, Math.min(1, (fogLvl - 0.1) / 0.3))
+  return t * t * (3 - 2 * t)
+}
+
+/** Mutable twin of `SkyControls` for the per-frame day fade (zero allocation). */
+export type MutableSkyControls = { -readonly [K in keyof SkyControls]: SkyControls[K] extends readonly [number, number, number] ? [number, number, number] : SkyControls[K] }
+
+/** Scratch for `fadeSkyControls`. */
+export function makeSkyControlsScratch(): MutableSkyControls {
+  return { ...DEFAULT_SKY_CONTROLS, rayleighScale: [1, 1, 1] }
+}
+
+/**
+ * Style C's sky is a clear-day sky. Fades the hue and haze controls from today's values (`k` = 0) to `controls` (`k` = 1),
+ * so a low sun (golden hour, C-04) keeps its warm lavender sky instead of the cobalt one. `fogLowLying` and the gains the
+ * style does not change stay as set: the low fog bank must hold at dawn. At `k` = 1, or with default controls, the result
+ * equals `controls` bit for bit.
+ */
+export function fadeSkyControls(controls: SkyControls, k: number, out: MutableSkyControls): MutableSkyControls {
+  const d = DEFAULT_SKY_CONTROLS
+  const f = k >= 1 ? 1 : k <= 0 ? 0 : k
+  const mix = (a: number, b: number): number => (f === 1 ? b : a + (b - a) * f)
+  out.visibleSkyGain = mix(d.visibleSkyGain, controls.visibleSkyGain)
+  out.reflectedSkyGain = controls.reflectedSkyGain
+  out.skyShGain = controls.skyShGain
+  out.aerialGain = controls.aerialGain
+  out.atmoHazeFloor = mix(d.atmoHazeFloor, controls.atmoHazeFloor)
+  for (let i = 0; i < 3; i++) out.rayleighScale[i] = mix(d.rayleighScale[i], controls.rayleighScale[i])
+  out.horizonWhiten = mix(d.horizonWhiten, controls.horizonWhiten)
+  out.clearCloudCover = mix(d.clearCloudCover, controls.clearCloudCover)
+  out.fogLowLying = controls.fogLowLying
+  out.reflectedSkyWhiten = mix(d.reflectedSkyWhiten, controls.reflectedSkyWhiten)
+  return out
 }
 
 /** Resolved per-frame exposure and gain values derived from base `skyExposure` and `SkyControls`. */
@@ -102,6 +177,11 @@ export function setSkyControls(patch: Partial<SkyControls>): SkyControls {
     skyShGain: finiteNonNeg(patch.skyShGain, activeSkyControls.skyShGain),
     aerialGain: finiteNonNeg(patch.aerialGain, activeSkyControls.aerialGain),
     atmoHazeFloor: finiteNonNeg(patch.atmoHazeFloor, activeSkyControls.atmoHazeFloor),
+    fogLowLying: Math.min(1, finiteNonNeg(patch.fogLowLying, activeSkyControls.fogLowLying)),
+    clearCloudCover: Math.min(1, finiteNonNeg(patch.clearCloudCover, activeSkyControls.clearCloudCover)),
+    horizonWhiten: Math.min(1, finiteNonNeg(patch.horizonWhiten, activeSkyControls.horizonWhiten)),
+    reflectedSkyWhiten: Math.min(1, finiteNonNeg(patch.reflectedSkyWhiten, activeSkyControls.reflectedSkyWhiten)),
+    rayleighScale: Object.freeze([0, 1, 2].map((i) => finiteNonNeg(patch.rayleighScale?.[i], activeSkyControls.rayleighScale[i]))) as unknown as readonly [number, number, number],
   })
   return activeSkyControls
 }

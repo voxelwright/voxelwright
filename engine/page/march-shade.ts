@@ -121,6 +121,8 @@ struct ShadeExtra {
   hover: vec4u,
   // x: visibleSkyExposure, y: reflectedSkyExposure, z: skyShExposure, w: aerialExposure (#1042).
   skyExposures: vec4f,
+  // x: reflected-sky whitening (0 = off), yzw: unused (Style C, #1051).
+  skyReflect: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> g: Globals;
