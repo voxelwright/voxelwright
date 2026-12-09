@@ -407,6 +407,8 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     hs.collectAll((id, out) => { out.length = 0; out.push(...(carList[id] ?? [])); return out }, cam, 1280, 720)
     assert.equal(pRoveHit.meshDrawn, true, 'repaired car returns to mesh')
     assert.equal(hs.stats().damaged, 0)
+    hs.warm('rgba16float')
+    assert.ok(hs.stats().pipelines >= 5, 'warm() pre-compiles lit/glass/aux pipelines before first visible draw')
     hs.unload()
     assert.equal(pRoveOk.meshDrawn, false)
     assert.equal(pRoveHit.meshDrawn, false)

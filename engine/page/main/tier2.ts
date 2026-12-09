@@ -268,6 +268,9 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     // A lazy chunk of its own in the SF bundle: fetched only here.
     void import('../husk-street.ts').then(async (m) => {
       const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), { variant: huskVariant })
+      // Pre-warm husk render pipelines during Tier-2 boot (before `?huskHold=1` / gameplay) so the first visible
+      // mesh car never triggers synchronous `createRenderPipeline` stalls mid-frame (#961).
+      hs.warm(gpu.sceneFormat)
       // `huskLoad` says when loading began and when every loaded model's last level was ready (the play gate's
       // load-window check, #961). `?huskHold=1` holds the load until `engine.huskGo()`, for a quiet, warm scene.
       // `damaged` is exposed as an enumerable getter so `{ ...engine.huskLoad }` forwards it to `judgeHuskLoad`.

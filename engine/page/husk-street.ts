@@ -46,6 +46,8 @@ export interface HuskStreet extends HuskStreetPass {
   whenReady(): Promise<void>
   /** Resolves once every level of one named model is on the GPU. */
   whenModelReady(name: string): Promise<void>
+  /** Pre-warms lit, glass, and aux pipelines once at boot so first visible mesh draw never stalls synchronously mid-frame. */
+  warm(format: GPUTextureFormat): void
   prepare(input: HuskStreetInput): boolean
   record(pass: GPURenderPassEncoder): void
   recordGlass(pass: GPURenderPassEncoder): void
@@ -453,6 +455,13 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     loadModel,
     whenReady: () => Promise.all(models.map((m) => m.slice?.whenReady() ?? Promise.resolve())).then(() => undefined),
     whenModelReady: (modelName) => byName.get(modelName)?.slice?.whenReady() ?? Promise.resolve(),
+    warm(format) {
+      gpu.pipelineFor('lit', format, true)
+      gpu.pipelineFor('lit', format, false)
+      gpu.pipelineFor('glass', format, true)
+      gpu.pipelineFor('glass', format, false)
+      gpu.pipelineFor('aux', VIS_NORMAL_FORMAT, false)
+    },
     collect,
     collectAll,
     prepare,
