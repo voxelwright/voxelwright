@@ -385,7 +385,7 @@ const visitsOf = (a, from = 1) => { const at = []; for (let i = Math.max(1, from
 const shareOf = (xs, from, to, test) => { let n = 0; for (let i = from; i < to; i++) if (test(xs[i])) n++; return n / Math.max(1, to - from) }
 const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i)) return i - from; return Infinity }
 /** Milliseconds from frame `from` to frame `to` of a play. */
-const msOf = (a, from, to) => { let ms = 0; for (let i = from; i < to; i++) ms += a.gaps[i]; return ms }
+const msOf = (a, from, to) => { let ms = 0; for (let i = Math.max(0, from); i < Math.min(to, a.gaps.length); i++) ms += a.gaps[i]; return ms }
 /** The share of a play's gaps from `from` within half a refresh of their usual one: the play gate's `evenShare`. */
 const evenOf = (a, from, to = a.gaps.length, refresh = B60) => { const xs = a.gaps.slice(from, to), usual = [...xs].sort((x, y) => x - y)[xs.length >> 1]; return xs.filter((g) => Math.abs(g - usual) <= refresh / 2).length / xs.length }
 
