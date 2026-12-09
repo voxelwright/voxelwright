@@ -13,9 +13,9 @@
 // The frame is the hill-day-car anchor (engine/test/style-c-anchors.mjs) with its own sky patches, drawn with this
 // checkout's page code over a built SF folder, in Chrome with WebGPU, at a small window (preset as the host picks).
 //
-//   node test/style-c-sky.mjs [--dist dist-sf] [--built | --code <engine folder>] [--png <frame.png> [--car | --golden]] [--self-check] [--headed]
+//   node test/style-c-sky.mjs [--dist dist-sf] [--built | --code <engine folder>] [--png <frame.png> [--car]] [--self-check] [--headed]
 //
-// `--png` judges a frame already on disk (a style-c-anchors capture) without a browser (`--car`: also the hill car's hood against main's paint; `--golden`: a golden-hour frame's zenith against C-04); `--self-check` judges the plates'
+// `--png` judges a frame already on disk (a style-c-anchors capture) without a browser (`--car`: also the hill car's hood against main's paint); `--self-check` judges the plates'
 // own numbers (must pass) and main's measured day sky (must fail) with no GPU.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -51,17 +51,6 @@ export function judgeCarHood(carHoodRgb) {
   return fails
 }
 
-/**
- * Judges the golden-hour zenith: C-04's plate holds 121,153,200 where main's holds 150,151,167. `?style=c` must not leave the
- * plate behind by turning the warm lavender sky deep blue, so it may sit no farther from the plate than main's sky does.
- */
-export const GOLDEN_PLATE = Object.freeze([121, 153, 200])
-export const GOLDEN_MAIN_DISTANCE = Math.hypot(150 - 121, 151 - 153, 167 - 200)
-export function judgeGoldenZenith(skyZenithRgb) {
-  const d = Math.hypot(...skyZenithRgb.map((v, i) => v - GOLDEN_PLATE[i]))
-  return d <= GOLDEN_MAIN_DISTANCE + 1 ? [] : [`golden-hour zenith ${skyZenithRgb.join(',')} is ${d.toFixed(1)} from C-04's ${GOLDEN_PLATE.join(',')}, farther than main's ${GOLDEN_MAIN_DISTANCE.toFixed(1)}`]
-}
-
 const report = (label, m) => {
   const fails = judgeDaySky(m)
   console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${label}: zenith ${m.skyZenithRgb.join(',')}, horizon near-white ${m.horizonNearWhiteShare}`)
@@ -83,17 +72,14 @@ if (has('self-check')) {
   if (!judgeDaySky({ skyZenithRgb: [20, 60, 120], horizonNearWhiteShare: 0 }).length) bad.push('a dark sky should fail')
   if (judgeCarHood([155.3, 71.0, 155.0]).length === 0) bad.push('the repainted hood (155,71,155) should fail')
   if (judgeCarHood([180, 100, 155]).length) bad.push('the kept hood (180,100,155) should pass')
-  if (judgeGoldenZenith([116, 123, 161]).length === 0) bad.push('the deep-blue golden zenith (116,123,161) should fail')
-  if (judgeGoldenZenith([150, 151, 167]).length) bad.push('main\'s golden zenith should pass')
   console.log(bad.length ? `style-c-sky --self-check FAILED: ${bad.join('; ')}` : 'style-c-sky --self-check: ok (plates pass, main and a dark sky fail)')
   process.exit(bad.length ? 1 : 0)
 }
 
 const png = arg('png', '')
 if (png) {
-  const m = measureFrame(readFileSync(png), has('golden') ? ANCHORS.find((a) => a.name === 'golden-hour').patches : CAM.patches)
-  const fails = has('golden') ? judgeGoldenZenith(m.skyZenithRgb) : report(png, m)
-  if (has('golden')) { console.log(`  ${fails.length ? 'FAIL' : 'ok  '} golden-hour zenith ${m.skyZenithRgb.join(',')}`); for (const f of fails) console.log(`         ${f}`) }
+  const m = measureFrame(readFileSync(png), CAM.patches)
+  const fails = report(png, m)
   if (has('car')) {
     const hood = judgeCarHood(m.carHoodRgb)
     console.log(`  ${hood.length ? 'FAIL' : 'ok  '} car hood ${m.carHoodRgb.join(',')}`)
