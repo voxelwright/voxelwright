@@ -561,6 +561,14 @@ export interface FramePacer {
   readonly vsyncs: number
   /** Frames a second the lock gives on this display: `refreshHz / vsyncs` (33 for 30 at 165 Hz). */
   readonly lockedFps: number
+  /** Refreshes per drawn frame while `hold` holds drawing to fewer frames than the lock (2 for 30 on a 60 Hz display locked at 60); 0 when it does not. */
+  readonly held: number
+  /**
+   * Holds drawing to one frame every `refreshes` refreshes where that is fewer frames than the lock gives (the
+   * governor's, where the lock's rate cannot be held: res-governor.ts `lockMs`), by the same schedule; under 2, or no
+   * more than the lock's own, lets go. `interval`, `vsyncs` and `lockedFps` stay the lock's own. A change restarts the schedule.
+   */
+  hold(refreshes: number): void
   /** True when a frame is due at `nowMs` (and counts it): call once per display refresh (`requestAnimationFrame`). */
   due(nowMs: number): boolean
   /** Forget the schedule (after the tab was hidden, or the mode changed). */
@@ -583,12 +591,15 @@ export interface FramePacer {
  *     which gave the GPU half a budget and made the next frame late too;
  *   - early (more than half a period before the due time): let go by.
  * `fps` at or above the display's rate (or `0`) draws every refresh. `quality` is Quality's rate when `fps` is Performance's.
+ * `hold` draws fewer frames than that, as evenly: every `refreshes` refreshes, by the same admission (#941).
  * When the meter is told the window may have moved (`redetect`) the lock it has stays until a new refresh is agreed on,
  * and the schedule restarts, so a display being measured again never gets a half-measured lock.
  */
 export function createFramePacer(fps: number, rounding: number | 'nearest' = LOCK_ROUNDING.performance, meter: RefreshMeter = createRefreshMeter(), quality = 0): FramePacer {
   const want = fps > 0 && Number.isFinite(fps) ? fps : 0
   let seen = NaN, vsyncs = 1, interval = 0
+  // What `hold` asked for (0: nothing), and the frame drawing is paced at: the lock's, or the hold's where that is longer.
+  let asked = 0, pace = 0
   let next = -Infinity
   const fit = () => {
     const period = meter.periodMs
@@ -596,6 +607,7 @@ export function createFramePacer(fps: number, rounding: number | 'nearest' = LOC
     seen = period
     vsyncs = want > 0 ? refreshesPerFrame(1000 / period, want, rounding, quality) : 1
     interval = want > 0 ? vsyncs * period : 0
+    pace = asked > vsyncs ? asked * period : interval
   }
   fit()
   return {
@@ -605,15 +617,24 @@ export function createFramePacer(fps: number, rounding: number | 'nearest' = LOC
     get refreshHz() { return meter.hz },
     get vsyncs() { return vsyncs },
     get lockedFps() { return Math.round((10000 / meter.periodMs) / vsyncs) / 10 },
+    get held() { return asked > vsyncs ? asked : 0 },
+    hold(refreshes: number) {
+      const n = refreshes >= 2 && Number.isFinite(refreshes) ? Math.round(refreshes) : 0
+      if (n === asked) return
+      const was = pace
+      asked = n; seen = NaN
+      fit()
+      if (pace !== was) next = -Infinity
+    },
     due(nowMs: number): boolean {
       meter.sample(nowMs)
       fit()
-      if (interval === 0) return true
-      if (next === -Infinity) { next = nowMs + interval; return true }
+      if (pace === 0) return true
+      if (next === -Infinity) { next = nowMs + pace; return true }
       const period = meter.periodMs
       const late = nowMs - next
       if (late < -period * 0.5) return false
-      next = late > period * 0.75 ? nowMs + interval : next + interval + late * 0.1
+      next = late > period * 0.75 ? nowMs + pace : next + pace + late * 0.1
       return true
     },
     reset() { next = -Infinity },
