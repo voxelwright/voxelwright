@@ -2,7 +2,7 @@
 // helper with stand-ins: a drawer that serves a sheet kept on disk (test/drawn/racer.png, test/drawn/hydrant.png:
 // two sheets drawn by make-sheets.py) and a model that says the facts a picture cannot. The
 // builder is the real one (draw/build.py through uv). A wish that nothing kept answers is drawn, built and stands;
-// a car wished for stands alive, E gets on, W takes it nose first (the end its tall rear wing is not at), and V puts
+// a car wished for stands alive, F gets on, W takes it nose first (the end its tall rear wing is not at), and V puts
 // the eye where it sees the road, not inside the drawing's shell. Typed again, it stands at once from the shelf,
 // with no drawer and no model asked. With no drawer, with a drawer that fails, and with words the model says are no
 // thing to draw, the wish is made as before (by the stand-in for the maker's model), and the place is told nothing
@@ -169,9 +169,9 @@ try {
       if (out) { await walkUp(t.id); await page.waitForTimeout(1500); await page.screenshot({ path: join(out, 'car-beside.png') }) }
       await walkUp(t.id)
       await page.waitForFunction((ref) => engine.alive.near?.ref === ref, t.id, { timeout: 10_000 }).catch(() => {})
-      await page.keyboard.press('KeyE'); await page.waitForTimeout(400)
+      await page.keyboard.press('KeyF'); await page.waitForTimeout(400)
       const riding = await page.evaluate(() => engine.alive.riding?.ref ?? null)
-      check(riding === t.id, `E gets on it (riding ${riding === t.id})`)
+      check(riding === t.id, `F gets on it (riding ${riding === t.id})`)
       const from = await where()
       await page.keyboard.down('KeyW'); await page.waitForTimeout(1100)
       if (out) await page.screenshot({ path: join(out, 'car-behind.png') })
@@ -184,7 +184,7 @@ try {
       check(inside && met[0] === 0 && met[1] === 0, `V puts the eye in its seat (${inside}), and from there it sees ahead: cells of its own met straight ahead ${met[0]}, ten degrees down ${met[1]}`)
       if (out) await page.screenshot({ path: join(out, 'car-seat.png') })
       await page.keyboard.press('KeyV'); await page.waitForTimeout(200)
-      await page.keyboard.press('KeyE'); await page.waitForTimeout(300)
+      await page.keyboard.press('KeyF'); await page.waitForTimeout(300)
     }
     check((await undo({ world: server.url, journal, id: t?.id })).state === 'undone', 'the drawn car is taken out again')
 

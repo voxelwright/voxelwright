@@ -30,6 +30,7 @@
 // Nothing here is fetched until an egg starts: the pictures (eggs-pictures.ts), the videos and the Matrix's music
 // (sf/eggs/, put there by sf/build.mjs, never in git). Their sound plays because the visitor started it; a browser that
 // holds the sound back gets it muted and an Unmute key, which is that tap. The Matrix without its music is the Matrix.
+import { actions } from './actions.ts'
 import type { Input } from './input.ts'
 import type { Marcher, View } from './march.ts'
 import { OWN_HOUR } from './weather.ts'
@@ -902,7 +903,7 @@ export function eggs(page: EggsPage) {
   // once, not as one comes near: a mode put on or taken off lets go of every key held, and a walk past was a stop.
   page.controls.push({
     name: 'eggs',
-    key: (code, e) => code === 'KeyE' && !e.repeat && found.key(),
+    key: (code, e) => actions.matches('interact', code) && !e.repeat && found.key(),
     use: () => {
       if (atMoon(page.view().forward)) { shootMoon(); return true }
       if (found.aimed()) return true

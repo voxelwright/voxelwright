@@ -1,0 +1,380 @@
+// The work a car crash lays on the page's thread, moved off the crash's own frames (#958). In a traced night chase on a
+// ROG Ally a crash was eleven frames of 55 to 92 ms. Each check here counts the work done on the frames it was moved
+// from (cells written, fields built), never times.
+//
+// A crashed car's live occupancy is filled ahead of the blow: the blow's frame packed and sent the whole car
+// (`packVolumeBytes` 8.7 ms of a 92 ms frame). With the intact kinds filled a slab a frame while the car is near
+// (`HeroRenderer.warmLive`), the blow's frame sends only the box the glass left, and the texture the car then draws from
+// holds exactly the cells a whole write would have.
+//
+// A car's crash field is built on its first blow's frame, and the blows after it are gathered into one build every few
+// frames: a chase's crash lands a blow a frame, and each build (2.3 to 7.5 ms on the Ally) ran in seven of the eleven.
+//
+// A dented voxel car's faces are sorted again for its blows the same way: the first on its own frame, the rest at most
+// once in four frames, its last bent faces drawn in between (2.9 to 11.3 ms a sort on the Ally, in four of the frames).
+//
+// A hero piece's voxel faces (each row split to cells, every cell asked of the hero's coverer) are sorted a slice a
+// frame, one piece at a time, where the whole sort held one frame 5 to 12 ms on the Ally, in four of the crash's frames.
+//
+// A blow's scorch on a burning car (`HeroHeat.owe`) is laid a third of its rows a drawn frame, oldest blow first and
+// before any burn that reaches the same rows, where laying it whole on the car's exterior, sub-meshes and far skin
+// held the blow's frame 11 ms on the Ally; the char it leaves is main's to the byte.
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { test } from 'node:test'
+import { VehicleDeformation } from '../page/deform.ts'
+import * as heroMesh from '../page/hero-mesh.ts'
+import { HeroHeat, settleHeroHeat } from '../page/hero-mesh.ts'
+import { updateHeroOccupancy } from '../page/hero-vehicle.ts'
+import { GT_COUPE, outsideAir, sculptCoupeScript } from '../page/car-sculpt.ts'
+import { faces as fineFaces } from '../page/fine.ts'
+import { createHeroFaceCoverer } from '../page/hero-vehicle.ts'
+import { pieces as createPieces, sortFaces } from '../page/pieces.ts'
+import { packHeroMesh } from '../sf/hero-mesh.mjs'
+
+const { createHeroRenderer, heroOccupancyWrites } = heroMesh
+const SIZE = [40, 24, 30], [W, H, D] = SIZE, CELLS = W * H * D
+// What a frame ahead may fill: the brief's 1.5 ms a frame on the Ally, where packing a 905,000-cell patrol car took 8.7 ms.
+const AHEAD_CELLS = 131_072
+// How often one car's crash field may be built after its first blow: once in four frames, 67 ms at 60 Hz.
+const FIELD_EVERY = 4
+// What a frame may ask a hero's coverer: 25,000 cells, about half a millisecond on an M1 Pro and 1.2 on the Ally.
+const COVERED_A_FRAME = 25_000
+const at = (x, y, z) => (y * D + z) * W + x
+
+/** A box of body (kind 12) with a pane of glass (kind 11) along one side, as a car's look holds them. */
+function intactKinds() {
+  const kinds = new Uint16Array(CELLS)
+  for (let y = 4; y < 20; y++) for (let z = 3; z < 27; z++) for (let x = 2; x < 38; x++) {
+    const shell = x === 2 || x === 37 || y === 4 || y === 19 || z === 3 || z === 26
+    if (shell) kinds[at(x, y, z)] = z === 3 && y >= 12 && y < 18 && x >= 10 && x < 30 ? 11 : 12
+  }
+  return kinds
+}
+/** The intact kinds with the pane taken, and the box it was in (what `stripWindowGlass` returns). */
+function struck(kinds) {
+  const after = kinds.slice()
+  for (let y = 12; y < 18; y++) for (let x = 10; x < 30; x++) after[at(x, y, 3)] = 0
+  return { after, dirty: { low: [10, 12, 3], size: [20, 6, 1] } }
+}
+const binary = (kinds) => Uint8Array.from(kinds, (k) => (k ? 1 : 0))
+
+/** A device that keeps what each 3D texture was given, cell by cell, and counts the cells sent to each. */
+function recordingDevice() {
+  const made = [], written = new Map(), writes = new Map()
+  let cellsSent = 0
+  const device = {
+    limits: { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 },
+    lost: new Promise(() => {}),
+    pushErrorScope() {}, popErrorScope: async () => null,
+    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}), createBindGroup: () => ({}),
+    createBuffer: ({ size, label }) => ({ size, label, destroy() {} }),
+    createTexture: (desc) => {
+      const texture = { ...desc, createView: () => ({}), destroy() { texture.destroyed = true } }
+      if (desc.dimension === '3d' && desc.format === 'r8uint') { texture.cells = new Uint8Array(desc.size[0] * desc.size[1] * desc.size[2]); made.push(texture) }
+      return texture
+    },
+    createRenderPipeline: (desc) => ({ label: desc.label }),
+    createRenderPipelineAsync: async (desc) => ({ label: desc.label }),
+    queue: {
+      writeBuffer(buffer, offset, data) { written.set(buffer, new Uint32Array((data.buffer ?? data).slice(data.byteOffset ?? 0, (data.byteOffset ?? 0) + (data.byteLength ?? data.length)))) },
+      writeTexture({ texture, origin = [0, 0, 0] }, data, { bytesPerRow, rowsPerImage }, size) {
+        writes.set(texture.label, (writes.get(texture.label) ?? 0) + 1)
+        if (!texture.cells) return
+        const [w, h, d] = size, [tw, th] = texture.size
+        cellsSent += w * h * d
+        for (let z = 0; z < d; z++) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          texture.cells[((z + origin[2]) * th + y + origin[1]) * tw + x + origin[0]] = data[z * rowsPerImage * bytesPerRow + y * bytesPerRow + x]
+        }
+      },
+      onSubmittedWorkDone: () => new Promise(() => {}),
+    },
+  }
+  return { device, made, written, sent: () => cellsSent, writes: (label) => writes.get(label) ?? 0 }
+}
+/** A texture's cells in the kinds' own order (x fastest, then z, then y), to set beside `binary(kinds)`. */
+function asKinds(texture) {
+  const out = new Uint8Array(CELLS), [tw, th] = texture.size
+  for (let y = 0; y < H; y++) for (let z = 0; z < D; z++) for (let x = 0; x < W; x++) out[at(x, y, z)] = texture.cells[(z * th + y) * tw + x]
+  return out
+}
+
+async function withRenderer(run) {
+  const prev = { GPUShaderStage: globalThis.GPUShaderStage, GPUBufferUsage: globalThis.GPUBufferUsage, GPUTextureUsage: globalThis.GPUTextureUsage, GPUColorWrite: globalThis.GPUColorWrite }
+  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128 }
+  globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+  globalThis.GPUColorWrite = { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 }
+  try {
+    const rec = recordingDevice()
+    const vertices = [0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, -1, .1, 0, 0, 1, 0, 0, 0, -1, 0, .1]
+    const mesh = packHeroMesh({ vertices: Float32Array.from(vertices), tags: Uint8Array.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+      ranges: Uint32Array.from([0, 3, 0, 0]), indices: Uint16Array.from([0, 1, 2]), atlas: new Uint8Array(128 * 128 * 4) })
+    const sha = createHash('sha256').update(mesh).digest('hex')
+    const payload = mesh.buffer.slice(mesh.byteOffset, mesh.byteOffset + mesh.byteLength)
+    const renderer = await createHeroRenderer(rec.device, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload }), 'rgba16float')
+    const kinds = intactKinds()
+    const root = await renderer.loadSkin('model', 1, { descriptor: { version: 1, url: '/car.hms', sha256: sha, byteLength: mesh.byteLength }, baseline: { size: SIZE, kinds }, charts: [[0, 0, 0, 0, 1, 1]] })
+    const loaded = rec.made.length
+    const skin = renderer.forkSkin(root, 'car:1', 2)
+    const view = { vp: new Float32Array(16), eye: [0, 0, 0], sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1],
+      ambient: [.2, .2, .2, 1], tubeAnchor: [0, 0, 0], tubeLights: {}, knobs: {}, lighting: { globals: {}, sunMap: {}, localLights: {} } }
+    // `inFlight`: the frame is submitted and the GPU never says it is done, as in a page where the next frame is
+    // prepared before the last has finished; otherwise it is let go at once.
+    const frame = (live, more, inFlight = false) => {
+      const instance = { skin, worldMat: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 5, 1], ...(live ? { live } : {}), ...more }
+      const before = rec.sent()
+      const made = renderer.prepare(view, { width: 64, height: 64, format: 'rgba16float' }, { ndcJitter: [0, 0], writeVelocity: true, main: true }, [instance])
+      if (inFlight) made.submitted(); else made.discard()
+      return rec.sent() - before
+    }
+    await run({ renderer, skin, kinds, frame, rec, liveTextures: () => rec.made.slice(loaded) })
+    renderer.destroy()
+  } finally {
+    Object.assign(globalThis, prev)
+  }
+}
+
+test('a blow sends only its own box when the car was filled ahead, and the car draws exactly the cells a whole write gives', async () => {
+  await withRenderer(async ({ renderer, skin, kinds, frame, liveTextures }) => {
+    renderer.warmLive?.(skin, kinds)
+    const ahead = []
+    for (let i = 0; i < 12; i++) ahead.push(frame(undefined))
+    assert.ok(ahead.every((n) => n <= AHEAD_CELLS), `no frame ahead fills more than ${AHEAD_CELLS} cells (${ahead.join(', ')})`)
+    const { after, dirty } = struck(kinds)
+    const boxCells = dirty.size[0] * dirty.size[1] * dirty.size[2]
+    const writes = heroOccupancyWrites?.()
+    const sent = frame({ kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: kinds })
+    if (writes) assert.equal(heroOccupancyWrites().box - writes.box, 1, 'the counter a page reads says the blow wrote a box')
+    assert.ok(sent <= boxCells, `the blow's frame sends at most its box of ${boxCells} cells (sent ${sent} of the car's ${CELLS})`)
+    const live = liveTextures().filter((t) => !t.destroyed)
+    assert.equal(live.length, 1, 'the car draws from one live texture')
+    assert.deepEqual(asKinds(live[0]), binary(after), 'it holds exactly the struck kinds, as a whole write would')
+    // The next blows write their own box into the same texture, even while the frame before is still on the GPU.
+    frame({ kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: kinds }, undefined, true)
+    const again = after.slice(); again[at(20, 19, 15)] = 0
+    const next = frame({ kinds: again, size: SIZE, origin: [0, 0, 0], revision: 2, dirty: { low: [20, 19, 15], size: [1, 1, 1] } }, undefined, true)
+    assert.equal(next, 1, `a second blow, its last frame still on the GPU, sends its one cell (sent ${next})`)
+    assert.deepEqual(asKinds(liveTextures().filter((t) => !t.destroyed)[0]), binary(again))
+  })
+})
+
+test('an intact car draws as intact while it is filled ahead', async () => {
+  await withRenderer(async ({ renderer, skin, kinds, frame, rec }) => {
+    renderer.warmLive?.(skin, kinds)
+    for (let i = 0; i < 4; i++) frame(undefined)
+    // The instance's mode word (171): its first bit says the car reads live occupancy. Unset until a revision exists.
+    const words = [...rec.written.entries()].filter(([b]) => b.label === 'hero-instance-uniforms').map(([, w]) => w)
+    assert.ok(words.length > 0)
+    for (const w of words) assert.equal(w[171] & 1, 0, 'no live occupancy is read before the blow')
+  })
+})
+
+test('a blow before the car is filled, or cut from other kinds, still writes the whole struck car', async () => {
+  for (const [why, warmFrames, base] of [['the blow came first', 1, 'intact'], ['the kinds were not the ones filled', 12, 'other']]) {
+    await withRenderer(async ({ renderer, skin, kinds, frame, liveTextures }) => {
+      renderer.warmLive?.(skin, kinds)
+      for (let i = 0; i < warmFrames; i++) frame(undefined)
+      const { after, dirty } = struck(kinds)
+      frame({ kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: base === 'intact' ? kinds : kinds.slice() })
+      const live = liveTextures().filter((t) => !t.destroyed)
+      assert.equal(live.length, 1, `${why}: one live texture, the one filled ahead let go`)
+      assert.deepEqual(asKinds(live[0]), binary(after), `${why}: it holds the struck kinds`)
+    })
+  }
+})
+
+test('updateHeroOccupancy carries the blow box from the intact kinds, and only from them', () => {
+  const kinds = intactKinds(), { after, dirty } = struck(kinds)
+  const piece = () => ({ hero: { original: { kinds, size: SIZE } } })
+  const first = piece()
+  updateHeroOccupancy(first, after, SIZE, dirty, kinds)
+  assert.equal(first.hero.live.revision, 1)
+  assert.deepEqual(first.hero.live.dirty, dirty)
+  assert.equal(first.hero.live.base, kinds, 'the box is measured from the intact kinds')
+  const cropped = { ...piece(), texOffset: [1, 0, 0] }
+  updateHeroOccupancy(cropped, after, SIZE, dirty, kinds)
+  assert.equal(cropped.hero.live.base, undefined, 'a cropped look has no intact base')
+  const other = piece()
+  updateHeroOccupancy(other, after, SIZE, dirty, kinds.slice())
+  assert.equal(other.hero.live.base, undefined, 'a box measured from other kinds is not passed as from the intact ones')
+})
+
+test('a car struck on frame after frame builds its crash field on the first blow, then at most once in four frames, and ends with every blow', async () => {
+  await withRenderer(async ({ frame, rec }) => {
+    const tracker = new VehicleDeformation()
+    const body = { pos: [5, 0, 5], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: SIZE }, front: 0 }
+    const cabin = { min: [14, 8, 10], max: [26, 16, 20] }
+    const built = () => rec.writes('hero-crash-field')
+    const builds = []
+    let deform
+    for (let i = 0; i < 12; i++) {
+      deform = tracker.recordImpact(1, body, [5 + 39 - i * 0.4, 10, 5 + 15], [1, 0, 0], 120 + i, 4000, cabin)
+      const before = built()
+      frame(undefined, { deform })
+      builds.push(built() - before)
+    }
+    assert.equal(builds[0], 1, 'the first blow builds its field on its own frame')
+    const total = builds.reduce((a, b) => a + b, 0)
+    assert.ok(total <= Math.ceil(builds.length / FIELD_EVERY), `twelve blows on twelve frames build at most ${Math.ceil(builds.length / FIELD_EVERY)} fields (built ${total}: ${builds.join('')})`)
+    // The blows since the last build are not lost: the field is built again from them within four frames, then rests.
+    const after = []
+    for (let i = 0; i < FIELD_EVERY + 2; i++) { const before = built(); frame(undefined, { deform }); after.push(built() - before) }
+    assert.equal(after.slice(0, FIELD_EVERY).reduce((a, b) => a + b, 0), 1, `the last blows are built within ${FIELD_EVERY} frames (${after.join('')})`)
+    assert.equal(after.slice(FIELD_EVERY).reduce((a, b) => a + b, 0), 0, 'and nothing is built once the field holds every blow')
+  })
+})
+
+test('a voxel car dented on frame after frame sorts its bent faces on the first blow, then at most once in four frames, never drawing them unbent', async () => {
+  const prev = { GPUShaderStage: globalThis.GPUShaderStage, GPUBufferUsage: globalThis.GPUBufferUsage, GPUTextureUsage: globalThis.GPUTextureUsage }
+  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+  globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+  try {
+    const bent = []
+    const device = {
+      limits: { minUniformBufferOffsetAlignment: 256 },
+      createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+      createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}), createBindGroup: () => ({}),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createBuffer: (desc) => ({ label: desc.label, size: desc.size, bytes: new Uint8Array(desc.size), destroy() {} }),
+      createRenderPipeline: () => ({}), createRenderPipelineAsync: async () => ({}),
+      queue: {
+        writeBuffer(buf, offset, data) {
+          if (buf.label !== 'piece faces') return
+          buf.bytes.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), offset)
+          bent.push(buf)
+        },
+        writeTexture() {}, onSubmittedWorkDone: () => Promise.resolve(),
+      },
+    }
+    const march = { looks: {}, globals: {}, sun: { all: {} }, localLights: { buffer: {} }, tubeLights: { buffer: {} }, knobs: { buffer: {} }, panes: () => ({}) }
+    const ps = await createPieces(device, 'rgba16float', march)
+    // A car's side: rows eight cells long along x, solid paint.
+    const rows = 4000, faces = new Uint32Array(rows * 2)
+    for (let i = 0; i < rows; i++) { faces[i * 2] = ((i % 20) * 8) | ((i / 20 | 0) % 40 << 10) | ((i / 800 | 0) << 20); faces[i * 2 + 1] = 8 | (12 << 16) }
+    const born = { faces, low: [0, 0, 0], size: [160, 40, 5], com: [0, 0, 0] }
+    const car = ps.add(born)
+    const to = { size: [640, 360], format: 'rgba16float' }, cam = { eye: [0, 5, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+    const frame = () => { const before = bent.length; ps.prepare(to, cam, [0, 1, 0]); return bent.length - before }
+    frame()
+    // Its damage, as deform.ts keeps it: a blow a frame on its side.
+    const tracker = new VehicleDeformation(), body = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [160, 40, 40] }, front: 0 }
+    let state
+    const sorts = [], drawn = []
+    for (let i = 0; i < 12; i++) {
+      state = tracker.recordImpact(1, body, [60 + i * 2, 20, 0], [0, 0, 1], 60, 2000)
+      car.deform = state
+      sorts.push(frame())
+      drawn.push(ps.faces)
+    }
+    assert.equal(sorts[0], 1, 'the first dent is sorted on its own frame')
+    const total = sorts.reduce((a, b) => a + b, 0)
+    assert.ok(total <= Math.ceil(sorts.length / FIELD_EVERY), `twelve blows on twelve frames sort at most ${Math.ceil(sorts.length / FIELD_EVERY)} times (sorted ${total}: ${sorts.join('')})`)
+    assert.ok(drawn.every((n) => n > rows), `every frame draws bent faces, split where dented, never the ${rows} unbent rows (${drawn.join(', ')})`)
+    const after = []
+    for (let i = 0; i < FIELD_EVERY + 2; i++) after.push(frame())
+    assert.equal(after.slice(0, FIELD_EVERY).reduce((a, b) => a + b, 0), 1, `the last blows are sorted within ${FIELD_EVERY} frames (${after.join('')})`)
+    assert.equal(after.slice(FIELD_EVERY).reduce((a, b) => a + b, 0), 0, 'and nothing is sorted once the faces hold every blow')
+    const want = sortFaces(born, state, [])
+    const got = new Uint32Array(bent.at(-1).bytes.buffer, 0, want.count * 6)
+    assert.equal(ps.faces, want.count, 'the faces drawn are the last blow\'s')
+    assert.deepEqual([...got], [...want.sorted], 'word for word')
+  } finally {
+    Object.assign(globalThis, prev)
+  }
+})
+
+test('a hero piece\'s voxel faces are sorted a slice a frame, the same words in the end, and a second car of its model shares them', async () => {
+  const prev = { GPUShaderStage: globalThis.GPUShaderStage, GPUBufferUsage: globalThis.GPUBufferUsage, GPUTextureUsage: globalThis.GPUTextureUsage }
+  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+  globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+  try {
+    const written = []
+    const device = {
+      limits: { minUniformBufferOffsetAlignment: 256 },
+      createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+      createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}), createBindGroup: () => ({}),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createBuffer: (desc) => ({ label: desc.label, size: desc.size, bytes: new Uint8Array(desc.size), destroy() {} }),
+      createRenderPipeline: () => ({}), createRenderPipelineAsync: async () => ({}),
+      queue: {
+        writeBuffer(buf, offset, data) { if (buf.label !== 'piece faces') return; buf.bytes.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), offset); written.push(buf) },
+        writeTexture() {}, onSubmittedWorkDone: () => Promise.resolve(),
+      },
+    }
+    const march = { looks: {}, globals: {}, sun: { all: {} }, localLights: { buffer: {} }, tubeLights: { buffer: {} }, knobs: { buffer: {} }, panes: () => ({}) }
+    const ps = await createPieces(device, 'rgba16float', march)
+    // The coupe at 2.5 cm, worn as a hero: its coverer asks `mechanical` once a cell, which counts the cells asked.
+    const car = sculptCoupeScript({ ...GT_COUPE, per: 4 }), kinds = car.cells, size = car.size
+    let asked = 0
+    const original = { kinds, size, exteriorAir: outsideAir(kinds, size), cabinSill: 20, mechanical: () => { asked++; return false } }
+    const heroOf = () => ({ skin: {}, front: 0, planes: [], original })
+    const born = { faces: fineFaces(kinds, size), low: [0, 0, 0], size, com: [0, 0, 0] }
+    const want = sortFaces(born, undefined, [], undefined, createHeroFaceCoverer({ born, hero: heroOf() }))
+    const total = asked
+    asked = 0
+    const to = { size: [640, 360], format: 'rgba16float' }, cam = { eye: [0, 5, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+    const frame = () => { asked = 0; ps.prepare(to, cam, [0, 1, 0]); return asked }
+    const piece = ps.add(born)
+    piece.hero = heroOf()
+    const perFrame = []
+    for (let i = 0; i < 60 && ps.faces === 0; i++) perFrame.push(frame())
+    assert.equal(ps.faces, want.count, `the piece draws its sorted faces in the end (${ps.faces} of ${want.count})`)
+    assert.ok(Math.max(...perFrame) <= COVERED_A_FRAME, `no frame asks the coverer of more than ${COVERED_A_FRAME} cells (asked ${perFrame.join(', ')} of ${total})`)
+    const got = new Uint32Array(written.at(-1).bytes.buffer, 0, want.count * 6)
+    assert.deepEqual([...got], [...want.sorted], 'word for word what one sort makes')
+    // A second car of the model, worn the same way: it takes the first's faces, sorting nothing.
+    const twin = ps.add({ ...born })
+    twin.hero = heroOf()
+    const writes = written.length
+    const twinAsked = frame() + frame()
+    assert.equal(twinAsked, 0, 'the second car asks the coverer nothing')
+    assert.equal(written.length, writes, 'and writes no voxel faces of its own')
+    assert.equal(ps.faces, 2 * want.count, 'both draw them')
+    // Three pieces of other faces wait their turn, one sort at a time: the last draws once all their slices are done,
+    // a frame for each slice of each and one to begin each, and never later (#958: the wait is bounded by the work).
+    const units = (f) => { let n = 0; for (let i = 0; i < f.length / 2; i++) n += 1 + ((f[i * 2 + 1] & 255) || 1); return n }
+    const queued = [0, 1, 2].map(() => { const p = ps.add({ ...born, faces: born.faces.slice() }); p.hero = heroOf(); return p })
+    const bound = queued.reduce((sum, p) => sum + Math.ceil(units(p.born.faces) / COVERED_A_FRAME) + 2, 0)
+    let frames = 0
+    while (frames < 200 && ps.faces < 5 * want.count) { frame(); frames++ }
+    assert.equal(ps.faces, 5 * want.count, 'all five draw their faces in the end')
+    assert.ok(frames <= bound, `three queued pieces all draw within ${bound} frames (took ${frames})`)
+    console.log(`  three queued hero pieces of ${units(born.faces)} units each: all drawn in ${frames} frames`)
+  } finally {
+    Object.assign(globalThis, prev)
+  }
+})
+
+// What main made of three blows' scorch (frames 1, 2 and 5) on a car's volume, cold and with its engine burning a slab
+// a frame (main at 285cf648, `HeroHeat.deposit` on the blow then `burn` each frame, as living.ts and puffs.ts called
+// them), so no code of this change makes what it is held to.
+const SCORCH = { cold: '94f930af1b679315', burning: '2a4b864e2c299692' }
+test('a blow\'s scorch is laid a third of its rows a frame, whole on the third, and chars every cell as main did, burning or not', () => {
+  const size = [96, 40, 220], fire = [48, 24, 176], sigma = 220 * 0.18
+  const blows = { 1: [[30, 20, 40], 12, 0.3], 2: [[60, 12, 190], 12, 0.4], 5: [[50, 30, 100], 12, 0.25] }
+  const hash = (b) => createHash('sha256').update(b).digest('hex').slice(0, 16)
+  for (const burning of [false, true]) {
+    const heat = new HeroHeat(size)
+    for (let f = 0; f < 30; f++) {
+      const blow = blows[f]
+      if (blow) heat.owe(blow[0], blow[1], 0.06, blow[2])
+      settleHeroHeat()
+      if (burning) heat.burn(fire, sigma, 1 / 60, 0.9)
+    }
+    assert.equal(hash(heat.values), SCORCH[burning ? 'burning' : 'cold'], `${burning ? 'burning' : 'cold'}: the char main's whole deposits leave`)
+  }
+  // One blow: its frame lays at most a third of the rows it reaches, the third frame leaves what a whole deposit does.
+  const owed = new HeroHeat(size), whole = new HeroHeat(size)
+  whole.deposit([30, 20, 40], 12, 0.06, 0.3)
+  owed.owe([30, 20, 40], 12, 0.06, 0.3)
+  assert.ok(owed.revision > 0, 'a field owed a blow counts as changed from the blow (a repair forks it again)')
+  const rows = []
+  for (let f = 0; f < 3; f++) { owed.takeDirty(); settleHeroHeat(); const d = owed.takeDirty(); rows.push(d ? d.size[1] : 0) }
+  const reach = Math.min(size[1], Math.ceil(20 + 12 * 3.5)) - Math.max(0, Math.floor(20 - 12 * 3.5))
+  assert.ok(Math.max(...rows) <= Math.ceil(reach / 3), `no frame lays more than a third of the ${reach} rows it reaches (laid ${rows.join(', ')})`)
+  assert.equal(Buffer.compare(Buffer.from(owed.values), Buffer.from(whole.values)), 0, 'whole on the third frame drawn after the blow')
+})

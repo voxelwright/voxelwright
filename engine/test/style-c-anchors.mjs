@@ -1,0 +1,993 @@
+// Style C fixed anchor-camera capture tool and image patch measurer (#1041, tracker #1039).
+// Captures 7 fixed San Francisco anchor cameras at full resolution on a chosen Graphics preset (default Ultra,
+// overriding integrated-GPU auto-min the way test/play-gate.mjs does), measures sky/horizon/hood/saturation patches
+// from each PNG, supports --repeat N fresh sessions to report run-to-run spread (#1016), and optionally stitches
+// side-by-side comparisons against Style C artbook reference plates (--plates DIR).
+//
+//   node engine/test/style-c-anchors.mjs [--prefs ultra|min|med|high|auto] [--profile desktop-ultrawide|desktop|phone]
+//       [--query "style=c"] [--only hill-day-car,skyline-day] [--out DIR] [--label NAME]
+//       [--repeat 3] [--plates DIR] [--dist DIR | --url URL] [--built] [--code DIR] [--headed]
+//       [--settle-frames 32] [--sky JSON] [--sweep JSON-ARRAY [--sweep-frames 120] [--sweep-save]] [--self-check]
+//
+// A visual QA tool, not a pass/fail suite check (registered in test/changed.mjs OUTSIDE_RUNNERS as kind: 'tool').
+import { spawnSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { crc32, deflateSync } from 'node:zlib'
+import { arg, CHROME, has, here, launchChrome, still, turn } from './kit.mjs'
+import { decodePng } from './sf-towers.mjs'
+
+export const PROFILES = {
+  'desktop-ultrawide': { viewport: { width: 3384, height: 1289 }, deviceScaleFactor: 1 },
+  desktop: { viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 },
+  phone: { viewport: { width: 440, height: 755 }, screen: { width: 440, height: 956 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true },
+}
+const TIERS = ['min', 'med', 'high', 'ultra']
+
+/**
+ * The 7 Style C anchor cameras, each with a fixed world pose (metres, degrees clockwise from north, pitch positive up,
+ * vertical FOV degrees), time of day, weather, optional deterministic HMS1 mesh car placement, normalized patch boxes
+ * (`[x0, y0, x1, y1]` in 0..1 image fractions), and artbook reference plate filenames from `artbook.html`.
+ */
+export const ANCHORS = [
+  {
+    name: 'hill-day-car',
+    description: 'Steep SF hill street (Russian Hill, Hyde St at Lombard) at clear noon with glossy HMS1 car',
+    at: [51091.8, 86.7, 65995.0],
+    yaw: -9.6,
+    pitch: -8.5,
+    fov: 58,
+    hour: 12.5,
+    weather: { sky: 'clear', fog: 0, rain: 0 },
+    car: { model: 'suv', x: 51090.5, z: 65987.6, yawDeg: 145.0, coat: 20 << 8 },
+    patches: {
+      skyZenith: [0.38, 0.02, 0.62, 0.14],
+      horizonBand: [0.44, 0.28, 0.58, 0.36],
+      carHood: [0.500, 0.462, 0.562, 0.498],
+    },
+    plates: {
+      codes: ['W-01'],
+      primary: 'watermarked_img_17452173723799370393.jpg',
+    },
+  },
+  {
+    name: 'skyline-day',
+    description: 'Downtown skyline and Bay overview along Columbus Ave at clear day (matches before/2-day-skyline.png)',
+    at: [51920.0, 95.0, 66175.0],
+    yaw: 138.0,
+    pitch: -11.0,
+    fov: 54,
+    hour: 12.5,
+    weather: { sky: 'clear', fog: 0, rain: 0 },
+    car: null,
+    patches: {
+      skyZenith: [0.10, 0.02, 0.38, 0.14],
+      horizonBand: [0.02, 0.24, 0.24, 0.34],
+      carHood: null,
+    },
+    plates: {
+      codes: ['DR-02', 'W-01'],
+      primary: 'watermarked_img_16239427398418894137.jpg',
+      secondary: ['watermarked_img_17452173723799370393.jpg'],
+    },
+  },
+  {
+    name: 'pier-day',
+    description: 'Embarcadero waterfront pier and Bay water close-up at clear noon',
+    at: [53390.0, 10.5, 66565.0],
+    yaw: 112.0,
+    pitch: -5.0,
+    fov: 62,
+    hour: 12.5,
+    weather: { sky: 'clear', fog: 0, rain: 0 },
+    car: null,
+    patches: {
+      skyZenith: [0.35, 0.02, 0.65, 0.16],
+      horizonBand: [0.08, 0.30, 0.48, 0.40],
+      carHood: null,
+    },
+    plates: {
+      codes: ['C-02', 'DR-03'],
+      primary: 'watermarked_img_3526904867125420561.jpg',
+      secondary: ['watermarked_img_13973737451996373173.jpg'],
+    },
+  },
+  {
+    name: 'golden-hour',
+    description: 'Low warm golden-hour sun on Columbus Ave looking toward downtown skyline',
+    at: [51921.6, 28.4, 66175.7],
+    yaw: 138.0,
+    pitch: 5.0,
+    fov: 56,
+    hour: 17.55,
+    weather: { sky: 'clear', fog: 0.04, rain: 0 },
+    car: null,
+    patches: {
+      skyZenith: [0.22, 0.02, 0.48, 0.14],
+      horizonBand: [0.15, 0.24, 0.44, 0.34],
+      carHood: null,
+    },
+    plates: {
+      codes: ['C-04'],
+      primary: 'watermarked_img_14290160832251433063.jpg',
+    },
+  },
+  {
+    name: 'fog-dawn',
+    description: 'Heavy coastal fog at dawn from Golden Gate overlook',
+    at: [46231.4, 65.0, 65379.7],
+    yaw: -22.3,
+    pitch: 2.5,
+    fov: 58,
+    hour: 6.65,
+    weather: { sky: 'fog', fog: 0.78, rain: 0 },
+    car: null,
+    patches: {
+      skyZenith: [0.35, 0.02, 0.65, 0.16],
+      horizonBand: [0.10, 0.38, 0.90, 0.50],
+      carHood: null,
+    },
+    plates: {
+      codes: ['C-03'],
+      primary: 'watermarked_img_15066418159855662717.jpg',
+    },
+  },
+  {
+    name: 'night-clear-car',
+    description: 'Clear night in Chinatown street canyon (Grant Ave) with glossy HMS1 car',
+    at: [52250.5, 23.6, 66732.6],
+    yaw: 170.5,
+    pitch: -3.5,
+    fov: 62,
+    hour: 22.0,
+    weather: { sky: 'clear', fog: 0, rain: 0 },
+    car: { model: 'patrol', x: 52251.7, z: 66740.0, yawDeg: -35.0, coat: 180 << 8 },
+    patches: {
+      skyZenith: [0.47, 0.02, 0.56, 0.16],
+      horizonBand: [0.46, 0.22, 0.55, 0.34],
+      carHood: [0.495, 0.542, 0.560, 0.586],
+    },
+    plates: {
+      codes: ['W-02', 'NR-01'],
+      primary: 'watermarked_img_7087449654416962878.jpg',
+      secondary: ['watermarked_img_2443812518020292433.jpg'],
+    },
+  },
+  {
+    name: 'night-rain-car',
+    description: 'Rainy night in Financial District canyon (Market St at Sutter) with glossy HMS1 car',
+    at: [52819.8, 7.8, 67280.4],
+    yaw: 44.6,
+    pitch: -2.0,
+    fov: 62,
+    hour: 22.0,
+    weather: { sky: 'rain', fog: 0.12, rain: 1.0 },
+    car: { model: 'patrol', x: 52825.1, z: 67275.1, yawDeg: -160.0 },
+    patches: {
+      skyZenith: [0.47, 0.02, 0.52, 0.16],
+      horizonBand: [0.47, 0.22, 0.52, 0.34],
+      carHood: [0.505, 0.605, 0.570, 0.648],
+    },
+    plates: {
+      codes: ['C-01', 'NR-03'],
+      primary: 'watermarked_img_9347271934105064162.jpg',
+      secondary: ['watermarked_img_6029581207895637341.jpg'],
+    },
+  },
+]
+
+const round1 = (n) => Math.round(n * 10) / 10
+const round4 = (n) => Math.round(n * 10000) / 10000
+
+/** HSV saturation in [0, 1] for 8-bit RGB channels. */
+export function rgbSaturation(r, g, b) {
+  const hi = r >= g ? (r >= b ? r : b) : (g >= b ? g : b)
+  if (hi === 0) return 0
+  const lo = r <= g ? (r <= b ? r : b) : (g <= b ? g : b)
+  return (hi - lo) / hi
+}
+
+/** Clamps a normalized `[x0, y0, x1, y1]` box to non-empty integer pixel bounds `[px0, py0, px1, py1]`. */
+function pixelBox(w, h, box) {
+  const x0 = Math.max(0, Math.min(w - 1, Math.floor(box[0] * w)))
+  const y0 = Math.max(0, Math.min(h - 1, Math.floor(box[1] * h)))
+  const x1 = Math.max(x0 + 1, Math.min(w, Math.ceil(box[2] * w)))
+  const y1 = Math.max(y0 + 1, Math.min(h, Math.ceil(box[3] * h)))
+  return [x0, y0, x1, y1]
+}
+
+/** Luma span (0..255) a 7x7 neighbourhood may have and still count as a smooth wash rather than a cloud's edge or form. Main's washed horizon spans a median 1.4 (p90 5); a Style C cumulus patch 76-89 (p50). */
+export const HAZE_SMOOTH_RANGE = 8
+
+/** Measures sky zenith, horizon band, near-white share, car hood mean & top-5%, and whole-frame grey/vivid shares. */
+export function measureFrame(pngBuf, patches) {
+  const { w, h, data } = decodePng(pngBuf)
+  // A pixel is smooth when its 7x7 neighbourhood spans at most HAZE_SMOOTH_RANGE luma: haze is a smooth wash, a cloud has edges and form (#1051).
+  const isSmooth = (px, py) => {
+    let lo = 1e9, hi = -1
+    for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+      const xx = Math.max(0, Math.min(w - 1, px + dx)), yy = Math.max(0, Math.min(h - 1, py + dy)), i = (yy * w + xx) * 4
+      const l = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]
+      if (l < lo) lo = l
+      if (l > hi) hi = l
+    }
+    return hi - lo <= HAZE_SMOOTH_RANGE
+  }
+  const meanBox = (box, extra) => {
+    const [x0, y0, x1, y1] = pixelBox(w, h, box)
+    let sr = 0, sg = 0, sb = 0, n = 0, nearWhite = 0, haze = 0
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y * w + x) * 4
+        const r = data[i], g = data[i + 1], b = data[i + 2]
+        sr += r; sg += g; sb += b; n++
+        if (extra === 'nearWhite' && r > 235 && g > 235 && b > 235) { nearWhite++; if (isSmooth(x, y)) haze++ }
+      }
+    }
+    return { rgb: [round1(sr / n), round1(sg / n), round1(sb / n)], count: n, nearWhiteShare: round4(nearWhite / n), hazeShare: round4(haze / n), pxBox: [x0, y0, x1, y1] }
+  }
+
+  const zenith = meanBox(patches.skyZenith)
+  const horizon = meanBox(patches.horizonBand, 'nearWhite')
+
+  let carHoodRgb = null, carHoodTop5Rgb = null, carHoodPxBox = null
+  if (patches.carHood) {
+    const [x0, y0, x1, y1] = pixelBox(w, h, patches.carHood)
+    carHoodPxBox = [x0, y0, x1, y1]
+    const total = (x1 - x0) * (y1 - y0)
+    const entries = new Array(total)
+    let sr = 0, sg = 0, sb = 0, k = 0
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y * w + x) * 4
+        const r = data[i], g = data[i + 1], b = data[i + 2]
+        sr += r; sg += g; sb += b
+        entries[k++] = { luma: 0.2126 * r + 0.7152 * g + 0.0722 * b, r, g, b }
+      }
+    }
+    carHoodRgb = [round1(sr / total), round1(sg / total), round1(sb / total)]
+    entries.sort((a, b) => b.luma - a.luma)
+    const topN = Math.max(1, Math.ceil(total * 0.05))
+    let tr = 0, tg = 0, tb = 0
+    for (let j = 0; j < topN; j++) { tr += entries[j].r; tg += entries[j].g; tb += entries[j].b }
+    carHoodTop5Rgb = [round1(tr / topN), round1(tg / topN), round1(tb / topN)]
+  }
+
+  let grey = 0, vivid = 0
+  const totalPx = w * h
+  for (let i = 0; i < totalPx * 4; i += 4) {
+    const s = rgbSaturation(data[i], data[i + 1], data[i + 2])
+    if (s < 0.12) grey++
+    if (s > 0.5) vivid++
+  }
+
+  return {
+    width: w,
+    height: h,
+    skyZenithRgb: zenith.rgb,
+    horizonBandRgb: horizon.rgb,
+    horizonNearWhiteShare: horizon.nearWhiteShare,
+    horizonHazeShare: horizon.hazeShare,
+    carHoodRgb,
+    carHoodTop5Rgb,
+    greyShare: round4(grey / totalPx),
+    vividShare: round4(vivid / totalPx),
+    boxesPx: {
+      skyZenith: zenith.pxBox,
+      horizonBand: horizon.pxBox,
+      carHood: carHoodPxBox,
+    },
+  }
+}
+
+/** Pixel difference stats between two same-size PNG buffers (threshold = max per-channel delta in 0..255). */
+export function diffPngBuffers(bufA, bufB, threshold = 2) {
+  const a = decodePng(bufA), b = decodePng(bufB)
+  if (a.w !== b.w || a.h !== b.h) throw new Error(`cannot diff ${a.w}x${a.h} against ${b.w}x${b.h}`)
+  const total = a.w * a.h
+  let changed = 0, absSum = 0, maxAbs = 0
+  for (let i = 0; i < total * 4; i += 4) {
+    const dr = Math.abs(a.data[i] - b.data[i])
+    const dg = Math.abs(a.data[i + 1] - b.data[i + 1])
+    const db = Math.abs(a.data[i + 2] - b.data[i + 2])
+    const m = dr >= dg ? (dr >= db ? dr : db) : (dg >= db ? dg : db)
+    if (m > threshold) changed++
+    if (m > maxAbs) maxAbs = m
+    absSum += (dr + dg + db) / 3
+  }
+  return {
+    changedShare: round4(changed / total),
+    meanAbsDiff: round1(absSum / total),
+    maxAbsDiff: maxAbs,
+    threshold,
+  }
+}
+
+const statsOf = (vals, round = round4) => {
+  const min = Math.min(...vals), max = Math.max(...vals)
+  const mean = vals.reduce((s, v) => s + v, 0) / vals.length
+  return { mean: round(mean), min: round(min), max: round(max), spread: round(max - min) }
+}
+const rgbStatsOf = (rgbs) => {
+  if (rgbs.some((v) => !v)) return null
+  return [0, 1, 2].map((c) => statsOf(rgbs.map((v) => v[c]), round1))
+}
+
+/** Aggregates N repeat measurements and pairwise pixel diffs for one camera. */
+export function summarizeRepeats(runs, pairDiffs = []) {
+  const shares = pairDiffs.map((d) => d.changedShare)
+  return {
+    repeats: runs.length,
+    skyZenithRgb: rgbStatsOf(runs.map((r) => r.skyZenithRgb)),
+    horizonBandRgb: rgbStatsOf(runs.map((r) => r.horizonBandRgb)),
+    horizonNearWhiteShare: statsOf(runs.map((r) => r.horizonNearWhiteShare)),
+    carHoodRgb: rgbStatsOf(runs.map((r) => r.carHoodRgb)),
+    carHoodTop5Rgb: rgbStatsOf(runs.map((r) => r.carHoodTop5Rgb)),
+    greyShare: statsOf(runs.map((r) => r.greyShare)),
+    vividShare: statsOf(runs.map((r) => r.vividShare)),
+    pixelDiffBetweenRuns: pairDiffs.length ? {
+      pairs: pairDiffs,
+      changedShareMean: round4(shares.reduce((s, v) => s + v, 0) / shares.length),
+      changedShareMax: round4(Math.max(...shares)),
+    } : null,
+  }
+}
+
+/** Finds a reference plate file under `platesDir` or `platesDir/images`. */
+export function findPlateFile(platesDir, filename) {
+  if (!platesDir || !filename) return null
+  for (const candidate of [join(platesDir, filename), join(platesDir, 'images', filename)]) {
+    if (existsSync(candidate)) return candidate
+  }
+  return null
+}
+
+/** Writes `<camera>-vs-plate.png` side-by-side (left: captured frame, right: plate scaled to match height). */
+function stitchSideBySide(shotPath, platePath, outPath) {
+  const filter = '[1:v][0:v]scale2ref=w=oh*mdar:h=ih[plate][shot];[shot][plate]hstack=inputs=2'
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', shotPath, '-i', platePath, '-filter_complex', filter, outPath], { encoding: 'utf8' })
+  if (r.status !== 0) throw new Error(`ffmpeg side-by-side failed for ${shotPath} + ${platePath}: ${r.stderr}`)
+}
+
+/** Minimal pure-Node RGBA PNG encoder (used by `--self-check` for synthetic test frames). */
+export function encodePngRgba(w, h, rgba) {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0)
+    const tag = Buffer.from(type, 'ascii')
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([tag, data])) >>> 0, 0)
+    return Buffer.concat([len, tag, data, crc])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4)
+  ihdr[8] = 8; ihdr[9] = 6; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0
+  const stride = w * 4
+  const raw = Buffer.alloc((stride + 1) * h)
+  for (let y = 0; y < h; y++) {
+    raw[y * (stride + 1)] = 0
+    Buffer.from(rgba.buffer, rgba.byteOffset + y * stride, stride).copy(raw, y * (stride + 1) + 1)
+  }
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])
+}
+
+/** Validates anchor table and runs pure-Node unit tests on measurement & spread math. */
+function runSelfCheck() {
+  if (ANCHORS.length !== 7) throw new Error(`expected 7 anchors, got ${ANCHORS.length}`)
+  const seen = new Set()
+  for (const a of ANCHORS) {
+    if (seen.has(a.name)) throw new Error(`duplicate anchor name: ${a.name}`)
+    seen.add(a.name)
+    for (const [label, box] of Object.entries(a.patches)) {
+      if (box === null) continue
+      if (!Array.isArray(box) || box.length !== 4 || box[0] < 0 || box[1] < 0 || box[2] > 1 || box[3] > 1 || box[0] >= box[2] || box[1] >= box[3]) {
+        throw new Error(`invalid patch box ${a.name}.${label}: ${JSON.stringify(box)}`)
+      }
+    }
+    if (a.car && !a.patches.carHood) throw new Error(`car anchor ${a.name} must define patches.carHood`)
+    if (a.plates.primary && !/^watermarked_img_\d+\.jpg$/.test(a.plates.primary)) {
+      throw new Error(`unexpected plate filename on ${a.name}: ${a.plates.primary}`)
+    }
+  }
+  // Synthetic 100x100 PNG: top 20 rows cobalt sky (0,100,255), rows 20..40 near-white horizon (250,250,250),
+  // rows 40..80 neutral grey (128,128,128), rows 80..100 hood red (200,20,20) with 5% bright specular (255,255,255).
+  const w = 100, h = 100
+  const rgba = new Uint8Array(w * h * 4)
+  const setPx = (x, y, r, g, b) => { const i = (y * w + x) * 4; rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255 }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (y < 20) setPx(x, y, 0, 100, 255)
+    else if (y < 40) setPx(x, y, 250, 250, 250)
+    else if (y < 80) setPx(x, y, 128, 128, 128)
+    else setPx(x, y, 200, 20, 20)
+  }
+  // Brightest 5% of rows 80..100 (2000 px -> 100 px) set to pure white specular highlight.
+  for (let x = 0; x < 100; x++) setPx(x, 80, 255, 255, 255)
+  const pngA = encodePngRgba(w, h, rgba)
+  const mA = measureFrame(pngA, {
+    skyZenith: [0, 0, 1, 0.2],
+    horizonBand: [0, 0.2, 1, 0.4],
+    carHood: [0, 0.8, 1, 1.0],
+  })
+  if (mA.skyZenithRgb[0] !== 0 || mA.skyZenithRgb[2] !== 255) throw new Error(`bad zenith: ${JSON.stringify(mA.skyZenithRgb)}`)
+  if (mA.horizonNearWhiteShare !== 1) throw new Error(`expected horizonNearWhiteShare=1, got ${mA.horizonNearWhiteShare}`)
+  if (mA.carHoodTop5Rgb[0] !== 255 || mA.carHoodTop5Rgb[1] !== 255) throw new Error(`bad carHoodTop5Rgb: ${JSON.stringify(mA.carHoodTop5Rgb)}`)
+  if (Math.abs(mA.greyShare - 0.61) > 0.002) throw new Error(`expected greyShare~0.61, got ${mA.greyShare}`)
+  if (Math.abs(mA.vividShare - 0.39) > 0.002) throw new Error(`expected vividShare~0.39, got ${mA.vividShare}`)
+
+  // Haze is not cloud (#1051): a flat white wash counts as haze; the same share of near-white as lumpy cumulus on blue does not.
+  const mFlat = measureFrame(pngA, { skyZenith: [0, 0, 1, 0.2], horizonBand: [0, 0.25, 1, 0.35] })
+  if (mFlat.horizonHazeShare !== 1) throw new Error(`a flat white band should be all haze, got ${mFlat.horizonHazeShare}`)
+  const rgbaC = new Uint8Array(w * h * 4)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4
+    const cloud = y >= 20 && y < 40 && ((Math.floor(x / 10) + Math.floor(y / 5)) % 2 === 0) // white blocks with hard edges on blue
+    rgbaC[i] = cloud ? 250 : 20; rgbaC[i + 1] = cloud ? 250 : 100; rgbaC[i + 2] = cloud ? 250 : 255; rgbaC[i + 3] = 255
+  }
+  const mC = measureFrame(encodePngRgba(w, h, rgbaC), { skyZenith: [0, 0, 1, 0.2], horizonBand: [0, 0.2, 1, 0.4] })
+  if (mC.horizonNearWhiteShare < 0.4 || mC.horizonHazeShare > 0.02) throw new Error(`cumulus must count as near-white but not as haze: ${mC.horizonNearWhiteShare} / ${mC.horizonHazeShare}`)
+
+  // Second frame with 10% pixels shifted by +10 in R -> diff changedShare === 0.1.
+  const rgbaB = new Uint8Array(rgba)
+  for (let y = 40; y < 50; y++) for (let x = 0; x < 100; x++) rgbaB[(y * w + x) * 4] = 138
+  const pngB = encodePngRgba(w, h, rgbaB)
+  const d = diffPngBuffers(pngA, pngB, 2)
+  if (d.changedShare !== 0.1) throw new Error(`expected changedShare=0.1, got ${d.changedShare}`)
+  const mB = measureFrame(pngB, { skyZenith: [0, 0, 1, 0.2], horizonBand: [0, 0.2, 1, 0.4], carHood: [0, 0.8, 1, 1.0] })
+  const sum = summarizeRepeats([mA, mB], [d])
+  if (sum.repeats !== 2 || sum.pixelDiffBetweenRuns.changedShareMax !== 0.1) throw new Error(`bad summary: ${JSON.stringify(sum)}`)
+  console.log(`style-c-anchors --self-check: ok (${ANCHORS.length} anchors validated, patch & spread math verified)`)
+}
+
+function formatRgb(rgb) {
+  return rgb ? `${rgb[0].toFixed(0)},${rgb[1].toFixed(0)},${rgb[2].toFixed(0)}` : 'n/a'
+}
+
+async function runCli() {
+  if (has('self-check')) { runSelfCheck(); process.exit(0) }
+
+  const profileName = arg('profile', 'desktop-ultrawide')
+  const prefs = arg('prefs', 'ultra')
+  const repeat = Number(arg('repeat', '1'))
+  const settleFrames = Math.max(8, Number(arg('settle-frames', '20')))
+  const verbose = has('verbose')
+  const vlog = (...a) => { if (verbose) console.log('  [v]', ...a) }
+  const queryStr = arg('query', '')
+  // `--sky '{"horizonWhiten":0.4}'`: live `engine.style.setSky` overrides on every camera, for sweeping a knob without a rebuild.
+  const skyPatch = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
+  // `--sweep '[{...},{...}]'`: after each camera's own frame, draws one more frame per `setSky` patch in the same session and prints its patch numbers (no files).
+  const skySweep = arg('sweep', '') ? JSON.parse(arg('sweep', '')) : []
+  const platesDir = arg('plates', '') ? resolve(arg('plates', '')) : ''
+  const onlyRaw = arg('only', '')
+  const label = arg('label', [prefs, queryStr ? queryStr.replace(/[^a-zA-Z0-9_-]+/g, '_') : ''].filter(Boolean).join('-'))
+  const outDir = resolve(arg('out', join(homedir(), '.cache', 'vw-style-c', 'shots', label)))
+
+  if (!PROFILES[profileName]) {
+    console.error(`unknown --profile "${profileName}". Use one of: ${Object.keys(PROFILES).join(', ')}`)
+    process.exit(2)
+  }
+  if (prefs !== 'auto' && !TIERS.includes(prefs)) {
+    console.error(`unknown --prefs "${prefs}". Use auto or one of: ${TIERS.join(', ')}`)
+    process.exit(2)
+  }
+  if (!Number.isInteger(repeat) || repeat < 1) {
+    console.error(`--repeat must be a whole number >= 1, got "${arg('repeat', '1')}"`)
+    process.exit(2)
+  }
+
+  let selected = ANCHORS
+  if (onlyRaw) {
+    const names = onlyRaw.split(',').map((s) => s.trim()).filter(Boolean)
+    const known = new Set(ANCHORS.map((a) => a.name))
+    const unknown = names.filter((n) => !known.has(n))
+    if (!names.length || unknown.length) {
+      console.error(`unknown camera${unknown.length > 1 ? 's' : ''} in --only: ${unknown.join(', ') || '(empty)'}. Valid cameras: ${ANCHORS.map((a) => a.name).join(', ')}`)
+      process.exit(2)
+    }
+    selected = ANCHORS.filter((a) => names.includes(a.name))
+  }
+
+  const url = arg('url', '')
+  let site
+  if (url) {
+    site = { url: url.replace(/\/+$/, ''), address: url, stop: () => {}, commit: 'deployed' }
+  } else {
+    const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf')))
+    if (!existsSync(join(dist, 'sf', 'index.html'))) {
+      console.error(`missing ${join(dist, 'sf', 'index.html')}: pass --dist <built SF folder> or build SF first`)
+      process.exit(3)
+    }
+    if (has('built')) {
+      const { plain } = await import('../player/serve.mjs')
+      const served = await plain(dist, '127.0.0.1', 0)
+      site = { ...served, commit: 'built', address: `${served.url}/sf/index.html` }
+    } else {
+      const { overlay } = await import('./sf-overlay.mjs')
+      const served = await overlay(dist, resolve(arg('code', here)))
+      site = { ...served, address: `${served.url}/sf/index.html` }
+    }
+  }
+
+  mkdirSync(outDir, { recursive: true })
+  const giveBack = await turn()
+  let browser = null
+  const cleanup = () => { giveBack(); site.stop?.() }
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    process.on(sig, () => { cleanup(); process.exit(130) })
+  }
+
+  try {
+    browser = await launchChrome({
+      ...CHROME,
+      headless: !has('headed'),
+      args: [...CHROME.args, '--disable-blink-features=AutomationControlled'],
+    })
+
+    const byCamera = new Map(selected.map((a) => [a.name, { runs: [], buffers: [], files: [], carInfo: null, device: null }]))
+
+    const openSession = async () => {
+      const context = await browser.newContext({ ...PROFILES[profileName], bypassCSP: true })
+      if (prefs !== 'auto') {
+        await context.addInitScript((tier) => {
+          try { localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: tier, autoDetect: false })) } catch { /* ignore */ }
+        }, prefs)
+      }
+      const page = await context.newPage()
+      const pageErrors = []
+      page.on('pageerror', (e) => { pageErrors.push(e.message.slice(0, 240)); console.error(`  pageerror: ${e.message.slice(0, 240)}`) })
+      page.on('console', (m) => {
+        if (m.type() === 'error' || (m.type() === 'warning' && /hero|hms|mesh|car|suv|patrol/i.test(m.text()))) {
+          console.error(`  console.${m.type()}: ${m.text().slice(0, 300)}`)
+        }
+      })
+
+      const address = new URL(site.address)
+      // Freeze/disable noisy moving elements (traffic, pedestrians, floating boards/plane, idle rest, sound).
+      for (const [k, v] of Object.entries({ first: '0', arrival: '0', boards: '0', street: '0', people: '0', sound: '0', music: '0', fire: '0', rest: '0', scale: '1' })) {
+        address.searchParams.set(k, v)
+      }
+      // On integrated-GPU hosts, boot.ts keeps BUDGET.maxCanvasPixels = 921_600 from the auto-detected `igpu` tier even
+      // when saved Graphics prefs ask for Ultra/High/Med, capping 3384x1289 down to 1556x592. Pinning `tier` + `quality`
+      // alongside the saved `village.resolution` guarantees true full-size Ultra/High/Med canvases while letting `min`
+      // keep its authentic 720p pixel cap and FAST_SHADE path.
+      if (prefs !== 'auto') {
+        address.searchParams.set('quality', prefs)
+        if (profileName === 'phone') address.searchParams.set('tier', 'phone')
+        else if (prefs === 'ultra') address.searchParams.set('tier', 'ultra')
+        else if (prefs === 'high' || prefs === 'med') address.searchParams.set('tier', 'desktop')
+        else if (prefs === 'min') address.searchParams.set('tier', 'igpu')
+      }
+      for (const [k, v] of new URLSearchParams(queryStr)) address.searchParams.set(k, v)
+
+      await page.goto(address.href)
+      await page.waitForFunction(
+        () => document.documentElement?.dataset?.failed === '1'
+          || (globalThis.engine?.seen?.whole > 0 && globalThis.engine?.world?.stats && globalThis.engine?.carSummon && globalThis.engine?.realmControls),
+        null,
+        { timeout: 300_000 },
+      )
+      if (await page.evaluate(() => document.documentElement.dataset.failed === '1')) {
+        throw new Error(`SF realm failed to boot: ${await page.evaluate(() => document.body.innerText.trim().replace(/\s+/g, ' ').slice(0, 300))}`)
+      }
+      // With `?first=0&boards=0` on desktop, Tier 2 mounts `#realm .sky` (Settings) open by default, which sets
+      // `engine.menuPaused = true` and pauses `alive.frame()` / `follow()` (leaving HMS1 hero cars hidden behind
+      // their coarse voxel bodies). Wait for Tier 2 above, then fold Settings before hiding DOM overlays.
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const state = await page.evaluate(() => {
+          const sky = document.querySelector('#realm-sky, #realm .sky')
+          const skyOpen = Boolean(sky && !sky.hasAttribute('hidden') && getComputedStyle(sky).display !== 'none')
+          return { paused: Boolean(globalThis.engine?.menuPaused), skyOpen }
+        })
+        if (!state.paused && !state.skyOpen) break
+        if (state.skyOpen) {
+          await page.evaluate(() => {
+            const fold = document.querySelector('#realm .fold')
+            if (fold instanceof HTMLElement) fold.click()
+          })
+        } else {
+          await page.keyboard.press('Escape').catch(() => {})
+        }
+        await page.waitForTimeout(200)
+      }
+      if (await page.evaluate(() => Boolean(globalThis.engine?.menuPaused))) {
+        throw new Error('engine.menuPaused remained true after dismissing settings/menu; HMS1 vehicle updates cannot run while menuPaused')
+      }
+      await page.addStyleTag({ content: 'body > :not(canvas) { visibility: hidden !important; }' })
+
+      const device = await page.evaluate(async () => {
+        const e = globalThis.engine, c = document.querySelector('canvas')
+        let adapter = null
+        try { const i = (await navigator.gpu.requestAdapter())?.info; adapter = i ? { vendor: i.vendor, architecture: i.architecture, device: i.device, description: i.description } : null } catch { /* ignore */ }
+        // Pin strobes off so police cars never blink randomly between runs.
+        e.setLampPhases?.(0)
+        return {
+          tier: e.tiles?.device ?? null,
+          preset: e.graphics?.preset ?? null,
+          autoDetected: e.graphics?.autoDetected ?? null,
+          scale: e.scale ?? null,
+          window: [innerWidth, innerHeight],
+          dpr: devicePixelRatio,
+          canvas: c ? [c.width, c.height] : null,
+          adapter,
+        }
+      })
+      console.log(`  booted: preset=${device.preset} (tier=${device.tier}, auto=${device.autoDetected}), canvas=${device.canvas?.join('x')}, scale=${device.scale}`)
+      if (prefs !== 'auto' && device.preset !== prefs) {
+        throw new Error(`page booted with preset="${device.preset}", expected --prefs "${prefs}" (saved Graphics setting was not honored)`)
+      }
+      if (prefs !== 'min' && prefs !== 'auto' && profileName !== 'phone' && device.canvas) {
+        const wantW = PROFILES[profileName].viewport.width, wantH = PROFILES[profileName].viewport.height
+        if (device.canvas[0] !== wantW || device.canvas[1] !== wantH) {
+          throw new Error(`canvas size ${device.canvas.join('x')} does not match full ${profileName} viewport ${wantW}x${wantH} (got capped or scaled)`)
+        }
+      }
+      return { context, page, pageErrors, device, targetScale: device.scale ?? 1 }
+    }
+
+    for (let r = 1; r <= repeat; r++) {
+      console.log(`\n[session ${r}/${repeat}] ${profileName}, prefs=${prefs}${queryStr ? `, query=${queryStr}` : ''} (${site.commit})`)
+      let session = await openSession()
+
+      const captureCamera = async (cam) => {
+        const { page, device, targetScale } = session
+        const tCam = Date.now()
+        // 1. Drop render scale briefly during terrain streaming & hero car prep so rAF/worker queues stay responsive
+        //    even at 3384x1289 Ultra on an iGPU, preventing GPU watchdog/TDR timeouts. Restored before settling.
+        await page.evaluate(({ cam, patch }) => {
+          const e = globalThis.engine
+          e.scale = 0.25
+          if (e.me?.on) e.me.walk(false)
+          e.carSummon?.clear?.()
+          e.off.add('people')
+          const initY = cam.at[1] ?? Math.max(20, e.ground(cam.at[0], cam.at[2]) + (cam.eyeAboveGroundM ?? 2.0))
+          Object.assign(e.pose, {
+            x: cam.at[0],
+            y: initY,
+            z: cam.at[2],
+            yaw: (cam.yaw * Math.PI) / 180,
+            pitch: (cam.pitch * Math.PI) / 180,
+          })
+          e.fov = cam.fov
+          e.realmControls?.sky?.set?.(cam.weather.sky)
+          e.hour = cam.hour
+          e.fog = cam.weather.fog
+          e.rain = cam.weather.rain
+          e.setLampPhases?.(0)
+          e.skyLut?.invalidate?.()
+          e.envProbe?.invalidate?.()
+          if (patch) e.style?.setSky?.(patch)
+        }, { cam, patch: skyPatch })
+
+        // Wait for terrain & far city to stream at the new camera location.
+        vlog(cam.name, 'waiting for world stream...')
+        await page.waitForFunction(() => {
+          const e = globalThis.engine, s = e.world?.stats
+          return !e.settling && s?.wanted === 0 && s?.stale === 0 && s?.ready > 0 && e.far?.whole
+        }, null, { timeout: 120_000, polling: 200 }).catch(() => console.log(`  warn ${cam.name}: world not fully settled within 120 s`))
+        vlog(cam.name, 'world streamed')
+
+        // Re-check ground elevation once tiles at (x, z) have streamed in.
+        const camGround = await page.evaluate((cam) => {
+          const e = globalThis.engine
+          const gM = e.ground(cam.at[0], cam.at[2])
+          const finalY = cam.at[1] ?? (gM + (cam.eyeAboveGroundM ?? 2.0))
+          e.pose.y = finalY
+          return { groundM: Math.round(gM * 100) / 100, eyeY: Math.round(finalY * 100) / 100 }
+        }, cam)
+        if (camGround.eyeY < camGround.groundM + 0.3) {
+          throw new Error(`${cam.name}: camera y=${camGround.eyeY} m is underground (ground=${camGround.groundM} m at ${cam.at[0]}, ${cam.at[2]})`)
+        }
+
+        // 2. If this anchor requires a glossy HMS1 mesh car, spawn it deterministically at the fixed street spot.
+        let carInfo = null
+        if (cam.car) {
+          vlog(cam.name, 'spawning car', cam.car.model)
+          carInfo = await page.evaluate(async (c) => {
+            const e = globalThis.engine
+            const cx = Math.round(c.x * 10), cz = Math.round(c.z * 10)
+            const gM = e.ground(c.x, c.z)
+            const gy = Math.round(gM * 10) + (c.groundOffsetCells ?? 0)
+            const thing = await e.carSummon.remake(
+              { model: c.model, ...(c.coat !== undefined ? { coat: c.coat } : {}) },
+              { x: cx, y: gy, z: cz, yaw: (c.yawDeg * Math.PI) / 180 },
+            )
+            if (!thing) return { ok: false, reason: 'carSummon.remake returned null' }
+            const deadline = performance.now() + 90_000
+            let hStatus = e.alive.heroStatus?.(thing) ?? null
+            while (hStatus?.status === 'loading' && performance.now() < deadline) {
+              await new Promise((r) => requestAnimationFrame(r))
+              hStatus = e.alive.heroStatus?.(thing) ?? null
+            }
+            // Let suspension settle for ~18 frames while still at low render scale, then verify HMS1 hero hits via
+            // `probePixels` while scale is light (avoiding heavy iGPU shader-probe stalls at 3384x1289 Ultra+rain).
+            for (let k = 0; k < 18; k++) await new Promise((r) => requestAnimationFrame(r))
+            const where = e.alive.where(thing)
+            const at = where?.at ?? [cx, gy + 8, cz]
+            const screenPx = e.project([at[0], at[1] + 2, at[2]])
+            let probe = null, probeGrid = null
+            if (screenPx && screenPx[0] >= 0 && screenPx[0] < innerWidth && screenPx[1] >= 0 && screenPx[1] < innerHeight) {
+              const u0 = screenPx[0] / innerWidth, v0 = screenPx[1] / innerHeight
+              const pts = []
+              for (const dy of [-0.025, 0, 0.025]) {
+                for (const dx of [-0.025, 0, 0.025]) {
+                  pts.push([Math.max(0.01, Math.min(0.99, u0 + dx)), Math.max(0.01, Math.min(0.99, v0 + dy))])
+                }
+              }
+              const hits = await e.probePixels(pts)
+              probe = hits?.[4]?.source ?? hits?.[0]?.source ?? null
+              const counts = {}
+              for (const h of hits ?? []) { const s = h?.source ?? 'none'; counts[s] = (counts[s] ?? 0) + 1 }
+              probeGrid = counts
+            }
+            const heroPiecesActive = (e.falling?.list?.() ?? []).filter((p) => p.hero && p.cell > 0).length
+            return {
+              ok: true,
+              model: c.model,
+              name: thing.name,
+              hasHeroMesh: Boolean(thing.hero),
+              heroStatus: hStatus,
+              heroCacheLen: (e.heroCache ?? []).length,
+              groundM: Math.round(gM * 100) / 100,
+              atM: [Math.round(at[0]) / 10, Math.round(at[1]) / 10, Math.round(at[2]) / 10],
+              screenNorm: screenPx ? [Math.round((screenPx[0] / innerWidth) * 1000) / 1000, Math.round((screenPx[1] / innerHeight) * 1000) / 1000] : null,
+              probeSource: probe,
+              probeGrid,
+              heroPiecesActive,
+            }
+          }, cam.car)
+          vlog(cam.name, 'car ready:', carInfo?.heroStatus?.status, 'probe:', carInfo?.probeSource)
+          if (!carInfo?.ok || !carInfo.hasHeroMesh || carInfo.heroStatus?.status !== 'ready') {
+            throw new Error(`${cam.name}: HMS1 mesh car "${cam.car.model}" not ready (${JSON.stringify(carInfo)}). Pass --dist pointing to an SF build with HMS1 cars (e.g. --dist /tmp/sf-qa2).`)
+          }
+          const heroHits = (carInfo.probeGrid?.['hero-solid'] ?? 0) + (carInfo.probeGrid?.['hero-glass'] ?? 0)
+          if (!carInfo.heroPiecesActive || heroHits === 0) {
+            throw new Error(`${cam.name}: HMS1 hero mesh not rendered on screen (heroPiecesActive=${carInfo.heroPiecesActive}, probeGrid=${JSON.stringify(carInfo.probeGrid)})`)
+          }
+        }
+
+        // 3. Restore full target render scale, reset temporal histories, and wait for sun maps + TAA/GI/froxel/cloud convergence.
+        vlog(cam.name, 'restoring scale & settling sun + temporal passes...')
+        await page.evaluate((scale) => {
+          const e = globalThis.engine
+          e.scale = scale
+          e.taa?.reset?.()
+          e.froxelFog?.reset?.()
+          e.volClouds?.reset?.()
+          e.gi?.reset?.()
+          e.restir?.reset?.()
+          e.skyLut?.invalidate?.()
+          e.envProbe?.invalidate?.()
+        }, targetScale)
+        // Only bake sun shadow tiles while the sun is above the horizon; night anchors have no sun light.
+        if (cam.hour >= 5.5 && cam.hour <= 20.5) {
+          await still(page, { sun: true, limit: 20_000 }).catch(() => null)
+        }
+        vlog(cam.name, `still done, running ${settleFrames} settle frames...`)
+        const settledCount = await page.evaluate((frames) => new Promise((done) => {
+          let ran = 0
+          const deadline = performance.now() + 90_000
+          const tick = () => {
+            ran++
+            if (ran >= frames || performance.now() >= deadline) done(ran)
+            else requestAnimationFrame(tick)
+          }
+          requestAnimationFrame(tick)
+        }), settleFrames)
+        vlog(cam.name, `settle done (${settledCount}/${settleFrames} frames), reading state & capturing screenshot...`)
+
+        // Read actual live render scale / camera / sun map state before capture.
+        const liveState = await page.evaluate((hasCar) => {
+          const e = globalThis.engine
+          let carAfter = null
+          if (hasCar && e.carSummon?.car) {
+            const t = e.carSummon.car, w = e.alive.where(t)
+            const at = w?.at ?? null
+            const sp = at ? e.project([at[0], at[1] + 2, at[2]]) : null
+            const heroPiecesActive = (e.falling?.list?.() ?? []).filter((p) => p.hero && p.cell > 0).length
+            carAfter = {
+              atM: at ? [Math.round(at[0]) / 10, Math.round(at[1]) / 10, Math.round(at[2]) / 10] : null,
+              screenNorm: sp ? [Math.round((sp[0] / innerWidth) * 1000) / 1000, Math.round((sp[1] / innerHeight) * 1000) / 1000] : null,
+              heroStatus: e.alive.heroStatus?.(t) ?? null,
+              heroPiecesActive,
+            }
+          }
+          return {
+            scale: e.scale ?? null,
+            preset: e.graphics?.preset ?? null,
+            menuPaused: Boolean(e.menuPaused),
+            deviceLost: document.documentElement?.dataset?.failed === '1',
+            pose: e.shotCamera ? e.shotCamera() : { x: e.pose.x, y: e.pose.y, z: e.pose.z, yaw: e.pose.yaw, pitch: e.pose.pitch, fov: e.fov },
+            fog: e.fog,
+            rain: e.rain,
+            hour: e.hour,
+            sunUndrawn: e.march?.sun?.undrawn ?? null,
+            sunSpoiled: e.march?.sun?.spoiled ?? null,
+            froxelActive: e.froxelFog?.active ?? false,
+            giActive: e.gi?.active ?? false,
+            restirActive: e.restir?.active ?? false,
+            volCloudsActive: e.volClouds?.active ?? false,
+            taaEnabled: e.taa?.enabled ?? false,
+            frames: e.frames ?? null,
+            carAfter,
+          }
+        }, Boolean(cam.car))
+        if (liveState.deviceLost) {
+          throw new Error(`WebGPU device lost before screenshot on ${cam.name}`)
+        }
+        if (liveState.menuPaused) {
+          throw new Error(`${cam.name}: engine.menuPaused became true during capture`)
+        }
+        if (carInfo && liveState.carAfter) {
+          carInfo = { ...carInfo, ...liveState.carAfter }
+        }
+
+        // Capture screenshot directly while the WebGPU swapchain has a live presented frame (pausing before screenshot
+        // can blank Chromium's WebGPU canvas on slow frames; use a generous timeout for heavy Ultra frames).
+        const pngBuf = await page.screenshot({ type: 'png', timeout: 120_000 })
+        const stem = repeat > 1 ? `${cam.name}-r${r}` : cam.name
+        const pngPath = join(outDir, `${stem}.png`)
+        const jsonPath = join(outDir, `${stem}.json`)
+        writeFileSync(pngPath, pngBuf)
+
+        const metrics = measureFrame(pngBuf, cam.patches)
+        const record = {
+          camera: cam.name,
+          description: cam.description,
+          repeatIndex: r,
+          repeatTotal: repeat,
+          commit: site.commit ?? 'unknown',
+          prefs,
+          profile: profileName,
+          query: queryStr,
+          timestamp: new Date().toISOString(),
+          device,
+          ground: camGround,
+          live: liveState,
+          car: carInfo,
+          plates: cam.plates,
+          metrics,
+          file: pngPath,
+        }
+        writeFileSync(jsonPath, `${JSON.stringify(record, null, 2)}\n`)
+
+        // Automatic camera sanity checks: fail loudly on blank/black/occluded frames or missing HMS1 hero car pixels.
+        const meanSkyLuma = (0.2126 * metrics.skyZenithRgb[0] + 0.7152 * metrics.skyZenithRgb[1] + 0.0722 * metrics.skyZenithRgb[2])
+        const meanHorizLuma = (0.2126 * metrics.horizonBandRgb[0] + 0.7152 * metrics.horizonBandRgb[1] + 0.0722 * metrics.horizonBandRgb[2])
+        if (meanSkyLuma < 1.5 && meanHorizLuma < 1.5) {
+          throw new Error(`${cam.name}: captured frame is blank/black (zenith=${formatRgb(metrics.skyZenithRgb)}, horiz=${formatRgb(metrics.horizonBandRgb)}, grey=${metrics.greyShare}, saved ${pngPath} — WebGPU canvas not presented or device lost)`)
+        }
+        if (meanSkyLuma < 4.5 && metrics.greyShare < 0.01) {
+          throw new Error(`${cam.name}: captured frame is solid dark/occluded (zenith=${formatRgb(metrics.skyZenithRgb)}, grey=${metrics.greyShare}; camera likely inside a wall or underground at y=${camGround.eyeY} m, ground=${camGround.groundM} m)`)
+        }
+        if (carInfo) {
+          const heroHits = (carInfo.probeGrid?.['hero-solid'] ?? 0) + (carInfo.probeGrid?.['hero-glass'] ?? 0)
+          if (!carInfo.heroPiecesActive || heroHits === 0) {
+            throw new Error(`${cam.name}: HMS1 hero mesh not rendered on screen (heroPiecesActive=${carInfo.heroPiecesActive}, probeGrid=${JSON.stringify(carInfo.probeGrid)}, saved ${pngPath} for inspection)`)
+          }
+        }
+
+        const bucket = byCamera.get(cam.name)
+        bucket.runs.push(metrics)
+        bucket.buffers.push(pngBuf)
+        bucket.files.push(pngPath)
+        bucket.carInfo = carInfo
+        bucket.device = device
+
+        for (const [i, patch] of skySweep.entries()) {
+          await page.evaluate((p) => { const e = globalThis.engine; if ('fadeHi' in p) e.style.fadeRange.hi = p.fadeHi; e.style.setSky(p); e.taa?.reset?.(); e.volClouds?.reset?.() }, { ...(skyPatch ?? {}), ...patch })
+          await page.evaluate((frames) => new Promise((done) => { let n = 0; const t = () => (++n >= frames ? done() : requestAnimationFrame(t)); requestAnimationFrame(t) }), Number(arg('sweep-frames', '120')))
+          const sweepPng = await page.screenshot({ type: 'png', timeout: 120_000 })
+          if (has('sweep-save')) writeFileSync(join(outDir, `${stem}-sweep${i}.png`), sweepPng)
+          const m = measureFrame(sweepPng, cam.patches)
+          console.log(`  sweep ${i} ${cam.name.padEnd(14)} ${JSON.stringify(patch)}  zenith=(${formatRgb(m.skyZenithRgb)}) horiz=(${formatRgb(m.horizonBandRgb)}) nw=${(m.horizonNearWhiteShare * 100).toFixed(1)}%` + (m.carHoodRgb ? ` hood=(${formatRgb(m.carHoodRgb)}) top5=(${formatRgb(m.carHoodTop5Rgb)})` : ''))
+        }
+        if (skySweep.length) await page.evaluate((p) => { const e = globalThis.engine; e.style.resetSky(); if (p) e.style.setSky(p) }, skyPatch)
+
+        const elapsed = ((Date.now() - tCam) / 1000).toFixed(1)
+        console.log(
+          `  ${cam.name.padEnd(16)} ${elapsed.padStart(5)}s  eyeY=${camGround.eyeY}(g=${camGround.groundM})  zenith=(${formatRgb(metrics.skyZenithRgb)})  horiz=(${formatRgb(metrics.horizonBandRgb)}) nw=${(metrics.horizonNearWhiteShare * 100).toFixed(1)}%` +
+          (metrics.carHoodRgb ? `  hood=(${formatRgb(metrics.carHoodRgb)}) top5=(${formatRgb(metrics.carHoodTop5Rgb)})` : '') +
+          `  grey=${(metrics.greyShare * 100).toFixed(1)}% vivid=${(metrics.vividShare * 100).toFixed(1)}%` +
+          (carInfo ? `  car=${carInfo.model}@${carInfo.screenNorm?.join(',') ?? '?'}[${carInfo.probeSource ?? '?'}]` : ''),
+        )
+      }
+
+      for (const cam of selected) {
+        try {
+          await captureCamera(cam)
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          if (/WebGPU device lost|Target page, context or browser has been closed/i.test(msg)) {
+            console.warn(`  warn ${cam.name}: ${msg} — reopening fresh WebGPU context and retrying camera once`)
+            await session.context.close().catch(() => {})
+            session = await openSession()
+            await captureCamera(cam)
+          } else {
+            throw err
+          }
+        }
+      }
+
+      if (session.pageErrors.length) console.error(`  session ${r} had ${session.pageErrors.length} page error(s): ${session.pageErrors[0]}`)
+      await session.context.close()
+    }
+
+    // Write canonical <camera>.png / <camera>.json (for repeat > 1) + side-by-side plates + summary.json.
+    const summary = {
+      commit: site.commit ?? 'unknown',
+      prefs,
+      profile: profileName,
+      query: queryStr,
+      repeat,
+      outDir,
+      timestamp: new Date().toISOString(),
+      cameras: {},
+    }
+
+    console.log('\n=== Summary ===')
+    for (const cam of selected) {
+      const bucket = byCamera.get(cam.name)
+      const pairDiffs = []
+      for (let i = 0; i < bucket.buffers.length; i++) {
+        for (let j = i + 1; j < bucket.buffers.length; j++) {
+          pairDiffs.push({ pair: [i + 1, j + 1], ...diffPngBuffers(bucket.buffers[i], bucket.buffers[j], 2) })
+        }
+      }
+      const agg = summarizeRepeats(bucket.runs, pairDiffs)
+      const canonicalPng = join(outDir, `${cam.name}.png`)
+      if (repeat > 1) {
+        copyFileSync(bucket.files[0], canonicalPng)
+        writeFileSync(join(outDir, `${cam.name}.json`), `${JSON.stringify({
+          camera: cam.name,
+          description: cam.description,
+          commit: site.commit ?? 'unknown',
+          prefs,
+          profile: profileName,
+          query: queryStr,
+          files: bucket.files,
+          plates: cam.plates,
+          car: bucket.carInfo,
+          summary: agg,
+          runs: bucket.runs,
+        }, null, 2)}\n`)
+      }
+
+      let vsPlate = null
+      if (platesDir && cam.plates.primary) {
+        const plateFile = findPlateFile(platesDir, cam.plates.primary)
+        if (plateFile) {
+          vsPlate = join(outDir, `${cam.name}-vs-plate.png`)
+          stitchSideBySide(canonicalPng, plateFile, vsPlate)
+        } else {
+          console.log(`  note: plate ${cam.plates.primary} not found under ${platesDir}`)
+        }
+      }
+
+      summary.cameras[cam.name] = { files: bucket.files, vsPlate, plates: cam.plates, car: bucket.carInfo, summary: agg }
+      const spreadNote = repeat > 1
+        ? `  spread: nw=${(agg.horizonNearWhiteShare.spread * 100).toFixed(1)}% grey=${(agg.greyShare.spread * 100).toFixed(1)}% vivid=${(agg.vividShare.spread * 100).toFixed(1)}% pxDiff=${(agg.pixelDiffBetweenRuns.changedShareMean * 100).toFixed(1)}%(max ${(agg.pixelDiffBetweenRuns.changedShareMax * 100).toFixed(1)}%)`
+        : ''
+      console.log(
+        `  ${cam.name.padEnd(16)} zenith=${agg.skyZenithRgb.map((c) => c.mean.toFixed(0)).join(',')}` +
+        ` horiz=${agg.horizonBandRgb.map((c) => c.mean.toFixed(0)).join(',')} nw=${(agg.horizonNearWhiteShare.mean * 100).toFixed(1)}%` +
+        (agg.carHoodRgb ? ` hood=${agg.carHoodRgb.map((c) => c.mean.toFixed(0)).join(',')} top5=${agg.carHoodTop5Rgb.map((c) => c.mean.toFixed(0)).join(',')}` : '') +
+        ` grey=${(agg.greyShare.mean * 100).toFixed(1)}% vivid=${(agg.vividShare.mean * 100).toFixed(1)}%${spreadNote}`,
+      )
+    }
+
+    const summaryPath = join(outDir, 'summary.json')
+    writeFileSync(summaryPath, `${JSON.stringify(summary, null, 2)}\n`)
+    console.log(`\nwrote ${summaryPath}`)
+  } finally {
+    await browser?.close?.().catch(() => {})
+    cleanup()
+  }
+}
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))
+if (isMain) {
+  runCli().catch((err) => {
+    console.error(`style-c-anchors FAILED: ${err?.stack ?? err}`)
+    process.exit(1)
+  })
+}

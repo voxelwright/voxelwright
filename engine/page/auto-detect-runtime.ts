@@ -14,6 +14,7 @@ import {
   priorRatesFor,
   readAutoDetectCache,
   selectQualityTier,
+  TARGET_HEADROOM_SHARE,
   shouldReevalOnResize,
   writeAutoDetectCache,
   type AdapterHints,
@@ -29,7 +30,7 @@ import {
   type StorageLike,
 } from './auto-detect.ts'
 import type { BudgetTier } from './perf-mode.ts'
-import type { GpuProbeOptions, GpuProbeResult } from './gpu-probe.ts'
+import { BOOT_BATCHES, BOOT_BUDGET_MS, MANUAL_BATCHES, MANUAL_BUDGET_MS, type GpuProbeOptions, type GpuProbeResult } from './gpu-probe.ts'
 
 export type ProbeFn = (gpu: Gpu, opts?: GpuProbeOptions) => Promise<GpuProbeResult | null>
 
@@ -101,14 +102,18 @@ export async function resolveBootAutoDetect(input: BootAutoDetectInput): Promise
 
   if (!rates && !shouldSkipBootProbe(input) && input.probe) {
     probeResult = await input.probe(input.gpu, {
-      budgetMs: 90,
-      batches: 3,
+      budgetMs: BOOT_BUDGET_MS,
+      batches: BOOT_BATCHES,
       isLost: input.isLost,
     })
+    // Kept on the page for the repeat check (`engine/test/tier-repeat.mjs`) and for a bug report: what the probe read.
+    if (probeResult) (globalThis as { __vwProbe?: unknown }).__vwProbe = probeResult
     if (probeResult && !input.isHidden) {
       rates = probeResult.rates
       probed = true
-      writeAutoDetectCache(input.storage, fingerprint, rates, (input.nowMs ?? Date.now)())
+      // A reading the probe saw was noisy (a busy GPU, a clock still moving) tiers this visit but is not kept: the
+      // next visit probes again, instead of one unlucky first boot fixing the tier for a month (#943).
+      if (!probeResult.noisy) writeAutoDetectCache(input.storage, fingerprint, rates, (input.nowMs ?? Date.now)())
     } else if (probeResult) {
       rates = probeResult.rates
       probed = true
@@ -126,6 +131,7 @@ export async function resolveBootAutoDetect(input: BootAutoDetectInput): Promise
     ? initialDecision
     : selectQualityTier(rates, input.display, memoryTier, input.adapterHints)
   const budgetTier = memoryTierToBudgetTier(memoryTier, !!input.display.xr)
+  ;(globalThis as { __vwBoot?: unknown }).__vwBoot = { display: input.display, tier: decision.tier, probed, breakdown: decision.breakdown.map((b) => `${b.tier} ${b.predictedMs}/${Math.round(b.targetMs * TARGET_HEADROOM_SHARE * 100) / 100}`) }
 
   return {
     memoryTier,
@@ -189,15 +195,28 @@ const TIER_LABEL: Readonly<Record<AutoQualityTier, string>> = {
   ultra: 'Ultra',
 }
 
+/**
+ * The display a tier is judged on, the same at boot and at every later look. The page's `budgetMaxCanvasPixels` and
+ * `budgetMaxRenderScale` come from the budget tier the *boot decision* chose (`min` -> `igpu`, a 720p canvas), so a
+ * look after boot that kept them judged `med` at 720p, found it cheap, and raised the tier the boot had just refused
+ * at the window's own size: which tier a machine ended on depended on whether its first reading fell on one side of an
+ * edge or the other (#943). `constrained` memory keeps its own caps (`effectiveDisplayPixels`).
+ */
+export function tierDisplay(display: DisplayHints): DisplayHints {
+  if (display.budgetMaxCanvasPixels === undefined && display.budgetMaxRenderScale === undefined) return display
+  const { budgetMaxCanvasPixels: _px, budgetMaxRenderScale: _scale, ...rest } = display
+  return rest
+}
+
 export function createAutoDetectController(deps: AutoDetectControllerDeps): AutoDetectController {
   let rates: GpuRates = deps.initialRates
-  let lastPixels = effectiveDisplayPixels(deps.initialDisplay, 'high', deps.memoryTier)
+  let lastPixels = effectiveDisplayPixels(tierDisplay(deps.initialDisplay), 'high', deps.memoryTier)
   let refreshEvaluated = false
   let inFlight: Promise<AutoQualityTier> | null = null
   const settler = createAutoSettler(deps.settlerConfig)
 
   const evaluate = (display: DisplayHints) =>
-    selectQualityTier(rates, display, deps.memoryTier, deps.adapterHints)
+    selectQualityTier(rates, tierDisplay(display), deps.memoryTier, deps.adapterHints)
 
   return {
     get testing() { return inFlight !== null },
@@ -206,7 +225,7 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
     runManualAutoDetect(): Promise<AutoQualityTier> {
       if (inFlight) return inFlight
       const task = (async (): Promise<AutoQualityTier> => {
-        const display = deps.getDisplay()
+        const display = tierDisplay(deps.getDisplay())
         lastPixels = effectiveDisplayPixels(display, 'high', deps.memoryTier)
         clearAutoDetectCache(deps.storage)
         settler.reset()
@@ -229,8 +248,8 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
           }
           if (!deps.isHidden() && !deps.isLost()) {
             probeResult = await deps.probe(deps.gpu, {
-              budgetMs: 200,
-              batches: 5,
+              budgetMs: MANUAL_BUDGET_MS,
+              batches: MANUAL_BATCHES,
               isLost: deps.isLost,
             })
           }
@@ -240,7 +259,7 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
 
         if (probeResult) {
           rates = probeResult.rates
-          if (!deps.isHidden()) {
+          if (!deps.isHidden() && !probeResult.noisy) {
             writeAutoDetectCache(deps.storage, deps.fingerprint, rates, (deps.nowMs ?? Date.now)())
           }
         } else {
@@ -265,7 +284,7 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
     },
 
     onViewportChanged(display: DisplayHints): AutoQualityTier | null {
-      const nextPixels = effectiveDisplayPixels(display, 'high', deps.memoryTier)
+      const nextPixels = effectiveDisplayPixels(tierDisplay(display), 'high', deps.memoryTier)
       if (!shouldReevalOnResize(lastPixels, nextPixels)) return null
       lastPixels = nextPixels
       if (!deps.isAutoDetected() || inFlight) return null

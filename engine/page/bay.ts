@@ -10,6 +10,7 @@ import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './
 import { releaseBuffer, wasmView } from './wasm.ts'
 import { HELD, streamHeld } from './stream-probe.ts'
 import { save } from './save.ts'
+import { STYLE_C } from './style.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -137,6 +138,7 @@ export const BAY = (() => {
     parts.push(`bay=${SQUARES.map(encodeURIComponent).join(',')}`)
   }
   if (ON && query.get('heroes') === '0') parts.push('heroes=0')
+  if (STYLE_C) parts.push('style=c')
   parts.push('wasm=1')
   return `?${parts.join('&')}`
 })()
@@ -192,7 +194,7 @@ export const START: [number, number] | null = there ? [there.x, there.z] : WORLD
 /** `?bay=earth`: nothing baked from lidar is used, only what is made from the planet's data. */
 const BAKED = asked === '1' && FRAME === '10n4250'
 
-interface Core { memory: WebAssembly.Memory; bay_room(bytes: number): number; bay_load(): number; bay_marks(): number; bay_kerbs?(): number; bay_bridges?(): number; bay_begin(): void; bay_drop(x0: number, z0: number, gstep: number): number; bay_hero(sort: number, x: number, z: number, foot: number, turn: number): number; bay_landmarks(on: number): void }
+interface Core { memory: WebAssembly.Memory; bay_room(bytes: number): number; bay_load(): number; bay_cook?(stripWires: number): number; bay_cooked?(): number; bay_marks(): number; bay_kerbs?(): number; bay_bridges?(): number; bay_begin(): void; bay_drop(x0: number, z0: number, gstep: number): number; bay_hero(sort: number, x: number, z: number, foot: number, turn: number): number; bay_landmarks(on: number): void; bay_style(on: number): void }
 
 /** A level of the tiles: `size` cells a side, with a ground sample every `gstep`. */
 export interface Level { size: number; gstep: number }
@@ -446,6 +448,7 @@ export const BUDGETS = {
     froxelDims: [80, 48, 32] as readonly [number, number, number],
     taaSharp: false,
     taaMeta: false,
+    taaPrepared: false,
     sparseVis: false,
     splitRefl: false,
     signSlot: [256, 64] as readonly [number, number],
@@ -499,6 +502,7 @@ export const BUDGETS = {
     froxelDims: [120, 68, 48] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: true,
+    taaPrepared: true,
     sparseVis: true,
     splitRefl: true,
     signSlot: [512, 128] as readonly [number, number],
@@ -558,6 +562,9 @@ export const BUDGETS = {
     froxelDims: [80, 48, 32] as readonly [number, number, number],
     taaSharp: false,
     taaMeta: false,
+    // The upscaler's prepared resolve (taa.ts, #704): its two render-size textures are 30 MB at this tier's 720p
+    // cap, and it is what keeps the output-size pass small on a GPU that is short of exactly that (#957).
+    taaPrepared: true,
     sparseVis: false,
     splitRefl: false,
     signSlot: [512, 128] as readonly [number, number],
@@ -613,6 +620,7 @@ export const BUDGETS = {
     froxelDims: [160, 90, 64] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: true,
+    taaPrepared: true,
     sparseVis: true,
     splitRefl: true,
     signSlot: [512, 128] as readonly [number, number],
@@ -669,6 +677,7 @@ export const BUDGETS = {
     froxelDims: [240, 135, 96] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: true,
+    taaPrepared: true,
     sparseVis: true,
     splitRefl: true,
     signSlot: [512, 128] as readonly [number, number],
@@ -727,6 +736,7 @@ export const BUDGETS = {
     froxelDims: [120, 68, 48] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: false,
+    taaPrepared: false,
     sparseVis: true,
     splitRefl: true,
     signSlot: [512, 128] as readonly [number, number],
@@ -1473,6 +1483,96 @@ export async function listed(path: string): Promise<ArrayBuffer | null> {
   return found ? fetchTile(found) : null
 }
 
+// ── Off-thread once-per-tile Bay pre-cooking (`BAY1` -> `BAYC`) ──
+const MAGIC_BAYC = 0x43594142
+const isCookedBay = (body: TileBuffer): boolean =>
+  body.byteLength >= 4 && new DataView(body, 0, 4).getUint32(0, true) === MAGIC_BAYC
+
+let cookWorker: Worker | null = null
+let cookSeq = 0
+let cookFailures = 0
+let cookIdleTimer: ReturnType<typeof setTimeout> | null = null
+const cooking = new Map<number, { resolve: (out: ArrayBuffer) => void; reject: (err: Error) => void }>()
+
+function clearCookIdle() {
+  if (cookIdleTimer !== null) { clearTimeout(cookIdleTimer); cookIdleTimer = null }
+}
+function scheduleCookIdle() {
+  if (TIER !== 'phone' || cooking.size > 0 || !cookWorker) return
+  clearCookIdle()
+  cookIdleTimer = setTimeout(() => {
+    cookIdleTimer = null
+    if (cooking.size === 0 && cookWorker) {
+      cookWorker.terminate()
+      cookWorker = null
+    }
+  }, 5000)
+}
+function stopCookWorker(reason: string) {
+  clearCookIdle()
+  const w = cookWorker
+  cookWorker = null
+  if (w) { try { w.terminate() } catch {} }
+  const err = new Error(reason)
+  for (const job of cooking.values()) job.reject(err)
+  cooking.clear()
+}
+function ensureCookWorker(): Worker | null {
+  if (!owns || typeof Worker !== 'function' || cookFailures >= 3) return null
+  clearCookIdle()
+  if (cookWorker) return cookWorker
+  try {
+    const w = shareCore(new Worker(new URL(`./bay-cook.ts${WASM_SHARED_QUERY}`, import.meta.url), { type: 'module' }))
+    w.onmessage = (e: MessageEvent<{ id: number; cooked?: ArrayBuffer; invalid?: boolean; error?: string; buf?: ArrayBuffer }>) => {
+      const job = cooking.get(e.data.id)
+      if (!job) return
+      cooking.delete(e.data.id)
+      scheduleCookIdle()
+      if (e.data.cooked) {
+        cookFailures = 0
+        job.resolve(e.data.cooked)
+      } else if (e.data.invalid && e.data.buf) {
+        job.resolve(e.data.buf)
+      } else {
+        cookFailures++
+        if (e.data.buf) job.resolve(e.data.buf)
+        else job.reject(new Error(e.data.error ?? 'bay cook failed'))
+      }
+    }
+    w.onerror = () => {
+      cookFailures++
+      stopCookWorker('bay cook worker failed')
+    }
+    cookWorker = w
+    return w
+  } catch {
+    cookFailures = 3
+    return null
+  }
+}
+/**
+ * Pre-cooks a raw `BAY1` tile into a flat `BAYC` pack once on the cook worker so main, mover, and sector cores
+ * ingest it in < 0.5 ms. Falls back cleanly to raw `BAY1` (with `stripWireFixtures` on L0) when workers are absent
+ * (Node tests) or if the cook worker fails.
+ */
+async function cookTile(raw: ArrayBuffer, stripWires: boolean): Promise<ArrayBuffer> {
+  if (raw.byteLength < 64 || new DataView(raw, 0, 4).getUint32(0, true) !== 0x31594142) return raw
+  const w = ensureCookWorker()
+  if (!w) return stripWires ? stripWireFixtures(raw) : raw
+  const id = ++cookSeq
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    cooking.set(id, { resolve, reject })
+    try {
+      w.postMessage({ id, buf: raw, stripWires, style: STYLE_C }, [raw])
+    } catch (err) {
+      cooking.delete(id)
+      cookFailures++
+      stopCookWorker(String((err as Error)?.message ?? err))
+      resolve(stripWires ? stripWireFixtures(raw) : raw)
+    }
+  })
+}
+
 /**
  * Internal refcounted tile lookup for `share()` and `ground()`: keeps the cached `ArrayBuffer` alive while
  * any caller is cloning or ingesting it, and detaches evicted tile buffers immediately once readers finish (#544).
@@ -1542,13 +1642,15 @@ async function acquireTile(level: number, key: string, pin = false): Promise<{ b
   }
   const found = source.find(level, key)
   if (!found) { tally.water++; return { body: null, release: () => {} } }
-  const req = fetchTile(found).then((raw) => {
-    if (level === 0 && raw) {
+  const req = fetchTile(found).then(async (raw) => {
+    if (!raw) return null
+    if (level === 0) {
       extractLamps(name, raw)
       extractWires(name, raw)
-      return toShared(CATENARY_WIRES_ON ? stripWireFixtures(raw) : raw)
     }
-    return toShared(raw)
+    const stripWires = level === 0 && CATENARY_WIRES_ON
+    const cooked = await cookTile(raw, stripWires)
+    return toShared(cooked)
   })
   const entry: HeldTile = { pending: req, raw: null, packed: null, size: 0, used: ++heldClock, hits: 1, readers: 1, evicted: false, pinned: pin }
   bytesHeld.set(name, entry)
@@ -1904,6 +2006,8 @@ export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolea
   // Landmarks by rule (#450, core/src/heroes.rs): every core is told where each stands before it makes a sector.
   // `?heroes=0` leaves them out (as the tiles have the place), for what they cost.
   if (query.get('heroes') === '0') core.bay_landmarks(0)
+  // Visual style flag (#1042): set before packs/sectors load so workers and main core agree on Style C rules.
+  if (STYLE_C) core.bay_style(1)
   // Start kerbs.bin + bridges.bin fetches immediately so they overlap heroes/marks, GPU pipelines, and worker spin-up.
   const kerbsP = surveyedKerbs()
   const bridgesP = surveyedBridges()
@@ -2048,9 +2152,12 @@ function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, st
     // Always yield past the current/next rAF callback so `bay_load()` executes after `frame()` submits GPU commands.
     await yieldAfterFrame()
     if (!stillWanted()) return
-    const wait = MAIN_TAKE_MIN_GAP_MS - (performance.now() - lastMainTakeAt)
-    if (wait > 0) await new Promise<void>((r) => setTimeout(r, Math.ceil(wait)))
-    if (!stillWanted()) return
+    // Cooked `BAYC` tiles ingest in < 0.5 ms so they need no 16 ms inter-tile throttle; keep spacing for raw `BAY1` fallback.
+    if (!isCookedBay(body)) {
+      const wait = MAIN_TAKE_MIN_GAP_MS - (performance.now() - lastMainTakeAt)
+      if (wait > 0) await new Promise<void>((r) => setTimeout(r, Math.ceil(wait)))
+      if (!stillWanted()) return
+    }
     const t0 = performance.now()
     out = take(core, body)
     lastMainTakeAt = performance.now()
@@ -2138,7 +2245,7 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
             if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
             return false
           }
-          const pace = owns && level === 0 && mine!.size > 4
+          const pace = owns && mine!.size > 4
           const took = await scheduleMainTake(core as Core, b, pace, () => mine!.get(key) === entry)
           if (mine!.get(key) !== entry) {
             if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
@@ -2377,6 +2484,10 @@ export async function whereabouts(at: () => [number, number], /** Whose else the
   const credit = document.createElement('div')
   credit.style.cssText = 'font:400 10px system-ui,sans-serif;opacity:.75;margin-top:2px'
   const line = document.createElement('div')
+  // (The line is rewritten every half second: into its own text node, and only when the words change. A replaced text
+  // node is a child list change, and one under the page restyled about sixty elements of other panels, #974.)
+  const lineText = line.appendChild(document.createTextNode(''))
+  const say = (words: string) => { if (lineText.data !== words) lineText.data = words }
   label.append(line, ...(said ? [] : [credit]))
   document.body.append(label)
   // Loaded lazily per square round the eye (155 squares citywide: never fetch them all at start).
@@ -2417,7 +2528,7 @@ export async function whereabouts(at: () => [number, number], /** Whose else the
     const [x, z] = at()
     ensure(x, z)
     forgetFar(loaded, x, z, (square, url) => { asked.delete(square); namedCache.delete(url) }, entries)
-    if (namedRoad !== null) { if (line.textContent !== namedRoad) line.textContent = namedRoad; return }
+    if (namedRoad !== null) { say(namedRoad); return }
     let street = '', least = 400 ** 2
     let address: Names['addresses'][number] | null = null, best = 300 ** 2
     for (const s of loaded.values()) {
@@ -2433,7 +2544,7 @@ export async function whereabouts(at: () => [number, number], /** Whose else the
       }
     }
     const neat = (s: string) => s.replace(/\b0?(\d+)(St|Nd|Rd|Th)\b/g, (_, n: string, suf: string) => n + suf.toLowerCase())
-    line.textContent = [street, address ? `${address[2]} ${address[3]}` : ''].filter(Boolean).map(neat).join(' · ')
+    say([street, address ? `${address[2]} ${address[3]}` : ''].filter(Boolean).map(neat).join(' · '))
   }
   repaintWhere = update
   void Promise.all(firstBatch).then(update)

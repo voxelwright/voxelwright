@@ -406,7 +406,12 @@ export function hud(input: Input): Hud {
   if (typeof addEventListener === 'function') addEventListener('resize', invalidateHudCache, { passive: true })
   const panels = new Map<string, HTMLElement>()
   return {
-    status(text) { status.textContent = text },
+    status(text) {
+      // (Written every frame: into the line's own text node, as a replaced text node is a child list change and one
+      // under the page restyled about sixty elements of other panels, #974.)
+      const t = status.firstChild
+      if (t && t.nodeType === 3 && !t.nextSibling) { if (t.nodeValue !== text) t.nodeValue = text } else status.textContent = text
+    },
     tools(names, pick) {
       bar.replaceChildren(...names.map((name, i) => {
         const b = document.createElement('button'), n = document.createElement('i')

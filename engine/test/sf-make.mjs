@@ -49,7 +49,7 @@ const open = async (query, { roof = false } = {}) => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } }), page = await context.newPage()
   page.on('pageerror', (e) => errors.push(e.message))
   const from = Date.now()
-  await page.goto(`${site.url}/sf/index.html${query}`)
+  await page.goto(`${site.url}/sf/index.html?boards=1${query.replace(/^\?/, '&')}`)
   await page.waitForFunction(() => globalThis.engine?.explore && globalThis.engine.seen?.whole > 0, null, { timeout: 300_000 })
   const before = makerAsked(from).length
   await page.evaluate(() => globalThis.engine.explore.go())

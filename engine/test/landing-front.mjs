@@ -147,7 +147,7 @@ try {
   // ── voxelwright.world's page opens on the map ──
   if (realmDir) {
     const world = await serve(realmDir, (html) => html.replace('<html lang="en"', '<html lang="en" data-opens="map"'))
-    for (const [query, wanted] of [['', 'picking'], ['?first=1', 'idle']]) {
+    for (const [query, wanted] of [['', 'picking'], ['?boards=1&first=1', 'idle']]) {
       const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
       const page = await context.newPage()
       await page.goto(`${world.url}/sf/index.html${query}`)

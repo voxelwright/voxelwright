@@ -734,7 +734,7 @@
     "engine/page/main/graphics-settings.ts": "lines:query\\.(get|has)\\('",
     "engine/page/main/living-wiring.ts": "lines:query\\.(get|has)\\('|!rollsOnCarWheels\\(",
     "engine/page/main/local-ui.ts": "lines:query\\.(get|has)\\('|^own\\.keys\\.set\\('",
-    "engine/page/main/map-nav.ts": "lines:^controls\\.always\\('",
+    "engine/page/main/map-nav.ts": "lines:controls\\.always\\(",
     "engine/page/main/physics-bridge.ts": "lines:query\\.(get|has)\\('|^controls\\.always\\('",
     "engine/page/main/pipelines.ts": "lines:query\\.(get|has)\\('",
     "engine/page/main/play-features.ts": "lines:query\\.(get|has)\\('|^controls\\.always\\('",
@@ -889,7 +889,7 @@
     "engine/kit/package.json": [
       "name"
     ],
-    "deploy/cloudflare.config.ts": "lines:^name: world"
+    "deploy/cloudflare.config.ts": "lines:name:|domains:"
   },
   "guide/quickstart.md": {
     "world": "file",
@@ -1187,5 +1187,38 @@
     "engine/test/all.mjs": "lines:'(junction-graph|racing-ai|racing-breakers)'",
     "engine/page/racing/pursuit-breakers.ts": "lines:^export const (STEP|CAR_ROOF|KERB_GAP_M|GANTRY_CLEARANCE_M|MIN_BLOCK_M|MIN_SPACING_M|ROAR_KMH|BREAKER_KINDS|CORRIDORS)|breakKmh: \\d+|releaseSec: |^export (function|class) ",
     "engine/sf/races/breakers.json": "lines:\"(id|kind|corridor)\":"
+  },
+  "engine/factory/README.md": {
+    "engine/factory/server.mjs": "lines:^port: \\{|^python: \\{|^offline: \\{|const PAGE_CSP",
+    "engine/factory/workflow.mjs": "lines:^'[a-z0-9/.-]+': \\{ label|^export const (EDITABLE|KINDS)",
+    "engine/factory/runner.mjs": "lines:slots = \\{|^const SECRET_ENV",
+    "engine/factory/mcp.mjs": "lines:^\\{ name: 'factory_"
+  },
+  "engine/sf/assemble/README.md": {
+    "engine/sf/assemble/run.mjs": "lines:^  '?[a-z-]+'?: \\{ type: |^export function (listFaults|staleBecause)",
+    "engine/sf/assemble/nodes.json": "lines:\"name\": \"\\w+\"|\"when\": \"\\w+\""
+  },
+  ".agents/skills/car-assembler/SKILL.md": {
+    "engine/sf/assemble/requirements.txt": "file",
+    "engine/sf/assemble/run.mjs": "lines:\\[tools\\.python, '-I', '-B'|'-b', '-P'|VW_ASSEMBLE_PYTHON|VW_BLENDER"
+  },
+  ".agents/skills/mesh-reduction/SKILL.md": {
+    "engine/sf/assemble/reduce_fast.py": "lines:^(PRE_FACTOR|CAGE, RAY|AGREE|NSMOOTH, FEAT|FIT_ITERS)|^(OUT_TRIS, CAB_TRIS)|po\\.padding|^def (fit|mikk|vertex_normals)",
+    "engine/sf/assemble/reduce_dec.mjs": "lines:NORMAL_WEIGHT|simplifyWithUpdate",
+    "engine/sf/assemble/requirements.txt": "lines:xatlas"
+  },
+  "release/v1-vision.md": {
+    "release/rubric.json": [
+      "milestone.title",
+      "milestone.number",
+      "levels"
+    ],
+    "release/lanes.json": [
+      "milestone",
+      "dispatchIntervalMinutes",
+      "lanes",
+      "machines"
+    ],
+    "scripts/release-status.mjs": "lines:^//   node scripts/release-status\\.mjs"
   }
 }

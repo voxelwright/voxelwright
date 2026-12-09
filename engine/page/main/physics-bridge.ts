@@ -2,6 +2,7 @@
 // rubble edit clustering (`put`, `change`), per-frame physics stepping (`fallOn`),
 // blast/strike helpers, and local player body/arrival (`me`, `settle`, `seated`)
 // extracted from `engine/page/main.ts`.
+import { actions } from '../actions.ts'
 import { BAY, STREAM, lists, share, silent } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { Crumbs } from '../crumbs.ts'
@@ -19,6 +20,7 @@ import type { Living } from '../living.ts'
 import { LOCAL } from '../local.ts'
 import type { Marcher, View } from '../march.ts'
 import type { Answer, Ask } from '../mover.ts'
+import { paceProbe } from '../pace-probe.ts'
 import type { NAMED } from '../moves.ts'
 import type { People, Person } from '../people.ts'
 import type { Me, behindAt as behindAtFn, person as personFn } from '../person.ts'
@@ -31,7 +33,7 @@ import type { Pose } from '../realms.ts'
 import type { Recorder } from '../recorder.ts'
 import type { Shock } from '../residents.ts'
 import type { Rewind } from '../rewind.ts'
-import type { AvbdRubble } from '../avbd-rubble.ts'
+import { sampleStruckKind, type AvbdRubble } from '../avbd-rubble.ts'
 import type { shots as shotsFn } from '../shots.ts'
 import type { SocialCandidate } from '../social.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
@@ -70,6 +72,8 @@ export interface FellStats {
   ms: number
   stepMs: number
   worstMs: number
+  steps: number
+  worstSteps: number
   tried: number
   most: number
   bursts: number
@@ -122,7 +126,7 @@ export interface MoverBridgeDeps {
   readonly flying: boolean
   readonly joined: Door | null
   readonly moverBudget: { readonly tier: number; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
-  readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit'>
+  readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
   readonly getInner: () => object
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
   readonly world: Pick<World, 'edit' | 'stats'>
@@ -185,7 +189,7 @@ export interface MoverBridgeDeps {
   readonly getLocalRagdolls: () => boolean
   readonly getKnockByVehicle: () => (p: Person, impulse: V3) => void
   readonly getTelemetry: () => Pick<Recorder, 'edit'> | null
-  readonly blasted: (at: readonly [number, number, number], radius: number) => void
+  readonly blasted: (at: readonly [number, number, number], radius: number, color?: readonly [number, number, number]) => void
   readonly shots: typeof shotsFn
   readonly createToldScratch: typeof createToldScratchFn
   readonly extrapolatePose: typeof extrapolatePoseFn
@@ -511,7 +515,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     for (const { born, rot: [x, , z] } of moving.values()) if (born.cells > most) { most = born.cells; lean = Math.acos(Math.max(-1, Math.min(1, 1 - 2 * (x * x + z * z)))) * 180 / Math.PI }
     return lean
   }
-  const fell: FellStats = { asks: 0, pieces: 0, cells: 0, dust: 0, ms: 0, stepMs: 0, worstMs: 0, tried: 0, most: 0, bursts: 0 }
+  const fell: FellStats = { asks: 0, pieces: 0, cells: 0, dust: 0, ms: 0, stepMs: 0, worstMs: 0, steps: 0, worstSteps: 0, tried: 0, most: 0, bursts: 0 }
   const hue = (kind: number): Float32Array => (kind >> 8 ? colours.subarray((kind >> 8) * 4, (kind >> 8) * 4 + 3) : stuff.subarray((kind & 15) * 8, (kind & 15) * 8 + 3))
   const stale = { answers: 0 }
   const moverTold = createToldScratch()
@@ -803,6 +807,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         fell.stepMs = answer.ms
         fell.worstMs = Math.max(fell.worstMs, answer.ms)
         fell.tried = answer.tried
+        if (answer.step) {
+          const steps = answer.steps ?? Math.round((answer.steppedSeconds ?? tickWorldDt) * 120)
+          fell.steps = steps
+          fell.worstSteps = Math.max(fell.worstSteps, steps)
+          paceProbe.noteMoverStep(steps, answer.ms)
+        }
       }
     } finally {
       const elapsed = performance.now() - t0
@@ -871,8 +881,15 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   /** A blast as it is made in the world this page draws: the cells it empties, its fire and smoke. */
   const struck = (at: readonly [number, number, number], radius: number, seen = true): void => {
     put()
+    const struckKind = seen ? sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, radius) : 0
     change(ball(at[0], at[1], at[2], radius, 0))
-    if (seen) { smoke.blast(at, radius); shocks.push({ at, radius, t: folkClock.now() }); getEars()?.blast(at, radius); blasted(at, radius) }
+    if (seen) {
+      const blastCol = struckKind ? hue(struckKind) : null
+      smoke.blast(at, radius)
+      shocks.push({ at, radius, t: folkClock.now() })
+      getEars()?.blast(at, radius)
+      blasted(at, radius, blastCol ? [blastCol[0], blastCol[1], blastCol[2]] : undefined)
+    }
   }
 
   /** A blast at a place (the world's finest cells), whatever is or is not there. */
@@ -1252,7 +1269,16 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     seated.look = me.carry ? { ...(me.limbs.look ?? {}), carry: me.carry } : me.limbs.look
     return [seated]
   })
-  controls.always('KeyB', () => { if (getResetInProgress()) return true; me.walk(!me.on); return true })
+  const onFlyKey = () => { if (getResetInProgress()) return true; me.walk(!me.on); return true }
+  let boundFlyCode = actions.codeOf('fly')
+  let unbindFly: (() => void) | void = controls.always(boundFlyCode, onFlyKey)
+  actions.onChange(() => {
+    const next = actions.codeOf('fly')
+    if (next === boundFlyCode) return
+    unbindFly?.()
+    boundFlyCode = next
+    unbindFly = controls.always(boundFlyCode, onFlyKey)
+  })
 
   return {
     others,

@@ -1,7 +1,9 @@
 // Local realm kept-car spawning, street life (traffic, robotaxis, junctions),
 // neighborhood places/signs, and billboards/signboards extracted from `engine/page/main.ts` (#450, #584, #711).
+import { behind } from './behind-loader.ts'
 import { offscreen, pace, type Gpu } from '../../probe/gpu.ts'
 import { bayFile, holds, ON as BAY_ON, placesData, shareCore, STREAM, names as streets, WASM_SHARED_QUERY } from '../bay.ts'
+import { boardsHere, planesHere } from '../boards-gate.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Edit } from '../edits.ts'
 import type { Explore } from '../explore.ts'
@@ -220,7 +222,12 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     const body = paint === undefined && !matte ? m.body : { ...m.body, palette: palette(m.body) }
     const cells = unrun(body, m.size[0] * m.size[1] * m.size[2], Int32Array)
     const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(file, img), () => 0) : 0
-    const keptLooks = m.fine ?? (m.heroMesh ? (m.looks ? wornLooks(m.looks) : undefined) : undefined)
+    const hasCockpitSubMesh = Boolean(m.heroMesh && Array.isArray(m.heroSubMeshes) && m.heroSubMeshes.some(
+      (sub) => Boolean(sub && typeof sub === 'object' && (sub as { slot?: unknown }).slot === 'cockpit'),
+    ))
+    const rawLooks = m.fine ?? (m.heroMesh ? (m.looks ? wornLooks(m.looks) : undefined) : undefined)
+    // Skip decoding & smooth-baking the multi-million-cell interior voxel skin when a hero cockpit sub-mesh renders it (#929).
+    const keptLooks = hasCockpitSubMesh && rawLooks ? rawLooks.filter((f, idx) => !(idx > 0 && f.per > 4)) : rawLooks
     const fine = keptLooks ? await Promise.all(keptLooks.map(async (f, idx) => {
       const polished = f.roles ? palette(f) : f.palette
       // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
@@ -352,7 +359,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     const streetCfg = LOCAL.street
     const nearMissWhoosh: Patch = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }
     // Load street life and sculpt robotaxis dynamically after the loader dissolve so street.ts (~170 KB) stays out of initial boot (#840).
-    void afterDissolve.then(() => Promise.all([import('../street.ts'), import('../robotaxi.ts'), import('../street-mesh.ts')])).then(([{ street: streetOf }, { adoptRobotaxiModels, buildRobotaxiModel, ROBOTAXI_SERVICES }, sm]) => {
+    void behind('street life', afterDissolve.then(() => Promise.all([import('../street.ts'), import('../robotaxi.ts'), import('../street-mesh.ts')])).then(([{ street: streetOf }, { adoptRobotaxiModels, buildRobotaxiModel, ROBOTAXI_SERVICES }, sm]) => {
       streetMeshMod = sm
       sm.setStreetMesh(streetMeshFlag)
       // On phones (`facePool`), reuse the single shared lent `streetfaces.ts` Wasm worker instead of spawning a
@@ -422,7 +429,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       streetLife = life
       life.enabled = !((deps.isLanding() && first && !first.engaged) || deps.isPodiumActive())
       if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((view) => life.folk(view, deps.getSoloSimTime()), true))
-    }).catch((e: unknown) => { console.warn('street life init failed:', e) })
+    }).catch((e: unknown) => { console.warn('street life init failed:', e) }))
   }
 
   let neighborhoodReady: Promise<void> = Promise.resolve()
@@ -443,14 +450,17 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
 
   // The realm's billboards and the banner its plane tows (#450, boards.ts): decoupled from `loading.done()` so the
   // loader clears as soon as `nearPicture` is ready and boards + their screens/letterlight shaders load cleanly right after.
-  // `?boards=0` leaves them out, `?boards=edit` opens their editor (sf/boards.mjs) immediately.
+  // The banner planes fly everywhere (their eggs ride on them); the rooftop boards only on the landing (boards-gate.ts):
+  // `?boards=1` shows the boards anywhere, `?boards=0` leaves boards and planes out, `?boards=edit` opens their editor
+  // (sf/boards.mjs) immediately.
   let signboards: Signboards | null = null
-  const boardsWanted = Boolean(LOCAL?.signs && !far && query.get('boards') !== '0')
+  const boardsWanted = Boolean(LOCAL?.signs && !far && planesHere(query))
+  const roofBoards = boardsHere(query)
   const boardsEdit = query.get('boards') === 'edit'
   const loadSignboards = (): Promise<Signboards | null> => {
     if (!boardsWanted) return Promise.resolve(null)
     return import('../boards.ts').then(({ boards }) => boards({
-      file: LOCAL!.signs!, device, format: gpu.sceneFormat, passes: pluginDraws, pieces: falling,
+      file: roofBoards ? LOCAL!.signs! : { ...LOCAL!.signs!, boards: [] }, device, format: gpu.sceneFormat, passes: pluginDraws, pieces: falling,
       lay: (edit) => { deps.getTelemetry()?.noteUnreplayableEdit('lay'); deps.put(); deps.change(edit, false); deps.mover.postMessage({ edit: edit.words, after: deps.getHeard() } satisfies Ask); deps.markGrassNeedsRefresh() },
       // Their letters are cells: the far model's wedge, which takes over from 100 m, leaves their box to them.
       kept: (box) => farModel.keep(box),
@@ -477,7 +487,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   // On `arrivalAsked`, defer Ina Coolbrith Park billboards past `afterDissolve` so their shader/screen loads never
   // compete with `map.bin` and the 3D arrival drop.
   const boardsPromise: Promise<Signboards | null> = boardsWanted
-    ? (boardsEdit ? loadSignboards() : (arrivalAsked ? afterDissolve : afterNearPaint).then(loadSignboards))
+    ? (boardsEdit ? loadSignboards() : behind('boards', (arrivalAsked ? afterDissolve : afterNearPaint).then(loadSignboards)))
     : Promise.resolve(null)
   const engineObj = (globalThis as unknown as { engine?: object }).engine
   if (engineObj) {

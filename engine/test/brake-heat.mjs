@@ -48,7 +48,7 @@ async function makeRenderer() {
     createShaderModule: () => ({ getCompilationInfo: () => ({ messages: [] }) }),
     createBindGroupLayout: noop,
     createPipelineLayout: noop,
-    createRenderPipelineAsync: noop,
+    createRenderPipelineAsync: async () => ({}),
     createBuffer: ({ usage }) => ({ usage }),
     createBindGroup: noop,
     queue: { writeBuffer() {} },

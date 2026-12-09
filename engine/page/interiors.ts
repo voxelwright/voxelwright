@@ -3,6 +3,7 @@
 // supports a 1:1 custom override registry (ready for real-life photo/video interior blueprints),
 // populates NPC workers, diners/shoppers & queued delivery drivers, and powers supermarket aisle shopping!
 import type { Target } from '../probe/gpu.ts'
+import { actions } from './actions.ts'
 import { DEVICE } from './bay.ts'
 import type { Hud, Project } from './hud.ts'
 import type { Input } from './input.ts'
@@ -10,6 +11,7 @@ import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 import type { OverlayTemporal, View } from './march.ts'
 import { NAMED } from './moves.ts'
 import type { Person } from './people.ts'
+import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
 import type { Piece, Pieces } from './pieces.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from './storefront-signs.ts'
 import {
@@ -1470,9 +1472,10 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       const foot = card.querySelector('.sc-foot')!
       const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
       const chkDistM = Math.max(1, Math.round(chkDist))
+      const interactGlyph = actions.glyph('interact', 'keyboard')
       foot.textContent = allDone
-        ? (touch ? (chkDist < 2.6 ? 'Tap checkout prompt' : `Walk to Checkout Lane (${chkDistM}\u00A0m)`) : `→ Head to Checkout Lane (${chkDistM}\u00A0m) · Press E`)
-        : (touch ? 'Walk to pink shelf markers to collect' : 'Follow pink markers · Press E at shelf')
+        ? (touch ? (chkDist < 2.6 ? 'Tap checkout prompt' : `Walk to Checkout Lane (${chkDistM}\u00A0m)`) : `→ Head to Checkout Lane (${chkDistM}\u00A0m) · Press ${interactGlyph}`)
+        : (touch ? 'Walk to pink shelf markers to collect' : `Follow pink markers · Press ${interactGlyph} at shelf`)
       checklistPanel.replaceChildren(card)
       return
     }
@@ -1500,9 +1503,10 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       `
       card.querySelector('.sc-kicker')!.textContent = `${ready ? 'ORDER READY' : 'KITCHEN PREPPING'}${orderCode}`
       card.querySelector('.sc-store')!.textContent = storeLabel
+      const interactGlyph = actions.glyph('interact', 'keyboard')
       card.querySelector('.sc-foot')!.textContent = ready
-        ? (touch ? (distPk < 2.6 ? 'Tap pickup prompt at rack' : `Walk to DoorSmash Pickup Rack (${d}\u00A0m)`) : 'Head to the DoorSmash Pickup Rack · Press E')
-        : `${pk.delayReason ?? 'Still prepping'} · ${touch ? (distPk < 2.6 ? 'Tap counter prompt to nudge' : 'Walk to counter to nudge') : 'Press E at counter to nudge'}`
+        ? (touch ? (distPk < 2.6 ? 'Tap pickup prompt at rack' : `Walk to DoorSmash Pickup Rack (${d}\u00A0m)`) : `Head to the DoorSmash Pickup Rack · Press ${interactGlyph}`)
+        : `${pk.delayReason ?? 'Still prepping'} · ${touch ? (distPk < 2.6 ? 'Tap counter prompt to nudge' : 'Walk to counter to nudge') : `Press ${interactGlyph} at counter to nudge`}`
       checklistPanel.replaceChildren(card)
     }
   }
@@ -1574,7 +1578,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       name: 'interior',
       solid: true,
       key: (code) => {
-        if (code === 'KeyE') {
+        if (actions.matches('interact', code)) {
           lastAction?.()
           return true
         }
@@ -1588,7 +1592,8 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     opts.onSfx?.('door')
     opts.onEnterChanged?.(true, enterOpts.place)
     if (!(isTouch() && (enterOpts.pickupOrder || enterOpts.shopping))) {
-      opts.hud.notice(isTouch() ? `Entered ${bp.name}` : `Entered ${bp.name} · WASD to walk · E to interact`, 2600)
+      const moveKeys = `${actions.glyph('moveForward', 'keyboard')}${actions.glyph('moveLeft', 'keyboard')}${actions.glyph('moveBack', 'keyboard')}${actions.glyph('moveRight', 'keyboard')}`
+      opts.hud.notice(isTouch() ? `Entered ${bp.name}` : `Entered ${bp.name} · ${moveKeys} to walk · ${actions.glyph('interact', 'keyboard')} to interact`, 2600)
     }
     return bp
   }
@@ -1648,10 +1653,10 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     opts.pose.yaw += turnR
     opts.pose.pitch = Math.max(-1.15, Math.min(1.15, opts.pose.pitch + turnU))
 
-    const fwd = (opts.input.held('KeyW') ? 1 : 0) - (opts.input.held('KeyS') ? 1 : 0) - opts.input.stick[1]
-    const side = (opts.input.held('KeyD') ? 1 : 0) - (opts.input.held('KeyA') ? 1 : 0) + opts.input.stick[0]
+    const fwd = (actions.held(opts.input, 'moveForward') ? 1 : 0) - (actions.held(opts.input, 'moveBack') ? 1 : 0) - opts.input.stick[1]
+    const side = (actions.held(opts.input, 'moveRight') ? 1 : 0) - (actions.held(opts.input, 'moveLeft') ? 1 : 0) + opts.input.stick[0]
     const mag = Math.hypot(fwd, side)
-    const speed = (opts.input.held('ShiftLeft') || opts.input.held('ShiftRight') ? 4.4 : 2.75) * dt
+    const speed = (actions.held(opts.input, 'sprint') || opts.input.held('ShiftRight') ? 4.4 : 2.75) * dt
     if (mag > 0.05) {
       const nf = fwd / Math.max(1, mag), ns = side / Math.max(1, mag)
       const fx = Math.sin(opts.pose.yaw), fz = -Math.cos(opts.pose.yaw)
@@ -1707,10 +1712,11 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     let handledByMarker = false
     nearMarkerId = ''
 
+    const interactPrefix = isTouch() ? '' : `${actions.glyph('interact', 'keyboard')}  `
     const distExit = Math.hypot(localX - currentBp.exitPoint[0], localZ - currentBp.exitPoint[1])
     if (distExit < 1.95) {
-      wantKey = 'exit'
-      wantText = `${isTouch() ? '' : 'E  '}Exit ${currentBp.name}`
+      wantKey = `exit:${interactPrefix}`
+      wantText = `${interactPrefix}Exit ${currentBp.name}`
       wantAt = toWorldCells(currentBp.exitPoint[0], 1.75, 0.45)
       wantAct = exit
     }
@@ -1730,10 +1736,10 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         )
         if (d < bestDist) {
           bestDist = d
-          wantKey = `shop:${pending.id}`
+          wantKey = `shop:${pending.id}:${interactPrefix}`
           nearMarkerId = `item:${pending.id}`
           handledByMarker = true
-          wantText = `${isTouch() ? '' : 'E  '}${pending.name}${pending.price ? ` ($${pending.price})` : ''}`
+          wantText = `${interactPrefix}${pending.name}${pending.price ? ` ($${pending.price})` : ''}`
           wantAt = toWorldCells(sAt[0], sAt[1], sAt[2])
           wantAct = () => {
             opts.onSfx?.('scan')
@@ -1750,20 +1756,18 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       const shopDone = !shopTask || shopTask.items.every((i) => i.collected)
       if (distPk < 2.6 && shopDone) {
         if (pk.ready) {
-          wantKey = `pickup:${pk.orderId}:ready`
+          wantKey = `pickup:${pk.orderId}:ready:${interactPrefix}`
           if (shopTask) {
             nearMarkerId = 'checkout'
             handledByMarker = true
           }
-          const keyPrefix = isTouch() ? '' : 'E  '
-          wantText = shopTask ? `${keyPrefix}Checkout & Load Cart (${pk.label})` : `${keyPrefix}Pick up ${pk.label}`
+          wantText = shopTask ? `${interactPrefix}Checkout & Load Cart (${pk.label})` : `${interactPrefix}Pick up ${pk.label}`
           wantAt = toWorldCells(currentBp.pickupPoint[0], 1.55, currentBp.pickupPoint[1] + 0.5)
           wantAct = pk.onPickup
         } else {
           const secs = Math.max(1, Math.ceil(pk.delayRemainingS ?? 5))
-          wantKey = `pickup:${pk.orderId}:wait:${secs}`
-          const keyPrefix = isTouch() ? '' : 'E  '
-          wantText = `${keyPrefix}Ask staff (${pk.delayReason ?? 'Still prepping'} · ${secs}s)`
+          wantKey = `pickup:${pk.orderId}:wait:${secs}:${interactPrefix}`
+          wantText = `${interactPrefix}Ask staff (${pk.delayReason ?? 'Still prepping'} · ${secs}s)`
           wantAt = toWorldCells(currentBp.pickupPoint[0], 1.55, currentBp.pickupPoint[1] + 0.5)
           wantAct = () => pk.onNudge?.()
         }
@@ -1885,15 +1889,16 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       el.hidden = false
       const isNear = t.id === nearMarkerId
       el.className = `sm-pin${t.isCheckout ? ' checkout' : ''}${isNear ? ' near' : ''}`
+      const interactGlyph = actions.glyph('interact', 'keyboard')
       const distStr = `${Math.max(1, Math.round(t.distM))}\u00A0m`
-      const modeKey = isNear ? `near:${t.nearLabel}` : `far:${t.label}:${distStr}`
+      const modeKey = isNear ? `near:${interactGlyph}:${t.nearLabel}` : `far:${t.label}:${distStr}`
       if (el.dataset.mode !== modeKey) {
         el.dataset.mode = modeKey
         el.replaceChildren()
         if (isNear) {
           const keyCap = document.createElement('span')
           keyCap.className = 'sm-key'
-          keyCap.textContent = 'E'
+          keyCap.textContent = interactGlyph
           const dot = document.createElement('span')
           dot.className = 'sm-dot'
           const name = document.createElement('span')
@@ -2019,10 +2024,16 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         // No name tags indoors (#255): a role is no name, the outfit says it, and a "Driver" tag stood over the pickup sign.
       }
       if (npc.role === 'worker') {
+        const { category, archetype } = currentBp
+        p.sfSpecialist = npc.id === 'worker-cook' ? SF_SPECIALIST_SKINS.chef
+          : category === 'coffee' || category === 'cafe' || category === 'bakery' ? SF_SPECIALIST_SKINS.barista
+          : archetype === 'sf_corner_bodega' || npc.id === 'worker-cashier' || npc.id === 'worker-stock' ? SF_SPECIALIST_SKINS.clerk
+          : SF_SPECIALIST_SKINS.chef
         p.look = {
           wear: ['shirt #f4f4f0', `apron ${npc.apronColor ?? '#1f2937'}`, 'cap #111827'],
         }
       } else if (npc.role === 'delivery_driver') {
+        p.sfSpecialist = SF_SPECIALIST_SKINS.courier
         p.reading = 0.92
         p.look = {
           coat: '#1e293b',
@@ -2034,8 +2045,10 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
           ],
         }
       } else if (npc.role === 'patron_sit') {
+        p.sfResident = true
         p.move = { move: NAMED.sit, t: 5 }
       } else if (npc.role === 'shopper') {
+        p.sfResident = true
         p.reading = hash01(npc.seed, 3) > 0.5 ? 0.75 : 0
       }
       folkBuf.push(p)

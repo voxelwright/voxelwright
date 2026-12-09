@@ -6,6 +6,7 @@
 // DOM or WebGPU dependencies so Node tests exercise the complete state machine deterministically.
 import { NAMED } from './moves.ts'
 import type { Person } from './people.ts'
+import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
 import type { Look } from './wear.ts'
 
 // ── Units & Constants ────────────────────────────────────────────────────────────────────────────────────────────
@@ -45,6 +46,9 @@ export type OfficerState = 'advancing' | 'firing' | 'searching' | 'down'
 /** Star-indexed tuning tables (index 0..5). */
 export const CRUISERS_FOR_STARS: readonly number[] = [0, 2, 3, 4, 5, 6]
 export const OFFICERS_FOR_STARS: readonly number[] = [0, 2, 3, 5, 6, 8]
+/** Interval (seconds) between per-unit LOS raycast refreshes (5 Hz, staggered across units). */
+export const LOS_REFRESH_INTERVAL_S = 0.2
+
 /** Visual recognition radius (cells) by star level. */
 export const SIGHT_RANGE_CELLS: readonly number[] = [600, 850, 1100, 1350, 1600, 1900]
 /** Hearing radius (cells) for gunshots/explosions by star level. */
@@ -191,6 +195,8 @@ export interface CruiserUnit {
   heading: number
   speed: number
   seesPlayer: boolean
+  /** Next simTime (s) when this cruiser refreshes its LOS raycast. */
+  nextLosAt?: number
   /** Whether this cruiser has already deployed foot officers for the current stop. */
   deployed: boolean
   /** Last routed macro target node/position signature. */
@@ -219,6 +225,8 @@ export interface OfficerUnit {
   hp: number
   maxHp: number
   seesPlayer: boolean
+  /** Next simTime (s) when this officer refreshes its LOS raycast. */
+  nextLosAt?: number
   /** Combat burst state. */
   burstLeft: number
   fireCooldown: number
@@ -405,6 +413,12 @@ export class PoliceSystem {
   private readonly pendingWitnesses: PendingWitness[] = []
   private readonly events: PoliceEvent[] = []
   private readonly folkCache: Person[] = []
+  private readonly losFromScratch: [number, number, number] = [0, 0, 0]
+  private readonly playerEyeScratch: [number, number, number] = [0, 0, 0]
+  private readonly liveByIdScratch = new Map<number, StreetPoliceCar>()
+  private readonly trackedIdsScratch = new Set<number>()
+  private losPhaseCursor = 0
+  private spawnOffsetCursor = 0
 
   officersDown = 0
   cruisersWrecked = 0
@@ -575,6 +589,8 @@ export class PoliceSystem {
     this.fixerCooldownUntil = 0
     this.officersDown = 0
     this.cruisersWrecked = 0
+    this.losPhaseCursor = 0
+    this.spawnOffsetCursor = 0
     this.events.length = 0
   }
 
@@ -636,33 +652,75 @@ export class PoliceSystem {
     // 6. Spawn reinforcement cruisers to match current star tier.
     this.spawnReinforcements(player)
 
-    // 7. Perception: check LOS from all working cruisers & alive officers.
+    // 7. Perception: staggered 5 Hz LOS refresh across working cruisers & alive officers (max 2–3 checks/frame at 60–120 Hz).
     const sightScale = this.vehicleSwappedUnseen ? SWAP_VEHICLE_SIGHT_MULT : 1.0
     const sightRange = SIGHT_RANGE_CELLS[this.stars] * sightScale
-    const playerEye: readonly [number, number, number] = [player.x, player.y + (player.driving ? 11 : 15), player.z]
+    const offSightRange = sightRange * 0.85
+    const playerEye = this.playerEyeScratch
+    playerEye[0] = player.x
+    playerEye[1] = player.y + (player.driving ? 11 : 15)
+    playerEye[2] = player.z
+
+    let inRangeCount = 0
+    if (!player.indoors) {
+      for (let i = 0; i < this.cruisers.length; i++) {
+        const c = this.cruisers[i]
+        if (c.state === 'wrecked' || c.state === 'standing_down' || c.state === 'patrolling') continue
+        if (Math.hypot(c.x - player.x, c.z - player.z) <= sightRange) inRangeCount++
+      }
+      for (let i = 0; i < this.officers.length; i++) {
+        const o = this.officers[i]
+        if (o.state === 'down') continue
+        if (Math.hypot(o.x - player.x, o.z - player.z) <= offSightRange) inRangeCount++
+      }
+    }
+    const maxLosBudget = Math.max(2, Math.ceil((inRangeCount * dt) / LOS_REFRESH_INTERVAL_S))
+    let losChecks = 0
 
     let anySeen = false
     let nearestCopDist = Infinity
     let nearestSeeingCopDist = Infinity
 
-    for (const c of this.cruisers) {
+    for (let i = 0; i < this.cruisers.length; i++) {
+      const c = this.cruisers[i]
       if (c.state === 'wrecked' || c.state === 'standing_down' || c.state === 'patrolling') { c.seesPlayer = false; continue }
       const d = Math.hypot(c.x - player.x, c.z - player.z)
       if (d < nearestCopDist) nearestCopDist = d
-      const inRange = d <= sightRange && !player.indoors
-      c.seesPlayer = inRange && this.world.hasLos([c.x, c.y + 14, c.z], playerEye)
+      if (player.indoors || d > sightRange) {
+        c.seesPlayer = false
+        continue
+      }
+      if (this.simTime >= (c.nextLosAt ?? 0) && losChecks < maxLosBudget) {
+        losChecks++
+        this.losFromScratch[0] = c.x
+        this.losFromScratch[1] = c.y + 14
+        this.losFromScratch[2] = c.z
+        c.seesPlayer = this.world.hasLos(this.losFromScratch, playerEye)
+        c.nextLosAt = this.simTime + LOS_REFRESH_INTERVAL_S
+      }
       if (c.seesPlayer) {
         anySeen = true
         if (d < nearestSeeingCopDist) nearestSeeingCopDist = d
       }
     }
 
-    for (const o of this.officers) {
+    for (let i = 0; i < this.officers.length; i++) {
+      const o = this.officers[i]
       if (o.state === 'down') { o.seesPlayer = false; continue }
       const d = Math.hypot(o.x - player.x, o.z - player.z)
       if (d < nearestCopDist) nearestCopDist = d
-      const inRange = d <= sightRange * 0.85 && !player.indoors
-      o.seesPlayer = inRange && this.world.hasLos([o.x, o.y + 15, o.z], playerEye)
+      if (player.indoors || d > offSightRange) {
+        o.seesPlayer = false
+        continue
+      }
+      if (this.simTime >= (o.nextLosAt ?? 0) && losChecks < maxLosBudget) {
+        losChecks++
+        this.losFromScratch[0] = o.x
+        this.losFromScratch[1] = o.y + 15
+        this.losFromScratch[2] = o.z
+        o.seesPlayer = this.world.hasLos(this.losFromScratch, playerEye)
+        o.nextLosAt = this.simTime + LOS_REFRESH_INTERVAL_S
+      }
       if (o.seesPlayer) {
         anySeen = true
         if (d < nearestSeeingCopDist) nearestSeeingCopDist = d
@@ -742,14 +800,17 @@ export class PoliceSystem {
     for (const o of this.officers) {
       const look = o.role === 'swat' ? SWAT_LOOK : o.role === 'rifle' ? PATROL_RIFLE_LOOK : PATROL_PISTOL_LOOK
       const twoHanded = o.role !== 'patrol'
+      const fireAge = this.simTime - o.lastFiredAt
+      const helmet = o.role === 'swat' || (o.role === 'patrol' && o.seed % 3 === 0)
+      // Down, an officer keeps their uniform (#1059): the skinned body lies down by `down` instead of turning to voxels.
+      const sfSpecialist = helmet ? SF_SPECIALIST_SKINS.pursuit : SF_SPECIALIST_SKINS.patrol
       let move: Person['move'] | undefined
       if (o.state === 'down') {
         move = { move: NAMED.fall, t: Math.min(2, o.downAge) }
       } else if (o.state === 'firing') {
-        const sinceFire = this.simTime - o.lastFiredAt
-        const firingNow = sinceFire >= 0 && sinceFire < 0.24
+        const firingNow = fireAge >= 0 && fireAge < 0.24
         const m = firingNow ? (twoHanded ? NAMED['fire-both'] : NAMED.fire) : (twoHanded ? NAMED['aim-both'] : NAMED.aim)
-        move = { move: m, t: firingNow ? sinceFire : 0.25, aim: [this.lastKnownX, this.lastKnownY + 11, this.lastKnownZ] }
+        move = { move: m, t: firingNow ? fireAge : 0.25, aim: [this.lastKnownX, this.lastKnownY + 11, this.lastKnownZ] }
       } else if (o.seesPlayer) {
         const m = twoHanded ? NAMED['aim-both'] : NAMED.aim
         move = { move: m, t: 0.25, aim: [this.lastKnownX, this.lastKnownY + 11, this.lastKnownZ] }
@@ -758,6 +819,9 @@ export class PoliceSystem {
         at: [o.x, o.y, o.z],
         yaw: o.yaw,
         seed: o.seed,
+        sfSpecialist,
+        down: o.state === 'down' ? Math.min(1, o.downAge / 0.6) : 0,
+        weaponAnim: sfSpecialist && o.state !== 'down' ? { tool: twoHanded ? 'rifle' : 'pistol', ads: o.seesPlayer, fireAge, fireSeq: o.lastFiredAt } : undefined,
         stride: o.stride,
         walking: o.state === 'down' ? 0 : o.speed > 2 ? 1 : 0,
         running: o.state === 'down' ? 0 : clamp((o.speed - 18) / 18, 0, 1),
@@ -806,6 +870,15 @@ export class PoliceSystem {
       barKind = 'cooldown'
       barProgress = clamp(1 - this.cooldownTimer / Math.max(0.1, COOLDOWN_SECONDS[this.stars]), 0, 1)
     }
+    let activeCruisers = 0
+    for (let i = 0; i < this.cruisers.length; i++) {
+      const st = this.cruisers[i].state
+      if (st !== 'wrecked' && st !== 'standing_down' && st !== 'patrolling') activeCruisers++
+    }
+    let activeOfficers = 0
+    for (let i = 0; i < this.officers.length; i++) {
+      if (this.officers[i].state !== 'down') activeOfficers++
+    }
     const fixerCooldown = Math.max(0, this.fixerCooldownUntil - this.simTime)
     return {
       phase: this.phase,
@@ -821,8 +894,8 @@ export class PoliceSystem {
       fixerReady: this.stars > 0 && this.stars <= FIXER_MAX_STARS && fixerCooldown <= 0 && this.fixerTimer <= 0 && this.phase !== 'busted' && this.phase !== 'wasted',
       fixerCooldown: Math.ceil(fixerCooldown),
       fixerDialing: this.fixerTimer > 0,
-      cruisers: this.cruisers.filter((c) => c.state !== 'wrecked' && c.state !== 'standing_down' && c.state !== 'patrolling').length,
-      officers: this.officers.filter((o) => o.state !== 'down').length,
+      cruisers: activeCruisers,
+      officers: activeOfficers,
       officersDown: this.officersDown,
       cruisersWrecked: this.cruisersWrecked,
       lastKnown: [this.lastKnownX, this.lastKnownY, this.lastKnownZ],
@@ -1012,8 +1085,9 @@ export class PoliceSystem {
   private syncPatrollingCruisers(player: PlayerContext): void {
     if (!this.world.streetCruisers) return
     const live = this.world.streetCruisers(player.x, player.z, CRUISER_RECYCLE_DIST)
-    const liveById = new Map<number, StreetPoliceCar>()
-    for (const sc of live) liveById.set(sc.id, sc)
+    const liveById = this.liveByIdScratch
+    liveById.clear()
+    for (let i = 0; i < live.length; i++) liveById.set(live[i].id, live[i])
 
     for (let i = this.cruisers.length - 1; i >= 0; i--) {
       const c = this.cruisers[i]
@@ -1046,6 +1120,7 @@ export class PoliceSystem {
         heading: sc.heading,
         speed: sc.speed,
         seesPlayer: false,
+        nextLosAt: this.simTime + (this.losPhaseCursor++ % 5) * (LOS_REFRESH_INTERVAL_S / 5),
         deployed: false,
         targetX: sc.x,
         targetZ: sc.z,
@@ -1055,6 +1130,7 @@ export class PoliceSystem {
         stuckFor: 0,
       })
     }
+    liveById.clear()
   }
 
   private syncCruisers(dt: number, player: PlayerContext): void {
@@ -1107,9 +1183,12 @@ export class PoliceSystem {
 
     // Adopt any ambient street police interceptors that are not yet tracked so every police car on the street joins the pursuit.
     if (this.world.streetCruisers) {
-      const tracked = new Set<number>()
-      for (const c of this.cruisers) tracked.add(c.id)
-      for (const sc of this.world.streetCruisers(player.x, player.z, CRUISER_RECYCLE_DIST)) {
+      const tracked = this.trackedIdsScratch
+      tracked.clear()
+      for (let i = 0; i < this.cruisers.length; i++) tracked.add(this.cruisers[i].id)
+      const liveStreet = this.world.streetCruisers(player.x, player.z, CRUISER_RECYCLE_DIST)
+      for (let i = 0; i < liveStreet.length; i++) {
+        const sc = liveStreet[i]
         if (tracked.has(sc.id)) continue
         tracked.add(sc.id)
         this.world.setCruiserSiren(sc.id, true)
@@ -1123,6 +1202,7 @@ export class PoliceSystem {
           heading: sc.heading,
           speed: sc.speed,
           seesPlayer: false,
+          nextLosAt: this.simTime + (this.losPhaseCursor++ % 5) * (LOS_REFRESH_INTERVAL_S / 5),
           deployed: false,
           targetX: this.lastKnownX,
           targetZ: this.lastKnownZ,
@@ -1132,20 +1212,25 @@ export class PoliceSystem {
           stuckFor: 0,
         })
       }
+      tracked.clear()
     }
   }
 
   private spawnReinforcements(player: PlayerContext): void {
     const wantedCount = CRUISERS_FOR_STARS[this.stars]
-    const live = this.cruisers.filter((c) => c.state !== 'wrecked' && c.state !== 'standing_down' && c.state !== 'patrolling').length
+    let live = 0
+    for (let i = 0; i < this.cruisers.length; i++) {
+      const st = this.cruisers[i].state
+      if (st !== 'wrecked' && st !== 'standing_down' && st !== 'patrolling') live++
+    }
     if (live >= wantedCount) return
     // Pace spawns so cruisers arrive smoothly rather than all on one frame.
     if (this.simTime - this.lastSpawnAt < 1.1 && live > 0) return
 
-    // Pick a spawn ring 85–155 m away, alternating ahead/flank/behind player heading.
-    const idx = live % 4
+    // Pick a spawn ring 85–150 m behind or flanking the player's camera heading so cruisers never pop in dead ahead.
+    const idx = this.spawnOffsetCursor++ % 4
     const baseAngle = Math.atan2(-Math.cos(player.yaw), Math.sin(player.yaw)) // street heading angle
-    const offsets = [Math.PI, 0.55, -0.55, Math.PI * 0.72]
+    const offsets = [Math.PI, Math.PI * 0.72, -Math.PI * 0.72, Math.PI * 0.88]
     const angle = baseAngle + offsets[idx] + (this.rand() - 0.5) * 0.35
     const dist = 850 + this.rand() * 650
     const sx = player.x + Math.cos(angle) * dist
@@ -1163,6 +1248,7 @@ export class PoliceSystem {
       heading: spawned.heading,
       speed: 0,
       seesPlayer: false,
+      nextLosAt: this.simTime + (this.losPhaseCursor++ % 5) * (LOS_REFRESH_INTERVAL_S / 5),
       deployed: false,
       targetX: this.lastKnownX,
       targetZ: this.lastKnownZ,
@@ -1176,7 +1262,8 @@ export class PoliceSystem {
   private guideCruisersAndDisembark(player: PlayerContext): void {
     const targetSpeed = CRUISER_SPEED_CELLS[this.stars]
     const maxOfficers = OFFICERS_FOR_STARS[this.stars]
-    let activeOfficers = this.officers.filter((o) => o.state !== 'down').length
+    let activeOfficers = 0
+    for (let i = 0; i < this.officers.length; i++) if (this.officers[i].state !== 'down') activeOfficers++
 
     for (let i = 0; i < this.cruisers.length; i++) {
       const c = this.cruisers[i]
@@ -1263,6 +1350,7 @@ export class PoliceSystem {
       hp: maxHp,
       maxHp,
       seesPlayer: true,
+      nextLosAt: this.simTime + (this.losPhaseCursor++ % 5) * (LOS_REFRESH_INTERVAL_S / 5),
       burstLeft: role === 'patrol' ? 2 : 3,
       fireCooldown: 0.45 + this.rand() * 0.35,
       lastFiredAt: -10,

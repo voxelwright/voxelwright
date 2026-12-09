@@ -974,10 +974,24 @@ pub extern "C" fn sector_span(sx: i32, sz: i32, lod: u32) -> *const i32 {
     })
 }
 
-/// Room for the bytes of a pack of the Bay (#373, bay.rs): write them at the address returned, then `bay_load`.
+/// Room for the bytes of a pack of the Bay (#373, bay.rs): write them at the address returned, then `bay_load` or `bay_cook`.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_room(bytes: usize) -> *mut u8 {
     bay::room(bytes)
+}
+
+/// Pre-cooks raw `BAY1` bytes in `bay_room` into a flat `BAYC` buffer (all clean/repair/index passes already applied)
+/// so main, mover, and sector cores ingest the tile in sub-millisecond time via `bay_load`. Returns cooked byte length
+/// (read from `bay_cooked()`), or -1 on invalid bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_cook(strip_wires: i32) -> i32 {
+    bay::cook(strip_wires != 0)
+}
+
+/// Address of the cooked `BAYC` bytes last written by `bay_cook`.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_cooked() -> *const u8 {
+    bay::cooked_ptr()
 }
 
 /// Takes the pack in the room: from then on this core's world is the Bay's, not the town's. Returns how many packs
@@ -1078,6 +1092,13 @@ pub extern "C" fn bay_hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_landmarks(on: i32) {
     bay::landmarks(on != 0);
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+}
+
+/// Whether this core builds with Style C rules (bay.rs `style`, #1042): 0 = default, non-zero = Style C.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_style(on: i32) {
+    bay::style(on != 0);
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
 
@@ -1514,6 +1535,18 @@ pub extern "C" fn world_solid(x: i32, y: i32, z: i32) -> u32 {
             i.last_focus_xz = Some([x, z]);
         }
         moving(i).ground.solid_no_alloc(x, y, z) as u32
+    })
+}
+
+/// Fast single-call 3D DDA line-of-sight check between `(ax, ay, az)` and `(bx, by, bz)`.
+/// Returns `1` if clear (air, water, glass, foliage) and `0` if blocked by an opaque solid voxel.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_los(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) -> i32 {
+    INSTANCE.with_borrow_mut(|i| {
+        if i.last_focus_xz.is_none() && ax.is_finite() && az.is_finite() {
+            i.last_focus_xz = Some([ax.floor() as i32, az.floor() as i32]);
+        }
+        moving(i).ground.world_los([ax, ay, az], [bx, by, bz]) as i32
     })
 }
 
@@ -2590,6 +2623,16 @@ pub extern "C" fn fine_faces_smooth_baked(w: usize, h: usize, d: usize, reach: u
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn fine_outside_air(w: usize, h: usize, d: usize) -> usize {
+    INSTANCE.with_borrow_mut(|i| fine::outside_air(&mut i.fine_buf, w, h, d))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fine_out_air_ptr() -> *const u8 {
+    INSTANCE.with_borrow(|i| i.fine_buf.out_air.as_ptr())
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn fine_decode_surface_b64() -> i32 {
     INSTANCE.with_borrow_mut(|i| fine::decode_surface_b64(&mut i.fine_buf))
 }
@@ -2663,6 +2706,11 @@ pub extern "C" fn bake_mesh(
     paint_kind: u32,
 ) -> usize {
     INSTANCE.with_borrow_mut(|i| {
+        i.bake_buf.error.clear();
+        if let Some(why) = bake::source_size_error(i.bake_buf.verts.len() / 3, i.bake_buf.indices.len() / 3) {
+            i.bake_buf.error = why;
+            return 0;
+        }
         let spec = bake::BakeSpec {
             long,
             pad,
@@ -2702,10 +2750,34 @@ pub extern "C" fn bake_mesh(
             m.median_off,
             m.p95_off,
             m.sides_alike,
+            m.dropped_slivers as f64,
+            m.bad_edges as f64,
             0.0,
         ];
         1
     })
+}
+
+/// UTF-8 bytes of why the last `bake_mesh` returned 0 (`bake_error_len` long; 0 when the bake gave no reason).
+#[unsafe(no_mangle)]
+pub extern "C" fn bake_error_ptr() -> *const u8 {
+    INSTANCE.with_borrow(|i| i.bake_buf.error.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bake_error_len() -> usize {
+    INSTANCE.with_borrow(|i| i.bake_buf.error.len())
+}
+
+/// The largest source mesh `bake_mesh` and `hero_topology_room` take (vertices, then triangles below).
+#[unsafe(no_mangle)]
+pub extern "C" fn source_max_vertices() -> usize {
+    bake::MAX_SOURCE_VERTS
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn source_max_triangles() -> usize {
+    bake::MAX_SOURCE_TRIS
 }
 
 #[unsafe(no_mangle)]
@@ -3205,6 +3277,24 @@ pub extern "C" fn nav_rebake_budget(fx: f32, fz: f32, max_tiles: usize) -> usize
         let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
         let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
         let baked = i.nav.rebake_budget(&mut bodies.ground, fx, fz, max_tiles);
+        trim_phone_nav_tiles(i, fx, fz);
+        prune_phone_ground_edits(i);
+        baked
+    })
+}
+
+/// The walkers' nav upkeep for one frame (#974): bakes the dirty tile nearest `(fx, fz)`, else the nearest missing
+/// tile within `radius_tiles`, a slice at a time, examining about `budget_cells` cells (one sector's slab more at
+/// most). A tile is seen only when whole; the old one serves until then. Returns the tiles completed in this call.
+#[unsafe(no_mangle)]
+pub extern "C" fn nav_upkeep(fx: f32, fz: f32, radius_tiles: i32, budget_cells: i32) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        if fx.is_finite() && fz.is_finite() {
+            i.last_focus_xz = Some([fx.floor() as i32, fz.floor() as i32]);
+        }
+        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
+        let baked = i.nav.upkeep(&mut bodies.ground, fx, fz, radius_tiles, budget_cells.max(1) as i64);
         trim_phone_nav_tiles(i, fx, fz);
         prune_phone_ground_edits(i);
         baked
@@ -5735,9 +5825,28 @@ mod tests {
         check_invalidation("bay_bridges", &|| { let _ = bay_bridges(); });
         check_invalidation("bay_hero", &|| { let _ = bay_hero(0, 0, 0, 0, 0); });
         check_invalidation("bay_landmarks", &|| { bay_landmarks(0); });
+        check_invalidation("bay_style", &|| { bay_style(1); });
 
+        bay_landmarks(1);
+        bay_style(0);
         bay::clear();
         world_forget();
+    }
+
+    #[test]
+    fn bay_style_flag_toggles_bumps_gen_and_is_noop() {
+        bay_style(0);
+        assert!(!bay::is_style_c(), "bay_style must default to false");
+        let gen0 = bay::pack_gen();
+        bay_style(1);
+        assert!(bay::is_style_c(), "bay_style(1) must enable Style C flag");
+        assert_ne!(bay::pack_gen(), gen0, "bay_style must bump pack_gen");
+        let gen1 = bay::pack_gen();
+        bay_style(-3);
+        assert!(bay::is_style_c(), "any non-zero bay_style input must enable Style C");
+        assert_ne!(bay::pack_gen(), gen1, "bay_style must bump pack_gen on every call");
+        bay_style(0);
+        assert!(!bay::is_style_c(), "bay_style(0) must disable Style C flag");
     }
 
     #[test]
@@ -6457,6 +6566,24 @@ mod tests {
         assert_eq!(perception_media_add(80.5, sky_y, 1820.5, 12.0, 0.25, 0.25), 1);
         let smoky_vis = perception_sample_sight(60.5, sky_y, 1820.5, 100.5, sky_y, 1820.5, 1.0);
         assert!(smoky_vis < 0.25, "dense smoke+steam cloud must strongly attenuate visibility, got {smoky_vis}");
+
+        // Single-call world_los FFI export: clear across sky/glass, blocked by solid brick wall.
+        assert_eq!(world_los(60.5, sky_y + 10.0, 1820.5, 100.5, sky_y + 10.0, 1820.5), 1);
+        let wall_y = (sky_y + 10.0).floor() as i32;
+        let glass_runs = [80, 81, wall_y, 1820, kinds::kind(kinds::GLASS, kinds::OWN) as i32];
+        let mut glass_words = vec![1i32, 1i32];
+        glass_words.extend_from_slice(&glass_runs);
+        let room = edits_room(glass_words.len());
+        unsafe { std::ptr::copy_nonoverlapping(glass_words.as_ptr(), room, glass_words.len()) };
+        world_edit(-1);
+        assert_eq!(world_los(60.5, sky_y + 10.0, 1820.5, 100.5, sky_y + 10.0, 1820.5), 1);
+        let brick_runs = [90, 91, wall_y, 1820, kinds::kind(kinds::BRICK, kinds::OWN) as i32];
+        let mut brick_words = vec![1i32, 1i32];
+        brick_words.extend_from_slice(&brick_runs);
+        let room = edits_room(brick_words.len());
+        unsafe { std::ptr::copy_nonoverlapping(brick_words.as_ptr(), room, brick_words.len()) };
+        world_edit(-1);
+        assert_eq!(world_los(60.5, sky_y + 10.0, 1820.5, 100.5, sky_y + 10.0, 1820.5), 0);
 
         world_forget();
     }

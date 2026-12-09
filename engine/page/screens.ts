@@ -12,6 +12,7 @@
 import { offscreen, shader, type Gpu, type Offscreen, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import type { Content } from './signs.ts'
+import { paintGround, signPainter, type SignPainter, type SignWork } from './sign-paint.ts'
 
 const SEGMENTS = 16
 const CODE = /* wgsl */ `
@@ -228,12 +229,28 @@ export interface Screen {
   /** Optional linear scene capture. Set to null to show the screen's own picture again. */
   feed: CameraFeed | null
   show(content: Content | null): void
-  /** Shows what `draw` draws on its picture (clear where nothing is: the face is cut to it). */
-  paint(draw: (pen: OffscreenCanvasRenderingContext2D, wide: number, high: number) => void): void
+  /**
+   * Shows what `draw` draws on its picture (clear where nothing is: the face is cut to it). A picture the GPU already
+   * holds is not drawn with the pen: `draw` leaves its place clear and returns it as an `Under`, and it is laid under
+   * the paint there on the GPU.
+   */
+  paint(draw: (pen: OffscreenCanvasRenderingContext2D, wide: number, high: number) => Under | null | void): void
+  /**
+   * Shows a picture the sign worker paints at its size (sign-paint.ts, #958: drawing it here held the page's thread),
+   * and `crisp` with it. What it showed stays until the picture comes (a screen sent nothing yet is clear); one asked
+   * for after it takes its place, and one not painted (said on the console) leaves what it showed.
+   */
+  painted(work: SignWork, crisp?: boolean): void
   /** What it shows now, as a word for the checks: 'text', 'image', 'video' or 'nothing', and whether its picture has come. */
   readonly showing: { kind: string; ready: boolean }
   destroy(): void
 }
+/**
+ * A picture the GPU holds (a texture of the page's device), laid under what a screen's `paint` drew: it shows where
+ * the paint is clear, inside `rect` (the picture's pixels: left, top, wide, high). `crop` is the part of the texture
+ * shown, as shares of it (left, top, wide, high). Everything of `rect` outside the screen's own outline must be painted.
+ */
+export interface Under { view: GPUTextureView; rect: [number, number, number, number]; crop: [number, number, number, number] }
 export interface Screens {
   add(o: { /** Across and up, in pixels of its picture: for a panel of LEDs, one each. */ pixels: [number, number]; tiles?: [number, number]; both?: boolean; /** A panel of LEDs, a pixel of its picture each. */ leds?: boolean; style: Style }): Screen
   /** `day` is how far it is day (0 to 1), `dull` how far cloud, rain or fog take the daylight off cloth (0 to 1). */
@@ -279,8 +296,26 @@ const MIP_CODE = /* wgsl */ `
 }
 `
 
-export async function screens(device: GPUDevice, format: GPUTextureFormat): Promise<Screens> {
-  const [module, mipModule] = await Promise.all([shader(device, 'screens', CODE), shader(device, 'screens-mip', MIP_CODE)])
+// Lays a texture under what is painted (`Under`): one triangle over the rect (the viewport), blended by how clear the
+// paint is there. The paint's colours are not multiplied by their alpha (as `copyExternalImageToTexture` leaves them).
+const UNDER_CODE = /* wgsl */ `
+struct U { rect: vec4f, crop: vec4f }
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var src: texture_2d<f32>;
+@group(0) @binding(2) var smp: sampler;
+@vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+  let x = f32((vi & 1u) << 2u) - 1.0;
+  let y = f32((vi & 2u) << 1u) - 1.0;
+  return vec4f(x, y, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let at = (pos.xy - u.rect.xy) / u.rect.zw;
+  return vec4f(textureSampleLevel(src, smp, u.crop.xy + at * u.crop.zw, 0.0).rgb, 1.0);
+}
+`
+
+export async function screens(device: GPUDevice, format: GPUTextureFormat, painter: SignPainter = signPainter()): Promise<Screens> {
+  const [module, mipModule, underModule] = await Promise.all([shader(device, 'screens', CODE), shader(device, 'screens-mip', MIP_CODE), shader(device, 'screens-under', UNDER_CODE)])
   const bgl = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
@@ -294,7 +329,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
   })
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl] })
   const mipPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [mipBgl] })
-  const [pipeline, pipelineVel, mipPipeline] = await Promise.all([
+  const [pipeline, pipelineVel, mipPipeline, underPipeline] = await Promise.all([
     device.createRenderPipelineAsync({
       label: 'screens', layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
@@ -315,7 +350,17 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
       fragment: { module: mipModule, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
     }),
+    device.createRenderPipelineAsync({
+      label: 'screens-under', layout: 'auto',
+      vertex: { module: underModule, entryPoint: 'vs' },
+      // Under the paint: the texture where the paint is clear, the paint where it is not, and the whole of it opaque.
+      fragment: { module: underModule, entryPoint: 'fs', targets: [{ format: 'rgba8unorm', blend: { color: { srcFactor: 'one-minus-dst-alpha', dstFactor: 'dst-alpha' }, alpha: { srcFactor: 'one-minus-dst-alpha', dstFactor: 'one' } } }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    }),
   ])
+  const underUniforms = device.createBuffer({ label: 'screens-under', size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const underBlock = new Float32Array(8)
+  const underBinds = new WeakMap<GPUTextureView, GPUBindGroup>()
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 })
   const nearest = device.createSampler({ magFilter: 'nearest', minFilter: 'nearest' })
   // Where there is no far model: a depth that says nothing was drawn.
@@ -347,42 +392,92 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
         bound = { faced, source, crisp, group }
         return group
       }
-      // Keep the 2D backing store in CPU RAM (`willReadFrequently: true`) so `copyExternalImageToTexture` uploads
-      // straight into Dawn's wire staging buffer without a synchronous cross-API Skia/GPU flush on the main thread.
+      // The paper is kept in memory (`willReadFrequently: true`): `copyExternalImageToTexture` is then a plain copy of
+      // its bytes (0.3 to 0.9 ms for 1024 x 600 on an M1 Pro and on an AMD APU alike). Paper the GPU holds is quicker
+      // still on Metal (0.2 ms) and far slower on Vulkan, where the browser's own renderer and WebGPU share no texture
+      // and the page's thread waits for the picture to cross: 7 ms with the GPU idle, 40 ms with it busy, 105 ms in a
+      // chase (#942). And a picture the GPU holds drawn on paper in memory is read back first, everywhere: 84 ms on
+      // the M1 Pro with the GPU busy. So what the GPU holds is never drawn on the paper: a painter returns it as an
+      // `Under` and it is laid under the paint on the GPU (`under`). Only a video's frames keep their paper on the
+      // GPU. Changing where it is kept empties it; every painter fills it whole.
       // Mip levels 1..mipCount-1 are generated lazily on the GPU inside `draw()` before sampling.
-      const paper = new OffscreenCanvas(pixels[0], pixels[1]), pen = paper.getContext('2d', { willReadFrequently: true })!
+      let paper!: OffscreenCanvas, pen!: OffscreenCanvasRenderingContext2D, paperOnGpu: boolean | null = null
+      const lay = (onGpu: boolean) => {
+        if (paperOnGpu === onGpu) return
+        paper = new OffscreenCanvas(pixels[0], pixels[1])
+        pen = paper.getContext('2d', { willReadFrequently: !onGpu })!
+        paperOnGpu = onGpu
+      }
+      lay(false)
+      // Whether nothing has been sent yet: words that are coming are shown on its ground, not on nothing.
+      let blank = true
       const sent = () => {
         device.queue.copyExternalImageToTexture({ source: paper }, { texture, mipLevel: 0 }, pixels)
         held.mipsDirty = mipSteps.length > 0
+        blank = false
+      }
+      /** A picture painted by the sign worker, sent as it is and let go. */
+      const sentPicture = (bitmap: ImageBitmap) => {
+        device.queue.copyExternalImageToTexture({ source: bitmap }, { texture, mipLevel: 0 }, pixels)
+        bitmap.close()
+        held.mipsDirty = mipSteps.length > 0
+        blank = false
+      }
+      const level0 = texture.createView({ baseMipLevel: 0, mipLevelCount: 1 })
+      /** Lays `u` under the paint just sent, where the paint is clear. */
+      const under = (u: Under) => {
+        const x = Math.max(0, Math.floor(u.rect[0])), y = Math.max(0, Math.floor(u.rect[1]))
+        const w = Math.min(pixels[0], Math.ceil(u.rect[0] + u.rect[2])) - x, h = Math.min(pixels[1], Math.ceil(u.rect[1] + u.rect[3])) - y
+        if (w <= 0 || h <= 0) return
+        underBlock.set(u.rect, 0); underBlock.set(u.crop, 4)
+        device.queue.writeBuffer(underUniforms, 0, underBlock)
+        let group = underBinds.get(u.view)
+        if (!group) underBinds.set(u.view, group = device.createBindGroup({ layout: underPipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: underUniforms } }, { binding: 1, resource: u.view }, { binding: 2, resource: sampler }] }))
+        const enc = device.createCommandEncoder({ label: 'screens-under' })
+        const pass = enc.beginRenderPass({ label: 'screens-under', colorAttachments: [{ view: level0, loadOp: 'load', storeOp: 'store' }] })
+        pass.setPipeline(underPipeline)
+        pass.setBindGroup(0, group)
+        pass.setViewport(0, 0, pixels[0], pixels[1], 0, 1)
+        pass.setScissorRect(x, y, w, h)
+        pass.draw(3)
+        pass.end()
+        device.queue.submit([enc.finish()])
       }
       /** A picture laid over the whole of it, cut to fit and not squeezed. */
       const cover = (source: CanvasImageSource, w: number, h: number) => {
         const scale = Math.max(pixels[0] / w, pixels[1] / h)
         pen.drawImage(source, (pixels[0] - w * scale) / 2, (pixels[1] - h * scale) / 2, w * scale, h * scale)
       }
-      const ground = () => {
-        pen.fillStyle = style.ground
-        if (style.ground2) { const wash = pen.createLinearGradient(0, 0, pixels[0], pixels[1]); wash.addColorStop(0, style.ground); wash.addColorStop(1, style.ground2); pen.fillStyle = wash }
-        pen.fillRect(0, 0, pixels[0], pixels[1])
-      }
-      const words = (text: string) => {
-        ground()
-        const stretch = held.aspect > 0 ? held.aspect / (pixels[0] / pixels[1]) : 1
-        const vWide = pixels[0] * stretch
-        const lines = text.split('\n').slice(0, 4), room = [vWide * 0.92, pixels[1] * 0.84]
-        // The biggest letters that fit, every line the same.
-        let size = room[1] / lines.length
-        pen.font = `800 ${size}px "Helvetica Neue", Arial, sans-serif`
-        const widest = Math.max(1, ...lines.map((l) => pen.measureText(l).width))
-        size *= Math.min(1, room[0] / widest)
-        pen.save()
-        if (stretch !== 1) pen.scale(1 / stretch, 1)
-        pen.font = `800 ${size}px "Helvetica Neue", Arial, sans-serif`
-        pen.fillStyle = style.ink; pen.textAlign = 'center'; pen.textBaseline = 'middle'
-        lines.forEach((l, i) => pen.fillText(l, vWide / 2, pixels[1] / 2 + (i - (lines.length - 1) / 2) * size * 1.05))
-        pen.restore()
-      }
+      const ground = () => paintGround(pen, pixels[0], pixels[1], style)
       let video: HTMLVideoElement | null = null, frame = -1, asked = 0, showing = { kind: 'nothing', ready: false }
+      // A picture from the sign worker. At most one is asked of it at a time: one asked for while another is painted
+      // waits, and one asked for after it takes its place (a logo sharpened frame after frame as the eye comes near
+      // would otherwise queue pictures nobody sees). Whatever else is shown after it is asked for (`asked`) drops it,
+      // but for a picture (`painted`) that only a newer picture followed: it lands, and the newer is painted next (a
+      // logo coming nearer shows each picture as it comes, not nothing until the eye stops).
+      type Ask = { work: SignWork; kind: string; crisp: boolean; mine: number }
+      let painting = false, next: Ask | null = null
+      const fromWorker = (work: SignWork, kind: string, crisp = false) => {
+        video = null
+        showing = { kind, ready: false }
+        next = { work, kind, crisp, mine: asked }
+        if (!painting) void ask()
+      }
+      const ask = async () => {
+        const job = next
+        next = null
+        if (!job || job.mine !== asked) return
+        painting = true
+        let bitmap: ImageBitmap | null = null
+        try { bitmap = await painter.paint({ ...job.work, w: pixels[0], h: pixels[1] }) } catch { /* said on the console by the painter; what it showed stays */ }
+        painting = false
+        // (Read again after the wait: `next` may have been set while it was painted.)
+        const after = next as Ask | null
+        const current = job.mine === asked && !after, followed = job.kind === 'image' && after?.kind === 'image' && after.mine === asked
+        if (bitmap && !current && !followed) bitmap.close()
+        else if (bitmap) { sentPicture(bitmap); held.crisp = job.crisp; showing = { kind: job.kind, ready: current } }
+        void ask()
+      }
       const held: Held = {
         at: [0, 0, 0], hu: [1, 0, 0], hv: [0, 1, 0], mask: 0xffffffff, hidden: false, unlit: false, crisp: false, wave: 0, push: 0, aspect: 0, bend: [0, 0, 0], twist: 0, uniforms, bind, tiles, both, leds: leds ? pixels : [0, 0], style,
         feed: null, mipsDirty: false, mipSteps,
@@ -390,8 +485,17 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
         show(content) {
           const mine = ++asked
           video = null
+          // (A video's frames are the GPU's: its paper is kept there for as long as it plays.)
+          lay('video' in (content ?? {}))
           if (!content) { showing = { kind: 'nothing', ready: true }; ground(); sent(); return }
-          if ('text' in content) { showing = { kind: 'text', ready: true }; words(content.text); sent(); return }
+          if ('text' in content) {
+            // Words are painted by the sign worker (sign-paint.ts, #958: laying them out here held the page's thread
+            // 40 ms on an AMD APU); until they come it shows what it showed, or its ground. Words asked for again
+            // before these came are the ones shown.
+            if (blank) { ground(); sent() }
+            fromWorker({ words: { text: content.text, style: { ground: style.ground, ground2: style.ground2, ink: style.ink }, aspect: held.aspect } }, 'text')
+            return
+          }
           if ('video' in content) { showing = { kind: 'video', ready: false }; video = content.video; frame = -1; return }
           // An image: its ground until it has come; one that does not come is said on the console, and the ground stays.
           showing = { kind: 'image', ready: false }
@@ -404,14 +508,15 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
           image.onerror = () => { if (mine === asked) console.warn(`a sign's image did not come: ${content.image}`) }
           image.src = src
         },
-        paint(draw) { asked++; video = null; draw(pen, pixels[0], pixels[1]); sent(); showing = { kind: 'image', ready: true } },
+        painted(work, crisp = false) { asked++; fromWorker(work, 'image', crisp) },
+        paint(draw) { asked++; video = null; lay(false); const below = draw(pen, pixels[0], pixels[1]); sent(); if (below) under(below); showing = { kind: 'image', ready: true } },
         tick() {
           // A video's frame, when it has a new one.
           if (!video || video.readyState < 2 || video.currentTime === frame) return
           frame = video.currentTime
           try { cover(video, video.videoWidth, video.videoHeight); sent(); showing = { kind: 'video', ready: true } } catch { /* a frame that may not be read (another origin's): the last one stays */ }
         },
-        destroy() { if (!live.delete(held)) return; texture.destroy(); uniforms.destroy() },
+        destroy() { if (!live.delete(held)) return; asked++; texture.destroy(); uniforms.destroy() },
       }
       live.add(held)
       return held

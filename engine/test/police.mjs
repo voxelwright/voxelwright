@@ -534,4 +534,98 @@ ok('policeFeature lifecycle suspends cleanly during races/shared worlds and rese
   policeFeature.destroy()
 })
 
+ok('reinforcement cruisers spawn behind or flanking player camera heading, and policeFeature passes hidden:true', () => {
+  const spawnCalls = []
+  const cars = new Map()
+  let nextId = 700
+  const street = {
+    spawnEmergency: (opts) => {
+      spawnCalls.push(opts)
+      const id = nextId++
+      const c = { id, kind: 'traffic', x: opts.at[0], y: 0, z: opts.at[1], heading: 0, v: 60, emergency: 'police' }
+      cars.set(id, c)
+      return { id, kind: 'police', x: c.x, y: 0, z: c.z, heading: 0, road: 'r1', sirenActive: true }
+    },
+    where: (id, out) => {
+      const c = cars.get(id)
+      if (!c) return false
+      out[0] = c.x; out[1] = c.y; out[2] = c.z; out[3] = c.heading; out[4] = c.v
+      return true
+    },
+    pace: () => true,
+    setSiren: () => true,
+    remove: (id) => cars.delete(id),
+    snapshot: () => [...cars.values()],
+    policeCars: () => [...cars.values()],
+    macro: { ready: false, load: async () => 'ready', route: () => true, clear: () => {}, router: null, stats: () => ({}) },
+  }
+  const frame = emptyFrame()
+  // Player looking east (+X, yaw = Math.PI / 2) at origin.
+  const playerPose = { x: 0, y: 0, z: 0, yaw: Math.PI / 2, speed: 0, driving: false, vehicleKey: null, indoors: false }
+  policeFeature.init({
+    street: () => street,
+    groundAt: () => 0,
+    hasLos: () => true,
+    player: () => playerPose,
+    suspended: () => false,
+    civiliansNear: () => 3,
+  }, { frame, perf: { tier: 'desktop', mode: 'performance', profile: null } })
+
+  policeFeature.setWanted(5)
+  for (let i = 0; i < 80; i++) policeFeature.onTick(0.1, frame)
+
+  assert.ok(spawnCalls.length >= 4, `expected >= 4 cruiser spawn calls at 5 stars, got ${spawnCalls.length}`)
+  for (const call of spawnCalls) {
+    assert.equal(call.hidden, true, 'policeFeature must pass hidden: true to spawnEmergency')
+    // Player looks toward +X: (sin(yaw), -cos(yaw)) = (1, 0). Rear/flank dot product must be <= 0.
+    const fwdDot = call.at[0] * Math.sin(playerPose.yaw) + call.at[1] * (-Math.cos(playerPose.yaw))
+    assert.ok(fwdDot <= 0, `police spawn at (${call.at[0].toFixed(0)}, ${call.at[1].toFixed(0)}) must not be ahead of player camera (fwdDot=${fwdDot.toFixed(1)})`)
+  }
+  policeFeature.destroy()
+})
+
+ok('police LOS raycasts are staggered at ~5 Hz across units instead of checking every unit every frame', () => {
+  let losCalls = 0
+  let nextId = 800
+  const cruisers = new Map()
+  const adapter = {
+    groundAt: () => 100,
+    hasLos: () => { losCalls++; return true },
+    spawnCruiser(nearX, nearZ, headingRad) {
+      const id = nextId++
+      const c = { id, x: 180, y: 100, z: 0, heading: headingRad, speed: 0 }
+      cruisers.set(id, c)
+      return { id, x: c.x, y: c.y, z: c.z, heading: c.heading }
+    },
+    whereCruiser(id, out) {
+      const c = cruisers.get(id)
+      if (!c) return false
+      out[0] = c.x; out[1] = c.y; out[2] = c.z; out[3] = c.heading; out[4] = c.speed
+      return true
+    },
+    guideCruiser() {},
+    setCruiserSiren() {},
+    removeCruiser(id) { cruisers.delete(id) },
+  }
+  const sys = new PoliceSystem(adapter, 999)
+  const player = { x: 0, y: 100, z: 0, yaw: 0, speed: 20, driving: true, vehicleKey: 'armored:black', indoors: false }
+  sys.setWantedLevel(5, [0, 100, 0])
+  // Step with coarse 0.1 s ticks until all 6 cruisers + 8 officers are active (vehicle armor + speed prevents Wasted/Busted).
+  for (let i = 0; i < 80; i++) sys.step(0.1, player)
+  assert.ok(sys.cruisers.length >= 6 && sys.officers.length >= 6, `expected full 5-star force (cruisers=${sys.cruisers.length}, officers=${sys.officers.length})`)
+
+  losCalls = 0
+  let maxCallsPerFrame = 0
+  const frames = 24 // 0.4 s at 60 Hz
+  for (let i = 0; i < frames; i++) {
+    const before = losCalls
+    sys.step(1 / 60, player)
+    const delta = losCalls - before
+    if (delta > maxCallsPerFrame) maxCallsPerFrame = delta
+  }
+  const totalUnits = sys.cruisers.length + sys.officers.length
+  assert.ok(maxCallsPerFrame <= 3, `expected at most 3 LOS checks per 60 Hz frame, got ${maxCallsPerFrame}`)
+  assert.ok(losCalls < totalUnits * frames * 0.35, `expected staggered 5 Hz LOS calls (${losCalls}) << unthrottled (${totalUnits * frames})`)
+})
+
 console.log(`police: ${passed} checks passed`)

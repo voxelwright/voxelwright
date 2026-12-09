@@ -244,6 +244,24 @@ export const qualityFeaturesOf = (tier: QualityTier): QualityFeatures => {
   return { shadows: s.shadows, mirrors: s.mirrors, volumetrics: s.volumetrics, gi: s.gi, fastShade: s.fastShade }
 }
 
+/** Resolves the effective `QualitySpec` for a tier, capping VRAM-heavy pass dimensions on phone devices. */
+export function qualitySpecFor(tier: QualityTier, phone = false): QualitySpec {
+  const s = QUALITY_SPECS[tier]
+  if (!phone) return s
+  return {
+    ...s,
+    maxCanvasPixels: Math.min(s.maxCanvasPixels, 2_073_600),
+    dynShadowSize: Math.min(s.dynShadowSize, 1024),
+    froxelDims: s.froxelDims[0] > 120 ? [80, 48, 32] : s.froxelDims,
+    taaMeta: false,
+    sparseVis: false,
+    splitRefl: false,
+    envProbeSize: s.envProbeSize > 64 ? 64 : s.envProbeSize,
+    minRenderScale: Math.min(s.minRenderScale, 0.5),
+    sunSide: Math.min(s.sunSide, 512),
+  }
+}
+
 export const parseQualityFeatures = (said: unknown): Partial<QualityFeatures> | undefined => {
   if (!said || typeof said !== 'object') return undefined
   const o = said as Record<string, unknown>
@@ -389,8 +407,12 @@ export function writeTier(tier: TierChoice, storage: { setItem(k: string, v: str
 export const REFRESH_MIN_MS = 4
 /** The shortest gap read at all: under it is a duplicate callback. A 240 Hz panel's 4.17 ms gaps, with a third of a millisecond of rAF jitter, reach 3.3 ms: cut at `REFRESH_MIN_MS` those were dropped and the rest read 230 Hz. */
 const GAP_MIN_MS = 3
-/** The longest gap a refresh is measured from: longer ones are a hidden tab or a stall, never a refresh's multiple worth reading. */
+/** The longest gap a refresh is measured from in `refreshPeriodOf`: longer ones are a hidden tab or a stall, never a refresh's multiple worth reading. */
 const REFRESH_MAX_GAP_MS = 250
+/** Longest single/near-refresh rAF gap accepted by `createRefreshMeter` (rejects GPU-bound 30+ ms boot frames while still allowing 50 Hz and 165 Hz multi-refresh pairs). */
+const METER_MAX_GAP_MS = 25
+/** Longest physical display refresh period `createRefreshMeter` will latch (~45.45 Hz, covering 50–240 Hz panels without latching GPU-stalled frames). */
+const MAX_DISPLAY_PERIOD_MS = 22
 /** Sorted gaps further apart than this are in different clusters (a refresh's rAF jitter spreads a cluster ~2.5 ms wide
  *  at most, with no gap in it this big; clusters a refresh apart at 165 Hz are 3 ms or more apart). */
 const CLUSTER_SPLIT_MS = 1
@@ -470,7 +492,7 @@ export function createRefreshMeter(): RefreshMeter {
   let moved = false
   const estimate = () => {
     const p = refreshPeriodOf(filled < WINDOW ? gaps.subarray(0, filled) : gaps)
-    if (p === null) return
+    if (p === null || p > MAX_DISPLAY_PERIOD_MS) return
     if (!known) { period = p; known = true; pending = 0; return }
     const r = p / period
     if (Math.abs(r - 1) < 0.03) { period += (p - period) * 0.25; pending = 0; moved = false; return }
@@ -486,7 +508,7 @@ export function createRefreshMeter(): RefreshMeter {
     sample(nowMs: number) {
       const g = nowMs - last
       last = nowMs
-      if (!(g >= GAP_MIN_MS && g <= REFRESH_MAX_GAP_MS)) return
+      if (!(g >= GAP_MIN_MS && g <= METER_MAX_GAP_MS)) return
       gaps[at] = g; at = (at + 1) % WINDOW; if (filled < WINDOW) filled++
       if (++since >= (known && !moved ? 32 : 16)) { since = 0; estimate() }
     },
@@ -539,6 +561,14 @@ export interface FramePacer {
   readonly vsyncs: number
   /** Frames a second the lock gives on this display: `refreshHz / vsyncs` (33 for 30 at 165 Hz). */
   readonly lockedFps: number
+  /** Refreshes per drawn frame while `hold` holds drawing to fewer frames than the lock (2 for 30 on a 60 Hz display locked at 60); 0 when it does not. */
+  readonly held: number
+  /**
+   * Holds drawing to one frame every `refreshes` refreshes where that is fewer frames than the lock gives (the
+   * governor's, where the lock's rate cannot be held: res-governor.ts `lockMs`), by the same schedule; under 2, or no
+   * more than the lock's own, lets go. `interval`, `vsyncs` and `lockedFps` stay the lock's own. A change restarts the schedule.
+   */
+  hold(refreshes: number): void
   /** True when a frame is due at `nowMs` (and counts it): call once per display refresh (`requestAnimationFrame`). */
   due(nowMs: number): boolean
   /** Forget the schedule (after the tab was hidden, or the mode changed). */
@@ -561,12 +591,15 @@ export interface FramePacer {
  *     which gave the GPU half a budget and made the next frame late too;
  *   - early (more than half a period before the due time): let go by.
  * `fps` at or above the display's rate (or `0`) draws every refresh. `quality` is Quality's rate when `fps` is Performance's.
+ * `hold` draws fewer frames than that, as evenly: every `refreshes` refreshes, by the same admission (#941).
  * When the meter is told the window may have moved (`redetect`) the lock it has stays until a new refresh is agreed on,
  * and the schedule restarts, so a display being measured again never gets a half-measured lock.
  */
 export function createFramePacer(fps: number, rounding: number | 'nearest' = LOCK_ROUNDING.performance, meter: RefreshMeter = createRefreshMeter(), quality = 0): FramePacer {
   const want = fps > 0 && Number.isFinite(fps) ? fps : 0
   let seen = NaN, vsyncs = 1, interval = 0
+  // What `hold` asked for (0: nothing), and the frame drawing is paced at: the lock's, or the hold's where that is longer.
+  let asked = 0, pace = 0
   let next = -Infinity
   const fit = () => {
     const period = meter.periodMs
@@ -574,6 +607,7 @@ export function createFramePacer(fps: number, rounding: number | 'nearest' = LOC
     seen = period
     vsyncs = want > 0 ? refreshesPerFrame(1000 / period, want, rounding, quality) : 1
     interval = want > 0 ? vsyncs * period : 0
+    pace = asked > vsyncs ? asked * period : interval
   }
   fit()
   return {
@@ -583,15 +617,24 @@ export function createFramePacer(fps: number, rounding: number | 'nearest' = LOC
     get refreshHz() { return meter.hz },
     get vsyncs() { return vsyncs },
     get lockedFps() { return Math.round((10000 / meter.periodMs) / vsyncs) / 10 },
+    get held() { return asked > vsyncs ? asked : 0 },
+    hold(refreshes: number) {
+      const n = refreshes >= 2 && Number.isFinite(refreshes) ? Math.round(refreshes) : 0
+      if (n === asked) return
+      const was = pace
+      asked = n; seen = NaN
+      fit()
+      if (pace !== was) next = -Infinity
+    },
     due(nowMs: number): boolean {
       meter.sample(nowMs)
       fit()
-      if (interval === 0) return true
-      if (next === -Infinity) { next = nowMs + interval; return true }
+      if (pace === 0) return true
+      if (next === -Infinity) { next = nowMs + pace; return true }
       const period = meter.periodMs
       const late = nowMs - next
       if (late < -period * 0.5) return false
-      next = late > period * 0.75 ? nowMs + interval : next + interval + late * 0.1
+      next = late > period * 0.75 ? nowMs + pace : next + pace + late * 0.1
       return true
     },
     reset() { next = -Infinity },

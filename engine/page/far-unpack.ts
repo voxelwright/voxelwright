@@ -1,31 +1,28 @@
+import { cachedPacks, setPackBudget } from './pack.ts'
+import { readFar, type FarJob } from './far-fetch.ts'
 import { releaseBuffer } from './wasm.ts'
 
-// Unpacks a far-model tile off the page thread (#83): decodes the JSON header and transposes
-// grouped 20-byte face columns into interleaved vertices without stalling frames during boot or flight.
-const decoder = new TextDecoder()
+// Fetches and unpacks far-model tiles off the page's thread (#83, #974): the page posts what it wants (far-fetch.ts),
+// this worker fetches the tile or its pack, keeps the far packs in its own bounded cache, decodes the JSON header,
+// transposes grouped 20-byte face columns into interleaved vertices, and transfers the faces back. `{ id, abort }`
+// cancels a request: its own fetch is aborted and nothing is posted for it.
+const running = new Map<number, AbortController>()
+let packs = 0
+let packBytes = 0
 
-self.onmessage = (e: MessageEvent<{ id: number; buf: ArrayBuffer }>) => {
-  const { id, buf } = e.data
+self.onmessage = async (e: MessageEvent<FarJob | { id: number; abort: true }>) => {
+  const m = e.data
+  if ('abort' in m) { running.get(m.id)?.abort(); running.delete(m.id); return }
+  if (m.packs !== packs || m.packBytes !== packBytes) setPackBudget(packs = m.packs, packBytes = m.packBytes)
+  const ac = new AbortController()
+  running.set(m.id, ac)
   try {
-    const bytes = new Uint8Array(buf)
-    const length = new DataView(buf).getUint32(4, true)
-    const head = JSON.parse(decoder.decode(bytes.subarray(8, 8 + length))) as { grouped?: boolean }
-    const raw = bytes.subarray(8 + length)
-    if (head.grouped) {
-      const n = raw.length / 20
-      const flat = new Uint8Array(raw.length)
-      for (let j = 0; j < 20; j++) {
-        const from = j * n
-        for (let i = 0; i < n; i++) flat[i * 20 + j] = raw[from + i]
-      }
-      self.postMessage({ id, head, buf: flat.buffer, offset: 0, length: flat.byteLength }, { transfer: [flat.buffer] })
-    } else {
-      self.postMessage({ id, head, buf, offset: 8 + length, length: raw.byteLength }, { transfer: [buf] })
-    }
+    const r = await readFar(m, ac.signal)
+    if (ac.signal.aborted) { releaseBuffer(r.buf); return }
+    self.postMessage({ id: m.id, head: r.head, buf: r.buf, offset: r.offset, length: r.length, wire: r.wire, hot: cachedPacks() }, { transfer: [r.buf] })
   } catch (err) {
-    self.postMessage({ id, error: String((err as Error)?.message ?? err) })
+    if (!ac.signal.aborted) self.postMessage({ id: m.id, error: String((err as Error)?.message ?? err), hot: cachedPacks() })
   } finally {
-    // Free grouped input `buf` immediately in this tiny-heap worker; ungrouped `buf` is already detached (no-op, #544).
-    releaseBuffer(buf)
+    running.delete(m.id)
   }
 }

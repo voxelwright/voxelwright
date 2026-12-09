@@ -834,13 +834,13 @@ try {
           if (scheme === 'drive') for (let i = 0; i < 6; i++) { await page.keyboard.press('KeyC'); await page.waitForTimeout(150); seated ||= await page.evaluate(() => globalThis.engine.alive.inside) }
           const card = await page.evaluate(() => document.querySelector('#card')?.textContent ?? '')
           check(!seated && !/from the seat/.test(card), `${scheme}: V${scheme === 'drive' ? ' and C' : ''} never put the eye in the seat, and the card offers no seat (${seated ? 'seated' : 'behind'})`)
-          await page.keyboard.press('KeyE')
+          await page.keyboard.press('KeyF')
         }
         const off = await until(page, () => !globalThis.engine.alive.riding, 3000)
         await until(page, () => [...document.querySelectorAll(matchMedia('(pointer: coarse)').matches ? '#realm .act :is(.use, .shoot)' : '#realm .held')].some((el) => el.checkVisibility({ visibilityProperty: true })), 1500)
         await page.waitForTimeout(120)
         const after = await page.evaluate(() => ({ choosing: globalThis.engine.playHud.choosing, ask: !!document.querySelector('#ask-row')?.checkVisibility({ visibilityProperty: true }), afoot: [...document.querySelectorAll(matchMedia('(pointer: coarse)').matches ? '#realm .act :is(.use, .shoot)' : '#realm .held')].some((el) => el.checkVisibility({ visibilityProperty: true })) }))
-        check(off && !after.choosing && after.afoot && after.ask, `${scheme}: ${phone ? 'Get off' : 'E'} sets the body down, the wheel not opened, and the keys of one on foot and the ask bar are back (${JSON.stringify({ off, ...after })})`)
+        check(off && !after.choosing && after.afoot && after.ask, `${scheme}: ${phone ? 'Get off' : 'F'} sets the body down, the wheel not opened, and the keys of one on foot and the ask bar are back (${JSON.stringify({ off, ...after })})`)
         await page.evaluate(() => { const e = globalThis.engine; for (const t of e.alive.things) if (t.alive) e.alive.vanish(t); document.querySelector('#realm .lobbies.stand-in')?.remove() })
       }
       if (mode === 'default') { await ride('drive'); await ride('hover'); await page.waitForTimeout(300) }

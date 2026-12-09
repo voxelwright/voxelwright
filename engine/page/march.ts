@@ -39,6 +39,7 @@ import type { PortalJunction } from './portal.ts'
 import type { CameraDescriptor } from './screens.ts'
 import type { BufferFrame } from './buffer-qa.ts'
 import { palette } from './palette.ts'
+import { DEFAULT_SKY_EXPOSURE } from './style.ts'
 
 /**
  * A number an address asks for (#81: the measuring knobs, `?workers=`, `?pool=`, `?farfaces=` and the like), kept
@@ -80,8 +81,16 @@ export const LIT_LETTERS = 32
 export const NEON_LIGHTS = 2
 /** Float32 index of `Globals.lightSun`, after the view and both level arrays. */
 export const GLOBALS_LIGHT_SUN_F32 = 36 + MAX_LEVELS * 32
+/** Float32 index of `Globals.skyGain` (`vec4f`: visibleSkyGain, reflectedSkyGain, skyShGain, hazeGain, #1042). */
+export const GLOBALS_SKY_GAIN_F32 = GLOBALS_LIGHT_SUN_F32 + 184 + NEON_LIGHTS * 20
 /** Byte size of the shared `Globals` uniform buffer across every pass that binds `march.globals`. */
-export const GLOBALS_BYTES = GLOBALS_LIGHT_SUN_F32 * 4 + 192 + 512 + 32 + NEON_LIGHTS * 80
+export const GLOBALS_BYTES = (GLOBALS_SKY_GAIN_F32 + 4) * 4
+/** Float32 index of `ShadeExtra.skyExposures` (`vec4f`: visible, reflected, diffuse SH, aerial perspective, #1042). */
+export const SHADE_EXTRA_SKY_EXPOSURES_F32 = 104
+/** Float32 index of `ShadeExtra.skyReflect` (`vec4f`: x = reflected-sky whitening 0..1, yzw unused; Style C, #1051). */
+export const SHADE_EXTRA_SKY_REFLECT_F32 = SHADE_EXTRA_SKY_EXPOSURES_F32 + 4
+/** Byte size of `ShadeExtra` uniform buffer shared by `march-shade.ts` and `march-trace.ts`. */
+export const SHADE_EXTRA_BYTES = (SHADE_EXTRA_SKY_REFLECT_F32 + 4) * 4
 /** Where `Looks.edits` begins in the looks buffer, bytes: after the palette, materials, far, cover, wedge, bear, keep and letters. */
 const EDITS_AT = 256 * 16 + 16 * 32 + 16 + 512 + 64 + (2 + 2 * LIT_LETTERS) * 16
 /**
@@ -354,6 +363,8 @@ struct Globals {
   moon: vec4f,
   portal: vec4f,
   neon: array<Neon, ${NEON_LIGHTS}>,
+  // x: visibleSkyGain, y: reflectedSkyGain, z: skyShGain, w: hazeGain (#1042).
+  skyGain: vec4f,
 }
 struct Beacon { at: vec4f, span: vec4f, colour: vec4f, more: vec4f }
 struct Neon { base: vec4f, cyan: vec4f, red: vec4f, top: vec4f, chase: vec4u }
@@ -525,7 +536,7 @@ fn edited(p: vec3f) -> bool {
 
 /** The sky's own colour along a look, and what the air between does to a thing seen far off. */
 export const AIR = /* wgsl */ `
-fn skyBase(rd: vec3f) -> vec3f {
+fn skyBaseRaw(rd: vec3f) -> vec3f {
   let up = clamp(rd.y, 0.0, 1.0);
   var horizon = g.skyHorizon.rgb;
   if (g.low > 0.0) {
@@ -537,6 +548,7 @@ fn skyBase(rd: vec3f) -> vec3f {
   col += g.lightSun.rgb * vec3f(1.0, 0.8, 0.56) * (pow(toward, 6.0) * 0.22 + pow(toward, 3.0) * g.skyHorizon.a);
   return mix(col, horizon * 0.94, clamp(-rd.y * 6.0, 0.0, 1.0));
 }
+fn skyBase(rd: vec3f) -> vec3f { return skyBaseRaw(rd) * g.skyGain.x; }
 fn haze(rd: vec3f, dist: f32) -> f32 {
   let low = (g.eye.y - g.sea) / 12000.0;
   let rise = rd.y * dist / 12000.0;
@@ -544,7 +556,7 @@ fn haze(rd: vec3f, dist: f32) -> f32 {
   if (abs(rise) > 0.01) { thick *= (1.0 - exp(-rise)) / rise; }
   return 1.0 - exp(-dist * 0.00003 * g.air.x * thick);
 }
-fn hazeColour(rd: vec3f) -> vec3f { return skyBase(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * 1.6; }
+fn hazeColour(rd: vec3f) -> vec3f { return skyBaseRaw(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * (1.6 * g.skyGain.w); }
 fn air(col: vec3f, rd: vec3f, dist: f32) -> vec3f { return mix(col, hazeColour(rd), haze(rd, dist)); }
 `
 
@@ -579,6 +591,25 @@ fn giOpenness(outdoor: vec3f, ndv: f32) -> f32 {
   let open = clamp(2.0 * dot(giOverride.rgb, lum) / max(dot(outdoor, lum), 1e-3), 0.0, 1.0);
   return mix(1.0, open, giOverride.a);
 }
+// The light a face takes from all about it, besides the sun (f32): the sky over it, the bounce off the street, the room
+// light a shaded face gets, the night's fill and the GI where it is on. \`outdoor\` is the open-air part GI's openness is
+// measured against. One rule for every f32 surface (the pieces, the people, the far model, the street's mesh car #948);
+// the f16 world below keeps its own precision copy of the same lines.
+struct AmbientLight { outdoor: vec3f, irrad: vec3f }
+fn ambientLight(n: vec3f, ndv: f32, sun: vec3f, direct: f32) -> AmbientLight {
+  let above = 0.5 + 0.5 * n.y;
+  let roomMask = 1.0 - smoothstep(0.0, 0.15, direct);
+  let bounceW = (0.6 - 0.4 * n.y) * (0.5 + 0.5 * max(-dot(n, sun), 0.0)) * g.lightSun.a;
+  let skylightBase = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, above);
+  let skylight = select(skylightBase, mix(skylightBase, skyShIrr.rgb, skyShIrr.a), skyShIrr.a > 0.001);
+  let goldenBounce = mix(vec3f(0.24, 0.20, 0.15), g.lightSun.rgb * vec3f(0.34, 0.26, 0.17), g.low * g.day);
+  let bounce = goldenBounce * bounceW;
+  let room = g.lightSun.rgb * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
+  let outAmb = (skylight + bounce) * skyLit;
+  let baseAmb = outAmb + room + nightFill(ndv);
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, max(nightFill(ndv), vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
+  return AmbientLight(outAmb, ambIrrad);
+}
 fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {
   let r = clamp(rough, 0.045, 1.0);
   let a = r * r;
@@ -604,7 +635,7 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let omNdv5 = omNdv2 * omNdv2 * omNdv;
   let above = 0.5 + 0.5 * n.y;
   let refl = reflect(rd, n);
-  let envSky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25)));
+  let envSky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25))) * g.skyGain.y;
   let envUp = smoothstep(-0.65, 0.65, refl.y);
   let roomMask = 1.0 - smoothstep(0.0, 0.15, direct);
   let bounceW = (0.6 - 0.4 * n.y) * (0.5 + 0.5 * max(-dot(n, sun), 0.0)) * g.lightSun.a;
@@ -644,15 +675,9 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let kD = (vec3f(1.0) - F * specEnergy) * (1.0 - metallic);
   let SUN_LIGHT = g.lightSun.rgb;
   let directLit = SUN_LIGHT * direct * 3.6 * (kD * albedo * (0.75 + 0.25 * directOpen) + F * (dv * 3.14159265 * specEnergy) * (0.65 + 0.35 * directOpen));
-  let skylightBase = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, above);
-  let skylight = select(skylightBase, mix(skylightBase, skyShIrr.rgb, skyShIrr.a), skyShIrr.a > 0.001);
-  let goldenBounce = mix(vec3f(0.24, 0.20, 0.15), SUN_LIGHT * vec3f(0.34, 0.26, 0.17), g.low * g.day);
-  let bounce = goldenBounce * bounceW;
-  let room = SUN_LIGHT * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
-  let outAmb = (skylight + bounce) * skyLit;
-  let baseAmb = outAmb + room + nightFill(ndv);
-  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, max(nightFill(ndv), vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
-  let giOpen = giOpenness(outAmb, ndv);
+  let amb = ambientLight(n, ndv, sun, direct);
+  let ambIrrad = amb.irrad;
+  let giOpen = giOpenness(amb.outdoor, ndv);
   let fEnv = f0 + (max(vec3f(1.0 - r), f0) - f0) * omNdv5;
   let kDEnv = (vec3f(1.0) - fEnv * mix(1.0 - r, 1.0, metallic)) * (1.0 - metallic);
   let envGround = g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
@@ -949,8 +974,8 @@ export const VELOCITY_FORMAT: GPUTextureFormat = 'rg16float'
 export const VIS_NORMAL_FORMAT: GPUTextureFormat = 'rgba16float'
 /** Tiles of the sun's maps drawn each frame. */
 export const SUN_TILES_A_FRAME = 8
-/** Default linear exposure multiplier applied to Sky-View & Aerial Perspective LUT radiance (#407). */
-export const DEFAULT_SKY_EXPOSURE = 1.12
+/** Default linear exposure multiplier applied to Sky-View & Aerial Perspective LUT radiance (#407, owned by style.ts). */
+export { DEFAULT_SKY_EXPOSURE }
 
 export interface MarcherDrawExtra {
   /** Halton(2, 3) sub-pixel jitter in render-res pixels ([-0.5, 0.5]). Defaults to [0, 0]. */
@@ -965,8 +990,18 @@ export interface MarcherDrawExtra {
   readonly skyLutBlend?: number
   /** Unclamped physical sun unit direction for Sky-View LUT sampling. */
   readonly skySunDir?: readonly [number, number, number]
-  /** Linear exposure multiplier applied to Sky-View & Aerial Perspective radiance. */
+  /** Linear exposure multiplier applied to Sky-View & Aerial Perspective radiance (base exposure). */
   readonly skyExposure?: number
+  /** Decoupled visible-sky gain (default `1.0`), wired into `skyBasePhys()` and analytic `skyBase()` (#1042). */
+  readonly visibleSkyGain?: number
+  /** Decoupled reflected-sky gain (default `1.0`), wired into `reflSkyBasePhys()` and PBR `envSky` (#1042). */
+  readonly reflectedSkyGain?: number
+  /** Reflected-sky whitening, 0..1 (default `0`): pulls the reflected sky's channels toward its brightest so cars keep today's pale reflection under a cobalt sky (Style C, #1051). */
+  readonly reflectedSkyWhiten?: number
+  /** Decoupled diffuse sky SH irradiance exposure (`evalSkyIrradianceSH`). Defaults to `skyExposure` (#1042). */
+  readonly skyShExposure?: number
+  /** Decoupled aerial-perspective / haze exposure (`sampleAerialPerspective` & analytic `hazeColour`). Defaults to `skyExposure` (#1042). */
+  readonly aerialExposure?: number
   /** Weather overcast desaturation amount in [0, 1] for Sky-View LUT. */
   readonly skyOvercast?: number
   /** Physical aerial perspective blend strength in [0, 1]. */
@@ -1175,6 +1210,8 @@ export interface Marcher {
   probeShade(encoder: GPUCommandEncoder, to: Target, queryBuf: GPUBuffer, worldTexView: GPUTextureView, scissor: readonly [number, number, number, number]): void
   /** Glass pane transmittance & distance target for downstream passes. */
   panes(size: readonly [number, number]): GPUTextureView
+  /** The dynamic sun shadow map's uniform, depth array and compare sampler (fallbacks while none is attached), for overlay receivers. */
+  dynShadowSource(): { readonly uniform: GPUBuffer; readonly view: GPUTextureView; readonly sampler: GPUSampler }
   /** Analytic screen-space motion vectors (rg16float: prevUV - curUV, active sub-rect to.size inside allocSize). */
   readonly velocityView: GPUTextureView
   /** The last frame's motion vectors if they are the size of a target allocated at `size` (to.allocSize), else null: for
@@ -1381,6 +1418,11 @@ export interface Marcher {
   setEnvProbeSize(size: EnvProbeSize): Promise<EnvProbeSize | null>
   /** Starts asynchronous background compilation of deferred non-Frame-1 pipelines (idempotent). */
   warmSecondary(): void
+  /**
+   * Returns individual async warmup steps for deferred non-Frame-1 pipelines so callers can pace them
+   * one slice per rAF + delay on WebKit/phones instead of queuing 12+ Metal compiles at once (#903).
+   */
+  warmSecondarySteps(): readonly (() => Promise<void>)[]
 }
 
 export interface MarcherOptions {
@@ -1422,6 +1464,16 @@ export interface Moon {
   readonly fade?: number
 }
 export const WHOLE_MOON: Moon = { sun: [0, -1, 0], disc: 0, light: 1 }
+/**
+ * How much of a whole moon's light falls straight on the world (#948). The rest of the night is the sky's fill and the
+ * city's own lamps. At 0.26 (before #948) the moon outshone a street lamp or a car's beam on open asphalt, so every
+ * building's moon shadow drew a hard, stair-stepped brown edge across lit streets, and beams barely showed where the
+ * moon fell. Real moonlight is about a hundredth of a street lamp's; this keeps a faint cool moon that lamps outshine.
+ * The fog's moon in-scatter (main/frame-overlays.ts) takes the same share, so air and ground stay one medium.
+ */
+export const MOON_DIRECT = 0.08
+/** The share of the moon's direct light kept against the 0.26 it was before #948, for passes that scale their own. */
+export const MOON_DIRECT_SHARE = MOON_DIRECT / 0.26
 export interface Beacon { at: readonly [number, number, number]; night: readonly number[]; /** How far from its middle it reaches, m. */ reach: number }
 /** A neon blade sign's light emitter (world cells, converted to anchor-relative on upload, #429). */
 export interface NeonLight {
@@ -2403,11 +2455,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   // ── Persistent grow-only Visibility, Beam & Half-Res G-Buffer textures (0 reallocs across steer scale changes!) ──
   const traceParams = device.createBuffer({ label: 'march-trace-params', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const shadeExtra = device.createBuffer({ label: 'march-shade-extra', size: 416, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const shadeExtra = device.createBuffer({ label: 'march-shade-extra', size: SHADE_EXTRA_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const traceParamsRaw = new ArrayBuffer(64)
   const traceParamsU32 = new Uint32Array(traceParamsRaw)
   const traceParamsF32 = new Float32Array(traceParamsRaw)
-  const shadeExtraRaw = new ArrayBuffer(416)
+  const shadeExtraRaw = new ArrayBuffer(SHADE_EXTRA_BYTES)
   const shadeExtraBuf = new Float32Array(shadeExtraRaw)
   const shadeExtraU32 = new Uint32Array(shadeExtraRaw)
 
@@ -2975,6 +3027,8 @@ fn clayNormal(p: vec3f) -> vec3f {
   const wireShadowFallbackSamp = device.createSampler({ label: 'march-wireshadow-fallback-samp', magFilter: 'linear', minFilter: 'linear' })
 
   let extDynShadows: DynamicShadows | null = null
+  let dynShadowSourceFor: DynamicShadows | null | undefined
+  let dynShadowSource: { uniform: GPUBuffer; view: GPUTextureView; sampler: GPUSampler } | null = null
   let extCatenaryWires: CatenaryWires | null = null
   let extSkyLut: SkyLut | null = null
   let extGi: VoxelGIPass | null = null
@@ -3259,7 +3313,7 @@ fn clayNormal(p: vec3f) -> vec3f {
     const some = 0.42 + 0.58 * day, grey = times([0.4, 0.43, 0.48], some), wet = (c: Colour, by = 0.85) => mix(c, grey, overcast * by)
     const fill = (c: Colour): Colour => world.options.surveyedWalls ? mix(c, times(white, 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]), 0.55) : c
     f.set([
-      ...times(mix(times([0.45, 0.58, 0.9], 0.26 * moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], low), (1 - 0.45 * low) * direct), day), 1 - 0.8 * overcast), day * direct * (1 - 0.5 * low) * (1 - 0.6 * overcast),
+      ...times(mix(times([0.45, 0.58, 0.9], MOON_DIRECT * moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], low), (1 - 0.45 * low) * direct), day), 1 - 0.8 * overcast), day * direct * (1 - 0.5 * low) * (1 - 0.6 * overcast),
       ...fill(wet(times(mix([0.19, 0.28, 0.5], [0.3, 0.26, 0.4], low), some), 0.7)), some,
       ...wet(hour([0.006, 0.01, 0.03], [0.07, 0.22, 0.62], [0.07, 0.11, 0.36])), 0.42 + 0.18 * low,
       ...wet(hour(dark, [0.5, 0.66, 0.88], [0.62, 0.4, 0.46])), 1.1 * low * day * (1 - overcast),
@@ -3397,6 +3451,7 @@ fn clayNormal(p: vec3f) -> vec3f {
       u[at + 18] = 0
       u[at + 19] = 0
     }
+    f.set(skyGain, GLOBALS_SKY_GAIN_F32)
     device.queue.writeBuffer(globals, 0, block)
     return anchor as [number, number, number]
   }
@@ -3405,6 +3460,8 @@ fn clayNormal(p: vec3f) -> vec3f {
   /** Whether the last frame's draw had the froxels fog the picture: every `tell` until the next one says so (the sun's
    * plan and a readback write the globals too, and the last write before the submit is what the far model reads). */
   let froxelsOwnFog = false
+  const skyGain = new Float32Array([1, 1, 1, 1])
+  f.set(skyGain, GLOBALS_SKY_GAIN_F32)
   let air: Air = { haze: 1, clouds: 1 }
   let beacons: readonly Beacon[] = []
   let neonLights: readonly NeonLight[] = []
@@ -3835,6 +3892,17 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       pass.end()
     },
     panes: panesView,
+    dynShadowSource() {
+      if (dynShadowSourceFor !== extDynShadows) {
+        dynShadowSourceFor = extDynShadows
+        dynShadowSource = {
+          uniform: extDynShadows?.uniformBuffer ?? dynShadowFallbackUniform,
+          view: extDynShadows?.shadowTextureView ?? dynShadowFallbackView,
+          sampler: extDynShadows?.compareSampler ?? dynShadowFallbackCmp,
+        }
+      }
+      return dynShadowSource!
+    },
     get velocityView() { return lastAux.velocityView },
     velocityFor(size) { return lastAux.velocity.width === size[0] && lastAux.velocity.height === size[1] ? lastAux.velocityView : null },
     get visNormalView() { return lastAux.visNormalView },
@@ -4578,7 +4646,18 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       // On the pure flat Studio Podium, there are zero voxel crevices/corners, so FLAT (bit 32) skips openness()/GTAO/grime
       // with bit-identical AO=1.0 while letting USE_GTAO=1 dead-code-eliminate openness() from march-shade.
       const marchFlags = podiumFast ? (flags | FLAT) : flags
-      if (!isReadback) froxelsOwnFog = Boolean(extra?.froxelFogActive)
+      const baseSkyExposure = extra?.skyExposure ?? DEFAULT_SKY_EXPOSURE
+      const visibleSkyGain = extra?.visibleSkyGain ?? 1.0
+      const reflectedSkyGain = extra?.reflectedSkyGain ?? 1.0
+      const skyShExposure = extra?.skyShExposure ?? baseSkyExposure
+      const aerialExposure = extra?.aerialExposure ?? baseSkyExposure
+      if (!isReadback) {
+        froxelsOwnFog = Boolean(extra?.froxelFogActive)
+        skyGain[0] = visibleSkyGain
+        skyGain[1] = reflectedSkyGain
+        skyGain[2] = extra?.skyShExposure !== undefined && skyShExposure !== baseSkyExposure && baseSkyExposure > 0 ? skyShExposure / baseSkyExposure : 1.0
+        skyGain[3] = extra?.aerialExposure !== undefined && aerialExposure !== baseSkyExposure && baseSkyExposure > 0 ? aerialExposure / baseSkyExposure : 1.0
+      }
       const anchor = tell(view, to.size, marchFlags, time, starts)
       if (!isReadback) {
         lastDrawAnchor[0] = anchor[0]
@@ -4787,13 +4866,15 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         && lastDrawnShade.format === targetFormat
         && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)))
         && (
-          (!activeShade && !deferWarmThisFrame && (lastDrawnShade.useFastShade !== fastShadeOn || lastDrawnShade.useAutotile !== autotileOn))
+          !activeShade
           || (coldShadePending && lastDrawnShade.useFastShade === fastShadeOn && lastDrawnShade.useAutotile === autotileOn)
         )
       if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
         // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain and compile missing
-        // interactive variants asynchronously while reusing the last compatible pipeline so the thread never stalls (#431).
-        if (!activeShade) warmShadeWith(mirrors, useFog, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
+        // interactive variants asynchronously while reusing the last compatible pipeline so the thread never stalls (#431, #903).
+        if (!activeShade && !deferWarmThisFrame) {
+          warmShadeWith(mirrors, useFog, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
+        }
         activeShade = lastDrawnShade!.pipeline
         lastShadeWanted = false
         mirrors = lastDrawnShade!.mirrors
@@ -4895,7 +4976,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       shadeExtraBuf[32] = physSun[0]
       shadeExtraBuf[33] = physSun[1]
       shadeExtraBuf[34] = physSun[2]
-      shadeExtraBuf[35] = extra?.skyExposure ?? DEFAULT_SKY_EXPOSURE
+      shadeExtraBuf[35] = baseSkyExposure
       shadeExtraBuf[36] = extra?.skyOvercast ?? 0
       shadeExtraBuf[37] = extra?.aerialStrength ?? 0
       shadeExtraBuf[38] = extra?.camAltKm ?? Math.max(0.005, rawView.eye[1] * 0.0001)
@@ -4942,6 +5023,16 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       shadeExtraU32[101] = isReadback ? 0 : hoverWords[1]
       shadeExtraU32[102] = isReadback ? 0 : hoverWords[2]
       shadeExtraU32[103] = isReadback ? 0 : hoverWords[3]
+      // Decoupled sky/IBL/aerial exposures (floats 104..107, #1042).
+      shadeExtraBuf[SHADE_EXTRA_SKY_EXPOSURES_F32] = baseSkyExposure * visibleSkyGain
+      shadeExtraBuf[SHADE_EXTRA_SKY_EXPOSURES_F32 + 1] = baseSkyExposure * reflectedSkyGain
+      shadeExtraBuf[SHADE_EXTRA_SKY_EXPOSURES_F32 + 2] = skyShExposure
+      shadeExtraBuf[SHADE_EXTRA_SKY_EXPOSURES_F32 + 3] = aerialExposure
+      // Reflected-sky whitening (floats 108..111, Style C #1051): 0 = reflections see the LUT's hue as is.
+      shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32] = extra?.reflectedSkyWhiten ?? 0
+      shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 1] = 0
+      shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 2] = 0
+      shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 3] = 0
       device.queue.writeBuffer(shadeExtra, 0, shadeExtraRaw)
       if (useCaustics && waterCausticsFeed) {
         causticsSunColor[0] = f[GLOBALS_LIGHT_SUN_F32]
@@ -5562,6 +5653,72 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         if (!pending.length) break
         await Promise.allSettled(pending)
       }
+    },
+    warmSecondarySteps() {
+      if (secondaryWarmStarted) return []
+      secondaryWarmStarted = true
+      const wait = () => self.whenWarm()
+      if (!hasCompute) {
+        if (!mirrorsReady && !behind) {
+          return [async () => {
+            mirrorsStarted = true
+            warmShadeWith(true, false, false, under, false, () => { mirrorsReady = true }, format, false, false, false, false, false, false)
+            await wait()
+          }]
+        }
+        return []
+      }
+      const steps: (() => Promise<void>)[] = []
+      if (!podiumBoot) steps.push(async () => { ensureBeam(); await wait() })
+      steps.push(async () => { ensurePatchVel(); await wait() })
+      const targetGtao = gtaoWanted && !behind
+      const targetSplit = defaultSplitRefl(true)
+      if (targetGtao) steps.push(async () => { ensureGtaoSize(gtaoMax[0], gtaoMax[1]); await wait() })
+      if ((giOn || extGi || extRestir) && !behind) steps.push(async () => { ensureHalfGbuf(); await wait() })
+      if ((giOn || extGi) && !behind) steps.push(async () => { ensureVoxelizer(); await wait() })
+      if (splitReflOn && !behind) {
+        steps.push(async () => { ensureReflPipelines(); await wait() })
+        if (day < 0.35 || lightsNow() > 0 || screen.up > 0) {
+          steps.push(async () => { ensureReflNightPipelines(); await wait() })
+        }
+      }
+      steps.push(async () => {
+        const hasFar = farMap[3] > 0
+        warmVis(true, hasFar, under)
+        await wait()
+      })
+      steps.push(async () => {
+        const hasFar = farMap[3] > 0
+        if (hasFar) { warmVis(false, true, under); await wait() }
+      })
+      if (sparseVisOn && !under) {
+        steps.push(async () => { warmSparseVis(false, farMap[3] > 0, under); await wait() })
+        steps.push(async () => { warmSparseVis(true, farMap[3] > 0, under); await wait() })
+      }
+      if (!behind && !podiumBoot) {
+        steps.push(async () => {
+          mirrorsStarted = true
+          const wantNightNow = lightsNow() > 0 || screen.up > 0 || localLights.count > 0
+          // Warm the active lighting mode first so night boots never block behind a daytime shade compile.
+          warmShadeWith(true, false, wantNightNow, under, false, () => { mirrorsReady = true }, format, false, targetGtao, false, false, false, targetSplit)
+          await wait()
+        })
+        if (giOn) {
+          steps.push(async () => {
+            const wantNightNow = lightsNow() > 0 || screen.up > 0 || localLights.count > 0
+            warmShadeWith(true, false, wantNightNow, under, false, () => { mirrorsReady = true }, format, false, targetGtao, false, true, false, targetSplit)
+            await wait()
+          })
+        }
+        steps.push(async () => {
+          const wantNightNow = lightsNow() > 0 || screen.up > 0 || localLights.count > 0
+          if (wantNightNow) {
+            warmShadeWith(true, false, false, under, false, () => { mirrorsReady = true }, format, false, targetGtao, false, false, false, targetSplit)
+            await wait()
+          }
+        })
+      }
+      return steps
     },
     warmSecondary() {
       if (secondaryWarmStarted) return

@@ -1,9 +1,11 @@
 // Shooting/ballistics, ragdoll knockback/limp slots, Small Magic (`startPillars`), cleave (`cleft`, `cut`),
 // weapon pose sync (`syncWeapon`), lazy combat/spells loader, `stepShooter`, `stepSpells`, `drawSpells`,
 // `stepFight`, and `shooterApi` extracted from `engine/page/main.ts` (#166, #226, #859, #863, #865).
+import { behind } from './behind-loader.ts'
+import { actions } from '../actions.ts'
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import type { Report } from '../../probe/tell.ts'
-import type { AvbdRubble } from '../avbd-rubble.ts'
+import { rubbleBurstColor, sampleStruckKind, type AvbdRubble } from '../avbd-rubble.ts'
 import { ON as BAY_ON } from '../bay.ts'
 import type { CarPlay } from '../carplay.ts'
 import type { Cleave, CleaveCut } from '../cleave.ts'
@@ -36,7 +38,7 @@ import type { Living, Thing } from '../living.ts'
 import { LOCAL } from '../local.ts'
 import type { Marcher, View } from '../march.ts'
 import type { Ask, Combat } from '../mover.ts'
-import type { Person } from '../people.ts'
+import { createWeaponAnimTracker, type Person } from '../people.ts'
 import type { Me } from '../person.ts'
 import type { Piece } from '../pieces.ts'
 import type { PillarsLoop } from '../pillars-loop.ts'
@@ -66,7 +68,8 @@ import type { WalkInManager } from '../walkin-interiors.ts'
 import type { Wand } from '../wand.ts'
 import { wasmView } from '../wasm.ts'
 import type { Flowing } from '../water.ts'
-import type { weaponPose as weaponPoseType } from '../weapon-pose.ts'
+import type { Extra } from '../wear.ts'
+import type { WEAPON_CARRY as WEAPON_CARRY_TYPE, weaponPose as weaponPoseType } from '../weapon-pose.ts'
 import type { World } from '../world.ts'
 import { M, type Core, type Went } from './types.ts'
 
@@ -162,6 +165,7 @@ export interface CombatSpellsDeps {
   readonly groundUnder: (x: number, y: number, z: number) => number
   readonly view: () => View
   readonly baseAimForward: () => readonly [number, number, number]
+  readonly hue?: (kind: number) => ArrayLike<number>
   readonly getShown: () => { readonly sun: readonly number[]; readonly day: number }
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
   readonly getCarPlay: () => CarPlay | null
@@ -215,6 +219,7 @@ export interface CombatSpellsDeps {
   readonly setHangOwed?: (v: number) => void
   readonly getMoverHanging?: () => number
   readonly setMoverHanging?: (v: number) => void
+  readonly hasSkinnedPlayer?: () => boolean
 }
 
 export interface CombatSpellsController {
@@ -249,7 +254,7 @@ export interface CombatSpellsController {
   knockByVehicle(p: Person, impulse: V3): void
   knock(at: readonly number[], radius: number, power: number, cut?: number): void
   shootFolk(from: readonly [number, number, number], dir: readonly [number, number, number], reach: number, weapon: ShotWeapon, opts?: { caliber?: number; dt?: number }): BoneRayHit<Person> | null
-  blasted(at: readonly [number, number, number], radius: number): void
+  blasted(at: readonly [number, number, number], radius: number, color?: readonly [number, number, number]): void
   cleft(cut: CleaveCut): void
   cut(at?: readonly number[], radius?: number): Promise<{ at: V3; [key: string]: unknown } | null>
   groundSample(x: number, z: number): { y: number; kind: number }
@@ -284,7 +289,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     gpu, world, march, core, over, staff, alive, me, moving, went, smoke, debris, water,
     ragdolls, folkSeen, shotFolkSeeds, shocks, cuts, pose, tempo, query, canvas, controls,
     phone, far, first, stageWorkbench, eagerAll, hasCompute, afterDissolve, firstPicture,
-    report, off, mover, folkClock, groundUnder, view, baseAimForward,
+    report, off, mover, folkClock, groundUnder, view, baseAimForward, hue,
     getShown, getEars, getCarPlay, getFlames, getPortalToggle, getStreetLife, getPoliceFeat,
     getRacing, getInteriorSys, getWalkInSys, getPlayedHud, getRealmUiRef, getTelemetry,
     getTools, getTool, pickTool, getFlags, getHeard, getMoverAge, getVisiting,
@@ -507,7 +512,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
   const bootPillars = async (): Promise<void> => {
     if (!LOCAL || stageWorkbench) await startPillars()
-    else if (!globalThis.VW_LANDING) void afterDissolve.then(startPillars)
+    else if (!globalThis.VW_LANDING) void behind('pillars', afterDissolve.then(startPillars))
   }
 
   const localRagdolls = !far && query.get('ragdolls') !== '0'
@@ -674,11 +679,11 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   }
 
   /** A blast's marks beyond the cells it empties (#226, #166): the grass laid flat and burnt, rubble thrown, the smoke's walls looked at again, its frame of ink, and whoever stood near it. */
-  const blasted = (at: readonly [number, number, number], radius: number) => {
+  const blasted = (at: readonly [number, number, number], radius: number, color?: readonly [number, number, number]) => {
     grass?.setShock(at, radius * 4, Math.min(2, radius / 8))
     grass?.scorch(at, radius * 1.4)
     grass?.flatten(at, radius * 2.5)
-    if (rubble && radius >= 10 && !off.has('avbd')) rubble.spawnBurst(at, radius, Math.min(256, Math.round(radius * 6)), core.ground_at(Math.round(at[0]), Math.round(at[2])), [0.42, 0.38, 0.34], { emberHeat: 0.6 })
+    if (rubble && radius >= 10 && !off.has('avbd')) rubble.spawnBurst(at, radius, Math.min(256, Math.round(radius * 6)), core.ground_at(Math.round(at[0]), Math.round(at[2])), color ?? [0.42, 0.38, 0.34], { emberHeat: 0.6 })
     const r = radius * 2 + 16
     smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
     if (radius >= 10) {
@@ -703,7 +708,21 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     cuts.push({ at, radius: 44 })
     getPoliceFeat()?.reportCrime('explosion', [at[0], at[1], at[2]], { scale: 1.15 })
     grass?.setShock(at, 600, 1.4)
-    if (rubble && !off.has('avbd')) rubble.spawnBurst(at, 30, 96, core.ground_at(at[0], at[2]), [0.55, 0.5, 0.42], { emberHeat: 0.9, speedScale: 1.4 })
+    if (rubble && !off.has('avbd')) {
+      let cutKind = 0
+      if (hit?.bodyId) {
+        cutKind = (moving.get(hit.bodyId)?.born.faces[1] ?? 0) >>> 16
+      } else if (hit && !hit.car && hit.npcSeed === undefined) {
+        cutKind = core.world_kind(
+          Math.floor(hit.pos[0] - hit.normal[0] * 0.5),
+          Math.floor(hit.pos[1] - hit.normal[1] * 0.5),
+          Math.floor(hit.pos[2] - hit.normal[2] * 0.5),
+        )
+      }
+      if (!cutKind) cutKind = sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, 4)
+      const cutColor = rubbleBurstColor(cutKind, hue, [0.55, 0.5, 0.42])
+      rubble.spawnBurst(at, 30, 96, core.ground_at(at[0], at[2]), cutColor, { emberHeat: 0.9, speedScale: 1.4 })
+    }
     // (whoever the sheet passed through: within a metre and a half of it, within 45 m)
     for (const p of folkSeen.values()) {
       const o = [p.at[0] - cutData.eye[0], p.at[1] + 9 - cutData.eye[1], p.at[2] - cutData.eye[2]]
@@ -768,25 +787,52 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   let weaponEquipTool: ToolName | null = null
   let weaponHeldFor = 0
   let weaponPoseFn: typeof weaponPoseType | null = null
+  let weaponCarryMap: typeof WEAPON_CARRY_TYPE | null = null
+  const weaponAnimTracker = createWeaponAnimTracker()
 
-  /** Keeps the third-person character's carried weapon model and upper-body aim/swing/recoil pose in sync with `combat`. */
+  /** Keeps the third-person character's carried weapon model, upper-body aim/swing/recoil pose, and skinned weapon transitions in sync with `combat`. */
   const syncWeapon = (dt: number, v: View, rate: number) => {
     const act = combat?.action(dt * rate) ?? null
     const f = me.feet
-    if (!act?.tool || !f || !me.on || me.view === 'head' || !!f.frame || !!alive.riding || !weaponPoseFn) {
+    if (!f || !me.on || me.view === 'head' || !!f.frame || !!alive.riding || !weaponPoseFn) {
       weaponEquipTool = null
       weaponHeldFor = 0
+      weaponAnimTracker.reset()
       me.weapon = null
       return
     }
-    if (act.tool !== weaponEquipTool) {
-      weaponEquipTool = act.tool
+    const curTool: ToolName | null = act?.tool ?? null
+    const fireAge = curTool && act && act.lastFireTool === curTool ? act.lastFireAge : Infinity
+    const ads = Boolean(lastShooterTelemetry.ads || (act?.zoomStage && act.zoomStage > 0))
+    const hasSkinned = Boolean(deps.hasSkinnedPlayer?.())
+    const tracked = weaponAnimTracker.step({
+      tool: curTool,
+      fireAge,
+      ads,
+      dt: dt * rate,
+      hasSkinnedPlayer: hasSkinned,
+    })
+    if (!curTool || !act) {
+      weaponEquipTool = null
+      weaponHeldFor = 0
+      if (tracked.anim) {
+        const outCarry = tracked.holsterCarryTool && weaponCarryMap
+          ? (weaponCarryMap[tracked.holsterCarryTool as ToolName] as Extra[] | undefined)
+          : undefined
+        me.weapon = { carry: outCarry, anim: tracked.anim }
+      } else {
+        me.weapon = null
+      }
+      return
+    }
+    if (curTool !== weaponEquipTool) {
+      weaponEquipTool = curTool
       weaponHeldFor = 0
     }
     weaponHeldFor += dt
     const d = v.forward
     let aimTarget: V3 = [v.eye[0] + d[0] * 240, v.eye[1] + d[1] * 240, v.eye[2] + d[2] * 240]
-    if (act.tool !== 'saber' && act.tool !== 'tennis') {
+    if (curTool !== 'saber' && curTool !== 'tennis') {
       const minAhead = Math.max(0, (f.at[0] - v.eye[0]) * d[0] + (f.at[1] + 13 - v.eye[1]) * d[1] + (f.at[2] - v.eye[2]) * d[2] + 8)
       let hit = rayHit(v.eye, d, 240)
       if (hit && hit.dist < minAhead && minAhead < 240) {
@@ -794,7 +840,17 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       }
       if (hit) aimTarget = [hit.pos[0], hit.pos[1], hit.pos[2]]
     }
-    me.weapon = weaponPoseFn(act, f.at, f.yaw, d, aimTarget, weaponHeldFor)
+    const poseOut = weaponPoseFn(act, f.at, f.yaw, d, aimTarget, weaponHeldFor)
+    if (!poseOut) {
+      me.weapon = null
+      return
+    }
+    let displayCarry = poseOut.carry
+    if (hasSkinned && tracked.swapCarryTool && weaponCarryMap) {
+      const prevCarry = weaponCarryMap[tracked.swapCarryTool as ToolName] as Extra[] | undefined
+      if (prevCarry) displayCarry = prevCarry
+    }
+    me.weapon = { ...poseOut, carry: displayCarry, anim: tracked.anim ?? undefined }
   }
 
   /** Where each grappled anchor sits on its body, in the body's own frame, so that the cable is drawn to it as the body moves. */
@@ -802,7 +858,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   let jointHandle = 0
   let litAt = 0
 
-  const spellsReady = (eagerAll ? Promise.resolve() : (LOCAL ? afterDissolve : firstPicture).then(() => new Promise<void>((r) => setTimeout(r, 0)))).then(() => Promise.all([
+  const spellsReady = behind('spells', (eagerAll ? Promise.resolve() : (LOCAL ? afterDissolve : firstPicture).then(() => new Promise<void>((r) => setTimeout(r, 0)))).then(() => Promise.all([
     import('../cleave.ts').then(({ createCleave }) => createCleave(gpu, gpu.sceneFormat, {
       reach: CLEAVE_REACH,
       onCut: cleft,
@@ -832,8 +888,9 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       const s = getShown()
       made.light(s.sun, s.day)
     }),
-    Promise.all([import('../combat-tools.ts'), import('../weapon-pose.ts'), import('../sports-court.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose }, { SportsWasm }]) => {
+    Promise.all([import('../combat-tools.ts'), import('../weapon-pose.ts'), import('../sports-court.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose, WEAPON_CARRY }, { SportsWasm }]) => {
       weaponPoseFn = weaponPose
+      weaponCarryMap = WEAPON_CARRY
       return createCombatTools(device, gpu.sceneFormat, {
         holder: weaponHolder,
         melee: hasMeleeExports(core) ? core : null,
@@ -944,7 +1001,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         },
       }, { cellScale: 1 })
     }).then((made) => { combat = made; pickTool(getTool()) }),
-  ])).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) })
+  ])).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) }))
 
   /** Reusable scratch array + pooled entries for `rewind.record()` so parked/moving bodies allocate nothing per frame (#330). */
   const rewindBuf: { id: number; pos: [number, number, number]; rot: [number, number, number, number] }[] = []
@@ -1103,7 +1160,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       }
     }
     if (rewind) {
-      if (!controls.held('KeyT')) timeKey = false
+      if (!actions.held(controls, 'rewind')) timeKey = false
       const was = rewind.state, r = rewind.step(dt, timeKey, view())
       rate *= r.rate
       // (time stopped: what moves stands where it is drawn, and is not drawn on ahead of the last step)
@@ -1235,7 +1292,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     set weaponEquipTool(v: ToolName | null) { weaponEquipTool = v },
     get weaponHeldFor() { return weaponHeldFor },
     set weaponHeldFor(v: number) { weaponHeldFor = v },
-    clearWeaponPose() { weaponEquipTool = null; weaponHeldFor = 0; me.weapon = null },
+    clearWeaponPose() { weaponEquipTool = null; weaponHeldFor = 0; weaponAnimTracker.reset(); me.weapon = null },
     worldPace,
     startPillars,
     bootPillars,

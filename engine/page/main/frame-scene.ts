@@ -35,7 +35,8 @@ import type { Pose } from '../realms.ts'
 import type { QualityStep } from '../res-governor.ts'
 import type { RestirDIPass } from '../restir.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from '../shader-probe.ts'
-import type { SkyLut } from '../sky-lut.ts'
+import { DEFAULT_ATMOSPHERE, type SkyLut } from '../sky-lut.ts'
+import { DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount, horizonWhitenAmount, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, type ResolvedSkyExposures } from '../style.ts'
 import type { Space } from '../space.ts'
 import type { TaaPass } from '../taa.ts'
 import { upscaleJitter, type UpscaleMode } from '../taa-config.ts'
@@ -226,6 +227,9 @@ export interface SceneRenderer {
 
 interface MutableSkyLutParams {
   sunDir: readonly [number, number, number]
+  rayleighScattering: [number, number, number]
+  horizonWhiten: number
+  horizonWarm: number
   haze: number
   cameraAltitudeKm: number
   cameraForward: readonly [number, number, number]
@@ -285,6 +289,11 @@ interface MutableMarchExtra {
   skyLutBlend: number
   skySunDir: readonly [number, number, number]
   skyExposure: number
+  visibleSkyGain: number
+  reflectedSkyGain: number
+  reflectedSkyWhiten: number
+  skyShExposure: number
+  aerialExposure: number
   skyOvercast: number
   aerialStrength: number
   camAltKm: number
@@ -424,6 +433,9 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
 
   const skyLutParamsScratch: MutableSkyLutParams = {
     sunDir: shown.rawSun,
+    horizonWhiten: 0,
+    horizonWarm: 0,
+    rayleighScattering: [DEFAULT_ATMOSPHERE.rayleighScattering[0], DEFAULT_ATMOSPHERE.rayleighScattering[1], DEFAULT_ATMOSPHERE.rayleighScattering[2]],
     haze: 1.0,
     cameraAltitudeKm: 0.05,
     cameraForward: [0, 0, -1],
@@ -480,6 +492,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     skyLutBlend: 0,
     skySunDir: shown.rawSun,
     skyExposure: DEFAULT_SKY_EXPOSURE,
+    visibleSkyGain: 1.0,
+    reflectedSkyGain: 1.0,
+    reflectedSkyWhiten: 0,
+    skyShExposure: DEFAULT_SKY_EXPOSURE,
+    aerialExposure: DEFAULT_SKY_EXPOSURE,
     skyOvercast: 0,
     aerialStrength: 0,
     camAltKm: 0.05,
@@ -506,8 +523,23 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     pushPos: null,
     forceRefresh: false,
   }
-  const recordShadowMeshesCb = (shadowPass: GPURenderPassEncoder, cascade: 0 | 1) => {
-    getFalling()?.recordShadowMeshes(shadowPass, cascade)
+  const skyControlsScratch = makeSkyControlsScratch()
+  const resolvedSkyScratch: ResolvedSkyExposures = {
+    visibleSkyGain: 1.0,
+    reflectedSkyGain: 1.0,
+    skyShGain: 1.0,
+    aerialGain: 1.0,
+    visibleSkyExposure: DEFAULT_SKY_EXPOSURE,
+    reflectedSkyExposure: DEFAULT_SKY_EXPOSURE,
+    skyShExposure: DEFAULT_SKY_EXPOSURE,
+    aerialExposure: DEFAULT_SKY_EXPOSURE,
+    atmoHazeFloor: DEFAULT_ATMO_HAZE_FLOOR,
+  }
+  let shadowPiecesThisFrame = false
+  let shadowSkinnedThisFrame = false
+  const recordShadowCastersCb = (shadowPass: GPURenderPassEncoder, cascade: 0 | 1) => {
+    if (shadowPiecesThisFrame) getFalling()?.recordShadowMeshes(shadowPass, cascade)
+    if (shadowSkinnedThisFrame) getFolk()?.characters?.recordShadow(shadowPass, cascade)
   }
 
   const out: ScenePassOut = {
@@ -725,7 +757,9 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
 
       const isDebugOrPlain = (flags & (PICK | COUNT | HEAT | PLAIN)) !== 0 || march.under
       const fogLvl = Math.max(march.fog, marineRef?.strength ?? 0)
-      const overcast = Math.max(march.rain, march.cloud, 0.72 * fogLvl)
+      // Style C (#1051) keeps fog a low bank: the sky, clouds and air above it read as clear (`fogLowLying`, style.ts).
+      const fogSky = fogLvl * (1 - 0.85 * getSkyControls().fogLowLying * fogBank(fogLvl))
+      const overcast = Math.max(march.rain, march.cloud, 0.72 * fogSky)
       const physSun = shown.rawSun
       // Keep physical sky LUT, clouds, aerial perspective, and fog ambient lit through civil twilight (rawSun.y in [-0.1, 0.1]) even after direct sunlight fades at the horizon (#407).
       const twT = Math.max(0, Math.min(1, (physSun[1] + 0.1) / 0.2))
@@ -787,14 +821,20 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       }
 
       // 2. Physically based Sky & Atmosphere LUTs (dirty-tracked; ~0.03 ms cached noop).
+      // Style C's clear-day sky fades out as the sun nears the horizon (golden hour keeps today's warm sky), unless a fog bank lies on the scene (dawn keeps its clear warm sky).
+      const styleFade = Math.max(skyDayFade(physSun[1]), Math.min(1, fogLvl * 2))
+      const skyControls = fadeSkyControls(getSkyControls(), styleFade, skyControlsScratch)
       let skyExposure = DEFAULT_SKY_EXPOSURE
       let aerialStrength = 0
       if (skyLutActive && skyLut) {
         const altQuantKm = Math.round(Math.max(0.01, camAltKm) * 100) / 100
         // Cap warm Mie haze during fog so foreground glass reflects cool misty coastal slate-blue sky.
-        const atmoHaze = Math.max(0.65, Math.min(2.6, (march.air.haze ?? 1.0) * (1.0 + Math.min(0.35, fogLvl * 0.35) + march.rain * 0.55 + march.cloud * 0.30)))
+        const atmoHaze = Math.max(skyControls.atmoHazeFloor, Math.min(2.6, (march.air.haze ?? 1.0) * (1.0 + Math.min(0.35, fogLvl * 0.35) + march.rain * 0.55 + march.cloud * 0.30)))
         skyLutParamsScratch.sunDir = physSun
         skyLutParamsScratch.haze = atmoHaze
+        skyLutParamsScratch.horizonWhiten = horizonWhitenAmount(skyControls, styleFade, physSun[1])
+        skyLutParamsScratch.horizonWarm = goldenWarmAmount(skyControls, physSun[1], fogLvl)
+        for (let k = 0; k < 3; k++) skyLutParamsScratch.rayleighScattering[k] = DEFAULT_ATMOSPHERE.rayleighScattering[k] * skyControls.rayleighScale[k]
         skyLutParamsScratch.cameraAltitudeKm = altQuantKm
         skyLutParamsScratch.cameraForward = extView.forward
         skyLutParamsScratch.cameraRight = extView.right
@@ -805,8 +845,9 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         // Calibrate physical Hillaire radiance to vibrant California clear-day blue (~1.12) and a gentle
         // golden-hour boost (~1.26 max) so sunset stays rich amber without clipping or bleaching downtown.
         skyExposure = (DEFAULT_SKY_EXPOSURE + 0.14 * shown.low) * (1.0 - 0.18 * overcast)
-        aerialStrength = Math.exp(-Math.max(camAltKm - 1.0, 0) * 0.65) * dayFade * (1.0 - Math.min(1, fogLvl * 0.85)) * (1.0 - 0.38 * shown.low) * (1.0 - 0.35 * (froxelFogActive ? goldenHaze : 0))
+        aerialStrength = Math.exp(-Math.max(camAltKm - 1.0, 0) * 0.65) * dayFade * (1.0 - Math.min(1, fogSky * 0.85)) * (1.0 - 0.38 * shown.low) * (1.0 - 0.35 * (froxelFogActive ? goldenHaze : 0))
       }
+      resolveSkyExposures(skyExposure, skyControls, resolvedSkyScratch)
 
       // 3. Quarter-res 4x4 temporally amortized Volumetric 3D Clouds (faded cleanly off at night).
       if (volCloudsActive && volClouds) {
@@ -819,15 +860,17 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         let dens = 7.4
         let cType = 0.78
         let erosion = 0.36
+        // Style C (#1051): clear days keep readable white cumulus puffs instead of thin wisps; weather paths below win.
+        if (airCloud > 0 && skyControls.clearCloudCover > cov) cov = skyControls.clearCloudCover
         if (march.cloud > 0) {
           cov = Math.max(cov, 0.58 + march.cloud * 0.32)
           dens = Math.max(dens, 7.2 + march.cloud * 2.0)
           cType = Math.min(cType, 0.78 - march.cloud * 0.46)
           erosion = Math.min(erosion, 0.36 - march.cloud * 0.12)
         }
-        if (fogLvl > 0) {
-          cov = Math.max(cov, 0.60 + fogLvl * 0.26)
-          dens = Math.max(dens, 6.2 + fogLvl * 1.8)
+        if (fogSky > 0) {
+          cov = Math.max(cov, 0.60 + fogSky * 0.26)
+          dens = Math.max(dens, 6.2 + fogSky * 1.8)
           cType = Math.min(cType, 0.35)
           erosion = Math.min(erosion, 0.24)
         }
@@ -839,13 +882,13 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         }
         cov = Math.min(0.94, cov)
         const twilightFade = Math.min(1, Math.max(0, (dayFade - 0.12) / 0.26))
-        const cloudStrength = twilightFade * (0.86 + 0.14 * Math.max(airCloud, march.cloud, fogLvl, march.rain))
-        const sunAtten = (1.0 - march.rain * 0.45 - march.cloud * 0.28 - fogLvl * 0.30) * (1.0 - 0.34 * shown.low)
+        const cloudStrength = twilightFade * (0.86 + 0.14 * Math.max(airCloud, march.cloud, fogSky, march.rain))
+        const sunAtten = (1.0 - march.rain * 0.45 - march.cloud * 0.28 - fogSky * 0.30) * (1.0 - 0.34 * shown.low)
         cloudPosKmScratch[0] = pose.x * 0.001; cloudPosKmScratch[1] = camAltKm; cloudPosKmScratch[2] = pose.z * 0.001
         cloudSunDirScratch[0] = physSun[0]; cloudSunDirScratch[1] = physSun[1]; cloudSunDirScratch[2] = physSun[2]
         cloudSunColScratch[0] = 3.55 * sunAtten; cloudSunColScratch[1] = 3.40 * sunAtten; cloudSunColScratch[2] = 3.22 * sunAtten
-        const cloudSilverG = (0.72 - 0.18 * shown.low) * (1.0 - 0.35 * fogLvl)
-        const fogAmbBoost = fogLvl > 0.05 || march.cloud > 0.1 ? Math.max(fogLvl, march.cloud) : 0
+        const cloudSilverG = (0.72 - 0.18 * shown.low) * (1.0 - 0.35 * fogSky)
+        const fogAmbBoost = fogSky > 0.05 || march.cloud > 0.1 ? Math.max(fogSky, march.cloud) : 0
         if (fogAmbBoost > 0) {
           cloudAmbSkyScratch[0] = 0.34 + 0.20 * fogAmbBoost
           cloudAmbSkyScratch[1] = 0.42 + 0.18 * fogAmbBoost
@@ -898,14 +941,20 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       if (dynShadowActive && dynShadows) {
         dynShadows.beginFrame()
         dynShadows.updateView(v.eye, march.sun.s)
-        const hasShadowMeshes = Boolean(fallingRef && !off.has('pieces') && fallingRef.castShadows(dynShadows, v))
+        const hasShadowMeshes = Boolean(fallingRef && !off.has('pieces') && !off.has('pieceShadows') && fallingRef.castShadows(dynShadows, v))
         if (drawPeople && folkRef) folkRef.castShadows(dynShadows)
+        // Skinned people cast their own bodies (#1066); a street with no pieces still needs the cascade passes for them.
+        const hasSkinnedCasters = Boolean(drawPeople && folkRef?.hasSkinned && folkRef.characters?.castShadows(dynShadows))
+        shadowPiecesThisFrame = Boolean(hasShadowMeshes && fallingRef)
+        shadowSkinnedThisFrame = hasSkinnedCasters
         dynShadows.render(
           encoder,
-          hasShadowMeshes && fallingRef ? recordShadowMeshesCb : undefined,
+          shadowPiecesThisFrame || hasSkinnedCasters ? recordShadowCastersCb : undefined,
           timedBase ? dynTimingScratch : undefined,
         )
-        if (dynShadows.stats().active) out.dynShadowRan = true
+        const dynLive = dynShadows.stats().active
+        if (dynLive) out.dynShadowRan = true
+        if (drawPeople && folkRef?.hasSkinned) folkRef.characters?.setDynamicShadowLive(dynLive)
       }
 
       // 5b. Analytic overhead catenary wire span sync + 2-cascade light-space soft shadow map (`rg16float`, sampled in march-shade.ts).
@@ -960,6 +1009,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.skyLutBlend = skyLutActive ? dayFade : 0.0
       marchExtraScratch.skySunDir = physSun
       marchExtraScratch.skyExposure = skyExposure
+      marchExtraScratch.visibleSkyGain = resolvedSkyScratch.visibleSkyGain
+      marchExtraScratch.reflectedSkyGain = resolvedSkyScratch.reflectedSkyGain
+      marchExtraScratch.reflectedSkyWhiten = skyControls.reflectedSkyWhiten
+      marchExtraScratch.skyShExposure = resolvedSkyScratch.skyShExposure
+      marchExtraScratch.aerialExposure = resolvedSkyScratch.aerialExposure
       marchExtraScratch.skyOvercast = overcast
       marchExtraScratch.aerialStrength = aerialStrength
       marchExtraScratch.camAltKm = camAltKm
@@ -1076,7 +1130,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       out.goldenHaze = goldenHaze
       out.podiumDarkroom = podiumDarkroom
       out.skyLutActive = skyLutActive
-      out.skyExposure = skyExposure
+      // Forward the decoupled diffuse SH / hero IBL exposure (`skyShExposure`) to overlays (#1042).
+      out.skyExposure = resolvedSkyScratch.skyShExposure
       out.froxelFogActive = froxelFogActive
       out.lampPhases = lampPhases
       out.aerialStrength = aerialStrength

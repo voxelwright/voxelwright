@@ -16,7 +16,8 @@ import type { Living } from '../living.ts'
 import type { Marcher, View } from '../march.ts'
 import type { Ask } from '../mover.ts'
 import type { Neighborhood } from '../neighborhood.ts'
-import type { DiffOracle } from '../oracle-glb.ts'
+import type { DiffOracle, SourceDisplayPass } from '../oracle-glb.ts'
+import type { HuskView } from '../husk-view.ts'
 import type { Piece, Pieces } from '../pieces.ts'
 import type { PodiumGraphics, PodiumHost } from '../podium.ts'
 import type { Puffs } from '../puffs.ts'
@@ -94,6 +95,7 @@ export interface StudioBootDeps {
   readonly setGrassNeedsRefresh: (refresh: boolean) => void
   readonly setWorkbenchLights: (fn: ((sink: LocalLightSink, phases: number) => void) | null) => void
   readonly setPodiumPicturePending: (pending: 'hero' | 'pieces' | null) => void
+  readonly setSourceDisplay: (pass: SourceDisplayPass | null) => void
   readonly ensurePodiumRefl: () => void
   readonly resetTaa: () => void
   readonly applyKnobsToSubsystems: () => void
@@ -258,27 +260,127 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
     if (podiumHost) podiumHost.attachCamera(canvas, workbench, controls, pose, deps.getFov, deps.setFov, (frame) => { watchers.add(frame) })
     else if (stageWorkbench && query.get('headless') !== '1' && query.get('orbit') !== '0') wb.attachOrbitControls(canvas, workbench)
 
-    // Diff oracle (#696): the dev-only raw-GLB renderer, imported by a joined name only when a workbench page asks.
+    // Diff oracle (#696) + dev-only LIT source-mesh display (#939): imported by a joined name only on workbench pages.
+    let sourceDisplayOn = false
+    // Which copy the source view draws (#947): the full source or a reduced game-weight level beside it.
+    let sourceLevel = 'full'
+    let setSourceDisplay: ((on: boolean, choice?: string) => Promise<boolean>) | undefined
+    const sourceParam = query.get('source')?.trim() ?? ''
+    const sourceWanted = Boolean(sourceParam && sourceParam !== '0' && sourceParam !== 'false')
+    // A generated car that is not in the registry (#961): `?husk=<name>` draws `<workbench dir>/husk/<name>.bin` (an HSK1
+    // pack from sf/husk-pack.mjs) where the staged car stands. Off unless asked: nothing is imported or built until then.
+    const huskParam = query.get('husk')?.trim() ?? ''
+    const huskWanted = /^[a-z0-9_-]{1,80}$/i.test(huskParam) && huskParam !== '0' && huskParam !== 'false'
+    let huskOn = false
+    let setHuskDisplay: ((on: boolean, name?: string) => Promise<boolean>) | undefined
     if (stageWorkbench) {
       const oracleMod = ['../oracle-glb', 'ts'].join('.')
       let oracle: Promise<DiffOracle> | null = null
+      let loadedPackKey = ''
+      const ensureOracle = () => oracle ??= (import(oracleMod) as Promise<typeof import('../oracle-glb.ts')>).then((m) => m.createDiffOracle({
+        device, renderer: deps.loadHeroRenderer, heroes: () => falling.list().filter((p) => p.hero && p.cell > 0), view,
+        size: () => [canvas.width, canvas.height], tubeLights: () => march.tubeLights.buffer, knobs: () => march.knobs.buffer,
+      }))
+      const resolvePackId = () => {
+        const rawId = (workbench.status().asset as { id?: string } | null)?.id ?? ''
+        if (/^[a-z0-9_-]{1,80}$/i.test(rawId)) return rawId
+        const urlSlug = (assetAsked ?? '').split('?')[0].split('/').pop()?.replace(/\.json$/i, '') ?? ''
+        return /^[a-z0-9_-]{1,80}$/i.test(urlSlug) ? urlSlug : 'rove'
+      }
+      // `choice` is a level (`full`, `300k`, `150k`, `60k`) or a pack URL; absent keeps the current level.
+      setSourceDisplay = async (on: boolean, choice?: string) => {
+        if (!on) {
+          sourceDisplayOn = false
+          if (oracle) (await oracle).setDisplay(false)
+          deps.resetTaa()
+          return false
+        }
+        // Re-showing after a pack-URL override keeps that URL (its key is the URL itself).
+        if (choice === undefined && sourceLevel === 'url' && loadedPackKey) choice = loadedPackKey
+        const isLevel = choice === undefined ||/^(full|300k|150k|60k)$/.test(choice)
+        const urlOverride = isLevel ? undefined : choice
+        const level = isLevel ? choice ?? sourceLevel : 'url'
+        const o = await ensureOracle()
+        const assetId = resolvePackId()
+        const wantKey = urlOverride || `id:${assetId}:${level}`
+        if (wantKey !== loadedPackKey) {
+          let packUrl = urlOverride
+          if (!packUrl) {
+            const res = await fetch(`/workbench/oracle/pack?id=${encodeURIComponent(assetId)}&level=${level}`)
+            if (!res.ok) throw new Error(`oracle pack failed (${res.status}): ${await res.text()}`)
+            const data = await res.json() as { packUrl: string }
+            packUrl = data.packUrl
+          }
+          await o.load(packUrl)
+          loadedPackKey = wantKey
+          sourceLevel = level
+        }
+        o.setDisplay(true)
+        sourceDisplayOn = true
+        if (huskOn && husk) { (await husk).setDisplay(false); huskOn = false }
+        deps.setSourceDisplay(o)
+        deps.resetTaa()
+        return true
+      }
+      const huskMod = ['../husk-view', 'ts'].join('.')
+      let husk: Promise<HuskView> | null = null
+      let huskName = ''
+      let huskLoad: Awaited<ReturnType<HuskView['load']>> | null = null
+      const ensureHusk = () => husk ??= (import(huskMod) as Promise<typeof import('../husk-view.ts')>)
+        .then((m) => m.createHuskView(device, () => ({ globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }), march.tubeLights.buffer))
+      setHuskDisplay = async (on: boolean, name?: string) => {
+        if (!on) {
+          huskOn = false
+          if (husk) (await husk).setDisplay(false)
+          // The registered car's source view comes back if it was on.
+          deps.setSourceDisplay(sourceDisplayOn && oracle ? await oracle : null)
+          deps.resetTaa()
+          return false
+        }
+        const want = name ?? (huskName || huskParam)
+        if (!/^[a-z0-9_-]{1,80}$/i.test(want)) throw new Error('no husk pack named: open the workbench with ?husk=<name>')
+        const h = await ensureHusk()
+        if (want !== huskName) {
+          huskLoad = await h.load(`/workbench/asset/husk/${want}.bin`)
+          huskName = want
+        }
+        // The staged car's middle: its pieces' own centres of mass need not be (a hero is a cropped skin).
+        const origin = (workbench.status().asset as { origin?: readonly number[] } | null)?.origin
+        // (No staged car: the podium's middle.)
+        const mid = march.tubeLights.stageCenter
+        h.setAnchor(origin ? [origin[0], origin[2]] : [mid[0], mid[2]])
+        h.setDisplay(true)
+        huskOn = true
+        deps.setSourceDisplay(h)
+        deps.resetTaa()
+        return true
+      }
       Object.assign((globalThis as unknown as { engine: object }).engine, {
-        oracle: () => oracle ??= (import(oracleMod) as Promise<typeof import('../oracle-glb.ts')>).then((m) => m.createDiffOracle({
-          device, renderer: deps.loadHeroRenderer, heroes: () => falling.list().filter((p) => p.hero && p.cell > 0), view,
-          size: () => [canvas.width, canvas.height], tubeLights: () => march.tubeLights.buffer, knobs: () => march.knobs.buffer,
-        })),
+        oracle: ensureOracle,
+        // The mesh car's lamp state (dev: a check or a person sets it); nothing is made until a pack is shown.
+        huskLamps: async (head: number, brake: number) => { if (husk) (await husk).setLamps(head, brake) },
+        husk: async () => husk ? { ...(await husk).stats(), on: huskOn, name: huskName, load: huskLoad && { bytes: huskLoad.bytes, parts: huskLoad.parts, triangles: huskLoad.triangles, uploadMs: huskLoad.uploadMs } } : null,
+      })
+      Object.assign(workbench, {
+        getHuskDisplay: () => huskOn,
+        setHuskDisplay,
+        getSourceDisplay: () => sourceDisplayOn,
+        getSourceLevel: () => sourceLevel,
+        setSourceDisplay,
       })
     }
 
     const lightAsked = query.get('light')?.trim() as StudioLightPresetId | undefined
-    const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-cyber' : stageWorkbench && deps.getPodiumActive() && !query.has('hour') ? 'nfs-white' : undefined)
-    const assetAsked = podiumHost?.asset ?? query.get('asset')?.trim()
+    const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-cyber' : stageWorkbench && deps.getPodiumActive() && (!query.has('hour') || sourceWanted || huskWanted) ? 'nfs-white' : undefined)
+    const assetAsked = podiumHost?.asset ?? query.get('asset')?.trim() ?? (stageWorkbench && (sourceWanted || huskWanted) ? '/workbench/asset/rove.json' : undefined)
     if (stageWorkbench && (assetAsked || defaultLightPreset)) {
       void firstPicture.then(async () => {
         if (assetAsked) {
           podiumHost?.loadingCar()
+          const slug = assetAsked.split('?')[0].split('/').pop()?.replace(/\.json$/i, '')
           await workbench.load({
             url: assetAsked,
+            ...(slug && /^[a-z0-9_-]{1,80}$/i.test(slug) ? { id: slug } : {}),
             // A hosted podium ships no bake provenance (pick and provenance are the workshop's).
             ...(podiumHost ? { provenanceUrl: '' } : {}),
             ...(query.get('assetType') ? { type: query.get('assetType')! } : {}),
@@ -291,6 +393,10 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         if (defaultLightPreset) {
           await workbench.setLighting({ preset: defaultLightPreset })
         }
+        if (sourceWanted && setSourceDisplay) {
+          await setSourceDisplay(true, sourceParam === '1' || sourceParam === 'true' ? 'full' : sourceParam)
+        }
+        if (huskWanted && setHuskDisplay) await setHuskDisplay(true, huskParam)
         await podiumHost?.ready(workbench, graphics)
         if (podiumHost) {
           const asset = workbench.status().asset as { heroMesh?: unknown }

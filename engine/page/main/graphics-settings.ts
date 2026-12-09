@@ -2,7 +2,7 @@
 import { offscreen, type Gpu, type Offscreen } from '../../probe/gpu.ts'
 import type { AdapterHints, DisplayHints, GpuRates, MemoryTier, StorageLike } from '../auto-detect.ts'
 import { createAutoDetectController, type AutoDetectController, type BootAutoDetectResult } from '../auto-detect-runtime.ts'
-import { BUDGET, capCanvasSize } from '../bay.ts'
+import { BUDGET, DEVICE, capCanvasSize } from '../bay.ts'
 import type { DynamicShadows } from '../dynamic-shadows.ts'
 import type { WindowEffect } from '../eggs-pictures.ts'
 import { isEnvProbeSize, type EnvProbeSize } from '../env-probe.ts'
@@ -18,6 +18,7 @@ import {
   QUALITY_SPECS,
   QUALITY_TIERS,
   parseSetup,
+  qualitySpecFor,
   type BudgetTier,
   type FpsLimit,
   type GraphicsSetup,
@@ -235,7 +236,7 @@ export interface GraphicsSettingsController {
   readonly engineGraphics: EngineGraphicsApi
   readonly windowEffectSetting: WindowEffectSetting
   fixedGpuMs(): number
-  steer(budget: number, gap: number, calm?: boolean): void
+  steer(budget: number, gap: number, calm?: boolean, heldMs?: number, arriving?: boolean, workMs?: number): void
   shedding(step: QualityStep): boolean
   fit(): Offscreen
   setWindowEffect(mode: WindowEffect, keep?: boolean): void
@@ -297,8 +298,8 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   else scale = pacing.governor.scale
 
   // A phone's GPU clock is not to be believed: the iPhone's read 0.01 to 10 ms for the same work from one second to the next.
-  // Without it the governor steers on late intervals alone.
-  const clocked = gpu.canTime && navigator.maxTouchPoints === 0
+  // Without it the governor steers on late intervals alone; touchscreen laptops/desktops stay clocked.
+  const clocked = gpu.canTime && DEVICE !== 'phone'
   /** What the pace probe records of the frame's resolution (one object, rewritten: the recorder allocates nothing). */
   const drawnScale = { renderScale: 1, shed: 0 }
 
@@ -326,14 +327,20 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     + (getLastDynShadowActive() ? getDynShadowsMs() : 0)
     + (getLastVolCloudsActive() ? getVolCloudsMs() : 0)
 
-  const governorFrameInput = { budgetMs: 0, intervalMs: 0, workCpuMs: 0, calm: false }
-  const steer = (budget: number, gap: number, calm = false) => {
+  const governorFrameInput = { budgetMs: 0, intervalMs: 0, workCpuMs: 0, calm: false, heldMs: 0, workMs: 0, arriving: false, refreshMs: 0, slowestMs: 0 }
+  const steer = (budget: number, gap: number, calm = false, heldMs = 0, arriving = false, workMs = heldMs) => {
     const governor = pacing.governor, prevShed = governor.shed, was = scale
     governorFrameInput.budgetMs = budget
     governorFrameInput.intervalMs = gap
     governorFrameInput.workCpuMs = getWorkCpuMs()
     governorFrameInput.calm = calm
+    governorFrameInput.heldMs = heldMs
+    governorFrameInput.workMs = workMs
+    governorFrameInput.arriving = arriving
+    governorFrameInput.refreshMs = pacing.refreshKnown ? pacing.refreshMs : 0
+    governorFrameInput.slowestMs = pacing.slowestMs
     const changed = governor.frame(governorFrameInput)
+    pacing.feed.frame(governorFrameInput, governor.scale, governor.shed, governor.lockMs)
     scale = governor.scale
     if (changed && (Math.abs(scale - was) >= 0.045 || governor.shed !== prevShed)) {
       getTelemetry()?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: true, shed: governor.shed })
@@ -341,6 +348,11 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   }
 
   let target: Offscreen | null = null
+  // What the targets are allocated for: the tier's largest render scale, so that the governor's steps never reallocate.
+  // `?targetcap=0.5` allocates them for less (an experiment, #957: does a pass pay for the pixels it is allocated or
+  // the pixels it draws?); a scale over it grows them, as ever.
+  const allocScale = query.has('targetcap') ? bounded(query.get('targetcap'), BUDGET.maxRenderScale, 0.25, 1.5) : BUDGET.maxRenderScale
+  let fitWas = false
   let lastFitLaidW = -1
   let lastFitLaidH = -1
   let lastFitDpr = -1
@@ -369,7 +381,12 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
     fitSize[0] = Math.max(1, Math.round(w * scale))
     fitSize[1] = Math.max(1, Math.round(h * scale))
-    const capScale = Math.max(BUDGET.maxRenderScale, scale)
+    // (`engine.off` `targetFit`: the targets allocated at the size drawn, to cost the allocation in one page. They are
+    // made anew when it is switched and whenever the scale then moves: a measurement, not a way to run.)
+    const fitted = off.has('targetFit')
+    if (target && (fitted !== fitWas || (fitted && (target.allocSize[0] !== fitSize[0] || target.allocSize[1] !== fitSize[1])))) { target.destroy(); target = null }
+    fitWas = fitted
+    const capScale = fitted ? scale : Math.max(allocScale, scale)
     const capW = Math.max(fitSize[0], Math.round(w * capScale)), capH = Math.max(fitSize[1], Math.round(h * capScale))
     if (!target) {
       // Pre-allocate the Linear HDR target at the tier's max render scale so dynamic resolution (`steer`) updates only the active viewport with zero GPU texture reallocations (#255).
@@ -552,7 +569,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     const prev = activeTier
     activeTier = tier
     activeFeatures = features
-    const spec = QUALITY_SPECS[tier]
+    const spec = qualitySpecFor(tier, phone)
     const painted = LOCAL && !stageWorkbench ? getNearPainted() : getFirstDrawn()
     const canWarmNow = painted || eagerAll
     activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, features.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : Infinity)
@@ -568,7 +585,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     setVolCloudsEnabled(nextVolCloudsEnabled)
     setFroxelFogEnabled(nextFroxelFogEnabled)
     if (!sharpPinned && !userSetSharpness) taaSharpness = spec.taaSharp && !features.fastShade ? 0.34 : 0
-    pacing.governor.setRange(scaleRangeFor(upscaleMode, tier, features.fastShade))
+    pacing.governor.setRange(scaleRangeFor(upscaleMode, tier, features.fastShade, phone))
     if (prev !== tier) getTelemetry()?.event('graphics_changed', { from: prev, to: tier })
     if (keep) try { storage.setItem?.('village.graphics', tier) } catch { /* this visit only */ }
 
@@ -727,7 +744,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     applyAutoTier: (tier, reason) => {
       autoTier = tier
       if (reason !== 'manual-probe') {
-        const spec = QUALITY_SPECS[tier]
+        const spec = qualitySpecFor(tier, phone)
         if (!userSetUpscale && !upscalePinned) setUpscaleMode(hasCompute ? spec.upscale : 'off', false)
         if (!userSetSharpness && !sharpPinned) taaSharpness = spec.taaSharp && !spec.fastShade ? 0.30 : 0
         if (!userSetMotionBlur) pacing.setMotionBlur(spec.motionBlur ? 1 : 0, false)

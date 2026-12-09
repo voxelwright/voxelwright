@@ -2,7 +2,7 @@
 import { DEVICE, shareCore, WASM_SHARED_QUERY } from '../bay.ts'
 import type { Lent, SharedLent, lent as lentFn, sharedLent as sharedLentFn } from '../lent.ts'
 import type { FINE_CAR_SPEC } from '../living.ts'
-import type { Piece } from '../pieces.ts'
+import type { Piece, SortedFaces } from '../pieces.ts'
 import type { RobotaxiModel } from '../robotaxi.ts'
 import { HELD, streamHeld, streamOn } from '../stream-probe.ts'
 import type { Born } from '../told.ts'
@@ -11,6 +11,8 @@ export type FaceAnswer = {
   key: number
   faces?: Uint32Array<ArrayBuffer>
   smooth?: Uint32Array<ArrayBuffer>
+  /** `faces` sorted for the GPU (sort-faces.ts), when asked with `sort`: pieces.ts `refit` then writes them as they are (#958). */
+  sortedFaces?: SortedFaces
   cells?: Uint16Array
   size?: [number, number, number]
   coarseKinds?: Uint16Array
@@ -36,7 +38,7 @@ type SmoothKeyEntry = {
 export interface SmootherDeps {
   readonly lent: typeof lentFn
   readonly sharedLent: typeof sharedLentFn
-  readonly refit: (piece: Piece, faces: Uint32Array<ArrayBuffer>, smooth?: Uint32Array<ArrayBuffer>) => void
+  readonly refit: (piece: Piece, faces: Uint32Array<ArrayBuffer>, smooth?: Uint32Array<ArrayBuffer>, sorted?: SortedFaces) => void
   readonly fineCarSpec: typeof FINE_CAR_SPEC
   readonly adoptFineCarLook: (cells: Uint16Array, size: [number, number, number]) => void
   readonly setFineCarLoader?: (loader: () => Promise<{ cells: Uint16Array; size: [number, number, number] }>) => void
@@ -129,9 +131,10 @@ export function createSmoother(deps: SmootherDeps): SmootherController {
     const expectedKinds = entry?.kinds
     born.faces = e.data.faces
     born.smooth = e.data.smooth
+    // One sorted copy for every piece wearing the look: pieces.ts holds it once, by its faces (#958).
     for (const piece of smoothing.get(born) ?? []) {
       if (expectedKinds && piece.skin && piece.skin !== expectedKinds) continue
-      deps.refit(piece, e.data.faces, e.data.smooth)
+      deps.refit(piece, e.data.faces, e.data.smooth, e.data.sortedFaces)
     }
     smoothing.delete(born)
   }
@@ -260,7 +263,8 @@ export function createSmoother(deps: SmootherDeps): SmootherController {
     const surf = surface?.length ? surface.slice() : undefined
     const xfer: Transferable[] = surf ? [raw.buffer, surf.buffer] : [raw.buffer]
     try {
-      ensureSmoother().postMessage({ key, raw, size: [size[0], size[1], size[2]], reach: 5, ...(surf ? { surface: surf } : {}) }, xfer)
+      // `sort`: the worker sorts the faces for the GPU too, so the pieces refitted to them are not sorted on this thread (#958).
+      ensureSmoother().postMessage({ key, raw, size: [size[0], size[1], size[2]], reach: 5, sort: true, ...(surf ? { surface: surf } : {}) }, xfer)
     } catch {
       clearTimeout(entry.timer)
       smoothKeys.delete(key)

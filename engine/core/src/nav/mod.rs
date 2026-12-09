@@ -78,6 +78,13 @@ impl NavWorld {
         self.cache.rebake_budget(ground, fx, fz, max_tiles)
     }
 
+    /// One frame's nav upkeep (#974): the nearest dirty tile, else the nearest missing tile within `radius_tiles`,
+    /// baked a slice at a time within about `budget` cells (`TileCache::upkeep`). Returns the tiles completed.
+    pub fn upkeep(&mut self, ground: &mut Ground, fx: f32, fz: f32, radius_tiles: i32, budget: i64) -> usize {
+        self.sync_edits(ground);
+        self.cache.upkeep(ground, fx, fz, radius_tiles, budget)
+    }
+
     /// Ensures tiles within `radius_tiles` around `(fx, fz)` are baked (up to `max_tiles` nearest-first).
     pub fn bake_area(
         &mut self,
@@ -1357,5 +1364,162 @@ mod tests {
             y_hi - y_lo
         );
         assert!(y_hi >= y_lo + heightfield::AGENT_TALL + 4);
+    }
+
+    /// Every cached tile, the dirty set and the generation counter, as text, for byte-for-byte comparison.
+    fn cache_digest(cache: &TileCache) -> String {
+        let mut keys: Vec<TileKey> = cache.tiles.keys().copied().collect();
+        keys.sort_unstable();
+        let mut out = String::new();
+        for k in keys {
+            let t = &cache.tiles[&k];
+            out += &format!(
+                "{k:?} g{} r{} s{} m{} d{} {:?} {:?} {:?} {:?} {:?} {:?}\n",
+                t.generation,
+                t.region_count,
+                t.has_special_edges,
+                t.max_span_y,
+                t.abstract_dirty,
+                t.col_spans,
+                t.spans,
+                t.edges,
+                t.portals,
+                t.border_links,
+                t.intra_links.len()
+            );
+        }
+        out
+    }
+
+    fn blast_and_mark(bodies: &mut Bodies, nav: &mut NavWorld, at: [i32; 3], radius: i32) {
+        let before = bodies.ground.edits.len();
+        bodies.blast(at, radius, None, false);
+        for e in &bodies.ground.edits[before..] {
+            let (lo, hi) = bodies::reach(e);
+            nav.mark_dirty_box(lo, hi);
+        }
+        nav.seen_edits = bodies.ground.edits.len();
+    }
+
+    /// Bakes with `upkeep` a slice at a time (`budget` cells a call) on `b` until it completes a tile, checking each
+    /// call's bound and that readers see only the old tile meanwhile; then bakes the same tile whole on `a`. Calls
+    /// `mid` once, when every cell of the tile and its borders has been read and only the commit is left. Returns the
+    /// key baked, or `None` when there was nothing to do.
+    #[allow(clippy::too_many_arguments)]
+    fn slice_one(
+        a: (&mut Bodies, &mut NavWorld),
+        b: (&mut Bodies, &mut NavWorld),
+        fx: f32,
+        fz: f32,
+        radius: i32,
+        budget: i64,
+        calls: &mut usize,
+        mut mid: impl FnMut(&mut Bodies, &mut NavWorld, &mut Bodies, &mut NavWorld, TileKey) -> bool,
+    ) -> Option<TileKey> {
+        let (ab, an) = a;
+        let (bb, bn) = b;
+        let mut key = None;
+        let mut old: Option<(u32, Vec<heightfield::NavSpan>)> = None;
+        let mut called = false;
+        loop {
+            let done = bn.upkeep(&mut bb.ground, fx, fz, radius, budget);
+            *calls += 1;
+            assert!(
+                bn.cache.last_upkeep_cells <= budget + tiles::MAX_UNIT_CELLS,
+                "one call examined {} cells, over its budget {budget} + one sector",
+                bn.cache.last_upkeep_cells
+            );
+            if done > 0 {
+                assert_eq!(done, 1, "a budget this small completes one tile at most");
+                break;
+            }
+            let k = bn.cache.pending_key()?;
+            if key.is_none() {
+                key = Some(k);
+                old = bn.cache.get(k).map(|t| (t.generation, t.spans.clone()));
+            }
+            assert_eq!(key, Some(k), "upkeep keeps at its one pending tile until it is whole");
+            // Readers see the old tile (or none) until the new one is whole.
+            assert_eq!(bn.cache.get(k).map(|t| (t.generation, t.spans.clone())), old);
+            if !called && bn.cache.pending_at_commit() {
+                called = true;
+                mid(ab, an, bb, bn, k);
+            }
+            assert!(*calls < 100_000, "upkeep never finished its tile");
+        }
+        let k = key.expect("a tile that took more than one call");
+        assert!(called, "the commit had a call of its own");
+        an.cache.bake_tile(&mut ab.ground, k.0, k.1);
+        assert_ne!(bn.cache.get(k).map(|t| t.generation), old.map(|o| o.0), "the new tile is in");
+        Some(k)
+    }
+
+    /// #974: a tile baked a slice at a time is byte for byte the tile `bake_tile` makes whole, cold or rebaked after a
+    /// crash, when an edit lands on it mid-bake and when a neighbour is rebaked between its slices; no call examines
+    /// more than its budget and one sector; readers see the old tile until the new one is whole.
+    #[test]
+    fn sliced_bake_equals_whole_bake_and_stays_bounded() {
+        let (bx, bz) = (700, 4070);
+        let by = city::ground(bx, bz);
+        let budget = 3_000i64;
+        let (mut ab, mut an) = (Bodies::new(), NavWorld::new());
+        let (mut bb, mut bn) = (Bodies::new(), NavWorld::new());
+        let mut calls = 0usize;
+        let mut tiles_sliced = 0usize;
+        let noop = |_: &mut Bodies, _: &mut NavWorld, _: &mut Bodies, _: &mut NavWorld, _: TileKey| true;
+
+        // Cold tiles round the eye, one at a time.
+        while slice_one((&mut ab, &mut an), (&mut bb, &mut bn), bx as f32, bz as f32, 2, budget, &mut calls, noop).is_some() {
+            tiles_sliced += 1;
+            assert_eq!(cache_digest(&an.cache), cache_digest(&bn.cache));
+        }
+        assert_eq!(bn.cache.tile_count(), 25);
+
+        // A crash: blasts dirty tiles, rebaked nearest first.
+        for at in [[bx, by, bz], [bx + 40, by, bz + 12], [bx - 70, by + 2, bz - 30]] {
+            blast_and_mark(&mut ab, &mut an, at, 12);
+            blast_and_mark(&mut bb, &mut bn, at, 12);
+        }
+        assert!(bn.cache.dirty_count() >= 9);
+        let mut rebaked = 0;
+        while bn.cache.dirty_count() > 0 {
+            slice_one((&mut ab, &mut an), (&mut bb, &mut bn), bx as f32, bz as f32, 0, budget, &mut calls, noop)
+                .expect("a dirty tile to rebake");
+            rebaked += 1;
+            assert_eq!(cache_digest(&an.cache), cache_digest(&bn.cache));
+        }
+        assert!(rebaked >= 9);
+        assert_eq!(an.cache.dirty_count(), 0);
+
+        // An edit lands on the tile mid-bake: the bake starts again from the world as it now stands.
+        blast_and_mark(&mut ab, &mut an, [bx + 8, by, bz - 8], 10);
+        blast_and_mark(&mut bb, &mut bn, [bx + 8, by, bz - 8], 10);
+        let hit = |ab: &mut Bodies, an: &mut NavWorld, bb: &mut Bodies, bn: &mut NavWorld, k: TileKey| {
+            let at = [k.0 * 64 + 30, by, k.1 * 64 + 30];
+            blast_and_mark(ab, an, at, 9);
+            blast_and_mark(bb, bn, at, 9);
+            true
+        };
+        slice_one((&mut ab, &mut an), (&mut bb, &mut bn), bx as f32, bz as f32, 0, budget, &mut calls, hit).expect("a dirty tile");
+        // The whole bake on `a` ran after the second blast too; the rest of the ring follows.
+        while bn.cache.dirty_count() > 0 {
+            slice_one((&mut ab, &mut an), (&mut bb, &mut bn), bx as f32, bz as f32, 0, budget, &mut calls, noop).expect("a dirty tile");
+        }
+        assert_eq!(cache_digest(&an.cache), cache_digest(&bn.cache));
+
+        // A neighbour rebaked whole between slices: its border is worked out again at the commit.
+        // On the border of the eye's tile (10, 63) and its -X neighbour, so the neighbour's own spans change too.
+        blast_and_mark(&mut ab, &mut an, [641, by, 4064], 12);
+        blast_and_mark(&mut bb, &mut bn, [641, by, 4064], 12);
+        let neighbour = |ab: &mut Bodies, an: &mut NavWorld, bb: &mut Bodies, bn: &mut NavWorld, k: TileKey| {
+            for (dx, dz) in heightfield::DIR_OFFSETS {
+                an.cache.bake_tile(&mut ab.ground, k.0 + dx, k.1 + dz);
+                bn.cache.bake_tile(&mut bb.ground, k.0 + dx, k.1 + dz);
+            }
+            true
+        };
+        slice_one((&mut ab, &mut an), (&mut bb, &mut bn), bx as f32, bz as f32, 0, budget, &mut calls, neighbour).expect("a dirty tile");
+        assert_eq!(cache_digest(&an.cache), cache_digest(&bn.cache));
+        assert!(tiles_sliced == 25 && calls > 25 * 3, "tiles took several calls each ({calls} calls)");
     }
 }

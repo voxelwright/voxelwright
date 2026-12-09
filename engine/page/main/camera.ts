@@ -1,5 +1,6 @@
 // Arrival pose refinement, first-view/landing/explore/homecoming gate, camera/input mode `own`,
 // and per-frame camera projection/movement (`view`, `baseAimForward`, `project`, `walk`) extracted from `engine/page/main.ts`.
+import { actions } from '../actions.ts'
 import { ON as BAY_ON, START as BAY_START, STREAM, surveyReady, whereabouts } from '../bay.ts'
 import type { Explore } from '../explore.ts'
 import type { Far } from '../far.ts'
@@ -106,7 +107,7 @@ export interface CameraAndEntryController {
   readonly garagesWanted: boolean
   readonly arrivalAsked: boolean
   readonly first: First | null
-  readonly own: { use: () => boolean | void; readonly keys: Map<string, () => void> }
+  readonly own: { use: () => boolean | void; actionKey?: (code: string, e?: KeyboardEvent) => boolean; readonly keys: Map<string, () => void> }
   handleRadioKey(code: string, e?: KeyboardEvent): boolean
   ahead: readonly [number, number, number] | null
   shot: CameraShot | null
@@ -245,25 +246,25 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // tool picked. `own.keys` and `own.use` are filled in below, where the things they do are made.
   const handleRadioKey = (code: string, e?: KeyboardEvent): boolean => {
     if (!soundEnabled || e?.repeat || e?.metaKey || e?.ctrlKey || e?.altKey) return false
-    if (code === 'KeyN') {
+    if (actions.matches('radioNext', code)) {
       if (e?.shiftKey) openRadioPicker()
       else void startSound().then((h) => h?.radio.cycle(1))
       return true
     }
     const ears = getEars()
-    if (code === 'Period' && ears?.radio.state.active) { void ears.radio.nextTrack(); return true }
-    if (code === 'Comma' && ears?.radio.state.active) { void ears.radio.prevTrack(); return true }
+    if (actions.matches('radioNextTrack', code) && ears?.radio.state.active) { void ears.radio.nextTrack(); return true }
+    if (actions.matches('radioPrevTrack', code) && ears?.radio.state.active) { void ears.radio.prevTrack(); return true }
     return false
   }
-  const own = { use: (): boolean | void => {}, keys: new Map<string, () => void>() }
+  const own: { use: () => boolean | void; actionKey?: (code: string, e?: KeyboardEvent) => boolean; readonly keys: Map<string, () => void> } = { use: (): boolean | void => {}, keys: new Map<string, () => void>() }
   controls.push({
     name: 'moving',
     use: () => own.use(),
     key: (code, e) => {
       if (handleRadioKey(code, e)) return true
       const act = own.keys.get(code)
-      act?.()
-      return !!act
+      if (act) { act(); return true }
+      return !!own.actionKey?.(code, e)
     },
     wheel: (deltaY) => {
       speed = Math.max(1, Math.min(400, speed * (deltaY < 0 ? 1.25 : 0.8)))
@@ -297,7 +298,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   const noWayIn = () => {
     if (!first || first.engaged || openly) return
     openly = true
-    if (meant) return first.engage()
+    if (meant || askedAct) return first.engage()
     addEventListener('keydown', (e) => { if (!['Shift', 'Control', 'Alt', 'Meta', 'Tab'].includes(e.key)) first.engage() }, true)
     canvas.addEventListener('click', () => first.engage())
   }
@@ -412,10 +413,10 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     pose.yaw += right
     // Keep a registered overhead view vertical until the player tilts it.
     if (up) pose.pitch = Math.max(-1.5, Math.min(1.5, pose.pitch + up))
-    const v = view(), fast = held('ShiftLeft') || held('ShiftRight') ? 5 : 1
-    const moveAhead = (held('KeyW') ? 1 : 0) - (held('KeyS') ? 1 : 0) - stick[1] * 2
-    const side = (held('KeyD') ? 1 : 0) - (held('KeyA') ? 1 : 0) + stick[0] * 2
-    const rise = (held('Space') ? 1 : 0) - (held('KeyC') || held('ControlLeft') ? 1 : 0)
+    const v = view(), fast = actions.held(controls, 'sprint') || held('ShiftRight') ? 5 : 1
+    const moveAhead = (actions.held(controls, 'moveForward') ? 1 : 0) - (actions.held(controls, 'moveBack') ? 1 : 0) - stick[1] * 2
+    const side = (actions.held(controls, 'moveRight') ? 1 : 0) - (actions.held(controls, 'moveLeft') ? 1 : 0) + stick[0] * 2
+    const rise = (actions.held(controls, 'jump') ? 1 : 0) - (actions.held(controls, 'crouch') || held('ControlLeft') ? 1 : 0)
     // The higher the eye, the faster it goes: at 12 m/s the way up to space would take hours.
     const step = speed * fast * dt * Math.max(1, (pose.y - core.ground_at(Math.round(pose.x * M), Math.round(pose.z * M)) / M) / 400)
     pose.x += (v.forward[0] * moveAhead + v.right[0] * side) * step

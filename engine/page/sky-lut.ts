@@ -59,6 +59,10 @@ export interface AtmosphereParams {
   readonly cameraAspect: number
   /** Far reach of the 32-slice Aerial Perspective Volume LUT, km (default: 32.0). */
   readonly aerialMaxDistanceKm: number
+  /** Art-directed horizon band desaturation in the Sky-View LUT, 0..1 (default 0 = physical). Style C (#1051). */
+  readonly horizonWhiten: number
+  /** Golden-hour warm (rose to amber) grade of the low sky toward the sun in the Sky-View LUT, 0..1 (default 0 = physical). Style C (#1051). */
+  readonly horizonWarm: number
 }
 
 /** Earth-scale Hillaire (EGSR 2020) physical defaults. */
@@ -77,6 +81,8 @@ export const DEFAULT_ATMOSPHERE: AtmosphereParams = {
   haze: 1.0,
   sunDir: [0.0, 0.8660254, 0.5],
   sunIlluminance: [20.0, 20.0, 20.0],
+  horizonWhiten: 0,
+  horizonWarm: 0,
   groundAlbedo: [0.3, 0.3, 0.3],
   cameraAltitudeKm: 0.05,
   cameraForward: [0.0, 0.0, -1.0],
@@ -165,13 +171,13 @@ struct AtmosphereUniforms {
   groundAndAlt: vec4f,
   // xyz: sunDir (unit), w: aerialMaxDistanceKm
   sunAndAerialMax: vec4f,
-  // xyz: sunIlluminance, w: unused
+  // xyz: sunIlluminance, w: horizonWhiten (Sky-View horizon band desaturation, 0 = physical)
   sunIllum: vec4f,
   // xyz: cameraForward, w: cameraTanHalfFovY
   camFwdAndTan: vec4f,
   // xyz: cameraRight, w: cameraAspect
   camRightAndAspect: vec4f,
-  // xyz: cameraUp, w: unused
+  // xyz: cameraUp, w: horizonWarm (golden-hour warm grade of the low sky toward the sun, 0 = physical)
   camUp: vec4f,
 }
 
@@ -534,6 +540,26 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let msUvG = multiScatterUv(rG, cosSG, planetRadius, atmoRadius);
     let groundIndirect = textureSampleLevel(multiScatterTex, clampSamp, msUvG, 0.0).rgb * PI;
     lum += throughput * (u.groundAndAlt.xyz / PI) * (groundDirect + groundIndirect) * sunIllum;
+  }
+
+  // Art-directed horizon band (#1051): pull the low sky toward its channel mean so a deep zenith keeps a light,
+  // off-white horizon instead of a saturated cyan one. Zero (the default) leaves the physical radiance untouched.
+  let whiten = u.sunIllum.w;
+  if (whiten > 0.0) {
+    let band = pow(1.0 - clamp(abs(sinLat), 0.0, 1.0), 6.0);
+    let mean = (lum.r + lum.g + lum.b) * (1.0 / 3.0);
+    lum = mix(lum, vec3f(mean), whiten * band);
+  }
+
+  // Golden-hour warm (#1051): the low sky grades rose to amber, most toward the sun, luminance kept. Zero leaves the radiance untouched.
+  let warm = u.camUp.w;
+  if (warm > 0.0) {
+    // Rows below horizontal (which at camera height still see sky past the dip) take the full low-sky weight, so the grade has no seam at the horizon.
+    let low = pow(1.0 - clamp(sinLat, 0.0, 1.0), 2.0);
+    let toSun = pow(0.5 + 0.5 * cos(az), 2.0);
+    let k = warm * low * (0.55 + 0.45 * toSun);
+    let y = dot(lum, vec3f(0.2126, 0.7152, 0.0722));
+    lum = mix(lum, vec3f(y) * vec3f(1.0, 0.62, 0.36) * (1.0 / 0.68), k);
   }
 
   let outRgb = clamp(lum, vec3f(0.0), vec3f(F16_CLAMP_MAX));
@@ -945,7 +971,7 @@ export async function createSkyLut(device: GPUDevice): Promise<SkyLut> {
     next[24] = ill[0]
     next[25] = ill[1]
     next[26] = ill[2]
-    next[27] = 0.0
+    next[27] = Math.max(0, Math.min(1, p?.horizonWhiten ?? d.horizonWhiten))
 
     // Indices 28..39 (plus index 23 = aerialMax): camera frustum (Tier 3: Aerial Perspective)
     next[28] = cf[0] / fLen
@@ -959,7 +985,7 @@ export async function createSkyLut(device: GPUDevice): Promise<SkyLut> {
     next[36] = cu[0] / uLen
     next[37] = cu[1] / uLen
     next[38] = cu[2] / uLen
-    next[39] = 0.0
+    next[39] = Math.max(0, Math.min(1, p?.horizonWarm ?? d.horizonWarm))
   }
 
   return {
@@ -984,7 +1010,8 @@ export async function createSkyLut(device: GPUDevice): Promise<SkyLut> {
       const skyDirty = atmoDirty
         || Math.abs(next[19] - prev[19]) > SKY_EPS
         || diffExceeds(next, prev, 20, 23, SKY_EPS)
-        || diffExceeds(next, prev, 24, 27, SKY_EPS)
+        || diffExceeds(next, prev, 24, 28, SKY_EPS)
+        || Math.abs(next[39] - prev[39]) > SKY_EPS
       const aerialDirty = skyDirty
         || Math.abs(next[23] - prev[23]) > SKY_EPS
         || diffExceeds(next, prev, 28, 39, SKY_EPS)

@@ -11,16 +11,19 @@ import { join } from 'node:path'
 const here = new URL('..', import.meta.url).pathname
 export const EVERY = '*'
 /** The SF realm as `npm run sf` checks it, and the scripts that check one part of it more closely. */
-const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-loader', 'sf-storefronts', 'sf-terraces']
+const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
   [/^(?!engine\/)/, 'outside the engine', []],
   [/^engine\/test\/(kit|all|changed|sf-suite)\.mjs$/, "the checks' own kit", EVERY],
   [/^engine\/test\/plugkit\.mjs$/, "the plugins' checks' kit (plugins/*/check.mjs, which plugged runs)", ['plugkit', 'plugins', 'swap', 'plugged']],
+  [/^engine\/test\/fixtures\/factory\//, "the Car Factory check's workflow and stand-in stage (#1028)", ['factory']],
+  [/^engine\/(sf\/assemble\/mat(map|gate)\.py|test\/matmap\.mjs)$/, "the uncut car's material map and its gate (#961)", ['matmap', 'car-assembler']],
+  [/^engine\/(sf\/assemble\/|test\/car-assembler\.mjs$)/, "the car assembler's node list and stages (#1001), run outside the checks", ['car-assembler', 'car-assembler-nodes']],
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
-  [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore|entry)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],
+  [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore|entry|boards-gate)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/page\/(garages|garage-sites|garage-ui|paint|features\/garages)\.ts$/, 'the garages and the paint a car wears (#711): the bays, the work, its card, the respray', (m) => ['types', 'city', 'garages', 'save', ...[PART[m[1].replace('features/', '')]].flat()]],
   [/^engine\/sf\/bundle\.mjs$/, "the page's bundler, which the realm and the podium share", ['types', 'podium', ...REALM]],
   [/^engine\/sf\/junctions\.mjs$/, 'the junction graph the SF build folds for races', ['sf-junctions']],
@@ -32,6 +35,8 @@ export const RULES = [
   // The registry is what every gate's test reads (wheels, parts, limits): a car's entry moving a gate's reading must run them.
   [/^engine\/sf\/(hero-vehicles|hero-atlas|hero-bake)\.mjs$|^engine\/sf\/cars\/[^/]+-cuts\.mjs$/, "the mesh cars' registry and bake, which the gates and hero checks read (#584)", ['types', 'hero-mesh', 'hero-modules', 'bake-mesh', 'mesh-car-wheels', 'source-gate', 'ref-identity', 'gates-oracle', 'gates-geometry', 'gates-geometry-2', 'gates-lights', 'workbench-tooling', 'workbench-determinism', 'street', ...REALM]],
   [/^engine\/sf\/(boards|heroes|street|cars|life|pilot-life|far|landmark|roof-profile)/, "the SF realm's build and data", (m) => ['street', 'asset-workbench', ...REALM, ...[PART[m[1]]].flat()]],
+  [/^engine\/(sf\/husk-pack\.mjs|page\/(husk-car|husk-materials|husk-street|husk-view)\.ts)$/, "the mesh car pack and its street and workbench views, PBR materials, envProbe reflections, and lamps (#961)", ['types', 'husk-pack', 'husk-car', 'husk-lamps', 'husk-materials']],
+  [/^engine\/(sf\/character-(pack|facets|render|ao)\.mjs|page\/(character-format|character-anim|characters|avatar-ctrl)\.ts|page\/studio\/characters-ext\.ts)$/, 'skinned animated character importer, format, animation runtime, WebGPU renderer and Studio panel', ['types', 'character-skin', 'character-gpu', 'character-shadow', 'people', 'person']],
   [/^engine\/(sf\/oracle-diff\.mjs|page\/oracle-glb\.ts)$/, 'the workbench diff oracle (bake against its source GLB)', ['types', 'oracle-diff', 'gates-oracle', 'workbench-tooling']],
   [/^engine\/sf\/(ref-identity\.mjs|ref_identity\.py)$/, "the reference-identity check (do a car's photos show that car, #584)", ['ref-identity']],
   [/^engine\/sf\/gates\//, "the output gates and the car's scorecard (#584)", ['gates-oracle', 'gates-geometry', 'gates-geometry-2', 'gates-lights', 'workbench-determinism']],
@@ -42,6 +47,8 @@ export const RULES = [
   [/^engine\/test\/workbench-determinism\.mjs$/, "the check that a workbench shot depends on the car and its spec alone", ['workbench-determinism']],
   [/^engine\/(heavy\.mjs|test\/heavy-queue\.mjs)$/, "the machine's heavy-job queue", ['heavy-queue']],
   [/^engine\/test\/workbench-daemon\.mjs$/, "the workbench daemon's life (orphans, second daemons, stale code)", ['workbench-daemon']],
+  [/^engine\/factory\//, 'the Car Factory: its queue, workflows, page and MCP tools (#1028)', ['factory']],
+  [/^engine\/sf\/source-fair\.mjs$/, "source fairing, which the factory's fair step and the hero gates run", ['factory', 'source-gate', 'hero-modules', 'workbench-tooling']],
   [/^engine\/sf\//, "the SF realm's build and data", ['street', ...REALM]],
   [/^engine\/player\//, 'the static host and player', ['types', ...REALM]],
   [/^engine\/(blocks|kit)\//, 'the Voxelmorphism kit and its stage, which the SF realm carries', ['types', 'blocks', ...REALM]],
@@ -65,7 +72,7 @@ export const RULES = [
   [/^engine\/core\//, 'the core, under everything', EVERY],
 ]
 /** The scripts that check one part of the SF realm more closely, by what the part is called. Not part of `npm run sf`. */
-const PART = { boards: ['sf-boards', 'sf-logos', 'banner-fleet', 'neon'], neon: ['neon', 'sf-boards', 'sf-explore'], 'boards-edit': 'sf-boards', 'banner-fleet': ['banner-fleet', 'sf-boards', 'sf-eggs'], 'banner-eggs': ['banner-fleet', 'sf-eggs'], eggs: 'sf-eggs', 'eggs-pictures': 'sf-eggs', logos: ['sf-boards', 'sf-logos'], first: ['sf-explore', 'sf-sky'], explore: ['entry-explore', 'sf-explore'], entry: ['entry-explore', 'sf-entry', 'sf-explore', 'sf-arrival'], homecoming: ['homecoming', 'sf-arrival'], garages: ['garages', 'sf-garage', 'sf-garage-doors'], 'garage-sites': 'sf-garage-doors', 'garage-ui': 'sf-garage', paint: ['garages', 'podium', 'sf-garage'], heroes: ['sf-towers', 'landmark-audit'], landmark: ['sf-towers', 'landmark-audit'], 'roof-profile': 'landmark-audit', far: ['sf-towers', 'far-ground'], street: 'sf-life', cars: ['sf-life', 'sculpt-cars', 'smooth-cars', 'made-cars'], life: 'sf-life', 'pilot-life': 'sf-life' }
+const PART = { boards: ['sf-boards', 'sf-logos', 'banner-fleet', 'neon'], 'boards-gate': ['boards-gate', 'sf-boards-gate', 'sf-boards', 'sf-logos'], neon: ['neon', 'sf-boards', 'sf-explore'], 'boards-edit': 'sf-boards', 'banner-fleet': ['banner-fleet', 'sf-boards', 'sf-eggs'], 'banner-eggs': ['banner-fleet', 'sf-eggs'], eggs: 'sf-eggs', 'eggs-pictures': 'sf-eggs', logos: ['sf-boards', 'sf-logos'], first: ['sf-explore', 'sf-sky'], explore: ['entry-explore', 'sf-explore'], entry: ['entry-explore', 'sf-entry', 'sf-explore', 'sf-arrival', 'arrival-ready'], homecoming: ['homecoming', 'sf-arrival', 'arrival-ready'], garages: ['garages', 'sf-garage', 'sf-garage-doors'], 'garage-sites': 'sf-garage-doors', 'garage-ui': 'sf-garage', paint: ['garages', 'podium', 'sf-garage'], heroes: ['sf-towers', 'landmark-audit'], landmark: ['sf-towers', 'landmark-audit'], 'roof-profile': 'landmark-audit', far: ['sf-towers', 'far-ground'], street: 'sf-life', cars: ['sf-life', 'sculpt-cars', 'smooth-cars', 'made-cars'], life: 'sf-life', 'pilot-life': 'sf-life' }
 
 /**
  * Every `engine/test/*.mjs` file intentionally outside `all.mjs`, `sf-suite.mjs` and `lobby-suite.mjs`, with its kind
@@ -76,6 +83,7 @@ export const OUTSIDE_RUNNERS = {
   // Runners
   'all.mjs': { kind: 'runner', reason: 'engine check runner (npm --prefix engine run check)' },
   'changed.mjs': { kind: 'runner', reason: 'changed-file to check mapper imported by runners' },
+  'sf-overlay.mjs': { kind: 'helper', reason: 'shared live TS-stripping SF overlay server imported by test/drive-smooth.mjs and studio/game-hub.mjs' },
   'sf-suite.mjs': { kind: 'runner', reason: 'SF realm suite runner (npm --prefix engine run sf)' },
   'lobby-suite.mjs': { kind: 'runner', reason: 'lobby suite runner (npm --prefix engine run lobby)' },
   // Helpers imported by checks
@@ -108,12 +116,14 @@ export const OUTSIDE_RUNNERS = {
   'sf-intro-chase.mjs': { kind: 'sf-closer', reason: "the intro's chase driven in a built SF realm (GPU, minutes): the pack, the handover, the roadblock, the escape and the HUD over it (test/intro-hud.mjs)" },
   'sf-intro-route.mjs': { kind: 'sf-closer', reason: "the intro chase's road surveyed and driven end to end in a built SF realm (GPU, minutes); its detectors are imported by test/intro-route.mjs" },
   'sf-boards.mjs': { kind: 'sf-closer', reason: 'closer SF billboards and banner plane check (needs dist-sf)' },
+  'sf-boards-gate.mjs': { kind: 'sf-closer', reason: 'the game draws no rooftop boards and no board code, ?boards=1 and the landing do (#1043; needs dist-sf, GPU)' },
   'sf-connect.mjs': { kind: 'sf-closer', reason: 'closer SF visitor AI connection check (needs dist-sf)' },
   'sf-device-loss.mjs': { kind: 'sf-closer', reason: 'repeated SF boot stress check for WebGPU device loss (needs dist-sf)' },
   'sf-lost.mjs': { kind: 'sf-closer', reason: 'closer SF GPU device-loss modal dialog check (needs dist-sf)' },
   'sf-drive-touch.mjs': { kind: 'sf-closer', reason: 'closer SF touch driving schemes check (needs dist-sf)' },
   'sf-eggs.mjs': { kind: 'sf-closer', reason: 'closer SF easter eggs check (needs dist-sf)' },
   'sf-entry.mjs': { kind: 'sf-closer', reason: 'closer SF 3D map picker and optical dive check (needs dist-sf)' },
+  'arrival-ready.mjs': { kind: 'sf-closer', reason: 'the arrival opened cold as a player opens it: the loader stays up until the game is playable, no stall over the drops or the first 5 s down, W answers within 1 s (needs dist-sf, GPU)' },
   'sf-arrival.mjs': { kind: 'sf-closer', reason: 'closer SF arrival check: the map over downtown, the drops, the seat and the last car (#711, needs dist-sf)' },
   'sf-garage.mjs': { kind: 'sf-closer', reason: 'closer SF garage check: the K3 delivered through the door, mended, resprayed, the paint saved and worn again after a reload, then a second garage driven into (#711, #733, needs dist-sf)' },
   'sf-garage-doors.mjs': { kind: 'sf-closer', reason: 'every SF garage\'s bay fitted in the release tiles: each door drivable once cut, a planted block found, the list the page opens (#733, needs dist-sf)' },
@@ -164,6 +174,7 @@ export const OUTSIDE_RUNNERS = {
   // Tools, benchmarks, visual capture and model-backed scripts (not pass/fail suite checks)
   'bench.mjs': { kind: 'tool', reason: 'GPU frame-time benchmark (requires exclusive GPU)' },
   'clip.mjs': { kind: 'tool', reason: 'real-time video capture tool for visual inspection' },
+  'character-light.mjs': { kind: 'tool', reason: 'frames and luminance of a skinned character beside a voxel figure in four lights (#1066), for before/after looks' },
   'core-time.mjs': { kind: 'tool', reason: 'wasm sector-generation benchmark' },
   'crash-perf.mjs': { kind: 'tool', reason: 'crash physics benchmark' },
   'door-join.mjs': { kind: 'tool', reason: 'join-payload byte measurement tool' },
@@ -181,6 +192,7 @@ export const OUTSIDE_RUNNERS = {
   'replay-session.mjs': { kind: 'tool', reason: 'session report replayer and memory profiler' },
   'shot.mjs': { kind: 'tool', reason: 'screenshot tool against a running shared world' },
   'sitting.mjs': { kind: 'tool', reason: 'long interactive playtest frame-time recorder' },
+  'style-c-anchors.mjs': { kind: 'tool', reason: 'Style C 7-camera SF anchor capture, patch measurement, and plate comparison tool (#1041)' },
   'versus.mjs': { kind: 'tool', reason: 'manual visual reference comparison tool' },
   'wait.mjs': { kind: 'tool', reason: 'film recorder for making-wait UX' },
   'wish.mjs': { kind: 'tool', reason: 'live model-backed ask-bar capture tool (calls external LLM)' },

@@ -9,7 +9,7 @@ import { kindsOf, powertrainOf } from './living.ts'
 import type { CockpitQuadAnchor } from './hero-vehicle.ts'
 import type { MapSystem } from './minimap.ts'
 import { formatDistance } from './gps.ts'
-import { screens as screensOf, type CameraDescriptor, type CameraFeed, type Screen, type Screens } from './screens.ts'
+import { screens as screensOf, type CameraDescriptor, type CameraFeed, type Screen, type Screens, type Under } from './screens.ts'
 import type { RadioState } from './sound/radio.ts'
 
 export type CarPlayProfile = 'saloon' | 'suv'
@@ -47,7 +47,8 @@ export interface CarPlayPaintState {
   readonly district: string
   readonly reducedMotion: boolean
   readonly mapReady: boolean
-  readonly mapCanvas: HTMLCanvasElement | null
+  /** The live minimap's last frame, a texture of the page's device (minimap.ts `kept`): laid under the paint on the GPU, never drawn with the pen. */
+  readonly mapKept: { view: GPUTextureView; w: number; h: number } | null
   readonly mapOverlayCanvas: HTMLCanvasElement | null
   readonly destination: { readonly x: number; readonly z: number; readonly name: string } | null
   readonly remainingM: number | null
@@ -702,7 +703,7 @@ function radioDisplayOf(radio: RadioState | null): {
   }
 }
 
-/** Draws the live minimap GPU + 2D overlay canvases cleanly aspect-cropped inside `(mx, my, mw, mh)`. Returns true if blitted. */
+/** The live map card inside `(mx, my, mw, mh)`: its place left clear for the minimap's kept frame, aspect-cropped, with the 2D overlay drawn over it. Returns the frame to lay under the paint, or null where there is no map yet (a radar stands in). */
 function drawLiveMapCard(
   ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
   mx: number,
@@ -712,8 +713,9 @@ function drawLiveMapCard(
   r: number,
   state: CarPlayPaintState,
   compact: boolean,
-): boolean {
+): Under | null {
   let blitted = false
+  let under: Under | null = null
   ctx.save()
   roundRectPath(ctx, mx, my, mw, mh, r)
   ctx.clip()
@@ -722,9 +724,9 @@ function drawLiveMapCard(
   ctx.fillStyle = '#142530'
   ctx.fillRect(mx, my, mw, mh)
 
-  const src = state.mapCanvas
-  if (state.mapReady && src && src.width > 1 && src.height > 1) {
-    const sw = src.width, sh = src.height
+  const src = state.mapKept
+  if (state.mapReady && src && src.w > 1 && src.h > 1) {
+    const sw = src.w, sh = src.h
     const srcAspect = sw / sh, dstAspect = mw / mh
     let cx = 0, cy = 0, cw = sw, ch = sh
     if (srcAspect > dstAspect) {
@@ -735,10 +737,12 @@ function drawLiveMapCard(
       // Bias slightly downward so the player chevron in the lower third stays framed.
       cy = (sh - ch) * 0.65
     }
-    try {
-      ctx.drawImage(src, cx, cy, cw, ch, mx, my, mw, mh)
-      blitted = true
-    } catch { /* WebGPU canvas not ready on this frame */ }
+    // The map is the GPU's: its place is left clear (inside the card's rounded clip) and the screen lays it under the
+    // paint there (screens.ts `Under`). Drawn with the pen it was read back from the GPU, or crossed renderers (#942).
+    ctx.clearRect(mx, my, mw, mh)
+    const m = ctx.getTransform()
+    under = { view: src.view, rect: [m.a * mx + m.e, m.d * my + m.f, m.a * mw, m.d * mh], crop: [cx / sw, cy / sh, cw / sw, ch / sh] }
+    blitted = true
 
     const ov = state.mapOverlayCanvas
     if (blitted && ov && ov.width > 1 && ov.height > 1) {
@@ -870,7 +874,7 @@ function drawLiveMapCard(
   ctx.lineWidth = 1
   ctx.stroke()
 
-  return blitted
+  return under
 }
 
 function drawEqualizer(
@@ -915,13 +919,13 @@ function drawSignalBars(ctx: OffscreenCanvasRenderingContext2D | CanvasRendering
   }
 }
 
-/** Paints the complete Apple CarPlay split-screen dashboard onto `ctx`. Returns `{ mapBlitted }`. */
+/** Paints the complete Apple CarPlay split-screen dashboard onto `ctx`. Returns whether the live map is on it (`mapBlitted`) and, where it is, the map's frame for the screen to lay under the paint (`under`). */
 export function paintCarPlay(
   ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
   w: number,
   h: number,
   state: CarPlayPaintState,
-): { mapBlitted: boolean } {
+): { mapBlitted: boolean; under: Under | null } {
   const lh = state.profile === 'saloon' ? 300 : 240
   // The SUV layout keeps square logical pixels on a wider anchored canvas: the live map takes the extra width.
   const lw = state.profile === 'saloon' ? 512 : Math.max(512, Math.round((lh * w) / h))
@@ -947,6 +951,7 @@ export function paintCarPlay(
   ctx.fillRect(0, 0, lw, lh)
 
   let mapBlitted = false
+  let under: Under | null = null
 
   if (state.profile === 'saloon') {
     // ── SALOON LAYOUT (logical 512 × 300 @ 1024×600): Left CarPlay Dock + Split-Screen Live Map + Radio & Status ──
@@ -1029,7 +1034,8 @@ export function paintCarPlay(
     }
 
     // ── Primary Split-Screen Live Map Card ──
-    mapBlitted = drawLiveMapCard(ctx, 94, 6, 224, lh - 12, 12, state, false)
+    under = drawLiveMapCard(ctx, 94, 6, 224, lh - 12, 12, state, false)
+    mapBlitted = !!under
 
     // ── Right Split-Screen Radio Now-Playing Card ──
     const rx = 324, ry = 6, rw = lw - rx - 6, rh = 212
@@ -1152,7 +1158,8 @@ export function paintCarPlay(
   } else {
     // ── SUV WIDESCREEN LAYOUT (logical 512+ × 240 @ 1024×480 or wider): Bold Split (Live Map | Telemetry + Radio) ──
     const rx = lw - 214, rw = lw - rx - 6
-    mapBlitted = drawLiveMapCard(ctx, 6, 6, rx - 12, lh - 12, 11, state, true)
+    under = drawLiveMapCard(ctx, 6, 6, rx - 12, lh - 12, 11, state, true)
+    mapBlitted = !!under
 
     // Top telemetry strip: Speed + Gear Pill + Bold SF Clock (no tiny signal bar clutter).
     ctx.fillStyle = '#212329'
@@ -1262,7 +1269,7 @@ export function paintCarPlay(
   ctx.stroke()
 
   ctx.restore()
-  return { mapBlitted }
+  return { mapBlitted, under }
 }
 
 export interface CarPlayOptions {
@@ -1314,6 +1321,8 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
     const key = `${role}:${pixels[0]}x${pixels[1]}`
     let screen = pool.get(key)
     if (!screen) {
+      // The main screen's picture has the map on it, drawn from the map's own WebGPU canvas and its accelerated
+      // overlay: its paper is kept on the GPU, or every repaint reads both back while the page's thread waits (#942).
       screen = scr.add({ pixels: [pixels[0], pixels[1]], both: false, style })
       screen.hidden = true
       pool.set(key, screen)
@@ -1545,7 +1554,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
         district: opts.district?.() ?? '',
         reducedMotion: reducedMotion.matches || document.documentElement.dataset.vxMotion === 'reduce',
         mapReady: !!mm?.ready,
-        mapCanvas: mm?.canvas ?? null,
+        mapKept: mm?.kept ?? null,
         mapOverlayCanvas: mm?.overlayCanvas ?? null,
         destination: dest,
         remainingM: dest && route ? (prog ? prog.remainingM : route.totalM) : null,
@@ -1557,6 +1566,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       targetScreen.paint((pen, pw, ph) => {
         const res = paintCarPlay(pen, pw, ph, paintState)
         mapBlitted = res.mapBlitted
+        return res.under
       })
       if (showCluster && clusterScreen) {
         clusterScreen.paint((pen, pw, ph) => {

@@ -17,7 +17,7 @@
 //     sent while a blast's answer is on its way;
 //   - whether each stage-1 feature works from plain files, and that no model's helper is reached however one is offered.
 // `--plainly` serves every file as it is, as a host with no Brotli copies would: the page must work the same.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -44,6 +44,14 @@ const releaseAt = `/sf/${pointer.manifest.replace(/manifest\.json$/, '')}`
 /** Every record's path in a manifest, wherever it lies (tiles, names, graphs, street life, cars, the far model). */
 const paths = (v) => (Array.isArray(v) ? v.flatMap(paths) : v && typeof v === 'object' ? (typeof v.path === 'string' && typeof v.sha256 === 'string' ? [v.path] : Object.values(v).flatMap(paths)) : [])
 const listed = new Set([`/sf/${pointer.manifest}`, ...paths(manifest).map((p) => releaseAt + p)])
+const characterManifest = join(dist, 'characters/manifest.json')
+if (existsSync(characterManifest)) {
+  listed.add('/characters/manifest.json')
+  const { characters } = JSON.parse(readFileSync(characterManifest, 'utf8'))
+  for (const { file } of characters) {
+    if (/^[a-z0-9._-]+\.chr$/i.test(file)) listed.add(`/characters/${file}`)
+  }
+}
 // The public first view reads its locker layout. Only the private build reads a clip catalogue.
 const eggIndexes = new Set(['/sf/eggs/lockers.json'])
 if (readFileSync(join(dist, 'sf/index.html'), 'utf8').includes('<body data-egg-media>')) eggIndexes.add('/sf/eggs/memes.json')
@@ -122,6 +130,9 @@ try {
   await page.waitForFunction(() => globalThis.engine.seen.near > 0, null, { timeout: 240_000 })
   await page.waitForFunction(() => globalThis.engine.seen.whole > 0, null, { timeout: 300_000 })
   const t = await page.evaluate(() => ({ origin: performance.timeOrigin, ...globalThis.engine.seen, isolated: crossOriginIsolated }))
+  const earlyPacks = site.asked.filter((request) =>
+    request.at <= t.origin + t.near && request.path.startsWith('/characters/'))
+  check(earlyPacks.length === 0, `the first view has priority over NPC asset requests (${earlyPacks.length} sent early)`)
   results.load = {
     link: `${mbit} Mbit/s, 40 ms`, firstFrameMs: Math.round(t.first), placeShownMs: Math.round(t.near), wholeMs: Math.round(t.whole),
     untilFirstFrame: sent(0, t.origin + t.first), untilPlaceShown: sent(0, t.origin + t.near), untilWhole: sent(0, t.origin + t.whole),

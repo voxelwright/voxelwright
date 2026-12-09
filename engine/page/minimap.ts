@@ -2,6 +2,7 @@
 // Renders on the engine's existing GPUDevice via MapGpu (4x MSAA WebGPU) with a razor-sharp 2D Canvas
 // overlay for border-gliding compass & destination pips, directional player arrow, street/landmark labels,
 // and interactive click-to-route GPS navigation.
+import { actions } from './actions.ts'
 import { MapGpu, cameraMatrices, projectMapPoint, unprojectToGround, type MapCamera } from './map-gpu.ts'
 import { computeMultiStopRoute, computeRoute, describeSpot, formatDistance, snapToRoad, trackRoute, type GpsRoute, type GpsStop, type MultiStopRoute, type RouteProgress } from './gps.ts'
 import { MOMENTUM_DECAY, projectMomentum, rubberBand } from '../kit/src/core/motion.js'
@@ -222,6 +223,8 @@ export interface MapSystem {
   readonly data: MapData | null
   /** Live 3D WebGPU minimap canvas (for in-car CarPlay dashboard blitting). */
   readonly canvas: HTMLCanvasElement
+  /** The live minimap's last frame as a texture of the page's device, for the car's screen to draw without leaving the GPU (map-gpu.ts `kept`); null until one is drawn after the first ask. */
+  readonly kept: { view: GPUTextureView; w: number; h: number } | null
   /** Live 2D minimap overlay canvas (player chevron, North compass, destination pins). */
   readonly overlayCanvas: HTMLCanvasElement
   /** True when the corner `#minimap` widget is docked onto the vehicle's 3D CarPlay screen. */
@@ -290,11 +293,14 @@ html.first #minimap { display: none !important; }
 html.map-open #minimap { opacity: 0; pointer-events: none; }
 #minimap.carplay-docked { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
 html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: none !important; }
-/* Lift the minimap on desktop when the legacy #tools bar is visible, or to seat the always-visible health bar beneath it. */
+/* Lift the minimap on desktop when the legacy #tools bar is visible, or to seat the always-visible health bar beneath it.
+   (The bar is visible when it holds a button and realm-ui has not retired it with [hidden]. Not [style*=…]: inside a
+   :has() on html it made every inline style write on the page restyle about sixty elements, #974; nor :empty, which
+   would do the same for text. test/hud-mutations.mjs keeps both out.) */
 @media (pointer: fine) {
   html:has(.police-hud:not([hidden]) .ph-health:not([hidden])) #minimap { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 24px); }
-  html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not(:empty):not([style*="display: none"]):not([style*="display:none"])) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
-  html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not(:empty):not([style*="display: none"]):not([style*="display:none"])):has(.police-hud:not([hidden]) .ph-health:not([hidden])) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 76px); }
+  html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not([hidden]) > button) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
+  html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not([hidden]) > button):has(.police-hud:not([hidden]) .ph-health:not([hidden])) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 76px); }
 }
 
 #minimap .mm-screw {
@@ -1764,6 +1770,55 @@ function buildStreetLabels(map: MapData): StreetLabel[] {
   return out
 }
 
+/**
+ * Text drawn from sprites painted on an OffscreenCanvas (#974). Setting `font` on a canvas in the page makes the browser
+ * bring the page's pending style changes up to date first, in the middle of the frame; one off the page does not. A
+ * glyph is painted once for each place it falls within a device pixel (to a quarter), and drawn at whole device pixels,
+ * so it lands where `fillText` with `textAlign` centre and `textBaseline` middle would put it, to an eighth of a pixel.
+ * `draw` returns false where there is no OffscreenCanvas (the caller sets the font itself, as before).
+ */
+export function glyphSprites(make: ((w: number, h: number) => OffscreenCanvas) | null = typeof OffscreenCanvas === 'function' ? (w, h) => new OffscreenCanvas(w, h) : null) {
+  const sprites = new Map<string, { canvas: OffscreenCanvas; half: number }>()
+  /** The last glyph drawn, so a repaint of the same one looks nothing up (no string made a repaint). */
+  const last: { text: string; font: string; colour: string; dpr: number; fx: number; fy: number; sprite: { canvas: OffscreenCanvas; half: number } | null } = { text: '', font: '', colour: '', dpr: 0, fx: 0, fy: 0, sprite: null }
+  return {
+    /** How many sprites were painted (each a font set off the page): for checks. */
+    get painted() { return sprites.size },
+    draw(ctx: CanvasRenderingContext2D, text: string, font: string, colour: string, x: number, y: number, dpr: number): boolean {
+      if (!make) return false
+      const cx = x * dpr, cy = y * dpr
+      let ix = Math.floor(cx), iy = Math.floor(cy), fx = Math.round((cx - ix) * 4) / 4, fy = Math.round((cy - iy) * 4) / 4
+      if (fx === 1) { ix++; fx = 0 }
+      if (fy === 1) { iy++; fy = 0 }
+      let s = last.sprite
+      if (!s || last.text !== text || last.font !== font || last.colour !== colour || last.dpr !== dpr || last.fx !== fx || last.fy !== fy) {
+        const key = `${text}|${font}|${colour}|${dpr}|${fx}|${fy}`
+        s = sprites.get(key) ?? null
+        Object.assign(last, { text, font, colour, dpr, fx, fy, sprite: null })
+      }
+      if (!s) {
+        if (sprites.size >= 256) { sprites.clear(); last.sprite = null }
+        const half = Math.ceil(16 * dpr), canvas = make(half * 2, half * 2), g = canvas.getContext('2d', { willReadFrequently: true })
+        if (!g) return false
+        g.setTransform(dpr, 0, 0, dpr, 0, 0)
+        g.font = font
+        g.fillStyle = colour
+        g.textAlign = 'center'
+        g.textBaseline = 'middle'
+        g.fillText(text, (half + fx) / dpr, (half + fy) / dpr)
+        s = { canvas, half }
+        sprites.set(`${text}|${font}|${colour}|${dpr}|${fx}|${fy}`, s)
+      }
+      last.sprite = s
+      ctx.save()
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.drawImage(s.canvas, ix - s.half, iy - s.half)
+      ctx.restore()
+      return true
+    },
+  }
+}
+
 export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const styleEl = document.createElement('style')
   styleEl.textContent = STYLE
@@ -1796,11 +1851,15 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   document.body.append(mmRoot)
   const mmGpu = mmRoot.querySelector<HTMLCanvasElement>('.mm-gpu')!
   const mmOv = mmRoot.querySelector<HTMLCanvasElement>('.mm-ov')!
-  const mmCtx = mmOv.getContext('2d')!
+  const mmKey = mmRoot.querySelector<HTMLElement>('.mm-key')!
+  // Painted in memory: the car's screen draws this canvas on its own paper, which is in memory too (screens.ts), and a
+  // canvas the GPU holds drawn on one in memory is read back from the GPU while the page's thread waits (#942).
+  const mmCtx = mmOv.getContext('2d', { willReadFrequently: true })!
   // Cached layout & visibility for the corner HUD minimap to avoid per-frame `getComputedStyle` / `clientWidth` reflows.
   let mmCssW = 0, mmCssH = 0, mmVisOk = false, mmLayoutAt = -1e9
   const invalidateMmLayout = () => { mmLayoutAt = -1e9 }
-  if (typeof ResizeObserver === 'function') {
+  const hasResizeObserver = typeof ResizeObserver === 'function'
+  if (hasResizeObserver) {
     const ro = new ResizeObserver((entries) => {
       const e = entries[0]
       if (!e) return
@@ -1812,7 +1871,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   }
   if (typeof addEventListener === 'function') addEventListener('resize', invalidateMmLayout, { passive: true })
   const readMmLayout = (docked: boolean, nowMs: number): { w: number; h: number; visible: boolean } => {
-    if (nowMs - mmLayoutAt >= 120 || (mmCssW < 10 && !mmRoot.hidden)) {
+    const refreshMs = hasResizeObserver && mmCssW >= 10 && mmCssH >= 10 ? 2000 : 120
+    if (nowMs - mmLayoutAt >= refreshMs || (mmCssW < 10 && !mmRoot.hidden)) {
       mmLayoutAt = nowMs
       mmCssW = mmRoot.clientWidth
       mmCssH = mmRoot.clientHeight
@@ -1997,9 +2057,21 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const updateHint = () => {
     wmHintEl.textContent = coarse.matches
       ? 'Search or tap anywhere to set GPS route · Drag to pan'
-      : 'Search (/) or click anywhere to route · Drag to pan · Scroll to zoom · M to close'
+      : `Search (/) or click anywhere to route · Drag to pan · Scroll to zoom · ${actions.glyph('map', 'keyboard')} to close`
   }
-  updateHint()
+  const syncMapKeyLabels = () => {
+    const g = actions.glyph('map', 'keyboard')
+    mmRoot.setAttribute('aria-label', `Open interactive map (${g})`)
+    mmKey.textContent = g
+    updateHint()
+    if (!entrySession) {
+      const kbd = document.createElement('kbd')
+      kbd.textContent = g
+      wmCloseBtn.replaceChildren('Close ', kbd)
+    }
+  }
+  syncMapKeyLabels()
+  actions.onChange(syncMapKeyLabels)
   coarse.addEventListener('change', updateHint)
 
   // Active GPS state
@@ -2363,7 +2435,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     wmHead.after(wmRouteCard)
     html.classList.remove('map-open')
     wmLoading.hidden = true
-    wmCloseBtn.innerHTML = 'Close <kbd>M</kbd>'
+    const closeKbd = document.createElement('kbd')
+    closeKbd.textContent = actions.glyph('map', 'keyboard')
+    wmCloseBtn.replaceChildren('Close ', closeKbd)
     wmCloseBtn.setAttribute('aria-label', 'Close map')
     wmCenterBtn.title = 'Center on player'
     wmCenterBtn.setAttribute('aria-label', 'Center on player')
@@ -2447,7 +2521,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
           else cancelEntry()
           return true
         }
-        if (code === 'KeyM' && !e.shiftKey && !e.repeat) {
+        if (actions.matches('map', code) && !e.shiftKey && !e.repeat) {
           e.preventDefault()
           cancelEntry()
           return true
@@ -2461,7 +2535,13 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         if (code === 'Minus' || code === 'NumpadSubtract') { wmCam.tSpan *= 1.28; clampTargetToMap(); return true }
         if (code === 'Digit2') { setMode('2d'); return true }
         if (code === 'Digit3') { setMode('3d'); return true }
-        if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
+        if (
+          ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code) ||
+          actions.matches('moveForward', code) ||
+          actions.matches('moveBack', code) ||
+          actions.matches('moveLeft', code) ||
+          actions.matches('moveRight', code)
+        ) {
           wmHeld.add(code)
           return true
         }
@@ -2538,7 +2618,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
             else toggle(false)
             return true
           }
-          if (code === 'KeyM' && !e.shiftKey && !e.repeat) {
+          if (actions.matches('map', code) && !e.shiftKey && !e.repeat) {
             e.preventDefault()
             toggle(false)
             return true
@@ -2551,7 +2631,13 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
           if (code === 'Minus' || code === 'NumpadSubtract') { wmCam.tSpan *= 1.28; clampTargetToMap(); return true }
           if (code === 'Digit2') { setMode('2d'); return true }
           if (code === 'Digit3') { setMode('3d'); return true }
-          if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
+          if (
+            ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code) ||
+            actions.matches('moveForward', code) ||
+            actions.matches('moveBack', code) ||
+            actions.matches('moveLeft', code) ||
+            actions.matches('moveRight', code)
+          ) {
             wmHeld.add(code)
             return true
           }
@@ -3617,6 +3703,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     mmRoot.classList.toggle('carplay-docked', next)
     html.classList.toggle('carplay-docked', next)
   }
+  const glyphs = glyphSprites()
   const drawMinimapOverlay = (vp: Float32Array, cam: MapCamera, playerYaw: number, speedGlow: number, driftGlow: number, cssWArg?: number, cssHArg?: number) => {
     const cssW = cssWArg ?? (mmRoot.clientWidth || (carPlayDocked ? 244 : 0))
     const cssH = cssHArg ?? (mmRoot.clientHeight || (carPlayDocked ? 150 : 0))
@@ -3765,11 +3852,16 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       ctx.strokeStyle = 'rgba(237, 231, 220, 0.72)'
       ctx.stroke()
       ctx.shadowBlur = 0
-      ctx.fillStyle = '#ede7dc'
-      ctx.font = `700 ${cssW < 130 ? 7.5 : 8.5}px ui-monospace, SFMono-Regular, Menlo, monospace`
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      ctx.fillText('N', nx + pad, ny + pad + 0.5)
+      const nFont = `700 ${cssW < 130 ? 7.5 : 8.5}px ui-monospace, SFMono-Regular, Menlo, monospace`
+      // (From a sprite painted off the page, #974: a font set on this canvas, which is in the page, made the browser
+      // bring every pending style change up to date first, 0.75 ms a repaint on a ROG Ally.)
+      if (!glyphs.draw(ctx, 'N', nFont, '#ede7dc', nx + pad, ny + pad + 0.5, dpr)) {
+        ctx.fillStyle = '#ede7dc'
+        ctx.font = nFont
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText('N', nx + pad, ny + pad + 0.5)
+      }
       ctx.restore()
     }
 
@@ -4347,7 +4439,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   }
 
   const renderDive = (state: MapDiveState) => {
-    if (!mmRoot.hidden) mmRoot.hidden = true
+    if (!mmRoot.hidden) { mmRoot.hidden = true; invalidateMmLayout() }
     if (!map || opts.paused()) return
     const gpuDpr = Math.min(1.5, devicePixelRatio || 1)
     const w = Math.round((wmStage.clientWidth || innerWidth) * gpuDpr)
@@ -4554,8 +4646,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     // 2. Fullscreen Map Mode (interactive pan/zoom/tilt + crisp 4x MSAA full-viewport render)
     if (isOpen) {
       // Smooth keyboard WASD / Arrow panning
-      const moveFwd = (wmHeld.has('KeyW') || wmHeld.has('ArrowUp') ? 1 : 0) - (wmHeld.has('KeyS') || wmHeld.has('ArrowDown') ? 1 : 0)
-      const moveSide = (wmHeld.has('KeyD') || wmHeld.has('ArrowRight') ? 1 : 0) - (wmHeld.has('KeyA') || wmHeld.has('ArrowLeft') ? 1 : 0)
+      const moveFwd = (wmHeld.has(actions.codeOf('moveForward')) || wmHeld.has('ArrowUp') ? 1 : 0) - (wmHeld.has(actions.codeOf('moveBack')) || wmHeld.has('ArrowDown') ? 1 : 0)
+      const moveSide = (wmHeld.has(actions.codeOf('moveRight')) || wmHeld.has('ArrowRight') ? 1 : 0) - (wmHeld.has(actions.codeOf('moveLeft')) || wmHeld.has('ArrowLeft') ? 1 : 0)
       if (moveFwd || moveSide) {
         const panSpeed = wmCam.tSpan * 1.35 * dt
         const fx = Math.sin(wmCam.yaw), fz = -Math.cos(wmCam.yaw)
@@ -4757,6 +4849,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     get ready() { return !!map },
     get data() { return map },
     get canvas() { return mmGpu },
+    get kept() { return gpu.kept(mmGpu) },
     get overlayCanvas() { return mmOv },
     get carPlayDocked() { return carPlayDocked },
     setCarPlayDocked,
@@ -4826,7 +4919,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         snapEntryCamera(entryTarget)
         pinDropAt = time
       }
-      if (opts.engaged()) mmRoot.hidden = false
+      if (opts.engaged()) { mmRoot.hidden = false; invalidateMmLayout() }
       // If a destination or multi-stop route was active before a map refresh, re-route on the new graph.
       if (waypoints.length > 0) recomputeWaypoints()
       else if (destination) setDestination(destination.x, destination.z, destination.name)

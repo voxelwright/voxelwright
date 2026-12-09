@@ -14,6 +14,7 @@ npm run core -- --release   # the production build: full LTO, one codegen unit (
 npm run serve    # the page server on http://127.0.0.1:5740
 npm run dev      # page server + native in-game T3 Studio Bridge + MCP (auto-loads Studio on /city)
 npm run audio    # Audio Workbench dev app + voxelwright-audio MCP on http://127.0.0.1:5750
+npm run character -- --latest  # import & optimize newest Just Add Z .glb into ~/.village/characters/<slug>.chr (or pass <file.glb>)
 npm run studio   # standalone Studio Bridge + Game-Use MCP on http://127.0.0.1:5764
 ```
 
@@ -64,6 +65,7 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 | [page/sound/](page/sound/README.md) | The synthesiser, the music and how the world sounds |
 | [sf/](sf/) | The San Francisco realm: its record (`realm.json`), signs, eggs, lockers and the static build (`sf/build.mjs`) |
 | [sf/far/](sf/far/README.md) | The far view of the city, baked as faces |
+| [sf/assemble/](sf/assemble/README.md) | The car assembler: two faired meshes of a generated car to the game car, as a node list with one runner (`node sf/assemble/run.mjs`) |
 | [bay/](bay/README.md) | The Bay Area from open data: the Python pipeline that makes the city's tiles |
 | [kit/](kit/README.md) | The Voxelmorphism UI kit and its fonts |
 | [blocks/](blocks/README.md) | The kit drawn by the engine as cubes |
@@ -128,6 +130,9 @@ node test/drive-soak.mjs --dist dist-sf --seed 1 --capture-anomalies   # seeded 
 node test/drive-soak.mjs --telemetry --tier phone --fps 60 --out /tmp/drive   # a seeded route for 60 s (the soak's driver, without its deliberate rams and pile-ups, --rams puts the rams back; the path driven still varies a little with frame timing) as one JSON report: frame-time p50/p95/p99, hitches over 1.5x the budget, streaming stall, peak GPU bytes, four keyframe PNGs (--tier desktop|ultra, --fps 30, --replay <bundle>, --dry-run checks the schema with no browser)
 node test/chaos-soak.mjs --dist dist-sf --seeds 3 --minutes 4 --guard  # seeded worst-case chaos soak (--from <scenario>, --minutes 20 for nightly, files to inbox)
 node test/scenarios.mjs --all --dist dist-sf          # 7 pre-seeded downtown SF worst-case scenarios (--run <name> --seed N, files to inbox)
+node test/play-gate.mjs --url https://voxels.world/ --prefs ultra      # the deployed realm played in the owner's desktop window at his setting: a night chase, judged against the frame rate it aims at (--profile phone, --prefs auto for a first visit, --dist DIR for a build)
+node test/play-gate.mjs --dist DIR --prefs med --trace /tmp/trace       # why it was not smooth: the functions that held the late frames by name and line (--ablate: what each part of the frame costs the GPU, `--ablate frag:far,nodraw:far --burst` a single pass's fragments and draws by frames drawn back to back; --census: its draw calls, vertices, loads, stores and buffer writes by pass; --query "a=1": a page switch (`--query "streetModel=lmcar2&huskCar=lmcar2&huskHold=1"` with `--stand` also judges the mesh car's load window: every car a mesh, no upload call over 8 ms); --chrome-trace FILE: every process)
+node test/play-verdict.mjs --report report.json                        # the same verdict on a player's report (its context JSON); with no flag, the check that the owner's reported sessions all fail
 node test/replay-session.mjs --all --dist dist-sf --guard              # replay anonymized Report JSON & crash fixtures on phone tier
 node ../scripts/audit-course.mjs bay-to-broadway --no-images   # a race course's corridor: dead ends, floating buildings, breaker clips, kerb seams (--dist DIR adds frames, a contact sheet and the marking checks)
 node test/audit-course.mjs        # that auditor's detectors on planted defects and clean controls
@@ -138,6 +143,7 @@ node test/intro-chase.mjs         # the chase's rules without a GPU: its places 
 node test/sf-intro-chase.mjs --dist <a folder sf/build.mjs wrote> --shots   # ?intro=1 played: the Interceptor pack keeps up to the handover, the roadblock wrecks a car driven into it, an exit loses the police and starts the delivery (--police suv must fail; --only pack,roadblock,exit)
 node test/paired.mjs --b 'bricks=1'   # what a change costs the march, A and B measured turn about
 node test/look.mjs --out file.png --at 0,40,0 --look 20,-8   # one picture with given settings
+node test/style-c-anchors.mjs --dist /tmp/sf-qa2 --prefs ultra --repeat 3   # 7 fixed SF anchor cameras, patch metrics, run-to-run spread (--query, --only, --plates, --self-check)
 node test/read.mjs                # the device reports the server kept
 node playtest.mjs --scenarios all # automated GTA-style playtest into the local inbox
 node scan.mjs --since 24h         # cluster recent feedback & session anomalies (--include-fault-injection, --brief <id>)

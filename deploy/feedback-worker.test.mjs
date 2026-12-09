@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { gzipSync } from 'node:zlib'
 import { clearJwksCache } from './access.mjs'
-import { FEEDBACK_CONTEXT_MAX_BYTES } from './feedback-store.mjs'
+import { buildBoundedContextJson, FEEDBACK_CONTEXT_MAX_BYTES } from './feedback-store.mjs'
 import { classifyFeedbackHeuristic, normalizeJevClassification } from './jev-classifier.mjs'
 import { createWorldWorker, securityHeaders } from './worker.mjs'
 
@@ -815,4 +815,32 @@ test('D1 context_json preserves commit, session perf summary, client settings, a
   assert.equal(overlap.detail.penetrationCells, 12)
   assert.equal(overlap.detail.a.name, 'Caliber Interceptor')
   assert.equal(overlap.detail.b.name, 'Marconi 3')
+})
+
+test('context_json keeps the hardware and pacing facts of a report, and never the user agent', () => {
+  const spatial = { build: 'city-4@84578993fd23', release_sha: '02c622eb00f28811', tile: null, street: null, lat: null, lon: null }
+  const meta = {
+    version: 1,
+    sessionId: 's-slow-16fps',
+    meta: {
+      viewport: [1512, 857],
+      dpr: 2,
+      env: { ua: 'Mozilla/5.0 (Macintosh) SecretAgent/1.0', cores: 10 },
+      settings: { graphics: 'high', scale: 0.62 },
+      gpu: { vendor: 'apple', architecture: 'metal-3', device: '', description: 'Apple M2\n' },
+      governor: { role: 'performance', scale: 0.62, floor: 0.5, shed: 2 },
+      targetFps: 60,
+      resolution: { setup: 'auto', auto: true, autoDetected: true, detected: 'high', fixed: false, ua: 'leak' },
+    },
+    summary: { fpsP50: 16, anomaliesByKind: { low_frame_rate: 1 } },
+  }
+  const raw = buildBoundedContextJson(meta, spatial, [])
+  const parsed = JSON.parse(raw)
+  assert.deepEqual(parsed.client.gpu, { vendor: 'apple', architecture: 'metal-3', description: 'Apple M2' })
+  assert.deepEqual(parsed.client.governor, { role: 'performance', scale: 0.62, floor: 0.5, shed: 2 })
+  assert.equal(parsed.client.targetFps, 60)
+  assert.deepEqual(parsed.client.resolution, { setup: 'auto', auto: true, autoDetected: true, detected: 'high', fixed: false })
+  assert.equal(parsed.summary.anomaliesByKind.low_frame_rate, 1)
+  assert.ok(!raw.includes('SecretAgent'), 'the user agent never reaches context_json')
+  assert.ok(!raw.includes('leak'), 'only the named resolution keys are kept')
 })

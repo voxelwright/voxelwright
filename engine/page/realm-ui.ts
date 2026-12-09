@@ -1835,7 +1835,8 @@ export function realmControls(page: RealmPage) {
 
   document.body.append(root)
   // The page's own bar of tools, its round button and its plain reset are this one's now.
-  for (const id of ['tools', 'boom']) { const old = document.getElementById(id); if (old) old.style.display = 'none' }
+  // (`hidden` as well as the style: minimap.ts's :has() reads `hidden`, never the style attribute, #974.)
+  for (const id of ['tools', 'boom']) { const old = document.getElementById(id); if (old) { old.style.display = 'none'; old.hidden = true } }
 
   const $ = <T extends Element>(s: string) => root.querySelector<T>(s)!
   const panel = $<HTMLElement>('#realm-sky')
@@ -1980,9 +1981,13 @@ export function realmControls(page: RealmPage) {
   const bindList = $<HTMLElement>('.bind-list')
   const bindStatus = $<HTMLOutputElement>('.bind-status')
   const resetAllKeysBtn = $<HTMLButtonElement>('.esc-reset-keys')
-  let listeningId: ActionId | null = null
+  type ListenTarget = { readonly kind: 'static'; readonly id: ActionId } | { readonly kind: 'dynamic'; readonly id: string }
+  let listeningId: ListenTarget | null = null
   const capButtons = new Map<ActionId, HTMLButtonElement>()
   const rowResetButtons = new Map<ActionId, HTMLButtonElement>()
+  const dynCapButtons = new Map<string, HTMLButtonElement>()
+  const dynRowResetButtons = new Map<string, HTMLButtonElement>()
+  let lastDynSig = ''
 
   const setBindStatus = (msg: string, err = false) => {
     bindStatus.value = msg
@@ -1990,14 +1995,133 @@ export function realmControls(page: RealmPage) {
     else delete bindStatus.dataset.err
   }
 
+  const dynSection = document.createElement('div')
+  dynSection.className = 'bind-group bind-dynamic'
+  dynSection.hidden = true
+  const dynHdr = document.createElement('div')
+  dynHdr.className = 'bind-group-title'
+  dynHdr.textContent = 'Sandbox & Rules'
+  const dynRows = document.createElement('div')
+  dynSection.append(dynHdr, dynRows)
+
+  const makeBindRow = (opts: {
+    id: string
+    label: string
+    defaultCode: string
+    rebindable: boolean
+    currentGlyph: string
+    isDefault: boolean
+    isListening: () => boolean
+    onToggleListen: () => void
+    onReset: () => void
+    capStore: { set(btn: HTMLButtonElement): void }
+    rstStore: { set(btn: HTMLButtonElement): void }
+  }) => {
+    const row = document.createElement('div')
+    row.className = 'bind-row'
+    const lbl = document.createElement('span')
+    lbl.className = 'bind-lbl'
+    lbl.textContent = opts.label
+    const actWrap = document.createElement('div')
+    actWrap.className = 'bind-acts'
+
+    const capBtn = document.createElement('button')
+    capBtn.type = 'button'
+    capBtn.className = 'vx-hw-key bind-cap'
+    capBtn.dataset.actionId = opts.id
+    capBtn.textContent = opts.isListening() ? 'Press key…' : opts.currentGlyph
+    if (!opts.rebindable) {
+      capBtn.disabled = true
+      capBtn.title = `${opts.label} stays fixed`
+    } else {
+      capBtn.title = `Click to rebind ${opts.label}`
+      capBtn.addEventListener('click', opts.onToggleListen)
+    }
+    opts.capStore.set(capBtn)
+    actWrap.append(capBtn)
+
+    if (opts.rebindable) {
+      const rstBtn = document.createElement('button')
+      rstBtn.type = 'button'
+      rstBtn.className = 'vx-hw-key bind-row-reset'
+      rstBtn.dataset.actionId = opts.id
+      rstBtn.textContent = '↺'
+      rstBtn.title = `Reset ${opts.label} to ${formatKeyCode(opts.defaultCode)}`
+      rstBtn.setAttribute('aria-label', `Reset ${opts.label} to default`)
+      rstBtn.hidden = opts.isDefault
+      rstBtn.addEventListener('click', opts.onReset)
+      opts.rstStore.set(rstBtn)
+      actWrap.append(rstBtn)
+    }
+
+    row.append(lbl, actWrap)
+    return row
+  }
+
+  const rebuildDynamicRows = () => {
+    const specs = actions.dynamicList()
+    const sig = specs.map((s) => `${s.id}\0${s.label}\0${s.defaultCode}\0${s.rebindable}`).join('\n')
+    if (sig === lastDynSig) return
+    lastDynSig = sig
+    if (listeningId?.kind === 'dynamic' && !specs.some((s) => s.id === listeningId?.id)) {
+      listeningId = null
+      setBindStatus('')
+    }
+    const activeEl = document.activeElement
+    const focusedActionId = activeEl instanceof HTMLElement && dynRows.contains(activeEl)
+      ? activeEl.dataset.actionId ?? null
+      : null
+    const focusedReset = Boolean(activeEl instanceof HTMLElement && activeEl.classList.contains('bind-row-reset'))
+    dynCapButtons.clear()
+    dynRowResetButtons.clear()
+    dynSection.hidden = specs.length === 0
+    if (!specs.length) {
+      dynRows.replaceChildren()
+      return
+    }
+    const nodes = specs.map((spec) => makeBindRow({
+      id: spec.id,
+      label: spec.label,
+      defaultCode: spec.defaultCode,
+      rebindable: spec.rebindable,
+      currentGlyph: formatKeyCode(actions.dynamicCodeOf(spec.id)),
+      isDefault: actions.dynamicCodeOf(spec.id) === spec.defaultCode,
+      isListening: () => listeningId?.kind === 'dynamic' && listeningId.id === spec.id,
+      onToggleListen: () => {
+        if (listeningId?.kind === 'dynamic' && listeningId.id === spec.id) {
+          cancelListening('Rebind canceled')
+          return
+        }
+        listeningId = { kind: 'dynamic', id: spec.id }
+        syncBindingsUi()
+        setBindStatus(`Press a key for ${spec.label} · Esc to cancel`)
+      },
+      onReset: () => {
+        cancelListening()
+        actions.resetDynamic(spec.id)
+        setBindStatus(`Reset ${spec.label} to ${formatKeyCode(spec.defaultCode)}`)
+      },
+      capStore: { set: (btn) => dynCapButtons.set(spec.id, btn) },
+      rstStore: { set: (btn) => dynRowResetButtons.set(spec.id, btn) },
+    }))
+    dynRows.replaceChildren(...nodes)
+    if (focusedActionId) {
+      const target = focusedReset ? dynRowResetButtons.get(focusedActionId) : dynCapButtons.get(focusedActionId)
+      target?.focus()
+    }
+  }
+
   const syncBindingsUi = () => {
-    const hasAnyOverride = Object.keys(actions.overrides()).length > 0
+    rebuildDynamicRows()
+    const hasAnyOverride =
+      Object.keys(actions.overrides()).length > 0 ||
+      Object.keys(actions.dynamicOverrides()).length > 0
     resetAllKeysBtn.disabled = !hasAnyOverride
     for (const spec of actions.list()) {
       const capBtn = capButtons.get(spec.id)
       const rstBtn = rowResetButtons.get(spec.id)
       if (capBtn) {
-        const isListening = listeningId === spec.id
+        const isListening = listeningId?.kind === 'static' && listeningId.id === spec.id
         capBtn.classList.toggle('is-on', isListening)
         capBtn.setAttribute('aria-pressed', String(isListening))
         capBtn.textContent = isListening ? 'Press key…' : actions.glyph(spec.id, 'keyboard')
@@ -2006,11 +2130,26 @@ export function realmControls(page: RealmPage) {
         rstBtn.hidden = actions.codeOf(spec.id) === spec.defaultCode
       }
     }
+    for (const spec of actions.dynamicList()) {
+      const capBtn = dynCapButtons.get(spec.id)
+      const rstBtn = dynRowResetButtons.get(spec.id)
+      if (capBtn) {
+        const isListening = listeningId?.kind === 'dynamic' && listeningId.id === spec.id
+        capBtn.classList.toggle('is-on', isListening)
+        capBtn.setAttribute('aria-pressed', String(isListening))
+        capBtn.textContent = isListening ? 'Press key…' : formatKeyCode(actions.dynamicCodeOf(spec.id))
+      }
+      if (rstBtn) {
+        rstBtn.hidden = actions.dynamicCodeOf(spec.id) === spec.defaultCode
+      }
+    }
   }
 
   const cancelListening = (say = '') => {
     if (listeningId === null) return
-    const prevBtn = capButtons.get(listeningId)
+    const prevBtn = listeningId.kind === 'static'
+      ? capButtons.get(listeningId.id)
+      : dynCapButtons.get(listeningId.id)
     listeningId = null
     syncBindingsUi()
     if (say) setBindStatus(say)
@@ -2027,63 +2166,40 @@ export function realmControls(page: RealmPage) {
     hdr.textContent = GROUP_LABELS[group]
     wrap.append(hdr)
     for (const spec of specs) {
-      const row = document.createElement('div')
-      row.className = 'bind-row'
-      const lbl = document.createElement('span')
-      lbl.className = 'bind-lbl'
-      lbl.textContent = spec.label
-      const actWrap = document.createElement('div')
-      actWrap.className = 'bind-acts'
-
-      const capBtn = document.createElement('button')
-      capBtn.type = 'button'
-      capBtn.className = 'vx-hw-key bind-cap'
-      capBtn.dataset.actionId = spec.id
-      capBtn.textContent = actions.glyph(spec.id, 'keyboard')
-      if (!spec.rebindable) {
-        capBtn.disabled = true
-        capBtn.title = `${spec.label} stays fixed`
-      } else {
-        capBtn.title = `Click to rebind ${spec.label}`
-        capBtn.addEventListener('click', () => {
-          if (listeningId === spec.id) {
+      wrap.append(makeBindRow({
+        id: spec.id,
+        label: spec.label,
+        defaultCode: spec.defaultCode,
+        rebindable: spec.rebindable,
+        currentGlyph: actions.glyph(spec.id, 'keyboard'),
+        isDefault: actions.codeOf(spec.id) === spec.defaultCode,
+        isListening: () => listeningId?.kind === 'static' && listeningId.id === spec.id,
+        onToggleListen: () => {
+          if (listeningId?.kind === 'static' && listeningId.id === spec.id) {
             cancelListening('Rebind canceled')
             return
           }
-          listeningId = spec.id
+          listeningId = { kind: 'static', id: spec.id }
           syncBindingsUi()
           setBindStatus(`Press a key for ${spec.label} · Esc to cancel`)
-        })
-      }
-      capButtons.set(spec.id, capBtn)
-      actWrap.append(capBtn)
-
-      if (spec.rebindable) {
-        const rstBtn = document.createElement('button')
-        rstBtn.type = 'button'
-        rstBtn.className = 'vx-hw-key bind-row-reset'
-        rstBtn.textContent = '↺'
-        rstBtn.title = `Reset ${spec.label} to ${formatKeyCode(spec.defaultCode)}`
-        rstBtn.setAttribute('aria-label', `Reset ${spec.label} to default`)
-        rstBtn.hidden = actions.codeOf(spec.id) === spec.defaultCode
-        rstBtn.addEventListener('click', () => {
+        },
+        onReset: () => {
           cancelListening()
           actions.reset(spec.id)
           setBindStatus(`Reset ${spec.label} to ${formatKeyCode(spec.defaultCode)}`)
-        })
-        rowResetButtons.set(spec.id, rstBtn)
-        actWrap.append(rstBtn)
-      }
-
-      row.append(lbl, actWrap)
-      wrap.append(row)
+        },
+        capStore: { set: (btn) => capButtons.set(spec.id, btn) },
+        rstStore: { set: (btn) => rowResetButtons.set(spec.id, btn) },
+      }))
     }
     bindList.append(wrap)
   }
+  bindList.append(dynSection)
 
   resetAllKeysBtn.addEventListener('click', () => {
     cancelListening()
     actions.reset()
+    actions.resetDynamic()
     setBindStatus('All key bindings restored to defaults')
   })
   actions.onChange(syncBindingsUi)
@@ -2099,18 +2215,38 @@ export function realmControls(page: RealmPage) {
       cancelListening('Rebind canceled')
       return
     }
-    const targetId = listeningId
-    const resRebind = actions.rebind(targetId, e.code)
+    const target = listeningId
+    if (target.kind === 'static') {
+      const resRebind = actions.rebind(target.id, e.code)
+      if (resRebind.ok) {
+        const targetSpec = actions.spec(target.id)
+        const capBtn = capButtons.get(target.id)
+        listeningId = null
+        syncBindingsUi()
+        if (resRebind.swappedWith) {
+          const swappedSpec = actions.spec(resRebind.swappedWith)
+          setBindStatus(`Bound ${targetSpec.label} to ${formatKeyCode(e.code)} · swapped with ${swappedSpec.label}`)
+        } else {
+          setBindStatus(`Bound ${targetSpec.label} to ${formatKeyCode(e.code)}`)
+        }
+        capBtn?.focus()
+      } else {
+        setBindStatus(resRebind.reason ?? 'That key cannot be bound', true)
+      }
+      return
+    }
+    const dynSpecs = actions.dynamicList()
+    const targetSpec = dynSpecs.find((s) => s.id === target.id)
+    const resRebind = actions.rebindDynamic(target.id, e.code)
     if (resRebind.ok) {
-      const targetSpec = actions.spec(targetId)
-      const capBtn = capButtons.get(targetId)
+      const capBtn = dynCapButtons.get(target.id)
       listeningId = null
       syncBindingsUi()
       if (resRebind.swappedWith) {
-        const swappedSpec = actions.spec(resRebind.swappedWith)
-        setBindStatus(`Bound ${targetSpec.label} to ${formatKeyCode(e.code)} · swapped with ${swappedSpec.label}`)
+        const swappedSpec = dynSpecs.find((s) => s.id === resRebind.swappedWith)
+        setBindStatus(`Bound ${targetSpec?.label ?? target.id} to ${formatKeyCode(e.code)} · swapped with ${swappedSpec?.label ?? resRebind.swappedWith}`)
       } else {
-        setBindStatus(`Bound ${targetSpec.label} to ${formatKeyCode(e.code)}`)
+        setBindStatus(`Bound ${targetSpec?.label ?? target.id} to ${formatKeyCode(e.code)}`)
       }
       capBtn?.focus()
     } else {
@@ -2612,20 +2748,37 @@ export function realmControls(page: RealmPage) {
   lay()
   coarse.addEventListener('change', () => { lay(); folded(coarse.matches || root.classList.contains('folds')); kit?.refresh?.($<HTMLElement>('.tools')) })
 
-  const holding = (el: HTMLElement, code: string) => {
+  const holding = (el: HTMLElement, actionId: ActionId) => {
     const pointers = new Set<number>()
+    let heldCode: string | null = null
     const on = (e: PointerEvent) => {
       e.preventDefault()
       e.stopPropagation()
       try { el.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
       pointers.add(e.pointerId)
-      page.controls.hold(code, true)
+      if (heldCode === null) {
+        heldCode = actions.codeOf(actionId)
+        page.controls.hold(heldCode, true)
+      }
     }
     const off = (e: PointerEvent) => {
       if (!pointers.delete(e.pointerId)) return
-      if (pointers.size === 0) page.controls.hold(code, false)
+      if (pointers.size === 0 && heldCode !== null) {
+        const code = heldCode
+        heldCode = null
+        page.controls.hold(code, false)
+      }
     }
-    const clear = () => { if (pointers.size) { pointers.clear(); page.controls.hold(code, false) } }
+    const clear = () => {
+      if (pointers.size || heldCode !== null) {
+        pointers.clear()
+        if (heldCode !== null) {
+          const code = heldCode
+          heldCode = null
+          page.controls.hold(code, false)
+        }
+      }
+    }
     el.addEventListener('pointerdown', on)
     for (const t of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) el.addEventListener(t, off)
     addEventListener('blur', clear)
@@ -2648,11 +2801,11 @@ export function realmControls(page: RealmPage) {
       fn()
     })
   }
-  holding($('.up'), 'Space')
-  holding($('.down'), 'KeyC')
+  holding($('.up'), 'jump')
+  holding($('.down'), 'crouch')
   bindUseButton($<HTMLButtonElement>('.use'), page.controls)
   bindUseButton($<HTMLButtonElement>('.shoot'), page.controls)
-  bindTap($('.reload'), () => page.controls.tap?.('KeyR'))
+  bindTap($('.reload'), () => page.controls.tap?.(actions.codeOf('reload')))
   bindTap($('.aim'), () => page.controls.secondary?.())
 
   // Every frame: advance sky and sync visible controls from authoritative page state.

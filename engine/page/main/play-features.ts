@@ -1,5 +1,7 @@
 // Client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
 // garages, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
+import { behind } from './behind-loader.ts'
+import { actions } from '../actions.ts'
 import { ON as BAY_ON, STREAM, holds, nameRoad, underfoot } from '../bay.ts'
 import type { CombatTools } from '../combat-tools.ts'
 import type { Crumbs } from '../crumbs.ts'
@@ -32,7 +34,6 @@ import type { Pieces } from '../pieces.ts'
 import type { PlayHud } from '../play-hud.ts'
 import { isPoliceSeed } from '../police.ts'
 import type { Puffs } from '../puffs.ts'
-import { traceWorldRay } from '../ray-hit.ts'
 import type { Pose } from '../realms.ts'
 import type { Recorder } from '../recorder.ts'
 import type { CarKind } from '../save.ts'
@@ -205,6 +206,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     garagesWanted && !far ? import('../features/garages.ts') : Promise.resolve(null),
     !far && BAY_ON && lively && query.get('police') !== '0' ? import('../features/police.ts') : Promise.resolve(null),
   ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, garagesMod, garagesFeatMod, policeFeatMod]) => {
+    me.footPushOut = (x, y, z, radius, out) => deps.getStreetLife()?.pushOutFoot(x, y, z, radius, out) ?? null
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
       garagesOpen = garagesMod.openGarages()
@@ -220,7 +222,10 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       },
       candidates: () => [...remoteActors.values()],
       disabled: () => Boolean((first && !first.engaged) || alive.riding || over.line.open || deps.getMapSys()?.open || deps.getPlayedHud()?.choosing),
-      suppressKey: (code) => (code === 'KeyG' && Boolean(grip.holding || grip.reach)) || grip.offered.some((o) => o.code === code),
+      suppressKey: (code) =>
+        (actions.matches('grab', code) && Boolean(grip.holding || grip.reach)) ||
+        (actions.matches('vehicle', code) && Boolean(alive.near)) ||
+        grip.offered.some((o) => Boolean(o.code) && (actions.dynamicCodeOf(`offer:${o.rule}/${o.id}`) || o.code) === code),
       avoidBoxes: () => deps.getPlayedHud()?.parts() ?? null,
       weather: () => march.rain > 0.25 ? 'rain' : marine.strength > 0.35 ? 'fog' : march.day < 0.25 ? 'night' : 'clear',
       district: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
@@ -233,7 +238,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       hour: () => deps.getHour() ?? 12,
       engaged: () => first?.engaged ?? true,
       driving: () => Boolean(alive.riding && (alive.riding.controls ?? 'drive') === 'drive'),
-      blocked: () => Boolean(deps.getMapSys()?.open || deps.getPlayedHud()?.choosing || over.line.open || document.documentElement.classList.contains('drawer')),
+      blocked: () => Boolean(deps.getMapSys()?.open || deps.getPlayedHud()?.choosing || deps.getPlayedHud()?.quickMenuOpen || over.line.open || document.documentElement.classList.contains('drawer')),
       sound: () => deps.getEars()?.voice ?? null,
       telemetry: () => alive.telemetry ? { kmh: alive.telemetry.kmh, slip: alive.telemetry.slip, drifting: alive.telemetry.drifting } : null,
       car: () => (alive.riding ? deps.getPlayedHud()?.body() ?? null : null),
@@ -363,13 +368,24 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         street: () => deps.getStreetLife(),
         groundAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
         hasLos: (from, to) => {
+          const losCore = core as typeof core & { world_los?: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => number }
+          if (losCore.world_los) {
+            return losCore.world_los(from[0], from[1], from[2], to[0], to[1], to[2]) !== 0
+          }
           const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2]
           const dist = Math.hypot(dx, dy, dz)
           if (dist < 2) return true
-          const hit = traceWorldRay(from, [dx / dist, dy / dist, dz / dist], dist - 2, {
-            worldKind: (x, y, z) => core.world_kind(x, y, z),
-          })
-          return hit === null
+          const reach = dist - 2
+          const ux = dx / dist, uy = dy / dist, uz = dz / dist
+          const stride = 5
+          for (let t = stride; t < reach + stride; t += stride) {
+            const sampleT = t > reach ? reach : t
+            if (core.world_kind(Math.floor(from[0] + ux * sampleT), Math.floor(from[1] + uy * sampleT), Math.floor(from[2] + uz * sampleT)) !== 0) {
+              return false
+            }
+            if (sampleT >= reach) break
+          }
+          return true
         },
         player: () => {
           const r = alive.riding, f = me.feet
@@ -474,6 +490,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
 
   Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({
     get phone() { return phoneOs },
+    ensurePlayFeatures,
     get delivery() { return delivery?.ctrl ?? null },
     get interiors() { return interiorSys },
     get walkIn() { return walkInSys },
@@ -486,7 +503,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   if (!LOCAL || deliveryAsked || introAsked) {
     ready = ensurePlayFeatures()
   } else {
-    if (!globalThis.VW_LANDING) void afterDissolve.then(() => { void ensurePlayFeatures() })
+    if (!globalThis.VW_LANDING) void behind('play features', afterDissolve.then(() => ensurePlayFeatures()))
     ready = Promise.resolve()
   }
 
@@ -587,14 +604,26 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   // Once the place round the start is drawn and the loader is told so (`loading.done`): not under the loader.
   if (garagesWanted && !far && introAsked) void nearPicture.then(() => { void startIntro() })
   if (!far) {
-    controls.always('KeyP', (e) => {
+    const onSoloPhoneKey = (e: KeyboardEvent) => {
       if (deps.getResetInProgress()) return true
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false
       if (first && !first.engaged) return false
       if (phoneOs) phoneOs.toggle()
       else void ensurePlayFeatures().then(() => phoneOs?.toggle())
       return true
-    })
+    }
+    let unbindSoloPhone: (() => void) | null = null
+    const syncSoloPhoneKey = () => {
+      const want = actions.codeOf('portal') === 'KeyP' && actions.codeOf('phone') !== 'KeyP'
+      if (want && !unbindSoloPhone) {
+        unbindSoloPhone = controls.always('KeyP', onSoloPhoneKey) ?? null
+      } else if (!want && unbindSoloPhone) {
+        unbindSoloPhone()
+        unbindSoloPhone = null
+      }
+    }
+    syncSoloPhoneKey()
+    actions.onChange(syncSoloPhoneKey)
   }
   resetting.add(() => {
     if (interiorSys?.active) interiorSys.exit()

@@ -1260,6 +1260,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         at: [sp.x, yNow, sp.z],
         yaw: sp.yaw,
         seed: sp.seed,
+        sfResident: true,
         time: seconds + phase,
         glance,
         ...(rain > 0.25 ? { umbrella: true } : {}),
@@ -1273,6 +1274,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         } else if (sp.role === 'perform' && Math.sin(seconds * 0.4 + phase) > 0.55) {
           // Occasional warm wave while performing on the town square stage
           person.move = { move: NAMED.wave, t: (seconds + phase) * 0.5 }
+          person.moveName = 'wave'
         }
       }
       folkList.push(person)

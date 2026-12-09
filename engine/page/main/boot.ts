@@ -8,6 +8,7 @@ import {
   BUDGET,
   budgetTierFor,
   capCanvasSize,
+  DEVICE,
   near,
   need,
   ON as BAY_ON,
@@ -38,6 +39,7 @@ import {
   parseQualityTier,
   parseTier,
   qualityFeaturesOf,
+  qualitySpecFor,
   QUALITY_SPECS,
   readResolutionPrefs,
   type BudgetTier,
@@ -73,8 +75,8 @@ export const legacyFeaturesOf = (s: string | null): Partial<QualityFeatures> | u
         : undefined
 
 /** The governor's range for an upscaler and quality tier: Performance goes below the tier's minimum only with TSR (#704). */
-export function scaleRangeFor(mode: UpscaleMode, tier: QualityTier, fastShade: boolean) {
-  const ultraFloor = tier === 'ultra' && !fastShade
+export function scaleRangeFor(mode: UpscaleMode, tier: QualityTier, fastShade: boolean, phone = DEVICE === 'phone') {
+  const ultraFloor = tier === 'ultra' && !fastShade && !phone
   const min = ultraFloor ? Math.max(BUDGET.minRenderScale, QUALITY_SPECS[tier].minRenderScale) : BUDGET.minRenderScale
   return {
     min,
@@ -565,7 +567,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     bootTier = savedResPrefs.setup as QualityTier
     bootFeatures = qualityFeaturesOf(bootTier)
   }
-  const bootSpec = QUALITY_SPECS[bootTier]
+  const bootSpec = qualitySpecFor(bootTier, phone)
   setSunSide(phone ? 512 : bootSpec.sunSide)
   const POOL_MB = globalThis.VW_LANDING ? Math.min(BUDGET.pool, 160) : BUDGET.pool
   const WORKERS = phone ? BUDGET.workers : Math.max(2, Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) - 2))
@@ -730,7 +732,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const upscaleMode: UpscaleMode = hasCompute && taaAsked ? (savedUpMode && savedUpMode !== 'off' && !upscalePinned ? savedUpMode : 'tsr') : 'off'
   /** The governor's range for an upscaler and quality tier: Performance goes below the tier's minimum only with TSR (#704). */
   const scaleRangeForBound = (mode: UpscaleMode, tier: QualityTier = bootTier, fastShade = bootFeatures.fastShade) =>
-    scaleRangeFor(mode, tier, fastShade)
+    scaleRangeFor(mode, tier, fastShade, phone)
   const taaEnabled = upscaleMode !== 'off' && hasCompute
   const sharpPinned = query.has('taa_sharp')
   const taaSharpness = sharpPinned ? bounded(query.get('taa_sharp'), 0.34, 0, 1) : savedSharpness ?? (bootSpec.taaSharp && !bootFeatures.fastShade ? 0.34 : 0)

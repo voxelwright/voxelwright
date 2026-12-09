@@ -263,6 +263,16 @@ console.log('AudioWorklet Synth (dsp.ts) early reflections, RT60 shift, HF dampi
     attachedProbe === probe && h.room !== null && sets.has(SET.roomTime) && sets.has(ACOUSTIC.roomDamp) && sets.has(ACOUSTIC.erGain),
     `hearing() wires Scene.acoustics probe and pushes room + early-reflection parameters (rt60=${sets.get(SET.roomTime)?.toFixed(2)}s, damp=${sets.get(ACOUSTIC.roomDamp)?.toFixed(2)}, er=${sets.get(ACOUSTIC.erGain)?.toFixed(2)})`,
   )
+  // The probe may come after the hearing (the arrival starts the sound behind its held loader, before the pillars, #1063).
+  attachedProbe = null
+  sets.clear()
+  let late = null
+  const later = hearing(fakeVoice, { ...scene, get acoustics() { return late } }, { music: false })
+  later.frame(listener, 0, 1 / 60)
+  const before = attachedProbe
+  late = probe
+  later.frame(listener, 1, 1 / 60)
+  check(before === null && attachedProbe === probe && later.room !== null && sets.has(SET.roomTime), 'a probe that comes after hearing() is given to the voice and its room is heard')
 }
 
 console.log('Safety, sample-rate independence (44.1 / 48 kHz), CEILING & timing')

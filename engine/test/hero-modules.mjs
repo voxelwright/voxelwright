@@ -1473,6 +1473,20 @@ test('side protrusions read a blade mirror as too thin and a housing as a housin
     assert.ok(blade[side].ratio < MIN_PROTRUSION_RATIO, `a 0.8-cell blade 4 out: ${blade[side].ratio}`)
     assert.ok(housing[side].ratio > MIN_PROTRUSION_RATIO, `a 2.8-cell housing 4 out: ${housing[side].ratio}`)
   }
+  const { thinProtrusions } = await import('../sf/source-fair.mjs')
+  assert.equal(thinProtrusions(blade).length, 2, 'the blade mirrors are caught on both sides')
+  assert.equal(thinProtrusions(housing).length, 0, 'the housings pass')
+  // The patrol's door shoulder (#1002): the 45% height cut slices a sloped shoulder, leaving a sliver 3 cells long and 0.3 cell tall, 1.04 cells
+  // out (the check measured ratio 0.18 and stopped the car). Not a mirror: reach under MIN_PROTRUSION_REACH is not judged.
+  const shoulder = (() => {
+    const p = []
+    for (let x = 0; x <= 40; x += 1) for (let y = 0; y <= 20; y += 1) p.push([x, y, 0], [x, y, 20])
+    for (let x = 20; x <= 23; x += 0.5) for (const [z, dir] of [[0, -1], [20, 1]]) p.push([x, 12.6, z + dir * 1.04], [x, 12.9, z + dir * 1.04])
+    return Float32Array.from(p.flat())
+  })()
+  const sh = sideProtrusions(shoulder, [41, 21, 20])
+  assert.ok(sh.near.reach < 2 && sh.near.ratio < MIN_PROTRUSION_RATIO, `the shoulder reads thin and short: ${JSON.stringify(sh.near)}`)
+  assert.equal(thinProtrusions(sh).length, 0, 'a shoulder under 2 cells out is not a blade')
   const bare = sideProtrusions(Float32Array.from([0, 5, 0, 10, 5, 20, 5, 18, 10]), [11, 21, 21])
   assert.deepEqual(bare, { near: null, far: null }, 'nothing sticking out')
 })

@@ -1,0 +1,443 @@
+// The Car Factory (#1028) holds without fal, Python or Blender: every shipped workflow is whole; overlays version and
+// forks follow their parent; and one job runs a small workflow (engine/test/fixtures/factory) end to end against a
+// mocked fal queue, through the same runner and HTTP API the page and the MCP tools use. It proves the promises the
+// factory makes about money and restarts:
+//   - an unchanged step is reused, and a retry pays for nothing that did not change;
+//   - a workflow edit reruns that step and the steps after it, and nothing else;
+//   - after a restart a paid step waits on the request it already sent, and one cut off while sending is never resent;
+//   - a request fal ended with an error is sent again on retry, not waited on forever;
+//   - a failing stage stops only the steps after it, and a retry from it finishes the car;
+//   - Add puts the car in the garage and where the game reads it;
+//   - the API refuses other hosts, cross-site pages and changes without the page's origin or the token.
+//
+//   node test/factory.mjs
+
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { homedir } from 'node:os'
+import { createServer, request } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { estimate, listBases, resolveWorkflow, workflowFaults } from '../factory/workflow.mjs'
+import { gateRows } from '../factory/runner.mjs'
+import { createFactory, createHttp, missingPackages } from '../factory/server.mjs'
+import { callTool, handle } from '../factory/mcp.mjs'
+import { QUEUE } from '../factory/fal.mjs'
+
+const here = new URL('.', import.meta.url).pathname
+const BASES = join(here, 'fixtures/factory/workflows')
+const ok = (msg) => console.log(`  ok   ${msg}`)
+
+// ---- shipped workflows ----
+for (const base of listBases()) {
+  const faults = workflowFaults(resolveWorkflow(base.id, undefined, () => null))
+  assert.deepEqual(faults, [], `workflow ${base.id} does not hold:\n  ${faults.join('\n  ')}`)
+}
+const car = resolveWorkflow('car', undefined, () => null)
+assert.equal(estimate(car).total, 1.2, 'the car workflow costs $1.20 a car on fal (three edits at $0.15, one Tripo H3.5 mesh at $0.75)')
+assert.equal(estimate(car).paid, 4, 'the car workflow runs four paid fal calls (sheet, nowheels, key, mesh)')
+assert.deepEqual(car.nodes.map((n) => n.id), ['badge', 'sheet', 'nowheels', 'key', 'cut', 'mesh', 'fair', 'assemble', 'pack'])
+assert.equal(car.nodes.find((n) => n.id === 'mesh').views, '{cut.views}')
+const asmArgs = car.nodes.find((n) => n.id === 'assemble').args
+assert.ok(!asmArgs.includes('--glass') && asmArgs.includes('--key-views') && asmArgs.includes('--ref-views'), 'assemble runs the default uncut route with key and ref views')
+ok(`${listBases().length} shipped workflow(s) hold; the car workflow is $${estimate(car).total} a car (${estimate(car).paid} paid calls)`)
+
+const broken = (f) => { const w = structuredClone(car); f(w); return workflowFaults(w) }
+assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'cut').program = 'engine/factory/programs/nope.py' }).some((f) => f.includes('is missing')))
+assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'sheet').images = ['{nowheels.image}'] }).some((f) => f.includes('is no earlier node')))
+assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'sheet').images = ['{badge.image}'] }).some((f) => f.includes('runs only when')))
+assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'mesh').model = 'no-such-model' }).some((f) => f.includes('is none of')))
+ok('a missing program, a step read before it runs, an optional step read by a plain one and an unknown model each fault')
+
+{ // A job's or a step's status is also a class on its pill, dot or row: a rule that starts with a status name styles
+  // every element with that status. `.review` once laid out the review panel and stretched every "ready for review" pill.
+  const css = readFileSync(join(here, '../factory/public/app.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  const statuses = ['queued', 'running', 'waiting', 'review', 'failed', 'cancelled', 'added', 'pending', 'done', 'skipped']
+  const bare = [...css.matchAll(new RegExp(`(?:^|[\\s,{}>+~])\\.(${statuses.join('|')})(?![\\w-])`, 'g'))].map((m) => m[1])
+  assert.deepEqual(bare, [], `the page's CSS styles a status by itself (.${bare.join(', .')}): name layout classes apart from statuses`)
+  ok('no CSS rule styles a status class by itself')
+}
+
+{ // the status names engine/'s packages a checkout has not installed (the assembler's reduce step calls them)
+  const repo = mkdtempSync(join(tmpdir(), 'vw-factory-pkg-'))
+  mkdirSync(join(repo, 'engine/node_modules/meshoptimizer'), { recursive: true })
+  writeFileSync(join(repo, 'engine/package.json'), JSON.stringify({ dependencies: { meshoptimizer: '1', mikktspace: '1' } }))
+  writeFileSync(join(repo, 'engine/node_modules/meshoptimizer/package.json'), '{}')
+  assert.deepEqual(missingPackages(repo), ['mikktspace'])
+  rmSync(repo, { recursive: true, force: true })
+  ok('the status names engine packages that are not installed')
+}
+
+{ // uncut gate.json rows (glass_iou, lamps, wheel_fit, paint_reflection, crease, tail_lamp_shape) are read without duplicating component gate files
+  const out = mkdtempSync(join(tmpdir(), 'vw-factory-uncut-gates-'))
+  mkdirSync(join(out, 'gates'), { recursive: true })
+  writeFileSync(join(out, 'gate.json'), JSON.stringify({
+    route: 'uncut',
+    rows: {
+      glass_iou: { pass: true, why: 'glass IoU holds in every view that shows glass' },
+      lamps: { pass: false, why: 'under 250.0 cm2: tail side_a_cm2' },
+      wheel_fit: { pass: true, why: 'every wheel sits in its arch, one ground plane' },
+      paint_reflection: { pass: true, why: 'paint reflection lines stray at most 15 mm (p95) in every view' },
+      crease: { pass: false, why: "the painted car keeps at least 80% of the packed car's crease turn" },
+      tail_lamp_shape: { pass: true, why: "each side's tail lamp has the reference lamp's shape" },
+    },
+    PASS: false,
+  }))
+  writeFileSync(join(out, 'wheelgate.json'), JSON.stringify({ pass: true }))
+  writeFileSync(join(out, 'gates', 'maskgate.json'), JSON.stringify({ PASS: true }))
+  writeFileSync(join(out, 'gates', 'lampgate.json'), JSON.stringify({ PASS: false }))
+  writeFileSync(join(out, 'gates', 'lampshape.json'), JSON.stringify({ PASS: true }))
+  const rows = gateRows(out)
+  assert.deepEqual(rows.map((r) => [r.row, r.pass]), [
+    ['glass_iou', true],
+    ['lamps', false],
+    ['wheel_fit', true],
+    ['paint_reflection', true],
+    ['crease', false],
+    ['tail_lamp_shape', true],
+  ])
+  assert.ok(rows.every((r) => r.gate === 'uncut' && typeof r.why === 'string' && r.why.length > 0))
+  rmSync(out, { recursive: true, force: true })
+  ok('uncut gate rows read all six rows (glass_iou, lamps, wheel_fit, paint_reflection, crease, tail_lamp_shape) with reasons and no duplicates')
+}
+
+// ---- the sheet cutter (when the assembler's Python is here) ----
+// A drawn contact shadow as dark as the tyres joins them where the assembler's wheel finder looks; the cut step fails
+// on it in seconds instead of the assembler failing minutes later (the Rove, December 2026).
+const envPython = process.env.VW_ASSEMBLE_PYTHON
+const python = envPython || join(homedir(), '.village/engine/assemble/venv/bin/python')
+if (envPython && !existsSync(python)) assert.fail(`VW_ASSEMBLE_PYTHON points to missing Python: ${python}`)
+if (existsSync(python)) {
+  const scratch = mkdtempSync(join(tmpdir(), 'vw-factory-cut-'))
+  const draw = `
+import sys
+from PIL import Image, ImageDraw
+for name, shadow in (('clean', False), ('shadow', True)):
+    im = Image.new('RGB', (800, 450), (128, 128, 128)); d = ImageDraw.Draw(im)
+    for cx, cy in ((0, 0), (400, 0), (0, 225), (400, 225)):
+        d.rectangle((cx + 60, cy + 120, cx + 340, cy + 180), fill=(235, 235, 235))
+        if shadow: d.rectangle((cx + 70, cy + 196, cx + 330, cy + 205), fill=(30, 30, 30))
+        for wx in (110, 290): d.ellipse((cx + wx - 30, cy + 145, cx + wx + 30, cy + 205), fill=(15, 15, 15))
+    im.save(sys.argv[1] + '/' + name + '.png')
+`
+  const made = spawnSync(python, ['-I', '-c', draw, scratch], { encoding: 'utf8' })
+  assert.equal(made.status, 0, made.stderr)
+  const cut = (name) => spawnSync(python, ['-I', '-B', join(here, '../factory/programs/cut_sheet.py'), join(scratch, `${name}.png`), join(scratch, name)], { cwd: scratch, encoding: 'utf8' })
+  const clean = cut('clean'), shadowed = cut('shadow')
+  assert.equal(clean.status, 0, clean.stderr)
+  assert.deepEqual(['front', 'left', 'rear', 'right'].map((v) => existsSync(join(scratch, 'clean', `${v}.png`))), [true, true, true, true])
+  assert.equal(shadowed.status, 1)
+  assert.match(shadowed.stderr, /in the left view a dark ground shadow joins the wheels/)
+  rmSync(scratch, { recursive: true, force: true })
+  ok('the cutter cuts a clean 2x2 sheet and refuses one whose ground shadow joins the wheels')
+} else console.log(`  skip the sheet cutter: no assembler Python at ${python} (set VW_ASSEMBLE_PYTHON)`)
+
+// ---- a factory on a scratch data folder, fal mocked ----
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64')
+const GLB = Buffer.concat([Buffer.from('glTF'), Buffer.alloc(16)])
+// failNext: fal ends the next request FAILED. dropNext: fal takes the next request but its answer is lost.
+// media: pictures come from fal's media host, fileFail times answering 503. resultBusy: the result answers 429. hold: in progress.
+const fal = { submits: [], polls: [], failNext: false, failed: new Set(), dropNext: false, media: false, fileFail: 0, resultBusy: 0, hold: false }
+const MEDIA = 'https://v3.fal.media'
+let seq = 0
+async function falFetch(url, opts = {}) {
+  const u = new URL(url)
+  if (u.origin === MEDIA) {
+    assert.equal(opts.headers?.Authorization, undefined, 'a result file is fetched without the key')
+    if (fal.fileFail > 0) { fal.fileFail--; return new Response('busy', { status: 503 }) }
+    return new Response(PNG, { status: 200 })
+  }
+  assert.equal(u.origin, QUEUE, `the key goes only to fal's queue (asked ${u.origin})`)
+  assert.equal(opts.headers?.Authorization, 'Key test-key')
+  assert.equal(opts.headers?.['X-Fal-Store-IO'], '0')
+  const json = (o) => new Response(JSON.stringify(o), { status: 200 })
+  if (opts.method === 'POST') {
+    const id = `r${++seq}`
+    fal.submits.push({ endpoint: u.pathname.slice(1), id })
+    if (fal.failNext) { fal.failed.add(id); fal.failNext = false }
+    if (fal.dropNext) { fal.dropNext = false; throw new TypeError('fetch failed') }
+    return json({ request_id: id, status_url: `${QUEUE}/q/requests/${id}/status`, response_url: `${QUEUE}/q/requests/${id}` })
+  }
+  const [, id, status] = u.pathname.match(/requests\/([\w-]+)(\/status)?$/)
+  if (status) { fal.polls.push(id); return json({ status: fal.failed.has(id) ? 'FAILED' : fal.hold ? 'IN_PROGRESS' : 'COMPLETED' }) }
+  if (fal.resultBusy > 0) { fal.resultBusy--; return new Response('slow down', { status: 429 }) }
+  const mesh = id === 'r-live' || fal.submits.find((s) => s.id === id)?.endpoint.startsWith('tripo')
+  return json(mesh ? { model_mesh: { url: `data:model/gltf-binary;base64,${GLB.toString('base64')}` } } : { images: [{ url: fal.media ? `${MEDIA}/files/sheet.png` : `data:image/png;base64,${PNG.toString('base64')}` }] })
+}
+const meshLib = {
+  loadViewDataUris: () => ({}),
+  buildProviderPayload: () => ({ endpoint: 'tripo3d/h3.5/multiview-to-3d', body: {} }),
+  extractModelOutputUrls: (_m, r) => ({ glbUrl: r.model_mesh.url }),
+}
+
+const data = mkdtempSync(join(tmpdir(), 'vw-factory-test-'))
+const opts = { data, flags: { workbenchDir: join(data, 'wb') }, fetchImpl: falFetch, keyFn: () => 'test-key', mesh: meshLib, bases: BASES }
+let factory = createFactory(opts)
+factory.runner.recover()
+
+const until = async (id, want, ms = 20_000) => {
+  const end = Date.now() + ms
+  for (;;) {
+    const job = factory.runner.job(id)
+    if ([want].flat().includes(job.status)) return job
+    if (Date.now() > end) throw new Error(`job ${id} is ${job.status}, not ${want}:\n${job.events.map((e) => e.msg).join('\n')}`)
+    await new Promise((r) => setTimeout(r, 50))
+  }
+}
+const submits = (endpoint) => fal.submits.filter((s) => s.endpoint === endpoint).length
+
+try {
+  // A new brand with no badge draws one; the job waits on the step that takes a dropped-in file.
+  const photo = factory.store.saveUpload(PNG).id
+  let job = factory.runner.createJob({ workflow: 'tiny', inputs: { photos: [photo], brand: { name: 'Acme Motors' } }, by: 'test' })
+  const id = job.id
+  job = await until(id, 'waiting')
+  assert.equal(job.nodes.edit.status, 'waiting')
+  assert.deepEqual([submits('fal-ai/nano-banana-pro'), submits('fal-ai/nano-banana-pro/edit')], [1, 1], 'the badge and the sheet were each sent once')
+  assert.ok(factory.store.brand('acme-motors')?.badge, 'the drawn badge is kept as the new brand\'s')
+  ok('a new brand draws its badge once and keeps it; the job waits on the step that takes a file')
+
+  // The dropped-in file moves it on to review, with the gate rows and renders read from the assembler's folder.
+  factory.runner.importStep(id, 'edit', factory.store.saveUpload(Buffer.concat([PNG, Buffer.from('edit')])).id, { by: 'test' })
+  job = await until(id, 'review')
+  assert.equal(submits('tripo3d/h3.5/multiview-to-3d'), 1)
+  assert.equal(job.review.rows.length, 2)
+  assert.deepEqual(job.review.rows.filter((r) => !r.pass).map((r) => r.row), ['wheels_round'])
+  assert.equal(job.review.pics.length, 1)
+  assert.equal(JSON.parse(readFileSync(join(factory.runner.nodeDir(job, 'assemble'), 'out/car.json'), 'utf8')).lengthMm, 4600, 'programs get CAR_MM')
+  ok('a dropped-in file runs the rest; review carries 2 gate rows (1 failing, first) and the renders')
+
+  // Sent back unchanged: every step is reused and nothing is paid for again.
+  const before = fal.submits.length
+  factory.runner.retry(id, { by: 'test' })
+  job = await until(id, 'review')
+  assert.equal(fal.submits.length, before, 'a retry with nothing changed sends nothing')
+  assert.ok(job.snapshot.nodes.filter((n) => job.nodes[n.id].status === 'done').every((n) => job.nodes[n.id].reused), 'every step reused')
+  ok('a retry with nothing changed reuses every step and sends nothing')
+
+  // An edit to one step's settings reruns that step and the ones after it, and nothing else.
+  factory.editWorkflow('tiny', { node: 'mesh', change: { params: { textureQuality: 'detailed' } }, note: 'cheaper mesh', by: 'test' })
+  assert.equal(factory.editWorkflow('tiny', { node: 'mesh', change: { params: { textureQuality: 'detailed' } }, by: 'test' }).versions, 1, 'an edit that changes nothing makes no version')
+  factory.runner.retry(id, { latest: true, by: 'test' })
+  job = await until(id, 'review')
+  assert.equal(job.workflow.version, 1)
+  assert.equal(submits('tripo3d/h3.5/multiview-to-3d'), 2, 'the edited mesh step was sent again')
+  assert.equal(submits('fal-ai/nano-banana-pro/edit'), 1, 'the sheet before it was not')
+  assert.deepEqual(['sheet', 'edit'].map((n) => job.nodes[n].reused), [true, true])
+  assert.deepEqual(['mesh', 'fair', 'assemble', 'pack'].map((n) => job.nodes[n].reused), [false, false, false, false])
+  ok('an edit to the mesh step reruns it and the steps after it; the sheet and the dropped-in file are reused')
+
+  // Versions and forks: version 0 is the base; a fork follows its parent's later edits.
+  factory.forkWorkflow('tiny', { name: 'glass trial', by: 'test' })
+  factory.editWorkflow('tiny', { node: 'sheet', change: { prompt: 'A sheet, four views' }, by: 'test' })
+  assert.equal(resolveWorkflow('tiny-glass-trial', undefined, factory.store.readOverlay, BASES).nodes.find((n) => n.id === 'sheet').prompt, 'A sheet, four views', 'a fork follows its parent')
+  assert.equal(resolveWorkflow('tiny', 0, factory.store.readOverlay, BASES).nodes.find((n) => n.id === 'mesh').params.textureQuality, 'extreme', 'version 0 is the base')
+  factory.editWorkflow('tiny', { node: 'sheet', change: { prompt: 'A sheet of this car' }, by: 'test' })
+  assert.equal(factory.store.readOverlay('tiny').versions.at(-1).overrides.sheet, undefined, 'a change back to the base value leaves the overlay')
+  assert.throws(() => factory.editWorkflow('tiny', { node: 'fair', change: { program: 'x.mjs' } }), /not editable/)
+  ok('versions keep each edit, version 0 is the base, a fork follows its parent, and a program cannot be swapped by an edit')
+
+  // A failing stage stops the steps after it; a retry from it finishes the car.
+  process.env.FACTORY_TEST_FAIL = 'fair'
+  factory.runner.retry(id, { from: 'fair', by: 'test' })
+  job = await until(id, 'failed')
+  assert.equal(job.nodes.fair.status, 'failed')
+  assert.match(job.nodes.fair.error, /failing on purpose/)
+  assert.deepEqual(['assemble', 'pack'].map((n) => job.nodes[n].status), ['pending', 'pending'])
+  delete process.env.FACTORY_TEST_FAIL
+  factory.runner.retry(id, { from: 'fair', by: 'test' })
+  job = await until(id, 'review')
+  process.env.FACTORY_TEST_FAIL = 'assemble'
+  factory.runner.retry(id, { from: 'assemble', by: 'test' })
+  job = await until(id, 'failed')
+  assert.match(job.nodes.assemble.error, /^exited 1\nnode wheels failed \(exit 1\) after 5 ms\nTraceback[^\n]*\nKeyError: 'front'/, 'a failure inside the assembler leads with the failing stage and its log')
+  const asmDetail = factory.jobDetail(id).assembler
+  assert.deepEqual(asmDetail.filter((a) => a.failed).map((a) => a.name), ['wheels'], 'the assembler step marks which of its nodes failed')
+  assert.equal(new Set(asmDetail.map((a) => a.name)).size, asmDetail.length, 'assembler nodes are filtered to one route with no duplicate names')
+  assert.ok(asmDetail.some((a) => a.name === 'maskgate') && !asmDetail.some((a) => a.name === 'openings'), 'default assembler detail follows the uncut route')
+  delete process.env.FACTORY_TEST_FAIL
+  factory.runner.retry(id, { from: 'assemble', by: 'test' })
+  job = await until(id, 'review')
+  ok('a failing stage fails the job with its log tail and blocks only what reads it; inside the assembler it names the stage and its log; a retry finishes the car')
+
+  // fal ending a request with an error: a retry sends a new request instead of waiting on the dead one.
+  fal.failNext = true
+  const sheets = submits('fal-ai/nano-banana-pro/edit')
+  factory.runner.retry(id, { from: 'sheet', by: 'test' })
+  job = await until(id, 'failed')
+  assert.match(job.nodes.sheet.error, /ended FAILED/)
+  factory.runner.retry(id, { by: 'test' })
+  job = await until(id, ['waiting', 'review'])
+  assert.equal(submits('fal-ai/nano-banana-pro/edit'), sheets + 2, 'the failed request was sent again, once')
+  factory.runner.importStep(id, 'edit', factory.store.saveUpload(Buffer.concat([PNG, Buffer.from('edit')])).id, { by: 'test' })
+  await until(id, 'review')
+  ok('a request fal ended with FAILED is sent again on retry, not waited on')
+
+  // fal answered, but the file did not come down (its media host busy), or the result said 429: a retry waits on the
+  // same request and fetches the answer again. One request, paid once, in the spend.
+  const SHEET = 'fal-ai/nano-banana-pro/edit', dropEdit = () => factory.runner.importStep(id, 'edit', factory.store.saveUpload(Buffer.concat([PNG, Buffer.from(`edit${seq}`)])).id, { by: 'test' })
+  let n0 = submits(SHEET), spent0 = factory.runner.summary(job).cost
+  fal.media = true; fal.fileFail = 1
+  factory.runner.retry(id, { from: 'sheet', by: 'test' })
+  job = await until(id, 'failed')
+  assert.match(job.nodes.sheet.error, /fal file: HTTP 503/)
+  factory.runner.retry(id, { by: 'test' })
+  job = await until(id, ['waiting', 'review'])
+  fal.resultBusy = 1
+  factory.runner.retry(id, { from: 'sheet', by: 'test' })
+  job = await until(id, 'failed')
+  assert.match(job.nodes.sheet.error, /HTTP 429/)
+  factory.runner.retry(id, { by: 'test' })
+  job = await until(id, ['waiting', 'review'])
+  fal.media = false
+  assert.equal(submits(SHEET), n0 + 2, 'two takes, one request each')
+  assert.equal(factory.runner.summary(job).cost, Math.round((spent0 + 0.3) * 100) / 100, 'the spend counts both takes, each once')
+  dropEdit(); job = await until(id, 'review')
+  ok('an answer whose file or result did not come down is fetched again on retry, not paid for again; the spend counts every take once')
+
+  // fal took a request but its answer was lost: a plain retry does not resend it; a new take from that step does.
+  n0 = submits(SHEET)
+  fal.dropNext = true
+  factory.runner.retry(id, { from: 'sheet', by: 'test' })
+  job = await until(id, 'failed')
+  assert.match(job.nodes.sheet.error, /may have taken this request and may bill it\. Run again from here/)
+  factory.runner.retry(id, { by: 'test' })
+  job = await until(id, 'failed')
+  assert.equal(submits(SHEET), n0 + 1, 'a plain retry sent nothing')
+  factory.runner.retry(id, { from: 'sheet', by: 'test' })
+  job = await until(id, ['waiting', 'review'])
+  assert.equal(submits(SHEET), n0 + 2, 'the new take sent one request')
+  dropEdit(); job = await until(id, 'review')
+  ok('a request whose answer was lost while sending fails; only a new take from that step sends it again')
+
+  // Stop, then Retry at once: refused while the stopped step winds down; then the retry picks up the same request.
+  n0 = submits(SHEET)
+  fal.hold = true
+  factory.runner.retry(id, { from: 'sheet', by: 'test' })
+  for (let t = Date.now(); !factory.runner.job(id).nodes.sheet.remote?.requestId; await new Promise((r) => setTimeout(r, 20))) if (Date.now() - t > 5000) throw new Error('the sheet was never sent')
+  factory.runner.cancel(id, { by: 'test' })
+  assert.throws(() => factory.runner.retry(id, { by: 'test' }), /still stopping/)
+  for (let t = Date.now(); factory.runner.running().some((k) => k.startsWith(`${id}/`)); await new Promise((r) => setTimeout(r, 20))) if (Date.now() - t > 5000) throw new Error('the stop never finished')
+  fal.hold = false
+  factory.runner.retry(id, { by: 'test' })
+  job = await until(id, ['waiting', 'review'])
+  assert.equal(submits(SHEET), n0 + 1, 'the retry waited on the request the stopped take had sent')
+  dropEdit(); job = await until(id, 'review')
+  ok('a retry right after a stop is refused until the step has stopped, then picks up the request it had sent')
+
+  // The assembler keeps its folder on a retry, so it can skip its own fresh nodes.
+  writeFileSync(join(data, 'jobs', id, 'nodes', 'assemble', 'kept.txt'), 'x')
+  factory.runner.retry(id, { from: 'assemble', by: 'test' })
+  job = await until(id, 'review')
+  assert.ok(existsSync(join(data, 'jobs', id, 'nodes', 'assemble', 'kept.txt')), 'an incremental step keeps its folder')
+  ok('an incremental program step (the assembler) keeps its folder on a retry')
+
+  // A restart: a paid step with a request id waits on it; one cut off while sending fails and is not resent.
+  const job2 = factory.runner.createJob({ workflow: 'tiny', inputs: { photos: [photo] }, by: 'test' })
+  await until(job2.id, 'waiting')
+  factory.runner.importStep(job2.id, 'edit', factory.store.saveUpload(Buffer.concat([PNG, Buffer.from('edit')])).id, { by: 'test' })
+  await until(job2.id, 'review')
+  const doc = factory.store.readJob(job2.id)
+  Object.assign(doc.nodes.mesh, { status: 'running', lastKey: null, remote: { endpoint: 'tripo3d/h3.5/multiview-to-3d', key: doc.nodes.mesh.key, requestId: 'r-live', statusUrl: `${QUEUE}/q/requests/r-live/status`, responseUrl: `${QUEUE}/q/requests/r-live` } })
+  for (const n of ['fair', 'assemble', 'pack']) doc.nodes[n].status = 'pending'
+  rmSync(join(data, 'jobs', job2.id, 'nodes', 'mesh', 'raw.glb'))
+  doc.status = 'running'
+  factory.store.writeJob(doc)
+  const job3 = factory.runner.createJob({ workflow: 'tiny', inputs: { photos: [photo], name: 'cut off' }, by: 'test' })
+  await until(job3.id, 'waiting')
+  const doc3 = factory.store.readJob(job3.id)
+  Object.assign(doc3.nodes.sheet, { status: 'running', lastKey: null, remote: { endpoint: 'fal-ai/nano-banana-pro/edit', key: doc3.nodes.sheet.key, sending: new Date().toISOString() } })
+  doc3.nodes.edit.status = 'pending'
+  doc3.status = 'running'
+  factory.store.writeJob(doc3)
+  const sent = fal.submits.length
+  factory = createFactory(opts)
+  factory.runner.recover()
+  const back = await until(job2.id, 'review')
+  const cut = await until(job3.id, 'failed')
+  assert.equal(fal.submits.length, sent, 'nothing was sent again after the restart')
+  assert.match(cut.nodes.sheet.error, /while sending/)
+  assert.equal(back.nodes.mesh.reused, false, 'the mesh step took the answer to the request it had already sent')
+  assert.ok(fal.polls.includes('r-live'))
+  ok('after a restart a paid step waits on its saved request, and one cut off while sending fails without being resent')
+
+  // The podium: the pack goes where the workbench's ?husk= reads it, before Add.
+  // Before it sends anyone there it asks the engine server whether the podium can show the car.
+  const engine = { routes: true }
+  const fakeEngine = createServer((q, r) => {
+    const rel = decodeURIComponent(q.url.split('?')[0]).replace(/^\/workbench\/asset\//, '')
+    const file = join(data, 'wb', rel)
+    if (!engine.routes || !q.url.startsWith('/workbench/asset/')) { r.writeHead(404); return r.end('not here') }
+    if (!existsSync(file)) { r.writeHead(404); return r.end('asset not found') }
+    r.writeHead(200); r.end(readFileSync(file))
+  })
+  await new Promise((r) => fakeEngine.listen(0, '127.0.0.1', r))
+  factory.config.engine = `http://127.0.0.1:${fakeEngine.address().port}`
+  await assert.rejects(factory.runner.podium(id), /has no rove\.json/, 'no staged Rove to stand the pack in')
+  writeFileSync(join(data, 'wb', 'rove.json'), '{}')
+  engine.routes = false
+  await assert.rejects(factory.runner.podium(id), /runs without its workbench/, 'an engine server without --studio')
+  engine.routes = true
+  const pod = await factory.runner.podium(id)
+  assert.ok(existsSync(join(data, 'wb', 'husk', `${pod.name}.bin`)) && pod.url.includes(`stage=workbench`) && pod.url.endsWith(`husk=${pod.name}`))
+  await new Promise((r) => fakeEngine.close(r))
+  await assert.rejects(factory.runner.podium(id), /No engine server answers/, 'no engine server')
+  ok(`the podium copy is ${pod.name}.bin, opened with ?stage=workbench&husk=; no server, no workbench routes or no staged Rove each say so instead`)
+
+  // Add: the car goes to the garage and to the workbench's husk folder.
+  job = factory.runner.add(id, { by: 'test', carId: 'Acme Test' })
+  assert.equal(job.status, 'added')
+  for (const f of ['acme-test.bin', 'car.glb', 'car.json', 'car-meta.json', 'pics/car-side.png', 'badge.png']) assert.ok(existsSync(join(data, 'garage', 'acme-test', f)), `garage has ${f}`)
+  assert.ok(existsSync(join(data, 'wb', 'husk', 'acme-test.bin')), 'the workbench reads it with ?husk=acme-test')
+  assert.throws(() => factory.runner.retry(id), /added to the game/)
+  ok('Add puts the pack, the car, its renders and badge in the garage and the pack where ?husk= reads it')
+
+  // The HTTP API: the page by its origin, agents by the token, nobody else.
+  const token = 'test-token'
+  const server = createServer(createHttp(factory, { token, hosts: new Set() }))
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const port = server.address().port
+  const host = `127.0.0.1:${port}`
+  const hosts = new Set([host])
+  server.removeAllListeners('request')
+  server.on('request', createHttp(factory, { token, hosts }))
+  const base = `http://${host}`
+  const req = (path, init = {}) => fetch(base + path, init).then(async (r) => ({ status: r.status, body: await r.text() }))
+  assert.equal((await req('/api/status')).status, 200)
+  // fetch drops a Host header, so this one goes by node:http (a DNS-rebinding page arrives with its own host name).
+  const rebound = await new Promise((r, j) => request({ host: '127.0.0.1', port, path: '/api/status', headers: { Host: 'evil.example' } }, (res) => { res.resume(); r(res.statusCode) }).on('error', j).end())
+  assert.equal(rebound, 403, 'another host name')
+  assert.equal((await req('/api/jobs', { method: 'POST', body: '{}' })).status, 403, 'a change with neither the origin nor the token')
+  assert.equal((await req('/api/jobs', { method: 'POST', body: '{}', headers: { Origin: 'https://evil.example' } })).status, 403, 'a change from another origin')
+  assert.equal((await req('/api/status', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403, 'a read from another site')
+  assert.equal((await req('/api/jobs', { method: 'POST', body: '{"workflow":"tiny","inputs":{}}', headers: { Origin: base } })).status, 400, 'the page reaches the API and is told what is missing')
+  assert.equal((await req('/kit/fonts/..%2F..%2Fpackage.json')).status, 404, 'no path out of the kit')
+  assert.equal((await req(`/api/jobs/${id}/files/..%2F..%2Fdaemon.json`)).status, 404, 'no path out of a job')
+  assert.equal((await req(`/api/jobs/${id}/nodes/..%2F..%2F${job2.id}%2Fnodes%2Fmesh/log`)).status, 404, 'a step log is read only for a step of that job')
+  // The same intent twice (a form sent again after its answer was lost) gets the first job back, not a second car.
+  const ask = () => req('/api/jobs', { method: 'POST', body: JSON.stringify({ workflow: 'tiny', intent: 'test-intent-1', inputs: { photos: [photo] } }), headers: { Origin: base, 'Content-Type': 'application/json' } })
+  const [first, second] = [JSON.parse((await ask()).body), JSON.parse((await ask()).body)]
+  assert.equal(first.id, second.id, 'one job for one intent')
+  factory.runner.cancel(first.id, { by: 'test' })
+  assert.match((await req('/')).body, /Car Factory/)
+  ok('the API refuses other hosts, cross-site reads, and changes without the page\'s origin or the token; files stay in their folders; one intent makes one job')
+
+  // The MCP tools speak the same API with the token.
+  const daemon = { url: `${base}/`, token }
+  const list = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, {})
+  assert.ok(list.result.tools.some((t) => t.name === 'factory_car_create'))
+  const wf = await callTool('factory_workflow', { id: 'tiny' }, { data, daemon })
+  assert.equal(wf.nodes.find((n) => n.id === 'mesh').params.textureQuality, 'detailed')
+  const agentJob = await callTool('factory_job', { id }, { data, daemon })
+  assert.equal(agentJob.status, 'added')
+  assert.ok(agentJob.review.renders.every((p) => existsSync(p)), 'an agent gets paths it can open')
+  const bad = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'factory_job_retry', arguments: { id } } }, { data, daemon })
+  assert.equal(bad.result.isError, true)
+  ok('the MCP tools read the same jobs and workflows through the API, and report refusals as tool errors')
+  server.close()
+} finally {
+  delete process.env.FACTORY_TEST_FAIL
+  rmSync(data, { recursive: true, force: true })
+}
+console.log('factory: ok')

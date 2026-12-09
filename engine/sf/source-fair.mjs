@@ -393,8 +393,18 @@ export function thickenBoxes({ posed, normals, specs, midZ }) {
  * distance (#584): `MIN_PROTRUSION_RATIO` fails one under it (source-fair throws). Measured: pious blades 0.19, its
  * housings 0.67, rove 1.13, polygon 0.76, furia 0.68-0.91, adler 1.47; the patrol and steiner mirrors stay inside the
  * lower body's width, so they read null. Null for a side with nothing sticking out.
+ *
+ * Only a real protrusion is judged: one that reaches `MIN_PROTRUSION_REACH` cells (50 mm on a 4.5 m car) or more. Under it
+ * the body above the belt is a shoulder, a door bulge or a roof-rail lip standing a hair over the lower body's side, which
+ * is a thin sheet of height by construction (the patrol's door shoulder: reach 1.05, thickness 0.19, ratio 0.18, #1002),
+ * and no mirror is that small. Real housings measure 3.0 cells and up (pious blades 3.0, still caught). The report keeps
+ * the protrusion's `box` (x and y range, cells) so a failure says where it is.
  */
 export const MIN_PROTRUSION_RATIO = 0.35
+export const MIN_PROTRUSION_REACH = 2
+
+/** The sides of a `sideProtrusions` report that are blades: a real protrusion (reach of `MIN_PROTRUSION_REACH` cells or more) thinner than `MIN_PROTRUSION_RATIO`. */
+export const thinProtrusions = (protrusions) => Object.entries(protrusions).filter(([, p]) => p && p.reach >= MIN_PROTRUSION_REACH && p.ratio < MIN_PROTRUSION_RATIO)
 
 export function sideProtrusions(posed, size, { margin = 1 } = {}) {
   const n = posed.length / 3, H = size[1]
@@ -409,10 +419,12 @@ export function sideProtrusions(posed, size, { margin = 1 } = {}) {
   for (const [name, out] of [['near', (z) => lo - margin - z], ['far', (z) => z - hi - margin]]) {
     const cols = new Map()
     let reach = 0, vertices = 0
+    const box = [Infinity, -Infinity, Infinity, -Infinity]
     for (let i = 0; i < n; i++) {
       const y = posed[i * 3 + 1], d = out(posed[i * 3 + 2])
       if (y <= 0.45 * H || d <= 0) continue
       vertices++
+      const x = posed[i * 3]; box[0] = Math.min(box[0], x); box[1] = Math.max(box[1], x); box[2] = Math.min(box[2], y); box[3] = Math.max(box[3], y)
       reach = Math.max(reach, d + margin)
       const k = `${Math.floor(posed[i * 3])},${Math.floor(posed[i * 3 + 2])}`
       const c = cols.get(k) ?? [Infinity, -Infinity]
@@ -422,7 +434,7 @@ export function sideProtrusions(posed, size, { margin = 1 } = {}) {
     if (!vertices) continue
     const heights = [...cols.values()].map(([a, b]) => b - a).sort((a, b) => a - b)
     const thickness = heights[heights.length >> 1]
-    sides[name] = { reach: +reach.toFixed(2), thickness: +thickness.toFixed(2), ratio: +(thickness / reach).toFixed(3), vertices }
+    sides[name] = { reach: +reach.toFixed(2), thickness: +thickness.toFixed(2), ratio: +(thickness / reach).toFixed(3), vertices, box: box.map((v) => +v.toFixed(1)) }
   }
   return sides
 }
@@ -457,6 +469,10 @@ export function inpaintFaces(tex, uvs, indices, faces, ring) {
   return written
 }
 
+/** The posed frame a generated car with no registry entry is faired in (the CLI's defaults; the Car Factory's fair step, #1028). */
+export const sourcePose = ({ long, pad = 2, fitTall = 0, fitWide = 0, flipFront = false, symmetrize = true, bilateralIters = 5 }) =>
+  ({ long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos: 0.72 })
+
 /** Fairs and erases one GLB's body (its largest primitive). Returns the new GLB bytes and a report. */
 export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], fair = SOURCE_FAIR_DEFAULTS, log = () => {} }) {
   const { json, bin } = parseGlb(glbBytes)
@@ -481,7 +497,8 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   for (let i = 0; i + n * 3 <= glb.verts.length; i += 3) if (glb.verts[i] === local[0] && glb.verts[i + 1] === local[1] && glb.verts[i + 2] === local[2]) { first = i / 3; break }
   const posedAll = baked.posedVerts.subarray(first * 3, first * 3 + n * 3)
   const { M, residual } = fitAffine(local, posedAll)
-  log(`pose: stage one ${((performance.now() - t0) / 1000).toFixed(1)} s, affine residual ${residual.toExponential(2)} cells`)
+  const slivers = baked.metrics.droppedSlivers, pinches = baked.metrics.badEdges
+  log(`pose: stage one ${((performance.now() - t0) / 1000).toFixed(1)} s, affine residual ${residual.toExponential(2)} cells${slivers || pinches ? `, ${slivers} sliver faces dropped and ${pinches} pinched edges tolerated before the component pick` : ''}`)
   if (residual > 1e-3) throw new Error(`the posed frame is not an affine map of the GLB (residual ${residual} cells)`)
   const L = [M[0][0], M[0][1], M[0][2], M[1][0], M[1][1], M[1][2], M[2][0], M[2][1], M[2][2]], Li = inv3(L)
   const posed = new Float32Array(n * 3), normals = new Float32Array(n * 3)
@@ -510,6 +527,8 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   for (let i = 0; i < n; i++) if (luma[i] >= split) { active[i] = 1; paint++ }
   log(`paint: ${paint} of ${n} vertices (luminance split ${split})`)
   const report = { vertices: n, paintVertices: paint, lumaSplit: split, poseResidual: residual }
+  // Only when there is something to say, so a clean mesh keeps its report (and file) byte for byte.
+  if (slivers || pinches) Object.assign(report, { droppedSlivers: slivers, pinchedEdges: pinches })
   // Erase boxes before fairing, so the fit's normals are faired into the paint around them.
   const replace = new Map()
   const rings = vertexRings(indices, n)
@@ -543,8 +562,8 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   }
   // A blade where a housing should be: what sticks out of each side above the belt must stand thick enough.
   report.protrusions = sideProtrusions(posed, baked.size)
-  const blades = Object.entries(report.protrusions).filter(([, p]) => p && p.ratio < MIN_PROTRUSION_RATIO)
-  if (blades.length) throw new Error(`side protrusion too thin for a mirror housing (${blades.map(([side, p]) => `${side}: ${p.thickness} cells thick over ${p.reach} out, ratio ${p.ratio}`).join('; ')}; under ${MIN_PROTRUSION_RATIO}): thicken it (sourceFix.thicken)`)
+  const blades = thinProtrusions(report.protrusions)
+  if (blades.length) throw new Error(`side protrusion too thin for a mirror housing (${blades.map(([side, p]) => `${side}: ${p.thickness} cells thick over ${p.reach} out, ratio ${p.ratio}, x ${p.box[0]}..${p.box[1]} y ${p.box[2]}..${p.box[3]}`).join('; ')}; under ${MIN_PROTRUSION_RATIO}): thicken it (sourceFix.thicken)`)
   let faired = normals
   if (fair) {
     const t1 = performance.now()
@@ -596,7 +615,7 @@ async function main(argv) {
     thicken = hero.sourceFix.thicken ?? []
     fair = hero.sourceFix.fair === false ? null : { graph: { ...SOURCE_FAIR_DEFAULTS.graph, ...hero.sourceFix.fair?.graph }, ball: { ...SOURCE_FAIR_DEFAULTS.ball, ...hero.sourceFix.fair?.ball } }
   } else {
-    pose = { long: Number(flag('long', 184)), pad: Number(flag('pad', 2)), fitTall: Number(flag('fit-tall', 0)), fitWide: Number(flag('fit-wide', 0)), flipFront: argv.includes('--flip-front'), symmetrize: !argv.includes('--no-symmetrize'), bilateralIters: Number(flag('bilateral-iters', 5)), creaseCos: 0.72 }
+    pose = sourcePose({ long: Number(flag('long', 184)), pad: Number(flag('pad', 2)), fitTall: Number(flag('fit-tall', 0)), fitWide: Number(flag('fit-wide', 0)), flipFront: argv.includes('--flip-front'), symmetrize: !argv.includes('--no-symmetrize'), bilateralIters: Number(flag('bilateral-iters', 5)) })
   }
   argv.forEach((a, i) => { if (a === '--erase') erase.push(argv[i + 1].split(',').map((s, k) => (k === 6 ? s === 'mirror' : Number(s)))) })
   if (argv.includes('--no-fair')) fair = null

@@ -265,15 +265,308 @@ export function registerWhenStudio(ext: StudioExtension): void {
   ;(timer as unknown as { unref?: () => void }).unref?.()
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Always-on structural smoothness window (zero GPU clocks, zero per-frame allocations)
+//
+// Stalls, gaps, sync compiles, in-flight compiles and mover steps are counted at their one call site in every session.
+// Layout reads and storage writes have no call site of their own: they are counted by wrapping the browser's methods
+// (`installStructuralHooks`), which a normal player session never does. Until the hooks are in, those counters read
+// `null`, and a budget on them fails: a gate that reads 0 because nothing counts would pass forever.
+
+export interface StructuralPaceSnapshot {
+  windowMs: number
+  frames: number
+  stalls: number
+  worstGapMs: number
+  syncCompiles: number
+  syncCompilesAfterReady: number
+  peakInFlightPostBoot: number
+  /** Whether `installStructuralHooks` has wrapped every layout and storage method; the four fields below are `null` until then. */
+  hooked: boolean
+  layoutReads: number | null
+  storageWrites: number | null
+  moverStepsTotal: number
+  moverStepsPeak: number
+  moverStepMsPeak: number
+  /** Per-second rates over the window, counted from the later of the window's start and the hooks' install
+   *  (0 while that span is under 100 ms, `null` while not hooked). */
+  layoutReadsPerSec: number | null
+  storageWritesPerSec: number | null
+}
+
+export interface StructuralPaceBudgets {
+  maxSyncCompilesAfterReady?: number
+  maxInFlightPostBoot?: number
+  maxLayoutReadsPerSec?: number
+  maxStorageWritesPerSec?: number
+  maxMoverStepMs?: number
+  maxMoverStepsPeak?: number
+  maxWindowStalls?: number
+  maxWindowWorstGapMs?: number
+}
+
+export interface StructuralPaceVerdict {
+  ok: boolean
+  failures: string[]
+  snapshot: StructuralPaceSnapshot
+}
+
+const SW_START = 0
+const SW_WORST_GAP = 1
+const SW_MOVER_STEP_MS_PEAK = 2
+const SW_FRAMES = 3
+const SW_STALLS = 4
+const SW_SYNC = 5
+const SW_SYNC_AFTER = 6
+const SW_PEAK_INFLIGHT = 7
+const SW_LAYOUT_READS = 8
+const SW_STORAGE_WRITES = 9
+const SW_MOVER_STEPS_TOTAL = 10
+const SW_MOVER_STEPS_PEAK = 11
+
+const perfNow = (): number => (typeof performance !== 'undefined' ? performance.now() : 0)
+const round3 = (v: number): number => Math.round(v * 1000) / 1000
+
+/** All structural counters live in one typed array so hot-path updates never box HeapNumbers. */
+const structData = new Float64Array(12)
+structData[SW_START] = perfNow()
+
+/** Set once every layout and storage method is wrapped; outside `structData` so a window reset keeps it. */
+let structHooked = false
+/** When the hooks went in (performance.now() ms): rates count from the later of this and the window's start. */
+let structHookedAt = 0
+
+export function resetStructuralWindow(nowMs?: number): void {
+  const t = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : perfNow()
+  structData.fill(0)
+  structData[SW_START] = t
+}
+
+export function noteStructuralFrame(gapMs: number, stallMsThreshold = 100): void {
+  const g = Number.isFinite(gapMs) && gapMs > 0 ? gapMs : 0
+  structData[SW_FRAMES] += 1
+  if (g > structData[SW_WORST_GAP]) structData[SW_WORST_GAP] = g
+  const thresh = Number.isFinite(stallMsThreshold) && stallMsThreshold > 0 ? stallMsThreshold : 100
+  if (g >= thresh) structData[SW_STALLS] += 1
+}
+
+export function noteSyncCompile(afterReady: boolean): void {
+  structData[SW_SYNC] += 1
+  if (afterReady) structData[SW_SYNC_AFTER] += 1
+}
+
+export function notePeakInFlightPostBoot(n: number): void {
+  if (Number.isFinite(n) && n > structData[SW_PEAK_INFLIGHT]) structData[SW_PEAK_INFLIGHT] = n
+}
+
+/** Called by the wrappers `installStructuralHooks` puts on layout-reading DOM methods. */
+export function noteLayoutRead(n = 1): void {
+  if (Number.isFinite(n) && n > 0) structData[SW_LAYOUT_READS] += n
+}
+
+/** Called by the wrappers `installStructuralHooks` puts on `Storage.prototype`. */
+export function noteStorageWrite(n = 1): void {
+  if (Number.isFinite(n) && n > 0) structData[SW_STORAGE_WRITES] += n
+}
+
+export function noteMoverStep(steps: number, stepMs: number): void {
+  if (Number.isFinite(steps) && steps > 0) {
+    structData[SW_MOVER_STEPS_TOTAL] += steps
+    if (steps > structData[SW_MOVER_STEPS_PEAK]) structData[SW_MOVER_STEPS_PEAK] = steps
+  }
+  if (Number.isFinite(stepMs) && stepMs > structData[SW_MOVER_STEP_MS_PEAK]) {
+    structData[SW_MOVER_STEP_MS_PEAK] = stepMs
+  }
+}
+
+/** The globals `installStructuralHooks` patches; a Node test passes fakes of the same shape. */
+export interface StructuralHookScope {
+  Element?: { prototype: object }
+  HTMLElement?: { prototype: object }
+  Storage?: { prototype: object }
+  getComputedStyle?: (...args: never[]) => unknown
+}
+
+export interface StructuralHookResult {
+  /** Every target was wrapped (now or by an earlier call): the layout and storage counters are live. */
+  hooked: boolean
+  /** This call wrapped something that was not wrapped before. */
+  installed: boolean
+  /** Targets this scope lacks (none in a browser; all of them under bare Node). */
+  missing: string[]
+}
+
+const HOOK_MARK: unique symbol = Symbol('vw.structuralHook')
+type Marked = { [HOOK_MARK]?: true }
+const hookedScopes = new WeakSet<object>()
+
+/** The object on `proto`'s chain that owns `name`, or null. */
+function ownerOf(proto: object | undefined, name: string): object | null {
+  for (let o: object | null = proto ?? null; o; o = Object.getPrototypeOf(o) as object | null) {
+    if (Object.prototype.hasOwnProperty.call(o, name)) return o
+  }
+  return null
+}
+
+/** Wraps a method so it runs the original with the caller's `this` and arguments, then counts. `apply(this, arguments)`
+ *  rather than rest parameters: V8 passes `arguments` through without building an array. */
+function wrapMethod(owner: object, name: string, count: () => void): 'wrapped' | 'already' | 'missing' {
+  const desc = Object.getOwnPropertyDescriptor(owner, name)
+  const orig = desc?.value as (((...a: unknown[]) => unknown) & Marked) | undefined
+  if (typeof orig !== 'function') return 'missing'
+  if (orig[HOOK_MARK]) return 'already'
+  const wrapped = function (this: unknown): unknown {
+    const r = orig.apply(this, arguments as unknown as unknown[])
+    count()
+    return r
+  } as ((...a: unknown[]) => unknown) & Marked
+  wrapped[HOOK_MARK] = true
+  Object.defineProperty(owner, name, { ...desc, value: wrapped })
+  return 'wrapped'
+}
+
+/** Wraps an accessor's getter (keeping its setter) so reading it runs the original getter, then counts. */
+function wrapGetter(owner: object, name: string, count: () => void): 'wrapped' | 'already' | 'missing' {
+  const desc = Object.getOwnPropertyDescriptor(owner, name)
+  const get = desc?.get as ((() => unknown) & Marked) | undefined
+  if (typeof get !== 'function') return 'missing'
+  if (get[HOOK_MARK]) return 'already'
+  const wrapped = function (this: unknown): unknown {
+    const v = get.call(this)
+    count()
+    return v
+  } as (() => unknown) & Marked
+  wrapped[HOOK_MARK] = true
+  Object.defineProperty(owner, name, { ...desc, get: wrapped })
+  return 'wrapped'
+}
+
+const countLayout = (): void => { structData[SW_LAYOUT_READS] += 1 }
+const countStorage = (): void => { structData[SW_STORAGE_WRITES] += 1 }
+
+/**
+ * Counts layout reads (`getBoundingClientRect`, `getComputedStyle`, `offsetWidth`/`offsetHeight`,
+ * `clientWidth`/`clientHeight`) and storage writes (`Storage` `setItem`/`removeItem`) from now on, by wrapping each so
+ * it runs the original and then counts. Off in a player's session: on with `?pace=1`, `engine.pace.hook()`, the
+ * Studio's `pace` `hook` tool, or the first `game_assert` that sets a layout or storage budget. Idempotent: a target
+ * already wrapped is left alone. Everything that reads layout counts once hooked, the Studio's own reads included.
+ */
+export function installStructuralHooks(scope: StructuralHookScope = globalThis as unknown as StructuralHookScope): StructuralHookResult {
+  if (hookedScopes.has(scope)) return { hooked: structHooked, installed: false, missing: [] }
+  const missing: string[] = []
+  let installed = false
+  const tally = (what: string, r: 'wrapped' | 'already' | 'missing'): void => {
+    if (r === 'missing') missing.push(what)
+    else if (r === 'wrapped') installed = true
+  }
+  const elementProto = scope.HTMLElement?.prototype ?? scope.Element?.prototype
+  const rectOwner = ownerOf(scope.Element?.prototype, 'getBoundingClientRect')
+  tally('Element.getBoundingClientRect', rectOwner ? wrapMethod(rectOwner, 'getBoundingClientRect', countLayout) : 'missing')
+  tally('getComputedStyle', typeof scope.getComputedStyle === 'function' ? wrapMethod(ownerOf(scope, 'getComputedStyle') ?? scope, 'getComputedStyle', countLayout) : 'missing')
+  for (const name of ['offsetWidth', 'offsetHeight', 'clientWidth', 'clientHeight']) {
+    const owner = ownerOf(elementProto, name)
+    tally(name, owner ? wrapGetter(owner, name, countLayout) : 'missing')
+  }
+  for (const name of ['setItem', 'removeItem']) {
+    const owner = ownerOf(scope.Storage?.prototype, name)
+    tally(`Storage.${name}`, owner ? wrapMethod(owner, name, countStorage) : 'missing')
+  }
+  if (missing.length === 0) {
+    hookedScopes.add(scope)
+    if (!structHooked) {
+      structHooked = true
+      structHookedAt = perfNow()
+    }
+  }
+  return { hooked: structHooked, installed, missing }
+}
+
+export function structuralSnapshot(nowMs?: number): StructuralPaceSnapshot {
+  const t = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : perfNow()
+  const windowMs = Math.max(0, t - structData[SW_START])
+  const countedMs = Math.max(0, t - Math.max(structData[SW_START], structHookedAt))
+  const rate = (n: number): number => (countedMs >= 100 ? round3((n * 1000) / countedMs) : 0)
+  const layoutReads = structHooked ? structData[SW_LAYOUT_READS] : null
+  const storageWrites = structHooked ? structData[SW_STORAGE_WRITES] : null
+  return {
+    windowMs: round3(windowMs),
+    frames: structData[SW_FRAMES],
+    stalls: structData[SW_STALLS],
+    worstGapMs: round3(structData[SW_WORST_GAP]),
+    syncCompiles: structData[SW_SYNC],
+    syncCompilesAfterReady: structData[SW_SYNC_AFTER],
+    peakInFlightPostBoot: structData[SW_PEAK_INFLIGHT],
+    hooked: structHooked,
+    layoutReads,
+    storageWrites,
+    moverStepsTotal: structData[SW_MOVER_STEPS_TOTAL],
+    moverStepsPeak: structData[SW_MOVER_STEPS_PEAK],
+    moverStepMsPeak: round3(structData[SW_MOVER_STEP_MS_PEAK]),
+    layoutReadsPerSec: layoutReads === null ? null : rate(layoutReads),
+    storageWritesPerSec: storageWrites === null ? null : rate(storageWrites),
+  }
+}
+
+export function analyseStructuralPace(snap: StructuralPaceSnapshot, budgets: StructuralPaceBudgets = {}): StructuralPaceVerdict {
+  const failures: string[] = []
+  if (typeof budgets.maxSyncCompilesAfterReady === 'number' && snap.syncCompilesAfterReady > budgets.maxSyncCompilesAfterReady) {
+    failures.push(`syncCompilesAfterReady ${snap.syncCompilesAfterReady} exceeded ${budgets.maxSyncCompilesAfterReady}`)
+  }
+  if (typeof budgets.maxInFlightPostBoot === 'number' && snap.peakInFlightPostBoot > budgets.maxInFlightPostBoot) {
+    failures.push(`peakInFlightPostBoot ${snap.peakInFlightPostBoot} exceeded ${budgets.maxInFlightPostBoot}`)
+  }
+  // A layout or storage budget on a window that was not counting fails: its counter is null, not 0.
+  const rateBudget = (field: 'layoutReadsPerSec' | 'storageWritesPerSec', budget: number | undefined): void => {
+    if (typeof budget !== 'number') return
+    const v = snap[field]
+    if (v === null || v === undefined) {
+      failures.push(`${field} not counted: layout/storage hooks not installed. Call engine.pace.hook() (or open the page with ?pace=1), then reset the window and measure again`)
+    } else if (v > budget) {
+      failures.push(`${field} ${v} exceeded ${budget}`)
+    }
+  }
+  rateBudget('layoutReadsPerSec', budgets.maxLayoutReadsPerSec)
+  rateBudget('storageWritesPerSec', budgets.maxStorageWritesPerSec)
+  if (typeof budgets.maxMoverStepMs === 'number' && snap.moverStepMsPeak > budgets.maxMoverStepMs) {
+    failures.push(`moverStepMsPeak ${snap.moverStepMsPeak} exceeded ${budgets.maxMoverStepMs}`)
+  }
+  if (typeof budgets.maxMoverStepsPeak === 'number' && snap.moverStepsPeak > budgets.maxMoverStepsPeak) {
+    failures.push(`moverStepsPeak ${snap.moverStepsPeak} exceeded ${budgets.maxMoverStepsPeak}`)
+  }
+  if (typeof budgets.maxWindowStalls === 'number' && snap.stalls > budgets.maxWindowStalls) {
+    failures.push(`window stalls ${snap.stalls} exceeded ${budgets.maxWindowStalls}`)
+  }
+  if (typeof budgets.maxWindowWorstGapMs === 'number' && snap.worstGapMs > budgets.maxWindowWorstGapMs) {
+    failures.push(`window worstGapMs ${snap.worstGapMs} exceeded ${budgets.maxWindowWorstGapMs}`)
+  }
+  return { ok: failures.length === 0, failures, snapshot: snap }
+}
+
 /** The Studio extension: tools agents (MCP `game_ext_pace_*`) and scripts/frame-pace.mjs read the ring through. */
 export function paceExtension(): StudioExtension {
   return {
     id: 'pace',
     title: 'Frame pace',
     gameTools: [
-      { name: 'status', access: 'observe', description: 'Frame-pace probe (?pace=1): whether it records, frames held, GPU timing (untimed: which passes ran, no durations) and the measured display rate.', schema: { type: 'object', properties: {} }, run: () => paceStatus() },
+      { name: 'status', access: 'observe', description: 'Frame-pace probe (?pace=1) and always-on structural smoothness window: whether it records, frames held, GPU timing (untimed: which passes ran, no durations), measured display rate, and structural counters.', schema: { type: 'object', properties: {} }, run: () => paceStatus() },
       { name: 'dump', access: 'observe', description: 'The frame-pace ring (up to 3,600 frames, oldest first) as columns: presentDtMs, targetMs, simSteps, CPU buckets, GPU buckets with status (which passes ran), events, eye in SF metres. scripts/frame-pace.mjs --dump reads it.', schema: { type: 'object', properties: { last: { type: 'number', description: 'Only the newest N frames.' } } }, run: (_ctx, args) => paceDump(typeof args.last === 'number' ? args.last : undefined) },
-      { name: 'reset', access: 'act', description: 'Empties the frame-pace ring so a measurement starts now.', schema: { type: 'object', properties: {} }, run: () => { paceReset(); return paceStatus() } },
+      { name: 'reset', access: 'act', description: 'Empties the frame-pace ring and resets the structural smoothness window so a measurement starts now.', schema: { type: 'object', properties: {} }, run: () => { paceReset(); return paceStatus() } },
+      { name: 'structural', access: 'observe', description: 'Read the always-on structural smoothness window counters (stalls, worstGapMs, syncCompiles, moverSteps; layoutReads and storageWrites, which are null until the hook tool or ?pace=1 installs their hooks).', schema: { type: 'object', properties: {} }, run: () => structuralSnapshot() },
+      { name: 'hook', access: 'act', description: 'Start counting layout reads and storage writes by wrapping the DOM and Storage methods (idempotent). Reset the window afterwards so the rates cover only counted time.', schema: { type: 'object', properties: {} }, run: () => ({ ...installStructuralHooks(), structural: structuralSnapshot() }) },
+      { name: 'resetWindow', access: 'act', description: 'Reset the always-on structural smoothness window counters without touching the ?pace=1 ring.', schema: { type: 'object', properties: {} }, run: () => { resetStructuralWindow(); return structuralSnapshot() } },
+    ],
+    collectors: [
+      {
+        kind: 'game-pace',
+        label: 'Frame Guard & Shaders',
+        collect(ctx) {
+          const eng = ctx.engine as unknown as { shaders?: unknown }
+          return {
+            structural: structuralSnapshot(),
+            shaders: eng.shaders ?? null,
+          }
+        },
+      },
     ],
   }
 }
@@ -286,6 +579,7 @@ export function paceStatus() {
     gpuTiming: !on ? 'off' : clocked ? 'clock' : 'untimed',
     ...stats,
     startedAt,
+    structural: structuralSnapshot(),
   }
 }
 
@@ -294,14 +588,16 @@ export function paceReset(): void {
   if (ring) clearPaceRing(ring)
   clocks[0] = NaN; clocks[1] = NaN; row = -1; pendingEvents = 0; ran = 0
   stats.framesRecorded = 0; stats.clockFrames = 0; stats.clockLate = 0; stats.gpuTickNs = 0
+  resetStructuralWindow()
 }
 
 /** The probe's entry points; main.ts calls each once a frame at its one place. */
 export const paceProbe = {
-  /** Turns the probe on when asked (`?pace=1`), allocating the ring. */
+  /** Turns the probe on when asked (`?pace=1`), allocating the ring and counting layout reads and storage writes. */
   start(opts: PaceStart): void {
     if (!opts.on || on) return
     on = true
+    installStructuralHooks()
     startedAt = new Date().toISOString()
     ring = createPaceRing(opts.frames && opts.frames > 0 ? Math.min(Math.floor(opts.frames), PACE_FRAMES_MAX) : PACE_FRAMES)
     const rate = opts.rate
@@ -364,6 +660,17 @@ export const paceProbe = {
     stats.framesRecorded++
     clocks[1] = performance.now()
   },
+
+  resetStructuralWindow,
+  noteStructuralFrame,
+  noteSyncCompile,
+  notePeakInFlightPostBoot,
+  noteLayoutRead,
+  noteStorageWrite,
+  noteMoverStep,
+  installStructuralHooks,
+  structuralSnapshot,
+  analyseStructuralPace,
 }
 
 // ---------------------------------------------------------------------------------------------------------------

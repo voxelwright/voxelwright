@@ -1,4 +1,5 @@
 // Black-box gameplay flight recorder, passive anomaly watchers, F8 / /bug feedback UI, and scenario harness wiring (#64, #255).
+import { behind } from './behind-loader.ts'
 import type { Gpu } from '../../probe/gpu.ts'
 import type { Report } from '../../probe/tell.ts'
 import { ON as BAY_ON, tally, where } from '../bay.ts'
@@ -21,7 +22,7 @@ import type { Me } from '../person.ts'
 import type { Piece } from '../pieces.ts'
 import type { Puffs } from '../puffs.ts'
 import type { Pose } from '../realms.ts'
-import type { Recorder, WorkerFailureInfo } from '../recorder.ts'
+import type { GovernorFacts, Recorder, ResolutionFacts, WorkerFailureInfo } from '../recorder.ts'
 import type { ScenarioEngine, ScenariosApi, ScenarioState } from '../scenarios.ts'
 import type { shots as shotsFn } from '../shots.ts'
 import type { SocialController } from '../social.ts'
@@ -33,6 +34,18 @@ import type { World } from '../world.ts'
 import type { Core } from './types.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
+
+/**
+ * What the recorder reads of the pacing and graphics on `globalThis.engine` (tier2.ts `engine.perf`, tools-api.ts
+ * `engine.governor`, graphics-settings.ts `engine.graphics.resolution`): `perf.rate` is a plain getter, read every
+ * frame; the other two build an object on each read, so the recorder reads them only when it reports.
+ */
+interface EnginePacingFacts {
+  perf?: { readonly rate?: number }
+  governor?: GovernorFacts
+  graphics?: { readonly resolution?: ResolutionFacts }
+}
+const enginePacing = (): EnginePacingFacts | undefined => (globalThis as unknown as { engine?: EnginePacingFacts }).engine
 
 export interface TelemetryLosses {
   movers: number
@@ -177,10 +190,13 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       perf: () => {
         const p = deps.getFrameState()
         const mapSys = deps.getMapSys()
+        // 0 is every refresh: no target is given, and the recorder judges against 60.
+        const rate = enginePacing()?.perf?.rate
         return {
           frameMs: p.frameMs,
           gpuMs: p.gpuMs,
           cpuMs: p.cpuMs,
+          targetFps: typeof rate === 'number' && rate > 0 ? rate : undefined,
           workCpuMs: p.workCpuMs,
           presentWaitMs: p.presentWaitMs,
           scale: p.scale,
@@ -201,6 +217,8 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
         graphics: deps.getActiveTier(),
         hud: (globalThis as unknown as { engine?: { playHud?: { mode: string | null } } }).engine?.playHud?.mode ?? null,
       }),
+      governor: () => enginePacing()?.governor ?? null,
+      resolution: () => enginePacing()?.graphics?.resolution ?? null,
       clock: () => folkClock.now(),
       groundAt: (x, z) => core.ground_at(x, z),
       tunnelY: (x, z) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000,
@@ -271,7 +289,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
   if (!LOCAL || query.get('telemetry') === '1') {
     ready = ensureTelemetry()
   } else {
-    if (!globalThis.VW_LANDING) void afterDissolve.then(() => { void ensureTelemetry() })
+    if (!globalThis.VW_LANDING) void behind('telemetry', afterDissolve.then(() => ensureTelemetry()))
     ready = Promise.resolve()
   }
 
