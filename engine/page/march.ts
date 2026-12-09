@@ -39,7 +39,7 @@ import type { PortalJunction } from './portal.ts'
 import type { CameraDescriptor } from './screens.ts'
 import type { BufferFrame } from './buffer-qa.ts'
 import { palette } from './palette.ts'
-import { DEFAULT_SKY_EXPOSURE, getSkyControls } from './style.ts'
+import { DEFAULT_SKY_EXPOSURE, STYLE_C, getSkyControls } from './style.ts'
 
 /**
  * A number an address asks for (#81: the measuring knobs, `?workers=`, `?pool=`, `?farfaces=` and the like), kept
@@ -564,7 +564,16 @@ fn air(col: vec3f, rd: vec3f, dist: f32) -> vec3f { return mix(col, hazeColour(r
  * Energy-Conserving GGX Metallic/Roughness PBR lighting model (#165), shared by the world, bodies, people, and far model.
  * Keeps the exact 8-argument `shade(...)` signature (metallic = 0) and exposes `shadePbr(..., metallic)` for metallic materials.
  */
+// Style C night lift (#1117): ambient added after the GI mix, at full night only (the same weight as colours(): 1 at day 0,
+// 0 from day 0.35). Where GI is on, the ambient is max(GI, floor), so the sky fill alone left the road between the lamps near
+// black. It falls off as the paint gets lighter (NIGHT_LIFT_FALLOFF x albedo luminance): an even lift that made the dark road
+// readable turned white walls to daylight. A surface that never sets nightAlbedo (the street's mesh car) takes the whole lift.
+// Without ?style=c the shader text is unchanged.
+const NIGHT_LIFT = [0.40, 0.40, 0.55] as const
+const NIGHT_LIFT_FALLOFF = 8
 const lightWgsl = (useF16: boolean) => /* wgsl */ `
+${STYLE_C ? `var<private> nightAlbedo: f32 = 0.0;
+fn nightLift() -> vec3f { let t = clamp(1.0 - g.day / 0.35, 0.0, 1.0); return vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')}) * (t * t / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo)); }` : ''}
 const ROOM_LIGHT = 1.6;
 // The light of the night sky and the town's glow on a face (#255), the one rule for both precisions. The bodies, the
 // people and the far model are shaded in f32 and the world in f16 where the GPU has it: when the f32 copy was 13 times
@@ -608,9 +617,10 @@ fn ambientLight(n: vec3f, ndv: f32, sun: vec3f, direct: f32) -> AmbientLight {
   let outAmb = (skylight + bounce) * skyLit;
   let baseAmb = outAmb + room + nightFill(ndv);
   let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, max(nightFill(ndv), vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
-  return AmbientLight(outAmb, ambIrrad);
+  return AmbientLight(outAmb, ambIrrad${STYLE_C ? ' + nightLift()' : ''});
 }
 fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {
+  ${STYLE_C ? 'nightAlbedo = dot(max(albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));' : ''}
   let r = clamp(rough, 0.045, 1.0);
   let a = r * r;
   let a2 = a * a;
@@ -662,7 +672,7 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let baseAmb = outAmb + room + vec3<f16>(nightFill(ndv));
   let giRgbH = vec3<f16>(min(max(giOverride.rgb, vec3f(0.0)), vec3f(60000.0)));
   let giFloor = vec3<f16>(max(nightFill(ndv), vec3f(GI_FLOOR)));
-  let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, giFloor), f16(giOverride.a)), giOverride.a > 0.001);
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, giFloor), f16(giOverride.a)), giOverride.a > 0.001)${STYLE_C ? ' + vec3<f16>(nightLift())' : ''};
   let giOpen = giOpenness(vec3f(outAmb), ndv);
   let fEnv = f0 + (max(vec3<f16>(f16(1.0 - r)), f0) - f0) * f16(omNdv5);
   let kDEnv = (vec3<f16>(1.0h) - fEnv * f16(mix(1.0 - r, 1.0, metallic))) * (1.0h - met);

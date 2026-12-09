@@ -144,6 +144,8 @@ export const ANCHORS = [
     hour: 22.0,
     weather: { sky: 'clear', fog: 0, rain: 0 },
     car: { model: 'patrol', x: 52251.7, z: 66740.0, yawDeg: -35.0, coat: 180 << 8 },
+    // Named night patches (#1117), judged by `style-c-sky.mjs --night`: road between the lamps, the shadowed teal wall, the car's shadowed side, and the lamp pool on the crossing.
+    night: { road: [0.240, 0.840, 0.440, 0.940], facade: [0.012, 0.540, 0.120, 0.630], flank: [0.452, 0.525, 0.480, 0.565], pool: [0.360, 0.515, 0.420, 0.545] },
     patches: {
       skyZenith: [0.47, 0.02, 0.56, 0.16],
       horizonBand: [0.46, 0.22, 0.55, 0.34],
@@ -165,6 +167,8 @@ export const ANCHORS = [
     hour: 22.0,
     weather: { sky: 'rain', fog: 0.12, rain: 1.0 },
     car: { model: 'patrol', x: 52825.1, z: 67275.1, yawDeg: -160.0 },
+    // Named night patches (#1117), judged by `style-c-sky.mjs --night`: wet road between the lamps, a shadowed red wall (windows sit above its median), the car's dark side. No clean lamp pool on wet road, so no `pool`.
+    night: { road: [0.360, 0.690, 0.420, 0.730], facade: [0.562, 0.100, 0.572, 0.220], flank: [0.515, 0.600, 0.545, 0.640] },
     patches: {
       skyZenith: [0.47, 0.02, 0.52, 0.16],
       horizonBand: [0.47, 0.22, 0.52, 0.34],
