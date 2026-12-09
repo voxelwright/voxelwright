@@ -21,7 +21,7 @@ import type {
 } from '../hero-mesh.ts'
 import type { HeroPosed } from '../hero-vehicle.ts'
 import type { InteriorSystem } from '../interiors.ts'
-import { MIRRORS, SHADOWS, type Marcher, type OverlayTemporal, type View } from '../march.ts'
+import { MIRRORS, MOON_DIRECT_SHARE, SHADOWS, type Marcher, type OverlayTemporal, type View } from '../march.ts'
 import type { Neighborhood } from '../neighborhood.ts'
 import type { SourceDisplayInput, SourceDisplayPass } from '../oracle-glb.ts'
 import { PACE_GPU_PIECES_HERO, paceRan } from '../pace-probe.ts'
@@ -1472,9 +1472,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         const daySunR = ((3.4 + 1.55 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.84 * fogLvl) * sunMul
         const daySunG = ((3.4 - 0.55 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.88 * fogLvl) * sunMul
         const daySunB = ((3.4 - 1.85 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.95 * fogLvl) * sunMul
-        const nightSunR = 0.055 * march.moon.light
-        const nightSunG = 0.075 * march.moon.light
-        const nightSunB = 0.13 * march.moon.light
+        const nightSunR = 0.055 * MOON_DIRECT_SHARE * march.moon.light
+        const nightSunG = 0.075 * MOON_DIRECT_SHARE * march.moon.light
+        const nightSunB = 0.13 * MOON_DIRECT_SHARE * march.moon.light
         fSunColScratch[0] = nightSunR + (daySunR - nightSunR) * fogDayBlend
         fSunColScratch[1] = nightSunG + (daySunG - nightSunG) * fogDayBlend
         fSunColScratch[2] = nightSunB + (daySunB - nightSunB) * fogDayBlend
