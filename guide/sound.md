@@ -234,7 +234,7 @@ The place's music is off unless the page has `?music=1` (the car radio below is 
 
 Three things change while you drive.
 
-**The cabin.** In the driver's seat (V), `world.ts` sets the muffle low-pass to 3,400 Hz instead of 20,000 and the cover to 0.45, so rain, wind and surf play at 55%. Wind is cut by a further 40%. The muffle applies to the synthesized mix, including the FM stations.
+**The cabin.** In the driver's seat (V in landscape, unless the page is opened with `?seat=0`; see [cameras](/gameplay#cameras)), `world.ts` sets the muffle low-pass to 3,400 Hz instead of 20,000 and the cover to 0.45, so rain, wind and surf play at 55%. Wind is cut by a further 40%. The muffle applies to the synthesized mix, including the FM stations.
 
 **The radio.** `radio.ts` works everywhere — on the main landing page, on foot, and while driving — and plays built-in and custom FM stations in turn on N (`STATIONS`): Radio Off, Bay Drive FM (synthwave, 116 BPM, Dorian), Twin Peaks Chill (Rhodes lo-fi, 86 BPM, Lydian, swung) and Fillmore Funk (funk bass and brass stabs, 108 BPM, Mixolydian). Each is a mood in `RADIO_MOODS`, composed by the same rules and search as the place's music. They are kept out of `MOODS`, which realm rules and the benchmark read, and `resolve()` finds both. The radio has a conductor of its own that plays pieces with no rest between them. A change of station plays a dial click and, on a station, a burst of static, then cuts to the new mood (`cut()` in `conductor.ts`). While a station plays, the place's music is paused.
 
