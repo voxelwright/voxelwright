@@ -357,6 +357,19 @@ for (let i = 1; i <= 20; i++) {
 sceneWorld.voice.flush()
 check(noteCount() >= 1, 'footstep stride accumulates across unchanged 120 Hz sub-frames when grounded and walking')
 
+// Pending multi-frame movement interval (7 frames @ 120 Hz -> 0.175 m displacement) must use elapsed sample dt
+postedWorklet.length = 0
+footStub = { grounded: true, at: [20, 600, 0], walking: true }
+sceneWorld.frame([20, 600, 0], 0, 0.008)
+for (let step = 1; step <= 10; step++) {
+  const x = 20 + step * 1.75 // 0.175 m every 7 frames (~3.1 m/s)
+  for (let f = 0; f < 6; f++) sceneWorld.frame([20 + (step - 1) * 1.75, 600, 0], 0, 0.008)
+  footStub = { grounded: true, at: [x, 600, 0], walking: true }
+  sceneWorld.frame([x, 600, 0], 0, 0.008)
+}
+sceneWorld.voice.flush()
+check(noteCount() >= 1, 'footstep stride triggers cleanly when movement updates span multiple 120 Hz render frames')
+
 // Flying noclip near ground must stay silent
 footStub = null
 postedWorklet.length = 0
@@ -438,14 +451,26 @@ v.setVolume({ master: 1, sfx: 0.25, muted: false })
 check(Math.abs(lastSetFromWorklet(SET.head) - 0.25) < 1e-4, 'SFX slider drives SET.head live for active head-bus effects (0.25)')
 v.setVolume({ sfx: 1 })
 
-// Pending external radio start while tab is hidden is held and resumes cleanly on foreground
+// Pending external radio start while tab is hidden stays silent until foreground, and pauses via controls stay paused
+radioHeightened.playing = false
 docHidden = true
+docEmitter.dispatch('visibilitychange')
 const selOk = await ears.radio.selectPlaylist({ id: 'yt-1', provider: 'youtube', name: 'Bay', uri: 'https://youtu.be/dQw4w9WgXcQ', accent: '#ff0000' }, { playSfx: false, showUi: false })
+check(!selOk && !radioHeightened.playing, 'external radio selected while tab hidden stays silent before foreground')
 const resumesBeforeFg = radioHeightened.resumes
 docHidden = false
 docEmitter.dispatch('visibilitychange')
 await new Promise((r) => setTimeout(r, 10))
-check(!selOk && radioHeightened.resumes > resumesBeforeFg, 'external radio selected while tab hidden stays silent and resumes on foreground')
+check(radioHeightened.resumes > resumesBeforeFg && radioHeightened.playing, 'external radio selected while tab hidden resumes playback on foreground')
+// Iframe pause without UI togglePause leaves pausedByUser=false and playing=false; tab blur/foreground must keep it paused
+radioHeightened.playing = false
+const resumesBeforeBlurPause = radioHeightened.resumes
+docHidden = true
+docEmitter.dispatch('visibilitychange')
+docHidden = false
+docEmitter.dispatch('visibilitychange')
+await new Promise((r) => setTimeout(r, 10))
+check(radioHeightened.resumes === resumesBeforeBlurPause && !radioHeightened.playing, 'external radio paused via player controls stays paused across tab blur/foreground')
 
 console.log('5. UI / Phone apps & full action category DSP coverage')
 const garageSrc = readFileSync(resolve(dir, '../page/garage.ts'), 'utf8')

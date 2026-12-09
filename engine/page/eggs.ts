@@ -803,7 +803,7 @@ export function eggs(page: EggsPage) {
   muteKey.addEventListener('click', () => {
     const yt = running?.youtube
     if (yt) {
-      const nextLocal = !(running!.localMuted ?? false)
+      const nextLocal = running!.blocked ? false : !(running!.localMuted ?? false)
       running!.localMuted = nextLocal
       running!.blocked = false
       syncEggMediaVolume()
@@ -813,7 +813,7 @@ export function eggs(page: EggsPage) {
     }
     if (!running?.media) return
     const m = running.media
-    const nextLocal = !(running.localMuted ?? false)
+    const nextLocal = running.blocked ? false : !(running.localMuted ?? false)
     running.localMuted = nextLocal
     running.blocked = false
     syncEggMediaVolume(m)

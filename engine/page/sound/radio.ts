@@ -277,6 +277,7 @@ export function createRadio(
   let activePlaylist: PlaylistItem | null = null
   let pausedByUser = false
   let pausedByHide = false
+  let pendingExternalStart = false
   let explicitlyOff = initialStation === 0
   let pendingAutoStart = false
   let autoStartDelay = 0
@@ -766,6 +767,7 @@ export function createRadio(
   }
 
   const pauseAllExternal = (except?: ExternalProviderId) => {
+    pendingExternalStart = false
     for (const id of ['youtube', 'spotify', 'apple'] as const) {
       if (id === except) continue
       const p = providerMap[id]
@@ -898,7 +900,13 @@ export function createRadio(
       return false
     }
     const saved = savedPositions.get(sourceKey(playlist.provider, playlist.id))
-    const ok = await provider.playPlaylist(playlist, saved)
+    pendingExternalStart = true
+    let ok = false
+    try {
+      ok = await provider.playPlaylist(playlist, saved)
+    } finally {
+      if (activePlaylist === playlist) pendingExternalStart = false
+    }
     if (activeProvider !== playlist.provider || activePlaylist !== playlist || pausedByUser || pausedByHide) return false
     if (!ok) {
       // Failed to stream (e.g. disconnected or Dev Mode restriction): release ambient music if nothing plays.
@@ -1271,7 +1279,7 @@ export function createRadio(
     saveOnLeave()
     if (activeProvider !== 'fm') {
       const p = providerMap[activeProvider]
-      if ((p.snapshot().playing || activePlaylist !== null) && !pausedByUser) {
+      if ((p.snapshot().playing || pendingExternalStart) && !pausedByUser) {
         pausedByHide = true
         void p.pause()
       }

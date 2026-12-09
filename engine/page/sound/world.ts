@@ -120,7 +120,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   type SirenInfo = { at: readonly [number, number, number]; intensity: number; yelp: boolean }
   const sirenSlots: Record<'player' | 'police' | 'street', SirenInfo | null> = { player: null, police: null, street: null }
   const eye = [0, 0, 0] as [number, number, number]
-  let yaw = 0, last = [0, 0, 0], walked = 0, footStallSec = 0, foot = 0, wasGrounded = false, wasUnder = false, lastSplashAt = -10, firstStep = true, shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
+  let yaw = 0, last = [0, 0, 0], walked = 0, footStallSec = 0, footSampleDt = 0, foot = 0, wasGrounded = false, wasUnder = false, lastSplashAt = -10, firstStep = true, shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
   const lastFoot = [NaN, NaN, NaN]
   let roomState: RoomAcoustics | null = null, roomLooked = -9, roomDirty = true, roomYaw = NaN
   const roomEye = [NaN, NaN, NaN]
@@ -773,15 +773,25 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         if (!footInfo || under || scene.riding?.()) {
           walked = 0
           footStallSec = 0
+          footSampleDt = 0
           wasGrounded = false
           lastFoot[0] = NaN
         } else {
           const fp = footInfo.at
           const hasPrevFoot = !!fp && Number.isFinite(lastFoot[0])
+          const sampleInterval = Math.max(footSampleDt + dt, dt, 1e-4)
           const footAlong = hasPrevFoot ? Math.hypot(fp[0] - lastFoot[0], fp[2] - lastFoot[2]) / M : fp ? 0 : along
-          const footSpeed = hasPrevFoot && dt > 1e-4 ? footAlong / dt : fp ? 0 : speed
-          const footVy = hasPrevFoot && dt > 1e-4 ? (fp[1] - lastFoot[1]) / M / dt : fp ? 0 : vy
-          if (fp) { lastFoot[0] = fp[0]; lastFoot[1] = fp[1]; lastFoot[2] = fp[2] } else { lastFoot[0] = NaN }
+          const footSpeed = hasPrevFoot ? footAlong / sampleInterval : fp ? 0 : speed
+          const footVy = hasPrevFoot ? (fp[1] - lastFoot[1]) / M / sampleInterval : fp ? 0 : vy
+          if (!fp) {
+            lastFoot[0] = NaN
+            footSampleDt = 0
+          } else if (!hasPrevFoot || footAlong > 0 || Math.abs(fp[1] - lastFoot[1]) > 0) {
+            lastFoot[0] = fp[0]; lastFoot[1] = fp[1]; lastFoot[2] = fp[2]
+            footSampleDt = 0
+          } else {
+            footSampleDt = Math.min(0.5, footSampleDt + dt)
+          }
           if (!firstStep && !wasGrounded && footInfo.grounded && footVy < -1.8) {
             voice.play(stepPatch(), { force: Math.min(1, Math.max(0.28, (-footVy - 1.8) / 9)), size: 1.15, pan: 0 })
           }
