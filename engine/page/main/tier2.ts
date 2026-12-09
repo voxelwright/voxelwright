@@ -327,7 +327,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getEars: () => pipelines.ears, getStreetLife: () => streetKept?.streetLife ?? null,
     getPoliceFeat: () => playFeat?.police ?? null, getLocalRagdolls: () => combatSpells?.localRagdolls ?? false,
     getKnockByVehicle: () => combatSpells ? combatSpells.knockByVehicle : () => {},
-    getTelemetry: () => slots.telemetry, blasted: (at, radius) => combatSpells?.blasted(at, radius),
+    getTelemetry: () => slots.telemetry, blasted: (at, radius, color) => combatSpells?.blasted(at, radius, color),
     shots, createToldScratch, extrapolatePose, readInto, rehireDelay, ball, boxEdit, clusterBoxes, rows, splitWideRemovals, strikePedestrians,
   })
   moverBridge.setMoverLost(() => localUi?.moverLost())
@@ -436,7 +436,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     gpu, world, march, core, over, staff, alive, me, moving, went, smoke, debris, water, ragdolls,
     folkSeen, shotFolkSeeds, shocks, cuts, pose, tempo, query, canvas, controls, phone, far, first,
     stageWorkbench, eagerAll, hasCompute, afterDissolve: pipelines.afterDissolve, firstPicture: pipelines.firstPicture,
-    report, off, mover, folkClock, groundUnder, view: () => camera.view(), baseAimForward: () => camera.baseAimForward(),
+    report, off, mover, folkClock, groundUnder, view: () => camera.view(), baseAimForward: () => camera.baseAimForward(), hue,
     getShown: () => atmos.shown, getEars: () => pipelines.ears, getCarPlay: () => carplay.unit,
     getFlames: () => slots.flames, getPortalToggle: () => portalToggle,
     getStreetLife: () => streetKept?.streetLife ?? null, getPoliceFeat: () => playFeat?.police ?? null,

@@ -105,6 +105,7 @@ let checks = [
   ['cleave-clock', 'node', ['test/cleave-clock.mjs'], false],
   ['crash-opening', 'node', ['test/crash-opening.mjs'], false],
   ['rubble-ground', 'node', ['test/rubble-ground.mjs'], true],
+  ['rubble-color', 'node', ['--test', 'test/rubble-color.mjs'], false, here, { noCore: true }],
   ['place', 'node', ['test/place.mjs'], false],
   ['placed', 'node', ['test/placed.mjs'], true],
   ['director', 'node', ['test/director.mjs'], false],
