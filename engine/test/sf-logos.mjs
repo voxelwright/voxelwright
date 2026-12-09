@@ -1,7 +1,19 @@
 // The SF realm's logos read at every detail the realm draws them at (#450): the X keeps its two strokes, Twitch its
 // eyes, LinkedIn's "in" its letters, GitHub's cat its head (#305). The folder `node sf/build.mjs` writes, served as plain files, in Chrome with WebGPU.
 //
-//   node test/sf-logos.mjs [--no-build] [--dist dist-sf] [--shots ~/.village/engine/sf/logos/after] [--only desktop,phone,night]
+//   node test/sf-logos.mjs [--no-build] [--dist dist-sf [--built | --code <engine folder>]] [--shots ~/.village/engine/sf/logos/after]
+//                          [--only desktop,phone,night] [--query arrival=0]
+//
+//   --dist   the built folder (relative to engine/, or absolute); with --no-build it must hold sf/index.html already
+//   --built  serve that folder as it was built (its own bundled page); without it this checkout's page code (or
+//            --code's) is drawn over the built city (sf-overlay.mjs), as test/play-gate.mjs does, so a branch is judged
+//   --query  what the page is opened with: `arrival=0` opens on the park's first view (the arrival, #711, lands the
+//            page in the realm on foot, where the walker's camera owns the eye and a pose set here does not hold)
+//
+// Before each reading the eye is checked to be where the case put it (within a metre; the phone's first view: the
+// first view still up). If it is not, nothing is read: the check stops and says where the eye is. Then it waits for the
+// logos to be shown (each one in the picture changing it, and the picture of them still between two looks: a logo
+// painted by a worker is clear until its picture comes) and says how long that took.
 //
 // The picture is drawn at a share of the page's pixels (main.ts `scale`, 0.3 to 1, which the frame rate steers) and
 // then spread over the page. Each logo is read at that share's own pixels (the target's): what the picture is with the
@@ -31,13 +43,15 @@
 // Pictures: each case's frame, and the logos at the target's pixels eight times over beside the mark they are held to.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { isAbsolute, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
-const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'logos', 'after'))
+const given = arg('dist', 'dist-sf'), dist = isAbsolute(given) ? given : resolve(here, given), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'logos', 'after'))
+const query = arg('query', 'arrival=0')
 const only = new Set(arg('only', 'desktop,phone,night').split(','))
 const IOU = 0.45
 /** How tall and how wide a logo must be for its mark to have a pixel each for its stems and the gaps between (Twitch and the "in": seven across, five up and their sides). */
@@ -48,23 +62,42 @@ if (!has('no-build')) {
   const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
+if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`nothing was read: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.mjs --fast --out <dir>, and pass --dist <dir>)`); process.exit(1) }
 mkdirSync(shots, { recursive: true })
 const PARK = { x: 51646.7, y: 85.98, z: 66402.3, yaw: 2.09798, pitch: -0.00916 }
 
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { console.error(`stopped by ${signal}`); back(); process.exit(1) })
 const browser = await chromium.launch(CHROME)
-const site = await plain(dist, '127.0.0.1')
+const site = has('built') ? await plain(dist, '127.0.0.1') : await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
+console.log(`${has('built') ? 'the built folder as built' : `page code from ${site.code} (${site.commit})`} over ${dist}${query ? `, opened with ?${query}` : ''}`)
+/** Stops the check: nothing was read (the eye is not where a case put it). */
+class Unread extends Error {}
 const open = async (context) => {
   const page = await context.newPage()
   page.errors = []
   page.on('pageerror', (e) => page.errors.push(e.message))
-  await page.goto(`${site.url}/sf/index.html`)
+  await page.goto(`${site.url}/sf/index.html${query ? `?${query}` : ''}`)
   await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine.boards, null, { timeout: 300_000 })
   // Whatever the page lays over the picture is not the picture (the controls are drawn on a canvas of their own,
   // blocks/stage.ts): hidden while it is read, the engine's canvas (the page's first) alone shown.
   await page.addStyleTag({ content: 'html.reading body * { visibility: hidden !important } html.reading canvas.picture { visibility: visible !important }' })
   await page.evaluate(() => { const e = globalThis.engine; document.querySelector('canvas').classList.add('picture'); e.hour = 15; for (const p of e.boards.planes ?? (e.boards.plane ? [e.boards.plane] : [])) p.hold = 0.52 })
+  // Each logo's quad on a picture `w` x `h` (a screenshot of the canvas) and the box round it: for `shown` below.
+  await page.evaluate(async () => {
+    const { MARKS } = await import('/page/logos.js')
+    globalThis.logoQuads = (w, h) => {
+      const e = globalThis.engine, rect = document.querySelector('canvas').getBoundingClientRect(), v = e.view()
+      const project = (p) => { const d = [p[0] - v.eye[0], p[1] - v.eye[1], p[2] - v.eye[2]], far = d[0] * v.forward[0] + d[1] * v.forward[1] + d[2] * v.forward[2], x = (d[0] * v.right[0] + d[1] * v.right[1] + d[2] * v.right[2]) / (v.tanHalf * (rect.width / rect.height) * far), y = (d[0] * v.up[0] + d[1] * v.up[1] + d[2] * v.up[2]) / (v.tanHalf * far); return [((x + 1) / 2) * w, ((1 - y) / 2) * h, far] }
+      return e.boards.records.filter((b) => b.type === 'logo').map((b) => {
+        const mark = MARKS[b.logo], t = (b.turn * Math.PI) / 180, n = [Math.sin(t), 0, -Math.cos(t)], right = [n[2], 0, -n[0]], high = b.size * 10, wide = high * mark.wide
+        const y0 = b.at[1] + (b.lift ?? 0) * 10 + (b.mount === 'roof' ? high * 0.16 : 0), cs = [[-0.5, 1], [0.5, 1], [-0.5, 0], [0.5, 0]].map(([u, up]) => project([b.at[0] + right[0] * u * wide, y0 + up * high, b.at[2] + right[2] * u * wide]))
+        const box = [Math.floor(Math.min(...cs.map((c) => c[0]))), Math.floor(Math.min(...cs.map((c) => c[1]))), Math.ceil(Math.max(...cs.map((c) => c[0]))), Math.ceil(Math.max(...cs.map((c) => c[1])))]
+        return { id: b.id, box, inside: cs.every((c) => c[2] > 0) && box[0] >= 0 && box[1] >= 0 && box[2] <= w && box[3] <= h && box[2] > box[0] && box[3] > box[1] }
+      })
+    }
+  })
+  page.opened = await page.evaluate(() => { const p = globalThis.engine.pose; return { x: p.x, y: p.y, z: p.z } })
   return page
 }
 const settle = (page) => page.waitForFunction(() => { const e = globalThis.engine, s = e.world.stats; return s.wanted === 0 && s.stale === 0 && e.march.sun.undrawn === 0 }, null, { timeout: 90_000, polling: 250 }).catch(() => null)
@@ -78,10 +111,61 @@ const roam = (page, fov, aside = 0) => page.evaluate(({ fov, aside, park }) => {
   const to = [mid[0] - at.x, mid[1] + 12 - at.y, mid[2] - at.z]
   Object.assign(e.pose, at, { yaw: Math.atan2(to[0], -to[2]), pitch: Math.atan2(to[1], Math.hypot(to[0], to[2])) })
   e.fov = fov
+  return at
 }, { fov, aside, park: PARK })
 
+const shoot = async (page) => (await page.locator('canvas').first().screenshot()).toString('base64')
+/** Where the case wants the eye (metres), and for the first view that it is still up: stops the check if it is not. */
+const placed = async (page, name, want, first = false) => {
+  const is = await page.evaluate(() => { const e = globalThis.engine, eye = e.view().eye; return { at: eye.map((n) => n / 10), engaged: e.first ? e.first.engaged : null, cls: document.documentElement.className } })
+  const off = Math.hypot(is.at[0] - want.x, is.at[1] - want.y, is.at[2] - want.z), f = (p) => p.map((n) => n.toFixed(1)).join(', ')
+  if (off > 1) throw new Unread(`nothing was read: the eye is at ${f(is.at)} not ${f([want.x, want.y, want.z])} (${off.toFixed(1)} m off; ${name}; the page's classes: ${is.cls})`)
+  if (first && is.engaged !== false) throw new Unread(`nothing was read: ${name} wants the first view, and it is not up (engaged: ${is.engaged}; the page's classes: ${is.cls})`)
+}
+/**
+ * Waits for the logos in the picture to be shown: each changes the picture where its quad is (a quarter of its quad's
+ * pixels or more, against the picture without the logos), and the picture there is the same twice running (a worker's
+ * sharper picture landed). Says how long it took; after 15 s it reads them as they are.
+ */
+const shown = async (page, name) => {
+  const t0 = Date.now()
+  await page.evaluate(() => document.documentElement.classList.add('reading'))
+  await page.evaluate(() => { globalThis.engine.boards.logos = false })
+  await frames(page)
+  const off = await shoot(page)
+  await page.evaluate(() => { globalThis.engine.boards.logos = true })
+  let last = null, how = null, polls = 0
+  for (; Date.now() - t0 < 15_000; polls++) {
+    await frames(page, 2)
+    const on = await shoot(page)
+    how = await page.evaluate(async ({ on, off, last }) => {
+      const pixels = async (b64) => { const img = new Image(); img.src = `data:image/png;base64,${b64}`; await img.decode(); const c = new OffscreenCanvas(img.width, img.height), x = c.getContext('2d'); x.drawImage(img, 0, 0); return { w: img.width, d: x.getImageData(0, 0, img.width, img.height).data } }
+      const [A, B, L] = [await pixels(on), await pixels(off), last ? await pixels(last) : null], ks = (p, i, j) => (j * p.w + i) * 4
+      const per = []
+      for (const q of globalThis.logoQuads(A.w, A.d.length / 4 / A.w)) {
+        if (!q.inside) continue
+        let n = 0, lit = 0, moved = 0
+        for (let j = q.box[1]; j < q.box[3]; j++) for (let i = q.box[0]; i < q.box[2]; i++) {
+          const k = ks(A, i, j); n++
+          if (Math.abs(A.d[k] - B.d[k]) + Math.abs(A.d[k + 1] - B.d[k + 1]) + Math.abs(A.d[k + 2] - B.d[k + 2]) > 40) lit++
+          if (L && Math.abs(A.d[k] - L.d[k]) + Math.abs(A.d[k + 1] - L.d[k + 1]) + Math.abs(A.d[k + 2] - L.d[k + 2]) > 24) moved++
+        }
+        per.push({ id: q.id, lit: n ? lit / n : 0, moved: L ? (n ? moved / n : 0) : 1 })
+      }
+      return per
+    }, { on, off, last })
+    if (how.every((l) => l.lit >= 0.25 && l.moved <= 0.02)) break
+    last = on
+  }
+  await page.evaluate(() => document.documentElement.classList.remove('reading'))
+  const ms = Date.now() - t0, ready = how && how.every((l) => l.lit >= 0.25 && l.moved <= 0.02)
+  console.log(`  ${ready ? 'shown' : 'NOT shown'} ${name}: ${ready ? `the logos were shown after ${ms} ms (${polls + 1} looks)` : `after ${ms} ms the logos were not all shown and still: ${how.map((l) => `${l.id} ${Math.round(l.lit * 100)}% lit, ${Math.round(l.moved * 100)}% moving`).join(', ')}`}`)
+}
+
 /** Reads the logos off the picture as it is now (see the top). */
-const read = async (page, name) => {
+const read = async (page, name, want, first = false) => {
+  await placed(page, name, want, first)
+  await shown(page, name)
   const shoot = async () => (await page.locator('canvas').first().screenshot()).toString('base64')
   await page.evaluate(() => document.documentElement.classList.add('reading'))
   await frames(page)
@@ -237,22 +321,22 @@ try {
     const page = await open(context)
     await page.evaluate((p) => { const e = globalThis.engine; Object.assign(e.pose, p); e.fov = 25.05; e.scale = 1 }, PARK)
     await page.waitForTimeout(1500); await settle(page)
-    judge('park, clear, full detail', await read(page, 'desktop-park-clear-1'))
+    judge('park, clear, full detail', await read(page, 'desktop-park-clear-1', PARK))
     await page.evaluate(() => globalThis.engine.realmControls.sky.set('overcast'))
     await page.waitForFunction(() => !globalThis.engine.realmControls.sky.moving, null, { timeout: 30_000 }).catch(() => null)
     for (let s = 30; s <= 100; s += 5) {
       await page.evaluate((s) => { globalThis.engine.scale = s / 100 }, s)
       await frames(page, 6); await settle(page)
-      judge('park, overcast', await read(page, `desktop-park-overcast-${s}`))
+      judge('park, overcast', await read(page, `desktop-park-overcast-${s}`, PARK))
     }
     await page.evaluate(() => globalThis.engine.realmControls.sky.set('clear'))
     await page.evaluate(() => globalThis.engine.first?.engage())
-    await roam(page, 70)
+    let at = await roam(page, 70)
     await page.waitForTimeout(1500); await settle(page)
-    for (const s of [0.75, 0.3]) { await page.evaluate((s) => { globalThis.engine.scale = s }, s); await frames(page, 6); await settle(page); judge('flying free 550 m off', await read(page, `desktop-roam-${s * 100}`)) }
-    await roam(page, 70, 40)
+    for (const s of [0.75, 0.3]) { await page.evaluate((s) => { globalThis.engine.scale = s }, s); await frames(page, 6); await settle(page); judge('flying free 550 m off', await read(page, `desktop-roam-${s * 100}`, at)) }
+    at = await roam(page, 70, 40)
     await page.waitForTimeout(1500); await settle(page)
-    for (const s of [0.5, 0.3]) { await page.evaluate((s) => { globalThis.engine.scale = s }, s); await frames(page, 6); await settle(page); judge('flying free 550 m off, 40 degrees to one side of them', await read(page, `desktop-aside-${s * 100}`), false, undefined, 0.9) }
+    for (const s of [0.5, 0.3]) { await page.evaluate((s) => { globalThis.engine.scale = s }, s); await frames(page, 6); await settle(page); judge('flying free 550 m off, 40 degrees to one side of them', await read(page, `desktop-aside-${s * 100}`, at), false, undefined, 0.9) }
     if (page.errors.length) check(false, `desktop page errors: ${page.errors.slice(0, 3).join(' | ')}`)
     await context.close()
   }
@@ -261,11 +345,11 @@ try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
     const page = await open(context)
     await page.waitForTimeout(2000); await settle(page)
-    for (const s of [0.5, 0.3]) { await page.evaluate((s) => { globalThis.engine.scale = s }, s); await frames(page, 6); await settle(page); judge('first view', await read(page, `phone-first-${Math.round(s * 100)}`)) }
+    for (const s of [0.5, 0.3]) { await page.evaluate((s) => { globalThis.engine.scale = s }, s); await frames(page, 6); await settle(page); judge('first view', await read(page, `phone-first-${Math.round(s * 100)}`, page.opened, true)) }
     await page.evaluate(() => globalThis.engine.first?.engage())
-    await roam(page, 70)
+    const at = await roam(page, 70)
     await page.waitForTimeout(1500); await settle(page)
-    for (const s of [0.5, 0.3]) { await page.evaluate((s) => { globalThis.engine.scale = s }, s); await frames(page, 6); await settle(page); judge('flying free 550 m off', await read(page, `phone-roam-${Math.round(s * 100)}`), false, 2) }
+    for (const s of [0.5, 0.3]) { await page.evaluate((s) => { globalThis.engine.scale = s }, s); await frames(page, 6); await settle(page); judge('flying free 550 m off', await read(page, `phone-roam-${Math.round(s * 100)}`, at), false, 2) }
     if (page.errors.length) check(false, `phone page errors: ${page.errors.slice(0, 3).join(' | ')}`)
     await context.close()
   }
@@ -275,9 +359,13 @@ try {
     const page = await open(context)
     await page.evaluate((p) => { const e = globalThis.engine; Object.assign(e.pose, p); e.fov = 25.05; e.hour = 22 }, PARK)
     await page.waitForTimeout(2500); await settle(page)
-    for (const s of [1, 0.4]) { await page.evaluate((s) => { globalThis.engine.scale = s }, s); await frames(page, 6); await settle(page); judge('park by night', await read(page, `night-park-${s * 100}`), true) }
+    for (const s of [1, 0.4]) { await page.evaluate((s) => { globalThis.engine.scale = s }, s); await frames(page, 6); await settle(page); judge('park by night', await read(page, `night-park-${s * 100}`, PARK), true) }
     await context.close()
   }
+} catch (e) {
+  if (!(e instanceof Unread)) throw e
+  console.log(`\n${e.message}`)
+  failures.push(e.message)
 } finally {
   await browser.close()
   site.stop()
