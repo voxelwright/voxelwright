@@ -1,6 +1,10 @@
 # Zebra (reflection-line) check for a car GLB (#976). Measures how far reflection lines on paint and glass stray from a
 # smooth curve, from the mesh's shading normals (vertex normals, plus its normal map unless --no-nmap).
-#   python -I zebra.py <car.glb> <tag> <out dir> [--no-nmap] [--control] [--views side,front34]
+#   python -I zebra.py <car.glb> <tag> <out dir> [--no-nmap] [--control] [--views side,front34] [--wheels <wheels.json>]
+# --wheels: the game's tyres (wheels.json's default radius, width and centre per wheel, as render5.py stands them) go into the scene as
+#   plain cylinders that hide what is behind them and are never paint (#976). The body has no wheels: without them the empty arches'
+#   liner and suspension detail is read as paint on a car whose paint is as dark as the liner (the patrol: 47K of its 47K side crease
+#   pixels were mostly inside the arches), which no player sees.
 # --control: replace every vertex normal by the normal of a heavily smoothed copy (1000 rounds of one-ring averaging over
 #   the welded mesh) and drop the normal map: the analytically smooth reference a person sees as clean.
 # Rules (same for every car; nothing hand-marked):
@@ -72,6 +76,17 @@ def load(path, control, use_nmap):
         p['glass'] = p['name'].lower().startswith('pane')
     return parts
 
+def tyres(path, lo, hi, MM):
+    """The default tyres of a wheels.json in the GLB's frame (x along the car, y up, z to the right when the front is +x), as render5.py places them."""
+    wh = json.load(open(path)); fs = 1 if FRONT == 'x>0' else -1; xc, zc = (lo[0] + hi[0]) / 2, (lo[2] + hi[2]) / 2; out = []
+    for key, w in wh['wheels'].items():
+        R, Wd = w['radius_mm']['default'], w['width_mm']['default']; side = 1 if key.endswith('right') else -1
+        c = o3d.geometry.TriangleMesh.create_cylinder(radius=R / MM, height=Wd / MM, resolution=64, split=1)
+        c.translate((xc + w['arch_centre_mm'][0] / MM, lo[1] + w.get('default_centre_y_mm', w['arch_centre_mm'][1]) / MM,
+                     zc + fs * side * (w['default_outer_face_outboard_mm'] - Wd / 2) / MM))
+        out.append((np.asarray(c.vertices, np.float64), np.asarray(c.triangles, np.int64)))
+    return out
+
 def views_of(lo, hi):
     mid = (lo + hi) / 2; L = (hi - lo)[0]; fs = 1 if FRONT == 'x>0' else -1
     up = np.array([0, 1.0, 0]); left = np.array([0, 0, -1.0 * fs]); fwd = np.array([fs * 1.0, 0, 0])
@@ -107,20 +122,22 @@ def moments_fit(mask, vals, h):
         out[ok, c] = np.linalg.solve(Ao, rhs[..., None])[:, 0, 0]
     return out, ok
 
-def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34')):
+def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'), wheels=None):
     t0 = time.time(); os.makedirs(out, exist_ok=True)
     parts = load(path, control, use_nmap)
     allp = np.concatenate([p['pos'] for p in parts]); lo, hi = allp.min(0), allp.max(0); MM = CAR_MM / (hi - lo)[0]
     scene = o3d.t.geometry.RaycastingScene(); gid = []
     for k, p in enumerate(parts):
         scene.add_triangles(o3d.core.Tensor(p['pos'].astype(np.float32)), o3d.core.Tensor(p['idx'].astype(np.uint32))); gid.append(k)
+    tyre = tyres(wheels, lo, hi, MM) if wheels else []
+    for tp, ti in tyre: scene.add_triangles(o3d.core.Tensor(tp.astype(np.float32)), o3d.core.Tensor(ti.astype(np.uint32)))
     VW = views_of(lo, hi); per = {}
     for vname in views:
         eye, D = rays(*VW[vname]); H, W = D.shape[:2]
         rr = np.concatenate([np.broadcast_to(eye, D.shape), D], -1).reshape(-1, 6).astype(np.float32)
         hit = scene.cast_rays(o3d.core.Tensor(rr)); th = hit['t_hit'].numpy(); gidh = hit['geometry_ids'].numpy(); prim = hit['primitive_ids'].numpy()
         bu = hit['primitive_uvs'].numpy(); valid = np.isfinite(th)
-        N = np.zeros((H * W, 3)); C = np.zeros((H * W, 3)); G = np.zeros(H * W, bool); P = np.full((H * W, 3), np.nan)
+        N = np.zeros((H * W, 3)); C = np.zeros((H * W, 3)); G = np.zeros(H * W, bool); P = np.full((H * W, 3), np.nan); T = np.zeros(H * W, bool)
         Dv = D.reshape(-1, 3); P[valid] = eye + Dv[valid] * th[valid, None]
         for k, p in enumerate(parts):
             sel = valid & (gidh == k)
@@ -139,13 +156,18 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'))
                     n = t * tn[:, 0:1] + bt * tn[:, 1:2] + n * tn[:, 2:3]; n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
             else: C[sel] = p['colf'][:3]
             flip = (n * Dv[sel]).sum(1) > 0; n[flip] *= -1; N[sel] = n; G[sel] = p['glass']
+        for k, (tp, ti) in enumerate(tyre):   # a tyre: flat-shaded, never paint or glass, so its outline is an edge like any other
+            sel = valid & (gidh == len(parts) + k)
+            if not sel.any(): continue
+            t3 = tp[ti[prim[sel]]]; n = np.cross(t3[:, 1] - t3[:, 0], t3[:, 2] - t3[:, 0]); n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
+            n[(n * Dv[sel]).sum(1) > 0] *= -1; N[sel] = n; T[sel] = True
         per[vname] = dict(H=H, W=W, N=N.reshape(H, W, 3), C=C.reshape(H, W, 3), G=G.reshape(H, W), P=P.reshape(H, W, 3),
-                          valid=valid.reshape(H, W), D=D)
-    # dominant body colour over all views (non-glass hits)
-    cols = np.concatenate([v['C'][v['valid'] & ~v['G']] for v in per.values()])
+                          valid=valid.reshape(H, W), D=D, T=T.reshape(H, W))
+    # dominant body colour over all views (non-glass, non-tyre hits)
+    cols = np.concatenate([v['C'][v['valid'] & ~v['G'] & ~v['T']] for v in per.values()])
     q = np.clip((cols * 8).astype(int), 0, 7); key = q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2]; mode = np.bincount(key).argmax()
     paint_col = cols[key == mode].mean(0); has_panes = any(p['glass'] for p in parts)
-    res = {'tag': tag, 'glb': path, 'control': control, 'normal_map': use_nmap and any(p.get('nmap') is not None for p in parts),
+    res = {'tag': tag, 'glb': path, 'control': control, 'wheels': wheels, 'normal_map': use_nmap and any(p.get('nmap') is not None for p in parts),
            'paint_rgb': [round(float(x), 3) for x in paint_col], 'limit_edge_mm_p95': LIMIT_EDGE_MM_P95, 'views': {}}
     up = np.array([0, 1.0, 0])
     for vname, v in per.items():
@@ -162,10 +184,10 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'))
             a = N[:H - sh[0], :W - sh[1]]; b = N[sh[0]:, sh[1]:]; c = (a * b).sum(-1) < cc
             crease[:H - sh[0], :W - sh[1]] |= c; crease[sh[0]:, sh[1]:] |= c
         lum = C.mean(-1); chroma = C.max(-1) - C.min(-1); hgt = (P[..., 1] - lo[1]) / (hi - lo)[1]
-        paint = valid & ~v['G'] & (np.linalg.norm(C - paint_col, axis=-1) < 0.15)
+        paint = valid & ~v['G'] & ~v['T'] & (np.linalg.norm(C - paint_col, axis=-1) < 0.15)
         if has_panes: glass = valid & v['G']
         else:
-            g0 = valid & (lum < 0.55) & ~paint & (chroma < 0.12) & (hgt > 0.5) & (np.abs((N * up).sum(-1)) < 0.9)
+            g0 = valid & ~v['T'] & (lum < 0.55) & ~paint & (chroma < 0.12) & (hgt > 0.5) & (np.abs((N * up).sum(-1)) < 0.9)
             lab, nl = ndimage.label(g0); area = ndimage.sum(np.ones_like(lab), lab, np.arange(1, nl + 1)) * (mmpx ** 2) / 1e6
             glass = np.isin(lab, 1 + np.nonzero(area >= 0.04)[0])
         e = max(1, int(round(EXCL_MM / mmpx))); st = np.ones((2 * e + 1, 2 * e + 1), bool)
@@ -222,4 +244,5 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'))
 
 if __name__ == '__main__':
     a = sys.argv[1:]; vs = next((a[i + 1] for i, x in enumerate(a) if x == '--views'), 'side,front34').split(',')
-    run(a[0], a[1], a[2], control='--control' in a, use_nmap='--no-nmap' not in a, views=vs)
+    wp = a[a.index('--wheels') + 1] if '--wheels' in a else None
+    run(a[0], a[1], a[2], control='--control' in a, use_nmap='--no-nmap' not in a, views=vs, wheels=wp)
