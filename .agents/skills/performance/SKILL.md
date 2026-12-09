@@ -5,7 +5,7 @@ description: Making Voxelwright's engine fast on purpose, from measurement and f
 
 # Performance
 
-Version 1.3, 2026-12-08 (#957: what the M1's fixed GPU time is). Version 1.2, 2026-12-08 (#942: why a run was not smooth). Version 1.1, 2026-12-05 (#704: dynamic resolution). Version 1, 2026-12-01 (#304). A discipline skill: it holds measurement, hardware mechanics, runtime models, and
+Version 1.4, 2026-12-08 (#957: a Metal System Trace per pass and stage). Version 1.3, 2026-12-08 (#957: what the M1's fixed GPU time is). Version 1.2, 2026-12-08 (#942: why a run was not smooth). Version 1.1, 2026-12-05 (#704: dynamic resolution). Version 1, 2026-12-01 (#304). A discipline skill: it holds measurement, hardware mechanics, runtime models, and
 engineering judgment across the engine. It links — and does not repeat — Voxelwright's technology skills:
 `rust-wasm-core` (Wasm build, exports, `#139` rules), `raw-webgpu` (WebGPU/WGSL traps, GPU timing, shader
 overrides), `webkit-footprint` (iOS jetsam and `WKWebView` measurement), and `cell-engine` (world boxes, marcher,
@@ -31,6 +31,9 @@ as constants. Depth lives in `references/`; read only the file the task needs:
 - [references/dynamic-resolution.md](references/dynamic-resolution.md): how UE, Unity HDRP, Intel, FSR2 and Nixxes
   govern dynamic resolution (signal, headroom, hysteresis, range, upscaling, quality steps), and what
   `res-governor.ts` takes from each.
+- [references/metal-trace.md](references/metal-trace.md): Apple's own per-pass clock on a Mac (`engine/test/metal-trace.mjs`,
+  #957): how a Metal System Trace of Chrome's GPU process is recorded and read by WebGPU pass label, what its vertex,
+  fragment and compute intervals mean on a tile-based GPU, and what it cannot see.
 - [references/open-world-racing.md](references/open-world-racing.md): what GTA V, Forza, Frostbite, UE5 and others
   do for a city at speed (pass resolutions, LOD and impostors, occlusion, async compute, per-system budgets, vehicle
   LODs), each judged against the frame-cost ledger's measured rows (`scripts/frame-ledger.mjs`).
@@ -125,6 +128,9 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
   cheaper resolve took the chase from 26.8 and 27.6 ms to 23.7 and 23.3 (median 30 to 60 fps); governed, the governor
   took its shed quality step back and raised the scale (0.5–0.575 to 0.55–0.65), and the frame went from 27.5 and 26.7
   ms to 30.0 and 29.0.
+  A Metal System Trace then split the pieces' pass (`overlay-tbdr`) by stage, toggled in one trace
+  ([references/metal-trace.md](references/metal-trace.md)): its cost is its own vertex stage, 2 to 4 ms with nothing
+  running beside it, then 1.4 to 1.5 ms of fragments; scissored to one pixel its vertex stage did not shrink.
 ## Rules
 
 Each rule gives the mechanism, the chain of slowdowns or bugs it prevents, how to spot it, and when it does not

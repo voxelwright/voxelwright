@@ -8,6 +8,7 @@
 //                           [--url https://voxels.world/ | --dist <folder> [--built | --code <engine folder>]]
 //                           [--seconds 30] [--stand] [--seed 1] [--wait 600] [--json file] [--headed] [--trace [folder]]
 //                           [--ablate [part,part,...]] [--census] [--query "a=1&b=2"] [--chrome-trace file]
+//                           [--chrome-arg=--switch=value ...] [--off part,nodraw:pass,... [--off-toggle ms]]
 //
 //   --profile  the window: `desktop-ultrawide` is the owner's (3384 x 1289 at 1), `desktop` 1920 x 1080, `phone` an
 //              iPhone's (440 x 755 at 3, touch)
@@ -98,7 +99,13 @@ const giveQuiet = await quiet({ within: Number(arg('wait', '600')) * 1000 })
 const peers = () => holders().filter((h) => h.pid !== process.pid).map((h) => `pid ${h.pid} (${h.what})`)
 const peersAtStart = peers()
 // (As a player's browser: with `webdriver` set the page skips its GPU probe and takes a tier no player gets.)
-const browser = await launchChrome({ ...CHROME, headless: !has('headed'), args: [...CHROME.args, '--disable-blink-features=AutomationControlled'] })
+// `--chrome-arg=<switch>` (repeatable): a switch for Chrome itself, as test/metal-trace.mjs passes Dawn's
+// `--enable-dawn-features=use_user_defined_labels_in_backend` so a Metal trace names encoders by the page's pass labels.
+const chromeArgs = process.argv.filter((a) => a.startsWith('--chrome-arg=')).map((a) => a.slice('--chrome-arg='.length))
+// `--off a,b`: `engine.off` names held for the whole chase (a part, or a probe of one pass such as `nodraw:far`), so a
+// trace taken from outside the page (test/metal-trace.mjs) sees the frame with that part left out.
+const holdOff = arg('off', '') ? arg('off', '').split(',').filter(Boolean) : []
+const browser = await launchChrome({ ...CHROME, headless: !has('headed'), args: [...CHROME.args, '--disable-blink-features=AutomationControlled', ...chromeArgs] })
 const context = await browser.newContext({ ...PROFILES[profileName], bypassCSP: true })
 if (prefs !== 'auto') {
   await context.addInitScript((tier) => {
@@ -108,7 +115,8 @@ if (prefs !== 'auto') {
 // Every frame, from before the page's own code: its gap, and once a second what the page says of itself.
 await context.addInitScript(markScript)
 // (The census also holds the probes of single passes that `--ablate frag:far` and its like ask for.)
-if (has('census') || ablateNames.some((name) => name.includes(':'))) await context.addInitScript(censusScript)
+const probesAblated = ablateNames.some((name) => name.includes(':'))
+if (has('census') || probesAblated || holdOff.some((name) => name.includes(':'))) await context.addInitScript(censusScript, { count: has('census') || probesAblated })
 await context.addInitScript((LAPS) => {
   // Every frame's start on the page's clock and its laps, in arrays made once: nothing is allocated as frames pass.
   const CAP = 40_000
@@ -236,6 +244,15 @@ try {
       return Math.round(took * 10) / 10
     })
     console.log(`the driver's first look at the roads took ${warmMs} ms (before the window)`)
+    // `--off-toggle <ms>`: the `--off` names held and let go in turn, each for that long, so one run has frames of
+    // both kinds in the same stretch of the chase (test/metal-trace.mjs `--split` tells them apart in its trace).
+    const toggleMs = Number(arg('off-toggle', '0'))
+    if (holdOff.length) await page.evaluate(([names, every]) => {
+      const off = globalThis.engine.off, set = (on) => { for (const name of names) on ? off.add(name) : off.delete(name) }
+      set(true)
+      if (every > 0) { let on = true; setInterval(() => set(on = !on), every) }
+    }, [holdOff, toggleMs])
+    if (holdOff.length) console.log(`held off for the whole chase${toggleMs ? `, in turns of ${toggleMs} ms` : ''}: ${holdOff.join(', ')}`)
     if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
     if (tracing) trace = await startTrace(context, page)
     await page.evaluate(() => { globalThis.__play.on = true; globalThis.__play.lastSample = performance.now() })

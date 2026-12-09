@@ -11,11 +11,15 @@
 // Counting only: one map lookup and an add per call, no clock. It is still a wrapper on every draw call, so a claim
 // that play is smooth cites a run without it.
 
-/** Runs in the page before its own code (`context.addInitScript`). Counts while the gate's window is open (`__play.on`). */
-export function censusScript() {
+/**
+ * Runs in the page before its own code (`context.addInitScript`). Counts while the gate's window is open (`__play.on`);
+ * with `{ count: false }` it only holds the probes, so a pass keeps the descriptor the page gave it (no timestamps).
+ */
+export function censusScript(options) {
   const g = globalThis
   const C = (g.__census = { passes: {}, writes: {}, made: {}, submits: 0, copies: 0 })
-  const on = () => g.__play?.on === true
+  const counting = options?.count !== false
+  const on = () => counting && g.__play?.on === true
   const fold = (label) => String(label || '(no label)').replace(/\d+/g, '#').slice(0, 64)
   const wrap = (proto, name, around) => {
     const made = proto?.[name]

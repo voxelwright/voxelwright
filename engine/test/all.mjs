@@ -70,6 +70,7 @@ let checks = [
   ['play-verdict', 'node', ['test/play-verdict.mjs'], false, here, { noCore: true }],
   ['play-trace', 'node', ['test/play-trace.mjs'], false, here, { noCore: true }],
   ['play-census', 'node', ['test/play-census.mjs'], false, here, { noCore: true }],
+  ['metal-trace', 'node', ['test/metal-trace.mjs', '--self-check'], false, here, { noCore: true }],
   ['hero-heat', 'node', ['test/hero-heat.mjs'], false, here, { noCore: true }],
   ['far-upload', 'node', ['test/far-upload.mjs'], false, here, { noCore: true }],
   ['far-fetch', 'node', ['test/far-fetch.mjs'], false, here, { noCore: true }],
