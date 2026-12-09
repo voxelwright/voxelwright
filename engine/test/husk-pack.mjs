@@ -166,7 +166,8 @@ function syntheticCar() {
   // The overlay pass reaches the view only through the one source-display slot, and its glass only when it draws.
   assert.match(overlays, /if \(drawSource && sourceDisplay\) sourceDisplay\.recordGlass\?\.\(pass\)/)
   assert.match(overlays, /if \(rSource && sourceDisplay\) sourceDisplay\.recordGlass\?\.\(rpass\)/)
-  assert.doesNotMatch(overlays, /husk/i, 'the overlay pass knows no husk of its own')
+  // The street's generated car (#961, page/husk-street.ts, test/husk-car.mjs) has its own slot; the workbench view none.
+  assert.doesNotMatch(overlays, /husk-view|HuskView/, 'the overlay pass knows no husk view of its own')
   const view = readFileSync(join(here, 'page/husk-view.ts'), 'utf8')
   assert.match(view, /function prepare\(input: SourceDisplayInput\): boolean \{\n\s+if \(!displayOn \|\| !loaded\) return false/, 'prepare draws nothing while the switch is off')
   assert.match(view, /record\(pass\) \{\n\s+if \(!active\) return/, 'record draws nothing without a prepared frame')

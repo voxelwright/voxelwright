@@ -14,7 +14,7 @@ import type { Piece } from './pieces.ts'
 import { wheels as createWheels, type WheelVehicle, type Wheels } from './wheels.ts'
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
 
-const VERTEX_FLOATS = 9
+export const VERTEX_FLOATS = 9
 const FINE = 0.25 // world cells per fine cell
 const HUSK_VEHICLE_ID = -961
 
@@ -32,7 +32,7 @@ interface PartMeta {
 interface WheelMeta { name: string; axle: 'front' | 'rear'; centre: [number, number, number]; radius: number; width: number }
 export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number }
 
-const GLASS_WGSL = /* wgsl */ `
+export const GLASS_WGSL = /* wgsl */ `
 // Glass (#961): a dark tint (the pane's 1x1 colour texture, alpha its cover) over Fresnel reflections of the same
 // studio the paint's coat reflects. Premultiplied: what shows through is the cabin, at (1 - alpha).
 @fragment fn fs_glass(in: LitV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
@@ -123,7 +123,12 @@ export interface HuskView extends SourceDisplayPass {
   unload(): void
 }
 
-export function createHuskView(device: GPUDevice, localLights: GPUBuffer, tubeLights: GPUBuffer): HuskView {
+/** A drawn pack's GPU side: its buffers, textures and one draw per texture set, with a bind group per slot. */
+export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; colour: GPUTextureView; normal: GPUTextureView; groups: [GPUBindGroup | null, GPUBindGroup | null] }
+export interface HuskLoaded { vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; header: HuskHeader }
+
+/** What a pack's views share: the lit shader, its layout, its pipelines by target, and the pack loader. */
+export function createHuskGpu(device: GPUDevice) {
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 16, addressModeU: 'repeat', addressModeV: 'repeat' })
   const bindLayout = device.createBindGroupLayout({
     label: 'husk-bgl',
@@ -170,25 +175,9 @@ export function createHuskView(device: GPUDevice, localLights: GPUBuffer, tubeLi
     return p
   }
 
-  interface Draw { glass: boolean; firstIndex: number; indexCount: number; colour: GPUTextureView; normal: GPUTextureView; groups: [GPUBindGroup | null, GPUBindGroup | null] }
-  interface Loaded { vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: Draw[]; header: HuskHeader }
-  let loaded: Loaded | null = null
-  let displayOn = false
-  let wheels: Wheels | null = null
-  let wheelsPending: Promise<Wheels> | null = null
-  let wheelsReady = false
-  let lastStep = 0
-  let anchor: readonly [number, number] | null = null
-  const slots = [0, 1].map((i) => ({ uniform: device.createBuffer({ label: `husk-u-${i}`, size: 92 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), tube: null as GPUBuffer | null, knobs: null as GPUBuffer | null }))
-  const words = new Float32Array(92)
-  const vp = new Float32Array(16), prevVp = new Float32Array(16), world = new Float32Array(16)
-  const eye: [number, number, number] = [0, 0, 0], prevEye: [number, number, number] = [0, 0, 0]
-  let active: { slot: number; lit: GPURenderPipeline; glass: GPURenderPipeline; wheels: boolean } | null = null
   const flat = device.createTexture({ label: 'husk-flat-normal', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: flat }, new Uint8Array([128, 128, 255, 255]), { bytesPerRow: 4 }, [1, 1])
   const flatView = flat.createView()
-  const hubs: { x: number; y: number; z: number; r: number }[] = []
-
   const mipped = async (bytes: Uint8Array, label: string, fmt: GPUTextureFormat) => {
     const full = await createImageBitmap(new Blob([bytes.slice()], { type: 'image/png' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
     const mips = Math.floor(Math.log2(Math.max(full.width, full.height))) + 1
@@ -208,15 +197,6 @@ export function createHuskView(device: GPUDevice, localLights: GPUBuffer, tubeLi
     const enc = (c: number) => Math.round(255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055))
     device.queue.writeTexture({ texture: tex }, new Uint8Array([enc(rgba[0]), enc(rgba[1]), enc(rgba[2]), Math.round(255 * (rgba[3] ?? 1))]), { bytesPerRow: 4 }, [1, 1])
     return tex
-  }
-
-  function unload() {
-    active = null
-    if (!loaded) return
-    loaded.vertex.destroy(); loaded.frame.destroy(); loaded.index.destroy()
-    for (const t of loaded.textures) t.destroy()
-    loaded = null
-    wheels?.clear()
   }
 
   async function load(url: string) {
@@ -239,7 +219,6 @@ export function createHuskView(device: GPUDevice, localLights: GPUBuffer, tubeLi
       // Parts without a normal map keep zero frames: the shader then falls back to the vertex normal.
       if (r.part.frame) frameData.set(new Float32Array(section(`${r.part.name}.frame`).slice().buffer), r.baseVertex * 9)
     }
-    unload()
     device.pushErrorScope('validation')
     const make = (label: string, data: Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>, usage: number) => {
       const b = device.createBuffer({ label, size: data.byteLength, usage: usage | GPUBufferUsage.COPY_DST })
@@ -250,7 +229,7 @@ export function createHuskView(device: GPUDevice, localLights: GPUBuffer, tubeLi
     const frame = make('husk-frame', frameData, GPUBufferUsage.VERTEX)
     const index = make('husk-index', indexData, GPUBufferUsage.INDEX)
     const textures: GPUTexture[] = []
-    const draws: Draw[] = []
+    const draws: HuskDraw[] = []
     for (const d of plan.draws) {
       const colourTex = d.glass ? solid(d.tint ?? [0.02, 0.025, 0.03, 0.75], `husk-tint-${d.parts[0]}`) : await mipped(section(d.colour!), `husk-colour-${d.parts[0]}`, 'rgba8unorm-srgb')
       textures.push(colourTex)
@@ -261,8 +240,44 @@ export function createHuskView(device: GPUDevice, localLights: GPUBuffer, tubeLi
     await device.queue.onSubmittedWorkDone()
     const error = await device.popErrorScope()
     if (error) throw new Error(`husk load: ${error.message}`)
-    loaded = { vertex, frame, index, textures, draws, header }
-    return { bytes: buf.byteLength, parts: header.parts.length, triangles: plan.indices / 3, uploadMs: Math.round(performance.now() - t0), header }
+    const loaded: HuskLoaded = { vertex, frame, index, textures, draws, header }
+    return { loaded, bytes: buf.byteLength, parts: header.parts.length, triangles: plan.indices / 3, uploadMs: Math.round(performance.now() - t0), header }
+  }
+
+  const destroy = (l: HuskLoaded) => { l.vertex.destroy(); l.frame.destroy(); l.index.destroy(); for (const t of l.textures) t.destroy() }
+  return { sampler, bindLayout, pipelineFor, pipelines, load, destroy }
+}
+
+export function createHuskView(device: GPUDevice, localLights: GPUBuffer, tubeLights: GPUBuffer): HuskView {
+  const gpu = createHuskGpu(device)
+  const { sampler, bindLayout, pipelineFor, pipelines } = gpu
+  let loaded: HuskLoaded | null = null
+  let displayOn = false
+  let wheels: Wheels | null = null
+  let wheelsPending: Promise<Wheels> | null = null
+  let wheelsReady = false
+  let lastStep = 0
+  let anchor: readonly [number, number] | null = null
+  const slots = [0, 1].map((i) => ({ uniform: device.createBuffer({ label: `husk-u-${i}`, size: 92 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), tube: null as GPUBuffer | null, knobs: null as GPUBuffer | null }))
+  const words = new Float32Array(92)
+  const vp = new Float32Array(16), prevVp = new Float32Array(16), world = new Float32Array(16)
+  const eye: [number, number, number] = [0, 0, 0], prevEye: [number, number, number] = [0, 0, 0]
+  let active: { slot: number; lit: GPURenderPipeline; glass: GPURenderPipeline; wheels: boolean } | null = null
+  const hubs: { x: number; y: number; z: number; r: number }[] = []
+
+  async function load(url: string) {
+    const { loaded: next, ...rest } = await gpu.load(url)
+    unload()
+    loaded = next
+    return rest
+  }
+
+  function unload() {
+    active = null
+    if (!loaded) return
+    gpu.destroy(loaded)
+    loaded = null
+    wheels?.clear()
   }
 
   // Made on the first main frame shown, for that frame's scene format, so a page that never shows the car never pays.
