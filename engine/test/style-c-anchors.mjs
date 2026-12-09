@@ -877,7 +877,7 @@ async function runCli() {
           await page.evaluate((p) => { const e = globalThis.engine; if ('fadeHi' in p) e.style.fadeRange.hi = p.fadeHi; e.style.setSky(p); e.taa?.reset?.(); e.volClouds?.reset?.() }, { ...(skyPatch ?? {}), ...patch })
           await page.evaluate((frames) => new Promise((done) => { let n = 0; const t = () => (++n >= frames ? done() : requestAnimationFrame(t)); requestAnimationFrame(t) }), Number(arg('sweep-frames', '120')))
           const sweepPng = await page.screenshot({ type: 'png', timeout: 120_000 })
-          if (has('sweep-save')) writeFileSync(join(outDir, `${cam.name}-sweep${i}.png`), sweepPng)
+          if (has('sweep-save')) writeFileSync(join(outDir, `${stem}-sweep${i}.png`), sweepPng)
           const m = measureFrame(sweepPng, cam.patches)
           console.log(`  sweep ${i} ${cam.name.padEnd(14)} ${JSON.stringify(patch)}  zenith=(${formatRgb(m.skyZenithRgb)}) horiz=(${formatRgb(m.horizonBandRgb)}) nw=${(m.horizonNearWhiteShare * 100).toFixed(1)}%` + (m.carHoodRgb ? ` hood=(${formatRgb(m.carHoodRgb)}) top5=(${formatRgb(m.carHoodTop5Rgb)})` : ''))
         }

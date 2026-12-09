@@ -67,9 +67,12 @@ export function goldenSkyWarmth(pngBuf) {
   const { w, h, data } = decodePng(pngBuf), ch = data.length / (w * h), b = GOLDEN_SKY_BAND
   let n = 0, rs = 0, bs = 0, blue = 0
   for (let y = Math.floor(b[1] * h); y < b[3] * h; y++) for (let x = Math.floor(b[0] * w); x < b[2] * w; x++) { const i = (y * w + x) * ch; n++; rs += data[i]; bs += data[i + 2]; if (data[i + 2] - data[i] > 20) blue++ }
-  return { redOverBlue: bs > 0 ? rs / bs : Infinity, blueShare: blue / n }
+  return { redOverBlue: bs > 0 ? rs / bs : Infinity, blueShare: blue / n, mean: n ? (rs + bs) / (2 * n) : 0 }
 }
-export function judgeGoldenSky({ redOverBlue }) {
+/** Below this mean (0-255) of red and blue over the band there is no sky to measure (a black or failed capture), which fails rather than passes. */
+export const GOLDEN_MEASURABLE_MEAN = 24
+export function judgeGoldenSky({ redOverBlue, mean = 255 }) {
+  if (!(mean >= GOLDEN_MEASURABLE_MEAN) || !Number.isFinite(redOverBlue)) return [`golden-hour low sky not measurable (band mean ${Number(mean).toFixed(1)} < ${GOLDEN_MEASURABLE_MEAN}): a black or failed capture`]
   return redOverBlue >= GOLDEN_RB_MIN ? [] : [`golden-hour low sky R/B ${redOverBlue.toFixed(3)} < ${GOLDEN_RB_MIN} (blue persists toward the sun; C-04 plate 1.49)`]
 }
 
@@ -151,6 +154,8 @@ if (has('self-check')) {
   if (judgeCarHood([180, 100, 148]).length) bad.push('a hood within 8 of main\'s blue (180,100,148) should pass')
   if (judgeGoldenSky({ redOverBlue: 0.915 }).length === 0 || judgeGoldenSky({ redOverBlue: 0.94 }).length === 0) bad.push('main\'s golden-hour low sky (R/B 0.92-0.94) should fail')
   if (judgeGoldenSky({ redOverBlue: 1.493 }).length) bad.push('the C-04 plate (R/B 1.49) should pass')
+  if (judgeGoldenSky({ redOverBlue: Infinity, mean: 0 }).length === 0) bad.push('an all-black golden-hour frame should fail')
+  if (judgeGoldenSky({ redOverBlue: 1.2, mean: 4 }).length === 0) bad.push('a near-black golden-hour frame should fail')
   if (judgeFogDawn(0.107).length === 0) bad.push('p2a2f\'s mint stripe (0.107) should fail')
   if (judgeFogDawn(0.0011).length) bad.push('the C-03 plate (0.001) should pass')
   console.log(bad.length ? `style-c-sky --self-check FAILED: ${bad.join('; ')}` : 'style-c-sky --self-check: ok (plates pass, main and a dark sky fail)')

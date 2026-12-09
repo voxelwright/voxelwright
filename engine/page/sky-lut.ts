@@ -553,8 +553,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
   // Golden-hour warm (#1051): the low sky grades rose to amber, most toward the sun, luminance kept. Zero leaves the radiance untouched.
   let warm = u.camUp.w;
-  if (warm > 0.0 && sinLat > 0.0) {
-    let low = pow(1.0 - sinLat, 2.0);
+  if (warm > 0.0) {
+    // Rows below horizontal (which at camera height still see sky past the dip) take the full low-sky weight, so the grade has no seam at the horizon.
+    let low = pow(1.0 - clamp(sinLat, 0.0, 1.0), 2.0);
     let toSun = pow(0.5 + 0.5 * cos(az), 2.0);
     let k = warm * low * (0.55 + 0.45 * toSun);
     let y = dot(lum, vec3f(0.2126, 0.7152, 0.0722));
