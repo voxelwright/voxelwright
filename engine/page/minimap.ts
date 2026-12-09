@@ -1776,6 +1776,8 @@ function buildStreetLabels(map: MapData): StreetLabel[] {
  */
 export function glyphSprites(make: ((w: number, h: number) => OffscreenCanvas) | null = typeof OffscreenCanvas === 'function' ? (w, h) => new OffscreenCanvas(w, h) : null) {
   const sprites = new Map<string, { canvas: OffscreenCanvas; half: number }>()
+  /** The last glyph drawn, so a repaint of the same one looks nothing up (no string made a repaint). */
+  const last: { text: string; font: string; colour: string; dpr: number; fx: number; fy: number; sprite: { canvas: OffscreenCanvas; half: number } | null } = { text: '', font: '', colour: '', dpr: 0, fx: 0, fy: 0, sprite: null }
   return {
     /** How many sprites were painted (each a font set off the page): for checks. */
     get painted() { return sprites.size },
@@ -1785,11 +1787,15 @@ export function glyphSprites(make: ((w: number, h: number) => OffscreenCanvas) |
       let ix = Math.floor(cx), iy = Math.floor(cy), fx = Math.round((cx - ix) * 4) / 4, fy = Math.round((cy - iy) * 4) / 4
       if (fx === 1) { ix++; fx = 0 }
       if (fy === 1) { iy++; fy = 0 }
-      const key = `${text}|${font}|${colour}|${dpr}|${fx}|${fy}`
-      let s = sprites.get(key)
+      let s = last.sprite
+      if (!s || last.text !== text || last.font !== font || last.colour !== colour || last.dpr !== dpr || last.fx !== fx || last.fy !== fy) {
+        const key = `${text}|${font}|${colour}|${dpr}|${fx}|${fy}`
+        s = sprites.get(key) ?? null
+        Object.assign(last, { text, font, colour, dpr, fx, fy, sprite: null })
+      }
       if (!s) {
-        if (sprites.size >= 256) sprites.clear()
-        const half = Math.ceil(16 * dpr), canvas = make(half * 2, half * 2), g = canvas.getContext('2d')
+        if (sprites.size >= 256) { sprites.clear(); last.sprite = null }
+        const half = Math.ceil(16 * dpr), canvas = make(half * 2, half * 2), g = canvas.getContext('2d', { willReadFrequently: true })
         if (!g) return false
         g.setTransform(dpr, 0, 0, dpr, 0, 0)
         g.font = font
@@ -1797,8 +1803,10 @@ export function glyphSprites(make: ((w: number, h: number) => OffscreenCanvas) |
         g.textAlign = 'center'
         g.textBaseline = 'middle'
         g.fillText(text, (half + fx) / dpr, (half + fy) / dpr)
-        sprites.set(key, (s = { canvas, half }))
+        s = { canvas, half }
+        sprites.set(`${text}|${font}|${colour}|${dpr}|${fx}|${fy}`, s)
       }
+      last.sprite = s
       ctx.save()
       ctx.setTransform(1, 0, 0, 1, 0, 0)
       ctx.drawImage(s.canvas, ix - s.half, iy - s.half)

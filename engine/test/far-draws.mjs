@@ -15,7 +15,7 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 // ── A fixed listing: a grid of tiles, each with two bands and a landing cut on some, of sections with runs ──
 let seed = 974
 const rand = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff }
-const SIZE = 2000, GRID = 14, C = 2, LODS = [16, 8, 4]
+const SIZE = 2000, GRID = 14, C = 2, LODS = [1.2, 0.6, 0.3]
 const buffer = (label) => ({ label })
 const band = (t, k, n) => {
   const sections = []
@@ -83,6 +83,7 @@ const facing = (way, s, ex, ey, ez) => {
 
 // ── The loop as `pass` ran it on main before #974, word for word but for the names it reads ──
 let oracleTests = 0
+const levels = new Map()
 const oracle = (out, blockBind, blockStride, v) => {
   const { ex, ey, ez, cutReach, inv10Focal, exact, furthCells, changed, neonBoxes, neonCount } = v
   const hitsNeon = (lo, hi) => {
@@ -127,6 +128,7 @@ const oracle = (out, blockBind, blockStride, v) => {
         if (s.layer !== 'hero') {
           for (let li = 0; li < LODS.length; li++) if (LODS[li] <= least) { k = li; break }
         }
+        levels.set(k, (levels.get(k) ?? 0) + 1)
         const secNeon = tileNeon && hitsNeon(s.lo, s.hi)
         let bound = false
         const runs = s.runs
@@ -249,6 +251,7 @@ for (const e of path) {
   oldDraws += r.oldDraws; newDraws += r.draws; faces += r.faces
 }
 check(mismatches === 0, `the kept list issues the old loop's calls at all ${steps} steps (standing, turning, driving across the reach, detail levels and faces' planes, neon, picture size, the landing): ${mismatches} differ`)
+check([-1, 0, 1, 2].every((k) => levels.get(k) > 0), `the path draws sections at every detail level (full: ${levels.get(-1)}, then ${[0, 1, 2].map((k) => levels.get(k) ?? 0).join(', ')})`)
 check(faces > 0 && newDraws < oldDraws, `adjacent runs of a section are one draw: ${newDraws} draws for the old ${oldDraws}, the same ${faces} faces`)
 
 // A standing eye: the list is issued again, no section tested.

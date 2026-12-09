@@ -26,7 +26,7 @@ const context = () => {
   return ctx
 }
 const made = []
-const glyphs = glyphSprites((w, h) => { const c = { w, h, ctx: context(), getContext: () => c.ctx }; made.push(c); return c })
+const glyphs = glyphSprites((w, h) => { const c = { w, h, ctx: context(), getContext: (_, o) => { c.opts = o; return c.ctx } }; made.push(c); return c })
 const page = context()
 const FONT = '700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace'
 
