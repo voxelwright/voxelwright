@@ -40,6 +40,7 @@ import { uploadFaces } from './far-upload.ts'
 import { LOCKERS, SLOTS } from './lockers.ts'
 import { PACKS_ENABLED } from './pack.ts'
 import { farFetcher } from './far-fetch.ts'
+import { fetchStored } from './stored.ts'
 import { releaseBuffer } from './wasm.ts'
 import { STYLE_C } from './style.ts'
 
@@ -139,14 +140,16 @@ struct Out {
   @builtin(position) pos: vec4f,
   @location(0) seen: vec3f,
   @location(1) @interpolate(flat) n: vec3f,
-  @location(2) @interpolate(flat) rgb: vec3f,
+  @location(2) @interpolate(flat) rgbStyle: u32,
   @location(3) @interpolate(flat) shade: f32,
   @location(4) high: f32,
   @location(5) @interpolate(flat) id: u32,
-  @location(6) @interpolate(flat) style: u32,
-  @location(7) along: f32,
-  @location(8) @interpolate(flat) way: u32,
-  @location(9) @interpolate(flat) surveySkin: u32,
+  @location(6) along: f32,
+  @location(7) @interpolate(flat) way: u32,
+  @location(8) @interpolate(flat) surveySkin: u32,
+}
+fn farRgb(rgbStyle: u32) -> vec3f {
+  return pow(vec3f(f32((rgbStyle >> 16u) & 255u), f32((rgbStyle >> 8u) & 255u), f32(rgbStyle & 255u)) / 255.0, vec3f(2.2));
 }
 // The march's depth (march.ts fs), to leave what its cells hide.
 const NEAR = 1.0;
@@ -154,16 +157,26 @@ const FAR = 100000.0;
 fn farVertex(vi: u32, w0: u32, w1: u32, w2: u32, w3: u32, w4: u32) -> Out {
   let x = f32(w0 & 0x7ffu);
   let z = f32((w0 >> 11u) & 0x7ffu);
-  let lu = f32(w0 >> 22u);
   let y0 = f32(w1 & 0xffffu);
   let y1 = f32(w1 >> 16u);
-  let lw = f32(w2 & 0x3ffu);
   let axis = (w2 >> 10u) & 3u;
   let side = f32((w2 >> 12u) & 1u);
+  var n: vec3f;
+  var baseP: vec3f;
+  if (axis == 0u) { baseP = vec3f(x, y1, z); n = vec3f(0.0, 1.0, 0.0); }
+  else if (axis == 1u) { baseP = vec3f(x + side, y0, z); n = b.c0 * (side * 2.0 - 1.0); }
+  else { baseP = vec3f(x, y0, z + side); n = b.c2 * (side * 2.0 - 1.0); }
+  // Early backface reject (#957): dot(n, world) is constant across the planar quad (invariant to cu, cv and tangent grow).
+  let baseWorld = b.pos + b.c0 * (baseP.x * b.cell) + vec3f(0.0, baseP.y, 0.0) + b.c2 * (baseP.z * b.cell) - v.eye;
+  var out: Out;
+  if (dot(n, baseWorld) >= 0.0) {
+    out.pos = vec4f(0.0, 0.0, -1.0, 1.0);
+    return out;
+  }
+  let lu = f32(w0 >> 22u);
+  let lw = f32(w2 & 0x3ffu);
   let cu = f32(vi & 1u);
   let cv = f32((vi >> 1u) & 1u);
-  var p: vec3f;
-  var n: vec3f;
   // A landmark's faces are a cell high and its grid's breadth across: from far they are under a pixel and fall
   // between pixels, and the sky shows through the tower. Each is grown about its middle to a pixel each way.
   var grow = vec2f(0.0);
@@ -173,26 +186,24 @@ fn farVertex(vi: u32, w0: u32, w1: u32, w2: u32, w3: u32, w4: u32) -> Out {
     let across = select(select(vec2f(lu * b.cell, y1 - y0), vec2f(lw * b.cell, y1 - y0), axis == 1u), vec2f(lu * b.cell, lw * b.cell), axis == 0u);
     grow = max(vec2f(least) - across, vec2f(0.0)) * (vec2f(cu, cv) - 0.5);
   }
-  if (axis == 0u) { p = vec3f(x + cu * lu + grow.x / b.cell, y1, z + cv * lw + grow.y / b.cell); n = vec3f(0.0, 1.0, 0.0); }
-  else if (axis == 1u) { p = vec3f(x + side, mix(y0, y1, cv) + grow.y, z + cu * lw + grow.x / b.cell); n = b.c0 * (side * 2.0 - 1.0); }
-  else { p = vec3f(x + cu * lu + grow.x / b.cell, mix(y0, y1, cv) + grow.y, z + side); n = b.c2 * (side * 2.0 - 1.0); }
+  var p: vec3f;
+  if (axis == 0u) { p = vec3f(x + cu * lu + grow.x / b.cell, y1, z + cv * lw + grow.y / b.cell); }
+  else if (axis == 1u) { p = vec3f(x + side, mix(y0, y1, cv) + grow.y, z + cu * lw + grow.x / b.cell); }
+  else { p = vec3f(x + cu * lu + grow.x / b.cell, mix(y0, y1, cv) + grow.y, z + side); }
   let world = b.pos + b.c0 * (p.x * b.cell) + vec3f(0.0, p.y, 0.0) + b.c2 * (p.z * b.cell) - v.eye;
-  var out: Out;
   out.seen = world;
   out.n = n;
-  out.rgb = pow(vec3f(f32((w3 >> 16u) & 255u), f32((w3 >> 8u) & 255u), f32(w3 & 255u)) / 255.0, vec3f(2.2));
+  out.rgbStyle = w3;
   out.shade = f32((w2 >> 13u) & 0xffffu);
   out.high = p.y;
   out.id = w4;
   out.surveySkin = (w2 >> 29u) & 1u;
   out.way = select(2u + (axis - 1u) * 2u + u32(side), 1u, axis == 0u);
-  out.style = w3 >> 24u;
   out.along = select(select(b.u0 + p.x * b.cell * 0.1, b.w0 + p.z * b.cell * 0.1, axis == 1u), 0.0, axis == 0u);
   // Depth as one over the distance along the look: what is nearer wins (greater), and a tower 10 km off keeps as
-  // much of it as a wall 500 m off. A face that looks away from the eye is put behind it, and drawn by no pixel.
+  // much of it as a wall 500 m off.
   let d = dot(world, v.forward);
   out.pos = vec4f(dot(world, v.right) / (v.tanHalf * v.aspect), dot(world, v.up) / v.tanHalf, 1.0, d);
-  if (dot(n, world) >= 0.0) { out.pos = vec4f(0.0, 0.0, -1.0, 1.0); }
   return out;
 }
 @vertex fn vs(@builtin(vertex_index) vi: u32, @location(0) w0: u32, @location(1) w1: u32, @location(2) w2: u32, @location(3) w3: u32, @location(4) w4: u32) -> Out {
@@ -272,8 +283,10 @@ fn ours(in: Out) -> bool {
 struct Drawn { @location(0) colour: vec4f }
 struct DrawnPortal { @location(0) colour: vec4f, @location(1) mask: f32 }
 fn shadeFar(in: Out) -> vec4f {
+  let style = in.rgbStyle >> 24u;
+  let rgb = farRgb(in.rgbStyle);
   // Windows: a pane in each bay of each storey. Where a bay is less than two pixels wide the wall is the two mixed.
-  let st = styles.s[min(in.style, 15u)];
+  let st = styles.s[min(style, 15u)];
   let fx = in.along / max(st.size.y, 0.01);
   let fy = in.high * 0.1 / max(st.size.x, 0.01);
   let ax = max(fwidth(fx), 0.0001);
@@ -285,7 +298,7 @@ fn shadeFar(in: Out) -> vec4f {
   let blur = smoothstep(0.3, 0.8, max(ax, ay));
   // (Its glass as drawn sharp: a locker's light fills it, lockers.ts.)
   let sharp = pane;
-  pane = mix(pane, st.size.z * st.size.w, blur) * f32(in.style != 0u && in.style < 14u);
+  pane = mix(pane, st.size.z * st.size.w, blur) * f32(style != 0u && style < 14u);
   let dist = max(length(in.seen), 1.0);
   let rd = in.seen / dist;
   // The bake's shadows are for its own sun: used only while the sun stands there (v.shaded), else a face is lit by
@@ -295,7 +308,7 @@ fn shadeFar(in: Out) -> vec4f {
   // On the Pyramid the Ina fit includes the shade and exposure of one afternoon.
   // Elsewhere light the quartz and aluminium in the current sky. The beacon's
   // taper bounds the louvres, leaving the lift wings in quartz.
-  var surface = in.rgb;
+  var surface = rgb;
   var surfaceRoughness = 0.9;
   if (in.surveySkin != 0u) {
     surface = vec3f(0.82, 0.82, 0.80);
@@ -314,10 +327,10 @@ fn shadeFar(in: Out) -> vec4f {
     }
   }
   let photoFit = select(1.0, v.light.z, in.surveySkin != 0u);
-  var paint = farPaint(mix(surface, in.rgb, photoFit), st.glass.rgb, pane, in.n.y, in.style);
+  var paint = farPaint(mix(surface, rgb, photoFit), st.glass.rgb, pane, in.n.y, style);
   var rough = mix(surfaceRoughness, 0.35, pane);
   var col = shade(paint, in.n, rd, v.sun, direct, 1.0, rough, 0.0);
-  ${STYLE_C ? 'col += farFill(shade(paint, in.n, rd, v.sun, 0.0, 1.0, rough, 0.0), in.rgb, in.n.y, in.style);' : ''}
+  ${STYLE_C ? 'col += farFill(shade(paint, in.n, rd, v.sun, 0.0, 1.0, rough, 0.0), rgb, in.n.y, style);' : ''}
   // The light the faces' colours were fitted under (#423's light.json): the sky's and the ground's light fill times the
   // engine's, the whole gain times brighter. Drawn in the engine's own, the wedge's walls were a third darker than
   // the photograph, and its foreground (100 m on, through the park's lens) darker still. Only in the wedge, where the
@@ -329,7 +342,7 @@ fn shadeFar(in: Out) -> vec4f {
       col = mix(col, fitted, photoFit);
     }
   }
-  if (in.style == 15u) {
+  if (style == 15u) {
     // A landmark's glass shows what is across from it, which from far is the sky a little darker.
     let facing = 1.0 - max(dot(-rd, in.n), 0.0);
     col = mix(col, skyBase(reflect(rd, in.n)) * 0.8, clamp(0.25 + 0.75 * (0.04 + 0.96 * pow(facing, 5.0)), 0.0, 1.0));
@@ -339,7 +352,7 @@ fn shadeFar(in: Out) -> vec4f {
   // Where its pane is under two pixels across, the pixel its bay falls in is lit whole: a point of light, not a smear.
   var locker = 0.0;
   let lockersShown = bitcast<f32>(lockers[0].z);
-  if (lockersShown > 0.0 && in.style != 0u && in.style < 14u && abs(in.n.y) < 0.5) {
+  if (lockersShown > 0.0 && style != 0u && style < 14u && abs(in.n.y) < 0.5) {
     let found = lockerAt(in.id & 0xffffffu, in.way, i32(floor(fx)), i32(floor(fy)));
     if (found.x > 0u) {
       let glass = mix(sharp, 1.0, blur);
@@ -364,7 +377,7 @@ fn shadeFar(in: Out) -> vec4f {
     // landmark's glass is given a grid of windows here and then goes the one way every wall goes, below: where its
     // rule says a storey and a bay (heroes.rs night: a wall of glass from floor to floor) by those, under its own
     // lit part; where it says none, its glass is its windows already, each face of it a room's.
-    var lit = in.style != 0u && in.style < 14u;
+    var lit = style != 0u && style < 14u;
     var wx = fx; var wy = fy; var bx = ax; var by = ay;
     var pw = st.size.z; var y0 = 0.26; var ph = st.size.w;
     var panes = pane;
@@ -372,7 +385,7 @@ fn shadeFar(in: Out) -> vec4f {
     // How much of the window screen its panes show: all of it, but a wall of glass from floor to floor is twice the
     // pane a wall with windows is, and showed the Matrix's rain two and a half times as strong as the towers round it.
     var shows = 1.0;
-    if (in.style == 15u && abs(in.n.y) < 0.5) {
+    if (style == 15u && abs(in.n.y) < 0.5) {
       var storey = 3.5;
       var bay = 3.0;
       var up = in.high * 0.1;
@@ -422,7 +435,7 @@ fn shadeFar(in: Out) -> vec4f {
       }
     }
     // A tree's crown in a city at night is not black (march.ts LEAF_NIGHT).
-    if (b.whole == 2u) { col += leafNight(in.rgb, in.n, at) * dark; }
+    if (b.whole == 2u) { col += leafNight(rgb, in.n, at) * dark; }
     // A landmark's own light (heroes.rs night, march.ts LANDMARK_LIGHT): its crown, its spire. Its lamps are the city's
     // too: what the windows show, the crown's screen shows, and its own light as much as that leaves on.
     let own = landmarkLight(at, wide);
@@ -472,14 +485,16 @@ fn shadeFar(in: Out) -> vec4f {
 fn neonFar(in: Out) -> vec4f {
   let dark = clamp(g.weather.z * 3.0, 0.0, 1.0);
   if (dark <= 0.0) { return vec4f(0.0); }
-  let st = styles.s[min(in.style, 15u)];
+  let style = in.rgbStyle >> 24u;
+  let rgb = farRgb(in.rgbStyle);
+  let st = styles.s[min(style, 15u)];
   let fx = in.along / max(st.size.y, 0.01);
   let fy = in.high * 0.1 / max(st.size.x, 0.01);
   let ax = max(fwidth(fx), 0.0001);
   let ay = max(fwidth(fy), 0.0001);
   var pane = within(fract(fx), 0.5 - st.size.z * 0.5, 0.5 + st.size.z * 0.5, ax) * within(fract(fy), 0.26, 0.26 + st.size.w, ay);
-  pane = mix(pane, st.size.z * st.size.w, smoothstep(0.3, 0.8, max(ax, ay))) * f32(in.style != 0u && in.style < 14u);
-  let paint = farPaint(in.rgb, st.glass.rgb, pane, in.n.y, in.style);
+  pane = mix(pane, st.size.z * st.size.w, smoothstep(0.3, 0.8, max(ax, ay))) * f32(style != 0u && style < 14u);
+  let paint = farPaint(rgb, st.glass.rgb, pane, in.n.y, style);
   let rough = mix(0.9, 0.35, pane);
   let dist = max(length(in.seen), 1.0);
   let rd = in.seen / dist;
@@ -501,14 +516,15 @@ fn neonFar(in: Out) -> vec4f {
 struct Keys { @location(0) key: vec4u, @location(1) at: vec4f }
 @fragment fn fsKeys(in: Out) -> Keys {
   if (!ours(in)) { discard; }
-  let st = styles.s[min(in.style, 15u)];
+  let style = in.rgbStyle >> 24u;
+  let st = styles.s[min(style, 15u)];
   let fx = in.along / max(st.size.y, 0.01);
   let fy = in.high * 0.1 / max(st.size.x, 0.01);
   let ax = max(fwidth(fx), 0.0001);
   let ay = max(fwidth(fy), 0.0001);
   let pane = within(fract(fx), 0.5 - st.size.z * 0.5, 0.5 + st.size.z * 0.5, ax) * within(fract(fy), 0.26, 0.26 + st.size.w, ay);
-  let flags = select(0u, 1u, in.style != 0u && in.style < 14u && abs(in.n.y) < 0.5) | select(0u, 2u, pane > 0.5);
-  return Keys(vec4u((in.id & 0xffffffu) | (in.way << 24u) | (flags << 28u), bitcast<u32>(i32(floor(fx))), bitcast<u32>(i32(floor(fy))), in.style), vec4f(in.seen, 1.0));
+  let flags = select(0u, 1u, style != 0u && style < 14u && abs(in.n.y) < 0.5) | select(0u, 2u, pane > 0.5);
+  return Keys(vec4u((in.id & 0xffffffu) | (in.way << 24u) | (flags << 28u), bitcast<u32>(i32(floor(fx))), bitcast<u32>(i32(floor(fy))), style), vec4f(in.seen, 1.0));
 }
 // Each pixel's building, and which way its face looks (1 up, 2 to 5 the walls): for measuring.
 @fragment fn fsIds(in: Out) -> @location(0) vec4f {
@@ -1065,7 +1081,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   const file = base.endsWith('.json') ? base : `${base}far.json`
   base = file.slice(0, file.lastIndexOf('/') + 1)
   const listing = (preloaded && typeof preloaded === 'object' ? (preloaded as Listing & { far?: Listing }) : null)
-    ?? await fetch(file).then((r) => (r.ok ? (r.json() as Promise<Listing & { far?: Listing }>) : null)).then((l) => l?.far ?? l).catch(() => null)
+    ?? await fetchStored(file).then((r) => (r.ok ? (r.json() as Promise<Listing & { far?: Listing }>) : null)).then((l) => l?.far ?? l).catch(() => null)
   if (!listing || !Object.keys(listing.tiles).length) return none
   // The landing's cut: the release's, or one asked for by address (its own landing.json, its paths from there).
   const landingAt = samePath(query.get('farlanding'))

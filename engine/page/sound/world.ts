@@ -122,6 +122,8 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   const living = new Map<number, number>()
   let hornIds: number[] = []
   let sirenId = 0, sirenPhase = 0, sirenLastClock = 0
+  type SirenInfo = { at: readonly [number, number, number]; intensity: number; yelp: boolean }
+  const sirenSlots: Record<'player' | 'police' | 'street', SirenInfo | null> = { player: null, police: null, street: null }
   const eye = [0, 0, 0] as [number, number, number]
   let yaw = 0, last = [0, 0, 0], shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
   let roomState: RoomAcoustics | null = null, roomLooked = -9, roomDirty = true, roomYaw = NaN
@@ -363,7 +365,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
     racingPulse(flag: RacingFlag, seconds?: number) { voice.mixer?.pulse(flag, seconds) },
     get mixer() { return voice.mixer },
     cleave, rewind, blastHush: blastHushed,
-    /** Silences continuous vehicle/world beds and hushes the world bus while the game is paused (music/radio and head/UI buses stay live). */
+    /** Silences continuous vehicle/world beds, active combat loops, and held cues while paused (music/radio stay live). */
     setPaused(on: boolean) {
       if (on === simPaused) return
       simPaused = on
@@ -377,12 +379,25 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         voice.set(SET.turboBoost, 0)
         voice.set(SET.policeSiren, 0)
         voice.set(SET.waymoAvas, 0)
+        voice.set(SET.rumble, 0)
+        voice.set(SET.fire, 0)
+        voice.set(SET.surf, 0)
+        voice.set(SET.wind, 0)
+        voice.set(SET.rain, 0)
+        pendingGrind.length = 0
+        grind = 0
+        loose = 0
         if (sirenId) { voice.release(sirenId); sirenId = 0 }
         if (hornIds.length) {
           for (const id of hornIds) voice.release(id)
           hornIds = []
           radio.setHorn(false)
         }
+        stopDrawing()
+        combat.setPaused?.(true)
+        for (const f of following.values()) quiet(f)
+      } else {
+        combat.setPaused?.(false)
       }
       tellWorldBus()
       voice.flush()
@@ -477,8 +492,20 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       const c = cfg[kind]
       voice.play(c.patch, { at, force: c.force * (0.94 + 0.12 * Math.random()), size: 0.96 + 0.08 * Math.random(), reach: c.reach, travels: false, room: 0.18, bus: BUS.ambient })
     },
-    /** Updates the continuous spatialized police siren (wail at low heat, fast yelp during hot pursuit; null silences). */
-    policeSiren(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null) {
+    /** Updates the continuous spatialized emergency siren (`player` > closer of `police` / `street`; null clears that source). */
+    policeSiren(incoming: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null, source: 'player' | 'police' | 'street' = 'police') {
+      sirenSlots[source] = incoming && incoming.intensity > 0.02 ? incoming : null
+      let info: SirenInfo | null = sirenSlots.player
+      if (!info) {
+        const p = sirenSlots.police, s = sirenSlots.street
+        if (p && s) {
+          const dp = Math.hypot(p.at[0] - eye[0], p.at[1] - eye[1], p.at[2] - eye[2])
+          const ds = Math.hypot(s.at[0] - eye[0], s.at[1] - eye[1], s.at[2] - eye[2])
+          info = dp <= ds ? p : s
+        } else {
+          info = p ?? s
+        }
+      }
       if (simPaused || !info || info.intensity <= 0.02) {
         voice.set(SET.policeSiren, 0)
         if (sirenId) { voice.release(sirenId); sirenId = 0 }

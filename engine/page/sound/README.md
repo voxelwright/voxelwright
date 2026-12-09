@@ -13,7 +13,8 @@ The concepts, the patch form, the signal chain and how sound is judged are in [g
 | `patch.ts` | the patch form: `patch()` checks one, `sounds()` checks a thing's set of sounds, `compile()` turns a checked patch into numbers for the synthesiser |
 | `dsp.ts` | the synthesiser (`Synth`): voice pools, beds, the room, the buses and the ceiling. No runtime imports, so the same file is the page's worklet (`village-voice`) and what the checks render in Node. It also holds `EngineLoops`, the `village-engine` worklet that plays a car's simulated engine loops from one engine phase (#715) |
 | `sim-engine.ts` | with Settings → Engine sound → Simulated (`ai.simEngines`, switchable live) or `?engines=sim`, chooses the driven car's simulated engine (`engineFor`, by name), cuts its loops out of the decoded file for `village-engine`, and sends it the rpm, throttle and level (#715) |
-| `sound.ts` | `sound()`: the audio context, the unlock on the first gesture, `play()`, `hold()`, `hear()`, and the shared `-1 dBFS` master ceiling merging `dsp.ts` and `ai.ts` |
+| `sound.ts` | `sound()`: the audio context, the unlock on the first gesture, `play()`, `hold()`, `hear()`, user Master/SFX/Music volume & mute scaling, tab-hide suspend, and the shared `-1 dBFS` master ceiling merging `dsp.ts` and `ai.ts` |
+| `audio-prefs.ts` | persists Master, SFX, and Music sliders plus quick Mute state (`vw.audioPrefs.v1`) via `save.ts` |
 | `ai.ts` | the recorded and generated sample loader and Web Audio mixer: replaces place music, car radio FM stations, ambient/vehicle beds, and built-in SFX when `ai/manifest.json` is present, with seamless fallback to `dsp.ts` |
 | `world.ts` | `hearing()`: turns what the page knows (tools, blasts, the solver's report, weather, steps, the driven vehicle, rules' sounds) into plays and bed levels each frame, and picks the place's music |
 | `environment.ts` | maps player foot contacts to surface samples and drives splashes, passing cars, thunder, recorded vocal reactions and location-dependent ambience |
@@ -83,6 +84,7 @@ node instrument.mjs piano --world http://127.0.0.1:5764
 ```sh
 cd ../..
 node test/sound.mjs     # the synthesiser in Node: materials, force, size, tuning, the form, the ceiling, cost
+node test/sound-audit.mjs # Node: volume sliders/mute, tab-hide pause, iOS unlock, elevated footsteps, sirens & loop cleanup
 node test/music.mjs     # the rules, the search and the handover between places
 node test/judged.mjs    # the sound judge (needs uv; see ../../ears/README.md)
 node test/heard.mjs     # the real page in Chrome, its sound tapped and measured

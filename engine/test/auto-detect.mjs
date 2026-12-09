@@ -19,6 +19,7 @@ import {
   priorRatesFor,
   readAutoDetectCache,
   selectQualityTier,
+  shouldDefaultTo30Fps,
   shouldReevalOnResize,
   targetFrameMs,
   writeAutoDetectCache,
@@ -311,9 +312,69 @@ check('AutoSettler (#941): a lock the governor took is exhaustion wherever the s
   const thread = createAutoSettler()
   for (let i = 0; i < 200; i++) assert.equal(thread.update({ ...play, workCpuMs: 12, totalGpuMs: 11.5 }), null)
   assert.ok(thread.cpuBoundMs > 10_000 && thread.exhaustedMs === 0)
-  // Min has nowhere lower to go: the governor's lock to 30 is the fallback there.
+  // Min has nowhere lower to go: without `canLock30`, returns null and does not lock.
   const s3 = createAutoSettler()
   for (let i = 0; i < 200; i++) assert.equal(s3.update({ ...locked, tier: 'min' }), null)
+  assert.equal(s3.locked30, false)
+
+  // With `canLock30: true`, an exhausted `min` commits to the session-only locked 30 fps fallback (#941).
+  const sLock = createAutoSettler()
+  for (let i = 0; i < 35; i++) sLock.update({ ...play, tier: 'min', scale: 0.35, floor: 0.35, canLock30: true })
+  assert.equal(sLock.locked30, false)
+  // CPU-bound frames at `min` must not lock to 30.
+  for (let i = 0; i < 60; i++) sLock.update({ ...play, tier: 'min', scale: 0.35, floor: 0.35, totalGpuMs: 10, workCpuMs: 13, canLock30: true })
+  assert.equal(sLock.locked30, false)
+  // GPU-exhausted at `min` for floorDwellMs -> locks to 30.
+  for (let i = 0; i < 40; i++) sLock.update({ ...play, tier: 'min', scale: 0.35, floor: 0.35, totalGpuMs: 28, workCpuMs: 4, canLock30: true })
+  assert.equal(sLock.locked30, true)
+  // Returning to >30 fps while staying on `min` (`canLock30: false -> true`) re-arms the fallback.
+  sLock.update({ ...play, tier: 'min', scale: 0.35, floor: 0.35, totalGpuMs: 28, workCpuMs: 4, canLock30: false })
+  sLock.update({ ...play, tier: 'min', scale: 0.35, floor: 0.35, totalGpuMs: 28, workCpuMs: 4, canLock30: true })
+  assert.equal(sLock.locked30, false, 'returning to >30 fps at min re-arms locked30')
+  for (let i = 0; i < 90; i++) sLock.update({ ...play, tier: 'min', scale: 0.35, floor: 0.35, totalGpuMs: 28, workCpuMs: 4, canLock30: true })
+  assert.equal(sLock.locked30, true)
+  sLock.reset()
+  assert.equal(sLock.locked30, false)
+
+  // Severe over-budget (>2x whole GPU budget, or >45% late at Ultra unclocked) steps two tiers at once (#941).
+  const sSevere = createAutoSettler()
+  let jumped = null
+  for (let i = 0; i < 80 && !jumped; i++) jumped = sSevere.update({ ...play, tier: 'ultra', totalGpuMs: 55 })
+  assert.equal(jumped, 'med', 'severe whole-cost over-budget jumps ultra -> med')
+  const sSevereHigh = createAutoSettler()
+  let jumpedHigh = null
+  for (let i = 0; i < 80 && !jumpedHigh; i++) jumpedHigh = sSevereHigh.update({ ...play, tier: 'high', totalGpuMs: 55 })
+  assert.equal(jumpedHigh, 'min', 'severe whole-cost over-budget jumps high -> min')
+  // Mild over-budget (20 ms vs 16.67 ms = 1.2x) still steps one tier (ultra -> high).
+  const sMild = createAutoSettler()
+  let gentle = null
+  for (let i = 0; i < 80 && !gentle; i++) gentle = sMild.update({ ...play, tier: 'ultra', totalGpuMs: 20 })
+  assert.equal(gentle, 'high', 'mild over-budget steps ultra -> high')
+  // Unclocked phone at Ultra with >45% late jumps ultra -> med (disabling GI+ReSTIR); 40% late steps ultra -> high.
+  const sPhoneSevere = createAutoSettler()
+  let phoneJumped = null
+  for (let i = 0; i < 80 && !phoneJumped; i++) {
+    phoneJumped = sPhoneSevere.update({ ...play, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5, shed: 0, lateShare: 0.50 })
+  }
+  assert.equal(phoneJumped, 'med', 'severely late unclocked phone at ultra jumps directly to med')
+  const sPhoneMild = createAutoSettler()
+  let phoneGentle = null
+  for (let i = 0; i < 80 && !phoneGentle; i++) {
+    phoneGentle = sPhoneMild.update({ ...play, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5, shed: 0, lateShare: 0.40 })
+  }
+  assert.equal(phoneGentle, 'high', 'moderately late unclocked phone at ultra steps to high')
+})
+
+check('shouldDefaultTo30Fps boots slow integrated GPUs into locked 30 at min while keeping fast GPUs and XR at 60+', () => {
+  const uw = { cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }
+  const uhd = priorRatesFor({ vendor: 'intel', architecture: 'gen-12lp', description: 'Intel UHD Graphics 770' }, 'standard')
+  assert.equal(shouldDefaultTo30Fps(uhd, uw, 'standard', 'min'), true)
+  assert.equal(shouldDefaultTo30Fps(uhd, uw, 'standard', 'med'), false, 'only applies when tier is min')
+  assert.equal(shouldDefaultTo30Fps(uhd, { ...uw, xr: true }, 'standard', 'min'), false, 'never locks XR to 30')
+  const fastApu = { marchMpMs: 1.15, bwMpMs: 0.65, source: 'probe' }
+  assert.equal(shouldDefaultTo30Fps(fastApu, uw, 'standard', 'min'), false, 'AMD Z1 Extreme holds 60 at min')
+  assert.equal(shouldDefaultTo30Fps(fastApu, uw, 'standard', 'min', { isFallbackAdapter: true }), true)
+  assert.equal(shouldDefaultTo30Fps(fastApu, uw, 'standard', 'min', { hasCompute: false }), true)
 })
 
 await (async () => {
@@ -464,6 +525,100 @@ await (async () => {
     autoDetected = false
     assert.equal(ctrl.onViewportChanged({ cssWidth: 1280, cssHeight: 720, dpr: 1, refreshHz: 60 }), null)
     console.log('  ok  createAutoDetectController pauses/drains on manual probe, re-evals on resize/refresh, and keeps settler session-only')
+  }
+
+  // 3. Settler defers "Adjusted graphics" until async GPU apply finishes, reports failed applies, and triggers locked-30 at min (#941)
+  {
+    const notices = []
+    const tele = []
+    let resolveApply = null
+    let locked30Calls = 0
+    const ctrl = createAutoDetectController({
+      gpu: fakeGpu(),
+      adapterHints: { vendor: 'intel', architecture: 'gen-12lp', description: 'Intel UHD Graphics 770', canF16: true, hasCompute: true },
+      memoryTier: 'standard',
+      fingerprint: 'uhd-test',
+      initialRates: { marchMpMs: 8.5, bwMpMs: 4.8, source: 'probe' },
+      initialDisplay: { cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 },
+      storage: memStorage(),
+      probe: async () => null,
+      getDisplay: () => ({ cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }),
+      isAutoDetected: () => false,
+      isHidden: () => false,
+      isLost: () => false,
+      setPaused: () => {},
+      applyAutoTier: () => new Promise((r) => { resolveApply = r }),
+      applyLock30: () => { locked30Calls++ },
+      notify: (msg) => notices.push(msg),
+      telemetry: (event, data) => tele.push({ event, data }),
+      settlerConfig: { warmupMs: 100, floorDwellMs: 200, cooldownMs: 100 },
+    })
+
+    const sample = {
+      dtMs: 100, eligible: true, tier: 'high', driving: true, scale: 0.5, floor: 0.5,
+      shed: 4, clocked: true, totalGpuMs: 22, budgetMs: 16.67, lateShare: 0.5, workCpuMs: 4, whole: true, canLock30: true,
+    }
+    let next = null
+    for (let i = 0; i < 10 && !next; i++) next = ctrl.tickSettler(sample)
+    assert.equal(next, 'med')
+    assert.equal(notices.length, 0, 'notice must wait for async GPU apply to finish')
+    // While async apply is in flight, tickSettler does not double-fire.
+    assert.equal(ctrl.tickSettler({ ...sample, tier: 'med' }), null)
+    resolveApply('ok')
+    await new Promise((r) => setTimeout(r, 0))
+    assert.deepEqual(notices, ['Adjusted graphics to Med for smoother play'])
+
+    // Failed apply reports failure instead of success and does not emit auto_tier_settled.
+    const settledBeforeFail = tele.filter((e) => e.event === 'auto_tier_settled').length
+    next = null
+    for (let i = 0; i < 10 && !next; i++) next = ctrl.tickSettler({ ...sample, tier: 'med' })
+    assert.equal(next, 'min')
+    assert.equal(notices.length, 1)
+    resolveApply('failed')
+    await new Promise((r) => setTimeout(r, 0))
+    assert.equal(notices.at(-1), 'Could not finish adjusting graphics to Min')
+    assert.ok(tele.some((e) => e.event === 'auto_tier_settle_failed' && e.data.to === 'min'))
+    assert.equal(tele.filter((e) => e.event === 'auto_tier_settled').length, settledBeforeFail, 'failed apply must not emit auto_tier_settled')
+
+    // At min with canLock30: exhausts and triggers session-only locked 30.
+    for (let i = 0; i < 10; i++) ctrl.tickSettler({ ...sample, tier: 'min', scale: 0.35, floor: 0.35, totalGpuMs: 26 })
+    assert.equal(locked30Calls, 1)
+    assert.equal(notices.at(-1), 'Locked to 30 fps for smoother play')
+    assert.ok(tele.some((e) => e.event === 'auto_rate_locked' && e.data.rate === 30))
+
+    // Superseded, rejected, and synchronously throwing applies never flash "Adjusted graphics".
+    for (const kind of ['superseded', 'reject', 'throw']) {
+      const n2 = [], t2 = []
+      const c2 = createAutoDetectController({
+        gpu: fakeGpu(),
+        adapterHints: { vendor: 'intel', architecture: 'gen-12lp', description: 'Intel UHD Graphics 770', canF16: true, hasCompute: true },
+        memoryTier: 'standard', fingerprint: `uhd-${kind}`,
+        initialRates: { marchMpMs: 8.5, bwMpMs: 4.8, source: 'probe' },
+        initialDisplay: { cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 },
+        storage: memStorage(), probe: async () => null,
+        getDisplay: () => ({ cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }),
+        isAutoDetected: () => false, isHidden: () => false, isLost: () => false, setPaused: () => {},
+        applyAutoTier: () => {
+          if (kind === 'throw') throw new Error('boom')
+          if (kind === 'reject') return Promise.reject(new Error('async boom'))
+          return Promise.resolve('superseded')
+        },
+        notify: (msg) => n2.push(msg), telemetry: (event, data) => t2.push({ event, data }),
+        settlerConfig: { warmupMs: 100, floorDwellMs: 200, cooldownMs: 100 },
+      })
+      let r = null
+      for (let i = 0; i < 10 && !r; i++) r = c2.tickSettler(sample)
+      await new Promise((r0) => setTimeout(r0, 0))
+      assert.equal(r, 'med')
+      assert.equal(t2.filter((e) => e.event === 'auto_tier_settled').length, 0, `${kind} must not emit auto_tier_settled`)
+      if (kind === 'superseded') {
+        assert.equal(n2.length, 0, 'superseded apply shows no notice')
+      } else {
+        assert.equal(n2.at(-1), 'Could not finish adjusting graphics to Med')
+        assert.ok(t2.some((e) => e.event === 'auto_tier_settle_failed'))
+      }
+    }
+    console.log('  ok  settler waits for async GPU apply before notifying, reports apply failure, and triggers locked-30 fallback at min')
   }
 })()
 

@@ -21,6 +21,7 @@ import { patch } from '../page/sound/patch.ts'
 import { cueOf, makeCeilingCurve } from '../page/sound/ai.ts'
 import { ENVIRONMENT_SFX, environmentSound } from '../page/sound/environment.ts'
 import { WORLD_PACK_SFX } from '../sound/packs/world-cues.mjs'
+import { saveAudioManifest } from '../sound/bank-write.mjs'
 import { findWorldHits, publishWorldBank } from '../sound/packs/build-world.mjs'
 import { BREAK, HIT, WORLD } from '../page/sound/kinds.ts'
 import { COMBAT_PATCHES } from '../page/sound/combat.ts'
@@ -440,6 +441,19 @@ try {
       existsSync(join(overlay, current)) && statSync(join(bundled, 'manifest.json')).mtimeMs === stamp,
     'rebuilt banks prune superseded takes and an overlay-only batch leaves the bundled manifest alone')
 
+    const manifestFile = join(bundled, 'manifest.json')
+    const staleGenerator = JSON.parse(readFileSync(manifestFile, 'utf8'))
+    const verifiedTake = 'sfx/test_0-f7601aebbb682a2c.mp3'
+    const next = row([verifiedTake])
+    next.entry.packTakes = ['74d674cd']
+    publishWorldBank(bundled, [next])
+    staleGenerator.sfx.generated = { files: ['sfx/generated.mp3'] }
+    saveAudioManifest(bundled, staleGenerator, { keepWorldRecordings: true })
+    const mergedBank = JSON.parse(readFileSync(manifestFile, 'utf8'))
+    check(mergedBank.sfx.test.files[0] === verifiedTake && mergedBank.sfx.generated.files.length === 1 &&
+      existsSync(join(bundled, verifiedTake)) && !existsSync(join(bundled, 'sfx/test_0.mp3')),
+    'a generator publishing from an older snapshot keeps the newer recorded cue and its immutable clip')
+
     const command = fileURLToPath(new URL('../sound/packs/build-world.mjs', import.meta.url))
     const verified = execFileSync(process.execPath, [command, '--verify', ...(localPacks ? ['--local'] : [])], { encoding: 'utf8' }).trim()
     check(verified.startsWith('ok:'), verified)
@@ -602,7 +616,10 @@ try {
         const park = voice.ai.stats.activeBeds.includes('amb_park')
         hour = 2
         realm.frame(near, 0, 0.5)
-        await new Promise((r) => setTimeout(r, 450))
+        const nightDeadline = Date.now() + 8000
+        while (Date.now() < nightDeadline && !voice.ai.stats.activeBeds.includes('amb_night')) {
+          await new Promise((done) => setTimeout(done, 50))
+        }
         const night = voice.ai.stats.activeBeds.includes('amb_night')
         let localSounds = null
         if (local) {

@@ -11,6 +11,7 @@ import { mixer, OPEN_HZ, type Mixer } from './mixer.ts'
 import { compile, type Patch } from './patch.ts'
 import { createAiAudio, cueOf, makeCeilingCurve, type AiAudio } from './ai.ts'
 import { applyPathToHear, type AcousticProbe, type RoomAcoustics } from './acoustics.ts'
+import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from './audio-prefs.ts'
 
 export { ACOUSTIC, DUCK, SET, BUS, TIER }
 /** Metres a second. */
@@ -93,6 +94,12 @@ export interface Sound {
   acoustics?(room: RoomAcoustics | Float32Array): void
   /** Permanently silences and suspends audio for this session (e.g. after fatal GPU loss) so visibility/touch never wakes it. */
   silence?(): void
+  /** Reads persisted Master / SFX / Music volume levels and quick Mute flag (#1085). */
+  getVolume?(): AudioPrefs
+  /** Updates one or more volume sliders or Mute state, applying cleanly to all buses & external streams. */
+  setVolume?(patch: AudioPrefsPatch): AudioPrefs
+  /** Subscribes to volume or mute changes (used by external radio providers and UI sync). */
+  subscribeVolume?(fn: (prefs: AudioPrefs) => void): () => void
   flush(): void
 }
 
@@ -106,6 +113,10 @@ export interface SoundOpts {
   simEngines?: boolean
   /** Optional live voxel-acoustics probe for real-time wall occlusion and breach diffraction. */
   acoustics?: AcousticProbe | null
+  /** Optional initial Master/SFX/Music/Mute override (tests). */
+  audioPrefs?: AudioPrefsPatch
+  /** Set false in tests to avoid persisting volume changes to `save.prefs`. */
+  persistVolumes?: boolean
 }
 
 export async function sound(opts: SoundOpts = {}): Promise<Sound> {
@@ -147,19 +158,64 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   }
 
   // Any touch or key starts it, and starts it again after a call, a lock or a switch of apps has stopped it.
-  let hidden = false, silenced = false
-  const wake = () => { if (!silenced && context.state !== 'running' && !hidden) void context.resume().catch(() => {}) }
+  // Tab backgrounding (`visibilitychange` hidden, `pagehide`, `freeze`) suspends cleanly without mutating saved mute prefs.
+  let volumePrefs: AudioPrefs = opts.audioPrefs ? sanitizeAudioPrefs(opts.audioPrefs, loadAudioPrefs()) : loadAudioPrefs()
+  const persistVolumes = opts.persistVolumes !== false
+  const volumeListeners = new Set<(prefs: AudioPrefs) => void>()
+  let hidden = typeof document !== 'undefined' ? Boolean(document.hidden) : false
+  let silenced = false
+  const targetOutGain = () => (silenced || hidden || volumePrefs.muted ? 0 : 1)
+  out.gain.setValueAtTime(targetOutGain(), context.currentTime)
+  const wake = () => {
+    if (silenced || hidden) return
+    if (session) try { if (session.type !== 'playback') session.type = 'playback' } catch { /* an older Safari: the switch decides */ }
+    if ((context.state as string) !== 'running') void context.resume().catch(() => {})
+  }
   const wakeTypes = ['pointerup', 'touchend', 'click', 'keydown'] as const
-  for (const type of wakeTypes) addEventListener(type, wake, { capture: true, passive: true })
+  const lifecycleAbort = typeof AbortController === 'function' ? new AbortController() : null
+  const listenOpts = lifecycleAbort ? { capture: true, passive: true, signal: lifecycleAbort.signal } : { capture: true, passive: true }
+  for (const type of wakeTypes) addEventListener(type, wake, listenOpts)
   // If audio init was deferred past first picture and the visitor already interacted meanwhile, resume right away.
   if (navigator.userActivation?.hasBeenActive) wake()
-  const onVis = () => { hidden = document.hidden; if (hidden || silenced) void context.suspend().catch(() => {}); else if (navigator.userActivation?.hasBeenActive ?? true) wake() }
-  document.addEventListener('visibilitychange', onVis)
+  const syncVisibility = (isHidden: boolean) => {
+    hidden = isHidden
+    try { out.gain.setTargetAtTime(targetOutGain(), context.currentTime, 0.008) } catch { /* context closed */ }
+    if (hidden || silenced) void context.suspend().catch(() => {})
+    else if (navigator.userActivation?.hasBeenActive ?? true) wake()
+  }
+  const onVis = () => syncVisibility(typeof document !== 'undefined' ? Boolean(document.hidden) : false)
+  const onPageHide = () => syncVisibility(true)
+  const onPageShow = () => syncVisibility(typeof document !== 'undefined' ? Boolean(document.hidden) : false)
+  const onStateChange = () => {
+    if (!silenced && !hidden && (context.state as string) === 'suspended' && (navigator.userActivation?.hasBeenActive ?? false)) {
+      wake()
+    }
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVis, lifecycleAbort ? { signal: lifecycleAbort.signal } : undefined)
+    document.addEventListener('freeze', onPageHide, lifecycleAbort ? { signal: lifecycleAbort.signal } : undefined)
+    document.addEventListener('resume', onPageShow, lifecycleAbort ? { signal: lifecycleAbort.signal } : undefined)
+  }
+  if (typeof addEventListener === 'function') {
+    addEventListener('pagehide', onPageHide, lifecycleAbort ? { signal: lifecycleAbort.signal } : undefined)
+    addEventListener('pageshow', onPageShow, lifecycleAbort ? { signal: lifecycleAbort.signal } : undefined)
+  }
+  context.addEventListener?.('statechange', onStateChange)
   const silence = () => {
     if (silenced) return
     silenced = true
+    lifecycleAbort?.abort()
     for (const type of wakeTypes) removeEventListener(type, wake, { capture: true })
-    document.removeEventListener('visibilitychange', onVis)
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVis)
+      document.removeEventListener('freeze', onPageHide)
+      document.removeEventListener('resume', onPageShow)
+    }
+    if (typeof removeEventListener === 'function') {
+      removeEventListener('pagehide', onPageHide)
+      removeEventListener('pageshow', onPageShow)
+    }
+    context.removeEventListener?.('statechange', onStateChange)
     try { out.gain.setValueAtTime(0, context.currentTime) } catch { /* context closed */ }
     void context.suspend().catch(() => {})
   }
@@ -183,10 +239,21 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   // given what was asked, the samples what was asked times the tier's gain).
   const racing = mixer()
   // The sample layer starts its music bus at 0.95 and nothing may ask for it before the radio does, so the duck starts from there.
-  const raw = new Float32Array(53), seen = Float32Array.of(1, 1, 1, OPEN_HZ, OPEN_HZ, OPEN_HZ), sent = new Float32Array(53)
-  const workletSent = new Float32Array(53).fill(NaN)
-  raw[SET.music] = sent[SET.music] = 0.95
-  const tierOf = new Int8Array(53).fill(-1)
+  const raw = new Float32Array(54), seen = Float32Array.of(1, 1, 1, OPEN_HZ, OPEN_HZ, OPEN_HZ), sent = new Float32Array(54)
+  const workletSent = new Float32Array(54).fill(NaN)
+  raw[SET.master] = 1
+  raw[SET.world] = 1
+  raw[SET.play] = 1
+  raw[SET.head] = 1
+  raw[SET.music] = 0.95
+  const userGainOf = (which: number): number => {
+    if (which === SET.master) return volumePrefs.muted ? 0 : volumePrefs.master
+    if (which === SET.world || which === SET.play || which === SET.head) return volumePrefs.sfx
+    if (which === SET.music) return volumePrefs.music
+    return 1
+  }
+  sent[SET.music] = raw[SET.music] * userGainOf(SET.music)
+  const tierOf = new Int8Array(54).fill(-1)
   for (const w of [SET.rain, SET.wind, SET.fire, SET.surf, SET.waymoAvas, SET.policeSiren]) tierOf[w] = TIER.ambience
   tierOf[SET.rumble] = TIER.world; tierOf[SET.music] = TIER.radio
   let mixAt = context.currentTime
@@ -210,8 +277,9 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     for (let w = 0; w < raw.length; w++) {
       const tier = tierOf[w]
       if (tier < 0) continue
-      const v = raw[w] * g[tier]
-      if (Math.abs(v - sent[w]) > 0.002 * Math.max(1, raw[w])) { sent[w] = v; ai.set(w, v) }
+      const u = userGainOf(w)
+      const v = raw[w] * g[tier] * u
+      if (Math.abs(v - sent[w]) > 0.002 * Math.max(1, raw[w] * u)) { sent[w] = v; ai.set(w, v) }
     }
   }
 
@@ -258,12 +326,12 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       // What is far is heard more off the town than straight; enclosed spaces feed more into early reflections and FDN.
       send = Math.min(0.65, 0.08 + h.far / 120 + roomEnclosure * 0.22)
     }
+    const busId = how.bus ?? BUS.world
     const whenSec = (how.when ?? context.currentTime + (how.after ?? 0)) + late
     // One-shot built-in cues use Google AI generated/sliced audio when available; held notes, playable instruments,
     // custom realm-rule patches, explicit synth-forced calls, and ungenerated cues fall back seamlessly to AudioWorklet synthesis.
     if (name === 0 && !how.synth) {
       const cue = cueOf(patch)
-      const busId = how.bus ?? BUS.world
       const tier = busId === BUS.world ? TIER.world : busId === BUS.ambient ? TIER.ambience : -1
       const dull = tier < 0 ? OPEN_HZ : racing.cutoff[tier]
       if (cue && ai.playSfx(cue, {
@@ -289,6 +357,24 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     spent += (performance.now() - t0 - spent) * 0.05
     return true
   }
+  const applyBus = (which: number, value = which >= 0 && which < raw.length ? raw[which] : 1) => {
+    const u = userGainOf(which)
+    const tier = which >= 0 && which < tierOf.length ? tierOf[which] : -1
+    const aiVal = (tier < 0 ? value : value * racing.gain[tier]) * u
+    if (tier >= 0 && which >= 0 && which < sent.length) sent[which] = aiVal
+    const handledByAi = ai.set(which, aiVal)
+    const outVal = handledByAi ? 0 : value * u
+    if (which < 0 || which >= workletSent.length || workletSent[which] !== outVal) {
+      if (which >= 0 && which < workletSent.length) workletSent[which] = outVal
+      sets.push(which, outVal)
+    }
+  }
+  const applyUserVolumes = (doFlush: boolean) => {
+    try { out.gain.setTargetAtTime(targetOutGain(), context.currentTime, 0.012) } catch { /* context closed */ }
+    for (const w of [SET.master, SET.world, SET.play, SET.head, SET.music]) applyBus(w)
+    if (doFlush) flush()
+  }
+  applyUserVolumes(true)
   return {
     context, out, ai, mixer: racing,
     get running() { return context.state === 'running' },
@@ -327,15 +413,19 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     set(which, value) {
       if (which === ACOUSTIC.enclosure && Number.isFinite(value)) roomEnclosure = Math.max(0, Math.min(1, value))
       if (which >= 0 && which < raw.length) raw[which] = value
-      const tier = which >= 0 && which < tierOf.length ? tierOf[which] : -1
-      const scaled = tier < 0 ? value : value * racing.gain[tier]
-      if (tier >= 0) sent[which] = scaled
-      const handledByAi = ai.set(which, scaled)
-      const outVal = handledByAi ? 0 : value
-      if (which < 0 || which >= workletSent.length || workletSent[which] !== outVal) {
-        if (which >= 0 && which < workletSent.length) workletSent[which] = outVal
-        sets.push(which, outVal)
-      }
+      applyBus(which, value)
+    },
+    getVolume() { return { ...volumePrefs } },
+    setVolume(patch) {
+      volumePrefs = sanitizeAudioPrefs({ ...volumePrefs, ...patch }, volumePrefs)
+      if (persistVolumes) saveAudioPrefs(volumePrefs)
+      applyUserVolumes(true)
+      for (const fn of volumeListeners) fn(volumePrefs)
+      return { ...volumePrefs }
+    },
+    subscribeVolume(fn) {
+      volumeListeners.add(fn)
+      return () => { volumeListeners.delete(fn) }
     },
     hush(bus) {
       if (bus === BUS.music) ai.hushMusic(0.08)

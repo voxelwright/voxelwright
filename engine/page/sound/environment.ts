@@ -4,6 +4,7 @@ import { HIT, MATERIALS, WORLD } from './kinds.ts'
 import { BUS, type Sound } from './sound.ts'
 import type { Scene } from './world.ts'
 
+/** Contact position in cells and body speed in cells per second. */
 export type FootSound =
   | { kind: 'step'; at: readonly [number, number, number]; speed: number }
   | { kind: 'land'; at: readonly [number, number, number]; speed: number }
@@ -63,10 +64,15 @@ function surface(scene: Scene, at: readonly [number, number, number]) {
 
 const unit = (n: number) => Math.min(1, Math.max(0, n))
 const directions = [[1, 0], [0, 1], [-1, 0], [0, -1], [0.707, 0.707], [-0.707, 0.707], [-0.707, -0.707], [0.707, -0.707]] as const
+/** Metres per second. Faster listener motion is treated as a relocation. */
 const TELEPORT_SPEED = 80
+/** Terrain sampling radii, in cells. */
+const TERRAIN_PROBES = [80, 220] as const
+/** Seconds between thunder sounds while the storm is active. */
 const stormDelay = () => 25 + 35 * Math.random()
 
 export function environmentSound(voice: Sound, scene: Scene) {
+  // Environment deadlines use elapsed scene time in seconds.
   let clock = 0
   let nextLook = 0
   let nextPass = 0
@@ -91,6 +97,7 @@ export function environmentSound(voice: Sound, scene: Scene) {
         if (event.speed > 85 && cue && voice.ai?.hasSample(cue)) voice.play(extra.landingVoice, { force: 0.65 })
       }
     },
+    /** Vehicle position in cells and speed in kilometres per hour. */
     pass(at: readonly [number, number, number], kmh: number) {
       if (!scene.afoot?.() || scene.riding?.() || scene.under() || clock < nextPass) return
       nextPass = clock + 1.8
@@ -102,6 +109,7 @@ export function environmentSound(voice: Sound, scene: Scene) {
       nextLaugh = clock + 1
       voice.play(extra.npcLaugh, { at, force: 0.52, reach: 7, travels: false, bus: BUS.ambient })
     },
+    /** Eye in cells, delta in seconds, speed in metres per second, height above terrain in metres. */
     frame(eye: readonly [number, number, number], dt: number, under: boolean, cabin: boolean, speed: number, high: number) {
       if (dt <= 0) return
       clock += dt
@@ -133,7 +141,7 @@ export function environmentSound(voice: Sound, scene: Scene) {
       nextLook = clock + 0.5
       let urban = 0, green = 0, land = 0
       if (!under && scene.top && high < 100) {
-        for (const radius of [80, 220]) for (const [dx, dz] of directions) {
+        for (const radius of TERRAIN_PROBES) for (const [dx, dz] of directions) {
           const x = Math.round(eye[0] + radius * dx), z = Math.round(eye[2] + radius * dz)
           const kind = MATERIALS[scene.top(x, z) & 15]
           if (kind === 'air' || kind === 'water') continue

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DEFAULT_AI_OUT_DIR, MAX_PEAK_LINEAR, decodeStereoPcm, extractZipEntry, readFullManifest, SAMPLE_RATE } from './extract.mjs'
+import { replaceAudioManifest, withAudioBankWrite } from '../bank-write.mjs'
 import { DEFAULT_CATALOG_PATH, DEFAULT_DOWNLOADS_DIR } from './inventory.mjs'
 import { overlayClip, overlayDir, readRecordedOverlay, withRecordedOverlay } from './overlay.mjs'
 import { WORLD_PACK_BEDS, WORLD_PACK_SFX } from './world-cues.mjs'
@@ -166,7 +167,7 @@ function render(row, work, downloads) {
       const filename = kind === 'beds' ? `${cue}.mp3` : `${cue}_${clips.length}.mp3`
       const path = join(dir, filename)
       const duration = encode(cut, path, kind, recipe, targetFor(cue, recipe))
-      const publicName = recipe.take.pack === 'nox' ? filename : `${filename.slice(0, -4)}-${createHash('sha256').update(readFileSync(path)).digest('hex').slice(0, 16)}.mp3`
+      const publicName = `${filename.slice(0, -4)}-${createHash('sha256').update(readFileSync(path)).digest('hex').slice(0, 16)}.mp3`
       const rel = `${recipe.take.pack === 'nox' ? '' : 'recorded/'}${kind}/${publicName}`
       clips.push({ path, rel, duration, crc: source.crc })
     }
@@ -179,50 +180,37 @@ function render(row, work, downloads) {
   return { ...row, entry, clips }
 }
 
-function writeManifest(root, manifest) {
-  const path = join(root, 'manifest.json')
-  const tmp = `${path}.${process.pid}.tmp`
-  mkdirSync(root, { recursive: true })
-  try {
-    writeFileSync(tmp, JSON.stringify(manifest, null, 2) + '\n')
-    renameSync(tmp, path)
-  } finally { rmSync(tmp, { force: true }) }
-}
-
 const filesOf = (entry) => entry?.files ?? (entry?.file ? [entry.file] : [])
-const bundledClip = /^(?:sfx|beds)\/[a-z0-9_]+\.mp3$/
+const bundledClip = /^(?:sfx|beds)\/[a-z0-9_]+(?:-[a-f0-9]{16})?\.mp3$/
 
 /** Publish a verified batch to the bank it belongs to, then remove superseded clips. */
 export function publishWorldBank(root, batch, { local = false } = {}) {
   if (!batch.length) return
-  mkdirSync(root, { recursive: true })
   const valid = local ? overlayClip : bundledClip
-  // Serialize manifest updates while publishing. Rendering can still run in parallel.
-  const lock = join(root, '.world-audio-publish')
-  mkdirSync(lock)
-  try {
-    const bank = local ? readRecordedOverlay(root) : readFullManifest(root)
-    const replaced = new Set()
-    for (const { cue, kind, clips, entry } of batch) {
-      for (const rel of filesOf(bank[kind][cue])) replaced.add(rel)
-      for (const clip of clips) {
-        if (!valid.test(clip.rel)) throw new Error(`invalid world audio output: ${clip.rel}`)
-        const path = join(root, clip.rel)
-        mkdirSync(dirname(path), { recursive: true })
-        const tmp = join(lock, 'clip.mp3')
-        copyFileSync(clip.path, tmp)
-        renameSync(tmp, path)
+  withAudioBankWrite(root, () => {
+    const stage = mkdtempSync(join(root, '.world-clips-'))
+    try {
+      const bank = local ? readRecordedOverlay(root) : readFullManifest(root)
+      const replaced = new Set()
+      for (const { cue, kind, clips, entry } of batch) {
+        for (const rel of filesOf(bank[kind][cue])) replaced.add(rel)
+        for (const clip of clips) {
+          if (!valid.test(clip.rel)) throw new Error(`invalid world audio output: ${clip.rel}`)
+          const path = join(root, clip.rel)
+          mkdirSync(dirname(path), { recursive: true })
+          const tmp = join(stage, 'clip.mp3')
+          copyFileSync(clip.path, tmp)
+          renameSync(tmp, path)
+        }
+        bank[kind][cue] = entry
       }
-      bank[kind][cue] = entry
-    }
-    writeManifest(root, bank)
-    const live = new Set([...Object.values(bank.sfx), ...Object.values(bank.beds)].flatMap(filesOf))
-    for (const rel of replaced) {
-      if (valid.test(rel) && !live.has(rel)) rmSync(join(root, rel), { force: true })
-    }
-  } finally {
-    rmSync(lock, { recursive: true, force: true })
-  }
+      replaceAudioManifest(root, bank)
+      const live = new Set([...Object.values(bank.sfx), ...Object.values(bank.beds)].flatMap(filesOf))
+      for (const rel of replaced) {
+        if (valid.test(rel) && !live.has(rel)) rmSync(join(root, rel), { force: true })
+      }
+    } finally { rmSync(stage, { recursive: true, force: true }) }
+  })
 }
 
 function main() {

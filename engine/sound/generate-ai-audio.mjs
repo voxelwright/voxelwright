@@ -13,6 +13,7 @@
 //   2. GEMINI_API_KEY or GOOGLE_API_KEY env var
 //   3. OS keyring service `village-gemini` (macOS Keychain, or Linux Secret Service via `secret-tool`)
 
+import { saveAudioManifest } from './bank-write.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -539,10 +540,8 @@ export function loadManifest(outDir) {
   }
 }
 
-export function saveManifest(outDir, manifest) {
-  mkdirSync(outDir, { recursive: true })
-  manifest.generatedAt = new Date().toISOString()
-  writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
+export function saveManifest(outDir, manifest, options) {
+  saveAudioManifest(outDir, manifest, options)
 }
 
 function walkFiles(dir) {
@@ -790,7 +789,7 @@ export async function generateCatalog({
       processed++
       console.log(`  processed ${bucket}/${item.cue} -> ${relOut} (${duration.toFixed(1)}s)`)
     }
-    saveManifest(outDir, manifest)
+    saveManifest(outDir, manifest, { keepWorldRecordings: true })
   }
 
   await Promise.all(

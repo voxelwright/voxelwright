@@ -13,8 +13,9 @@
 //   node engine/sound/packs/extract.mjs --verify-only
 //   node engine/sound/packs/extract.mjs --dry-run
 
+import { saveAudioManifest } from '../bank-write.mjs'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -264,9 +265,7 @@ export function readFullManifest(outDir) {
 }
 
 export function writeFullManifest(outDir, manifest) {
-  mkdirSync(outDir, { recursive: true })
-  manifest.generatedAt = new Date().toISOString()
-  writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
+  saveAudioManifest(outDir, manifest, { keepWorldRecordings: true })
 }
 
 export function extractPackCues({

@@ -466,7 +466,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           }
         },
         onSiren: (info) => {
-          deps.getEars()?.policeSiren(deps.getPlayerSiren() ?? info)
+          deps.getEars()?.policeSiren(info, 'police')
         },
         onRelease: (kind) => {
           if (alive.riding) alive.mount(null)

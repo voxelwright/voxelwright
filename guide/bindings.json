@@ -520,6 +520,8 @@
   "engine/sound/packs/README.md": {
     "engine/sound/packs/inventory.mjs": "lines:^export (const|function) ",
     "engine/sound/packs/extract.mjs": "lines:^export (const|function) ",
+    "engine/sound/packs/build-world.mjs": "lines:^export function publishWorldBank|^function main",
+    "engine/sound/bank-write.mjs": "lines:^export function ",
     "engine/sound/ai-catalog.mjs": "lines:^export const (PACK_SFX_CUES|PACK_SFX_ITEMS)"
   },
   "engine/studio/README.md": {
@@ -603,8 +605,11 @@
     ]
   },
   "guide/deploy.md": {
-    "deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint",
+    "deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint|FEEDBACK_LIMITER|headSamplingRate",
     "deploy/worker.mjs": "lines:^export const WEATHER|cacheTtlByStatus|status: 406|max-age=31536000|pathname === '/weather'",
+    "deploy/feedback-store.mjs": "lines:^export const FEEDBACK_DAILY|nth <= FEEDBACK_DAILY|RELEASE_BUDGET_SQL|const later|underAddressRate|await r2.put\\(key|^      return (key|null)$|return later\\(",
+    "engine/page/recorder.ts": "lines:const permanent = res.status|addEventListener\\('online'",
+    "engine/page/feedback-queue.ts": "lines:^export const FEEDBACK_QUEUE_MAX_|FEEDBACK_QUEUE_MAX_ITEMS \\|\\|",
     "deploy/encoding.mjs": "file",
     "deploy/assemble.mjs": "lines:^const SENT_BY_WORKER|^const BROTLI_ONLY_BINARY|all.length > 20000|biggest > 25|^if \\(!existsSync|^const worldOrigin|data-public-release",
     "deploy/world-launch.mjs": "file",
@@ -668,9 +673,9 @@
     "engine/page/volumetric-clouds.ts": "lines:^fn (cs_cloud_occupancy|cloudOccupiedInterval)",
     "engine/probe/gpu.ts": "lines:^export function (attachGpuLedger|estimateTextureBytes)|^export interface GpuLedger",
     "engine/page/recorder.ts": "lines:^export const CRASH_",
-    "engine/page/auto-detect.ts": "lines:^(warmupMs|floorDwellMs|shedTrigger|cpuBoundShare|cooldownMs|maxDownshifts): |^const gpuLonger|^if \\(\\(atFloor && gpuExhausted\\) \\|\\| s\\.given\\)|^if \\(!s\\.whole\\)|^if \\(s\\.tier !== lastTier\\)",
-    "engine/page/graphics-setup.ts": "lines:^lower\\(tier\\)|^const from = autoDetected|^setup: chosen \\?\\? setup",
-    "engine/page/main/graphics-settings.ts": "lines:if \\(lowering\\) choice\\.lower|^pacing\\.governor\\.setRange\\(scaleRangeFor\\(upscaleMode, tier"
+    "engine/page/auto-detect.ts": "lines:^(warmupMs|floorDwellMs|shedTrigger|cpuBoundShare|cooldownMs|maxDownshifts): |^export function shouldDefaultTo30Fps|^const gpuLonger|^if \\(\\(atFloor && gpuExhausted\\) \\|\\| s\\.given\\)|^if \\(!s\\.whole\\)|^if \\(s\\.tier !== lastTier\\)",
+    "engine/page/graphics-setup.ts": "lines:^lower\\(tier\\)|^lowerRate\\(fps\\)|^const from = autoDetected|^setup: chosen \\?\\? setup",
+    "engine/page/main/graphics-settings.ts": "lines:if \\(lowering\\) \\{|choice\\.lower\\(tier\\)|^pacing\\.governor\\.setRange\\(scaleRangeFor\\(upscaleMode, tier"
   },
   "guide/engine-plugins.md": {
     "engine/rules/run.mjs": "lines:^export const (RULES_MOST|SOURCE_MOST)|^const (START_MOST|STRIKES|WAITING_MOST)",
@@ -946,6 +951,8 @@
     "engine/page/sound/patch.ts": "lines:^export const (HOWS|ROLES|MODES_MOST)|^(bar|plate|bell|skin|string|tube|pipe|hollow|lump|cup): \\[|^for \\(const \\[key, lo, hi\\]|^if \\(!Array\\.isArray\\(m\\) \\|\\||^if \\(!Number\\.isInteger\\(p\\.count\\)|^if \\(!num\\(a\\.from|^how: How;|^pieces\\?: \\{|^air\\?: \\{",
     "engine/page/sound/surface.ts": "types:Part,Surface",
     "engine/page/sound/dsp.ts": "lines:^export const (CEILING|NOTE|SET|BUS)|^const (MV|LEAST)|^registerProcessor|^(glide|place|release)\\(id",
+    "engine/page/sound/audio-prefs.ts": "lines:^export const (AUDIO_PREFS_KEY|DEFAULT_AUDIO_PREFS)|^export (function|interface|type)",
+    "engine/kit/src/core/sound.js": "lines:^export function (volume|sound|uiSound)|visibilitychange",
     "engine/page/sound/sound.ts": "lines:^export async function sound|^export interface Sound|^const most = reach|^return \\{ gain, pan: side|^for \\(const type of|^if \\(session\\)",
     "engine/page/sound/world.ts": "lines:^export function hearing|^const BLOWS? =|^place = threat|^if \\(radius < 8\\)|^(used|told|drive|carEvent|horn|spoke)\\(|^voice\\.set\\(SET\\.(rain|wind|fire|surf|rumble|muffle|cover),|^if \\(walked > 0\\.75\\)|radio\\.duck\\(",
     "engine/page/sound/music/compose.ts": "lines:^export const (TRIES|MOODS|PACE|RADIO_MOODS)|^name: '(baydrive|twinpeaks|fillmore)'",
@@ -954,7 +961,7 @@
     "engine/page/main/tools-api.ts": "lines:query\\.has\\('voices'\\)",
     "engine/ears/score.py": "lines:^\"(music|mix|oneshot|bed|tone|instrument)\": \\[|^lo, hi = \\(np\\.percentile|\"clip_ppm\", \"dc\", \"heard_median\"|^s = 100",
     "engine/test/judged.mjs": "lines:^const hard|^const fresh|^check\\(",
-    "engine/test/all.mjs": "lines:^\\['(sound|music|heard|played|judged|sounded|radio|ai-audio)',",
+    "engine/test/all.mjs": "lines:^\\['(sound|sound-audit|music|heard|played|judged|sounded|radio|ai-audio)',",
     "engine/page/sound/ai.ts": "lines:^export function (createAiAudio|tagCue|tagCues|cueOf|makeCeilingCurve)",
     "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES|PACK_SFX_CUES|PACK_SFX_ITEMS)",
     "engine/sound/generate-ai-audio.mjs": "lines:^export (async )?function (generateLyriaClip|importLocalAudio|generateCatalog)",

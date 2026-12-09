@@ -36,6 +36,7 @@ import { save } from '../save.ts'
 import type { SkyLut } from '../sky-lut.ts'
 import type { ProviderId, RadioState } from '../sound/radio.ts'
 import type { Sound } from '../sound/sound.ts'
+import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from '../sound/audio-prefs.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
 import type { Space } from '../space.ts'
 import type { TaaPass } from '../taa.ts'
@@ -280,6 +281,11 @@ export interface PipelinesController {
   readonly ENGINE_SOUNDS: readonly EngineSound[]
   engineSound: EngineSound
   setEngineSound(mode: EngineSound): void
+  readonly audio: {
+    get(): AudioPrefs
+    set(patch: AudioPrefsPatch): AudioPrefs
+    subscribe(fn: (prefs: AudioPrefs) => void): () => void
+  }
   startSound(): Promise<ReturnType<typeof rawHearingFn> | null>
   openRadioPicker(tab?: ProviderId): void
   silenceAudio(): void
@@ -529,6 +535,19 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const soundEnabled = query.get('sound') !== '0'
   const soundQuery = new URLSearchParams(query)
   if (podiumHost) soundQuery.set('radio_providers', 'fm')
+  let audioPrefs: AudioPrefs = loadAudioPrefs()
+  const audioListeners = new Set<(prefs: AudioPrefs) => void>()
+  const setAudioPrefs = (patch: AudioPrefsPatch): AudioPrefs => {
+    const next = sanitizeAudioPrefs({ ...audioPrefs, ...patch }, audioPrefs)
+    audioPrefs = ctrl.soundVoice?.setVolume ? ctrl.soundVoice.setVolume(next) : saveAudioPrefs(next)
+    for (const fn of audioListeners) fn(audioPrefs)
+    return audioPrefs
+  }
+  const audio = {
+    get: () => audioPrefs,
+    set: setAudioPrefs,
+    subscribe: (fn: (prefs: AudioPrefs) => void) => { audioListeners.add(fn); return () => { audioListeners.delete(fn) } },
+  }
   let radioPickerPromise: Promise<RadioPicker> | null = null
   let soundPromise: Promise<ReturnType<typeof rawHearingFn> | null> | null = null
   let silenceAudioFn: (() => void) | null = null
@@ -1080,7 +1099,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     if (soundPromise) return soundPromise
     soundPromise = Promise.all([import('../sound/sound.ts'), import('../sound/world.ts')])
       .then(async ([{ sound }, { hearing: rawHearing }]) => {
-        const voice = await sound({ vehicleAcoustics, simEngines: ctrl.engineSound === 'sim' })
+        const voice = await sound({ vehicleAcoustics, simEngines: ctrl.engineSound === 'sim', audioPrefs })
+        voice.setVolume?.(audioPrefs)
         ctrl.soundVoice = voice
         const silence = () => { voice.silence?.() }
         silenceAudioFn = silence
@@ -1317,6 +1337,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ENGINE_SOUNDS,
     engineSound: initialEngineSound,
     setEngineSound,
+    audio,
     startSound,
     openRadioPicker,
     silenceAudio: () => { silenceAudioFn?.() },
