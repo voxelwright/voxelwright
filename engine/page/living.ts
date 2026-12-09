@@ -262,8 +262,10 @@ export interface ArrivalStat {
   /** Parts whose cells no car had worn before (their faces counted here, not remembered). */
   firstOfModel: number
 }
-/** Cells (or surface corners) a slice of an arriving look goes over: about 0.3 ms of a scan on a ROG Ally. */
+/** Cells a slice of an arriving look goes over: about 0.3 ms of a scan on a ROG Ally. */
 export const SCAN_CELLS = 1 << 16
+/** Surface corners a slice goes over: each looks at eight cells round it (seed 3 on the Ally: 65,536 took 2 to 4 ms). */
+export const SCAN_CORNERS = 1 << 14
 /** `exposedFaces` a slice at a time: it yields the cells it went over after about `chunk` of them. */
 export function* exposedFacesSteps(kinds: ArrayLike<number>, [w, h, d]: readonly number[], chunk = SCAN_CELLS): Generator<ArrivalStep, number, void> {
   const row = w, layer = w * d
@@ -1387,7 +1389,7 @@ export function living(o: {
     try {
       let n = 0
       for (let i = 0; i + 1 < surface.length; i += 2) {
-        if ((i >> 1) % SCAN_CELLS === SCAN_CELLS - 1) yield SCAN_CELLS
+        if ((i >> 1) % SCAN_CORNERS === SCAN_CORNERS - 1) yield SCAN_CORNERS
         const cIdx = surface[i]
         const cx = cIdx % cw, rem = (cIdx - cx) / cw, cz = rem % cd, cy = (rem - cz) / cd
         let solid = false
@@ -1799,12 +1801,14 @@ export function living(o: {
       }
     }
     for (const [w, g] of gathered) {
+      // (Its surface decoded in a slice of its own: the decode cannot be cut.)
+      if (!w.surface && orig) yield FRESH
       let surface = w.surface ?? (orig ? yield* decodeOrigSurfaceSteps(orig) : undefined)
       if (!g.kinds || !g.mask || !g.taken.length) { w.surface = surface; continue }
       if (surface) {
         const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
         for (const { dirty } of g.taken) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], dirty.low[a]); hi[a] = Math.max(hi[a], dirty.low[a] + dirty.size[a]) }
-        const filtered = yield* filterCarvedSurfaceSteps(surface, w.size, g.mask, { low: [lo[0], lo[1], lo[2]], size: [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]] }, SCAN_CELLS)
+        const filtered = yield* filterCarvedSurfaceSteps(surface, w.size, g.mask, { low: [lo[0], lo[1], lo[2]], size: [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]] }, SCAN_CORNERS)
         surface = filtered
       }
       for (const t of g.taken) {
