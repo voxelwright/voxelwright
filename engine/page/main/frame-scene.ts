@@ -36,7 +36,7 @@ import type { QualityStep } from '../res-governor.ts'
 import type { RestirDIPass } from '../restir.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from '../shader-probe.ts'
 import { DEFAULT_ATMOSPHERE, type SkyLut } from '../sky-lut.ts'
-import { DEFAULT_ATMO_HAZE_FLOOR, getSkyControls, resolveSkyExposures, type ResolvedSkyExposures } from '../style.ts'
+import { DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, getSkyControls, makeSkyControlsScratch, resolveSkyExposures, type ResolvedSkyExposures } from '../style.ts'
 import type { Space } from '../space.ts'
 import type { TaaPass } from '../taa.ts'
 import { upscaleJitter, type UpscaleMode } from '../taa-config.ts'
@@ -290,6 +290,7 @@ interface MutableMarchExtra {
   skyExposure: number
   visibleSkyGain: number
   reflectedSkyGain: number
+  reflectedSkyWhiten: number
   skyShExposure: number
   aerialExposure: number
   skyOvercast: number
@@ -491,6 +492,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     skyExposure: DEFAULT_SKY_EXPOSURE,
     visibleSkyGain: 1.0,
     reflectedSkyGain: 1.0,
+    reflectedSkyWhiten: 0,
     skyShExposure: DEFAULT_SKY_EXPOSURE,
     aerialExposure: DEFAULT_SKY_EXPOSURE,
     skyOvercast: 0,
@@ -519,6 +521,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     pushPos: null,
     forceRefresh: false,
   }
+  const skyControlsScratch = makeSkyControlsScratch()
   const resolvedSkyScratch: ResolvedSkyExposures = {
     visibleSkyGain: 1.0,
     reflectedSkyGain: 1.0,
@@ -813,7 +816,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       }
 
       // 2. Physically based Sky & Atmosphere LUTs (dirty-tracked; ~0.03 ms cached noop).
-      const skyControls = getSkyControls()
+      // Style C's clear-day sky fades out as the sun nears the horizon (golden hour keeps today's warm sky), unless a fog bank lies on the scene (dawn keeps its clear warm sky).
+      const skyControls = fadeSkyControls(getSkyControls(), Math.max(1 - shown.low, Math.min(1, fogLvl * 2)), skyControlsScratch)
       let skyExposure = DEFAULT_SKY_EXPOSURE
       let aerialStrength = 0
       if (skyLutActive && skyLut) {
@@ -994,6 +998,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.skyExposure = skyExposure
       marchExtraScratch.visibleSkyGain = resolvedSkyScratch.visibleSkyGain
       marchExtraScratch.reflectedSkyGain = resolvedSkyScratch.reflectedSkyGain
+      marchExtraScratch.reflectedSkyWhiten = skyControls.reflectedSkyWhiten
       marchExtraScratch.skyShExposure = resolvedSkyScratch.skyShExposure
       marchExtraScratch.aerialExposure = resolvedSkyScratch.aerialExposure
       marchExtraScratch.skyOvercast = overcast

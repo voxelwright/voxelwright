@@ -31,19 +31,40 @@ check('readVisualStyle parses ?style=c only (default off)', () => {
   assert.equal(styleMod.STYLE_C, false)
 })
 
-check('defaultSkyControls matches baseline for both default and style=c (no tuning in #1042)', () => {
+check('defaultSkyControls: the switch off is today\'s values; style=c takes the Style C sky (#1051)', () => {
   assert.equal(styleMod.DEFAULT_SKY_EXPOSURE, 1.12)
   assert.equal(styleMod.DEFAULT_ATMO_HAZE_FLOOR, 0.65)
-  for (const s of ['default', 'c']) {
-    const c = styleMod.defaultSkyControls(s)
-    assert.deepEqual(c, {
-      visibleSkyGain: 1.0,
-      reflectedSkyGain: 1.0,
-      skyShGain: 1.0,
-      aerialGain: 1.0,
-      atmoHazeFloor: 0.65,
-    })
-  }
+  assert.deepEqual(styleMod.defaultSkyControls('default'), {
+    visibleSkyGain: 1.0,
+    reflectedSkyGain: 1.0,
+    skyShGain: 1.0,
+    aerialGain: 1.0,
+    atmoHazeFloor: 0.65,
+    rayleighScale: [1, 1, 1],
+    horizonWhiten: 0,
+    clearCloudCover: 0,
+    fogLowLying: 0,
+    reflectedSkyWhiten: 0,
+  })
+  assert.equal(styleMod.defaultSkyControls('c'), styleMod.STYLE_C_SKY_CONTROLS)
+})
+
+check('fadeSkyControls: today\'s values at k = 0, the style\'s at k = 1, and the switch off is untouched at every k (#1051)', () => {
+  const out = styleMod.makeSkyControlsScratch()
+  const off = styleMod.DEFAULT_SKY_CONTROLS, c = styleMod.STYLE_C_SKY_CONTROLS
+  for (const k of [-1, 0, 0.25, 0.5, 1, 7]) assert.deepEqual({ ...styleMod.fadeSkyControls(off, k, out) }, { ...off, rayleighScale: [1, 1, 1] }, `defaults stay at k=${k}`)
+  assert.deepEqual({ ...styleMod.fadeSkyControls(c, 1, out) }, { ...c, rayleighScale: [...c.rayleighScale] }, 'k=1 is the style as set')
+  const low = styleMod.fadeSkyControls(c, 0, out)
+  assert.deepEqual([...low.rayleighScale], [1, 1, 1])
+  assert.equal(low.horizonWhiten, 0); assert.equal(low.clearCloudCover, 0); assert.equal(low.atmoHazeFloor, 0.65); assert.equal(low.visibleSkyGain, 1); assert.equal(low.reflectedSkyWhiten, 0)
+  assert.equal(low.fogLowLying, c.fogLowLying, 'a low fog bank holds at any sun height (dawn)')
+  const mid = styleMod.fadeSkyControls(c, 0.5, out)
+  assert.ok(mid.rayleighScale[2] > 1 && mid.rayleighScale[2] < c.rayleighScale[2] && mid.horizonWhiten > 0 && mid.horizonWhiten < c.horizonWhiten, 'in between at k=0.5')
+})
+
+check('frame-scene fades the Style C sky by sun height and keeps it for fog (golden hour must not turn cobalt, #1051)', () => {
+  const src = readFileSync(join(here, 'page', 'main', 'frame-scene.ts'), 'utf8')
+  assert.match(src, /fadeSkyControls\(getSkyControls\(\), Math\.max\(1 - shown\.low, Math\.min\(1, fogLvl \* 2\)\), skyControlsScratch\)/)
 })
 
 check('resolveSkyExposures is bit-exact identity at defaults and decouples independently', () => {
@@ -203,7 +224,7 @@ async function captureMarcher(search) {
     const tag = encodeURIComponent(search)
     const {
       GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32,
-      SHADE_EXTRA_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, AIR, LIGHT, DEFAULT_SKY_EXPOSURE,
+      SHADE_EXTRA_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, AIR, LIGHT, DEFAULT_SKY_EXPOSURE,
       marcher, MIRRORS, SHADOWS,
     } = await import(`../page/march.ts?style_flag_test=${tag}`)
     const buffer = (desc) => ({ label: desc?.label ?? '', size: desc?.size ?? 64, destroy() {}, mapAsync: async () => {}, getMappedRange: () => new ArrayBuffer(desc?.size ?? 64), unmap() {} })
@@ -280,7 +301,7 @@ async function captureMarcher(search) {
     const shadeShader = shaders.find((s) => s.code.includes('fn skyBasePhys('))
     const reflShader = shaders.find((s) => s.code.includes('fn reflSkyBasePhys('))
     return {
-      constants: { GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, AIR, LIGHT, DEFAULT_SKY_EXPOSURE },
+      constants: { GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, AIR, LIGHT, DEFAULT_SKY_EXPOSURE },
       shadeCode: shadeShader?.code ?? '',
       reflCode: reflShader?.code ?? '',
       defaultDraw,
@@ -313,6 +334,9 @@ check('Globals & ShadeExtra WGSL struct layouts match TS byte/offset constants a
   assert.equal(shadeExtraRefl.size, constants.SHADE_EXTRA_BYTES, 'march-trace ShadeExtra size === SHADE_EXTRA_BYTES')
   assert.equal(shadeExtraShade.offsets.skyExposures, constants.SHADE_EXTRA_SKY_EXPOSURES_F32 * 4, 'march-shade ShadeExtra.skyExposures offset')
   assert.equal(shadeExtraRefl.offsets.skyExposures, constants.SHADE_EXTRA_SKY_EXPOSURES_F32 * 4, 'march-trace ShadeExtra.skyExposures offset')
+  assert.equal(shadeExtraShade.offsets.skyReflect, constants.SHADE_EXTRA_SKY_REFLECT_F32 * 4, 'march-shade ShadeExtra.skyReflect offset')
+  assert.equal(shadeExtraRefl.offsets.skyReflect, constants.SHADE_EXTRA_SKY_REFLECT_F32 * 4, 'march-trace ShadeExtra.skyReflect offset')
+  assert.match(reflCode, /fn reflSkyBasePhys\(rd: vec3f\)[\s\S]*?let whiten = shadeExtra\.skyReflect\.x;[\s\S]*?mix\(phys, vec3f\(max\(phys\.r, max\(phys\.g, phys\.b\)\)\), whiten\)/, 'reflected sky whitening wired into reflSkyBasePhys')
   assert.deepEqual(shadeExtraRefl.offsets, shadeExtraShade.offsets, 'march-trace and march-shade ShadeExtra layouts must agree field-for-field')
 })
 

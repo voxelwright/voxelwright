@@ -2189,6 +2189,8 @@ struct ShadeExtra {
   patRipple: vec4f,
   hover: vec4u,
   skyExposures: vec4f,
+  // x: reflected-sky whitening (0 = off), yzw: unused (Style C, #1051).
+  skyReflect: vec4f,
 }
 struct ReflParams {
   // x=fullW, y=fullH, z=reflW, w=reflH
@@ -2292,6 +2294,9 @@ fn reflSkyBasePhys(rd: vec3f) -> vec3f {
     phys = mix(phys, horiz * 0.72, clamp(-rd.y * 6.0, 0.0, 1.0));
   }
   phys = phys / (vec3f(1.0) + max(phys - vec3f(2.2), vec3f(0.0)) * 0.38);
+  // Style C (#1051): the sky's cobalt hue is for the eye; reflections keep a pale sky by lifting each channel toward the brightest.
+  let whiten = shadeExtra.skyReflect.x;
+  if (whiten > 0.0) { phys = mix(phys, vec3f(max(phys.r, max(phys.g, phys.b))), whiten); }
   let dayFade = shadeExtra.skyOvercast.w;
   let ov = shadeExtra.skyOvercast.x;
   if (ov > 0.001) {
