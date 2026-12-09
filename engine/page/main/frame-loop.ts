@@ -202,7 +202,7 @@ export interface FrameLoopDeps {
   readonly getScale: () => number
   readonly getFlags: () => number
   readonly fit: () => Offscreen
-  readonly steer: (budget: number, gap: number, calm?: boolean, heldMs?: number, arriving?: boolean) => void
+  readonly steer: (budget: number, gap: number, calm?: boolean, heldMs?: number, arriving?: boolean, workMs?: number) => void
   readonly shedding: (step: QualityStep) => boolean
   readonly fixedGpuMs: () => number
   readonly drawnScale: { renderScale: number; shed: number }
@@ -802,7 +802,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         // What the thread held of this interval (the last frame's own work, and how long after its refresh this one
         // began: a long task), and whether the world is still arriving: the governor learns nothing from either (#941).
         const arriving = !(seen.near > 0) || now - seen.near < 3000 || resetInProgress || getResetWarmFrames() > 0 || now - lastColdShadeDrawAt < 4000
-        if (!discontinuity) steer(budget, gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving)
+        // (The last frame's own work goes beside it: only that says the thread had a hand in a late frame, since a
+        // frame also begins long after its refresh when it is the GPU that is behind.)
+        if (!discontinuity) steer(budget, gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving, lastWorkMs)
         // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
         ph?.stepSpells(dt)
       } else {

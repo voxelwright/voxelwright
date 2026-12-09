@@ -348,10 +348,10 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
  * (a phone). `thread(i)` is the thread's own work, ms. A frame is shown on the first refresh after the GPU and the
  * thread are both done, so intervals are whole refreshes, as a display gives them. Readings come two frames late.
  */
-function play({ frames, gpu, kind = 'whole', seen = () => 1, thread = () => 3, refresh = B60, budget = B60, range = RANGE, config = {}, start, arriving = () => false, whole, interval, reads = () => true, clock, during }) {
+function play({ frames, gpu, kind = 'whole', seen = () => 1, thread = () => 3, refresh = B60, budget = B60, range = RANGE, config = {}, start, arriving = () => false, whole, interval, reads = () => true, clock, during, waits }) {
   // (`interval(i, cost, prevWork)`: the frame's interval where the display's rule below is not the case; `reads(i, cost)`:
   // whether a whole reading comes for that frame; `clock(cost)`: what a partial clock reads, `[march, fixed]`;
-  // `during(i, g)`: called before each frame.)
+  // `during(i, g)`: called before each frame; `waits(i, cost)`: how long after its refresh the frame began, ms.)
   const g = createGovernor(range, config)
   if (start !== undefined) { g.pin(start); g.unpin() }
   const scales = [], sheds = [], costs = [], gaps = [], paces = [], drawn = []
@@ -369,7 +369,7 @@ function play({ frames, gpu, kind = 'whole', seen = () => 1, thread = () => 3, r
     const now = thread(i)
     const gap = interval ? interval(i, cost, prevWork) : Math.max(Math.ceil(budget / refresh - 1e-9), Math.ceil(Math.max(cost.ms, prevWork) / refresh - 1e-9)) * refresh
     work += (now - work) * 0.05
-    g.frame({ budgetMs: budget, intervalMs: gap, workCpuMs: work, heldMs: prevWork, refreshMs: refresh, arriving: arriving(i) })
+    g.frame({ budgetMs: budget, intervalMs: gap, workCpuMs: work, heldMs: prevWork + (waits ? waits(i, cost) : 0), workMs: prevWork, refreshMs: refresh, arriving: arriving(i) })
     prevWork = now
     scales.push(g.scale); sheds.push(g.shed); costs.push(cost.ms); gaps.push(gap); paces.push(g.paceMs)
   }
@@ -431,6 +431,11 @@ const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i
   // (0.05 every half second: four raises from the floor to 0.7).
   const climbed = firstAt(decided, 3600, (i) => a.scales[i] >= 0.7)
   assert.ok(climbed <= 90, `floor: from the floor to 0.7 in ${climbed} frames at 30 a second (want <= 90; counted in frames it was 120 and more)`)
+  // A frame also begins long after its refresh when it is the GPU that is behind (10 ms here, on every late frame): that
+  // is not the thread's hand in it. Read as such, the M1 Pro's floor was taken for the thread's doing: the frame stayed
+  // the mode's, the picture rose until most frames were late against it, and one frame in eight took three refreshes.
+  const behind = play({ frames: 3600, gpu: m1(() => 1), kind: 'partial', seen: () => 0.25, start: 0.8, waits: (_i, cost) => (cost.ms > B60 ? 10 : 0) })
+  assert.ok(Math.abs(behind.g.paceMs - floorGap) < 0.01 && shareOf(behind.gaps, 1800, 3600, (g) => g > floorGap + 1) <= 0.01, `floor: a GPU that is behind is not the thread's hand (fitted to ${behind.g.paceMs.toFixed(1)} ms, ${shareOf(behind.gaps, 1800, 3600, (g) => g > floorGap + 1)} of frames slower than the floor's)`)
   // Control: without the return it sits at the floor with every step shed, for the same 30 a second.
   const stuck = play({ frames: 3600, gpu: m1(() => 1), kind: 'partial', seen: () => 0.25, start: 0.8, config: { returnPicture: false } })
   assert.ok(stuck.scales[3599] === 0.5 && stuck.sheds[3599] === QUALITY_STEPS.length && stuck.gaps[3599] === a.gaps[3599], 'floor control: without the return the picture stays given up, at the same rate')

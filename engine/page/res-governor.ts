@@ -28,7 +28,7 @@
 //   interval        the frame's rAF delta (`intervalMs`). With a partial clock or none (Safari, phones) the governor
 //                   steers on late intervals (`drivePaced`), and only on those the GPU made: an interval the page's
 //                   thread held (`heldMs`, its own work and any long task, over `heldShare` of the frame) teaches
-//                   nothing, one it had a hand in (over `jointShare`) counts for half, and no frame teaches anything
+//                   nothing, one it had a hand in (its own work, `workMs`, over `jointShare`) counts for half, and no frame teaches anything
 //                   while the world is arriving (`arriving`). Its dwells are counted in frames of the mode's rate
 //                   (an interval of two frames counts two), so they take as long at 30 a second as at 60.
 //
@@ -220,6 +220,12 @@ export interface GovernorFrame {
    * frame began (a long task). Over `heldShare` of the frame, a late interval is the thread's. Unset: none.
    */
   readonly heldMs?: number
+  /**
+   * The thread's own work in the frame before this one, ms, as it was (not smoothed). Over `jointShare` of the frame,
+   * a late interval was partly the thread's. (Not `heldMs`: how long after its refresh a frame began is long under a
+   * GPU that is behind too, and read as the thread's hand it gave an M1 Pro's late frames to the thread.) Unset: `heldMs`.
+   */
+  readonly workMs?: number
   /** The world is still arriving (loading, pipelines compiling, the first seconds): nothing is learned and nothing moves. */
   readonly arriving?: boolean
   /** The display's refresh, ms: a frame that does not fit takes a whole number of these. Unset: the budget. */
@@ -303,7 +309,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   let visiting = 0, trial = false, vN = 0, vLate = 0, vSum = 0, vReads = 0
   let savedScale = 0, savedShed = 0, savedPace = 0, savedK = 0, savedFixed = 0
   let visits = 0, visitIn = 0, sinceVisit = 1e6
-  /** The intervals the GPU made since the picture last changed (the last 32), and what the thread held of each. */
+  /** The intervals the GPU made since the picture last changed (the last 32), and the thread's own work in each. */
   const gaps = new Float32Array(32), helds = new Float32Array(32)
   let gapN = 0
   /** Frames left, after the world has arrived, in which a reading is still of a frame drawn while it was arriving. */
@@ -407,10 +413,10 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
    * the thread held is left out (fewer pixels would not have made it sooner), and one it had a hand in counts for half.
    */
   const lateness = (f: GovernorFrame, budget: number): void => {
-    const held = f.heldMs ?? 0
+    const held = f.heldMs ?? 0, work = f.workMs ?? held
     lateNow = !f.calm && f.intervalMs > budget * c.lateFactor
     taught = !f.calm && !(lateNow && held > budget * c.heldShare)
-    if (taught) late += ((lateNow ? (held > budget * c.jointShare ? 0.5 : 1) : 0) - late) * c.lateWeight
+    if (taught) late += ((lateNow ? (work > budget * c.jointShare ? 0.5 : 1) : 0) - late) * c.lateWeight
     cpuBound = f.workCpuMs > budget * c.cpuBoundShare
   }
 
@@ -503,11 +509,11 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
 
   /** A frame of a visit: its interval is kept unless the thread held it (the first three are still the last picture's). */
   const visit = (f: GovernorFrame): boolean => {
-    const held = f.heldMs ?? 0, isLate = f.intervalMs > f.budgetMs * c.lateFactor
+    const held = f.heldMs ?? 0, work = f.workMs ?? held, isLate = f.intervalMs > f.budgetMs * c.lateFactor
     if (!f.calm && visiting <= c.visitFrames - 3 && !(isLate && held > f.budgetMs * c.heldShare)) {
       vN++
-      if (isLate) vLate += held > f.budgetMs * c.jointShare ? 0.5 : 1
-      gaps[gapN % gaps.length] = f.intervalMs; helds[gapN % gaps.length] = held; gapN++
+      if (isLate) vLate += work > f.budgetMs * c.jointShare ? 0.5 : 1
+      gaps[gapN % gaps.length] = f.intervalMs; helds[gapN % gaps.length] = work; gapN++
     }
     visiting -= whole ? 1 : tk
     return visiting > 0 ? false : visited(f)
@@ -600,7 +606,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (visiting > 0) return visit(f)
     const budget = fitted(f)
     lateness(f, budget)
-    if (taught) { gaps[gapN % gaps.length] = f.intervalMs; helds[gapN % gaps.length] = f.heldMs ?? 0; gapN++ }
+    if (taught) { gaps[gapN % gaps.length] = f.intervalMs; helds[gapN % gaps.length] = f.workMs ?? f.heldMs ?? 0; gapN++ }
     // A probing raise that held for ten seconds was right: the next drop starts the backoff afresh.
     if (lastRaise && sinceChange > 600) backoffs = 0
     // One that held for a second found room (the load went): the next come as quickly as it came down, until one fails.
