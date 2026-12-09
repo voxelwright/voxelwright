@@ -90,6 +90,7 @@ const EMPTY_STATS: CharacterRendererStats = {
   npcAssignments: 0,
   drawnInstances: 0,
   drawnTriangles: 0,
+  shadowCasters: 0,
   activePlayerClip: null,
   activePlayerUpperClip: null,
   activePlayerTime: 0,
