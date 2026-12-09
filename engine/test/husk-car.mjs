@@ -178,7 +178,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   assert.match(pass, /pass\.drawIndexed\(d\.indexCount, n, d\.firstIndex, 0, m\.firstOf\[L\.level\]\)/, 'one draw per model, level and texture set, with the level\'s cars as its instances')
   assert.doesNotMatch(pass, /for \(let i = 0; i < count; i\+\+\)|slotAt/, 'no draw per car')
   assert.match(pass, /for \(let l = level; l < HUSK_LEVEL_COUNT; l\+\+\) if \(m\.slice\?\.ready\(l\)\) return l/, 'a car takes the best level that is on the GPU, at or below the one asked for')
-  assert.match(pass, /if \(after < before \|\| m\.slice\.ready\(targetLevel\)\) \{\n\s+uploadCursor = \(idx \+ 1\) % models\.length\n\s+stepped = true\n\s+break/, 'sliced upload budget is capped at one slice per frame across all loaded models')
+  assert.match(pass, /m\.slice\.step\(\)\n\s+uploadCursor = \(idx \+ 1\) % models\.length\n\s+stepped = true\n\s+break/, 'sliced upload budget unconditionally steps at most one model per frame across all loaded models')
   assert.match(LIT_INSTANCED_SHADER_WGSL, /@group\(0\) @binding\(7\) var<storage, read> cars: array<CarRec>;/, 'the mesh shader reads each car from a storage buffer')
   assert.match(LIT_INSTANCED_SHADER_WGSL, /@vertex fn vs_nm\(\n\s+@builtin\(instance_index\) inst: u32,/, 'vs_nm takes its car by instance_index')
   assert.match(LIT_INSTANCED_SHADER_WGSL, /@location\(9\) @interpolate\(flat\) lamps: vec2f/, 'the car\'s lamps reach the fragment stage flat')
@@ -267,14 +267,154 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
 
 // ── Minimal crash-damage handoff (#961): damaged cars hand off cleanly to their voxel body ──
 {
-  const intactPiece = { deform: { dentCount: 0, health: 1 }, charred: 0, cracks: [null, null, null, null] }
+  const intactDeform = { dentCount: 0, health: 1, hoodDamage: 0, scuff: 0, cornerDamage: new Float32Array(4), glassCrack: new Float64Array(4) }
+  const intactPiece = { deform: intactDeform, charred: 0, cracks: [null, null, null, null] }
   assert.equal(huskCarDamaged({ hide: [intactPiece] }), false, 'intact car draws as mesh')
-  assert.equal(huskCarDamaged({ hide: [{ deform: { dentCount: 1, health: 1 } }] }), true, 'dented car hands off to voxel body')
-  assert.equal(huskCarDamaged({ hide: [{ deform: { dentCount: 0, health: 0.7 } }] }), true, 'health-damaged car hands off to voxel body')
+  assert.equal(huskCarDamaged({ hide: [{ deform: { ...intactDeform, dentCount: 1 } }] }), true, 'dented car hands off to voxel body')
+  assert.equal(huskCarDamaged({ hide: [{ deform: { ...intactDeform, health: 0.7 } }] }), true, 'health-damaged car hands off to voxel body')
+  assert.equal(huskCarDamaged({ hide: [{ deform: { ...intactDeform, hoodDamage: 0.2 } }] }), true, 'hood-damaged car hands off to voxel body')
+  assert.equal(huskCarDamaged({ hide: [{ deform: { ...intactDeform, scuff: 0.15 } }] }), true, 'scuffed car hands off to voxel body')
+  assert.equal(huskCarDamaged({ hide: [{ deform: { ...intactDeform, cornerDamage: Float32Array.from([0, 0.3, 0, 0]) } }] }), true, 'corner-damaged car hands off to voxel body')
+  assert.equal(huskCarDamaged({ hide: [{ deform: { ...intactDeform, glassCrack: Float64Array.from([0, 0, 0.4, 0]) } }] }), true, 'deform glassCrack hands off to voxel body')
   assert.equal(huskCarDamaged({ hide: [{ charred: 0.25 }] }), true, 'charred car hands off to voxel body')
   assert.equal(huskCarDamaged({ hide: [{ cracks: [null, [1, 2, 3], null, null] }] }), true, 'cracked-glass car hands off to voxel body')
-  assert.equal(huskCarDamaged({ hide: [{ deform: { dentCount: 0, health: 1 }, charred: 0, cracks: [null, null, null, null] }] }), false, 'repaired car returns to mesh')
-  ok('crash-damage handoff: intact cars draw mesh; dented, damaged, charred or cracked cars hand off to voxel body')
+  assert.equal(huskCarDamaged({ hide: [{ deform: intactDeform, charred: 0, cracks: [null, null, null, null] }] }), false, 'repaired car returns to mesh')
+  ok('crash-damage handoff: intact cars draw mesh; dented, scuffed, hood/corner-damaged, charred or glass-cracked cars hand off to voxel body')
+}
+
+// ── Non-GPU execution test of husk-street.ts: phone budget rejection, round-robin 1-slice/frame upload, collectAll & damage handoff ──
+{
+  const { createHuskStreet } = await import('../page/husk-street.ts')
+  const { packHusk } = huskPack
+  const { deflateSync, crc32 } = await import('node:zlib')
+  const makePng = (w, h, rgba) => {
+    const chunk = (type, data) => {
+      const b = Buffer.alloc(12 + data.length)
+      b.writeUInt32BE(data.length, 0); b.write(type, 4, 'ascii'); data.copy(b, 8)
+      b.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, 'ascii'), data])), 8 + data.length)
+      return b
+    }
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6
+    const raw = Buffer.alloc((w * 4 + 1) * h)
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) Buffer.from(rgba).copy(raw, y * (w * 4 + 1) + 1 + x * 4)
+    return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]))
+  }
+  const quadPart = (basePng, normalPng) => ({
+    name: 'outside',
+    positions: Float32Array.from([-2.3, 0, -0.9, 2.3, 0, -0.9, 2.3, 1, 0.9, -2.3, 1, 0.9]),
+    normals: Float32Array.from([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
+    uvs: Float32Array.from([0, 0, 1, 0, 1, 1, 0, 1]),
+    indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+    basePng, normalPng, roughness: 0.4,
+  })
+  const bigPack = packHusk([quadPart(makePng(2048, 2048, [180, 90, 60, 255]), makePng(2048, 2048, [128, 128, 255, 255]))], manifest, { variant: 'desktop' })
+  const smallPhonePack = packHusk([quadPart(makePng(16, 16, [180, 90, 60, 255]), makePng(16, 16, [128, 128, 255, 255]))], manifest, { variant: 'phone' })
+
+  const prevGlobals = { GPUBufferUsage: globalThis.GPUBufferUsage, GPUTextureUsage: globalThis.GPUTextureUsage, GPUShaderStage: globalThis.GPUShaderStage, createImageBitmap: globalThis.createImageBitmap, fetch: globalThis.fetch }
+  globalThis.GPUBufferUsage = { VERTEX: 1, INDEX: 2, UNIFORM: 4, STORAGE: 8, COPY_DST: 16 }
+  globalThis.GPUTextureUsage = { TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4 }
+  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 }
+  globalThis.createImageBitmap = async (_src, opts) => ({ width: opts?.resizeWidth ?? 16, height: opts?.resizeHeight ?? 16, close() {} })
+  const packs = new Map([['/big.bin', bigPack], ['/p1.phone.bin', smallPhonePack], ['/p2.phone.bin', smallPhonePack]])
+  globalThis.fetch = async (url) => {
+    const b = packs.get(String(url))
+    return b ? { ok: true, status: 200, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) } : { ok: false, status: 404 }
+  }
+  const makeFakeDevice = () => {
+    const destroyed = []
+    let uploadCallsThisFrame = 0
+    const device = {
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createRenderPipeline: (d) => ({ label: d.label }),
+      createBindGroup: (d) => ({ label: d.label }),
+      createBuffer: (d) => ({ label: d.label, size: d.size, destroyed: false, destroy() { this.destroyed = true; destroyed.push(d.label) } }),
+      createTexture: (d) => ({ label: d.label, width: d.size[0], height: d.size[1], destroyed: false, createView: () => ({ label: d.label }), destroy() { this.destroyed = true; destroyed.push(d.label) } }),
+      pushErrorScope: () => {},
+      popErrorScope: async () => null,
+      queue: {
+        writeBuffer: (buf) => { if (/^husk-(vertex|frame|index)$/.test(buf.label)) uploadCallsThisFrame++ },
+        writeTexture: () => {},
+        copyExternalImageToTexture: () => { uploadCallsThisFrame++ },
+        onSubmittedWorkDone: async () => {},
+      },
+      resetFrameUploads: () => { const n = uploadCallsThisFrame; uploadCallsThisFrame = 0; return n },
+      destroyed,
+    }
+    return device
+  }
+  try {
+    const dev = makeFakeDevice()
+    const hs = createHuskStreet(dev, ['rove', 'patrol'], { variant: 'phone' })
+    // 1. Over-budget desktop pack is rejected on phone and its GPU resources are immediately destroyed.
+    await assert.rejects(() => hs.loadModel('rove', '/big.bin'), /over 30 MB phone budget/)
+    assert.ok(dev.destroyed.includes('husk-vertex') && dev.destroyed.some((l) => l.startsWith('husk-colour')), 'rejected over-budget phone pack destroys all allocated GPU buffers and textures')
+
+    // 2. Two <=30 MB phone packs load and step strictly <=1 upload call per frame across both models.
+    const r1 = await hs.loadModel('rove', '/p1.phone.bin')
+    const r2 = await hs.loadModel('patrol', '/p2.phone.bin')
+    assert.ok(r1.gpuBytes <= huskCar.HUSK_PHONE_MAX_BYTES && r2.gpuBytes <= huskCar.HUSK_PHONE_MAX_BYTES)
+    const cam = { eye: [0, 2, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.466 }
+    const input = {
+      width: 1280, height: 720, format: 'rgba16float', view: cam, ndcJitter: [0, 0], writeVelocity: false, cameraCut: false,
+      sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1], ambient: [0.3, 0.3, 0.3, 1],
+      tubeLights: dev.createBuffer({ label: 'tubes', size: 64 }), knobs: dev.createBuffer({ label: 'knobs', size: 64 }),
+      world: { globals: dev.createBuffer({ label: 'g', size: 64 }), sunMap: {}, localLights: dev.createBuffer({ label: 'll', size: 64 }) },
+    }
+    dev.resetFrameUploads()
+    let maxUploadsPerFrame = 0
+    for (let f = 0; f < 120; f++) {
+      hs.prepare(input)
+      maxUploadsPerFrame = Math.max(maxUploadsPerFrame, dev.resetFrameUploads())
+      await new Promise((r) => setTimeout(r, 0))
+      if (hs.stats().uploadQueueBytes === 0) break
+    }
+    await hs.whenReady()
+    assert.equal(hs.stats().uploadQueueBytes, 0, 'both phone models finish uploading')
+    assert.ok(maxUploadsPerFrame <= 1, `at most 1 upload call per frame across multiple models (saw ${maxUploadsPerFrame})`)
+    assert.deepEqual(hs.stats().levelsReady, [false, true, true, true, true], 'phone levelsReady has L0 false and L1..L4 true')
+
+    // 3. collectAll hides intact cars, leaves damaged cars on voxels, draws instanced, and restores on repair/unload.
+    const pRoveOk = { meshDrawn: false }
+    const pRoveHit = { meshDrawn: false, deform: { dentCount: 1, health: 0.8, hoodDamage: 0.3, scuff: 0.2, cornerDamage: new Float32Array(4), glassCrack: new Float64Array(4) } }
+    const pPatrolOk = { meshDrawn: false }
+    const carList = {
+      rove: [
+        { key: 1, pos: [120, 0, 0], rot: [0, 0, 0, 1], off: [22, 0, 10], size: [44, 14, 20], hide: [pRoveOk] },
+        { key: 2, pos: [150, 0, 10], rot: [0, 0, 0, 1], off: [22, 0, 10], size: [44, 14, 20], hide: [pRoveHit] },
+      ],
+      patrol: [
+        { key: 3, pos: [140, 0, -10], rot: [0, 0, 0, 1], off: [22, 0, 10], size: [44, 14, 20], hide: [pPatrolOk] },
+      ],
+    }
+    hs.collectAll((id, out) => { out.length = 0; out.push(...(carList[id] ?? [])); return out }, cam, 1280, 720)
+    assert.equal(pRoveOk.meshDrawn, true, 'intact rove hides voxel piece')
+    assert.equal(pRoveHit.meshDrawn, false, 'damaged rove keeps voxel piece visible')
+    assert.equal(pPatrolOk.meshDrawn, true, 'intact patrol hides voxel piece')
+    const st = hs.stats()
+    assert.equal(st.cars, 3)
+    assert.equal(st.drawn, 2)
+    assert.equal(st.damaged, 1)
+    assert.equal(st.byLevel[0], 0, 'phone never assigns L0')
+    assert.equal(hs.prepare(input), true)
+    const drawnCalls = []
+    hs.record({ setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, drawIndexed: (...a) => drawnCalls.push(a) })
+    assert.equal(drawnCalls.length, 2, 'one instanced draw per active model/level')
+    // Repair restores mesh; unload restores all voxel pieces.
+    pRoveHit.deform.dentCount = 0; pRoveHit.deform.health = 1; pRoveHit.deform.hoodDamage = 0; pRoveHit.deform.scuff = 0
+    hs.collectAll((id, out) => { out.length = 0; out.push(...(carList[id] ?? [])); return out }, cam, 1280, 720)
+    assert.equal(pRoveHit.meshDrawn, true, 'repaired car returns to mesh')
+    assert.equal(hs.stats().damaged, 0)
+    hs.unload()
+    assert.equal(pRoveOk.meshDrawn, false)
+    assert.equal(pRoveHit.meshDrawn, false)
+    assert.equal(pPatrolOk.meshDrawn, false)
+    ok('husk-street non-GPU runtime test: phone >30 MB rejection + destroy, <=1 upload slice/frame across models, collectAll + damage handoff + repair + unload')
+  } finally {
+    Object.assign(globalThis, prevGlobals)
+  }
 }
 
 // ── The real pair, when named ──
@@ -319,7 +459,8 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.equal(huskVariantFor(new URLSearchParams('huskVariant=phone'), false, 'desktop'), 'phone')
   assert.equal(huskVariantFor(new URLSearchParams('huskVariant=desktop'), true, 'phone'), 'desktop')
   assert.deepEqual(huskPackUrls('rove', 'desktop'), ['husk/rove.bin', '/workbench/asset/husk/rove.bin'])
-  assert.deepEqual(huskPackUrls('rove', 'phone'), ['husk/rove.phone.bin', '/workbench/asset/husk/rove.phone.bin', 'husk/rove.bin', '/workbench/asset/husk/rove.bin'])
+  assert.deepEqual(huskPackUrls('rove', 'phone'), ['husk/rove.phone.bin', '/workbench/asset/husk/rove.phone.bin'])
+  assert.equal(huskPack.HUSK_PHONE_MAX_BYTES, huskCar.HUSK_PHONE_MAX_BYTES, 'single owner for HUSK_PHONE_MAX_BYTES')
 
   const read = (p) => readFileSync(join(here, p), 'utf8')
   const boot = read('page/main/tier2.ts'), loop = read('page/main/frame-loop.ts'), overlays = read('page/main/frame-overlays.ts'), pass = read('page/husk-street.ts')

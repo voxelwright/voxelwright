@@ -61,16 +61,27 @@ export interface HuskCarPose {
 }
 
 /**
- * Minimal crash-damage handoff predicate (#961): returns true once any piece of the car carries active deformation,
- * health loss, glass cracks or charring. Damaged cars hand off to their voxel body (`Piece.meshDrawn = false`) so
- * dents, shattered glass, cut faces and detonated debris show cleanly; repaired cars return to their intact mesh.
+ * Minimal crash-damage handoff predicate (#961): returns true once any piece of the car carries active visual or
+ * structural damage (dents, health loss, hood/corner damage, scuff, glass cracks, or charring). Damaged cars hand off
+ * to their deformable voxel body (`Piece.meshDrawn = false`) so dents, shattered glass, cut faces and detonated debris
+ * show cleanly; repaired cars return to their intact mesh once damage resets.
  */
 export function huskCarDamaged(car: Pick<HuskCarPose, 'hide'>): boolean {
   const hide = car.hide
   for (let i = 0; i < hide.length; i++) {
     const p = hide[i]
     const d = p.deform
-    if (d && (d.dentCount > 0 || d.health < 1)) return true
+    if (d) {
+      if (d.dentCount > 0 || d.health < 1 || d.hoodDamage > 0 || d.scuff > 0) return true
+      const corners = d.cornerDamage
+      if (corners) {
+        for (let j = 0; j < corners.length; j++) if (corners[j] > 0) return true
+      }
+      const glass = d.glassCrack
+      if (glass) {
+        for (let j = 0; j < glass.length; j++) if (glass[j] > 0) return true
+      }
+    }
     if (p.charred !== undefined && p.charred > 0) return true
     const cracks = p.cracks
     if (cracks) {
@@ -333,13 +344,12 @@ export function huskVariantFor(query: Pick<URLSearchParams, 'get'>, phone: boole
   return phone || budgetTier === 'phone' ? 'phone' : 'desktop'
 }
 
-/** Candidate URLs for a pack stem in priority order (phone tries `.phone.bin` first, falling back to `.bin`). */
+/**
+ * Candidate URLs for a pack stem in priority order.
+ * Phone requests `.phone.bin` only (never silently falls back to a 56 MB desktop `.bin`); desktop requests `.bin`.
+ */
 export function huskPackUrls(packName: string, variant: HuskVariant, baseHref?: string): string[] {
   const rel = (path: string) => (baseHref ? new URL(path, baseHref).href : path)
-  const urls: string[] = []
-  if (variant === 'phone') {
-    urls.push(rel(`husk/${packName}.phone.bin`), `/workbench/asset/husk/${packName}.phone.bin`)
-  }
-  urls.push(rel(`husk/${packName}.bin`), `/workbench/asset/husk/${packName}.bin`)
-  return urls
+  const file = variant === 'phone' ? `${packName}.phone.bin` : `${packName}.bin`
+  return [rel(`husk/${file}`), `/workbench/asset/husk/${file}`]
 }

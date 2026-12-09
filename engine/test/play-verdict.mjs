@@ -196,14 +196,19 @@ export const HUSK_LOAD_OVER_MS = 8
  *   `sliced` at most one slow (>= 2 ms) husk upload call (`writeBuffer`, `writeTexture`, `copyExternalImageToTexture`)
  *            lands in any single frame (sliced upload executes <= 1 slice per frame across all models).
  */
-export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, cars = null, drawn = null, damaged = 0, overMs = HUSK_LOAD_OVER_MS, budgetMs = 1000 / 60 } = {}) {
+export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, cars = null, drawn = null, damaged = null, overMs = HUSK_LOAD_OVER_MS, budgetMs = 1000 / 60 } = {}) {
   const failures = []
   const fail = (rule, message) => failures.push({ rule, message })
+  const dmg = num(damaged) ?? num(load?.damaged) ?? 0
   const facts = {
-    cars: num(cars), drawn: num(drawn), damaged: num(damaged) ?? 0,
+    cars: num(cars), drawn: num(drawn), damaged: dmg,
     loadMs: null, loadFrames: 0, loadWorstMs: null, p95Ms: null,
     callWorstMs: null, callWorst: null, frameWorstMs: null, frameWorstCalls: 0,
     gapRule: null, overMs,
+  }
+  if (typeof load?.error === 'string' && load.error) {
+    fail('load', `husk pack load/upload failed: ${load.error}`)
+    return { ok: false, failures, facts }
   }
   const t0 = num(load?.startedAt), t1 = num(load?.readyAt)
   if (t0 === null || t1 === null) {
@@ -272,7 +277,7 @@ export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, 
     fail('sliced', `${worstUploads.uploadCalls} slow husk upload calls ran in a single frame (${worstUploads.names.join(', ')}): un-sliced upload (budget is at most 1 slice per frame)`)
   }
 
-  const expectedDrawn = num(cars) !== null ? Math.max(0, num(cars) - (num(damaged) ?? 0)) : null
+  const expectedDrawn = num(cars) !== null ? Math.max(0, num(cars) - dmg) : null
   if (!(num(cars) > 0)) fail('evidence', 'no car of the model stood in the street: nothing was drawn to judge')
   else if (num(drawn) !== expectedDrawn) fail('drawn', `${drawn} of ${expectedDrawn} intact cars of the model are the mesh once loaded`)
   return { ok: failures.length === 0, failures, facts }
@@ -470,8 +475,12 @@ if (isMain) {
     const trailAt = at(trailGaps, 0)
     const trailingStall = judgeHuskLoad({ gaps: trailGaps, gapAt: trailAt, load: { startedAt: trailAt[199], readyAt: trailAt[200] + 10 }, cars: 60, drawn: 60 })
     check(!trailingStall.ok && trailingStall.failures.map((x) => x.rule).join(',') === 'load', 'a frame stalled past readyAt is included in the load window and fails `load`')
-    // Damaged cars handed off to voxels do not falsely fail `drawn`.
+    // Damaged cars handed off to voxels do not falsely fail `drawn` (whether passed directly or via `load.damaged`).
     check(run(frames(30, 16.7), { cars: 60, drawn: 58, damaged: 2 }).ok, 'damaged cars handed off to their voxel body do not fail `drawn`')
+    const viaLoadDamaged = judgeHuskLoad({ gaps: [...frames(200, 16.7), ...frames(30, 16.7), ...frames(200, 16.7)], gapAt: at([...frames(200, 16.7), ...frames(30, 16.7), ...frames(200, 16.7)], 0), load: { startedAt: 200 * 16.7, readyAt: 230 * 16.7, damaged: 3 }, cars: 60, drawn: 57 })
+    check(viaLoadDamaged.ok && viaLoadDamaged.facts.damaged === 3, 'damaged count forwarded on `load.damaged` reaches `judgeHuskLoad`')
+    const uploadErr = judgeHuskLoad({ gaps: frames(300, 16.7), gapAt: at(frames(300, 16.7), 0), load: { startedAt: 3000, readyAt: null, error: 'rove: GPU validation failed' }, cars: 60, drawn: 0 })
+    check(!uploadErr.ok && /rove: GPU validation failed/.test(uploadErr.failures[0]?.message ?? ''), 'upload error on `load.error` is surfaced directly instead of generic timeout')
   }
 
   if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }

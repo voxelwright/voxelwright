@@ -35,13 +35,13 @@ import { deflateSync } from 'node:zlib'
 import { MeshoptSimplifier as Simplifier } from 'meshoptimizer'
 import { readPng, writePng } from './detail.mjs'
 import { PACK_VERTEX_FLOATS, readContainer, vertexTangentFrames, wheelArchFit, writeContainer } from './oracle-diff.mjs'
+import { HUSK_PHONE_MAX_BYTES } from '../page/husk-car.ts'
 
+export { HUSK_PHONE_MAX_BYTES }
 export const HUSK_MAGIC = 'HSK1'
 export const MM_PER_FINE = 25
 /** The vertex's ninth float: 0 paint, 2 cabin, 3 glass (1 is ORC1's wheel flag, left unused here). */
 export const PART_KINDS = Object.freeze({ paint: 0, cabin: 2, glass: 3 })
-/** Hard per-model GPU memory ceiling for the phone variant (30 MB, #961). */
-export const HUSK_PHONE_MAX_BYTES = 30_000_000
 /** Pack variants: desktop carries L0..L4 with full textures; phone starts at L1 with 1K textures (<= 30 MB GPU). */
 export const HUSK_VARIANTS = Object.freeze({
   desktop: Object.freeze({ topLevel: 0, maxTextureSize: 0 }),
@@ -397,7 +397,14 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
     parts: metas, wheels: huskWheels(manifest, frame),
     lamps: lampCentres(lampSums), levels,
   }
-  return writeContainer(HUSK_MAGIC, header, sections)
+  const container = writeContainer(HUSK_MAGIC, header, sections)
+  if (variant === 'phone') {
+    const gpu = huskGpuBytes(container)
+    if (gpu.total > HUSK_PHONE_MAX_BYTES) {
+      throw new Error(`phone husk pack GPU footprint ${(gpu.total / 1e6).toFixed(2)} MB exceeds ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB budget`)
+    }
+  }
+  return container
 }
 
 /** A mask map as the pack keeps it: RGBA PNG, A inverted (see the head of this file). */

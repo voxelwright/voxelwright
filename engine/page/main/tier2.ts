@@ -270,41 +270,69 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), { variant: huskVariant })
       // `huskLoad` says when loading began and when every loaded model's last level was ready (the play gate's
       // load-window check, #961). `?huskHold=1` holds the load until `engine.huskGo()`, for a quiet, warm scene.
+      // `damaged` is exposed as an enumerable getter so `{ ...engine.huskLoad }` forwards it to `judgeHuskLoad`.
       const stamps: {
         startedAt: number | null
         readyAt: number | null
+        error: string | null
         variant: string
-        models: Record<string, { startedAt: number | null; readyAt: number | null; bytes: number; gpuBytes: number; variant: string; url: string }>
-      } = { startedAt: null, readyAt: null, variant: huskVariant, models: {} }
+        readonly damaged: number
+        models: Record<string, { startedAt: number | null; readyAt: number | null; error: string | null; bytes: number; gpuBytes: number; variant: string; url: string }>
+      } = {
+        startedAt: null, readyAt: null, error: null, variant: huskVariant,
+        get damaged() { return hs.stats().damaged },
+        models: {},
+      }
       const engine = globalThis as unknown as { engine: Record<string, unknown> }
       engine.engine.huskLoad = stamps
       if (query.get('huskHold') === '1') await new Promise<void>((go) => { engine.engine.huskGo = () => go() })
       stamps.startedAt = performance.now()
       const loads: Record<string, Awaited<ReturnType<typeof hs.loadModel>>> = {}
+      const readyWaiters: Promise<void>[] = []
       let loadedCount = 0
-      await Promise.all(huskModels.map(async (cfg) => {
+      // Stagger model container loads one per animation frame so multi-model GPU buffer/texture allocations never burst in a single frame.
+      for (let i = 0; i < huskModels.length; i++) {
+        const cfg = huskModels[i]
+        if (i > 0) await new Promise<void>((r) => requestAnimationFrame(() => r()))
         const packName = cfg.pack ?? cfg.id
         const urls = huskPackUrls(packName, huskVariant, location.href)
         const mStarted = performance.now()
         try {
           const load = await hs.loadModel(cfg.id, urls)
           loads[cfg.id] = load
-          stamps.models[cfg.id] = { startedAt: mStarted, readyAt: null, bytes: load.bytes, gpuBytes: load.gpuBytes, variant: load.variant, url: load.url }
+          const rec = { startedAt: mStarted, readyAt: null as number | null, error: null as string | null, bytes: load.bytes, gpuBytes: load.gpuBytes, variant: load.variant, url: load.url }
+          stamps.models[cfg.id] = rec
           loadedCount++
           if (loadedCount === 1) {
             setHuskStreet(hs)
             Object.assign(engine.engine, { huskStreet: () => ({ ...hs.stats(), load: loads[huskModels[0].id] ?? Object.values(loads)[0] ?? null, loads }) })
           }
-          await hs.whenModelReady(cfg.id)
-          stamps.models[cfg.id].readyAt = performance.now()
+          readyWaiters.push(hs.whenModelReady(cfg.id).then(
+            () => { rec.readyAt = performance.now() },
+            (e) => {
+              const msg = e instanceof Error ? e.message : String(e)
+              rec.error = msg
+              if (!stamps.error) stamps.error = `${cfg.id}: ${msg}`
+              console.warn(`huskCar(${cfg.id}) upload: ${msg}`)
+            },
+          ))
         } catch (e) {
-          console.warn(`huskCar(${cfg.id}): ${e instanceof Error ? e.message : String(e)}`)
+          const msg = e instanceof Error ? e.message : String(e)
+          if (!stamps.error) stamps.error = `${cfg.id}: ${msg}`
+          console.warn(`huskCar(${cfg.id}): ${msg}`)
         }
-      }))
+      }
       if (!loadedCount) return
-      await hs.whenReady()
-      stamps.readyAt = performance.now()
-    })
+      await Promise.all(readyWaiters)
+      try {
+        await hs.whenReady()
+        if (!stamps.error) stamps.readyAt = performance.now()
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        if (!stamps.error) stamps.error = msg
+        console.warn(`huskCar upload failed: ${msg}`)
+      }
+    }).catch((e) => { console.warn(`huskCar boot failed: ${e instanceof Error ? e.message : String(e)}`) })
   }
 
   const ragdolls = new RagdollLiveController({ autoStandUpDelayMs: 3000, nowMs: () => frameLoop.soloSimTime * 1000 })

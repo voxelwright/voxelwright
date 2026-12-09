@@ -317,7 +317,8 @@ function syntheticCar() {
   }
   assert.throws(() => huskDrawPlan(phonePack.header, 0), /no level 0/, 'phone pack explicitly lacks L0')
   assert.throws(() => packHusk(read, manifest, { variant: 'bogus' }), /unknown husk variant/)
-  ok(`phone variant: L1..L4 (${phonePack.levels.map((L) => `L${L.level} ${L.triangles}`).join(', ')}), 1K textures, GPU ${(phoneGpu.total / 1e6).toFixed(2)} MB <= 30 MB (desktop was ${(deskGpu.total / 1e6).toFixed(2)} MB)`)
+  assert.throws(() => packHusk(read, manifest, { variant: 'phone', maxTextureSize: 2048 }), /exceeds 30 MB budget/, 'packHusk throws before writing when a phone pack exceeds 30 MB GPU budget')
+  ok(`phone variant: L1..L4 (${phonePack.levels.map((L) => `L${L.level} ${L.triangles}`).join(', ')}), 1K textures, GPU ${(phoneGpu.total / 1e6).toFixed(2)} MB <= 30 MB (desktop was ${(deskGpu.total / 1e6).toFixed(2)} MB); over-budget phone pack refused`)
 }
 
 // ── Off by default: no import, no draw ──

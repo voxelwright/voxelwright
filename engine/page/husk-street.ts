@@ -15,7 +15,7 @@ import { CAR_REC_WORDS, LIT_WORDS, writeLitViewProj, type SourceDisplayInput } f
 import { VIS_NORMAL_FORMAT } from './march.ts'
 import { createHuskGpu, type HuskLoaded, type HuskSlices, type HuskTextureSet, type HuskWorld } from './husk-view.ts'
 import {
-  HUSK_LEVEL_COUNT, HUSK_MAX_L0, huskCarDamaged, huskLampAt, huskModelMatrix, planHuskLevelsMulti,
+  HUSK_LEVEL_COUNT, HUSK_MAX_L0, HUSK_PHONE_MAX_BYTES, huskCarDamaged, huskLampAt, huskModelMatrix, planHuskLevelsMulti,
   type HuskCamera, type HuskCarPose, type HuskModelStats, type HuskPlanGroup, type HuskPlanned,
   type HuskStreetPass, type HuskStreetStats, type HuskVariant,
 } from './husk-car.ts'
@@ -180,11 +180,11 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     return -1
   }
 
-  /** Advances at most ONE GPU upload slice across all loaded models (coarsest level first, round-robin). */
+  /** Advances strictly at most ONE model's upload slice per frame (coarsest unready level first, round-robin). */
   function stepUploads() {
-    let totalQueue = 0
     let stepped = false
     // Prioritise coarsest unready levels across all models so every model switches to a mesh within a few frames.
+    // Always break after stepping one model so multi-model loads never execute >1 GPU upload slice in a single frame.
     for (let targetLevel = HUSK_LEVEL_COUNT - 1; targetLevel >= 0 && !stepped; targetLevel--) {
       for (let i = 0; i < models.length; i++) {
         const idx = (uploadCursor + i) % models.length
@@ -192,18 +192,14 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         if (!m.slice || !m.loaded) continue
         const hasLevel = m.loaded.levels.some((L) => L.level === targetLevel)
         if (!hasLevel || m.slice.ready(targetLevel) || m.slice.failed()) continue
-        const before = m.slice.queueBytes()
         m.slice.step()
-        const after = m.slice.queueBytes()
-        m.queueBytes = after
-        if (after < before || m.slice.ready(targetLevel)) {
-          uploadCursor = (idx + 1) % models.length
-          stepped = true
-          break
-        }
+        uploadCursor = (idx + 1) % models.length
+        stepped = true
+        break
       }
     }
     // Refresh queue byte counts for all models (cheap arithmetic).
+    let totalQueue = 0
     for (let i = 0; i < models.length; i++) {
       const m = models[i]
       if (m.slice) m.queueBytes = m.slice.queueBytes()
@@ -393,6 +389,11 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       try { next = await gpu.loadSliced(url); chosenUrl = url; break } catch (e) { lastErr = e }
     }
     if (!next) throw lastErr instanceof Error ? lastErr : new Error(`husk pack load failed for ${modelName}`)
+    const gpuBytes = loadedGpuBytes(next.loaded)
+    if (variant === 'phone' && gpuBytes > HUSK_PHONE_MAX_BYTES) {
+      gpu.destroy(next.loaded)
+      throw new Error(`husk pack ${modelName} (${chosenUrl}) allocates ${(gpuBytes / 1e6).toFixed(2)} MB GPU, over ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB phone budget`)
+    }
     const slot = byName.get(modelName) ?? makeSlot(modelName)
     if (slot.loaded) gpu.destroy(slot.loaded)
     slot.slice = next
@@ -400,7 +401,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     slot.lampAt = huskLampAt(next.loaded.header.lamps)
     slot.url = chosenUrl
     slot.packVariant = (next.loaded.header as { variant?: HuskVariant }).variant ?? (next.loaded.levels.some((l) => l.level === 0) ? 'desktop' : 'phone')
-    slot.gpuBytes = loadedGpuBytes(next.loaded)
+    slot.gpuBytes = gpuBytes
     slot.queueBytes = next.queueBytes()
     slot.groups.clear()
     queueBytes = models.reduce((a, m) => a + m.queueBytes, 0)
