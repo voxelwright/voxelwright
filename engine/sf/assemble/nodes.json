@@ -126,9 +126,9 @@
       "outputs": ["{work}/car-smooth.glb", "{work}/car-smooth.json"]
     },
     {
-      "name": "paint", "routes": ["uncut"], "tool": "python", "program": "smoothshade.py", "uses": ["glbx.py", "glbw.py", "zebra.py"],
-      "args": ["{work}/car-packed.glb", "{work}/car-smooth.glb", "--paint-from", "{work}/zebra/zebra-packed.json", "--nosrc", "flat", "--base", "{work}/outside-normal.png"],
-      "inputs": ["{work}/car-packed.glb", "{work}/zebra/zebra-packed.json", "{work}/outside-normal.png"],
+      "name": "paint", "routes": ["uncut"], "tool": "python", "program": "smoothshade.py", "uses": ["glbx.py", "glbw.py", "zebra.py", "crease.py"],
+      "args": ["{work}/car-packed.glb", "{work}/car-smooth.glb", "--paint-from", "{work}/zebra/zebra-packed.json", "--or-bake", "{work}/outside-normal-nosrc.png", "--base", "{work}/outside-normal.png", "--judge", "{work}/zebra", "--wheels", "{work}/wheels.json"],
+      "inputs": ["{work}/car-packed.glb", "{work}/zebra/zebra-packed.json", "{work}/zebra/n-packed-side.npz", "{work}/zebra/n-packed-front34.npz", "{work}/outside-normal-nosrc.png", "{work}/outside-normal.png", "{work}/wheels.json"],
       "outputs": ["{work}/car-smooth.glb", "{work}/car-smooth.json"]
     },
     {
