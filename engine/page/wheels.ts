@@ -1503,16 +1503,13 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         if (last && last.mesh === w.mesh) last.count++
         else runs.push({ mesh: w.mesh, first: n, count: 1 })
         n++
-      }
-
-      if (advanceHistory) for (let i = 0; i < active.length; i++) {
-        const w = active[i]
-        const ws = w.state
-        ws.prevWorld[0] = w.world[0]; ws.prevWorld[1] = w.world[1]; ws.prevWorld[2] = w.world[2]
-        ws.prevAx[0] = w.ax[0]; ws.prevAx[1] = w.ax[1]; ws.prevAx[2] = w.ax[2]
-        ws.prevAy[0] = w.ay[0]; ws.prevAy[1] = w.ay[1]; ws.prevAy[2] = w.ay[2]
-        ws.prevAz[0] = w.az[0]; ws.prevAz[1] = w.az[1]; ws.prevAz[2] = w.az[2]
-        ws.prevInit = true
+        if (advanceHistory) {
+          ws.prevWorld[0] = w.world[0]; ws.prevWorld[1] = w.world[1]; ws.prevWorld[2] = w.world[2]
+          ws.prevAx[0] = w.ax[0]; ws.prevAx[1] = w.ax[1]; ws.prevAx[2] = w.ax[2]
+          ws.prevAy[0] = w.ay[0]; ws.prevAy[1] = w.ay[1]; ws.prevAy[2] = w.ay[2]
+          ws.prevAz[0] = w.az[0]; ws.prevAz[1] = w.az[1]; ws.prevAz[2] = w.az[2]
+          ws.prevInit = true
+        }
       }
 
       lastCount = n

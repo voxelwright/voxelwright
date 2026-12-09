@@ -2636,7 +2636,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         // hero cars' `opaqueGlass` rule while keeping smooth curved fine windows (#262) on the unculled glass pipeline.
         const distSq = (cx - eye0) * (cx - eye0) + (cy - eye1) * (cy - eye1) + (cz - eye2) * (cz - eye2)
         const opaqueCut = 260 + rad
-        const opaqueGlass = faces.glass > 0 && cell >= 1 && !piece.ghost && distSq > opaqueCut * opaqueCut
+        const opaqueGlass = mirrors && faces.glass > 0 && cell >= 1 && !piece.ghost && distSq > opaqueCut * opaqueCut
         if (faces.glass && !opaqueGlass) { preparedGlass = true; glassPieces++ }
         drawnFaces += faces.count
         visiblePieces[visibleCount] = piece
@@ -2760,7 +2760,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       pass.setBindGroup(2, bg2)
       let boundVbo: GPUBuffer | null = null
       for (let i = 0; i < visibleCount; i++) {
-        const faces = visibleFaces[i], solid = faces.count - faces.glass
+        const faces = visibleFaces[i], solid = visibleOpaqueGlass[i] ? faces.count : faces.count - faces.glass
         if (solid > 0) {
           pass.setBindGroup(0, ownBind, [visibleOffsets[i]])
           if (faces.faces !== boundVbo) {
@@ -2789,7 +2789,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       let boundVbo: GPUBuffer | null = null
       for (let i = 0; i < visibleCount; i++) {
         const faces = visibleFaces[i]
-        if (!faces.glass) continue
+        if (!faces.glass || visibleOpaqueGlass[i]) continue
         pass.setBindGroup(0, ownBind, [visibleOffsets[i]])
         if (faces.faces !== boundVbo) {
           pass.setVertexBuffer(0, faces.faces)
