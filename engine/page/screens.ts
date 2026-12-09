@@ -452,7 +452,9 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       let video: HTMLVideoElement | null = null, frame = -1, asked = 0, showing = { kind: 'nothing', ready: false }
       // A picture from the sign worker. At most one is asked of it at a time: one asked for while another is painted
       // waits, and one asked for after it takes its place (a logo sharpened frame after frame as the eye comes near
-      // would otherwise queue pictures nobody sees). Whatever else is shown after it is asked for (`asked`) drops it.
+      // would otherwise queue pictures nobody sees). Whatever else is shown after it is asked for (`asked`) drops it,
+      // but for a picture (`painted`) that only a newer picture followed: it lands, and the newer is painted next (a
+      // logo coming nearer shows each picture as it comes, not nothing until the eye stops).
       let painting = false, next: { work: SignWork; kind: string; crisp: boolean; mine: number } | null = null
       const fromWorker = (work: SignWork, kind: string, crisp = false) => {
         video = null
@@ -468,8 +470,9 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
         let bitmap: ImageBitmap | null = null
         try { bitmap = await painter.paint({ ...job.work, w: pixels[0], h: pixels[1] }) } catch { /* said on the console by the painter; what it showed stays */ }
         painting = false
-        if (bitmap && (job.mine !== asked || next)) bitmap.close()
-        else if (bitmap) { sentPicture(bitmap); held.crisp = job.crisp; showing = { kind: job.kind, ready: true } }
+        const current = job.mine === asked && !next, followed = job.kind === 'image' && next?.kind === 'image' && next.mine === asked
+        if (bitmap && !current && !followed) bitmap.close()
+        else if (bitmap) { sentPicture(bitmap); held.crisp = job.crisp; showing = { kind: job.kind, ready: current } }
         void ask()
       }
       const held: Held = {

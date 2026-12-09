@@ -168,6 +168,7 @@ console.log('people\'s name and speech plates (people.ts plateSheet)')
   const meanwhile = plates.want(1, '美玲', 'bye'), stranger = plates.want(3, 'Cy', 'yo')
   check(meanwhile?.slot === mei.slot, `a person whose words change shows their last plate while the new one comes (${JSON.stringify(meanwhile)})`)
   check(stranger === null, 'someone never shown with a plate shows none while theirs comes')
+  check(plates.want(1, 'Zed', 'hey') === null, 'nor does someone who shares her seed but not her name (presence.ts gives a visitor the seed of their name)')
   let bye = null
   await frames(plates, [() => (bye = plates.want(1, '美玲', 'bye'))], () => bye && bye.slot !== mei.slot)
   check(sent.at(-1)?.bitmap.said.join('|') === '美玲|bye' && bye?.slot === sent.at(-1).slot, 'then their new plate, from its own slot')
@@ -207,7 +208,7 @@ console.log('a rooftop logo sharpened as the eye comes near (boards.ts, logos.ts
   check(uploads.length === 0 && !roof.crisp, 'it shows what it showed (clear, at first) until its picture comes')
   await until(() => roof.showing.ready)
   await new Promise((r) => setTimeout(r, 50))
-  check(jobs.join(' ') === 'whole 90,90' && uploads.length === 1, `asked three times while the first was painted, the worker paints the first and the last, and only the last is uploaded (painted ${jobs.join(' ')}; ${uploads.length} upload)`)
+  check(jobs.join(' ') === 'whole 90,90' && uploads.length === 2, `asked three times while the first was painted, the worker paints the first and the last, and each is uploaded once (painted ${jobs.join(' ')}; ${uploads.length} uploads)`)
   const last = uploads.at(-1)?.source
   check(last instanceof Bitmap && last.drew.length === 1 && last.drew[0].join() === '90,90,512,512', `the last is the sharper one, the mark drawn at the size it is seen and laid over the picture in the worker (${JSON.stringify(last?.drew)})`)
   check(last?.closed === true && last.opts?.willReadFrequently === true, 'it is let go once uploaded, painted on a canvas kept in memory')
@@ -218,6 +219,28 @@ console.log('a rooftop logo sharpened as the eye comes near (boards.ts, logos.ts
   check(roof.crisp === true && uploads[0].source.drew[0]?.join() === '20,20,512,576', `a picture of pixel art is sampled nearest-neighbour once it lands (${JSON.stringify(uploads[0]?.source.drew)})`)
   check(quiet(), `nor once they came (${onPage()})`)
   roof.destroy()
+  // Coming nearer: a sharper picture asked every frame, each before the worker has answered the last. Each answer
+  // lands as it comes (the sign is never left clear, or on its first picture, until the eye stops).
+  const waiting = []
+  const slow = { paint: (job) => new Promise((resolve) => waiting.push({ job, resolve })) }
+  const near = (await screens(device, 'rgba8unorm', slow)).add({ pixels: [256, 256], style: { ground: '#000', ink: '#fff' } })
+  uploads.length = 0
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+  near.painted({ logo: { mark: 'x', legs: 0, seen: [8, 8] } }, true)
+  let during = 0
+  for (let px = 16; px <= 160; px += 8) {
+    near.painted({ logo: { mark: 'x', legs: 0, seen: [px, px] } }, px < 64)
+    const { job, resolve } = waiting.shift()
+    resolve(new Bitmap({ seen: job.logo.seen[0] }))
+    await settle()
+    during = uploads.length
+  }
+  waiting.shift()?.resolve(new Bitmap({ seen: 160 }))
+  await settle()
+  const sizes = uploads.map((u) => u.source.seen)
+  check(during === 19 && sizes.join() === Array.from({ length: 20 }, (_, i) => 8 + 8 * i).join(), `each picture lands as it comes while the eye nears, and the last once it stops (${during} landed during, sizes ${sizes.join(' ')})`)
+  check(near.crisp === false && near.showing.ready, 'the last is the one shown, sampled as it asked')
+  near.destroy()
 }
 
 console.log('a worker that fails')

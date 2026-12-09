@@ -475,12 +475,13 @@ export interface PlateSlot { readonly slot: number; readonly wide: number; reado
  * last shown with, while it is still in its slot (their name, as they start to speak; their last words), or none:
  * a speech plate is up for seconds, and a few frames of the person's own last plate is truer than a blink of nothing.
  * Never a slot whose picture is not theirs: an answer for a slot given to another plate since, or for a plate nobody
- * was shown with in the last frame, is dropped. A plate the worker did not paint is not asked for again (said once
+ * was shown with in the last frame, is dropped, and a last plate is kept by seed and name (two people may share a
+ * seed: presence.ts takes a visitor's from their name, or the resident they were). A plate the worker did not paint is not asked for again (said once
  * on the console by the painter).
  */
 export function plateSheet(o: { painter: SignPainter; slots: number; size: readonly [number, number]; asks: number; upload(bitmap: ImageBitmap, slot: number): void }) {
   interface Kept { slot: number; wide: number; tall: number; used: number; state: 'asked' | 'ready' | 'failed' }
-  const kept = new Map<string, Kept>(), free: number[] = [], last = new Map<number, string>()
+  const kept = new Map<string, Kept>(), free: number[] = [], last = new Map<string, string>()
   let made = 0, frame = 0, asked = 0
   /** A slot for a new plate: one never used, one let go, or the one longest unused (not one shown this frame). */
   const slotFor = (): number => {
@@ -497,7 +498,7 @@ export function plateSheet(o: { painter: SignPainter; slots: number; size: reado
     /** A new frame: its asks begin again. */
     frame() {
       frame++; asked = 0
-      if (last.size > 4 * o.slots) for (const [seed, key] of last) if (!kept.has(key)) last.delete(seed)
+      if (last.size > 4 * o.slots) for (const [who, key] of last) if (!kept.has(key)) last.delete(who)
     },
     /** The plate the person `seed` shows now: their name and words if those have come, else their last if it is still in its slot. */
     want(seed: number, name: string, says: string): PlateSlot | null {
@@ -519,9 +520,10 @@ export function plateSheet(o: { painter: SignPainter; slots: number; size: reado
         }
       }
       if (k) k.used = frame
-      if (k?.state === 'ready') { last.set(seed, key); return k }
+      const who = `${seed}\n${name}`
+      if (k?.state === 'ready') { last.set(who, key); return k }
       if (k?.state === 'failed') return null
-      const was = kept.get(last.get(seed) ?? '')
+      const was = kept.get(last.get(who) ?? '')
       if (was?.state !== 'ready') return null
       was.used = frame
       return was
