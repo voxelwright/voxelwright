@@ -131,6 +131,10 @@ our code where it is wrong and change this file. What does not bend: float spaci
    to zero over `rawSun.y` in `[0, 0.06]`, while `day`, the sky's share of the day, keeps its pace through twilight).
    *Spot:* two copies (`sun`, `rawSun`) feeding different passes without fading direct light before the hold takes over. *Does not
    apply:* a deliberate artistic hold, if the sky is held the same way.
+   The moon's direct share is one number, `MOON_DIRECT` in `march.ts` (0.08, #948; the fog's moon in-scatter takes the same
+   proportion): above a street lamp's light it paints every building's moon shadow as a hard, stair-stepped blue-and-brown
+   edge across a lit street and hides a car's beam (`engine/test/beam-pool.mjs` reads asphalt only, by the frame's own
+   material readback). Moonlight at night is the sky's fill and the lamps, with a faint cool moon beneath them.
 
 10. **Shadows: caster, receiver and bias are decisions; stability beats resolution.** Shadow acne comes from a map
     that "quantizes the depth over an entire texel"; Peter Panning "results when the depth offset used is too

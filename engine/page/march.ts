@@ -1440,6 +1440,16 @@ export interface Moon {
   readonly fade?: number
 }
 export const WHOLE_MOON: Moon = { sun: [0, -1, 0], disc: 0, light: 1 }
+/**
+ * How much of a whole moon's light falls straight on the world (#948). The rest of the night is the sky's fill and the
+ * city's own lamps. At 0.26 (before #948) the moon outshone a street lamp or a car's beam on open asphalt, so every
+ * building's moon shadow drew a hard, stair-stepped brown edge across lit streets, and beams barely showed where the
+ * moon fell. Real moonlight is about a hundredth of a street lamp's; this keeps a faint cool moon that lamps outshine.
+ * The fog's moon in-scatter (main/frame-overlays.ts) takes the same share, so air and ground stay one medium.
+ */
+export const MOON_DIRECT = 0.08
+/** The share of the moon's direct light kept against the 0.26 it was before #948, for passes that scale their own. */
+export const MOON_DIRECT_SHARE = MOON_DIRECT / 0.26
 export interface Beacon { at: readonly [number, number, number]; night: readonly number[]; /** How far from its middle it reaches, m. */ reach: number }
 /** A neon blade sign's light emitter (world cells, converted to anchor-relative on upload, #429). */
 export interface NeonLight {
@@ -3277,7 +3287,7 @@ fn clayNormal(p: vec3f) -> vec3f {
     const some = 0.42 + 0.58 * day, grey = times([0.4, 0.43, 0.48], some), wet = (c: Colour, by = 0.85) => mix(c, grey, overcast * by)
     const fill = (c: Colour): Colour => world.options.surveyedWalls ? mix(c, times(white, 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]), 0.55) : c
     f.set([
-      ...times(mix(times([0.45, 0.58, 0.9], 0.26 * moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], low), (1 - 0.45 * low) * direct), day), 1 - 0.8 * overcast), day * direct * (1 - 0.5 * low) * (1 - 0.6 * overcast),
+      ...times(mix(times([0.45, 0.58, 0.9], MOON_DIRECT * moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], low), (1 - 0.45 * low) * direct), day), 1 - 0.8 * overcast), day * direct * (1 - 0.5 * low) * (1 - 0.6 * overcast),
       ...fill(wet(times(mix([0.19, 0.28, 0.5], [0.3, 0.26, 0.4], low), some), 0.7)), some,
       ...wet(hour([0.006, 0.01, 0.03], [0.07, 0.22, 0.62], [0.07, 0.11, 0.36])), 0.42 + 0.18 * low,
       ...wet(hour(dark, [0.5, 0.66, 0.88], [0.62, 0.4, 0.46])), 1.1 * low * day * (1 - overcast),
