@@ -37,6 +37,14 @@ export interface SkyControls {
   readonly aerialGain: number
   /** Lower bound on `atmoHaze` fed to `skyLut.update`. Default `0.65`. */
   readonly atmoHazeFloor: number
+  /** Per-channel multiplier on the sky LUT's sea-level Rayleigh scattering (the sky's hue). Default `[1, 1, 1]`. */
+  readonly rayleighScale: readonly [number, number, number]
+  /** Horizon band desaturation baked into the Sky-View LUT (0 = physical, 1 = band fully at its channel mean). Default `0`. */
+  readonly horizonWhiten: number
+  /** Minimum volumetric cloud coverage on a clear day with some cloud (0 = leave the weather's own coverage). Default `0`. */
+  readonly clearCloudCover: number
+  /** 0..1: how far fog keeps to a low bank (1 = clear sky, clouds and air above it, bank ceiling ~45 m). Default `0`. */
+  readonly fogLowLying: number
 }
 
 /** Baseline defaults matching pre-#1042 behaviour identically. */
@@ -46,11 +54,28 @@ export const DEFAULT_SKY_CONTROLS: SkyControls = Object.freeze({
   skyShGain: 1.0,
   aerialGain: 1.0,
   atmoHazeFloor: DEFAULT_ATMO_HAZE_FLOOR,
+  rayleighScale: Object.freeze([1, 1, 1]) as readonly [number, number, number],
+  horizonWhiten: 0,
+  clearCloudCover: 0,
+  fogLowLying: 0,
 })
 
-/** Default sky controls for a visual style. Under #1042, `'c'` keeps today's exact values (no hue tuning yet). */
+/** Style C day sky (#1051): deep cobalt zenith, lighter horizon band that stays off white. Values tuned against artbook W-01/C-02. */
+export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
+  visibleSkyGain: 0.8,
+  reflectedSkyGain: 1.0,
+  skyShGain: 1.0,
+  aerialGain: 1.0,
+  atmoHazeFloor: 0.15,
+  rayleighScale: Object.freeze([0.1, 0.45, 1.4]) as readonly [number, number, number],
+  horizonWhiten: 0.8,
+  clearCloudCover: 0.56,
+  fogLowLying: 1,
+})
+
+/** Default sky controls for a visual style: `'c'` takes the Style C day sky, anything else today's values. */
 export function defaultSkyControls(style: VisualStyle = STYLE): SkyControls {
-  return style === 'c' ? DEFAULT_SKY_CONTROLS : DEFAULT_SKY_CONTROLS
+  return style === 'c' ? STYLE_C_SKY_CONTROLS : DEFAULT_SKY_CONTROLS
 }
 
 /** Resolved per-frame exposure and gain values derived from base `skyExposure` and `SkyControls`. */
@@ -102,6 +127,10 @@ export function setSkyControls(patch: Partial<SkyControls>): SkyControls {
     skyShGain: finiteNonNeg(patch.skyShGain, activeSkyControls.skyShGain),
     aerialGain: finiteNonNeg(patch.aerialGain, activeSkyControls.aerialGain),
     atmoHazeFloor: finiteNonNeg(patch.atmoHazeFloor, activeSkyControls.atmoHazeFloor),
+    fogLowLying: Math.min(1, finiteNonNeg(patch.fogLowLying, activeSkyControls.fogLowLying)),
+    clearCloudCover: Math.min(1, finiteNonNeg(patch.clearCloudCover, activeSkyControls.clearCloudCover)),
+    horizonWhiten: Math.min(1, finiteNonNeg(patch.horizonWhiten, activeSkyControls.horizonWhiten)),
+    rayleighScale: Object.freeze([0, 1, 2].map((i) => finiteNonNeg(patch.rayleighScale?.[i], activeSkyControls.rayleighScale[i]))) as unknown as readonly [number, number, number],
   })
   return activeSkyControls
 }

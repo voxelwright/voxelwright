@@ -861,7 +861,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
         setSky: (patch: Partial<SkyControls>) => {
           const prev = getSkyControls()
           const next = setSkyControls(patch)
-          if (next.atmoHazeFloor !== prev.atmoHazeFloor) getSkyLut()?.invalidate()
+          if (next.atmoHazeFloor !== prev.atmoHazeFloor || next.rayleighScale !== prev.rayleighScale || next.horizonWhiten !== prev.horizonWhiten) getSkyLut()?.invalidate()
           march.invalidateEnvProbe()
           resetTaa()
           return next
@@ -869,7 +869,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
         resetSky: () => {
           const prev = getSkyControls()
           const next = resetSkyControls()
-          if (next.atmoHazeFloor !== prev.atmoHazeFloor) getSkyLut()?.invalidate()
+          if (next.atmoHazeFloor !== prev.atmoHazeFloor || next.rayleighScale !== prev.rayleighScale || next.horizonWhiten !== prev.horizonWhiten) getSkyLut()?.invalidate()
           march.invalidateEnvProbe()
           resetTaa()
           return next
