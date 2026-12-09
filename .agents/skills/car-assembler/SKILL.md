@@ -45,6 +45,8 @@ uses `blender` on the PATH, or `--blender` or `VW_BLENDER`. Blender runs its own
   its siblings (`glbio`, `open_parts`, `report`, `glbx`, `glbw`, `wheelview`, `meshside`, `glbslice`, `cutlamps`). `-B`
   keeps `__pycache__` out of the checkout: `-I` ignores `PYTHONDONTWRITEBYTECODE`.
 - Blender stages: `nice <blender> -b -P <program> -- <args>`.
+- Node stages (`fairdark`, #976): `nice <the runner's own node> <program> <args>`, so they import the engine's own modules
+  (`engine/sf/source-fair.mjs`) instead of porting them to Python.
 - A node with `choices` (`reduce`) runs the choice the run picked (`--reduce fast|blender`, default fast); the choice is in `<out>/work/args.json`, so
   switching reruns it and everything after. The runner exports its own Node as `VW_NODE` for the Python stages that call Node.
 - A node is fresh when all its outputs are newer than its inputs, its program, its `uses` modules and `<out>/work/args.json`.
@@ -136,6 +138,26 @@ The default route when `--glass` is not given: one sealed mesh with glass and no
 - The gate leaves out zebra's glass rows: the game shades glass from the mask, and on a sealed body zebra's dark-pixel glass guess takes in dark paint and trim. The paint row failed both uncut cars while the paint carried the baked 8-bit delta (Rove 28.9 / 18.6 mm, car2nb 14.7 / 18.5, limit 15) though the raw draw passes (5.6 / 13.0): a whole code is 0.45 deg and a flat door turns 0.01 to 0.05 deg/mm, so one step moves a reflection line 10 to 45 mm. The uncut route now leaves paint texels neutral (`smoothshade.py --nosrc flat`) and fits the low mesh's vertex normals by least squares (`reduce_fast.py --outside-only`, `NMODE=ls`): Rove 11.8 / 14.0, car2nb 13.0 / 14.8. The cost is the crease row (the map carries the character lines' sharpness): Rove 0.84, car2nb 0.73 against 0.8. `selftest.py` holds the mechanism on a synthetic panel (a stepped 8-bit map fails the paint row, flat paint passes it). Do not tune a threshold to buy crease back without checking both cars' reflection rows: keeping the delta where the high normal turns fast recovered 2 to 7 points and cost 3 to 5 mm of front34.
 - Edge and IoU numbers in `<out>/gates/maskgate.json` compare the mask with the key views, which are edited reference pictures, not photographs; the pixel size (about 5 mm) bounds the edge numbers from below.
 - The tail-lamp row of the lamp gate fails on a car whose key sheet marks too little tail lamp (car2nb: 736 px). That is the gate working; fix the key sheet, never the floor.
+
+## Traps (dark paint and the judging renders, #976)
+
+- Before you call a streak "baked into the texture", render the car's albedo alone (Blender workbench, flat light, texture colour): the patrol's white
+  "lightning" over its black C-pillar and quarters was not in its albedo. It came from the normals.
+- `render5.py`'s clear coat read the low mesh's vertex normals only: Blender's glTF import links the normal map to the BSDF's `Normal` and leaves
+  `Coat Normal` unlinked, while the game's coat reads the mapped normal (`engine/page/oracle-glb.ts`). The judging pictures therefore drew
+  triangle-sized kinks as jagged white streaks that the game car does not have. `render5.py` now links the map to the coat too. Compare a car before
+  and after only with one version of `render5.py`.
+- Source fairing fairs normals above the luminance Otsu split only. On a dark car the split puts the whole body under it, so the body keeps the
+  generator's crumple (the patrol's source measured 36.9 / 40.9 mm of paint stray; the pale cars' sources 3.4 to 13.7). The uncut route's `fairdark`
+  node fairs the class under the split with source fairing's own filters (9.9 / 7.4 mm after). Measure a source with `zebra.py <fair.glb> src <dir>
+  --no-nmap --wheels <wheels.json>`: whatever the source carries, every later stage inherits.
+- Without the game's tyres in the scene, `zebra.py` and `crease.py` read the empty arches' liner as paint on a dark car (47K of the patrol's side
+  crease pixels, half of them inside the arches). `--wheels` puts the default tyres in.
+- The crease row against flat paint is an 8-bit limit, proven, not a bake fault: the same geometry bake as a float map passes both rows (Rove
+  6.2 / 14.5 mm and 0.84, Furia 3.8 / 8.9 mm and 0.93); rounded to 8 bits it fails reflection (Rove 27.8 / 19.9 mm). Every 8-bit variant tried
+  (a tilt dead zone of 1 to 4 degrees with slope one, a smoothstep gate on the tilt, Bayer and random dither, hard edges in the low mesh, bilateral
+  or longer vertex-normal smoothing) passed one row and failed the other on at least one car. The fix is a finer normal encoding in the pack and the
+  page's decoder (`engine/sf/husk-pack.mjs`, `engine/page`).
 
 ## Refresh when
 
