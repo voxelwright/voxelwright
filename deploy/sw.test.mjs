@@ -47,7 +47,7 @@ function loadSw({ version = 'abc123def456', precache = ['/', '/manifest.webmanif
   }
   let code = SW_SOURCE
     .replace("/*SHELL_VERSION*/'dev'", JSON.stringify(version))
-    .replace("/*PRECACHE*/['/', '/manifest.webmanifest', '/favicon.svg']", JSON.stringify(precache))
+    .replace("/*PRECACHE*/['/', '/manifest.webmanifest', '/icons/favicon.png']", JSON.stringify(precache))
   if (fetchTimeoutMs !== undefined) {
     code = code.replace('const RELEASE_FETCH_TIMEOUT_MS = 12_000', `const RELEASE_FETCH_TIMEOUT_MS = ${Number(fetchTimeoutMs)}`)
   }

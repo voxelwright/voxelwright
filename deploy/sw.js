@@ -7,7 +7,7 @@
 //
 // deploy/assemble.mjs replaces the placeholders below with the assembled build's hash and shell list.
 const SHELL_VERSION = /*SHELL_VERSION*/'dev'
-const PRECACHE = /*PRECACHE*/['/', '/manifest.webmanifest', '/favicon.svg']
+const PRECACHE = /*PRECACHE*/['/', '/manifest.webmanifest', '/icons/favicon.png']
 
 const SHELL_CACHE = `vw-shell-${SHELL_VERSION}`
 const BAY_CACHE = 'vw-bay-v1'
@@ -397,9 +397,8 @@ self.addEventListener('fetch', (event) => {
     pathname.startsWith('/blocks/') ||
     pathname.startsWith('/shelf/') ||
     pathname.startsWith('/icons/') ||
+    pathname === '/logo.png' ||
     pathname === '/manifest.webmanifest' ||
-    pathname === '/favicon.svg' ||
-    pathname === '/alpha.js' ||
     pathname === '/CREDITS.txt' ||
     pathname.startsWith('/eggs/')
   ) {

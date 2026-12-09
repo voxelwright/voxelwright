@@ -1,6 +1,6 @@
 ---
 title: Deploy
-description: How San Francisco reaches voxelwright.world and the blog reaches zahynailo.dev, from assembly to rollback.
+description: How San Francisco reaches voxels.world and the blog reaches zahynailo.dev, from assembly to rollback.
 ---
 
 Two public Cloudflare Workers serve `voxels.world` and `zahynailo.dev`, alongside `voxelwright-dev` (`dev.voxels.world`) for staging/dev builds, `voxelwright-audio`, and `voxelwright-studio`. **`voxelwright`** serves the San Francisco realm at voxels.world. **`zahynailo`** serves the owner's front page and blog at zahynailo.dev. All are built from one checkout by [deploy/](https://github.com/voxelwright/voxelwright/tree/main/deploy): pushes to `main` auto-deploy to `dev.voxels.world` (when `vars.DEV_DEPLOY == 'on'`), while production deploys (`voxels.world` + `zahynailo.dev`) and GitHub Releases run only on manual `workflow_dispatch`.
@@ -41,24 +41,25 @@ Cloudflare runs a zone's Single Redirect rules before either Worker. Then each W
 [assemble.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/assemble.mjs) turns one realm build and one site build into the two folders. It refuses to run unless `engine/dist-sf/sf/index.html`, `site/dist/index.html` and `site/dist/blog/index.html` exist.
 
 - **`deploy/dist`** is `site/dist` (the front page at `/` and `/lite/`, the blog under `/blog/`, `/robots.txt`, `/404.html` and the site's `_headers`) with the realm's first view laid over `/`. [landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/landing.mjs) takes the realm build's `landing/` folder (`engine/sf/build.mjs`: the slim landing bundle, the release objects its still view reads, gzipped as `<file>.gz` because this Worker runs no code), puts its files beside the site's, lays its page over the front page and adds their caching to `_headers`. A browser without WebGPU, `?view=2d`, reduced motion or a failed engine gets the front page as `/lite/` has it. A realm built without a `landing/` folder leaves `/` as the plain front page. See [the site](/site#the-realm%E2%80%99s-first-view-at-%2F).
-- **`deploy/dist-world`** (or **`deploy/dist-world-dev`** when `assemble.mjs --dev` is passed for `dev.voxels.world`; `--world-only` skips writing `deploy/dist`) is `engine/dist-sf` with its `sf/` folder lifted to the root, beside the engine's own folders. Assembly then:
-  - adds the early-alpha notice (`alpha.js`) to every HTML page through [notice.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/notice.mjs), and publishes the sign it shows, `deploy/alpha-sign.webp`, at `/alpha-sign.webp`;
-  - marks `index.html` `data-opens="map"`, so the realm opens straight on the map (the first view is zahynailo.dev's now; `?first=1` keeps it), gives it the title `Voxelwright — San Francisco`, a description, the site's favicon (`/favicon.svg`, from the site build), its canonical and Open Graph and X tags, and points its `/blog/` links at zahynailo.dev;
-  - publishes the world's own share card, `deploy/og-world.png` (1200 × 630, the voxel skyline under the Voxelwright plate), at `/og.png`;
+- **`deploy/dist-world`** is the production realm. `--dev` writes the staging realm to **`deploy/dist-world-dev`**, and `--world-only` skips writing `deploy/dist`. Both lift the realm build’s `sf/` folder to the root. Assembly then:
+  - enables the single-player launch rules on production and omits street race courses there. Staging keeps developer controls and race data for testing;
+  - marks `index.html` `data-opens="map"`, so the realm opens straight on the map (the first view is zahynailo.dev's now; `?first=1` keeps it), gives it the title `voxels.world — San Francisco`, a description, the voxel globe favicon, its canonical and Open Graph and X tags, and points its `/blog/` links at zahynailo.dev;
+  - publishes the Vox Zakon wordmark at `/logo.png` and the 1200 × 630 social card at `/og.png`;
   - adds the PWA manifest (`/manifest.webmanifest`, `display: "fullscreen"` with `standalone` fallback, `focus-existing` launch handler, and Explore / Night Drive / Golden Hour shortcuts), Voxelmorphism PNG icons under `/icons/` (`192`, `512`, `maskable` and `apple-touch-icon`), iOS/mobile web-app meta tags and a build-stamped `/sw.js` service worker (precaching the engine shell, caching visited `/releases/*` tiles in a bounded LRU bucket with a 12 s fetch timeout and single-pass buffering that prunes superseded releases when `/current.json` advances, serving `/bay/*` stale-while-revalidate and keeping `/weather` cached for offline fallback);
   - writes `/robots.txt`, a dark `/404.html` in the realm's `#10141a`, and `_headers` (below);
   - keeps `.br` copies only under `releases/` and `bay/`, where the Worker sends them;
   - drops the plain copy of a `.bay`, `.far`, `.bin` or `.pack` file under those folders when its `.br` copy exists;
   - leaves out the release's street graphs (`releases/<pin>/graph/`), which no page code reads.
 
-The early-alpha notice (`alpha.js`) says the realm is in active development, beside the owner's "Warning: building in public" sign. If the sign does not load, the words show alone. It never shows over the realm's failure screen: when the page sets `data-failed` on `<html>`, the notice is not added, or leaves. On narrow and touch screens it respects all four `env(safe-area-inset-*)` insets and sits top-left clear of the Settings gear and mobile thumb-key zones when shown on the realm landing view. Once active gameplay starts (the landing `.first` class is removed, or map picking, diving, or riding begins), the notice hides automatically while remaining visible on the landing view and non-realm pages (such as `/404.html`).
+[world-launch.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/world-launch.mjs) adds the inline browser check. A supported browser preloads the engine and loader assets in the document head. Visitors in a recognized social app browser or a browser without WebGPU get instructions and a copyable link. The fallback and metadata are part of the static HTML.
 
-### Headers on voxelwright.world
+To regenerate the wordmark, favicon, app icons and social card from the approved globe, run `node deploy/make-icons.mjs` with ImageMagick and FreeType installed. The generator uses `deploy/icons/icon-512.png`, Vox Zakon Text and the engine's Ina Coolbrith Park skyline still.
+
+### Headers on voxels.world
 
 | Path | Headers |
 | --- | --- |
 | `/*` | `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `Permissions-Policy: camera=(), microphone=(), geolocation=()` and the CSP |
-| `/` | `Link: </assets/main-<hash>.js>; rel=modulepreload`, so Cloudflare 103 Early Hints and HTTP/2+3 headers start fetching the entry bundle before the HTML body finishes arriving |
 | `/current.json` | `Cache-Control: no-cache`, so a new pin shows at once |
 | `/sw.js` | `Cache-Control: no-cache`, so service worker shell updates take effect promptly |
 | `/manifest.webmanifest` | `Content-Type: application/manifest+json; charset=utf-8` and `Cache-Control: public, max-age=3600` |

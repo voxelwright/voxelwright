@@ -355,14 +355,15 @@ Chrome's counters for the same build (`stress-memory.mjs --guard`) put the JS he
 
 ## When it cannot open, or the GPU is lost
 
-When the realm cannot open, `loading.fail()` dims the first view and sets `data-failed="1"` on the `<html>` element, so that no site notice is shown over the reason. `main.ts` `failCard` shows a card in the middle of the page. It is a modal `<dialog>` in the top layer, so no other dialog covers it; Escape does not put it away, and its first key has the focus:
+The assembled public realm checks for WebGPU and recognizable social in-app browsers before requesting the game. The fallback suggests opening the link in a WebGPU-capable browser and offers **Copy link**. If clipboard access is blocked, it selects the address for manual copying. If a game module fails to download or run, the page offers **Try again**. Public links always open the solo realm. The shared-world address options are available in development builds. [The deploy guide](/deploy#assembly) describes the static check and its metadata.
 
-- **Without WebGPU** the card says WebGPU is needed. On a touch device, or in an app's own browser such as X's, it says to open the link in Safari or Chrome. Elsewhere it names a recent Chrome, Edge or Safari. **Copy link** copies the page's address and says **Copied** only if the copy worked. The card links to zahynailo.dev and to the project on GitHub.
-- **After any other failure** the card has a **Reload** key.
+Once the engine starts, `loading.fail()` dims the opening view, cancels pending loader media, and releases the loader's focus and input guard. `main/fail-card.ts` opens a modal dialog over the page with a focused reload button. A missing WebGPU adapter or failed device request also offers instructions for trying another browser.
 
-If the GPU device is lost (`probe/gpu.ts` `onLost`: a reset, a phone short of memory, a long while in the background), the frame loop stops. The pointer is let go and a solid text mode (`lost`) takes the keys from the world. A realm shows a card with a key to reload it, such as **Reload San Francisco**, and tells its host `error` with `fatal: true`. The engine's own pages say so in the status line. `engine/test/sf-lost.mjs` crashes the GPU process with another dialog open, and checks that the card is on top, holds the focus and stays.
+On backgrounding, the frame loop skips drawing. On return it resets its timing and worker watchdog and reconfigures the canvas for a surviving device. If the browser loses the device, the frame loop stops and the recovery dialog gives the player a way to reload. If the loss happens after `pagehide`, the dialog appears when the cached page returns. Showing the dialog silences the game and releases pointer lock.
 
-While it opens, a loader that has had no step and no progress for 20 seconds (`?stall=` ms changes that) says it is still going and offers **Reload**. With reduced motion the card does not slide in. Whichever way it loads ([gameplay](/gameplay#opening-the-city)), `loading.fail()` stops it where it is and dims it under the card. After a session that ended suddenly, the notice says how to send a report: F8, or Settings → Report….
+A browser that blocks storage keeps progress in memory for the current visit. The game explains this once the loader clears and the gameplay controls are visible. A slow load still offers **Reload** after 20 seconds without progress. The manual shader skip control is available in local builds.
+
+`node engine/test/public-launch.mjs` checks the public rules, blocked storage, WebGPU adapter failure and deferred device-loss recovery without a GPU. `engine/test/sf-lost.mjs` tests a live device loss with another dialog open.
 
 ## The frame-pace probe
 

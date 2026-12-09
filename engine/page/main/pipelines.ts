@@ -233,6 +233,7 @@ export interface PipelinesController {
   readonly firstPicture: Promise<void>
   readonly nearPicture: Promise<void>
   readonly loaderDone: Promise<void>
+  readonly afterLoaderGone: Promise<void>
   readonly afterNearPaint: Promise<void>
   readonly afterDissolve: Promise<void>
   /**
@@ -1256,6 +1257,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     firstPicture,
     nearPicture,
     loaderDone,
+    afterLoaderGone,
     afterNearPaint,
     afterDissolve,
     releaseBehindLoader: () => {

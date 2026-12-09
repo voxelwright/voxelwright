@@ -540,10 +540,14 @@ export function readMappedTimestampBuffer(opts: {
   })
 }
 
+export class WebGpuUnavailable extends Error {}
+
 export async function openGpu(): Promise<Gpu> {
-  if (!navigator.gpu) throw new Error('this browser has no WebGPU')
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
-  if (!adapter) throw new Error('WebGPU gave no adapter')
+  if (!navigator.gpu) throw new WebGpuUnavailable('this browser has no WebGPU')
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).catch((cause) => {
+    throw new WebGpuUnavailable('WebGPU could not open an adapter', { cause })
+  })
+  if (!adapter) throw new WebGpuUnavailable('WebGPU gave no adapter')
   const requiredLimits: Record<string, number> = {}
   for (const name of LIMITS) requiredLimits[name] = adapter.limits[name]
   const canTime = adapter.features.has('timestamp-query')
@@ -553,7 +557,9 @@ export async function openGpu(): Promise<Gpu> {
   if (canTime) requiredFeatures.push('timestamp-query')
   if (canRg11b10) requiredFeatures.push('rg11b10ufloat-renderable')
   if (canF16) requiredFeatures.push('shader-f16')
-  const device = await adapter.requestDevice({ requiredLimits, requiredFeatures })
+  const device = await adapter.requestDevice({ requiredLimits, requiredFeatures }).catch((cause) => {
+    throw new WebGpuUnavailable('WebGPU could not open a device', { cause })
+  })
   const ledger = attachGpuLedger(device)
   const pipelines = installPipelineChokepoint(device)
   const faults: string[] = []
