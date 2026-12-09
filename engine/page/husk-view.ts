@@ -7,7 +7,7 @@
 // map and clear coat, `cabin` with its colour, rougher and uncoated (the vertex's kind), and the panes as dark glass,
 // blended after everything opaque in the same overlay pass (premultiplied, no depth write, velocity untouched). The
 // engine's own stock wheels stand at the manifest's centres, from a second `wheels()` instance stepped with one parked
-// vehicle. The car stands where the staged hero stands, facing its front, on the podium floor.
+// vehicle. The car stands at the staged asset's middle, facing the staged car's front, on the podium floor.
 import { LIT_WGSL, readContainer, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
 import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
 import type { Piece } from './pieces.ts'
@@ -117,6 +117,8 @@ function pieceForward(piece: Piece): [number, number, number] {
 export interface HuskView extends SourceDisplayPass {
   load(url: string): Promise<{ bytes: number; parts: number; triangles: number; uploadMs: number; header: HuskHeader }>
   setDisplay(on: boolean): void
+  /** Where the car's middle stands (world cells, x and z): the staged asset's origin. Left unset, the piece's own. */
+  setAnchor(xz: readonly [number, number] | null): void
   stats(): { draws: number; pipelines: number }
   unload(): void
 }
@@ -176,6 +178,7 @@ export function createHuskView(device: GPUDevice, localLights: GPUBuffer, tubeLi
   let wheelsPending: Promise<Wheels> | null = null
   let wheelsReady = false
   let lastStep = 0
+  let anchor: readonly [number, number] | null = null
   const slots = [0, 1].map((i) => ({ uniform: device.createBuffer({ label: `husk-u-${i}`, size: 92 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), tube: null as GPUBuffer | null, knobs: null as GPUBuffer | null }))
   const words = new Float32Array(92)
   const vp = new Float32Array(16), prevVp = new Float32Array(16), world = new Float32Array(16)
@@ -292,7 +295,7 @@ export function createHuskView(device: GPUDevice, localLights: GPUBuffer, tubeLi
     // Its own pose (it has no bake): where the staged piece stands, turned to the piece's front, on the podium floor.
     const f = pieceForward(input.piece)
     const yaw = Math.atan2(-f[2], f[0]), c = Math.cos(yaw), s = Math.sin(yaw)
-    const px = input.piece.pos[0], pz = input.piece.pos[2], floor = input.floorY ?? input.piece.pos[1]
+    const px = anchor?.[0] ?? input.piece.pos[0], pz = anchor?.[1] ?? input.piece.pos[2], floor = input.floorY ?? input.piece.pos[1]
     world.set([c * FINE, 0, -s * FINE, 0, 0, FINE, 0, 0, s * FINE, 0, c * FINE, 0, px - ox, floor - oy, pz - oz, 1])
     const usePrev = input.main && !input.cameraCut && input.prevView !== undefined
     if (usePrev && input.prevView) {
@@ -355,6 +358,7 @@ export function createHuskView(device: GPUDevice, localLights: GPUBuffer, tubeLi
     get bodyOnly() { return false },
     load,
     setDisplay(on: boolean) { displayOn = on; if (!on) active = null },
+    setAnchor(xz) { anchor = xz },
     stats() {
       const draws = loaded?.draws.length ?? 0
       return { draws, pipelines: pipelines.size }

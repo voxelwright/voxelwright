@@ -344,6 +344,9 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
           huskLoad = await h.load(`/workbench/asset/husk/${want}.bin`)
           huskName = want
         }
+        // The staged car's middle: its pieces' own centres of mass need not be (a hero is a cropped skin).
+        const origin = (workbench.status().asset as { origin?: readonly number[] } | null)?.origin
+        h.setAnchor(origin ? [origin[0], origin[2]] : null)
         h.setDisplay(true)
         huskOn = true
         deps.setSourceDisplay(h)
