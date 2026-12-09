@@ -270,9 +270,11 @@ export async function runHighSpeedDriveBeat(page, {
       visited: [waypoints[0].name],
       roadKey: null,
       visitedRoads: new Set(),
-      roads: [],
-      byKey: new Map(),
-      roadCacheAt: 0,
+      known: new Map(),
+      cells: new Map(),
+      ticks: 0,
+      tickRoads: 0,
+      tickWhole: false,
       steering: 0,
       steerAccum: 0,
       gas: false,
@@ -285,6 +287,8 @@ export async function runHighSpeedDriveBeat(page, {
       unsticks: 0,
       driverMs: 0,
       driverWorstMs: 0,
+      driverWorstRoads: 0,
+      driverMostRoads: 0,
       maxKmh: 0,
       speedSum: 0,
       speedN: 0,
@@ -305,26 +309,81 @@ export async function runHighSpeedDriveBeat(page, {
     const setBoost = (on) => { if (on !== state.boost) { e.input.hold('ShiftLeft', on); state.boost = on } }
     const releaseAll = () => { setSteer(0); setGas(false); setBrake(false); setBoost(false) }
 
-    const refreshRoads = (cx, cz, force = false) => {
-      const now = performance.now()
-      if (!force && state.roads.length && now - state.roadCacheAt < 1400) return
-      state.roadCacheAt = now
-      // 300 m around the car: the driver looks 42 m ahead and picks among roads within 160 m, and a wider ask cost the
-      // page's thread 4.5 ms a refresh (#940).
-      const list = (e.street?.roads?.(cx, cz, 3000) ?? []).filter((r) => r.open !== false && !(r.flags & 4) && r.line && r.line.length >= 4)
-      state.roads = list
-      state.byKey = new Map(list.map((r) => [r.key, r]))
+    // The roads the driver knows, kept between ticks and topped up a little at a time (#974). The street's `roads()`
+    // copies and clearance-probes every road it returns, so one 300 m look every 1.4 s held the page's thread 5 to 7 ms
+    // (M1 Pro) and up to 8.9 ms on a ROG Ally, voiding play-gate runs. Instead: one whole look on the first tick, then at
+    // most two small asks a tick (the nearest cell not yet known, the stalest near one), each round one 70 m cell. The
+    // driver reads roads within 160 m of the car (the fallback 160 m, the unstick 110 m, the next roads at a road's end
+    // within 160 m), so every cell within that plus a cell's reach is asked again after 1.4 s, as the whole look was,
+    // and cells out to KNOW_R are known ahead, so even an unstick's jump (up to 115 m) lands among known roads. Over the
+    // same roads it drives as the whole look did: test/drive-road-asks.mjs.
+    const ROAD_CELL = 700, ROAD_REACH = Math.ceil(ROAD_CELL / Math.SQRT2), ROAD_NEED = 1600, ROAD_FRESH_MS = 1400
+    const KNOW_R = ROAD_NEED + ROAD_REACH + 1160, FORGET_R = KNOW_R + 1000
+    // A cell's number (SF's cells are 0 to about 1.3 million, so i and j are under 4096 at 70 m).
+    const cellKey = (i, j) => i * 4096 + j
+    const drivable = (r) => r.open !== false && !(r.flags & 4) && r.line && r.line.length >= 4
+    const askRoads = (x, z, r) => {
+      const got = e.street?.roads?.(x, z, r) ?? []
+      state.tickRoads += got.length
+      for (const road of got) {
+        if (drivable(road)) state.known.set(road.key, road)
+        else state.known.delete(road.key)
+      }
+    }
+    const tendRoads = (cx, cz, now) => {
+      if (!state.cells.size) {
+        // The first look is whole (play-gate.mjs makes the same ask before its window, so the street has probed these).
+        askRoads(cx, cz, 3000)
+        state.tickWhole = true
+        const i0 = Math.floor((cx - 3000) / ROAD_CELL), i1 = Math.floor((cx + 3000) / ROAD_CELL)
+        const j0 = Math.floor((cz - 3000) / ROAD_CELL), j1 = Math.floor((cz + 3000) / ROAD_CELL)
+        for (let i = i0; i <= i1; i++) {
+          for (let j = j0; j <= j1; j++) {
+            if (Math.hypot((i + 0.5) * ROAD_CELL - cx, (j + 0.5) * ROAD_CELL - cz) <= 3000 - ROAD_REACH) state.cells.set(cellKey(i, j), now)
+          }
+        }
+        return
+      }
+      const i0 = Math.floor((cx - KNOW_R) / ROAD_CELL), i1 = Math.floor((cx + KNOW_R) / ROAD_CELL)
+      const j0 = Math.floor((cz - KNOW_R) / ROAD_CELL), j1 = Math.floor((cz + KNOW_R) / ROAD_CELL)
+      // At most two asks a tick: the nearest cell not yet known, and the stalest near one.
+      let newKey = -1, newD = Infinity, newX = 0, newZ = 0, oldKey = -1, oldAge = ROAD_FRESH_MS, oldX = 0, oldZ = 0
+      for (let i = i0; i <= i1; i++) {
+        for (let j = j0; j <= j1; j++) {
+          const x = (i + 0.5) * ROAD_CELL, z = (j + 0.5) * ROAD_CELL, d = Math.hypot(x - cx, z - cz)
+          if (d > KNOW_R) continue
+          const key = cellKey(i, j), at = state.cells.get(key)
+          if (at === undefined) {
+            if (d < newD) { newD = d; newKey = key; newX = x; newZ = z }
+          } else if (d <= ROAD_NEED + ROAD_REACH && now - at >= oldAge) {
+            oldAge = now - at; oldKey = key; oldX = x; oldZ = z
+          }
+        }
+      }
+      if (newKey >= 0) { askRoads(newX, newZ, ROAD_REACH); state.cells.set(newKey, now) }
+      if (oldKey >= 0) { askRoads(oldX, oldZ, ROAD_REACH); state.cells.set(oldKey, now) }
+      if (state.ticks % 32 === 0) {
+        // Forget what is far behind: a road the driver could read has its start within ROAD_NEED + its length.
+        for (const [key, r] of state.known) {
+          let len = 0
+          for (let i = 0; i + 3 < r.line.length; i += 2) len += Math.hypot(r.line[i + 2] - r.line[i], r.line[i + 3] - r.line[i + 1])
+          if (Math.hypot(r.line[0] - cx, r.line[1] - cz) > FORGET_R + len) state.known.delete(key)
+        }
+        for (const key of state.cells.keys()) {
+          const i = Math.floor(key / 4096), j = key % 4096
+          if (Math.hypot((i + 0.5) * ROAD_CELL - cx, (j + 0.5) * ROAD_CELL - cz) > FORGET_R) state.cells.delete(key)
+        }
+      }
     }
 
     const segDir = (line, i = 0) => Math.atan2(line[i + 3] - line[i + 1], line[i + 2] - line[i])
 
     const pickRoad = (cx, cz, heading, goalX, goalZ) => {
-      refreshRoads(cx, cz)
-      const cur = state.roadKey ? state.byKey.get(state.roadKey) : null
+      const cur = state.roadKey ? state.known.get(state.roadKey) : null
       if (cur) {
         const ex = cur.line[cur.line.length - 2], ez = cur.line[cur.line.length - 1]
         if (Math.hypot(ex - cx, ez - cz) > 160) return cur
-        const cands = (cur.next ?? []).map((k) => state.byKey.get(k)).filter(Boolean)
+        const cands = (cur.next ?? []).map((k) => state.known.get(k)).filter(Boolean)
         if (cands.length) {
           const goalAng = Math.atan2(goalZ - cz, goalX - cx)
           let best = null, bestScore = -Infinity
@@ -345,7 +404,7 @@ export async function runHighSpeedDriveBeat(page, {
       }
       const goalAng = Math.atan2(goalZ - cz, goalX - cx)
       let best = null, bestScore = -Infinity
-      for (const r of state.roads) {
+      for (const r of state.known.values()) {
         const mx = (r.line[0] + r.line[r.line.length - 2]) * 0.5
         const mz = (r.line[1] + r.line[r.line.length - 1]) * 0.5
         const d = Math.hypot(mx - cx, mz - cz)
@@ -378,10 +437,9 @@ export async function runHighSpeedDriveBeat(page, {
     }
 
     const unstickFast = (car, cx, cz, goalX, goalZ) => {
-      refreshRoads(cx, cz, true)
       const goalAng = Math.atan2(goalZ - cz, goalX - cx)
       let best = null, bestScore = -Infinity
-      for (const r of state.roads) {
+      for (const r of state.known.values()) {
         const x0 = r.line[0], z0 = r.line[1], x1 = r.line[2], z1 = r.line[3]
         const seg = Math.hypot(x1 - x0, z1 - z0)
         if (seg < 140) continue
@@ -417,6 +475,7 @@ export async function runHighSpeedDriveBeat(page, {
       const w = e.alive.where(car)
       if (!w) { releaseAll(); return }
       const cx = w.at[0], cz = w.at[2]
+      tendRoads(cx, cz, now)
       const heading = Math.atan2(w.front[2], w.front[0])
       const kmh = Math.abs(e.alive.telemetry?.kmh ?? 0)
       if (kmh > state.maxKmh) state.maxKmh = kmh
@@ -488,10 +547,14 @@ export async function runHighSpeedDriveBeat(page, {
     // be the stutter it reports (play-gate.mjs voids a run whose driver held the thread).
     const timer = setInterval(() => {
       const t0 = performance.now()
+      state.tickRoads = 0
+      state.tickWhole = false
       try { step() } finally {
         const took = performance.now() - t0
         state.driverMs += took
-        if (took > state.driverWorstMs) state.driverWorstMs = took
+        state.ticks++
+        if (took > state.driverWorstMs) { state.driverWorstMs = took; state.driverWorstRoads = state.tickRoads }
+        if (!state.tickWhole && state.tickRoads > state.driverMostRoads) state.driverMostRoads = state.tickRoads
       }
     }, 50)
 
@@ -507,6 +570,9 @@ export async function runHighSpeedDriveBeat(page, {
           unsticks: state.unsticks,
           driverMs: Math.round(state.driverMs * 10) / 10,
           driverWorstMs: Math.round(state.driverWorstMs * 10) / 10,
+          // Roads the street returned in the slowest tick, and the most in any tick after the first look (#974).
+          driverWorstRoads: state.driverWorstRoads,
+          driverMostRoads: state.driverMostRoads,
           visited: state.visited,
           current: waypoints[state.wpIdx].name,
         }
@@ -519,6 +585,9 @@ export async function runHighSpeedDriveBeat(page, {
           unsticks: state.unsticks,
           driverMs: Math.round(state.driverMs * 10) / 10,
           driverWorstMs: Math.round(state.driverWorstMs * 10) / 10,
+          // Roads the street returned in the slowest tick, and the most in any tick after the first look (#974).
+          driverWorstRoads: state.driverWorstRoads,
+          driverMostRoads: state.driverMostRoads,
           visited: state.visited,
           current: waypoints[state.wpIdx].name,
         }
