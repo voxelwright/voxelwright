@@ -1004,6 +1004,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         taaInputScratch.dt = dt
         taaInputScratch.sharpness = getTaaSharpness()
         taaInputScratch.mode = upscaleMode === 'easu' ? 'easu' : 'tsr'
+        // (`engine.off` `tsrPrepared` / `tsrLegacy`: the other resolve path, to cost one against the other in one page.)
+        taaInputScratch.prepared = off.has('tsrPrepared') ? true : off.has('tsrLegacy') ? false : undefined
         const resolvedView = taaPass.resolve(
           encoder,
           taaInputScratch,

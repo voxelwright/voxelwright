@@ -5,7 +5,7 @@ description: Making Voxelwright's engine fast on purpose, from measurement and f
 
 # Performance
 
-Version 1.2, 2026-12-08 (#942: why a run was not smooth). Version 1.1, 2026-12-05 (#704: dynamic resolution). Version 1, 2026-12-01 (#304). A discipline skill: it holds measurement, hardware mechanics, runtime models, and
+Version 1.3, 2026-12-08 (#957: what the M1's fixed GPU time is). Version 1.2, 2026-12-08 (#942: why a run was not smooth). Version 1.1, 2026-12-05 (#704: dynamic resolution). Version 1, 2026-12-01 (#304). A discipline skill: it holds measurement, hardware mechanics, runtime models, and
 engineering judgment across the engine. It links — and does not repeat — Voxelwright's technology skills:
 `rust-wasm-core` (Wasm build, exports, `#139` rules), `raw-webgpu` (WebGPU/WGSL traps, GPU timing, shader
 overrides), `webkit-footprint` (iOS jetsam and `WKWebView` measurement), and `cell-engine` (world boxes, marcher,
@@ -112,6 +112,19 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
   low on Apple GPUs: never take it for the frame's GPU time, and never tell a governor it is. A 2D canvas kept in
   memory (`willReadFrequently`) that a GPU picture is drawn on (a WebGPU canvas, an accelerated canvas, a video) is
   read back from the GPU on upload while the thread waits: 90 to 125 ms a time in a chase.
+- **What the M1's fixed GPU time is (#957, 2026-12-08, the same chase).** Work at the output's size and vertex work,
+  each the same at scale 0.35 as at 0.5: the pieces and cars (6.7 to 7.0 ms; their pass's draws 5.4 to 6.5, of which
+  fragments 1.2 to 1.3: the rest is the vertex side of a million faces, not split further), the upscaler (3.2 to 3.7),
+  the far model's draws (1.4 to 2.4), wheels and lights (about 1 each). Not the targets' allocation: allocated at the
+  size drawn (the census read them at 640 by 360) they saved nothing. What load and store cost at the size drawn is
+  not settled (clearing 3 of a frame's 30 loads read 0.4 to 1.1 ms, inside the spread; an empty pass may be dropped by
+  the driver, so repeating one prices nothing). That Mac's boot probe reads `min`, which gives it the `igpu` budget,
+  and that budget ran the upscaler's legacy resolve until then: 2 ms a frame. Cost a single pass with the gate's
+  probes (`--ablate frag:far,nodraw:far --burst`), never with its timestamp span: `hero-glass` read 9 ms of span and
+  nothing when left out. And a saving on passes the governor's clock times is spent, not kept: pinned at scale 0.5 the
+  cheaper resolve took the chase from 26.8 and 27.6 ms to 23.7 and 23.3 (median 30 to 60 fps); governed, the governor
+  took its shed quality step back and raised the scale (0.5–0.575 to 0.55–0.65), and the frame went from 27.5 and 26.7
+  ms to 30.0 and 29.0.
 ## Rules
 
 Each rule gives the mechanism, the chain of slowdowns or bugs it prevents, how to spot it, and when it does not
