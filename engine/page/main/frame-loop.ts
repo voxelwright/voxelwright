@@ -626,11 +626,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const settlerSample: {
     dtMs: number; eligible: boolean; tier: QualityTier; driving: boolean
     scale: number; floor: number; shed: number; clocked: boolean
-    totalGpuMs: number; budgetMs: number; lateShare: number; workCpuMs: number; given: boolean; whole: boolean
+    totalGpuMs: number; budgetMs: number; lateShare: number; workCpuMs: number; given: boolean; whole: boolean; canLock30: boolean
   } = {
     dtMs: 0, eligible: false, tier: getActiveTier(), driving: false,
     scale: 1, floor: 0.5, shed: 0, clocked: false,
-    totalGpuMs: 0, budgetMs: 16.67, lateShare: 0, workCpuMs: 0, given: false, whole: false,
+    totalGpuMs: 0, budgetMs: 16.67, lateShare: 0, workCpuMs: 0, given: false, whole: false, canLock30: false,
   }
 
   // In-flight timestamp readback metadata (guarded by `clock.busy` so at most one readback runs at a time).
@@ -1297,10 +1297,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           && !navigator.webdriver && !document.hidden
           && (!first || first.engaged) && !mapSys?.opaque && !globalThis.VW_LANDING && !podiumActive
           && !interiorSys?.active && !paused && !menuPaused && !resetInProgress && getResetWarmFrames() === 0
-          // (Streaming frames count where the governor reads the frame's whole GPU cost: in a chase the world is
-          // nearly always arriving somewhere, and those frames are the play the tier must hold, #941. Late intervals
-          // alone, as a phone has, are not trusted while it arrives.)
-          && seen.near > 0 && (world.stats.stale === 0 || g.whole) && (now - lastColdShadeDrawAt > 4000),
+          // (Streaming frames count once past the opening 3 s arrival window or where the governor reads the frame's whole
+          // GPU cost: in a chase sectors arrive ahead of the car continually, and gating phones on `stale === 0` wiped
+          // `floorMs` to zero during active driving, #941. Menus, landing, cold shaders and resets still clear on phones.)
+          && seen.near > 0 && (now - seen.near >= 3000 || world.stats.stale === 0 || g.whole) && (now - lastColdShadeDrawAt > 4000),
         )
         settlerSample.tier = getActiveTier()
         settlerSample.driving = g.role === 'drive'
@@ -1315,6 +1315,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         settlerSample.workCpuMs = workCpuMs
         settlerSample.given = g.given
         settlerSample.whole = g.whole
+        settlerSample.canLock30 = pacing.tier !== 'xr' && pacing.rate > 30
         autoDetectCtrl.tickSettler(settlerSample as AutoSettlerSample)
       }
       paceProbe.noteStructuralFrame(gap)

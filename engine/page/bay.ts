@@ -544,7 +544,8 @@ export const BUDGETS = {
     faces: 6_000_000,
     maxRenderScale: 1.0,
     minRenderScale: 0.50,
-    driveMinRenderScale: 0.50,
+    // Integrated GPUs may drop to 0.35 as an emergency floor when 0.50 still misses the frame (#941).
+    driveMinRenderScale: 0.35,
     qualityRenderScale: 0.80,
     maxCanvasPixels: 921_600,
     sunSide: 512,
