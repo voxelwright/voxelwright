@@ -356,7 +356,8 @@ export interface Governor {
  * machine's play through `createGovernor` in Node (engine/test/res-governor.mjs `replay`; the play gate keeps it beside
  * its `--json`). A row is `GOVERNOR_FEED_FIELDS`: the frame's inputs (`Governor.frame`), the clock reading given since
  * the frame before (`Governor.sample`; `sampleScale` 0 where none came, `sampleFrameMs` 0 where it was the frame clock's
- * alone), then the scale, steps shed and lock the governor left. One Float32Array, written in place.
+ * alone), then the scale, steps shed and lock the governor left. One Float64Array, written in place. (Where more
+ * than one reading comes between two frames, as a whole cost's can, the last is kept: a replay there is close, not exact.)
  */
 export const GOVERNOR_FEED_FIELDS = ['budgetMs', 'intervalMs', 'workCpuMs', 'heldMs', 'workMs', 'calm', 'arriving', 'refreshMs', 'slowestMs', 'sampleScale', 'sampleScaledMs', 'sampleFixedMs', 'sampleFrameMs', 'scale', 'shed', 'lockMs'] as const
 export interface GovernorFeed {
@@ -364,11 +365,11 @@ export interface GovernorFeed {
   sample(at: number, scaledMs: number, fixedMs: number, frameMs?: number): void
   /** A frame as the governor was given it, after it answered. */
   frame(f: GovernorFrame, scale: number, shed: number, lockMs: number): void
-  /** The rows kept, oldest first, each number rounded to a hundredth: built only when read. */
+  /** The rows kept, oldest first, as they were given (a replay is then the same governor frame for frame): built only when read. */
   rows(): number[][]
 }
 export function createGovernorFeed(frames = 4096): GovernorFeed {
-  const W = GOVERNOR_FEED_FIELDS.length, ring = new Float32Array(frames * W)
+  const W = GOVERNOR_FEED_FIELDS.length, ring = new Float64Array(frames * W)
   let n = 0, sScale = 0, sScaled = 0, sFixed = 0, sFrame = 0
   return {
     sample(at, scaledMs, fixedMs, frameMs = 0) { sScale = at; sScaled = scaledMs; sFixed = fixedMs; sFrame = frameMs },
@@ -382,7 +383,7 @@ export function createGovernorFeed(frames = 4096): GovernorFeed {
     },
     rows() {
       const out: number[][] = [], count = Math.min(n, frames)
-      for (let k = n - count; k < n; k++) { const at = (k % frames) * W; out.push(Array.from(ring.subarray(at, at + W), (v) => Math.round(v * 100) / 100)) }
+      for (let k = n - count; k < n; k++) { const at = (k % frames) * W; out.push(Array.from(ring.subarray(at, at + W))) }
       return out
     },
   }
@@ -474,7 +475,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
    */
   const lateOver = (f: GovernorFrame, ms: number) => Math.min(ms * c.lateFactor, ms + refreshOf(f) * 0.5)
   const slowestOf = (f: GovernorFrame) => (f.slowestMs !== undefined && f.slowestMs > 0 ? f.slowestMs : Infinity)
-  const settle = () => { given = false; paceMs = 0; fitRun = 0; refCost = 0; baseLate = 1; visiting = 0; trial = false; asking = false; visits = 0; visitIn = 0; trialRun = 0 }
+  const settle = () => { given = false; paceMs = 0; fitRun = 0; refCost = 0; baseLate = 1; visiting = 0; trial = false; asking = false; kept = false; visits = 0; visitIn = 0; trialRun = 0 }
   const lock = () => (visiting > 0 ? (whole ? savedPace : 0) : paceMs)
   const visitFramesOf = () => (whole ? c.visitFrames : trial ? c.visitPacedFrames : c.releaseFrames)
   /**
@@ -631,6 +632,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     refCost = costAt(floor()); baseLate = 1; fitRun = 0
     if (first) firstHold(); else { visitIn = holdNow(); sinceVisit = 0 }
     // Every step back at once: they bought nothing. The scale then climbs while the frames stay the lock's.
+    kept = false
     shed = 0; late = 0; miss = 0; backoffs = 0; climbing = true; lastRaise = false; calmRun = 0; hold = c.descendHold; sinceChange = 0; sinceStep = 0; gapN = 0
     return true
   }
