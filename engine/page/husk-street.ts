@@ -46,8 +46,8 @@ export interface HuskStreet extends HuskStreetPass {
   whenReady(): Promise<void>
   /** Resolves once every level of one named model is on the GPU. */
   whenModelReady(name: string): Promise<void>
-  /** Pre-warms lit, glass, and aux pipelines once at boot so first visible mesh draw never stalls synchronously mid-frame. */
-  warm(format: GPUTextureFormat): void
+  /** Pre-warms lit, glass, and aux pipelines one per turn at boot so neither boot nor first visible mesh draw stalls mid-frame. */
+  warm(format: GPUTextureFormat): Promise<void>
   prepare(input: HuskStreetInput): boolean
   record(pass: GPURenderPassEncoder): void
   recordGlass(pass: GPURenderPassEncoder): void
@@ -88,14 +88,30 @@ interface ModelSlot {
   readonly planGroup: HuskPlanGroup
 }
 
-/** Exact GPU allocation of a loaded pack's buffers and mipped RGBA8 textures (bytes). */
+/** Exact GPU allocation of a loaded pack's buffers, mipped RGBA8 textures, and 1x1 glass tint textures (bytes, matching sf/husk-pack.mjs `huskGpuBytes`). */
 function loadedGpuBytes(loaded: HuskLoaded): number {
   let total = loaded.vertex.size + loaded.frame.size + loaded.index.size
   for (let i = 0; i < loaded.textures.length; i++) {
     const t = loaded.textures[i]
     total += t.width === 1 && t.height === 1 ? 4 : Math.round(t.width * t.height * 4 * 4 / 3)
   }
+  // `husk-view.ts` `solid()` allocates a 1x1 (4 B) texture per unique glass tint outside `loaded.textures`.
+  const tints = new Set<string>()
+  const parts = loaded.header.parts
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i]
+    if (p.kind !== 'glass') continue
+    if (loaded.levels.some((L) => L.triangles > 0 && loaded.header.levels?.find((hl) => hl.level === L.level)?.parts.some((lp) => lp.name === p.name))) {
+      tints.add(JSON.stringify(p.tint ?? null))
+    }
+  }
+  total += tints.size * 4
   return total
+}
+
+function hasLevelNo(levels: readonly { level: number }[], targetLevel: number): boolean {
+  for (let i = 0; i < levels.length; i++) if (levels[i].level === targetLevel) return true
+  return false
 }
 
 export function createHuskStreet(device: GPUDevice, nameOrNames: string | readonly string[], opts: { variant?: HuskVariant } = {}): HuskStreet {
@@ -154,6 +170,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   let velocity = false, auxFrames = 0
   let drawsNow = 0, trianglesNow = 0, queueBytes = 0
   let uploadCursor = 0
+  let unloaded = false
   let active: { lit: GPURenderPipeline; glass: GPURenderPipeline; world: GPUBindGroup } | null = null
   let drawInput: HuskStreetInput | null = null
 
@@ -182,7 +199,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     return -1
   }
 
-  /** Advances strictly at most ONE model's upload slice per frame (coarsest unready level first, round-robin). */
+  /** Advances strictly at most ONE model's upload slice per frame (coarsest unready level first, round-robin; zero allocations). */
   function stepUploads() {
     let stepped = false
     // Prioritise coarsest unready levels across all models so every model switches to a mesh within a few frames.
@@ -192,8 +209,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         const idx = (uploadCursor + i) % models.length
         const m = models[idx]
         if (!m.slice || !m.loaded) continue
-        const hasLevel = m.loaded.levels.some((L) => L.level === targetLevel)
-        if (!hasLevel || m.slice.ready(targetLevel) || m.slice.failed()) continue
+        if (!hasLevelNo(m.loaded.levels, targetLevel) || m.slice.ready(targetLevel) || m.slice.failed()) continue
         m.slice.step()
         uploadCursor = (idx + 1) % models.length
         stepped = true
@@ -392,12 +408,20 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     }
     if (!next) throw lastErr instanceof Error ? lastErr : new Error(`husk pack load failed for ${modelName}`)
     const gpuBytes = loadedGpuBytes(next.loaded)
+    // Defensive runtime safety net (packHusk enforces <= 30 MB at build time and huskPackUrls requests `.phone.bin`
+    // only on phone; because `husk-view.ts` `loadSliced` allocates before returning, reject and immediately destroy
+    // buffers/textures if an over-budget pack somehow arrives on phone).
     if (variant === 'phone' && gpuBytes > HUSK_PHONE_MAX_BYTES) {
       gpu.destroy(next.loaded)
       throw new Error(`husk pack ${modelName} (${chosenUrl}) allocates ${(gpuBytes / 1e6).toFixed(2)} MB GPU, over ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB phone budget`)
     }
     const slot = byName.get(modelName) ?? makeSlot(modelName)
     if (slot.loaded) gpu.destroy(slot.loaded)
+    slot.shown.length = 0
+    slot.intact.length = 0
+    slot.planned.length = 0
+    slot.levelOf.clear()
+    slot.last.clear()
     slot.slice = next
     slot.loaded = next.loaded
     slot.lampAt = huskLampAt(next.loaded.header.lamps)
@@ -421,6 +445,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   }
 
   function unload() {
+    unloaded = true
     for (const p of hidden) p.meshDrawn = false
     hidden.clear()
     active = null
@@ -455,12 +480,20 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     loadModel,
     whenReady: () => Promise.all(models.map((m) => m.slice?.whenReady() ?? Promise.resolve())).then(() => undefined),
     whenModelReady: (modelName) => byName.get(modelName)?.slice?.whenReady() ?? Promise.resolve(),
-    warm(format) {
-      gpu.pipelineFor('lit', format, true)
-      gpu.pipelineFor('lit', format, false)
-      gpu.pipelineFor('glass', format, true)
-      gpu.pipelineFor('glass', format, false)
-      gpu.pipelineFor('aux', VIS_NORMAL_FORMAT, false)
+    async warm(format) {
+      const steps: readonly [kind: 'lit' | 'glass' | 'aux', fmt: GPUTextureFormat, vel: boolean][] = [
+        ['lit', format, true],
+        ['aux', VIS_NORMAL_FORMAT, false],
+        ['lit', format, false],
+        ['glass', format, true],
+        ['glass', format, false],
+      ]
+      for (let i = 0; i < steps.length; i++) {
+        if (unloaded) return
+        const [kind, fmt, vel] = steps[i]
+        gpu.pipelineFor(kind, fmt, vel)
+        if (i + 1 < steps.length) await new Promise<void>((r) => setTimeout(r, 0))
+      }
     },
     collect,
     collectAll,
@@ -486,7 +519,9 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       const levels: number[][] = []
       const modelStats: Record<string, HuskModelStats> = {}
       let uploadError: string | null = null
+      let totalGpuBytes = 0
       for (const m of models) {
+        totalGpuBytes += m.gpuBytes
         const err = m.slice?.failed() ?? null
         if (err && !uploadError) uploadError = `${m.name}: ${err}`
         for (const p of m.shown) levels.push([p.car.key, p.level, Math.round(p.px), ...p.car.pos, ...p.car.rot])
@@ -527,6 +562,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         uploadQueueBytes: queueBytes,
         levelsReady,
         uploadError,
+        gpuBytes: totalGpuBytes,
         variant,
         models: modelStats,
       }

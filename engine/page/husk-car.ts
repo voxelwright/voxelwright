@@ -262,6 +262,8 @@ export interface HuskStreetStats {
   uploadQueueBytes: number
   levelsReady: boolean[]
   uploadError: string | null
+  /** Sum of allocated GPU bytes across all loaded models. */
+  gpuBytes: number
   variant: HuskVariant
   models: Record<string, HuskModelStats>
 }

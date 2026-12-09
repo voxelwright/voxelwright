@@ -8653,7 +8653,7 @@ export function street(o: {
             -ch * sp, cp, -sh * sp,
             c.model.long * 0.5, c.model.wide * 0.5, c.model.size[1],
             ls.head, ls.brake, 0, ls.hazard, 0, false,
-            undefined, husk?.name === c.model.id ? husk.lampAt : null,
+            undefined, husk?.lampAtFor(c.model.id) ?? null,
           )
         }
       }

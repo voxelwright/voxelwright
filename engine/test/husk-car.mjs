@@ -309,13 +309,22 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   })
   const bigPack = packHusk([quadPart(makePng(2048, 2048, [180, 90, 60, 255]), makePng(2048, 2048, [128, 128, 255, 255]))], manifest, { variant: 'desktop' })
   const smallPhonePack = packHusk([quadPart(makePng(16, 16, [180, 90, 60, 255]), makePng(16, 16, [128, 128, 255, 255]))], manifest, { variant: 'phone' })
+  const glassPanePart = {
+    name: 'pane_windscreen',
+    positions: Float32Array.from([-0.5, 0.8, -0.6, 0.5, 0.8, -0.6, 0.5, 1.3, 0.6, -0.5, 1.3, 0.6]),
+    normals: Float32Array.from([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
+    uvs: null,
+    indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+    basePng: null, normalPng: null, baseColor: [0.02, 0.025, 0.03, 0.75], roughness: 0.06, blend: true,
+  }
+  const glassPhonePack = packHusk([quadPart(makePng(16, 16, [180, 90, 60, 255]), makePng(16, 16, [128, 128, 255, 255])), glassPanePart], manifest, { variant: 'phone' })
 
   const prevGlobals = { GPUBufferUsage: globalThis.GPUBufferUsage, GPUTextureUsage: globalThis.GPUTextureUsage, GPUShaderStage: globalThis.GPUShaderStage, createImageBitmap: globalThis.createImageBitmap, fetch: globalThis.fetch }
   globalThis.GPUBufferUsage = { VERTEX: 1, INDEX: 2, UNIFORM: 4, STORAGE: 8, COPY_DST: 16 }
   globalThis.GPUTextureUsage = { TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4 }
   globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 }
   globalThis.createImageBitmap = async (_src, opts) => ({ width: opts?.resizeWidth ?? 16, height: opts?.resizeHeight ?? 16, close() {} })
-  const packs = new Map([['/big.bin', bigPack], ['/p1.phone.bin', smallPhonePack], ['/p2.phone.bin', smallPhonePack]])
+  const packs = new Map([['/big.bin', bigPack], ['/p1.phone.bin', smallPhonePack], ['/p2.phone.bin', glassPhonePack]])
   globalThis.fetch = async (url) => {
     const b = packs.get(String(url))
     return b ? { ok: true, status: 200, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) } : { ok: false, status: 404 }
@@ -352,10 +361,14 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     await assert.rejects(() => hs.loadModel('rove', '/big.bin'), /over 30 MB phone budget/)
     assert.ok(dev.destroyed.includes('husk-vertex') && dev.destroyed.some((l) => l.startsWith('husk-colour')), 'rejected over-budget phone pack destroys all allocated GPU buffers and textures')
 
-    // 2. Two <=30 MB phone packs load and step strictly <=1 upload call per frame across both models.
+    // 2. Two <=30 MB phone packs (one uncut, one with glass pane) load, match pack-side `huskGpuBytes` byte-for-byte,
+    // and step strictly <=1 upload call per frame across both models.
     const r1 = await hs.loadModel('rove', '/p1.phone.bin')
     const r2 = await hs.loadModel('patrol', '/p2.phone.bin')
     assert.ok(r1.gpuBytes <= huskCar.HUSK_PHONE_MAX_BYTES && r2.gpuBytes <= huskCar.HUSK_PHONE_MAX_BYTES)
+    assert.equal(r1.gpuBytes, huskPack.huskGpuBytes(smallPhonePack).total, 'loader gpuBytes matches huskGpuBytes byte-for-byte on uncut phone pack')
+    assert.equal(r2.gpuBytes, huskPack.huskGpuBytes(glassPhonePack).total, 'loader gpuBytes matches huskGpuBytes byte-for-byte on glass-pane phone pack')
+    assert.equal(hs.stats().gpuBytes, r1.gpuBytes + r2.gpuBytes, 'aggregate stats.gpuBytes sums all loaded models')
     const cam = { eye: [0, 2, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.466 }
     const input = {
       width: 1280, height: 720, format: 'rgba16float', view: cam, ndcJitter: [0, 0], writeVelocity: false, cameraCut: false,
@@ -407,8 +420,8 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     hs.collectAll((id, out) => { out.length = 0; out.push(...(carList[id] ?? [])); return out }, cam, 1280, 720)
     assert.equal(pRoveHit.meshDrawn, true, 'repaired car returns to mesh')
     assert.equal(hs.stats().damaged, 0)
-    hs.warm('rgba16float')
-    assert.ok(hs.stats().pipelines >= 5, 'warm() pre-compiles lit/glass/aux pipelines before first visible draw')
+    await hs.warm('rgba16float')
+    assert.ok(hs.stats().pipelines >= 5, 'warm() pre-compiles lit/glass/aux pipelines across turns before first visible draw')
     hs.unload()
     assert.equal(pRoveOk.meshDrawn, false)
     assert.equal(pRoveHit.meshDrawn, false)
@@ -465,7 +478,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.equal(huskPack.HUSK_PHONE_MAX_BYTES, huskCar.HUSK_PHONE_MAX_BYTES, 'single owner for HUSK_PHONE_MAX_BYTES')
 
   const read = (p) => readFileSync(join(here, p), 'utf8')
-  const boot = read('page/main/tier2.ts'), loop = read('page/main/frame-loop.ts'), overlays = read('page/main/frame-overlays.ts'), pass = read('page/husk-street.ts')
+  const boot = read('page/main/tier2.ts'), loop = read('page/main/frame-loop.ts'), overlays = read('page/main/frame-overlays.ts'), pass = read('page/husk-street.ts'), streetSrc = read('page/street.ts')
   for (const [name, src] of [['tier2', boot], ['frame-loop', loop], ['frame-overlays', overlays]]) {
     const statics = src.split('\n').filter((l) => /from '\.\.\/husk-street\.ts'/.test(l))
     assert.ok(statics.every((l) => l.startsWith('import type ')), `${name} imports the street pass by type only`)
@@ -473,7 +486,8 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.equal([...boot.matchAll(/import\('\.\.\/husk-street\.ts'\)/g)].length, 1, 'tier2 imports the street pass in one place, lazily')
   assert.match(boot, /const huskModels = huskStreetModels\(query\)\n\s+if \(huskModels\.length\) \{/, 'only when ?huskCar=, ?huskCars= or HUSK_STREET_MODELS asks')
   assert.match(boot, /if \(loadedCount === 1\) \{\n\s+setHuskStreet\(hs\)/, 'the slot is set only once a pack has loaded')
-  assert.match(loop, /const husk = huskStreet\(\)\n\s+if \(husk && streetLife\) \{ streetLifeForHusk = streetLife; husk\.collectAll/, 'nothing is collected (or hidden) without the pass')
+  assert.match(loop, /const husk = huskStreet\(\)\n\s+if \(husk && streetLife\) \{\n\s+streetLifeForHusk = streetLife\n\s+try \{ husk\.collectAll\(collectHuskCars, v, to\.size\[0\], to\.size\[1\]\) \} finally \{ streetLifeForHusk = null \}/, 'nothing is collected without the pass, and streetLifeForHusk is cleared immediately')
+  assert.match(streetSrc, /husk\?\.lampAtFor\(c\.model\.id\) \?\? null/, 'street.ts resolves per-model lamp offsets for every loaded husk model')
   assert.match(overlays, /if \(husk && !indoors && !podiumActive && !off\.has\('husk'\)\) \{/, 'nothing is prepared without the pass')
   assert.match(overlays, /if \(drawHusk && husk\) husk\.record\(pass\)/)
   assert.match(overlays, /if \(drawHusk && husk\) husk\.recordGlass\(tail\)/)

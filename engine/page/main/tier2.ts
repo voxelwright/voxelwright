@@ -268,9 +268,9 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     // A lazy chunk of its own in the SF bundle: fetched only here.
     void import('../husk-street.ts').then(async (m) => {
       const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), { variant: huskVariant })
-      // Pre-warm husk render pipelines during Tier-2 boot (before `?huskHold=1` / gameplay) so the first visible
-      // mesh car never triggers synchronous `createRenderPipeline` stalls mid-frame (#961).
-      hs.warm(gpu.sceneFormat)
+      // Pre-warm husk render pipelines one per turn during Tier-2 boot (before `?huskHold=1` / gameplay) so
+      // neither boot nor the first visible mesh car stalls synchronously mid-frame (#961).
+      await hs.warm(gpu.sceneFormat)
       // `huskLoad` says when loading began and when every loaded model's last level was ready (the play gate's
       // load-window check, #961). `?huskHold=1` holds the load until `engine.huskGo()`, for a quiet, warm scene.
       // `damaged` is exposed as an enumerable getter so `{ ...engine.huskLoad }` forwards it to `judgeHuskLoad`.
@@ -293,10 +293,16 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       const loads: Record<string, Awaited<ReturnType<typeof hs.loadModel>>> = {}
       const readyWaiters: Promise<void>[] = []
       let loadedCount = 0
-      // Stagger model container loads one per animation frame so multi-model GPU buffer/texture allocations never burst in a single frame.
+      // Yield one animation frame between model container loads (with a 50 ms timeout fallback for backgrounded tabs).
+      const nextTurn = () => new Promise<void>((r) => {
+        let done = false
+        const go = () => { if (!done) { done = true; r() } }
+        requestAnimationFrame(go)
+        setTimeout(go, 50)
+      })
       for (let i = 0; i < huskModels.length; i++) {
         const cfg = huskModels[i]
-        if (i > 0) await new Promise<void>((r) => requestAnimationFrame(() => r()))
+        if (i > 0) await nextTurn()
         const packName = cfg.pack ?? cfg.id
         const urls = huskPackUrls(packName, huskVariant, location.href)
         const mStarted = performance.now()
