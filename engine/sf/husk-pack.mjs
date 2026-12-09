@@ -8,19 +8,28 @@
 // Frame: fine cells (2.5 cm, as ORC1, so `wheelArchFit` reads it unchanged); x forward, y up, z to the car's right;
 // origin at the middle of the `outside` node's box, on the lowest default tyre bottom (the manifest's y 0 is the body's
 // lowest vertex, the tyres hang below it). Node names decide the part: `outside` (paint, colour + normal map, clear
-// coat), `cabin` (its own colour, no coat), `pane_*` (glass). The vertex's ninth float is the part kind.
+// coat), `cabin` (its own colour, no coat), `pane_*` (glass), `lamp_*` (a lamp cut out as its own part, drawn as paint
+// is). The vertex's ninth float is the part kind.
+//
+// Mask map (#961): an RGBA8 PNG on the colour texture's UVs, R glass, G head lamp, B tail lamp, A reflector, named by
+// the part's material as `extras.maskTexture` (a glTF texture info) or as an image called `<node>_mask`. The pack keeps
+// it as `<part>.mask` with A inverted (a mask is 0 in A almost everywhere, and a browser decoding an RGBA PNG may
+// premultiply or drop texels whose alpha is 0), and puts each side's head and tail lamp centre in the header (`lamps`,
+// fine cells) so the light the lamps cast starts where they are.
 //
 //   node sf/husk-pack.mjs <car.glb> <car.json> <out.bin>
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { deflateSync } from 'node:zlib'
+import { readPng } from './detail.mjs'
 import { PACK_VERTEX_FLOATS, readContainer, vertexTangentFrames, wheelArchFit, writeContainer } from './oracle-diff.mjs'
 
 export const HUSK_MAGIC = 'HSK1'
 export const MM_PER_FINE = 25
 /** The vertex's ninth float: 0 paint, 2 cabin, 3 glass (1 is ORC1's wheel flag, left unused here). */
 export const PART_KINDS = Object.freeze({ paint: 0, cabin: 2, glass: 3 })
-export const partKind = (name) => name === 'outside' ? 'paint' : name === 'cabin' ? 'cabin' : /^pane_[a-z0-9_]+$/.test(name) ? 'glass' : null
+export const partKind = (name) => name === 'outside' || /^lamp_[a-z0-9_]+$/.test(name) ? 'paint' : name === 'cabin' ? 'cabin' : /^pane_[a-z0-9_]+$/.test(name) ? 'glass' : null
 
 /** Every node of a GLB with one primitive each: name, positions, normals, UVs (or null), u32 indices and its material. */
 export function readGlbParts(glbBytes) {
@@ -41,12 +50,12 @@ export function readGlbParts(glbBytes) {
     if (view.byteStride && view.byteStride !== comps * Ctor.BYTES_PER_ELEMENT) throw new Error('interleaved GLB attributes are not supported')
     return new Ctor(Uint8Array.from(bin.subarray(start, start + acc.count * comps * Ctor.BYTES_PER_ELEMENT)).buffer)
   }
-  const image = (info) => {
-    const img = info ? json.images?.[json.textures?.[info.index]?.source] : null
+  const imageBytes = (img) => {
     if (!img || img.bufferView === undefined || img.mimeType !== 'image/png') return null
     const view = json.bufferViews[img.bufferView]
     return Uint8Array.from(bin.subarray(view.byteOffset ?? 0, (view.byteOffset ?? 0) + view.byteLength))
   }
+  const image = (info) => imageBytes(info ? json.images?.[json.textures?.[info.index]?.source] : null)
   return (json.nodes ?? []).filter((nd) => nd.mesh !== undefined).map((nd) => {
     const mesh = json.meshes[nd.mesh]
     if (mesh.primitives.length !== 1) throw new Error(`node ${nd.name}: expected one primitive`)
@@ -65,6 +74,7 @@ export function readGlbParts(glbBytes) {
       indices: Uint32Array.from(read(prim.indices, IndexCtor, 1)),
       basePng: image(pbr.baseColorTexture),
       normalPng: image(mat.normalTexture),
+      maskPng: image(mat.extras?.maskTexture) ?? imageBytes(json.images?.find((im) => im.name === `${nd.name ?? mesh.name}_mask`)),
       baseColor: pbr.baseColorFactor ?? [1, 1, 1, 1],
       roughness: pbr.roughnessFactor ?? 1,
       blend: mat.alphaMode === 'BLEND',
@@ -133,6 +143,7 @@ export function packHusk(parts, manifest, { source = '' } = {}) {
   if (!outside) throw new Error('the GLB has no node named outside')
   const frame = huskFrame(outside, manifest)
   const sections = {}, metas = []
+  const lampSums = { head: [[0, 0, 0, 0], [0, 0, 0, 0]], tail: [[0, 0, 0, 0], [0, 0, 0, 0]] }
   for (const p of parts) {
     const kind = partKind(p.name)
     if (!kind) throw new Error(`node "${p.name}" is not outside, cabin or pane_*`)
@@ -147,9 +158,15 @@ export function packHusk(parts, manifest, { source = '' } = {}) {
     }
     sections[`${p.name}.vertex`] = vertex
     sections[`${p.name}.index`] = p.indices
-    const meta = { name: p.name, kind, vertexCount: n, indexCount: p.indices.length, triangles: p.indices.length / 3, colour: null, normal: null, frame: false, roughness: p.roughness, tint: null }
+    const meta = { name: p.name, kind, vertexCount: n, indexCount: p.indices.length, triangles: p.indices.length / 3, colour: null, normal: null, mask: null, frame: false, roughness: p.roughness, tint: null }
     if (kind === 'glass') meta.tint = p.baseColor
     if (p.basePng) { sections[`${p.name}.colour`] = p.basePng; meta.colour = `${p.name}.colour` }
+    if (p.maskPng && p.uvs && kind !== 'glass') {
+      const mask = readPng(p.maskPng)
+      sections[`${p.name}.mask`] = packMask(mask)
+      meta.mask = `${p.name}.mask`
+      lampSamples(mask, vertex, p.indices, lampSums)
+    }
     if (p.normalPng && p.uvs) {
       // Turning about y keeps handedness, so the frames turn like the normals.
       const f = vertexTangentFrames(p.positions, p.normals, p.uvs, p.indices)
@@ -166,8 +183,63 @@ export function packHusk(parts, manifest, { source = '' } = {}) {
     frame: 'fine cells (2.5 cm); x forward, y up, z right; origin: outside box middle on the lowest tyre bottom',
     lengthMm: frame.lengthMm, mmPerUnit: frame.mmPerUnit, groundMm: frame.groundMm, turned: frame.sx < 0,
     parts: metas, wheels: huskWheels(manifest, frame),
+    lamps: lampCentres(lampSums),
   }
   return writeContainer(HUSK_MAGIC, header, sections)
+}
+
+/** A mask map as the pack keeps it: RGBA PNG, A inverted (see the head of this file). */
+export function packMask({ width, height, data }) {
+  const raw = Buffer.alloc((width * 4 + 1) * height)
+  for (let y = 0; y < height; y++) {
+    const row = y * (width * 4 + 1)
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4, o = row + 1 + x * 4
+      raw[o] = data[i]; raw[o + 1] = data[i + 1]; raw[o + 2] = data[i + 2]; raw[o + 3] = 255 - data[i + 3]
+    }
+  }
+  const crcTable = new Int32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c })
+  const chunk = (type, body) => {
+    const out = Buffer.alloc(12 + body.length)
+    out.writeUInt32BE(body.length, 0); out.write(type, 4, 'latin1'); body.copy(out, 8)
+    let c = -1
+    for (let i = 4; i < 8 + body.length; i++) c = crcTable[(c ^ out[i]) & 255] ^ (c >>> 8)
+    out.writeInt32BE(c ^ -1, 8 + body.length)
+    return out
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = 6
+  return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]))
+}
+
+/** Adds each triangle whose middle the mask calls head lamp (G) or tail lamp (B) to its side's sum, by its area. */
+function lampSamples({ width, height, data }, vertex, indices, sums) {
+  const F = PACK_VERTEX_FLOATS
+  for (let t = 0; t < indices.length; t += 3) {
+    const a = indices[t] * F, b = indices[t + 1] * F, c = indices[t + 2] * F
+    const u = (vertex[a + 6] + vertex[b + 6] + vertex[c + 6]) / 3, v = (vertex[a + 7] + vertex[b + 7] + vertex[c + 7]) / 3
+    const px = Math.min(width - 1, Math.max(0, Math.floor((u - Math.floor(u)) * width)))
+    const py = Math.min(height - 1, Math.max(0, Math.floor((v - Math.floor(v)) * height)))
+    const i = (py * width + px) * 4
+    const head = data[i + 1] > 127, tail = data[i + 2] > 127
+    if (!head && !tail) continue
+    const e1 = [vertex[b] - vertex[a], vertex[b + 1] - vertex[a + 1], vertex[b + 2] - vertex[a + 2]]
+    const e2 = [vertex[c] - vertex[a], vertex[c + 1] - vertex[a + 1], vertex[c + 2] - vertex[a + 2]]
+    const area = 0.5 * Math.hypot(e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0])
+    const mid = [(vertex[a] + vertex[b] + vertex[c]) / 3, (vertex[a + 1] + vertex[b + 1] + vertex[c + 1]) / 3, (vertex[a + 2] + vertex[b + 2] + vertex[c + 2]) / 3]
+    for (const [on, sum] of [[head, sums.head], [tail, sums.tail]]) {
+      if (!on) continue
+      const s = sum[mid[2] < 0 ? 0 : 1]
+      s[0] += mid[0] * area; s[1] += mid[1] * area; s[2] += mid[2] * area; s[3] += area
+    }
+  }
+}
+
+/** Each side's area-weighted lamp centre (fine cells; left -z first, then right), or null where the mask has none. */
+function lampCentres(sums) {
+  const centre = (s) => s[3] > 0 ? s.slice(0, 3).map((v) => Math.round((v / s[3]) * 100) / 100) : null
+  const pair = (two) => { const c = two.map(centre); return c.every((x) => x === null) ? null : c }
+  return { head: pair(sums.head), tail: pair(sums.tail) }
 }
 
 export function decodeHuskPack(buf) {
@@ -180,6 +252,7 @@ export function decodeHuskPack(buf) {
     frameData: m.frame ? copy(`${m.name}.frame`, Float32Array) : null,
     colourBytes: m.colour ? section(m.colour) : null,
     normalBytes: m.normal ? section(m.normal) : null,
+    maskBytes: m.mask ? section(m.mask) : null,
   }))
   return { header, parts }
 }
@@ -205,5 +278,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const out = buildHuskPack({ glbPath, manifestPath, outPath })
   const { header } = decodeHuskPack(readFileSync(outPath).buffer)
   console.log(`${out.path}: ${out.bytes} bytes in ${Math.round(performance.now() - t0)} ms`)
-  for (const p of header.parts) console.log(`  ${p.name.padEnd(22)} ${p.kind.padEnd(6)} ${String(p.triangles).padStart(6)} tris${p.colour ? ' colour' : ''}${p.normal ? ' normal' : ''}`)
+  for (const p of header.parts) console.log(`  ${p.name.padEnd(22)} ${p.kind.padEnd(6)} ${String(p.triangles).padStart(6)} tris${p.colour ? ' colour' : ''}${p.normal ? ' normal' : ''}${p.mask ? ' mask' : ''}`)
+  if (header.lamps.head || header.lamps.tail) console.log(`  lamps (fine cells, left then right): head ${JSON.stringify(header.lamps.head)} tail ${JSON.stringify(header.lamps.tail)}`)
 }

@@ -119,6 +119,7 @@ export interface LocalLightSink {
     head: number, brake: number, rev: number, hazard: number, boost: number,
     player: boolean,
     lampMask?: readonly [number, number, number, number],
+    lampAt?: VehicleLampAt | null,
   ): void
   /** Emits nearby San Francisco street lamps `[x, y, z, ...]` extracted from `.bay` `SFST` trailers. */
   addStreetLamps(lamps: readonly number[], count?: number): void
@@ -166,6 +167,36 @@ export interface LocalLights extends LocalLightSink {
 }
 
 /** WGSL uniform struct definitions shared by march.ts, pieces.ts, people.ts, and wheels.ts. */
+/**
+ * Where a car's lamps are, when its model knows (a mesh car's mask map, #961): world cells from the bottom middle of
+ * its box, `head` forward, up and out to either side, `tail` back, up and out. Without it the beams start where the
+ * box says (about 0.44 of the height, two cells behind the nose).
+ */
+export interface VehicleLampAt {
+  readonly head: readonly [number, number, number] | null
+  readonly tail: readonly [number, number, number] | null
+}
+
+/**
+ * What a lit vehicle lamp's lens shows (#26), HDR: one rule for the voxel cars (pieces.ts `vehicleLamp`) and the
+ * mesh cars (#961, oracle-glb.ts `litShade` through the mask map). `head` 0..2 (1 low beam, above 1 high), `brake`
+ * 0..1.5: the tail lamp glows with the head lamps and blazes past bloom's threshold when braking.
+ */
+export const VEHICLE_LAMP_GLOW_WGSL = /* wgsl */ `
+fn headLampGlow(head: f32) -> vec3f {
+  if (head <= 0.01) { return vec3f(0.0); }
+  let hi = clamp(head - 1.0, 0.0, 1.0);
+  let tint = mix(vec3f(0.96, 0.97, 1.02), vec3f(1.0, 0.99, 0.96), hi);
+  return tint * (min(head, 1.0) * 2.65 + hi * 4.5);
+}
+fn tailLampGlow(head: f32, brake: f32) -> vec3f {
+  let redPower = max(min(head, 1.0) * 2.5, brake * 10.5);
+  if (redPower <= 0.01) { return vec3f(0.0); }
+  let hot = clamp(brake, 0.0, 1.0);
+  return vec3f(1.0, 0.004 + hot * 0.003, 0.001 + hot * 0.001) * redPower;
+}
+`
+
 export const LOCAL_LIGHTS_STRUCT = /* wgsl */ `
 struct LocalLight {
   // xyz: anchor-relative position (cells); w: 1 / (range * range)
@@ -749,6 +780,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       head, brake, rev, hazard, boost,
       player,
       lampMask,
+      lampAt,
     ) {
       const vx = bx - frameEyeX, vy = by - frameEyeY, vz = bz - frameEyeZ
       const dist = Math.hypot(vx, vy, vz)
@@ -790,7 +822,8 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const d0x = fx - ux * pitchDown, d0y = fy - uy * pitchDown, d0z = fz - uz * pitchDown
         const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
         const dx = d0x * inv0, dy = d0y * inv0, dz = d0z * inv0
-        const fwdOff = Math.max(0, halfLen - 2.0)
+        const headAt = lampAt?.head
+        const fwdOff = headAt ? headAt[0] : Math.max(0, halfLen - 2.0)
         const useTwin = frameQuality === 'high' && (player || dist < frameTier.twinReach)
         const power = (low * 6.4 + hi * 4.2) * (useTwin ? 0.76 : 1.0)
         const cr = 1.0 * power
@@ -799,10 +832,11 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const cosOuter = useTwin ? 0.77 : hi > 0.2 ? 0.34 : 0.42
         const cosInner = useTwin ? 0.96 : hi > 0.2 ? 0.88 : 0.84
         const spec = hi > 0.2 ? 1.45 : 1.15
-        const basePx = bx + fx * fwdOff + ux * lampY
-        const basePy = by + fy * fwdOff + uy * lampY
-        const basePz = bz + fz * fwdOff + uz * lampY
-        const latOff = Math.max(3.5, halfWide * 0.68)
+        const headY = headAt ? headAt[1] : lampY
+        const basePx = bx + fx * fwdOff + ux * headY
+        const basePy = by + fy * fwdOff + uy * headY
+        const basePz = bz + fz * fwdOff + uz * headY
+        const latOff = headAt ? headAt[2] : Math.max(3.5, halfWide * 0.68)
 
         if (useTwin) {
           const sc = baseScore * (1.35 + hi * 0.35)
@@ -847,14 +881,16 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const brakeDayScale = 0.15 + 0.85 * nightFade
         const power = Math.max(tail * 1.15, stop * 2.85 * brakeDayScale) * tailMask
         if (power > 0.12) {
-          const backOff = halfLen + 1.2
+          const tailAt = lampAt?.tail
+          const backOff = tailAt ? tailAt[0] + 1.2 : halfLen + 1.2
+          const tailUp = tailAt ? tailAt[1] : tailY
           const d0x = -fx - ux * 0.30, d0y = -fy - uy * 0.30, d0z = -fz - uz * 0.30
           const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
           const brakeRange = braking ? Math.round(32 + 24 * nightFade) : 54
           const brakeHalf = braking ? Math.round(8 + 6 * nightFade) : 14
           pushEmit(
             tailUniform, tailCluster,
-            bx - fx * backOff + ux * tailY, by - fy * backOff + uy * tailY, bz - fz * backOff + uz * tailY,
+            bx - fx * backOff + ux * tailUp, by - fy * backOff + uy * tailUp, bz - fz * backOff + uz * tailUp,
             d0x * inv0, d0y * inv0, d0z * inv0,
             1.0 * power, (braking ? 0.042 : 0.032) * power, 0.012 * power,
             brakeRange, brakeHalf, 0.44, 0.82,

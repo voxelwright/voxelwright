@@ -27,11 +27,15 @@ interface PartMeta {
   triangles: number
   colour: string | null
   normal: string | null
+  /** Its mask map (sf/husk-pack.mjs, #961): R glass, G head lamp, B tail lamp, A reflector stored inverted. */
+  mask?: string | null
   frame: boolean
   tint: number[] | null
 }
 interface WheelMeta { name: string; axle: 'front' | 'rear'; centre: [number, number, number]; radius: number; width: number }
-export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number }
+/** Each side's head and tail lamp centre (fine cells, left then right), from the mask map; null without one. */
+export interface HuskLamps { head: ([number, number, number] | null)[] | null; tail: ([number, number, number] | null)[] | null }
+export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; lamps?: HuskLamps }
 
 /**
  * The world's light on the mesh car (#948), group 1: the march's globals and sun maps for the world's shadow on each
@@ -64,6 +68,12 @@ fn litAmbient(n: vec3f, v: vec3f, direct: f32, l: vec3f, fallback: vec3f) -> vec
 fn litLocal(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, coat: f32) -> vec3f {
   if (localLights.info.x == 0u) { return vec3f(0.0); }
   return evalLocalLights(p, n, rd, albedo, rough, coat, 0.0);
+}
+// The part's mask map (#961, sf/husk-pack.mjs), alpha stored inverted; a part without one binds a texel of nothing.
+@group(0) @binding(6) var maskTex: texture_2d<f32>;
+fn litMask(uv: vec2f) -> vec4f {
+  let m = textureSample(maskTex, albedoSampler, uv);
+  return vec4f(m.rgb, 1.0 - m.a);
 }
 `
 
@@ -117,7 +127,7 @@ export function huskDrawPlan(header: HuskHeader) {
     return r
   })
   // One draw per texture set: the opaque parts each have their own; panes sharing a tint are one draw.
-  const draws: { key: string; glass: boolean; firstIndex: number; indexCount: number; parts: string[]; colour: string | null; normal: string | null; tint: number[] | null }[] = []
+  const draws: { key: string; glass: boolean; firstIndex: number; indexCount: number; parts: string[]; colour: string | null; normal: string | null; mask: string | null; tint: number[] | null }[] = []
   for (const r of ranges) {
     const glass = r.part.kind === 'glass'
     const key = glass ? `glass:${JSON.stringify(r.part.tint)}` : `part:${r.part.name}`
@@ -125,7 +135,7 @@ export function huskDrawPlan(header: HuskHeader) {
     if (last && last.key === key && last.firstIndex + last.indexCount === r.firstIndex) {
       last.indexCount += r.part.indexCount; last.parts.push(r.part.name)
     } else {
-      draws.push({ key, glass, firstIndex: r.firstIndex, indexCount: r.part.indexCount, parts: [r.part.name], colour: r.part.colour, normal: r.part.normal, tint: r.part.tint })
+      draws.push({ key, glass, firstIndex: r.firstIndex, indexCount: r.part.indexCount, parts: [r.part.name], colour: r.part.colour, normal: r.part.normal, mask: r.part.mask ?? null, tint: r.part.tint })
     }
   }
   return { order, ranges, draws, vertices, indices }
@@ -162,7 +172,7 @@ export interface HuskView extends SourceDisplayPass {
 }
 
 /** A drawn pack's GPU side: its buffers, textures and one draw per texture set, with a bind group per slot. */
-export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; colour: GPUTextureView; normal: GPUTextureView; groups: [GPUBindGroup | null, GPUBindGroup | null] }
+export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; colour: GPUTextureView; normal: GPUTextureView; mask: GPUTextureView; groups: [GPUBindGroup | null, GPUBindGroup | null] }
 export interface HuskLoaded { vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; header: HuskHeader }
 
 /** What a pack's views share: the lit shader, its layout, its pipelines by target, and the pack loader. */
@@ -177,6 +187,7 @@ export function createHuskGpu(device: GPUDevice) {
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
     ],
   })
   const worldLayout = device.createBindGroupLayout({
@@ -234,6 +245,10 @@ export function createHuskGpu(device: GPUDevice) {
   const flat = device.createTexture({ label: 'husk-flat-normal', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: flat }, new Uint8Array([128, 128, 255, 255]), { bytesPerRow: 4 }, [1, 1])
   const flatView = flat.createView()
+  // No mask: nothing is glass or lamp (alpha is stored inverted, so 255 is no reflector).
+  const noMask = device.createTexture({ label: 'husk-no-mask', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+  device.queue.writeTexture({ texture: noMask }, new Uint8Array([0, 0, 0, 255]), { bytesPerRow: 4 }, [1, 1])
+  const noMaskView = noMask.createView()
   const mipped = async (bytes: Uint8Array, label: string, fmt: GPUTextureFormat) => {
     const full = await createImageBitmap(new Blob([bytes.slice()], { type: 'image/png' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
     const mips = Math.floor(Math.log2(Math.max(full.width, full.height))) + 1
@@ -291,7 +306,9 @@ export function createHuskGpu(device: GPUDevice) {
       textures.push(colourTex)
       let normal = flatView
       if (d.normal) { const t = await mipped(section(d.normal), `husk-normal-${d.parts[0]}`, 'rgba8unorm'); textures.push(t); normal = t.createView() }
-      draws.push({ glass: d.glass, firstIndex: d.firstIndex, indexCount: d.indexCount, colour: colourTex.createView(), normal, groups: [null, null] })
+      let mask = noMaskView
+      if (d.mask) { const t = await mipped(section(d.mask), `husk-mask-${d.parts[0]}`, 'rgba8unorm'); textures.push(t); mask = t.createView() }
+      draws.push({ glass: d.glass, firstIndex: d.firstIndex, indexCount: d.indexCount, colour: colourTex.createView(), normal, mask, groups: [null, null] })
     }
     await device.queue.onSubmittedWorkDone()
     const error = await device.popErrorScope()
@@ -356,6 +373,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
       d.groups[si] ??= device.createBindGroup({ layout: bindLayout, entries: [
         { binding: 0, resource: { buffer: slot.uniform } }, { binding: 1, resource: d.colour }, { binding: 2, resource: sampler },
         { binding: 3, resource: { buffer: input.tubeLights } }, { binding: 4, resource: { buffer: input.knobs } }, { binding: 5, resource: d.normal },
+        { binding: 6, resource: d.mask },
       ] })
     }
     const v = input.view
