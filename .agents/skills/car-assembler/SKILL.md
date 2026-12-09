@@ -48,13 +48,25 @@ uses `blender` on the PATH, or `--blender` or `VW_BLENDER`. Blender runs its own
 
 ## Measured node times
 
-knz-omarchy, December 8, 2026, first run from the checkout, with the sheet nodes:
+knz-omarchy, December 8, 2026, second forced run from the checkout, while other agents' jobs held the load average at
+6 to 10. Times are in seconds:
 
-<!-- times -->
+| classify | wells | wellfix | skinfix | split | reduce | openings | glass | wheels | pack | paintcolour | paint |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 14.3 | 3.9 | 1.2 | 11.0 | 4.0 | 117.5 | 148.0 | 15.2 | 2.5 | 0.7 | 4.0 | 4.2 |
+
+| paintcheck | reflection | crease | gateclasses | gate | render | manifest | wheelgate | sheetglass | glassgate | photogate |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.0 | 5.1 | 0.6 | 0.1 | 58.3 | 74.2 | 0.0 | 2.2 | 28.2 | 5.0 | 0.3 |
+
+The total is 472 s without the optional sheet node and 501 s with it. The first run, under heavier load (another
+assembler run on the same machine), took 509 s and 540 s. No node takes 5 minutes. To keep each command under 5
+minutes, run it in four groups: `--to reduce`, `--from openings --to pack`, `--from paintcolour --to render` and
+`--from manifest`.
 
 The scratch run before it took 145 s (classify to reduce), 160 s (openings to pack), 17 s (paint), 127 s (gate,
 render, manifest, wheel gate) and 9 s (glass gates, with the sheet mask cached). `openings`, `reduce`, `render` and
-`gate` are about 85% of the total.
+`gate` take about 85% of the total.
 
 ## Traps
 
