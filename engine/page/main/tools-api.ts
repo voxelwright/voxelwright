@@ -15,6 +15,7 @@ import type { ball as ballFn, Edit, fineRows as fineRowsFn, stream as streamFn }
 import { isEnvProbeSize, type EnvProbeSize } from '../env-probe.ts'
 import type { Far } from '../far.ts'
 import type { PacingFeature } from '../features/pacing.ts'
+import type { FrameCost } from '../gpu-frame-cost.ts'
 import type { restedRows as restedRowsFn, rowsOf as rowsOfFn, thing as thingFn } from '../fine.ts'
 import { useFineCore } from '../fine-core.ts'
 import type { Fog } from '../fog.ts'
@@ -60,6 +61,7 @@ import { wasmView } from '../wasm.ts'
 import type { Flowing } from '../water.ts'
 import type { Wheels } from '../wheels.ts'
 import type { World } from '../world.ts'
+import { governorBudgetMs } from './frame-loop.ts'
 import type { EngineGraphicsApi } from './graphics-settings.ts'
 import { M, type Core, type PlayHooks } from './types.ts'
 
@@ -145,6 +147,10 @@ export interface ToolsApiDeps {
   readonly setPaused: (on: boolean) => void
   readonly isMenuPaused: () => boolean
   readonly getGpuMs: () => number
+  /** The frame's whole GPU cost (gpu-frame-cost.ts), where passes are stamped. */
+  readonly getFrameCost: () => FrameCost | null
+  readonly getDrawnFrames: () => number
+  readonly getDrawnAt: () => number
   readonly getWindowMs: () => number
   readonly getCpuMs: () => number
   readonly getFrameMs: () => number
@@ -310,7 +316,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     off, overlayPasses, spent, laps, pacing, engineGraphics,
     getScale, setScale, getFlags, setFlags, getHour, setHour, getFov, getDriveFov,
     getLampPhaseOverride, setLampPhaseOverride, applyHeroSurfaceMask, getPaused, setPaused, isMenuPaused,
-    getGpuMs, getWindowMs, getCpuMs, getFrameMs,
+    getGpuMs, getFrameCost, getDrawnFrames, getDrawnAt, getWindowMs, getCpuMs, getFrameMs,
     getTaaEnabled, getTaaSharpness, getTaaPass, getTaaMs,
     getUpscaleMode, setUpscaleMode, setUpscaleSharpness, currentUpscalePreset, setUpscalePreset, resetTaa,
     getGtaoMs, getClusterLightsEnabled, setClusterLightsEnabled, ensureClusterLights, getLastClusterActive, getClusterLightsMs,
@@ -781,7 +787,20 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       get scale() { return getScale() },
       set scale(v: number) { setScale(v); pacing.governor.pin(v) },
       /** The dynamic resolution governor (res-governor.ts): role, scale, shed quality steps, its cost model. */
-      get governor() { const g = pacing.governor; return { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, lateShare: g.lateShare, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range } },
+      get governor() {
+        const g = pacing.governor, cost = getFrameCost()
+        return {
+          role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, whole: g.whole, paceMs: g.paceMs, given: g.given, grow: g.grow, changes: g.changes, lateShare: g.lateShare, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range,
+          /** The frame's whole GPU cost against the frame the mode aims at (gpu-frame-cost.ts), null where passes are not stamped. */
+          cost: cost ? cost.state(governorBudgetMs(pacing)) : null,
+          /** The last frames, each `[gap, thread's work, wait to present, the passes' GPU time added up]` ms: built only when read (a check keeps it at the run's end). */
+          get costTrace() { return cost ? cost.trace() : null },
+        }
+      },
+      /** Frames drawn since the page began: a refresh the pacer let go by is not one. */
+      get frames() { return getDrawnFrames() },
+      /** The display's time of the last frame drawn, ms: a check reads frame gaps from it. */
+      get frameAt() { return getDrawnAt() },
       graphics: engineGraphics,
       get flags() { return getFlags() },
       set flags(v: number) { setFlags(v) },
