@@ -3289,22 +3289,22 @@ fn style_c_loud(hue: u8) -> bool {
 }
 
 /// Style C's roofs: a deck colour and the lighter cap its roofline trim takes (`style_c_cap`), one pair per building.
-/// Seven of the twelve are mid greys and five are warm (sand, tan, two terracottas, brown), about the mix the roofs and
-/// copings in day plates C-00 and DR-02 show. A flat top under a high sun displays about half again over its palette
-/// value, so these are the dusty and deep tones; none of them draws near white.
+/// Seven of the twelve are mid greys and five are warm (sand, tan, terracotta, brown, red-brown), about the mix the
+/// roofs and copings in day plates C-00 and DR-02 show. A flat top under a high sun displays about half again over its
+/// palette value, so these are the dusty tones; the deep ones drew tomato red beside the plates' soft terracotta.
 const STYLE_C_ROOFS: [(u8, u8); 12] = [
     (grey(8), grey(7)),
     (grey(9), grey(7)),
     (grey(10), grey(8)),
     (colour(3, 8), colour(3, 8)), // sand
     (grey(9), grey(7)),
-    (colour(1, 5), colour(1, 8)), // terracotta
+    (colour(1, 8), colour(1, 8)), // terracotta
     (grey(10), grey(8)),
     (colour(2, 8), colour(2, 8)), // tan
     (grey(8), grey(7)),
     (colour(2, 9), colour(2, 8)), // brown
     (grey(9), grey(7)),
-    (colour(1, 8), colour(2, 8)), // faded terracotta
+    (colour(1, 9), colour(1, 8)), // red-brown
 ];
 
 /// The pair of `STYLE_C_ROOFS` a building's key draws.
