@@ -490,7 +490,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let giSunPending = false
   let podiumPicturePending: 'hero' | 'pieces' | null = null
   let streetMeshCars: readonly StreetMeshCar[] = EMPTY_STREET_MESH_CARS
-  const huskCarsScratch: HuskCarPose[] = []
+  let streetLifeForHusk: Street | null = null
+  const collectHuskCars = (id: string, out: HuskCarPose[]) => streetLifeForHusk!.huskCars(id, out)
   let probeSrgbCanvas: OffscreenCanvas | null = null
   let coldShadeSeen = 0
   let lastColdShadeDrawAt = 0
@@ -869,9 +870,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           }
           // Posed now, so the wheels stepped below and the meshes drawn this frame agree.
           streetMeshCars = streetLife ? streetLife.meshCars(v) : EMPTY_STREET_MESH_CARS
-          // A generated car drawn as its mesh (#961, `?huskCar=`): after meshCars, which shows every voxel look again.
+          // Generated cars drawn as their HSK1 meshes (#961, `?huskCar=` / `?huskCars=`): after meshCars, which shows every voxel look again.
           const husk = huskStreet()
-          if (husk && streetLife) husk.collect(streetLife.huskCars(husk.name, huskCarsScratch), v, to.size[0], to.size[1])
+          if (husk && streetLife) {
+            streetLifeForHusk = streetLife
+            try { husk.collectAll(collectHuskCars, v, to.size[0], to.size[1]) } finally { streetLifeForHusk = null }
+          }
         }
         lap('street')
       } else {
