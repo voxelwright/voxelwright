@@ -378,13 +378,15 @@ try {
     stalls: got.gaps.filter((g) => g > 150).length,
     stalls50: got.gaps.filter((g) => g > 50).length,
   }
-  // The session is judged against the rate its mode aims at (`device.targetFps`, read before the run), whatever frame
-  // the governor fitted the picture to; how even its frames were (`pace`) is judged whatever rate they came at.
-  const pace = paceOf(got, device.targetFps ?? 60)
-  const verdict = judgePlay({ summary, targetFps: device.targetFps ?? 60, samples: got.samples, stalls: got.stalls, pace })
+  // The session is judged against the rate its mode aims at (`device.targetFps`, read before the run), except where
+  // the page itself committed to a locked 30 at `min` once no lower tier remained (`resolution.target === 30`, #941);
+  // how even its frames were (`pace`) is judged whatever rate they came at.
+  const judgedTargetFps = got.tiered?.preset === 'min' && got.resolution?.target === 30 ? 30 : (device.targetFps ?? 60)
+  const pace = paceOf(got, judgedTargetFps)
+  const verdict = judgePlay({ summary, targetFps: judgedTargetFps, samples: got.samples, stalls: got.stalls, pace })
   // The mesh car's load (#961, `?huskCar=<name>&huskHold=1`): every car of the model a mesh once loaded, and no frame of
   // the load longer than the run's own slow frames by more than a few ms.
-  const huskLoad = got.husk ? judgeHuskLoad({ gaps: got.gaps, gapAt: got.gapAt, calls: got.slowCalls, budgetMs: 1000 / (device.targetFps ?? 60), ...got.husk }) : null
+  const huskLoad = got.husk ? judgeHuskLoad({ gaps: got.gaps, gapAt: got.gapAt, calls: got.slowCalls, budgetMs: 1000 / judgedTargetFps, ...got.husk }) : null
   if (huskLoad) console.log(`\n${sayHuskLoad(huskLoad)}`)
   const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}, ${stand ? 'standing' : 'night chase'}`
   console.log(`\n${sayVerdict(verdict, label)}`)
@@ -398,7 +400,7 @@ try {
   // `createAutoSettler`, #941): which tier the window ended on, and how long the last one has looked exhausted.
   const tiered = got.tiered, st = tiered?.settler
   const opened = tiered?.atOpen
-  if (tiered) console.log(`  the tier: ${device.preset} at boot, ${opened?.preset ?? '?'} when the window opened, ${tiered.preset} at its end${st ? `; lowered ${st.downshifts - (opened?.downshifts ?? 0)} times in the window (${st.downshifts} in the session) by the settler${st.chosen ? ` (the player's choice, ${st.chosen}, still kept)` : ''}, ${Math.round(st.activeMs / 100) / 10} s of play counted (${Math.round(st.exhaustedMs / 100) / 10} s looking exhausted, ${Math.round(st.cpuBoundMs / 100) / 10} s called the thread's), ${Math.round(st.floorMs / 100) / 10} s exhausted since the last step` : ''}`)
+  if (tiered) console.log(`  the tier: ${device.preset} at boot, ${opened?.preset ?? '?'} when the window opened, ${tiered.preset} at its end${st ? `; lowered ${st.downshifts - (opened?.downshifts ?? 0)} times in the window (${st.downshifts} in the session) by the settler${st.chosen ? ` (the player's choice, ${st.chosen}, still kept)` : ''}${st.loweredRate ? `, locked to ${st.loweredRate} fps for the session` : ''}, ${Math.round(st.activeMs / 100) / 10} s of play counted (${Math.round(st.exhaustedMs / 100) / 10} s looking exhausted, ${Math.round(st.cpuBoundMs / 100) / 10} s called the thread's), ${Math.round(st.floorMs / 100) / 10} s exhausted since the last step` : ''}`)
   // Each lap over the run's frames: the usual frame, the slow one in twenty, and the worst.
   const lapRows = LAPS.map((name, i) => {
     const xs = []
@@ -409,7 +411,7 @@ try {
   })
   console.log(`  the thread's laps, usual / slow one in twenty / worst (ms): ${lapRows.filter((x) => x.worst >= 1).map((x) => `${x.name} ${x.p50}/${x.p95}/${x.worst}`).join(' · ')}`)
   // The browser's calls that held the thread: any that took a quarter of a frame in one call, or a millisecond a frame in all.
-  const frameMs = 1000 / (device.targetFps ?? 60)
+  const frameMs = 1000 / judgedTargetFps
   const calls = Object.entries(got.calls ?? {}).map(([name, c]) => ({ name, n: c.n, ms: r1(c.ms), worst: r1(c.worst), aFrame: r1(c.ms / Math.max(1, got.gaps.length)), what: c.what, from: c.from })).filter((c) => c.n > 0).sort((a, b) => b.worst - a.worst)
   const callsMade = calls.reduce((n, c) => n + c.n, 0)
   const held = calls.filter((c) => c.worst >= frameMs / 4 || c.aFrame >= 1)
@@ -438,7 +440,7 @@ try {
   if (census) console.log(sayCensus(census))
   let attribution = null
   if (traced) {
-    const budgetMs = 1000 / (device.targetFps ?? 60)
+    const budgetMs = 1000 / judgedTargetFps
     attribution = attribute({ profile: traced.profile, marks: traced.marks, ticks: got.ticks, budgetMs })
     console.log(`\n${sayTrace(attribution, { budgetMs })}`)
     mkdirSync(traceDir, { recursive: true })
@@ -513,7 +515,7 @@ try {
   // Half a frame: the verdict's smallest fault is a slow frame of two frame times, so a frame that was on time needs a
   // whole extra frame time to become one; half of that leaves a margin of two. (A quarter voided honest runs on a busy
   // GPU-bound page, where the driver's 1.4 s road refresh took 5 to 7 ms.)
-  const DRIVER_TICK_MS = Math.round((1000 / (device.targetFps ?? 60) / 2) * 10) / 10
+  const DRIVER_TICK_MS = Math.round((1000 / judgedTargetFps / 2) * 10) / 10
   if (shotsDir) {
     console.error(`\nVOID: pictures were taken during the run (--shots): reading them back held the page, so the timings prove nothing either way. Run it again without --shots for a verdict.`)
     code = 2

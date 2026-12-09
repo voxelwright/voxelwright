@@ -234,6 +234,7 @@ async function main() {
   // The tracker counts; it does not queue. Queuing post-boot compiles one at a time (`setPostBootQueue`) held back the
   // spells' own pipelines: effects-clock found no rewind after `engine.spells` (#946). Kept on feature/942-async-pipelines.
   march.detail = Number(query.get('detail') ?? (shell.bootFeatures.fastShade ? QUALITY_SPECS.min.marchDetail : BUDGET.marchDetail))
+  if (!query.has('fardetail')) farModel.detail = shell.bootFeatures.fastShade ? QUALITY_SPECS.min.farDetail : shell.bootSpec.farDetail
   march.maps = podiumActive ? false : query.get('maps') !== '0'
 
   const pacing = features.start('pacing', {
@@ -276,7 +277,7 @@ async function main() {
 
   // 5. Dynamic resolution governor, quality tiers, upscaler controls & viewport tracking.
   graphics = createGraphicsSettings({
-    query, canvas, laid, gpu, device, march, over, pacing, off, phone, budgetTier, hasCompute, stageWorkbench,
+    query, canvas, laid, gpu, device, march, farModel, over, pacing, off, phone, budgetTier, hasCompute, stageWorkbench,
     podiumHost: !!podiumHost, eagerAll: shell.eagerAll, adapterHints: shell.adapterHints,
     bootAuto: shell.bootAuto, bootDisplay: shell.bootDisplay, bootTier: shell.bootTier, bootFeatures: shell.bootFeatures,
     initialAutoTier: shell.autoTier, hasExplicitTier: shell.hasExplicitTier, hasSavedTier: shell.hasSavedTier,

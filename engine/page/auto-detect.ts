@@ -510,6 +510,25 @@ export function lowerQualityTier(tier: AutoQualityTier): AutoQualityTier | null 
   return i > 0 ? TIER_ORDER[i - 1] : null
 }
 
+/**
+ * True when even `'min'` cannot fit inside 60 fps Performance headroom on this display (e.g. integrated UHD 770 on an
+ * ultrawide window, #941), so auto-detect boots directly into a locked 30 fps floor instead of juddering at 60.
+ * Faster GPUs whose auto-detected tier happens to be `'min'` (e.g. AMD Z1 Extreme on ultrawide) stay at 60 fps.
+ */
+export function shouldDefaultTo30Fps(
+  rates: GpuRates,
+  display: DisplayHints,
+  memoryTier: MemoryTier,
+  tier: AutoQualityTier,
+  hints: Pick<AdapterHints, 'isFallbackAdapter' | 'hasCompute'> = {},
+): boolean {
+  if (tier !== 'min' || display.xr) return false
+  if (hints.isFallbackAdapter || hints.hasCompute === false) return true
+  const minCost = predictTierFrameMs(rates, display, 'min', memoryTier)
+  const perfTargetMs = targetFrameMs('med', display)
+  return minCost.predictedMs > perfTargetMs * TARGET_HEADROOM_SHARE
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Closed-loop runtime settler (session-only GPU-bound downshift fed from `res-governor.ts`)
 
@@ -571,10 +590,14 @@ export interface AutoSettlerSample {
   readonly given?: boolean
   /** The governor reads the frame's whole GPU cost (res-governor.ts `whole`), not late intervals alone. */
   readonly whole?: boolean
+  /** True when the session can fall back to a locked 30 fps floor once `'min'` is exhausted (non-XR, aiming above 30 fps, #941). */
+  readonly canLock30?: boolean
 }
 
 export interface AutoSettler {
   readonly downshifts: number
+  /** True once `'min'` was exhausted and the settler committed to a session-only locked 30 fps fallback (#941). */
+  readonly locked30: boolean
   /** Eligible play counted (ms), and how long the tier has looked exhausted (ms): what a check reads to say why it did or did not step down. */
   readonly activeMs: number
   readonly floorMs: number
@@ -600,18 +623,25 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
   let floorMs = 0
   let cooldownMs = 0
   let downshifts = 0
+  let locked30 = false
+  let lastCanLock30 = false
   let cpuBoundMs = 0, exhaustedMs = 0
   let lastTier: AutoQualityTier | null = null
 
   return {
     get downshifts() { return downshifts },
+    get locked30() { return locked30 },
     get activeMs() { return activeMs },
     get floorMs() { return floorMs },
     get cpuBoundMs() { return cpuBoundMs },
     get exhaustedMs() { return exhaustedMs },
     update(s: AutoSettlerSample): AutoQualityTier | null {
       // Another tier (the settler's own step, or one the player chose) starts its dwell from nothing.
-      if (s.tier !== lastTier) { lastTier = s.tier; lowScaleMs = 0; floorMs = 0 }
+      if (s.tier !== lastTier) { lastTier = s.tier; lowScaleMs = 0; floorMs = 0; if (s.tier !== 'min') locked30 = false }
+      // If the player returns to >30 fps while staying on `min`, re-arm the locked-30 fallback (#941).
+      const wantCanLock30 = !!s.canLock30
+      if (wantCanLock30 && !lastCanLock30 && locked30) { locked30 = false; floorMs = 0 }
+      lastCanLock30 = wantCanLock30
       // Not play (a menu, the map, a cold pipeline): the time is not counted. Where the GPU's whole cost is read, what
       // was counted is kept (it was cleared, so a chase with a cold draw every few seconds never added up to a dwell,
       // #941); on late intervals alone (a phone) it is cleared, as the late frames around such a frame are not trusted.
@@ -619,13 +649,15 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
         if (!s.whole) { lowScaleMs = 0; floorMs = 0 }
         return null
       }
-      if (!s.driving || downshifts >= c.maxDownshifts) {
+      if (!s.driving) {
         lowScaleMs = 0
         floorMs = 0
         return null
       }
       const next = lowerQualityTier(s.tier)
-      if (!next) {
+      const canDropTier = next !== null && downshifts < c.maxDownshifts
+      const canFallback30 = next === null && !!s.canLock30 && !locked30
+      if (!canDropTier && !canFallback30) {
         lowScaleMs = 0
         floorMs = 0
         return null
@@ -657,8 +689,8 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
       }
 
       // Condition A: Governor is holding frame rate only by crushing scale into muddy < 0.50 limbo
-      // (only triggers when `floor < lowScaleThreshold`, e.g. `#841`'s `0.35` TSR Performance floor).
-      const inLowLimbo = s.floor < c.lowScaleThreshold - 0.01 && s.scale < c.lowScaleThreshold - 0.005
+      // (only triggers when dropping a tier and `floor < lowScaleThreshold`, e.g. `#841`'s `0.35` TSR Performance floor).
+      const inLowLimbo = canDropTier && s.floor < c.lowScaleThreshold - 0.01 && s.scale < c.lowScaleThreshold - 0.005
       if (inLowLimbo) lowScaleMs += dt
       else lowScaleMs = Math.max(0, lowScaleMs - dt * 2)
 
@@ -670,12 +702,31 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
       if ((atFloor && gpuExhausted) || s.given) { floorMs += dt; exhaustedMs += dt }
       else floorMs = Math.max(0, floorMs - dt * 2)
 
+      if (canFallback30) {
+        if (floorMs >= c.floorDwellMs) {
+          locked30 = true
+          lowScaleMs = 0
+          floorMs = 0
+          cooldownMs = c.cooldownMs
+        }
+        return null
+      }
+
       if (lowScaleMs >= c.lowScaleDwellMs || floorMs >= c.floorDwellMs) {
+        // When a saved/detected tier is severely over budget at its floor (>2x GPU budget on whole cost, or >45% late at
+        // Ultra on an unclocked device where High still enables GI+ReSTIR), step two tiers so an integrated GPU or phone
+        // does not spend 24 s stepping through unplayable tiers one at a time (#941).
+        const floorTriggered = floorMs >= c.floorDwellMs
+        const severe = floorTriggered && (
+          (!!s.whole && s.totalGpuMs > budget * 2.0)
+          || (!s.whole && s.tier === 'ultra' && s.lateShare > 0.45)
+        )
+        const target = severe ? (lowerQualityTier(next!) ?? next!) : next!
         downshifts++
         lowScaleMs = 0
         floorMs = 0
         cooldownMs = c.cooldownMs
-        return next
+        return target
       }
       return null
     },
@@ -688,6 +739,8 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
       floorMs = 0
       cooldownMs = 0
       downshifts = 0
+      locked30 = false
+      lastCanLock30 = false
     },
   }
 }
