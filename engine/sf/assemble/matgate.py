@@ -14,8 +14,9 @@
 #   separation liner median roughness at least 0.25 over the panels', liner median coat at least 0.7 under theirs.
 #   mask       glass and lamp texels (the mask map): at least 98% not repaintable and coated.
 #   half metal at most 1% of texels with metallic between 0.1 and 0.9 (rendering rule 11: half a metal reads as grey plastic).
-#   lips       texels on the fender skin round each arch (side-facing, upper half, 0 to 40 mm outside the arch circle) in the fender's own
-#              colour (the commonest colour 150 to 250 mm outside the circle, 1/4 bins, within 0.2): at least 85% repaintable. A dark or matte ring there reads as a drawn outline round every wheel (the patrol, run6: 74%).
+#   lips       texels on the fender skin round each arch (side-facing, upper half, 0 to 10 mm outside the arch circle, within 40 mm of the
+#              lip plane, so not the well's own wall where it reaches past the circle further in) in the fender's own
+#              colour (the commonest colour 150 to 250 mm outside the circle, 1/4 bins, within 0.2): at least 85% repaintable. A dark or matte ring there reads as a drawn outline round every wheel (the patrol before SKIN_MM in matmap.py: 82%).
 #              "Not present" under 200 such texels, when cladding, not paint, rims the arch.
 #   speckle    panel texels whose roughness differs by more than 0.2 from the median of their 8 nearest same-sheet texels: at most 2%.
 #   chrome     texels with metallic >= 0.9: median roughness <= 0.3 and at most 10% repaintable; "not present" under 0.05% of texels.
@@ -28,7 +29,7 @@ MATTE_ROUGH, MATTE_COAT = 0.55, 0.2
 PANEL_COAT, PANEL_SPREAD, PANEL_ROUGH, PANEL_PAINT = 0.95, 0.10, (0.15, 0.45), 0.30
 SEP_ROUGH, SEP_COAT = 0.25, 0.7
 MASK_OK, HALF_METAL, SPECKLE, SPECKLE_STEP, CHROME_MIN = 0.98, 0.01, 0.02, 0.2, 0.0005
-LIP_MM, LIP_PAINT, LIP_MIN, FENDER_MM = 40.0, 0.85, 200, (150.0, 250.0)
+LIP_MM, LIP_PAINT, LIP_MIN, FENDER_MM = 10.0, 0.85, 200, (150.0, 250.0)
 
 
 def probes(pt, nr, mask, wheels):
@@ -41,7 +42,7 @@ def probes(pt, nr, mask, wheels):
         side = np.sign(pt[:, 2]) == (1 if w['key'].endswith('right') else -1)
         r = np.hypot(pt[:, 0] - cx, pt[:, 1] - cy)
         liner |= side & (r < LINER_R * R) & (np.abs(pt[:, 2]) < lip - LINER_IN)
-        skin = side & (pt[:, 1] > cy) & (np.abs(nr[:, 2]) > 0.6)
+        skin = side & (pt[:, 1] > cy) & (np.abs(nr[:, 2]) > 0.6) & (np.abs(pt[:, 2]) >= lip - LINER_IN)
         lips |= skin & (r >= R) & (r < R + LIP_MM); fender |= skin & (r >= R + FENDER_MM[0]) & (r < R + FENDER_MM[1])
     liner &= ~masked; lips &= ~masked & ~liner; fender &= ~masked
     door = (np.abs(nr[:, 2]) > 0.8) & (h > 0.25) & (h < 0.6) & (np.abs(pt[:, 0] - (pt[:, 0].max() + pt[:, 0].min()) / 2) < 0.3 * L)
