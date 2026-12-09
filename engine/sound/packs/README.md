@@ -11,7 +11,7 @@ Repeatable metadata catalog and audio extraction pipeline for locally downloaded
 
 The inventory lists 1,991 WAVs by library, archive, size and CRC. The inventory describes branded vehicle takes by archetype and the extractor resolves them by archive, CRC and size. It reads the ZIP directory without unpacking it. The build streams selected WAVs into a temporary folder, processes them and removes the folder.
 
-[Nox Sound Essentials](https://nox-sound-design.itch.io/essentials-series-sfx-nox-sound) is CC0. The [Sonniss GDC licence](https://sonniss.com/gdc-bundle-license/) allows synchronized use in finished projects and restricts separate distribution of the effects, including edits. New Sonniss cuts live in the ignored `engine/.recorded-sound/` directory and are served only in explicitly enabled local development. The game bundle carries edited Nox MP3s.
+[Nox Sound Essentials](https://nox-sound-design.itch.io/essentials-series-sfx-nox-sound) is CC0. The [Sonniss GDC licence](https://sonniss.com/gdc-bundle-license/) allows synchronized use in finished projects and restricts separate distribution of the effects, including edits. The build creates a git-ignored directory for new Sonniss cuts. The [overlay loader](overlay.mjs) reads it only when local development explicitly enables recorded sound. The game bundle carries edited Nox MP3s.
 
 ## Rebuild and check the world mix
 
