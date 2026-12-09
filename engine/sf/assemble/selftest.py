@@ -456,6 +456,57 @@ def seam_flat_runs(bad):
         if hit != want: bad.append(f'seamgate flat run, {name}: {run} mm (ratio {ratio:.2f}), want {"a run" if want else "none"}')
         else: print(f'  ok   seamgate flat run, {name}: longest {run} mm at kind-wide ratio {ratio:.2f}')
 
+def groove_glb(path, S=256, seed=3):
+    # a flat 1 m x 0.4 m panel (CAR_MM 1000: a texel is 3.9 mm, as the reduced Rove's 3.6 mm) whose normal map holds one panel gap along u: the
+    # walls tilt +-20 deg across it, about a texel and a half wide, and its centre line wanders sideways by up to a texel, a few texels at a time,
+    # as the generated surface's gaps do; the base colour has the gap's dark line on the same wandering centre. Returns the centre line (rows).
+    import io
+    rng = np.random.default_rng(seed); x = np.arange(S); knots = rng.uniform(-0.8, 0.8, S // 3 + 2)
+    c = S / 2 + np.interp(x / 3.0, np.arange(len(knots)), knots)
+    d = (np.arange(S)[:, None] + 0.5 - (c[None, :] + 0.5)) / 1.5
+    th = np.radians(20) * d * np.exp(0.5 - 0.5 * d * d)
+    nm = np.stack([np.full((S, S), 0.5), 0.5 - 0.5 * np.sin(th), 0.5 + 0.5 * np.cos(th)], -1)
+    col = np.full((S, S, 3), 0.82) * (1 - 0.75 * np.exp(-0.5 * (d * 1.5) ** 2))[..., None]
+    q = lambda a: (lambda b: (Image.fromarray(np.clip(np.round(a * 255), 0, 255).astype(np.uint8)).save(b, 'PNG'), b.getvalue())[1])(io.BytesIO())
+    n = 16; v, uv = [], []
+    for j in range(n + 1):
+        for i in range(n + 1): v.append([-0.5 + i / n, 0.4 - 0.4 * j / n, 0.0]); uv.append([i / n, j / n])
+    t = [[j * (n + 1) + i, j * (n + 1) + i + n + 1, j * (n + 1) + i + 1] for j in range(n) for i in range(n)] + \
+        [[j * (n + 1) + i + 1, j * (n + 1) + i + n + 1, j * (n + 1) + i + n + 2] for j in range(n) for i in range(n)]
+    pos, uvs = np.array(v, np.float32), np.array(uv, np.float32); nrm = np.tile(np.array([0, 0, 1.0], np.float32), (len(pos), 1)); idx = np.array(t, np.uint32).ravel()
+    blobs = [pos.tobytes(), nrm.tobytes(), uvs.tobytes(), idx.tobytes(), q(col), q(nm)]; views, off = [], 0
+    for b in blobs: views.append({'buffer': 0, 'byteOffset': off, 'byteLength': len(b)}); off += len(b) + (-len(b) % 4)
+    body = b''.join(b + b'\0' * (-len(b) % 4) for b in blobs)
+    J = {'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}], 'nodes': [{'name': 'outside', 'mesh': 0}], 'buffers': [{'byteLength': len(body)}], 'bufferViews': views,
+         'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': len(pos), 'type': 'VEC3', 'min': pos.min(0).tolist(), 'max': pos.max(0).tolist()},
+                       {'bufferView': 1, 'componentType': 5126, 'count': len(pos), 'type': 'VEC3'}, {'bufferView': 2, 'componentType': 5126, 'count': len(pos), 'type': 'VEC2'},
+                       {'bufferView': 3, 'componentType': 5125, 'count': len(idx), 'type': 'SCALAR'}],
+         'meshes': [{'primitives': [{'attributes': {'POSITION': 0, 'NORMAL': 1, 'TEXCOORD_0': 2}, 'indices': 3, 'material': 0}]}],
+         'materials': [{'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}, 'metallicFactor': 0, 'roughnessFactor': 0.35}, 'normalTexture': {'index': 1}}],
+         'textures': [{'source': 0}, {'source': 1}], 'images': [{'bufferView': 4, 'mimeType': 'image/png'}, {'bufferView': 5, 'mimeType': 'image/png'}]}
+    js = json.dumps(J).encode(); js += b' ' * (-len(js) % 4)
+    with open(path, 'wb') as f:
+        f.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(body))); f.write(struct.pack('<II', len(js), 0x4E4F534A)); f.write(js)
+        f.write(struct.pack('<II', len(body), 0x004E4942)); f.write(body)
+    return c
+
+def seam_fair(bad):
+    from scipy import ndimage
+    # seamfair.py (#951) on groove_glb: the wobble along the gap (each row's wall tilt minus its own 8-texel running mean along the gap, RMS over
+    # the rows beside the centre) must fall to under half, while the gap keeps at least 70% of its turn across (max minus min tilt per column).
+    import glbx
+    d = tempfile.mkdtemp(prefix='vw-seamfair-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '1000'}
+    groove_glb(f'{d}/gap.glb')
+    r = subprocess.run([sys.executable, '-I', '-B', f'{here}/seamfair.py', f'{d}/gap.glb', f'{d}/faired.glb'], capture_output=True, text=True, env=env)
+    if r.returncode: bad.append(f'seamfair on a synthetic gap exited {r.returncode}: {r.stderr[-400:]}'); return
+    def measure(glb):
+        nm = next(p for p in glbx.read(glb) if p.get('nmap') is not None)['nmap']; S = nm.shape[0]; th = np.degrees(np.arcsin(np.clip(1 - 2 * nm[..., 1], -1, 1)))
+        band = th[S // 2 - 3:S // 2 + 4, 16:-16]; wob = band - ndimage.uniform_filter1d(band, 9, axis=1)
+        return float(np.sqrt((wob ** 2).mean())), float((band.max(0) - band.min(0)).mean())
+    (w0, t0), (w1, t1) = measure(f'{d}/gap.glb'), measure(f'{d}/faired.glb')
+    if not (w1 < 0.5 * w0 and t1 >= 0.7 * t0): bad.append(f'seamfair on a wandering gap: wobble {w0:.2f} -> {w1:.2f} deg (want under half), turn across {t0:.1f} -> {t1:.1f} deg (want 70% kept)')
+    else: print(f'  ok   seamfair on a wandering gap: wobble along it {w0:.2f} -> {w1:.2f} deg, turn across kept {t1 / t0:.0%} ({t0:.1f} -> {t1:.1f} deg)')
+
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -485,8 +536,9 @@ def main():
     dark_paint_fair(bad)
     seam_verdict(bad)
     seam_flat_runs(bad)
+    seam_fair(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
-    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time')
+    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and seam fairing halves the wobble along a wandering gap and keeps its turn across')
 if __name__ == '__main__':
     import shutil
     try: main()
