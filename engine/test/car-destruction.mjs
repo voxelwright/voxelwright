@@ -26,6 +26,8 @@ const element = () => ({
   removeEventListener() {},
   querySelector: () => element(),
   querySelectorAll: () => Array.from({ length: 12 }, element),
+  // (The drive read-outs keep a text node each and write its `data`: #981.)
+  firstChild: { data: '' },
 })
 globalThis.document = {
   documentElement: element(),
