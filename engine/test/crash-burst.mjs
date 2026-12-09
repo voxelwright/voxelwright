@@ -15,11 +15,16 @@
 //
 // A hero piece's voxel faces (each row split to cells, every cell asked of the hero's coverer) are sorted a slice a
 // frame, one piece at a time, where the whole sort held one frame 5 to 12 ms on the Ally, in four of the crash's frames.
+//
+// A blow's scorch on a burning car (`HeroHeat.owe`) is laid a third of its rows a drawn frame, oldest blow first and
+// before any burn that reaches the same rows, where laying it whole on the car's exterior, sub-meshes and far skin
+// held the blow's frame 11 ms on the Ally; the char it leaves is main's to the byte.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { VehicleDeformation } from '../page/deform.ts'
 import * as heroMesh from '../page/hero-mesh.ts'
+import { HeroHeat, settleHeroHeat } from '../page/hero-mesh.ts'
 import { updateHeroOccupancy } from '../page/hero-vehicle.ts'
 import { GT_COUPE, outsideAir, sculptCoupeScript } from '../page/car-sculpt.ts'
 import { faces as fineFaces } from '../page/fine.ts'
@@ -342,4 +347,34 @@ test('a hero piece\'s voxel faces are sorted a slice a frame, the same words in 
   } finally {
     Object.assign(globalThis, prev)
   }
+})
+
+// What main made of three blows' scorch (frames 1, 2 and 5) on a car's volume, cold and with its engine burning a slab
+// a frame (main at 285cf648, `HeroHeat.deposit` on the blow then `burn` each frame, as living.ts and puffs.ts called
+// them), so no code of this change makes what it is held to.
+const SCORCH = { cold: '94f930af1b679315', burning: '2a4b864e2c299692' }
+test('a blow\'s scorch is laid a third of its rows a frame, whole on the third, and chars every cell as main did, burning or not', () => {
+  const size = [96, 40, 220], fire = [48, 24, 176], sigma = 220 * 0.18
+  const blows = { 1: [[30, 20, 40], 12, 0.3], 2: [[60, 12, 190], 12, 0.4], 5: [[50, 30, 100], 12, 0.25] }
+  const hash = (b) => createHash('sha256').update(b).digest('hex').slice(0, 16)
+  for (const burning of [false, true]) {
+    const heat = new HeroHeat(size)
+    for (let f = 0; f < 30; f++) {
+      const blow = blows[f]
+      if (blow) heat.owe(blow[0], blow[1], 0.06, blow[2])
+      settleHeroHeat()
+      if (burning) heat.burn(fire, sigma, 1 / 60, 0.9)
+    }
+    assert.equal(hash(heat.values), SCORCH[burning ? 'burning' : 'cold'], `${burning ? 'burning' : 'cold'}: the char main's whole deposits leave`)
+  }
+  // One blow: its frame lays at most a third of the rows it reaches, the third frame leaves what a whole deposit does.
+  const owed = new HeroHeat(size), whole = new HeroHeat(size)
+  whole.deposit([30, 20, 40], 12, 0.06, 0.3)
+  owed.owe([30, 20, 40], 12, 0.06, 0.3)
+  assert.ok(owed.revision > 0, 'a field owed a blow counts as changed from the blow (a repair forks it again)')
+  const rows = []
+  for (let f = 0; f < 3; f++) { owed.takeDirty(); settleHeroHeat(); const d = owed.takeDirty(); rows.push(d ? d.size[1] : 0) }
+  const reach = Math.min(size[1], Math.ceil(20 + 12 * 3.5)) - Math.max(0, Math.floor(20 - 12 * 3.5))
+  assert.ok(Math.max(...rows) <= Math.ceil(reach / 3), `no frame lays more than a third of the ${reach} rows it reaches (laid ${rows.join(', ')})`)
+  assert.equal(Buffer.compare(Buffer.from(owed.values), Buffer.from(whole.values)), 0, 'whole on the third frame drawn after the blow')
 })

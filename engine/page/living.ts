@@ -485,7 +485,7 @@ export interface Living {
   /** Takes a thing out of the world at once, leaving nothing (a parked car that is drawn again where it stood, #450). On this page's own solver only. */
   heroStatus(thing: Thing): { status: string; error?: string }
   /** The looks worn lately and what each was (#958, `wear`), and the street's kits made ahead (look-kit.ts `kitStats`): read by the play gate. */
-  readonly arrivals: { worn: readonly { kit: boolean; late: boolean; ms: number; scans: number; cells: number; faces: number; glass: number; dents: number; windows: number }[]; kits: typeof kitStats }
+  readonly arrivals: { worn: readonly { kit: boolean; late: boolean; ms: number; at: number; scans: number; cells: number; faces: number; glass: number; dents: number; windows: number }[]; kits: typeof kitStats; readonly occupancy: ReturnType<HeroRenderer['occupancyWrites']> | null }
   vanish(thing: Thing, opts?: { suppressDismount?: boolean }): void
   /** Whether a thing was cut and lives on (#332), as the core said on its last birth: drawn as its own cells, never its look. */
   carved(thing: Thing): boolean
@@ -1279,7 +1279,7 @@ export function living(o: {
    * (`late`), how long `wear` held the page's thread, how many whole scans of a part's cells it made there (`scans`),
    * and what it was. Read by the play gate (`arrivals`).
    */
-  const arrivalsWorn: { kit: boolean; late: boolean; ms: number; scans: number; cells: number; faces: number; glass: number; dents: number; windows: number }[] = []
+  const arrivalsWorn: { kit: boolean; late: boolean; ms: number; at: number; scans: number; cells: number; faces: number; glass: number; dents: number; windows: number }[] = []
   const fineShiftOf = (orig: OrigSkin, parentId: number): [number, number, number] => {
     const ob = origBorns.get(parentId) ?? orig.thingLow
     return [orig.low[0] + (orig.thingLow[0] - ob[0]), orig.low[1] + (orig.thingLow[1] - ob[1]), orig.low[2] + (orig.thingLow[2] - ob[2])]
@@ -1734,7 +1734,7 @@ export function living(o: {
     pendingDents.delete(thing)
     const windows = queued ? replayDents(thing, queued) : 0
     const worn = looks.get(thing)!
-    arrivalsWorn.push({ kit: fromKit > 0 && fromKit === worn.filter((w, i) => !(i > 0 && w.per > 4)).length, late, ms: +(performance.now() - t0).toFixed(2), scans: lookWork.faces + lookWork.glass + lookWork.air + lookWork.panes - work0, cells: worn.reduce((n, w) => n + w.kinds.length, 0), faces, glass: worn.reduce((n, w) => n + w.glass.length / 3, 0), dents: queued?.length ?? 0, windows })
+    arrivalsWorn.push({ kit: fromKit > 0 && fromKit === worn.filter((w, i) => !(i > 0 && w.per > 4)).length, late, ms: +(performance.now() - t0).toFixed(2), at: t0, scans: lookWork.faces + lookWork.glass + lookWork.air + lookWork.panes - work0, cells: worn.reduce((n, w) => n + w.kinds.length, 0), faces, glass: worn.reduce((n, w) => n + w.glass.length / 3, 0), dents: queued?.length ?? 0, windows })
     if (arrivalsWorn.length > 256) arrivalsWorn.shift()
     // On phones, solo cars (ambient and summoned/kept) keep carved skins on `looks`/`piece.skin`/`origSkins` and only
     // need box metadata on `thing.fine`, so drop the duplicate uncarved `Uint16Array` reference right after `wear()` (#544, #929).
@@ -1936,10 +1936,11 @@ export function living(o: {
       // A blow chars paint only on a car already burning (#584, #704): a cold crash bends and scrapes, it leaves no soot.
       if (w.piece.hero && speed > 50 && engineLevel(state.hoodDamage, chassisOf(thing), state.health) >= ENGINE_FIRE) {
         const at = [local[0] / cell, local[1] / cell, local[2] / cell] as const, heat = Math.min(0.4, speed / 200)
-        w.piece.hero.skin.heat.deposit(at, 3 / cell, 0.06, heat)
+        // Laid over the next three drawn frames (`HeroHeat.owe`, #958): whole on every field, it held the blow 11 ms on an Ally.
+        w.piece.hero.skin.heat.owe(at, 3 / cell, 0.06, heat)
         // Sub-meshes share the parent's rest grid, so the same deposit lands on the cockpit and bay beneath.
-        for (const s of w.piece.hero.subs ?? []) s.skin.heat.deposit(at, 3 / cell, 0.06, heat)
-        w.piece.hero.lod1?.heat.deposit(at, 3 / cell, 0.06, heat)
+        for (const s of w.piece.hero.subs ?? []) s.skin.heat.owe(at, 3 / cell, 0.06, heat)
+        w.piece.hero.lod1?.heat.owe(at, 3 / cell, 0.06, heat)
       }
       // Each struck window keeps its own crack origin (#61): a blow on one window does not move another's cracks.
       const prevs = [was0, was1, was2, was3]
@@ -2398,7 +2399,7 @@ export function living(o: {
     },
     unpilot(thing) { if (o.world) return; o.send({ pilot: { id: thing.id, offset: 0, speed: -1 } }); o.wake() },
     heroStatus: (thing) => heroStatus.get(thing) ?? { status: thing.hero ? 'waiting for fine skin' : 'legacy' },
-    arrivals: { worn: arrivalsWorn, kits: kitStats },
+    arrivals: { worn: arrivalsWorn, kits: kitStats, get occupancy() { return heroRenderer?.occupancyWrites() ?? null } },
     vanish(thing, opts) {
       if (o.world || !things.includes(thing)) return
       if (riding === thing) mount(null, opts)

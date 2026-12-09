@@ -321,7 +321,7 @@ try {
     await page.waitForTimeout(seconds * 1000)
     shooting.stop()
   }
-  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, arrivals: (() => { const a = globalThis.engine.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits } } : null })(), gpuErrors: G.gpuErrors, governor: globalThis.engine.governor ?? null, resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })() } })
+  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, arrivals: (() => { const a = globalThis.engine.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, governor: globalThis.engine.governor ?? null, resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })() } })
   const traced = trace ? await trace.stop() : null
   if (chromeTrace) { mkdirSync(dirname(chromeTrace), { recursive: true }); writeFileSync(chromeTrace, await browser.stopTracing()); console.log(`kept ${chromeTrace}`) }
   const peersAtEnd = peers()
@@ -375,6 +375,12 @@ try {
     const a = got.arrivals.worn, k = got.arrivals.kits, most = (f) => Math.max(...a.map((x) => x[f])), mb = (b) => (b / 1048576).toFixed(1)
     const slowest = a.reduce((p, x) => (x.ms > p.ms ? x : p))
     console.log(`  looks worn: ${a.length}, from a kit ${a.filter((x) => x.kit).length}, without ${a.filter((x) => !x.kit).length}; after their car woke ${a.filter((x) => x.late).length} (without a kit ${a.filter((x) => x.late && !x.kit).length}); wear's longest ${slowest.ms} ms (${slowest.kit ? 'kit' : 'no kit'}, ${slowest.dents} blows, ${slowest.windows} windows), scans on the page ${a.reduce((n, x) => n + x.scans, 0)}; most cells ${most('cells')}, faces ${most('faces')}, glass ${most('glass')}, blows waiting ${most('dents')}`)
+    // Which of them were worn inside the window the verdict judges (`at`, the page's clock), and the longest of those.
+    const inWindow = a.filter((x) => x.at !== undefined && x.at >= got.arrivals.openedAt)
+    if (inWindow.length) { const w = inWindow.reduce((p, x) => (x.ms > p.ms ? x : p)); console.log(`  looks worn in the window: ${inWindow.length}, without a kit ${inWindow.filter((x) => !x.kit).length}; the longest ${w.ms} ms (${w.kit ? 'kit' : 'no kit'}, ${w.cells} cells)`) }
+    else console.log('  looks worn in the window: none (every look was worn before it opened)')
+    // How cars' live occupancy was written (hero-mesh.ts `heroOccupancyWrites`): whole, a blow's box, a slab ahead, and why each whole one was.
+    if (got.arrivals.occupancy) console.log(`  hero occupancy writes: ${JSON.stringify(got.arrivals.occupancy)}`)
     if (k) console.log(`  kits: asked ahead ${k.asked}, made ${k.made}, kept ${k.kept} (${mb(k.keptBytes)} MB with their cells), the largest ${mb(k.mostBytes)} MB; parts in reach at most ${k.inReach}; slowest asked ahead ${k.slowestMs} ms; parts of cars woken: kit kept ${k.woke?.kept}, being made ${k.woke?.owed}, dropped ${k.woke?.dropped}, never asked ${k.woke?.unasked}; drawn as their own cells waiting for their look: ${k.coarseFrames} frames over ${k.coarseCars} cars`)
   }
   if (got.told) console.log(`  the recorder's own summary of the whole session: median ${got.told.fpsP50} fps, slow frames ${got.told.fpsP95} fps, ${got.told.stalls} stalls, worst ${got.told.worstGapMs} ms, anomalies ${JSON.stringify(got.told.anomaliesByKind ?? {})}`)
