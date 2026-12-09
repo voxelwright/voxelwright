@@ -37,11 +37,19 @@ function createFakeR2() {
 function createFakeD1() {
   const reports = new Map()
   const hotspots = new Map() // `${city_id}::${grid_cell}` -> row
+  const budget = new Map() // day -> reports claimed
 
   const exec = (sql, params) => {
     const q = sql.replace(/\s+/g, ' ').trim()
     if (q.startsWith('CREATE TABLE') || q.startsWith('CREATE INDEX')) {
       return { success: true, results: [] }
+    }
+    if (q.startsWith('INSERT INTO feedback_budget')) {
+      const [day, cap] = params
+      const n = budget.get(day) ?? 0
+      if (n >= cap) return { success: true, results: [] }
+      budget.set(day, n + 1)
+      return { success: true, results: [{ reports: n + 1 }] }
     }
     if (q.startsWith('INSERT INTO feedback_reports')) {
       const [
@@ -179,6 +187,7 @@ function createFakeD1() {
   return {
     reports,
     hotspots,
+    budget,
     prepare(sql) {
       let bound = []
       return {

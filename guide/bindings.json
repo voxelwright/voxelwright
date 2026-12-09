@@ -603,8 +603,11 @@
     ]
   },
   "guide/deploy.md": {
-    "deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint",
+    "deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint|FEEDBACK_LIMITER|headSamplingRate",
     "deploy/worker.mjs": "lines:^export const WEATHER|cacheTtlByStatus|status: 406|max-age=31536000|pathname === '/weather'",
+    "deploy/feedback-store.mjs": "lines:^export const FEEDBACK_DAILY|nth <= FEEDBACK_DAILY|RELEASE_BUDGET_SQL|const later|underAddressRate|await r2.put\\(key|^      return (key|null)$|return later\\(",
+    "engine/page/recorder.ts": "lines:const permanent = res.status|addEventListener\\('online'",
+    "engine/page/feedback-queue.ts": "lines:^export const FEEDBACK_QUEUE_MAX_|FEEDBACK_QUEUE_MAX_ITEMS \\|\\|",
     "deploy/encoding.mjs": "file",
     "deploy/assemble.mjs": "lines:^const SENT_BY_WORKER|^const BROTLI_ONLY_BINARY|all.length > 20000|biggest > 25|^if \\(!existsSync|^const worldOrigin|data-public-release",
     "deploy/world-launch.mjs": "file",

@@ -28,7 +28,8 @@ function buildWorldWorker({ dev, feedbackR2 }) {
     worker: {
       name: dev ? "voxelwright-dev" : "voxelwright",
       compatibilityDate: "2026-11-13",
-      observability: { enabled: true },
+      // Every tile is a request here and Workers Logs bills by volume, so production logs one in twenty (#1090).
+      observability: { enabled: true, ...(dev ? {} : { headSamplingRate: 0.05 }) },
       // Each Worker answers only at its own domains: no *.workers.dev copy without the zones' rules in front.
       workersDev: false,
       // Production binds apex and www for both voxels.world and voxelwright.world (301-redirected); dev binds dev.voxels.world.
@@ -49,6 +50,9 @@ function buildWorldWorker({ dev, feedbackR2 }) {
         ASSETS: bindings.assets(),
         ...(feedbackDb ? { FEEDBACK_DB: feedbackDb } : {}),
         AI: bindings.ai(),
+        // Five feedback reports a minute from one address, counted per Cloudflare location (feedback-store.mjs also
+        // bounds the whole day's). A namespace is any integer; dev has its own so testing there never limits players.
+        FEEDBACK_LIMITER: bindings.rateLimit({ namespace: dev ? "1091" : "1090", simple: { limit: 5, period: 60 } }),
         // R2 requires one-time Dashboard activation on the Cloudflare account; enable FEEDBACK_R2=on once active.
         ...(feedbackBucket ? { FEEDBACK_R2: feedbackBucket } : {}),
       },

@@ -136,7 +136,7 @@ export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(
             return jsonAnswer({ error: 'Cross-origin feedback submission rejected' }, 403)
           }
           const result = await ingestFeedback(request, env, { ctx, fetchImpl: fetcher })
-          return jsonAnswer(result.body, result.status)
+          return jsonAnswer(result.body, result.status, result.headers)
         }
         if (url.pathname === '/api/admin/hotspots') {
           if (!readable && method !== 'PATCH') {
