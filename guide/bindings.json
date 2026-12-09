@@ -582,7 +582,7 @@
     "scripts/checks.mjs": "checks"
   },
   "guide/city-pipeline.md": {
-    "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS) =",
+    "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS|WITHIN_BOX) =|^def keep|if not os\\.path\\.exists\\(path\\)",
     "engine/bay/street_inputs.py": "lines:add_argument",
     "engine/bay/full_run.py": "lines:add_argument|^def (build|verify|plan)\\(|^RADIUS =",
     "engine/bay/tiles.py": "lines:^level [0-9]",
