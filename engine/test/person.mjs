@@ -75,19 +75,39 @@ try {
   check(landSounds === 1, `jump emits one landing audio event after contact (${landSounds})`)
   // To its left, the eye still looking east: the body turns that way and goes (cars are parked close on the right).
   const before = await feet(page)
-  await page.keyboard.down('KeyA'); await page.waitForTimeout(800); await page.keyboard.up('KeyA')
+  await page.keyboard.down('KeyA')
+  try {
+    await page.waitForFunction((z) => z - globalThis.engine.me.feet.at[2] > 6, before.at[2], { timeout: 4000 })
+  } finally {
+    await page.keyboard.up('KeyA')
+  }
   await settled(page)
   const aside = await feet(page)
   check(before.at[2] - aside.at[2] > 6 && Math.abs(aside.at[0] - before.at[0]) < 4, `A takes it to the left of where the eye looks (${((before.at[2] - aside.at[2]) / 10).toFixed(1)} m north)`)
   // Something built in its way stops it, and it breaks nothing.
-  const fell = await page.evaluate(() => { const e = globalThis.engine, f = e.me.feet; e.set([Math.round(f.at[0]) + 40, Math.round(f.at[1]) + 6, Math.round(f.at[2])], 12, 8); return e.fell.pieces })
-  await page.waitForTimeout(600)
+  const brick = await page.evaluate(() => {
+    const e = globalThis.engine, [x, y, z] = e.me.feet.at.map(Math.round)
+    const at = [x + 40, y + 6, z]
+    e.set(at, 12, 8)
+    return at
+  })
+  await page.waitForFunction(([x, y, z]) => (globalThis.engine.kind(x, y, z) & 15) === 8, brick)
+  const brickCells = () => page.evaluate(([x, y, z]) => {
+    const kind = globalThis.engine.kind
+    const cells = []
+    for (let dz = -12; dz <= 12; dz++) for (let dy = -12; dy <= 12; dy++) for (let dx = -12; dx <= 12; dx++) {
+      if (dx * dx + dy * dy + dz * dz <= 12 * 12) cells.push(kind(x + dx, y + dy, z + dz))
+    }
+    return cells
+  }, brick)
+  const intactBrick = await brickCells()
   await page.keyboard.down('ShiftLeft'); await page.keyboard.down('KeyW')
   await page.waitForTimeout(2500)
   await page.keyboard.up('ShiftLeft'); await page.keyboard.up('KeyW')
   const stopped = await feet(page)
   check(stopped.at[0] - aside.at[0] > 15 && stopped.at[0] - aside.at[0] < 34, `a block of brick in its way stops it (${((stopped.at[0] - aside.at[0]) / 10).toFixed(1)} m on, short of the brick's middle at 4 m)`)
-  check(await page.evaluate((n) => globalThis.engine.fell.pieces === n, fell), 'and nothing of the brick is broken by it')
+  const brickAfter = await brickCells()
+  check(brickAfter.every((kind, i) => kind === intactBrick[i]), 'and nothing of the brick is broken by it')
   // In its head, and behind again; then up to fly.
   const behind = await feet(page)
   await page.keyboard.press('KeyV')

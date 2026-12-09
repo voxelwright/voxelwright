@@ -399,7 +399,7 @@ try {
         onFoot: (event) => { if (event.kind === 'land') landings.push(event.speed) },
       })
       const report = (y, feet, aloft = false) => {
-        walker.heard({ figure: 1, bodies: 1 }, {
+        walker.heard({ figure: 1, bodies: 1, steppedSeconds: 0.1 }, {
           figures: [{ id: 1, com: [2, 7, 1.5] }],
           moves: [{ id: 1, pos: [0, y, 0] }],
           live: [{ id: 1, frame: [0, 0, 0, 1], feet, aloft }],
@@ -413,7 +413,6 @@ try {
       walker.canopy = true
       const opened = walker.canopy
       for (let y = 156; y >= 116; y -= 4) report(y, 0, true)
-      await new Promise((done) => setTimeout(done, 125))
       report(112, 2)
       check(opened && landings.length === 1 && landings[0] <= CANOPY.sink + 1,
         `the canopy landing uses its descent speed after a fast fall (${landings.join(', ')} cells/s)`)

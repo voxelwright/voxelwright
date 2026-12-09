@@ -187,11 +187,11 @@ export function person(o: {
     if (!on || !f || !off || canopy || can.fly > 0) return false
     for (let d = 1; d <= CANOPY.room; d++) if (o.kind?.(Math.floor(f.at[0]), Math.floor(f.at[1] - d), Math.floor(f.at[2]))) return false
     canopy = true; since = 0; opened = performance.now(); airborne = opened / 1000
-    fallSpeed = 0
+    fallSpeed = 0; airSeconds = 0
     return true
   }
   /** How fast it is going down (cells a second, eased), and when it last left its feet or opened its canopy: for what its limbs do in the air. */
-  let footfall = 0, fallSpeed = 0, feetKnown = false
+  let footfall = 0, fallSpeed = 0, airSeconds = 0, feetKnown = false
   let sinking = 0, airborne = 0, hung = 0, stoodOff = 0, standOff = 0
   // Which way is up for the body as the core last said (the turn from its own upright to the world's), and the eye's, which follows it over a fifth of a second.
   let frame: Q = [0, 0, 0, 1], tilt: Q = [0, 0, 0, 1]
@@ -342,7 +342,7 @@ export function person(o: {
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
     const low: [number, number, number] = [Math.round(o.pose.x * M) - 2, Math.round(o.pose.y * M - EYES + LEG), Math.round(o.pose.z * M) - 1]
     heading = o.pose.yaw - Math.PI / 2
-    sinking = 0; fallSpeed = 0; feetKnown = false
+    sinking = 0; fallSpeed = 0; airSeconds = 0; feetKnown = false
     eyeY = o.pose.y * M
     asked = true
     askedAt = performance.now()
@@ -430,6 +430,8 @@ export function person(o: {
       // A body that could not be made (0) leaves the ask standing (#330), so it is asked again and then given up on.
       if (asked && figId) { id = figId; asked = false; askedAt = 0; askRetries = 0; const f = told.figures.find((f) => f.id === id); if (f) { com = f.com; at = null } tellCan() }
       if (!id) return
+      const previousX = at?.[0] ?? 0, previousY = at?.[1] ?? 0, previousZ = at?.[2] ?? 0
+      const hadPosition = at !== null
       for (const m of told.moves) if (m.id === id) {
         if (!at) at = [m.pos[0], m.pos[1], m.pos[2]]
         else { at[0] = m.pos[0]; at[1] = m.pos[1]; at[2] = m.pos[2] }
@@ -439,14 +441,25 @@ export function person(o: {
         const wasOff = off
         if (l.feet === 0 && !off) {
           airborne = performance.now() / 1000
-          fallSpeed = 0
+          fallSpeed = 0; airSeconds = 0
+        }
+        const dt = answer.steppedSeconds ?? 0
+        if (o.onFoot && wasOff && dt > 0 && at && hadPosition) {
+          airSeconds += dt
+          // The last descent can arrive with contact, before the renderer sees it.
+          const up = turned(frame, [0, 1, 0])
+          const drop = (previousX - at[0]) * up[0] + (previousY - at[1]) * up[1] + (previousZ - at[2]) * up[2]
+          if (Math.abs(drop) < 60) {
+            const descent = drop / dt
+            fallSpeed = canopy && (aloft || l.aloft) ? descent : Math.max(fallSpeed, descent)
+          }
         }
         // Its feet on something, the canopy is done: the air had it and has let it go, or it never took the air at all.
         if (canopy && !l.aloft && (aloft || (l.feet > 0 && performance.now() - opened > 300))) canopy = false
         aloft = l.aloft; off = l.feet === 0
         if (feetKnown && wasOff && !off && can.fly === 0 && o.onFoot) {
           const landing = feet()
-          if (landing && fallSpeed >= 24 && performance.now() / 1000 - airborne >= 0.12) {
+          if (landing && fallSpeed >= 24 && airSeconds >= 0.12) {
             o.onFoot({ kind: 'land', at: landing.at, speed: fallSpeed })
           }
         }
@@ -567,8 +580,6 @@ export function person(o: {
           if (instSpeed < 0.5 && moveSpeed < 1.5) moveSpeed = 0
         }
         if (dt > 0 && Math.abs(rise) < 60) sinking += (-rise / dt - sinking) * Math.min(1, dt * 10)
-        // Once the canopy is carrying the body, the impact follows its current descent.
-        if (off) fallSpeed = canopy && aloft ? sinking : Math.max(fallSpeed, sinking)
         const halfStride = Math.floor(stride * 2)
         if (halfStride !== footfall) {
           footfall = halfStride

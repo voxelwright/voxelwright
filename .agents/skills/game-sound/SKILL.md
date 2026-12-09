@@ -19,7 +19,7 @@ Verified on the installed Chrome (headless, macOS, M1 Pro, 44.1 kHz device) and 
 **No iPhone has played it yet** (see Limits). Nobody who wrote it has heard it: every claim about how a thing
 sounds is a measurement or a principle, and is marked as such.
 
-The recorded world mix (#648) uses player-body contact events for footsteps and landings. Humidity and ground type select the step, and the page plays it through the same `Sound` interface as a patch. `environment.ts` uses time, terrain and nearby falling water to choose the ambience. Its sampled beds start on demand and release their sources after fading out. Use `node engine/test/ai-audio.mjs` for browser routing and `node engine/sound/packs/build-world.mjs --verify` for the rendered clips.
+The recorded world mix (#648) uses player-body contact events for footsteps and landings. Landing speed comes from physics replies, including the final interval that makes contact. Humidity and ground type select the step, and the page plays it through the same `Sound` interface as a patch. `environment.ts` uses time, terrain and nearby falling water to choose the ambience. Its sampled beds start on demand and release their sources after fading out. Use `node engine/test/ai-audio.mjs` for browser routing and `node engine/sound/packs/build-world.mjs --verify` for the rendered clips.
 
 ## Sources, and how far each was read
 

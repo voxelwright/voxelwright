@@ -50,7 +50,7 @@ These hold everywhere in the sound code:
 
 ## Recorded world sound
 
-Footsteps and landings follow the player’s body and the material it touches. Rain, wind, surf and fire use field recordings. Birds by day and insects at night follow green spaces. Moving water becomes audible near the base of falls, and entering or leaving water plays a splash. Hard landings can trigger a grunt, and a resident who laughs can play a short recorded laugh.
+Footsteps and landings follow the player’s body and the material it touches. The landing uses descent from the physics updates, so it can play even if the display skips the last part of the fall. Once a canopy carries the player, landing volume follows the glide. Rain, wind, surf and fire use field recordings. Birds by day and insects at night follow green spaces. Moving water becomes audible near the base of falls, and entering or leaving water plays a splash. Hard landings can trigger a grunt, and a resident who laughs can play a short recorded laugh.
 
 The bundled game carries processed Nox Sound recordings. A local Sonniss overlay adds city day and night ambience, passing cars, thunder, and several material impacts. Passing cars and thunder have synthesized fallbacks. See the [pack build and licence notes](https://github.com/voxelwright/voxelwright/tree/main/engine/sound/packs).
 

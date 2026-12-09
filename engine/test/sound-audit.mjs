@@ -336,13 +336,13 @@ const walker = person({
   pose: { x: 0, y: 60, z: 0, yaw: 0, pitch: 0 }, folk: { from: [] }, seed: 1,
   onFoot: (event) => sceneWorld.environment.feet(event),
 })
-function bodyFrame(x, y, feet, dt = 0.008) {
-  walker.heard({ figure: 1, bodies: 1 }, {
+function bodyFrame(x, y, feet, dt = 0.008, draw = true) {
+  walker.heard({ figure: 1, bodies: 1, steppedSeconds: dt }, {
     figures: [{ id: 1, com: [2, 7, 1.5] }],
     moves: [{ id: 1, pos: [x, y, 0] }],
     live: [{ id: 1, frame: [0, 0, 0, 1], feet, aloft: false }],
   })
-  walker.frame(dt)
+  if (draw) walker.frame(dt)
 }
 
 // Orbiting camera with stationary feet must stay silent.
@@ -376,14 +376,13 @@ for (let i = 1; i <= 10; i++) {
 sceneWorld.voice.flush()
 check(noteCount() >= 1, 'footstep stride triggers when body updates span multiple 120 Hz render frames')
 
-// Jump takeoff -> landing thud, after the body reports contact again.
+// A fast step reply can report the descent and contact between two draws.
 postedWorklet.length = 0
 bodyFrame(40, 610, 0, 0.1)
-bodyFrame(40, 603, 0, 0.1)
-await new Promise((r) => setTimeout(r, 125))
+bodyFrame(40, 603, 0, 0.1, false)
 bodyFrame(40, 600, 2, 0.1)
 sceneWorld.voice.flush()
-check(noteCount() === 1, 'on-foot landing produces one impact after body contact')
+check(noteCount() === 1, 'on-foot landing produces one impact when descent and contact arrive between draws')
 
 // Flying noclip near ground must stay silent.
 walker.walk(false)
