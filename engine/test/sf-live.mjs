@@ -66,6 +66,9 @@ try {
   console.log(`  first frame: ${JSON.stringify(results.load.untilFirstFrame)}; whole: ${JSON.stringify(results.load.untilWhole)}`)
   // Not a gate: what one visit costs of the Workers Free plan's day (guide/deploy.md "What traffic costs", #1090).
   console.log(`  ${results.load.untilWhole.workerRequests} Worker requests until whole (a visit keeps asking after this; the Free plan has 100,000 a day for all visitors)`)
+  // The tiles always come through the Worker, so a count of none means the counting missed them (as it did on the
+  // redirected default address, #1111).
+  check(results.load.untilWhole.workerRequests > 0, `${results.load.untilWhole.workerRequests} Worker requests counted until whole (the release's tiles run the Worker)`)
   // Measured on 2026-12-01 (#427): 8.63 MB live (code 2.08 MB: core.wasm 0.82 + main/chunks 1.26; other 2.14 MB:
   // kerbs.bin 0.54 + places.json 0.43 + bridges.bin 0.03 + loader/assets; release 1.44 MB; tiles 2.97 MB).
   check(results.load.untilPlaceShown.wireMB < 10, `${results.load.untilPlaceShown.wireMB} MB over the wire until the place is shown (bound 10 MB)`)
