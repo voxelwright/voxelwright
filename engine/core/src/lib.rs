@@ -2743,6 +2743,8 @@ pub extern "C" fn bake_mesh(
             m.median_off,
             m.p95_off,
             m.sides_alike,
+            m.dropped_slivers as f64,
+            m.bad_edges as f64,
             0.0,
         ];
         1

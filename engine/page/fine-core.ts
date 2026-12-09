@@ -465,6 +465,10 @@ export interface BakedMeshResult {
     medianOff: number
     p95Off: number
     sidesAlike: number
+    /** Sliver faces the 0.001-cell weld collapsed, dropped before `largestComponentOnly` (0 otherwise). */
+    droppedSlivers: number
+    /** Pinched edges tolerated in the picked component by `largestComponentOnly` (0 otherwise). */
+    badEdges: number
   }
 }
 
@@ -514,7 +518,7 @@ export function wasmBakeMesh(verts: Float32Array, indices: Uint32Array, opts: Ba
     opts.paintKind ?? (12 | (5 << 8) | 128),
   )
   if (!ok) return null
-  const m = wasmView(Float64Array, c.memory, c.bake_metrics_ptr(), 16).slice()
+  const m = wasmView(Float64Array, c.memory, c.bake_metrics_ptr(), 18).slice()
   const size: [number, number, number] = [m[0], m[1], m[2]]
   const n = size[0] * size[1] * size[2]
   const cells = wasmView(Uint16Array, c.memory, c.fine_out_cells_ptr(), n).slice()
@@ -541,6 +545,8 @@ export function wasmBakeMesh(verts: Float32Array, indices: Uint32Array, opts: Ba
       medianOff: m[12],
       p95Off: m[13],
       sidesAlike: m[14],
+      droppedSlivers: m[15],
+      badEdges: m[16],
     },
   }
 }

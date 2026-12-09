@@ -103,6 +103,10 @@ pub struct BakeMetrics {
     pub median_off: f64,
     pub p95_off: f64,
     pub sides_alike: f64,
+    /// Sliver faces the weld collapses, dropped before the largest component was taken (`largest_only`).
+    pub dropped_slivers: usize,
+    /// Pinched edges tolerated in that component (`largest_only`), see `hero_topology::LARGEST_BAD_SHARE`.
+    pub bad_edges: usize,
 }
 
 /// Reusable scratch & output buffers held on `Instance` for zero-copy Wasm FFI.
@@ -117,7 +121,7 @@ pub struct BakeBuf {
     pub posed_verts: Vec<f32>,
     pub normal_axes: [[f32; 3]; 3],
     pub size: [usize; 3],
-    pub metrics: [f64; 16],
+    pub metrics: [f64; 18],
     /// Five-view orthographic RGBA color, metallic-roughness RGBA, and encoded outward normal RGBA.
     /// Layout: concatenated slots `[right, left, top, front, rear]`, sizes recorded in `view_dims`.
     pub views_rgba: Vec<u8>,
@@ -1096,8 +1100,11 @@ pub(crate) fn bake_selected_mesh(
     let (posed, size, raw_tall_ratio, raw_wide_ratio, yaw_deg, front_was_plus, normal_axes) =
         pose_and_fit(verts, indices, spec)?;
     let selected;
+    let (mut dropped_slivers, mut bad_edges) = (0, 0);
     let indices = if largest_only {
-        selected = crate::hero_topology::largest_component(&posed, indices)?;
+        let largest = crate::hero_topology::largest_component(&posed, indices)?;
+        (dropped_slivers, bad_edges) = (largest.dropped_slivers, largest.bad_edges);
+        selected = largest.faces;
         &selected
     } else {
         indices
@@ -1704,6 +1711,8 @@ pub(crate) fn bake_selected_mesh(
             median_off,
             p95_off,
             sides_alike,
+            dropped_slivers,
+            bad_edges,
         },
     })
 }
