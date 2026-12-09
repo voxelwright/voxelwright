@@ -5,7 +5,7 @@ description: How a car makes and loses grip (tyre slip, the friction circle, loa
 
 # Vehicle dynamics
 
-Version 5, 2026-12-02 (#307): closes the remaining four #307 handling boxes — true combined-slip friction ellipse (`project_friction_ellipse` inside the `GRIPS` Jacobi loop), collision-safe bounded-impulse assists gated on `told` and post-impact cooldown (no un-driven yaw settle or airborne damp), physical load-transfer anti-pitch/roll-center force heights plus spring-coupled left/right anti-roll bars (zero scripted `b.spin` lean), and explicit `sport`/`heavy` traits on `Live` / `Motor` (`living_motor` optional trailing `[sport, heavy]` + `living_traits`) decoupled from `top` and `wheelbase`. Earlier: single-owner core `rain_intensity` wetness across all vehicles (`drive()` clears `boost_ask`), uncapped 3D road-plane hill gravity, live per-wheel `Ground` surface grip sampling with split-mu and hydroplaning, and continuous longitudinal model in `Live::inner`. Rules 12 and 13 and the rule 4 variant came from the pilot review (#304). A discipline skill: it holds the physics and the engineering judgment, not one
+Version 6, 2026-12-05 (#584): a hero's ride height comes from its tyre size (Wheel size and ride height). Version 5, 2026-12-02 (#307): closes the remaining four #307 handling boxes — true combined-slip friction ellipse (`project_friction_ellipse` inside the `GRIPS` Jacobi loop), collision-safe bounded-impulse assists gated on `told` and post-impact cooldown (no un-driven yaw settle or airborne damp), physical load-transfer anti-pitch/roll-center force heights plus spring-coupled left/right anti-roll bars (zero scripted `b.spin` lean), and explicit `sport`/`heavy` traits on `Live` / `Motor` (`living_motor` optional trailing `[sport, heavy]` + `living_traits`) decoupled from `top` and `wheelbase`. Earlier: single-owner core `rain_intensity` wetness across all vehicles (`drive()` clears `boost_ask`), uncapped 3D road-plane hill gravity, live per-wheel `Ground` surface grip sampling with split-mu and hydroplaning, and continuous longitudinal model in `Live::inner`. Rules 12 and 13 and the rule 4 variant came from the pilot review (#304). A discipline skill: it holds the physics and the engineering judgment, not one
 library's API. For Jolt's vehicle classes see `jolt-physics`; for wasm hot loops see `rust-wasm-core`; for how a
 drive sounds see `game-sound`; for touch and pad driving controls see `game-hud`.
 
@@ -32,7 +32,7 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
 
 - **Units.** A cell is 10 cm. Positions and lengths are cells, speeds cells/s, accelerations cells/s².
   `G = 98.0` cells/s² and the solver step is `STEP = 1/120` s, both in `engine/core/src/bodies/mod.rs`. A call to
-  `advance` takes at most `STEPS = 3` steps with more than `MANY` bodies awake and `FEW_STEPS = 12` otherwise;
+  `advance` takes at most `STEPS = 3` steps with more than `MANY` bodies awake and `FEW_STEPS = 5` for vehicles or more than two awake bodies (`8` for up to two non-vehicle bodies);
   time beyond that is dropped and things move slower. Convert every real-world number:
 
   | Real | Ours |
@@ -75,6 +75,11 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
   plasma-jet thrust on the chassis (not limited by tyre grip, scaled by grounded wheel share). Upright two-wheelers
   damp sub-0.06 rad riser-straddling tilt oscillations near rest so they sleep cleanly on stepped hills. Each grounded tyre projects its desired `(want_long, want_lat)` impulses jointly onto its combined-slip friction ellipse `(J_long / long_cap)^2 + (J_lat / lat_cap)^2 <= 1` inside the `GRIPS` Jacobi loop (C0-continuous everywhere; braking weights `(1.5, 1.0)` for Michelin ABS ~83%/55% sharing, drive weights `(1.0, 1.8)` for traction-controlled ~90–96% lateral retention). Launch squat, braking dive, and cornering roll emerge purely from physical suspension load transfer (anti-pitch and roll-center force application heights plus spring-coupled left/right anti-roll bars, zero scripted `b.spin` lean); drift-assist, yaw-settle, and airborne tumble damping are gated on actively driven (`told`) cars outside post-impact cooldown (`b.apart`, `b.touched`, `impact_cool`) and applied via bounded inertia-tensor impulses; and `sport`/`heavy` are explicit `0..1` traits on `Live`/`Motor` (never inferred from `top` or `wheelbase`). Name the rung before judging a line.
 
+- **Wheel size and ride height (#584).** The core has no wheel radius: a foot is a ray from `at` down `reach`, and
+  standing still it settles `reach * (1 - SAG)` (0.6 of reach) under its start. A hero's feet start where its wheel
+  spec puts them (page/wheel-spec.ts `footStart`) so the hub rests its tyre's radius over the road; reach (spring rate
+  and travel) stays the bake's. A tyre size changes ride height and the drawn wheel's spin, never top speed or
+  gearing (those are motor numbers). Before, every hero's hub rested 3.30 cells up whatever its wheel (reach 5.5).
 - **Wheel damage.** A hard contact near a hub can shear off a wheel. A lost wheel casts no suspension ray,
   stops counting toward suspension and drive shares, and is hidden by the wheel mask in `LIVE`. Solo Repair
   restores crash-detached wheels and leaves wheels with carved-away mounts off.

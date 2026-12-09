@@ -62,6 +62,8 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     'robotaxi-maker': 'page/robotaxi-maker.ts',
     'junction-maker': 'page/junction-maker.ts',
     'far-unpack': 'page/far-unpack.ts',
+    'sign-words': 'page/sign-words.ts',
+    'bay-cook': 'page/bay-cook.ts',
     'music-worker': 'page/sound/music/worker.ts',
     kit: 'kit/src/index.js',
     'fonts-index': 'kit/src/core/fonts/index.js',

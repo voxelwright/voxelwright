@@ -5,11 +5,11 @@
 import type { Target } from '../probe/gpu.ts'
 import type { OverlayTemporal, View } from './march.ts'
 import type { Living, Thing } from './living.ts'
-import { powertrainOf } from './living.ts'
+import { kindsOf, powertrainOf } from './living.ts'
 import type { CockpitQuadAnchor } from './hero-vehicle.ts'
 import type { MapSystem } from './minimap.ts'
 import { formatDistance } from './gps.ts'
-import { screens as screensOf, type CameraDescriptor, type CameraFeed, type Screen, type Screens } from './screens.ts'
+import { screens as screensOf, type CameraDescriptor, type CameraFeed, type Screen, type Screens, type Under } from './screens.ts'
 import type { RadioState } from './sound/radio.ts'
 
 export type CarPlayProfile = 'saloon' | 'suv'
@@ -47,7 +47,8 @@ export interface CarPlayPaintState {
   readonly district: string
   readonly reducedMotion: boolean
   readonly mapReady: boolean
-  readonly mapCanvas: HTMLCanvasElement | null
+  /** The live minimap's last frame, a texture of the page's device (minimap.ts `kept`): laid under the paint on the GPU, never drawn with the pen. */
+  readonly mapKept: { view: GPUTextureView; w: number; h: number } | null
   readonly mapOverlayCanvas: HTMLCanvasElement | null
   readonly destination: { readonly x: number; readonly z: number; readonly name: string } | null
   readonly remainingM: number | null
@@ -138,19 +139,135 @@ export function cockpitQuadSpec(profile: CarPlayProfile, anchor: CockpitQuadAnch
  * without a physical dashboard screen bezel (e.g. hand-written coupe, hatch, van, truck, scooter) stay clean.
  */
 export function detectCarPlayProfile(
-  thing: { name?: string; controls?: string; size: readonly [number, number, number]; eye?: readonly [number, number, number] },
+  thing: { name?: string; controls?: string; size: readonly [number, number, number]; eye?: readonly [number, number, number]; hero?: unknown },
   parts: readonly { per: number; low: readonly [number, number, number]; size: readonly [number, number, number] }[],
 ): CarPlayProfile | null {
   if ((thing.controls ?? 'drive') !== 'drive') return null
   if (!parts.length) return null
   const hasCabin = parts.some((p, i) => i > 0 && p.per >= 8)
   if (!hasCabin) return null
+  // Hero vehicles all use cabin.mjs's centred dashDisplay layout ('suv' profile), regardless of roof height or name
+  // (e.g. "Adler V8 GT", "Marconi Polygon" whose name contains "marconi").
+  if (thing.hero) return 'suv'
   const n = (thing.name ?? '').toLowerCase()
   if (/\b(suv|richter)\b/.test(n)) return 'suv'
   if (/\b(saloon|marconi|sedan)\b/.test(n)) return 'saloon'
   // Geometry fallback for future renamed kept cabins with 1.25 cm interiors: SUV is taller (16 vs 14 cells, eye y ~11 vs ~9.8).
   if (thing.size[1] >= 15 || (thing.eye && thing.eye[1] >= 10.4)) return 'suv'
   return 'saloon'
+}
+
+/** Metres the dash face stands before the eye when the windscreen leaves it room (the Richter K3's and Marconi 3's). */
+export const DASH_REACH = 0.62
+/**
+ * Metres the dash face stays behind the windscreen's foot at the car's middle (#584): a hero's windscreen socket turns
+ * in and down about 13 cm behind its glass, and the display leans back from the face. Every hero that baked clear
+ * before has its middle foot at least 0.72 m before the eye (the patrol's, 2 cm to spare), so it keeps `DASH_REACH`;
+ * the Adler's, 0.42 m, brings its face to 0.34 m, 2.5 cm nearer than where its display rays stop clearing.
+ */
+export const DASH_SETBACK = 0.08
+
+type OutsideCells = { low: readonly [number, number, number]; size: readonly [number, number, number]; per: number; cells?: Uint16Array | string }
+
+/** How far before the eye `windscreenFoot` looks for glass (metres). */
+const FOOT_REACH = 1.6
+/**
+ * The windscreen's foot before the eye at depth `zM` (metres): the foremost glass cell from the eye to 1.6 m before
+ * it, between 45 cm under the eye and 40 cm over it, and the lowest glass in that column, in metres. Null when the
+ * outside look's cells are not in hand or no glass stands there.
+ */
+export function windscreenFoot(out: OutsideCells, eye: readonly [number, number, number], zM: number): readonly [number, number] | null {
+  if (!(out.cells instanceof Uint16Array) || out.cells.length !== out.size[0] * out.size[1] * out.size[2]) return null
+  const [ex, ey] = [eye[0] / M, eye[1] / M]
+  const [W, H, D] = out.size, P = out.per, LO = out.low, OK = out.cells
+  const ox = (X: number) => Math.floor((X * M - LO[0]) * P)
+  const oy = (Y: number) => Math.floor((Y * M - LO[1]) * P)
+  const zc = Math.floor((zM * M - LO[2]) * P)
+  if (zc < 0 || zc >= D) return null
+  let fx = -1, fy = 1e9
+  const x0 = Math.max(0, ox(ex)), x1 = Math.min(W, ox(ex + FOOT_REACH))
+  const y0 = Math.max(0, oy(ey - 0.45)), y1 = Math.min(H, oy(ey + 0.4))
+  for (let x = x0; x < x1; x++) {
+    for (let y = y0; y < y1; y++) {
+      const k = OK[x + W * (zc + D * y)]
+      if ((k & 15) === GLASS && (x > fx || (x === fx && y < fy))) {
+        if (x > fx) fy = 1e9
+        fx = x
+        fy = Math.min(fy, y)
+      }
+    }
+  }
+  return fx < 0 ? null : [(LO[0] + (fx + 0.5) / P) / M, (LO[1] + fy / P) / M]
+}
+
+/**
+ * Where a car's dash stands (#584), the one rule the live screens, the voxel cabin (`sf/cabin.mjs`) and the hero bake's
+ * clearance check (`sf/hero-cabin.mjs`) all read: its face `DASH_REACH` before the eye, or `DASH_SETBACK` behind the
+ * windscreen's foot at the car's middle (where the display stands) when that is nearer, so a long-hooded GT's display
+ * stays under its own glass instead of sinking into its cowl. A foot over the eye is no windscreen foot before the
+ * driver and is not read. `x` is the face in metres; `shift` how far it moved back (0 or less), which the wheel, the
+ * cluster and the hub move with; `foot` the middle foot read, if any.
+ */
+export function dashStation(eye: readonly [number, number, number], out: OutsideCells): { readonly x: number; readonly shift: number; readonly foot: readonly [number, number] | null } {
+  const ex = eye[0] / M, ey = eye[1] / M
+  const foot = windscreenFoot(out, eye, (out.low[2] + out.size[2] / out.per / 2) / M)
+  const reach = ex + DASH_REACH
+  const x = foot && foot[1] < ey ? Math.min(reach, foot[0] - DASH_SETBACK) : reach
+  return { x, shift: x - reach, foot }
+}
+
+/**
+ * How far the eye stands behind the windscreen's foot at the car's middle, in metres (#584), or null when the look has
+ * no windscreen foot to read: no glass there, a foot over the eye (the Polygon's glass roof), or one at the end of the
+ * search window (`FOOT_REACH`), which is the hood's glass or a roof pane running on, not a windscreen (the Pious's,
+ * Rove's and Furia's windows end at 1.56 m, with no glass on the middle between). The seat rule
+ * (`bake-mesh.mjs` `computeCabinSeatsAndEye`) and its bake check read the foot only here.
+ */
+export function eyeToWindscreenFoot(eye: readonly [number, number, number], out: OutsideCells): number | null {
+  const ex = eye[0] / M
+  const foot = windscreenFoot(out, eye, (out.low[2] + out.size[2] / out.per / 2) / M)
+  if (!foot || foot[1] >= eye[1] / M || foot[0] - ex <= 0 || foot[0] - ex >= FOOT_REACH - 0.15) return null
+  return foot[0] - ex
+}
+
+/** The dash top before the eye at the dash face `xf` (metres), under the sight line over the windscreen's foot at the driver's depth. */
+function dashTopAt(eye: readonly [number, number, number], out: OutsideCells, xf: number): number {
+  const [ex, ey, ez] = [eye[0] / M, eye[1] / M, eye[2] / M]
+  let top0 = ey - 0.215
+  const foot = windscreenFoot(out, eye, ez)
+  if (foot && Math.abs(foot[0] - ex) > 1e-4) top0 = Math.min(top0, ey + (xf - ex) * ((foot[1] - ey) / (foot[0] - ex)) - 0.03)
+  return top0
+}
+
+/**
+ * The Richter K3 layout's display on the dash (#584), metres, the one `cabin.mjs` lays its bezel by and the live screen
+ * stands on: its centre `x0`, `y0` (the bezel standing 1.2 cm over the dash top at `dashStation`'s face, leaning back
+ * 14 degrees) and its half height `dh` and half width `dw`, 8 and 15 cm. On a dash `dashStation` pulled back under
+ * its windscreen (the Adler's, with 10 cm of room under the driver's sight line over the windscreen's foot), the bezel
+ * keeps its top 1 cm under that line and is that much slimmer, as its interior references show a slim screen, and no
+ * its screen more than 3.2 times as wide as tall. Elsewhere the bezel stands as it always has: the patrol's, pious's,
+ * rove's and furia's measure over that line (their driver-seat frames were not looked at for this), so changing them
+ * needs its own look.
+ */
+export function dashDisplay(eye: readonly [number, number, number], out: OutsideCells): { readonly x0: number; readonly y0: number; readonly dh: number; readonly dw: number } {
+  const ex = eye[0] / M, ey = eye[1] / M
+  const lean = (14 * Math.PI) / 180, cosL = Math.cos(lean), sinL = Math.sin(lean)
+  const station = dashStation(eye, out), xf = station.x
+  const top0 = dashTopAt(eye, out, xf)
+  const x0 = xf + 0.05
+  let dh = 0.080, dw = 0.15
+  const foot = station.shift < 0 ? windscreenFoot(out, eye, eye[2] / M) : null
+  if (foot && foot[1] < ey && foot[0] - ex > 1e-4) {
+    // The bezel's top edge (x0 + sin dh, top0 + 0.012 + 2 dh cos) 1 cm under the sight line ey + (x - ex) slope.
+    const slope = (foot[1] - ey) / (foot[0] - ex)
+    const room = (ey + (x0 - ex) * slope - 0.01 - top0 - 0.012) / (2 * cosL - sinL * slope)
+    if (room < dh) {
+      dh = Math.max(0.035, room)
+      // Its screen (the bezel less 1.2 cm a side) at most 3.2:1, which a 480-row canvas paints in square pixels.
+      dw = Math.min(dw, 0.012 + 3.2 * (dh - 0.012))
+    }
+  }
+  return { x0, y0: top0 + 0.012 + dh * cosL, dh, dw }
 }
 
 /**
@@ -171,44 +288,11 @@ export function computeCarPlayScreenLocal(
     const base = profile === 'saloon' ? SALOON_PIXELS : SUV_PIXELS
     return cockpitQuadSpec(profile, opts.anchor, opts.front, anchoredPixels(anchorAspect(opts.anchor), base[1], 768, 1600))
   }
-  const [ex, ey, ez] = [opts.eye[0] / M, opts.eye[1] / M, opts.eye[2] / M]
   const out = opts.outside
   const middle = (out.low[2] + out.size[2] / out.per / 2) / M
-  const xf = ex + 0.62
-
-  // Match cabin.mjs `dashTop(xf) = Math.min(ey - 0.215, sight(xf) - 0.03)` when outside shell cells are available.
-  let top0 = ey - 0.215
-  if (out.cells instanceof Uint16Array && out.cells.length === out.size[0] * out.size[1] * out.size[2]) {
-    const [W, H, D] = out.size, P = out.per, LO = out.low, OK = out.cells
-    const ox = (X: number) => Math.floor((X * M - LO[0]) * P)
-    const oy = (Y: number) => Math.floor((Y * M - LO[1]) * P)
-    const oz = (Z: number) => Math.floor((Z * M - LO[2]) * P)
-    const zc = oz(ez)
-    if (zc >= 0 && zc < D) {
-      let fx = -1, fy = 1e9
-      const x0 = Math.max(0, ox(ex)), x1 = Math.min(W, ox(ex + 1.6))
-      const y0 = Math.max(0, oy(ey - 0.45)), y1 = Math.min(H, oy(ey + 0.4))
-      for (let x = x0; x < x1; x++) {
-        for (let y = y0; y < y1; y++) {
-          const k = OK[x + W * (zc + D * y)]
-          if ((k & 15) === GLASS && (x > fx || (x === fx && y < fy))) {
-            if (x > fx) fy = 1e9
-            fx = x
-            fy = Math.min(fy, y)
-          }
-        }
-      }
-      if (fx >= 0) {
-        const footX = (LO[0] + (fx + 0.5) / P) / M
-        const footY = (LO[1] + fy / P) / M
-        const denom = footX - ex
-        if (Math.abs(denom) > 1e-4) {
-          const sightXf = ey + (xf - ex) * ((footY - ey) / denom)
-          top0 = Math.min(top0, sightXf - 0.03)
-        }
-      }
-    }
-  }
+  // The dash face (`dashStation`) and its top under the driver's sight line, as `cabin.mjs` lays them.
+  const xf = dashStation(opts.eye, out).x
+  const top0 = dashTopAt(opts.eye, out, xf)
 
   let leanRad: number
   let cxM: number, cyM: number, czM: number
@@ -233,16 +317,15 @@ export function computeCarPlayScreenLocal(
     // Richter K3: 14 deg lean, bezel front a = +0.010 m, screen proud at a = +0.018 m (30 x 16 cm bezel).
     leanRad = (14 * Math.PI) / 180
     const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
-    const dx0 = xf + 0.05
-    const dh = 0.080, dw = 0.15
-    const dy0 = top0 + 0.012 + dh * cosL
+    const { x0: dx0, y0: dy0, dh, dw } = dashDisplay(opts.eye, out)
     const proud = 0.018
     cxM = dx0 - cosL * proud
     cyM = dy0 + sinL * proud
     czM = middle
     halfWM = dw - 0.012 // 0.138 m -> 0.276 m wide
     halfHM = dh - 0.012 // 0.068 m -> 0.136 m tall
-    pixels = SUV_PIXELS
+    // A slimmer display (`dashDisplay`) paints square pixels at its own aspect.
+    pixels = dh < 0.080 ? anchoredPixels(halfWM / halfHM, SUV_PIXELS[1], 768, 1600) : SUV_PIXELS
   }
 
   const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
@@ -277,35 +360,9 @@ function computeClusterLocal(
     front?: number
   },
 ): CarPlayScreenSpec {
-  const [ex, ey, ez] = [opts.eye[0] / M, opts.eye[1] / M, opts.eye[2] / M]
-  const out = opts.outside
-  const xf = ex + 0.62
-  let top0 = ey - 0.215
-  if (out.cells instanceof Uint16Array && out.cells.length === out.size[0] * out.size[1] * out.size[2]) {
-    const [W, H, D] = out.size, P = out.per, LO = out.low, OK = out.cells
-    const ox = (X: number) => Math.floor((X * M - LO[0]) * P)
-    const oy = (Y: number) => Math.floor((Y * M - LO[1]) * P)
-    const oz = (Z: number) => Math.floor((Z * M - LO[2]) * P)
-    const zc = oz(ez)
-    if (zc >= 0 && zc < D) {
-      let fx = -1, fy = 1e9
-      for (let x = Math.max(0, ox(ex)); x < Math.min(W, ox(ex + 1.6)); x++) {
-        for (let y = Math.max(0, oy(ey - 0.45)); y < Math.min(H, oy(ey + 0.4)); y++) {
-          const k = OK[x + W * (zc + D * y)]
-          if ((k & 15) === GLASS && (x > fx || (x === fx && y < fy))) {
-            if (x > fx) fy = 1e9
-            fx = x
-            fy = Math.min(fy, y)
-          }
-        }
-      }
-      if (fx >= 0) {
-        const footX = (LO[0] + (fx + 0.5) / P) / M
-        const footY = (LO[1] + fy / P) / M
-        if (Math.abs(footX - ex) > 1e-4) top0 = Math.min(top0, ey + (xf - ex) * ((footY - ey) / (footX - ex)) - 0.03)
-      }
-    }
-  }
+  const ez = opts.eye[2] / M
+  const xf = dashStation(opts.eye, opts.outside).x
+  const top0 = dashTopAt(opts.eye, opts.outside, xf)
   const leanRad = (10 * Math.PI) / 180
   const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
   const cxM = profile === 'saloon' ? xf - 0.008 : xf - 0.006
@@ -330,13 +387,13 @@ function computeClusterLocal(
 /** Computes the circular steering-wheel hub roundel quad flush on the Richter K3 airbag pad (`cabin.mjs`). */
 function computeHubBadgeLocal(
   profile: CarPlayProfile,
-  opts: { eye: readonly [number, number, number]; front?: number },
+  opts: { eye: readonly [number, number, number]; front?: number; /** `dashStation`'s shift: the wheel moves with the dash. */ shift?: number },
 ): CarPlayScreenSpec | undefined {
   if (profile !== 'suv') return undefined
   const [ex, ey, ez] = [opts.eye[0] / M, opts.eye[1] / M, opts.eye[2] / M]
   const leanRad = (22 * Math.PI) / 180
   const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
-  const wx = ex + 0.46, wy = ey - 0.272
+  const wx = ex + 0.46 + (opts.shift ?? 0), wy = ey - 0.272
   const offA = 0.029 // 3 mm proud of cabin.mjs hub front face (`a = 0.026 m`)
   const cxM = wx - cosL * offA
   const cyM = wy + sinL * offA
@@ -646,7 +703,7 @@ function radioDisplayOf(radio: RadioState | null): {
   }
 }
 
-/** Draws the live minimap GPU + 2D overlay canvases cleanly aspect-cropped inside `(mx, my, mw, mh)`. Returns true if blitted. */
+/** The live map card inside `(mx, my, mw, mh)`: its place left clear for the minimap's kept frame, aspect-cropped, with the 2D overlay drawn over it. Returns the frame to lay under the paint, or null where there is no map yet (a radar stands in). */
 function drawLiveMapCard(
   ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
   mx: number,
@@ -656,8 +713,9 @@ function drawLiveMapCard(
   r: number,
   state: CarPlayPaintState,
   compact: boolean,
-): boolean {
+): Under | null {
   let blitted = false
+  let under: Under | null = null
   ctx.save()
   roundRectPath(ctx, mx, my, mw, mh, r)
   ctx.clip()
@@ -666,9 +724,9 @@ function drawLiveMapCard(
   ctx.fillStyle = '#142530'
   ctx.fillRect(mx, my, mw, mh)
 
-  const src = state.mapCanvas
-  if (state.mapReady && src && src.width > 1 && src.height > 1) {
-    const sw = src.width, sh = src.height
+  const src = state.mapKept
+  if (state.mapReady && src && src.w > 1 && src.h > 1) {
+    const sw = src.w, sh = src.h
     const srcAspect = sw / sh, dstAspect = mw / mh
     let cx = 0, cy = 0, cw = sw, ch = sh
     if (srcAspect > dstAspect) {
@@ -679,10 +737,12 @@ function drawLiveMapCard(
       // Bias slightly downward so the player chevron in the lower third stays framed.
       cy = (sh - ch) * 0.65
     }
-    try {
-      ctx.drawImage(src, cx, cy, cw, ch, mx, my, mw, mh)
-      blitted = true
-    } catch { /* WebGPU canvas not ready on this frame */ }
+    // The map is the GPU's: its place is left clear (inside the card's rounded clip) and the screen lays it under the
+    // paint there (screens.ts `Under`). Drawn with the pen it was read back from the GPU, or crossed renderers (#942).
+    ctx.clearRect(mx, my, mw, mh)
+    const m = ctx.getTransform()
+    under = { view: src.view, rect: [m.a * mx + m.e, m.d * my + m.f, m.a * mw, m.d * mh], crop: [cx / sw, cy / sh, cw / sw, ch / sh] }
+    blitted = true
 
     const ov = state.mapOverlayCanvas
     if (blitted && ov && ov.width > 1 && ov.height > 1) {
@@ -814,7 +874,7 @@ function drawLiveMapCard(
   ctx.lineWidth = 1
   ctx.stroke()
 
-  return blitted
+  return under
 }
 
 function drawEqualizer(
@@ -859,13 +919,13 @@ function drawSignalBars(ctx: OffscreenCanvasRenderingContext2D | CanvasRendering
   }
 }
 
-/** Paints the complete Apple CarPlay split-screen dashboard onto `ctx`. Returns `{ mapBlitted }`. */
+/** Paints the complete Apple CarPlay split-screen dashboard onto `ctx`. Returns whether the live map is on it (`mapBlitted`) and, where it is, the map's frame for the screen to lay under the paint (`under`). */
 export function paintCarPlay(
   ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
   w: number,
   h: number,
   state: CarPlayPaintState,
-): { mapBlitted: boolean } {
+): { mapBlitted: boolean; under: Under | null } {
   const lh = state.profile === 'saloon' ? 300 : 240
   // The SUV layout keeps square logical pixels on a wider anchored canvas: the live map takes the extra width.
   const lw = state.profile === 'saloon' ? 512 : Math.max(512, Math.round((lh * w) / h))
@@ -891,6 +951,7 @@ export function paintCarPlay(
   ctx.fillRect(0, 0, lw, lh)
 
   let mapBlitted = false
+  let under: Under | null = null
 
   if (state.profile === 'saloon') {
     // ── SALOON LAYOUT (logical 512 × 300 @ 1024×600): Left CarPlay Dock + Split-Screen Live Map + Radio & Status ──
@@ -973,7 +1034,8 @@ export function paintCarPlay(
     }
 
     // ── Primary Split-Screen Live Map Card ──
-    mapBlitted = drawLiveMapCard(ctx, 94, 6, 224, lh - 12, 12, state, false)
+    under = drawLiveMapCard(ctx, 94, 6, 224, lh - 12, 12, state, false)
+    mapBlitted = !!under
 
     // ── Right Split-Screen Radio Now-Playing Card ──
     const rx = 324, ry = 6, rw = lw - rx - 6, rh = 212
@@ -1096,7 +1158,8 @@ export function paintCarPlay(
   } else {
     // ── SUV WIDESCREEN LAYOUT (logical 512+ × 240 @ 1024×480 or wider): Bold Split (Live Map | Telemetry + Radio) ──
     const rx = lw - 214, rw = lw - rx - 6
-    mapBlitted = drawLiveMapCard(ctx, 6, 6, rx - 12, lh - 12, 11, state, true)
+    under = drawLiveMapCard(ctx, 6, 6, rx - 12, lh - 12, 11, state, true)
+    mapBlitted = !!under
 
     // Top telemetry strip: Speed + Gear Pill + Bold SF Clock (no tiny signal bar clutter).
     ctx.fillStyle = '#212329'
@@ -1206,7 +1269,7 @@ export function paintCarPlay(
   ctx.stroke()
 
   ctx.restore()
-  return { mapBlitted }
+  return { mapBlitted, under }
 }
 
 export interface CarPlayOptions {
@@ -1258,6 +1321,8 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
     const key = `${role}:${pixels[0]}x${pixels[1]}`
     let screen = pool.get(key)
     if (!screen) {
+      // The main screen's picture has the map on it, drawn from the map's own WebGPU canvas and its accelerated
+      // overlay: its paper is kept on the GPU, or every repaint reads both back while the page's thread waits (#942).
       screen = scr.add({ pixels: [pixels[0], pixels[1]], both: false, style })
       screen.hidden = true
       pool.set(key, screen)
@@ -1313,8 +1378,10 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
     const cached = specCache.get(thing)
     if (cached && cached.eyeKey === eyeKey) return cached
     const p0 = parts[0]
-    const rawCells = thing.fine?.[0]?.cells
-    const outside = { low: p0.low, size: p0.size, per: p0.per, ...(rawCells instanceof Uint16Array ? { cells: rawCells } : {}) }
+    // Its outside cells as kinds even while still base64: the dash's place (`dashStation`) is read from its glass, and
+    // the spec is cached by the eye alone.
+    const rawCells = thing.fine?.[0] ? kindsOf(thing.fine[0]) : null
+    const outside = { low: p0.low, size: p0.size, per: p0.per, ...(rawCells ? { cells: rawCells } : {}) }
     // A modular cockpit's bake publishes where its display, cluster recess and hub are (`record.heroCockpit`).
     const cockpit = thing.hero?.cockpit
     const front = thing.motor.front
@@ -1323,7 +1390,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       ? cockpitQuadSpec(profile, cockpit.cluster, front, anchoredPixels(anchorAspect(cockpit.cluster), CLUSTER_PIXELS[1], 384, 800))
       : computeClusterLocal(profile, { eye, outside, front })
     const hubBadgeSpec = cockpit?.hub === null ? undefined
-      : cockpit?.hub ? cockpitQuadSpec(profile, cockpit.hub, front, HUB_BADGE_PIXELS) : computeHubBadgeLocal(profile, { eye, front })
+      : cockpit?.hub ? cockpitQuadSpec(profile, cockpit.hub, front, HUB_BADGE_PIXELS) : computeHubBadgeLocal(profile, { eye, front, shift: dashStation(eye, outside).shift })
     const next = { eyeKey, spec, clusterSpec, hubBadgeSpec }
     specCache.set(thing, next)
     return next
@@ -1487,7 +1554,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
         district: opts.district?.() ?? '',
         reducedMotion: reducedMotion.matches || document.documentElement.dataset.vxMotion === 'reduce',
         mapReady: !!mm?.ready,
-        mapCanvas: mm?.canvas ?? null,
+        mapKept: mm?.kept ?? null,
         mapOverlayCanvas: mm?.overlayCanvas ?? null,
         destination: dest,
         remainingM: dest && route ? (prog ? prog.remainingM : route.totalM) : null,
@@ -1499,6 +1566,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       targetScreen.paint((pen, pw, ph) => {
         const res = paintCarPlay(pen, pw, ph, paintState)
         mapBlitted = res.mapBlitted
+        return res.under
       })
       if (showCluster && clusterScreen) {
         clusterScreen.paint((pen, pw, ph) => {

@@ -1,7 +1,7 @@
 // A living thing kept and made at once from the ask bar (#245): a car whose body is the engine's own hand-written
 // car and whose look is its car of 2.5 cm (page/living.ts `fineCar`), written as a build from the bench would be,
 // put on a shelf by the importer (make/import.mjs), and then typed on the ask bar of the real page a key at a time.
-// Its ghost shows (its look, not its body); Enter stands it, alive and wearing its look; E gets on, the card says
+// Its ghost shows (its look, not its body); Enter stands it, alive and wearing its look; F gets on, the card says
 // its figures, W drives it, V puts the eye in the seat; `make.mjs --undo` takes it out while it is ridden, and its
 // rider is set down. Timed: a key to its ghost, Enter to the frame in which it stands in its look. NO MODEL IS RUN:
 // the helper is given none.
@@ -81,13 +81,13 @@ try {
   check(took < ENTER_MOST, `from Enter to the frame in which it stands in its look: ${Math.round(took)} ms (bound ${ENTER_MOST} ms)`)
   await page.waitForFunction(() => engine.asker.busy === 0 && engine.kept.shown === null, null, { timeout: 10_000 })
   if (out) { await page.waitForTimeout(600); await page.screenshot({ path: join(out, 'stands.png') }) }
-  // E gets on: the card says its figures.
+  // F gets on: the card says its figures.
   await page.waitForFunction(() => engine.alive.near?.ref, null, { timeout: 10_000 }).catch(() => {})
   const near = await page.evaluate(() => engine.alive.near?.name ?? null)
-  await page.keyboard.press('KeyE')
+  await page.keyboard.press('KeyF')
   await page.waitForTimeout(300)
   const on = await page.evaluate(() => ({ riding: engine.alive.riding?.name ?? null, note: document.querySelector('#card p.note')?.textContent ?? null }))
-  check(near === 'Toy Roadster' && on.riding === 'Toy Roadster', `E gets on it (near: ${near}, riding: ${on.riding})`)
+  check(near === 'Toy Roadster' && on.riding === 'Toy Roadster', `F gets on it (near: ${near}, riding: ${on.riding})`)
   check(on.note === '72 km/h, 0 to 100 in 9.9 s', `the card says its figures as measured (it was asked 80 km/h and 9.0 s): "${on.note}"`)
   // W drives it: held for a second and a half.
   const where = () => page.evaluate(() => { const t = engine.alive.riding, w = t && engine.alive.where(t); return w ? w.at : null })

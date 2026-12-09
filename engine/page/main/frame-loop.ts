@@ -1,0 +1,1411 @@
+// Main render loop (`frame`), GPU timestamp frame clock, sun-map tile budget (`SUN_SHARE`, `sunMost`),
+// TAA/TSR resolve, glow blit, readiness milestones (`seen`), `burst()`, and road marks loader
+// extracted from `engine/page/main.ts` (#73, #140, #165, #255, #330, #450, #704, #840).
+import { huskStreet, type HuskCarPose } from '../husk-car.ts'
+import { readMappedTimestampBuffer, type Gpu, type Offscreen } from '../../probe/gpu.ts'
+import type { Report } from '../../probe/tell.ts'
+import type { AutoSettlerSample } from '../auto-detect.ts'
+import type { AutoDetectController } from '../auto-detect-runtime.ts'
+import { ON as BAY_ON, marks as roadMarks, trackEye } from '../bay.ts'
+import type { Crumbs } from '../crumbs.ts'
+import type { Edit } from '../edits.ts'
+import type { Far } from '../far.ts'
+import type { DrivingFrame, EngineFrame } from '../feature-registry.ts'
+import type { CarPlayFeature } from '../features/carplay.ts'
+import type { PacingFeature } from '../features/pacing.ts'
+import type { FroxelFogApplyParams, FroxelFogPass } from '../froxel-fog.ts'
+import type { GlowPass, GlowSource, PortalMask } from '../glow.ts'
+import { createFrameCost, passesInOrder, type FrameCost } from '../gpu-frame-cost.ts'
+import type { GraphicsSetupChoice } from '../graphics-setup.ts'
+import type { HeroFrame } from '../hero-mesh.ts'
+import type { Hud } from '../hud.ts'
+import type { Input } from '../input.ts'
+import type { InteriorSystem } from '../interiors.ts'
+import { loading } from '../loading.ts'
+import { COUNT, HEAT, PICK, PLAIN, SUN_TILES_A_FRAME, bounded, type Marcher, type View } from '../march.ts'
+import type { MapSystem } from '../minimap.ts'
+import type { Neighborhood } from '../neighborhood.ts'
+import { PACE_CLOCK_PHASE, PACE_GPU_POST_FX, paceClockWords, paceOn, paceProbe, paceRan } from '../pace-probe.ts'
+import { REFRESH_MIN_MS, type QualityTier } from '../perf-mode.ts'
+import type { PhoneOS } from '../phone.ts'
+import type { PillarsLoop } from '../pillars-loop.ts'
+import type { PodiumHost } from '../podium.ts'
+import type { Puffs } from '../puffs.ts'
+import type { Pose } from '../realms.ts'
+import type { Recorder } from '../recorder.ts'
+import type { QualityStep } from '../res-governor.ts'
+import type { Rewind } from '../rewind.ts'
+import type { ShaderProbeGpu } from '../shader-probe.ts'
+import type { SocialController } from '../social.ts'
+import type { hearing as rawHearingFn } from '../sound/world.ts'
+import { createFrameClock, stepFrameClock, type FrameClock } from '../steer.ts'
+import { streamProbe } from '../stream-probe.ts'
+import type { StreetMeshCar } from '../street-mesh.ts'
+import type { Street } from '../street.ts'
+import type { TaaInput, TaaPass } from '../taa.ts'
+import type { UpscaleMode } from '../taa-config.ts'
+import type { Tracks } from '../tracks.ts'
+import type { WalkInManager } from '../walkin-interiors.ts'
+import type { Wand } from '../wand.ts'
+import type { Wheels } from '../wheels.ts'
+import type { World } from '../world.ts'
+import type { RealmLook, ShownLight } from './atmosphere.ts'
+import { REST_MS, type CameraShot } from './camera.ts'
+import type { OverlayFrameInput, OverlayRenderer } from './frame-overlays.ts'
+import type { ActiveShaderProbe, ScenePassInput, SceneRenderer } from './frame-scene.ts'
+import type { SunRoomStats } from './local-ui.ts'
+import { M, type Core, type PlayHooks } from './types.ts'
+
+declare global { var VW_LANDING: boolean | undefined }
+
+/** Share of each moving frame's GPU budget reserved for sun shadow map tiles (#73). */
+export const SUN_SHARE = 1 / 12
+
+/**
+ * Computes the governor's target frame budget (ms) from display/target pacing rather than observed `screenMs`,
+ * so GPU-bound 70-88 ms rAF gaps never inflate `budget` and convince `res-governor` that 80 ms/frame is healthy.
+ * `pacing.interval` is the mode's own frame: where the governor holds the pacer to a lower rate (`lockMs`, #941) the
+ * budget is still the mode's, and the governor fits the picture to its own `paceMs`.
+ */
+export function governorBudgetMs(pacing: Pick<PacingFeature, 'interval' | 'refreshMs' | 'refreshKnown' | 'rate' | 'mode'>): number {
+  const target = pacing.interval > 0 ? pacing.interval : pacing.refreshMs
+  const lowLock = pacing.mode === 'quality' || (pacing.rate > 0 && pacing.rate <= 45)
+  const cap = !pacing.refreshKnown && !lowLock ? 1000 / 60 + 0.01 : lowLock ? 1000 / 20 + 0.01 : 1000 / 30 + 0.01
+  return Math.max(REFRESH_MIN_MS, Math.min(target, cap))
+}
+
+/** Scales post-boot column upload budget gently from 2.0 ms up to 3.25 ms during fast driving backlogs. */
+export function worldTakeBudgetMs(eyeSpeed: number, wanted: number): number {
+  if (!(eyeSpeed > 6) || wanted <= 8) return 2.0
+  const speedShare = Math.min(1, (eyeSpeed - 6) / 24)
+  const backlogShare = Math.min(1, (wanted - 8) / 48)
+  return 2.0 + 1.25 * speedShare * backlogShare
+}
+
+const DEFAULT_SPACE_Y = 6_000
+const UNDER_GRADE: readonly [number, number] = [1.25, 0.35]
+const EMPTY_STREET_MESH_CARS: readonly StreetMeshCar[] = []
+const MENU_MODES = new Set(['settings', 'race-menu', 'lobbies', 'feedback', 'connect', 'radio-picker'])
+
+/** GPU timestamp query set and double-buffered readback buffers shared by frame-loop, scene, and overlays. */
+export interface FrameTimestampClock {
+  readonly set: GPUQuerySet
+  readonly resolved: GPUBuffer
+  readonly read: GPUBuffer
+  busy: boolean
+  phase: number
+  /** Whether the next frame timed is the pace phase's (only with the probe on). */
+  paceTurn: boolean
+}
+
+/** Opening readiness timestamps (ms since navigation/page start). */
+export interface SeenTimestamps {
+  first: number
+  near: number
+  whole: number
+}
+
+/** Result returned by debug `burst(n)` timing batches. */
+export interface BurstResult {
+  readonly frames: number
+  readonly ms: number
+  readonly cpuMs: number
+  readonly lost: string | null
+}
+
+type MutableTaaGlowSource = GlowSource & {
+  texture: GPUTexture
+  color: GPUTextureView
+  size: [number, number]
+  allocSize: [number, number]
+  bloomSize: [number, number]
+  bloomAllocSize: [number, number]
+}
+
+interface MutableOverlayFrameInput {
+  encoder: GPUCommandEncoder
+  to: Offscreen
+  view: View
+  overlayTemporal: OverlayFrameInput['overlayTemporal']
+  seconds: number
+  dt: number
+  aspect: number
+  flags: number
+  indoors: boolean
+  podiumActive: boolean
+  podiumDarkroom: boolean
+  studioDarkBackdrop: boolean
+  isDebugOrPlain: boolean
+  cameraCut: boolean
+  taaActive: boolean
+  taaReset: boolean
+  upscaleActive: boolean
+  upscaleMode: UpscaleMode
+  fogLvl: number
+  overcast: number
+  goldenHaze: number
+  twilight: number
+  dayFade: number
+  physSun: readonly [number, number, number]
+  skyLutActive: boolean
+  skyExposure: number
+  aerialStrength: number
+  shownDirect: number
+  shownLow: number
+  lampPhases: number
+  drawPeople: boolean
+  catenaryWanted: boolean
+  froxelFogActive: boolean
+  timedBase: boolean
+  timedPace: boolean
+  streetMeshCars: readonly StreetMeshCar[]
+  activeProbe: OverlayFrameInput['activeProbe']
+}
+
+interface MutablePortalMask {
+  view: GPUTextureView
+  uvMax: readonly [number, number]
+  uvClamp: readonly [number, number]
+}
+
+export interface FrameLoopDeps {
+  readonly query: Pick<URLSearchParams, 'get' | 'has'>
+  readonly canvas: HTMLCanvasElement
+  readonly context: GPUCanvasContext
+  readonly gpu: Pick<Gpu, 'adapter' | 'format' | 'sceneFormat' | 'canTime' | 'faults' | 'pipelines'>
+  readonly device: GPUDevice
+  readonly isLost: () => boolean
+  readonly getLostWhy: () => string
+  readonly getPortalAlpha: () => boolean
+  readonly core: Pick<Core, 'ground_at' | 'world_kind'>
+  readonly world: World
+  readonly march: Marcher
+  readonly farModel: Far
+  readonly nearLevels: World['levels']
+  readonly askNowDefault: boolean
+  readonly spaceY?: number
+  readonly bayOn?: boolean
+  readonly getSceneRenderer: () => SceneRenderer
+  readonly getOverlayRenderer: () => OverlayRenderer
+  readonly blit: GlowPass
+  readonly taaGlowSrc: MutableTaaGlowSource
+  readonly getTaaPass: () => TaaPass | null
+  readonly getTaaSharpness: () => number
+  readonly getUpscaleMode: () => UpscaleMode
+  readonly getFroxelFog: () => FroxelFogPass | null
+  readonly getShaderProbeGpu: () => ShaderProbeGpu | null
+  readonly pacing: PacingFeature
+  readonly choice: Pick<GraphicsSetupChoice, 'setup'>
+  readonly fixed: boolean
+  readonly clocked: boolean
+  readonly hasExplicitTier: boolean
+  readonly hasSavedTier: boolean
+  readonly getActiveTier: () => QualityTier
+  readonly getScale: () => number
+  readonly getFlags: () => number
+  readonly fit: () => Offscreen
+  readonly steer: (budget: number, gap: number, calm?: boolean, heldMs?: number, arriving?: boolean, workMs?: number) => void
+  readonly shedding: (step: QualityStep) => boolean
+  readonly fixedGpuMs: () => number
+  readonly drawnScale: { renderScale: number; shed: number }
+  readonly autoDetectCtrl: Pick<AutoDetectController, 'onRefreshKnown' | 'tickSettler'>
+  readonly isPendingSettingsApply: () => boolean
+  readonly pose: Pose
+  readonly view: () => View
+  readonly eyeFine: (at: readonly [number, number, number]) => readonly [number, number, number]
+  readonly project: (at: readonly [number, number, number]) => [number, number] | null
+  readonly walk: (dt: number) => void
+  readonly getSpeed: () => number
+  readonly controls: Input
+  readonly over: Hud
+  readonly first: { readonly engaged: boolean } | null
+  readonly joined: unknown
+  readonly headlessSession: boolean
+  readonly podiumActive: boolean
+  readonly getPodiumActive?: () => boolean
+  readonly podiumHost: Pick<PodiumHost, 'pictured' | 'failed'> | undefined
+  readonly arrivalAsked: boolean
+  readonly getResting: () => boolean
+  readonly setResting: (on: boolean) => void
+  readonly restful: (now: number) => boolean
+  readonly leaveLanding: () => void
+  readonly getAhead: () => readonly [number, number, number] | null
+  readonly getShot: () => CameraShot | null
+  readonly getDriveEnergy: () => number
+  readonly getDriveDrift: () => number
+  readonly getPlayedHud: () => { parts(): readonly { left: number; top: number; right: number; bottom: number }[] } | null
+  readonly shown: ShownLight
+  readonly realmLook: RealmLook
+  readonly getGrade: () => readonly [number, number]
+  readonly easeMood: (dt: number, own?: readonly [number, number]) => void
+  readonly started?: number
+  readonly seen?: SeenTimestamps
+  readonly off?: Set<string>
+  readonly engineFrame: EngineFrame
+  readonly features: { tick(): void; overlay(): void }
+  readonly tempo: { rate: number }
+  readonly carplay: Pick<CarPlayFeature, 'unit'>
+  readonly roomedBy: (dt: number, speed: number) => number
+  readonly spoiled: Pick<Edit, 'box'>[]
+  readonly getPlayHooks: () => PlayHooks | null
+  readonly getInteriorSys: () => InteriorSystem | null
+  readonly getWalkInSys: () => WalkInManager | null
+  readonly getPhoneOs: () => PhoneOS | null
+  readonly getRewind: () => Rewind | null
+  readonly getSmoke: () => Puffs | null
+  readonly getDebris: () => Crumbs | null
+  readonly getRoadTracks: () => Tracks | null
+  readonly getCarWheels: () => Wheels | null
+  readonly getStaff: () => Wand | null
+  readonly getEars: () => ReturnType<typeof rawHearingFn> | null
+  readonly getStreetLife: () => Street | null
+  readonly getNeighborhood: () => Neighborhood | null
+  readonly getSocial: () => SocialController | null
+  readonly getPillars: () => PillarsLoop | null
+  readonly getMapSys: () => MapSystem | null
+  readonly getSettingsOpen: () => boolean
+  readonly getTelemetry: () => Recorder | null
+  readonly report: Pick<Report, 'notes'>
+  readonly isMainSurveyReady: () => boolean
+  readonly isResetInProgress: () => boolean
+  readonly getResetWarmFrames: () => number
+  readonly decResetWarmFrames: () => void
+  readonly getTicking: () => boolean
+  readonly getTickSentAt: () => number
+  readonly setTickSentAt: (at: number) => void
+  readonly afterDissolve: Promise<void>
+  readonly firstPictured: () => void
+  readonly nearPictured: () => void
+}
+
+export interface FrameLoopController {
+  readonly started: number
+  readonly clock: FrameTimestampClock | null
+  /** The frame's whole GPU cost, every pass stamped (gpu-frame-cost.ts): null where the GPU does not draw passes in order, or has no clock to believe. */
+  readonly frameCost: FrameCost | null
+  /** Frames drawn since the page began (a refresh the pacer let go by is not one), and the display's time of the last, ms. */
+  readonly drawnFrames: number
+  readonly drawnAt: number
+  readonly sunRoom: SunRoomStats
+  readonly frameClock: FrameClock
+  readonly watchers: Set<(gap: number) => void>
+  readonly off: Set<string>
+  readonly laps: Record<string, number>
+  readonly spent: Record<string, number>
+  readonly seen: SeenTimestamps
+  readonly streetMeshCars: readonly StreetMeshCar[]
+  readonly marksAsked: boolean
+  readonly gpuInFlight: number
+  readonly frameMs: number
+  readonly screenMs: number
+  readonly fastestMs: number
+  readonly gpuMs: number
+  readonly marchMs: number
+  readonly windowMs: number
+  readonly cpuMs: number
+  readonly lastRawCpuMs: number
+  readonly lastLaps: Readonly<Record<string, number>>
+  readonly workCpuMs: number
+  readonly presentWaitMs: number
+  readonly taaMs: number
+  readonly gtaoMs: number
+  readonly clusterLightsMs: number
+  readonly dynShadowsMs: number
+  readonly volCloudsMs: number
+  readonly froxelFogMs: number
+  readonly giMs: number
+  readonly giCascadeMs: number
+  readonly giTraceMs: number
+  readonly giSvgfMs: number
+  readonly soloSimTime: number
+  readonly rainTime: number
+  paused: boolean
+  saying: string
+  podiumPicturePending: 'hero' | 'pieces' | null
+  sunMost(budget: number, moving: boolean): number
+  isMenuPaused(): boolean
+  markGiEditPending(): void
+  markRoads(tries: number): void
+  burst(n?: number): Promise<BurstResult>
+  frame(now: number, inBurst?: boolean): void
+  start(): void
+}
+
+/**
+ * Owns the GPU timestamp frame clock, sun-map tile budget, per-frame pacing/simulation/world update,
+ * `SceneRenderer` + `OverlayRenderer` orchestration, TAA/TSR resolve, glow blit, timestamp readback,
+ * opening readiness milestones (`seen`), `burst()`, and deferred road marks loading.
+ * Pre-allocates all per-frame parameter structs and scratch containers for zero steady-state GC.
+ */
+export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
+  const {
+    query, canvas, context, gpu, device, isLost, getLostWhy, getPortalAlpha,
+    core, world, march, farModel, nearLevels, askNowDefault,
+    getSceneRenderer, getOverlayRenderer, blit, taaGlowSrc,
+    getTaaPass, getTaaSharpness, getUpscaleMode, getFroxelFog, getShaderProbeGpu,
+    pacing, choice, fixed, clocked, hasExplicitTier, hasSavedTier,
+    getActiveTier, getScale, getFlags, fit, steer, shedding, fixedGpuMs,
+    drawnScale, autoDetectCtrl, isPendingSettingsApply,
+    pose, view, eyeFine, project, walk, getSpeed, controls, over,
+    first, joined, headlessSession, podiumActive: initialPodiumActive, getPodiumActive, podiumHost, arrivalAsked,
+    getResting, setResting, restful, leaveLanding,
+    getAhead, getShot, getDriveEnergy, getDriveDrift, getPlayedHud,
+    shown, realmLook, getGrade, easeMood,
+    engineFrame, features, tempo, carplay, roomedBy, spoiled,
+    getPlayHooks, getInteriorSys, getWalkInSys, getPhoneOs, getRewind,
+    getSmoke, getDebris, getRoadTracks, getCarWheels, getStaff, getEars,
+    getStreetLife, getNeighborhood, getSocial, getPillars, getMapSys,
+    getSettingsOpen, getTelemetry, report,
+    isMainSurveyReady, isResetInProgress, getResetWarmFrames, decResetWarmFrames,
+    getTicking, getTickSentAt, setTickSentAt,
+    afterDissolve, firstPictured, nearPictured,
+  } = deps
+
+  const spaceY = deps.spaceY ?? DEFAULT_SPACE_Y
+  const bayOn = deps.bayOn ?? BAY_ON
+  const started = deps.started ?? performance.now()
+  const off = deps.off ?? new Set<string>()
+  // (The march's own parts, `shade` and `refl`, are left out by the same names: scripts/frame-ledger.mjs, #704.)
+  march.ablate = off
+
+  // The GPU's own time for the march, where the device can say: the page's own march, and the march of the world
+  // seen through an open window (#367). The picture's size is steered by their sum: by the page's own alone, a window
+  // open cost a second march the steer knew nothing of, and the page ran at 30 frames a second beside it.
+  // With the frame-pace probe on (`?pace=1`, #704) the clock is also the probe's: a fifth phase (pace-probe.ts
+  // `PACE_CLOCK_PHASE`), taken on every other frame it times, whose pairs time the probe's GPU buckets. The probe
+  // stamps nothing itself (its own query sets lost the device on Metal). Off, the clock is as it was.
+  paceProbe.start({
+    on: query.get('pace') === '1',
+    frames: Number(query.get('pace-frames')) || undefined,
+    targetMs: () => pacing.interval,
+    refreshMs: () => pacing.refreshMs,
+    clocked: gpu.canTime,
+  })
+  streamProbe.start({
+    on: query.get('stream') === '1',
+    frames: Number(query.get('pace-frames')) || undefined,
+  })
+  const clock: FrameTimestampClock | null = gpu.canTime
+    ? {
+        set: device.createQuerySet({ type: 'timestamp', count: 18 }),
+        resolved: device.createBuffer({ label: 'frame-clock-resolved', size: 144, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+        read: device.createBuffer({ label: 'frame-clock-read', size: 144, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+        busy: false,
+        phase: 0,
+        paceTurn: false,
+      }
+    : null
+
+  // ── The sun's maps and the frame (#73) ──
+  /** Estimated GPU frames still awaiting completion, used to shed optional shadow-tile refreshes before queue depth builds latency. Uses `clock.busy` directly (zero IPC) when timestamps exist, or a single non-overlapping `onSubmittedWorkDone` fence otherwise. */
+  let gpuInFlight = 0
+  let gpuFenceArmed = false
+  let gpuSubmitSeq = 0
+  let gpuFenceSeq = 0
+  const onGpuFenceDone = () => { gpuFenceArmed = false; gpuInFlight = Math.max(0, gpuSubmitSeq - gpuFenceSeq) }
+  const onGpuFenceErr = () => { gpuFenceArmed = false; gpuInFlight = 0 }
+
+  const sunRoom: SunRoomStats = {
+    tileMs: 1,
+    share: 0,
+    owed: 0,
+    most: 0,
+    drew: 0,
+    moving: false,
+    fixed: query.has('suntiles') ? bounded(query.get('suntiles'), 8, 0, 64, true) : null,
+  }
+  /** How many tiles this frame has room for: `budget` is the frame's time (ms), `moving` whether the eye moved. */
+  const sunMost = (budget: number, moving: boolean): number => {
+    if (sunRoom.fixed !== null) return sunRoom.fixed
+    if (off.has('sun')) return 0
+    if (!moving) { sunRoom.owed = 0; return gpuInFlight >= 3 ? Math.min(2, SUN_TILES_A_FRAME) : SUN_TILES_A_FRAME }
+    // When 2+ submitted frames are already queued on the GPU, pause optional sun-tile ray work so queue latency drains.
+    if (gpuInFlight >= 2) return 0
+    // Quality step `sunTilesHalfShare` (res-governor.ts): half the share while the governor sheds it.
+    const share = sunRoom.share = SUN_SHARE * budget * (shedding('sunTilesHalfShare') ? 0.5 : 1)
+    sunRoom.owed = Math.min(sunRoom.owed + share, Math.max(share, sunRoom.tileMs))
+    return Math.min(SUN_TILES_A_FRAME, Math.floor(sunRoom.owed / sunRoom.tileMs))
+  }
+
+  let gpuMs = 0, marchMs = 0, windowMs = 0, frames = 0
+  // The frame's whole GPU cost (gpu-frame-cost.ts, #941): every pass stamped, on a GPU that draws them in order and
+  // whose clock the governor believes (`clocked`: not a phone's). `?framecost=0` leaves it out.
+  const frameCost: FrameCost | null = clocked && query.get('framecost') !== '0' && passesInOrder((gpu.adapter as { info?: { vendor?: string } }).info)
+    ? createFrameCost({
+        device, isLost, faults: gpu.faults,
+        // The governor's whole-cost sample: the frame's passes added up, of which the march's share (its last reading,
+        // by the pixels) grows with the scale and the rest is taken as fixed.
+        onCost: (at, sumMs) => { if (marchPerScale2 > 0) { pacing.governor.sample(at, marchPerScale2 * at * at, 0, sumMs); pacing.feed.sample(at, marchPerScale2 * at * at, 0, sumMs) } },
+        onOff: (why) => { report.notes.push(`frame cost off: ${why}`) },
+      })
+    : null
+  /** The march's last span over the scale it was drawn at, squared: ms at scale 1 (0 before the frame clock's first reading). */
+  let marchPerScale2 = 0
+  /** Frames drawn since the page began, and the display's time of the last one, ms. */
+  let drawnFrames = 0, drawnAt = 0
+  /** Whether the frame clock times the frame being drawn, and the frames drawn since it last timed one. */
+  let clockFrame = false, sinceClockFrame = 2
+  let taaMs = 0, gtaoMs = 0, clusterLightsMs = 0, dynShadowsMs = 0, volCloudsMs = 0, froxelFogMs = 0
+  const frameClock = createFrameClock(started)
+  let frameMs = frameClock.frameMs, screenMs = frameClock.screenMs, fastestMs = frameClock.fastestMs
+
+  /** What a frame costs this thread, smoothed, in ms; split into real JS/encode work vs swapchain/submit wait (#155). `heard` is the mover's answers, summed. */
+  let cpuMs = 0, lastRawCpuMs = 0, workCpuMs = 0, lastWorkMs = 0, presentWaitMs = 0, mark = 0
+  const spent: Record<string, number> = { heard: 0 }
+  /** The same parts for the frame now being drawn, or the last one drawn, each as it was and not smoothed: one long frame shows here and hardly at all in `spent` (#367). */
+  const laps: Record<string, number> = {
+    steer: 0, fallOn: 0, street: 0, update: 0, spoil: 0, step: 0, tend: 0, draw: 0, present: 0,
+  }
+  const lastLaps: Record<string, number> = {
+    steer: 0, fallOn: 0, street: 0, update: 0, spoil: 0, step: 0, tend: 0, draw: 0, present: 0,
+  }
+  const rawPerfScratch = { rawCpuMs: 0, laps: lastLaps }
+  const recordLastFramePerf = (rawMs: number, fullFrame: boolean) => {
+    lastRawCpuMs = rawMs
+    lastLaps.steer = laps.steer ?? 0
+    lastLaps.fallOn = laps.fallOn ?? 0
+    lastLaps.street = laps.street ?? 0
+    lastLaps.update = laps.update ?? 0
+    lastLaps.spoil = fullFrame ? (laps.spoil ?? 0) : 0
+    lastLaps.step = fullFrame ? (laps.step ?? 0) : 0
+    lastLaps.tend = fullFrame ? (laps.tend ?? 0) : 0
+    lastLaps.draw = fullFrame ? (laps.draw ?? 0) : 0
+    lastLaps.present = fullFrame ? (laps.present ?? 0) : 0
+  }
+  const lap = (name: string) => {
+    const t = performance.now()
+    laps[name] = t - mark
+    spent[name] = (spent[name] ?? 0) * 0.95 + (t - mark) * 0.05
+    mark = t
+  }
+
+  const watchers = new Set<(gap: number) => void>()
+  let paused = false, saying = '', wasMenuPaused = false
+  const isMenuPaused = () => !joined && (!first || first.engaged) && (Boolean(getSettingsOpen()) || MENU_MODES.has(controls.top))
+
+  let soloSimTime = 0
+  let rewindPrevClock: number | null = null
+  let rainTime = 0
+  let giEditPending = false
+  let giSunPending = false
+  let podiumPicturePending: 'hero' | 'pieces' | null = null
+  let streetMeshCars: readonly StreetMeshCar[] = EMPTY_STREET_MESH_CARS
+  const huskCarsScratch: HuskCarPose[] = []
+  let probeSrgbCanvas: OffscreenCanvas | null = null
+  let coldShadeSeen = 0
+  let lastColdShadeDrawAt = 0
+  let frameErrored = false, lastFrameError = '', frameErrorNotes = 0, frameRan = 0
+  /** Whether `burst` is drawing frames back to back: a frame it draws asks for no next one. */
+  let bursting = false
+  /** When the first picture was drawn and when the world round the eye was first whole: ms since the page was asked for. */
+  const seen: SeenTimestamps = deps.seen ?? { first: 0, near: 0, whole: 0 }
+  let lastCoveredDraw = 0
+  let marksAsked = false
+
+  // Reusable per-frame scratch containers to keep `frame()` allocation-free.
+  const eyeTrack = trackEye()
+  const drivingNow: DrivingFrame = { kmh: 0, slip: 0, drifting: false }
+  const eyeWasScratch: [number, number, number] = [0, 0, 0]
+  let eyeWasValid = false
+  const taaPrevEyeScratch: [number, number, number] = [0, 0, 0]
+  const taaPrevFwdScratch: [number, number, number] = [0, 0, 1]
+  let taaPrevValid = false
+  let taaPrevTanHalf = 1
+  let taaPrevFlags = -1
+  let taaPrevMaps = true
+  let taaPrevUnder = false
+  const frustumScratch: {
+    eye: readonly [number, number, number]
+    forward: readonly [number, number, number]
+    right: readonly [number, number, number]
+    tanHalfX: number
+  } = { eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], tanHalfX: 1 }
+  const groundAtFloor = (x: number, z: number) => core.ground_at(Math.floor(x), Math.floor(z))
+  const clockWordsScratch = new BigUint64Array(18)
+  const canvasSizeScratch: [number, number] = [1, 1]
+  const sunTendTimingScratch: { querySet: GPUQuerySet; begin: number; end: number } | undefined = clock
+    ? { querySet: clock.set, begin: 4, end: 5 }
+    : undefined
+  const taaTimingScratch: GPURenderPassTimestampWrites | undefined = clock
+    ? { querySet: clock.set, beginningOfPassWriteIndex: 8, endOfPassWriteIndex: 9 }
+    : undefined
+
+  const sceneInputScratch: ScenePassInput = {
+    encoder: null as unknown as GPUCommandEncoder,
+    to: null as unknown as Offscreen,
+    v: null as unknown as View,
+    extView: null as unknown as View,
+    flags: 0,
+    dt: 0,
+    now: 0,
+    worldRate: 1,
+    indoors: false,
+    podiumActive: false,
+    cameraCut: false,
+    timed: false,
+    timedPhase: -1,
+    timedBase: false,
+    timedPace: false,
+  }
+  const overlayInputScratch: MutableOverlayFrameInput = {
+    encoder: null as unknown as GPUCommandEncoder,
+    to: null as unknown as Offscreen,
+    view: null as unknown as View,
+    overlayTemporal: null as unknown as OverlayFrameInput['overlayTemporal'],
+    seconds: 0,
+    dt: 0,
+    aspect: 1,
+    flags: 0,
+    indoors: false,
+    podiumActive: false,
+    podiumDarkroom: false,
+    studioDarkBackdrop: false,
+    isDebugOrPlain: false,
+    cameraCut: false,
+    taaActive: false,
+    taaReset: false,
+    upscaleActive: false,
+    upscaleMode: 'tsr',
+    fogLvl: 0,
+    overcast: 0,
+    goldenHaze: 0,
+    twilight: 0,
+    dayFade: 0,
+    physSun: shown.rawSun,
+    skyLutActive: false,
+    skyExposure: 1,
+    aerialStrength: 0,
+    shownDirect: 1,
+    shownLow: 0,
+    lampPhases: 0,
+    drawPeople: false,
+    catenaryWanted: false,
+    froxelFogActive: false,
+    timedBase: false,
+    timedPace: false,
+    streetMeshCars: EMPTY_STREET_MESH_CARS,
+    activeProbe: null,
+  }
+  const taaInputScratch: TaaInput = {
+    color: null as unknown as GPUTextureView,
+    depth: null as unknown as GPUTextureView,
+    velocity: null as unknown as GPUTextureView,
+    vis0: null,
+    vis1: null,
+    surfaceAux: null,
+    disableDemod: false,
+    renderSize: canvasSizeScratch,
+    allocSize: canvasSizeScratch,
+    outputSize: canvasSizeScratch,
+    jitter: [0, 0],
+    reset: false,
+    dt: 0,
+    sharpness: 0,
+    mode: 'tsr',
+  }
+  const froxelApplyScratch: FroxelFogApplyParams = {
+    target: null as unknown as GPUTextureView,
+    format: 'rgba16float',
+    depth: null as unknown as GPUTextureView,
+    farDepth: null,
+    viewportSize: canvasSizeScratch,
+    skyWeight: 1,
+  }
+  const portalMaskUvMaxScratch: [number, number] = [1, 1]
+  const portalMaskUvClampScratch: [number, number] = [1, 1]
+  const portalMaskScratch: MutablePortalMask = {
+    view: null as unknown as GPUTextureView,
+    uvMax: portalMaskUvMaxScratch,
+    uvClamp: portalMaskUvClampScratch,
+  }
+  // Pre-allocated mutable sample for `autoDetectCtrl.tickSettler` (zero per-frame GC allocation).
+  const settlerSample: {
+    dtMs: number; eligible: boolean; tier: QualityTier; driving: boolean
+    scale: number; floor: number; shed: number; clocked: boolean
+    totalGpuMs: number; budgetMs: number; lateShare: number; workCpuMs: number
+  } = {
+    dtMs: 0, eligible: false, tier: getActiveTier(), driving: false,
+    scale: 1, floor: 0.5, shed: 0, clocked: false,
+    totalGpuMs: 0, budgetMs: 16.67, lateShare: 0, workCpuMs: 0,
+  }
+
+  // In-flight timestamp readback metadata (guarded by `clock.busy` so at most one readback runs at a time).
+  let tsSampledPhase = 0
+  let tsSampledScale = 1
+  let tsPaceFrame = 0
+  let tsSunDrew = 0
+  let tsWindowed = false
+  let tsGtaoRan = false
+  let tsTaaRan = false
+  let tsClusterRan = false
+  let tsDynShadowRan = false
+  let tsVolCloudsRan = false
+  let tsFroxelFogRan = false
+  let tsGiRan = false
+  const onClockDone = () => { if (clock) clock.busy = false; gpuInFlight = 0 }
+  const onClockWords = (words: BigUint64Array) => {
+    if (tsPaceFrame) paceClockWords(tsPaceFrame, tsSampledPhase, words)
+    const [a, b, c, d, e, f, g0, g1, t0, t1, cl0, cl1, ds0, ds1, vc0, vc1, ff0, ff1] = words
+    // What a tile of the sun's maps took, from the first of this frame's beginning to the last one's end (a query
+    // nothing wrote keeps what it last read: counted only where tiles were drawn). Held to what a tile can be, so
+    // one wild reading (a phone's clock gives them, raw-webgpu) neither stops the maps nor floods the frame.
+    if (tsSunDrew > 0 && f > e) sunRoom.tileMs += (Math.max(0.05, Math.min(8, Number(f - e) / 1e6 / tsSunDrew)) - sunRoom.tileMs) * 0.2
+    const sceneRenderer = getSceneRenderer()
+    if (tsSampledPhase === 0) {
+      if (tsGtaoRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; gtaoMs = gtaoMs ? gtaoMs + (ms - gtaoMs) * 0.2 : ms }
+      if (tsTaaRan && t1 > t0) { const ms = Number(t1 - t0) / 1e6; taaMs = taaMs ? taaMs + (ms - taaMs) * 0.2 : ms }
+      if (tsClusterRan && cl1 > cl0) { const ms = Number(cl1 - cl0) / 1e6; clusterLightsMs = clusterLightsMs ? clusterLightsMs + (ms - clusterLightsMs) * 0.2 : ms }
+      if (tsDynShadowRan && ds1 > ds0) { const ms = Number(ds1 - ds0) / 1e6; dynShadowsMs = dynShadowsMs ? dynShadowsMs + (ms - dynShadowsMs) * 0.2 : ms }
+      if (tsVolCloudsRan && vc1 > vc0) { const ms = Number(vc1 - vc0) / 1e6; volCloudsMs = volCloudsMs ? volCloudsMs + (ms - volCloudsMs) * 0.2 : ms }
+      if (tsFroxelFogRan && ff1 > ff0) { const ms = Number(ff1 - ff0) / 1e6; froxelFogMs = froxelFogMs ? froxelFogMs + (ms - froxelFogMs) * 0.2 : ms }
+    } else if (tsSampledPhase === 1) {
+      if (tsGiRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; sceneRenderer.giMs = sceneRenderer.giMs ? sceneRenderer.giMs + (ms - sceneRenderer.giMs) * 0.2 : ms }
+    } else if (tsSampledPhase === 2) {
+      if (tsGiRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; sceneRenderer.giCascadeMs = sceneRenderer.giCascadeMs ? sceneRenderer.giCascadeMs + (ms - sceneRenderer.giCascadeMs) * 0.2 : ms }
+    } else if (tsSampledPhase === 3) {
+      if (tsGiRan) {
+        if (g1 > g0) { const ms = Number(g1 - g0) / 1e6; sceneRenderer.giTraceMs = sceneRenderer.giTraceMs ? sceneRenderer.giTraceMs + (ms - sceneRenderer.giTraceMs) * 0.2 : ms }
+        if (t1 > t0) { const ms = Number(t1 - t0) / 1e6; sceneRenderer.giSvgfMs = sceneRenderer.giSvgfMs ? sceneRenderer.giSvgfMs + (ms - sceneRenderer.giSvgfMs) * 0.2 : ms }
+      }
+    }
+    const through = tsWindowed && d > c ? Number(d - c) / 1e6 : 0
+    windowMs += (through - windowMs) * 0.1
+    // (The last one as it was is kept beside the smoothed: late frames are answered by what the march took just now.)
+    // Both marches as one stretch of the GPU's time, from where the page's own began to where the window's ended: added
+    // up, the two overlapped and were counted for more than they took.
+    if (b > a) {
+      marchMs = tsWindowed && d > a ? Number(d - a) / 1e6 : Number(b - a) / 1e6
+      gpuMs += (marchMs - gpuMs) * 0.1
+      // The governor's GPU sample: the march's own span (it grows with the pixels) and the timed output-size passes.
+      // (Where every pass is stamped the governor's sample is the whole frame's, given as each of those is read: gpu-frame-cost.ts.)
+      marchPerScale2 = marchMs / Math.max(0.01, tsSampledScale * tsSampledScale)
+      if (clocked && !frameCost?.on) { const fixedMs = fixedGpuMs(); pacing.governor.sample(tsSampledScale, marchMs, fixedMs); pacing.feed.sample(tsSampledScale, marchMs, fixedMs) }
+    }
+  }
+  const tsReadbackOptsScratch = clock
+    ? {
+        buffer: clock.read,
+        device,
+        isLost,
+        faults: gpu.faults,
+        into: clockWordsScratch,
+        onDone: onClockDone,
+        onWords: onClockWords,
+      }
+    : null
+
+  const onPodiumPictured = () => podiumHost?.pictured()
+  const onPodiumFailed = (e: unknown) => podiumHost?.failed(e)
+  const onDissolveShown = () => farModel.shown()
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return
+      const now = performance.now()
+      frameClock.resumed = true
+      frameClock.last = now
+      world.resetWatchdog(now)
+      if (getTicking() && getTickSentAt() > 0) setTickSentAt(now)
+      // WebKit/iOS can invalidate the WebGPU canvas swapchain while backgrounded even when the device survives.
+      if (!isLost()) {
+        try { context.configure({ device, format: gpu.format, alphaMode: getPortalAlpha() ? 'premultiplied' : 'opaque' }) } catch { /* handled on draw or device.lost */ }
+      }
+    })
+  }
+
+  const frame = (now: number, inBurst?: boolean) => {
+    if (isLost()) return
+    const podiumActive = getPodiumActive ? getPodiumActive() : initialPodiumActive
+    // (While a burst draws, the screen's own frames wait: the burst's frames are all the GPU is given.)
+    if (bursting && inBurst !== true) { requestAnimationFrame(frame); return }
+    streamProbe.raf(now)
+    try {
+      // At rest, a screen frame that comes too soon after the last one drawn is let go by, unseen by the watchers too: what
+      // they are handed is the time since the last frame drawn. (Two milliseconds short still counts, so 60 Hz gives 30.)
+      const wasResting = getResting()
+      const nowResting = restful(now)
+      setResting(nowResting)
+      if (nowResting && now - frameClock.last < REST_MS - 2) return
+      // Quality mode's lock (features/pacing.ts): a refresh between two locked frames is let go by, as the rest above is.
+      if (!pacing.due(now)) return
+      paceProbe.frameStart(now)
+      streamProbe.frameStart(now, world.stats)
+      const began = mark = performance.now()
+      const rawGap = Math.max(0, now - frameClock.last)
+      // A frame's time is when it was scheduled, which can be before a long task held the thread (#330): the gap is also
+      // measured from when the last frame ran, or the watchdogs take a 3 s stall for a stalled worker.
+      const ranGap = frameRan > 0 ? began - frameRan : 0
+      frameRan = began
+      if (rawGap > 1000 || ranGap > 1000) {
+        world.resetWatchdog(began)
+        if (getTicking() && getTickSentAt() > 0) setTickSentAt(began)
+      }
+      const telemetry = getTelemetry()
+      const mapSys = getMapSys()
+      rawPerfScratch.rawCpuMs = lastRawCpuMs
+      if (paused || isPendingSettingsApply()) {
+        getEars()?.setPaused(true)
+        const dtPaused = Math.min(0.1, rawGap / 1000)
+        for (const each of watchers) each(rawGap)
+        telemetry?.frame(dtPaused, rawGap, now, rawPerfScratch)
+        frameClock.last = now
+        return
+      }
+      if (mapSys?.opaque) {
+        getEars()?.setPaused(true)
+        const dtMap = Math.min(0.1, rawGap / 1000)
+        // A pad still steers the map's keys (#382: input.ts's menu layer); what its stick turned is the map's, not the eye's.
+        if (!headlessSession) controls.poll?.(dtMap)
+        controls.turn()
+        for (const each of watchers) each(rawGap)
+        telemetry?.frame(dtMap, rawGap, now, rawPerfScratch)
+        // While the fullscreen entry map is open, keep background WASM sector workers building the chosen landing spot!
+        const ahead = getAhead()
+        if (ahead) world.update(eyeFine(ahead))
+        carplay.unit?.frame(now, (now - started) / 1000)
+        frameClock.last = now
+        return
+      }
+      // A frame the page draws (a refresh the pacer let go by returned above): what a check counts and times (`engine.frames`, `engine.frameAt`).
+      drawnFrames++
+      drawnAt = now
+      // Whether the frame clock times this frame: when its last reading is back, and, where every pass is stamped, on one
+      // frame in three at most. (A GPU quick enough to answer before the next frame had the clock time every frame and
+      // the stamps none, so the governor's whole cost stopped: #941.) Every pass begun from here to the frame's submit
+      // is stamped (gpu-frame-cost.ts) unless the clock times this frame.
+      clockFrame = Boolean(clock && !clock.busy) && !(frameCost?.on && sinceClockFrame < 2)
+      sinceClockFrame = clockFrame ? 0 : sinceClockFrame + 1
+      frameCost?.begin(clockFrame || off.has('frameCost'))
+      const { gap, dt, discontinuity } = stepFrameClock(frameClock, now, nowResting, wasResting)
+      if (discontinuity) pacing.resetClock()
+      pacing.advance(gap, engineFrame)
+      frameMs = frameClock.frameMs; screenMs = frameClock.screenMs; fastestMs = frameClock.fastestMs
+      for (const each of watchers) each(gap)
+      telemetry?.frame(dt, gap, now, rawPerfScratch)
+      // Riding a thing, the eye goes where it goes; otherwise where the keys take it.
+      const ph = getPlayHooks()
+      if (!headlessSession) controls.poll?.(dt)
+      const menuPaused = isMenuPaused()
+      getEars()?.setPaused(menuPaused)
+      if (wasMenuPaused && !menuPaused && getTicking() && getTickSentAt() > 0) setTickSentAt(began)
+      wasMenuPaused = menuPaused
+      const budget = governorBudgetMs(pacing)
+      const interiorSys = getInteriorSys()
+      const resetInProgress = isResetInProgress()
+      const shot = getShot()
+      if (!menuPaused) {
+        shot?.before?.()
+        ph?.drawAhead(now)
+        if (!resetInProgress && !interiorSys?.frame(dt) && !(ph?.alive.frame(dt) ?? false) && !(ph?.me.frame(dt) ?? false)) walk(dt)
+        ph?.stuntHud.frame(dt)
+        getPhoneOs()?.frame(dt)
+        shot?.after(dt)
+        // What the thread held of this interval (the last frame's own work, and how long after its refresh this one
+        // began: a long task), and whether the world is still arriving: the governor learns nothing from either (#941).
+        const arriving = !(seen.near > 0) || now - seen.near < 3000 || resetInProgress || getResetWarmFrames() > 0 || now - lastColdShadeDrawAt < 4000
+        // (The last frame's own work goes beside it: only that says the thread had a hand in a late frame, since a
+        // frame also begins long after its refresh when it is the GPU that is behind.)
+        if (!discontinuity) steer(budget, gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving, lastWorkMs)
+        // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
+        ph?.stepSpells(dt)
+      } else {
+        controls.turn()
+      }
+      /** How fast the world goes this frame (`worldPace`). */
+      const worldRate = menuPaused ? 0 : (ph ? ph.worldPace() : tempo.rate)
+      const indoors = Boolean(interiorSys?.active)
+      // The features' frame (feature-registry.ts): written in place, then each feature's fixed steps and tick.
+      {
+        const f = engineFrame, tel = ph?.alive.telemetry ?? null
+        f.now = now; f.seconds = (now - started) / 1000; f.dt = dt; f.worldRate = worldRate
+        f.eye[0] = pose.x * M; f.eye[1] = pose.y * M; f.eye[2] = pose.z * M
+        const ev = discontinuity ? (eyeTrack.reset(), eyeTrack.update(f.eye[0], f.eye[2], now)) : eyeTrack.update(f.eye[0], f.eye[2], now)
+        f.eyeVelocity[0] = ev[0]; f.eyeVelocity[1] = ev[1]
+        if (tel) { drivingNow.kmh = tel.kmh; drivingNow.slip = tel.slip; drivingNow.drifting = tel.drifting; f.driving = drivingNow } else f.driving = null
+        f.rain = march.rain; f.dark = march.lights; f.indoors = indoors
+        // The darkroom podium stage holds the page's features (the delivery shift, racing) still, as it did before the registry (#584).
+        if (!podiumActive && !menuPaused) features.tick()
+      }
+      const rewind = getRewind()
+      if (rewind) {
+        if (rewindPrevClock !== null) soloSimTime += rewind.clock - rewindPrevClock
+        rewindPrevClock = rewind.clock
+      } else {
+        soloSimTime += dt * worldRate
+      }
+      rainTime += dt * worldRate
+      const smokeRef = getSmoke()
+      smokeRef?.setRate(worldRate)
+      const v = view(), to = fit()
+      // How fast the eye goes, metres a second.
+      const eyeSpeed = eyeWasValid ? Math.hypot(v.eye[0] - eyeWasScratch[0], v.eye[1] - eyeWasScratch[1], v.eye[2] - eyeWasScratch[2]) / M / Math.max(dt, 1e-3) : 0
+      eyeWasScratch[0] = v.eye[0]; eyeWasScratch[1] = v.eye[1]; eyeWasScratch[2] = v.eye[2]; eyeWasValid = true
+      march.roofed = roomedBy(dt, eyeSpeed)
+      getStaff()?.frame(v)
+      getEars()?.frame(v.eye, pose.yaw, menuPaused ? 0 : dt)
+      if (!menuPaused) {
+        ph?.getMagic()?.step(dt)
+        ph?.grip.frame()
+        ph?.ownHold(v)
+      }
+      lap('steer')
+      const streetLife = getStreetLife()
+      const neighborhood = getNeighborhood()
+      // (Never last frame's: their skins may have been released since.)
+      streetMeshCars = EMPTY_STREET_MESH_CARS
+      if (!resetInProgress) {
+        if (!menuPaused) ph?.fallOn(dt)
+        lap('fallOn')
+        if (!indoors) {
+          const warmFrames = getResetWarmFrames()
+          if (warmFrames > 0) {
+            // Stagger post-reset world cut, street repopulation, and neighborhood hydration across frames (#255).
+            if (warmFrames <= 2) streetLife?.frame(dt * worldRate, v)
+            if (warmFrames <= 1) neighborhood?.frame(v)
+            decResetWarmFrames()
+          } else {
+            streetLife?.frame(dt * worldRate, v)
+            neighborhood?.frame(v)
+          }
+          // Posed now, so the wheels stepped below and the meshes drawn this frame agree.
+          streetMeshCars = streetLife ? streetLife.meshCars(v) : EMPTY_STREET_MESH_CARS
+          // A generated car drawn as its mesh (#961, `?huskCar=`): after meshCars, which shows every voxel look again.
+          const husk = huskStreet()
+          if (husk && streetLife) husk.collect(streetLife.huskCars(husk.name, huskCarsScratch), v.eye)
+        }
+        lap('street')
+      } else {
+        lap('fallOn')
+        lap('street')
+      }
+      const worldEye = eyeFine(interiorSys?.streetAnchor ?? getAhead() ?? v.eye)
+      if (!podiumActive) {
+        // Keep frustum-first column prioritization active after `seen.near` (`only = false`) so buildings in view always
+        // stream ahead of back-hemisphere columns while still streaming the full box around the camera.
+        frustumScratch.eye = worldEye; frustumScratch.forward = v.forward; frustumScratch.right = v.right
+        frustumScratch.tanHalfX = v.tanHalf * (to.size[0] / Math.max(1, to.size[1]))
+        world.setFrustum(frustumScratch, !seen.near)
+      }
+      if (seen.near > 0) world.takeBudgetMs = worldTakeBudgetMs(eyeSpeed, world.stats.wanted)
+      world.update(worldEye)
+      lap('update')
+      // While the opaque loading overlay covers the canvas before `seen.near`, keep feeding sector workers every rAF
+      // but throttle invisible WebGPU raymarching to ~4 Hz so the GPU & compositor stay free for the podium video and
+      // sector uploads; draw immediately as soon as the opening frustum is ready or `landing.pack` finishes (#840).
+      if (seen.first > 0 && !seen.near && !podiumActive && document.getElementById('loading')) {
+        const fp = world.frustumProgress(nearLevels)
+        loading.progress(fp.share)
+        const nearReady = isMainSurveyReady() && world.stats.stale === 0 && world.stats.made > 0 && fp.done
+        const farNeedsTick = !farModel.ready && pose.y <= spaceY && farModel.stats.coming === 0
+        if (!nearReady && !farNeedsTick && now - lastCoveredDraw < 250) {
+          recordLastFramePerf(performance.now() - began, false)
+          return
+        }
+        lastCoveredDraw = now
+      }
+      const sceneRenderer = getSceneRenderer()
+      if (giEditPending && world.stats.stale === 0) {
+        giEditPending = false
+        sceneRenderer.bumpGiForceFull()
+        sceneRenderer.giSvgfReset = true
+      }
+      if (spoiled.length && !off.has('spoil') && world.stats.stale === 0 && world.stats.wanted === 0) {
+        for (const edit of spoiled) march.sun.spoil(edit)
+        spoiled.length = 0
+        giSunPending = true
+        sceneRenderer.bumpGiForceFull()
+      }
+      lap('spoil')
+      const encoder = device.createCommandEncoder()
+      const timed = clockFrame
+      // Round-robin strictly matched (begin, end) timestamp pairs across 4 phases on the 18-slot query set
+      // so every Metal command buffer stays strictly non-nested and well under Apple Silicon's attachment cap.
+      const timedPhase = timed ? (clock!.paceTurn ? PACE_CLOCK_PHASE : clock!.phase) : -1
+      const timedBase = timed && timedPhase === 0
+      // The pace phase (probe on only): slots 0 to 5 as every phase, and the GI, TAA and froxel pairs on the slots phases
+      // 0 and 1 give them (pace-probe.ts `PACE_CLOCK_BUCKET_SLOTS`, which says why the other buckets have none).
+      const timedPace = timed && timedPhase === PACE_CLOCK_PHASE
+      const paceFrame = timed ? paceProbe.frame() : 0
+      const carWheelsRef = getCarWheels()
+      if (!indoors) {
+        getDebris()?.step(dt * worldRate, groundAtFloor)
+        ph?.gathering.step(dt * worldRate)
+        smokeRef?.step(dt * worldRate)
+        if (rewind && smokeRef) smokeRef.setClock(rewind.clock)
+        getRoadTracks()?.step(dt * worldRate)
+        if (!off.has('wheels') && carWheelsRef && ph) carWheelsRef.step(dt * worldRate, ph.wheelVehicles(), ph.groundUnder)
+      }
+      lap('step')
+      for (const level of world.moved) march.sun.age(level)
+      // (Moving: more than a metre a second.)
+      const moving = eyeSpeed > 1
+      sunRoom.moving = moving
+      sunRoom.most = sunMost(budget, moving)
+      const sunDrew = sunRoom.drew = indoors ? 0 : march.tend(encoder, v, world.wholeFrom(), sunRoom.most, timed ? sunTendTimingScratch : undefined)
+      if (!indoors && giSunPending && sunDrew === 0) {
+        giSunPending = false
+        sceneRenderer.bumpGiForceFull()
+        sceneRenderer.giSvgfReset = true
+      }
+      if (moving) sunRoom.owed -= sunDrew * sunRoom.tileMs
+      lap('tend')
+      const flags = getFlags()
+      const eyeJumpM = taaPrevValid ? Math.hypot(v.eye[0] - taaPrevEyeScratch[0], v.eye[1] - taaPrevEyeScratch[1], v.eye[2] - taaPrevEyeScratch[2]) / M : 0
+      const fwdDot = taaPrevValid ? v.forward[0] * taaPrevFwdScratch[0] + v.forward[1] * taaPrevFwdScratch[1] + v.forward[2] * taaPrevFwdScratch[2] : 1
+      const fovJump = taaPrevValid ? Math.abs(v.tanHalf - taaPrevTanHalf) : 0
+      const stateChanged = flags !== taaPrevFlags || march.maps !== taaPrevMaps || march.under !== taaPrevUnder
+      const cameraCut = eyeJumpM > 5 || fwdDot < 0.7 || fovJump > 0.15 || stateChanged
+      const extView = indoors ? (interiorSys?.exteriorView(v, 1) ?? v) : v
+
+      sceneInputScratch.encoder = encoder
+      sceneInputScratch.to = to
+      sceneInputScratch.v = v
+      sceneInputScratch.extView = extView
+      sceneInputScratch.flags = flags
+      sceneInputScratch.dt = dt
+      sceneInputScratch.now = now
+      sceneInputScratch.worldRate = worldRate
+      sceneInputScratch.indoors = indoors
+      sceneInputScratch.podiumActive = podiumActive
+      sceneInputScratch.cameraCut = cameraCut
+      sceneInputScratch.timed = timed
+      sceneInputScratch.timedPhase = timedPhase
+      sceneInputScratch.timedBase = timedBase
+      sceneInputScratch.timedPace = timedPace
+      const sceneOut = sceneRenderer.renderScenePass(sceneInputScratch)
+
+      const upscaleMode = getUpscaleMode()
+      let heroFrame: HeroFrame | undefined
+      let drewPieces = false
+      let froxelFogRan = false
+      let deferredFroxelSkyWeight: number | null = null
+      if (!sceneOut.inSpace) {
+        overlayInputScratch.encoder = encoder
+        overlayInputScratch.to = to
+        overlayInputScratch.view = v
+        overlayInputScratch.overlayTemporal = sceneOut.overlayTemporal
+        overlayInputScratch.seconds = sceneOut.seconds
+        overlayInputScratch.dt = dt
+        overlayInputScratch.aspect = sceneOut.aspect
+        overlayInputScratch.flags = flags
+        overlayInputScratch.indoors = indoors
+        overlayInputScratch.podiumActive = podiumActive
+        overlayInputScratch.podiumDarkroom = sceneOut.podiumDarkroom
+        overlayInputScratch.studioDarkBackdrop = sceneOut.studioDarkBackdrop
+        overlayInputScratch.isDebugOrPlain = sceneOut.isDebugOrPlain
+        overlayInputScratch.cameraCut = cameraCut
+        overlayInputScratch.taaActive = sceneOut.taaActive
+        overlayInputScratch.taaReset = sceneOut.taaReset
+        overlayInputScratch.upscaleActive = sceneOut.upscaleActive
+        overlayInputScratch.upscaleMode = upscaleMode
+        overlayInputScratch.fogLvl = sceneOut.fogLvl
+        overlayInputScratch.overcast = sceneOut.overcast
+        overlayInputScratch.goldenHaze = sceneOut.goldenHaze
+        overlayInputScratch.twilight = sceneOut.twilight
+        overlayInputScratch.dayFade = sceneOut.dayFade
+        overlayInputScratch.physSun = sceneOut.physSun
+        overlayInputScratch.skyLutActive = sceneOut.skyLutActive
+        overlayInputScratch.skyExposure = sceneOut.skyExposure
+        overlayInputScratch.aerialStrength = sceneOut.aerialStrength
+        overlayInputScratch.shownDirect = shown.direct
+        overlayInputScratch.shownLow = shown.low
+        overlayInputScratch.lampPhases = sceneOut.lampPhases
+        overlayInputScratch.drawPeople = sceneOut.drawPeople
+        overlayInputScratch.catenaryWanted = sceneOut.catenaryWanted
+        overlayInputScratch.froxelFogActive = sceneOut.froxelFogActive
+        overlayInputScratch.timedBase = timedBase
+        overlayInputScratch.timedPace = timedPace
+        overlayInputScratch.streetMeshCars = streetMeshCars
+        overlayInputScratch.activeProbe = sceneOut.activeProbe
+        const overlayOut = getOverlayRenderer().draw(overlayInputScratch as OverlayFrameInput)
+        heroFrame = overlayOut.heroFrame
+        drewPieces = overlayOut.drewPieces
+        sceneRenderer.lastCatenaryActive = overlayOut.lastCatenaryActive
+        froxelFogRan = overlayOut.froxelFogRan
+        deferredFroxelSkyWeight = overlayOut.deferredFroxelSkyWeight
+      }
+
+      // The Cleave's seam and point and time's motes, over everything; then what they do to the whole picture (glow.ts).
+      const fxNow = ph ? ph.drawSpells(encoder, to, v, (now - started) / 1000) : null
+      let blitSrc: GlowSource = to
+      let taaRan = false
+      const taaPass = getTaaPass()
+      const froxelFog = getFroxelFog()
+      const pillars = getPillars()
+      if (sceneOut.upscaleActive && taaPass) {
+        paceRan(PACE_GPU_POST_FX)
+        canvasSizeScratch[0] = canvas.width
+        canvasSizeScratch[1] = canvas.height
+        taaInputScratch.color = to.color
+        taaInputScratch.depth = to.depth
+        taaInputScratch.velocity = march.velocityView
+        taaInputScratch.vis0 = march.vis0View
+        taaInputScratch.vis1 = march.vis1View
+        taaInputScratch.surfaceAux = march.surfaceAuxView
+        taaInputScratch.disableDemod = sceneRenderer.lastFroxelFogActive && deferredFroxelSkyWeight === null
+        taaInputScratch.renderSize = to.size
+        taaInputScratch.allocSize = to.allocSize
+        taaInputScratch.outputSize = canvasSizeScratch
+        taaInputScratch.jitter = sceneOut.jitter
+        taaInputScratch.reset = sceneOut.taaReset
+        taaInputScratch.dt = dt
+        taaInputScratch.sharpness = getTaaSharpness()
+        taaInputScratch.mode = upscaleMode === 'easu' ? 'easu' : 'tsr'
+        // (`engine.off` `tsrPrepared` / `tsrLegacy`: the other resolve path, to cost one against the other in one page.)
+        taaInputScratch.prepared = off.has('tsrPrepared') ? true : off.has('tsrLegacy') ? false : undefined
+        const resolvedView = taaPass.resolve(
+          encoder,
+          taaInputScratch,
+          timedBase || timedPace ? taaTimingScratch : undefined,
+        )
+        if (deferredFroxelSkyWeight !== null && froxelFog) {
+          froxelApplyScratch.target = resolvedView
+          froxelApplyScratch.format = 'rgba16float'
+          froxelApplyScratch.depth = to.depth
+          froxelApplyScratch.farDepth = farModel.depth
+          froxelApplyScratch.viewportSize = canvasSizeScratch
+          froxelApplyScratch.skyWeight = deferredFroxelSkyWeight
+          froxelFog.apply(encoder, froxelApplyScratch)
+        }
+        const cap = taaPass.stats().capacity
+        taaGlowSrc.texture = taaPass.texture
+        taaGlowSrc.color = resolvedView
+        taaGlowSrc.size[0] = canvas.width; taaGlowSrc.size[1] = canvas.height
+        taaGlowSrc.allocSize[0] = cap[0]; taaGlowSrc.allocSize[1] = cap[1]
+        taaGlowSrc.bloomSize[0] = to.size[0]; taaGlowSrc.bloomSize[1] = to.size[1]
+        taaGlowSrc.bloomAllocSize[0] = to.allocSize[0]; taaGlowSrc.bloomAllocSize[1] = to.allocSize[1]
+        blitSrc = pillars ? pillars.applyFrameInterp(encoder, taaGlowSrc, to.size, to.allocSize, canvasSizeScratch, sceneOut.taaReset) : taaGlowSrc
+        taaRan = true
+        if (sceneOut.taaActive) sceneRenderer.taaFrame++
+        sceneRenderer.taaNeedsReset = false
+      } else {
+        taaMs = 0
+      }
+      sceneRenderer.taaWasActive = sceneOut.taaActive
+      taaPrevEyeScratch[0] = v.eye[0]; taaPrevEyeScratch[1] = v.eye[1]; taaPrevEyeScratch[2] = v.eye[2]
+      taaPrevFwdScratch[0] = v.forward[0]; taaPrevFwdScratch[1] = v.forward[1]; taaPrevFwdScratch[2] = v.forward[2]
+      taaPrevTanHalf = v.tanHalf
+      taaPrevValid = true
+      taaPrevFlags = flags; taaPrevMaps = march.maps; taaPrevUnder = march.under
+      if (indoors || pose.y > spaceY) {
+        sceneRenderer.prevOverlayValid = false
+      } else {
+        sceneRenderer.recordPrevOverlayView(v, to.size[0] / Math.max(1, to.size[1]))
+      }
+      easeMood(Math.min(nowResting ? gap : frameMs, 100) / 1000, getGrade())
+      const portalAlpha = getPortalAlpha()
+      const texBegan = performance.now()
+      let backbufferView: GPUTextureView
+      try {
+        backbufferView = context.getCurrentTexture().createView()
+      } catch {
+        context.configure({ device, format: gpu.format, alphaMode: portalAlpha ? 'premultiplied' : 'opaque' })
+        backbufferView = context.getCurrentTexture().createView()
+      }
+      const texMs = performance.now() - texBegan
+      let portalMask: PortalMask | null = null
+      if (portalAlpha && march.screen.portal && march.screen.up > 0 && farModel.portalMask) {
+        portalMaskUvMaxScratch[0] = to.size[0] / to.allocSize[0]
+        portalMaskUvMaxScratch[1] = to.size[1] / to.allocSize[1]
+        portalMaskUvClampScratch[0] = Math.max(0.5 / to.allocSize[0], (to.size[0] - 0.5) / to.allocSize[0])
+        portalMaskUvClampScratch[1] = Math.max(0.5 / to.allocSize[1], (to.size[1] - 0.5) / to.allocSize[1])
+        portalMaskScratch.view = farModel.portalMask
+        portalMask = portalMaskScratch
+      }
+      if (!off.has('glow')) {
+        blit(
+          encoder,
+          blitSrc,
+          backbufferView,
+          indoors || march.under || pose.y > spaceY ? 0 : march.rain * (0.35 + 0.65 * march.day) * (ph?.alive.inside ? 0.45 : 1),
+          rainTime,
+          march.under ? UNDER_GRADE : realmLook.grade ?? getGrade(),
+          march.under || pose.y > spaceY ? 0 : 1 - march.day,
+          realmLook.tint,
+          getDriveEnergy(),
+          getDriveDrift(),
+          fxNow,
+          fxNow ? to.depth : null,
+          portalMask,
+          pillars?.glowLookForFrame((now - started) / 1000) ?? null,
+          march.day,
+          worldRate,
+          shown.low,
+        )
+      }
+      if (timed && clock) {
+        encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0)
+        encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144)
+      }
+      frameCost?.resolve(encoder, getScale())
+      const subBegan = performance.now()
+      device.queue.submit([encoder.finish()])
+      frameCost?.submitted()
+      if (clock) {
+        // Piggyback on the existing timestamp-readback `mapAsync` fence with zero extra `onSubmittedWorkDone` IPC overhead.
+        gpuInFlight = clock.busy ? Math.min(4, gpuInFlight + 1) : 1
+      } else if (typeof device.queue.onSubmittedWorkDone === 'function') {
+        const seq = ++gpuSubmitSeq
+        if (!gpuFenceArmed && (frameMs > budget * 0.85 || (seq & 3) === 0)) {
+          gpuFenceArmed = true
+          gpuFenceSeq = seq
+          void device.queue.onSubmittedWorkDone().then(onGpuFenceDone, onGpuFenceErr)
+        } else if (gpuFenceArmed) {
+          gpuInFlight = Math.min(4, gpuInFlight + 1)
+        }
+      } else {
+        gpuInFlight = 0
+      }
+      heroFrame?.submitted()
+      if ((podiumPicturePending === 'hero' && heroFrame) || (podiumPicturePending === 'pieces' && drewPieces)) {
+        podiumPicturePending = null
+        void device.queue.onSubmittedWorkDone().then(onPodiumPictured, onPodiumFailed)
+      }
+      const activeProbe: ActiveShaderProbe | null = sceneOut.activeProbe
+      const shaderProbeGpu = getShaderProbeGpu()
+      if (activeProbe && shaderProbeGpu) {
+        const doneProbe = activeProbe
+        const srgbSamples: [number, number, number][] = []
+        try {
+          const cw = Math.max(1, canvas.width), ch = Math.max(1, canvas.height)
+          if (!probeSrgbCanvas || probeSrgbCanvas.width !== cw || probeSrgbCanvas.height !== ch) {
+            probeSrgbCanvas = new OffscreenCanvas(cw, ch)
+          }
+          const ctx2d = probeSrgbCanvas.getContext('2d', { willReadFrequently: true })
+          if (ctx2d) {
+            ctx2d.drawImage(canvas, 0, 0)
+            for (let i = 0; i < doneProbe.uvs.length; i++) {
+              const [u, vv] = doneProbe.uvs[i]
+              const sx = Math.max(0, Math.min(cw - 1, Math.floor(Math.max(0, Math.min(1, u)) * cw)))
+              const sy = Math.max(0, Math.min(ch - 1, Math.floor(Math.max(0, Math.min(1, vv)) * ch)))
+              const px = ctx2d.getImageData(sx, sy, 1, 1).data
+              srgbSamples.push([px[0], px[1], px[2]])
+            }
+          }
+        } catch { /* fallback zeros if canvas readback unavailable */ }
+        void shaderProbeGpu.readback(doneProbe.uvs.length, srgbSamples).then(doneProbe.resolve, doneProbe.reject)
+      }
+      if (pose.y <= spaceY && !indoors) pillars?.afterSubmit(now, v, flags, (now - started) / 1000)
+      const presentMs = texMs + (performance.now() - subBegan)
+      laps.present = presentMs
+      spent.present = (spent.present ?? 0) * 0.95 + presentMs * 0.05
+      telemetry?.onPresented(canvas)
+      // A first draw with a `march-shade` pipeline: on WebKit its Metal compiles now, on the GPU's serial queue, and can
+      // hold the page for seconds; the crash box writes it at once so a tab that dies in it says so (#707).
+      if (march.coldShadeDraws !== coldShadeSeen) {
+        coldShadeSeen = march.coldShadeDraws
+        lastColdShadeDrawAt = now
+        telemetry?.event('cold_draw', { n: coldShadeSeen })
+      }
+      lap('draw')
+      over.frame(project, getPlayedHud()?.parts())
+      interiorSys?.projectOverlay(project)
+      getWalkInSys()?.projectOverlay(project)
+      getSocial()?.frame()
+      if (timed && clock && tsReadbackOptsScratch) {
+        clock.busy = true
+        tsSampledPhase = timedPhase
+        // The scale this frame was drawn at: the governor reads its march time per pixel, not as now.
+        tsSampledScale = getScale()
+        tsPaceFrame = paceFrame
+        tsSunDrew = sunDrew
+        tsWindowed = sceneOut.windowed
+        tsGtaoRan = sceneOut.gtaoRan
+        tsTaaRan = taaRan
+        tsClusterRan = sceneOut.clusterRan
+        tsDynShadowRan = sceneOut.dynShadowRan
+        tsVolCloudsRan = sceneOut.volCloudsRan
+        tsFroxelFogRan = froxelFogRan
+        tsGiRan = sceneOut.giRan
+        // The pace phase comes between two of the clock's own (probe on only); they keep their order.
+        if (timedPace) clock.paceTurn = false
+        else { clock.phase = sceneOut.giRan ? ((clock.phase + 1) & 3) : 0; clock.paceTurn = paceOn() }
+        void readMappedTimestampBuffer(tsReadbackOptsScratch)
+      }
+      if (++frames % 15 === 0) {
+        const s = world.stats
+        over.status(`${saying ? `${saying} · ` : ''}${(1000 / frameMs).toFixed(0)} fps · march ${gpuMs.toFixed(1)} ms at ${to.size[0]} x ${to.size[1]} · ${s.wanted ? `making ${s.wanted} sectors` : 'world made'} · ${(s.poolUsed / 262144).toFixed(0)} of ${(s.poolWords / 262144).toFixed(0)} MB${s.full ? ` · ${s.full} did not fit` : ''} · ${pose.x.toFixed(0)}, ${pose.y.toFixed(0)}, ${pose.z.toFixed(0)} m · ${getSpeed().toFixed(0)} m/s`)
+      }
+      // For whoever measures (test/sf.mjs): the first picture handed to the GPU, and the first with every box of the world made.
+      if (!seen.first) { seen.first = performance.now(); firstPictured() }
+      // The picture with the place in it (as player/stage.ts counts it): every box whole across its middle half.
+      // And the far model's share of it (far.ts `ready`): at the landing, the faces seen from there of every far tile in the
+      // view, so that the skyline is in the first picture; then what the view needs past the cut, and once the visitor leaves the first view the rest (leaveLanding).
+      // The loader's last stage (loading.ts): frustum-first readiness of the opening view's near sectors + skyline (`farModel.ready`),
+      // then immediately un-gating back-hemisphere & coarse sectors to stream while the loader dissolves (#840).
+      if (!seen.near) {
+        const fp = world.frustumProgress(nearLevels)
+        loading.progress(arrivalAsked ? fp.share * 0.82 : fp.share)
+        if (isMainSurveyReady() && world.stats.stale === 0 && world.stats.made > 0 && (farModel.ready || pose.y > spaceY) && fp.done) {
+          seen.near = performance.now()
+          world.askOnAnswer = askNowDefault
+          // Time-budget incoming worker column `take()` uploads once the opening view is up so bursts of completions
+          // spread across frames instead of stalling one frame for 6-8 ms while leaving initial load unthrottled.
+          world.takeBudgetMs = 2.0
+          if (!podiumActive) {
+            frustumScratch.eye = worldEye; frustumScratch.forward = v.forward; frustumScratch.right = v.right
+            frustumScratch.tanHalfX = v.tanHalf * (to.size[0] / Math.max(1, to.size[1]))
+            world.setFrustum(frustumScratch, false)
+          } else {
+            world.setFrustum(null, false)
+          }
+          void afterDissolve.then(onDissolveShown)
+          nearPictured()
+        }
+      }
+      leaveLanding()
+      if (!seen.whole && world.stats.wanted === 0 && world.stats.stale === 0 && world.stats.made > 0) seen.whole = performance.now()
+      features.overlay()
+      const frameCpuMs = performance.now() - began
+      recordLastFramePerf(frameCpuMs, true)
+      const workMs = Math.max(0, frameCpuMs - presentMs)
+      cpuMs += (frameCpuMs - cpuMs) * 0.05
+      workCpuMs += (workMs - workCpuMs) * 0.05
+      lastWorkMs = workMs
+      presentWaitMs += (presentMs - presentWaitMs) * 0.05
+      frameCost?.note(gap, workMs, presentMs)
+      drawnScale.renderScale = to.size[0] / Math.max(1, canvas.width)
+      drawnScale.shed = pacing.governor.shed
+      if (pacing.refreshKnown) autoDetectCtrl.onRefreshKnown(pacing.refreshHz)
+      {
+        const g = pacing.governor
+        const settlerBudget = pacing.interval > 0 ? pacing.interval : pacing.refreshMs
+        settlerSample.dtMs = gap
+        settlerSample.eligible = Boolean(
+          choice.setup !== 'custom' && !hasExplicitTier && !hasSavedTier && !fixed && !query.has('quality')
+          && !navigator.webdriver && !document.hidden
+          && (!first || first.engaged) && !mapSys?.opaque && !globalThis.VW_LANDING && !podiumActive
+          && !interiorSys?.active && !paused && !menuPaused && !resetInProgress && getResetWarmFrames() === 0
+          && seen.near > 0 && world.stats.stale === 0 && (now - lastColdShadeDrawAt > 4000),
+        )
+        settlerSample.tier = getActiveTier()
+        settlerSample.driving = g.role === 'drive'
+        settlerSample.scale = g.scale
+        settlerSample.floor = g.floor
+        settlerSample.shed = g.shed
+        settlerSample.clocked = g.clocked
+        // (The frame's whole cost where the governor has it, #941; else the frame clock's march and fixed passes.)
+        settlerSample.totalGpuMs = g.whole ? g.fixedMs + g.costPerScale2 * g.scale * g.scale : gpuMs + fixedGpuMs()
+        settlerSample.budgetMs = settlerBudget
+        settlerSample.lateShare = g.lateShare
+        settlerSample.workCpuMs = workCpuMs
+        autoDetectCtrl.tickSettler(settlerSample as AutoSettlerSample)
+      }
+      paceProbe.noteStructuralFrame(gap)
+      paceProbe.notePeakInFlightPostBoot(gpu.pipelines.peakInFlightPostBoot)
+      paceProbe.frameEnd(laps, engineFrame, drawnScale)
+      streamProbe.frameEnd(device.queue, engineFrame.eye, sunRoom.drew)
+    } catch (err) {
+      if (frameRan > 0) lastRawCpuMs = Math.max(0, performance.now() - frameRan)
+      const msg = err instanceof Error ? err.message : String(err)
+      getTelemetry()?.error(err, 'frame')
+      // A note for each new error, ten at most (#330): a fault that throws every frame would add sixty a second, for good.
+      if (msg !== lastFrameError && frameErrorNotes < 10) { frameErrorNotes++; report.notes.push(`frame error: ${msg}`) }
+      lastFrameError = msg
+      if (!frameErrored) {
+        frameErrored = true
+        console.error('frame error:', err)
+        over.notice(`A frame error occurred: ${msg.slice(0, 140)}`, 6000)
+      }
+    } finally {
+      if (!isLost() && !bursting) requestAnimationFrame(frame)
+    }
+  }
+
+  /**
+   * Debug only (#704, scripts/frame-ledger.mjs): `n` whole frames drawn back to back, with no screen refresh waited for,
+   * and what each took, ms: `ms` until the GPU had done them all (the frame's cost at the device's own pace, the GPU's
+   * where it is the slower), `cpuMs` on this thread. Chrome on a Mac cannot be made to draw past the refresh rate, so
+   * a frame under a refresh long is timed this way or not at all. The screen's own frames wait meanwhile, and what was
+   * handed to the GPU before is done first, so the burst's frames are all it has; each is drawn in a task of its own,
+   * as a frame is, so its commands go to the GPU while the next is encoded. The world's time moves by what they took.
+   */
+  const burst = async (n = 24): Promise<BurstResult> => {
+    // A lost device draws nothing, and its frames return at once: say so instead of timing them as 0 ms (#704).
+    if (isLost()) return { frames: 0, ms: NaN, cpuMs: NaN, lost: getLostWhy() || 'lost' }
+    const turn = new MessageChannel()
+    const nextTask = () => new Promise<void>((done) => { turn.port1.onmessage = () => done(); turn.port2.postMessage(0) })
+    bursting = true
+    try {
+      await device.queue.onSubmittedWorkDone()
+      const t0 = performance.now()
+      let cpu = 0
+      for (let i = 0; i < n; i++) { const t = performance.now(); frame(t, true); cpu += performance.now() - t; await nextTask() }
+      await device.queue.onSubmittedWorkDone()
+      const lostNow = isLost()
+      return { frames: n, ms: lostNow ? NaN : (performance.now() - t0) / n, cpuMs: cpu / n, lost: lostNow ? getLostWhy() || 'lost' : null }
+    } finally { bursting = false; turn.port1.close() }
+  }
+
+  // The road's paint and rails (#450): lines the march draws over the asphalt (marks.ts), asked for once the place is
+  // shown round the eye, so the first picture waits on none of their bytes. Until then a road is bare asphalt.
+  // One that fails is asked for again, four times at most, 15 s apart.
+  const markRoads = (tries: number): void => {
+    marksAsked = true
+    void roadMarks().then((bytes) => {
+      if (bytes) { if (march.marks(bytes) < 0) console.error('marks.bin is not marks') } else if (tries > 1) setTimeout(() => markRoads(tries - 1), 15_000)
+    })
+  }
+
+  let startedLoop = false
+  const start = (): void => {
+    if (startedLoop) return
+    startedLoop = true
+    if (bayOn) void afterDissolve.then(() => { if (!marksAsked) markRoads(4) })
+    requestAnimationFrame(frame)
+  }
+
+  return {
+    started,
+    clock,
+    frameCost,
+    get drawnFrames() { return drawnFrames },
+    get drawnAt() { return drawnAt },
+    sunRoom,
+    frameClock,
+    watchers,
+    off,
+    laps,
+    lastLaps,
+    spent,
+    seen,
+    get streetMeshCars() { return streetMeshCars },
+    get marksAsked() { return marksAsked },
+    get gpuInFlight() { return gpuInFlight },
+    get frameMs() { return frameMs },
+    get screenMs() { return screenMs },
+    get fastestMs() { return fastestMs },
+    get gpuMs() { return gpuMs },
+    get marchMs() { return marchMs },
+    get windowMs() { return windowMs },
+    get cpuMs() { return cpuMs },
+    get lastRawCpuMs() { return lastRawCpuMs },
+    get workCpuMs() { return workCpuMs },
+    get presentWaitMs() { return presentWaitMs },
+    get taaMs() { return taaMs },
+    get gtaoMs() { return gtaoMs },
+    get clusterLightsMs() { return clusterLightsMs },
+    get dynShadowsMs() { return dynShadowsMs },
+    get volCloudsMs() { return volCloudsMs },
+    get froxelFogMs() { return froxelFogMs },
+    get giMs() { return getSceneRenderer().giMs },
+    get giCascadeMs() { return getSceneRenderer().giCascadeMs },
+    get giTraceMs() { return getSceneRenderer().giTraceMs },
+    get giSvgfMs() { return getSceneRenderer().giSvgfMs },
+    get soloSimTime() { return soloSimTime },
+    get rainTime() { return rainTime },
+    get paused() { return paused },
+    set paused(v: boolean) { paused = v },
+    get saying() { return saying },
+    set saying(v: string) { saying = v },
+    get podiumPicturePending() { return podiumPicturePending },
+    set podiumPicturePending(v: 'hero' | 'pieces' | null) { podiumPicturePending = v },
+    sunMost,
+    isMenuPaused,
+    markGiEditPending() { giEditPending = true },
+    markRoads,
+    burst,
+    frame,
+    start,
+  }
+}

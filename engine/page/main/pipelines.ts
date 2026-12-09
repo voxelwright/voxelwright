@@ -1,0 +1,1339 @@
+// Critical Frame-1 GPU pipeline creation, lazy secondary pass loaders, staggered warmup, and deferred sound (#83, #708, #840).
+import type { Gpu, Offscreen } from '../../probe/gpu.ts'
+import { BUDGET, CATENARY_WIRES_ON, ON as BAY_ON, type Source } from '../bay.ts'
+import type { CatenaryWires } from '../catenary-wires.ts'
+import type { Crumbs } from '../crumbs.ts'
+import type { DynamicShadows } from '../dynamic-shadows.ts'
+import type { EggSky } from '../eggs-sky.ts'
+import type { EnvProbeSize } from '../env-probe.ts'
+import { far as farOf, type Far } from '../far.ts'
+import type { First } from '../first.ts'
+import type { Fog } from '../fog.ts'
+import type { FroxelFogPass } from '../froxel-fog.ts'
+import type { VoxelGIPass } from '../gi.ts'
+import { glow, type GlowPass } from '../glow.ts'
+import type { HeroRenderer } from '../hero-mesh.ts'
+import type { Hud } from '../hud.ts'
+import type { Input } from '../input.ts'
+import { unseen } from '../landing-view.ts'
+import { loading } from '../loading.ts'
+import { LOCAL } from '../local.ts'
+import { marcher, type Marcher } from '../march.ts'
+import type { People } from '../people.ts'
+import { qualitySpecFor, QUALITY_SPECS, type BudgetTier, type QualityFeatures, type QualitySpec, type QualityTier } from '../perf-mode.ts'
+import type { Pieces } from '../pieces.ts'
+import type { PillarsLoop } from '../pillars-loop.ts'
+import type { PodiumHost } from '../podium.ts'
+import type { PodiumReflection } from '../podium-refl.ts'
+import type { Puffs } from '../puffs.ts'
+import type { RadioMediaSource } from '../pwa.ts'
+import type { RadioPicker } from '../radio-ui.ts'
+import type { RagdollLiveController } from '../ragdoll-live.ts'
+import type { EngineSound } from '../realm-ui.ts'
+import type { RestirDIPass } from '../restir.ts'
+import { save } from '../save.ts'
+import type { SkyLut } from '../sky-lut.ts'
+import type { ProviderId, RadioState } from '../sound/radio.ts'
+import type { Sound } from '../sound/sound.ts'
+import type { hearing as rawHearingFn } from '../sound/world.ts'
+import type { Space } from '../space.ts'
+import type { TaaPass } from '../taa.ts'
+import type { UpscaleMode } from '../taa-config.ts'
+import type { Tracks } from '../tracks.ts'
+import type { Under } from '../under.ts'
+import type { VolumetricClouds } from '../volumetric-clouds.ts'
+import type { Wand } from '../wand.ts'
+import { wasmView } from '../wasm.ts'
+import type { Flowing } from '../water.ts'
+import type { Wheels } from '../wheels.ts'
+import { SIDE, type World } from '../world.ts'
+import { M, type Core, type PlayHooks } from './types.ts'
+
+declare global { var VW_LANDING: boolean | undefined }
+
+export interface PipelinesDeps {
+  readonly gpu: Gpu
+  readonly world: World
+  readonly core: Pick<
+    Core,
+    'memory' | 'ground_at' | 'paving_at' | 'feet_at' | 'edits_room' | 'world_edit' | 'world_kind' | 'world_solid' | 'world_solid_box'
+  >
+  readonly controls: Input
+  readonly over: Hud
+  readonly query: URLSearchParams
+  readonly canvas: HTMLCanvasElement
+  readonly pwa: { bindRadio(radio: RadioMediaSource): void }
+  readonly phone: boolean
+  readonly stageWorkbench: boolean
+  readonly podiumHost: PodiumHost | undefined
+  readonly hasCompute: boolean
+  readonly budgetTier: BudgetTier
+  readonly renderMax: readonly [number, number]
+  readonly initMax: readonly [number, number]
+  readonly halfInitMax: readonly [number, number]
+  readonly envProbeSize: EnvProbeSize
+  readonly bootSpec: QualitySpec
+  readonly bootFastShade: boolean
+  readonly bootAutotile: boolean
+  readonly gtaoAlloc: boolean
+  readonly giAlloc: boolean
+  readonly sparseVisAlloc: boolean
+  readonly splitReflAlloc: boolean
+  readonly restirAlloc: boolean
+  readonly taaAsked: boolean
+  readonly dynShadowsAsked: boolean
+  readonly skyLutAsked: boolean
+  readonly volCloudsAsked: boolean
+  readonly froxelFogAsked: boolean
+  readonly initialUpscaleMode: UpscaleMode
+  readonly initialTaaEnabled: boolean
+  readonly initialClusterLightsEnabled: boolean
+  readonly initialDynShadowsEnabled: boolean
+  readonly initialSkyLutEnabled: boolean
+  readonly initialVolCloudsEnabled: boolean
+  readonly initialFroxelFogEnabled: boolean
+  readonly initialGiOverride: boolean | null
+  readonly initialRestirOverride: boolean | null
+  readonly eagerAll: boolean
+  readonly eagerTaa: boolean
+  readonly eagerDynShadows: boolean
+  readonly eagerSkyLut: boolean
+  readonly eagerVolClouds: boolean
+  readonly eagerFroxelFog: boolean
+  readonly eagerGi: boolean
+  readonly eagerRestir: boolean
+  readonly eagerCluster: boolean
+  readonly eagerGtao: boolean
+  readonly eagerFog: boolean
+  readonly eagerSpace: boolean
+  readonly eagerNight: boolean
+  readonly giParam: string | null
+  readonly restirParam: string | null
+  readonly farAsked: string | null
+  readonly releasedPromise: Promise<Source | null>
+  readonly earlyEye: readonly [number, number, number]
+  readonly earlyYaw: number
+  readonly earlyPitch: number
+  readonly earlyFov: number
+  readonly applyOpeningFrustum: (eye: readonly [number, number, number], yaw: number, pitch: number, fovDeg: number) => void
+  readonly getPodiumActive: () => boolean
+  readonly getActiveTier: () => QualityTier
+  readonly getActiveFeatures: () => QualityFeatures
+  readonly getScale: () => number
+  readonly getLost: () => boolean
+  readonly getHour: () => number | null
+  readonly getFlames: () => Float32Array
+  readonly getBodies: () => number
+  readonly getPlayHooks: () => PlayHooks | null
+  readonly getPillars: () => PillarsLoop | null
+  readonly getFirst: () => First | null
+  readonly getSyncRadioTriggers: () => ((st: RadioState) => void) | null
+  readonly setSilenceAudio?: (fn: () => void) => void
+  readonly getUpscaleMode?: () => UpscaleMode
+  readonly onUpscaleReady?: (mode: UpscaleMode, enabled: boolean) => void
+  readonly onTaaFailed?: () => void
+  readonly onResetGi?: () => void
+  readonly onResetRestir?: () => void
+  readonly onResetVolumetrics?: () => void
+  readonly onResetTaa?: () => void
+  readonly onFroxelFogReset?: () => void
+  readonly onVolCloudsReset?: () => void
+}
+
+export interface ShaderWarmupStatus {
+  readonly ready: boolean
+  readonly skipped: boolean
+  readonly phase: 'boot' | 'loader' | 'background' | 'ready'
+  readonly compiled: number
+  readonly total: number
+  readonly durationMs: number
+  /** Forwarded from `gpu.pipelines` when present (Lane 1). */
+  readonly syncAfterReady: number
+  readonly peakInFlightPostBoot: number
+}
+
+interface GpuPipelinesTelemetry {
+  declareWarmSet?(total: number): void
+  markWarmStep?(count?: number): void
+  markReady?(ready?: boolean): void
+  readonly syncAfterReady?: number
+  readonly peakInFlightPostBoot?: number
+}
+
+export interface PipelinesController {
+  readonly march: Marcher
+  readonly blit: GlowPass
+  readonly farModel: Far
+  readonly released: Source | null
+  readonly nearLevels: World['levels']
+
+  taaPass: TaaPass | null
+  dynShadows: DynamicShadows | null
+  skyLut: SkyLut | null
+  volClouds: VolumetricClouds | null
+  froxelFog: FroxelFogPass | null
+  giPass: VoxelGIPass | null
+  restirPass: RestirDIPass | null
+  catenaryWires: CatenaryWires | null
+  planet: Space | null
+  skyEggs: EggSky | null
+  heroRenderer: HeroRenderer | undefined
+  podiumRefl: PodiumReflection | null
+  heroMeshMod: typeof import('../hero-mesh.ts') | null
+  heroVehicleMod: typeof import('../hero-vehicle.ts') | null
+  debris: Crumbs | null
+  smoke: Puffs | null
+  water: Flowing | null
+  shade: Under | null
+  roadTracks: Tracks | null
+  falling: Pieces | null
+  marine: Fog | null
+  folk: People | null
+  staff: Wand | null
+  carWheels: Wheels | null
+  ragdolls: RagdollLiveController | null
+  ears: ReturnType<typeof rawHearingFn> | null
+  soundVoice: Sound | null
+
+  heroSurfaceMaskOn: boolean
+  catenaryEnabled: boolean
+  catenaryShadowsEnabled: boolean
+  upscaleMode: UpscaleMode
+  pendingUpscaleMode: UpscaleMode
+  taaEnabled: boolean
+  dynShadowsEnabled: boolean
+  dynShadowsSize: number
+  skyLutEnabled: boolean
+  volCloudsEnabled: boolean
+  volCloudsMax: [number, number]
+  froxelFogEnabled: boolean
+  clusterLightsEnabled: boolean
+  giOverride: boolean | null
+  restirOverride: boolean | null
+  taaNeedsReset: boolean
+  prevOverlayValid: boolean
+  giNeedsReset: boolean
+  giForceFullFrames: number
+  restirNeedsReset: boolean
+  volCloudsNeedsReset: boolean
+  froxelFogNeedsReset: boolean
+  readonly taaGlowSrc: {
+    texture: GPUTexture
+    color: GPUTextureView
+    size: [number, number]
+    allocSize: [number, number]
+    bloomSize: [number, number]
+    bloomAllocSize: [number, number]
+  }
+
+  firstDrawn: boolean
+  nearPainted: boolean
+  dissolved: boolean
+  readonly firstPicture: Promise<void>
+  readonly nearPicture: Promise<void>
+  readonly loaderDone: Promise<void>
+  readonly afterNearPaint: Promise<void>
+  readonly afterDissolve: Promise<void>
+  readonly shaders: ShaderWarmupStatus
+  firstPictured(): void
+  nearPictured(): void
+  finishLoading(): void
+  warmActiveShadersBehindLoader(opts?: { readonly maxMs?: number }): Promise<void>
+  startSecondaryWarmup(): void
+
+  ensurePlanet(): void
+  ensureSkyEggs(): void
+  ensureCatenaryWires(): void
+  ensureSkyLut(): void
+  ensureClusterLights(): void
+  ensureTaa(want: UpscaleMode): void
+  ensureDynShadows(size?: number): void
+  ensureGiPass(): void
+  ensureFroxelFog(dims?: readonly [number, number, number]): void
+  ensureVolClouds(): void
+  ensureVolCloudsSize(needW: number, needH: number): void
+  ensureRestirPass(): void
+  loadHeroRenderer(): Promise<HeroRenderer>
+  heroSceneCopy(encoder: GPUCommandEncoder, to: Offscreen, mirrored: boolean, index: number): GPUTextureView
+  ensurePodiumRefl(): void
+  applyHeroSurfaceMask(on: boolean): boolean
+  bindSmokeSolidSampler(s: Puffs): void
+  resetGi(): void
+  resetRestir(): void
+  resetVolumetrics(): void
+  resetTaa(): void
+  pendingOpenings(): Promise<void>[]
+
+  readonly soundEnabled: boolean
+  readonly taaFailed: boolean
+  readonly loaderDismissed: boolean
+  readonly ENGINE_SOUNDS: readonly EngineSound[]
+  engineSound: EngineSound
+  setEngineSound(mode: EngineSound): void
+  startSound(): Promise<ReturnType<typeof rawHearingFn> | null>
+  openRadioPicker(tab?: ProviderId): void
+  silenceAudio(): void
+}
+
+export interface PacedWarmupOptions {
+  readonly delayMs: number
+  readonly startIndex?: number
+  readonly isStopped?: () => boolean
+  readonly yieldFrame?: () => Promise<void>
+  readonly waitMs?: (ms: number) => Promise<void>
+  readonly onStep?: (index: number, total: number) => void
+}
+
+/** Minimum inter-slice delay (ms) between secondary pipeline warmup slices: >= 50 ms on phone/WebKit, >= 32 ms elsewhere. */
+export function secondarySliceDelayMs(phone: boolean, ua = typeof navigator !== 'undefined' ? navigator.userAgent ?? '' : ''): number {
+  const isWebKit = phone || (/AppleWebKit/i.test(ua) && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(ua))
+  return isWebKit ? 50 : 32
+}
+
+/**
+ * Runs secondary warmup slices sequentially, awaiting each slice's async pipeline creation and
+ * yielding at least one rAF + `delayMs` between slices so Metal presentation is never starved.
+ */
+export async function runPacedSlices(
+  slices: readonly (() => unknown)[],
+  opts: PacedWarmupOptions,
+): Promise<void> {
+  const yieldFrame = opts.yieldFrame ?? (() => (
+    typeof requestAnimationFrame === 'function'
+      ? new Promise<void>((r) => requestAnimationFrame(() => r()))
+      : Promise.resolve()
+  ))
+  const waitMs = opts.waitMs ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  const start = Math.max(0, opts.startIndex ?? 0)
+  for (let i = start; i < slices.length; i++) {
+    if (opts.isStopped?.()) return
+    try {
+      await slices[i]()
+    } catch (e) {
+      console.warn('secondary warmup slice failed:', e)
+    }
+    opts.onStep?.(i, slices.length)
+    if (i + 1 < slices.length && !opts.isStopped?.()) {
+      await yieldFrame()
+      if (opts.delayMs > 0) await waitMs(opts.delayMs)
+    }
+  }
+}
+
+/**
+ * Builds critical Frame-1 WebGPU pipelines, attaches lazy secondary pass loaders,
+ * schedules staggered shader warmup after first paint, and defers AudioContext setup.
+ */
+export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesController> {
+  const {
+    gpu, world, core, controls, over, query, canvas, pwa, phone, stageWorkbench, podiumHost,
+    hasCompute, budgetTier, renderMax, initMax, halfInitMax, envProbeSize, bootSpec,
+    bootFastShade, bootAutotile, gtaoAlloc, giAlloc, sparseVisAlloc, splitReflAlloc, restirAlloc,
+    taaAsked, dynShadowsAsked, skyLutAsked, volCloudsAsked, froxelFogAsked,
+    eagerAll, eagerTaa, eagerDynShadows, eagerSkyLut, eagerVolClouds, eagerFroxelFog,
+    eagerGi, eagerRestir, eagerCluster, eagerGtao, eagerFog, eagerSpace, eagerNight,
+    giParam, restirParam, farAsked, releasedPromise, earlyEye, earlyYaw, earlyPitch, earlyFov,
+    applyOpeningFrustum, getPodiumActive,
+  } = deps
+  const { device } = gpu
+
+  const deferPass = { defer: !eagerAll }
+  let marchRef: Marcher | null = null
+  const marchPromise = marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release, renderMax, {
+    envProbeSize,
+    fastShade: bootFastShade,
+    autotile: bootAutotile,
+    gtao: gtaoAlloc,
+    gi: giAlloc,
+    sparseVis: sparseVisAlloc,
+    splitRefl: splitReflAlloc,
+    taaMeta: bootSpec.taaMeta && !bootFastShade,
+    deferNonCritical: !eagerAll,
+    podium: getPodiumActive(),
+    eagerGtao,
+    eagerGi,
+    eagerRestir,
+    eagerNight,
+  }).then((m) => {
+    marchRef = m
+    loading.step('engine')
+    return m
+  })
+  const farPromise = releasedPromise.then((rel) =>
+    farOf(
+      device,
+      gpu.sceneFormat,
+      () => marchRef!,
+      farAsked ?? (rel?.far ? rel.manifest : LOCAL?.far ? new URL(LOCAL.far, location.href).href : null),
+      farAsked === null && rel?.far ? rel.farListing : undefined,
+    ),
+  )
+
+  const dynShadowOpts = phone ? { maxBoxCasters: 512, maxMeshDraws: 256 } : undefined
+  const giOptions = (maxSize: readonly [number, number]) =>
+    phone
+      ? { maxSize, cascadeSize: [32, 16, 32] as const, cascadeVoxelCells: [16, 64, 256] as const, maxActiveCells: 4096, atrousPasses: 2 }
+      : { maxSize }
+  const restirOptions = (maxSize: readonly [number, number], m: Pick<Marcher, 'restirOcclusionWgsl' | 'worldBindGroupLayout'>) => ({
+    maxSize,
+    evalMode: 'scene' as const,
+    occlusionWgsl: m.restirOcclusionWgsl,
+    occlusionBindGroupLayout: m.worldBindGroupLayout,
+    ...(phone ? { initialCandidates: 8, maxTemporalM: 12, spatialNeighbors: 2, spatialRadius: 12 } : {}),
+  })
+
+  let clusterLightsEnabled = deps.initialClusterLightsEnabled
+  const [
+    march,
+    blit,
+    farModel,
+    initTaa,
+    initDynShadows,
+    initSkyLut,
+    initVolClouds,
+    initFroxelFog,
+    initGi,
+    initPlanet,
+    initCatenaryWires,
+    initRestir,
+    initDebris,
+    initSmoke,
+    initWater,
+    initShade,
+    initRoadTracks,
+    released,
+  ] = await Promise.all([
+    marchPromise,
+    glow(gpu),
+    farPromise,
+    eagerTaa && taaAsked && hasCompute
+      ? import('../taa.ts').then(({ createTaa }) =>
+          createTaa(device, initMax, {
+            depthHistory: bootSpec.taaMeta && !bootFastShade,
+            prepared: BUDGET.taaPrepared && query.get('tsr') !== 'legacy',
+          }))
+      : Promise.resolve<TaaPass | null>(null),
+    eagerDynShadows && dynShadowsAsked
+      ? import('../dynamic-shadows.ts')
+          .then(({ createDynamicShadows }) => createDynamicShadows(device, bootSpec.dynShadowSize, dynShadowOpts))
+          .catch((e) => { console.warn('dynShadows init failed:', e); return null })
+      : Promise.resolve<DynamicShadows | null>(null),
+    eagerSkyLut && skyLutAsked && hasCompute
+      ? import('../sky-lut.ts')
+          .then(({ createSkyLut }) => createSkyLut(device))
+          .catch((e) => { console.warn('skyLut init failed:', e); return null })
+      : Promise.resolve<SkyLut | null>(null),
+    eagerVolClouds && volCloudsAsked && hasCompute
+      ? import('../volumetric-clouds.ts')
+          .then(({ createVolumetricClouds }) => createVolumetricClouds(device, renderMax))
+          .catch((e) => { console.warn('volClouds init failed:', e); return null })
+      : Promise.resolve<VolumetricClouds | null>(null),
+    // On phones and the landing (#708), defer FroxelFog 3D volume allocation until fog/rain/overcast weather actually activates (#255).
+    eagerFroxelFog && froxelFogAsked && hasCompute && !phone && !globalThis.VW_LANDING
+      ? import('../froxel-fog.ts')
+          .then(({ createFroxelFog }) => createFroxelFog(device, bootSpec.froxelDims))
+          .catch((e) => { console.warn('froxelFog init failed:', e); return null })
+      : Promise.resolve<FroxelFogPass | null>(null),
+    eagerGi && giAlloc && hasCompute
+      ? import('../gi.ts')
+          .then(({ createVoxelGI }) => createVoxelGI(device, giOptions(halfInitMax)))
+          .catch((e) => { console.warn('gi init failed:', e); return null })
+      : Promise.resolve<VoxelGIPass | null>(null),
+    eagerSpace ? import('../space.ts').then(({ space }) => space(device, gpu.sceneFormat)) : Promise.resolve<Space | null>(null),
+    eagerAll && BAY_ON && CATENARY_WIRES_ON
+      ? import('../catenary-wires.ts')
+          .then(({ createCatenaryWires }) => createCatenaryWires(device, gpu.sceneFormat, { shadowResolution: phone ? 512 : 1024 }))
+          .catch((e) => { console.warn('catenaryWires init failed:', e); return null })
+      : Promise.resolve<CatenaryWires | null>(null),
+    eagerRestir && restirAlloc && hasCompute
+      ? Promise.all([marchPromise, import('../restir.ts')]).then(([m, { createRestirDI }]) =>
+          createRestirDI(device, restirOptions(halfInitMax, m))
+            .catch((e) => { console.warn('restir init failed:', e); return null }))
+      : Promise.resolve<RestirDIPass | null>(null),
+    eagerAll ? import('../crumbs.ts').then(({ crumbs }) => crumbs(device, gpu.sceneFormat, deferPass)) : Promise.resolve<Crumbs | null>(null),
+    eagerAll ? import('../puffs.ts').then(({ puffs }) => puffs(device, gpu.sceneFormat, undefined, deferPass)) : Promise.resolve<Puffs | null>(null),
+    eagerAll ? import('../water.ts').then(({ flowing }) => flowing(device, gpu.sceneFormat, undefined, deferPass)) : Promise.resolve<Flowing | null>(null),
+    eagerAll ? import('../under.ts').then(({ under }) => under(device, gpu.sceneFormat, deferPass)) : Promise.resolve<Under | null>(null),
+    eagerAll ? import('../tracks.ts').then(({ tracks }) => tracks(device, gpu.sceneFormat, deferPass)) : Promise.resolve<Tracks | null>(null),
+    releasedPromise,
+    eagerCluster && clusterLightsEnabled
+      ? marchPromise.then((m) => m.localLights.initClustered().catch((e) => { console.warn('clusterLights init failed:', e); clusterLightsEnabled = false; return null }))
+      : Promise.resolve(null),
+  ])
+
+  // Eagerly construct march-dependent overlay passes only when workbench (`eagerAll`) or `?fog=` (`eagerFog`) requires them before Frame 1.
+  const [initFalling, initMarine, initFolk, initStaff, initCarWheels] = await Promise.all([
+    eagerAll ? import('../pieces.ts').then(({ pieces }) => pieces(device, gpu.sceneFormat, march, deferPass)) : Promise.resolve<Pieces | null>(null),
+    eagerFog ? import('../fog.ts').then(({ fog }) => fog(device, gpu.sceneFormat, march, { defer: false })) : Promise.resolve<Fog | null>(null),
+    eagerAll ? import('../people.ts').then(({ people }) => people(device, gpu.sceneFormat, march, deferPass)) : Promise.resolve<People | null>(null),
+    eagerAll ? import('../wand.ts').then(({ wand }) => wand(device, gpu.sceneFormat, march, core, controls, over, deferPass)) : Promise.resolve<Wand | null>(null),
+    eagerAll ? import('../wheels.ts').then(({ wheels }) => wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer, { ...deferPass, world: () => ({ globals: march.globals, sunMap: march.sun.all }) })) : Promise.resolve<Wheels | null>(null),
+  ])
+
+  let planetOpening: Promise<void> | null = null
+  let skyEggsOpening: Promise<void> | null = null
+  let catenaryOpening: Promise<void> | null = null
+  let skyLutOpening: Promise<void> | null = null
+  let clusterOpening: Promise<void> | null = null
+  let taaOpening: Promise<void> | null = null
+  let taaFailed = false
+  let dynShadowsOpening: Promise<void> | null = null
+  let giOpening: Promise<void> | null = null
+  let froxelFogOpening: Promise<void> | null = null
+  let volCloudsGrowing: Promise<void> | null = null
+  let restirOpening: Promise<void> | null = null
+  let heroLoading: Promise<HeroRenderer> | undefined
+  const heroCopies: { texture: GPUTexture; view: GPUTextureView }[][] = [[], []]
+  void device.lost.then(() => {
+    for (const pool of heroCopies) for (const copy of pool) copy.texture.destroy()
+  })
+
+  let firstPicturedResolve: (() => void) | null = null
+  let nearPicturedResolve: (() => void) | null = null
+  const firstPicture = new Promise<void>((r) => { firstPicturedResolve = r })
+  const nearPicture = new Promise<void>((r) => { nearPicturedResolve = r })
+  let loaderFinished!: () => void
+  const loaderDone = new Promise<void>((r) => { loaderFinished = r })
+  let loaderDismissed = false
+
+  // Yields one frame + 50 ms past `nearPicture` on static SF realms so `firstPicture` paints and `loading.done()` starts dissolving before Tier 2 chunks & warmup fetch.
+  const afterNearPaint = LOCAL
+    ? nearPicture.then(() => new Promise<void>((r) => requestAnimationFrame(() => setTimeout(() => { ctrl.nearPainted = true; r() }, 50))))
+    : nearPicture.then(() => { ctrl.nearPainted = true })
+  // Resolves after the loader's 950 ms dissolve clears (`loading.done()`), keeping heavy background fetches off the dissolve animation and off arrival map downloads (#840).
+  const afterDissolve = LOCAL ? loaderDone.then(() => new Promise<void>((r) => setTimeout(r, 1000))) : nearPicture
+
+  const vehicleAcoustics = query.get('acoustics') !== '0'
+  // Settings -> Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine.
+  // `?engines=sim` starts on Simulated for this visit; a choice made in Settings is kept.
+  const ENGINE_SOUNDS: readonly EngineSound[] = ['shared', 'sim']
+  const initialEngineSound: EngineSound = (() => {
+    if (query.get('engines') === 'sim') return 'sim'
+    try { return save.prefs.getItem('vw.engineSound') === 'sim' ? 'sim' : 'shared' } catch { return 'shared' }
+  })()
+  const soundEnabled = query.get('sound') !== '0'
+  const soundQuery = new URLSearchParams(query)
+  if (podiumHost) soundQuery.set('radio_providers', 'fm')
+  let radioPickerPromise: Promise<RadioPicker> | null = null
+  let soundPromise: Promise<ReturnType<typeof rawHearingFn> | null> | null = null
+  let silenceAudioFn: (() => void) | null = null
+
+  const currentHalfSize = (): [number, number] => [
+    Math.max(1, (Math.max(1, Math.round((canvas.width || initMax[0]) * deps.getScale())) + 1) >> 1),
+    Math.max(1, (Math.max(1, Math.round((canvas.height || initMax[1]) * deps.getScale())) + 1) >> 1),
+  ]
+
+  const ensurePlanet = (): Promise<void> => {
+    if (ctrl.planet) return Promise.resolve()
+    if (planetOpening) return planetOpening
+    return (planetOpening = import('../space.ts')
+      .then(({ space }) => space(device, gpu.sceneFormat))
+      .then(
+        (p) => { ctrl.planet = p },
+        (e: unknown) => { console.warn('space lazy init failed:', e) },
+      )
+      .finally(() => { planetOpening = null }))
+  }
+
+  const ensureSkyEggs = (): Promise<void> => {
+    if (ctrl.skyEggs) return Promise.resolve()
+    if (skyEggsOpening) return skyEggsOpening
+    return (skyEggsOpening = import('../eggs-sky.ts')
+      .then(({ eggSky }) => eggSky(device, gpu.sceneFormat, march))
+      .then(
+        (p) => { ctrl.skyEggs = p },
+        (e: unknown) => { console.warn('eggSky lazy init failed:', e) },
+      )
+      .finally(() => { skyEggsOpening = null }))
+  }
+
+  const ensureCatenaryWires = (): Promise<void> => {
+    if (!BAY_ON || !CATENARY_WIRES_ON || ctrl.catenaryWires) return Promise.resolve()
+    if (catenaryOpening) return catenaryOpening
+    return (catenaryOpening = import('../catenary-wires.ts')
+      .then(({ createCatenaryWires }) => createCatenaryWires(device, gpu.sceneFormat, { shadowResolution: phone ? 512 : 1024 }))
+      .then(
+        (p) => { ctrl.catenaryWires = p; march.setExternalPasses({ catenaryWires: p }) },
+        (e: unknown) => { console.warn('catenaryWires lazy init failed:', e); ctrl.catenaryEnabled = false },
+      )
+      .finally(() => { catenaryOpening = null }))
+  }
+
+  const ensureSkyLut = (): Promise<void> => {
+    if (!ctrl.skyLutEnabled || !hasCompute || ctrl.skyLut) return Promise.resolve()
+    if (skyLutOpening) return skyLutOpening
+    return (skyLutOpening = import('../sky-lut.ts')
+      .then(({ createSkyLut }) => createSkyLut(device))
+      .then(
+        (pass) => { ctrl.skyLut = pass; march.setExternalPasses({ skyLut: pass }) },
+        (e: unknown) => { console.warn('skyLut lazy init failed:', e); ctrl.skyLutEnabled = false },
+      )
+      .finally(() => { skyLutOpening = null }))
+  }
+
+  const ensureClusterLights = (): Promise<void> => {
+    if (!ctrl.clusterLightsEnabled || !hasCompute || march.localLights.clustered) return Promise.resolve()
+    if (clusterOpening) return clusterOpening
+    return (clusterOpening = march.localLights.initClustered().then(
+      () => {},
+      (e: unknown) => { console.warn('clusterLights lazy init failed:', e); ctrl.clusterLightsEnabled = false },
+    ).finally(() => { clusterOpening = null }))
+  }
+
+  const resetGi = () => {
+    ctrl.giNeedsReset = true
+    ctrl.giForceFullFrames = 2
+    ctrl.giPass?.reset()
+    deps.onResetGi?.()
+  }
+
+  const resetRestir = () => {
+    ctrl.restirNeedsReset = true
+    ctrl.restirPass?.reset()
+    deps.onResetRestir?.()
+  }
+
+  const resetVolumetrics = () => {
+    ctrl.volCloudsNeedsReset = true
+    ctrl.froxelFogNeedsReset = true
+    ctrl.volClouds?.reset()
+    ctrl.froxelFog?.reset()
+    deps.onResetVolumetrics?.()
+    resetGi()
+    resetRestir()
+  }
+
+  const resetTaa = () => {
+    ctrl.taaNeedsReset = true
+    ctrl.prevOverlayValid = false
+    ctrl.taaPass?.reset()
+    deps.onResetTaa?.()
+    resetVolumetrics()
+  }
+
+  const ensureTaa = (want: UpscaleMode): Promise<void> => {
+    ctrl.pendingUpscaleMode = want
+    if (ctrl.taaPass || taaFailed || !hasCompute) return Promise.resolve()
+    if (taaOpening) return taaOpening
+    const targetSize: [number, number] = [Math.max(initMax[0], canvas.width || 1280), Math.max(initMax[1], canvas.height || 720)]
+    return (taaOpening = import('../taa.ts')
+      .then(({ createTaa }) =>
+        createTaa(device, targetSize, {
+          depthHistory: qualitySpecFor(deps.getActiveTier(), phone).taaMeta && !deps.getActiveFeatures().fastShade,
+          prepared: BUDGET.taaPrepared && query.get('tsr') !== 'legacy',
+        }))
+      .then(
+        (pass) => {
+          ctrl.taaPass = pass
+          march.setExternalPasses({ taa: pass })
+          ctrl.upscaleMode = ctrl.pendingUpscaleMode
+          ctrl.taaEnabled = ctrl.upscaleMode !== 'off'
+          deps.onUpscaleReady?.(ctrl.upscaleMode, ctrl.taaEnabled)
+          resetTaa()
+        },
+        (e: unknown) => {
+          console.warn('taa lazy init failed:', e)
+          taaFailed = true
+          ctrl.upscaleMode = 'off'
+          ctrl.taaEnabled = false
+          deps.onTaaFailed?.()
+        },
+      )
+      .finally(() => { taaOpening = null }))
+  }
+
+  const ensureDynShadows = (size = qualitySpecFor(deps.getActiveTier(), phone).dynShadowSize): Promise<void> => {
+    if (!ctrl.dynShadowsEnabled) return Promise.resolve()
+    if (ctrl.dynShadows && ctrl.dynShadowsSize === size) return Promise.resolve()
+    if (dynShadowsOpening) return dynShadowsOpening
+    return (dynShadowsOpening = import('../dynamic-shadows.ts')
+      .then(({ createDynamicShadows }) => createDynamicShadows(device, size, dynShadowOpts))
+      .then(
+        (pass) => {
+          const prev = ctrl.dynShadows
+          ctrl.dynShadows = pass
+          ctrl.dynShadowsSize = size
+          march.setExternalPasses({ dynShadows: pass })
+          prev?.destroy()
+        },
+        (e: unknown) => { console.warn('dynShadows lazy init failed:', e); ctrl.dynShadowsEnabled = false },
+      )
+      .finally(() => { dynShadowsOpening = null }))
+  }
+
+  const ensureGiPass = (): Promise<void> => {
+    if (ctrl.giPass || !hasCompute) return Promise.resolve()
+    if (giOpening) return giOpening
+    return (giOpening = import('../gi.ts')
+      .then(({ createVoxelGI }) => createVoxelGI(device, giOptions(currentHalfSize())))
+      .then(
+        (pass) => { ctrl.giPass = pass; march.setExternalPasses({ gi: pass }); resetGi() },
+        (e: unknown) => { console.warn('gi lazy init failed:', e) },
+      )
+      .finally(() => { giOpening = null }))
+  }
+
+  const ensureFroxelFog = (dims: readonly [number, number, number] = qualitySpecFor(deps.getActiveTier(), phone).froxelDims): Promise<void> => {
+    if (!ctrl.froxelFogEnabled || !hasCompute) return Promise.resolve()
+    if (ctrl.froxelFog && ctrl.froxelFog.dims[0] === dims[0] && ctrl.froxelFog.dims[1] === dims[1] && ctrl.froxelFog.dims[2] === dims[2]) return Promise.resolve()
+    if (froxelFogOpening) return froxelFogOpening
+    return (froxelFogOpening = import('../froxel-fog.ts')
+      .then(({ createFroxelFog }) => createFroxelFog(device, dims))
+      .then(
+        (pass) => {
+          const prev = ctrl.froxelFog
+          ctrl.froxelFog = pass
+          ctrl.froxelFogNeedsReset = true
+          deps.onFroxelFogReset?.()
+          march.setExternalPasses({ froxelFog: pass })
+          prev?.destroy()
+        },
+        (e: unknown) => { console.warn('froxelFog lazy init failed:', e); ctrl.froxelFogEnabled = false },
+      )
+      .finally(() => { froxelFogOpening = null }))
+  }
+
+  const ensureVolClouds = (): Promise<void> => {
+    if (ctrl.volClouds || !ctrl.volCloudsEnabled || !hasCompute) return Promise.resolve()
+    if (volCloudsGrowing) return volCloudsGrowing
+    const scale = deps.getScale()
+    const needW = Math.max(renderMax[0], Math.round((canvas.width || 1280) * scale))
+    const needH = Math.max(renderMax[1], Math.round((canvas.height || 720) * scale))
+    return (volCloudsGrowing = import('../volumetric-clouds.ts')
+      .then(({ createVolumetricClouds }) => createVolumetricClouds(device, [needW, needH]))
+      .then(
+        (pass) => {
+          ctrl.volClouds = pass
+          ctrl.volCloudsMax = [needW, needH]
+          ctrl.volCloudsNeedsReset = true
+          deps.onVolCloudsReset?.()
+        },
+        (e: unknown) => { console.warn('volClouds lazy init failed:', e); ctrl.volCloudsEnabled = false },
+      )
+      .finally(() => { volCloudsGrowing = null }))
+  }
+
+  const ensureVolCloudsSize = (needW: number, needH: number) => {
+    if (!ctrl.volCloudsEnabled || !hasCompute || volCloudsGrowing || (needW <= ctrl.volCloudsMax[0] && needH <= ctrl.volCloudsMax[1])) return
+    const nextMax: [number, number] = [Math.max(ctrl.volCloudsMax[0], needW), Math.max(ctrl.volCloudsMax[1], needH)]
+    volCloudsGrowing = import('../volumetric-clouds.ts')
+      .then(({ createVolumetricClouds }) => createVolumetricClouds(device, nextMax))
+      .then(
+        (nextPass) => {
+          ctrl.volClouds?.destroy()
+          ctrl.volClouds = nextPass
+          ctrl.volCloudsMax = nextMax
+        },
+        (e: unknown) => { console.warn('volClouds resize failed:', e) },
+      )
+      .finally(() => { volCloudsGrowing = null })
+  }
+
+  const ensureRestirPass = (): Promise<void> => {
+    if (ctrl.restirPass || !hasCompute) return Promise.resolve()
+    if (restirOpening) return restirOpening
+    return (restirOpening = import('../restir.ts')
+      .then(({ createRestirDI }) => createRestirDI(device, restirOptions(currentHalfSize(), march)))
+      .then(
+        (pass) => { ctrl.restirPass = pass; march.setExternalPasses({ restir: pass }); resetRestir() },
+        (e: unknown) => { console.warn('restir lazy init failed:', e) },
+      )
+      .finally(() => { restirOpening = null }))
+  }
+
+  const loadHeroRenderer = (): Promise<HeroRenderer> =>
+    (heroLoading ??= Promise.all([import('../hero-mesh.ts'), import('../hero-vehicle.ts')])
+      .then(([hm, hv]) => {
+        ctrl.heroMeshMod = hm
+        ctrl.heroVehicleMod = hv
+        hm.setHeroSurfaceMaskTier(phone)
+        hm.setHeroSurfaceMask(ctrl.heroSurfaceMaskOn)
+        return hm.createHeroRenderer(device, fetch, gpu.sceneFormat)
+      })
+      .then((renderer) => (ctrl.heroRenderer = renderer)))
+
+  const heroSceneCopy = (encoder: GPUCommandEncoder, to: Offscreen, mirrored: boolean, index: number): GPUTextureView => {
+    const pool = heroCopies[Number(mirrored)]
+    let copy = pool[index]
+    const [width, height] = to.size
+    if (!copy || copy.texture.width < width || copy.texture.height < height) {
+      const old = copy
+      if (old) void device.queue.onSubmittedWorkDone().then(() => old.texture.destroy(), () => old.texture.destroy())
+      const texture = device.createTexture({
+        label: 'hero-behind-glass',
+        size: [width, height],
+        format: to.format,
+        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+      })
+      pool[index] = copy = { texture, view: texture.createView() }
+    }
+    encoder.copyTextureToTexture({ texture: to.texture }, { texture: copy.texture }, [width, height])
+    return copy.view
+  }
+
+  const ensurePodiumRefl = () => {
+    if (!getPodiumActive() || ctrl.podiumRefl) return
+    void import('../podium-refl.ts').then(({ createPodiumReflection }) => {
+      if (!ctrl.podiumRefl) ctrl.podiumRefl = createPodiumReflection(gpu, gpu.sceneFormat)
+    })
+  }
+
+  const applyHeroSurfaceMask = (on: boolean): boolean => {
+    ctrl.heroSurfaceMaskOn = on
+    return ctrl.heroMeshMod ? ctrl.heroMeshMod.setHeroSurfaceMask(on) : ctrl.heroSurfaceMaskOn
+  }
+
+  // Smoke that meets walls (#166, smoke-grid.ts): its 32^3 grid knows what is solid via batched `world_solid_box`
+  // so recentering never allocates 512 KB `Ground::kept` sectors or thrashes phone caches. `?smokegrid=0` leaves it out.
+  const bindSmokeSolidSampler = (s: Puffs) => {
+    if (query.get('smokegrid') === '0') return
+    const solidBox = typeof core.world_solid_box === 'function'
+      ? (ox: number, oy: number, oz: number, step: number, nx: number, ny: number, nz: number, out: Uint8Array) => {
+          const ptr = core.world_solid_box!(ox, oy, oz, step, nx, ny, nz)
+          const n = nx * ny * nz
+          if (ptr && n > 0) out.set(wasmView(Uint8Array, core.memory, ptr, n))
+        }
+      : undefined
+    const solidOne = typeof core.world_solid === 'function'
+      ? (x: number, y: number, z: number) => core.world_solid!(Math.floor(x), Math.floor(y), Math.floor(z)) !== 0
+      : (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) !== 0
+    s.setSolidSampler(solidOne, solidBox)
+  }
+
+  // Warm all deferred non-Frame-1 GPU pipelines for the active preset + time-of-day sequentially across paced slices.
+  // `warmActiveShadersBehindLoader()` runs gently behind the SF `'shaders'` loader stage (1 slice per rAF,
+  // handing off remaining slices seamlessly to `startSecondaryWarmup()` on Skip or `maxMs` timeout).
+  const gpuPipelines = (): GpuPipelinesTelemetry | undefined =>
+    (gpu as Gpu & { pipelines?: GpuPipelinesTelemetry }).pipelines
+
+  let secondarySlices: readonly (() => unknown)[] | null = null
+  let nextSliceIndex = 0
+  let compiledSlices = 0
+  let shaderPhase: ShaderWarmupStatus['phase'] = 'boot'
+  let shadersReady = false
+  let shadersSkipped = false
+  let warmStartedAt = 0
+  let warmFinishedAt = 0
+  let loaderWarmActive = false
+  let loaderWarmStopped = false
+  let loaderWarmPromise: Promise<void> | null = null
+  let loaderLoopPromise: Promise<void> | null = null
+  let backgroundWarmStarted = false
+
+  const shaders: ShaderWarmupStatus = {
+    get ready() { return shadersReady },
+    get skipped() { return shadersSkipped },
+    get phase() { return shaderPhase },
+    get compiled() { return compiledSlices },
+    get total() { return secondarySlices?.length ?? 0 },
+    get durationMs() {
+      if (warmStartedAt === 0) return 0
+      const end = shadersReady ? warmFinishedAt : performance.now()
+      return Math.max(0, Math.round(end - warmStartedAt))
+    },
+    get syncAfterReady() { return gpuPipelines()?.syncAfterReady ?? 0 },
+    get peakInFlightPostBoot() { return gpuPipelines()?.peakInFlightPostBoot ?? 0 },
+  }
+
+  /** Builds the ordered secondary pipeline manifest once for the active preset + current time-of-day. */
+  const buildSecondarySlices = (): readonly (() => unknown)[] => {
+    if (secondarySlices) return secondarySlices
+    const marchSteps = typeof march.warmSecondarySteps === 'function'
+      ? march.warmSecondarySteps()
+      : [async () => { march.warmSecondary(); await march.whenWarm() }]
+    // Keep every WebGPU pipeline module in its own paced slice (1 module per rAF + delayMs) so WebKit's serial
+    // Metal queue never stacks 5–15 shader compilations back-to-back into a multi-second freeze (#903).
+    const slices: (() => unknown)[] = [...marchSteps]
+    if (typeof farModel.warmSecondary === 'function') {
+      slices.push(() => { farModel.warmSecondary?.() })
+    }
+    if (ctrl.skyLutEnabled && !ctrl.skyLut && hasCompute) {
+      slices.push(() => (ctrl.skyLutEnabled && !ctrl.skyLut ? ensureSkyLut() : undefined))
+    }
+    const initialUpscale = deps.getUpscaleMode?.() ?? ctrl.upscaleMode
+    if (initialUpscale !== 'off' && !ctrl.taaPass && hasCompute) {
+      slices.push(() => {
+        const upscaleModeNow = deps.getUpscaleMode?.() ?? ctrl.upscaleMode
+        return upscaleModeNow !== 'off' && !ctrl.taaPass && hasCompute ? ensureTaa(upscaleModeNow) : undefined
+      })
+    }
+    if (ctrl.dynShadowsEnabled && !ctrl.dynShadows) {
+      slices.push(() => (ctrl.dynShadowsEnabled && !ctrl.dynShadows ? ensureDynShadows(qualitySpecFor(deps.getActiveTier(), phone).dynShadowSize) : undefined))
+    }
+    if (ctrl.clusterLightsEnabled && !march.localLights.clustered && hasCompute) {
+      slices.push(() => (ctrl.clusterLightsEnabled && !march.localLights.clustered ? ensureClusterLights() : undefined))
+    }
+    if (ctrl.volCloudsEnabled && !ctrl.volClouds && hasCompute) {
+      slices.push(() => (ctrl.volCloudsEnabled && !ctrl.volClouds ? ensureVolClouds() : undefined))
+    }
+    if (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !globalThis.VW_LANDING && hasCompute) {
+      slices.push(() => (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !globalThis.VW_LANDING
+        ? ensureFroxelFog(qualitySpecFor(deps.getActiveTier(), phone).froxelDims)
+        : undefined))
+    }
+    const activeFeatures = deps.getActiveFeatures()
+    const wantGiNow = activeFeatures.gi && !activeFeatures.fastShade
+    if ((ctrl.giOverride ?? wantGiNow) && !ctrl.giPass && hasCompute && giParam !== '0') {
+      slices.push(() => {
+        const feats = deps.getActiveFeatures()
+        const giNow = feats.gi && !feats.fastShade
+        return (ctrl.giOverride ?? giNow) && !ctrl.giPass && hasCompute && giParam !== '0' ? ensureGiPass() : undefined
+      })
+    }
+    if ((ctrl.restirOverride ?? (wantGiNow && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0') {
+      slices.push(() => {
+        const feats = deps.getActiveFeatures()
+        const giNow = feats.gi && !feats.fastShade
+        return (ctrl.restirOverride ?? (giNow && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0' ? ensureRestirPass() : undefined
+      })
+    }
+    if (ctrl.falling?.warm) slices.push(() => ctrl.falling?.warm?.())
+    if (ctrl.folk?.warm) slices.push(() => ctrl.folk?.warm?.())
+    if (ctrl.carWheels?.warm) slices.push(() => ctrl.carWheels?.warm?.())
+    if (ctrl.shade?.warm) slices.push(() => ctrl.shade?.warm?.())
+    if (ctrl.roadTracks?.warm) slices.push(() => ctrl.roadTracks?.warm?.())
+    if (ctrl.debris?.warm) slices.push(() => ctrl.debris?.warm?.())
+    if (ctrl.smoke?.warm) slices.push(() => ctrl.smoke?.warm?.())
+    if (ctrl.water?.warm) slices.push(() => ctrl.water?.warm?.())
+    if (ctrl.marine?.warm) slices.push(() => ctrl.marine?.warm?.())
+    if (ctrl.staff?.warm) slices.push(() => ctrl.staff?.warm?.())
+    if (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires) {
+      slices.push(() => (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires ? ensureCatenaryWires() : undefined))
+    }
+    if (!ctrl.planet) slices.push(() => ensurePlanet())
+    if (!ctrl.skyEggs) slices.push(() => ensureSkyEggs())
+    slices.push(() => blit.warmFx())
+    if (!phone) slices.push(() => blit.warmLook())
+    secondarySlices = slices
+    gpuPipelines()?.declareWarmSet?.(slices.length)
+    return secondarySlices
+  }
+
+  const markShadersReady = () => {
+    if (shadersReady) return
+    shadersReady = true
+    shaderPhase = 'ready'
+    warmFinishedAt = performance.now()
+    gpuPipelines()?.markReady?.(true)
+  }
+
+  const startSecondaryWarmup = () => {
+    if (backgroundWarmStarted || loaderWarmActive || deps.getLost()) return
+    backgroundWarmStarted = true
+    const slices = buildSecondarySlices()
+    const total = slices.length
+    if (nextSliceIndex >= total) {
+      markShadersReady()
+      return
+    }
+    shaderPhase = 'background'
+    if (warmStartedAt === 0) warmStartedAt = performance.now()
+    const prevLoop = loaderLoopPromise
+    void (async () => {
+      if (prevLoop) {
+        await prevLoop
+        if (deps.getLost()) return
+        if (nextSliceIndex >= total) {
+          markShadersReady()
+          return
+        }
+        const yieldFrame = typeof requestAnimationFrame === 'function'
+          ? new Promise<void>((r) => requestAnimationFrame(() => r()))
+          : Promise.resolve()
+        await yieldFrame
+        const gap = secondarySliceDelayMs(phone)
+        if (gap > 0) await new Promise<void>((r) => setTimeout(r, gap))
+      }
+      if (deps.getLost()) return
+      await runPacedSlices(slices, {
+        startIndex: nextSliceIndex,
+        delayMs: secondarySliceDelayMs(phone),
+        isStopped: deps.getLost,
+        onStep: (idx) => {
+          nextSliceIndex = idx + 1
+          compiledSlices = Math.min(total, compiledSlices + 1)
+          gpuPipelines()?.markWarmStep?.(1)
+        },
+      })
+      if (!deps.getLost() && nextSliceIndex >= total) {
+        markShadersReady()
+      }
+    })()
+  }
+
+  const warmActiveShadersBehindLoader = (opts?: { readonly maxMs?: number }): Promise<void> => {
+    if (loaderWarmPromise) return loaderWarmPromise
+    if (!LOCAL || globalThis.VW_LANDING || stageWorkbench || deps.getLost() || loaderDismissed || backgroundWarmStarted || shadersReady || shadersSkipped) {
+      return Promise.resolve()
+    }
+    if (query.get('shader_warm') === '0') {
+      shadersSkipped = true
+      return Promise.resolve()
+    }
+    const paramMsRaw = query.get('shader_warm_ms')
+    const paramMs = paramMsRaw !== null ? Number(paramMsRaw) : NaN
+    const maxMs = opts?.maxMs !== undefined && Number.isFinite(opts.maxMs)
+      ? Math.max(0, opts.maxMs)
+      : Number.isFinite(paramMs)
+        ? Math.max(0, paramMs)
+        : (phone ? 6500 : 4500)
+    if (maxMs <= 0) {
+      shadersSkipped = true
+      return Promise.resolve()
+    }
+
+    const slices = buildSecondarySlices()
+    const total = slices.length
+    if (nextSliceIndex >= total) {
+      markShadersReady()
+      return Promise.resolve()
+    }
+
+    loaderWarmActive = true
+    loaderWarmStopped = false
+    shaderPhase = 'loader'
+    if (warmStartedAt === 0) warmStartedAt = performance.now()
+    loading.shaderProgress?.(compiledSlices, total)
+
+    let settle!: () => void
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const doneNow = (handoff: boolean) => {
+      if (settled) return
+      settled = true
+      if (timer !== null) { clearTimeout(timer); timer = null }
+      loaderWarmActive = false
+      loaderWarmStopped = true
+      if (handoff && nextSliceIndex < total && !deps.getLost()) {
+        startSecondaryWarmup()
+      }
+      settle()
+    }
+
+    loaderWarmPromise = new Promise<void>((resolve) => { settle = resolve })
+
+    loading.onSkipShaders?.(() => {
+      if (settled) return
+      shadersSkipped = true
+      doneNow(true)
+      ctrl.finishLoading()
+    })
+
+    timer = setTimeout(() => {
+      doneNow(true)
+    }, maxMs)
+
+    const deadline = performance.now() + maxMs
+    loaderLoopPromise = runPacedSlices(slices, {
+      startIndex: nextSliceIndex,
+      delayMs: phone ? 8 : 0,
+      isStopped: () => deps.getLost() || loaderWarmStopped || shadersSkipped || loaderDismissed || performance.now() >= deadline,
+      onStep: (idx) => {
+        nextSliceIndex = idx + 1
+        compiledSlices = Math.min(total, compiledSlices + 1)
+        gpuPipelines()?.markWarmStep?.(1)
+        if (!loaderWarmStopped && !shadersSkipped && !loaderDismissed) {
+          loading.shaderProgress?.(compiledSlices, total)
+        }
+      },
+    }).then(() => {
+      if (nextSliceIndex >= total && !deps.getLost()) {
+        markShadersReady()
+        if (!loaderWarmStopped && !shadersSkipped && !loaderDismissed) {
+          loading.step('shaders')
+        }
+        doneNow(false)
+      } else {
+        doneNow(true)
+      }
+    })
+
+    return loaderWarmPromise
+  }
+
+  const setEngineSound = (m: EngineSound) => {
+    if (!ENGINE_SOUNDS.includes(m)) return
+    ctrl.engineSound = m
+    try { save.prefs.setItem('vw.engineSound', m) } catch { /* this visit only */ }
+    if (ctrl.soundVoice?.ai) ctrl.soundVoice.ai.simEngines = m === 'sim'
+  }
+
+  const startSound = (): Promise<ReturnType<typeof rawHearingFn> | null> => {
+    if (!soundEnabled) return Promise.resolve(null)
+    if (soundPromise) return soundPromise
+    soundPromise = Promise.all([import('../sound/sound.ts'), import('../sound/world.ts')])
+      .then(async ([{ sound }, { hearing: rawHearing }]) => {
+        const voice = await sound({ vehicleAcoustics, simEngines: ctrl.engineSound === 'sim' })
+        ctrl.soundVoice = voice
+        const silence = () => { voice.silence?.() }
+        silenceAudioFn = silence
+        deps.setSilenceAudio?.(silence)
+        if (deps.getLost()) voice.silence?.()
+        const cabinSeal = () => {
+          const aliveNow = deps.getPlayHooks()?.alive
+          const car = aliveNow?.riding
+          if (!aliveNow?.inside || !car?.cabin?.enclosed) return 0
+          const glass = aliveNow.damage(car)?.glassCrack
+          return glass ? 1 - Math.max(...glass) : 1
+        }
+        const driveNearby: [number, number, number][] = []
+        const driveSnap = {
+          at: [0, 0, 0] as readonly [number, number, number],
+          yaw: 0,
+          kmh: 0,
+          nearby: driveNearby,
+          carId: 0,
+          ambient: false,
+        }
+        const h = rawHearing(voice, {
+          acoustics: deps.getPillars()?.acoustics ?? null,
+          ground: core.ground_at,
+          paving: core.paving_at,
+          rain: () => march.rain,
+          under: () => march.under,
+          flames: deps.getFlames,
+          bodies: deps.getBodies,
+          hour: () => deps.getHour() ?? 12,
+          making: () => (deps.getPlayHooks()?.getWishes().busy ?? 0) > 0,
+          kind: core.world_kind,
+          riding: () => !!deps.getPlayHooks()?.alive.riding,
+          inside: () => !!deps.getPlayHooks()?.alive.inside,
+          cabinSeal,
+          person: (id) => id !== 0 && id === deps.getPlayHooks()?.me.id,
+          driving: () => {
+            const aliveNow = deps.getPlayHooks()?.alive
+            const r = aliveNow?.riding
+            if (!aliveNow || !r || (r.controls ?? 'drive') !== 'drive') return null
+            const w = aliveNow.where(r)
+            if (!w) return null
+            driveNearby.length = 0
+            for (let i = 0; i < aliveNow.things.length; i++) {
+              const t = aliveNow.things[i]
+              if (t === r || !t.alive) continue
+              const tw = aliveNow.where(t)
+              if (tw) driveNearby.push(tw.at)
+            }
+            driveSnap.at = w.at
+            driveSnap.yaw = Math.atan2(w.front[0], -w.front[2])
+            driveSnap.kmh = aliveNow.telemetry?.kmh ?? 0
+            driveSnap.carId = r.id
+            driveSnap.ambient = !!r.ambient
+            return driveSnap
+          },
+          seam: () => ({ things: deps.getPlayHooks()!.getMade(), hud: over, input: controls }),
+          who: (id) => {
+            const playHooks = deps.getPlayHooks()
+            const f = playHooks?.getFar()
+            if (f && id === f.me) return 'here'
+            const o = playHooks?.getOthers()?.where(id)
+            if (o) return [o[0], o[1] + 12, o[2]]
+            const aliveNow = playHooks?.alive
+            const t = aliveNow?.things.find((item) => item.alive && item.ref === id)
+            const w = t && aliveNow?.where(t)
+            return w ? w.at : null
+          },
+        }, { music: query.get('music') === '1', query: soundQuery, defaultStation: podiumHost ? 'baydrive' : undefined })
+        ctrl.ears = h
+        h.radio.onOpenPicker((tab) => openRadioPicker(tab))
+        h.radio.subscribe((st) => {
+          deps.getFirst()?.syncRadio(st)
+          deps.getSyncRadioTriggers()?.(st)
+        })
+        deps.getFirst()?.syncRadio(h.radio.state)
+        deps.getSyncRadioTriggers()?.(h.radio.state)
+        pwa.bindRadio(h.radio)
+        deps.getPillars()?.onSoundReady(h)
+        return h
+      })
+      .catch(() => { soundPromise = null; return null })
+    return soundPromise
+  }
+
+  const openRadioPicker = (tab?: ProviderId) => {
+    if (!soundEnabled) return
+    const run = (h: ReturnType<typeof rawHearingFn> | null) => {
+      if (!h) return
+      const radio = h.radio
+      void (radioPickerPromise ??= import('../radio-ui.ts').then(
+        ({ createRadioPicker }) => createRadioPicker({ radio, input: controls }),
+        (e) => { radioPickerPromise = null; throw e },
+      )).then((p) => p.open(tab)).catch(() => {})
+    }
+    if (ctrl.ears) run(ctrl.ears)
+    else void startSound().then(run)
+  }
+
+  const nearLevels = farModel.listing && farModel.reach > 0
+    ? world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < farModel.reach * M)
+    : world.levels
+
+  const ctrl: PipelinesController = {
+    march,
+    blit,
+    farModel,
+    released,
+    nearLevels,
+
+    taaPass: initTaa,
+    dynShadows: initDynShadows,
+    skyLut: initSkyLut,
+    volClouds: initVolClouds,
+    froxelFog: initFroxelFog,
+    giPass: initGi,
+    restirPass: initRestir,
+    catenaryWires: initCatenaryWires,
+    planet: initPlanet,
+    skyEggs: null,
+    heroRenderer: undefined,
+    podiumRefl: null,
+    heroMeshMod: null,
+    heroVehicleMod: null,
+    debris: initDebris,
+    smoke: initSmoke,
+    water: initWater,
+    shade: initShade,
+    roadTracks: initRoadTracks,
+    falling: initFalling,
+    marine: initMarine,
+    folk: initFolk,
+    staff: initStaff,
+    carWheels: initCarWheels,
+    ragdolls: null,
+    ears: null,
+    soundVoice: null,
+
+    heroSurfaceMaskOn: query.get('surfaceMask') !== '0',
+    catenaryEnabled: Boolean(BAY_ON && CATENARY_WIRES_ON),
+    catenaryShadowsEnabled: query.get('wire_shadows') !== '0',
+    upscaleMode: deps.initialUpscaleMode,
+    pendingUpscaleMode: deps.initialUpscaleMode,
+    taaEnabled: deps.initialTaaEnabled,
+    dynShadowsEnabled: deps.initialDynShadowsEnabled,
+    dynShadowsSize: initDynShadows ? bootSpec.dynShadowSize : 0,
+    skyLutEnabled: deps.initialSkyLutEnabled,
+    volCloudsEnabled: deps.initialVolCloudsEnabled,
+    volCloudsMax: [renderMax[0], renderMax[1]],
+    froxelFogEnabled: deps.initialFroxelFogEnabled,
+    clusterLightsEnabled,
+    giOverride: deps.initialGiOverride,
+    restirOverride: deps.initialRestirOverride,
+    taaNeedsReset: true,
+    prevOverlayValid: false,
+    giNeedsReset: true,
+    giForceFullFrames: 8,
+    restirNeedsReset: true,
+    volCloudsNeedsReset: true,
+    froxelFogNeedsReset: true,
+    taaGlowSrc: {
+      texture: null as unknown as GPUTexture,
+      color: null as unknown as GPUTextureView,
+      size: [1, 1],
+      allocSize: [1, 1],
+      bloomSize: [1, 1],
+      bloomAllocSize: [1, 1],
+    },
+
+    firstDrawn: false,
+    nearPainted: false,
+    dissolved: !LOCAL,
+    firstPicture,
+    nearPicture,
+    loaderDone,
+    afterNearPaint,
+    afterDissolve,
+    shaders,
+    firstPictured: () => { ctrl.firstDrawn = true; firstPicturedResolve?.(); firstPicturedResolve = null },
+    nearPictured: () => { nearPicturedResolve?.(); nearPicturedResolve = null },
+    finishLoading: () => {
+      if (loaderDismissed) return
+      loaderDismissed = true
+      loading.done()
+      loaderFinished()
+    },
+    warmActiveShadersBehindLoader,
+    startSecondaryWarmup,
+
+    ensurePlanet,
+    ensureSkyEggs,
+    ensureCatenaryWires,
+    ensureSkyLut,
+    ensureClusterLights,
+    ensureTaa,
+    ensureDynShadows,
+    ensureGiPass,
+    ensureFroxelFog,
+    ensureVolClouds,
+    ensureVolCloudsSize,
+    ensureRestirPass,
+    loadHeroRenderer,
+    heroSceneCopy,
+    ensurePodiumRefl,
+    applyHeroSurfaceMask,
+    bindSmokeSolidSampler,
+    resetGi,
+    resetRestir,
+    resetVolumetrics,
+    resetTaa,
+    pendingOpenings: () => {
+      const list: Promise<void>[] = []
+      for (const p of [dynShadowsOpening, volCloudsGrowing, froxelFogOpening, giOpening, restirOpening, taaOpening, skyLutOpening, clusterOpening]) {
+        if (p) list.push(p)
+      }
+      return list
+    },
+
+    soundEnabled,
+    get taaFailed() { return taaFailed },
+    get loaderDismissed() { return loaderDismissed },
+    ENGINE_SOUNDS,
+    engineSound: initialEngineSound,
+    setEngineSound,
+    startSound,
+    openRadioPicker,
+    silenceAudio: () => { silenceAudioFn?.() },
+  }
+
+  // Quenched fire's steam comes as dust of kind WATER (#414): it rises from the smoke, not as cubes from the debris.
+  if (ctrl.debris && ctrl.smoke) {
+    const s = ctrl.smoke
+    ctrl.debris.steam = (at, amount) => s.steam(at, amount)
+  }
+  if (ctrl.smoke) bindSmokeSolidSampler(ctrl.smoke)
+
+  march.setExternalPasses({
+    dynShadows: ctrl.dynShadows,
+    catenaryWires: ctrl.catenaryWires,
+    skyLut: ctrl.skyLut,
+    gi: ctrl.giPass,
+    glow: blit,
+    taa: ctrl.taaPass,
+    froxelFog: ctrl.froxelFog,
+    ...(ctrl.restirPass ? { restir: ctrl.restirPass } : {}),
+  })
+
+  if (getPodiumActive()) ensurePodiumRefl()
+
+  // Show the place once its near boxes and skyline are ready. Coarser fallback cells have lower fetch priority.
+  const farFromChanged = world.farFrom !== nearLevels.length
+  world.farFrom = nearLevels.length
+  world.farCovered = (x0, z0, x1, z1) => farModel.covers(x0, z0, x1, z1)
+  // The landing's eye stands still (#708): what its view never sees is never made (landing-view.ts).
+  const wedge = globalThis.VW_LANDING ? farModel.listing?.wedge : undefined
+  if (wedge) world.unseen = (x0, z0, x1, z1) => unseen(wedge, x0, z0, x1, z1)
+  if (farFromChanged && !getPodiumActive()) {
+    world.setFrustum(null, false)
+    applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov)
+  }
+  // Its folder holds the far model's landing cut and none of its bands: the cut is the far model there on every lens.
+  farModel.cutAlone = !!globalThis.VW_LANDING
+  farModel.onFallback = (x0, z0, x1, z1) => world.refreshFar(x0, z0, x1, z1)
+  loading.step('skyline')
+
+  void (LOCAL && !stageWorkbench ? afterNearPaint : firstPicture).then(startSecondaryWarmup)
+  void afterDissolve.then(() => { ctrl.dissolved = true })
+  // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.
+  // In a static realm, wait until `afterDissolve` so the 40+ AI audio MP3 prefetches never compete with initial world tiles or the loader dissolve.)
+  if (soundEnabled && !globalThis.VW_LANDING) void (LOCAL ? afterDissolve : firstPicture).then(() => setTimeout(() => { void startSound() }, 0))
+
+  return ctrl
+}

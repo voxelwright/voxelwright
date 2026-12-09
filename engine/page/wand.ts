@@ -16,6 +16,7 @@
 // Its keys are a mode of page/input.ts (`aiming`, there while the wand is in hand) and its bar is a panel of
 // page/hud.ts; it listens for nothing itself.
 import { shader, type Target as Picture } from '../probe/gpu.ts'
+import { actions } from './actions.ts'
 import type { Edit } from './edits.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
@@ -531,7 +532,7 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
     told.className = 'says'; row.className = 'row'
     // On a phone there is no wheel: a touch on the line turns to the next thing a cast may be.
     told.addEventListener('click', () => { self.power = power + 1 })
-    const q = document.createElement('i'); q.textContent = 'Q'
+    const q = document.createElement('i'); q.textContent = actions.glyph('wand', 'keyboard')
     take.append(q, 'Wand'); take.setAttribute('aria-label', 'Take the wand in hand, or put it away')
     take.addEventListener('click', () => { self.held = !held; take.blur() })
     const button = (label: string, key: string, act: () => void) => { const b = document.createElement('button'); if (key) { const k = document.createElement('i'); k.textContent = key; b.append(k) } b.append(label); b.addEventListener('click', () => { act(); b.blur() }); row.append(b); return b }
@@ -552,6 +553,7 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
         gap.hidden = mode === 'point'
       },
       tell() { const text = `${powers[power] ? `${powers[power].name} · ` : ''}${says()}`; if (text !== last) told.textContent = last = text },
+      syncKey() { q.textContent = actions.glyph('wand', 'keyboard') },
     }
   })()
   /** An area made bigger or smaller, all three ways together; `only` picks one way (0 across, 1 deep, 2 high). */
@@ -567,7 +569,7 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
     key(code: string) {
       const i = Number(code.replace('Digit', '')) - 1
       if (code.startsWith('Digit')) { if (i >= 0 && i < MODES.length) self.mode = MODES[i]; return true }
-      if (code === 'KeyX' && mode === 'thing') { self.share = SHARES[(SHARES.indexOf(share) + 1) % SHARES.length]; return true }
+      if (actions.matches('special', code) && mode === 'thing') { self.share = SHARES[(SHARES.indexOf(share) + 1) % SHARES.length]; return true }
       return false
     },
     // A click casts; so does the round button on a phone.
@@ -582,7 +584,17 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
       return true
     },
   }
-  keys.always('KeyQ', (e) => { if (e.metaKey || e.ctrlKey || e.altKey || keys.live('mounted')) return false; self.held = !held; return true })
+  const onWandKey = (e: KeyboardEvent) => { if (e.metaKey || e.ctrlKey || e.altKey || keys.live('mounted')) return false; self.held = !held; return true }
+  let boundWandCode = actions.codeOf('wand')
+  let unbindWand: (() => void) | void = keys.always(boundWandCode, onWandKey)
+  actions.onChange(() => {
+    panel.syncKey()
+    const next = actions.codeOf('wand')
+    if (next === boundWandCode) return
+    unbindWand?.()
+    boundWandCode = next
+    unbindWand = keys.always(boundWandCode, onWandKey)
+  })
   panel.show()
   return self
 }

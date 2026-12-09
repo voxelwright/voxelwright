@@ -1,6 +1,7 @@
 // Instant street-level sports car summon (G key on foot): finds the nearest clear street asphalt spot
 // within ~60 m at true street level (never on a building roof) and delivers a high-detail 2.5 cm drivable
 // sports coupe aligned with the road, capping to 1 unmounted summoned car so it never leaks bodies.
+import { actions } from './actions.ts'
 import { fleetModels } from './valet-models.ts'
 import { headingOf, LEFT_NEAR } from './homecoming.ts'
 import type { Coat } from './paint.ts'
@@ -313,17 +314,40 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     if ('color' in car) return r ? buildCar(car.model, 12 | ((r.colour ?? carColors[car.color]) << 8) | (r.matte ? 0 : POLISHED)) : loadCar(car)
     return r ? opts.loadFleetCar(car.model, r.colour !== null ? r.colour << 8 : car.coat, r.matte) : opts.loadFleetCar(car.model, car.coat)
   }
-  /** Spawns a car's data at a street spot and turns it along the street; null if the body did not come alive. */
+  const SKY = 3000
+  const WEIGHS = [0, 1.6, 2.6, 1.0, 1.6, 1.0, 2.2, 2.4, 1.9, 1.6, 0.6, 2.4, 7.8, 0.15, 1.6, 1.9]
+  const bodyCom = (data: Pick<Omit<Making, 'low'>, 'cells' | 'size'>): [number, number, number] => {
+    const [sx, sy, sz] = data.size, cells = data.cells, layer = sx * sz
+    let mass = 0, cx = 0, cy = 0, cz = 0
+    for (let y = 0; y < sy; y++) {
+      const py = y + 0.5, yOff = y * layer
+      for (let z = 0; z < sz; z++) {
+        const pz = z + 0.5, row = yOff + z * sx
+        for (let x = 0; x < sx; x++) {
+          const kind = cells[row + x]
+          if (!kind) continue
+          const w = WEIGHS[kind & 15] || 1
+          mass += w; cx += (x + 0.5) * w; cy += py * w; cz += pz * w
+        }
+      }
+    }
+    return mass > 0 ? [cx / mass, cy / mass, cz / mass] : [sx / 2, sy * 0.42, sz / 2]
+  }
+
+  /** Spawns a car's data high in open sky, then places it rotated at wheel-rest equilibrium over `spot` (`spot.y` is top solid cell, floor top is `spot.y + 1`). */
   const deliver = async (data: Omit<Making, 'low'>, spot: { x: number; y: number; z: number; heading: number }) => {
-    const low: [number, number, number] = [Math.round(spot.x - data.size[0] / 2), spot.y + 3, Math.round(spot.z - data.size[2] / 2)]
+    const low: [number, number, number] = [Math.round(spot.x - data.size[0] / 2), Math.round(spot.y) + SKY, Math.round(spot.z - data.size[2] / 2)]
     const thing = await opts.alive.spawn({ ...data, low })
     if (!thing.alive) return null
     const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][thing.motor.front]
     const yawQ = own - spot.heading
     const q: [number, number, number, number] = [0, Math.sin(yawQ / 2), 0, Math.cos(yawQ / 2)]
-    const at = opts.alive.where(thing)
-    const comY = at ? at.at[1] - low[1] : data.size[1] * 0.42
-    opts.alive.place(thing, [spot.x, spot.y + comY + 1, spot.z], q)
+    const com = opts.alive.where(thing)?.com ?? bodyCom(data)
+    const feet = thing.motor.feet
+    const ride = feet.length ? Math.max(0, feet.reduce((sum, f) => sum + 0.6 * f.reach - f.at[1], 0) / feet.length) : 0
+    const cosY = Math.cos(yawQ), sinY = Math.sin(yawQ)
+    const dx = com[0] - data.size[0] / 2, dz = com[2] - data.size[2] / 2
+    opts.alive.place(thing, [spot.x + dx * cosY + dz * sinY, spot.y + 1 + com[1] + ride, spot.z - dx * sinY + dz * cosY], q)
     return thing
   }
 
@@ -375,12 +399,20 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       const data = await dataOf(car).catch((e: unknown) => { console.warn(`the car could not be made again: ${String(e)}`); return null })
       if (!data || request !== generation) return null
       swap?.()
-      if (!keep && old?.alive) opts.alive.vanish(old)
+      const suppressedDismount = !keep && !!old?.alive && opts.alive.riding === old
+      if (!keep && old?.alive) opts.alive.vanish(old, suppressedDismount ? { suppressDismount: true } : undefined)
       if (!keep && active?.alive && active !== old) opts.alive.vanish(active)
       if (!keep) active = null
       const thing = await deliver(data, { x: at.x, y: at.y, z: at.z, heading: headingOf(at.yaw) })
-      if (!thing) return null
-      if (request !== generation) { opts.alive.vanish(thing); return null }
+      if (!thing) {
+        if (suppressedDismount && !opts.alive.riding) opts.alive.mount(null)
+        return null
+      }
+      if (request !== generation) {
+        opts.alive.vanish(thing)
+        if (suppressedDismount && !opts.alive.riding) opts.alive.mount(null)
+        return null
+      }
       if (!keep) active = thing
       return thing
     },
@@ -413,7 +445,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
         active = thing
         dismissNotice()
         if (!opts.alive.riding) {
-          const prompt = isTouch() ? 'Car delivered nearby: tap to drive' : 'Car delivered nearby: press E to drive'
+          const prompt = isTouch() ? 'Car delivered nearby: tap to drive' : `Car delivered nearby: press ${actions.glyph('vehicle', 'keyboard')} to drive`
           clearDeliveredNotice = opts.hud.notice(prompt, 4000) ?? null
         }
         return thing

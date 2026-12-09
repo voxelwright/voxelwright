@@ -11,7 +11,7 @@ import { join } from 'node:path'
 const here = new URL('..', import.meta.url).pathname
 export const EVERY = '*'
 /** The SF realm as `npm run sf` checks it, and the scripts that check one part of it more closely. */
-const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-loader', 'sf-storefronts', 'sf-terraces']
+const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
@@ -35,11 +35,14 @@ export const RULES = [
   [/^engine\/(sf\/oracle-diff\.mjs|page\/oracle-glb\.ts)$/, 'the workbench diff oracle (bake against its source GLB)', ['types', 'oracle-diff', 'gates-oracle', 'workbench-tooling']],
   [/^engine\/sf\/(ref-identity\.mjs|ref_identity\.py)$/, "the reference-identity check (do a car's photos show that car, #584)", ['ref-identity']],
   [/^engine\/sf\/gates\//, "the output gates and the car's scorecard (#584)", ['gates-oracle', 'gates-geometry', 'gates-geometry-2', 'gates-lights', 'workbench-determinism']],
+  [/^engine\/sf\/(sill-edge\.mjs|hero-atlas\.mjs)$/, "the hero's chart atlas, surface mask, and sill-edge rule", ['hero-mesh', 'hero-modules', 'sill-edge-rule', 'bake-mesh', 'workbench-tooling']],
+  [/^engine\/sf\/(lamp-mirror|hero-mask-draft)\.mjs$/, "the lamp mirror check and the mask draft (#584)", ['lamp-mirror', 'bake-mesh', 'asset-workbench', 'hero-mesh', 'hero-modules']],
   [/^engine\/sf\/(asset-masks|bake-mesh|workbench)\.mjs$/, 'asset bake, semantic masks, and warm workbench CLI', ['bake-mesh', 'mesh-car-wheels', 'asset-workbench', 'studio', 'workbench-daemon', 'workbench-tooling', 'workbench-determinism']],
   [/^engine\/sf\/(workbench-shots|workbench-suites|capture-pins|pose-diff)\.mjs$/, "the workbench's shots and suites, and the pins a capture's manifest must carry (#584)", ['workbench-tooling', 'workbench-determinism', 'gates-lights']],
   [/^engine\/test\/workbench-determinism\.mjs$/, "the check that a workbench shot depends on the car and its spec alone", ['workbench-determinism']],
   [/^engine\/(heavy\.mjs|test\/heavy-queue\.mjs)$/, "the machine's heavy-job queue", ['heavy-queue']],
   [/^engine\/test\/workbench-daemon\.mjs$/, "the workbench daemon's life (orphans, second daemons, stale code)", ['workbench-daemon']],
+  [/^engine\/(sf\/assemble\/|test\/car-assembler\.mjs$)/, "the car assembler's node list and stages (#1001), run outside the checks", ['car-assembler']],
   [/^engine\/sf\//, "the SF realm's build and data", ['street', ...REALM]],
   [/^engine\/player\//, 'the static host and player', ['types', ...REALM]],
   [/^engine\/(blocks|kit)\//, 'the Voxelmorphism kit and its stage, which the SF realm carries', ['types', 'blocks', ...REALM]],
@@ -74,6 +77,7 @@ export const OUTSIDE_RUNNERS = {
   // Runners
   'all.mjs': { kind: 'runner', reason: 'engine check runner (npm --prefix engine run check)' },
   'changed.mjs': { kind: 'runner', reason: 'changed-file to check mapper imported by runners' },
+  'sf-overlay.mjs': { kind: 'helper', reason: 'shared live TS-stripping SF overlay server imported by test/drive-smooth.mjs and studio/game-hub.mjs' },
   'sf-suite.mjs': { kind: 'runner', reason: 'SF realm suite runner (npm --prefix engine run sf)' },
   'lobby-suite.mjs': { kind: 'runner', reason: 'lobby suite runner (npm --prefix engine run lobby)' },
   // Helpers imported by checks

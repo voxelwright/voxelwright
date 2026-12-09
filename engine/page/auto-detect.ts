@@ -381,6 +381,13 @@ export const TIER_COST_MODELS: Readonly<Record<AutoQualityTier, TierCostModel>> 
 export const CPU_SUBMIT_OVERHEAD_MS = 0.8
 /** Fraction of target frame budget the predicted GPU time must fit inside (20% safety margin for worst-case views). */
 export const TARGET_HEADROOM_SHARE = 0.80
+/**
+ * A tier is taken only when its predicted time is this far (share of the headroom budget) inside the budget. Two boots of
+ * one M1 Pro read within 5% of each other and still tiered differently, because the machine sat on `med`'s edge (12.8 to
+ * 14.1 ms against 13.3): a reading as close to the edge as that cannot be told from the edge, so it is not given the
+ * higher tier, and the same machine gets the same tier from every boot (#943).
+ */
+export const TIER_DECISION_BAND = 0.08
 
 /** Backing canvas pixels for a tier, matching `main.ts`'s `Math.min(dpr, 2)` clamp and budget/tier pixel caps. */
 export function effectiveDisplayPixels(
@@ -464,7 +471,7 @@ export function predictTierFrameMs(
 
 /**
  * Selects the highest `QualityTier` allowed by `memoryTier` whose predicted GPU frame time fits
- * inside `80%` of the display's target frame budget, falling back to `'min'`.
+ * inside `80%` of the display's target frame budget less `TIER_DECISION_BAND`, falling back to `'min'`.
  */
 export function selectQualityTier(
   rates: GpuRates,
@@ -482,7 +489,7 @@ export function selectQualityTier(
   let chosen: AutoQualityTier = 'min'
   for (let i = breakdown.length - 1; i >= 0; i--) {
     const b = breakdown[i]
-    if (b.allowed && b.headroomMs >= 0) {
+    if (b.allowed && b.headroomMs >= (b.targetMs * TARGET_HEADROOM_SHARE) * TIER_DECISION_BAND) {
       chosen = b.tier
       break
     }

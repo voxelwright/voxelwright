@@ -71,12 +71,28 @@ export function heroViewEvidence(positions, indices, size, scale, masks = {}, se
   return { views, votes }
 }
 
-/** Classify visible body geometry with fixed explicit materials and reviewed face seeds. */
-export function segmentHeroMesh({ positions, indices, size, scale, masks, metadata, aliases, overrides = [] }) {
+/** Classify visible body geometry with fixed explicit materials, reviewed face seeds, and 3D trim boxes. */
+export function segmentHeroMesh({ positions, indices, size, scale, masks, metadata, aliases, overrides = [], trimBoxes = [], faceLuma = null }) {
   const seeds = new Uint8Array(indices.length / 3).fill(HERO_UNKNOWN)
   for (const { firstTriangle, triangleCount, material } of metadata?.primitives ?? []) {
     const layer = heroMaterialLayer(metadata.materials[material]?.material, aliases)
     if (layer !== HERO_UNKNOWN) seeds.fill(layer, firstTriangle, firstTriangle + triangleCount)
+  }
+  for (const box of trimBoxes) {
+    const mirror = box.mirror !== false, w = size[2]
+    for (let f = 0; f < seeds.length; f++) {
+      if (seeds[f] !== HERO_UNKNOWN) continue
+      const i0 = indices[f * 3] * 3, i1 = indices[f * 3 + 1] * 3, i2 = indices[f * 3 + 2] * 3
+      const cx = (positions[i0] + positions[i1] + positions[i2]) / 3
+      if (cx < box.x[0] || cx > box.x[1]) continue
+      const cy = (positions[i0 + 1] + positions[i1 + 1] + positions[i2 + 1]) / 3
+      if (cy < box.y[0] || cy > box.y[1]) continue
+      const cz = (positions[i0 + 2] + positions[i1 + 2] + positions[i2 + 2]) / 3
+      if ((cz >= box.z[0] && cz <= box.z[1]) || (mirror && (w - cz) >= box.z[0] && (w - cz) <= box.z[1])) {
+        if (box.maxLuma !== undefined && faceLuma && faceLuma(f) > box.maxLuma) continue
+        seeds[f] = HERO_LAYER.TRIM_MATTE
+      }
+    }
   }
   for (const { face, layer } of overrides) {
     if (!Number.isInteger(face) || face < 0 || face >= seeds.length

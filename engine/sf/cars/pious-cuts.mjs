@@ -47,6 +47,13 @@ export const PIOUS_OVERRIDES = Object.freeze({
   semanticPasses: 6,
   panelRecessCells: 0.0,
   reduceTarget: 42_000,
+  // Recessed lower chin spoiler underside and under-headlamp hammerhead shelves hidden by overhangs.
+  trimBoxes: Object.freeze([
+    Object.freeze({ x: [174, 179.5], y: [5.5, 9.2], z: [18, 42] }),
+    Object.freeze({ x: [179, 183.4], y: [9.8, 12.2], z: [18, 42] }),
+    Object.freeze({ x: [176, 186], y: [5.5, 18.0], z: [18, 42], maxLuma: 0.35 }),
+    Object.freeze({ x: [174, 185.5], y: [22.0, 26.8], z: [16, 42], maxLuma: 0.38 }),
+  ]),
   paintFairing: true,
 })
 

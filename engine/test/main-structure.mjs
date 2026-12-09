@@ -1,0 +1,108 @@
+// Structural & wiring guard for the `engine/page/main.ts` decomposition:
+// keeps `main.ts` a thin Tier 1 composition root, keeps `engine/page/main/*.ts` acyclic and erasable,
+// prevents static Tier 1 -> Tier 2 bundle leaks (#840) and Studio `NAMED` leaks, and catches the
+// composition-root wiring faults surfaced while splitting `main.ts` (`clock: null`, `nearLevels = world.levels`,
+// and eager object-literal getters passed directly to destructuring factories).
+import assert from 'node:assert/strict'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+import { dirname, join, resolve } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const pageDir = fileURLToPath(new URL('../page', import.meta.url))
+const mainFile = join(pageDir, 'main.ts')
+const mainDir = join(pageDir, 'main')
+const subFiles = readdirSync(mainDir).filter((f) => f.endsWith('.ts')).sort()
+
+const MAX_MAIN_LINES = 600
+const MAX_SUBMODULE_LINES = 1600
+const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
+const TIER2_ONLY = new Set([
+  'tier2.ts', 'physics-bridge.ts', 'smoother.ts', 'living-wiring.ts', 'map-nav.ts',
+  'realms-making.ts', 'combat-spells.ts', 'tools-api.ts', 'street-kept.ts',
+  'local-ui.ts', 'play-features.ts', 'telemetry.ts', 'racing-boot.ts', 'stage-boot.ts',
+])
+
+const read = (p) => readFileSync(p, 'utf8')
+
+test('main.ts stays a thin composition root and every main/*.ts stays bounded & erasable', () => {
+  const mainSrc = read(mainFile)
+  const mainLines = mainSrc.split('\n').length
+  assert.ok(mainLines <= MAX_MAIN_LINES, `page/main.ts has ${mainLines} lines (cap ${MAX_MAIN_LINES})`)
+  assert.doesNotThrow(() => stripTypeScriptTypes(mainSrc), 'page/main.ts strips cleanly')
+
+  assert.ok(subFiles.length >= 10, `expected page/main/*.ts submodules, found ${subFiles.length}`)
+  for (const f of subFiles) {
+    const src = read(join(mainDir, f))
+    const n = src.split('\n').length
+    assert.ok(n <= MAX_SUBMODULE_LINES, `page/main/${f} has ${n} lines (cap ${MAX_SUBMODULE_LINES})`)
+    assert.doesNotThrow(() => stripTypeScriptTypes(src), `page/main/${f} strips cleanly`)
+  }
+})
+
+test('engine/page/main/*.ts runtime import graph is acyclic and has no broken relative edges', () => {
+  const graph = new Map()
+  for (const f of subFiles) {
+    const full = join(mainDir, f)
+    const stripped = stripTypeScriptTypes(read(full))
+    const deps = []
+    for (const m of stripped.matchAll(/\bfrom\s*['"](\.{1,2}\/[^'"]+\.(?:ts|js|mjs))['"]/g)) {
+      const target = resolve(dirname(full), m[1])
+      assert.ok(existsSync(target), `page/main/${f}: missing static import ${m[1]}`)
+      if (m[1].startsWith('./')) deps.push(m[1].slice(2))
+    }
+    for (const m of stripped.matchAll(/\bimport\(\s*['"`](\.{1,2}\/[^'"`?$]+\.(?:ts|js|mjs))['"`]\s*\)/g)) {
+      const target = resolve(dirname(full), m[1])
+      assert.ok(existsSync(target), `page/main/${f}: missing dynamic import ${m[1]}`)
+    }
+    graph.set(f, deps)
+  }
+
+  const visiting = new Set()
+  const visited = new Set()
+  const dfs = (u, stack) => {
+    visiting.add(u)
+    for (const v of graph.get(u) ?? []) {
+      assert.ok(!visiting.has(v), `runtime import cycle: ${[...stack.slice(stack.indexOf(v)), v].join(' -> ')}`)
+      if (!visited.has(v)) dfs(v, [...stack, v])
+    }
+    visiting.delete(u)
+    visited.add(u)
+  }
+  for (const f of graph.keys()) if (!visited.has(f)) dfs(f, [f])
+})
+
+test('Tier 1 (main.ts) has zero static runtime imports of Tier 2 modules and zero studio NAMED leaks', () => {
+  const mainStripped = stripTypeScriptTypes(read(mainFile))
+  const staticTier1 = [...mainStripped.matchAll(/\bfrom\s*['"]\.\/main\/([^'"]+)['"]/g)].map((m) => m[1])
+  for (const dep of staticTier1) {
+    assert.ok(!TIER2_ONLY.has(dep), `page/main.ts must not statically import Tier 2 module ./main/${dep}`)
+  }
+  assert.match(mainStripped, /import\(\s*['"]\.\/main\/tier2\.ts['"]\s*\)/, 'page/main.ts dynamically imports ./main/tier2.ts')
+
+  const files = [['page/main.ts', mainFile], ...subFiles.map((f) => [`page/main/${f}`, join(mainDir, f)])]
+  for (const [label, full] of files) {
+    const stripped = stripTypeScriptTypes(read(full))
+    for (const m of stripped.matchAll(NAMED)) {
+      assert.ok(!m[3].includes('studio'), `${label} leaks Studio path to sf/build.mjs NAMED walker: ${m[3]}.${m[4]}`)
+    }
+  }
+})
+
+test('composition roots keep live GPU clock, pipelines.nearLevels, and no eager factory deps getters', () => {
+  const mainSrc = read(mainFile)
+  assert.match(mainSrc, /createSceneRenderer\(\{[\s\S]*?\bclock:\s*frameLoop\.clock\b/, 'sceneRenderer receives live frameLoop.clock (never null)')
+  assert.doesNotMatch(mainSrc, /\bconst nearLevels\s*=\s*world\.levels\b/, 'nearLevels must come from pipelines (not all world.levels)')
+  assert.match(mainSrc, /const \{[^}]*\bnearLevels\b[^}]*\}\s*=\s*pipelines\b/, 'main.ts destructures nearLevels from pipelines')
+
+  const tier2Src = read(join(mainDir, 'tier2.ts'))
+  const factoryCalls = [...`${mainSrc}\n${tier2Src}`.matchAll(/\bcreate[A-Z]\w*\(\{([\s\S]*?)\n\s*\}\)/g)]
+  for (const m of factoryCalls) {
+    assert.doesNotMatch(
+      m[1],
+      /^\s*get\s+[a-zA-Z0-9_]+\s*\(\s*\)\s*\{/m,
+      `factory deps object must use explicit () => T callbacks instead of object-literal getters that fire during destructuring:\n${m[0].slice(0, 200)}`,
+    )
+  }
+})

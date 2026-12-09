@@ -11,7 +11,7 @@ A race is a course on the city's real streets and a set of racers driving it. Th
 | --- | --- |
 | F6 | Opens the Quick Race menu, and closes it. During a race it ends the race. |
 | Enter | Starts the race picked in the menu. Escape closes the menu. |
-| R | While racing, puts the car back on the course (respawn on track, see [Wrecks and resets](#wrecks-and-resets)). In the countdown and on the finish card, restarts the race from the grid. R wins over rain while a race runs, and is theirs again once the race has ended. |
+| R | While racing, puts the car back on the course (respawn on track, see [Wrecks and resets](#wrecks-and-resets)). In the countdown and on the finish card, restarts the race from the grid. R wins over repairing the car while a race runs, and repairs again once the race has ended. |
 | Shift | Fires a nitrous charge while racing. |
 | X | Fires the special ability picked in the menu (Zone, Roar or Agro) once its meter is full. |
 | R, N, F on the finish card | Race again, the next course, or free roam. |
@@ -26,7 +26,7 @@ A race never puts the player on foot. From the countdown until the race ends, th
 
 Damage still counts. A crash dents the car, costs it wheels and panels, and wears its chassis down until a blow wrecks it. A blow is judged by the speed the car closed on what it met along its face, so a wall or kerb grazed at speed is a scrape and not a wreck, and the same speed head on still wrecks a car that cannot take it (see [Gameplay](/gameplay)). At Ally's third QA pass the pilot wrecked on 5 of 6 approaches by clipping the Broadway Tunnel's walkway at about 10 degrees and 60 km/h, at 2,044 m: the walkway's edge is a staircase of cells, and the car was stopped dead on a step of it. A wreck stops the car for 1.5 s, held where it came to rest, with "Wrecked!" said once at the top of the picture, where "A new best time." stands on the finish card; the arrow plate is put away while it is said, so nothing covers it. Then the race puts it back on the course. The reset place lies on the racing line, the route through every gate that the rivals and the race pilot drive (`racingLine`). It is the point on the line nearest the wreck, between the last gate taken and the next, so a reset neither takes a gate nor loses one. The car stands in the street's lane that runs the race's way (`racerGrid`), clear of the street's cars, facing along the line, still. Where the street has no lane slot there (its squares not all in, or a junction too close), the car stands on the racing line, which already keeps to the race's half of a two-way road. Without a routed line (the gates' straight lines) it goes out from the graph's line to the middle lane of the race's half; on a one-way road it stays on the line. On a tunnel edge of the graph (the Broadway Tunnel) it goes on the bore's floor, and on a street above a bore it stays on the street. Its wheels and panels come back and its fire goes out, but half its crumple reserve stays spent (`RESET_WEAR`), so the next big hit wrecks it sooner. The race clock runs through the hold and the reset, which is the penalty: a wreck costs a few seconds and not the race. Without the junction graph there is no racing line, only the gates, whose straight chords cross city blocks, so the car is put back where it is, facing its next gate.
 
-F, the car's own repair (and its Repair button), does nothing in a race: the race's repair is the reset, which leaves half the wear. Out of a race F repairs the car whole as before.
+R, the car's own repair (and its Repair button), does not repair the car whole in a race: the race's repair is the reset, which leaves half the wear. Out of a race R repairs the car whole as before.
 
 R while racing does the same at once: a car on its roof, stuck, or down a wrong turn goes back on the line. A held R does not reset again, and R does nothing while a wreck's reset is under way. A car that is gone in the middle of a race (the player on foot after all) counts as a wreck, and the reset gives them a car on the course. A race starts with the car whole: one driven to the grid dented and smoking is mended there, as a restart mends it. The finish mends the car, so it does not burn on the finish card, and every way out of a race mends a wrecked car before letting the core break it again. The feature counts `wrecks` and `resets`, and `scripts/frame-pace.mjs --race` reports both.
 
@@ -112,7 +112,7 @@ stateDiagram-v2
 
 Events are `countdown`, `launch`, `checkpoint`, `lap`, `finish`, `reset` and `phase`, through `race.on(type, fn)` or the `listeners` option (`onCountdown`, `onCheckpoint` and so on). A listener that throws is logged, and the race and the other listeners carry on.
 
-R is also the page's key for rain ([keys.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/keys.ts)). While a race runs, the race takes R first.
+R is also the page's key to repair a car while driving (and reload a firearm on foot, [keys.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/keys.ts)). While a race runs, the race takes R first.
 
 ## Beacons
 

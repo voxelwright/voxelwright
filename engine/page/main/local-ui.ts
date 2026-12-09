@@ -1,0 +1,1555 @@
+// World reset & mover-loss recovery (`reset`, `askReset`, `moverLost`), local realm UI/HUD/entry/eggs
+// (`if (LOCAL)`), `globalThis.engine` gameplay/world properties, `carSummon` / `summonCarNow`,
+// saved-place memory & `arriveHome`, and mobile summon / radio triggers extracted from `engine/page/main.ts`
+// (#255, #385, #450, #524, #526, #709, #711, #715).
+import { actions } from '../actions.ts'
+import {
+  CATENARY_WIRES_ON,
+  DEVICE,
+  HOLD,
+  ON as BAY_ON,
+  STREAM,
+  end,
+  lists,
+  memory,
+  names as streets,
+  tally,
+  underfoot,
+  warm,
+  water as seaAsked,
+  where,
+} from '../bay.ts'
+import { DROP_SOUND, homecoming } from '../homecoming.ts'
+import { loading } from '../loading.ts'
+import { LOCAL, MASTER, RULES } from '../local.ts'
+import { save, type CarKind } from '../save.ts'
+import { SIDE, type World } from '../world.ts'
+import type { Heavens } from '../almanac.ts'
+import type { footing as footingFn } from '../arrival.ts'
+import type { AvbdRubble } from '../avbd-rubble.ts'
+import type { GT_COUPE } from '../car-sculpt.ts'
+import type { CatenaryWires } from '../catenary-wires.ts'
+import type { Cleave } from '../cleave.ts'
+import type { CombatTools } from '../combat-tools.ts'
+import type { Connect } from '../connect.ts'
+import type { Crumbs } from '../crumbs.ts'
+import type { Edit, stream as streamFn } from '../edits.ts'
+import type { WindowEffect } from '../eggs-pictures.ts'
+import type { EntryController } from '../entry.ts'
+import type { Explore } from '../explore.ts'
+import type { Far } from '../far.ts'
+import type { PacingFeature } from '../features/pacing.ts'
+import type { FeedbackUi } from '../feedback.ts'
+import type { First } from '../first.ts'
+import type { Grass } from '../grass.ts'
+import type { HeroRenderer } from '../hero-mesh.ts'
+import type { Hud } from '../hud.ts'
+import type { Input } from '../input.ts'
+import type { Link } from '../link.ts'
+import type { Living, Making, Thing } from '../living.ts'
+import type { LookThemeId } from '../looks.ts'
+import type { Marcher, View } from '../march.ts'
+import type { MapSystem } from '../minimap.ts'
+import type { Answer, Ask } from '../mover.ts'
+import type { Neighborhood } from '../neighborhood.ts'
+import type { Respray, coatOf as coatOfFn, paintName as paintNameFn } from '../paint.ts'
+import type { Person } from '../people.ts'
+import type { Me } from '../person.ts'
+import type { Piece, Pieces } from '../pieces.ts'
+import type { PillarsLoop } from '../pillars-loop.ts'
+import type { PlayHud } from '../play-hud.ts'
+import type { Puffs } from '../puffs.ts'
+import type { initPwa } from '../pwa.ts'
+import type { RagdollLiveController } from '../ragdoll-live.ts'
+import type { EngineSound, realmControls as realmControlsFn } from '../realm-ui.ts'
+import type { Pose, Realms } from '../realms.ts'
+import type { Recorder } from '../recorder.ts'
+import type {
+  Remember,
+  forgetPlace as forgetPlaceFn,
+  introAddress as introAddressFn,
+  remember as rememberFn,
+  replayIntro as replayIntroFn,
+} from '../remember.ts'
+import type { Shock } from '../residents.ts'
+import type { Rewind } from '../rewind.ts'
+import type { ShaderProbeBreakdown } from '../shader-probe.ts'
+import type { Signs } from '../signs.ts'
+import type { ProviderId, RadioState } from '../sound/radio.ts'
+import type { Sound } from '../sound/sound.ts'
+import type { hearing as rawHearingFn } from '../sound/world.ts'
+import type { StreetMeshCar } from '../street-mesh.ts'
+import type { Street } from '../street.ts'
+import type { Stunts } from '../stunts.ts'
+import type {
+  CarChoice,
+  CarSummon,
+  Remade,
+  carColors as carColorsVal,
+  carModels as carModelsVal,
+  createCarSummon as createCarSummonFn,
+  defaultCar as defaultCarVal,
+} from '../summon.ts'
+import type { Born } from '../told.ts'
+import type { Tracks } from '../tracks.ts'
+import type { fleetModels as fleetModelsVal, meshFleet as meshFleetVal } from '../valet-models.ts'
+import type { Wand } from '../wand.ts'
+import type { Wheels } from '../wheels.ts'
+import type { MoodInput, RealmLook } from './atmosphere.ts'
+import type { ShooterApi } from './combat-spells.ts'
+import type { EngineGraphicsApi, GraphicsApi, WindowEffectSetting } from './graphics-settings.ts'
+import type { FaceAnswer } from './smoother.ts'
+import type { Kept } from './street-kept.ts'
+import { M, type Core, type Signboards } from './types.ts'
+
+declare global { var VW_LANDING: boolean | undefined }
+
+export type PwaController = ReturnType<typeof initPwa>
+export type RealmControls = ReturnType<typeof realmControlsFn>
+
+export interface SunRoomStats {
+  tileMs: number
+  share: number
+  owed: number
+  most: number
+  drew: number
+  moving: boolean
+  fixed: number | null
+}
+
+export interface SavedGameController {
+  forget(): void
+  playIntro(): void
+}
+
+export interface LocalRealmUiDeps {
+  readonly query: URLSearchParams
+  readonly canvas: HTMLCanvasElement
+  readonly laid: { readonly w: number; readonly h: number }
+  readonly device: GPUDevice
+  readonly core: Core
+  readonly getInner: () => Core
+  readonly world: World
+  readonly march: Marcher
+  readonly farModel: Far
+  readonly far: Link | null
+  readonly joined: unknown
+  readonly over: Hud
+  readonly controls: Input
+  readonly own: { readonly keys: Map<string, () => void> }
+  readonly pwa: PwaController
+  readonly pacing: PacingFeature
+  readonly graphics: GraphicsApi
+  readonly engineGraphics: EngineGraphicsApi
+  readonly windowEffectSetting: WindowEffectSetting
+  readonly getWindowEffect: () => WindowEffect
+  readonly setWindowEffect: (mode: WindowEffect, keep?: boolean) => void
+  readonly onSettingsOpenChanged: (open: boolean) => void
+  readonly shooterApi: ShooterApi
+  readonly engineSounds: readonly EngineSound[]
+  readonly getEngineSound: () => EngineSound
+  readonly setEngineSound: (mode: EngineSound) => void
+  readonly soundEnabled: boolean
+  readonly getSoundVoice: () => Sound | null
+  readonly getEars: () => ReturnType<typeof rawHearingFn> | null
+  readonly openRadioPicker: (tab?: ProviderId) => void
+  readonly podiumHost: boolean
+  readonly agreed: (what: 'join' | 'list') => boolean
+  readonly grid: readonly [number, number, number]
+  readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
+  readonly first: First | null
+  readonly firstEye: () => { at: readonly number[]; yaw: number; pitch: number; fov: number }
+  readonly firstStill: () => boolean
+  readonly arrivalAsked: boolean
+  readonly boardsWanted: boolean
+  readonly boardsPromise: Promise<Signboards | null>
+  readonly directLL: boolean
+  readonly deliveryAsked: boolean
+  readonly introAsked: boolean
+  readonly scenarioAsked: string
+  readonly marksAsked: boolean
+  readonly markRoads: (tries: number) => void
+  readonly afterNearPaint: Promise<void>
+  readonly neighborhoodReady: Promise<void>
+  readonly finishLoading: () => void
+  readonly unveil: (() => void) | null
+  readonly noWayIn: () => void
+  readonly setDeaf: (deaf: boolean) => void
+  readonly pose: Pose
+  readonly began: Pose
+  readonly view: () => View
+  readonly jumpEye: (to: Partial<Pose>) => void
+  readonly jumped: () => void
+  readonly project: (at: readonly [number, number, number]) => [number, number] | null
+  readonly getFov: () => number
+  readonly setFov: (v: number) => void
+  readonly getScale: () => number
+  readonly setScale: (v: number) => void
+  readonly getRests: () => boolean
+  readonly setRests: (on: boolean) => void
+  readonly getResting: () => boolean
+  readonly getAhead: () => readonly [number, number, number] | null
+  readonly setAhead: (at: readonly [number, number, number] | null) => void
+  readonly getAheadOn: () => boolean
+  readonly setAheadOn: (on: boolean) => void
+  readonly setShot: (by: { before?(): void; after(dt: number): void } | null) => void
+  readonly getWay: () => Explore | null
+  readonly setWay: (way: Explore | null) => void
+  readonly getMeant: () => boolean
+  readonly getAskedAct: () => boolean
+  readonly setAskedAct: (v: boolean) => void
+  readonly watchers: Set<(gap: number) => void>
+  readonly isLost: () => boolean
+  readonly seen: { first: number; near: number; whole: number }
+  readonly sunRoom: SunRoomStats
+  readonly probePixels: (uvs: readonly (readonly [number, number])[]) => Promise<ShaderProbeBreakdown[]>
+  readonly resetTaa: () => void
+  readonly getHour: () => number | null
+  readonly setHour: (h: number | null) => void
+  readonly setSky: (h: number, sky: Heavens, ease?: number) => boolean
+  readonly ownLight: () => void
+  readonly setMood: (m: MoodInput | null) => void
+  readonly realmLook: RealmLook
+  readonly realm: Realms | null
+  readonly signs: Signs
+  readonly getSignboards: () => Signboards | null
+  readonly setPortal: (on: boolean) => void
+  readonly getMapSys: () => MapSystem | null
+  readonly ensureMapSystem: () => Promise<MapSystem | null>
+  readonly ensureMap: () => Promise<boolean>
+  readonly getPillars: () => PillarsLoop | null
+  readonly startPillars: () => Promise<PillarsLoop | null>
+  readonly makesHere: boolean
+  readonly connecting: () => Promise<Connect>
+  readonly ensureTelemetry: () => Promise<void>
+  readonly getTelemetry: () => Recorder | null
+  readonly getFeedback: () => FeedbackUi | null
+  readonly released: { readonly release?: string | null } | null
+  readonly me: Me
+  readonly alive: Living
+  readonly stuntHud: Stunts
+  readonly staff: Wand
+  readonly falling: Pieces
+  readonly smoke: Puffs
+  readonly debris: Crumbs
+  readonly roadTracks: Tracks
+  readonly carWheels: Wheels
+  readonly ragdolls: RagdollLiveController
+  readonly limp: Map<number, unknown>
+  readonly folkSeen: Map<number, Person>
+  readonly wheelsOff: Map<number, number>
+  readonly ragdollMade: ((id: number) => void)[]
+  readonly cleftWaiters: (() => void)[]
+  readonly moving: Map<number, Piece>
+  readonly getLying: () => readonly { piece: Piece; shown: number }[]
+  readonly clearLying: () => void
+  readonly clearPutting: () => void
+  readonly asked: boolean[]
+  readonly shocks: Shock[]
+  readonly cuts: unknown[]
+  readonly placedLamps: unknown[]
+  readonly shotFolkSeeds: Set<number>
+  readonly spoiled: Pick<Edit, 'box'>[]
+  readonly getCleave: () => Cleave | null
+  readonly getRewind: () => Rewind | null
+  readonly getRubble: () => AvbdRubble | null
+  readonly getCombat: () => CombatTools | null
+  readonly getMagic: () => { clear(): void } | null
+  readonly getGrass: () => Grass | null
+  readonly setGrassNeedsRefresh: (v: boolean) => void
+  readonly setLastBlast: (v: null) => void
+  readonly setHangOwed: (v: number) => void
+  readonly setMoverHanging: (v: number) => void
+  readonly setAsleepUnsupported: (v: null) => void
+  readonly setHeard: (v: number) => void
+  readonly setWaiting: (v: number) => void
+  readonly setBodies: (v: number) => void
+  readonly setBurning: (v: number) => void
+  readonly setRunning: (v: boolean) => void
+  readonly setTicking: (v: boolean) => void
+  readonly setTickSentAt: (v: number) => void
+  readonly setOwed: (v: number) => void
+  readonly setFlames: (v: Float32Array<ArrayBuffer>) => void
+  readonly spellsReady: Promise<unknown>
+  readonly getSpellRate: () => number
+  readonly getCatenaryWires: () => CatenaryWires | null
+  readonly ensureCatenaryWires: () => void
+  readonly getCatenaryEnabled: () => boolean
+  readonly setCatenaryEnabled: (v: boolean) => void
+  readonly getCatenaryShadowsEnabled: () => boolean
+  readonly setCatenaryShadowsEnabled: (v: boolean) => void
+  readonly getLastCatenaryActive: () => boolean
+  readonly getLastCatenaryShadowActive: () => boolean
+  readonly getTools: () => readonly { readonly name: string }[]
+  readonly getTool: () => number
+  readonly pickTool: (i: number) => void
+  readonly getExperimentalTools: () => boolean
+  readonly setExperimentalTools: (v: boolean) => void
+  readonly experimentalNames: ReadonlySet<string>
+  readonly getCombatHitmarkers: () => boolean
+  readonly setCombatHitmarkers: (v: boolean) => void
+  readonly mover: { postMessage(ask: Ask): void }
+  readonly getMoverWorker: () => Worker | null
+  readonly bumpMoverAge: () => void
+  readonly setMoverPatience: (ms: number) => void
+  readonly getShadow: () => { postMessage(ask: unknown): void } | null
+  readonly getShadowLossesTotal: () => number
+  readonly getSmootherLosses: () => number
+  readonly stale: { readonly answers: number }
+  readonly getSetDownGen: () => number
+  readonly nextSetDownGen: () => number
+  readonly nextFrame: () => Promise<void>
+  readonly setDown: (gen?: number) => Promise<unknown>
+  readonly getStreetLife: () => Street | null
+  readonly streetMeshOn: () => boolean
+  readonly setStreetMesh: (on: boolean) => void
+  readonly getStreetMeshCars: () => readonly StreetMeshCar[]
+  readonly getHeroRenderer: () => HeroRenderer | undefined
+  readonly getHeroMeshMod: () => typeof import('../hero-mesh.ts') | null
+  readonly getNeighborhood: () => Neighborhood | null
+  readonly decodeKept: (file: string, m: Kept, paint?: number, matte?: boolean) => Promise<Omit<Making, 'low'>>
+  readonly askSmoother: (msg: Record<string, unknown>, timeoutMs?: number, transfer?: Transferable[]) => Promise<FaceAnswer>
+  readonly prebakeLook: (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean, surface?: string) => Promise<Born>
+  readonly lookFaces: WeakMap<Uint16Array, Map<string, Born>>
+  readonly carKinds: WeakMap<Thing, CarKind>
+  readonly onEntryCtrl?: (ctrl: EntryController) => void
+  // Tier 2 runtime dependencies (injected from main.ts after Tier 2 loads).
+  readonly stream: typeof streamFn
+  readonly gtCoupe: typeof GT_COUPE
+  readonly createCarSummon: typeof createCarSummonFn
+  readonly carModels: typeof carModelsVal
+  readonly carColors: typeof carColorsVal
+  readonly defaultCar: typeof defaultCarVal
+  readonly fleetModels: typeof fleetModelsVal
+  readonly meshFleet: readonly string[] & typeof meshFleetVal
+  readonly remember: typeof rememberFn
+  readonly forgetPlace: typeof forgetPlaceFn
+  readonly introAddress: typeof introAddressFn
+  readonly replayIntro: typeof replayIntroFn
+  readonly coatOf: typeof coatOfFn
+  readonly paintName: typeof paintNameFn
+  readonly footing: typeof footingFn
+}
+
+export interface LocalRealmUiController {
+  readonly resetting: Set<() => void>
+  reset(): Promise<void>
+  askReset(): Promise<void>
+  moverLost(): void
+  readonly moversLost: number
+  readonly resetInProgress: boolean
+  readonly resetGen: number
+  readonly resettingNow: Promise<void> | null
+  readonly resetTeardown: Promise<void> | null
+  resetWarmFrames: number
+  readonly entryCtrl: EntryController | null
+  readonly realmUiRef: RealmControls | null
+  readonly playedHud: PlayHud | null
+  readonly carSummon: CarSummon
+  readonly garageChoice: CarChoice
+  summonCarNow(): Promise<Thing | null>
+  carKindOf(r: Thing): CarKind
+  remadeOf(kind: CarKind, paint: Respray | null): Remade | null
+  readonly remembering: Remember
+  readonly savedGame: SavedGameController
+  readonly syncRadioTriggers: ((st: RadioState) => void) | null
+}
+
+/**
+ * Wires world reset, mover-loss recovery, local realm HUD/controls/entry/eggs,
+ * `globalThis.engine` public properties, `carSummon`, `remember`, `arriveHome`,
+ * and summon/radio HUD trigger buttons for `engine/page/main.ts`.
+ */
+export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiController {
+  const {
+    query,
+    canvas,
+    laid,
+    device,
+    core,
+    getInner,
+    world,
+    march,
+    farModel,
+    far,
+    joined,
+    over,
+    controls,
+    own,
+    pwa,
+    pacing,
+    graphics,
+    engineGraphics,
+    windowEffectSetting,
+    getWindowEffect,
+    setWindowEffect,
+    onSettingsOpenChanged,
+    shooterApi,
+    engineSounds,
+    getEngineSound,
+    setEngineSound,
+    soundEnabled,
+    getSoundVoice,
+    getEars,
+    openRadioPicker,
+    podiumHost,
+    agreed,
+    grid,
+    nearMain,
+    first,
+    firstEye,
+    firstStill,
+    arrivalAsked,
+    boardsWanted,
+    boardsPromise,
+    directLL,
+    deliveryAsked,
+    introAsked,
+    scenarioAsked,
+    marksAsked,
+    markRoads,
+    afterNearPaint,
+    neighborhoodReady,
+    finishLoading,
+    unveil,
+    noWayIn,
+    setDeaf,
+    pose,
+    began,
+    view,
+    jumpEye,
+    jumped,
+    project,
+    getFov,
+    setFov,
+    getScale,
+    setScale,
+    getRests,
+    setRests,
+    getResting,
+    getAhead,
+    setAhead,
+    getAheadOn,
+    setAheadOn,
+    setShot,
+    getWay,
+    setWay,
+    getMeant,
+    getAskedAct,
+    setAskedAct,
+    watchers,
+    isLost,
+    seen,
+    sunRoom,
+    probePixels,
+    resetTaa,
+    getHour,
+    setHour,
+    setSky,
+    ownLight,
+    setMood,
+    realmLook,
+    realm,
+    signs,
+    getSignboards,
+    setPortal,
+    getMapSys,
+    ensureMapSystem,
+    ensureMap,
+    getPillars,
+    startPillars,
+    makesHere,
+    connecting,
+    ensureTelemetry,
+    getTelemetry,
+    getFeedback,
+    released,
+    me,
+    alive,
+    stuntHud,
+    staff,
+    falling,
+    smoke,
+    debris,
+    roadTracks,
+    carWheels,
+    ragdolls,
+    limp,
+    folkSeen,
+    wheelsOff,
+    ragdollMade,
+    cleftWaiters,
+    moving,
+    getLying,
+    clearLying,
+    clearPutting,
+    asked,
+    shocks,
+    cuts,
+    placedLamps,
+    shotFolkSeeds,
+    spoiled,
+    getCleave,
+    getRewind,
+    getRubble,
+    getCombat,
+    getMagic,
+    getGrass,
+    setGrassNeedsRefresh,
+    setLastBlast,
+    setHangOwed,
+    setMoverHanging,
+    setAsleepUnsupported,
+    setHeard,
+    setWaiting,
+    setBodies,
+    setBurning,
+    setRunning,
+    setTicking,
+    setTickSentAt,
+    setOwed,
+    setFlames,
+    spellsReady,
+    getSpellRate,
+    getCatenaryWires,
+    ensureCatenaryWires,
+    getCatenaryEnabled,
+    setCatenaryEnabled,
+    getCatenaryShadowsEnabled,
+    setCatenaryShadowsEnabled,
+    getLastCatenaryActive,
+    getLastCatenaryShadowActive,
+    getTools,
+    getTool,
+    pickTool,
+    getExperimentalTools,
+    setExperimentalTools,
+    experimentalNames,
+    getCombatHitmarkers,
+    setCombatHitmarkers,
+    mover,
+    getMoverWorker,
+    bumpMoverAge,
+    setMoverPatience,
+    getShadow,
+    getShadowLossesTotal,
+    getSmootherLosses,
+    stale,
+    getSetDownGen,
+    nextSetDownGen,
+    nextFrame,
+    setDown,
+    getStreetLife,
+    streetMeshOn,
+    setStreetMesh,
+    getStreetMeshCars,
+    getHeroRenderer,
+    getHeroMeshMod,
+    getNeighborhood,
+    decodeKept,
+    askSmoother,
+    prebakeLook,
+    lookFaces,
+    carKinds,
+    onEntryCtrl,
+    stream,
+    gtCoupe,
+    createCarSummon,
+    carModels,
+    carColors,
+    defaultCar,
+    fleetModels,
+    meshFleet,
+    remember,
+    forgetPlace,
+    introAddress,
+    replayIntro,
+    coatOf,
+    paintName,
+    footing,
+  } = deps
+
+  const engineObj = (globalThis as unknown as { engine: object }).engine
+
+  let entryCtrl: EntryController | null = null
+  let realmUiRef: RealmControls | null = null
+  let playedHud: PlayHud | null = null
+  let syncRadioTriggers: ((st: RadioState) => void) | null = null
+
+  let resetInProgress = false
+  let resetWarmFrames = 0
+  let resetGen = 0
+  let resettingNow: Promise<void> | null = null
+  let resetQueued: Promise<void> | null = null
+  let resetAgain = false
+  let resetWantAfoot: boolean | null = null
+  let releaseResetInput: (() => void) | null = null
+  let resetTeardown: Promise<void> | null = null
+
+  /**
+   * The world as the realm has it again (#450): what was broken, burnt, flooded and thrown is forgotten, and so is
+   * every living thing and loose body. The world is the tiles as they came plus the edits made since (world.ts, every
+   * core): letting go of the edits is the whole of it, and nothing is sent anywhere. The eye goes back to where the
+   * realm begins, on foot if it was, and the kept things are set down again.
+   */
+  /** What else is put back with the world (the eggs, eggs.ts). */
+  const resetting = new Set<() => void>()
+  const reset = (): Promise<void> => {
+    if (far) {
+      over.notice('A shared world is put back by its keeper, not by one page', 5000)
+      return Promise.resolve()
+    }
+    if (resettingNow) {
+      // A second reset during an active reset (including its setDown() tail) must never falsely resolve with the
+      // earlier reset's promise while leaving post-teardown edits behind: abort any running setDown() and queue a
+      // fresh reset pass (#255).
+      resetAgain = true
+      nextSetDownGen()
+      const next = () => {
+        resetQueued = null
+        resetAgain = false
+        return reset()
+      }
+      return (resetQueued ??= resettingNow.then(next, next))
+    }
+    let finishTeardown!: () => void
+    const teardownDone = new Promise<void>((r) => {
+      finishTeardown = r
+    })
+    resetTeardown = teardownDone
+    resettingNow = (async () => {
+      resetInProgress = true
+      const myResetGen = ++resetGen
+      nextSetDownGen()
+      try {
+        // Spread teardown and rebuild across frames so Night + Rain + GI resets stay under 33 ms per frame (#255).
+        const afoot = resetWantAfoot ?? me.on
+        resetWantAfoot = afoot
+        entryCtrl?.cancelDive()
+        for (const each of resetting) each()
+        alive.forget()
+        roadTracks.clear()
+        carWheels.clear()
+        if (me.on) me.walk(false)
+        // Keep mover forget, moverAge bump, world swap, farModel forget, and core.world_forget in one atomic turn
+        // so no strike/make/set/answer can land between them and desync mover vs world/core (#255).
+        mover.postMessage({ forget: true } satisfies Ask)
+        bumpMoverAge()
+        // What the spells and weapons held of the world before (#226, #166) is let go with it.
+        const rewind = getRewind()
+        const combat = getCombat()
+        getCleave()?.clear()
+        rewind?.end()
+        rewind?.forget()
+        getRubble()?.clear()
+        combat?.clear()
+        getMagic()?.clear()
+        smoke.clear()
+        debris.clear()
+        getGrass()?.clear()
+        setGrassNeedsRefresh(true)
+        setLastBlast(null)
+        combat?.select(null)
+        ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear()
+        setHangOwed(0)
+        setMoverHanging(0)
+        setAsleepUnsupported(null)
+        for (const done of ragdollMade.splice(0)) done(0)
+        pickTool(getTool())
+        // Push solid input block after pickTool() so movement/tools are blocked during frames 0-3 while Backspace still queues.
+        releaseResetInput ??= controls.push({
+          name: 'resetting',
+          solid: true,
+          key: (code) => {
+            if (code === 'Backspace') {
+              void reset()
+              return true
+            }
+            return true
+          },
+        })
+        for (const piece of moving.values()) piece.destroy()
+        for (const l of getLying()) l.piece.destroy()
+        moving.clear()
+        clearLying()
+        clearPutting()
+        asked.length = 0
+        shocks.length = 0
+        cuts.length = 0
+        placedLamps.length = 0
+        shotFolkSeeds.clear()
+        // Invariant (frame-worker-fixes D2): reset() clears ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0).
+        setHeard(0)
+        setWaiting(0)
+        setBodies(0)
+        setBurning(0)
+        setRunning(false)
+        setTicking(false)
+        setTickSentAt(0)
+        setOwed(0)
+        setFlames(new Float32Array(0))
+        for (const e of world.swap([])) spoiled.push({ box: e.box })
+        farModel.forget()
+        core.world_forget()
+        await nextFrame()
+        getStreetLife()?.reset()
+        await nextFrame()
+        getNeighborhood()?.reset()
+        await nextFrame()
+        jumpEye(began)
+        resetTaa()
+        resetWarmFrames = 4
+        resetInProgress = false
+        releaseResetInput?.()
+        releaseResetInput = null
+        finishTeardown()
+        if (resetTeardown === teardownDone) resetTeardown = null
+        if (resetAgain) return
+        await nextFrame()
+        if (resetAgain) return
+        if (afoot) me.walk(true)
+        resetWantAfoot = null
+        await nextFrame()
+        if (resetAgain) return
+        getSignboards()?.relay()
+        await nextFrame()
+        if (resetAgain) return
+        const sdGen = nextSetDownGen()
+        await setDown(sdGen)
+        if (resetAgain || resetGen !== myResetGen) return
+        over.notice('The world is as it was', 3000)
+      } finally {
+        resetInProgress = false
+        releaseResetInput?.()
+        releaseResetInput = null
+        finishTeardown()
+        if (resetTeardown === teardownDone) resetTeardown = null
+        if (!resetAgain) resetWantAfoot = null
+        resettingNow = null
+      }
+    })()
+    return resettingNow
+  }
+
+  /**
+   * The mover was lost and another hired (#450, `loseMover`): it knows nothing, so it is told every edit the world
+   * has, and what was moving (loose pieces, living things, someone's body) is let go and set down again, as reset
+   * does, but nothing broken is mended.
+   */
+  let moversLost = 0
+  const moverLost = () => {
+    moversLost++
+    bumpMoverAge()
+    nextSetDownGen()
+    const afoot = me.on
+    alive.forget()
+    roadTracks.clear()
+    carWheels.clear()
+    if (afoot) me.walk(false)
+    // The cables and the stunt run held bodies of the lost mover (#412): let go, as reset does. The new mover holds no
+    // joints, so there is none to remove from it.
+    getCombat()?.clear()
+    stuntHud.reset()
+    ragdolls.clear(); limp.clear(); wheelsOff.clear()
+    setHangOwed(0)
+    setMoverHanging(0)
+    setAsleepUnsupported(null)
+    for (const done of ragdollMade.splice(0)) done(0)
+    for (const done of cleftWaiters.splice(0)) done()
+    for (const piece of moving.values()) piece.destroy()
+    for (const l of getLying()) l.piece.destroy()
+    moving.clear()
+    clearLying()
+    clearPutting()
+    asked.length = 0
+    setHeard(0)
+    setWaiting(0)
+    setBodies(0)
+    setBurning(0)
+    setRunning(false)
+    setTicking(false)
+    setTickSentAt(0)
+    setOwed(0)
+    setFlames(new Float32Array(0))
+    const ahead = getAhead()
+    if (STREAM) mover.postMessage({ bay: [Math.round(ahead ? ahead[0] : pose.x * M), Math.round(ahead ? ahead[2] : pose.z * M)] } as never)
+    const done = world.done().filter((e) => !(e.words.length === 2 && e.words[0] === 2 && e.words[1] === 0))
+    if (done.length) mover.postMessage({ edit: stream(done), after: -1 } satisfies Ask)
+    if (!resetInProgress) {
+      if (afoot) me.walk(true)
+      void setDown(getSetDownGen())
+    }
+    over.notice('Something went wrong with what moves: it was set down again', 4000)
+  }
+
+  // Defined, not assigned: Object.assign would copy what a getter says once, and drop a setter.
+  Object.defineProperties(engineObj, Object.getOwnPropertyDescriptors({
+    /** For the checks (#450): ends a worker without a word, as a tab out of memory would, to see the page carry on. */
+    kill: (which: 'mover' | 'maker') =>
+      end(which === 'mover' ? getMoverWorker() : (world as unknown as { workers: { worker: Worker }[] }).workers[0]?.worker),
+    get mended() {
+      return {
+        movers: moversLost,
+        makers: world.stats.crashed,
+        shadows: getShadowLossesTotal(),
+        smoothers: getSmootherLosses(),
+        staleAnswers: stale.answers,
+      }
+    },
+    set patience(ms: number) {
+      setMoverPatience(ms)
+      world.patience = ms
+    },
+  }))
+
+  // Putting the world back loses every Make and every break (#385): a player is asked first, by the key and by
+  // Settings' Reset world alike, and keeping the world is the first and plain answer. (A check or Studio calls `reset`
+  // itself.) One question at a time.
+  let askingReset = false
+  const askReset = async () => {
+    if (askingReset || resettingNow) return
+    askingReset = true
+    try {
+      if (await over.choose('Put the world back as it was? Everything made or broken here goes.', ['Keep playing', 'Reset the world']) === 1) {
+        await reset()
+      }
+    } finally {
+      askingReset = false
+    }
+  }
+
+  if (LOCAL) {
+    const localCfg = LOCAL
+    own.keys.set('Backspace', () => void askReset())
+    // Sync mobile status bar & desktop PWA titlebar theme-color to the live sky zenith, and hold Screen Wake Lock in play.
+    watchers.add(() => pwa.theme.update({
+      day: march.day,
+      cloud: march.cloud,
+      fog: march.fog,
+      rain: march.rain,
+      ownSky: march.air.sky?.zenith ?? null,
+    }))
+    if (first) first.during(() => { pwa.wakeLock.release(); return () => pwa.wakeLock.engage() })
+    if (!first || first.engaged) pwa.wakeLock.engage()
+
+    Object.defineProperties(engineObj, Object.getOwnPropertyDescriptors({
+      pwa,
+      graphics: engineGraphics,
+      get realmControls() { return realmUiRef },
+      get playHud() { return playedHud },
+      get windowEffect() { return getWindowEffect() },
+      set windowEffect(m: WindowEffect) { setWindowEffect(m) },
+    }))
+    Object.defineProperty(engineObj, 'engineSound', {
+      configurable: true,
+      enumerable: true,
+      get: () => {
+        const ai = getSoundVoice()?.ai
+        return {
+          setting: getEngineSound(),
+          playing: ai ? (ai.simEngines ? 'sim' : 'shared') : null,
+          simEngine: ai?.simEngine ?? null,
+        }
+      },
+      set: (m: EngineSound) => { setEngineSound(m) },
+    })
+
+    // The landing's easter eggs (#450, eggs.ts): on the city's windows, its sky and the banner its plane tows
+    // (signs.ts, boards.ts). Fetched once the park is shown, so that nothing of them is in the bytes before it.
+    let hushed: AudioContext | null = null
+    let said: { open(): void } | null = null
+    // The eggs' line in the first view, where no key means what it means in the realm: Enter or the slash opens it and
+    // does nothing else. Not from a key, a link or a field in focus (Enter on the board's button is the button's: it
+    // asks for the way in), nor a key held until it repeats. What is typed is the line's, and its Enter shuts it.
+    if (first && !first.engaged) {
+      addEventListener('keydown', (e) => {
+        if (first.engaged || getMapSys()?.open || !said || e.repeat || e.metaKey || e.ctrlKey || e.altKey || !['Enter', 'NumpadEnter', 'Slash'].includes(e.code)) return
+        if (e.target instanceof Element && e.target.closest('button, a, input, textarea, select, [contenteditable]')) return
+        e.preventDefault()
+        getWay()?.disarm()
+        said.open()
+      })
+    }
+    if (!boardsWanted && !arrivalAsked) noWayIn()
+
+    // Launch the entry/arrival controller immediately once Tier 2 is ready — never gated behind `boardsPromise`
+    // (billboards are unused by `entry.ts`) or `realm-ui.ts`, so `voxels.world` drops straight onto the 3D map.
+    if (first && !first.engaged && !globalThis.VW_LANDING && (arrivalAsked || boardsWanted)) {
+      void Promise.all([import('../entry.ts'), lists(), ensureMapSystem(), neighborhoodReady]).then(([{ createEntry }, within, readyMap]) => {
+        let sharedWarmed = false
+        entryCtrl = createEntry({
+          first,
+          input: controls,
+          canvas,
+          pose,
+          view,
+          me,
+          get ui() { return realmUiRef },
+          home: firstEye,
+          alight: () => { if (alive.riding) alive.mount(null) },
+          jumped,
+          fov: getFov,
+          setFov,
+          feet: (x, z) => core.feet_at(x, z),
+          // Round the destination: this page's own core and the mover hold it, and the finest tiles the makers of sectors
+          // will want there are fetched ahead of them (as far out as the boxes of cells up to 80 cm reach: bay.ts `need`).
+          near: (x, z) => {
+            mover.postMessage({ bay: [x, z] } as never)
+            getShadow()?.postMessage({ bay: [x, z] } as never)
+            return Promise.all([
+              nearMain(getInner(), x, z),
+              warm(x, z, (grid[0] * SIDE * 8) / 2 + 96),
+            ]).then(([had]) => had)
+          },
+          focus: (at) => { setAhead(at) },
+          whole: () => world.stats.wanted === 0 && world.stats.stale === 0 && farModel.whole,
+          shot: (by) => { setShot(by) },
+          watch: (each) => { watchers.add(each); return () => void watchers.delete(each) },
+          hush: () => { setDeaf(true) },
+          map: readyMap,
+          ensureMap,
+          leaveFar: () => farModel.left(),
+          prewarmShared: () => {
+            if (sharedWarmed) return
+            sharedWarmed = true
+            farModel.left()
+            if (BAY_ON && !marksAsked) markRoads(4)
+            getStreetLife()?.prewarm()
+            carSummon.prewarm()
+          },
+          prewarmSpot: (xM, zM) => {
+            getStreetLife()?.warmAt(Math.round(xM * M), Math.round(zM * M))
+          },
+          ground: {
+            within,
+            feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)),
+            kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
+          },
+          terrainAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
+          hold: (x, z) => {
+            mover.postMessage({ bay: [x, z] } as never)
+            getShadow()?.postMessage({ bay: [x, z] } as never)
+            return STREAM ? underfoot(getInner(), x, z) : Promise.resolve(true)
+          },
+          day: () => march.day,
+        })
+        onEntryCtrl?.(entryCtrl)
+        const nextWay = entryCtrl.explore
+        setWay(nextWay)
+        Object.assign(engineObj, { explore: nextWay, entry: entryCtrl })
+        if (getMeant()) void nextWay.go()
+        else if (getAskedAct()) { setAskedAct(false); nextWay.act() }
+        else if (arrivalAsked) { loading.progress(0.92); arriveHome(entryCtrl, within) }
+      }).catch((e) => {
+        console.error('entry init failed:', e)
+        finishLoading()
+        unveil?.()
+        noWayIn()
+      })
+    }
+
+    // Load realm-ui.ts, play-hud.ts (and the Voxelmorphism kit CSS/JS they adopt) right after `nearPicture` so the
+    // loader reveals the city immediately without pulling ~155 KB JS + 157 KB kit ahead of the first picture.
+    const engineSoundSetting = { modes: engineSounds, get: () => getEngineSound(), set: (m: EngineSound) => setEngineSound(m) }
+    void afterNearPaint.then(() => Promise.all([
+      import('../realm-ui.ts'),
+      import('../play-hud.ts'),
+    ])).then(([{ realmControls }, { playHud }]) => {
+      const realmUi = realmControls({
+        march,
+        controls,
+        hour: getHour,
+        setHour,
+        east: () => pose.x * M,
+        tools: getTools().map((t) => t.name),
+        tool: getTool,
+        pickTool,
+        reset: askReset,
+        watch: (each) => void watchers.add(each),
+        graphics,
+        windowEffect: windowEffectSetting,
+        engineSound: engineSoundSetting,
+        report: () => void ensureTelemetry().then(() => getFeedback()?.open()),
+        driveControls: () => alive.touch.open(),
+        install: pwa.install,
+        onSettings: (open) => {
+          getTelemetry()?.event(open ? 'settings_opened' : 'settings_closed')
+          onSettingsOpenChanged(open)
+        },
+        onShooterPrefs: (p) => {
+          setCombatHitmarkers(p.combatHitmarkers)
+          playedHud?.setHitmarkers(p.combatHitmarkers)
+        },
+        onExperimentalTools: (enabled) => {
+          setExperimentalTools(enabled)
+          playedHud?.setExperimental(enabled)
+          if (!enabled) {
+            if (staff.held) staff.held = false
+            if (experimentalNames.has(getTools()[getTool()]?.name ?? '')) pickTool(0)
+          }
+        },
+        say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
+        ...(!globalThis.VW_LANDING ? {
+          onLookTheme: (theme: LookThemeId) => {
+            const pillars = getPillars()
+            if (pillars) pillars.realmLookOptions.onLookTheme?.(theme)
+            else {
+              march.setLookTheme(theme, true)
+              void startPillars()
+            }
+          },
+          get dof() { return getPillars()?.realmLookOptions.dof ?? false },
+          get frameInterp() { return getPillars()?.realmLookOptions.frameInterp ?? march.frameInterp },
+          onDof: (on: boolean) => {
+            const pillars = getPillars()
+            if (pillars) pillars.realmLookOptions.onDof?.(on)
+            else void startPillars().then((p) => p?.realmLookOptions.onDof?.(on))
+          },
+          onFrameInterp: (on: boolean) => {
+            const pillars = getPillars()
+            if (pillars) pillars.realmLookOptions.onFrameInterp?.(on)
+            else {
+              march.setFrameInterp(on)
+              void startPillars()
+            }
+          },
+          photo: () => { void startPillars().then((p) => p?.realmLookOptions.photo?.()) },
+          snapshot: () => { void startPillars().then((p) => p?.realmLookOptions.snapshot?.()) },
+        } : {}),
+        // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
+        modes: localCfg.air?.sun ? {
+          setSky,
+          claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(),
+          weather: new URL('/weather', location.href).href,
+          pinned: query.has('hour') || query.has('rain') || localCfg.look?.hour !== undefined || localCfg.look?.rain !== undefined,
+        } : undefined,
+        ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}),
+        ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
+        // The servers (#526, lobbies.ts): where the realm's rule allows lobbies and a master is known, out of any lobby; fetched when first pressed.
+        saved: { forget: () => savedGame.forget(), playIntro: () => savedGame.playIntro() },
+        ...(MASTER && !joined ? {
+          servers: () => {
+            if (agreed('list')) void import('../lobbies.ts').then((l) => l.open({ master: MASTER!, hud: over, input: controls, door: null }))
+          },
+        } : {}),
+      })
+      realmUiRef = realmUi
+      first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
+      if (joined || directLL || deliveryAsked || introAsked || entryCtrl?.state === 'going' || entryCtrl?.state === 'in') realmUi.fold(true)
+      entryCtrl?.syncUi()
+      const played = playHud({
+        ui: realmUi,
+        me,
+        input: controls,
+        project,
+        fine: 1,
+        tools: getTools().map((t) => t.name),
+        tool: getTool,
+        pickTool,
+        watch: (each) => void watchers.add(each),
+        engaged: () => first?.engaged ?? true,
+        wand: staff,
+        vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null,
+        experimental: getExperimentalTools(),
+        quickActions: {
+          summonCar: () => {
+            if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow()
+          },
+          canSummonCar: () => !alive.riding && !(first && !first.engaged) && !far,
+          repairCar: () => {
+            const car = alive.riding
+            if (car && !alive.race.keep) alive.repair(car)
+          },
+          canRepairCar: () => {
+            const car = alive.riding
+            if (!car || alive.race.keep) return false
+            const dmg = alive.damage(car)
+            return Boolean((!far && car.state?.needsRepair) || (dmg && (dmg.dentCount > 0 || dmg.scuff > 0.05 || dmg.hoodDamage > 0.05 || dmg.glassCrack.some((c) => c > 0.05))))
+          },
+          toggleRain: () => realmUi.sky.set(realmUi.sky.weather === 'rain' ? 'clear' : 'rain'),
+          stepHour: (delta) => realmUi.sky.glide((realmUi.sky.hour ?? getHour() ?? 12) + delta),
+          openSettings: () => realmUi.fold(false),
+          openPhone: () => {
+            const eng = engineObj as { phone?: { toggle(): void } | null; ensurePlayFeatures?: () => Promise<void> }
+            if (eng.phone) eng.phone.toggle()
+            else void eng.ensurePlayFeatures?.().then(() => eng.phone?.toggle())
+          },
+        },
+      })
+      playedHud = played
+      played.setHitmarkers(getCombatHitmarkers())
+      // The kept sky, once the park is shown: the loader clears onto the day it was pictured in, and the clock goes on from there.
+      realmUi.modes?.start()
+      if (!arrivalAsked) {
+        void boardsPromise.then((sb) => {
+          const leads = sb?.records.find((b) => b.does === 'explore')
+          if (!leads) noWayIn()
+        })
+      }
+      void import('../eggs.ts').then(({ eggs }) => {
+        if (isLost()) return
+        let savedScale: { scale: number; pinned: boolean } | null = null
+        Object.assign(engineObj, {
+          signs,
+          eggs: said = eggs({
+            device,
+            march,
+            controls,
+            makes: makesHere,
+            sky: realmUi.sky,
+            ui: realmUi.root,
+            hour: getHour,
+            setHour,
+            ownLight,
+            view,
+            pose,
+            signs,
+            // (In the first view its plane is kept in the picture whatever an egg says: what starts and ends them is tapped there, eggs-first.ts.)
+            callPlane: (on) => {
+              const plane = getSignboards()?.plane
+              if (plane) {
+                plane.call(on || !!(first && !first.engaged))
+                plane.loud = on
+              }
+            },
+            planeSeen: () => {
+              const plane = getSignboards()?.plane
+              return plane ? plane.readable && (!plane.loud || plane.come >= 1) : true
+            },
+            mood: (m) => {
+              setMood(m ?? null)
+            },
+            notice: (text, ms) => over.notice(text, ms),
+            aspect: () => laid.w / Math.max(1, laid.h),
+            watch: (each) => void watchers.add(each),
+            onReset: (each) => void resetting.add(each),
+            base: location.href,
+            canvas,
+            plane: () => getSignboards()?.plane ?? null,
+            planes: () => getSignboards()?.planes ?? [],
+            onPlaneClick: (fn) => {
+              const signboards = getSignboards()
+              if (signboards) signboards.onPlaneClick = fn
+            },
+            calm: () => getWay()?.disarm(),
+            darkBoards: (on) => {
+              const signboards = getSignboards()
+              if (signboards) signboards.dark = on
+            },
+            still: firstStill,
+            pieces: falling,
+            smoke,
+            debris,
+            hud: over,
+            fov: getFov,
+            setFov,
+            overrideScale: (next) => {
+              if (next !== null) {
+                if (!savedScale) savedScale = { scale: getScale(), pinned: pacing.governor.pinned }
+                setScale(next)
+                pacing.governor.pin(next)
+              } else if (savedScale) {
+                setScale(savedScale.scale)
+                if (savedScale.pinned) pacing.governor.pin(getScale())
+                else {
+                  pacing.governor.unpin()
+                  setScale(pacing.governor.scale)
+                }
+                savedScale = null
+              }
+            },
+            feet: () => me.feet?.at ?? null,
+            ground: (x, z) => core.feet_at(Math.round(x), Math.round(z)),
+            far: farModel,
+            windowEffect: getWindowEffect,
+            setPortal,
+            // The city's sound steps aside for an egg's: taken off the speakers, and put back.
+            hush: (on) => {
+              const voice = getEars()?.voice
+              if (!voice) return
+              if (on && !hushed) {
+                try {
+                  voice.out.disconnect(voice.context.destination)
+                  hushed = voice.context
+                } catch { /* not connected */ }
+              } else if (!on && hushed) {
+                voice.out.connect(hushed.destination)
+                hushed = null
+              }
+            },
+          }),
+        })
+      }).catch((e: unknown) => { console.warn('eggs init failed:', e) })
+    }).catch((e: unknown) => {
+      console.warn('realm UI init failed:', e)
+      if (!arrivalAsked) noWayIn()
+    })
+  }
+
+  Object.defineProperties(engineObj, Object.getOwnPropertyDescriptors({
+    get cleave() { return getCleave() },
+    get rewind() { return getRewind() },
+    get grass() { return getGrass() },
+    get avbd() { return getRubble() },
+    get billows() { return smoke.billows },
+    get combat() { return getCombat() },
+    shooter: shooterApi,
+    ragdolls,
+    get limp() { return limp.size },
+    spells: spellsReady,
+    get spellRate() { return getSpellRate() },
+    catenaryWires: {
+      get enabled() { return getCatenaryEnabled() },
+      set enabled(v: boolean) {
+        const next = !!v && BAY_ON && CATENARY_WIRES_ON
+        setCatenaryEnabled(next)
+        if (next && !getCatenaryWires()) ensureCatenaryWires()
+      },
+      get shadowsEnabled() { return getCatenaryShadowsEnabled() },
+      set shadowsEnabled(v: boolean) { setCatenaryShadowsEnabled(!!v) },
+      get active() { return getLastCatenaryActive() },
+      get shadowActive() { return getLastCatenaryShadowActive() },
+      get count() { return getCatenaryWires()?.count ?? 0 },
+      stats: () => getCatenaryWires()?.stats() ?? null,
+    },
+  }))
+
+  Object.defineProperties(engineObj, Object.getOwnPropertyDescriptors({
+    tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD },
+    /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */
+    get localLights() { return march.localLights.stats },
+    /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */
+    sunRoom,
+    /** Whether a thing the last step moved is drawn on to the time of the frame (#73, `drawAhead`; `?ahead=0` turns it off). */
+    get ahead() { return getAheadOn() },
+    set ahead(on: boolean) { setAheadOn(on) },
+    reset,
+    local: LOCAL,
+    rules: RULES,
+    setDown,
+    /** Where a place in the world (cells) is drawn on the screen (CSS pixels), by the lens drawn with, or null behind the eye. */
+    project,
+    get street() { return getStreetLife() },
+    /** Sleeping street cars of a mesh model draw their hero mesh (#584, `?streetMesh=1`). */
+    get streetMesh() { return streetMeshOn() },
+    set streetMesh(on: boolean) { setStreetMesh(on) },
+    /** How many sleeping street cars drew their mesh this frame. */
+    get streetMeshCount() { return getStreetMeshCars().length },
+    /** The hero renderer's GPU assets, one per mesh hash (`heroCacheStats`): refs and bytes. */
+    get heroCache() {
+      const heroRenderer = getHeroRenderer()
+      const heroMeshMod = getHeroMeshMod()
+      return heroRenderer && heroMeshMod ? heroMeshMod.heroCacheStats(device) : []
+    },
+    /** What drew each of `uvs` on the next frame (shader-probe.ts): 'hero-solid' is a hero mesh, 'piece-solid' a voxel look. */
+    probePixels,
+    get neighborhood() { return getNeighborhood() },
+    seen,
+    get fov() { return getFov() },
+    set fov(v: number) { setFov(v) },
+    /** Whether the first view left alone is drawn 30 times a second (`?rest=0` turns it off), and whether it is now. */
+    get rests() { return getRests() },
+    set rests(on: boolean) { setRests(on) },
+    get idling() { return getResting() },
+    watch: (each: (gap: number) => void) => { watchers.add(each); return () => watchers.delete(each) },
+  }))
+  // Realms (#264), on a line of their own.
+  Object.assign(engineObj, {
+    realms: realm,
+    pieces: () => moving.size,
+    look: () => ({ hour: getHour(), rain: march.rain, ...realmLook }),
+  })
+
+  const carSummon = createCarSummon({
+    land: core,
+    alive,
+    hud: over,
+    origin: () => {
+      const f = me.feet
+      return f ? { x: f.at[0], z: f.at[2], yaw: f.yaw } : { x: pose.x * M, z: pose.z * M, yaw: pose.yaw }
+    },
+    street: () => getStreetLife(),
+    ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
+    loadFleetCar: async (id, paint, matte) => {
+      // A mesh car (#584) comes from the release's cars folder, beside its mesh files; the page's copy is its voxel look.
+      const releaseCars = meshFleet.includes(id) && LOCAL?.street?.cars ? new URL(LOCAL.street.cars, location.href) : null
+      const url = releaseCars ? new URL(`${id}.json`, releaseCars) : new URL(`../valet/${id}.json`, import.meta.url)
+      const response = await fetch(url)
+      if (!response.ok) throw new Error(`Could not load Valet vehicle ${id} (${response.status})`)
+      return decodeKept(url.href, await response.json() as Kept, paint, matte)
+    },
+    bakeCar: async (model, paint) => {
+      const sculpt = model === 'kart' ? { kartPaint: paint } : { sculptCoupe: { ...gtCoupe, paint } }
+      const ans = await askSmoother({ ...sculpt, coarserBy: 4, reach: 5 })
+      return {
+        cells: ans.cells!,
+        size: ans.size!,
+        coarseKinds: ans.coarseKinds!,
+        coarseSize: ans.coarseSize!,
+        faces: ans.faces,
+        smooth: ans.smooth,
+        filled: ans.filled,
+      }
+    },
+    onPrewarm: (data, prebaked) => {
+      const f0 = data.fine?.[0]
+      if (prebaked?.faces && f0 && f0.cells instanceof Uint16Array) {
+        const born: Born = {
+          id: 0,
+          cells: prebaked.filled ?? 0,
+          low: [0, 0, 0],
+          size: [f0.size[0], f0.size[1], f0.size[2]],
+          com: [f0.size[0] / 2, f0.size[1] / 2, f0.size[2] / 2],
+          faces: prebaked.faces,
+          ...(prebaked.smooth ? { smooth: prebaked.smooth } : {}),
+        }
+        let by = lookFaces.get(f0.cells)
+        if (!by) lookFaces.set(f0.cells, (by = new Map()))
+        by.set(f0.size.join(), born)
+        return
+      }
+      (data.fine ?? []).forEach((f, i) => {
+        if (!(f.cells instanceof Uint16Array)) return
+        void prebakeLook(f.cells, f.size, !(i > 0 && f.per > 4)).catch(() => {})
+      })
+    },
+  })
+
+  const garageChoice: CarChoice = { ...defaultCar }
+  const summonCarNow = () => {
+    getTelemetry()?.event('summon')
+    return carSummon.summon(garageChoice)
+  }
+
+  /**
+   * What a car is, for the save (#711): the garage's car in its choice, a car made again from the save as it was, a
+   * street car (or the realm's kept car) by its model and paint, else a name only.
+   */
+  const carKindOf = (r: Thing): CarKind => carKinds.get(r)
+    ?? (r === carSummon.car ? { from: 'summon', model: garageChoice.model, color: garageChoice.color } : null)
+    ?? (() => { const c = getStreetLife()?.carOf(r); return c ? { from: 'street' as const, ...c } : null })()
+    ?? { from: 'other', name: (r.name || 'car').slice(0, 128) }
+
+  // What the game remembers of where the player was (#709, remember.ts): the place on foot, the last car and where it
+  // was left, the visits. Not in a shared world, a scenario, or the first view (the intro, #712, and the arrival, #711, hold it too).
+  const remembering = remember<Thing>({
+    save,
+    pinned: () => ({ realm: LOCAL?.id ?? null, release: released?.release ?? null }),
+    feet: () => {
+      const f = me.on && !alive.riding ? me.feet : null
+      return f ? { x: f.at[0], y: f.at[1], z: f.at[2], yaw: f.yaw } : null
+    },
+    riding: () => {
+      const r = alive.riding
+      return r ? { thing: r, car: carKindOf(r) } : null
+    },
+    where: (t) => {
+      const w = t.alive ? alive.where(t) : null
+      return w ? { x: w.at[0], y: w.at[1], z: w.at[2], yaw: Math.atan2(w.front[0], -w.front[2]) } : null
+    },
+  })
+  if (far) remembering.hold('shared', true)
+  if (scenarioAsked) remembering.hold('scenario', true)
+  if (globalThis.VW_LANDING) remembering.hold('landing', true)
+  else remembering.visit()
+  watchers.add(() => {
+    remembering.hold('first', !!first && !first.engaged)
+    remembering.tick()
+  })
+
+  /**
+   * The arrival (#711, homecoming.ts): from the save, to entry.ts's camera. Nothing is remembered while it plays; the
+   * last car is made again beside where the player lands, and kept as what it was.
+   */
+  /** How to make a car of this kind again (summon.ts `Remade`), in a garage's respray (#711), or null for one that cannot be. */
+  const remadeOf = (kind: CarKind, paint: Respray | null): Remade | null => {
+    const respray = paint ? { respray: coatOf(paint) } : {}
+    if (kind.from === 'summon') {
+      return Object.hasOwn(carModels, kind.model) && Object.hasOwn(carColors, kind.color)
+        ? { model: kind.model as keyof typeof carModels, color: kind.color as keyof typeof carColors, ...respray }
+        : null
+    }
+    if (kind.from === 'street') {
+      return Object.hasOwn(fleetModels, kind.model)
+        ? { model: kind.model as keyof typeof fleetModels, coat: kind.coat, ...respray }
+        : null
+    }
+    return null
+  }
+
+  const arriveHome = (ctrl: EntryController, within: (x: number, z: number) => boolean) => {
+    const ground = {
+      within,
+      feet: (x: number, z: number) => core.feet_at(Math.round(x), Math.round(z)),
+      kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
+    }
+    const home = homecoming({
+      place: save.get('place'),
+      car: save.get('car'),
+      realm: LOCAL?.id ?? null,
+      inside: within,
+      footing: (x, z) => footing(ground, x, z),
+      spots: (xM, zM, r) => getNeighborhood()?.spots(xM, zM, r) ?? [],
+      claim: (at) => getNeighborhood()?.claim(at),
+      hold: (at) => getNeighborhood()?.hold(at),
+      settled: () => getNeighborhood()?.built ?? true,
+      restore: async ({ kind, left }, by) => {
+        const ask = remadeOf(kind, kind.respray ?? null)
+        if (!ask) return null
+        const thing = await carSummon.restore(ask, by, left)
+        if (thing) carKinds.set(thing, kind)
+        if (thing && 'color' in ask) Object.assign(garageChoice, { model: ask.model, color: ask.color })
+        return thing
+      },
+      sit: (on) => {
+        me.limbs = on ? { ...me.limbs, move: { n: 7110, name: 'sit' } } : { ...me.limbs, move: undefined }
+      },
+      phone: (on) => { me.phoneReading = on },
+      moving: () => !me.on || !!alive.riding || (me.feet?.speed ?? 0) > 3,
+      watch: (each) => { watchers.add(each); return () => void watchers.delete(each) },
+      drop: () => {
+        const v = view()
+        getEars()?.voice.play(DROP_SOUND, { at: v.eye, force: 0.6, size: 1, reach: 40, travels: false })
+      },
+      shown: () => { finishLoading(); unveil?.() },
+      pointOut: () => {
+        const car = carSummon.car
+        const k = car ? carKindOf(car) : null
+        // (In the colour it wears: a garage's respray, by its swatch's name, over the colour it was made in, #752.)
+        const sprayed = k && k.from !== 'other' ? paintName(k.respray) : null
+        const name = k?.from === 'summon'
+          ? `${(sprayed ?? k.color).toLowerCase()} ${(carModels[k.model as keyof typeof carModels] ?? 'car').toLowerCase()}`
+          : k?.from === 'street'
+            ? (sprayed ? `${sprayed.toLowerCase()} ${k.name}` : k.name)
+            : 'car'
+        over.notice(`Your ${name} is parked nearby`, 5000)
+      },
+    })
+    Object.assign(engineObj, { homecoming: home.arrived, carSummon })
+    remembering.hold('arrival', true)
+    void ctrl.arrive(home.arrival).finally(() => remembering.hold('arrival', false))
+  }
+
+  // The settings' Saved game row: forgetting also holds what is remembered for the rest of this page.
+  // "Play the intro" (#707): marks it unseen and plays it now. Until the chase (#712) lands, the intro is its last part,
+  // the K3's delivery to the garage (`?delivery=1`).
+  const savedGame: SavedGameController = {
+    forget: () => {
+      forgetPlace(save)
+      remembering.hold('reset', true)
+    },
+    playIntro: () => {
+      replayIntro(save)
+      location.assign(introAddress(location.href))
+    },
+  }
+  Object.assign(engineObj, { save, remembering, savedGame })
+  watchers.add(() => carSummon.sync())
+  const onSummonKey = () => {
+    if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow()
+  }
+  let boundSummonCode = actions.codeOf('grab')
+  own.keys.set(boundSummonCode, onSummonKey)
+
+  // Mobile touch trigger for Summon Car (G): sleek 44x44 slim voxel key beside Make at bottom-left (play-hud.ts).
+  const summonPanel = over.panel('summon')
+  const summonBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'vx-button' })
+  summonBtn.dataset.vxIcon = 'car'
+  summonBtn.setAttribute('data-vx-icon-only', '')
+  summonBtn.setAttribute('aria-label', 'Summon car')
+  summonBtn.title = `Summon car (${actions.glyph('grab', 'keyboard')})`
+  summonBtn.addEventListener('click', () => {
+    if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow()
+  })
+  summonPanel.append(summonBtn)
+
+  let syncRadioBinding: (() => void) | null = null
+  actions.onChange(() => {
+    summonBtn.title = `Summon car (${actions.glyph('grab', 'keyboard')})`
+    const nextSummon = actions.codeOf('grab')
+    if (nextSummon !== boundSummonCode) {
+      if (own.keys.get(boundSummonCode) === onSummonKey) own.keys.delete(boundSummonCode)
+      boundSummonCode = nextSummon
+      own.keys.set(boundSummonCode, onSummonKey)
+    }
+    syncRadioBinding?.()
+  })
+
+  // On-foot & desktop HUD trigger for Radio (slim voxel key beside Phone & Settings; touch driving uses `.drive-util`).
+  if (soundEnabled) {
+    const radioPanel = over.panel('radio-trigger')
+    const radioTrig = Object.assign(document.createElement('button'), { type: 'button', className: 'vx-button rt-trig' })
+    radioTrig.setAttribute('aria-haspopup', 'dialog')
+    const rk0 = actions.glyph('radioNext', 'keyboard')
+    radioTrig.setAttribute('aria-label', `Open Radio (${rk0})`)
+    radioTrig.title = `Radio (${rk0} to tune, Shift+${rk0} for playlists)`
+    radioTrig.innerHTML = '<svg class="rt-trig-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="14" height="9" rx="1.5"/><path d="M6 7l7-3.5"/><circle cx="7.5" cy="11.5" r="2"/><path d="M12 10h2.5M12 13h2.5"/></svg><span class="rt-trig-lbl">Radio</span><span class="rt-trig-kbd"></span><span class="rt-trig-dot" hidden></span>'
+    const radioLabel = radioTrig.querySelector<HTMLElement>('.rt-trig-lbl')!
+    const radioKbd = radioTrig.querySelector<HTMLElement>('.rt-trig-kbd')
+    if (radioKbd) radioKbd.textContent = rk0
+    if (podiumHost) radioTrig.querySelector('.rt-trig-kbd')?.remove()
+    const radioDot = radioTrig.querySelector<HTMLElement>('.rt-trig-dot')!
+    radioTrig.addEventListener('pointerdown', (e) => e.stopPropagation())
+    radioTrig.addEventListener('click', (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      openRadioPicker()
+    })
+    radioPanel.append(radioTrig)
+    if (podiumHost) {
+      radioPanel.classList.add('podium-radio')
+      document.body.append(radioPanel)
+    }
+    syncRadioTriggers = (st) => {
+      const rk = actions.glyph('radioNext', 'keyboard')
+      if (radioKbd && !podiumHost) radioKbd.textContent = rk
+      radioTrig.style.setProperty('--radio-accent', st.station.accent)
+      radioTrig.classList.toggle('playing', st.playing)
+      radioDot.hidden = !st.playing
+      if (podiumHost) radioLabel.textContent = st.playing ? st.station.name : 'Radio'
+      radioTrig.title = podiumHost
+        ? 'Choose a radio station'
+        : st.playing
+          ? `Radio · ${st.station.name} (${rk} to tune, Shift+${rk} for playlists)`
+          : `Radio (${rk} to tune, Shift+${rk} for playlists)`
+      radioTrig.setAttribute('aria-label', st.playing ? `Radio: ${st.station.name}` : podiumHost ? 'Open radio' : `Open Radio (${rk})`)
+    }
+    syncRadioBinding = () => {
+      const earsNow = getEars()
+      if (earsNow && syncRadioTriggers) { syncRadioTriggers(earsNow.radio.state); return }
+      const rk = actions.glyph('radioNext', 'keyboard')
+      if (radioKbd && !podiumHost) radioKbd.textContent = rk
+      if (!podiumHost) {
+        radioTrig.title = `Radio (${rk} to tune, Shift+${rk} for playlists)`
+        radioTrig.setAttribute('aria-label', `Open Radio (${rk})`)
+      }
+    }
+    const ears = getEars()
+    if (ears) syncRadioTriggers(ears.radio.state)
+  }
+
+  return {
+    resetting,
+    reset,
+    askReset,
+    moverLost,
+    get moversLost() { return moversLost },
+    get resetInProgress() { return resetInProgress },
+    get resetGen() { return resetGen },
+    get resettingNow() { return resettingNow },
+    get resetTeardown() { return resetTeardown },
+    get resetWarmFrames() { return resetWarmFrames },
+    set resetWarmFrames(v: number) { resetWarmFrames = v },
+    get entryCtrl() { return entryCtrl },
+    get realmUiRef() { return realmUiRef },
+    get playedHud() { return playedHud },
+    carSummon,
+    garageChoice,
+    summonCarNow,
+    carKindOf,
+    remadeOf,
+    remembering,
+    savedGame,
+    get syncRadioTriggers() { return syncRadioTriggers },
+  }
+}

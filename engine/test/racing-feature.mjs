@@ -8,6 +8,7 @@
 //
 //   node test/racing-feature.mjs
 import { readFileSync } from 'node:fs'
+import { DEFAULT_ACTIONS } from '../page/actions.ts'
 import { racingFeature, resetLine, resetPlace, CELLS_PER_M, RACE_HIDES, RESET_WEAR, WRECK_S } from '../page/features/racing.ts'
 import { J_ONEWAY } from '../page/junction-graph.ts'
 import { LANE_WIDTH_CELLS } from '../page/traffic-ai.ts'
@@ -270,8 +271,12 @@ console.log('the keys the race claims on the page')
   // Enter stopped opening the Make bar in San Francisco (hud.ts). Its keys must be no other part's.
   const { readdirSync } = await import('node:fs')
   const pageDir = new URL('../page/', import.meta.url)
-  const main = readFileSync(new URL('main.ts', pageDir), 'utf8')
-  const raceKeys = JSON.parse((main.match(/for \(const code of (\[[^\]]*\])\) controls\.always\(code, raceKey\)/)?.[1] ?? 'null').replace(/'/g, '"'))
+  const racingBoot = readFileSync(new URL('main/racing-boot.ts', pageDir), 'utf8')
+  const raceActions = JSON.parse((racingBoot.match(/const RACE_ACTIONS = (\[[^\]]*\])/)?.[1] ?? 'null').replace(/'/g, '"'))
+  const defaultById = new Map(DEFAULT_ACTIONS.map((a) => [a.id, a.defaultCode]))
+  const raceKeys = Array.isArray(raceActions) && raceActions.every((id) => defaultById.has(id))
+    ? ['F6', ...raceActions.map((id) => defaultById.get(id))]
+    : null
   const claims = []
   const walk = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -281,8 +286,10 @@ console.log('the keys the race claims on the page')
     }
   }
   walk(pageDir)
-  const taken = (raceKeys ?? []).flatMap((k) => claims.filter(([c]) => c === k).map(([c, f]) => `${c} in ${f}`))
-  check(Array.isArray(raceKeys) && raceKeys.includes('F6') && raceKeys.includes('KeyR'), `the race's keys are found in main.ts (${raceKeys?.join(', ')})`)
+  const taken = (raceKeys ?? []).flatMap((k) =>
+    claims.filter(([c, f]) => c === k && !(f === 'main/racing-boot.ts' && c === 'F6')).map(([c, f]) => `${c} in ${f}`),
+  )
+  check(Array.isArray(raceKeys) && raceKeys.includes('F6') && raceKeys.includes('KeyR') && raceKeys.includes('KeyF'), `the race's keys are found in main/racing-boot.ts (${raceKeys?.join(', ')})`)
   check(!taken.length, `no key the race claims is another part's always-key${taken.length ? ` (${taken.join('; ')})` : ''}`)
 }
 

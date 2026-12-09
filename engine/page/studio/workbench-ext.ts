@@ -206,7 +206,7 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
               envRow.append(b)
             }
 
-            // Quick asset switcher
+            // Quick asset switcher + dev-only Source GLB toggle
             assetRow.replaceChildren()
             for (const [id, label] of [['suv', 'SUV (Richter K3)'], ['saloon', 'Saloon (Marconi 3)']] as const) {
               const b = el('button', `st-btn sm ${asset?.id === id ? 'on' : ''}`, label)
@@ -217,6 +217,40 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
                   .catch((err) => { statusOut.textContent = String(err) })
               }
               assetRow.append(b)
+            }
+            if (wb.setSourceDisplay) {
+              const srcOn = wb.getSourceDisplay?.() ?? false
+              const srcBtn = el('button', `st-btn sm ${srcOn ? 'primary' : ''}`, srcOn ? 'Source GLB: ON' : 'Source GLB: OFF')
+              srcBtn.onclick = () => {
+                void wb.setSourceDisplay!(!srcOn)
+                  .then(render)
+                  .catch((err) => { statusOut.textContent = String(err) })
+              }
+              assetRow.append(srcBtn)
+              // Which copy the source view draws: the full source or a reduced game-weight level (#947).
+              const lvl = wb.getSourceLevel?.() ?? 'full'
+              for (const level of ['full', '300k', '150k', '60k'] as const) {
+                const b = el('button', `st-btn sm ${srcOn && lvl === level ? 'on' : ''}`, level === 'full' ? 'Full' : level.toUpperCase())
+                b.onclick = () => {
+                  statusOut.textContent = `Loading ${level}…`
+                  void wb.setSourceDisplay!(true, level)
+                    .then(() => { statusOut.textContent = '' })
+                    .then(render)
+                    .catch((err) => { statusOut.textContent = String(err) })
+                }
+                assetRow.append(b)
+              }
+            }
+            if (wb.setHuskDisplay) {
+              // A generated car that is not in the registry (#961), where the staged car stands: dev only.
+              const huskOn = wb.getHuskDisplay?.() ?? false
+              const huskBtn = el('button', `st-btn sm ${huskOn ? 'primary' : ''}`, huskOn ? 'Husk car: ON' : 'Husk car: OFF')
+              huskBtn.onclick = () => {
+                void wb.setHuskDisplay!(!huskOn)
+                  .then(render)
+                  .catch((err) => { statusOut.textContent = String(err) })
+              }
+              assetRow.append(huskBtn)
             }
 
             // Variants
@@ -635,7 +669,7 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
       },
       {
         name: 'action',
-        description: 'Run an asset-adapter action (e.g. `stageScenario`, `setDamage`, `setLamps`, `cleave`, `detachPanel`, `shatter`, `repair`, `carveSphere`).',
+        description: 'Run an asset-adapter action (e.g. `stageScenario`, `setDamage`, `setLamps`, `cleave`, `detachPanel`, `shatter`, `repair`, `carveSphere`, `setSourceDisplay`).',
         access: 'act',
         schema: {
           type: 'object',
@@ -646,7 +680,24 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
           required: ['action'],
           additionalProperties: false,
         },
-        run: (ctx, args) => getWb(ctx).action(String(args.action), (args.params && typeof args.params === 'object' ? args.params as Record<string, unknown> : {})),
+        run: async (ctx, args) => {
+          const wb = getWb(ctx)
+          const act = String(args.action)
+          const params = args.params && typeof args.params === 'object' ? args.params as Record<string, unknown> : {}
+          if (act === 'setSourceDisplay') {
+            if (!wb.setSourceDisplay) throw new Error('Source GLB display is only available on ?stage=workbench')
+            const on = params.on !== false
+            const choice = typeof params.url === 'string' ? params.url : typeof params.level === 'string' ? params.level : undefined
+            const active = await wb.setSourceDisplay(on, choice)
+            return { sourceDisplay: active, level: wb.getSourceLevel?.() }
+          }
+          if (act === 'setHuskDisplay') {
+            if (!wb.setHuskDisplay) throw new Error('The husk car view is only available on ?stage=workbench')
+            const active = await wb.setHuskDisplay(params.on !== false, typeof params.name === 'string' ? params.name : undefined)
+            return { huskDisplay: active }
+          }
+          return wb.action(act, params)
+        },
       },
       {
         name: 'pick',

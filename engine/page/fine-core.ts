@@ -34,6 +34,8 @@ export interface FineCore {
   fine_surface_ptr(): number
   fine_surface_len(): number
   fine_faces_smooth_baked(w: number, h: number, d: number, reach: number): number
+  fine_outside_air?(w: number, h: number, d: number): number
+  fine_out_air_ptr?(): number
   fine_decode_surface_b64(): number
   fine_encode_surface_b64(): number
   fine_coarser(w: number, h: number, d: number, by: number): number
@@ -49,6 +51,10 @@ export interface FineCore {
   bake_posed_verts_ptr(): number
   bake_normal_axes_ptr(): number
   bake_metrics_ptr(): number
+  bake_error_ptr?(): number
+  bake_error_len?(): number
+  source_max_vertices?(): number
+  source_max_triangles?(): number
   bake_raster_views(texW: number, texH: number, mrW: number, mrH: number, scale: number): number
   bake_views_rgba_ptr(): number
   bake_views_mr_ptr(): number
@@ -228,6 +234,17 @@ export function wasmFaces(cells: Uint16Array, [w, h, d]: readonly [number, numbe
   writeCells(c, cells, n)
   const count = c.fine_faces(w, h, d)
   return wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
+}
+
+export function wasmOutsideAir(cells: ArrayLike<number>, [w, h, d]: readonly [number, number, number]): Uint8Array<ArrayBuffer> | null {
+  const c = getFineCore()
+  if (!c || typeof c.fine_outside_air !== 'function' || typeof c.fine_out_air_ptr !== 'function') return null
+  const n = w * h * d
+  if (n <= 0) return new Uint8Array(0)
+  writeCells(c, cells, n)
+  const outLen = c.fine_outside_air(w, h, d)
+  if (outLen !== n) return null
+  return wasmView(Uint8Array, c.memory, c.fine_out_air_ptr(), outLen).slice()
 }
 
 export function wasmDecodeSurface(b64: string): Uint32Array<ArrayBuffer> | null {
@@ -448,6 +465,10 @@ export interface BakedMeshResult {
     medianOff: number
     p95Off: number
     sidesAlike: number
+    /** Sliver faces the 0.001-cell weld collapsed, dropped before `largestComponentOnly` (0 otherwise). */
+    droppedSlivers: number
+    /** Pinched edges tolerated in the picked component by `largestComponentOnly` (0 otherwise). */
+    badEdges: number
   }
 }
 
@@ -455,11 +476,25 @@ export interface BakedMeshResult {
  * Why a bake step that needs `core.wasm` got nothing back, saying what to run (the one owner of these words): a fresh
  * worktree has no `engine/page/core.wasm`, and a bare "failed" sent people hunting.
  */
-export function describeCoreFailure(step: string, status: { mode: 'wasm' | 'ts'; error: string | null } = fineCoreStatus()): string {
+export function describeCoreFailure(
+  step: string,
+  status: { mode: 'wasm' | 'ts'; error: string | null } = fineCoreStatus(),
+  reason: string = lastBakeError(),
+): string {
   if (status.mode !== 'wasm') {
     return `${step} failed: engine/page/core.wasm is not loaded (${status.error ?? 'not found'}); build it with \`npm --prefix engine run core\``
   }
+  // The core names an over-limit mesh with its counts and the limit (#962); only an unexplained refusal falls back.
+  if (reason) return `${step} failed: core.wasm rejected the mesh: ${reason}`
   return `${step} failed: core.wasm rejected the mesh (no triangles, or none left after the pose)`
+}
+
+/** Why the last `bake_mesh` returned 0, in the core's words, or `''` when it gave none (or the core predates #962). */
+export function lastBakeError(): string {
+  const c = getFineCore()
+  const len = c?.bake_error_len?.() ?? 0
+  if (!c || !len || !c.bake_error_ptr) return ''
+  return new TextDecoder().decode(wasmView(Uint8Array, c.memory, c.bake_error_ptr(), len))
 }
 
 /** Runs the Rust/Wasm true-surface mesh baker (`core/src/bake.rs`, #262) on triangle geometry. */
@@ -483,7 +518,7 @@ export function wasmBakeMesh(verts: Float32Array, indices: Uint32Array, opts: Ba
     opts.paintKind ?? (12 | (5 << 8) | 128),
   )
   if (!ok) return null
-  const m = wasmView(Float64Array, c.memory, c.bake_metrics_ptr(), 16).slice()
+  const m = wasmView(Float64Array, c.memory, c.bake_metrics_ptr(), 18).slice()
   const size: [number, number, number] = [m[0], m[1], m[2]]
   const n = size[0] * size[1] * size[2]
   const cells = wasmView(Uint16Array, c.memory, c.fine_out_cells_ptr(), n).slice()
@@ -510,6 +545,8 @@ export function wasmBakeMesh(verts: Float32Array, indices: Uint32Array, opts: Ba
       medianOff: m[12],
       p95Off: m[13],
       sidesAlike: m[14],
+      droppedSlivers: m[15],
+      badEdges: m[16],
     },
   }
 }

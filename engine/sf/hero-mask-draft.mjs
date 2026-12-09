@@ -12,21 +12,22 @@
 //      so the mask and the cut agree, then bind `mask.json` to the source (sha256, components, component sha256,
 //      pose, size) and to each PNG's sha256. `review/<view>-overlay.png` shows the classes over the texture.
 //
-//   node engine/sf/hero-mask-draft.mjs --id <id> [--glb <path>] [--out <masks dir>] [--work <dir>] [--stage-only]
+//   node engine/sf/hero-mask-draft.mjs --id <id> [--glb <path>] [--out <masks dir>] [--work <dir>] [--stage-only | --check [--masks <dir>]]
 //
 // `--glb` defaults to the entry's `glb`, `--out` to engine/sf/masks/<id>/, `--work` to
 // ~/.cache/vw-masks/<id>/. Run `--stage-only` first, trace on `stage/<view>-colour.png`, then run again.
 // The Richter's and the patrol's masks were made this way by hand-run scripts before this tool existed.
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { MASK_CLASSES, MASK_ID, writeSemanticMasks } from './asset-masks.mjs'
+import { decodeSemanticMask, MASK_CLASSES, MASK_ID, writeSemanticMasks } from './asset-masks.mjs'
 import { readGlb } from './bake-mesh.mjs'
-import { writePng } from './detail.mjs'
+import { readPng, writePng } from './detail.mjs'
 import { heroVehicle } from './hero-vehicles.mjs'
 import { inspectHeroTopology } from './hero-mesh.mjs'
+import { lampMirror, lampMirrorFault } from './lamp-mirror.mjs'
 import { segmentHeroMesh } from './hero-segment.mjs'
 
 const VIEWS = ['front', 'rear', 'left', 'right', 'top']
@@ -103,7 +104,7 @@ const ringPoly = ([cx, cy, r], n = 20) => Array.from({ length: n }, (_, i) => [c
 /**
  * Step 3: one traced shape `{ views: [...], cls, poly | ring: [cx, cy, r], when?: 'any'|'dark'|'light', mirror? }`
  * in upright pixels (y down) over the seed `m` of a view. `dark` skips texels of luminance 150 or more, `light`
- * texels under `trimLum`.
+ * texels under `trimLum`. `mirror` also draws the shape reflected about column `axis` (default the view's middle, `W / 2`).
  */
 export function applyShape(view, m, shape, { trimLum = 92 } = {}) {
   const { W, H, rgba } = view
@@ -111,7 +112,11 @@ export function applyShape(view, m, shape, { trimLum = 92 } = {}) {
   if (cls === undefined) throw new Error(`unknown mask class ${shape.cls}`)
   const poly = shape.poly ?? ringPoly(shape.ring)
   const when = shape.when ?? 'any'
-  for (const p of [poly, ...(shape.mirror ? [poly.map(([x, y]) => [W - x, y])] : [])]) {
+  // `axis`: the column the mirror copy is reflected about, the view's middle by default. A source whose lamps sit off its
+  // bounds' middle needs its own: the furia's tail rings are 4.8 px off, and a copy about the middle stood beside the
+  // texture's ring instead of on it, so the lamp read twice its size on that side (#584).
+  const axis2 = 2 * (shape.axis ?? W / 2)
+  for (const p of [poly, ...(shape.mirror ? [poly.map(([x, y]) => [axis2 - x, y])] : [])]) {
     const ys = p.map((q) => q[1])
     for (let y = Math.max(0, Math.floor(Math.min(...ys))); y <= Math.min(H - 1, Math.ceil(Math.max(...ys))); y++) {
       const cy = y + 0.5, xs = []
@@ -134,20 +139,118 @@ export function applyShape(view, m, shape, { trimLum = 92 } = {}) {
   }
 }
 
+/**
+ * The views a traced shape is applied to. The bake draws the right side from the left view's mask ("the right view is
+ * the left one's mask", below), so the cut must see the same: a shape traced on `left` is applied to `right` too (both
+ * views are laid out alike, front at the right edge) and the other way round. Left alone, the right view kept its
+ * texture seed only: the cut then drew every lamp, marker and trim piece traced on the left on that side only, and the
+ * car's two sides came out different (the pious's headlamps, the furia's tail lamps; #584).
+ */
+export function tracedViews(views) {
+  const out = new Set(views)
+  if (out.has('left')) out.add('right')
+  if (out.has('right')) out.add('left')
+  return [...out]
+}
+
 const upright = (W, H, rgba) => {
   const up = new Uint8Array(W * H * 4)
   for (let y = 0; y < H; y++) up.set(rgba.subarray((H - 1 - y) * W * 4, (H - y) * W * 4), y * W * 4)
   return up
 }
 
+/**
+ * A LAMP label over bright, unsaturated paint is a spill: a traced lamp polygon that reaches past the lens onto the
+ * hood cuts those faces as LAMP and they draw dark (the Rove "flap" above each headlamp). Paint reference is the
+ * median luminance of the view's PAINT pixels; a LAMP pixel is "paint-coloured" within 30 of it and unsaturated.
+ * Spill = 4-connected components of paint-coloured LAMP pixels that touch a PAINT pixel. Lens highlights sit inside
+ * the lens's dark rim and so never touch paint. `rgba` and `mask` share one pixel index (any one orientation).
+ * Counted pixels are the component's core, 4 px or more from its edge (three 4-neighbour erosions): measured on the
+ * committed cars, white light bars and 1-3 px fringes where a lens meets white paint are legitimate (polygon's
+ * front light bar is 4 px thick, 476 raw pixels, core 0), while the old Rove top flap had a core of 468 and the
+ * old Rove front 38. `largest` is the biggest component's core.
+ */
+export const LAMP_SPILL_MAX = 8
+/** A view's spill limit: `LAMP_SPILL_MAX`, or a reviewed allowance in trace.json (`lampSpill: { <view>: { max, why } }`)
+ * where the texture paints a real lens body in body colour (the pious's top-view blades: traced tighter, the lamp lost
+ * its lens and read as broken paint). An allowance without a reason is refused. */
+export function lampSpillLimit(trace, view) {
+  const allow = trace?.lampSpill?.[view]
+  if (!allow) return LAMP_SPILL_MAX
+  if (!(allow.max >= 0) || !String(allow.why ?? '').trim()) throw new Error(`trace.json lampSpill.${view} needs a max and a why`)
+  return allow.max
+}
+export function lampSpill({ W, H, rgba, mask }) {
+  const lumAt = (t) => 0.2126 * rgba[t * 4] + 0.7152 * rgba[t * 4 + 1] + 0.0722 * rgba[t * 4 + 2]
+  const lums = []
+  for (let t = 0; t < W * H; t++) if (mask[t] === MASK_ID.PAINT && rgba[t * 4 + 3] > 0) lums.push(lumAt(t))
+  if (!lums.length) return { pixels: 0, components: 0, largest: 0 }
+  lums.sort((a, b) => a - b)
+  const ref = lums[lums.length >> 1]
+  const light = new Uint8Array(W * H)
+  for (let t = 0; t < W * H; t++) {
+    if (mask[t] !== MASK_ID.LAMP || !rgba[t * 4 + 3]) continue
+    const r = rgba[t * 4], g = rgba[t * 4 + 1], b = rgba[t * 4 + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b)
+    if (lumAt(t) >= ref - 30 && mx > 0 && (mx - mn) / mx < 0.18) light[t] = 1
+  }
+  const seen = new Uint8Array(W * H)
+  const nb = (t) => { const x = t % W, y = (t - x) / W, o = []; if (x > 0) o.push(t - 1); if (x < W - 1) o.push(t + 1); if (y > 0) o.push(t - W); if (y < H - 1) o.push(t + W); return o }
+  let core = light
+  for (let k = 0; k < 3; k++) {
+    const next = new Uint8Array(W * H)
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const t = y * W + x; if (core[t] && core[t - 1] && core[t + 1] && core[t - W] && core[t + W]) next[t] = 1 }
+    core = next
+  }
+  let pixels = 0, components = 0, largest = 0
+  for (let s = 0; s < W * H; s++) {
+    if (!light[s] || seen[s]) continue
+    const stack = [s], comp = []
+    let touches = false, deep = 0
+    seen[s] = 1
+    while (stack.length) {
+      const t = stack.pop()
+      comp.push(t)
+      deep += core[t]
+      for (const n of nb(t)) {
+        if (mask[n] === MASK_ID.PAINT) touches = true
+        if (light[n] && !seen[n]) { seen[n] = 1; stack.push(n) }
+      }
+    }
+    if (!touches || !deep) continue
+    components++; pixels += deep; largest = Math.max(largest, deep)
+  }
+  return { pixels, components, largest }
+}
+
+/** Stage colour PNGs are written upright (y down); masks and the stage's raw rgba are bottom-up. Flip one to the other. */
+const flipRows = (W, H, rgba) => upright(W, H, rgba)
+
+/** `--check`: read-only. Stage colour from the work dir against the committed (or `--masks`) mask PNGs. */
+function checkLampSpill(id, work, masksDir) {
+  const bad = []
+  const tracePath = join(masksDir, 'trace.json')
+  const trace = existsSync(tracePath) ? JSON.parse(readFileSync(tracePath, 'utf8')) : {}
+  for (const view of VIEWS) {
+    const { W, H, mask } = decodeSemanticMask(readFileSync(join(masksDir, `${view}.png`)))
+    const png = readPng(readFileSync(join(work, 'stage', `${view}-colour.png`)))
+    if (png.width !== W || png.height !== H) throw new Error(`${id} ${view}: stage colour is ${png.width}x${png.height}, mask is ${W}x${H}`)
+    const r = lampSpill({ W, H, rgba: flipRows(W, H, png.data), mask })
+    const max = lampSpillLimit(trace, view)
+    console.error(`${id} ${view}: lamp spill core ${r.pixels} px in ${r.components} parts, largest ${r.largest} (max ${max})`)
+    if (r.pixels > max) bad.push(view)
+  }
+  if (bad.length) { console.error(`lamp spill over the limit in: ${bad.join(', ')}`); process.exitCode = 1 }
+}
+
 async function main(argv) {
   const flag = (name, fallback = null) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : fallback }
   const id = flag('id')
   const hero = id && heroVehicle(id)
-  if (!hero) throw new Error('usage: hero-mask-draft.mjs --id <hero id> [--glb <path>] [--out <dir>] [--work <dir>] [--stage-only]')
+  if (!hero) throw new Error('usage: hero-mask-draft.mjs --id <hero id> [--glb <path>] [--out <dir>] [--work <dir>] [--stage-only | --check [--masks <dir>]]')
   const here = fileURLToPath(new URL('.', import.meta.url))
   const out = resolve(flag('out', join(here, 'masks', id)))
   const work = resolve(flag('work', join(homedir(), '.cache', 'vw-masks', id)))
+  if (argv.includes('--check')) return checkLampSpill(id, work, resolve(flag('masks', out)))
   const stageDir = join(work, 'stage'), reviewDir = join(work, 'review')
   mkdirSync(stageDir, { recursive: true }); mkdirSync(reviewDir, { recursive: true })
   const glbBytes = readFileSync(resolve(flag('glb', hero.glb)))
@@ -164,7 +267,7 @@ async function main(argv) {
   const seedOpts = { trimLum: trace.seed?.trimLum ?? 92 }
   const draft = {}
   for (const view of VIEWS) draft[view] = seedView(stage.views[view], seedOpts)
-  for (const shape of trace.shapes) for (const view of shape.views) applyShape(stage.views[view], draft[view], shape, seedOpts)
+  for (const shape of trace.shapes) for (const view of tracedViews(shape.views)) applyShape(stage.views[view], draft[view], shape, seedOpts)
   t0 = performance.now()
   const masks = Object.fromEntries(VIEWS.map((v) => [v, { W: stage.views[v].W, H: stage.views[v].H, mask: draft[v] }]))
   const cut = segmentHeroMesh({ positions: stage.positions, indices: stage.indices, size: stage.size, scale: 4, masks })
@@ -173,7 +276,7 @@ async function main(argv) {
   console.error(`cut ${stage.indices.length / 3} triangles in ${(performance.now() - t0) / 1000 | 0} s; per layer ${counts}`)
   const LAYER_TO_MASK = [MASK_ID.PAINT, MASK_ID.GLASS, MASK_ID.TRIM, MASK_ID.CHROME, MASK_ID.LAMP, MASK_ID.NONE]
   const swatch = new Map(MASK_CLASSES.map((c) => [c.id, c.rgba]))
-  const classified = {}
+  const classified = {}, spill = {}
   let changed = 0
   for (const view of ['front', 'rear', 'left', 'top']) {
     const { W, H, rgba } = stage.views[view]
@@ -190,6 +293,8 @@ async function main(argv) {
       overlay[o + 3] = 255
     }
     classified[view] = { W, H, maskCls: mask }
+    spill[view] = lampSpill({ W, H, rgba, mask })
+    console.error(`${view}: lamp spill core ${spill[view].pixels} px in ${spill[view].components} parts, largest ${spill[view].largest} (max ${lampSpillLimit(trace, view)})`)
     writeFileSync(join(reviewDir, `${view}-overlay.png`), writePng(W, H, overlay))
   }
   // The bake symmetrises the car: the right view is the left one's mask.
@@ -197,7 +302,9 @@ async function main(argv) {
   console.error(`${changed} visible pixels changed class through the cut`)
   const written = writeSemanticMasks(out, classified, { assetId: id, assetType: 'vehicle', mode: 'override' })
   // The contact sheet is for review, not the committed folder.
-  if (existsSync(join(out, 'sheet.png'))) renameSync(join(out, 'sheet.png'), join(reviewDir, 'sheet.png'))
+  // Copy and unlink, not rename: the work folder may sit on another device (a tmpfs scratch dir), where rename throws
+  // EXDEV after the masks are written and before mask.json is.
+  if (existsSync(join(out, 'sheet.png'))) { copyFileSync(join(out, 'sheet.png'), join(reviewDir, 'sheet.png')); unlinkSync(join(out, 'sheet.png')) }
   const maskSha256 = Object.fromEntries(VIEWS.map((v) => [v, sha256(readFileSync(join(out, `${v}.png`)))]))
   const { long, pad, fitTall, fitWide, bilateralIters } = hero.pose
   writeFileSync(join(out, 'mask.json'), `${JSON.stringify({
@@ -210,8 +317,16 @@ async function main(argv) {
     maskSha256,
     seeds: [],
     marks: trace.marks ?? [],
+    ...(trace.lampMirror ? { lampMirror: trace.lampMirror } : {}),
   }, null, 2)}\n`)
   console.error(`masks -> ${out} (review overlays in ${reviewDir})`)
+  // Thrown after the writes on purpose: the overlays and masks are what a human needs to see the spill / lopsided lamps.
+  const spilled = Object.keys(spill).filter((v) => spill[v].pixels > lampSpillLimit(trace, v))
+  if (spilled.length) throw new Error(`lamp spill over the limit in view(s) ${spilled.join(', ')}: a LAMP trace reaches over paint; tighten it in trace.json, or, where the texture paints a real lens in body colour, give the view a reviewed lampSpill allowance`)
+  const lopsided = Object.fromEntries(Object.entries(classified).map(([v, c]) => [v, { W: c.W, H: c.H, mask: c.maskCls }]))
+  for (const [view, r] of Object.entries(lampMirror(lopsided, trace.lampMirror))) console.error(`${view}: lamp sides ${r.a} / ${r.b}, ratio ${r.ratio.toFixed(2)} (least ${r.min})`)
+  const fault = lampMirrorFault(lopsided, trace.lampMirror, id)
+  if (fault) throw new Error(fault)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

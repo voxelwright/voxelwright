@@ -521,6 +521,41 @@ function compactClient(rawMeta) {
     }
     if (Object.keys(settings).length) out.settings = settings
   }
+  // Hardware and pacing (recorder.ts `meta.gpu`, `governor`, `targetFps`, `resolution`), field by field: never `env`,
+  // which carries the user agent.
+  if (rawMeta.gpu && typeof rawMeta.gpu === 'object') {
+    const gpu = {}
+    for (const key of ['vendor', 'architecture', 'device', 'description']) {
+      const v = sanitizeUntrustedText(rawMeta.gpu[key] ?? '', 120)
+      if (v) gpu[key] = v
+    }
+    if (Object.keys(gpu).length) out.gpu = gpu
+  }
+  if (rawMeta.governor && typeof rawMeta.governor === 'object') {
+    const g = rawMeta.governor
+    const governor = {}
+    const role = sanitizeUntrustedText(g.role ?? '', 24)
+    if (role) governor.role = role
+    for (const key of ['scale', 'floor', 'shed']) {
+      const n = finiteNum(g[key])
+      if (n !== undefined) governor[key] = n
+    }
+    if (Object.keys(governor).length) out.governor = governor
+  }
+  const targetFps = finiteNum(rawMeta.targetFps)
+  if (targetFps !== undefined) out.targetFps = targetFps
+  if (rawMeta.resolution && typeof rawMeta.resolution === 'object') {
+    const r = rawMeta.resolution
+    const resolution = {}
+    for (const key of ['setup', 'detected']) {
+      const v = sanitizeUntrustedText(r[key] ?? '', 24)
+      if (v) resolution[key] = v
+    }
+    for (const key of ['auto', 'autoDetected', 'fixed']) {
+      if (typeof r[key] === 'boolean') resolution[key] = r[key]
+    }
+    if (Object.keys(resolution).length) out.resolution = resolution
+  }
   return Object.keys(out).length ? out : undefined
 }
 

@@ -30,6 +30,7 @@ import type { Edit } from './edits.ts'
 import type { FroxelFogUpdateParams, FroxelOrographicParams } from './froxel-fog.ts'
 import type { GlowSource } from './glow.ts'
 import type { Hud } from './hud.ts'
+import { inDialog, written } from './input.ts'
 import type { Link } from './link.ts'
 import type { Living } from './living.ts'
 import {
@@ -310,7 +311,7 @@ export function bindPillarHotkeys(
   const onKeyDown = (ev: Event) => {
     const e = ev as KeyboardEvent
     if (e.repeat || e.defaultPrevented || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return
-    if (isPillarHotkeyBlocked(e.target, doc)) return
+    if (written(e.target) || inDialog(e.target) || isPillarHotkeyBlocked(e.target, doc)) return
     let matched = true
     if (e.code === 'KeyL') actions.cycleLook()
     else if (e.code === 'KeyK') actions.toggleSnapshots()

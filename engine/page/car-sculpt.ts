@@ -10,7 +10,7 @@
 // Lengths are metres; cells are laid `cells[x + w * (z + d * y)]`, x along the car from its back (its front is +x),
 // z across, y up. No imports: Node reads this file too (sf/fleet.mjs, the tests), and the page draws what it makes.
 
-import { wasmCoarser, wasmSculptCoupe, wasmSculptKart } from './fine-core.ts'
+import { wasmCoarser, wasmOutsideAir, wasmSculptCoupe, wasmSculptKart } from './fine-core.ts'
 import { releaseBuffer } from './wasm.ts'
 
 const GLASS = 11, STEEL = 12, ROOFING = 14, LAMP = 15, PLASTER = 9
@@ -546,23 +546,91 @@ export function coarser(kinds: ArrayLike<number>, size: readonly [number, number
 
 const FACES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] as const
 
-/** Which empty cells of a grid outside air reaches by faces from the box's edge (1); the other empty ones are shut in. */
-export function outsideAir(kinds: ArrayLike<number>, [w, h, d]: readonly [number, number, number]): Uint8Array {
-  const outside = new Uint8Array(w * h * d), queue = new Int32Array(w * h * d)
+/** Pure TypeScript outside-air BFS fallback (bit-packed coordinates, zero division/closures in hot loop). */
+export function outsideAirJs(kinds: ArrayLike<number>, [w, h, d]: readonly [number, number, number]): Uint8Array {
+  const n = w * h * d
+  const outside = new Uint8Array(n)
+  if (n <= 0) return outside
+  const wd = w * d
+  const queue = new Uint32Array(n)
   try {
     let head = 0, tail = 0
-    const reach = (i: number) => { if (!kinds[i] && !outside[i]) { outside[i] = 1; queue[tail++] = i } }
-    for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) if (!x || !y || !z || x === w - 1 || y === h - 1 || z === d - 1) reach(x + w * (z + d * y))
-    while (head < tail) {
-      const i = queue[head++], x = i % w, z = Math.floor(i / w) % d, y = Math.floor(i / (w * d))
-      if (x > 0) reach(i - 1); if (x < w - 1) reach(i + 1)
-      if (z > 0) reach(i - w); if (z < d - 1) reach(i + w)
-      if (y > 0) reach(i - w * d); if (y < h - 1) reach(i + w * d)
+    if (w <= 1024 && h <= 1024 && d <= 1024) {
+      for (let y = 0; y < h; y++) {
+        const yEdge = y === 0 || y === h - 1
+        const yOff = y * wd, yBits = y << 20
+        for (let z = 0; z < d; z++) {
+          const zEdge = z === 0 || z === d - 1
+          const row = yOff + z * w, yzBits = yBits | (z << 10)
+          if (yEdge || zEdge) {
+            for (let x = 0; x < w; x++) {
+              const j = row + x
+              if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = yzBits | x }
+            }
+          } else {
+            if (!kinds[row] && !outside[row]) { outside[row] = 1; queue[tail++] = yzBits }
+            if (w > 1) {
+              const j = row + w - 1
+              if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = yzBits | (w - 1) }
+            }
+          }
+        }
+      }
+      while (head < tail) {
+        const q = queue[head++]
+        const x = q & 1023, z = (q >>> 10) & 1023, y = q >>> 20
+        const i = y * wd + z * w + x
+        if (x > 0) { const j = i - 1; if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = q - 1 } }
+        if (x + 1 < w) { const j = i + 1; if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = q + 1 } }
+        if (z > 0) { const j = i - w; if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = q - (1 << 10) } }
+        if (z + 1 < d) { const j = i + w; if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = q + (1 << 10) } }
+        if (y > 0) { const j = i - wd; if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = q - (1 << 20) } }
+        if (y + 1 < h) { const j = i + wd; if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = q + (1 << 20) } }
+      }
+    } else {
+      for (let y = 0; y < h; y++) {
+        const yEdge = y === 0 || y === h - 1
+        const yOff = y * wd
+        for (let z = 0; z < d; z++) {
+          const zEdge = z === 0 || z === d - 1
+          const row = yOff + z * w
+          if (yEdge || zEdge) {
+            for (let x = 0; x < w; x++) {
+              const j = row + x
+              if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = j }
+            }
+          } else {
+            if (!kinds[row] && !outside[row]) { outside[row] = 1; queue[tail++] = row }
+            if (w > 1) {
+              const j = row + w - 1
+              if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = j }
+            }
+          }
+        }
+      }
+      while (head < tail) {
+        const i = queue[head++]
+        const y = Math.floor(i / wd)
+        const rem = i - y * wd
+        const z = Math.floor(rem / w)
+        const x = rem - z * w
+        if (x > 0) { const j = i - 1; if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = j } }
+        if (x + 1 < w) { const j = i + 1; if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = j } }
+        if (z > 0) { const j = i - w; if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = j } }
+        if (z + 1 < d) { const j = i + w; if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = j } }
+        if (y > 0) { const j = i - wd; if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = j } }
+        if (y + 1 < h) { const j = i + wd; if (!kinds[j] && !outside[j]) { outside[j] = 1; queue[tail++] = j } }
+      }
     }
     return outside
   } finally {
     releaseBuffer(queue.buffer)
   }
+}
+
+/** Which empty cells of a grid outside air reaches by faces from the box's edge (1); the other empty ones are shut in. */
+export function outsideAir(kinds: ArrayLike<number>, size: readonly [number, number, number]): Uint8Array {
+  return wasmOutsideAir(kinds, size) ?? outsideAirJs(kinds, size)
 }
 
 /** The cells of air shut inside that touch outside air across an edge or a corner: where a ray passes between two cells. */

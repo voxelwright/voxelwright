@@ -1,0 +1,648 @@
+// Client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
+// garages, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
+import { actions } from '../actions.ts'
+import { ON as BAY_ON, STREAM, holds, nameRoad, underfoot } from '../bay.ts'
+import type { CombatTools } from '../combat-tools.ts'
+import type { Crumbs } from '../crumbs.ts'
+import type { Edit } from '../edits.ts'
+import type { Feature } from '../feature-registry.ts'
+import type { DeliveryFeature } from '../features/delivery.ts'
+import type { GaragesFeature } from '../features/garages.ts'
+import type { PoliceFeature } from '../features/police.ts'
+import type { RacingFeature } from '../features/racing.ts'
+import type { First } from '../first.ts'
+import type { Fog } from '../fog.ts'
+import type { beforeDoor } from '../garages.ts'
+import type { Hands } from '../hands.ts'
+import type { Hud } from '../hud.ts'
+import type { Input } from '../input.ts'
+import type { InteriorSystem } from '../interiors.ts'
+import { introPlant } from '../intro/plant.ts'
+import type { Link } from '../link.ts'
+import type { Living, Thing } from '../living.ts'
+import { LOCAL } from '../local.ts'
+import type { Marcher, View } from '../march.ts'
+import type { MapSystem } from '../minimap.ts'
+import type { Ask } from '../mover.ts'
+import type { PlacesPayload } from '../neighborhood.ts'
+import type { Respray } from '../paint.ts'
+import type { People, Person } from '../people.ts'
+import type { Me } from '../person.ts'
+import type { PhoneOS } from '../phone.ts'
+import type { Pieces } from '../pieces.ts'
+import type { PlayHud } from '../play-hud.ts'
+import { isPoliceSeed } from '../police.ts'
+import type { Puffs } from '../puffs.ts'
+import type { Pose } from '../realms.ts'
+import type { Recorder } from '../recorder.ts'
+import type { CarKind } from '../save.ts'
+import type { SocialCandidate, SocialController } from '../social.ts'
+import type { hearing as rawHearingFn } from '../sound/world.ts'
+import type { Street } from '../street.ts'
+import type { CarChoice, CarSummon, Remade } from '../summon.ts'
+import type { Born } from '../told.ts'
+import { fleetModels } from '../valet-models.ts'
+import type { WalkInManager } from '../walkin-interiors.ts'
+import { wasmView } from '../wasm.ts'
+import type { Wheels } from '../wheels.ts'
+import type { World } from '../world.ts'
+import { M, headingQuat, type Core } from './types.ts'
+
+declare global { var VW_LANDING: boolean | undefined }
+
+const unitV = (a: readonly number[]): [number, number, number] => {
+  const l = Math.hypot(a[0], a[1], a[2]) || 1
+  return [a[0] / l, a[1] / l, a[2] / l]
+}
+
+/** Minimal FeatureRegistry surface needed to register and start lazy play features. */
+export interface PlayFeaturesRegistry {
+  registerAndStart<F extends Feature<string, unknown>>(feature: F, init: F extends Feature<string, infer I> ? I : never): F
+}
+
+export interface PlayFeaturesDeps {
+  readonly query: URLSearchParams
+  readonly device: GPUDevice
+  readonly sceneFormat: GPUTextureFormat
+  readonly core: Pick<Core, 'memory' | 'town_shop_front' | 'ground_at' | 'top_at' | 'world_kind' | 'feet_at' | 'bay_bridge_y'>
+  readonly getInner: () => object
+  readonly world: Pick<World, 'done'>
+  readonly mover: { postMessage(ask: Ask): void }
+  readonly getShadow: () => { postMessage(ask: unknown): void } | null
+  readonly getHeard: () => number
+  readonly put: () => void
+  readonly change: (edit: Edit, farToo?: boolean) => void
+  readonly setGrassNeedsRefresh: (refresh: boolean) => void
+  readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
+  readonly over: Hud
+  readonly controls: Input
+  readonly far: Link | null
+  readonly others: { readonly name: string } | null
+  readonly me: Me
+  readonly alive: Living
+  readonly pose: Pose
+  readonly view: () => View
+  readonly remoteActors: ReadonlyMap<string, SocialCandidate>
+  readonly first: First | null
+  readonly getMapSys: () => MapSystem | null
+  readonly ensureMap: () => Promise<boolean>
+  readonly getPlayedHud: () => PlayHud | null
+  readonly grip: Hands
+  readonly march: Marcher
+  readonly marine: Fog
+  readonly getHour: () => number | null
+  readonly getEars: () => ReturnType<typeof rawHearingFn> | null
+  readonly falling: Pieces
+  readonly jumped: () => void
+  readonly features: PlayFeaturesRegistry
+  readonly getStreetLife: () => Street | null
+  readonly getCachedPlaces: () => PlacesPayload | null
+  readonly ensurePlacesPayload: () => Promise<PlacesPayload | null>
+  readonly prebakeLook: (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean, surface?: string) => Promise<Born>
+  readonly carSummon: CarSummon
+  readonly garageChoice: CarChoice
+  readonly summonCarNow: () => Promise<Thing | null>
+  readonly carKinds: WeakMap<Thing, CarKind>
+  readonly carKindOf: (r: Thing) => CarKind
+  readonly remadeOf: (kind: CarKind, paint: Respray | null) => Remade | null
+  readonly carWheels: Wheels
+  readonly stageWorkbench: boolean
+  readonly folk: Pick<People, 'from'>
+  readonly observeNpcFolk: (src: (v: View, s: number) => readonly Person[], outdoorOnly?: boolean) => (v: View, s: number) => readonly Person[]
+  readonly lively: boolean
+  readonly garagesWanted: boolean
+  readonly deliveryAsked: boolean
+  readonly introAsked: boolean
+  readonly laid: { readonly w: number; readonly h: number }
+  readonly jumpEye: (to: Partial<Pose>) => void
+  readonly getFov: () => number
+  readonly setFov: (v: number) => void
+  readonly setShot: (by: { before?(): void; after(dt: number): void } | null) => void
+  readonly smoke: Puffs
+  readonly debris: Crumbs
+  readonly getCombat: () => CombatTools | null
+  readonly getTelemetry: () => Pick<Recorder, 'noteUnreplayableEdit' | 'event'> | null
+  readonly getPodiumActive: () => boolean
+  readonly getRacing: () => Pick<RacingFeature, 'state'> | null
+  readonly folkSeen: ReadonlyMap<number, Person>
+  readonly shotFolkSeeds: ReadonlySet<number>
+  readonly limp: ReadonlyMap<number, unknown>
+  readonly getPlayerSiren: () => { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null
+  readonly getResetInProgress: () => boolean
+  readonly resetting: Set<() => void>
+  readonly afterDissolve: Promise<void>
+  readonly firstPicture: Promise<void>
+  readonly nearPicture: Promise<void>
+}
+
+export interface PlayFeaturesController {
+  readonly social: SocialController | null
+  readonly phone: PhoneOS | null
+  readonly interiors: InteriorSystem | null
+  readonly walkIn: WalkInManager | null
+  readonly delivery: DeliveryFeature | null
+  readonly garages: GaragesFeature | null
+  readonly police: PoliceFeature | null
+  readonly ready: Promise<void>
+  ensurePlayFeatures(): Promise<void>
+  startDelivery(): Promise<void>
+  startIntro(): Promise<void>
+  layCells(edit: Edit): number
+  laidStill(index: number): boolean
+  isBeforeGarageDoor(xM: number, zM: number, reach?: number, width?: number): boolean
+}
+
+/**
+ * Wires client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
+ * garages, DoorSmash delivery, police wanted system, `?delivery=1`, and `?intro=1`.
+ */
+export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesController {
+  const {
+    query, device, sceneFormat, core, world, mover, put, change, nearMain,
+    over, controls, far, others, me, alive, pose, view, remoteActors, first,
+    grip, march, marine, falling, jumped, features, ensurePlacesPayload,
+    prebakeLook, carSummon, garageChoice, summonCarNow, carKinds, carKindOf,
+    remadeOf, carWheels, stageWorkbench, folk, observeNpcFolk, lively,
+    garagesWanted, deliveryAsked, introAsked, laid, jumpEye, smoke, debris,
+    folkSeen, shotFolkSeeds, limp, resetting, afterDissolve, firstPicture,
+    nearPicture,
+  } = deps
+
+  let social: SocialController | null = null
+  let phoneOs: PhoneOS | null = null
+  let interiorSys: InteriorSystem | null = null
+  let walkInSys: WalkInManager | null = null
+  let delivery: DeliveryFeature | null = null
+  let garagesFeat: GaragesFeature | null = null
+  let policeFeat: PoliceFeature | null = null
+  let garagesOpen: string[] = []
+  let beforeDoorFn: typeof beforeDoor | null = null
+  let wasAfootBeforeInterior = false
+  let playFeaturesPromise: Promise<void> | null = null
+
+  const isBeforeGarageDoor = (xM: number, zM: number, reach?: number, width?: number) =>
+    Boolean(garagesOpen.length && beforeDoorFn && beforeDoorFn(garagesOpen, xM, zM, reach, width))
+
+  /** Cells put in the world for a room (the walk-ins, the garages' bays): kept in this page's edits, told to the solver; which edit it is, and whether it still is. */
+  const layCells = (edit: Edit) => {
+    deps.getTelemetry()?.noteUnreplayableEdit('lay')
+    put()
+    change(edit, false)
+    mover.postMessage({ edit: edit.words, after: deps.getHeard() } satisfies Ask)
+    deps.setGrassNeedsRefresh(true)
+    return world.done().length - 1
+  }
+  const laidStill = (index: number) => (world.done()[index]?.words.length ?? 0) > 2
+
+  const ensurePlayFeatures = (): Promise<void> => (playFeaturesPromise ??= Promise.all([
+    import('../social.ts'),
+    import('../phone.ts'),
+    import('../interiors.ts'),
+    import('../walkin-interiors.ts'),
+    import('../garage.ts'),
+    import('../features/delivery.ts'),
+    garagesWanted ? import('../garages.ts') : Promise.resolve(null),
+    garagesWanted && !far ? import('../features/garages.ts') : Promise.resolve(null),
+    !far && BAY_ON && lively && query.get('police') !== '0' ? import('../features/police.ts') : Promise.resolve(null),
+  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, garagesMod, garagesFeatMod, policeFeatMod]) => {
+    me.footPushOut = (x, y, z, radius, out) => deps.getStreetLife()?.pushOutFoot(x, y, z, radius, out) ?? null
+    if (garagesMod) {
+      beforeDoorFn = garagesMod.beforeDoor
+      garagesOpen = garagesMod.openGarages()
+    }
+    social = createSocial({
+      hud: over,
+      input: controls,
+      world: far ? { base: far.base, me: far.me, name: () => others?.name ?? 'player', fetch: far.fetch } : null,
+      observer: () => {
+        const f = me.feet
+        const v = view()
+        return f ? { at: f.at, forward: v.forward, yaw: f.yaw } : { at: [pose.x * M, pose.y * M, pose.z * M], forward: v.forward, yaw: pose.yaw }
+      },
+      candidates: () => [...remoteActors.values()],
+      disabled: () => Boolean((first && !first.engaged) || alive.riding || over.line.open || deps.getMapSys()?.open || deps.getPlayedHud()?.choosing),
+      suppressKey: (code) =>
+        (actions.matches('grab', code) && Boolean(grip.holding || grip.reach)) ||
+        (actions.matches('vehicle', code) && Boolean(alive.near)) ||
+        grip.offered.some((o) => Boolean(o.code) && (actions.dynamicCodeOf(`offer:${o.rule}/${o.id}`) || o.code) === code),
+      avoidBoxes: () => deps.getPlayedHud()?.parts() ?? null,
+      weather: () => march.rain > 0.25 ? 'rain' : marine.strength > 0.35 ? 'fog' : march.day < 0.25 ? 'night' : 'clear',
+      district: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
+      canTalk: () => Boolean(far && over.line.onsubmit),
+      openTalk: () => { if (far && over.line.onsubmit) over.line.show() },
+    })
+    phoneOs = createPhone({
+      hud: over,
+      input: controls,
+      hour: () => deps.getHour() ?? 12,
+      engaged: () => first?.engaged ?? true,
+      driving: () => Boolean(alive.riding && (alive.riding.controls ?? 'drive') === 'drive'),
+      blocked: () => Boolean(deps.getMapSys()?.open || deps.getPlayedHud()?.choosing || deps.getPlayedHud()?.quickMenuOpen || over.line.open || document.documentElement.classList.contains('drawer')),
+      sound: () => deps.getEars()?.voice ?? null,
+      telemetry: () => alive.telemetry ? { kmh: alive.telemetry.kmh, slip: alive.telemetry.slip, drifting: alive.telemetry.drifting } : null,
+      car: () => (alive.riding ? deps.getPlayedHud()?.body() ?? null : null),
+      onOpenChange: (isOpen, driving) => {
+        me.phoneReading = isOpen && me.on && !driving
+      },
+    })
+    interiorSys = createInteriorSystem({
+      device,
+      format: sceneFormat,
+      pieces: falling,
+      hud: over,
+      input: controls,
+      pose,
+      land: core,
+      onSfx: (k) => { void import('../delivery-sound.ts').then((m) => m.playDeliverySfx(deps.getEars()?.voice, k)) },
+      onEnterChanged: (inside) => {
+        jumped()
+        if (inside) {
+          wasAfootBeforeInterior = me.on
+          if (me.on) me.walk(false)
+        } else if (wasAfootBeforeInterior) {
+          wasAfootBeforeInterior = false
+          me.walk(true)
+        }
+      },
+    })
+    walkInSys = !far ? createWalkInManager({
+      device,
+      format: sceneFormat,
+      pieces: falling,
+      hud: over,
+      input: controls,
+      land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
+      terrainReady: (p) => holds(deps.getInner(), Math.floor(p.x * M) - 260, Math.floor(p.z * M) - 260, Math.ceil(p.x * M) + 260, Math.ceil(p.z * M) + 260, 1),
+      lay: layCells,
+      shellRetained: laidStill,
+      blueprintFor: (place, q) => interiorSys!.blueprintFor(place, q),
+      pushPlayer: (vx, vz) => { if (me.on && !alive.riding) me.push([vx, 0, vz]) },
+      onSfx: (k) => { void import('../delivery-sound.ts').then((m) => m.playDeliverySfx(deps.getEars()?.voice, k)) },
+    }) : null
+    const del = features.registerAndStart(deliveryFeature, {
+      townFront: BAY_ON ? undefined : (x, z, shop) => {
+        const ptr = core.town_shop_front(Math.round(x * M), Math.round(z * M), shop)
+        if (!ptr) return null
+        const [cx, cz, nz, width, depth, floorYCells] = wasmView(Int32Array, core.memory, ptr, 6)
+        return { x: cx / M, z: cz / M, nx: 0, nz, widthM: width / M, lot: { depthM: depth / M, floorYCells } }
+      },
+      land: core,
+      alive,
+      hud: over,
+      pieces: falling,
+      phone: phoneOs,
+      interiors: interiorSys,
+      walkIn: walkInSys ?? undefined,
+      map: () => deps.getMapSys(),
+      street: () => deps.getStreetLife(),
+      places: () => deps.getCachedPlaces(),
+      input: controls,
+      view,
+      player: () => {
+        const r = alive.rider, f = me.feet
+        return {
+          x: r ? r.at[0] / M : f ? f.at[0] / M : pose.x,
+          y: r ? r.at[1] / M : f ? f.at[1] / M : pose.y,
+          z: r ? r.at[2] / M : f ? f.at[2] / M : pose.z,
+          yaw: r ? r.yaw : f ? f.yaw : pose.yaw,
+          driving: !!alive.riding,
+          onFoot: me.on && !alive.riding,
+        }
+      },
+      engaged: () => first?.engaged ?? true,
+      sound: () => deps.getEars()?.voice ?? null,
+      hour: () => deps.getHour() ?? 12,
+      onVehiclePrebake: (kinds, size) => { void prebakeLook(kinds, size, true).catch(() => {}) },
+    })
+    delivery = del
+    phoneOs.registerApp(createGarageApp(garageChoice, summonCarNow, () => far ? 'Available in solo play' : alive.riding ? 'Summon on foot' : null))
+    const deliveryCtrl = del.ctrl!
+    phoneOs.registerApp(del.phoneApp())
+    if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
+    if (garagesFeatMod && !far && garagesOpen.length) {
+      const g = features.registerAndStart(garagesFeatMod.garagesFeature, {
+        land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
+        open: garagesOpen,
+        places: ensurePlacesPayload,
+        ready: (x, z) => holds(deps.getInner(), Math.floor(x * M) - 260, Math.floor(z * M) - 260, Math.ceil(x * M) + 260, Math.ceil(z * M) + 260, 1),
+        lay: layCells,
+        retained: laidStill,
+        riding: () => alive.riding,
+        where: (t) => (t.alive ? alive.where(t) : null),
+        speed: () => (alive.telemetry?.kmh ?? 0) / 3.6,
+        hold: (on) => { alive.race.hold = on; if (on && alive.riding) carWheels.cool(alive.riding.id) },
+        repair: (t) => alive.repair(t),
+        remake: async (t, at, paint) => {
+          const kind = carKindOf(t), ask = remadeOf(kind, paint)
+          const thing = ask ? await carSummon.remake(ask, at, t) : null
+          if (!thing) return null
+          carKinds.set(thing, kind.from === 'other' ? kind : { ...kind, respray: paint ?? undefined })
+          alive.mount(thing)
+          return thing
+        },
+        paint: (t) => { const k = carKindOf(t); return k.from === 'other' ? null : k.respray ?? null },
+        done: () => { deps.getTelemetry()?.event('garage'); policeFeat?.onGarageRespray() },
+        phase: (phase) => deps.getTelemetry()?.event('garage_phase', { phase }),
+        shot: (by) => { deps.setShot(by) },
+        eye: () => ({ at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch }),
+        tall: () => laid.h > laid.w,
+        setEye: (at, yaw, pitch) => jumpEye({ x: at[0] / M, y: at[1] / M, z: at[2] / M, yaw, pitch }),
+        fov: () => deps.getFov(),
+        setFov: (v) => { deps.setFov(v) },
+        sound: (patch, at, force = 0.7) => deps.getEars()?.voice.play(patch, { at: [at[0], at[1], at[2]], force, size: 1, reach: 40, travels: false }),
+        sparks: (at) => smoke.emitMoltenSparks([at[0], at[1], at[2]], 3, [0, 0.6, 0], [1, 0.92, 0.76]),
+        mist: (at, colour) => smoke.paint([at[0], at[1], at[2]], [0, 0, 0], colour, true),
+        jet: (at, toward, colour) => smoke.paint([at[0], at[1], at[2]], [toward[0], toward[1], toward[2]], colour),
+        route: (x, z, name) => deps.ensureMap().then((ok) => !!ok && !!deps.getMapSys()?.setDestination(x, z, name)),
+        unroute: () => deps.getMapSys()?.clearDestination(),
+        openMap: () => deps.getMapSys()?.toggle(true),
+      })
+      garagesFeat = g
+      resetting.add(() => g.reset())
+      if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((_view, seconds) => g.folk(seconds)))
+    }
+    if (policeFeatMod && !far && BAY_ON && lively) {
+      const p = features.registerAndStart(policeFeatMod.policeFeature, {
+        mount: over.panel('police'),
+        street: () => deps.getStreetLife(),
+        groundAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
+        hasLos: (from, to) => {
+          const losCore = core as typeof core & { world_los?: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => number }
+          if (losCore.world_los) {
+            return losCore.world_los(from[0], from[1], from[2], to[0], to[1], to[2]) !== 0
+          }
+          const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2]
+          const dist = Math.hypot(dx, dy, dz)
+          if (dist < 2) return true
+          const reach = dist - 2
+          const ux = dx / dist, uy = dy / dist, uz = dz / dist
+          const stride = 5
+          for (let t = stride; t < reach + stride; t += stride) {
+            const sampleT = t > reach ? reach : t
+            if (core.world_kind(Math.floor(from[0] + ux * sampleT), Math.floor(from[1] + uy * sampleT), Math.floor(from[2] + uz * sampleT)) !== 0) {
+              return false
+            }
+            if (sampleT >= reach) break
+          }
+          return true
+        },
+        player: () => {
+          const r = alive.riding, f = me.feet
+          if (r && r.alive) {
+            const w = alive.where(r)
+            const k = carKindOf(r)
+            const paintTag = k.from === 'other' ? '' : (k.respray?.colour ?? '')
+            if (w) {
+              return {
+                x: w.at[0], y: w.at[1], z: w.at[2],
+                yaw: Math.atan2(w.front[0], -w.front[2]),
+                speed: ((alive.telemetry?.kmh ?? 0) / 3.6) * M,
+                driving: true,
+                vehicleKey: `${r.id}:${paintTag}`,
+                indoors: false,
+              }
+            }
+          }
+          const indoors = Boolean(interiorSys?.active || (f && walkInSys?.containsCellXZ(Math.round(f.at[0]), Math.round(f.at[2]))))
+          if (f) {
+            return {
+              x: f.at[0], y: f.at[1], z: f.at[2],
+              yaw: f.yaw, speed: me.moveSpeed, driving: false, vehicleKey: null, indoors,
+            }
+          }
+          return {
+            x: pose.x * M, y: pose.y * M, z: pose.z * M,
+            yaw: pose.yaw, speed: 0, driving: false, vehicleKey: null, indoors,
+          }
+        },
+        suspended: () => {
+          const introSt = (globalThis as unknown as { engine?: { intro?: { state?: string } } }).engine?.intro?.state
+          const racing = deps.getRacing()
+          return Boolean(
+            far ||
+            deps.getPodiumActive() ||
+            (first && !first.engaged) ||
+            (racing && racing.state !== 'idle') ||
+            introSt === 'pursuit' ||
+            introSt === 'chase'
+          )
+        },
+        civiliansNear: (at, radius) => {
+          let count = 0
+          for (const person of folkSeen.values()) {
+            if (person.own || isPoliceSeed(person.seed) || shotFolkSeeds.has(person.seed) || limp.has(person.seed)) continue
+            if (Math.hypot(person.at[0] - at[0], person.at[2] - at[2]) <= radius) count++
+          }
+          const st = deps.getStreetLife()
+          if (count === 0 && st) {
+            for (const c of st.snapshot(at[0], at[2], radius)) {
+              if (c.kind === 'traffic' && c.emergency !== 'police') { count++; break }
+            }
+          }
+          return count
+        },
+        onOfficerShot: (shot) => {
+          smoke.glint(shot.from, 3.0)
+          deps.getCombat()?.addTracer(shot.from, shot.to, { speed: shot.role === 'patrol' ? 5800 : 7600 })
+          const weaponId = shot.role === 'patrol' ? 'sixSeven' : 'ak47'
+          const ears = deps.getEars()
+          ears?.combat.gunshot(weaponId, { at: shot.from, force: 0.72, crack: true, shell: false })
+          if (shot.hitPlayer) {
+            if (shot.inVehicle && alive.riding?.alive) {
+              const dir = unitV([shot.to[0] - shot.from[0], shot.to[1] - shot.from[1], shot.to[2] - shot.from[2]])
+              alive.hit(alive.riding, [shot.to[0], shot.to[1], shot.to[2]], [-dir[0], 0.1, -dir[2]], 22, 950)
+              debris.spark(shot.to, 6, { dir: [-dir[0], 0.25, -dir[2]], speed: 55, spread: 0.7, lasts: 0.25, size: 0.12 })
+              ears?.combat.bulletImpact('metal', { at: shot.to, dist: 15, caliber: 1 })
+            } else {
+              ears?.combat.bulletImpact('flesh', { at: shot.to, dist: 5, caliber: 1 })
+              ears?.combat.bulletCrack({ at: shot.to, force: 0.75 })
+            }
+          } else {
+            const dir = unitV([shot.to[0] - shot.from[0], shot.to[1] - shot.from[1], shot.to[2] - shot.from[2]])
+            debris.spark(shot.to, 5, { dir: [-dir[0], 0.4, -dir[2]], speed: 45, spread: 0.65, lasts: 0.24, size: 0.1 })
+            ears?.combat.bulletCrack({ at: shot.to, force: 0.55 })
+          }
+        },
+        onSiren: (info) => {
+          deps.getEars()?.policeSiren(deps.getPlayerSiren() ?? info)
+        },
+        onRelease: (kind) => {
+          if (alive.riding) alive.mount(null)
+          if (!me.on) me.walk(true)
+          const f = me.feet
+          if (f) {
+            const gx = Math.round(f.at[0]), gz = Math.round(f.at[2])
+            const gy = core.ground_at(gx, gz)
+            jumpEye({ x: gx / M, y: gy / M + 1.7, z: gz / M, yaw: f.yaw, pitch: 0 })
+          }
+          over.notice(kind === 'busted' ? 'Released by SFPD — wanted level cleared.' : 'Recovered — wanted level cleared.', 3200)
+        },
+        routeTo: (xM, zM, name) => deps.ensureMap().then((ok) => !!ok && !!deps.getMapSys()?.setDestination(xM, zM, name)),
+        notice: (text, ms) => over.notice(text, ms),
+      })
+      policeFeat = p
+      phoneOs.registerApp(p.phoneApp())
+      resetting.add(() => p.reset())
+      if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(() => p.folk(), true))
+    }
+  }).catch((e: unknown) => { playFeaturesPromise = null; console.warn('play features init failed:', e) }))
+
+  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({
+    get phone() { return phoneOs },
+    ensurePlayFeatures,
+    get delivery() { return delivery?.ctrl ?? null },
+    get interiors() { return interiorSys },
+    get walkIn() { return walkInSys },
+    get garages() { return garagesFeat },
+    get police() { return policeFeat },
+    carSummon,
+  }))
+
+  let ready: Promise<void>
+  if (!LOCAL || deliveryAsked || introAsked) {
+    ready = ensurePlayFeatures()
+  } else {
+    if (!globalThis.VW_LANDING) void afterDissolve.then(() => { void ensurePlayFeatures() })
+    ready = Promise.resolve()
+  }
+
+  /**
+   * `?delivery=1` (#711): the K3 on South Van Ness, dented from the chase, the player at the wheel and the goal set,
+   * which is what the intro (#712) hands over as the chase is escaped (it calls `garages.deliver()`).
+   */
+  const startDelivery = async () => {
+    await ensurePlayFeatures()
+    if (!garagesFeat) return
+    const { DELIVERY_START } = await import('../garages.ts')
+    const gx = Math.round(DELIVERY_START.x * M), gz = Math.round(DELIVERY_START.z * M)
+    me.walk(false)
+    mover.postMessage({ bay: [gx, gz] } as never)
+    deps.getShadow()?.postMessage({ bay: [gx, gz] } as never)
+    const inner = deps.getInner()
+    if (STREAM) await Promise.all([underfoot(inner, gx, gz), nearMain(inner, gx, gz)])
+    deps.getStreetLife()?.warmAt(gx, gz)
+    const thing = await carSummon.remake({ model: 'suv' }, { x: gx, y: core.ground_at(gx, gz), z: gz, yaw: DELIVERY_START.yaw })
+    if (!thing) { over.notice('The K3 could not be brought out. Reload to try again.', 6000); return }
+    carKinds.set(thing, { from: 'street', model: 'suv', paint: -1, name: fleetModels.suv })
+    alive.mount(thing)
+    // The chase left its mark: the tail rammed, the nose and a flank pushed in, hard enough to see from behind the
+    // wheel and in the bay (a hit from 120 cells a second is a crash's full strength, living.ts `hit`).
+    const w = alive.where(thing)
+    if (w) {
+      const [fx, , fz] = w.front, rx = -fz, rz = fx
+      alive.hit(thing, [w.at[0] - fx * 22 + rx * 6, w.at[1] + 1, w.at[2] - fz * 22 + rz * 6], [-fx, 0.1, -fz], 130, 16000)
+      alive.hit(thing, [w.at[0] + fx * 21 - rx * 6, w.at[1] + 2, w.at[2] + fz * 21 - rz * 6], [fx, 0.1, fz], 120, 15000)
+      alive.hit(thing, [w.at[0] + rx * 9 - fx * 6, w.at[1] + 2, w.at[2] + rz * 9 - fz * 6], [rx, 0.05, rz], 110, 14000)
+    }
+    garagesFeat.deliver()
+  }
+  if (garagesWanted && !far && deliveryAsked) void firstPicture.then(startDelivery)
+
+  /**
+   * `?intro=1` (#712): the chase. The K3 is made black on the Bay Bridge with the player at its wheel and driven for
+   * them by the core until the handover; the police are the Caliber Interceptor (`?police=` names another model, for a
+   * check that must fail on it). Escaping calls the delivery.
+   */
+  const startIntro = async () => {
+    await ensurePlayFeatures()
+    if (!garagesFeat) return
+    const [{ introFeature }, { HANDOVER_M, START_M }] = await Promise.all([import('../features/intro.ts'), import('../intro/chase.ts')])
+    me.walk(false)
+    const solid = (x: number, y: number, z: number) => { const k = core.world_kind(x, y, z) & 15; return k !== 0 && k !== 5 }
+    // The world round a place for the page's core and the physics' (the mover's and its shadow's), as a car put there needs.
+    const reach = async (x: number, z: number) => {
+      const gx = Math.round(x), gz = Math.round(z)
+      mover.postMessage({ bay: [gx, gz] } as never)
+      deps.getShadow()?.postMessage({ bay: [gx, gz] } as never)
+      const inner = deps.getInner()
+      if (STREAM) await Promise.all([underfoot(inner, gx, gz), nearMain(inner, gx, gz)])
+    }
+    // (The drive check's plant of the old phone layout: the minimap at its desk size over the speed.)
+    if (introPlant('hud')) document.documentElement.style.setProperty('--mm-w', '244px')
+    const intro = features.registerAndStart(introFeature, {
+      road: nameRoad,
+      police: query.get('police') || 'patrol',
+      from: Number(query.get('from') ?? START_M),
+      handover: Number(query.get('handover') ?? HANDOVER_M),
+      street: () => deps.getStreetLife(),
+      ready: (x, z) => holds(deps.getInner(), Math.floor(x) - 260, Math.floor(z) - 260, Math.ceil(x) + 260, Math.ceil(z) + 260, 1),
+      roadTop: (x, z, layer) => {
+        const deck = layer >= 1 ? core.bay_bridge_y?.(x, z, layer) ?? -1e9 : -1e9
+        const guess = deck > -1e8 ? deck : core.ground_at(x, z)
+        for (let y = guess + 25; y >= guess - 40; y--) if (solid(x, y, z)) return y + 1
+        return guess
+      },
+      solid,
+      reach,
+      makeK3: async (at) => {
+        const gx = Math.round(at.x), gz = Math.round(at.z)
+        await reach(gx, gz)
+        // Black: the darkest grey on its paint (decodeKept takes the colour from the coat's high byte).
+        const coat = 15 << 8
+        const thing = await carSummon.remake({ model: 'suv', coat }, { x: gx, y: at.y, z: gz, yaw: at.yaw })
+        if (!thing) return null
+        carKinds.set(thing, { from: 'street', model: 'suv', paint: -1, name: fleetModels.suv, coat })
+        alive.mount(thing)
+        return thing
+      },
+      alive: {
+        pilot: (t, line, offset, speed, follow) => alive.pilot(t, line, offset, speed, follow),
+        unpilot: (t) => alive.unpilot(t),
+        where: (t) => (t.alive ? alive.where(t) : null),
+        place: (t, at, heading) => alive.place(t, at, headingQuat(t.motor.front, heading)),
+        kick: (t, speed) => alive.kick(t, speed),
+        refit: (t, wear) => alive.refit(t, wear),
+        race: alive.race,
+      },
+      lay: layCells,
+      deliver: () => garagesFeat?.deliver(),
+      notice: (text, ms) => over.notice(text, ms),
+    })
+    Object.assign((globalThis as unknown as { engine: object }).engine, { intro })
+  }
+  // Once the place round the start is drawn and the loader is told so (`loading.done`): not under the loader.
+  if (garagesWanted && !far && introAsked) void nearPicture.then(() => { void startIntro() })
+  if (!far) {
+    const onSoloPhoneKey = (e: KeyboardEvent) => {
+      if (deps.getResetInProgress()) return true
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false
+      if (first && !first.engaged) return false
+      if (phoneOs) phoneOs.toggle()
+      else void ensurePlayFeatures().then(() => phoneOs?.toggle())
+      return true
+    }
+    let unbindSoloPhone: (() => void) | null = null
+    const syncSoloPhoneKey = () => {
+      const want = actions.codeOf('portal') === 'KeyP' && actions.codeOf('phone') !== 'KeyP'
+      if (want && !unbindSoloPhone) {
+        unbindSoloPhone = controls.always('KeyP', onSoloPhoneKey) ?? null
+      } else if (!want && unbindSoloPhone) {
+        unbindSoloPhone()
+        unbindSoloPhone = null
+      }
+    }
+    syncSoloPhoneKey()
+    actions.onChange(syncSoloPhoneKey)
+  }
+  resetting.add(() => {
+    if (interiorSys?.active) interiorSys.exit()
+    walkInSys?.reset()
+  })
+
+  return {
+    get social() { return social },
+    get phone() { return phoneOs },
+    get interiors() { return interiorSys },
+    get walkIn() { return walkInSys },
+    get delivery() { return delivery },
+    get garages() { return garagesFeat },
+    get police() { return policeFeat },
+    ready,
+    ensurePlayFeatures,
+    startDelivery,
+    startIntro,
+    layCells,
+    laidStill,
+    isBeforeGarageDoor,
+  }
+}

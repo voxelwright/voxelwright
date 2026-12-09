@@ -34,6 +34,13 @@ export const STEINER_OVERRIDES = Object.freeze({
   doors: 2,
   engine: 'rear',
   shutLines: STEINER_SHUT_LINES,
+  // Smooth black rocker sill between the arches (below the door bottom at y 10-11), clearing texture sawteeth.
+  trimBands: Object.freeze([Object.freeze({ x: [56, 126], y: [0, 9.0] })]),
+  // Recessed floors inside the outer bumper intakes and center grille (top.png sees the white bumper overhang above them).
+  trimBoxes: Object.freeze([
+    Object.freeze({ x: [164, 176.8], y: [8.7, 11.6], z: [10, 27] }),
+    Object.freeze({ x: [164, 179.5], y: [8.2, 12.5], z: [28.6, 41] }),
+  ]),
   badges: false,
   minIslandTris: 16,
   semanticPasses: 6,

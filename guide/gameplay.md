@@ -11,43 +11,46 @@ stateDiagram-v2
   FirstView --> OnFoot: PLAY sign → Map → Start
   OnFoot --> Flying: B
   Flying --> OnFoot: B
-  OnFoot --> Driving: E beside a car
-  Driving --> OnFoot: E
+  OnFoot --> Driving: F beside a car
+  Driving --> OnFoot: F
   OnFoot --> FirstView: Backquote, or Back to the view
   Flying --> FirstView: Backquote, or Back to the view
 ```
 
 ## Controls
 
-The letter keys the page owns are listed in `engine/page/keys.ts`, and `node test/keys.mjs` (in `engine/`) fails on a key the page listens for that is not listed there. A dash means the action has no control on that device.
+The letter keys the page owns are listed in `engine/page/keys.ts`, and `node test/keys.mjs` (in `engine/`) fails on a key the page listens for that is not listed there. **Settings → Controls** drives all gameplay, vehicle, HUD, and dynamic sandbox rule bindings live (`engine/page/actions.ts`), updating key glyphs and input handlers immediately and persisting custom remaps per browser (`vw.keybinds.v1`). A dash means the action has no control on that device.
 
 | What | Keyboard and mouse | Touch | Gamepad |
 | --- | --- | --- | --- |
 | **On foot** | | | |
 | Move | W A S D | Drag on the left half of the screen | Left stick |
 | Look | Mouse, after a click locks the pointer (`m_yaw = 0.022°`, `sensitivity` & Zoom sensitivity ratio in Settings → Controls) | Drag on the right half | Right stick |
-| Run | Hold Shift, including while passing pickup and vehicle prompts (walking is a third of running pace; reversing strafe `A`/`D` or `W`/`S` counter-strafes into the accurate firing window in ~80–120 ms) | - | Hold LB or L3 |
-| Crouch | Hold C or Left Ctrl (tightens firearm accuracy and speeds recoil recovery) | - | - |
+| Run | Hold Shift, including while passing pickup and vehicle prompts (walking is a third of running pace; reversing strafe `A`/`D` or `W`/`S` counter-strafes into the accurate firing window in ~80–120 ms) | - | L3 |
+| Crouch | Hold C or Left Ctrl (tightens firearm accuracy and speeds recoil recovery) | - | B / Circle |
 | Jump, or open the canopy in the air | Space | Jump key (Chute in the air) | A / Cross |
 | Switch between walking and flying | B | Fly / Walk key | D-pad down |
-| Camera behind you or in your head | V | - | R3 or D-pad up |
-| Get in a car, use an egg's thing | E, beside it | Tap its cue | Y / Triangle |
+| Camera behind you or in your head | V | - | R3 |
+| Get in a car (parked or traffic) | F, beside it | Tap its cue | Y / Triangle |
+| Use an egg's thing | E, beside it | Tap its cue | Y / Triangle (when not beside a car) |
 | Summon your Valet vehicle (a red sports coupe until you choose another) | G (not in a shared world, when not facing an NPC) | - | - |
 | Greet, antagonize, defuse or intercept an NPC (within 6 m ahead) | G (Greet), H (Antagonize), F (Defuse after antagonism, or Intercept an active witness) | Tap the contextual prompt buttons | - |
 | **Flying** | | | |
 | Move along the view | W A S D | Left half | Left stick |
-| Up and down | Space, and C or Left Ctrl | Up and Down keys | A / Cross, and B / Circle or LT |
-| Faster | Hold Shift (5 times); the wheel sets the speed | - | Hold LB or L3 |
+| Up and down | Space, and C or Left Ctrl | Up and Down keys | A / Cross, and B / Circle |
+| Faster | Hold Shift (5 times); the wheel sets the speed | - | Hold L3 |
 | **Tools** | | | |
 | Open the tool wheel | Hold Tab, point at a slot and let go to pick | Tool key | LB / L1 (press again to pick) |
 | Go through the tools in a slot | While holding Tab, point at the slot and use Q / E or the mouse wheel | - | - |
 | Holster the tool in hand, or draw it again | Tap Tab | - | - |
 | Mark a tool with a lit dot (pin) | Right click its slot in the wheel (again to unpin) | - | - |
 | Pick a tool | 1 to 9, 0, - and = (in the open wheel, its slots), or a wedge of the wheel | A wedge of the wheel | - |
-| Use the tool | Click (Right click cycles AWP `1×` → `2.2×` → `4.5×` scope; `R` reloads the equipped firearm) | Use key | RT, X / Square or RB |
+| Use the tool | Click | Use key | RT or RB; X / Square (when unarmed) |
+| Aim / Scope | Right click (cycles AWP `1×` → `2.2×` → `4.5×` scope) | - | LT |
+| Reload firearm | R | Reload key | X / Square (firearm equipped) |
 | Draw a Cleave | Click to take the point out, then press, drag and let go; right click or Esc puts it away | Use key three times: point, begin, let go | - |
-| Stop time, wind it back | T (when nothing is held): tap to stop, hold to wind back, tap again to let go | - | - |
-| Set what is ahead alight | F | - | - |
+| Stop time, wind it back | T (when nothing is held): tap to stop, hold to wind back, tap again to let go | - | D-pad left |
+| Set what is ahead alight | ; | - | - |
 | Take the wand | Q | Wand on the wheel (Experimental) | - |
 
 The desktop weapon wheel groups tools into six default slots — **Pistols** (`Six-Seven Pistol`, `Deagle .50`), **SMGs** (`Mac-10`), **Assault Rifles** (`AK47`, `AWP`), **Melee** (`Lightsaber`), **Explosives** (`Rocket`, `Charge`, `Big charge`), and **Spells** (`Fireball`, `Cleave`) — plus an opt-in **Experimental** slot (`Tennis`, `Grapple`, `Torch`, `Wand`) toggled in **Settings → Controls** and saved per user.
@@ -63,10 +66,10 @@ The desktop weapon wheel groups tools into six default slots — **Pistols** (`S
 | Headlights | L | - | - |
 | Horn | Hold H | Hold Horn (top-right utility rail) | L3 |
 | Next FM station | N | Radio key (landing corner, top-right on foot/driving) | - |
-| Open the radio picker | Shift+N on foot (Q while driving) | Radio key, Radio in Settings, or tap the station toast | - |
-| Repair car | F | Repair (appears in top-right rail when damaged) | D-pad right |
-| Straight into the seat, and back (landscape) | V | Seat (hover things); while driving, Cam goes round to the seat. Never on an upright phone | R3 or D-pad up |
-| Get out | E | Exit (top-right utility rail) | Y / Triangle |
+| Open the radio picker | Shift+N on foot (Q while driving) | Radio key, Radio in Settings, or tap the station toast | X / Square (while driving) |
+| Repair car | R | Repair (appears in top-right rail when damaged) | D-pad right |
+| Straight into the seat, and back (landscape) | V | Seat (hover things); while driving, Cam goes round to the seat. Never on an upright phone | R3 |
+| Get out | F | Exit (top-right utility rail) | Y / Triangle |
 | **Map** | | | |
 | Open and close | M (once in the city), Esc closes | Tap the minimap | View / Share |
 | Quick POI search | `/` focuses search, Enter commits, Esc clears | Tap search bar or category pill | - |
@@ -81,21 +84,22 @@ The desktop weapon wheel groups tools into six default slots — **Pistols** (`S
 | Type an egg's phrase | / (and Enter in the first view) | - | - |
 | End an egg | Esc | Tap the banner (first view) | - |
 | Open the billboard ahead | O | Tap the board | - |
-| Pull up or stow the smartphone (DoorSmash & apps) | Up Arrow, or P (solo) | Tap the Phone button | - |
-| Enter a store or restaurant, grab aisle item, or deliver | E, at the shelf or drop-off, or within 3.5 m of a store's front while looking at its door (the cue shows only then) | Tap its cue | - |
+| Pull up or stow the smartphone (DoorSmash & apps) | Up Arrow, or P (solo) | Tap the Phone button | D-pad up |
+| Open Quick Menu (World & Sandbox actions) | K | - | D-pad right (on foot) |
+| Interact with doors, stores, eggs, and world prompts (enter a store or restaurant, grab aisle item, or deliver) | E, beside a prompt, at the shelf or drop-off, or within 3.5 m of a store's front while looking at its door (the cue shows only then) | Tap its cue | Y / Triangle (when not beside a car) |
 | Back to the first view | Backquote (under Esc) | Back to the view, in settings | - |
 | Hour back or forward 30 minutes | [ and ] | Hour fader, in settings | - |
-| Rain on or off | R | Rain, in settings | - |
+| Rain on or off | - (World & Sky in settings) | Rain, in settings | - |
 | Reset the world (asks first: Keep playing, or Reset the world; clears smoke, billows, smoke grid, crumbs, grass marks and blast flash, as does switching realms) | Backspace, then 2 | Reset world, in settings | Menu, then Reset world |
 | Report an issue (canvas + last 30 s trace) | F8, `/bug <note>` on the ask bar, or Report in settings | Report, in settings | - |
-| Quick Race in San Francisco: open the menu (Enter starts), end a race; restart while one runs (R wins over rain then); the special ability; on the finish card race again, next course or free roam ([racing](/racing)) | F6; R; X; R, N, F | - | - |
+| Quick Race in San Francisco: open the menu (Enter starts), end a race; restart while one runs; the special ability; on the finish card race again, next course or free roam ([racing](/racing)) | F6; R; X; R, N, F | - | - |
 | Race Tuner: grip, drift bias, steering curve, chase camera spring, FOV, distance, height and pitch, motion blur, street neon, audio ducking (kept in the browser; Export Preset JSON) | F9 | - | - |
 | Toggle Studio IDE (local dev only) | Cmd/Ctrl+Shift+I | - | - |
-| Mirrors, shadows, traced shadows, heat view | Shift+M, L, K, H (on foot) | - | - |
+| Mirrors | Shift+M | - | - |
 | Cycle the look, snapshots panel, creation bar, Cinema photo | Shift+L, Shift+K, Shift+B, Shift+P (not while typing or with a dialog open) | - | - |
 | In a [shared world](/multiplayer): pick up, throw, portal, realm wheel | G, T, P, Shift+Tab | - | - |
 
-While you drive, the car's mode is solid. Keys the page hears before any mode still work (Enter, `/`, O, M and Shift+M among them), but the hour, rain, reset, K, G and Backquote wait until you are out; F repairs the car you are driving instead of lighting a fire. In solo play it also restores the collision hull and any wheels knocked off in a crash. Parts cut off with Cleave stay gone.
+While you drive, the car's mode is solid. Keys the page hears before any mode still work (Enter, `/`, O, M and Shift+M among them), but the hour, reset, K, G, `;` and Backquote wait until you are out; F gets you out and R repairs the car you are driving instead of reloading a firearm. In solo play it also restores the collision hull and any wheels knocked off in a crash. Parts cut off with Cleave stay gone.
 
 In a race, F6, R, X and the finish card's keys are the race's, and the race holds the car through the countdown and owns its boost ([racing](/racing)).
 
@@ -141,13 +145,13 @@ A realm with no sign that leads in (`?boards=0`) enters on any key or click on t
 
 Your body (`engine/page/person.ts`) runs at 4.5 m/s with Shift and walks at a third of that. It jumps 0.74 m (`AS_IT_IS`). Space in the air opens a canopy when there are 3 m clear below. It sinks at 4 m/s, steers at 7.5 m/s with the walking keys, and folds when your feet touch something (`CANOPY`). It is a round dome 3.6 m across, sewn of twelve panels in orange and cream courses, on twelve lines down to the risers in your hands, and it fills from folded over its first half second (`CHUTE` in `engine/page/people.ts`). A long coat's skirt is two panels that swing with the thighs (`SKIRT_SWING`), and meadow grass grows ankle to shin high (`BLADE_TALLEST` in `engine/page/grass.ts`); `engine/test/world-art.mjs` measures all three.
 
-B leaves the body and flies the eye free (`walk` in `engine/page/main.ts`). It starts at 12 m/s. The mouse wheel multiplies the speed by 1.25 or 0.8, between 1 and 400 m/s, and Shift multiplies it by 5. Above 400 m the eye also speeds up with height, so space is reachable.
+B leaves the body and flies the eye free (`walk` in `engine/page/main/camera.ts`). It starts at 12 m/s. The mouse wheel multiplies the speed by 1.25 or 0.8, between 1 and 400 m/s, and Shift multiplies it by 5. Above 400 m the eye also speeds up with height, so space is reachable.
 
 ## Driving
 
 ### Getting in
 
-Stand within 4.5 m of a parked car (or 3.5 m of a charging depot robotaxi) and the cue says `E  drive the` or `E  Take the` and its paint-aware name (for example `white Marconi 3`). Press E or tap the cue. Up to four of the nearest parked cars within 16 m of your feet (and 6 m above or below them) are woken so they can be entered (`planParkedWakes` in `engine/page/street.ts`). Once four are awake, the page puts the farthest one back to sleep when it is more than 5 m away and a closer car needs waking, so walking down a busy block wakes the cars ahead. A parked car that is not awake yet still shows `E  Drive the` and its name within 3.5 m. Press E and you get in as soon as it wakes. Each drawn parked car is settled onto its four-wheel spring equilibrium stance (matching the physics solver's pitch, roll and suspension sag, and re-settled once its finest terrain tile arrives) and placed directly without an upward hop, while animated wheels reset their suspension state on teleport from the spawn sky (`engine/page/wheels.ts`), so waking causes no visible jump. Sleeping street cars of a mesh model (such as the Interceptor) draw their hero mesh by default on all devices (`?streetMesh=0` opts out, #584): a parked or passing car within 160 m on unconstrained desktops (100 m on constrained iOS, iPadOS, and mobile devices, with hysteresis past the boundary and ahead-of-entry prewarming) wears its model's hero mesh posed from the street, with its 3D wheels, and the coarse far mesh from 26 m (`engine/page/street-mesh.ts`). Non-mesh sleeping cars likewise carve wheel wells on their finest exterior LOD (prefetched ahead of entry with hysteresis) and draw their 3D wheels before wake, so waking or sleeping changes nothing on screen. Its voxel look still casts its shadow. When a mesh car wakes, its awake look stays hidden until its own mesh is ready, so the car does not change on screen. Only the 6 mesh cars nearest you on desktop (3 on constrained iOS, iPadOS, and mobile devices; `?heroGlassMax=`) keep see-through glass, awake or asleep, and the rest draw dark smoked panes. A stopped live traffic car within 2.8 m on the same level shows `F  Take the` on the desktop play HUD so nearby traffic never steals E from getting into a parked car (tap the cue on touch). Getting off sets you down beside the car. If the car breaks, you are put down where it broke and a HUD notice tells you it is wrecked.
+Stand within 4.5 m of a parked car (or 3.5 m of a charging depot robotaxi) and the cue says `F  Drive the` or `F  Take the` and its paint-aware name (for example `white Marconi 3`). Press F or tap the cue. Up to four of the nearest parked cars within 16 m of your feet (and 6 m above or below them) are woken so they can be entered (`planParkedWakes` in `engine/page/street.ts`). Once four are awake, the page puts the farthest one back to sleep when it is more than 5 m away and a closer car needs waking, so walking down a busy block wakes the cars ahead. A parked car that is not awake yet still shows `F  Drive the` and its name within 3.5 m. Press F and you get in as soon as it wakes. Each drawn parked car is settled onto its four-wheel spring equilibrium stance (matching the physics solver's pitch, roll and suspension sag, and re-settled once its finest terrain tile arrives) and placed directly without an upward hop, while animated wheels reset their suspension state on teleport from the spawn sky (`engine/page/wheels.ts`), so waking causes no visible jump. Sleeping street cars of a mesh model (such as the Interceptor) draw their hero mesh by default on all devices (`?streetMesh=0` opts out, #584): a parked or passing car within 160 m on unconstrained desktops (100 m on constrained iOS, iPadOS, and mobile devices, with hysteresis past the boundary and ahead-of-entry prewarming) wears its model's hero mesh posed from the street, with its 3D wheels, and the coarse far mesh from 26 m (`engine/page/street-mesh.ts`). Non-mesh sleeping cars likewise carve wheel wells on their finest exterior LOD (prefetched ahead of entry with hysteresis) and draw their 3D wheels before wake, so waking or sleeping changes nothing on screen. Its voxel look still casts its shadow. When a mesh car wakes, its awake look stays hidden until its own mesh is ready, so the car does not change on screen. Only the 6 mesh cars nearest you on desktop (3 on constrained iOS, iPadOS, and mobile devices; `?heroGlassMax=`) keep see-through glass, awake or asleep, and the rest draw dark smoked panes. A stopped live traffic car within 2.8 m on the same level also shows `F  Take the` on the desktop play HUD so vehicles never steal E from doors, stores, eggs, or world prompts (tap the cue on touch). Getting off sets you down beside the car. If the car breaks, you are put down where it broke and a HUD notice tells you it is wrecked.
 
 **Summoning a car.** On foot, G delivers the vehicle chosen in the phone's **Valet** app, a red sports coupe by default (`engine/page/summon.ts`). It arrives on clear asphalt within 60 m, about 5.5 m away when it can. The spot must be at street level (not under a roof), more than 5.5 m from any other living thing, clear above, and on a grade under about 18%. The car parks beside the road and faces along it. Valet's **Request vehicle** does the same while you are on foot in solo play. Only one summoned car stands at a time: G again replaces it unless you are in it, and Reset world removes it. G does nothing in the first view or in a shared world, where it picks things up. `engine.summonCar()` does the same from the console.
 
@@ -169,7 +173,7 @@ Each car has a **motor**: `grip`, `power`, `top` speed, `steer` angle and `tough
 
 The HUD shows km/h, a gear (R, N, 1 to 6), a 12-bar rev meter, a DRIFT tag and a thin boost bar. The six-speed gearbox only drives the rev meter, the sound, exhaust pops and gamepad rumble. The core never reads the gear. It shifts up on the throttle near the top of a gear, and past a gear's top whatever the throttle, so a car the core drives for you (the intro's chase) or one rolling downhill is not held in first.
 
-The street's kept cars get their motors from `HANDLING` in `engine/sf/fleet.mjs`, which `engine/sf/cars.mjs` applies when it writes the car library. A hero car's row (`suv`, `patrol`, `steiner`) is its entry's `handling` in `engine/sf/hero-vehicles.mjs`, the one table a hero car is added in. A top speed in cells a second times 0.36 is km/h.
+The street's kept cars get their motors from `HANDLING` in `engine/sf/fleet.mjs`, which `engine/sf/cars.mjs` applies when it writes the car library. A hero car's row (`suv`, `patrol`, `steiner`, `pious`, `polygon`, `furia`, `adler`) is its entry's `handling` in `engine/sf/hero-vehicles.mjs`, the one table a hero car is added in. A top speed in cells a second times 0.36 is km/h.
 
 | Class | Cars | Top speed | Power | Grip | Steer | Tough | Sport | Heavy |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -179,11 +183,15 @@ The street's kept cars get their motors from `HANDLING` in `engine/sf/fleet.mjs`
 | `suv` | Richter K3 | 420 (151 km/h) | 96 | 1.48 | 0.54 | 460 | 0.15 | 0.25 |
 | `patrol` | Caliber Interceptor (rear-drive V8 coupe) | 600 (216 km/h) | 150 | 1.30 | 0.58 | 460 | 0.85 | 0.10 |
 | `steiner` | Steiner 990 Turbo (rear-engine coupe) | 580 (209 km/h) | 160 | 1.52 | 0.62 | 400 | 0.95 | 0.00 |
+| `pious` | Kensho Pious | 380 (137 km/h) | 72 | 1.30 | 0.56 | 380 | 0.10 | 0.00 |
+| `polygon` | Marconi Polygon | 500 (180 km/h) | 150 | 1.25 | 0.48 | 620 | 0.30 | 0.70 |
+| `furia` | Toro Furia | 625 (225 km/h) | 165 | 1.45 | 0.56 | 380 | 1.00 | 0.05 |
+| `adler` | Adler V8 GT | 590 (212 km/h) | 150 | 1.40 | 0.55 | 440 | 0.80 | 0.15 |
 | `robotaxi` | PayMo (Waymo Ojai) | 440 (158 km/h) | 108 | 1.52 | 0.58 | 400 | 0.25 | 0.10 |
 | `van` | delivery van | 345 (124 km/h) | 84 | 1.32 | 0.48 | 520 | 0.00 | 0.50 |
 | `truck` | box truck | 295 (106 km/h) | 76 | 1.28 | 0.42 | 620 | 0.00 | 0.85 |
 
-The pinned release's drivable street cars are `saloon`, `suv`, `patrol` and the PayMo robotaxi. The `coupe`, `hatch`, `van` and `truck` rows are still in `HANDLING`, but their cars are retired from the release (`RETIRED` in `engine/sf/ship-cars.mjs`, #798), so no parked or traffic car uses them. The sports coupe that G summons is sculpted by the page (`engine/page/summon.ts`, `engine/page/car-sculpt.ts`), not taken from the release.
+The pinned release's drivable street cars are the Marconi 3, Richter K3, Caliber Interceptor, Steiner 990 Turbo, Kensho Pious, Marconi Polygon, Toro Furia, Adler V8 GT and the PayMo robotaxi. The Kensho Rove is in the release too, but it is kept off the street and out of Valet for now (`EXCLUDED_STREET_CARS` in `engine/page/street.ts`, #935), so its `rove` row is unused. The `coupe`, `hatch`, `van` and `truck` rows are still in `HANDLING`, but their cars are retired from the release (`RETIRED` in `engine/sf/ship-cars.mjs`, #798), so no parked or traffic car uses them. The sports coupe that G summons is sculpted by the page (`engine/page/summon.ts`, `engine/page/car-sculpt.ts`), not taken from the release.
 
 `HANDLING` also has a `bus` row, which nothing uses: buses and trolleybuses are driven by the street, not by a motor.
 
@@ -271,7 +279,7 @@ They react to you:
 - **Pedestrians.** In solo play, driving into someone knocks them into a ragdoll in the direction the car is moving. Reversing and sliding sideways can knock them down too.
 - **Horn & police siren.** Holding H makes pedestrians within 14 m flinch or step aside, nudges slow traffic ahead to move on, and makes one nearby car honk back. When driving a police car, clicking H (or the Horn control) toggles the wailing siren and flashing lights, holding H with the siren on switches to a fast yelp while held, and holding H with the siren off sounds the horn.
 - **Near misses.** Passing within 2 m of a car above 65 km/h fires `voxelwright:nearmiss`, once per car every 3 s.
-- **PayMo robotaxis.** Open the map, select **PayMo Station** and choose **Visit** to reach the six charging bays on Stockton Street between Beach and North Point. More PayMos drive nearby as cars leave and return to the depot. Look for the short nose, white roof and wide sensor bar above the Ojai’s windshield. A PayMo occasionally stalls at an intersection or on a narrow street. Its amber hazards flash, drivers behind it honk, and pedestrians stop at the curb to yell or hold up phones to film. When the car clears, they resume their walk. Press **E** beside a stopped car to drive it.
+- **PayMo robotaxis.** Open the map, select **PayMo Station** and choose **Visit** to reach the six charging bays on Stockton Street between Beach and North Point. More PayMos drive nearby as cars leave and return to the depot. Look for the short nose, white roof and wide sensor bar above the Ojai’s windshield. A PayMo occasionally stalls at an intersection or on a narrow street. Its amber hazards flash, drivers behind it honk, and pedestrians stop at the curb to yell or hold up phones to film. When the car clears, they resume their walk. Press **F** beside a stopped car to drive it.
 - **Neighborhood storefronts, town squares and gathering crowds.** Commercial corridors and neighborhood squares across San Francisco stream from `/bay/places.json` (`engine/page/neighborhood.ts`, `?neighborhood=0` to disable). Storefronts wear fascia signboards, projecting blade signs (including backlit medical-cross urgent care signs) and category-matched sidewalk life (café patio umbrellas, flower stands, bookstore racks, produce crates, A-frame menu boards); signs verify intact backing wall voxels and drop immediately when the wall behind them is blasted or cut away. Every sign has a slot of its own on its wall (`engine/page/sign-slots.ts`): a blade sign hangs in a band of its own over its fascia (or under it, above the awning, where the wall is low) so from along the street it never covers the fascia's lettering, and where neighbouring fascias would touch, `engine/sf/places.mjs` narrows them to keep a gap or leaves a crowding blade off. `engine/test/storefront-slots.mjs` lays out every storefront in the city and fails if two signs share a slot, and QA sweep #05 runs the same check on the signs placed around the car. Big trademarked chains use configurable GTA-style parody names and sign themes from `engine/sf/brands.json` (for example, Whole Moods Market, Bullseye Mart, Starbuxx, Wallgreens, Carbonic Health, GoWell Urgent Care). Community squares and civic plazas (`engine/sf/plazas.json`, such as Noe Valley Town Square, Patricia's Green, Jane Warner Plaza and Washington Square) feature timber pergola pavilions, 5 cm-resolution catenary overhead string lights, plaza entrance archways, benches at real OSM coordinates, Little Free Libraries, daytime farmers-market stalls, and seated/chatting crowds that follow the hour and weather.
 
 ### Stunts
@@ -296,7 +304,7 @@ Nothing a shop sets out, such as a planter or an A-frame sign, stands on the pav
 
 Roll in slowly (under about 10 km/h) until the whole car is through the door. The car is held, its brakes cool at once, and the camera moves up into a corner of the bay that looks at the car's nose. On a phone held upright, the camera stands behind the car in line with it, 8 m back from the car's middle (out in front of the door, never more than 6.4 m into the street) and below the door's top, with a wider lens, so the whole car fits the narrow picture through the doorway. A card at the side (a sheet at the foot of the screen on an upright phone) takes you through the work. **The mechanic is hidden for now** (`MECHANIC_SHOWN` in `engine/page/features/garages.ts`): the work goes on with no one in the bay, sparks off the car's flank and the paint's mist, and no spray-gun jet. Shown, the mechanic, in navy coveralls and a cap, stands by the car's front corner that is further to the right in the picture, towards the card, unless the bay's wall is too close on that side. No steam rises from the car as it comes up to the door or while it is in the bay. On an upright phone they stand beside its rear door instead, on the side where the bay is wider, far enough out that the car's tail never hides them. Either way they keep 1.7 m from the car's middle line, so a car still settling as it comes in does not knock them over. They wave you in, swing a wrench at the dents, sweep the spray gun along the car (a short jet of the paint flies from it onto the car), and wave you off:
 
-1. **Fixing it up.** The car is mended with sparks and the sound of a wrench. Its dents, glass and wheels are repaired halfway through, as **F** does on the road.
+1. **Fixing it up.** The car is mended with sparks and the sound of a wrench. Its dents, glass and wheels are repaired halfway through, as **R** does on the road.
 2. **Respray.** Pick a colour from the swatches, or any colour from the colour well (striped until you pick one, as the car keeps the paint it has), and a finish: **Factory**, **Gloss**, **Metallic**, **Pearl**, **Satin** or **Brushed**. These are the Car Podium's controls (`engine/page/paint.ts`). **Spray** (Enter) sends the jet over the old paint first. A thin cloud of the colour then hangs down both sides of the car, does not drift, and clears within about a second of the spray ending. About a second in, the car is made again in the new paint where it stands, so the camera stays where it is. You can spray again as often as you like. Until you pick a colour or a finish, the colour's name reads **Factory colour**; once you have, a small **Factory colour** key goes back to the car's own paint.
 3. **Drive out** (Esc). The car is turned to face the street and the camera goes back behind it.
 
@@ -364,21 +372,23 @@ The road graph, places and landmarks come from `map.bin` (format `MAP1`), which 
 | --- | --- | --- |
 | Left stick | Move | Steer (curved) |
 | Right stick | Look | Look |
-| RT, LT | Use the tool, fly down (LT) | Throttle, brake and reverse |
+| RT, LT | Use the tool (RT), Aim / Scope (LT) | Throttle, brake and reverse |
 | A / Cross | Jump, canopy, fly up | Handbrake (analog) |
-| B / Circle | Fly down | Boost |
-| X / Square | Use the tool | Q, which the wand takes first (see above) |
-| Y / Triangle | E | E (get out) |
-| LB | Run | Look back |
+| B / Circle | Crouch, fly down | Boost |
+| X / Square | Use the tool (or R reload when firearm equipped) | Car radio (Q), or roll hover |
+| Y / Triangle | F (enter car) | F (get out) |
+| LB | Tool wheel (press again to pick) | Look back |
 | RB | Use the tool | Next camera |
 | L3 | Run | Horn |
-| R3, D-pad up | V | V |
+| R3 | V (camera) | V (camera) |
+| D-pad up | Phone | Phone |
 | D-pad down | Walk or fly (B) | Next camera |
+| D-pad right | Quick Menu (K) | Repair car (R) |
 | View / Share | Map | Map |
 | D-pad left | Stop or start time (T) | Stop or start time (T) |
 | Menu / Options | Settings, and again to put them away | Settings |
 
-**Menus by pad alone** (`nav` in `engine/page/input.ts`). Where a menu is up, the pad steers it instead of play: an open dialog or popover, the map, Settings opened by Menu, the first view, or a key the pad itself put the focus on. There the d-pad moves the focus from key to key, A presses the focused key, and B backs out (it closes a dialog or popover, or is Escape to the panel). A button a menu takes does nothing in play until it is let go, so A in a menu never jumps or holds the handbrake. With the tool wheel open, the d-pad goes round the wedges, the right stick points at one (with or without the mouse held), and A or LB picks. Anywhere else the buttons are play's, as in the table. A phone open while driving leaves them so. A question (`hud.choose`, such as Reset world's) asked by a press of the player's is a pad's menu at once, its first answer in focus. One that comes by itself (a Make that needs a place) takes no focus and leaves A and B to play: the pad's Menu takes it up. Whichever device was used last (keys, mouse, touch or pad) is `input.device`, and `<html data-input>`. Prompts read it: the Fly and Walk cues say D-pad ↓, the Parachute cue A, the tool's key LB and the stopped-time pill D-pad ←, and keys a pad has no button for (the phone's ↑, a witness's F) are not named to it.
+**Menus by pad alone** (`nav` in `engine/page/input.ts`). Where a menu is up, the pad steers it instead of play: an open dialog or popover, the map, Settings opened by Menu, the first view, or a key the pad itself put the focus on. There the d-pad moves the focus from key to key, A presses the focused key, and B backs out (it closes a dialog or popover, or is Escape to the panel). A button a menu takes does nothing in play until it is let go, so A in a menu never jumps or holds the handbrake. With the tool wheel open, the d-pad goes round the wedges, the right stick points at one (with or without the mouse held), and A or LB picks. Anywhere else the buttons are play's, as in the table. A phone open while driving leaves them so. A question (`hud.choose`, such as Reset world's) asked by a press of the player's is a pad's menu at once, its first answer in focus. One that comes by itself (a Make that needs a place) takes no focus and leaves A and B to play: the pad's Menu takes it up. Whichever device was used last (keys, mouse, touch or pad) is `input.device`, and `<html data-input>`. Prompts read it: the Fly and Walk cues say D-pad ↓, the Parachute cue A, the tool's key LB and the stopped-time pill D-pad ←, and keys a pad has no button for (such as Interact's E or a witness's prompt) are not named to it.
 
 The left stick has a radial dead zone of 0.12 (`STICK_DEADZONE`), the triggers 0.04 (`TRIGGER_DEADZONE`). Steering follows a cubic curve for precision near the centre, and the triggers a gentle square curve. **Rumble** runs on pads that support dual-rumble: a continuous hum from revs, tyre slip and rough ground, and pulses for crashes, hard landings and gear shifts. Reduced motion turns it off.
 
@@ -426,7 +436,7 @@ The public build has the procedural eggs only, including a silent code rain. The
 
 ## The tools
 
-The bar holds seventeen tools (`engine/page/main.ts`, hotkeys `1`–`9`, `0`, `-`, `=` plus the radial weapon wheel). The first seven keep their keys: Hammer, Charge, Big charge, Cannon, Torch, Cleave and Brick. Ten weapons follow across the bar and wheel (`engine/page/combat-tools.ts`): Lightsaber, AK47, Rocket, Laser, Grapple, Tennis, Six-Seven Pistol, Deagle .50, Mac-10 and AWP.
+The bar holds seventeen tools (`engine/page/main/tools-api.ts`, hotkeys `1`–`9`, `0`, `-`, `=` plus the radial weapon wheel). The first seven keep their keys: Hammer, Charge, Big charge, Cannon, Torch, Cleave and Brick. Ten weapons follow across the bar and wheel (`engine/page/combat-tools.ts`): Lightsaber, AK47, Rocket, Laser, Grapple, Tennis, Six-Seven Pistol, Deagle .50, Mac-10 and AWP.
 
 - **Cleave** (`engine/page/cleave.ts`). The first click takes out a golden point and slows the world to a twentieth, holds the view and widens it by 14°. The mouse or stick steers the point. Press again and drag to draw the seam; let go and the flat sheet through the eye and both ends of the seam cuts what the seam was drawn across, within 102 m, all the way through, past the seam's ends. A building the seam crossed for at least 30% of its width, or under the seam's middle third, is cut whole. A building only touched by the seam's end is left standing, and so is anything hidden behind what was struck. The ground under the seam is cut only to 45 m. What lies above the cut hangs, then slides off along it. Right click or Esc puts the point away. `engine.cut()` draws a level stroke across what is ahead, for the checks and the Studio.
 - **Time** (`engine/page/rewind.ts`). With nothing in the hands, T stops the world: pieces in the air, fire and smoke stand still and the colour drains to silver. Hold T to wind loose pieces and smoke back; let go and they stand again; tap T once more and they go on as they were going. Cells broken or built since are not put back.
@@ -459,7 +469,7 @@ The tennis mini-game pairs Voxelwright's 480 Hz sports physics core (`engine/cor
 
 ### Court presets and ITF dimensions
 
-`TennisCourtController` lays out an ITF-proportioned court in 10 cm cells (`237.7 × 82.3` cells singles, `109.7` cells doubles, service lines `64.0` cells from the net, net height `9.14` cells at the centre strap and `10.7` cells at the posts) inside a single shared `CourtFrame` that shifts all three axes by a whole-cell world origin (`sports_set_origin`) so the core WebAssembly module simulates near `(0, 0, 0)` with full `f32` precision at San Francisco coordinates (`z ≈ 664,000`) while adding the whole-cell origin back for voxel lookups. Non-10 cm `cellScale` values are rejected loudly because the sports core assumes 10 cm cells (`main.ts` keeps `View.eye` and combat callbacks in 10 cm world cells even under `?fine=1/2`). It switches between three surface presets:
+`TennisCourtController` lays out an ITF-proportioned court in 10 cm cells (`237.7 × 82.3` cells singles, `109.7` cells doubles, service lines `64.0` cells from the net, net height `9.14` cells at the centre strap and `10.7` cells at the posts) inside a single shared `CourtFrame` that shifts all three axes by a whole-cell world origin (`sports_set_origin`) so the core WebAssembly module simulates near `(0, 0, 0)` with full `f32` precision at San Francisco coordinates (`z ≈ 664,000`) while adding the whole-cell origin back for voxel lookups. Non-10 cm `cellScale` values are rejected loudly because the sports core assumes 10 cm cells (`main/camera.ts` / `main/combat-spells.ts` keep `View.eye` and combat callbacks in 10 cm world cells even under `?fine=1/2`). It switches between three surface presets:
 
 | Surface | Normal restitution (`e_n`) | Sliding friction (`mu`) | Bounce feel & audio |
 | --- | --- | --- | --- |
@@ -613,7 +623,7 @@ Add these to the page's address. "Realm" means the San Francisco realm, as `./wo
 | `hud=wheel`, `context`, `quiet` | Realm | The style of play controls (anything else gives `wheel`) |
 | `debug=1` | Realm | Show the line of numbers |
 | `studio=1`, `studio=0` | Server | Load (`1`) or suppress (`0`, under `serve.mjs --studio`) the native in-game T3 Studio IDE and Game-Use runtime ([Studio & Game-Use IDE](/studio)); ignored on public static builds |
-| `stage=workbench`, `env=podium\|city`, `light=`, `asset=`, `assetType=`, `variant=` | Server | Open the Asset Workbench stage with zero HUD/NPCs on the pure Studio Podium (flat floor + 13 m turntable, or `env=city` for the street), configurable garage/studio/outdoor lighting presets (`nfs-white`, `nfs-neon`, `nfs-cyber`, `zebra-tunnel`, `sunlight`, `golden-hour`, `overcast`, `street-night`), and optional auto-loaded asset by URL, adapter type (`piece` or `vehicle`), and variant ([Studio & Game-Use IDE](/studio)); ignored on the realm's static build. The hosted Car Podium (studio.voxelwright.world) runs this stage from its own page record instead |
+| `stage=workbench`, `env=podium\|city`, `light=`, `asset=`, `assetType=`, `variant=` | Server | Open the Asset Workbench stage with zero HUD/NPCs on the pure Studio Podium (flat floor + 13 m turntable, or `env=city` for the street), configurable garage/studio/outdoor lighting presets (`nfs-white`, `nfs-neon`, `nfs-cyber`, `zebra-tunnel`, `sunlight`, `golden-hour`, `overcast`, `street-night`), and optional auto-loaded asset by URL, adapter type (`piece` or `vehicle`), and variant ([Studio & Game-Use IDE](/studio)); ignored on the realm's static build. Two development views, off unless asked: `source=1\|300k\|150k\|60k` draws the staged car's source GLB or a reduced copy of it lit in its place, and `husk=<name>` draws a generated multi-part car that is not in the registry (an HSK1 pack, `<workbench dir>/husk/<name>.bin`, made by `engine/sf/husk-pack.mjs`) where the staged car stands, with the engine's wheels at its manifest's centres; neither is the game's car format. The hosted Car Podium (studio.voxelwright.world) runs this stage from its own page record instead |
 | `headless=1` | Server | Disable live Studio overlay DOM and skip gamepad polling for automated headless Chrome agents |
 | `telemetry=1` | Realm | Enable posting `/api/session` traces on a local realm build (`POST /api/feedback` is enabled by default on HTTP/HTTPS origins; `telemetry=0` disables feedback submission) |
 | `status=1` | Both | Show the status line on a phone |
@@ -624,6 +634,7 @@ Add these to the page's address. "Realm" means the San Francisco realm, as `./wo
 | `kit=plain` | Both | Panels in plain HTML, without the kit's voxel styling |
 | `street=0` | Realm | No street life (traffic, parked cars, pedestrians) |
 | `streetMesh=0\|1`, `streetModel=patrol`, `heroGlassMax=6` | Realm | Sleeping street cars of a mesh model draw their mesh (on by default on all devices; `0` disables); every street car one model, for checks; how many mesh cars nearest you keep see-through glass (6 desktop, 3 constrained iOS/iPadOS/mobile) |
+| `huskCar=<name>` | Realm (development only) | Off unless given. Draws the four nearest street cars of the model `<name>` as its HSK1 pack's mesh instead of their voxel bodies; the voxel body keeps physics, seats and picks and still casts the sun shadow. The mesh takes the world's light as the voxel pieces do: the sun's shadow per pixel, the same light from the sky, the street and the night's fill, and the local lights (street lamps, shop fronts, other cars' lamps). Every car's wheels darken in a building's shadow with the body above them. Needs a local `sf/build.mjs --fast --husk <name>.bin` build (with `--extra-car` for the record) and `streetModel=<name>`; nothing is fetched without it |
 | `people=0` | Both | No people |
 | `heroes=0` | Both | No landmarks by rule, on a Bay world |
 | `sound=0`, `music=1` | Both | No sound; turn the place's music on |
@@ -639,6 +650,7 @@ Add these to the page's address. "Realm" means the San Francisco realm, as `./wo
 | `fly=1`, `breaks=0`, `seconds=` | Server | The measuring flight (the default at `/`) and its settings |
 | `shadows=0`, `mirrors=0`, `maps=0`, `heat=1`, `flat=1` | Both | Drawing switches, as the keys give |
 | `sky_lut=0`, `vol_clouds=0`, `froxel_fog=0`, `dyn_shadows=0`, `cluster_lights=0`, `tsr=legacy` | Both | Diagnostic fallbacks disabling physical sky LUTs, volumetric 3D clouds, froxel volumetric fog, dynamic-object shadows, 3D clustered local lights, or prepared TSR (`cs_prepare`/`cs_accumulate`, falling back to legacy `cs_resolve`) ([the page](/engine-page#concepts)) |
+| `targetcap=0.5` | Both | A measurement switch (#957): the render targets are allocated for this render scale, not the tier's largest (a scale over it grows them). It cost nothing either way on an M1 Pro ([the play gate](/engine-page#device-classes-and-what-each-holds)) |
 | `gi=0`, `gi=1`, `restir=0`, `restir=1` | Both | Disable (`0`) or force (`1`) live Voxel-Native 3D Clipmap GI + SVGF and ReSTIR-DI 64-tree shadowed local lights (default ON on High/Ultra presets, off on Min/Med; ReSTIR-DI is skipped at 0 ms whenever 0 local lights are active) |
 | `scale`, `detail`, `rest=0`, `suntiles`, `ahead=0` | Both | Fixed resolution scale (0.25 to 1.5), march detail, no resting at 30 fps when still, a fixed number of sun-map tiles a frame ([the sun's share](/engine-page#the-suns-share-of-a-frame)), bodies drawn as the mover last said them ([where a moving thing is drawn](/engine-page#where-a-moving-thing-is-drawn)) |
 | `bricks`, `finesun`, `fine`, `levels`, `pool`, `grid`, `workers` | Both | World size and finer cells, for measuring (`fine` 0 to 2, `workers` 1 to 8, `pool` 16 to 2048 MiB) |
@@ -668,7 +680,7 @@ Run one from `engine/` with `node test/<name>.mjs`.
 | Sky and weather | `engine/page/modes.ts`, `engine/page/almanac.ts`, `engine/page/weather.ts` | `engine/test/almanac.mjs`, `engine/test/sf-modes.mjs` |
 | Signs | `engine/page/boards.ts`, `engine/page/signs.ts` | `engine/test/sf-boards.mjs`, `engine/test/sf-leaving.mjs`, `engine/test/sf-type.mjs` |
 | Eggs, lockers, YouTube skyline | `engine/page/eggs.ts`, `engine/page/lockers.ts`, `engine/page/youtube-skyline.ts` | `engine/test/sf-eggs.mjs`, `engine/test/sf-lockers.mjs`, `engine/test/youtube-skyline.mjs` |
-| Tools, Cleave, time, weapons | `engine/page/main.ts`, `engine/page/cleave.ts`, `engine/page/rewind.ts`, `engine/page/combat-tools.ts`, `engine/page/weapon-pose.ts`, `engine/page/ragdoll-live.ts`, `engine/page/mover.ts` | `engine/test/tools.mjs`, `engine/test/combat-tools.mjs`, `engine/test/weapon-roster-recoil.mjs`, `engine/test/ragdoll-live.mjs`, `engine/test/combat-bone-panic.mjs` |
+| Tools, Cleave, time, weapons | `engine/page/main/tools-api.ts`, `engine/page/main/combat-spells.ts`, `engine/page/cleave.ts`, `engine/page/rewind.ts`, `engine/page/combat-tools.ts`, `engine/page/weapon-pose.ts`, `engine/page/ragdoll-live.ts`, `engine/page/mover.ts` | `engine/test/tools.mjs`, `engine/test/combat-tools.mjs`, `engine/test/weapon-roster-recoil.mjs`, `engine/test/ragdoll-live.mjs`, `engine/test/combat-bone-panic.mjs` |
 | Wand, spells | `engine/page/wand.ts`, `engine/page/spells.ts` | `engine/test/wand.mjs`, `engine/test/spells.mjs` |
 | Feedback, telemetry, crash black box, replay & playtests | `engine/page/recorder.ts`, `engine/page/feedback.ts`, `engine/probe/gpu.ts`, `engine/inbox.mjs`, `engine/scan.mjs`, `engine/replay.mjs`, `engine/playtest.mjs` | `engine/test/telemetry.mjs`, `engine/test/crash-blackbox.mjs` |
 | The intro chase's road | `engine/page/intro/chase-route.ts`, `engine/sf/intro/route.mjs` | `engine/test/intro-route.mjs`, `engine/test/sf-intro-route.mjs` (a built realm, GPU) |

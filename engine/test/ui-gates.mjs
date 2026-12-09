@@ -199,6 +199,8 @@ check('actions.ts formats glyphs across keyboard, touch, and gamepad', () => {
   assert.equal(store.glyph('interact', 'keyboard'), 'E')
   assert.equal(store.glyph('interact', 'pad'), 'Y')
   assert.equal(store.glyph('interact', 'touch'), 'Act')
+  assert.equal(store.glyph('vehicle', 'keyboard'), 'F')
+  assert.equal(store.glyph('vehicle', 'pad'), 'Y')
   assert.equal(formatKeyCode('Digit7'), '7')
   assert.equal(formatKeyCode('ArrowLeft'), '←')
   assert.equal(formatKeyCode('ShiftLeft'), 'Shift')
@@ -226,17 +228,32 @@ check('actions.ts rebinds, swaps same-scope conflicts, persists, and resets clea
   assert.equal(store.matches('jump', 'KeyC'), true)
   assert.equal(changes, 1)
 
-  // Foot and drive scopes do not conflict.
-  const cross = store.rebind('radio', 'KeyW')
+  // Foot and drive scopes do not conflict (including special in foot vs lookBack in drive, both KeyX).
+  assert.equal(store.codeOf('special'), 'KeyX')
+  assert.equal(store.codeOf('lookBack'), 'KeyX')
+  const cross = store.rebind('radio', 'KeyG')
   assert.equal(cross.ok, true)
   assert.equal(cross.swappedWith, undefined)
-  assert.equal(store.codeOf('moveForward'), 'KeyW')
+  assert.equal(store.codeOf('grab'), 'KeyG')
+  const crossLook = store.rebind('lookBack', 'KeyB')
+  assert.equal(crossLook.ok, true)
+  assert.equal(crossLook.swappedWith, undefined)
+  assert.equal(store.codeOf('fly'), 'KeyB')
+  store.reset('lookBack')
+
+  // `both` scope conflicts and swaps with `drive` (moveForward vs headlights).
+  const bothSwap = store.rebind('moveForward', 'KeyL')
+  assert.deepEqual(bothSwap, { ok: true, swappedWith: 'headlights' })
+  assert.equal(store.codeOf('moveForward'), 'KeyL')
+  assert.equal(store.codeOf('headlights'), 'KeyW')
+  store.reset('moveForward')
+  store.reset('headlights')
 
   // Persists across reload.
   const reloaded = createActions(storage)
   assert.equal(reloaded.codeOf('jump'), 'KeyC')
   assert.equal(reloaded.codeOf('crouch'), 'Space')
-  assert.equal(reloaded.codeOf('radio'), 'KeyW')
+  assert.equal(reloaded.codeOf('radio'), 'KeyG')
 
   // Reset single & reset all remove stored blob cleanly.
   store.reset('radio')
@@ -249,6 +266,173 @@ check('actions.ts rebinds, swaps same-scope conflicts, persists, and resets clea
   // Corrupt storage falls back without throwing.
   storage.setItem(KEYBINDS_PREF, '{not-json')
   assert.equal(createActions(storage).codeOf('interact'), 'KeyE')
+})
+
+check('actions.ts held() reflects active and rebound bindings', () => {
+  const store = createActions(memStorage())
+  const holdSet = (codes) => ({ held: (c) => codes.has(c) })
+
+  assert.equal(store.held(holdSet(new Set(['KeyW'])), 'moveForward'), true)
+  assert.equal(store.held(holdSet(new Set(['KeyU'])), 'moveForward'), false)
+
+  assert.deepEqual(store.rebind('moveForward', 'KeyU'), { ok: true })
+  assert.equal(store.held(holdSet(new Set(['KeyU'])), 'moveForward'), true)
+  assert.equal(store.held(holdSet(new Set(['KeyW'])), 'moveForward'), false)
+})
+
+check('actions.ts fly scope conflicts with foot and global, but not drive', () => {
+  const store = createActions(memStorage())
+  store.registerDynamic({ id: 'flyMode', label: 'Fly boost', defaultCode: 'KeyU', scope: 'fly' })
+  store.registerDynamic({ id: 'footTrick', label: 'Foot trick', defaultCode: 'KeyY', scope: 'foot' })
+  store.registerDynamic({ id: 'globalPing', label: 'Global ping', defaultCode: 'KeyZ', scope: 'global' })
+  store.registerDynamic({ id: 'driveNitro', label: 'Drive nitro', defaultCode: 'KeyJ', scope: 'drive' })
+
+  // Non-rebindable static global action (studio -> KeyI) blocks fly rebind.
+  assert.equal(store.rebindDynamic('flyMode', 'KeyI').ok, false)
+
+  // fly <-> foot conflicts and swaps.
+  assert.deepEqual(store.rebindDynamic('flyMode', 'KeyY'), { ok: true, swappedWith: 'footTrick' })
+  assert.equal(store.dynamicCodeOf('flyMode'), 'KeyY')
+  assert.equal(store.dynamicCodeOf('footTrick'), 'KeyU')
+
+  // fly <-> global conflicts and swaps.
+  assert.deepEqual(store.rebindDynamic('flyMode', 'KeyZ'), { ok: true, swappedWith: 'globalPing' })
+  assert.equal(store.dynamicCodeOf('flyMode'), 'KeyZ')
+  assert.equal(store.dynamicCodeOf('globalPing'), 'KeyY')
+
+  // fly does NOT conflict with drive.
+  const cross = store.rebindDynamic('flyMode', 'KeyJ')
+  assert.deepEqual(cross, { ok: true })
+  assert.equal(cross.swappedWith, undefined)
+  assert.equal(store.dynamicCodeOf('flyMode'), 'KeyJ')
+  assert.equal(store.dynamicCodeOf('driveNitro'), 'KeyJ')
+})
+
+check('actions.ts manages dynamic sandbox action lifecycle without polluting static overrides', () => {
+  const storage = memStorage()
+  const store = createActions(storage)
+  let changes = 0
+  const stop = store.onChange(() => { changes++ })
+
+  // Invalid or colliding static IDs are ignored.
+  const noopInvalid = store.registerDynamic({ id: '', label: 'Bad', defaultCode: 'KeyY' })
+  const noopStatic = store.registerDynamic({ id: 'jump', label: 'Jump clone', defaultCode: 'KeyY' })
+  noopInvalid()
+  noopStatic()
+  assert.deepEqual(store.dynamicList(), [])
+  assert.equal(changes, 0)
+
+  const unregA = store.registerDynamic({ id: 'offer:busker/play', label: 'Play tune', defaultCode: 'KeyY', scope: 'foot' })
+  const unregB = store.registerDynamic({ id: 'offer:busker/tip', label: 'Tip hat', defaultCode: 'KeyZ', scope: 'foot' })
+  const unregFixed = store.registerDynamic({ id: 'offer:busker/fixed', label: 'Fixed bell', defaultCode: 'KeyU', scope: 'global', rebindable: false })
+  assert.equal(changes, 3)
+
+  assert.deepEqual(store.dynamicList().map((d) => [d.id, d.group, d.defaultCode, d.scope, d.rebindable]), [
+    ['offer:busker/play', 'world', 'KeyY', 'foot', true],
+    ['offer:busker/tip', 'world', 'KeyZ', 'foot', true],
+    ['offer:busker/fixed', 'world', 'KeyU', 'global', false],
+  ])
+  assert.equal(store.dynamicCodeOf('offer:busker/play'), 'KeyY')
+  assert.equal(store.dynamicMatches('offer:busker/play', 'KeyY'), true)
+  assert.equal(store.dynamicMatches('offer:busker/play', 'KeyZ'), false)
+  assert.equal(store.dynamicCodeOf('offer:missing'), '')
+  assert.equal(store.dynamicMatches('offer:missing', ''), false)
+
+  // Validation & conflict rejection.
+  assert.equal(store.rebindDynamic('offer:missing', 'KeyJ').ok, false)
+  assert.equal(store.rebindDynamic('offer:busker/fixed', 'KeyJ').ok, false)
+  assert.equal(store.rebindDynamic('offer:busker/play', 'Escape').ok, false)
+  assert.equal(store.rebindDynamic('offer:busker/play', 'MetaLeft').ok, false)
+  assert.equal(store.rebindDynamic('offer:busker/play', 'KeyI').ok, false)
+  assert.equal(store.rebindDynamic('offer:busker/play', 'KeyU').ok, false)
+  const staticCollision = store.rebindDynamic('offer:busker/play', 'KeyW')
+  assert.equal(staticCollision.ok, false)
+  assert.match(staticCollision.reason ?? '', /already bound/i)
+
+  // Conflicting scope swaps cleanly.
+  assert.deepEqual(store.rebindDynamic('offer:busker/play', 'KeyZ'), { ok: true, swappedWith: 'offer:busker/tip' })
+  assert.equal(store.dynamicCodeOf('offer:busker/play'), 'KeyZ')
+  assert.equal(store.dynamicCodeOf('offer:busker/tip'), 'KeyY')
+  assert.equal(store.dynamicMatches('offer:busker/play', 'KeyZ'), true)
+  assert.equal(store.dynamicMatches('offer:busker/play', 'KeyY'), false)
+
+  // Persists under KEYBINDS_PREF without polluting static overrides().
+  assert.deepEqual(store.overrides(), {})
+  assert.deepEqual(store.dynamicOverrides(), {
+    'offer:busker/play': 'KeyZ',
+    'offer:busker/tip': 'KeyY',
+  })
+  assert.deepEqual(JSON.parse(storage.getItem(KEYBINDS_PREF)), {
+    'dyn:offer:busker/play': 'KeyZ',
+    'dyn:offer:busker/tip': 'KeyY',
+  })
+
+  // Reload preserves dynamic overrides without polluting static overrides.
+  const reloaded = createActions(storage)
+  assert.deepEqual(reloaded.overrides(), {})
+  assert.deepEqual(reloaded.dynamicOverrides(), {
+    'offer:busker/play': 'KeyZ',
+    'offer:busker/tip': 'KeyY',
+  })
+  assert.equal(reloaded.dynamicCodeOf('offer:busker/play'), 'KeyZ')
+  assert.equal(reloaded.dynamicMatches('offer:busker/play', 'KeyZ'), true)
+
+  // Reset single & reset all dynamic overrides.
+  store.resetDynamic('offer:busker/play')
+  assert.equal(store.dynamicCodeOf('offer:busker/play'), 'KeyY')
+  assert.deepEqual(store.dynamicOverrides(), { 'offer:busker/tip': 'KeyY' })
+  store.resetDynamic()
+  assert.deepEqual(store.dynamicOverrides(), {})
+  assert.equal(storage.getItem(KEYBINDS_PREF), null)
+
+  // Unregister cleans up dynamicList and dynamicMatches.
+  unregA()
+  unregA()
+  unregB()
+  unregFixed()
+  assert.deepEqual(store.dynamicList(), [])
+  assert.equal(store.dynamicCodeOf('offer:busker/play'), '')
+  assert.equal(store.dynamicMatches('offer:busker/play', 'KeyY'), false)
+  stop()
+})
+
+check('actions.ts batch(fn) fires onChange once for multiple dynamic registrations', () => {
+  const store = createActions(memStorage())
+  let changes = 0
+  const stop = store.onChange(() => { changes++ })
+  let u1 = () => {}
+  let u2 = () => {}
+  let u3 = () => {}
+  store.batch(() => {
+    u1 = store.registerDynamic({ id: 'offer:batch/one', label: 'One', defaultCode: 'KeyY', scope: 'foot' })
+    u2 = store.registerDynamic({ id: 'offer:batch/two', label: 'Two', defaultCode: 'KeyZ', scope: 'foot' })
+    u3 = store.registerDynamic({ id: 'offer:batch/three', label: 'Three', defaultCode: 'KeyU', scope: 'foot' })
+  })
+  assert.equal(changes, 1)
+  assert.equal(store.dynamicList().length, 3)
+
+  // Re-registering an identical DynamicActionSpec (directly or inside batch) skips emitting onChange.
+  const u1Same = store.registerDynamic({ id: 'offer:batch/one', label: 'One', defaultCode: 'KeyY', scope: 'foot' })
+  let u2Same = () => {}
+  let u3Same = () => {}
+  store.batch(() => {
+    u2Same = store.registerDynamic({ id: 'offer:batch/two', label: 'Two', defaultCode: 'KeyZ', scope: 'foot' })
+    u3Same = store.registerDynamic({ id: 'offer:batch/three', label: 'Three', defaultCode: 'KeyU', scope: 'foot' })
+  })
+  assert.equal(changes, 1)
+  assert.equal(store.dynamicList().length, 3)
+
+  store.batch(() => {
+    u1()
+    u1Same()
+    u2()
+    u2Same()
+    u3()
+    u3Same()
+  })
+  assert.equal(changes, 2)
+  assert.deepEqual(store.dynamicList(), [])
+  stop()
 })
 
 // ── 5. 5-region HUD shell, priority queue, geometry & worst-data contract ──

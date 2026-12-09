@@ -334,27 +334,27 @@ console.log('\n3. march.ts cold-pipeline pacing and non-overwrite cache guard')
   check(f3.length === 1 && f3[0].pipe !== f1[0].pipe && f3[0].attachments === 4 && m.glassReady,
     `Frame 3 switches immediately to MIRRORS=1 once Frame 1 drains (label="${f3[0]?.pipe.label}", attachments=${f3[0]?.attachments}, glassReady=${m.glassReady})`)
 
-  // Drain Frame 3's GPU work, then test the exact Part B2 race: when `warmShade` is in flight for key K
-  // (`mirrors=false, night=true`) and `requireShadePipeline` creates key K synchronously before the async warm
-  // resolves, resolving the stale async warm must NOT overwrite the already-cached GPURenderPipeline object.
+  // Drain Frame 3's GPU work, then verify that when `warmShade` is in flight for key K
+  // (`mirrors=false, night=true`), `draw()` reuses `lastDrawnShade` with 0 synchronous compiles
+  // instead of stalling the main thread on `device.createRenderPipeline()`.
   await drainGpu()
   holdAllAsyncShade = true
   m.light([0, 1, 0], 0, 1) // sets day=0 -> lightsNow()=1 -> queues warmShade(false,false,true,...) & warmShade(true,false,true,...)
   holdAllAsyncShade = false
   check(asyncShadeResolvers.length === 2, `m.light(night) queued 2 held async warms (held=${asyncShadeResolvers.length})`)
-  // Draw night with MIRRORS=0 while async warm is STILL pending -> creates sync pipeline and caches it.
+  // Draw night with MIRRORS=0 while async warm is STILL pending -> reuses lastDrawnShade (0 sync compiles).
   const fNight0 = drawFrame(SHADOWS)
-  const nightPlainPipe = fNight0[0].pipe
-  check(nightPlainPipe.sync === true && nightPlainPipe.label.includes('night') && fNight0[0].attachments === 3,
-    `sync fallback created cached night pipeline while async warm was pending (sync=${nightPlainPipe.sync}, label="${nightPlainPipe.label}")`)
-  // Now resolve all held async warms (including the one for `mirrors=false, night=true`) and redraw!
-  await drainGpu()
+  check(fNight0[0].pipe === f3[0].pipe && fNight0[0].pipe.sync !== true,
+    `draw() reuses lastDrawnShade while night async warm is pending with zero sync compiles (samePipe=${fNight0[0].pipe === f3[0].pipe}, sync=${fNight0[0].pipe.sync})`)
+  // Resolve all held async warms (including `mirrors=false, night=true` and `mirrors=true, night=true`) and redraw!
   for (const r of asyncShadeResolvers.splice(0)) r()
   await new Promise((r) => setTimeout(r, 10))
   const fNight0After = drawFrame(SHADOWS)
-  check(fNight0After[0].pipe === nightPlainPipe,
-    `late async warmShade resolution does NOT overwrite already-cached pipeline (sameIdentity=${fNight0After[0].pipe === nightPlainPipe})`)
-  // Switching to night+mirrors while GPU is drained draws the async-warmed 4-attachment pipeline and paces a subsequent fog variant.
+  const nightPlainPipe = fNight0After[0].pipe
+  check(nightPlainPipe.sync === false && nightPlainPipe.label.includes('night') && fNight0After[0].attachments === 3,
+    `async-warmed night pipeline activates once ready (sync=${nightPlainPipe.sync}, label="${nightPlainPipe.label}", attachments=${fNight0After[0].attachments})`)
+  // Switching to night+mirrors after GPU drain draws the async-warmed 4-attachment pipeline and paces a subsequent fog variant.
+  await drainGpu()
   const fNight1 = drawFrame(SHADOWS | MIRRORS)
   const fNight2 = drawFrame(SHADOWS | MIRRORS)
   check(fNight1[0].pipe === fNight2[0].pipe && fNight1[0].pipe !== nightPlainPipe && fNight1[0].attachments === 4,
@@ -482,21 +482,26 @@ console.log('\n4. march.ts Phase 2B deferred Frame-1 pipelines and USE_GTAO=1 gu
   check(syncPipes.length === 0, `daytime Frame 1 with local light does zero sync compiles (sync=${syncPipes.length})`)
   check(createdMods.length === modsBeforeSetters, `Frame 1 before warmSecondary() spawns zero extra shader modules (got ${createdMods.length - modsBeforeSetters})`)
 
-  // warmSecondary() warms daytime secondary pipelines asynchronously without podium or night reflection pipelines.
-  m2.warmSecondary()
+  // warmSecondarySteps() splits secondary warmup into individual paced steps rather than one burst.
+  const secSteps = m2.warmSecondarySteps()
+  check(
+    Array.isArray(secSteps) && secSteps.length >= 4,
+    `warmSecondarySteps() exposes multiple individual paced steps (got ${secSteps.length})`,
+  )
+  for (const step of secSteps) await step()
   await new Promise((r) => setTimeout(r, 20))
-  check(syncPipes.length === 0, `warmSecondary() performs zero sync pipeline compiles (sync=${syncPipes.length})`)
+  check(syncPipes.length === 0, `warmSecondarySteps() performs zero sync pipeline compiles (sync=${syncPipes.length})`)
   check(
     createdMods.includes('march-vis-depth') && createdMods.includes('march-refl'),
-    `warmSecondary() warms deferred GTAO depth and daytime reflection modules`,
+    `warmSecondarySteps() warms deferred GTAO depth and daytime reflection modules`,
   )
   check(
     !asyncCompute.some((p) => p.label.includes('podium')),
-    `warmSecondary() skips podium vis pipeline when podium:false`,
+    `warmSecondarySteps() skips podium vis pipeline when podium:false`,
   )
   check(
     !asyncCompute.some((p) => p.label.toLowerCase().includes('night')),
-    `warmSecondary() skips night reflection/env-probe pipelines in daylight`,
+    `warmSecondarySteps() skips night reflection/env-probe pipelines in daylight`,
   )
 
   // Transitioning to night triggers async night reflection / env-probe pipelines.
@@ -504,16 +509,25 @@ console.log('\n4. march.ts Phase 2B deferred Frame-1 pipelines and USE_GTAO=1 gu
   await new Promise((r) => setTimeout(r, 20))
   check(
     asyncCompute.some((p) => p.label.toLowerCase().includes('night')),
-    `m.light(night) after warmSecondary() warms night reflection/env-probe pipelines asynchronously`,
+    `m.light(night) after warmSecondarySteps() warms night reflection/env-probe pipelines asynchronously`,
   )
 
-  // Live fastShade tier switch reuses the compatible pipeline while warming asynchronously with 0 sync compiles.
+  // Live fastShade tier switch AND lighting permutation switches (night/GI/ReSTIR/cluster) reuse lastDrawnShade with 0 sync compiles.
   const syncBeforeTier = syncPipes.length
   m2.fastShade = true
   m2.draw(dev2.createCommandEncoder(), tgt2, view2, S2 | M2, 0)
   check(syncPipes.length === syncBeforeTier, `live fastShade switch during draw() performs zero sync compiles (sync=${syncPipes.length - syncBeforeTier})`)
   await m2.whenWarm()
   check(syncPipes.length === syncBeforeTier, `whenWarm() drains async tier switch with zero sync compiles (sync=${syncPipes.length - syncBeforeTier})`)
+
+  // Switch back to full shade at night (changes both night + fastShade permutation): must reuse lastDrawnShade and warm async with 0 sync compiles.
+  const syncBeforeNight = syncPipes.length
+  m2.fastShade = false
+  m2.light([0, -1, 0], 0, 1)
+  m2.draw(dev2.createCommandEncoder(), tgt2, view2, S2 | M2, 0)
+  check(syncPipes.length === syncBeforeNight, `night/full-shade permutation switch during draw() performs zero sync compiles (sync=${syncPipes.length - syncBeforeNight})`)
+  await m2.whenWarm()
+  check(syncPipes.length === syncBeforeNight, `whenWarm() drains async night shade compile with zero sync compiles (sync=${syncPipes.length - syncBeforeNight})`)
 }
 
 console.log(failures.length ? `\n${failures.length} failed` : '\nall passed')

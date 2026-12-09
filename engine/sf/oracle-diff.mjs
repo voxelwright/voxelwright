@@ -14,7 +14,7 @@
 //   - `compareWithBaseline`: new / fixed / worse / improved / unchanged against an earlier defects.json.
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { HERO_PART_ID, HERO_SUBROLES } from '../page/hero-limits.mjs'
 
 /** The hero layers, in `OEM_LAYER_MATERIAL_ID` order (engine/page/hero-mesh.ts); 7 is a cut core, 255 nothing. */
@@ -133,6 +133,262 @@ export async function buildOraclePack({ glbPath, outDir, id = 'suv', pose }) {
   writeFileSync(tmp, writeContainer(PACK_MAGIC, header, { vertex, index: glb.indices, png }))
   renameSync(tmp, path)
   return { path, file, cached: false, header }
+}
+
+/** The reduced game-weight copies of a source (#947), by level name: `<source dir>/../gameweight/body-<level>-2k.glb`. */
+export const SOURCE_LEVELS = Object.freeze(['300k', '150k', '60k'])
+export const sourceLevelPath = (sourceGlb, level) => join(dirname(dirname(sourceGlb)), 'gameweight', `body-${level}-2k.glb`)
+
+/** A GLB's JSON, binary chunk and first primitive's attributes (POSITION, NORMAL, TEXCOORD_0, indices widened to u32). */
+export function readSimpleGlb(glbBytes) {
+  const b = Buffer.from(glbBytes)
+  if (b.readUInt32LE(0) !== 0x46546c67) throw new Error('not a GLB')
+  let off = 12, json = null, bin = null
+  while (off + 8 <= b.length) {
+    const len = b.readUInt32LE(off), type = b.readUInt32LE(off + 4)
+    if (type === 0x4e4f534a) json = JSON.parse(b.toString('utf8', off + 8, off + 8 + len))
+    else if (type === 0x004e4942) bin = b.subarray(off + 8, off + 8 + len)
+    off += 8 + len
+  }
+  if (!json || !bin) throw new Error('GLB has no JSON or binary chunk')
+  if ((json.meshes?.length ?? 0) !== 1 || json.meshes[0].primitives.length !== 1) throw new Error('expected one mesh with one primitive')
+  if ((json.nodes ?? []).some((nd) => nd.matrix || nd.translation || nd.rotation || nd.scale)) throw new Error('expected no node transforms')
+  const prim = json.meshes[0].primitives[0]
+  const read = (index, Ctor, comps) => {
+    const acc = json.accessors[index], view = json.bufferViews[acc.bufferView]
+    const start = (view.byteOffset ?? 0) + (acc.byteOffset ?? 0)
+    if (view.byteStride && view.byteStride !== comps * Ctor.BYTES_PER_ELEMENT) throw new Error('interleaved GLB attributes are not supported')
+    return new Ctor(Uint8Array.from(bin.subarray(start, start + acc.count * comps * Ctor.BYTES_PER_ELEMENT)).buffer)
+  }
+  for (const a of ['POSITION', 'NORMAL', 'TEXCOORD_0']) if (prim.attributes[a] === undefined) throw new Error(`GLB has no ${a}`)
+  const idxAcc = json.accessors[prim.indices]
+  const IndexCtor = idxAcc.componentType === 5125 ? Uint32Array : idxAcc.componentType === 5123 ? Uint16Array : null
+  if (!IndexCtor) throw new Error(`unsupported index type ${idxAcc.componentType}`)
+  const image = (info) => {
+    const img = info ? json.images?.[json.textures?.[info.index]?.source] : null
+    if (!img || img.bufferView === undefined || img.mimeType !== 'image/png') return null
+    const view = json.bufferViews[img.bufferView]
+    return Uint8Array.from(bin.subarray(view.byteOffset ?? 0, (view.byteOffset ?? 0) + view.byteLength))
+  }
+  const mat = json.materials?.[prim.material ?? 0]
+  return {
+    positions: read(prim.attributes.POSITION, Float32Array, 3),
+    normals: read(prim.attributes.NORMAL, Float32Array, 3),
+    uvs: read(prim.attributes.TEXCOORD_0, Float32Array, 2),
+    indices: Uint32Array.from(read(prim.indices, IndexCtor, 1)),
+    basePng: image(mat?.pbrMetallicRoughness?.baseColorTexture),
+    normalPng: image(mat?.normalTexture),
+  }
+}
+
+/** Least-squares affine `posed = M p + t` (row-major 3x4) from a subsample of matching raw and posed vertices. */
+export function fitAffine(raw, posed, step = 37) {
+  const ata = new Float64Array(16), aty = new Float64Array(12)
+  const n = raw.length / 3
+  for (let i = 0; i < n; i += step) {
+    const x = [raw[i * 3], raw[i * 3 + 1], raw[i * 3 + 2], 1]
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) ata[r * 4 + c] += x[r] * x[c]
+      for (let k = 0; k < 3; k++) aty[r * 3 + k] += x[r] * posed[i * 3 + k]
+    }
+  }
+  // Solve the 4x4 normal equations for each output axis (Gauss-Jordan with partial pivoting).
+  const m = Array.from({ length: 4 }, (_, r) => [...ata.subarray(r * 4, r * 4 + 4), aty[r * 3], aty[r * 3 + 1], aty[r * 3 + 2]])
+  for (let c = 0; c < 4; c++) {
+    let p = c
+    for (let r = c + 1; r < 4; r++) if (Math.abs(m[r][c]) > Math.abs(m[p][c])) p = r;
+    [m[c], m[p]] = [m[p], m[c]]
+    for (let r = 0; r < 4; r++) if (r !== c) { const f = m[r][c] / m[c][c]; for (let k = c; k < 7; k++) m[r][k] -= f * m[c][k] }
+  }
+  const beta = (r, k) => m[r][4 + k] / m[r][r]
+  const A = new Float64Array(12)
+  for (let k = 0; k < 3; k++) { A[k * 4] = beta(0, k); A[k * 4 + 1] = beta(1, k); A[k * 4 + 2] = beta(2, k); A[k * 4 + 3] = beta(3, k) }
+  let sq = 0, count = 0, max = 0
+  for (let i = 0; i < n; i += step) {
+    for (let k = 0; k < 3; k++) {
+      const y = A[k * 4] * raw[i * 3] + A[k * 4 + 1] * raw[i * 3 + 1] + A[k * 4 + 2] * raw[i * 3 + 2] + A[k * 4 + 3]
+      const d = Math.abs(y - posed[i * 3 + k]); sq += d * d; max = Math.max(max, d)
+    }
+    count++
+  }
+  return { A, rms: Math.sqrt(sq / Math.max(1, count * 3)), max }
+}
+
+/** The inverse-transpose of a 3x4 affine's linear part (row-major 3x3): how normals and tangent-frame axes carry. */
+function inverseTranspose3(A) {
+  const [a, b, c, d, e, f, g, h, i] = [A[0], A[1], A[2], A[4], A[5], A[6], A[8], A[9], A[10]]
+  const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+  // cofactor matrix / det = inverse-transpose
+  return { det, m: [(e * i - f * h) / det, -(d * i - f * g) / det, (d * h - e * g) / det,
+    -(b * i - c * h) / det, (a * i - c * g) / det, -(a * h - b * g) / det,
+    (b * f - c * e) / det, -(a * f - c * d) / det, (a * e - b * d) / det] }
+}
+
+/**
+ * Per-vertex tangent frames in the mesh's own space, for a glTF tangent-space (+Y up) normal map: T along +u,
+ * B toward image-up (decreasing glTF v), both Gram-Schmidt'd against the vertex normal (MikkTSpace-like, not exact).
+ */
+export function vertexTangentFrames(positions, normals, uvs, indices) {
+  const n = positions.length / 3
+  const tan = new Float64Array(n * 3), bit = new Float64Array(n * 3)
+  for (let f = 0; f < indices.length; f += 3) {
+    const i0 = indices[f], i1 = indices[f + 1], i2 = indices[f + 2]
+    const e1 = [0, 1, 2].map((k) => positions[i1 * 3 + k] - positions[i0 * 3 + k])
+    const e2 = [0, 1, 2].map((k) => positions[i2 * 3 + k] - positions[i0 * 3 + k])
+    const du1 = uvs[i1 * 2] - uvs[i0 * 2], dv1 = uvs[i1 * 2 + 1] - uvs[i0 * 2 + 1]
+    const du2 = uvs[i2 * 2] - uvs[i0 * 2], dv2 = uvs[i2 * 2 + 1] - uvs[i0 * 2 + 1]
+    const det = du1 * dv2 - du2 * dv1
+    if (Math.abs(det) < 1e-14) continue
+    // Area-weighted (no division by det's magnitude beyond its sign): dP/du and dP/dv scaled by |det|.
+    const s = Math.sign(det)
+    for (let k = 0; k < 3; k++) {
+      const t = (e1[k] * dv2 - e2[k] * dv1) * s, b = (e2[k] * du1 - e1[k] * du2) * s
+      for (const v of [i0, i1, i2]) { tan[v * 3 + k] += t; bit[v * 3 + k] += b }
+    }
+  }
+  const out = new Float32Array(n * 9) // T, B (image-up), N; unit length
+  for (let v = 0; v < n; v++) {
+    const N = [normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]]
+    const nl = Math.hypot(...N) || 1; for (let k = 0; k < 3; k++) N[k] /= nl
+    let T = [tan[v * 3], tan[v * 3 + 1], tan[v * 3 + 2]]
+    const tn = T[0] * N[0] + T[1] * N[1] + T[2] * N[2]
+    T = T.map((x, k) => x - N[k] * tn)
+    let tl = Math.hypot(...T)
+    if (tl < 1e-12) { T = Math.abs(N[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]; const d = T[0] * N[0] + T[1] * N[1] + T[2] * N[2]; T = T.map((x, k) => x - N[k] * d); tl = Math.hypot(...T) }
+    T = T.map((x) => x / tl)
+    // dP/dv in glTF UVs points image-down; the sign of B against cross(N, T) gives the handedness.
+    const Bv = [-bit[v * 3], -bit[v * 3 + 1], -bit[v * 3 + 2]]
+    const C = [N[1] * T[2] - N[2] * T[1], N[2] * T[0] - N[0] * T[2], N[0] * T[1] - N[1] * T[0]]
+    const w = C[0] * Bv[0] + C[1] * Bv[1] + C[2] * Bv[2] < 0 ? -1 : 1
+    out.set([...T, C[0] * w, C[1] * w, C[2] * w, ...N], v * 9)
+  }
+  return out
+}
+
+/**
+ * A reduced game-weight copy of a source (#947) as an ORC1 pack in the source's posed frame: positions carried by the
+ * affine fitted from the source's raw vertices to the bake's `posedVerts`; normals and the tangent frame (`frame`
+ * section: T, B, N per vertex, 9 floats) by that affine's inverse-transpose; base colour (`png`) and the tangent-space
+ * normal map (`normalPng`, linear, glTF +Y up). No wheel flags: the copies are body only.
+ */
+export async function buildLevelPack({ glbPath, sourceGlbPath, outDir, id, pose, level }) {
+  const glbBytes = readFileSync(glbPath)
+  const glbSha = createHash('sha256').update(glbBytes).digest('hex')
+  const srcBytes = readFileSync(sourceGlbPath)
+  const srcSha = createHash('sha256').update(srcBytes).digest('hex')
+  const key = createHash('sha256').update(JSON.stringify({ v: 1, pose, srcSha })).digest('hex').slice(0, 12)
+  const file = `oracle-level-${level}-${glbSha.slice(0, 16)}-${key}.bin`
+  const path = join(outDir, file)
+  if (existsSync(path)) return { path, file, cached: true }
+  const { bakeGlbGeometryStage } = await import('./bake-mesh.mjs')
+  const stage = bakeGlbGeometryStage({ glbPath: sourceGlbPath, ...pose, needViews: false, heroOnly: true, id, hero: true, cache: true })
+  const srcGlb = stage.hero?.glb, posedVerts = stage.baked?.posedVerts
+  if (!srcGlb?.verts || !posedVerts) throw new Error(`${sourceGlbPath} did not give a hero pose (no reviewed recipe for "${id}"?)`)
+  const fit = fitAffine(srcGlb.verts, posedVerts)
+  const { m: it, det } = inverseTranspose3(fit.A)
+  const low = readSimpleGlb(glbBytes)
+  if (!low.basePng) throw new Error(`${glbPath} has no PNG base-colour texture`)
+  if (!low.normalPng) throw new Error(`${glbPath} has no PNG normal map`)
+  const n = low.positions.length / 3
+  const frames = vertexTangentFrames(low.positions, low.normals, low.uvs, low.indices)
+  const A = fit.A
+  const vertex = new Float32Array(n * PACK_VERTEX_FLOATS)
+  const frame = new Float32Array(n * 9)
+  const carry = (x, y, z) => [it[0] * x + it[1] * y + it[2] * z, it[3] * x + it[4] * y + it[5] * z, it[6] * x + it[7] * y + it[8] * z]
+  for (let i = 0; i < n; i++) {
+    const [x, y, z] = [low.positions[i * 3], low.positions[i * 3 + 1], low.positions[i * 3 + 2]]
+    const P = [0, 1, 2].map((k) => A[k * 4] * x + A[k * 4 + 1] * y + A[k * 4 + 2] * z + A[k * 4 + 3])
+    const f = frames.subarray(i * 9, i * 9 + 9)
+    const T = carry(f[0], f[1], f[2]), B = carry(f[3], f[4], f[5]), N = carry(f[6], f[7], f[8])
+    const nl = Math.hypot(...N) || 1
+    vertex.set([P[0], P[1], P[2], N[0] / nl, N[1] / nl, N[2] / nl, low.uvs[i * 2], low.uvs[i * 2 + 1], 0], i * PACK_VERTEX_FLOATS)
+    // Unnormalised on purpose: the page sums x T + y B + z N, then normalises, which is the carried perturbed normal.
+    frame.set([...T, ...B, ...N], i * 9)
+  }
+  const header = {
+    version: 1, level, glbSha256: glbSha, sourceSha256: srcSha, pose, size: stage.baked.size, vertexCount: n, indexCount: low.indices.length,
+    wheelTriangles: 0, fit: { rms: fit.rms, max: fit.max, det }, frameFloats: 9,
+  }
+  mkdirSync(outDir, { recursive: true })
+  const tmp = `${path}.${process.pid}.part`
+  writeFileSync(tmp, writeContainer(PACK_MAGIC, header, { vertex, index: low.indices, png: low.basePng, frame, normalPng: low.normalPng }))
+  renameSync(tmp, path)
+  return { path, file, cached: false, header }
+}
+
+/** Fine cells a coarse cell (the car's frame, `motor.feet`, `heroWheels`, is coarse; a pack is fine). */
+const FINE_PER_COARSE = 4
+
+/**
+ * The drawn wheels' rest centres in a pack's fine-cell frame (#947): along from the car's `motor.feet`, up and across
+ * from its `heroWheels` profile, as page/wheels.ts places them before suspension and dents. Front left/right, then rear.
+ */
+export function packWheels(car) {
+  const feet = car?.motor?.feet ?? [], prof = car?.heroWheels ?? []
+  if (feet.length !== prof.length || feet.length === 0) throw new Error(`the car lists ${feet.length} feet and ${prof.length} wheel profiles`)
+  return feet.map((foot, i) => ({
+    centre: [foot.at[0], prof[i].restHubY, prof[i].centerLat].map((c) => c * FINE_PER_COARSE),
+    radius: prof[i].radius * FINE_PER_COARSE, width: prof[i].width * FINE_PER_COARSE,
+  }))
+}
+
+/**
+ * How each wheel sits in its arch opening of a body-only pack (#947), from the pack's vertices: in the side view of the
+ * wheel's own slab (its width plus `slab` fine cells either side), the nearest body vertex in each `binDeg` sector above
+ * the hub (from `fromDeg` to `180 - fromDeg`) is the arch's rim. A circle fitted to the rim is the opening. Reports, in
+ * cm: the hub's offset from the opening's centre (`dx` forward, `dy` up), the tightest gap between tyre and rim
+ * (`clearance`, negative where the body cuts the tyre) and the tyre's bottom against the floor the pack stands on
+ * (y 0, `bottom`).
+ */
+export function wheelArchFit(vertex, wheels, { slab = 6, binDeg = 5, fromDeg = 20, cmPerCell = 2.5 } = {}) {
+  const bins = Math.round((180 - 2 * fromDeg) / binDeg)
+  return wheels.map(({ centre: [X, Y, Z], radius, width }) => {
+    const best = new Float64Array(bins).fill(Infinity), bx = new Float64Array(bins), by = new Float64Array(bins)
+    const half = width / 2 + slab
+    for (let i = 0; i < vertex.length; i += PACK_VERTEX_FLOATS) {
+      if (Math.abs(vertex[i + 2] - Z) > half) continue
+      const dx = vertex[i] - X, dy = vertex[i + 1] - Y
+      if (dy <= 0) continue
+      const deg = (Math.atan2(dy, dx) * 180) / Math.PI - fromDeg
+      if (deg < 0 || deg >= 180 - 2 * fromDeg) continue
+      const b = Math.floor(deg / binDeg), d = Math.hypot(dx, dy)
+      if (d < best[b]) { best[b] = d; bx[b] = dx; by[b] = dy }
+    }
+    // Kasa circle fit: x² + y² + D x + E y + F = 0 by least squares over the rim points.
+    const m = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], r = [0, 0, 0]
+    let n = 0
+    for (let b = 0; b < bins; b++) {
+      if (!Number.isFinite(best[b])) continue
+      const row = [bx[b], by[b], 1], z = -(bx[b] * bx[b] + by[b] * by[b])
+      for (let a = 0; a < 3; a++) { r[a] += row[a] * z; for (let c = 0; c < 3; c++) m[a][c] += row[a] * row[c] }
+      n++
+    }
+    if (n < bins / 2) return { rimPoints: n, found: false }
+    const [D, E, F] = solve3(m, r)
+    const cx = -D / 2, cy = -E / 2, archRadius = Math.sqrt(Math.max(0, cx * cx + cy * cy - F))
+    const nearest = Math.min(...best.filter(Number.isFinite))
+    const cm = (v) => +(v * cmPerCell).toFixed(1)
+    return {
+      found: true, rimPoints: n,
+      dx: cm(-cx), dy: cm(-cy), archRadius: cm(archRadius), radius: cm(radius),
+      clearance: cm(nearest - radius), bottom: cm(Y - radius),
+    }
+  })
+}
+
+function solve3(m, r) {
+  const a = m.map((row, i) => [...row, r[i]])
+  for (let c = 0; c < 3; c++) {
+    let p = c
+    for (let k = c + 1; k < 3; k++) if (Math.abs(a[k][c]) > Math.abs(a[p][c])) p = k
+    ;[a[c], a[p]] = [a[p], a[c]]
+    for (let k = 0; k < 3; k++) {
+      if (k === c) continue
+      const f = a[k][c] / a[c][c]
+      for (let j = c; j < 4; j++) a[k][j] -= f * a[c][j]
+    }
+  }
+  return [a[0][3] / a[0][0], a[1][3] / a[1][1], a[2][3] / a[2][2]]
 }
 
 export function decodePack(buf) {
@@ -421,7 +677,13 @@ export function alignmentStats(f) {
 export function albedoChannel(capture, f) {
   const lb = lumaPlane(capture.bakedAlbedo, f.N), lr = lumaPlane(capture.rawAlbedo, f.N)
   const levelsB = paintTrimLevels(lb, f.paintTrim), levelsR = paintTrimLevels(lr, f.paintTrim)
-  const tb = normalizePaintTrim(lb, levelsB), tr = normalizePaintTrim(lr, levelsR)
+  // When a frame has only bright paint in f.paintTrim (e.g. all exterior trim is GRILLE_INTAKE),
+  // keep the floor at 0 so normal shaded paint is not stretched into false errors while dark leaks still hit >= 0.3.
+  const floorSpan = (lv) => (lv.lo > 0.5 && lv.hi - lv.lo < 0.3
+    ? { ...lv, lo: 0 }
+    : lv)
+  const tb = normalizePaintTrim(lb, floorSpan(levelsB))
+  const tr = normalizePaintTrim(lr, floorSpan(levelsR))
   const err = tolerantDifference(tb, tr, f.paintTrim, f.W, f.H, f.tol, (a, p, b, q) => Math.abs(a[p] - b[q]))
   for (let p = 0; p < f.N; p++) err[p] = err[p] >= f.o.albedoThreshold && (!f.nearUpgrade[p] || tb[p] > tr[p]) ? err[p] : 0
   return { err, levels: { baked: levelsB, raw: levelsR }, tb, tr }

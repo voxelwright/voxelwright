@@ -1,0 +1,285 @@
+// The far model's draws, kept from frame to frame (page/far.ts `FarDraws`, #974). On a ROG Ally the loop that chose
+// them cost about 1.1 ms of the page's thread a frame, testing every held section and run whether or not the eye moved.
+// This holds the kept list to what that loop drew: over a fixed listing and a path of eyes (standing, turning, moving
+// across a detail level's edge, a face's plane, the reach and the view's edge, with neon lights, and bands arriving and
+// being let go), the calls issued are the old loop's, at every step, with adjacent runs of a section as one draw; and a
+// standing eye issues its draws without testing a section. Nothing here is timed; `--bench` prints ms a frame.
+//
+//   node test/far-draws.mjs            the check
+//   node test/far-draws.mjs --bench    the old loop and the kept list, ms a frame, standing and moving
+import { FarDraws } from '../page/far.ts'
+
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+
+// ── A fixed listing: a grid of tiles, each with two bands and a landing cut on some, of sections with runs ──
+let seed = 974
+const rand = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff }
+const SIZE = 2000, GRID = 14, C = 2, LODS = [1.2, 0.6, 0.3]
+const buffer = (label) => ({ label })
+const band = (t, k, n) => {
+  const sections = []
+  let face = 0
+  for (let i = 0; i < n; i++) {
+    const x = t.x * SIZE + rand() * (SIZE - 300), z = t.z * SIZE + rand() * (SIZE - 300), w = 40 + rand() * 250, d = 40 + rand() * 250, y = rand() * 40, h = 30 + rand() * 900
+    const a = rand() * Math.PI * 2
+    const runs = []
+    for (let way = 0; way < 6; way++) {
+      const count = 1 + Math.floor(rand() * 400)
+      runs.push({ way, start: face, count, lods: LODS.map((_, li) => Math.floor(count / (2 << li))) })
+      face += count
+    }
+    sections.push({ s: { layer: rand() < 0.05 ? 'hero' : 'walls', c0: [Math.cos(a), 0, Math.sin(a)], c2: [-Math.sin(a), 0, Math.cos(a)], runs, lo: [x, y, z], hi: [x + w, y + h, z + d] }, slot: slots++ })
+  }
+  for (const { s } of sections) for (let a = 0; a < 3; a++) { t.lo[a] = Math.min(t.lo[a], s.lo[a]); t.hi[a] = Math.max(t.hi[a], s.hi[a]) }
+  return { buffer: buffer(`${t.key}/${k}`), sections }
+}
+let slots = 0
+const tiles = []
+for (let x = -GRID / 2; x < GRID / 2; x++) for (let z = -GRID / 2; z < GRID / 2; z++) {
+  const t = { key: `${x}_${z}`, x, z, lo: [x * SIZE, 0, z * SIZE], hi: [(x + 1) * SIZE, 1, (z + 1) * SIZE], anyHeld: true, lastSeen: 0, lastD: 0, full: true, listed: [true, true, (x + z) % 5 === 0], held: [null, null, null] }
+  t.held[0] = band(t, 0, 4 + Math.floor(rand() * 6))
+  if (rand() < 0.6) t.held[1] = band(t, 1, 3 + Math.floor(rand() * 5))
+  if (t.listed[C]) t.held[C] = band(t, C, 3)
+  tiles.push(t)
+}
+
+// ── The view: the same planes `setPlanes` makes ──
+const planes = new Float64Array(12)
+const viewOf = (yaw, pitch, tanHalf, aspect) => {
+  const forward = [Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)]
+  const right = [Math.cos(yaw), 0, Math.sin(yaw)]
+  const up = [right[1] * forward[2] - right[2] * forward[1], right[2] * forward[0] - right[0] * forward[2], right[0] * forward[1] - right[1] * forward[0]]
+  const tx = tanHalf * aspect * 1.05, ty = tanHalf * 1.05
+  for (let a = 0; a < 3; a++) {
+    planes[a] = forward[a] * tx - right[a]; planes[3 + a] = forward[a] * tx + right[a]
+    planes[6 + a] = forward[a] * ty - up[a]; planes[9 + a] = forward[a] * ty + up[a]
+  }
+}
+const inView = (ex, ey, ez, lo, hi) => {
+  const l0 = lo[0] - ex, l1 = lo[1] - ey, l2 = lo[2] - ez
+  const h0 = hi[0] - ex, h1 = hi[1] - ey, h2 = hi[2] - ez
+  for (let k = 0; k < 12; k += 3) {
+    const nx = planes[k], ny = planes[k + 1], nz = planes[k + 2]
+    if (nx * (nx > 0 ? h0 : l0) + ny * (ny > 0 ? h1 : l1) + nz * (nz > 0 ? h2 : l2) < 0) return false
+  }
+  return true
+}
+const away = (ex, ey, ez, lo, hi) => {
+  const dx = ex < lo[0] ? lo[0] - ex : ex > hi[0] ? ex - hi[0] : 0
+  const dy = ey < lo[1] ? lo[1] - ey : ey > hi[1] ? ey - hi[1] : 0
+  const dz = ez < lo[2] ? lo[2] - ez : ez > hi[2] ? ez - hi[2] : 0
+  return Math.hypot(dx, dy, dz)
+}
+const facing = (way, s, ex, ey, ez) => {
+  if (way === 1) return ey > s.lo[1]
+  const axis = way < 4 ? s.c0 : s.c2
+  const sign = way & 1 ? 1 : -1
+  const sx = sign * axis[0], sy = sign * axis[1], sz = sign * axis[2]
+  return sx * (ex - (sx > 0 ? s.lo[0] : s.hi[0]))
+    + sy * (ey - (sy > 0 ? s.lo[1] : s.hi[1]))
+    + sz * (ez - (sz > 0 ? s.lo[2] : s.hi[2])) > 0
+}
+
+// ── The loop as `pass` ran it on main before #974, word for word but for the names it reads ──
+let oracleTests = 0
+const levels = new Map()
+const oracle = (out, blockBind, blockStride, v) => {
+  const { ex, ey, ez, cutReach, inv10Focal, exact, furthCells, changed, neonBoxes, neonCount } = v
+  const hitsNeon = (lo, hi) => {
+    for (let i = 0; i < neonCount; i++) {
+      const o = i * 6
+      if (hi[0] >= neonBoxes[o] && lo[0] <= neonBoxes[o + 3] && hi[1] >= neonBoxes[o + 1] && lo[1] <= neonBoxes[o + 4] && hi[2] >= neonBoxes[o + 2] && lo[2] <= neonBoxes[o + 5]) return true
+    }
+    return false
+  }
+  const neon = []
+  let faces = 0, sections = 0, drawn = 0
+  for (let ti = 0; ti < tiles.length; ti++) {
+    const t = tiles[ti]
+    if (!t.anyHeld || t.lastSeen <= 0 || t.lastD > furthCells || changed.has(t.key)) continue
+    const fdx = Math.max(Math.abs(t.lo[0] - ex), Math.abs(t.hi[0] - ex))
+    const fdy = Math.max(Math.abs(t.lo[1] - ey), Math.abs(t.hi[1] - ey))
+    const fdz = Math.max(Math.abs(t.lo[2] - ez), Math.abs(t.hi[2] - ez))
+    if (Math.hypot(fdx, fdy, fdz) < cutReach) continue
+    const cut = t.held[C]
+    if (exact && !t.listed[C]) continue
+    drawn++
+    const tileNeon = neonCount > 0 && hitsNeon(t.lo, t.hi)
+    const useCut = (!t.full || exact) && cut && cut !== 'coming'
+    const kFrom = useCut ? C : 0
+    const kTo = useCut ? C + 1 : C
+    for (let bk = kFrom; bk < kTo; bk++) {
+      const h = t.held[bk]
+      if (!h || h === 'coming') continue
+      let vbufBound = false
+      const secs = h.sections
+      for (let si = 0; si < secs.length; si++) {
+        const { s, slot } = secs[si]
+        oracleTests++
+        const sfx = Math.max(Math.abs(s.lo[0] - ex), Math.abs(s.hi[0] - ex))
+        const sfy = Math.max(Math.abs(s.lo[1] - ey), Math.abs(s.hi[1] - ey))
+        const sfz = Math.max(Math.abs(s.lo[2] - ez), Math.abs(s.hi[2] - ez))
+        if (Math.hypot(sfx, sfy, sfz) < cutReach) continue
+        if (!inView(ex, ey, ez, s.lo, s.hi)) continue
+        const ds = away(ex, ey, ez, s.lo, s.hi)
+        const least = ds * inv10Focal
+        let k = -1
+        if (s.layer !== 'hero') {
+          for (let li = 0; li < LODS.length; li++) if (LODS[li] <= least) { k = li; break }
+        }
+        levels.set(k, (levels.get(k) ?? 0) + 1)
+        const secNeon = tileNeon && hitsNeon(s.lo, s.hi)
+        let bound = false
+        const runs = s.runs
+        for (let ri = 0; ri < runs.length; ri++) {
+          const run = runs[ri]
+          if (!facing(run.way, s, ex, ey, ez)) continue
+          const count = k < 0 ? run.count : run.lods[k]
+          if (!count) continue
+          if (!vbufBound) { out.setVertexBuffer(0, h.buffer); vbufBound = true }
+          if (!bound) { out.setBindGroup(1, blockBind, [slot * blockStride]); bound = true }
+          out.draw(4, count, 0, run.start)
+          if (secNeon) neon.push([h.buffer, slot, run.start, count])
+          faces += count
+        }
+        if (bound) sections++
+      }
+    }
+  }
+  if (neon.length) {
+    out.setPipeline('neon')
+    let lastBuf = null, lastSlot = -1
+    for (const [buf, slot, start, count] of neon) {
+      if (buf !== lastBuf) { out.setVertexBuffer(0, buf); lastBuf = buf }
+      if (slot !== lastSlot) { out.setBindGroup(1, blockBind, [slot * blockStride]); lastSlot = slot }
+      out.draw(4, count, 0, start)
+    }
+  }
+  return { faces, sections, drawn }
+}
+
+/** A pass that writes down its calls; `merged()` joins draws that follow on (same band, section, next faces). */
+const recorder = () => {
+  const calls = []
+  return {
+    calls,
+    setVertexBuffer: (_, b) => calls.push(['vb', b.label]),
+    setBindGroup: (_, g, offsets, start = 0, length = offsets.length) => calls.push(['bg', g, Array.from(offsets).slice(start, start + length).join(',')]),
+    draw: (v, n, fv, fi) => calls.push(['draw', v, n, fv, fi]),
+    setPipeline: (p) => calls.push(['pipe', p]),
+    merged() {
+      const out = []
+      for (const c of calls) {
+        const last = out[out.length - 1]
+        if (c[0] === 'draw' && last?.[0] === 'draw' && last[4] + last[2] === c[4]) { last[2] += c[2]; continue }
+        out.push([...c])
+      }
+      return out.map((c) => c.join(' '))
+    },
+  }
+}
+const nullPass = { setVertexBuffer() {}, setBindGroup() {}, draw() {}, setPipeline() {} }
+
+// ── A frame: the planner's part (what `pass` sets on the tiles before the loop), then the loop ──
+const neonBoxes = new Float64Array(12)
+const view = { ex: 0, ey: 0, ez: 0, planes, cutReach: 0, inv10Focal: 0, exact: false, furthCells: 160_000, changed: new Set(), neonBoxes, neonCount: 0 }
+const setFrame = (e) => {
+  viewOf(e.yaw, e.pitch ?? -0.05, e.tanHalf ?? 0.45, 16 / 9)
+  Object.assign(view, { ex: e.x, ey: e.y, ez: e.z, cutReach: e.reach ?? 3000, inv10Focal: 0.75 / (10 * (e.tall ?? 720) / (2 * (e.tanHalf ?? 0.45))), exact: !!e.exact, neonCount: e.neon ? 2 : 0 })
+  if (e.neon) neonBoxes.set([e.x - 4000, 0, e.z - 9000, e.x + 2000, 600, e.z - 2000, e.x + 3000, 0, e.z + 1000, e.x + 6000, 900, e.z + 5000])
+  for (const t of tiles) {
+    const d = away(e.x, e.y, e.z, t.lo, t.hi)
+    t.lastSeen = d < view.furthCells && inView(e.x, e.y, e.z, t.lo, t.hi) ? 1 : 0
+    t.lastD = d
+  }
+}
+
+const draws = new FarDraws(LODS, C)
+const BIND = 'blocks', STRIDE = 256
+const compare = (e, what) => {
+  setFrame(e)
+  const a = recorder(), b = recorder()
+  const want = oracle(a, BIND, STRIDE, view)
+  draws.issue(b, BIND, STRIDE, tiles, view)
+  if (draws.neonDraws) { b.setPipeline('neon'); draws.issueNeon(b, BIND, STRIDE) }
+  const am = a.merged(), bm = b.calls.map((c) => c.join(' '))
+  let same = am.length === bm.length && am.every((c, i) => c === bm[i])
+  same &&= want.faces === draws.faces && want.sections === draws.sections && want.drawn === draws.drawn
+  if (!same) {
+    const at = am.findIndex((c, i) => c !== bm[i])
+    console.log(`    ${what}: old ${want.faces} faces ${want.sections} sections ${want.drawn} tiles, kept ${draws.faces}/${draws.sections}/${draws.drawn}; first difference at call ${at}: ${am[at]} | ${bm[at]}`)
+  }
+  return { same, oldDraws: a.calls.filter((c) => c[0] === 'draw').length, draws: b.calls.filter((c) => c[0] === 'draw').length, faces: want.faces }
+}
+
+if (process.argv.includes('--bench')) {
+  const bench = (name, path, run) => {
+    for (let i = 0; i < 200; i++) { setFrame(path(i)); run() }
+    const frames = 2000
+    let ms = 0
+    for (let i = 0; i < frames; i++) { setFrame(path(i)); const t0 = performance.now(); run(); ms += performance.now() - t0 }
+    console.log(`  ${name.padEnd(28)} ${(ms / frames).toFixed(4)} ms a frame`)
+  }
+  const standing = () => ({ x: 300, y: 30, z: 6000, yaw: 0 })
+  const chase = (i) => ({ x: 300 + Math.sin(i * 0.01) * 900, y: 30, z: 6000 - (i % 1200) * 5, yaw: Math.sin(i * 0.013) * 0.6 })
+  setFrame(standing(0))
+  const r = recorder(); oracle(r, BIND, STRIDE, view)
+  console.log(`  listing: ${tiles.length} tiles, ${slots} sections; standing: ${r.calls.filter((c) => c[0] === 'draw').length} draws`)
+  bench('old loop, standing', standing, () => oracle(nullPass, BIND, STRIDE, view))
+  bench('kept list, standing', standing, () => draws.issue(nullPass, BIND, STRIDE, tiles, view))
+  bench('old loop, moving (chase)', chase, () => oracle(nullPass, BIND, STRIDE, view))
+  bench('kept list, moving (chase)', chase, () => draws.issue(nullPass, BIND, STRIDE, tiles, view))
+  process.exit(0)
+}
+
+// ── The path ──
+console.log('far-draws: the kept list against the loop it replaces')
+const path = []
+const start = { x: 300, y: 30, z: 6000, yaw: 0 }
+for (let i = 0; i < 3; i++) path.push({ ...start, what: 'standing' })
+for (let i = 1; i <= 12; i++) path.push({ ...start, yaw: i * 0.07, what: 'turning on the spot (frustum edge)' })
+for (let i = 1; i <= 40; i++) path.push({ ...start, z: start.z - i * 37, yaw: 0.84 - i * 0.02, what: 'driving and turning (reach, detail, faces)' })
+for (let i = 1; i <= 10; i++) path.push({ ...start, z: start.z - 1480, y: 30 + i * 60, what: 'rising through roofs (facing up)' })
+for (let i = 1; i <= 8; i++) path.push({ ...start, z: start.z - 1480 - i * 50, neon: true, what: 'neon lights' })
+for (let i = 1; i <= 4; i++) path.push({ ...start, tall: 720 + i * 90, what: 'picture size (detail levels)' })
+for (let i = 1; i <= 4; i++) path.push({ ...start, exact: true, reach: 1000, what: 'at the landing (cut, reach)' })
+let mismatches = 0, steps = 0, oldDraws = 0, newDraws = 0, faces = 0
+for (const e of path) {
+  const r = compare(e, e.what)
+  steps++; if (!r.same) mismatches++
+  oldDraws += r.oldDraws; newDraws += r.draws; faces += r.faces
+}
+check(mismatches === 0, `the kept list issues the old loop's calls at all ${steps} steps (standing, turning, driving across the reach, detail levels and faces' planes, neon, picture size, the landing): ${mismatches} differ`)
+check([-1, 0, 1, 2].every((k) => levels.get(k) > 0), `the path draws sections at every detail level (full: ${levels.get(-1)}, then ${[0, 1, 2].map((k) => levels.get(k) ?? 0).join(', ')})`)
+check(faces > 0 && newDraws < oldDraws, `adjacent runs of a section are one draw: ${newDraws} draws for the old ${oldDraws}, the same ${faces} faces`)
+
+// A standing eye: the list is issued again, no section tested.
+setFrame(start)
+draws.issue(nullPass, BIND, STRIDE, tiles, view)
+const rebuilt = draws.rebuilds, tested = draws.sectionTests
+let same = true
+for (let i = 0; i < 30; i++) { const r = compare(start, 'standing'); same &&= r.same }
+check(draws.rebuilds === rebuilt && draws.sectionTests === tested && same, `a standing eye over 30 frames: ${draws.rebuilds - rebuilt} rebuilds, ${draws.sectionTests - tested} section tests, the same calls`)
+// (What the old loop did standing: every section tested every frame. If this fails the check above proves nothing.)
+const before = oracleTests
+for (let i = 0; i < 30; i++) oracle(nullPass, BIND, STRIDE, view)
+check(oracleTests - before > 30 * 100, `(the old loop, standing, tested ${oracleTests - before} sections in those 30 frames)`)
+
+// A band let go, one arriving: the list follows at once, and holds no buffer it was given before.
+const t = tiles.find((x) => x.lastSeen > 0 && x.held[1] && !x.listed[C])
+const gone = t.held[1]
+t.held[1] = null
+check(compare(start, 'a band let go').same && !draws.bufs.includes(gone.buffer), 'a band let go: drawn no more the next frame, its buffer not kept')
+t.held[1] = band(t, 1, 5)
+check(compare(start, 'a band arriving').same, 'a band arriving: drawn the next frame')
+t.held[1] = 'coming'
+check(compare(start, 'a band coming').same, "a band coming (not yet held): not drawn")
+const before2 = draws.rebuilds
+view.changed.add(t.key)
+check(compare(start, 'a tile changed').same && draws.rebuilds > before2, 'a tile the world was changed in: left to the cells the next frame')
+view.changed.clear()
+check(compare(start, 'after').same, 'and drawn again once forgotten')
+
+console.log(failures.length ? `far-draws: ${failures.length} failed` : 'far-draws: ok')
+process.exit(failures.length ? 1 : 0)

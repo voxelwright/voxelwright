@@ -24,6 +24,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { posix, join, resolve } from 'node:path'
 import { arg, chrome, serve } from './kit.mjs'
@@ -101,11 +102,22 @@ mkdirSync(workDir, { recursive: true })
   check(built.text.includes('t3-context://v1/game-frame/') && built.text.includes('t3-context://v1/game-pick/'), 'buildGameMessageContext embeds t3-context://v1 links')
   check(built.context?.records?.[2]?.payload?.truncated === true, 'buildGameMessageContext truncates payloads >62 KB')
 
-  // Public static bundle isolation check (`sf/build.mjs` regex MUST match zero studio modules!)
-  const mainSrc = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
+  // Public static bundle isolation check (`sf/build.mjs` regex MUST match zero studio modules after stripTypeScriptTypes!)
   const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
-  const studioMatches = [...mainSrc.matchAll(NAMED)].filter((m) => m[3].includes('studio'))
-  check(studioMatches.length === 0, 'sf/build.mjs NAMED import walker reaches 0 Studio files from page/main.ts')
+  const mainFiles = [
+    new URL('../page/main.ts', import.meta.url),
+    ...readdirSync(new URL('../page/main/', import.meta.url))
+      .filter((f) => f.endsWith('.ts'))
+      .sort()
+      .map((f) => new URL(`../page/main/${f}`, import.meta.url)),
+  ]
+  const studioMatches = mainFiles.flatMap((url) => {
+    const stripped = stripTypeScriptTypes(readFileSync(url, 'utf8'))
+    return [...stripped.matchAll(NAMED)]
+      .filter((m) => m[3].includes('studio'))
+      .map((m) => `${url.pathname.split('/page/')[1]} -> ${m[3]}.${m[4]}`)
+  })
+  check(studioMatches.length === 0, `sf/build.mjs NAMED import walker reaches 0 Studio files from page/main.ts and page/main/*.ts${studioMatches.length ? ` (${studioMatches.join('; ')})` : ''}`)
 
 
   // ── Release QA units (#255) ──

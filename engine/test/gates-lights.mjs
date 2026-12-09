@@ -217,6 +217,8 @@ await test('lamp geometry helpers', () => {
   const b = roadBands(img, e)
   assert.ok(b.road[1] > e.yB && b.road[3] <= H)
   assert.equal(lampExtent(frame((set) => disc(set, 640, 300, 8, WHITE)), (d, i) => d[i] > 200), null)
+  const bar = lampExtent(frame((set) => rect(set, 520, 300, 760, 312, WHITE)), (d, i) => d[i] > 200)
+  assert.ok(bar && bar.span >= 230, `wide single light bar counts as lit extent (${bar?.span})`)
 })
 
 await test('the capture spec asks for the four night shots (and the strobe pair for the patrol) and the two day shots, in a livery for the patrol', () => {

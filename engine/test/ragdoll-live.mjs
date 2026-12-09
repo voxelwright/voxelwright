@@ -14,7 +14,7 @@ Object.assign(globalThis, {
 const noop = () => ({})
 const renderer = await wheels({
   createShaderModule: () => ({ getCompilationInfo: () => ({ messages: [] }) }),
-  createBindGroupLayout: noop, createPipelineLayout: noop, createRenderPipelineAsync: noop,
+  createBindGroupLayout: noop, createPipelineLayout: noop, createRenderPipelineAsync: async () => ({}),
   createBuffer: noop, createBindGroup: noop, queue: { writeBuffer: noop },
 }, 'rgba8unorm', {})
 const vehicle = {

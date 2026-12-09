@@ -83,9 +83,9 @@ await ok('restirOff and giOff: the budget says ReSTIR and GI do not run, and mai
   const r = lightBudgetFor({ ...none, restirOff: true }), g = lightBudgetFor({ ...none, giOff: true })
   assert.deepEqual([r.restir, r.gi, g.restir, g.gi], [false, true, true, false])
   const { readFileSync } = await import('node:fs')
-  const main = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
-  assert.match(main, /const giActive = Boolean\([^\n]*giWanted && lit\.gi &&/, 'GI runs only while the budget lets it')
-  assert.match(main, /const restirActive = Boolean\([^\n]*&& lit\.restir &&/, 'ReSTIR runs only while the budget lets it')
+  const frameScene = readFileSync(new URL('../page/main/frame-scene.ts', import.meta.url), 'utf8')
+  assert.match(frameScene, /const giActive = Boolean\([^\n]*giWanted && lit\.gi &&/, 'GI runs only while the budget lets it')
+  assert.match(frameScene, /const restirActive = Boolean\([^\n]*&& lit\.restir &&/, 'ReSTIR runs only while the budget lets it')
 })
 
 // ── Local lights: what the cluster stages, keeps a cluster and gives the fog ──────────────────────────────────────

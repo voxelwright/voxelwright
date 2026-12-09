@@ -125,8 +125,9 @@ pub const MASONRY_POUR_THRESHOLD: usize = 250;
 const CONTACT_TTL: u8 = 15;
 /// The most steps one call takes: when the solver cannot keep up, things move slower, they do not pile up work.
 const STEPS: f32 = 3.0;
-/// With no more bodies awake than `MANY`, a call takes as many steps as a tenth of a second holds.
-const FEW_STEPS: f32 = 12.0;
+/// With no more bodies awake than `MANY`, a call takes at most five steps (~41.7 ms catch-up) so a brief stall
+/// does not cascade into a multi-substep death spiral.
+const FEW_STEPS: f32 = 5.0;
 const MANY: usize = 48;
 /// How still, for how long, before a body is cells again.
 const STILL_SPEED: f32 = 4.0;

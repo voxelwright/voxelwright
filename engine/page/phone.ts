@@ -3,6 +3,7 @@
 // By touch while driving, it docks clear of the driving keys, the car and the road ahead of it
 // (`computeMobileDriveDock`, #255).
 import { MOMENTUM_DECAY, projectMomentum, rubberBand } from '../kit/src/core/motion.js'
+import { actions } from './actions.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import { playDeliverySfx, type DeliverySfx } from './delivery-sound.ts'
@@ -746,10 +747,17 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
   const trigBtn = document.createElement('button')
   trigBtn.type = 'button'
   trigBtn.className = 'vx-button ph-trig'
-  trigBtn.setAttribute('aria-label', 'Open Phone (Up Arrow)')
-  trigBtn.title = 'Open Phone (↑ / P)'
   trigBtn.innerHTML = `${PHONE_ICON_SVG}<span class="ph-trig-lbl">Phone</span><span class="ph-trig-kbd">↑</span><span class="ph-trig-badge" hidden></span>`
+  const trigKbd = trigBtn.querySelector<HTMLElement>('.ph-trig-kbd')!
   const trigBadge = trigBtn.querySelector<HTMLElement>('.ph-trig-badge')!
+  const syncTrigKeys = () => {
+    const g = actions.glyph('phone', 'keyboard')
+    const p = actions.codeOf('portal')
+    trigBtn.setAttribute('aria-label', `Open Phone (${actions.codeOf('phone') === 'ArrowUp' ? 'Up Arrow' : g})`)
+    trigBtn.title = p === 'KeyP' && actions.codeOf('phone') !== p ? `Open Phone (${g} / ${actions.glyph('portal', 'keyboard')})` : `Open Phone (${g})`
+    trigKbd.textContent = g
+  }
+  syncTrigKeys()
   trigPanel.append(trigBtn)
 
   const toastPanel = opts.hud.panel('phone-toast')
@@ -1283,14 +1291,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       }
       return
     }
-    if (!isOpen) {
-      if (e.code === 'ArrowUp' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        openPhone()
-      }
-      return
-    }
+    if (!isOpen) return
     if (e.code === 'Escape') {
       e.preventDefault()
       e.stopImmediatePropagation()
@@ -1346,7 +1347,27 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       }
     }
   }
+  const onPhoneAlways = (e: KeyboardEvent) => {
+    if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false
+    if (!opts.engaged() || opts.blocked()) return false
+    e.preventDefault()
+    toggle()
+    return true
+  }
+  let boundPhoneCode = ''
+  let unbindPhoneKey: (() => void) | null = null
+  const syncPhoneBinding = () => {
+    syncTrigKeys()
+    const next = actions.codeOf('phone')
+    if (next === boundPhoneCode) return
+    unbindPhoneKey?.()
+    unbindPhoneKey = null
+    boundPhoneCode = next
+    if (next) unbindPhoneKey = opts.input.always(next, onPhoneAlways) ?? null
+  }
+  syncPhoneBinding()
   addEventListener('keydown', onKeyDown, true)
+  const unsubPhoneActions = actions.onChange(syncPhoneBinding)
 
   const frame = (dt: number) => {
     if (isOpen && (!opts.engaged() || opts.blocked())) {
@@ -1414,6 +1435,9 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     setStatusChip,
     frame,
     destroy() {
+      unsubPhoneActions()
+      unbindPhoneKey?.()
+      unbindPhoneKey = null
       removeEventListener('keydown', onKeyDown, true)
       removeEventListener('resize', onResize)
       removeEventListener('orientationchange', onResize)

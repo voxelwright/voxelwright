@@ -92,33 +92,41 @@ test('cleared while aimed or while drawn (a teleport, a reset): nothing is struc
 })
 
 test('every jump of the eye in main.ts clears the Cleave (#332)', async () => {
-  // The Cleave is not told the eye jumped by how far it went (flying goes as far); main.ts tells it where it moves
-  // the eye by a jump: an arrival, a trip on the map, a place given by the world, an interior's door, a reset.
-  const { readFile } = await import('node:fs/promises')
-  const src = await readFile(new URL('../page/main.ts', import.meta.url), 'utf8')
-  const jump = src.match(/const jumpEye = [^\n]*\n/)
-  assert.ok(jump, 'main.ts has one function that moves the eye by a jump')
+  // The Cleave is not told the eye jumped by how far it went (flying goes as far); main/tier2.ts tells it where it
+  // moves the eye by a jump: an arrival, a trip on the map, a place given by the world, an interior's door, a reset.
+  const { readdir, readFile } = await import('node:fs/promises')
+  const mainDir = new URL('../page/main/', import.meta.url)
+  const mainFiles = (await readdir(mainDir)).filter((f) => f.endsWith('.ts')).sort()
+  const tier2 = await readFile(new URL('tier2.ts', mainDir), 'utf8')
+  const jump = tier2.match(/const jumpEye = [^\n]*\n/)
+  assert.ok(jump, 'main/tier2.ts has one function that moves the eye by a jump')
   assert.match(jump[0], /cleave\?\.clear\(\)/, 'and it clears the Cleave')
-  const rest = src.replace(jump[0], '')
-  const moves = [...rest.matchAll(/Object\.assign\(pose, ([^)]*)\)/g)].filter((m) => !/^\{ yaw: [^}]*\}$/.test(m[1]))
-  assert.deepEqual(moves.map((m) => m[0]), [], 'nothing else in main.ts puts the eye somewhere else')
-  const door = src.slice(src.indexOf('interiorSys = createInteriorSystem('), src.indexOf('walkInSys = '))
+  const allMain = [
+    await readFile(new URL('../page/main.ts', import.meta.url), 'utf8'),
+    ...(await Promise.all(mainFiles.map((f) => readFile(new URL(f, mainDir), 'utf8')))),
+  ].join('\n').replace(jump[0], '')
+  const moves = [...allMain.matchAll(/Object\.assign\(pose, ([^)]*)\)/g)].filter((m) => !/^\{ yaw: [^}]*\}$/.test(m[1]))
+  assert.deepEqual(moves.map((m) => m[0]), [], 'nothing else in main.ts or main/*.ts puts the eye somewhere else')
+  const playFeatures = await readFile(new URL('play-features.ts', mainDir), 'utf8')
+  const door = playFeatures.slice(playFeatures.indexOf('interiorSys = createInteriorSystem('), playFeatures.indexOf('walkInSys = '))
   assert.match(door, /onEnterChanged: \(inside\) => \{\s*jumped\(\)/, 'an interior\'s door (in and out) clears it')
   // (Source-level, #332 third review: a trip from the map is held to clear it from when it is asked for until the eye
   // is there, by whichever way it goes; the way in's dive is driven for real below.)
-  const visit = src.slice(src.indexOf('onVisit: async'), src.indexOf('interior: () =>', src.indexOf('onVisit: async')))
-  assert.match(visit, /^onVisit: async \([^)]*\) => \{\s*(\/\/[^\n]*\n\s*)*cleave\?\.clear\(\)\s*visiting\+\+\s*try \{[\s\S]*\} finally \{ visiting-- \}/, 'a trip from the map clears the Cleave first, and counts itself under way until it is done, whatever happens')
-  const spells = src.slice(src.indexOf('const stepSpells'), src.indexOf('cleave.step(dt', src.indexOf('const stepSpells')))
-  assert.match(spells, /if \(visiting > 0\) cleave\.clear\(\)/, 'and while one is under way, nothing is struck')
+  const mapNav = await readFile(new URL('map-nav.ts', mainDir), 'utf8')
+  const visit = mapNav.slice(mapNav.indexOf('onVisit: async'), mapNav.indexOf('interior: () =>', mapNav.indexOf('onVisit: async')))
+  assert.match(visit, /^onVisit: async \([^)]*\) => \{\s*(\/\/[^\n]*\n\s*)*(?:getCleave\(\)|cleave)\?\.clear\(\)\s*visiting\+\+\s*try \{[\s\S]*\} finally \{ visiting-- \}/, 'a trip from the map clears the Cleave first, and counts itself under way until it is done, whatever happens')
+  const combatSpells = await readFile(new URL('combat-spells.ts', mainDir), 'utf8')
+  const spells = combatSpells.slice(combatSpells.indexOf('const stepSpells'), combatSpells.indexOf('cleave.step(dt', combatSpells.indexOf('const stepSpells')))
+  assert.match(spells, /if \((?:getVisiting\(\)|visiting) > 0\) cleave\.clear\(\)/, 'and while one is under way, nothing is struck')
 })
 
 test('every jump of the eye in the way in and the way back clears the Cleave (#332)', async () => {
   // entry.ts and explore.ts move the eye on their own (a trip to a place, the way in to a roof, the way back home):
-  // each moves it in one place, which tells main.ts (`jumped`), and main.ts hands them its own.
+  // each moves it in one place, which tells main (`jumped`), and main/local-ui.ts hands them its own.
   const { readFile } = await import('node:fs/promises')
-  const main = await readFile(new URL('../page/main.ts', import.meta.url), 'utf8')
-  const entry = main.slice(main.indexOf('entryCtrl = createEntry({'), main.indexOf('entryCtrl = createEntry({') + 3000)
-  assert.match(entry, /\bjumped\b/, 'main.ts hands the way in its jump')
+  const localUi = await readFile(new URL('../page/main/local-ui.ts', import.meta.url), 'utf8')
+  const entry = localUi.slice(localUi.indexOf('entryCtrl = createEntry({'), localUi.indexOf('entryCtrl = createEntry({') + 3000)
+  assert.match(entry, /\bjumped\b/, 'main/local-ui.ts hands the way in its jump')
   for (const file of ['entry.ts', 'explore.ts']) {
     const src = await readFile(new URL(`../page/${file}`, import.meta.url), 'utf8')
     const moves = [...src.matchAll(/Object\.assign\(pose, ([^\n]*)\)/g)].filter((m) => !/^\{ yaw: [^}]*\}$/.test(m[1]))

@@ -579,6 +579,25 @@ fn giOpenness(outdoor: vec3f, ndv: f32) -> f32 {
   let open = clamp(2.0 * dot(giOverride.rgb, lum) / max(dot(outdoor, lum), 1e-3), 0.0, 1.0);
   return mix(1.0, open, giOverride.a);
 }
+// The light a face takes from all about it, besides the sun (f32): the sky over it, the bounce off the street, the room
+// light a shaded face gets, the night's fill and the GI where it is on. \`outdoor\` is the open-air part GI's openness is
+// measured against. One rule for every f32 surface (the pieces, the people, the far model, the street's mesh car #948);
+// the f16 world below keeps its own precision copy of the same lines.
+struct AmbientLight { outdoor: vec3f, irrad: vec3f }
+fn ambientLight(n: vec3f, ndv: f32, sun: vec3f, direct: f32) -> AmbientLight {
+  let above = 0.5 + 0.5 * n.y;
+  let roomMask = 1.0 - smoothstep(0.0, 0.15, direct);
+  let bounceW = (0.6 - 0.4 * n.y) * (0.5 + 0.5 * max(-dot(n, sun), 0.0)) * g.lightSun.a;
+  let skylightBase = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, above);
+  let skylight = select(skylightBase, mix(skylightBase, skyShIrr.rgb, skyShIrr.a), skyShIrr.a > 0.001);
+  let goldenBounce = mix(vec3f(0.24, 0.20, 0.15), g.lightSun.rgb * vec3f(0.34, 0.26, 0.17), g.low * g.day);
+  let bounce = goldenBounce * bounceW;
+  let room = g.lightSun.rgb * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
+  let outAmb = (skylight + bounce) * skyLit;
+  let baseAmb = outAmb + room + nightFill(ndv);
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, max(nightFill(ndv), vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
+  return AmbientLight(outAmb, ambIrrad);
+}
 fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {
   let r = clamp(rough, 0.045, 1.0);
   let a = r * r;
@@ -644,15 +663,9 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let kD = (vec3f(1.0) - F * specEnergy) * (1.0 - metallic);
   let SUN_LIGHT = g.lightSun.rgb;
   let directLit = SUN_LIGHT * direct * 3.6 * (kD * albedo * (0.75 + 0.25 * directOpen) + F * (dv * 3.14159265 * specEnergy) * (0.65 + 0.35 * directOpen));
-  let skylightBase = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, above);
-  let skylight = select(skylightBase, mix(skylightBase, skyShIrr.rgb, skyShIrr.a), skyShIrr.a > 0.001);
-  let goldenBounce = mix(vec3f(0.24, 0.20, 0.15), SUN_LIGHT * vec3f(0.34, 0.26, 0.17), g.low * g.day);
-  let bounce = goldenBounce * bounceW;
-  let room = SUN_LIGHT * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
-  let outAmb = (skylight + bounce) * skyLit;
-  let baseAmb = outAmb + room + nightFill(ndv);
-  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, max(nightFill(ndv), vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
-  let giOpen = giOpenness(outAmb, ndv);
+  let amb = ambientLight(n, ndv, sun, direct);
+  let ambIrrad = amb.irrad;
+  let giOpen = giOpenness(amb.outdoor, ndv);
   let fEnv = f0 + (max(vec3f(1.0 - r), f0) - f0) * omNdv5;
   let kDEnv = (vec3f(1.0) - fEnv * mix(1.0 - r, 1.0, metallic)) * (1.0 - metallic);
   let envGround = g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
@@ -1381,6 +1394,11 @@ export interface Marcher {
   setEnvProbeSize(size: EnvProbeSize): Promise<EnvProbeSize | null>
   /** Starts asynchronous background compilation of deferred non-Frame-1 pipelines (idempotent). */
   warmSecondary(): void
+  /**
+   * Returns individual async warmup steps for deferred non-Frame-1 pipelines so callers can pace them
+   * one slice per rAF + delay on WebKit/phones instead of queuing 12+ Metal compiles at once (#903).
+   */
+  warmSecondarySteps(): readonly (() => Promise<void>)[]
 }
 
 export interface MarcherOptions {
@@ -4787,13 +4805,15 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         && lastDrawnShade.format === targetFormat
         && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)))
         && (
-          (!activeShade && !deferWarmThisFrame && (lastDrawnShade.useFastShade !== fastShadeOn || lastDrawnShade.useAutotile !== autotileOn))
+          !activeShade
           || (coldShadePending && lastDrawnShade.useFastShade === fastShadeOn && lastDrawnShade.useAutotile === autotileOn)
         )
       if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
         // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain and compile missing
-        // interactive variants asynchronously while reusing the last compatible pipeline so the thread never stalls (#431).
-        if (!activeShade) warmShadeWith(mirrors, useFog, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
+        // interactive variants asynchronously while reusing the last compatible pipeline so the thread never stalls (#431, #903).
+        if (!activeShade && !deferWarmThisFrame) {
+          warmShadeWith(mirrors, useFog, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
+        }
         activeShade = lastDrawnShade!.pipeline
         lastShadeWanted = false
         mirrors = lastDrawnShade!.mirrors
@@ -5562,6 +5582,72 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         if (!pending.length) break
         await Promise.allSettled(pending)
       }
+    },
+    warmSecondarySteps() {
+      if (secondaryWarmStarted) return []
+      secondaryWarmStarted = true
+      const wait = () => self.whenWarm()
+      if (!hasCompute) {
+        if (!mirrorsReady && !behind) {
+          return [async () => {
+            mirrorsStarted = true
+            warmShadeWith(true, false, false, under, false, () => { mirrorsReady = true }, format, false, false, false, false, false, false)
+            await wait()
+          }]
+        }
+        return []
+      }
+      const steps: (() => Promise<void>)[] = []
+      if (!podiumBoot) steps.push(async () => { ensureBeam(); await wait() })
+      steps.push(async () => { ensurePatchVel(); await wait() })
+      const targetGtao = gtaoWanted && !behind
+      const targetSplit = defaultSplitRefl(true)
+      if (targetGtao) steps.push(async () => { ensureGtaoSize(gtaoMax[0], gtaoMax[1]); await wait() })
+      if ((giOn || extGi || extRestir) && !behind) steps.push(async () => { ensureHalfGbuf(); await wait() })
+      if ((giOn || extGi) && !behind) steps.push(async () => { ensureVoxelizer(); await wait() })
+      if (splitReflOn && !behind) {
+        steps.push(async () => { ensureReflPipelines(); await wait() })
+        if (day < 0.35 || lightsNow() > 0 || screen.up > 0) {
+          steps.push(async () => { ensureReflNightPipelines(); await wait() })
+        }
+      }
+      steps.push(async () => {
+        const hasFar = farMap[3] > 0
+        warmVis(true, hasFar, under)
+        await wait()
+      })
+      steps.push(async () => {
+        const hasFar = farMap[3] > 0
+        if (hasFar) { warmVis(false, true, under); await wait() }
+      })
+      if (sparseVisOn && !under) {
+        steps.push(async () => { warmSparseVis(false, farMap[3] > 0, under); await wait() })
+        steps.push(async () => { warmSparseVis(true, farMap[3] > 0, under); await wait() })
+      }
+      if (!behind && !podiumBoot) {
+        steps.push(async () => {
+          mirrorsStarted = true
+          const wantNightNow = lightsNow() > 0 || screen.up > 0 || localLights.count > 0
+          // Warm the active lighting mode first so night boots never block behind a daytime shade compile.
+          warmShadeWith(true, false, wantNightNow, under, false, () => { mirrorsReady = true }, format, false, targetGtao, false, false, false, targetSplit)
+          await wait()
+        })
+        if (giOn) {
+          steps.push(async () => {
+            const wantNightNow = lightsNow() > 0 || screen.up > 0 || localLights.count > 0
+            warmShadeWith(true, false, wantNightNow, under, false, () => { mirrorsReady = true }, format, false, targetGtao, false, true, false, targetSplit)
+            await wait()
+          })
+        }
+        steps.push(async () => {
+          const wantNightNow = lightsNow() > 0 || screen.up > 0 || localLights.count > 0
+          if (wantNightNow) {
+            warmShadeWith(true, false, false, under, false, () => { mirrorsReady = true }, format, false, targetGtao, false, false, false, targetSplit)
+            await wait()
+          }
+        })
+      }
+      return steps
     },
     warmSecondary() {
       if (secondaryWarmStarted) return

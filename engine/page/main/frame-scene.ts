@@ -1,0 +1,1091 @@
+// Primary world-marching, atmosphere, dynamic shadows, catenary wire shadows, GI/ReSTIR, rubble, and grass passes inside `frame()` (#140, #165, #407, #584, #704).
+import type { Gpu, Offscreen } from '../../probe/gpu.ts'
+import type { AvbdRubble } from '../avbd-rubble.ts'
+import { overheadWires, overheadWiresRevision } from '../bay.ts'
+import type { CatenaryWires } from '../catenary-wires.ts'
+import type { DynamicShadows } from '../dynamic-shadows.ts'
+import type { EggSky } from '../eggs-sky.ts'
+import type { Far } from '../far.ts'
+import type { CarPlayFeature } from '../features/carplay.ts'
+import type { Fog } from '../fog.ts'
+import type { FroxelFogPass } from '../froxel-fog.ts'
+import type { VoxelGIPass } from '../gi.ts'
+import type { Grass } from '../grass.ts'
+import { patrolPulseMask } from '../hero-constants.ts'
+import type { HeroRenderer } from '../hero-mesh.ts'
+import { lightBudgetFor, setLightBudget } from '../light-budget.ts'
+import {
+  COUNT,
+  DEFAULT_SKY_EXPOSURE,
+  FLAT,
+  HEAT,
+  PICK,
+  PLAIN,
+  SHADOWS,
+  type Marcher,
+  type MarcherDrawExtra,
+  type OverlayTemporal,
+  type View,
+} from '../march.ts'
+import type { People, Person } from '../people.ts'
+import type { BudgetTier, QualityFeatures } from '../perf-mode.ts'
+import type { Piece, Pieces } from '../pieces.ts'
+import type { PillarsLoop } from '../pillars-loop.ts'
+import type { Pose } from '../realms.ts'
+import type { QualityStep } from '../res-governor.ts'
+import type { RestirDIPass } from '../restir.ts'
+import type { ShaderProbeBreakdown, ShaderProbeGpu } from '../shader-probe.ts'
+import type { SkyLut } from '../sky-lut.ts'
+import type { Space } from '../space.ts'
+import type { TaaPass } from '../taa.ts'
+import { upscaleJitter, type UpscaleMode } from '../taa-config.ts'
+import type { VolumetricClouds, VolumetricCloudsCompositeParams, VolumetricCloudsParams } from '../volumetric-clouds.ts'
+import type { Flowing } from '../water.ts'
+import type { ShownLight } from './atmosphere.ts'
+import { M, type PlayHooks } from './types.ts'
+
+declare global { var VW_LANDING: boolean | undefined }
+
+const ZERO_JITTER: readonly [number, number] = [0, 0]
+
+export interface PendingShaderProbe {
+  readonly uvs: readonly (readonly [number, number])[]
+  readonly resolve: (v: ShaderProbeBreakdown[]) => void
+  readonly reject: (e: unknown) => void
+}
+
+export interface ActiveShaderProbe {
+  uvs: readonly (readonly [number, number])[]
+  scissor: [number, number, number, number]
+  resolve: (v: ShaderProbeBreakdown[]) => void
+  reject: (e: unknown) => void
+}
+
+export interface SceneOverlayPasses {
+  passes: number
+  merged: number
+  mask: number
+}
+
+export interface SceneRendererDeps {
+  readonly gpu: Pick<Gpu, 'sceneFormat'>
+  readonly canvas: Pick<HTMLCanvasElement, 'width'>
+  readonly march: Marcher
+  readonly farModel: Pick<Far, 'draw' | 'depth' | 'portalMask'>
+  readonly pose: Pick<Pose, 'x' | 'y' | 'z'>
+  readonly shown: ShownLight
+  readonly seen: { readonly first: number }
+  readonly off: ReadonlySet<string>
+  readonly started: number
+  readonly phone: boolean
+  readonly eagerAll: boolean
+  readonly spaceY: number
+  readonly clock: { readonly set: GPUQuerySet } | null
+  readonly overlayPasses: SceneOverlayPasses
+  readonly folkSeen: Map<number, Person>
+  readonly carplay: Pick<CarPlayFeature, 'unit'>
+  readonly shedding: (step: QualityStep) => boolean
+  readonly updateLocalLights: (v: View, phases: number) => void
+  readonly ensurePlanet: () => void
+  readonly ensureFroxelFog: () => void
+  readonly ensureVolCloudsSize: (needW: number, needH: number) => void
+  readonly resetTaa: () => void
+  readonly getPendingShaderProbe: () => PendingShaderProbe | null
+  readonly clearPendingShaderProbe: () => void
+  readonly getLost: () => boolean
+  readonly getActiveFeatures: () => QualityFeatures
+  readonly getBudgetTier: () => BudgetTier
+  readonly getUpscaleMode: () => UpscaleMode
+  readonly getTaaEnabled: () => boolean
+  readonly getTaaPass: () => TaaPass | null
+  readonly getClusterLightsEnabled: () => boolean
+  readonly getDynShadowsEnabled: () => boolean
+  readonly getDynShadows: () => DynamicShadows | null
+  readonly getSkyLutEnabled: () => boolean
+  readonly getSkyLut: () => SkyLut | null
+  readonly getVolCloudsEnabled: () => boolean
+  readonly getVolClouds: () => VolumetricClouds | null
+  readonly getVolCloudsMax: () => readonly [number, number]
+  readonly getFroxelFogEnabled: () => boolean
+  readonly getFroxelFog: () => FroxelFogPass | null
+  readonly getGiOverride: () => boolean | null
+  readonly getGiPass: () => VoxelGIPass | null
+  readonly getRestirOverride: () => boolean | null
+  readonly getRestirPass: () => RestirDIPass | null
+  readonly getCatenaryWires: () => CatenaryWires | null
+  readonly getCatenaryEnabled: () => boolean
+  readonly getCatenaryShadowsEnabled: () => boolean
+  readonly getLampPhaseOverride: () => number | null
+  readonly getFlames: () => Float32Array
+  readonly getPlanet: () => Space | null
+  readonly getSkyEggs: () => EggSky | null
+  readonly getMarine: () => Fog | null
+  readonly getWater: () => Flowing | null
+  readonly getRubble: () => AvbdRubble | null
+  readonly getGrass: () => Grass | null
+  readonly getFolk: () => People | null
+  readonly getFalling: () => Pieces | null
+  readonly getHeroRenderer: () => HeroRenderer | undefined
+  readonly getShaderProbeGpu: () => ShaderProbeGpu | null
+  readonly getPortalDraw: () => ((encoder: GPUCommandEncoder, to: Offscreen, v: View, time: number, timing?: GPURenderPassTimestampWrites) => boolean) | null
+  readonly getPillars: () => PillarsLoop | null
+  readonly getPlayHooks: () => PlayHooks | null
+}
+
+export interface ScenePassInput {
+  encoder: GPUCommandEncoder
+  to: Offscreen
+  v: View
+  extView: View
+  flags: number
+  dt: number
+  now: number
+  worldRate: number
+  indoors: boolean
+  podiumActive: boolean
+  cameraCut: boolean
+  timed: boolean
+  timedPhase: number
+  timedBase: boolean
+  timedPace: boolean
+}
+
+export interface ScenePassOut {
+  inSpace: boolean
+  upscaleActive: boolean
+  taaActive: boolean
+  taaReset: boolean
+  jitter: readonly [number, number]
+  overlayTemporal: OverlayTemporal
+  activeProbe: ActiveShaderProbe | null
+  seconds: number
+  aspect: number
+  isDebugOrPlain: boolean
+  fogLvl: number
+  overcast: number
+  physSun: readonly [number, number, number]
+  twilight: number
+  dayFade: number
+  goldenHaze: number
+  podiumDarkroom: boolean
+  skyLutActive: boolean
+  skyExposure: number
+  froxelFogActive: boolean
+  lampPhases: number
+  aerialStrength: number
+  drawPeople: boolean
+  catenaryWanted: boolean
+  studioDarkBackdrop: boolean
+  clusterRan: boolean
+  dynShadowRan: boolean
+  volCloudsRan: boolean
+  gtaoRan: boolean
+  giRan: boolean
+  restirRan: boolean
+  windowed: boolean
+  readonly heroPieces: readonly Piece[]
+}
+
+export interface SceneRenderer {
+  taaFrame: number
+  taaNeedsReset: boolean
+  taaWasActive: boolean
+  prevOverlayValid: boolean
+  prevOverlayAspect: number
+  readonly prevOverlayView: View
+  lastClusterActive: boolean
+  lastDynShadowActive: boolean
+  lastSkyLutActive: boolean
+  lastVolCloudsActive: boolean
+  lastFroxelFogActive: boolean
+  lastGiActive: boolean
+  lastRestirActive: boolean
+  lastCatenaryActive: boolean
+  lastCatenaryShadowActive: boolean
+  clusterHadLights: boolean
+  volCloudsNeedsReset: boolean
+  froxelFogNeedsReset: boolean
+  giNeedsReset: boolean
+  giSvgfReset: boolean
+  giForceFullFrames: number
+  restirNeedsReset: boolean
+  restirFrame: number
+  grassNeedsRefresh: boolean
+  lastWireRev: number
+  lastWireX: number
+  lastWireZ: number
+  giMs: number
+  giCascadeMs: number
+  giTraceMs: number
+  giSvgfMs: number
+  readonly out: ScenePassOut
+  bumpGiForceFull(): void
+  recordPrevOverlayView(v: View, aspect: number): void
+  renderScenePass(input: ScenePassInput): ScenePassOut
+}
+
+interface MutableSkyLutParams {
+  sunDir: readonly [number, number, number]
+  haze: number
+  cameraAltitudeKm: number
+  cameraForward: readonly [number, number, number]
+  cameraRight: readonly [number, number, number]
+  cameraUp: readonly [number, number, number]
+  cameraTanHalfFovY: number
+  cameraAspect: number
+}
+
+interface MutableVolCloudsParams {
+  renderSize: readonly [number, number]
+  cameraPosKm: readonly [number, number, number]
+  cameraForward: readonly [number, number, number]
+  cameraRight: readonly [number, number, number]
+  cameraUp: readonly [number, number, number]
+  tanHalfFovY: number
+  aspect: number
+  sunDir: readonly [number, number, number]
+  sunColor: readonly [number, number, number]
+  applySunTransmittance: boolean
+  ambientSky: readonly [number, number, number]
+  ambientGround: readonly [number, number, number]
+  silverLiningG: number
+  coverage: number
+  densityScale: number
+  cloudType: number
+  detailErosion: number
+  time: number
+  strength: number
+  reset: boolean
+  timestampWrites: VolumetricCloudsParams['timestampWrites']
+}
+
+interface MutableVolCloudsCompositeParams {
+  target: GPUTextureView
+  format: GPUTextureFormat
+  depth: GPUTextureView
+  farDepth: GPUTextureView | null
+  panes: GPUTextureView | null
+  viewportSize: readonly [number, number]
+  camAltKm: number
+  cameraForward: readonly [number, number, number]
+  cameraRight: readonly [number, number, number]
+  cameraUp: readonly [number, number, number]
+  tanHalfFovY: number
+  aspect: number
+}
+
+interface MutableMarchExtra {
+  dt: number
+  podiumActive: boolean
+  waterCausticsPool: MarcherDrawExtra['waterCausticsPool']
+  jitter: readonly [number, number]
+  resetHistory: boolean
+  gtaoFrame: number
+  gtaoTiming: MarcherDrawExtra['gtaoTiming']
+  skyLutBlend: number
+  skySunDir: readonly [number, number, number]
+  skyExposure: number
+  skyOvercast: number
+  aerialStrength: number
+  camAltKm: number
+  dayFade: number
+  volCloudsActive: boolean
+  dynShadowActive: boolean
+  clusterActive: boolean
+  skipLocalLights: boolean
+  froxelFogActive: boolean
+  giActive: boolean
+  giReset: boolean
+  giSvgfReset: boolean
+  giForceFull: boolean
+  giAmortizeStride: number
+  giFlames: Float32Array
+  giTiming: MarcherDrawExtra['giTiming']
+  restirActive: boolean
+  restirReset: boolean
+  restirFrame: number
+  restirDt: number
+}
+
+/**
+ * Extracts the primary world-marching, sky/atmosphere, volumetric clouds, clustering,
+ * dynamic/catenary shadow, GI/ReSTIR, rubble, and grass passes from `frame()`, keeping
+ * every per-frame scratch container pre-allocated for zero steady-state GC.
+ */
+export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
+  const {
+    gpu, canvas, march, farModel, pose, shown, seen, off, started, phone, eagerAll,
+    spaceY, clock, overlayPasses, folkSeen, carplay, shedding, updateLocalLights,
+    ensurePlanet, ensureFroxelFog, ensureVolCloudsSize, resetTaa,
+    getPendingShaderProbe, clearPendingShaderProbe, getLost, getActiveFeatures,
+    getBudgetTier, getUpscaleMode, getTaaEnabled, getTaaPass, getClusterLightsEnabled,
+    getDynShadowsEnabled, getDynShadows, getSkyLutEnabled, getSkyLut,
+    getVolCloudsEnabled, getVolClouds, getVolCloudsMax, getFroxelFogEnabled,
+    getFroxelFog, getGiOverride, getGiPass, getRestirOverride, getRestirPass,
+    getCatenaryWires, getCatenaryEnabled, getCatenaryShadowsEnabled,
+    getLampPhaseOverride, getFlames, getPlanet, getSkyEggs, getMarine, getWater,
+    getRubble, getGrass, getFolk, getFalling, getHeroRenderer, getShaderProbeGpu,
+    getPortalDraw, getPillars, getPlayHooks,
+  } = deps
+
+  const prevOverlayEye: [number, number, number] = [0, 0, 0]
+  const prevOverlayFwd: [number, number, number] = [0, 0, 1]
+  const prevOverlayRight: [number, number, number] = [1, 0, 0]
+  const prevOverlayUp: [number, number, number] = [0, 1, 0]
+  const prevOverlayView: View = {
+    eye: prevOverlayEye,
+    forward: prevOverlayFwd,
+    right: prevOverlayRight,
+    up: prevOverlayUp,
+    tanHalf: 1,
+  }
+
+  const ndcJitterScratch: [number, number] = [0, 0]
+  const overlayTemporalScratch: {
+    ndcJitter: readonly [number, number]
+    prevView: View | null
+    prevAspect: number
+    writeVelocity: boolean
+  } = { ndcJitter: ndcJitterScratch, prevView: null, prevAspect: 1, writeVelocity: false }
+
+  const heroPiecesScratch: Piece[] = []
+  const planetOverScratch: [number, number] = [0, 0]
+  const pxCoordPool: [number, number][] = []
+  const pxCoordsScratch: [number, number][] = []
+  const activeProbeScratch: ActiveShaderProbe = {
+    uvs: [],
+    scissor: [0, 0, 1, 1],
+    resolve: () => {},
+    reject: () => {},
+  }
+  const lightStepsScratch = {
+    giFarLean: false,
+    lightsBudget: false,
+    restirOff: false,
+    giOff: false,
+  }
+  const cloudPosKmScratch: [number, number, number] = [0, 0, 0]
+  const cloudSunDirScratch: [number, number, number] = [0, 0, 0]
+  const cloudSunColScratch: [number, number, number] = [0, 0, 0]
+  const cloudAmbSkyScratch: [number, number, number] = [0, 0, 0]
+  const cloudAmbGndScratch: [number, number, number] = [0, 0, 0]
+  const wireAnchorScratch: [number, number, number] = [0, 0, 0]
+  const marchAnchorScratch: [number, number, number] = [0, 0, 0]
+
+  const planetTimingScratch: GPURenderPassTimestampWrites | undefined = clock
+    ? { querySet: clock.set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 }
+    : undefined
+  const clusterTimingScratch: { readonly cull: GPUComputePassTimestampWrites } | undefined = clock
+    ? { cull: { querySet: clock.set, beginningOfPassWriteIndex: 10, endOfPassWriteIndex: 11 } }
+    : undefined
+  const volCloudsTimingScratch: VolumetricCloudsParams['timestampWrites'] = clock
+    ? {
+        trace: { querySet: clock.set, beginningOfPassWriteIndex: 14 },
+        reproject: { querySet: clock.set, endOfPassWriteIndex: 15 },
+      }
+    : undefined
+  const dynTimingScratch: readonly GPURenderPassTimestampWrites[] | undefined = clock
+    ? [
+        { querySet: clock.set, beginningOfPassWriteIndex: 12 },
+        { querySet: clock.set, endOfPassWriteIndex: 13 },
+      ]
+    : undefined
+  const marchTimingScratch: GPURenderPassTimestampWrites | undefined = clock
+    ? { querySet: clock.set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 }
+    : undefined
+  const gtaoTimingScratch: MarcherDrawExtra['gtaoTiming'] = clock
+    ? {
+        prefilter0: { querySet: clock.set, beginningOfPassWriteIndex: 6 },
+        denoise: { querySet: clock.set, endOfPassWriteIndex: 7 },
+      }
+    : undefined
+  const giTimingPhase1Scratch: MarcherDrawExtra['giTiming'] = clock
+    ? {
+        cascadeBegin: { querySet: clock.set, beginningOfPassWriteIndex: 6 },
+        svgfEnd: { querySet: clock.set, endOfPassWriteIndex: 7 },
+      }
+    : undefined
+  const giTimingPhase2Scratch: MarcherDrawExtra['giTiming'] = clock
+    ? {
+        cascadeBegin: { querySet: clock.set, beginningOfPassWriteIndex: 6 },
+        cascadeEnd: { querySet: clock.set, endOfPassWriteIndex: 7 },
+      }
+    : undefined
+  const giTimingPhase3Scratch: MarcherDrawExtra['giTiming'] = clock
+    ? {
+        trace: { querySet: clock.set, beginningOfPassWriteIndex: 6, endOfPassWriteIndex: 7 },
+        svgfBegin: { querySet: clock.set, beginningOfPassWriteIndex: 8 },
+        svgfEnd: { querySet: clock.set, endOfPassWriteIndex: 9 },
+      }
+    : undefined
+  const portalTimingScratch: GPURenderPassTimestampWrites | undefined = clock
+    ? { querySet: clock.set, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 }
+    : undefined
+
+  const skyLutParamsScratch: MutableSkyLutParams = {
+    sunDir: shown.rawSun,
+    haze: 1.0,
+    cameraAltitudeKm: 0.05,
+    cameraForward: [0, 0, -1],
+    cameraRight: [1, 0, 0],
+    cameraUp: [0, 1, 0],
+    cameraTanHalfFovY: 1,
+    cameraAspect: 1,
+  }
+  const volCloudsParamsScratch: MutableVolCloudsParams = {
+    renderSize: [1, 1],
+    cameraPosKm: cloudPosKmScratch,
+    cameraForward: [0, 0, -1],
+    cameraRight: [1, 0, 0],
+    cameraUp: [0, 1, 0],
+    tanHalfFovY: 1,
+    aspect: 1,
+    sunDir: cloudSunDirScratch,
+    sunColor: cloudSunColScratch,
+    applySunTransmittance: true,
+    ambientSky: cloudAmbSkyScratch,
+    ambientGround: cloudAmbGndScratch,
+    silverLiningG: 0.72,
+    coverage: 0,
+    densityScale: 7.4,
+    cloudType: 0.78,
+    detailErosion: 0.36,
+    time: 0,
+    strength: 0,
+    reset: false,
+    timestampWrites: undefined,
+  }
+  const volCloudsCompositeScratch: MutableVolCloudsCompositeParams = {
+    target: null as unknown as GPUTextureView,
+    format: gpu.sceneFormat,
+    depth: null as unknown as GPUTextureView,
+    farDepth: null,
+    panes: null,
+    viewportSize: [1, 1],
+    camAltKm: 0.05,
+    cameraForward: [0, 0, -1],
+    cameraRight: [1, 0, 0],
+    cameraUp: [0, 1, 0],
+    tanHalfFovY: 1,
+    aspect: 1,
+  }
+  const marchExtraScratch: MutableMarchExtra = {
+    dt: 0,
+    podiumActive: false,
+    waterCausticsPool: null,
+    jitter: ZERO_JITTER,
+    resetHistory: false,
+    gtaoFrame: 0,
+    gtaoTiming: undefined,
+    skyLutBlend: 0,
+    skySunDir: shown.rawSun,
+    skyExposure: DEFAULT_SKY_EXPOSURE,
+    skyOvercast: 0,
+    aerialStrength: 0,
+    camAltKm: 0.05,
+    dayFade: 1,
+    volCloudsActive: false,
+    dynShadowActive: false,
+    clusterActive: false,
+    skipLocalLights: false,
+    froxelFogActive: false,
+    giActive: false,
+    giReset: false,
+    giSvgfReset: false,
+    giForceFull: false,
+    giAmortizeStride: 8,
+    giFlames: new Float32Array(0),
+    giTiming: undefined,
+    restirActive: false,
+    restirReset: false,
+    restirFrame: 0,
+    restirDt: 0,
+  }
+  const grassUpdateScratch: { dt: number; pushPos: readonly [number, number, number] | null; forceRefresh: boolean } = {
+    dt: 0,
+    pushPos: null,
+    forceRefresh: false,
+  }
+  const recordShadowMeshesCb = (shadowPass: GPURenderPassEncoder, cascade: 0 | 1) => {
+    getFalling()?.recordShadowMeshes(shadowPass, cascade)
+  }
+
+  const out: ScenePassOut = {
+    inSpace: false,
+    upscaleActive: false,
+    taaActive: false,
+    taaReset: false,
+    jitter: ZERO_JITTER,
+    overlayTemporal: overlayTemporalScratch,
+    activeProbe: null,
+    seconds: 0,
+    aspect: 1,
+    isDebugOrPlain: false,
+    fogLvl: 0,
+    overcast: 0,
+    physSun: shown.rawSun,
+    twilight: 0,
+    dayFade: 0,
+    goldenHaze: 0,
+    podiumDarkroom: false,
+    skyLutActive: false,
+    skyExposure: DEFAULT_SKY_EXPOSURE,
+    froxelFogActive: false,
+    lampPhases: 0,
+    aerialStrength: 0,
+    drawPeople: false,
+    catenaryWanted: false,
+    studioDarkBackdrop: false,
+    clusterRan: false,
+    dynShadowRan: false,
+    volCloudsRan: false,
+    gtaoRan: false,
+    giRan: false,
+    restirRan: false,
+    windowed: false,
+    heroPieces: heroPiecesScratch,
+  }
+
+  const state: SceneRenderer = {
+    taaFrame: 0,
+    taaNeedsReset: true,
+    taaWasActive: false,
+    prevOverlayValid: false,
+    prevOverlayAspect: 1,
+    prevOverlayView,
+    lastClusterActive: false,
+    lastDynShadowActive: false,
+    lastSkyLutActive: false,
+    lastVolCloudsActive: false,
+    lastFroxelFogActive: false,
+    lastGiActive: false,
+    lastRestirActive: false,
+    lastCatenaryActive: false,
+    lastCatenaryShadowActive: false,
+    clusterHadLights: false,
+    volCloudsNeedsReset: true,
+    froxelFogNeedsReset: true,
+    giNeedsReset: true,
+    giSvgfReset: false,
+    giForceFullFrames: 8,
+    restirNeedsReset: true,
+    restirFrame: 0,
+    grassNeedsRefresh: false,
+    lastWireRev: -1,
+    lastWireX: NaN,
+    lastWireZ: NaN,
+    giMs: 0,
+    giCascadeMs: 0,
+    giTraceMs: 0,
+    giSvgfMs: 0,
+    out,
+    bumpGiForceFull() {
+      state.giForceFullFrames = Math.max(state.giForceFullFrames, 2)
+    },
+    recordPrevOverlayView(v: View, aspect: number) {
+      prevOverlayEye[0] = v.eye[0]; prevOverlayEye[1] = v.eye[1]; prevOverlayEye[2] = v.eye[2]
+      prevOverlayFwd[0] = v.forward[0]; prevOverlayFwd[1] = v.forward[1]; prevOverlayFwd[2] = v.forward[2]
+      prevOverlayRight[0] = v.right[0]; prevOverlayRight[1] = v.right[1]; prevOverlayRight[2] = v.right[2]
+      prevOverlayUp[0] = v.up[0]; prevOverlayUp[1] = v.up[1]; prevOverlayUp[2] = v.up[2]
+      prevOverlayView.tanHalf = v.tanHalf
+      state.prevOverlayAspect = aspect
+      state.prevOverlayValid = true
+    },
+    renderScenePass(input: ScenePassInput): ScenePassOut {
+      const {
+        encoder, to, v, extView, flags, dt, now, worldRate,
+        indoors, podiumActive, cameraCut, timed, timedPhase, timedBase, timedPace,
+      } = input
+      const taaPass = getTaaPass()
+      const taaEnabled = getTaaEnabled()
+      const upscaleMode = getUpscaleMode()
+      const upscaleActive = Boolean(!indoors && taaPass && taaEnabled && upscaleMode !== 'off' && !off.has('taa') && pose.y <= spaceY && (flags & (PICK | COUNT | HEAT | PLAIN)) === 0)
+      const taaActive = upscaleActive && upscaleMode === 'tsr'
+      let taaReset = false
+      let jitter: readonly [number, number] = ZERO_JITTER
+      if (taaActive) {
+        taaReset = state.taaNeedsReset || !state.taaWasActive || cameraCut
+        jitter = upscaleJitter(state.taaFrame, to.size[0], canvas.width)
+      } else if (state.taaWasActive) {
+        resetTaa()
+      }
+      ndcJitterScratch[0] = taaActive ? (2 * jitter[0]) / to.size[0] : 0
+      ndcJitterScratch[1] = taaActive ? -(2 * jitter[1]) / to.size[1] : 0
+      overlayTemporalScratch.prevView = taaActive && !taaReset && state.prevOverlayValid ? prevOverlayView : null
+      overlayTemporalScratch.prevAspect = state.prevOverlayAspect
+      overlayTemporalScratch.writeVelocity = taaActive
+      const overlayTemporal: OverlayTemporal = overlayTemporalScratch
+
+      out.upscaleActive = upscaleActive
+      out.taaActive = taaActive
+      out.taaReset = taaReset
+      out.jitter = jitter
+      out.overlayTemporal = overlayTemporal
+      out.activeProbe = null
+      out.windowed = false
+      out.gtaoRan = false
+      out.clusterRan = false
+      out.dynShadowRan = false
+      out.volCloudsRan = false
+      out.giRan = false
+      out.restirRan = false
+
+      const seconds = (now - started) / 1000
+      const aspect = to.size[0] / Math.max(1, to.size[1])
+      out.seconds = seconds
+      out.aspect = aspect
+
+      if (pose.y > spaceY) {
+        out.inSpace = true
+        const dropped = getPendingShaderProbe()
+        if (dropped) {
+          clearPendingShaderProbe()
+          dropped.resolve([])
+        }
+        march.localLights.clear()
+        state.lastClusterActive = false; state.lastDynShadowActive = false; state.lastSkyLutActive = false; state.lastVolCloudsActive = false; state.lastFroxelFogActive = false
+        state.lastGiActive = false; state.lastRestirActive = false; state.lastCatenaryActive = false
+        state.giMs = 0; state.giCascadeMs = 0; state.giTraceMs = 0; state.giSvgfMs = 0
+        overlayPasses.passes = 0; overlayPasses.merged = 0; overlayPasses.mask = 0
+        out.isDebugOrPlain = false
+        out.fogLvl = 0
+        out.overcast = 0
+        out.physSun = shown.rawSun
+        out.twilight = 0
+        out.dayFade = 0
+        out.goldenHaze = 0
+        out.podiumDarkroom = false
+        out.skyLutActive = false
+        out.skyExposure = DEFAULT_SKY_EXPOSURE
+        out.froxelFogActive = false
+        out.lampPhases = 0
+        out.aerialStrength = 0
+        out.drawPeople = false
+        out.catenaryWanted = false
+        out.studioDarkBackdrop = false
+        heroPiecesScratch.length = 0
+        // Where the page starts is the land's middle (land.rs HOME), 70 m east and 407 m south of the world's corner.
+        const planet = getPlanet()
+        if (planet) {
+          planetOverScratch[0] = (pose.x - 70) / 1000
+          planetOverScratch[1] = (pose.z - 407) / 1000
+          planet.draw(encoder, to, v, pose.y / 1000, planetOverScratch, march.sun.s, march.day, seconds, timed ? planetTimingScratch : undefined)
+        } else {
+          ensurePlanet()
+        }
+        return out
+      }
+
+      out.inSpace = false
+      const shaderProbeGpu = getShaderProbeGpu()
+      const pendingProbe = getPendingShaderProbe()
+      if (pendingProbe && shaderProbeGpu && !getLost()) {
+        clearPendingShaderProbe()
+        try {
+          pxCoordsScratch.length = 0
+          const n = pendingProbe.uvs.length
+          while (pxCoordPool.length < n) pxCoordPool.push([0, 0])
+          for (let i = 0; i < n; i++) {
+            const [u, vv] = pendingProbe.uvs[i]
+            const pair = pxCoordPool[i]
+            pair[0] = Math.max(0, Math.min(to.size[0] - 1, Math.floor(Math.max(0, Math.min(1, u)) * to.size[0])))
+            pair[1] = Math.max(0, Math.min(to.size[1] - 1, Math.floor(Math.max(0, Math.min(1, vv)) * to.size[1])))
+            pxCoordsScratch.push(pair)
+          }
+          const scissor = shaderProbeGpu.prepare(pxCoordsScratch, to.size)
+          activeProbeScratch.uvs = pendingProbe.uvs
+          activeProbeScratch.scissor = scissor
+          activeProbeScratch.resolve = pendingProbe.resolve
+          activeProbeScratch.reject = pendingProbe.reject
+          out.activeProbe = activeProbeScratch
+        } catch (err) {
+          pendingProbe.reject(err)
+        }
+      }
+
+      const activeFeatures = getActiveFeatures()
+      const budgetTier = getBudgetTier()
+      const marineRef = getMarine()
+      const dynShadows = getDynShadows()
+      const skyLut = getSkyLut()
+      const volClouds = getVolClouds()
+      const giPass = getGiPass()
+      const restirPass = getRestirPass()
+      const catenaryWires = getCatenaryWires()
+      const ph = getPlayHooks()
+      const folkRef = getFolk()
+      const fallingRef = getFalling()
+      const heroRenderer = getHeroRenderer()
+      const pillars = getPillars()
+      const portalDraw = getPortalDraw()
+      const skyEggs = getSkyEggs()
+      const waterRef = getWater()
+      const rubble = getRubble()
+      const grass = getGrass()
+
+      const isDebugOrPlain = (flags & (PICK | COUNT | HEAT | PLAIN)) !== 0 || march.under
+      const fogLvl = Math.max(march.fog, marineRef?.strength ?? 0)
+      const overcast = Math.max(march.rain, march.cloud, 0.72 * fogLvl)
+      const physSun = shown.rawSun
+      // Keep physical sky LUT, clouds, aerial perspective, and fog ambient lit through civil twilight (rawSun.y in [-0.1, 0.1]) even after direct sunlight fades at the horizon (#407).
+      const twT = Math.max(0, Math.min(1, (physSun[1] + 0.1) / 0.2))
+      const twilight = Math.max(march.day, twT * twT * (3 - 2 * twT))
+      const dayT = Math.max(0, Math.min(1, twilight / 0.22))
+      const dayFade = dayT * dayT * (3 - 2 * dayT)
+      const camAltKm = Math.max(0.005, (extView.eye[1] / M) * 0.001)
+      // Clear-day golden-hour atmospheric Mie haze (#810): desktop/tablet only when sun is low so
+      // sunlit street canyons and distant landmarks get shadowed golden depth without midday froxel cost.
+      const goldenHaze = !phone && !globalThis.VW_LANDING
+        ? march.day * shown.direct * Math.max(0, Math.min(1, (shown.low - 0.14) / 0.56)) * Math.max(0, 1 - Math.max(fogLvl, march.rain, march.cloud))
+        : 0
+      const weatherFogActive = fogLvl >= 0.02 || march.rain >= 0.02 || march.cloud >= 0.15 || goldenHaze >= 0.04
+
+      const podiumDarkroom = podiumActive && march.tubeLights.darkBackdrop > 0.5
+      const clusterActive = Boolean(getClusterLightsEnabled() && march.localLights.clustered && !off.has('lights') && !off.has('clusterLights'))
+      const dynShadowActive = Boolean(!indoors && !podiumDarkroom && getDynShadowsEnabled() && dynShadows && activeFeatures.shadows && !activeFeatures.fastShade && (flags & SHADOWS) !== 0 && !isDebugOrPlain && !off.has('dynShadows') && march.day > 0.05 && shown.direct > 0.01 && march.sun.s[1] > 0.04)
+      const skyLutActive = Boolean(getSkyLutEnabled() && skyLut && !isDebugOrPlain && !off.has('skyLut'))
+      const volCloudsActive = Boolean(!indoors && !podiumDarkroom && getVolCloudsEnabled() && volClouds && activeFeatures.volumetrics && !activeFeatures.fastShade && !isDebugOrPlain && !off.has('volClouds') && march.air.clouds > 0.01 && dayFade >= 0.12)
+      const froxelFogEnabled = getFroxelFogEnabled()
+      if (!indoors && !podiumDarkroom && froxelFogEnabled && !getFroxelFog() && activeFeatures.volumetrics && !activeFeatures.fastShade && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive) ensureFroxelFog()
+      const froxelFogActive = Boolean(!indoors && !podiumDarkroom && froxelFogEnabled && getFroxelFog() && activeFeatures.volumetrics && !activeFeatures.fastShade && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive)
+      const giOverride = getGiOverride()
+      const giWanted = giOverride !== null ? giOverride : (activeFeatures.gi && !activeFeatures.fastShade)
+      // Quality steps `giFarLean`, `lightsBudget`, `restirOff`, `giOff` (res-governor.ts): the lighting budget this frame draws with.
+      lightStepsScratch.giFarLean = shedding('giFarLean')
+      lightStepsScratch.lightsBudget = shedding('lightsBudget')
+      lightStepsScratch.restirOff = shedding('restirOff')
+      lightStepsScratch.giOff = shedding('giOff')
+      const lit = lightBudgetFor(lightStepsScratch); setLightBudget(lit)
+      const giActive = Boolean(!podiumActive && giPass && giWanted && lit.gi && !off.has('gi') && !isDebugOrPlain && (flags & (SHADOWS | FLAT)) === SHADOWS)
+      if (!volCloudsActive) state.volCloudsNeedsReset = true
+      if (!froxelFogActive) state.froxelFogNeedsReset = true
+      if (!giActive) { state.giNeedsReset = true; state.giMs = 0; state.giCascadeMs = 0; state.giTraceMs = 0; state.giSvgfMs = 0 }
+      state.lastClusterActive = clusterActive
+      state.lastDynShadowActive = dynShadowActive
+      state.lastSkyLutActive = skyLutActive
+      state.lastVolCloudsActive = volCloudsActive
+      state.lastFroxelFogActive = froxelFogActive
+
+      // 1. Unified local lights + 512-light GPU compute 3D frustum clustering.
+      const lampPhases = getLampPhaseOverride() ?? patrolPulseMask(seconds)
+      updateLocalLights(v, lampPhases)
+      const restirOverride = getRestirOverride()
+      const restirWanted = restirOverride !== null ? restirOverride : (activeFeatures.gi && !activeFeatures.fastShade && budgetTier !== 'xr')
+      const restirActive = Boolean(!podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && lit.restir && !off.has('restir') && !isDebugOrPlain)
+      if (!restirActive) state.restirNeedsReset = true
+      if (clusterActive && (march.localLights.clusterCount > 0 || state.clusterHadLights)) {
+        march.localLights.dispatchCluster(
+          encoder,
+          v,
+          aspect,
+          undefined,
+          undefined,
+          timedBase ? clusterTimingScratch : undefined,
+        )
+        state.clusterHadLights = march.localLights.clusterCount > 0
+        out.clusterRan = true
+      }
+
+      // 2. Physically based Sky & Atmosphere LUTs (dirty-tracked; ~0.03 ms cached noop).
+      let skyExposure = DEFAULT_SKY_EXPOSURE
+      let aerialStrength = 0
+      if (skyLutActive && skyLut) {
+        const altQuantKm = Math.round(Math.max(0.01, camAltKm) * 100) / 100
+        // Cap warm Mie haze during fog so foreground glass reflects cool misty coastal slate-blue sky.
+        const atmoHaze = Math.max(0.65, Math.min(2.6, (march.air.haze ?? 1.0) * (1.0 + Math.min(0.35, fogLvl * 0.35) + march.rain * 0.55 + march.cloud * 0.30)))
+        skyLutParamsScratch.sunDir = physSun
+        skyLutParamsScratch.haze = atmoHaze
+        skyLutParamsScratch.cameraAltitudeKm = altQuantKm
+        skyLutParamsScratch.cameraForward = extView.forward
+        skyLutParamsScratch.cameraRight = extView.right
+        skyLutParamsScratch.cameraUp = extView.up
+        skyLutParamsScratch.cameraTanHalfFovY = extView.tanHalf
+        skyLutParamsScratch.cameraAspect = aspect
+        skyLut.update(encoder, skyLutParamsScratch)
+        // Calibrate physical Hillaire radiance to vibrant California clear-day blue (~1.12) and a gentle
+        // golden-hour boost (~1.26 max) so sunset stays rich amber without clipping or bleaching downtown.
+        skyExposure = (DEFAULT_SKY_EXPOSURE + 0.14 * shown.low) * (1.0 - 0.18 * overcast)
+        aerialStrength = Math.exp(-Math.max(camAltKm - 1.0, 0) * 0.65) * dayFade * (1.0 - Math.min(1, fogLvl * 0.85)) * (1.0 - 0.38 * shown.low) * (1.0 - 0.35 * (froxelFogActive ? goldenHaze : 0))
+      }
+
+      // 3. Quarter-res 4x4 temporally amortized Volumetric 3D Clouds (faded cleanly off at night).
+      if (volCloudsActive && volClouds) {
+        const volCloudsMax = getVolCloudsMax()
+        if (to.size[0] > volCloudsMax[0] || to.size[1] > volCloudsMax[1]) {
+          ensureVolCloudsSize(to.size[0], to.size[1])
+        }
+        const airCloud = Math.max(0, Math.min(1, march.air.clouds))
+        let cov = airCloud <= 0 ? 0 : 0.49 + 0.07 * airCloud
+        let dens = 7.4
+        let cType = 0.78
+        let erosion = 0.36
+        if (march.cloud > 0) {
+          cov = Math.max(cov, 0.58 + march.cloud * 0.32)
+          dens = Math.max(dens, 7.2 + march.cloud * 2.0)
+          cType = Math.min(cType, 0.78 - march.cloud * 0.46)
+          erosion = Math.min(erosion, 0.36 - march.cloud * 0.12)
+        }
+        if (fogLvl > 0) {
+          cov = Math.max(cov, 0.60 + fogLvl * 0.26)
+          dens = Math.max(dens, 6.2 + fogLvl * 1.8)
+          cType = Math.min(cType, 0.35)
+          erosion = Math.min(erosion, 0.24)
+        }
+        if (march.rain > 0) {
+          cov = Math.max(cov, 0.66 + march.rain * 0.28)
+          dens = Math.max(dens, 6.4 + march.rain * 2.8)
+          cType = Math.min(cType, 0.22)
+          erosion = Math.min(erosion, 0.20)
+        }
+        cov = Math.min(0.94, cov)
+        const twilightFade = Math.min(1, Math.max(0, (dayFade - 0.12) / 0.26))
+        const cloudStrength = twilightFade * (0.86 + 0.14 * Math.max(airCloud, march.cloud, fogLvl, march.rain))
+        const sunAtten = (1.0 - march.rain * 0.45 - march.cloud * 0.28 - fogLvl * 0.30) * (1.0 - 0.34 * shown.low)
+        cloudPosKmScratch[0] = pose.x * 0.001; cloudPosKmScratch[1] = camAltKm; cloudPosKmScratch[2] = pose.z * 0.001
+        cloudSunDirScratch[0] = physSun[0]; cloudSunDirScratch[1] = physSun[1]; cloudSunDirScratch[2] = physSun[2]
+        cloudSunColScratch[0] = 3.55 * sunAtten; cloudSunColScratch[1] = 3.40 * sunAtten; cloudSunColScratch[2] = 3.22 * sunAtten
+        const cloudSilverG = (0.72 - 0.18 * shown.low) * (1.0 - 0.35 * fogLvl)
+        const fogAmbBoost = fogLvl > 0.05 || march.cloud > 0.1 ? Math.max(fogLvl, march.cloud) : 0
+        if (fogAmbBoost > 0) {
+          cloudAmbSkyScratch[0] = 0.34 + 0.20 * fogAmbBoost
+          cloudAmbSkyScratch[1] = 0.42 + 0.18 * fogAmbBoost
+          cloudAmbSkyScratch[2] = 0.54 + 0.14 * fogAmbBoost
+          cloudAmbGndScratch[0] = 0.22 + 0.14 * fogAmbBoost
+          cloudAmbGndScratch[1] = 0.25 + 0.15 * fogAmbBoost
+          cloudAmbGndScratch[2] = 0.30 + 0.16 * fogAmbBoost
+        } else {
+          cloudAmbSkyScratch[0] = 0.30 + 0.08 * shown.low
+          cloudAmbSkyScratch[1] = 0.44 - 0.12 * shown.low
+          cloudAmbSkyScratch[2] = 0.68 - 0.26 * shown.low
+          cloudAmbGndScratch[0] = 0.15 + 0.08 * shown.low
+          cloudAmbGndScratch[1] = 0.17 - 0.02 * shown.low
+          cloudAmbGndScratch[2] = 0.22 - 0.06 * shown.low
+        }
+        volCloudsParamsScratch.renderSize = to.size
+        volCloudsParamsScratch.cameraPosKm = cloudPosKmScratch
+        volCloudsParamsScratch.cameraForward = v.forward
+        volCloudsParamsScratch.cameraRight = v.right
+        volCloudsParamsScratch.cameraUp = v.up
+        volCloudsParamsScratch.tanHalfFovY = v.tanHalf
+        volCloudsParamsScratch.aspect = aspect
+        volCloudsParamsScratch.sunDir = cloudSunDirScratch
+        volCloudsParamsScratch.sunColor = cloudSunColScratch
+        volCloudsParamsScratch.applySunTransmittance = true
+        volCloudsParamsScratch.ambientSky = cloudAmbSkyScratch
+        volCloudsParamsScratch.ambientGround = cloudAmbGndScratch
+        volCloudsParamsScratch.silverLiningG = cloudSilverG
+        volCloudsParamsScratch.coverage = cov
+        volCloudsParamsScratch.densityScale = dens
+        volCloudsParamsScratch.cloudType = cType
+        volCloudsParamsScratch.detailErosion = erosion
+        volCloudsParamsScratch.time = seconds
+        volCloudsParamsScratch.strength = cloudStrength
+        volCloudsParamsScratch.reset = taaReset || state.volCloudsNeedsReset
+        volCloudsParamsScratch.timestampWrites = timedBase ? volCloudsTimingScratch : undefined
+        volClouds.update(encoder, volCloudsParamsScratch)
+        state.volCloudsNeedsReset = false
+        out.volCloudsRan = true
+      }
+
+      // 4. Sync character weapon pose, prepare people (populating `me.handR`), then step combat weapons
+      //    using this frame's exact right-hand transform so blades/muzzles stay locked to the figure with zero lag.
+      ph?.syncWeapon(dt, v, worldRate)
+      folkSeen.clear()
+      const drawPeople = Boolean(folkRef && (seen.first > 0 || eagerAll) && !off.has('people') && folkRef.prepare(to, v, seconds, dynShadowActive, overlayTemporal))
+      ph?.stepFight(dt, v, worldRate)
+
+      // 5. Dynamic-object 2-cascade directional shadow maps (cars/pieces + people -> sampled in march-shade.ts).
+      if (dynShadowActive && dynShadows) {
+        dynShadows.beginFrame()
+        dynShadows.updateView(v.eye, march.sun.s)
+        const hasShadowMeshes = Boolean(fallingRef && !off.has('pieces') && !off.has('pieceShadows') && fallingRef.castShadows(dynShadows, v))
+        if (drawPeople && folkRef) folkRef.castShadows(dynShadows)
+        dynShadows.render(
+          encoder,
+          hasShadowMeshes && fallingRef ? recordShadowMeshesCb : undefined,
+          timedBase ? dynTimingScratch : undefined,
+        )
+        if (dynShadows.stats().active) out.dynShadowRan = true
+      }
+
+      // 5b. Analytic overhead catenary wire span sync + 2-cascade light-space soft shadow map (`rg16float`, sampled in march-shade.ts).
+      const catenaryWanted = Boolean(catenaryWires && getCatenaryEnabled() && !podiumActive && !indoors && march.tubeLights.darkBackdrop <= 0.01 && !isDebugOrPlain && !off.has('catenary'))
+      if (catenaryWires) {
+        if (catenaryWanted) {
+          const wRev = overheadWiresRevision()
+          if (wRev !== state.lastWireRev || !Number.isFinite(state.lastWireX) || Math.hypot(v.eye[0] - state.lastWireX, v.eye[2] - state.lastWireZ) > 320) {
+            const wireRadius = phone ? 2800 : 4400
+            const spans = overheadWires(v.eye[0], v.eye[2], wireRadius)
+            wireAnchorScratch[0] = Math.floor(v.eye[0] / 64) * 64
+            wireAnchorScratch[1] = Math.floor(v.eye[1] / 64) * 64
+            wireAnchorScratch[2] = Math.floor(v.eye[2] / 64) * 64
+            catenaryWires.setSpans(spans, wireAnchorScratch)
+            state.lastWireRev = wRev
+            state.lastWireX = v.eye[0]
+            state.lastWireZ = v.eye[2]
+          }
+        }
+        marchAnchorScratch[0] = Math.floor(extView.eye[0] / 64) * 64
+        marchAnchorScratch[1] = Math.floor(extView.eye[1] / 64) * 64
+        marchAnchorScratch[2] = Math.floor(extView.eye[2] / 64) * 64
+        const wireShadowStrength =
+          catenaryWanted &&
+          getCatenaryShadowsEnabled() &&
+          activeFeatures.shadows &&
+          !activeFeatures.fastShade &&
+          (flags & SHADOWS) !== 0 &&
+          march.day > 0.05 &&
+          shown.direct > 0.02 &&
+          march.sun.s[1] > 0.04
+            ? Math.max(0, Math.min(1, shown.direct * march.day * (1 - overcast * 0.85)))
+            : 0
+        state.lastCatenaryShadowActive = catenaryWires.renderShadows(encoder, extView.eye, march.sun.s, marchAnchorScratch, wireShadowStrength)
+      } else {
+        state.lastCatenaryShadowActive = false
+      }
+
+      // GI's clipmap is world-space and both SVGF and ReSTIR reproject across dynamic render-scale steps via prevRenderInfo (#407).
+      const giDoReset = state.giNeedsReset || cameraCut
+      const giDoForceFull = state.giForceFullFrames > 0 || giDoReset
+      const restirDoReset = state.restirNeedsReset || cameraCut
+      const pillarsFrame = pillars?.beforeDraw(dt, extView, seconds, giActive, froxelFogActive)
+      marchExtraScratch.dt = dt
+      marchExtraScratch.podiumActive = podiumActive
+      marchExtraScratch.waterCausticsPool = pillarsFrame?.waterCausticsPool ?? null
+      marchExtraScratch.jitter = jitter
+      marchExtraScratch.resetHistory = taaReset || cameraCut
+      marchExtraScratch.gtaoFrame = taaActive ? state.taaFrame : 0
+      marchExtraScratch.gtaoTiming = timedBase ? gtaoTimingScratch : undefined
+      // Blend physical sky LUT smoothly back to calibrated legacy navy night sky as dayFade -> 0.
+      marchExtraScratch.skyLutBlend = skyLutActive ? dayFade : 0.0
+      marchExtraScratch.skySunDir = physSun
+      marchExtraScratch.skyExposure = skyExposure
+      marchExtraScratch.skyOvercast = overcast
+      marchExtraScratch.aerialStrength = aerialStrength
+      marchExtraScratch.camAltKm = camAltKm
+      marchExtraScratch.dayFade = dayFade
+      marchExtraScratch.volCloudsActive = volCloudsActive
+      marchExtraScratch.dynShadowActive = dynShadowActive && (dynShadows?.stats().active ?? false)
+      marchExtraScratch.clusterActive = clusterActive
+      marchExtraScratch.skipLocalLights = indoors
+      marchExtraScratch.froxelFogActive = froxelFogActive
+      marchExtraScratch.giActive = giActive
+      marchExtraScratch.giReset = giDoReset
+      marchExtraScratch.giSvgfReset = state.giSvgfReset
+      marchExtraScratch.giForceFull = giDoForceFull
+      // Quality step `giHalfRate` (res-governor.ts): the cascades re-traced over 16 frames, not 8.
+      marchExtraScratch.giAmortizeStride = shedding('giHalfRate') ? 16 : 8
+      marchExtraScratch.giFlames = getFlames()
+      marchExtraScratch.giTiming = timedPhase === 1 || timedPace
+        ? giTimingPhase1Scratch
+        : timedPhase === 2
+          ? giTimingPhase2Scratch
+          : timedPhase === 3
+            ? giTimingPhase3Scratch
+            : undefined
+      marchExtraScratch.restirActive = restirActive
+      marchExtraScratch.restirReset = restirDoReset
+      marchExtraScratch.restirFrame = state.restirFrame
+      marchExtraScratch.restirDt = dt
+      // (ReSTIR is not timed, #255: with timestamps written on its passes, a Mac busy with other work lost the
+      // device in the first frames with a lamp in view, about one boot in ten. Metal failed the frame's command buffer
+      // as "Insufficient Memory", though almost nothing was held. test/sf-device-loss.mjs counts it.)
+      march.draw(
+        encoder,
+        to,
+        extView,
+        flags,
+        seconds,
+        timed ? marchTimingScratch : undefined,
+        undefined,
+        undefined,
+        marchExtraScratch,
+      )
+      out.gtaoRan = march.gtaoRan
+      const giRan = march.giRan
+      const restirRan = march.restirRan
+      out.giRan = giRan
+      out.restirRan = restirRan
+      state.lastGiActive = giRan
+      state.lastRestirActive = restirRan
+      if (giRan) {
+        state.giNeedsReset = false
+        state.giSvgfReset = false
+        if (state.giForceFullFrames > 0) state.giForceFullFrames--
+      }
+      if (restirRan) {
+        state.restirNeedsReset = false
+        state.restirFrame++
+      }
+      if (out.activeProbe && shaderProbeGpu) {
+        march.probeShade(encoder, to, shaderProbeGpu.queryBuffer, shaderProbeGpu.worldTexView, out.activeProbe.scissor)
+        shaderProbeGpu.copyWorldToOut(encoder)
+      }
+      out.windowed = portalDraw?.(encoder, to, v, seconds, timed ? portalTimingScratch : undefined) === true
+      const studioDarkBackdrop = march.tubeLights.darkBackdrop > 0.01
+      if (!march.under) {
+        if (!podiumActive && !studioDarkBackdrop && !off.has('far')) farModel.draw(encoder, to, extView)
+        // Composite volumetric 3D clouds strictly behind marched geometry, farModel skyscrapers, and glass panes.
+        if (!indoors && !studioDarkBackdrop && volCloudsActive && volClouds) {
+          volCloudsCompositeScratch.target = to.color
+          volCloudsCompositeScratch.format = gpu.sceneFormat
+          volCloudsCompositeScratch.depth = to.depth
+          volCloudsCompositeScratch.farDepth = farModel.depth
+          volCloudsCompositeScratch.panes = march.panes(to.allocSize ?? to.size)
+          volCloudsCompositeScratch.viewportSize = to.size
+          volCloudsCompositeScratch.camAltKm = camAltKm
+          volCloudsCompositeScratch.cameraForward = v.forward
+          volCloudsCompositeScratch.cameraRight = v.right
+          volCloudsCompositeScratch.cameraUp = v.up
+          volCloudsCompositeScratch.tanHalfFovY = v.tanHalf
+          volCloudsCompositeScratch.aspect = aspect
+          volClouds.compositeSky(encoder, volCloudsCompositeScratch)
+        }
+        if (skyEggs && !indoors && !studioDarkBackdrop && !podiumDarkroom) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask)
+        if (marineRef && !froxelFogActive && !studioDarkBackdrop && !podiumDarkroom) marineRef.draw(encoder, to, farModel.depth, extView, seconds)
+      }
+      if (waterRef && !podiumActive && !off.has('water')) waterRef.draw(encoder, to, extView, seconds)
+      // Draw loose rubble before patching velocity so its depth writes get marked (2.0, 2.0), then patch far/portal/eggs/rubble BEFORE tracked dynamic overlays.
+      if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v) }
+      if (taaActive) march.patchVelocity(encoder, to, farModel.depth)
+      // Grass over the ground (#226): depth-tested into the picture with per-blade wind velocity and Halton jitter.
+      if (grass && ph && !podiumActive && !indoors && !off.has('grass')) {
+        grassUpdateScratch.dt = dt * worldRate
+        grassUpdateScratch.pushPos = ph.me.feet?.at ?? null
+        grassUpdateScratch.forceRefresh = state.grassNeedsRefresh
+        grass.update(v.eye, ph.groundSample, grassUpdateScratch)
+        state.grassNeedsRefresh = false
+        grass.draw(encoder, to, v, undefined, taaActive ? march.velocityView : null, overlayTemporal)
+      }
+      if (!indoors && !off.has('carplay')) carplay.unit?.frame(now, seconds, v.eye)
+      heroPiecesScratch.length = 0
+      if (heroRenderer && fallingRef && !off.has('pieces') && !off.has('hero') && !indoors) {
+        const list = fallingRef.list()
+        for (let i = 0; i < list.length; i++) {
+          const p = list[i]
+          if (p.hero && p.cell > 0) heroPiecesScratch.push(p)
+        }
+      }
+
+      out.isDebugOrPlain = isDebugOrPlain
+      out.fogLvl = fogLvl
+      out.overcast = overcast
+      out.physSun = physSun
+      out.twilight = twilight
+      out.dayFade = dayFade
+      out.goldenHaze = goldenHaze
+      out.podiumDarkroom = podiumDarkroom
+      out.skyLutActive = skyLutActive
+      out.skyExposure = skyExposure
+      out.froxelFogActive = froxelFogActive
+      out.lampPhases = lampPhases
+      out.aerialStrength = aerialStrength
+      out.drawPeople = drawPeople
+      out.catenaryWanted = catenaryWanted
+      out.studioDarkBackdrop = studioDarkBackdrop
+      return out
+    },
+  }
+
+  return state
+}

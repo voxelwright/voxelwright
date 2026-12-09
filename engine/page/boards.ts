@@ -39,6 +39,7 @@
 // go (host.ts `navigate`); flying free, O opens the board ahead. Each board is also a link in the page, for a
 // keyboard and a screen reader. A board that leads nowhere may do something instead (`does`): the PLAY sign (id
 // `explore`) takes the visitor into the realm, and whoever does that (explore.ts) is told of a click on it, and lights it.
+import { actions } from './actions.ts'
 import { rows, type Edit } from './edits.ts'
 import { thing } from './fine.ts'
 import { embedded, hear, tell } from './host.ts'
@@ -48,7 +49,7 @@ import type { NeonLight, View } from './march.ts'
 import type { Piece, Pieces } from './pieces.ts'
 import { screens as screensOf, type Screen, type Style } from './screens.ts'
 import { signs, type Content } from './signs.ts'
-import { ART, MARKS, sign as signOf } from './logos.ts'
+import { ART, MARKS } from './logos.ts'
 import { bladeAt, bladeOf, bladeParts, bladeWide, chase, neonEmitter, neonPainter } from './neon.ts'
 import { DISPLAY_CAP, lettering as letteringFace, lettersAsked, type Lettering, type Size } from './typeface.ts'
 import { DEVICE } from './bay.ts'
@@ -833,7 +834,6 @@ export async function boards(o: Needs): Promise<Boards> {
     if (!allowRepaint) return false
     s.seenW = sw; s.seenH = shPx; s.seenWhole = isWhole
     s.seen = isWhole ? 'whole' : `${sw}x${shPx}`
-    if (s.screen) s.screen.crisp = !isWhole && shPx < ART
     s.sharp(isWhole ? undefined : [sw, shPx])
     return true
   }
@@ -999,8 +999,12 @@ export async function boards(o: Needs): Promise<Boards> {
       const roof = b.mount === 'roof', wide = Math.round((LOGO_PX * mark.wide) / 4) * 4, legs = roof ? Math.round((LOGO_PX * (STAND + SUNK / ((b.size as number) * M))) / 4) * 4 : 0
       // (A roof sign is read from behind too, the right way round, as the banner is. `day: 1.5` lifts daytime white above AgX mid-grey so faces and halos stay distinct from pale clear and overcast skies without changing night brightness.)
       s.screen = drawn.add({ pixels: [wide, LOGO_PX + legs], both: roof, style: { ground: '#000', ink: '#fff', glows: true, glow: 0.3, dim: 0.72, day: 1.5 } })
-      s.sharp = (seen) => s.screen!.paint((pen, w, h) => signOf(pen, mark, w, h - legs, legs, seen)); s.wide = mark.wide
-      s.screen.paint((pen, w, h) => signOf(pen, mark, w, h - legs, legs))
+      // Painted by the sign worker (logos.ts `sign`, #958: one sharpened here as the eye came near took 31.7 ms of a
+      // frame, 19.7 of it a `drawImage`): clear until its first picture comes, then its last until a sharper one does,
+      // sampled nearest-neighbour from when a picture of pixel art (under ART pixels tall, logos.ts `art`) lands.
+      const logo = b.logo!
+      s.sharp = (seen) => s.screen!.painted({ logo: { mark: logo, legs, seen } }, !!seen && seen[1] < ART); s.wide = mark.wide
+      s.sharp()
       stood.set(b.id, s)
       stand(s)
       return
@@ -1981,9 +1985,21 @@ export async function boards(o: Needs): Promise<Boards> {
     }
     return best
   }
-  o.input.always('KeyO', () => { const s = ahead(); if (!s) return false; open(s.b.id); return true })
+  const onBillboardKey = () => { const s = ahead(); if (!s) return false; open(s.b.id); return true }
+  let boundBoardCode = ''
+  let unbindBoardKey: (() => void) | null = null
+  const syncBillboardKey = () => {
+    const next = actions.codeOf('billboard')
+    if (next === boundBoardCode) return
+    unbindBoardKey?.()
+    unbindBoardKey = null
+    boundBoardCode = next
+    if (next) unbindBoardKey = o.input.always(next, onBillboardKey) ?? null
+  }
+  syncBillboardKey()
+  actions.onChange(syncBillboardKey)
   let hinted: Stood | null = null
-  setInterval(() => { const s = o.input.locked ? ahead() : null; if (s && s !== hinted) o.hud.notice(`O opens ${s.b.name}`, 4000); hinted = s }, 500)
+  setInterval(() => { const s = o.input.locked ? ahead() : null; if (s && s !== hinted) o.hud.notice(`${actions.glyph('billboard', 'keyboard')} opens ${s.b.name}`, 4000); hinted = s }, 500)
 
   // ── Each board as a link of the page: for a keyboard and a screen reader. Seen only while one of them has the focus. ──
   const links = document.createElement('nav')

@@ -284,9 +284,15 @@ export function inBay(bay: Bay, at: readonly number[], past = 30): boolean {
 export function outOf(bay: Bay, at: readonly number[]): boolean {
   return toRoom(bay.fit, at[0], at[2])[1] < -10
 }
-/** Where a car stands in the bay when the work is done: between the lines, its tail at the stop line, facing out of the door (cells, `y` the floor's top cell as `ground_at` says; facing 0 north). */
-export function standing(bay: Bay): { x: number; y: number; z: number; yaw: number } {
-  const { fit } = bay, D = Math.round(fit.depthM * M), [x, z] = toWorld(fit, bay.lane, Math.max(Math.round(D / 2), D - 34))
+/** Where a car stands in the bay when the work is done: between the lines, clear of the rear tool chests (`D - 7..D - 1`) and door, facing out (cells, `y` the floor's top cell as `ground_at` says; facing 0 north). */
+export function standing(bay: Bay, halfLength = 28): { x: number; y: number; z: number; yaw: number } {
+  const { fit } = bay, D = Math.round(fit.depthM * M)
+  const half = Math.max(0, Math.ceil(halfLength))
+  const frontLimit = half + 2, backLimit = D - 9 - half
+  const lz = frontLimit <= backLimit
+    ? Math.min(backLimit, Math.max(frontLimit, Math.round(D / 2), D - 34))
+    : Math.round((frontLimit + backLimit) / 2)
+  const [x, z] = toWorld(fit, bay.lane, lz)
   return { x, y: fit.floorYCells, z, yaw: Math.atan2(fit.nx, -fit.nz) }
 }
 

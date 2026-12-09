@@ -23,21 +23,28 @@ const carvedCache = new WeakMap<Uint16Array, { kinds: Uint16Array<ArrayBuffer>; 
 /**
  * Drops baked surface corner entries touching any cell carved by `carveWheelWells` (#262) so freshly carved
  * wheel-well liner walls fall back cleanly to cell-based smoothing while untouched painted fender lips keep
- * their exact baked true surface.
+ * their exact baked true surface. `box`, when given, holds every carved cell: a corner outside it by more than its
+ * own cell is kept without looking (#958: one pane of glass is a sliver of the car).
  */
 export function filterCarvedSurface(
   surface: Uint32Array,
   [w, h, d]: readonly [number, number, number],
   carvedMask: Uint8Array,
+  box?: { readonly low: readonly [number, number, number]; readonly size: readonly [number, number, number] },
 ): Uint32Array<ArrayBuffer> {
   const cw = w + 1, cd = d + 1
   const packed = carvedMask.length < w * h * d
+  // A corner touches the cells one below it to its own on each axis: it can touch the box only from low to high + 1.
+  const x0 = box ? box.low[0] : 0, x1 = box ? box.low[0] + box.size[0] : cw
+  const y0 = box ? box.low[1] : 0, y1 = box ? box.low[1] + box.size[1] : h + 1
+  const z0 = box ? box.low[2] : 0, z1 = box ? box.low[2] + box.size[2] : cd
   const out = new Uint32Array(surface.length)
   try {
     let n = 0
     for (let i = 0; i + 1 < surface.length; i += 2) {
       const cIdx = surface[i]
       const cx = cIdx % cw, rem = (cIdx - cx) / cw, cz = rem % cd, cy = (rem - cz) / cd
+      if (cx < x0 || cx > x1 || cy < y0 || cy > y1 || cz < z0 || cz > z1) { out[n++] = cIdx; out[n++] = surface[i + 1]; continue }
       let hit = false
       for (let dy = -1; dy <= 0 && !hit; dy++) {
         const yy = cy + dy
@@ -168,7 +175,7 @@ export function carveWheelWells(
   motor: CarveMotor,
   thingSize: readonly [number, number, number],
   surface?: Uint32Array | null,
-  opts?: { cache?: boolean },
+  opts?: { cache?: boolean; own?: WheelProfile },
 ): { kinds: Uint16Array<ArrayBuffer>; profile: WheelProfile; surface?: Uint32Array<ArrayBuffer> } | null {
   if (!rollsOnCarWheels(motor as Pick<Motor, 'feet' | 'upright'>)) return null
   // Only carve the full outside shell part, never an interior cabin sub-part.
@@ -288,12 +295,16 @@ export function carveWheelWells(
       const baseMinY = Math.floor(minY)
       const maxCarR = thingSize[1] >= 16 ? 3.80 : 3.48
       const fitR = Math.max(foot.at[1] - baseMinY + 0.12, bakedR)
-      const radius = thingSize[1] >= 22
+      // A record that says where its wheels are (`wheelProfile`, a body baked from a wheel manifest, #961) is not
+      // measured: its tyres are carved and drawn where and as large as it says.
+      const own = opts?.own && opts.own.feet.length === motor.feet.length ? opts.own.feet[motor.feet.indexOf(foot)] : undefined
+      const radius = own ? own.radius : thingSize[1] >= 22
         ? Math.min(4.7, Math.max(3.2, thingSize[1] * 0.135))
         : Math.max(2.9, Math.min(maxCarR, Math.min(fitR, minReach * 0.67)))
-      const width = Math.max(2.2, Math.min(3.2, radius * 0.74))
-      const centerLat = sideLow ? outerLat + width * 0.5 - 0.06 : outerLat - width * 0.5 + 0.06
-      const restHubY = baseMinY + radius
+      const width = own ? own.width : Math.max(2.2, Math.min(3.2, radius * 0.74))
+      const centerLat = own ? own.centerLat : sideLow ? outerLat + width * 0.5 - 0.06 : outerLat - width * 0.5 + 0.06
+      const restHubY = own ? own.restHubY : baseMinY + radius
+      if (own) minY = own.minY
 
       // 3. Carve the static tire & hub cylinder cleanly out of the outside look.
       const carveR = radius + 0.20

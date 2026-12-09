@@ -5,6 +5,7 @@
 //
 // What a record holds was written by someone's model: it is read through the check every time it changes, and a
 // record that does not pass makes no sound and offers nothing.
+import { actions } from '../actions.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
 import type { Thing, Things } from '../things.ts'
@@ -52,12 +53,28 @@ export function played(voice: Sound, made: Things, hud: Hud, input: Input) {
     away.addEventListener('click', put)
     stage.append(away)
     // While it is out, the keys are its own; every other key is kept from the world under it.
-    const pop = input.push({ name: 'playing', solid: true, every: true, key: (code, e) => { if (code === 'Escape' || code === 'KeyE') put(); else if (!e.repeat && it.key(code, true)) downs.add(code); return true }, use: () => true })
+    const pop = input.push({ name: 'playing', solid: true, every: true, key: (code, e) => { if (code === 'Escape' || actions.matches('interact', code)) put(); else if (!e.repeat && it.key(code, true)) downs.add(code); return true }, use: () => true })
     out = { thing: t, it, pop, downs }
     offer.style.display = 'none'
   }
+  const syncOfferLabel = () => {
+    if (near) button.textContent = `Play the ${near.name.slice(0, 40)}${navigator.maxTouchPoints > 0 ? '' : ` (${actions.glyph('interact', 'keyboard')})`}`
+  }
+  const onPlayInteractKey = () => { if (out || !near) return false; take(near); return true }
+  let boundInteractCode = ''
+  let unbindInteractKey: (() => void) | null = null
+  const syncInteractBinding = () => {
+    syncOfferLabel()
+    const next = actions.codeOf('interact')
+    if (next === boundInteractCode) return
+    unbindInteractKey?.()
+    unbindInteractKey = null
+    boundInteractCode = next
+    if (next) unbindInteractKey = input.always(next, onPlayInteractKey) ?? null
+  }
+  syncInteractBinding()
+  actions.onChange(syncInteractBinding)
   button.addEventListener('click', () => { if (near) take(near) })
-  input.always('KeyE', () => { if (out || !near) return false; take(near); return true })
 
   return {
     /** The thing's own sound for being struck, if a cell of it is there and its record has one. */
@@ -81,7 +98,7 @@ export function played(voice: Sound, made: Things, hud: Hud, input: Input) {
         near = best
         offer.style.display = near ? 'block' : 'none'
         // A name is text someone's model wrote: shown as text.
-        if (near) button.textContent = `Play the ${near.name.slice(0, 40)}${navigator.maxTouchPoints > 0 ? '' : ' (E)'}`
+        syncOfferLabel()
       }
     },
     get playing() { return out?.thing.id ?? null },

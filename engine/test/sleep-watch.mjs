@@ -12,7 +12,7 @@
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { LOOK_EVERY_MS, SLEEPERS_A_LOOK, sleepWatch } from '../page/sleep-watch.ts'
-import { SOAK_FAULTS, soakFaults } from './soak-faults.mjs'
+import { SOAK_FAULTS, soakFaults, windowedStallCheck } from './soak-faults.mjs'
 
 const check = (what, run) => { run(); console.log(`ok   ${what}`) }
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8')
@@ -48,22 +48,32 @@ check('as a scene comes to rest: the whole of it, once, whenever it was last ask
 
 check('a look is of a bounded number of sleepers', () => assert.ok(SLEEPERS_A_LOOK > 0 && SLEEPERS_A_LOOK <= 64))
 
-check('one body asleep with nothing under it fails a soak', () => {
+check('hard soak faults fail a soak while soft pile-up counts pass', () => {
   const quiet = () => {}
-  assert.deepEqual(SOAK_FAULTS.map((f) => f.kind), ['asleep_unsupported'])
+  const expectedKinds = ['asleep_unsupported', 'nan_state', 'worker_lost', 'gpu_fault', 'tile_load_failure', 'physics_explosion']
+  assert.deepEqual(SOAK_FAULTS.map((f) => f.kind), expectedKinds)
   for (const none of [undefined, null, {}, { asleep_unsupported: 0 }, { frame_stall: 89, vehicle_overlap: 13 }]) {
     const judged = soakFaults(none, quiet)
-    assert.ok(judged.ok && judged.failures.length === 0 && judged.checks.length === 1, JSON.stringify(none))
+    assert.ok(judged.ok && judged.failures.length === 0 && judged.checks.length === expectedKinds.length, JSON.stringify(none))
   }
-  for (const n of [1, 163]) {
-    const judged = soakFaults({ frame_stall: 3, asleep_unsupported: n }, quiet)
-    assert.equal(judged.ok, false)
-    assert.equal(judged.failures.length, 1)
-    assert.match(judged.failures[0], new RegExp(`asleep_unsupported ${n}\\b`))
+  for (const kind of expectedKinds) {
+    for (const n of [1, 163]) {
+      const judged = soakFaults({ frame_stall: 3, [kind]: n }, quiet)
+      assert.equal(judged.ok, false)
+      assert.equal(judged.failures.length, 1)
+      assert.match(judged.failures[0], new RegExp(`${kind} ${n}\\b`))
+    }
   }
   const said = []
   soakFaults({ asleep_unsupported: 2 }, (line) => said.push(line))
   assert.match(said[0], /^\s+FAIL nothing sleeps with nothing under it/)
+
+  const passWindow = windowedStallCheck({ stalls: 0, worstGapMs: 85 }, { maxStalls: 0, maxWorstGapMs: 250 }, quiet)
+  assert.equal(passWindow.ok, true)
+  assert.equal(passWindow.failures.length, 0)
+  const failWindow = windowedStallCheck({ stalls: 2, worstGapMs: 412 }, { maxStalls: 0, maxWorstGapMs: 250 }, quiet)
+  assert.equal(failWindow.ok, false)
+  assert.equal(failWindow.failures.length, 2)
 })
 
 check('drive-soak and chaos-soak both put it to their verdict', () => {

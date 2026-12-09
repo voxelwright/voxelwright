@@ -1,0 +1,127 @@
+// Shared live San Francisco overlay server (#935): serves static SF tiles, far model, street life, and
+// assets from a built `--dist` folder (`ENGINE_SF_DIST` or `dist-sf`) while overlaying live TypeScript modules
+// (stripped on the fly with mtime caching) and `page/core.wasm` from a target checkout's `engine/` directory.
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+import { extname, join, resolve } from 'node:path'
+import { plain } from '../player/serve.mjs'
+
+const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
+const OVERLAY_ROOT = /^(page|make|kit\/src|blocks|probe)\//
+
+function detectCommit(codeDir) {
+  try {
+    return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: codeDir, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim() || 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
+function injectStudioHtml(html, injectStudio) {
+  if (!injectStudio) return html
+  let snippet = ''
+  if (typeof injectStudio === 'string') {
+    snippet = injectStudio.trimStart().startsWith('<') ? injectStudio : `<script type="module">${injectStudio}</script>`
+  } else {
+    const prefix = typeof injectStudio === 'object' && injectStudio.prefix ? injectStudio.prefix : '/__vw-studio/'
+    const hash = typeof injectStudio === 'object' && injectStudio.hash ? String(injectStudio.hash) : ''
+    snippet = `<script type="module">
+(async () => {
+  while (!globalThis.engine?.recorder) await new Promise((r) => setTimeout(r, 50))
+  const hash = ${JSON.stringify(hash)}
+  if (hash) history.replaceState(null, '', location.pathname + location.search + '#' + hash)
+  const studio = await import(${JSON.stringify(`${prefix}page/studio/index.ts`)})
+  await studio.bootStudio({ engine: globalThis.engine, canvas: document.querySelector('body > canvas') ?? document.querySelector('canvas') })
+})().catch((e) => console.error('studio inject failed:', e))
+</script>`
+  }
+  return html.includes('</body>') ? html.replace('</body>', `${snippet}\n</body>`) : `${html}\n${snippet}`
+}
+
+/**
+ * Serves a built San Francisco folder (`dist`) overlaid with live TypeScript sources and `core.wasm` from
+ * `code` (`<checkout>/engine`). Fails fast if `code/page/core.wasm` is absent unless `opts.allowMissingWasm` is true.
+ */
+export async function overlay(dist, code, opts = {}) {
+  const distDir = resolve(dist)
+  const codeDir = resolve(code)
+  const indexHtml = join(distDir, 'sf', 'index.html')
+  if (!existsSync(indexHtml)) {
+    throw new Error(`${distDir} is not a built San Francisco (missing sf/index.html): pass distDir or set ENGINE_SF_DIST`)
+  }
+  const wasmPath = join(codeDir, 'page', 'core.wasm')
+  if (!opts?.allowMissingWasm && !existsSync(wasmPath)) {
+    throw new Error(`Missing ${wasmPath}. Build core.wasm in ${codeDir} first: npm --prefix engine run core -- --release`)
+  }
+
+  const commit = detectCommit(codeDir)
+  const made = new Map()
+  const source = (rel) => {
+    if (rel === 'page/core.wasm') {
+      return existsSync(wasmPath) ? { file: wasmPath, type: 'application/wasm', strip: false } : null
+    }
+    const ext = extname(rel)
+    if (ext === '.js') {
+      for (const candidate of ['.ts', '.mjs', '.js']) {
+        const file = join(codeDir, rel.replace(/\.js$/, candidate))
+        if (existsSync(file) && statSync(file).isFile()) {
+          return { file, type: 'text/javascript; charset=utf-8', strip: candidate === '.ts' }
+        }
+      }
+      return null
+    }
+    if (ext === '.ts' || ext === '.mjs') {
+      const file = join(codeDir, rel)
+      if (existsSync(file) && statSync(file).isFile()) {
+        return { file, type: 'text/javascript; charset=utf-8', strip: ext === '.ts' }
+      }
+    }
+    if (ext === '.json' && rel.startsWith('page/valet/')) {
+      const file = join(codeDir, rel)
+      if (existsSync(file) && statSync(file).isFile()) {
+        return { file, type: 'application/json', strip: false }
+      }
+    }
+    return null
+  }
+
+  const site = await plain(distDir, '127.0.0.1', 0, {
+    extra: (req, res) => {
+      if (opts?.extraHandler?.(req, res)) return true
+      const rel = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname).replace(/^\/+/, '')
+      if (rel === 'sf/index.html') {
+        let html = readFileSync(indexHtml, 'utf8').replace(/\.\.\/assets\/main-[^"]+\.js/g, '../page/main.js')
+        if (opts?.injectStudio) html = injectStudioHtml(html, opts.injectStudio)
+        const body = Buffer.from(html)
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': body.length })
+        res.end(body)
+        return true
+      }
+      if (rel.includes('..') || !OVERLAY_ROOT.test(rel)) return false
+      const s = source(rel)
+      if (!s) return false
+      const at = statSync(s.file).mtimeMs
+      let body = made.get(s.file)
+      if (!body || body.at !== at) {
+        const raw = readFileSync(s.file)
+        const bytes = s.type.startsWith('text')
+          ? Buffer.from((s.strip ? stripTypeScriptTypes(String(raw)) : String(raw)).replace(NAMED, '$1$2$3.js'))
+          : raw
+        body = { at, bytes }
+        made.set(s.file, body)
+      }
+      res.writeHead(200, { 'Content-Type': s.type, 'Cache-Control': 'no-store', 'Content-Length': body.bytes.length })
+      res.end(body.bytes)
+      return true
+    },
+  })
+
+  return {
+    ...site,
+    port: Number(new URL(site.url).port),
+    dist: distDir,
+    code: codeDir,
+    commit,
+  }
+}
