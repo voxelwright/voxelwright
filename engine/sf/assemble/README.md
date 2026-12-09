@@ -8,7 +8,7 @@ The car assembler turns two faired meshes of one generated car into the game car
 | --- | --- |
 | `--body` | The glassless faired mesh (.glb). Every stage measures this one. |
 | `--glass` | The with-glass faired mesh of the same car (.glb). Only the glass is taken from it. |
-| `--views` | The reference views folder. The wheel stages read `left.png` and `right.png`, and the side-photo gate reads `left.png`. |
+| `--views` | The reference views folder (`front.png`, `left.png`, `rear.png`, `right.png`), on any flat or smoothly shaded backdrop. Only the `views` node reads it: it writes the same views with the backdrop made pure white into `<out>/work/views/`, and the wheel stages and the side-photo gate read those. |
 | `--length-mm` | The car's length in mm. Every stage scales by it (`CAR_MM`). |
 | `--out` | The output folder. |
 | `--baseline` | Optional: a one-mesh copy of the car. The main gate's holes row then counts only the holes this copy does not have. |
@@ -40,9 +40,9 @@ node engine/sf/assemble/run.mjs --list            # the nodes in order
 
 ## The nodes
 
-`classify`, `wells`, `wellfix`, `skinfix`, `split` and `reduce` (Blender) find the outside, cabin and wheel wells, then bake the game-weight outside and cabin. `openings` (`panes.py`) finds and names each window opening. `glass` (`glasspanes.py`) measures each pane from the with-glass mesh. `wheels` measures the wheels from the reference views. `pack` (Blender) writes `<out>/work/car-packed.glb`. `paintcolour` reads the paint colour, `paint` (`smoothshade.py`) bakes smooth paint normals, and `paintcheck` makes that the car. Then come the checks: `reflection` and `crease` on the paint, `gate` (after `gateclasses`), `render` (Blender), `manifest`, `wheelgate`, the optional `sheetglass`, `glassgate` and `photogate`.
+`views` (`views.py`) is first and is the one owner of the reference views' backdrop: the backdrop is what connects to the picture's border and stays within a tolerance of its own row's border colour, and it becomes pure white (`<out>/work/views/views.json` gives the colour and tolerance it found). `classify`, `wells`, `wellfix`, `skinfix`, `split` and `reduce` (Blender) find the outside, cabin and wheel wells, then bake the game-weight outside and cabin. `openings` (`panes.py`) finds and names each window opening. `glass` (`glasspanes.py`) measures each pane from the with-glass mesh. `wheels` measures the wheels from the reference views (`wheelview.py`): each tyre is the circle whose lower arc has the strongest dark-inside, light-outside edge, with the hub allowed to sit nearer the floor than the outline radius (a loaded tyre). It needs no light hub badge; where a badge lies within 5% of that circle's centre and radius, the badge is taken as the axle. `pack` (Blender) writes `<out>/work/car-packed.glb`. `paintcolour` reads the paint colour, `paint` (`smoothshade.py`) bakes smooth paint normals, and `paintcheck` makes that the car. Then come the checks: `reflection` and `crease` on the paint, `gate` (after `gateclasses`), `render` (Blender), `manifest`, `wheelgate`, the optional `sheetglass`, `glassgate` and `photogate`.
 
-`node engine/test/car-assembler.mjs` checks the list without running it, on any machine. It fails when a node's program or module is missing, when an input is made by no earlier node and is no workflow input, or when two nodes write the same file.
+`node engine/test/car-assembler.mjs` checks the list without running it, on any machine. It fails when a node's program or module is missing, when an input is made by no earlier node and is no workflow input, or when two nodes write the same file, and when any node but `views` reads the source views. When the assembler's Python is present it also runs `selftest.py`: a synthetic side view on a grey backdrop with badge-free black wheels, flattened at the floor and joined above by the wheel wells, must give two wheels a side within 1.5 px and 2%.
 
 ## Not built
 
@@ -51,4 +51,4 @@ node engine/sf/assemble/run.mjs --list            # the nodes in order
 - The old opening finder still runs its full fit to find and name openings (about 12 s); only the names and rough places are used.
 - The classifier does not yet take the measured glass as its boundary (the gate's poke row).
 - Quarter-glass doming, the rear wiper mount, gloss-black trim, and lamps as separate parts.
-- A second car.
+- The wheel finder on real photographs with a dark contact shadow under the tyre: on one bench photo the shadow hides the front tyre's lower arc and the finder misplaces that wheel. Generated views and studio photos with a light floor work.
