@@ -54,7 +54,7 @@ const open = async (context) => {
   page.said = []
   page.on('pageerror', (e) => page.errors.push(e.message))
   page.on('console', (m) => { page.said.push(m.text()); if (m.type() === 'error' && !/404 \(Not Found\)/.test(m.text())) page.errors.push(m.text()) })
-  await page.goto(`${site.url}/sf/index.html`)
+  await page.goto(`${site.url}/sf/index.html?boards=1`)
   await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine.eggs, null, { timeout: 180_000 })
   // The visitor has engaged (first.ts): the realm's controls, which the eggs' line and player join, are shown.
   await page.evaluate(() => { globalThis.engine.scale = 1; globalThis.engine.first?.engage() })
@@ -337,7 +337,7 @@ const openFirst = async (context, insets = null) => {
   page.errors = []
   page.on('pageerror', (e) => page.errors.push(e.message))
   page.on('console', (m) => { if (m.type() === 'error' && !/404 \(Not Found\)/.test(m.text())) page.errors.push(m.text()) })
-  await page.goto(`${site.url}/sf/index.html`)
+  await page.goto(`${site.url}/sf/index.html?boards=1`)
   await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine.eggs?.first && globalThis.engine.explore && globalThis.engine.boards?.where('explore'), null, { timeout: 180_000 })
   await settle(page)
   return page

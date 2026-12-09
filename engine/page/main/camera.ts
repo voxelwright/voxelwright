@@ -298,7 +298,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   const noWayIn = () => {
     if (!first || first.engaged || openly) return
     openly = true
-    if (meant) return first.engage()
+    if (meant || askedAct) return first.engage()
     addEventListener('keydown', (e) => { if (!['Shift', 'Control', 'Alt', 'Meta', 'Tab'].includes(e.key)) first.engage() }, true)
     canvas.addEventListener('click', () => first.engage())
   }

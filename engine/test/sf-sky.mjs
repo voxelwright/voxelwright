@@ -101,7 +101,7 @@ try {
     console.log(`${size}:`)
     const phone = size !== 'desk', context = await browser.newContext(SIZES[size]), page = await context.newPage()
     page.on('pageerror', (e) => errors.push(`${size}: ${e.message}`))
-    await page.goto(`${site.url}/sf/index.html?arrival=0`)
+    await page.goto(`${site.url}/sf/index.html?boards=1&arrival=0`)
     await ready(page)
     await page.waitForTimeout(2000)
     const shut = await look(page)

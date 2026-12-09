@@ -51,7 +51,8 @@ import { arg, CHROME, has, here, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
 const given = arg('dist', 'dist-sf'), dist = isAbsolute(given) ? given : resolve(here, given), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'logos', 'after'))
-const query = arg('query', 'arrival=0')
+// (`boards=1`: the game draws no boards, page/boards-gate.ts; the logos are what this check reads.)
+const query = arg('query', 'arrival=0&boards=1')
 const only = new Set(arg('only', 'desktop,phone,night').split(','))
 const IOU = 0.45
 /** How tall and how wide a logo must be for its mark to have a pixel each for its stems and the gaps between (Twitch and the "in": seven across, five up and their sides). */
@@ -78,7 +79,11 @@ const open = async (context) => {
   page.errors = []
   page.on('pageerror', (e) => page.errors.push(e.message))
   await page.goto(`${site.url}/sf/index.html${query ? `?${query}` : ''}`)
-  await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine.boards, null, { timeout: 300_000 })
+  await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: 300_000 })
+  // Not vacuous (#1043): the page must draw its boards, and the logos among them, or there is nothing here to read. A page
+  // that never will (the game's, without `?boards=1`) says so in a minute, not in the five that the logos' own wait took.
+  const drew = await page.waitForFunction(() => { const b = globalThis.engine.boards; return b ? b.records.filter((r) => r.type === 'logo').length : 0 }, null, { timeout: 90_000 }).then((h) => h.jsonValue(), () => 0)
+  if (!drew) throw new Unread(`the page drew no logos (opened with ?${query}): the game draws no boards unless asked, add boards=1`)
   // Whatever the page lays over the picture is not the picture (the controls are drawn on a canvas of their own,
   // blocks/stage.ts): hidden while it is read, the engine's canvas (the page's first) alone shown.
   await page.addStyleTag({ content: 'html.reading body * { visibility: hidden !important } html.reading canvas.picture { visibility: visible !important }' })
