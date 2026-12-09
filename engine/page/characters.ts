@@ -1,0 +1,1214 @@
+// WebGPU Skinned Animated Character Renderer (`CHR1` + direct `.glb`), built for both player characters and NPCs.
+//
+// Zero-cost when unused: allocates no GPU buffers, textures, or pipelines until a character model is loaded.
+// Renders up to `MAX_CHAR_INSTANCES` (64) concurrent skinned characters in the shared TBDR overlay pass using
+// Voxelwright's exact world lighting (`march.ts` `SUNLIT` & `LIGHT`, `lights.ts` `evalLocalLights`, `people.ts`
+// night visibility fill, behind-glass `panes` attenuation), per-vertex skeletal TAA velocity (`prevJoints` +
+// `prevModel`), and TSR albedo demodulation (`recordAux`).
+import { DEPTH, FAR, NEAR, shader, viewProjection, type Offscreen } from '../probe/gpu.ts'
+import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, type Marcher, type OverlayTemporal, type View } from './march.ts'
+import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
+import {
+  CHR_STATIC_FLOATS,
+  MAX_SKIN_JOINTS,
+  parseCharacterAuto,
+  type CharacterAsset,
+  type CharacterMaterial,
+} from './character-format.ts'
+import {
+  createAnimInstance,
+  stepCharacterAnim,
+  type CharacterAnimInstance,
+  type CharacterClipOverride,
+  type CharacterPoseResult,
+} from './character-anim.ts'
+import { PEOPLE_LAMPLIGHT_WGSL, isTownEye, type Person } from './people.ts'
+import { NAMED } from './moves.ts'
+import { chance } from './residents.ts'
+import { SF_SPECIALIST_SKINS, type SfSpecialistSkin } from './sf-resident-roster.ts'
+
+/** Maximum concurrent skinned characters drawn in one frame (player + multiplayer + NPCs). */
+export const MAX_CHAR_INSTANCES = 64
+/** Distance (world cells; 450 = 45 m) within which non-player NPCs switch to skinned meshes. */
+export const MAX_SKINNED_NPC_DIST = 450
+/** Exit hysteresis distance (490 = 49 m) so NPCs walking near the 45 m boundary never flicker between voxel and skinned. */
+export const MAX_SKINNED_NPC_DIST_EXIT = 490
+/** Slots reserved for the local player (`p.own`) so nearby/distant NPCs can never crowd out the player avatar. */
+const RESERVED_OWN_SLOTS = 2
+/** Maximum joint matrices in the shared per-frame GPU skinning palette (64 chars x 64 joints avg, grows if needed). */
+const INIT_JOINT_CAPACITY = 2048
+/** Floats per `CharInstance` in the GPU storage buffer (model 16 + prevModel 16 + meta 4 = 36 floats = 144 bytes). */
+const INSTANCE_FLOATS = 36
+/** Floats per `CharFrameU` uniform (vp 16 + prevVp 16 + eye/hasPrev 4 + jitter/res 4 + block/lamps/pad 4 = 44 floats = 176 bytes). */
+const FRAME_UNIFORM_FLOATS = 44
+/** Floats per `CharMaterialU` uniform (baseColor 4 + emissive/metallic 4 + rough/cutoff/hasNormal/isMask 4 = 12 floats = 48 bytes). */
+const MAT_UNIFORM_FLOATS = 12
+
+const CHAR_WGSL = /* wgsl */ `
+struct FrameU {
+  vp: mat4x4f,
+  prevVp: mat4x4f,
+  eye: vec3f, hasPrevCam: f32,
+  ndcJitter: vec2f, res: vec2f,
+  block: vec2f, lamps: f32, pad0: f32,
+}
+struct CharInst {
+  model: mat4x4f,
+  prevModel: mat4x4f,
+  jointOffset: u32,
+  jointCount: u32,
+  feetY: f32,
+  pad1: f32,
+}
+struct MatU {
+  baseColor: vec4f,
+  emissive: vec3f, metallic: f32,
+  roughness: f32, alphaCutoff: f32, hasNormalMap: f32, isMask: f32,
+}
+@group(0) @binding(0) var<uniform> u: FrameU;
+@group(0) @binding(1) var<storage, read> instances: array<CharInst>;
+@group(0) @binding(2) var<storage, read> currJoints: array<mat4x4f>;
+@group(0) @binding(3) var<storage, read> prevJoints: array<mat4x4f>;
+
+${GLOBALS}
+${LOCAL_LIGHTS_STRUCT}
+@group(1) @binding(0) var<uniform> g: Globals;
+@group(1) @binding(1) var sunMap: texture_2d_array<f32>;
+@group(1) @binding(2) var panes: texture_2d<f32>;
+@group(1) @binding(3) var<uniform> localLights: LocalLights;
+${SUNLIT}
+${LIGHT}
+${localLightsEval()}
+
+@group(2) @binding(0) var<uniform> mat: MatU;
+@group(2) @binding(1) var baseTex: texture_2d<f32>;
+@group(2) @binding(2) var normalTex: texture_2d<f32>;
+@group(2) @binding(3) var mrTex: texture_2d<f32>;
+@group(2) @binding(4) var texSampler: sampler;
+
+const NIGHT_FILL = vec3f(0.62, 0.64, 0.74);
+const NIGHT_EDGE = vec3f(0.040, 0.048, 0.066);
+
+struct VertOut {
+  @builtin(position) pos: vec4f,
+  @location(0) worldPos: vec3f,
+  @location(1) worldNrm: vec3f,
+  @location(2) worldTan: vec4f,
+  @location(3) uv: vec2f,
+  @location(4) currClip: vec4f,
+  @location(5) prevClip: vec4f,
+  @location(6) @interpolate(flat) feetY: f32,
+}
+
+fn skinMatrix(base: u32, jCount: u32, j: vec4<u32>, w: vec4f, usePrev: bool) -> mat4x4f {
+  let wSum = w.x + w.y + w.z + w.w;
+  if (wSum < 0.0001 || jCount == 0u) {
+    return mat4x4f(vec4f(1, 0, 0, 0), vec4f(0, 1, 0, 0), vec4f(0, 0, 1, 0), vec4f(0, 0, 0, 1));
+  }
+  let inv = 1.0 / wSum;
+  let wn = w * inv;
+  let maxJ = jCount - 1u;
+  let j0 = base + min(j.x, maxJ);
+  let j1 = base + min(j.y, maxJ);
+  let j2 = base + min(j.z, maxJ);
+  let j3 = base + min(j.w, maxJ);
+  if (usePrev) {
+    return prevJoints[j0] * wn.x + prevJoints[j1] * wn.y + prevJoints[j2] * wn.z + prevJoints[j3] * wn.w;
+  }
+  return currJoints[j0] * wn.x + currJoints[j1] * wn.y + currJoints[j2] * wn.z + currJoints[j3] * wn.w;
+}
+
+@vertex fn vs(
+  @builtin(instance_index) instIdx: u32,
+  @location(0) p: vec3f,
+  @location(1) n: vec3f,
+  @location(2) t: vec4f,
+  @location(3) uv: vec2f,
+  @location(4) joints: vec4<u32>,
+  @location(5) weights: vec4f,
+) -> VertOut {
+  let inst = instances[instIdx];
+  let sm = skinMatrix(inst.jointOffset, inst.jointCount, joints, weights, false);
+  let localP = (sm * vec4f(p, 1.0)).xyz;
+  let worldP = (inst.model * vec4f(localP, 1.0)).xyz;
+  let skinN = (sm * vec4f(n, 0.0)).xyz;
+  let worldN = (inst.model * vec4f(skinN, 0.0)).xyz;
+  let skinT = (sm * vec4f(t.xyz, 0.0)).xyz;
+  let worldT = (inst.model * vec4f(skinT, 0.0)).xyz;
+
+  let prevSm = skinMatrix(inst.jointOffset, inst.jointCount, joints, weights, true);
+  let prevLocalP = (prevSm * vec4f(p, 1.0)).xyz;
+  let prevWorldP = (inst.prevModel * vec4f(prevLocalP, 1.0)).xyz;
+
+  let currClip = u.vp * vec4f(worldP, 1.0);
+  let prevClip = u.prevVp * vec4f(prevWorldP, 1.0);
+
+  var out: VertOut;
+  out.pos = vec4f(currClip.x - u.ndcJitter.x * currClip.w, currClip.y - u.ndcJitter.y * currClip.w, currClip.z, currClip.w);
+  out.worldPos = worldP;
+  out.worldNrm = worldN;
+  out.worldTan = vec4f(worldT, t.w);
+  out.uv = uv;
+  out.currClip = currClip;
+  out.prevClip = prevClip;
+  out.feetY = inst.feetY;
+  return out;
+}
+
+${PEOPLE_LAMPLIGHT_WGSL}
+
+fn evalCharacter(in: VertOut, front: bool) -> vec4f {
+  // Sample all textures in uniform control flow before any discard or per-fragment branch (WGSL uniformity).
+  let baseSample = textureSample(baseTex, texSampler, in.uv) * mat.baseColor;
+  let mrSample = textureSample(mrTex, texSampler, in.uv);
+  let nrmSample = textureSample(normalTex, texSampler, in.uv);
+  if (mat.isMask > 0.5 && baseSample.a < mat.alphaCutoff) { discard; }
+  let rough = clamp(mrSample.g * mat.roughness, 0.08, 0.98);
+  let metal = clamp(mrSample.b * mat.metallic, 0.0, 1.0);
+  let albedo = baseSample.rgb * (1.0 - metal * 0.45);
+
+  let seen = in.worldPos - u.eye;
+  let dist = max(length(seen), 0.001);
+  let rd = seen / dist;
+
+  var n = normalize(in.worldNrm) * select(-1.0, 1.0, front);
+  if (mat.hasNormalMap > 0.5) {
+    let tLen = length(in.worldTan.xyz);
+    if (tLen > 0.0001) {
+      let tVec = normalize(in.worldTan.xyz - n * dot(in.worldTan.xyz, n));
+      let bVec = cross(n, tVec) * in.worldTan.w;
+      let ts = nrmSample.xyz * 2.0 - 1.0;
+      n = normalize(tVec * ts.x + bVec * ts.y + n * max(ts.z, 0.05));
+    }
+  }
+
+  var direct = max(dot(n, g.sun), 0.0);
+  if (direct > 0.0) {
+    let sunny = sunlit(in.worldPos, n, 0u);
+    if (sunny >= 0.0) { direct *= sunny; }
+  }
+  let open = clamp(0.65 + 0.025 * (in.worldPos.y - in.feetY) + 0.2 * n.y, 0.48, 1.0);
+  var col = shade(albedo, n, rd, g.sun, direct, open, rough, 0.0);
+
+  // Add material emissive if present
+  col += mat.emissive * 1.5;
+
+  // Town street-lamp pools at night (matching people.ts)
+  if (g.weather.z > 0.0 && u.lamps > 0.0) {
+    col += albedo * vec3f(1.0, 0.78, 0.48) * min(lamplight(in.worldPos, n, in.feetY), 1.3) * g.weather.z * 1.5;
+    col += albedo * vec3f(0.9, 0.8, 0.7) * 0.06 * g.weather.z;
+  }
+
+  // Night visibility fill + rim (matching people.ts so player & NPCs read clearly at night)
+  let night = 1.0 - smoothstep(0.1, 0.5, g.day);
+  if (night > 0.0) {
+    let toEye = max(dot(n, -rd), 0.0);
+    let bright = max(albedo.r, max(albedo.g, albedo.b));
+    col += albedo / (1.0 + 3.0 * bright) * NIGHT_FILL * (0.4 + 0.6 * toEye) * open * night;
+    col += (NIGHT_EDGE + albedo / (1.0 + 3.0 * bright) * 0.25) * pow(1.0 - toEye, 2.0) * (0.6 + 0.4 * max(n.y, 0.0)) * night;
+  }
+
+  if (localLights.info.x > 0u) {
+    col += evalLocalLights(in.worldPos, n, rd, albedo, rough, 0.0, 0.0);
+  }
+
+  // Wet clothes darken slightly in rain
+  col *= 1.0 - 0.14 * g.weather.y;
+
+  // Behind-glass attenuation (storefront windows, vehicle glass)
+  let pane = textureLoad(panes, vec2i(in.pos.xy), 0);
+  col = max(col, vec3f(0.0)) * select(vec3f(1.0), pane.rgb, pane.a > 0.0 && dist > pane.a);
+  return vec4f(col, 1.0);
+}
+
+struct VelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+
+@fragment fn fs(in: VertOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  return evalCharacter(in, front);
+}
+
+@fragment fn fs_vel(in: VertOut, @builtin(front_facing) front: bool) -> VelOut {
+  let colour = evalCharacter(in, front);
+  var vel = vec2f(0.0);
+  if (u.hasPrevCam >= 0.5 && min(in.prevClip.w, in.currClip.w) > 0.0001) {
+    vel = (in.prevClip.xy / in.prevClip.w - in.currClip.xy / in.currClip.w) * vec2f(0.5, -0.5);
+  }
+  return VelOut(colour, vel);
+}
+
+@fragment fn fs_aux(in: VertOut) -> @location(0) vec4f {
+  let baseSample = textureSample(baseTex, texSampler, in.uv) * mat.baseColor;
+  if (mat.isMask > 0.5 && baseSample.a < mat.alphaCutoff) { discard; }
+  return vec4f(clamp(baseSample.rgb, vec3f(0.25), vec3f(1.0)), 0.0);
+}
+`
+
+interface GpuMaterial {
+  readonly uniform: GPUBuffer
+  readonly group: GPUBindGroup
+  readonly doubleSided: boolean
+}
+
+interface GpuCharacterModel {
+  readonly id: string
+  readonly asset: CharacterAsset
+  readonly staticBuf: GPUBuffer
+  readonly skinBuf: GPUBuffer
+  readonly indexBuf: GPUBuffer
+  readonly textures: GPUTexture[]
+  readonly materials: GpuMaterial[]
+  readonly uploadMs: number
+  readonly bytes: number
+}
+
+interface QueuedDraw {
+  readonly model: GpuCharacterModel
+  readonly slot: number
+  readonly seed: number
+  readonly own: boolean
+  readonly pose: CharacterPoseResult
+}
+
+export interface CharacterModelInfo {
+  readonly id: string
+  readonly name: string
+  readonly source: string
+  readonly vertices: number
+  readonly triangles: number
+  readonly joints: number
+  readonly clips: readonly string[]
+  readonly clipAliases: CharacterAsset['clipAliases']
+  readonly bytes: number
+  readonly uploadMs: number
+  readonly heightCells: number
+}
+
+export interface CharacterRendererStats {
+  readonly loadedModels: readonly CharacterModelInfo[]
+  readonly playerAvatar: string | null
+  readonly npcDefaultAvatar: string | null
+  readonly npcAssignments: number
+  readonly drawnInstances: number
+  readonly drawnTriangles: number
+  readonly activePlayerClip: string | null
+  readonly activePlayerUpperClip: string | null
+  readonly activePlayerTime: number
+  readonly override: CharacterClipOverride | null
+  readonly lastError: string | null
+}
+
+export interface CharacterRenderer {
+  /** Resolves the avatar id that should draw this `Person`, or `null` to keep the procedural voxel figure. */
+  avatarFor(p: Person): string | null
+  /** Loads (or returns cached) a character model from a URL (`.chr` or `.glb`) or manifest name. Pass `{ force: true }` to bypass cache on re-import. */
+  load(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo>
+  /** Loads a character model directly from raw bytes (`.chr` or `.glb`), e.g. from drag-and-drop. */
+  loadBuffer(id: string, buffer: ArrayBuffer, source?: string): Promise<CharacterModelInfo>
+  /** Sets the local player's avatar (pass `null` to return to the voxel figure). */
+  setPlayerAvatar(nameOrUrl: string | null, opts?: { force?: boolean }): Promise<CharacterModelInfo | null>
+  /** Sets an optional default avatar for all NPCs (pass `null` to revert NPCs to voxel figures). */
+  setNpcDefaultAvatar(nameOrUrl: string | null, opts?: { force?: boolean }): Promise<CharacterModelInfo | null>
+  /** Assigns a specific loaded avatar id to a single NPC seed (`null` clears). */
+  setNpcAvatar(seed: number, avatarId: string | null): void
+  /** Assigns the city's resident roster. Models load when the camera gets close enough to use them. */
+  setResidentRoster(slugs: readonly string[], specialists?: readonly SfSpecialistSkin[]): void
+  /** Forces/previews a specific animation clip on the player (or `null` for automatic gameplay locomotion). */
+  setClipOverride(override: CharacterClipOverride | null): void
+  /** Begins collecting skinned persons for the current frame (called by `people.ts` at start of `prepare`). */
+  beginFrame(anchor: readonly [number, number, number], seconds: number): void
+  /** Claims a `Person` for skinned rendering (`distCells` = distance from camera eye). Returns `true` if claimed. */
+  claim(p: Person, distCells?: number): boolean
+  /** Uploads instance & joint palettes for all claimed characters and prepares pipelines. */
+  prepare(to: Offscreen, view: View, temporal?: OverlayTemporal): boolean
+  /** Records skinned character draws into the shared TBDR overlay render pass. */
+  record(pass: GPURenderPassEncoder): void
+  /** Records albedo-demodulation aux pass for TSR (`march.surfaceAuxView`). */
+  recordAux(pass: GPURenderPassEncoder): void
+  /** Current status & diagnostics. */
+  stats(): CharacterRendererStats
+  /** Unloads a cached character model by id (or all models if omitted). */
+  unload(id?: string): void
+}
+
+/** Resolves a short character name (`style-c`) to `/characters/style-c.chr`, preserving full/relative URLs. */
+export function resolveCharacterUrl(nameOrUrl: string): { id: string; url: string } {
+  const trimmed = nameOrUrl.trim()
+  if (!trimmed) throw new Error('empty character name or URL')
+  if (/^(https?:|blob:|data:|\/|\.\/)/i.test(trimmed)) {
+    const clean = trimmed.split('?')[0].split('/').pop() ?? 'character'
+    const id = clean.replace(/\.(chr|glb)$/i, '') || 'character'
+    return { id, url: trimmed }
+  }
+  const hasExt = /\.(chr|glb)$/i.test(trimmed)
+  const id = trimmed.replace(/\.(chr|glb)$/i, '')
+  if (!/^[a-z0-9._-]{1,80}$/i.test(id) || id.includes('..')) throw new Error(`invalid character id "${nameOrUrl}"`)
+  return { id, url: `/characters/${hasExt ? trimmed : `${id}.chr`}` }
+}
+
+/**
+ * Parses a character query parameter (`?avatar=<slug>` or `?npcAvatar=<slug>`).
+ * Strictly restricts URL query parameters to safe local character slugs (resolving only to `/characters/<slug>.chr`)
+ * so untrusted shared links cannot force the tab to fetch arbitrary external URLs or `data:` payloads.
+ * Explicit `engine.avatar.use(url)` calls remain unrestricted for local/developer workflows.
+ */
+export function avatarParam(query: URLSearchParams, paramName = 'avatar'): string | null {
+  const raw = query.get(paramName)?.trim() ?? ''
+  if (!raw || raw === '0' || raw === 'false') return null
+  const clean = raw.replace(/\.(chr|glb)$/i, '')
+  if (!/^[a-z0-9._-]{1,80}$/i.test(clean) || clean.includes('..') || raw.includes('/') || raw.includes('\\') || raw.includes(':')) {
+    return null
+  }
+  return raw
+}
+
+/**
+ * Returns true when a `Person` is eligible for skinned rendering.
+ * Declines persons in voxel-only states that do not yet have skinned equivalents (ragdoll limbs,
+ * open parachute canopy, rain umbrella, or phone filming) so `people.ts` keeps drawing them via `figure()`.
+ */
+export function canClaimSkinnedPerson(p: Person, phoneRead = false): boolean {
+  if (p.ragdollPose?.limbs && p.ragdollPose.limbs.length > 0) return false
+  if ((p.canopy ?? 0) > 0.05) return false
+  if (p.umbrella) return false
+  if ((p.reading ?? 0) > 0.05 && !phoneRead) return false
+  if ((p.filming ?? 0) > 0.05) return false
+  return true
+}
+
+interface CharGpuState {
+  bgl0: GPUBindGroupLayout
+  bgl1: GPUBindGroupLayout
+  bgl2: GPUBindGroupLayout
+  layout: GPUPipelineLayout
+  module: GPUShaderModule
+  sampler: GPUSampler
+  whiteTex: GPUTexture
+  whiteView: GPUTextureView
+  flatNormalTex: GPUTexture
+  flatNormalView: GPUTextureView
+  frameUniform: GPUBuffer
+  instanceBuf: GPUBuffer
+  currJointsBuf: GPUBuffer
+  prevJointsBuf: GPUBuffer
+  jointCapacity: number
+  group0: GPUBindGroup
+  pipelines: Map<string, GPURenderPipeline>
+}
+
+export function createCharacterRenderer(
+  device: GPUDevice,
+  march: Marcher,
+): CharacterRenderer {
+  const models = new Map<string, GpuCharacterModel>()
+  const loading = new Map<string, Promise<CharacterModelInfo>>()
+  const animInstances = new Map<number, CharacterAnimInstance>()
+  const npcMap = new Map<number, string>()
+  const failedResidentLoads = new Set<string>()
+  let residentRoster: readonly string[] = []
+  let specialistRoster = new Set<SfSpecialistSkin>()
+
+  let playerAvatarId: string | null = null
+  let npcDefaultId: string | null = null
+  let clipOverride: CharacterClipOverride | null = null
+  let lastError: string | null = null
+
+  // Lazily initialized GPU resources (zero allocation until the first character model is loaded!)
+  let gpu: CharGpuState | null = null
+  let gpuInitPromise: Promise<CharGpuState> | null = null
+
+  let worldGroupCache: { panes: GPUTextureView; group: GPUBindGroup } | null = null
+
+  const frameUniformData = new Float32Array(FRAME_UNIFORM_FLOATS)
+  const instanceData = new Float32Array(MAX_CHAR_INSTANCES * INSTANCE_FLOATS)
+  const instanceDataU32 = new Uint32Array(instanceData.buffer)
+  let currJointData = new Float32Array(INIT_JOINT_CAPACITY * 16)
+  let prevJointData = new Float32Array(INIT_JOINT_CAPACITY * 16)
+
+  const anchorScratch: [number, number, number] = [0, 0, 0]
+  const localEyeScratch: [number, number, number] = [0, 0, 0]
+  const prevEyeScratch: [number, number, number] = [0, 0, 0]
+  const camWrap = {
+    eye: localEyeScratch,
+    forward: [0, 0, 1] as readonly [number, number, number],
+    right: [1, 0, 0] as readonly [number, number, number],
+    up: [0, 1, 0] as readonly [number, number, number],
+    tanHalf: 1,
+  }
+  const prevCamWrap = {
+    eye: prevEyeScratch,
+    forward: [0, 0, 1] as readonly [number, number, number],
+    right: [1, 0, 0] as readonly [number, number, number],
+    up: [0, 1, 0] as readonly [number, number, number],
+    tanHalf: 1,
+  }
+
+  let frameNo = 0
+  let frameSeconds = 0
+  let jointCursor = 0
+  const queued: QueuedDraw[] = []
+  let preparedFormat: GPUTextureFormat | null = null
+  let preparedWriteVel = false
+  let preparedPanes: GPUTextureView | null = null
+  let lastPlayerClip: string | null = null
+  let lastPlayerUpperClip: string | null = null
+  let lastPlayerTime = 0
+  let lastDrawnTris = 0
+
+  async function ensureGpu(): Promise<CharGpuState> {
+    if (gpu) return gpu
+    if (gpuInitPromise) return gpuInitPromise
+    gpuInitPromise = (async (): Promise<CharGpuState> => {
+      const bgl0 = device.createBindGroupLayout({
+        label: 'char-bgl0',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        ],
+      })
+      const bgl1 = device.createBindGroupLayout({
+        label: 'char-bgl1',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+          { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        ],
+      })
+      const bgl2 = device.createBindGroupLayout({
+        label: 'char-bgl2',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        ],
+      })
+      const layout = device.createPipelineLayout({ label: 'char-layout', bindGroupLayouts: [bgl0, bgl1, bgl2] })
+      const module = await shader(device, 'characters', CHAR_WGSL)
+      const sampler = device.createSampler({
+        label: 'char-sampler',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        mipmapFilter: 'linear',
+        maxAnisotropy: 8,
+        addressModeU: 'repeat',
+        addressModeV: 'repeat',
+      })
+      const whiteTex = device.createTexture({
+        label: 'char-white',
+        size: [1, 1],
+        format: 'rgba8unorm-srgb',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+      device.queue.writeTexture({ texture: whiteTex }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1])
+      const flatNormalTex = device.createTexture({
+        label: 'char-flat-nrm',
+        size: [1, 1],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+      device.queue.writeTexture({ texture: flatNormalTex }, new Uint8Array([128, 128, 255, 255]), { bytesPerRow: 4 }, [1, 1])
+      const frameUniform = device.createBuffer({
+        label: 'char-frame-u',
+        size: FRAME_UNIFORM_FLOATS * 4,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      })
+      const instanceBuf = device.createBuffer({
+        label: 'char-instances',
+        size: MAX_CHAR_INSTANCES * INSTANCE_FLOATS * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      })
+      const currJointsBuf = device.createBuffer({
+        label: 'char-curr-joints',
+        size: INIT_JOINT_CAPACITY * 64,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      })
+      const prevJointsBuf = device.createBuffer({
+        label: 'char-prev-joints',
+        size: INIT_JOINT_CAPACITY * 64,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      })
+      const group0 = device.createBindGroup({
+        label: 'char-bg0',
+        layout: bgl0,
+        entries: [
+          { binding: 0, resource: { buffer: frameUniform } },
+          { binding: 1, resource: { buffer: instanceBuf } },
+          { binding: 2, resource: { buffer: currJointsBuf } },
+          { binding: 3, resource: { buffer: prevJointsBuf } },
+        ],
+      })
+      const state: CharGpuState = {
+        bgl0, bgl1, bgl2, layout, module, sampler,
+        whiteTex, whiteView: whiteTex.createView(),
+        flatNormalTex, flatNormalView: flatNormalTex.createView(),
+        frameUniform, instanceBuf, currJointsBuf, prevJointsBuf,
+        jointCapacity: INIT_JOINT_CAPACITY,
+        group0,
+        pipelines: new Map(),
+      }
+      gpu = state
+      return state
+    })()
+    return gpuInitPromise
+  }
+
+  function ensureJointCapacity(g: CharGpuState, needed: number): void {
+    if (needed <= g.jointCapacity) return
+    const nextCap = Math.min(MAX_CHAR_INSTANCES * MAX_SKIN_JOINTS, Math.max(needed, g.jointCapacity * 2))
+    g.currJointsBuf.destroy()
+    g.prevJointsBuf.destroy()
+    g.currJointsBuf = device.createBuffer({ label: 'char-curr-joints', size: nextCap * 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+    g.prevJointsBuf = device.createBuffer({ label: 'char-prev-joints', size: nextCap * 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+    g.jointCapacity = nextCap
+    g.group0 = device.createBindGroup({
+      label: 'char-bg0',
+      layout: g.bgl0,
+      entries: [
+        { binding: 0, resource: { buffer: g.frameUniform } },
+        { binding: 1, resource: { buffer: g.instanceBuf } },
+        { binding: 2, resource: { buffer: g.currJointsBuf } },
+        { binding: 3, resource: { buffer: g.prevJointsBuf } },
+      ],
+    })
+    const nextCurr = new Float32Array(nextCap * 16)
+    nextCurr.set(currJointData)
+    currJointData = nextCurr
+    const nextPrev = new Float32Array(nextCap * 16)
+    nextPrev.set(prevJointData)
+    prevJointData = nextPrev
+  }
+
+  function pipelineFor(
+    g: CharGpuState,
+    kind: 'lit' | 'vel' | 'aux',
+    fmt: GPUTextureFormat,
+    doubleSided: boolean,
+  ): GPURenderPipeline {
+    const key = `${kind}:${fmt}:${doubleSided ? 1 : 0}`
+    let p = g.pipelines.get(key)
+    if (p) return p
+    const vertex: GPUVertexState = {
+      module: g.module,
+      entryPoint: 'vs',
+      buffers: [
+        {
+          arrayStride: CHR_STATIC_FLOATS * 4,
+          attributes: [
+            { shaderLocation: 0, offset: 0, format: 'float32x3' },
+            { shaderLocation: 1, offset: 12, format: 'float32x3' },
+            { shaderLocation: 2, offset: 24, format: 'float32x4' },
+            { shaderLocation: 3, offset: 40, format: 'float32x2' },
+          ],
+        },
+        {
+          arrayStride: 16,
+          attributes: [
+            { shaderLocation: 4, offset: 0, format: 'uint16x4' },
+            { shaderLocation: 5, offset: 8, format: 'unorm16x4' },
+          ],
+        },
+      ],
+    }
+    const targets: GPUColorTargetState[] =
+      kind === 'aux'
+        ? [{ format: VIS_NORMAL_FORMAT }]
+        : kind === 'vel'
+          ? [{ format: fmt }, { format: VELOCITY_FORMAT }]
+          : [{ format: fmt }]
+    p = device.createRenderPipeline({
+      label: `char-${key}`,
+      layout: g.layout,
+      vertex,
+      fragment: {
+        module: g.module,
+        entryPoint: kind === 'aux' ? 'fs_aux' : kind === 'vel' ? 'fs_vel' : 'fs',
+        targets,
+      },
+      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: doubleSided ? 'none' : 'back' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: kind !== 'aux', depthCompare: kind === 'aux' ? 'less-equal' : 'less' },
+    })
+    g.pipelines.set(key, p)
+    return p
+  }
+
+  function worldGroupFor(g: CharGpuState, panes: GPUTextureView): GPUBindGroup {
+    if (worldGroupCache?.panes !== panes) {
+      worldGroupCache = {
+        panes,
+        group: device.createBindGroup({
+          label: 'char-bg1',
+          layout: g.bgl1,
+          entries: [
+            { binding: 0, resource: { buffer: march.globals } },
+            { binding: 1, resource: march.sun.all },
+            { binding: 2, resource: panes },
+            { binding: 3, resource: { buffer: march.localLights.buffer } },
+          ],
+        }),
+      }
+    }
+    return worldGroupCache.group
+  }
+
+  async function decodeMippedBitmaps(bytes: Uint8Array<ArrayBuffer>, mimeType: string): Promise<{ width: number; height: number; bitmaps: ImageBitmap[] }> {
+    const full = await createImageBitmap(new Blob([bytes], { type: mimeType || 'image/png' }), {
+      colorSpaceConversion: 'none',
+      premultiplyAlpha: 'none',
+    })
+    const bitmaps: ImageBitmap[] = [full]
+    try {
+      const mips = Math.floor(Math.log2(Math.max(full.width, full.height))) + 1
+      for (let level = 1; level < mips; level++) {
+        const w = Math.max(1, full.width >> level)
+        const h = Math.max(1, full.height >> level)
+        const bmp = await createImageBitmap(full, {
+          resizeWidth: w,
+          resizeHeight: h,
+          resizeQuality: 'high',
+          colorSpaceConversion: 'none',
+          premultiplyAlpha: 'none',
+        })
+        bitmaps.push(bmp)
+      }
+      return { width: full.width, height: full.height, bitmaps }
+    } catch (e) {
+      for (const b of bitmaps) b.close()
+      throw e
+    }
+  }
+
+  function uploadMippedBitmaps(decoded: { width: number; height: number; bitmaps: ImageBitmap[] }, label: string, fmt: GPUTextureFormat): GPUTexture {
+    const tex = device.createTexture({
+      label,
+      size: [decoded.width, decoded.height],
+      format: fmt,
+      mipLevelCount: decoded.bitmaps.length,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+    })
+    for (let level = 0; level < decoded.bitmaps.length; level++) {
+      const bmp = decoded.bitmaps[level]
+      device.queue.copyExternalImageToTexture({ source: bmp }, { texture: tex, mipLevel: level }, [bmp.width, bmp.height])
+    }
+    return tex
+  }
+
+  function modelInfo(m: GpuCharacterModel): CharacterModelInfo {
+    return {
+      id: m.id,
+      name: m.asset.name,
+      source: m.asset.source,
+      vertices: m.asset.vertexCount,
+      triangles: m.asset.triangleCount,
+      joints: m.asset.jointNodes.length,
+      clips: m.asset.clips.map((c) => c.name),
+      clipAliases: m.asset.clipAliases,
+      bytes: m.bytes,
+      uploadMs: m.uploadMs,
+      heightCells: m.asset.bounds.heightCells,
+    }
+  }
+
+  function destroyModel(m: GpuCharacterModel): void {
+    m.staticBuf.destroy()
+    m.skinBuf.destroy()
+    m.indexBuf.destroy()
+    for (const t of m.textures) t.destroy()
+    for (const mat of m.materials) mat.uniform.destroy()
+  }
+
+  async function uploadAsset(id: string, asset: CharacterAsset, bytes: number): Promise<CharacterModelInfo> {
+    const t0 = performance.now()
+    const g = await ensureGpu()
+
+    // Interleave skin joints (u16x4) + skin weights (unorm16x4) into one 16-byte/vert GPU buffer
+    const skinInterleaved = new Uint16Array(asset.vertexCount * 8)
+    for (let v = 0; v < asset.vertexCount; v++) {
+      const src = v * 4, dst = v * 8
+      skinInterleaved[dst + 0] = asset.skinJoints[src + 0]
+      skinInterleaved[dst + 1] = asset.skinJoints[src + 1]
+      skinInterleaved[dst + 2] = asset.skinJoints[src + 2]
+      skinInterleaved[dst + 3] = asset.skinJoints[src + 3]
+      skinInterleaved[dst + 4] = asset.skinWeights[src + 0]
+      skinInterleaved[dst + 5] = asset.skinWeights[src + 1]
+      skinInterleaved[dst + 6] = asset.skinWeights[src + 2]
+      skinInterleaved[dst + 7] = asset.skinWeights[src + 3]
+    }
+
+    // Decode all referenced images into ImageBitmaps BEFORE opening a WebGPU validation scope,
+    // so decode failures never leave an unpopped error scope or leaked GPU buffers.
+    const neededImageSlots = new Map<string, { imgIdx: number; srgb: boolean }>()
+    for (let mi = 0; mi < asset.materials.length; mi++) {
+      const m = asset.materials[mi]
+      const queueImg = (imgIdx: number, srgb: boolean) => {
+        if (imgIdx < 0 || imgIdx >= asset.images.length) return
+        if (!asset.images[imgIdx].bytes.byteLength) return
+        neededImageSlots.set(`${srgb ? 's' : 'l'}:${imgIdx}`, { imgIdx, srgb })
+      }
+      queueImg(m.baseColorImage, true)
+      queueImg(m.normalImage, false)
+      queueImg(m.metallicRoughnessImage, false)
+    }
+    const decodedImages = new Map<string, { width: number; height: number; bitmaps: ImageBitmap[] }>()
+    const closeAllBitmaps = () => {
+      for (const dec of decodedImages.values()) for (const b of dec.bitmaps) b.close()
+      decodedImages.clear()
+    }
+    try {
+      for (const [key, spec] of neededImageSlots) {
+        const img = asset.images[spec.imgIdx]
+        decodedImages.set(key, await decodeMippedBitmaps(img.bytes, img.mimeType))
+      }
+    } catch (e) {
+      closeAllBitmaps()
+      throw e
+    }
+
+    const createdBuffers: GPUBuffer[] = []
+    const createdTextures: GPUTexture[] = []
+    let scopeOpen = false
+    let staticBuf: GPUBuffer
+    let skinBuf: GPUBuffer
+    let indexBuf: GPUBuffer
+    const textures: GPUTexture[] = []
+    const materials: GpuMaterial[] = []
+
+    try {
+      device.pushErrorScope('validation')
+      scopeOpen = true
+
+      staticBuf = device.createBuffer({
+        label: `char-static-${id}`,
+        size: Math.max(4, asset.staticVertices.byteLength),
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      })
+      createdBuffers.push(staticBuf)
+      device.queue.writeBuffer(staticBuf, 0, asset.staticVertices)
+
+      skinBuf = device.createBuffer({
+        label: `char-skin-${id}`,
+        size: Math.max(4, skinInterleaved.byteLength),
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      })
+      createdBuffers.push(skinBuf)
+      device.queue.writeBuffer(skinBuf, 0, skinInterleaved)
+
+      indexBuf = device.createBuffer({
+        label: `char-idx-${id}`,
+        size: Math.max(4, asset.indices.byteLength),
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+      })
+      createdBuffers.push(indexBuf)
+      device.queue.writeBuffer(indexBuf, 0, asset.indices)
+
+      const imgViews = new Map<string, GPUTextureView>()
+      for (const [key, spec] of neededImageSlots) {
+        const dec = decodedImages.get(key)
+        if (!dec) continue
+        const tex = uploadMippedBitmaps(dec, `char-tex-${id}-${spec.imgIdx}`, spec.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm')
+        createdTextures.push(tex)
+        textures.push(tex)
+        imgViews.set(key, tex.createView())
+      }
+
+      for (let mi = 0; mi < asset.materials.length; mi++) {
+        const m: CharacterMaterial = asset.materials[mi]
+        const baseView = imgViews.get(`s:${m.baseColorImage}`) ?? g.whiteView
+        const nrmView = imgViews.get(`l:${m.normalImage}`) ?? g.flatNormalView
+        const mrView = imgViews.get(`l:${m.metallicRoughnessImage}`) ?? g.whiteView
+        const hasNormal = m.normalImage >= 0 && m.normalImage < asset.images.length && asset.images[m.normalImage].bytes.byteLength > 0
+
+        const uniform = device.createBuffer({
+          label: `char-mat-${id}-${mi}`,
+          size: MAT_UNIFORM_FLOATS * 4,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        })
+        createdBuffers.push(uniform)
+        const words = new Float32Array([
+          m.baseColorFactor[0], m.baseColorFactor[1], m.baseColorFactor[2], m.baseColorFactor[3],
+          m.emissiveFactor[0], m.emissiveFactor[1], m.emissiveFactor[2], m.metallicFactor,
+          m.roughnessFactor, m.alphaCutoff, hasNormal ? 1 : 0, m.alphaMode === 'MASK' ? 1 : 0,
+        ])
+        device.queue.writeBuffer(uniform, 0, words)
+
+        const group = device.createBindGroup({
+          label: `char-mat-bg-${id}-${mi}`,
+          layout: g.bgl2,
+          entries: [
+            { binding: 0, resource: { buffer: uniform } },
+            { binding: 1, resource: baseView },
+            { binding: 2, resource: nrmView },
+            { binding: 3, resource: mrView },
+            { binding: 4, resource: g.sampler },
+          ],
+        })
+        materials.push({ uniform, group, doubleSided: m.doubleSided })
+      }
+
+      await device.queue.onSubmittedWorkDone()
+      scopeOpen = false
+      const err = await device.popErrorScope()
+      if (err) throw new Error(`character GPU upload failed (${id}): ${err.message}`)
+    } catch (e) {
+      if (scopeOpen) {
+        scopeOpen = false
+        try { await device.popErrorScope() } catch { /* device already lost */ }
+      }
+      for (const b of createdBuffers) b.destroy()
+      for (const t of createdTextures) t.destroy()
+      throw e
+    } finally {
+      closeAllBitmaps()
+    }
+
+    const prev = models.get(id)
+    if (prev) {
+      destroyModel(prev)
+      for (const [seed, ai] of animInstances) {
+        if (ai.asset === prev.asset) animInstances.delete(seed)
+      }
+    }
+
+    const loaded: GpuCharacterModel = {
+      id,
+      asset,
+      staticBuf,
+      skinBuf,
+      indexBuf,
+      textures,
+      materials,
+      uploadMs: Math.round(performance.now() - t0),
+      bytes,
+    }
+    models.set(id, loaded)
+    lastError = null
+    return modelInfo(loaded)
+  }
+
+  async function loadBuffer(id: string, buffer: ArrayBuffer, source?: string): Promise<CharacterModelInfo> {
+    try {
+      const asset = parseCharacterAuto(buffer, { name: id, source: source ?? id })
+      return await uploadAsset(id, asset, buffer.byteLength)
+    } catch (e) {
+      lastError = e instanceof Error ? e.message : String(e)
+      throw e
+    }
+  }
+
+  async function load(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo> {
+    const { id, url } = resolveCharacterUrl(nameOrUrl)
+    const force = Boolean(opts?.force) || /[?&]v=/.test(url)
+    if (!force) {
+      const cached = models.get(id)
+      if (cached) return modelInfo(cached)
+      const inflight = loading.get(id)
+      if (inflight) return inflight
+    }
+    const fetchUrl = force && !/[?&]v=/.test(url) ? `${url}${url.includes('?') ? '&' : '?'}v=${Date.now()}` : url
+    let job!: Promise<CharacterModelInfo>
+    job = (async () => {
+      try {
+        const res = await fetch(fetchUrl, force ? { cache: 'no-store' } : undefined)
+        if (!res.ok) throw new Error(`character fetch failed (${res.status}): ${url}`)
+        const buf = await res.arrayBuffer()
+        return await loadBuffer(id, buf, url)
+      } catch (e) {
+        lastError = e instanceof Error ? e.message : String(e)
+        throw e
+      } finally {
+        if (loading.get(id) === job) loading.delete(id)
+      }
+    })()
+    loading.set(id, job)
+    return job
+  }
+
+  function sfAvatar(p: Person): string | undefined {
+    if (p.sfSpecialist) return specialistRoster.has(p.sfSpecialist) ? p.sfSpecialist : undefined
+    if (!p.sfResident || residentRoster.length === 0) return undefined
+    return residentRoster[Math.floor(chance(p.seed, 1037) * residentRoster.length)]
+  }
+
+  function avatarFor(p: Person): string | null {
+    if (p.avatar) return models.has(p.avatar) ? p.avatar : null
+    if (p.own) return playerAvatarId && models.has(playerAvatarId) ? playerAvatarId : null
+    const assigned = npcMap.get(p.seed)
+    if (assigned && models.has(assigned)) return assigned
+    if (npcDefaultId && models.has(npcDefaultId)) return npcDefaultId
+    const resident = sfAvatar(p)
+    return resident && models.has(resident) ? resident : null
+  }
+
+  return {
+    avatarFor,
+    load,
+    loadBuffer,
+    async setPlayerAvatar(nameOrUrl, opts) {
+      if (!nameOrUrl) {
+        playerAvatarId = null
+        lastPlayerClip = null
+        lastPlayerUpperClip = null
+        return null
+      }
+      const { id } = resolveCharacterUrl(nameOrUrl)
+      const info = await load(nameOrUrl, opts)
+      playerAvatarId = id
+      return info
+    },
+    async setNpcDefaultAvatar(nameOrUrl, opts) {
+      if (!nameOrUrl) {
+        npcDefaultId = null
+        return null
+      }
+      const { id } = resolveCharacterUrl(nameOrUrl)
+      const info = await load(nameOrUrl, opts)
+      npcDefaultId = id
+      return info
+    },
+    setNpcAvatar(seed, avatarId) {
+      if (!avatarId) npcMap.delete(seed)
+      else npcMap.set(seed, avatarId)
+    },
+    setResidentRoster(slugs, specialists = []) {
+      residentRoster = slugs
+      specialistRoster = new Set(specialists)
+      failedResidentLoads.clear()
+    },
+    setClipOverride(override) {
+      clipOverride = override?.clip ? { ...override } : null
+    },
+    beginFrame(anchor, seconds) {
+      frameNo++
+      frameSeconds = seconds
+      anchorScratch[0] = anchor[0]
+      anchorScratch[1] = anchor[1]
+      anchorScratch[2] = anchor[2]
+      queued.length = 0
+      jointCursor = 0
+      lastDrawnTris = 0
+    },
+    claim(p, distCells = 0) {
+      if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0) return false
+      const courier = p.sfSpecialist === SF_SPECIALIST_SKINS.courier
+      if (!canClaimSkinnedPerson(p, courier)) return false
+      if (!p.own) {
+        const prevInst = animInstances.get(p.seed)
+        const wasSkinned = prevInst !== undefined && prevInst.seenFrame === frameNo - 1
+        const maxDist = wasSkinned ? MAX_SKINNED_NPC_DIST_EXIT : MAX_SKINNED_NPC_DIST
+        if (distCells > maxDist) return false
+        if (queued.length >= MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS) return false
+      } else if (queued.length >= MAX_CHAR_INSTANCES) {
+        return false
+      }
+      const id = avatarFor(p)
+      if (!id) {
+        const resident = !p.own && !p.avatar ? sfAvatar(p) : undefined
+        if (resident && loading.size === 0 && !failedResidentLoads.has(resident)) {
+          void load(resident).catch(() => { failedResidentLoads.add(resident) })
+        }
+        return false
+      }
+      if (!gpu) return false
+      const model = models.get(id)
+      if (!model) return false
+      if (p.sfResident || p.sfSpecialist) {
+        const clips = model.asset.clipAliases
+        if (p.inCar && clips.drive === undefined) return false
+        if (p.move?.move === NAMED.sit && clips.sit === undefined) return false
+        if ((p.reading ?? 0) > 0.05 && clips.phoneRead === undefined) return false
+        if ((p.down ?? 0) > 0.35 && clips.getUpProne === undefined && clips.fall === undefined) return false
+      }
+      let inst = animInstances.get(p.seed)
+      if (!inst || inst.asset !== model.asset) {
+        inst = createAnimInstance(model.asset)
+        animInstances.set(p.seed, inst)
+      }
+      const jCount = Math.max(1, model.asset.jointNodes.length)
+      if (jointCursor + jCount > MAX_CHAR_INSTANCES * MAX_SKIN_JOINTS) return false
+      ensureJointCapacity(gpu, jointCursor + jCount)
+
+      const pose = stepCharacterAnim(inst, p, anchorScratch, frameSeconds, p.own ? clipOverride : null)
+      inst.seenFrame = frameNo
+
+      const slot = queued.length
+      const io = slot * INSTANCE_FLOATS
+      instanceData.set(inst.model, io)
+      instanceData.set(inst.prevModel, io + 16)
+      instanceDataU32[io + 32] = jointCursor
+      instanceDataU32[io + 33] = jCount
+      instanceData[io + 34] = (p.ragdollPose?.feetPos[1] ?? p.at[1]) - anchorScratch[1]
+      instanceData[io + 35] = 0
+
+      currJointData.set(inst.currJoints, jointCursor * 16)
+      prevJointData.set(inst.prevJoints, jointCursor * 16)
+      jointCursor += jCount
+
+      queued.push({ model, slot, seed: p.seed, own: Boolean(p.own), pose })
+      lastDrawnTris += model.asset.triangleCount
+      if (p.own) {
+        lastPlayerClip = pose.activeClipName
+        lastPlayerUpperClip = pose.upperClipName
+        lastPlayerTime = pose.activeTime
+      }
+      return true
+    },
+    prepare(to, view, temporal) {
+      if (!gpu || queued.length === 0) return false
+      // Evict stale animation instances not seen recently
+      if (animInstances.size > MAX_CHAR_INSTANCES * 2) {
+        for (const [seed, ai] of animInstances) {
+          if (ai.seenFrame < frameNo - 60) animInstances.delete(seed)
+        }
+      }
+      const aspect = to.size[0] / Math.max(1, to.size[1])
+      localEyeScratch[0] = view.eye[0] - anchorScratch[0]
+      localEyeScratch[1] = view.eye[1] - anchorScratch[1]
+      localEyeScratch[2] = view.eye[2] - anchorScratch[2]
+      camWrap.forward = view.forward
+      camWrap.right = view.right
+      camWrap.up = view.up
+      camWrap.tanHalf = view.tanHalf
+      const vp = viewProjection(camWrap, aspect, NEAR, FAR)
+
+      const prevView = temporal?.prevView ?? null
+      const hasPrev = prevView !== null
+      let prevVp: Float32Array
+      if (hasPrev && prevView) {
+        prevEyeScratch[0] = prevView.eye[0] - anchorScratch[0]
+        prevEyeScratch[1] = prevView.eye[1] - anchorScratch[1]
+        prevEyeScratch[2] = prevView.eye[2] - anchorScratch[2]
+        prevCamWrap.forward = prevView.forward
+        prevCamWrap.right = prevView.right
+        prevCamWrap.up = prevView.up
+        prevCamWrap.tanHalf = prevView.tanHalf
+        prevVp = viewProjection(prevCamWrap, temporal!.prevAspect, NEAR, FAR)
+      } else {
+        prevVp = vp
+      }
+
+      const wrap = (v: number, by: number) => ((v % by) + by) % by
+      const town = isTownEye(view.eye[0], view.eye[2])
+
+      frameUniformData.set(vp, 0)
+      frameUniformData.set(prevVp, 16)
+      frameUniformData[32] = localEyeScratch[0]
+      frameUniformData[33] = localEyeScratch[1]
+      frameUniformData[34] = localEyeScratch[2]
+      frameUniformData[35] = hasPrev ? 1 : 0
+      frameUniformData[36] = temporal?.ndcJitter[0] ?? 0
+      frameUniformData[37] = temporal?.ndcJitter[1] ?? 0
+      frameUniformData[38] = to.size[0]
+      frameUniformData[39] = to.size[1]
+      frameUniformData[40] = wrap(anchorScratch[0], 1280)
+      frameUniformData[41] = wrap(anchorScratch[2], 800)
+      frameUniformData[42] = town ? 1 : 0
+      frameUniformData[43] = 0
+
+      device.queue.writeBuffer(gpu.frameUniform, 0, frameUniformData)
+      device.queue.writeBuffer(gpu.instanceBuf, 0, instanceData, 0, queued.length * INSTANCE_FLOATS)
+      if (jointCursor > 0) {
+        device.queue.writeBuffer(gpu.currJointsBuf, 0, currJointData, 0, jointCursor * 16)
+        device.queue.writeBuffer(gpu.prevJointsBuf, 0, prevJointData, 0, jointCursor * 16)
+      }
+
+      preparedFormat = to.format
+      preparedWriteVel = Boolean(temporal?.writeVelocity)
+      preparedPanes = march.panes(to.allocSize ?? to.size)
+      return true
+    },
+    record(pass) {
+      if (!gpu || !queued.length || !preparedFormat || !preparedPanes) return
+      const kind = preparedWriteVel ? 'vel' : 'lit'
+      pass.setBindGroup(0, gpu.group0)
+      pass.setBindGroup(1, worldGroupFor(gpu, preparedPanes))
+      let lastPipe: GPURenderPipeline | null = null
+      let lastModel: GpuCharacterModel | null = null
+      for (let i = 0; i < queued.length; i++) {
+        const q = queued[i]
+        const m = q.model
+        if (m !== lastModel) {
+          pass.setVertexBuffer(0, m.staticBuf)
+          pass.setVertexBuffer(1, m.skinBuf)
+          pass.setIndexBuffer(m.indexBuf, 'uint32')
+          lastModel = m
+        }
+        for (let pi = 0; pi < m.asset.primitives.length; pi++) {
+          const prim = m.asset.primitives[pi]
+          const mat = m.materials[prim.materialIndex] ?? m.materials[0]
+          const pipe = pipelineFor(gpu, kind, preparedFormat, mat.doubleSided)
+          if (pipe !== lastPipe) {
+            pass.setPipeline(pipe)
+            lastPipe = pipe
+          }
+          pass.setBindGroup(2, mat.group)
+          pass.drawIndexed(prim.indexCount, 1, prim.firstIndex, 0, q.slot)
+        }
+      }
+    },
+    recordAux(pass) {
+      if (!gpu || !queued.length || !preparedPanes) return
+      pass.setBindGroup(0, gpu.group0)
+      pass.setBindGroup(1, worldGroupFor(gpu, preparedPanes))
+      let lastPipe: GPURenderPipeline | null = null
+      let lastModel: GpuCharacterModel | null = null
+      for (let i = 0; i < queued.length; i++) {
+        const q = queued[i]
+        const m = q.model
+        if (m !== lastModel) {
+          pass.setVertexBuffer(0, m.staticBuf)
+          pass.setVertexBuffer(1, m.skinBuf)
+          pass.setIndexBuffer(m.indexBuf, 'uint32')
+          lastModel = m
+        }
+        for (let pi = 0; pi < m.asset.primitives.length; pi++) {
+          const prim = m.asset.primitives[pi]
+          const mat = m.materials[prim.materialIndex] ?? m.materials[0]
+          const pipe = pipelineFor(gpu, 'aux', VIS_NORMAL_FORMAT, mat.doubleSided)
+          if (pipe !== lastPipe) {
+            pass.setPipeline(pipe)
+            lastPipe = pipe
+          }
+          pass.setBindGroup(2, mat.group)
+          pass.drawIndexed(prim.indexCount, 1, prim.firstIndex, 0, q.slot)
+        }
+      }
+    },
+    stats() {
+      return {
+        loadedModels: [...models.values()].map(modelInfo),
+        playerAvatar: playerAvatarId,
+        npcDefaultAvatar: npcDefaultId,
+        npcAssignments: npcMap.size,
+        drawnInstances: queued.length,
+        drawnTriangles: lastDrawnTris,
+        activePlayerClip: lastPlayerClip,
+        activePlayerUpperClip: lastPlayerUpperClip,
+        activePlayerTime: +lastPlayerTime.toFixed(3),
+        override: clipOverride,
+        lastError,
+      }
+    },
+    unload(id) {
+      if (id !== undefined) {
+        const m = models.get(id)
+        if (!m) return
+        destroyModel(m)
+        models.delete(id)
+        if (playerAvatarId === id) playerAvatarId = null
+        if (npcDefaultId === id) npcDefaultId = null
+        for (const [seed, aid] of npcMap) if (aid === id) npcMap.delete(seed)
+        for (const [seed, ai] of animInstances) if (ai.asset === m.asset) animInstances.delete(seed)
+      } else {
+        for (const m of models.values()) destroyModel(m)
+        models.clear()
+        animInstances.clear()
+        npcMap.clear()
+        playerAvatarId = null
+        npcDefaultId = null
+      }
+    },
+  }
+}

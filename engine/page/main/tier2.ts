@@ -2,6 +2,7 @@
 // so gameplay, vehicles, spells, combat, UI panels, streaming residents, telemetry, racing, Studio,
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
 import { huskCarParam, setHuskStreet } from '../husk-car.ts'
+import { createAvatarController } from '../avatar-ctrl.ts'
 import type { Report } from '../../probe/tell.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
 import { WORLD } from '../bay.ts'
@@ -467,6 +468,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     ragdollMade: moverBridge.ragdollMade, cleftWaiters: moverBridge.cleftWaiters,
     getHangOwed: () => moverBridge.hangOwed, setHangOwed: (v) => { moverBridge.hangOwed = v },
     getMoverHanging: () => moverBridge.moverHanging, setMoverHanging: (v) => { moverBridge.moverHanging = v },
+    hasSkinnedPlayer: () => Boolean(folk.characters?.stats().playerAvatar),
   })
   slots.getRewind = () => combatSpells?.rewind ?? null
   slots.getCombat = () => combatSpells?.combat ?? null
@@ -758,7 +760,21 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   })
   slots.getRacing = () => racingBoot?.racing ?? null
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'raceTuner', { get: () => racingBoot?.raceTuner ?? null, configurable: true, enumerable: true })
+  const avatar = createAvatarController({
+    device,
+    march,
+    folk,
+    me,
+    hud: over,
+    canvas,
+    query,
+    sfResidents: !stageWorkbench && Boolean(LOCAL?.street || WORLD?.release),
+    defaultResidentSkins: LOCAL ? LOCAL.residentSkins === true : Boolean(WORLD?.release),
+    afterNearPaint: pipelines.afterNearPaint,
+    resetTaa: () => pipelines.resetTaa(),
+  })
   Object.assign((globalThis as unknown as { engine: object }).engine, {
+    avatar,
     features,
     perf: {
       get tier() { return pacing.tier }, get mode() { return pacing.mode }, set mode(m: 'quality' | 'performance') { pacing.setMode(m) },

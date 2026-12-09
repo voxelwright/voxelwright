@@ -11,6 +11,7 @@
 // - Garage: Electric Scooter, Moped, Prius Hybrid, Turbo Hatch + visual & practical upgrades
 import { CargoBay, type CargoImpactReport, type CargoItem, type FoodItemKind } from './delivery-cargo.ts'
 import { actions } from './actions.ts'
+import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
 import { playDeliverySfx, type DeliverySfx } from './delivery-sound.ts'
 import {
   buildDeliveryVehicle,
@@ -2443,6 +2444,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           at: [px * M, gy, pz * M],
           yaw: Math.atan2(h.x - px, -(h.z - pz)),
           seed: h.seed + i * 37,
+          sfSpecialist: SF_SPECIALIST_SKINS.courier,
           time: seconds + i * 1.7,
           reading: i % 2 === 0 ? 0.9 : 0,
           glance: Math.sin(seconds * 0.6 + i) * 0.35,
@@ -2471,6 +2473,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
             at: [px * M, gy, pz * M],
             yaw: -Math.PI * 0.5,
             seed: hashStr(ord.id) + i * 29,
+            sfSpecialist: SF_SPECIALIST_SKINS.courier,
             time: seconds + i,
             reading: 0.92,
             says: i === 0 && ord.restaurantTrait === 'obnoxious' ? 'Still waiting on this kitchen...' : undefined,
@@ -2493,8 +2496,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           at: [ord.dropoff.x * M, gy, ord.dropoff.z * M],
           yaw: Math.atan2(eyeXM - ord.dropoff.x, -(eyeZM - ord.dropoff.z)),
           seed: ord.dropoff.seed,
+          sfResident: true,
           time: seconds,
           move: { move: NAMED.wave, t: seconds * 0.7 },
+          moveName: 'wave',
           name: ord.customerName,
           says: ord.middleFingerSent ? '😡 YOU BETTER NOT!' : ord.ateCustomerFood ? '😡 WHERE IS MY FOOD?!' : 'Over here!',
         })

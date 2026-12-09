@@ -1,0 +1,583 @@
+{
+  "version": 1,
+  "characters": [
+    {
+      "name": "npc-s01-sfpd-patrol",
+      "file": "npc-s01-sfpd-patrol.chr",
+      "url": "/characters/npc-s01-sfpd-patrol.chr",
+      "source": "npc-s01-sfpd-patrol.glb",
+      "vertices": 6445,
+      "triangles": 7998,
+      "sourceTriangles": 120000,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Running",
+        "Sprint Forward",
+        "Rifle Idle",
+        "Pistol Idle",
+        "Pistol Aim",
+        "Rifle Aiming Idle",
+        "Firing Rifle"
+      ],
+      "clipAliases": {
+        "sprint": 3,
+        "run": 2,
+        "walk": 1,
+        "idle": 0,
+        "pistolAim2h": 6,
+        "pistolHold2h": 5,
+        "rifleFire": 8,
+        "rifleAim": 7,
+        "rifleHold": 4,
+        "aim": 6
+      },
+      "heightM": 1.76,
+      "bytes": 1867184,
+      "sourceBytes": 27629108,
+      "updatedAt": "2026-12-09T11:38:17.496Z"
+    },
+    {
+      "name": "npc-s02-sfpd-motorcycle",
+      "file": "npc-s02-sfpd-motorcycle.chr",
+      "url": "/characters/npc-s02-sfpd-motorcycle.chr",
+      "source": "npc-s02-sfpd-motorcycle.glb",
+      "vertices": 6056,
+      "triangles": 7998,
+      "sourceTriangles": 120000,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Running",
+        "Sprint Forward",
+        "Rifle Idle",
+        "Pistol Idle",
+        "Pistol Aim",
+        "Rifle Aiming Idle",
+        "Firing Rifle"
+      ],
+      "clipAliases": {
+        "sprint": 3,
+        "run": 2,
+        "walk": 1,
+        "idle": 0,
+        "pistolAim2h": 6,
+        "pistolHold2h": 5,
+        "rifleFire": 8,
+        "rifleAim": 7,
+        "rifleHold": 4,
+        "aim": 6
+      },
+      "heightM": 1.76,
+      "bytes": 1841752,
+      "sourceBytes": 27919720,
+      "updatedAt": "2026-12-09T11:38:39.946Z"
+    },
+    {
+      "name": "npc-s03-doorsmash-rider",
+      "file": "npc-s03-doorsmash-rider.chr",
+      "url": "/characters/npc-s03-doorsmash-rider.chr",
+      "source": "npc-s03-doorsmash-rider.glb",
+      "vertices": 6234,
+      "triangles": 7997,
+      "sourceTriangles": 119999,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Running",
+        "Texting While Standing"
+      ],
+      "clipAliases": {
+        "run": 2,
+        "walk": 1,
+        "idle": 0,
+        "phoneRead": 3
+      },
+      "heightM": 1.76,
+      "bytes": 1676144,
+      "sourceBytes": 29039268,
+      "updatedAt": "2026-12-09T12:04:46.150Z"
+    },
+    {
+      "name": "npc-s04-coffee-barista",
+      "file": "npc-s04-coffee-barista.chr",
+      "url": "/characters/npc-s04-coffee-barista.chr",
+      "source": "npc-s04-coffee-barista.glb",
+      "vertices": 6540,
+      "triangles": 7993,
+      "sourceTriangles": 120000,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Waving"
+      ],
+      "clipAliases": {
+        "idle": 0,
+        "wave": 1
+      },
+      "heightM": 1.76,
+      "bytes": 1526976,
+      "sourceBytes": 28446628,
+      "updatedAt": "2026-12-09T11:49:30.173Z"
+    },
+    {
+      "name": "npc-s05-street-chef",
+      "file": "npc-s05-street-chef.chr",
+      "url": "/characters/npc-s05-street-chef.chr",
+      "source": "npc-s05-street-chef.glb",
+      "vertices": 6200,
+      "triangles": 8000,
+      "sourceTriangles": 120000,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Waving"
+      ],
+      "clipAliases": {
+        "idle": 0,
+        "wave": 1
+      },
+      "heightM": 1.76,
+      "bytes": 1221176,
+      "sourceBytes": 26237628,
+      "updatedAt": "2026-12-09T11:56:08.087Z"
+    },
+    {
+      "name": "npc-s06-bodega-clerk",
+      "file": "npc-s06-bodega-clerk.chr",
+      "url": "/characters/npc-s06-bodega-clerk.chr",
+      "source": "npc-s06-bodega-clerk.glb",
+      "vertices": 5812,
+      "triangles": 7997,
+      "sourceTriangles": 119998,
+      "joints": 41,
+      "clips": [
+        "Idle"
+      ],
+      "clipAliases": {
+        "idle": 0
+      },
+      "heightM": 1.76,
+      "bytes": 1173900,
+      "sourceBytes": 11997428,
+      "updatedAt": "2026-12-09T12:21:02.071Z"
+    },
+    {
+      "name": "resident-01-tech-founder",
+      "file": "resident-01-tech-founder.chr",
+      "url": "/characters/resident-01-tech-founder.chr",
+      "source": "resident-01-tech-founder.glb",
+      "vertices": 6299,
+      "triangles": 7999,
+      "sourceTriangles": 120000,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Running",
+        "Waving",
+        "Sitting Idle"
+      ],
+      "clipAliases": {
+        "run": 2,
+        "walk": 1,
+        "idle": 0,
+        "sit": 4,
+        "wave": 3
+      },
+      "heightM": 1.76,
+      "bytes": 1716924,
+      "sourceBytes": 13568272,
+      "updatedAt": "2026-12-09T12:11:35.831Z"
+    },
+    {
+      "name": "resident-02-ai-engineer",
+      "file": "resident-02-ai-engineer.chr",
+      "url": "/characters/resident-02-ai-engineer.chr",
+      "source": "resident-02-ai-engineer.glb",
+      "vertices": 6592,
+      "triangles": 7997,
+      "sourceTriangles": 120000,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Sprint Forward",
+        "Waving",
+        "Sitting Idle"
+      ],
+      "clipAliases": {
+        "sprint": 2,
+        "walk": 1,
+        "idle": 0,
+        "sit": 4,
+        "wave": 3
+      },
+      "heightM": 1.76,
+      "bytes": 1623284,
+      "sourceBytes": 27648020,
+      "updatedAt": "2026-12-09T12:11:39.983Z"
+    },
+    {
+      "name": "resident-03-marina-runner",
+      "file": "resident-03-marina-runner.chr",
+      "url": "/characters/resident-03-marina-runner.chr",
+      "source": "resident-03-marina-runner.glb",
+      "vertices": 5837,
+      "triangles": 7999,
+      "sourceTriangles": 119999,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Running",
+        "Waving",
+        "Sprint Forward",
+        "Sitting Idle"
+      ],
+      "clipAliases": {
+        "sprint": 4,
+        "run": 2,
+        "walk": 1,
+        "idle": 0,
+        "sit": 5,
+        "wave": 3
+      },
+      "heightM": 1.76,
+      "bytes": 1585836,
+      "sourceBytes": 28094692,
+      "updatedAt": "2026-12-09T12:11:42.954Z"
+    },
+    {
+      "name": "resident-04-fidi-executive",
+      "file": "resident-04-fidi-executive.chr",
+      "url": "/characters/resident-04-fidi-executive.chr",
+      "source": "resident-04-fidi-executive.glb",
+      "vertices": 6263,
+      "triangles": 7996,
+      "sourceTriangles": 119999,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Running",
+        "Waving",
+        "Sitting Idle"
+      ],
+      "clipAliases": {
+        "run": 2,
+        "walk": 1,
+        "idle": 0,
+        "sit": 4,
+        "wave": 3
+      },
+      "heightM": 1.76,
+      "bytes": 1502080,
+      "sourceBytes": 26788936,
+      "updatedAt": "2026-12-09T12:11:46.327Z"
+    },
+    {
+      "name": "resident-05-dog-walker",
+      "file": "resident-05-dog-walker.chr",
+      "url": "/characters/resident-05-dog-walker.chr",
+      "source": "resident-05-dog-walker.glb",
+      "vertices": 6312,
+      "triangles": 8000,
+      "sourceTriangles": 119999,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Running",
+        "Waving",
+        "Sitting Idle"
+      ],
+      "clipAliases": {
+        "run": 2,
+        "walk": 1,
+        "idle": 0,
+        "sit": 4,
+        "wave": 3
+      },
+      "heightM": 1.76,
+      "bytes": 1736752,
+      "sourceBytes": 29134968,
+      "updatedAt": "2026-12-09T12:11:50.447Z"
+    },
+    {
+      "name": "resident-06-mission-muralist",
+      "file": "resident-06-mission-muralist.chr",
+      "url": "/characters/resident-06-mission-muralist.chr",
+      "source": "resident-06-mission-muralist.glb",
+      "vertices": 6053,
+      "triangles": 7999,
+      "sourceTriangles": 120000,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Running",
+        "Waving",
+        "Sitting Idle"
+      ],
+      "clipAliases": {
+        "run": 2,
+        "walk": 1,
+        "idle": 0,
+        "sit": 4,
+        "wave": 3
+      },
+      "heightM": 1.76,
+      "bytes": 1742796,
+      "sourceBytes": 29394368,
+      "updatedAt": "2026-12-09T12:11:52.539Z"
+    },
+    {
+      "name": "resident-07-haight-musician",
+      "file": "resident-07-haight-musician.chr",
+      "url": "/characters/resident-07-haight-musician.chr",
+      "source": "resident-07-haight-musician.glb",
+      "vertices": 6073,
+      "triangles": 7999,
+      "sourceTriangles": 75000,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Sprint Forward",
+        "Waving",
+        "Sitting Idle"
+      ],
+      "clipAliases": {
+        "sprint": 2,
+        "walk": 1,
+        "idle": 0,
+        "sit": 4,
+        "wave": 3
+      },
+      "heightM": 1.76,
+      "bytes": 1727744,
+      "sourceBytes": 21677376,
+      "updatedAt": "2026-12-09T12:11:54.422Z"
+    },
+    {
+      "name": "resident-08-ocean-beach-surfer",
+      "file": "resident-08-ocean-beach-surfer.chr",
+      "url": "/characters/resident-08-ocean-beach-surfer.chr",
+      "source": "resident-08-ocean-beach-surfer.glb",
+      "vertices": 6481,
+      "triangles": 7999,
+      "sourceTriangles": 119999,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Running",
+        "Waving",
+        "Sitting Idle"
+      ],
+      "clipAliases": {
+        "run": 2,
+        "walk": 1,
+        "idle": 0,
+        "sit": 4,
+        "wave": 3
+      },
+      "heightM": 1.76,
+      "bytes": 1717272,
+      "sourceBytes": 28641184,
+      "updatedAt": "2026-12-09T12:11:57.317Z"
+    },
+    {
+      "name": "resident-09-bike-messenger",
+      "file": "resident-09-bike-messenger.chr",
+      "url": "/characters/resident-09-bike-messenger.chr",
+      "source": "resident-09-bike-messenger.glb",
+      "vertices": 5792,
+      "triangles": 8000,
+      "sourceTriangles": 75000,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Running",
+        "Waving",
+        "Sprint Forward",
+        "Sitting Idle"
+      ],
+      "clipAliases": {
+        "sprint": 4,
+        "run": 2,
+        "walk": 1,
+        "idle": 0,
+        "sit": 5,
+        "wave": 3
+      },
+      "heightM": 1.76,
+      "bytes": 1687380,
+      "sourceBytes": 20874408,
+      "updatedAt": "2026-12-09T12:11:59.311Z"
+    },
+    {
+      "name": "resident-10-chinatown-elder",
+      "file": "resident-10-chinatown-elder.chr",
+      "url": "/characters/resident-10-chinatown-elder.chr",
+      "source": "resident-10-chinatown-elder.glb",
+      "vertices": 6045,
+      "triangles": 8000,
+      "sourceTriangles": 119999,
+      "joints": 34,
+      "clips": [
+        "Old Man Idle",
+        "Old Man Walk",
+        "Running",
+        "Sitting Idle"
+      ],
+      "clipAliases": {
+        "run": 2,
+        "walk": 1,
+        "idle": 0,
+        "sit": 3
+      },
+      "heightM": 1.76,
+      "bytes": 1618400,
+      "sourceBytes": 27800376,
+      "updatedAt": "2026-12-09T12:12:03.669Z"
+    },
+    {
+      "name": "resident-11-north-beach-writer",
+      "file": "resident-11-north-beach-writer.chr",
+      "url": "/characters/resident-11-north-beach-writer.chr",
+      "source": "resident-11-north-beach-writer.glb",
+      "vertices": 6217,
+      "triangles": 8000,
+      "sourceTriangles": 119997,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Running",
+        "Sitting Idle"
+      ],
+      "clipAliases": {
+        "run": 2,
+        "walk": 1,
+        "idle": 0,
+        "sit": 3
+      },
+      "heightM": 1.76,
+      "bytes": 1553904,
+      "sourceBytes": 27580676,
+      "updatedAt": "2026-12-09T12:12:09.448Z"
+    },
+    {
+      "name": "resident-12-streetwear-sneakerhead",
+      "file": "resident-12-streetwear-sneakerhead.chr",
+      "url": "/characters/resident-12-streetwear-sneakerhead.chr",
+      "source": "resident-12-streetwear-sneakerhead.glb",
+      "vertices": 5616,
+      "triangles": 7999,
+      "sourceTriangles": 120000,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Running"
+      ],
+      "clipAliases": {
+        "run": 2,
+        "walk": 1,
+        "idle": 0
+      },
+      "heightM": 1.76,
+      "bytes": 1417808,
+      "sourceBytes": 28292624,
+      "updatedAt": "2026-12-09T11:24:53.010Z"
+    },
+    {
+      "name": "resident-13-pier39-tourist",
+      "file": "resident-13-pier39-tourist.chr",
+      "url": "/characters/resident-13-pier39-tourist.chr",
+      "source": "resident-13-pier39-tourist.glb",
+      "vertices": 5907,
+      "triangles": 8000,
+      "sourceTriangles": 120000,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Running",
+        "Waving",
+        "Sitting Idle"
+      ],
+      "clipAliases": {
+        "run": 2,
+        "walk": 1,
+        "idle": 0,
+        "sit": 4,
+        "wave": 3
+      },
+      "heightM": 1.76,
+      "bytes": 1639932,
+      "sourceBytes": 28342052,
+      "updatedAt": "2026-12-09T12:12:11.626Z"
+    },
+    {
+      "name": "resident-14-college-student",
+      "file": "resident-14-college-student.chr",
+      "url": "/characters/resident-14-college-student.chr",
+      "source": "resident-14-college-student.glb",
+      "vertices": 6101,
+      "triangles": 8000,
+      "sourceTriangles": 119999,
+      "joints": 34,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Running",
+        "Waving",
+        "Sitting Idle"
+      ],
+      "clipAliases": {
+        "run": 2,
+        "walk": 1,
+        "idle": 0,
+        "sit": 4,
+        "wave": 3
+      },
+      "heightM": 1.76,
+      "bytes": 1735816,
+      "sourceBytes": 29141388,
+      "updatedAt": "2026-12-09T12:12:16.515Z"
+    },
+    {
+      "name": "resident-15-muni-commuter",
+      "file": "resident-15-muni-commuter.chr",
+      "url": "/characters/resident-15-muni-commuter.chr",
+      "source": "resident-15-muni-commuter.glb",
+      "vertices": 6455,
+      "triangles": 7999,
+      "sourceTriangles": 119999,
+      "joints": 41,
+      "clips": [
+        "Idle",
+        "Walking",
+        "Running",
+        "Sitting Idle"
+      ],
+      "clipAliases": {
+        "run": 2,
+        "walk": 1,
+        "idle": 0,
+        "sit": 3
+      },
+      "heightM": 1.76,
+      "bytes": 1635868,
+      "sourceBytes": 28306048,
+      "updatedAt": "2026-12-09T12:24:32.677Z"
+    }
+  ]
+}

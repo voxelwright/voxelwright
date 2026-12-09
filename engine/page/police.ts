@@ -6,6 +6,7 @@
 // DOM or WebGPU dependencies so Node tests exercise the complete state machine deterministically.
 import { NAMED } from './moves.ts'
 import type { Person } from './people.ts'
+import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
 import type { Look } from './wear.ts'
 
 // ── Units & Constants ────────────────────────────────────────────────────────────────────────────────────────────
@@ -799,14 +800,16 @@ export class PoliceSystem {
     for (const o of this.officers) {
       const look = o.role === 'swat' ? SWAT_LOOK : o.role === 'rifle' ? PATROL_RIFLE_LOOK : PATROL_PISTOL_LOOK
       const twoHanded = o.role !== 'patrol'
+      const fireAge = this.simTime - o.lastFiredAt
+      const helmet = o.role === 'swat' || (o.role === 'patrol' && o.seed % 3 === 0)
+      const sfSpecialist = o.state === 'down' ? undefined : helmet ? SF_SPECIALIST_SKINS.pursuit : SF_SPECIALIST_SKINS.patrol
       let move: Person['move'] | undefined
       if (o.state === 'down') {
         move = { move: NAMED.fall, t: Math.min(2, o.downAge) }
       } else if (o.state === 'firing') {
-        const sinceFire = this.simTime - o.lastFiredAt
-        const firingNow = sinceFire >= 0 && sinceFire < 0.24
+        const firingNow = fireAge >= 0 && fireAge < 0.24
         const m = firingNow ? (twoHanded ? NAMED['fire-both'] : NAMED.fire) : (twoHanded ? NAMED['aim-both'] : NAMED.aim)
-        move = { move: m, t: firingNow ? sinceFire : 0.25, aim: [this.lastKnownX, this.lastKnownY + 11, this.lastKnownZ] }
+        move = { move: m, t: firingNow ? fireAge : 0.25, aim: [this.lastKnownX, this.lastKnownY + 11, this.lastKnownZ] }
       } else if (o.seesPlayer) {
         const m = twoHanded ? NAMED['aim-both'] : NAMED.aim
         move = { move: m, t: 0.25, aim: [this.lastKnownX, this.lastKnownY + 11, this.lastKnownZ] }
@@ -815,6 +818,8 @@ export class PoliceSystem {
         at: [o.x, o.y, o.z],
         yaw: o.yaw,
         seed: o.seed,
+        sfSpecialist,
+        weaponAnim: sfSpecialist ? { tool: twoHanded ? 'rifle' : 'pistol', ads: o.seesPlayer, fireAge, fireSeq: o.lastFiredAt } : undefined,
         stride: o.stride,
         walking: o.state === 'down' ? 0 : o.speed > 2 ? 1 : 0,
         running: o.state === 'down' ? 0 : clamp((o.speed - 18) / 18, 0, 1),

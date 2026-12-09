@@ -15,6 +15,8 @@ import { CHANNELS, play, type Channel, type Move } from './moves.ts'
 import { CARRIED, OWN, WORN, named, type Extra, type Look, type Part } from './wear.ts'
 import { chance, residents, type Land, type Resident, type Shock } from './residents.ts'
 import { signPainter, type SignPainter } from './sign-paint.ts'
+import type { CharacterRenderer } from './characters.ts'
+import type { SfSpecialistSkin } from './sf-resident-roster.ts'
 
 /** One person, as whoever draws them is told. Lengths are the world's finest cells (10 cm). */
 /** How near the eye someone else may come and still be drawn, cells: a body's nearest part closer than this is not. */
@@ -31,6 +33,176 @@ function nearEye(p: Person, eye: readonly number[]): number {
   return Math.hypot(p.at[0] - eye[0], p.at[1] + up - eye[1], p.at[2] - eye[2])
 }
 
+/** Weapon equip/holster/swap transition kind driven by `combat-spells.ts` and played by `character-anim.ts`. */
+export type WeaponTransitionKind =
+  | 'pistolDraw'
+  | 'rifleDraw'
+  | 'pistolHolster'
+  | 'rifleHolster'
+  | 'pistolSwap'
+  | 'rifleToPistol'
+  | 'pistolToRifle'
+
+/** Shared weapon animation family classification (single owner for `combat-spells.ts` and `character-anim.ts`). */
+export type WeaponAnimFamily = 'pistol2h' | 'pistol1h' | 'rifle' | 'other'
+
+export function weaponAnimFamilyOf(tool: string | null | undefined): WeaponAnimFamily {
+  if (!tool) return 'other'
+  if (tool === 'sixSeven' || tool === 'deagle') return 'pistol2h'
+  if (tool === 'pistol' || tool === 'mac10' || tool === 'grapple') return 'pistol1h'
+  if (tool === 'ak47' || tool === 'rifle' || tool === 'awp' || tool === 'rocket' || tool === 'laser') return 'rifle'
+  return 'other'
+}
+
+export const isPistolAnimTool = (tool: string | null | undefined): boolean => {
+  const f = weaponAnimFamilyOf(tool)
+  return f === 'pistol2h' || f === 'pistol1h'
+}
+
+export const isRifleAnimTool = (tool: string | null | undefined): boolean => weaponAnimFamilyOf(tool) === 'rifle'
+
+/** Live combat/weapon animation state for a `Person` (upper-body or full-body skinned clips + prop timing). */
+export interface PersonWeaponAnim {
+  readonly tool: string | null
+  readonly ads: boolean
+  readonly fireAge: number
+  readonly fireSeq?: number
+  readonly transition?: {
+    readonly kind: WeaponTransitionKind
+    readonly t: number
+    readonly duration: number
+    readonly prevTool: string | null
+  } | null
+}
+
+export interface WeaponAnimTrackerStep {
+  readonly anim: PersonWeaponAnim | null
+  /** True when a skinned character is holstering and should keep showing the outgoing carry prop. */
+  readonly holsterCarryTool: string | null
+  /** Outgoing tool to display for the first 45% of a swap transition, or `null` to display the current tool. */
+  readonly swapCarryTool: string | null
+}
+
+/**
+ * Pure, testable state machine tracking weapon draw/holster/swap transitions and shot re-triggers (`fireSeq`).
+ * Used by `combat-spells.ts` (`syncWeapon`) and exercised directly in `engine/test/character-skin.mjs`.
+ */
+export function createWeaponAnimTracker() {
+  let prevTool: string | null = null
+  let transition: { kind: WeaponTransitionKind; t: number; duration: number; prevTool: string | null } | null = null
+  let fireSeq = 0
+  let prevFireAge = Infinity
+
+  const startTransition = (from: string | null, to: string | null): void => {
+    let kind: WeaponTransitionKind | null = null
+    let duration = 0.85
+    const fromP = isPistolAnimTool(from), toP = isPistolAnimTool(to)
+    const fromR = isRifleAnimTool(from), toR = isRifleAnimTool(to)
+    if (!fromP && !fromR && toP) { kind = 'pistolDraw'; duration = 0.85 }
+    else if (!fromP && !fromR && toR) { kind = 'rifleDraw'; duration = 0.95 }
+    else if (fromP && !toP && !toR) { kind = 'pistolHolster'; duration = 0.85 }
+    else if (fromR && !toP && !toR) { kind = 'rifleHolster'; duration = 0.95 }
+    else if (fromP && toP) { kind = 'pistolSwap'; duration = 0.90 }
+    else if (fromR && toP) { kind = 'rifleToPistol'; duration = 1.00 }
+    else if (fromP && toR) { kind = 'pistolToRifle'; duration = 1.00 }
+    else if (fromR && toR) { kind = 'rifleDraw'; duration = 0.95 }
+    transition = kind ? { kind, t: 0, duration, prevTool: from } : null
+  }
+
+  return {
+    reset(): void {
+      prevTool = null
+      transition = null
+      prevFireAge = Infinity
+    },
+    step(args: {
+      readonly tool: string | null
+      readonly fireAge: number
+      readonly ads: boolean
+      readonly dt: number
+      readonly hasSkinnedPlayer: boolean
+    }): WeaponAnimTrackerStep {
+      const { tool, fireAge, ads, dt, hasSkinnedPlayer } = args
+      const toolChanged = tool !== prevTool
+      if (toolChanged) {
+        startTransition(prevTool, tool)
+        prevTool = tool
+        // Baseline `prevFireAge` to the incoming weapon's existing `fireAge` rather than `Infinity` so
+        // re-equipping the last-fired weapon never counts as a fresh shot and never cancels its draw clip!
+        prevFireAge = fireAge
+      }
+      if (transition) {
+        transition.t += dt
+        if (transition.t >= transition.duration) transition = null
+      }
+      if (!tool) {
+        if (
+          hasSkinnedPlayer &&
+          transition &&
+          (transition.kind === 'pistolHolster' || transition.kind === 'rifleHolster')
+        ) {
+          const frac = transition.t / Math.max(0.05, transition.duration)
+          return {
+            anim: { tool: null, ads: false, fireAge: Infinity, fireSeq, transition: { ...transition } },
+            holsterCarryTool: frac < 0.62 ? transition.prevTool : null,
+            swapCarryTool: null,
+          }
+        }
+        return { anim: null, holsterCarryTool: null, swapCarryTool: null }
+      }
+      if (
+        !toolChanged &&
+        Number.isFinite(fireAge) &&
+        (fireAge < prevFireAge - 0.02 || (fireAge < 0.08 && prevFireAge > 0.12))
+      ) {
+        fireSeq++
+        // Firing immediately cancels any in-progress draw/swap transition so trigger response stays crisp.
+        transition = null
+      }
+      prevFireAge = fireAge
+      const swapCarryTool =
+        transition &&
+        transition.prevTool &&
+        (transition.kind === 'pistolSwap' || transition.kind === 'rifleToPistol' || transition.kind === 'pistolToRifle') &&
+        transition.t / Math.max(0.05, transition.duration) < 0.45
+          ? transition.prevTool
+          : null
+      return {
+        anim: {
+          tool,
+          ads,
+          fireAge,
+          fireSeq,
+          transition: transition ? { ...transition } : null,
+        },
+        holsterCarryTool: null,
+        swapCarryTool,
+      }
+    },
+  }
+}
+
+/** Shared town block & street-lamp evaluation helpers (single owner for `people.ts` and `characters.ts`). */
+export const PEOPLE_LAMPLIGHT_WGSL = /* wgsl */ `
+fn lamplight(at: vec3f, n: vec3f, feet: f32) -> f32 {
+  let block = u.block + at.xz;
+  var pool = 0.0;
+  for (var k = 0; k < 9; k++) {
+    let lamp = array<vec2f, 9>(vec2f(23.0, 9.0), vec2f(131.0, 23.0), vec2f(9.0, 117.0), vec2f(117.0, 131.0), vec2f(369.0, 35.0), vec2f(673.0, 105.0), vec2f(977.0, 35.0), vec2f(35.0, 361.0), vec2f(105.0, 581.0))[k];
+    var to = lamp - block;
+    to -= round(to / vec2f(1280.0, 800.0)) * vec2f(1280.0, 800.0);
+    let line = vec3f(to.x, 68.0 - (at.y - feet), to.y);
+    pool += (0.25 + 0.75 * max(dot(n, normalize(line)), 0.0)) / (1.0 + dot(to, to) / 6400.0);
+  }
+  return pool;
+}
+`
+
+/** Whether the eye is within the town's street-lamp grid (3.5 km from start, matching `march.ts` `lit`). */
+export function isTownEye(eyeX: number, eyeZ: number): boolean {
+  return Math.hypot((Math.floor(eyeX / 1280) + 0.5) * 1280 - 700, (Math.floor(eyeZ / 800) + 0.5) * 800 - 4070) < 35000
+}
+
 export interface Person {
   ragdollPose?: RagdollRenderPose
   /** Where the feet are. */
@@ -41,6 +213,10 @@ export interface Person {
   frame?: readonly [number, number, number, number]
   /** Who they are to look at: build, clothes and colours all come of this number. */
   seed: number
+  /** A local or promoted San Francisco resident that can use the city's shared character roster. */
+  sfResident?: boolean
+  /** A uniform or work outfit for a San Francisco role. */
+  sfSpecialist?: SfSpecialistSkin
   /** What was chosen for them in place of what the number gives (a rule's actor, #264). */
   look?: Look
   /** How far through a pair of steps they are, in turns. Left alone they stand. */
@@ -88,6 +264,20 @@ export interface Person {
   cabinHalfW?: number
   /** World-space right-hand attachment frame (12 floats: right[0..2], up[3..5], back[6..8], handR origin[9..11]), populated by `figure()`. */
   handR?: Float64Array
+  /** Optional skinned character avatar id (`characters.ts`): draws the rigged mesh in place of procedural voxel boxes. */
+  avatar?: string
+  /** True while airborne / jumping (`person.ts` `off`), used by skinned character animation state selection. */
+  aloft?: boolean
+  /** True while crouching on foot (`person.ts` `crouching`), used by skinned character animation state selection. */
+  crouching?: boolean
+  /** Optional named move currently playing (`moves.ts` name, e.g. `'wave'`, `'drive'`, `'jump'`), for skinned clip matching. */
+  moveName?: string
+  /** Live weapon equip/aim/fire/swap state (`combat-spells.ts`) for skinned combat animations and held-prop visibility. */
+  weaponAnim?: PersonWeaponAnim
+  /** Active low-cover vault animation progress (`person.ts` `vault()`). */
+  vaulting?: { readonly t: number; readonly duration: number }
+  /** Active prone get-up recovery progress after a knockdown (`person.ts`). */
+  gettingUp?: { readonly t: number; readonly duration: number }
 }
 
 /** A move under way: how far in (seconds), and what it is aimed at. */
@@ -188,18 +378,7 @@ const PEOPLE_NIGHT_EDGE = vec3f(0.040, 0.048, 0.066);
 const PEOPLE_NIGHT_SHEEN = vec3f(0.012, 0.014, 0.020);
 // The street lamps' light on a face: the same nine places a block as the town's rule and the marcher's (city.rs,
 // march.ts lit), each lamp's head 68 cells over the ground.
-fn lamplight(at: vec3f, n: vec3f, feet: f32) -> f32 {
-  let block = u.block + at.xz;
-  var pool = 0.0;
-  for (var k = 0; k < 9; k++) {
-    let lamp = array<vec2f, 9>(vec2f(23.0, 9.0), vec2f(131.0, 23.0), vec2f(9.0, 117.0), vec2f(117.0, 131.0), vec2f(369.0, 35.0), vec2f(673.0, 105.0), vec2f(977.0, 35.0), vec2f(35.0, 361.0), vec2f(105.0, 581.0))[k];
-    var to = lamp - block;
-    to -= round(to / vec2f(1280.0, 800.0)) * vec2f(1280.0, 800.0);
-    let line = vec3f(to.x, 68.0 - (at.y - feet), to.y);
-    pool += (0.25 + 0.75 * max(dot(n, normalize(line)), 0.0)) / (1.0 + dot(to, to) / 6400.0);
-  }
-  return pool;
-}
+${PEOPLE_LAMPLIGHT_WGSL}
 // Whether a cell (its middle, from the shape's middle) is of the shape: a box whose cross-section is rounded by
 // \`e\` (2 an ellipse, 4 a soft square, more a box), narrowed towards an end (top, bottom) and rounded off at
 // each end over a share of its length (caps).
@@ -1189,6 +1368,63 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
   return n
 }
 
+/**
+ * Packs right-hand carried props (`WEAPON_CARRY`, picked-up `gripR`/`handR` items) onto a skinned character's
+ * animated `p.handR` bone frame so equipped firearms, sabers and tools stay rendered in hand when `figure()` is skipped.
+ */
+export function drawHandCarry(p: Person, out: Float32Array, at: number, anchor: V3): number {
+  if (p.inCar) return at
+  const h = p.handR
+  if (!h || h.length < 12) return at
+  const rLenSq = h[0] * h[0] + h[1] * h[1] + h[2] * h[2]
+  if (rLenSq < 0.25) return at
+  const tr = p.weaponAnim?.transition
+  if (tr && tr.t < tr.duration) {
+    const frac = tr.t / Math.max(0.05, tr.duration)
+    if ((tr.kind === 'pistolDraw' || tr.kind === 'rifleDraw') && frac < 0.28) return at
+    if ((tr.kind === 'pistolHolster' || tr.kind === 'rifleHolster') && frac >= 0.62) return at
+  }
+  const chosen = p.look
+  if (!chosen?.carry) return at
+  let carryBoxes: readonly Extra[] | null = null
+  if (typeof chosen.carry === 'string') {
+    const c = named(CARRIED, chosen.carry)
+    if (c) carryBoxes = c.thing.boxes.map((b) => (b.colour === 'own' ? { ...b, colour: c.own } : b))
+  } else {
+    carryBoxes = chosen.carry
+  }
+  if (!carryBoxes || carryBoxes.length === 0) return at
+
+  const ax = anchor[0], ay = anchor[1], az = anchor[2]
+  const feetRel = (p.ragdollPose?.feetPos[1] ?? p.at[1]) - ay
+  const seedHash = (p.seed % 9973) / 9973
+  const outLen = out.length
+  const h0 = h[0], h1 = h[1], h2 = h[2]
+  const h3 = h[3], h4 = h[4], h5 = h[5]
+  const h6 = h[6], h7 = h[7], h8 = h[8]
+  const ox = h[9], oy = h[10], oz = h[11]
+  let n = at
+  for (let i = 0; i < carryBoxes.length; i++) {
+    const b = carryBoxes[i]
+    if (b.on !== 'handR' && b.on !== 'gripR') continue
+    if (n + EACH > outLen) break
+    const sx = b.at[0], sy = b.at[1], sz = b.at[2]
+    const col = tint(b.colour)
+    const r = b.form
+    out[n] = ox + h0 * sx + h3 * sy + h6 * sz - ax
+    out[n + 1] = oy + h1 * sx + h4 * sy + h7 * sz - ay
+    out[n + 2] = oz + h2 * sx + h5 * sy + h8 * sz - az
+    out[n + 3] = seedHash
+    out[n + 4] = b.size[0] * 0.5; out[n + 5] = b.size[1] * 0.5; out[n + 6] = b.size[2] * 0.5; out[n + 7] = CELL
+    out[n + 8] = h0; out[n + 9] = h1; out[n + 10] = h2; out[n + 11] = feetRel
+    out[n + 12] = h3; out[n + 13] = h4; out[n + 14] = h5; out[n + 15] = b.shiny ? LEATHER : CLOTH
+    out[n + 16] = col[0]; out[n + 17] = col[1]; out[n + 18] = col[2]; out[n + 19] = r?.[0] ?? 0
+    out[n + 20] = r?.[1] ?? 1; out[n + 21] = r?.[2] ?? 1; out[n + 22] = r?.[3] ?? 0; out[n + 23] = r?.[4] ?? 0
+    n += EACH
+  }
+  return n
+}
+
 export interface People {
   /** Who is drawn, until told otherwise. Asked afresh each frame, with the view, so that whoever gives them can leave out those out of sight. */
   from: ((view: View, seconds: number) => readonly Person[])[]
@@ -1201,6 +1437,12 @@ export interface People {
   castShadows(shadows: DynamicShadows): number
   /** How many people and boxes the last frame drew, and what working them out cost this thread (ms, smoothed). */
   readonly drawn: { people: number; boxes: number; ms: number }
+  /** Optional skinned character renderer (`characters.ts`) attached lazily when player/NPC avatars are used. */
+  characters?: CharacterRenderer | null
+  /** True when at least one skinned character was prepared for the current frame (for TSR aux normal/albedo pass). */
+  readonly hasSkinned: boolean
+  /** Records skinned character albedo-demodulation aux draws into `march.surfaceAuxView` when TSR is active. */
+  recordAux(pass: GPURenderPassEncoder): void
   warm?(): Promise<void>
 }
 
@@ -1359,6 +1601,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   })
   const drawn = { people: 0, boxes: 0, ms: 0 }
   let preparedBoxes = 0, preparedLies = 0, preparedNamed = 0
+  let preparedSkinned = false
   let preparedPanes: GPUTextureView | null = null
   let preparedWriteVel = false
   const MAX_SHADOW_PEOPLE = 256
@@ -1368,20 +1611,26 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     warm,
     from: [],
     drawn,
+    characters: null,
+    get hasSkinned() { return preparedSkinned },
     prepare(to, view, seconds, skipGroundDecal = false, temporal) {
       if (!self.from.length || !bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) {
         shadowPeopleCount = 0
+        preparedSkinned = false
         if (self.from.length) void warm()
         return false
       }
       const began = performance.now()
       preparedWriteVel = Boolean(temporal?.writeVelocity)
+      preparedSkinned = false
       shadowPeopleCount = 0
       personSeenTick++
       ANCHOR_SCRATCH[0] = Math.floor(view.eye[0] / 64) * 64
       ANCHOR_SCRATCH[1] = Math.floor(view.eye[1] / 64) * 64
       ANCHOR_SCRATCH[2] = Math.floor(view.eye[2] / 64) * 64
       const anchor: V3 = ANCHOR_SCRATCH
+      const chars = self.characters ?? null
+      chars?.beginFrame(anchor, seconds)
       const sun = march.sun.s
       // Which way a shadow lies on the ground, and how long a figure's is: no longer than six of its heights.
       const flat = Math.hypot(sun[0], sun[2]) || 1, reach = sun[1] > 0.02 ? Math.min(100, 17 * flat / sun[1]) : 0
@@ -1421,35 +1670,44 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         // Within arm's reach of the eye, someone else is not drawn (#255: a body lying against the eye filled a corner of
         // the picture and covered the thumb keys), as the page's own body is not: measured to the nearest part of them.
         if (!p.own && off < NEAR_EYE + 20 && nearEye(p, view.eye) < NEAR_EYE) continue
+        // If a skinned character avatar claims this person, skip procedural voxel body boxes while keeping
+        // their right-hand carried weapon/item boxes, ground shadow, dynamic sun shadow caster, and nameplate.
+        const claimedBySkinned = Boolean(chars?.claim(p, off))
         const boxBefore = n / EACH
-        n = figure(p, packed, n, anchor, off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0)
+        if (!claimedBySkinned) {
+          n = figure(p, packed, n, anchor, off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0)
+        } else {
+          n = drawHandCarry(p, packed, n, anchor)
+        }
         const boxAfter = n / EACH
-        const personSlot = count < MAX_PEOPLE_TEMPORAL ? count : 0xffffffff
-        for (let b = boxBefore; b < boxAfter; b++) boxPersonData[b] = personSlot
-        if (count < MAX_PEOPLE_TEMPORAL) {
-          const isRagdoll = Boolean(p.ragdollPose?.limbs?.length)
-          const prevRec = prevPeople.get(p.seed)
-          let px = at[0], py = at[1], pz = at[2], pyaw = -1e9
-          if (!isRagdoll && prevRec) {
-            const pdx = at[0] - prevRec.pos[0], pdy = at[1] - prevRec.pos[1], pdz = at[2] - prevRec.pos[2]
-            if (pdx * pdx + pdy * pdy + pdz * pdz <= 150 * 150) {
-              px = prevRec.pos[0]; py = prevRec.pos[1]; pz = prevRec.pos[2]; pyaw = prevRec.yaw
+        if (boxAfter > boxBefore) {
+          const personSlot = count < MAX_PEOPLE_TEMPORAL ? count : 0xffffffff
+          for (let b = boxBefore; b < boxAfter; b++) boxPersonData[b] = personSlot
+          if (count < MAX_PEOPLE_TEMPORAL) {
+            const isRagdoll = Boolean(p.ragdollPose?.limbs?.length)
+            const prevRec = prevPeople.get(p.seed)
+            let px = at[0], py = at[1], pz = at[2], pyaw = -1e9
+            if (!isRagdoll && prevRec) {
+              const pdx = at[0] - prevRec.pos[0], pdy = at[1] - prevRec.pos[1], pdz = at[2] - prevRec.pos[2]
+              if (pdx * pdx + pdy * pdy + pdz * pdz <= 150 * 150) {
+                px = prevRec.pos[0]; py = prevRec.pos[1]; pz = prevRec.pos[2]; pyaw = prevRec.yaw
+              }
             }
-          }
-          const po = count * 8
-          personPrevData[po + 0] = at[0] - anchor[0]
-          personPrevData[po + 1] = at[1] - anchor[1]
-          personPrevData[po + 2] = at[2] - anchor[2]
-          personPrevData[po + 3] = curYaw
-          personPrevData[po + 4] = px - anchor[0]
-          personPrevData[po + 5] = py - anchor[1]
-          personPrevData[po + 6] = pz - anchor[2]
-          personPrevData[po + 7] = pyaw
-          if (prevRec) {
-            prevRec.pos[0] = at[0]; prevRec.pos[1] = at[1]; prevRec.pos[2] = at[2]
-            prevRec.yaw = curYaw; prevRec.seenTick = personSeenTick
-          } else {
-            prevPeople.set(p.seed, { pos: [at[0], at[1], at[2]], yaw: curYaw, seenTick: personSeenTick })
+            const po = count * 8
+            personPrevData[po + 0] = at[0] - anchor[0]
+            personPrevData[po + 1] = at[1] - anchor[1]
+            personPrevData[po + 2] = at[2] - anchor[2]
+            personPrevData[po + 3] = curYaw
+            personPrevData[po + 4] = px - anchor[0]
+            personPrevData[po + 5] = py - anchor[1]
+            personPrevData[po + 6] = pz - anchor[2]
+            personPrevData[po + 7] = pyaw
+            if (prevRec) {
+              prevRec.pos[0] = at[0]; prevRec.pos[1] = at[1]; prevRec.pos[2] = at[2]
+              prevRec.yaw = curYaw; prevRec.seenTick = personSeenTick
+            } else {
+              prevPeople.set(p.seed, { pos: [at[0], at[1], at[2]], yaw: curYaw, seenTick: personSeenTick })
+            }
           }
         }
         count++
@@ -1485,22 +1743,23 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       for (const [k, rec] of prevPeople) {
         if (rec.seenTick !== personSeenTick) prevPeople.delete(k)
       }
+      preparedSkinned = Boolean(chars?.prepare(to as Parameters<CharacterRenderer['prepare']>[0], view, temporal))
       drawn.people = count; drawn.boxes = n / EACH
-      if (!count) {
+      if (!count && !preparedSkinned) {
         preparedBoxes = 0; preparedLies = 0; preparedNamed = 0
         drawn.ms += (performance.now() - began - drawn.ms) * 0.05
         return false
       }
       const boxCount = n / EACH
       const uploadedPeople = Math.min(count, MAX_PEOPLE_TEMPORAL)
-      device.queue.writeBuffer(boxes, 0, packed, 0, n)
+      if (n) device.queue.writeBuffer(boxes, 0, packed, 0, n)
       if (boxCount) device.queue.writeBuffer(boxPersonBuf, 0, boxPersonData, 0, boxCount)
-      if (uploadedPeople) device.queue.writeBuffer(personPrevBuf, 0, personPrevData, 0, uploadedPeople * 8)
+      if (uploadedPeople && boxCount) device.queue.writeBuffer(personPrevBuf, 0, personPrevData, 0, uploadedPeople * 8)
       if (lies) device.queue.writeBuffer(lain, 0, shade, 0, lies * 8)
       if (named) device.queue.writeBuffer(boards, 0, board, 0, named * 12)
       const wrap = (v: number, by: number) => ((v % by) + by) % by
       // No lamp stands in open country: a block whose middle is more than 3.5 km from where the page starts (march.ts lit).
-      const town = Math.hypot((Math.floor(view.eye[0] / 1280) + 0.5) * 1280 - 700, (Math.floor(view.eye[2] / 800) + 0.5) * 800 - 4070) < 35000
+      const town = isTownEye(view.eye[0], view.eye[2])
       const jx = temporal?.ndcJitter[0] ?? 0
       const jy = temporal?.ndcJitter[1] ?? 0
       const prevView = temporal?.prevView ?? null
@@ -1532,19 +1791,26 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       return true
     },
     record(pass) {
-      if (!preparedBoxes || !preparedPanes) return
-      pass.setBindGroup(0, view0)
-      pass.setBindGroup(1, litFor(preparedPanes))
+      if ((!preparedBoxes && !preparedSkinned && !preparedLies && !preparedNamed) || !preparedPanes) return
       if (!bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) return
-      if (preparedLies) {
-        pass.setPipeline(preparedWriteVel ? shadowsVel : shadows)
-        pass.setVertexBuffer(0, lain)
-        pass.draw(6, preparedLies)
+      if (preparedLies || preparedBoxes) {
+        pass.setBindGroup(0, view0)
+        pass.setBindGroup(1, litFor(preparedPanes))
+        if (preparedLies) {
+          pass.setPipeline(preparedWriteVel ? shadowsVel : shadows)
+          pass.setVertexBuffer(0, lain)
+          pass.draw(6, preparedLies)
+        }
+        if (preparedBoxes) {
+          pass.setPipeline(preparedWriteVel ? bodiesVel : bodies)
+          pass.setVertexBuffer(0, boxes)
+          pass.setVertexBuffer(1, boxPersonBuf)
+          pass.draw(36, preparedBoxes)
+        }
       }
-      pass.setPipeline(preparedWriteVel ? bodiesVel : bodies)
-      pass.setVertexBuffer(0, boxes)
-      pass.setVertexBuffer(1, boxPersonBuf)
-      pass.draw(36, preparedBoxes)
+      if (preparedSkinned && self.characters) {
+        self.characters.record(pass)
+      }
       if (preparedNamed && signSheet) {
         pass.setPipeline(preparedWriteVel ? signedVel : signed)
         pass.setBindGroup(0, signView)
@@ -1552,6 +1818,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         pass.setVertexBuffer(0, boards)
         pass.draw(6, preparedNamed)
       }
+    },
+    recordAux(pass) {
+      if (preparedSkinned && self.characters) self.characters.recordAux(pass)
     },
     draw(encoder, to, view, seconds, sharedPass) {
       if (!self.prepare(to, view, seconds)) return

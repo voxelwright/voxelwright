@@ -14,6 +14,7 @@ npm run core -- --release   # the production build: full LTO, one codegen unit (
 npm run serve    # the page server on http://127.0.0.1:5740
 npm run dev      # page server + native in-game T3 Studio Bridge + MCP (auto-loads Studio on /city)
 npm run audio    # Audio Workbench dev app + voxelwright-audio MCP on http://127.0.0.1:5750
+npm run character -- --latest  # import & optimize newest Just Add Z .glb into ~/.village/characters/<slug>.chr (or pass <file.glb>)
 npm run studio   # standalone Studio Bridge + Game-Use MCP on http://127.0.0.1:5764
 ```
 

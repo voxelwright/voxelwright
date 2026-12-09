@@ -13,6 +13,7 @@
     "serve": "node serve.mjs",
     "dev": "node serve.mjs --studio",
     "audio": "node sound/workbench/server.mjs",
+    "character": "node sf/character-pack.mjs",
     "studio": "node studio/bridge.mjs",
     "player": "npm run -s core && node player/build.mjs",
     "landing": "npm run -s player && node player/serve.mjs --port 5950",
