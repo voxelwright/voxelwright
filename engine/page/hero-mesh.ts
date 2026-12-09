@@ -13,7 +13,7 @@ import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } 
 import { buildCrashField, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, crashSettings, crashSettingsRevision } from './crash-field.ts'
 import { DEVICE } from './bay.ts'
 
-export const HERO_INSTANCE_BYTES = 1136
+export const HERO_INSTANCE_BYTES = 1168
 export const HERO_VIEW_BYTES = 272
 export const HERO_CUT_CORE = 7
 import { HERO_SOOT, patrolPulseMask } from './hero-constants.ts'
@@ -1420,6 +1420,8 @@ struct Instance {
   // the centre in w, then translation and presence), the hood at [16..17], the seams at [18], the fender feather at
   // [19], half extents at [20..23].
   rig: array<vec4f, 24>,
+  // #957: conservative carved-occupancy AABB in rest cells (+-6 cell pad for backing/cowl/3x3x3 offsets; w > 0.5 valid).
+  liveDirtyLo: vec4f, liveDirtyHi: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> tubeLights: TubeLights;
@@ -1671,6 +1673,10 @@ fn partVisible(part: u32) -> bool {
 fn supportedCell(p: vec3f) -> vec3i {
   let origin = vec3i(floor(p));
   let size = vec3i(textureDimensions(baseline));
+  // Strict interior fast path (#957): for any p with fract(p) > 0, origin is strictly closer than all 26 neighbors.
+  if (all(origin >= vec3i(0)) && all(origin < size) && all(p > vec3f(origin)) && textureLoad(baseline, origin, 0).r != 0u) {
+    return origin;
+  }
   var best = vec3i(-1);
   var bestDist = 1e6;
   // y,z,x iteration is increasing original fine linear index, including distance ties.
@@ -1734,7 +1740,9 @@ fn covered(in: SurfaceVertex, front: bool) -> bool {
     let own = vec3i(floor(in.rest)) - obj.crop.xyz;
     return all(own >= vec3i(0)) && all(own < vec3i(obj.sizeMode.xyz));
   }
-  if ((obj.sizeMode.w & 1u) == 0u && (in.tags.y & ${HERO_GPU_FLAG_BASELINE_SUPPORTED}u) != 0u) { return true; }
+  let outsideDirty = (obj.sizeMode.w & 1u) == 0u
+    || (obj.liveDirtyLo.w > 0.5 && (any(in.rest < obj.liveDirtyLo.xyz) || any(in.rest > obj.liveDirtyHi.xyz)));
+  if (outsideDirty && (in.tags.y & ${HERO_GPU_FLAG_BASELINE_SUPPORTED}u) != 0u) { return true; }
   var cell = supportedCell(in.supportScuff.xyz);
   // Rounded inward fascia and recessed trim may sit farther from the primary
   // backing than a plain exterior face. Resolve the backing using the source
@@ -3686,6 +3694,8 @@ export interface HeroSkin {
   readonly heat: HeroHeat
   readonly bytes: HeroArchetypeBytes
   readonly hasEngineBay: boolean
+  /** True when the skin has at least one glass (`layer === 1`) draw range (#957). */
+  readonly hasGlass: boolean
   pick(instance: HeroInstance, eye: V3, dir: V3, maxDistance: number): HeroHit | undefined
   release(): void
 }
@@ -3807,7 +3817,14 @@ interface SkinState {
   readonly lineage: Held<Lineage>
   /** Keep just the old pose key. The parent may release its own GPU resources on split. */
   readonly parent?: HeroSkin
-  live?: { readonly grid: HeroCrop; readonly revision: number; readonly gpu: Held<GPUTexture>; readonly view: GPUTextureView }
+  live?: {
+    readonly grid: HeroCrop
+    readonly revision: number
+    readonly gpu: Held<GPUTexture>
+    readonly view: GPUTextureView
+    /** Conservative rest-space AABB of cells changed from intact baseline (`null` when cropped or full-car diff). */
+    readonly dirtyBounds: readonly [number, number, number, number, number, number] | null
+  }
   /** Its live occupancy filled ahead from its intact kinds (`warmLive`), a slab of rows a frame until `next` is its height. */
   warm?: { readonly kinds: ArrayLike<number>; readonly size: V3; next: number; gpu: Held<GPUTexture> | null; view: GPUTextureView | null }
   cap?: { readonly key: string; readonly gpu: Held<GPUBuffer> | null }
@@ -4244,7 +4261,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     const asset = lineage.value.asset
     const skin: HeroSkin = { id, generation, skinParent: lineage.value.originId, heat: lineage.value.heat,
       get lampSources() { return asset.lampSources ??= heroLampSources(asset.mesh, asset.size[2]/2) },
-      bytes: lineage.value.asset.bytes, hasEngineBay: lineage.value.asset.mesh.hasEngineBay, pick: (instance, eye, dir, max) => pickAsset(requireSkin(skin).lineage.value.asset, instance, eye, dir, max), release: () => dropSkin(state) }
+      bytes: lineage.value.asset.bytes, hasEngineBay: lineage.value.asset.mesh.hasEngineBay, hasGlass: asset.draws.some((r) => r.layer === 1), pick: (instance, eye, dir, max) => pickAsset(requireSkin(skin).lineage.value.asset, instance, eye, dir, max), release: () => dropSkin(state) }
     const state: SkinState = { skin, lineage, parent }
     skins.set(id,state)
     return skin
@@ -4517,18 +4534,30 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
               // In place even while a frame drawn from it is still on the GPU (it holds the texture until then): the queue
               // runs this write after the work already sent, and no other skin shares a car's live texture. Asking for
               // `exclusive` here made every revision after the first a new texture packed whole (#958).
+              const fullUnchangedLayout = live.origin[0] === 0 && live.origin[1] === 0 && live.origin[2] === 0
+                && live.size[0] === asset.size[0] && live.size[1] === asset.size[1] && live.size[2] === asset.size[2]
+              const boxBounds = (b: { readonly low: V3; readonly size: V3 }): readonly [number, number, number, number, number, number] => [
+                b.low[0], b.low[1], b.low[2], b.low[0] + b.size[0], b.low[1] + b.size[1], b.low[2] + b.size[2],
+              ]
               if (sameLayout) {
                 const box = priorLive.revision+1 === live.revision ? dirty : undefined
                 writeVolume(device,priorLive.gpu.value,live.size,live.kinds,box)
                 occupancyWrites[box ? 'box' : 'whole']++
                 if (!box) { wholeWhy.skipped++; wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length) }
-                state.live = { grid: live, revision: live.revision, gpu: priorLive.gpu, view: priorLive.view }
+                const prevB = priorLive.dirtyBounds
+                const dirtyBounds = prevB && box && fullUnchangedLayout
+                  ? [
+                    Math.min(prevB[0], box.low[0]), Math.min(prevB[1], box.low[1]), Math.min(prevB[2], box.low[2]),
+                    Math.max(prevB[3], box.low[0] + box.size[0]), Math.max(prevB[4], box.low[1] + box.size[1]), Math.max(prevB[5], box.low[2] + box.size[2]),
+                  ] as const
+                  : null
+                state.live = { grid: live, revision: live.revision, gpu: priorLive.gpu, view: priorLive.view, dirtyBounds }
               } else if (!priorLive && warm?.gpu && warm.view && warm.next >= warm.size[1] && dirty && live.base === warm.kinds
-                  && live.origin.every(n => n === 0) && live.size.every((n,i) => n === warm.size[i])) {
+                  && fullUnchangedLayout && live.size.every((n,i) => n === warm.size[i])) {
                 // Filled ahead from the intact kinds this revision was cut from (`warmLive`): only the blow's box is sent.
                 writeVolume(device,warm.gpu.value,live.size,live.kinds,dirty)
                 occupancyWrites.box++
-                state.live = { grid: live, revision: live.revision, gpu: warm.gpu, view: warm.view }
+                state.live = { grid: live, revision: live.revision, gpu: warm.gpu, view: warm.view, dirtyBounds: boxBounds(dirty) }
                 warm.gpu = null
                 dropWarm(state)
               } else {
@@ -4538,7 +4567,9 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
                 wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length)
                 priorLive?.gpu.release()
                 dropWarm(state)
-                state.live = { grid: live, revision: live.revision, gpu: hold(texture,t => t.destroy()), view: texture.createView() }
+                // First blow from intact baseline (`live.base` set on revision 1) still carries the exact carved box.
+                const dirtyBounds = !priorLive && fullUnchangedLayout && dirty && live.base !== undefined ? boxBounds(dirty) : null
+                state.live = { grid: live, revision: live.revision, gpu: hold(texture,t => t.destroy()), view: texture.createView(), dirtyBounds }
               }
             }
           }
@@ -4632,6 +4663,15 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           words[base+184] = crash?.texel ?? 1; words[base+185] = Number(!!crash?.gpu); words[base+186] = Number(crashSettings().detail); words[base+187] = 0
           // Absent rig: every group, the hood and the seams read zero and the field bends every vertex as before.
           words.set(crash?.rig ?? CRASH_RIG_NONE,base+188)
+          const db = live ? state.live?.dirtyBounds ?? null : null
+          if (db) {
+            // Pad by +-6 cells (HERO_BACKING_OFFSETS -4..+3, HERO_COWL_BACKING -3..+2, supportedCell +-1).
+            words[base+284] = db[0] - 6; words[base+285] = db[1] - 6; words[base+286] = db[2] - 6; words[base+287] = 1
+            words[base+288] = db[3] + 6; words[base+289] = db[4] + 6; words[base+290] = db[5] + 6; words[base+291] = 0
+          } else {
+            words[base+284] = 0; words[base+285] = 0; words[base+286] = 0; words[base+287] = 0
+            words[base+288] = 0; words[base+289] = 0; words[base+290] = 0; words[base+291] = 0
+          }
           poses.set(instance.skin,{ world: words.slice(base,base+16), deform: words.slice(base+48,base+100),
             origin: [origin[0], origin[1], origin[2]], lamps: [lamps[0], lamps[1], lamps[2], lamps[3]] })
 

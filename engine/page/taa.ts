@@ -688,7 +688,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
       if (((centerVis0.w >> 23u) & 1u) != 0u) {
         centerFace = (centerVis0.w >> 20u) & 7u;
         centerTag = visSurfTag(centerVis0, true);
-        if (centerTag != 0u) {
+        if (hasMeta && centerTag != 0u) {
           let cL = clamp(centerI + vec2i(-1, 0), vec2i(0), renderMaxI);
           let cR = clamp(centerI + vec2i( 1, 0), vec2i(0), renderMaxI);
           let cU = clamp(centerI + vec2i( 0,-1), vec2i(0), renderMaxI);
@@ -764,7 +764,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
 
       let cRaw = cleanRgb(textureLoad(colorTex, tc, 0).rgb);
       var cWork = cRaw;
-      if (hasSurfAux && tapMarched) {
+      if (hasSurfAux && tapMarched && (demodMode || centerMarched)) {
         let tapAlb = clamp(textureLoad(surfaceAuxTex, tc, 0).rgb, vec3f(0.25), vec3f(1.0));
         if (demodMode && centerMarched) {
           cWork = cRaw / tapAlb;

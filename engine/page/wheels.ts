@@ -1432,6 +1432,9 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
       if (advanceHistory) lastEye = [ex, ey, ez]
       const fx = view.forward[0], fy = view.forward[1], fz = view.forward[2]
+      const rx = view.right[0], ry = view.right[1], rz = view.right[2]
+      const ux = view.up[0], uy = view.up[1], uz = view.up[2]
+      const tanY = view.tanHalf * 1.05, tanX = tanY * (to.size[0] / to.size[1])
       const ax0 = Math.floor(ex / 64) * 64
       const ay0 = Math.floor(ey / 64) * 64
       const az0 = Math.floor(ez / 64) * 64
@@ -1443,10 +1446,17 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       for (let i = 0; i < active.length; i++) {
         const w = active[i]
         const dx = w.world[0] - ex, dy = w.world[1] - ey, dz = w.world[2] - ez
-        // Distance & behind-camera frustum cull: zero GPU work when no drivable vehicle is in view.
+        // Distance & 4-side frustum cull: zero GPU work for off-screen wheels (#957).
         const dist2 = dx * dx + dy * dy + dz * dz
-        if (dist2 > 2600 * 2600) continue
-        if (dx * fx + dy * fy + dz * fz < -w.radius * 3) continue
+        const depth = dx * fx + dy * fy + dz * fz
+        const pad = w.radius * 3
+        const posD = depth > 0 ? depth : 0
+        if (dist2 > 2600 * 2600 || depth < -pad
+            || Math.abs(dx * rx + dy * ry + dz * rz) > posD * tanX + pad
+            || Math.abs(dx * ux + dy * uy + dz * uz) > posD * tanY + pad) {
+          if (advanceHistory) w.state.prevInit = false
+          continue
+        }
 
         const ws = w.state
         const pdx = w.world[0] - ws.prevWorld[0], pdy = w.world[1] - ws.prevWorld[1], pdz = w.world[2] - ws.prevWorld[2]

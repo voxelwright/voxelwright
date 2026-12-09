@@ -81,6 +81,10 @@ export interface CarPlay {
   cameraViews(): CameraDescriptor[]
   /** Updates 3D screen placement, HUD minimap docking, and throttled ~20 Hz canvas repaint. */
   frame(nowMs: number, timeSec: number, viewEye?: readonly [number, number, number]): void
+  /** Updates dirty CarPlay screen mips before an enclosing render pass begins (#957). */
+  prepareMips(encoder: GPUCommandEncoder): boolean
+  /** Records the 3D CarPlay screen into an active render pass (e.g. `overlay-tbdr`) without opening a separate pass. */
+  record(pass: GPURenderPassEncoder, to: Target, view: View, time: number, day: number, dull?: number, faced?: GPUTextureView | null, writeVel?: boolean, temporal?: OverlayTemporal): void
   /** Draws the 3D CarPlay screen into the active linear HDR scene target (zero GPU pass when hidden). */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, time: number, day: number, dull?: number, faced?: GPUTextureView | null, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal): void
   /** Releases GPU screen resources and restores minimap docking state. */
@@ -1574,6 +1578,16 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
         })
       }
       paints++
+    },
+    prepareMips(encoder) {
+      if (!visible) return false
+      const kind = displayCamera()
+      if (cameraScreen) cameraScreen.feed = kind && cameraVehicle ? opts.cameraFeed?.(carPlayCameraId(cameraVehicle.thing.id, kind)) ?? null : null
+      return scr.prepareMips(encoder)
+    },
+    record(pass, to, view, time, day, dull = 0, faced = null, writeVel = false, temporal) {
+      if (!visible) return
+      scr.record(pass, to, view, time, day, dull, faced, writeVel, temporal)
     },
     draw(encoder, to, view, time, day, dull = 0, faced = null, velocityView = null, temporal) {
       if (!visible) return
