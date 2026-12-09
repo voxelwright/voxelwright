@@ -29,8 +29,7 @@ import { updateHeroOccupancy } from '../page/hero-vehicle.ts'
 import { GT_COUPE, outsideAir, sculptCoupeScript } from '../page/car-sculpt.ts'
 import { faces as fineFaces } from '../page/fine.ts'
 import { createHeroFaceCoverer } from '../page/hero-vehicle.ts'
-import { BENT_SLICES, pieces as createPieces, sortFaces } from '../page/pieces.ts'
-import { sortFacesRows } from '../page/sort-faces.ts'
+import { pieces as createPieces, sortFaces } from '../page/pieces.ts'
 import { packHeroMesh } from '../sf/hero-mesh.mjs'
 
 const { createHeroRenderer, heroOccupancyWrites } = heroMesh
@@ -227,7 +226,7 @@ test('a car struck on frame after frame builds its crash field on the first blow
   })
 })
 
-test('a voxel car dented on frame after frame sorts its bent faces a third a frame, drawn by the third frame and never unbent after, then at most once in four frames', async () => {
+test('a voxel car dented on frame after frame sorts its bent faces on the first blow, then at most once in four frames, never drawing them unbent', async () => {
   const prev = { GPUShaderStage: globalThis.GPUShaderStage, GPUBufferUsage: globalThis.GPUBufferUsage, GPUTextureUsage: globalThis.GPUTextureUsage }
   globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
   globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
@@ -263,25 +262,21 @@ test('a voxel car dented on frame after frame sorts its bent faces a third a fra
     // Its damage, as deform.ts keeps it: a blow a frame on its side.
     const tracker = new VehicleDeformation(), body = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [160, 40, 40] }, front: 0 }
     let state
-    const sorts = [], drawn = [], walked = []
+    const sorts = [], drawn = []
     for (let i = 0; i < 12; i++) {
       state = tracker.recordImpact(1, body, [60 + i * 2, 20, 0], [0, 0, 1], 60, 2000)
       car.deform = state
-      const before = sortFacesRows()
       sorts.push(frame())
-      walked.push(sortFacesRows() - before)
       drawn.push(ps.faces)
     }
-    // Sorted whole on the blow's frame, the car's rows were all walked there: now a third of them (and a row) a frame.
-    assert.ok(Math.max(...walked) <= Math.ceil(rows / BENT_SLICES) + 1, `no frame walks more than a third of its ${rows} rows (${walked.join(', ')})`)
-    assert.equal(sorts.slice(0, BENT_SLICES).reduce((a, b) => a + b, 0), 1, `the first dent's faces come on the third frame (${sorts.join('')})`)
+    assert.equal(sorts[0], 1, 'the first dent is sorted on its own frame')
     const total = sorts.reduce((a, b) => a + b, 0)
     assert.ok(total <= Math.ceil(sorts.length / FIELD_EVERY), `twelve blows on twelve frames sort at most ${Math.ceil(sorts.length / FIELD_EVERY)} times (sorted ${total}: ${sorts.join('')})`)
-    assert.ok(drawn.slice(BENT_SLICES - 1).every((n) => n > rows), `every frame from the third draws bent faces, split where dented, never the ${rows} unbent rows (${drawn.join(', ')})`)
+    assert.ok(drawn.every((n) => n > rows), `every frame draws bent faces, split where dented, never the ${rows} unbent rows (${drawn.join(', ')})`)
     const after = []
-    for (let i = 0; i < FIELD_EVERY + BENT_SLICES + 2; i++) after.push(frame())
-    assert.equal(after.slice(0, FIELD_EVERY + BENT_SLICES).reduce((a, b) => a + b, 0), 1, `the last blows are sorted within ${FIELD_EVERY + BENT_SLICES} frames (${after.join('')})`)
-    assert.equal(after.slice(FIELD_EVERY + BENT_SLICES).reduce((a, b) => a + b, 0), 0, 'and nothing is sorted once the faces hold every blow')
+    for (let i = 0; i < FIELD_EVERY + 2; i++) after.push(frame())
+    assert.equal(after.slice(0, FIELD_EVERY).reduce((a, b) => a + b, 0), 1, `the last blows are sorted within ${FIELD_EVERY} frames (${after.join('')})`)
+    assert.equal(after.slice(FIELD_EVERY).reduce((a, b) => a + b, 0), 0, 'and nothing is sorted once the faces hold every blow')
     const want = sortFaces(born, state, [])
     const got = new Uint32Array(bent.at(-1).bytes.buffer, 0, want.count * 6)
     assert.equal(ps.faces, want.count, 'the faces drawn are the last blow\'s')
