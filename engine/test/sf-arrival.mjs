@@ -83,7 +83,10 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
   page.on('pageerror', (e) => errors.push(e.message))
   await page.goto(`${site.url}/sf/index.html`)
   await page.waitForFunction(() => globalThis.engine?.homecoming, null, { timeout: 120_000 })
-  const began = Date.now()
+  // The loader is held over the map until the game is playable (#1063): the arrival's own time starts when it goes.
+  const asked = Date.now()
+  await page.waitForFunction(() => { const l = document.getElementById('loading'); return !l || l.classList.contains('done') || globalThis.engine.homecoming.landed }, null, { timeout: 60_000, polling: 100 })
+  const began = Date.now(), holdMs = began - asked
   const frames = [], held = new Set(), states = new Set()
   let n = 0, hudShown = 0, builtAtLanding = null
   while (Date.now() - began < 40_000) {
@@ -123,7 +126,7 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
     const over = [r, g, b].map((v) => v * a + 255 * (1 - a)).map(lin), lum = 0.2126 * over[0] + 0.7152 * over[1] + 0.0722 * over[2]
     return { contrast: 1.05 / (lum + 0.05), plate: st.backgroundColor }
   })
-  return { page, ctx, got, ms, held: [...held], states: [...states], errors, frames, hudShown, builtAtLanding, rise, through, title }
+  return { page, ctx, got, ms, holdMs, held: [...held], states: [...states], errors, frames, hudShown, builtAtLanding, rise, through, title }
 }
 
 /**
@@ -159,7 +162,7 @@ try {
     const r = await arrive('desk', { records: { place: PLACE, car: CAR, visit: { first: Date.now() - 86_400_000, last: Date.now() - 3_600_000, count: 3 } } })
     const { got } = r
     check(got.landed && got.engaged && got.state === 'in', `the arrival lands in the realm (${got.state}, in ${(r.ms / 1000).toFixed(1)} s from ready)`)
-    check(r.ms < 15_000, `it lands within 15 s of the realm being ready (${(r.ms / 1000).toFixed(1)} s)`)
+    check(r.ms < 15_000, `it lands within 15 s of the map being shown (${(r.ms / 1000).toFixed(1)} s; the loader was held ${(r.holdMs / 1000).toFixed(1)} s before it for the game to be playable)`)
     check(got.goal.from === 'saved' && got.dropped >= 3 && got.dropped <= 4, `from the saved place, in ${got.dropped} drops (3 to 4, then the swing)`)
     check(!r.states.some((s) => s.includes('picking')), `the map picker never opened (${r.states.join(', ')})`)
     check(r.held.includes('arrival') && !got.held.includes('arrival'), `nothing is remembered while it plays (${r.held.join(', ')}), and it is let go after (${got.held.join(', ') || 'none'})`)
