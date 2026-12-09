@@ -42,6 +42,7 @@ const { MASTER, RULES, realmQuery } = await import('../page/local.ts')
 const { resolveLobbyJoin } = await import('../page/main/boot.ts')
 const { attachDeviceLoss } = await import('../page/main/fail-card.ts')
 const { initRacingBoot } = await import('../page/main/racing-boot.ts')
+const { firstView } = await import('../page/first.ts')
 const { making } = await import('../page/making.ts')
 const { save } = await import('../page/save.ts')
 const { openGpu, WebGpuUnavailable } = await import('../probe/gpu.ts')
@@ -99,6 +100,42 @@ test('a blocked storage getter still allows progress for the visit', () => {
   save.set('intro', { state: 'completed' })
   assert.deepEqual(save.get('intro'), { state: 'completed' })
   assert.equal(save.flush(), false)
+})
+
+test('first view delays the gameplay notice until the controls are visible', async () => {
+  const originalDocument = globalThis.document
+  const classes = new Set()
+  globalThis.document = {
+    documentElement: {
+      dataset: {}, style: { setProperty() {} },
+      classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name) },
+    },
+    head: new Element(), body: new Element(),
+    createElement() {
+      const el = new Element()
+      el.querySelector = (selector) => selector === '.first-radio' ? null : { getBoundingClientRect: () => ({ right: 0, bottom: 0 }) }
+      return el
+    },
+    querySelectorAll: () => [],
+  }
+  globalThis.ResizeObserver = class { observe() {} }
+  globalThis.focus = () => {}
+  try {
+    const first = firstView(true, { deferKit: new Promise(() => {}) })
+    assert.ok(first.entered instanceof Promise)
+    let visible = false
+    const notice = Promise.all([Promise.resolve(), first.entered]).then(() => { visible = !classes.has('first') })
+    await Promise.resolve()
+    assert.equal(visible, false)
+    assert.equal(classes.has('first'), true)
+    first.engage()
+    await notice
+    assert.equal(visible, true)
+  } finally {
+    globalThis.document = originalDocument
+    delete globalThis.ResizeObserver
+    delete globalThis.focus
+  }
 })
 
 test('an absent or unusable WebGPU adapter is reported as a compatibility problem', async () => {

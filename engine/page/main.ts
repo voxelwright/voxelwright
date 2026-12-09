@@ -458,7 +458,7 @@ async function main() {
     })
   }
 
-  if (PUBLIC_RELEASE) void pipelines.loaderDone.then(() => {
+  if (PUBLIC_RELEASE) void Promise.all([pipelines.afterLoaderGone, camera.first?.entered]).then(() => {
     if (save.state === 'this-visit' && !deviceLoss?.isLost()) over.notice('This browser is blocking saves. Your progress will last for this visit.', 8000)
   })
 

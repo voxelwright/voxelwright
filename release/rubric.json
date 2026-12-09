@@ -335,9 +335,14 @@
       "watchedPaths": [
         "deploy/",
         ".github/workflows/deploy.yml",
+        "engine/page/boards-gate.ts",
+        "engine/page/first.ts",
         "engine/page/loading.html",
+        "engine/page/main.ts",
+        "engine/page/main/boot.ts",
         "engine/page/main/fail-card.ts",
         "engine/page/main/frame-loop.ts",
+        "engine/page/main/racing-boot.ts",
         "engine/page/local.ts"
       ],
       "subchecks": [
