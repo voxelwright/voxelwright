@@ -8,7 +8,7 @@
 // blended after everything opaque in the same overlay pass (premultiplied, no depth write, velocity untouched). The
 // engine's own stock wheels stand at the manifest's centres, from a second `wheels()` instance stepped with one parked
 // vehicle. The car stands at the staged asset's middle, facing the staged car's front, on the podium floor.
-import { LIT_WGSL, LIT_WORDS, readContainer, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
+import { CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_WORDS, readContainer, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
 import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import type { Piece } from './pieces.ts'
@@ -187,12 +187,45 @@ export interface HuskView extends SourceDisplayPass {
 }
 
 /** A drawn pack's GPU side: its buffers, textures and one draw per texture set, with a bind group per slot. */
-export interface HuskTextureSet { colour: GPUTextureView; normal: GPUTextureView; mask: GPUTextureView }
+export interface HuskTextureSet { colour: GPUTextureView; normal: GPUTextureView; mask: GPUTextureView; /** Bumped when a view is replaced by a fuller one, so a bind group over it is made again. */ version: number }
 /** `set` is shared by every level that draws the part the same way, so a bind group is made once for it. */
-export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; colour: GPUTextureView; normal: GPUTextureView; mask: GPUTextureView; set: HuskTextureSet; groups: [GPUBindGroup | null, GPUBindGroup | null] }
+export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; set: HuskTextureSet; groups: [GPUBindGroup | null, GPUBindGroup | null]; groupVersion: [number, number] }
 export interface HuskLevelGpu { level: number; triangles: number; draws: HuskDraw[] }
 /** `draws` are level 0's (the workbench view draws only it); `levels` hold every level's. */
 export interface HuskLoaded { vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; levels: HuskLevelGpu[]; header: HuskHeader }
+/** The upload of a pack in slices (#961): what is on the GPU, and the queue that puts the rest there a frame at a time. */
+export interface HuskSlices {
+  loaded: HuskLoaded
+  bytes: number
+  /** The level is on the GPU whole (level 2 and below: its geometry and the 512 px mips of its textures). */
+  ready(level: number): boolean
+  /** Does one upload: a geometry chunk of at most `budgetBytes`, or one mip level of a texture. Returns true while more is queued. */
+  step(budgetBytes?: number): boolean
+  /** Bytes of geometry and textures not yet on the GPU. */
+  queueBytes(): number
+  /** Resolves when everything is on the GPU (the caller keeps stepping); rejects if the GPU refused an upload. */
+  whenReady(): Promise<void>
+  failed(): string | null
+}
+/** Bytes of geometry a frame may upload, and the level order: the coarsest first, so every car is a mesh as soon as it can be. */
+export const HUSK_UPLOAD_CHUNK = 1 << 20
+/** Texels of a texture one frame copies (4 MB): a 2K mip goes in four bands. */
+export const HUSK_COPY_PIXELS = 1 << 20
+
+interface TexJob {
+  label: string; bytes: Uint8Array; fmt: GPUTextureFormat; w: number; h: number; mips: number; tex: GPUTexture
+  /** The first mip of the view that level 2 and below sample from (mip 2: 512 px), until the whole chain is in. */
+  lowBase: number
+  state: 'idle' | 'decoding' | 'copying' | 'done'
+  queue: { level: number; bitmap: ImageBitmap; y?: number }[]
+  low: boolean; full: boolean
+  sets: Set<HuskTextureSet>; slot: 'colour' | 'normal' | 'mask'
+  left: number
+  error: string | null
+}
+interface LevelUpload { level: number; v: number; i: number; plan: ReturnType<typeof huskDrawPlan>; chunks: { buffer: GPUBuffer; at: number; data: Uint8Array }[]; assembled: boolean; geometryDone: boolean; jobs: TexJob[]; lowOnly: boolean; done: boolean; bytes: number }
+
+const pngSize = (b: Uint8Array) => ({ w: (b[16] << 24 | b[17] << 16 | b[18] << 8 | b[19]) >>> 0, h: (b[20] << 24 | b[21] << 16 | b[22] << 8 | b[23]) >>> 0 })
 
 /** What a pack's views share: the lit shader, its layout, its pipelines by target, and the pack loader. */
 export function createHuskGpu(device: GPUDevice) {
@@ -207,6 +240,8 @@ export function createHuskGpu(device: GPUDevice) {
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      // One record per car (world, last frame's world, lamps): the vertex stage picks its own by `instance_index`.
+      { binding: 7, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
     ],
   })
   const worldLayout = device.createBindGroupLayout({
@@ -218,7 +253,7 @@ export function createHuskGpu(device: GPUDevice) {
     ],
   })
   const layout = device.createPipelineLayout({ label: 'husk-layout', bindGroupLayouts: [bindLayout, worldLayout] })
-  const module = device.createShaderModule({ label: 'husk-lit', code: LIT_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL })
+  const module = device.createShaderModule({ label: 'husk-lit', code: LIT_INSTANCED_SHADER_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL })
   // Group 1, made again only when the march hands over another sun map or buffer (a resize, a preset).
   let world: { key: HuskWorld; group: GPUBindGroup } | null = null
   const worldGroup = (w: HuskWorld) => {
@@ -268,19 +303,6 @@ export function createHuskGpu(device: GPUDevice) {
   const noMask = device.createTexture({ label: 'husk-no-mask', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: noMask }, new Uint8Array([0, 0, 0, 255]), { bytesPerRow: 4 }, [1, 1])
   const noMaskView = noMask.createView()
-  const mipped = async (bytes: Uint8Array, label: string, fmt: GPUTextureFormat) => {
-    const full = await createImageBitmap(new Blob([bytes.slice()], { type: 'image/png' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
-    const mips = Math.floor(Math.log2(Math.max(full.width, full.height))) + 1
-    const tex = device.createTexture({ label, size: [full.width, full.height], format: fmt, mipLevelCount: mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
-    for (let level = 0; level < mips; level++) {
-      const w = Math.max(1, full.width >> level), h = Math.max(1, full.height >> level)
-      const bitmap = level === 0 ? full : await createImageBitmap(full, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high', colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
-      device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: tex, mipLevel: level }, [w, h])
-      if (level > 0) bitmap.close()
-    }
-    full.close()
-    return tex
-  }
   const solid = (rgba: readonly number[], label: string) => {
     const tex = device.createTexture({ label, size: [1, 1], format: 'rgba8unorm-srgb', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
     // The glTF factor is linear: encode it to sRGB bytes so the texture decodes it back.
@@ -289,8 +311,45 @@ export function createHuskGpu(device: GPUDevice) {
     return tex
   }
 
-  async function load(url: string) {
-    const t0 = performance.now()
+  /** Decodes a texture's PNG and its mips (off the page's thread), smallest first, into its copy queue. */
+  async function decode(job: TexJob) {
+    job.state = 'decoding'
+    try {
+      const full = await createImageBitmap(new Blob([job.bytes.slice()], { type: 'image/png' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
+      for (let level = job.mips - 1; level >= 0; level--) {
+        const w = Math.max(1, full.width >> level), h = Math.max(1, full.height >> level)
+        const bitmap = level === 0 ? full : await createImageBitmap(full, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high', colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
+        job.queue.push({ level, bitmap })
+      }
+      job.state = 'copying'
+    } catch (e) { job.error = e instanceof Error ? e.message : String(e) }
+  }
+  /**
+   * A slice of a texture to the GPU: a mip level, or at most `HUSK_COPY_PIXELS` of its rows (a 2K mip is one
+   * copy of 10 ms on an integrated GPU, which holds the page's thread). Its views are made as the 512 px mips and
+   * then the whole chain are in.
+   */
+  function copyOne(job: TexJob) {
+    const m = job.queue[0]
+    const w = Math.max(1, job.w >> m.level), h = Math.max(1, job.h >> m.level)
+    const y = m.y ?? 0, rows = Math.min(h - y, Math.max(1, Math.floor(HUSK_COPY_PIXELS / w)))
+    device.queue.copyExternalImageToTexture({ source: m.bitmap, origin: [0, y] }, { texture: job.tex, mipLevel: m.level, origin: [0, y] }, [w, rows])
+    job.left -= w * rows * 4
+    if (y + rows < h) { m.y = y + rows; return }
+    job.queue.shift()
+    m.bitmap.close()
+    const show = (view: GPUTextureView) => { for (const set of job.sets) { set[job.slot] = view; set.version++ } }
+    if (m.level === job.lowBase && job.lowBase > 0) { show(job.tex.createView({ baseMipLevel: job.lowBase })); job.low = true }
+    if (m.level === 0) { show(job.tex.createView()); job.low = job.full = true; job.state = 'done'; job.left = 0 }
+  }
+
+  /**
+   * Puts a pack on the GPU in slices (#961). Everything is made empty first (buffers, textures, bind-group views), then
+   * `step` fills it a frame at a time, the coarsest level first: a level's geometry in chunks, then its textures a mip a
+   * frame, the 512 px mips first (level 2 and below samples nothing finer). Until a level is `ready` the street draws
+   * the best ready level below it.
+   */
+  async function loadSliced(url: string): Promise<HuskSlices> {
     const res = await fetch(url)
     if (!res.ok) throw new Error(`husk pack fetch failed (${res.status}): ${url}`)
     const buf = await res.arrayBuffer()
@@ -299,66 +358,147 @@ export function createHuskGpu(device: GPUDevice) {
     const levelNos = header.levels ? header.levels.map((l) => l.level) : [0]
     const plans = levelNos.map((n) => huskDrawPlan(header, n))
     const totalVertices = plans.reduce((a, pl) => a + pl.vertices, 0), totalIndices = plans.reduce((a, pl) => a + pl.indices, 0)
-    const vertexData = new Float32Array(totalVertices * VERTEX_FLOATS)
-    const frameData = new Float32Array(totalVertices * 9)
-    const indexData = new Uint32Array(totalIndices)
-    let vBase = 0, iBase = 0
-    const placed = plans.map((plan) => {
-      for (const r of plan.ranges) {
-        const v = section(`${r.stem}.vertex`), ix = section(`${r.stem}.index`)
-        if (v.byteLength !== r.part.vertexCount * VERTEX_FLOATS * 4 || ix.byteLength !== r.part.indexCount * 4) throw new Error(`husk pack: ${r.stem} does not match its header`)
-        const gv = vBase + r.baseVertex, gi = iBase + r.firstIndex
-        vertexData.set(new Float32Array(v.slice().buffer), gv * VERTEX_FLOATS)
-        const src = new Uint32Array(ix.slice().buffer)
-        for (let i = 0; i < src.length; i++) indexData[gi + i] = src[i] + gv
-        // Parts without a normal map keep zero frames: the shader then falls back to the vertex normal.
-        if (r.part.frame) frameData.set(new Float32Array(section(`${r.stem}.frame`).slice().buffer), gv * 9)
-      }
-      const at = iBase
-      vBase += plan.vertices; iBase += plan.indices
-      return at
-    })
     device.pushErrorScope('validation')
-    const make = (label: string, data: Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>, usage: number) => {
-      const b = device.createBuffer({ label, size: data.byteLength, usage: usage | GPUBufferUsage.COPY_DST })
-      device.queue.writeBuffer(b, 0, data)
-      return b
-    }
-    const vertex = make('husk-vertex', vertexData, GPUBufferUsage.VERTEX)
-    const frame = make('husk-frame', frameData, GPUBufferUsage.VERTEX)
-    const index = make('husk-index', indexData, GPUBufferUsage.INDEX)
+    const make = (label: string, size: number, usage: number) => device.createBuffer({ label, size: Math.max(16, size), usage: usage | GPUBufferUsage.COPY_DST })
+    const vertex = make('husk-vertex', totalVertices * VERTEX_FLOATS * 4, GPUBufferUsage.VERTEX)
+    const frame = make('husk-frame', totalVertices * 36, GPUBufferUsage.VERTEX)
+    const index = make('husk-index', totalIndices * 4, GPUBufferUsage.INDEX)
     const textures: GPUTexture[] = []
-    // A texture set is made once per part and shared by every level that draws it the same way.
     const sets = new Map<string, HuskTextureSet>()
+    const jobs = new Map<string, TexJob>()
+    const job = (name: string, slot: TexJob['slot'], fmt: GPUTextureFormat, set: HuskTextureSet): TexJob => {
+      let j = jobs.get(`${slot}:${name}`)
+      if (!j) {
+        const bytes = section(name), { w, h } = pngSize(bytes)
+        const mips = Math.floor(Math.log2(Math.max(w, h))) + 1
+        const tex = device.createTexture({ label: `husk-${slot}-${name}`, size: [w, h], format: fmt, mipLevelCount: mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
+        textures.push(tex)
+        j = { label: name, bytes, fmt, w, h, mips, tex, lowBase: Math.min(2, mips - 1), state: 'idle', queue: [], low: false, full: false, sets: new Set(), slot, left: Math.round(w * h * 4 * 4 / 3), error: null }
+        jobs.set(`${slot}:${name}`, j)
+      }
+      j.sets.add(set)
+      return j
+    }
+    const uploads: LevelUpload[] = []
     const levels: HuskLevelGpu[] = []
-    for (let li = 0; li < plans.length; li++) {
-      const plan = plans[li], draws: HuskDraw[] = []
+    let vBase = 0, iBase = 0
+    for (const plan of plans) {
+      const draws: HuskDraw[] = [], lvJobs: TexJob[] = []
       for (const d of plan.draws) {
         const setKey = `${d.key}|${d.normal ? 'n' : 'f'}`
         let set = sets.get(setKey)
         if (!set) {
-          const colourTex = d.glass || d.opaque ? solid(d.tint ?? [0.02, 0.025, 0.03, 0.75], `husk-tint-${d.parts[0]}`) : await mipped(section(d.colour!), `husk-colour-${d.parts[0]}`, 'rgba8unorm-srgb')
-          textures.push(colourTex)
-          let normal = flatView
-          if (d.normal) { const t = await mipped(section(d.normal), `husk-normal-${d.parts[0]}`, 'rgba8unorm'); textures.push(t); normal = t.createView() }
-          let mask = noMaskView
-          if (d.mask) { const t = await mipped(section(d.mask), `husk-mask-${d.parts[0]}`, 'rgba8unorm'); textures.push(t); mask = t.createView() }
-          set = { colour: colourTex.createView(), normal, mask }
+          set = { colour: noMaskView, normal: flatView, mask: noMaskView, version: 0 }
           sets.set(setKey, set)
+          if (d.glass || d.opaque) set.colour = solid(d.tint ?? [0.02, 0.025, 0.03, 0.75], `husk-tint-${d.parts[0]}`).createView()
+          else job(d.colour!, 'colour', 'rgba8unorm-srgb', set)
+          if (d.normal) job(d.normal, 'normal', 'rgba8unorm', set)
+          if (d.mask) job(d.mask, 'mask', 'rgba8unorm', set)
         }
-        draws.push({ glass: d.glass, firstIndex: placed[li] + d.firstIndex, indexCount: d.indexCount, colour: set.colour, normal: set.normal, mask: set.mask, set, groups: [null, null] })
+        for (const j of jobs.values()) if (j.sets.has(set) && !lvJobs.includes(j)) lvJobs.push(j)
+        draws.push({ glass: d.glass, firstIndex: iBase + d.firstIndex, indexCount: d.indexCount, set, groups: [null, null], groupVersion: [-1, -1] })
       }
       levels.push({ level: plan.level, triangles: plan.indices / 3, draws })
+      uploads.push({ level: plan.level, v: vBase, i: iBase, plan, chunks: [], assembled: false, geometryDone: false, jobs: lvJobs, lowOnly: plan.level >= HUSK_FLAT_FROM, done: false, bytes: 0 })
+      vBase += plan.vertices; iBase += plan.indices
     }
+    // A level's geometry, made when its turn comes (not all at once): its parts rebased into the shared buffers' ranges.
+    const assemble = (u: LevelUpload) => {
+      const { plan } = u
+      const vd = new Float32Array(plan.vertices * VERTEX_FLOATS), fd = new Float32Array(plan.vertices * 9), id = new Uint32Array(plan.indices)
+      for (const r of plan.ranges) {
+        const v = section(`${r.stem}.vertex`), ix = section(`${r.stem}.index`)
+        if (v.byteLength !== r.part.vertexCount * VERTEX_FLOATS * 4 || ix.byteLength !== r.part.indexCount * 4) throw new Error(`husk pack: ${r.stem} does not match its header`)
+        vd.set(new Float32Array(v.slice().buffer), r.baseVertex * VERTEX_FLOATS)
+        const src = new Uint32Array(ix.slice().buffer), gv = u.v + r.baseVertex
+        for (let k = 0; k < src.length; k++) id[r.firstIndex + k] = src[k] + gv
+        // Parts without a normal map keep zero frames: the shader then falls back to the vertex normal.
+        if (r.part.frame) fd.set(new Float32Array(section(`${r.stem}.frame`).slice().buffer), r.baseVertex * 9)
+      }
+      const bytesOf = (a: Float32Array | Uint32Array) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength)
+      const add = (buffer: GPUBuffer, at: number, data: Uint8Array) => { for (let o = 0; o < data.byteLength; o += HUSK_UPLOAD_CHUNK) u.chunks.push({ buffer, at: at + o, data: data.subarray(o, Math.min(data.byteLength, o + HUSK_UPLOAD_CHUNK)) }) }
+      add(vertex, u.v * VERTEX_FLOATS * 4, bytesOf(vd)); add(frame, u.v * 36, bytesOf(fd)); add(index, u.i * 4, bytesOf(id))
+      u.bytes = u.chunks.reduce((a, c) => a + c.data.byteLength, 0)
+      u.assembled = true
+    }
+    // Coarsest level first.
+    const order = [...uploads].sort((a, b) => b.level - a.level)
     await device.queue.onSubmittedWorkDone()
     const error = await device.popErrorScope()
     if (error) throw new Error(`husk load: ${error.message}`)
-    const loaded: HuskLoaded = { vertex, frame, index, textures, draws: levels[0].draws, levels, header }
-    return { loaded, bytes: buf.byteLength, parts: header.parts.length, triangles: plans[0].indices / 3, levelTriangles: levels.map((l) => l.triangles), uploadMs: Math.round(performance.now() - t0), header }
+    const geometryBytes = plans.reduce((a, pl) => a + pl.vertices * (VERTEX_FLOATS + 9) * 4 + pl.indices * 4, 0)
+    let failed: string | null = null
+    let resolveReady: (() => void) | null = null, rejectReady: ((e: Error) => void) | null = null
+    const readyPromise = new Promise<void>((res, rej) => { resolveReady = res; rejectReady = rej })
+    readyPromise.catch(() => {})
+    const texturesOk = (u: LevelUpload) => u.jobs.every((j) => (u.lowOnly ? j.low : j.full))
+    const settle = () => {
+      let all = true
+      for (const u of uploads) { u.done = u.geometryDone && texturesOk(u); if (!u.done) all = false }
+      if (all) resolveReady?.()
+    }
+    const loaded: HuskLoaded = { vertex, frame, index, textures, draws: (levels.find((l) => l.level === 0) ?? levels[0]).draws, levels, header }
+    function step(budgetBytes = HUSK_UPLOAD_CHUNK) {
+      if (failed) return false
+      device.pushErrorScope('validation')
+      let worked = false
+      for (const u of order) {
+        if (u.done) continue
+        if (!u.assembled) assemble(u)
+        if (u.chunks.length) {
+          // One chunk a frame, at most the budget: a chunk bigger than it is cut and the rest kept.
+          const c = u.chunks[0]
+          const n = Math.min(c.data.byteLength, Math.max(4, budgetBytes & ~3))
+          device.queue.writeBuffer(c.buffer, c.at, c.data.buffer, c.data.byteOffset, n)
+          if (n >= c.data.byteLength) u.chunks.shift(); else { c.at += n; c.data = c.data.subarray(n) }
+          if (!u.chunks.length) u.geometryDone = true
+          worked = true; break
+        }
+        u.geometryDone = true
+        let copied = false
+        for (const j of u.jobs) {
+          if (j.error) { failed = `${j.label}: ${j.error}`; break }
+          // Level 2 and below take the 512 px mips and go on; levels 0 and 1 wait for the whole chain.
+          if (u.lowOnly ? j.low : j.full) continue
+          if (j.state === 'idle') void decode(j)
+          else if (j.queue.length) { copyOne(j); copied = true; break }
+        }
+        if (copied) { worked = true; break }
+        if (failed) break
+        // Waiting on a decode: the next level's geometry can go meanwhile.
+      }
+      void device.popErrorScope().then((e) => { if (e && !failed) { failed = `husk upload: ${e.message}`; rejectReady?.(new Error(failed)) } })
+      if (failed) { rejectReady?.(new Error(failed)); return false }
+      settle()
+      return worked || !uploads.every((u) => u.done)
+    }
+    const queueBytes = () => {
+      let n = 0
+      for (const u of uploads) {
+        n += u.assembled ? u.chunks.reduce((a, c) => a + c.data.byteLength, 0) : (u.plan.vertices * (VERTEX_FLOATS + 9) + u.plan.indices) * 4
+      }
+      for (const j of jobs.values()) n += j.left
+      return Math.max(0, Math.min(n, geometryBytes + [...jobs.values()].reduce((a, j) => a + Math.round(j.w * j.h * 4 * 4 / 3), 0)))
+    }
+    return {
+      loaded, bytes: buf.byteLength, queueBytes, step, failed: () => failed, whenReady: () => readyPromise,
+      ready: (level) => uploads.some((x) => x.level === level && x.done),
+    }
+  }
+
+  /** The whole pack at once (the workbench view's): the same queue, drained. */
+  async function load(url: string) {
+    const t0 = performance.now()
+    const s = await loadSliced(url)
+    while (s.step(Infinity)) await new Promise<void>((r) => setTimeout(r, 0))
+    await s.whenReady()
+    await device.queue.onSubmittedWorkDone()
+    const { loaded, bytes } = s
+    return { loaded, bytes, parts: loaded.header.parts.length, triangles: loaded.levels.find((l) => l.level === 0)!.triangles, levelTriangles: loaded.levels.map((l) => l.triangles), uploadMs: Math.round(performance.now() - t0), header: loaded.header }
   }
 
   const destroy = (l: HuskLoaded) => { l.vertex.destroy(); l.frame.destroy(); l.index.destroy(); for (const t of l.textures) t.destroy() }
-  return { sampler, bindLayout, worldGroup, pipelineFor, pipelines, load, destroy }
+  return { sampler, bindLayout, worldGroup, pipelineFor, pipelines, load, loadSliced, destroy }
 }
 
 export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLights: GPUBuffer): HuskView {
@@ -372,8 +512,9 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
   let lastStep = 0
   let lampHead = 0, lampBrake = 0
   let anchor: readonly [number, number] | null = null
-  const slots = [0, 1].map((i) => ({ uniform: device.createBuffer({ label: `husk-u-${i}`, size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), tube: null as GPUBuffer | null, knobs: null as GPUBuffer | null }))
-  const words = new Float32Array(LIT_WORDS)
+  // The view draws one car: a record of its own in a storage buffer, as the street's cars have (husk-street.ts).
+  const slots = [0, 1].map((i) => ({ uniform: device.createBuffer({ label: `husk-u-${i}`, size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), car: device.createBuffer({ label: `husk-car-${i}`, size: CAR_REC_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }), tube: null as GPUBuffer | null, knobs: null as GPUBuffer | null }))
+  const words = new Float32Array(LIT_WORDS), rec = new Float32Array(CAR_REC_WORDS)
   const vp = new Float32Array(16), prevVp = new Float32Array(16), model = new Float32Array(16)
   const eye: [number, number, number] = [0, 0, 0], prevEye: [number, number, number] = [0, 0, 0]
   let active: { slot: number; lit: GPURenderPipeline; glass: GPURenderPipeline; wheels: boolean } | null = null
@@ -411,10 +552,12 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
       slot.tube = input.tubeLights; slot.knobs = input.knobs
     }
     for (const d of loaded.draws) {
-      d.groups[si] ??= device.createBindGroup({ layout: bindLayout, entries: [
-        { binding: 0, resource: { buffer: slot.uniform } }, { binding: 1, resource: d.colour }, { binding: 2, resource: sampler },
-        { binding: 3, resource: { buffer: input.tubeLights } }, { binding: 4, resource: { buffer: input.knobs } }, { binding: 5, resource: d.normal },
-        { binding: 6, resource: d.mask },
+      if (d.groups[si] && d.groupVersion[si] === d.set.version) continue
+      d.groupVersion[si] = d.set.version
+      d.groups[si] = device.createBindGroup({ layout: bindLayout, entries: [
+        { binding: 0, resource: { buffer: slot.uniform } }, { binding: 1, resource: d.set.colour }, { binding: 2, resource: sampler },
+        { binding: 3, resource: { buffer: input.tubeLights } }, { binding: 4, resource: { buffer: input.knobs } }, { binding: 5, resource: d.set.normal },
+        { binding: 6, resource: d.set.mask }, { binding: 7, resource: { buffer: slot.car } },
       ] })
     }
     const v = input.view
@@ -434,13 +577,15 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
       prevEye[0] = pv.eye[0] - ox; prevEye[1] = pv.eye[1] - oy; prevEye[2] = pv.eye[2] - oz
       writeLitViewProj(prevVp, prevEye, pv, input.prevAspect ?? aspect, NEAR, FAR)
     } else prevVp.set(vp)
-    words.set(vp, 0); words.set(model, 16); words.set(prevVp, 32); words.set(model, 48)
+    words.set(vp, 0); words.set(prevVp, 32)
     words[64] = input.ndcJitter[0]; words[65] = input.ndcJitter[1]; words[66] = input.width; words[67] = input.height
     words[68] = eye[0]; words[69] = eye[1]; words[70] = eye[2]; words[71] = usePrev ? 1 : 0
     words.set(input.sun, 72); words.set(input.sunColour, 76); words.set(input.ambient, 80)
     words[84] = input.clipBelowY; words[85] = 0.35; words[86] = 1.0; words[87] = 0.04
-    words[88] = 1; words[89] = 1; words[90] = lampHead; words[91] = lampBrake
+    words[88] = 1; words[89] = 1
     device.queue.writeBuffer(slot.uniform, 0, words)
+    rec.set(model, 0); rec.set(model, 16); rec[32] = lampHead; rec[33] = lampBrake
+    device.queue.writeBuffer(slot.car, 0, rec)
 
     let drawWheels = false
     if (wheels && wheelsReady && input.target) {
