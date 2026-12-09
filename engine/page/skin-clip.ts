@@ -635,9 +635,10 @@ export function stripPanelFromSkin(
 
 /**
  * Computes 26-connected cluster centroids `[fx, fy, fz]` (fine voxel coordinates) for all marked voxels
- * in `removedIndices`. 26-connectivity keeps sloped voxel windshields as a single clean cluster.
+ * in `removedIndices`. 26-connectivity keeps sloped voxel windshields as a single clean cluster. With `label`, only
+ * cells marked with it are joined: one mask can then hold several windows taken together (#958, `takeWindowGlass`).
  */
-function clusterCentroids(removedIndices: readonly number[], carvedMask: Uint8Array, [w, h, d]: SkinVec3): [number, number, number][] {
+export function clusterCentroids(removedIndices: readonly number[], carvedMask: Uint8Array, [w, h, d]: SkinVec3, label?: number): [number, number, number][] {
   if (removedIndices.length === 0) return []
   const visited = new Uint8Array(carvedMask.length)
   const queue = new Int32Array(removedIndices.length)
@@ -674,7 +675,7 @@ function clusterCentroids(removedIndices: readonly number[], carvedMask: Uint8Ar
             const nx = x + dx
             if (nx < 0 || nx >= w) continue
             const ni = row + nx
-            if (carvedMask[ni] && !visited[ni]) {
+            if ((label === undefined ? carvedMask[ni] !== 0 : carvedMask[ni] === label) && !visited[ni]) {
               visited[ni] = 1
               queue[tail++] = ni
             }
@@ -890,6 +891,44 @@ export function glassPanes(
 }
 
 /**
+ * Takes one window's glass (`zone` of `panes`) out of `kinds` in place, and marks each cell taken in `mask` with
+ * `label`: the cells taken, in the panes' order, and the box that holds them. A cell another blow took since the panes
+ * were found is not glass now and is left. The one rule for taking a window (`stripWindowGlass`, and a look arriving
+ * with its blows, living.ts, #958, which takes several windows into one copy of the kinds and one mask).
+ */
+export function takeWindowGlass(
+  kinds: Uint16Array,
+  [w, h, d]: SkinVec3,
+  panes: GlassPanes,
+  zone: WindowZone,
+  mask: Uint8Array,
+  label: number,
+): { removed: number[]; dirty?: { low: [number, number, number]; size: [number, number, number] } } {
+  const removed: number[] = []
+  let minX = w, minY = h, minZ = d, maxX = -1, maxY = -1, maxZ = -1
+  for (let g = 0; g < panes.idx.length; g++) {
+    if (panes.zone[g] !== zone) continue
+    const i = panes.idx[g]
+    if ((kinds[i] & 15) !== MAT_GLASS) continue
+    kinds[i] = 0
+    mask[i] = label
+    removed.push(i)
+    const x = i % w
+    const rem = (i - x) / w
+    const z = rem % d
+    const y = (rem - z) / d
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (y < minY) minY = y
+    if (y > maxY) maxY = y
+    if (z < minZ) minZ = z
+    if (z > maxZ) maxZ = z
+  }
+  if (!removed.length) return { removed }
+  return { removed, dirty: { low: [minX, minY, minZ], size: [maxX - minX + 1, maxY - minY + 1, maxZ - minZ + 1] } }
+}
+
+/**
  * Strips `MAT_GLASS` (`(k & 15) === 11`) voxels belonging to one vehicle window zone
  * (`0=front, 1=rear, 2=left, 3=right` relative to `front`), updating `surface` via `filterCarvedSurface`
  * and returning accurate 26-connected shard cluster centroids in fine grid coordinates.
@@ -924,33 +963,8 @@ export function stripWindowGlass(
 
   const outKinds = kinds.slice()
   const carvedMask = new Uint8Array(total)
-  const removedIndices: number[] = []
-  let minX = w, minY = h, minZ = d, maxX = -1, maxY = -1, maxZ = -1
-
-  for (let g = 0; g < panes.idx.length; g++) {
-    if (panes.zone[g] !== zone) continue
-    const i = panes.idx[g]
-    // Panes found for the look as it was: a cell another blow has taken since is not glass now.
-    if ((kinds[i] & 15) !== MAT_GLASS) continue
-    outKinds[i] = 0
-    carvedMask[i] = 1
-    removedIndices.push(i)
-    const x = i % w
-    const rem = (i - x) / w
-    const z = rem % d
-    const y = (rem - z) / d
-    if (x < minX) minX = x
-    if (x > maxX) maxX = x
-    if (y < minY) minY = y
-    if (y > maxY) maxY = y
-    if (z < minZ) minZ = z
-    if (z > maxZ) maxZ = z
-  }
-
+  const { removed: removedIndices, dirty } = takeWindowGlass(outKinds, size, panes, zone, carvedMask, 1)
   const removedCount = removedIndices.length
-  const dirty = removedCount > 0
-    ? { low: [minX, minY, minZ] as [number, number, number], size: [maxX - minX + 1, maxY - minY + 1, maxZ - minZ + 1] as [number, number, number] }
-    : undefined
   const outSurface =
     surface === undefined
       ? undefined
