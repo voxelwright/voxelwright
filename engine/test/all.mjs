@@ -256,6 +256,7 @@ let checks = [
   ['phone-edits-persist', 'node', ['test/phone-edits-persist.mjs'], true],
   ['iphone-perf-fixes', 'node', ['test/iphone-perf-fixes.mjs'], false],
   ['hitch-fixes-node', 'node', ['test/hitch-fixes-node.mjs'], false],
+  ['street-road-ask', 'node', ['test/street-road-ask.mjs'], false],
   ['feedback-anomalies', 'node', ['test/feedback-anomalies.mjs'], false],
   ['network-opt', 'node', ['test/network-opt.mjs'], false],
   ['page-anomaly-clusters-node', 'node', ['test/page-anomaly-clusters.mjs', '--node-only'], false],

@@ -273,6 +273,8 @@ export async function runHighSpeedDriveBeat(page, {
       roads: [],
       byKey: new Map(),
       roadCacheAt: 0,
+      roadAskAt: [0, 0],
+      roadsUnknown: 0,
       steering: 0,
       steerAccum: 0,
       gas: false,
@@ -305,13 +307,25 @@ export async function runHighSpeedDriveBeat(page, {
     const setBoost = (on) => { if (on !== state.boost) { e.input.hold('ShiftLeft', on); state.boost = on } }
     const releaseAll = () => { setSteer(0); setGas(false); setBrake(false); setBoost(false) }
 
+    // New roads the street probes for clearance in one ask: each is about 0.1 ms on a ROG Ally, and a fresh place (an
+    // unstick) brought 82 of them into one ask, 7.3 ms of a tick (#974). The rest come back unknown and are asked for
+    // again on the next ticks, from the same place, until known.
+    const ROAD_PROBES = 6
     const refreshRoads = (cx, cz, force = false) => {
       const now = performance.now()
-      if (!force && state.roads.length && now - state.roadCacheAt < 1400) return
-      state.roadCacheAt = now
+      const due = force || !state.roads.length || now - state.roadCacheAt >= 1400
+      if (!due && !state.roadsUnknown) return
+      if (due) { state.roadCacheAt = now; state.roadAskAt = [cx, cz] }
       // 300 m around the car: the driver looks 42 m ahead and picks among roads within 160 m, and a wider ask cost the
       // page's thread 4.5 ms a refresh (#940).
-      const list = (e.street?.roads?.(cx, cz, 3000) ?? []).filter((r) => r.open !== false && !(r.flags & 4) && r.line && r.line.length >= 4)
+      const all = e.street?.roads?.(state.roadAskAt[0], state.roadAskAt[1], 3000, ROAD_PROBES) ?? []
+      const list = []
+      let unknown = 0
+      for (const r of all) {
+        if (r.open === null) unknown++
+        else if (r.open !== false && !(r.flags & 4) && r.line && r.line.length >= 4) list.push(r)
+      }
+      state.roadsUnknown = unknown
       state.roads = list
       state.byKey = new Map(list.map((r) => [r.key, r]))
     }

@@ -114,7 +114,9 @@ export interface CrowdAiStats {
 }
 
 type Ring = Float64Array
-interface Road { key: string; way: number; a: number; b: number; lanes: number; flags: number; next: string[]; ctl: number; cls: number; wired: boolean; blocked: boolean; p: Ring; cum: Ring; len: number; open: boolean | null; weight: number; mx: number; mz: number; railShift?: number; highway?: string; bridge?: boolean; tunnel?: boolean; excavatedTunnel?: boolean; layer: number; hasBridge?: boolean }
+interface Road { key: string; way: number; a: number; b: number; lanes: number; flags: number; next: string[]; ctl: number; cls: number; wired: boolean; blocked: boolean; p: Ring; cum: Ring; len: number; open: boolean | null; weight: number; mx: number; mz: number; railShift?: number; highway?: string; bridge?: boolean; tunnel?: boolean; excavatedTunnel?: boolean; layer: number; hasBridge?: boolean; askGen?: number; view?: RoadView; dryAt?: number }
+/** A road as `roads()` gives it: made once per road (its line copied once), its lanes and clearance kept current at each ask. */
+type RoadView = { key: string; name: number; a: number; b: number; ctl: number; lanes: number; flags: number; next: string[]; line: number[]; open: boolean | null }
 interface Slot { x: number; z: number; yaw: number; mapped: boolean; seed: number; key: string; square: string; y?: number; pitch?: number; ok?: boolean; aligned?: boolean }
 interface Line { p: Ring; cum: Ring; len: number; seed: number; lights?: { s: number; node: number; dx: number; dz: number }[] }
 type SignalledLine = Line & { lights: NonNullable<Line['lights']> }
@@ -998,8 +1000,17 @@ export interface Street {
   }
   /** Whether `(x, z)` with half-width `half` (cells) intrudes into any streetcar or cable-car track envelope. */
   inTrack(x: number, z: number, half?: number): boolean
-  /** The roads near a place, for a driver to follow (the checks). */
-  roads(x: number, z: number, r: number): { key: string; name: number; a: number; b: number; ctl: number; lanes: number; flags: number; next: string[]; line: number[]; open: boolean | null }[]
+  /**
+   * The roads near a place, for a driver to follow (the checks): those whose middle is within `r` cells of (x, z) and
+   * half their length, in the order they were loaded, each new one probed for clearance. Given a `probes` budget (the
+   * chase driver), only the road grid's squares the reach covers are looked over, nearest first, so only roads with a
+   * part in that square come back, and at most `probes` new roads are probed: the rest come back with `open: null`
+   * and a later ask probes them (a road whose land is not loaded yet comes back closed, and is probed again after a
+   * second). With a budget the records are the street's own, kept current at each ask: read them, do not change them.
+   */
+  roads(x: number, z: number, r: number, probes?: number): RoadView[]
+  /** What the last `roads()` ask did (the checks): the roads it looked at in the grid, the new roads it probed, and those it left unknown. */
+  readonly roadAsk: { readonly scanned: number; readonly probed: number; readonly unknown: number }
   /** Vehicles near a place: where each stands, which way it heads, and what it is (`id` is its own for as long as it is there). */
   /**
    * What a woken street car is, to be made again (#711, save.ts `CarKind` 'street'): its model's id, its paint variant
@@ -5677,6 +5688,38 @@ export function street(o: {
     for (let gx = Math.floor((x - reach) / GRID); gx <= Math.floor((x + reach) / GRID); gx++) for (let gz = Math.floor((z - reach) / GRID); gz <= Math.floor((z + reach) / GRID); gz++) for (const r of roadGrid.get(cell(gx, gz)) ?? []) out.add(r)
     return [...out]
   }
+  // One `roads()` ask (the checks' drivers), its state hoisted so the grid walk makes no closures.
+  const roadAsk = { scanned: 0, probed: 0, unknown: 0 }
+  let askOut: RoadView[] | null = null, askX = 0, askZ = 0, askR = 0, askBudget = 0, askGen = 0, askAt = 0
+  const askTake = (road: Road) => {
+    roadAsk.scanned++
+    if (road.askGen === askGen) return
+    road.askGen = askGen
+    if (Math.hypot(road.mx - askX, road.mz - askZ) > askR + road.len / 2) return
+    let ok: boolean | null
+    // A road already known (or closed outright) costs nothing to ask; a new one is a probe of the land along it.
+    if (road.open !== null || road.blocked || (!road.excavatedTunnel && (road.tunnel || road.layer < 0))) ok = open(road)
+    // With a budget, a road whose land was not loaded a moment ago is closed for now, as a probe would find it, and
+    // is probed again after a second: it must not take every ask's budget while the land streams in.
+    else if (askBudget !== Infinity && road.dryAt !== undefined && askAt - road.dryAt < 1000) ok = false
+    else if (roadAsk.probed < askBudget) {
+      roadAsk.probed++; probes = Math.max(probes, 1); ok = open(road)
+      if (road.open === null) road.dryAt = askAt
+    } else { roadAsk.unknown++; ok = null }
+    if (askBudget === Infinity) {
+      // No budget (the game's callers): a fresh record each time, as they have always had.
+      askOut!.push({ key: road.key, name: road.way, a: road.a, b: road.b, ctl: road.ctl, lanes: road.lanes, flags: road.flags, next: road.next, line: Array.from(road.p), open: ok })
+      return
+    }
+    const v = road.view ??= { key: road.key, name: road.way, a: road.a, b: road.b, ctl: road.ctl, lanes: road.lanes, flags: road.flags, next: road.next, line: Array.from(road.p), open: ok }
+    v.lanes = road.lanes; v.next = road.next; v.open = ok
+    askOut!.push(v)
+  }
+  const askCell = (gx: number, gz: number, gx0: number, gx1: number, gz0: number, gz1: number) => {
+    if (gx < gx0 || gx > gx1 || gz < gz0 || gz > gz1) return
+    const bucket = roadGrid.get(cell(gx, gz))
+    if (bucket) for (let i = 0; i < bucket.length; i++) askTake(bucket[i])
+  }
   /** The asphalt test a race's grid stands by (the core's ground top; anywhere when the land cannot say). */
   const asphaltAt = (x: number, z: number) => !o.land.top_at || (o.land.top_at(Math.round(x), Math.round(z)) & 15) === ASPHALT_TOP
   /** A driving car of model `m` put in a lane of a road (the one named, or the open one nearest `at` or the eye), clear of others; returns null when no clear (and optionally hidden) slot exists. */
@@ -7958,15 +8001,29 @@ export function street(o: {
     inTrack(x, z, half = 10) {
       return inTrack(x, z, half)
     },
-    roads(x, z, r) {
-      const out: ReturnType<Street['roads']> = []
-      for (const road of roads.values()) {
-        if (Math.hypot(road.mx - x, road.mz - z) > r + road.len / 2) continue
-        probes = Math.max(probes, 1)
-        out.push({ key: road.key, name: road.way, a: road.a, b: road.b, ctl: road.ctl, lanes: road.lanes, flags: road.flags, next: road.next, line: Array.from(road.p), open: open(road) })
+    roads(x, z, r, probeBudget = Infinity) {
+      const out: RoadView[] = []
+      askOut = out; askX = x; askZ = z; askR = r; askBudget = probeBudget; askGen++; askAt = performance.now()
+      roadAsk.scanned = 0; roadAsk.probed = 0; roadAsk.unknown = 0
+      const gx0 = Math.floor((x - r) / GRID), gx1 = Math.floor((x + r) / GRID), gz0 = Math.floor((z - r) / GRID), gz1 = Math.floor((z + r) / GRID)
+      if (probeBudget === Infinity || (gx1 - gx0 + 1) * (gz1 - gz0 + 1) > roadGrid.size) {
+        // No budget (the game's callers and the checks, which keep the order they have always had), or a reach wider
+        // than the loaded grid: every loaded road, once each, in the order they were loaded.
+        for (const road of roads.values()) askTake(road)
+      } else {
+        // Nearest squares first, ring by ring, so a probe budget goes to the nearest new roads.
+        const cx = Math.floor(x / GRID), cz = Math.floor(z / GRID)
+        const rings = Math.max(cx - gx0, gx1 - cx, cz - gz0, gz1 - cz)
+        for (let d = 0; d <= rings; d++) {
+          if (d === 0) { askCell(cx, cz, gx0, gx1, gz0, gz1); continue }
+          for (let i = -d; i <= d; i++) { askCell(cx + i, cz - d, gx0, gx1, gz0, gz1); askCell(cx + i, cz + d, gx0, gx1, gz0, gz1) }
+          for (let j = 1 - d; j < d; j++) { askCell(cx - d, cz + j, gx0, gx1, gz0, gz1); askCell(cx + d, cz + j, gx0, gx1, gz0, gz1) }
+        }
       }
+      askOut = null
       return out
     },
+    get roadAsk() { return roadAsk },
     carOf(thing) {
       const c = carByThing.get(thing)
       if (!c || c.thing !== thing) return null
