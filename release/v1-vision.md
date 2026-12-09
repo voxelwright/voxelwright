@@ -167,6 +167,7 @@ Serves as both the **vertical-slice hook** (puts the player straight into high-e
   - Graceful handling of WebGPU device loss, tab backgrounding/resume, private browsing / blocked `localStorage`.
 - **Branding & social sharing:**
   - Polished Open Graph share image (`/og.png`) for social media previews plus updated `voxels.world` logo and favicon.
+  - Use the approved voxel globe for the standalone mark, thumbnail and favicon. Set the full `voxels.world` wordmark in Vox Zakon with the globe between the words.
   - Visible credits and data attributions (`CREDITS.md` / `DATA-LICENSES.md`).
   - No dev banners, test rooftop boards, or debug overlays leaking into production.
 - **Cloudflare, CDN & Viral Cost Protection (CRITICAL):**

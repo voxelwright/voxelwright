@@ -8,12 +8,12 @@ Builds and ships the Cloudflare Workers. `voxelwright` serves the San Francisco 
 
 | File | What it holds |
 | --- | --- |
-| `assemble.mjs` | Writes `dist/` (zahynailo.dev: `site/dist` with the realm's first view laid over `/`, the plain front page kept at `/lite/`) and `dist-world/` (voxelwright.world) or `dist-world-dev/` (dev.voxels.world when `--dev` is passed, adding `noindex` metadata, `Disallow: /` in `robots.txt` and `X-Robots-Tag: noindex, nofollow`; pass `--world-only` to skip writing `dist/`). Realm assembly takes `engine/dist-sf` with the alpha notice, share card, favicon, PWA manifest, icons and generated service worker, a dark 404 and `_headers` with 103 Early Hints `Link` modulepreload on `/`, immutable caching for content-hashed `/assets/*`, `/loading-*.webp`, `/loader-*` and `/kit/voxelmorphism-*.css`, `<2000`-character line enforcement, and a CSP that hashes the pages' inline scripts. |
+| `assemble.mjs` | Writes `dist/` for zahynailo.dev and `dist-world/` for the public single-player realm. With `--dev`, writes the staging realm to `dist-world-dev/` and blocks indexing. With `--world-only`, skips `dist/`. Both realm builds carry the browser fallback, launch artwork, PWA shell, cache headers and CSP. |
 | `landing.mjs` | zahynailo.dev's `/` (#708): lays the realm build's `landing/` page over the front page as one document whose `<head>` picks the live view (starting `import()` of the landing bundle immediately on WebGPU visits) or the plain front page (`?view=2d`, reduced motion, no WebGPU, a failed engine), lists the landing's files and their `_headers`, and overlays them for the site's dev server. |
 | `manifest.webmanifest`, `sw.js`, `icons/`, `make-icons.mjs` | The PWA manifest (`fullscreen` / `standalone`, shortcuts, `focus-existing` launch handler), Voxelmorphism PNG icons (`192`, `512`, `maskable`, `apple-touch-icon`) and service worker (shell precache, bounded LRU `/releases/*` tile cache with old-release pruning on `/current.json`, verified-tile tagging via `MARK_VERIFIED`/`X-VW-Verified` and corrupt-entry eviction via `EVICT_RELEASE_ASSET`, `/bay/*` stale-while-revalidate and offline `/weather` fallback). |
-| `notice.mjs`, `alpha.js`, `alpha-sign.webp` | The early-alpha notice that assembly adds to the realm's pages, and the sign it shows. |
+| `world-launch.mjs` | Starts the public realm after the browser check and provides recovery instructions when the game cannot open. |
 | `worker.mjs`, `world-worker.mjs`, `access.mjs`, `feedback-store.mjs`, `jev-classifier.mjs`, `encoding.mjs`, `hotspots.mjs` | The `voxelwright` Worker's code and triage CLI: `/weather`, `/api/feedback` (`POST` multipart + gzip trace -> D1 metadata/context + optional R2 blobs returning `202`, async Jev JSON classification via `@cf/ibm-granite/granite-4.0-h-micro` keyed by `(city_id, grid_cell)`), Access-gated `GET`/`PATCH` `/api/admin/hotspots`, `hotspots.mjs` CLI to promote clusters into deduplicated GitHub Issues and mark them resolved per release, each release (`.bay`, `.far`, `.pack`, JSON) and bay file sent as its stored `.br` copy, and the security headers and CSP both the Worker and `_headers` use. |
-| `og-world.png` | voxelwright.world's share card (1200 × 630), published as `/og.png`. |
+| `logo-world.png`, `og-world.png` | The Vox Zakon wordmark and skyline share card, published at `/logo.png` and `/og.png`. Regenerate these and the icon variants with `node deploy/make-icons.mjs` using ImageMagick with FreeType. |
 | `cloudflare.config.ts`, `wrangler.config.ts` | Worker targets. `--mode world` is `voxelwright` (`voxels.world` + `voxelwright.world`, binding `FEEDBACK_DB` (`voxelwright-feedback`) and `AI`, while gating `FEEDBACK_R2` behind `FEEDBACK_R2=on` or `FEEDBACK_STORAGE=on`); `--mode world-dev` is `voxelwright-dev` (`dev.voxels.world`, `dist-world-dev`, isolated from prod D1/R2 unless `DEV_FEEDBACK_DB_ID` / `DEV_FEEDBACK_R2_NAME` are set); the default is `zahynailo`. |
 | `data.mjs`, `data.json` | The realm's data bundle and the release that holds it. |
 | `ship.mjs` | One-command local deploy (`--dev` ships to `dev.voxels.world`). |
@@ -181,11 +181,11 @@ npx wrangler rollback --name voxelwright -m "reason"
 ## Check what is live
 
 ```sh
-cd engine && node test/sf-live.mjs --url https://voxelwright.world/
-curl -s https://voxelwright.world/weather
+cd engine && node test/sf-live.mjs --url https://voxels.world/
+curl -s https://voxels.world/weather
 ```
 
-`sf-live.mjs` opens the realm in Chrome with WebGPU at 25 Mbit/s and 40 ms. It fails unless the park shows within 8 MB on the wire, two clicks on EXPLORE reach the roof, the credits are on the page, and every board's link and the blog's pages answer without a 404.
+`sf-live.mjs` opens the realm in Chrome with WebGPU at 25 Mbit/s and 40 ms. It checks the 10 MiB transfer budget, default arrival, credits, public branding assets and hidden developer controls.
 
 ## Limits
 

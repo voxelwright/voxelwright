@@ -10,6 +10,13 @@ test('release/rubric.json validates cleanly', () => {
   assert.ok(rubric.pillars.length >= 10)
 })
 
+test('the public signoff watches the single-player entry guards', () => {
+  const { watchedPaths } = loadRubric().pillars.find((pillar) => pillar.id === 'public')
+  for (const path of ['engine/page/main/boot.ts', 'engine/page/main/racing-boot.ts', 'engine/page/local.ts']) {
+    assert.ok(watchedPaths.includes(path), `${path} must invalidate a stale public signoff`)
+  }
+})
+
 test('buildReport offline produces consistent pillar and device summary', () => {
   const rubric = loadRubric()
   const report = buildReport(rubric, { offline: true })

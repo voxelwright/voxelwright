@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Voxelwright — San Francisco",
-  "short_name": "Voxelwright",
-  "description": "San Francisco at true size in 10 cm voxels, drawn live with WebGPU in the browser. Walk it, drive it, or make things in it by talking to your own AI.",
+  "name": "voxels.world — San Francisco",
+  "short_name": "voxels.world",
+  "description": "Walk or drive through a full-scale San Francisco made of 10 cm voxels.",
   "start_url": "/",
   "scope": "/",
   "display": "fullscreen",
