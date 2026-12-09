@@ -43,6 +43,7 @@ import { said as wiresSaid, wiresForRelease } from './wires.mjs'
 import { buildMap } from './map.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
+import { sfPackedRoster, sfResidentRosterComplete } from '../page/sf-resident-roster.ts'
 import { wornLooks } from '../page/hero-limits.mjs'
 import { seated } from './boards.mjs'
 import { loaderPage } from './loading-page.mjs'
@@ -185,6 +186,17 @@ if (!page.includes('src="/page/main.ts"')) fail('page/index.html no longer loads
 const aiSoundDir = join(root, 'page/sound/ai')
 if (existsSync(join(aiSoundDir, 'manifest.json'))) {
   cpSync(aiSoundDir, join(out, 'page/sound/ai'), { recursive: true })
+}
+// Copy shipped animated characters (`sf/characters/`) when present so static builds serve them at `/characters/`.
+const shippedCharsDir = join(root, 'sf/characters')
+if (existsSync(shippedCharsDir) && readdirSync(shippedCharsDir).some((f) => f.endsWith('.chr') || f === 'manifest.json')) {
+  cpSync(shippedCharsDir, join(out, 'characters'), { recursive: true })
+  const characterManifest = join(shippedCharsDir, 'manifest.json')
+  if (existsSync(characterManifest)) {
+    const roster = sfPackedRoster(JSON.parse(readFileSync(characterManifest, 'utf8')))
+    const hasPack = slug => existsSync(join(shippedCharsDir, `${slug}.chr`))
+    realm.residentSkins = sfResidentRosterComplete(roster.residents.filter(hasPack)) || roster.specialists.some(hasPack)
+  }
 }
 
 // ── The city: a release, written by its owner, or as a run staged it ──

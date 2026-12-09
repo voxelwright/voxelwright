@@ -1,0 +1,396 @@
+// Unit proof for #1042 (`?style=c` switch, core `bay_style` flag, and sky/IBL/haze exposure decoupling).
+// Proves without relying on noisy cross-session frame diffs (#1016):
+//   1. `engine/page/style.ts` is the sole owner of `?style=c` and the five decoupled sky/IBL/haze controls.
+//   2. `core.wasm` exports `bay_style(on)` which toggles without panicking and produces byte-identical sector trees.
+//   3. `Globals` (`GLOBALS_BYTES`, `GLOBALS_SKY_GAIN_F32`) and `ShadeExtra` (`SHADE_EXTRA_BYTES`,
+//      `SHADE_EXTRA_SKY_EXPOSURES_F32`) match WGSL struct layouts across both `march-shade.ts` and `march-trace.ts`.
+//   4. With the switch off (and under `?style=c` in #1042), every written uniform matches main's defaults bit-for-bit,
+//      custom knobs move each of the 4 channels independently, and substituting the default uniform identities
+//      reduces the generated WGSL back to main's exact expressions.
+//   node test/style-flag.mjs
+import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const here = new URL('..', import.meta.url).pathname
+let passed = 0
+const check = (name, fn) => { fn(); passed++; console.log(`  ok  ${name}`) }
+
+// ── 1. style.ts parsing, defaults, resolution, live overrides, and single-owner query check ──
+const styleMod = await import('../page/style.ts')
+
+check('readVisualStyle parses ?style=c only (default off)', () => {
+  assert.equal(styleMod.readVisualStyle(''), 'default')
+  assert.equal(styleMod.readVisualStyle('?bay=1&hour=12'), 'default')
+  assert.equal(styleMod.readVisualStyle('?style='), 'default')
+  assert.equal(styleMod.readVisualStyle('?style=a'), 'default')
+  assert.equal(styleMod.readVisualStyle('?style=C'), 'default')
+  assert.equal(styleMod.readVisualStyle('?style=c'), 'c')
+  assert.equal(styleMod.readVisualStyle('?bay=1&style=c&hour=14'), 'c')
+  assert.equal(styleMod.STYLE, 'default')
+  assert.equal(styleMod.STYLE_C, false)
+})
+
+check('defaultSkyControls matches baseline for both default and style=c (no tuning in #1042)', () => {
+  assert.equal(styleMod.DEFAULT_SKY_EXPOSURE, 1.12)
+  assert.equal(styleMod.DEFAULT_ATMO_HAZE_FLOOR, 0.65)
+  for (const s of ['default', 'c']) {
+    const c = styleMod.defaultSkyControls(s)
+    assert.deepEqual(c, {
+      visibleSkyGain: 1.0,
+      reflectedSkyGain: 1.0,
+      skyShGain: 1.0,
+      aerialGain: 1.0,
+      atmoHazeFloor: 0.65,
+    })
+  }
+})
+
+check('resolveSkyExposures is bit-exact identity at defaults and decouples independently', () => {
+  const out = {
+    visibleSkyGain: 0, reflectedSkyGain: 0, skyShGain: 0, aerialGain: 0,
+    visibleSkyExposure: 0, reflectedSkyExposure: 0, skyShExposure: 0, aerialExposure: 0,
+    atmoHazeFloor: 0,
+  }
+  const base = (styleMod.DEFAULT_SKY_EXPOSURE + 0.14 * 0.35) * (1 - 0.18 * 0.25)
+  styleMod.resolveSkyExposures(base, styleMod.DEFAULT_SKY_CONTROLS, out)
+  assert.equal(out.visibleSkyGain, 1.0)
+  assert.equal(out.reflectedSkyGain, 1.0)
+  assert.equal(out.skyShGain, 1.0)
+  assert.equal(out.aerialGain, 1.0)
+  assert.equal(out.visibleSkyExposure, base)
+  assert.equal(out.reflectedSkyExposure, base)
+  assert.equal(out.skyShExposure, base)
+  assert.equal(out.aerialExposure, base)
+  assert.equal(out.atmoHazeFloor, 0.65)
+
+  const custom = { visibleSkyGain: 0.6, reflectedSkyGain: 0.9, skyShGain: 1.15, aerialGain: 0.75, atmoHazeFloor: 0.25 }
+  styleMod.resolveSkyExposures(base, custom, out)
+  assert.equal(out.visibleSkyExposure, base * 0.6)
+  assert.equal(out.reflectedSkyExposure, base * 0.9)
+  assert.equal(out.skyShExposure, base * 1.15)
+  assert.equal(out.aerialExposure, base * 0.75)
+  assert.equal(out.atmoHazeFloor, 0.25)
+})
+
+check('setSkyControls / resetSkyControls mutate safely and reject non-finite or negative values', () => {
+  styleMod.resetSkyControls()
+  const next = styleMod.setSkyControls({ visibleSkyGain: 0.5, atmoHazeFloor: 0.3, skyShGain: -1, aerialGain: Number.NaN, reflectedSkyGain: Infinity })
+  assert.equal(next.visibleSkyGain, 0.5)
+  assert.equal(next.atmoHazeFloor, 0.3)
+  assert.equal(next.skyShGain, 1.0)
+  assert.equal(next.aerialGain, 1.0)
+  assert.equal(next.reflectedSkyGain, 1.0)
+  const restored = styleMod.resetSkyControls()
+  assert.deepEqual(restored, styleMod.DEFAULT_SKY_CONTROLS)
+})
+
+check('style.ts is the sole page module reading ?style from URL query params', () => {
+  const pageDir = join(here, 'page')
+  const walk = (dir) => {
+    const files = []
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, entry.name)
+      if (entry.isDirectory()) files.push(...walk(p))
+      else if (entry.name.endsWith('.ts')) files.push(p)
+    }
+    return files
+  }
+  const offenders = []
+  for (const file of walk(pageDir)) {
+    if (file.endsWith('/style.ts')) continue
+    const src = readFileSync(file, 'utf8')
+    if (/\.(?:get|has)\(\s*['"]style['"]\s*\)/.test(src)) offenders.push(file)
+  }
+  assert.deepEqual(offenders, [], `only style.ts may read ?style: found ${offenders.join(', ')}`)
+  const frameSceneSrc = readFileSync(join(pageDir, 'main', 'frame-scene.ts'), 'utf8')
+  assert.doesNotMatch(frameSceneSrc, /Math\.max\(\s*0\.65\s*,/, 'frame-scene.ts must use skyControls.atmoHazeFloor, not hardcoded 0.65')
+  assert.match(frameSceneSrc, /Math\.max\(\s*skyControls\.atmoHazeFloor\s*,/, 'frame-scene.ts must clamp atmoHaze with skyControls.atmoHazeFloor')
+})
+
+check('bay.ts forwards style=c into worker BAY query string and prepares bay_style(1)', () => {
+  const baySrc = readFileSync(join(here, 'page', 'bay.ts'), 'utf8')
+  assert.match(baySrc, /if\s*\(\s*STYLE_C\s*\)\s*parts\.push\(['"]style=c['"]\)/, 'bay.ts BAY forwards style=c to workers')
+  assert.match(baySrc, /if\s*\(\s*STYLE_C\s*\)\s*core\.bay_style\(1\)/, 'bay.ts prepare() sets core.bay_style(1) when STYLE_C is on')
+})
+
+// ── 2. Core WASM `bay_style` export and byte-identical sector output ──
+const wasmBytes = readFileSync(join(here, 'page', 'core.wasm'))
+const { instance } = await WebAssembly.instantiate(wasmBytes, {})
+const core = instance.exports
+
+check('core.wasm exports bay_style and produces byte-identical sector trees (no-op in #1042)', () => {
+  assert.equal(typeof core.bay_style, 'function', 'core.wasm must export bay_style')
+  const readTree = () => {
+    const words = core.make_sector(0, 0, 0, 0)
+    const ptr = core.tree_words()
+    return new Uint32Array(core.memory.buffer, ptr, words).slice()
+  }
+  core.bay_style(0)
+  const treeOff = readTree()
+  assert.ok(treeOff.length > 0, 'baseline sector should produce tree words')
+  core.bay_style(1)
+  const treeOn = readTree()
+  assert.deepEqual(treeOn, treeOff, 'bay_style(1) must not alter sector cells yet')
+  core.bay_style(0)
+})
+
+// ── 3. WGSL struct layout checker (Globals & ShadeExtra across march-shade.ts and march-trace.ts) ──
+const parseWgslStructs = (source) => {
+  const raw = new Map()
+  for (const m of source.matchAll(/struct\s+([A-Za-z0-9_]+)\s*\{([^}]*)\}/g)) {
+    raw.set(m[1], m[2].replace(/\/\/[^\n]*/g, ''))
+  }
+  const cache = new Map()
+  const typeLayout = (t) => {
+    t = t.trim()
+    if (t === 'f32' || t === 'u32' || t === 'i32') return [4, 4]
+    if (t === 'mat4x4f') return [64, 16]
+    let m = /^vec([234])(f|u|i)$/.exec(t) ?? /^vec([234])<(f32|u32|i32)>$/.exec(t)
+    if (m) { const n = +m[1]; return [n === 3 ? 12 : n * 4, n === 2 ? 8 : 16] }
+    m = /^array<(.+),\s*(\d+)>$/.exec(t)
+    if (m) {
+      const [size, align] = typeLayout(m[1])
+      const stride = Math.ceil(size / align) * align
+      return [stride * +m[2], align]
+    }
+    if (raw.has(t)) {
+      const s = layoutStruct(t)
+      return [s.size, s.align]
+    }
+    throw new Error(`style-flag: unsupported WGSL type ${t}`)
+  }
+  const layoutStruct = (name) => {
+    if (cache.has(name)) return cache.get(name)
+    const body = raw.get(name)
+    assert.ok(body !== undefined, `struct ${name} not found in WGSL`)
+    let at = 0, maxAlign = 1
+    const offsets = {}
+    for (const field of body.split(/,(?![^<]*>)/).map((f) => f.trim()).filter(Boolean)) {
+      const [fname, ftype] = field.split(/:(.*)/s)
+      const [size, align] = typeLayout(ftype)
+      at = Math.ceil(at / align) * align
+      offsets[fname.trim()] = at
+      at += size
+      maxAlign = Math.max(maxAlign, align)
+    }
+    const res = { size: Math.ceil(at / maxAlign) * maxAlign, align: maxAlign, offsets }
+    cache.set(name, res)
+    return res
+  }
+  return layoutStruct
+}
+
+// ── 4. Stand-in WebGPU marcher capture for switch-off and ?style=c ──
+async function captureMarcher(search) {
+  const saved = {}
+  const stubs = {
+    navigator: { maxTouchPoints: 0, userAgent: 'node' },
+    screen: { width: 1728, height: 924 },
+    location: { search },
+    GPUBufferUsage: { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 },
+    GPUTextureUsage: { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 },
+    GPUShaderStage: { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 },
+    GPUMapMode: { READ: 1, WRITE: 2 },
+  }
+  for (const [k, v] of Object.entries(stubs)) {
+    saved[k] = Object.getOwnPropertyDescriptor(globalThis, k)
+    Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true })
+  }
+  const shaders = []
+  const writes = new Map()
+  try {
+    const tag = encodeURIComponent(search)
+    const {
+      GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32,
+      SHADE_EXTRA_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, AIR, LIGHT, DEFAULT_SKY_EXPOSURE,
+      marcher, MIRRORS, SHADOWS,
+    } = await import(`../page/march.ts?style_flag_test=${tag}`)
+    const buffer = (desc) => ({ label: desc?.label ?? '', size: desc?.size ?? 64, destroy() {}, mapAsync: async () => {}, getMappedRange: () => new ArrayBuffer(desc?.size ?? 64), unmap() {} })
+    const device = {
+      features: new Set(),
+      limits: {},
+      createShaderModule({ label, code }) {
+        shaders.push({ label: label ?? '', code })
+        return { label, async getCompilationInfo() { return { messages: [] } } }
+      },
+      createBuffer: (d) => buffer(d),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createComputePipeline: () => ({}),
+      createComputePipelineAsync: async () => ({}),
+      createRenderPipeline: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createCommandEncoder: () => ({
+        beginRenderPass: () => ({ setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, draw() {}, drawIndexed() {}, end() {} }),
+        beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, end() {} }),
+        copyBufferToBuffer() {}, copyTextureToTexture() {}, copyBufferToTexture() {}, clearBuffer() {},
+        finish: () => ({}),
+      }),
+      queue: {
+        writeBuffer(buf, offset, data) {
+          const bytes = data instanceof ArrayBuffer
+            ? new Uint8Array(data.slice(0))
+            : new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength))
+          writes.set(buf, { offset, bytes, label: buf.label ?? '', size: buf.size })
+        },
+        writeTexture() {},
+        submit() {},
+        onSubmittedWorkDone: () => Promise.resolve(),
+      },
+      lost: new Promise(() => {}),
+    }
+    const world = {
+      options: { grid: [8, 8, 8], surveyedWalls: true, bricks: true, fineSun: false, fine: 0 },
+      levels: Array.from({ length: 8 }, (_, i) => ({ index: i, grid: [8, 8, 8], origin: [0, 0, 0], whole: { low: [0, 0, 0], high: [8, 8, 8] }, roof: 1000, roofs: [1000, 1000, 1000, 1000] })),
+      stride: 1024, poolBuffer: buffer({ size: 4096 }), topBuffer: buffer({ size: 4096 }), flush() {}, wholeFrom: () => 0,
+      info: () => ({ origin: [0, 0, 0], wrap: [0, 0, 0], roof: 1000, roofs: [1000, 1000, 1000, 1000] }),
+    }
+    const m = await marcher(device, 'rg11b10ufloat', world, false, true, [320, 200])
+    await m.warmSecondary?.()
+    const target = { color: {}, depth: {}, size: [320, 200], format: 'rg11b10ufloat' }
+    const view = { eye: [100, 50, 100], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
+
+    const runDraw = (extra) => {
+      writes.clear()
+      const enc = device.createCommandEncoder()
+      m.draw(enc, target, view, SHADOWS | MIRRORS, 1.0, undefined, undefined, undefined, extra)
+      let globalsF32 = null, shadeExtraF32 = null
+      for (const [buf, w] of writes.entries()) {
+        if (buf === m.globals) globalsF32 = new Float32Array(w.bytes.buffer, w.bytes.byteOffset, w.bytes.byteLength / 4)
+        if (w.label === 'march-shade-extra') shadeExtraF32 = new Float32Array(w.bytes.buffer, w.bytes.byteOffset, w.bytes.byteLength / 4)
+      }
+      return { globalsF32, shadeExtraF32 }
+    }
+
+    const defaultDraw = runDraw({ skyExposure: 1.21, skyLutBlend: 1, dayFade: 1 })
+    const customDraw = runDraw({
+      skyExposure: 1.2,
+      visibleSkyGain: 0.65,
+      reflectedSkyGain: 0.9,
+      skyShExposure: 1.32,
+      aerialExposure: 0.84,
+      skyLutBlend: 1,
+      dayFade: 1,
+    })
+
+    const shadeShader = shaders.find((s) => s.code.includes('fn skyBasePhys('))
+    const reflShader = shaders.find((s) => s.code.includes('fn reflSkyBasePhys('))
+    return {
+      constants: { GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, AIR, LIGHT, DEFAULT_SKY_EXPOSURE },
+      shadeCode: shadeShader?.code ?? '',
+      reflCode: reflShader?.code ?? '',
+      defaultDraw,
+      customDraw,
+    }
+  } finally {
+    for (const [k, d] of Object.entries(saved)) {
+      if (d) Object.defineProperty(globalThis, k, d)
+      else delete globalThis[k]
+    }
+  }
+}
+
+const offRun = await captureMarcher('?gtao=0&sun_compute=0&gi=0')
+const styleCRun = await captureMarcher('?gtao=0&sun_compute=0&gi=0&style=c')
+
+check('Globals & ShadeExtra WGSL struct layouts match TS byte/offset constants across march-shade and march-trace', () => {
+  const { constants, shadeCode, reflCode } = offRun
+  assert.ok(shadeCode.length > 0, 'captured march-shade WGSL')
+  assert.ok(reflCode.length > 0, 'captured march-trace refl WGSL')
+
+  const globalsLayout = parseWgslStructs(constants.GLOBALS)('Globals')
+  assert.equal(globalsLayout.size, constants.GLOBALS_BYTES, 'Globals WGSL size === GLOBALS_BYTES')
+  assert.equal(globalsLayout.offsets.lightSun, constants.GLOBALS_LIGHT_SUN_F32 * 4, 'Globals.lightSun offset')
+  assert.equal(globalsLayout.offsets.skyGain, constants.GLOBALS_SKY_GAIN_F32 * 4, 'Globals.skyGain offset')
+
+  const shadeExtraShade = parseWgslStructs(shadeCode)('ShadeExtra')
+  const shadeExtraRefl = parseWgslStructs(reflCode)('ShadeExtra')
+  assert.equal(shadeExtraShade.size, constants.SHADE_EXTRA_BYTES, 'march-shade ShadeExtra size === SHADE_EXTRA_BYTES')
+  assert.equal(shadeExtraRefl.size, constants.SHADE_EXTRA_BYTES, 'march-trace ShadeExtra size === SHADE_EXTRA_BYTES')
+  assert.equal(shadeExtraShade.offsets.skyExposures, constants.SHADE_EXTRA_SKY_EXPOSURES_F32 * 4, 'march-shade ShadeExtra.skyExposures offset')
+  assert.equal(shadeExtraRefl.offsets.skyExposures, constants.SHADE_EXTRA_SKY_EXPOSURES_F32 * 4, 'march-trace ShadeExtra.skyExposures offset')
+  assert.deepEqual(shadeExtraRefl.offsets, shadeExtraShade.offsets, 'march-trace and march-shade ShadeExtra layouts must agree field-for-field')
+})
+
+check('switch-off and ?style=c default uniform writes match main defaults bit-for-bit', () => {
+  const { GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_SKY_EXPOSURES_F32 } = offRun.constants
+  for (const [label, run] of [['default', offRun], ['style=c', styleCRun]]) {
+    const { globalsF32, shadeExtraF32 } = run.defaultDraw
+    assert.ok(globalsF32, `${label}: globals written`)
+    assert.ok(shadeExtraF32, `${label}: shadeExtra written`)
+    assert.deepEqual(
+      Array.from(globalsF32.slice(GLOBALS_SKY_GAIN_F32, GLOBALS_SKY_GAIN_F32 + 4)),
+      [1, 1, 1, 1],
+      `${label}: Globals.skyGain defaults to [1, 1, 1, 1]`,
+    )
+    const baseF32 = Math.fround(1.21)
+    assert.equal(shadeExtraF32[35], baseF32, `${label}: shadeExtra.skySunDir.w === base skyExposure`)
+    assert.deepEqual(
+      Array.from(shadeExtraF32.slice(SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_EXPOSURES_F32 + 4)),
+      [baseF32, baseF32, baseF32, baseF32],
+      `${label}: ShadeExtra.skyExposures equals base skyExposure bit-for-bit across all 4 lanes`,
+    )
+  }
+})
+
+check('decoupled custom knobs move all 4 uniform channels independently', () => {
+  const { GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_SKY_EXPOSURES_F32 } = offRun.constants
+  const { globalsF32, shadeExtraF32 } = offRun.customDraw
+  const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-5, `${msg}: got ${a}, want ${b}`)
+  near(globalsF32[GLOBALS_SKY_GAIN_F32 + 0], 0.65, 'Globals.skyGain.x = visibleSkyGain')
+  near(globalsF32[GLOBALS_SKY_GAIN_F32 + 1], 0.9, 'Globals.skyGain.y = reflectedSkyGain')
+  near(globalsF32[GLOBALS_SKY_GAIN_F32 + 2], 1.32 / 1.2, 'Globals.skyGain.z = skyShGain')
+  near(globalsF32[GLOBALS_SKY_GAIN_F32 + 3], 0.84 / 1.2, 'Globals.skyGain.w = hazeGain')
+
+  near(shadeExtraF32[35], 1.2, 'shadeExtra.skySunDir.w stays base skyExposure')
+  near(shadeExtraF32[SHADE_EXTRA_SKY_EXPOSURES_F32 + 0], 1.2 * 0.65, 'skyExposures.x = visibleSkyExposure')
+  near(shadeExtraF32[SHADE_EXTRA_SKY_EXPOSURES_F32 + 1], 1.2 * 0.9, 'skyExposures.y = reflectedSkyExposure')
+  near(shadeExtraF32[SHADE_EXTRA_SKY_EXPOSURES_F32 + 2], 1.32, 'skyExposures.z = skyShExposure')
+  near(shadeExtraF32[SHADE_EXTRA_SKY_EXPOSURES_F32 + 3], 0.84, 'skyExposures.w = aerialExposure')
+})
+
+check('generated WGSL wires each decoupled channel and reduces to main exact expressions at defaults', () => {
+  const { shadeCode, reflCode, constants } = offRun
+  assert.equal(styleCRun.shadeCode, shadeCode, '?style=c shade WGSL is byte-identical to default')
+  assert.equal(styleCRun.reflCode, reflCode, '?style=c refl WGSL is byte-identical to default')
+
+  // Verify each site reads its own decoupled lane.
+  assert.match(constants.AIR, /fn skyBase\(rd: vec3f\) -> vec3f \{ return skyBaseRaw\(rd\) \* g\.skyGain\.x; \}/)
+  assert.match(constants.AIR, /fn hazeColour\(rd: vec3f\) -> vec3f \{ return skyBaseRaw\(vec3f\(rd\.x, max\(rd\.y, 0\.02\) \* 0\.3, rd\.z\)\) \* \(1\.6 \* g\.skyGain\.w\); \}/)
+  assert.match(constants.LIGHT, /let envSky = mix\(g\.skyHorizon\.rgb, g\.skyZenith\.rgb, pow\(max\(refl\.y, 0\.0\), max\(g\.skyZenith\.a, 0\.25\)\)\) \* g\.skyGain\.y;/)
+  assert.match(shadeCode, /fn skyBasePhys\(rd: vec3f\)[\s\S]*?let expo = shadeExtra\.skyExposures\.x;/)
+  assert.match(shadeCode, /let shRaw = evalSkyIrradianceSH\(n\) \* \(shadeExtra\.skyExposures\.z \* 0\.31830989\);/)
+  assert.match(shadeCode, /var apScatter = ap\.rgb \* shadeExtra\.skyExposures\.w \* shadeExtra\.skyOvercast\.w;/)
+  assert.match(reflCode, /fn reflSkyBasePhys\(rd: vec3f\)[\s\S]*?let analytic = skyBaseRaw\(rd\) \* g\.skyGain\.y;[\s\S]*?let expo = shadeExtra\.skyExposures\.y;/)
+
+  // Substitute default uniform identities (`skyGain.{x,y,w} = 1.0`, `skyExposures.{x,y,z,w} = skySunDir.w`)
+  // and verify exact reduction back to pre-#1042 main expressions.
+  const simplifyDefaults = (wgsl) => wgsl
+    .replace(/fn skyBaseRaw\(rd: vec3f\) -> vec3f \{/, 'fn skyBase(rd: vec3f) -> vec3f {')
+    .replace(/\nfn skyBase\(rd: vec3f\) -> vec3f \{ return skyBaseRaw\(rd\) \* g\.skyGain\.x; \}/, '')
+    .replace('skyBaseRaw(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * (1.6 * g.skyGain.w)', 'skyBase(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * 1.6')
+    .replace(/skyBaseRaw\(rd\) \* g\.skyGain\.y/g, 'skyBase(rd)')
+    .replace(/ \* g\.skyGain\.y;/g, ';')
+    .replace(/shadeExtra\.skyExposures\.[xyzw]/g, 'shadeExtra.skySunDir.w')
+
+  const reducedAir = simplifyDefaults(constants.AIR)
+  assert.match(reducedAir, /fn hazeColour\(rd: vec3f\) -> vec3f \{ return skyBase\(vec3f\(rd\.x, max\(rd\.y, 0\.02\) \* 0\.3, rd\.z\)\) \* 1\.6; \}/)
+  assert.doesNotMatch(reducedAir, /skyGain|skyBaseRaw/, 'AIR reduces completely with default skyGain=1')
+
+  const reducedLight = simplifyDefaults(constants.LIGHT)
+  assert.match(reducedLight, /let envSky = mix\(g\.skyHorizon\.rgb, g\.skyZenith\.rgb, pow\(max\(refl\.y, 0\.0\), max\(g\.skyZenith\.a, 0\.25\)\)\);/)
+
+  const reducedShade = simplifyDefaults(shadeCode)
+  assert.match(reducedShade, /fn skyBasePhys\(rd: vec3f\)[\s\S]*?let expo = shadeExtra\.skySunDir\.w;/)
+  assert.match(reducedShade, /let shRaw = evalSkyIrradianceSH\(n\) \* \(shadeExtra\.skySunDir\.w \* 0\.31830989\);/)
+  assert.match(reducedShade, /var apScatter = ap\.rgb \* shadeExtra\.skySunDir\.w \* shadeExtra\.skyOvercast\.w;/)
+
+  const reducedRefl = simplifyDefaults(reflCode)
+  assert.match(reducedRefl, /fn reflSkyBasePhys\(rd: vec3f\)[\s\S]*?let analytic = skyBase\(rd\);[\s\S]*?let expo = shadeExtra\.skySunDir\.w;/)
+})
+
+console.log(`style-flag: ${passed} passed`)

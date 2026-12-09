@@ -2,6 +2,7 @@
 // neighborhood places/signs, and billboards/signboards extracted from `engine/page/main.ts` (#450, #584, #711).
 import { offscreen, pace, type Gpu } from '../../probe/gpu.ts'
 import { bayFile, holds, ON as BAY_ON, placesData, shareCore, STREAM, names as streets, WASM_SHARED_QUERY } from '../bay.ts'
+import { boardsHere, planesHere } from '../boards-gate.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Edit } from '../edits.ts'
 import type { Explore } from '../explore.ts'
@@ -448,14 +449,17 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
 
   // The realm's billboards and the banner its plane tows (#450, boards.ts): decoupled from `loading.done()` so the
   // loader clears as soon as `nearPicture` is ready and boards + their screens/letterlight shaders load cleanly right after.
-  // `?boards=0` leaves them out, `?boards=edit` opens their editor (sf/boards.mjs) immediately.
+  // The banner planes fly everywhere (their eggs ride on them); the rooftop boards only on the landing (boards-gate.ts):
+  // `?boards=1` shows the boards anywhere, `?boards=0` leaves boards and planes out, `?boards=edit` opens their editor
+  // (sf/boards.mjs) immediately.
   let signboards: Signboards | null = null
-  const boardsWanted = Boolean(LOCAL?.signs && !far && query.get('boards') !== '0')
+  const boardsWanted = Boolean(LOCAL?.signs && !far && planesHere(query))
+  const roofBoards = boardsHere(query)
   const boardsEdit = query.get('boards') === 'edit'
   const loadSignboards = (): Promise<Signboards | null> => {
     if (!boardsWanted) return Promise.resolve(null)
     return import('../boards.ts').then(({ boards }) => boards({
-      file: LOCAL!.signs!, device, format: gpu.sceneFormat, passes: pluginDraws, pieces: falling,
+      file: roofBoards ? LOCAL!.signs! : { ...LOCAL!.signs!, boards: [] }, device, format: gpu.sceneFormat, passes: pluginDraws, pieces: falling,
       lay: (edit) => { deps.getTelemetry()?.noteUnreplayableEdit('lay'); deps.put(); deps.change(edit, false); deps.mover.postMessage({ edit: edit.words, after: deps.getHeard() } satisfies Ask); deps.markGrassNeedsRefresh() },
       // Their letters are cells: the far model's wedge, which takes over from 100 m, leaves their box to them.
       kept: (box) => farModel.keep(box),

@@ -21,7 +21,7 @@ import type {
 } from '../hero-mesh.ts'
 import type { HeroPosed } from '../hero-vehicle.ts'
 import type { InteriorSystem } from '../interiors.ts'
-import { MIRRORS, SHADOWS, type Marcher, type OverlayTemporal, type View } from '../march.ts'
+import { MIRRORS, MOON_DIRECT_SHARE, SHADOWS, type Marcher, type OverlayTemporal, type View } from '../march.ts'
 import type { Neighborhood } from '../neighborhood.ts'
 import type { SourceDisplayInput, SourceDisplayPass } from '../oracle-glb.ts'
 import { PACE_GPU_PIECES_HERO, paceRan } from '../pace-probe.ts'
@@ -112,6 +112,7 @@ export interface OverlayFrameInput {
   readonly dayFade: number
   readonly physSun: readonly [number, number, number]
   readonly skyLutActive: boolean
+  /** Decoupled diffuse sky SH / hero IBL exposure (`skyShExposure`, #1042); equals `skyExposure` by default. */
   readonly skyExposure: number
   readonly aerialStrength: number
   readonly shownDirect: number
@@ -1091,6 +1092,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (skyLutActive && skyLut) {
           heroSkyScratch.lut = skyLut
           heroSkyScratch.sun = physSun
+          // Decoupled diffuse SH / hero IBL exposure (`skyShExposure`, #1042) — unaffected by `visibleSkyGain`.
           heroSkyScratch.exposure = skyExposure
           heroSkyScratch.blend = dayFade * (1 - 0.90 * overcast)
           heroViewScratch.sky = heroSkyScratch
@@ -1400,6 +1402,11 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           const aux = encoder.beginRenderPass(auxPassDesc)
           aux.setViewport(0, 0, to.size[0], to.size[1], 0, 1); husk.recordAux(aux); aux.end()
         }
+        if (drawPeople && folk?.hasSkinned && taaActive) {
+          auxColorAttach[0].view = march.surfaceAuxView; auxDepthAttach.view = to.depth
+          const aux = encoder.beginRenderPass(auxPassDesc)
+          aux.setViewport(0, 0, to.size[0], to.size[1], 0, 1); folk.recordAux(aux); aux.end()
+        }
         // On-demand scissored workbench shader probe pass reading final `to.depth` explicitly so occluded interior faces
         // can never overwrite frontmost visible surface samples regardless of driver early-Z behavior (#584).
         if (activeProbe && shaderProbeGpu && (drawShade || drawPieces || heroFrame)) {
@@ -1472,9 +1479,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         const daySunR = ((3.4 + 1.55 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.84 * fogLvl) * sunMul
         const daySunG = ((3.4 - 0.55 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.88 * fogLvl) * sunMul
         const daySunB = ((3.4 - 1.85 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.95 * fogLvl) * sunMul
-        const nightSunR = 0.055 * march.moon.light
-        const nightSunG = 0.075 * march.moon.light
-        const nightSunB = 0.13 * march.moon.light
+        const nightSunR = 0.055 * MOON_DIRECT_SHARE * march.moon.light
+        const nightSunG = 0.075 * MOON_DIRECT_SHARE * march.moon.light
+        const nightSunB = 0.13 * MOON_DIRECT_SHARE * march.moon.light
         fSunColScratch[0] = nightSunR + (daySunR - nightSunR) * fogDayBlend
         fSunColScratch[1] = nightSunG + (daySunG - nightSunG) * fogDayBlend
         fSunColScratch[2] = nightSunB + (daySunB - nightSunB) * fogDayBlend

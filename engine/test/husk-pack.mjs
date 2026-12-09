@@ -10,10 +10,20 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
-import { decodeHuskPack, huskArchFit, packHusk, readGlbParts } from '../sf/husk-pack.mjs'
+import { HUSK_MAGIC, decodeHuskPack, huskArchFit, packHusk, readGlbParts } from '../sf/husk-pack.mjs'
+import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
+import { huskDrawPlan } from '../page/husk-view.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)
 const here = new URL('..', import.meta.url).pathname
+/** The levels' budgets (triangles) as the spec has them, written here and not read from the builder: a pack is judged against this. */
+const HUSK_LEVELS = [
+  { level: 0, body: 60000, cabin: 8000, pane: 2000, glass: 8000 }, { level: 1, body: 15000, cabin: 2000, pane: 200, glass: 2000 },
+  { level: 2, body: 4000, cabin: 0, pane: 40, glass: 400 }, { level: 3, body: 1200, cabin: 0, pane: 12, glass: 120 }, { level: 4, body: 300, cabin: 0, pane: 0, glass: 0 },
+]
+const BUDGET_SLACK = 1.05
+/** From this level the cabin is gone and no normal map is read. */
+const HUSK_FLAT_FROM = 2
 
 /** What a person would point at, in cm: off the opening's centre, cutting the arch, sunk or floating. */
 const LIMITS = Object.freeze({ dx: 3, dy: 3, clearance: 0, bottom: 3 })
@@ -41,6 +51,81 @@ const partFaults = (nodes, pack) => {
   }
   for (const p of pack.parts) if (!nodes.some((n) => n.name === p.name)) out.push(`${p.name}: not in the GLB`)
   return out
+}
+
+/**
+ * A pack's levels against HUSK_LEVELS (#961): all five, in order, each part's counts matching its sections, every index
+ * in range, each kind within its budget (paint `body`, cabin `cabin`, one pane `min(pane, glass / panes)`, all panes
+ * `glass`; a budget of 0 means none), no cabin or tangent frame from level 2, the car's length kept within 3 % of level 0's,
+ * and level 0's panes at most `pane` each. Works for a pack with no panes at all.
+ */
+const levelFaults = (pack) => {
+  const out = []
+  if (!pack.levels || pack.levels.length !== HUSK_LEVELS.length) return [`${pack.levels?.length ?? 0} levels, want ${HUSK_LEVELS.length}`]
+  const length = (L) => {
+    let lo = Infinity, hi = -Infinity
+    for (const p of L.parts.filter((q) => q.kind === 'paint')) for (let i = 0; i < p.vertex.length; i += 9) { lo = Math.min(lo, p.vertex[i]); hi = Math.max(hi, p.vertex[i]) }
+    return hi - lo
+  }
+  const len0 = length(pack.levels[0])
+  for (const [li, b] of HUSK_LEVELS.entries()) {
+    const L = pack.levels[li], tag = `L${b.level}`
+    if (L.level !== b.level) out.push(`${tag}: out of order`)
+    const sum = (kind) => L.parts.filter((p) => p.kind === kind).reduce((a, p) => a + p.triangles, 0)
+    const panes = L.parts.filter((p) => p.kind === 'glass')
+    const total = pack.levels[0].parts.filter((p) => p.kind === 'glass').length
+    const perPane = total ? Math.min(b.pane, Math.floor(b.glass / total)) : 0
+    if (!L.parts.some((p) => p.kind === 'paint')) out.push(`${tag}: no body`)
+    if (sum('paint') > b.body * BUDGET_SLACK) out.push(`${tag}: body ${sum('paint')} > ${b.body}`)
+    if (sum('cabin') > b.cabin * BUDGET_SLACK) out.push(`${tag}: cabin ${sum('cabin')} > ${b.cabin}`)
+    if (sum('glass') > b.glass * BUDGET_SLACK) out.push(`${tag}: glass ${sum('glass')} > ${b.glass}`)
+    for (const p of panes) if (p.triangles > Math.ceil(perPane * BUDGET_SLACK)) out.push(`${tag}: ${p.name} ${p.triangles} > ${perPane}`)
+    if (b.level >= HUSK_FLAT_FROM) {
+      if (L.parts.some((p) => p.kind === 'cabin')) out.push(`${tag}: cabin kept`)
+      if (L.parts.some((p) => p.frameData)) out.push(`${tag}: tangent frames kept`)
+    }
+    for (const p of L.parts) {
+      if (p.vertex.length !== p.vertexCount * 9 || p.index.length !== p.indexCount || p.indexCount !== p.triangles * 3) out.push(`${tag} ${p.name}: sections do not match the header`)
+      if (p.index.length && p.index.some((v) => v >= p.vertexCount)) out.push(`${tag} ${p.name}: index out of range`)
+      if (p.frameData && p.frameData.length !== p.vertexCount * 9) out.push(`${tag} ${p.name}: frame size`)
+    }
+    const len = length(L)
+    if (Math.abs(len - len0) > 0.03 * len0) out.push(`${tag}: length ${len.toFixed(1)} vs ${len0.toFixed(1)} at L0`)
+    // The page's plan for the level: every draw inside its range; flat levels have no blended glass and no normal map.
+    const plan = huskDrawPlan(pack.header, b.level)
+    if (plan.draws.some((d) => d.firstIndex + d.indexCount > plan.indices)) out.push(`${tag}: a draw runs past its indices`)
+    if (b.level >= HUSK_FLAT_FROM && plan.draws.some((d) => d.glass || d.normal)) out.push(`${tag}: blended glass or a normal map on a flat level`)
+    if (b.level < HUSK_FLAT_FROM && panes.length && !plan.draws.some((d) => d.glass)) out.push(`${tag}: panes but no glass draw`)
+  }
+  return out
+}
+/** A grid of w x h quads with shared vertices (an indexed mesh, as a GLB's is), `shape` mapping (u, v) to a point. */
+const grid = (name, w, h, shape, extra = {}) => {
+  const positions = new Float32Array((w + 1) * (h + 1) * 3), normals = new Float32Array((w + 1) * (h + 1) * 3), uvs = new Float32Array((w + 1) * (h + 1) * 2)
+  for (let j = 0; j <= h; j++) for (let i = 0; i <= w; i++) {
+    const k = j * (w + 1) + i, [x, y, z] = shape(i / w, j / h)
+    positions.set([x, y, z], k * 3); uvs.set([i / w, j / h], k * 2)
+    const [nx, ny, nz] = shape(i / w + 1e-3, j / h).map((v, c) => v - [x, y, z][c]), [mx, my, mz] = shape(i / w, j / h + 1e-3).map((v, c) => v - [x, y, z][c])
+    const n = [ny * mz - nz * my, nz * mx - nx * mz, nx * my - ny * mx], l = Math.hypot(...n) || 1
+    normals.set(n.map((v) => v / l), k * 3)
+  }
+  const indices = new Uint32Array(w * h * 6)
+  for (let j = 0, t = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    const a = j * (w + 1) + i, b = a + 1, c = a + w + 1, d = c + 1
+    indices.set([a, b, d, a, d, c], t); t += 6
+  }
+  return { name, positions, normals, uvs, indices, ...extra }
+}
+/** A car as a real one is sized: an 80k-triangle body, a 12k cabin and panes of 40k, 20k and 10k triangles (the generated cars'). */
+function bigCar({ panes }) {
+  const { manifest } = syntheticCar()
+  const tau = Math.PI * 2
+  const body = grid('outside', 200, 200, (u, v) => [Math.cos(v * tau) * Math.sin(u * Math.PI) * 2.3, 0.5 + Math.cos(u * Math.PI) * 0.5, Math.sin(v * tau) * Math.sin(u * Math.PI) * 0.92], { basePng: png(4, 4, [200, 200, 200, 255]), normalPng: png(4, 4, [128, 128, 255, 255]) })
+  const cabin = grid('cabin', 80, 75, (u, v) => [-0.5 + u, 0.4 + 0.5 * v, -0.5 + 0.1 * Math.sin(u * 3)], { basePng: png(2, 2, [90, 60, 40, 255]) })
+  const tint = [0.02, 0.025, 0.03, 0.75]
+  const pane = (name, n, z) => grid(name, n, n, (u, v) => [-0.6 + 1.2 * u, 0.6 + 0.35 * v, z + 0.01 * Math.sin(u * 2)], { uvs: null, tint })
+  const nodes = [body, cabin, ...(panes ? [pane('pane_windscreen', 141, -0.85), pane('pane_rear', 100, 0.85), pane('pane_left_front_door', 70, 0.9)] : [])]
+  return { nodes, manifest }
 }
 
 // ── A synthetic car ──
@@ -152,6 +237,51 @@ function syntheticCar() {
   ok('a car facing -x is turned to +x with its wheels still in their arches')
 }
 
+// ── Levels of detail (#961): every level within its budget, with panes and without ──
+{
+  for (const panes of [true, false]) {
+    const { nodes, manifest } = bigCar({ panes })
+    const read = readGlbParts(glb(nodes))
+    const t0 = performance.now()
+    const bytes = packHusk(read, manifest)
+    const pack = decodeHuskPack(bytes)
+    const ms = Math.round(performance.now() - t0)
+    assert.deepEqual(levelFaults(pack), [], `${panes ? 'with' : 'without'} panes`)
+    assert.equal(pack.header.version, 2)
+    const l0 = pack.levels[0]
+    assert.ok(l0.parts.find((p) => p.kind === 'paint').triangles > 40000, 'the body is still the dense one at level 0')
+    if (panes) {
+      assert.ok(read.find((p) => p.name === 'pane_windscreen').indices.length / 3 > 10000, 'the source windscreen is dense')
+      assert.ok(pack.levels[1].parts.some((p) => p.kind === 'glass') && pack.levels[2].parts.some((p) => p.kind === 'glass'), 'the panes that are left stay on levels 1 and 2')
+    } else {
+      assert.ok(pack.levels.every((L) => L.parts.every((p) => p.kind !== 'glass')), 'no panes in, none out')
+    }
+    ok(`${panes ? 'a car with panes' : 'a car with no panes'}: ${pack.levels.map((L) => `L${L.level} ${L.triangles}`).join(', ')} triangles, packed in ${ms} ms (${(bytes.byteLength / 1e6).toFixed(1)} MB)`)
+  }
+  // It must fail on a pane over its budget, a level missing and a cabin kept low.
+  const { nodes, manifest } = bigCar({ panes: true })
+  const pack = decodeHuskPack(packHusk(readGlbParts(glb(nodes)), manifest))
+  const fat = structuredClone({ ...pack, levels: pack.levels.map((L) => ({ ...L, parts: L.parts.map((p) => ({ ...p })) })) })
+  fat.levels[0].parts.find((p) => p.name === 'pane_windscreen').triangles = 40000
+  assert.ok(levelFaults(fat).some((f) => /L0: pane_windscreen/.test(f)), 'a 40k windscreen at level 0 fails')
+  assert.ok(levelFaults({ ...pack, levels: pack.levels.slice(0, 4) }).length > 0, 'a missing level fails')
+  // A version 1 pack (level 0 only) still reads.
+  const { header, section } = readContainer(packHusk(readGlbParts(glb(nodes)), manifest).buffer, HUSK_MAGIC)
+  const sections = {}
+  for (const m of header.parts) {
+    sections[`${m.name}.vertex`] = new Float32Array(section(`${m.name}.vertex`).slice().buffer)
+    sections[`${m.name}.index`] = new Uint32Array(section(`${m.name}.index`).slice().buffer)
+    if (m.frame) sections[`${m.name}.frame`] = new Float32Array(section(`${m.name}.frame`).slice().buffer)
+    for (const k of ['colour', 'normal', 'mask']) if (m[k]) sections[m[k]] = section(m[k]).slice()
+  }
+  const { levels: _levels, ...rest } = header
+  const v1 = decodeHuskPack(writeContainer(HUSK_MAGIC, { ...rest, version: 1 }, sections))
+  assert.equal(v1.levels.length, 1, 'a version 1 pack has level 0 only')
+  assert.equal(v1.levels[0].parts.length, header.parts.length)
+  assert.deepEqual(huskDrawPlan(v1.header, 0).draws.length > 0, true, 'the page plans a version 1 pack')
+  ok('a pane over its budget and a missing level fail; a version 1 pack still reads as level 0')
+}
+
 // ── Off by default: no import, no draw ──
 {
   const boot = readFileSync(join(here, 'page/main/stage-boot.ts'), 'utf8')
@@ -189,6 +319,7 @@ function syntheticCar() {
     }
     const fits = huskArchFit(pack.parts.find((p) => p.kind === 'paint').vertex, pack.header.wheels)
     assert.deepEqual(archFaults(fits, pack.header.wheels), [], `${file}: ${JSON.stringify(fits)}`)
+    if (pack.header.levels) assert.deepEqual(levelFaults(pack), [], `${file}: levels`)
     ok(`${file}: ${pack.parts.length} parts (${pack.parts.filter((p) => p.kind === 'glass').length} panes); ${pack.header.wheels.map((w, i) => `${w.name} dx ${fits[i].dx} dy ${fits[i].dy} gap ${fits[i].clearance} floor ${fits[i].bottom}`).join('; ')} (cm)`)
   }
 }

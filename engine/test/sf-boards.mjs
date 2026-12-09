@@ -211,7 +211,7 @@ const CROWN = () => {
 }
 // The host: a page with the realm in a frame over the whole of it, keeping what the realm tells it.
 const HOST = `<!doctype html><meta charset="utf-8"><title>host</title><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><style>html,body{margin:0;height:100%;overflow:hidden}iframe{position:fixed;inset:0;width:100%;height:100%;border:0}</style>
-<iframe id="realm" src="${withHud('/sf/index.html')}" allow="autoplay"></iframe><script>window.told=[];addEventListener('message',(e)=>{if(e.data&&e.data.village==='realm')told.push(e.data)});window.ask=(m)=>document.getElementById('realm').contentWindow.postMessage({village:'realm',...m},'*')</script>`
+<iframe id="realm" src="${withHud('/sf/index.html?boards=1')}" allow="autoplay"></iframe><script>window.told=[];addEventListener('message',(e)=>{if(e.data&&e.data.village==='realm')told.push(e.data)});window.ask=(m)=>document.getElementById('realm').contentWindow.postMessage({village:'realm',...m},'*')</script>`
 const site = await plain(dist, '127.0.0.1', 0, { extra: (req, res) => { if (new URL(req.url, 'http://x').pathname !== '/host.html') return false; res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(HOST); return true } })
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })

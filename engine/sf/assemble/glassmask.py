@@ -13,17 +13,7 @@ from PIL import Image
 import cutlamps as CL
 src, vg, vn, vk, outp = sys.argv[1:6]; dbg = sys.argv[6] if len(sys.argv) > 6 else None
 t0 = time.time(); body = CL.Body(CL.read_glb(src)[0], float(os.environ['CAR_MM']))
-def edges(x): g = np.hypot(*np.gradient(ndi.gaussian_filter(CL.luma(x), 1.5))); return g / (g.max() + 1e-9)
-def to_frame(ref, img):
-    # resample img into ref's pixels: x_img = s*(x - cx) + cx + dx (same s for both axes); coarse grid, then Nelder-Mead
-    er, ei = edges(ref), edges(img); H, W = ref.shape[:2]; yy, xx = np.mgrid[0:H:2, 0:W:2].astype(float); cx, cy = W / 2, H / 2
-    def warp(q, im, yy=yy, xx=xx): return ndi.map_coordinates(im, [q[0] * (yy - cy) + cy + q[2], q[0] * (xx - cx) + cx + q[1]], order=1, mode='constant')
-    tgt = er[::2, ::2]
-    def score(q): return CL.ncc(warp(q, ei), tgt)
-    best = max(((score([sc, dx, dy]), [sc, dx, dy]) for sc in np.linspace(0.85, 1.15, 13) for dx in range(-60, 61, 10) for dy in range(-40, 41, 10)), key=lambda z: z[0])
-    q = CL.optimize.minimize(lambda q: -score(q), best[1], method='Nelder-Mead', options=dict(xatol=1e-3, fatol=1e-5, maxiter=300)).x
-    Y, X = np.mgrid[0:H, 0:W].astype(float)
-    return np.stack([warp(q, img[..., k], Y, X) for k in range(3)], -1), dict(scale=round(float(q[0]), 4), dx=round(float(q[1]), 1), dy=round(float(q[2]), 1), ncc=round(score(q), 3))
+to_frame = CL.to_frame   # shared with lampmask.py
 out = {}; rep = {}; tiles = []
 for v in CL.VIEWS:
     k_ = CL.load_rgb(f'{vk}/{v}.png'); ca, la = CL.register_view(body, v, k_)

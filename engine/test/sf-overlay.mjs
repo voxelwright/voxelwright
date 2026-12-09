@@ -86,7 +86,7 @@ export async function overlay(dist, code, opts = {}) {
     return null
   }
 
-  const site = await plain(distDir, '127.0.0.1', 0, {
+  const site = await plain(distDir, '127.0.0.1', opts?.port ?? 0, {
     extra: (req, res) => {
       if (opts?.extraHandler?.(req, res)) return true
       const rel = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname).replace(/^\/+/, '')

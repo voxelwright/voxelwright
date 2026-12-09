@@ -10,6 +10,7 @@ import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './
 import { releaseBuffer, wasmView } from './wasm.ts'
 import { HELD, streamHeld } from './stream-probe.ts'
 import { save } from './save.ts'
+import { STYLE_C } from './style.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -137,6 +138,7 @@ export const BAY = (() => {
     parts.push(`bay=${SQUARES.map(encodeURIComponent).join(',')}`)
   }
   if (ON && query.get('heroes') === '0') parts.push('heroes=0')
+  if (STYLE_C) parts.push('style=c')
   parts.push('wasm=1')
   return `?${parts.join('&')}`
 })()
@@ -192,7 +194,7 @@ export const START: [number, number] | null = there ? [there.x, there.z] : WORLD
 /** `?bay=earth`: nothing baked from lidar is used, only what is made from the planet's data. */
 const BAKED = asked === '1' && FRAME === '10n4250'
 
-interface Core { memory: WebAssembly.Memory; bay_room(bytes: number): number; bay_load(): number; bay_cook?(stripWires: number): number; bay_cooked?(): number; bay_marks(): number; bay_kerbs?(): number; bay_bridges?(): number; bay_begin(): void; bay_drop(x0: number, z0: number, gstep: number): number; bay_hero(sort: number, x: number, z: number, foot: number, turn: number): number; bay_landmarks(on: number): void }
+interface Core { memory: WebAssembly.Memory; bay_room(bytes: number): number; bay_load(): number; bay_cook?(stripWires: number): number; bay_cooked?(): number; bay_marks(): number; bay_kerbs?(): number; bay_bridges?(): number; bay_begin(): void; bay_drop(x0: number, z0: number, gstep: number): number; bay_hero(sort: number, x: number, z: number, foot: number, turn: number): number; bay_landmarks(on: number): void; bay_style(on: number): void }
 
 /** A level of the tiles: `size` cells a side, with a ground sample every `gstep`. */
 export interface Level { size: number; gstep: number }
@@ -2004,6 +2006,8 @@ export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolea
   // Landmarks by rule (#450, core/src/heroes.rs): every core is told where each stands before it makes a sector.
   // `?heroes=0` leaves them out (as the tiles have the place), for what they cost.
   if (query.get('heroes') === '0') core.bay_landmarks(0)
+  // Visual style flag (#1042): set before packs/sectors load so workers and main core agree on Style C rules.
+  if (STYLE_C) core.bay_style(1)
   // Start kerbs.bin + bridges.bin fetches immediately so they overlap heroes/marks, GPU pipelines, and worker spin-up.
   const kerbsP = surveyedKerbs()
   const bridgesP = surveyedBridges()

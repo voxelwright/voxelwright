@@ -33,7 +33,7 @@ import type { Pose } from '../realms.ts'
 import type { Recorder } from '../recorder.ts'
 import type { Shock } from '../residents.ts'
 import type { Rewind } from '../rewind.ts'
-import type { AvbdRubble } from '../avbd-rubble.ts'
+import { sampleStruckKind, type AvbdRubble } from '../avbd-rubble.ts'
 import type { shots as shotsFn } from '../shots.ts'
 import type { SocialCandidate } from '../social.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
@@ -126,7 +126,7 @@ export interface MoverBridgeDeps {
   readonly flying: boolean
   readonly joined: Door | null
   readonly moverBudget: { readonly tier: number; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
-  readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit'>
+  readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
   readonly getInner: () => object
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
   readonly world: Pick<World, 'edit' | 'stats'>
@@ -189,7 +189,7 @@ export interface MoverBridgeDeps {
   readonly getLocalRagdolls: () => boolean
   readonly getKnockByVehicle: () => (p: Person, impulse: V3) => void
   readonly getTelemetry: () => Pick<Recorder, 'edit'> | null
-  readonly blasted: (at: readonly [number, number, number], radius: number) => void
+  readonly blasted: (at: readonly [number, number, number], radius: number, color?: readonly [number, number, number]) => void
   readonly shots: typeof shotsFn
   readonly createToldScratch: typeof createToldScratchFn
   readonly extrapolatePose: typeof extrapolatePoseFn
@@ -881,8 +881,15 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   /** A blast as it is made in the world this page draws: the cells it empties, its fire and smoke. */
   const struck = (at: readonly [number, number, number], radius: number, seen = true): void => {
     put()
+    const struckKind = seen ? sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, radius) : 0
     change(ball(at[0], at[1], at[2], radius, 0))
-    if (seen) { smoke.blast(at, radius); shocks.push({ at, radius, t: folkClock.now() }); getEars()?.blast(at, radius); blasted(at, radius) }
+    if (seen) {
+      const blastCol = struckKind ? hue(struckKind) : null
+      smoke.blast(at, radius)
+      shocks.push({ at, radius, t: folkClock.now() })
+      getEars()?.blast(at, radius)
+      blasted(at, radius, blastCol ? [blastCol[0], blastCol[1], blastCol[2]] : undefined)
+    }
   }
 
   /** A blast at a place (the world's finest cells), whatever is or is not there. */

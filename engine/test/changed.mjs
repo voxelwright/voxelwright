@@ -21,7 +21,7 @@ export const RULES = [
   [/^engine\/test\/fixtures\/factory\//, "the Car Factory check's workflow and stand-in stage (#1028)", ['factory']],
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
-  [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore|entry)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],
+  [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore|entry|boards-gate)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/page\/(garages|garage-sites|garage-ui|paint|features\/garages)\.ts$/, 'the garages and the paint a car wears (#711): the bays, the work, its card, the respray', (m) => ['types', 'city', 'garages', 'save', ...[PART[m[1].replace('features/', '')]].flat()]],
   [/^engine\/sf\/bundle\.mjs$/, "the page's bundler, which the realm and the podium share", ['types', 'podium', ...REALM]],
   [/^engine\/sf\/junctions\.mjs$/, 'the junction graph the SF build folds for races', ['sf-junctions']],
@@ -34,6 +34,7 @@ export const RULES = [
   [/^engine\/sf\/(hero-vehicles|hero-atlas|hero-bake)\.mjs$|^engine\/sf\/cars\/[^/]+-cuts\.mjs$/, "the mesh cars' registry and bake, which the gates and hero checks read (#584)", ['types', 'hero-mesh', 'hero-modules', 'bake-mesh', 'mesh-car-wheels', 'source-gate', 'ref-identity', 'gates-oracle', 'gates-geometry', 'gates-geometry-2', 'gates-lights', 'workbench-tooling', 'workbench-determinism', 'street', ...REALM]],
   [/^engine\/sf\/(boards|heroes|street|cars|life|pilot-life|far|landmark|roof-profile)/, "the SF realm's build and data", (m) => ['street', 'asset-workbench', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/(sf\/husk-pack\.mjs|page\/(husk-car|husk-street|husk-view)\.ts)$/, "the mesh car pack and its street and workbench views, with the lamps its mask map lights (#961)", ['types', 'husk-pack', 'husk-car', 'husk-lamps']],
+  [/^engine\/(sf\/character-pack\.mjs|page\/(character-format|character-anim|characters|avatar-ctrl)\.ts|page\/studio\/characters-ext\.ts)$/, 'skinned animated character importer, format, animation runtime, WebGPU renderer and Studio panel', ['types', 'character-skin', 'character-gpu', 'people', 'person']],
   [/^engine\/(sf\/oracle-diff\.mjs|page\/oracle-glb\.ts)$/, 'the workbench diff oracle (bake against its source GLB)', ['types', 'oracle-diff', 'gates-oracle', 'workbench-tooling']],
   [/^engine\/sf\/(ref-identity\.mjs|ref_identity\.py)$/, "the reference-identity check (do a car's photos show that car, #584)", ['ref-identity']],
   [/^engine\/sf\/gates\//, "the output gates and the car's scorecard (#584)", ['gates-oracle', 'gates-geometry', 'gates-geometry-2', 'gates-lights', 'workbench-determinism']],
@@ -70,7 +71,7 @@ export const RULES = [
   [/^engine\/core\//, 'the core, under everything', EVERY],
 ]
 /** The scripts that check one part of the SF realm more closely, by what the part is called. Not part of `npm run sf`. */
-const PART = { boards: ['sf-boards', 'sf-logos', 'banner-fleet', 'neon'], neon: ['neon', 'sf-boards', 'sf-explore'], 'boards-edit': 'sf-boards', 'banner-fleet': ['banner-fleet', 'sf-boards', 'sf-eggs'], 'banner-eggs': ['banner-fleet', 'sf-eggs'], eggs: 'sf-eggs', 'eggs-pictures': 'sf-eggs', logos: ['sf-boards', 'sf-logos'], first: ['sf-explore', 'sf-sky'], explore: ['entry-explore', 'sf-explore'], entry: ['entry-explore', 'sf-entry', 'sf-explore', 'sf-arrival'], homecoming: ['homecoming', 'sf-arrival'], garages: ['garages', 'sf-garage', 'sf-garage-doors'], 'garage-sites': 'sf-garage-doors', 'garage-ui': 'sf-garage', paint: ['garages', 'podium', 'sf-garage'], heroes: ['sf-towers', 'landmark-audit'], landmark: ['sf-towers', 'landmark-audit'], 'roof-profile': 'landmark-audit', far: ['sf-towers', 'far-ground'], street: 'sf-life', cars: ['sf-life', 'sculpt-cars', 'smooth-cars', 'made-cars'], life: 'sf-life', 'pilot-life': 'sf-life' }
+const PART = { boards: ['sf-boards', 'sf-logos', 'banner-fleet', 'neon'], 'boards-gate': ['boards-gate', 'sf-boards-gate', 'sf-boards', 'sf-logos'], neon: ['neon', 'sf-boards', 'sf-explore'], 'boards-edit': 'sf-boards', 'banner-fleet': ['banner-fleet', 'sf-boards', 'sf-eggs'], 'banner-eggs': ['banner-fleet', 'sf-eggs'], eggs: 'sf-eggs', 'eggs-pictures': 'sf-eggs', logos: ['sf-boards', 'sf-logos'], first: ['sf-explore', 'sf-sky'], explore: ['entry-explore', 'sf-explore'], entry: ['entry-explore', 'sf-entry', 'sf-explore', 'sf-arrival'], homecoming: ['homecoming', 'sf-arrival'], garages: ['garages', 'sf-garage', 'sf-garage-doors'], 'garage-sites': 'sf-garage-doors', 'garage-ui': 'sf-garage', paint: ['garages', 'podium', 'sf-garage'], heroes: ['sf-towers', 'landmark-audit'], landmark: ['sf-towers', 'landmark-audit'], 'roof-profile': 'landmark-audit', far: ['sf-towers', 'far-ground'], street: 'sf-life', cars: ['sf-life', 'sculpt-cars', 'smooth-cars', 'made-cars'], life: 'sf-life', 'pilot-life': 'sf-life' }
 
 /**
  * Every `engine/test/*.mjs` file intentionally outside `all.mjs`, `sf-suite.mjs` and `lobby-suite.mjs`, with its kind
@@ -114,6 +115,7 @@ export const OUTSIDE_RUNNERS = {
   'sf-intro-chase.mjs': { kind: 'sf-closer', reason: "the intro's chase driven in a built SF realm (GPU, minutes): the pack, the handover, the roadblock, the escape and the HUD over it (test/intro-hud.mjs)" },
   'sf-intro-route.mjs': { kind: 'sf-closer', reason: "the intro chase's road surveyed and driven end to end in a built SF realm (GPU, minutes); its detectors are imported by test/intro-route.mjs" },
   'sf-boards.mjs': { kind: 'sf-closer', reason: 'closer SF billboards and banner plane check (needs dist-sf)' },
+  'sf-boards-gate.mjs': { kind: 'sf-closer', reason: 'the game draws no rooftop boards and no board code, ?boards=1 and the landing do (#1043; needs dist-sf, GPU)' },
   'sf-connect.mjs': { kind: 'sf-closer', reason: 'closer SF visitor AI connection check (needs dist-sf)' },
   'sf-device-loss.mjs': { kind: 'sf-closer', reason: 'repeated SF boot stress check for WebGPU device loss (needs dist-sf)' },
   'sf-lost.mjs': { kind: 'sf-closer', reason: 'closer SF GPU device-loss modal dialog check (needs dist-sf)' },
@@ -187,6 +189,7 @@ export const OUTSIDE_RUNNERS = {
   'replay-session.mjs': { kind: 'tool', reason: 'session report replayer and memory profiler' },
   'shot.mjs': { kind: 'tool', reason: 'screenshot tool against a running shared world' },
   'sitting.mjs': { kind: 'tool', reason: 'long interactive playtest frame-time recorder' },
+  'style-c-anchors.mjs': { kind: 'tool', reason: 'Style C 7-camera SF anchor capture, patch measurement, and plate comparison tool (#1041)' },
   'versus.mjs': { kind: 'tool', reason: 'manual visual reference comparison tool' },
   'wait.mjs': { kind: 'tool', reason: 'film recorder for making-wait UX' },
   'wish.mjs': { kind: 'tool', reason: 'live model-backed ask-bar capture tool (calls external LLM)' },

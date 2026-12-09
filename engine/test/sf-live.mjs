@@ -47,7 +47,8 @@ const sent = (to) => {
 const results = { url, at: new Date().toISOString() }
 try {
   console.log(`${url}: first visit (cold cache, ${mbit} Mbit/s, 40 ms)`)
-  await page.goto(url)
+  // The game draws no boards (page/boards-gate.ts): this check reads them, so it asks for them.
+  await page.goto(Object.assign(new URL(url), { search: new URLSearchParams([...new URL(url).searchParams, ['boards', '1']]).toString() }).href)
   await page.waitForFunction(() => globalThis.engine?.seen?.first > 0, null, { timeout: 180_000 })
   await page.waitForFunction(() => globalThis.engine.seen.near > 0, null, { timeout: 240_000 })
   await page.waitForFunction(() => globalThis.engine.seen.whole > 0, null, { timeout: 300_000 })

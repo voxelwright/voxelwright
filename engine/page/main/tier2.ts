@@ -2,6 +2,7 @@
 // so gameplay, vehicles, spells, combat, UI panels, streaming residents, telemetry, racing, Studio,
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
 import { huskCarParam, setHuskStreet } from '../husk-car.ts'
+import { createAvatarController } from '../avatar-ctrl.ts'
 import type { Report } from '../../probe/tell.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
 import { WORLD } from '../bay.ts'
@@ -265,13 +266,22 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     // A lazy chunk of its own in the SF bundle: fetched only here.
     void import('../husk-street.ts').then(async (m) => {
       const hs = m.createHuskStreet(device, huskCar)
+      // `huskLoad` says when the pack began loading and when its last level was ready (the play gate's load-window
+      // check, #961). `?huskHold=1` holds the load until `engine.huskGo()`, so the gate can start it in a quiet, warm scene.
+      const stamps: { startedAt: number | null; readyAt: number | null } = { startedAt: null, readyAt: null }
+      const engine = globalThis as unknown as { engine: Record<string, unknown> }
+      engine.engine.huskLoad = stamps
+      if (query.get('huskHold') === '1') await new Promise<void>((go) => { engine.engine.huskGo = () => go() })
+      stamps.startedAt = performance.now()
       let load: Awaited<ReturnType<typeof hs.load>> | null = null
       for (const url of [new URL(`husk/${huskCar}.bin`, location.href).href, `/workbench/asset/husk/${huskCar}.bin`]) {
         try { load = await hs.load(url); break } catch (e) { console.warn(`huskCar: ${e instanceof Error ? e.message : String(e)}`) }
       }
       if (!load) return
       setHuskStreet(hs)
-      Object.assign((globalThis as unknown as { engine: object }).engine, { huskStreet: () => ({ ...hs.stats(), load }) })
+      Object.assign(engine.engine, { huskStreet: () => ({ ...hs.stats(), load }) })
+      await hs.whenReady?.()
+      stamps.readyAt = performance.now()
     })
   }
 
@@ -327,7 +337,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getEars: () => pipelines.ears, getStreetLife: () => streetKept?.streetLife ?? null,
     getPoliceFeat: () => playFeat?.police ?? null, getLocalRagdolls: () => combatSpells?.localRagdolls ?? false,
     getKnockByVehicle: () => combatSpells ? combatSpells.knockByVehicle : () => {},
-    getTelemetry: () => slots.telemetry, blasted: (at, radius) => combatSpells?.blasted(at, radius),
+    getTelemetry: () => slots.telemetry, blasted: (at, radius, color) => combatSpells?.blasted(at, radius, color),
     shots, createToldScratch, extrapolatePose, readInto, rehireDelay, ball, boxEdit, clusterBoxes, rows, splitWideRemovals, strikePedestrians,
   })
   moverBridge.setMoverLost(() => localUi?.moverLost())
@@ -436,7 +446,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     gpu, world, march, core, over, staff, alive, me, moving, went, smoke, debris, water, ragdolls,
     folkSeen, shotFolkSeeds, shocks, cuts, pose, tempo, query, canvas, controls, phone, far, first,
     stageWorkbench, eagerAll, hasCompute, afterDissolve: pipelines.afterDissolve, firstPicture: pipelines.firstPicture,
-    report, off, mover, folkClock, groundUnder, view: () => camera.view(), baseAimForward: () => camera.baseAimForward(),
+    report, off, mover, folkClock, groundUnder, view: () => camera.view(), baseAimForward: () => camera.baseAimForward(), hue,
     getShown: () => atmos.shown, getEars: () => pipelines.ears, getCarPlay: () => carplay.unit,
     getFlames: () => slots.flames, getPortalToggle: () => portalToggle,
     getStreetLife: () => streetKept?.streetLife ?? null, getPoliceFeat: () => playFeat?.police ?? null,
@@ -458,6 +468,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     ragdollMade: moverBridge.ragdollMade, cleftWaiters: moverBridge.cleftWaiters,
     getHangOwed: () => moverBridge.hangOwed, setHangOwed: (v) => { moverBridge.hangOwed = v },
     getMoverHanging: () => moverBridge.moverHanging, setMoverHanging: (v) => { moverBridge.moverHanging = v },
+    hasSkinnedPlayer: () => Boolean(folk.characters?.stats().playerAvatar),
   })
   slots.getRewind = () => combatSpells?.rewind ?? null
   slots.getCombat = () => combatSpells?.combat ?? null
@@ -749,7 +760,21 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   })
   slots.getRacing = () => racingBoot?.racing ?? null
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'raceTuner', { get: () => racingBoot?.raceTuner ?? null, configurable: true, enumerable: true })
+  const avatar = createAvatarController({
+    device,
+    march,
+    folk,
+    me,
+    hud: over,
+    canvas,
+    query,
+    sfResidents: !stageWorkbench && Boolean(LOCAL?.street || WORLD?.release),
+    defaultResidentSkins: LOCAL ? LOCAL.residentSkins === true : Boolean(WORLD?.release),
+    afterNearPaint: pipelines.afterNearPaint,
+    resetTaa: () => pipelines.resetTaa(),
+  })
   Object.assign((globalThis as unknown as { engine: object }).engine, {
+    avatar,
     features,
     perf: {
       get tier() { return pacing.tier }, get mode() { return pacing.mode }, set mode(m: 'quality' | 'performance') { pacing.setMode(m) },

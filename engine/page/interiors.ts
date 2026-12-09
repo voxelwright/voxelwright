@@ -11,6 +11,7 @@ import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 import type { OverlayTemporal, View } from './march.ts'
 import { NAMED } from './moves.ts'
 import type { Person } from './people.ts'
+import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
 import type { Piece, Pieces } from './pieces.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from './storefront-signs.ts'
 import {
@@ -2023,10 +2024,16 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         // No name tags indoors (#255): a role is no name, the outfit says it, and a "Driver" tag stood over the pickup sign.
       }
       if (npc.role === 'worker') {
+        const { category, archetype } = currentBp
+        p.sfSpecialist = npc.id === 'worker-cook' ? SF_SPECIALIST_SKINS.chef
+          : category === 'coffee' || category === 'cafe' || category === 'bakery' ? SF_SPECIALIST_SKINS.barista
+          : archetype === 'sf_corner_bodega' || npc.id === 'worker-cashier' || npc.id === 'worker-stock' ? SF_SPECIALIST_SKINS.clerk
+          : SF_SPECIALIST_SKINS.chef
         p.look = {
           wear: ['shirt #f4f4f0', `apron ${npc.apronColor ?? '#1f2937'}`, 'cap #111827'],
         }
       } else if (npc.role === 'delivery_driver') {
+        p.sfSpecialist = SF_SPECIALIST_SKINS.courier
         p.reading = 0.92
         p.look = {
           coat: '#1e293b',
@@ -2038,8 +2045,10 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
           ],
         }
       } else if (npc.role === 'patron_sit') {
+        p.sfResident = true
         p.move = { move: NAMED.sit, t: 5 }
       } else if (npc.role === 'shopper') {
+        p.sfResident = true
         p.reading = hash01(npc.seed, 3) > 0.5 ? 0.75 : 0
       }
       folkBuf.push(p)

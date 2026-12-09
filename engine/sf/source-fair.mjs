@@ -393,8 +393,18 @@ export function thickenBoxes({ posed, normals, specs, midZ }) {
  * distance (#584): `MIN_PROTRUSION_RATIO` fails one under it (source-fair throws). Measured: pious blades 0.19, its
  * housings 0.67, rove 1.13, polygon 0.76, furia 0.68-0.91, adler 1.47; the patrol and steiner mirrors stay inside the
  * lower body's width, so they read null. Null for a side with nothing sticking out.
+ *
+ * Only a real protrusion is judged: one that reaches `MIN_PROTRUSION_REACH` cells (50 mm on a 4.5 m car) or more. Under it
+ * the body above the belt is a shoulder, a door bulge or a roof-rail lip standing a hair over the lower body's side, which
+ * is a thin sheet of height by construction (the patrol's door shoulder: reach 1.05, thickness 0.19, ratio 0.18, #1002),
+ * and no mirror is that small. Real housings measure 3.0 cells and up (pious blades 3.0, still caught). The report keeps
+ * the protrusion's `box` (x and y range, cells) so a failure says where it is.
  */
 export const MIN_PROTRUSION_RATIO = 0.35
+export const MIN_PROTRUSION_REACH = 2
+
+/** The sides of a `sideProtrusions` report that are blades: a real protrusion (reach of `MIN_PROTRUSION_REACH` cells or more) thinner than `MIN_PROTRUSION_RATIO`. */
+export const thinProtrusions = (protrusions) => Object.entries(protrusions).filter(([, p]) => p && p.reach >= MIN_PROTRUSION_REACH && p.ratio < MIN_PROTRUSION_RATIO)
 
 export function sideProtrusions(posed, size, { margin = 1 } = {}) {
   const n = posed.length / 3, H = size[1]
@@ -409,10 +419,12 @@ export function sideProtrusions(posed, size, { margin = 1 } = {}) {
   for (const [name, out] of [['near', (z) => lo - margin - z], ['far', (z) => z - hi - margin]]) {
     const cols = new Map()
     let reach = 0, vertices = 0
+    const box = [Infinity, -Infinity, Infinity, -Infinity]
     for (let i = 0; i < n; i++) {
       const y = posed[i * 3 + 1], d = out(posed[i * 3 + 2])
       if (y <= 0.45 * H || d <= 0) continue
       vertices++
+      const x = posed[i * 3]; box[0] = Math.min(box[0], x); box[1] = Math.max(box[1], x); box[2] = Math.min(box[2], y); box[3] = Math.max(box[3], y)
       reach = Math.max(reach, d + margin)
       const k = `${Math.floor(posed[i * 3])},${Math.floor(posed[i * 3 + 2])}`
       const c = cols.get(k) ?? [Infinity, -Infinity]
@@ -422,7 +434,7 @@ export function sideProtrusions(posed, size, { margin = 1 } = {}) {
     if (!vertices) continue
     const heights = [...cols.values()].map(([a, b]) => b - a).sort((a, b) => a - b)
     const thickness = heights[heights.length >> 1]
-    sides[name] = { reach: +reach.toFixed(2), thickness: +thickness.toFixed(2), ratio: +(thickness / reach).toFixed(3), vertices }
+    sides[name] = { reach: +reach.toFixed(2), thickness: +thickness.toFixed(2), ratio: +(thickness / reach).toFixed(3), vertices, box: box.map((v) => +v.toFixed(1)) }
   }
   return sides
 }
@@ -550,8 +562,8 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   }
   // A blade where a housing should be: what sticks out of each side above the belt must stand thick enough.
   report.protrusions = sideProtrusions(posed, baked.size)
-  const blades = Object.entries(report.protrusions).filter(([, p]) => p && p.ratio < MIN_PROTRUSION_RATIO)
-  if (blades.length) throw new Error(`side protrusion too thin for a mirror housing (${blades.map(([side, p]) => `${side}: ${p.thickness} cells thick over ${p.reach} out, ratio ${p.ratio}`).join('; ')}; under ${MIN_PROTRUSION_RATIO}): thicken it (sourceFix.thicken)`)
+  const blades = thinProtrusions(report.protrusions)
+  if (blades.length) throw new Error(`side protrusion too thin for a mirror housing (${blades.map(([side, p]) => `${side}: ${p.thickness} cells thick over ${p.reach} out, ratio ${p.ratio}, x ${p.box[0]}..${p.box[1]} y ${p.box[2]}..${p.box[3]}`).join('; ')}; under ${MIN_PROTRUSION_RATIO}): thicken it (sourceFix.thicken)`)
   let faired = normals
   if (fair) {
     const t1 = performance.now()

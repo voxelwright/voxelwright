@@ -624,7 +624,7 @@ writeFileSync(join(import.meta.dirname, '..', 'page', 'core.wasm'), 'FRESH_CORE_
     const { status, body } = serve(rel)
     if (status !== 200) { refused.push(`${rel} (HTTP ${status})`); continue }
     const code = body.replace(/\/\*[\s\S]*?\*\/|(^|[^:\\])\/\/.*$/gm, '$1')
-    for (const m of code.matchAll(/\b(?:import|export)\s*(?:[^'"();]*?\bfrom\s*)?['"]([^'"]+)['"]|\bimport\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+    for (const m of code.matchAll(/(?:^|[;\n])\s*(?:import|export)\s+(?:[^'"();\n]*?\bfrom\s*)?['"]([^'"]+)['"]|\bimport\(\s*['"]([^'"]+)['"]\s*\)/g)) {
       const spec = m[1] ?? m[2]
       if (!spec.startsWith('.')) { refused.push(`${rel} imports ${spec}, which the page cannot resolve`); continue }
       const target = posix.normalize(posix.join(posix.dirname(rel), spec))

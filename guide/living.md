@@ -133,6 +133,16 @@ With no helper running, a thought fails within a second, so a rule can do someth
 
 ### San Francisco street residents
 
+San Francisco releases with the complete 15-model resident roster use animated residents.
+Use `?residentSkins=1` to preview a partial roster. A resident's seed chooses
+their model and keeps that choice when a shared-world rule takes them as an
+actor. Patrol officers, helmeted pursuit officers, DoorSmash couriers, baristas,
+chefs, and clerks use their own outfits when those character packs are present.
+Residents with a seated clip use it on benches and at tables, and couriers can
+check their phones in their new outfits. Nearby models load on demand. The
+crowd uses voxel figures at a distance and for poses such as the umbrella or
+ragdoll.
+
 San Francisco's pedestrians are evaluated from the same shared module (`engine/sf-walks.mjs`) on both the world process (`engine/world.mjs`) and every browser page (`engine/page/street.ts`), using the square walk graphs (`life/*.json`) and signal timing (`cycleAt`, `phaseOf`).
 
 - **District-clocked daily routines.** Each resident gets a deterministic archetype (`commuter`, `shopkeeper`, `tourist`, `runner`, `night_owl`, `resident`) from their seed and street busyness, and follows origin-to-destination walks across five schedule phases (`morning_commute`, `work_day`, `evening_commute`, `nightlife`, `late_quiet`). When `rain > 0.3`, pedestrians hurry toward busy commercial storefronts (`seeking_shelter` / `sheltering`) and raise umbrellas; Ring 1 and Ring 2 pedestrians near a solid overhead voxel overhang duck beneath the awning, fold their umbrellas, and wait dryly until the rain eases.

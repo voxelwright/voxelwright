@@ -6,6 +6,7 @@
 // guest's), and what is typed on the ask bar (hud.ts) is said. Names and words are text that whoever is
 // there typed: they are drawn as letters and listed, and nothing here acts on them.
 import type { Hud } from './hud.ts'
+import { WORLD } from './bay.ts'
 import type { Link, Someone } from './link.ts'
 import type { Doing, People, Person } from './people.ts'
 import { runningAt, strideAt } from './people.ts'
@@ -98,7 +99,7 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
       const clock = far.clock(), doing: Doing | undefined = o.doing ? { move: o.doing.move, t: clock - o.doing.since, aim: o.doing.aim } : undefined
       // Asked to think (#264), it shows that it has heard and is about to speak: dots that come and go, until its words do.
       const pause = o.who.thinking ? '.'.repeat(1 + (Math.floor(now / 350) % 3)) : ''
-      shown.push({ at: o.shown, yaw: o.yaw, frame: o.who.frame, seed: o.who.was ?? seedOf(o.who.name || o.who.by), stride: o.stride, walking: o.walking, down: o.down, flinch: o.flinch, glance: o.glance, struck: o.who.struck ? { t: clock - o.who.struck.t / 1000, way: o.who.struck.way } : undefined, time: seconds, name: o.who.name, says: o.who.thinking ? pause : now < o.until ? o.says : '', look: o.who.look, running: runningAt(o.pace), pace: o.pace, move: doing, was: o.before && doing ? { move: o.before.move, t: clock - o.before.since, aim: o.before.aim } : undefined, inCar: doing?.move === NAMED.drive })
+      shown.push({ at: o.shown, yaw: o.yaw, frame: o.who.frame, seed: o.who.was ?? seedOf(o.who.name || o.who.by), sfResident: Boolean(WORLD?.release && o.who.was !== undefined), stride: o.stride, walking: o.walking, down: o.down, flinch: o.flinch, glance: o.glance, struck: o.who.struck ? { t: clock - o.who.struck.t / 1000, way: o.who.struck.way } : undefined, time: seconds, name: o.who.name, says: o.who.thinking ? pause : now < o.until ? o.says : '', look: o.who.look, running: runningAt(o.pace), pace: o.pace, move: doing, moveName: o.who.move?.name, was: o.before && doing ? { move: o.before.move, t: clock - o.before.since, aim: o.before.aim } : undefined, inCar: doing?.move === NAMED.drive })
     }
     return shown
   })

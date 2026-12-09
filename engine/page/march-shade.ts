@@ -119,6 +119,8 @@ struct ShadeExtra {
   patRipple: vec4f,
   // Hover highlight target from wand.ts hoverUniform(hit) (all zeros = disabled).
   hover: vec4u,
+  // x: visibleSkyExposure, y: reflectedSkyExposure, z: skyShExposure, w: aerialExposure (#1042).
+  skyExposures: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -891,7 +893,7 @@ fn skyBasePhys(rd: vec3f) -> vec3f {
   let lutBlend = shadeExtra.atmoInfo.x;
   if (lutBlend <= 0.001) { return analytic; }
   let physSun = shadeExtra.skySunDir.xyz;
-  let expo = shadeExtra.skySunDir.w;
+  let expo = shadeExtra.skyExposures.x;
   var phys = sampleSkyView(rd, physSun) * expo;
   if (rd.y < 0.0) {
     let horiz = sampleSkyView(normalize(vec3f(rd.x, 0.015, rd.z)), physSun) * expo;
@@ -1599,7 +1601,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     effSpecAo = mix(1.0, specAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
   }
   if (shadeExtra.atmoInfo.x > 0.001 && g.day > 0.02) {
-    let shRaw = evalSkyIrradianceSH(n) * (shadeExtra.skySunDir.w * 0.31830989);
+    let shRaw = evalSkyIrradianceSH(n) * (shadeExtra.skyExposures.z * 0.31830989);
     let shLum = max(dot(shRaw, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
     let aboveSh = 0.5 + 0.5 * n.y;
     let fillRef = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, aboveSh);
@@ -2409,7 +2411,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
       if (apBlend > 0.001) {
         let ap = sampleAerialPerspective(jitUV, first * 0.0001);
-        var apScatter = ap.rgb * shadeExtra.skySunDir.w * shadeExtra.skyOvercast.w;
+        var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
         // Soft-compress extreme low-sun forward Mie glare in front of skyline silhouettes while preserving warm golden depth (#810, #835).
         apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
         let phys = col * clamp(ap.a, 0.0, 1.0) + apScatter;

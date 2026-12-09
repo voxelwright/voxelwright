@@ -104,8 +104,47 @@ same file loaded again.
 - `photogate.py` loaded a GLB reader from another scratch folder with `exec`. That reader is now the `glbslice.py`
   module.
 
+## Traps (lamp mask, #961)
+
+- The key views are edited copies of the car's source views: they carry wheels, the glassless body does not. `register_view` on a key
+  view put the side views 50 mm out (the wheels pull the silhouette fit); against the wheelless mesh views it is 7 to 8 mm.
+  `lampmask.py` therefore registers the mesh view to the body and the key view to the mesh view (`cutlamps.to_frame`, the same
+  call `glassmask.py` uses; both import it from `cutlamps.py`). Do not write a second registration.
+- A vote that leaves a view out is a vote for the other views (#1002): `lampmask.py` casts rays only for texels within 12 px of a key colour in
+  that view, so a texel the rear view sees square and calls paint got no rear vote, and a side view's sliver of weight (cos 0.2) painted the
+  patrol's deck with tail lamp. `vote_texels` gives each texel that wins a class the vote (value 0) of any view that sees it more squarely than
+  every view that marked it. Do not count the more oblique views: the Furia's front key marks its head lamps and its side key leaves them
+  paint at 45 degrees.
+- The key views are a different size from the mesh views (the Rove's key views 1000 px, its mesh views 836 px): resize the key view to
+  the mesh view's size before `fit_frame`, whose scale grid stops at 0.85 to 1.15.
+- `car.glb` has one writer, `paintcheck`. `lampmask` writes `car-masked.glb` and `paintcheck` copies that when `--key-views` is given, so
+  no two nodes write the same file and the later nodes' inputs stay fresh.
+- A mask is a glTF image the standard slots do not use. It is attached as `extras.maskTexture` on the outside material (and named
+  `outside_mask`), which Blender and the other glTF readers ignore.
+- Alpha is stored as is (255 where reflector); `husk-pack.mjs` inverts it for the pack.
+
+## Traps (uncut route, #1002)
+
+The default route when `--glass` is not given: one sealed mesh with glass and no wheels, the mask map for glass and lamps, the game's wheels from the arches. `engine/sf/assemble/README.md` lists its 16 nodes and five gate rows (glass IoU, lamps, wheel fit, paint reflection, crease).
+
+- The wheel stage reads the arches (`wells.py`: circle fit and the lip edge over the hub) and nothing else; the gate measures the arch edge off the mesh again with its own rays (`meshside.py`). A gate that read the circle would only repeat the stage.
+- A circle fit is not the arch on a squared-off flare. The Rove SUV's front circle top stood 22 mm over its flat lip, and its rear trace ran on into the valance corner (a dip at 176 mm, over sill + 40), so the fit came out R 469 and 69 mm low. `wells.arch_run` cuts the trace to one hump; `wheels_arch.py` places the tyre top under the measured lip, not the circle, and does not pin the hub to the circle centre's height.
+- uncut1 (a hand run) borrowed another car's per-axle ratios for the wheels (hub 39 and 45 mm under the arch centre, tyre top 87 to 90 mm under the arch, tyre bottoms 25 mm apart front to rear). The accepted two-mesh cars were measured the same way on their photographs: 82 to 102 mm under the arch. They would fail this wheel gate too. The uncut rule is one constant for every car, the tyre top `ARCH_GAP = 0.07` of the arch radius under the lip edge, with the four tyre bottoms in one plane.
+- The body's views carry no wheels (it was generated without them). Do not look for wheels in them.
+- `--views` on this route is the views the body was made from, which the key views register to (it becomes `--key-mesh-views`). Registering a key view to its own silhouette puts the side views 50 mm out, because the key views carry wheels and the body does not (see the lamp-mask traps).
+- `reduce_fast.py --outside-only` skips the cabin part, so the sealed body is reduced once; uncut1 reduced it twice (labels all 2) and took 64 s against 45 s here at load 23, about 27 s at idle. `pack.py --outside-only` and `manifest.py ... uncut` are the same programs as the other route with a flag.
+- The gate leaves out zebra's glass rows: the game shades glass from the mask, and on a sealed body zebra's dark-pixel glass guess takes in dark paint and trim. The paint row failed both uncut cars while the paint carried the baked 8-bit delta (Rove 28.9 / 18.6 mm, car2nb 14.7 / 18.5, limit 15) though the raw draw passes (5.6 / 13.0): a whole code is 0.45 deg and a flat door turns 0.01 to 0.05 deg/mm, so one step moves a reflection line 10 to 45 mm. The uncut route now leaves paint texels neutral (`smoothshade.py --nosrc flat`) and fits the low mesh's vertex normals by least squares (`reduce_fast.py --outside-only`, `NMODE=ls`): Rove 11.8 / 14.0, car2nb 13.0 / 14.8. The cost is the crease row (the map carries the character lines' sharpness): Rove 0.84, car2nb 0.73 against 0.8. `selftest.py` holds the mechanism on a synthetic panel (a stepped 8-bit map fails the paint row, flat paint passes it). Do not tune a threshold to buy crease back without checking both cars' reflection rows: keeping the delta where the high normal turns fast recovered 2 to 7 points and cost 3 to 5 mm of front34.
+- Edge and IoU numbers in `<out>/gates/maskgate.json` compare the mask with the key views, which are edited reference pictures, not photographs; the pixel size (about 5 mm) bounds the edge numbers from below.
+- The tail-lamp row of the lamp gate fails on a car whose key sheet marks too little tail lamp (car2nb: 736 px). That is the gate working; fix the key sheet, never the floor.
+
 ## Refresh when
 
 - open3d, SciPy or NumPy changes a major or minor version. Rerun the assembler on the first car and compare
   `<out>/gate.json`, `<out>/gates/*.json` and `<out>/wheelgate.json`. Ray casts and decimation can move by a face.
 - Blender leaves the 4.2 LTS line. The glTF exporter and Cycles bake settings in `reduce.py` and `pack.py` are 4.2's.
+
+## Traps met bringing the Furia and the patrol through the uncut route (#1002)
+
+- `wells.py` traced the arch lip as the lowest pixel within 50 mm of the side's 95th-percentile outboard position. A wide-fendered car (the Toro Furia: flares 130 mm wider than its skirt) has no such pixel under its arch tops, so the trace was flat and `np.nanmax` of an empty run raised. Now a second reading (the largest depth-step-free piece of the side view) runs where the first finds no 450 mm arch, and no arch at all is a plain `wells: no wheel arch found` exit. `selftest.py` builds a wide-fendered body from boxes and a box with no arch.
+- `source-fair.mjs`'s mirror check cuts the body at 45% of its height and measures what stands outside the lower side. On the patrol the cut slices the door shoulder: 52 vertices, 3 cells long, 0.3 cell tall, 1.04 cells out, ratio 0.18, called a snapped-off mirror. Under `MIN_PROTRUSION_REACH` (2 cells) it is not judged; pious's real blades (3.0 cells) are still caught. The error now says where (x, y range in cells). No `sourceFix.thicken` was needed.
+- The tail-lamp shape row reads the plain reference rear view, the one picture no stage reads; `--ref-views`.

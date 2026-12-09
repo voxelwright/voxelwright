@@ -27,6 +27,7 @@ thread_local! {
     static CAME: Cell<Option<([i32; 2], [i32; 2], i32)>> = const { Cell::new(None) };
     static HEROES: RefCell<Vec<Hero>> = const { RefCell::new(Vec::new()) };
     static LANDMARKS: Cell<bool> = const { Cell::new(true) };
+    static STYLE_C: Cell<bool> = const { Cell::new(false) };
     static MARKS: RefCell<Marks> = RefCell::new(Marks::default());
     static KERBS: RefCell<Kerbs> = RefCell::new(Kerbs::default());
     static BRIDGES: RefCell<Bridges> = RefCell::new(Bridges::default());
@@ -703,6 +704,18 @@ pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
 pub fn landmarks(on: bool) {
     LANDMARKS.set(on);
     bump_gen();
+}
+
+/// Whether Style C rules are active in this core instance (reload-time flag, #1042): default off.
+pub fn style(on: bool) {
+    STYLE_C.set(on);
+    bump_gen();
+}
+
+/// Whether Style C is active in this core instance (#1042).
+#[inline]
+pub fn is_style_c() -> bool {
+    STYLE_C.get()
 }
 
 /// Whether the world is the Bay's: a pack has been loaded.

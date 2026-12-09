@@ -1,6 +1,7 @@
 # The fast `reduce` node (#1002): split the faired source by labels.npy and reduce each part to the game's budgets, in one process
 # plus two short Node calls (meshoptimizer, MikkTSpace). Writes what reduce.py (Blender) writes, so every later node is unchanged.
 #   python -I -B reduce_fast.py <faired.glb> <labels.npy> <out dir>      (CAR_MM set; OUT_TRIS 60000, CAB_TRIS 8000; VW_NODE = node)
+#   python -I -B reduce_fast.py --outside-only <faired.glb> <out dir>    the uncut route (#1002): the whole sealed body is the outside, no labels, no cabin
 # outside = labels 0|2 -> 60K tris, 2K colour + 2K normal; cabin = labels 1|2 -> 8K tris, 1K colour. Route, as measured in the spike:
 #   weld by position -> meshoptimizer simplifyWithUpdate (outside to 5x the budget, cabin to its budget) -> outside: open3d quadric to 60K,
 #   then a least-squares fit to the high surface with borders locked -> xatlas -> ray-cast colour and normal transfer, normals in MikkTSpace.
@@ -12,11 +13,14 @@ import open3d as o3d
 import xatlas
 from PIL import Image
 from scipy import ndimage, sparse
-from scipy.sparse.linalg import spsolve
+from scipy.sparse.linalg import spsolve, splu
 import glbio
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-src, labp, out = sys.argv[1:4]
+OUTSIDE_ONLY = '--outside-only' in sys.argv
+_args = [a for a in sys.argv[1:] if a != '--outside-only']
+src, out = (_args[0], _args[1]) if OUTSIDE_ONLY else (_args[0], _args[2])
+labp = None if OUTSIDE_ONLY else _args[1]
 T = {}; t0 = time.time(); last = [t0]
 def mark(k):
     now = time.time(); T[k] = round(now - last[0], 2); last[0] = now; print('PHASE', k, T[k], 'total', round(now - t0, 1), flush=True)
@@ -26,6 +30,7 @@ CAGE, RAY = float(os.environ.get('CAGE', '0.003')), float(os.environ.get('RAY', 
 AGREE = 0.5                            # a ray hit counts when the high normal is within 60 degrees of the low normal
 NSMOOTH, FEAT = 8, 0.8                 # vertex-normal diffusion rounds, and only over neighbours within acos(0.8) = 37 degrees
 FIT_ITERS, FIT_LAM, FIT_MU, FIT_SAMPLES, FIT_CUT_MM = 3, 1e-3, 1e-3, 1_500_000, 4.0
+LS_LAM, NMODE = 1e-3, os.environ.get('NMODE', 'ls' if OUTSIDE_ONLY else 'avg')   # the uncut route (#1002) fits its vertex normals; the two-mesh route keeps the barycentric mean
 O = o3d.core.Tensor
 tmp = f'{out}/reduce-tmp'; shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
 NODE = os.environ.get('VW_NODE') or shutil.which('node') or 'node'
@@ -39,13 +44,15 @@ def node(script, *args):
 # ---- load, split, weld ---------------------------------------------------------------------------------------------------
 m = glbio.read(src, want_image=True, want_normal=True)
 pos, nrm, uv, idx, col, nmp = m['pos'], m['nrm'], m['uv'], m['idx'], m['img'], m['nimg']
-lab = np.load(labp); assert len(idx) == len(lab), f'face count {len(idx)} != labels {len(lab)}'
+lab = np.zeros(len(idx), np.uint8) if OUTSIDE_ONLY else np.load(labp)
+assert len(idx) == len(lab), f'face count {len(idx)} != labels {len(lab)}'
 MM = float(os.environ['CAR_MM']) / float(np.ptp(pos, axis=0).max())   # mm per source unit, as reduce.py: the longest side is the car's length
 mark('load')
 _, first, wid = np.unique(np.round(pos / 1e-6).astype(np.int64), axis=0, return_index=True, return_inverse=True); wid = wid.ravel()   # remove_doubles at 1e-6
 mark('weld')
 parts = {}
 for name, keep, budget, res, want_nrm in (('outside', (0, 2), OUT_TRIS, 2048, True), ('cabin', (1, 2), CAB_TRIS, 1024, False)):
+    if OUTSIDE_ONLY and name == 'cabin': continue            # the uncut route has no cabin part
     I = idx[np.isin(lab, keep)]
     used, inv = np.unique(I.ravel(), return_inverse=True)            # the high part, source vertices (uv and normals kept for the transfer)
     hi = dict(pos=pos[used].astype(np.float32), nrm=nrm[used].astype(np.float32), uv=uv[used].astype(np.float32), idx=inv.reshape(-1, 3).astype(np.int64))
@@ -150,6 +157,13 @@ def vertex_normals(hs, hi, lp, li, sampled):
         wgt = (bw[None, :, k].repeat(len(li), 0).reshape(-1) * ok)[:, None] * hnq
         for j in range(3): acc[:, j] += np.bincount(np.repeat(li[:, k], L), wgt[:, j], len(lp))
     wid = weld_ids(p64); nw = wid.max() + 1; accw = np.stack([np.bincount(wid, acc[:, j], nw) for j in range(3)], 1); ln = unit(accw)[wid]
+    if NMODE == 'ls':   # the vertex normals whose interpolation over each face best matches the high normals at the lattice points (least squares, welded vertices)
+        nf = len(li); rows = np.repeat(np.arange(nf * L), 3); cols = np.stack([wid[li[:, k]] for k in range(3)], 1)            # [nf, 3]
+        cols = np.repeat(cols, L, axis=0).reshape(-1); vals = np.stack([np.tile(bw[:, k], nf) for k in range(3)], 1).reshape(-1)
+        vals = vals * np.repeat(ok.astype(np.float64), 3)
+        A = sparse.csr_matrix((vals, (rows, cols)), shape=(nf * L, nw)); M = (A.T @ A).tocsc(); M = M + LS_LAM * sparse.identity(nw) * M.diagonal().mean()
+        solve = splu(M.tocsc()); rhs = A.T @ hnq; X = np.stack([solve.solve(rhs[:, j]) for j in range(3)], 1); X = unit(np.where(np.linalg.norm(X, axis=1, keepdims=True) > 1e-9, X, accw))
+        ln = X[wid]
     ed = wid[np.concatenate([li[:, [0, 1]], li[:, [1, 2]], li[:, [2, 0]]])]; ed = np.concatenate([ed, ed[:, ::-1]]); ed = np.unique(ed[ed[:, 0] != ed[:, 1]], axis=0)
     a = np.zeros((nw, 3)); a[wid] = ln
     for _ in range(NSMOOTH):
@@ -242,7 +256,7 @@ def write_glb(name, lp, ln, luv, li, imgs):
 
 rep = {'route': 'fast', 'mm_per_unit': MM, 'parts': {}}
 parts['outside']['col'], parts['outside']['nmp'] = col, nmp
-parts['cabin']['col'], parts['cabin']['nmp'] = col, None
+if 'cabin' in parts: parts['cabin']['col'], parts['cabin']['nmp'] = col, None
 for k, p in parts.items():
     r = transfer(k, p)
     rep['parts'][k] = {'high_faces': p['high_faces'], 'tris': len(p['li']), 'texture_px': p['res'], 'normal_map': p['want_nrm'], 'charts': p['charts'], **r}

@@ -8,12 +8,16 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { HUSK_UNIT, huskCarParam, huskModelMatrix, transformPoint } from '../page/husk-car.ts'
+import * as huskCar from '../page/husk-car.ts'
+import * as huskPack from '../sf/husk-pack.mjs'
 import { GLASS_WGSL, HUSK_WORLD_WGSL } from '../page/husk-view.ts'
-import { LIT_NO_WORLD_WGSL, LIT_WGSL, LIT_WORDS } from '../page/oracle-glb.ts'
-import { decodeHuskPack, huskWheels } from '../sf/husk-pack.mjs'
+import { LIT_INSTANCED_SHADER_WGSL, LIT_NO_WORLD_WGSL, LIT_WGSL, LIT_WORDS } from '../page/oracle-glb.ts'
 import { manifestFloorMm, manifestWheelCells, readWheelManifest } from '../sf/wheel-manifest.mjs'
 
+const { HUSK_UNIT, huskCarParam, huskModelMatrix, transformPoint } = huskCar
+const { decodeHuskPack, huskWheels } = huskPack
+/** The budgets a level may hold, triangles (the spec, written here and not read from the builder). */
+const LEVEL_BUDGETS = [{ body: 60000, cabin: 8000, glass: 8000 }, { body: 15000, cabin: 2000, glass: 2000 }, { body: 4000, cabin: 0, glass: 400 }, { body: 1200, cabin: 0, glass: 120 }, { body: 300, cabin: 0, glass: 0 }]
 const ok = (name) => console.log(`  ok   ${name}`)
 const here = new URL('..', import.meta.url).pathname
 /** Body cells (10 cm): a centimetre off is the most a wheel may sit from its arch. */
@@ -90,13 +94,13 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
 {
   const read = (p) => readFileSync(join(here, p), 'utf8')
   const view = read('page/husk-view.ts'), pass = read('page/husk-street.ts'), overlays = read('page/main/frame-overlays.ts'), boot = read('page/main/stage-boot.ts')
-  const shader = LIT_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL
+  const shader = LIT_INSTANCED_SHADER_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL
   // The shader's group 1 and the layout's entries agree, binding for binding.
   const bound = [...shader.matchAll(/@group\(1\) @binding\((\d)\) var(<uniform>)? (\w+): ([\w<>]+);/g)].map((m) => [Number(m[1]), m[3], m[4]])
   assert.deepEqual(bound, [[0, 'g', 'Globals'], [1, 'sunMap', 'texture_2d_array<f32>'], [2, 'localLights', 'LocalLights']], 'group 1 binds the march globals, the sun maps and the local lights')
   assert.match(view, /bindGroupLayouts: \[bindLayout, worldLayout\]/, 'the mesh pipelines carry group 1')
   assert.match(view, /label: 'husk-world-bgl',\n\s+entries: \[\n\s+\{ binding: 0, [^\n]*buffer: \{ type: 'uniform' \} \},\n\s+\{ binding: 1, [^\n]*sampleType: 'unfilterable-float', viewDimension: '2d-array' \} \},\n\s+\{ binding: 2, [^\n]*buffer: \{ type: 'uniform' \} \},/, 'the layout matches what the shader declares')
-  assert.match(view, /code: LIT_WGSL \+ HUSK_WORLD_WGSL \+ GLASS_WGSL/, 'the mesh module is built with the world hooks')
+  assert.match(view, /code: LIT_INSTANCED_SHADER_WGSL \+ HUSK_WORLD_WGSL \+ GLASS_WGSL/, 'the mesh module is built with the world hooks')
   // The engine's own rules, not a copy: sunlit (march.ts) and evalLocalLights (lights.ts), each defined once.
   assert.equal([...shader.matchAll(/\bfn sunlit\(/g)].length, 1)
   assert.equal([...shader.matchAll(/\bfn evalLocalLights\(/g)].length, 1)
@@ -119,7 +123,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   assert.match(lightsMain, /const ancX = Math\.floor\(v\.eye\[0\] \/ SIDE\) \* SIDE/, 'the light buffer is anchored as the march is')
   // The paint and the glass both use the hooks: the sun's direct light through the shadow, the local lights added.
   assert.match(LIT_WGSL, /let sunSeen = litSunSeen\(in\.world,[^\n]*\n[\s\S]*let sunIrrad = solar \* studio \* sunSeen;/, 'paint: the direct sun is shadowed per pixel')
-  assert.match(LIT_WGSL, /let localLit = litLocal\([^\n]*\n\s+return diffuse \+ coatTerm \+ env \+ localLit \+ litLampGlow\(mask\) \* exposure;/, 'paint: local lights are added')
+  assert.match(LIT_WGSL, /let localLit = litLocal\([^\n]*\n\s+return diffuse \+ coatTerm \+ env \+ localLit \+ litLampGlow\(mask, in\.lamps\) \* exposure;/, 'paint: local lights are added')
   assert.match(GLASS_WGSL, /let nl = max\(dot\(n, l\), 0\.0\) \* litSunSeen\(in\.world, n\);/, 'glass: the sun is shadowed per pixel')
   assert.match(GLASS_WGSL, /litLocal\(in\.world, n, -v, tint\.rgb/, 'glass: local lights reach it')
   // The source view (no world) has the hooks as stubs; every LitU writer sizes its uniform by LIT_WORDS.
@@ -130,7 +134,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     assert.doesNotMatch(src, /new Float32Array\(9\d\)|size: 9\d \* 4|words\[9[2-5]\]/, `${name} sizes its uniform by LIT_WORDS and writes inside it`)
   }
   // The street pass binds group 1 for every draw, from the march's own buffers; no whole-car dimming is left.
-  assert.match(pass, /function draw\([^)]*\) \{\n\s+if \(!loaded \|\| !active\) return\n\s+pass\.setBindGroup\(1, active\.world\)/)
+  assert.match(pass, /function draw\([^)]*\) \{\n\s+if \(!loaded \|\| !active \|\| !drawInput\) return\n\s+pass\.setBindGroup\(1, active\.world\)/)
   assert.doesNotMatch(pass, /words\[75\]|huskSunlit|litAim/, 'no whole-car sun dimming')
   assert.match(overlays, /h\.world = \{ globals: march\.globals, sunMap: march\.sun\.all, localLights: march\.localLights\.buffer \}/)
   assert.match(boot, /createHuskView\(device, \(\) => \(\{ globals: march\.globals, sunMap: march\.sun\.all, localLights: march\.localLights\.buffer \}\)/)
@@ -156,6 +160,89 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   assert.match(GLASS_WGSL, /let amb = litAmbient\(n, v, nl, l, u\.ambient\.rgb\)/, 'glass: the ambient comes through the hook')
   assert.match(LIT_NO_WORLD_WGSL, /fn litAmbient\([^)]*\) -> vec3f \{ return fallback; \}/, 'source view: the flat ambient as before')
   ok('the wheels read the sun maps through the engine\'s own sunlit; the mesh car\'s ambient is march.ts ambientLight')
+}
+
+// ── Levels of detail (#961): every car of the model gets a level, none is dropped ──
+// Main kept the four nearest cars of the model as the mesh and left the rest voxels (62 of 66 on the street). Now the street
+// pass plans a level for every car by its height on screen. No GPU: planHuskLevels is the pass's own planner.
+{
+  // The pass has no cap of its own and plans through the same function; the frame hands it the view and viewport.
+  const pass = readFileSync(join(here, 'page/husk-street.ts'), 'utf8'), loop = readFileSync(join(here, 'page/main/frame-loop.ts'), 'utf8')
+  assert.doesNotMatch(pass, /HUSK_MAX\b|huskMaxParam|\bcap\b/, 'no cap on the cars of the model')
+  assert.match(pass, /planHuskLevels\(carList, cam, width, height, loaded\.header\.lengthMm \/ 100, levelOf, planned\)/, 'collect plans every car')
+  assert.match(pass, /for \(const piece of p\.car\.hide\) \{ piece\.meshDrawn = true/, 'every planned car hides its voxel look')
+  assert.match(loop, /husk\.collect\(streetLife\.huskCars\(husk\.name, huskCarsScratch\), v, to\.size\[0\], to\.size\[1\]\)/, 'the frame hands collect the view and the target size')
+  assert.match(pass, /byLevel: \[\.\.\.byLevel\]/, 'stats reports the cars per level')
+  // Instancing and the sliced upload (#961, part 2).
+  const view = readFileSync(join(here, 'page/husk-view.ts'), 'utf8')
+  assert.match(pass, /pass\.drawIndexed\(d\.indexCount, n, d\.firstIndex, 0, firstOf\[L\.level\]\)/, 'one draw per level and texture set, with the level\'s cars as its instances')
+  assert.doesNotMatch(pass, /for \(let i = 0; i < count; i\+\+\)|slotAt/, 'no draw per car')
+  assert.match(pass, /for \(let l = level; l < HUSK_LEVEL_COUNT; l\+\+\) if \(slice\?\.ready\(l\)\) return l/, 'a car takes the best level that is on the GPU, at or below the one asked for')
+  assert.match(LIT_INSTANCED_SHADER_WGSL, /@group\(0\) @binding\(7\) var<storage, read> cars: array<CarRec>;/, 'the mesh shader reads each car from a storage buffer')
+  assert.match(LIT_INSTANCED_SHADER_WGSL, /@vertex fn vs_nm\(\n\s+@builtin\(instance_index\) inst: u32,/, 'vs_nm takes its car by instance_index')
+  assert.match(LIT_INSTANCED_SHADER_WGSL, /@location\(9\) @interpolate\(flat\) lamps: vec2f/, 'the car\'s lamps reach the fragment stage flat')
+  assert.doesNotMatch(LIT_WGSL, /var<storage/, 'the source view still draws one car from its uniform')
+  assert.match(view, /HUSK_UPLOAD_CHUNK = 1 << 20/, 'a geometry chunk is at most 1 MB')
+  assert.match(view, /HUSK_COPY_PIXELS = 1 << 20/, 'a texture copy is at most 4 MB of texels: a 2K mip is four bands (10 ms in one copy on an integrated GPU)')
+  assert.match(view, /const order = \[\.\.\.uploads\]\.sort\(\(a, b\) => b\.level - a\.level\)/, 'the coarsest level uploads first')
+
+  assert.equal(typeof huskCar.planHuskLevels, 'function', 'the street plans a level for every car of the model')
+  const { HUSK_LEVEL_COUNT, HUSK_MAX_L0, huskLevelFor, huskScreenPx, planHuskLevels } = huskCar
+  const cam = { eye: [0, 0, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: Math.tan((50 * Math.PI) / 360) }
+  const W = 1920, H = 1080, LENGTH = 44   // a 4.4 m car, in cells
+  const pose = (key, dist, deg) => ({ key, pos: [Math.cos(deg * Math.PI / 180) * dist, 0, Math.sin(deg * Math.PI / 180) * dist], rot: [0, 0, 0, 1], off: [0, 0, 0], size: [44, 14, 20], hide: [] })
+  // 66 cars, 5 m to 400 m (50 to 4000 cells) spread geometrically, most ahead, every fifth behind the camera.
+  const cars = Array.from({ length: 66 }, (_, i) => pose(i, 50 * 80 ** (i / 65), i % 5 === 4 ? 170 : ((i * 37) % 70) - 35))
+  const out = [], last = new Map()
+  planHuskLevels(cars, cam, W, H, LENGTH, last, out)
+  assert.equal(out.length, 66, 'every car is planned, none dropped')
+  assert.ok(out.every((p) => Number.isInteger(p.level) && p.level >= 0 && p.level < HUSK_LEVEL_COUNT), 'every car has a level 0..4')
+  const inView = out.filter((p) => p.visible)
+  assert.ok(inView.length >= 40 && inView.length < 66, `most cars are in the frustum, those behind are not (${inView.length})`)
+  assert.ok(out.filter((p) => p.level === 0).length <= HUSK_MAX_L0, 'at most two cars at level 0')
+  assert.deepEqual([...new Set(out.map((p) => p.level))].sort(), [0, 1, 2, 3, 4], 'every level is used between 5 and 400 m')
+  assert.equal(out.find((p) => p.car.key === 65).level, 4, 'a car at 400 m is the smallest level, not no mesh')
+  // Level follows height on screen: farther never has more detail than nearer (ahead, same heading rule aside).
+  const byDist = [...inView].sort((a, b) => a.d2 - b.d2)
+  for (let i = 1; i < byDist.length; i++) assert.ok(byDist[i].level >= byDist[i - 1].level, `level never rises with distance (${byDist[i - 1].level} then ${byDist[i].level})`)
+  // The frame's triangles at each level's budget (the pack's own counts when VW_HUSK_PACK names one): 1.0M desktop.
+  const real = process.env.VW_HUSK_PACK ? decodeHuskPack(readFileSync(process.env.VW_HUSK_PACK)) : null
+  const tris = LEVEL_BUDGETS.map((b, i) => real ? real.levels[i].triangles : b.body + b.cabin + b.glass)
+  const frame = inView.reduce((a, p) => a + tris[p.level], 0)
+  assert.ok(frame <= 1_000_000, `all cars in view draw ${frame} triangles, over 1.0M`)
+  if (real) for (const [i, b] of LEVEL_BUDGETS.entries()) assert.ok(real.levels[i].triangles <= (b.body + b.cabin + b.glass) * 1.05, `real pack L${i} within its budget`)
+  // Main's rule fails this: the nearest four only.
+  const meshed = out.length
+  assert.equal(meshed, cars.length, `${meshed} of ${cars.length} cars get a mesh level`)
+
+  // Hysteresis: a car pacing across a threshold by 4 % each frame changes level at most once; without it, every frame.
+  const flip = (thresholdPx) => {
+    const d0 = LENGTH * H / (2 * cam.tanHalf) / thresholdPx
+    const mem = new Map(), o = []
+    let changes = 0, prev = -1
+    for (let f = 0; f < 120; f++) {
+      planHuskLevels([pose(1, d0 * (f % 2 ? 1.04 : 0.96), 0)], cam, W, H, LENGTH, mem, o, 8)
+      if (prev >= 0 && o[0].level !== prev) changes++
+      prev = o[0].level
+    }
+    return changes
+  }
+  for (const px of [150, 50, 15]) assert.ok(flip(px) <= 1, `a car at ${px} px does not flicker (${flip(px)} changes)`)
+  assert.equal(huskLevelFor(150 * 1.04), 1, 'just over the threshold, no history: level 1')
+  assert.equal(huskLevelFor(150 * 1.04, 2), 2, 'just over it, drawn at level 2 before: stays')
+  assert.equal(huskLevelFor(150 * 1.2, 2), 1, 'well over it: level 1')
+  // The cap: five cars within 10 m are two at level 0 and the same two next frame.
+  const close = Array.from({ length: 5 }, (_, i) => pose(i, 60 + i * 4, i * 3))
+  const mem = new Map(), o1 = [], o2 = []
+  planHuskLevels(close, cam, W, H, LENGTH, mem, o1)
+  const l0 = o1.filter((p) => p.level === 0).map((p) => p.car.key)
+  planHuskLevels(close, cam, W, H, LENGTH, mem, o2)
+  assert.equal(l0.length, 2, 'two cars at level 0 of five near ones')
+  assert.deepEqual(o2.filter((p) => p.level === 0).map((p) => p.car.key), l0, 'the same two next frame')
+  assert.ok(o2.filter((p) => p.level !== 0).every((p) => p.level === 1), 'the rest take level 1')
+  assert.ok(huskScreenPx(LENGTH, 100, H, cam.tanHalf) > 450 && huskScreenPx(LENGTH, 100, H, cam.tanHalf) < 560, 'a 4.4 m car at 10 m is about 500 px tall at 1080p with a 50 degree view')
+
+  ok(`levels: 66 cars at 5 to 400 m all planned (${out.map((p) => p.level).reduce((a, l) => (a[l]++, a), [0, 0, 0, 0, 0]).join('/')} by level, ${inView.length} in view, ${frame} triangles), at most 2 at L0, no flicker at a threshold`)
 }
 
 // ── The real pair, when named ──
@@ -196,7 +283,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.match(overlays, /if \(drawHusk && husk\) husk\.record\(pass\)/)
   assert.match(overlays, /if \(drawHusk && husk\) husk\.recordGlass\(tail\)/)
   assert.match(overlays, /if \(drawHusk && husk && taaActive\) \{/)
-  assert.match(pass, /function prepare\(input: HuskStreetInput\): boolean \{\n\s+active = null\n\s+if \(!loaded \|\| !shown\.length\) return false/, 'prepare draws nothing without a pack or a car')
+  assert.match(pass, /function prepare\(input: HuskStreetInput\): boolean \{\n\s+active = null\n[\s\S]*?if \(slice\) \{ slice\.step\(\); queueBytes = slice\.queueBytes\(\) \}\n\s+if \(!loaded \|\| !shown\.length\) return false/, 'prepare draws nothing without a pack or a car')
   assert.match(pass, /record\(pass\) \{\n\s+if \(!active\) return/, 'record draws nothing without a prepared frame')
   ok('off by default: the street pass is imported only by ?huskCar=, hides and draws nothing until its pack has loaded')
 }
