@@ -98,7 +98,7 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   // Night (#1117): cobalt-indigo, never black (W-02, NR-01, NR-02, NR-04); the fill lifts shadowed streets out of crushed black.
   nightZenith: Object.freeze([0.008, 0.018, 0.120]) as readonly [number, number, number],
   nightHorizon: Object.freeze([0.060, 0.050, 0.160]) as readonly [number, number, number],
-  nightFill: 2.2,
+  nightFill: 3.5,
   // A rain night is slate-indigo (CB-03 sky 25, 52, 89), not neutral grey.
   nightOvercast: Object.freeze([0.16, 0.26, 0.62]) as readonly [number, number, number],
 })

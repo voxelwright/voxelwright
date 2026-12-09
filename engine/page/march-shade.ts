@@ -1287,11 +1287,14 @@ fn litWindow(fine: vec3i) -> f32 {
 }
 // Coherent per-window night lighting (#352): bay.rs encodes procedural window states in GLASS colour
 // indices 248..255 so every cell of a window shares one on/off state and warmth without world-grid cuts.
-// Style C (#1117): lit panes read amber against cool facades (W-02, NR-01). Warm tints deepen toward amber; a cool (blue-led) pane keeps its own colour.
-const WINDOW_AMBER = ${STYLE_C ? 'vec3f(1.0, 0.80, 0.52)' : 'vec3f(1.0)'};
+// Style C (#1117): lit panes read amber against cool facades (W-02, NR-01). Main's panes are already warm-tinted but clip to
+// cream in the tone mapper, so warm panes are both deepened toward amber and dimmed below the clip; cool (blue-led) panes keep their own.
+const WINDOW_AMBER = ${STYLE_C ? 'vec3f(1.0, 0.70, 0.38)' : 'vec3f(1.0)'};
+const WINDOW_POWER = ${STYLE_C ? '0.7' : '1.0'};
 fn windowGlow(ci: u32, fine: vec3i) -> WindowGlow {
   let wg = windowGlowRaw(ci, fine);
-  return WindowGlow(wg.power, select(wg.tint, wg.tint * WINDOW_AMBER, wg.tint.r >= wg.tint.b));
+  let warm = wg.tint.r >= wg.tint.b;
+  return WindowGlow(wg.power * select(1.0, WINDOW_POWER, warm), select(wg.tint, wg.tint * WINDOW_AMBER, warm));
 }
 fn windowGlowRaw(ci: u32, fine: vec3i) -> WindowGlow {
   if (ci >= 248u) {
