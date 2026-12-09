@@ -426,7 +426,11 @@ export function chooseClipPlanForPerson(
       base = { clip: c >= 0 ? c : 0, loop: true, rate: 1 }
     }
   } else if (isMoving) {
-    if (pace >= 38 && asset.clipAliases.sprint !== undefined) {
+    // The shipped Sprint clips are an armed sprint: hands held near the chest and barely swinging (#1136). Use them
+    // only while a weapon is out, where the weapon layer replaces the arms anyway; unarmed, the Run cycle plays faster
+    // so the arms pump. A pack with no Run keeps its Sprint.
+    const armed = Boolean(p.weaponAnim?.tool)
+    if (pace >= 38 && asset.clipAliases.sprint !== undefined && (armed || asset.clipAliases.run === undefined)) {
       base = { clip: asset.clipAliases.sprint, loop: true, rate: Math.max(0.75, Math.min(1.5, pace / SPRINT_REF_PACE)) }
     } else if (running > 0.35 || pace >= 24) {
       const c = pickAlias(asset, 'run', 'sprint', 'walk', 'idle')
