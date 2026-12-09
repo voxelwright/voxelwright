@@ -203,6 +203,10 @@ await step('snapshot: a link\'s edits reach only as much of the world as a page 
   const row = Int32Array.of(100_000, 100_040, 50, 200_000, 8)
   const honest = [blast(100_000, 50, 200_000, 257, 0), rows(row, [100_000, 50, 200_000, 100_040, 51, 200_001]), fineRows(row, [25_000, 12, 50_000, 25_010, 13, 50_001]), boxes(Int32Array.of(0, 40, 0, 40, 0, 40, 8), [0, 0, 0, 40, 40, 40])]
   assert.equal((await decodeWorldSnapshot(await encodeWorldSnapshot({ look: 'day', physics: { gravityScale: 1, restitution: 0.5, timeScale: 1 }, rules: [], edits: honest }))).edits.length, 4)
+  // Many that each reach little.
+  const small = [-2, -2, -2, 3, 3, 3, 0, 0, 0, 0, 0, 0]
+  assert.equal((await decodeWorldSnapshot(link(Array(20_000).fill(small)))).edits.length, 20_000)
+  await assert.rejects(decodeWorldSnapshot(link(Array(20_001).fill(small))), /too many/)
   // Each within bounds, too much between them.
   const wide = [0, 0, 0, 4096, 4096, 4096, 1, 0]
   await assert.rejects(decodeWorldSnapshot(link([wide, wide, wide])), /too far/)

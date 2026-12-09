@@ -380,6 +380,8 @@ export function clusterBoxes<T extends { box: readonly [number, number, number, 
 const SNAPSHOT_FAR = 1 << 24, SNAPSHOT_SPAN = 4096
 /** The most blocks of 16 cells a side (the smallest sector, #397) all of a snapshot's boxes may reach between them. */
 const SNAPSHOT_BLOCKS = 1 << 25
+/** The most rows a snapshot may hold: each is applied, indexed and on a phone scanned on its own, however little it reaches. */
+const SNAPSHOT_ROWS = 20_000
 const blocks = (lo: number, hi: number) => Math.ceil((hi - lo) / 16) + 1
 
 /** The box that holds both what a row declares and what the core works out from its numbers (bodies/mod.rs `reach`). */
@@ -407,6 +409,7 @@ function reachedBy(row: readonly number[]): number[] {
 
 /** All of a snapshot's rows, refused as a whole when between them they reach more of the world than a page can walk at once. */
 export function readSnapshotEdits(list: readonly unknown[]): Edit[] {
+  if (list.length > SNAPSHOT_ROWS) throw new Error('Snapshot has too many edits')
   let reached = 0
   return list.map((row) => {
     const edit = readSnapshotEdit(row), b = reachedBy(row as number[])
