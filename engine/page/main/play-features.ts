@@ -1,5 +1,6 @@
 // Client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
 // garages, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
+import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
 import { ON as BAY_ON, STREAM, holds, nameRoad, underfoot } from '../bay.ts'
 import type { CombatTools } from '../combat-tools.ts'
@@ -502,7 +503,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   if (!LOCAL || deliveryAsked || introAsked) {
     ready = ensurePlayFeatures()
   } else {
-    if (!globalThis.VW_LANDING) void afterDissolve.then(() => { void ensurePlayFeatures() })
+    if (!globalThis.VW_LANDING) void behind('play features', afterDissolve.then(() => ensurePlayFeatures()))
     ready = Promise.resolve()
   }
 

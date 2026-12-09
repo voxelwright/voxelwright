@@ -9,7 +9,7 @@
 //                           [--seconds 30] [--stand] [--seed 1] [--wait 600] [--json file] [--headed] [--trace [folder]]
 //                           [--ablate [part,part,...]] [--census] [--query "a=1&b=2"] [--chrome-trace file]
 //                           [--chrome-arg=--switch=value ...] [--off part,nodraw:pass,... [--off-toggle ms]]
-//                           [--shots folder [--shot-every 2]]
+//                           [--shots folder [--shot-every 2]] [--crowd N]
 //
 //   --profile  the window: `desktop-ultrawide` is the owner's (3384 x 1289 at 1), `desktop` 1920 x 1080, `phone` an
 //              iPhone's (440 x 755 at 3, touch)
@@ -28,6 +28,8 @@
 //              read for each. Where the GPU is what holds the frame, that time is the frame's whole cost on the GPU
 //              (the page's own GPU clock times only some passes, and on Apple GPUs reads low), so the difference is
 //              what the part costs. A minute or two more; it changes no verdict.
+//   --crowd    with --stand: N skinned people walking in place in rows from 4 m ahead of the eye, drawn before the
+//              window opens, so a standing run is judged with a crowd on screen (#1066: 30 or more)
 //   --shots    the picture every `--shot-every` seconds of the window (2 by default), kept in the folder as
 //              `at-<seconds>s.png`: what the chase looked like, for the look before a score (a struck car, a sign, a
 //              person's plate). Reading the picture back holds the page, so such a run is void: it judges nothing.
@@ -324,6 +326,28 @@ try {
     chase = await runHighSpeedDriveBeat(page, { durationSec: seconds, seed: setup.seed, waypoints: NIGHT_CHASE_WAYPOINTS, targetKmh: 165, weave: true })
     shooting.stop()
   } else {
+    // `--crowd N`: N skinned people walking in place in rows from 4 m ahead of the eye (four packs in turn), so a
+    // standing run can be judged with a crowd on screen (#1066 asks for 30 or more) wherever the page lands.
+    const crowd = Number(arg('crowd', '0'))
+    if (crowd > 0) {
+      const drawn = await page.evaluate(async (count) => {
+        const e = globalThis.engine, v = e.view(), fl = Math.hypot(v.forward[0], v.forward[2]) || 1
+        const fx = v.forward[0] / fl, fz = v.forward[2] / fl
+        const packs = ['resident-01-tech-founder', 'resident-10-chinatown-elder', 'npc-s01-sfpd-patrol', 'resident-03-marina-runner']
+        const people = []
+        for (let i = 0; i < count; i++) {
+          const ahead = 40 + Math.floor(i / 8) * 30, side = ((i % 8) - 3.5) * 20
+          const x = v.eye[0] + fx * ahead - fz * side, z = v.eye[2] + fz * ahead + fx * side
+          people.push({ seed: 95000 + i, at: [x, e.feet(x, z), z], yaw: Math.atan2(-fx, fz) + (i % 8) * 0.4, walking: true, stride: 1 })
+        }
+        e.folk.from.push(() => people)
+        for (let i = 0; i < count; i++) await e.avatar.setNpc(95000 + i, `/characters/${packs[i % packs.length]}.chr`)
+        // The renderer draws at most 62 people other than the player (`MAX_CHAR_INSTANCES` less the player's slots).
+        for (let t = 0; t < 100 && e.avatar.status().drawnInstances < Math.min(count, 62) * 0.9; t++) await new Promise((r) => setTimeout(r, 100))
+        return e.avatar.status().drawnInstances
+      }, crowd)
+      console.log(`a crowd of ${crowd} skinned people stood in front of the eye: ${drawn} drawn before the window`)
+    }
     if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
     if (tracing) trace = await startTrace(context, page)
     await page.evaluate(() => { const G = globalThis.__play; G.openedAt = G.lastSample = performance.now(); G.on = true; globalThis.engine.huskGo?.() })
@@ -331,7 +355,7 @@ try {
     await page.waitForTimeout(seconds * 1000)
     shooting.stop()
   }
-  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.slowCalls, husk: (() => { const e = globalThis.engine; const st = e.huskStreet?.(); return e.huskLoad ? { load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, arrivals: (() => { const a = globalThis.engine.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: globalThis.engine.governor ?? null, resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })() } })
+  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.slowCalls, husk: (() => { const e = globalThis.engine; const st = e.huskStreet?.(); return e.huskLoad ? { load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, arrivals: (() => { const a = globalThis.engine.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: globalThis.engine.governor ?? null, characters: (() => { const st = globalThis.engine.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(globalThis.engine.dynShadows?.active), dynamicShadowsMs: globalThis.engine.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })() } })
   // (The governor's feed is kept in a file of its own: 4096 rows.)
   const feed = got.governor?.feed ?? null
   if (got.governor) delete got.governor.feed
@@ -401,6 +425,8 @@ try {
     if (got.arrivals.occupancy) console.log(`  hero occupancy writes: ${JSON.stringify(got.arrivals.occupancy)}`)
     if (k) console.log(`  kits: asked ahead ${k.asked}, made ${k.made}, kept ${k.kept} (${mb(k.keptBytes)} MB with their cells), the largest ${mb(k.mostBytes)} MB; parts in reach at most ${k.inReach}; slowest asked ahead ${k.slowestMs} ms; parts of cars woken: kit kept ${k.woke?.kept}, being made ${k.woke?.owed}, dropped ${k.woke?.dropped}, never asked ${k.woke?.unasked}; drawn as their own cells waiting for their look: ${k.coarseFrames} frames over ${k.coarseCars} cars`)
   }
+  // Skinned people as the window ended (#1066): how many were drawn, how many cast their bodies into the sun's map.
+  if (got.characters) console.log(`  skinned people at the end of the window: ${got.characters.drawn} drawn (${got.characters.triangles} triangles), ${got.characters.shadowCasters ?? '?'} casting their bodies into the dynamic sun shadows (${got.characters.dynamicShadows ? 'on' : 'off'}${got.characters.dynamicShadowsMs ? `, that pass ${got.characters.dynamicShadowsMs.toFixed(2)} ms on the GPU's clock` : ''})`)
   if (got.told) console.log(`  the recorder's own summary of the whole session: median ${got.told.fpsP50} fps, slow frames ${got.told.fpsP95} fps, ${got.told.stalls} stalls, worst ${got.told.worstGapMs} ms, anomalies ${JSON.stringify(got.told.anomaliesByKind ?? {})}`)
   const contended = [...new Set([...peersAtStart, ...peersAtEnd])]
   const census = has('census') ? summarizeCensus(await page.evaluate(() => globalThis.__census ?? null), got.gaps.length) : null

@@ -1,6 +1,7 @@
 // Shooting/ballistics, ragdoll knockback/limp slots, Small Magic (`startPillars`), cleave (`cleft`, `cut`),
 // weapon pose sync (`syncWeapon`), lazy combat/spells loader, `stepShooter`, `stepSpells`, `drawSpells`,
 // `stepFight`, and `shooterApi` extracted from `engine/page/main.ts` (#166, #226, #859, #863, #865).
+import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import type { Report } from '../../probe/tell.ts'
@@ -511,7 +512,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
   const bootPillars = async (): Promise<void> => {
     if (!LOCAL || stageWorkbench) await startPillars()
-    else if (!globalThis.VW_LANDING) void afterDissolve.then(startPillars)
+    else if (!globalThis.VW_LANDING) void behind('pillars', afterDissolve.then(startPillars))
   }
 
   const localRagdolls = !far && query.get('ragdolls') !== '0'
@@ -857,7 +858,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   let jointHandle = 0
   let litAt = 0
 
-  const spellsReady = (eagerAll ? Promise.resolve() : (LOCAL ? afterDissolve : firstPicture).then(() => new Promise<void>((r) => setTimeout(r, 0)))).then(() => Promise.all([
+  const spellsReady = behind('spells', (eagerAll ? Promise.resolve() : (LOCAL ? afterDissolve : firstPicture).then(() => new Promise<void>((r) => setTimeout(r, 0)))).then(() => Promise.all([
     import('../cleave.ts').then(({ createCleave }) => createCleave(gpu, gpu.sceneFormat, {
       reach: CLEAVE_REACH,
       onCut: cleft,
@@ -1000,7 +1001,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         },
       }, { cellScale: 1 })
     }).then((made) => { combat = made; pickTool(getTool()) }),
-  ])).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) })
+  ])).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) }))
 
   /** Reusable scratch array + pooled entries for `rewind.record()` so parked/moving bodies allocate nothing per frame (#330). */
   const rewindBuf: { id: number; pos: [number, number, number]; rot: [number, number, number, number] }[] = []

@@ -1210,6 +1210,8 @@ export interface Marcher {
   probeShade(encoder: GPUCommandEncoder, to: Target, queryBuf: GPUBuffer, worldTexView: GPUTextureView, scissor: readonly [number, number, number, number]): void
   /** Glass pane transmittance & distance target for downstream passes. */
   panes(size: readonly [number, number]): GPUTextureView
+  /** The dynamic sun shadow map's uniform, depth array and compare sampler (fallbacks while none is attached), for overlay receivers. */
+  dynShadowSource(): { readonly uniform: GPUBuffer; readonly view: GPUTextureView; readonly sampler: GPUSampler }
   /** Analytic screen-space motion vectors (rg16float: prevUV - curUV, active sub-rect to.size inside allocSize). */
   readonly velocityView: GPUTextureView
   /** The last frame's motion vectors if they are the size of a target allocated at `size` (to.allocSize), else null: for
@@ -3025,6 +3027,8 @@ fn clayNormal(p: vec3f) -> vec3f {
   const wireShadowFallbackSamp = device.createSampler({ label: 'march-wireshadow-fallback-samp', magFilter: 'linear', minFilter: 'linear' })
 
   let extDynShadows: DynamicShadows | null = null
+  let dynShadowSourceFor: DynamicShadows | null | undefined
+  let dynShadowSource: { uniform: GPUBuffer; view: GPUTextureView; sampler: GPUSampler } | null = null
   let extCatenaryWires: CatenaryWires | null = null
   let extSkyLut: SkyLut | null = null
   let extGi: VoxelGIPass | null = null
@@ -3888,6 +3892,17 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       pass.end()
     },
     panes: panesView,
+    dynShadowSource() {
+      if (dynShadowSourceFor !== extDynShadows) {
+        dynShadowSourceFor = extDynShadows
+        dynShadowSource = {
+          uniform: extDynShadows?.uniformBuffer ?? dynShadowFallbackUniform,
+          view: extDynShadows?.shadowTextureView ?? dynShadowFallbackView,
+          sampler: extDynShadows?.compareSampler ?? dynShadowFallbackCmp,
+        }
+      }
+      return dynShadowSource!
+    },
     get velocityView() { return lastAux.velocityView },
     velocityFor(size) { return lastAux.velocity.width === size[0] && lastAux.velocity.height === size[1] ? lastAux.velocityView : null },
     get visNormalView() { return lastAux.visNormalView },
