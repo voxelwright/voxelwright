@@ -60,6 +60,11 @@ export function isPackCached(url: string): boolean {
   return packCache.has(url)
 }
 
+/** The pack URLs cached or in flight, oldest first (the far worker reports them to the page's planner, #974). */
+export function cachedPacks(): string[] {
+  return [...packCache.keys()]
+}
+
 /** Sets the LRU count and byte ceiling for cached VXPK release packs (called from bay.ts per device tier, #255). */
 export function setPackBudget(packs: number, bytes: number): void {
   maxCachedPacks = Math.max(1, packs | 0)

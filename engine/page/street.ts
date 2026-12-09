@@ -34,6 +34,7 @@ import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { Born } from './told.ts'
 import { chance, type Shock } from './residents.ts'
+import { createNavWarm, warmNav } from './nav-warm.ts'
 import { buildSignalAxes, createWalkGraph, cycleAt, DEFAULT_RING_CAPS, hourly, lightFor, phaseOf, phaseTiming, REACH, RING2_RADIUS, RING3_RADIUS, type LodStats, type WalkGraph } from '../sf-walks.mjs'
 import { NAMED as NAMED_MOVES } from './moves.ts'
 import { unrun } from './runs.ts'
@@ -2303,6 +2304,7 @@ export function street(o: {
     return [dx / d, dz / d]
   }
   let lastSeconds = 0
+  const navWarm = createNavWarm()
   let lastFolkClock = 0
   let hasFolkStep = false
   let folkPass = 0
@@ -2346,14 +2348,7 @@ export function street(o: {
       awningCache.clear()
       lastAwningShockLen = blastShockCount
     }
-    if (dt <= 0.075) {
-      if (o.land.nav_rebake_budget && (!o.land.nav_dirty_count || o.land.nav_dirty_count() > 0)) {
-        o.land.nav_rebake_budget(eye[0], eye[2], 1)
-      } else if (o.land.nav_bake_area) {
-        // Incrementally pre-warm 1 cold nav tile per frame around the eye so crash/panic flow fields and wall avoidance are instant.
-        o.land.nav_bake_area(eye[0], eye[2], 4, 1)
-      }
-    }
+    warmNav(o.land, navWarm, eye[0], eye[2], dt)
     const activeThreats = syncPanicFlow(eye, t)
     const nowPerf = simTime
     const activeHorn = hornPulse && nowPerf - hornPulse.t < 2.6 ? hornPulse : null

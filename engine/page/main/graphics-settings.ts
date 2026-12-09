@@ -342,6 +342,11 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   }
 
   let target: Offscreen | null = null
+  // What the targets are allocated for: the tier's largest render scale, so that the governor's steps never reallocate.
+  // `?targetcap=0.5` allocates them for less (an experiment, #957: does a pass pay for the pixels it is allocated or
+  // the pixels it draws?); a scale over it grows them, as ever.
+  const allocScale = query.has('targetcap') ? bounded(query.get('targetcap'), BUDGET.maxRenderScale, 0.25, 1.5) : BUDGET.maxRenderScale
+  let fitWas = false
   let lastFitLaidW = -1
   let lastFitLaidH = -1
   let lastFitDpr = -1
@@ -370,7 +375,12 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
     fitSize[0] = Math.max(1, Math.round(w * scale))
     fitSize[1] = Math.max(1, Math.round(h * scale))
-    const capScale = Math.max(BUDGET.maxRenderScale, scale)
+    // (`engine.off` `targetFit`: the targets allocated at the size drawn, to cost the allocation in one page. They are
+    // made anew when it is switched and whenever the scale then moves: a measurement, not a way to run.)
+    const fitted = off.has('targetFit')
+    if (target && (fitted !== fitWas || (fitted && (target.allocSize[0] !== fitSize[0] || target.allocSize[1] !== fitSize[1])))) { target.destroy(); target = null }
+    fitWas = fitted
+    const capScale = fitted ? scale : Math.max(allocScale, scale)
     const capW = Math.max(fitSize[0], Math.round(w * capScale)), capH = Math.max(fitSize[1], Math.round(h * capScale))
     if (!target) {
       // Pre-allocate the Linear HDR target at the tier's max render scale so dynamic resolution (`steer`) updates only the active viewport with zero GPU texture reallocations (#255).

@@ -446,6 +446,7 @@ export const BUDGETS = {
     froxelDims: [80, 48, 32] as readonly [number, number, number],
     taaSharp: false,
     taaMeta: false,
+    taaPrepared: false,
     sparseVis: false,
     splitRefl: false,
     signSlot: [256, 64] as readonly [number, number],
@@ -499,6 +500,7 @@ export const BUDGETS = {
     froxelDims: [120, 68, 48] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: true,
+    taaPrepared: true,
     sparseVis: true,
     splitRefl: true,
     signSlot: [512, 128] as readonly [number, number],
@@ -558,6 +560,9 @@ export const BUDGETS = {
     froxelDims: [80, 48, 32] as readonly [number, number, number],
     taaSharp: false,
     taaMeta: false,
+    // The upscaler's prepared resolve (taa.ts, #704): its two render-size textures are 30 MB at this tier's 720p
+    // cap, and it is what keeps the output-size pass small on a GPU that is short of exactly that (#957).
+    taaPrepared: true,
     sparseVis: false,
     splitRefl: false,
     signSlot: [512, 128] as readonly [number, number],
@@ -613,6 +618,7 @@ export const BUDGETS = {
     froxelDims: [160, 90, 64] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: true,
+    taaPrepared: true,
     sparseVis: true,
     splitRefl: true,
     signSlot: [512, 128] as readonly [number, number],
@@ -669,6 +675,7 @@ export const BUDGETS = {
     froxelDims: [240, 135, 96] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: true,
+    taaPrepared: true,
     sparseVis: true,
     splitRefl: true,
     signSlot: [512, 128] as readonly [number, number],
@@ -727,6 +734,7 @@ export const BUDGETS = {
     froxelDims: [120, 68, 48] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: false,
+    taaPrepared: false,
     sparseVis: true,
     splitRefl: true,
     signSlot: [512, 128] as readonly [number, number],
@@ -2472,6 +2480,10 @@ export async function whereabouts(at: () => [number, number], /** Whose else the
   const credit = document.createElement('div')
   credit.style.cssText = 'font:400 10px system-ui,sans-serif;opacity:.75;margin-top:2px'
   const line = document.createElement('div')
+  // (The line is rewritten every half second: into its own text node, and only when the words change. A replaced text
+  // node is a child list change, and one under the page restyled about sixty elements of other panels, #974.)
+  const lineText = line.appendChild(document.createTextNode(''))
+  const say = (words: string) => { if (lineText.data !== words) lineText.data = words }
   label.append(line, ...(said ? [] : [credit]))
   document.body.append(label)
   // Loaded lazily per square round the eye (155 squares citywide: never fetch them all at start).
@@ -2512,7 +2524,7 @@ export async function whereabouts(at: () => [number, number], /** Whose else the
     const [x, z] = at()
     ensure(x, z)
     forgetFar(loaded, x, z, (square, url) => { asked.delete(square); namedCache.delete(url) }, entries)
-    if (namedRoad !== null) { if (line.textContent !== namedRoad) line.textContent = namedRoad; return }
+    if (namedRoad !== null) { say(namedRoad); return }
     let street = '', least = 400 ** 2
     let address: Names['addresses'][number] | null = null, best = 300 ** 2
     for (const s of loaded.values()) {
@@ -2528,7 +2540,7 @@ export async function whereabouts(at: () => [number, number], /** Whose else the
       }
     }
     const neat = (s: string) => s.replace(/\b0?(\d+)(St|Nd|Rd|Th)\b/g, (_, n: string, suf: string) => n + suf.toLowerCase())
-    line.textContent = [street, address ? `${address[2]} ${address[3]}` : ''].filter(Boolean).map(neat).join(' · ')
+    say([street, address ? `${address[2]} ${address[3]}` : ''].filter(Boolean).map(neat).join(' · '))
   }
   repaintWhere = update
   void Promise.all(firstBatch).then(update)
