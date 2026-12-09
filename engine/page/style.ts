@@ -116,7 +116,8 @@ export function goldenWarmAmount(controls: SkyControls, sunY: number, fogLvl: nu
 /**
  * Horizon-band whitening handed to the Sky-View LUT. `controls` are the faded controls and `k` the style's fade (1 = the full
  * Style C sky). A low sun under the full cobalt hue (dawn fog) lifts it toward `dawnHorizonWhiten`: the blue-poor scattering
- * peaks in green there and read as a mint stripe above the far shore. 0 extra at golden hour (`k` = 0) and at a high sun.
+ * peaks in green there and read as a mint stripe above the far shore. No extra at a high sun or at `k` = 0; golden hour's thin haze
+ * (fog 0.04, `k` about 0.08) takes only that small fraction of it.
  */
 export function horizonWhitenAmount(controls: SkyControls, k: number, sunY: number): number {
   const low = (1 - skyDayFade(sunY)) * Math.max(0, Math.min(1, k))

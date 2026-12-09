@@ -74,11 +74,11 @@ export function judgeGoldenSky({ redOverBlue }) {
 }
 
 /**
- * Fog dawn mint stripe (C-03, #1051 follow-up): bright (max channel >= 200), saturated (>= 0.1), green-dominant pixels (hue 110-170,
+ * Fog dawn mint stripe (C-03, #1051 follow-up), bound about ten times the plate's share: bright (max channel >= 200), saturated (>= 0.1), green-dominant pixels (hue 110-170,
  * G over R and B by 12) in the horizon rows (y 0.40..0.60). C-03's plate holds 0.001; p2a2f's frames held 0.107-0.110 (a mint band above the far shore).
  */
 export const MINT_BAND = Object.freeze([0.0, 0.40, 1.0, 0.60])
-export const MINT_SHARE_MAX = 0.04
+export const MINT_SHARE_MAX = 0.01
 export function mintStripeShare(pngBuf) {
   const { w, h, data } = decodePng(pngBuf), ch = data.length / (w * h), b = MINT_BAND
   let n = 0, mint = 0
