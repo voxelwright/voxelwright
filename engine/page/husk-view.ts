@@ -8,8 +8,9 @@
 // blended after everything opaque in the same overlay pass (premultiplied, no depth write, velocity untouched). The
 // engine's own stock wheels stand at the manifest's centres, from a second `wheels()` instance stepped with one parked
 // vehicle. The car stands at the staged asset's middle, facing the staged car's front, on the podium floor.
-import { LIT_WGSL, readContainer, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
-import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
+import { LIT_WGSL, LIT_WORDS, readContainer, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
+import { GLOBALS, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
+import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import type { Piece } from './pieces.ts'
 import { wheels as createWheels, type WheelVehicle, type Wheels } from './wheels.ts'
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
@@ -31,6 +32,34 @@ interface PartMeta {
 }
 interface WheelMeta { name: string; axle: 'front' | 'rear'; centre: [number, number, number]; radius: number; width: number }
 export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number }
+
+/**
+ * The world's light on the mesh car (#948), group 1: the march's globals and sun maps for the world's shadow on each
+ * pixel, and the local lights (street lamps, shop fronts, other cars' lamps) the road and the voxel pieces take. The
+ * rules are the engine's own (march.ts \`sunlit\`, lights.ts \`evalLocalLights\`), read with the same arguments
+ * pieces.ts gives them; this only measures the point from the march's frame (\`u.origin\` + the pass-relative point).
+ */
+export const HUSK_WORLD_WGSL = /* wgsl */ `
+${GLOBALS}
+${LOCAL_LIGHTS_STRUCT}
+@group(1) @binding(0) var<uniform> g: Globals;
+@group(1) @binding(1) var sunMap: texture_2d_array<f32>;
+@group(1) @binding(2) var<uniform> localLights: LocalLights;
+${SUNLIT}
+${localLightsEval()}
+// In the world's shadow where the sun's maps say so; where they cannot say, in the sun (as pieces.ts reads them).
+fn litSunSeen(p: vec3f, n: vec3f) -> f32 {
+  let sunny = sunlit(p + u.origin.xyz, n, 0u);
+  return select(1.0, sunny, sunny >= 0.0);
+}
+fn litLocal(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, coat: f32) -> vec3f {
+  if (localLights.info.x == 0u) { return vec3f(0.0); }
+  return evalLocalLights(p + u.origin.xyz, n, rd, albedo, rough, coat, 0.0);
+}
+`
+
+/** What group 1 binds: the march's globals uniform, its sun maps (\`march.sun.all\`) and the local lights' uniform. */
+export interface HuskWorld { globals: GPUBuffer; sunMap: GPUTextureView; localLights: GPUBuffer }
 
 export const GLASS_WGSL = /* wgsl */ `
 // Glass (#961): a dark tint (the pane's 1x1 colour texture, alpha its cover) over Fresnel reflections of the same
@@ -58,13 +87,13 @@ export const GLASS_WGSL = /* wgsl */ `
   let l = u.sun.xyz;
   let h0 = v + l;
   let h = h0 * inverseSqrt(max(dot(h0, h0), 1e-12));
-  let nl = max(dot(n, l), 0.0);
+  let nl = max(dot(n, l), 0.0) * litSunSeen(in.world, n);
   let sunSpec = schlickF(max(dot(v, h), 0.0), vec3f(0.04)) * ggxSpec(gloss, nv, nl, clamp(dot(n, h), 0.0, 1.0)) * nl * solar;
   let tubes = evalTubeGlass(in.world, n, -v, fres) * knobs.lighting0.w;
   let exposure = u.ambient.w * knobs.lighting0.x;
   let tint = textureSample(albedoTex, albedoSampler, vec2f(0.5));
   let a = clamp(tint.a + (1.0 - tint.a) * fres, 0.0, 1.0);
-  let body = tint.rgb * (amb + solar * nl / PI) * exposure;
+  let body = (tint.rgb * (amb + solar * nl / PI) + litLocal(in.world, n, -v, tint.rgb, gloss, 1.0)) * exposure;
   let refl = (sky * fres + tubes + sunSpec) * knobs.paint1.y * exposure;
   return vec4f(body * a + refl, a);
 }`
@@ -141,8 +170,26 @@ export function createHuskGpu(device: GPUDevice) {
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
     ],
   })
-  const layout = device.createPipelineLayout({ label: 'husk-layout', bindGroupLayouts: [bindLayout] })
-  const module = device.createShaderModule({ label: 'husk-lit', code: LIT_WGSL + GLASS_WGSL })
+  const worldLayout = device.createBindGroupLayout({
+    label: 'husk-world-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+    ],
+  })
+  const layout = device.createPipelineLayout({ label: 'husk-layout', bindGroupLayouts: [bindLayout, worldLayout] })
+  const module = device.createShaderModule({ label: 'husk-lit', code: LIT_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL })
+  // Group 1, made again only when the march hands over another sun map or buffer (a resize, a preset).
+  let world: { key: HuskWorld; group: GPUBindGroup } | null = null
+  const worldGroup = (w: HuskWorld) => {
+    if (world?.key.globals !== w.globals || world.key.sunMap !== w.sunMap || world.key.localLights !== w.localLights) {
+      world = { key: { ...w }, group: device.createBindGroup({ label: 'husk-world-bg', layout: worldLayout, entries: [
+        { binding: 0, resource: { buffer: w.globals } }, { binding: 1, resource: w.sunMap }, { binding: 2, resource: { buffer: w.localLights } },
+      ] }) }
+    }
+    return world.group
+  }
   const vertex: GPUVertexState = {
     module, entryPoint: 'vs_nm',
     buffers: [
@@ -245,10 +292,10 @@ export function createHuskGpu(device: GPUDevice) {
   }
 
   const destroy = (l: HuskLoaded) => { l.vertex.destroy(); l.frame.destroy(); l.index.destroy(); for (const t of l.textures) t.destroy() }
-  return { sampler, bindLayout, pipelineFor, pipelines, load, destroy }
+  return { sampler, bindLayout, worldGroup, pipelineFor, pipelines, load, destroy }
 }
 
-export function createHuskView(device: GPUDevice, localLights: GPUBuffer, tubeLights: GPUBuffer): HuskView {
+export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLights: GPUBuffer): HuskView {
   const gpu = createHuskGpu(device)
   const { sampler, bindLayout, pipelineFor, pipelines } = gpu
   let loaded: HuskLoaded | null = null
@@ -258,9 +305,9 @@ export function createHuskView(device: GPUDevice, localLights: GPUBuffer, tubeLi
   let wheelsReady = false
   let lastStep = 0
   let anchor: readonly [number, number] | null = null
-  const slots = [0, 1].map((i) => ({ uniform: device.createBuffer({ label: `husk-u-${i}`, size: 92 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), tube: null as GPUBuffer | null, knobs: null as GPUBuffer | null }))
-  const words = new Float32Array(92)
-  const vp = new Float32Array(16), prevVp = new Float32Array(16), world = new Float32Array(16)
+  const slots = [0, 1].map((i) => ({ uniform: device.createBuffer({ label: `husk-u-${i}`, size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), tube: null as GPUBuffer | null, knobs: null as GPUBuffer | null }))
+  const words = new Float32Array(LIT_WORDS)
+  const vp = new Float32Array(16), prevVp = new Float32Array(16), model = new Float32Array(16)
   const eye: [number, number, number] = [0, 0, 0], prevEye: [number, number, number] = [0, 0, 0]
   let active: { slot: number; lit: GPURenderPipeline; glass: GPURenderPipeline; wheels: boolean } | null = null
   const hubs: { x: number; y: number; z: number; r: number }[] = []
@@ -283,7 +330,7 @@ export function createHuskView(device: GPUDevice, localLights: GPUBuffer, tubeLi
   // Made on the first main frame shown, for that frame's scene format, so a page that never shows the car never pays.
   function ensureWheels(format: GPUTextureFormat) {
     if (wheels || wheelsPending) return
-    wheelsPending = createWheels(device, format, localLights, tubeLights)
+    wheelsPending = createWheels(device, format, world().localLights, tubeLights)
     void wheelsPending.then((w) => { wheels = w; wheelsReady = true }).catch((e: unknown) => console.warn(`husk wheels: ${e instanceof Error ? e.message : String(e)}`))
   }
 
@@ -311,19 +358,20 @@ export function createHuskView(device: GPUDevice, localLights: GPUBuffer, tubeLi
     const f = pieceForward(input.piece)
     const yaw = Math.atan2(-f[2], f[0]), c = Math.cos(yaw), s = Math.sin(yaw)
     const px = anchor?.[0] ?? input.piece.pos[0], pz = anchor?.[1] ?? input.piece.pos[2], floor = input.floorY ?? input.piece.pos[1]
-    world.set([c * FINE, 0, -s * FINE, 0, 0, FINE, 0, 0, s * FINE, 0, c * FINE, 0, px - ox, floor - oy, pz - oz, 1])
+    model.set([c * FINE, 0, -s * FINE, 0, 0, FINE, 0, 0, s * FINE, 0, c * FINE, 0, px - ox, floor - oy, pz - oz, 1])
     const usePrev = input.main && !input.cameraCut && input.prevView !== undefined
     if (usePrev && input.prevView) {
       const pv = input.prevView
       prevEye[0] = pv.eye[0] - ox; prevEye[1] = pv.eye[1] - oy; prevEye[2] = pv.eye[2] - oz
       writeLitViewProj(prevVp, prevEye, pv, input.prevAspect ?? aspect, NEAR, FAR)
     } else prevVp.set(vp)
-    words.set(vp, 0); words.set(world, 16); words.set(prevVp, 32); words.set(world, 48)
+    words.set(vp, 0); words.set(model, 16); words.set(prevVp, 32); words.set(model, 48)
     words[64] = input.ndcJitter[0]; words[65] = input.ndcJitter[1]; words[66] = input.width; words[67] = input.height
     words[68] = eye[0]; words[69] = eye[1]; words[70] = eye[2]; words[71] = usePrev ? 1 : 0
     words.set(input.sun, 72); words.set(input.sunColour, 76); words.set(input.ambient, 80)
     words[84] = input.clipBelowY; words[85] = 0.35; words[86] = 1.0; words[87] = 0.04
     words[88] = 1; words[89] = 1; words[90] = 0; words[91] = 0
+    words[92] = ox; words[93] = oy; words[94] = oz; words[95] = 0
     device.queue.writeBuffer(slot.uniform, 0, words)
 
     let drawWheels = false
@@ -357,6 +405,7 @@ export function createHuskView(device: GPUDevice, localLights: GPUBuffer, tubeLi
 
   function drawRange(pass: GPURenderPassEncoder, glass: boolean, slot: number) {
     if (!loaded) return
+    pass.setBindGroup(1, gpu.worldGroup(world()))
     pass.setVertexBuffer(0, loaded.vertex)
     pass.setVertexBuffer(1, loaded.frame)
     pass.setIndexBuffer(loaded.index, 'uint32')

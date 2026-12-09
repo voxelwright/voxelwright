@@ -4,12 +4,14 @@
 // their voxel looks from the colour passes (`Piece.meshDrawn`: they still cast the sun's shadow and keep their
 // wheels, physics, seats and picks). `prepare` writes one small uniform per car (its model matrix this frame and
 // last, for motion vectors under TAA) and `record`/`recordGlass`/`recordAux` draw the pack with husk-view.ts's lit
-// shader in the overlay pass. A car in a building's shadow is dimmed as a whole (`huskSunlit`: rays from its roof through
-// the world's cells), not per pixel from the sun map. What it lacks: reflections, dents, lamps and levels of detail.
-import { writeLitViewProj, type SourceDisplayInput } from './oracle-glb.ts'
+// shader in the overlay pass. The world's light reaches it as it reaches the voxel pieces (#948, husk-view.ts
+// `HUSK_WORLD_WGSL`): the sun's maps shade each pixel, so a building's shadow edge crosses the body as it crosses the
+// road, and the local lights (street lamps, shop fronts, other cars' lamps) light its paint and glass. What it lacks:
+// reflections, dents, lamps and levels of detail.
+import { LIT_WORDS, writeLitViewProj, type SourceDisplayInput } from './oracle-glb.ts'
 import { VIS_NORMAL_FORMAT } from './march.ts'
-import { createHuskGpu, type HuskLoaded } from './husk-view.ts'
-import { HUSK_UNIT, huskModelMatrix, huskSunlit, type HuskCarPose, type HuskStreetPass } from './husk-car.ts'
+import { createHuskGpu, type HuskLoaded, type HuskWorld } from './husk-view.ts'
+import { huskModelMatrix, type HuskCarPose, type HuskStreetPass } from './husk-car.ts'
 import type { Piece } from './pieces.ts'
 import { FAR, NEAR } from '../probe/gpu.ts'
 
@@ -17,7 +19,7 @@ import { FAR, NEAR } from '../probe/gpu.ts'
 export const HUSK_MAX = 4
 
 type V3 = readonly [number, number, number]
-export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'format' | 'view' | 'prevView' | 'prevAspect' | 'ndcJitter' | 'writeVelocity' | 'cameraCut' | 'sun' | 'sunColour' | 'ambient' | 'tubeLights' | 'knobs'>
+export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'format' | 'view' | 'prevView' | 'prevAspect' | 'ndcJitter' | 'writeVelocity' | 'cameraCut' | 'sun' | 'sunColour' | 'ambient' | 'tubeLights' | 'knobs'> & { world: HuskWorld }
 
 export interface HuskStreet extends HuskStreetPass {
   load(url: string): Promise<{ bytes: number; triangles: number; uploadMs: number }>
@@ -30,7 +32,7 @@ export interface HuskStreet extends HuskStreetPass {
 }
 
 interface Slot { uniform: GPUBuffer; groups: GPUBindGroup[]; tube: GPUBuffer | null; knobs: GPUBuffer | null }
-interface Last { pos: [number, number, number]; rot: [number, number, number, number]; off: [number, number, number]; size: V3; seen: number; lit: number; litAim: number }
+interface Last { pos: [number, number, number]; rot: [number, number, number, number]; off: [number, number, number]; size: V3; seen: number }
 
 export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
   const gpu = createHuskGpu(device)
@@ -43,20 +45,18 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
   const last = new Map<number, Last>()
   let frameNo = 0
   let velocity = false, auxFrames = 0
-  let active: { count: number; lit: GPURenderPipeline; glass: GPURenderPipeline } | null = null
-  const words = new Float32Array(92)
+  let active: { count: number; lit: GPURenderPipeline; glass: GPURenderPipeline; world: GPUBindGroup } | null = null
+  const words = new Float32Array(LIT_WORDS)
   const vp = new Float32Array(16), prevVp = new Float32Array(16), world = new Float32Array(16), prevWorld = new Float32Array(16)
   const eye: [number, number, number] = [0, 0, 0], prevEye: [number, number, number] = [0, 0, 0], origin: [number, number, number] = [0, 0, 0]
   const byDist: { car: HuskCarPose; d: number }[] = []
 
   const slotAt = (i: number): Slot => {
-    while (slots.length <= i) slots.push({ uniform: device.createBuffer({ label: `husk-street-u-${slots.length}`, size: 92 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), groups: [], tube: null, knobs: null })
+    while (slots.length <= i) slots.push({ uniform: device.createBuffer({ label: `husk-street-u-${slots.length}`, size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), groups: [], tube: null, knobs: null })
     return slots[i]
   }
 
-  const shadeModel = new Float64Array(16)
-  let collected = 0, collectedAt = 0
-  function collect(cars: readonly HuskCarPose[], at: V3, sun?: V3, kindAt?: (x: number, y: number, z: number) => number) {
+  function collect(cars: readonly HuskCarPose[], at: V3) {
     for (const p of hidden) p.meshDrawn = false
     hidden.clear()
     shown.length = 0
@@ -69,21 +69,6 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
       const car = byDist[i].car
       shown.push(car)
       for (const p of car.hide) { p.meshDrawn = true; hidden.add(p) }
-    }
-    // The sun on each car's roof: rays through the world's cells, one car each frame, eased so a shadow's edge fades in.
-    const now = performance.now(), dt = collectedAt ? Math.min(0.1, (now - collectedAt) / 1000) : 0
-    collectedAt = now
-    collected++
-    for (let i = 0; i < shown.length; i++) {
-      const car = shown[i]
-      let l = last.get(car.key)
-      if (!l) { l = { pos: [...car.pos], rot: [...car.rot], off: [...car.off], size: car.size, seen: -1, lit: 1, litAim: 1 }; last.set(car.key, l) }
-      if (sun && kindAt && (collected % shown.length === i || l.seen < 0)) {
-        huskModelMatrix(shadeModel, car)
-        l.litAim = huskSunlit(shadeModel, car.size[1] / HUSK_UNIT, car.size[0] / 2 / HUSK_UNIT, car.size[2] / 2 / HUSK_UNIT, sun, kindAt)
-        if (l.seen < 0) l.lit = l.litAim
-      }
-      l.lit += (l.litAim - l.lit) * Math.min(1, dt * 6)
     }
   }
 
@@ -122,24 +107,25 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
         was.pos[0] = car.pos[0]; was.pos[1] = car.pos[1]; was.pos[2] = car.pos[2]
         was.rot[0] = car.rot[0]; was.rot[1] = car.rot[1]; was.rot[2] = car.rot[2]; was.rot[3] = car.rot[3]
         was.off[0] = car.off[0]; was.off[1] = car.off[1]; was.off[2] = car.off[2]; was.size = car.size; was.seen = frameNo
-      } else last.set(car.key, { pos: [...car.pos], rot: [...car.rot], off: [...car.off], size: car.size, seen: frameNo, lit: 1, litAim: 1 })
+      } else last.set(car.key, { pos: [...car.pos], rot: [...car.rot], off: [...car.off], size: car.size, seen: frameNo })
       words.set(vp, 0); words.set(world, 16); words.set(prevVp, 32); words.set(prevWorld, 48)
       words[64] = input.ndcJitter[0]; words[65] = input.ndcJitter[1]; words[66] = input.width; words[67] = input.height
       words[68] = eye[0]; words[69] = eye[1]; words[70] = eye[2]; words[71] = usePrev ? 1 : 0
       words.set(input.sun, 72); words.set(input.sunColour, 76); words.set(input.ambient, 80)
-      words[75] = input.sun[3] * (last.get(car.key)?.lit ?? 1)
       words[84] = -1e9; words[85] = 0.35; words[86] = 1.0; words[87] = 0.04
       words[88] = 1; words[89] = 1; words[90] = 0; words[91] = 0
+      words[92] = origin[0]; words[93] = origin[1]; words[94] = origin[2]; words[95] = 0
       device.queue.writeBuffer(slot.uniform, 0, words)
     }
     if (last.size > 4 * HUSK_MAX) for (const [k, l] of last) if (l.seen < frameNo - 2) last.delete(k)
     velocity = input.writeVelocity
-    active = { count: shown.length, lit: gpu.pipelineFor('lit', input.format, input.writeVelocity), glass: gpu.pipelineFor('glass', input.format, input.writeVelocity) }
+    active = { count: shown.length, lit: gpu.pipelineFor('lit', input.format, input.writeVelocity), glass: gpu.pipelineFor('glass', input.format, input.writeVelocity), world: gpu.worldGroup(input.world) }
     return true
   }
 
   function draw(pass: GPURenderPassEncoder, glass: boolean, count: number) {
-    if (!loaded) return
+    if (!loaded || !active) return
+    pass.setBindGroup(1, active.world)
     pass.setVertexBuffer(0, loaded.vertex)
     pass.setVertexBuffer(1, loaded.frame)
     pass.setIndexBuffer(loaded.index, 'uint32')
@@ -193,7 +179,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
     },
     stats() {
       const per = loaded?.draws.length ?? 0
-      return { cars: carsSeen, drawn: shown.length, draws: per * shown.length, pipelines: gpu.pipelines.size, triangles: triangles * shown.length, lit: shown.map((c) => Math.round((last.get(c.key)?.lit ?? 1) * 100) / 100), velocity, auxFrames }
+      return { cars: carsSeen, drawn: shown.length, draws: per * shown.length, pipelines: gpu.pipelines.size, triangles: triangles * shown.length, velocity, auxFrames }
     },
     unload,
   }

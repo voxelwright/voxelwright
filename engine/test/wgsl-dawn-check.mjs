@@ -32,6 +32,8 @@ try {
       { MARK_RAIN_WGSL, MARKS },
       { ASPHALT_LOOK_WGSL },
       { CATENARY_WIRES_WGSL, CATENARY_WIRE_SHADOW_CASTER_WGSL, WIRE_SHADOW_WGSL, wireShadowBindings },
+      { LIT_WGSL, LIT_NO_WORLD_WGSL },
+      { HUSK_WORLD_WGSL, GLASS_WGSL },
     ] = await Promise.all([
       import('/probe/gpu.ts'),
       import('/page/lights-cluster.ts'),
@@ -46,6 +48,8 @@ try {
       import('/page/marks.ts'),
       import('/page/asphalt-look.ts'),
       import('/page/catenary-wires.ts'),
+      import('/page/oracle-glb.ts'),
+      import('/page/husk-view.ts'),
     ])
     const snippets = {
       CLUSTER_GOBO_WGSL: CLUSTER_LIGHTS_WGSL + clusterLightsBindings(0) + CLUSTER_GOBO_WGSL + clusterGoboBindings(0),
@@ -61,6 +65,9 @@ try {
       CATENARY_WIRES_WGSL,
       CATENARY_WIRE_SHADOW_CASTER_WGSL,
       WIRE_SHADOW_WGSL: WIRE_SHADOW_WGSL + wireShadowBindings(0, 0),
+      // The source view's lit shader without a world, and the street's mesh car with the world's light (#948).
+      ORACLE_LIT: LIT_WGSL + LIT_NO_WORLD_WGSL,
+      HUSK_LIT: LIT_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL,
       // The road's marks with stand-ins for the march's uniforms they read (g: the frame, looks: the palette).
       MARKS: 'const SHADE_CUT: u32 = 0u;\nvar<private> tally: u32 = 0u;\n'
         + 'struct MarkG { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }\n@group(0) @binding(0) var<uniform> g: MarkG;\n'

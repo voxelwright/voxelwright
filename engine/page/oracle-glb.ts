@@ -136,6 +136,18 @@ struct V { @builtin(position) clip: vec4f, @location(0) @interpolate(flat) tags:
 }
 @fragment fn fs(i: V) -> @location(0) vec4u { return i.tags; }`
 
+/** Floats in the lit shader's uniform (`LitU`). */
+export const LIT_WORDS = 96
+
+/**
+ * The lit shader's world-light hooks where there is no world (the source view): the sun unshadowed, no local lights.
+ * A pass with a world (husk-view.ts `HUSK_WORLD_WGSL`) defines them from the engine's own sun maps and local lights.
+ */
+export const LIT_NO_WORLD_WGSL = /* wgsl */ `
+fn litSunSeen(p: vec3f, n: vec3f) -> f32 { return 1.0; }
+fn litLocal(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, coat: f32) -> vec3f { return vec3f(0.0); }
+`
+
 export const LIT_WGSL = /* wgsl */ `
 const PI = 3.14159265;
 ${TUBE_LIGHTS_STRUCT}
@@ -155,6 +167,8 @@ struct LitU {
   clipState: vec4f,
   // x: 1 when the pack carries a tangent-space normal map and per-vertex frames and it is on (#947); y: green's sign.
   material: vec4f,
+  // xyz: the absolute point (the march's frame, cells) that \`world\` is measured from; read by the world-light hooks.
+  origin: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> u: LitU;
@@ -248,6 +262,8 @@ fn litShade(in: LitV, front: bool) -> vec3f {
   let nv = max(dot(n, v), 0.001);
   let nh = clamp(dot(n, h), 0.0, 1.0);
   let vh = max(dot(v, h), 0.0);
+  // The world's shadow on this point (a hook: the source view has no world, the street's mesh car reads the sun's maps).
+  let sunSeen = litSunSeen(in.world, normalize(in.worldNormal) * select(-1.0, 1.0, front));
 
   // The vertex's ninth float: 1 an ORC1 wheel; 2 a multi-part pack's cabin (#961: its own colour, rougher, no coat).
   let isWheel = in.wheel > 0.5 && in.wheel < 1.5;
@@ -260,7 +276,7 @@ fn litShade(in: LitV, front: bool) -> vec3f {
   let studio = 1.0 - min(tubeLights.header.w, 1.0) * 0.90;
   let anchorP = in.world;
   let solar = u.sunColour.rgb * u.sun.w * knobs.lighting0.y * PI;
-  let sunIrrad = solar * studio;
+  let sunIrrad = solar * studio * sunSeen;
   let reflectionDir = reflect(-v, n);
 
   let coatV = schlickF(nv, dielectricCoat).r * coat;
@@ -310,7 +326,9 @@ fn litShade(in: LitV, front: bool) -> vec3f {
     let studioCoat = evalTubeGlass(anchorP, n, -v, coatV) * knobs.lighting0.w;
     coatTerm = (directCoat + skyCoat * coatV + studioCoat) * reflectGain * exposure;
   }
-  return diffuse + coatTerm + env;
+  // The world's local lights (street lamps, shop fronts, other cars' lamps): a hook, as the sun's shadow is.
+  let localLit = litLocal(anchorP, n, -v, baseCol, rough, coat) * exposure;
+  return diffuse + coatTerm + env + localLit;
 }
 
 fn litMotion(in: LitV) -> vec2f {
@@ -525,7 +543,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
   let activeSlot: LitSlot | null = null
   let activePipeline: GPURenderPipeline | null = null
   let hasPrevPose = false
-  const litWords = new Float32Array(92)
+  const litWords = new Float32Array(LIT_WORDS)
   // The source carries no normal map: one flat texel stands in, so the shader samples unconditionally.
   const flatNormal = device.createTexture({ label: 'oracle-flat-normal', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: flatNormal }, new Uint8Array([128, 128, 255, 255]), { bytesPerRow: 4 }, [1, 1])
@@ -552,7 +570,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
       ],
     })
     const pipelineLayout = device.createPipelineLayout({ label: 'oracle-lit-layout', bindGroupLayouts: [bindLayout] })
-    const module = device.createShaderModule({ label: 'oracle-lit', code: LIT_WGSL })
+    const module = device.createShaderModule({ label: 'oracle-lit', code: LIT_WGSL + LIT_NO_WORLD_WGSL })
     const packLayout: GPUVertexBufferLayout = {
       arrayStride: VERTEX_FLOATS * 4,
       attributes: [
