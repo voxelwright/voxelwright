@@ -79,6 +79,7 @@ function makeFakeElement(tag = 'div') {
     removeEventListener() {},
     querySelectorAll: () => [],
     querySelector: () => makeFakeElement('span'),
+    firstChild: { data: '' },
   }
 }
 

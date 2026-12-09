@@ -1,6 +1,7 @@
 // Tools roster, fighting input mode, diagnostic step/screenshot probes, spells & hands wiring,
 // live WASM core hot-swap (`recore`), `globalThis.engine` public console/test API, `ownHold`,
 // `fine`/`beside` cell handover, and `playHooks` assembly extracted from `engine/page/main.ts`.
+import { actions } from '../actions.ts'
 import { offscreen, pace, type Gpu } from '../../probe/gpu.ts'
 import type { Asker } from '../ask.ts'
 import { compileCore, dropped, open, STREAM } from '../bay.ts'
@@ -14,6 +15,7 @@ import type { ball as ballFn, Edit, fineRows as fineRowsFn, stream as streamFn }
 import { isEnvProbeSize, type EnvProbeSize } from '../env-probe.ts'
 import type { Far } from '../far.ts'
 import type { PacingFeature } from '../features/pacing.ts'
+import type { FrameCost } from '../gpu-frame-cost.ts'
 import type { restedRows as restedRowsFn, rowsOf as rowsOfFn, thing as thingFn } from '../fine.ts'
 import { useFineCore } from '../fine-core.ts'
 import type { Fog } from '../fog.ts'
@@ -42,7 +44,7 @@ import type { Passes } from '../plugins.ts'
 import type { Puffs } from '../puffs.ts'
 import type { Pose } from '../realms.ts'
 import type { Recorder } from '../recorder.ts'
-import { QUALITY_STEPS } from '../res-governor.ts'
+import { GOVERNOR_FEED_FIELDS, QUALITY_STEPS } from '../res-governor.ts'
 import type { RestirDIPass } from '../restir.ts'
 import type { shots as shotsFn } from '../shots.ts'
 import type { SkyLut } from '../sky-lut.ts'
@@ -59,6 +61,7 @@ import { wasmView } from '../wasm.ts'
 import type { Flowing } from '../water.ts'
 import type { Wheels } from '../wheels.ts'
 import type { World } from '../world.ts'
+import { governorBudgetMs } from './frame-loop.ts'
 import type { EngineGraphicsApi } from './graphics-settings.ts'
 import { M, type Core, type PlayHooks } from './types.ts'
 
@@ -144,6 +147,10 @@ export interface ToolsApiDeps {
   readonly setPaused: (on: boolean) => void
   readonly isMenuPaused: () => boolean
   readonly getGpuMs: () => number
+  /** The frame's whole GPU cost (gpu-frame-cost.ts), where passes are stamped. */
+  readonly getFrameCost: () => FrameCost | null
+  readonly getDrawnFrames: () => number
+  readonly getDrawnAt: () => number
   readonly getWindowMs: () => number
   readonly getCpuMs: () => number
   readonly getFrameMs: () => number
@@ -211,7 +218,7 @@ export interface ToolsApiDeps {
   readonly view: () => View
   readonly baseAimForward: () => readonly [number, number, number]
   readonly controls: Input
-  readonly own: { use: () => boolean | void; readonly keys: Map<string, () => void> }
+  readonly own: { use: () => boolean | void; actionKey?: (code: string, e?: KeyboardEvent) => boolean; readonly keys: Map<string, () => void> }
   readonly over: Hud
   readonly alive: Living
   readonly me: Me
@@ -309,7 +316,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     off, overlayPasses, spent, laps, pacing, engineGraphics,
     getScale, setScale, getFlags, setFlags, getHour, setHour, getFov, getDriveFov,
     getLampPhaseOverride, setLampPhaseOverride, applyHeroSurfaceMask, getPaused, setPaused, isMenuPaused,
-    getGpuMs, getWindowMs, getCpuMs, getFrameMs,
+    getGpuMs, getFrameCost, getDrawnFrames, getDrawnAt, getWindowMs, getCpuMs, getFrameMs,
     getTaaEnabled, getTaaSharpness, getTaaPass, getTaaMs,
     getUpscaleMode, setUpscaleMode, setUpscaleSharpness, currentUpscalePreset, setUpscalePreset, resetTaa,
     getGtaoMs, getClusterLightsEnabled, setClusterLightsEnabled, ensureClusterLights, getLastClusterActive, getClusterLightsMs,
@@ -410,7 +417,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     },
     key: (code) => {
       const combat = getCombat()
-      if (code === 'KeyR' && combat?.tool && FIREARM_TOOLS.has(combat.tool)) {
+      if (actions.matches('reload', code) && combat?.tool && FIREARM_TOOLS.has(combat.tool)) {
         combat.reload()
         return true
       }
@@ -437,10 +444,17 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     if (weapon && combat) { putWeaponAway ??= controls.push(fighting) } else { putWeaponAway?.(); putWeaponAway = null }
   }
   pickTool(tool)
+  controls.setHasFirearm?.(() => {
+    const c = getCombat()
+    return Boolean(c?.tool && FIREARM_TOOLS.has(c.tool))
+  })
   tools.forEach((t, i) => { if (i < TOOL_HOTKEYS.length) own.keys.set(TOOL_HOTKEYS[i], () => { if (!experimentalTools && EXPERIMENTAL_NAMES.has(t.name)) return; pickTool(i) }) })
-  own.keys.set('KeyF', () => void ignite())
   // Time (#226): T with nothing in the hands to throw (hands.ts has it then). Tapped it stops, held it winds back.
-  own.keys.set('KeyT', () => { setTimeKey(true) })
+  own.actionKey = (code) => {
+    if (actions.matches('ignite', code)) { void ignite(); return true }
+    if (actions.matches('rewind', code)) { setTimeKey(true); return true }
+    return false
+  }
   own.use = () => {
     const entry = tools[tool]
     if (!entry) return false
@@ -773,7 +787,22 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       get scale() { return getScale() },
       set scale(v: number) { setScale(v); pacing.governor.pin(v) },
       /** The dynamic resolution governor (res-governor.ts): role, scale, shed quality steps, its cost model. */
-      get governor() { const g = pacing.governor; return { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, lateShare: g.lateShare, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range } },
+      get governor() {
+        const g = pacing.governor, cost = getFrameCost()
+        return {
+          role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, whole: g.whole, paceMs: g.paceMs, lockMs: g.lockMs, lockChanges: g.lockChanges, visits: g.visits, heldFps: pacing.heldFps, given: g.given, grow: g.grow, changes: g.changes, lateShare: g.lateShare, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range,
+          /** The frame's whole GPU cost against the frame the mode aims at (gpu-frame-cost.ts), null where passes are not stamped. */
+          cost: cost ? cost.state(governorBudgetMs(pacing)) : null,
+          /** The last frames, each `[gap, thread's work, wait to present, the passes' GPU time added up]` ms: built only when read (a check keeps it at the run's end). */
+          get costTrace() { return cost ? cost.trace() : null },
+          /** What the governor was fed, frame by frame, and what it answered (res-governor.ts `createGovernorFeed`): built only when read. */
+          get feed() { return { fields: GOVERNOR_FEED_FIELDS, rows: pacing.feed.rows() } },
+        }
+      },
+      /** Frames drawn since the page began: a refresh the pacer let go by is not one. */
+      get frames() { return getDrawnFrames() },
+      /** The display's time of the last frame drawn, ms: a check reads frame gaps from it. */
+      get frameAt() { return getDrawnAt() },
       graphics: engineGraphics,
       get flags() { return getFlags() },
       set flags(v: number) { setFlags(v) },
@@ -914,7 +943,15 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     world.recore(url, mod)
     const shadow = getShadow()
     if (shadow) {
-      const on = me.on, held = on ? ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight'].filter((code) => controls.held(code)) : []
+      const moveCodes = [
+        actions.codeOf('moveForward'),
+        actions.codeOf('moveLeft'),
+        actions.codeOf('moveBack'),
+        actions.codeOf('moveRight'),
+        actions.codeOf('sprint'),
+        'ShiftRight',
+      ]
+      const on = me.on, held = on ? moveCodes.filter((code) => controls.held(code)) : []
       if (on) me.walk(false)
       shadow.postMessage({ core: url, module: mod } as never)
       shadow.postMessage({ env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask)

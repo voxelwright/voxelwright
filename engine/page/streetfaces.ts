@@ -3,13 +3,18 @@
 // palette to read them with; the answer is its outside faces (fine.ts `faces`), handed back without a copy. Asked with
 // `cells`, the answer is the look's cells themselves instead, for a car brought to life (decoding them on the page's
 // thread cost a frame when someone got in). Asked with `reach`, its faces come with their smooth words too (#38,
-// fine.ts `facesWithSmooth`): an outside look's, and the kept cars' finer look of their cabin (sf/cabin.mjs).
+// fine.ts `facesWithSmooth`): an outside look's, and the kept cars' finer look of their cabin (sf/cabin.mjs). Asked
+// with `cells` and `kit`, the cells come with their look kit (look-kit.ts, #958): what a woken car's look needs found
+// in them, found here rather than on the page's thread as the car is struck.
 import { coarser, sculptCoupe, sculptKart, type CoupeSpec } from './car-sculpt.ts'
 import { decodeSurface, faces, facesWithSmooth } from './fine.ts'
 import { loadFineCore, wasmSculptCoupeBundle, wasmUnrunAndFaces } from './fine-core.ts'
 import { buildRobotaxiModel } from './robotaxi.ts'
 import { ROBOTAXI_SERVICES } from './robotaxi-services.ts'
 import { unrun } from './runs.ts'
+import { sortFaces } from './sort-faces.ts'
+import { kitBuffers, makeLookKit, type LookKit } from './look-kit.ts'
+import type { VehicleFront } from './skin-clip.ts'
 import { releaseBuffer } from './wasm.ts'
 import { carveWheelWells, stripTyres, type CarveMotor, type WheelProfile } from './wheel-carve.ts'
 
@@ -19,6 +24,8 @@ export interface WorkerCarveSpec {
   motor: CarveMotor
   thingSize: [number, number, number]
   heroFeet?: WheelProfile
+  /** The record's own wheels (`wheelProfile`, #961): carved where it says, not measured. */
+  ownFeet?: WheelProfile
   surface?: string
 }
 
@@ -32,11 +39,19 @@ type AskMsg = {
   cells?: boolean
   carve?: WorkerCarveSpec
   reach?: number
+  /** With `reach`: the faces sorted for the GPU as well (sort-faces.ts), for a look the page refits pieces to (#958). */
+  sort?: boolean
   kartPaint?: number
   sculptCoupe?: CoupeSpec
   coarserBy?: number
   buildRobotaxis?: boolean
+  /** With `cells`: the look's kit too (look-kit.ts), for a car of `front` whose look this is an `outside` part of. */
+  kit?: { per: number; front: number; outside: boolean }
 }
+
+/** A look's kit when asked for one (look-kit.ts): made from its cells as they will be worn, before they are handed over. */
+const kitOf = (cells: Uint16Array, size: [number, number, number], ask: AskMsg['kit']): LookKit | undefined =>
+  ask ? makeLookKit(cells, size, ask.per, (ask.front & 3) as VehicleFront, ask.outside) : undefined
 
 const worker = self as unknown as Worker
 let coreReady = false
@@ -89,23 +104,26 @@ function handle(data: AskMsg) {
   const cells = data.raw ?? unrun(runs!, size[0] * size[1] * size[2], kinds!)
   if (data.cells) {
     if (data.carve) {
-      const { per, low, motor, thingSize, heroFeet, surface } = data.carve
+      const { per, low, motor, thingSize, heroFeet, ownFeet, surface } = data.carve
       const uncarved = heroFeet && heroFeet.feet.length === motor.feet.length
         ? stripTyres(cells, size, per, low, motor, heroFeet) : cells
       const rawSurface = surface ? decodeSurface(surface) : null
       try {
-        const carved = carveWheelWells(uncarved, size, per, low, motor, thingSize, rawSurface, { cache: false })
+        const carved = carveWheelWells(uncarved, size, per, low, motor, thingSize, rawSurface, { cache: false, ...(ownFeet ? { own: ownFeet } : {}) })
         if (carved) {
           const outCells = carved.kinds
           const outSurf = carved.surface
           if (uncarved !== cells) releaseBuffer(uncarved.buffer)
           releaseBuffer(cells.buffer)
+          const kit = kitOf(outCells, size, data.kit)
           const xfer: Transferable[] = outSurf ? [outCells.buffer, outSurf.buffer] : [outCells.buffer]
+          if (kit) xfer.push(...kitBuffers(kit))
           worker.postMessage({
             key,
             cells: outCells,
             wheelProfile: carved.profile,
             ...(outSurf ? { carvedSurface: outSurf } : {}),
+            ...(kit ? { kit } : {}),
           }, xfer)
           return
         }
@@ -114,7 +132,8 @@ function handle(data: AskMsg) {
       }
       if (uncarved !== cells) releaseBuffer(uncarved.buffer)
     }
-    worker.postMessage({ key, cells }, [cells.buffer])
+    const kit = kitOf(cells, size, data.kit)
+    worker.postMessage({ key, cells, ...(kit ? { kit } : {}) }, [cells.buffer, ...(kit ? kitBuffers(kit) : [])])
     return
   }
   // Wheel-well carving for sleeping non-mesh cars' finest exterior LOD so waking/sleeping never pops wheels.
@@ -123,12 +142,12 @@ function handle(data: AskMsg) {
   let wheelProfile: WheelProfile | undefined
   let carvedTemp = false
   if (data.carve) {
-    const { per, low, motor, thingSize, heroFeet, surface } = data.carve
+    const { per, low, motor, thingSize, heroFeet, ownFeet, surface } = data.carve
     const uncarved = heroFeet && heroFeet.feet.length === motor.feet.length
       ? stripTyres(cells, size, per, low, motor, heroFeet) : cells
     const rawSurface = surface ? decodeSurface(surface) : null
     try {
-      const carved = carveWheelWells(uncarved, size, per, low, motor, thingSize, rawSurface, { cache: false })
+      const carved = carveWheelWells(uncarved, size, per, low, motor, thingSize, rawSurface, { cache: false, ...(ownFeet ? { own: ownFeet } : {}) })
       if (carved) {
         meshCells = carved.kinds
         meshSurface = carved.surface ?? null
@@ -146,10 +165,11 @@ function handle(data: AskMsg) {
     if (data.reach) {
       const surfacePairs = meshSurface ?? (data.surface ? (typeof data.surface === 'string' ? decodeSurface(data.surface) : data.surface) : null)
       const made = facesWithSmooth(meshCells, size, data.reach, surfacePairs)
-      worker.postMessage(
-        { key, faces: made.faces, smooth: made.smooth, filled, ...(wheelProfile ? { wheelProfile } : {}) },
-        [made.faces.buffer, made.smooth.buffer],
-      )
+      // Sorted here, not on the page's thread: a car's 90 000 faces took 128 ms there in one frame on an Ally (#958).
+      const sortedFaces = data.sort ? sortFaces(made, undefined, []) : undefined
+      const xfer: Transferable[] = [made.faces.buffer, made.smooth.buffer]
+      if (sortedFaces) xfer.push(sortedFaces.sorted.buffer)
+      worker.postMessage({ key, faces: made.faces, smooth: made.smooth, filled, ...(sortedFaces ? { sortedFaces } : {}), ...(wheelProfile ? { wheelProfile } : {}) }, xfer)
       return
     }
     const made = faces(meshCells, size)

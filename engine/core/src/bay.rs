@@ -22,6 +22,7 @@ thread_local! {
     static PACKS: RefCell<Vec<Pack>> = const { RefCell::new(Vec::new()) };
     static PACK_GEN: Cell<u32> = const { Cell::new(1) };
     static ROOM: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static COOKED: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// The pack `load` last took, until it is asked after (`came`): where its columns start and end, and its `gstep`.
     static CAME: Cell<Option<([i32; 2], [i32; 2], i32)>> = const { Cell::new(None) };
     static HEROES: RefCell<Vec<Hero>> = const { RefCell::new(Vec::new()) };
@@ -935,6 +936,35 @@ pub fn room(bytes: usize) -> *mut u8 {
     })
 }
 
+/// Pre-cooks the raw `BAY1` pack in `ROOM` into a flat `BAYC` binary buffer (with all ground, roof, canopy,
+/// sidewalk, fixture, skybridge, and CSR patch-index passes already completed), optionally stripping dark catenary
+/// wire fixtures (`r <= 3 && mat == 12 | (14 << 8)`). Returns cooked byte length (read via `cooked_ptr`), or -1.
+pub fn cook(strip_wires: bool) -> i32 {
+    let mut bytes = ROOM.with_borrow_mut(std::mem::take);
+    let pack = read_bay1(&bytes, strip_wires);
+    if bytes.capacity() <= 4 << 20 {
+        bytes.clear();
+        ROOM.with_borrow_mut(|r| {
+            if r.capacity() < bytes.capacity() {
+                *r = bytes;
+            }
+        });
+    }
+    let Some(pack) = pack else { return -1 };
+    COOKED.with_borrow_mut(|out| {
+        if out.capacity() > 4 << 20 {
+            *out = Vec::new();
+        }
+        write_bayc(&pack, out);
+        i32::try_from(out.len()).unwrap_or(-1)
+    })
+}
+
+/// Address of the last `BAYC` buffer produced by `cook`.
+pub fn cooked_ptr() -> *const u8 {
+    COOKED.with_borrow(|c| c.as_ptr())
+}
+
 /// Takes the pack in the room. Returns how many packs are held, or -1 where the bytes are not a pack (nothing changes).
 pub fn load() -> i32 {
     let mut bytes = ROOM.with_borrow_mut(std::mem::take);
@@ -1006,6 +1036,7 @@ pub fn packs_mem() -> (usize, usize) {
 /// Approximate heap footprint of non-pack Bay state (`ROOM`, `MARKS`, `KERBS`, `HEROES`, `SECTOR_COLS`, caches, #541).
 pub fn extra_mem_bytes() -> usize {
     let room = ROOM.with_borrow(|r| r.capacity());
+    let cooked = COOKED.with_borrow(|c| c.capacity());
     let heroes = HEROES.with_borrow(|h| h.capacity() * std::mem::size_of::<Hero>());
     let marks = MARKS.with_borrow(|m| m.covers.capacity() * 16);
     let kerbs = KERBS.with_borrow(|k| {
@@ -1021,7 +1052,7 @@ pub fn extra_mem_bytes() -> usize {
             + sc.piers.capacity() * std::mem::size_of::<BridgePier>()
     });
     let caches = 2048 * std::mem::size_of::<SolidEntry>() + 1024 * std::mem::size_of::<FootingEntry>();
-    room + heroes + marks + kerbs + sector_cols + caches
+    room + cooked + heroes + marks + kerbs + sector_cols + caches
 }
 
 /// Makes the world the Bay's before any pack has come: packs come and go as the eye moves (the page's bay.ts),
@@ -1066,7 +1097,462 @@ pub fn clear() {
     bump_gen();
 }
 
+const MAGIC_BAY1: u32 = 0x3159_4142; // 'BAY1'
+const MAGIC_BAYC: u32 = 0x4359_4142; // 'BAYC'
+const BAYC_VERSION: u32 = 1;
+const WIRE_DARK_KIND: i32 = 12 | (14 << 8);
+const WIRE_MAX_RADIUS: i32 = 3;
+
 fn read(b: &[u8]) -> Option<Pack> {
+    if b.len() < 4 {
+        return None;
+    }
+    let magic = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    match magic {
+        MAGIC_BAYC => read_bayc(b),
+        MAGIC_BAY1 => read_bay1(b, false),
+        _ => None,
+    }
+}
+
+fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
+    let omit_lows = p.lows.len() > 32_768 && p.trunks.is_empty() && p.fixtures.is_empty();
+    let stored_lows = if omit_lows { 0 } else { p.lows.len() };
+    let total = 128usize
+        + p.restored_sidewalk.len() * 8
+        + p.buildings.len() * 56
+        + p.skybridges.len() * 44
+        + p.verts.len() * 12
+        + p.edge_len.len() * 4
+        + p.trunks.len() * 16
+        + p.fixtures.len() * 32
+        + (p.near.offsets.len() + p.near.data.len()
+            + p.stems.offsets.len() + p.stems.data.len()
+            + p.fixtures_near.offsets.len() + p.fixtures_near.data.len()) * 4
+        + (p.ground.len() + p.top.len() + p.walls.len() + stored_lows * 2) * 2
+        + p.class.len()
+        + p.tint.len()
+        + p.under_leaf_road.len();
+    out.clear();
+    if out.capacity() < total {
+        out.reserve_exact(total - out.capacity());
+    }
+    let push_u32 = |buf: &mut Vec<u8>, v: u32| buf.extend_from_slice(&v.to_le_bytes());
+    let push_i32 = |buf: &mut Vec<u8>, v: i32| buf.extend_from_slice(&v.to_le_bytes());
+    let head: [u32; 32] = [
+        MAGIC_BAYC,
+        BAYC_VERSION,
+        p.gstep as u32,
+        p.gw as u32,
+        p.gx0 as u32,
+        p.gz0 as u32,
+        p.tstep as u32,
+        p.tw as u32,
+        p.tx0 as u32,
+        p.tz0 as u32,
+        p.pw as u32,
+        p.bw as u32,
+        p.ground.len() as u32,
+        p.top.len() as u32,
+        p.under_leaf_road.len() as u32,
+        p.walls.len() as u32,
+        p.buildings.len() as u32,
+        p.verts.len() as u32,
+        p.trunks.len() as u32,
+        p.fixtures.len() as u32,
+        p.near.offsets.len() as u32,
+        p.near.data.len() as u32,
+        p.stems.offsets.len() as u32,
+        p.stems.data.len() as u32,
+        p.fixtures_near.offsets.len() as u32,
+        p.fixtures_near.data.len() as u32,
+        p.skybridges.len() as u32,
+        p.restored_sidewalk.len() as u32,
+        stored_lows as u32,
+        0,
+        0,
+        0,
+    ];
+    for w in head {
+        push_u32(out, w);
+    }
+    for &w in &p.restored_sidewalk {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    for b in &p.buildings {
+        let flags = u32::from(b.home)
+            | (u32::from(b.has_surveyed_bays) << 1)
+            | ((b.special & 3) << 2)
+            | ((b.ground_floor & 7) << 4)
+            | (u32::from(b.glass.is_some()) << 7);
+        push_u32(out, b.first as u32);
+        push_u32(out, b.count as u32);
+        push_u32(out, (b.wall as u32) | ((b.trim as u32) << 16));
+        push_u32(out, b.glass.map_or(0, f32::to_bits));
+        push_i32(out, b.storey);
+        push_i32(out, b.module);
+        push_u32(out, flags);
+        push_u32(out, b.seed);
+        push_i32(out, b.base);
+        push_i32(out, b.eave_med);
+        push_i32(out, b.low[0]);
+        push_i32(out, b.low[1]);
+        push_i32(out, b.high[0]);
+        push_i32(out, b.high[1]);
+    }
+    for s in &p.skybridges {
+        push_u32(out, s.bldg as u32);
+        push_u32(out, s.ax.to_bits());
+        push_u32(out, s.az.to_bits());
+        push_u32(out, s.ux.to_bits());
+        push_u32(out, s.uz.to_bits());
+        push_u32(out, s.len.to_bits());
+        push_u32(out, s.half_w.to_bits());
+        push_i32(out, s.low[0]);
+        push_i32(out, s.low[1]);
+        push_i32(out, s.high[0]);
+        push_i32(out, s.high[1]);
+    }
+    for v in &p.verts {
+        push_i32(out, v[0]);
+        push_i32(out, v[1]);
+        push_i32(out, v[2]);
+    }
+    for &l in &p.edge_len {
+        push_u32(out, l.to_bits());
+    }
+    for t in &p.trunks {
+        push_i32(out, t[0]);
+        push_i32(out, t[1]);
+        push_i32(out, t[2]);
+        push_i32(out, t[3]);
+    }
+    for f in &p.fixtures {
+        for &v in f {
+            push_i32(out, v);
+        }
+    }
+    for slice in [
+        p.near.offsets.as_slice(),
+        p.near.data.as_slice(),
+        p.stems.offsets.as_slice(),
+        p.stems.data.as_slice(),
+        p.fixtures_near.offsets.as_slice(),
+        p.fixtures_near.data.as_slice(),
+    ] {
+        for &v in slice {
+            push_u32(out, v);
+        }
+    }
+    for &v in &p.ground {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for &v in &p.top {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for &v in &p.walls {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    if !omit_lows {
+        for &v in &p.lows {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for &v in &p.highs {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    out.extend_from_slice(&p.class);
+    out.extend_from_slice(&p.tint);
+    out.extend_from_slice(&p.under_leaf_road);
+    debug_assert_eq!(out.len(), total);
+}
+
+fn read_bayc(b: &[u8]) -> Option<Pack> {
+    if b.len() < 128 || b.len() > 256 << 20 {
+        return None;
+    }
+    let mut h = [0u32; 32];
+    for (i, dst) in h.iter_mut().enumerate() {
+        let o = i * 4;
+        *dst = u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    }
+    if h[0] != MAGIC_BAYC || h[1] != BAYC_VERSION {
+        return None;
+    }
+    let gstep = h[2] as i32;
+    let gw = h[3] as i32;
+    let gx0 = h[4] as i32;
+    let gz0 = h[5] as i32;
+    let tstep = h[6] as i32;
+    let tw = h[7] as i32;
+    let tx0 = h[8] as i32;
+    let tz0 = h[9] as i32;
+    let pw = h[10] as i32;
+    let bw = h[11] as i32;
+    if gstep <= 0 || gw <= 1 || gw > 8192 || tstep < 0 || tw < 0 || tw > 8192 {
+        return None;
+    }
+    if (tstep == 0 && tw != 0) || (tstep > 0 && tw < 2) {
+        return None;
+    }
+    let wide = (gw - 1).checked_mul(gstep)?;
+    if wide > 64_000 || gx0.checked_add(wide).is_none() || gz0.checked_add(wide).is_none() {
+        return None;
+    }
+    let top_span = tw.saturating_sub(1).checked_mul(tstep)?;
+    tx0.checked_sub(gx0)?.checked_add(top_span)?;
+    tz0.checked_sub(gz0)?.checked_add(top_span)?;
+    tx0.checked_add(top_span)?;
+    tz0.checked_add(top_span)?;
+    let exp_pw = (wide >> PATCH) + 1;
+    let exp_bw = (wide >> BLOCK) + 1;
+    if pw != exp_pw || bw != exp_bw || pw <= 0 || bw <= 0 {
+        return None;
+    }
+    let pcells = (pw as usize).checked_mul(pw as usize)?;
+    let bcells = (bw as usize).checked_mul(bw as usize)?;
+    let n_ground = h[12] as usize;
+    let n_samples = h[13] as usize;
+    let n_under_leaf = h[14] as usize;
+    let n_walls = h[15] as usize;
+    let n_buildings = h[16] as usize;
+    let n_verts = h[17] as usize;
+    let n_trunks = h[18] as usize;
+    let n_fixtures = h[19] as usize;
+    let n_near_off = h[20] as usize;
+    let n_near_dat = h[21] as usize;
+    let n_stems_off = h[22] as usize;
+    let n_stems_dat = h[23] as usize;
+    let n_fix_off = h[24] as usize;
+    let n_fix_dat = h[25] as usize;
+    let n_skybridges = h[26] as usize;
+    let n_restored = h[27] as usize;
+    let n_lows = h[28] as usize;
+    if n_ground != (gw as usize).checked_mul(gw as usize)?
+        || n_samples != (tw as usize).checked_mul(tw as usize)?
+        || (n_walls != 0 && n_walls != n_samples)
+        || (n_lows != 0 && n_lows != bcells)
+        || (n_lows == 0 && (n_trunks != 0 || n_fixtures != 0))
+    {
+        return None;
+    }
+    let exp_under = (tw as usize).div_ceil(16);
+    if n_under_leaf != 0 && n_under_leaf != exp_under.checked_mul(exp_under)? {
+        return None;
+    }
+    if n_restored != 0 && n_restored != n_samples / 64 + 1 {
+        return None;
+    }
+    let mut from = 128usize;
+    let mut take = |n: usize| -> Option<&[u8]> {
+        let end = from.checked_add(n)?;
+        let part = b.get(from..end)?;
+        from = end;
+        Some(part)
+    };
+    let u32_at = |p: &[u8], o: usize| u32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]);
+    let i32_at = |p: &[u8], o: usize| i32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]);
+    let read_u32s = |bytes: &[u8]| -> Vec<u32> {
+        bytes.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect()
+    };
+    let read_i16s = |bytes: &[u8]| -> Vec<i16> {
+        bytes.chunks_exact(2).map(|w| i16::from_le_bytes([w[0], w[1]])).collect()
+    };
+
+    let restored_sidewalk: Vec<u64> = take(n_restored.checked_mul(8)?)?
+        .chunks_exact(8)
+        .map(|w| u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]))
+        .collect();
+    let bldg_bytes = take(n_buildings.checked_mul(56)?)?;
+    let mut buildings = Vec::with_capacity(n_buildings);
+    for c in bldg_bytes.chunks_exact(56) {
+        let first = u32_at(c, 0) as usize;
+        let count = u32_at(c, 4) as usize;
+        if count == 0 || first.checked_add(count)? > n_verts {
+            return None;
+        }
+        let wt = u32_at(c, 8);
+        let glass_bits = u32_at(c, 12);
+        let storey = i32_at(c, 16);
+        let module = i32_at(c, 20);
+        let flags = u32_at(c, 24);
+        buildings.push(Building {
+            first,
+            count,
+            wall: (wt & 0xffff) as Kind,
+            trim: (wt >> 16) as Kind,
+            glass: (flags & 128 != 0).then(|| f32::from_bits(glass_bits)),
+            storey,
+            module,
+            home: flags & 1 != 0,
+            has_surveyed_bays: flags & 2 != 0,
+            special: (flags >> 2) & 3,
+            ground_floor: (flags >> 4) & 7,
+            seed: u32_at(c, 28),
+            base: i32_at(c, 32),
+            eave_med: i32_at(c, 36),
+            low: [i32_at(c, 40), i32_at(c, 44)],
+            high: [i32_at(c, 48), i32_at(c, 52)],
+        });
+    }
+    let sb_bytes = take(n_skybridges.checked_mul(44)?)?;
+    let mut skybridges = Vec::with_capacity(n_skybridges);
+    for c in sb_bytes.chunks_exact(44) {
+        let bldg = u32_at(c, 0) as usize;
+        if bldg >= n_buildings {
+            return None;
+        }
+        skybridges.push(Skybridge {
+            bldg,
+            ax: f32::from_bits(u32_at(c, 4)),
+            az: f32::from_bits(u32_at(c, 8)),
+            ux: f32::from_bits(u32_at(c, 12)),
+            uz: f32::from_bits(u32_at(c, 16)),
+            len: f32::from_bits(u32_at(c, 20)),
+            half_w: f32::from_bits(u32_at(c, 24)),
+            low: [i32_at(c, 28), i32_at(c, 32)],
+            high: [i32_at(c, 36), i32_at(c, 40)],
+        });
+    }
+    let verts: Vec<[i32; 3]> = take(n_verts.checked_mul(12)?)?
+        .chunks_exact(12)
+        .map(|v| [i32_at(v, 0), i32_at(v, 4), i32_at(v, 8)])
+        .collect();
+    let edge_len: Vec<f32> = take(n_verts.checked_mul(4)?)?
+        .chunks_exact(4)
+        .map(|w| f32::from_bits(u32_at(w, 0)))
+        .collect();
+    let trunks: Vec<[i32; 4]> = take(n_trunks.checked_mul(16)?)?
+        .chunks_exact(16)
+        .map(|v| [i32_at(v, 0), i32_at(v, 4), i32_at(v, 8), i32_at(v, 12)])
+        .collect();
+    let fixtures: Vec<[i32; 8]> = take(n_fixtures.checked_mul(32)?)?
+        .chunks_exact(32)
+        .map(|v| [
+            i32_at(v, 0), i32_at(v, 4), i32_at(v, 8), i32_at(v, 12),
+            i32_at(v, 16), i32_at(v, 20), i32_at(v, 24), i32_at(v, 28),
+        ])
+        .collect();
+    let read_csr = |off_b: &[u8], dat_b: &[u8], max_val: usize| -> Option<PatchIndex> {
+        let offsets = read_u32s(off_b);
+        let data = read_u32s(dat_b);
+        if offsets.is_empty() && data.is_empty() {
+            return Some(PatchIndex::default());
+        }
+        if offsets.len() != pcells + 1 || offsets[0] != 0 || offsets[pcells] as usize != data.len() {
+            return None;
+        }
+        if offsets.windows(2).any(|w| w[0] > w[1]) || data.iter().any(|&v| v as usize >= max_val) {
+            return None;
+        }
+        Some(PatchIndex { offsets, data })
+    };
+    let near = read_csr(take(n_near_off.checked_mul(4)?)?, take(n_near_dat.checked_mul(4)?)?, n_buildings)?;
+    let stems = read_csr(take(n_stems_off.checked_mul(4)?)?, take(n_stems_dat.checked_mul(4)?)?, n_trunks)?;
+    let fixtures_near = read_csr(take(n_fix_off.checked_mul(4)?)?, take(n_fix_dat.checked_mul(4)?)?, n_fixtures)?;
+    let ground = read_i16s(take(n_ground.checked_mul(2)?)?);
+    let top = read_i16s(take(n_samples.checked_mul(2)?)?);
+    let walls: Vec<u16> = take(n_walls.checked_mul(2)?)?
+        .chunks_exact(2)
+        .map(|w| u16::from_le_bytes([w[0], w[1]]))
+        .collect();
+    let (lows, highs) = if n_lows > 0 {
+        (read_i16s(take(n_lows.checked_mul(2)?)?), read_i16s(take(n_lows.checked_mul(2)?)?))
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let class = take(n_samples)?.to_vec();
+    let tint = take(n_samples)?.to_vec();
+    let under_leaf_road = take(n_under_leaf)?.to_vec();
+    if from != b.len() {
+        return None;
+    }
+    let mut pack = Pack {
+        gstep, gw, gx0, gz0, ground,
+        tstep, tw, tx0, tz0, top, class, tint, under_leaf_road, walls,
+        buildings, verts, edge_len, trunks, near, stems, fixtures, fixtures_near,
+        skybridges, restored_sidewalk, pw, lows, highs, bw,
+    };
+    if n_lows == 0 {
+        fill_block_bounds(&mut pack);
+    }
+    Some(pack)
+}
+
+/// Computes per-6.4 m-block `[lows, highs]` from `ground` and `top` (shared by `read_bay1` and coarse `read_bayc`).
+fn fill_block_bounds(p: &mut Pack) {
+    let bcells = (p.bw * p.bw) as usize;
+    p.lows = vec![i16::MAX; bcells];
+    p.highs = vec![i16::MIN; bcells];
+    for j in 0..p.gw {
+        for i in 0..p.gw {
+            let g = p.ground[(j * p.gw + i) as usize];
+            for (bi, bj) in [(i * p.gstep >> BLOCK, j * p.gstep >> BLOCK), ((i * p.gstep - 1).max(0) >> BLOCK, (j * p.gstep - 1).max(0) >> BLOCK)] {
+                let k = (bj.min(p.bw - 1) * p.bw + bi.min(p.bw - 1)) as usize;
+                p.lows[k] = p.lows[k].min(g);
+                p.highs[k] = p.highs[k].max(g);
+            }
+        }
+    }
+    if p.tw > 0 && p.bw > 0 && p.tstep > 0 {
+        let bw = p.bw as usize;
+        let tw_u = p.tw as usize;
+        let block = |v: i32| (v >> BLOCK).clamp(0, p.bw - 1) as usize;
+        let tx_off = p.tx0 - p.gx0;
+        let tz_off = p.tz0 - p.gz0;
+        let mut col_lo = vec![tw_u; bw];
+        let mut col_hi = vec![0usize; bw];
+        for i in 0..p.tw {
+            let start_x = tx_off.saturating_add(i.saturating_mul(p.tstep));
+            let x0 = block(start_x);
+            let x1 = block(start_x.saturating_add(p.tstep - 1));
+            let iu = i as usize;
+            for bx in x0..=x1 {
+                if iu < col_lo[bx] { col_lo[bx] = iu; }
+                col_hi[bx] = iu + 1;
+            }
+        }
+        for j in 0..p.tw {
+            let start_z = tz_off.saturating_add(j.saturating_mul(p.tstep));
+            let z0 = block(start_z);
+            let z1 = block(start_z.saturating_add(p.tstep - 1));
+            let top_row = &p.top[(j as usize) * tw_u..(j as usize + 1) * tw_u];
+            if z0 == z1 {
+                let dst = &mut p.highs[z0 * bw..(z0 + 1) * bw];
+                for bx in 0..bw {
+                    let lo = col_lo[bx];
+                    let hi = col_hi[bx];
+                    if lo < hi {
+                        let mut m = dst[bx];
+                        for &t in &top_row[lo..hi] {
+                            m = m.max(t);
+                        }
+                        dst[bx] = m;
+                    }
+                }
+            } else {
+                for bx in 0..bw {
+                    let lo = col_lo[bx];
+                    let hi = col_hi[bx];
+                    if lo < hi {
+                        let mut m = NONE;
+                        for &t in &top_row[lo..hi] {
+                            m = m.max(t);
+                        }
+                        if m != NONE {
+                            for bz in z0..=z1 {
+                                let k = bz * bw + bx;
+                                p.highs[k] = p.highs[k].max(m);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     let mut head = [0i32; 16];
     if b.len() < 64 {
         return None;
@@ -1130,6 +1616,9 @@ fn read(b: &[u8]) -> Option<Pack> {
             ];
             if !(1..=100).contains(&r[6]) || !(1..=65535).contains(&r[7])
                 || r[..6].iter().any(|v| v.unsigned_abs() > 10_000_000) { return None; }
+            if strip_wires && r[6] <= WIRE_MAX_RADIUS && r[7] == WIRE_DARK_KIND {
+                continue;
+            }
             fixtures.push(r);
         }
     }
@@ -1306,78 +1795,7 @@ fn read(b: &[u8]) -> Option<Pack> {
     };
     // The lowest ground and the highest thing in each patch of 6.4 m, for knowing which sectors are worth making.
     p.bw = (wide >> BLOCK) + 1;
-    p.lows = vec![i16::MAX; (p.bw * p.bw) as usize];
-    p.highs = vec![i16::MIN; (p.bw * p.bw) as usize];
-    for j in 0..p.gw {
-        for i in 0..p.gw {
-            let g = p.ground[(j * p.gw + i) as usize];
-            // A sample on a patch's edge is the next patch's too.
-            for (bi, bj) in [(i * p.gstep >> BLOCK, j * p.gstep >> BLOCK), ((i * p.gstep - 1).max(0) >> BLOCK, (j * p.gstep - 1).max(0) >> BLOCK)] {
-                let k = (bj.min(p.bw - 1) * p.bw + bi.min(p.bw - 1)) as usize;
-                p.lows[k] = p.lows[k].min(g);
-                p.highs[k] = p.highs[k].max(g);
-            }
-        }
-    }
-    // A top sample can straddle a 6.4 m block edge. Count it in every block it reaches so columns past that edge
-    // keep their foliage (#425). Each block bx covers a contiguous column span [col_lo[bx], col_hi[bx]) because
-    // tstep > 0, and NONE == i16::MIN is the identity for i16::max, letting LLVM auto-vectorize the row scan.
-    if p.tw > 0 && p.bw > 0 && p.tstep > 0 {
-        let bw = p.bw as usize;
-        let tw_u = p.tw as usize;
-        let block = |v: i32| (v >> BLOCK).clamp(0, p.bw - 1) as usize;
-        let tx_off = p.tx0 - p.gx0;
-        let tz_off = p.tz0 - p.gz0;
-        let mut col_lo = vec![tw_u; bw];
-        let mut col_hi = vec![0usize; bw];
-        for i in 0..p.tw {
-            let start_x = tx_off.saturating_add(i.saturating_mul(p.tstep));
-            let x0 = block(start_x);
-            let x1 = block(start_x.saturating_add(p.tstep - 1));
-            let iu = i as usize;
-            for bx in x0..=x1 {
-                if iu < col_lo[bx] { col_lo[bx] = iu; }
-                col_hi[bx] = iu + 1;
-            }
-        }
-        for j in 0..p.tw {
-            let start_z = tz_off.saturating_add(j.saturating_mul(p.tstep));
-            let z0 = block(start_z);
-            let z1 = block(start_z.saturating_add(p.tstep - 1));
-            let top_row = &p.top[(j as usize) * tw_u..(j as usize + 1) * tw_u];
-            if z0 == z1 {
-                let dst = &mut p.highs[z0 * bw..(z0 + 1) * bw];
-                for bx in 0..bw {
-                    let lo = col_lo[bx];
-                    let hi = col_hi[bx];
-                    if lo < hi {
-                        let mut m = dst[bx];
-                        for &t in &top_row[lo..hi] {
-                            m = m.max(t);
-                        }
-                        dst[bx] = m;
-                    }
-                }
-            } else {
-                for bx in 0..bw {
-                    let lo = col_lo[bx];
-                    let hi = col_hi[bx];
-                    if lo < hi {
-                        let mut m = NONE;
-                        for &t in &top_row[lo..hi] {
-                            m = m.max(t);
-                        }
-                        if m != NONE {
-                            for bz in z0..=z1 {
-                                let k = bz * bw + bx;
-                                p.highs[k] = p.highs[k].max(m);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    fill_block_bounds(&mut p);
     for &i in &valid_trunks {
         let t = p.trunks[i as usize];
         if t[3] & TRUNK_PALM == 0 {
@@ -1780,10 +2198,26 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
     out
 }
 
+#[derive(Default)]
+struct CleanGroundScratch {
+    cls_grid: Vec<u8>,
+    src: Vec<i16>,
+    h_pad: Vec<i16>,
+    h_pref: Vec<i16>,
+    h_suff: Vec<i16>,
+    v_prev_suff: Vec<i16>,
+    v_cur_raw: Vec<i16>,
+    v_cur_pref: Vec<i16>,
+    v_cur_suff: Vec<i16>,
+    v_next_raw: Vec<i16>,
+    v_next_pref: Vec<i16>,
+    v_next_suff: Vec<i16>,
+    changed: Vec<(usize, i32, i32, i16)>,
+}
+
 thread_local! {
-    static CLEAN_GROUND_SCRATCH: std::cell::RefCell<(Vec<u8>, Vec<i16>)> = const {
-        std::cell::RefCell::new((Vec::new(), Vec::new()))
-    };
+    static CLEAN_GROUND_SCRATCH: std::cell::RefCell<CleanGroundScratch> = std::cell::RefCell::new(CleanGroundScratch::default());
+    static SIDEWALK_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Heal enclosed DEM sinkholes, BART/subway stairwell pits, and narrow sidewalk/road trenches on `Pack::ground`
@@ -1799,9 +2233,24 @@ fn clean_ground(p: &mut Pack) {
     let is_pit_fill = |c: u8| c & BUILT == 0 && matches!(c & 7, ROAD | PAVEMENT | GRASS_HERE | YARD);
 
     const AXES: [(i32, i32); 4] = [(1, 0), (0, 1), (1, 1), (1, -1)];
+    const R: usize = 14;
     CLEAN_GROUND_SCRATCH.with(|cell| {
     let mut guard = cell.borrow_mut();
-    let (cls_grid_vec, src_vec) = &mut *guard;
+    let CleanGroundScratch {
+        cls_grid: cls_grid_vec,
+        src: src_vec,
+        h_pad,
+        h_pref,
+        h_suff,
+        v_prev_suff,
+        v_cur_raw,
+        v_cur_pref,
+        v_cur_suff,
+        v_next_raw,
+        v_next_pref,
+        v_next_suff,
+        changed: changed_list,
+    } = &mut *guard;
     if cls_grid_vec.len() < gn { cls_grid_vec.resize(gn, 0); }
     if src_vec.len() < gn { src_vec.resize(gn, 0); }
     let cls_grid = &mut cls_grid_vec[..gn];
@@ -1837,18 +2286,24 @@ fn clean_ground(p: &mut Pack) {
     }
 
     // Pass A: Narrow road/sidewalk potholes and slit trenches (radius <= 2 m), skipping stairways (`STEPS`).
+    // Border cells (`gi == 0 | gw-1` or `gj == 0 | gw-1`) can bridge at most 1 axis, never >= 2.
     src.copy_from_slice(&p.ground);
-    for gj in 0..gwi {
-        for gi in 0..gwi {
-            let k = gj as usize * gw + gi as usize;
+    for gj in 1..gwi - 1 {
+        let row = gj as usize * gw;
+        for gi in 1..gwi - 1 {
+            let k = row + gi as usize;
             let c = cls_grid[k];
             let cur = src[k];
             if cur <= 5 || !is_street(c) || c & STEPS != 0 {
                 continue;
             }
+            let min_need = cur.saturating_add(5);
             let mut bridges = [(cur, 0i32); 4];
             let mut bn = 0usize;
-            for &(dx, dy) in &AXES {
+            for (ai, &(dx, dy)) in AXES.iter().enumerate() {
+                if bn + (4 - ai) < 2 {
+                    break;
+                }
                 let scan_side = |sx: i32, sy: i32| -> Option<(i16, i32, i32)> {
                     let mut best = i16::MIN;
                     let mut best_d = 1i32;
@@ -1876,7 +2331,7 @@ fn clean_ground(p: &mut Pack) {
                             best_d = d;
                         }
                     }
-                    (best != i16::MIN).then_some((best, best_d, rim))
+                    (best >= min_need).then_some((best, best_d, rim))
                 };
                 if let (Some((ph, pd, pr)), Some((nh, nd, nr))) = (scan_side(dx, dy), scan_side(-dx, -dy)) {
                     let interp = ((ph as i32 * nd + nh as i32 * pd) / (pd + nd)) as i16;
@@ -1897,93 +2352,245 @@ fn clean_ground(p: &mut Pack) {
     // Pass B: Enclosed road craters & BART/subway stairwell pits (up to 14 m radius), requiring all 4 axes
     // to bridge onto surrounding street/sidewalk rims (`street_axes >= 3`). Because road tunnels, highway cuts,
     // and outdoor hill stairways stay open along at least one axis, they never satisfy `bn == 4`.
-    for _ in 0..4 {
-        src.copy_from_slice(&p.ground);
-        let mut changed = false;
-        for gj in 0..gwi {
-            for gi in 0..gwi {
-                let k = gj as usize * gw + gi as usize;
-                let c = cls_grid[k];
-                let cur = src[k];
-                if cur <= 5 || !is_pit_fill(c) {
-                    continue;
-                }
-                let mut targets = [0i16; 4];
-                let mut bn = 0usize;
-                let mut street_axes = 0usize;
-                let mut max_rim = 0i32;
-                for &(dx, dy) in &AXES {
-                    let scan_ray = |sx: i32, sy: i32| -> Option<(i16, i32, i32, bool)> {
-                        let mut best_h = i16::MIN;
-                        let mut best_d = 1i32;
-                        let mut best_street = false;
-                        let mut rim = 0i32;
-                        let mut prev = cur;
-                        for d in 1..=14 {
-                            let nx = gi + sx * d;
-                            let ny = gj + sy * d;
-                            if nx < 0 || nx >= gwi || ny < 0 || ny >= gwi {
-                                break;
-                            }
-                            let nk = ny as usize * gw + nx as usize;
-                            let nc = cls_grid[nk];
-                            let nv = src[nk];
-                            if nc & 7 == WATER_HERE || nv <= 5 {
-                                break;
-                            }
-                            if !is_pit_fill(nc) {
-                                continue;
-                            }
-                            if nc & STEPS == 0 {
-                                let step_jump = nv as i32 - prev as i32;
-                                let rise = nv as i32 - cur as i32;
-                                // Exact equivalence for rise >= 0, d > 0: floor(rise * 10 / d) >= 25 <=> rise * 2 >= 5 * d.
-                                let eff_rim = if rise >= 8 && rise * 2 >= 5 * d {
-                                    step_jump.max(7)
-                                } else {
-                                    step_jump
-                                };
-                                rim = rim.max(eff_rim);
-                                prev = nv;
-                                let st = is_street(nc);
-                                if st && nv > cur + 5 {
-                                    best_street = true;
-                                }
-                                if nv > best_h {
-                                    best_h = nv;
-                                    best_d = d;
-                                }
-                            }
+    // Exact Van Herk / Gil-Werman 14-sample horizontal + 14-row-blocked vertical max filters reject >98% of
+    // non-pit cells in O(1) before any ray scan, and iterations 1..3 only re-scan the ±14 halo of changed cells.
+    let eval_cell = |gi: i32, gj: i32, src: &[i16], cls_grid: &[u8]| -> Option<i16> {
+        let k = gj as usize * gw + gi as usize;
+        let cur = src[k];
+        let mut targets = [0i16; 4];
+        let mut bn = 0usize;
+        let mut street_axes = 0usize;
+        let mut max_rim = 0i32;
+        for &(dx, dy) in &AXES {
+            let scan_ray = |sx: i32, sy: i32| -> Option<(i16, i32, i32, bool)> {
+                let mut best_h = i16::MIN;
+                let mut best_d = 1i32;
+                let mut best_street = false;
+                let mut rim = 0i32;
+                let mut prev = cur;
+                for d in 1..=14 {
+                    let nx = gi + sx * d;
+                    let ny = gj + sy * d;
+                    if nx < 0 || nx >= gwi || ny < 0 || ny >= gwi {
+                        break;
+                    }
+                    let nk = ny as usize * gw + nx as usize;
+                    let nc = cls_grid[nk];
+                    let nv = src[nk];
+                    if nc & 7 == WATER_HERE || nv <= 5 {
+                        break;
+                    }
+                    if !is_pit_fill(nc) {
+                        continue;
+                    }
+                    if nc & STEPS == 0 {
+                        let step_jump = nv as i32 - prev as i32;
+                        let rise = nv as i32 - cur as i32;
+                        // Exact equivalence for rise >= 0, d > 0: floor(rise * 10 / d) >= 25 <=> rise * 2 >= 5 * d.
+                        let eff_rim = if rise >= 8 && rise * 2 >= 5 * d {
+                            step_jump.max(7)
+                        } else {
+                            step_jump
+                        };
+                        rim = rim.max(eff_rim);
+                        prev = nv;
+                        let st = is_street(nc);
+                        if st && nv > cur + 5 {
+                            best_street = true;
                         }
-                        (best_h > cur + 5).then_some((best_h, best_d, rim, best_street))
-                    };
-                    let Some((ph, pd, pr, ps)) = scan_ray(dx, dy) else {
-                        break;
-                    };
-                    let Some((nh, nd, nr, ns)) = scan_ray(-dx, -dy) else {
-                        break;
-                    };
-                    let interp = ((ph as i32 * nd + nh as i32 * pd) / (pd + nd)) as i16;
-                    targets[bn] = interp;
-                    bn += 1;
-                    if ps || ns {
-                        street_axes += 1;
+                        if nv > best_h {
+                            best_h = nv;
+                            best_d = d;
+                        }
                     }
-                    max_rim = max_rim.max(pr.min(nr));
                 }
-                if bn == 4 && street_axes >= 3 && max_rim >= 7 {
-                    targets.sort_unstable();
-                    let fill = ((targets[1] as i32 + targets[2] as i32) / 2) as i16;
-                    if fill as i32 - cur as i32 >= 6 {
-                        p.ground[k] = fill;
-                        changed = true;
-                    }
+                (best_h > cur + 5).then_some((best_h, best_d, rim, best_street))
+            };
+            let Some((ph, pd, pr, ps)) = scan_ray(dx, dy) else {
+                break;
+            };
+            let Some((nh, nd, nr, ns)) = scan_ray(-dx, -dy) else {
+                break;
+            };
+            let interp = ((ph as i32 * nd + nh as i32 * pd) / (pd + nd)) as i16;
+            targets[bn] = interp;
+            bn += 1;
+            if ps || ns {
+                street_axes += 1;
+            }
+            max_rim = max_rim.max(pr.min(nr));
+        }
+        if bn == 4 && street_axes >= 3 && max_rim >= 7 {
+            targets.sort_unstable();
+            let fill = ((targets[1] as i32 + targets[2] as i32) / 2) as i16;
+            if fill as i32 - cur as i32 >= 6 {
+                return Some(fill);
+            }
+        }
+        None
+    };
+
+    let build_vblock = |block_idx: usize, raw: &mut [i16], pref: &mut [i16], suff: &mut [i16], src: &[i16], cls_grid: &[u8]| {
+        let j_start = block_idx * R;
+        for o in 0..R {
+            let dst = &mut raw[o * gw..(o + 1) * gw];
+            let j = j_start + o;
+            if j >= gw {
+                dst.fill(i16::MIN);
+            } else {
+                let row = j * gw;
+                let s_row = &src[row..row + gw];
+                let c_row = &cls_grid[row..row + gw];
+                for i in 0..gw {
+                    let nc = c_row[i];
+                    let nv = s_row[i];
+                    dst[i] = if nv > 5 && nc & 7 != WATER_HERE && is_pit_fill(nc) && nc & STEPS == 0 { nv } else { i16::MIN };
                 }
             }
         }
-        if !changed {
+        pref[..gw].copy_from_slice(&raw[..gw]);
+        for o in 1..R {
+            let (prev_part, cur_part) = pref.split_at_mut(o * gw);
+            let p_prev = &prev_part[(o - 1) * gw..o * gw];
+            let r_cur = &raw[o * gw..(o + 1) * gw];
+            let p_cur = &mut cur_part[..gw];
+            for i in 0..gw {
+                p_cur[i] = p_prev[i].max(r_cur[i]);
+            }
+        }
+        suff[(R - 1) * gw..R * gw].copy_from_slice(&raw[(R - 1) * gw..R * gw]);
+        for o in (0..R - 1).rev() {
+            let (cur_part, next_part) = suff.split_at_mut((o + 1) * gw);
+            let s_cur = &mut cur_part[o * gw..(o + 1) * gw];
+            let s_next = &next_part[..gw];
+            let r_cur = &raw[o * gw..(o + 1) * gw];
+            for i in 0..gw {
+                s_cur[i] = s_next[i].max(r_cur[i]);
+            }
+        }
+    };
+
+    let build_h_van_herk = |row_raw: &[i16], pad: &mut [i16], pref: &mut [i16], suff: &mut [i16]| {
+        let len = gw + 2 * R;
+        pad[..R].fill(i16::MIN);
+        pad[R..R + gw].copy_from_slice(row_raw);
+        pad[R + gw..len].fill(i16::MIN);
+        let mut b = 0usize;
+        while b < len {
+            let end = (b + R).min(len);
+            let mut m = pad[b];
+            pref[b] = m;
+            for idx in (b + 1)..end {
+                m = m.max(pad[idx]);
+                pref[idx] = m;
+            }
+            let mut m = pad[end - 1];
+            suff[end - 1] = m;
+            for idx in (b..end - 1).rev() {
+                m = m.max(pad[idx]);
+                suff[idx] = m;
+            }
+            b = end;
+        }
+    };
+
+    src.copy_from_slice(&p.ground);
+    let pad_len = gw + 2 * R;
+    if h_pad.len() < pad_len { h_pad.resize(pad_len, i16::MIN); }
+    if h_pref.len() < pad_len { h_pref.resize(pad_len, i16::MIN); }
+    if h_suff.len() < pad_len { h_suff.resize(pad_len, i16::MIN); }
+    let v_len = R * gw;
+    for v in [&mut *v_prev_suff, &mut *v_cur_raw, &mut *v_cur_pref, &mut *v_cur_suff, &mut *v_next_raw, &mut *v_next_pref, &mut *v_next_suff] {
+        if v.len() < v_len { v.resize(v_len, i16::MIN); }
+    }
+    let (mut y_lo, mut y_hi, mut x_lo, mut x_hi) = (1usize, gw - 2, 1usize, gw - 2);
+    for iter in 0..4 {
+        changed_list.clear();
+        let box_cells = (y_hi + 1 - y_lo) * (x_hi + 1 - x_lo);
+        if iter > 0 && box_cells * 4 < gn {
+            // Small ±14 halo around previous iteration's changes: horizontal Van Herk over full row or direct scan.
+            for gj in y_lo..=y_hi {
+                let row = gj * gw;
+                for gi in x_lo..=x_hi {
+                    let k = row + gi;
+                    let cur = src[k];
+                    if cur <= 5 || !is_pit_fill(cls_grid[k]) {
+                        continue;
+                    }
+                    if let Some(fill) = eval_cell(gi as i32, gj as i32, src, cls_grid) {
+                        changed_list.push((k, gi as i32, gj as i32, fill));
+                    }
+                }
+            }
+        } else {
+            let b_first = y_lo / R;
+            let b_last = y_hi / R;
+            let n_blocks = gw.div_ceil(R);
+            if b_first == 0 {
+                v_prev_suff[..v_len].fill(i16::MIN);
+            } else {
+                build_vblock(b_first - 1, &mut v_cur_raw[..v_len], &mut v_cur_pref[..v_len], &mut v_prev_suff[..v_len], src, cls_grid);
+            }
+            build_vblock(b_first, &mut v_cur_raw[..v_len], &mut v_cur_pref[..v_len], &mut v_cur_suff[..v_len], src, cls_grid);
+            for blk in b_first..=b_last {
+                if blk + 1 < n_blocks {
+                    build_vblock(blk + 1, &mut v_next_raw[..v_len], &mut v_next_pref[..v_len], &mut v_next_suff[..v_len], src, cls_grid);
+                } else {
+                    v_next_pref[..v_len].fill(i16::MIN);
+                    v_next_suff[..v_len].fill(i16::MIN);
+                }
+                let j_base = blk * R;
+                let o_lo = y_lo.saturating_sub(j_base);
+                let o_hi = (y_hi - j_base).min(R - 1);
+                for o in o_lo..=o_hi {
+                    let gj = j_base + o;
+                    let row = gj * gw;
+                    build_h_van_herk(&v_cur_raw[o * gw..(o + 1) * gw], &mut h_pad[..pad_len], &mut h_pref[..pad_len], &mut h_suff[..pad_len]);
+                    let up_a = &v_prev_suff[o * gw..(o + 1) * gw];
+                    let up_b = if o > 0 { &v_cur_pref[(o - 1) * gw..o * gw] } else { up_a };
+                    let dn_b = &v_next_pref[o * gw..(o + 1) * gw];
+                    let dn_a = if o + 1 < R { &v_cur_suff[(o + 1) * gw..(o + 2) * gw] } else { dn_b };
+                    for gi in x_lo..=x_hi {
+                        let k = row + gi;
+                        let cur = src[k];
+                        if cur <= 5 || !is_pit_fill(cls_grid[k]) {
+                            continue;
+                        }
+                        let need = cur.saturating_add(5);
+                        if h_suff[gi].max(h_pref[gi + R - 1]) <= need { continue; }
+                        if h_suff[gi + R + 1].max(h_pref[gi + 2 * R]) <= need { continue; }
+                        if up_a[gi].max(up_b[gi]) <= need { continue; }
+                        if dn_a[gi].max(dn_b[gi]) <= need { continue; }
+                        if let Some(fill) = eval_cell(gi as i32, gj as i32, src, cls_grid) {
+                            changed_list.push((k, gi as i32, gj as i32, fill));
+                        }
+                    }
+                }
+                if blk < b_last {
+                    std::mem::swap(v_prev_suff, v_cur_suff);
+                    std::mem::swap(v_cur_raw, v_next_raw);
+                    std::mem::swap(v_cur_pref, v_next_pref);
+                    std::mem::swap(v_cur_suff, v_next_suff);
+                }
+            }
+        }
+        if changed_list.is_empty() {
             break;
         }
+        let (mut ny_lo, mut ny_hi, mut nx_lo, mut nx_hi) = (gw, 0usize, gw, 0usize);
+        for &(k, gi, gj, fill) in changed_list.iter() {
+            p.ground[k] = fill;
+            src[k] = fill;
+            let (giu, gju) = (gi as usize, gj as usize);
+            if gju < ny_lo { ny_lo = gju; }
+            if gju > ny_hi { ny_hi = gju; }
+            if giu < nx_lo { nx_lo = giu; }
+            if giu > nx_hi { nx_hi = giu; }
+        }
+        y_lo = ny_lo.saturating_sub(R).max(1);
+        y_hi = (ny_hi + R).min(gw - 2);
+        x_lo = nx_lo.saturating_sub(R).max(1);
+        x_hi = (nx_hi + R).min(gw - 2);
     }
     });
 }
@@ -2000,9 +2607,13 @@ fn clean_sidewalks(p: &mut Pack) {
     const PAD: i32 = 28;
     let tw = p.tw;
     let tstep = p.tstep;
-    let orig_class = p.class.clone();
-    let mut mark = Vec::new();
     let half = tstep / 2;
+    let mut mark = Vec::new();
+    SIDEWALK_SCRATCH.with(|cell| {
+    let mut orig_vec = cell.borrow_mut();
+    orig_vec.clear();
+    orig_vec.extend_from_slice(&p.class);
+    let orig_class = orig_vec.as_slice();
 
     for bi in 0..p.buildings.len() {
         let b = &p.buildings[bi];
@@ -2045,6 +2656,7 @@ fn clean_sidewalks(p: &mut Pack) {
             let i1 = ((max_x - p.tx0) / tstep).clamp(0, tw - 1);
             let j0 = ((min_z - p.tz0) / tstep).clamp(0, tw - 1);
             let j1 = ((max_z - p.tz0) / tstep).clamp(0, tw - 1);
+            let len2 = len * len;
 
             for j in j0..=j1 {
                 let sz = p.tz0 + j * tstep + half;
@@ -2055,9 +2667,12 @@ fn clean_sidewalks(p: &mut Pack) {
                     if cls & 7 != ROAD || cls & 64 != 0 {
                         continue;
                     }
+                    if !mark.is_empty() && (mark[k >> 6] & (1u64 << (k & 63))) != 0 {
+                        continue;
+                    }
                     let sx = p.tx0 + i * tstep + half;
                     let (vx0, vz0) = (sx as f32 - ax, sz as f32 - az);
-                    let t = ((vx0 * dx + vz0 * dz) / (len * len)).clamp(0.0, 1.0);
+                    let t = ((vx0 * dx + vz0 * dz) / len2).clamp(0.0, 1.0);
                     let (qx, qz) = (ax + dx * t, az + dz * t);
                     let (vx, vz) = (sx as f32 - qx, sz as f32 - qz);
                     if vx * nx + vz * nz < -3.0 {
@@ -2074,20 +2689,29 @@ fn clean_sidewalks(p: &mut Pack) {
                     let (ux, uz) = if d >= 1.0 { (vx / d, vz / d) } else { (nx, nz) };
 
                     // Walk outward across the street to verify this is a wide street rather than a narrow alley.
+                    // Early-exit once road_end proves `d <= target` (`>= 115`, or `>= 90` when `d <= SIDEWALK_MED`).
                     let mut road_end = d.round() as i32;
                     let mut hit_edge = false;
                     let mut r = (d.ceil() as i32).max(5);
+                    let stop_at = if d <= SIDEWALK_MED { 90 } else { 115 };
                     while r <= 250 {
-                        let px = (qx + ux * r as f32).floor() as i32;
-                        let pz = (qz + uz * r as f32).floor() as i32;
-                        let ci = (px - p.tx0).div_euclid(tstep);
-                        let cj = (pz - p.tz0).div_euclid(tstep);
-                        if ci < 0 || cj < 0 || ci >= tw || cj >= tw {
+                        let rx = (qx + ux * r as f32).floor() as i32 - p.tx0;
+                        let rz = (qz + uz * r as f32).floor() as i32 - p.tz0;
+                        if rx < 0 || rz < 0 {
+                            hit_edge = true;
+                            break;
+                        }
+                        let ci = rx / tstep;
+                        let cj = rz / tstep;
+                        if ci >= tw || cj >= tw {
                             hit_edge = true;
                             break;
                         }
                         if orig_class[(cj * tw + ci) as usize] & 7 == ROAD {
                             road_end = r;
+                            if road_end >= stop_at {
+                                break;
+                            }
                         } else {
                             break;
                         }
@@ -2113,6 +2737,7 @@ fn clean_sidewalks(p: &mut Pack) {
             }
         }
     }
+    });
     p.restored_sidewalk = mark;
 }
 
@@ -3107,6 +3732,8 @@ fn repair_building_roofs(p: &mut Pack) {
         med_buf.extend_from_slice(&filled);
         let mut nbrs = [0i16; 9];
         let mut wide_nbrs = [0i16; 25];
+        let (mut b1_min, mut b1_max) = (i16::MAX, i16::MIN);
+        let mut b1_has_drop = false;
         for lj in 0..h {
             let row_k = lj * w;
             let r0 = lj * stride;
@@ -3115,6 +3742,9 @@ fn repair_building_roofs(p: &mut Pack) {
             for li in 0..w {
                 let cur = valid_pad[r1 + li + 1];
                 if cur == NONE {
+                    if inside[row_k + li] {
+                        b1_has_drop = true;
+                    }
                     continue;
                 }
                 let k = row_k + li;
@@ -3216,6 +3846,12 @@ fn repair_building_roofs(p: &mut Pack) {
                     }
                 }
                 med_buf[k] = out;
+                if out >= min_roof[k] {
+                    if out < b1_min { b1_min = out; }
+                    if out > b1_max { b1_max = out; }
+                } else {
+                    b1_has_drop = true;
+                }
             }
         }
         // Pass B2 (L0): Ray-bounded 4-axis morphological closing / pit-fill (#868).
@@ -3224,7 +3860,8 @@ fn repair_building_roofs(p: &mut Pack) {
         // axis only), polygon lightwells, wide courtyards, pitched gable ridges, smooth valleys, and porches stay untouched.
         closed_buf.clear();
         closed_buf.extend_from_slice(&med_buf);
-        if tstep == 5 && w >= 3 && h >= 3 {
+        let b2_needed = b1_has_drop || (b1_max as i32 - b1_min as i32) > 14;
+        if tstep == 5 && w >= 3 && h >= 3 && b2_needed {
             const CLOSE_R: usize = 3;
             let (wi, hi) = (w as i32, h as i32);
             // 3-cell sentinel-padded copy (`B2_OUT` outside footprint, `B2_DROP` invalid inside dropout) removes all
@@ -3264,6 +3901,7 @@ fn repair_building_roofs(p: &mut Pack) {
                     }
                     rim
                 };
+                let b1_max_i = b1_max as i32;
                 for iter in 0..2 {
                     b2_writes.clear();
                     let (mut ny_lo, mut ny_hi, mut nx_lo, mut nx_hi) = (h, 0usize, w, 0usize);
@@ -3279,6 +3917,7 @@ fn repair_building_roofs(p: &mut Pack) {
                             let cur_eff = if cur_valid { pv } else { min_roof[k] };
                             let cur_i = cur_eff as i32;
                             let thresh = if cur_valid { cur_i + 14 } else { cur_i };
+                            if b1_max_i <= thresh { continue; }
                             let pk = pk_u as isize;
                             let mut bridges = [(cur_eff, 0i32); 4];
                             let mut bn = 0usize;
@@ -13381,5 +14020,178 @@ mod header_limits {
             sort_small_i16(&mut small);
             assert_eq!(small, ref_v);
         }
+    }
+
+    #[test]
+    fn bayc_roundtrip_matches_raw_pack_bit_for_bit() {
+        let gstep = 10i32;
+        let gw = 16i32;
+        let gx0 = 500_000i32;
+        let gz0 = 670_000i32;
+        let tstep = 5i32;
+        let tw = 32i32;
+        let tx0 = gx0;
+        let tz0 = gz0;
+        let mut ground = vec![100i16; (gw * gw) as usize];
+        // Add a 1-cell sinkhole and a 3x3 enclosed pit so clean_ground actively modifies terrain.
+        ground[5 * gw as usize + 5] = 70;
+        for dj in 9..=11 {
+            for di in 9..=11 {
+                ground[dj * gw as usize + di] = 75;
+            }
+        }
+        let mut top = vec![NONE; (tw * tw) as usize];
+        let mut class = vec![ROAD; (tw * tw) as usize];
+        let mut tint = vec![8u8; (tw * tw) as usize];
+        for j in 0..tw {
+            for i in 0..tw {
+                let k = (j * tw + i) as usize;
+                class[k] = if i < 4 { PAVEMENT } else { ROAD | 128 };
+                tint[k] = 7;
+                if (6..=18).contains(&i) && (6..=18).contains(&j) {
+                    top[k] = 180;
+                    class[k] = PAVEMENT;
+                }
+            }
+        }
+        // Single-cell rooftop lidar spike and a small canopy crown.
+        top[12 * tw as usize + 12] = 240;
+        for j in 22..=26 {
+            for i in 22..=26 {
+                let k = (j * tw + i) as usize;
+                class[k] = PAVEMENT | CANOPY;
+                top[k] = 195;
+            }
+        }
+        // One rectangular building footprint (with street-facing flag bit 2 + open air bit 1).
+        let bx0 = tx0 + 6 * tstep;
+        let bx1 = tx0 + 18 * tstep;
+        let bz0 = tz0 + 6 * tstep;
+        let bz1 = tz0 + 18 * tstep;
+        let verts: [[i32; 3]; 4] = [
+            [bx0, bz0, 3],
+            [bx1, bz0, 3],
+            [bx1, bz1, 1],
+            [bx0, bz1, 1 | 4],
+        ];
+        let bldg_row: [i32; 6] = [0, 4, kind(BRICK, colour(2, 3)) as i32, (kind(CONCRETE, grey(3)) as i32) | (1 << 16) | (45 << 17) | (1 << 24), 32 | (24 << 8) | (1 << 16), 100];
+        let trunks: [[i32; 4]; 1] = [[tx0 + 24 * tstep, tz0 + 24 * tstep, 195, 2 | (20 << 8)]];
+        let fixtures: [[i32; 8]; 2] = [
+            // Normal steel pole fixture
+            [tx0 + 10, 100, tz0 + 10, tx0 + 10, 180, tz0 + 10, 12, kind(STEEL, grey(5)) as i32],
+            // Dark overhead catenary wire fixture (stripped when strip_wires == true)
+            [tx0 + 20, 160, tz0 + 20, tx0 + 80, 160, tz0 + 20, 2, WIRE_DARK_KIND],
+        ];
+        let mut raw = Vec::new();
+        let head: [i32; 16] = [
+            MAGIC_BAY1 as i32, 0, 0, 0,
+            gstep, gw, gx0, gz0,
+            tstep, tw, tx0, tz0,
+            1, verts.len() as i32, trunks.len() as i32, 0,
+        ];
+        for w in head { raw.extend_from_slice(&w.to_le_bytes()); }
+        for g in ground { raw.extend_from_slice(&g.to_le_bytes()); }
+        for t in top { raw.extend_from_slice(&t.to_le_bytes()); }
+        raw.extend_from_slice(&class);
+        raw.extend_from_slice(&tint);
+        for w in bldg_row { raw.extend_from_slice(&w.to_le_bytes()); }
+        for v in verts { for w in v { raw.extend_from_slice(&w.to_le_bytes()); } }
+        for t in trunks { for w in t { raw.extend_from_slice(&w.to_le_bytes()); } }
+        raw.extend_from_slice(b"SFST");
+        raw.extend_from_slice(&(fixtures.len() as u32).to_le_bytes());
+        for f in fixtures { for w in f { raw.extend_from_slice(&w.to_le_bytes()); } }
+
+        for strip_wires in [false, true] {
+            let p_raw = read_bay1(&raw, strip_wires).expect("raw BAY1 parse");
+            if strip_wires {
+                assert_eq!(p_raw.fixtures.len(), 1, "wire fixture must be stripped when strip_wires=true");
+            } else {
+                assert_eq!(p_raw.fixtures.len(), 2, "wire fixture must stay when strip_wires=false");
+            }
+            let ptr = room(raw.len());
+            // SAFETY: `room(raw.len())` allocates a contiguous buffer of `raw.len()` bytes.
+            unsafe { std::ptr::copy_nonoverlapping(raw.as_ptr(), ptr, raw.len()); }
+            let cooked_len = cook(strip_wires);
+            assert!(cooked_len > 128, "cook must emit valid BAYC buffer");
+            // SAFETY: `cooked_ptr()` points to `cooked_len` bytes produced by `cook`.
+            let cooked = unsafe { std::slice::from_raw_parts(cooked_ptr(), cooked_len as usize) }.to_vec();
+            let p_cooked = read(&cooked).expect("BAYC read");
+
+            assert_eq!(p_cooked.gstep, p_raw.gstep);
+            assert_eq!(p_cooked.gw, p_raw.gw);
+            assert_eq!(p_cooked.gx0, p_raw.gx0);
+            assert_eq!(p_cooked.gz0, p_raw.gz0);
+            assert_eq!(p_cooked.tstep, p_raw.tstep);
+            assert_eq!(p_cooked.tw, p_raw.tw);
+            assert_eq!(p_cooked.tx0, p_raw.tx0);
+            assert_eq!(p_cooked.tz0, p_raw.tz0);
+            assert_eq!(p_cooked.pw, p_raw.pw);
+            assert_eq!(p_cooked.bw, p_raw.bw);
+            assert_eq!(p_cooked.ground, p_raw.ground);
+            assert_eq!(p_cooked.top, p_raw.top);
+            assert_eq!(p_cooked.class, p_raw.class);
+            assert_eq!(p_cooked.tint, p_raw.tint);
+            assert_eq!(p_cooked.under_leaf_road, p_raw.under_leaf_road);
+            assert_eq!(p_cooked.walls, p_raw.walls);
+            assert_eq!(p_cooked.verts, p_raw.verts);
+            assert_eq!(p_cooked.edge_len.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                       p_raw.edge_len.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+            assert_eq!(p_cooked.trunks, p_raw.trunks);
+            assert_eq!(p_cooked.fixtures, p_raw.fixtures);
+            assert_eq!(p_cooked.near.offsets, p_raw.near.offsets);
+            assert_eq!(p_cooked.near.data, p_raw.near.data);
+            assert_eq!(p_cooked.stems.offsets, p_raw.stems.offsets);
+            assert_eq!(p_cooked.stems.data, p_raw.stems.data);
+            assert_eq!(p_cooked.fixtures_near.offsets, p_raw.fixtures_near.offsets);
+            assert_eq!(p_cooked.fixtures_near.data, p_raw.fixtures_near.data);
+            assert_eq!(p_cooked.restored_sidewalk, p_raw.restored_sidewalk);
+            assert_eq!(p_cooked.lows, p_raw.lows);
+            assert_eq!(p_cooked.highs, p_raw.highs);
+            assert_eq!(p_cooked.buildings.len(), p_raw.buildings.len());
+            for (a, b) in p_cooked.buildings.iter().zip(p_raw.buildings.iter()) {
+                assert_eq!((a.first, a.count, a.wall, a.trim, a.glass.map(f32::to_bits), a.storey, a.module, a.home),
+                           (b.first, b.count, b.wall, b.trim, b.glass.map(f32::to_bits), b.storey, b.module, b.home));
+                assert_eq!((a.special, a.ground_floor, a.seed, a.base, a.has_surveyed_bays, a.eave_med, a.low, a.high),
+                           (b.special, b.ground_floor, b.seed, b.base, b.has_surveyed_bays, b.eave_med, b.low, b.high));
+            }
+        }
+    }
+
+    #[test]
+    fn bayc_rejects_malformed_and_truncated_buffers() {
+        assert!(read(&[]).is_none());
+        assert!(read(b"BAYC").is_none());
+        let mut bad_ver = vec![0u8; 128];
+        bad_ver[0..4].copy_from_slice(&MAGIC_BAYC.to_le_bytes());
+        bad_ver[4..8].copy_from_slice(&99u32.to_le_bytes());
+        assert!(read(&bad_ver).is_none());
+
+        // Construct a valid cooked pack, then mutate it to verify bounds & validation checks never panic.
+        let raw = {
+            let mut r = Vec::new();
+            let head: [i32; 16] = [MAGIC_BAY1 as i32, 0, 0, 0, 10, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            for w in head { r.extend_from_slice(&w.to_le_bytes()); }
+            for _ in 0..36 { r.extend_from_slice(&50i16.to_le_bytes()); }
+            r
+        };
+        let p = read(&raw).expect("valid minimal BAY1");
+        let mut cooked = Vec::new();
+        write_bayc(&p, &mut cooked);
+        assert!(read(&cooked).is_some());
+        // Truncated by 1 byte
+        assert!(read(&cooked[..cooked.len() - 1]).is_none());
+        // Trailing garbage byte
+        let mut extra = cooked.clone();
+        extra.push(0);
+        assert!(read(&extra).is_none());
+        // Bad pw/bw mismatch
+        let mut bad_pw = cooked.clone();
+        bad_pw[40..44].copy_from_slice(&99u32.to_le_bytes());
+        assert!(read(&bad_pw).is_none());
+        // Invalid CSR data index
+        let mut bad_csr = cooked.clone();
+        bad_csr[80..84].copy_from_slice(&2u32.to_le_bytes()); // near.offsets.len = 2
+        bad_csr[84..88].copy_from_slice(&1u32.to_le_bytes()); // near.data.len = 1 (n_buildings = 0)
+        assert!(read(&bad_csr).is_none());
     }
 }

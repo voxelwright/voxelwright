@@ -1,6 +1,6 @@
 // Regression checks for traversal stutter root causes:
 // 1. CPU-backed 2D OffscreenCanvas (`willReadFrequently: true`) + GPU mipmaps in screens.ts (no cross-API Skia flush).
-// 2. Shared per-frame storefront sign paint budget across sync() + prepare() and people label cache-miss cap.
+// 2. Shared per-frame budget of storefront signs asked of the sign worker across sync() + prepare(), and people label cache-miss cap.
 // 3. Board frustum culling, moving-camera sharpening debounce, and neon PoT height hysteresis (boards.ts).
 // 4. Hero-mesh vertexOcclusion, markBaselineSupported, and surfaceMaskLevels byte-exact parity + slice pacing + async pipeline prewarm.
 // 5. Cable-car phase coordination early-out exactness + retained cableBases warmup (street.ts).
@@ -62,14 +62,14 @@ const decodeOct = (ix, iy) => {
 
 test('offscreen 2D canvases feeding WebGPU uploads use willReadFrequently and screens.ts builds mips on GPU', () => {
   const screensSrc = read('page/screens.ts')
-  assert.match(screensSrc, /paper\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/)
+  // (Kept on the GPU only while a video plays: canvas-readback.mjs holds every `lay` call to that.)
+  assert.match(screensSrc, /paper\.getContext\('2d',\s*\{\s*willReadFrequently:\s*!onGpu\s*\}\)/)
   assert.doesNotMatch(screensSrc, /\bmipCanvases\b/, 'CPU mipCanvases loop should stay removed')
   assert.match(screensSrc, /screens-mip/, 'screens.ts should generate mip levels on the GPU')
   assert.match(screensSrc, /\bmipsDirty\b/, 'screens.ts should generate mips lazily inside draw()')
 
   for (const [rel, pattern] of [
-    ['page/storefront-signs.ts', /paper\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
-    ['page/people.ts', /paper\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
+    ['page/sign-words.ts', /paper\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
     ['page/pieces.ts', /canvas\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
     ['page/neon.ts', /c\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
     ['page/logos.ts', /small\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
@@ -78,7 +78,7 @@ test('offscreen 2D canvases feeding WebGPU uploads use willReadFrequently and sc
   }
 })
 
-test('createStorefrontSigns shares a single per-frame paint budget across sync() and prepare()', async () => {
+test('createStorefrontSigns shares a single per-frame budget of signs asked for across sync() and prepare()', async () => {
   const { createStorefrontSigns } = await import('../page/storefront-signs.ts')
   const prevOffscreen = globalThis.OffscreenCanvas
   const prevShaderStage = globalThis.GPUShaderStage
@@ -121,10 +121,12 @@ test('createStorefrontSigns shares a single per-frame paint budget across sync()
       copyExternalImageToTexture() { copyCalls++ },
     },
   }
+  // The sign worker's stand-in: it counts what it is asked for and never answers (sign-words.mjs runs the real one).
+  let asks = 0
+  const painter = { paint: () => { asks++; return new Promise(() => {}) } }
   try {
-    const signs = await createStorefrontSigns(mockDevice, 'rgba16float')
-    assert.equal(ctxOptions.length, 1)
-    assert.equal(ctxOptions[0].opts?.willReadFrequently, true, 'storefront-signs atlas canvas must request CPU backing')
+    const signs = await createStorefrontSigns(mockDevice, 'rgba16float', { painter })
+    assert.equal(ctxOptions.length, 0, 'storefront-signs paints no canvas on the page\'s thread (sign-words.ts does)')
     const specs = Array.from({ length: 12 }, (_, i) => ({
       id: `s-${i}`,
       title: `Shop ${i}`,
@@ -142,17 +144,17 @@ test('createStorefrontSigns shares a single per-frame paint budget across sync()
 
     signs.sync(specs)
     signs.prepare(target, view, [0, 1, 0], 1, 0)
-    assert.ok(copyCalls <= 4, `expected sync()+prepare() in one frame to upload <= 4 signs, got ${copyCalls}`)
-    assert.equal(copyCalls, 4)
+    assert.equal(asks, 4, `expected sync()+prepare() in one frame to ask for 4 signs, got ${asks}`)
 
     signs.prepare(target, view, [0, 1, 0], 1, 0)
-    assert.equal(copyCalls, 8, 'second frame should drain next 4 pending signs')
+    assert.equal(asks, 8, 'second frame should ask for the next 4 signs')
 
     signs.prepare(target, view, [0, 1, 0], 1, 0)
-    assert.equal(copyCalls, 12, 'third frame should finish all 12 signs')
+    assert.equal(asks, 12, 'third frame should ask for all 12 signs')
 
     signs.prepare(target, view, [0, 1, 0], 1, 0)
-    assert.equal(copyCalls, 12, 'steady state should upload 0 signs')
+    assert.equal(asks, 12, 'steady state asks for none again')
+    assert.equal(copyCalls, 0, 'nothing is uploaded before a picture comes')
     signs.destroy()
   } finally {
     if (prevOffscreen === undefined) delete globalThis.OffscreenCanvas
@@ -419,7 +421,7 @@ test('street.ts keeps prior cableBases across light updates and prunes minGap id
 })
 
 test('HUD DOM queries, people sign writes, and Voxelmorphism kit retint stay throttled/scoped', () => {
-  assert.match(read('page/people.ts'), /MAX_SIGN_WRITES_PER_FRAME/)
+  assert.match(read('page/people.ts'), /MAX_PLATE_ASKS_PER_FRAME/)
   const hudSrc = read('page/play-hud.ts')
   assert.match(hudSrc, /lastKitScan/, 'play-hud.ts must throttle o.ui.kit adoption scan')
   assert.match(hudSrc, /const anyCue = cueChute \|\| cueFly \|\| cueLand/)
@@ -429,37 +431,194 @@ test('HUD DOM queries, people sign writes, and Voxelmorphism kit retint stay thr
   assert.match(stageSrc, /c\.contains\(l\.el\)/, 'kit stage.js must scope class mutations to affected subtrees')
 })
 
-test('warm release Wasm bay_load stays under 22 ms on dense SF L0 tile when staged', async (t) => {
+test('warm release Wasm bay_load stays fast on raw BAY1 and sub-2ms on cooked BAYC with exact parity when staged', async (t) => {
   const wasmPath = join(engineDir, 'page/core.wasm')
-  const tilePath = join(
+  const relDir = join(
     homedir(),
-    '.village/engine/bay/450-city-paint/sf/releases/02c622eb00f288111b929b1b2b7e1e211fefdd5e8f354d233bafda7f09eaca74/tiles/0/210_267.bay',
+    '.village/engine/bay/450-city-paint/sf/releases/02c622eb00f288111b929b1b2b7e1e211fefdd5e8f354d233bafda7f09eaca74/tiles',
   )
-  if (!existsSync(wasmPath) || !existsSync(tilePath)) {
+  const l0Path = join(relDir, '0/210_267.bay')
+  const l1Path = join(relDir, '1/50_67.bay')
+  const l2Path = join(relDir, '2/12_16.bay')
+  if (!existsSync(wasmPath) || !existsSync(l0Path)) {
     t.skip('requires built engine/page/core.wasm and staged SF release 02c622eb')
     return
   }
-  const { instance } = await WebAssembly.instantiate(readFileSync(wasmPath), {})
+  const wasmBytes = readFileSync(wasmPath)
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {})
   const core = instance.exports
-  const tile = readFileSync(tilePath)
-  const loadOnce = () => {
+  assert.equal(typeof core.bay_cook, 'function', 'core.wasm must export bay_cook')
+  assert.equal(typeof core.bay_cooked, 'function', 'core.wasm must export bay_cooked')
+
+  const loadTimed = (bytes, gx0, gz0, gstep) => {
     core.bay_begin()
-    const at = core.bay_room(tile.length)
-    new Uint8Array(core.memory.buffer, at, tile.length).set(tile)
+    const at = core.bay_room(bytes.length)
+    new Uint8Array(core.memory.buffer, at, bytes.length).set(bytes)
     const t0 = performance.now()
     const rc = core.bay_load()
     const dt = performance.now() - t0
     assert.ok(rc >= 0, `bay_load failed (${rc})`)
+    core.bay_drop(gx0, gz0, gstep)
     return dt
   }
-  loadOnce() // cold warmup
-  const samples = []
-  for (let i = 0; i < 5; i++) samples.push(loadOnce())
-  samples.sort((a, b) => a - b)
-  const median = samples[2]
-  // With #868 roof-integrity passes (B2 closing, B3a/B3b, all-edge C, D), unoptimized 210_267.bay takes ~40-46 ms;
-  // padded median9/b2_pad + sparse perimeter rings + thread-local scratch bring it under 22 ms.
-  assert.ok(median < 22.0, `expected warm bay_load median < 22.0 ms on 210_267.bay, got ${median.toFixed(2)} ms`)
+  const medianOf = (fn) => {
+    fn() // cold warmup
+    const samples = []
+    for (let i = 0; i < 5; i++) samples.push(fn())
+    samples.sort((a, b) => a - b)
+    return samples[2]
+  }
+  const cookBytes = (raw) => {
+    const at = core.bay_room(raw.length)
+    new Uint8Array(core.memory.buffer, at, raw.length).set(raw)
+    const n = core.bay_cook(0)
+    assert.ok(n > 128, `bay_cook failed (${n})`)
+    const cooked = new Uint8Array(core.memory.buffer, core.bay_cooked(), n).slice()
+    assert.equal(new DataView(cooked.buffer).getUint32(0, true), 0x43594142, 'cooked bytes must start with BAYC magic')
+    return cooked
+  }
+
+  const cases = [
+    { name: '0/210_267.bay', path: l0Path, rawBudgetMs: 19.0, cookedBudgetMs: 2.0 },
+    ...(existsSync(l1Path) ? [{ name: '1/50_67.bay', path: l1Path, rawBudgetMs: 18.0, cookedBudgetMs: 2.0 }] : []),
+    ...(existsSync(l2Path) ? [{ name: '2/12_16.bay', path: l2Path, rawBudgetMs: 6.0, cookedBudgetMs: 2.0, maxGrow: 1024 }] : []),
+  ]
+  const { instance: instRaw } = await WebAssembly.instantiate(wasmBytes, {})
+  const { instance: instCook } = await WebAssembly.instantiate(wasmBytes, {})
+  const cRaw = instRaw.exports
+  const cCook = instCook.exports
+
+  for (const c of cases) {
+    const raw = readFileSync(c.path)
+    const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
+    const gstep = dv.getInt32(16, true), gw = dv.getInt32(20, true)
+    const gx0 = dv.getInt32(24, true), gz0 = dv.getInt32(28, true)
+
+    const rawMed = medianOf(() => loadTimed(raw, gx0, gz0, gstep))
+    assert.ok(rawMed < c.rawBudgetMs, `expected raw bay_load median < ${c.rawBudgetMs} ms on ${c.name}, got ${rawMed.toFixed(2)} ms`)
+
+    const cooked = cookBytes(raw)
+    if (c.maxGrow !== undefined) {
+      assert.ok(cooked.length <= raw.length + c.maxGrow, `expected compact cooked ${c.name} <= ${raw.length + c.maxGrow} B, got ${cooked.length} B`)
+    }
+    const cookedMed = medianOf(() => loadTimed(cooked, gx0, gz0, gstep))
+    assert.ok(cookedMed < c.cookedBudgetMs, `expected cooked BAYC bay_load median < ${c.cookedBudgetMs} ms on ${c.name}, got ${cookedMed.toFixed(2)} ms`)
+
+    // Bit-exact query parity across ground_at, feet_at, world_kind, world_solid, and sector_span.
+    cRaw.bay_begin(); cCook.bay_begin()
+    {
+      const p1 = cRaw.bay_room(raw.length); new Uint8Array(cRaw.memory.buffer, p1, raw.length).set(raw); assert.ok(cRaw.bay_load() > 0)
+      const p2 = cCook.bay_room(cooked.length); new Uint8Array(cCook.memory.buffer, p2, cooked.length).set(cooked); assert.ok(cCook.bay_load() > 0)
+    }
+    const wide = (gw - 1) * gstep
+    for (let sz = 0; sz < 8; sz++) {
+      for (let sx = 0; sx < 8; sx++) {
+        const x = gx0 + Math.floor(((sx + 0.5) * wide) / 8)
+        const z = gz0 + Math.floor(((sz + 0.5) * wide) / 8)
+        const g1 = cRaw.ground_at(x, z), g2 = cCook.ground_at(x, z)
+        const f1 = cRaw.feet_at(x, z), f2 = cCook.feet_at(x, z)
+        assert.equal(g2, g1, `${c.name} ground_at mismatch at (${x},${z})`)
+        assert.equal(f2, f1, `${c.name} feet_at mismatch at (${x},${z})`)
+        assert.equal(cCook.world_kind(x, g2 + 20, z), cRaw.world_kind(x, g1 + 20, z), `${c.name} world_kind mismatch at (${x},${z})`)
+        assert.equal(cCook.world_solid(x, f2 - 1, z), cRaw.world_solid(x, f1 - 1, z), `${c.name} world_solid mismatch at (${x},${z})`)
+      }
+    }
+    const lod = gstep <= 10 ? 0 : gstep <= 20 ? 4 : 7
+    const sectorW = 64 << lod
+    const sxs = Math.floor((gx0 + wide / 2) / sectorW)
+    const szs = Math.floor((gz0 + wide / 2) / sectorW)
+    const sp1 = new Int32Array(cRaw.memory.buffer, cRaw.sector_span(sxs, szs, lod), 2).slice()
+    const sp2 = new Int32Array(cCook.memory.buffer, cCook.sector_span(sxs, szs, lod), 2).slice()
+    assert.deepEqual([...sp2], [...sp1], `${c.name} sector_span mismatch`)
+    cRaw.bay_drop(gx0, gz0, gstep)
+    cCook.bay_drop(gx0, gz0, gstep)
+  }
+})
+
+test('BAYC pre-cook matches raw BAY1 bit-for-bit, strips wire fixtures identically, and rejects corrupt buffers', async (t) => {
+  const wasmPath = join(engineDir, 'page/core.wasm')
+  if (!existsSync(wasmPath)) {
+    t.skip('requires built engine/page/core.wasm')
+    return
+  }
+  const { stripWireFixtures } = await import('../page/bay.ts')
+  const wasmBytes = readFileSync(wasmPath)
+  const { instance: i1 } = await WebAssembly.instantiate(wasmBytes, {})
+  const { instance: i2 } = await WebAssembly.instantiate(wasmBytes, {})
+  const cRaw = i1.exports, cCook = i2.exports
+
+  // Build synthetic BAY1 tile with ground sinkhole, rooftop spike, building, trunk, pole fixture, and wire fixture.
+  const gstep = 10, gw = 16, gx0 = 500000, gz0 = 670000, tstep = 5, tw = 32, tx0 = gx0, tz0 = gz0
+  const samples = tw * tw
+  const nb = 1, nv = 4, nt = 1, nFix = 2
+  const totalBytes = 64 + gw * gw * 2 + samples * 2 + samples + samples + nb * 24 + nv * 12 + nt * 16 + 8 + nFix * 32
+  const buf = new ArrayBuffer(totalBytes)
+  const dv = new DataView(buf), u8 = new Uint8Array(buf)
+  const head = [0x31594142, 0, 0, 0, gstep, gw, gx0, gz0, tstep, tw, tx0, tz0, nb, nv, nt, 0]
+  for (let i = 0; i < 16; i++) dv.setInt32(i * 4, head[i], true)
+  let off = 64
+  for (let i = 0; i < gw * gw; i++, off += 2) dv.setInt16(off, i === 5 * gw + 5 ? 70 : 100, true)
+  const topOff = off
+  for (let j = 0; j < tw; j++) {
+    for (let i = 0; i < tw; i++, off += 2) {
+      const inB = i >= 6 && i <= 18 && j >= 6 && j <= 18
+      dv.setInt16(off, i === 12 && j === 12 ? 240 : inB ? 180 : -32768, true)
+    }
+  }
+  for (let j = 0; j < tw; j++) {
+    for (let i = 0; i < tw; i++, off++) {
+      const inB = i >= 6 && i <= 18 && j >= 6 && j <= 18
+      u8[off] = inB || i < 4 ? 1 : 0 | 128
+    }
+  }
+  for (let i = 0; i < samples; i++, off++) u8[off] = 7
+  const bldgRow = [0, 4, 2 | (20 << 8), 4 | (3 << 8), 32 | (24 << 8) | (1 << 16), 100]
+  for (const w of bldgRow) { dv.setInt32(off, w, true); off += 4 }
+  const verts = [[tx0 + 30, tz0 + 30, 3], [tx0 + 90, tz0 + 30, 3], [tx0 + 90, tz0 + 90, 1], [tx0 + 30, tz0 + 90, 5]]
+  for (const v of verts) for (const w of v) { dv.setInt32(off, w, true); off += 4 }
+  for (const w of [tx0 + 120, tz0 + 120, 195, 2 | (20 << 8)]) { dv.setInt32(off, w, true); off += 4 }
+  u8.set([0x53, 0x46, 0x53, 0x54], off); off += 4
+  dv.setUint32(off, nFix, true); off += 4
+  const fixtures = [
+    [tx0 + 10, 100, tz0 + 10, tx0 + 10, 180, tz0 + 10, 12, 12 | (5 << 8)],
+    [tx0 + 20, 160, tz0 + 20, tx0 + 80, 160, tz0 + 20, 2, 12 | (14 << 8)],
+  ]
+  for (const f of fixtures) for (const w of f) { dv.setInt32(off, w, true); off += 4 }
+  assert.equal(off, totalBytes)
+  assert.ok(topOff > 64)
+
+  const strippedRaw = new Uint8Array(stripWireFixtures(buf))
+  const rAt = cRaw.bay_room(strippedRaw.length)
+  new Uint8Array(cRaw.memory.buffer, rAt, strippedRaw.length).set(strippedRaw)
+  cRaw.bay_begin()
+  assert.equal(cRaw.bay_load(), 1)
+
+  const cAt = cCook.bay_room(u8.length)
+  new Uint8Array(cCook.memory.buffer, cAt, u8.length).set(u8)
+  const cookedLen = cCook.bay_cook(1)
+  assert.ok(cookedLen > 128, `expected cookedLen > 128, got ${cookedLen}`)
+  const cooked = new Uint8Array(cCook.memory.buffer, cCook.bay_cooked(), cookedLen).slice()
+  assert.equal(new DataView(cooked.buffer).getUint32(0, true), 0x43594142)
+
+  cCook.bay_begin()
+  const lAt = cCook.bay_room(cooked.length)
+  new Uint8Array(cCook.memory.buffer, lAt, cooked.length).set(cooked)
+  assert.equal(cCook.bay_load(), 1)
+
+  for (let dz = 5; dz < 145; dz += 10) {
+    for (let dx = 5; dx < 145; dx += 10) {
+      const x = gx0 + dx, z = gz0 + dz
+      assert.equal(cCook.ground_at(x, z), cRaw.ground_at(x, z))
+      assert.equal(cCook.feet_at(x, z), cRaw.feet_at(x, z))
+      assert.equal(cCook.world_kind(x, 160, z), cRaw.world_kind(x, 160, z))
+      assert.equal(cCook.world_solid(x, 160, z), cRaw.world_solid(x, 160, z))
+    }
+  }
+  // Truncated BAYC must be rejected cleanly without trapping.
+  const bad = cooked.subarray(0, cooked.length - 1)
+  const bAt = cCook.bay_room(bad.length)
+  new Uint8Array(cCook.memory.buffer, bAt, bad.length).set(bad)
+  assert.equal(cCook.bay_load(), -1)
 })
 
 test('SunMaps.plan() top-K bitmask buffers match reference full sort including tie breaks', async () => {
@@ -710,8 +869,11 @@ test('gameplay stutter & latency guards stay wired across rendering, audio, stre
   assert.match(frameLoopSrc, /gpuInFlight\s*=\s*clock\.busy/, 'frame-loop.ts must piggyback GPU backpressure on clock.busy instead of per-frame onSubmittedWorkDone')
   assert.match(frameSceneSrc, /giForceFullFrames,\s*2\)/, 'frame-scene.ts must keep post-edit giForceFullFrames <= 2')
   assert.match(frameOverlaysSrc, /600 \* 600/, 'frame-overlays.ts must gate envProbe cameraCut on large probe origin jump (> 60 m)')
-  // Post-frame Bay tile take scheduling and unbuffered raw pointer input.
-  assert.match(read('page/bay.ts'), /setTimeout\(.*0\)/, 'bay.ts scheduleMainTake must yield to a post-rAF macrotask')
+  // Post-frame Bay tile take scheduling, off-thread BAYC pre-cooking, and unbuffered raw pointer input.
+  const baySrc = read('page/bay.ts')
+  assert.match(baySrc, /setTimeout\(.*0\)/, 'bay.ts scheduleMainTake must yield to a post-rAF macrotask')
+  assert.match(baySrc, /bay-cook\.ts/, 'bay.ts must pre-cook fetched tiles off the main thread via bay-cook.ts')
+  assert.match(read('sf/bundle.mjs'), /'bay-cook':\s*'page\/bay-cook\.ts'/, 'sf/bundle.mjs must bundle bay-cook.ts worker entry')
   assert.match(read('page/input.ts'), /pointerrawupdate/, 'input.ts must listen to pointerrawupdate under pointer lock')
   // Audio dirty tracking & coalescing + throttled vehicleProbe.
   assert.match(read('page/sound/sound.ts'), /workletSent/, 'sound.ts must skip unchanged AudioWorklet SET posts')

@@ -31,6 +31,7 @@ const makeEl = (tag = 'div') => {
     setAttribute(k, v) { attrs.set(k, String(v)) },
     removeAttribute(k) { attrs.delete(k) },
     append(...nodes) { this.children.push(...nodes) },
+    appendChild(node) { this.children.push(node); return node },
     replaceChildren(...nodes) { this.children = [...nodes] },
     remove() {},
     classList: {
@@ -47,6 +48,8 @@ globalThis.removeEventListener = eventBus.removeEventListener.bind(eventBus)
 globalThis.dispatchEvent = eventBus.dispatchEvent.bind(eventBus)
 globalThis.document = {
   createElement: (tag) => makeEl(tag),
+  // (stunts.ts writes its read-outs into text nodes of their own, #974.)
+  createTextNode: (data) => ({ data, textContent: data }),
   getElementById: () => null,
 }
 

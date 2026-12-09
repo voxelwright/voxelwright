@@ -1,7 +1,7 @@
 // A car a model makes is a car one drives (#245). The real page in Chrome, a shared world of its own, and the helper
 // with stand-ins for the models: a reply of parts (test/made-cars/hatchback.json, cells of 10 cm, its nose at z 0)
 // and a program (test/made-cars/roadster.js, cells of 2.5 cm, its nose at +x), each saying `drives`. Each is typed
-// on the ask bar and stands alive: E gets on, W takes it the way its white lamps face (read from its own cells, not
+// on the ask bar and stands alive: F gets on, W takes it the way its white lamps face (read from its own cells, not
 // from its motor), its yellow stripe is on its left, V puts the eye in its seat. A punt with nothing that rolls is
 // driven on small wheels under its corners, and the place says so. "make it drivable", aimed at a car
 // made with no `drives`, brings that one to life where it stood. "a car" (make/kept/) is driven. The better model's
@@ -100,12 +100,12 @@ try {
     const side = [-w.front[2], w.front[0]], n = Math.hypot(...side) || 1, x = w.at[0] / 10 + (side[0] / n) * 3.2, z = w.at[2] / 10 + (side[1] / n) * 3.2
     e.pose.x = x; e.pose.z = z; e.pose.y = e.ground(x, z) + 1.7; e.pose.yaw = Math.atan2(w.at[0] / 10 - x, -(w.at[2] / 10 - z)); e.pose.pitch = -0.2; e.me.walk(true)
   }, ref)
-  /** Gets on the thing near (E), and what the card says. */
+  /** Gets on the thing near (F), and what the card says. */
   const getOn = async (ref) => {
     await walkUp(ref)
     await page.waitForFunction((ref) => engine.alive.near?.ref === ref, ref, { timeout: 10_000 }).catch(() => {})
     const near = await page.evaluate(() => engine.alive.near?.ref ?? null)
-    await page.keyboard.press('KeyE'); await page.waitForTimeout(400)
+    await page.keyboard.press('KeyF'); await page.waitForTimeout(400)
     return { near, ...(await page.evaluate(() => ({ riding: engine.alive.riding?.ref ?? null, note: document.querySelector('#card p.note')?.textContent ?? '' }))) }
   }
   /** Holds W: how far it went and which way, in the world's cells. */
@@ -133,7 +133,7 @@ try {
     if (pictures && out) { await walkUp(t.id); await page.waitForFunction((ref) => engine.alive.near?.ref === ref, t.id, { timeout: 10_000 }).catch(() => {}); await page.waitForTimeout(1500); await page.screenshot({ path: join(out, `${pictures}-beside.png`) }) }
     const n = await nose(t)
     const on = await getOn(t.id)
-    check(on.near === t.id && on.riding === t.id, `${what}: E gets on it (near ${on.near === t.id}, riding ${on.riding === t.id})`)
+    check(on.near === t.id && on.riding === t.id, `${what}: F gets on it (near ${on.near === t.id}, riding ${on.riding === t.id})`)
     check(cardSays(on.note, asked, facts.measured?.zero_to_100_s), `${what}: the card says "${on.note}": ${asked.top_kmh ? `${asked.top_kmh} km/h as asked, ` : 'no top speed (none was asked), '}0 to 100 near the ${asked.zero_to_100_s} s asked, as measured in the engine's own solver`)
     const went = await drive(1500, pictures && out ? join(out, `${pictures}-behind.png`) : undefined), m = Math.hypot(...went) / 10
     const ahead = (went[0] * n.way[0] + went[1] * n.way[1]) / 10
@@ -144,7 +144,7 @@ try {
     check(seat, `${what}: V puts the eye in its seat`)
     if (pictures && out) await page.screenshot({ path: join(out, `${pictures}-seat.png`) })
     await page.keyboard.press('KeyV'); await page.waitForTimeout(200)
-    await page.keyboard.press('KeyE'); await page.waitForTimeout(300)
+    await page.keyboard.press('KeyF'); await page.waitForTimeout(300)
   }
 
   // ── Helper A: a reply of parts ──
@@ -164,7 +164,7 @@ try {
   check(enliven.label === 'Make' && !enliven.all.some((t) => t.id === still.made?.id) && !!alive, `"make it drivable" reads ${enliven.label}, and the car looked at is alive in its place (${alive ? alive.id : 'none'})`)
   check(!!alive && Math.hypot(alive.at[0] - still.made.at[0], alive.at[2] - still.made.at[2]) <= 3, `where it stood: ${still.made?.at} then ${alive?.at}`)
   const said = answered.filter((l) => l.stage === 'note').map((l) => l.why)
-  check(said.includes('Your plain red box car is alive: walk up to it and press E'), `the place says so: ${JSON.stringify(said)}`)
+  check(said.includes('Your plain red box car is alive: walk up to it and press F'), `the place says so: ${JSON.stringify(said)}`)
   // Asked again before it is driven anywhere: aimed at a thing that lives, the words are not for bringing it to life,
   // and go where any words go (here a new thing is made of them); the living car is as it was.
   const was = answered.length, again = await ask('make it drivable')
@@ -182,10 +182,10 @@ try {
   if (shipped.made?.controls) {
     const on = await getOn(shipped.made.id)
     const went = await drive(1500), m = Math.hypot(...went) / 10
-    check(on.riding === shipped.made.id && m > 1.5, `E gets on it and W drives it ${m.toFixed(1)} m`)
+    check(on.riding === shipped.made.id && m > 1.5, `F gets on it and W drives it ${m.toFixed(1)} m`)
     // As it was kept (make/kept/): 190 km/h asked, 0 to 100 in 9.4 s measured.
     check(on.note === '190 km/h, 0 to 100 in 9.4 s', `its card says "${on.note}": 190 km/h as asked, 0 to 100 in 9.4 s as measured when it was kept`)
-    await page.keyboard.press('KeyE'); await page.waitForTimeout(300)
+    await page.keyboard.press('KeyF'); await page.waitForTimeout(300)
   }
   await undo({ world: server.url, journal, id: shipped.made?.id })
   // Nothing that rolls: driven all the same, on small wheels under its corners, and the place says so.
@@ -210,7 +210,7 @@ try {
   // (It may have been left nose against something by the drive above: it is backed off with S.)
   const kept = await things(), riding = await page.evaluate(() => engine.alive.riding?.ref ?? null), on = await drive(1500, undefined, 'KeyS')
   check(seated.riding === quick.made?.id && best() && kept.some((t) => t.id === quick.made?.id) && !kept.some((t) => /better/.test(t.name)) && riding === quick.made?.id && Math.hypot(...on) > 5, `the better one, come while someone sits in the quick one, is kept and not swapped in: the rider is still in it (${riding === quick.made?.id}) and backs it ${(Math.hypot(...on) / 10).toFixed(1)} m; the world has ${kept.map((t) => t.name).join(', ')}`)
-  await page.keyboard.press('KeyE'); await page.waitForTimeout(300)
+  await page.keyboard.press('KeyF'); await page.waitForTimeout(300)
   await undo({ world: server.url, journal, id: quick.made?.id })
   // A second, left alone: the better one takes its place, alive.
   await open(b, '70,17.2,412')

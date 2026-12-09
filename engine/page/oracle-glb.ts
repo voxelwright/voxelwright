@@ -8,9 +8,11 @@
 // depth; the planes are read back, packed and posted to serve.mjs (`/workbench/oracle/capture`).
 import type { HeroInstance, HeroRenderer, ShaderDebugView } from './hero-mesh.ts'
 import { heroInstance, heroSubMeshInstances } from './hero-vehicle.ts'
-import type { View } from './march.ts'
+import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import type { Piece } from './pieces.ts'
-import { DEPTH, FAR, NEAR, viewProjection } from '../probe/gpu.ts'
+import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
+import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
+import { DEPTH, FAR, NEAR, viewProjection, type Offscreen } from '../probe/gpu.ts'
 
 export interface OracleHost {
   readonly device: GPUDevice
@@ -37,9 +39,51 @@ export interface OracleCaptureResult {
   readonly height: number
   readonly ms: number
 }
-export interface DiffOracle {
-  load(url: string): Promise<{ vertexCount: number; indexCount: number; texture: readonly [number, number]; mips: number }>
+export interface SourceDisplayInput {
+  readonly width: number
+  readonly height: number
+  readonly format: GPUTextureFormat
+  readonly view: View
+  readonly prevView?: View
+  readonly prevAspect?: number
+  readonly ndcJitter: readonly [number, number]
+  readonly writeVelocity: boolean
+  readonly cameraCut: boolean
+  readonly main: boolean
+  readonly reflected: boolean
+  readonly piece: Piece
+  readonly sun: readonly [number, number, number, number]
+  readonly sunColour: readonly [number, number, number, number]
+  readonly ambient: readonly [number, number, number, number]
+  readonly clipBelowY: number
+  readonly tubeLights: GPUBuffer
+  readonly knobs: GPUBuffer
+  /** The pass's target and temporal state, for a view that draws the engine's wheels itself (#961). */
+  readonly target?: Offscreen
+  readonly temporal?: OverlayTemporal
+  /** The podium floor in world cells (the stage centre's height). */
+  readonly floorY?: number
+}
+export interface SourceDisplayPass {
+  readonly active: boolean
+  /** The loaded pack has no wheels of its own (a reduced copy, #947): the engine's wheels stay drawn beside it. */
+  readonly bodyOnly: boolean
+  prepare(input: SourceDisplayInput): boolean
+  record(pass: GPURenderPassEncoder): void
+  recordAux(pass: GPURenderPassEncoder): void
+  /** Blended parts (a multi-part pack's glass, #961), recorded last in the same pass, after everything opaque. */
+  recordGlass?(pass: GPURenderPassEncoder): void
+}
+export type NormalMapMode = 'on' | 'off' | 'flip-green'
+/** A pack with no wheel triangles is a body only (a reduced copy, #947), so the engine's wheels stay drawn beside it. */
+export const packIsBodyOnly = (header: Readonly<Record<string, unknown>>): boolean => Number(header.wheelTriangles) === 0
+export interface DiffOracle extends SourceDisplayPass {
+  load(url: string): Promise<{ vertexCount: number; indexCount: number; texture: readonly [number, number]; mips: number; normalMapped: boolean }>
   capture(opts: OracleCaptureOptions): Promise<OracleCaptureResult>
+  setDisplay(on: boolean): void
+  /** Debug A/B for a reduced copy (#947): the map as baked, off (vertex normals), or with green flipped. */
+  setNormalMap(mode: NormalMapMode): void
+  isDisplayed(): boolean
   unload(): void
 }
 
@@ -92,6 +136,273 @@ struct V { @builtin(position) clip: vec4f, @location(0) @interpolate(flat) tags:
 }
 @fragment fn fs(i: V) -> @location(0) vec4u { return i.tags; }`
 
+/** Floats in the lit shader's uniform (`LitU`). */
+export const LIT_WORDS = 92
+
+/**
+ * The lit shader's world-light hooks where there is no world (the source view): the sun unshadowed, no local lights.
+ * A pass with a world (husk-view.ts `HUSK_WORLD_WGSL`) defines them from the engine's own sun maps and local lights.
+ */
+export const LIT_NO_WORLD_WGSL = /* wgsl */ `
+fn litSunSeen(p: vec3f, n: vec3f) -> f32 { return 1.0; }
+fn litAmbient(n: vec3f, v: vec3f, direct: f32, l: vec3f, fallback: vec3f) -> vec3f { return fallback; }
+fn litLocal(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, coat: f32) -> vec3f { return vec3f(0.0); }
+`
+
+export const LIT_WGSL = /* wgsl */ `
+const PI = 3.14159265;
+${TUBE_LIGHTS_STRUCT}
+${TUBE_LIGHTS_EVAL_WGSL}
+${WORKBENCH_KNOBS_STRUCT}
+
+struct LitU {
+  vp: mat4x4f,
+  world: mat4x4f,
+  prevVP: mat4x4f,
+  prevWorld: mat4x4f,
+  jitterSize: vec4f,
+  eye: vec4f,
+  sun: vec4f,
+  sunColour: vec4f,
+  ambient: vec4f,
+  clipState: vec4f,
+  // x: 1 when the pack carries a tangent-space normal map and per-vertex frames and it is on (#947); y: green's sign.
+  material: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> u: LitU;
+@group(0) @binding(1) var albedoTex: texture_2d<f32>;
+@group(0) @binding(2) var albedoSampler: sampler;
+@group(0) @binding(3) var<uniform> tubeLights: TubeLights;
+@group(0) @binding(4) var<uniform> knobs: WorkbenchKnobs;
+// Linear rgba8unorm, glTF convention (+Y image-up); a 1x1 flat texel when the pack has none.
+@group(0) @binding(5) var normalTex: texture_2d<f32>;
+
+struct LitV {
+  @builtin(position) position: vec4f,
+  @location(0) world: vec3f,
+  @location(1) worldNormal: vec3f,
+  @location(2) uv: vec2f,
+  @location(3) current: vec4f,
+  @location(4) previous: vec4f,
+  @location(5) wheel: f32,
+  @location(6) worldT: vec3f,
+  @location(7) worldB: vec3f,
+  @location(8) worldN: vec3f,
+}
+
+fn litVertex(p: vec3f, n: vec3f, uv: vec2f, wheel: f32, t: vec3f, b: vec3f, fn_: vec3f) -> LitV {
+  let world = u.world * vec4f(p, 1.0);
+  let cur = u.vp * world;
+  var prev = vec4f(0.0);
+  if (u.eye.w > 0.5) {
+    prev = u.prevVP * (u.prevWorld * vec4f(p, 1.0));
+  }
+  let clip = vec4f(cur.xy - u.jitterSize.xy * cur.w, cur.zw);
+  // The piece's world matrix is a rotation and translation (cells are cubes), so frame axes carry like directions.
+  return LitV(clip, world.xyz, (u.world * vec4f(n, 0.0)).xyz, uv, cur, prev, wheel,
+    (u.world * vec4f(t, 0.0)).xyz, (u.world * vec4f(b, 0.0)).xyz, (u.world * vec4f(fn_, 0.0)).xyz);
+}
+
+@vertex fn vs(
+  @location(0) p: vec3f,
+  @location(1) n: vec3f,
+  @location(2) uv: vec2f,
+  @location(3) wheel: f32,
+) -> LitV {
+  return litVertex(p, n, uv, wheel, vec3f(0.0), vec3f(0.0), vec3f(0.0));
+}
+
+// Reduced copies (#947): T, B (image-up) and N per vertex, already carried into the posed frame by the pack.
+@vertex fn vs_nm(
+  @location(0) p: vec3f,
+  @location(1) n: vec3f,
+  @location(2) uv: vec2f,
+  @location(3) wheel: f32,
+  @location(4) t: vec3f,
+  @location(5) b: vec3f,
+  @location(6) fn_: vec3f,
+) -> LitV {
+  return litVertex(p, n, uv, wheel, t, b, fn_);
+}
+
+fn schlickF(c: f32, f0: vec3f) -> vec3f {
+  let x = 1.0 - clamp(c, 0.0, 1.0);
+  let x2 = x * x;
+  return f0 + (vec3f(1.0) - f0) * (x2 * x2 * x);
+}
+
+fn ggxSpec(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
+  let a = rough * rough;
+  let a2 = a * a;
+  let nh2 = nh * nh;
+  let d = (1.0 - nh2) + a2 * nh2;
+  let gV = nl * sqrt(nv * nv * (1.0 - a2) + a2);
+  let gL = nv * sqrt(nl * nl * (1.0 - a2) + a2);
+  return a2 / (PI * d * d) * 0.5 / max(gV + gL, 1e-5);
+}
+
+fn litShade(in: LitV, front: bool) -> vec3f {
+  let baseCol = textureSample(albedoTex, albedoSampler, in.uv).rgb;
+  // Every layer below (diffuse, base specular, coat, softboxes, tubes) reads this one normal, so with a normal map the
+  // coat follows the baked surface rather than the low mesh's triangle-sized kinks.
+  let tn = (textureSample(normalTex, albedoSampler, in.uv).xyz * 2.0 - 1.0) * vec3f(1.0, u.material.y, 1.0);
+  let mapped = tn.x * in.worldT + tn.y * in.worldB + tn.z * in.worldN;
+  let useMap = u.material.x > 0.5 && dot(mapped, mapped) > 1e-12;
+  let nSrc = select(in.worldNormal, mapped, useMap);
+  let nLen = length(nSrc);
+  let nRaw = select(vec3f(0.0, 1.0, 0.0), nSrc / max(nLen, 1e-6), nLen > 1e-6);
+  let n = nRaw * select(-1.0, 1.0, front);
+  let v = normalize(u.eye.xyz - in.world);
+  let l = u.sun.xyz;
+  let h0 = v + l;
+  let h = h0 * inverseSqrt(max(dot(h0, h0), 1e-12));
+  let nl = max(dot(n, l), 0.0);
+  let nv = max(dot(n, v), 0.001);
+  let nh = clamp(dot(n, h), 0.0, 1.0);
+  let vh = max(dot(v, h), 0.0);
+  // The world's shadow on this point (a hook: the source view has no world, the street's mesh car reads the sun's maps).
+  let sunSeen = litSunSeen(in.world, normalize(in.worldNormal) * select(-1.0, 1.0, front));
+
+  // The vertex's ninth float: 1 an ORC1 wheel; 2 a multi-part pack's cabin (#961: its own colour, rougher, no coat).
+  let isWheel = in.wheel > 0.5 && in.wheel < 1.5;
+  let isCabin = in.wheel > 1.5;
+  let rough = select(select(clamp(u.clipState.y * knobs.paint0.x + knobs.paint0.y, 0.03, 0.98), 0.92, isWheel), 0.62, isCabin);
+  let coat = select(clamp(u.clipState.z * knobs.paint0.z, 0.0, 1.0), 0.0, isWheel || isCabin);
+  let coatR = clamp(select(u.clipState.w, knobs.paint0.w, knobs.paint0.w >= 0.0), 0.03, 0.98);
+  let dielectricCoat = vec3f(0.04);
+
+  let studio = 1.0 - min(tubeLights.header.w, 1.0) * 0.90;
+  let anchorP = in.world;
+  let solar = u.sunColour.rgb * u.sun.w * knobs.lighting0.y * PI;
+  let sunIrrad = solar * studio * sunSeen;
+  let reflectionDir = reflect(-v, n);
+
+  let coatV = schlickF(nv, dielectricCoat).r * coat;
+  let exitT = 1.0 - coatV;
+  let entryTDiff = 1.0 - coat * schlickF(0.7, dielectricCoat).r;
+  let coatTransSpec = exitT * exitT;
+  let coatTransDiff = exitT * entryTDiff;
+  let baseF = schlickF(nv, dielectricCoat);
+
+  var directDiff = vec3f(0.0);
+  var directBaseSpec = vec3f(0.0);
+  var directCoat = vec3f(0.0);
+  if (nl > 0.0 && any(sunIrrad > vec3f(0.0))) {
+    let sunF = schlickF(vh, dielectricCoat);
+    let tDir = (1.0 - coat * schlickF(nv, dielectricCoat).r) * (1.0 - coat * schlickF(nl, dielectricCoat).r);
+    directDiff = tDir * (1.0 - sunF) * baseCol * (nl / PI) * sunIrrad;
+    directBaseSpec = tDir * sunF * ggxSpec(rough, nv, nl, nh) * nl * sunIrrad;
+    directCoat = coat * sunF * ggxSpec(coatR, nv, nl, nh) * nl * sunIrrad;
+  }
+
+  // The light from all about (a hook: the source view has the overlay's flat ambient, the street's mesh car the world's).
+  let amb = litAmbient(n, v, nl * sunSeen, l, u.ambient.rgb) * knobs.lighting0.z * studio;
+  let reflectGain = knobs.paint1.y;
+  let environmentGain = knobs.lamps0.w;
+  var sky = amb * environmentGain * studio;
+  var skyCoat = amb * environmentGain * studio;
+  if (tubeLights.header.w > 1.2) {
+    sky = evalZebraDome(reflectionDir, rough * rough) * environmentGain;
+    skyCoat = evalZebraDome(reflectionDir, coatR * coatR) * environmentGain;
+  } else if (tubeLights.header.y > 0.15) {
+    let sbGain = environmentGain * knobs.lighting0.w;
+    sky += evalStudioSoftboxes(anchorP, reflectionDir, rough) * sbGain;
+    skyCoat += evalStudioSoftboxes(anchorP, reflectionDir, coatR) * sbGain;
+  } else if (studio > 0.11) {
+    let ground = 0.058 * (amb + solar * max(l.y, 0.0) / PI);
+    let hemiRefl = mix(ground, amb * 1.4, smoothstep(0.0, 0.4, reflectionDir.y));
+    sky = hemiRefl * environmentGain * studio;
+    skyCoat = hemiRefl * environmentGain * studio;
+  }
+
+  let exposure = u.ambient.w * knobs.lighting0.x;
+  let diffuse = (directDiff + baseCol * amb * (1.0 - baseF) * coatTransDiff) * exposure;
+  var env = (directBaseSpec + sky * baseF * coatTransSpec) * reflectGain * exposure;
+  env += evalTubeLights(anchorP, n, -v, baseCol, rough, 0.0, 0.0, 0.0)
+    * coatTransDiff * knobs.lighting0.w * 0.32 * exposure;
+  var coatTerm = vec3f(0.0);
+  if (coat > 0.001) {
+    let studioCoat = evalTubeGlass(anchorP, n, -v, coatV) * knobs.lighting0.w;
+    coatTerm = (directCoat + skyCoat * coatV + studioCoat) * reflectGain * exposure;
+  }
+  // The world's local lights (street lamps, shop fronts, other cars' lamps): a hook, as the sun's shadow is.
+  let localLit = litLocal(anchorP, n, -v, baseCol, rough, coat) * exposure;
+  return diffuse + coatTerm + env + localLit;
+}
+
+fn litMotion(in: LitV) -> vec2f {
+  if (u.eye.w < 0.5 || min(in.previous.w, in.current.w) <= 0.0001) { return vec2f(0.0); }
+  return (in.previous.xy / in.previous.w - in.current.xy / in.current.w) * vec2f(0.5, -0.5);
+}
+
+struct LitVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+
+@fragment fn fs_lit(in: LitV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  if (in.world.y < u.clipState.x) { discard; }
+  return vec4f(litShade(in, front), 1.0);
+}
+
+@fragment fn fs_lit_vel(in: LitV, @builtin(front_facing) front: bool) -> LitVelOut {
+  if (in.world.y < u.clipState.x) { discard; }
+  return LitVelOut(vec4f(litShade(in, front), 1.0), litMotion(in));
+}
+
+@fragment fn fs_aux(in: LitV) -> @location(0) vec4f {
+  let albedo = textureSample(albedoTex, albedoSampler, in.uv).rgb;
+  return vec4f(clamp(albedo, vec3f(0.25), vec3f(1.0)), 0.0);
+}
+`
+
+const litVpViewScratch = new Float32Array(16)
+const litVpProjScratch = new Float32Array(16)
+export function writeLitViewProj(out: Float32Array, eye: readonly [number, number, number], c: View, aspect: number, near: number, far: number): Float32Array {
+  const f = 1 / c.tanHalf
+  const bx = -c.forward[0], by = -c.forward[1], bz = -c.forward[2]
+  const rx = c.right[0], ry = c.right[1], rz = c.right[2]
+  const ux = c.up[0], uy = c.up[1], uz = c.up[2]
+  const ex = eye[0], ey = eye[1], ez = eye[2]
+  litVpViewScratch[0] = rx; litVpViewScratch[1] = ux; litVpViewScratch[2] = bx; litVpViewScratch[3] = 0
+  litVpViewScratch[4] = ry; litVpViewScratch[5] = uy; litVpViewScratch[6] = by; litVpViewScratch[7] = 0
+  litVpViewScratch[8] = rz; litVpViewScratch[9] = uz; litVpViewScratch[10] = bz; litVpViewScratch[11] = 0
+  litVpViewScratch[12] = -(rx * ex + ry * ey + rz * ez)
+  litVpViewScratch[13] = -(ux * ex + uy * ey + uz * ez)
+  litVpViewScratch[14] = -(bx * ex + by * ey + bz * ez)
+  litVpViewScratch[15] = 1
+  litVpProjScratch[0] = f / aspect; litVpProjScratch[1] = 0; litVpProjScratch[2] = 0; litVpProjScratch[3] = 0
+  litVpProjScratch[4] = 0; litVpProjScratch[5] = f; litVpProjScratch[6] = 0; litVpProjScratch[7] = 0
+  litVpProjScratch[8] = 0; litVpProjScratch[9] = 0; litVpProjScratch[10] = far / (near - far); litVpProjScratch[11] = -1
+  litVpProjScratch[12] = 0; litVpProjScratch[13] = 0; litVpProjScratch[14] = (far * near) / (near - far); litVpProjScratch[15] = 0
+  for (let col = 0; col < 4; col++) {
+    for (let row = 0; row < 4; row++) {
+      let sum = 0
+      for (let k = 0; k < 4; k++) sum += litVpProjScratch[k * 4 + row] * litVpViewScratch[col * 4 + k]
+      out[col * 4 + row] = sum
+    }
+  }
+  return out
+}
+
+function writePieceWorldMat(out: Float32Array, piece: Piece, ox: number, oy: number, oz: number): Float32Array {
+  const [x, y, z, w] = piece.rot
+  const s = piece.cell
+  const ax = (1 - 2 * (y * y + z * z)) * s, ay = 2 * (x * y + w * z) * s, az = 2 * (x * z - w * y) * s
+  const bx = 2 * (x * y - w * z) * s, by = (1 - 2 * (x * x + z * z)) * s, bz = 2 * (y * z + w * x) * s
+  const cx = 2 * (x * z + w * y) * s, cy = 2 * (y * z - w * x) * s, cz = (1 - 2 * (x * x + y * y)) * s
+  const crop = piece.texOffset
+  const tx = piece.born.com[0] + (crop ? crop[0] : 0)
+  const ty = piece.born.com[1] + (crop ? crop[1] : 0)
+  const tz = piece.born.com[2] + (crop ? crop[2] : 0)
+  out[0] = ax; out[1] = ay; out[2] = az; out[3] = 0
+  out[4] = bx; out[5] = by; out[6] = bz; out[7] = 0
+  out[8] = cx; out[9] = cy; out[10] = cz; out[11] = 0
+  out[12] = piece.pos[0] - ox - (ax * tx + bx * ty + cx * tz)
+  out[13] = piece.pos[1] - oy - (ay * tx + by * ty + cy * tz)
+  out[14] = piece.pos[2] - oz - (az * tx + bz * ty + cz * tz)
+  out[15] = 1
+  return out
+}
+
 const HALF = (() => {
   const t = new Float32Array(65536)
   for (let h = 0; h < 65536; h++) {
@@ -111,7 +422,7 @@ const SRGB = (() => {
 const toSrgb8 = (linear: number) => SRGB[Math.max(0, Math.min(4095, Math.round(linear * 4095)))]
 const toSnorm8 = (x: number) => Math.max(-127, Math.min(127, Math.round(x * 127)))
 
-function readContainer(buf: ArrayBuffer, magic: string) {
+export function readContainer(buf: ArrayBuffer, magic: string) {
   const bytes = new Uint8Array(buf)
   if (new TextDecoder().decode(bytes.subarray(0, 4)) !== magic) throw new Error(`not an ${magic} container`)
   const headLen = new DataView(buf).getUint32(4, true)
@@ -144,8 +455,34 @@ interface Loaded {
   index: GPUBuffer
   indexCount: number
   texture: GPUTexture
+  textureView: GPUTextureView
+  /** T, B, N per vertex (9 floats) and the tangent-space normal map, for a reduced copy (#947); null for the source. */
+  frame: GPUBuffer | null
+  normalTexture: GPUTexture | null
+  normalView: GPUTextureView
   bind: GPUBindGroup
   uniform: GPUBuffer
+  /** The pack's header says it holds no wheel triangles (a reduced copy is the body only). */
+  bodyOnly: boolean
+}
+
+interface LitSlot {
+  uniform: GPUBuffer
+  group: GPUBindGroup | null
+  textureView: GPUTextureView | null
+  tubeLights: GPUBuffer | null
+  knobs: GPUBuffer | null
+}
+
+interface LitGpu {
+  bindLayout: GPUBindGroupLayout
+  pipelineLayout: GPUPipelineLayout
+  module: GPUShaderModule
+  vertexState: GPUVertexState
+  vertexStateNm: GPUVertexState
+  pipelines: Map<string, GPURenderPipeline>
+  auxPipeline: GPURenderPipeline
+  slots: readonly [LitSlot, LitSlot]
 }
 
 export function createDiffOracle(host: OracleHost): DiffOracle {
@@ -200,9 +537,112 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
   }
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 16 })
 
+  let displayOn = false
+  let normalMapMode: NormalMapMode = 'on'
+  let litGpu: LitGpu | null = null
+  let activeSlot: LitSlot | null = null
+  let activePipeline: GPURenderPipeline | null = null
+  let hasPrevPose = false
+  const litWords = new Float32Array(LIT_WORDS)
+  // The source carries no normal map: one flat texel stands in, so the shader samples unconditionally.
+  const flatNormal = device.createTexture({ label: 'oracle-flat-normal', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+  device.queue.writeTexture({ texture: flatNormal }, new Uint8Array([128, 128, 255, 255]), { bytesPerRow: 4 }, [1, 1])
+  const flatNormalView = flatNormal.createView()
+  const vpScratch = new Float32Array(16)
+  const prevVpScratch = new Float32Array(16)
+  const worldScratch = new Float32Array(16)
+  const prevWorldScratch = new Float32Array(16)
+  const prevOriginScratch: [number, number, number] = [0, 0, 0]
+  const localEyeScratch: [number, number, number] = [0, 0, 0]
+  const prevLocalEyeScratch: [number, number, number] = [0, 0, 0]
+
+  const ensureLitGpu = (): LitGpu => {
+    if (litGpu) return litGpu
+    const bindLayout = device.createBindGroupLayout({
+      label: 'oracle-lit-bgl',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      ],
+    })
+    const pipelineLayout = device.createPipelineLayout({ label: 'oracle-lit-layout', bindGroupLayouts: [bindLayout] })
+    const module = device.createShaderModule({ label: 'oracle-lit', code: LIT_WGSL + LIT_NO_WORLD_WGSL })
+    const packLayout: GPUVertexBufferLayout = {
+      arrayStride: VERTEX_FLOATS * 4,
+      attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' },
+        { shaderLocation: 1, offset: 12, format: 'float32x3' },
+        { shaderLocation: 2, offset: 24, format: 'float32x2' },
+        { shaderLocation: 3, offset: 32, format: 'float32' },
+      ],
+    }
+    const vertexState: GPUVertexState = { module, entryPoint: 'vs', buffers: [packLayout] }
+    const vertexStateNm: GPUVertexState = {
+      module,
+      entryPoint: 'vs_nm',
+      buffers: [packLayout, {
+        arrayStride: 36,
+        attributes: [
+          { shaderLocation: 4, offset: 0, format: 'float32x3' },
+          { shaderLocation: 5, offset: 12, format: 'float32x3' },
+          { shaderLocation: 6, offset: 24, format: 'float32x3' },
+        ],
+      }],
+    }
+    const auxPipeline = device.createRenderPipeline({
+      label: 'oracle-lit-aux',
+      layout: pipelineLayout,
+      vertex: vertexState,
+      fragment: { module, entryPoint: 'fs_aux', targets: [{ format: VIS_NORMAL_FORMAT }] },
+      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less-equal' },
+    })
+    const makeSlot = (name: string): LitSlot => ({
+      uniform: device.createBuffer({ label: `oracle-lit-u-${name}`, size: litWords.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      group: null,
+      textureView: null,
+      tubeLights: null,
+      knobs: null,
+    })
+    litGpu = { bindLayout, pipelineLayout, module, vertexState, vertexStateNm, pipelines: new Map(), auxPipeline, slots: [makeSlot('main'), makeSlot('refl')] }
+    return litGpu
+  }
+
+  const litPipelineFor = (gpuState: LitGpu, format: GPUTextureFormat, writeVelocity: boolean, normalMapped: boolean): GPURenderPipeline => {
+    const key = `${format}:${writeVelocity ? 1 : 0}:${normalMapped ? 'nm' : 'vn'}`
+    let pipe = gpuState.pipelines.get(key)
+    if (pipe) return pipe
+    pipe = device.createRenderPipeline({
+      label: `oracle-lit-${key}`,
+      layout: gpuState.pipelineLayout,
+      vertex: normalMapped ? gpuState.vertexStateNm : gpuState.vertexState,
+      fragment: {
+        module: gpuState.module,
+        entryPoint: writeVelocity ? 'fs_lit_vel' : 'fs_lit',
+        targets: writeVelocity ? [{ format }, { format: VELOCITY_FORMAT }] : [{ format }],
+      },
+      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+    })
+    gpuState.pipelines.set(key, pipe)
+    return pipe
+  }
+
   function unload() {
+    hasPrevPose = false
+    activeSlot = null
+    activePipeline = null
+    if (litGpu) {
+      litGpu.slots[0].group = null; litGpu.slots[0].textureView = null
+      litGpu.slots[1].group = null; litGpu.slots[1].textureView = null
+    }
     if (!loaded) return
     loaded.vertex.destroy(); loaded.index.destroy(); loaded.texture.destroy(); loaded.uniform.destroy()
+    loaded.frame?.destroy(); loaded.normalTexture?.destroy()
     loaded = null
   }
 
@@ -213,34 +653,52 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     const vertexBytes = section('vertex'), indexBytes = section('index'), png = section('png')
     const vertexCount = Number(header.vertexCount), indexCount = Number(header.indexCount)
     if (vertexBytes.byteLength !== vertexCount * VERTEX_FLOATS * 4 || indexBytes.byteLength !== indexCount * 4) throw new Error('oracle pack sections do not match its header')
+    // A reduced copy (#947) adds its tangent frames and normal map; both or neither.
+    const hasFrame = 'frame' in header.sections, hasNormalPng = 'normalPng' in header.sections
+    if (hasFrame !== hasNormalPng) throw new Error('oracle pack has a tangent frame without a normal map, or the reverse')
+    const frameBytes = hasFrame ? section('frame') : null
+    if (frameBytes && frameBytes.byteLength !== vertexCount * 36) throw new Error('oracle pack frame section does not match its header')
     unload()
     device.pushErrorScope('validation')
     const vertex = device.createBuffer({ label: 'oracle-vertex', size: vertexBytes.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
     device.queue.writeBuffer(vertex, 0, vertexBytes)
     const index = device.createBuffer({ label: 'oracle-index', size: indexBytes.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
     device.queue.writeBuffer(index, 0, indexBytes)
-    // Mips by the browser's own high-quality resize: no shader of ours, and minified albedo never aliases.
-    const blob = new Blob([png.slice()], { type: 'image/png' })
-    const full = await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
-    const mips = Math.floor(Math.log2(Math.max(full.width, full.height))) + 1
-    const texture = device.createTexture({ label: 'oracle-albedo', size: [full.width, full.height], format: 'rgba8unorm-srgb', mipLevelCount: mips,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
-    for (let level = 0; level < mips; level++) {
-      const w = Math.max(1, full.width >> level), h = Math.max(1, full.height >> level)
-      const bitmap = level === 0 ? full : await createImageBitmap(full, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high', colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
-      device.queue.copyExternalImageToTexture({ source: bitmap }, { texture, mipLevel: level }, [w, h])
-      if (level > 0) bitmap.close()
+    // Mips by the browser's own high-quality resize: no shader of ours, and minified albedo never aliases. Base colour
+    // is sRGB (decoded by the texture format); the normal map is linear data, so it goes into a plain unorm texture.
+    const mippedTexture = async (bytes: Uint8Array, label: string, format: GPUTextureFormat) => {
+      const full = await createImageBitmap(new Blob([bytes.slice()], { type: 'image/png' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
+      const mips = Math.floor(Math.log2(Math.max(full.width, full.height))) + 1
+      const tex = device.createTexture({ label, size: [full.width, full.height], format, mipLevelCount: mips,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
+      for (let level = 0; level < mips; level++) {
+        const w = Math.max(1, full.width >> level), h = Math.max(1, full.height >> level)
+        const bitmap = level === 0 ? full : await createImageBitmap(full, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high', colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
+        device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: tex, mipLevel: level }, [w, h])
+        if (level > 0) bitmap.close()
+      }
+      const dims = [full.width, full.height] as const
+      full.close()
+      return { tex, mips, dims }
     }
-    const size = [full.width, full.height] as const
-    full.close()
+    const albedo = await mippedTexture(png, 'oracle-albedo', 'rgba8unorm-srgb')
+    const texture = albedo.tex, mips = albedo.mips, size = albedo.dims
+    let frame: GPUBuffer | null = null, normalTexture: GPUTexture | null = null
+    if (frameBytes) {
+      frame = device.createBuffer({ label: 'oracle-frame', size: frameBytes.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(frame, 0, frameBytes)
+      normalTexture = (await mippedTexture(section('normalPng'), 'oracle-normal', 'rgba8unorm')).tex
+    }
     const uniform = device.createBuffer({ label: 'oracle-uniform', size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    const textureView = texture.createView()
     const bind = device.createBindGroup({ layout: rawPipeline.getBindGroupLayout(0), entries: [
-      { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: texture.createView() }, { binding: 2, resource: sampler },
+      { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: textureView }, { binding: 2, resource: sampler },
     ] })
     const error = await device.popErrorScope()
     if (error) throw new Error(`oracle load: ${error.message}`)
-    loaded = { vertex, index, indexCount, texture, bind, uniform }
-    return { vertexCount, indexCount, texture: size, mips }
+    loaded = { vertex, index, indexCount, texture, textureView, bind, uniform, frame, normalTexture, normalView: normalTexture?.createView() ?? flatNormalView, bodyOnly: packIsBodyOnly(header) }
+    hasPrevPose = false
+    return { vertexCount, indexCount, texture: size, mips, normalMapped: frame !== null }
   }
 
   async function capture(opts: OracleCaptureOptions): Promise<OracleCaptureResult> {
@@ -422,5 +880,119 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     }
   }
 
-  return { load, capture, unload }
+  function setDisplay(on: boolean) {
+    displayOn = on
+    if (!on) hasPrevPose = false
+  }
+
+  function isDisplayed() {
+    return displayOn
+  }
+
+  function prepare(input: SourceDisplayInput): boolean {
+    if (!displayOn || !loaded) return false
+    const gpuState = ensureLitGpu()
+    const slot = gpuState.slots[input.reflected ? 1 : 0]
+    if (!slot.group || slot.textureView !== loaded.textureView || slot.tubeLights !== input.tubeLights || slot.knobs !== input.knobs) {
+      slot.group = device.createBindGroup({
+        layout: gpuState.bindLayout,
+        entries: [
+          { binding: 0, resource: { buffer: slot.uniform } },
+          { binding: 1, resource: loaded.textureView },
+          { binding: 2, resource: sampler },
+          { binding: 3, resource: { buffer: input.tubeLights } },
+          { binding: 4, resource: { buffer: input.knobs } },
+          { binding: 5, resource: loaded.normalView },
+        ],
+      })
+      slot.textureView = loaded.textureView
+      slot.tubeLights = input.tubeLights
+      slot.knobs = input.knobs
+    }
+    const v = input.view
+    const ox = Math.floor(v.eye[0] / 64) * 64
+    const oy = Math.floor(v.eye[1] / 64) * 64
+    const oz = Math.floor(v.eye[2] / 64) * 64
+    localEyeScratch[0] = v.eye[0] - ox
+    localEyeScratch[1] = v.eye[1] - oy
+    localEyeScratch[2] = v.eye[2] - oz
+    const aspect = input.width / input.height
+    writeLitViewProj(vpScratch, localEyeScratch, v, aspect, NEAR, FAR)
+    writePieceWorldMat(worldScratch, input.piece, ox, oy, oz)
+
+    const usePrev = input.main && !input.cameraCut && hasPrevPose && input.prevView !== undefined
+    if (usePrev && input.prevView) {
+      const pv = input.prevView
+      prevLocalEyeScratch[0] = pv.eye[0] - ox
+      prevLocalEyeScratch[1] = pv.eye[1] - oy
+      prevLocalEyeScratch[2] = pv.eye[2] - oz
+      writeLitViewProj(prevVpScratch, prevLocalEyeScratch, pv, input.prevAspect ?? aspect, NEAR, FAR)
+      prevWorldScratch[12] += prevOriginScratch[0] - ox
+      prevWorldScratch[13] += prevOriginScratch[1] - oy
+      prevWorldScratch[14] += prevOriginScratch[2] - oz
+      prevOriginScratch[0] = ox; prevOriginScratch[1] = oy; prevOriginScratch[2] = oz
+    } else {
+      prevVpScratch.set(vpScratch)
+      prevWorldScratch.set(worldScratch)
+    }
+
+    litWords.set(vpScratch, 0)
+    litWords.set(worldScratch, 16)
+    litWords.set(prevVpScratch, 32)
+    litWords.set(prevWorldScratch, 48)
+    litWords[64] = input.ndcJitter[0]; litWords[65] = input.ndcJitter[1]
+    litWords[66] = input.width; litWords[67] = input.height
+    litWords[68] = localEyeScratch[0]; litWords[69] = localEyeScratch[1]; litWords[70] = localEyeScratch[2]
+    litWords[71] = usePrev ? 1 : 0
+    litWords[72] = input.sun[0]; litWords[73] = input.sun[1]; litWords[74] = input.sun[2]; litWords[75] = input.sun[3]
+    litWords[76] = input.sunColour[0]; litWords[77] = input.sunColour[1]; litWords[78] = input.sunColour[2]; litWords[79] = input.sunColour[3]
+    litWords[80] = input.ambient[0]; litWords[81] = input.ambient[1]; litWords[82] = input.ambient[2]; litWords[83] = input.ambient[3]
+    litWords[84] = input.clipBelowY; litWords[85] = 0.35; litWords[86] = 1.0; litWords[87] = 0.04
+    litWords[88] = loaded.frame && normalMapMode !== 'off' ? 1 : 0
+    litWords[89] = normalMapMode === 'flip-green' ? -1 : 1
+    device.queue.writeBuffer(slot.uniform, 0, litWords)
+
+    if (input.main) {
+      prevWorldScratch.set(worldScratch)
+      prevOriginScratch[0] = ox; prevOriginScratch[1] = oy; prevOriginScratch[2] = oz
+      hasPrevPose = true
+    }
+
+    activeSlot = slot
+    activePipeline = litPipelineFor(gpuState, input.format, input.writeVelocity, loaded.frame !== null)
+    return true
+  }
+
+  function record(pass: GPURenderPassEncoder) {
+    if (!loaded || !activeSlot?.group || !activePipeline) return
+    pass.setPipeline(activePipeline)
+    pass.setBindGroup(0, activeSlot.group)
+    pass.setVertexBuffer(0, loaded.vertex)
+    if (loaded.frame) pass.setVertexBuffer(1, loaded.frame)
+    pass.setIndexBuffer(loaded.index, 'uint32')
+    pass.drawIndexed(loaded.indexCount)
+  }
+
+  function recordAux(pass: GPURenderPassEncoder) {
+    if (!loaded || !litGpu || !litGpu.slots[0].group) return
+    pass.setPipeline(litGpu.auxPipeline)
+    pass.setBindGroup(0, litGpu.slots[0].group)
+    pass.setVertexBuffer(0, loaded.vertex)
+    pass.setIndexBuffer(loaded.index, 'uint32')
+    pass.drawIndexed(loaded.indexCount)
+  }
+
+  return {
+    get active() { return displayOn && loaded !== null },
+    get bodyOnly() { return loaded?.bodyOnly ?? false },
+    load,
+    capture,
+    setDisplay,
+    setNormalMap(mode: NormalMapMode) { normalMapMode = mode },
+    isDisplayed,
+    prepare,
+    record,
+    recordAux,
+    unload,
+  }
 }

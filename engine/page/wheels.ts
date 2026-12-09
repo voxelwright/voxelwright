@@ -5,7 +5,7 @@
 import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { deformPointCpu, type DeformState } from './deform.ts'
 import type { Foot, Motor, WheelLook } from './living.ts'
-import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
+import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_BYTES, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, rollsOnCarWheels, stripTyres, type FootProfile, type WheelProfile } from './wheel-carve.ts'
@@ -22,7 +22,8 @@ const INST_FLOATS = 32 // centerR(4), axisXW(4), axisYRoll(4), axisZHeat(4), pre
 /** What a face of the wheel is finished as, which the fragment shader draws its fine detail from (finish.x). */
 const PLAIN = 0, TREAD = 1, SIDEWALL = 2, MACHINED = 3, ROTOR = 4, CAP_KIND = 5
 
-const CODE = /* wgsl */ `
+/** The wheels' shader (exported for wgsl-dawn-check and the #948 wiring check). */
+export const WHEELS_WGSL = /* wgsl */ `
 struct U {
   eye: vec3f, tanHalf: f32,
   right: vec3f, aspect: f32,
@@ -39,6 +40,13 @@ ${TUBE_LIGHTS_STRUCT}
 @group(0) @binding(2) var<uniform> tubeLights: TubeLights;
 ${localLightsEval()}
 ${TUBE_LIGHTS_EVAL_WGSL}
+// The world's shadow on the wheel (#948): the march's own sun maps through its own \`sunlit\` (march.ts), at the point in
+// the march's anchor frame (\`in.seen + u.eye\`, the frame the pieces and the mesh car read them in), so a wheel in a
+// building's shadow darkens with the body above it. Off the maps (or with no world bound) it says -1: in the sun.
+${GLOBALS}
+@group(1) @binding(0) var<uniform> g: Globals;
+@group(1) @binding(1) var sunMap: texture_2d_array<f32>;
+${SUNLIT}
 
 struct Out {
   @builtin(position) pos: vec4f,
@@ -286,7 +294,9 @@ fn evalFs(in: Out) -> vec4f {
   let ndl = max(dot(n, u.sun), 0.0);
   let nv = clamp(dot(n, v), 0.0, 1.0);
   let above = 0.5 + 0.5 * n.y;
-  let sunCol = vec3f(1.0, 0.94, 0.84) * 2.4 * u.sunDay * in.arch;
+  var sunSeen = 1.0;
+  if (ndl > 0.0) { let sunny = sunlit(in.seen + u.eye, n, 0u); if (sunny >= 0.0) { sunSeen = sunny; } }
+  let sunCol = vec3f(1.0, 0.94, 0.84) * 2.4 * u.sunDay * in.arch * sunSeen;
   // (At night as much light as the street gives the body, so the wheels do not fall into holes beside it.)
   let skyAmb = mix(vec3f(0.10, 0.095, 0.09), vec3f(0.30, 0.38, 0.50), above) * mix(0.35, 1.0, u.day) * mix(0.4, 1.0, in.arch);
   // (Never below a dielectric's 4%: a black or graphite wheel is clear-coated, and a metal tinted near black would
@@ -889,7 +899,10 @@ interface ActiveWheel {
   state: VehicleState['wheels'][number]
 }
 
-export async function wheels(device: GPUDevice, format: GPUTextureFormat, localLightsBuffer: GPUBuffer, tubeLightsBuffer?: GPUBuffer, options?: { defer?: boolean }): Promise<Wheels> {
+/** What the wheels read of the world for its shadow (#948): the march's globals uniform and its sun maps (\`march.sun.all\`). */
+export interface WheelsWorld { globals: GPUBuffer; sunMap: GPUTextureView }
+
+export async function wheels(device: GPUDevice, format: GPUTextureFormat, localLightsBuffer: GPUBuffer, tubeLightsBuffer?: GPUBuffer, options?: { defer?: boolean; world?: () => WheelsWorld }): Promise<Wheels> {
   // One mesh a look of wheel (the stock one, and each vehicle's own that it asks for), made the first time it is seen.
   const meshes = new Map<string, { buf: GPUBuffer; count: number; order: number }>()
   // A baked rim centre is keyed by identity, so its base64 payload is never stringified per frame.
@@ -927,7 +940,30 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
     ],
   })
-  const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindLayout] })
+  // Group 1: the world's sun maps (#948). Without a world (a viewer, a test), a zeroed globals (no levels) and a 1x1
+  // map: \`sunlit\` finds no level and says -1, read as full sun.
+  const worldLayout = device.createBindGroupLayout({
+    label: 'wheels-world-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
+    ],
+  })
+  const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindLayout, worldLayout] })
+  let noWorld: WheelsWorld | null = null
+  let worldBound: { key: WheelsWorld; group: GPUBindGroup } | null = null
+  const worldGroup = () => {
+    const w = options?.world?.() ?? (noWorld ??= {
+      globals: device.createBuffer({ label: 'wheels-no-world-globals', size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM }),
+      sunMap: device.createTexture({ label: 'wheels-no-world-sun', size: [1, 1, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING }).createView({ dimension: '2d-array' }),
+    })
+    if (worldBound?.key.globals !== w.globals || worldBound.key.sunMap !== w.sunMap) {
+      worldBound = { key: { globals: w.globals, sunMap: w.sunMap }, group: device.createBindGroup({ label: 'wheels-world-bg', layout: worldLayout, entries: [
+        { binding: 0, resource: { buffer: w.globals } }, { binding: 1, resource: w.sunMap },
+      ] }) }
+    }
+    return worldBound.group
+  }
   const vertexBuffers: GPUVertexBufferLayout[] = [
     {
       arrayStride: VERT_FLOATS * 4,
@@ -966,10 +1002,11 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let wheelMod: GPUShaderModule | null = null
   let pipeline: GPURenderPipeline | null = null
   let pipelineVel: GPURenderPipeline | null = null
+  let alphaPipeline: GPURenderPipeline | undefined
   let warming: Promise<void> | null = null
   const warm = (): Promise<void> => {
     if (pipeline && pipelineVel) return Promise.resolve()
-    return (warming ??= shader(device, 'wheels', CODE).then((mod) => {
+    return (warming ??= shader(device, 'wheels', WHEELS_WGSL).then((mod) => {
       wheelMod = mod
       const vertexState: GPUVertexState = { module: mod, entryPoint: 'vs', buffers: vertexBuffers }
       return Promise.all([
@@ -1024,7 +1061,6 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let tick = 0
   let lastCount = 0
   let preparedWriteVel = false
-  let alphaPipeline: GPURenderPipeline | undefined
   let preparedAlpha = false
   /** Where the eye was when the wheels were last drawn (cells): the nearest vehicles get wheels first. */
   let lastEye: [number, number, number] | null = null
@@ -1505,6 +1541,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       if (!pipeline || !pipelineVel) return
       pass.setPipeline(preparedAlpha && alphaPipeline ? alphaPipeline : preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(0, bind)
+      pass.setBindGroup(1, worldGroup())
       pass.setVertexBuffer(1, instBuf)
       for (const r of runs) {
         pass.setVertexBuffer(0, r.mesh.buf)

@@ -140,6 +140,26 @@ export interface PipelinesDeps {
   readonly onVolCloudsReset?: () => void
 }
 
+export interface ShaderWarmupStatus {
+  readonly ready: boolean
+  readonly skipped: boolean
+  readonly phase: 'boot' | 'loader' | 'background' | 'ready'
+  readonly compiled: number
+  readonly total: number
+  readonly durationMs: number
+  /** Forwarded from `gpu.pipelines` when present (Lane 1). */
+  readonly syncAfterReady: number
+  readonly peakInFlightPostBoot: number
+}
+
+interface GpuPipelinesTelemetry {
+  declareWarmSet?(total: number): void
+  markWarmStep?(count?: number): void
+  markReady?(ready?: boolean): void
+  readonly syncAfterReady?: number
+  readonly peakInFlightPostBoot?: number
+}
+
 export interface PipelinesController {
   readonly march: Marcher
   readonly blit: GlowPass
@@ -214,9 +234,11 @@ export interface PipelinesController {
   readonly loaderDone: Promise<void>
   readonly afterNearPaint: Promise<void>
   readonly afterDissolve: Promise<void>
+  readonly shaders: ShaderWarmupStatus
   firstPictured(): void
   nearPictured(): void
   finishLoading(): void
+  warmActiveShadersBehindLoader(opts?: { readonly maxMs?: number }): Promise<void>
   startSecondaryWarmup(): void
 
   ensurePlanet(): void
@@ -255,9 +277,11 @@ export interface PipelinesController {
 
 export interface PacedWarmupOptions {
   readonly delayMs: number
+  readonly startIndex?: number
   readonly isStopped?: () => boolean
   readonly yieldFrame?: () => Promise<void>
   readonly waitMs?: (ms: number) => Promise<void>
+  readonly onStep?: (index: number, total: number) => void
 }
 
 /** Minimum inter-slice delay (ms) between secondary pipeline warmup slices: >= 50 ms on phone/WebKit, >= 32 ms elsewhere. */
@@ -280,13 +304,15 @@ export async function runPacedSlices(
       : Promise.resolve()
   ))
   const waitMs = opts.waitMs ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
-  for (let i = 0; i < slices.length; i++) {
+  const start = Math.max(0, opts.startIndex ?? 0)
+  for (let i = start; i < slices.length; i++) {
     if (opts.isStopped?.()) return
     try {
       await slices[i]()
     } catch (e) {
       console.warn('secondary warmup slice failed:', e)
     }
+    opts.onStep?.(i, slices.length)
     if (i + 1 < slices.length && !opts.isStopped?.()) {
       await yieldFrame()
       if (opts.delayMs > 0) await waitMs(opts.delayMs)
@@ -384,7 +410,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       ? import('../taa.ts').then(({ createTaa }) =>
           createTaa(device, initMax, {
             depthHistory: bootSpec.taaMeta && !bootFastShade,
-            prepared: BUDGET.taaMeta && query.get('tsr') !== 'legacy',
+            prepared: BUDGET.taaPrepared && query.get('tsr') !== 'legacy',
           }))
       : Promise.resolve<TaaPass | null>(null),
     eagerDynShadows && dynShadowsAsked
@@ -441,7 +467,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     eagerFog ? import('../fog.ts').then(({ fog }) => fog(device, gpu.sceneFormat, march, { defer: false })) : Promise.resolve<Fog | null>(null),
     eagerAll ? import('../people.ts').then(({ people }) => people(device, gpu.sceneFormat, march, deferPass)) : Promise.resolve<People | null>(null),
     eagerAll ? import('../wand.ts').then(({ wand }) => wand(device, gpu.sceneFormat, march, core, controls, over, deferPass)) : Promise.resolve<Wand | null>(null),
-    eagerAll ? import('../wheels.ts').then(({ wheels }) => wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer, deferPass)) : Promise.resolve<Wheels | null>(null),
+    eagerAll ? import('../wheels.ts').then(({ wheels }) => wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer, { ...deferPass, world: () => ({ globals: march.globals, sunMap: march.sun.all }) })) : Promise.resolve<Wheels | null>(null),
   ])
 
   let planetOpening: Promise<void> | null = null
@@ -594,7 +620,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       .then(({ createTaa }) =>
         createTaa(device, targetSize, {
           depthHistory: qualitySpecFor(deps.getActiveTier(), phone).taaMeta && !deps.getActiveFeatures().fastShade,
-          prepared: BUDGET.taaMeta && query.get('tsr') !== 'legacy',
+          prepared: BUDGET.taaPrepared && query.get('tsr') !== 'legacy',
         }))
       .then(
         (pass) => {
@@ -774,62 +800,255 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     s.setSolidSampler(solidOne, solidBox)
   }
 
-  // Background-warm all deferred non-Frame-1 GPU pipelines sequentially across paced slices right after the
-  // initial picture is ready (`nearPicture` on static SF realms, `firstPicture` elsewhere), awaiting each slice's
-  // async compilation and yielding an rAF + >= 32/50 ms between slices so WebKit's Metal queue is never flooded.
-  let secondaryWarmupStarted = false
-  const startSecondaryWarmup = () => {
-    if (secondaryWarmupStarted || deps.getLost()) return
-    secondaryWarmupStarted = true
+  // Warm all deferred non-Frame-1 GPU pipelines for the active preset + time-of-day sequentially across paced slices.
+  // `warmActiveShadersBehindLoader()` runs gently behind the SF `'shaders'` loader stage (1 slice per rAF,
+  // handing off remaining slices seamlessly to `startSecondaryWarmup()` on Skip or `maxMs` timeout).
+  const gpuPipelines = (): GpuPipelinesTelemetry | undefined =>
+    (gpu as Gpu & { pipelines?: GpuPipelinesTelemetry }).pipelines
+
+  let secondarySlices: readonly (() => unknown)[] | null = null
+  let nextSliceIndex = 0
+  let compiledSlices = 0
+  let shaderPhase: ShaderWarmupStatus['phase'] = 'boot'
+  let shadersReady = false
+  let shadersSkipped = false
+  let warmStartedAt = 0
+  let warmFinishedAt = 0
+  let loaderWarmActive = false
+  let loaderWarmStopped = false
+  let loaderWarmPromise: Promise<void> | null = null
+  let loaderLoopPromise: Promise<void> | null = null
+  let backgroundWarmStarted = false
+
+  const shaders: ShaderWarmupStatus = {
+    get ready() { return shadersReady },
+    get skipped() { return shadersSkipped },
+    get phase() { return shaderPhase },
+    get compiled() { return compiledSlices },
+    get total() { return secondarySlices?.length ?? 0 },
+    get durationMs() {
+      if (warmStartedAt === 0) return 0
+      const end = shadersReady ? warmFinishedAt : performance.now()
+      return Math.max(0, Math.round(end - warmStartedAt))
+    },
+    get syncAfterReady() { return gpuPipelines()?.syncAfterReady ?? 0 },
+    get peakInFlightPostBoot() { return gpuPipelines()?.peakInFlightPostBoot ?? 0 },
+  }
+
+  /** Builds the ordered secondary pipeline manifest once for the active preset + current time-of-day. */
+  const buildSecondarySlices = (): readonly (() => unknown)[] => {
+    if (secondarySlices) return secondarySlices
     const marchSteps = typeof march.warmSecondarySteps === 'function'
       ? march.warmSecondarySteps()
       : [async () => { march.warmSecondary(); await march.whenWarm() }]
     // Keep every WebGPU pipeline module in its own paced slice (1 module per rAF + delayMs) so WebKit's serial
     // Metal queue never stacks 5–15 shader compilations back-to-back into a multi-second freeze (#903).
-    const slices: readonly (() => unknown)[] = [
-      ...marchSteps,
-      () => { farModel.warmSecondary?.() },
-      () => (ctrl.skyLutEnabled && !ctrl.skyLut ? ensureSkyLut() : undefined),
-      () => {
+    const slices: (() => unknown)[] = [...marchSteps]
+    if (typeof farModel.warmSecondary === 'function') {
+      slices.push(() => { farModel.warmSecondary?.() })
+    }
+    if (ctrl.skyLutEnabled && !ctrl.skyLut && hasCompute) {
+      slices.push(() => (ctrl.skyLutEnabled && !ctrl.skyLut ? ensureSkyLut() : undefined))
+    }
+    const initialUpscale = deps.getUpscaleMode?.() ?? ctrl.upscaleMode
+    if (initialUpscale !== 'off' && !ctrl.taaPass && hasCompute) {
+      slices.push(() => {
         const upscaleModeNow = deps.getUpscaleMode?.() ?? ctrl.upscaleMode
         return upscaleModeNow !== 'off' && !ctrl.taaPass && hasCompute ? ensureTaa(upscaleModeNow) : undefined
-      },
-      () => (ctrl.dynShadowsEnabled && !ctrl.dynShadows ? ensureDynShadows(qualitySpecFor(deps.getActiveTier(), phone).dynShadowSize) : undefined),
-      () => (ctrl.clusterLightsEnabled && !march.localLights.clustered ? ensureClusterLights() : undefined),
-      () => (ctrl.volCloudsEnabled && !ctrl.volClouds ? ensureVolClouds() : undefined),
-      () => (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !globalThis.VW_LANDING
+      })
+    }
+    if (ctrl.dynShadowsEnabled && !ctrl.dynShadows) {
+      slices.push(() => (ctrl.dynShadowsEnabled && !ctrl.dynShadows ? ensureDynShadows(qualitySpecFor(deps.getActiveTier(), phone).dynShadowSize) : undefined))
+    }
+    if (ctrl.clusterLightsEnabled && !march.localLights.clustered && hasCompute) {
+      slices.push(() => (ctrl.clusterLightsEnabled && !march.localLights.clustered ? ensureClusterLights() : undefined))
+    }
+    if (ctrl.volCloudsEnabled && !ctrl.volClouds && hasCompute) {
+      slices.push(() => (ctrl.volCloudsEnabled && !ctrl.volClouds ? ensureVolClouds() : undefined))
+    }
+    if (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !globalThis.VW_LANDING && hasCompute) {
+      slices.push(() => (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !globalThis.VW_LANDING
         ? ensureFroxelFog(qualitySpecFor(deps.getActiveTier(), phone).froxelDims)
-        : undefined),
-      () => {
-        const activeFeatures = deps.getActiveFeatures()
-        const wantGiNow = activeFeatures.gi && !activeFeatures.fastShade
-        return (ctrl.giOverride ?? wantGiNow) && !ctrl.giPass && hasCompute && giParam !== '0' ? ensureGiPass() : undefined
-      },
-      () => {
-        const activeFeatures = deps.getActiveFeatures()
-        const wantGiNow = activeFeatures.gi && !activeFeatures.fastShade
-        return (ctrl.restirOverride ?? (wantGiNow && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0' ? ensureRestirPass() : undefined
-      },
-      () => ctrl.falling?.warm?.(),
-      () => ctrl.folk?.warm?.(),
-      () => ctrl.carWheels?.warm?.(),
-      () => ctrl.shade?.warm?.(),
-      () => ctrl.roadTracks?.warm?.(),
-      () => ctrl.debris?.warm?.(),
-      () => ctrl.smoke?.warm?.(),
-      () => ctrl.water?.warm?.(),
-      () => ctrl.marine?.warm?.(),
-      () => ctrl.staff?.warm?.(),
-      () => (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires ? ensureCatenaryWires() : undefined),
-      () => ensurePlanet(),
-      () => ensureSkyEggs(),
-      () => blit.warmFx(),
-      () => (!phone ? blit.warmLook() : undefined),
-    ]
-    void runPacedSlices(slices, {
-      delayMs: secondarySliceDelayMs(phone),
-      isStopped: deps.getLost,
+        : undefined))
+    }
+    const activeFeatures = deps.getActiveFeatures()
+    const wantGiNow = activeFeatures.gi && !activeFeatures.fastShade
+    if ((ctrl.giOverride ?? wantGiNow) && !ctrl.giPass && hasCompute && giParam !== '0') {
+      slices.push(() => {
+        const feats = deps.getActiveFeatures()
+        const giNow = feats.gi && !feats.fastShade
+        return (ctrl.giOverride ?? giNow) && !ctrl.giPass && hasCompute && giParam !== '0' ? ensureGiPass() : undefined
+      })
+    }
+    if ((ctrl.restirOverride ?? (wantGiNow && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0') {
+      slices.push(() => {
+        const feats = deps.getActiveFeatures()
+        const giNow = feats.gi && !feats.fastShade
+        return (ctrl.restirOverride ?? (giNow && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0' ? ensureRestirPass() : undefined
+      })
+    }
+    if (ctrl.falling?.warm) slices.push(() => ctrl.falling?.warm?.())
+    if (ctrl.folk?.warm) slices.push(() => ctrl.folk?.warm?.())
+    if (ctrl.carWheels?.warm) slices.push(() => ctrl.carWheels?.warm?.())
+    if (ctrl.shade?.warm) slices.push(() => ctrl.shade?.warm?.())
+    if (ctrl.roadTracks?.warm) slices.push(() => ctrl.roadTracks?.warm?.())
+    if (ctrl.debris?.warm) slices.push(() => ctrl.debris?.warm?.())
+    if (ctrl.smoke?.warm) slices.push(() => ctrl.smoke?.warm?.())
+    if (ctrl.water?.warm) slices.push(() => ctrl.water?.warm?.())
+    if (ctrl.marine?.warm) slices.push(() => ctrl.marine?.warm?.())
+    if (ctrl.staff?.warm) slices.push(() => ctrl.staff?.warm?.())
+    if (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires) {
+      slices.push(() => (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires ? ensureCatenaryWires() : undefined))
+    }
+    if (!ctrl.planet) slices.push(() => ensurePlanet())
+    if (!ctrl.skyEggs) slices.push(() => ensureSkyEggs())
+    slices.push(() => blit.warmFx())
+    if (!phone) slices.push(() => blit.warmLook())
+    secondarySlices = slices
+    gpuPipelines()?.declareWarmSet?.(slices.length)
+    return secondarySlices
+  }
+
+  const markShadersReady = () => {
+    if (shadersReady) return
+    shadersReady = true
+    shaderPhase = 'ready'
+    warmFinishedAt = performance.now()
+    gpuPipelines()?.markReady?.(true)
+  }
+
+  const startSecondaryWarmup = () => {
+    if (backgroundWarmStarted || loaderWarmActive || deps.getLost()) return
+    backgroundWarmStarted = true
+    const slices = buildSecondarySlices()
+    const total = slices.length
+    if (nextSliceIndex >= total) {
+      markShadersReady()
+      return
+    }
+    shaderPhase = 'background'
+    if (warmStartedAt === 0) warmStartedAt = performance.now()
+    const prevLoop = loaderLoopPromise
+    void (async () => {
+      if (prevLoop) {
+        await prevLoop
+        if (deps.getLost()) return
+        if (nextSliceIndex >= total) {
+          markShadersReady()
+          return
+        }
+        const yieldFrame = typeof requestAnimationFrame === 'function'
+          ? new Promise<void>((r) => requestAnimationFrame(() => r()))
+          : Promise.resolve()
+        await yieldFrame
+        const gap = secondarySliceDelayMs(phone)
+        if (gap > 0) await new Promise<void>((r) => setTimeout(r, gap))
+      }
+      if (deps.getLost()) return
+      await runPacedSlices(slices, {
+        startIndex: nextSliceIndex,
+        delayMs: secondarySliceDelayMs(phone),
+        isStopped: deps.getLost,
+        onStep: (idx) => {
+          nextSliceIndex = idx + 1
+          compiledSlices = Math.min(total, compiledSlices + 1)
+          gpuPipelines()?.markWarmStep?.(1)
+        },
+      })
+      if (!deps.getLost() && nextSliceIndex >= total) {
+        markShadersReady()
+      }
+    })()
+  }
+
+  const warmActiveShadersBehindLoader = (opts?: { readonly maxMs?: number }): Promise<void> => {
+    if (loaderWarmPromise) return loaderWarmPromise
+    if (!LOCAL || globalThis.VW_LANDING || stageWorkbench || deps.getLost() || loaderDismissed || backgroundWarmStarted || shadersReady || shadersSkipped) {
+      return Promise.resolve()
+    }
+    if (query.get('shader_warm') === '0') {
+      shadersSkipped = true
+      return Promise.resolve()
+    }
+    const paramMsRaw = query.get('shader_warm_ms')
+    const paramMs = paramMsRaw !== null ? Number(paramMsRaw) : NaN
+    const maxMs = opts?.maxMs !== undefined && Number.isFinite(opts.maxMs)
+      ? Math.max(0, opts.maxMs)
+      : Number.isFinite(paramMs)
+        ? Math.max(0, paramMs)
+        : (phone ? 6500 : 4500)
+    if (maxMs <= 0) {
+      shadersSkipped = true
+      return Promise.resolve()
+    }
+
+    const slices = buildSecondarySlices()
+    const total = slices.length
+    if (nextSliceIndex >= total) {
+      markShadersReady()
+      return Promise.resolve()
+    }
+
+    loaderWarmActive = true
+    loaderWarmStopped = false
+    shaderPhase = 'loader'
+    if (warmStartedAt === 0) warmStartedAt = performance.now()
+    loading.shaderProgress?.(compiledSlices, total)
+
+    let settle!: () => void
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const doneNow = (handoff: boolean) => {
+      if (settled) return
+      settled = true
+      if (timer !== null) { clearTimeout(timer); timer = null }
+      loaderWarmActive = false
+      loaderWarmStopped = true
+      if (handoff && nextSliceIndex < total && !deps.getLost()) {
+        startSecondaryWarmup()
+      }
+      settle()
+    }
+
+    loaderWarmPromise = new Promise<void>((resolve) => { settle = resolve })
+
+    loading.onSkipShaders?.(() => {
+      if (settled) return
+      shadersSkipped = true
+      doneNow(true)
+      ctrl.finishLoading()
     })
+
+    timer = setTimeout(() => {
+      doneNow(true)
+    }, maxMs)
+
+    const deadline = performance.now() + maxMs
+    loaderLoopPromise = runPacedSlices(slices, {
+      startIndex: nextSliceIndex,
+      delayMs: phone ? 8 : 0,
+      isStopped: () => deps.getLost() || loaderWarmStopped || shadersSkipped || loaderDismissed || performance.now() >= deadline,
+      onStep: (idx) => {
+        nextSliceIndex = idx + 1
+        compiledSlices = Math.min(total, compiledSlices + 1)
+        gpuPipelines()?.markWarmStep?.(1)
+        if (!loaderWarmStopped && !shadersSkipped && !loaderDismissed) {
+          loading.shaderProgress?.(compiledSlices, total)
+        }
+      },
+    }).then(() => {
+      if (nextSliceIndex >= total && !deps.getLost()) {
+        markShadersReady()
+        if (!loaderWarmStopped && !shadersSkipped && !loaderDismissed) {
+          loading.step('shaders')
+        }
+        doneNow(false)
+      } else {
+        doneNow(true)
+      }
+    })
+
+    return loaderWarmPromise
   }
 
   const setEngineSound = (m: EngineSound) => {
@@ -1022,6 +1241,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     loaderDone,
     afterNearPaint,
     afterDissolve,
+    shaders,
     firstPictured: () => { ctrl.firstDrawn = true; firstPicturedResolve?.(); firstPicturedResolve = null },
     nearPictured: () => { nearPicturedResolve?.(); nearPicturedResolve = null },
     finishLoading: () => {
@@ -1030,6 +1250,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       loading.done()
       loaderFinished()
     },
+    warmActiveShadersBehindLoader,
     startSecondaryWarmup,
 
     ensurePlanet,

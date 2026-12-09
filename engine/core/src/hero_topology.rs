@@ -311,7 +311,7 @@ pub(crate) fn with_staged<R>(f: impl FnOnce(&[f32], &[u32], &[u8]) -> R) -> R {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_topology_room(vertices: usize, triangles: usize) -> *mut f32 {
-    if !(3..=3_000_000).contains(&vertices) || !(1..=6_000_000).contains(&triangles) {
+    if crate::bake::source_size_error(vertices, triangles).is_some() {
         return std::ptr::null_mut();
     }
     BUFFERS.with_borrow_mut(|b| {

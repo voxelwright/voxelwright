@@ -974,10 +974,24 @@ pub extern "C" fn sector_span(sx: i32, sz: i32, lod: u32) -> *const i32 {
     })
 }
 
-/// Room for the bytes of a pack of the Bay (#373, bay.rs): write them at the address returned, then `bay_load`.
+/// Room for the bytes of a pack of the Bay (#373, bay.rs): write them at the address returned, then `bay_load` or `bay_cook`.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_room(bytes: usize) -> *mut u8 {
     bay::room(bytes)
+}
+
+/// Pre-cooks raw `BAY1` bytes in `bay_room` into a flat `BAYC` buffer (all clean/repair/index passes already applied)
+/// so main, mover, and sector cores ingest the tile in sub-millisecond time via `bay_load`. Returns cooked byte length
+/// (read from `bay_cooked()`), or -1 on invalid bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_cook(strip_wires: i32) -> i32 {
+    bay::cook(strip_wires != 0)
+}
+
+/// Address of the cooked `BAYC` bytes last written by `bay_cook`.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_cooked() -> *const u8 {
+    bay::cooked_ptr()
 }
 
 /// Takes the pack in the room: from then on this core's world is the Bay's, not the town's. Returns how many packs
@@ -2685,6 +2699,11 @@ pub extern "C" fn bake_mesh(
     paint_kind: u32,
 ) -> usize {
     INSTANCE.with_borrow_mut(|i| {
+        i.bake_buf.error.clear();
+        if let Some(why) = bake::source_size_error(i.bake_buf.verts.len() / 3, i.bake_buf.indices.len() / 3) {
+            i.bake_buf.error = why;
+            return 0;
+        }
         let spec = bake::BakeSpec {
             long,
             pad,
@@ -2730,6 +2749,28 @@ pub extern "C" fn bake_mesh(
         ];
         1
     })
+}
+
+/// UTF-8 bytes of why the last `bake_mesh` returned 0 (`bake_error_len` long; 0 when the bake gave no reason).
+#[unsafe(no_mangle)]
+pub extern "C" fn bake_error_ptr() -> *const u8 {
+    INSTANCE.with_borrow(|i| i.bake_buf.error.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bake_error_len() -> usize {
+    INSTANCE.with_borrow(|i| i.bake_buf.error.len())
+}
+
+/// The largest source mesh `bake_mesh` and `hero_topology_room` take (vertices, then triangles below).
+#[unsafe(no_mangle)]
+pub extern "C" fn source_max_vertices() -> usize {
+    bake::MAX_SOURCE_VERTS
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn source_max_triangles() -> usize {
+    bake::MAX_SOURCE_TRIS
 }
 
 #[unsafe(no_mangle)]
@@ -3229,6 +3270,24 @@ pub extern "C" fn nav_rebake_budget(fx: f32, fz: f32, max_tiles: usize) -> usize
         let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
         let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
         let baked = i.nav.rebake_budget(&mut bodies.ground, fx, fz, max_tiles);
+        trim_phone_nav_tiles(i, fx, fz);
+        prune_phone_ground_edits(i);
+        baked
+    })
+}
+
+/// The walkers' nav upkeep for one frame (#974): bakes the dirty tile nearest `(fx, fz)`, else the nearest missing
+/// tile within `radius_tiles`, a slice at a time, examining about `budget_cells` cells (one sector's slab more at
+/// most). A tile is seen only when whole; the old one serves until then. Returns the tiles completed in this call.
+#[unsafe(no_mangle)]
+pub extern "C" fn nav_upkeep(fx: f32, fz: f32, radius_tiles: i32, budget_cells: i32) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        if fx.is_finite() && fz.is_finite() {
+            i.last_focus_xz = Some([fx.floor() as i32, fz.floor() as i32]);
+        }
+        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
+        let baked = i.nav.upkeep(&mut bodies.ground, fx, fz, radius_tiles, budget_cells.max(1) as i64);
         trim_phone_nav_tiles(i, fx, fz);
         prune_phone_ground_edits(i);
         baked

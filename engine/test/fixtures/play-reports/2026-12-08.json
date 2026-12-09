@@ -1,0 +1,440 @@
+[
+ {
+  "name": "desktop-min-choppy-27fps",
+  "said": "game becomes choppy (frame pacing and fps) when you drive an",
+  "build": "befc70d3",
+  "viewport": [
+   3384,
+   1289
+  ],
+  "dpr": 1,
+  "settings": {
+   "graphics": "min",
+   "scale": 0.67,
+   "hour": 21.5
+  },
+  "summary": {
+   "durationS": 640.3,
+   "frames": 15662,
+   "fpsP50": 27,
+   "fpsP95": 18,
+   "worstGapMs": 1219,
+   "stalls": 17
+  },
+  "anomalies": [
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 151.6,
+     "gpuMs": 13,
+     "cpuMs": 13.8,
+     "scale": 0.67
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 157.7,
+     "gpuMs": 11.9,
+     "cpuMs": 21.3,
+     "scale": 0.67
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 163.5,
+     "gpuMs": 13.1,
+     "cpuMs": 40.3,
+     "scale": 0.67
+    }
+   }
+  ]
+ },
+ {
+  "name": "desktop-ultra-night-16fps",
+  "said": "horrible performance",
+  "build": "9dd7f5a9",
+  "viewport": [
+   3384,
+   1289
+  ],
+  "dpr": 1,
+  "settings": {
+   "graphics": "ultra",
+   "scale": 1,
+   "hour": 21.5
+  },
+  "summary": {
+   "durationS": 26,
+   "frames": 401,
+   "fpsP50": 16,
+   "fpsP95": 7,
+   "worstGapMs": 236.3,
+   "stalls": 11
+  },
+  "anomalies": [
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 236.3,
+     "gpuMs": 54.7,
+     "cpuMs": 21,
+     "rawCpuMs": 231.8,
+     "laps": {
+      "update": 0.7,
+      "street": 7.4,
+      "fallOn": 0,
+      "draw": 210.9,
+      "present": 0,
+      "steer": 10.2
+     },
+     "scale": 1
+    }
+   }
+  ]
+ },
+ {
+  "name": "desktop-ultra-night-5fps",
+  "said": "crumbled roof",
+  "build": "5945fe3d",
+  "viewport": [
+   3384,
+   1289
+  ],
+  "dpr": 1,
+  "settings": {
+   "graphics": "ultra",
+   "scale": 1,
+   "hour": 21.5
+  },
+  "summary": {
+   "durationS": 89.2,
+   "frames": 462,
+   "fpsP50": 5,
+   "fpsP95": 2,
+   "worstGapMs": 678.5,
+   "stalls": 345
+  },
+  "anomalies": [
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 534,
+     "gpuMs": 173.2,
+     "cpuMs": 176.3,
+     "rawCpuMs": 533,
+     "laps": {
+      "update": 0,
+      "street": 1.6,
+      "fallOn": 0,
+      "draw": 529.4,
+      "present": 0.1,
+      "steer": 1.4
+     },
+     "scale": 1
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 224.3,
+     "gpuMs": 172.6,
+     "cpuMs": 57.3,
+     "rawCpuMs": 8.5,
+     "laps": {
+      "update": 0.4,
+      "street": 2.1,
+      "fallOn": 0.1,
+      "draw": 3.4,
+      "present": 0,
+      "steer": 2.1
+     },
+     "scale": 1
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 212.4,
+     "gpuMs": 170.6,
+     "cpuMs": 22.4,
+     "rawCpuMs": 9.3,
+     "laps": {
+      "update": 0,
+      "street": 2.2,
+      "fallOn": 0,
+      "draw": 3.5,
+      "present": 0,
+      "steer": 3.3
+     },
+     "scale": 1
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 394.1,
+     "gpuMs": 170.2,
+     "cpuMs": 13.5,
+     "rawCpuMs": 8.8,
+     "laps": {
+      "update": 0.1,
+      "street": 2.2,
+      "fallOn": 0,
+      "draw": 4.2,
+      "present": 0.2,
+      "steer": 2.1
+     },
+     "scale": 1
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 211.8,
+     "gpuMs": 169.8,
+     "cpuMs": 11.5,
+     "rawCpuMs": 10.7,
+     "laps": {
+      "update": 0,
+      "street": 2.7,
+      "fallOn": 0,
+      "draw": 5.7,
+      "present": 0.1,
+      "steer": 1.8
+     },
+     "scale": 1
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 231,
+     "gpuMs": 170.2,
+     "cpuMs": 9.6,
+     "rawCpuMs": 8.5,
+     "laps": {
+      "update": 0.1,
+      "street": 1.2,
+      "fallOn": 0,
+      "draw": 3.5,
+      "present": 0.1,
+      "steer": 3.5
+     },
+     "scale": 1
+    }
+   }
+  ]
+ },
+ {
+  "name": "phone-min-59fps-with-freezes",
+  "said": "Major stutter during crash",
+  "build": "244aba75",
+  "viewport": [
+   440,
+   894
+  ],
+  "dpr": 3,
+  "settings": {
+   "graphics": "min",
+   "scale": 0.5,
+   "hour": 21.5
+  },
+  "summary": {
+   "durationS": 443.3,
+   "frames": 21664,
+   "fpsP50": 59,
+   "fpsP95": 26,
+   "worstGapMs": 3797,
+   "stalls": 20
+  },
+  "anomalies": [
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 280,
+     "gpuMs": 3.5,
+     "cpuMs": 15.7,
+     "scale": 0.5
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 153,
+     "gpuMs": 4.1,
+     "cpuMs": 20.3,
+     "scale": 0.5
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 283,
+     "gpuMs": 4.3,
+     "cpuMs": 25.5,
+     "scale": 0.5
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 158,
+     "gpuMs": 3.6,
+     "cpuMs": 20.3,
+     "scale": 0.5
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 166,
+     "gpuMs": 3.4,
+     "cpuMs": 19.8,
+     "scale": 0.5
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 3192,
+     "gpuMs": 7.4,
+     "cpuMs": 10.9,
+     "scale": 0.5
+    }
+   }
+  ]
+ },
+ {
+  "name": "phone-min-major-stutter",
+  "said": "Major stutter",
+  "build": "244aba75",
+  "viewport": [
+   440,
+   894
+  ],
+  "dpr": 3,
+  "settings": {
+   "graphics": "min",
+   "scale": 0.5,
+   "hour": 21.5
+  },
+  "summary": {
+   "durationS": 645.7,
+   "frames": 31113,
+   "fpsP50": 48,
+   "fpsP95": 17,
+   "worstGapMs": 3797,
+   "stalls": 29
+  },
+  "anomalies": [
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 196,
+     "gpuMs": 8.8,
+     "cpuMs": 17,
+     "scale": 0.5
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 154,
+     "gpuMs": 4.7,
+     "cpuMs": 22.1,
+     "scale": 0.5
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 178,
+     "gpuMs": 6.9,
+     "cpuMs": 43.3,
+     "scale": 0.5
+    }
+   }
+  ]
+ },
+ {
+  "name": "phone-ultra-night-stutter",
+  "said": "A ton of stutter",
+  "build": "d29a11d4",
+  "viewport": [
+   440,
+   755
+  ],
+  "dpr": 3,
+  "settings": {
+   "graphics": "ultra",
+   "scale": 0.5,
+   "hour": 21.5
+  },
+  "summary": {
+   "durationS": 56.5,
+   "frames": 1390,
+   "fpsP50": 38,
+   "fpsP95": 18,
+   "worstGapMs": 8916,
+   "stalls": 13
+  },
+  "anomalies": [
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 7341,
+     "gpuMs": 1.4,
+     "cpuMs": 3,
+     "rawCpuMs": 4,
+     "laps": {
+      "update": 0,
+      "street": 3,
+      "fallOn": 0,
+      "draw": 1,
+      "present": 0
+     },
+     "scale": 0.6
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 155,
+     "gpuMs": 14.9,
+     "cpuMs": 8.3,
+     "rawCpuMs": 8,
+     "laps": {
+      "update": 0,
+      "street": 2,
+      "fallOn": 0,
+      "draw": 4,
+      "present": 0,
+      "steer": 2
+     },
+     "scale": 0.5
+    }
+   },
+   {
+    "kind": "frame_stall",
+    "detail": {
+     "gapMs": 8916,
+     "gpuMs": 15.4,
+     "cpuMs": 15.2,
+     "rawCpuMs": 17,
+     "laps": {
+      "update": 0,
+      "street": 2,
+      "fallOn": 0,
+      "draw": 5,
+      "present": 0,
+      "steer": 9,
+      "tend": 1
+     },
+     "scale": 0.5
+    }
+   }
+  ]
+ }
+]

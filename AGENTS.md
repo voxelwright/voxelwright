@@ -109,6 +109,12 @@ The owner had been first to spot six visible faults in 14 days.
   gate.
 - Judge a baseline independently before it becomes a floor. A gate that only
   forbids getting worse keeps every fault in its first render.
+- A gate's bounds come from what a person must get (the frame rate the game
+  aims at, the photograph), never from the run's own numbers or the machine
+  it ran on. On December 8, 2026 a smoothness guard whose ceiling was
+  `max(1000, p50 * 16)` ms passed a build the owner played at 16 fps (#940).
+  A claim that play is smooth cites `node engine/test/play-gate.mjs` on the
+  head it is made for, in the window and with the settings a player has.
 - Every defect anyone finds (the owner, a reviewer, a builder) raises one
   question: how could a program have caught this? Build or extend that check
   right away, in the same branch as the fix. It must fail on the old output

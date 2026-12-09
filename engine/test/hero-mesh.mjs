@@ -40,7 +40,7 @@ import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
 import { fairLensNormals, fairPaintNormals, fairRearLenses, roleOf } from '../sf/hero-atlas.mjs'
-import { HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, setHeroSurfaceMaskTier } from '../page/hero-mesh.ts'
+import { HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier, CRASH_FIELD_GAP } from '../page/hero-mesh.ts'
 import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
 import { ENGINE_FIRE, VehicleDeformation } from '../page/deform.ts'
 import { createPoliceHornSirenState, living, POLICE_HONK_HOLD_S, shouldEmitPatrolFlashers, stepPoliceHornSiren } from '../page/living.ts'
@@ -1708,7 +1708,7 @@ test('repairLook clears heroPartMask and heroPlanes, fast-paths loaded orig.hero
     let loadCalls = 0, forkCalls = 0
     const makeSkin = (id, gen) => ({
       id, generation: gen, skinParent: id,
-      heat: { revision: 0, size: [8, 4, 4], deposit() {}, seedBlast() {}, at: () => 0 },
+      heat: { revision: 0, size: [8, 4, 4], deposit() {}, burn() {}, seedBlast() {}, at: () => 0 },
       lampSources: [], bytes: { vertices: 0, indices: 0, atlas: 0, charts: 0, baseline: 0, surfaceMask: 0, total: 0 },
       hasEngineBay: false, pick: () => null, release() {},
     })
@@ -1716,6 +1716,7 @@ test('repairLook clears heroPartMask and heroPlanes, fast-paths loaded orig.hero
       async loadSkin(id, gen) { loadCalls++; return makeSkin(id, gen) },
       forkSkin(parent, id, gen) { forkCalls++; return makeSkin(id, gen) },
       releaseSkin() {},
+      warmLive() {},
       prepare() { throw new Error('unused') },
       destroy() {},
     }
@@ -1883,6 +1884,10 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
       renderer.loadSkin('car:lod1', 1, { descriptor: { version: 1, url: '/c.hms', sha256: shaC, byteLength: hmsC.byteLength }, baseline }),
     ])
 
+    // #958: each mesh's crash rig is found as it is prepared, in a paced slice, not in the frame of its first crash.
+    const rigsAfterLoad = heroCrashRigsFound()
+    assert.ok(rigsAfterLoad >= 3, `a loaded skin's crash rig is found while it loads (${rigsAfterLoad} found for 3 meshes)`)
+
     // Verify warmReady precompiled detailAtlas=true, mirrored=true, and cap=true variants sequentially (never 24 in parallel).
     assert.equal(maxInFlightAsync, 1, `warmReady compiles pipelines sequentially (maxInFlight=${maxInFlightAsync}, expected 1)`)
     assert.ok(precompiledLabels.some((l) => l.includes('/false/false/beauty/true/0/true')), 'warmReady precompiles detailAtlas=true')
@@ -1903,6 +1908,7 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
     // Crash-field rebuild budget (1 car/frame, prioritizing nearest to view.eye) + texture reuse on matching dims.
     const skinNear = await renderer.loadSkin('near', 1, { descriptor: { version: 1, url: '/a.hms', sha256: shaA, byteLength: hmsA.byteLength }, baseline })
     const skinFar = await renderer.loadSkin('far', 1, { descriptor: { version: 1, url: '/b.hms', sha256: shaB, byteLength: hmsB.byteLength }, baseline })
+    const rigsBeforeFrames = heroCrashRigsFound()
     const tracker = new VehicleDeformation()
     const bodyNear = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [40, 20, 20] }, front: 0 }
     const bodyFar = { pos: [100, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [40, 20, 20] }, front: 0 }
@@ -1933,17 +1939,20 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
       { skin: skinNear, worldMat: matAt(2), deform: deformNear },
     ])
     f2.discard()
+    assert.equal(heroCrashRigsFound(), rigsBeforeFrames, 'and a crash frame finds none (the dented cars build their fields from rigs found ahead)')
     const crashTexAfterF2 = texCreated.filter((t) => t.label === 'hero-crash-field')
     assert.equal(crashTexAfterF2.length, 2, 'Frame 2 builds the remaining dirty car crash-field texture')
 
-    // Frame 3: dent near car again (revision++): must reuse existing 3D texture via writeTexture, not allocate a 3rd!
+    // Frame 3 on: dent near car again (revision++): its field is built again within CRASH_FIELD_GAP frames of its last
+    // (#958), and must reuse existing 3D texture via writeTexture, not allocate a 3rd!
     const writesBeforeDent2 = texWrites.filter((t) => t === crashTexAfterF1[0]).length
     tracker.recordImpact(1, bodyNear, [38, 10, 10], [1, 0, 0], 130, 4200, cabinBox)
-    const f3 = renderer.prepare(view, target, temporal, [
-      { skin: skinFar, worldMat: matAt(100), deform: deformFar },
-      { skin: skinNear, worldMat: matAt(2), deform: deformNear },
-    ])
-    f3.discard()
+    for (let f = 0; f < CRASH_FIELD_GAP; f++) {
+      renderer.prepare(view, target, temporal, [
+        { skin: skinFar, worldMat: matAt(100), deform: deformFar },
+        { skin: skinNear, worldMat: matAt(2), deform: deformNear },
+      ]).discard()
+    }
     assert.equal(texCreated.filter((t) => t.label === 'hero-crash-field').length, 2, 'subsequent dent reuses existing rgba16float crash-field texture')
     assert.equal(texWrites.filter((t) => t === crashTexAfterF1[0]).length, writesBeforeDent2 + 1, 'reused texture updated via queue.writeTexture')
     assert.equal(crashTexAfterF1[0].destroyed, false)
@@ -1970,6 +1979,90 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
     globalThis.GPUBufferUsage = prevGpuDefs.GPUBufferUsage
     globalThis.GPUTextureUsage = prevGpuDefs.GPUTextureUsage
     globalThis.GPUColorWrite = prevGpuDefs.GPUColorWrite
+  }
+})
+
+test('far cars on their coarse skin cost one draw a pass each and keep every range\'s chart (#957)', async () => {
+  // A street of far cars on the coarse skin (`opaqueGlass`: no cabin, panes drawn dark in the opaque pass) was drawn
+  // one call per range per pass: a real far skin has 15 to 30 ranges, so ten cars made about 300 calls a frame (#957).
+  const prevGpuDefs = { GPUShaderStage: globalThis.GPUShaderStage, GPUBufferUsage: globalThis.GPUBufferUsage,
+    GPUTextureUsage: globalThis.GPUTextureUsage, GPUColorWrite: globalThis.GPUColorWrite }
+  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128 }
+  globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+  globalThis.GPUColorWrite = { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 }
+  try {
+    const written = new Map(), syncPipelines = [], warmed = []
+    const mockDevice = {
+      limits: { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 },
+      lost: new Promise(() => {}),
+      pushErrorScope() {}, popErrorScope: async () => null,
+      createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+      createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}), createBindGroup: () => ({}),
+      createBuffer: ({ size, label }) => ({ size, label, destroy() {} }),
+      createTexture: (desc) => ({ ...desc, createView: () => ({}), destroy() {} }),
+      createRenderPipeline: (desc) => { syncPipelines.push(desc.label); return { label: desc.label } },
+      createRenderPipelineAsync: async (desc) => { warmed.push(desc.label); return { label: desc.label } },
+      queue: {
+        writeBuffer(buffer, offset, data) { written.set(buffer, new Float32Array(data.buffer ?? data, data.byteOffset ?? 0, (data.byteLength ?? data.length) / 4).slice()) },
+        writeTexture() {}, onSubmittedWorkDone: () => Promise.resolve(),
+      },
+    }
+    // Eight ranges, one triangle each, on six layers (glass among them); each (layer, subrole) has its own chart.
+    const layers = [0, 0, 2, 1, 3, 4, 5, 6]
+    const vertices = [], tags = [], ranges = [], indices = []
+    layers.forEach((layer, r) => {
+      ranges.push(indices.length, 3, layer, 0)
+      for (let k = 0; k < 3; k++) {
+        indices.push(vertices.length / 8)
+        vertices.push(r * 2 + (k === 1), k === 2 ? 1 : 0, 0, 0, 0, -1, k === 1 ? .1 : 0, k === 2 ? .1 : 0)
+        tags.push(layer, 0, 0, 0)
+      }
+    })
+    const coarse = packHeroMesh({ vertices: Float32Array.from(vertices), tags: Uint8Array.from(tags), ranges: Uint32Array.from(ranges),
+      indices: Uint16Array.from(indices), atlas: new Uint8Array(128 * 128 * 4) })
+    const charts = [...new Set(layers)].map((layer) => [layer, 0, layer * .1, .05, .08, .9])
+    const sha = createHash('sha256').update(coarse).digest('hex')
+    const payload = coarse.buffer.slice(coarse.byteOffset, coarse.byteOffset + coarse.byteLength)
+    const renderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload }), 'rgba16float')
+    const baseline = { size: [4, 4, 4], kinds: new Uint16Array(64).fill(0x010c) }
+    const parent = await renderer.loadSkin('model:lod1', 1, { descriptor: { version: 1, url: '/lod1.hms', sha256: sha, byteLength: coarse.byteLength }, baseline, charts })
+    const CARS = 10
+    const instances = Array.from({ length: CARS }, (_, i) => ({ skin: renderer.forkSkin(parent, `street:${i}`, 1), opaqueGlass: true,
+      worldMat: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 40 * i, 0, 300, 1] }))
+    const view = { vp: new Float32Array(16), eye: [0, 0, 0], sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1],
+      ambient: [.2, .2, .2, 1], tubeAnchor: [0, 0, 0], tubeLights: {}, knobs: {}, lighting: { globals: {}, sunMap: {}, localLights: {} } }
+    const frame = renderer.prepare(view, { width: 64, height: 64, format: 'rgba16float' }, { ndcJitter: [0, 0], writeVelocity: true, main: true }, instances)
+    const passOf = () => {
+      const p = { draws: 0, chartBuffers: [], setPipeline(pipeline) { p.pipeline = pipeline.label }, setBindGroup() {}, setIndexBuffer() {}, setScissorRect() {},
+        setVertexBuffer(slot, buffer) { if (slot === 1) p.chartBuffers.push(buffer) },
+        drawIndexed() { p.draws++ }, draw() { p.draws++ } }
+      return p
+    }
+    const opaque = passOf(), glass = passOf(), aux = passOf()
+    frame.recordOpaque(opaque)
+    frame.recordGlass(glass, {}, new Set(instances.map((x) => x.skin)), 1)
+    frame.recordAux(aux)
+    frame.discard()
+    const perCar = (opaque.draws + glass.draws + aux.draws) / CARS
+    assert.ok(perCar <= 2, `a far car costs at most two draws a frame (opaque and TAA's surface pass); it took ${perCar} (opaque ${opaque.draws}, glass ${glass.draws}, aux ${aux.draws})`)
+    assert.equal(glass.draws, 0, 'a coarse skin draws no see-through glass')
+    assert.equal(frame.drawn.triangles, 2 * CARS * layers.length, 'every triangle of every far car is still drawn in both passes')
+    assert.equal(frame.drawn.calls, opaque.draws + glass.draws + aux.draws, 'the census counts the calls made')
+    // The one call reads each vertex's own chart: every range keeps the rectangle its own draw had.
+    const perVertex = written.get(opaque.chartBuffers[0])
+    assert.ok(perVertex && perVertex.length >= vertices.length / 8 * 4, 'the far skin binds one chart a vertex')
+    layers.forEach((layer, r) => {
+      for (let k = 0; k < 3; k++) {
+        const v = r * 3 + k
+        assert.deepEqual([...perVertex.subarray(v * 4, v * 4 + 4)].map((x) => Math.round(x * 100) / 100), [layer * .1, .05, .08, .9].map((x) => Math.round(x * 100) / 100), `range ${r} keeps its chart`)
+      }
+    })
+    // Rule 11: the merged pipelines were compiled ahead, never on the frame that first needs them.
+    assert.deepEqual(syncPipelines.filter((l) => l.endsWith('/merged')), [], `no merged pipeline is compiled on the frame (warmed: ${warmed.filter((l) => l.endsWith('/merged')).join(', ')})`)
+    renderer.destroy()
+  } finally {
+    Object.assign(globalThis, prevGpuDefs)
   }
 })
 
@@ -2082,6 +2175,8 @@ test('wasmOutsideAir matches JS BFS, stripWindowGlass fast-path returns exact di
     const to = { size: [640, 360], format: 'rgba16float' }
     const cam = { eye: [0, 5, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     const beforeHeroPrep = faceBufCreates
+    // A hero piece's faces are sorted a slice a frame from the frame after it is first drawn (#958).
+    ps.prepare(to, cam, [0, 1, 0])
     ps.prepare(to, cam, [0, 1, 0])
     assert.equal(faceBufCreates - beforeHeroPrep, 1, 'two intact hero cars of the same model share 1 hero-filtered GPU buffer')
 

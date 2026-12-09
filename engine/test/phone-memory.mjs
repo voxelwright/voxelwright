@@ -17,6 +17,7 @@ import { CHROME, here, holders, shotBuffer, turn } from './kit.mjs'
 import { DEFAULT_INBOX, saveSession } from '../inbox.mjs'
 import { anomalySignature } from '../scan.mjs'
 import { plain } from '../player/serve.mjs'
+import { overlay } from './sf-overlay.mjs'
 
 export const MB = 1 << 20
 export const mb = (b) => (typeof b === 'number' && Number.isFinite(b) ? (b / MB).toFixed(1) : '-')
@@ -323,7 +324,11 @@ export async function launchPhoneSession(options = {}) {
   const outDir = options.out ? resolve(options.out) : null
   if (outDir) mkdirSync(outDir, { recursive: true })
 
-  const site = options.url ? { url: options.url, stop: () => {} } : await plain(distDir, '127.0.0.1', 0)
+  const site = options.url
+    ? { url: options.url, stop: () => {} }
+    : options.overlay
+      ? await overlay(distDir, resolve(options.code ?? here))
+      : await plain(distDir, '127.0.0.1', 0)
   const releaseTurn = await turn({ maxMs: options.maxTurnMs })
   const gpuSnapshot = () => holders()
     .filter((h) => h.pid !== process.pid)

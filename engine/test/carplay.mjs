@@ -278,8 +278,8 @@ try {
       check(!restored.inside && !restored.mapDocked && restored.mmVisible, `${c.id}: exiting seat view restores bottom-left #minimap immediately (docked=${restored.mapDocked}, mmVisible=${restored.mmVisible})`)
     }
 
-    // 2e. Exit vehicle (E): CarPlay turns off cleanly.
-    await tap('KeyE')
+    // 2e. Exit vehicle (F): CarPlay turns off cleanly.
+    await tap('KeyF')
     await page.waitForTimeout(350)
     const onFoot = await inspect()
     check(!onFoot.carplay?.active && !onFoot.carplay?.visible && !onFoot.mapDocked, `exiting car hides CarPlay and keeps #minimap undocked`)

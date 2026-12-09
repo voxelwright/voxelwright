@@ -66,6 +66,10 @@ The full list of events and wants is the guide itself. [engine/test/whole.mjs](h
 
 `world.people`, `world.near`, `world.residents`, `world.things`, `world.city` and `world.keep` are read from the copy each call gets. `world.city` carries a bounded read-only snapshot (`{now, heat, districts, witnesses, mood, smartObjects, recentEvents, directorBrief}`) from the world's `createLivingCity` coordinator, and the server exposes the same live state at `GET /world/city` and 0 ms Greet/Antagonize/Defuse/Intimidate/Apologize/Bribe interactions at `POST /world/social`.
 
+### Rule offers on the page
+
+When a rule calls `world.offer(...)`, `engine/page/hands.ts` maps each offer for this player to its requested yielded key or the next available `FREE` hotkey (`Y`, `Z`, `U`, `J` in `engine/page/keys.ts`) and registers the keyed offer dynamically in `engine/page/actions.ts`. Players can rebind those rule actions live under **Settings → Controls → Sandbox & Rules** (persisted in `vw.keybinds.v1` alongside standard bindings). Offers beyond the four `FREE` hotkeys are not dropped: they stay clickable in `[data-panel="offers"]` and remain usable via keyboard, mouse, and gamepad inside the **Quick Menu** (`K`, or `D-pad →` on foot).
+
 ### The rule sandbox
 
 The limits are constants in `engine/rules/run.mjs` and `engine/rules/box.mjs`:

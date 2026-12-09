@@ -8,13 +8,16 @@
 //     exceeding iGPU L2 cache) with 3x3 neighborhood sampling + variance clamp (exercising TSR/GTAO/GI
 //     memory bandwidth, using `f16` math when `gpu.canF16` is true).
 //
-// Sync protocol (`raw-webgpu/SKILL.md`):
-//   - Warm up 1 untimed pass per probe (wakes GPU P-states + absorbs WebKit lazy Metal compile).
+// Sync protocol (`raw-webgpu/SKILL.md`), and what makes a first visit read the same every time (#943):
 //   - Synchronize batches with a 1-pixel `copyTextureToBuffer` + guarded `mapAsync(READ)` fence
 //     (no global atomic contention, no Apple TBDR opaque discard, zero unhandled rejections on device loss).
-//   - Compile all pipelines concurrently (`Promise.all`), enforce a hard wall-time cap (`90 ms` cold boot,
-//     `200 ms` manual Settings Auto-detect), take the 25th percentile across batches, and `.destroy()` every
-//     temporary buffer/texture in `finally` (zero `gpu.ledger` leak).
+//   - Take the fence's own cost off every batch (the least of five empty fences): on an M1 Pro the bandwidth pass is
+//     so cheap that its raw batch time was the fence's.
+//   - Run batches back to back until two agree and 30 ms have passed before timing (the GPU's clock ramps up over the
+//     first 40 ms: 6.4 ms per megapixel cold, 1.8 warm), then time `batches` batches of about 8 ms of work each.
+//   - Compile all pipelines concurrently (`Promise.all`), enforce a wall-time cap (`180 ms` cold boot, `300 ms`
+//     manual Settings Auto-detect), keep the 25th percentile, call a spread over `NOISY_SPREAD` noisy (the caller
+//     does not cache it), and `.destroy()` every temporary buffer/texture in `finally` (zero `gpu.ledger` leak).
 import type { Gpu } from '../probe/gpu.ts'
 import type { GpuRates } from './auto-detect.ts'
 
@@ -25,6 +28,8 @@ export interface GpuProbeOptions {
   readonly batches?: number
   /** Abort early if a device-loss callback fires or caller cancels. */
   readonly isLost?: () => boolean
+  /** The clock in ms (`performance.now`); the Node checks pass a virtual one. */
+  readonly now?: () => number
 }
 
 export interface GpuProbeResult {
@@ -35,6 +40,22 @@ export interface GpuProbeResult {
   readonly wallMs: number
   readonly marchBatches: number
   readonly bwBatches: number
+  /** Every timed batch's ms per megapixel (diagnostics, the repeat check and the Node model checks read them). */
+  readonly marchSamples: readonly number[]
+  readonly bwSamples: readonly number[]
+  /** The warm-up batches' readings, ms per megapixel, in order: the GPU's clock ramping up reads high at first. */
+  readonly marchWarm: readonly number[]
+  readonly bwWarm: readonly number[]
+  readonly marchReps: number
+  readonly bwReps: number
+  /** What a fence costs by itself (ms), taken off every batch. */
+  readonly fenceMs: number
+  /** True when the timed batches disagree too much to trust (a busy GPU, a clock still moving): do not keep the answer. */
+  readonly noisy: boolean
+  /** (median - kept reading) / kept reading, the larger of the two probes. */
+  readonly spread: number
+  /** Rounds of timed batches run (2 when the first was noisy). */
+  readonly attempts: number
 }
 
 // 4 MB procedural octree buffer (1,048,576 u32 words) — large enough to spill past L1/L2 on iGPUs.
@@ -184,6 +205,44 @@ fn cs_init_bw(@builtin(global_invocation_id) gid: vec3u) {
 }
 `
 
+/** Boot probe: wall-clock cap for the timed phases (ms), and timed batches per probe. It runs behind the loading screen. */
+export const BOOT_BUDGET_MS = 180
+export const BOOT_BATCHES = 5
+/** Settings Auto-detect: the same, with the page paused. */
+export const MANUAL_BUDGET_MS = 300
+export const MANUAL_BATCHES = 6
+const TARGET_BATCH_MS = 8
+const FENCE_TRIES = 5
+const MARCH_MAX_REPS = 64
+const BW_MAX_REPS = 400
+/** Warm-up: at least this many batches, until two in a row agree to within `WARM_AGREE`. */
+const WARM_MIN = 3
+const WARM_MAX = 10
+const WARM_AGREE = 0.12
+/** ...and at least this long: two early batches can agree while a slow ramp is still under way. */
+const WARM_MIN_MS = 30
+/** Timed batches whose median is this far over the kept reading disagree too much to keep: the GPU was busy or its clock moved. */
+export const NOISY_SPREAD = 0.3
+
+export interface ReadingSummary {
+  /** The reading kept: the lower quartile. */
+  readonly value: number
+  readonly median: number
+  /** (median - value) / value */
+  readonly spread: number
+  readonly noisy: boolean
+}
+
+/** What the timed batches say: the lower quartile (noise only ever adds time), and how far the median is above it. */
+export function summarize(samples: readonly number[]): ReadingSummary {
+  if (samples.length === 0) return { value: 0, median: 0, spread: 0, noisy: true }
+  const sorted = [...samples].sort((a, b) => a - b)
+  const value = lowerQuartile(sorted)
+  const median = sorted.length % 2 ? sorted[(sorted.length - 1) >> 1] : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2
+  const spread = value > 0 ? (median - value) / value : 0
+  return { value, median, spread, noisy: sorted.length < 3 || spread > NOISY_SPREAD }
+}
+
 /** 25th percentile (lower quartile) — rejects transient OS/background GPU spikes without overfitting to a single outlier. */
 export function lowerQuartile(values: readonly number[]): number {
   if (values.length === 0) return 0
@@ -233,9 +292,10 @@ export async function probeGpuCapacity(gpu: Gpu, opts: GpuProbeOptions = {}): Pr
   const isLost = opts.isLost ?? (() => false)
   if (isLost()) return null
 
-  const budgetMs = Math.max(40, Math.min(400, opts.budgetMs ?? 90))
-  const wantBatches = Math.max(2, Math.min(6, opts.batches ?? (budgetMs >= 150 ? 5 : 3)))
-  const tStart = performance.now()
+  const now = opts.now ?? (() => performance.now())
+  const budgetMs = Math.max(40, Math.min(600, opts.budgetMs ?? BOOT_BUDGET_MS))
+  const wantBatches = Math.max(3, Math.min(8, opts.batches ?? BOOT_BATCHES))
+  const tStart = now()
   const destroyList: Array<{ destroy(): void }> = []
   const track = <T extends { destroy(): void }>(res: T): T => { destroyList.push(res); return res }
 
@@ -356,6 +416,16 @@ export async function probeGpuCapacity(gpu: Gpu, opts: GpuProbeOptions = {}): Pr
       device.queue.submit([enc.finish()])
     }
 
+    const submitFence = () => {
+      const enc = device.createCommandEncoder({ label: 'probe-fence-enc' })
+      enc.copyTextureToBuffer(
+        { texture: marchTex, origin: { x: MARCH_W >> 1, y: MARCH_H >> 1, z: 0 } },
+        { buffer: readBuf, bytesPerRow: 256 },
+        { width: 1, height: 1, depthOrArrayLayers: 1 },
+      )
+      device.queue.submit([enc.finish()])
+    }
+
     const submitBw = (reps: number, startIdx: number) => {
       const enc = device.createCommandEncoder({ label: 'probe-bw-enc' })
       const cp = enc.beginComputePass()
@@ -400,58 +470,76 @@ export async function probeGpuCapacity(gpu: Gpu, opts: GpuProbeOptions = {}): Pr
       if (!await readbackFence(device, readBuf, isLost)) return null
     }
 
-    const halfBudget = budgetMs * 0.5
-    const targetBatchMs = Math.min(22, Math.max(8, halfBudget / (wantBatches + 1)))
+    // What every batch's fence costs by itself (submit, the GPU process's round trip, `mapAsync`), as the least of a few
+    // empty batches: taken off each batch below. On Apple GPUs the round trip is about a millisecond, which is most of
+    // what a few cheap compute passes take, so a reading that kept it measured the fence, and the fence moves (#943).
+    const fenceMs = await (async () => {
+      let least = Infinity
+      for (let i = 0; i < FENCE_TRIES; i++) {
+        const t0 = now()
+        submitFence()
+        if (!await readbackFence(device, readBuf, isLost)) return -1
+        least = Math.min(least, now() - t0)
+      }
+      return least
+    })()
+    if (fenceMs < 0) return null
 
-    // Timed Probe A: Octree Raymarch (always collect >= 2 post-pilot batches so one spike cannot poison the reading).
-    const marchStart = performance.now()
-    const marchPilotSamples: number[] = []
-    const marchTimedSamples: number[] = []
-    let marchReps = 2
-    {
-      const p0 = performance.now()
-      submitMarch(1, 17)
-      if (!await readbackFence(device, readBuf, isLost)) return null
-      const pilotMs = Math.max(0.05, performance.now() - p0)
-      marchPilotSamples.push(pilotMs / MARCH_MP)
-      marchReps = Math.max(1, Math.min(16, Math.round(targetBatchMs / pilotMs)))
-    }
-    for (let b = 0; b < wantBatches; b++) {
-      if (b >= 2 && performance.now() - marchStart >= halfBudget) break
-      const t0 = performance.now()
-      submitMarch(marchReps, 31 + b * 7)
-      if (!await readbackFence(device, readBuf, isLost)) return null
-      const dt = performance.now() - t0
-      if (dt > 0 && Number.isFinite(dt)) marchTimedSamples.push(dt / (marchReps * MARCH_MP))
+    const half = budgetMs * 0.5
+    const targetBatchMs = Math.min(TARGET_BATCH_MS, Math.max(5, half / (wantBatches + 3)))
+
+    /**
+     * One probe's reading, in ms per megapixel with the fence taken off. Batches run back to back until two in a row
+     * agree (the GPU's clock has ramped up: a cold batch reads two to four times a warm one on an M1 Pro, and how far
+     * the ramp got by the first timed batch was the tier's coin toss), their length set from the last reading so that
+     * a batch is `targetBatchMs` of work; then `wantBatches` timed batches of that length. A noisy spread earns one
+     * more round, pooled with the first.
+     */
+    const measure = async (submit: (reps: number, seed: number) => void, mp: number, startReps: number, maxReps: number) => {
+      const t0 = now()
+      const perMp = (dt: number, reps: number) => Math.max(0.0005, (dt - fenceMs) / (reps * mp))
+      const repsFor = (est: number) => Math.max(1, Math.min(maxReps, Math.round(targetBatchMs / Math.max(0.01, est * mp))))
+      let reps = startReps
+      const warm: number[] = []
+      let seed = 17
+      for (let w = 0; w < WARM_MAX; w++) {
+        const t = now()
+        submit(reps, seed++)
+        if (!await readbackFence(device, readBuf, isLost)) return null
+        const est = perMp(now() - t, reps)
+        warm.push(est)
+        reps = repsFor(est)
+        const n = warm.length
+        if (n >= WARM_MIN && now() - t0 >= WARM_MIN_MS && Math.abs(warm[n - 1] - warm[n - 2]) <= WARM_AGREE * warm[n - 1] && Math.abs(warm[n - 2] - warm[n - 3]) <= WARM_AGREE * warm[n - 2]) break
+        if (n >= WARM_MIN && now() - t0 >= half * 0.5) break
+      }
+      const samples: number[] = []
+      let attempts = 0
+      for (; attempts < 2; attempts++) {
+        for (let b = 0; b < wantBatches; b++) {
+          if (samples.length >= 3 && now() - t0 >= half) break
+          const t = now()
+          submit(reps, seed++)
+          if (!await readbackFence(device, readBuf, isLost)) return null
+          const dt = now() - t
+          if (dt > 0 && Number.isFinite(dt)) samples.push(perMp(dt, reps))
+        }
+        if (summarize(samples).noisy === false || now() - t0 >= half) { attempts++; break }
+      }
+      return { samples, warm, reps, attempts }
     }
 
-    // Timed Probe B: Screen-Space Compute Bandwidth (independent budget + >= 2 post-pilot batches).
-    const bwStart = performance.now()
-    const bwPilotSamples: number[] = []
-    const bwTimedSamples: number[] = []
-    let bwReps = 4
-    {
-      const p0 = performance.now()
-      submitBw(2, 0)
-      if (!await readbackFence(device, readBuf, isLost)) return null
-      const pilotMs = Math.max(0.05, performance.now() - p0)
-      bwPilotSamples.push(pilotMs / (2 * BW_MP))
-      bwReps = Math.max(2, Math.min(24, Math.round((targetBatchMs / pilotMs) * 2)))
-    }
-    for (let b = 0; b < wantBatches; b++) {
-      if (b >= 2 && performance.now() - bwStart >= halfBudget) break
-      const t0 = performance.now()
-      submitBw(bwReps, b)
-      if (!await readbackFence(device, readBuf, isLost)) return null
-      const dt = performance.now() - t0
-      if (dt > 0 && Number.isFinite(dt)) bwTimedSamples.push(dt / (bwReps * BW_MP))
-    }
+    const marchRead = await measure((reps, seed) => submitMarch(reps, seed), MARCH_MP, 2, MARCH_MAX_REPS)
+    if (!marchRead) return null
+    const bwRead = await measure((reps, seed) => submitBw(reps, seed), BW_MP, 4, BW_MAX_REPS)
+    if (!bwRead) return null
 
-    const marchSamples = marchTimedSamples.length >= 2 ? marchTimedSamples : [...marchPilotSamples, ...marchTimedSamples]
-    const bwSamples = bwTimedSamples.length >= 2 ? bwTimedSamples : [...bwPilotSamples, ...bwTimedSamples]
+    const marchSamples = marchRead.samples
+    const bwSamples = bwRead.samples
     if (!marchSamples.length || !bwSamples.length) return null
-    const rawMarchMpMs = lowerQuartile(marchSamples)
-    const rawBwMpMs = lowerQuartile(bwSamples)
+    const marchSum = summarize(marchSamples), bwSum = summarize(bwSamples)
+    const rawMarchMpMs = marchSum.value
+    const rawBwMpMs = bwSum.value
     if (!(rawMarchMpMs > 0) || !(rawBwMpMs > 0)) return null
 
     const marchMpMs = Math.max(0.05, rawMarchMpMs / PROBE_MARCH_SCALE)
@@ -460,9 +548,19 @@ export async function probeGpuCapacity(gpu: Gpu, opts: GpuProbeOptions = {}): Pr
       rates: { marchMpMs, bwMpMs, source: 'probe' },
       rawMarchMpMs,
       rawBwMpMs,
-      wallMs: Math.round((performance.now() - tStart) * 10) / 10,
+      wallMs: Math.round((now() - tStart) * 10) / 10,
       marchBatches: marchSamples.length,
       bwBatches: bwSamples.length,
+      marchSamples: [...marchSamples],
+      bwSamples: [...bwSamples],
+      marchWarm: marchRead.warm,
+      bwWarm: bwRead.warm,
+      marchReps: marchRead.reps,
+      bwReps: bwRead.reps,
+      fenceMs: Math.round(fenceMs * 100) / 100,
+      noisy: marchSum.noisy || bwSum.noisy,
+      spread: Math.round(Math.max(marchSum.spread, bwSum.spread) * 1000) / 1000,
+      attempts: Math.max(marchRead.attempts, bwRead.attempts),
     }
   } catch {
     return null

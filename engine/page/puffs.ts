@@ -12,6 +12,7 @@ import { deformPointCpu, ENGINE_FIRE, type DeformState } from './deform.ts'
 import { SmokeGrid, SMOKE_CELL_SIZE, SMOKE_GRID_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler } from './smoke-grid.ts'
 import type { HeroHeat } from './hero-mesh.ts'
 import { createBillows, type Billows } from './billows.ts'
+import { ventFace } from './vent-face.ts'
 
 export { SmokeGrid, SMOKE_CELL_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler }
 export type { Billows }
@@ -44,22 +45,11 @@ export function engineVent(piece: Piece, bonnet: readonly [number, number, numbe
       }
     }
     // A part without an opaque nose face vents over the front edge of its bounds.
-    let best = Infinity
-    let face: Point = [size[0] / 2, size[1], size[2] / 2]
-    face[front] = nose
-    face[across] = Math.max(0, Math.min(size[across], beside))
-    for (let i = 0; i < faces.length; i += 2) {
-      const start = faces[i], packed = faces[i + 1]
-      const axis = (packed >>> 8) & 3, side = (packed >>> 10) & 1, kind = packed >>> 16
-      if (axis !== front || side * 2 - 1 !== sign || (kind & 15) === 11) continue
-      const point: Point = [(start & 1023) + 0.5, ((start >>> 10) & 1023) + 0.5, ((start >>> 20) & 1023) + 0.5]
-      point[front] += side - 0.5
-      if (Math.abs(point[front] - nose) > size[front] * 0.24) continue
-      point[across] += Math.max(0, Math.min((packed & 255) - 1, beside - point[across]))
-      const paintPenalty = (kind & 128) ? 7 / piece.cell : 0
-      const distance = (point[across] - beside) ** 2 + 0.3 * (point[1] - hood[1]) ** 2 + (point[front] - nose) ** 2 + paintPenalty ** 2
-      if (distance < best) { best = distance; face = point }
-    }
+    const edge: Point = [size[0] / 2, size[1], size[2] / 2]
+    edge[front] = nose
+    edge[across] = Math.max(0, Math.min(size[across], beside))
+    // (The look's nose faces are listed once a look, not looked for among all its faces at every dent, #958.)
+    const face = ventFace(faces, size, front, sign, beside, hood[1], piece.cell, edge)
     // The flame, the missing outer skin and the recessed walls use the same mouth.
     const large = state.hoodDamage >= 0.7, prior = piece.opening
     const sameMouth = prior && prior.axis === front && prior.sign === sign && prior.large === large &&
@@ -1020,8 +1010,9 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       // with fire-underlit lower billows grading smoothly into softer translucent upper smoke and bright rising embers.
       const s3 = Math.max(0, Math.min(1, (level - ENGINE_FIRE) / (1 - ENGINE_FIRE)))
       if (thermal) {
-        thermal.field.deposit(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
-        thermal.mirror?.deposit(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
+        // (A fire burns on: its heat is laid a slab of the car's volume a frame, `HeroHeat.burn`.)
+        thermal.field.burn(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
+        thermal.mirror?.burn(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
       }
       const rx = hasOut ? -oz : 0.85, rz = hasOut ? ox : 0.45
       const curl = Math.sin(flamePhase * 0.45) * 2.2

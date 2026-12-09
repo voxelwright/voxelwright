@@ -22,6 +22,13 @@ export const CELLS_PER_TEXEL = 5 // 0.5 m per texel
 export const PATCH_CELLS = PATCH_TEXELS * CELLS_PER_TEXEL // 640 cells = 64 m
 export const TILE_CELLS = 512 // 51.2 m toroidal blade tile (strictly inside 64 m terrain patch)
 /**
+ * Rows of the patch a `forceRefresh` (or a jump of the eye over the whole patch) re-samples a frame (#958): 16 of 128, so
+ * 2,048 of 16,384 texels, about a millisecond and a third. Laid whole it called `sampleGround` 16,384 times on the one
+ * frame a crash reset the world, 8 to 11 ms on the page's thread; now the patch is made good in 8 frames, the rows
+ * under the eye first, and a texel not yet reached keeps what it had.
+ */
+export const REBUILD_ROWS = 16
+/**
  * How tall a blade grows (cells, 10 cm): `base` times its own seed's share (0.52 to 1.55) times the meadow's noise
  * (0.75 to 1.35), so never over `BLADE_TALLEST`. Shin high at most: #255 found blades of 26 to 80 cm standing
  * taller than the people in a meadow, seen from behind and below them. A flower's stem is at most `FLOWER_TALLEST`.
@@ -900,7 +907,13 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
   let pushX = 0, pushZ = 0, pushR = 14, pushStr = 0
   let emberCoolAcc = 0
 
-  const sampleTexel = (tx: number, tz: number, sampleGround: SampleGround) => {
+  /** Rows of the patch (from `rebuildTz`, in the order `rebuildRow` gives) still to re-sample after a refresh; `PATCH_TEXELS` when none. */
+  let rebuildNext = PATCH_TEXELS
+  let rebuildTz = 0
+  /** The `k`th row of a rebuild, nearest the eye's row first: 63, 64, 62, 65, ... 0, 127. */
+  const rebuildRow = (k: number) => (PATCH_TEXELS >> 1) - 1 + ((k & 1) !== 0 ? (k + 1) >> 1 : -(k >> 1))
+
+  const sampleTexel = (tx: number, tz: number, sampleGround: SampleGround, keepMarks = false) => {
     const ux = tx & (PATCH_TEXELS - 1)
     const uz = tz & (PATCH_TEXELS - 1)
     const idx = uz * PATCH_TEXELS + ux
@@ -918,14 +931,67 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       heightCpu[idx] = -1e4
       maskCpu[m4] = 0
     }
-    // Freshly shifted-in texels start unburnt, cool, and unflattened.
-    maskCpu[m4 + 1] = 0
-    maskCpu[m4 + 2] = 0
-    maskCpu[m4 + 3] = 0
     const isGrass = maskCpu[m4] > 0
     if (isGrass && !wasGrass) grassTexels++
     else if (!isGrass && wasGrass) grassTexels--
+    // A refresh keeps the marks a fire or a flattening has laid since it began; a texel shifted in starts unburnt, cool, and unflattened.
+    if (keepMarks) return
+    maskCpu[m4 + 1] = 0
+    maskCpu[m4 + 2] = 0
+    maskCpu[m4 + 3] = 0
     if (wasScorched) scorchedTexels--
+  }
+
+  /** Leaves a texel that has just come into the patch out (no grass, no marks) until its row is re-sampled, without asking the ground. */
+  const forgetTexel = (tx: number, tz: number) => {
+    const idx = (tz & (PATCH_TEXELS - 1)) * PATCH_TEXELS + (tx & (PATCH_TEXELS - 1))
+    const m4 = idx * 4
+    if (maskCpu[m4] > 0) grassTexels--
+    if (maskCpu[m4 + 1] > 0) scorchedTexels--
+    heightCpu[idx] = -1e4
+    maskCpu[m4] = 0
+    maskCpu[m4 + 1] = 0
+    maskCpu[m4 + 2] = 0
+    maskCpu[m4 + 3] = 0
+  }
+
+  const enterTexel = (tx: number, tz: number, late: boolean, sampleGround: SampleGround) => {
+    if (late) forgetTexel(tx, tz)
+    else sampleTexel(tx, tz, sampleGround)
+  }
+
+  /** Starts a refresh of the whole patch: the marks go now, the heights and grass are re-sampled `REBUILD_ROWS` rows an update. */
+  const beginRebuild = (blank: boolean) => {
+    grassTexels = 0
+    scorchedTexels = 0
+    if (blank) {
+      // The patch moved over a whole patch: what is there is another place's, so it is left out until its row is made.
+      heightCpu.fill(-1e4)
+      maskCpu.fill(0)
+    } else {
+      // The same place: its heights and its grass stand until their row is made again.
+      for (let i = 0; i < maskCpu.length; i += 4) {
+        if (maskCpu[i] > 0) grassTexels++
+        maskCpu[i + 1] = 0
+        maskCpu[i + 2] = 0
+        maskCpu[i + 3] = 0
+      }
+    }
+    rebuildTz = originTz
+    rebuildNext = 0
+  }
+
+  /** Re-samples the next rows of a refresh (rows a shift has since taken out of the patch are skipped); how many texels. */
+  const stepRebuild = (sampleGround: SampleGround): number => {
+    let sampled = 0
+    for (let rows = 0; rows < REBUILD_ROWS && rebuildNext < PATCH_TEXELS; rows++) {
+      const tz = rebuildTz + rebuildRow(rebuildNext++)
+      if (tz < originTz || tz >= originTz + PATCH_TEXELS) continue
+      for (let tx = originTx; tx < originTx + PATCH_TEXELS; tx++) sampleTexel(tx, tz, sampleGround, true)
+      sampled += PATCH_TEXELS
+    }
+    if (sampled > 0) { heightDirty = true; maskDirty = true }
+    return sampled
   }
 
   const uploadPatch = () => {
@@ -1005,7 +1071,8 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       const targetTx = Math.floor(eye[0] / CELLS_PER_TEXEL) - (PATCH_TEXELS >> 1)
       const targetTz = Math.floor(eye[2] / CELLS_PER_TEXEL) - (PATCH_TEXELS >> 1)
 
-      if (!initialized || options?.forceRefresh) {
+      if (!initialized) {
+        // The first fill: nothing is drawn before it, so it is made whole.
         originTx = targetTx
         originTz = targetTz
         grassTexels = 0
@@ -1023,28 +1090,24 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       } else {
         const shiftX = targetTx - originTx
         const shiftZ = targetTz - originTz
+        const jumped = Math.abs(shiftX) >= PATCH_TEXELS || Math.abs(shiftZ) >= PATCH_TEXELS
         if (shiftX !== 0 || shiftZ !== 0) {
-          if (Math.abs(shiftX) >= PATCH_TEXELS || Math.abs(shiftZ) >= PATCH_TEXELS) {
+          if (jumped) {
             originTx = targetTx
             originTz = targetTz
-            grassTexels = 0
-            scorchedTexels = 0
-            maskCpu.fill(0)
-            for (let dz = 0; dz < PATCH_TEXELS; dz++) {
-              for (let dx = 0; dx < PATCH_TEXELS; dx++) {
-                sampleTexel(originTx + dx, originTz + dz, sampleGround)
-              }
-            }
+            beginRebuild(true)
           } else {
-            // Incrementally resample only newly entered columns and rows in toroidal storage.
+            // Newly entered columns and rows in toroidal storage: sampled now when a few (driving), else left out until
+            // the rebuild reaches them (an unstick or a teleport moves the eye tens of texels at once).
+            const late = (Math.abs(shiftX) + Math.abs(shiftZ)) * PATCH_TEXELS > REBUILD_ROWS * PATCH_TEXELS
             if (shiftX > 0) {
               const startX = originTx + PATCH_TEXELS
               for (let tz = originTz; tz < originTz + PATCH_TEXELS; tz++) {
-                for (let tx = startX; tx < startX + shiftX; tx++) sampleTexel(tx, tz, sampleGround)
+                for (let tx = startX; tx < startX + shiftX; tx++) enterTexel(tx, tz, late, sampleGround)
               }
             } else if (shiftX < 0) {
               for (let tz = originTz; tz < originTz + PATCH_TEXELS; tz++) {
-                for (let tx = targetTx; tx < originTx; tx++) sampleTexel(tx, tz, sampleGround)
+                for (let tx = targetTx; tx < originTx; tx++) enterTexel(tx, tz, late, sampleGround)
               }
             }
             originTx = targetTx
@@ -1052,19 +1115,28 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
             if (shiftZ > 0) {
               const startZ = originTz + PATCH_TEXELS
               for (let tz = startZ; tz < startZ + shiftZ; tz++) {
-                for (let tx = originTx; tx < originTx + PATCH_TEXELS; tx++) sampleTexel(tx, tz, sampleGround)
+                for (let tx = originTx; tx < originTx + PATCH_TEXELS; tx++) enterTexel(tx, tz, late, sampleGround)
               }
             } else if (shiftZ < 0) {
               for (let tz = targetTz; tz < originTz; tz++) {
-                for (let tx = originTx; tx < originTx + PATCH_TEXELS; tx++) sampleTexel(tx, tz, sampleGround)
+                for (let tx = originTx; tx < originTx + PATCH_TEXELS; tx++) enterTexel(tx, tz, late, sampleGround)
               }
             }
             originTz = targetTz
+            if (late) { rebuildTz = originTz; rebuildNext = 0 }
           }
           heightDirty = true
           maskDirty = true
           updateCount++
         }
+        // A refresh (a reset, an edit laid in the world, a crash): the whole patch again, a few rows an update (#958).
+        if (options?.forceRefresh && !jumped) {
+          beginRebuild(false)
+          heightDirty = true
+          maskDirty = true
+          updateCount++
+        }
+        if (rebuildNext < PATCH_TEXELS) stepRebuild(sampleGround)
       }
 
       // Expand blast/cleave shockwave ring outward (~300 cells/s) and decay over ~1 s on the world's clock.

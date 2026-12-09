@@ -1,6 +1,7 @@
 // Tier 2 post-picture composition root (#840): loaded dynamically after initial world frame / paint
 // so gameplay, vehicles, spells, combat, UI panels, streaming residents, telemetry, racing, Studio,
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
+import { huskCarParam, setHuskStreet } from '../husk-car.ts'
 import type { Report } from '../../probe/tell.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
 import { WORLD } from '../bay.ts'
@@ -23,6 +24,7 @@ import { materials, palette, type View } from '../march.ts'
 import type { MapSystem } from '../minimap.ts'
 import type { Ask } from '../mover.ts'
 import type { Neighborhood } from '../neighborhood.ts'
+import type { SourceDisplayPass } from '../oracle-glb.ts'
 import type { Person } from '../people.ts'
 import type { PhoneOS } from '../phone.ts'
 import type { PillarsLoop } from '../pillars-loop.ts'
@@ -62,6 +64,7 @@ import { createStreetAndKept, type StreetKeptController } from './street-kept.ts
 import { bootWorkbenchAndStudio } from './stage-boot.ts'
 import { createTelemetrySystem } from './telemetry.ts'
 import { EXPERIMENTAL_NAMES, createToolsAndApi } from './tools-api.ts'
+import { paceExtension, paceProbe, paceReset, paceStatus } from '../pace-probe.ts'
 import type { PlayHooks } from './types.ts'
 
 declare global {
@@ -98,6 +101,7 @@ export interface Tier2Slots {
   getPlayedHud: () => PlayHud | null
   getSyncRadioTriggers: () => ((st: RadioState) => void) | null
   getStreetMeshOn: () => boolean
+  sourceDisplay: SourceDisplayPass | null
 }
 
 export interface Tier1State {
@@ -239,7 +243,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     pipelines.marine ? Promise.resolve(pipelines.marine) : fog(device, gpu.sceneFormat, march, { defer: !eagerFog }),
     pipelines.folk ? Promise.resolve(pipelines.folk) : people(device, gpu.sceneFormat, march, deferPass),
     pipelines.staff ? Promise.resolve(pipelines.staff) : wand(device, gpu.sceneFormat, march, core, controls, over, deferPass),
-    pipelines.carWheels ? Promise.resolve(pipelines.carWheels) : wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer, deferPass),
+    pipelines.carWheels ? Promise.resolve(pipelines.carWheels) : wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer, { ...deferPass, world: () => ({ globals: march.globals, sunMap: march.sun.all }) }),
   ])
   Object.assign(pipelines, { debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels })
 
@@ -252,6 +256,24 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   debris.light(sunNow, atmos.shown.day, atmos.shown.direct)
   water.light(sunNow, atmos.shown.day)
   carWheels.light(sunNow, atmos.shown.day, atmos.shown.direct)
+
+  // A generated car drawn as its mesh on the street (#961, development only): `?huskCar=<name>` loads `husk/<name>.bin`
+  // beside the page (sf/build.mjs --husk), else the workbench's, and draws every near street car of model <name> as
+  // it. Off unless asked: nothing is imported, fetched or made until then.
+  const huskCar = huskCarParam(query)
+  if (huskCar) {
+    // A lazy chunk of its own in the SF bundle: fetched only here.
+    void import('../husk-street.ts').then(async (m) => {
+      const hs = m.createHuskStreet(device, huskCar)
+      let load: Awaited<ReturnType<typeof hs.load>> | null = null
+      for (const url of [new URL(`husk/${huskCar}.bin`, location.href).href, `/workbench/asset/husk/${huskCar}.bin`]) {
+        try { load = await hs.load(url); break } catch (e) { console.warn(`huskCar: ${e instanceof Error ? e.message : String(e)}`) }
+      }
+      if (!load) return
+      setHuskStreet(hs)
+      Object.assign((globalThis as unknown as { engine: object }).engine, { huskStreet: () => ({ ...hs.stats(), load }) })
+    })
+  }
 
   const ragdolls = new RagdollLiveController({ autoStandUpDelayMs: 3000, nowMs: () => frameLoop.soloSimTime * 1000 })
   pipelines.ragdolls = ragdolls
@@ -313,7 +335,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
 
   // 4. Async mesh/surface smoother worker pool.
   const smoother = createSmoother({
-    lent, sharedLent, refit: (piece, faces, smooth) => falling.refit(piece, faces, smooth),
+    lent, sharedLent, refit: (...args) => falling.refit(...args),
     fineCarSpec: FINE_CAR_SPEC, adoptFineCarLook, setFineCarLoader, firstPicture: pipelines.firstPicture,
   })
   const { lookFaces, smoothing, facePool, askSmoother, prebakeLook, smoothen } = smoother
@@ -463,7 +485,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     applyHeroSurfaceMask: (on) => pipelines.applyHeroSurfaceMask(on),
     getPaused: () => frameLoop.paused, setPaused: (on) => { frameLoop.paused = on },
     isMenuPaused: () => frameLoop.isMenuPaused(),
-    getGpuMs: () => frameLoop.gpuMs, getWindowMs: () => frameLoop.windowMs, getCpuMs: () => frameLoop.cpuMs, getFrameMs: () => frameLoop.frameMs,
+    getGpuMs: () => frameLoop.gpuMs, getFrameCost: () => frameLoop.frameCost, getDrawnFrames: () => frameLoop.drawnFrames, getDrawnAt: () => frameLoop.drawnAt, getWindowMs: () => frameLoop.windowMs, getCpuMs: () => frameLoop.cpuMs, getFrameMs: () => frameLoop.frameMs,
     getTaaEnabled: () => graphics.taaEnabled, getTaaSharpness: () => graphics.taaSharpness,
     getTaaPass: () => pipelines.taaPass, getTaaMs: () => frameLoop.taaMs,
     getUpscaleMode: () => graphics.upscaleMode,
@@ -519,6 +541,18 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
   })
   slots.playHooks = toolsApi.playHooks
+  Object.assign((globalThis as { engine?: Record<string, unknown> }).engine ?? {}, {
+    shaders: pipelines.shaders,
+    pace: {
+      status: paceStatus,
+      reset: paceReset,
+      resetWindow: paceProbe.resetStructuralWindow,
+      structural: paceProbe.structuralSnapshot,
+      hook: () => paceProbe.installStructuralHooks(),
+      analyseStructural: paceProbe.analyseStructuralPace,
+      extension: paceExtension,
+    },
+  })
 
   // 11. Street life, neighborhood, kept library placement & storefront signboards.
   let setDownGen = 0
@@ -753,6 +787,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     setGrassNeedsRefresh: (r) => { tier1.scene.grassNeedsRefresh = r },
     setWorkbenchLights: (fn) => localLights.setWorkbenchLights(fn),
     setPodiumPicturePending: (p) => { frameLoop.podiumPicturePending = p },
+    setSourceDisplay: (pass) => { slots.sourceDisplay = pass },
     ensurePodiumRefl: () => pipelines.ensurePodiumRefl(), resetTaa: () => pipelines.resetTaa(),
     applyKnobsToSubsystems, probePixels, smoothen, loadHeroRenderer: () => pipelines.loadHeroRenderer(),
   })

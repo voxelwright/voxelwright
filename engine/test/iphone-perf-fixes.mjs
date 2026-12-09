@@ -34,29 +34,33 @@ import { createWalkGraph } from '../sf-walks.mjs'
   assert.equal(sDead.scale, 0.5, 'marginal phone frames keep a steady scale')
   assert.equal(deadChanges, 0, 'marginal frames cause no sawtooth')
 
-  // Genuine GPU-bound phone frames (22 ms, 5.5 ms of work): back off, then hold before backing off again.
+  // Genuine GPU-bound phone frames (22 ms, 5.5 ms of work): back off within a few frames, come down a drop at a time
+  // with a wait between two (since #994 the way down is `descendHold`, 20 frames, where it was 90: a load that has
+  // grown is come down from in under a second, in the same number of reallocations), never rise while frames are
+  // late, and change nothing more once at the floor.
   const sGpu = at(0.6)
-  let first = -1, second = -1
-  for (let i = 0; i < 400; i++) {
+  const drops = []
+  let rises = 0
+  for (let i = 0; i < 900; i++) {
     const was = sGpu.scale
     sGpu.frame({ budgetMs: 16.67, intervalMs: 22, workCpuMs: 5.5 })
-    if (sGpu.scale < was) { if (first < 0) first = i; else if (second < 0) second = i }
+    if (sGpu.scale < was) drops.push(i); else if (sGpu.scale > was) rises++
   }
-  assert.ok(first >= 0 && first < 10, `GPU-bound phone must back off within a few frames (frame ${first})`)
-  assert.ok(second - first >= 90, `phone backoff must hold >= 90 frames before the next (held ${second - first})`)
+  assert.ok(drops.length > 0 && drops[0] < 10, `GPU-bound phone must back off within a few frames (frame ${drops[0]})`)
+  const closest = Math.min(...drops.slice(1).map((at, k) => at - drops[k]))
+  assert.ok(drops.length < 2 || closest >= 20, `two phone backoffs are at least 20 frames apart (${closest})`)
+  assert.ok(drops.length <= 4, `a phone comes down from 0.6 to its floor in a few reallocations (${drops.length})`)
+  assert.equal(rises, 0, 'a phone whose frames are late never raises its scale')
+  assert.equal(sGpu.scale, RANGE.min, 'GPU-bound phone frames end at the floor')
+  assert.ok(drops.at(-1) < 300, `and it stays there: no change after frame ${drops.at(-1)}`)
 
   // Comfortably fast frames: steps back up after the probe's dwell.
   const sUp = at(0.5)
   for (let i = 0; i < 400; i++) sUp.frame({ budgetMs: 16.67, intervalMs: 16.7, workCpuMs: 7 })
   assert.ok(sUp.scale > 0.5, `fast phone frames step scale back up (got ${sUp.scale})`)
 
-  // A clock: two over-budget readings in a row drop at once to what fits.
-  const sDesk = createGovernor({ min: 0.5, max: 1, quality: 0.67 })
-  sDesk.pin(0.8); sDesk.unpin()
-  sDesk.sample(0.8, 6, 3); sDesk.frame({ budgetMs: 16.67, intervalMs: 16.7, workCpuMs: 4 })
-  sDesk.sample(0.8, 28, 3); sDesk.frame({ budgetMs: 16.67, intervalMs: 30, workCpuMs: 4 })
-  sDesk.sample(0.8, 28, 3); sDesk.frame({ budgetMs: 16.67, intervalMs: 30, workCpuMs: 4 })
-  assert.ok(sDesk.scale <= 0.6, `clocked fast-drop fits the GPU budget (got ${sDesk.scale})`)
+  // (How a machine with a GPU clock comes down is res-governor.mjs's to hold: since #994 a partial clock is not
+  // steered on at all, and two readings no longer drop the scale by themselves.)
 
   // #155 iPhone swapchain wait: the frame's CPU time is 29 ms because getCurrentTexture() blocks on Metal, but the
   // main thread's own work is 7.3 ms. The governor reads the work, so it backs off instead of locking at its max.

@@ -104,6 +104,12 @@ export function anomalySignature(a) {
   if (kind === 'frame_stall') {
     return 'frame_stall:global'
   }
+  if (kind === 'low_frame_rate') {
+    // By what kept the rate low: a governor with nothing left to give, one that did not act, or a pinned resolution.
+    const g = d.governor && typeof d.governor === 'object' ? d.governor : null
+    const state = !g ? 'unknown' : g.role === 'off' ? 'pinned' : Number(g.scale) <= Number(g.floor) + 0.035 ? 'governor-at-floor' : 'governor-not-holding'
+    return `low_frame_rate:${String(d.graphics || 'unknown')}:${state}`
+  }
   if (kind === 'pool_exhausted') {
     return 'pool_exhausted:global'
   }

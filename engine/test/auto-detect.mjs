@@ -26,8 +26,10 @@ import {
 import {
   createAutoDetectController,
   resolveBootAutoDetect,
+  tierDisplay,
   shouldSkipBootProbe,
 } from '../page/auto-detect-runtime.ts'
+import { NOISY_SPREAD, PROBE_BW_SCALE, PROBE_MARCH_SCALE, probeGpuCapacity, summarize } from '../page/gpu-probe.ts'
 
 const check = (name, fn) => {
   fn()
@@ -167,9 +169,10 @@ check('analytical cost model classifies real GPU x display matrix accurately', (
   assert.equal(selectQualityTier({ marchMpMs: 0.2, bwMpMs: 0.1, source: 'probe' }, hd, 'standard', { isFallbackAdapter: true }).tier, 'min')
   assert.equal(selectQualityTier({ marchMpMs: 0.2, bwMpMs: 0.1, source: 'probe' }, hd, 'standard', { hasCompute: false }).tier, 'min')
 
-  // Mid-range discrete desktop GPU (RTX 3060 / 4060 class, marchMpMs=0.52, bwMpMs=0.28):
-  // High at 1080p, steps down to Med at 1440p and 4K!
-  const midDesktop = { marchMpMs: 0.52, bwMpMs: 0.28, source: 'probe' }
+  // Mid-range discrete desktop GPU (RTX 3060 / 4060 class, marchMpMs=0.48, bwMpMs=0.26):
+  // High at 1080p, steps down to Med at 1440p and 4K! (0.52 / 0.28 put Med at 4K at 12.5 ms against a 13.3 ms budget:
+  // on the edge, where the decision band (#943) gives the lower tier, so the fixture sits clear of it.)
+  const midDesktop = { marchMpMs: 0.48, bwMpMs: 0.26, source: 'probe' }
   const mid1080 = selectQualityTier(midDesktop, hd, 'standard')
   const mid4k = selectQualityTier(midDesktop, uhd4k, 'standard')
   assert.equal(mid1080.tier, 'high')
@@ -325,7 +328,7 @@ await (async () => {
     let curDisplay = { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 60 }
     const hints = { vendor: 'nvidia', architecture: 'ampere', description: 'RTX 3060', canF16: true, hasCompute: true }
     const fp = hardwareFingerprint(hints)
-    writeAutoDetectCache(store, fp, { marchMpMs: 0.52, bwMpMs: 0.28, source: 'probe' }, 1000)
+    writeAutoDetectCache(store, fp, { marchMpMs: 0.48, bwMpMs: 0.26, source: 'probe' }, 1000)
 
     let releaseProbe
     const ctrl = createAutoDetectController({
@@ -333,13 +336,13 @@ await (async () => {
       adapterHints: hints,
       memoryTier: 'standard',
       fingerprint: fp,
-      initialRates: { marchMpMs: 0.52, bwMpMs: 0.28, source: 'probe' },
+      initialRates: { marchMpMs: 0.48, bwMpMs: 0.26, source: 'probe' },
       initialDisplay: curDisplay,
       storage: store,
       probe: async () => {
         events.push('probe')
         await new Promise((r) => { releaseProbe = r })
-        return { rates: { marchMpMs: 0.52, bwMpMs: 0.28, source: 'probe' }, rawMarchMpMs: 0.65, rawBwMpMs: 0.13, wallMs: 140, marchBatches: 5, bwBatches: 5 }
+        return { rates: { marchMpMs: 0.48, bwMpMs: 0.26, source: 'probe' }, rawMarchMpMs: 0.6, rawBwMpMs: 0.117, wallMs: 140, marchBatches: 5, bwBatches: 5, noisy: false }
       },
       getDisplay: () => curDisplay,
       isAutoDetected: () => autoDetected,
@@ -403,6 +406,157 @@ await (async () => {
     assert.equal(ctrl.onViewportChanged({ cssWidth: 1280, cssHeight: 720, dpr: 1, refreshHz: 60 }), null)
     console.log('  ok  createAutoDetectController pauses/drains on manual probe, re-evals on resize/refresh, and keeps settler session-only')
   }
+})()
+
+// A first visit gets the same tier every time on one machine (#943). Recorded on 2026-12-08 on an M1 Pro (Chrome, Metal,
+// 1920x1080 window, 60 Hz), six and then eight first-visit boots of the same code, no other GPU work, no cached answer.
+await (async () => {
+  const hd = { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 60 }
+  const ratesOf = (rawMarch, rawBw) => ({ marchMpMs: rawMarch / PROBE_MARCH_SCALE, bwMpMs: rawBw / PROBE_BW_SCALE, source: 'probe' })
+  const tierOn = (rates, display = hd) => selectQualityTier(rates, display, 'standard', { hasCompute: true }).tier
+
+  // What the probe read (ms per megapixel, fence time inside the reading): march 2.63 to 3.53, bw 0.14 to 0.22, and the
+  // page that boot decided `min` ended on `med` after its refresh was known, because that look judged the display with the
+  // canvas cap the `min` decision itself had set (a 720p canvas, a cheap `med`).
+  const OLD_BOOTS = [[2.63, 0.14], [3.14, 0.18], [3.22, 0.22], [3.14, 0.16], [3.53, 0.18], [3.10, 0.20]]
+  // After the fence is taken off and the GPU's clock has ramped up: march 1.75 to 1.99, bw 0.09 to 0.10 (medians of five).
+  const NEW_BOOTS = [[1.82, 0.09], [1.76, 0.09], [1.77, 0.09], [1.80, 0.10], [1.76, 0.09], [1.99, 0.09], [1.79, 0.09], [1.75, 0.09], [1.94, 0.10], [1.86, 0.10], [1.84, 0.10]]
+
+  check('one machine: every recorded boot reading, and readings 4% either side of them, select one tier', () => {
+    for (const set of [OLD_BOOTS, NEW_BOOTS]) {
+      const tiers = new Set()
+      for (const [m, b] of set) for (const k of [0.96, 1, 1.04]) tiers.add(tierOn(ratesOf(m * k, b * k)))
+      assert.equal(tiers.size, 1, `the recorded readings picked ${[...tiers].join(' and ')}`)
+    }
+    // The edge itself: this machine's `med` costs 12.8 to 14.4 ms against a 13.3 ms budget, so none of them is given `med`.
+    for (const [m, b] of NEW_BOOTS) assert.equal(tierOn(ratesOf(m, b)), 'min')
+  })
+
+  check('a look after boot judges the display the boot did: the canvas cap the min decision set cannot raise the tier', () => {
+    const hints = { vendor: 'apple', architecture: 'metal-3', description: 'Apple M1 Pro', canF16: true, hasCompute: true }
+    const rates = ratesOf(1.80, 0.09)
+    const applied = []
+    // `currentDisplayHints` in graphics-settings.ts: the budget tier's caps ride along (`igpu`: 1280x720, a 0.75 scale).
+    const capped = { ...hd, budgetMaxCanvasPixels: 921_600, budgetMaxRenderScale: 0.75 }
+    assert.deepEqual(tierDisplay(capped), hd)
+    const ctrl = createAutoDetectController({
+      gpu: { device: { lost: new Promise(() => {}), queue: {} } },
+      adapterHints: hints, memoryTier: 'standard', fingerprint: hardwareFingerprint(hints),
+      initialRates: rates, initialDisplay: hd, storage: memStorage(), probe: async () => null,
+      getDisplay: () => capped, isAutoDetected: () => true, isHidden: () => false, isLost: () => false,
+      setPaused: () => {}, applyAutoTier: (t, reason) => applied.push(`${reason}:${t}`), nowMs: () => 1,
+    })
+    const boot = tierOn(rates)
+    assert.equal(boot, 'min')
+    assert.equal(ctrl.onRefreshKnown(60), boot, 'the refresh look kept the boot tier')
+    assert.equal(ctrl.onViewportChanged({ ...capped, cssWidth: 3440, cssHeight: 1440 }), 'min')
+  })
+
+  check('summarize keeps the lower quartile and calls a spread over the limit noisy', () => {
+    assert.equal(summarize([1.8, 1.8, 1.8, 1.8, 1.8]).noisy, false)
+    assert.equal(summarize([1.8, 1.8, 2.8, 3.0, 3.2]).noisy, true)
+    assert.equal(summarize([1.8, 1.8]).noisy, true, 'two batches are not a reading')
+    assert.equal(summarize([1.8, 1.9, 1.85, 1.8, 2.0]).value, 1.8)
+    assert.ok(NOISY_SPREAD > 0.05 && NOISY_SPREAD < 0.5)
+  })
+
+  // The probe itself, on a virtual GPU with a virtual clock: a clock that ramps up from 3.5x cost, a fence that costs a
+  // millisecond and more on a bad turn, and noise that only adds time (a busy GPU), from a seeded generator.
+  const MARCH_MS_MP = 2.9, BW_MS_MP = 0.098, MARCH_MP = 0.147456, BW_MP = 0.2304
+  function virtualGpu(seed, { fence = 1.0, jitter = 0.35, busy = 0 } = {}) {
+    let s = seed >>> 0
+    const rand = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296 }
+    let t = 0, busyUntil = 0
+    const born = () => t
+    const lost = new Promise(() => {})
+    const obj = (extra = {}) => ({ destroy() {}, createView: () => ({}), getBindGroupLayout: () => ({}), ...extra })
+    const kindOf = (label) => (label ?? '').includes('march') ? 'march' : (label ?? '').includes('probe-bw') && !(label ?? '').includes('init') ? 'bw' : 'init'
+    let first = -1
+    const encoder = () => {
+      const work = []
+      let kind = 'init', n = 0
+      const pass = () => ({
+        setPipeline(p) { kind = kindOf(p.label) },
+        setBindGroup() {}, setViewport() {},
+        draw() { n++ }, dispatchWorkgroups() { n++ },
+        end() { work.push({ kind, n }); n = 0 },
+      })
+      return { beginRenderPass: pass, beginComputePass: pass, copyTextureToBuffer() {}, finish: () => work }
+    }
+    const device = {
+      lost,
+      createShaderModule: () => ({}),
+      createComputePipelineAsync: async (d) => obj({ label: d.label }),
+      createRenderPipelineAsync: async (d) => obj({ label: d.label }),
+      createBuffer: () => obj({
+        async mapAsync() {
+          t = Math.max(t, busyUntil)
+          t += fence * (1 + jitter * rand() * rand()) + (busy && rand() < busy ? 4 + 12 * rand() : 0)
+        },
+        getMappedRange: () => new ArrayBuffer(4), unmap() {},
+      }),
+      createTexture: () => obj(),
+      createBindGroup: () => ({}),
+      createCommandEncoder: encoder,
+      queue: {
+        writeBuffer() {},
+        submit(lists) {
+          for (const work of lists) for (const w of work) {
+            if (first < 0) first = t
+            if (w.kind === 'init') { busyUntil = Math.max(busyUntil, t) + 1; continue }
+            const ramp = 1 + 2.5 * Math.exp(-(t - first) / 18) // cold: 3.5x, settled in about fifty ms (the M1 Pro's warm-up batches read 6.4 -> 1.9)
+            const per = w.kind === 'march' ? MARCH_MS_MP * MARCH_MP : BW_MS_MP * BW_MP
+            const noise = 1 + (busy ? busy * 2 * rand() * rand() : 0.02 * rand())
+            busyUntil = Math.max(busyUntil, t) + w.n * per * ramp * noise
+          }
+        },
+      },
+    }
+    return { gpu: { device, sceneFormat: 'rgba16float', canF16: false }, now: () => t, born }
+  }
+  const g = globalThis
+  g.GPUMapMode = { READ: 1 }
+  g.GPUBufferUsage = { STORAGE: 1, UNIFORM: 2, COPY_DST: 4, MAP_READ: 8 }
+  g.GPUTextureUsage = { RENDER_ATTACHMENT: 1, COPY_SRC: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8 }
+
+  await (async () => {
+    const tiers = new Set(), marchRaw = [], bwRaw = [], walls = []
+    for (let seed = 1; seed <= 24; seed++) {
+      const v = virtualGpu(seed * 7919, { fence: 0.8 + (seed % 5) * 0.25 })
+      const r = await probeGpuCapacity(v.gpu, { budgetMs: 180, batches: 5, now: v.now })
+      assert.ok(r, `seed ${seed}: the probe returned nothing`)
+      tiers.add(tierOn(r.rates)); marchRaw.push(r.rawMarchMpMs); bwRaw.push(r.rawBwMpMs); walls.push(r.wallMs)
+    }
+    const near = (x, want, tol) => Math.abs(x - want) <= tol * want
+    assert.ok(marchRaw.every((x) => near(x, MARCH_MS_MP, 0.10)), `march readings off the true ${MARCH_MS_MP} ms/MP: ${marchRaw.map((x) => x.toFixed(2))}`)
+    assert.ok(bwRaw.every((x) => near(x, BW_MS_MP, 0.15)), `bw readings off the true ${BW_MS_MP} ms/MP (the fence read as work?): ${bwRaw.map((x) => x.toFixed(3))}`)
+    assert.equal(tiers.size, 1, `24 first visits to one virtual GPU picked ${[...tiers].join(' and ')}`)
+    assert.ok(Math.max(...walls) < 330, `the probe took ${Math.max(...walls)} ms of virtual time`)
+    console.log(`  ok  the probe on a virtual GPU (cold clock, 0.8 to 1.8 ms fence): 24 first visits, raw march ${Math.min(...marchRaw).toFixed(2)}-${Math.max(...marchRaw).toFixed(2)} (true ${MARCH_MS_MP}), bw ${Math.min(...bwRaw).toFixed(3)}-${Math.max(...bwRaw).toFixed(3)} (true ${BW_MS_MP}), one tier (${[...tiers]}), at most ${Math.max(...walls)} ms`)
+  })()
+
+  await (async () => {
+    // A busy GPU (another page drawing): readings may rise but are called noisy, and a noisy reading is not kept for 30 days.
+    let noisy = 0
+    for (let seed = 1; seed <= 12; seed++) {
+      const v = virtualGpu(seed * 104729, { fence: 1.2, busy: 0.7 })
+      const r = await probeGpuCapacity(v.gpu, { budgetMs: 180, batches: 5, now: v.now })
+      assert.ok(r)
+      if (r.noisy) noisy++
+    }
+    assert.ok(noisy >= 6, `a GPU busy half the time was called noisy in only ${noisy} of 12 probes`)
+    const store = memStorage()
+    const hints = { vendor: 'apple', architecture: 'metal-3', description: 'Apple M1 Pro', canF16: true, hasCompute: true }
+    const boot = await resolveBootAutoDetect({
+      gpu: { device: { lost: new Promise(() => {}), queue: {} } }, adapterHints: hints,
+      memoryEnv: { touch: 0, shortSide: 1080, ua: 'Mozilla/5.0 (Macintosh) Chrome/140', hasUaData: true, hardwareConcurrency: 10, maxBufferSize: 4 * (1 << 30) },
+      display: hd, storage: store, query: new URLSearchParams(''), isWebdriver: false, isHidden: false, nowMs: () => 1000,
+      probe: async () => ({ rates: ratesOf(9, 0.5), rawMarchMpMs: 9, rawBwMpMs: 0.5, wallMs: 150, marchBatches: 5, bwBatches: 5, noisy: true }),
+    })
+    assert.equal(boot.probed, true)
+    assert.equal(store.getItem(AUTODETECT_STORAGE_KEY), null, 'a noisy probe is used for this visit only')
+    console.log(`  ok  a busy GPU's probe is called noisy (${noisy} of 12) and is not kept in the 30-day cache`)
+  })()
 })()
 
 console.log('auto-detect: all checks passed')

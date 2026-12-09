@@ -66,7 +66,7 @@ try {
   await shot(page, 'parked-front')
   await page.evaluate(() => { const e = globalThis.engine, w = e.alive.where(e.alive.things[0]); e.pose.x = w.at[0] / 10 - 1.5; e.pose.y = w.at[1] / 10 + 1.5; e.pose.z = w.at[2] / 10 + 3.5 })
   await page.waitForFunction(() => globalThis.engine.alive.near, null, { timeout: 5000 }).catch(() => {})
-  await tap(page, 'KeyE')
+  await tap(page, 'KeyF')
   await page.waitForFunction(() => globalThis.engine.alive.riding, null, { timeout: 5000 })
   const card = await page.evaluate(() => document.querySelector('#card').textContent)
   check(/V.*look from the seat/.test(card), `riding, the card says V looks from the seat ("${card}")`)
@@ -108,7 +108,7 @@ try {
   check(!back.inside && !back.tilted && Math.hypot(back.eye[0], back.eye[2]) > 20, 'V again puts the eye behind, the frame upright')
   await shot(page, 'behind-driving')
   await page.waitForFunction(() => globalThis.engine.bodies === 0, null, { timeout: 15_000 }).catch(() => {})
-  await tap(page, 'KeyE')
+  await tap(page, 'KeyF')
   await page.waitForTimeout(300)
   // What a look may not be: cells that are no 16-bit kinds answer (no thing, or a thing with no look), and do not hang.
   const bad = await page.evaluate(async () => {
@@ -166,7 +166,7 @@ try {
     // Ben gets on and looks from the seat; Ada sees it go, still wearing its look.
     await ben.evaluate(() => { const e = globalThis.engine, w = e.alive.where(e.alive.things[0]); e.pose.x = w.at[0] / 10 - 1.5; e.pose.y = w.at[1] / 10 + 1.5; e.pose.z = w.at[2] / 10 + 3.5 })
     await ben.waitForFunction(() => globalThis.engine.alive.near, null, { timeout: 5000 })
-    await tap(ben, 'KeyE')
+    await tap(ben, 'KeyF')
     await ben.waitForFunction(() => globalThis.engine.alive.riding, null, { timeout: 5000 })
     await tap(ben, 'KeyV')
     const benFrom = await state(ben)

@@ -29,6 +29,19 @@ const VERTEX_BYTES = 20
 const KIDNEY_DEPTH = 6
 const CRASH_RIG_NONE = new Float32Array(CRASH_RIG_OUT_FLOATS)
 const CAP_VERTEX_BYTES = 36
+/**
+ * Cells of a car's live occupancy filled a frame ahead of a crash (#958): 8 rows of a patrol car's 195 by 80, 0.2 ms on
+ * an M1 Pro and about 0.6 on a ROG Ally, so the whole car (58 rows) is ready in 8 frames. One car a frame.
+ */
+export const WARM_LIVE_CELLS = 131_072
+/** Cars whose live occupancy is kept filled ahead at once (each about 0.9 MB of GPU memory for a patrol car). */
+export const WARM_LIVE_MAX = 6
+/**
+ * Frames between two builds of one car's crash field (#958). A car's first blow builds its field on that frame; the blows
+ * that follow it (a chase's crash lands a dozen in as many frames) are gathered into the next build, at most this many
+ * frames on. On a ROG Ally each build was 2.3 to 7.5 ms, and one ran in seven of the crash's eleven slow frames.
+ */
+export const CRASH_FIELD_GAP = 4
 const align = (bytes: number, step: number) => Math.ceil(bytes / step) * step
 type V3 = readonly [number, number, number]
 type V4 = readonly [number, number, number, number]
@@ -84,6 +97,11 @@ export interface HeroCrop extends HeroGrid {
   readonly revision: number
   /** Dirty local texture box from the preceding revision, when dimensions and crop origin match. */
   readonly dirty?: { readonly low: V3; readonly size: V3 }
+  /**
+   * The first revision only: the intact kinds `dirty` is measured from (the array given to `warmLive`), so a texture
+   * filled from them ahead of the blow takes only that box (#958).
+   */
+  readonly base?: ArrayLike<number>
 }
 export interface HeroAssetInput {
   readonly descriptor: HeroDescriptor
@@ -298,11 +316,26 @@ export function heroCrashRig(mesh: Pick<MeshData, 'vertices'>): Float32Array<Arr
 }
 /** Each mesh's rig input (`heroCrashRig`), found on first use. */
 const crashRigs = new WeakMap<MeshData, Float32Array<ArrayBuffer> | null>()
+let crashRigsFound = 0
 function crashRigOf(mesh: MeshData): Float32Array<ArrayBuffer> | null {
   let rig = crashRigs.get(mesh)
-  if (rig === undefined) { rig = heroCrashRig(mesh); crashRigs.set(mesh, rig) }
+  if (rig === undefined) { rig = heroCrashRig(mesh); crashRigs.set(mesh, rig); crashRigsFound++ }
   return rig
 }
+/** How many meshes' crash rigs have been found (for checks: they are found as a mesh is prepared, never in a frame). */
+export function heroCrashRigsFound(): number { return crashRigsFound }
+/**
+ * How each car's live occupancy texture was written (#958): `whole` (made and packed whole, or with no box), `box` (a
+ * revision's box only) and `ahead` (a slab filled ahead by `warmLive`).
+ */
+const occupancyWrites = { whole: 0, box: 0, ahead: 0 }
+/**
+ * Why each whole write was whole (#958): `cold` (no warm asked: a hero worn on a look already cut, or past
+ * `WARM_LIVE_MAX`), `unwarmed` (its warm not yet filled), `cut` (its first revision not cut from the warmed kinds),
+ * `layout` (its crop moved or resized), `skipped` (a revision's box missed); and the most cells one wrote.
+ */
+const wholeWhy = { cold: 0, unwarmed: 0, cut: 0, layout: 0, skipped: 0, mostCells: 0 }
+export function heroOccupancyWrites(): { readonly whole: number; readonly box: number; readonly ahead: number; readonly why: Readonly<typeof wholeWhy> } { return { ...occupancyWrites, why: { ...wholeWhy } } }
 /** The rig's input moved from a mesh's rest cells into the crash field's (rest = field * scale + origin). */
 export function crashRigLocal(rig: Float32Array, origin: V3, scale: number): Float32Array<ArrayBuffer> {
   const out = new Float32Array(rig)
@@ -367,11 +400,12 @@ function packVolumeBytes(
   isMask: boolean,
   box: { readonly low: V3; readonly size: V3 } = { low: [0, 0, 0], size },
   alreadyBinary = false,
+  scratch?: Uint8Array<ArrayBuffer>,
 ): Uint8Array<ArrayBuffer> {
   const [sx, , sz] = size
   const [ox, oy, oz] = box.low
   const [w, h, d] = box.size
-  const bytes = new Uint8Array(w * h * d)
+  const bytes = scratch && scratch.length >= w * h * d ? scratch.subarray(0, w * h * d) : new Uint8Array(w * h * d)
   const sliceStride = sz * sx
   if ((!isMask || alreadyBinary) && values instanceof Uint8Array) {
     for (let z = 0; z < d; z++) {
@@ -410,9 +444,10 @@ function packVolumeBytes(
 function writeVolume(device: GPUDevice, texture: GPUTexture, size: V3, values: ArrayLike<number>,
   box: { readonly low: V3; readonly size: V3 } = { low: [0,0,0], size },
   alreadyBinary = false,
+  scratch?: Uint8Array<ArrayBuffer>,
 ) {
   const [w, h] = box.size
-  const bytes = packVolumeBytes(size, values, texture.format === 'r8uint', box, alreadyBinary)
+  const bytes = packVolumeBytes(size, values, texture.format === 'r8uint', box, alreadyBinary, scratch)
   // writeTexture accepts tightly packed rows. Atlas and occupancy never go through a staging buffer.
   device.queue.writeTexture({ texture, origin: box.low }, bytes, { bytesPerRow: w, rowsPerImage: h }, box.size)
 }
@@ -488,6 +523,13 @@ interface Asset {
   readonly vertex: GPUBuffer
   readonly index: GPUBuffer
   readonly chart: GPUBuffer
+  /** Each draw range's chart rectangle (u, v, w, h), as `chart` holds them. */
+  readonly rects: Float32Array<ArrayBuffer>
+  /**
+   * The same rectangles a vertex, so a skin drawn whole (`opaqueGlass`) is one call a pass, not one a range (#957).
+   * Made the first time it is drawn so; null when a vertex is shared by two charts and the skin keeps its range draws.
+   */
+  vertexCharts?: GPUBuffer | null
   readonly atlas: GPUTexture
   atlasView?: GPUTextureView
   readonly surfaceMask: GPUTexture | null
@@ -983,6 +1025,11 @@ async function prepareAssetPaced(
     const backing = heroBaselineOccupancy(baseline)
     return { mesh, draws, rects, backing }
   })
+  // The crash rig is found here, a slice of its own, not in the first crash's frame (#958: 3.8 ms there, cold).
+  await scheduleHeroSlice(() => {
+    checkLive()
+    crashRigOf(step1.mesh)
+  })
   const occluded = await scheduleHeroSlice(() => {
     checkLive()
     return vertexOcclusion(step1.mesh.vertices, step1.backing, baseline.size)
@@ -1044,7 +1091,7 @@ function uploadPreparedAsset(device: GPUDevice, prep: PreparedAsset): Asset {
   }
   const { texture: baselineTexture, release: releaseBaseline } = acquireBaselineTexture(device, baselineKey, size, backing, volumeBytes)
   const bytes = { vertices: vertex.size, indices: index.size, atlas: mipBytes, charts: chart.size, baseline: backing.length, surfaceMask: maskBytes }
-  return { mesh, draws, vertex, index, chart, atlas, surfaceMask, backing, baseline: baselineTexture, releaseBaseline, size,
+  return { mesh, draws, vertex, index, chart, rects, atlas, surfaceMask, backing, baseline: baselineTexture, releaseBaseline, size,
     bytes: { ...bytes, total: bytes.vertices + bytes.indices + bytes.atlas + bytes.charts + bytes.baseline + bytes.surfaceMask } }
 }
 
@@ -1052,6 +1099,7 @@ function destroyAsset(asset: Asset) {
   asset.vertex.destroy()
   asset.index.destroy()
   asset.chart.destroy()
+  asset.vertexCharts?.destroy()
   asset.atlas.destroy()
   asset.surfaceMask?.destroy()
   if (asset.releaseBaseline) asset.releaseBaseline()
@@ -3417,6 +3465,13 @@ export class HeroHeat {
   private bytes?: Uint8Array<ArrayBuffer>
   private exposure?: Float32Array<ArrayBuffer>
   private blastSeeded = false
+  /** The source that burns on (`burn`): where it is, the seconds each slab is owed, the strength that last filled each, and the slab laid next. */
+  private burning?: { readonly at: readonly [number, number, number, number]; readonly owed: Float32Array; readonly full: Float32Array; next: number }
+  /** Blows' deposits owed (`owe`), oldest first: each row of each laid in that order, a third of its rows a frame (`settle`). */
+  private owed: Owed[] = []
+  /** The rows changed since `takeDirty`. */
+  private dirtyFrom = Infinity
+  private dirtyTo = -Infinity
   revision = 0
 
   constructor(size: V3) {
@@ -3427,6 +3482,7 @@ export class HeroHeat {
   get values() { return this.bytes }
 
   at(rest: V3): number {
+    this.payOwed(0,this.size[1])
     const [x,y,z] = rest.map(Math.floor), [sx,sy,sz] = this.size
     if (x < 0 || y < 0 || z < 0 || x >= sx || y >= sy || z >= sz) return 0
     return (this.bytes?.[(y*sz+z)*sx+x] ?? 0)/255
@@ -3463,38 +3519,164 @@ export class HeroHeat {
     deposit(.12,.32,.38,.32,1.06)
   }
 
-  /** Integrate simulated exposure, keeping the strongest local Gaussian contribution. */
+  /**
+   * Integrate simulated exposure, keeping the strongest local Gaussian contribution: each cell rises by its share of
+   * the Gaussian for each second, up to that share (or 1). The whole of it at once: a blow, a blast's seed.
+   */
   deposit(center: V3, sigma: number, seconds: number, gain = 1): void {
     if (!center.every(Number.isFinite) || !(sigma > 0 && seconds > 0 && gain > 0)
         || !Number.isFinite(sigma+seconds+gain)) return
+    this.payOwed(0,this.size[1])
+    this.lay(center,sigma,seconds,gain,0,this.size[1])
+  }
+
+  /**
+   * `deposit`, owed (#958): a blow's scorch on a burning car reaches most of its volume, and laid whole on each of a car's
+   * fields (its exterior, each sub-mesh, its far skin) it held the blow's frame 11 ms on a ROG Ally. Each `settle`
+   * (`settleHeroHeat`, once a drawn frame) lays a third of its rows, so it is whole on the third frame drawn after the
+   * blow. Every row of the field gets the deposits and burns in the order they were asked for: `burn`, `deposit` and
+   * `at` first lay the owed rows they reach. The field counts as changed (`revision`) from the blow.
+   */
+  owe(center: V3, sigma: number, seconds: number, gain = 1): void {
+    if (!center.every(Number.isFinite) || !(sigma > 0 && seconds > 0 && gain > 0)
+        || !Number.isFinite(sigma+seconds+gain)) return
+    const from = Math.max(0,Math.floor(center[1]-sigma*3.5)), to = Math.min(this.size[1],Math.ceil(center[1]+sigma*3.5))
+    if (to <= from) return
+    this.owed.push({ center: [center[0],center[1],center[2]], sigma, seconds, gain, from, laid: new Uint8Array(to-from), next: from, each: Math.ceil((to-from)/HEAT_OWED_FRAMES) })
+    owingHeat.add(this)
+    this.revision++
+  }
+
+  /** Lays the next third of each owed deposit's rows, oldest first; whether any is still owed. */
+  settle(): boolean {
+    for (const o of this.owed) {
+      let n = o.each
+      while (n > 0 && o.next < o.from+o.laid.length) {
+        const y = o.next++
+        if (o.laid[y-o.from]) continue
+        this.payOwed(y,y+1)
+        n--
+      }
+    }
+    while (this.owed.length && this.owed[0].next >= this.owed[0].from+this.owed[0].laid.length) this.owed.shift()
+    return this.owed.length > 0
+  }
+
+  /** Lays every owed deposit's rows `y0` to `y1` not yet laid, oldest deposit first. */
+  private payOwed(y0: number, y1: number): void {
+    for (const o of this.owed) {
+      const end = o.from+o.laid.length
+      for (let y = Math.max(y0,o.from), last = Math.min(y1,end); y < last; y++) {
+        if (o.laid[y-o.from]) continue
+        o.laid[y-o.from] = 1
+        this.lay(o.center,o.sigma,o.seconds,o.gain,y,y+1)
+      }
+    }
+  }
+
+  /**
+   * A source that burns on (an engine fire): `deposit`'s exposure, laid a slab of the volume a call. A burning engine
+   * reaches nearly the whole car (3.5 sigma of 0.18 body lengths each way) for as long as it burns, and laying all of
+   * it every frame was 24 ms a call in a chase, twice a frame (#942). Here each call adds its seconds to what every
+   * slab is owed and lays one slab with what that slab is owed, so every cell is given the same seconds, a few frames
+   * apart, and a frame pays for a twelfth of the volume. A slab that a strength has already filled is skipped until
+   * the strength rises.
+   */
+  burn(center: V3, sigma: number, seconds: number, gain = 1): void {
+    if (!center.every(Number.isFinite) || !(sigma > 0 && seconds > 0 && gain > 0)
+        || !Number.isFinite(sigma+seconds+gain)) return
+    let b = this.burning
+    if (!b || b.at[0] !== center[0] || b.at[1] !== center[1] || b.at[2] !== center[2] || b.at[3] !== sigma) {
+      b = this.burning = { at: [center[0],center[1],center[2],sigma], owed: new Float32Array(BURN_SLABS), full: new Float32Array(BURN_SLABS), next: 0 }
+    }
+    for (let j = 0; j < BURN_SLABS; j++) b.owed[j] += seconds
+    const j = b.next
+    b.next = (j+1)%BURN_SLABS
+    const owed = b.owed[j]
+    b.owed[j] = 0
+    if (gain <= b.full[j]) return
+    const from = Math.max(0,Math.floor(center[1]-sigma*3.5)), to = Math.min(this.size[1],Math.ceil(center[1]+sigma*3.5))
+    const y0 = from+Math.floor((to-from)*j/BURN_SLABS), y1 = from+Math.floor((to-from)*(j+1)/BURN_SLABS)
+    if (y1 <= y0) return
+    this.payOwed(y0,y1)
+    b.full[j] = this.lay(center,sigma,owed,gain,y0,y1) ? 0 : gain
+  }
+
+  /** The rows changed since they were last taken (for an upload of only those), or null; taking them clears them. */
+  takeDirty(): { readonly low: V3; readonly size: V3 } | null {
+    if (this.dirtyTo <= this.dirtyFrom) return null
+    const box = { low: [0,this.dirtyFrom,0] as V3, size: [this.size[0],this.dirtyTo-this.dirtyFrom,this.size[2]] as V3 }
+    this.dirtyFrom = Infinity; this.dirtyTo = -Infinity
+    return box
+  }
+
+  /**
+   * Lays `seconds` of the Gaussian on rows `yFrom` to `yTo` of its box; whether any cell rose. The Gaussian is
+   * separable, so each axis's part is made once a call and a cell is two multiplies (it was `Math.exp` a cell), and
+   * a row whose best cell would not reach half a byte is not walked.
+   */
+  private lay(center: V3, sigma: number, seconds: number, gain: number, yFrom: number, yTo: number): boolean {
     const [sx,sy,sz] = this.size
     const from = center.map(p => Math.max(0,Math.floor(p-sigma*3.5)))
     const to = center.map((p,i) => Math.min(this.size[i],Math.ceil(p+sigma*3.5)))
-    if (from.some((n,i) => n >= to[i])) return
+    if (from.some((n,i) => n >= to[i])) return false
     const values = this.bytes ??= new Uint8Array(sx*sy*sz)
     const dose = this.exposure ??= new Float32Array(values.length)
     const inv = 0.5/(sigma*sigma)
-    let changed = false
-    for (let y = from[1]; y < to[1]; y++) {
-      const yy = (y+.5-center[1])**2
+    // Each axis's part of the Gaussian over the box, x then y then z in one scratch array.
+    const nx = to[0]-from[0], ny = to[1]-from[1], nz = to[2]-from[2]
+    if (heatWeights.length < nx+ny+nz) heatWeights = new Float64Array(nx+ny+nz)
+    const w = heatWeights
+    for (let a = 0, at = 0; a < 3; a++) for (let p = from[a]; p < to[a]; p++) w[at++] = Math.exp(-((p+.5-center[a])**2)*inv)
+    let changedFrom = Infinity, changedTo = -Infinity, grew = false
+    for (let y = Math.max(from[1],yFrom), yEnd = Math.min(to[1],yTo); y < yEnd; y++) {
+      const gy = gain*w[nx+y-from[1]]
+      let changed = false
       for (let z = from[2]; z < to[2]; z++) {
-        const yz = yy+(z+.5-center[2])**2
-        for (let x = from[0]; x < to[0]; x++) {
-          const i = (y*sz+z)*sx+x
+        const gyz = gy*w[nx+ny+z-from[2]]
+        // (No cell of this row reaches half a byte: its doses stay under what a byte can show.)
+        if (gyz < HEAT_UNSEEN) continue
+        let i = (y*sz+z)*sx+from[0]
+        for (let x = 0; x < nx; x++, i++) {
           if (values[i] === 255) continue
-          const peak = gain*Math.exp(-((x+.5-center[0])**2+yz)*inv)
-          const next = Math.max(dose[i],Math.min(1,peak,dose[i]+peak*seconds))
+          const peak = gyz*w[x], cap = peak < 1 ? peak : 1, was = dose[i]
+          // (The dose is kept in 32 bits: a cell at its cap holds the cap rounded to them.)
+          if (was >= Math.fround(cap)) continue
+          const risen = was+peak*seconds, next = risen < cap ? risen : cap
           dose[i] = next
+          grew = true
           const byte = Math.round(next*255)
           if (values[i] === byte) continue
           values[i] = byte
           changed = true
         }
       }
+      if (changed) { if (y < changedFrom) changedFrom = y; changedTo = y+1 }
     }
-    if (changed) this.revision++
+    if (changedTo > changedFrom) {
+      if (changedFrom < this.dirtyFrom) this.dirtyFrom = changedFrom
+      if (changedTo > this.dirtyTo) this.dirtyTo = changedTo
+      this.revision++
+    }
+    return grew
   }
 }
+/** A blow's deposit owed (`HeroHeat.owe`): its rows `from` on, which are laid, and the row its settling reaches next. */
+interface Owed { readonly center: V3; readonly sigma: number; readonly seconds: number; readonly gain: number; readonly from: number; readonly laid: Uint8Array; next: number; readonly each: number }
+/** Drawn frames a blow's deposit is laid over (`HeroHeat.settle`): whole on the third. */
+export const HEAT_OWED_FRAMES = 3
+/** Fields with deposits owed, drawn or not. */
+const owingHeat = new Set<HeroHeat>()
+/** A third of every owed deposit's rows (`HeroHeat.owe`), once a drawn frame (the hero renderer's main `prepare`). */
+export function settleHeroHeat(): void {
+  for (const heat of owingHeat) if (!heat.settle()) owingHeat.delete(heat)
+}
+/** A burning source's volume is laid in this many slabs, one a call (`HeroHeat.burn`). */
+const BURN_SLABS = 12
+/** A dose under this never shows: it rounds to no byte of heat. */
+const HEAT_UNSEEN = 0.5/255
+/** `HeroHeat.lay`'s scratch: each axis's part of a Gaussian, grown to the longest box asked for. */
+let heatWeights = new Float64Array(0)
 
 export interface HeroSkin {
   readonly id: number | string
@@ -3626,6 +3808,8 @@ interface SkinState {
   /** Keep just the old pose key. The parent may release its own GPU resources on split. */
   readonly parent?: HeroSkin
   live?: { readonly grid: HeroCrop; readonly revision: number; readonly gpu: Held<GPUTexture>; readonly view: GPUTextureView }
+  /** Its live occupancy filled ahead from its intact kinds (`warmLive`), a slab of rows a frame until `next` is its height. */
+  warm?: { readonly kinds: ArrayLike<number>; readonly size: V3; next: number; gpu: Held<GPUTexture> | null; view: GPUTextureView | null }
   cap?: { readonly key: string; readonly gpu: Held<GPUBuffer> | null }
   /** Cached per-slot `objectGroup` keyed by `slot.instances` buffer + bound views to avoid per-frame `createBindGroup`. */
   objGroups?: WeakMap<GPUBuffer, { occ: GPUTextureView; heat: GPUTextureView; crash: GPUTextureView; group: GPUBindGroup }>
@@ -3661,6 +3845,8 @@ interface Slot {
 
 export interface HeroFrame {
   readonly count: number
+  /** What this frame's record calls have drawn so far: draw calls and triangles (#957 census). */
+  readonly drawn: { calls: number; triangles: number }
   recordOpaque(pass: GPURenderPassEncoder): void
   /** Supply the latest behind-pane copy for layered coloured transmission. */
   recordGlass(pass: GPURenderPassEncoder, sceneCopy?: GPUTextureView, skins?: ReadonlySet<HeroSkin>, side?: 0 | 1 | 2): void
@@ -3679,6 +3865,14 @@ export interface HeroRenderer {
   loadSkin(id: HeroSkin['id'], generation: number, input: HeroAssetInput): Promise<HeroSkin>
   forkSkin(parent: HeroSkin, id: HeroSkin['id'], generation: number): HeroSkin
   releaseSkin(id: HeroSkin['id'], generation: number): void
+  /**
+   * Fills this skin's live occupancy from its intact kinds ahead of any damage, `WARM_LIVE_CELLS` a frame inside
+   * `prepare`, nearest the eye first (#958): its first damaged revision (`HeroCrop.base` set to these kinds) then
+   * writes only its dirty box on the blow's frame. Asked of at most `WARM_LIVE_MAX` skins at once; others fill whole.
+   */
+  warmLive(skin: HeroSkin, kinds: ArrayLike<number>): void
+  /** How cars' live occupancy textures were written, and why each whole one was (`heroOccupancyWrites`): read by the play gate. */
+  occupancyWrites(): ReturnType<typeof heroOccupancyWrites>
   prepare(view: HeroView, target: HeroTarget, temporal: HeroTemporal, instances: readonly HeroInstance[],
     debug?: ShaderDebugView): HeroFrame
   destroy(): void
@@ -3699,6 +3893,8 @@ const meshLayout: GPUVertexBufferLayout[] = [
   ] },
   { arrayStride: 16, stepMode: 'instance', attributes: [{ shaderLocation: 4, offset: 0, format: 'float32x4' }] },
 ]
+/** A skin drawn whole reads its chart rectangle a vertex (`Asset.vertexCharts`) instead of a range (#957). */
+const mergedLayout: GPUVertexBufferLayout[] = [meshLayout[0], { arrayStride: 16, stepMode: 'vertex', attributes: [{ shaderLocation: 4, offset: 0, format: 'float32x4' }] }]
 const capLayout: GPUVertexBufferLayout[] = [{ arrayStride: CAP_VERTEX_BYTES, attributes: [
   { shaderLocation: 0, offset: 0, format: 'float32x3' },
   { shaderLocation: 1, offset: 12, format: 'float32x3' },
@@ -3762,9 +3958,16 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     /** A rig input was given to this build (asked once: a refused field or a core with no rig is not asked again). */
     readonly rigAsked: boolean
     /** The rig input that build used, kept for the next build of this state when its skin brings none. */
-    readonly rigIn: Float32Array | null; used: number }
+    readonly rigIn: Float32Array | null; used: number
+    /** The main frame it was built on (`CRASH_FIELD_GAP`). */
+    readonly built: number }
   const crashGrids = new Map<DeformState,CrashEntry>()
   let crashFrame = 0
+  /** Main views prepared (`HeroTemporal.main`): the clock `CRASH_FIELD_GAP` and the slabs ahead (`pumpWarm`) go by. */
+  let mainFrame = 0
+  /** Its blows changed since its build, which was under `CRASH_FIELD_GAP` main frames ago: its next build waits (#958). */
+  const crashGridWaits = (entry: CrashEntry, revision: number, settings: number, rig: Float32Array | null) =>
+    entry.revision !== revision && entry.settings === settings && (entry.rigAsked || !rig) && mainFrame - entry.built < CRASH_FIELD_GAP
   /** The state's grid, rebuilt in the core only when its impacts or the settings change. */
   // `rig` is the drawing skin's rig input in the field's cells: a grid first built for a skin with no front parts (the
   // engine bay) builds again for the first one that has them, so the exterior always gets its rigid kidneys and hood.
@@ -3772,7 +3975,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     if (!state || !(state.impactCount ?? 0) || crashSettings().mode !== 'field') return undefined
     let entry = crashGrids.get(state)
     const settingsRevision = crashSettingsRevision()
-    if ((!entry || crashGridStale(entry, state.revision, settingsRevision, rig)) && allowRebuild) {
+    if ((!entry || (crashGridStale(entry, state.revision, settingsRevision, rig) && !crashGridWaits(entry, state.revision, settingsRevision, rig))) && allowRebuild) {
       const rigIn = crashRigInput(rig, entry?.rigIn)
       const built = buildCrashField(state,crashSettings().halfRes,rigIn)
       let gpu: Held<GPUTexture> | null = null
@@ -3798,7 +4001,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
         entry?.gpu?.release()
       }
       entry = { revision: state.revision, settings: settingsRevision, gpu, view, dims, texel: built?.texel ?? 0, rig: built?.rig ?? null,
-        rigAsked: !!rigIn, rigIn, used: crashFrame }
+        rigAsked: !!rigIn, rigIn, used: crashFrame, built: mainFrame }
       crashGrids.set(state,entry)
     }
     if (!entry) return undefined
@@ -3831,15 +4034,15 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   function requireAlive() {
     if (dead) throw new Error('Hero renderer is destroyed')
   }
-  function pipeDescriptor(kind: PassKind, format: GPUTextureFormat, mirrored: boolean, cap: boolean, debug: ShaderDebugView, sceneLighting: boolean, side: number, detailAtlas: boolean): { key: string; desc: GPURenderPipelineDescriptor } {
-    const key = `${kind}/${format}/${mirrored}/${cap}/${debug}/${sceneLighting}/${side}/${detailAtlas}`
+  function pipeDescriptor(kind: PassKind, format: GPUTextureFormat, mirrored: boolean, cap: boolean, debug: ShaderDebugView, sceneLighting: boolean, side: number, detailAtlas: boolean, merged = false): { key: string; desc: GPURenderPipelineDescriptor } {
+    const key = `${kind}/${format}/${mirrored}/${cap}/${debug}/${sceneLighting}/${side}/${detailAtlas}${merged ? '/merged' : ''}`
     const targets: GPUColorTargetState[] = [{ format, writeMask: kind === 'probe' ? 0 : GPUColorWrite.ALL }]
     if (kind === 'colourVel') targets.push({ format: VELOCITY_FORMAT })
     return {
       key,
       desc: {
         label: `hero-${key}`, layout: kind === 'probe' ? probePipeLayout : beautyLayout,
-        vertex: { module, entryPoint: cap ? 'capVertex' : 'meshVertex', buffers: cap ? capLayout : meshLayout,
+        vertex: { module, entryPoint: cap ? 'capVertex' : 'meshVertex', buffers: cap ? capLayout : merged ? mergedLayout : meshLayout,
           constants: { PREVIOUS: Number(kind === 'colourVel' || kind === 'probe') } },
         fragment: { module, entryPoint: kind, targets,
           constants: { CAP: Number(cap), PANE_SIDE: side, DETAIL_ATLAS: Number(detailAtlas), ...(kind !== 'aux' ? { SCENE_LIGHTING: Number(sceneLighting) } : {}),
@@ -3859,6 +4062,10 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     pipes.set(key,pipeline)
     return pipeline
   }
+  /** The whole-skin pipeline only once it is compiled (rule 11): until then a skin keeps its range draws. */
+  function mergedPipe(kind: PassKind, format: GPUTextureFormat, mirrored: boolean, debug: ShaderDebugView, sceneLighting: boolean, detailAtlas: boolean) {
+    return pipes.get(pipeDescriptor(kind, format, mirrored, false, debug, sceneLighting, 0, detailAtlas, true).key)
+  }
   // Pre-compile scene-lighting pipeline variants sequentially (max 1 in-flight, paced across rAF + delay in browsers)
   // instead of dumping 24 `createRenderPipelineAsync` calls into `Promise.all`, which starved WebKit's serial Metal
   // work queue for 7-8 seconds on iPhone when the first hero car loaded (#903).
@@ -3875,9 +4082,10 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       else resolve()
     })
   })
-  const compileVariant = async ([kind, format, mirrored, cap, side, detailAtlas]: readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean]) => {
+  type Variant = readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean, boolean?]
+  const compileVariant = async ([kind, format, mirrored, cap, side, detailAtlas, merged]: Variant) => {
     if (dead) return
-    const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, 'beauty', true, side, detailAtlas)
+    const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, 'beauty', true, side, detailAtlas, merged)
     if (pipes.has(key)) return
     try {
       const compiled = await device.createRenderPipelineAsync(desc)
@@ -3886,17 +4094,24 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       // Ignore prewarm failures; synchronous fallback in `pipe()` handles unsupported/mocked variants.
     }
   }
-  const coreVariants: readonly (readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean])[] = warmFormat
+  const coreVariants: readonly Variant[] = warmFormat
     ? [
         ['colourVel', warmFormat, false, false, 0, false],
         ['colourVel', warmFormat, false, false, 1, false],
         ['colourVel', warmFormat, false, false, 2, false],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, false],
         ['colour', warmFormat, false, false, 0, false],
+        // A street's far cars drawn whole (#957).
+        ['colourVel', warmFormat, false, false, 0, false, true],
+        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, true],
+        ['colour', warmFormat, false, false, 0, false, true],
       ]
     : []
-  const secondaryVariants: readonly (readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean])[] = warmFormat
+  const secondaryVariants: readonly Variant[] = warmFormat
     ? [
+        ['colourVel', warmFormat, false, false, 0, true, true],
+        ['aux', VIS_NORMAL_FORMAT, false, false, 0, true, true],
+        ['colour', warmFormat, false, false, 0, true, true],
         ['colour', warmFormat, false, false, 1, false],
         ['colour', warmFormat, false, false, 2, false],
         ['colourVel', warmFormat, false, false, 0, true],
@@ -3945,6 +4160,30 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   // Persistent per-asset bind-group cache (keyed by scene texture view + current `surfaceMaskOn` flag)
   // so steady-state hero draws avoid per-frame `createView()` + `createBindGroup()` churn.
   const cachedAssetGroups = new WeakMap<Asset, { maskOn: boolean; byScene: WeakMap<GPUTextureView, GPUBindGroup> }>()
+  /** `Asset.vertexCharts`, made once: each vertex takes its range's chart; a vertex two charts claim keeps range draws. */
+  function vertexChartsOf(asset: Asset): GPUBuffer | null {
+    if (asset.vertexCharts !== undefined) return asset.vertexCharts
+    const { mesh, draws, rects } = asset
+    const count = mesh.vertices.byteLength / VERTEX_BYTES
+    const out = new Float32Array(count * 4), claimed = new Uint8Array(count)
+    const index = new DataView(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength)
+    for (let k = 0; k < draws.length; k++) {
+      const { first, count: n } = draws[k]
+      const u = rects[k*4], v = rects[k*4+1], w = rects[k*4+2], h = rects[k*4+3]
+      for (let i = first; i < first + n; i++) {
+        const at = index.getUint16(i * 2, true) * 4
+        if (claimed[at >> 2]) {
+          if (out[at] !== u || out[at+1] !== v || out[at+2] !== w || out[at+3] !== h) return asset.vertexCharts = null
+          continue
+        }
+        claimed[at >> 2] = 1
+        out[at] = u; out[at+1] = v; out[at+2] = w; out[at+3] = h
+      }
+    }
+    const buffer = device.createBuffer({ label: 'hero-vertex-charts', size: out.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+    device.queue.writeBuffer(buffer, 0, out)
+    return asset.vertexCharts = buffer
+  }
   function assetGroup(asset: Asset, scene: GPUTextureView) {
     let rec = cachedAssetGroups.get(asset)
     if (!rec || rec.maskOn !== surfaceMaskOn) {
@@ -3995,6 +4234,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     if (skins.get(state.skin.id) !== state) return
     skins.delete(state.skin.id)
     state.live?.gpu.release()
+    dropWarm(state)
     state.cap?.gpu?.release()
     state.lineage.release()
   }
@@ -4008,6 +4248,43 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     const state: SkinState = { skin, lineage, parent }
     skins.set(id,state)
     return skin
+  }
+  let warmCount = 0
+  let warmScratch = new Uint8Array(0)
+  const warmBox: { low: [number, number, number]; size: [number, number, number] } = { low: [0, 0, 0], size: [0, 0, 0] }
+  function dropWarm(state: SkinState) {
+    if (!state.warm) return
+    state.warm.gpu?.release()
+    state.warm = undefined
+    warmCount--
+  }
+  /** One slab of rows of the unfinished warm occupancy nearest the eye (`warmLive`). */
+  function pumpWarm(instances: readonly HeroInstance[], eye: ArrayLike<number>) {
+    if (!warmCount) return
+    let best: SkinState | undefined, bestDistSq = Infinity
+    for (let k = 0; k < instances.length; k++) {
+      const inst = instances[k], state = skins.get(inst.skin.id)
+      if (!state || state.skin !== inst.skin || !state.warm || state.warm.next >= state.warm.size[1]) continue
+      const dx = inst.worldMat[12] - eye[0], dy = inst.worldMat[13] - eye[1], dz = inst.worldMat[14] - eye[2]
+      const distSq = dx * dx + dy * dy + dz * dz
+      if (distSq < bestDistSq) { bestDistSq = distSq; best = state }
+    }
+    const warm = best?.warm
+    if (!warm) return
+    const [w, h, d] = warm.size
+    if (!warm.gpu) {
+      const texture = device.createTexture({ label: 'hero-r8uint-live', size: warm.size, dimension: '3d', format: 'r8uint',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+      warm.gpu = hold(texture, t => t.destroy())
+      warm.view = texture.createView()
+    }
+    const rows = Math.max(1, Math.min(h - warm.next, Math.floor(WARM_LIVE_CELLS / (w * d))))
+    if (warmScratch.length < rows * w * d) warmScratch = new Uint8Array(rows * w * d)
+    warmBox.low[1] = warm.next
+    warmBox.size[0] = w; warmBox.size[1] = rows; warmBox.size[2] = d
+    writeVolume(device, warm.gpu.value, warm.size, warm.kinds, warmBox, false, warmScratch)
+    occupancyWrites.ahead++
+    warm.next += rows
   }
   function requireSkin(skin: HeroSkin): SkinState {
     const state = skins.get(skin.id)
@@ -4071,6 +4348,15 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       }
       const state = skins.get(id)
       if (state?.skin.generation === generation) dropSkin(state)
+    },
+    occupancyWrites: heroOccupancyWrites,
+    warmLive(skin,kinds) {
+      const state = skins.get(skin.id)
+      if (!state || state.skin !== skin || state.live || state.warm || warmCount >= WARM_LIVE_MAX) return
+      const size = state.lineage.value.asset.size
+      if (kinds.length !== extent(device,size)) return
+      state.warm = { kinds, size, next: 0, gpu: null, view: null }
+      warmCount++
     },
     prepare(view,target,temporal,instances,debug = 'beauty') {
       requireAlive()
@@ -4152,9 +4438,11 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       }
       const viewGroup = vg.group
 
+      if (temporal.main) { mainFrame++; pumpWarm(instances, view.eye); settleHeroHeat() }
       crashFrame++
       if ((crashFrame & 63) === 0) forgetCrashGrids(false)
-      // Rate-limit crash-field rebuilds to at most 1 dirty vehicle per frame, prioritizing the nearest car to the camera (#929).
+      // Rate-limit crash-field rebuilds to at most 1 dirty vehicle per frame, prioritizing the nearest car to the camera (#929),
+      // and one car's to one every `CRASH_FIELD_GAP` frames after its first (#958).
       let priorityCrashState: DeformState | null = null
       let priorityCrashRig: Float32Array | null = null
       let priorityCrashDistSq = Infinity
@@ -4169,7 +4457,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           if (!skinState || skinState.skin !== inst.skin) continue
           const rig = crashRigLocalOf(skinState.lineage.value.asset.mesh, inst.deformOrigin ?? ZERO_V3_LOCAL, inst.deformScale ?? 1)
           const entry = crashGrids.get(st)
-          if (entry && !crashGridStale(entry, st.revision, settingsRevision, rig)) continue
+          if (entry && (!crashGridStale(entry, st.revision, settingsRevision, rig) || crashGridWaits(entry, st.revision, settingsRevision, rig))) continue
           const dx = inst.worldMat[12] - ex, dy = inst.worldMat[13] - ey, dz = inst.worldMat[14] - ez
           const distSq = dx * dx + dy * dy + dz * dz
           if (st === priorityCrashState) {
@@ -4225,22 +4513,49 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
                 || !Number.isSafeInteger(dirty.size[i]) || dirty.size[i] <= 0 || n+dirty.size[i] > live.size[i]))) {
                 throw new RangeError('Invalid hero occupancy update')
               }
-              if (sameLayout && priorLive.gpu.exclusive) {
-                writeVolume(device,priorLive.gpu.value,live.size,live.kinds,
-                  priorLive.revision+1 === live.revision ? dirty : undefined)
+              const warm = state.warm
+              // In place even while a frame drawn from it is still on the GPU (it holds the texture until then): the queue
+              // runs this write after the work already sent, and no other skin shares a car's live texture. Asking for
+              // `exclusive` here made every revision after the first a new texture packed whole (#958).
+              if (sameLayout) {
+                const box = priorLive.revision+1 === live.revision ? dirty : undefined
+                writeVolume(device,priorLive.gpu.value,live.size,live.kinds,box)
+                occupancyWrites[box ? 'box' : 'whole']++
+                if (!box) { wholeWhy.skipped++; wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length) }
                 state.live = { grid: live, revision: live.revision, gpu: priorLive.gpu, view: priorLive.view }
+              } else if (!priorLive && warm?.gpu && warm.view && warm.next >= warm.size[1] && dirty && live.base === warm.kinds
+                  && live.origin.every(n => n === 0) && live.size.every((n,i) => n === warm.size[i])) {
+                // Filled ahead from the intact kinds this revision was cut from (`warmLive`): only the blow's box is sent.
+                writeVolume(device,warm.gpu.value,live.size,live.kinds,dirty)
+                occupancyWrites.box++
+                state.live = { grid: live, revision: live.revision, gpu: warm.gpu, view: warm.view }
+                warm.gpu = null
+                dropWarm(state)
               } else {
                 const texture = volume(device,live.size,'r8uint',live.kinds)
+                occupancyWrites.whole++
+                wholeWhy[priorLive ? 'layout' : !warm ? 'cold' : warm.next < warm.size[1] ? 'unwarmed' : 'cut']++
+                wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length)
                 priorLive?.gpu.release()
+                dropWarm(state)
                 state.live = { grid: live, revision: live.revision, gpu: hold(texture,t => t.destroy()), view: texture.createView() }
               }
             }
           }
           const field = heat.values
           if (field && heat.revision > 0 && lineage.heatTexture?.revision !== heat.revision) {
-            const texture = volume(device,heat.size,'r8unorm',field)
-            lineage.heatTexture?.gpu.release()
-            lineage.heatTexture = { revision: heat.revision, gpu: hold(texture,t => t.destroy()), view: texture.createView() }
+            // The field's size never changes, so its texture is made once and written again as the field changes: a
+            // burning car's field changes for as long as it burns, and a new 3D texture each time was a texture made
+            // and one destroyed on every one of those frames (#942).
+            // Only the rows that changed are sent: a fire lays a slab of the field a frame (`HeroHeat.burn`).
+            const dirty = heat.takeDirty()
+            if (lineage.heatTexture) {
+              if (dirty) writeVolume(device,lineage.heatTexture.gpu.value,heat.size,field,dirty)
+              lineage.heatTexture.revision = heat.revision
+            } else {
+              const texture = volume(device,heat.size,'r8unorm',field)
+              lineage.heatTexture = { revision: heat.revision, gpu: hold(texture,t => t.destroy()), view: texture.createView() }
+            }
           }
           if (allPlanes.length === 0) {
             if (state.cap?.gpu) { state.cap.gpu.release(); state.cap = undefined }
@@ -4350,15 +4665,37 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
         requireAlive()
         if (ended) throw new Error('Hero frame slot already released')
       }
+      const drawn = { calls: 0, triangles: 0 }
       function record(pass: GPURenderPassEncoder, kind: PassKind, glass: boolean, scene?: GPUTextureView, only?: ReadonlySet<HeroSkin>, side = 0) {
         requireFrame()
         if (!draws.length) return
         const format = kind === 'aux' || kind === 'probe' ? VIS_NORMAL_FORMAT : target.format
+        // A skin whose panes draw opaque has every range in this pass: with each vertex's chart bound it is one call,
+        // not one a range (#957: ten far street cars made about 300 calls a frame).
+        const whole = !glass && kind !== 'probe' ? mergedPipe(kind,format,mirrored,debug,!!view.lighting,!!view.detailAtlas) : undefined
+        let wholeDrawn = 0
+        if (whole) {
+          for (const draw of draws) {
+            if (!draw.opaqueGlass || (only && !only.has(draw.skin))) continue
+            const charts = vertexChartsOf(draw.asset)
+            if (!charts) continue
+            if (!wholeDrawn++) { pass.setPipeline(whole); pass.setBindGroup(0,viewGroup) }
+            pass.setBindGroup(1,draw.opaqueGroup)
+            pass.setBindGroup(2,draw.objectGroup,[draw.offset])
+            pass.setVertexBuffer(0,draw.asset.vertex)
+            pass.setVertexBuffer(1,charts)
+            pass.setIndexBuffer(draw.asset.index,'uint16')
+            const n = draw.asset.mesh.indices.byteLength / 2
+            pass.drawIndexed(n)
+            drawn.calls++; drawn.triangles += n / 3
+          }
+        }
         pass.setPipeline(pipe(kind,format,mirrored,false,debug,!!view.lighting,side,!!view.detailAtlas))
         pass.setBindGroup(0,viewGroup)
         for (const draw of draws) {
           if (only && !only.has(draw.skin)) continue
           if (glass && draw.opaqueGlass) continue
+          if (wholeDrawn && draw.opaqueGlass && draw.asset.vertexCharts) continue
           const paneCopy = scene ?? (kind === 'probe' ? paneCopies.get(draw.skin)?.get(side) : undefined)
           if (glass && scene && kind !== 'probe') {
             let copies = paneCopies.get(draw.skin)
@@ -4373,6 +4710,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
             if ((range.layer === 1 && !draw.opaqueGlass) !== glass) continue
             pass.setVertexBuffer(1,draw.asset.chart,k*16,16)
             pass.drawIndexed(range.count,1,range.first)
+            drawn.calls++; drawn.triangles += range.count / 3
           }
         }
         if (!glass && draws.some(draw => draw.cap)) {
@@ -4383,12 +4721,14 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
             pass.setBindGroup(2,draw.objectGroup,[draw.offset])
             pass.setVertexBuffer(0,draw.cap)
             pass.draw(draw.cap.size/CAP_VERTEX_BYTES)
+            drawn.calls++; drawn.triangles += draw.cap.size / CAP_VERTEX_BYTES / 3
           }
         }
       }
 
       return {
         count: draws.length,
+        drawn,
         recordOpaque(pass) { record(pass,beauty,false) },
         recordGlass(pass,sceneCopy,only,side) {
           if (!sceneCopy && !target.opaqueScene && draws.some(d => (!only || only.has(d.skin)) && !d.opaqueGlass && d.asset.mesh.ranges.some(r => r.layer === 1))) {

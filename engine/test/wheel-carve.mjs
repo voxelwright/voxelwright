@@ -218,7 +218,7 @@ test('wheels.ts keeps wheels mounted inside wheel wells under turn roll, crest d
     createShaderModule: () => ({ getCompilationInfo: () => ({ messages: [] }) }),
     createBindGroupLayout: noop,
     createPipelineLayout: noop,
-    createRenderPipelineAsync: noop,
+    createRenderPipelineAsync: async () => ({}),
     createBuffer: noop,
     createBindGroup: noop,
     queue: { writeBuffer: noop },

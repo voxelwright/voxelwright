@@ -14,8 +14,10 @@
 // parked car within a few steps of someone on foot is brought to life where it stands, so E gets in and drives it;
 // a car stopped beside someone (it waits for whoever stands in its lane) can be taken the same way.
 // Lengths are the world's finest cells (10 cm); time is seconds.
+import { actions } from './actions.ts'
 import { heroPaintFinish, parseHeroWheels, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
 import { introPlant } from './intro/plant.ts'
+import type { HuskCarPose } from './husk-car.ts'
 import { createStreetMesh, STREET_MESH_CONSTRAINED_DIST, STREET_MESH_DIST, STREET_WHEEL_ID, streetMeshOn, streetMeshWanted, type StreetMeshCar } from './street-mesh.ts'
 import type { HeroRenderer } from './hero-mesh.ts'
 import type { WheelVehicle } from './wheels.ts'
@@ -29,10 +31,12 @@ import type { Person } from './people.ts'
 import { detailImage, type Piece, type Pieces } from './pieces.ts'
 import type { Fine, Living, Making, Motor, Thing } from './living.ts'
 import { isWornLook } from './living.ts'
+import { KIT_REACH, KITS_KEPT, KITS_PER_SECOND, kitBytes, kitPacer, kitStats, kitsWanted, type LookKit } from './look-kit.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { Born } from './told.ts'
 import { chance, type Shock } from './residents.ts'
+import { createNavWarm, warmNav } from './nav-warm.ts'
 import { buildSignalAxes, createWalkGraph, cycleAt, DEFAULT_RING_CAPS, hourly, lightFor, phaseOf, phaseTiming, REACH, RING2_RADIUS, RING3_RADIUS, type LodStats, type WalkGraph } from '../sf-walks.mjs'
 import { NAMED as NAMED_MOVES } from './moves.ts'
 import { unrun } from './runs.ts'
@@ -40,7 +44,7 @@ import { POLISHED } from './spells.ts'
 import { faces as facesOf } from './fine.ts'
 import { wasmView } from './wasm.ts'
 import { lent, type SharedLent } from './lent.ts'
-import { BUDGET, DEVICE, shareCore, streamCentre, WASM_SHARED_QUERY } from './bay.ts'
+import { BUDGET, DEVICE, shareCore, streamCentre, TIER, WASM_SHARED_QUERY } from './bay.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, squarePackName } from './pack.ts'
 import { buildLidarDomeBorns, buildRobotaxiModel, buildStationBorns, ROBOTAXI_SERVICES, type RobotaxiModel, type RobotaxiService, type StationBorns } from './robotaxi.ts'
@@ -74,6 +78,8 @@ import {
 import { type JunctionRouter, type MacroArchetype, type RouterOptions } from './junction-graph.ts'
 import { createRival, REPLAN_COOLDOWN_MS, RIVAL_REPLANNED, RIVAL_STRANDED, updateRival, type RivalState } from './race-ai.ts'
 import { BODY_SPAWN, mark } from './pace-probe.ts'
+import { nearestRoads } from './nearest-roads.ts'
+import { createRouteSpans } from './bus-route.ts'
 
 /** What street life asks of the land (the core's exports). */
 export interface Ground {
@@ -112,14 +118,16 @@ export interface CrowdAiStats {
 }
 
 type Ring = Float64Array
-interface Road { key: string; way: number; a: number; b: number; lanes: number; flags: number; next: string[]; ctl: number; cls: number; wired: boolean; blocked: boolean; p: Ring; cum: Ring; len: number; open: boolean | null; weight: number; mx: number; mz: number; railShift?: number; highway?: string; bridge?: boolean; tunnel?: boolean; excavatedTunnel?: boolean; layer: number; hasBridge?: boolean }
+interface Road { key: string; way: number; a: number; b: number; lanes: number; flags: number; next: string[]; ctl: number; cls: number; wired: boolean; blocked: boolean; p: Ring; cum: Ring; len: number; open: boolean | null; weight: number; mx: number; mz: number; /** Its place in the order of `roads` (a key loaded again keeps its place; one loaded after its square was dropped goes last). */ seq: number; pickStamp?: number; railShift?: number; highway?: string; bridge?: boolean; tunnel?: boolean; excavatedTunnel?: boolean; layer: number; hasBridge?: boolean; askGen?: number; view?: RoadView; dryAt?: number }
+/** A road as `roads()` gives it: made once per road (its line copied once), its lanes and clearance kept current at each ask. */
+type RoadView = { key: string; name: number; a: number; b: number; ctl: number; lanes: number; flags: number; next: string[]; line: number[]; open: boolean | null }
 interface Slot { x: number; z: number; yaw: number; mapped: boolean; seed: number; key: string; square: string; y?: number; pitch?: number; ok?: boolean; aligned?: boolean }
 interface Line { p: Ring; cum: Ring; len: number; seed: number; lights?: { s: number; node: number; dx: number; dz: number }[] }
 type SignalledLine = Line & { lights: NonNullable<Line['lights']> }
 /** A piece of one directed service, starting `offset` cells from its route's origin. */
 interface TramLine extends SignalledLine { route: number; offset: number; admitted: Set<number> }
 interface Look { size: [number, number, number]; per: number; low: [number, number, number]; palette: number[]; runs: string; roles?: string[]; surface?: string }
-interface Model { heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLivery?: { variant?: string }; id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number; /** Its detail atlas as the library has it (sf/detail.mjs), and what pieces.ts answers once it holds it (0 until then). */ detail?: { png: string }; detailId?: number }
+interface Model { heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; /** Where a body baked from a wheel manifest has its wheels (#961). */ wheelProfile?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLivery?: { variant?: string }; id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number; /** Its detail atlas as the library has it (sf/detail.mjs), and what pieces.ts answers once it holds it (0 until then). */ detail?: { png: string }; detailId?: number }
 /** How a drawn car comes to life (`wake`): with its inside, the speed it is given, when it was struck, and what to do with it then. */
 interface Waking { inside: boolean; push?: [number, number, number]; asked?: number; then?: (t: Thing) => void }
 interface Car {
@@ -974,6 +982,8 @@ export interface Street {
    */
   meshCars(view: View): readonly StreetMeshCar[]
   meshWheels(): readonly WheelVehicle[]
+  /** Every car of model `id` drawn now, asleep or alive, as husk-car.ts poses it (#961 dev view, `?huskCar=`). */
+  huskCars(id: string, out: HuskCarPose[]): HuskCarPose[]
   /** Everything as it was: the traffic begins again, every parked car is back at its kerb. */
   reset(): void
   /** Intersects sleeping, driving, or landing street vehicle OBBs along `(from, dir)` within `maxDist` cells. */
@@ -996,8 +1006,17 @@ export interface Street {
   }
   /** Whether `(x, z)` with half-width `half` (cells) intrudes into any streetcar or cable-car track envelope. */
   inTrack(x: number, z: number, half?: number): boolean
-  /** The roads near a place, for a driver to follow (the checks). */
-  roads(x: number, z: number, r: number): { key: string; name: number; a: number; b: number; ctl: number; lanes: number; flags: number; next: string[]; line: number[]; open: boolean | null }[]
+  /**
+   * The roads near a place, for a driver to follow (the checks): those whose middle is within `r` cells of (x, z) and
+   * half their length, in the order they were loaded, each new one probed for clearance. Given a `probes` budget (the
+   * chase driver), only the road grid's squares the reach covers are looked over, nearest first, so only roads with a
+   * part in that square come back, and at most `probes` new roads are probed: the rest come back with `open: null`
+   * and a later ask probes them (a road whose land is not loaded yet comes back closed, and is probed again after a
+   * second). With a budget the records are the street's own, kept current at each ask: read them, do not change them.
+   */
+  roads(x: number, z: number, r: number, probes?: number): RoadView[]
+  /** What the last `roads()` ask did (the checks): the roads it looked at in the grid, the new roads it probed, and those it left unknown. */
+  readonly roadAsk: { readonly scanned: number; readonly probed: number; readonly unknown: number }
   /** Vehicles near a place: where each stands, which way it heads, and what it is (`id` is its own for as long as it is there). */
   /**
    * What a woken street car is, to be made again (#711, save.ts `CarKind` 'street'): its model's id, its paint variant
@@ -1609,6 +1628,7 @@ export function street(o: {
 }): Street {
   // ── The graph, a square at a time ──
   const walkGraph: WalkGraph = createWalkGraph()
+  let roadSeq = 0
   const roads = new Map<string, Road>(), roadsFrom = new Map<number, Road[]>(), roadsTo = new Map<number, Road[]>(), ways = new Map<number, Set<number>>()
   const slots = new Map<number, Slot>(), lines: Line[] = []
   let nextSlotId = 1
@@ -1670,6 +1690,8 @@ export function street(o: {
   const tramLines: TramLine[] = []
   /** The bus and trolleybus routes' pieces (life/transit.json `buses`). */
   const busPieces: BusPiece[] = []
+  /** Each piece's loaded roads, kept until one of its keys is loaded or dropped (#958). */
+  const busRoutes = createRouteSpans<BusPiece, Road>((key) => roads.get(key))
   let routed = false
   const squares = new Map<string, 'asked' | 'held' | 'failed'>()
   interface SquareRecord {
@@ -1773,8 +1795,9 @@ export function street(o: {
             // Close unexcavated tunnels (layer < 0 or tunnel=yes) via `open = false` (not `blocked`, which is reserved for
             // dynamic blast craters and drives `activeCongested` detour routing) (#228).
             const closedTunnel = !excavatedTunnel && (tunnel || layer < 0)
-            const road: Road = { key, way, a, b, lanes: Math.max(1, Math.min(4, lanes)), flags, next: nexts, ctl: isMotorway || isRamp ? 0 : ctl, cls, wired: (flags & 8) !== 0, blocked: false, p, cum, len, open: closedTunnel ? false : null, weight, mx: mid.x, mz: mid.z, highway, bridge, tunnel, excavatedTunnel: excavatedTunnel || undefined, layer, hasBridge: bridge || layer > 0 ? true : undefined }
+            const road: Road = { key, way, a, b, lanes: Math.max(1, Math.min(4, lanes)), flags, next: nexts, ctl: isMotorway || isRamp ? 0 : ctl, cls, wired: (flags & 8) !== 0, blocked: false, p, cum, len, open: closedTunnel ? false : null, weight, mx: mid.x, mz: mid.z, seq: roads.get(key)?.seq ?? roadSeq++, highway, bridge, tunnel, excavatedTunnel: excavatedTunnel || undefined, layer, hasBridge: bridge || layer > 0 ? true : undefined }
             roads.set(key, road)
+            busRoutes.changed(key)
             rec.roadList.push(road)
             let from = roadsFrom.get(a); if (!from) roadsFrom.set(a, from = []); from.push(road)
             let to = roadsTo.get(b); if (!to) roadsTo.set(b, to = []); to.push(road)
@@ -1917,7 +1940,7 @@ export function street(o: {
       walkGraph.removeSquare(name)
       const dropRoads = new Set(rec.roadList)
       for (const road of rec.roadList) {
-        if (roads.get(road.key) === road) roads.delete(road.key)
+        if (roads.get(road.key) === road) { roads.delete(road.key); busRoutes.changed(road.key) }
         blockedRoads.delete(road.key)
         const rf = roadsFrom.get(road.a)
         if (rf) { let w = 0; for (let i = 0; i < rf.length; i++) if (!dropRoads.has(rf[i])) rf[w++] = rf[i]; if (w === 0) roadsFrom.delete(road.a); else rf.length = w }
@@ -1998,13 +2021,16 @@ export function street(o: {
       awningCache.clear(); pedNearMissCool.clear()
       trimFaces()
       // Trim idle decoded fine car arrays during driving so WeakMap-shadowed car looks don't accumulate (#255).
-      const idleFineCap = DEVICE === 'phone' ? 1 : BUDGET.maxFineKept
+      const idleFineCap = DEVICE === 'phone' ? 1 : fineKeptCap
       for (const k of fineKept.keys()) {
         if (fineKept.size <= idleFineCap) break
         if (cellsAsked.has(k)) continue
         fineKept.delete(k)
         fineKeptAt.delete(k)
+        // (And its cells and kit with it: kept here they were held past the bound, #958.)
+        fineKeptSync.delete(k)
       }
+      countKept()
     }
   }
   let wantedEyeX = Infinity, wantedEyeZ = Infinity, wantedAheadX = Infinity, wantedAheadZ = Infinity, wantedAt = -Infinity
@@ -2302,6 +2328,7 @@ export function street(o: {
     return [dx / d, dz / d]
   }
   let lastSeconds = 0
+  const navWarm = createNavWarm()
   let lastFolkClock = 0
   let hasFolkStep = false
   let folkPass = 0
@@ -2345,14 +2372,7 @@ export function street(o: {
       awningCache.clear()
       lastAwningShockLen = blastShockCount
     }
-    if (dt <= 0.075) {
-      if (o.land.nav_rebake_budget && (!o.land.nav_dirty_count || o.land.nav_dirty_count() > 0)) {
-        o.land.nav_rebake_budget(eye[0], eye[2], 1)
-      } else if (o.land.nav_bake_area) {
-        // Incrementally pre-warm 1 cold nav tile per frame around the eye so crash/panic flow fields and wall avoidance are instant.
-        o.land.nav_bake_area(eye[0], eye[2], 4, 1)
-      }
-    }
+    warmNav(o.land, navWarm, eye[0], eye[2], dt)
     const activeThreats = syncPanicFlow(eye, t)
     const nowPerf = simTime
     const activeHorn = hornPulse && nowPerf - hornPulse.t < 2.6 ? hornPulse : null
@@ -3581,7 +3601,7 @@ export function street(o: {
   }
   // Had only while a look is owed (lent.ts): its core was left holding 111 MB once the street's looks were made.
   let asking = 0
-  const madeFaces = (e: MessageEvent<{ key: string | number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled?: number; cells?: Uint16Array; wheelProfile?: WheelProfile; carvedSurface?: Uint32Array<ArrayBuffer>; error?: string }>) => {
+  const madeFaces = (e: MessageEvent<{ key: string | number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled?: number; cells?: Uint16Array; wheelProfile?: WheelProfile; carvedSurface?: Uint32Array<ArrayBuffer>; kit?: LookKit; error?: string }>) => {
     if (typeof e.data?.key !== 'string') return
     if (e.data.error) {
       const req = cellsAsked.get(e.data.key)
@@ -3604,11 +3624,12 @@ export function street(o: {
         cells: e.data.cells,
         ...(e.data.wheelProfile ? { wheelProfile: e.data.wheelProfile } : {}),
         ...(e.data.carvedSurface ? { carvedSurface: e.data.carvedSurface } : {}),
+        ...(e.data.kit ? { kit: e.data.kit } : {}),
       }
       fineKept.delete(k)
       fineKeptAt.delete(k)
       fineKeptSync.delete(k)
-      while (fineKept.size >= BUDGET.maxFineKept) {
+      while (fineKept.size >= fineKeptCap) {
         const dropKey = fineKept.keys().next().value!
         fineKept.delete(dropKey)
         fineKeptAt.delete(dropKey)
@@ -3617,6 +3638,12 @@ export function street(o: {
       fineKept.set(k, Promise.resolve(result))
       fineKeptAt.set(k, performance.now())
       fineKeptSync.set(k, result)
+      if (result.kit) {
+        kitStats.made++
+        const bytes = kitBytes(result.kit) + result.cells.byteLength + (result.carvedSurface?.byteLength ?? 0)
+        kitStats.mostBytes = Math.max(kitStats.mostBytes, bytes)
+      }
+      countKept()
       const req = cellsAsked.get(k)
       cellsAsked.delete(k)
       req?.done(result)
@@ -4454,6 +4481,7 @@ export function street(o: {
         ...(surface ? { surface } : {}),
         ...(got.wheelProfile ? { wheelProfile: got.wheelProfile } : {}),
         ...(carvedFallback ? { carvedFallback } : {}),
+        ...(got.kit ? { kit: got.kit } : {}),
       }
     })
   }
@@ -4471,6 +4499,10 @@ export function street(o: {
       const outside = new Set(lods(m).map((x) => x.i))
       const extPartIdx = parts.findIndex(({ i }) => outside.has(i))
       const syncLooks = parts.length ? parts.map(({ i }) => fineKeptSync.get(`${m.id}/${c.paint}/${i}`)) : []
+      if (KITS_ON) for (const { i } of parts) {
+        const key = `${m.id}/${c.paint}/${i}`
+        kitStats.woke[fineKeptSync.get(key)?.kit ? 'kept' : fineKept.has(key) ? 'owed' : askedAhead.has(key) ? 'dropped' : 'unasked']++
+      }
       const allSyncReady = parts.length === 0 || syncLooks.every((x) => x !== undefined)
       const fine = allSyncReady && parts.length
         ? buildFineParts(m, c.paint, parts, syncLooks as FineCells[], outside)
@@ -4501,6 +4533,7 @@ export function street(o: {
         ...(fine ? { fine } : {}),
         ...(finePending ? { finePending } : {}),
         ambient: !c.toDrive, parked: isParked, strobes: !!(c.emergency && c.sirenActive),
+        ...(ownWheelsOf(m) ? { ownWheels: ownWheelsOf(m) } : {}),
       })
       if (c.evicted || !thing.alive) {
         if (thing.alive) o.alive.vanish(thing)
@@ -4559,7 +4592,12 @@ export function street(o: {
   let wakeLag = 0.05
   const wakeLags: number[] = []
   /** A look's cells in a colour, made once and kept: the page's faces for a look are kept by its cells (main.ts), so a second car of a kind makes nothing. */
-  type FineCells = { cells: Uint16Array; wheelProfile?: WheelProfile; carvedSurface?: Uint32Array<ArrayBuffer> }
+  /** Kits (look-kit.ts, #958) on the desktop memory tier only, and the parts' cells kept there (`KITS_KEPT`). */
+  const KITS_ON = TIER === 'desktop'
+  const fineKeptCap = KITS_ON ? Math.max(BUDGET.maxFineKept, KITS_KEPT) : BUDGET.maxFineKept
+  /** The parts asked ahead (`warmKits`), and when: to say at a wake whether its kit was dropped since or never asked. */
+  const askedAhead = new Map<string, number>()
+  type FineCells = { cells: Uint16Array; wheelProfile?: WheelProfile; carvedSurface?: Uint32Array<ArrayBuffer>; /** Its look kit (look-kit.ts, #958): not on a phone. */ kit?: LookKit }
   type CellsReq = { done: (res: FineCells) => void; fail: (err: Error) => void; retry: () => void; retries: number }
   const preFallbackKeys = new WeakMap<Born, Uint16Array>()
   const fineKept = new Map<string, Promise<FineCells>>(), fineKeptSync = new Map<string, FineCells>(), fineKeptAt = new Map<string, number>(), cellsAsked = new Map<string, CellsReq>()
@@ -4575,6 +4613,14 @@ export function street(o: {
       }
     }
   }
+  /** A record's own wheels (`wheelProfile`, a body baked from a wheel manifest, #961), checked as a hero's are. */
+  const ownWheelsOf = (m: Model): WheelProfile | undefined => {
+    if (m.wheelProfile === undefined || !m.motor) return undefined
+    try {
+      const own = parseHeroWheels(m.wheelProfile, new URL(`${m.id}.json`, o.cars).href)
+      return own && own.feet.length === m.motor.feet.length ? own : undefined
+    } catch (error) { console.warn(`${m.id}: ${String(error)}`); return undefined }
+  }
   const carveSpecOf = (m: Model, i: number): WorkerCarveSpec | undefined => {
     const l = m.looks[i]
     const interior = i > 0 && l.per > 4
@@ -4583,6 +4629,7 @@ export function street(o: {
     if (m.heroWheels !== undefined) {
       try { heroFeet = parseHeroWheels(m.heroWheels, new URL(`${m.id}.json`, o.cars).href) } catch {}
     }
+    const ownFeet = ownWheelsOf(m)
     return {
       per: l.per,
       low: l.low,
@@ -4593,6 +4640,7 @@ export function street(o: {
       },
       thingSize: m.size,
       ...(heroFeet ? { heroFeet } : {}),
+      ...(ownFeet ? { ownFeet } : {}),
       ...(l.surface ? { surface: l.surface } : {}),
     }
   }
@@ -4603,7 +4651,9 @@ export function street(o: {
     if (!k) {
       const l = m.looks[i]
       const carve = carveSpecOf(m, i)
-      const post = () => maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, cells: true, ...(carve ? { carve } : {}) })
+      // With its look kit (#958), on the desktop memory tier only: a kit holds a byte a cell of outside air beside the cells.
+      const kit = KITS_ON && m.motor ? { per: l.per, front: m.motor.front, outside: l.per <= 4 } : undefined
+      const post = () => maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, cells: true, ...(carve ? { carve } : {}), ...(kit ? { kit } : {}) })
       fineKept.set(key, k = new Promise((done, fail) => { cellsAsked.set(key, { done, fail, retry: post, retries: 0 }) }))
       fineKeptAt.set(key, performance.now())
       try {
@@ -4618,6 +4668,61 @@ export function street(o: {
       }
     }
     return k
+  }
+  /** What the kept cells and their kits hold now (`kitStats`, read by the play gate). */
+  const countKept = () => {
+    let kept = 0, bytes = 0
+    for (const f of fineKeptSync.values()) if (f.kit) { kept++; bytes += kitBytes(f.kit) + f.cells.byteLength + (f.carvedSurface?.byteLength ?? 0) }
+    kitStats.kept = kept; kitStats.keptBytes = bytes
+  }
+  /**
+   * Looks made ahead of a crash (#958): the cells and kit of the cars nearest the eye, within `KIT_REACH`, so that a car
+   * struck as it wakes puts its look on as it is born (`wake` finds them in `fineKeptSync`) and is never drawn as its own
+   * cells. Measured from where the eye will be in a second. One at a time, `KITS_PER_SECOND` at most, the nearest first, and only the nearest `fineKeptCap` parts,
+   * so that what was made for a near car is not dropped for a farther one. Not on a phone (no kits there).
+   */
+  const kitPace = kitPacer(KITS_PER_SECOND, () => performance.now())
+  let kitsLookedAt = -Infinity, kitsEye: number[] | null = null
+  const warmKits = (eye: readonly number[]) => {
+    if (!KITS_ON || !kitPace.due()) return
+    // (Looked for as often as one may be asked, not every frame.)
+    const now = performance.now()
+    if (now - kitsLookedAt < 1000 / KITS_PER_SECOND) return
+    // Measured from where the eye will be in a second, as it goes now: a chase strikes what is ahead of it.
+    const lead = kitsEye && now - kitsLookedAt < 1000 ? 1000 / (now - kitsLookedAt) : 0
+    const at = kitsEye ? [eye[0] + (eye[0] - kitsEye[0]) * lead, eye[1], eye[2] + (eye[2] - kitsEye[2]) * lead] : eye
+    kitsEye = [eye[0], eye[1], eye[2]]
+    kitsLookedAt = now
+    const cars = [...parked.values(), ...traffic].filter((c) => !c.thing && !c.evicted && c.model.motor)
+    const keyOf = (m: Model, paint: number, i: number) => `${m.id}/${paint}/${i}`
+    const partsOf = (c: Car) => wakeParts(c.model, false).map(({ i }) => keyOf(c.model, c.paint, i))
+    // First the looks the city sends into a chase on demand (its police liveries): those cars are put on the road and
+    // struck within a second, with no time to make theirs (in a night chase on a ROG Ally they were every street look
+    // that arrived late). Then the nearest cars'.
+    const sent: string[] = []
+    for (const m of ready.values()) {
+      const livery = m.motor ? policeLiveryName(m) : null, paint = livery ? m.variants.findIndex((v) => v.name === livery) : -1
+      if (paint >= 0) for (const { i } of wakeParts(m, false)) sent.push(keyOf(m, paint, i))
+    }
+    const near = kitsWanted(cars, at, KIT_REACH, fineKeptCap, (c) => [c.x, c.y, c.z], partsOf)
+    const want = [...sent, ...near.filter((k) => !sent.includes(k))].slice(0, fineKeptCap)
+    if (want.length >= fineKeptCap) kitStats.inReach = Math.max(kitStats.inReach, kitsWanted(cars, at, KIT_REACH, Infinity, (c) => [c.x, c.y, c.z], partsOf).length)
+    else kitStats.inReach = Math.max(kitStats.inReach, want.length)
+    // Those kept already are kept longest, the nearest last of all: the least lately used is what is dropped.
+    for (let k = want.length - 1; k >= 0; k--) {
+      const v = fineKept.get(want[k])
+      if (v) { fineKept.delete(want[k]); fineKept.set(want[k], v) }
+    }
+    for (const key of want) {
+      if (fineKept.has(key)) continue
+      const [id, paintText, partText] = key.split('/'), m = ready.get(id)
+      if (!m) continue
+      kitStats.asked++
+      kitPace.asked()
+      askedAhead.set(key, now)
+      void fineCells(m, Number(paintText), Number(partText)).then(() => { kitStats.slowestMs = Math.max(kitStats.slowestMs, Math.round(performance.now() - now)); kitPace.answered() }, kitPace.answered)
+      return
+    }
   }
   /** Sleeping cars of a mesh model drawn as their hero mesh (street-mesh.ts, #584). */
   const streetMesh = o.heroRenderer ? createStreetMesh({ renderer: o.heroRenderer, cars: o.cars,
@@ -4658,7 +4763,16 @@ export function street(o: {
       hide(c)
       if (w && c.thing) then?.(c.thing)
     }
+    // A woken car the street no longer draws whose look has not come is drawn as its own cells this frame (#961): counted
+    // for the play gate (look-kit.ts `kitStats`), each frame and each car.
+    for (const c of living) {
+      const t = c.thing
+      if (c.landing || !t?.alive || !t.finePending || o.alive.carved(t)) continue
+      kitStats.coarseFrames++
+      if (!coarseCars.has(t)) { coarseCars.add(t); kitStats.coarseCars++ }
+    }
   }
+  const coarseCars = new WeakSet<Thing>()
   const reachable = (feet: readonly number[] | null) => {
     for (const c of living) {
       if (!c.thing) { living.delete(c); continue }
@@ -5219,14 +5333,14 @@ export function street(o: {
       const m = ready.get(p.kind)
       if (!m) continue
       // Its roads as far as they are here, and where along the piece each begins.
-      let s0 = 0
-      const here: { r: Road; s0: number; i: number }[] = []
-      for (let i = 0; i < p.keys.length; i++) { const r = roads.get(p.keys[i]); if (!r) { s0 += 1000; continue } here.push({ r, s0, i }); s0 += r.len }
+      const { here, end: s0 } = busRoutes.of(p)
       if (!here.length) continue
       const offset = chance(p.seed, 1) * p.apart, moved = (t * 70 + offset) % p.apart
+      // (The road each place is on: the last that begins at or before it, `at` and the beginnings both rising.)
+      let onAt = 0
       for (let at = moved; at < s0; at += p.apart) {
-        let on: (typeof here)[number] | null = null
-        for (const h of here) if (h.s0 <= at) on = h
+        while (onAt + 1 < here.length && here[onAt + 1].s0 <= at) onAt++
+        const on = here[onAt].s0 <= at ? here[onAt] : null
         if (!on || at - on.s0 > on.r.len || roadHeld(on.r.key) || !open(on.r)) continue
         const s = at - on.s0, lane = on.r.lanes - 1
         lanePoint(on.r, lane, s, P)
@@ -5681,9 +5795,43 @@ export function street(o: {
     for (let gx = Math.floor((x - reach) / GRID); gx <= Math.floor((x + reach) / GRID); gx++) for (let gz = Math.floor((z - reach) / GRID); gz <= Math.floor((z + reach) / GRID); gz++) for (const r of roadGrid.get(cell(gx, gz)) ?? []) out.add(r)
     return [...out]
   }
+  // One `roads()` ask (the checks' drivers), its state hoisted so the grid walk makes no closures.
+  const roadAsk = { scanned: 0, probed: 0, unknown: 0 }
+  let askOut: RoadView[] | null = null, askX = 0, askZ = 0, askR = 0, askBudget = 0, askGen = 0, askAt = 0
+  const askTake = (road: Road) => {
+    roadAsk.scanned++
+    if (road.askGen === askGen) return
+    road.askGen = askGen
+    if (Math.hypot(road.mx - askX, road.mz - askZ) > askR + road.len / 2) return
+    let ok: boolean | null
+    // A road already known (or closed outright) costs nothing to ask; a new one is a probe of the land along it.
+    if (road.open !== null || road.blocked || (!road.excavatedTunnel && (road.tunnel || road.layer < 0))) ok = open(road)
+    // With a budget, a road whose land was not loaded a moment ago is closed for now, as a probe would find it, and
+    // is probed again after a second: it must not take every ask's budget while the land streams in.
+    else if (askBudget !== Infinity && road.dryAt !== undefined && askAt - road.dryAt < 1000) ok = false
+    else if (roadAsk.probed < askBudget) {
+      roadAsk.probed++; probes = Math.max(probes, 1); ok = open(road)
+      if (road.open === null) road.dryAt = askAt
+    } else { roadAsk.unknown++; ok = null }
+    if (askBudget === Infinity) {
+      // No budget (the game's callers): a fresh record each time, as they have always had.
+      askOut!.push({ key: road.key, name: road.way, a: road.a, b: road.b, ctl: road.ctl, lanes: road.lanes, flags: road.flags, next: road.next, line: Array.from(road.p), open: ok })
+      return
+    }
+    const v = road.view ??= { key: road.key, name: road.way, a: road.a, b: road.b, ctl: road.ctl, lanes: road.lanes, flags: road.flags, next: road.next, line: Array.from(road.p), open: ok }
+    v.lanes = road.lanes; v.next = road.next; v.open = ok
+    askOut!.push(v)
+  }
+  const askCell = (gx: number, gz: number, gx0: number, gx1: number, gz0: number, gz1: number) => {
+    if (gx < gx0 || gx > gx1 || gz < gz0 || gz > gz1) return
+    const bucket = roadGrid.get(cell(gx, gz))
+    if (bucket) for (let i = 0; i < bucket.length; i++) askTake(bucket[i])
+  }
   /** The asphalt test a race's grid stands by (the core's ground top; anywhere when the land cannot say). */
   const asphaltAt = (x: number, z: number) => !o.land.top_at || (o.land.top_at(Math.round(x), Math.round(z)) & 15) === ASPHALT_TOP
   /** A driving car of model `m` put in a lane of a road (the one named, or the open one nearest `at` or the eye), clear of others; returns null when no clear (and optionally hidden) slot exists. */
+  /** How many rings of grid squares round the place are looked over before every loaded road is. */
+  const PUT_RINGS = 24
   const putOnRoad = (m: Model, opts: { at?: readonly [number, number]; roadKey?: string; lane?: number; s?: number; hidden?: boolean; minDist?: number }, role: EmergencyKind | undefined, dress: (c: Car) => void): Car | null => {
     const refX = opts.at ? opts.at[0] : (lastEye ? lastEye[0] : 0)
     const refZ = opts.at ? opts.at[1] : (lastEye ? lastEye[2] : 0)
@@ -5701,13 +5849,12 @@ export function street(o: {
       if (!exactRoad) return null
       candidates.push(exactRoad)
     } else {
-      for (const cand of roads.values()) {
-        if (cand.len < 60 || cand.blocked || (cand.tunnel && !cand.excavatedTunnel) || cand.layer < 0 || cand.open === false) continue
-        if (wantHidden && roadHeld(cand.key)) continue
-        candidates.push(cand)
-      }
-      candidates.sort((a, b) => Math.hypot(a.mx - refX, a.mz - refZ) - Math.hypot(b.mx - refX, b.mz - refZ))
-      if (candidates.length > 48) candidates.length = 48
+      // The 48 open roads nearest, nearest first (#958: not a sort of every loaded road).
+      nearestRoads({
+        k: 48, x: refX, z: refZ, grid: GRID, maxRing: PUT_RINGS, bucket: (gx, gz) => roadGrid.get(cell(gx, gz)), all: () => roads.values(),
+        ok: (cand) => !(cand.len < 60 || cand.blocked || (cand.tunnel && !cand.excavatedTunnel) || cand.layer < 0 || cand.open === false) &&
+          !(wantHidden && roadHeld(cand.key)) && roads.get(cand.key) === cand,
+      }, candidates)
     }
 
     let r: Road | null = null
@@ -7173,13 +7320,11 @@ export function street(o: {
     void view
   }
 
-  // ── Taking a car that stops beside someone (including robotaxis parked/charging at a depot!) ──
-  // On desktop with the play HUD active (#75), KeyE opens the radial tool wheel (or cycles tools): stopped live traffic
-  // cars bind KeyF ("F  Take the …") so nearby traffic never steals E from the tool wheel, while charging depot
-  // robotaxis and woken parked cars (living.ts) keep KeyE.
+  // ── Taking a parked car, charging robotaxi, or stopped traffic car ──
   const coarse = matchMedia('(pointer: coarse)')
   let cue: { car: Car; key: string; remove(): void } | null = null, beside: (() => void) | null = null
   const dropCue = () => { cue?.remove(); cue = null; beside?.(); beside = null }
+  actions.onChange(() => { if (cue) dropCue() })
   const offer = (feet: readonly number[] | null) => {
     const wheelOpen = document.documentElement.classList.contains('choosing')
     let best: Car | null = null, bestSource: 'none' | 'parked' | 'depot' | 'traffic' = 'none', far = 45
@@ -7200,8 +7345,7 @@ export function street(o: {
         if (c.v < 25 && d < Math.min(far, 28)) { far = d; best = c; bestSource = 'traffic' }
       }
     }
-    const useF = bestSource === 'traffic' && !!document.documentElement.dataset.hud && !coarse.matches
-    const key = useF ? 'KeyF' : 'KeyE'
+    const key = actions.codeOf('vehicle')
     if (cue && (cue.car !== best || cue.key !== key)) dropCue()
     if (!best || cue) return
     const car = best, source = bestSource
@@ -7225,9 +7369,9 @@ export function street(o: {
       dropCue()
     }
     const action = source === 'parked' ? `Drive the ${carName(car.model, car.paint)}` : `Take the ${carName(car.model, car.paint)}`
-    const label = coarse.matches ? action : `${useF ? 'F' : 'E'}  ${action}`
+    const label = coarse.matches ? action : `${actions.glyph('vehicle', 'keyboard')}  ${action}`
     cue = { car, key, remove: o.hud.cue(label, () => [car.x, car.y + car.model.size[1] + 4, car.z], takeIt).remove }
-    beside = o.input.push({ name: 'take', keepHeld: true, key: (code) => { if (code !== key) return false; takeIt(); return true } })
+    beside = o.input.push({ name: 'take', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code)) return false; takeIt(); return true } })
   }
 
   // ── Reactive driving: crash waking on impact, horn reactions, and high-speed near-miss detection ──
@@ -7395,7 +7539,7 @@ export function street(o: {
 
       // 1. Horn reactions (H): scatter/startle nearby pedestrians & nudge/elicit horn from traffic ahead.
       if (isDrive) {
-        const honking = o.input.held('KeyH')
+        const honking = actions.held(o.input, 'horn')
         if (honking && (!hornWas || now - lastHornPulse >= 1.15)) {
           lastHornPulse = now
           hornPulse = { x: rx, y: ry - riding.size[1] * 0.5, z: rz, fx: rfx, fz: rfz, t: now }
@@ -7704,6 +7848,25 @@ export function street(o: {
       return meshShown
     },
     meshWheels: () => meshWheelList,
+    huskCars(id, out) {
+      out.length = 0
+      for (const c of living) {
+        const t = c.thing
+        if (c.model.id !== id || !t?.alive) continue
+        const { body, worn } = o.alive.pieces(t)
+        if (!body) continue
+        const b = body.born
+        out.push({ key: t.id, pos: body.pos, rot: body.rot, size: c.model.size, hide: worn,
+          off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]] })
+      }
+      for (const c of drawn) {
+        const p = c.piece
+        if (c.model.id !== id || !p || c.thing?.alive) continue
+        // Drawn standing: the middle of its foot is where it is (meshCars' wheels pose it so).
+        out.push({ key: -1 - c.id, pos: [c.x, c.y, c.z], rot: p.rot, size: c.model.size, hide: [p], off: [c.model.size[0] / 2, 0, c.model.size[2] / 2] })
+      }
+      return out
+    },
     frame(dt, view) {
       if (!on) { for (const c of [...parked.values(), ...traffic, ...depotCars, ...cables, ...trams]) hide(c); hideStations(); for (const h of headsShown) { h.piece?.destroy(); h.piece = null; h.shown = '' } headsShown.clear(); return }
       begin()
@@ -7711,6 +7874,7 @@ export function street(o: {
       lastFrameIngestAt = t0
       if (activeIngest || ingestQueue.length) stepIngest(3.5)
       wanted(eye)
+      warmKits(eye)
       // Cap initial road clearance probes per frame so post-reset/teleport frames never stall on 400× land queries (#255).
       probes = filled ? 8 : 48
       // Moved far at once (a jump, a portal, the checks): the traffic round the new place is there already.
@@ -7965,15 +8129,29 @@ export function street(o: {
     inTrack(x, z, half = 10) {
       return inTrack(x, z, half)
     },
-    roads(x, z, r) {
-      const out: ReturnType<Street['roads']> = []
-      for (const road of roads.values()) {
-        if (Math.hypot(road.mx - x, road.mz - z) > r + road.len / 2) continue
-        probes = Math.max(probes, 1)
-        out.push({ key: road.key, name: road.way, a: road.a, b: road.b, ctl: road.ctl, lanes: road.lanes, flags: road.flags, next: road.next, line: Array.from(road.p), open: open(road) })
+    roads(x, z, r, probeBudget = Infinity) {
+      const out: RoadView[] = []
+      askOut = out; askX = x; askZ = z; askR = r; askBudget = probeBudget; askGen++; askAt = performance.now()
+      roadAsk.scanned = 0; roadAsk.probed = 0; roadAsk.unknown = 0
+      const gx0 = Math.floor((x - r) / GRID), gx1 = Math.floor((x + r) / GRID), gz0 = Math.floor((z - r) / GRID), gz1 = Math.floor((z + r) / GRID)
+      if (probeBudget === Infinity || (gx1 - gx0 + 1) * (gz1 - gz0 + 1) > roadGrid.size) {
+        // No budget (the game's callers and the checks, which keep the order they have always had), or a reach wider
+        // than the loaded grid: every loaded road, once each, in the order they were loaded.
+        for (const road of roads.values()) askTake(road)
+      } else {
+        // Nearest squares first, ring by ring, so a probe budget goes to the nearest new roads.
+        const cx = Math.floor(x / GRID), cz = Math.floor(z / GRID)
+        const rings = Math.max(cx - gx0, gx1 - cx, cz - gz0, gz1 - cz)
+        for (let d = 0; d <= rings; d++) {
+          if (d === 0) { askCell(cx, cz, gx0, gx1, gz0, gz1); continue }
+          for (let i = -d; i <= d; i++) { askCell(cx + i, cz - d, gx0, gx1, gz0, gz1); askCell(cx + i, cz + d, gx0, gx1, gz0, gz1) }
+          for (let j = 1 - d; j < d; j++) { askCell(cx - d, cz + j, gx0, gx1, gz0, gz1); askCell(cx + d, cz + j, gx0, gx1, gz0, gz1) }
+        }
       }
+      askOut = null
       return out
     },
+    get roadAsk() { return roadAsk },
     carOf(thing) {
       const c = carByThing.get(thing)
       if (!c || c.thing !== thing) return null

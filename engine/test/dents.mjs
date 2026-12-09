@@ -70,7 +70,7 @@ const first = (await hit([12,5,0], [1,0.3,0]))?.[0]
 const both = await hit([-14,5,0], [-1,0.3,0])
 const apart = first && both?.[1] ? Math.hypot(...both[1].map((v,i) => v-first[i])) : 0
 check(first && both?.[0]?.every((v,i) => v === first[i]) && apart > 20, `per-window crack origins stay distinct (${apart.toFixed(1)} fine cells apart)`)
-// The same view of the struck corner, dented and repaired via KeyF while riding, read from the screen.
+// The same view of the struck corner, dented and repaired via KeyR while riding, read from the screen.
 const camPose = await page.evaluate(() => {
   const e = globalThis.engine, t = globalThis.car, p = e.alive.look(t).parts[0], d = e.alive.damage(t), k = d.dents.slice(0, d.dentCount).reduce((a, x, i) => (x.depth > d.dents[a].depth ? i : a), 0), dent = d.dents[k]
   const turn = (q, v) => { const [x, y, z, s] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]); return [v[0] + s * tx + (y * tz - z * ty), v[1] + s * ty + (z * tx - x * tz), v[2] + s * tz + (x * ty - y * tx)] }
@@ -108,19 +108,19 @@ const differ = async (a,b) => (await compare(a,b)).mean
 await aim()
 const dented = await shoot('dented')
 const kept = await page.evaluate(() => { const d = globalThis.engine.alive.damage(globalThis.car); return d.dentCount })
-// #61, #62: mount into the first-person seat, check the drive card lists F repair, verify the central
+// #61, #62: mount into the first-person seat, check the drive card lists R repair, verify the central
 // forward driving sightline stays clear through cracked glass (vs repaired from the exact same seat view),
-// and repair via KeyF.
+// and repair via KeyR.
 await page.evaluate(() => globalThis.engine.alive.mount(globalThis.car))
 await page.waitForTimeout(150)
 const card = await page.evaluate(() => document.querySelector('#card')?.textContent ?? '')
-check(/F\s*repair/i.test(card), `drive card lists F repair ("${card}")`)
+check(/R\s*repair/i.test(card), `drive card lists R repair ("${card}")`)
 await page.evaluate(() => globalThis.engine.alive.view(true))
 await page.waitForTimeout(500)
 const seatClip = { x: 540, y: 210, width: 200, height: 150 }
 const seatDamaged = await shotBuffer(page, { clip: seatClip })
 if (out) await realmShot(page, join(out, 'seat-dented.png'))
-await page.keyboard.down('KeyF'); await page.waitForTimeout(80); await page.keyboard.up('KeyF')
+await page.keyboard.down('KeyR'); await page.waitForTimeout(80); await page.keyboard.up('KeyR')
 await page.waitForTimeout(450)
 const seatRepaired = await shotBuffer(page, { clip: seatClip })
 if (out) await realmShot(page, join(out, 'seat-repaired.png'))
@@ -136,7 +136,7 @@ const mended = await page.evaluate(() => {
   const wheels = [...(e.wheels.state.get(globalThis.car.id)?.wheels ?? [])].map((w) => ({ off: Math.hypot(...w.offset), tilt: w.tilt }))
   return { dents: d.dentCount, hood: d.hoodDamage, scuff: d.scuff, cracks: e.alive.look(globalThis.car).parts[0]?.cracks ?? null, faces: e.falling.faces, wheels }
 })
-check(mended.dents === 0 && mended.hood === 0 && mended.scuff === 0 && mended.cracks === null && mended.faces === faces && mended.wheels.every((w) => w.off === 0 && w.tilt === 0), `KeyF repairs dents, cracks, faces and wheels (${JSON.stringify({ dents: mended.dents, hood: mended.hood, scuff: mended.scuff, cracks: mended.cracks, faces: mended.faces })})`)
+check(mended.dents === 0 && mended.hood === 0 && mended.scuff === 0 && mended.cracks === null && mended.faces === faces && mended.wheels.every((w) => w.off === 0 && w.tilt === 0), `KeyR repairs dents, cracks, faces and wheels (${JSON.stringify({ dents: mended.dents, hood: mended.hood, scuff: mended.scuff, cracks: mended.cracks, faces: mended.faces })})`)
 // A lateral strike near the windshield used to project its fractures edge-on across
 // the glass. Switch just the fractures off from the same seat and measure horizontal
 // bands on the passenger side, away from the central sightline checked above.

@@ -68,10 +68,15 @@
   dialog.vw-fail { border: 0; max-width: none; max-height: calc(100dvh - 32px); }
   dialog.vw-fail::backdrop { background: transparent; }
   /* (The card keeps its margin on both sides, however long what it says: on a phone the stall's words ran to the edge.) */
-  #loading .card { box-sizing: border-box; max-inline-size: calc(100vw - 2 * max(16px, env(safe-area-inset-left), env(safe-area-inset-right))); }
+  #loading .card { box-sizing: border-box; max-inline-size: min(360px, calc(100vw - 2 * max(16px, env(safe-area-inset-left), env(safe-area-inset-right)))); }
+  #loading .skip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 2px; font: 400 12px/1.35 -apple-system, system-ui, sans-serif; color: rgba(207, 214, 223, 0.88); }
+  #loading .skip[hidden] { display: none; }
+  #loading .skip button { min-height: 44px; padding: 0 14px; border: 1px solid rgba(232, 236, 241, 0.22); border-radius: 10px; font: 600 13px/1 -apple-system, system-ui, sans-serif; color: #e8ecf1; background: rgba(232, 236, 241, 0.14); cursor: pointer; touch-action: manipulation; transition: background 0.15s ease-out; }
+  #loading .skip button:hover { background: rgba(232, 236, 241, 0.22); }
+  #loading .skip button:focus-visible, #loading .slow button:focus-visible { outline: 2px solid #8cc4ff; outline-offset: 2px; }
   #loading .slow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; font: 500 13px/1.3 -apple-system, system-ui, sans-serif; color: #e8ecf1; }
   #loading .slow[hidden] { display: none; }
-  #loading .slow button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 10px; font: 600 14px/1 -apple-system, system-ui, sans-serif; color: #10151c; background: #e8ecf1; cursor: pointer; }
+  #loading .slow button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 10px; font: 600 14px/1 -apple-system, system-ui, sans-serif; color: #10151c; background: #e8ecf1; cursor: pointer; touch-action: manipulation; }
   .vw-fail h2 { margin: 0 0 4px; font: 400 21px/1.3 "Vox Zakon", system-ui, sans-serif; letter-spacing: 0.05em; text-transform: uppercase; }
   .vw-fail p { margin: 0; color: #cfd6df; }
   .vw-fail .keys { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
@@ -86,9 +91,9 @@
   @keyframes loading-breathe { from { background: rgba(232, 236, 241, 0.2); } to { background: rgba(232, 236, 241, 0.55); } }
   @media (prefers-reduced-motion: reduce) { #loading *, #loading, .vw-fail { animation: none !important; transition: none !important; } #loading.faded, #loading.out { transition: opacity 0.3s linear !important; } #loading.done .card { transition: opacity 0.3s linear !important; } }
 </style>
-<div id="loading" data-loader="fog" tabindex="-1" role="progressbar" aria-label="Opening {{name}}" aria-valuemin="0" aria-valuemax="5" aria-valuenow="0">
+<div id="loading" data-loader="fog" tabindex="-1" role="progressbar" aria-label="Opening {{name}}" aria-valuemin="0" aria-valuemax="6" aria-valuenow="0">
   <canvas aria-hidden="true"></canvas>
-  <div class="card"><h1>{{name}}</h1><p></p><ol aria-hidden="true"><li></li><li></li><li></li><li></li><li></li></ol><div class="bar" aria-hidden="true"><i></i></div><div class="slow" role="status" hidden><span>Still going — a slow connection can take a while.</span><button type="button">Reload</button></div></div>
+  <div class="card"><h1>{{name}}</h1><p></p><ol aria-hidden="true"><li></li><li></li><li></li><li></li><li></li><li></li></ol><div class="bar" aria-hidden="true"><i></i></div><div class="skip" hidden><button type="button">Skip</button><span>May stutter briefly while graphics finish warming</span></div><div class="slow" role="status" hidden><span>Still going — a slow connection can take a while.</span><button type="button">Reload</button></div></div>
 </div>
 <script>
 (() => {
@@ -98,9 +103,10 @@
   const PODIUM = /*podium*/null
   /** The postcards: each card's file and size, and its pan for each framing, from and to [x, y, zoom] (sf/loading-postcards.mjs). */
   const POSTCARDS = /*postcards*/null
-  /** The stages, in the order the page passes them (main.ts), what each is called while it lasts, and its share of the fog's way down (the view, the last, is most of the wait). */
-  const STAGES = [['gpu', 'Waking the graphics card', 0.08], ['engine', 'Starting the engine', 0.12], ['skyline', 'Raising the skyline', 0.12], ['streets', 'Fetching the streets', 0.12], ['view', 'Drawing the view', 0.56]]
-  const root = document.getElementById('loading'), shown = root.querySelector('canvas'), card = root.querySelector('p'), pips = [...root.querySelectorAll('li')], bar = root.querySelector('.bar i')
+  /** The stages, in the order the page passes them (main.ts), what each is called while it lasts, and its share of the fog's way down. */
+  const STAGES = [['gpu', 'Waking the graphics card', 0.08], ['engine', 'Starting the engine', 0.10], ['skyline', 'Raising the skyline', 0.10], ['streets', 'Fetching the streets', 0.10], ['view', 'Drawing the view', 0.42], ['shaders', 'Warming graphics', 0.20]]
+  const VIEW_STAGE = STAGES.findIndex(([s]) => s === 'view'), SHADERS_STAGE = STAGES.findIndex(([s]) => s === 'shaders')
+  const root = document.getElementById('loading'), shown = root.querySelector('canvas'), card = root.querySelector('p'), pips = [...root.querySelectorAll('li')], bar = root.querySelector('.bar i'), skipRow = root.querySelector('.skip'), skipBtn = skipRow.querySelector('button')
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches
   // Which picture is the eye the page opens with: main.ts says (`view`) once it has chosen, and again as it reframes. Until
   // then a guess by the same rule: upright where taller than wide, and none where the address puts the eye elsewhere.
@@ -115,9 +121,11 @@
   if (!KINDS[kind]) kind = PODIUM ? 'podium' : POSTCARDS ? 'postcards' : 'fog'
   const which = () => (!PICTURES ? null : told !== undefined ? told : ['at', 'look', 'fov', 'roll'].some((k) => asked.has(k)) ? null : innerHeight > innerWidth ? 'upright' : 'wide')
 
-  let reached = 0, share = 0, since = performance.now(), finishing = 0, over = false
+  let reached = 0, share = 0, since = performance.now(), finishing = 0, over = false, shadersSkipped = false
+  const skipCallbacks = []
   /** The reel's next turn, its film, its cards (each with its image, whether it has come, and its pans), the card on top, the layers' order, and how far the bar shows. */
   let ticking = 0, film = null, slides = null, onTop = -1, layer = 0, reach = 0
+  const syncSkip = () => { skipRow.hidden = !(reached === SHADERS_STAGE && !finishing && !shadersSkipped && !over && !root.classList.contains('failed')) }
   const say = () => {
     const now = Math.min(reached, STAGES.length - 1)
     card.textContent = STAGES[now][1]
@@ -125,6 +133,7 @@
     pips.forEach((p, i) => { p.classList.toggle('done', i < reached); p.classList.toggle('now', i === reached) })
     root.setAttribute('aria-valuenow', String(reached))
     root.setAttribute('aria-valuetext', reached < STAGES.length ? STAGES[now][1] : 'Ready')
+    syncSkip()
   }
   say()
   // Until the place is ready, keys and the wheel are not the page's: the eye stays where the picture shows it. (Held at
@@ -300,7 +309,7 @@
     for (let i = 0; i < Math.min(reached, STAGES.length); i++) before += STAGES[i][2]
     if (finishing) return 1
     if (reached >= STAGES.length) return before
-    const part = reached === STAGES.length - 1 ? share : 0, crept = part + (0.94 - part) * 0.4 * (1 - Math.exp(-(now - since) / 1600))
+    const part = reached === VIEW_STAGE || reached === SHADERS_STAGE ? share : 0, crept = part + (0.94 - part) * 0.4 * (1 - Math.exp(-(now - since) / 1600))
     return before + STAGES[reached][2] * Math.min(0.94, still ? Math.floor(part * 3) / 3 * 0.94 : crept)
   }
   /**
@@ -517,14 +526,34 @@
     mark()
     if (slow.hidden && performance.now() - since > STALL_MS) slow.hidden = false
   }, 1000)
+  const triggerSkip = () => {
+    if (shadersSkipped || finishing || over) return
+    shadersSkipped = true
+    syncSkip()
+    const cbs = skipCallbacks.splice(0)
+    if (cbs.length) {
+      for (const cb of cbs) { try { cb() } catch {} }
+    } else {
+      globalThis.villageLoading.done()
+    }
+  }
+  skipBtn.addEventListener('click', triggerSkip)
   globalThis.villageLoading = {
     step(stage) { const i = STAGES.findIndex(([s]) => s === stage); if (i >= 0 && i + 1 > reached && !finishing) { reached = i + 1; share = 0; since = performance.now(); say(); slow.hidden = true; mark(); if (filmPending) startFilm() } },
-    progress(part) { if (Number.isFinite(part) && part >= 0 && Math.min(1, part) > share) { share = Math.min(1, part); since = performance.now(); slow.hidden = true } },
+    progress(part) { if (reached <= VIEW_STAGE && Number.isFinite(part) && part >= 0 && Math.min(1, part) > share) { share = Math.min(1, part); since = performance.now(); slow.hidden = true; mark() } },
+    shaderProgress(done, total) {
+      if (over || finishing || shadersSkipped || root.classList.contains('failed')) return
+      if (reached < SHADERS_STAGE) { reached = SHADERS_STAGE; share = 0; since = performance.now(); say(); if (filmPending) startFilm() }
+      const part = total > 0 ? Math.max(0, Math.min(1, done / total)) : 1
+      if (part > share) share = part
+      since = performance.now(); slow.hidden = true; mark(); syncSkip()
+    },
+    onSkipShaders(cb) { if (typeof cb !== 'function') return; if (shadersSkipped) { try { cb() } catch {}; return } skipCallbacks.push(cb) },
     view(eye) { if (over) return; told = eye; if (kind === 'fog') size() },
     // The place is ready: from now every touch and key is the page's, while the last of the fog clears over it.
     done() {
       if (finishing || over) return
-      finishing = performance.now(); reached = STAGES.length; say(); root.classList.add('done'); free()
+      finishing = performance.now(); reached = STAGES.length; say(); slow.hidden = true; root.classList.add('done'); free()
       // A reel dissolves into the live picture under it, and goes.
       if (kind !== 'fog') { mark(); root.classList.add('out'); if (document.hidden) remove(); else setTimeout(remove, still ? 350 : 950); return }
       // The live picture is under its own; with none (or none come yet), the sky goes with the fog.
@@ -537,7 +566,7 @@
       if (over) return
       // (The site's notices read this, #81: nothing else is shown over why the realm did not open.)
       document.documentElement.dataset.failed = '1'
-      root.classList.add('failed'); root.removeAttribute('aria-valuenow'); root.setAttribute('aria-valuetext', 'Could not open')
+      root.classList.add('failed'); root.removeAttribute('aria-valuenow'); root.setAttribute('aria-valuetext', 'Could not open'); syncSkip()
       // (A reel stops where it is.)
       if (kind !== 'fog') { clearTimeout(ticking); film?.pause(); for (const x of reel.getAnimations({ subtree: true })) x.pause(); return }
       size()

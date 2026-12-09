@@ -64,6 +64,7 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 | [page/sound/](page/sound/README.md) | The synthesiser, the music and how the world sounds |
 | [sf/](sf/) | The San Francisco realm: its record (`realm.json`), signs, eggs, lockers and the static build (`sf/build.mjs`) |
 | [sf/far/](sf/far/README.md) | The far view of the city, baked as faces |
+| [sf/assemble/](sf/assemble/README.md) | The car assembler: two faired meshes of a generated car to the game car, as a node list with one runner (`node sf/assemble/run.mjs`) |
 | [bay/](bay/README.md) | The Bay Area from open data: the Python pipeline that makes the city's tiles |
 | [kit/](kit/README.md) | The Voxelmorphism UI kit and its fonts |
 | [blocks/](blocks/README.md) | The kit drawn by the engine as cubes |
@@ -128,6 +129,9 @@ node test/drive-soak.mjs --dist dist-sf --seed 1 --capture-anomalies   # seeded 
 node test/drive-soak.mjs --telemetry --tier phone --fps 60 --out /tmp/drive   # a seeded route for 60 s (the soak's driver, without its deliberate rams and pile-ups, --rams puts the rams back; the path driven still varies a little with frame timing) as one JSON report: frame-time p50/p95/p99, hitches over 1.5x the budget, streaming stall, peak GPU bytes, four keyframe PNGs (--tier desktop|ultra, --fps 30, --replay <bundle>, --dry-run checks the schema with no browser)
 node test/chaos-soak.mjs --dist dist-sf --seeds 3 --minutes 4 --guard  # seeded worst-case chaos soak (--from <scenario>, --minutes 20 for nightly, files to inbox)
 node test/scenarios.mjs --all --dist dist-sf          # 7 pre-seeded downtown SF worst-case scenarios (--run <name> --seed N, files to inbox)
+node test/play-gate.mjs --url https://voxels.world/ --prefs ultra      # the deployed realm played in the owner's desktop window at his setting: a night chase, judged against the frame rate it aims at (--profile phone, --prefs auto for a first visit, --dist DIR for a build)
+node test/play-gate.mjs --dist DIR --prefs med --trace /tmp/trace       # why it was not smooth: the functions that held the late frames by name and line (--ablate: what each part of the frame costs the GPU, `--ablate frag:far,nodraw:far --burst` a single pass's fragments and draws by frames drawn back to back; --census: its draw calls, vertices, loads, stores and buffer writes by pass; --query "a=1": a page switch; --chrome-trace FILE: every process)
+node test/play-verdict.mjs --report report.json                        # the same verdict on a player's report (its context JSON); with no flag, the check that the owner's reported sessions all fail
 node test/replay-session.mjs --all --dist dist-sf --guard              # replay anonymized Report JSON & crash fixtures on phone tier
 node ../scripts/audit-course.mjs bay-to-broadway --no-images   # a race course's corridor: dead ends, floating buildings, breaker clips, kerb seams (--dist DIR adds frames, a contact sheet and the marking checks)
 node test/audit-course.mjs        # that auditor's detectors on planted defects and clean controls

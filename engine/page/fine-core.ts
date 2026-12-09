@@ -51,6 +51,10 @@ export interface FineCore {
   bake_posed_verts_ptr(): number
   bake_normal_axes_ptr(): number
   bake_metrics_ptr(): number
+  bake_error_ptr?(): number
+  bake_error_len?(): number
+  source_max_vertices?(): number
+  source_max_triangles?(): number
   bake_raster_views(texW: number, texH: number, mrW: number, mrH: number, scale: number): number
   bake_views_rgba_ptr(): number
   bake_views_mr_ptr(): number
@@ -472,11 +476,25 @@ export interface BakedMeshResult {
  * Why a bake step that needs `core.wasm` got nothing back, saying what to run (the one owner of these words): a fresh
  * worktree has no `engine/page/core.wasm`, and a bare "failed" sent people hunting.
  */
-export function describeCoreFailure(step: string, status: { mode: 'wasm' | 'ts'; error: string | null } = fineCoreStatus()): string {
+export function describeCoreFailure(
+  step: string,
+  status: { mode: 'wasm' | 'ts'; error: string | null } = fineCoreStatus(),
+  reason: string = lastBakeError(),
+): string {
   if (status.mode !== 'wasm') {
     return `${step} failed: engine/page/core.wasm is not loaded (${status.error ?? 'not found'}); build it with \`npm --prefix engine run core\``
   }
+  // The core names an over-limit mesh with its counts and the limit (#962); only an unexplained refusal falls back.
+  if (reason) return `${step} failed: core.wasm rejected the mesh: ${reason}`
   return `${step} failed: core.wasm rejected the mesh (no triangles, or none left after the pose)`
+}
+
+/** Why the last `bake_mesh` returned 0, in the core's words, or `''` when it gave none (or the core predates #962). */
+export function lastBakeError(): string {
+  const c = getFineCore()
+  const len = c?.bake_error_len?.() ?? 0
+  if (!c || !len || !c.bake_error_ptr) return ''
+  return new TextDecoder().decode(wasmView(Uint8Array, c.memory, c.bake_error_ptr(), len))
 }
 
 /** Runs the Rust/Wasm true-surface mesh baker (`core/src/bake.rs`, #262) on triangle geometry. */

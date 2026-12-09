@@ -1,6 +1,7 @@
 // Instant street-level sports car summon (G key on foot): finds the nearest clear street asphalt spot
 // within ~60 m at true street level (never on a building roof) and delivers a high-detail 2.5 cm drivable
 // sports coupe aligned with the road, capping to 1 unmounted summoned car so it never leaks bodies.
+import { actions } from './actions.ts'
 import { fleetModels } from './valet-models.ts'
 import { headingOf, LEFT_NEAR } from './homecoming.ts'
 import type { Coat } from './paint.ts'
@@ -444,7 +445,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
         active = thing
         dismissNotice()
         if (!opts.alive.riding) {
-          const prompt = isTouch() ? 'Car delivered nearby: tap to drive' : 'Car delivered nearby: press E to drive'
+          const prompt = isTouch() ? 'Car delivered nearby: tap to drive' : `Car delivered nearby: press ${actions.glyph('vehicle', 'keyboard')} to drive`
           clearDeliveredNotice = opts.hud.notice(prompt, 4000) ?? null
         }
         return thing

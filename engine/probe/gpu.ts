@@ -19,6 +19,41 @@ export interface GpuLedger {
   snapshot(): GpuLedgerSnapshot
 }
 
+export interface SyncCompileOffender {
+  label: string
+  kind: 'render' | 'compute'
+  afterReady: boolean
+  allowed: boolean
+  atMs: number
+}
+
+export interface PipelineMetrics {
+  syncTotal: number
+  syncAfterReady: number
+  syncAllowed: number
+  syncOffenders: SyncCompileOffender[]
+  asyncTotal: number
+  inFlight: number
+  peakInFlight: number
+  peakInFlightPostBoot: number
+  postBootQueueActive: boolean
+  ready: boolean
+  warmed: number
+  total: number
+}
+
+export interface PipelineTracker {
+  readonly peakInFlightPostBoot: number
+  snapshot(): PipelineMetrics
+  resetWindow(): void
+  setPostBootQueue(on: boolean): void
+  declareWarmSet(total: number): void
+  markWarmStep(delta?: number): void
+  markReady(ready: boolean): void
+  isReadbackOrToolLabel(label: string): boolean
+  onSyncCompile(fn: (offender: SyncCompileOffender) => void): () => void
+}
+
 export interface Gpu {
   adapter: GPUAdapter
   device: GPUDevice
@@ -34,6 +69,8 @@ export interface Gpu {
   faults: string[]
   /** Live & peak byte counts of GPU buffers and textures allocated on this device (#255). */
   ledger: GpuLedger
+  /** Central pipeline compile tracker, allow-list, and post-boot 1-at-a-time async queue (#935). */
+  pipelines: PipelineTracker
   /**
    * Hears the device lost (#81): a GPU reset, a phone that ran short of memory, a tab long in the background. Told
    * once, at once if it is gone already. Nothing drawn with it is drawn again: the page must stop and say so.
@@ -227,6 +264,188 @@ export function attachGpuLedger(device: GPUDevice): GpuLedger {
   return ledger
 }
 
+const MAX_SYNC_OFFENDERS = 64
+const READBACK_OR_TOOL_RE = /(?:^|[-_/\s])(readback|pick|count|tool|probe|fsids|far-ids)(?:$|[-_/\s])|(?:^|[-_/\s])(buffer-qa|shader-probe|oracle-|podium-|probe-)/i
+const devicePipelineTrackers = new WeakMap<object, PipelineTracker>()
+
+export function getPipelineTracker(device: GPUDevice): PipelineTracker | undefined {
+  return devicePipelineTrackers.get(device)
+}
+
+/**
+ * Wraps `GPUDevice` sync/async render and compute pipeline creation once to track sync compile offenders,
+ * enforce readback/tool allow-lists, and serialize post-boot async compiles 1-at-a-time (#935).
+ */
+export function installPipelineChokepoint(device: GPUDevice): PipelineTracker {
+  const existing = devicePipelineTrackers.get(device)
+  if (existing) return existing
+
+  let syncTotal = 0
+  let syncAfterReady = 0
+  let syncAllowed = 0
+  const syncOffenders: SyncCompileOffender[] = []
+  let asyncTotal = 0
+  let inFlight = 0
+  let peakInFlight = 0
+  let peakInFlightPostBoot = 0
+  let postBootQueueActive = false
+  let ready = false
+  let warmed = 0
+  let total = 0
+
+  let queueTail: Promise<void> = Promise.resolve()
+  const bootActive = new Set<Promise<void>>()
+  const syncListeners = new Set<(offender: SyncCompileOffender) => void>()
+
+  const isReadbackOrToolLabel = (label: string): boolean => READBACK_OR_TOOL_RE.test(label)
+
+  const recordSync = (kind: 'render' | 'compute', desc: { label?: string } | undefined) => {
+    const label = typeof desc?.label === 'string' && desc.label.length > 0 ? desc.label : '(unlabeled)'
+    const allowed = isReadbackOrToolLabel(label)
+    const afterReady = ready
+    syncTotal++
+    if (allowed) {
+      syncAllowed++
+    } else if (afterReady) {
+      syncAfterReady++
+    }
+    const offender: SyncCompileOffender = {
+      label,
+      kind,
+      afterReady,
+      allowed,
+      atMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+    }
+    if (!allowed) {
+      if (syncOffenders.length >= MAX_SYNC_OFFENDERS) syncOffenders.shift()
+      syncOffenders.push(offender)
+      for (const fn of syncListeners) {
+        try { fn(offender) } catch { /* listener failure must not break pipeline creation */ }
+      }
+    }
+  }
+
+  const wrapAsync = <D, P>(orig: (this: GPUDevice, desc: D) => Promise<P>) => {
+    return function (this: GPUDevice, desc: D): Promise<P> {
+      asyncTotal++
+      if (!postBootQueueActive) {
+        inFlight++
+        if (inFlight > peakInFlight) peakInFlight = inFlight
+        let raw: Promise<P>
+        try {
+          raw = Promise.resolve(orig.call(this, desc))
+        } catch (err) {
+          inFlight = Math.max(0, inFlight - 1)
+          return Promise.reject(err)
+        }
+        const tracked = raw.finally(() => {
+          inFlight = Math.max(0, inFlight - 1)
+        })
+        const done = tracked.then(() => { bootActive.delete(done) }, () => { bootActive.delete(done) })
+        bootActive.add(done)
+        return tracked
+      }
+      const self = this
+      const run = async (): Promise<P> => {
+        inFlight++
+        if (inFlight > peakInFlight) peakInFlight = inFlight
+        if (postBootQueueActive && inFlight > peakInFlightPostBoot) peakInFlightPostBoot = inFlight
+        try {
+          return await orig.call(self, desc)
+        } finally {
+          inFlight = Math.max(0, inFlight - 1)
+        }
+      }
+      const result = queueTail.then(run, run)
+      queueTail = result.then(() => undefined, () => undefined)
+      return result
+    }
+  }
+
+  const origCreateRenderPipeline = device.createRenderPipeline
+  if (typeof origCreateRenderPipeline === 'function') {
+    device.createRenderPipeline = function (this: GPUDevice, desc: GPURenderPipelineDescriptor) {
+      recordSync('render', desc)
+      return origCreateRenderPipeline.call(this, desc)
+    }
+  }
+
+  const origCreateComputePipeline = device.createComputePipeline
+  if (typeof origCreateComputePipeline === 'function') {
+    device.createComputePipeline = function (this: GPUDevice, desc: GPUComputePipelineDescriptor) {
+      recordSync('compute', desc)
+      return origCreateComputePipeline.call(this, desc)
+    }
+  }
+
+  const origCreateRenderPipelineAsync = device.createRenderPipelineAsync
+  if (typeof origCreateRenderPipelineAsync === 'function') {
+    device.createRenderPipelineAsync = wrapAsync(origCreateRenderPipelineAsync)
+  }
+
+  const origCreateComputePipelineAsync = device.createComputePipelineAsync
+  if (typeof origCreateComputePipelineAsync === 'function') {
+    device.createComputePipelineAsync = wrapAsync(origCreateComputePipelineAsync)
+  }
+
+  const tracker: PipelineTracker = {
+    get peakInFlightPostBoot() {
+      return peakInFlightPostBoot
+    },
+    snapshot: () => ({
+      syncTotal,
+      syncAfterReady,
+      syncAllowed,
+      syncOffenders: syncOffenders.slice(),
+      asyncTotal,
+      inFlight,
+      peakInFlight,
+      peakInFlightPostBoot,
+      postBootQueueActive,
+      ready,
+      warmed,
+      total,
+    }),
+    resetWindow: () => {
+      syncTotal = 0
+      syncAfterReady = 0
+      syncAllowed = 0
+      syncOffenders.length = 0
+      asyncTotal = 0
+      peakInFlight = inFlight
+      peakInFlightPostBoot = postBootQueueActive ? inFlight : 0
+    },
+    setPostBootQueue: (on: boolean) => {
+      const next = Boolean(on)
+      if (next && !postBootQueueActive && bootActive.size > 0) {
+        const pending = [...bootActive]
+        queueTail = queueTail.then(() => Promise.allSettled(pending).then(() => undefined))
+      }
+      postBootQueueActive = next
+    },
+    declareWarmSet: (n: number) => {
+      total = Math.max(0, Math.floor(Number(n) || 0))
+      if (warmed > total) warmed = total
+    },
+    markWarmStep: (delta = 1) => {
+      const d = Math.max(0, Math.floor(Number(delta) || 0))
+      warmed += d
+      if (total > 0 && warmed > total) warmed = total
+    },
+    markReady: (r: boolean) => {
+      ready = Boolean(r)
+    },
+    isReadbackOrToolLabel,
+    onSyncCompile: (fn: (offender: SyncCompileOffender) => void) => {
+      syncListeners.add(fn)
+      return () => { syncListeners.delete(fn) }
+    },
+  }
+
+  devicePipelineTrackers.set(device, tracker)
+  return tracker
+}
+
 /** The limits the probe's work depends on. Asked for by name: a device opened with none has the specification's lowest. */
 const LIMITS = ['maxTextureDimension2D', 'maxTextureDimension3D', 'maxBufferSize', 'maxStorageBufferBindingSize', 'maxUniformBufferBindingSize'] as const
 
@@ -336,6 +555,7 @@ export async function openGpu(): Promise<Gpu> {
   if (canF16) requiredFeatures.push('shader-f16')
   const device = await adapter.requestDevice({ requiredLimits, requiredFeatures })
   const ledger = attachGpuLedger(device)
+  const pipelines = installPipelineChokepoint(device)
   const faults: string[] = []
   const faultCounts = new Map<string, { index: number; count: number }>()
   device.addEventListener('uncapturederror', (e) => {
@@ -351,7 +571,7 @@ export async function openGpu(): Promise<Gpu> {
   })
   const onLost = (each: (info: { reason: string; message: string }) => void) => { if (gone) each(gone); else hearing.add(each) }
   const sceneFormat: GPUTextureFormat = canRg11b10 ? 'rg11b10ufloat' : 'rgba16float'
-  return { adapter, device, format: navigator.gpu.getPreferredCanvasFormat(), sceneFormat, canF16, canTime, faults, ledger, onLost }
+  return { adapter, device, format: navigator.gpu.getPreferredCanvasFormat(), sceneFormat, canF16, canTime, faults, ledger, pipelines, onLost }
 }
 
 /** Validates a shader module's compilation info and throws formatted WGSL errors if any. */
