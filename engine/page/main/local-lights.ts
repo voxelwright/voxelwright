@@ -64,7 +64,9 @@ const addTunnelBay = (
   // Omnidirectional point light at 3.95 m (75 cm beneath the 4.7 m flat ventilation ceiling) illuminates
   // ceiling undersides, coved haunches, beams, cream tile walls, and roadway evenly with zero dark ceiling stipple.
   const py = bwFloorY(d) + 39.5
-  const power = threshold ? 2.2 + 1.1 * dayBoost : 2.1 + 0.4 * dayBoost
+  // The bore's lining, road and kerbs take the crown strip's light analytically (broadway-wgsl.ts bwStripLight):
+  // these lamps are what lights cars and things in the bore, kept dim so their 12 m spacing lays no rings (#704).
+  const power = threshold ? 0.6 + 1.1 * dayBoost : 0.35
   const cr = 1.0 * power, cg = 0.90 * power, cb = 0.72 * power
   for (let s = -1; s <= 1; s += 2) {
     const w = s * boreOff

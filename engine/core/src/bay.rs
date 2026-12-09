@@ -7949,14 +7949,72 @@ const BW_UZ: f32 = 0.166_812_2;
 const BW_VX: f32 = 0.166_812_2;  // North (-w) -> South (+w) unit lateral
 const BW_VZ: f32 = 0.985_988_7;
 const BW_LEN: f32 = 5_838.302;
-const BW_CROWN: i32 = 48;  // 4.8 m clear arch/ceiling height above floor_g
-const BW_EAST_H: i32 = 69; // 395 + 69 = 464 (1490 Mason St 2nd-floor cornice beltline)
+const BW_CROWN: i32 = 52;  // 5.2 m: the crown of each bore's vault over its floor (keeps the shell under Mason St)
+const BW_SPRING: i32 = 20; // 2.0 m: the bore's walls stand vertical to here, then curve into the vault
+const BW_DADO: i32 = 15;   // 1.5 m: top of the buff tile dado (car height)
+const BW_STRIP_HALF: f32 = 1.4; // the crown light strip's lens half-width (broadway-wgsl.ts BW_STRIP_LENS)
+/// The strip's LAMP cells: only its core, so that at every level of cells they stand inside the lens the bore shader
+/// paints (a coarse cell is what its middle is, and the strip is skewed 9.6 degrees to the cells). The rest of the lens
+/// and the channel are steel cells the shader paints by where the ray meets the strip's underside (#704).
+const BW_STRIP_CORE: f32 = 0.7;
+const BW_EAST_H: i32 = BW_EH_TOP; // the East Portal's headhouse is the tallest thing the tunnel owns there
+// East Portal (#704, from Mapillary street photos at 37.7974, -122.4108): one rectangular mouth over both bores under a
+// concrete headhouse: lintel, relief band, cornice, a tall band of windows between vertical fins, parapet, two pylons.
+const BW_MOUTH_HALF: f32 = 88.0; // the mouth spans both bores, outer wall to outer wall
+const BW_MOUTH_TOP: i32 = 50;    // 5.0 m clear
+const BW_PIER_D: f32 = 9.0;      // the pier's nose stands 0.9 m inside the mouth
+const BW_EH_HALF: f32 = 112.0;
+const BW_EH_INNER: f32 = 92.0;   // pylons outside this
+const BW_EH_DEPTH: f32 = 60.0;
+const BW_EH_LINTEL: i32 = 63;
+const BW_EH_FRIEZE: i32 = 90;
+const BW_EH_WIN0: i32 = 95;
+const BW_EH_WIN1: i32 = 170;
+const BW_EH_TRANSOM: i32 = 150;
+const BW_EH_TOP: i32 = 184;      // 18.4 m over the road
+const BW_EH_BAY: f32 = 176.0 / 13.0;
+const BW_EH_FIN: f32 = 1.6;      // half a fin's width
 const BW_WEST_H: i32 = 87; // 545 + 87 = 632 (1200 Broadway 2nd-floor cornice beltline)
 // World-space bounding box of the full corridor + East/West approach plazas for O(1) rejection across SF.
-const BW_X0: i32 = 512_180;
+const BW_X0: i32 = 511_060; // out to the end of the West cut (BW_CUT_END)
 const BW_X1: i32 = 518_600;
 const BW_Z0: i32 = 664_935;
-const BW_Z1: i32 = 666_435;
+const BW_Z1: i32 = 666_520;
+/// The West Portal's open cut runs this far past the portal (cells), to where Russian Hill's banks come down to the road.
+/// The release's bare earth (sf release 00de7c87, sampled along the axis) stands 6 to 11 m over the road either side
+/// out to about 130 m, then falls to about 1 m by 160 m.
+const BW_CUT_END: f32 = 1400.0;
+/// Where the tunnel's own road stops past the West Portal (cells): beyond it the street owns the carriageway.
+const BW_CUT_OWN_ROAD: f32 = 245.0;
+
+/// The road's height on the cut's axis `dw` cells past the West Portal (cells over the datum), from the bare earth
+/// (54.6 m flat for 30 m, then down to 52.0 m at 140 m). broadway-wgsl.ts `bwCutRoad` is the same line.
+#[inline]
+fn broadway_cut_road(dw: f32) -> f32 {
+    if dw <= 300.0 {
+        546.0
+    } else if dw <= 800.0 {
+        546.0 - (dw - 300.0) * 0.018
+    } else {
+        537.0 - (dw.min(BW_CUT_END) - 800.0) * (17.0 / 600.0)
+    }
+}
+
+/// How high the cut's retaining walls stand over its road `dw` cells past the West Portal (cells): the banks' top
+/// either side (bare earth 15 m off the axis) plus a 30 cm coping. broadway-wgsl.ts `bwCutWallTop` is the same line.
+#[inline]
+fn broadway_cut_wall_top(dw: f32) -> f32 {
+    let dw = dw.clamp(0.0, BW_CUT_END);
+    if dw <= 200.0 {
+        108.0 - dw * (15.0 / 200.0)
+    } else if dw <= 400.0 {
+        93.0 - (dw - 200.0) * (18.0 / 200.0)
+    } else if dw <= 800.0 {
+        75.0 - (dw - 400.0) * (11.0 / 400.0)
+    } else {
+        64.0 - (dw - 800.0) * (34.0 / 600.0)
+    }
+}
 
 #[inline]
 fn broadway_local_f(xf: f32, zf: f32) -> (f32, f32) {
@@ -8009,13 +8067,31 @@ fn broadway_bore_dims(d: f32) -> (f32, f32) {
     (48.0 - 1.0 * t, 40.0 - 1.0 * t)
 }
 
+/// How high the bore's kerbs stand over its floor at `u_bore` (cells from the bore's axis, outward positive): the
+/// 50 cm walkway along the outer wall and the 30 cm kerb along the pier, each met from the road by a sloped lip (#704).
+/// A vertical face along the bore's edge is a staircase on the cell grid (the bore runs 9.6 degrees off it), with a
+/// 10 cm x 50 cm face pointing at the traffic every 5.9 cells, and cars grazing the walkway at 10 degrees struck those
+/// faces and wrecked. Up the lip a traffic-facing step is at most one cell, so a graze slides along.
+#[inline]
+fn broadway_kerb_top(u_bore: f32, bore_half: f32) -> f32 {
+    let walk = ((u_bore - (bore_half - BW_WALK_EDGE - BW_WALK_LIP)) / BW_WALK_LIP).clamp(0.0, 1.0) * 5.0;
+    let kerb = (((-bore_half + BW_KERB_EDGE + BW_KERB_LIP) - u_bore) / BW_KERB_LIP).clamp(0.0, 1.0) * 3.0;
+    walk.max(kerb)
+}
+/// The walkway's flat top begins this far in from the outer wall, and its lip runs this far out over the road (cells).
+const BW_WALK_EDGE: f32 = 7.0;
+const BW_WALK_LIP: f32 = 3.0;
+/// The pier's kerb: its flat top out to here from the pier, and its lip beyond (cells).
+const BW_KERB_EDGE: f32 = 3.0;
+const BW_KERB_LIP: f32 = 2.0;
+
 #[inline]
 fn near_broadway_tunnel(x: i32, z: i32) -> bool {
     if x < BW_X0 || x > BW_X1 || z < BW_Z0 || z > BW_Z1 {
         return false;
     }
     let (d, w) = broadway_local(x, z);
-    (-210.0..=BW_LEN + 260.0).contains(&d) && (-122.0..=138.0).contains(&w)
+    (-210.0..=BW_LEN + BW_CUT_END + 10.0).contains(&d) && (-122.0..=138.0).contains(&w)
 }
 
 #[inline]
@@ -8032,7 +8108,7 @@ fn sector_near_broadway_tunnel(x_min: i32, z_min: i32, x_max: i32, z_max: i32) -
         w_lo = w_lo.min(w);
         w_hi = w_hi.max(w);
     }
-    d_hi >= -210.0 && d_lo <= BW_LEN + 260.0 && w_hi >= -122.0 && w_lo <= 138.0
+    d_hi >= -210.0 && d_lo <= BW_LEN + BW_CUT_END + 10.0 && w_hi >= -122.0 && w_lo <= 138.0
 }
 
 /// Half-width of the raised concrete central median island extending 13.5 m outside each Broadway portal.
@@ -8111,7 +8187,7 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
         return;
     }
     let (d, w) = broadway_local(x, z);
-    if !(-205.0..=BW_LEN + 250.0).contains(&d) || !(-116.0..=132.0).contains(&w) {
+    if !(-205.0..=BW_LEN + BW_CUT_END).contains(&d) || !(-116.0..=132.0).contains(&w) {
         return;
     }
     let y_hi = low_y + SIDE as i32;
@@ -8142,7 +8218,7 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
     };
 
     // 1. Quarter-cell vertical roadbed & curb/walkway ramps (2.5 cm continuous grade inside bores & on blended approaches).
-    let in_bore_road = (0.0..=BW_LEN).contains(&d) && u_bore > -bore_half + 3.0 && u_bore < bore_half - 7.0;
+    let in_bore_road = (0.0..=BW_LEN).contains(&d) && broadway_kerb_top(u_bore, bore_half) < 0.5;
     let in_east_road = (-205.0..-3.0).contains(&d) && w.abs() < 88.0 && w.abs() > broadway_median_half(-d, 8.0) + 0.5;
     let in_west_road = (BW_LEN + 3.0..=BW_LEN + 250.0).contains(&d) && w.abs() < 79.0 && w.abs() > broadway_median_half(d - BW_LEN, 8.0) + 0.5;
     if in_bore_road {
@@ -8198,149 +8274,38 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
         }
     };
 
-    // 2. Interior diagonal boundaries at 2.5 cm precision (inner curb, outer walkway, walls, cornice haunch, beams, luminaires).
+    // 2. Interior diagonal boundaries at 2.5 cm precision (inner curb, outer walkway, walls, the crown light strip).
     if (14.5..=BW_LEN - 14.5).contains(&d) {
-        let on_inner_curb = (u_bore - (-bore_half + 3.0)).abs() < 0.78;
-        let on_outer_walk = (u_bore - (bore_half - 7.0)).abs() < 0.78;
+        // (The kerb and walkway meet the road by a sloped lip of whole cells, `broadway_kerb_top`: no 2.5 cm faces there.)
         let on_wall = (lw - bore_half).abs() < 0.78;
-        let on_cornice = (lw - (bore_half - 4.0)).abs() < 0.78;
-        let dm60 = d.rem_euclid(60.0);
-        let on_beam = (24.0..=BW_LEN - 24.0).contains(&d) && lw < bore_half - 4.5 && (dm60 < 1.2 || (dm60 - 4.0).abs() < 1.0 || dm60 > 59.0);
-        let threshold = d <= 360.0 || d >= BW_LEN - 360.0;
-        let (l_per, l_a, l_b) = if threshold { (36.0f32, 0.0f32, 24.0f32) } else { (60.0f32, 18.0f32, 42.0f32) };
-        let ldm = d.rem_euclid(l_per);
-        let on_lamp_d = (ldm >= l_a - 0.9 && ldm <= l_b + 0.9) || (l_a == 0.0 && ldm >= l_per - 0.9);
-        let on_lamp = on_lamp_d && lw <= 4.3 && ((lw - 2.2).abs() < 0.78 || (lw - 3.4).abs() < 0.78 || (ldm - l_a).abs() < 0.9 || (ldm - l_b).abs() < 0.9 || (l_a == 0.0 && ldm >= l_per - 0.9));
+        let strip_edge = BW_STRIP_HALF + 0.8;
+        let on_lamp = (lw - BW_STRIP_CORE).abs() < 0.78 || (lw - strip_edge).abs() < 0.78;
 
-        if on_inner_curb || on_outer_walk || on_wall || on_cornice {
-            let mut m_ic = [0u8; 4];
-            let mut m_ow = [0u8; 4];
+        if on_wall {
             let mut m_wl = [0u8; 4];
-            let mut m_cn = [0u8; 4];
             for sz in 0..4usize {
                 let zf = bz + (sz as f32 + 0.5) * 0.25;
                 for sx in 0..4usize {
                     let xf = bx + (sx as f32 + 0.5) * 0.25;
                     let (ds, ws) = broadway_local_f(xf, zf);
                     let (bo, bh) = broadway_bore_dims(ds);
-                    let ub = ws.abs() - bo;
-                    if ub <= -bh + 3.0 { m_ic[sz] |= 1 << sx; }
-                    if ub >= bh - 7.0 { m_ow[sz] |= 1 << sx; }
-                    if ub.abs() >= bh { m_wl[sz] |= 1 << sx; }
-                    if ub.abs() >= bh - 4.0 { m_cn[sz] |= 1 << sx; }
+                    if (ws.abs() - bo).abs() >= bh { m_wl[sz] |= 1 << sx; }
                 }
             }
-            if on_inner_curb {
-                // Continuous 2.5 cm vertical curb top + crisp 2.5 cm diagonal curb face.
-                let top4 = ((fy + 4.0) * 4.0).round() as i32;
-                let y_top = (top4 - 1).div_euclid(4);
-                let ya = (floor_g + 1).max(low_y);
-                let yb = y_top.max(floor_g + 3).min(y_hi - 1);
-                for y in ya..=yb {
-                    let coarse = broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0);
-                    let top_sub = (top4 - y * 4).clamp(0, 4);
-                    for sy in 0..4i32 {
-                        let k_in = if sy >= top_sub {
-                            0
-                        } else if y * 4 + sy >= top4 - 4 {
-                            kind(CONCRETE, colour(4, 3))
-                        } else {
-                            kind(CONCRETE, grey(6))
-                        };
-                        for sz in 0..4usize {
-                            let bits = m_ic[sz];
-                            let mut sx = 0usize;
-                            while sx < 4 {
-                                let inside = (bits >> sx) & 1 != 0;
-                                let want = if inside { k_in } else { 0 };
-                                let start = sx;
-                                sx += 1;
-                                while sx < 4 && (((bits >> sx) & 1 != 0) == inside) { sx += 1; }
-                                if want == coarse { continue; }
-                                rows.push(Run { x0: x * 4 + start as i32, x1: x * 4 + sx as i32, y: y * 4 + sy, z: z * 4 + sz as i32, kind: want });
-                            }
-                        }
-                    }
-                }
-            }
-            if on_outer_walk {
-                let top4 = ((fy + 6.0) * 4.0).round() as i32;
-                let y_top = (top4 - 1).div_euclid(4);
-                let ya = (floor_g + 1).max(low_y);
-                let yb = y_top.max(floor_g + 5).min(y_hi - 1);
-                for y in ya..=yb {
-                    let coarse = broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0);
-                    let top_sub = (top4 - y * 4).clamp(0, 4);
-                    for sy in 0..4i32 {
-                        let k_in = if sy >= top_sub {
-                            0
-                        } else if y * 4 + sy >= top4 - 4 {
-                            kind(CONCRETE, colour(4, 3))
-                        } else {
-                            kind(CONCRETE, grey(6))
-                        };
-                        for sz in 0..4usize {
-                            let bits = m_ow[sz];
-                            let mut sx = 0usize;
-                            while sx < 4 {
-                                let inside = (bits >> sx) & 1 != 0;
-                                let want = if inside { k_in } else { 0 };
-                                let start = sx;
-                                sx += 1;
-                                while sx < 4 && (((bits >> sx) & 1 != 0) == inside) { sx += 1; }
-                                if want == coarse { continue; }
-                                rows.push(Run { x0: x * 4 + start as i32, x1: x * 4 + sx as i32, y: y * 4 + sy, z: z * 4 + sz as i32, kind: want });
-                            }
-                        }
-                    }
-                }
-            }
-            if on_wall {
+            {
+                // The bore's walls are vertical only up to the springline; the vault above is shaded smooth (broadway-wgsl.ts).
                 let cd = ((d + 450.0) / 900.0).floor() * 900.0;
                 let near_door = (600.0..=BW_LEN - 600.0).contains(&d) && u_bore < 0.0 && (d - cd).abs() <= 13.5;
                 if !near_door {
-                    let seam = (d as i32).rem_euclid(60) == 0;
                     let dy_lo = if u_bore > 0.0 { 5 } else { 3 };
-                    emit_xz_mask(rows, m_wl, floor_g + dy_lo, floor_g + 43, &|y| {
-                        let dy = y - floor_g;
-                        let k_in = if dy <= 36 {
-                            if seam && dy >= 5 { kind(CONCRETE, grey(6)) }
-                            else if dy == 35 || dy == 36 { kind(CONCRETE, grey(7)) }
-                            else if (u_bore > 0.0 && dy <= 6) || (u_bore <= 0.0 && dy <= 4) { kind(CONCRETE, grey(9)) }
-                            else { kind(PLASTER, colour(3, 0)) }
-                        } else {
-                            kind(CONCRETE, grey(3))
-                        };
-                        (k_in, 0, broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0))
+                    emit_xz_mask(rows, m_wl, floor_g + dy_lo, floor_g + BW_SPRING, &|y| {
+                        (broadway_lining_kind(y - floor_g), 0, broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0))
                     });
                 }
             }
-            if on_cornice {
-                let beam = (24.0..=BW_LEN - 24.0).contains(&d) && (d as i32).rem_euclid(60) < 4;
-                let dy_top = if beam { 45 } else { 47 };
-                emit_xz_mask(rows, m_cn, floor_g + 44, floor_g + dy_top, &|y| {
-                    (kind(CONCRETE, grey(5)), 0, broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0))
-                });
-            }
         }
 
-        // Crisp 2.5 cm straight transverse 6 m concrete ceiling beams perpendicular to the tunnel axis.
-        if on_beam {
-            let mut m_bm = [0u8; 4];
-            for sz in 0..4usize {
-                let zf = bz + (sz as f32 + 0.5) * 0.25;
-                for sx in 0..4usize {
-                    let xf = bx + (sx as f32 + 0.5) * 0.25;
-                    let (ds, _) = broadway_local_f(xf, zf);
-                    if ds.rem_euclid(60.0) < 4.0 { m_bm[sz] |= 1 << sx; }
-                }
-            }
-            emit_xz_mask(rows, m_bm, floor_g + BW_CROWN - 2, floor_g + BW_CROWN - 1, &|y| {
-                (kind(CONCRETE, grey(5)), 0, broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0))
-            });
-        }
-
-        // Laser-straight 2.5 cm overhead linear luminaire tubes & anodized bezels (both lateral edges & start/end caps).
+        // Laser-straight 2.5 cm edges on the crown light strip's lens and its steel channel.
         let y_lamp = floor_g + BW_CROWN - 1;
         if on_lamp && y_lamp >= low_y && y_lamp < y_hi {
             let coarse = broadway_tunnel_at(x, y_lamp, z, 1, Some(ground_f)).unwrap_or(0);
@@ -8353,11 +8318,9 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
                     let (ds, ws) = broadway_local_f(xf, zf);
                     let (bo, _) = broadway_bore_dims(ds);
                     let lws = (ws.abs() - bo).abs();
-                    let dms = ds.rem_euclid(l_per);
-                    let in_f = dms >= l_a && dms < l_b;
-                    let k = if in_f && lws <= 2.2 {
+                    let k = if lws <= BW_STRIP_CORE {
                         kind(LAMP, 46)
-                    } else if in_f && lws <= 3.4 {
+                    } else if lws <= strip_edge {
                         kind(STEEL, grey(11))
                     } else {
                         0
@@ -8384,10 +8347,9 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
         }
     }
 
-    // 3. Smooth 2.5 cm curved portal arch rings on East & West portal openings (d_face in -2.2..14).
-    let in_east_arch = (-2.4..=14.0).contains(&d);
+    // 3. Smooth 2.5 cm curved portal arch rings on the West portal opening (d_face in -2.2..14); the East mouth is square.
     let in_west_arch = (BW_LEN - 14.0..=BW_LEN + 2.4).contains(&d);
-    if in_east_arch || in_west_arch {
+    if in_west_arch {
         for y in (floor_g + 26).max(low_y)..=(floor_g + 54).min(y_hi - 1) {
             let dy = y - floor_g;
             let rx = lw / bore_half;
@@ -8408,7 +8370,7 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
                     for sx in 0..4usize {
                         let xf = bx + (sx as f32 + 0.5) * 0.25;
                         let (ds, ws) = broadway_local_f(xf, zf);
-                        let df_s = if in_east_arch { ds } else { BW_LEN - ds };
+                        let df_s = BW_LEN - ds;
                         let (bo, bh) = broadway_bore_dims(ds);
                         let rxs = ((ws.abs() - bo).abs()) / bh;
                         let r2s = rxs * rxs + rys2;
@@ -8433,6 +8395,68 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
                         while sx < 4 && row_k[sx] == k { sx += 1; }
                         if k == coarse { continue; }
                         rows.push(Run { x0: x * 4 + start as i32, x1: x * 4 + sx as i32, y: y * 4 + sy, z: z * 4 + sz as i32, kind: k });
+                    }
+                }
+            }
+        }
+    }
+
+    // 3b. East headhouse: 2.5 cm edges along its front plane (lintel, sill, jambs and fin fronts, d = -4.5) and along
+    // where the rectangular mouth meets each bore's vault (d = 14), so neither stair-steps across the 9.6 degree skew
+    // to the cell grid (the first QA pass saw saw-tooth soffit and fin edges and a row of teeth under the lintel).
+    let on_face = (-5.6..=-3.4).contains(&d) && w.abs() <= BW_EH_HALF + 1.0;
+    let on_mouth_end = (13.2..=15.8).contains(&d) && w.abs() < BW_MOUTH_HALF;
+    if on_face || on_mouth_end {
+        let mut sub = [[(0.0f32, 0.0f32); 4]; 4];
+        for (sz, row) in sub.iter_mut().enumerate() {
+            let zf = bz + (sz as f32 + 0.5) * 0.25;
+            for (sx, cell) in row.iter_mut().enumerate() {
+                *cell = broadway_local_f(bx + (sx as f32 + 0.5) * 0.25, zf);
+            }
+        }
+        let (ya, yb) = if on_face { (floor_g + 6, floor_g + BW_EH_TOP) } else { (floor_g + BW_SPRING - 1, floor_g + BW_CROWN + 1) };
+        for y in ya.max(low_y)..=yb.min(y_hi - 1) {
+            let dy = y - floor_g;
+            let coarse = broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0);
+            // On the face, heights are whole cells (its edges are horizontal); at the vault's end, quarter cells.
+            let layers = if on_face { 1 } else { 4 };
+            for sy in 0..layers {
+                let dyf = if on_face { dy as f32 } else { dy as f32 + (sy as f32 + 0.5) * 0.25 - 0.5 };
+                let mut grid = [[0u16; 4]; 4];
+                let mut any_diff = false;
+                for sz in 0..4usize {
+                    for sx in 0..4usize {
+                        let (ds, ws) = sub[sz][sx];
+                        let k = if on_face {
+                            broadway_east_headhouse(ds, ws, dy).unwrap_or(0)
+                        } else {
+                            let (bo, bh) = broadway_bore_dims(ds);
+                            let lws = (ws.abs() - bo).abs();
+                            let open = if ds <= 14.0 {
+                                dyf < BW_MOUTH_TOP as f32 + 0.5 && !(ds >= BW_PIER_D && ws.abs() - bo <= -bh)
+                            } else {
+                                broadway_vault_r2(lws, bh, dyf) < 1.0
+                            };
+                            if open { 0 } else if coarse != 0 { coarse } else if ds <= 14.0 { kind(CONCRETE, grey(4)) } else { broadway_lining_kind(dy) }
+                        };
+                        grid[sz][sx] = k;
+                        any_diff |= k != coarse;
+                    }
+                }
+                if !any_diff {
+                    continue;
+                }
+                for (sz, row) in grid.iter().enumerate() {
+                    let mut sx = 0usize;
+                    while sx < 4 {
+                        let k = row[sx];
+                        let start = sx;
+                        while sx < 4 && row[sx] == k { sx += 1; }
+                        if k == coarse { continue; }
+                        let (y0, y1) = if on_face { (y * 4, y * 4 + 4) } else { (y * 4 + sy, y * 4 + sy + 1) };
+                        for yy in y0..y1 {
+                            rows.push(Run { x0: x * 4 + start as i32, x1: x * 4 + sx as i32, y: yy, z: z * 4 + sz as i32, kind: k });
+                        }
                     }
                 }
             }
@@ -8504,12 +8528,12 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
                 emit_ramp(rows, fy + wall_h_f, floor_g + wh, kind(CONCRETE, grey(2)));
             }
         }
-        // Smooth 2.5 cm West Portal concrete retaining walls (skip pilasters so fine runs never carve behind pilasters).
-        if d > BW_LEN + 3.0 && d <= BW_LEN + 245.0 && (w.abs() - 86.0).abs() < 0.8 {
+        // Smooth 2.5 cm West Portal cut retaining walls: smooth vertical faces from the portal to the cut's end.
+        if d > BW_LEN + 3.0 && d <= BW_LEN + BW_CUT_END && (w.abs() - 86.0).abs() < 0.8 {
             let dw = d - BW_LEN;
-            let pilaster = dw <= 210.0 && (dw as i32).rem_euclid(60) < 5;
-            if !pilaster {
-                let wall_top = if dw <= 190.0 { 108 } else { 108 - (((dw - 190.0) / 55.0) * 60.0) as i32 };
+            {
+                let floor_g = if dw > BW_CUT_OWN_ROAD { (broadway_cut_road(dw) + 0.5).floor() as i32 } else { floor_g };
+                let wall_top = broadway_cut_wall_top(dw) as i32;
                 let mut m = [0u8; 4];
                 for sz in 0..4usize {
                     let zf = bz + (sz as f32 + 0.5) * 0.25;
@@ -8521,7 +8545,7 @@ fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Ru
                 }
                 emit_xz_mask(rows, m, floor_g + 6, floor_g + wall_top, &|y| {
                     let dy = y - floor_g;
-                    let k_in = if dy >= wall_top - 4 { kind(CONCRETE, grey(2)) } else { kind(CONCRETE, grey(4)) };
+                    let k_in = if dy >= wall_top - 3 { kind(CONCRETE, grey(2)) } else { kind(CONCRETE, grey(4)) };
                     (k_in, 0, broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0))
                 });
             }
@@ -8609,12 +8633,74 @@ fn tunnel_rail_rows(x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) {
     }
 }
 
+/// Where the red pipe railing stands along the West Portal cut's raised walkways (cells from the axis), how far
+/// along it runs (cells past the portal), and its kind: as street photos of the cut show it (#704).
+const BW_CUT_RAIL_W: f32 = 80.9;
+const BW_CUT_RAIL_END: f32 = BW_CUT_END - 4.0;
+const BW_CUT_RAIL: Kind = kind(STEEL, colour(0, 5));
+
+/// 1.25 cm (8x8x8) red pipe railing on the West Portal cut's walkways: a top rail 1.0 m and a mid rail 0.5 m over
+/// the walkway, on posts every 2.4 m, following the road's grade out of the portal (#704).
+fn cut_rail_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Run>) {
+    if x < BW_X0 || x > BW_X1 || z < BW_Z0 || z > BW_Z1 {
+        return;
+    }
+    let (d, w) = broadway_local(x, z);
+    let dw = d - BW_LEN;
+    if !(4.0..=BW_CUT_RAIL_END).contains(&dw) || (w.abs() - BW_CUT_RAIL_W).abs() > 0.85 {
+        return;
+    }
+    // The walkway's top is 5 cells over the road (`broadway_tunnel_at`'s cut branch), so the rail stands on dy = 6.
+    let fy = if dw > BW_CUT_OWN_ROAD { broadway_cut_road(dw) } else { broadway_approach_y(d, w, Some(ground_f)) };
+    let base8 = (((fy + 0.5).floor() as i32) + 6) * 8;
+    let y8_lo = low_y * 8;
+    let y8_hi = (low_y + SIDE as i32) * 8;
+    if base8 >= y8_hi || base8 + 84 <= y8_lo {
+        return;
+    }
+    let bx = (x - BW_PX_I) as f32;
+    let bz = (z - BW_PZ_I) as f32;
+    let mut rail = [0u8; 8];
+    let mut post = [0u8; 8];
+    for sz in 0..8usize {
+        let zf = bz + (sz as f32 + 0.5) * 0.125;
+        for sx in 0..8usize {
+            let xf = bx + (sx as f32 + 0.5) * 0.125;
+            let (ds, ws) = broadway_local_f(xf, zf);
+            if (ws.abs() - BW_CUT_RAIL_W).abs() <= 0.26 {
+                rail[sz] |= 1 << sx;
+                if (ds - BW_LEN).rem_euclid(24.0) <= 0.5 {
+                    post[sz] |= 1 << sx;
+                }
+            }
+        }
+    }
+    let emit = |rows: &mut Vec<Run>, mask: [u8; 8], a8: i32, b8: i32| {
+        let (lo, hi) = (a8.max(y8_lo), b8.min(y8_hi));
+        for sz in 0..8usize {
+            let bits = mask[sz];
+            let mut sx = 0usize;
+            while sx < 8 {
+                if (bits >> sx) & 1 == 0 { sx += 1; continue; }
+                let start = sx;
+                while sx < 8 && (bits >> sx) & 1 != 0 { sx += 1; }
+                for y8 in lo..hi {
+                    rows.push(Run { x0: x * 8 + start as i32, x1: x * 8 + sx as i32, y: y8, z: z * 8 + sz as i32, kind: BW_CUT_RAIL });
+                }
+            }
+        }
+    };
+    emit(rows, rail, base8 + 76, base8 + 80);
+    emit(rows, rail, base8 + 36, base8 + 40);
+    emit(rows, post, base8, base8 + 80);
+}
+
 fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>) -> Option<Kind> {
     if x < BW_X0 || x > BW_X1 || z < BW_Z0 || z > BW_Z1 {
         return None;
     }
     let (d, w) = broadway_local(x, z);
-    if !(-205.0..=BW_LEN + 250.0).contains(&d) {
+    if !(-205.0..=BW_LEN + BW_CUT_END).contains(&d) {
         return None;
     }
     if !(-116.0..=132.0).contains(&w) {
@@ -8624,6 +8710,11 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>
     let fy = broadway_approach_y(d, w, ground_f);
     let floor_g = (fy + 0.5).floor() as i32;
     let dy = mid - floor_g;
+
+    // The East Portal's headhouse owns its own cells, in front of the plaza and over the mouth.
+    if let Some(k) = broadway_east_headhouse(d, w, dy) {
+        return Some(k);
+    }
 
     // Exterior East Portal approach plaza (d in -205..-3): C1-blended elevation into real Broadway/Stockton,
     // raised central median island leading into the dividing pier, architectural concrete wing-walls, and clean asphalt.
@@ -8677,52 +8768,55 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>
         return None;
     }
 
-    // Exterior West Portal open cut (d in BW_LEN+3..BW_LEN+250): C1-blended elevation, raised central median island,
-    // clean full-width asphalt roadway, and 1952 poured-concrete cut retaining walls.
+    // Exterior West Portal open cut (d in BW_LEN+3..BW_LEN+BW_CUT_END): C1-blended road and a raised central median
+    // island out to `BW_CUT_OWN_ROAD`, then the street's own carriageway; along its whole length raised walkways and
+    // smooth vertical poured-concrete retaining walls whose coping follows the banks' top (`broadway_cut_wall_top`).
     if d > BW_LEN + 3.0 {
         let dw = d - BW_LEN;
+        let own_road = dw <= BW_CUT_OWN_ROAD;
+        let wall_top = broadway_cut_wall_top(dw) as i32;
+        // Past the tunnel's own road, heights are over the cut's measured road line, not the column's ground.
+        let dy = if own_road { dy } else { mid - (broadway_cut_road(dw) + 0.5).floor() as i32 };
         if dy < -3 || dy > 112 {
             return None;
         }
-        let med_h = broadway_median_half(dw, 8.0);
-        if med_h > 0.0 && w.abs() <= med_h {
-            if dy <= 0 { return Some(kind(CONCRETE, grey(8))); }
-            if dy <= 3 {
-                if dy == 3 && w.abs() >= med_h - 1.3 { return Some(kind(CONCRETE, colour(4, 3))); }
-                return Some(if dy == 3 { kind(CONCRETE, grey(3)) } else { kind(CONCRETE, grey(6)) });
+        if own_road {
+            let med_h = broadway_median_half(dw, 8.0);
+            if med_h > 0.0 && w.abs() <= med_h {
+                if dy <= 0 { return Some(kind(CONCRETE, grey(8))); }
+                if dy <= 3 {
+                    if dy == 3 && w.abs() >= med_h - 1.3 { return Some(kind(CONCRETE, colour(4, 3))); }
+                    return Some(if dy == 3 { kind(CONCRETE, grey(3)) } else { kind(CONCRETE, grey(6)) });
+                }
+                if dw >= 122.0 && dw <= 134.0 && w.abs() <= (med_h - 1.0).max(1.2) && dy <= 8 {
+                    return Some(if dy == 6 { kind(STEEL, grey(12)) } else { kind(CONCRETE, colour(4, 4)) });
+                }
+                if dw >= 117.0 && dw <= 121.0 && w.abs() <= 1.2 && dy <= 14 {
+                    return Some(if dy >= 11 { kind(CONCRETE, colour(4, 4)) } else { kind(STEEL, grey(3)) });
+                }
+                return None;
             }
-            if dw >= 122.0 && dw <= 134.0 && w.abs() <= (med_h - 1.0).max(1.2) && dy <= 8 {
-                return Some(if dy == 6 { kind(STEEL, grey(12)) } else { kind(CONCRETE, colour(4, 4)) });
+            if w.abs() < 79.0 {
+                if (-1..=0).contains(&dy) { return Some(kind(ASPHALT, OWN)); }
+                if (-3..-1).contains(&dy) { return Some(kind(CONCRETE, grey(8))); }
+                if (1..=14).contains(&dy) { return Some(0); }
+                return None;
             }
-            if dw >= 117.0 && dw <= 121.0 && w.abs() <= 1.2 && dy <= 14 {
-                return Some(if dy >= 11 { kind(CONCRETE, colour(4, 4)) } else { kind(STEEL, grey(3)) });
-            }
+        } else if w.abs() < 79.0 {
             return None;
         }
-        if w.abs() < 79.0 {
-            if (-1..=0).contains(&dy) { return Some(kind(ASPHALT, OWN)); }
-            if (-3..-1).contains(&dy) { return Some(kind(CONCRETE, grey(8))); }
-            if (1..=14).contains(&dy) { return Some(0); }
-            return None;
-        }
-        if (79.0..=108.0).contains(&w.abs()) {
-            let wall_top = if dw <= 190.0 { 108 } else { 108 - (((dw - 190.0) / 55.0) * 60.0) as i32 };
-            let pilaster = dw <= 210.0 && (dw as i32).rem_euclid(60) < 5;
-            let wall_inner = if pilaster { 83.5 } else { 86.0 };
-            if w.abs() < wall_inner {
+        if (79.0..=112.0).contains(&w.abs()) {
+            if w.abs() < 86.0 {
+                // The raised walkway (50 cm) at the foot of each wall; the red pipe railing on it is `cut_rail_rows`.
                 if dy <= 0 { return Some(kind(CONCRETE, grey(8))); }
                 if dy <= 5 {
-                    if dy == 5 && w.abs() <= 80.4 { return Some(kind(CONCRETE, colour(4, 3))); }
                     return Some(if dy == 5 { kind(CONCRETE, grey(3)) } else { kind(CONCRETE, grey(6)) });
                 }
-                if dy <= wall_top { return Some(0); }
-                return None;
+                return if own_road && dy <= wall_top { Some(0) } else { None };
             }
             if dy <= 0 { return Some(kind(CONCRETE, grey(6))); }
             if dy <= wall_top {
-                if dy >= wall_top - 4 { return Some(kind(CONCRETE, grey(2))); }
-                if pilaster { return Some(kind(CONCRETE, grey(3))); }
-                return Some(kind(CONCRETE, grey(4)));
+                return Some(if dy >= wall_top - 3 { kind(CONCRETE, grey(2)) } else { kind(CONCRETE, grey(4)) });
             }
         }
         return None;
@@ -8751,8 +8845,9 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>
     let lw = u_bore.abs();
     let d_face = if in_east_portal { d } else { BW_LEN - d };
 
-    // Portal arches (d_face <= 14) use classic semi-elliptical 1952 concrete arches;
-    // the 584 m interior uses the real Broadway Tunnel flat suspended ventilation ceiling + crisp 40 cm cornice haunch.
+    // West portal (d_face <= 14): classic semi-elliptical 1952 concrete arch rings. East portal: one rectangular mouth
+    // over both bores under the headhouse (`broadway_east_headhouse`), the pier's nose recessed `BW_PIER_D` into it.
+    // Inside (d_face > 14) each bore is a horseshoe tube: vertical walls to `BW_SPRING`, an elliptical vault to `BW_CROWN`.
     let arch_r2 = if dy <= 28 {
         let rx = lw / bore_half;
         rx * rx
@@ -8761,11 +8856,12 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>
         let ry = (dy - 28) as f32 / 20.0;
         rx * rx + ry * ry
     };
-    let in_bore = if d_face <= 14.0 {
-        dy >= 1 && dy <= BW_CROWN && arch_r2 < 1.0
+    let in_bore = if in_east_portal {
+        dy >= 1 && dy <= BW_MOUTH_TOP && w.abs() < BW_MOUTH_HALF && !(d >= BW_PIER_D && u_bore <= -bore_half)
+    } else if d_face <= 14.0 {
+        dy >= 1 && dy <= 48 && arch_r2 < 1.0
     } else {
-        let clear_half = if dy <= 43 { bore_half } else { bore_half - 4.0 };
-        dy >= 1 && dy < BW_CROWN && lw < clear_half
+        dy >= 1 && dy < BW_CROWN && broadway_vault_r2(lw, bore_half, dy as f32) < 1.0
     };
 
     // Proud architectural portal relief just outside the East (d in -3..0) or West (d in BW_LEN..BW_LEN+3) face.
@@ -8785,9 +8881,13 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>
             if dy == 3 && w.abs() >= med_base - 1.3 { return Some(kind(CONCRETE, colour(4, 3))); }
             return Some(if dy == 3 { kind(CONCRETE, grey(3)) } else { kind(CONCRETE, grey(6)) });
         }
-        // Explicitly clear any protruding facade bay/wall (`What::By`) across the arched portal mouths.
+        // Explicitly clear any protruding facade bay/wall (`What::By`) across the portal mouths.
         if in_bore {
             return Some(0);
+        }
+        if in_east_portal {
+            // Beside the headhouse, the old portal's concrete skin still closes the gap to the neighbouring buildings.
+            return if w.abs() > BW_EH_HALF && dy <= 69 && d_face >= -1.2 { Some(kind(CONCRETE, grey(4))) } else { None };
         }
         if dy >= p_h - 6 && d_face >= -2.5 {
             return Some(kind(CONCRETE, grey(2)));
@@ -8799,14 +8899,8 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>
         if w.abs() <= 26.0 && (53..=60).contains(&dy) && d_face >= -1.8 {
             return Some(kind(STEEL, colour(9, 5)));
         }
-        // East Portal patinated-bronze frieze band flanking the sign (smooth sculptural relief shaded in march-shade.ts).
-        if in_east_portal && (31.0..=90.0).contains(&w.abs()) && (55..=60).contains(&dy) && d_face >= -1.6 {
-            return Some(kind(CONCRETE, colour(3, 6)));
-        }
         // West Portal proud concrete louver fins on the 1952 ventilation headhouse.
-        if in_west_portal && w.abs() <= 86.0 && (64..=77).contains(&dy) && d_face >= -1.4
-            && !(26.0..=30.0).contains(&w.abs())
-        {
+        if w.abs() <= 86.0 && (64..=77).contains(&dy) && d_face >= -1.4 && !(26.0..=30.0).contains(&w.abs()) {
             return Some(if dy % 3 == 0 { kind(STEEL, grey(12)) } else { kind(CONCRETE, grey(3)) });
         }
         // Solid concrete portal skin to -1.2 so slightly skewed straddling building faces never poke through.
@@ -8816,7 +8910,7 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>
             }
             return Some(kind(CONCRETE, grey(4)));
         }
-        // Clear any protruding building bay windows or facade skins directly in front of the portal sign, frieze, and arch face.
+        // Clear any protruding building bay windows or facade skins directly in front of the portal sign and arch face.
         if w.abs() <= 88.0 && dy > 3 && dy < p_h - 6 {
             return Some(0);
         }
@@ -8838,58 +8932,37 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>
         return None;
     }
 
-    // Open tunnel bores with pedestrian walkways, transverse ceiling beams, and overhead luminaires.
+    // Open tunnel bores with pedestrian walkways and the continuous crown light strip.
     // (Galvanized steel tubular handrails are carved at 1.25 cm via `tunnel_rail_rows` at L0 so they stay sleek and straight.)
     if in_bore {
-        // Raised outer pedestrian service walkway (70 cm wide, 50 cm high) with yellow safety curb lip.
-        if u_bore >= bore_half - 7.0 && dy <= 5 {
-            if dy == 5 {
-                return Some(if u_bore <= bore_half - 5.6 {
-                    kind(CONCRETE, colour(4, 3))
-                } else {
-                    kind(CONCRETE, grey(3))
-                });
-            }
-            return Some(kind(CONCRETE, grey(6)));
-        }
-        // Raised inner safety curb along the central dividing pier (30 cm wide, 30 cm high).
-        if u_bore <= -bore_half + 3.0 && dy <= 3 {
-            if dy == 3 {
-                return Some(if u_bore >= -bore_half + 1.8 {
-                    kind(CONCRETE, colour(4, 3))
-                } else {
-                    kind(CONCRETE, grey(4))
-                });
-            }
-            return Some(kind(CONCRETE, grey(6)));
-        }
-        // Overhead linear luminaires mounted along the flat ceiling center (denser threshold zone inside first/last 36 m).
-        if (10.0..=BW_LEN - 10.0).contains(&d) && lw <= 3.6 && dy >= BW_CROWN - 2 {
-            let di = d as i32;
-            let threshold = d <= 360.0 || d >= BW_LEN - 360.0;
-            let in_fixture = if threshold {
-                di.rem_euclid(36) < 24
+        // Raised outer pedestrian service walkway (70 cm wide, 50 cm high) and the inner safety kerb along the central
+        // dividing pier (30 cm wide, 30 cm high), each met from the road by a sloped lip (`broadway_kerb_top`); the
+        // bore shader paints the yellow safety edge and the lip's slope.
+        let top = broadway_kerb_top(u_bore, bore_half).round() as i32;
+        if top > 0 && dy <= top {
+            let outer = u_bore > 0.0;
+            return Some(if dy < top {
+                kind(CONCRETE, grey(6))
+            } else if (outer && u_bore <= bore_half - 5.6) || (!outer && u_bore >= -bore_half + 1.8) {
+                kind(CONCRETE, colour(4, 3))
             } else {
-                let dm = di.rem_euclid(60);
-                (18..42).contains(&dm)
-            };
-            if in_fixture {
-                if lw <= 2.2 && dy == BW_CROWN - 1 {
-                    return Some(kind(LAMP, 46));
-                }
-                if dy == BW_CROWN - 1 {
-                    return Some(kind(STEEL, grey(11)));
-                }
-            }
+                kind(CONCRETE, grey(if outer { 3 } else { 4 }))
+            });
         }
-        // Crisp transverse concrete ceiling beams every 6.0 m across the flat ceiling for clean depth & speed rhythm.
-        if (24.0..=BW_LEN - 24.0).contains(&d) && dy >= BW_CROWN - 2 && (d as i32).rem_euclid(60) < 4 {
-            return Some(kind(CONCRETE, grey(6)));
+        // One continuous linear luminaire along the crown of each bore (28 cm lens in a steel channel), so the bore
+        // reads at speed as one long bright pipe rather than a row of separate fittings.
+        if d_face > 14.0 && dy == BW_CROWN - 1 && lw <= BW_STRIP_HALF + 0.8 {
+            return Some(if lw <= BW_STRIP_CORE { kind(LAMP, 46) } else { kind(STEEL, grey(11)) });
         }
         return Some(0);
     }
 
-    // 1952 architectural concrete portal facades beneath 1490 Mason St and 1200 Broadway.
+    if in_east_portal {
+        // The pier's nose, the mouth's jambs and the headhouse's mass behind its face.
+        return if w.abs() <= BW_EH_HALF || dy <= 69 { Some(kind(CONCRETE, grey(4))) } else { None };
+    }
+
+    // 1952 architectural concrete West Portal facade beneath 1200 Broadway.
     if in_portal && d_face <= 8.0 {
         if dy >= p_h - 6 {
             return Some(kind(CONCRETE, grey(2)));
@@ -8897,9 +8970,7 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>
         if dy < 54 && arch_r2 >= 1.0 && arch_r2 <= 1.24 && d_face <= 4.0 {
             return Some(kind(CONCRETE, grey(2)));
         }
-        if in_west_portal && d_face <= 3.0 && w.abs() <= 78.0 && (64..=77).contains(&dy)
-            && !(26.0..=30.0).contains(&w.abs())
-        {
+        if d_face <= 3.0 && w.abs() <= 78.0 && (64..=77).contains(&dy) && !(26.0..=30.0).contains(&w.abs()) {
             return Some(if dy % 3 == 0 { kind(STEEL, grey(12)) } else { kind(CONCRETE, grey(3)) });
         }
         if size == 1 && d_face < 1.2 && dy % 8 == 0 {
@@ -8908,7 +8979,7 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>
         return Some(kind(CONCRETE, grey(4)));
     }
 
-    // Tunnel lining: classic warm cream ceramic tile lower walls, coved concrete haunches, flat ventilation ceiling.
+    // Tunnel lining: the shell around both vaults and the central pier.
     let in_central_pier = w.abs() <= bore_off - bore_half + 1.0;
     let in_vault_shell = in_central_pier
         || (d_face <= 14.0 && arch_r2 <= 1.35)
@@ -8946,43 +9017,84 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>
         }
     }
 
-    // Classic warm cream ceramic tile dado (dy = 4..36) on exposed bore walls (matte satin, no mirror sky-bleed).
-    let near_wall_face = lw <= bore_half + 3.0 || (in_central_pier && u_bore >= -bore_half - 2.5);
-    if dy <= 36 && near_wall_face {
-        if size == 1 && (d as i32).rem_euclid(60) == 0 && dy >= 5 {
-            return Some(kind(CONCRETE, grey(6)));
-        }
-        if dy == 35 || dy == 36 {
-            return Some(kind(CONCRETE, grey(7)));
-        }
-        if (u_bore > 0.0 && dy == 6) || (u_bore <= 0.0 && dy == 4) {
-            return Some(kind(CONCRETE, grey(9)));
-        }
-        if dy >= 4 {
-            return Some(kind(PLASTER, colour(3, 0)));
-        }
-        return Some(kind(CONCRETE, grey(5)));
+    // Glazed tile is a skin on the bore's face; the pier and the shell behind it are concrete.
+    if broadway_vault_r2(lw, bore_half, dy as f32) <= 1.12 {
+        return Some(broadway_lining_kind(dy));
     }
+    Some(kind(CONCRETE, grey(5)))
+}
 
-    // Smooth flat suspended concrete ventilation ceiling (dy >= 48), concrete upper frieze (dy = 37..43), and cornice haunch (dy = 44..47).
-    if dy >= BW_CROWN {
-        if lw <= 2.2 && (10.0..=BW_LEN - 10.0).contains(&d) {
-            let di = d as i32;
-            let threshold = d <= 360.0 || d >= BW_LEN - 360.0;
-            let in_fixture = if threshold { di.rem_euclid(36) < 24 } else { (18..42).contains(&di.rem_euclid(60)) };
-            if in_fixture && dy == BW_CROWN {
-                return Some(kind(STEEL, grey(11)));
+/// The glazed tile lining of a bore by height over its floor: a grime band at the kerbs, the buff dado to car height,
+/// and the pale tile of walls and vault above it (matte satin: no mirror sky-bleed; the bore shader adds gloss).
+#[inline]
+fn broadway_lining_kind(dy: i32) -> Kind {
+    if dy <= 3 {
+        kind(CONCRETE, grey(9))
+    } else if dy <= BW_DADO {
+        kind(PLASTER, colour(3, 0))
+    } else {
+        kind(PLASTER, grey(1))
+    }
+}
+
+/// Where a cell lies against a bore's horseshoe section: below 1 inside, 1 on the lining. `lw` is the distance from
+/// the bore's axis and `dy` the height over its floor, both in cells. Walls stand vertical to `BW_SPRING`, then the
+/// vault is a half-ellipse of half-width `bore_half` and rise `BW_CROWN - BW_SPRING`.
+#[inline]
+fn broadway_vault_r2(lw: f32, bore_half: f32, dy: f32) -> f32 {
+    let rx = lw / bore_half;
+    let ry = ((dy - BW_SPRING as f32) / (BW_CROWN - BW_SPRING) as f32).max(0.0);
+    rx * rx + ry * ry
+}
+
+/// The East Portal's headhouse (#704): the concrete block over the mouth, as the street sees it. A deep lintel over one
+/// rectangular mouth, a relief band, a cornice, a tall band of windows between 13 bays of proud vertical fins, a plain
+/// parapet, and a plain pylon either side. `None` for cells it does not own (the mouth, the bores and their shell, and
+/// anything beyond the block), which `broadway_tunnel_at` decides.
+fn broadway_east_headhouse(d: f32, w: f32, dy: i32) -> Option<Kind> {
+    let aw = w.abs();
+    if dy < 1 || dy > BW_EH_TOP || aw > BW_EH_HALF || !(-4.5..=BW_EH_DEPTH).contains(&d) {
+        return None;
+    }
+    if aw < BW_MOUTH_HALF && dy <= BW_MOUTH_TOP && d <= 14.0 {
+        return None;
+    }
+    if d > 14.0 && dy <= BW_CROWN + 3 && aw <= BW_MOUTH_HALF + 10.0 {
+        return None;
+    }
+    let concrete = |g: u8| Some(kind(CONCRETE, grey(g)));
+    // Pylons either side, their face 20 cm behind the lintel's.
+    if aw > BW_EH_INNER {
+        return if d >= -2.5 { concrete(4) } else { None };
+    }
+    let face = -4.5;
+    match dy {
+        // Jambs of the mouth, and the lintel over it (its soffit the mouth's ceiling, 1.4 m deep in shadow).
+        _ if dy <= BW_MOUTH_TOP => if d >= face { concrete(4) } else { None },
+        _ if dy <= BW_EH_LINTEL => if d >= face { concrete(5) } else { None },
+        // The relief band, set back 25 cm between the lintel and the cornice.
+        _ if dy <= BW_EH_FRIEZE => if d >= -2.0 { concrete(6) } else { None },
+        _ if dy < BW_EH_WIN0 => if d >= face { concrete(3) } else { None },
+        // Tall windows between proud fins across the mouth's width; the glass 15 cm behind the face.
+        _ if dy <= BW_EH_WIN1 && aw <= BW_MOUTH_HALF => {
+            let bay = (w + BW_MOUTH_HALF).rem_euclid(BW_EH_BAY);
+            let fin = bay < BW_EH_FIN || bay > BW_EH_BAY - BW_EH_FIN;
+            if fin {
+                if d >= face { concrete(3) } else { None }
+            } else if d < 1.5 {
+                Some(0)
+            } else if d < 3.0 {
+                Some(if (dy - BW_EH_TRANSOM).abs() <= 0 { kind(STEEL, grey(10)) } else { kind(GLASS, colour(16, 9)) })
+            } else if d < 6.0 {
+                Some(kind(CONCRETE, grey(12)))
+            } else {
+                concrete(5)
             }
         }
-        if lw < 12.0 && dy == BW_CROWN {
-            return Some(kind(CONCRETE, grey(5)));
-        }
-        return Some(kind(CONCRETE, grey(4)));
+        _ if dy <= BW_EH_WIN1 => if d >= face { concrete(4) } else { None },
+        // Plain parapet with a pale coping.
+        _ => if d >= -2.5 { concrete(if dy >= BW_EH_TOP - 2 { 2 } else { 4 }) } else { None },
     }
-    if dy >= 44 {
-        return Some(kind(CONCRETE, grey(5)));
-    }
-    Some(kind(CONCRETE, grey(3)))
 }
 
 /// The kind of the cell whose low corner is at height `y` in a column (cells of `size`: `y` is a multiple of it).
@@ -9747,7 +9859,7 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
                 112
             } else if d_hi >= BW_LEN - 14.0 {
                 BW_WEST_H
-            } else if d_lo <= 14.0 {
+            } else if d_lo <= BW_EH_DEPTH {
                 BW_EAST_H
             } else {
                 BW_CROWN + 4
@@ -9993,6 +10105,7 @@ pub fn make(s: &mut Scratch) {
                         if sector_tunnel {
                             tunnel_fine_rows(x, z, s.low[1], oc_gf, &mut road);
                             tunnel_rail_rows(x, z, s.low[1], &mut curbs);
+                            cut_rail_rows(x, z, s.low[1], oc_gf, &mut curbs);
                         }
                     }
                     if fine_cables && has_fixtures {
@@ -12600,6 +12713,162 @@ mod tests {
         assert!(lit_windows > 0 && unlit_windows > 0, "expected mix of lit ({lit_windows}) and unlit ({unlit_windows}) windows");
     }
 
+    /// The bore's tile under the race's fixed exposure (#704): the first QA pass of the horseshoe bore, its tile at
+    /// 0.8 albedo and glossy, came out a white void with the dado and pinstripe barely reading. The tile constants in
+    /// broadway-wgsl.ts must keep the vault mid-grey, the dado darker than it, and the crown strip dimmed.
+    #[test]
+    fn broadway_tunnel_tile_constants_hold_the_tile_dark_enough() {
+        let src = include_str!("../../page/broadway-wgsl.ts");
+        let num = |name: &str| -> Vec<f32> {
+            let line = src.lines().find(|l| l.trim_start().starts_with(&format!("const {name} ="))).unwrap_or_else(|| panic!("broadway-wgsl.ts has no `const {name}`"));
+            let inner = line.split('=').nth(1).unwrap().trim().trim_end_matches(';');
+            let inner = inner.trim_start_matches("vec3f(").trim_end_matches(')');
+            inner.split(',').map(|v| v.trim().parse::<f32>().unwrap_or_else(|_| panic!("{name}: {v}"))).collect()
+        };
+        let luma = |c: &[f32]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let vault = luma(&num("BW_TILE_VAULT"));
+        let dado = luma(&num("BW_TILE_DADO"));
+        let low = luma(&num("BW_TILE_DADO_LOW"));
+        let stripe = luma(&num("BW_TILE_STRIPE"));
+        assert!((0.35..=0.55).contains(&vault), "vault tile luminance {vault:.3} must sit in 0.35..0.55");
+        assert!(dado <= vault * 0.9, "the dado ({dado:.3}) must read darker than the vault ({vault:.3})");
+        assert!(low < dado && stripe < low, "grime band and pinstripe darker still ({low:.3}, {stripe:.3})");
+        assert!(num("BW_TILE_ROUGH")[0] >= 0.4, "glossy tile mirrors the strip into a white sheet: roughness at least 0.4");
+        let gain = num("BW_STRIP_GAIN")[0];
+        assert!((0.3..=0.7).contains(&gain), "the crown strip's gain {gain} must dim it (0.3..0.7)");
+    }
+
+    /// Cars grazing the bore's walkway at 10 degrees wrecked on its edge (#704, Ally QA at x 51452..51458): the edge
+    /// runs 9.6 degrees off the cell grid, so a vertical face there is a staircase with a 50 cm face pointing at the
+    /// traffic every 5.9 cells. Along the bore's axis (the cells' x, the way the traffic runs) no two neighbouring
+    /// columns at the kerbs may differ by more than one cell in height.
+    #[test]
+    fn broadway_tunnel_kerbs_have_no_step_faces_toward_traffic() {
+        let height = |x: i32, z: i32| -> i32 {
+            let (d, _) = broadway_local(x, z);
+            let floor_g = (broadway_floor_y(d) + 0.5).floor() as i32;
+            (1..=8).take_while(|&dy| broadway_tunnel_at(x, floor_g + dy, z, 1, None).is_some_and(|k| k != 0 && material(k) == CONCRETE)).count() as i32
+        };
+        let mut worst = 0;
+        let mut kerbs = 0;
+        for d in (600..5200).step_by(97) {
+            let (off, half) = broadway_bore_dims(d as f32);
+            // Across each bore's two kerbs: the pier's (u from -half) and the walkway's (u to +half), both bores.
+            for side in [-1.0f32, 1.0] {
+                for u10 in ((-half as i32 * 10)..=(-half as i32 * 10 + 70)).chain((half as i32 * 10 - 110)..=(half as i32 * 10 - 10)) {
+                    let w = side * (off + u10 as f32 / 10.0);
+                    let x = BW_PX_I + (BW_PX_F + d as f32 * BW_UX + w * BW_VX).floor() as i32;
+                    let z = BW_PZ_I + (BW_PZ_F + d as f32 * BW_UZ + w * BW_VZ).floor() as i32;
+                    let (h0, h1) = (height(x, z), height(x + 1, z));
+                    if h0 > 0 { kerbs += 1; }
+                    worst = worst.max((h0 - h1).abs());
+                }
+            }
+        }
+        assert!(kerbs > 1000, "found the kerbs ({kerbs} kerb columns)");
+        assert!(worst <= 1, "a {worst}-cell step faces the traffic along a kerb");
+    }
+
+    /// The Broadway Tunnel as street photos show it (#704): each bore a horseshoe tube with one unbroken light strip
+    /// along its crown, and the East Portal one rectangular mouth under a headhouse of vertical window fins.
+    #[test]
+    fn broadway_tunnel_section_matches_photos() {
+        // Heights are over the floor of the cell itself (its centre's `d`), as the generator measures them.
+        let at_world = |d: f32, w: f32, dy: i32| {
+            let x = BW_PX_I + (BW_PX_F + d * BW_UX + w * BW_VX).floor() as i32;
+            let z = BW_PZ_I + (BW_PZ_F + d * BW_UZ + w * BW_VZ).floor() as i32;
+            let floor_g = (broadway_floor_y(broadway_local(x, z).0) + 0.5).floor() as i32;
+            broadway_tunnel_at(x, floor_g + dy, z, 1, None)
+        };
+        // Cross-section: the open half-width (cells, from the bore's axis toward its outer wall) at each height.
+        for d in [631.0f32, 2737.0, 5219.0] {
+            let (off, half) = broadway_bore_dims(d);
+            let open_half = |dy: i32| (0..=50).take_while(|&i| at_world(d, off + i as f32, dy) == Some(0)).count() as f32;
+            let at_spring = open_half(BW_SPRING);
+            assert!(at_spring >= half - 8.0, "d={d}: walls stand to the springline ({at_spring} cells open at {BW_SPRING})");
+            let mut prev = at_spring;
+            for dy in BW_SPRING..BW_CROWN - 1 {
+                let o = open_half(dy);
+                assert!(o <= prev + 1.0, "d={d}: the vault must close upward ({prev} -> {o} at dy={dy})");
+                prev = o;
+            }
+            let high = open_half(BW_CROWN - 6);
+            assert!(high <= 0.7 * half, "d={d}: a flat ceiling is a box, not a vault ({high} of {half} cells open 60 cm under the crown)");
+            assert!(at_world(d, off, BW_CROWN + 1).is_some_and(|k| k != 0), "d={d}: solid over the crown");
+        }
+        // One continuous light strip along each bore's crown, with no gaps between fittings.
+        let mut gaps = 0;
+        for d in (15..=(BW_LEN as i32 - 15)).step_by(3) {
+            let (off, _) = broadway_bore_dims(d as f32);
+            for w in [-off, off] {
+                if at_world(d as f32, w, BW_CROWN - 1) != Some(kind(LAMP, 46)) {
+                    gaps += 1;
+                }
+            }
+        }
+        assert_eq!(gaps, 0, "the crown light strip must run unbroken through both bores");
+        // East Portal: one rectangular mouth, open across the pier line and out to both outer walls at 4.5 m.
+        for w in [-85.0f32, -40.0, 0.0, 40.0, 85.0] {
+            assert_eq!(at_world(-1.0, w, 45), Some(0), "East Portal mouth must be open at w={w}, 4.5 m up");
+        }
+        assert!(at_world(-1.0, 0.0, BW_MOUTH_TOP + 3).is_some_and(|k| material(k) == CONCRETE), "lintel over the mouth");
+        // The headhouse's window band: proud fins alternating with glazed bays across the mouth's width.
+        let row: Vec<bool> = (-880..=880).step_by(5).map(|w10| at_world(-3.0, w10 as f32 / 10.0, 130).is_some_and(|k| k != 0)).collect();
+        let edges = row.windows(2).filter(|p| p[0] != p[1]).count();
+        assert!(edges >= 24, "expected 13 bays of vertical fins on the headhouse, found {edges} fin edges");
+        let glass = (0..=880).step_by(5).filter(|&w10| at_world(2.0, w10 as f32 / 10.0, 130).is_some_and(|k| material(k) == GLASS)).count();
+        assert!(glass > 40, "glazing between the fins ({glass} samples)");
+        // The headhouse's front plane and the mouth's join to each vault are cut at 2.5 cm, not left as 10 cm steps.
+        for (d, w, what) in [(-4.5f32, 30.0f32, "front plane"), (14.5, 48.0 + 36.0, "mouth-to-vault edge")] {
+            let mut fine = Vec::new();
+            for dd in -3..=3 {
+                for ww in -3..=3 {
+                    let (dq, wq) = (d + dd as f32 * 0.5, w + ww as f32 * 0.5);
+                    let x = BW_PX_I + (BW_PX_F + dq * BW_UX + wq * BW_VX).floor() as i32;
+                    let z = BW_PZ_I + (BW_PZ_F + dq * BW_UZ + wq * BW_VZ).floor() as i32;
+                    for low_y in [384, 448, 512] {
+                        tunnel_fine_rows(x, z, low_y, 395.0, &mut fine);
+                    }
+                }
+            }
+            assert!(!fine.is_empty(), "2.5 cm runs along the East headhouse's {what}");
+        }
+        // West Portal cut: a red pipe railing along both raised walkways, top rail about 1 m over the walkway.
+        for side in [-1.0f32, 1.0] {
+            let mut rails = Vec::new();
+            for dd in 0..30 {
+                let d = BW_LEN + 100.0 + dd as f32;
+                let w = side * BW_CUT_RAIL_W;
+                let x = BW_PX_I + (BW_PX_F + d * BW_UX + w * BW_VX).floor() as i32;
+                let z = BW_PZ_I + (BW_PZ_F + d * BW_UZ + w * BW_VZ).floor() as i32;
+                cut_rail_rows(x, z, (545 / SIDE as i32) * SIDE as i32, 545.0, &mut rails);
+            }
+            assert!(rails.iter().any(|r| r.kind == BW_CUT_RAIL), "red pipe railing on the {side} walkway of the West cut");
+            let top = rails.iter().map(|r| r.y).max().unwrap_or(0) as f32 / 8.0;
+            assert!((top - (545.0 + 6.0 + 10.0)).abs() <= 1.0, "top rail about 1 m over the walkway (top at {top})");
+        }
+        // The cut's smooth vertical retaining walls run on past the tunnel's own approach, as far as the banks stand
+        // over the road (the photo look's I frame sees 25 to 60 m past the portal), with the railing along them.
+        for dw in [300.0f32, 600.0, 1000.0] {
+            let d = BW_LEN + dw;
+            let floor_g = (broadway_cut_road(dw) + 0.5).floor() as i32;
+            for side in [-1.0f32, 1.0] {
+                let cell = |w: f32, dy: i32| {
+                    let x = BW_PX_I + (BW_PX_F + d * BW_UX + side * w * BW_VX).floor() as i32;
+                    let z = BW_PZ_I + (BW_PZ_F + d * BW_UZ + side * w * BW_VZ).floor() as i32;
+                    broadway_tunnel_at(x, floor_g + dy, z, 1, Some(floor_g as f32))
+                };
+                let top = broadway_cut_wall_top(dw) as i32;
+                assert!(top >= 40, "dw={dw}: the banks stand 4 m or more over the road here (wall {top})");
+                for dy in (6..=top).step_by(4) {
+                    assert!(cell(88.0, dy).is_some_and(|k| material(k) == CONCRETE), "dw={dw} side={side}: vertical wall face at dy={dy}");
+                }
+                assert!(cell(82.0, 5).is_some_and(|k| material(k) == CONCRETE), "dw={dw} side={side}: raised walkway");
+                assert_eq!(cell(60.0, 20), None, "dw={dw}: the street owns the carriageway past the tunnel's approach");
+            }
+        }
+    }
+
     #[test]
     fn broadway_tunnel_is_continuous_drivable_and_architecturally_detailed() {
         let at_world = |d: f32, w: f32, dy: i32| {
@@ -12641,8 +12910,8 @@ mod tests {
         assert_eq!(material(dado), PLASTER);
         assert_eq!(dado & POLISHED, 0, "ceramic tile dado stays matte/satin without mirror sky-bleed");
         assert_eq!(at_world(mid_d + 25.0, mid_off + mid_half - 3.0, 5).map(material), Some(CONCRETE), "raised outer walkway");
-        assert_eq!(at_world(mid_d + 1.0, mid_off, BW_CROWN - 1).map(material), Some(CONCRETE), "6 m concrete ceiling beam");
-        assert_eq!(at_world(mid_d + 28.0, mid_off, BW_CROWN - 1), Some(kind(LAMP, 46)), "overhead linear luminaire");
+        assert_eq!(at_world(mid_d + 1.0, mid_off + 5.0, BW_CROWN - 1), Some(0), "no ceiling beams across the vault");
+        assert_eq!(at_world(mid_d + 28.0, mid_off, BW_CROWN - 1), Some(kind(LAMP, 46)), "crown light strip");
         assert_eq!(at_world(2700.0, mid_off - mid_half - 0.5, 26), Some(kind(LAMP, colour(8, 3))), "green EXIT sign at 90 m cross-passage");
         assert_eq!(at_world(2710.0, mid_off - mid_half - 0.5, 14).map(material), Some(STEEL), "single red fire cabinet beside cross-passage");
         assert_eq!(at_world(2690.0, mid_off - mid_half - 0.5, 14).map(material), Some(PLASTER), "opposite side of cross-passage stays cream tile");
@@ -12678,8 +12947,8 @@ mod tests {
         assert_eq!(at_world(BW_LEN + 80.0, 95.0, 40).map(material), Some(CONCRETE), "West portal 1952 concrete cut retaining wall");
         assert_eq!(at_world(2.0, 0.0, BW_EAST_H - 2).map(material), Some(CONCRETE));
         assert_eq!(at_world(-2.0, 0.0, BW_EAST_H - 2).map(material), Some(CONCRETE));
-        assert_eq!(at_world(-1.0, 0.0, 56).map(material), Some(STEEL), "centered green highway sign on East portal");
-        assert_eq!(at_world(-1.0, 54.0, 57).map(material), Some(CONCRETE), "East portal bronze relief frieze band");
+        assert_eq!(at_world(-1.0, 0.0, 56).map(material), Some(CONCRETE), "East portal lintel over the mouth (no sign)");
+        assert_eq!(at_world(-1.0, 54.0, 75).map(material), Some(CONCRETE), "East portal relief band");
         assert_eq!(at_world(4.0, 0.0, BW_EAST_H + 5), None, "upper floors of 1490 Mason St stay untouched");
         assert_eq!(at_world(BW_LEN - 2.0, 0.0, BW_WEST_H - 2).map(material), Some(CONCRETE));
         assert_eq!(at_world(BW_LEN + 1.0, 41.0, 20), Some(0), "West portal arch mouth clears any protruding building bay");
@@ -12721,6 +12990,23 @@ mod tests {
             s.start(sx, sy, sz, 0);
             make(&mut s);
             assert_eq!(s.refused, 0, "tunnel sector ({sx},{sy},{sz}) must not exceed FINE_BLOCKS or TREE_WORDS");
+        }
+        // Every sector the East headhouse's 2.5 cm front plane and mouth-to-vault edges reach.
+        let mut hh = std::collections::BTreeSet::new();
+        for w10 in (-1130..=1130).step_by(40) {
+            for d in [-4.5f32, 14.5] {
+                let w = w10 as f32 / 10.0;
+                let x = BW_PX_I + (BW_PX_F + d * BW_UX + w * BW_VX).floor() as i32;
+                let z = BW_PZ_I + (BW_PZ_F + d * BW_UZ + w * BW_VZ).floor() as i32;
+                for y in [401, 450, 500, 579] {
+                    hh.insert((x.div_euclid(SIDE as i32), (y as i32).div_euclid(SIDE as i32), z.div_euclid(SIDE as i32)));
+                }
+            }
+        }
+        for (sx, sy, sz) in hh {
+            s.start(sx, sy, sz, 0);
+            make(&mut s);
+            assert_eq!(s.refused, 0, "headhouse sector ({sx},{sy},{sz}) must not exceed FINE_BLOCKS or TREE_WORDS");
         }
         clear();
     }
