@@ -256,7 +256,7 @@ export function eggs(page: EggsPage) {
     // Its music is started inside the gesture, as a video is (`play`), and comes round again at its end. Its player is
     // the videos' own: Esc, “blue pill”, the phone again or Stop end it, and the music with it.
     const m = hasMedia ? element() : undefined
-    if (m) { m.muted = false; m.loop = true; void m.play().catch(() => {}) }
+    if (m) { syncEggMediaVolume(m); m.loop = true; void m.play().catch(() => {}) }
     const started = ++clock
     const current: NonNullable<typeof running> = { egg: 'matrix', picture: null, started: performance.now(), media: m }
     running = current

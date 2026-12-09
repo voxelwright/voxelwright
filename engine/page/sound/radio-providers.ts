@@ -1628,7 +1628,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
       host: hostEl,
       onReady: () => {
         playerReady = true
-        player?.setVolume(Math.round(desiredVolume * 100))
+        applyYtVolume(Math.round(desiredVolume * 100))
         resolveReady?.()
       },
       onStateChange: (state) => {
@@ -1666,7 +1666,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
       },
     })
     player = p
-    if (playerReady) p.setVolume(Math.round(desiredVolume * 100))
+    if (playerReady) applyYtVolume(Math.round(desiredVolume * 100), p)
     await Promise.race([readyPromise, new Promise<void>((r) => setTimeout(r, 8000))])
     return p
   }
@@ -1695,7 +1695,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
         artist: playlist.subtitle || 'YouTube Music',
         artwork: allowThumb ? (playlist.artwork ?? parsed.artwork) : undefined,
       }
-      p.setVolume(Math.round(desiredVolume * 100))
+      applyYtVolume(Math.round(desiredVolume * 100), p)
       const resumeSec = resumePos && Number.isFinite(resumePos.offsetSec) && resumePos.offsetSec > 0.5 ? resumePos.offsetSec : 0
       const resumeIdx = resumePos && typeof resumePos.trackIndex === 'number' && Number.isFinite(resumePos.trackIndex) && resumePos.trackIndex >= 0
         ? Math.floor(resumePos.trackIndex)
@@ -1744,7 +1744,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
   const resume = async (): Promise<void> => {
     if (!player) return
     try {
-      player.setVolume(Math.round(desiredVolume * 100))
+      applyYtVolume(Math.round(desiredVolume * 100), player)
       player.playVideo()
       playing = true
       emit()
@@ -1782,17 +1782,17 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
   }
 
   let pendingYtVolTimer: ReturnType<typeof setTimeout> | null = null
-  const applyYtVolume = (pct: number) => {
-    if (!player || !playerReady) return
+  const applyYtVolume = (pct: number, target = player) => {
+    if (!target || (!playerReady && target === player)) return
     lastSentVol = pct
     lastVolAt = now()
     try {
       if (pct <= 0) {
-        player.mute?.()
-        player.setVolume(0)
+        target.mute?.()
+        target.setVolume(0)
       } else {
-        player.unMute?.()
-        player.setVolume(pct)
+        target.unMute?.()
+        target.setVolume(pct)
       }
     } catch { /* ignore */ }
   }
