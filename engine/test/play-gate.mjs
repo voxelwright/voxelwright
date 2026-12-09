@@ -352,6 +352,7 @@ try {
     fpsP95: pct(0.95) > 0 ? Math.round(1000 / pct(0.95)) : 0,
     worstGapMs: r1(sorted.at(-1) ?? 0),
     stalls: got.gaps.filter((g) => g > 150).length,
+    stalls50: got.gaps.filter((g) => g > 50).length,
   }
   // The session is judged against the rate its mode aims at (`device.targetFps`, read before the run), whatever frame
   // the governor fitted the picture to; how even its frames were (`pace`) is judged whatever rate they came at.
@@ -359,7 +360,7 @@ try {
   const verdict = judgePlay({ summary, targetFps: device.targetFps ?? 60, samples: got.samples, stalls: got.stalls, pace })
   // The mesh car's load (#961, `?huskCar=<name>&huskHold=1`): every car of the model a mesh once loaded, and no frame of
   // the load longer than the run's own slow frames by more than a few ms.
-  const huskLoad = got.husk ? judgeHuskLoad({ gaps: got.gaps, gapAt: got.gapAt, calls: got.slowCalls, ...got.husk }) : null
+  const huskLoad = got.husk ? judgeHuskLoad({ gaps: got.gaps, gapAt: got.gapAt, calls: got.slowCalls, budgetMs: 1000 / (device.targetFps ?? 60), ...got.husk }) : null
   if (huskLoad) console.log(`\n${sayHuskLoad(huskLoad)}`)
   const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}, ${stand ? 'standing' : 'night chase'}`
   console.log(`\n${sayVerdict(verdict, label)}`)
