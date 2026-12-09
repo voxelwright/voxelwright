@@ -98,7 +98,8 @@
 <script>
 (() => {
   const html = document.documentElement
-  if (html.hasAttribute('data-public-release') && html.getAttribute('data-launch') !== 'ready') return
+  const launch = html.getAttribute('data-launch')
+  if (launch && launch !== 'ready') return
   /** Each picture's file (beside the page), size, sky (three colours, top to bottom, for the moment before it comes) and skyline (where the city meets the sky in each hundredth of its width, from the top). */
   const PICTURES = /*pictures*/null
   /** The podium's film, its poster and the stills of its moves, for each framing (sf/loading-podium.mjs). */

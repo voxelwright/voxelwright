@@ -79,7 +79,9 @@ try {
   await page.click('#realm .fold')
 
   const publicRelease = await page.locator('html').getAttribute('data-public-release') !== null
-  if (['voxels.world', 'voxelwright.world'].includes(new URL(page.url()).hostname)) check(publicRelease, 'the deployed realm uses the public shell')
+  const host = new URL(page.url()).hostname
+  const publicHost = ['voxels.world', 'www.voxels.world', 'voxelwright.world', 'www.voxelwright.world'].includes(host)
+  if (publicHost) check(publicRelease, 'the deployed realm uses the public shell')
   if (publicRelease) {
     const cut = await page.evaluate(() => ({
       servers: !!document.querySelector('#realm .lobbies, #realm .esc-servers'),
@@ -88,10 +90,17 @@ try {
       alpha: !!document.querySelector('#alpha-notice, script[src="/alpha.js"]'),
     }))
     check(!cut.servers && !cut.tuner && !cut.boards && !cut.alpha, 'public gameplay hides servers, tuning, test boards and the alpha notice')
+  }
+  if (publicRelease || host === 'dev.voxels.world') {
     for (const path of ['logo.png', 'icons/favicon.png', 'og.png', 'robots.txt', 'CREDITS.txt']) {
-      const asset = new URL(path, page.url())
-      const response = await fetch(asset)
-      check(response.ok && (!path.endsWith('.png') || response.headers.get('content-type')?.startsWith('image/png')), `${path} serves its public asset`)
+      const response = await fetch(new URL(path, page.url()))
+      check(response.ok && (!path.endsWith('.png') || response.headers.get('content-type')?.startsWith('image/png')), `${path} serves its realm asset`)
+    }
+  }
+  if (publicHost) {
+    for (const route of ['blog/', 'blog/tags/', 'blog/voxelmorphism/', 'blog/feed.xml', 'blog/sitemap.xml', 'blog/llms.txt', 'blog/index.md', 'blog/site.js']) {
+      const response = await fetch(new URL(route, page.url()))
+      check(response.ok, `${route} reaches the blog`)
     }
   }
   check(errors.length === 0, `no page errors${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`)

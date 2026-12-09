@@ -167,7 +167,7 @@ test('failed loader cancels the scheduled film and ignores late boot stages', ()
     insertBefore: () => reel, querySelector: () => el,
   }
   const film = { addEventListener() {}, setAttribute() {}, pause() {}, play() {} }
-  const document = { ...el, documentElement: { ...el, hasAttribute: () => false }, getElementById: () => el, createElement: () => film }
+  const document = { ...el, documentElement: { ...el, hasAttribute: () => false, getAttribute: () => null }, getElementById: () => el, createElement: () => film }
   const ctx = {
     document, navigator: {}, location: { search: '' }, performance, URLSearchParams,
     innerWidth: 1200, innerHeight: 630, matchMedia: () => ({ matches: false }),

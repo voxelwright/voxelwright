@@ -1,5 +1,5 @@
-// One-command local deploy for both Cloudflare Workers:
-//   npm --prefix deploy run ship [-- --world-only | --site-only] [--public] [--skip-build] [--skip-live] [--allow-dirty] [--dry-run]
+// One-command local deploy for Cloudflare Workers:
+//   npm --prefix deploy run ship [-- --dev | --world-only | --site-only] [--public] [--skip-build] [--skip-live] [--allow-dirty] [--dry-run]
 //
 // Automatically picks up ~/.village/engine/sf/eggs/media when present (pass --public for procedural eggs only),
 // verifies local `cf` auth up front, builds engine/site/assemble, deploys with the HEAD commit SHA message, and
@@ -15,14 +15,17 @@ const DEFAULT_EGG_MEDIA = join(homedir(), '.village', 'engine', 'sf', 'eggs', 'm
 
 export function parseShipArgs(argv) {
   const flags = new Set(argv)
-  const known = new Set(['--world-only', '--site-only', '--public', '--skip-build', '--skip-live', '--allow-dirty', '--dry-run', '--help', '-h'])
+  const known = new Set(['--dev', '--world-only', '--site-only', '--public', '--skip-build', '--skip-live', '--allow-dirty', '--dry-run', '--help', '-h'])
   const unknown = argv.filter((a) => !known.has(a))
   if (unknown.length) throw new Error(`unknown argument: ${unknown.join(', ')}`)
   if (flags.has('--world-only') && flags.has('--site-only')) throw new Error('pass at most one of --world-only and --site-only')
+  if (flags.has('--dev') && flags.has('--site-only')) throw new Error('pass at most one of --dev and --site-only')
+  const dev = flags.has('--dev')
   return {
     help: flags.has('--help') || flags.has('-h'),
+    dev,
     world: !flags.has('--site-only'),
-    site: !flags.has('--world-only'),
+    site: !flags.has('--world-only') && !dev,
     publicOnly: flags.has('--public'),
     skipBuild: flags.has('--skip-build'),
     skipLive: flags.has('--skip-live'),
@@ -43,10 +46,20 @@ export function buildPlan(opts, sha) {
     steps.push({ label: 'build core wasm', cmd: 'npm', args: ['--prefix', 'engine', 'run', 'core', '--', '--release'], cwd: repo })
     steps.push({ label: 'build SF realm', cmd: process.execPath, args: ['engine/sf/build.mjs'], cwd: repo })
     steps.push({ label: 'build personal site & blog', cmd: 'npm', args: ['--prefix', 'site', 'run', 'build'], cwd: repo })
-    steps.push({ label: 'assemble deploy folders', cmd: process.execPath, args: ['deploy/assemble.mjs'], cwd: repo })
+    steps.push({
+      label: 'assemble deploy folders',
+      cmd: process.execPath,
+      args: opts.dev ? ['deploy/assemble.mjs', '--dev'] : ['deploy/assemble.mjs'],
+      cwd: repo,
+    })
   }
   if (opts.world) {
-    steps.push({ label: 'deploy voxels.world', cmd: 'npx', args: ['cf', 'deploy', '--mode', 'world', '--message', sha], cwd: here })
+    steps.push({
+      label: opts.dev ? 'deploy dev.voxels.world' : 'deploy voxels.world',
+      cmd: 'npx',
+      args: ['cf', 'deploy', '--mode', opts.dev ? 'world-dev' : 'world', '--message', sha],
+      cwd: here,
+    })
   }
   if (opts.site) {
     steps.push({ label: 'deploy zahynailo.dev', cmd: 'npx', args: ['cf', 'deploy', '--message', sha], cwd: here })
@@ -56,19 +69,20 @@ export function buildPlan(opts, sha) {
 
 async function verifyLive(opts) {
   if (opts.world) {
+    const worldOrigin = opts.dev ? 'https://dev.voxels.world' : 'https://voxels.world'
     const pinned = JSON.parse(readFileSync(join(repo, 'engine/sf/pilot/current.json'), 'utf8'))
-    const ptrRes = await fetch('https://voxels.world/current.json', { cache: 'no-store' })
-    if (!ptrRes.ok) throw new Error(`https://voxels.world/current.json returned HTTP ${ptrRes.status}`)
+    const ptrRes = await fetch(`${worldOrigin}/current.json`, { cache: 'no-store' })
+    if (!ptrRes.ok) throw new Error(`${worldOrigin}/current.json returned HTTP ${ptrRes.status}`)
     const livePtr = await ptrRes.json()
     if (livePtr.release !== pinned.release) {
       throw new Error(`live release ${livePtr.release} differs from pinned ${pinned.release}`)
     }
-    const mapRes = await fetch('https://voxels.world/bay/map.bin', { method: 'HEAD', headers: { 'Accept-Encoding': 'br' } })
-    if (!mapRes.ok) throw new Error(`https://voxels.world/bay/map.bin returned HTTP ${mapRes.status}`)
-    const weatherRes = await fetch('https://voxels.world/weather')
-    if (!weatherRes.ok) throw new Error(`https://voxels.world/weather returned HTTP ${weatherRes.status}`)
-    console.log(`live ok: voxels.world pinned to ${livePtr.release.slice(0, 12)}, /bay/map.bin 200, /weather 200`)
-    execFileSync(process.execPath, ['test/sf-live.mjs', '--url', 'https://voxels.world/'], { cwd: join(repo, 'engine'), stdio: 'inherit' })
+    const mapRes = await fetch(`${worldOrigin}/bay/map.bin`, { method: 'HEAD', headers: { 'Accept-Encoding': 'br' } })
+    if (!mapRes.ok) throw new Error(`${worldOrigin}/bay/map.bin returned HTTP ${mapRes.status}`)
+    const weatherRes = await fetch(`${worldOrigin}/weather`)
+    if (!weatherRes.ok) throw new Error(`${worldOrigin}/weather returned HTTP ${weatherRes.status}`)
+    console.log(`live ok: ${worldOrigin} pinned to ${livePtr.release.slice(0, 12)}, /bay/map.bin 200, /weather 200`)
+    execFileSync(process.execPath, ['test/sf-live.mjs', '--url', `${worldOrigin}/`], { cwd: join(repo, 'engine'), stdio: 'inherit' })
   }
   if (opts.site) {
     for (const url of ['https://zahynailo.dev/', 'https://zahynailo.dev/blog/']) {
@@ -82,7 +96,7 @@ async function verifyLive(opts) {
 async function main() {
   const opts = parseShipArgs(process.argv.slice(2))
   if (opts.help) {
-    console.log('usage: npm --prefix deploy run ship [-- --world-only | --site-only] [--public] [--skip-build] [--skip-live] [--allow-dirty] [--dry-run]')
+    console.log('usage: npm --prefix deploy run ship [-- --dev | --world-only | --site-only] [--public] [--skip-build] [--skip-live] [--allow-dirty] [--dry-run]')
     return
   }
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
@@ -91,7 +105,8 @@ async function main() {
     throw new Error('working tree has uncommitted changes (commit first, or pass --allow-dirty)')
   }
   const eggMedia = resolveEggMedia(opts)
-  console.log(`ship ${sha.slice(0, 8)}: targets=${[opts.world && 'voxels.world', opts.site && 'zahynailo.dev'].filter(Boolean).join(', ')}, egg media=${eggMedia ? 'included' : 'procedural-only'}`)
+  const worldLabel = opts.dev ? 'dev.voxels.world' : 'voxels.world'
+  console.log(`ship ${sha.slice(0, 8)}: targets=${[opts.world && worldLabel, opts.site && 'zahynailo.dev'].filter(Boolean).join(', ')}, egg media=${eggMedia ? 'included' : 'procedural-only'}`)
   const steps = buildPlan(opts, sha)
   if (opts.dryRun) {
     for (const s of steps) console.log(`  [dry-run] (${s.cwd === here ? 'deploy' : 'repo'}) ${s.cmd} ${s.args.join(' ')}`)

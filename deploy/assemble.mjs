@@ -11,7 +11,7 @@
 //     page never asks for them (sf/build.mjs reads them from ~/.village to draw the road's marks).
 // The Brotli copies are kept only where worker.mjs sends them (releases/, bay/); the platform compresses the rest.
 //
-//   node deploy/assemble.mjs [--realm engine/dist-sf] [--site site/dist]
+//   node deploy/assemble.mjs [--realm engine/dist-sf] [--site site/dist] [--dev] [--world-only]
 import { createHash } from 'node:crypto'
 import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
@@ -22,6 +22,8 @@ import { securityHeaders } from './worker.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url)), repo = dirname(here)
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return resolve(repo, at > 0 ? process.argv[at + 1] : fallback) }
+const flag = (name) => process.argv.includes(`--${name}`)
+const dev = flag('dev'), worldOnly = flag('world-only')
 const realm = arg('realm', 'engine/dist-sf'), site = arg('site', 'site/dist')
 const fail = (why) => { console.error(`assemble: ${why}`); process.exit(1) }
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
@@ -47,7 +49,7 @@ for (const file of files(realm)) {
   if (path.startsWith('sf/')) path = path.slice(3)
   if (path.endsWith('.br') && !SENT_BY_WORKER(path)) continue
   if (BROTLI_ONLY_BINARY(path) && existsSync(`${file}.br`)) continue
-  if (UNUSED(path) || path.startsWith('races/')) continue
+  if (UNUSED(path) || (!dev && path.startsWith('races/'))) continue
   if (path.startsWith('landing/')) continue // zahynailo.dev's (below)
   placeWorld(file, path)
 }
@@ -82,9 +84,9 @@ ${LANDING_HEADERS}`
 } else console.log(`assemble: no landing in ${relative(repo, realm)}: zahynailo.dev's / is the plain front page (node engine/sf/build.mjs)`)
 
 const personal = 'https://zahynailo.dev'
-const worldOrigin = 'https://voxels.world'
+const worldOrigin = dev ? 'https://dev.voxels.world' : 'https://voxels.world'
 const FAVICON = '<link rel="icon" href="/icons/favicon.png" sizes="32x32" type="image/png">'
-const TITLE = 'voxels.world — San Francisco'
+const TITLE = dev ? 'Voxelwright (Dev) — San Francisco' : 'voxels.world — San Francisco'
 const DESCRIPTION = 'Walk or drive through a full-scale San Francisco made of 10 cm voxels. Play in your browser at voxels.world.'
 const CARD_ALT = 'The voxels.world wordmark and voxel globe above the words San Francisco, over the city skyline.'
 const attr = (text) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
@@ -92,11 +94,12 @@ function worldPage(html) {
   // The built realm embeds its board destinations as JSON. Leave third-party and realm asset URLs alone.
   // It opens on the map, as if PLAY had been pressed (#708, main.ts): the first view is zahynailo.dev's landing now.
   const page = html.replace(/(["'])\/blog\//g, `$1${personal}/blog/`)
-    .replace(/<html\b/, '<html data-public-release data-opens="map"')
+    .replace(/<html\b/, `<html ${dev ? '' : 'data-public-release '}data-opens="map"`)
     .replace(/<title>[^<]*<\/title>/, `<title>${attr(TITLE)}</title>`)
-    .replace('<link rel="icon" href="data:,">', FAVICON)
+    .replace('<link rel="icon" href="data:,">', '')
   const themeMeta = /<meta\s+name="theme-color"/i.test(page) ? '' : '<meta name="theme-color" content="#10141a">\n'
-  return withPublicLaunch(page.replace('</head>', `${themeMeta}<link rel="manifest" href="/manifest.webmanifest">
+  const robotsMeta = dev ? '<meta name="robots" content="noindex, nofollow">\n' : ''
+  return withPublicLaunch(page.replace('</head>', `${FAVICON}\n${themeMeta}${robotsMeta}<link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -173,7 +176,7 @@ function assemble(folder, entries, headers, world) {
 
   if (world) {
     page('404.html', NOT_FOUND)
-    writeFileSync(join(out, 'robots.txt'), 'User-agent: *\nAllow: /\n')
+    writeFileSync(join(out, 'robots.txt'), dev ? 'User-agent: *\nDisallow: /\n' : 'User-agent: *\nAllow: /\n')
     // Build the PWA service worker with a deterministic shell version and precache list from the assembled output.
     const isCoreShell = (p) => (
       p === 'manifest.webmanifest' ||
@@ -211,6 +214,7 @@ function assemble(folder, entries, headers, world) {
       '# release itself and the binary files are sent by worker.mjs, which sets their headers.',
       '/*',
       ...security,
+      ...(dev ? ['  X-Robots-Tag: noindex, nofollow'] : []),
       '/current.json',
       '  Cache-Control: no-cache',
       '# The service worker is revalidated on every visit so shell updates take effect promptly.',
@@ -254,5 +258,5 @@ function assemble(folder, entries, headers, world) {
   if (biggest > 25 * 1048576) fail('a file over 25 MiB: over the Workers limit for one static asset')
 }
 
-assemble('dist', siteFiles, siteHeaders, false)
-assemble('dist-world', worldFiles, '', true)
+if (!worldOnly) assemble('dist', siteFiles, siteHeaders, false)
+assemble(dev ? 'dist-world-dev' : 'dist-world', worldFiles, '', true)
