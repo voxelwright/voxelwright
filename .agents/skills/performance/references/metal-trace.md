@@ -94,3 +94,18 @@ or parameter-buffer event appeared: the driver table (`metal-driver-event-interv
 - **Why a pass waits.** `overlay-tbdr`'s vertex stage starts only after the previous pass's fragment work ends, while
   `far`'s vertex work runs beside the shade pass. The trace shows the wait, not its cause (a resource its vertex
   stage reads that an earlier pass writes, or a barrier Dawn inserts); that is an inference to test, not a finding.
+  Tested on 2026-12-08: the wait went with the crumbs. Their sparks are an indirect draw whose count crumbs-compute
+  writes from this frame's depth, and an unlabelled compute pass (by inference Dawn's check of the indirect draw's
+  numbers) ran between crumbs-compute and the pass. With the crumbs and what follows them in a pass of their own
+  (`main/overlay-pass.ts`, `engine.off` `crumbsInline` to undo it), toggled every 500 ms in one trace: the pass's
+  vertex stage started 1.76 ms earlier, beside `far`'s fragments; its fragments ended 1.0 ms earlier; the frame went
+  26.71 → 25.99 ms (odd/even halves within 0.16). Rule: a pass whose vertex work is heavy holds no indirect draw.
+
+## Probes that priced the pieces' vertex work (2026-12-08)
+
+- Drawing half of each piece's solid faces (a throwaway probe, paired): frame 24.79 → 23.60 ms, the pass's vertex
+  interval 3.61 → 2.83. So all their solid faces cost about 2.4 ms of frame: about 0.4 ms per 100,000.
+- Leaving out face groups that wholly face away from the eye (exact: the hardware's own back-face test, by group
+  cone and box; branch `feature/957-face-cones`): only 9 to 15 in 100 solid faces went in the chase, no frame change
+  past the spread. The 55 coarse cars (cell 1) are drawn square and their stairs lean every way in a group; the
+  ridden car's 197,944-face cabin lost 14 in 100. Not kept.

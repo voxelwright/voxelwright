@@ -27,6 +27,7 @@ import type { SourceDisplayInput, SourceDisplayPass } from '../oracle-glb.ts'
 import { PACE_GPU_PIECES_HERO, paceRan } from '../pace-probe.ts'
 import type { People } from '../people.ts'
 import type { Piece, Pieces } from '../pieces.ts'
+import { createOverlayPass } from './overlay-pass.ts'
 import type { Passes } from '../plugins.ts'
 import type { PodiumReflection } from '../podium-refl.ts'
 import type { Puffs } from '../puffs.ts'
@@ -622,24 +623,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     colorAttachments: clearPanesColorAttach,
   }
 
-  const tbdrColorAttach1: [GPURenderPassColorAttachment] = [
-    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
-  ]
-  const tbdrColorAttach2: [GPURenderPassColorAttachment, GPURenderPassColorAttachment] = [
-    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
-    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
-  ]
-  const tbdrDepthAttach: GPURenderPassDepthStencilAttachment = {
-    view: null as unknown as GPUTextureView,
-    depthLoadOp: 'load',
-    depthClearValue: 1,
-    depthStoreOp: 'store',
-  }
-  const tbdrPassDesc: GPURenderPassDescriptor = {
-    label: 'overlay-tbdr',
-    colorAttachments: tbdrColorAttach1,
-    depthStencilAttachment: tbdrDepthAttach,
-  }
+  const overlayPass = createOverlayPass()
 
   const voxelGlassColorAttach1: [GPURenderPassColorAttachment] = [
     { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
@@ -1342,7 +1326,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0)
       overlayPasses.mask = overlayMask
       overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0)
-      overlayPasses.passes = (overlayMask ? 1 : 0) + 2 * (mainHero?.glassSkins.length ?? 0) + (mainHero && drawPieces ? 1 : 0) + ((mainHero || drawSource) && taaActive ? 1 : 0)
+      overlayPasses.passes = (overlayMask ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + 2 * (mainHero?.glassSkins.length ?? 0) + (mainHero && drawPieces ? 1 : 0) + ((mainHero || drawSource) && taaActive ? 1 : 0)
       if (overlayMask) {
         if (indoors) {
           // Clear street-level world glass panes so exterior buildings never tint interior walls or NPCs via behindPane().
@@ -1350,21 +1334,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           encoder.beginRenderPass(clearPanesPassDesc).end()
         }
         paceRan(PACE_GPU_PIECES_HERO)
-        if (taaActive) {
-          tbdrColorAttach2[0].view = to.color
-          tbdrColorAttach2[1].view = march.velocityView
-          tbdrPassDesc.colorAttachments = tbdrColorAttach2
-        } else {
-          tbdrColorAttach1[0].view = to.color
-          tbdrPassDesc.colorAttachments = tbdrColorAttach1
-        }
-        tbdrDepthAttach.view = to.depth
         // Indoors, the exterior street backdrop was rendered at ground level into to.color; clear depth so the room
         // geometry at y = 420 m always renders cleanly over it and reveals the street only through storefront glass.
-        tbdrDepthAttach.depthLoadOp = indoors ? 'clear' : 'load'
-        const pass = encoder.beginRenderPass(tbdrPassDesc)
-        pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
-        pass.setScissorRect(0, 0, to.size[0], to.size[1])
+        const pass = overlayPass.begin(encoder, to.color, taaActive ? march.velocityView : null, to.depth, indoors, to.size)
         if (drawPodiumRefl && podiumRefl) podiumRefl.recordComposite(pass)
         if (drawShade && shade) shade.record(pass)
         if (drawTracks && roadTracks) roadTracks.record(pass)
@@ -1378,14 +1350,16 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawInteriorSigns && interiorSys) interiorSys.recordSigns(pass)
         if (drawPeople && folk) folk.record(pass)
         if (drawWires && catenaryWires) catenaryWires.record(pass)
-        if (drawCrumbs && debris) debris.record(pass)
-        if (drawTubes) march.tubeLights.record(pass)
-        if (drawBeacons) racing?.recordBeacons(pass)
+        // The crumbs and all after them in a pass of their own, in the same order (main/overlay-pass.ts, #957).
+        const tail = drawCrumbs && debris ? overlayPass.tail(encoder, pass, to.size, off.has('crumbsInline')) : pass
+        if (drawCrumbs && debris) debris.record(tail)
+        if (drawTubes) march.tubeLights.record(tail)
+        if (drawBeacons) racing?.recordBeacons(tail)
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
-        if (!mainHero && drawPieces && falling) falling.recordGlass(pass)
-        if (drawSource && sourceDisplay) sourceDisplay.recordGlass?.(pass)
-        if (drawHusk && husk) husk.recordGlass(pass)
-        pass.end()
+        if (!mainHero && drawPieces && falling) falling.recordGlass(tail)
+        if (drawSource && sourceDisplay) sourceDisplay.recordGlass?.(tail)
+        if (drawHusk && husk) husk.recordGlass(tail)
+        tail.end()
         if (mainHero) {
           if (!off.has('carplay')) drawCarplay(encoder, to, v, seconds, taaActive, overlayTemporal)
           if (!off.has('heroGlass')) recordHeroGlass(encoder, to, mainHero, false)

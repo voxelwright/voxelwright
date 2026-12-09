@@ -133,7 +133,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.match(loop, /const husk = huskStreet\(\)\n\s+if \(husk && streetLife\) husk\.collect/, 'nothing is collected (or hidden) without the pass')
   assert.match(overlays, /if \(husk && !indoors && !podiumActive && !off\.has\('husk'\)\) \{/, 'nothing is prepared without the pass')
   assert.match(overlays, /if \(drawHusk && husk\) husk\.record\(pass\)/)
-  assert.match(overlays, /if \(drawHusk && husk\) husk\.recordGlass\(pass\)/)
+  assert.match(overlays, /if \(drawHusk && husk\) husk\.recordGlass\(tail\)/)
   assert.match(overlays, /if \(drawHusk && husk && taaActive\) \{/)
   assert.match(pass, /function prepare\(input: HuskStreetInput\): boolean \{\n\s+active = null\n\s+if \(!loaded \|\| !shown\.length\) return false/, 'prepare draws nothing without a pack or a car')
   assert.match(pass, /record\(pass\) \{\n\s+if \(!active\) return/, 'record draws nothing without a prepared frame')
