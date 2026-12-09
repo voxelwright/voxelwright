@@ -38,7 +38,8 @@ import { mark, FAR_UPLOAD } from './pace-probe.ts'
 import { streamFar } from './stream-probe.ts'
 import { uploadFaces } from './far-upload.ts'
 import { LOCKERS, SLOTS } from './lockers.ts'
-import { PACKS_ENABLED, isPackCached, readPackedBytes } from './pack.ts'
+import { PACKS_ENABLED } from './pack.ts'
+import { farFetcher } from './far-fetch.ts'
 import { releaseBuffer } from './wasm.ts'
 
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -1157,48 +1158,9 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   const failedGround = new Set<string>()
   let covered = ''
 
-  // Offload header JSON parsing and 20-byte grouped face de-interleaving to a worker (#83) so tile loads never hitch frames.
-  type Unpacked = { head: Head; faces: Uint8Array<ArrayBuffer> }
-  let unpacker: Worker | null = null
-  let unpackSeq = 0
-  const unpacking = new Map<number, { resolve: (u: Unpacked) => void; reject: (e: Error) => void }>()
-  const unpackLocal = (buf: ArrayBuffer): Unpacked => {
-    const bytes = new Uint8Array(buf)
-    const length = new DataView(buf).getUint32(4, true)
-    const head = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + length))) as Head
-    let faces = bytes.subarray(8 + length)
-    const n = faces.length / 20
-    if (head.grouped) {
-      const flat = new Uint8Array(faces.length)
-      for (let j = 0; j < 20; j++) { const from = j * n; for (let i = 0; i < n; i++) flat[i * 20 + j] = faces[from + i] }
-      faces = flat
-    }
-    return { head, faces }
-  }
-  const unpack = (buf: ArrayBuffer): Promise<Unpacked> => {
-    if (typeof Worker === 'undefined') return Promise.resolve(unpackLocal(buf))
-    if (!unpacker) {
-      unpacker = new Worker(new URL('./far-unpack.ts', import.meta.url), { type: 'module' })
-      unpacker.onmessage = (e: MessageEvent<{ id: number; head?: Head; buf?: ArrayBuffer; offset?: number; length?: number; error?: string }>) => {
-        const job = unpacking.get(e.data.id)
-        if (!job) return
-        unpacking.delete(e.data.id)
-        if (e.data.error || !e.data.head || !e.data.buf) job.reject(new Error(e.data.error ?? 'far unpack failed'))
-        else job.resolve({ head: e.data.head, faces: new Uint8Array(e.data.buf, e.data.offset ?? 0, e.data.length) })
-      }
-      unpacker.onerror = () => {
-        for (const job of unpacking.values()) job.reject(new Error('far unpack worker failed'))
-        unpacking.clear()
-        unpacker?.terminate()
-        unpacker = null
-      }
-    }
-    const id = ++unpackSeq
-    return new Promise<Unpacked>((resolve, reject) => {
-      unpacking.set(id, { resolve, reject })
-      unpacker!.postMessage({ id, buf }, [buf])
-    })
-  }
+  // Far tiles are fetched, their packs cached and their faces unpacked in a worker (#83, #974): no far response body
+  // is received on the page's thread. The planner below still says what to ask for and when.
+  const fetcher = farFetcher<Head>(() => HELD)
 
   // Release packs (#82): landing cut in one pack and band 0 in 2 km square packs (sf/build.mjs), or an explicit
   // `?farpacks=<index.json>` override. Falls back cleanly to fetching individual .far objects if a pack is absent.
@@ -1225,11 +1187,6 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       }
     }
     return packUrl ? { packUrl, relPath } : null
-  }
-  const packed = (t: Tile, band: number, rec: Rec): Promise<Uint8Array<ArrayBuffer> | null> | null => {
-    const info = packUrlOf(t, band, rec)
-    if (!info) return null
-    return readPackedBytes(info.packUrl, info.relPath).then((bytes) => (bytes && (rec.bytes === undefined || bytes.byteLength === rec.bytes) ? bytes : null))
   }
 
   // Pace GPU vertex/uniform uploads for unpacked .far tiles across frames by per-frame work budget so teleport/reset
@@ -1277,15 +1234,9 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     t.held[band] = 'coming'
     stats.coming++
     try {
-      const inPack = await packed(t, band, rec)
-      const answer = inPack ? null : await fetch(new URL(rec.path, releaseBaseUrl))
-      if (answer && !answer.ok) throw new Error(`${answer.status}`)
-      // `readPackedBytes` already returns a fresh copy; transfer its buffer directly without a second duplicate copy (#544).
-      const raw = inPack
-        ? (inPack.byteOffset === 0 && inPack.byteLength === inPack.buffer.byteLength ? inPack.buffer : inPack.slice().buffer)
-        : await answer!.arrayBuffer()
-      const wireBytes = raw.byteLength
-      const { head, faces } = await unpack(raw)
+      // The tile from its pack when it holds one of the listed size, else from its own address (far-fetch.ts).
+      const inPack = packUrlOf(t, band, rec)
+      const { head, faces, wire: wireBytes } = await fetcher.read({ url: new URL(rec.path, releaseBaseUrl).href, pack: inPack?.packUrl ?? null, member: inPack?.relPath ?? null, size: rec.bytes ?? -1 })
       try {
         // A slice a call (far-upload.ts, #958): the tile is held once its last slice is in, never before.
         await uploadFaces(device, `far ${t.key}/${band}`, faces, withUploadSlot, (buffer) => {
@@ -1628,7 +1579,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         if (canFetch) {
           const pInfo = k === 0 || k === C ? packUrlOf(t, k, t.recs[k]!) : null
           const packUrl = pInfo?.packUrl ?? null
-          want.push({ t, band: k === C ? -1 : k, d: dPre, seen, bytes: t.recs[k]?.bytes ?? 0, packUrl, packHot: packUrl && isPackCached(packUrl) ? 1 : 0 })
+          want.push({ t, band: k === C ? -1 : k, d: dPre, seen, bytes: t.recs[k]?.bytes ?? 0, packUrl, packHot: packUrl && fetcher.hot(packUrl) ? 1 : 0 })
         }
         if (k === C && first && (h === 'coming' || !t.fails[k])) short = true
       }
