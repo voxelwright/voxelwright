@@ -4,9 +4,8 @@
 //   node test/sf-boards-gate.mjs [--no-build] [--dist dist-sf [--built | --code <engine folder>]] [--landing <the landing's folder>]
 //
 // A page on the game's own address (no `?boards=`), in the first view and in the arrival that voxelwright.world opens on:
-//   - draws no board and no plane (`engine.boards` stays null) and lays none of their cells (`world.done()` is empty), so
-//     `boards()` (page/boards.ts) is never called: no shaders, letters, screens or banner plane are made. The module itself is still
-//     fetched, because the first view's eggs import `canvasDragGuard` from it (eggs-first.ts): said, not held, until that moves;
+//   - draws no rooftop board (`engine.boards.records` is empty) and lays none of their cells (`world.done()` is empty),
+//     while the banner plane still flies, because Easter eggs ride on it (owner, 2026-12-09);
 //   - still lets a visitor in: a key ends the first view, and the arrival's map comes up.
 // The same page with `?boards=1` draws them: records, a FREE ROAM sign whose box is on the picture, a plane, their cells in
 // the world, and the board code asked for. With `--landing <folder>` (a landing bundle, sf/landing.mjs, served as a site would):
@@ -58,9 +57,9 @@ const read = async (host, path, { quiet = 6000, options = { viewport: { width: 1
 console.log('the game: a page with nothing asked in the first view')
 {
   const g = await read(site, '/sf/index.html?arrival=0&first=1')
-  check(!g.boards && g.records === 0 && g.planes === 0, `no boards and no plane are drawn (boards ${g.boards}, ${g.records} records, ${g.planes} planes)`)
-  check(g.edits === 0, `none of their cells is in the world (${g.edits} edits)`)
-  console.log(`  said: ${g.asked.length} board modules are fetched anyway (the eggs' import of boards.ts)`)
+  check(g.records === 0, `no rooftop board is drawn (${g.records} records)`)
+  check(g.planes > 0, `the banner plane still flies, for the eggs that ride on it (${g.planes} planes)`)
+  check(g.edits === 0, `no board's cells are in the world (${g.edits} edits)`)
   check(!g.requested.some((p) => /boards-edit/.test(p)), 'and the editor\'s is not')
   check(g.engaged === false, 'the first view is up, to be ended by a key')
   await g.page.keyboard.press('KeyW')
@@ -73,7 +72,7 @@ console.log('the game: the arrival (what voxelwright.world opens on unless ?arri
 {
   const g = await read(site, '/sf/index.html')
   // (Its own edits are not boards': the arrival lays its car and the like.)
-  check(!g.boards && g.planes === 0, `the arrival draws no boards (boards ${g.boards}, ${g.planes} planes)`)
+  check(g.records === 0 && g.planes > 0, `the arrival draws no rooftop boards and keeps the plane (${g.records} records, ${g.planes} planes)`)
   check(g.entry && g.explore, 'the way in is still made: the arrival\'s entry and its explore flow are there without a board')
   check(!g.requested.some((p) => /boards-edit/.test(p)), 'no editor is asked for')
   await g.context.close()

@@ -30,10 +30,12 @@ check('`?boards=0` hides them on the landing, whichever way it is known', () => 
 
 console.log('the loader asks it, and nothing else')
 const read = (rel) => readFileSync(join(here, rel), 'utf8')
-check('street-kept.ts decides `boardsWanted` by `boardsHere` and not by `?boards=0` alone (this fails on the page before #1043)', () => {
+check('street-kept.ts loads the planes by `planesHere` and hands the rooftop boards only where `boardsHere` says (this fails on the page before #1043)', () => {
   const src = read('page/main/street-kept.ts')
-  assert.match(src, /import \{ boardsHere \} from '\.\.\/boards-gate\.ts'/)
-  assert.match(src, /const boardsWanted = Boolean\(LOCAL\?\.signs && !far && boardsHere\(query\)\)/)
+  assert.match(src, /import \{ boardsHere, planesHere \} from '\.\.\/boards-gate\.ts'/)
+  assert.match(src, /const boardsWanted = Boolean\(LOCAL\?\.signs && !far && planesHere\(query\)\)/)
+  assert.match(src, /const roofBoards = boardsHere\(query\)/)
+  assert.match(src, /file: roofBoards \? LOCAL!\.signs! : \{ \.\.\.LOCAL!\.signs!, boards: \[\] \}/)
   assert.doesNotMatch(src, /query\.get\('boards'\) !== '0'/)
 })
 check('the gate reads the landing flag spelled in full, so the bundles can fold it (sf/bundle.mjs: false in the game, true in the landing)', () => {
