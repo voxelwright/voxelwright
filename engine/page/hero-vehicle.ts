@@ -492,13 +492,23 @@ export function heroFaceCovered(piece: Piece, x: number, y: number, z: number, a
   return !exteriorAir || exteriorAir[neighbor] !== 0 || y >= (cabinSill ?? 0)
 }
 
-export function updateHeroOccupancy(piece: Piece, kinds: Uint16Array, size: V3, knownDirty?: HeroCrop['dirty']) {
+/**
+ * The piece's hero occupancy is now `kinds`. `from` is the array `knownDirty` was measured from: on a first revision
+ * cut from the intact kinds (`hero.original.kinds`, uncropped), the box goes with it as `base`, so a renderer that
+ * filled those kinds ahead (`HeroRenderer.warmLive`) sends only the box (#958).
+ */
+export function updateHeroOccupancy(piece: Piece, kinds: Uint16Array, size: V3, knownDirty?: HeroCrop['dirty'], from?: ArrayLike<number>) {
   const hero = piece.hero
   if (!hero || (!hero.live && kinds === hero.original.kinds)) return
   const origin = piece.texOffset ?? [0, 0, 0]
   const prev = hero.live
   if (prev?.kinds === kinds && prev.origin === origin) return
   let dirty: HeroCrop['dirty']
+  if (!prev && knownDirty && from === hero.original.kinds && origin.every(n => n === 0)
+      && size.every((n, i) => n === hero.original.size[i])) {
+    hero.live = { kinds, size, origin, revision: 1, dirty: knownDirty, base: from }
+    return
+  }
   const before = prev?.kinds
   if (before && prev.size.every((n, i) => n === size[i]) && prev.origin.every((n, i) => n === origin[i])) {
     if (knownDirty) {

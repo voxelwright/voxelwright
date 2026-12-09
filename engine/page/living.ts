@@ -1367,6 +1367,8 @@ export function living(o: {
     // Burned wreck hulks use explicit HMS1 partMask (stripping GLASS_FIXED + detached panels along authored
     // curve-sliced seams), so skip coarse occupancy cropping on initial hulk creation.
     if (!hulk) updateHeroOccupancy(piece, piece.skin, piece.born.size)
+    // An intact car's live occupancy is filled a slab a frame from now on, so a blow sends only its own box (#958).
+    if (!hulk && !piece.hero.live) renderer.warmLive(skin, orig.hero.original.kinds)
     if (piece.charred) {
       skin.heat.seedBlast(orig.front)
       // Sub-mesh skins keep their own heat fields: scorch the cockpit and engine bay with the shell.
@@ -1916,10 +1918,11 @@ export function living(o: {
             if (heroActive) {
               // Hero mesh owns the glass surface via occupancy clipping (`heroFaceCovered` already hides MAT_GLASS
               // and glass-adjacent voxel faces on `w.piece`), so update occupancy + glass list without remeshing voxels.
+              const before = w.kinds
               w.kinds = res.kinds
               w.surface = res.surface
               w.glass = filterGlassCoords(w.glass, res.kinds, w.size)
-              updateHeroOccupancy(w.piece, res.kinds, w.size, res.dirty)
+              updateHeroOccupancy(w.piece, res.kinds, w.size, res.dirty, before)
             } else {
               remeshWorn(w, res.kinds, w.size, res.surface)
             }
