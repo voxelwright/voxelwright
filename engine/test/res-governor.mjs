@@ -380,10 +380,17 @@ const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i
   assert.equal(shareOf(a.gaps, 120, 1800, (g) => g > B60 + 1), 0, 'whole cost: late frames after two seconds')
   assert.ok(changesIn(a.scales, 300, 1800) <= 2, `whole cost: ${changesIn(a.scales, 300, 1800)} changes after settling`)
   assert.ok(a.scales[1799] >= 0.55 && a.sheds[1799] === 0, `whole cost: settles near the scale that fits (0.635), not at the floor (got ${a.scales[1799]}, ${a.sheds[1799]} steps shed)`)
+  // One dear frame in fifty (40 ms more, in passes that are not the march's: the Ally's one frame in a hundred read 40
+  // to 48 ms) moves nothing: a lone dear reading is held back until the next agrees.
+  const spiky = (i, s, shed) => ({ ms: 5.3 + 22 * s * s - 0.4 * shed + (i % 50 === 7 ? 40 : 0), scaled: 16.7 * s * s })
+  const calm = play({ frames: 1800, gpu: spiky, seen: () => 0.6, start: 1 })
+  assert.ok(changesIn(calm.scales, 300, 1800) <= 2, `whole cost: ${changesIn(calm.scales, 300, 1800)} changes for a lone dear frame every 50`)
+  const chased = play({ frames: 1800, gpu: spiky, seen: () => 0.6, start: 1, config: { outlierRatio: Infinity } })
+  assert.ok(changesIn(chased.scales, 300, 1800) > 10, `whole cost control: every reading believed, the dear frames should move the scale (${changesIn(chased.scales, 300, 1800)} changes)`)
   // Control: told that the frame clock's 60% is the whole frame, it believes 13 ms and leaves a 27 ms frame alone.
   const fooled = play({ frames: 1800, gpu: ally, seen: () => 0.6, start: 1, whole: (cost, sees) => cost.ms * sees })
   assert.ok(shareOf(fooled.costs, 120, 1800, (c) => c > B60) > 0.9, 'whole cost control: a clock that reads 60% should leave the frame over budget')
-  console.log(`res-governor whole cost: a 27 ms frame read as 16 fits in ${fits} frames and settles at ${a.scales[1799]} (the clock's 60% believed: stays at ${fooled.scales[1799]}, ${fooled.costs[1799].toFixed(1)} ms)`)
+  console.log(`res-governor whole cost: a 27 ms frame read as 16 fits in ${fits} frames and settles at ${a.scales[1799]} (the clock's 60% believed: stays at ${fooled.scales[1799]}, ${fooled.costs[1799].toFixed(1)} ms); a lone dear frame in fifty: ${changesIn(calm.scales, 300, 1800)} changes (believed: ${changesIn(chased.scales, 300, 1800)})`)
 }
 
 // ── 12. A tile-based GPU that cannot fit at the floor: the picture is given back, at the rate the floor gives. ──────

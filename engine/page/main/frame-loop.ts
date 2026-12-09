@@ -1268,7 +1268,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         settlerSample.floor = g.floor
         settlerSample.shed = g.shed
         settlerSample.clocked = g.clocked
-        settlerSample.totalGpuMs = gpuMs + fixedGpuMs()
+        // (The frame's whole cost where the governor has it, #941; else the frame clock's march and fixed passes.)
+        settlerSample.totalGpuMs = g.whole ? g.fixedMs + g.costPerScale2 * g.scale * g.scale : gpuMs + fixedGpuMs()
         settlerSample.budgetMs = settlerBudget
         settlerSample.lateShare = g.lateShare
         settlerSample.workCpuMs = workCpuMs

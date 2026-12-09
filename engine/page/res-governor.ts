@@ -298,7 +298,9 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       k = kS; fixed = pFixed; overRun = 0; outliers = 0; panic = true
       return
     }
-    if (kS > k * c.outlierRatio && ++outliers < c.outlierConfirm) return
+    // (With a whole cost the march's share is its last reading by the pixels, so a dear frame shows in the rest: the whole reading is what is compared.)
+    const dear = whole ? pFixed + kS * pScale * pScale > costAt(pScale) * c.outlierRatio : kS > k * c.outlierRatio
+    if (dear && ++outliers < c.outlierConfirm) return
     outliers = 0
     k += (kS - k) * c.history
     fixed += (pFixed - fixed) * c.history
