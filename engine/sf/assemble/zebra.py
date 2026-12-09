@@ -131,10 +131,11 @@ def scene_of(parts, wheels, lo, hi, MM, front):
     for tp, ti in tyre: scene.add_triangles(o3d.core.Tensor(tp.astype(np.float32)), o3d.core.Tensor(ti.astype(np.uint32)))
     return scene, tyre
 
-def shade(parts, scene, tyre, eye, D):
+def shade(parts, scene, tyre, eye, D, bilinear_colour=False):
     """Cast one view's rays and shade every hit as the game does: the interpolated vertex normal, turned by the normal map in the
     vertex tangent frame. Returns per-pixel N (shading normal, facing the eye), C (base colour), G (glass part), P (hit point),
-    valid, D (ray directions) and T (a tyre)."""
+    valid, D (ray directions) and T (a tyre). bilinear_colour: filter the colour texture as the game does (zebra's own paint test
+    reads the nearest texel)."""
     H, W = D.shape[:2]
     rr = np.concatenate([np.broadcast_to(eye, D.shape), D], -1).reshape(-1, 6).astype(np.float32)
     hit = scene.cast_rays(o3d.core.Tensor(rr)); th = hit['t_hit'].numpy(); gidh = hit['geometry_ids'].numpy(); prim = hit['primitive_ids'].numpy()
@@ -149,7 +150,7 @@ def shade(parts, scene, tyre, eye, D):
         n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
         if 'uv' in p:
             uv = p['uv'][tri[:, 0]] * b0 + p['uv'][tri[:, 1]] * b1 + p['uv'][tri[:, 2]] * b2
-            C[sel] = sample(p['col'], uv, False) * p['colf'][:3] if p['col'] is not None else p['colf'][:3]
+            C[sel] = sample(p['col'], uv, bilinear_colour) * p['colf'][:3] if p['col'] is not None else p['colf'][:3]
             if p.get('nmap') is not None:
                 t = p['tan'][tri[:, 0]] * b0 + p['tan'][tri[:, 1]] * b1 + p['tan'][tri[:, 2]] * b2
                 if os.environ.get('ZEBRA_TANGENT') == 'face': t = p['ftan'][prim[sel]].copy()  # diagnostic: per-face frame

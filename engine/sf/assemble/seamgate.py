@@ -30,6 +30,7 @@ LIMIT_WOBBLE_DEG = float(os.environ.get('SEAM_LIMIT_WOBBLE_DEG', '1.5'))
 LIMIT_STRAY_MM = float(os.environ.get('SEAM_LIMIT_STRAY_MM', '1.0'))
 MIN_COVERAGE = 0.8   # share of the reference's gap and crease pixels that must get a reading on the tested mesh
 LUMA = np.array([0.2126, 0.7152, 0.0722])
+SWING_MM, MIN_SWING_SHARE = 3.0, 0.5   # a seam kind must keep half the reference's normal turn across it, or it was melted
 
 def cameras(lo, hi, front):
     mid = (lo + hi) / 2; L = (hi - lo)[0]; fs = 1 if front == 'x>0' else -1
@@ -51,7 +52,7 @@ def render(path, views, mmpx, wheels=None, wells=None, control=False, use_nmap=T
     for v in views:
         tgt, d, dist, aspect = cams[v]
         W = int(round(2 * t * dist * MM / mmpx)); H = int(round(W / aspect))
-        out[v] = zebra.shade(parts, scene, tyre, *zebra.rays(tgt, d, dist, (W, H)))
+        out[v] = zebra.shade(parts, scene, tyre, *zebra.rays(tgt, d, dist, (W, H)), bilinear_colour=True)
         out[v]['mmpx'] = mmpx
     return out, (lo, hi, front)
 
@@ -89,6 +90,12 @@ def seams(v, paint):
     kind = np.where(~(pa & pb), 2, np.where(lmin < np.minimum(la, lb) - GAP_DARK, 0, 1))   # 0 gap, 1 crease, 2 border
     return dict(ys=ys, xs=xs, tx=tx[ys, xs], ty=ty[ys, xs], ax=ax[ys, xs], ay=ay[ys, xs], kind=kind, seam=seam)
 
+def swing(v, sm):
+    """Normal turn across each seam pixel (deg): the shading normals SWING_MM to either side, across the seam."""
+    mm = v['mmpx']; N = v['N']; h = SWING_MM / mm; ys, xs, ax, ay = sm['ys'], sm['xs'], sm['ax'], sm['ay']
+    P = [np.stack([nd.map_coordinates(N[..., c], [ys + g * h * ay, xs + g * h * ax], order=1, mode='nearest') for c in range(3)], -1) for g in (1, -1)]
+    return np.degrees(np.arccos(np.clip((unit(P[0]) * unit(P[1])).sum(-1), -1, 1)))
+
 def measure(v, sm):
     """Wobble (deg) and colour stray (mm) at the seam pixels sm, on the tested render v."""
     mm = v['mmpx']; N = v['N']; lum = v['C'] @ LUMA; body = (v['valid'] & ~v['T']).astype(float)
@@ -122,11 +129,15 @@ def summarise(rows):
                      'stray_mm_p90': round(float(np.percentile(s, 90)), 2) if s.size else None}
     return out
 
-def verdict(car, cover, ref_has_gaps):
+def verdict(car, cover, ref_has_gaps, kept=None):
     """car: summarise()'s rows; cover: share of the reference's pixels of each kind (gap, crease) the tested mesh gave a reading
     for, over the kinds the reference has. Returns (length-weighted gap+crease wobble, fails). A seam kind the tested mesh lost
-    (an opening, a melted panel) fails on its own, so it cannot read as smooth or hide behind another kind's readings."""
+    (an opening, a melted panel) fails on its own, so it cannot read as smooth or hide behind another kind's readings.
+    kept: the tested mesh's mean normal turn across each kind's seams over the reference's; a kind smoothed away (a crease
+    flattened into a plain panel reads no wobble) fails under MIN_SWING_SHARE."""
     fails = [f'measured {c:.2f} of the reference {k} pixels < {MIN_COVERAGE}' for k, c in cover.items() if c < MIN_COVERAGE]
+    fails += [f'{k} seams keep {c:.2f} of the reference normal turn across them < {MIN_SWING_SHARE} (smoothed away)'
+              for k, c in (kept or {}).items() if c < MIN_SWING_SHARE]
     gc = [car[k] for k in ('gap', 'crease') if car[k]['wobble_deg_mean'] is not None]
     wl = sum(c['wobble_deg_mean'] * c['length_m'] for c in gc) / max(sum(c['length_m'] for c in gc), 1e-9)
     if wl > LIMIT_WOBBLE_DEG: fails.append(f'gap+crease wobble {wl:.2f} deg > {LIMIT_WOBBLE_DEG}')
@@ -144,13 +155,16 @@ def run(path, tag, out, ref=None, views=('side', 'front34', 'rear34'), mmpx=1.25
     rpaint, _ = paint_mask(rper)
     res = {'tag': tag, 'glb': path, 'ref': ref, 'control': control, 'normal_map': use_nmap, 'mm_per_px': mmpx,
            'limit_wobble_deg': LIMIT_WOBBLE_DEG, 'limit_stray_mm': LIMIT_STRAY_MM, 'views': {}}
-    rows = []; ref_px = [0, 0, 0]; got_px = [0, 0, 0]
+    rows = []; ref_px = [0, 0, 0]; got_px = [0, 0, 0]; ref_sw = [0.0, 0.0, 0.0]; got_sw = [0.0, 0.0, 0.0]
     for vn in views:
         v, rv = per[vn], rper[vn]
         if v['N'].shape != rv['N'].shape: raise ValueError(f'seamgate: {vn} renders differ in size {v["N"].shape} vs {rv["N"].shape}')
         sm = seams(rv, rpaint[vn]); wob, stray = measure(v, sm)
         row = dict(wob=wob, stray=stray, kind=sm['kind'], mmpx=mmpx); rows.append(row)
-        for k in range(3): ref_px[k] += int((sm['kind'] == k).sum()); got_px[k] += int(((sm['kind'] == k) & np.isfinite(wob)).sum())
+        rs, ts_ = swing(rv, sm), swing(v, sm)
+        for k in range(3):
+            m = sm['kind'] == k; ref_px[k] += int(m.sum()); got_px[k] += int((m & np.isfinite(wob)).sum())
+            ref_sw[k] += float(rs[m].sum()); got_sw[k] += float(ts_[m].sum())
         res['views'][vn] = summarise([row])
         img = np.zeros(v['N'].shape[:2] + (3,), np.float32)
         sh = np.clip((v['N'] * np.array([0.3, 0.8, 0.5])).sum(-1), 0, 1) * 0.35 + 0.1; img[v['valid']] = sh[v['valid'], None]
@@ -158,8 +172,9 @@ def run(path, tag, out, ref=None, views=('side', 'front34', 'rear34'), mmpx=1.25
         Image.fromarray((img * 255).astype(np.uint8)).save(f'{out}/seam-{tag}-{vn}.png')
     car = summarise(rows); res['car'] = car
     cover = {KINDS[k]: round(got_px[k] / ref_px[k], 3) for k in range(2) if ref_px[k]}
-    wl, fails = verdict(car, cover, ref_px[0] > 0)
-    res['gap_crease_wobble_deg'] = round(wl, 2); res['coverage'] = cover
+    kept = {KINDS[k]: round(got_sw[k] / ref_sw[k], 3) for k in range(2) if ref_sw[k] > 0}
+    wl, fails = verdict(car, cover, ref_px[0] > 0, kept)
+    res['gap_crease_wobble_deg'] = round(wl, 2); res['coverage'] = cover; res['swing_kept'] = kept
     res['verdict'] = 'FAIL' if fails else 'PASS'; res['fails'] = fails; res['seconds'] = round(time.time() - t0, 1)
     json.dump(res, open(f'{out}/seam-{tag}.json', 'w'), indent=1)
     print(tag, res['verdict'], res['gap_crease_wobble_deg'], json.dumps(car), res['seconds'], 's', flush=True)

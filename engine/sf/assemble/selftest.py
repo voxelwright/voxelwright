@@ -432,10 +432,12 @@ def seam_verdict(bad):
     whole = {'gap': row(0.8, 0.5, 9.0), 'crease': row(0.7, 0.3, 1.0), 'border': row(3.0, 1.0, 50.0)}
     no_crease = dict(whole, crease=row(None, None, 0.0))
     cases = (('smooth whole car', whole, {'gap': 1.0, 'crease': 1.0}, True),
+             ('creases flattened into plain panel (smooth, fully read)', whole, {'gap': 1.0, 'crease': 1.0}, False),
              ('crease readings lost', no_crease, {'gap': 1.0, 'crease': 0.0}, False),
              ('gap readings lost', dict(whole, gap=row(None, None, 0.0)), {'gap': 0.0, 'crease': 1.0}, False))
     for name, car, cover, want in cases:
-        _, fails = seamgate.verdict(car, cover, True)
+        kept = {'gap': 0.9, 'crease': 0.1 if 'flattened' in name else 0.95}
+        _, fails = seamgate.verdict(car, cover, True, kept)
         if (not fails) != want: bad.append(f'seamgate verdict, {name}: {"PASS" if not fails else "FAIL"} {fails}, want {"PASS" if want else "FAIL"}')
         else: print(f'  ok   seamgate verdict, {name}: {"PASS" if not fails else "FAIL " + "; ".join(fails)}')
 
@@ -468,7 +470,7 @@ def main():
     dark_paint_fair(bad)
     seam_verdict(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
-    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names, and the seam gate fails a car that lost its creases or gaps')
+    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away')
 if __name__ == '__main__':
     import shutil
     try: main()
