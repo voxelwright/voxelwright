@@ -74,6 +74,7 @@ let checks = [
   ['hero-heat', 'node', ['test/hero-heat.mjs'], false, here, { noCore: true }],
   ['far-upload', 'node', ['test/far-upload.mjs'], false, here, { noCore: true }],
   ['far-fetch', 'node', ['test/far-fetch.mjs'], false, here, { noCore: true }],
+  ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
   ['far-draws', 'node', ['test/far-draws.mjs'], false, here, { noCore: true }],
   ['hud-style-reads', 'node', ['test/hud-style-reads.mjs'], false, here, { noCore: true }],
   ['minimap-glyphs', 'node', ['test/minimap-glyphs.mjs'], false, here, { noCore: true }],

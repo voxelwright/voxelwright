@@ -12,6 +12,7 @@
 import { offscreen, shader, type Gpu, type Offscreen, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import type { Content } from './signs.ts'
+import { paintGround, signPainter, type SignPainter } from './sign-paint.ts'
 
 const SEGMENTS = 16
 const CODE = /* wgsl */ `
@@ -307,7 +308,7 @@ struct U { rect: vec4f, crop: vec4f }
 }
 `
 
-export async function screens(device: GPUDevice, format: GPUTextureFormat): Promise<Screens> {
+export async function screens(device: GPUDevice, format: GPUTextureFormat, painter: SignPainter = signPainter()): Promise<Screens> {
   const [module, mipModule, underModule] = await Promise.all([shader(device, 'screens', CODE), shader(device, 'screens-mip', MIP_CODE), shader(device, 'screens-under', UNDER_CODE)])
   const bgl = device.createBindGroupLayout({
     entries: [
@@ -402,9 +403,19 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
         paperOnGpu = onGpu
       }
       lay(false)
+      // Whether nothing has been sent yet: words that are coming are shown on its ground, not on nothing.
+      let blank = true
       const sent = () => {
         device.queue.copyExternalImageToTexture({ source: paper }, { texture, mipLevel: 0 }, pixels)
         held.mipsDirty = mipSteps.length > 0
+        blank = false
+      }
+      /** A picture painted by the sign worker, sent as it is and let go. */
+      const sentPicture = (bitmap: ImageBitmap) => {
+        device.queue.copyExternalImageToTexture({ source: bitmap }, { texture, mipLevel: 0 }, pixels)
+        bitmap.close()
+        held.mipsDirty = mipSteps.length > 0
+        blank = false
       }
       const level0 = texture.createView({ baseMipLevel: 0, mipLevelCount: 1 })
       /** Lays `u` under the paint just sent, where the paint is clear. */
@@ -431,28 +442,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
         const scale = Math.max(pixels[0] / w, pixels[1] / h)
         pen.drawImage(source, (pixels[0] - w * scale) / 2, (pixels[1] - h * scale) / 2, w * scale, h * scale)
       }
-      const ground = () => {
-        pen.fillStyle = style.ground
-        if (style.ground2) { const wash = pen.createLinearGradient(0, 0, pixels[0], pixels[1]); wash.addColorStop(0, style.ground); wash.addColorStop(1, style.ground2); pen.fillStyle = wash }
-        pen.fillRect(0, 0, pixels[0], pixels[1])
-      }
-      const words = (text: string) => {
-        ground()
-        const stretch = held.aspect > 0 ? held.aspect / (pixels[0] / pixels[1]) : 1
-        const vWide = pixels[0] * stretch
-        const lines = text.split('\n').slice(0, 4), room = [vWide * 0.92, pixels[1] * 0.84]
-        // The biggest letters that fit, every line the same.
-        let size = room[1] / lines.length
-        pen.font = `800 ${size}px "Helvetica Neue", Arial, sans-serif`
-        const widest = Math.max(1, ...lines.map((l) => pen.measureText(l).width))
-        size *= Math.min(1, room[0] / widest)
-        pen.save()
-        if (stretch !== 1) pen.scale(1 / stretch, 1)
-        pen.font = `800 ${size}px "Helvetica Neue", Arial, sans-serif`
-        pen.fillStyle = style.ink; pen.textAlign = 'center'; pen.textBaseline = 'middle'
-        lines.forEach((l, i) => pen.fillText(l, vWide / 2, pixels[1] / 2 + (i - (lines.length - 1) / 2) * size * 1.05))
-        pen.restore()
-      }
+      const ground = () => paintGround(pen, pixels[0], pixels[1], style)
       let video: HTMLVideoElement | null = null, frame = -1, asked = 0, showing = { kind: 'nothing', ready: false }
       const held: Held = {
         at: [0, 0, 0], hu: [1, 0, 0], hv: [0, 1, 0], mask: 0xffffffff, hidden: false, unlit: false, crisp: false, wave: 0, push: 0, aspect: 0, bend: [0, 0, 0], twist: 0, uniforms, bind, tiles, both, leds: leds ? pixels : [0, 0], style,
@@ -464,7 +454,20 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
           // (A video's frames are the GPU's: its paper is kept there for as long as it plays.)
           lay('video' in (content ?? {}))
           if (!content) { showing = { kind: 'nothing', ready: true }; ground(); sent(); return }
-          if ('text' in content) { showing = { kind: 'text', ready: true }; words(content.text); sent(); return }
+          if ('text' in content) {
+            // Words are painted by the sign worker (sign-paint.ts, #958: laying them out here held the page's thread
+            // 40 ms on an AMD APU); until they come it shows what it showed, or its ground. Words asked for again
+            // before these came are the ones shown.
+            showing = { kind: 'text', ready: false }
+            if (blank) { ground(); sent() }
+            const words = { text: content.text, style: { ground: style.ground, ground2: style.ground2, ink: style.ink }, aspect: held.aspect }
+            painter.paint({ w: pixels[0], h: pixels[1], words }).then((bitmap) => {
+              if (mine !== asked) { bitmap.close(); return }
+              sentPicture(bitmap)
+              showing = { kind: 'text', ready: true }
+            }, () => { /* said on the console by the painter; what it showed, or its ground, stays */ })
+            return
+          }
           if ('video' in content) { showing = { kind: 'video', ready: false }; video = content.video; frame = -1; return }
           // An image: its ground until it has come; one that does not come is said on the console, and the ground stays.
           showing = { kind: 'image', ready: false }
@@ -484,7 +487,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
           frame = video.currentTime
           try { cover(video, video.videoWidth, video.videoHeight); sent(); showing = { kind: 'video', ready: true } } catch { /* a frame that may not be read (another origin's): the last one stays */ }
         },
-        destroy() { if (!live.delete(held)) return; texture.destroy(); uniforms.destroy() },
+        destroy() { if (!live.delete(held)) return; asked++; texture.destroy(); uniforms.destroy() },
       }
       live.add(held)
       return held

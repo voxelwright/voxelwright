@@ -1,12 +1,13 @@
 // Single-draw-call instanced storefront & civic plaza signage renderer (#93).
 // Draws up to 64 active nearby shop fascia signboards, double-sided projecting blade signs,
-// and neighborhood plaza archway plaques in ONE GPU instanced pass using a 2048x2048 OffscreenCanvas
+// and neighborhood plaza archway plaques in ONE GPU instanced pass using a 2048x2048
 // texture atlas (4 cols x 16 rows of crisp 512x128 sign slots).
 // Tested against both the raymarched world depth24plus buffer and farModel.depth, realistically
 // shaded by sun & sky in daylight, and warmly self-illuminated at dusk/night.
 import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { BUDGET } from './bay.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
+import { signPainter, SLOT_H, SLOT_W, type SignPainter } from './sign-paint.ts'
 
 export interface SignStyle {
   bg: string
@@ -70,8 +71,6 @@ export interface StorefrontSigns {
 
 const COLS = 4
 const ROWS = 16
-const SLOT_W = 512
-const SLOT_H = 128
 const ATLAS_W = COLS * SLOT_W
 const ATLAS_H = ROWS * SLOT_H
 const MAX_SIGNS = COLS * ROWS // 64 slots
@@ -206,263 +205,10 @@ struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 }
 `
 
-function fontFamily(kind: SignStyle['font']): string {
-  switch (kind) {
-    case 'serif':
-      return 'Georgia, "Times New Roman", serif'
-    case 'retro':
-      return '"Trebuchet MS", "Arial Black", "Helvetica Neue", sans-serif'
-    case 'bold':
-      return '"Helvetica Neue", Arial, sans-serif'
-    default:
-      return 'system-ui, -apple-system, "Helvetica Neue", sans-serif'
-  }
-}
-
-function drawBadge(pen: OffscreenCanvasRenderingContext2D, category: string, x: number, y: number, r: number, color: string) {
-  pen.save()
-  pen.translate(x, y)
-  pen.fillStyle = color
-  pen.strokeStyle = color
-  pen.lineWidth = Math.max(2, r * 0.14)
-  pen.lineCap = 'round'
-  pen.lineJoin = 'round'
-  switch (category) {
-    case 'pizza': {
-      pen.beginPath()
-      pen.moveTo(0, -r * 0.85)
-      pen.lineTo(r * 0.78, r * 0.72)
-      pen.quadraticCurveTo(0, r * 0.96, -r * 0.78, r * 0.72)
-      pen.closePath()
-      pen.stroke()
-      pen.beginPath()
-      pen.arc(0, r * 0.1, r * 0.16, 0, Math.PI * 2)
-      pen.arc(-r * 0.25, r * 0.45, r * 0.13, 0, Math.PI * 2)
-      pen.arc(r * 0.25, r * 0.42, r * 0.13, 0, Math.PI * 2)
-      pen.fill()
-      break
-    }
-    case 'burger': {
-      pen.beginPath()
-      pen.arc(0, -r * 0.12, r * 0.72, Math.PI, 0)
-      pen.fill()
-      pen.fillRect(-r * 0.76, r * 0.04, r * 1.52, r * 0.24)
-      pen.fillRect(-r * 0.70, r * 0.42, r * 1.40, r * 0.28)
-      break
-    }
-    case 'coffee': {
-      pen.strokeRect(-r * 0.56, -r * 0.2, r * 0.95, r * 0.85)
-      pen.beginPath()
-      pen.arc(r * 0.40, r * 0.2, r * 0.26, -Math.PI * 0.5, Math.PI * 0.5)
-      pen.stroke()
-      pen.beginPath()
-      pen.moveTo(-r * 0.22, -r * 0.42)
-      pen.lineTo(-r * 0.22, -r * 0.78)
-      pen.moveTo(r * 0.12, -r * 0.42)
-      pen.lineTo(r * 0.12, -r * 0.78)
-      pen.stroke()
-      break
-    }
-    case 'ice_cream': {
-      pen.beginPath()
-      pen.arc(0, -r * 0.26, r * 0.48, 0, Math.PI * 2)
-      pen.fill()
-      pen.beginPath()
-      pen.moveTo(-r * 0.42, -r * 0.04)
-      pen.lineTo(r * 0.42, -r * 0.04)
-      pen.lineTo(0, r * 0.88)
-      pen.closePath()
-      pen.stroke()
-      break
-    }
-    case 'books': {
-      pen.beginPath()
-      pen.moveTo(0, -r * 0.45)
-      pen.quadraticCurveTo(-r * 0.45, -r * 0.72, -r * 0.8, -r * 0.45)
-      pen.lineTo(-r * 0.8, r * 0.55)
-      pen.quadraticCurveTo(-r * 0.45, r * 0.28, 0, r * 0.55)
-      pen.quadraticCurveTo(r * 0.45, r * 0.28, r * 0.8, r * 0.55)
-      pen.lineTo(r * 0.8, -r * 0.45)
-      pen.quadraticCurveTo(r * 0.45, -r * 0.72, 0, -r * 0.45)
-      pen.stroke()
-      pen.beginPath()
-      pen.moveTo(0, -r * 0.45)
-      pen.lineTo(0, r * 0.55)
-      pen.stroke()
-      break
-    }
-    case 'florist': {
-      for (let a = 0; a < 5; a++) {
-        const ang = (a * Math.PI * 2) / 5
-        pen.beginPath()
-        pen.arc(Math.cos(ang) * r * 0.36, Math.sin(ang) * r * 0.36 - r * 0.1, r * 0.28, 0, Math.PI * 2)
-        pen.fill()
-      }
-      pen.beginPath()
-      pen.moveTo(0, r * 0.25)
-      pen.lineTo(0, r * 0.85)
-      pen.stroke()
-      break
-    }
-    case 'supermarket':
-    case 'grocery':
-    case 'corner_store':
-    case 'market': {
-      // Leaf / market star emblem
-      pen.beginPath()
-      pen.ellipse(0, 0, r * 0.65, r * 0.38, -0.55, 0, Math.PI * 2)
-      pen.fill()
-      pen.beginPath()
-      pen.moveTo(-r * 0.55, r * 0.55)
-      pen.lineTo(r * 0.42, -r * 0.42)
-      pen.stroke()
-      break
-    }
-    case 'urgent_care': {
-      // Crisp medical cross emblem inside a subtle ring
-      pen.beginPath()
-      pen.arc(0, 0, r * 0.84, 0, Math.PI * 2)
-      pen.stroke()
-      const arm = r * 0.54
-      const thick = r * 0.28
-      pen.fillRect(-thick * 0.5, -arm, thick, arm * 2)
-      pen.fillRect(-arm, -thick * 0.5, arm * 2, thick)
-      break
-    }
-    case 'plaza': {
-      // Stylized redwood / civic tree emblem
-      pen.beginPath()
-      pen.moveTo(0, -r * 0.85)
-      pen.lineTo(r * 0.62, r * 0.28)
-      pen.lineTo(-r * 0.62, r * 0.28)
-      pen.closePath()
-      pen.fill()
-      pen.fillRect(-r * 0.14, r * 0.25, r * 0.28, r * 0.58)
-      break
-    }
-    default: {
-      pen.beginPath()
-      pen.moveTo(0, -r * 0.7)
-      pen.lineTo(r * 0.6, 0)
-      pen.lineTo(0, r * 0.7)
-      pen.lineTo(-r * 0.6, 0)
-      pen.closePath()
-      pen.stroke()
-      break
-    }
-  }
-  pen.restore()
-}
-
-function paintSign(pen: OffscreenCanvasRenderingContext2D, spec: SignSpec) {
-  const W = SLOT_W, H = SLOT_H
-  pen.clearRect(0, 0, W, H)
-  const { bg, ink, accent, trim, font } = spec.style
-  const fam = fontFamily(font)
-
-  if (spec.kind === 'blade') {
-    // Compact rounded plaque with bold border for perpendicular projecting blade signs
-    const pad = 10
-    const rad = 20
-    pen.beginPath()
-    pen.roundRect(pad, pad, W - pad * 2, H - pad * 2, rad)
-    pen.fillStyle = bg
-    pen.fill()
-    pen.lineWidth = 8
-    pen.strokeStyle = trim
-    pen.stroke()
-
-    pen.beginPath()
-    pen.roundRect(pad + 10, pad + 10, W - (pad + 10) * 2, H - (pad + 10) * 2, rad - 6)
-    pen.lineWidth = 2.5
-    pen.strokeStyle = accent
-    pen.stroke()
-
-    drawBadge(pen, spec.category, 66, H * 0.5, 26, accent)
-
-    const text = spec.title.toUpperCase()
-    const words = text.split(/\s+/).filter(Boolean)
-    const lines = words.length >= 2 && text.length > 10
-      ? [words.slice(0, Math.ceil(words.length / 2)).join(' '), words.slice(Math.ceil(words.length / 2)).join(' ')]
-      : [text]
-    const leftX = 112, availW = W - leftX - 32
-    let size = lines.length > 1 ? 36 : 48
-    const weight = font === 'serif' ? '700' : '800'
-    pen.font = `${weight} ${size}px ${fam}`
-    const widest = Math.max(1, ...lines.map((l) => pen.measureText(l).width))
-    size = Math.max(12, Math.min(size, size * (availW / widest)))
-    pen.font = `${weight} ${size}px ${fam}`
-    pen.fillStyle = ink
-    pen.textAlign = 'center'
-    pen.textBaseline = 'middle'
-    const cx = leftX + availW * 0.5
-    lines.forEach((l, i) => {
-      pen.fillText(l, cx, H * 0.5 + (i - (lines.length - 1) / 2) * size * 1.06, availW)
-    })
-    return
-  }
-
-  // Fascia signboard or Civic Plaza archway header plaque
-  pen.fillStyle = trim
-  pen.fillRect(0, 0, W, H)
-
-  // Subtle architectural recessed signboard face
-  pen.fillStyle = bg
-  pen.fillRect(6, 6, W - 12, H - 12)
-
-  // Fine inner pinstripe frame
-  pen.strokeStyle = accent
-  pen.lineWidth = spec.kind === 'plaza' ? 3.5 : 2.5
-  pen.strokeRect(13, 13, W - 26, H - 26)
-
-  // Decorative corner accents for plazas & classic serif/retro fascia
-  if (spec.kind === 'plaza' || font === 'serif' || font === 'retro') {
-    pen.fillStyle = accent
-    for (const [cx, cy] of [[18, 18], [W - 18, 18], [18, H - 18], [W - 18, H - 18]]) {
-      pen.beginPath()
-      pen.arc(cx, cy, 3.5, 0, Math.PI * 2)
-      pen.fill()
-    }
-  }
-
-  const hasBadge = spec.kind === 'plaza' || ['pizza', 'burger', 'coffee', 'ice_cream', 'books', 'florist', 'supermarket', 'grocery', 'corner_store', 'market', 'urgent_care'].includes(spec.category)
-  if (hasBadge) {
-    drawBadge(pen, spec.kind === 'plaza' ? 'plaza' : spec.category, 56, H * 0.5, 24, accent)
-    if (spec.kind === 'plaza') drawBadge(pen, 'plaza', W - 56, H * 0.5, 24, accent)
-  }
-
-  const padL = hasBadge ? 96 : 30
-  const padR = spec.kind === 'plaza' ? 96 : 30
-  const availW = W - padL - padR
-  const cx = padL + availW * 0.5
-  const title = spec.title.toUpperCase()
-  const sub = (spec.subtitle ?? '').trim().toUpperCase()
-  const weight = font === 'serif' ? '700' : '800'
-  let size = sub ? 44 : 56
-  pen.font = `${weight} ${size}px ${fam}`
-  const measured = Math.max(1, pen.measureText(title).width)
-  size = Math.max(14, Math.min(size, size * (availW / measured)))
-  pen.font = `${weight} ${size}px ${fam}`
-  pen.fillStyle = ink
-  pen.textAlign = 'center'
-  pen.textBaseline = 'middle'
-  pen.fillText(title, cx, sub ? H * 0.42 : H * 0.52, availW)
-
-  if (sub) {
-    let subSize = 18
-    pen.font = `700 ${subSize}px system-ui, -apple-system, sans-serif`
-    const sw = Math.max(1, pen.measureText(sub).width)
-    subSize = Math.max(11, Math.min(subSize, subSize * ((availW * 0.92) / sw)))
-    pen.font = `700 ${subSize}px system-ui, -apple-system, sans-serif`
-    pen.fillStyle = accent
-    pen.fillText(sub, cx, H * 0.76, availW * 0.92)
-  }
-}
-
 export async function createStorefrontSigns(
   device: GPUDevice,
   format: GPUTextureFormat,
-  options?: { slotW?: number; slotH?: number },
+  options?: { slotW?: number; slotH?: number; painter?: SignPainter },
 ): Promise<StorefrontSigns> {
   const slotW = options?.slotW ?? BUDGET.signSlot[0]
   const slotH = options?.slotH ?? BUDGET.signSlot[1]
@@ -563,21 +309,24 @@ export async function createStorefrontSigns(
     return bound.group
   }
 
-  // CPU-backed 2D context avoids synchronous cross-API Skia/GPU sync inside `copyExternalImageToTexture`.
-  const paper = new OffscreenCanvas(slotW, slotH)
-  const pen = paper.getContext('2d', { willReadFrequently: true })!
-  const scaleX = slotW / SLOT_W
-  const scaleY = slotH / SLOT_H
+  // A sign's picture is painted by the sign worker (sign-paint.ts, #958: its words' `measureText` and `fillText` held
+  // the page's thread 7 to 8 ms a sign on an AMD APU) and uploaded when it comes; until then its slot is not drawn.
+  const painter = options?.painter ?? signPainter()
 
   // LRU-like slot allocation: maps sign id -> slot index [0..MAX_SIGNS-1].
-  // Shared across `sync()` and `prepare()` so both calls within the same animation frame never double the budget.
+  // At most this many signs are asked for a frame, shared across `sync()` and `prepare()` so both calls within the
+  // same animation frame never double the budget.
   const MAX_PAINTS_PER_FRAME = 4
   let paintedThisFrame = 0
   const wanted = new Set<string>()
   const slotOf = new Map<string, number>()
   const slotOwner: (string | null)[] = Array(MAX_SIGNS).fill(null)
   const slotPainted: boolean[] = Array(MAX_SIGNS).fill(false)
+  const slotAsked: boolean[] = Array(MAX_SIGNS).fill(false)
+  // Which sign a slot holds now: a picture that comes for an older one (the slot freed or given to another) is dropped.
+  const slotGen = new Uint32Array(MAX_SIGNS)
   const slotBornSec = new Float32Array(MAX_SIGNS)
+  const freeSlot = (slot: number) => { slotPainted[slot] = false; slotAsked[slot] = false; slotGen[slot]++; slotBornSec[slot] = 0 }
   const startPerf = performance.now()
   let hasDrawnFrame = false
   let currentSpecs: readonly SignSpec[] = []
@@ -597,6 +346,22 @@ export async function createStorefrontSigns(
   let preparedCount = 0
   let preparedWriteVel = false
 
+  /** Asks the sign worker for `spec`'s picture and lays it in `slot` when it comes, if the slot still holds it. */
+  const ask = (slot: number, spec: SignSpec) => {
+    const gen = slotGen[slot]
+    slotAsked[slot] = true
+    const sign = { title: spec.title, subtitle: spec.subtitle, category: spec.category, kind: spec.kind, style: spec.style }
+    painter.paint({ w: slotW, h: slotH, sign }).then((bitmap) => {
+      if (slotGen[slot] !== gen) { bitmap.close(); return }
+      device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: atlas, origin: [(slot % COLS) * slotW, Math.floor(slot / COLS) * slotH, 0] }, [slotW, slotH])
+      bitmap.close()
+      slotPainted[slot] = true
+      slotBornSec[slot] = hasDrawnFrame ? Math.max(0.01, (performance.now() - startPerf) * 0.001) : 0
+      // (Drawn from the next `prepare`, which lays out the instances again.)
+      hasPendingPaints = true
+    }, () => { /* said on the console by the painter; the slot stays undrawn */ })
+  }
+
   const uploadActiveInstances = (paintBudget: number) => {
     let paintedNow = 0
     let pending = false
@@ -606,23 +371,9 @@ export async function createStorefrontSigns(
       const slot = slotOf.get(spec.id)
       if (slot === undefined) continue
       if (!slotPainted[slot]) {
-        if (paintedNow < paintBudget) {
-          pen.setTransform(scaleX, 0, 0, scaleY, 0, 0)
-          paintSign(pen, spec)
-          const col = slot % COLS
-          const row = Math.floor(slot / COLS)
-          device.queue.copyExternalImageToTexture(
-            { source: paper },
-            { texture: atlas, origin: [col * slotW, row * slotH, 0] },
-            [slotW, slotH],
-          )
-          slotPainted[slot] = true
-          slotBornSec[slot] = hasDrawnFrame ? Math.max(0.01, (performance.now() - startPerf) * 0.001) : 0
-          paintedNow++
-        } else {
-          pending = true
-          continue
-        }
+        if (slotAsked[slot]) continue
+        if (paintedNow < paintBudget) { ask(slot, spec); paintedNow++ } else pending = true
+        continue
       }
       const col = slot % COLS
       const row = Math.floor(slot / COLS)
@@ -670,8 +421,7 @@ export async function createStorefrontSigns(
     clear() {
       slotOf.clear()
       slotOwner.fill(null)
-      slotPainted.fill(false)
-      slotBornSec.fill(0)
+      for (let i = 0; i < MAX_SIGNS; i++) freeSlot(i)
       hasDrawnFrame = false
       currentSpecs = []
       hasPendingPaints = false
@@ -698,8 +448,7 @@ export async function createStorefrontSigns(
         if (owner && !wanted.has(owner)) {
           slotOf.delete(owner)
           slotOwner[i] = null
-          slotPainted[i] = false
-          slotBornSec[i] = 0
+          freeSlot(i)
         }
       }
       for (let i = 0; i < capped.length; i++) {
@@ -709,7 +458,7 @@ export async function createStorefrontSigns(
         if (slot < 0) continue
         slotOwner[slot] = spec.id
         slotOf.set(spec.id, slot)
-        slotPainted[slot] = false
+        freeSlot(slot)
       }
       currentSpecs = capped
       // Share MAX_PAINTS_PER_FRAME across `sync()` and `prepare()` so entering a dense retail street stays budgeted.
