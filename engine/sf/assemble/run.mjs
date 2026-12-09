@@ -8,10 +8,12 @@
 //   node engine/sf/assemble/run.mjs --body <glassless.glb> --glass <with-glass.glb> --views <dir> --length-mm <n> --out <dir>
 //        [--baseline <one-mesh.glb>] [--sheet-with-glass <dir> --sheet-no-glass <dir> --sheet-mesh-views <dir>]
 //        [--from <node>] [--to <node>] [--only <node>[,<node>...]] [--force] [--list]
-//        [--python <path>] [--blender <path>]
+//        [--reduce fast|blender] [--python <path>] [--blender <path>]
 //
 // Python: --python, else VW_ASSEMBLE_PYTHON, else ~/.village/engine/assemble/venv/bin/python (open3d, scipy, numpy, Pillow;
-// see .agents/skills/car-assembler). Blender 4.2 LTS: --blender, else VW_BLENDER, else `blender` on PATH.
+// see .agents/skills/car-assembler). Blender 4.2 LTS: --blender, else VW_BLENDER, else `blender` on PATH (the `reduce` node needs
+// it only with --reduce blender; the rest of Blender's nodes are pack and render). The fast reduce route calls this Node
+// for meshoptimizer and MikkTSpace (npm packages of engine/, installed by `npm --prefix engine ci`).
 // Times: {out}/times.json keeps each node's last milliseconds across runs, so a run split into groups still sums.
 import { spawnSync } from 'node:child_process'
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -52,10 +54,14 @@ export function listFaults(list, exists = (f) => existsSync(join(HERE, f))) {
     if (!node.name) faults.push(`${at}: no name`)
     else if (names.has(node.name)) faults.push(`${at}: named twice`)
     names.add(node.name)
-    if (!['python', 'blender'].includes(node.tool)) faults.push(`${at}: tool ${node.tool} is neither python nor blender`)
-    if (!node.program) faults.push(`${at}: no program`)
-    else if (!exists(node.program)) faults.push(`${at}: program ${node.program} is missing`)
-    for (const u of node.uses ?? []) if (!exists(u)) faults.push(`${at}: module ${u} is missing`)
+    for (const [choice, v] of Object.entries(node.choices ?? { '': {} })) {   // a node with `choices` runs one of them: each must hold
+      const c = { ...node, ...v }, label = choice ? `${at} (${node.choose}=${choice})` : at
+      if (!['python', 'blender'].includes(c.tool)) faults.push(`${label}: tool ${c.tool} is neither python nor blender`)
+      if (!c.program) faults.push(`${label}: no program`)
+      else if (!exists(c.program)) faults.push(`${label}: program ${c.program} is missing`)
+      for (const u of c.uses ?? []) if (!exists(u)) faults.push(`${label}: module ${u} is missing`)
+    }
+    if (node.choices && (!node.choose || !(node.default in node.choices))) faults.push(`${at}: choices need a \`choose\` input and a \`default\` that is one of them`)
     if (node.when && !optional.has(node.when)) faults.push(`${at}: runs when ${node.when}, which is no optional input`)
     const { reads, writes } = placesOf(node)
     const all = [...reads.map((r) => r.p), ...writes, ...(node.args ?? []), ...(node.optional ?? []).flatMap((g) => g.args ?? []), ...Object.values(node.env ?? {})]
@@ -82,7 +88,9 @@ export function listFaults(list, exists = (f) => existsSync(join(HERE, f))) {
 }
 
 /** A node's command, environment and files with every {name} filled in from `vals`; null when its `when` is not given. */
-export function resolveNode(node, vals, tools) {
+export function resolveNode(base, vals, tools) {
+  const node = base.choices ? { ...base, ...base.choices[vals[base.choose] ?? base.default] } : base   // a node with `choices` runs the one the run picked
+  if (base.choices && !base.choices[vals[base.choose] ?? base.default]) throw new Error(`node ${base.name}: --${base.choose} ${vals[base.choose]} is none of ${Object.keys(base.choices).join(', ')}`)
   if (node.when && !vals[node.when]) return null
   const fill = (s) => s.replace(/\{(\w+)\}/g, (_, k) => {
     if (vals[k] === undefined) throw new Error(`node ${node.name}: {${k}} has no value`)
@@ -128,6 +136,7 @@ const OPTIONS = {
   'sheet-with-glass': { type: 'string', description: "optional: the sheet's views with glass" },
   'sheet-no-glass': { type: 'string', description: "optional: the sheet's views with the glass removed" },
   'sheet-mesh-views': { type: 'string', description: 'optional: the views the glassless mesh was made from' },
+  reduce: { type: 'string', description: 'the reduce route: fast (default) or blender (the old Blender stage)' },
   from: { type: 'string', description: 'start at this node' },
   to: { type: 'string', description: 'stop after this node' },
   only: { type: 'string', description: 'run only these nodes (comma-separated)' },
@@ -152,7 +161,10 @@ function main() {
   const lengthMm = Number(o['length-mm'])
   if (!(lengthMm > 0)) throw new Error(`--length-mm ${o['length-mm']} is not a length`)
   const out = resolve(o.out), work = join(out, 'work'), gates = join(out, 'gates')
-  const vals = { out, work, gates, here: HERE, lengthMm }
+  const reduce = o.reduce ?? 'fast'
+  const choices = list.nodes.find((n) => n.name === 'reduce')?.choices ?? {}
+  if (!(reduce in choices)) throw new Error(`--reduce ${reduce} is none of ${Object.keys(choices).join(', ')}`)
+  const vals = { out, work, gates, here: HERE, lengthMm, reduce }
   for (const k of ['body', 'glass', 'views', 'baseline', 'sheet-with-glass', 'sheet-no-glass', 'sheet-mesh-views']) {
     if (!o[k]) continue
     const p = resolve(o[k])
@@ -177,7 +189,7 @@ function main() {
 
   const timesPath = join(out, 'times.json')
   const times = existsSync(timesPath) ? JSON.parse(readFileSync(timesPath, 'utf8')) : {}
-  const env = { ...process.env, CAR_MM: String(lengthMm) }
+  const env = { ...process.env, CAR_MM: String(lengthMm), VW_NODE: process.execPath }   // VW_NODE: the Node the Python stages call (meshoptimizer, MikkTSpace)
   const nice = process.platform === 'win32' ? [] : ['nice']
   const t0 = Date.now()
   let ran = 0, skipped = 0

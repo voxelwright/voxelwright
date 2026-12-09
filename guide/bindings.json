@@ -1195,5 +1195,10 @@
   ".agents/skills/car-assembler/SKILL.md": {
     "engine/sf/assemble/requirements.txt": "file",
     "engine/sf/assemble/run.mjs": "lines:\\[tools\\.python, '-I', '-B'|'-b', '-P'|VW_ASSEMBLE_PYTHON|VW_BLENDER"
+  },
+  ".agents/skills/mesh-reduction/SKILL.md": {
+    "engine/sf/assemble/reduce_fast.py": "lines:^(PRE_FACTOR|CAGE, RAY|AGREE|NSMOOTH, FEAT|FIT_ITERS)|^(OUT_TRIS, CAB_TRIS)|po\\.padding|^def (fit|mikk|vertex_normals)",
+    "engine/sf/assemble/reduce_dec.mjs": "lines:NORMAL_WEIGHT|simplifyWithUpdate",
+    "engine/sf/assemble/requirements.txt": "lines:xatlas"
   }
 }
