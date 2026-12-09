@@ -102,6 +102,7 @@
         "engine/sf/cars/"
       ],
       "subchecks": [
+        { "id": "cars-bespoke-wheels", "text": "Pipeline generates bespoke reference-matched reusable wheels rendered on par with car body materials & lighting", "done": false },
         { "id": "cars-fleet-lineup", "text": "Cold critic approves side-by-side fleet lineup (day + rainy night)", "done": false },
         { "id": "cars-lighting-bounce", "text": "Clearcoat IBL & animated taillights/headlights light paint, asphalt, cars & smoke", "done": false },
         { "id": "cars-furia-60", "text": "Toro Furia 6.0 (2001 fixed-headlight nose) built; 1991 model renamed Toro Furia Classic & held post-launch", "done": false },
