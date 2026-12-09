@@ -208,7 +208,7 @@ export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(
     async fetch(request, env, ctx) {
       const url = new URL(request.url)
       const response = await handleRequest(request, env, ctx, url)
-      if ((url.hostname === 'dev.voxels.world' || env?.WORLD_ENV === 'dev') && !response.headers.has('X-Robots-Tag')) {
+      if (url.hostname === 'dev.voxels.world' && !response.headers.has('X-Robots-Tag')) {
         // Every response from handleRequest already passes through secured() with mutable Headers; mutate in place to preserve encodeBody: 'manual'.
         response.headers.set('X-Robots-Tag', 'noindex, nofollow')
       }

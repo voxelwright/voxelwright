@@ -75,9 +75,11 @@ try {
   await page.keyboard.press('Escape')
   await page.click('#realm .fold')
 
-  // Every board's link, and the blog's own pages.
+  // Every board's link, and the host's own pages (plus blog routes where the production world redirects /blog/* to zahynailo.dev).
   const boards = await page.evaluate(() => globalThis.engine.boards.records.filter((r) => r.to).map((r) => ({ id: r.id, to: new URL(r.to, location.href).href })))
-  const own = ['blog/', 'blog/tags/', 'blog/voxelmorphism/', 'blog/feed.xml', 'blog/sitemap.xml', 'blog/llms.txt', 'blog/index.md', 'blog/site.js', 'robots.txt', 'CREDITS.txt'].map((p) => ({ id: p, to: new URL(p, new URL('/', url)).href }))
+  const hasBlogRedirect = ['voxels.world', 'www.voxels.world', 'voxelwright.world', 'www.voxelwright.world'].includes(new URL(url).hostname)
+  const ownPaths = [...(hasBlogRedirect ? ['blog/', 'blog/tags/', 'blog/voxelmorphism/', 'blog/feed.xml', 'blog/sitemap.xml', 'blog/llms.txt', 'blog/index.md', 'blog/site.js'] : []), 'robots.txt', 'CREDITS.txt']
+  const own = ownPaths.map((p) => ({ id: p, to: new URL(p, new URL('/', url)).href }))
   for (const b of [...boards, ...own]) {
     const status = await fetch(b.to, { redirect: 'follow', headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh) Chrome/140 Safari/537.36' } }).then((r) => r.status, (e) => `no answer (${e.message})`)
     // LinkedIn answers 999, and others 403, to every client they take for a robot: not a missing page, but only

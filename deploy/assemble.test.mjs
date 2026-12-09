@@ -264,7 +264,7 @@ test('cloudflare.config.ts world-dev isolates dev.voxels.world from prod D1/R2 a
     const workflowSrc = readFileSync(new URL('../.github/workflows/deploy.yml', import.meta.url), 'utf8')
     assert.match(workflowSrc, /workflow_dispatch:\s*\n\s+inputs:/)
     assert.match(workflowSrc, /environment: \$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.target \|\| 'production'\) == 'production' && 'production' \|\| 'staging' \}\}/)
-    assert.match(workflowSrc, /release:\s*\n\s+needs: deploy\s*\n\s+if: >-\s*\n\s+github\.ref == 'refs\/heads\/main' &&\s*\n\s+github\.event_name == 'workflow_dispatch' &&\s*\n\s+\(inputs\.target \|\| 'production'\) == 'production'/)
+    assert.match(workflowSrc, /release:\s*\n\s+needs: deploy\s*\n\s+if: >-\s*\n\s+github\.ref == 'refs\/heads\/main' &&\s*\n\s+github\.event_name == 'workflow_dispatch' &&\s*\n\s+inputs\.target != 'dev'/)
   } finally {
     if (prevDbId === undefined) delete process.env.DEV_FEEDBACK_DB_ID
     else process.env.DEV_FEEDBACK_DB_ID = prevDbId

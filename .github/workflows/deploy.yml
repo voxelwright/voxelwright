@@ -137,6 +137,7 @@ jobs:
         env:
           TARGET: ${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') || 'dev' }}
         run: |
+          printf 'DEPLOY_TARGET=%s\n' "$TARGET" >> "$GITHUB_ENV"
           if [[ "$TARGET" == dev ]]; then
             node assemble.mjs --dev
           else
@@ -144,10 +145,9 @@ jobs:
           fi
         working-directory: deploy
       - name: deploy and check Workers
-        run: bash publish.sh "$TARGET"
+        run: bash publish.sh "$DEPLOY_TARGET"
         working-directory: deploy
         env:
-          TARGET: ${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') || 'dev' }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           DEV_FEEDBACK_DB_ID: ${{ vars.DEV_FEEDBACK_DB_ID }}
@@ -163,7 +163,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' &&
-      (inputs.target || 'production') == 'production'
+      inputs.target != 'dev'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
