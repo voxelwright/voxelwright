@@ -332,4 +332,250 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
   }
 }
 
+// ── 11 to 15 (#941): the governor acts on what a frame costs the GPU, and only where acting buys the rate. ─────────
+/**
+ * A machine played frame by frame. `gpu(i, s, shed)` is what the frame truly costs the GPU (`ms`, of which `scaled` is
+ * the march's, growing with the pixels); the frame clock reads `seen` of it. `kind`: 'whole' (every pass timed, so the
+ * sample carries the frame's cost: gpu-frame-cost.ts), 'partial' (the frame clock alone: a tile-based GPU) or 'none'
+ * (a phone). `thread(i)` is the thread's own work, ms. A frame is shown on the first refresh after the GPU and the
+ * thread are both done, so intervals are whole refreshes, as a display gives them. Readings come two frames late.
+ */
+function play({ frames, gpu, kind = 'whole', seen = () => 1, thread = () => 3, refresh = B60, budget = B60, range = RANGE, config = {}, start, arriving = () => false, whole }) {
+  const g = createGovernor(range, config)
+  if (start !== undefined) { g.pin(start); g.unpin() }
+  const scales = [], sheds = [], costs = [], gaps = [], paces = [], drawn = []
+  let prevWork = 3, work = 3
+  for (let i = 0; i < frames; i++) {
+    const s = g.scale, cost = gpu(i, s, g.shed)
+    drawn.push({ s, cost })
+    if (kind !== 'none' && i >= 2) {
+      const d = drawn[i - 2], sees = seen(i)
+      // (The third argument is what the frame clock's own fixed passes read: main's governor, which knows no fourth, steers on it.)
+      if (kind === 'partial') { if (i % 3 === 0) g.sample(d.s, d.cost.scaled * sees, (d.cost.ms - d.cost.scaled) * sees) }
+      else if (i % 3 !== 0) g.sample(d.s, d.cost.scaled * sees, (d.cost.ms - d.cost.scaled) * sees, whole ? whole(d.cost, sees) : d.cost.ms)
+    }
+    const now = thread(i)
+    const gap = Math.max(Math.ceil(budget / refresh - 1e-9), Math.ceil(Math.max(cost.ms, prevWork) / refresh - 1e-9)) * refresh
+    work += (now - work) * 0.05
+    g.frame({ budgetMs: budget, intervalMs: gap, workCpuMs: work, heldMs: prevWork, refreshMs: refresh, arriving: arriving(i) })
+    prevWork = now
+    scales.push(g.scale); sheds.push(g.shed); costs.push(cost.ms); gaps.push(gap); paces.push(g.paceMs)
+  }
+  return { g, scales, sheds, costs, gaps, paces }
+}
+const shareOf = (xs, from, to, test) => { let n = 0; for (let i = from; i < to; i++) if (test(xs[i])) n++; return n / Math.max(1, to - from) }
+const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i)) return i - from; return Infinity }
+
+// ── 11. An immediate GPU over the frame whose clock reads 60% of the truth: the picture comes down until it fits. ──
+{
+  // The ROG Ally at Medium, measured 2026-12-08: the passes add up to 22 ms near full scale where the frame clock's
+  // model read 13.4. The march is 16.7 ms at scale 1; of the other 10.6, half shrinks with the pixels (the model does
+  // not know that: it takes all of it as fixed, and reads again at each scale).
+  const ally = (_i, s, shed) => ({ ms: 5.3 + 22 * s * s - 0.4 * shed, scaled: 16.7 * s * s })
+  const a = play({ frames: 1800, gpu: ally, seen: () => 0.6, start: 1 })
+  const fits = firstAt(0, 1800, (i) => a.costs[i] <= B60)
+  assert.ok(a.g.whole, 'whole cost: the governor steers on the frame\'s whole cost')
+  assert.ok(fits <= 30, `whole cost: the frame fits after ${fits} frames (want <= 30)`)
+  assert.equal(shareOf(a.costs, 120, 1800, (c) => c > B60), 0, 'whole cost: frames over the budget after two seconds')
+  assert.equal(shareOf(a.gaps, 120, 1800, (g) => g > B60 + 1), 0, 'whole cost: late frames after two seconds')
+  assert.ok(changesIn(a.scales, 300, 1800) <= 2, `whole cost: ${changesIn(a.scales, 300, 1800)} changes after settling`)
+  assert.ok(a.scales[1799] >= 0.55 && a.sheds[1799] === 0, `whole cost: settles near the scale that fits (0.635), not at the floor (got ${a.scales[1799]}, ${a.sheds[1799]} steps shed)`)
+  // Control: told that the frame clock's 60% is the whole frame, it believes 13 ms and leaves a 27 ms frame alone.
+  const fooled = play({ frames: 1800, gpu: ally, seen: () => 0.6, start: 1, whole: (cost, sees) => cost.ms * sees })
+  assert.ok(shareOf(fooled.costs, 120, 1800, (c) => c > B60) > 0.9, 'whole cost control: a clock that reads 60% should leave the frame over budget')
+  console.log(`res-governor whole cost: a 27 ms frame read as 16 fits in ${fits} frames and settles at ${a.scales[1799]} (the clock's 60% believed: stays at ${fooled.scales[1799]}, ${fooled.costs[1799].toFixed(1)} ms)`)
+}
+
+// ── 12. A tile-based GPU that cannot fit at the floor: the picture is given back, at the rate the floor gives. ──────
+{
+  // The M1 Pro at Medium, measured 2026-12-08: the frame fits 12.8 ms + 30.8 ms x scale^2 (20.5 at the 0.5 floor, so
+  // no picture reaches 60), and its clock reads a quarter of that. The steps save 0.3 ms each.
+  const m1 = (load) => (i, s, shed) => ({ ms: (12.8 + 30.8 * s * s - 0.3 * shed) * load(i), scaled: 30.8 * s * s * load(i) })
+  const a = play({ frames: 3600, gpu: m1(() => 1), kind: 'partial', seen: () => 0.25, start: 0.8 })
+  const floorGap = 2 * B60
+  const visited = a.sheds.filter((n) => n > 0).length, back = firstAt(0, 3600, (i) => a.paces[i] > 0 && a.sheds[i] === 0 && a.scales[i] >= 0.7)
+  assert.ok(Math.max(...a.sheds) === QUALITY_STEPS.length && Math.min(...a.scales) === 0.5, 'floor: it goes to the floor and sheds every step before it gives up the frame')
+  assert.ok(Math.abs(a.g.paceMs - floorGap) < 0.01, `floor: the picture is fitted to the frame the floor gives (33.3 ms, got ${a.g.paceMs})`)
+  assert.ok(a.sheds[3599] === 0 && a.scales[3599] >= 0.7, `floor: the picture comes back (scale ${a.scales[3599]}, ${a.sheds[3599]} steps shed)`)
+  assert.ok(back <= 900, `floor: back within ${back} frames (want <= 900: 30 s at the 30 a second it runs at)`)
+  assert.ok(visited <= 300, `floor: ${visited} frames with steps shed`)
+  assert.ok(shareOf(a.gaps, 1800, 3600, (g) => g > floorGap + 1) <= 0.01, `floor: ${shareOf(a.gaps, 1800, 3600, (g) => g > floorGap + 1)} of frames slower than the floor's after it settles`)
+  assert.ok(changesIn(a.scales, 1800, 3600) <= 2, `floor: ${changesIn(a.scales, 1800, 3600)} changes in the last 30 s`)
+  // Control: without the return it sits at the floor with every step shed, for the same 30 a second.
+  const stuck = play({ frames: 3600, gpu: m1(() => 1), kind: 'partial', seen: () => 0.25, start: 0.8, config: { returnPicture: false } })
+  assert.ok(stuck.scales[3599] === 0.5 && stuck.sheds[3599] === QUALITY_STEPS.length && stuck.gaps[3599] === a.gaps[3599], 'floor control: without the return the picture stays given up, at the same rate')
+  // The cost halves (the chase ends): the clock's own drop sends one short visit to the floor, the frames come on
+  // time there, and the mode's frame is back within seconds.
+  const eased = play({ frames: 4200, gpu: m1((i) => (i < 2400 ? 1 : 0.5)), kind: 'partial', seen: () => 0.25, start: 0.8 })
+  const again = firstAt(2400, 4200, (i) => eased.paces[i] === 0 && eased.gaps[i] <= B60 + 1)
+  assert.ok(again <= 180, `floor: the mode's frame is back ${again} frames after the cost halves (want <= 180)`)
+  assert.ok(shareOf(eased.gaps, 3000, 4200, (g) => g > B60 + 1) <= 0.02 && eased.sheds[4199] === 0, 'floor: and it holds, with the steps back')
+  // The clock drops and the frame does not (what the clock times got cheaper, the rest did not): the visit finds the
+  // frames still late and goes straight back to the picture it had.
+  const fooled = play({ frames: 4200, gpu: m1(() => 1), kind: 'partial', seen: (i) => (i < 2400 ? 0.25 : 0.17), start: 0.8 })
+  const went = firstAt(2400, 4200, (i) => fooled.scales[i] === 0.5 && fooled.sheds[i] === QUALITY_STEPS.length)
+  const home = firstAt(2400 + went, 4200, (i) => fooled.sheds[i] === 0 && Math.abs(fooled.scales[i] - fooled.scales[2399]) < 1e-9)
+  assert.ok(Number.isFinite(went) && home <= GOVERNOR_DEFAULTS.visitFrames + 1, `floor: a visit that finds the frames late is over in ${home} frames`)
+  assert.ok(fooled.sheds.slice(2400 + went + home).every((n) => n === 0) && Math.abs(fooled.g.paceMs - floorGap) < 0.01, 'floor: and is not made again for the same cost')
+  console.log(`res-governor floor: 20.5 ms at the floor of a 60 target: back at scale ${a.scales[3599]} with no step shed after ${back} frames, ${visited} with steps shed (no return: ${stuck.scales[3599]}, ${stuck.sheds[3599]} shed); cost halved: 60 again in ${again} frames; a visit that fails: ${home} frames`)
+}
+
+// ── 13. Late frames the thread made change nothing. ────────────────────────────────────────────────────────────────
+{
+  // A cheap GPU (10 ms at full scale) and a thread that takes 28 ms every third frame (the Ally's `steer` and `draw`
+  // laps read 25 and 37 ms at worst): a third of the intervals are two refreshes, and fewer pixels would not shorten one.
+  const cheap = (_i, s) => ({ ms: 6 + 4 * s * s, scaled: 4 * s * s })
+  const thread = (i) => (i % 3 === 0 ? 28 : 3)
+  for (const kind of ['partial', 'none']) {
+    const a = play({ frames: 1800, gpu: cheap, kind, thread, start: 1 })
+    assert.ok(shareOf(a.gaps, 0, 1800, (g) => g > B60 + 1) > 0.3, 'thread: the frames are late')
+    assert.ok(Math.min(...a.scales) === 1 && Math.max(...a.sheds) === 0, `thread (${kind}): the picture moved for late frames the thread made (scale ${Math.min(...a.scales)}, ${Math.max(...a.sheds)} steps)`)
+    // Control: counted like any late frame, they take the picture down.
+    const blamed = play({ frames: 1800, gpu: cheap, kind, thread, start: 1, config: { heldShare: Infinity } })
+    assert.ok(Math.min(...blamed.scales) < 1, `thread control (${kind}): with every late frame counted the scale should fall`)
+  }
+  // And the same late frames from the GPU do move it.
+  const gpuLate = play({ frames: 1800, gpu: (i, s) => ({ ms: (i % 3 === 0 ? 14 : 6) + 10 * s * s, scaled: 10 * s * s }), kind: 'none', start: 1 })
+  assert.ok(Math.min(...gpuLate.scales) < 1, 'thread: late frames the GPU made should lower the scale')
+  console.log(`res-governor thread: a 28 ms lap every third frame moves nothing (counted as the GPU's: down to ${Math.min(...play({ frames: 1800, gpu: cheap, kind: 'none', thread, start: 1, config: { heldShare: Infinity } }).scales)})`)
+}
+
+// ── 14. A load that goes away: the picture is back within seconds, no slower than it came down. And nothing is
+//       learned while the world arrives. ────────────────────────────────────────────────────────────────────────────
+{
+  // 17 ms at full scale; for ten seconds the view is five times dearer (20 ms at the floor: steps are shed), then not.
+  const burst = (i, s, shed) => { const k = i >= 300 && i < 900 ? 60 : 12; return { ms: 5 + k * s * s - (k > 12 ? 1.2 : 0.2) * shed, scaled: k * s * s } }
+  const a = play({ frames: 1800, gpu: burst, start: 1 })
+  const before = a.scales[299], deepest = Math.max(...a.sheds)
+  // (Down: until the last step it shed for the load. Back: every step given back and the scale where it was.)
+  const down = firstAt(300, 900, (i) => a.sheds[i] === deepest)
+  const up = firstAt(900, 1800, (i) => a.sheds[i] === 0 && a.scales[i] >= before - 0.05)
+  assert.ok(deepest >= 3 && a.scales[899] === 0.5, `recover: the load took it to the floor with ${deepest} steps shed`)
+  assert.ok(up <= 300, `recover: back in ${up} frames (want <= 300: five seconds)`)
+  assert.ok(up <= down + 60, `recover: back in ${up} frames, down in ${down}: never slower to recover than to react`)
+  assert.equal(shareOf(a.costs, 900, 1800, (c) => c > B60), 0, 'recover: frames over the budget on the way back')
+  // Control: with the old raise (0.05 a step) and the old dwell before a step is given back (240 frames) it takes far longer.
+  const slow = play({ frames: 3600, gpu: burst, start: 1, config: { maxRaise: 0.05, restoreDwell: 240 } })
+  const slowUp = firstAt(900, 3600, (i) => slow.sheds[i] === 0 && slow.scales[i] >= before - 0.05)
+  assert.ok(slowUp > up * 2, `recover control: the old dwells should be slow (${slowUp} against ${up})`)
+  // Steering on intervals (no clock) nothing says the load has gone but a probe: its probes had failed twice under
+  // the load, so the next comes up to 480 frames on. From the probe that finds room it comes back as quickly as it came down.
+  const paced = play({ frames: 2400, gpu: burst, kind: 'none', start: 1 })
+  const pacedDown = firstAt(300, 900, (i) => paced.gaps[i] <= B60 + 1 && paced.gaps[i + 1] <= B60 + 1 && paced.gaps[i + 2] <= B60 + 1)
+  const found = firstAt(900, 2400, (i) => paced.sheds[i] < paced.sheds[899] || paced.scales[i] > paced.scales[899])
+  const pacedUp = firstAt(900, 2400, (i) => paced.sheds[i] === 0 && paced.scales[i] >= paced.scales[299] - 0.1)
+  assert.ok(found <= 480 && pacedUp - found <= pacedDown + 240, `recover: on intervals, down in ${pacedDown} frames; room found ${found} frames after the load went, back ${pacedUp - found} after that`)
+  // While the world arrives (ten seconds of loading at 40 ms a frame) nothing moves and nothing is learned.
+  const loading = play({ frames: 1200, gpu: (i, s) => ({ ms: (i < 600 ? 40 : 6) + 6 * s * s, scaled: 6 * s * s }), start: 0.8, arriving: (i) => i < 600 })
+  assert.ok(loading.scales.slice(0, 600).every((v) => v === 0.8) && Math.max(...loading.sheds) === 0, 'arriving: the picture moved while the world was arriving')
+  assert.ok(Math.min(...loading.scales) >= 0.8, `arriving: what loading cost was held against the game afterwards (down to ${Math.min(...loading.scales)})`)
+  const counted = play({ frames: 1200, gpu: (i, s) => ({ ms: (i < 600 ? 40 : 6) + 6 * s * s, scaled: 6 * s * s }), start: 0.8 })
+  assert.ok(Math.min(...counted.scales) < 0.8, 'arriving control: counted, the loading should take the picture down')
+  console.log(`res-governor recover: down in ${down} frames, back in ${up} (old dwells: ${slowUp}); on intervals down in ${pacedDown}, room found after ${found}, back ${pacedUp - found} later; loading moves nothing (counted: down to ${Math.min(...counted.scales)})`)
+}
+
+// ── 14b. A whole cost no picture fits: the frame the floor gives is read off the model, and let go when it fits. ────
+{
+  // 24 ms at the floor of a 60 target (20.5 with every step shed), then half of that.
+  const dear = (i, s, shed) => { const load = i < 1800 ? 1 : 0.5; return { ms: (14 + 40 * s * s - 0.5 * shed) * load, scaled: 40 * s * s * load } }
+  const a = play({ frames: 3000, gpu: dear, start: 1 })
+  assert.ok(Math.abs(a.paces[1799] - 2 * B60) < 0.01, `whole floor: fitted to the floor's frame (got ${a.paces[1799]})`)
+  // (To the aim of the floor's frame, 28.3 ms: scale 0.6 with one step still shed is 27.9.)
+  assert.ok(a.sheds[1799] <= 1 && a.scales[1799] >= 0.575, `whole floor: the picture comes back (scale ${a.scales[1799]}, ${a.sheds[1799]} shed)`)
+  assert.ok(Math.max(...a.sheds.slice(0, 1800)) === QUALITY_STEPS.length, 'whole floor: only after every step was shed at the floor')
+  assert.ok(shareOf(a.gaps, 1200, 1800, (g) => g > 2 * B60 + 1) === 0, 'whole floor: no frame slower than the floor gives')
+  const again = firstAt(1800, 3000, (i) => a.paces[i] === 0 && a.gaps[i] <= B60 + 1)
+  assert.ok(again <= 120, `whole floor: the mode's frame is back ${again} frames after the cost halves (want <= 120)`)
+  assert.equal(shareOf(a.gaps, 2100, 3000, (g) => g > B60 + 1), 0, 'whole floor: and holds')
+  console.log(`res-governor whole floor: 20.5 ms with everything shed: back at ${a.scales[1799]} with ${a.sheds[1799]} step shed for the floor's 30; cost halved: 60 again in ${again} frames`)
+}
+
+// ── 15. Every pass stamped (page/gpu-frame-cost.ts), on stand-in GPU classes. ─────────────────────────────────────
+{
+  const g = globalThis, had = { e: g.GPUCommandEncoder, u: g.GPUBufferUsage, m: g.GPUMapMode }
+  g.GPUBufferUsage = { QUERY_RESOLVE: 1, COPY_SRC: 2, COPY_DST: 4, MAP_READ: 8 }
+  g.GPUMapMode = { READ: 1 }
+  const begun = []
+  g.GPUCommandEncoder = class {
+    beginRenderPass(d) { begun.push(d.timestampWrites ? { ...d.timestampWrites } : null); return {} }
+    beginComputePass(d) { begun.push(d?.timestampWrites ? { ...d.timestampWrites } : null); return {} }
+    resolveQuerySet(set, _first, _count, into) { into.from = set }
+    copyBufferToBuffer(src, _a, dst) { dst.from = src.from }
+  }
+  try {
+    const stamps = new Map()
+    const device = {
+      lost: new Promise(() => {}),
+      createQuerySet: (d) => ({ ...d }),
+      createBuffer: (d) => ({ ...d, mapAsync() { return Promise.resolve() }, getMappedRange() { const out = new BigUint64Array(d.size / 8); out.set((stamps.get(this.from) ?? []).slice(0, out.length)); return out.buffer }, unmap() {} }),
+      createCommandEncoder: () => new g.GPUCommandEncoder(),
+    }
+    const { createFrameCost, passesInOrder } = await import('../page/gpu-frame-cost.ts')
+    assert.ok(passesInOrder({ vendor: 'amd' }) && passesInOrder({ vendor: 'nvidia' }) && passesInOrder({ vendor: 'intel' }), 'frame cost: the vendors known to draw passes in order')
+    assert.ok(!passesInOrder({ vendor: 'apple' }) && !passesInOrder({ vendor: 'qualcomm' }) && !passesInOrder({ vendor: '' }) && !passesInOrder(undefined), 'frame cost: a tile-based or unknown adapter is not timed pass by pass')
+    const got = [], offs = []
+    const cost = createFrameCost({ device, isLost: () => false, faults: [], onCost: (scale, sumMs, spanMs) => got.push({ scale, sumMs, spanMs }), onOff: (why) => offs.push(why) })
+    const settle = () => new Promise((done) => setTimeout(done, 5))
+    const ms = (n) => BigInt(Math.round(n * 1e6))
+    // A frame of four passes over two encoders: each gets its own pair, the caller's descriptor is left as it was,
+    // a pass with its own stamps keeps them, and a pass begun after the frame's resolve is not stamped.
+    assert.equal(cost.begin(false), true)
+    const early = device.createCommandEncoder(), main = device.createCommandEncoder()
+    const d1 = { label: 'far' }, own = { label: 'march', timestampWrites: { querySet: {}, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } }
+    early.beginRenderPass(d1); main.beginComputePass(); main.beginRenderPass(own); main.beginComputePass({ label: 'taa' })
+    assert.deepEqual(begun.map((w) => w && [w.beginningOfPassWriteIndex, w.endOfPassWriteIndex]), [[0, 1], [2, 3], [0, 1], [4, 5]], 'frame cost: a pair of queries a pass, in the order begun')
+    assert.ok(begun[0].querySet === begun[1].querySet && begun[2].querySet === own.timestampWrites.querySet && d1.timestampWrites === undefined, 'frame cost: one set a frame, a pass\'s own stamps kept, the caller\'s descriptor left as it was')
+    // Stamps across a 32-bit carry: 1 ms, 2 ms and 0.5 ms of passes in a stretch of 3.8.
+    const t0 = (1n << 32n) - ms(0.5)
+    stamps.set(begun[0].querySet, [t0, t0 + ms(1), t0 + ms(1.2), t0 + ms(3.2), t0 + ms(3.3), t0 + ms(3.8)])
+    cost.resolve(main, 0.8); cost.submitted()
+    main.beginRenderPass({ label: 'late' })
+    await settle()
+    assert.deepEqual(got, [{ scale: 0.8, sumMs: 3.5, spanMs: 3.8 }], `frame cost: the passes added up, with the scale drawn at (${JSON.stringify(got)})`)
+    assert.equal(begun.at(-1), null, 'frame cost: a pass begun after the frame\'s resolve is not stamped')
+    assert.equal(cost.state(B60).missed, 2, 'frame cost: passes it did not stamp are counted')
+    // A frame the frame clock times is not opened, and a frame whose stamps are older than the last read is not believed.
+    assert.equal(cost.begin(true), false)
+    device.createCommandEncoder().beginRenderPass(d1)
+    assert.equal(begun.at(-1), null, 'frame cost: nothing is stamped in a frame the frame clock times')
+    cost.begin(false); const stale = device.createCommandEncoder(); stale.beginRenderPass(d1); cost.resolve(stale, 1); cost.submitted()
+    await settle()
+    assert.equal(got.length, 1, 'frame cost: stale stamps are not a reading')
+    // Pass times that add up to more than the stretch they lie in (a tile-based GPU): it turns itself off.
+    let at = t0 + ms(100)
+    for (let i = 0; i < 12 && cost.on; i++) {
+      cost.begin(false)
+      const e = device.createCommandEncoder(); e.beginRenderPass(d1); e.beginRenderPass(d1); e.beginRenderPass(d1)
+      stamps.set(begun.at(-1).querySet, [at, at + ms(10), at + ms(1), at + ms(11), at + ms(2), at + ms(12)])
+      at += ms(20)
+      cost.resolve(e, 1); cost.submitted()
+      await settle()
+    }
+    assert.ok(!cost.on && offs.length === 1 && /overlap/.test(offs[0]), `frame cost: overlapping pass times turn it off (${offs[0]})`)
+    assert.equal(cost.begin(false), false, 'frame cost: and no frame is stamped after')
+    // What the wrapper costs the thread: a pass begun through it against one begun plainly (the stand-in's own time in both).
+    const cost2 = createFrameCost({ device, isLost: () => false, faults: [], onCost: () => {}, onOff: () => {} })
+    const N = 200000, plain = device.createCommandEncoder()
+    begun.length = 0
+    let t = performance.now()
+    for (let i = 0; i < N; i++) { plain.beginRenderPass(d1); if (begun.length > 64) begun.length = 0 }
+    const plainNs = (performance.now() - t) / N * 1e6
+    let stamped = 0
+    for (let n = 0; n < N / 50; n++) {
+      cost2.begin(false)
+      const e = device.createCommandEncoder()
+      t = performance.now()
+      for (let i = 0; i < 50; i++) e.beginRenderPass(d1)
+      stamped += performance.now() - t
+      cost2.resolve(e, 1)
+      begun.length = 0
+    }
+    const stampedNs = stamped / N * 1e6
+    assert.ok(stampedNs - plainNs < 2000, `frame cost: stamping a pass costs the thread ${(stampedNs - plainNs).toFixed(0)} ns (want under 2000: 0.1 ms for a frame of 50)`)
+    console.log(`res-governor frame cost: every pass stamped, stale and overlapping stamps refused; ${Math.max(0, stampedNs - plainNs).toFixed(0)} ns of the thread a pass (${(Math.max(0, stampedNs - plainNs) * 50 / 1e6).toFixed(4)} ms for a frame of 50)`)
+  } finally {
+    g.GPUCommandEncoder = had.e; g.GPUBufferUsage = had.u; g.GPUMapMode = had.m
+  }
+}
+
 console.log('res-governor: PASS')

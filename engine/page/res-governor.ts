@@ -258,6 +258,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   /** The intervals the GPU made since the picture last changed (the last 32). */
   const gaps = new Float32Array(32)
   let gapN = 0
+  /** Frames left, after the world has arrived, in which a reading is still of a frame drawn while it was arriving. */
+  let arrived = 0
 
   const aim = (budget: number) => budget * c.aimShare
   const want = (budget: number) => (k > 0 ? Math.sqrt(Math.max(0, aim(budget) - fixed) / k) : scale)
@@ -423,6 +425,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (taught && gapN < 1e9) gaps[gapN++ % gaps.length] = f.intervalMs
     // A probing raise that held for ten seconds was right: the next drop starts the backoff afresh.
     if (lastRaise && sinceChange > 600) backoffs = 0
+    // One that held for a second found room (the load went): the next come as quickly as it came down, until one fails.
+    if (lastRaise && !climbing && sinceChange === 2 * c.raiseDwell && late <= c.lateShare) { climbing = true; hold = 0 }
     if (f.calm) return false
     if (visiting > 0) return --visiting === 0 ? visited(f) : false
     if (paceMs > f.budgetMs) {
@@ -445,9 +449,10 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     const limit = paceMs > f.budgetMs ? Math.min(0.9, floorLate + c.paceTolerance) : c.lateShare
     if (late > limit && !cpuBound) {
       calmRun = 0
-      if (sinceChange < hold) return false
-      // A drop within ten seconds of a probing raise: the probe failed, and the next waits longer (the `dropHolds`, then the probe's doubling).
+      // A drop within ten seconds of a probing raise: the probe failed. It is undone as soon as the frames say so (the
+      // holds are between drops, never a wait with a picture that is late), and the next one waits longer.
       const failed = lastRaise && sinceChange <= 600
+      if (sinceChange < (failed ? c.minChangeFrames : hold)) return false
       lastRaise = false
       late = paceMs > f.budgetMs ? floorLate : 0
       if (failed) {
@@ -458,9 +463,11 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
         if (lastRaiseStep) { shed++; sinceChange = 0; gapN = 0; return true }
         return setScale(bound(scale - 2 * c.quantum))
       }
-      // The load grew: down by a tenth at a time, quickly, and quick again on the way back once it has gone.
+      // The load grew: down by a tenth at a time, quickly, and quick again on the way back once it has gone (what
+      // earlier probes found was for the load that was).
       climbing = true
-      hold = backoffs > 0 ? c.dropHolds[Math.min(backoffs - 1, c.dropHolds.length - 1)] : c.descendHold
+      backoffs = 0
+      hold = c.descendHold
       if (scale > floor() + 1e-6) return setScale(bound(scale * 0.9))
       if (shed < QUALITY_STEPS.length) { shed++; sinceChange = 0; gapN = 0; return true }
       // The floor, every step shed, and the GPU still makes the frames late: with a clock to say when that changes, the picture is given back.
@@ -470,7 +477,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     const calmUnder = paceMs > f.budgetMs ? floorLate + c.paceTolerance * 0.4 : 0.02
     if (late <= calmUnder && !lateNow && (paceMs > f.budgetMs || f.intervalMs <= budget * 1.04) && f.workCpuMs < budget * 0.65) {
       // Coming back is as quick as coming down until a probe fails; each failed probe then doubles the wait, up to eight times.
-      const dwell = backoffs > 0 ? c.probeDwell * (1 << Math.min(3, backoffs - 1)) : climbing ? Math.min(c.probeDwell, c.raiseDwell) : c.probeDwell
+      const dwell = climbing ? Math.min(c.probeDwell, c.raiseDwell) : c.probeDwell * (1 << Math.min(3, Math.max(0, backoffs - 1)))
       if (++calmRun < dwell || sinceChange < hold) return false
       calmRun = 0
       if (shed > 0) { shed--; sinceChange = 0; gapN = 0; lastRaise = true; lastRaiseStep = true; return true }
@@ -573,8 +580,10 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       pFixed = pWhole ? Math.max(0, (frameMs as number) - pScaled) : Math.max(0, fixedMs)
     },
     frame(f: GovernorFrame): boolean {
-      // While the world arrives, readings are of a frame that will not last and late frames are the loading's.
-      if (role === 'off' || f.arriving) { pending = false; return false }
+      // While the world arrives, readings are of a frame that will not last and late frames are the loading's. (The
+      // readings of its last frames come a few frames after it: they are let go by too.)
+      if (role === 'off' || f.arriving) { pending = false; arrived = 4; return false }
+      if (arrived > 0) { arrived--; pending = false }
       if (pending) take(fitted(f))
       sinceChange++
       sinceDrop++

@@ -50,7 +50,7 @@ export interface FrameCostState {
   /** The last frame read, ms: first pass's start to last pass's end, and the passes added up. */
   readonly spanMs: number
   readonly sumMs: number
-  /** Of the frames kept (the last 256 read): the usual span, the slow one in twenty, and the share over `budgetMs`. */
+  /** Of the frames kept (the last 256 read), by their passes added up: the usual one, the slow one in twenty, and the share over `budgetMs`. */
   readonly p50: number
   readonly p95: number
   readonly overShare: number
@@ -76,7 +76,7 @@ export interface FrameCost {
   /** The frame just drawn, for the trace: the interval that ended at its start, the thread's own work and its wait to present, ms. */
   note(gapMs: number, workMs: number, presentMs: number): void
   state(budgetMs: number): FrameCostState
-  /** The last frames (up to 2048), oldest first, each `[gapMs, workMs, presentMs, spanMs]` in tenths of a ms (span -1: not stamped). */
+  /** The last frames (up to 2048), oldest first, each `[gapMs, workMs, presentMs, sumMs]` to a tenth of a ms (sum -1: not stamped). */
   trace(): number[][]
 }
 
@@ -110,8 +110,8 @@ export function createFrameCost(opts: {
   let frame = 0, read = 0, missed = 0, overlapped = 0, lastSpan = 0, lastSum = 0, lastPasses = 0
   /** The latest end stamp read, ns (as a double: good to the microsecond for a century): an older start is a stale slot. */
   let latestEnd = 0
-  const spans = new Float32Array(KEPT)
-  const tGap = new Float32Array(TRACE), tWork = new Float32Array(TRACE), tPresent = new Float32Array(TRACE), tSpan = new Float32Array(TRACE).fill(-1)
+  const sums = new Float32Array(KEPT)
+  const tGap = new Float32Array(TRACE), tWork = new Float32Array(TRACE), tPresent = new Float32Array(TRACE), tSum = new Float32Array(TRACE).fill(-1)
 
   const turnOff = (why: string) => {
     if (!on) return
@@ -140,9 +140,9 @@ export function createFrameCost(opts: {
     if (got === 0) return
     const spanMs = (last - first) / 1e6, sumMs = sum / 1e6
     lastSpan = spanMs; lastSum = sumMs; lastPasses = got
-    spans[read % KEPT] = spanMs
+    sums[read % KEPT] = sumMs
     read++
-    if (frame - e.frame < TRACE) tSpan[e.frame % TRACE] = spanMs
+    if (frame - e.frame < TRACE) tSum[e.frame % TRACE] = sumMs
     // In order, passes cannot add up to more than the stretch they lie in (half a ms and 5% for the stamps' rounding).
     if (sumMs > spanMs * 1.05 + 0.5 && ++overlapped >= 8 && overlapped * 4 > read) { turnOff('pass times overlap: this GPU does not draw passes in order'); return }
     if (on) onCost(e.scale, sumMs, spanMs)
@@ -197,7 +197,7 @@ export function createFrameCost(opts: {
     get on() { return on },
     begin(skip: boolean): boolean {
       frame++
-      tSpan[frame % TRACE] = -1
+      tSum[frame % TRACE] = -1
       open = null
       if (!on || skip) return false
       for (let i = 0; i < RING; i++) {
@@ -232,7 +232,7 @@ export function createFrameCost(opts: {
     },
     state(budgetMs: number): FrameCostState {
       const n = Math.min(read, KEPT)
-      const kept = Array.from(spans.subarray(0, n)).sort((a, b) => a - b)
+      const kept = Array.from(sums.subarray(0, n)).sort((a, b) => a - b)
       const r = (v: number) => Math.round(v * 100) / 100
       let over = 0
       for (const v of kept) if (v > budgetMs) over++
@@ -247,7 +247,7 @@ export function createFrameCost(opts: {
       const t = (v: number) => Math.round(v * 10) / 10
       for (let f = Math.max(1, frame - TRACE + 1); f <= frame; f++) {
         const at = f % TRACE
-        rows.push([t(tGap[at]), t(tWork[at]), t(tPresent[at]), t(tSpan[at])])
+        rows.push([t(tGap[at]), t(tWork[at]), t(tPresent[at]), t(tSum[at])])
       }
       return rows
     },
