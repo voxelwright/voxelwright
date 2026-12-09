@@ -28,6 +28,8 @@ export interface HuskStreet extends HuskStreetPass {
   record(pass: GPURenderPassEncoder): void
   recordGlass(pass: GPURenderPassEncoder): void
   recordAux(pass: GPURenderPassEncoder): void
+  /** Resolves once every level is on the GPU (a whole-pack load resolves at once). */
+  whenReady?(): Promise<void>
   /** Shows the voxel looks again and lets go of the GPU side. */
   unload(): void
 }

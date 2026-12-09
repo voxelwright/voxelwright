@@ -46,7 +46,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './kit.mjs'
-import { evenShares, judgePlay, sayVerdict } from './play-verdict.mjs'
+import { evenShares, judgeHuskLoad, judgePlay, sayHuskLoad, sayVerdict } from './play-verdict.mjs'
 import { attribute, markScript, sayTrace, startTrace } from './play-trace.mjs'
 import { censusScript, sayCensus, summarizeCensus } from './play-census.mjs'
 
@@ -126,7 +126,7 @@ if (has('census') || probesAblated || holdOff.some((name) => name.includes(':'))
 await context.addInitScript((LAPS) => {
   // Every frame's start on the page's clock and its laps, in arrays made once: nothing is allocated as frames pass.
   const CAP = 40_000
-  const G = (globalThis.__play = { on: false, openedAt: 0, gaps: [], samples: [], stalls: [], lapMost: {}, gpuSum: 0, gpuN: 0, lastSample: 0, n: 0, ticks: new Float64Array(CAP), laps: new Float32Array(CAP * LAPS.length), calls: {} })
+  const G = (globalThis.__play = { on: false, openedAt: 0, gaps: [], gapAt: [], samples: [], stalls: [], lapMost: {}, gpuSum: 0, gpuN: 0, lastSample: 0, n: 0, ticks: new Float64Array(CAP), laps: new Float32Array(CAP * LAPS.length), calls: {} })
   // The browser's own calls that can hold the page's thread (an upload that reads back from the GPU, a pipeline
   // compiled where it is made, a layout forced), each timed where it is called: how often, how long in all, and the
   // longest one. It needs no profiler, so it says the same of a deployed, bundled page and of a phone's. Two clock
@@ -206,7 +206,7 @@ await context.addInitScript((LAPS) => {
       // (The governor's lock on the pacer as the window opened: its changes in the window are counted from here.)
       G.lockAtOpen ??= { changes: e.governor?.lockChanges ?? null, visits: e.governor?.visits ?? null }
       const gap = now - last
-      G.gaps.push(gap)
+      G.gaps.push(gap); G.gapAt.push(now)
       const laps = e.laps ?? {}
       for (const k in laps) { const v = laps[k]; if (typeof v === 'number' && v > (G.lapMost[k] ?? 0)) G.lapMost[k] = v }
       const gpuMs = typeof e.gpuMs === 'number' ? e.gpuMs : 0
@@ -314,19 +314,19 @@ try {
     if (holdOff.length) console.log(`held off for the whole chase${toggleMs ? `, in turns of ${toggleMs} ms` : ''}: ${holdOff.join(', ')}`)
     if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
     if (tracing) trace = await startTrace(context, page)
-    await page.evaluate(() => { const G = globalThis.__play; G.openedAt = G.lastSample = performance.now(); G.on = true })
+    await page.evaluate(() => { const G = globalThis.__play; G.openedAt = G.lastSample = performance.now(); G.on = true; globalThis.engine.huskGo?.() })
     const shooting = shoot(page)
     chase = await runHighSpeedDriveBeat(page, { durationSec: seconds, seed: setup.seed, waypoints: NIGHT_CHASE_WAYPOINTS, targetKmh: 165, weave: true })
     shooting.stop()
   } else {
     if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
     if (tracing) trace = await startTrace(context, page)
-    await page.evaluate(() => { const G = globalThis.__play; G.openedAt = G.lastSample = performance.now(); G.on = true })
+    await page.evaluate(() => { const G = globalThis.__play; G.openedAt = G.lastSample = performance.now(); G.on = true; globalThis.engine.huskGo?.() })
     const shooting = shoot(page)
     await page.waitForTimeout(seconds * 1000)
     shooting.stop()
   }
-  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, arrivals: (() => { const a = globalThis.engine.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: globalThis.engine.governor ?? null, resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })() } })
+  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, gapAt: G.gapAt, husk: (() => { const e = globalThis.engine; const st = e.huskStreet?.(); return e.huskLoad ? { load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, arrivals: (() => { const a = globalThis.engine.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: globalThis.engine.governor ?? null, resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })() } })
   // (The governor's feed is kept in a file of its own: 4096 rows.)
   const feed = got.governor?.feed ?? null
   if (got.governor) delete got.governor.feed
@@ -352,6 +352,10 @@ try {
   // the governor fitted the picture to; how even its frames were (`pace`) is judged whatever rate they came at.
   const pace = paceOf(got, device.targetFps ?? 60)
   const verdict = judgePlay({ summary, targetFps: device.targetFps ?? 60, samples: got.samples, stalls: got.stalls, pace })
+  // The mesh car's load (#961, `?huskCar=<name>&huskHold=1`): every car of the model a mesh once loaded, and no frame of
+  // the load longer than the run's own slow frames by more than a few ms.
+  const huskLoad = got.husk ? judgeHuskLoad({ gaps: got.gaps, gapAt: got.gapAt, ...got.husk }) : null
+  if (huskLoad) console.log(`\n${sayHuskLoad(huskLoad)}`)
   const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}, ${stand ? 'standing' : 'night chase'}`
   console.log(`\n${sayVerdict(verdict, label)}`)
   // Each stall with when in the window it fell and what the page's own laps say of that frame: a stall its laps do
@@ -461,7 +465,7 @@ try {
     for (const x of [...ablation.parts].sort((p, q) => q.saves - p.saves)) console.log(`  ${String(x.saves).padStart(7)} ms saved without ${x.part.padEnd(14)} (${x.ms})${Math.abs(x.saves) <= noise ? '  within the readings\' spread' : ''}`)
     console.log(`  by render scale: ${ablation.atScale.map((x) => `${x.scale}: ${x.ms}`).join(' · ')}`)
   }
-  const out = { profile: profileName, prefs, stand, seconds, seed, site: url || site.commit, device, summary, verdict, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, recorder: got.told, arrivals: got.arrivals, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
+  const out = { profile: profileName, prefs, stand, seconds, seed, site: url || site.commit, device, summary, verdict, huskLoad, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, recorder: got.told, arrivals: got.arrivals, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
   const json = arg('json', '')
   if (json) { mkdirSync(dirname(resolve(json)), { recursive: true }); writeFileSync(resolve(json), JSON.stringify(out, null, 1)) }
   // What the governor was fed frame by frame, and the window's gaps, beside it: test/res-governor.mjs replays a feed
@@ -490,6 +494,9 @@ try {
     code = 3
   } else if (pageErrors.length) {
     console.error(`\nFAILED\n  page errors: ${pageErrors.join(' | ')}`)
+    code = 1
+  } else if (huskLoad && !huskLoad.ok) {
+    console.error(`\nFAILED: the mesh car's load (${huskLoad.failures.map((x) => x.rule).join(', ')})`)
     code = 1
   } else if (!verdict.ok) {
     console.error(`\nFAILED: not smooth (${verdict.failures.map((x) => x.rule).join(', ')})`)

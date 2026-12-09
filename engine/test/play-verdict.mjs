@@ -179,6 +179,48 @@ export function judgeReport(context) {
   return judgePlay({ summary: c.summary, targetFps: num(client.targetFps) ?? num(c.targetFps) ?? 60, samples, stalls })
 }
 
+/** How much longer than the run's slow frames a frame of the mesh car's load may be (ms, #961). */
+export const HUSK_LOAD_OVER_MS = 8
+
+/**
+ * The mesh car's load (#961, `?huskCar=<name>&huskHold=1` in test/play-gate.mjs), judged from the window's gaps (ms) and
+ * the time each ended (`gapAt`, the page's clock) beside the load's stamps (`load.startedAt`, `load.readyAt`: the pack's
+ * fetch began and its last level was on the GPU) and what the street pass said at the end. Two rules:
+ * `drawn`: every car of the model is the mesh (`drawn === cars`) once loaded; `load`: no frame between the stamps ran
+ * more than `HUSK_LOAD_OVER_MS` over the 95th percentile of the frames outside them. A load that drew the pack in one
+ * frame (whole buffers, every texture) holds that frame for as long as its uploads take, and fails the second.
+ */
+export function judgeHuskLoad({ gaps = [], gapAt = [], load = null, cars = null, drawn = null, overMs = HUSK_LOAD_OVER_MS } = {}) {
+  const failures = []
+  const fail = (rule, message) => failures.push({ rule, message })
+  const facts = { cars: num(cars), drawn: num(drawn), loadMs: null, loadFrames: 0, loadWorstMs: null, p95Ms: null, overMs }
+  const t0 = num(load?.startedAt), t1 = num(load?.readyAt)
+  if (t0 === null || t1 === null) {
+    fail('load', t0 === null ? 'the load never began (no `huskCar`, or `huskHold` never released)' : 'the pack did not finish loading in the window')
+    return { ok: false, failures, facts }
+  }
+  facts.loadMs = r1(t1 - t0)
+  const inside = [], outside = []
+  for (let i = 0; i < gaps.length; i++) (gapAt[i] > t0 && gapAt[i] <= t1 ? inside : outside).push(gaps[i])
+  if (outside.length < 60 || inside.length < 1) {
+    fail('evidence', `${outside.length} frames outside the load and ${inside.length} in it: not a load to judge (needs 60 and 1)`)
+    return { ok: false, failures, facts }
+  }
+  outside.sort((a, b) => a - b)
+  const p95 = outside[Math.min(outside.length - 1, Math.floor(outside.length * 0.95))]
+  const worst = Math.max(...inside)
+  Object.assign(facts, { loadFrames: inside.length, loadWorstMs: r1(worst), p95Ms: r1(p95) })
+  if (worst > p95 + overMs) fail('load', `a ${r1(worst)} ms frame in the ${facts.loadMs} ms load (${inside.length} frames), over the run's slow frames (${r1(p95)} ms) by more than ${overMs} ms`)
+  if (!(num(cars) > 0)) fail('evidence', 'no car of the model stood in the street: nothing was drawn to judge')
+  else if (num(drawn) !== num(cars)) fail('drawn', `${drawn} of ${cars} cars of the model are the mesh once loaded`)
+  return { ok: failures.length === 0, failures, facts }
+}
+
+export function sayHuskLoad(v) {
+  const f = v.facts
+  return [`husk load: ${v.ok ? 'ok' : 'FAILED'} · ${f.loadMs ?? '-'} ms over ${f.loadFrames} frames · worst ${f.loadWorstMs ?? '-'} ms against the run's p95 ${f.p95Ms ?? '-'} ms + ${f.overMs} · drawn ${f.drawn ?? '-'} of ${f.cars ?? '-'} cars`, ...v.failures.map((x) => `  FAIL ${x.rule}: ${x.message}`)].join('\n')
+}
+
 /** One line a failure, for a console. */
 export function sayVerdict(verdict, label = 'play') {
   const f = verdict.facts
@@ -315,6 +357,19 @@ if (isMain) {
   check(rules(judgePlay({ summary: { durationS: 4, frames: 60, fpsP50: 60, fpsP95: 60, worstGapMs: 17, stalls: 0 } })) === 'evidence', 'four seconds of frames is no evidence, and fails')
   check(rules(judgePlay({})) === 'evidence', 'nothing at all fails')
   check(rules(judgePlay({ summary: { durationS: 60, frames: 3600 } })) === 'rate,slow-frames,stalls,freeze', 'a summary without its numbers fails each rule it cannot read')
+
+
+  // The mesh car's load (#961): a sliced load is even with the frames about it; a whole-buffer one holds a frame.
+  {
+    const frames = (n, ms) => Array.from({ length: n }, () => ms)
+    const at = (gs, from) => { let t = from; return gs.map((g) => (t += g)) }
+    const run = (mid, o = {}) => { const gaps = [...frames(200, 16.7), ...mid, ...frames(200, 16.7)]; const gapAt = at(gaps, 0); return judgeHuskLoad({ gaps, gapAt, load: { startedAt: gapAt[199], readyAt: gapAt[199 + mid.length] }, cars: 60, drawn: 60, ...o }) }
+    check(run(frames(30, 17.5)).ok, 'a sliced load whose frames stay near the run\'s own passes')
+    check(run([...frames(10, 16.7), 41, ...frames(19, 16.7)]).failures.map((x) => x.rule).join() === 'load', 'a load that holds one frame for 41 ms fails `load`')
+    check(run(frames(30, 16.7), { drawn: 59 }).failures.map((x) => x.rule).join() === 'drawn', 'a car of the model left as voxels fails `drawn`')
+    check(!judgeHuskLoad({ gaps: frames(300, 16.7), gapAt: at(frames(300, 16.7), 0), load: { startedAt: 3000, readyAt: null }, cars: 60, drawn: 60 }).ok, 'a load that never finished fails')
+    check(run(frames(30, 16.7), { cars: 0, drawn: 0 }).failures.map((x) => x.rule).join() === 'evidence', 'no cars is no evidence')
+  }
 
   if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
   console.log('\nplay-verdict: ok')

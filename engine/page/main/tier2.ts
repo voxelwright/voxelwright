@@ -265,13 +265,22 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     // A lazy chunk of its own in the SF bundle: fetched only here.
     void import('../husk-street.ts').then(async (m) => {
       const hs = m.createHuskStreet(device, huskCar)
+      // `huskLoad` says when the pack began loading and when its last level was ready (the play gate's load-window
+      // check, #961). `?huskHold=1` holds the load until `engine.huskGo()`, so the gate can start it in a quiet, warm scene.
+      const stamps: { startedAt: number | null; readyAt: number | null } = { startedAt: null, readyAt: null }
+      const engine = globalThis as unknown as { engine: Record<string, unknown> }
+      engine.engine.huskLoad = stamps
+      if (query.get('huskHold') === '1') await new Promise<void>((go) => { engine.engine.huskGo = () => go() })
+      stamps.startedAt = performance.now()
       let load: Awaited<ReturnType<typeof hs.load>> | null = null
       for (const url of [new URL(`husk/${huskCar}.bin`, location.href).href, `/workbench/asset/husk/${huskCar}.bin`]) {
         try { load = await hs.load(url); break } catch (e) { console.warn(`huskCar: ${e instanceof Error ? e.message : String(e)}`) }
       }
       if (!load) return
       setHuskStreet(hs)
-      Object.assign((globalThis as unknown as { engine: object }).engine, { huskStreet: () => ({ ...hs.stats(), load }) })
+      Object.assign(engine.engine, { huskStreet: () => ({ ...hs.stats(), load }) })
+      await hs.whenReady?.()
+      stamps.readyAt = performance.now()
     })
   }
 
