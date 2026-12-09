@@ -1665,6 +1665,7 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     }
     let mut buildings = Vec::with_capacity(nb);
     let style_c = is_style_c();
+    let mut pale: Vec<bool> = Vec::with_capacity(nb);
     for rb in rows_bytes.chunks_exact(24) {
         let r = [
             i32_at(rb, 0), i32_at(rb, 4), i32_at(rb, 8),
@@ -1690,6 +1691,7 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             None => r[2] as Kind,
         };
         // Style C (#1057): whatever colour the wall has, from photographs or the bake's rule, is made more vivid.
+        pale.push(style_c && style_c_pale(wall));
         let (wall, trim) = if style_c {
             let boosted = style_c_boost(wall);
             (boosted, if boosted == wall { r[3] as Kind } else { style_c_trim(r[3] as Kind, boosted) })
@@ -1718,7 +1720,7 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         });
     }
     if style_c {
-        style_c_nudge(&mut buildings);
+        style_c_nudge(&mut buildings, &pale);
     }
     let under_leaf_road = road_greys(&class, &tint, tw);
     let mut edge_len = vec![0.0f32; verts.len()];
@@ -3275,13 +3277,21 @@ impl Evidence {
     }
 }
 
-/// The hues Style C draws softer (kinds.rs `colour`, 24 round the wheel, 15 degrees apiece): yellow-green through
-/// green to mint (5 to 11: 75 to 165 degrees) and lavender (17 to 19: 255 to 285 degrees). At the mid tone these
-/// come out acid lime (148, 171, 77 at hue 5), lawn green (77, 171, 77 at 8) and grape (124, 77, 171 at 18); at the soft
-/// one (tone 2) they are (157, 171, 113), (134, 171, 134) and (151, 130, 171), sage, mint and lilac, as the plates
-/// paint them. Every other hue, gold and coral and blue and pink among them, stays golden, coral, blue and pink at mid.
+/// The hues Style C draws softer (kinds.rs `colour`, 24 round the wheel, 15 degrees apiece): lemon through yellow-green
+/// and green to mint (4 to 11: 60 to 165 degrees) and lavender (17 to 19: 255 to 285 degrees). At the mid tone
+/// (sRGB before light) these come out lemon (171, 171, 77 at hue 4, the acid yellow the first frames showed), lime
+/// (148, 171, 77 at 5), lawn green (77, 171, 77 at 8) and grape (124, 77, 171 at 18); at the soft one (tone 2) they
+/// are (171, 171, 106), (157, 171, 113), (134, 171, 134) and (151, 130, 171): butter, sage, mint and lilac, as the
+/// plates paint them. Every other hue, gold (3, 171, 148, 77 at mid) and orange and coral, cyan and blue and pink,
+/// stays at mid.
 fn style_c_loud(hue: u8) -> bool {
-    matches!(hue, 5..=11 | 17..=19)
+    matches!(hue, 4..=11 | 17..=19)
+}
+
+/// Whether a wall's colour is a pale painted tone, which Style C makes more vivid (`style_c_boost`).
+fn style_c_pale(k: Kind) -> bool {
+    let c = (k >> 8) as u8;
+    material(k) == PLASTER && c >= 16 && matches!((c - 16) % 10, 0 | 1 | 2 | 7)
 }
 
 /// Style C (#1057): a plaster wall keeps the hue it has and is made more vivid. A pale painted tone (kinds.rs tones 0,
@@ -3293,11 +3303,10 @@ fn style_c_loud(hue: u8) -> bool {
 /// and a cooked fine pack's walls agree, and it is its own fixed point: reading a pack that was already boosted
 /// changes nothing.
 fn style_c_boost(k: Kind) -> Kind {
-    let c = (k >> 8) as u8;
-    if material(k) != PLASTER || c < 16 || !matches!((c - 16) % 10, 0 | 1 | 2 | 7) {
+    if !style_c_pale(k) {
         return k;
     }
-    let hue = (c - 16) / 10;
+    let hue = ((k >> 8) as u8 - 16) / 10;
     kind(PLASTER, colour(hue, if style_c_loud(hue) { 2 } else { 3 }))
 }
 
@@ -3323,11 +3332,10 @@ fn style_c_key(b: &Building) -> u32 {
 ///
 /// `own` is each building's hue before; `near` lists each one's neighbours. A building that shares its current hue
 /// with a neighbour that outranks it (a greater key) takes the first hue of its own, then of its one-step and two-step
-/// neighbours (the way is toward orange for gold and toward teal for blue, as the plates do; a loud hue is never moved
-/// to a hue that is not loud, nor the other way round, so its tone does not change) that no neighbour has. All building
-/// move at once, three times, so a building's hue depends only on buildings within `STYLE_C_ROUNDS` of it: the same
-/// in every pack that holds that many around it, wherever the pack's edge falls. A building is never further than
-/// `STYLE_C_REACH` steps from its own hue.
+/// neighbours (the way is toward orange for gold and toward teal for blue, as the plates do) that no neighbour has.
+/// All buildings move at once, three times, so a building's hue depends only on buildings within `STYLE_C_ROUNDS` of
+/// it: the same in every pack that holds that many around it, wherever the pack's edge falls. A building is never
+/// further than `STYLE_C_REACH` steps from its own hue.
 fn style_c_settle(own: &[u8], keys: &[u32], lows: &[[i32; 2]], near: &[Vec<u32>]) -> Vec<u8> {
     let rank = |j: usize| (keys[j], lows[j]);
     let mut hue = own.to_vec();
@@ -3342,7 +3350,7 @@ fn style_c_settle(own: &[u8], keys: &[u32], lows: &[[i32; 2]], near: &[Vec<u32>]
             let down = (3..=16).contains(&h0) || keys[j] >> 8 & 1 == 1;
             let steps: [i32; 5] = if down { [0, -1, 1, -2, 2] } else { [0, 1, -1, 2, -2] };
             let free = steps.iter().filter(|s| s.abs() <= STYLE_C_REACH).map(|s| (h0 + s).rem_euclid(24) as u8).find(|&h| {
-                style_c_loud(h) == style_c_loud(own[j]) && !around().any(|q| was[q] == h)
+                !around().any(|q| was[q] == h)
             });
             if let Some(h) = free {
                 hue[j] = h;
@@ -3353,9 +3361,10 @@ fn style_c_settle(own: &[u8], keys: &[u32], lows: &[[i32; 2]], near: &[Vec<u32>]
 }
 
 /// Style C (#1057): where buildings that touch (or stand within a metre of) one another share a hue, all but one of
-/// them are nudged round the wheel (`style_c_settle`), and a trim that matches its wall's new colour goes white. Only
+/// them are nudged round the wheel (`style_c_settle`), and a trim that matches its wall's new colour goes white. A wall
+/// that was a pale tone (`pale`) takes the tone its new hue is drawn at (`style_c_boost`), the rest keep theirs. Only
 /// plaster walls with a hue take part; greys, white, own colours and other materials neither move nor count.
-fn style_c_nudge(buildings: &mut [Building]) {
+fn style_c_nudge(buildings: &mut [Building], pale: &[bool]) {
     let hued = |b: &Building| material(b.wall) == PLASTER && (b.wall >> 8) as u8 >= 16;
     let open: Vec<usize> = (0..buildings.len()).filter(|&i| hued(&buildings[i])).collect();
     if open.len() < 2 {
@@ -3403,7 +3412,7 @@ fn style_c_nudge(buildings: &mut [Building]) {
             continue;
         }
         let b = &mut buildings[i];
-        let tone = ((b.wall >> 8) as u8 - 16) % 10;
+        let tone = if pale[i] { if style_c_loud(settled[j]) { 2 } else { 3 } } else { ((b.wall >> 8) as u8 - 16) % 10 };
         b.wall = kind(PLASTER, colour(settled[j], tone));
         b.trim = style_c_trim(b.trim, b.wall);
     }
@@ -14525,10 +14534,12 @@ mod style_c_walls_tests {
                 let ((h0, t0), (h1, t1)) = (tone_of(a.0), tone_of(b.0));
                 moved += usize::from(h0 != h1);
                 assert!(hue_gap(h0, h1) <= 2, "building {i}: hue {h0} became {h1}, more than two steps");
-                assert_eq!(style_c_loud(h0), style_c_loud(h1), "building {i}: hue {h0} became {h1}, across the loud hues");
-                if style_c_loud(h0) {
-                    assert_eq!(t1, if matches!(t0, 0 | 1 | 2 | 7) { 2 } else { t0 }, "building {i}: loud hue {h0} tone {t0} became tone {t1}");
+                if matches!(t0, 0 | 1 | 2 | 7) {
+                    assert_eq!(t1, if style_c_loud(h1) { 2 } else { 3 }, "building {i}: pale hue {h0} tone {t0} became hue {h1} tone {t1}");
                 } else {
+                    assert_eq!(t1, t0, "building {i}: tone {t0} became {t1}");
+                }
+                if !style_c_loud(h1) {
                     assert!(saturation(now) >= saturation(was), "building {i}: colour {was} became {now}, less saturated");
                 }
                 assert!(t1 == t0 || !matches!(t1, 5 | 6 | 9), "building {i}: tone {t0} became the dark tone {t1}");
@@ -14540,7 +14551,7 @@ mod style_c_walls_tests {
 
     #[test]
     fn style_on_pale_walls_take_mid_and_other_tones_are_left() {
-        for hue in [0u8, 3, 13, 22] {
+        for hue in [0u8, 2, 13, 22] {
             for tone in [0u8, 1, 2, 7] {
                 let mut rows = street(2, 0, 4);
                 rows[0].wall = kind(PLASTER, colour(hue, tone)) as i32;
@@ -14552,7 +14563,7 @@ mod style_c_walls_tests {
                 assert_eq!(kept, 1, "hue {hue} pale tone {tone}: one lot keeps its hue at mid");
                 for w in &got {
                     let (h, t) = tone_of(w.0);
-                    assert_eq!(t, 3, "hue {hue} pale tone {tone}");
+                    assert_eq!(t, if style_c_loud(h) { 2 } else { 3 }, "hue {hue} pale tone {tone}");
                     assert!(hue_gap(h, hue) <= 2);
                 }
             }
@@ -14580,7 +14591,7 @@ mod style_c_walls_tests {
             assert_eq!(tone_of(walls(&pack(&rows), true)[0].0), (hue, 4), "hue {hue} vivid is left");
         }
         let loud: Vec<u8> = (0..24).filter(|&h| style_c_loud(h)).collect();
-        assert_eq!(loud, [5, 6, 7, 8, 9, 10, 11, 17, 18, 19]);
+        assert_eq!(loud, [4, 5, 6, 7, 8, 9, 10, 11, 17, 18, 19]);
     }
 
     /// Pairs of side-by-side buildings, plaster with a hue, that share one.
@@ -14594,7 +14605,7 @@ mod style_c_walls_tests {
     #[test]
     fn style_on_neighbours_that_shared_a_hue_now_differ() {
         let (mut before, mut after) = (0, 0);
-        for (hue, salt) in [(3u8, 1u32), (4, 2), (13, 3), (21, 4), (7, 5), (18, 6)] {
+        for (hue, salt) in [(3u8, 1u32), (4, 2), (13, 3), (21, 4), (7, 5), (18, 6), (16, 9), (0, 10)] {
             let mut rows = street(60, 0, salt);
             rows.iter_mut().for_each(|r| r.wall = kind(PLASTER, colour(hue, 0)) as i32);
             let bytes = pack(&rows);
@@ -14648,7 +14659,7 @@ mod style_c_walls_tests {
     fn style_on_trim_stays_unless_it_would_match_the_wall() {
         let mut rows = street(3, 0, 6);
         rows[0].wall = kind(PLASTER, colour(4, 1)) as i32;
-        rows[0].trim = kind(PLASTER, colour(4, 3)) as i32; // the colour the wall is about to take
+        rows[0].trim = kind(PLASTER, colour(4, 2)) as i32; // the colour the wall is about to take
         rows[1].wall = kind(PLASTER, colour(4, 1)) as i32;
         rows[1].trim = kind(PLASTER, colour(10, 2)) as i32;
         rows[2].wall = kind(PLASTER, grey(3)) as i32;
