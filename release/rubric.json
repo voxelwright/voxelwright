@@ -105,9 +105,9 @@
         { "id": "cars-bespoke-wheels", "text": "Pipeline generates bespoke reference-matched reusable wheels rendered on par with car body materials & lighting", "done": false },
         { "id": "cars-fleet-lineup", "text": "Cold critic approves side-by-side fleet lineup (day + rainy night)", "done": false },
         { "id": "cars-lighting-bounce", "text": "Clearcoat IBL & animated taillights/headlights light paint, asphalt, cars & smoke", "done": false },
-        { "id": "cars-furia-60", "text": "Toro Furia 6.0 (2001 fixed-headlight nose) built; 1991 model renamed Toro Furia Classic & held post-launch", "done": false },
-        { "id": "cars-starters", "text": "3 starter cars built on unified pipeline: Hoshi WRT (blue), Valor Duelist (yellow w/ black stripes), Marconi 3 (red)", "done": false },
-        { "id": "cars-rename-hawk", "text": "Rename patrol/interceptor to Caliber Hawk", "done": false }
+        { "id": "cars-furia-60", "text": "Toro Furia 6.0 (toro_furia_60 fixed-headlight nose) built; pop-up model renamed Toro Furia Classic & held post-launch", "done": false },
+        { "id": "cars-starters", "text": "3 starter cars built on unified pipeline with strictly in-game IDs: hoshi_wrt (blue), valor_duelist (yellow w/ black stripes), marconi_3 (red)", "done": false },
+        { "id": "cars-rename-hawk", "text": "Rename patrol/interceptor to Caliber Hawk (caliber_hawk) and verify zero real car brand names in repo/metadata", "done": false }
       ],
       "signoffs": []
     },

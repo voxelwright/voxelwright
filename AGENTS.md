@@ -68,6 +68,12 @@ shape comes from (#262).
   leave product requirements only in chat. Track Public Release 1 blockers in
   GitHub Milestone `Public Release 1` with `v1:*` labels, and check progress
   with `node scripts/release-status.mjs`.
+- **No real vehicle brand names in repo or issues:** Never write real-world
+  car/vehicle brand or model names into GitHub issues, asset filenames, mesh
+  IDs, or shipped JSON metadata. Stick strictly to in-game names (`hoshi_wrt`,
+  `valor_duelist`, `marconi_3`, `toro_furia_60`, `caliber_hawk`, etc.),
+  describe vehicles by silhouette and archetype, keep real-world reference
+  photos private, and ask the owner for reference photos before building.
 - **Paused (owner, December 9, 2026): the `run-agent` launcher does not work.**
   Until the owner says it is fixed, don't add `run-agent` or `queued` labels
   and don't rely on `wave-trigger.yml`. To start an issue, launch a

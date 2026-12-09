@@ -32,13 +32,14 @@ Owner bar (verbatim):
 - **Fleet & intra-car consistency:** Every launch car uses the unified mesh car pipeline with matching material, wheel, glass, and reflection standards — verified in a side-by-side fleet lineup in both daylight and rainy night.
 - **Bespoke reference-matched reusable wheels (decoupled so new cars & wheels run in parallel):** Upgrade the car pipeline (`#1094`) to generate bespoke wheels directly from each car's reference image and store them as decoupled, reusable wheel assets referenced by wheel ID (ready for future vehicle customization across other cars). Because uncut car bodies already keep open wheel wells + arch metadata, new car body work (`#1080`, `#1081`, `#1087`) proceeds in parallel and simply saves a wheel reference crop, then binds its bespoke wheel ID once `#1094` lands — zero body re-generation. Wheels must be rendered on par with the rest of the car in materials, shading, clearcoat/metallic alloy response, tire rubber, and lighting — never simplistic stand-in wheels that contrast with the body.
 - **Lighting priority:** Clearcoat + OEM paint response to sky/envProbe IBL; crisp animated taillights, brake lights, headlights, and LEDs that visibly cast bounce/glow onto car paint, asphalt, nearby cars, and smoke.
+- **Naming & IP hygiene (strict):** Never put real-world vehicle brand or model names in GitHub tickets, asset filenames, mesh IDs, or shipped JSON metadata — stick strictly to in-game names (`toro_furia_60`, `toro_furia_classic`, `hoshi_wrt`, `valor_duelist`, `marconi_3`, `caliber_hawk`, etc.) everywhere in the repo. Describe vehicles by silhouette and archetype in specs/tickets, keep real-world reference photos only in private folders/docs, and **always ask the owner for reference photos before building** a new vehicle or wheel.
 - **Launch roster requirements:**
-  - **Intro showcase car:** **Toro Furia 6.0** (modeled after the 2001 Lamborghini Diablo VT 6.0 fixed-headlight nose, fitting cleanly into the uncut single-mesh + glass-lens headlight pipeline). The existing 1991 pop-up headlight model in code is renamed **Toro Furia Classic** and held for a post-launch release once articulated pop-up headlights ship.
-  - **Starter cars (3 SF / Bay Area choices awarded after intro):**
-    1. **Hoshi WRT** — new brand *Hoshi*, inspired by Subaru WRX (popular in SF). Default color: **Blue**.
-    2. **Valor Duelist** — inspired by 3rd-generation Dodge Challenger in **Yellow**, with two black stripes on the hood and black stripes on side skirts (a nod to *Driver: San Francisco*, modernized to blend cleanly with the rest of the roster).
-    3. **Marconi 3** — quintessential SF car. Default color: **Red**.
-  - **Pre-release rename:** Rename `patrol` / `interceptor` to a pedestrian-friendly name: **Caliber Hawk**.
+  - **Intro showcase car:** **Toro Furia 6.0** (`toro_furia_60`) — early-2000s Italian mid-engine wedge supercar with flush fixed glass-covered headlights and twin round taillights (fitting cleanly into the uncut single-mesh + glass-lens headlight pipeline). The existing pop-up headlight model in code is renamed **Toro Furia Classic** (`toro_furia_classic`) and held for a post-launch release once articulated pop-up headlights ship.
+  - **Starter cars (3 SF / Bay Area choices awarded after intro — ask owner for reference photos before building):**
+    1. **Hoshi WRT** (`hoshi_wrt`) — new brand *Hoshi*, compact AWD rally sedan with hood scoop, flared fenders, and rear wing (popular in SF). Default color: **Blue**.
+    2. **Valor Duelist** (`valor_duelist`) — modern retro-styled 2-door American muscle coupe in **Yellow**, with quad round headlights, hood scoop, two black hood stripes, and black side-skirt stripes (modernized to blend cleanly with the roster).
+    3. **Marconi 3** (`marconi_3`) — sleek minimalist electric 4-door SF commuter sedan. Default color: **Red**.
+  - **Pre-release rename:** Rename `patrol` / `interceptor` to a pedestrian-friendly name: **Caliber Hawk** (`caliber_hawk`).
   - **Delivery scooter:** Regenerate scooter using the same unified car pipeline; remove other bespoke delivery-only vehicles.
 
 ---
@@ -192,7 +193,8 @@ Keep these **out** of Milestone `Public Release 1`:
 
 ## Decision Log
 
+- **2026-12-09 (Owner):** Enforced strict IP/naming hygiene: never put real-world car brand/model names in GitHub tickets, asset filenames, mesh IDs, or shipped JSON metadata (use strictly in-game names like `toro_furia_60`, `hoshi_wrt`, `valor_duelist`, `marconi_3`, `caliber_hawk`); describe vehicles by silhouette/archetype and ask owner for reference photos before building.
 - **2026-12-09 (Owner):** Added **bespoke reference-matched reusable wheels** (`#1094`, rendered on par with car body materials & lighting), decoupled via wheel-ID binding so new v1 car bodies and bespoke wheels build in parallel without blocking each other.
-- **2026-12-09 (Owner):** Locked intro showcase car to **Toro Furia 6.0** (2001 Diablo fixed-headlight nose); renamed the existing 1991 pop-up model in code to **Toro Furia Classic** and deferred it to post-launch.
+- **2026-12-09 (Owner):** Locked intro showcase car to **Toro Furia 6.0** (fixed-headlight wedge supercar nose); renamed the existing pop-up model in code to **Toro Furia Classic** and deferred it to post-launch.
 - **2026-12-09 (Owner):** Added **improved road surfaces rendering matching the Style C artbook** to the Launch 1 Artstyle C cohesion floor.
 - **2026-12-09 (Owner):** Locked Public Release 1 as single-player launch; cut Street Races from v1; confirmed Toro Furia as intro showcase car; selected 3 SF starter cars (Hoshi WRT blue, Valor Duelist yellow w/ black stripes, Marconi 3 red); renamed `patrol`/`interceptor` → Caliber Hawk; defined integrated Deliveries + Auto Stores podium w/ free Test Drive; specified all 5 failure/recovery behaviors (hospital, shore fade, flip prompt, stuck detection + Unstuck, PD respawn); mandated Cloudflare viral cost-protection audit and staging vs manual prod deploy split.
