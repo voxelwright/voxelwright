@@ -14,6 +14,21 @@ import glbio
 HERE = os.getcwd()  # classes/, envelope/ and wells/ go in the working folder (the assembler runs each node there)
 TR, TW, INSET, GAP, PITCH = 363.6, 225.0, 15.0, 70.0, 2.0
 
+def arch_run(yb, sill, rise=40.0, tol=20.0):
+    """Indices of one arch's lip in a per-column trace yb (mm, lowest outer skin per column, NaN where none): the longest contiguous run
+    raised more than `rise` over the sill, then cut to the single hump about its top. The lip falls from the arch top to both sides; a
+    column where the trace rises again (by more than `tol` over the lowest point so far; a flare's own ripple stays under it) walking outward is past the arch. Without the cut, a bumper or valance corner
+    standing higher than sill + rise next to the arch joined the run and pulled the circle fit (the Rove SUV's rear: R 469 not ~420, centre
+    69 mm low, 37 mm rearward; the four tyre bottoms then could not share one plane, #1002)."""
+    sel = yb > sill + rise
+    idx = np.where(sel)[0]; runs = np.split(idx, np.where(np.diff(idx) > 3)[0] + 1); run = max(runs, key=len)
+    y = yb[run]; top = np.where(y >= np.nanmax(y) - 4.0)[0]; a = b = int(round((top[0] + top[-1]) / 2))  # middle of the top plateau
+    lo = hi = y[a]
+    while a > 0 and y[a - 1] <= lo + tol: a -= 1; lo = min(lo, y[a])
+    while b < len(y) - 1 and y[b + 1] <= hi + tol: b += 1; hi = min(hi, y[b])
+    return run[a:b + 1]
+
+
 def main(tag, path):
     m = glbio.read(path, want_image=False)
     L = np.ptp(m['pos'][:, 0]); MM = float(os.environ['CAR_MM']) / L
@@ -41,13 +56,12 @@ def main(tag, path):
             cols = np.where((np.sign(xg) == end) & (np.abs(xg) > 600) & (np.abs(xg) < 2150))[0]
             yb = np.array([yg[np.argmax(outer[:, c])] if outer[:, c].any() else np.nan for c in cols])
             sill = np.nanpercentile(yb, 10)
-            sel = yb > sill + 40
-            px, py = xg[cols][sel], yb[sel]
-            # keep the longest contiguous raised run (the arch)
-            idx = np.where(sel)[0]; runs = np.split(idx, np.where(np.diff(idx) > 3)[0] + 1); run = max(runs, key=len)
+            run = arch_run(yb, sill)
             px, py = xg[cols][run], yb[run]
             A = np.stack([px, py, np.ones_like(px)], 1); bvec = px ** 2 + py ** 2
             c = np.linalg.lstsq(A, bvec, rcond=None)[0]; cx, cy = c[0] / 2, c[1] / 2; R = np.sqrt(c[2] + cx ** 2 + cy ** 2)
+            # the lip itself over the hub (median trace within 0.25 R of the centre): a squared-off flare's edge stands well under the circle top
+            edge = float(np.median(py[np.abs(px - cx) < 0.25 * R]))
             rr = np.hypot(X - cx, Y - cy)
             ring = (rr > R + 5) & (rr < R + 40) & (Y > cy) & np.isfinite(o)
             lip = float(np.median(o[ring]))
@@ -69,7 +83,7 @@ def main(tag, path):
             key = f'{ename}_{sname}'
             res['wheels'][key] = {
                 'arch_centre_x_mm': round(cx, 1), 'arch_centre_y_mm': round(cy, 1), 'arch_radius_mm': round(R, 1),
-                'arch_top_y_mm': round(cy + R, 1), 'tyre_centre_y_mm': round(ty, 1), 'sill_y_mm': round(float(sill), 1),
+                'arch_top_y_mm': round(cy + R, 1), 'arch_edge_y_mm': round(edge, 1), 'tyre_centre_y_mm': round(ty, 1), 'sill_y_mm': round(float(sill), 1),
                 'lip_plane_outboard_mm': round(lip, 1), 'side_ref_outboard_mm': round(float(oref), 1),
                 'usable_depth_upper_disc_mm': {'p10': round(float(np.percentile(dd, 10)), 1), 'median': round(float(np.median(dd)), 1), 'p90': round(float(np.percentile(dd, 90)), 1)} if len(dd) else None,
                 'disc_pixels_open_below_body': round(float((~np.isfinite(d)).mean()), 3),
