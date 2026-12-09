@@ -107,9 +107,10 @@ export const KITS_KEPT = 12
  * What the street did about kits, and what living wore from them: read by the play gate (`Living.arrivals`). `woke`
  * counts each part of a car woken by the street by what its kit was then: kept, still being made (`owed`), made ahead
  * and dropped since, or never asked ahead. `inReach` is the most distinct parts seen within `KIT_REACH` at once, and
- * `slowestMs` the longest a kit asked ahead took to come.
+ * `slowestMs` the longest a kit asked ahead took to come. `coarseFrames` counts each frame and each woken car drawn as its
+ * own cells while its look was still to come (street.ts `landed`), over `coarseCars` cars.
  */
-export const kitStats = { asked: 0, made: 0, kept: 0, keptBytes: 0, mostBytes: 0, inReach: 0, slowestMs: 0, woke: { kept: 0, owed: 0, dropped: 0, unasked: 0 } }
+export const kitStats = { asked: 0, made: 0, kept: 0, keptBytes: 0, mostBytes: 0, inReach: 0, slowestMs: 0, woke: { kept: 0, owed: 0, dropped: 0, unasked: 0 }, coarseFrames: 0, coarseCars: 0 }
 
 /**
  * Paces kits made ahead (`KITS_PER_SECOND`, one at a time), by the clock it is given. `due` says whether one may be

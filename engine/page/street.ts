@@ -4696,7 +4696,16 @@ export function street(o: {
     const cars = [...parked.values(), ...traffic].filter((c) => !c.thing && !c.evicted && c.model.motor)
     const keyOf = (m: Model, paint: number, i: number) => `${m.id}/${paint}/${i}`
     const partsOf = (c: Car) => wakeParts(c.model, false).map(({ i }) => keyOf(c.model, c.paint, i))
-    const want = kitsWanted(cars, at, KIT_REACH, fineKeptCap, (c) => [c.x, c.y, c.z], partsOf)
+    // First the looks the city sends into a chase on demand (its police liveries): those cars are put on the road and
+    // struck within a second, with no time to make theirs (in a night chase on a ROG Ally they were every street look
+    // that arrived late). Then the nearest cars'.
+    const sent: string[] = []
+    for (const m of ready.values()) {
+      const livery = m.motor ? policeLiveryName(m) : null, paint = livery ? m.variants.findIndex((v) => v.name === livery) : -1
+      if (paint >= 0) for (const { i } of wakeParts(m, false)) sent.push(keyOf(m, paint, i))
+    }
+    const near = kitsWanted(cars, at, KIT_REACH, fineKeptCap, (c) => [c.x, c.y, c.z], partsOf)
+    const want = [...sent, ...near.filter((k) => !sent.includes(k))].slice(0, fineKeptCap)
     if (want.length >= fineKeptCap) kitStats.inReach = Math.max(kitStats.inReach, kitsWanted(cars, at, KIT_REACH, Infinity, (c) => [c.x, c.y, c.z], partsOf).length)
     else kitStats.inReach = Math.max(kitStats.inReach, want.length)
     // Those kept already are kept longest, the nearest last of all: the least lately used is what is dropped.
@@ -4706,12 +4715,12 @@ export function street(o: {
     }
     for (const key of want) {
       if (fineKept.has(key)) continue
-      const c = cars.find((x) => wakeParts(x.model, false).some(({ i }) => keyOf(x.model, x.paint, i) === key))!
-      const i = Number(key.slice(key.lastIndexOf('/') + 1))
+      const [id, paintText, partText] = key.split('/'), m = ready.get(id)
+      if (!m) continue
       kitStats.asked++
       kitPace.asked()
       askedAhead.set(key, now)
-      void fineCells(c.model, c.paint, i).then(() => { kitStats.slowestMs = Math.max(kitStats.slowestMs, Math.round(performance.now() - now)); kitPace.answered() }, kitPace.answered)
+      void fineCells(m, Number(paintText), Number(partText)).then(() => { kitStats.slowestMs = Math.max(kitStats.slowestMs, Math.round(performance.now() - now)); kitPace.answered() }, kitPace.answered)
       return
     }
   }
@@ -4754,7 +4763,16 @@ export function street(o: {
       hide(c)
       if (w && c.thing) then?.(c.thing)
     }
+    // A woken car the street no longer draws whose look has not come is drawn as its own cells this frame (#961): counted
+    // for the play gate (look-kit.ts `kitStats`), each frame and each car.
+    for (const c of living) {
+      const t = c.thing
+      if (c.landing || !t?.alive || !t.finePending || o.alive.carved(t)) continue
+      kitStats.coarseFrames++
+      if (!coarseCars.has(t)) { coarseCars.add(t); kitStats.coarseCars++ }
+    }
   }
+  const coarseCars = new WeakSet<Thing>()
   const reachable = (feet: readonly number[] | null) => {
     for (const c of living) {
       if (!c.thing) { living.delete(c); continue }
