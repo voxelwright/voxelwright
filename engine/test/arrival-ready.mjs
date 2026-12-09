@@ -84,7 +84,7 @@ if (prefs !== 'auto') {
   }, prefs)
 }
 await context.addInitScript(() => {
-  const R = (globalThis.__ready = { frames: [], longs: [], marks: {}, samples: [], moved: null, errors: [] })
+  const R = (globalThis.__ready = { frames: [], longs: [], marks: {}, samples: [], moved: null, errors: [], loafs: [] })
   addEventListener('error', (e) => R.errors.push(String(e.message).slice(0, 200)))
   addEventListener('unhandledrejection', (e) => R.errors.push(String(e.reason?.message ?? e.reason).slice(0, 200)))
   const sample = (t) => {
@@ -113,6 +113,15 @@ await context.addInitScript(() => {
   try {
     new PerformanceObserver((list) => { for (const e of list.getEntries()) R.longs.push([e.startTime, e.duration]) }).observe({ type: 'longtask', buffered: true })
   } catch { /* no long tasks said */ }
+  // Which scripts a long frame ran (Chrome's long-animation-frame entries): what a stall is, not only when.
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        if (e.duration < 150) continue
+        R.loafs.push([e.startTime, e.duration, (e.scripts ?? []).filter((x) => x.duration >= 20).map((x) => `${x.invoker || x.invokerType} ${String(x.sourceURL ?? '').replace(/[?#].*$/, '').split('/').slice(-2).join('/')}${x.sourceFunctionName ? ` ${x.sourceFunctionName}` : ''} ${Math.round(x.duration)} ms`), Math.round(e.styleAndLayoutStart ? e.startTime + e.duration - e.styleAndLayoutStart : 0)])
+      }
+    }).observe({ type: 'long-animation-frame', buffered: true })
+  } catch { /* not this browser */ }
 })
 
 const page = await context.newPage()
@@ -173,6 +182,9 @@ if (wArr[1] > HITCH) {
   const asked = (out.loads ?? []).filter(([, t]) => t >= wArr[0] - wArr[1] - 1000 && t <= wArr[0]).map(([n, t]) => `${n} at ${s(t)}`)
   const tasks = longs.filter(([t, d]) => t + d >= wArr[0] - wArr[1] && t <= wArr[0]).map(([t, d]) => `${d.toFixed(0)} ms at ${s(t)}`)
   console.log(`  before the worst frame of the drops: asked for ${asked.length ? asked.slice(0, 12).join(', ') : 'nothing'}; long tasks ${tasks.length ? tasks.join(', ') : 'none'}`)
+  for (const [t, d, scripts, layout] of (out.loafs ?? []).filter(([t, d]) => t + d >= wArr[0] - wArr[1] - 50 && t <= wArr[0])) {
+    console.log(`  a long frame of ${d.toFixed(0)} ms at ${s(t)} (+${s(t - marks.loaderDone)} from the loader's end): ${scripts.length ? scripts.join('; ') : 'no script over 20 ms'}, style and layout ${layout} ms`)
+  }
 }
 check(wArr[1] <= HITCH, `the map and its drops: worst frame ${wArr[1].toFixed(0)} ms at ${s(wArr[0])} (bound ${HITCH} ms), ${arr.filter((x) => x[1] > HITCH).length} over it, long tasks ${blockedIn(marks.loaderDone ?? marks.going, marks.in).toFixed(0)} ms over ${s(marks.in - (marks.loaderDone ?? marks.going))}`)
 
