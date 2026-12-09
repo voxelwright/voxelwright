@@ -280,6 +280,9 @@ export interface FrameLoopController {
   readonly clock: FrameTimestampClock | null
   /** The frame's whole GPU cost, every pass stamped (gpu-frame-cost.ts): null where the GPU does not draw passes in order, or has no clock to believe. */
   readonly frameCost: FrameCost | null
+  /** Frames drawn since the page began (a refresh the pacer let go by is not one), and the display's time of the last, ms. */
+  readonly drawnFrames: number
+  readonly drawnAt: number
   readonly sunRoom: SunRoomStats
   readonly frameClock: FrameClock
   readonly watchers: Set<(gap: number) => void>
@@ -435,6 +438,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     : null
   /** The march's last span over the scale it was drawn at, squared: ms at scale 1 (0 before the frame clock's first reading). */
   let marchPerScale2 = 0
+  /** Frames drawn since the page began, and the display's time of the last one, ms. */
+  let drawnFrames = 0, drawnAt = 0
   let taaMs = 0, gtaoMs = 0, clusterLightsMs = 0, dynShadowsMs = 0, volCloudsMs = 0, froxelFogMs = 0
   const frameClock = createFrameClock(started)
   let frameMs = frameClock.frameMs, screenMs = frameClock.screenMs, fastestMs = frameClock.fastestMs
@@ -755,6 +760,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         frameClock.last = now
         return
       }
+      // A frame the page draws (a refresh the pacer let go by returned above): what a check counts and times (`engine.frames`, `engine.frameAt`).
+      drawnFrames++
+      drawnAt = now
       // Every pass begun from here to the frame's submit is stamped (gpu-frame-cost.ts), unless the frame clock times this frame.
       frameCost?.begin(Boolean(clock && !clock.busy) || off.has('frameCost'))
       const { gap, dt, discontinuity } = stepFrameClock(frameClock, now, nowResting, wasResting)
@@ -1334,6 +1342,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     started,
     clock,
     frameCost,
+    get drawnFrames() { return drawnFrames },
+    get drawnAt() { return drawnAt },
     sunRoom,
     frameClock,
     watchers,

@@ -12,7 +12,7 @@
 // Where it is on. A tile-based GPU (Apple's, a phone's) bins every pass and draws them tile by tile, so pass stamps
 // overlap (126 ms of spans in a 33 ms frame on an M1 Pro) and say nothing of the frame; Metal also caps the sample
 // buffers a pass may have. So it is on only for the adapters known to draw in order (`passesInOrder`: AMD, NVIDIA,
-// Intel, by `GPUAdapterInfo.vendor`), and it checks itself: in order, the passes' times add up to no more than the
+// Intel, by `GPUAdapterInfo.vendor`, and never on an Apple platform), and it checks itself: in order, the passes' times add up to no more than the
 // stretch from the first one's start to the last one's end. Readings that add up to more turn it off for the session.
 //
 // What it costs. On the thread: two property writes an encoder, and a pass's begin wrapped (three number writes and
@@ -35,7 +35,9 @@ const KEPT = 256, TRACE = 2048
  * add up to the frame's. Only vendors known to: every other one, and an adapter that does not say, is taken as
  * tile-based, where the governor steers on frame intervals instead.
  */
-export function passesInOrder(info: { vendor?: string } | null | undefined): boolean {
+export function passesInOrder(info: { vendor?: string } | null | undefined, platform: string = typeof navigator === 'undefined' ? '' : navigator.userAgent): boolean {
+  // (Not on an Apple platform whatever the GPU: query sets beside the frame clock's lost the device on Metal, guide/engine-page.md.)
+  if (/Mac|iPhone|iPad/.test(platform)) return false
   const vendor = String(info?.vendor ?? '').toLowerCase()
   return vendor === 'amd' || vendor === 'nvidia' || vendor === 'intel'
 }

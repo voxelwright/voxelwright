@@ -1,6 +1,7 @@
 # Dynamic resolution: how shipped engines govern it, and ours
 
-Version 1, 2026-12-05 (#704, Gate 2 lane 2P); the TSR floor, Gate 3 lane P1. Read before changing `engine/page/res-governor.ts`, its wiring in
+Version 2, 2026-12-08 (#941: the frame's whole cost, intervals the GPU made, the floor's frame); version 1, 2026-12-05
+(#704, Gate 2 lane 2P); the TSR floor, Gate 3 lane P1. Read before changing `engine/page/res-governor.ts`, its wiring in
 `features/pacing.ts` and `main.ts`, or a tier's `minRenderScale`/`maxRenderScale`/`qualityRenderScale` (`bay.ts`).
 Every line cites what was opened. *(recall)* marks what was not re-read; use it as direction, never as a constant.
 
@@ -46,20 +47,23 @@ around a target frame rate [CP-1.2].
 
 | Choice | Value | From |
 |---|---|---|
-| Signal (clocked) | the frame clock's march span, per scale², plus the timed output-size passes (TAA, froxel fog, dynamic shadows, clouds) | UE, Intel, HDRP: GPU time |
-| Signal (Safari, phones) | late rAF intervals, ignored while the main thread's own work is over 72% of the frame | no trustworthy clock (`raw-webgpu`) |
-| Aim | 85% of the frame | UE's 10%, plus 5% for the passes our clock does not time |
+| Signal (a GPU that draws passes in order: AMD, NVIDIA, Intel, not on an Apple platform) | the frame's whole cost: every pass stamped and added up (`gpu-frame-cost.ts`), read on two frames in three; the march's span is the part that grows with scale², the rest is taken as fixed and read again at each scale | UE, Intel, HDRP: GPU time. Measured: the frame clock alone read 13.4 ms of a 22 ms frame on an AMD APU (#941) |
+| Signal (tile-based: Apple; Safari, phones) | late rAF intervals the GPU made: an interval the thread held (its own work and any long task over 85% of the frame) is left out, as is every frame while the world arrives | pass times overlap on a tile-based GPU (126 ms of spans in a 33 ms frame) and a phone's clock is not a measure (`raw-webgpu`); Intel: ignore readings where the frame time is much larger than the GPU time |
+| Aim | 85% of the frame | UE's 10%, plus 5% for the copies between passes and the browser's own drawing |
 | Smoothing | 0.2 weight a reading (readings come every ~3 frames, 2 frames late) | UE's 16-frame history |
 | Outliers | a reading 1.5x the smoothed cost is held back until a second agrees | Intel |
 | Panic | 2 over-budget readings in a row: believe them, drop at once | UE `MaxConsecutiveOverBudgetGPUFrameCount` = 2 |
 | Change period | 8 frames | UE `MinResolutionChangePeriod` |
-| Raises | after 30 frames wanting more than +0.04, half the way, at most +0.05; any reading that says the raise would not fit restarts the wait | UE amortised increases; HDRP's reset on reversal and slower rises |
+| Raises | after 30 frames wanting more than +0.04, half the way, at most +0.15; any reading that says the raise would not fit restarts the wait. On intervals: down a tenth every 20 frames, up 0.05 every 30 until a probe fails; a failed probe is undone at once and the next waits 240 frames, doubling up to eight times; a probe that holds a second makes the next ones quick again | UE amortised increases; HDRP's reset on reversal. Never slower to recover than to react (#941): with +0.05 a raise and 240 frames a step, a load that went took 20 s to give back |
+| Where no picture holds the frame | at the floor with every step shed and still over the whole frame, the picture is fitted to the frame the floor gives (`paceMs`, whole refreshes) and given back to there. Whole cost: read off the model, let go when the model says the floor fits. Partial clock: the floor's measured intervals, 5% more late frames allowed than the floor had, and one 30-frame visit to the floor when the clock's cost drops a fifth. No clock: kept at the floor (nothing says when the cost changes) | owner's rule (#941): act only where acting buys the rate. An M1 Pro at Medium costs 12.8 ms + 30.8 ms x scale²: 20.5 at the floor of a 60 target |
 | Range | desktop 0.5 to 1.0, and Performance with TSR down to 0.35 (`driveMinRenderScale`, #704); phone 0.5 to 0.75; XR 0.6 to 1.0; a page opens at the Quality scale and climbs | UE 50 to 100; below 50 only with a temporal upscaler whose output-size pass is cheap (UE's TSR goes there for over-4K output [UE-TSR]) |
 | Quality mode | rests at 0.67 (TSR Quality); lowers only while the 30 lock is missed and the CPU is not the cause, then drops straight to the scale the model says fits (newest reading over the history); raises 0.05 per 240 calm frames, only when the model says it fits | owner's rule: a safety net; UE's panic drop. Measured: the east portal missed 27 to 34 of 40 frames at 0.65 while creeping 0.05 a step |
-| Quality steps at the minimum | 1. froxel fog refreshed every other frame; 2. GI cascades re-traced over 16 frames, not 8; 3. sun shadow tiles get half their share. Restored in reverse when the step's measured saving fits with the scale 0.1 above the minimum, after 240 frames | HDRP's volumetrics first; DF's Spider-Man fewer dynamic shadows; each step is a dispatch or uniform change, so none compiles a pipeline mid-race |
+| Quality steps at the minimum | 1. froxel fog refreshed every other frame; 2. GI cascades re-traced over 16 frames, not 8; 3. sun shadow tiles get half their share (seven in all: `QUALITY_STEPS`). Restored in reverse when the step's measured saving fits with the scale 0.1 above the minimum, after 45 frames, as many as it is shed after | HDRP's volumetrics first; DF's Spider-Man fewer dynamic shadows; each step is a dispatch or uniform change, so none compiles a pipeline mid-race |
 | The player's control | one Dynamic resolution switch; the Frame rate bank (30, 60, Max) is its target | Nixxes: DRS with a target frame rate |
 
-Not done: a learned headroom for untimed passes (the aim is fixed); mip bias for the render ratio; quality steps
+Not done: a held lower frame rate where the floor cannot fit (the pacer's rate is never changed: a separate decision);
+the return of the picture on a GPU with no clock at all; a split of the whole cost's fixed part into what shrinks with
+the pixels and what does not (it settles from below instead); mip bias for the render ratio; quality steps
 below 0.5 for the GI and ReSTIR resolution (they would compile pipeline variants).
 
 ## Sources

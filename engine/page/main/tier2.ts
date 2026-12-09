@@ -466,7 +466,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     applyHeroSurfaceMask: (on) => pipelines.applyHeroSurfaceMask(on),
     getPaused: () => frameLoop.paused, setPaused: (on) => { frameLoop.paused = on },
     isMenuPaused: () => frameLoop.isMenuPaused(),
-    getGpuMs: () => frameLoop.gpuMs, getFrameCost: () => frameLoop.frameCost, getWindowMs: () => frameLoop.windowMs, getCpuMs: () => frameLoop.cpuMs, getFrameMs: () => frameLoop.frameMs,
+    getGpuMs: () => frameLoop.gpuMs, getFrameCost: () => frameLoop.frameCost, getDrawnFrames: () => frameLoop.drawnFrames, getDrawnAt: () => frameLoop.drawnAt, getWindowMs: () => frameLoop.windowMs, getCpuMs: () => frameLoop.cpuMs, getFrameMs: () => frameLoop.frameMs,
     getTaaEnabled: () => graphics.taaEnabled, getTaaSharpness: () => graphics.taaSharpness,
     getTaaPass: () => pipelines.taaPass, getTaaMs: () => frameLoop.taaMs,
     getUpscaleMode: () => graphics.upscaleMode,

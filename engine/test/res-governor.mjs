@@ -374,8 +374,8 @@ const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i
   const ally = (_i, s, shed) => ({ ms: 5.3 + 22 * s * s - 0.4 * shed, scaled: 16.7 * s * s })
   const a = play({ frames: 1800, gpu: ally, seen: () => 0.6, start: 1 })
   const fits = firstAt(0, 1800, (i) => a.costs[i] <= B60)
-  assert.ok(a.g.whole, 'whole cost: the governor steers on the frame\'s whole cost')
   assert.ok(fits <= 30, `whole cost: the frame fits after ${fits} frames (want <= 30)`)
+  assert.ok(a.g.whole, 'whole cost: the governor steers on the frame\'s whole cost')
   assert.equal(shareOf(a.costs, 120, 1800, (c) => c > B60), 0, 'whole cost: frames over the budget after two seconds')
   assert.equal(shareOf(a.gaps, 120, 1800, (g) => g > B60 + 1), 0, 'whole cost: late frames after two seconds')
   assert.ok(changesIn(a.scales, 300, 1800) <= 2, `whole cost: ${changesIn(a.scales, 300, 1800)} changes after settling`)
@@ -511,8 +511,9 @@ const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i
       createCommandEncoder: () => new g.GPUCommandEncoder(),
     }
     const { createFrameCost, passesInOrder } = await import('../page/gpu-frame-cost.ts')
-    assert.ok(passesInOrder({ vendor: 'amd' }) && passesInOrder({ vendor: 'nvidia' }) && passesInOrder({ vendor: 'intel' }), 'frame cost: the vendors known to draw passes in order')
-    assert.ok(!passesInOrder({ vendor: 'apple' }) && !passesInOrder({ vendor: 'qualcomm' }) && !passesInOrder({ vendor: '' }) && !passesInOrder(undefined), 'frame cost: a tile-based or unknown adapter is not timed pass by pass')
+    assert.ok(passesInOrder({ vendor: 'amd' }, '') && passesInOrder({ vendor: 'nvidia' }, '') && passesInOrder({ vendor: 'intel' }, ''), 'frame cost: the vendors known to draw passes in order')
+    assert.ok(!passesInOrder({ vendor: 'apple' }, '') && !passesInOrder({ vendor: 'qualcomm' }, '') && !passesInOrder({ vendor: '' }, '') && !passesInOrder(undefined, ''), 'frame cost: a tile-based or unknown adapter is not timed pass by pass')
+    assert.ok(!passesInOrder({ vendor: 'intel' }, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)') && passesInOrder({ vendor: 'amd' }, 'Mozilla/5.0 (X11; Linux x86_64)'), 'frame cost: never on an Apple platform (Metal)')
     const got = [], offs = []
     const cost = createFrameCost({ device, isLost: () => false, faults: [], onCost: (scale, sumMs, spanMs) => got.push({ scale, sumMs, spanMs }), onOff: (why) => offs.push(why) })
     const settle = () => new Promise((done) => setTimeout(done, 5))
