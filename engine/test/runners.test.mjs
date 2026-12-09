@@ -94,6 +94,19 @@ test('all.mjs validates --timeout and kills a hanging check after --timeout seco
   }
 })
 
+test('sf.mjs opens the supplied absolute build directory before starting the browser', () => {
+  const dist = mkdtempSync(join(tmpdir(), 'sf-absolute-dist-'))
+  try {
+    mkdirSync(join(dist, 'sf'))
+    writeFileSync(join(dist, 'sf', 'current.json'), 'absolute-build-probe')
+    const result = runNode('test/sf.mjs', ['--no-build', '--dist', dist, '--shots', dist])
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /absolute-build-probe/)
+  } finally {
+    rmSync(dist, { recursive: true, force: true })
+  }
+})
+
 test('sf-suite.mjs rejects unknown/empty --only, exits non-zero on empty --changed, and picks changed soaks', () => {
   for (const args of [['--only', 'bogus'], ['--only', 'sf-drive,bogus'], ['--only=bogus'], ['--only']]) {
     const r = runNode('test/sf-suite.mjs', args)

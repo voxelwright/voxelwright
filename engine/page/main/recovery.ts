@@ -58,14 +58,16 @@ export function createRecovery(o: RecoveryOptions) {
   document.body.append(prompt)
 
   let active: symbol | null = null, releaseInput: (() => void) | null = null
-  let pendingOutcome: PoliceOutcome | null = null
+  let pendingOutcome: { kind: PoliceOutcome; from: Column } | null = null
+  let loadingMap = false, nextMapRequestAt = 0
   let lastDry: Column | null = null, submerged = 0, retryDelay = 0
   let sampled = 0, embedded = false, stuck = false
   const jam = stuckDetector()
   const loaded = (x: number, z: number, radius: number) => holds(o.inner(), x - radius, z - radius, x + radius, z + radius, 1)
   const solid = (x: number, y: number, z: number) => core.world_solid ? Boolean(core.world_solid(x, y, z)) : Boolean(core.world_kind(x, y, z))
   const ready = () => o.available() && !o.outcomePending() && !active && (!me.on || !!me.feet)
-  const canRecover = () => ready() && !pendingOutcome
+  const waitingForHospitalMap = () => pendingOutcome?.kind === 'wasted' && !o.map()
+  const canRecover = () => ready() && (!pendingOutcome || waitingForHospitalMap())
   const reset = () => {
     active = null
     pendingOutcome = null
@@ -79,12 +81,12 @@ export function createRecovery(o: RecoveryOptions) {
     jam.reset()
   }
 
-  const recover = async (reason: RecoveryReason): Promise<void> => {
+  const recover = async (reason: RecoveryReason, origin?: Column): Promise<void> => {
     if (!ready()) return
     const initialRide = alive.riding, seated = initialRide ? alive.where(initialRide) : null
     const feet = me.feet
     const at = seated?.at ?? feet?.at
-    const from = { x: at?.[0] ?? pose.x * M, z: at?.[2] ?? pose.z * M }
+    const from = origin ?? { x: at?.[0] ?? pose.x * M, z: at?.[2] ?? pose.z * M }
     const car = (reason === 'unstuck' || reason === 'shore') && drive(initialRide) && seated ? initialRide : null
     const yaw = seated ? Math.atan2(seated.front[0], -seated.front[2]) : feet?.yaw ?? pose.yaw
     const body: Footprint = car ? {
@@ -139,9 +141,13 @@ export function createRecovery(o: RecoveryOptions) {
           if (land) destination = station.name
         }
       } else if (reason === 'wasted') {
-        if (!o.map()) await Promise.race([o.ensureMap(), wait(1800)])
-        const hospital = hospitalNear(o.map()?.places ?? [], from)
-        if (current() && hospital) {
+        const map = o.map()
+        if (!map) {
+          pendingOutcome = { kind: reason, from }
+          return
+        }
+        const hospital = hospitalNear(map.places, from)
+        if (hospital) {
           land = await searchThere({ x: hospital.x * M, z: hospital.z * M })
           if (land) destination = hospital.name
         }
@@ -221,7 +227,12 @@ export function createRecovery(o: RecoveryOptions) {
     void recover('unstuck')
     return true
   }
-  const release = (outcome: PoliceOutcome) => { pendingOutcome = outcome }
+  const release = (kind: PoliceOutcome) => {
+    const ride = alive.riding
+    const at = (ride ? alive.where(ride)?.at : null) ?? me.feet?.at
+    pendingOutcome = { kind, from: { x: at?.[0] ?? pose.x * M, z: at?.[2] ?? pose.z * M } }
+    if (waitingForHospitalMap()) o.hud.notice('Finding the nearest hospital…', 3000)
+  }
   touch.addEventListener('click', unstuck)
   let key = actions.codeOf('unstuck')
   const keydown = (e: KeyboardEvent) => {
@@ -245,10 +256,20 @@ export function createRecovery(o: RecoveryOptions) {
     reset,
     frame(dt: number) {
       if (dt > 0 && pendingOutcome && ready()) {
-        const outcome = pendingOutcome
-        pendingOutcome = null
-        void recover(outcome)
-        return
+        if (!waitingForHospitalMap()) {
+          const { kind, from } = pendingOutcome
+          pendingOutcome = null
+          void recover(kind, from)
+          return
+        }
+        // Keep play available while the shared map loader retries. Fade only once it knows the destination.
+        if (!loadingMap && performance.now() >= nextMapRequestAt) {
+          loadingMap = true
+          void o.ensureMap().catch(() => false).finally(() => {
+            loadingMap = false
+            nextMapRequestAt = performance.now() + 2500
+          })
+        }
       }
       if (dt <= 0 || !canRecover() || !o.promptAllowed()) {
         prompt.hidden = true

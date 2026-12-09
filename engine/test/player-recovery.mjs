@@ -79,10 +79,11 @@ test('Unstuck can stay on the bridge deck above water', () => {
 
 const central = place(37.798645, -122.409863)
 const hospitalX = central.x + 600, hospitalZ = central.z - 20
-for (const [outcome, x, z, message] of [
+for (const [outcome, x, z, message, lateMap] of [
   ['busted', central.x, central.z, 'Released at Central Station.'],
   ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.'],
-]) test(`${outcome} waits for an active world, then exits the car at the destination`, { timeout: 4000 }, async () => {
+  ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.', true],
+]) test(`${outcome} ${lateMap ? 'waits for the map without blocking play' : 'waits for an active world and exits the car at the destination'}`, { timeout: 4000 }, async () => {
   const elements = new Map()
   const makeElement = () => ({
     classList: new Set(),
@@ -99,7 +100,14 @@ for (const [outcome, x, z, message] of [
   const original = { ...pose }, calls = [], notes = []
   let relocated
   const arrived = new Promise((resolve) => { relocated = resolve })
-  let available = false
+  const hospitals = [
+    { kind: 'hospital', name: 'Test Hospital', x: hospitalX / 10, z: hospitalZ / 10 },
+    { kind: 'hospital', name: 'Other Hospital', x: hospitalX / 10 + 1000, z: hospitalZ / 10 },
+  ]
+  let available = false, mapReady = !lateMap, mapRequests = 0
+  const rideAt = [original.x * 10, 23, original.z * 10]
+  let finishMap
+  const mapLoad = new Promise((resolve) => { finishMap = resolve })
   const controller = createRecovery({
     core: { ground_at: flat.ground, feet_at: flat.feet, world_kind: flat.kind, world_solid: () => 0 },
     inner: () => ({}),
@@ -107,13 +115,13 @@ for (const [outcome, x, z, message] of [
     me: { on: false, feet: null, walk(on) { calls.push(['walk', on, pose.x, pose.z]) }, down() {} },
     alive: {
       riding: vehicle,
-      where: () => ({ at: [original.x * 10, 23, original.z * 10], front: [1, 0, 0] }),
+      where: () => ({ at: rideAt, front: [1, 0, 0], rot: [0, 0, 0, 1] }),
       mount(thing, opts) { calls.push(['mount', thing, opts]); this.riding = thing },
     },
     pose, home: { x: original.x * 10, z: original.z * 10 },
     hud: { notice: (message) => notes.push(message) },
-    map: () => ({ places: [{ kind: 'hospital', name: 'Test Hospital', x: hospitalX / 10, z: hospitalZ / 10 }] }),
-    ensureMap: async () => false,
+    map: () => mapReady ? { places: hospitals } : null,
+    ensureMap: () => { mapRequests++; return mapLoad },
     available: () => available, promptAllowed: () => true, outcomePending: () => false,
     occupied: () => false, prepare: () => {},
     jumpEye: (to) => Object.assign(pose, to), onRelocate: relocated,
@@ -125,13 +133,24 @@ for (const [outcome, x, z, message] of [
     deepEqual(calls, [])
     available = true
     controller.frame(0.02)
+    if (lateMap) {
+      controller.frame(0.02)
+      equal(mapRequests, 1)
+      equal(controller.busy, false)
+      equal(controller.canRecover(), true)
+      deepEqual(calls, [])
+      rideAt[0] += 10000
+      mapReady = true
+      finishMap(true)
+      controller.frame(0.02)
+    }
     ok(elements.get('recovery-fade').classList.has('covered'))
     await arrived
     deepEqual(calls.slice(-2), [
       ['walk', true, x / 10, z / 10],
       ['mount', null, { keepEyePosition: true }],
     ])
-    deepEqual(notes, [message])
+    deepEqual(notes, lateMap ? ['Finding the nearest hospital…', message] : [message])
   } finally {
     controller.reset()
     delete globalThis.document
