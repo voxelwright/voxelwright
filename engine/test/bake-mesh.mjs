@@ -19,11 +19,13 @@ import { join } from 'node:path'
 import { decodeSurface, encodeSurface, facesWithSmooth } from '../page/fine.ts'
 import { describeCoreFailure, fineCoreStatus, getFineCore, wasmBakeMesh, wasmFacesWithSmooth } from '../page/fine-core.ts'
 import { carveWheelWells } from '../page/wheels.ts'
+import { SUSPENSION_SAG } from '../page/wheel-spec.ts'
 import { GLASS, LAMP, NONE, PAINT, TRIM, bakeGlbToCar, readGlb } from '../sf/bake-mesh.mjs'
+import { readWheelManifest } from '../sf/wheel-manifest.mjs'
 import { DETAIL_SIZE, readPng, writePng } from '../sf/detail.mjs'
 
 /** Packs a triangle mesh + PNG baseColor + PNG metallicRoughness + 90° X node rotation into a valid GLB v2 buffer. */
-function makeSyntheticCarGlb({ darkCharcoal = false, withBadge = false, clusters = false } = {}) {
+function makeSyntheticCarGlb({ darkCharcoal = false, withBadge = false, clusters = false, wells = false } = {}) {
   // Build a simple car-shaped watertight box-and-greenhouse mesh in Blender Z-up coordinates (rotated +90° around X
   // by the glTF node transform so glTF Y-up puts +Y up, +X front, Z across!).
   // Car body in glTF Y-up: x in [-2.3, 2.3], y in [0.0, 1.44], z in [-0.92, 0.92].
@@ -70,8 +72,12 @@ function makeSyntheticCarGlb({ darkCharcoal = false, withBadge = false, clusters
     addQuad([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], m.px) // +X
   }
 
-  // Lower chassis body
-  addBox(-2.3, 2.3, 0.20, 0.86, -0.90, 0.90, 'paint')
+  // Lower chassis body (or, with `wells`, one cut by two empty arches over where the wheels go, and no wheels: a
+  // generated body that comes with a wheel manifest, #961)
+  if (wells) {
+    for (const [x0, x1] of [[-2.3, -1.75], [-0.95, 0.95], [1.75, 2.3]]) addBox(x0, x1, 0.20, 0.86, -0.90, 0.90, 'paint')
+    for (const [x0, x1] of [[-1.75, -0.95], [0.95, 1.75]]) addBox(x0, x1, 0.70, 0.86, -0.90, 0.90, 'paint')
+  } else addBox(-2.3, 2.3, 0.20, 0.86, -0.90, 0.90, 'paint')
   // Sloped greenhouse trapezoid (glass on windscreen, rear glass, side windows; paint on roof rails)
   const gx0 = darkCharcoal ? -2.08 : -1.55, gx1 = 1.15, tx0 = darkCharcoal ? -1.65 : -0.95, tx1 = 0.35
   const gy0 = 0.84, gy1 = 1.44, gz0 = -0.78, gz1 = 0.78, tz0 = -0.64, tz1 = 0.64
@@ -81,7 +87,7 @@ function makeSyntheticCarGlb({ darkCharcoal = false, withBadge = false, clusters
   addQuad([gx1, gy0, gz0], [gx0, gy0, gz0], [tx0, gy1, tz0], [tx1, gy1, tz0], 'glass') // -Z left window
   addQuad([tx0, gy1, tz1], [tx1, gy1, tz1], [tx1, gy1, tz0], [tx0, gy1, tz0], 'paint') // +Y roof
   // Four wheels touching y = 0
-  for (const wx of [-1.35, 1.35]) {
+  for (const wx of wells ? [] : [-1.35, 1.35]) {
     for (const wz of [-0.82, 0.82]) {
       addBox(wx - 0.34, wx + 0.34, 0.0, 0.68, wz - 0.14, wz + 0.14, 'tyre')
     }
@@ -518,6 +524,57 @@ try {
     assert.equal(rfGrilleLamp, 0, `real front kidney grille must have 0 LAMP texels (got ${rfGrilleLamp})`)
     console.log(`  ok   real bmw-views2-colour.glb: gloss-black and matte clusters are not paint, no glass on the roof rails`)
   } else console.log(`  skip real-GLB cluster check: ${realGlb} is not on this machine`)
+  {
+    // #961: a body with empty wheel wells and no tyres bakes its wheels from a manifest. The wheels at the manifest's
+    // centres and radii, the car standing on them (tyre floor 200 mm under the body), as the page carves and draws
+    // them (`carveWheelWells` with the record's own `wheelProfile`) and as its feet rest. Without the manifest the
+    // same body is the old fault: the wheel finder reads the underbody, and the car sits on its sills.
+    const wellsPath = join(tmp, 'synth-wells.glb')
+    writeFileSync(wellsPath, makeSyntheticCarGlb({ wells: true }))
+    const side = (x) => ({ arch_centre_mm: [x, 140], default_centre_y_mm: 140, radius_mm: { default: 340 }, width_mm: { default: 240 },
+      default_outer_face_outboard_mm: 900, arch_radius_mm: 400 })
+    const manifest = { car_length_mm: 4600, wheels: { wheels: { front_left: side(1350), front_right: side(1350), rear_left: side(-1350), rear_right: side(-1350) } } }
+    const long = 120, mm = 4600 / long, per = 4
+    const want = { front: 2 + (1350 + 2300) / mm, rear: 2 + (-1350 + 2300) / mm, r: 340 / mm, floor: 200 / mm, outer: 900 / mm, width: 240 / mm }
+    const faults = ({ record, stats }) => {
+      const out = [], [w, h, d] = record.looks[0].size
+      const cells = unrun(record.looks[0].runs, record.looks[0].palette, w * h * d)
+      // The body's lowest cell between the axles (no tyre there), and the ground (the look's floor).
+      let body = -1
+      for (let y = 0; y < h && body < 0; y++) for (let z = 0; z < d; z++) if (cells[(y * d + z) * w + (w >> 1)]) { body = y; break }
+      const [rear, front] = stats.wells
+      for (const [name, well, x] of [['rear', rear, want.rear], ['front', front, want.front]]) {
+        if (Math.abs(well.x - x) > 0.6) out.push(`${name} axle at x ${well.x.toFixed(1)}, manifest ${x.toFixed(1)}`)
+        if (Math.abs(well.r - want.r) > 0.5) out.push(`${name} radius ${well.r.toFixed(1)}, manifest ${want.r.toFixed(1)}`)
+      }
+      const own = record.wheelProfile ? { own: { feet: record.wheelProfile } } : {}
+      const carved = carveWheelWells(cells, record.looks[0].size, per, [0, 0, 0], record.motor, record.size, null, { cache: false, ...own })
+      if (!carved) return [...out, 'the page does not carve its wheels']
+      carved.profile.feet.forEach((p, i) => {
+        const foot = record.motor.feet[i], axle = i < 2 ? 'front' : 'rear'
+        if (Math.abs(p.radius * per - want.r) > 0.3) out.push(`${axle} wheel ${i} drawn r ${(p.radius * per).toFixed(2)}, manifest ${want.r.toFixed(2)}`)
+        const floor = (p.restHubY - p.radius) * per
+        if (Math.abs(body - floor - want.floor) > 1) out.push(`${axle} wheel ${i} tyre floor ${(body - floor).toFixed(1)} cells under the body, manifest ${want.floor.toFixed(1)}`)
+        if (Math.abs(Math.abs(p.centerLat * per - d / 2) - (want.outer - want.width / 2)) > 0.6) out.push(`${axle} wheel ${i} centre ${(p.centerLat * per).toFixed(1)} across`)
+        const rests = foot.at[1] - foot.reach * (1 - SUSPENSION_SAG)
+        if (Math.abs(rests - (p.restHubY - p.radius)) > 0.15) out.push(`${axle} foot rests the ground at ${rests.toFixed(2)}, its tyre floor is ${(p.restHubY - p.radius).toFixed(2)}`)
+      })
+      return out
+    }
+    const baked = bakeGlbToCar({ glbPath: wellsPath, id: 'synth-wells', long, pad: 2, cabin: 'saloon', wheelManifest: manifest, cache: false })
+    assert.deepEqual(faults(baked), [], 'a manifest car stands on the manifest wheels')
+    const old = bakeGlbToCar({ glbPath: wellsPath, id: 'synth-wells', long, pad: 2, cabin: 'saloon', cache: false })
+    const oldFaults = faults(old)
+    assert.ok(oldFaults.some((f) => f.includes('tyre floor')), `without the manifest the car sits on its body: ${oldFaults.join('; ')}`)
+    assert.equal(old.record.wheelProfile, undefined, 'a bake without a manifest publishes no wheel profile')
+    // A manifest missing fields is refused, naming them.
+    const broken = structuredClone(manifest)
+    delete broken.wheels.wheels.rear_left.radius_mm
+    delete broken.car_length_mm
+    assert.throws(() => readWheelManifest(broken), /car_length_mm, wheels\.wheels\.rear_left\.radius_mm\.default/)
+    assert.throws(() => bakeGlbToCar({ glbPath: wellsPath, id: 'synth-wells', long, wheelManifest: manifest, fitTall: 0.3, cache: false }), /without fitTall/)
+    console.log(`  ok   wheels from a manifest: axles at x ${baked.stats.wells.map((w) => w.x.toFixed(1)).join(' / ')}, r ${baked.stats.wells[0].r.toFixed(1)}, tyre floor ${want.floor.toFixed(1)} cells under the body; without it: ${oldFaults.length} faults (${oldFaults[0]})`)
+  }
   {
     // #962: an over-limit mesh says so with its counts and the limit, never "no triangles" (a 4.94M-triangle car did).
     const core = getFineCore()

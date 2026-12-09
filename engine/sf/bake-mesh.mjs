@@ -4612,6 +4612,7 @@ export function bakeGlbToCar(opts) {
       typeof wheelManifest === 'string' ? wheelManifest : 'wheel manifest')
     : null
   if (manifest && opts.hero) throw new Error('a wheel manifest is for a body with no wheels; a reviewed hero has its own')
+  if (manifest && (fitTall || fitWide)) throw new Error('a wheel manifest is in the car\'s own millimetres: bake it without fitTall/fitWide (--tall/--wide)')
   if (heroOnly && opts.hero) {
     let prev = existingRecord
     if (!prev) {
