@@ -220,13 +220,89 @@ test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with
     assert.equal(worldWithR2.env.AI.type, 'ai')
 
     const publishScript = readFileSync(new URL('./publish.sh', import.meta.url), 'utf8')
-    assert.match(publishScript, /publish voxelwright https:\/\/voxels\.world dist-world/)
+    assert.match(publishScript, /publish voxelwright world https:\/\/voxels\.world dist-world/)
+    assert.match(publishScript, /publish voxelwright-dev world-dev https:\/\/dev\.voxels\.world dist-world-dev/)
   } finally {
     if (prevFeedbackStorage === undefined) delete process.env.FEEDBACK_STORAGE
     else process.env.FEEDBACK_STORAGE = prevFeedbackStorage
     if (prevFeedbackR2 === undefined) delete process.env.FEEDBACK_R2
     else process.env.FEEDBACK_R2 = prevFeedbackR2
   }
+})
+
+test('cloudflare.config.ts world-dev isolates dev.voxels.world from prod D1/R2 and deploy.yml splits push vs manual prod release', async () => {
+  const prevDbId = process.env.DEV_FEEDBACK_DB_ID
+  const prevDbName = process.env.DEV_FEEDBACK_DB_NAME
+  const prevR2 = process.env.FEEDBACK_R2
+  const prevDevR2 = process.env.DEV_FEEDBACK_R2_NAME
+  try {
+    delete process.env.DEV_FEEDBACK_DB_ID
+    delete process.env.DEV_FEEDBACK_DB_NAME
+    delete process.env.FEEDBACK_R2
+    delete process.env.DEV_FEEDBACK_R2_NAME
+    const devWorker = (await cloudflareConfig({ mode: 'world-dev', isPreview: false })).worker
+    assert.equal(devWorker.name, 'voxelwright-dev')
+    assert.deepEqual(devWorker.domains, ['dev.voxels.world'])
+    assert.equal(devWorker.workersDev, false)
+    assert.equal(devWorker.entrypoint, './world-worker.mjs')
+    assert.equal(devWorker.env.FEEDBACK_DB, undefined)
+    assert.equal(devWorker.env.FEEDBACK_R2, undefined)
+    assert.equal(devWorker.env.AI.type, 'ai')
+
+    process.env.DEV_FEEDBACK_DB_ID = 'dev-d1-uuid'
+    process.env.DEV_FEEDBACK_DB_NAME = 'voxelwright-feedback-dev'
+    process.env.FEEDBACK_R2 = 'on'
+    process.env.DEV_FEEDBACK_R2_NAME = 'voxelwright-feedback-dev'
+    const devWithStorage = (await cloudflareConfig({ mode: 'world-dev', isPreview: false })).worker
+    assert.equal(devWithStorage.env.FEEDBACK_DB.id, 'dev-d1-uuid')
+    assert.equal(devWithStorage.env.FEEDBACK_DB.name, 'voxelwright-feedback-dev')
+    assert.equal(devWithStorage.env.FEEDBACK_R2.name, 'voxelwright-feedback-dev')
+
+    const wranglerSrc = readFileSync(new URL('./wrangler.config.ts', import.meta.url), 'utf8')
+    assert.match(wranglerSrc, /mode === "world-dev" \? "dist-world-dev"/)
+
+    const workflowSrc = readFileSync(new URL('../.github/workflows/deploy.yml', import.meta.url), 'utf8')
+    assert.match(workflowSrc, /workflow_dispatch:\s*\n\s+inputs:/)
+    assert.match(workflowSrc, /environment: \$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.target \|\| 'production'\) == 'production' && 'production' \|\| 'staging' \}\}/)
+    assert.match(workflowSrc, /release:\s*\n\s+needs: deploy\s*\n\s+if: >-\s*\n\s+github\.ref == 'refs\/heads\/main' &&\s*\n\s+github\.event_name == 'workflow_dispatch' &&\s*\n\s+inputs\.target != 'dev'/)
+  } finally {
+    if (prevDbId === undefined) delete process.env.DEV_FEEDBACK_DB_ID
+    else process.env.DEV_FEEDBACK_DB_ID = prevDbId
+    if (prevDbName === undefined) delete process.env.DEV_FEEDBACK_DB_NAME
+    else process.env.DEV_FEEDBACK_DB_NAME = prevDbName
+    if (prevR2 === undefined) delete process.env.FEEDBACK_R2
+    else process.env.FEEDBACK_R2 = prevR2
+    if (prevDevR2 === undefined) delete process.env.DEV_FEEDBACK_R2_NAME
+    else process.env.DEV_FEEDBACK_R2_NAME = prevDevR2
+  }
+})
+
+test('assemble --dev --world-only builds dist-world-dev with dev origin and noindex guards', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'world-assembly-dev-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const put = (path, text) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), text)
+  }
+  const read = (path) => readFileSync(join(root, path), 'utf8')
+  put('realm/sf/index.html', '<!doctype html><html lang="en"><head><title>San Francisco</title></head><body><script type="module" src="../assets/main-deadbeef.js"></script></body></html>')
+  put('realm/assets/main-deadbeef.js', 'console.log("hi")')
+  put('site/index.html', '<html><body>Personal</body></html>')
+  put('site/blog/index.html', '<html><body>Blog</body></html>')
+  put('site/blog/favicon.svg', '<svg/>')
+  for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
+  execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only'])
+
+  assert.equal(existsSync(join(root, 'dist')), false, '--world-only skips dist/')
+  assert.equal(existsSync(join(root, 'dist-world')), false, '--dev writes dist-world-dev instead of dist-world')
+  assert.equal(read('dist-world-dev/robots.txt'), 'User-agent: *\nDisallow: /\n')
+  const index = read('dist-world-dev/index.html')
+  assert.match(index, /<title>Voxelwright \(Dev\) — San Francisco<\/title>/)
+  assert.match(index, /<meta name="robots" content="noindex, nofollow">/)
+  assert.match(index, /rel="canonical" href="https:\/\/dev\.voxels\.world\/"/)
+  assert.match(index, /"og:image" content="https:\/\/dev\.voxels\.world\/og\.png"/)
+  const headers = read('dist-world-dev/_headers')
+  assert.match(headers, /  X-Robots-Tag: noindex, nofollow\n/)
 })
 
 test('the two zahynailo-realm rules use only Free-plan constructs and redirect only realm queries at /', () => {
