@@ -35,7 +35,7 @@ export const NOTE = 12
  * lands), how dull the ears are to it (`earMuffle`, Hz: after a blast, while time is stopped) and how much of it the
  * hills send back (`hillGain`).
  */
-export const SET = { rain: 0, wind: 1, fire: 2, firePan: 3, fireLp: 4, surf: 5, surfPan: 6, under: 7, rumble: 8, rumblePan: 9, muffle: 10, roomTime: 11, roomGain: 12, world: 13, music: 14, play: 15, master: 16, cover: 17, engineRpm: 18, engineLoad: 19, engineTone: 20, tireSlip: 21, roadRoll: 22, roadRough: 23, turboBoost: 24, worldHush: 25, earMuffle: 26, hillGain: 27, engineKind: 28, waymoAvas: 29, waymoAvasPan: 30, policeSiren: 47, policeSirenPan: 48, policeSirenYelp: 49 } as const
+export const SET = { rain: 0, wind: 1, fire: 2, firePan: 3, fireLp: 4, surf: 5, surfPan: 6, under: 7, rumble: 8, rumblePan: 9, muffle: 10, roomTime: 11, roomGain: 12, world: 13, music: 14, play: 15, master: 16, cover: 17, engineRpm: 18, engineLoad: 19, engineTone: 20, tireSlip: 21, roadRoll: 22, roadRough: 23, turboBoost: 24, worldHush: 25, earMuffle: 26, hillGain: 27, engineKind: 28, waymoAvas: 29, waymoAvasPan: 30, policeSiren: 47, policeSirenPan: 48, policeSirenYelp: 49, head: 53 } as const
 /** Real-time voxel acoustics channels extending `SET` (31..46): FDN high-frequency damping, early-reflection gain/damping, architectural enclosure, and 4 spatialized early-reflection delay taps. */
 export const ACOUSTIC = { roomDamp: 31, erGain: 32, enclosure: 33, erDamp: 34, erDelay0: 35, erGain0: 36, erPan0: 37, erDelay1: 38, erGain1: 39, erPan1: 40, erDelay2: 41, erGain2: 42, erPan2: 43, erDelay3: 44, erGain3: 45, erPan3: 46 } as const
 /**
@@ -47,9 +47,9 @@ export const ACOUSTIC = { roomDamp: 31, erGain: 32, enclosure: 33, erDamp: 34, e
  */
 export const TIER = { player: 0, world: 1, radio: 2, ambience: 3 } as const
 export const DUCK = { world: 47, radio: 48, ambience: 49, worldLp: 50, radioLp: 51, ambienceLp: 52 } as const
-const SETS = 53
+const SETS = 54
 /** The least and the most each may be set to: a level is 0 to 1 whoever asks. */
-const LEAST = [0, 0, 0, -1, 40, 0, -1, 0, 0, -1, 40, 0.1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, -1, 0.05, 0, 0, 0.05, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1, 0, 0, 0, 40, 40, 40], MOST = [1, 1, 1, 1, 20000, 1, 1, 1, 1, 1, 20000, 8, 1, 1.5, 1.5, 1.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 20000, 1, 2, 1, 1, 0.95, 1, 1, 0.95, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1, 1, 1, 1, 20000, 20000, 20000]
+const LEAST = [0, 0, 0, -1, 40, 0, -1, 0, 0, -1, 40, 0.1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, -1, 0.05, 0, 0, 0.05, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1, 0, 0, 0, 40, 40, 40, 0], MOST = [1, 1, 1, 1, 20000, 1, 1, 1, 1, 1, 20000, 8, 1, 1.5, 1.5, 1.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 20000, 1, 2, 1, 1, 0.95, 1, 1, 0.95, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1, 1, 1, 1, 20000, 20000, 20000, 1.5]
 /** `head` is heard inside the head: it is not hushed, dulled or muffled with the world, and nothing of the world or the music takes its voices. */
 export const BUS = { world: 0, music: 1, play: 2, head: 3, vehicle: 4, impact: 5, ambient: 6 } as const
 /** The hills: how late they answer (s), where their answer loses its top (Hz), how much of it they answer again, and how loud it comes back. */
@@ -252,6 +252,7 @@ export class Synth {
     this.target.set([0, 0, 0, 0, 20000, 0, 0, 0, 0, 0, 20000, 0.9, 0.5, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20000, 0])
     this.target.set([0.55, 0, 0, 0.35, 0.018, 0, -0.7, 0.029, 0, 0.7, 0.043, 0, -0.35, 0.061, 0, 0.35], 31)
     this.target.set([1, 1, 1, 20000, 20000, 20000], DUCK.world)
+    this.target[SET.head] = 1
     const b = this.bus
     this.busL = [b[0], b[2], b[4], b[6], vehicle ? b[8] : null, this.drvL, this.ambL]
     this.busR = [b[1], b[3], b[5], b[7], vehicle ? b[9] : null, this.drvR, this.ambR]
@@ -1127,7 +1128,7 @@ export class Synth {
       this.hLive = loud > 1e-5 ? hn * 2 : this.hLive - len
     }
     // The music gives way to the world when the world is loud, and comes back slowly.
-    const world = now[SET.world], music = now[SET.music], play = now[SET.play], master = now[SET.master]
+    const world = now[SET.world], music = now[SET.music], play = now[SET.play], head = now[SET.head], master = now[SET.master]
     const muffleHz = now[SET.muffle]
     if (muffleHz !== this.lastMuffle) { this.lastMuffle = muffleHz; this.lastMuffleCut = this.lpCoef(muffleHz) }
     // The world alone is hushed and dulled to the ears (time slowed or stopped, the ears after a blast): what is heard in the head is not.
@@ -1159,7 +1160,7 @@ export class Synth {
       // Under water, or with a wall between, everything loses its top (two poles).
       m[0] += cut * (l - m[0]); m[1] += cut * (m[0] - m[1]); m[2] += cut * (r - m[2]); m[3] += cut * (m[2] - m[3])
       // What is in the head joins here: past the hush and both dullnesses, before the ceiling.
-      const xl = m[1] + hl[i] * master, xr = m[3] + hr[i] * master
+      const xl = m[1] + hl[i] * head * master, xr = m[3] + hr[i] * head * master
       l = xl - dc[0] + hold * dc[1]; dc[0] = xl; dc[1] = l
       r = xr - dc[2] + hold * dc[3]; dc[2] = xr; dc[3] = r
       if (!(l - l === 0) || !(r - r === 0)) { bad = true; break }

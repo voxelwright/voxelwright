@@ -499,15 +499,16 @@ export function createAiAudio(
   }
 
   // Cached SET parameter values for smooth cross-parameter beds (cover, engine kind/load/boost, waymo AVAS, fire pan/lp, etc.).
-  const setVals = new Float32Array(53)
-  const setSeen = new Uint8Array(53)
-  const setHandled = new Uint8Array(53)
+  const setVals = new Float32Array(54)
+  const setSeen = new Uint8Array(54)
+  const setHandled = new Uint8Array(54)
   setVals[SET.muffle] = 20000
   setVals[SET.earMuffle] = 20000
   setVals[SET.fireLp] = 20000
   setVals[SET.world] = 1
   setVals[SET.music] = 0.95
   setVals[SET.play] = 1
+  setVals[SET.head] = 1
   setVals[SET.master] = 1
   let lastSimRpm = NaN, lastSimLoad = NaN, lastSimLevel = NaN
   let bedsDirty = false
@@ -1179,7 +1180,7 @@ export function createAiAudio(
     const inRange = which >= 0 && which < setVals.length
     const isScalar =
       which === SET.muffle || which === SET.earMuffle || which === SET.worldHush ||
-      which === SET.world || which === SET.music || which === SET.play || which === SET.master
+      which === SET.world || which === SET.music || which === SET.play || which === SET.head || which === SET.master
     if (inRange) {
       const prev = setVals[which]
       const same = setSeen[which] === 1 && (prev === value || (Math.abs(prev - value) <= (isScalar ? 1e-4 : 1e-5) && (value !== 0 || prev === 0)))
@@ -1225,6 +1226,10 @@ export function createAiAudio(
     }
     if (which === SET.play) {
       playBusGain.gain.setTargetAtTime(clamp(value, 0, 1.5), now, 0.04)
+      return false
+    }
+    if (which === SET.head) {
+      headBusGain.gain.setTargetAtTime(clamp(value, 0, 1.5), now, 0.04)
       return false
     }
     if (which === SET.master) {

@@ -208,7 +208,7 @@ export function eggs(page: EggsPage) {
   const tell = (text: string) => { if (status.parentElement !== laidOn()) laidOn().append(status); status.textContent = text }
 
   // ── What is running, and the sky as it was before the first egg ──
-  let running: { egg: Egg; title?: string; picture: Picture | null; started: number; endsAt?: number; media?: HTMLVideoElement; youtube?: YouTubeSkylineSession; ytMeta?: { id: string; title: string; url: string; mode: 'egg' | 'iframe' }; abort?: AbortController; aspect?: number; blocked?: boolean; held?: boolean; waiting?: boolean; paused?: boolean } | null = null
+  let running: { egg: Egg; title?: string; picture: Picture | null; started: number; endsAt?: number; media?: HTMLVideoElement; youtube?: YouTubeSkylineSession; ytMeta?: { id: string; title: string; url: string; mode: 'egg' | 'iframe' }; abort?: AbortController; aspect?: number; blocked?: boolean; localMuted?: boolean; held?: boolean; waiting?: boolean; paused?: boolean } | null = null
   let fading: Picture | null = null
   let fadingYt: YouTubeSkylineSession | null = null
   let before: { hour: number | null; weather: Weather } | null = null
@@ -298,10 +298,18 @@ export function eggs(page: EggsPage) {
   const files = new Map<string, Promise<string>>()
   let currentAudioPrefs: AudioPrefs = loadAudioPrefs()
   const syncEggMediaVolume = (m: HTMLVideoElement | null = media) => {
-    if (!m) return
     const hidden = typeof document !== 'undefined' && document.hidden
-    m.volume = Math.max(0, Math.min(1, currentAudioPrefs.master * currentAudioPrefs.music))
-    m.muted = Boolean(running?.blocked || currentAudioPrefs.muted || hidden)
+    const gain = currentAudioPrefs.muted ? 0 : Math.max(0, Math.min(1, currentAudioPrefs.master * currentAudioPrefs.music))
+    const effMuted = Boolean(running?.localMuted || running?.blocked || currentAudioPrefs.muted || hidden)
+    if (running?.youtube) {
+      running.youtube.setVolume(gain)
+      running.youtube.setMuted(effMuted)
+    }
+    if (m) {
+      m.volume = gain
+      m.muted = effMuted
+    }
+    if (!player.hidden && (running?.media || running?.youtube)) showPlayer()
   }
   subscribeAudioPrefs((next) => {
     currentAudioPrefs = next
@@ -479,6 +487,7 @@ export function eggs(page: EggsPage) {
     })
     current.youtube = session
     running = current
+    syncEggMediaVolume()
     march.screen.portal = true
     march.screen.sky = true
     page.setPortal?.(true)
@@ -794,21 +803,24 @@ export function eggs(page: EggsPage) {
   muteKey.addEventListener('click', () => {
     const yt = running?.youtube
     if (yt) {
-      const next = !yt.state.muted
+      const nextLocal = !(running!.localMuted ?? false)
+      running!.localMuted = nextLocal
       running!.blocked = false
-      yt.setMuted(next)
+      syncEggMediaVolume()
       showPlayer()
-      tell(next ? 'Muted.' : 'Sound on.')
+      tell(nextLocal ? 'Muted.' : currentAudioPrefs.muted ? 'Muted in Settings.' : 'Sound on.')
       return
     }
     if (!running?.media) return
     const m = running.media
-    m.muted = !m.muted
+    const nextLocal = !(running.localMuted ?? false)
+    running.localMuted = nextLocal
     running.blocked = false
+    syncEggMediaVolume(m)
     // An unmute is a fresh tap: a video that started muted gets its sound here.
     if (!m.muted && m.paused && m.src && !running.paused && !running.waiting) run(running)
     showPlayer()
-    tell(m.muted ? 'Muted.' : 'Sound on.')
+    tell(nextLocal ? 'Muted.' : currentAudioPrefs.muted ? 'Muted in Settings.' : 'Sound on.')
   })
   pauseKey.addEventListener('click', () => {
     const r = running

@@ -1082,6 +1082,7 @@ export function combatSound(voice: CombatVoice, options: CombatSoundOptions = {}
   let saberBasePitch = COMBAT_PATCHES.saberHum.pitch
   let saberWasClashing = false
   let saberPausedAt: Vec3 | null | undefined = undefined
+  let combatPaused = false
   let saberLastSwingAt = -10
   let saberLastClashAt = -10
 
@@ -1169,10 +1170,10 @@ export function combatSound(voice: CombatVoice, options: CombatSoundOptions = {}
 
   const saberUpdate = (speed: number, angularSpeed = 0, clashing = false, at?: Vec3): void => {
     if (!saberId1 && !saberId2) {
-      if (saberPausedAt === undefined) return
+      if (combatPaused || saberPausedAt === undefined) return
       startSaberLoops(at ?? saberPausedAt ?? undefined)
-      saberPausedAt = undefined
       if (!saberId1 && !saberId2) return
+      saberPausedAt = undefined
     }
     const spd = clamp(speed, 0, 40, 0)
     const ang = clamp(angularSpeed, 0, 30, 0)
@@ -1581,18 +1582,20 @@ export function combatSound(voice: CombatVoice, options: CombatSoundOptions = {}
     },
 
     stopAll() {
+      combatPaused = false
       saberPausedAt = undefined
       releaseSaber()
       laserStop()
     },
     setPaused(paused) {
+      combatPaused = paused
       if (paused) {
         if ((saberId1 || saberId2) && saberPausedAt === undefined) saberPausedAt = null
         releaseSaber()
         laserStop()
       } else if (saberPausedAt !== undefined) {
         startSaberLoops(saberPausedAt ?? undefined)
-        saberPausedAt = undefined
+        if (saberId1 || saberId2) saberPausedAt = undefined
       }
     },
   }

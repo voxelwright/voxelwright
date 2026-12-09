@@ -239,20 +239,21 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   // given what was asked, the samples what was asked times the tier's gain).
   const racing = mixer()
   // The sample layer starts its music bus at 0.95 and nothing may ask for it before the radio does, so the duck starts from there.
-  const raw = new Float32Array(53), seen = Float32Array.of(1, 1, 1, OPEN_HZ, OPEN_HZ, OPEN_HZ), sent = new Float32Array(53)
-  const workletSent = new Float32Array(53).fill(NaN)
+  const raw = new Float32Array(54), seen = Float32Array.of(1, 1, 1, OPEN_HZ, OPEN_HZ, OPEN_HZ), sent = new Float32Array(54)
+  const workletSent = new Float32Array(54).fill(NaN)
   raw[SET.master] = 1
   raw[SET.world] = 1
   raw[SET.play] = 1
+  raw[SET.head] = 1
   raw[SET.music] = 0.95
   const userGainOf = (which: number): number => {
     if (which === SET.master) return volumePrefs.muted ? 0 : volumePrefs.master
-    if (which === SET.world || which === SET.play) return volumePrefs.sfx
+    if (which === SET.world || which === SET.play || which === SET.head) return volumePrefs.sfx
     if (which === SET.music) return volumePrefs.music
     return 1
   }
   sent[SET.music] = raw[SET.music] * userGainOf(SET.music)
-  const tierOf = new Int8Array(53).fill(-1)
+  const tierOf = new Int8Array(54).fill(-1)
   for (const w of [SET.rain, SET.wind, SET.fire, SET.surf, SET.waymoAvas, SET.policeSiren]) tierOf[w] = TIER.ambience
   tierOf[SET.rumble] = TIER.world; tierOf[SET.music] = TIER.radio
   let mixAt = context.currentTime
@@ -325,7 +326,6 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       send = Math.min(0.65, 0.08 + h.far / 120 + roomEnclosure * 0.22)
     }
     const busId = how.bus ?? BUS.world
-    if (busId === BUS.head) gain *= volumePrefs.sfx
     const whenSec = (how.when ?? context.currentTime + (how.after ?? 0)) + late
     // One-shot built-in cues use Google AI generated/sliced audio when available; held notes, playable instruments,
     // custom realm-rule patches, explicit synth-forced calls, and ungenerated cues fall back seamlessly to AudioWorklet synthesis.
@@ -370,7 +370,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   }
   const applyUserVolumes = (doFlush: boolean) => {
     try { out.gain.setTargetAtTime(targetOutGain(), context.currentTime, 0.012) } catch { /* context closed */ }
-    for (const w of [SET.master, SET.world, SET.play, SET.music]) applyBus(w)
+    for (const w of [SET.master, SET.world, SET.play, SET.head, SET.music]) applyBus(w)
     if (doFlush) flush()
   }
   applyUserVolumes(true)

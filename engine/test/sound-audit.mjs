@@ -54,8 +54,9 @@ function makeGainNode(initial = 1) {
     gain: {
       value: initial,
       lastTarget: initial,
-      setValueAtTime(v) { this.value = v; this.lastTarget = v },
-      setTargetAtTime(v) { this.value = v; this.lastTarget = v },
+      targets: [],
+      setValueAtTime(v) { this.value = v; this.lastTarget = v; this.targets.push(v) },
+      setTargetAtTime(v) { this.value = v; this.lastTarget = v; this.targets.push(v) },
       cancelScheduledValues() {},
       linearRampToValueAtTime(v) { this.value = v; this.lastTarget = v },
       exponentialRampToValueAtTime(v) { this.value = v; this.lastTarget = v },
@@ -343,6 +344,19 @@ sceneWorld.frame([10, 600, 0], 0, 0.2) // +1.0 m at y=60 m above terrain -> must
 sceneWorld.voice.flush()
 check(noteCount() >= 1, 'elevated walkway/bridge footsteps sound when grounded on foot (y=60m)')
 
+// 120 Hz render with 60 Hz unchanged solver samples must retain stride accumulation instead of resetting
+postedWorklet.length = 0
+footStub = { grounded: true, at: [10, 600, 0], walking: true }
+sceneWorld.frame([10, 600, 0], 0, 0.008)
+for (let i = 1; i <= 20; i++) {
+  const x = 10 + i * 0.5 // +0.05 m over 0.016 s (~3.1 m/s walking)
+  footStub = { grounded: true, at: [x, 600, 0], walking: true }
+  sceneWorld.frame([x, 600, 0], 0, 0.008)
+  sceneWorld.frame([x, 600, 0], 0, 0.008) // unchanged 120 Hz sub-frame
+}
+sceneWorld.voice.flush()
+check(noteCount() >= 1, 'footstep stride accumulates across unchanged 120 Hz sub-frames when grounded and walking')
+
 // Flying noclip near ground must stay silent
 footStub = null
 postedWorklet.length = 0
@@ -407,6 +421,32 @@ check(!sceneWorld.combat.saberActive, 'saber loops are released while paused')
 sceneWorld.setPaused(false)
 check(sceneWorld.combat.saberActive, 'saber hum automatically restores cleanly on unpause')
 
+// Paused saberUpdate calls must NOT recreate saber voices prematurely; suspended unpause recovers cleanly later
+sceneWorld.setPaused(true)
+postedWorklet.length = 0
+sceneWorld.combat.saberUpdate(10, 5, false, [30, 0, 0])
+check(!sceneWorld.combat.saberActive, 'saberUpdate while paused keeps saber voices released')
+v.context.state = 'suspended'
+sceneWorld.setPaused(false)
+check(!sceneWorld.combat.saberActive, 'unpausing while AudioContext is suspended keeps recovery pending')
+v.context.state = 'running'
+sceneWorld.combat.saberUpdate(2, 0, false, [30, 0, 0])
+check(sceneWorld.combat.saberActive, 'saberUpdate restores saber voices once AudioContext resumes running')
+
+// BUS.head lives on SET.head and reacts live to SFX slider changes without touching world hush
+v.setVolume({ master: 1, sfx: 0.25, muted: false })
+check(Math.abs(lastSetFromWorklet(SET.head) - 0.25) < 1e-4, 'SFX slider drives SET.head live for active head-bus effects (0.25)')
+v.setVolume({ sfx: 1 })
+
+// Pending external radio start while tab is hidden is held and resumes cleanly on foreground
+docHidden = true
+const selOk = await ears.radio.selectPlaylist({ id: 'yt-1', provider: 'youtube', name: 'Bay', uri: 'https://youtu.be/dQw4w9WgXcQ', accent: '#ff0000' }, { playSfx: false, showUi: false })
+const resumesBeforeFg = radioHeightened.resumes
+docHidden = false
+docEmitter.dispatch('visibilitychange')
+await new Promise((r) => setTimeout(r, 10))
+check(!selOk && radioHeightened.resumes > resumesBeforeFg, 'external radio selected while tab hidden stays silent and resumes on foreground')
+
 console.log('5. UI / Phone apps & full action category DSP coverage')
 const garageSrc = readFileSync(resolve(dir, '../page/garage.ts'), 'utf8')
 const policeUiSrc = readFileSync(resolve(dir, '../page/police-ui.ts'), 'utf8')
@@ -450,10 +490,10 @@ try {
   ai.set(SET.rain, 1)
   await new Promise((r) => setTimeout(r, 15))
   const bedGain = aiCtx.gains[gainsBefore]
-  check(Boolean(bedGain && bedGain.gain.lastTarget > 0.3), `AI bed initializes non-zero gain on first activation (got ${bedGain?.gain.lastTarget ?? 'missing'})`)
+  check(Boolean(bedGain && bedGain.gain.targets.some((t) => t > 0.3) && bedGain.gain.value > 0.3), `AI bed schedules non-zero gain on first activation (got value=${bedGain?.gain.value ?? 'missing'}, targets=${JSON.stringify(bedGain?.gain.targets ?? [])})`)
   ai.set(SET.rain, 0)
   await new Promise((r) => setTimeout(r, 15))
-  check(bedGain?.gain.lastTarget === 0, 'AI bed returns cleanly to zero when deactivated')
+  check(bedGain?.gain.value === 0 && bedGain.gain.targets.at(-1) === 0, 'AI bed returns cleanly to zero when deactivated')
 } finally {
   globalThis.fetch = origFetch
 }

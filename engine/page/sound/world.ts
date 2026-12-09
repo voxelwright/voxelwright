@@ -120,7 +120,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   type SirenInfo = { at: readonly [number, number, number]; intensity: number; yelp: boolean }
   const sirenSlots: Record<'player' | 'police' | 'street', SirenInfo | null> = { player: null, police: null, street: null }
   const eye = [0, 0, 0] as [number, number, number]
-  let yaw = 0, last = [0, 0, 0], walked = 0, foot = 0, wasGrounded = false, wasUnder = false, lastSplashAt = -10, firstStep = true, shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
+  let yaw = 0, last = [0, 0, 0], walked = 0, footStallSec = 0, foot = 0, wasGrounded = false, wasUnder = false, lastSplashAt = -10, firstStep = true, shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
   const lastFoot = [NaN, NaN, NaN]
   let roomState: RoomAcoustics | null = null, roomLooked = -9, roomDirty = true, roomYaw = NaN
   const roomEye = [NaN, NaN, NaN]
@@ -772,6 +772,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         const footInfo = scene.onFoot()
         if (!footInfo || under || scene.riding?.()) {
           walked = 0
+          footStallSec = 0
           wasGrounded = false
           lastFoot[0] = NaN
         } else {
@@ -786,14 +787,25 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
           }
           wasGrounded = footInfo.grounded
           const stride = footInfo.crouch ? 0.58 : 0.75
-          if (footInfo.grounded && footInfo.walking !== false && footSpeed > 0.4 && footSpeed < 18) {
-            walked += footAlong
-            if (walked > stride) {
-              walked = 0; foot ^= 1
-              voice.play(stepPatch(), { force: Math.min(0.8, 0.35 + footSpeed / 14) * (0.85 + 0.3 * Math.random()), size: 0.92 + 0.16 * Math.random(), pan: foot ? 0.12 : -0.12 })
+          if (footInfo.grounded && footInfo.walking !== false) {
+            if (footSpeed > 0.4 && footSpeed < 18) {
+              footStallSec = 0
+              walked += footAlong
+              if (walked > stride) {
+                walked = 0; foot ^= 1
+                voice.play(stepPatch(), { force: Math.min(0.8, 0.35 + footSpeed / 14) * (0.85 + 0.3 * Math.random()), size: 0.92 + 0.16 * Math.random(), pan: foot ? 0.12 : -0.12 })
+              }
+            } else if (footAlong === 0) {
+              // Solver runs at 60 Hz while render can run at 120 Hz: keep stride across unchanged sub-frames.
+              footStallSec += dt
+              if (footStallSec > 0.12) walked = 0
+            } else {
+              footStallSec = 0
+              walked = 0
             }
           } else {
             walked = 0
+            footStallSec = 0
           }
         }
       } else if (!under && !scene.riding?.() && high < 2.6 && speed > 0.4 && speed < 9) {

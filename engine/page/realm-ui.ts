@@ -2372,10 +2372,6 @@ export function realmControls(page: RealmPage) {
     syncSliderVisual(audioMasterIn)
     syncSliderVisual(audioSfxIn)
     syncSliderVisual(audioMusicIn)
-    kit?.refresh?.(audioMasterIn.closest('.vx-slider')!)
-    kit?.refresh?.(audioSfxIn.closest('.vx-slider')!)
-    kit?.refresh?.(audioMusicIn.closest('.vx-slider')!)
-    kit?.refresh?.(audioMuteIn.closest('.vx-toggle')!)
     syncKitSound(a)
   }
   syncAudioControls(initAudio)

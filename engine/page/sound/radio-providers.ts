@@ -1682,7 +1682,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
       const request = ++playbackRequest
       pendingPlayer ??= ensurePlayer().finally(() => { pendingPlayer = undefined })
       const p = await pendingPlayer
-      if (request !== playbackRequest) return false
+      if (request !== playbackRequest || (typeof document !== 'undefined' && document.hidden)) return false
       const sameLoaded = activePlaylistId === playlist.id && activeKind === parsed.kind && playerReady
       activePlaylistId = playlist.id
       activeKind = parsed.kind

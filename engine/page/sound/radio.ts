@@ -891,9 +891,15 @@ export function createRadio(
 
     applyVolumeNow()
     notify()
+    if (typeof document !== 'undefined' && document.hidden) {
+      pausedByHide = true
+      syncAmbient(false)
+      notify()
+      return false
+    }
     const saved = savedPositions.get(sourceKey(playlist.provider, playlist.id))
     const ok = await provider.playPlaylist(playlist, saved)
-    if (activeProvider !== playlist.provider || activePlaylist !== playlist || pausedByUser) return false
+    if (activeProvider !== playlist.provider || activePlaylist !== playlist || pausedByUser || pausedByHide) return false
     if (!ok) {
       // Failed to stream (e.g. disconnected or Dev Mode restriction): release ambient music if nothing plays.
       if (!provider.snapshot().playing) syncAmbient(false)
@@ -1123,8 +1129,7 @@ export function createRadio(
       syncAmbient(true)
       applyVolumeNow()
       if (activePlaylist && provider.snapshot().activePlaylistId !== activePlaylist.id) {
-        const saved = savedPositions.get(sourceKey(activeProvider, activePlaylist.id))
-        await provider.playPlaylist(activePlaylist, saved)
+        await resumeExternalProvider(provider)
       } else {
         await provider.resume()
       }
@@ -1253,11 +1258,20 @@ export function createRadio(
     snapshotCurrentPosition()
     persistPref()
   }
+  const resumeExternalProvider = async (provider: MusicProvider): Promise<void> => {
+    if (activePlaylist && provider.snapshot().activePlaylistId !== activePlaylist.id) {
+      const saved = savedPositions.get(sourceKey(activeProvider, activePlaylist.id))
+      await provider.playPlaylist(activePlaylist, saved)
+    } else {
+      await provider.resume()
+    }
+  }
+
   const onBackground = () => {
     saveOnLeave()
     if (activeProvider !== 'fm') {
       const p = providerMap[activeProvider]
-      if (p.snapshot().playing && !pausedByUser) {
+      if ((p.snapshot().playing || activePlaylist !== null) && !pausedByUser) {
         pausedByHide = true
         void p.pause()
       }
@@ -1268,7 +1282,7 @@ export function createRadio(
     pausedByHide = false
     if (activeProvider !== 'fm' && !pausedByUser && !qSoundOff) {
       applyVolumeNow()
-      void providerMap[activeProvider].resume()
+      void resumeExternalProvider(providerMap[activeProvider])
     }
   }
   const onVisChange = () => {
