@@ -61,7 +61,9 @@ for (const file of files) {
     if (!decl.every((d) => /willReadFrequently\s*:\s*true/.test(d[1]))) badUploads.push(`${key}: its context does not ask for willReadFrequently: true`)
   }
 }
-assert.ok(uploads.length >= 3, `found only ${uploads.length} uploads of a 2D canvas: is the scan still reading the page?`)
+// (Two since people's plates and the logos are painted by the sign worker, #958; its canvas is held to this by
+// test/sign-words.mjs.)
+assert.ok(uploads.length >= 2, `found only ${uploads.length} uploads of a 2D canvas: is the scan still reading the page?`)
 for (const key of UPLOAD_EXEMPT.keys()) assert.ok(uploads.includes(key), `${key} is exempt but is no longer uploaded: take it out of UPLOAD_EXEMPT`)
 assert.deepEqual(badUploads, [], `2D canvases uploaded from the GPU's keeping (slow on Vulkan, #942):\n  ${badUploads.join('\n  ')}`)
 assert.ok(found.length >= 5, `found only ${found.length} reads: is the scan still reading the page?`)

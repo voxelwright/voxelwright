@@ -8,7 +8,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { HUSK_UNIT, huskCarParam, huskModelMatrix, huskSunlit, transformPoint } from '../page/husk-car.ts'
+import { HUSK_UNIT, huskCarParam, huskModelMatrix, transformPoint } from '../page/husk-car.ts'
+import { GLASS_WGSL, HUSK_WORLD_WGSL } from '../page/husk-view.ts'
+import { LIT_NO_WORLD_WGSL, LIT_WGSL, LIT_WORDS } from '../page/oracle-glb.ts'
 import { decodeHuskPack, huskWheels } from '../sf/husk-pack.mjs'
 import { manifestFloorMm, manifestWheelCells, readWheelManifest } from '../sf/wheel-manifest.mjs'
 
@@ -81,20 +83,58 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   ok(`synthetic manifest: pack wheels on the record's within ${gap.toFixed(3)} cells (limit ${TOLERANCE}) at ${POSES.length} poses, asleep and awake; a flipped front, dropped half length, inverted turn or wrong unit is caught`)
 }
 
-// ── The sun on a car's roof: open sky, under a building's overhang, and with the sun down ──
+// ── The world's light on the mesh (#948): the sun's maps per pixel and the local lights, as the pieces take them ──
+// Before, the mesh had no binding for either: at night its paint stayed flat grey under street lamps that lit the road
+// and its own wheels, and by day a whole car was dimmed at once from five rays at its roof. What a GPU frame shows
+// (the colours) is not checked here; this holds the wiring a frame depends on.
 {
-  const size = [47, 18, 24], pose = { pos: [1000, 50, 2000], rot: qAxis([0, 1, 0], 35), off: [size[0] / 2, 0, size[2] / 2], size }
-  const m = huskModelMatrix(new Float64Array(16), pose)
-  const args = [size[1] / HUSK_UNIT, size[0] / 2 / HUSK_UNIT, size[2] / 2 / HUSK_UNIT]
-  const air = () => 0
-  // A wall 20 m tall and 30 m long, 8 m from the car toward the sun's side.
-  const wall = (x, y, z) => (x >= 1080 && x < 1090 && y < 250 && z > 1850 && z < 2150 ? 8 : 0)
-  const sun = [0.8, 0.5, 0]
-  assert.equal(huskSunlit(m, ...args, sun, air), 1, 'open sky: all of the roof is lit')
-  assert.equal(huskSunlit(m, ...args, sun, wall), 0, 'behind a wall: none of it')
-  assert.equal(huskSunlit(m, ...args, [-0.8, 0.5, 0], wall), 1, 'the sun on the other side: lit again')
-  assert.equal(huskSunlit(m, ...args, [0.8, -0.2, 0], air), 0, 'the sun down: dark')
-  ok('the sun on a car\'s roof: 1 under open sky, 0 behind a wall or with the sun down')
+  const read = (p) => readFileSync(join(here, p), 'utf8')
+  const view = read('page/husk-view.ts'), pass = read('page/husk-street.ts'), overlays = read('page/main/frame-overlays.ts'), boot = read('page/main/stage-boot.ts')
+  const shader = LIT_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL
+  // The shader's group 1 and the layout's entries agree, binding for binding.
+  const bound = [...shader.matchAll(/@group\(1\) @binding\((\d)\) var(<uniform>)? (\w+): ([\w<>]+);/g)].map((m) => [Number(m[1]), m[3], m[4]])
+  assert.deepEqual(bound, [[0, 'g', 'Globals'], [1, 'sunMap', 'texture_2d_array<f32>'], [2, 'localLights', 'LocalLights']], 'group 1 binds the march globals, the sun maps and the local lights')
+  assert.match(view, /bindGroupLayouts: \[bindLayout, worldLayout\]/, 'the mesh pipelines carry group 1')
+  assert.match(view, /label: 'husk-world-bgl',\n\s+entries: \[\n\s+\{ binding: 0, [^\n]*buffer: \{ type: 'uniform' \} \},\n\s+\{ binding: 1, [^\n]*sampleType: 'unfilterable-float', viewDimension: '2d-array' \} \},\n\s+\{ binding: 2, [^\n]*buffer: \{ type: 'uniform' \} \},/, 'the layout matches what the shader declares')
+  assert.match(view, /code: LIT_WGSL \+ HUSK_WORLD_WGSL \+ GLASS_WGSL/, 'the mesh module is built with the world hooks')
+  // The engine's own rules, not a copy: sunlit (march.ts) and evalLocalLights (lights.ts), each defined once.
+  assert.equal([...shader.matchAll(/\bfn sunlit\(/g)].length, 1)
+  assert.equal([...shader.matchAll(/\bfn evalLocalLights\(/g)].length, 1)
+  // The frame (#948, second round): sunlit and evalLocalLights take the point from the march's anchor
+  // (Math.floor(eye / 64) * 64), the frame the sun maps, \`g.eye\` and the light buffer's positions and grid are in. The
+  // mesh's \`in.world\` is measured from the same anchor, so the hooks pass it as it is. The first round added the
+  // anchor back (an absolute point, ~66,000 cells off): \`sunlit\` found no map and said -1 (read as lit, so the body
+  // never took the sun's shadow and at dawn missed the sun) and no lamp's grid cell held it (the body never took a
+  // lamp: a test lamp beside the car added 0.000 to its door while lighting its wheels).
+  assert.match(HUSK_WORLD_WGSL, /fn litSunSeen\([^)]*\) -> f32 \{\n\s+let sunny = sunlit\(p, n, 0u\);/, 'the sun hook reads the sun maps at the anchor-relative point')
+  assert.match(HUSK_WORLD_WGSL, /return evalLocalLights\(p, n, rd, albedo, rough, coat, 0\.0\);/, 'the local-light hook reads the local lights at the anchor-relative point')
+  assert.doesNotMatch(HUSK_WORLD_WGSL + LIT_WGSL, /u\.origin|origin: vec4f/, 'no absolute origin reaches the world hooks')
+  const anchorOf = /\[?\s*Math\.floor\(v\.eye\[(\d)\] \/ 64\) \* 64/g
+  for (const [name, src] of [['husk-view', view], ['husk-street', pass]]) {
+    assert.deepEqual([...src.matchAll(anchorOf)].map((m) => m[1]).slice(0, 3), ['0', '1', '2'], `${name} measures from the march's anchor`)
+  }
+  const march = read('page/march.ts'), lightsMain = read('page/main/local-lights.ts')
+  assert.match(march, /const anchor = view\.eye\.map\(\(v\) => Math\.floor\(v \/ SIDE\) \* SIDE\)/, 'the march anchors at SIDE')
+  assert.match(read('page/world.ts'), /export const SIDE = 64\n/, 'SIDE is the 64 cells the mesh passes anchor at')
+  assert.match(lightsMain, /const ancX = Math\.floor\(v\.eye\[0\] \/ SIDE\) \* SIDE/, 'the light buffer is anchored as the march is')
+  // The paint and the glass both use the hooks: the sun's direct light through the shadow, the local lights added.
+  assert.match(LIT_WGSL, /let sunSeen = litSunSeen\(in\.world,[^\n]*\n[\s\S]*let sunIrrad = solar \* studio \* sunSeen;/, 'paint: the direct sun is shadowed per pixel')
+  assert.match(LIT_WGSL, /let localLit = litLocal\([^\n]*\n\s+return diffuse \+ coatTerm \+ env \+ localLit;/, 'paint: local lights are added')
+  assert.match(GLASS_WGSL, /let nl = max\(dot\(n, l\), 0\.0\) \* litSunSeen\(in\.world, n\);/, 'glass: the sun is shadowed per pixel')
+  assert.match(GLASS_WGSL, /litLocal\(in\.world, n, -v, tint\.rgb/, 'glass: local lights reach it')
+  // The source view (no world) has the hooks as stubs; every LitU writer sizes its uniform by LIT_WORDS.
+  assert.match(LIT_NO_WORLD_WGSL, /fn litSunSeen\([^)]*\) -> f32 \{ return 1\.0; \}/)
+  assert.equal(LIT_WORDS, 92)
+  assert.match(LIT_WGSL, /material: vec4f,\n\}/, 'LitU ends with the material, words 88..91')
+  for (const [name, src] of [['husk-view', view], ['husk-street', pass]]) {
+    assert.doesNotMatch(src, /new Float32Array\(9\d\)|size: 9\d \* 4|words\[9[2-5]\]/, `${name} sizes its uniform by LIT_WORDS and writes inside it`)
+  }
+  // The street pass binds group 1 for every draw, from the march's own buffers; no whole-car dimming is left.
+  assert.match(pass, /function draw\([^)]*\) \{\n\s+if \(!loaded \|\| !active\) return\n\s+pass\.setBindGroup\(1, active\.world\)/)
+  assert.doesNotMatch(pass, /words\[75\]|huskSunlit|litAim/, 'no whole-car sun dimming')
+  assert.match(overlays, /h\.world = \{ globals: march\.globals, sunMap: march\.sun\.all, localLights: march\.localLights\.buffer \}/)
+  assert.match(boot, /createHuskView\(device, \(\) => \(\{ globals: march\.globals, sunMap: march\.sun\.all, localLights: march\.localLights\.buffer \}\)/)
+  ok('the world\'s light on the mesh: group 1 binds the sun maps and local lights, paint and glass read them through the engine\'s own sunlit and evalLocalLights, no whole-car dim')
 }
 
 // ── The real pair, when named ──

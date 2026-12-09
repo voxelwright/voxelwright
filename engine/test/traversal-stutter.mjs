@@ -70,7 +70,6 @@ test('offscreen 2D canvases feeding WebGPU uploads use willReadFrequently and sc
 
   for (const [rel, pattern] of [
     ['page/sign-words.ts', /paper\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
-    ['page/people.ts', /paper\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
     ['page/pieces.ts', /canvas\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
     ['page/neon.ts', /c\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
     ['page/logos.ts', /small\.getContext\('2d',\s*\{\s*willReadFrequently:\s*true\s*\}\)/],
@@ -422,7 +421,7 @@ test('street.ts keeps prior cableBases across light updates and prunes minGap id
 })
 
 test('HUD DOM queries, people sign writes, and Voxelmorphism kit retint stay throttled/scoped', () => {
-  assert.match(read('page/people.ts'), /MAX_SIGN_WRITES_PER_FRAME/)
+  assert.match(read('page/people.ts'), /MAX_PLATE_ASKS_PER_FRAME/)
   const hudSrc = read('page/play-hud.ts')
   assert.match(hudSrc, /lastKitScan/, 'play-hud.ts must throttle o.ui.kit adoption scan')
   assert.match(hudSrc, /const anyCue = cueChute \|\| cueFly \|\| cueLand/)

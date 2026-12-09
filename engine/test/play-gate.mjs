@@ -9,6 +9,7 @@
 //                           [--seconds 30] [--stand] [--seed 1] [--wait 600] [--json file] [--headed] [--trace [folder]]
 //                           [--ablate [part,part,...]] [--census] [--query "a=1&b=2"] [--chrome-trace file]
 //                           [--chrome-arg=--switch=value ...] [--off part,nodraw:pass,... [--off-toggle ms]]
+//                           [--shots folder [--shot-every 2]]
 //
 //   --profile  the window: `desktop-ultrawide` is the owner's (3384 x 1289 at 1), `desktop` 1920 x 1080, `phone` an
 //              iPhone's (440 x 755 at 3, touch)
@@ -27,6 +28,9 @@
 //              read for each. Where the GPU is what holds the frame, that time is the frame's whole cost on the GPU
 //              (the page's own GPU clock times only some passes, and on Apple GPUs reads low), so the difference is
 //              what the part costs. A minute or two more; it changes no verdict.
+//   --shots    the picture every `--shot-every` seconds of the window (2 by default), kept in the folder as
+//              `at-<seconds>s.png`: what the chase looked like, for the look before a score (a struck car, a sign, a
+//              person's plate). Reading the picture back holds the page, so such a run is void: it judges nothing.
 //   --census   what a frame asks of the GPU, counted over the judged frames (test/play-census.mjs): passes, draw calls,
 //              vertices, bind-group sets and separate buffer writes, by pass and by buffer. These are commands the
 //              browser's GPU process works through one at a time whatever the picture's size.
@@ -105,6 +109,8 @@ const chromeArgs = process.argv.filter((a) => a.startsWith('--chrome-arg=')).map
 // `--off a,b`: `engine.off` names held for the whole chase (a part, or a probe of one pass such as `nodraw:far`), so a
 // trace taken from outside the page (test/metal-trace.mjs) sees the frame with that part left out.
 const holdOff = arg('off', '') ? arg('off', '').split(',').filter(Boolean) : []
+// `--shots <folder>`: pictures of the window (a void run: reading a picture back holds the page).
+const shotsDir = arg('shots', '') ? resolve(arg('shots', '')) : ''
 const browser = await launchChrome({ ...CHROME, headless: !has('headed'), args: [...CHROME.args, '--disable-blink-features=AutomationControlled', ...chromeArgs] })
 const context = await browser.newContext({ ...PROFILES[profileName], bypassCSP: true })
 if (prefs !== 'auto') {
@@ -217,6 +223,21 @@ await context.addInitScript((LAPS) => {
   }
   requestAnimationFrame(tick)
 }, LAPS)
+/** `--shots`: the page's picture every `--shot-every` seconds from now until `stop()`, one at a time, named by when it was asked for. */
+function shoot(page) {
+  if (!shotsDir) return { stop() {} }
+  mkdirSync(shotsDir, { recursive: true })
+  const began = Date.now(), everyMs = Math.max(0.25, Number(arg('shot-every', '2'))) * 1000
+  let busy = false, taken = 0
+  const timer = setInterval(async () => {
+    if (busy) return
+    busy = true
+    const at = ((Date.now() - began) / 1000).toFixed(1).padStart(4, '0')
+    try { await page.screenshot({ path: join(shotsDir, `at-${at}s.png`) }); taken++ } catch { /* the page went away: the run says so itself */ }
+    busy = false
+  }, everyMs)
+  return { stop() { clearInterval(timer); console.log(`kept ${taken} pictures of the window in ${shotsDir}`) } }
+}
 /**
  * How even the frames were (#941): the gaps counted in whole refreshes, the usual gap and the share within half a
  * refresh of it (so any two of those are within a refresh of each other: `evenShare`, which the verdict's `even` rule
@@ -304,14 +325,18 @@ try {
     if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
     if (tracing) trace = await startTrace(context, page)
     await page.evaluate(() => { const G = globalThis.__play; G.openedAt = G.lastSample = performance.now(); G.on = true })
+    const shooting = shoot(page)
     chase = await runHighSpeedDriveBeat(page, { durationSec: seconds, seed: setup.seed, waypoints: NIGHT_CHASE_WAYPOINTS, targetKmh: 165, weave: true })
+    shooting.stop()
   } else {
     if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
     if (tracing) trace = await startTrace(context, page)
     await page.evaluate(() => { const G = globalThis.__play; G.openedAt = G.lastSample = performance.now(); G.on = true })
+    const shooting = shoot(page)
     await page.waitForTimeout(seconds * 1000)
+    shooting.stop()
   }
-  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: globalThis.engine.governor ?? null, resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })() } })
+  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, arrivals: (() => { const a = globalThis.engine.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits } } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: globalThis.engine.governor ?? null, resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })() } })
   const traced = trace ? await trace.stop() : null
   if (chromeTrace) { mkdirSync(dirname(chromeTrace), { recursive: true }); writeFileSync(chromeTrace, await browser.stopTracing()); console.log(`kept ${chromeTrace}`) }
   const peersAtEnd = peers()
@@ -359,6 +384,14 @@ try {
   console.log(`  the browser's calls that held the thread (${Math.round(callsMade / Math.max(1, got.gaps.length))} timed a frame): ${held.length ? held.map((c) => `${c.name} ${c.worst} ms at worst, ${c.aFrame} ms a frame over ${c.n}`).join(' · ') : `none over ${r1(frameMs / 4)} ms`}`)
   for (const c of held) if (c.from) console.log(`    ${c.name}'s longest${c.what ? ` (${c.what})` : ''}: ${c.from}`)
   if (chase) console.log(`  the chase: ${JSON.stringify({ distM: chase.distM, maxKmh: chase.maxKmh, avgKmh: chase.avgKmh, unsticks: chase.unsticks, driverMs: chase.driverMs, driverWorstMs: chase.driverWorstMs })}`)
+  // The looks worn in the run (living.ts `arrivals`, #958): how many from a kit made ahead (look-kit.ts), how many came
+  // after their car woke, the longest `wear`, and what the street's kits held.
+  if (got.arrivals?.worn?.length) {
+    const a = got.arrivals.worn, k = got.arrivals.kits, most = (f) => Math.max(...a.map((x) => x[f])), mb = (b) => (b / 1048576).toFixed(1)
+    const slowest = a.reduce((p, x) => (x.ms > p.ms ? x : p))
+    console.log(`  looks worn: ${a.length}, from a kit ${a.filter((x) => x.kit).length}, without ${a.filter((x) => !x.kit).length}; after their car woke ${a.filter((x) => x.late).length} (without a kit ${a.filter((x) => x.late && !x.kit).length}); wear's longest ${slowest.ms} ms (${slowest.kit ? 'kit' : 'no kit'}, ${slowest.dents} blows, ${slowest.windows} windows), scans on the page ${a.reduce((n, x) => n + x.scans, 0)}; most cells ${most('cells')}, faces ${most('faces')}, glass ${most('glass')}, blows waiting ${most('dents')}`)
+    if (k) console.log(`  kits: asked ahead ${k.asked}, made ${k.made}, kept ${k.kept} (${mb(k.keptBytes)} MB with their cells), the largest ${mb(k.mostBytes)} MB; parts in reach at most ${k.inReach}; slowest asked ahead ${k.slowestMs} ms; parts of cars woken: kit kept ${k.woke?.kept}, being made ${k.woke?.owed}, dropped ${k.woke?.dropped}, never asked ${k.woke?.unasked}; drawn as their own cells waiting for their look: ${k.coarseFrames} frames over ${k.coarseCars} cars`)
+  }
   if (got.told) console.log(`  the recorder's own summary of the whole session: median ${got.told.fpsP50} fps, slow frames ${got.told.fpsP95} fps, ${got.told.stalls} stalls, worst ${got.told.worstGapMs} ms, anomalies ${JSON.stringify(got.told.anomaliesByKind ?? {})}`)
   const contended = [...new Set([...peersAtStart, ...peersAtEnd])]
   const census = has('census') ? summarizeCensus(await page.evaluate(() => globalThis.__census ?? null), got.gaps.length) : null
@@ -429,7 +462,7 @@ try {
     for (const x of [...ablation.parts].sort((p, q) => q.saves - p.saves)) console.log(`  ${String(x.saves).padStart(7)} ms saved without ${x.part.padEnd(14)} (${x.ms})${Math.abs(x.saves) <= noise ? '  within the readings\' spread' : ''}`)
     console.log(`  by render scale: ${ablation.atScale.map((x) => `${x.scale}: ${x.ms}`).join(' · ')}`)
   }
-  const out = { profile: profileName, prefs, stand, seconds, seed, site: url || site.commit, device, summary, verdict, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, recorder: got.told, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
+  const out = { profile: profileName, prefs, stand, seconds, seed, site: url || site.commit, device, summary, verdict, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, recorder: got.told, arrivals: got.arrivals, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
   const json = arg('json', '')
   if (json) { mkdirSync(dirname(resolve(json)), { recursive: true }); writeFileSync(resolve(json), JSON.stringify(out, null, 1)) }
   // The chase's driver steers from the page's own thread (scenarios.mjs): if it ever held that thread, the check was
@@ -438,7 +471,10 @@ try {
   // whole extra frame time to become one; half of that leaves a margin of two. (A quarter voided honest runs on a busy
   // GPU-bound page, where the driver's 1.4 s road refresh took 5 to 7 ms.)
   const DRIVER_TICK_MS = Math.round((1000 / (device.targetFps ?? 60) / 2) * 10) / 10
-  if (contended.length) {
+  if (shotsDir) {
+    console.error(`\nVOID: pictures were taken during the run (--shots): reading them back held the page, so the timings prove nothing either way. Run it again without --shots for a verdict.`)
+    code = 2
+  } else if (contended.length) {
     console.error(`\nVOID: other checks drew on this GPU during the run (${contended.join('; ')}): the timings prove nothing either way. Run it again alone.`)
     code = 2
   } else if (chase && chase.driverWorstMs > DRIVER_TICK_MS) {

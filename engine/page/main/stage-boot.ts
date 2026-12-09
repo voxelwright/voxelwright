@@ -327,7 +327,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
       let huskName = ''
       let huskLoad: Awaited<ReturnType<HuskView['load']>> | null = null
       const ensureHusk = () => husk ??= (import(huskMod) as Promise<typeof import('../husk-view.ts')>)
-        .then((m) => m.createHuskView(device, march.localLights.buffer, march.tubeLights.buffer))
+        .then((m) => m.createHuskView(device, () => ({ globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }), march.tubeLights.buffer))
       setHuskDisplay = async (on: boolean, name?: string) => {
         if (!on) {
           huskOn = false

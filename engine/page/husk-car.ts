@@ -60,39 +60,13 @@ export function transformPoint(m: ArrayLike<number>, p: V3): [number, number, nu
   return [m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13], m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]]
 }
 
-/**
- * How much of a car's roof the sun reaches (0..1): rays from five points just over its roof (pack frame, through the
- * model matrix) toward the sun, through the world's cells, up to `reach` cells. The cars' own cells are not the
- * world's, so a car never shades itself; a building, a tree or a bridge does.
- */
-export function huskSunlit(model: ArrayLike<number>, roof: number, halfL: number, halfW: number, sun: V3, kindAt: (x: number, y: number, z: number) => number, reach = 400): number {
-  const len = Math.hypot(sun[0], sun[1], sun[2])
-  if (!(len > 0) || sun[1] <= 0) return 0
-  const d = [sun[0] / len, sun[1] / len, sun[2] / len]
-  let lit = 0
-  const points: [number, number][] = [[0, 0], [halfL * 0.6, 0], [-halfL * 0.6, 0], [0, halfW * 0.6], [0, -halfW * 0.6]]
-  for (const [px, pz] of points) {
-    const p = transformPoint(model, [px, roof + 4, pz])
-    let open = 1
-    // One sample a cell along the ray: enough for a shadow's edge, not an exact traversal (a one-cell pole may slip by).
-    for (let t = 1; t < reach; t++) {
-      if (kindAt(Math.floor(p[0] + d[0] * t), Math.floor(p[1] + d[1] * t), Math.floor(p[2] + d[2] * t)) !== 0) { open = 0; break }
-    }
-    lit += open
-  }
-  return lit / points.length
-}
-
 /** What the frame asks of the pass (husk-street.ts), set once the pass is made. */
 export interface HuskStreetPass {
   readonly name: string
-  /**
-   * Takes this frame's cars of the model, nearest first up to the cap, and hides their voxel looks. With the sun (toward
-   * it) and the world's cells (`kindAt`, 0 air), it also finds how much of each car's roof the sun reaches.
-   */
-  collect(cars: readonly HuskCarPose[], eye: V3, sun?: V3, kindAt?: (x: number, y: number, z: number) => number): void
-  /** Cars of the model seen, drawn as the mesh, draws, pipelines, triangles, how lit each drawn car's roof is (0..1), whether the last frame wrote motion vectors, and how many frames drew its TAA surface pass. */
-  stats(): { cars: number; drawn: number; draws: number; pipelines: number; triangles: number; lit: number[]; velocity: boolean; auxFrames: number }
+  /** Takes this frame's cars of the model, nearest first up to the cap, and hides their voxel looks. */
+  collect(cars: readonly HuskCarPose[], eye: V3): void
+  /** Cars of the model seen, drawn as the mesh, draws, pipelines, triangles, whether the last frame wrote motion vectors, and how many frames drew its TAA surface pass. */
+  stats(): { cars: number; drawn: number; draws: number; pipelines: number; triangles: number; velocity: boolean; auxFrames: number }
 }
 
 let current: HuskStreetPass | null = null

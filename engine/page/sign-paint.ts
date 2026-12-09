@@ -1,9 +1,11 @@
 // The words of the city's signs, painted off the page's thread (#958). Laying out words costs the browser its font
 // fallback for every character it has not met: on an AMD APU under Linux a sign's first `measureText` of Latin took
-// 5 ms, of CJK and emoji 42 ms, and a night chase had a 71 ms frame of which 40 ms was one banner's `measureText`.
-// So a sign's words and a storefront sign are painted by `sign-words.ts`, a worker of its own with its own canvas
-// (no Wasm: one more instance would cost a phone its memory), and come back as a picture the page uploads when it
-// comes. These painters are the only copy of how a sign is drawn: the worker runs them, and the page runs
+// 5 ms, of CJK and emoji 42 ms, and a night chase had a 71 ms frame of which 40 ms was one banner's `measureText`; a
+// person's first plate with Chinese and emoji took 53 ms. Drawing a picture is no cheaper: a rooftop logo sharpened
+// as the eye came near spent 19.7 ms of a frame in one `drawImage`. So a sign's words, a storefront sign, a person's
+// name and speech plate and a logo are painted by `sign-words.ts`, a worker of its own with its own canvas (no Wasm:
+// one more instance would cost a phone its memory), and come back as a picture the page uploads when it comes. These
+// painters (and logos.ts `sign`) are the only copy of how each is drawn: the worker runs them, and the page runs
 // `paintGround` alone, for a screen's ground while its words are coming. They use the system's fonts, which a worker
 // has as the page does; none of them is a web font.
 import type { SignSpec, SignStyle } from './storefront-signs.ts'
@@ -17,18 +19,33 @@ export const SLOT_H = 128
 export type WordsStyle = Pick<Style, 'ground' | 'ground2' | 'ink'>
 /** What a storefront sign's picture is made of. */
 export type SignFace = Pick<SignSpec, 'title' | 'subtitle' | 'category' | 'kind' | 'style'>
-/** A picture to paint, `w` x `h` pixels: words on their ground (a screen's), or a storefront sign. */
-export type SignJob =
-  | { w: number; h: number; words: { text: string; style: WordsStyle; aspect: number } }
-  | { w: number; h: number; sign: SignFace }
+/**
+ * What a picture shows: words on their ground (a screen's), a storefront sign, a person's name and words over their
+ * head (`paintPlate`), or a logo (logos.ts `sign`: the mark by its key in `MARKS`, `legs` rows of roof frame under it,
+ * and `seen`, the pixels it is seen at).
+ */
+export type SignWork =
+  | { words: { text: string; style: WordsStyle; aspect: number } }
+  | { sign: SignFace }
+  | { plate: { name: string; says: string } }
+  | { logo: { mark: string; legs: number; seen?: readonly [number, number] } }
+/** A picture to paint, `w` x `h` pixels. */
+export type SignJob = SignWork & { w: number; h: number }
 export type SignAsk = SignJob & { id: number }
-export type SignReply = { id: number; bitmap: ImageBitmap } | { id: number; error: string }
+/** A picture painted, and for a plate how wide and tall the plate is within it (`fit`). */
+export type SignReply = { id: number; bitmap: ImageBitmap; fit?: readonly [number, number] } | { id: number; error: string }
+/** A person's plate as it came: its picture, and how wide and tall the plate is in it (centred at its foot). */
+export interface Plate { bitmap: ImageBitmap; wide: number; tall: number }
 
 /** Paints pictures of signs and hands them back; a picture that could not be painted rejects, said on the console. */
-export interface SignPainter { paint(job: SignJob): Promise<ImageBitmap> }
+export interface SignPainter {
+  paint(job: SignJob): Promise<ImageBitmap>
+  /** A person's plate, with its size within the picture (measured in the worker). */
+  plate(job: { w: number; h: number; plate: { name: string; says: string } }): Promise<Plate>
+}
 
 let shared: SignPainter | null = null
-/** The page's one painter, shared by every screen and storefront sign; its worker starts with the first job. */
+/** The page's one painter, shared by every screen, storefront sign, plate and logo; its worker starts with the first job. */
 export function signPainter(): SignPainter {
   return shared ??= workerPainter(() => new Worker(new URL('./sign-words.ts', import.meta.url), { type: 'module' }))
 }
@@ -40,7 +57,8 @@ export function signPainter(): SignPainter {
  */
 export function workerPainter(start: () => Worker): SignPainter {
   let worker: Worker | null = null, broken: string | null = null, seq = 0
-  const jobs = new Map<number, { resolve: (b: ImageBitmap) => void; reject: (e: Error) => void }>()
+  type Painted = { bitmap: ImageBitmap; fit?: readonly [number, number] }
+  const jobs = new Map<number, { resolve: (p: Painted) => void; reject: (e: Error) => void }>()
   const fail = (why: string) => {
     if (broken !== null) return
     broken = why
@@ -57,24 +75,26 @@ export function workerPainter(start: () => Worker): SignPainter {
       const m = e.data, job = jobs.get(m.id)
       if (!job) { if ('bitmap' in m) m.bitmap.close(); return }
       jobs.delete(m.id)
-      if ('bitmap' in m) job.resolve(m.bitmap)
+      if ('bitmap' in m) job.resolve(m)
       else { console.warn(`signs: a sign's words were not painted (${m.error}); it keeps its ground`); job.reject(new Error(m.error)) }
     }
     w.onerror = (e: ErrorEvent) => { e.preventDefault?.(); fail(e.message || 'it did not start') }
     w.onmessageerror = () => fail('a reply could not be read')
     return w
   }
+  const ask = (job: SignJob): Promise<Painted> => {
+    if (broken === null && !worker) worker = begin()
+    if (broken !== null || !worker) return Promise.reject(new Error(broken ?? 'no worker'))
+    const w = worker
+    return new Promise<Painted>((resolve, reject) => {
+      const id = ++seq
+      jobs.set(id, { resolve, reject })
+      w.postMessage({ ...job, id } satisfies SignAsk)
+    })
+  }
   return {
-    paint(job) {
-      if (broken === null && !worker) worker = begin()
-      if (broken !== null || !worker) return Promise.reject(new Error(broken ?? 'no worker'))
-      const w = worker
-      return new Promise<ImageBitmap>((resolve, reject) => {
-        const id = ++seq
-        jobs.set(id, { resolve, reject })
-        w.postMessage({ ...job, id } satisfies SignAsk)
-      })
-    },
+    paint: (job) => ask(job).then((p) => p.bitmap),
+    plate: (job) => ask(job).then(({ bitmap, fit }) => ({ bitmap, wide: fit?.[0] ?? 0, tall: fit?.[1] ?? 0 })),
   }
 }
 
@@ -104,6 +124,50 @@ export function paintWords(pen: OffscreenCanvasRenderingContext2D, w: number, h:
   pen.fillStyle = style.ink; pen.textAlign = 'center'; pen.textBaseline = 'middle'
   lines.forEach((l, i) => pen.fillText(l, vWide / 2, h / 2 + (i - (lines.length - 1) / 2) * size * 1.05))
   pen.restore()
+}
+
+const PLATE_NAME = '600 30px -apple-system, system-ui, sans-serif'
+/**
+ * A person's name and words over their head, on a picture `w` x `h` (people.ts's slot of its sheet): a dark plate
+ * with pale letters, centred at the picture's foot, the words in at most two lines cut with an ellipsis where they
+ * are longer (measured in the font they are drawn in). Returns how wide and tall the plate is.
+ */
+export function paintPlate(pen: OffscreenCanvasRenderingContext2D, w: number, h: number, name: string, says: string): [number, number] {
+  pen.clearRect(0, 0, w, h)
+  pen.textBaseline = 'middle'; pen.textAlign = 'center'
+  const sayFont = name ? '500 30px -apple-system, system-ui, sans-serif' : '600 28px -apple-system, system-ui, sans-serif'
+  pen.font = sayFont
+  const lines: string[] = []
+  for (const word of says.split(/\s+/).filter(Boolean)) {
+    const last = lines.length - 1
+    if (last >= 0 && pen.measureText(`${lines[last]} ${word}`).width <= w - 48) lines[last] += ` ${word}`
+    else if (lines.length < 2) lines.push(word)
+    else { lines[1] = `${lines[1].replace(/.{0,2}$/, '')}…`; break }
+  }
+  for (let i = 0; i < lines.length; i++) while (lines[i].length > 4 && pen.measureText(lines[i]).width > w - 48) lines[i] = `${lines[i].slice(0, -3)}…`
+  pen.font = PLATE_NAME
+  const nameWide = name ? pen.measureText(name).width : 0
+  pen.font = sayFont
+  const wide = Math.min(w, Math.ceil(Math.max(nameWide, ...lines.map((l) => pen.measureText(l).width)) + 40))
+  const tall = name ? 44 + lines.length * 38 : Math.max(46, 18 + lines.length * 36)
+  const left = (w - wide) / 2, top = h - tall
+  // A dark plate with pale letters: a white one came out of the last pass as a lamp, and glowed at night.
+  const shouted = !name && says.includes('!')
+  pen.fillStyle = lines.length ? 'rgba(14, 18, 24, 0.88)' : 'rgba(14, 18, 24, 0.62)'
+  pen.beginPath(); pen.roundRect(left, top, wide, tall, 14); pen.fill()
+  if (name) {
+    pen.fillStyle = lines.length ? '#9aa6b4' : '#d9dee5'
+    pen.font = PLATE_NAME
+    pen.fillText(name, w / 2, top + 23)
+    pen.fillStyle = '#d9dee5'
+    pen.font = sayFont
+    lines.forEach((l, i) => pen.fillText(l, w / 2, top + 60 + i * 38))
+  } else {
+    pen.fillStyle = shouted ? '#f6d27a' : '#e5edf5'
+    pen.font = sayFont
+    lines.forEach((l, i) => pen.fillText(l, w / 2, top + 27 + i * 36))
+  }
+  return [wide, tall]
 }
 
 function fontFamily(kind: SignStyle['font']): string {

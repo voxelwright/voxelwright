@@ -64,6 +64,7 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 | [page/sound/](page/sound/README.md) | The synthesiser, the music and how the world sounds |
 | [sf/](sf/) | The San Francisco realm: its record (`realm.json`), signs, eggs, lockers and the static build (`sf/build.mjs`) |
 | [sf/far/](sf/far/README.md) | The far view of the city, baked as faces |
+| [sf/assemble/](sf/assemble/README.md) | The car assembler: two faired meshes of a generated car to the game car, as a node list with one runner (`node sf/assemble/run.mjs`) |
 | [bay/](bay/README.md) | The Bay Area from open data: the Python pipeline that makes the city's tiles |
 | [kit/](kit/README.md) | The Voxelmorphism UI kit and its fonts |
 | [blocks/](blocks/README.md) | The kit drawn by the engine as cubes |
