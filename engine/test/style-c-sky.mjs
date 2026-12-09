@@ -13,7 +13,7 @@
 // The frame is the hill-day-car anchor (engine/test/style-c-anchors.mjs) with its own sky patches, drawn with this
 // checkout's page code over a built SF folder, in Chrome with WebGPU, at a small window (preset as the host picks).
 //
-//   node test/style-c-sky.mjs [--dist dist-sf] [--built | --code <engine folder>] [--png <frame.png> [--car | --grid | --golden | --fog]] [--self-check] [--headed]
+//   node test/style-c-sky.mjs [--dist dist-sf] [--built | --code <engine folder>] [--png <frame.png> [--car | --grid | --golden | --fog | --night]] [--self-check] [--headed]
 //
 // `--png` judges a frame already on disk (a style-c-anchors capture) without a browser (`--car`: also the hill car's hood against main's paint); `--self-check` judges the plates'
 // own numbers (must pass) and main's measured day sky (must fail) with no GPU.
@@ -126,6 +126,53 @@ export function cloudGridPhases(pngBuf, { period = 8, top = 0.30 } = {}) {
   return { x: sum(hx, nx), y: sum(hy, ny) }
 }
 
+/**
+ * Night (#1117, plates W-02, NR-02, NR-04, CB-03; 1360 px wide, sky crops by hand, the rest whole-frame):
+ *
+ *   plate     sky crop mean (sRGB)  sky hue  low-frame luma p25  p98-p25  crushed (luma<16)  warm share of bright px
+ *   W-02      8, 21, 65             226      51.1                151      0.019              0.32
+ *   NR-02     7, 20, 64             226      58.4                149      0.013              0.34
+ *   NR-04     8, 20, 63             227      50.8                124      0.039              0.68
+ *   CB-03     25, 52, 89            214      42.2                145      0.047              0.30
+ *   main clear night (f7af16c6)     9, 15, 30 223      8.2      82       0.44               0.10
+ *   main rain night                 38, 38, 40 245     31.3     73       0.075              0.04
+ *
+ *   sky blue  >= 0.8 x the dimmest plate's (63 -> 50), sky B/R >= 2.5 (plates 3.6..9.6), hue 205..250: cobalt-indigo, never black or grey
+ *   low frame (rows 0.4..1): luma p25 >= 0.85 x the dimmest plate's (42 -> 36), crushed share <= 2 x the plates' worst (0.047 -> 0.10)
+ *   lamp pools not flat: p98 - p25 >= 0.8 x the flattest plate's (124 -> 100)
+ *   lit windows warm: of pixels with a channel >= 170, share with saturation >= 0.35 and hue 15..55 >= 0.8 x the plates' least (0.295 -> 0.24)
+ *
+ * NR-01's sky is mostly lanterns and buildings and is left out of the sky bounds. The sky patch on a frame is the anchor's `skyZenith`.
+ */
+export const NIGHT = Object.freeze({ skyBlueMin: 50, skyBlueOverRedMin: 2.5, skyHue: [205, 250], lowP25Min: 36, crushedMax: 0.10, poolSpanMin: 100, warmShareMin: 0.24 })
+const hueOf = (r, g, b) => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b); if (mx === mn) return -1; return mx === r ? 60 * (((g - b) / (mx - mn) + 6) % 6) : mx === g ? 60 * (2 + (b - r) / (mx - mn)) : 60 * (4 + (r - g) / (mx - mn)) }
+export function nightStats(pngBuf, skyPatch) {
+  const { w, h, data } = decodePng(pngBuf), ch = data.length / (w * h)
+  let n = 0, rs = 0, gs = 0, bs = 0
+  for (let y = Math.floor(skyPatch[1] * h); y < skyPatch[3] * h; y++) for (let x = Math.floor(skyPatch[0] * w); x < skyPatch[2] * w; x++) { const i = (y * w + x) * ch; n++; rs += data[i]; gs += data[i + 1]; bs += data[i + 2] }
+  const skyRgb = [rs, gs, bs].map((v) => +(v / Math.max(1, n)).toFixed(1))
+  const lum = new Float32Array((h - Math.floor(0.4 * h)) * w); let k = 0, crushed = 0, bright = 0, warm = 0
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * ch, r = data[i], g = data[i + 1], b = data[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b)
+    if (y >= Math.floor(0.4 * h)) { const L = 0.2126 * r + 0.7152 * g + 0.0722 * b; lum[k++] = L; if (L < 16) crushed++ }
+    if (mx < 170) continue
+    bright++
+    const hu = hueOf(r, g, b)
+    if ((mx - mn) / mx >= 0.35 && hu >= 15 && hu <= 55) warm++
+  }
+  lum.sort()
+  const p = (q) => lum[Math.min(lum.length - 1, Math.floor(lum.length * q))]
+  return { skyRgb, skyHue: Math.round(hueOf(...skyRgb)), lowP25: +p(0.25).toFixed(1), lowP98: +p(0.98).toFixed(1), crushed: +(crushed / lum.length).toFixed(3), warmShare: +(warm / Math.max(1, bright)).toFixed(3) }
+}
+export function judgeNight({ skyRgb, skyHue, lowP25, lowP98, crushed, warmShare }) {
+  const fails = [], [r, , b] = skyRgb, N = NIGHT
+  if (!(b >= N.skyBlueMin) || !(b / Math.max(1, r) >= N.skyBlueOverRedMin) || !(skyHue >= N.skyHue[0] && skyHue <= N.skyHue[1])) fails.push(`night sky ${skyRgb.join(',')} (hue ${skyHue}) is not cobalt-indigo: blue >= ${N.skyBlueMin}, B/R >= ${N.skyBlueOverRedMin}, hue ${N.skyHue.join('..')}`)
+  if (!(lowP25 >= N.lowP25Min) || !(crushed <= N.crushedMax)) fails.push(`street and facades crushed: luma p25 ${lowP25} (>= ${N.lowP25Min}), crushed share ${crushed} (<= ${N.crushedMax})`)
+  if (!(lowP98 - lowP25 >= N.poolSpanMin)) fails.push(`lamp pools flat: p98 - p25 ${(lowP98 - lowP25).toFixed(1)} < ${N.poolSpanMin}`)
+  if (!(warmShare >= N.warmShareMin)) fails.push(`lit windows not warm: warm share of bright pixels ${warmShare} < ${N.warmShareMin}`)
+  return fails
+}
+
 const report = (label, m) => {
   const fails = judgeDaySky(m)
   console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${label}: zenith ${m.skyZenithRgb.join(',')}, horizon near-white ${m.horizonNearWhiteShare} (haze ${m.horizonHazeShare})`)
@@ -158,6 +205,17 @@ if (has('self-check')) {
   if (judgeGoldenSky({ redOverBlue: 1.2, mean: 4 }).length === 0) bad.push('a near-black golden-hour frame should fail')
   if (judgeFogDawn(0.107).length === 0) bad.push('p2a2f\'s mint stripe (0.107) should fail')
   if (judgeFogDawn(0.0011).length) bad.push('the C-03 plate (0.001) should pass')
+  for (const [label, m] of [
+    ['W-02', { skyRgb: [7.6, 20.7, 65.3], skyHue: 226, lowP25: 51.1, lowP98: 202, crushed: 0.019, warmShare: 0.322 }],
+    ['NR-02', { skyRgb: [6.6, 19.5, 63.6], skyHue: 226, lowP25: 58.4, lowP98: 207.2, crushed: 0.013, warmShare: 0.337 }],
+    ['NR-04', { skyRgb: [8, 20.1, 63.1], skyHue: 227, lowP25: 50.8, lowP98: 174.6, crushed: 0.039, warmShare: 0.681 }],
+    ['CB-03', { skyRgb: [24.9, 52.4, 89.1], skyHue: 214, lowP25: 42.2, lowP98: 186.9, crushed: 0.047, warmShare: 0.295 }],
+  ]) if (judgeNight(m).length) bad.push(`night plate ${label} should pass: ${judgeNight(m).join('; ')}`)
+  // main (f7af16c6) Ultra night frames, ~/.cache/vw-style-c/shots/baseline-main: every night check fails on both
+  const mainClear = { skyRgb: [8.7, 14.7, 29.8], skyHue: 223, lowP25: 8.2, lowP98: 90.7, crushed: 0.441, warmShare: 0.103 }
+  const mainRain = { skyRgb: [38, 37.8, 40.1], skyHue: 245, lowP25: 31.3, lowP98: 104.5, crushed: 0.075, warmShare: 0.039 }
+  if (judgeNight(mainClear).length < 4) bad.push(`main's clear night should fail all four night checks (${judgeNight(mainClear).length})`)
+  if (judgeNight(mainRain).length < 4) bad.push(`main's rain night should fail all four night checks (${judgeNight(mainRain).length})`)
   console.log(bad.length ? `style-c-sky --self-check FAILED: ${bad.join('; ')}` : 'style-c-sky --self-check: ok (plates pass, main and a dark sky fail)')
   process.exit(bad.length ? 1 : 0)
 }
@@ -172,6 +230,13 @@ if (png && has('golden')) {
 if (png && has('fog')) {
   const m = mintStripeShare(readFileSync(png)), fails = judgeFogDawn(m)
   console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${png}: mint share ${m.toFixed(4)}`)
+  for (const f of fails) console.log(`         ${f}`)
+  process.exit(fails.length ? 1 : 0)
+}
+if (png && has('night')) {
+  const cam = ANCHORS.find((a) => png.includes(a.name)) ?? ANCHORS.find((a) => a.name === 'night-clear-car')
+  const m = nightStats(readFileSync(png), cam.patches.skyZenith), fails = judgeNight(m)
+  console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${png} (${cam.name}): sky ${m.skyRgb.join(',')} hue ${m.skyHue}, low p25 ${m.lowP25} p98 ${m.lowP98}, crushed ${m.crushed}, warm ${m.warmShare}`)
   for (const f of fails) console.log(`         ${f}`)
   process.exit(fails.length ? 1 : 0)
 }

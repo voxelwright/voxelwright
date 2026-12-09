@@ -39,7 +39,7 @@ import type { PortalJunction } from './portal.ts'
 import type { CameraDescriptor } from './screens.ts'
 import type { BufferFrame } from './buffer-qa.ts'
 import { palette } from './palette.ts'
-import { DEFAULT_SKY_EXPOSURE } from './style.ts'
+import { DEFAULT_SKY_EXPOSURE, getSkyControls } from './style.ts'
 
 /**
  * A number an address asks for (#81: the measuring knobs, `?workers=`, `?pool=`, `?farfaces=` and the like), kept
@@ -3308,14 +3308,16 @@ fn clayNormal(p: vec3f) -> vec3f {
     const mix = (a: Colour, b: Colour, t: number): Colour => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
     const times = (c: Colour, k: number): Colour => [c[0] * k, c[1] * k, c[2] * k]
     const hour = (night: Colour, noon: Colour, dusk: Colour) => mix(night, mix(noon, dusk, low), day)
-    const [sx, , sz] = sunMaps.s, flat = Math.hypot(sx, sz) || 1, white: Colour = [1, 1, 1], dark: Colour = [0.03, 0.045, 0.085], cloudy: Colour = [0.035, 0.045, 0.075]
+    // Night sky and fill come from the style's sky controls (#1117); the default controls hold today's values exactly.
+    const sc = getSkyControls(), nightFill = sc.nightFill + (1 - sc.nightFill) * Math.min(1, day)
+    const [sx, , sz] = sunMaps.s, flat = Math.hypot(sx, sz) || 1, white: Colour = [1, 1, 1], dark: Colour = sc.nightHorizon, cloudy: Colour = [0.035, 0.045, 0.075]
     const overcast = Math.max(rain, cloud, 0.2 * fog)
     const some = 0.42 + 0.58 * day, grey = times([0.4, 0.43, 0.48], some), wet = (c: Colour, by = 0.85) => mix(c, grey, overcast * by)
     const fill = (c: Colour): Colour => world.options.surveyedWalls ? mix(c, times(white, 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]), 0.55) : c
     f.set([
       ...times(mix(times([0.45, 0.58, 0.9], MOON_DIRECT * moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], low), (1 - 0.45 * low) * direct), day), 1 - 0.8 * overcast), day * direct * (1 - 0.5 * low) * (1 - 0.6 * overcast),
-      ...fill(wet(times(mix([0.19, 0.28, 0.5], [0.3, 0.26, 0.4], low), some), 0.7)), some,
-      ...wet(hour([0.006, 0.01, 0.03], [0.07, 0.22, 0.62], [0.07, 0.11, 0.36])), 0.42 + 0.18 * low,
+      ...times(fill(wet(times(mix([0.19, 0.28, 0.5], [0.3, 0.26, 0.4], low), some), 0.7)), nightFill), some,
+      ...wet(hour(sc.nightZenith, [0.07, 0.22, 0.62], [0.07, 0.11, 0.36])), 0.42 + 0.18 * low,
       ...wet(hour(dark, [0.5, 0.66, 0.88], [0.62, 0.4, 0.46])), 1.1 * low * day * (1 - overcast),
       ...wet(hour(dark, [0.5, 0.66, 0.88], [1.25, 0.5, 0.1])), sx / flat,
       ...times(hour(cloudy, white, [0.4, 0.26, 0.4]), 1 - 0.5 * overcast), sz / flat,
@@ -5624,7 +5626,8 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       }
     },
     get envProbeStats() { return (pendingEnvProbe ?? envProbe)?.stats ?? null },
-    invalidateEnvProbe() { envProbe?.invalidate(); pendingEnvProbe?.invalidate() },
+    // Also re-reads the style's night sky and fill (#1117): `engine.style.setSky` calls this after a change.
+    invalidateEnvProbe() { colours(); envProbe?.invalidate(); pendingEnvProbe?.invalidate() },
     async setEnvProbeSize(size) {
       if (!isEnvProbeSize(size)) throw new Error(`env probe size must be 64, 128 or 256 (got ${String(size)})`)
       requestedEnvProbeSize = size

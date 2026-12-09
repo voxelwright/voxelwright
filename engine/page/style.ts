@@ -51,6 +51,12 @@ export interface SkyControls {
   readonly goldenHorizonWarm: number
   /** 0..1: how far a low sun with the full Style C hue (a dawn fog bank) pulls the horizon band to its channel mean, so the cobalt scattering leaves no mint band there. Default `0`. */
   readonly dawnHorizonWhiten: number
+  /** Linear RGB of the analytic sky's zenith at full night (`day` = 0), before `visibleSkyGain` (#1117). Default `[0.006, 0.01, 0.03]`. */
+  readonly nightZenith: readonly [number, number, number]
+  /** Linear RGB of the analytic sky's horizon at full night (#1117). Default `[0.03, 0.045, 0.085]`. */
+  readonly nightHorizon: readonly [number, number, number]
+  /** Multiplier on the sky fill (ambient) light at full night, fading to 1 by day (#1117). Default `1`. */
+  readonly nightFill: number
 }
 
 /** Baseline defaults matching pre-#1042 behaviour identically. */
@@ -67,6 +73,9 @@ export const DEFAULT_SKY_CONTROLS: SkyControls = Object.freeze({
   reflectedSkyWhiten: 0,
   goldenHorizonWarm: 0,
   dawnHorizonWhiten: 0,
+  nightZenith: Object.freeze([0.006, 0.01, 0.03]) as readonly [number, number, number],
+  nightHorizon: Object.freeze([0.03, 0.045, 0.085]) as readonly [number, number, number],
+  nightFill: 1,
 })
 
 /** Style C day sky (#1051): deep cobalt zenith, lighter horizon band that stays off white. Values tuned against artbook W-01/C-02. */
@@ -83,6 +92,10 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   reflectedSkyWhiten: 0.4,
   goldenHorizonWarm: 0.9,
   dawnHorizonWhiten: 1,
+  // Night (#1117): cobalt-indigo, never black (W-02, NR-01, NR-02, NR-04); the fill lifts shadowed streets out of crushed black.
+  nightZenith: Object.freeze([0.010, 0.016, 0.080]) as readonly [number, number, number],
+  nightHorizon: Object.freeze([0.060, 0.050, 0.150]) as readonly [number, number, number],
+  nightFill: 2.2,
 })
 
 /** Default sky controls for a visual style: `'c'` takes the Style C day sky, anything else today's values. */
@@ -129,7 +142,7 @@ export type MutableSkyControls = { -readonly [K in keyof SkyControls]: SkyContro
 
 /** Scratch for `fadeSkyControls`. */
 export function makeSkyControlsScratch(): MutableSkyControls {
-  return { ...DEFAULT_SKY_CONTROLS, rayleighScale: [1, 1, 1] }
+  return { ...DEFAULT_SKY_CONTROLS, rayleighScale: [1, 1, 1], nightZenith: [...DEFAULT_SKY_CONTROLS.nightZenith], nightHorizon: [...DEFAULT_SKY_CONTROLS.nightHorizon] }
 }
 
 /**
@@ -154,6 +167,9 @@ export function fadeSkyControls(controls: SkyControls, k: number, out: MutableSk
   out.reflectedSkyWhiten = mix(d.reflectedSkyWhiten, controls.reflectedSkyWhiten)
   out.goldenHorizonWarm = controls.goldenHorizonWarm
   out.dawnHorizonWhiten = controls.dawnHorizonWhiten
+  // Night keys apply only at night (march.ts `colours`), so the day fade leaves them as set.
+  for (let i = 0; i < 3; i++) { out.nightZenith[i] = controls.nightZenith[i]; out.nightHorizon[i] = controls.nightHorizon[i] }
+  out.nightFill = controls.nightFill
   return out
 }
 
@@ -213,6 +229,9 @@ export function setSkyControls(patch: Partial<SkyControls>): SkyControls {
     goldenHorizonWarm: Math.min(1, finiteNonNeg(patch.goldenHorizonWarm, activeSkyControls.goldenHorizonWarm)),
     dawnHorizonWhiten: Math.min(1, finiteNonNeg(patch.dawnHorizonWhiten, activeSkyControls.dawnHorizonWhiten)),
     rayleighScale: Object.freeze([0, 1, 2].map((i) => finiteNonNeg(patch.rayleighScale?.[i], activeSkyControls.rayleighScale[i]))) as unknown as readonly [number, number, number],
+    nightZenith: Object.freeze([0, 1, 2].map((i) => finiteNonNeg(patch.nightZenith?.[i], activeSkyControls.nightZenith[i]))) as unknown as readonly [number, number, number],
+    nightHorizon: Object.freeze([0, 1, 2].map((i) => finiteNonNeg(patch.nightHorizon?.[i], activeSkyControls.nightHorizon[i]))) as unknown as readonly [number, number, number],
+    nightFill: finiteNonNeg(patch.nightFill, activeSkyControls.nightFill),
   })
   return activeSkyControls
 }
