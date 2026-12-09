@@ -227,6 +227,30 @@ def register_view(body, view, img):
 def ncc(x, y):
     x = x - x.mean(); y = y - y.mean(); return float((x * y).sum() / np.sqrt((x * x).sum() * (y * y).sum() + 1e-12))
 
+def edges(x):
+    g = np.hypot(*np.gradient(ndi.gaussian_filter(luma(x), 1.5))); return g / (g.max() + 1e-9)
+
+def fit_frame(ref, img):
+    """Scale + shift (x_img = s*(x - cx) + cx + dx, one s for both axes) that puts img onto ref by edge correlation: coarse grid, then
+    Nelder-Mead. Shared by glassmask.py (the sheet's views) and lampmask.py (the key views), both against the mesh's own views (#960, #961)."""
+    er, ei = edges(ref), edges(img); H, W = ref.shape[:2]; yy, xx = np.mgrid[0:H:2, 0:W:2].astype(float); cx, cy = W / 2, H / 2
+    def warp(q, im, yy=yy, xx=xx): return ndi.map_coordinates(im, [q[0] * (yy - cy) + cy + q[2], q[0] * (xx - cx) + cx + q[1]], order=1, mode='constant')
+    tgt = er[::2, ::2]
+    def score(q): return ncc(warp(q, ei), tgt)
+    best = max(((score([sc, dx, dy]), [sc, dx, dy]) for sc in np.linspace(0.85, 1.15, 13) for dx in range(-60, 61, 10) for dy in range(-40, 41, 10)), key=lambda z: z[0])
+    q = optimize.minimize(lambda q: -score(q), best[1], method='Nelder-Mead', options=dict(xatol=1e-3, fatol=1e-5, maxiter=300)).x
+    return q, dict(scale=round(float(q[0]), 4), dx=round(float(q[1]), 1), dy=round(float(q[2]), 1), ncc=round(score(q), 3))
+
+def warp_frame(q, im, shape):
+    """One image plane resampled into the reference's pixels with fit_frame's q."""
+    H, W = shape; Y, X = np.mgrid[0:H, 0:W].astype(float); cx, cy = W / 2, H / 2
+    return ndi.map_coordinates(im, [q[0] * (Y - cy) + cy + q[2], q[0] * (X - cx) + cx + q[1]], order=1, mode='constant')
+
+def to_frame(ref, img):
+    """img (H, W, 3) resampled into ref's pixels, and the fit's report."""
+    q, rep = fit_frame(ref, img)
+    return np.stack([warp_frame(q, img[..., k], ref.shape[:2]) for k in range(3)], -1), rep
+
 def local_match(body, cam, img, mask, pad=22, R=16):
     """Shift + scale (per axis) of the view window round `mask` onto an ortho render of the mesh's own texture.
     Returns (map view px -> render px params, ncc, render luma window, offsets)."""

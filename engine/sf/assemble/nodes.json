@@ -12,7 +12,9 @@
     "baseline": "a one-mesh copy of the car (.glb): the main gate's holes row counts only holes this copy does not have",
     "sheetWithGlass": "the sheet's views with glass (front, rear, left, right .png)",
     "sheetNoGlass": "the sheet's views with the glass removed",
-    "sheetMeshViews": "the views the glassless mesh was made from"
+    "sheetMeshViews": "the views the glassless mesh was made from",
+    "keyViews": "the key-colour views (front, left, rear, right .png): glass magenta, head lamps green, tail lamps blue, markers and reflectors yellow",
+    "keyMeshViews": "the views the glassless mesh was made from, which the key views register to"
   },
   "runnerWrites": ["{work}/args.json", "{work}/stages.json"],
   "nodes": [
@@ -97,10 +99,20 @@
       "outputs": ["{work}/car-smooth.glb", "{work}/car-smooth.json"]
     },
     {
+      "name": "lampmask", "tool": "python", "program": "lampmask.py", "uses": ["cutlamps.py", "glbw.py", "lampgate.py"],
+      "when": "keyViews",
+      "args": ["{body}", "{work}/car-smooth.glb", "{keyViews}", "{keyMeshViews}", "{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"],
+      "inputs": ["{body}", "{work}/car-smooth.glb",
+        "{keyViews}/front.png", "{keyViews}/rear.png", "{keyViews}/left.png", "{keyViews}/right.png",
+        "{keyMeshViews}/front.png", "{keyMeshViews}/rear.png", "{keyMeshViews}/left.png", "{keyMeshViews}/right.png"],
+      "outputs": ["{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"]
+    },
+    {
       "name": "paintcheck", "tool": "python", "program": "paint_check.py",
       "args": ["{work}/car-smooth.json", "{work}/car-smooth.glb", "{out}/car.glb"],
       "inputs": ["{work}/car-smooth.json", "{work}/car-smooth.glb"],
-      "outputs": ["{out}/car.glb"]
+      "outputs": ["{out}/car.glb"],
+      "optional": [{ "when": "keyViews", "args": ["{work}/car-masked.glb"], "inputs": ["{work}/car-masked.glb"] }]
     },
     {
       "name": "reflection", "tool": "python", "program": "zebra.py", "uses": ["glbx.py"],
@@ -162,6 +174,12 @@
       "inputs": ["{out}/car.glb", "{body}", "{work}/zebra/zebra-car.json"],
       "outputs": ["{gates}/panegate.json"],
       "optional": [{ "when": "sheetWithGlass", "args": ["--sheet", "{work}/sheetglass.npz"], "inputs": ["{work}/sheetglass.npz"] }]
+    },
+    {
+      "name": "lampgate", "tool": "python", "program": "lampgate.py",
+      "args": ["{out}/car.glb", "{gates}/lampgate.json"],
+      "inputs": ["{out}/car.glb"],
+      "outputs": ["{gates}/lampgate.json"]
     },
     {
       "name": "photogate", "tool": "python", "program": "photogate.py", "uses": ["glbslice.py"],
