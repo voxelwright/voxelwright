@@ -66,9 +66,15 @@
       "outputs": ["{work}/outside.glb", "{work}/cabin.glb", "{work}/outside-base.png", "{work}/outside-normal.png", "{work}/outside-normal-nosrc.png", "{work}/cabin-base.png", "{work}/reduce.json"]
     },
     {
-      "name": "reduce", "routes": ["uncut"], "tool": "python", "program": "reduce_fast.py", "uses": ["glbio.py", "reduce_dec.mjs", "reduce_mikk.mjs"],
-      "args": ["--outside-only", "{body}", "{work}"],
+      "name": "fairdark", "routes": ["uncut"], "tool": "node", "program": "fairdark.mjs", "uses": ["../source-fair.mjs", "../detail.mjs"],
+      "args": ["{body}", "{work}/body-faired.glb", "{work}/fairdark.json"],
       "inputs": ["{body}"],
+      "outputs": ["{work}/body-faired.glb", "{work}/fairdark.json"]
+    },
+    {
+      "name": "reduce", "routes": ["uncut"], "tool": "python", "program": "reduce_fast.py", "uses": ["glbio.py", "reduce_dec.mjs", "reduce_mikk.mjs"],
+      "args": ["--outside-only", "{work}/body-faired.glb", "{work}"],
+      "inputs": ["{work}/body-faired.glb"],
       "outputs": ["{work}/outside.glb", "{work}/outside-base.png", "{work}/outside-normal.png", "{work}/outside-normal-nosrc.png", "{work}/reduce.json"]
     },
     {
@@ -109,8 +115,8 @@
     },
     {
       "name": "paintcolour", "tool": "python", "program": "zebra.py", "uses": ["glbx.py"],
-      "args": ["{work}/car-packed.glb", "packed", "{work}/zebra"],
-      "inputs": ["{work}/car-packed.glb"],
+      "args": ["{work}/car-packed.glb", "packed", "{work}/zebra", "--wheels", "{work}/wheels.json"],
+      "inputs": ["{work}/car-packed.glb", "{work}/wheels.json"],
       "outputs": ["{work}/zebra/zebra-packed.json", "{work}/zebra/n-packed-side.npz", "{work}/zebra/n-packed-front34.npz"]
     },
     {
@@ -143,8 +149,8 @@
     },
     {
       "name": "reflection", "tool": "python", "program": "zebra.py", "uses": ["glbx.py"],
-      "args": ["{out}/car.glb", "car", "{work}/zebra"],
-      "inputs": ["{out}/car.glb"],
+      "args": ["{out}/car.glb", "car", "{work}/zebra", "--wheels", "{work}/wheels.json"],
+      "inputs": ["{out}/car.glb", "{work}/wheels.json"],
       "outputs": ["{work}/zebra/zebra-car.json", "{work}/zebra/n-car-side.npz", "{work}/zebra/n-car-front34.npz"]
     },
     {

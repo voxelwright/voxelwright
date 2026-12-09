@@ -233,14 +233,20 @@ def squared_flare(bad):
     rows, car, ok = WG.judge(mine, wl, {k: v['arch_edge_y_mm'] for k, v in wl['wheels'].items()})
     if not ok: bad.append(f'wheels_arch: the squared flare failed the gate at the lip: {rows} {car}')
     else: print(f'  ok   wheels_arch on a squared flare: top gap {[r_["top_gap_mm"]["value"] for r_ in rows.values()]} mm, tyre bottoms {car["ground_spread_mm"]["value"]} mm apart')
-def panel_glb(path, tilt_deg):
+def panel_glb(path, tilt_deg, crumple_deg=0.0, nx=40, ny=14):
     # a gently curved panel (a sphere patch, radius 18 m, so its normal turns 0.003 deg/mm: a flat door), 4.6 m long, vertex normals analytic, UV planar,
     # one paint-white colour texture and a normal map holding a slow tilt of at most tilt_deg along u (0: flat). Stored 8 bit: the tilt steps in whole codes.
     import io
-    nx, ny, R = 40, 14, 4.0; v, n, uv, t = [], [], [], []
+    R = 4.0; v, n, uv, t = [], [], [], []; rng = np.random.default_rng(5)
+    # crumple_deg: a dark panel (the patrol's black paint) with a pale band at its end, its vertex normals carrying the generator's crumple: lumps a
+    # few cm across plus per-vertex noise, about crumple_deg each. No normal map then: the vertex normals are what is measured.
+    waves = [(rng.uniform(15, 45), rng.uniform(15, 45), rng.uniform(0, 6.3), rng.uniform(0, 6.3)) for _ in range(6)]
     for j in range(ny + 1):
         for i in range(nx + 1):
             x, y = -0.5 + i / nx, 0.05 + 0.25 * j / ny; z = -(R - np.sqrt(R * R - x * x - (y - 0.17) ** 2)); nn = np.array([x / R, (y - 0.17) / R, -1.0]); nn /= np.linalg.norm(nn)
+            if crumple_deg:
+                ax = sum(np.sin(kx * x + ph) for kx, _, ph, _ in waves) / 6 + rng.normal(0, 0.5); ay = sum(np.sin(ky * y + q) for _, ky, _, q in waves) / 6 + rng.normal(0, 0.5)
+                nn = nn + np.radians(crumple_deg) * np.array([ax, ay, 0.0]); nn /= np.linalg.norm(nn)
             v.append([x, y, z]); n.append(nn); uv.append([i / nx, 1 - j / ny])
     for j in range(ny):
         for i in range(nx):
@@ -249,7 +255,9 @@ def panel_glb(path, tilt_deg):
     S = 256; u = (np.arange(S) + 0.5) / S; tilt = np.radians(tilt_deg) * np.sin(2 * np.pi * u * 2.3)[None, :].repeat(S, 0)
     nm = np.stack([0.5 + 0.5 * np.sin(tilt), np.full((S, S), 0.5), 0.5 + 0.5 * np.cos(tilt)], -1); nm = (np.clip(np.round(nm * 255), 0, 255)).astype(np.uint8)
     png = lambda a: (lambda b: (Image.fromarray(a).save(b, 'PNG'), b.getvalue())[1])(io.BytesIO())
-    imgs = [png(np.full((8, 8, 3), (209, 209, 207), np.uint8)), png(nm)]
+    col = np.full((8, 8, 3), (209, 209, 207), np.uint8)
+    if crumple_deg: col[:] = (14, 14, 15); col[:, 6:] = (235, 235, 232)   # dark paint, a pale band at u over 0.75
+    imgs = [png(col), png(nm)]
     blobs = [pos.tobytes(), nrm.tobytes(), uvs.tobytes(), idx.tobytes()] + imgs; views, off = [], 0
     for b in blobs: views.append({'buffer': 0, 'byteOffset': off, 'byteLength': len(b)}); off += len(b) + (-len(b) % 4)
     body = b''.join(b + b'\0' * (-len(b) % 4) for b in blobs)
@@ -258,7 +266,7 @@ def panel_glb(path, tilt_deg):
                        {'bufferView': 1, 'componentType': 5126, 'count': len(pos), 'type': 'VEC3'}, {'bufferView': 2, 'componentType': 5126, 'count': len(pos), 'type': 'VEC2'},
                        {'bufferView': 3, 'componentType': 5125, 'count': len(idx), 'type': 'SCALAR'}],
          'meshes': [{'primitives': [{'attributes': {'POSITION': 0, 'NORMAL': 1, 'TEXCOORD_0': 2}, 'indices': 3, 'material': 0}]}],
-         'materials': [{'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}, 'metallicFactor': 0, 'roughnessFactor': 0.35}, 'normalTexture': {'index': 1}, 'doubleSided': True}],
+         'materials': [{'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}, 'metallicFactor': 0, 'roughnessFactor': 0.35}, **({} if crumple_deg else {'normalTexture': {'index': 1}}), 'doubleSided': True}],
          'textures': [{'source': 0}, {'source': 1}], 'images': [{'bufferView': 4, 'mimeType': 'image/png'}, {'bufferView': 5, 'mimeType': 'image/png'}]}
     js = json.dumps(J).encode(); js += b' ' * (-len(js) % 4)
     with open(path, 'wb') as f:
@@ -279,6 +287,25 @@ def paint_map_steps(bad):
         e = r['edge_mm_p95']; ok = r['measured_m2'] >= 0.05 and e is not None and ((e <= 15) == want_pass)
         if not ok: bad.append(f'paint map {name}: stripe-edge p95 {e} mm over {r["measured_m2"]} m2, want {"at most" if want_pass else "over"} 15')
         else: print(f'  ok   paint map {name}: stripe-edge p95 {e} mm over {r["measured_m2"]} m2 ({"passes" if want_pass else "fails"} 15)')
+def dark_paint_fair(bad):
+    # #976: source fairing fairs only above the Otsu luminance split, which on a dark car leaves its paint with the generator's crumple (the patrol:
+    # 36.9 / 40.9 mm of paint reflection stray on its source, zig-zag white streaks on every dark panel). A dark panel with a pale band and crumpled
+    # vertex normals must fail zebra.py's paint row; fairdark.mjs (source fairing's own filters on the class under the split) must make it pass.
+    import subprocess, shutil
+    d = tempfile.mkdtemp(prefix='vw-fairdark-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '4600'}
+    node = os.environ.get('VW_NODE') or shutil.which('node')
+    if not node: print('  skip dark paint fairing: no node'); return
+    def zebra(glb, tag):
+        subprocess.run([sys.executable, '-I', '-B', f'{here}/zebra.py', glb, tag, d, '--views', 'side'], capture_output=True, text=True, env=env, check=True)
+        return json.load(open(f'{d}/zebra-{tag}.json'))['views']['side']['paint']
+    panel_glb(f'{d}/crumpled.glb', 0, crumple_deg=1.5, nx=160, ny=56); a = zebra(f'{d}/crumpled.glb', 'crumpled')
+    r = subprocess.run([node, f'{here}/fairdark.mjs', f'{d}/crumpled.glb', f'{d}/faired.glb', f'{d}/fairdark.json'], capture_output=True, text=True, env=env)
+    if r.returncode: bad.append(f'fairdark failed: {r.stderr.strip()[-400:]}'); return
+    b = zebra(f'{d}/faired.glb', 'faired')
+    for name, q, want_pass in (('crumpled dark paint', a, False), ('dark paint after fairdark', b, True)):
+        e = q['edge_mm_p95']; ok = q['measured_m2'] >= 0.05 and e is not None and ((e <= 15) == want_pass)
+        if not ok: bad.append(f'{name}: stripe-edge p95 {e} mm over {q["measured_m2"]} m2, want {"at most" if want_pass else "over"} 15')
+        else: print(f'  ok   {name}: stripe-edge p95 {e} mm over {q["measured_m2"]} m2 ({"passes" if want_pass else "fails"} 15)')
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -303,8 +330,9 @@ def main():
     uncut_wheels(bad)
     squared_flare(bad)
     paint_map_steps(bad)
+    dark_paint_fair(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
-    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it')
+    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it')
 if __name__ == '__main__':
     import shutil
     try: main()
