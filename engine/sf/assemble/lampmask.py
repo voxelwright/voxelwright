@@ -128,13 +128,17 @@ def clean_glass_mask(raw_bin, covered, smooth_sigma=GLASS_SMOOTH_SIGMA, ramp_gai
             hl, _ = ndi.label(holes); hs = np.bincount(hl.ravel()); hs[0] = 0
             small_h = np.where((hs > 0) & (hs <= max_hole))[0]
             if len(small_h): pad_g = pad_g | np.isin(hl, small_h)
-        # Drop 1-px spikes and notches without corner shrinkage, then drop detached specks (preserving UV-seam strips >= min_border_speck)
+        # Balanced 1-iteration close-open removes 1-px notches and protrusions without area bias (closing alone
+        # dilates into paint and drops Furia rear IoU below 0.85; note opening drops strips <= 2 px / ~14 mm,
+        # narrower than a window weatherstrip). Then drop detached specks in one vectorized pass.
         pad_g = ndi.binary_opening(ndi.binary_closing(pad_g, iterations=1), iterations=1)
         sub_g2 = pad_g & sub_cov
         gl, gn = ndi.label(sub_g2)
         if gn > 0:
             gs = np.bincount(gl.ravel()); gs[0] = 0
-            keep = [i for i in range(1, gn + 1) if gs[i] >= (min_border_speck if ((gl == i) & sub_border).any() else min_interior_speck)]
+            touches_border = np.bincount(gl[sub_border].ravel(), minlength=gn + 1) > 0
+            limits = np.where(touches_border, min_border_speck, min_interior_speck)
+            keep = np.where((np.arange(gn + 1) > 0) & (gs >= limits))[0]
             sub_g2 = np.isin(gl, keep)
         if not sub_g2.any(): continue
         sm = ndi.gaussian_filter(sub_g2[idx[0], idx[1]].astype(np.float32), smooth_sigma)
@@ -143,8 +147,10 @@ def clean_glass_mask(raw_bin, covered, smooth_sigma=GLASS_SMOOTH_SIGMA, ramp_gai
         gl2, gn2 = ndi.label(sub_clean)
         if gn2 > 0:
             gs2 = np.bincount(gl2.ravel()); gs2[0] = 0
-            drop = [i for i in range(1, gn2 + 1) if gs2[i] < (min_border_speck if ((gl2 == i) & sub_border).any() else min_interior_speck)]
-            if drop:
+            touches_border2 = np.bincount(gl2[sub_border].ravel(), minlength=gn2 + 1) > 0
+            limits2 = np.where(touches_border2, min_border_speck, min_interior_speck)
+            drop = np.where((np.arange(gn2 + 1) > 0) & (gs2 < limits2))[0]
+            if len(drop):
                 kept = sub_clean & ~np.isin(gl2, drop)
                 if not kept.any(): continue
                 sm = ndi.gaussian_filter(kept[idx[0], idx[1]].astype(np.float32), smooth_sigma)
@@ -154,6 +160,23 @@ def clean_glass_mask(raw_bin, covered, smooth_sigma=GLASS_SMOOTH_SIGMA, ramp_gai
         _, near = ndi.distance_transform_edt(~covered, return_indices=True)
         out[~covered] = out[near[0][~covered], near[1][~covered]]
     return np.clip(np.round(out * 255.0), 0, 255).astype(np.uint8)
+
+
+def build_mask_rgba(num, den, yy, xx, size, has_panes=False):
+    """Packs per-texel votes into the RGBA8 mask atlas (R glass, G head, B tail, A reflector).
+    On two-mesh cars (`has_panes=True`), glass is drawn by `pane_*` parts so R stays 0 on `outside`."""
+    rgba = np.zeros((size, size, 4), np.uint8)
+    covered = np.zeros((size, size), bool); covered[yy, xx] = True
+    on = den > 0.05
+    for k, c in enumerate(CLASSES):
+        if c == 'glass' and has_panes: continue
+        m = np.zeros((size, size), bool); m[yy[on], xx[on]] = (num[c][on] / den[on]) > 0.5
+        if c == 'glass':
+            rgba[..., k] = clean_glass_mask(m, covered)
+        else:
+            m = ndi.binary_dilation(ndi.binary_fill_holes(ndi.binary_closing(m, iterations=2)), iterations=DILATE)   # close the gaps a rough lamp surface leaves, then the filter margin
+            rgba[..., k] = m.astype(np.uint8) * 255
+    return rgba
 
 
 def paint_texels(body_path, car_path, key_dir, mesh_dir, size=SIZE):
@@ -181,15 +204,7 @@ def paint_texels(body_path, car_path, key_dir, mesh_dir, size=SIZE):
     for v in cams: rep[v]['texels_seen'] = seen[v]
     rep['unmarked_votes_added'] = extra
     rep['has_panes'] = has_panes
-    rgba = np.zeros((size, size, 4), np.uint8); covered = np.zeros((size, size), bool); covered[yy, xx] = True
-    for k, c in enumerate(CLASSES):
-        if c == 'glass' and has_panes: continue              # two-mesh cars draw glass on pane_* parts, never on outside paint/roof lips
-        m = np.zeros((size, size), bool); on = den > 0.05; m[yy[on], xx[on]] = (num[c][on] / den[on]) > 0.5
-        if c == 'glass':
-            rgba[..., k] = clean_glass_mask(m, covered)
-        else:
-            m = ndi.binary_dilation(ndi.binary_fill_holes(ndi.binary_closing(m, iterations=2)), iterations=DILATE)   # close the gaps a rough lamp surface leaves, then the filter margin
-            rgba[..., k] = m.astype(np.uint8) * 255
+    rgba = build_mask_rgba(num, den, yy, xx, size, has_panes=has_panes)
     rep['s'] = round(time.time() - t0, 1)
     return rgba, rep, ids, out, body
 
