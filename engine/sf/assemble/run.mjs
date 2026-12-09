@@ -9,7 +9,7 @@
 //   node engine/sf/assemble/run.mjs --body <sealed.glb> --key-views <dir> --views <the views the body was made from> --length-mm <n> --out <dir>
 //   two-mesh route (--glass, or --route twomesh):
 //   node engine/sf/assemble/run.mjs --body <glassless.glb> --glass <with-glass.glb> --views <dir> --length-mm <n> --out <dir>
-//        [--baseline <one-mesh.glb>] [--sheet-with-glass <dir> --sheet-no-glass <dir> --sheet-mesh-views <dir>] [--key-views <dir> --key-mesh-views <dir>]
+//        [--baseline <one-mesh.glb>] [--sheet-with-glass <dir> --sheet-no-glass <dir> --sheet-mesh-views <dir>] [--key-views <dir> --key-mesh-views <dir>] [--ref-views <dir>]
 //        [--from <node>] [--to <node>] [--only <node>[,<node>...]] [--force] [--list]
 //        [--route uncut|twomesh] [--reduce fast|blender] [--python <path>] [--blender <path>]
 //
@@ -158,6 +158,7 @@ const OPTIONS = {
   'sheet-mesh-views': { type: 'string', description: 'optional: the views the glassless mesh was made from' },
   'key-views': { type: 'string', description: 'the key-colour views (glass magenta, head lamps green, tail lamps blue, markers yellow); turns on the lampmask node, required on the uncut route' },
   'key-mesh-views': { type: 'string', description: 'with --key-views: the views the body was made from (uncut: --views when not given)' },
+  'ref-views': { type: 'string', description: 'optional, uncut: the plain reference views (rear.png is read; no stage reads it): turns on the lampshape node, the tail-lamp shape row of the gate' },
   reduce: { type: 'string', description: 'the reduce route: fast (default) or blender (the old Blender stage)' },
   from: { type: 'string', description: 'start at this node' },
   to: { type: 'string', description: 'stop after this node' },
@@ -182,6 +183,7 @@ function main() {
   const need = route === 'uncut' ? ['body', 'key-views', 'views', 'length-mm', 'out'] : ['body', 'glass', 'views', 'length-mm', 'out']
   for (const k of need) if (!o[k]) throw new Error(`--${k} is required on the ${route} route (node engine/sf/assemble/run.mjs --list [--route ${route}] shows the nodes)`)
   if (route === 'uncut' && o.glass) throw new Error('the uncut route takes one sealed mesh with glass in --body and no --glass; use --route twomesh for two meshes')
+  if (route === 'twomesh' && o['ref-views']) throw new Error('--ref-views is for the uncut route')
   const sheet = ['sheet-with-glass', 'sheet-no-glass', 'sheet-mesh-views'].filter((k) => o[k])
   if (sheet.length && sheet.length < 3) throw new Error('--sheet-with-glass, --sheet-no-glass and --sheet-mesh-views go together')
   if (route === 'twomesh' && !o['key-views'] !== !o['key-mesh-views']) throw new Error('--key-views and --key-mesh-views go together')
@@ -192,7 +194,7 @@ function main() {
   const choices = list.nodes.find((n) => n.name === 'reduce')?.choices ?? {}
   if (!(reduce in choices)) throw new Error(`--reduce ${reduce} is none of ${Object.keys(choices).join(', ')}`)
   const vals = { out, work, gates, here: HERE, lengthMm, reduce, route }
-  for (const k of ['body', 'glass', 'views', 'baseline', 'sheet-with-glass', 'sheet-no-glass', 'sheet-mesh-views', 'key-views', 'key-mesh-views']) {
+  for (const k of ['body', 'glass', 'views', 'baseline', 'sheet-with-glass', 'sheet-no-glass', 'sheet-mesh-views', 'key-views', 'key-mesh-views', 'ref-views']) {
     if (!o[k]) continue
     const p = resolve(o[k])
     if (!existsSync(p)) throw new Error(`--${k} ${p} does not exist`)

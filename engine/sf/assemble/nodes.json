@@ -16,7 +16,8 @@
     "sheetNoGlass": "the sheet's views with the glass removed",
     "sheetMeshViews": "the views the glassless mesh was made from",
     "keyViews": "the key-colour views (front, left, rear, right .png): glass magenta, head lamps green, tail lamps blue, markers and reflectors yellow (required on the uncut route)",
-    "keyMeshViews": "the views the glassless mesh was made from, which the key views register to (uncut: defaults to --views)"
+    "keyMeshViews": "the views the glassless mesh was made from, which the key views register to (uncut: defaults to --views)",
+    "refViews": "uncut: the plain reference views (rear.png is read), a picture no stage reads: turns on the lampshape node and the gate's tail-lamp shape row"
   },
   "runnerWrites": ["{work}/args.json", "{work}/stages.json"],
   "nodes": [
@@ -205,6 +206,13 @@
       "outputs": ["{gates}/maskgate.json"]
     },
     {
+      "name": "lampshape", "routes": ["uncut"], "tool": "python", "program": "lampshape.py", "uses": ["cutlamps.py", "lampmask.py", "lampgate.py", "maskgate.py", "glbw.py"],
+      "when": "refViews",
+      "args": ["{body}", "{out}/car.glb", "{keyMeshViews}", "{refViews}", "{gates}/lampshape.json"],
+      "inputs": ["{body}", "{out}/car.glb", "{keyMeshViews}/rear.png", "{refViews}/rear.png"],
+      "outputs": ["{gates}/lampshape.json"]
+    },
+    {
       "name": "sheetglass", "routes": ["twomesh"], "tool": "python", "program": "glassmask.py", "uses": ["cutlamps.py"],
       "when": "sheetWithGlass",
       "args": ["{body}", "{sheetWithGlass}", "{sheetNoGlass}", "{sheetMeshViews}", "{work}/sheetglass.npz", "{work}/sheetglass.jpg"],
@@ -237,7 +245,8 @@
       "name": "gate", "routes": ["uncut"], "tool": "python", "program": "gate_uncut.py",
       "args": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{out}/gate.json"],
       "inputs": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json"],
-      "outputs": ["{out}/gate.json"]
+      "outputs": ["{out}/gate.json"],
+      "optional": [{ "when": "refViews", "args": ["{gates}/lampshape.json"], "inputs": ["{gates}/lampshape.json"] }]
     }
   ]
 }

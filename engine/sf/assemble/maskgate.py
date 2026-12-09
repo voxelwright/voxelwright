@@ -28,26 +28,38 @@ def px_per_mm_inverse(cam):
     return 1000.0 / max(steps)
 
 
-def measure(body_p, car_p, key_dir, mesh_dir):
+def load_car(body_p, car_p):
+    """The body and the car's outside texels with the mask map's classes: (body, texel points pt, normals nr, {class: texel bool})."""
     mm = float(os.environ['CAR_MM']); body = CL.Body(CL.read_glb(body_p)[0], mm)
     out = [p for p in CL.read_glb(car_p) if p['name'] == 'outside'][0]
     rgba = lampgate.read_outside_and_mask(car_p)[3]
     if rgba is None: raise SystemExit('car.glb carries no mask map')
     P = (out['pos'] - body.c0) * body.MM; N = out['nrm'] / np.maximum(np.linalg.norm(out['nrm'], axis=1, keepdims=True), 1e-12)
     size = LM.SIZE; ids = LM.raster_ids(out['uv'], out['idx'], size); yy, xx, tri, pt, nr = LM.texel_points(P, N, out['uv'], out['idx'], ids, size)
-    cls = {c: rgba[yy, xx, k] > 127 for k, c in enumerate(LM.CLASSES)}
+    return body, pt, nr, {c: rgba[yy, xx, k] > 127 for k, c in enumerate(LM.CLASSES)}
+
+
+def project_view(body, pt, nr, v, mv):
+    """One mesh view's frame: (cam, registration report, candidate texel ids, their pixels iy, ix, H, W). Texels the view sees square, as maskgate.measure reads them."""
+    H, W = mv.shape[:2]
+    cam, reg = CL.register_view(body, v, mv)
+    u, w = cam.proj(pt); wt = np.clip((nr @ cam.t - LM.MIN_GRAZE) / 0.3, 0, 1)
+    inside = (u > 1) & (u < W - 2) & (w > 1) & (w < H - 2); cand = np.where(inside & (wt > 0.3))[0]
+    O, D = cam.rays(u[cand], w[cand]); th = CL.cast(body.scn, O, D)['t_hit'] - CL.FAR; cand = cand[np.abs(th + pt[cand] @ cam.t) < LM.VIS_MM]
+    iy, ix = np.clip(w[cand].astype(int), 0, H - 1), np.clip(u[cand].astype(int), 0, W - 1)
+    return cam, reg, cand, iy, ix, H, W
+
+
+def measure(body_p, car_p, key_dir, mesh_dir):
+    body, pt, nr, cls = load_car(body_p, car_p)
     res = {}
     for v in CL.VIEWS:
         k8 = np.asarray(Image.open(f'{key_dir}/{v}.png').convert('RGB')); mv = CL.load_rgb(f'{mesh_dir}/{v}.png'); H, W = mv.shape[:2]
-        cam, reg = CL.register_view(body, v, mv)
+        cam, reg, cand, iy, ix, H, W = project_view(body, pt, nr, v, mv)
         kr = np.asarray(Image.fromarray(k8).resize((W, H), Image.Resampling.LANCZOS)).astype(np.float32) / 255.0
         q, fit = CL.fit_frame(mv, kr)
         key = {c: CL.warp_frame(q, np.asarray(Image.fromarray(LM.key_mask(k8, LM.KEYS[c]).astype(np.float32), 'F').resize((W, H), Image.Resampling.BILINEAR)), (H, W)) > 0.5 for c in LM.CLASSES}
-        u, w = cam.proj(pt); wt = np.clip((nr @ cam.t - LM.MIN_GRAZE) / 0.3, 0, 1)
-        inside = (u > 1) & (u < W - 2) & (w > 1) & (w < H - 2); cand = np.where(inside & (wt > 0.3))[0]
-        O, D = cam.rays(u[cand], w[cand]); th = CL.cast(body.scn, O, D)['t_hit'] - CL.FAR; cand = cand[np.abs(th + pt[cand] @ cam.t) < LM.VIS_MM]
         pxmm = px_per_mm_inverse(cam)
-        iy, ix = np.clip(w[cand].astype(int), 0, H - 1), np.clip(u[cand].astype(int), 0, W - 1)
         seen = np.zeros((H, W), bool); seen[iy, ix] = True; seen = ndi.binary_closing(seen, iterations=3)
         r = {'mesh_reg_mm': reg, 'mm_per_px': round(float(pxmm), 3)}
         for c in LM.CLASSES:

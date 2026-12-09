@@ -7,11 +7,12 @@
 # And the lamp gate (#961): lampgate.py on a synthetic outside node (a flat grid, UV = x and z) with no mask map must FAIL (today's car.glb
 # has none), with head lamps at the x = 0 end and tail lamps at the x = 1 end on both sides must PASS, and with the tail lamp on one side only
 # must FAIL naming that side.
-# And the uncut route's wheels (#1002): wheels_arch.py on synthetic wells, wheelgate_uncut.judge on its record (must pass) and on uncut1's
+# And wells.py on a wide-fendered body (arches found; #1002), and on a body with no arch (a plain stop), the tail-lamp shape row (lampshape.py: a lamp
+# with a ring removed fails), and the uncut route's wheels (#1002): wheels_arch.py on synthetic wells, wheelgate_uncut.judge on its record (must pass) and on uncut1's
 # borrowed-ratio placement (must fail: tyre 87 to 90 mm under the arch, front and rear tyre bottoms 27 mm apart), and a squared-off SUV flare:
 # the arch trace must drop a valance corner beside it, and the placement must pass the gate read at the lip, not the circle top.
 #   python -I selftest.py            (engine/test/car-assembler.mjs runs it when the assembler's venv is present)
-import sys, os, json, struct, tempfile, numpy as np
+import sys, os, json, struct, tempfile, subprocess, numpy as np
 from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wheelview
@@ -41,7 +42,10 @@ def box_glb(path, n=20):
             for i in range(n):
                 for j in range(n):
                     a = base + i * (n + 1) + j; b, c, d = a + 1, a + n + 1, a + n + 2; t += [[a, b, c], [b, d, c]]
-    pos = np.array(v, np.float32); idx = np.array(t, np.uint32).ravel(); bp, bi = pos.tobytes(), idx.tobytes()
+    return write_glb(path, np.array(v, np.float32), np.array(t, np.uint32))
+def write_glb(path, pos, idx):
+    """A minimal GLB (positions + indices); returns the face count."""
+    pos = np.asarray(pos, np.float32); idx = np.asarray(idx, np.uint32).ravel(); bp, bi = pos.tobytes(), idx.tobytes()
     J = {'asset': {'version': '2.0'}, 'buffers': [{'byteLength': len(bp) + len(bi)}],
          'bufferViews': [{'buffer': 0, 'byteOffset': 0, 'byteLength': len(bp)}, {'buffer': 0, 'byteOffset': len(bp), 'byteLength': len(bi)}],
          'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': len(pos), 'type': 'VEC3'}, {'bufferView': 1, 'componentType': 5125, 'count': len(idx), 'type': 'SCALAR'}],
@@ -51,6 +55,65 @@ def box_glb(path, n=20):
         f.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(body))); f.write(struct.pack('<II', len(js), 0x4E4F534A)); f.write(js)
         f.write(struct.pack('<II', len(body), 0x004E4942)); f.write(body)
     return len(idx) // 3
+def wide_fender_body(path, length=4400.0, zlin=(650.0, 350.0, 700.0), liner=600.0, hub=(180.0, 400.0)):
+    """A union of 20 mm boxes (x, y, z in mm; x long, +x the front, y up) standing for a wide-fendered car: the skin tucks in toward the sill
+    (half-width 650 at the ground to 1000 from 700 up, a straight gradient like the Furia's), a bonnet 600 high ahead of x = 1500, and an open
+    wheel arch at x = +-1300 (centre height hub[0], radius hub[1]) whose liner stands at half-width `liner`, 50 mm inboard of the skin at the sill."""
+    z0, dz, ytop = zlin; boxes = []
+    for x in np.arange(-length / 2, length / 2, 20.0):
+        for y in np.arange(0.0, 1100.0, 20.0):
+            if x > 1500 and y >= 600: continue
+            inside = min(np.hypot(x + 10 - cx, y + 10 - hub[0]) for cx in (-1300.0, 1300.0)) < hub[1]
+            zo = liner if inside else z0 + dz * min(y + 10, ytop) / ytop
+            boxes.append((x, y, zo))
+    b = np.array(boxes); n = len(b); o = np.array([[(i >> 2) & 1, (i >> 1) & 1, i & 1] for i in range(8)], float)
+    lo = np.stack([b[:, 0], b[:, 1], -b[:, 2]], 1); sz = np.stack([np.full(n, 20.0), np.full(n, 20.0), 2 * b[:, 2]], 1)
+    pos = (lo[:, None, :] + o[None] * sz[:, None, :]).reshape(-1, 3)
+    quads = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    tri = np.array([t for q in quads for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3]))])
+    idx = (np.arange(n)[:, None, None] * 8 + tri[None]).reshape(-1, 3)
+    return write_glb(path, pos, idx)
+def wells_cases(bad):
+    # wells.py (#1002): (1) a wide-fendered body whose skirt tucks 100 to 350 mm under its flare found no outer pixel under the arch tops, the lip
+    # trace was flat and nanmax of an empty run crashed with a traceback (the Furia). It must now find both arches (centres within 25 mm of
+    # +-1300, radius within 40 mm of 400). (2) A body with no arch at all (a box) must stop with a plain message, never a traceback.
+    here = os.path.dirname(os.path.abspath(__file__)); d = tempfile.mkdtemp(prefix='vw-wells-'); MADE.append(d); env = {**os.environ, 'CAR_MM': '4400'}
+    wide_fender_body(f'{d}/wide.glb'); box_glb(f'{d}/box.glb')
+    r = subprocess.run([sys.executable, '-I', '-B', f'{here}/wells.py', 'car', f'{d}/wide.glb'], capture_output=True, text=True, env=env, cwd=d)
+    if r.returncode != 0: bad.append(f'wells on a wide-fendered body: exit {r.returncode}: {r.stderr.strip()[-200:]}')
+    else:
+        w = json.load(open(f'{d}/wells/car.json'))['wheels']
+        off = {k: (round(v['arch_centre_x_mm'] - (1300 if k.startswith('front') else -1300)), round(v['arch_radius_mm'] - 400)) for k, v in w.items()}
+        if any(abs(dx) > 25 or abs(dr) > 40 for dx, dr in off.values()): bad.append(f'wells on a wide-fendered body: arch centre/radius off by {off}')
+        else: print(f'  ok   wells finds the arches of a wide-fendered body (centre x, radius off by {off})')
+    r = subprocess.run([sys.executable, '-I', '-B', f'{here}/wells.py', 'car', f'{d}/box.glb'], capture_output=True, text=True, env=env, cwd=d)
+    if r.returncode == 0 or 'Traceback' in r.stderr or 'no wheel arch found' not in r.stderr: bad.append(f'wells on a body with no arch: want a plain stop, got exit {r.returncode}: {r.stderr.strip()[-200:]}')
+    else: print('  ok   wells stops on a body with no arch: ' + r.stderr.strip().splitlines()[-1][:100])
+def lamp_shape(bad):
+    # lampshape.py (#1002): the tail-lamp shape row. A synthetic rear view, 1000 x 560: a white car on grey, and on each side a tail lamp of TWO red
+    # rings (dark inside) side by side, plus a small red reflector low on the bumper. reference_lamps must give each side's two rings filled and
+    # drop the reflectors; judge must pass the game lamp equal to it and FAIL one with a ring removed on one side (IoU about 0.5, floor 0.7) and one
+    # shifted a ring's width. lampgate (area) would pass the one-ring lamp (a ring is more than 250 cm2); no earlier row saw the missing ring.
+    import lampshape as LS
+    H_, W_ = 560, 1000; yy, xx = np.mgrid[:H_, :W_]; img = np.full((H_, W_, 3), 130, np.uint8); img[(xx > 200) & (xx < 800) & (yy > 100) & (yy < 470)] = 235
+    rings = [(300, 300), (380, 300), (620, 300), (700, 300)]; want = np.zeros((H_, W_), bool)
+    for cx, cy in rings:
+        d = np.hypot(xx - cx, yy - cy); img[d < 34] = (170, 25, 30); img[d < 20] = (45, 12, 14)   # red ring, dark-red inside it
+        want |= d < 34
+    for cx in (260, 740): img[(np.abs(xx - cx) < 14) & (np.abs(yy - 440) < 5)] = (200, 30, 30)     # bumper reflectors
+    ref = LS.reference_lamps(img); seen = np.asarray(img[..., 0] == 235)
+    inter, uni = (ref & want).sum(), (ref | want).sum()
+    if inter / uni < 0.9 or ref[435:445, 250:270].any(): bad.append(f'lampshape.reference_lamps: IoU with the drawn rings {inter / uni:.3f}, reflector kept {bool(ref[435:445, 250:270].any())}')
+    else: print(f'  ok   lampshape reads the rings of both tail lamps filled ({inter / uni:.3f} of the drawn ones) and drops the reflectors')
+    seen = seen | want
+    rows, ok = LS.judge(want.copy(), ref, seen)
+    if not ok: bad.append(f'lampshape.judge failed the lamp equal to the reference: {rows}')
+    one = want.copy(); one[:, :340] = False                                                          # the left lamp loses its outer ring
+    rows1, ok1 = LS.judge(one, ref, seen)
+    shifted = np.roll(want, 70, axis=1)
+    rows2, ok2 = LS.judge(shifted, ref, seen)
+    if ok1 or ok2 or rows1['image_right']['iou'] < 0.9: bad.append(f'lampshape.judge: a lamp with a ring removed passed ({rows1}) or a lamp shifted a ring along passed ({rows2})')
+    else: print(f'  ok   lampshape.judge passes the matching lamp {[r["iou"] for r in rows.values()]}, fails a lamp with one ring removed {[r["iou"] for r in rows1.values()]} and one shifted {[r["iou"] for r in rows2.values()]}')
 def closed_body_stop(bad):
     import subprocess
     d = tempfile.mkdtemp(prefix='vw-split-'); MADE.append(d); nf = box_glb(f'{d}/body.glb'); here = os.path.dirname(os.path.abspath(__file__))
@@ -202,6 +265,8 @@ def main():
                 bad.append(f'{view}: hub ({cx}, {cy}) r {r}, want ({hx}, {want}) r {R_OUT - FLAT}')
             else: print(f'  ok   {view} wheel at ({cx}, {cy}) r {r} px (drawn ({hx}, {want}) r {R_OUT - FLAT}), hub from {w["hub_from"]}')
     closed_body_stop(bad)
+    wells_cases(bad)
+    lamp_shape(bad)
     lamp_gate(bad)
     uncut_wheels(bad)
     squared_flare(bad)
