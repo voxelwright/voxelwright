@@ -1,0 +1,60 @@
+# GLB reader for the zebra check: every node's primitives (node transforms applied), normals, uvs, base-colour and
+# normal-map images. No other dependencies than numpy and PIL.
+import json, struct, io
+import numpy as np
+from PIL import Image
+Image.MAX_IMAGE_PIXELS = None
+CT = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
+NC = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4, 'MAT4': 16}
+
+def _quat_mat(q):
+    x, y, z, w = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+def read(path, images=True):
+    b = open(path, 'rb').read(); off = 12; J = B = None
+    while off < len(b):
+        ln, ty = struct.unpack_from('<II', b, off)
+        if ty == 0x4E4F534A: J = json.loads(b[off + 8:off + 8 + ln])
+        elif ty == 0x004E4942: B = b[off + 8:off + 8 + ln]
+        off += 8 + ln
+    def acc(i):
+        a = J['accessors'][i]; v = J['bufferViews'][a['bufferView']]
+        o = v.get('byteOffset', 0) + a.get('byteOffset', 0); n = NC[a['type']]; dt = np.dtype(CT[a['componentType']])
+        stride = v.get('byteStride', 0)
+        if stride and stride != n * dt.itemsize:
+            raw = np.frombuffer(B, np.uint8, count=stride * a['count'], offset=o).reshape(a['count'], stride)[:, :n * dt.itemsize]
+            return np.ascontiguousarray(raw).view(dt).reshape(a['count'], n)
+        return np.frombuffer(B, dt, count=a['count'] * n, offset=o).reshape(a['count'], n)
+    imcache = {}
+    def image(tex):
+        if tex is None or not images: return None
+        src = J['textures'][tex['index']]['source']
+        if src not in imcache:
+            v = J['bufferViews'][J['images'][src]['bufferView']]; o = v.get('byteOffset', 0)
+            imcache[src] = np.asarray(Image.open(io.BytesIO(B[o:o + v['byteLength']])).convert('RGB'), dtype=np.float32) / 255.0
+        return imcache[src]
+    parts = []
+    for node in J['nodes']:
+        if 'mesh' not in node: continue
+        M = np.eye(3); t = np.zeros(3)
+        if 'matrix' in node: m = np.array(node['matrix']).reshape(4, 4).T; M = m[:3, :3]; t = m[:3, 3]
+        else:
+            if 'scale' in node: M = M * np.array(node['scale'])[None, :]
+            if 'rotation' in node: M = _quat_mat(node['rotation']) @ M
+            if 'translation' in node: t = np.array(node['translation'])
+        for p in J['meshes'][node['mesh']]['primitives']:
+            at = p['attributes']; mat = J['materials'][p['material']] if 'material' in p else {}
+            pos = acc(at['POSITION']).astype(np.float64) @ M.T + t
+            part = {'name': node.get('name', ''), 'pos': pos, 'idx': acc(p['indices']).reshape(-1, 3).astype(np.int64)}
+            if 'NORMAL' in at:
+                n = acc(at['NORMAL']).astype(np.float64) @ np.linalg.inv(M); part['nrm'] = n / np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
+            if 'TEXCOORD_0' in at: part['uv'] = acc(at['TEXCOORD_0']).astype(np.float64)
+            pbr = mat.get('pbrMetallicRoughness', {})
+            part['col'] = image(pbr.get('baseColorTexture')); part['colf'] = np.array(pbr.get('baseColorFactor', [1, 1, 1, 1]))
+            part['nmap'] = image(mat.get('normalTexture'))
+            part['alpha_blend'] = mat.get('alphaMode') == 'BLEND'
+            parts.append(part)
+    return parts
