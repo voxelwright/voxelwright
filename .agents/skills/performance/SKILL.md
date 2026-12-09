@@ -94,8 +94,8 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
   owner's window with a player's saved Graphics setting and no `webdriver` flag, and `engine/test/play-verdict.mjs`
   judges it against the frame rate the page aims at (median at least 90% of it, slow frames at least half, one stall
   a minute, no gap over 250 ms, the GPU inside its budget, no lap over 50 ms, nine gaps in ten within half a refresh
-  of the usual one: frames of one and two refreshes mixed are judder, and passed as "median 60" before #941), the
-  same on every machine. Measured on
+  of the usual gap of their own second: frames of one and two refreshes mixed are judder, and passed as "median 60"
+  before #941), the same on every machine. Measured on
   2026-12-08 on the owner's desktop (3384 by 1289, Intel UHD 770) against the deployed build `9dd7f5a9`: a first
   visit ran the night chase at a median 30 fps with 55 stalls in 31 s, the governor at its floor (0.5) with all
   seven quality steps shed and the GPU still at 53 ms a frame; at Ultra, 15 fps and 93 ms. Every check then on main

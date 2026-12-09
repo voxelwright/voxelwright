@@ -242,7 +242,8 @@ const fakeDisplay = () => {
   return { env, screen, doc, queries, setRatio: (r) => { ratio = r }, setKey: (k) => { key = k } }
 }
 ok('where the governor finds the mode\'s rate cannot be held, drawing is held to the next whole fraction of the refresh (#941)', () => {
-  pacingFeature.init({ tier: 'desktop', blur: () => {}, storage: null, scaleRange: { min: 0.5, max: 1, quality: 0.67 } })
+  const blurs = []
+  pacingFeature.init({ tier: 'desktop', blur: (strength, maxPx) => blurs.push([strength, maxPx]), storage: null, scaleRange: { min: 0.5, max: 1, quality: 0.67 } })
   const g = pacingFeature.governor, B60 = 1000 / 60
   let t = 0
   /** A second of refreshes offered; returns how many were drawn. */
@@ -260,6 +261,8 @@ ok('where the governor finds the mode\'s rate cannot be held, drawing is held to
   second()
   assert.equal(second(), 30, 'and every other refresh is drawn')
   assert.equal(pacingFeature.heldFps, 30)
+  // Held at Quality's lock, the frame has Quality's shutter (180 degrees: half the frame's travel), not Performance's 90.
+  assert.deepEqual(blurs.at(-1), [0.5, 32], `the blur is Quality's while drawing is held at its lock (${blurs.at(-1)})`)
   assert.equal(pacingFeature.lockedFps, 60, 'the mode\'s own lock is still what Settings shows')
   assert.ok(Math.abs(pacingFeature.interval - B60) < 0.05, `and the mode's frame is still what the governor is given as its budget (${pacingFeature.interval} ms)`)
   // The mode changes (a new pacer): the governor starts afresh, and so does the hold.
@@ -267,9 +270,12 @@ ok('where the governor finds the mode\'s rate cannot be held, drawing is held to
   assert.equal(g.lockMs, 0)
   assert.equal(second(), 30, 'Quality\'s own 30')
   assert.equal(pacingFeature.heldFps, 0, 'nothing held under it')
+  // Back in Performance with nothing held: Performance's shutter.
+  pacingFeature.setMode('performance')
+  second()
+  assert.deepEqual(blurs.at(-1), [0.25, 20], `Performance's blur again once nothing is held (${blurs.at(-1)})`)
   pacingFeature.destroy()
 })
-
 /** Frames at `hz`, as the pacing feature is called by the page: `due` on every refresh. Returns the time after. */
 const frames = (hz, seconds, t = 0) => { for (let i = 0; i < hz * seconds; i++) pacingFeature.due((t += 1000 / hz)); return t }
 ok('the window moving or the display changing (screen change, pixel ratio, fullscreen, or the poll) measures the refresh again, at once, keeping the lock until it is agreed', () => {
@@ -297,6 +303,31 @@ ok('the window moving or the display changing (screen change, pixel ratio, fulls
   const polled = run((d) => d.setKey('2560x1440@1920,0*2'))
   assert.equal(polled.hz, 60, 'the screen\'s key changed under the poll')
   assert.equal(polled.fps, 30)
+})
+ok('a lock carried to another display holds Quality\'s rate there, not a frame longer, from the first frame the refresh is agreed (#941)', () => {
+  // [the display moved to, Quality's lock there in frames a second]. On 60 Hz the governor holds 33.3 ms (two refreshes).
+  for (const [hz, want] of [[144, 36], [165, 33], [120, 30], [240, 30]]) {
+    const d = fakeDisplay()
+    pacingFeature.init({ tier: 'desktop', blur: () => {}, storage: null, display: d.env, scaleRange: { min: 0.5, max: 1, quality: 0.67 } })
+    const g = pacingFeature.governor, B60 = 1000 / 60
+    let t = frames(60, 2)
+    const feed = (intervalMs) => g.frame({ budgetMs: pacingFeature.interval || pacingFeature.refreshMs, intervalMs, workCpuMs: 3, heldMs: 3, workMs: 3, refreshMs: pacingFeature.refreshMs, slowestMs: pacingFeature.slowestMs })
+    for (let i = 0; i < 400 && !(g.lockMs > 0); i++) { if (i % 3 === 0) g.sample(g.scale, 8 * g.scale * g.scale, 2); feed(2 * B60) }
+    t = frames(60, 1, t)
+    assert.equal(pacingFeature.heldFps, 30, 'held at 30 on 60 Hz')
+    d.screen.dispatchEvent(new Event('change'))
+    // The new refresh is agreed within a second; the governor has not been given a frame since, so its lock is still 33.3 ms.
+    t = frames(hz, 1, t)
+    assert.equal(pacingFeature.refreshHz, hz)
+    assert.ok(Math.abs(g.lockMs - 2 * B60) < 0.1, 'the governor\'s lock is still the old display\'s')
+    assert.equal(pacingFeature.heldFps, want, `moved to ${hz} Hz: drawing is held at Quality's ${want} there (was ${Math.round(hz / Math.round(2 * B60 * hz / 1000) * 10) / 10} with the lock rounded to refreshes)`)
+    // Its next frame fits the lock to the new refresh, and the two agree.
+    feed(1000 / want)
+    assert.ok(Math.abs(1000 / g.lockMs - want) < 0.2, `the governor fits its lock to ${hz} Hz (${(1000 / g.lockMs).toFixed(1)} fps)`)
+    frames(hz, 1, t)
+    assert.equal(pacingFeature.heldFps, want)
+    pacingFeature.destroy()
+  }
 })
 ok('the display watch listens where the browser has something to listen to, asks again at each new pixel ratio, and lets go on destroy', () => {
   const d = fakeDisplay()

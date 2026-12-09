@@ -44,7 +44,7 @@ import type { Passes } from '../plugins.ts'
 import type { Puffs } from '../puffs.ts'
 import type { Pose } from '../realms.ts'
 import type { Recorder } from '../recorder.ts'
-import { QUALITY_STEPS } from '../res-governor.ts'
+import { GOVERNOR_FEED_FIELDS, QUALITY_STEPS } from '../res-governor.ts'
 import type { RestirDIPass } from '../restir.ts'
 import type { shots as shotsFn } from '../shots.ts'
 import type { SkyLut } from '../sky-lut.ts'
@@ -795,6 +795,8 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
           cost: cost ? cost.state(governorBudgetMs(pacing)) : null,
           /** The last frames, each `[gap, thread's work, wait to present, the passes' GPU time added up]` ms: built only when read (a check keeps it at the run's end). */
           get costTrace() { return cost ? cost.trace() : null },
+          /** What the governor was fed, frame by frame, and what it answered (res-governor.ts `createGovernorFeed`): built only when read. */
+          get feed() { return { fields: GOVERNOR_FEED_FIELDS, rows: pacing.feed.rows() } },
         }
       },
       /** Frames drawn since the page began: a refresh the pacer let go by is not one. */

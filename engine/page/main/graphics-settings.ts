@@ -340,6 +340,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     governorFrameInput.refreshMs = pacing.refreshKnown ? pacing.refreshMs : 0
     governorFrameInput.slowestMs = pacing.slowestMs
     const changed = governor.frame(governorFrameInput)
+    pacing.feed.frame(governorFrameInput, governor.scale, governor.shed, governor.lockMs)
     scale = governor.scale
     if (changed && (Math.abs(scale - was) >= 0.045 || governor.shed !== prevShed)) {
       getTelemetry()?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: true, shed: governor.shed })

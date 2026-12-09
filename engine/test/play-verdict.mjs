@@ -26,11 +26,13 @@ import { fileURLToPath } from 'node:url'
  *                    (`governor.lockMs`, #941): a GPU that fills the frame it is given is not over it, and `rate`
  *                    says apart that the frame was not the one aimed at
  *   lapMs            one part of the page's thread in one frame (`engine.laps`: draw, street, steer, ...)
- *   evenShare        the share of gaps within half a refresh of the session's usual gap, where the session says it
- *                    (`pace.evenShare`, test/play-gate.mjs). Frames of one and two refreshes mixed are judder on a
- *                    display that cannot vary its refresh, at 50 a second as at 35: one frame in ten off the beat is
- *                    seen by anyone (the lead's bound, #941; the ROG Ally's smooth Medium chases are at 93 to 95%
- *                    with a crash in them). It is judged whatever rate the frames came at: an even 30 passes it, and
+ *   evenShare        the share of gaps within half a refresh of the usual gap of the second around them, where the
+ *                    session kept its gaps (`pace.evenShareByItsSecond`, `evenShares` below). Frames of one and two
+ *                    refreshes mixed are judder on a display that cannot vary its refresh, at 50 a second as at 35:
+ *                    one frame in ten off the beat is seen by anyone (the lead's bound, #941; the ROG Ally's smooth
+ *                    Medium chases are at 93 to 95% with a crash in them). It is judged whatever rate the frames came
+ *                    at, and against the beat of their own second: 20 s at 60 and then 10 s at an even 30 is even on
+ *                    both sides of the change (one usual gap for the whole run called a third of it uneven), and
  *                    `rate` says apart whether 30 was what the session aimed at.
  *   minFrames, minSeconds   less than this is not a session to judge: it fails as no evidence, it never passes
  */
@@ -51,6 +53,30 @@ const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const r1 = (n) => Math.round(n * 10) / 10
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null }
 
+/**
+ * How even a run's frames were (#941), from its gaps (ms) and the display's refresh: the usual gap of the whole run
+ * and the share of gaps within half a refresh of it (`evenShare`: said, not judged), and the share within half a
+ * refresh of the usual gap of the second around each (`evenShareByItsSecond`: the gaps that began within half a second
+ * either side, which the `even` rule judges). `fromMs` leaves out the gaps that began before it. Under 60 gaps the
+ * shares are null: too few to say.
+ */
+export function evenShares(gaps, refreshMs, fromMs = 0) {
+  const half = refreshMs * 0.5, usual = median(gaps) ?? 0, starts = new Array(gaps.length)
+  let t = 0
+  for (let i = 0; i < gaps.length; i++) { starts[i] = t; t += gaps[i] }
+  let lo = 0, hi = 0, n = 0, evenRun = 0, evenNear = 0
+  for (let i = 0; i < gaps.length; i++) {
+    while (starts[lo] < starts[i] - 500) lo++
+    while (hi < gaps.length && starts[hi] <= starts[i] + 500) hi++
+    if (starts[i] < fromMs) continue
+    n++
+    if (Math.abs(gaps[i] - usual) <= half) evenRun++
+    if (Math.abs(gaps[i] - median(gaps.slice(lo, hi))) <= half) evenNear++
+  }
+  const enough = n >= 60
+  return { usualGapMs: usual, frames: n, evenShare: enough ? evenRun / n : null, evenShareByItsSecond: enough ? evenNear / n : null }
+}
+
 /** The governor's part in a GPU-bound frame, in words: it has nothing left to give, or it is not giving. */
 function governorSays(g, scale) {
   if (!g || typeof g !== 'object') return scale !== null ? `scale ${scale}, governor not reported` : 'governor not reported'
@@ -67,8 +93,9 @@ function governorSays(g, scale) {
  *   targetFps  the frame rate the session aimed at (`engine.graphics.resolution.target`); 60 when not said
  *   samples    `[{ gpuMs, scale, governor: { role, scale, floor, shed }, laps: { draw, street, ... } }]`, one a second or so
  *   stalls     `frame_stall` anomaly details (`{ gapMs, gpuMs, rawCpuMs, laps, scale }`): what a report carries of its frames
- *   pace       `{ evenShare, usualGapMs, refreshMs }` (play-gate.mjs `paceOf`), where the session kept its gaps: a
- *              report a player sent does not, and `even` is then not judged
+ *   pace       `{ evenShareByItsSecond, evenShare, usualGapMs, refreshMs }` (`evenShares`, play-gate.mjs `paceOf`),
+ *              where the session kept its gaps: a report a player sent does not, and `even` is then not judged. (A
+ *              run kept before the share by its second was is judged on `evenShare`, the whole run's.)
  * Returns `{ ok, failures: [{ rule, message }], facts }`; `failures` is empty only when every rule held.
  */
 export function judgePlay({ summary, targetFps = 60, samples = [], stalls = [], pace = null, bounds = PLAY_BOUNDS } = {}) {
@@ -111,10 +138,11 @@ export function judgePlay({ summary, targetFps = 60, samples = [], stalls = [], 
   else if (facts.worstGapMs > bounds.freezeMs) fail('freeze', `a ${r1(facts.worstGapMs)} ms freeze, over ${bounds.freezeMs} ms`)
 
   // Frames off the beat: judder, whatever the rate. Said with the beat it was judged against.
-  const even = num(pace?.evenShare)
+  const bySecond = num(pace?.evenShareByItsSecond), even = bySecond ?? num(pace?.evenShare)
   if (even !== null) {
     facts.evenShare = Math.round(even * 1000) / 1000
-    if (even < bounds.evenShare) fail('even', `${r1(even * 100)}% of the gaps are within half a refresh of the usual ${num(pace.usualGapMs) ?? '-'} ms, under ${Math.round(bounds.evenShare * 100)}%: frames of different lengths mixed (judder)${num(pace.heldFps) ? `, with drawing held to ${pace.heldFps} fps at the end` : ''}`)
+    const against = bySecond !== null ? 'the usual gap of the second around them' : `the usual ${num(pace.usualGapMs) ?? '-'} ms`
+    if (even < bounds.evenShare) fail('even', `${r1(even * 100)}% of the gaps are within half a refresh of ${against}, under ${Math.round(bounds.evenShare * 100)}%: frames of different lengths mixed (judder)${num(pace.heldFps) ? `, with drawing held to ${pace.heldFps} fps at the end` : ''}`)
   }
 
   // The GPU over its budget through the session, said apart from the frame rate: this names the governor's state.
@@ -208,38 +236,71 @@ if (isMain) {
   check(rules(one({}, smoothSamples.map((x, i) => (i % 3 === 0 ? { ...x, gpuMs: 30 } : x)))) === 'gpu-bound', 'a third of samples over the GPU budget fail `gpu-bound` alone')
   check(rules(one({}, [...smoothSamples, { laps: { draw: 210.9 } }])) === 'thread', 'a 211 ms lap fails `thread` alone')
 
-  // Judder (#941). The owner's MacBook (M1 Pro) on main 7c7694a3, three chases of 2026-12-08: frames of one and two
-  // refreshes mixed in every second, two of them called smooth before this rule. Each fails `even`.
-  const gate = (frames, fpsP50, fpsP95, worstGapMs, usualGapMs, inRefreshes) => {
-    const beat = Math.round(usualGapMs / 16.7), n = Object.values(inRefreshes).reduce((a, b) => a + b, 0)
-    return { summary: { durationS: 30.2, frames, fpsP50, fpsP95, worstGapMs, stalls: 0 }, targetFps: 60, pace: { evenShare: (inRefreshes[beat] ?? 0) / n, usualGapMs, refreshMs: 16.7 } }
+  // Judder (#941). The owner's MacBook (M1 Pro) on main 7c7694a3, three chases of 2026-12-08, as the frames drawn in
+  // each second of them (`mac-main9b`): frames of one and two refreshes mixed in every second, two of them called
+  // smooth before this rule. Each fails `even`.
+  const R60 = 1000 / 60
+  /** A run's summary and pace from its gaps, as play-gate.mjs makes them. */
+  const paced = (gaps, targetFps = 60, refreshMs = R60) => {
+    const sorted = [...gaps].sort((a, b) => a - b), pct = (p) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))]
+    return { summary: { durationS: r1(gaps.reduce((a, b) => a + b, 0) / 1000), frames: gaps.length, fpsP50: Math.round(1000 / pct(0.5)), fpsP95: Math.round(1000 / pct(0.95)), worstGapMs: r1(sorted.at(-1)), stalls: gaps.filter((g) => g > 150).length }, targetFps, pace: { ...evenShares(gaps, refreshMs), refreshMs } }
   }
+  /** Gaps of `counts[k]` frames `k` refreshes long, the longer ones spread evenly among the rest. */
+  const spread = (counts, refreshMs = R60) => {
+    const kinds = Object.entries(counts).map(([k, n]) => ({ k: Number(k), n, owed: 0 })), total = kinds.reduce((a, x) => a + x.n, 0), gaps = []
+    for (let i = 0; i < total; i++) { let pick = kinds[0]; for (const x of kinds) { x.owed += x.n / total; if (x.owed > pick.owed) pick = x } pick.owed -= 1; gaps.push(pick.k * refreshMs) }
+    return gaps
+  }
+  /** Gaps of a 60 Hz run that drew `fps[i]` frames in its second `i`, in frames of one and two refreshes. */
+  const bySecond = (fps) => fps.flatMap((n) => spread({ 1: Math.max(0, 2 * n - 60), 2: Math.min(n, 60 - n) }))
+  /** Stretches of `[seconds, refreshes a frame, Hz]`, each perfectly even. */
+  const stretches = (...parts) => parts.flatMap(([seconds, refreshes, hz]) => Array.from({ length: Math.round(seconds * hz / refreshes) }, () => refreshes * 1000 / hz))
   const mac = {
-    'ultrawide, first visit (Min)': gate(1244, 60, 30, 66.7, 16.7, { 1: 687, 2: 547, 3: 9, 4: 1 }),
-    'ultrawide, Medium': gate(1038, 30, 30, 66.6, 33.3, { 1: 292, 2: 726, 3: 19, 4: 1 }),
-    '1920 x 1080, Medium': gate(1254, 60, 30, 66.7, 16.7, { 1: 703, 2: 548, 3: 2, 4: 1 }),
+    'ultrawide, first visit (Min)': paced(bySecond([41, 39, 45, 55, 46, 43, 47, 52, 52, 53, 55, 54, 52, 42, 42, 47, 41, 35, 31, 30, 30, 30, 31, 33, 42, 40, 37, 37, 36])),
+    'ultrawide, Medium': paced(bySecond([38, 42, 37, 33, 29, 27, 38, 36, 32, 30, 31, 33, 40, 37, 36, 32, 35, 32, 31, 34, 39, 45, 42, 38, 34, 35, 35, 35, 32])),
+    '1920 x 1080, Medium': paced(bySecond([39, 43, 41, 37, 39, 39, 36, 35, 39, 43, 42, 43, 42, 39, 32, 37, 36, 37, 41, 38, 36, 37, 54, 55, 49, 55, 54, 54, 47])),
   }
-  for (const [name, run] of Object.entries(mac)) check(rules(judgePlay(run)).split(',').includes('even'), `the MacBook's chase on main (${name}: ${Math.round(run.pace.evenShare * 100)}% even) fails \`even\`: ${rules(judgePlay(run))}`)
+  for (const [name, run] of Object.entries(mac)) check(rules(judgePlay(run)).split(',').includes('even'), `the MacBook's chase on main (${name}: ${Math.round(run.pace.evenShareByItsSecond * 100)}% even by its second) fails \`even\`: ${rules(judgePlay(run))}`)
   check(rules(judgePlay(mac['ultrawide, first visit (Min)'])) === 'even' && rules(judgePlay(mac['1920 x 1080, Medium'])) === 'even', 'the two of them called smooth before fail on `even` alone')
   // The ROG Ally's on the same day (main 0939e218 and after, `main8-*`): 92.6 to 95% even with a crash in each, and pass it.
   const ally = [
-    gate(1697, 60, 30, 99.9, 16.7, { 1: 1571, 2: 112, 3: 8, 4: 4, 5: 1, 6: 1 }),
-    gate(1735, 60, 30, 83.3, 16.7, { 1: 1640, 2: 90, 3: 4, 5: 1 }),
-    gate(1729, 60, 30, 66.6, 16.7, { 1: 1623, 2: 100, 3: 5, 4: 1 }),
-    gate(1732, 60, 60, 83.4, 16.7, { 1: 1646, 2: 74, 3: 10, 4: 1, 5: 1 }),
+    paced(spread({ 1: 1571, 2: 112, 3: 8, 4: 4, 5: 1, 6: 1 })),
+    paced(spread({ 1: 1640, 2: 90, 3: 4, 5: 1 })),
+    paced(spread({ 1: 1623, 2: 100, 3: 5, 4: 1 })),
+    paced(spread({ 1: 1646, 2: 74, 3: 10, 4: 1, 5: 1 })),
   ]
-  check(ally.every((run) => judgePlay(run).ok), `the Ally's four smooth chases on main pass (${ally.map((run) => Math.round(run.pace.evenShare * 1000) / 10).join(', ')}% even)`)
+  check(ally.every((run) => judgePlay(run).ok), `the Ally's four smooth chases on main pass (${ally.map((run) => Math.round(run.pace.evenShareByItsSecond * 1000) / 10).join(', ')}% even)`)
   // An even 30 where the governor holds drawing to it passes `even`; whether 30 is the rate is `rate`'s to say.
-  const held30 = gate(905, 30, 30, 50, 33.3, { 2: 893, 3: 12 })
-  check(rules(judgePlay(held30)) === 'rate', `an even 30 held under a 60 it cannot reach passes \`even\` (${Math.round(held30.pace.evenShare * 1000) / 10}%) and fails \`rate\` as before`)
+  const held30 = paced(spread({ 2: 893, 3: 12 }))
+  check(rules(judgePlay(held30)) === 'rate', `an even 30 held under a 60 it cannot reach passes \`even\` (${Math.round(held30.pace.evenShareByItsSecond * 1000) / 10}%) and fails \`rate\` as before`)
   check(judgePlay({ ...held30, targetFps: 30 }).ok, 'the same frames in a session that aims at 30 pass')
   // Held to 30, the picture is fitted to 33 ms: 20 ms of GPU work is inside the frame it was given, and is not `gpu-bound`.
   const heldSamples = Array.from({ length: 30 }, () => ({ gpuMs: 20, scale: 0.9, governor: { role: 'drive', scale: 0.9, floor: 0.5, shed: 0, lockMs: 33.3 } }))
   check(rules(judgePlay({ ...held30, samples: heldSamples })) === 'rate', '20 ms of GPU work in frames held to 33 ms is not `gpu-bound`')
   check(rules(judgePlay({ ...held30, samples: heldSamples.map((x) => ({ ...x, governor: { ...x.governor, lockMs: 0 } })) })).split(',').includes('gpu-bound'), 'the same 20 ms with nothing held is')
   check(rules(one({}, smoothSamples)) === '' && judgePlay(smooth).facts.evenShare === undefined, 'a session that kept no gaps (a report) is not judged on `even`')
-  check(rules(judgePlay({ ...smooth, pace: { evenShare: 0.89, usualGapMs: 16.7 } })) === 'even', '89% even fails `even` alone')
-  check(judgePlay({ ...smooth, pace: { evenShare: 0.9, usualGapMs: 16.7 } }).ok, '90% even passes')
+  check(rules(judgePlay({ ...smooth, pace: { evenShareByItsSecond: 0.89, evenShare: 0.95, usualGapMs: 16.7 } })) === 'even', '89% even by its second fails `even` alone')
+  check(judgePlay({ ...smooth, pace: { evenShareByItsSecond: 0.9, evenShare: 0.7, usualGapMs: 16.7 } }).ok, '90% even by its second passes, whatever the whole run\'s usual gap says')
+  check(rules(judgePlay({ ...smooth, pace: { evenShare: 0.89, usualGapMs: 16.7 } })) === 'even', 'a run kept before the share by its second was is judged on the whole run\'s')
+  // A rate that changes once is two even stretches, not judder (the review of #1014: one usual gap for the whole run
+  // called these 80, 62, 75 and 73% even): `even` passes each, and `rate` still says where the rate was not the aim.
+  const changed = [
+    ['60 Hz: 20 s at 60, then 10 s at an even 30', stretches([20, 1, 60], [10, 2, 60]), R60, ''],
+    ['60 Hz: 7 s at 60, then 23 s at an even 30', stretches([7, 1, 60], [23, 2, 60]), R60, 'rate'],
+    ['60 Hz: 12 s at 30, then 18 s at 60', stretches([12, 2, 60], [18, 1, 60]), R60, ''],
+    ['120 Hz: 20 s at 60, then 10 s at an even 40', stretches([20, 2, 120], [10, 3, 120]), 1000 / 120, ''],
+    ['165 Hz: 20 s at 55, then 10 s at an even 41.25', stretches([20, 3, 165], [10, 4, 165]), 1000 / 165, ''],
+  ]
+  for (const [name, gaps, refreshMs, want] of changed) {
+    const run = paced(gaps, 60, refreshMs), v = judgePlay(run)
+    check(rules(v) === want && run.pace.evenShareByItsSecond >= 0.98 && run.pace.evenShare < 0.9, `${name}: ${r1(run.pace.evenShareByItsSecond * 100)}% even by its second (${r1(run.pace.evenShare * 100)}% against one usual gap), ${want ? `fails \`${want}\` alone` : 'passes'}: ${rules(v) || 'ok'}`)
+  }
+  // Judder is still judder by its second: one frame in ten off the beat passes at the bound, one in eight does not;
+  // and a rate that flips every half second is no two even stretches.
+  check(judgePlay(paced(Array.from({ length: 1650 }, (_, i) => (i % 10 === 9 ? 2 : 1) * R60))).ok, '60 Hz, nine frames of one refresh and one of two, repeating: 90%, at the bound')
+  check(rules(judgePlay(paced(Array.from({ length: 1650 }, (_, i) => (i % 8 === 7 ? 2 : 1) * R60)))) === 'even', '60 Hz, one frame in eight of two refreshes fails `even` alone')
+  const flip = paced(Array.from({ length: 60 }, () => stretches([0.5, 1, 60], [0.5, 2, 60])).flat())
+  check(rules(judgePlay(flip)).split(',').includes('even'), `a rate that flips every half second fails \`even\` (${r1(flip.pace.evenShareByItsSecond * 100)}%)`)
 
   // The governor's state is said as it is.
   const exhausted = Array.from({ length: 20 }, () => ({ gpuMs: 115, scale: 0.67, governor: { role: 'drive', scale: 0.67, floor: 0.67, shed: 7 } }))
