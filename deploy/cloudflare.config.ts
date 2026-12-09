@@ -49,7 +49,8 @@ export default defineConfig(({ mode }) => {
     worker: {
       name: world ? "voxelwright" : "zahynailo",
       compatibilityDate: "2026-11-13",
-      observability: { enabled: true },
+      // Every tile is a world request and Workers Logs bills by volume, so it logs one request in twenty (#1090).
+      observability: { enabled: true, ...(world ? { headSamplingRate: 0.05 } : {}) },
       // Each Worker answers only at its own domains: no *.workers.dev copy without the zones' rules in front.
       workersDev: false,
       // Each target binds apex and www. Both zones redirect www to the apex; zahynailo.dev also redirects old realm query links.
@@ -74,6 +75,9 @@ export default defineConfig(({ mode }) => {
               ASSETS: bindings.assets(),
               FEEDBACK_DB: bindings.d1({ id: "3b394a2f-5733-4822-bc01-3be5bfc7e57d", name: "voxelwright-feedback" }),
               AI: bindings.ai(),
+              // Five feedback reports a minute from one address, counted per Cloudflare location (feedback-store.mjs
+              // also bounds the whole day's). `namespace` is any integer not used by another limiter in the account.
+              FEEDBACK_LIMITER: bindings.rateLimit({ namespace: "1090", simple: { limit: 5, period: 60 } }),
               // R2 requires one-time Dashboard activation on the Cloudflare account; enable FEEDBACK_R2=on once active.
               ...(feedbackR2 ? { FEEDBACK_R2: bindings.r2({ name: "voxelwright-feedback" }) } : {}),
             },

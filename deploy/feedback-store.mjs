@@ -19,6 +19,15 @@ export const FEEDBACK_CONTEXT_MAX_BYTES = 8192
 export const GRID_CELL_SIZE_CELLS = 250 // 25 m grid cell (1 cell = 10 cm)
 export const VALID_HOTSPOT_STATUSES = new Set(['open', 'promoted', 'resolved', 'ignored'])
 
+// Cost guardrails (#1090): the site earns nothing, so what all visitors together can make it spend in a UTC day is
+// bounded here, and what one address can send by the FEEDBACK_LIMITER binding (cloudflare.config.ts).
+// A stored report writes about 13 D1 rows (free: 100,000 a day) and keeps up to 8 KiB of context (free: 5 GB).
+export const FEEDBACK_DAILY_REPORTS = 1000
+// A Jev classification is about 3 Workers AI neurons (free: 10,000 a day). Past this the heuristic classifies.
+export const FEEDBACK_DAILY_AI = 500
+// A report's trace and screenshot are up to 4 MiB in R2 (free: 10 GB). Past this a report keeps only its D1 row.
+export const FEEDBACK_DAILY_BLOBS = 100
+
 const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS feedback_reports (
     id TEXT PRIMARY KEY,
@@ -80,7 +89,13 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_hotspots_rank ON feedback_hotspots (city_id, max_severity_rank DESC, report_count DESC, last_report_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_hotspots_status ON feedback_hotspots (status, city_id, max_severity_rank DESC, report_count DESC)`,
+  `CREATE TABLE IF NOT EXISTS feedback_budget (day TEXT PRIMARY KEY, reports INTEGER NOT NULL)`,
 ]
+
+// One row a day. At the cap the upsert changes nothing and returns nothing, so a flood past it writes no rows.
+export const CLAIM_BUDGET_SQL = `INSERT INTO feedback_budget (day, reports) VALUES (?, 1)
+  ON CONFLICT(day) DO UPDATE SET reports = feedback_budget.reports + 1 WHERE feedback_budget.reports < ?
+  RETURNING reports`
 
 const VALID_CATEGORIES = new Set(['spot', 'bug', 'feature', 'building', 'stuck', 'vehicle', 'perf', 'other'])
 
@@ -105,6 +120,29 @@ async function withSchema(db, fn) {
 export function resetSchemaCacheForTests() {
   schemaInitialized = false
 }
+
+/** Which report of its UTC day this one is (1 is the first), or null when the day's reports are used up. */
+export async function claimDailyReport(db, day, cap = FEEDBACK_DAILY_REPORTS) {
+  const res = await withSchema(db, () => db.prepare(CLAIM_BUDGET_SQL).bind(day, cap).all())
+  const n = Number(res?.results?.[0]?.reports)
+  return Number.isInteger(n) && n > 0 ? n : null
+}
+
+/** False only when the binding says this address is over its rate: absent (local, tests) or failing, it lets through. */
+async function underAddressRate(request, limiter) {
+  if (!limiter) return true
+  try {
+    const { success } = await limiter.limit({ key: request.headers.get('CF-Connecting-IP') || 'unknown' })
+    return success !== false
+  } catch {
+    return true // the daily budget still holds
+  }
+}
+
+// 429 and 503 are answers the page keeps the report for and sends again later (recorder.ts `sendQueuedRecord`).
+const later = (status, seconds, error) => ({ status, body: { error }, headers: { 'Retry-After': String(seconds) } })
+const secondsToUtcMidnight = (now) => Math.max(1, Math.ceil((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) - now.getTime()) / 1000))
+const STORAGE_DOWN = 'Feedback storage is not answering'
 
 function cleanSlug(raw, max = 40, fallback = 'sf') {
   const s = String(raw ?? '')
@@ -629,14 +667,18 @@ export function buildBoundedContextJson(meta, spatial, anomalies) {
 
 /**
  * Handles `POST /api/feedback`:
- * Validates multipart/JSON payload, writes metadata + hotspot bump to D1 (and trace + screenshot to R2 when bound),
- * schedules async Jev classification via `ctx.waitUntil`, and returns `202 Accepted` quickly.
+ * Checks the address's rate before reading the body, validates the multipart/JSON payload, claims one report of the
+ * day's budget, writes metadata + hotspot bump to D1 (and trace + screenshot to R2 when bound and in budget),
+ * schedules async classification via `ctx.waitUntil` (Jev in budget, the heuristic past it), and returns
+ * `202 Accepted` quickly.
  */
 export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = {}) {
   const db = env?.FEEDBACK_DB
-  const r2 = env?.FEEDBACK_R2 || null
   if (!db) {
     return { status: 503, body: { error: 'Feedback storage is not configured' } }
+  }
+  if (!(await underAddressRate(request, env.FEEDBACK_LIMITER))) {
+    return later(429, 60, 'Too many reports from this address; try again in a minute')
   }
 
   const parsed = await parseSubmission(request)
@@ -667,6 +709,14 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
   const id = makeReportId(now)
   const spatial = deriveCityAndCell(meta)
   const datePrefix = createdAt.slice(0, 10)
+  let nth
+  try {
+    nth = await claimDailyReport(db, datePrefix)
+  } catch {
+    return later(503, 3600, STORAGE_DOWN)
+  }
+  if (nth === null) return later(429, secondsToUtcMidnight(now), 'Today’s reports are full; this one can be sent tomorrow')
+  const r2 = nth <= FEEDBACK_DAILY_BLOBS ? env.FEEDBACK_R2 || null : null
   const traceKey = r2 && traceBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${traceBlob.ext}` : null
   const shotKey = r2 && shotBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${shotBlob.ext}` : null
 
@@ -803,11 +853,16 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
   }
 
   writes.push(dbWrite())
-  await Promise.all(writes)
+  try {
+    await Promise.all(writes)
+  } catch {
+    return later(503, 3600, STORAGE_DOWN)
+  }
 
   const asyncWork = runAsyncClassification({
     db,
-    env,
+    // With neither JEV_URL nor AI, classifyFeedbackWithJev answers with its heuristic.
+    env: nth <= FEEDBACK_DAILY_AI ? env : {},
     id,
     createdAt,
     reportContext: {
