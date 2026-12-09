@@ -6,6 +6,8 @@
 #   A ray is bad if any channel differs by > 60/255, or if the source sees skin (not main cabin) and the assembly's first hit
 #   is 10 mm or more away from it (a hole in the skin showing what is behind, or something poking through). Bad masks get a 3x3 opening (drops seam lines and texture-res detail);
 #   report the share of compared rays and the largest connected bad patch in cm2 (1 ray = 1 cm2). Pass: patch <= 25 cm2.
+#   With GATE_PAINT (the zebra json of the packed car), a ray whose colour is paint on both sides (delight.paint_colour: paint
+#   in light or shadow) is not bad: the delight node changes paint brightness on purpose; paint against trim still is.
 #  skin shows cabin: rays whose source first hit is outside-class skin (in the given, corrected classes) but whose first hit on
 #   the whole car (panes included) is the cabin node: a hole in the outside part with the cabin's copy behind it (round 1's door
 #   blotch). Largest connected patch, cm2. Pass: <= 4 cm2. Pane gaps are counted separately below.
@@ -27,10 +29,12 @@ from scipy import ndimage
 import glbio
 from classify import directions
 from open_parts import read_glb, mesh_nodes, poly_terms
+import delight
 Image.MAX_IMAGE_PIXELS = None
 EXPECTED = ['pane_windscreen', 'pane_rear', 'pane_left_front_door', 'pane_left_rear_door', 'pane_left_quarter',
             'pane_right_front_door', 'pane_right_rear_door', 'pane_right_quarter']
 glbp, srcp, clsp, labp, outp = sys.argv[1:6]; basep = sys.argv[6] if len(sys.argv) > 6 else None
+PAINT = json.load(open(os.environ['GATE_PAINT']))['paint_rgb'] if os.environ.get('GATE_PAINT') else None  # the source's paint colour (zebra)
 NV = int(os.environ.get('GATE_VIEWS', '300')); GAP_DEPTH_MM = 60.0; OVER_MM = 60.0
 env = dict(np.load(os.environ['GATE_ENVELOPE'])) if os.environ.get('GATE_ENVELOPE') else None
 t0 = time.time()
@@ -95,7 +99,10 @@ for vi, v in enumerate(directions(300)[::max(1, 300 // NV)]):
     ca = np.zeros_like(cs); gb = ga[both]; fb = fa[both]; ub = ra['primitive_uvs'].numpy()[both]
     for k, nd in enumerate(opq):
         s_ = gb == ida[k]; ca[s_] = colour(nd, fb[s_], ub[s_])
-    bad = np.zeros(n * n, bool); bad[np.nonzero(both)[0][np.abs(cs - ca).max(1) > 60]] = True
+    diff = np.abs(cs - ca).max(1) > 60
+    if PAINT is not None:  # delight (#1002) relights paint on purpose: paint seen as paint on both sides is not a blotch
+        diff &= ~(delight.paint_colour(cs / 255.0, PAINT)[1] & delight.paint_colour(ca / 255.0, PAINT)[1])
+    bad = np.zeros(n * n, bool); bad[np.nonzero(both)[0][diff]] = True
     skin = hs & ~mcab[fs]  # source sees body skin (not through an opening)
     bad |= skin & ha & (np.abs(ts - ta) * MM >= 10)  # assembly sees something else there (deeper: a hole in the skin; nearer: a poke)
     st['cmp'] += int((skin & ha).sum()) - int(both.sum())

@@ -99,18 +99,24 @@
       "outputs": ["{work}/car-smooth.glb", "{work}/car-smooth.json"]
     },
     {
+      "name": "delight", "tool": "python", "program": "delight.py", "uses": ["glbx.py", "glbw.py", "smoothshade.py"],
+      "args": ["{work}/car-smooth.glb", "{work}/car-delit.glb", "{work}/zebra/zebra-packed.json", "{work}/delight.json", "{work}/delight-debug.png"],
+      "inputs": ["{work}/car-smooth.glb", "{work}/zebra/zebra-packed.json"],
+      "outputs": ["{work}/car-delit.glb", "{work}/delight.json", "{work}/delight-debug.png"]
+    },
+    {
       "name": "lampmask", "tool": "python", "program": "lampmask.py", "uses": ["cutlamps.py", "glbw.py", "lampgate.py"],
       "when": "keyViews",
-      "args": ["{body}", "{work}/car-smooth.glb", "{keyViews}", "{keyMeshViews}", "{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"],
-      "inputs": ["{body}", "{work}/car-smooth.glb",
+      "args": ["{body}", "{work}/car-delit.glb", "{keyViews}", "{keyMeshViews}", "{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"],
+      "inputs": ["{body}", "{work}/car-delit.glb",
         "{keyViews}/front.png", "{keyViews}/rear.png", "{keyViews}/left.png", "{keyViews}/right.png",
         "{keyMeshViews}/front.png", "{keyMeshViews}/rear.png", "{keyMeshViews}/left.png", "{keyMeshViews}/right.png"],
       "outputs": ["{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"]
     },
     {
       "name": "paintcheck", "tool": "python", "program": "paint_check.py",
-      "args": ["{work}/car-smooth.json", "{work}/car-smooth.glb", "{out}/car.glb"],
-      "inputs": ["{work}/car-smooth.json", "{work}/car-smooth.glb"],
+      "args": ["{work}/car-smooth.json", "{work}/car-delit.glb", "{out}/car.glb"],
+      "inputs": ["{work}/car-smooth.json", "{work}/car-delit.glb"],
       "outputs": ["{out}/car.glb"],
       "optional": [{ "when": "keyViews", "args": ["{work}/car-masked.glb"], "inputs": ["{work}/car-masked.glb"] }]
     },
@@ -119,6 +125,12 @@
       "args": ["{out}/car.glb", "car", "{work}/zebra"],
       "inputs": ["{out}/car.glb"],
       "outputs": ["{work}/zebra/zebra-car.json", "{work}/zebra/n-car-side.npz", "{work}/zebra/n-car-front34.npz"]
+    },
+    {
+      "name": "lightgate", "tool": "python", "program": "lightgate.py", "uses": ["delight.py", "glbx.py", "glbw.py", "smoothshade.py"],
+      "args": ["{out}/car.glb", "{work}/zebra/zebra-car.json", "{gates}/lightgate.json"],
+      "inputs": ["{out}/car.glb", "{work}/zebra/zebra-car.json"],
+      "outputs": ["{gates}/lightgate.json"]
     },
     {
       "name": "crease", "tool": "python", "program": "crease.py",
@@ -133,10 +145,10 @@
       "outputs": ["{work}/classes-gate.npy"]
     },
     {
-      "name": "gate", "tool": "python", "program": "gate.py", "uses": ["glbio.py", "classify.py", "open_parts.py"],
-      "env": { "GATE_ENVELOPE": "{work}/envelope/car.npz" },
+      "name": "gate", "tool": "python", "program": "gate.py", "uses": ["glbio.py", "classify.py", "open_parts.py", "delight.py"],
+      "env": { "GATE_ENVELOPE": "{work}/envelope/car.npz", "GATE_PAINT": "{work}/zebra/zebra-packed.json" },
       "args": ["{out}/car.glb", "{body}", "{work}/classes-gate.npy", "{work}/labels.npy", "{out}/gate.json"],
-      "inputs": ["{out}/car.glb", "{body}", "{work}/classes-gate.npy", "{work}/labels.npy", "{work}/envelope/car.npz"],
+      "inputs": ["{out}/car.glb", "{body}", "{work}/classes-gate.npy", "{work}/labels.npy", "{work}/envelope/car.npz", "{work}/zebra/zebra-packed.json"],
       "outputs": ["{out}/gate.json"],
       "optional": [{ "when": "baseline", "args": ["{baseline}"], "inputs": ["{baseline}"] }]
     },

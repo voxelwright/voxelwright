@@ -7,6 +7,8 @@
 # And the lamp gate (#961): lampgate.py on a synthetic outside node (a flat grid, UV = x and z) with no mask map must FAIL (today's car.glb
 # has none), with head lamps at the x = 0 end and tail lamps at the x = 1 end on both sides must PASS, and with the tail lamp on one side only
 # must FAIL naming that side.
+# And delight (#1002): a plate whose colour map carries a shadow wedge and a gradient fails lightgate, and passes after delight with its
+# panel line and trim untouched.
 #   python -I selftest.py            (engine/test/car-assembler.mjs runs it when the assembler's venv is present)
 import sys, os, json, struct, tempfile, numpy as np
 from PIL import Image
@@ -83,6 +85,34 @@ def lamp_gate(bad):
     r = masked('one', [slice(0, 32)])
     if r['PASS'] or 'tail' not in r['why']: bad.append(f'lampgate: a tail lamp on one side only passed: {r}')
     else: print(f'  ok   lampgate fails a tail lamp on one side only: {r["why"]}')
+def delight_flat(bad):
+    # #1002: a painted plate whose colour map carries a photo's light (a diagonal shadow wedge at 0.55x and a soft gradient) must come
+    # out flat: lightgate fails it before delight and passes it after; a 2-texel panel line and a black trim square keep their colour,
+    # and the paint's mean brightness holds within 2%.
+    import subprocess
+    import cutlamps as CL, glbx
+    d = tempfile.mkdtemp(prefix='vw-delight-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); n, T = 40, 512
+    g = np.stack(np.meshgrid(np.linspace(0, 1, n + 1), np.linspace(-0.25, 0.25, n + 1)), -1).reshape(-1, 2)
+    pos = np.stack([g[:, 0], np.zeros(len(g)), g[:, 1]], 1); uv = np.stack([g[:, 0], (g[:, 1] + 0.25) * 2], 1)
+    idx = np.array([[i * (n + 1) + j, i * (n + 1) + j + 1, (i + 1) * (n + 1) + j] for i in range(n) for j in range(n)] +
+                   [[i * (n + 1) + j + 1, (i + 1) * (n + 1) + j + 1, (i + 1) * (n + 1) + j] for i in range(n) for j in range(n)])
+    yy, xx = np.mgrid[:T, :T] / T; lin = 0.7 * (0.85 + 0.15 * xx) * np.where(yy > 0.35 + 0.4 * xx, 0.55, 1.0)   # gradient + wedge
+    img = np.repeat((np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055) * 255).round()[..., None], 3, -1).astype(np.uint8)
+    img[:, 300:302] = 30; img[40:80, 40:80] = 12                                                                 # panel line, trim
+    CL.write_glb(f'{d}/car.glb', [dict(name='outside', pos=pos, nrm=np.tile([0.0, 1, 0], (len(pos), 1)), uv=uv, idx=idx, img_rgb=img)])
+    json.dump({'paint_rgb': [float(img[10, 400, 0]) / 255] * 3}, open(f'{d}/paint.json', 'w'))
+    env = {**os.environ, 'CAR_MM': '4600'}
+    def run(prog, *a): subprocess.run([sys.executable, '-I', '-B', f'{here}/{prog}', *a], check=True, capture_output=True, env=env)
+    run('lightgate.py', f'{d}/car.glb', f'{d}/paint.json', f'{d}/g0.json'); g0 = json.load(open(f'{d}/g0.json'))
+    run('delight.py', f'{d}/car.glb', f'{d}/delit.glb', f'{d}/paint.json', f'{d}/delight.json')
+    run('lightgate.py', f'{d}/delit.glb', f'{d}/paint.json', f'{d}/g1.json'); g1 = json.load(open(f'{d}/g1.json'))
+    out = (next(p for p in glbx.read(f'{d}/delit.glb') if p['name'] == 'outside')['col'] * 255).round()
+    m0, m1 = json.load(open(f'{d}/delight.json'))['mean_lum_linear'], g1['mean_lum_linear']
+    if g0['verdict'] != 'FAIL': bad.append(f'lightgate passed the lit plate: spread {g0["spread"]}')
+    elif g1['verdict'] != 'PASS': bad.append(f'lightgate failed the delit plate: spread {g1["spread"]}')
+    elif np.abs(out[:, 300:302] - 30).max() > 1 or np.abs(out[40:80, 40:80] - 12).max() > 1: bad.append('delight changed the panel line or the trim')
+    elif abs(m1 / m0 - 1) > 0.02: bad.append(f'delight moved the paint mean {m0} -> {m1}')
+    else: print(f'  ok   delight flattens a lit plate: lightgate spread {g0["spread"]} FAIL -> {g1["spread"]} PASS, line and trim kept, mean {m0} -> {m1}')
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -101,8 +131,9 @@ def main():
             else: print(f'  ok   {view} wheel at ({cx}, {cy}) r {r} px (drawn ({hx}, {want}) r {R_OUT - FLAT}), hub from {w["hub_from"]}')
     closed_body_stop(bad)
     lamp_gate(bad)
+    delight_flat(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
-    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, and the lamp gate fails no mask or one-sided lamps and passes both')
+    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and delight flattens a lit plate')
 if __name__ == '__main__':
     import shutil
     try: main()

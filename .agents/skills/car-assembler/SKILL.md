@@ -104,6 +104,22 @@ same file loaded again.
 - `photogate.py` loaded a GLB reader from another scratch folder with `exec`. That reader is now the `glbslice.py`
   module.
 
+## Traps (delight, #1002)
+
+- The paint class the zebra check and `smoothshade.py` use (base colour within 0.15 RGB of the dominant colour) leaves out paint in
+  shadow: on car 2 the lower-door wedge (0.55 to 0.7 of the paint's brightness) was not paint by it, so a gate on that class
+  measured nothing there. `delight.paint_colour` is the shading-tolerant class (chromaticity in linear light, brightness 0.3 to 1.8
+  times the paint's, in a texture piece holding the 0.15 class); `lightgate.py` and the main gate's colour row import it.
+- Smoothing in UV space crosses seams and islands. `delight.py` places each texel on the mesh with `smoothshade.raster` and works
+  on 12 mm cells in mm with a cKDTree; 64 neighbours within 40 mm is enough (a 40 mm disc holds about 35 cells).
+- Part of car 2's band is the mesh: its lower doors have a diagonal crease whose lower face looks slightly down, and the normal
+  map carries it. In the studio render the rear door's band went from 0.80 to 0.89 of the door above it; the rest is real light.
+  Do not flatten the normal map to chase it.
+- The main gate's colour row compares the car with the source mesh. After `delight` that row reported a 703 cm² patch on the
+  Rove that was the delight itself; `GATE_PAINT` makes paint-on-both-sides a match. With the new rule the two `land1025`
+  cars without delight still read 0, as before.
+- Times on knz-omarchy, December 9, 2026: `delight` 12.6 s, `lightgate` 4.0 s on car 2.
+
 ## Traps (lamp mask, #961)
 
 - The key views are edited copies of the car's source views: they carry wheels, the glassless body does not. `register_view` on a key
