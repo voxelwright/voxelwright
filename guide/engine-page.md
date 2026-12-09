@@ -687,9 +687,12 @@ npm run typecheck
 node test/all.mjs --changed       # the page checks that cover what you changed
 node test/bench.mjs               # frame cost before and after
 node test/drive-smooth.mjs        # going fast against standing: late frames, the page's thread, the sun's tiles
+node test/style-c-anchors.mjs --dist /tmp/sf-qa2 --prefs ultra --repeat 3   # 7 fixed SF anchor cameras + patch metrics & spread
 ```
 
 `test/drive-smooth.mjs` carries the eye along a straight street at 180 km/h with the picture's size pinned and compares it with the same page standing still. `--curve` runs 0, 60, 120 and 180 km/h in one session, `--car` drives the summoned coupe, `--ahead` drives it with and without `drawAhead` in turn, `--busy` has a second page draw beside it, `--profile` adds Chrome's samples of the page's thread, and `--sf <folder>` serves this checkout's page over a San Francisco folder that `engine/sf/build.mjs` wrote, without copying its tiles.
+
+`test/style-c-anchors.mjs` captures 7 fixed San Francisco anchor cameras (`hill-day-car`, `skyline-day`, `pier-day`, `golden-hour`, `fog-dawn`, `night-clear-car`, `night-rain-car`) at full resolution on a chosen Graphics preset (`--prefs ultra|min|med|high|auto`, overriding integrated-GPU auto-min so Ultra draws the full `--profile desktop-ultrawide` 3384×1289 canvas), with traffic, pedestrians, billboards and strobes frozen and a glossy HMS1 car spawned on the three car views. Each frame writes a sibling JSON measuring sky zenith RGB, horizon band RGB and near-white share (`> 235`), car hood mean and brightest-5% RGB, and whole-frame HSV grey/vivid shares (`S < 0.12` / `S > 0.5`). `--query "style=c"` forwards page switches, `--only` selects a camera subset, `--out` sets the output folder (default `~/.cache/vw-style-c/shots/<label>/`), `--repeat N` runs `N` fresh sessions and reports per-metric and pixel-diff spread, `--plates DIR` stitches side-by-side `<camera>-vs-plate.png` sheets when artbook plates exist, and `--self-check` validates the anchor table and patch math without a GPU.
 
 Add `?pool=`, `?grid=` or `?levels=` to `/city` to try other sizes for the pool, the boxes and the number of levels.
 
