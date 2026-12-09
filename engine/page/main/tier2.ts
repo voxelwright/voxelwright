@@ -1,6 +1,7 @@
 // Tier 2 post-picture composition root (#840): loaded dynamically after initial world frame / paint
 // so gameplay, vehicles, spells, combat, UI panels, streaming residents, telemetry, racing, Studio,
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
+import { huskCarParam, setHuskStreet } from '../husk-car.ts'
 import type { Report } from '../../probe/tell.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
 import { WORLD } from '../bay.ts'
@@ -255,6 +256,24 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   debris.light(sunNow, atmos.shown.day, atmos.shown.direct)
   water.light(sunNow, atmos.shown.day)
   carWheels.light(sunNow, atmos.shown.day, atmos.shown.direct)
+
+  // A generated car drawn as its mesh on the street (#961, development only): `?huskCar=<name>` loads `husk/<name>.bin`
+  // beside the page (sf/build.mjs --husk), else the workbench's, and draws every near street car of model <name> as
+  // it. Off unless asked: nothing is imported, fetched or made until then.
+  const huskCar = huskCarParam(query)
+  if (huskCar) {
+    // A lazy chunk of its own in the SF bundle: fetched only here.
+    void import('../husk-street.ts').then(async (m) => {
+      const hs = m.createHuskStreet(device, huskCar)
+      let load: Awaited<ReturnType<typeof hs.load>> | null = null
+      for (const url of [new URL(`husk/${huskCar}.bin`, location.href).href, `/workbench/asset/husk/${huskCar}.bin`]) {
+        try { load = await hs.load(url); break } catch (e) { console.warn(`huskCar: ${e instanceof Error ? e.message : String(e)}`) }
+      }
+      if (!load) return
+      setHuskStreet(hs)
+      Object.assign((globalThis as unknown as { engine: object }).engine, { huskStreet: () => ({ ...hs.stats(), load }) })
+    })
+  }
 
   const ragdolls = new RagdollLiveController({ autoStandUpDelayMs: 3000, nowMs: () => frameLoop.soloSimTime * 1000 })
   pipelines.ragdolls = ragdolls
