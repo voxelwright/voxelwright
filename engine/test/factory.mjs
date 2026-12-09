@@ -14,6 +14,8 @@
 
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { homedir } from 'node:os'
 import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -41,6 +43,35 @@ assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'sheet').images = ['{nowh
 assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'sheet').images = ['{badge.image}'] }).some((f) => f.includes('runs only when')))
 assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'mesh_body').model = 'no-such-model' }).some((f) => f.includes('is none of')))
 ok('a missing program, a step read before it runs, an optional step read by a plain one and an unknown model each fault')
+
+// ---- the sheet cutter (when the assembler's Python is here) ----
+// A drawn contact shadow as dark as the tyres joins them where the assembler's wheel finder looks; the cut step fails
+// on it in seconds instead of the assembler failing minutes later (the Rove, December 2026).
+const python = process.env.VW_ASSEMBLE_PYTHON ?? join(homedir(), '.village/engine/assemble/venv/bin/python')
+if (existsSync(python)) {
+  const scratch = mkdtempSync(join(tmpdir(), 'vw-factory-cut-'))
+  const draw = `
+import sys
+from PIL import Image, ImageDraw
+for name, shadow in (('clean', False), ('shadow', True)):
+    im = Image.new('RGB', (800, 450), (128, 128, 128)); d = ImageDraw.Draw(im)
+    for cx, cy in ((0, 0), (400, 0), (0, 225), (400, 225)):
+        d.rectangle((cx + 60, cy + 120, cx + 340, cy + 180), fill=(235, 235, 235))
+        if shadow: d.rectangle((cx + 70, cy + 196, cx + 330, cy + 205), fill=(30, 30, 30))
+        for wx in (110, 290): d.ellipse((cx + wx - 30, cy + 145, cx + wx + 30, cy + 205), fill=(15, 15, 15))
+    im.save(sys.argv[1] + '/' + name + '.png')
+`
+  const made = spawnSync(python, ['-I', '-c', draw, scratch], { encoding: 'utf8' })
+  assert.equal(made.status, 0, made.stderr)
+  const cut = (name) => spawnSync(python, ['-I', '-B', join(here, '../factory/programs/cut_sheet.py'), join(scratch, `${name}.png`), join(scratch, name)], { cwd: scratch, encoding: 'utf8' })
+  const clean = cut('clean'), shadowed = cut('shadow')
+  assert.equal(clean.status, 0, clean.stderr)
+  assert.deepEqual(['front', 'left', 'rear', 'right'].map((v) => existsSync(join(scratch, 'clean', `${v}.png`))), [true, true, true, true])
+  assert.equal(shadowed.status, 1)
+  assert.match(shadowed.stderr, /in the left view a dark ground shadow joins the wheels/)
+  rmSync(scratch, { recursive: true, force: true })
+  ok('the cutter cuts a clean 2x2 sheet and refuses one whose ground shadow joins the wheels')
+} else console.log(`  skip the sheet cutter: no assembler Python at ${python} (set VW_ASSEMBLE_PYTHON)`)
 
 // ---- a factory on a scratch data folder, fal mocked ----
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64')

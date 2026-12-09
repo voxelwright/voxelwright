@@ -424,9 +424,13 @@ async function main() {
   state.models = await api('GET', '/api/models')
   await Promise.all([loadStatus(), loadBrands(), loadWorkflows(), refreshJobs()])
   live()
-  const h = location.hash.slice(1)
-  if (h.startsWith('job=')) select(h.slice(4))
-  else if (['workflows', 'garage'].includes(h)) setView(h)
-  else if (state.jobs[0]) select(state.jobs[0].id)
+  const follow = () => {
+    const h = location.hash.slice(1)
+    if (h.startsWith('job=')) { if (state.view !== 'queue') setView('queue'); if (h.slice(4) !== state.selected) select(h.slice(4)) }
+    else if (['workflows', 'garage'].includes(h)) { if (state.view !== h) setView(h) }
+    else if (state.jobs[0] && !state.selected) select(state.jobs[0].id)
+  }
+  window.addEventListener('hashchange', follow)
+  follow()
 }
 main().catch((e) => { document.body.insertAdjacentHTML('afterbegin', `<p class="form-error">${esc(e.message)}</p>`) })

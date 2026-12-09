@@ -22,7 +22,7 @@
       "id": "sheet", "label": "Reference sheet", "kind": "image",
       "about": "the four views the meshes are made from, drawn from the photos in one image",
       "provider": "fal", "model": "fal-ai/nano-banana-pro/edit",
-      "prompt": "Make one 2×2 studio sheet of this car: the front view at top left, the left side with the front pointing left at top right, the rear view at bottom left, the right side with the front pointing right at bottom right. Straight-on views of the whole car at the same scale on a flat mid-grey (#808080) backdrop. Remove badges, logos, lettering and number plates.",
+      "prompt": "Make one 2×2 studio sheet of this car: the front view at top left, the left side with the front pointing left at top right, the rear view at bottom left, the right side with the front pointing right at bottom right. Straight-on views of the whole car at the same scale on a flat mid-grey (#808080) backdrop, with no shadow on the ground. Remove badges, logos, lettering and number plates.",
       "params": { "resolution": "2K", "aspect_ratio": "16:9" },
       "images": ["{input.photos}"],
       "out": { "image": "sheet.png" }

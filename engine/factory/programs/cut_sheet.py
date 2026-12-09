@@ -7,7 +7,8 @@ near the middle that the fewest car pixels cross. The cells are front (top left)
 and right (bottom right). Every later sheet is an edit of the first ("change nothing else"), so it is cut at the same
 places, scaled to its size: the views of all the sheets then line up pixel for pixel, which the assembler's glass
 mask (glassmask.py) needs. Writes <out dir>/<view>.png for each sheet and cut.json in the working directory. Exits 1
-when the first sheet is not a 2x2 grid of four cars on one backdrop.
+when the first sheet is not a 2x2 grid of four cars on one backdrop, or when a side view's ground shadow is as dark as
+its tyres and joins them (the assembler's wheel finder would fail on it minutes later).
 """
 import json
 import os
@@ -20,6 +21,8 @@ VIEWS = (("front", 0, 0), ("left", 1, 0), ("rear", 0, 1), ("right", 1, 1))
 TOLERANCE = 30  # RGB distance from the backdrop that counts as car
 MIDDLE = (0.3, 0.7)  # where a split line is looked for, as a share of the sheet
 LINE = 0.85  # a row or column this much non-backdrop is a drawn line, not car
+DARK = 60  # luminance the assembler's wheel finder (engine/sf/assemble/wheelview.py) reads as tyre
+JOINED = 0.6  # a dark run this share of the car's length near the ground is the two tyres joined by a shadow
 
 
 def backdrop(rgb):
@@ -61,6 +64,23 @@ def paint_lines(arr, mask, colour):
                     arr[i, :] = colour; mask[i, :] = False
                 else:
                     arr[:, i] = colour; mask[:, i] = False
+
+
+def joined_wheels(arr, found):
+    """Where the assembler's wheel finder would look for tyres in a side view, the share of the car's length one dark run
+    covers: (row, share), or None when the tyres stand apart. The finder (engine/sf/assemble/wheelview.py measure) reads
+    one row, 40 px above the ground for a 2752 px wide view (scaled), as dark below luminance 60. A contact shadow drawn
+    as dark as the tyres joins them into one run there, and it then finds one wheel or none (the Rove, December 2026:
+    wheels.py KeyError 'front' after six minutes of assembling)."""
+    x0, y0, x1, y1 = found
+    lum = arr[..., :3].astype(np.float32) @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    row = (y1 - 1) - round(40 * arr.shape[1] / 2752)
+    xs = np.flatnonzero(lum[row, x0:x1] < DARK)
+    if not len(xs):
+        return None
+    runs = np.split(xs, np.flatnonzero(np.diff(xs) > 3) + 1)
+    share = max(r[-1] - r[0] + 1 for r in runs) / max(1, x1 - x0)
+    return (int(row), float(share)) if share > JOINED else None
 
 
 def bbox(mask):
@@ -112,6 +132,13 @@ def main(argv):
                 faults.append(f"{sheet}: the {view} cell holds no car")
             cell.save(f"{out}/{view}.png")
             entry["views"][view] = {"box": list(box), "car": found, "share": round(share, 3), "touches": edge}
+            if sheet == pairs[0][0] and view in ("left", "right") and found:
+                joined = joined_wheels(arr, found)
+                entry["views"][view]["joined_wheels"] = None if joined is None else {"row": joined[0], "share": round(joined[1], 2)}
+                if joined:
+                    faults.append(f"{sheet}: in the {view} view a dark ground shadow joins the wheels (row {joined[0]}: one dark run over "
+                                  f"{joined[1]:.0%} of the car's length), so the assembler cannot find them. Draw the sheet again, "
+                                  "or drop in one without the shadow.")
         report["sheets"].append(entry)
     report["faults"] = faults
     with open("cut.json", "w") as f:

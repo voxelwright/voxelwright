@@ -15,6 +15,7 @@ node engine/factory/server.mjs --offline       # never reads the fal key: no pai
 | `--data` | The data folder (jobs, uploads, workflow versions, brands, garage). The default is `~/.village/engine/factory`. |
 | `--python`, `--blender` | The assembler's Python venv and Blender. Otherwise `VW_ASSEMBLE_PYTHON` and `VW_BLENDER`, then `<data>/config.json`, then the [car assembler](../sf/assemble/README.md)'s defaults. A flag given once is kept in `<data>/config.json`. |
 | `--workbench-dir` | Where Add copies the game pack, as `<dir>/husk/<name>.bin`, for the workbench's `?husk=<name>`. |
+| `--engine` | The engine server that **Podium** opens. The default is `http://127.0.0.1:5740`, which is `npm run dev`. |
 | `--offline` | The fal key is never read, so image and 3D steps on fal fail. Use it for trials on files you already have. |
 
 At start it prints the tools it found. The fairing step needs `engine/page/core.wasm`. A fresh worktree has none: build it with `npm --prefix engine run core`. Page and status both say when it is missing. One process holds `<data>/daemon.lock`, and `<data>/daemon.json` (mode 0600) holds its address and a token for agents and scripts.
@@ -23,7 +24,7 @@ Jobs keep running when the page is closed. A restart picks up where the last pro
 
 ## The page
 
-- **Queue.** Drop one or more photos, give a name and length if you like, and pick a brand from the list or make a new one. A new brand can take a badge picture. Without one, the workflow draws a badge. The form says what the workflow will cost. Each job shows its steps with provider, model, prompt, settings, time, cost and log. You can open any picture full size. When a job is ready for review, its renders and gate rows are at the top, failing rows first. **Add to game** puts it in the garage. **Send back** runs it again, reusing every step that did not change. On any step: **Run again from here** (a new take; a paid step is paid again), **Drop in a file** (replace that step's output with your own picture or mesh), and **Edit this step in the workflow**. The assembler step lists its own nodes with times and logs.
+- **Queue.** Drop one or more photos, give a name and length if you like, and pick a brand from the list or make a new one. A new brand can take a badge picture. Without one, the workflow draws a badge. The form says what the workflow will cost. Each job shows its steps with provider, model, prompt, settings, time, cost and log. You can open any picture full size. When a job is ready for review, its renders and gate rows are at the top, failing rows first. **Podium** opens it on the engine's workbench podium in a new tab, before Add: the factory copies its pack to `<workbench dir>/husk/review-<name>.bin` and opens `/city?stage=workbench&husk=review-<name>` on the engine server (`--engine`, default `http://127.0.0.1:5740`). The engine server must use the same workbench folder (`--workbench-dir`; both default to `vw-workbench` in the system temp folder). It opens in a tab because the engine's pages refuse to be framed by another origin. **Add to game** puts it in the garage. **Send back** runs it again, reusing every step that did not change. On any step: **Run again from here** (a new take; a paid step is paid again), **Drop in a file** (replace that step's output with your own picture or mesh), and **Edit this step in the workflow**. The assembler step lists its own nodes with times and logs.
 - **Workflows.** Every step's provider, model, prompt and settings, editable. Each save is a new version with a note. Older versions can be viewed. **Fork** makes a copy under a new name to try other prompts or models.
 - **Garage.** The cars added to the game, with the job each came from.
 
@@ -58,7 +59,7 @@ The base workflows are in [workflows/](workflows/) and change by pull request. [
 2. Draw a 2×2 sheet of the car (front, left, rear and right on mid-grey) from the photos.
 3. Remove the glass from the sheet.
 4. Remove the wheels from that.
-5. Cut all three sheets into views ([programs/cut_sheet.py](programs/cut_sheet.py)).
+5. Cut all three sheets into views ([programs/cut_sheet.py](programs/cut_sheet.py)). The cut fails in seconds when a side view's ground shadow is as dark as the tyres and joins them where the assembler's wheel finder looks. Otherwise the assembler would fail on it minutes later. The sheet prompt asks for no shadow.
 6. Make two Tripo H3.5 meshes: the glassless, wheelless body, and the car with its glass.
 7. Fair both ([programs/fair.mjs](programs/fair.mjs), with `sourcePose` from `engine/sf/source-fair.mjs`).
 8. Assemble with [the car assembler](../sf/assemble/README.md).
