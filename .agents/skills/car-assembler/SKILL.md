@@ -137,3 +137,9 @@ The default route when `--glass` is not given: one sealed mesh with glass and no
 - open3d, SciPy or NumPy changes a major or minor version. Rerun the assembler on the first car and compare
   `<out>/gate.json`, `<out>/gates/*.json` and `<out>/wheelgate.json`. Ray casts and decimation can move by a face.
 - Blender leaves the 4.2 LTS line. The glTF exporter and Cycles bake settings in `reduce.py` and `pack.py` are 4.2's.
+
+## Traps met bringing the Furia and the patrol through the uncut route (#1002)
+
+- `wells.py` traced the arch lip as the lowest pixel within 50 mm of the side's 95th-percentile outboard position. A wide-fendered car (the Toro Furia: flares 130 mm wider than its skirt) has no such pixel under its arch tops, so the trace was flat and `np.nanmax` of an empty run raised. Now a second reading (the largest depth-step-free piece of the side view) runs where the first finds no 450 mm arch, and no arch at all is a plain `wells: no wheel arch found` exit. `selftest.py` builds a wide-fendered body from boxes and a box with no arch.
+- `source-fair.mjs`'s mirror check cuts the body at 45% of its height and measures what stands outside the lower side. On the patrol the cut slices the door shoulder: 52 vertices, 3 cells long, 0.3 cell tall, 1.04 cells out, ratio 0.18, called a snapped-off mirror. Under `MIN_PROTRUSION_REACH` (2 cells) it is not judged; pious's real blades (3.0 cells) are still caught. The error now says where (x, y range in cells). No `sourceFix.thicken` was needed.
+- The tail-lamp shape row reads the plain reference rear view, the one picture no stage reads; `--ref-views`.
