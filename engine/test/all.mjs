@@ -223,6 +223,7 @@ let checks = [
   ['husk-pack', 'node', ['test/husk-pack.mjs'], false],
   ['car-assembler-nodes', 'node', ['test/car-assembler.mjs', '--no-python'], false, here, { noCore: true }],
   ['car-assembler', 'node', ['test/car-assembler.mjs'], false, here, { noCore: true, ciSkip: 'needs assembler Python venv (~/.village/engine/assemble/venv)' }],
+  ['matmap', 'node', ['test/matmap.mjs'], false, here, { noCore: true }],
   ['factory', 'node', ['test/factory.mjs'], false, here, { noCore: true }],
   ['husk-car', 'node', ['test/husk-car.mjs'], false],
   ['husk-lamps', 'node', ['test/husk-lamps.mjs'], true],

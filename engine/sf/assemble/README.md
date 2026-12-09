@@ -77,6 +77,53 @@ The list below is the twomesh route's; the uncut route's nodes are the ones abov
 
 `node engine/test/car-assembler.mjs` checks the list without running it, on any machine. It fails when a node's program or module is missing, when an input is made by no earlier node and is no workflow input, or when two nodes write the same file, and when any node but `views` reads the source views. When the assembler's Python is present it also runs `selftest.py`: a synthetic side view on a grey backdrop with badge-free black wheels, flattened at the floor and joined above by the wheel wells, must give two wheels a side within 1.5 px and 2%.
 
+## Material map (uncut route, #961; standalone, no node runs it yet)
+
+```sh
+CAR_MM=<mm> python -I -B engine/sf/assemble/matmap.py --high <fair.glb> --low <out>/car.glb --out <dir>
+CAR_MM=<mm> python -I -B engine/sf/assemble/matgate.py <dir>/car-mat.glb <out>/car.json <dir>/matgate.json
+blender -b -P engine/sf/assemble/matmap.py -- --render <dir>/car-mat.glb <dir>/render front34,rear34,front34low
+```
+
+`matmap.py` gives every texel of the outside's 1024 px atlas a class and each class one value set: an RGBA8 map with R the paint mask (1 = repaintable), G roughness, B metallic and A clear-coat weight. It writes `<dir>/car-mat.glb` (the car with the map as `extras.materialTexture`, its G and B also as the standard `metallicRoughnessTexture`, its A as a `KHR_materials_clearcoat` texture, so Blender and other glTF readers show it), `<dir>/matmap.png`, `<dir>/matmap.json` and two sheets of splatted views (`<dir>/matmap-sheet.png`: albedo, class, roughness, metallic, coat, paint mask; `<dir>/matmap-cues.png`: albedo, Tripo's roughness and metallic, openness, detail). About 10 to 14 s a car.
+
+| class | paint mask | roughness | metallic | coat | what |
+| --- | --- | --- | --- | --- | --- |
+| paint | 1 | 0.30 | 0 | 1 | the car's own colour |
+| accent | 0 | 0.30 | 0 | 1 | another colour on a coated panel: livery, a two-tone roof, gloss black pillars |
+| matte | 0 | 0.75 | 0 | 0 | unpainted plastic, grilles, liners, splitters, diffusers |
+| chrome | 0 | 0.12 | 1 | 0 | none found on the three cars |
+| glass, lamp | 0 | 0.05, 0.10 | 0 | 1 | from the mask map |
+
+Tripo's own `metallicRoughnessTexture` (which `reduce_fast.py` drops) is not passed through. On the three uncut cars, off the glass and lamps (December 9, 2026): the Rove's white paint reads roughness 0.29 and metallic 0.29, and its black cladding 0.24 and 0.00, glossier than the paint; the patrol reads metallic 0.41 to 0.59 on every texel (paint, trim and glass) and roughness 0.15 to 0.18 on paint and trim alike; on the Furia metallic is 0.00 to 0.02 everywhere, and only its roughness points the right way (paint 0.16, liners and diffuser 0.41). Passed through, the patrol would be a half metal and the Rove's cladding glossier than its paint. Tripo's roughness is kept as one matte vote (0.15 over the car's own paint), and `<dir>/matmap.json` lists Tripo's channels within each final class so a later generator can be judged the same way.
+
+How a texel gets its class. The paint colour is the commonest colour (1/8 bins) over open texels in the upper body. A texel is near it when its hue offset is within 0.08 and its luminance in [0.55 Lp − 0.04, 1.2 Lp + 0.06], since the albedo carries baked shading. Then regions add to it: same-sheet 3D neighbours whose colours differ by under 0.05 a channel are one region, and a region of 200 texels or more whose texels are mostly near is paint throughout. A region only ever adds paint, never takes it away: on car2nb a region that crept from the white body through a soft gradient into the black liners and glass was mostly dark, and demoting it left 1% of the car paint. The grey highlights baked into the patrol's black hood change slowly and stay paint; its white door livery has a sharp edge and is an accent. A dark neutral texel off the paint colour is matte when it is under 45% of the height or when its surface is enclosed (hemisphere openness under 0.35 over 300 mm), detailed, or rough by Tripo (0.15 over the car's own paint). A dark texel of the paint colour itself (a black car) is matte only low down: under 12% of the height, or under 45% when it faces down or sits 250 mm inboard of the widest skin within 600 mm (a well's roof and inner wall), or is enclosed, detailed or rough. Higher up the shape cues are not trusted on paint, since a black car's fender tops and creases read as detailed as trim does. Openness alone does not find a well once its wheel is gone (the patrol's liners median 0.92 open); the down-facing and inset cues hit 92 to 99% of liner texels and about 1% of panel texels. Classes are cleaned by a majority of 16 same-sheet 3D neighbours, never in UV space, where the atlas's 1,700 charts put unrelated texels side by side, and empty texels take their nearest covered texel's value, so the filter draws no seam.
+
+`matgate.py` reads the output itself: the material texture, or, on a car without one, the material's factors everywhere (what the game draws today). Its regions come from geometry `matmap.py` never reads. The liners are texels inside each arch circle (0.9 R from `<out>/car.json`) and 40 mm or more inboard of its lip. The panels are the door band (side-facing, 25 to 60% of the height, middle 60% of the length) and hood and roof (up-facing, over 60%), with the coat and roughness rows judged on the probe's commonest colour, since the band takes in cladding and the roof its rails. That narrowing came after the Rove's first run failed the panel row on its roof rails and arch cladding, which are matte on the real car; the paint share is still judged over the whole probe, and it is the row that caught car2nb's leaking region (0.03).
+
+| row | bound |
+| --- | --- |
+| liners | at least 75% matte (roughness ≥ 0.55, coat ≤ 0.2), at most 10% repaintable |
+| panels | at least 30% repaintable; of the main colour, at least 95% coated, roughness p5 to p95 within 0.10, median 0.15 to 0.45 |
+| separation | liner median roughness 0.25 over the panels', coat 0.7 under |
+| mask | glass and lamps at least 98% not repaintable and coated |
+| half metal | at most 1% of texels with metallic between 0.1 and 0.9 |
+| speckle | at most 2% of panel texels more than 0.2 off the median of their 8 nearest |
+| chrome | metallic ≥ 0.9: roughness ≤ 0.3, at most 10% repaintable; "not present" under 0.05% |
+
+On `uncut6` (December 9, 2026), the flat material fails the liners, separation and mask rows on the Rove, the patrol and the Furia. The map passes every row on all three, and on car2nb (a white hatchback, `car2nb/husk`), which was meant to be held out but failed first (panel paint share 0.03, the leak above) and passes since the fix:
+
+| car | paint share of texels | liners matte | panels repaintable | speckle |
+| --- | --- | --- | --- | --- |
+| Rove | 0.35 | 1.00 | 0.80 | 1.1% |
+| patrol | 0.40 | 0.98 | 0.65 | 0.2% |
+| Furia | 0.48 | 0.97 | 0.84 | 0.7% |
+| car2nb | 0.38 | 1.00 | 0.88 | 0.6% |
+
+`node engine/test/matmap.mjs` runs both self-tests on synthetic texels, among them a well wall, a leaking region and a baked highlight on a black car, each of which failed an earlier rule.
+
+Not done here: no node runs it, and `husk-pack.mjs` and the game do not read `extras.materialTexture` yet. When they do, the map's A needs the same care as the mask's: the coat is 0 on every matte texel, and a browser decoding an RGBA PNG may premultiply or drop texels whose alpha is 0, which is why the pack inverts the mask's A. No exhaust tip or badge is found as chrome (Tripo's metallic singles none out on these cars; they come out matte). The patrol's fender arch lips keep thin matte rims and its roof light bar is an accent. Only the builder has looked at the frames.
+
 ## Not built
 
 - Sheets and generation calls: the nodes upstream of the two meshes.
