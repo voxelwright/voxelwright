@@ -14,6 +14,7 @@ import type { CarPlayFeature } from '../features/carplay.ts'
 import type { PacingFeature } from '../features/pacing.ts'
 import type { FroxelFogApplyParams, FroxelFogPass } from '../froxel-fog.ts'
 import type { GlowPass, GlowSource, PortalMask } from '../glow.ts'
+import { createFrameCost, passesInOrder, type FrameCost } from '../gpu-frame-cost.ts'
 import type { GraphicsSetupChoice } from '../graphics-setup.ts'
 import type { HeroFrame } from '../hero-mesh.ts'
 import type { Hud } from '../hud.ts'
@@ -168,7 +169,7 @@ export interface FrameLoopDeps {
   readonly query: Pick<URLSearchParams, 'get' | 'has'>
   readonly canvas: HTMLCanvasElement
   readonly context: GPUCanvasContext
-  readonly gpu: Pick<Gpu, 'format' | 'sceneFormat' | 'canTime' | 'faults' | 'pipelines'>
+  readonly gpu: Pick<Gpu, 'adapter' | 'format' | 'sceneFormat' | 'canTime' | 'faults' | 'pipelines'>
   readonly device: GPUDevice
   readonly isLost: () => boolean
   readonly getLostWhy: () => string
@@ -277,6 +278,8 @@ export interface FrameLoopDeps {
 export interface FrameLoopController {
   readonly started: number
   readonly clock: FrameTimestampClock | null
+  /** The frame's whole GPU cost, every pass stamped (gpu-frame-cost.ts): null where the GPU does not draw passes in order, or has no clock to believe. */
+  readonly frameCost: FrameCost | null
   readonly sunRoom: SunRoomStats
   readonly frameClock: FrameClock
   readonly watchers: Set<(gap: number) => void>
@@ -419,6 +422,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   }
 
   let gpuMs = 0, marchMs = 0, windowMs = 0, frames = 0
+  // The frame's whole GPU cost (gpu-frame-cost.ts, #941): every pass stamped, on a GPU that draws them in order and
+  // whose clock the governor believes (`clocked`: not a phone's). `?framecost=0` leaves it out.
+  const frameCost: FrameCost | null = clocked && query.get('framecost') !== '0' && passesInOrder((gpu.adapter as { info?: { vendor?: string } }).info)
+    ? createFrameCost({ device, isLost, faults: gpu.faults, onCost: (_at, _spanMs, _sumMs) => {}, onOff: (why) => { report.notes.push(`frame cost off: ${why}`) } })
+    : null
   let taaMs = 0, gtaoMs = 0, clusterLightsMs = 0, dynShadowsMs = 0, volCloudsMs = 0, froxelFogMs = 0
   const frameClock = createFrameClock(started)
   let frameMs = frameClock.frameMs, screenMs = frameClock.screenMs, fastestMs = frameClock.fastestMs
@@ -737,6 +745,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         frameClock.last = now
         return
       }
+      // Every pass begun from here to the frame's submit is stamped (gpu-frame-cost.ts), unless the frame clock times this frame.
+      frameCost?.begin(Boolean(clock && !clock.busy) || off.has('frameCost'))
       const { gap, dt, discontinuity } = stepFrameClock(frameClock, now, nowResting, wasResting)
       if (discontinuity) pacing.resetClock()
       pacing.advance(gap, engineFrame)
@@ -1090,8 +1100,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0)
         encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144)
       }
+      frameCost?.resolve(encoder, getScale())
       const subBegan = performance.now()
       device.queue.submit([encoder.finish()])
+      frameCost?.submitted()
       if (clock) {
         // Piggyback on the existing timestamp-readback `mapAsync` fence with zero extra `onSubmittedWorkDone` IPC overhead.
         gpuInFlight = clock.busy ? Math.min(4, gpuInFlight + 1) : 1
@@ -1213,6 +1225,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       cpuMs += (frameCpuMs - cpuMs) * 0.05
       workCpuMs += (workMs - workCpuMs) * 0.05
       presentWaitMs += (presentMs - presentWaitMs) * 0.05
+      frameCost?.note(gap, workMs, presentMs)
       drawnScale.renderScale = to.size[0] / Math.max(1, canvas.width)
       drawnScale.shed = pacing.governor.shed
       if (pacing.refreshKnown) autoDetectCtrl.onRefreshKnown(pacing.refreshHz)
@@ -1306,6 +1319,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   return {
     started,
     clock,
+    frameCost,
     sunRoom,
     frameClock,
     watchers,
