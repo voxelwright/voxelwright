@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { LIST, listFaults, loadList } from '../sf/assemble/run.mjs'
+import { LIST, listFaults, loadList, resolveNode } from '../sf/assemble/run.mjs'
 
 const path = process.argv[2] ?? LIST
 const list = loadList(path)
@@ -35,7 +35,17 @@ const optional = copy(); delete optional.nodes.find((n) => n.name === 'sheetglas
 optional.nodes.find((n) => n.name === 'glassgate').inputs.push('{work}/sheetglass.npz')
 optional.nodes.find((n) => n.name === 'sheetglass').when = 'sheetWithGlass'
 assert.ok(listFaults(optional).some((f) => f.includes('runs only when sheetWithGlass')), 'a plain input from an optional node must fault')
-console.log('  ok   a missing program, an input read too early, an output written twice and an optional input each fault')
+const choice = copy(); choice.nodes.find((n) => n.name === 'reduce').choices.blender.program = 'no-such-reduce.py'
+assert.ok(listFaults(choice).some((f) => f.includes('(reduce=blender): program no-such-reduce.py is missing')), 'a missing program in one choice must fault')
+const dec = copy(); dec.nodes.find((n) => n.name === 'reduce').uses.push('no-such-module.mjs')
+assert.ok(listFaults(dec).some((f) => f.includes('module no-such-module.mjs is missing')), 'a missing helper of the default choice must fault')
+const pick = copy(); pick.nodes.find((n) => n.name === 'reduce').default = 'nope'
+assert.ok(listFaults(pick).some((f) => f.includes('`default` that is one of them')), 'a default that is no choice must fault')
+const reduceNode = list.nodes.find((n) => n.name === 'reduce')
+assert.equal(resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'fast' }, { python: 'py', blender: 'bl' }).cmd[0], 'py', 'the fast route runs in Python')
+assert.equal(resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'blender' }, { python: 'py', blender: 'bl' }).cmd[0], 'bl', '--reduce blender runs Blender')
+assert.throws(() => resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'nope' }, { python: 'py', blender: 'bl' }), /none of fast, blender/)
+console.log('  ok   a missing program, an input read too early, an output written twice and an optional input each fault; reduce picks fast or blender')
 
 const readsViews = (l) => l.nodes.filter((n) => n.name !== 'views' && JSON.stringify([n.args, n.inputs, n.optional ?? []]).includes('{views}')).map((n) => n.name)
 const viewsFaults = (l) => [...(l.nodes[0]?.name === 'views' ? [] : ['the views node is not first']), ...readsViews(l).map((n) => `${n} reads {views}, not {work}/views`)]

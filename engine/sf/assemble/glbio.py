@@ -1,4 +1,5 @@
-# Minimal GLB reader: first/largest primitive's positions, normals, uvs, indices, and its base-colour image (decoded).
+# Minimal GLB reader: first/largest primitive's positions, normals, uvs, indices, and its base-colour image (decoded);
+# want_normal also decodes its normal texture (`nimg`, None when the material has none).
 import json, struct, io
 import numpy as np
 from PIL import Image
@@ -6,7 +7,7 @@ Image.MAX_IMAGE_PIXELS = None
 CT = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 NC = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
 
-def read(path, want_image=True):
+def read(path, want_image=True, want_normal=False):
     b = open(path, 'rb').read(); off = 12; J = B = None
     while off < len(b):
         ln, ty = struct.unpack_from('<II', b, off)
@@ -31,4 +32,10 @@ def read(path, want_image=True):
         t = mat['pbrMetallicRoughness']['baseColorTexture']['index']; im = J['images'][J['textures'][t]['source']]
         v = J['bufferViews'][im['bufferView']]; o = v.get('byteOffset', 0)
         out['img'] = np.asarray(Image.open(io.BytesIO(B[o:o + v['byteLength']])).convert('RGB'))
+    if want_normal:   # the material's normal texture (RGB), or None when it has none
+        nt = J['materials'][p.get('material', 0)].get('normalTexture')
+        out['nimg'] = None
+        if nt is not None:
+            im = J['images'][J['textures'][nt['index']]['source']]; v = J['bufferViews'][im['bufferView']]; o = v.get('byteOffset', 0)
+            out['nimg'] = np.asarray(Image.open(io.BytesIO(B[o:o + v['byteLength']])).convert('RGB'))
     return out
