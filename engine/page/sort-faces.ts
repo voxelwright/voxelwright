@@ -157,3 +157,50 @@ export function sortFaces(born: Pick<Born, 'faces' | 'smooth'>, deform: DeformSt
     if (ownSplitMask && splitMask) releaseBuffer(splitMask.buffer)
   }
 }
+
+/** `sortFaces` a slice at a time (`sortFacesJob`). */
+export interface SortFacesJob {
+  /** Sorts about `units` more units (a row, plus a cell for each cell of the row): the faces once all are done, else null. */
+  step(units: number): SortedFaces | null
+}
+
+/**
+ * `sortFaces` over a few rows a `step` (#958): each step sorts the next rows with `sortFaces` itself, and the last puts
+ * every step's solid faces, then the openings' walls once, then every step's glass together, which is the order one
+ * whole sort makes (it lays each class in row order). A hero piece's faces, each row split to cells and every cell
+ * asked of the hero's coverer, took 5 to 12 ms in one frame on an Ally. Its buffers are its own, grown as they fill.
+ */
+export function sortFacesJob(born: Pick<Born, 'faces' | 'smooth'>, deform: DeformState | undefined, openings: readonly CrashOpening[], coverer?: HeroFaceCoverer): SortFacesJob {
+  const all = born.faces, smooth = born.smooth, total = all.length / 2
+  const wallFaces = openings.reduce((sum, opening) => sum + opening.walls.length / 2, 0)
+  let words = new Uint32Array(0), mask = new Uint8Array(0)
+  const scratch: SortFacesScratch = {
+    words(need) { if (need > words.length) words = new Uint32Array(Math.max(need, words.length * 2)); return words },
+    mask(need) { if (need > mask.length) mask = new Uint8Array(Math.max(need, mask.length * 2)); return mask },
+  }
+  let solid = new Uint32Array(0), solidLen = 0, glass = new Uint32Array(0), glassLen = 0, walls: Uint32Array | null = null
+  let row = 0, hasLamp = false, result: SortedFaces | null = null
+  const append = (into: Uint32Array<ArrayBuffer>, len: number, from: Uint32Array) => {
+    if (len + from.length > into.length) { const grown = new Uint32Array(Math.max(len + from.length, into.length * 2)); grown.set(into.subarray(0, len)); into = grown }
+    into.set(from, len)
+    return into
+  }
+  return {
+    step(units) {
+      if (result) return result
+      let end = row, used = 0
+      while (end < total && (end === row || used < units)) { used += 1 + ((all[end * 2 + 1] & 255) || 1); end++ }
+      const part = sortFaces({ faces: all.subarray(row * 2, end * 2), smooth: smooth?.subarray(row * 4, end * 4) }, deform, openings, scratch, coverer)
+      const solidFaces = part.count - part.glass - (part.count ? wallFaces : 0)
+      solid = append(solid, solidLen, part.sorted.subarray(0, solidFaces * 6)); solidLen += solidFaces * 6
+      walls ??= part.sorted.slice(solidFaces * 6, (part.count - part.glass) * 6)
+      glass = append(glass, glassLen, part.sorted.subarray((part.count - part.glass) * 6, part.count * 6)); glassLen += part.glass * 6
+      hasLamp ||= part.hasLamp
+      row = end
+      if (row < total) return null
+      const sorted = new Uint32Array(solidLen + walls.length + glassLen)
+      sorted.set(solid.subarray(0, solidLen)); sorted.set(walls, solidLen); sorted.set(glass.subarray(0, glassLen), solidLen + walls.length)
+      return (result = { sorted, count: sorted.length / 6, glass: glassLen / 6, hasLamp })
+    },
+  }
+}
