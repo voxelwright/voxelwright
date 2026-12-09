@@ -241,6 +241,17 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
                 assetRow.append(b)
               }
             }
+            if (wb.setHuskDisplay) {
+              // A generated car that is not in the registry (#961), where the staged car stands: dev only.
+              const huskOn = wb.getHuskDisplay?.() ?? false
+              const huskBtn = el('button', `st-btn sm ${huskOn ? 'primary' : ''}`, huskOn ? 'Husk car: ON' : 'Husk car: OFF')
+              huskBtn.onclick = () => {
+                void wb.setHuskDisplay!(!huskOn)
+                  .then(render)
+                  .catch((err) => { statusOut.textContent = String(err) })
+              }
+              assetRow.append(huskBtn)
+            }
 
             // Variants
             variantRow.replaceChildren()
@@ -679,6 +690,11 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
             const choice = typeof params.url === 'string' ? params.url : typeof params.level === 'string' ? params.level : undefined
             const active = await wb.setSourceDisplay(on, choice)
             return { sourceDisplay: active, level: wb.getSourceLevel?.() }
+          }
+          if (act === 'setHuskDisplay') {
+            if (!wb.setHuskDisplay) throw new Error('The husk car view is only available on ?stage=workbench')
+            const active = await wb.setHuskDisplay(params.on !== false, typeof params.name === 'string' ? params.name : undefined)
+            return { huskDisplay: active }
           }
           return wb.action(act, params)
         },

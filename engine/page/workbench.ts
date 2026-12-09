@@ -329,6 +329,10 @@ export interface AssetWorkbench {
   getSourceLevel?(): string
   /** `choice` is a level (`full`, `300k`, `150k`, `60k`) or a pack URL; absent keeps the current level. */
   setSourceDisplay?(on: boolean, choice?: string): Promise<boolean>
+  /** A generated car that is not in the registry, drawn where the staged car stands (#961, dev only). */
+  getHuskDisplay?(): boolean
+  /** `name` picks `<workbench dir>/husk/<name>.bin`; absent keeps the loaded one (or `?husk=`). */
+  setHuskDisplay?(on: boolean, name?: string): Promise<boolean>
 }
 
 /** Decodes base64 unsigned-LEB128 RLE palette runs into a dense typed array. */

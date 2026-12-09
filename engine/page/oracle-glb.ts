@@ -8,11 +8,11 @@
 // depth; the planes are read back, packed and posted to serve.mjs (`/workbench/oracle/capture`).
 import type { HeroInstance, HeroRenderer, ShaderDebugView } from './hero-mesh.ts'
 import { heroInstance, heroSubMeshInstances } from './hero-vehicle.ts'
-import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT, type View } from './march.ts'
+import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import type { Piece } from './pieces.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
-import { DEPTH, FAR, NEAR, viewProjection } from '../probe/gpu.ts'
+import { DEPTH, FAR, NEAR, viewProjection, type Offscreen } from '../probe/gpu.ts'
 
 export interface OracleHost {
   readonly device: GPUDevice
@@ -58,6 +58,11 @@ export interface SourceDisplayInput {
   readonly clipBelowY: number
   readonly tubeLights: GPUBuffer
   readonly knobs: GPUBuffer
+  /** The pass's target and temporal state, for a view that draws the engine's wheels itself (#961). */
+  readonly target?: Offscreen
+  readonly temporal?: OverlayTemporal
+  /** The podium floor in world cells (the stage centre's height). */
+  readonly floorY?: number
 }
 export interface SourceDisplayPass {
   readonly active: boolean
@@ -66,6 +71,8 @@ export interface SourceDisplayPass {
   prepare(input: SourceDisplayInput): boolean
   record(pass: GPURenderPassEncoder): void
   recordAux(pass: GPURenderPassEncoder): void
+  /** Blended parts (a multi-part pack's glass, #961), recorded last in the same pass, after everything opaque. */
+  recordGlass?(pass: GPURenderPassEncoder): void
 }
 export type NormalMapMode = 'on' | 'off' | 'flip-green'
 /** A pack with no wheel triangles is a body only (a reduced copy, #947), so the engine's wheels stay drawn beside it. */
@@ -129,7 +136,7 @@ struct V { @builtin(position) clip: vec4f, @location(0) @interpolate(flat) tags:
 }
 @fragment fn fs(i: V) -> @location(0) vec4u { return i.tags; }`
 
-const LIT_WGSL = /* wgsl */ `
+export const LIT_WGSL = /* wgsl */ `
 const PI = 3.14159265;
 ${TUBE_LIGHTS_STRUCT}
 ${TUBE_LIGHTS_EVAL_WGSL}
@@ -242,9 +249,11 @@ fn litShade(in: LitV, front: bool) -> vec3f {
   let nh = clamp(dot(n, h), 0.0, 1.0);
   let vh = max(dot(v, h), 0.0);
 
-  let isWheel = in.wheel > 0.5;
-  let rough = select(clamp(u.clipState.y * knobs.paint0.x + knobs.paint0.y, 0.03, 0.98), 0.92, isWheel);
-  let coat = select(clamp(u.clipState.z * knobs.paint0.z, 0.0, 1.0), 0.0, isWheel);
+  // The vertex's ninth float: 1 an ORC1 wheel; 2 a multi-part pack's cabin (#961: its own colour, rougher, no coat).
+  let isWheel = in.wheel > 0.5 && in.wheel < 1.5;
+  let isCabin = in.wheel > 1.5;
+  let rough = select(select(clamp(u.clipState.y * knobs.paint0.x + knobs.paint0.y, 0.03, 0.98), 0.92, isWheel), 0.62, isCabin);
+  let coat = select(clamp(u.clipState.z * knobs.paint0.z, 0.0, 1.0), 0.0, isWheel || isCabin);
   let coatR = clamp(select(u.clipState.w, knobs.paint0.w, knobs.paint0.w >= 0.0), 0.03, 0.98);
   let dielectricCoat = vec3f(0.04);
 
@@ -329,7 +338,7 @@ struct LitVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 
 const litVpViewScratch = new Float32Array(16)
 const litVpProjScratch = new Float32Array(16)
-function writeLitViewProj(out: Float32Array, eye: readonly [number, number, number], c: View, aspect: number, near: number, far: number): Float32Array {
+export function writeLitViewProj(out: Float32Array, eye: readonly [number, number, number], c: View, aspect: number, near: number, far: number): Float32Array {
   const f = 1 / c.tanHalf
   const bx = -c.forward[0], by = -c.forward[1], bz = -c.forward[2]
   const rx = c.right[0], ry = c.right[1], rz = c.right[2]
@@ -395,7 +404,7 @@ const SRGB = (() => {
 const toSrgb8 = (linear: number) => SRGB[Math.max(0, Math.min(4095, Math.round(linear * 4095)))]
 const toSnorm8 = (x: number) => Math.max(-127, Math.min(127, Math.round(x * 127)))
 
-function readContainer(buf: ArrayBuffer, magic: string) {
+export function readContainer(buf: ArrayBuffer, magic: string) {
   const bytes = new Uint8Array(buf)
   if (new TextDecoder().decode(bytes.subarray(0, 4)) !== magic) throw new Error(`not an ${magic} container`)
   const headLen = new DataView(buf).getUint32(4, true)
