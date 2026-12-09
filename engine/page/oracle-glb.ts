@@ -52,7 +52,8 @@ export interface SourceDisplayInput {
   readonly cameraCut: boolean
   readonly main: boolean
   readonly reflected: boolean
-  readonly piece: Piece
+  /** The staged hero car, if there is one: a pass that draws without it (`standalone`) stands where it is told. */
+  readonly piece?: Piece
   readonly sun: readonly [number, number, number, number]
   readonly sunColour: readonly [number, number, number, number]
   readonly ambient: readonly [number, number, number, number]
@@ -67,6 +68,8 @@ export interface SourceDisplayInput {
 }
 export interface SourceDisplayPass {
   readonly active: boolean
+  /** Draws where the stage says without a baked hero car staged beside it (a mesh pack on its own, #961). */
+  readonly standalone?: boolean
   /** The loaded pack has no wheels of its own (a reduced copy, #947): the engine's wheels stay drawn beside it. */
   readonly bodyOnly: boolean
   prepare(input: SourceDisplayInput): boolean
@@ -935,6 +938,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     localEyeScratch[2] = v.eye[2] - oz
     const aspect = input.width / input.height
     writeLitViewProj(vpScratch, localEyeScratch, v, aspect, NEAR, FAR)
+    if (!input.piece) return false
     writePieceWorldMat(worldScratch, input.piece, ox, oy, oz)
 
     const usePrev = input.main && !input.cameraCut && hasPrevPose && input.prevView !== undefined

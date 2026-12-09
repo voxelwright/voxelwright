@@ -165,6 +165,8 @@ function pieceForward(piece: Piece): [number, number, number] {
 export interface HuskView extends SourceDisplayPass {
   load(url: string): Promise<{ bytes: number; parts: number; triangles: number; uploadMs: number; header: HuskHeader }>
   setDisplay(on: boolean): void
+  /** The car's lamp state, as a street car's piece says it (pieces.ts `lamps`): head lamps 0..2, brake 0..1.5. Both 0 (the default) leaves the lamps dark. */
+  setLamps(head: number, brake: number): void
   /** Where the car's middle stands (world cells, x and z): the staged asset's origin. Left unset, the piece's own. */
   setAnchor(xz: readonly [number, number] | null): void
   stats(): { draws: number; pipelines: number }
@@ -330,6 +332,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
   let wheelsPending: Promise<Wheels> | null = null
   let wheelsReady = false
   let lastStep = 0
+  let lampHead = 0, lampBrake = 0
   let anchor: readonly [number, number] | null = null
   const slots = [0, 1].map((i) => ({ uniform: device.createBuffer({ label: `husk-u-${i}`, size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), tube: null as GPUBuffer | null, knobs: null as GPUBuffer | null }))
   const words = new Float32Array(LIT_WORDS)
@@ -382,9 +385,10 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     const aspect = input.width / input.height
     writeLitViewProj(vp, eye, v, aspect, NEAR, FAR)
     // Its own pose (it has no bake): where the staged piece stands, turned to the piece's front, on the podium floor.
-    const f = pieceForward(input.piece)
+    // (With no staged piece, facing +x where the anchor and the stage's floor say.)
+    const f = input.piece ? pieceForward(input.piece) : [1, 0, 0]
     const yaw = Math.atan2(-f[2], f[0]), c = Math.cos(yaw), s = Math.sin(yaw)
-    const px = anchor?.[0] ?? input.piece.pos[0], pz = anchor?.[1] ?? input.piece.pos[2], floor = input.floorY ?? input.piece.pos[1]
+    const px = anchor?.[0] ?? input.piece?.pos[0] ?? 0, pz = anchor?.[1] ?? input.piece?.pos[2] ?? 0, floor = input.floorY ?? input.piece?.pos[1] ?? 0
     model.set([c * FINE, 0, -s * FINE, 0, 0, FINE, 0, 0, s * FINE, 0, c * FINE, 0, px - ox, floor - oy, pz - oz, 1])
     const usePrev = input.main && !input.cameraCut && input.prevView !== undefined
     if (usePrev && input.prevView) {
@@ -397,7 +401,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     words[68] = eye[0]; words[69] = eye[1]; words[70] = eye[2]; words[71] = usePrev ? 1 : 0
     words.set(input.sun, 72); words.set(input.sunColour, 76); words.set(input.ambient, 80)
     words[84] = input.clipBelowY; words[85] = 0.35; words[86] = 1.0; words[87] = 0.04
-    words[88] = 1; words[89] = 1; words[90] = 0; words[91] = 0
+    words[88] = 1; words[89] = 1; words[90] = lampHead; words[91] = lampBrake
     device.queue.writeBuffer(slot.uniform, 0, words)
 
     let drawWheels = false
@@ -447,7 +451,9 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     // The staged hero's own wheels stand at its arches, not this car's: hide them and draw this car's.
     get bodyOnly() { return false },
     load,
+    get standalone() { return displayOn },
     setDisplay(on: boolean) { displayOn = on; if (!on) active = null },
+    setLamps(head: number, brake: number) { lampHead = Math.max(0, head); lampBrake = Math.max(0, brake) },
     setAnchor(xz) { anchor = xz },
     stats() {
       const draws = loaded?.draws.length ?? 0
