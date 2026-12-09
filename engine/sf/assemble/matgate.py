@@ -14,6 +14,9 @@
 #   separation liner median roughness at least 0.25 over the panels', liner median coat at least 0.7 under theirs.
 #   mask       glass and lamp texels (the mask map): at least 98% not repaintable and coated.
 #   half metal at most 1% of texels with metallic between 0.1 and 0.9 (rendering rule 11: half a metal reads as grey plastic).
+#   lips       texels on the fender skin round each arch (side-facing, upper half, 0 to 40 mm outside the arch circle) in the fender's own
+#              colour (the commonest colour 150 to 250 mm outside the circle, 1/4 bins, within 0.2): at least 85% repaintable. A dark or matte ring there reads as a drawn outline round every wheel (the patrol, run6: 74%).
+#              "Not present" under 200 such texels, when cladding, not paint, rims the arch.
 #   speckle    panel texels whose roughness differs by more than 0.2 from the median of their 8 nearest same-sheet texels: at most 2%.
 #   chrome     texels with metallic >= 0.9: median roughness <= 0.3 and at most 10% repaintable; "not present" under 0.05% of texels.
 import sys, os, json
@@ -25,20 +28,25 @@ MATTE_ROUGH, MATTE_COAT = 0.55, 0.2
 PANEL_COAT, PANEL_SPREAD, PANEL_ROUGH, PANEL_PAINT = 0.95, 0.10, (0.15, 0.45), 0.30
 SEP_ROUGH, SEP_COAT = 0.25, 0.7
 MASK_OK, HALF_METAL, SPECKLE, SPECKLE_STEP, CHROME_MIN = 0.98, 0.01, 0.02, 0.2, 0.0005
+LIP_MM, LIP_PAINT, LIP_MIN, FENDER_MM = 40.0, 0.85, 200, (150.0, 250.0)
 
 
 def probes(pt, nr, mask, wheels):
-    """Boolean texel sets: liners (from the arches), panels (height and facing), masked (glass and lamps). pt in the wells frame (mm)."""
+    """Boolean texel sets: liners (from the arches), panels (height and facing), masked (glass and lamps), lips (the fender skin round
+    each arch). pt in the wells frame (mm)."""
     masked = (mask > 127).any(1); H = np.ptp(pt[:, 1]); L = np.ptp(pt[:, 0]); h = (pt[:, 1] - pt[:, 1].min()) / H
-    liner = np.zeros(len(pt), bool)
+    liner = np.zeros(len(pt), bool); lips = np.zeros(len(pt), bool); fender = np.zeros(len(pt), bool)
     for w in wheels:
         cx, cy = w['arch_centre_mm']; R = w['arch_radius_mm']; lip = w['lip_plane_outboard_mm']
         side = np.sign(pt[:, 2]) == (1 if w['key'].endswith('right') else -1)
-        liner |= side & (np.hypot(pt[:, 0] - cx, pt[:, 1] - cy) < LINER_R * R) & (np.abs(pt[:, 2]) < lip - LINER_IN)
-    liner &= ~masked
+        r = np.hypot(pt[:, 0] - cx, pt[:, 1] - cy)
+        liner |= side & (r < LINER_R * R) & (np.abs(pt[:, 2]) < lip - LINER_IN)
+        skin = side & (pt[:, 1] > cy) & (np.abs(nr[:, 2]) > 0.6)
+        lips |= skin & (r >= R) & (r < R + LIP_MM); fender |= skin & (r >= R + FENDER_MM[0]) & (r < R + FENDER_MM[1])
+    liner &= ~masked; lips &= ~masked & ~liner; fender &= ~masked
     door = (np.abs(nr[:, 2]) > 0.8) & (h > 0.25) & (h < 0.6) & (np.abs(pt[:, 0] - (pt[:, 0].max() + pt[:, 0].min()) / 2) < 0.3 * L)
     top = (nr[:, 1] > 0.8) & (h > 0.6)
-    return liner, (door | top) & ~masked & ~liner, masked
+    return liner, (door | top) & ~masked & ~liner, masked, (lips, fender)
 
 
 def main_colour(alb, sel):
@@ -50,7 +58,7 @@ def main_colour(alb, sel):
 def evaluate(pt, nr, mask, mat, wheels, alb):
     """mat: (n, 4) floats 0..1, R paint mask, G roughness, B metallic, A coat; alb: (n, 3) base colour 0..1. Returns the report with `pass`."""
     from scipy.spatial import cKDTree
-    paint, rough, metal, coat = mat.T; liner, panel, masked = probes(pt, nr, mask, wheels); rows = {}
+    paint, rough, metal, coat = mat.T; liner, panel, masked, (lips, fender) = probes(pt, nr, mask, wheels); rows = {}
     main = main_colour(alb, panel) if panel.sum() >= 100 else panel
     matte = (rough >= MATTE_ROUGH) & (coat <= MATTE_COAT)
     def row(name, ok, **k): rows[name] = dict(ok=bool(ok), **{a: (round(float(b), 4) if isinstance(b, (float, np.floating)) else b) for a, b in k.items()})
@@ -73,6 +81,10 @@ def evaluate(pt, nr, mask, mat, wheels, alb):
         okm = (paint[masked] <= 0.5) & (coat[masked] >= 0.9)
         row('mask', okm.mean() >= MASK_OK, texels=int(masked.sum()), ok_share=okm.mean(), bound=f'not paint and coated >= {MASK_OK}')
     else: row('mask', False, why='no mask map: glass and lamps unknown')
+    if fender.sum() >= 100:
+        lc = lips & (np.abs(alb - alb[main_colour(alb, fender)].mean(0)).max(1) < 0.2)
+        if lc.sum() < LIP_MIN: rows['lips'] = dict(ok=None, texels=int(lc.sum()), note="not present: the arch is rimmed in another colour than the fender's (cladding)")
+        else: row('lips', (paint[lc] > 0.5).mean() >= LIP_PAINT, texels=int(lc.sum()), paint_share=(paint[lc] > 0.5).mean(), bound=f'paint >= {LIP_PAINT}')
     half = ((metal > 0.1) & (metal < 0.9)).mean(); row('half_metal', half <= HALF_METAL, share=half, bound=f'<= {HALF_METAL}')
     if panel.sum() >= 100:
         idx = np.nonzero(panel)[0]; d, j = cKDTree(pt[idx]).query(pt[idx], k=9); same = (nr[idx][j] * nr[idx][:, None, :]).sum(2) > 0.5
@@ -109,13 +121,15 @@ def main(argv):
 
 def selftest():
     """A synthetic side: a door panel, an arch liner behind its lip, a glass patch. The flat material fails, a separated one passes, and
-    a half metal, a coated liner and speckled paint each fail their row."""
+    a half metal, a coated liner, a matte rim round the arch and speckled paint each fail their row."""
     rng = np.random.default_rng(3); pts, nrs, kinds = [], [], []
     def add(n, f, nrm, kind):
         pts.append(f(rng.random((n, 2)))); nrs.append(np.tile(nrm, (n, 1))); kinds.extend([kind] * n)
     add(6000, lambda r: np.c_[r[:, 0] * 2400 - 1200, 330 + r[:, 1] * 360, np.full(len(r), 900.)], [0, 0, 1.], 'panel')   # door band, 25-60% of 1200 mm
     add(3000, lambda r: np.c_[r[:, 0] * 3000 - 1500, 760 + r[:, 1] * 400, r[:, 1] * 0 + 300 * r[:, 0] - 150], [0, 1., 0], 'panel')  # roof
     add(2000, lambda r: np.c_[1400 + (r[:, 0] - 0.5) * 500, 200 + r[:, 1] * 300, np.full(len(r), 700.)], [0, 0, 1.], 'liner')
+    add(1500, lambda r: np.c_[1400 + (420 + 5 + r[:, 0] * 30) * np.cos(r[:, 1] * np.pi), 300 + (420 + 5 + r[:, 0] * 30) * np.sin(r[:, 1] * np.pi),
+                              np.full(len(r), 900.)], [0, 0, 1.], 'lip')   # fender skin just outside the arch circle
     add(800, lambda r: np.c_[r[:, 0] * 800 - 400, 900 + r[:, 1] * 200, np.full(len(r), 850.)], [0, 0, 1.], 'glass')
     add(500, lambda r: np.c_[r[:, 0] * 4000 - 2000, np.zeros(len(r)) + 1200 * (r[:, 1] > 2), np.full(len(r), 0.)], [0, -1., 0], 'other')  # floor to anchor the height
     kinds = np.array(kinds); pt, nr = np.concatenate(pts), np.concatenate(nrs); alb = np.full((len(pt), 3), 0.9)
@@ -126,12 +140,14 @@ def selftest():
     cases = {'flat': (flat, False), 'separated': (good, True)}
     half = good.copy(); half[:, 2] = np.where(kinds == 'panel', 0.5, half[:, 2]); cases['half metal'] = (half, False)
     coated = good.copy(); coated[kinds == 'liner'] = [0, 0.75, 0, 1]; cases['coated liner'] = (coated, False)
+    rim = good.copy(); rim[kinds == 'lip'] = [0, 0.75, 0, 0]; cases['matte rim'] = (rim, False)
     speck = good.copy(); s = (kinds == 'panel') & (rng.random(len(pt)) < 0.06); speck[s, 1] = 0.75; cases['speckled paint'] = (speck, False)
     bad = []
     for name, (mat, want) in cases.items():
         r = evaluate(pt, nr, mask, mat, wheels, alb); fails = [k for k, v in r['rows'].items() if v['ok'] is False]
         print(f"  {'ok  ' if r['pass'] == want else 'BAD '} {name}: {'pass' if r['pass'] else 'fail ' + ','.join(fails)}")
         if r['pass'] != want: bad.append(name)
+        if name == 'matte rim' and 'lips' not in fails: bad.append('matte rim must fail the lips row')
     r = evaluate(pt, nr, mask, good, wheels, alb)
     if r['rows']['chrome']['ok'] is not None: bad.append('chrome must read not present')
     if bad: sys.exit(f'matgate selftest: {bad}')

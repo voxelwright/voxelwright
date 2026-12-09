@@ -50,6 +50,7 @@ DOWN_NY, INSET_MM, INSET_WIN = -0.3, 250.0, (600.0, 50.0)   # low on the car: fa
                            # texel 250 mm inboard of the widest skin within 600 mm along and 50 mm up (a well's inner wall). Measured against the gate's
                            # arch probe on the three cars: 92 to 99% of liner texels, 1% of door, hood and roof texels. Openness did not find
                            # liners (median 0.92: a well without its wheel is open below).
+SKIN_MM = 60.0             # side-facing and this close to the widest skin: the outer skin, where shape cues do not make paint matte
 KNN, ROUNDS = 16, 2
 REGION_STEP, REGION_MIN = 0.05, 200   # neighbours whose colours differ by under 0.05 per channel are one region (baked shading changes slowly, a livery edge does not)
 
@@ -222,7 +223,10 @@ def classify(f, reg=None):
     low = f['h'] < ACCENT_BAND
     cue = (f['open'] < OPEN_MIN) | (f['detail'] > DETAIL_MIN) | (f['t_rough'] > t_paint_rough + TRIPO_ROUGH_STEP)
     well = (f['ny'] < DOWN_NY) | ((np.abs(f['nz']) > 0.5) & (f['inset'] > INSET_MM))
-    matte = free & darkish & ((near & ((low & (well | cue)) | (f['h'] < LOW_BAND))) | (~near & (cue | low)))
+    # The outer skin's side (within SKIN_MM of the widest skin) is the fender itself: a crease at its arch lip reads as detail, and on a dark
+    # paint it stayed matte as a thin rim round every arch (the patrol, run6). Shape cues do not turn paint-coloured skin matte; position still does.
+    skin = (np.abs(f['nz']) > 0.5) & (f['inset'] < SKIN_MM)
+    matte = free & darkish & ((near & ((low & (well | (cue & ~skin))) | (f['h'] < LOW_BAND))) | (~near & (cue | low)))
     chrome = free & ~near & (chroma < NEUTRAL_CHROMA) & (lum > 0.3) & (f['t_metal'] >= max(0.6, t_paint_metal + 0.3))
     cls = np.full(len(alb), CLASSES.index('accent'))
     cls[free & near] = CLASSES.index('paint'); cls[matte] = CLASSES.index('matte'); cls[chrome] = CLASSES.index('chrome')
