@@ -72,6 +72,7 @@ let checks = [
   ['play-census', 'node', ['test/play-census.mjs'], false, here, { noCore: true }],
   ['metal-trace', 'node', ['test/metal-trace.mjs', '--self-check'], false, here, { noCore: true }],
   ['hero-heat', 'node', ['test/hero-heat.mjs'], false, here, { noCore: true }],
+  ['overlay-pass', 'node', ['test/overlay-pass.mjs'], false, here, { noCore: true }],
   ['far-upload', 'node', ['test/far-upload.mjs'], false, here, { noCore: true }],
   ['far-fetch', 'node', ['test/far-fetch.mjs'], false, here, { noCore: true }],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
