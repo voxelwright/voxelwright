@@ -50,6 +50,7 @@ check('defaultSkyControls: the switch off is today\'s values; style=c takes the 
     nightZenith: [0.006, 0.01, 0.03],
     nightHorizon: [0.03, 0.045, 0.085],
     nightFill: 1,
+    nightOvercast: [0.4, 0.43, 0.48],
   })
   assert.equal(styleMod.defaultSkyControls('c'), styleMod.STYLE_C_SKY_CONTROLS)
 })
@@ -57,8 +58,8 @@ check('defaultSkyControls: the switch off is today\'s values; style=c takes the 
 check('fadeSkyControls: today\'s values at k = 0, the style\'s at k = 1, and the switch off is untouched at every k (#1051)', () => {
   const out = styleMod.makeSkyControlsScratch()
   const off = styleMod.DEFAULT_SKY_CONTROLS, c = styleMod.STYLE_C_SKY_CONTROLS
-  for (const k of [-1, 0, 0.25, 0.5, 1, 7]) assert.deepEqual({ ...styleMod.fadeSkyControls(off, k, out) }, { ...off, rayleighScale: [1, 1, 1], nightZenith: [...off.nightZenith], nightHorizon: [...off.nightHorizon] }, `defaults stay at k=${k}`)
-  assert.deepEqual({ ...styleMod.fadeSkyControls(c, 1, out) }, { ...c, rayleighScale: [...c.rayleighScale], nightZenith: [...c.nightZenith], nightHorizon: [...c.nightHorizon] }, 'k=1 is the style as set')
+  for (const k of [-1, 0, 0.25, 0.5, 1, 7]) assert.deepEqual({ ...styleMod.fadeSkyControls(off, k, out) }, { ...off, rayleighScale: [1, 1, 1], nightZenith: [...off.nightZenith], nightHorizon: [...off.nightHorizon], nightOvercast: [...off.nightOvercast] }, `defaults stay at k=${k}`)
+  assert.deepEqual({ ...styleMod.fadeSkyControls(c, 1, out) }, { ...c, rayleighScale: [...c.rayleighScale], nightZenith: [...c.nightZenith], nightHorizon: [...c.nightHorizon], nightOvercast: [...c.nightOvercast] }, 'k=1 is the style as set')
   const low = styleMod.fadeSkyControls(c, 0, out)
   assert.deepEqual([...low.rayleighScale], [1, 1, 1])
   assert.equal(low.horizonWhiten, 0); assert.equal(low.clearCloudCover, 0); assert.equal(low.atmoHazeFloor, 0.65); assert.equal(low.visibleSkyGain, 1); assert.equal(low.reflectedSkyWhiten, 0)
