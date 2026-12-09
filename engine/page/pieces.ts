@@ -2184,32 +2184,29 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       return piece
     }
     const nose = (state?.hoodDamage ?? 0) >= 0.35 ? piece.opening : undefined
-    if (!piece.hero) return bentVoxel(piece, state!, nose, allowUpload, nowMs, budget)
+    const hero = piece.hero
+    if (!hero) return bentVoxel(piece, state!, nose, allowUpload, nowMs, budget)
     piece.bending = undefined
+    if (piece.bent && bentMeshStale(piece.bent, hero, state, nose)) releaseBent(piece)
     const bent = piece.bent
-    if (bent && bentMeshStale(bent, piece.hero, state, nose)) releaseBent(piece)
-    if (!piece.bent) {
-      const hero = piece.hero
-      if (hero) {
-        const key = nose ? null : heroShareKey(piece, hero)
-        const map = key !== null ? heroShareMap(hero.original.kinds, piece.born.faces) : null
-        const shared = key !== null ? map!.get(key) : undefined
-        if (shared) {
-          shared.users++
-          piece.bent = { state, revision: state?.revision, hero, nose, mesh: shared, sharedHero: { map: map!, key: key!, held: shared }, usedAt: nowMs, sorted: drawnFrame }
-          return shared
-        }
-        // Its voxel faces are sorted a slice a frame (`pumpHeroSort`), one hero piece at a time; it draws none until then.
-        if (allowUpload && !heroSortGoing()) {
-          heroSort = { piece, hero, faces: piece.born.faces, nose, key, map,
-            job: sortFacesJob(piece.born, key !== null ? undefined : state, nose ? [nose] : [], createHeroFaceCoverer(piece)) }
-        }
-        return { faces: piece.faces, first: 0, count: 0, glass: 0, hasLamp: false }
-      }
-    } else if (allowUpload) {
-      piece.bent.usedAt = nowMs
+    if (bent) {
+      if (allowUpload) bent.usedAt = nowMs
+      return bent.mesh
     }
-    return piece.bent.mesh
+    const key = nose ? null : heroShareKey(piece, hero)
+    const map = key !== null ? heroShareMap(hero.original.kinds, piece.born.faces) : null
+    const shared = key !== null ? map!.get(key) : undefined
+    if (shared) {
+      shared.users++
+      piece.bent = { state, revision: state?.revision, hero, nose, mesh: shared, sharedHero: { map: map!, key: key!, held: shared }, usedAt: nowMs, sorted: drawnFrame }
+      return shared
+    }
+    // Its voxel faces are sorted a slice a frame (`pumpHeroSort`), one hero piece at a time; it draws none until then.
+    if (allowUpload && !heroSortGoing()) {
+      heroSort = { piece, hero, faces: piece.born.faces, nose, key, map,
+        job: sortFacesJob(piece.born, key !== null ? undefined : state, nose ? [nose] : [], createHeroFaceCoverer(piece)) }
+    }
+    return { faces: piece.faces, first: 0, count: 0, glass: 0, hasLamp: false }
   }
 
   /** Minimum live piece count before auto-staging/dispatching the GPU indirect culler during `prepare()` / `draw()`. */
