@@ -194,18 +194,23 @@ The owner had been first to spot six visible faults in 14 days.
     car retro it found more of the known defects than Opus at half the cost,
     with more false alarms, so it never passes or fails work by itself.
   - **ChatGPT/Codex** (`codex2`): `gpt-6.2-sol` and `gpt-6.2-astra` take
-    clearly defined coding tasks with a crisp stop condition, and Codex makes
-    new image assets: stand-in references where no photograph exists, and
-    concept art to turn into gameplay (owner, December 5, 2026).
+    clearly defined coding tasks with a crisp stop condition.
+  - **Image generation:** Strictly prefer the new **Nano Banana 3 via
+    Antigravity CLI** (`agy`, or the Antigravity `image-generator` subagent
+    when already in an Antigravity session) for all image generation work —
+    stand-in references, concept art, logos, share images, and visual assets
+    (owner, December 9, 2026). Do not default to Codex or older image models
+    when Nano Banana 3 via Antigravity CLI is available.
   - Say the model and why in each brief. Opus and Fable are for ambiguity,
     look work and faults whose cause is unknown, not for volume.
 - GPU-heavy jobs that do not need the owner's machines can run on his Google
   Colab GPUs (about 200 hours a month, reachable from a command line).
-- Reach a model only by a route its vendor's terms allow. Delegate to Neon
-  and Hydrogen through T3 Code's Antigravity provider only (`antigravity`,
-  model `gemini-4-neon` or `gemini-4-hydrogen`, option `thought_level`), and
-  never run or wrap its
-  command-line tool yourself.
+- Reach a model only by a route its vendor's terms allow. Delegate text and
+  coding work to Neon and Hydrogen through T3 Code's Antigravity provider only
+  (`antigravity`, model `gemini-4-neon` or `gemini-4-hydrogen`, option
+  `thought_level`), and never run or wrap its command-line tool yourself for
+  coding delegation (Nano Banana 3 image generation via Antigravity CLI is the
+  explicit exception above).
 - Pace usage across Opus, Neon, and Fable to each plan's limits. When one
   model family runs short, shift work toward the other active defaults. If no
   work remains, give Opus, Neon, or Fable a deep improvement task, such as
