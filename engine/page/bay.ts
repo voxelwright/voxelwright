@@ -1563,7 +1563,7 @@ async function cookTile(raw: ArrayBuffer, stripWires: boolean): Promise<ArrayBuf
   return new Promise<ArrayBuffer>((resolve, reject) => {
     cooking.set(id, { resolve, reject })
     try {
-      w.postMessage({ id, buf: raw, stripWires }, [raw])
+      w.postMessage({ id, buf: raw, stripWires, style: STYLE_C }, [raw])
     } catch (err) {
       cooking.delete(id)
       cookFailures++

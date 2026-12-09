@@ -1658,6 +1658,8 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         if !tail.is_empty() { return None; }
     }
     let mut buildings = Vec::with_capacity(nb);
+    let style_c = is_style_c();
+    let mut ruled: Vec<bool> = Vec::new();
     for rb in rows_bytes.chunks_exact(24) {
         let r = [
             i32_at(rb, 0), i32_at(rb, 4), i32_at(rb, 8),
@@ -1673,14 +1675,20 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         let has_surveyed_bays = ring_has_surveyed_bays(own);
         let style = r[4] as u32;
         let evidence = Evidence::of(r[3]);
-        let wall = if evidence.wall || paint.is_empty() {
-            r[2] as Kind
+        let painted = if evidence.wall || paint.is_empty() {
+            None
         } else {
-            match painted_colour(paint[first..first + count].iter().copied().flatten()) {
-                Some(tint) => kind(material(r[2] as Kind), tint),
-                None => r[2] as Kind,
-            }
+            painted_colour(paint[first..first + count].iter().copied().flatten())
         };
+        let wall = match painted {
+            Some(tint) => kind(material(r[2] as Kind), tint),
+            None => r[2] as Kind,
+        };
+        // Style C (#1057): a wall only the bake's rule coloured, painted plaster a home or a low building has, is
+        // given a colour from the curated table below once every building is read.
+        if style_c {
+            ruled.push(!evidence.wall && painted.is_none() && material(r[2] as Kind) == PLASTER && style >> 17 & 3 == 0);
+        }
         buildings.push(Building {
             first,
             count,
@@ -1701,6 +1709,9 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             low: [own.iter().map(|v| v[0]).min()?, own.iter().map(|v| v[1]).min()?],
             high: [own.iter().map(|v| v[0]).max()?, own.iter().map(|v| v[1]).max()?],
         });
+    }
+    if style_c {
+        style_c_walls(&mut buildings, &ruled);
     }
     let under_leaf_road = road_greys(&class, &tint, tw);
     let mut edge_len = vec![0.0f32; verts.len()];
@@ -3254,6 +3265,119 @@ impl Evidence {
     fn of(trim: i32) -> Evidence {
         let bits = trim as u32 >> 16;
         Evidence { wall: bits & 1 == 1, glass: (bits >> 8 & 1 == 1).then(|| (bits >> 1 & 127).min(100) as f32 / 100.0) }
+    }
+}
+
+/// Style C's painted rows (#1057): the hues (kinds.rs `colour`) a street of Victorians is painted in, read off the
+/// artbook's plates (hot pink, teal, yellow, orange, cobalt, coral, mint, lavender), each with the tone a home takes
+/// in it. Eight, so that a building with two neighbours on each side and two behind still has a hue none of them
+/// started from. Mint, lavender and coral are pastels on the plates: at full strength (tone 4) mint came out as
+/// lawn green and lavender as grape (first frames, #1057), so a home takes them mid (tone 3).
+const STYLE_C_HUES: [(u8, u8); 8] = [(22, 4), (12, 4), (4, 4), (2, 4), (15, 4), (1, 3), (10, 3), (19, 3)];
+/// The tone a wall that is not a home's takes (mid, kinds.rs tone 3): homes are the loudest thing a street has
+/// after its hero props, and a low shop or flat steps back a little.
+const STYLE_C_LOW_TONE: u8 = 3;
+/// How near two buildings' outlines (their boxes, in cells) are to be neighbours whose walls must differ: 1 m, so
+/// a party wall and a gap down the side both count.
+const STYLE_C_NEAR: i32 = 10;
+/// The side of a square the neighbour search buckets buildings into, in cells (25.6 m).
+const STYLE_C_BUCKET: i32 = 256;
+
+/// A building's own number for Style C's choice, made only of what both packs of a seam read the same: its city
+/// number's byte and its outline's box in world cells. A pack's order or its other buildings never enter it.
+fn style_c_key(b: &Building) -> u32 {
+    hash(b.low[0] ^ b.high[1].rotate_left(16), b.low[1] ^ b.high[0].rotate_left(16), b.seed ^ 0x1057_c0de)
+}
+
+/// How many times Style C's neighbours settle (`style_c_settle`): a building's colour depends on nothing further
+/// than this many buildings away.
+const STYLE_C_ROUNDS: usize = 3;
+
+/// The hue (an index into `STYLE_C_HUES`) each building's walls take under Style C, from the buildings' keys and
+/// which are neighbours.
+///
+/// Each building starts from the hue its key picks. Then, a few times over, each building that shares its hue with
+/// a neighbour that outranks it (a greater key) steps round the table to the first hue no neighbour has, all at
+/// once. Only neighbours are ever read, so a building's colour depends on nothing further than `STYLE_C_ROUNDS`
+/// buildings away: the same in every pack that holds that much around it, wherever the pack's edge falls. The
+/// second bool is true where every hue was taken (eight or more neighbours): it keeps its hue in the other tone.
+fn style_c_settle(keys: &[u32], lows: &[[i32; 2]], near: &[Vec<u32>]) -> Vec<(u8, bool)> {
+    let n = STYLE_C_HUES.len() as u32;
+    let rank = |j: usize| (keys[j], lows[j]);
+    let mut hue: Vec<u32> = keys.iter().map(|&k| (k >> 8) % n).collect();
+    let mut full = vec![false; keys.len()];
+    for _ in 0..STYLE_C_ROUNDS {
+        let was = hue.clone();
+        for j in 0..keys.len() {
+            let around = || near[j].iter().map(|&q| q as usize);
+            if !around().any(|q| was[q] == was[j] && rank(q) > rank(j)) {
+                continue;
+            }
+            // Step by 3: coprime with 8, so every hue is tried once, and the next tried is not the one beside it.
+            match (1..n).map(|step| (was[j] + step * 3) % n).find(|&h| !around().any(|q| was[q] == h)) {
+                Some(h) => hue[j] = h,
+                None => full[j] = true,
+            }
+        }
+    }
+    hue.into_iter().zip(full).map(|(h, f)| (h as u8, f)).collect()
+}
+
+/// Style C (#1057): give every building whose walls only the bake's rule coloured (`ruled`) a curated colour
+/// (`style_c_pick`) and a light trim that stands out from it: white, or cream on the cool hues for some.
+fn style_c_walls(buildings: &mut [Building], ruled: &[bool]) {
+    let open: Vec<usize> = (0..buildings.len()).filter(|&i| ruled.get(i).copied().unwrap_or(false)).collect();
+    if open.is_empty() {
+        return;
+    }
+    let keys: Vec<u32> = open.iter().map(|&i| style_c_key(&buildings[i])).collect();
+    let bucket = |v: i32| v.div_euclid(STYLE_C_BUCKET);
+    let mut buckets: std::collections::HashMap<(i32, i32), Vec<u32>> = std::collections::HashMap::new();
+    for (j, &i) in open.iter().enumerate() {
+        let b = &buildings[i];
+        for bx in bucket(b.low[0] - STYLE_C_NEAR)..=bucket(b.high[0] + STYLE_C_NEAR) {
+            for bz in bucket(b.low[1] - STYLE_C_NEAR)..=bucket(b.high[1] + STYLE_C_NEAR) {
+                buckets.entry((bx, bz)).or_default().push(j as u32);
+            }
+        }
+    }
+    let mut pairs: Vec<(u32, u32)> = Vec::new();
+    for list in buckets.values() {
+        for (a, &p) in list.iter().enumerate() {
+            let bp = &buildings[open[p as usize]];
+            for &q in &list[a + 1..] {
+                let bq = &buildings[open[q as usize]];
+                let touch = bp.low[0] - STYLE_C_NEAR <= bq.high[0]
+                    && bq.low[0] - STYLE_C_NEAR <= bp.high[0]
+                    && bp.low[1] - STYLE_C_NEAR <= bq.high[1]
+                    && bq.low[1] - STYLE_C_NEAR <= bp.high[1];
+                if touch {
+                    pairs.push((p.min(q), p.max(q)));
+                }
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    let mut near: Vec<Vec<u32>> = vec![Vec::new(); open.len()];
+    for &(p, q) in &pairs {
+        near[p as usize].push(q);
+        near[q as usize].push(p);
+    }
+    let lows: Vec<[i32; 2]> = open.iter().map(|&i| buildings[i].low).collect();
+    let settled = style_c_settle(&keys, &lows, &near);
+    for (j, &i) in open.iter().enumerate() {
+        let b = &mut buildings[i];
+        let (h, full) = settled[j];
+        let (hue, home_tone) = STYLE_C_HUES[h as usize];
+        let tone = if b.home { home_tone } else { STYLE_C_LOW_TONE };
+        // Every hue taken around it: the other of mid and vivid, so it still stands apart from its neighbours.
+        let tone = if full { if tone == STYLE_C_LOW_TONE { 4 } else { STYLE_C_LOW_TONE } } else { tone };
+        let wall = colour(hue, tone);
+        let cool = matches!(hue, 9..=22);
+        let trim = if cool && keys[j] & 1 == 1 { colour(4, 0) } else { WHITE };
+        b.wall = kind(material(b.wall), wall);
+        b.trim = kind(material(b.trim), trim);
     }
 }
 
@@ -14206,5 +14330,186 @@ mod header_limits {
         bad_csr[80..84].copy_from_slice(&2u32.to_le_bytes()); // near.offsets.len = 2
         bad_csr[84..88].copy_from_slice(&1u32.to_le_bytes()); // near.data.len = 1 (n_buildings = 0)
         assert!(read(&bad_csr).is_none());
+    }
+}
+
+#[cfg(test)]
+mod style_c_walls_tests {
+    use super::*;
+
+    /// A building as a raw pack row has it: its box in cells, its wall and trim kinds (trim's top bits are evidence),
+    /// whether it is a home, and its city number's byte.
+    #[derive(Clone, Copy)]
+    struct Row {
+        lo: [i32; 2],
+        hi: [i32; 2],
+        wall: i32,
+        trim: i32,
+        home: bool,
+        seed: u32,
+    }
+
+    /// A raw BAY1 pack, 40 m a side, holding `rows` (each a box outline) over flat ground.
+    fn pack(rows: &[Row]) -> Vec<u8> {
+        let (gstep, gw, tstep, tw) = (40i32, 11i32, 20i32, 21i32);
+        let mut b = Vec::new();
+        for w in [0x3159_4142i32, 0, 0, 400, gstep, gw, 0, 0, tstep, tw, 0, 0, rows.len() as i32, 4 * rows.len() as i32, 0, 0] {
+            b.extend(w.to_le_bytes());
+        }
+        for _ in 0..gw * gw { b.extend(20i16.to_le_bytes()); }
+        for _ in 0..tw * tw { b.extend(120i16.to_le_bytes()); }
+        b.extend(std::iter::repeat_n(PAVEMENT, (tw * tw) as usize));
+        b.extend(std::iter::repeat_n(0u8, (tw * tw) as usize));
+        for (i, r) in rows.iter().enumerate() {
+            let style = 30u32 | 26 << 8 | u32::from(r.home) << 16 | (r.seed & 255) << 24;
+            for w in [4 * i as i32, 4, r.wall, r.trim, style as i32, 200] { b.extend(w.to_le_bytes()); }
+        }
+        for r in rows {
+            for v in [[r.lo[0], r.lo[1], 3], [r.hi[0], r.lo[1], 3], [r.hi[0], r.hi[1], 3], [r.lo[0], r.hi[1], 3 | 4]] {
+                for w in v { b.extend(w.to_le_bytes()); }
+            }
+        }
+        b
+    }
+
+    /// A street of `n` lots 7.6 m wide, party wall to party wall, as the bake would colour them (pale plaster).
+    fn street(n: usize, at: i32, salt: u32) -> Vec<Row> {
+        (0..n)
+            .map(|i| {
+                let x = at + i as i32 * 76;
+                let seed = hash(x, 7, salt) & 255;
+                Row { lo: [x, 100], hi: [x + 76, 300], wall: kind(PLASTER, colour(3, 0)) as i32, trim: kind(PLASTER, WHITE) as i32, home: i % 3 != 0, seed }
+            })
+            .collect()
+    }
+
+    fn walls(bytes: &[u8], on: bool) -> Vec<(Kind, Kind)> {
+        style(on);
+        let p = read_bay1(bytes, false).expect("pack reads");
+        style(false);
+        p.buildings.iter().map(|b| (b.wall, b.trim)).collect()
+    }
+
+    fn tone_of(k: Kind) -> (u8, u8) {
+        let c = (k >> 8) as u8;
+        assert!(c >= 16, "a Style C wall is a hue, not a grey: {c}");
+        ((c - 16) / 10, (c - 16) % 10)
+    }
+
+    #[test]
+    fn style_off_keeps_every_wall_as_the_pack_has_it() {
+        let mut rows = street(12, 0, 1);
+        rows[4].wall = kind(BRICK, OWN) as i32;
+        rows[7].trim |= 1 << 16; // measured by photographs
+        let bytes = pack(&rows);
+        for (r, (wall, trim)) in rows.iter().zip(walls(&bytes, false)) {
+            assert_eq!(wall, r.wall as Kind);
+            assert_eq!(trim, (r.trim & 0xffff) as Kind);
+        }
+    }
+
+    #[test]
+    fn style_on_paints_ruled_plaster_and_leaves_measured_and_masonry_walls() {
+        let mut rows = street(12, 0, 2);
+        rows[4].wall = kind(BRICK, OWN) as i32;
+        rows[7].wall = kind(PLASTER, grey(3)) as i32;
+        rows[7].trim |= 1 << 16; // measured by photographs
+        let bytes = pack(&rows);
+        let got = walls(&bytes, true);
+        for (i, (r, &(wall, trim))) in rows.iter().zip(&got).enumerate() {
+            if i == 4 || i == 7 {
+                assert_eq!(wall, r.wall as Kind, "building {i}: a measured or masonry wall keeps its kind");
+                continue;
+            }
+            assert_eq!(material(wall), PLASTER, "building {i} keeps its material");
+            let (hue, tone) = tone_of(wall);
+            let &(_, home_tone) = STYLE_C_HUES.iter().find(|h| h.0 == hue).expect("hue is from the curated table");
+            assert!(tone == 3 || tone == 4, "building {i}: tone {tone} is mid or vivid");
+            assert_eq!(tone, if r.home { home_tone } else { STYLE_C_LOW_TONE }, "building {i}: a home takes its hue's tone, the rest mid");
+            let t = (trim >> 8) as u8;
+            assert!(t == WHITE || t == colour(4, 0), "building {i}: trim is a light tone, got {t}");
+        }
+    }
+
+    #[test]
+    fn style_on_neighbours_differ_along_long_streets() {
+        // 40 streets of 30 lots with different city numbers: no lot may share its hue with the lot beside it.
+        let mut same = 0;
+        let mut pairs = 0;
+        for salt in 0..40 {
+            let got = walls(&pack(&street(30, 0, salt)), true);
+            for w in got.windows(2) {
+                pairs += 1;
+                if tone_of(w[0].0).0 == tone_of(w[1].0).0 { same += 1; }
+            }
+        }
+        assert_eq!(same, 0, "{same} of {pairs} side-by-side lots share a hue");
+    }
+
+    #[test]
+    fn style_on_a_building_keeps_its_colour_in_every_pack_that_holds_its_neighbours() {
+        // Pack A holds lots 0..16; pack B holds lots 6..16 in reverse order beside another street. Lots 9..16 have
+        // everything within `STYLE_C_ROUNDS` lots of them in both: their walls must agree.
+        let rows = street(16, 0, 9);
+        let a = walls(&pack(&rows), true);
+        let mut other: Vec<Row> = rows[6..].iter().rev().copied().collect();
+        other.extend(street(8, 0, 77).into_iter().map(|mut r| { r.lo[1] += 400; r.hi[1] += 400; r }));
+        let b = walls(&pack(&other), true);
+        for lot in 6 + STYLE_C_ROUNDS..16 {
+            let in_b = rows.len() - 1 - lot;
+            assert_eq!(a[lot], b[in_b], "lot {lot} is one colour in both packs");
+        }
+    }
+
+    #[test]
+    fn style_on_cooked_pack_carries_the_same_walls() {
+        let bytes = pack(&street(10, 0, 3));
+        style(true);
+        let raw = read_bay1(&bytes, false).expect("raw").buildings.iter().map(|b| (b.wall, b.trim)).collect::<Vec<_>>();
+        let ptr = room(bytes.len());
+        // SAFETY: `room(bytes.len())` allocates a contiguous buffer of `bytes.len()` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()); }
+        let n = cook(false);
+        assert!(n > 0, "cooks");
+        // SAFETY: `cooked_ptr()` points to `n` bytes produced by `cook`.
+        let cooked = unsafe { std::slice::from_raw_parts(cooked_ptr(), n as usize) }.to_vec();
+        style(false);
+        let back = read(&cooked).expect("BAYC read").buildings.iter().map(|b| (b.wall, b.trim)).collect::<Vec<_>>();
+        assert_eq!(raw, back);
+        assert_ne!(raw, walls(&bytes, false), "style on changed the walls");
+    }
+}
+
+#[cfg(test)]
+mod style_c_census {
+    use super::*;
+
+    /// How a real pack's walls split under Style C (#1057): `VW_STYLE_C_TILES=<dir of .bay> cargo test --lib
+    /// style_c_census -- --ignored --nocapture`. Prints buildings, ruled (repainted), and side-by-side ruled pairs
+    /// sharing a hue.
+    #[test]
+    #[ignore]
+    fn census() {
+        let Ok(dir) = std::env::var("VW_STYLE_C_TILES") else { return };
+        let (mut all, mut ruled, mut homes) = (0usize, 0usize, 0usize);
+        // The densest 40 tiles: where the streets are.
+        let mut files: Vec<_> = std::fs::read_dir(dir).expect("dir").flatten().map(|e| (e.metadata().map_or(0, |m| m.len()), e.path())).collect();
+        files.sort();
+        let (mut raw, mut other) = (0, 0);
+        for (_, path) in files.iter().rev().take(40) {
+            let bytes = std::fs::read(path).expect("read");
+            if bytes.get(..4) == Some(b"BAY1".as_slice()) { raw += 1 } else { other += 1 }
+            style(false);
+            let Some(off) = read_bay1(&bytes, false) else { continue };
+            style(true);
+            let on = read_bay1(&bytes, false).expect("reads on");
+            style(false);
+            for (a, b) in off.buildings.iter().zip(&on.buildings) {
+                all += 1;
+                if a.wall != b.wall { ruled += 1; homes += usize::from(b.home); }
+            }
+        }
+        println!("tiles raw {raw}, other {other}");
+        println!("buildings {all}, repainted {ruled} ({:.0}%), homes among them {homes}", 100.0 * ruled as f64 / all.max(1) as f64);
     }
 }
