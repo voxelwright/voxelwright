@@ -61,6 +61,12 @@ shape comes from (#262).
 - Change docs in the same pull request as their source. The [documentation gate](guide/documentation.md) enforces this: the `docs-coverage` check fails a branch that changes a component's source without touching its pages, unless a `Docs-unchanged:` line in a commit message or the PR body says why.
 - Track work in GitHub issues. Branches use `feature/`. Commit subjects use
   `[#<issue>] <change>`.
+- **Paused (owner, December 9, 2026): the `run-agent` launcher does not work.**
+  Until the owner says it is fixed, don't add `run-agent` or `queued` labels
+  and don't rely on `wave-trigger.yml`. To start an issue, launch a
+  top-level thread yourself (`t3_thread_launch` with a worktree off
+  `origin/main`, on the machine the owner names) with a brief that points at
+  the issue. The bullet below describes the flow for when it is fixed.
 - **GitHub issue triggers (`run-agent`):** Adding the `run-agent` label to a `zahynailo`-authored issue fires T3 Code's webhook launcher to spawn a fresh top-level worktree thread off `origin/main` (honoring optional `Model:` / `Effort:` lines at the top of the issue body). When the owner tells an agent in T3 that a task/wave is done or to start the next issue/wave, close the finished issue (if tracked) and set `run-agent` (`gh issue edit <n> --remove-label queued --add-label run-agent`). **When work is already organized into phases/waves** (whether requested by the owner or proposed by the agent) and the owner approves starting phase 1, do not stay open as a long-lived orchestrator: automatically create GitHub Milestones for all phases (with `next-wave: <Next Milestone Title>` in a milestone's description wherever the next phase should auto-advance, omitting it for human gates), create the issues for all phases (with `Model:`/`Effort:` lines where helpful), label phase 1's issues `run-agent` and later phases' issues `queued`, and settle the planning thread. `.github/workflows/wave-trigger.yml` swaps `queued` → `run-agent` automatically when a milestone reaches 0 open issues.
 - The lead decides, builds or delegates, and merges to main. Builders write
   code in their own worktrees.

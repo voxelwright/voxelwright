@@ -46,6 +46,10 @@ and when to break them, is in `agentic-development`.
   into a long, finished lane thread: a 1,900-item thread carries stale context,
   and the owner stopped one. A completed delegate wakes the lead, so don't poll
   it.
+- **`run-agent` is paused** (owner, December 9, 2026): the launcher does not
+  work. Until the owner says it is fixed, start each issue by launching its
+  thread yourself (`t3_thread_launch`, worktree off `origin/main`) and skip
+  the labels in the next bullet.
 - **GitHub milestone triggers (for multi-phase plans):** When a plan already has
   phases/waves and the owner approves starting phase 1, set up GitHub Milestones
   for all phases (`next-wave: <Next Milestone Title>` in the description for
