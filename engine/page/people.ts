@@ -14,6 +14,7 @@ import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { CHANNELS, play, type Channel, type Move } from './moves.ts'
 import { CARRIED, OWN, WORN, named, type Extra, type Look, type Part } from './wear.ts'
 import { chance, residents, type Land, type Resident, type Shock } from './residents.ts'
+import { signPainter, type SignPainter } from './sign-paint.ts'
 
 /** One person, as whoever draws them is told. Lengths are the world's finest cells (10 cm). */
 /** How near the eye someone else may come and still be drawn, cells: a body's nearest part closer than this is not. */
@@ -463,6 +464,70 @@ fn evalSign(in: Out) -> vec4f {
 `
 /** The sheet of letters: slots of 512 by 128, four across and eight down. */
 const SLOT = [512, 128], SLOTS = BUDGET.peopleSignSlots
+
+/** A plate in its slot of the sheet, and how wide and tall it is there (centred at the slot's foot). */
+export interface PlateSlot { readonly slot: number; readonly wide: number; readonly tall: number }
+/**
+ * Which slot of the people's sheet shows whose name and words (#958). A plate is painted by the sign worker
+ * (sign-paint.ts `paintPlate`): laid out on the page's thread its words held it 4.6 ms for the first Latin plate and
+ * 53 ms for the first with Chinese and emoji on an AMD APU. Up to `asks` plates are asked for a frame; each is
+ * uploaded (`upload`) when its picture comes, a frame or a few later. Until then the person shows the plate they were
+ * last shown with, while it is still in its slot (their name, as they start to speak; their last words), or none:
+ * a speech plate is up for seconds, and a few frames of the person's own last plate is truer than a blink of nothing.
+ * Never a slot whose picture is not theirs: an answer for a slot given to another plate since, or for a plate nobody
+ * was shown with in the last frame, is dropped. A plate the worker did not paint is not asked for again (said once
+ * on the console by the painter).
+ */
+export function plateSheet(o: { painter: SignPainter; slots: number; size: readonly [number, number]; asks: number; upload(bitmap: ImageBitmap, slot: number): void }) {
+  interface Kept { slot: number; wide: number; tall: number; used: number; state: 'asked' | 'ready' | 'failed' }
+  const kept = new Map<string, Kept>(), free: number[] = [], last = new Map<number, string>()
+  let made = 0, frame = 0, asked = 0
+  /** A slot for a new plate: one never used, one let go, or the one longest unused (not one shown this frame). */
+  const slotFor = (): number => {
+    if (free.length) return free.pop()!
+    if (made < o.slots) return made++
+    let oldest: string | null = null, at = frame
+    for (const [k, v] of kept) if (v.used < at) { oldest = k; at = v.used }
+    if (oldest === null) return -1
+    const slot = kept.get(oldest)!.slot
+    kept.delete(oldest)
+    return slot
+  }
+  return {
+    /** A new frame: its asks begin again. */
+    frame() {
+      frame++; asked = 0
+      if (last.size > 4 * o.slots) for (const [seed, key] of last) if (!kept.has(key)) last.delete(seed)
+    },
+    /** The plate the person `seed` shows now: their name and words if those have come, else their last if it is still in its slot. */
+    want(seed: number, name: string, says: string): PlateSlot | null {
+      const key = `${name}\n${says}`
+      let k = kept.get(key)
+      if (!k && asked < o.asks) {
+        const slot = slotFor()
+        if (slot >= 0) {
+          asked++
+          const mine: Kept = k = { slot, wide: 0, tall: 0, used: frame, state: 'asked' }
+          kept.set(key, mine)
+          o.painter.plate({ w: o.size[0], h: o.size[1], plate: { name, says } }).then(({ bitmap, wide, tall }) => {
+            if (kept.get(key) !== mine) { bitmap.close(); return }
+            if (frame - mine.used > 1) { bitmap.close(); kept.delete(key); free.push(mine.slot); return }
+            o.upload(bitmap, mine.slot)
+            bitmap.close()
+            mine.wide = wide; mine.tall = tall; mine.state = 'ready'
+          }, () => { mine.state = 'failed' })
+        }
+      }
+      if (k) k.used = frame
+      if (k?.state === 'ready') { last.set(seed, key); return k }
+      if (k?.state === 'failed') return null
+      const was = kept.get(last.get(seed) ?? '')
+      if (was?.state !== 'ready') return null
+      was.used = frame
+      return was
+    },
+  }
+}
 
 type V3 = readonly [number, number, number]
 /** A joint's frame: its three axes in the world (right, up, back) and where it is. */
@@ -1137,7 +1202,7 @@ export interface People {
   warm?(): Promise<void>
 }
 
-export async function people(device: GPUDevice, format: GPUTextureFormat, march: Marcher, options?: { defer?: boolean }): Promise<People> {
+export async function people(device: GPUDevice, format: GPUTextureFormat, march: Marcher, options?: { defer?: boolean; painter?: SignPainter }): Promise<People> {
   const bgl0 = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
@@ -1271,9 +1336,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   }
   const prevPeople = new Map<number, { pos: [number, number, number]; yaw: number; seenTick: number }>()
   let personSeenTick = 0
-  // Names and words: each is drawn once into a slot of the sheet, and the slot longest unused is the next to go.
-  // The sheet (8 MB on a desk) is made when the first name or word is shown (#708: a view with nobody in it, as the
-  // landing's, never needs it); `signSheet` binds it, and a sign is drawn only after `write` has made it.
+  // Names and words: each is painted once into a slot of the sheet (`plateSheet`), and the slot longest unused is the
+  // next to go. The sheet (8 MB on a desk) is made when the first plate comes (#708: a view with nobody in it, as
+  // the landing's, never needs it); `signSheet` binds it, and a plate is drawn only once its picture is in its slot.
   let sheet: GPUTexture | null = null, signSheet: GPUBindGroup | null = null
   const sheetOf = (): GPUTexture => {
     if (sheet) return sheet
@@ -1281,70 +1346,15 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     signSheet = device.createBindGroup({ layout: signBgl1, entries: [{ binding: 0, resource: sheet.createView() }, { binding: 1, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear' }) }] })
     return sheet
   }
-  const paper = new OffscreenCanvas(SLOT[0], SLOT[1]), pen = paper.getContext('2d', { willReadFrequently: true })!
   const signView = device.createBindGroup({ layout: signBgl0, entries: [{ binding: 0, resource: { buffer: uniforms } }] })
   const boards = device.createBuffer({ label: 'people-boards', size: SLOTS[0] * SLOTS[1] * 48, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const board = new Float32Array(SLOTS[0] * SLOTS[1] * 12)
-  const written = new Map<string, { slot: number; wide: number; tall: number; used: number }>()
-  let frames = 0
-  const MAX_SIGN_WRITES_PER_FRAME = 4
-  let signWritesThisFrame = 0
-  /** The slot a name and its words are written in: written now if cached or under this frame's upload budget, else null (deferred to next frame). */
-  const write = (name: string, says: string) => {
-    const key = `${name}\n${says}`
-    let w = written.get(key)
-    if (!w) {
-      if (signWritesThisFrame >= MAX_SIGN_WRITES_PER_FRAME) return null
-      signWritesThisFrame++
-      let slot = written.size
-      if (slot >= SLOTS[0] * SLOTS[1]) {
-        let oldest = ''
-        for (const [k, v] of written) if (!oldest || v.used < written.get(oldest)!.used) oldest = k
-        slot = written.get(oldest)!.slot
-        written.delete(oldest)
-      }
-      pen.clearRect(0, 0, SLOT[0], SLOT[1])
-      pen.textBaseline = 'middle'; pen.textAlign = 'center'
-      // The words in at most two lines, cut with an ellipsis where they are longer (measured in the exact font used to draw).
-      const sayFont = name ? '500 30px -apple-system, system-ui, sans-serif' : '600 28px -apple-system, system-ui, sans-serif'
-      pen.font = sayFont
-      const lines: string[] = []
-      for (const word of says.split(/\s+/).filter(Boolean)) {
-        const last = lines.length - 1
-        if (last >= 0 && pen.measureText(`${lines[last]} ${word}`).width <= SLOT[0] - 48) lines[last] += ` ${word}`
-        else if (lines.length < 2) lines.push(word)
-        else { lines[1] = `${lines[1].replace(/.{0,2}$/, '')}…`; break }
-      }
-      for (let i = 0; i < lines.length; i++) while (lines[i].length > 4 && pen.measureText(lines[i]).width > SLOT[0] - 48) lines[i] = `${lines[i].slice(0, -3)}…`
-      pen.font = '600 30px -apple-system, system-ui, sans-serif'
-      const nameWide = name ? pen.measureText(name).width : 0
-      pen.font = sayFont
-      const wide = Math.min(SLOT[0], Math.ceil(Math.max(nameWide, ...lines.map((l) => pen.measureText(l).width)) + 40))
-      const tall = name ? 44 + lines.length * 38 : Math.max(46, 18 + lines.length * 36)
-      const left = (SLOT[0] - wide) / 2, top = SLOT[1] - tall
-      // A dark plate with pale letters: a white one came out of the last pass as a lamp, and glowed at night.
-      const shouted = !name && says.includes('!')
-      pen.fillStyle = lines.length ? 'rgba(14, 18, 24, 0.88)' : 'rgba(14, 18, 24, 0.62)'
-      pen.beginPath(); pen.roundRect(left, top, wide, tall, 14); pen.fill()
-      if (name) {
-        pen.fillStyle = lines.length ? '#9aa6b4' : '#d9dee5'
-        pen.font = '600 30px -apple-system, system-ui, sans-serif'
-        pen.fillText(name, SLOT[0] / 2, top + 23)
-        pen.fillStyle = '#d9dee5'
-        pen.font = sayFont
-        lines.forEach((l, i) => pen.fillText(l, SLOT[0] / 2, top + 60 + i * 38))
-      } else {
-        pen.fillStyle = shouted ? '#f6d27a' : '#e5edf5'
-        pen.font = sayFont
-        lines.forEach((l, i) => pen.fillText(l, SLOT[0] / 2, top + 27 + i * 36))
-      }
-      device.queue.copyExternalImageToTexture({ source: paper }, { texture: sheetOf(), origin: [(slot % SLOTS[0]) * SLOT[0], Math.floor(slot / SLOTS[0]) * SLOT[1]], premultipliedAlpha: true }, SLOT)
-      w = { slot, wide, tall, used: frames }
-      written.set(key, w)
-    }
-    w.used = frames
-    return w
-  }
+  /** How many new plates are asked of the sign worker a frame. */
+  const MAX_PLATE_ASKS_PER_FRAME = 4
+  const plates = plateSheet({
+    painter: options?.painter ?? signPainter(), slots: SLOTS[0] * SLOTS[1], size: [SLOT[0], SLOT[1]], asks: MAX_PLATE_ASKS_PER_FRAME,
+    upload: (bitmap, slot) => device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: sheetOf(), origin: [(slot % SLOTS[0]) * SLOT[0], Math.floor(slot / SLOTS[0]) * SLOT[1]], premultipliedAlpha: true }, SLOT),
+  })
   const drawn = { people: 0, boxes: 0, ms: 0 }
   let preparedBoxes = 0, preparedLies = 0, preparedNamed = 0
   let preparedPanes: GPUTextureView | null = null
@@ -1380,8 +1390,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       const ux = view.up[0], uy = view.up[1], uz = view.up[2]
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
       let n = 0, count = 0, lies = 0, named = 0
-      signWritesThisFrame = 0
-      frames++
+      plates.frame()
       for (const source of self.from) for (const p of source(view, seconds)) {
         const at = p.ragdollPose?.feetPos ?? p.at
         const curYaw = p.ragdollPose?.yaw ?? p.yaw
@@ -1444,16 +1453,17 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         count++
         if ((p.name || p.says) && off < 900 && off > 6 && named < SLOTS[0] * SLOTS[1]) {
           // Over the head, the size letters should be on the screen: no smaller than can be read, no bigger than a hand.
-          const w = write(p.name ?? '', p.says ?? '')
-          if (!w) continue
-          const o = named++ * 12
-          const high = to.size[1] / (2 * view.tanHalf * Math.max(ahead, 1)), tall = Math.max(to.size[1] * 0.034, Math.min(to.size[1] * 0.05, 2.4 * high)) * (w.tall / 44) / high
-          const lift = (p.umbrella ? 29 : 19.5) * (1 - (p.down ?? 0) * 0.8), q = p.frame, ux = q ? 2 * (q[0] * q[1] - q[3] * q[2]) : 0, uy = q ? 1 - 2 * (q[0] * q[0] + q[2] * q[2]) : 1, uz = q ? 2 * (q[1] * q[2] + q[3] * q[0]) : 0
-          board[o] = at[0] + ux * lift - anchor[0]; board[o + 1] = at[1] + uy * lift - anchor[1]; board[o + 2] = at[2] + uz * lift - anchor[2]
-          board[o + 3] = Math.min(1, (900 - off) / 200)
-          board[o + 4] = tall * w.wide / w.tall; board[o + 5] = tall
-          const sx = (w.slot % SLOTS[0]) * SLOT[0], sy = Math.floor(w.slot / SLOTS[0]) * SLOT[1], W = SLOT[0] * SLOTS[0], H = SLOT[1] * SLOTS[1]
-          board[o + 8] = (sx + (SLOT[0] - w.wide) / 2) / W; board[o + 9] = (sy + SLOT[1] - w.tall) / H; board[o + 10] = (sx + (SLOT[0] + w.wide) / 2) / W; board[o + 11] = (sy + SLOT[1]) / H
+          const w = plates.want(p.seed, p.name ?? '', p.says ?? '')
+          if (w) {
+            const o = named++ * 12
+            const high = to.size[1] / (2 * view.tanHalf * Math.max(ahead, 1)), tall = Math.max(to.size[1] * 0.034, Math.min(to.size[1] * 0.05, 2.4 * high)) * (w.tall / 44) / high
+            const lift = (p.umbrella ? 29 : 19.5) * (1 - (p.down ?? 0) * 0.8), q = p.frame, ux = q ? 2 * (q[0] * q[1] - q[3] * q[2]) : 0, uy = q ? 1 - 2 * (q[0] * q[0] + q[2] * q[2]) : 1, uz = q ? 2 * (q[1] * q[2] + q[3] * q[0]) : 0
+            board[o] = at[0] + ux * lift - anchor[0]; board[o + 1] = at[1] + uy * lift - anchor[1]; board[o + 2] = at[2] + uz * lift - anchor[2]
+            board[o + 3] = Math.min(1, (900 - off) / 200)
+            board[o + 4] = tall * w.wide / w.tall; board[o + 5] = tall
+            const sx = (w.slot % SLOTS[0]) * SLOT[0], sy = Math.floor(w.slot / SLOTS[0]) * SLOT[1], W = SLOT[0] * SLOTS[0], H = SLOT[1] * SLOTS[1]
+            board[o + 8] = (sx + (SLOT[0] - w.wide) / 2) / W; board[o + 9] = (sy + SLOT[1] - w.tall) / H; board[o + 10] = (sx + (SLOT[0] + w.wide) / 2) / W; board[o + 11] = (sy + SLOT[1]) / H
+          }
         }
         if (!skipGroundDecal && lies < 1024 && off < 1500) {
           const o = lies++ * 8, lying = p.down ?? 0

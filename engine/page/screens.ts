@@ -12,7 +12,7 @@
 import { offscreen, shader, type Gpu, type Offscreen, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import type { Content } from './signs.ts'
-import { paintGround, signPainter, type SignPainter } from './sign-paint.ts'
+import { paintGround, signPainter, type SignPainter, type SignWork } from './sign-paint.ts'
 
 const SEGMENTS = 16
 const CODE = /* wgsl */ `
@@ -235,6 +235,12 @@ export interface Screen {
    * the paint there on the GPU.
    */
   paint(draw: (pen: OffscreenCanvasRenderingContext2D, wide: number, high: number) => Under | null | void): void
+  /**
+   * Shows a picture the sign worker paints at its size (sign-paint.ts, #958: drawing it here held the page's thread),
+   * and `crisp` with it. What it showed stays until the picture comes (a screen sent nothing yet is clear); one asked
+   * for after it takes its place, and one not painted (said on the console) leaves what it showed.
+   */
+  painted(work: SignWork, crisp?: boolean): void
   /** What it shows now, as a word for the checks: 'text', 'image', 'video' or 'nothing', and whether its picture has come. */
   readonly showing: { kind: string; ready: boolean }
   destroy(): void
@@ -444,6 +450,28 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       }
       const ground = () => paintGround(pen, pixels[0], pixels[1], style)
       let video: HTMLVideoElement | null = null, frame = -1, asked = 0, showing = { kind: 'nothing', ready: false }
+      // A picture from the sign worker. At most one is asked of it at a time: one asked for while another is painted
+      // waits, and one asked for after it takes its place (a logo sharpened frame after frame as the eye comes near
+      // would otherwise queue pictures nobody sees). Whatever else is shown after it is asked for (`asked`) drops it.
+      let painting = false, next: { work: SignWork; kind: string; crisp: boolean; mine: number } | null = null
+      const fromWorker = (work: SignWork, kind: string, crisp = false) => {
+        video = null
+        showing = { kind, ready: false }
+        next = { work, kind, crisp, mine: asked }
+        if (!painting) void ask()
+      }
+      const ask = async () => {
+        const job = next
+        next = null
+        if (!job || job.mine !== asked) return
+        painting = true
+        let bitmap: ImageBitmap | null = null
+        try { bitmap = await painter.paint({ ...job.work, w: pixels[0], h: pixels[1] }) } catch { /* said on the console by the painter; what it showed stays */ }
+        painting = false
+        if (bitmap && (job.mine !== asked || next)) bitmap.close()
+        else if (bitmap) { sentPicture(bitmap); held.crisp = job.crisp; showing = { kind: job.kind, ready: true } }
+        void ask()
+      }
       const held: Held = {
         at: [0, 0, 0], hu: [1, 0, 0], hv: [0, 1, 0], mask: 0xffffffff, hidden: false, unlit: false, crisp: false, wave: 0, push: 0, aspect: 0, bend: [0, 0, 0], twist: 0, uniforms, bind, tiles, both, leds: leds ? pixels : [0, 0], style,
         feed: null, mipsDirty: false, mipSteps,
@@ -458,14 +486,8 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
             // Words are painted by the sign worker (sign-paint.ts, #958: laying them out here held the page's thread
             // 40 ms on an AMD APU); until they come it shows what it showed, or its ground. Words asked for again
             // before these came are the ones shown.
-            showing = { kind: 'text', ready: false }
             if (blank) { ground(); sent() }
-            const words = { text: content.text, style: { ground: style.ground, ground2: style.ground2, ink: style.ink }, aspect: held.aspect }
-            painter.paint({ w: pixels[0], h: pixels[1], words }).then((bitmap) => {
-              if (mine !== asked) { bitmap.close(); return }
-              sentPicture(bitmap)
-              showing = { kind: 'text', ready: true }
-            }, () => { /* said on the console by the painter; what it showed, or its ground, stays */ })
+            fromWorker({ words: { text: content.text, style: { ground: style.ground, ground2: style.ground2, ink: style.ink }, aspect: held.aspect } }, 'text')
             return
           }
           if ('video' in content) { showing = { kind: 'video', ready: false }; video = content.video; frame = -1; return }
@@ -480,6 +502,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
           image.onerror = () => { if (mine === asked) console.warn(`a sign's image did not come: ${content.image}`) }
           image.src = src
         },
+        painted(work, crisp = false) { asked++; fromWorker(work, 'image', crisp) },
         paint(draw) { asked++; video = null; lay(false); const below = draw(pen, pixels[0], pixels[1]); sent(); if (below) under(below); showing = { kind: 'image', ready: true } },
         tick() {
           // A video's frame, when it has a new one.
