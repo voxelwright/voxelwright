@@ -6,9 +6,13 @@
 // (`packVolumeBytes` 8.7 ms of a 92 ms frame). With the intact kinds filled a slab a frame while the car is near
 // (`HeroRenderer.warmLive`), the blow's frame sends only the box the glass left, and the texture the car then draws from
 // holds exactly the cells a whole write would have.
+//
+// A car's crash field is built on its first blow's frame, and the blows after it are gathered into one build every few
+// frames: a chase's crash lands a blow a frame, and each build (2.3 to 7.5 ms on the Ally) ran in seven of the eleven.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
+import { VehicleDeformation } from '../page/deform.ts'
 import * as heroMesh from '../page/hero-mesh.ts'
 import { updateHeroOccupancy } from '../page/hero-vehicle.ts'
 import { packHeroMesh } from '../sf/hero-mesh.mjs'
@@ -17,6 +21,8 @@ const { createHeroRenderer, heroOccupancyWrites } = heroMesh
 const SIZE = [40, 24, 30], [W, H, D] = SIZE, CELLS = W * H * D
 // What a frame ahead may fill: the brief's 1.5 ms a frame on the Ally, where packing a 905,000-cell patrol car took 8.7 ms.
 const AHEAD_CELLS = 131_072
+// How often one car's crash field may be built after its first blow: once in four frames, 67 ms at 60 Hz.
+const FIELD_EVERY = 4
 const at = (x, y, z) => (y * D + z) * W + x
 
 /** A box of body (kind 12) with a pane of glass (kind 11) along one side, as a car's look holds them. */
@@ -38,7 +44,7 @@ const binary = (kinds) => Uint8Array.from(kinds, (k) => (k ? 1 : 0))
 
 /** A device that keeps what each 3D texture was given, cell by cell, and counts the cells sent to each. */
 function recordingDevice() {
-  const made = [], written = new Map()
+  const made = [], written = new Map(), writes = new Map()
   let cellsSent = 0
   const device = {
     limits: { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 },
@@ -57,6 +63,7 @@ function recordingDevice() {
     queue: {
       writeBuffer(buffer, offset, data) { written.set(buffer, new Uint32Array((data.buffer ?? data).slice(data.byteOffset ?? 0, (data.byteOffset ?? 0) + (data.byteLength ?? data.length)))) },
       writeTexture({ texture, origin = [0, 0, 0] }, data, { bytesPerRow, rowsPerImage }, size) {
+        writes.set(texture.label, (writes.get(texture.label) ?? 0) + 1)
         if (!texture.cells) return
         const [w, h, d] = size, [tw, th] = texture.size
         cellsSent += w * h * d
@@ -67,7 +74,7 @@ function recordingDevice() {
       onSubmittedWorkDone: () => Promise.resolve(),
     },
   }
-  return { device, made, written, sent: () => cellsSent }
+  return { device, made, written, sent: () => cellsSent, writes: (label) => writes.get(label) ?? 0 }
 }
 /** A texture's cells in the kinds' own order (x fastest, then z, then y), to set beside `binary(kinds)`. */
 function asKinds(texture) {
@@ -96,8 +103,8 @@ async function withRenderer(run) {
     const skin = renderer.forkSkin(root, 'car:1', 2)
     const view = { vp: new Float32Array(16), eye: [0, 0, 0], sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1],
       ambient: [.2, .2, .2, 1], tubeAnchor: [0, 0, 0], tubeLights: {}, knobs: {}, lighting: { globals: {}, sunMap: {}, localLights: {} } }
-    const frame = (live) => {
-      const instance = { skin, worldMat: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 5, 1], ...(live ? { live } : {}) }
+    const frame = (live, more) => {
+      const instance = { skin, worldMat: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 5, 1], ...(live ? { live } : {}), ...more }
       const before = rec.sent()
       renderer.prepare(view, { width: 64, height: 64, format: 'rgba16float' }, { ndcJitter: [0, 0], writeVelocity: true, main: true }, [instance]).discard()
       return rec.sent() - before
@@ -171,4 +178,29 @@ test('updateHeroOccupancy carries the blow box from the intact kinds, and only f
   const other = piece()
   updateHeroOccupancy(other, after, SIZE, dirty, kinds.slice())
   assert.equal(other.hero.live.base, undefined, 'a box measured from other kinds is not passed as from the intact ones')
+})
+
+test('a car struck on frame after frame builds its crash field on the first blow, then at most once in four frames, and ends with every blow', async () => {
+  await withRenderer(async ({ frame, rec }) => {
+    const tracker = new VehicleDeformation()
+    const body = { pos: [5, 0, 5], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: SIZE }, front: 0 }
+    const cabin = { min: [14, 8, 10], max: [26, 16, 20] }
+    const built = () => rec.writes('hero-crash-field')
+    const builds = []
+    let deform
+    for (let i = 0; i < 12; i++) {
+      deform = tracker.recordImpact(1, body, [5 + 39 - i * 0.4, 10, 5 + 15], [1, 0, 0], 120 + i, 4000, cabin)
+      const before = built()
+      frame(undefined, { deform })
+      builds.push(built() - before)
+    }
+    assert.equal(builds[0], 1, 'the first blow builds its field on its own frame')
+    const total = builds.reduce((a, b) => a + b, 0)
+    assert.ok(total <= Math.ceil(builds.length / FIELD_EVERY), `twelve blows on twelve frames build at most ${Math.ceil(builds.length / FIELD_EVERY)} fields (built ${total}: ${builds.join('')})`)
+    // The blows since the last build are not lost: the field is built again from them within four frames, then rests.
+    const after = []
+    for (let i = 0; i < FIELD_EVERY + 2; i++) { const before = built(); frame(undefined, { deform }); after.push(built() - before) }
+    assert.equal(after.slice(0, FIELD_EVERY).reduce((a, b) => a + b, 0), 1, `the last blows are built within ${FIELD_EVERY} frames (${after.join('')})`)
+    assert.equal(after.slice(FIELD_EVERY).reduce((a, b) => a + b, 0), 0, 'and nothing is built once the field holds every blow')
+  })
 })

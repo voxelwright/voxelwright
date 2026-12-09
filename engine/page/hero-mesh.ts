@@ -36,6 +36,12 @@ const CAP_VERTEX_BYTES = 36
 export const WARM_LIVE_CELLS = 131_072
 /** Cars whose live occupancy is kept filled ahead at once (each about 0.9 MB of GPU memory for a patrol car). */
 export const WARM_LIVE_MAX = 6
+/**
+ * Frames between two builds of one car's crash field (#958). A car's first blow builds its field on that frame; the blows
+ * that follow it (a chase's crash lands a dozen in as many frames) are gathered into the next build, at most this many
+ * frames on. On a ROG Ally each build was 2.3 to 7.5 ms, and one ran in seven of the crash's eleven slow frames.
+ */
+export const CRASH_FIELD_GAP = 4
 const align = (bytes: number, step: number) => Math.ceil(bytes / step) * step
 type V3 = readonly [number, number, number]
 type V4 = readonly [number, number, number, number]
@@ -3885,9 +3891,16 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     /** A rig input was given to this build (asked once: a refused field or a core with no rig is not asked again). */
     readonly rigAsked: boolean
     /** The rig input that build used, kept for the next build of this state when its skin brings none. */
-    readonly rigIn: Float32Array | null; used: number }
+    readonly rigIn: Float32Array | null; used: number
+    /** The main frame it was built on (`CRASH_FIELD_GAP`). */
+    readonly built: number }
   const crashGrids = new Map<DeformState,CrashEntry>()
   let crashFrame = 0
+  /** Main views prepared (`HeroTemporal.main`): the clock `CRASH_FIELD_GAP` and the slabs ahead (`pumpWarm`) go by. */
+  let mainFrame = 0
+  /** Its blows changed since its build, which was under `CRASH_FIELD_GAP` main frames ago: its next build waits (#958). */
+  const crashGridWaits = (entry: CrashEntry, revision: number, settings: number, rig: Float32Array | null) =>
+    entry.revision !== revision && entry.settings === settings && (entry.rigAsked || !rig) && mainFrame - entry.built < CRASH_FIELD_GAP
   /** The state's grid, rebuilt in the core only when its impacts or the settings change. */
   // `rig` is the drawing skin's rig input in the field's cells: a grid first built for a skin with no front parts (the
   // engine bay) builds again for the first one that has them, so the exterior always gets its rigid kidneys and hood.
@@ -3895,7 +3908,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     if (!state || !(state.impactCount ?? 0) || crashSettings().mode !== 'field') return undefined
     let entry = crashGrids.get(state)
     const settingsRevision = crashSettingsRevision()
-    if ((!entry || crashGridStale(entry, state.revision, settingsRevision, rig)) && allowRebuild) {
+    if ((!entry || (crashGridStale(entry, state.revision, settingsRevision, rig) && !crashGridWaits(entry, state.revision, settingsRevision, rig))) && allowRebuild) {
       const rigIn = crashRigInput(rig, entry?.rigIn)
       const built = buildCrashField(state,crashSettings().halfRes,rigIn)
       let gpu: Held<GPUTexture> | null = null
@@ -3921,7 +3934,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
         entry?.gpu?.release()
       }
       entry = { revision: state.revision, settings: settingsRevision, gpu, view, dims, texel: built?.texel ?? 0, rig: built?.rig ?? null,
-        rigAsked: !!rigIn, rigIn, used: crashFrame }
+        rigAsked: !!rigIn, rigIn, used: crashFrame, built: mainFrame }
       crashGrids.set(state,entry)
     }
     if (!entry) return undefined
@@ -4357,10 +4370,11 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       }
       const viewGroup = vg.group
 
-      if (temporal.main) pumpWarm(instances, view.eye)
+      if (temporal.main) { mainFrame++; pumpWarm(instances, view.eye) }
       crashFrame++
       if ((crashFrame & 63) === 0) forgetCrashGrids(false)
-      // Rate-limit crash-field rebuilds to at most 1 dirty vehicle per frame, prioritizing the nearest car to the camera (#929).
+      // Rate-limit crash-field rebuilds to at most 1 dirty vehicle per frame, prioritizing the nearest car to the camera (#929),
+      // and one car's to one every `CRASH_FIELD_GAP` frames after its first (#958).
       let priorityCrashState: DeformState | null = null
       let priorityCrashRig: Float32Array | null = null
       let priorityCrashDistSq = Infinity
@@ -4375,7 +4389,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           if (!skinState || skinState.skin !== inst.skin) continue
           const rig = crashRigLocalOf(skinState.lineage.value.asset.mesh, inst.deformOrigin ?? ZERO_V3_LOCAL, inst.deformScale ?? 1)
           const entry = crashGrids.get(st)
-          if (entry && !crashGridStale(entry, st.revision, settingsRevision, rig)) continue
+          if (entry && (!crashGridStale(entry, st.revision, settingsRevision, rig) || crashGridWaits(entry, st.revision, settingsRevision, rig))) continue
           const dx = inst.worldMat[12] - ex, dy = inst.worldMat[13] - ey, dz = inst.worldMat[14] - ez
           const distSq = dx * dx + dy * dy + dz * dz
           if (st === priorityCrashState) {

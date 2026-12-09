@@ -40,7 +40,7 @@ import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
 import { fairLensNormals, fairPaintNormals, fairRearLenses, roleOf } from '../sf/hero-atlas.mjs'
-import { HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier } from '../page/hero-mesh.ts'
+import { HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier, CRASH_FIELD_GAP } from '../page/hero-mesh.ts'
 import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
 import { ENGINE_FIRE, VehicleDeformation } from '../page/deform.ts'
 import { createPoliceHornSirenState, living, POLICE_HONK_HOLD_S, shouldEmitPatrolFlashers, stepPoliceHornSiren } from '../page/living.ts'
@@ -1943,14 +1943,16 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
     const crashTexAfterF2 = texCreated.filter((t) => t.label === 'hero-crash-field')
     assert.equal(crashTexAfterF2.length, 2, 'Frame 2 builds the remaining dirty car crash-field texture')
 
-    // Frame 3: dent near car again (revision++): must reuse existing 3D texture via writeTexture, not allocate a 3rd!
+    // Frame 3 on: dent near car again (revision++): its field is built again within CRASH_FIELD_GAP frames of its last
+    // (#958), and must reuse existing 3D texture via writeTexture, not allocate a 3rd!
     const writesBeforeDent2 = texWrites.filter((t) => t === crashTexAfterF1[0]).length
     tracker.recordImpact(1, bodyNear, [38, 10, 10], [1, 0, 0], 130, 4200, cabinBox)
-    const f3 = renderer.prepare(view, target, temporal, [
-      { skin: skinFar, worldMat: matAt(100), deform: deformFar },
-      { skin: skinNear, worldMat: matAt(2), deform: deformNear },
-    ])
-    f3.discard()
+    for (let f = 0; f < CRASH_FIELD_GAP; f++) {
+      renderer.prepare(view, target, temporal, [
+        { skin: skinFar, worldMat: matAt(100), deform: deformFar },
+        { skin: skinNear, worldMat: matAt(2), deform: deformNear },
+      ]).discard()
+    }
     assert.equal(texCreated.filter((t) => t.label === 'hero-crash-field').length, 2, 'subsequent dent reuses existing rgba16float crash-field texture')
     assert.equal(texWrites.filter((t) => t === crashTexAfterF1[0]).length, writesBeforeDent2 + 1, 'reused texture updated via queue.writeTexture')
     assert.equal(crashTexAfterF1[0].destroyed, false)
