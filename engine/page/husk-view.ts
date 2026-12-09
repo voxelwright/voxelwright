@@ -9,7 +9,7 @@
 // engine's own stock wheels stand at the manifest's centres, from a second `wheels()` instance stepped with one parked
 // vehicle. The car stands at the staged asset's middle, facing the staged car's front, on the podium floor.
 import { CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_WORDS, readContainer, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
-import { createHuskMaterialDefaults, HUSK_ENV_STRUCT_WGSL, writeCarPaintRec, type HuskEnvProbe, type HuskPaintOverride, type HuskSkySh } from './husk-materials.ts'
+import { createHuskMaterialDefaults, estimateBitmapRefLuminance, HUSK_DEFAULT_REF_LUM, HUSK_ENV_STRUCT_WGSL, writeCarPaintRec, type HuskEnvProbe, type HuskPaintOverride, type HuskSkySh } from './husk-materials.ts'
 import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
 import { NIGHT_SURFACE_WGSL, SKY_IRRADIANCE_WGSL } from './march-shade-wgsl.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
@@ -64,7 +64,6 @@ ${HUSK_ENV_STRUCT_WGSL}
 @group(1) @binding(4) var envProbeSampler: sampler;
 @group(1) @binding(5) var<uniform> skySh: array<vec4f, 9>;
 @group(1) @binding(6) var<uniform> huskEnv: HuskEnv;
-@group(1) @binding(7) var materialTex: texture_2d<f32>;
 ${SUNLIT}
 ${LIGHT}
 ${SKY_IRRADIANCE_WGSL}
@@ -91,7 +90,8 @@ fn litMask(uv: vec2f) -> vec4f {
   let m = textureSample(maskTex, albedoSampler, uv);
   return vec4f(m.rgb, 1.0 - m.a);
 }
-// Per-pixel PBR material map (#961): R paintMask, G roughness, B metallic, A clearcoatWeight (1x1 fallback when absent).
+// Per-part PBR material map (#961, bound per draw in group 0 next to mask): R paintMask, G roughness, B metallic, A coat.
+@group(0) @binding(8) var materialTex: texture_2d<f32>;
 fn litMaterial(uv: vec2f) -> vec4f {
   return textureSample(materialTex, albedoSampler, uv);
 }
@@ -187,14 +187,13 @@ fn litRetro(p: vec3f, n: vec3f, rd: vec3f, baseCol: vec3f, reflMask: f32) -> vec
 }
 `
 
-/** What group 1 binds: march globals, sun maps, local lights, and optional envProbe cubemap, sky SH, and material map. */
+/** What group 1 binds: march globals, sun maps, local lights, and optional envProbe cubemap and sky SH. */
 export interface HuskWorld {
   globals: GPUBuffer
   sunMap: GPUTextureView
   localLights: GPUBuffer
   envProbe?: HuskEnvProbe | null
   skySh?: HuskSkySh | null
-  materialTex?: GPUTextureView | null
 }
 
 export const GLASS_WGSL = /* wgsl */ `
@@ -306,8 +305,8 @@ export interface HuskTextureSet { colour: GPUTextureView; normal: GPUTextureView
 /** `set` is shared by every level that draws the part the same way, so a bind group is made once for it. */
 export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; set: HuskTextureSet; groups: [GPUBindGroup | null, GPUBindGroup | null]; groupVersion: [number, number] }
 export interface HuskLevelGpu { level: number; triangles: number; draws: HuskDraw[] }
-/** `draws` are level 0's (the workbench view draws only it); `levels` hold every level's. */
-export interface HuskLoaded { vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; levels: HuskLevelGpu[]; header: HuskHeader }
+/** `draws` are level 0's (the workbench view draws only it); `levels` hold every level's; `paintRefLum` is the outside albedo's mean linear luminance for recolouring. */
+export interface HuskLoaded { vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; levels: HuskLevelGpu[]; header: HuskHeader; paintRefLum: number }
 /** The upload of a pack in slices (#961): what is on the GPU, and the queue that puts the rest there a frame at a time. */
 export interface HuskSlices {
   loaded: HuskLoaded
@@ -337,6 +336,7 @@ interface TexJob {
   sets: Set<HuskTextureSet>; slot: 'colour' | 'normal' | 'mask' | 'material'
   left: number
   error: string | null
+  onRefLum?: (lum: number) => void
 }
 interface LevelUpload { level: number; v: number; i: number; plan: ReturnType<typeof huskDrawPlan>; chunks: { buffer: GPUBuffer; at: number; data: Uint8Array }[]; assembled: boolean; geometryDone: boolean; jobs: TexJob[]; lowOnly: boolean; done: boolean; bytes: number }
 
@@ -355,8 +355,10 @@ export function createHuskGpu(device: GPUDevice) {
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-      // One record per car (world, last frame's world, lamps): the vertex stage picks its own by `instance_index`.
+      // One record per car (world, last frame's world, lamps, paint, finish): the vertex stage picks its own by `instance_index`.
       { binding: 7, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      // Per-part PBR material map (R paintMask, G roughness, B metallic, A clearcoatWeight); 1x1 fallback when absent.
+      { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
     ],
   })
   const worldLayout = device.createBindGroupLayout({
@@ -369,29 +371,26 @@ export function createHuskGpu(device: GPUDevice) {
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-      { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
     ],
   })
   const layout = device.createPipelineLayout({ label: 'husk-layout', bindGroupLayouts: [bindLayout, worldLayout] })
   const module = device.createShaderModule({ label: 'husk-lit', code: LIT_INSTANCED_SHADER_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL })
   const matDefaults = createHuskMaterialDefaults(device)
-  let packMaterialView: GPUTextureView | null = null
-  // Group 1, made again only when a bound buffer, cubemap, or material map view changes (resize, preset, mip ready).
-  let world: { globals: GPUBuffer; sunMap: GPUTextureView; localLights: GPUBuffer; envTex: GPUTextureView; envSamp: GPUSampler; skySh: GPUBuffer; matTex: GPUTextureView; group: GPUBindGroup } | null = null
+  // Group 1, made again only when a bound buffer or cubemap changes (resize, preset).
+  let world: { globals: GPUBuffer; sunMap: GPUTextureView; localLights: GPUBuffer; envTex: GPUTextureView; envSamp: GPUSampler; skySh: GPUBuffer; group: GPUBindGroup } | null = null
   const worldGroup = (w: HuskWorld) => {
     matDefaults.writeEnv(w.envProbe, w.skySh)
     const envTex = w.envProbe?.texture ?? matDefaults.dummyEnvProbeView
     const envSamp = w.envProbe?.sampler ?? matDefaults.dummyEnvSampler
     const skySh = w.skySh?.shBuffer ?? matDefaults.dummySkySh
-    const matTex = w.materialTex ?? packMaterialView ?? matDefaults.defaultMatView
     if (!world || world.globals !== w.globals || world.sunMap !== w.sunMap || world.localLights !== w.localLights
-      || world.envTex !== envTex || world.envSamp !== envSamp || world.skySh !== skySh || world.matTex !== matTex) {
+      || world.envTex !== envTex || world.envSamp !== envSamp || world.skySh !== skySh) {
       world = {
-        globals: w.globals, sunMap: w.sunMap, localLights: w.localLights, envTex, envSamp, skySh, matTex,
+        globals: w.globals, sunMap: w.sunMap, localLights: w.localLights, envTex, envSamp, skySh,
         group: device.createBindGroup({ label: 'husk-world-bg', layout: worldLayout, entries: [
           { binding: 0, resource: { buffer: w.globals } }, { binding: 1, resource: w.sunMap }, { binding: 2, resource: { buffer: w.localLights } },
           { binding: 3, resource: envTex }, { binding: 4, resource: envSamp }, { binding: 5, resource: { buffer: skySh } },
-          { binding: 6, resource: { buffer: matDefaults.envUniform } }, { binding: 7, resource: matTex },
+          { binding: 6, resource: { buffer: matDefaults.envUniform } },
         ] }),
       }
     }
@@ -452,6 +451,10 @@ export function createHuskGpu(device: GPUDevice) {
       for (let level = job.mips - 1; level >= 0; level--) {
         const w = Math.max(1, full.width >> level), h = Math.max(1, full.height >> level)
         const bitmap = level === 0 ? full : await createImageBitmap(full, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high', colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
+        if (job.onRefLum && (level === 0 || (w <= 32 && h <= 32 && (w >= 8 || level === job.mips - 1)))) {
+          job.onRefLum(estimateBitmapRefLuminance(bitmap))
+          job.onRefLum = undefined
+        }
         job.queue.push({ level, bitmap })
       }
       job.state = 'copying'
@@ -471,10 +474,7 @@ export function createHuskGpu(device: GPUDevice) {
     if (y + rows < h) { m.y = y + rows; return }
     job.queue.shift()
     m.bitmap.close()
-    const show = (view: GPUTextureView) => {
-      for (const set of job.sets) { set[job.slot] = view; set.version++ }
-      if (job.slot === 'material') packMaterialView = view
-    }
+    const show = (view: GPUTextureView) => { for (const set of job.sets) { set[job.slot] = view; set.version++ } }
     if (m.level === job.lowBase && job.lowBase > 0) { show(job.tex.createView({ baseMipLevel: job.lowBase })); job.low = true }
     if (m.level === 0) { show(job.tex.createView()); job.low = job.full = true; job.state = 'done'; job.left = 0 }
   }
@@ -574,7 +574,9 @@ export function createHuskGpu(device: GPUDevice) {
       for (const u of uploads) { u.done = u.geometryDone && texturesOk(u); if (!u.done) all = false }
       if (all) resolveReady?.()
     }
-    const loaded: HuskLoaded = { vertex, frame, index, textures, draws: (levels.find((l) => l.level === 0) ?? levels[0]).draws, levels, header }
+    const loaded: HuskLoaded = { vertex, frame, index, textures, draws: (levels.find((l) => l.level === 0) ?? levels[0]).draws, levels, header, paintRefLum: HUSK_DEFAULT_REF_LUM }
+    const outsideColour = jobs.get('colour:outside.colour') ?? [...jobs.values()].find((j) => j.slot === 'colour')
+    if (outsideColour) outsideColour.onRefLum = (lum) => { loaded.paintRefLum = lum }
     function step(budgetBytes = HUSK_UPLOAD_CHUNK) {
       if (failed) return false
       device.pushErrorScope('validation')
@@ -634,8 +636,8 @@ export function createHuskGpu(device: GPUDevice) {
     return { loaded, bytes, parts: loaded.header.parts.length, triangles: loaded.levels.find((l) => l.level === 0)!.triangles, levelTriangles: loaded.levels.map((l) => l.triangles), uploadMs: Math.round(performance.now() - t0), header: loaded.header }
   }
 
-  const destroy = (l: HuskLoaded) => { packMaterialView = null; l.vertex.destroy(); l.frame.destroy(); l.index.destroy(); for (const t of l.textures) t.destroy() }
-  return { sampler, bindLayout, worldGroup, pipelineFor, pipelines, load, loadSliced, destroy }
+  const destroy = (l: HuskLoaded) => { l.vertex.destroy(); l.frame.destroy(); l.index.destroy(); for (const t of l.textures) t.destroy() }
+  return { sampler, bindLayout, worldGroup, pipelineFor, pipelines, load, loadSliced, destroy, defaultMatView: matDefaults.defaultMatView }
 }
 
 export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLights: GPUBuffer): HuskView {
@@ -695,7 +697,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
       d.groups[si] = device.createBindGroup({ layout: bindLayout, entries: [
         { binding: 0, resource: { buffer: slot.uniform } }, { binding: 1, resource: d.set.colour }, { binding: 2, resource: sampler },
         { binding: 3, resource: { buffer: input.tubeLights } }, { binding: 4, resource: { buffer: input.knobs } }, { binding: 5, resource: d.set.normal },
-        { binding: 6, resource: d.set.mask }, { binding: 7, resource: { buffer: slot.car } },
+        { binding: 6, resource: d.set.mask }, { binding: 7, resource: { buffer: slot.car } }, { binding: 8, resource: d.set.material },
       ] })
     }
     const v = input.view
@@ -723,7 +725,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     words[88] = 1; words[89] = 1
     device.queue.writeBuffer(slot.uniform, 0, words)
     rec.set(model, 0); rec.set(model, 16); rec[32] = lampHead; rec[33] = lampBrake; rec[34] = 0; rec[35] = 0
-    writeCarPaintRec(rec, 0, paintOverride)
+    writeCarPaintRec(rec, 0, paintOverride, loaded.paintRefLum)
     device.queue.writeBuffer(slot.car, 0, rec)
 
     let drawWheels = false

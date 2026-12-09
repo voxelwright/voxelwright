@@ -171,6 +171,7 @@ export const LIT_ONE_CAR_WGSL = /* wgsl */ `
 fn carWorld(i: u32) -> mat4x4f { return u.world; }
 fn carPrevWorld(i: u32) -> mat4x4f { return u.prevWorld; }
 fn carLamps(i: u32) -> vec2f { return u.material.zw; }
+fn carRefLum(i: u32) -> f32 { return 0.0; }
 fn carPaint(i: u32) -> vec4f { return vec4f(0.0); }
 fn carFinish(i: u32) -> vec4f { return vec4f(0.0); }
 `
@@ -180,6 +181,7 @@ struct CarRec { world: mat4x4f, prevWorld: mat4x4f, lamps: vec4f, paint: vec4f, 
 fn carWorld(i: u32) -> mat4x4f { return cars[i].world; }
 fn carPrevWorld(i: u32) -> mat4x4f { return cars[i].prevWorld; }
 fn carLamps(i: u32) -> vec2f { return cars[i].lamps.xy; }
+fn carRefLum(i: u32) -> f32 { return cars[i].lamps.z; }
 fn carPaint(i: u32) -> vec4f { return cars[i].paint; }
 fn carFinish(i: u32) -> vec4f { return cars[i].finish; }
 `
@@ -238,6 +240,8 @@ struct LitV {
   // Per-instance paint tint (rgb linear colour, a weight; a=0 preserves baked livery) and finish override.
   @location(11) @interpolate(flat) paintTint: vec4f,
   @location(12) @interpolate(flat) paintFinish: vec4f,
+  // Pack's mean baked paint luminance (0 -> default 0.35), preserving baked AO/gradients on recolour.
+  @location(13) @interpolate(flat) paintRefLum: f32,
 }
 
 fn litVertex(inst: u32, p: vec3f, n: vec3f, uv: vec2f, wheel: f32, t: vec3f, b: vec3f, fn_: vec3f) -> LitV {
@@ -252,7 +256,7 @@ fn litVertex(inst: u32, p: vec3f, n: vec3f, uv: vec2f, wheel: f32, t: vec3f, b: 
   // The piece's world matrix is a rotation and translation (cells are cubes), so frame axes carry like directions.
   return LitV(clip, world.xyz, (m * vec4f(n, 0.0)).xyz, uv, cur, prev, wheel,
     (m * vec4f(t, 0.0)).xyz, (m * vec4f(b, 0.0)).xyz, (m * vec4f(fn_, 0.0)).xyz, carLamps(inst),
-    p, carPaint(inst), carFinish(inst));
+    p, carPaint(inst), carFinish(inst), carRefLum(inst));
 }
 
 @vertex fn vs(
@@ -313,6 +317,18 @@ fn litLampGlow(mask: vec4f, lamps: vec2f) -> vec3f {
   return headLampGlow(head) * mask.g + tailLampGlow(head, brake) * (mask.b * MASK_TAIL_GAIN);
 }
 
+// Shared base albedo resolution for both litShade and fs_aux so TAA demodulation matches lit shading on
+// painted panels, wheels, cabin, and masked glass identically.
+fn litBaseAlbedo(in: LitV, mask: vec4f, mat: vec4f) -> vec3f {
+  let smooth_ = max(mask.r, max(max(mask.g, mask.b), mask.a));
+  let isWheel = in.wheel > 0.5 && in.wheel < 1.5;
+  let isCabin = in.wheel > 1.5;
+  let paintMask = select(mat.r * (1.0 - smooth_), 0.0, isWheel || isCabin);
+  let rawAlbedo = textureSample(albedoTex, albedoSampler, in.uv).rgb;
+  let tinted = huskApplyPaintTint(rawAlbedo, paintMask, in.paintTint, in.paintRefLum);
+  return mix(tinted, MASK_GLASS_TINT, mask.r);
+}
+
 fn litShade(in: LitV, front: bool) -> vec3f {
   let mask = litMask(in.uv);
   let mat = litMaterial(in.uv);
@@ -322,9 +338,7 @@ fn litShade(in: LitV, front: bool) -> vec3f {
   let isWheel = in.wheel > 0.5 && in.wheel < 1.5;
   let isCabin = in.wheel > 1.5;
   let paintMask = select(mat.r * (1.0 - smooth_), 0.0, isWheel || isCabin);
-  let rawAlbedo = textureSample(albedoTex, albedoSampler, in.uv).rgb;
-  let tintedAlbedo = huskApplyPaintTint(rawAlbedo, paintMask, in.paintTint);
-  let baseCol0 = mix(tintedAlbedo, MASK_GLASS_TINT, mask.r);
+  let baseCol0 = litBaseAlbedo(in, mask, mat);
   // Every layer below (diffuse, base specular, coat, softboxes, tubes) reads this one normal, so with a normal map the
   // coat follows the baked surface rather than the low mesh's triangle-sized kinks.
   let tn = (textureSample(normalTex, albedoSampler, in.uv).xyz * 2.0 - 1.0) * vec3f(1.0, u.material.y, 1.0);
@@ -382,8 +396,8 @@ fn litShade(in: LitV, front: bool) -> vec3f {
   if (nl > 0.0 && any(sunIrrad > vec3f(0.0))) {
     let sunF = schlickF(vh, f0);
     let tDir = (1.0 - coat * schlickF(nv, dielectricCoat).r) * (1.0 - coat * schlickF(nl, dielectricCoat).r);
-    let baseGgx = min(ggxSpec(rough, nv, nl, nh), 16.0);
-    let coatGgx = min(ggxSpec(coatR, nv, nl, nh), 16.0);
+    let baseGgx = ggxSpec(rough, nv, nl, nh);
+    let coatGgx = ggxSpec(coatR, nv, nl, nh);
     directDiff = tDir * (1.0 - sunF) * (1.0 - metal) * baseCol * (nl / PI) * sunIrrad;
     directBaseSpec = tDir * (sunF * baseGgx + baseCol * flakeGlint) * nl * sunIrrad;
     directCoat = coat * schlickF(vh, dielectricCoat) * coatGgx * nl * sunIrrad;
@@ -423,8 +437,9 @@ fn litShade(in: LitV, front: bool) -> vec3f {
   }
   // Retro-reflection on mask.a reflectors under nearby headlights / view-aligned lights.
   let retroLit = litRetro(anchorP, n, -v, baseCol0, mask.a) * exposure;
-  // The world's local lights (street lamps, shop fronts, other cars' lamps): a hook, as the sun's shadow is.
-  let localLit = litLocal(anchorP, n, -v, baseCol, rough, max(coat, metal * (1.0 - rough))) * exposure;
+  // The world's local lights (street lamps, shop fronts, other cars' lamps): scale diffuse albedo by (1 - metal)
+  // so metallic paint and bare chrome do not receive bogus Lambertian diffuse while keeping clearcoat/specular glints.
+  let localLit = litLocal(anchorP, n, -v, baseCol * (1.0 - metal), rough, coat) * exposure;
   return diffuse + coatTerm + env + localLit + retroLit + litLampGlow(mask, in.lamps) * exposure;
 }
 
@@ -446,11 +461,7 @@ struct LitVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 }
 
 @fragment fn fs_aux(in: LitV) -> @location(0) vec4f {
-  let mask = litMask(in.uv);
-  let mat = litMaterial(in.uv);
-  let smooth_ = max(mask.r, max(max(mask.g, mask.b), mask.a));
-  let paintMask = select(mat.r * (1.0 - smooth_), 0.0, in.wheel > 0.5);
-  let albedo = huskApplyPaintTint(textureSample(albedoTex, albedoSampler, in.uv).rgb, paintMask, in.paintTint);
+  let albedo = litBaseAlbedo(in, litMask(in.uv), litMaterial(in.uv));
   return vec4f(clamp(albedo, vec3f(0.25), vec3f(1.0)), 0.0);
 }
 `

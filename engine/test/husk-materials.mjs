@@ -1,13 +1,15 @@
 // Deterministic GPU shader/lighting verification for the mesh car street PBR upgrade (#961):
 //   1. Real envProbeTex cubemap reflections (fails on the old flat 2-colour gradient, passes with cubemap reflections)
 //      across chrome, glossy paint, and glass panes.
-//   2. Per-pixel PBR material separation via litMaterial(uv) -> vec4f(paintMask, rough, metal, coat):
-//      matte trim vs glossy clearcoated paint vs metallic paint vs chrome specular & diffuse response,
-//      plus default fallback when no material map is bound.
-//   3. Per-instance CarRec paint colour & finish override: recolours paintMask > 0.5 while leaving
-//      trim, chrome, glass, and neutral (alpha=0) instances untouched.
-//   4. Retro-reflection on mask.a reflectors under view-aligned headlights vs off-axis viewing.
-//   5. Sky SH irradiance diffuse contribution and chassis-height / specular AO darkening.
+//   2. Per-part PBR material map bound in group 0 (@binding(8), next to mask):
+//      matte trim vs glossy clearcoated paint vs metallic paint vs chrome, two parts in one pass with independent
+//      material maps at identical UVs, plus 1x1 default fallback when no material map is authored.
+//   3. Direct-sun metallic Fresnel (F0 = mix(0.04, baseCol, metal)) inside the GGX lobe and unclamped clearcoat sun glint.
+//   4. Per-instance CarRec paint colour, reference luminance (preserving baked AO/panel gradients and bright recolouring
+//      of dark base paints), finish override, and fs_aux agreement across body, cabin, and masked glass.
+//   5. Local-light metallic diffuse conservation (metals do not receive bogus Lambertian streetlamp diffuse).
+//   6. Retro-reflection on mask.a reflectors under view-aligned headlights vs off-axis viewing.
+//   7. Sky SH irradiance diffuse contribution and chassis-height / specular AO darkening.
 //
 // Run with: node engine/test/husk-materials.mjs
 import { start } from './kit.mjs'
@@ -31,11 +33,11 @@ try {
     const [
       { openGpu, DEPTH, NEAR, FAR },
       { createEnvProbe },
-      { createHuskGpu, VERTEX_FLOATS },
+      { createHuskGpu },
       { CAR_REC_WORDS, LIT_WORDS, writeLitViewProj },
       { HUSK_PAINT_FINISHES, writeCarPaintRec },
       { GLOBALS_BYTES },
-      { createLocalLights, LIGHT_CAR },
+      { createLocalLights, LIGHT_CAR, LIGHT_LAMP },
       { createWorkbenchKnobs },
       { TUBE_LIGHTS_BYTES },
     ] = await Promise.all([
@@ -77,6 +79,7 @@ try {
       const gpu = createHuskGpu(device)
       const litPipe = gpu.pipelineFor('lit', FORMAT, false)
       const glassPipe = gpu.pipelineFor('glass', FORMAT, false)
+      const auxPipe = gpu.pipelineFor('aux', FORMAT, false)
 
       // 64x64x6 HDR cubemap with distinct vivid face colours so reflections prove real cubemap sampling.
       const envProbe = await createEnvProbe(device, 64)
@@ -109,7 +112,6 @@ try {
         await device.queue.onSubmittedWorkDone()
       }
 
-      // Shared GPU buffers: neutral globals, dummy sunMap, tubeLights (zero = street outdoor mode), neutral knobs, localLights.
       const globalsBuf = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       const sunMapTex = device.createTexture({ size: [1, 1, 4], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
       const sunMapView = sunMapTex.createView({ dimension: '2d-array' })
@@ -127,7 +129,6 @@ try {
       shData[2] = 0.4 / 0.28209479
       device.queue.writeBuffer(skyShBuf, 0, shData)
 
-      // 4x4 textures (texel centres at (col + 0.5) / 4, (row + 0.5) / 4).
       const makeTex = (label, fmt, rgbaFn) => {
         const tex = device.createTexture({ label, size: [4, 4], format: fmt, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
         const data = new Uint8Array(4 * 4 * 4)
@@ -139,12 +140,20 @@ try {
         device.queue.writeTexture({ texture: tex }, data, { bytesPerRow: 16 }, [4, 4])
         return tex
       }
-      // Mid-grey sRGB albedo (160 -> ~0.35 linear) on every zone so PBR differences come strictly from materials & lighting.
+      // Mid-grey sRGB albedo (160 -> ~0.35 linear) on every zone.
       const albedoTex = makeTex('hm-albedo', 'rgba8unorm-srgb', () => [160, 160, 160, 255])
+      // Gold sRGB albedo (245, 175, 92 -> ~[0.91, 0.43, 0.11] linear) for direct-sun metallic Fresnel check.
+      const goldAlbedoTex = makeTex('hm-gold', 'rgba8unorm-srgb', () => [245, 175, 92, 255])
+      // Baked-shading albedo: col 0 lit (186 -> 0.49), col 1 AO crease (136 -> 0.245), col 2 dark black base (48 -> 0.030).
+      const shadeAlbedoTex = makeTex('hm-shade', 'rgba8unorm-srgb', (x) => {
+        if (x === 0) return [186, 186, 186, 255]
+        if (x === 1) return [136, 136, 136, 255]
+        if (x === 2) return [48, 48, 48, 255]
+        return [186, 186, 186, 255]
+      })
       const flatNormalTex = makeTex('hm-normal', 'rgba8unorm', () => [128, 128, 255, 255])
-      // Glass tint texture: dark smoked tint with alpha 0.55.
       const glassTintTex = makeTex('hm-glass-tint', 'rgba8unorm-srgb', () => [38, 42, 46, 140])
-      // Material map: row 0 cols 0..3 = [matte trim, glossy paint, metallic paint, bare chrome].
+      // Material map A: row 0 cols 0..3 = [matte trim, glossy paint, metallic paint, bare chrome].
       const matTex = makeTex('hm-material', 'rgba8unorm', (x, y) => {
         if (y === 0) {
           if (x === 0) return [0, 204, 0, 0]       // Matte trim: paintMask=0, rough=0.80, metal=0, coat=0
@@ -154,28 +163,37 @@ try {
         }
         return [255, 64, 0, 255]
       })
-      // Mask map: row 0 = plain (alpha=255 inverted -> 0 reflector); row 2 col 0 = glass, col 1 = reflector (alpha=0 -> 1), col 2 = plain.
+      // Material map B (swapped at col 0 & col 3): proves per-part group-0 material binding at identical UVs.
+      const altMatTex = makeTex('hm-material-alt', 'rgba8unorm', (x) => {
+        if (x === 0) return [0, 26, 255, 0]        // Bare chrome at UV col 0 (where matTex is matte!)
+        return [0, 204, 0, 0]                      // Matte trim elsewhere
+      })
+      // Direct-lobe material map: col 0 dielectric (r=0.15, m=0, c=0), col 1 metallic (r=0.15, m=1, c=0), col 2 clearcoat (r=0.35, m=0, c=1).
+      const lobeMatTex = makeTex('hm-lobe-mat', 'rgba8unorm', (x) => {
+        if (x === 0) return [0, 38, 0, 0]          // Dielectric rough=0.15, metal=0, coat=0
+        if (x === 1) return [0, 38, 255, 0]        // Metallic rough=0.15, metal=1, coat=0
+        return [255, 89, 0, 255]                   // Clearcoated glossy paint (coat=1, coatR=0.03)
+      })
+      // Mask map: row 0 = plain; row 2 col 0 = glass, col 1 = reflector (alpha inverted), col 2 = plain.
       const maskTex = makeTex('hm-mask', 'rgba8unorm', (x, y) => {
-        if (y === 2 && x === 0) return [255, 0, 0, 255] // glass mask
-        if (y === 2 && x === 1) return [0, 0, 0, 0]     // reflector (alpha stored inverted!)
+        if (y === 2 && x === 0) return [255, 0, 0, 255]
+        if (y === 2 && x === 1) return [0, 0, 0, 0]
         return [0, 0, 0, 255]
       })
 
-      // Build 4 side-by-side +Z facing quads at x = -6, -2, +2, +6, y in [-1.6, 1.6] shifted up by localY=50.
-      const buildPanelStrip = (uvs4, localY = 50) => {
+      const buildQuads = (defs) => {
         const verts = [], frames = [], idx = []
-        const centers = [-6, -2, 2, 6]
-        for (let q = 0; q < 4; q++) {
-          const cx = centers[q], [u, v] = uvs4[q]
+        for (let q = 0; q < defs.length; q++) {
+          const { cx, cy, half = 1.6, u, v, wheel = 0 } = defs[q]
           const base = q * 4
           const pts = [
-            [cx - 1.6, localY - 1.6, 0],
-            [cx + 1.6, localY - 1.6, 0],
-            [cx + 1.6, localY + 1.6, 0],
-            [cx - 1.6, localY + 1.6, 0],
+            [cx - half, cy - half, 0],
+            [cx + half, cy - half, 0],
+            [cx + half, cy + half, 0],
+            [cx - half, cy + half, 0],
           ]
           for (const [x, y, z] of pts) {
-            verts.push(x, y, z, 0, 0, 1, u, v, 0)
+            verts.push(x, y, z, 0, 0, 1, u, v, wheel)
             frames.push(1, 0, 0, 0, 1, 0, 0, 0, 1)
           }
           idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
@@ -189,44 +207,51 @@ try {
         return { vb, fb, ib, count: idx.length }
       }
 
-      // 4 PBR zones (row 0): matte trim, glossy paint, metallic paint, chrome.
+      const buildPanelStrip = (uvs4, localY = 50, wheels4 = [0, 0, 0, 0]) => buildQuads([
+        { cx: -6, cy: localY, u: uvs4[0][0], v: uvs4[0][1], wheel: wheels4[0] },
+        { cx: -2, cy: localY, u: uvs4[1][0], v: uvs4[1][1], wheel: wheels4[1] },
+        { cx: 2, cy: localY, u: uvs4[2][0], v: uvs4[2][1], wheel: wheels4[2] },
+        { cx: 6, cy: localY, u: uvs4[3][0], v: uvs4[3][1], wheel: wheels4[3] },
+      ])
+
       const pbrStrip = buildPanelStrip([[0.125, 0.125], [0.375, 0.125], [0.625, 0.125], [0.875, 0.125]], 50)
-      // Same PBR strip at low chassis height (localY = 2 fine cells = 5 cm above ground) for chassis AO comparison.
       const lowStrip = buildPanelStrip([[0.125, 0.125], [0.375, 0.125], [0.625, 0.125], [0.875, 0.125]], 2)
-      // Row 2 strip: [glass mask, reflector mask.a=1, plain non-reflector, glossy paint].
       const maskStrip = buildPanelStrip([[0.125, 0.625], [0.375, 0.625], [0.625, 0.625], [0.375, 0.125]], 50)
+      // Aux agreement strip: [body paint (wheel=0), cabin (wheel=2), wheel (wheel=1), masked glass (mask.r=1)].
+      const auxStrip = buildPanelStrip([[0.375, 0.125], [0.375, 0.125], [0.375, 0.125], [0.125, 0.625]], 50, [0, 2, 1, 0])
+      // Centered single quads at (0, 50, 0) so world (0, 0, 0) sits dead-center in the direct-sun GGX lobe (nh = 1.0).
+      const centerDiel = buildQuads([{ cx: 0, cy: 50, u: 0.125, v: 0.125 }])
+      const centerMetal = buildQuads([{ cx: 0, cy: 50, u: 0.375, v: 0.125 }])
+      const centerCoat = buildQuads([{ cx: 0, cy: 50, u: 0.625, v: 0.125 }])
+      // Single quad at (-3, 50) and (+3, 50) both sampling UV (0.125, 0.125) for per-part group-0 binding proof.
+      const partAQuad = buildQuads([{ cx: -3, cy: 50, u: 0.125, v: 0.125 }])
+      const partBQuad = buildQuads([{ cx: 3, cy: 50, u: 0.125, v: 0.125 }])
 
       const colorTex = device.createTexture({ size: [W, H], format: FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
       const depthTex = device.createTexture({ size: [W, H], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT })
       const bytesPerRow = Math.ceil((W * 8) / 256) * 256
       const readBuf = device.createBuffer({ size: bytesPerRow * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
 
-      const bg0 = device.createBindGroup({
+      const makeBg0 = (albedoView, materialView) => device.createBindGroup({
         layout: gpu.bindLayout,
         entries: [
           { binding: 0, resource: { buffer: uniformBuf } },
-          { binding: 1, resource: albedoTex.createView() },
+          { binding: 1, resource: albedoView },
           { binding: 2, resource: gpu.sampler },
           { binding: 3, resource: { buffer: tubeBuf } },
           { binding: 4, resource: { buffer: knobsGpu.buffer } },
           { binding: 5, resource: flatNormalTex.createView() },
           { binding: 6, resource: maskTex.createView() },
           { binding: 7, resource: { buffer: carsBuf } },
+          { binding: 8, resource: materialView },
         ],
       })
-      const bg0Glass = device.createBindGroup({
-        layout: gpu.bindLayout,
-        entries: [
-          { binding: 0, resource: { buffer: uniformBuf } },
-          { binding: 1, resource: glassTintTex.createView() },
-          { binding: 2, resource: gpu.sampler },
-          { binding: 3, resource: { buffer: tubeBuf } },
-          { binding: 4, resource: { buffer: knobsGpu.buffer } },
-          { binding: 5, resource: flatNormalTex.createView() },
-          { binding: 6, resource: maskTex.createView() },
-          { binding: 7, resource: { buffer: carsBuf } },
-        ],
-      })
+      const bg0 = makeBg0(albedoTex.createView(), matTex.createView())
+      const bg0Fallback = makeBg0(albedoTex.createView(), gpu.defaultMatView)
+      const bg0AltMat = makeBg0(albedoTex.createView(), altMatTex.createView())
+      const bg0Glass = makeBg0(glassTintTex.createView(), gpu.defaultMatView)
+      const bg0GoldLobe = makeBg0(goldAlbedoTex.createView(), lobeMatTex.createView())
+      const bg0Shade = makeBg0(shadeAlbedoTex.createView(), gpu.defaultMatView)
 
       const identityWorld = (tx, ty, tz) => Float32Array.from([
         1, 0, 0, 0,
@@ -236,22 +261,23 @@ try {
       ])
 
       const renderAndSample = async ({
+        draws,
         strip,
+        bg = bg0,
         instances,
         useEnvProbe = true,
         useSkySh = false,
-        useMaterialMap = true,
         sun = [0.25, 0.55, 0.80, 1.0],
         sunColour = [1.0, 0.96, 0.90, 1.0],
+        ambient = [0.22, 0.24, 0.28, 1.0],
         eye = [0, 0, 18],
         lookAt = [0, 0, 0],
-        glass = false,
+        mode = 'lit',
         sampleCoords = null,
       }) => {
         const dx = lookAt[0] - eye[0], dy = lookAt[1] - eye[1], dz = lookAt[2] - eye[2]
         const dl = Math.hypot(dx, dy, dz)
         const fwd = [dx / dl, dy / dl, dz / dl]
-        // right = normalize(cross(fwd, up=[0,1,0]))
         const rx = -fwd[2], rz = fwd[0], rl = Math.hypot(rx, rz) || 1
         const right = [rx / rl, 0, rz / rl]
         const up = [
@@ -269,8 +295,8 @@ try {
         words[68] = eye[0]; words[69] = eye[1]; words[70] = eye[2]; words[71] = 0
         words.set(sun, 72)
         words.set(sunColour, 76)
-        words.set([0.22, 0.24, 0.28, 1.0], 80)
-        words[84] = -1e9; words[85] = 0.35; words[86] = 1.0; words[87] = 0.045
+        words.set(ambient, 80)
+        words[84] = -1e9; words[85] = 0.35; words[86] = 1.0; words[87] = 0.03
         words[88] = 0; words[89] = 1
         device.queue.writeBuffer(uniformBuf, 0, words)
 
@@ -292,8 +318,10 @@ try {
           localLights: localLights.buffer,
           envProbe: useEnvProbe ? { texture: envProbe.cubeView, sampler: envProbe.sampler, weight: 1, maxMip: envProbe.mips - 1, exposureScale: 1, softboxGain: 0 } : null,
           skySh: useSkySh ? { shBuffer: skyShBuf, exposure: 1.0, blend: 1.0 } : null,
-          materialTex: useMaterialMap ? matTex.createView() : null,
         })
+
+        const pipe = mode === 'glass' ? glassPipe : mode === 'aux' ? auxPipe : litPipe
+        const drawList = draws ?? [{ strip, bg }]
 
         const enc = device.createCommandEncoder()
         const pass = enc.beginRenderPass({
@@ -301,13 +329,15 @@ try {
           depthStencilAttachment: { view: depthTex.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
         })
         pass.setViewport(0, 0, W, H, 0, 1)
-        pass.setPipeline(glass ? glassPipe : litPipe)
+        pass.setPipeline(pipe)
         pass.setBindGroup(1, worldGroup)
-        pass.setBindGroup(0, glass ? bg0Glass : bg0)
-        pass.setVertexBuffer(0, strip.vb)
-        pass.setVertexBuffer(1, strip.fb)
-        pass.setIndexBuffer(strip.ib, 'uint32')
-        pass.drawIndexed(strip.count, instances.length, 0, 0, 0)
+        for (const d of drawList) {
+          pass.setBindGroup(0, d.bg)
+          pass.setVertexBuffer(0, d.strip.vb)
+          pass.setVertexBuffer(1, d.strip.fb)
+          pass.setIndexBuffer(d.strip.ib, 'uint32')
+          pass.drawIndexed(d.strip.count, instances.length, 0, 0, 0)
+        }
         pass.end()
         enc.copyTextureToBuffer({ texture: colorTex }, { buffer: readBuf, bytesPerRow, rowsPerImage: H }, [W, H])
         device.queue.submit([enc.finish()])
@@ -318,7 +348,6 @@ try {
           const i = y * stride + x * 4
           return [f16ToF32(mapped[i]), f16ToF32(mapped[i + 1]), f16ToF32(mapped[i + 2]), f16ToF32(mapped[i + 3])]
         }
-        // Project world centres [-6, -2, +2, +6] at y=0, z=0 into viewport coordinates automatically.
         const project = ([wx, wy, wz]) => {
           const cx = vp[0] * wx + vp[4] * wy + vp[8] * wz + vp[12]
           const cy = vp[1] * wx + vp[5] * wy + vp[9] * wz + vp[13]
@@ -336,33 +365,49 @@ try {
         return out
       }
 
-      // ── 1. envProbeTex reflections vs flat hemisphere fallback (sun off so only env reflection + ambient contribute) ──
+      // ── 1. envProbeTex reflections vs flat hemisphere fallback ──
       localLights.clear()
       const inst50 = [{ world: identityWorld(0, -50, 0) }]
       const noProbe = await renderAndSample({ strip: pbrStrip, instances: inst50, useEnvProbe: false, sun: [0, 1, 0, 0] })
       const withProbe = await renderAndSample({ strip: pbrStrip, instances: inst50, useEnvProbe: true, sun: [0, 1, 0, 0] })
-      // Specular sun + grazing-angle check: separates matte plastic trim (no coat, rough) from glossy clearcoated paint,
-      // metallic paint, and chrome by real specular + Fresnel response.
       const specProbe = await renderAndSample({
         strip: pbrStrip,
         instances: inst50,
         useEnvProbe: true,
         sun: [0.0, 0.0, 1.0, 1.0],
         sunColour: [1.0, 1.0, 1.0, 1.0],
-        eye: [0, 0, 18],
-        lookAt: [0, 0, 0],
       })
-      const glassNoProbe = await renderAndSample({ strip: pbrStrip, instances: inst50, useEnvProbe: false, sun: [0, 1, 0, 0], glass: true })
-      const glassWithProbe = await renderAndSample({ strip: pbrStrip, instances: inst50, useEnvProbe: true, sun: [0, 1, 0, 0], glass: true })
+      const glassNoProbe = await renderAndSample({ strip: pbrStrip, bg: bg0Glass, instances: inst50, useEnvProbe: false, sun: [0, 1, 0, 0], mode: 'glass' })
+      const glassWithProbe = await renderAndSample({ strip: pbrStrip, bg: bg0Glass, instances: inst50, useEnvProbe: true, sun: [0, 1, 0, 0], mode: 'glass' })
 
-      // ── 2. Default fallback material map (materialTex omitted) vs explicit glossy paint ──
-      const fallbackMat = await renderAndSample({ strip: pbrStrip, instances: inst50, useEnvProbe: true, useMaterialMap: false, sun: [0, 1, 0, 0] })
+      // ── 2. Per-part materialTex binding in group 0 (two draws in one pass, identical UVs, distinct maps) + fallback ──
+      const perPart = await renderAndSample({
+        draws: [{ strip: partAQuad, bg: bg0 }, { strip: partBQuad, bg: bg0AltMat }],
+        instances: inst50,
+        useEnvProbe: true,
+        sun: [0, 1, 0, 0],
+        sampleCoords: [[-3, 0, 0], [3, 0, 0]],
+      })
+      const fallbackMat = await renderAndSample({ strip: pbrStrip, bg: bg0Fallback, instances: inst50, useEnvProbe: true, sun: [0, 1, 0, 0] })
 
-      // ── 3. Per-instance CarRec paint recolouring & finish override in one instanced draw ──
-      // Instance 0 at y = +2.4 (neutral no-op), Instance 1 at y = -2.4 (crimson red paint override).
+      // ── 3. Direct-sun metallic Fresnel (nh=1.0 inside GGX lobe) & unclamped clearcoat glint ──
+      const [goldDiel] = await renderAndSample({
+        strip: centerDiel, bg: bg0GoldLobe, instances: inst50, useEnvProbe: false,
+        sun: [0, 0, 1, 1.0], sunColour: [1, 1, 1, 1], ambient: [0, 0, 0, 1], sampleCoords: [[0, 0, 0]],
+      })
+      const [goldMetal] = await renderAndSample({
+        strip: centerMetal, bg: bg0GoldLobe, instances: inst50, useEnvProbe: false,
+        sun: [0, 0, 1, 1.0], sunColour: [1, 1, 1, 1], ambient: [0, 0, 0, 1], sampleCoords: [[0, 0, 0]],
+      })
+      const [clearcoatPeak] = await renderAndSample({
+        strip: centerCoat, bg: bg0GoldLobe, instances: inst50, useEnvProbe: false,
+        sun: [0, 0, 1, 1.0], sunColour: [1, 1, 1, 1], ambient: [0, 0, 0, 1], sampleCoords: [[0, 0, 0]],
+      })
+
+      // ── 4. Per-instance CarRec paint tint, refLuminance AO preservation, dark-base recolour, finish override, fs_aux ──
       const instRecolour = [
         { world: identityWorld(0, -50 + 2.4, 0), paint: null },
-        { world: identityWorld(0, -50 - 2.4, 0), paint: { color: [0.85, 0.04, 0.04], weight: 1.0 } },
+        { world: identityWorld(0, -50 - 2.4, 0), paint: { color: [0.85, 0.04, 0.04], weight: 1.0, refLuminance: 0.35 } },
       ]
       const recolourPts = [
         [-6, 2.4, 0], [-2, 2.4, 0], [2, 2.4, 0], [6, 2.4, 0],
@@ -375,7 +420,18 @@ try {
         sun: [0.0, 0.3, 0.95, 1.0],
         sampleCoords: recolourPts,
       })
-      // Finish override: matteWrap on glossy paint zone drops its specular reflection down to matte trim level.
+      // Baked AO/panel shading preservation: col 0 (0.49) vs col 1 (0.245) with refLuminance=0.49;
+      // dark black base (col 2, 0.030) with refLuminance=0.030 recolours cleanly to bright crimson without muddying.
+      const shadeLit = await renderAndSample({
+        strip: pbrStrip, bg: bg0Shade,
+        instances: [{ world: identityWorld(0, -50, 0), paint: { color: [0.85, 0.05, 0.05], weight: 1.0, refLuminance: 0.49 } }],
+        useEnvProbe: false, sun: [0.0, 0.5, 0.86, 1.0], sunColour: [1, 1, 1, 1], ambient: [0.05, 0.05, 0.05, 1],
+      })
+      const shadeDarkBase = await renderAndSample({
+        strip: pbrStrip, bg: bg0Shade,
+        instances: [{ world: identityWorld(0, -50, 0), paint: { color: [0.85, 0.05, 0.05], weight: 1.0, refLuminance: 0.030 } }],
+        useEnvProbe: false, sun: [0.0, 0.5, 0.86, 1.0], sunColour: [1, 1, 1, 1], ambient: [0.05, 0.05, 0.05, 1],
+      })
       const matteOverride = await renderAndSample({
         strip: pbrStrip,
         instances: [{ world: identityWorld(0, -50, 0), paint: { color: [0.35, 0.35, 0.35], weight: 1.0, finish: HUSK_PAINT_FINISHES.matteWrap } }],
@@ -383,11 +439,28 @@ try {
         sun: [0.0, 0.0, 1.0, 1.0],
         sunColour: [1.0, 1.0, 1.0, 1.0],
       })
+      const auxTinted = await renderAndSample({
+        strip: auxStrip, bg: bg0,
+        instances: [{ world: identityWorld(0, -50, 0), paint: { color: [0.90, 0.05, 0.05], weight: 1.0, refLuminance: 0.35 } }],
+        useEnvProbe: false, sun: [0, 1, 0, 0], mode: 'aux',
+      })
 
-      // ── 4. Retro-reflection on mask.a reflectors under nearby headlight (aligned vs off-axis) ──
+      // ── 5. Local-light metallic diffuse conservation (off-specular streetlamp: metal=1 gets ~0 diffuse vs dielectric) ──
       const viewNight = { eye: [0, 0, 18], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.45 }
       localLights.beginFrame(viewNight, 0, 0, 0, 'high', 1.0, 0.0)
-      // Place a bright headlight at (-2, 0, 16) aimed at the reflector quad at (-2, 0, 0).
+      localLights.addPoint(16, 0, 6, 4.0, 3.8, 3.5, 45, 14, 1.0, LIGHT_LAMP)
+      localLights.finishFrame()
+      const [localDiel] = await renderAndSample({
+        strip: centerDiel, bg: bg0GoldLobe, instances: inst50, useEnvProbe: false,
+        sun: [0, 1, 0, 0], ambient: [0, 0, 0, 1], sampleCoords: [[0, 0, 0]],
+      })
+      const [localMetal] = await renderAndSample({
+        strip: centerMetal, bg: bg0GoldLobe, instances: inst50, useEnvProbe: false,
+        sun: [0, 1, 0, 0], ambient: [0, 0, 0, 1], sampleCoords: [[0, 0, 0]],
+      })
+
+      // ── 6. Retro-reflection on mask.a reflectors under nearby headlight (aligned vs off-axis) ──
+      localLights.beginFrame(viewNight, 0, 0, 0, 'high', 1.0, 0.0)
       localLights.addSpot(
         -2, 0, 16,
         0, 0, -1,
@@ -397,7 +470,6 @@ try {
         0.5, 0, 1.0, 100, LIGHT_CAR,
       )
       localLights.finishFrame()
-      // Aligned view: camera right behind the headlight at (-2, 0, 18) looking straight at (-2, 0, 0) -> dot(L, v) ~ 1.0.
       const retroAligned = await renderAndSample({
         strip: maskStrip,
         instances: inst50,
@@ -407,7 +479,6 @@ try {
         lookAt: [-2, 0, 0],
         sampleCoords: [[-6, 0, 0], [-2, 0, 0], [2, 0, 0], [6, 0, 0]],
       })
-      // Off-axis view: camera shifted to (14, 0, 14) looking at (-2, 0, 0) -> ~45 deg off the headlight axis.
       const retroOffAxis = await renderAndSample({
         strip: maskStrip,
         instances: inst50,
@@ -419,7 +490,7 @@ try {
       })
       localLights.clear()
 
-      // ── 5. Sky SH irradiance + Chassis-height AO ──
+      // ── 7. Sky SH irradiance + Chassis-height AO ──
       const withSkySh = await renderAndSample({ strip: pbrStrip, instances: inst50, useEnvProbe: false, useSkySh: true, sun: [0, 1, 0, 0] })
       const lowChassis = await renderAndSample({ strip: lowStrip, instances: [{ world: identityWorld(0, -2, 0) }], useEnvProbe: true, sun: [0, 1, 0, 0] })
 
@@ -427,13 +498,20 @@ try {
       knobsGpu.buffer.destroy()
       localLights.buffer.destroy()
       globalsBuf.destroy(); sunMapTex.destroy(); tubeBuf.destroy(); uniformBuf.destroy(); carsBuf.destroy(); skyShBuf.destroy()
-      albedoTex.destroy(); flatNormalTex.destroy(); glassTintTex.destroy(); matTex.destroy(); maskTex.destroy()
-      for (const s of [pbrStrip, lowStrip, maskStrip]) { s.vb.destroy(); s.fb.destroy(); s.ib.destroy() }
+      albedoTex.destroy(); goldAlbedoTex.destroy(); shadeAlbedoTex.destroy(); flatNormalTex.destroy()
+      glassTintTex.destroy(); matTex.destroy(); altMatTex.destroy(); lobeMatTex.destroy(); maskTex.destroy()
+      for (const s of [pbrStrip, lowStrip, maskStrip, auxStrip, centerDiel, centerMetal, centerCoat, partAQuad, partBQuad]) {
+        s.vb.destroy(); s.fb.destroy(); s.ib.destroy()
+      }
       colorTex.destroy(); depthTex.destroy(); readBuf.destroy()
 
       return {
-        noProbe, withProbe, specProbe, glassNoProbe, glassWithProbe, fallbackMat,
-        recolour, matteOverride, retroAligned, retroOffAxis, withSkySh, lowChassis,
+        noProbe, withProbe, specProbe, glassNoProbe, glassWithProbe,
+        perPart, fallbackMat,
+        goldDiel, goldMetal, clearcoatPeak,
+        recolour, shadeLit, shadeDarkBase, matteOverride, auxTinted,
+        localDiel, localMetal,
+        retroAligned, retroOffAxis, withSkySh, lowChassis,
       }
     } finally {
       device.destroy()
@@ -442,6 +520,7 @@ try {
 
   const cyanExcess = (rgb) => (rgb[1] + rgb[2]) * 0.5 - rgb[0]
   const lum = (rgb) => 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+  const diff3 = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]))
 
   // 1. Real envProbeTex reflections vs flat 2-colour gradient
   const [matteNo, glossyNo, metalNo, chromeNo] = results.noProbe
@@ -459,7 +538,12 @@ try {
     `envProbeTex glass pane reflects cubemap face (withProbe=${results.glassWithProbe[1].slice(0, 3).map((v) => v.toFixed(3))} vs flat=${results.glassNoProbe[1].slice(0, 3).map((v) => v.toFixed(3))})`,
   )
 
-  // 2. PBR material separation: matte trim vs glossy paint vs metallic paint vs chrome
+  // 2. Per-part materialTex binding in group 0 & PBR separation
+  const [partAMatte, partBChrome] = results.perPart
+  check(
+    cyanExcess(partBChrome) > 0.35 && cyanExcess(partBChrome) > cyanExcess(partAMatte) * 2.4,
+    `per-part group-0 materialTex gives independent PBR responses at identical UVs in one pass (partA matte cyan=${cyanExcess(partAMatte).toFixed(3)} vs partB chrome cyan=${cyanExcess(partBChrome).toFixed(3)})`,
+  )
   const [matteSpec, glossySpec] = results.specProbe
   check(
     cyanExcess(chromeEnv) > cyanExcess(matteEnv) * 2.4 &&
@@ -468,16 +552,27 @@ try {
     lum(glossySpec) > lum(matteSpec) * 1.5,
     `PBR material separation: envCyan matte(${cyanExcess(matteEnv).toFixed(3)}) < glossy(${cyanExcess(glossyEnv).toFixed(3)}) < metallic(${cyanExcess(metalEnv).toFixed(3)}) < chrome(${cyanExcess(chromeEnv).toFixed(3)}); directSpecLum matte(${lum(matteSpec).toFixed(3)}) < glossy(${lum(glossySpec).toFixed(3)})`,
   )
-  // Default fallback material map (when materialTex is omitted) stays glossy clearcoated paint across all 4 zones.
   const fb0 = results.fallbackMat[0], fb1 = results.fallbackMat[1]
   check(
     Math.abs(lum(fb0) - lum(fb1)) < 0.02 && cyanExcess(fb0) > cyanExcess(matteEnv),
     `default material fallback keeps existing packs glossy clearcoated (zone0=${fb0.slice(0, 3).map((v) => v.toFixed(3))}, zone1=${fb1.slice(0, 3).map((v) => v.toFixed(3))})`,
   )
 
-  // 3. Per-instance CarRec paint recolouring & finish override
+  // 3. Direct-sun metallic Fresnel inside the GGX lobe & unclamped clearcoat glint
+  const { goldDiel, goldMetal, clearcoatPeak } = results
+  check(
+    goldMetal[0] > goldMetal[2] * 4.0 &&
+    goldMetal[0] > goldDiel[0] * 5.0 &&
+    goldDiel[0] / Math.max(goldDiel[2], 1e-4) < 1.6,
+    `direct-sun metallic Fresnel tints & boosts F0=mix(0.04,baseCol,metal) inside GGX lobe (goldMetal=${goldMetal.slice(0, 3).map((v) => v.toFixed(2))} vs goldDiel=${goldDiel.slice(0, 3).map((v) => v.toFixed(2))})`,
+  )
+  check(
+    Number.isFinite(lum(clearcoatPeak)) && lum(clearcoatPeak) > 50.0,
+    `clearcoat sun glint is unclamped at coatR=0.03 (peakLum=${lum(clearcoatPeak).toFixed(1)})`,
+  )
+
+  // 4. Per-instance CarRec paint recolouring, baked-shading preservation, dark-base recolour, finish override, fs_aux
   const [nMatte, nGloss, nMetal, nChrome, rMatte, rGloss, rMetal, rChrome] = results.recolour
-  const diff3 = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]))
   check(
     rGloss[0] > rGloss[1] * 2.5 && rGloss[0] > nGloss[0] + 0.15 && rMetal[0] > rMetal[1] * 1.5,
     `CarRec paint tint recolours painted zones to crimson (glossy=${rGloss.slice(0, 3).map((v) => v.toFixed(3))} vs neutral=${nGloss.slice(0, 3).map((v) => v.toFixed(3))})`,
@@ -486,12 +581,33 @@ try {
     diff3(nMatte, rMatte) < 0.01 && diff3(nChrome, rChrome) < 0.01,
     `CarRec paint tint preserves trim & chrome untouched (matteDiff=${diff3(nMatte, rMatte).toFixed(4)}, chromeDiff=${diff3(nChrome, rChrome).toFixed(4)})`,
   )
+  const [litPanel, aoPanel] = results.shadeLit
+  const darkRecoloured = results.shadeDarkBase[2]
+  check(
+    litPanel[0] > aoPanel[0] * 1.55 && Math.abs(darkRecoloured[0] - litPanel[0]) / Math.max(litPanel[0], 1e-4) < 0.15,
+    `refLuminance preserves baked AO contrast (litR=${litPanel[0].toFixed(3)} vs aoR=${aoPanel[0].toFixed(3)}, ratio=${(litPanel[0] / Math.max(aoPanel[0], 1e-4)).toFixed(2)}) and recolours dark base cleanly (darkBaseR=${darkRecoloured[0].toFixed(3)})`,
+  )
   check(
     lum(results.matteOverride[1]) < lum(glossySpec) * 0.65 && diff3(results.matteOverride[3], results.specProbe[3]) < 0.01,
     `CarRec matteWrap finish override removes paint clearcoat specular while leaving chrome untouched (matteWrap=${lum(results.matteOverride[1]).toFixed(3)} vs glossy=${lum(glossySpec).toFixed(3)})`,
   )
+  const [auxBody, auxCabin, auxWheel, auxGlass] = results.auxTinted
+  check(
+    auxBody[0] > auxBody[1] * 2.0 &&
+    Math.abs(auxCabin[0] - auxCabin[1]) < 0.01 &&
+    Math.abs(auxWheel[0] - auxWheel[1]) < 0.01 &&
+    auxGlass[0] <= 0.26 && auxGlass[1] <= 0.26,
+    `fs_aux agrees with litShade across body paint (${auxBody.slice(0, 3).map((v) => v.toFixed(2))}), cabin (${auxCabin.slice(0, 3).map((v) => v.toFixed(2))}), wheel (${auxWheel.slice(0, 3).map((v) => v.toFixed(2))}), and masked glass (${auxGlass.slice(0, 3).map((v) => v.toFixed(2))})`,
+  )
 
-  // 4. Retro-reflection on mask.a reflectors
+  // 5. Local-light metallic diffuse conservation
+  const { localDiel, localMetal } = results
+  check(
+    lum(localDiel) > 0.04 && lum(localMetal) < lum(localDiel) * 0.25,
+    `local lights suppress Lambertian diffuse on metals (localDiel=${lum(localDiel).toFixed(4)} vs localMetal=${lum(localMetal).toFixed(4)})`,
+  )
+
+  // 6. Retro-reflection on mask.a reflectors
   const [, reflAligned, plainAligned] = results.retroAligned
   const [reflOffAxis] = results.retroOffAxis
   check(
@@ -503,7 +619,7 @@ try {
     `mask.a retro-reflection drops sharply off-axis (aligned=${lum(reflAligned).toFixed(3)} vs offAxis=${lum(reflOffAxis).toFixed(3)})`,
   )
 
-  // 5. Sky SH irradiance & chassis-height AO
+  // 7. Sky SH irradiance & chassis-height AO
   const [matteSky] = results.withSkySh
   check(
     matteSky[0] > matteNo[0] + 0.15 && matteSky[0] > matteSky[2] * 2.0,

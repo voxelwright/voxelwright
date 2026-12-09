@@ -2,27 +2,34 @@
 // retro-reflection, and per-instance paint recolouring for uncut & multi-part HSK1 mesh cars (#961).
 //
 // Single owner of:
-//   - Optional RGBA8 linear material map layout: R = paintMask, G = roughness, B = metallic, A = clearcoatWeight.
+//   - Optional per-part RGBA8 linear material map layout (`@group(0) @binding(8)`):
+//     R = paintMask, G = roughness, B = metallic, A = clearcoatWeight.
 //   - Default 1x1 fallback material texel (`HUSK_MATERIAL_FALLBACK_RGBA`) so packs without a material map stay glossy
 //     clearcoated paint unchanged.
 //   - `HuskEnv` uniform block (envProbe cubemap weight/maxMip/exposure/softboxGain + sky SH exposure/blend).
-//   - Per-instance `CarRec` paint colour & finish encoding (`writeCarPaintRec`).
+//   - Per-instance `CarRec` paint colour, reference luminance, & finish encoding (`writeCarPaintRec`).
 //   - Shared WGSL PBR helpers (`HUSK_PBR_WGSL`) matching `hero-mesh.ts` automotive optics.
 
-/** Linear RGBA8 fallback texel when a pack has no material map: paintMask=1, rough=0.35 (89/255), metal=0, coat=1. */
+/** Linear RGBA8 fallback texel when a part has no material map: paintMask=1, rough=0.35 (89/255), metal=0, coat=1. */
 export const HUSK_MATERIAL_FALLBACK_RGBA = new Uint8Array([255, 89, 0, 255])
 
 /** Float32 words in `HuskEnv` uniform (`probe: vec4f`, `sky: vec4f`). */
 export const HUSK_ENV_WORDS = 8
 
-/** Byte offset (in Float32 words) of `paint: vec4f` inside `CarRec` (after `world`, `prevWorld`, `lamps`). */
+/** Float32 offset of reference paint luminance (`lamps.z`) inside `CarRec`. */
+export const CAR_REC_REF_LUM_OFFSET = 34
+
+/** Float32 offset of `paint: vec4f` inside `CarRec` (after `world`, `prevWorld`, `lamps`). */
 export const CAR_REC_PAINT_OFFSET = 36
 
-/** Byte offset (in Float32 words) of `finish: vec4f` inside `CarRec` (after `paint`). */
+/** Float32 offset of `finish: vec4f` inside `CarRec` (after `paint`). */
 export const CAR_REC_FINISH_OFFSET = 40
 
-/** Minimum GGX roughness (Frostbite / Rendering Rule 12) to prevent distant single-sample specular aliasing. */
-export const HUSK_MIN_ROUGHNESS = 0.045
+/** Minimum GGX roughness (matches `hero-mesh.ts:2906` and pre-upgrade `oracle-glb.ts` clearcoat sharpness). */
+export const HUSK_MIN_ROUGHNESS = 0.03
+
+/** Default linear reference paint luminance when a pack has not measured its mean albedo luminance. */
+export const HUSK_DEFAULT_REF_LUM = 0.35
 
 /** City environment cubemap input supplied to `HuskWorld` (mirrors `hero-mesh.ts` `HeroView.envProbe`). */
 export interface HuskEnvProbe {
@@ -42,7 +49,7 @@ export interface HuskSkySh {
 }
 
 /**
- * Per-instance paint tint & optional finish override written into `CarRec` (`paint` and `finish` vec4s).
+ * Per-instance paint tint & optional finish override written into `CarRec` (`lamps.z`, `paint`, and `finish`).
  * Applied only where `paintMask > 0.5` so trim, chrome, glass, lamps, reflectors, and decals stay untouched.
  * When omitted or `weight === 0`, the override is a strict no-op (preserving baked liveries such as Patrol).
  */
@@ -51,6 +58,8 @@ export interface HuskPaintOverride {
   readonly color: readonly [number, number, number]
   /** Blend weight in `[0, 1]` (default `1`; `0` disables recolouring). */
   readonly weight?: number
+  /** Mean linear luminance of the pack's baked paint (preserves baked AO/shading across light and dark base paints). */
+  readonly refLuminance?: number
   /** Optional finish override for painted regions (`roughness`, `metallic`, `clearcoat`, `flake`). */
   readonly finish?: {
     readonly roughness: number
@@ -70,15 +79,58 @@ export const HUSK_PAINT_FINISHES = {
   matteWrap: { roughness: 0.82, metallic: 0.0, clearcoat: 0.0, flake: 0.0 },
 } as const satisfies Record<string, NonNullable<HuskPaintOverride['finish']>>
 
-/** Writes per-instance `paint` (words +36..+39) and `finish` (words +40..+43) into a `CarRec` Float32Array. */
-export function writeCarPaintRec(out: Float32Array, offset: number, paint?: HuskPaintOverride | null): void {
+const srgbByteToLinear = (b: number): number => {
+  const c = b / 255
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+}
+
+/**
+ * Estimates a pack's mean linear albedo luminance from a small decoded mip bitmap (e.g. 16x16 or 8x8),
+ * ignoring fully transparent / near-black gutter texels. Runs once off the hot frame loop at texture decode time.
+ */
+export function estimateBitmapRefLuminance(bitmap: ImageBitmap): number {
+  const w = Math.min(32, Math.max(1, bitmap.width))
+  const h = Math.min(32, Math.max(1, bitmap.height))
+  let ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null
+  if (typeof OffscreenCanvas !== 'undefined') {
+    ctx = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true })
+  } else if (typeof document !== 'undefined') {
+    const c = document.createElement('canvas')
+    c.width = w; c.height = h
+    ctx = c.getContext('2d', { willReadFrequently: true })
+  }
+  if (!ctx) return HUSK_DEFAULT_REF_LUM
+  ctx.drawImage(bitmap, 0, 0, w, h)
+  const data = ctx.getImageData(0, 0, w, h).data
+  let sum = 0
+  let count = 0
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 128) continue
+    const l = 0.2126 * srgbByteToLinear(data[i]) + 0.7152 * srgbByteToLinear(data[i + 1]) + 0.0722 * srgbByteToLinear(data[i + 2])
+    if (l < 0.004) continue
+    sum += l
+    count++
+  }
+  return count > 0 ? Math.max(0.015, Math.min(1.0, sum / count)) : HUSK_DEFAULT_REF_LUM
+}
+
+/** Writes per-instance `refLum` (`lamps.z`), `paint` (+36..+39), and `finish` (+40..+43) into a `CarRec` Float32Array. */
+export function writeCarPaintRec(
+  out: Float32Array,
+  offset: number,
+  paint?: HuskPaintOverride | null,
+  defaultRefLum = 0,
+): void {
   const p = offset + CAR_REC_PAINT_OFFSET
   const f = offset + CAR_REC_FINISH_OFFSET
   if (!paint) {
+    out[offset + CAR_REC_REF_LUM_OFFSET] = 0
     out[p] = 0; out[p + 1] = 0; out[p + 2] = 0; out[p + 3] = 0
     out[f] = 0; out[f + 1] = 0; out[f + 2] = 0; out[f + 3] = 0
     return
   }
+  const refLum = paint.refLuminance ?? defaultRefLum
+  out[offset + CAR_REC_REF_LUM_OFFSET] = refLum > 0 ? Math.max(0.015, Math.min(1.0, refLum)) : 0
   const w = Math.max(0, Math.min(1, paint.weight ?? 1))
   out[p] = Math.max(0, paint.color[0])
   out[p + 1] = Math.max(0, paint.color[1])
@@ -136,12 +188,14 @@ fn huskChassisVisibility(localY: f32, hasProbe: bool) -> f32 {
 }
 
 // Per-instance paint recolouring: applied strictly where paintMask > 0.5 (preserving trim, chrome, glass, lamps, decals).
-// Keeps baked dark shutlines/creases intact via clamped luminance detail while hitting target linear RGB accurately.
-fn huskApplyPaintTint(albedo: vec3f, paintMask: f32, tint: vec4f) -> vec3f {
+// Preserves baked AO, panel gradients, and creases via srcLum / refLum (normalised against the pack's mean paint
+// luminance so both light white bases and dark black bases recolour cleanly without flattening or muddying).
+fn huskApplyPaintTint(albedo: vec3f, paintMask: f32, tint: vec4f, refLumIn: f32) -> vec3f {
   if (tint.a <= 0.001 || paintMask <= 0.5) { return albedo; }
   let w = clamp(tint.a, 0.0, 1.0) * smoothstep(0.5, 0.65, paintMask);
   let srcLum = dot(albedo, vec3f(0.2126, 0.7152, 0.0722));
-  let detail = clamp(srcLum / max(srcLum, 0.08), 0.35, 1.0);
+  let refLum = max(select(refLumIn, ${HUSK_DEFAULT_REF_LUM}, refLumIn <= 0.001), 0.015);
+  let detail = clamp(srcLum / refLum, 0.25, 1.35);
   return mix(albedo, tint.rgb * detail, w);
 }
 
@@ -186,8 +240,8 @@ export interface HuskMaterialDefaults {
 }
 
 /**
- * Allocates fallback GPU textures and buffers for `HuskWorld` group 1 bindings (material map, envProbe cubemap,
- * sky SH irradiance buffer, and `HuskEnv` uniform). Zero per-frame allocations on `writeEnv`.
+ * Allocates fallback GPU textures and buffers for mesh-car PBR & world bindings (default per-part material map,
+ * dummy envProbe cubemap, dummy sky SH irradiance buffer, and `HuskEnv` uniform). Zero per-frame allocs on `writeEnv`.
  */
 export function createHuskMaterialDefaults(device: GPUDevice): HuskMaterialDefaults {
   const defaultMatTex = device.createTexture({

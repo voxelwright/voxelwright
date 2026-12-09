@@ -470,6 +470,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   // Persistent probe & froxel-carry state across frames.
   let heroLodCount0 = 0, heroLodCount1 = 0
   let lastProbeHero: object | undefined
+  let lastHuskProbePiece: Piece | undefined
   let lastProbePosX = NaN
   let lastProbePosY = NaN
   let lastProbePosZ = NaN
@@ -945,10 +946,10 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       let deferredFroxelSkyWeight: number | null = null
 
       heroPiecesScratch.length = 0
-      if (heroRenderer && falling && !off.has('pieces') && !off.has('hero') && !indoors) {
-        const list = falling.list()
-        for (let i = 0; i < list.length; i++) {
-          const p = list[i]
+      const fallingList = falling ? falling.list() : null
+      if (heroRenderer && fallingList && !off.has('pieces') && !off.has('hero') && !indoors) {
+        for (let i = 0; i < fallingList.length; i++) {
+          const p = fallingList[i]
           if (p.hero && p.cell > 0) heroPiecesScratch.push(p)
         }
       }
@@ -979,27 +980,37 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       }
       let probePos: readonly [number, number, number] | undefined = probeHero?.pos
       // When no old voxel hero car is the probe anchor (e.g. street mesh cars only, or hero/streetCars off),
-      // anchor the city envProbe to the player's ridden car, nearest mesh-drawn car piece, or camera eye (#961).
+      // anchor the city envProbe to the player's ridden car or the nearest mesh-drawn car piece with 20% distance
+      // hysteresis (0.64 on d^2) so equidistant cars never flicker the rolling cubemap origin. When no mesh car
+      // is active, leave probePos undefined so envProbe incurs zero idle tracing cost (#961).
       const huskActive = huskStreet() as HuskStreet | null
       if (probePos === undefined && huskActive && !indoors && !podiumActive && !off.has('husk')) {
         const ridden = ph?.alive.riding !== null && ph?.alive.riding !== undefined ? ph.alive.where(ph.alive.riding)?.at : undefined
         if (ridden) {
           probePos = ridden
-        } else if (falling) {
+          lastHuskProbePiece = undefined
+        } else if (fallingList) {
           let bestPiece: Piece | undefined
           let bestD2 = Infinity
-          const list = falling.list()
-          for (let i = 0; i < list.length; i++) {
-            const p = list[i]
+          let keepD2 = Infinity
+          for (let i = 0; i < fallingList.length; i++) {
+            const p = fallingList[i]
             if (!p.meshDrawn) continue
             const dx = p.pos[0] - v.eye[0], dy = p.pos[1] - v.eye[1], dz = p.pos[2] - v.eye[2]
             const d2 = dx * dx + dy * dy + dz * dz
+            if (p === lastHuskProbePiece) keepD2 = d2
             if (d2 < bestD2) { bestD2 = d2; bestPiece = p }
           }
-          probePos = bestPiece?.pos ?? v.eye
+          if (Number.isFinite(keepD2) && bestPiece !== lastHuskProbePiece && !(bestD2 < keepD2 * 0.64)) {
+            bestPiece = lastHuskProbePiece
+          }
+          lastHuskProbePiece = bestPiece
+          probePos = bestPiece?.pos
         } else {
-          probePos = v.eye
+          lastHuskProbePiece = undefined
         }
+      } else {
+        lastHuskProbePiece = undefined
       }
       let probeHeroJumped = false
       if (probePos !== undefined) {

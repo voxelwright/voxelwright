@@ -11,6 +11,7 @@
 // wheels.ts poses the vehicle's own wheels.
 import type { Piece } from './pieces.ts'
 import type { VehicleLampAt } from './lights.ts'
+import type { HuskPaintOverride } from './husk-materials.ts'
 
 type V3 = readonly [number, number, number]
 type Q = readonly [number, number, number, number]
@@ -33,6 +34,8 @@ export interface HuskCarPose {
   readonly hide: readonly Piece[]
   /** Its voxel look's lamp state (pieces.ts `Piece.lamps`: brake, reverse, head, front axis), which the mesh's lamps show. */
   readonly lamps?: readonly [number, number, number, number]
+  /** Optional per-instance paint colour & finish override (`CarRec.paint` / `CarRec.finish`; omitted/null keeps baked livery). */
+  readonly paint?: HuskPaintOverride | null
 }
 
 /**
