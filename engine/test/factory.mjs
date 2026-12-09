@@ -319,9 +319,27 @@ try {
   ok('after a restart a paid step waits on its saved request, and one cut off while sending fails without being resent')
 
   // The podium: the pack goes where the workbench's ?husk= reads it, before Add.
-  const pod = factory.runner.podium(id)
+  // Before it sends anyone there it asks the engine server whether the podium can show the car.
+  const engine = { routes: true }
+  const fakeEngine = createServer((q, r) => {
+    const rel = decodeURIComponent(q.url.split('?')[0]).replace(/^\/workbench\/asset\//, '')
+    const file = join(data, 'wb', rel)
+    if (!engine.routes || !q.url.startsWith('/workbench/asset/')) { r.writeHead(404); return r.end('not here') }
+    if (!existsSync(file)) { r.writeHead(404); return r.end('asset not found') }
+    r.writeHead(200); r.end(readFileSync(file))
+  })
+  await new Promise((r) => fakeEngine.listen(0, '127.0.0.1', r))
+  factory.config.engine = `http://127.0.0.1:${fakeEngine.address().port}`
+  await assert.rejects(factory.runner.podium(id), /has no rove\.json/, 'no staged Rove to stand the pack in')
+  writeFileSync(join(data, 'wb', 'rove.json'), '{}')
+  engine.routes = false
+  await assert.rejects(factory.runner.podium(id), /runs without its workbench/, 'an engine server without --studio')
+  engine.routes = true
+  const pod = await factory.runner.podium(id)
   assert.ok(existsSync(join(data, 'wb', 'husk', `${pod.name}.bin`)) && pod.url.includes(`stage=workbench`) && pod.url.endsWith(`husk=${pod.name}`))
-  ok(`the podium copy is ${pod.name}.bin, opened with ?stage=workbench&husk=`)
+  await new Promise((r) => fakeEngine.close(r))
+  await assert.rejects(factory.runner.podium(id), /No engine server answers/, 'no engine server')
+  ok(`the podium copy is ${pod.name}.bin, opened with ?stage=workbench&husk=; no server, no workbench routes or no staged Rove each say so instead`)
 
   // Add: the car goes to the garage and to the workbench's husk folder.
   job = factory.runner.add(id, { by: 'test', carId: 'Acme Test' })

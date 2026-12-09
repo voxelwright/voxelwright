@@ -194,7 +194,7 @@ function renderDetail() {
     <header class="job-head">
       <div>
         <h2>${esc(j.title)} <span class="pill ${j.status}">${STATUS[j.status] ?? j.status}</span></h2>
-        <p class="meta">${esc(j.workflow.name)} · v${j.workflow.version} · asked by ${esc(j.by)} · ${ago(j.created)}${s.cost ? ` · spent ${money(s.cost)}` : ''}${j.inputs.brand ? ` · ${esc(j.inputs.brand.name)}` : ''} · ${j.inputs.lengthMm} mm</p>
+        <p class="meta">${esc(j.workflow.name)} · v${j.workflow.version} · asked by ${esc(j.by)} · ${ago(j.created)}${s.cost ? ` · spent ${money(s.cost)}` : ''}${j.inputs.brand ? ` · ${esc(j.inputs.brand.name)}` : ''} · ${j.inputs.lengthMm}&nbsp;mm</p>
       </div>
       <div class="actions">${actions.join('')}</div>
     </header>

@@ -98,12 +98,12 @@ function tail(path, lines = 200) {
 
 const inside = (root, p) => { const r = relative(root, p); return r && !r.startsWith('..') && !r.startsWith(sep) && !r.includes(`..${sep}`) }
 
-export function createFactory({ data = DEFAULT_DATA, flags = {}, fetchImpl = fetch, keyFn = falKey, slots, mesh, bases = BASE_DIR, ownsLock } = {}) {
+export function createFactory({ data = DEFAULT_DATA, flags = {}, fetchImpl = fetch, keyFn = falKey, slots, mesh, bases = BASE_DIR, ownsLock, engineFetch } = {}) {
   const store = openStore(data)
   const config = loadConfig(store, flags)
   const clients = new Set()
   const emit = (ev) => { const line = `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`; for (const c of clients) c.write(line) }
-  const runner = createRunner({ store, config, emit, fetchImpl, keyFn, slots, mesh, bases, ownsLock })
+  const runner = createRunner({ store, config, emit, fetchImpl, keyFn, slots, mesh, bases, ownsLock, engineFetch })
   let gitSha = null
   try { gitSha = execFileSync('git', ['-C', REPO, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv() }).trim() } catch {}
 
@@ -304,7 +304,7 @@ export function createHttp(factory, { token, hosts }) {
         if (c === 'retry') return send(res, 200, runner.summary(runner.retry(b, { from: body.from ?? null, latest: Boolean(body.latest), by: who })))
         if (c === 'cancel') return send(res, 200, runner.summary(runner.cancel(b, { by: who })))
         if (c === 'add') return send(res, 200, runner.summary(runner.add(b, { by: who, carId: body.carId ?? null })))
-        if (c === 'podium') return send(res, 200, runner.podium(b))
+        if (c === 'podium') return send(res, 200, await runner.podium(b))
         if (c === 'nodes' && d && e === 'import') return send(res, 200, runner.summary(runner.importStep(b, d, body.upload, { by: who })))
       }
       throw httpError(404, 'no such API')

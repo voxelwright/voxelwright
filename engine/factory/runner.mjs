@@ -64,7 +64,7 @@ export function gateRows(outDir) {
   return rows
 }
 
-export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = fetch, keyFn = falKey, slots = { remote: 4, heavy: 1, light: 2 }, mesh = null, bases = BASE_DIR, ownsLock = () => true }) {
+export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = fetch, keyFn = falKey, slots = { remote: 4, heavy: 1, light: 2 }, mesh = null, bases = BASE_DIR, ownsLock = () => true, engineFetch = fetch }) {
   const busy = { remote: 0, heavy: 0, light: 0 }
   const running = new Map() // `${job}/${node}` -> { abort, child }
   const tools = { repo: REPO, python: config.python, blender: config.blender }
@@ -567,7 +567,31 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
    * The job's game pack where the engine's workbench reads `?husk=` (before Add, so a car can be looked at on the
    * podium first). The engine server must use the same workbench folder (`serve.mjs --workbench-dir`).
    */
-  function podium(id) {
+  /**
+   * Why the podium would show no car, asked of the engine server itself (each of these was met by hand on the first
+   * try): no server, a server without its workbench routes, one reading another folder, or no staged Rove to stand
+   * the pack in. Null when it can show the car.
+   */
+  async function podiumProblem(engine, name) {
+    const get = async (path) => {
+      try {
+        const r = await engineFetch(`${engine}${path}`, { signal: AbortSignal.timeout(5000) })
+        const body = r.ok ? '' : (await r.text()).trim().slice(0, 120)
+        if (r.ok) await r.body?.cancel()
+        return { status: r.status, body }
+      } catch { return null }
+    }
+    const pack = await get(`/workbench/asset/husk/${name}.bin`)
+    if (!pack) return `No engine server answers at ${engine}. Start one with \`npm run dev\`, or point the factory at yours with --engine.`
+    if (pack.status === 404 && pack.body !== 'asset not found') return `The engine server at ${engine} runs without its workbench. Start it with \`npm run dev\` (serve.mjs --studio) or serve.mjs --workbench.`
+    if (pack.status === 404) return `The engine server at ${engine} reads another workbench folder than the factory's (${config.workbenchDir}). Start it with --workbench-dir ${config.workbenchDir}, or the factory with the engine's folder.`
+    if (pack.status !== 200) return `The engine server at ${engine} answered ${pack.status} for the pack: ${pack.body}`
+    const rove = await get('/workbench/asset/rove.json')
+    if (rove?.status !== 200) return `The workbench folder ${config.workbenchDir} has no rove.json, the baked car whose place the pack takes on the podium, so the podium would show no car. Bake the Rove in the workbench once.`
+    return null
+  }
+
+  async function podium(id) {
     const job = held(id)
     const pack = job.snapshot.nodes.find((n) => n.out?.pack)
     if (!pack || job.nodes[pack.id].status !== 'done') throw Object.assign(new Error(`job ${id} has no game pack yet`), { status: 409 })
@@ -575,8 +599,10 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const name = `review-${slug(job.title, 24) || 'car'}-${job.id.slice(-4)}`
     mkdirSync(join(config.workbenchDir, 'husk'), { recursive: true })
     copyFileSync(join(nodeDir(job, pack.id), pack.out.pack), join(config.workbenchDir, 'husk', `${name}.bin`))
-    const url = `${String(config.engine ?? 'http://127.0.0.1:5740').replace(/\/$/, '')}/city?seat=1&studio=1&stage=workbench&people=0&fire=0&hour=12.5&husk=${name}`
-    return { name, url, workbenchDir: config.workbenchDir }
+    const engine = String(config.engine ?? 'http://127.0.0.1:5740').replace(/\/$/, '')
+    const problem = await podiumProblem(engine, name)
+    if (problem) throw Object.assign(new Error(problem), { status: 409 })
+    return { name, url: `${engine}/city?seat=1&studio=1&stage=workbench&people=0&fire=0&hour=12.5&husk=${name}`, workbenchDir: config.workbenchDir }
   }
 
   /** Loads every job, puts interrupted steps right, and starts the queue. */
