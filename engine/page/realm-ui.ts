@@ -64,6 +64,7 @@ export interface RealmPage extends RealmLookOptions {
   tool(): number
   pickTool(i: number): void
   reset(): Promise<unknown> | unknown
+  recovery?: { available(): boolean; unstuck(): boolean }
   /** Called every frame with the gap since the last, ms. */
   watch(each: (gap: number) => void): void
   /** How the picture is drawn (main.ts `graphics`): the presets, and the one chosen. Without it the panel has no such row. */
@@ -1768,6 +1769,7 @@ export function realmControls(page: RealmPage) {
           <div class="part acts" role="group" aria-label="Actions">
             <div class="foot">
               <button class="vx-button sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button>
+              ${page.recovery ? '<button class="vx-button esc-unstuck" type="button" hidden>Unstuck</button>' : ''}
               <button class="vx-button vx-hold reset" type="button" data-vx-kind="danger" title="Hold to put the world back as it was (Backspace)"><span class="vx-hold-fill" aria-hidden="true"></span><span class="reset-lbl">Hold to reset world</span></button>
               <button class="vx-button esc-resume" type="button" data-vx-kind="main" title="Resume play (Esc)">Resume</button>
             </div>
@@ -2618,6 +2620,7 @@ export function realmControls(page: RealmPage) {
   // ── Open / Close with critically damped single entrance, focus trap & focus restore ──
   let previousFocus: HTMLElement | null = null
   let leaveSettings: (() => void) | null = null
+  const unstuck = root.querySelector<HTMLButtonElement>('.esc-unstuck')
   const folded = (on: boolean) => {
     const wasOpen = !panel.hidden
     if (on) {
@@ -2636,6 +2639,7 @@ export function realmControls(page: RealmPage) {
     fold.setAttribute('aria-expanded', String(!on))
     root.classList.toggle('open', !on)
     const isOpen = !panel.hidden
+    if (unstuck) unstuck.hidden = !isOpen || !page.recovery?.available()
     if (isOpen && !html.classList.contains('first')) {
       leaveSettings ??= page.controls.push({ name: 'settings', solid: true, text: true, still: true })
     } else if (!isOpen) {
@@ -2676,6 +2680,7 @@ export function realmControls(page: RealmPage) {
   fold.addEventListener('click', (e) => { if (!panel.hidden) putAway(); else if (e.detail === 0) opened(); else folded(false) })
   $<HTMLButtonElement>('.esc-close').addEventListener('click', () => putAway())
   $<HTMLButtonElement>('.esc-resume').addEventListener('click', () => putAway())
+  unstuck?.addEventListener('click', () => { if (page.recovery?.unstuck()) putAway() })
   backdrop.addEventListener('click', () => putAway())
 
   // Escape opens the console on desktop when nothing else took it, and closes it when open (unless listening for a key rebind or a top-layer popover is open); Tab traps focus.

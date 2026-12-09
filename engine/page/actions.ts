@@ -69,6 +69,7 @@ export const DEFAULT_ACTIONS = [
 
   // System & Menus
   { id: 'settings', label: 'Settings console', group: 'system', defaultCode: 'Escape', scope: 'global', rebindable: false, pad: 'Menu', touch: 'Menu' },
+  { id: 'unstuck', label: 'Unstuck', group: 'system', defaultCode: 'Backslash', scope: 'global', rebindable: true, pad: 'Menu', touch: 'Unstuck' },
   { id: 'feedback', label: 'Report bug', group: 'system', defaultCode: 'F8', scope: 'global', rebindable: true, pad: 'Menu', touch: 'Bug' },
   { id: 'studio', label: 'Toggle Studio IDE', group: 'system', defaultCode: 'KeyI', scope: 'global', rebindable: false, pad: '—', touch: 'IDE' },
 ] as const

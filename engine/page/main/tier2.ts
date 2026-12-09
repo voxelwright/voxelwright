@@ -8,7 +8,7 @@ import { SF_PLAYER_SKIN } from '../sf-resident-roster.ts'
 import { createWalkBack } from '../ragdoll-bridge.ts'
 import type { Report } from '../../probe/tell.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
-import { WORLD } from '../bay.ts'
+import { ON as BAY_ON, WORLD } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { CombatTools } from '../combat-tools.ts'
 import type { Edit } from '../edits.ts'
@@ -61,6 +61,7 @@ import { createMapNav } from './map-nav.ts'
 import { createMoverBridge, createPersonShadow } from './physics-bridge.ts'
 import type { PipelinesController } from './pipelines.ts'
 import { createPlayFeatures, type PlayFeaturesController } from './play-features.ts'
+import { createRecovery } from './recovery.ts'
 import { initRacingBoot, type RacingBootDeps, type RacingBootHandle } from './racing-boot.ts'
 import { bootPortalAndFlight, createRealmsAndMaking, type PortalDrawFn } from './realms-making.ts'
 import { createSmoother } from './smoother.ts'
@@ -69,7 +70,7 @@ import { bootWorkbenchAndStudio } from './stage-boot.ts'
 import { createTelemetrySystem } from './telemetry.ts'
 import { EXPERIMENTAL_NAMES, createToolsAndApi } from './tools-api.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from '../pace-probe.ts'
-import type { PlayHooks } from './types.ts'
+import { M, type PlayHooks } from './types.ts'
 
 declare global {
   var VW_LANDING: boolean | undefined
@@ -188,6 +189,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   let combatSpells: CombatSpellsController | null = null
   let streetKept: StreetKeptController | null = null
   let playFeat: PlayFeaturesController | null = null
+  let recovery: ReturnType<typeof createRecovery> | null = null
   let localUi: LocalRealmUiController | null = null
   let racingBoot: RacingBootHandle | null = null
 
@@ -667,6 +669,10 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     graphics: graphics.graphics, engineGraphics: graphics.engineGraphics, windowEffectSetting: graphics.windowEffectSetting,
     getWindowEffect: () => graphics.windowEffect, setWindowEffect: (m, keep) => graphics.setWindowEffect(m, keep),
     onSettingsOpenChanged: (open) => graphics.onSettingsOpenChanged(open), shooterApi: cs.shooterApi,
+    recovery: !far && !stageWorkbench ? {
+      available: () => recovery?.canRecover() ?? false,
+      unstuck: () => recovery?.unstuck() ?? false,
+    } : undefined,
     engineSounds: pipelines.ENGINE_SOUNDS, getEngineSound: () => pipelines.engineSound, setEngineSound: (m) => pipelines.setEngineSound(m),
     soundEnabled: pipelines.soundEnabled, getSoundVoice: () => pipelines.soundVoice, getEars: () => pipelines.ears,
     openRadioPicker: (tab) => pipelines.openRadioPicker(tab), podiumHost: !!podiumHost, agreed, grid, nearMain,
@@ -740,6 +746,43 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   slots.getPlayedHud = () => localUi?.playedHud ?? null
   slots.getSyncRadioTriggers = () => localUi?.syncRadioTriggers ?? null
 
+  if (!far && !stageWorkbench) {
+    recovery = createRecovery({
+      core, inner: getInner, controls, me, alive, pose, hud: over,
+      home: { x: began.x * M, z: began.z * M },
+      map: () => mapNav.mapSys?.data ?? null, ensureMap: mapNav.ensureMap,
+      available: () => !getPodiumActive() && !slots.isResetInProgress() && (first?.engaged ?? true) &&
+        !mapNav.visiting && !playFeat?.interiors?.active && !alive.race.keep,
+      promptAllowed: () => !frameLoop.isMenuPaused() && !mapNav.mapSys?.open && !over.line.open &&
+        !localUi?.playedHud?.choosing && !localUi?.playedHud?.quickMenuOpen && !playFeat?.phone?.open,
+      outcomePending: () => playFeat?.police?.phase === 'busted' || playFeat?.police?.phase === 'wasted',
+      occupied(x, y, z, radius, ignore) {
+        for (const thing of alive.things) {
+          if (!thing.alive || thing === ignore) continue
+          const at = alive.where(thing)?.at
+          if (at && Math.abs(at[1] - y) < thing.size[1] + 20 &&
+            Math.hypot(at[0] - x, at[2] - z) < radius + Math.hypot(thing.size[0], thing.size[2]) / 2) return true
+        }
+        return streetKept?.streetLife?.snapshot(x, z, radius + 65).some((c) =>
+          !c.living && Math.abs(c.y - y) < 20 && Math.hypot(c.x - x, c.z - z) < radius + Math.hypot(c.long, c.wide) / 2) ?? false
+      },
+      prepare(x, z) {
+        if (!BAY_ON) return
+        mover.postMessage({ bay: [x, z] } as never)
+        personShadow.shadow?.postMessage({ bay: [x, z] })
+        streetKept?.streetLife?.warmAt(x, z)
+      },
+      jumpEye,
+      onRelocate() {
+        jumped()
+        pipelines.resetTaa()
+        slots.telemetry?.noteTeleport({ reason: 'teleport' })
+      },
+    })
+    localUi.resetting.add(recovery.reset)
+    frameLoop.watchers.add((gap) => recovery?.frame(frameLoop.paused ? 0 : Math.min(0.1, gap / 1000)))
+  }
+
   // 13. Social, PhoneOS, Interiors, Walk-ins, Delivery, Garages, Police & Intro Chase.
   playFeat = createPlayFeatures({
     query, device, sceneFormat: gpu.sceneFormat, core, getInner, world, mover,
@@ -757,6 +800,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     smoke, debris, getCombat: () => cs.combat, getTelemetry: () => slots.telemetry,
     getPodiumActive, getRacing: () => racingBoot?.racing ?? null, folkSeen, shotFolkSeeds, limp: cs.limp,
     getPlayerSiren: () => playerSiren, getResetInProgress: () => slots.isResetInProgress(),
+    recoveryBusy: () => recovery?.busy ?? false,
+    onPoliceRelease: (kind) => { void recovery?.recover(kind) },
     resetting: localUi.resetting, afterDissolve: pipelines.afterDissolve,
     firstPicture: pipelines.firstPicture, nearPicture: pipelines.nearPicture,
   })

@@ -146,6 +146,7 @@ export interface LocalRealmUiDeps {
   readonly getWindowEffect: () => WindowEffect
   readonly setWindowEffect: (mode: WindowEffect, keep?: boolean) => void
   readonly onSettingsOpenChanged: (open: boolean) => void
+  readonly recovery?: { available(): boolean; unstuck(): boolean }
   readonly shooterApi: ShooterApi
   readonly engineSounds: readonly EngineSound[]
   readonly getEngineSound: () => EngineSound
@@ -1011,6 +1012,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         tool: getTool,
         pickTool,
         reset: askReset,
+        recovery: deps.recovery,
         watch: (each) => void watchers.add(each),
         graphics,
         windowEffect: windowEffectSetting,

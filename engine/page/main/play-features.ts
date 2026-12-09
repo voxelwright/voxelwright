@@ -130,6 +130,8 @@ export interface PlayFeaturesDeps {
   readonly limp: ReadonlyMap<number, unknown>
   readonly getPlayerSiren: () => { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null
   readonly getResetInProgress: () => boolean
+  readonly recoveryBusy: () => boolean
+  readonly onPoliceRelease: (kind: 'busted' | 'wasted') => void
   readonly resetting: Set<() => void>
   readonly afterDissolve: Promise<void>
   readonly firstPicture: Promise<void>
@@ -428,6 +430,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
             introSt === 'chase'
           )
         },
+        recovering: deps.recoveryBusy,
         civiliansNear: (at, radius) => {
           let count = 0
           for (const person of folkSeen.values()) {
@@ -467,17 +470,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         onSiren: (info) => {
           deps.getEars()?.policeSiren(deps.getPlayerSiren() ?? info)
         },
-        onRelease: (kind) => {
-          if (alive.riding) alive.mount(null)
-          if (!me.on) me.walk(true)
-          const f = me.feet
-          if (f) {
-            const gx = Math.round(f.at[0]), gz = Math.round(f.at[2])
-            const gy = core.ground_at(gx, gz)
-            jumpEye({ x: gx / M, y: gy / M + 1.7, z: gz / M, yaw: f.yaw, pitch: 0 })
-          }
-          over.notice(kind === 'busted' ? 'Released by SFPD — wanted level cleared.' : 'Recovered — wanted level cleared.', 3200)
-        },
+        onRelease: deps.onPoliceRelease,
         routeTo: (xM, zM, name) => deps.ensureMap().then((ok) => !!ok && !!deps.getMapSys()?.setDestination(xM, zM, name)),
         notice: (text, ms) => over.notice(text, ms),
       })

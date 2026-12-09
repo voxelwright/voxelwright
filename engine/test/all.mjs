@@ -143,6 +143,7 @@ let checks = [
   ['behind-loader', 'node', ['test/behind-loader.mjs'], false, here, { noCore: true }],
   ['garages', 'node', ['test/garages.mjs'], false, here, { noCore: true }],
   ['police', 'node', ['test/police.mjs'], false, here, { noCore: true }],
+  ['player-recovery', 'node', ['--test', 'test/player-recovery.mjs'], false, here, { noCore: true }],
   ['police-hud', 'node', ['test/police-hud.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['hud-thumb-keys', 'node', ['test/hud-thumb-keys.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['touch-multitouch', 'node', ['test/touch-multitouch.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],

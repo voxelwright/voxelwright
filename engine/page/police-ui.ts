@@ -82,7 +82,7 @@ export function derivePoliceHud(s: PoliceSnapshot): PoliceHudView {
     hint,
     banner,
     bannerTitle: banner === 'busted' ? 'BUSTED' : banner === 'wasted' ? 'WASTED' : '',
-    bannerSub: banner === 'busted' ? 'Released at SFPD Precinct · Wanted cleared' : banner === 'wasted' ? 'Recovered nearby · Wanted cleared' : '',
+    bannerSub: banner === 'busted' ? 'Returning to a police station' : banner === 'wasted' ? 'Returning to a hospital' : '',
     hitFlash: Math.max(0, Math.min(1, s.hitFlash)),
   }
 }

@@ -36,6 +36,7 @@ export interface PoliceInit {
   hasLos(from: readonly [number, number, number], to: readonly [number, number, number]): boolean
   player(): PlayerContext
   suspended(): boolean
+  recovering?(): boolean
   /** Count of nearby civilian witnesses (non-police pedestrians & traffic drivers) within `radiusCells`. */
   civiliansNear(at: readonly [number, number, number], radiusCells: number): number
   /** Visual & audio feedback when an officer fires a shot. */
@@ -363,6 +364,7 @@ export const policeFeature: PoliceFeature = {
 
   onTick(dt: number, frame: EngineFrame) {
     if (!sys || !o) return
+    if (o.recovering?.()) { o.onSiren?.(null); return }
     const simDt = dt * frame.worldRate
     clockSec += simDt
     if (o.suspended()) {
