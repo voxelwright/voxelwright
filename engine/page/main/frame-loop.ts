@@ -64,6 +64,8 @@ export const SUN_SHARE = 1 / 12
 /**
  * Computes the governor's target frame budget (ms) from display/target pacing rather than observed `screenMs`,
  * so GPU-bound 70-88 ms rAF gaps never inflate `budget` and convince `res-governor` that 80 ms/frame is healthy.
+ * `pacing.interval` is the mode's own frame: where the governor holds the pacer to a lower rate (`lockMs`, #941) the
+ * budget is still the mode's, and the governor fits the picture to its own `paceMs`.
  */
 export function governorBudgetMs(pacing: Pick<PacingFeature, 'interval' | 'refreshMs' | 'refreshKnown' | 'rate' | 'mode'>): number {
   const target = pacing.interval > 0 ? pacing.interval : pacing.refreshMs
@@ -433,7 +435,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         device, isLost, faults: gpu.faults,
         // The governor's whole-cost sample: the frame's passes added up, of which the march's share (its last reading,
         // by the pixels) grows with the scale and the rest is taken as fixed.
-        onCost: (at, sumMs) => { if (marchPerScale2 > 0) pacing.governor.sample(at, marchPerScale2 * at * at, 0, sumMs) },
+        onCost: (at, sumMs) => { if (marchPerScale2 > 0) { pacing.governor.sample(at, marchPerScale2 * at * at, 0, sumMs); pacing.feed.sample(at, marchPerScale2 * at * at, 0, sumMs) } },
         onOff: (why) => { report.notes.push(`frame cost off: ${why}`) },
       })
     : null
@@ -677,7 +679,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // The governor's GPU sample: the march's own span (it grows with the pixels) and the timed output-size passes.
       // (Where every pass is stamped the governor's sample is the whole frame's, given as each of those is read: gpu-frame-cost.ts.)
       marchPerScale2 = marchMs / Math.max(0.01, tsSampledScale * tsSampledScale)
-      if (clocked && !frameCost?.on) pacing.governor.sample(tsSampledScale, marchMs, fixedGpuMs())
+      if (clocked && !frameCost?.on) { const fixedMs = fixedGpuMs(); pacing.governor.sample(tsSampledScale, marchMs, fixedMs); pacing.feed.sample(tsSampledScale, marchMs, fixedMs) }
     }
   }
   const tsReadbackOptsScratch = clock

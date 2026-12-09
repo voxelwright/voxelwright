@@ -2,6 +2,10 @@
 // A simulated GPU costs `fixed + K(t) * scale^2` ms a frame; the clock's readings arrive two frames late on every third
 // frame, tagged with the scale their frame was drawn at, as main.ts's clock gives them. Each case also runs with the
 // mechanism it covers turned off and asserts that run fails, so the case holds that mechanism and not luck.
+// Cases 17 and 21 to 30 (#941) are the governor's lock on the pacer: `play` then draws no sooner than `lockMs`, as the page's
+// pacer does, and `swapChain` gives the intervals a browser's swap chain does where one frame alone does not say.
+//   node test/res-governor.mjs --replay <file.feed.json>   a real machine's play (the play gate keeps the governor's
+//                                                          feed beside its --json) through this governor, said by the second
 import strict from 'node:assert/strict'
 import { createGovernor, GOVERNOR_DEFAULTS, QUALITY_STEPS } from '../page/res-governor.ts'
 
@@ -13,6 +17,35 @@ const assert = process.env.RES_GOVERNOR_COLLECT === '1'
   : strict
 
 const RANGE = { min: 0.5, max: 1, quality: 0.67 }
+
+// `--replay <file.feed.json>`: what a real machine fed its governor (page/res-governor.ts `createGovernorFeed`, kept by
+// test/play-gate.mjs beside its --json), through this one. Open loop: the gaps are those the machine drew under the
+// governor it had, so this governor's answers are its own only until the two part ways (a lock it takes where the
+// other did not changes no gap here). Said by the second: frames, late ones, the scale, steps shed and lock (L) the
+// machine's governor left, then this one's; and the first frame at which each asked for a lock.
+if (process.argv.includes('--replay')) {
+  const { readFileSync } = await import('node:fs')
+  const feed = JSON.parse(readFileSync(process.argv[process.argv.indexOf('--replay') + 1], 'utf8'))
+  const at = Object.fromEntries(feed.fields.map((name, i) => [name, i]))
+  const g = createGovernor(feed.range ?? { min: 0.5, max: 1, quality: 0.8 })
+  const rows = [], first = { was: -1, now: -1 }
+  let ms = 0, second = { frames: 0, late: 0 }
+  feed.rows.forEach((r, i) => {
+    if (r[at.sampleScale] > 0) g.sample(r[at.sampleScale], r[at.sampleScaledMs], r[at.sampleFixedMs], r[at.sampleFrameMs] > 0 ? r[at.sampleFrameMs] : undefined)
+    g.frame({ budgetMs: r[at.budgetMs], intervalMs: r[at.intervalMs], workCpuMs: r[at.workCpuMs], heldMs: r[at.heldMs], workMs: r[at.workMs], calm: r[at.calm] > 0, arriving: r[at.arriving] > 0, refreshMs: r[at.refreshMs], slowestMs: r[at.slowestMs] })
+    if (first.was < 0 && r[at.lockMs] > 0) first.was = i
+    if (first.now < 0 && g.lockMs > 0) first.now = i
+    ms += r[at.intervalMs]; second.frames++; if (r[at.intervalMs] > r[at.budgetMs] * 1.25) second.late++
+    if (ms >= 1000) {
+      rows.push(`#${String(i).padStart(4)} ${String(second.frames).padStart(2)} frames ${String(second.late).padStart(2)} late${r[at.arriving] > 0 ? ' (arriving)' : ''} · was ${r[at.scale]}/${r[at.shed]}${r[at.lockMs] > 0 ? ' L' : ''} · now ${g.scale}/${g.shed}${g.lockMs > 0 ? ' L' : ''} slow ${g.slowLateShare.toFixed(2)}`)
+      ms -= 1000; second = { frames: 0, late: 0 }
+    }
+  })
+  console.log(rows.join('\n'))
+  console.log(`\nres-governor replay: ${feed.rows.length} frames of ${feed.profile ?? '?'}, ${feed.prefs ?? '?'} (${feed.site ?? '?'}): the machine's governor first asked for a lock at frame ${first.was}, this one at ${first.now}; ${g.visits} visits, lock changed ${g.lockChanges} times`)
+  process.exit(0)
+}
+
 const B60 = 1000 / 60, B30 = 1000 / 30
 
 /** A deterministic jitter in [-1, 1]. */
@@ -348,13 +381,14 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
  * (a phone). `thread(i)` is the thread's own work, ms. A frame is shown on the first refresh after the GPU and the
  * thread are both done, so intervals are whole refreshes, as a display gives them. Readings come two frames late.
  */
-function play({ frames, gpu, kind = 'whole', seen = () => 1, thread = () => 3, refresh = B60, budget = B60, range = RANGE, config = {}, start, arriving = () => false, whole, interval, reads = () => true, clock, during, waits }) {
+function play({ frames, gpu, kind = 'whole', seen = () => 1, thread = () => 3, refresh = B60, budget = B60, range = RANGE, config = {}, start, arriving = () => false, whole, interval, reads = () => true, clock, during, waits, slowest, pacer = true }) {
   // (`interval(i, cost, prevWork)`: the frame's interval where the display's rule below is not the case; `reads(i, cost)`:
   // whether a whole reading comes for that frame; `clock(cost)`: what a partial clock reads, `[march, fixed]`;
-  // `during(i, g)`: called before each frame; `waits(i, cost)`: how long after its refresh the frame began, ms.)
+  // `during(i, g)`: called before each frame; `waits(i, cost)`: how long after its refresh the frame began, ms;
+  // `slowest`: Quality's lock on this display, ms; `pacer: false`: a pacer that is never asked for the governor's lock.)
   const g = createGovernor(range, config)
   if (start !== undefined) { g.pin(start); g.unpin() }
-  const scales = [], sheds = [], costs = [], gaps = [], paces = [], drawn = []
+  const scales = [], sheds = [], costs = [], gaps = [], paces = [], locks = [], drawn = []
   let prevWork = 3, work = 3
   for (let i = 0; i < frames; i++) {
     const s = g.scale, cost = gpu(i, s, g.shed)
@@ -367,18 +401,52 @@ function play({ frames, gpu, kind = 'whole', seen = () => 1, thread = () => 3, r
     }
     during?.(i, g)
     const now = thread(i)
-    const gap = interval ? interval(i, cost, prevWork) : Math.max(Math.ceil(budget / refresh - 1e-9), Math.ceil(Math.max(cost.ms, prevWork) / refresh - 1e-9)) * refresh
+    // (The pacer draws no sooner than the mode's frame, or the lock the governor asked it for: `lockMs`, #941.)
+    const lock = pacer ? g.lockMs ?? 0 : 0
+    const gap = interval ? interval(i, cost, prevWork, lock) : Math.max(Math.ceil(Math.max(budget, lock) / refresh - 1e-9), Math.ceil(Math.max(cost.ms, prevWork) / refresh - 1e-9)) * refresh
     work += (now - work) * 0.05
-    g.frame({ budgetMs: budget, intervalMs: gap, workCpuMs: work, heldMs: prevWork + (waits ? waits(i, cost) : 0), workMs: prevWork, refreshMs: refresh, arriving: arriving(i) })
+    g.frame({ budgetMs: budget, intervalMs: gap, workCpuMs: work, heldMs: prevWork + (waits ? waits(i, cost) : 0), workMs: prevWork, refreshMs: refresh, slowestMs: slowest, arriving: arriving(i) })
     prevWork = now
-    scales.push(g.scale); sheds.push(g.shed); costs.push(cost.ms); gaps.push(gap); paces.push(g.paceMs)
+    scales.push(g.scale); sheds.push(g.shed); costs.push(cost.ms); gaps.push(gap); paces.push(g.paceMs); locks.push(g.lockMs ?? 0)
   }
-  return { g, scales, sheds, costs, gaps, paces }
+  return { g, scales, sheds, costs, gaps, paces, locks }
 }
 /** Frames at which a visit to the floor begins (every step shed at once at the floor), from `from`. */
 const visitsOf = (a, from = 1) => { const at = []; for (let i = Math.max(1, from); i < a.sheds.length; i++) if (a.sheds[i] === QUALITY_STEPS.length && a.sheds[i - 1] < QUALITY_STEPS.length - 1) at.push(i); return at }
 const shareOf = (xs, from, to, test) => { let n = 0; for (let i = from; i < to; i++) if (test(xs[i])) n++; return n / Math.max(1, to - from) }
 const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i)) return i - from; return Infinity }
+/** Milliseconds from frame `from` to frame `to` of a play. */
+const msOf = (a, from, to) => { let ms = 0; for (let i = Math.max(0, from); i < Math.min(to, a.gaps.length); i++) ms += a.gaps[i]; return ms }
+/** The share of a play's gaps from `from` within half a refresh of their usual one: the play gate's `evenShare`. */
+const evenOf = (a, from, to = a.gaps.length, refresh = B60) => { const xs = a.gaps.slice(from, to), usual = [...xs].sort((x, y) => x - y)[xs.length >> 1]; return xs.filter((g) => Math.abs(g - usual) <= refresh / 2).length / xs.length }
+
+// (For the lock's cases, 17 and 21 to 30.)
+/**
+ * A GPU near the frame at any picture: `p` of its frames are 6 ms dearer, in passes the clock does not time, so that
+ * share is late at the floor (12 ms there, 22.5 at full scale). `p(i)` may change through the play.
+ */
+const near = (p) => (i, s, shed) => ({ ms: 12 + 14 * (s * s - 0.25) - 0.1 * shed + (chance(i) < (typeof p === 'function' ? p(i) : p) ? 6 : 0), scaled: 14 * s * s })
+/** A deterministic number in [0, 1) for frame `i`, evenly spread (`noise` is not over whole steps). */
+const chance = (i) => { let x = (i + 0x9e3779b9) | 0; x = Math.imul(x ^ (x >>> 16), 0x85ebca6b); x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35); return ((x ^ (x >>> 16)) >>> 0) / 4294967296 }
+/**
+ * Intervals as a browser's swap chain gives them (`play`'s `interval`): the GPU draws one frame after another, the
+ * page begins the next a refresh (or the pacer's lock) after it began the last, and a frame is shown on the first
+ * refresh after it is done. A 25 ms frame then comes at 40 a second, in gaps of one and two refreshes by turns, as the
+ * MacBook's did; `play`'s own rule (each frame alone, rounded up) would call that an even 30.
+ */
+const swapChain = (refresh = B60) => {
+  let began = -refresh, done = 0, shown = 0
+  return (_i, cost, held, lock = 0) => {
+    const step = Math.max(refresh, lock)
+    began = Math.max(done, began + step)
+    done = began + Math.max(cost.ms, held)
+    const at = Math.max(shown + step, Math.ceil(done / refresh - 1e-9) * refresh)
+    const gap = at - shown
+    shown = at
+    return gap
+  }
+}
+const lockedAt = (a, from = 0) => { for (let i = from; i < a.locks.length; i++) if (a.locks[i] > 0) return i; return -1 }
 
 // ── 11. An immediate GPU over the frame whose clock reads 60% of the truth: the picture comes down until it fits. ──
 {
@@ -409,47 +477,53 @@ const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i
 
 // ── 12. A tile-based GPU that cannot fit at the floor: the picture is given back, at the rate the floor gives. ──────
 {
-  // The M1 Pro at Medium, measured 2026-12-08: the frame fits 12.8 ms + 30.8 ms x scale^2 (20.5 at the 0.5 floor, so
-  // no picture reaches 60), and its clock reads a quarter of that. The steps save 0.3 ms each.
-  const m1 = (load) => (i, s, shed) => ({ ms: (12.8 + 30.8 * s * s - 0.3 * shed) * load(i), scaled: 30.8 * s * s * load(i) })
-  const a = play({ frames: 3600, gpu: m1(() => 1), kind: 'partial', seen: () => 0.25, start: 0.8 })
+  // The M1 Pro at Medium in the chase, measured 2026-12-08: 43 to 47 frames a second at the 0.5 floor, so the frame
+  // there is 22 to 23 ms and no picture reaches 60: 16.3 ms + 30.8 ms x scale^2 (24 at the floor, 21.9 with every
+  // step shed), and its clock reads a quarter of that. The steps save 0.3 ms each. Frames as a swap chain shows them:
+  // at the floor one and two refreshes long by turns, 22 ms apart on average, which is what the climb under the lock
+  // reads the floor's frame from.
+  const m1 = (load) => (i, s, shed) => ({ ms: (16.3 + 30.8 * s * s - 0.3 * shed) * load(i), scaled: 30.8 * s * s * load(i) })
+  const a = play({ frames: 3600, gpu: m1(() => 1), kind: 'partial', seen: () => 0.25, start: 0.8, interval: swapChain() })
   const floorGap = 2 * B60
-  const visited = a.sheds.filter((n) => n > 0).length, back = firstAt(0, 3600, (i) => a.paces[i] > 0 && a.sheds[i] === 0 && a.scales[i] >= 0.7)
+  const visited = a.sheds.filter((n) => n > 0).length, back = firstAt(0, 3600, (i) => a.paces[i] > 0 && a.sheds[i] === 0 && a.scales[i] >= 0.6)
   const decided = a.paces.findIndex((p) => p > 0), visits = visitsOf(a, decided)
   assert.ok(Math.max(...a.sheds) === QUALITY_STEPS.length && Math.min(...a.scales) === 0.5, 'floor: it goes to the floor and sheds every step before it gives up the frame')
   assert.ok(Math.abs(a.g.paceMs - floorGap) < 0.01 && a.g.given, `floor: the picture is fitted to the frame the floor gives (33.3 ms, got ${a.g.paceMs})`)
-  assert.ok(a.sheds[3599] === 0 && a.scales[3599] >= 0.7, `floor: the picture comes back (scale ${a.scales[3599]}, ${a.sheds[3599]} steps shed)`)
+  // (To the aim of the lock's frame, 28.3 ms: scale 0.6 is 27.4 and 0.65 is 29.3.)
+  assert.ok(a.sheds[3599] === 0 && a.scales[3599] >= 0.55 && a.scales[3599] <= 0.65, `floor: the picture comes back to what fits the lock's frame (scale ${a.scales[3599]}, ${a.sheds[3599]} steps shed)`)
   assert.ok(back <= 900, `floor: back within ${back} frames (want <= 900: 30 s at the 30 a second it runs at)`)
   // One visit decides (every step shed at once for half a second, not seven steps over four), and the floor is asked
-  // again after 10 s, 20 s more and 40 s more (at 30 a second: 300, 600 and 1200 frames), each visit half a second.
+  // again after 10 s, 20 s more and 80 s more (at 30 a second: 300, 600 and 2400 frames: rare once the lock has been
+  // confirmed twice), each visit a few frames.
   assert.ok(decided <= 240, `floor: decided after ${decided} frames (want <= 240: the way down and one visit)`)
   assert.ok(visited <= 120, `floor: ${visited} frames with steps shed (want <= 120 in two minutes)`)
-  assert.deepEqual(visits.map((at, n) => Math.round((at - (n ? visits[n - 1] : decided)) / 150)), [2, 4, 8], `floor: asked again after ${visits.map((at, n) => at - (n ? visits[n - 1] : decided)).join(', ')} frames (want about 300, 600, 1200)`)
+  assert.deepEqual(visits.map((at, n) => Math.round((at - (n ? visits[n - 1] : decided)) / 150)), [2, 4, 16], `floor: asked again after ${visits.map((at, n) => at - (n ? visits[n - 1] : decided)).join(', ')} frames (want about 300, 600, 2400)`)
   assert.ok(shareOf(a.gaps, 1800, 3600, (g) => g > floorGap + 1) <= 0.01, `floor: ${shareOf(a.gaps, 1800, 3600, (g) => g > floorGap + 1)} of frames slower than the floor's after it settles`)
-  assert.ok(changesIn(a.scales, 1800, 3600) <= 2 * visits.filter((at) => at >= 1800).length + 2, `floor: ${changesIn(a.scales, 1800, 3600)} changes in the last 30 s`)
+  // (A visit and its way back, and a probe now and then past where the clock leaves room, undone at its first late frame.)
+  assert.ok(changesIn(a.scales, 1800, 3600) <= 3 * visits.filter((at) => at >= 1800).length + 6, `floor: ${changesIn(a.scales, 1800, 3600)} changes in the last minute`)
   // Its dwells are counted in frames of the mode's rate: the climb at the floor's 30 a second is no slower than at 60
-  // (0.05 every half second: four raises from the floor to 0.7).
-  const climbed = firstAt(decided, 3600, (i) => a.scales[i] >= 0.7)
-  assert.ok(climbed <= 90, `floor: from the floor to 0.7 in ${climbed} frames at 30 a second (want <= 90; counted in frames it was 120 and more)`)
+  // (0.05 every half second while the clock leaves room: two raises from the floor to 0.6).
+  const climbed = firstAt(decided, 3600, (i) => a.scales[i] >= 0.6)
+  assert.ok(climbed <= 60, `floor: from the floor to 0.6 in ${climbed} frames at 30 a second (want <= 60; counted in frames it was twice that)`)
   // A frame also begins long after its refresh when it is the GPU that is behind (10 ms here, on every late frame): that
   // is not the thread's hand in it. Read as such, the M1 Pro's floor was taken for the thread's doing: the frame stayed
   // the mode's, the picture rose until most frames were late against it, and one frame in eight took three refreshes.
-  const behind = play({ frames: 3600, gpu: m1(() => 1), kind: 'partial', seen: () => 0.25, start: 0.8, waits: (_i, cost) => (cost.ms > B60 ? 10 : 0) })
+  const behind = play({ frames: 3600, gpu: m1(() => 1), kind: 'partial', seen: () => 0.25, start: 0.8, interval: swapChain(), waits: (_i, cost) => (cost.ms > B60 ? 10 : 0) })
   assert.ok(Math.abs(behind.g.paceMs - floorGap) < 0.01 && shareOf(behind.gaps, 1800, 3600, (g) => g > floorGap + 1) <= 0.01, `floor: a GPU that is behind is not the thread's hand (fitted to ${behind.g.paceMs.toFixed(1)} ms, ${shareOf(behind.gaps, 1800, 3600, (g) => g > floorGap + 1)} of frames slower than the floor's)`)
   // Control: without the return it sits at the floor with every step shed, for the same 30 a second.
-  const stuck = play({ frames: 3600, gpu: m1(() => 1), kind: 'partial', seen: () => 0.25, start: 0.8, config: { returnPicture: false } })
-  assert.ok(stuck.scales[3599] === 0.5 && stuck.sheds[3599] === QUALITY_STEPS.length && stuck.gaps[3599] === a.gaps[3599], 'floor control: without the return the picture stays given up, at the same rate')
+  const stuck = play({ frames: 3600, gpu: m1(() => 1), kind: 'partial', seen: () => 0.25, start: 0.8, interval: swapChain(), config: { returnPicture: false } })
+  assert.ok(stuck.scales[3599] === 0.5 && stuck.sheds[3599] === QUALITY_STEPS.length && Math.max(...stuck.locks) === 0 && evenOf(stuck, 1800) < 0.9, 'floor control: without the return the picture stays given up, and its frames mixed')
   // The cost halves (the chase ends): the clock's own drop sends one short visit to the floor, the frames come on
   // time there, and the mode's frame is back within seconds.
-  const eased = play({ frames: 4200, gpu: m1((i) => (i < 2400 ? 1 : 0.5)), kind: 'partial', seen: () => 0.25, start: 0.8 })
+  const eased = play({ frames: 4200, gpu: m1((i) => (i < 2400 ? 1 : 0.5)), kind: 'partial', seen: () => 0.25, start: 0.8, interval: swapChain() })
   const again = firstAt(2400, 4200, (i) => eased.paces[i] === 0 && eased.gaps[i] <= B60 + 1)
   assert.ok(again <= 180, `floor: the mode's frame is back ${again} frames after the cost halves (want <= 180)`)
   assert.ok(shareOf(eased.gaps, 3000, 4200, (g) => g > B60 + 1) <= 0.02 && eased.sheds[4199] === 0, 'floor: and it holds, with the steps back')
   // The clock drops and the frame does not (what the clock times got cheaper, the rest did not): the visit finds the
   // frames still late and goes straight back to the picture it had.
-  const fooled = play({ frames: 4200, gpu: m1(() => 1), kind: 'partial', seen: (i) => (i < 2400 ? 0.25 : 0.17), start: 0.8 })
+  const fooled = play({ frames: 4200, gpu: m1(() => 1), kind: 'partial', seen: (i) => (i < 2400 ? 0.25 : 0.17), start: 0.8, interval: swapChain() })
   const went = firstAt(2400, 4200, (i) => fooled.scales[i] === 0.5 && fooled.sheds[i] === QUALITY_STEPS.length)
-  const home = firstAt(2400 + went, 4200, (i) => fooled.sheds[i] === 0 && Math.abs(fooled.scales[i] - fooled.scales[2399]) < 1e-9)
+  const home = firstAt(2400 + went, 4200, (i) => fooled.sheds[i] === 0 && fooled.locks[i] > 0 && fooled.scales[i] >= fooled.scales[2399] * 0.9 - 0.026)
   assert.ok(Number.isFinite(went) && home <= GOVERNOR_DEFAULTS.visitFrames + 1, `floor: a visit that finds the frames late is over in ${home} frames`)
   // (Not again for the same cost: the next is the timed one, and each that finds the floor late makes the wait longer.)
   const after = visitsOf(fooled, 2400 + went + home)
@@ -468,13 +542,13 @@ const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i
     assert.ok(shareOf(a.gaps, 0, 1800, (g) => g > B60 + 1) > 0.3, 'thread: the frames are late')
     assert.ok(Math.min(...a.scales) === 1 && Math.max(...a.sheds) === 0, `thread (${kind}): the picture moved for late frames the thread made (scale ${Math.min(...a.scales)}, ${Math.max(...a.sheds)} steps)`)
     // Control: counted like any late frame, they take the picture down.
-    const blamed = play({ frames: 1800, gpu: cheap, kind, thread, start: 1, config: { heldShare: Infinity, jointShare: Infinity } })
+    const blamed = play({ frames: 1800, gpu: cheap, kind, thread, start: 1, config: { heldShare: Infinity } })
     assert.ok(Math.min(...blamed.scales) < 1, `thread control (${kind}): with every late frame counted the scale should fall`)
   }
   // And the same late frames from the GPU do move it.
   const gpuLate = play({ frames: 1800, gpu: (i, s) => ({ ms: (i % 3 === 0 ? 14 : 6) + 10 * s * s, scaled: 10 * s * s }), kind: 'none', start: 1 })
   assert.ok(Math.min(...gpuLate.scales) < 1, 'thread: late frames the GPU made should lower the scale')
-  console.log(`res-governor thread: a 28 ms lap every third frame moves nothing (counted as the GPU's: down to ${Math.min(...play({ frames: 1800, gpu: cheap, kind: 'none', thread, start: 1, config: { heldShare: Infinity, jointShare: Infinity } }).scales)})`)
+  console.log(`res-governor thread: a 28 ms lap every third frame moves nothing (counted as the GPU's: down to ${Math.min(...play({ frames: 1800, gpu: cheap, kind: 'none', thread, start: 1, config: { heldShare: Infinity } }).scales)})`)
 }
 
 // ── 14. A load that goes away: the picture is back within seconds, no slower than it came down. And nothing is
@@ -483,9 +557,12 @@ const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i
   // 17 ms at full scale; for ten seconds the view is five times dearer (20 ms at the floor: steps are shed), then not.
   const burst = (i, s, shed) => { const k = i >= 300 && i < 900 ? 60 : 12; return { ms: 5 + k * s * s - (k > 12 ? 1.2 : 0.2) * shed, scaled: k * s * s } }
   const a = play({ frames: 1800, gpu: burst, start: 1 })
-  const before = a.scales[299], deepest = Math.max(...a.sheds)
-  // (Down: until the last step it shed for the load. Back: every step given back and the scale where it was.)
-  const down = firstAt(300, 900, (i) => a.sheds[i] === deepest)
+  const before = a.scales[299], deepest = a.sheds[899]
+  // (Down: until the last step it shed for the load, after the one visit that asked the floor with all of them shed
+  // and found it fits. Back: every step given back and the scale where it was.)
+  let down = 0
+  for (let i = 301; i < 900; i++) if (a.sheds[i] !== a.sheds[i - 1]) down = i - 300
+  assert.ok(Math.max(...a.locks) === 0, 'recover: a floor that fits with steps shed takes no lock')
   const up = firstAt(900, 1800, (i) => a.sheds[i] === 0 && a.scales[i] >= before - 0.05)
   assert.ok(deepest >= 3 && a.scales[899] === 0.5, `recover: the load took it to the floor with ${deepest} steps shed`)
   assert.ok(up <= 300, `recover: back in ${up} frames (want <= 300: five seconds)`)
@@ -520,9 +597,9 @@ const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i
   const dear = (i, s, shed) => { const load = i < 1800 ? 1 : 0.5; return { ms: (14 + 40 * s * s - 0.5 * shed) * load, scaled: 40 * s * s * load } }
   const a = play({ frames: 3000, gpu: dear, start: 1 })
   assert.ok(Math.abs(a.paces[1799] - 2 * B60) < 0.01, `whole floor: fitted to the floor's frame (got ${a.paces[1799]})`)
-  // (To the aim of the floor's frame, 28.3 ms: scale 0.6 with one step still shed is 27.9.)
-  assert.ok(a.sheds[1799] <= 1 && a.scales[1799] >= 0.575, `whole floor: the picture comes back (scale ${a.scales[1799]}, ${a.sheds[1799]} shed)`)
-  assert.ok(Math.max(...a.sheds.slice(0, 1800)) === QUALITY_STEPS.length, 'whole floor: only after every step was shed at the floor')
+  // (To the aim of the floor's frame, 28.3 ms: scale 0.575 with no step shed is 27.2, and 0.6 is over it.)
+  assert.ok(a.sheds[1799] <= 1 && a.scales[1799] >= 0.55, `whole floor: the picture comes back (scale ${a.scales[1799]}, ${a.sheds[1799]} shed)`)
+  assert.ok(Math.max(...a.sheds.slice(0, 1800)) === QUALITY_STEPS.length, 'whole floor: only after the floor was read with every step shed')
   assert.ok(shareOf(a.gaps, 1200, 1800, (g) => g > 2 * B60 + 1) === 0, 'whole floor: no frame slower than the floor gives')
   const again = firstAt(1800, 3000, (i) => a.paces[i] === 0 && a.gaps[i] <= B60 + 1)
   assert.ok(again <= 120, `whole floor: the mode's frame is back ${again} frames after the cost halves (want <= 120)`)
@@ -540,9 +617,11 @@ const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i
   const storm = (i, s, shed) => ({ ms: 5 + 25 * s * s + (i >= 1200 && i < 1560 ? 12 : 0) - 0.3 * shed, scaled: 25 * s * s })
   const blind = (cost) => [cost.scaled * 0.6, 1]
   const a = play({ frames: 6000, gpu: storm, kind: 'partial', clock: blind, start: 0.8 })
-  const held = firstAt(1200, 6000, (i) => a.paces[i] > B60 + 1), freed = firstAt(1560, 6000, (i) => a.paces[i] === 0 && a.gaps[i] <= B60 + 1 && a.sheds[i] === 0)
+  // (The visit that finds 60 keeps what it proved, every step shed; they come back one every 2.5 s while frames stay on time.)
+  const held = firstAt(1200, 6000, (i) => a.paces[i] > B60 + 1), freed = firstAt(1560, 6000, (i) => a.paces[i] === 0 && a.gaps[i] <= B60 + 1), whole = firstAt(1560, 6000, (i) => a.paces[i] === 0 && a.gaps[i] <= B60 + 1 && a.sheds[i] === 0)
   assert.ok(Number.isFinite(held), 'burst: the floor cannot hold 60 through the burst, so the picture is given back')
-  assert.ok(freed <= 700, `burst: 60 is back ${freed} frames after the burst (want <= 700: the first visit comes 10 s after the picture was given back)`)
+  assert.ok(freed <= 700, `burst: 60 is back ${freed} frames after the burst (want <= 700: the visits come 10 s and then 20 s after the picture was given back)`)
+  assert.ok(whole - freed <= 7 * 150 + 240, `burst: every step is back ${whole - freed} frames after that (want <= 1290: seven steps, one every 150 frames)`)
   assert.ok(shareOf(a.gaps, 3600, 6000, (g) => g <= B60 + 1) >= 0.97, `burst: ${shareOf(a.gaps, 3600, 6000, (g) => g <= B60 + 1).toFixed(3)} of the last 40 s at 60 (60 at scale 0.65 was there to be had)`)
   assert.ok(a.sheds[5999] === 0 && a.scales[5999] >= 0.6, `burst: and the picture is back where it was (scale ${a.scales[5999]}, ${a.sheds[5999]} shed)`)
   // A visit the world's arrival cuts short (shedding every step can be a shading pipeline's first draw, and the page
@@ -555,45 +634,51 @@ const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i
   assert.ok(second > 0 && atFloor <= 4, `call-off: a visit cut short by the world arriving is at the floor for ${atFloor} frames (want <= 4; before it waited there until the arrival was over)`)
   assert.ok(cut.paces[second + 10] > B60 && cut.sheds[second + 10] === 0 && again >= 300 + 100, `call-off: the picture goes back as it was, and the floor is asked again ${again} frames on (10 s after the arrival)`)
   // Control: without the timed visit it runs at 30 for the rest of the session.
-  const never = play({ frames: 6000, gpu: storm, kind: 'partial', clock: blind, start: 0.8, config: { visitHolds: [600, 1e9] } })
+  const never = play({ frames: 6000, gpu: storm, kind: 'partial', clock: blind, start: 0.8, config: { visitHolds: [10_000, 1e12] } })
   assert.ok(shareOf(never.gaps, 3600, 6000, (g) => g <= B60 + 1) < 0.05, 'burst control: with no later visit the hold at 30 should never be let go')
-  // The frames come on time by themselves (what the clock does not time got cheaper, and the picture it has fits the
-  // mode's frame): let go within a second, without waiting for a visit.
+  // What the clock does not time got cheaper, and the picture it has would fit the mode's frame. Under the lock no
+  // frame comes at the mode's rate by itself, so it is the next visit that lets go: 10 s after the lock was taken.
   const base = play({ frames: 1200, gpu: (i, s, shed) => ({ ms: 12.8 + 30.8 * s * s - 0.3 * shed, scaled: 30.8 * s * s }), kind: 'partial', clock: () => [5, 1], start: 0.8 })
   const decided = base.paces.findIndex((p) => p > 0), eases = decided + 120
-  const eased = play({ frames: eases + 300, gpu: (i, s, shed) => ({ ms: (12.8 + 30.8 * s * s - 0.3 * shed) * (i < eases ? 1 : 0.4), scaled: 30.8 * s * s }), kind: 'partial', clock: () => [5, 1], start: 0.8 })
-  const let_go = firstAt(eases, eases + 300, (i) => eased.paces[i] === 0)
-  assert.ok(decided > 0 && visitsOf(eased, decided + 1).length === 0 && let_go <= 60, `burst: frames on time by themselves let the hold go in ${let_go} frames (want <= 60, and no visit needed)`)
-  console.log(`res-governor burst: a 6 s burst the clock cannot see: given back at 30, 60 again ${freed} frames after it (no later visit: ${shareOf(never.gaps, 3600, 6000, (g) => g <= B60 + 1)} of the last 40 s at 60); frames on time by themselves: let go in ${let_go}`)
+  const eased = play({ frames: eases + 600, gpu: (i, s, shed) => ({ ms: (12.8 + 30.8 * s * s - 0.3 * shed) * (i < eases ? 1 : 0.4), scaled: 30.8 * s * s }), kind: 'partial', clock: () => [5, 1], start: 0.8 })
+  const let_go = firstAt(eases, eased.gaps.length, (i) => eased.locks[i] === 0 && eased.paces[i] === 0 && eased.gaps[i] <= B60 + 1)
+  assert.ok(decided > 0 && visitsOf(eased, decided + 1).length === 1 && msOf(eased, decided, eases + let_go) <= 10_000 + 2500, `burst: a cost the clock cannot see going is found by the first visit, ${Math.round(msOf(eased, decided, eases + let_go))} ms after the lock was taken (want <= 12500)`)
+  console.log(`res-governor burst: a 6 s burst the clock cannot see: given back at 30, 60 again ${freed} frames after it, every step back ${whole - freed} later (no later visit: ${shareOf(never.gaps, 3600, 6000, (g) => g <= B60 + 1)} of the last 40 s at 60); a cost the clock cannot see going: let go ${Math.round(msOf(eased, decided, eases + let_go))} ms after the lock`)
 }
 
-// ── 17. Late frames the thread had a hand in are not the GPU's: no descent, and no hold at 30. ──────────────────────
+// ── 17. Whoever looks to blame: a thread that works half the frame in ordinary play does not hide a GPU that is late. ──
 {
-  // A cheap GPU (12 ms at scale 1) and thread work that rises to 11 ms a frame, one frame in four then missing its
-  // refresh at present. 11 ms is under the 85% that makes an interval the thread's outright, so before this such a
-  // frame counted as the GPU's in full: scale 1 to the floor with every step shed in five seconds, then 30 held.
-  // From frame 4200 the GPU does get dear (26 ms at scale 1): that must still bring the picture down, to 60.
-  const gpu = (i, s, shed) => (i < 4200 ? { ms: 6 + 6 * s * s, scaled: 6 * s * s } : { ms: 6 + 20 * s * s - 0.2 * shed, scaled: 20 * s * s })
-  const thread = (i) => (i < 600 ? 5 : 11)
-  const missing = (i, c, held) => Math.max(i >= 600 && i % 4 === 0 ? 2 : 1, Math.ceil(Math.max(c.ms, held) / B60 - 1e-9)) * B60
-  for (const kind of ['partial', 'none']) {
-    const a = play({ frames: 7200, gpu, kind, thread, interval: missing, start: 1 })
-    assert.ok(Math.min(...a.scales.slice(0, 4200)) === 1 && Math.max(...a.sheds.slice(0, 4200)) === 0 && Math.max(...a.paces.slice(0, 4200)) === 0, `joint (${kind}): the picture moved for late frames the thread had a hand in (scale ${Math.min(...a.scales.slice(0, 4200))}, ${Math.max(...a.sheds.slice(0, 4200))} steps, fitted to ${Math.max(...a.paces.slice(0, 4200)).toFixed(1)} ms)`)
-    assert.ok(a.scales[7199] <= 0.75 && a.scales[7199] >= 0.6 && a.sheds[7199] === 0 && a.paces[7199] === 0, `joint (${kind}): a GPU that then gets dear still brings the picture down to what fits 60 (scale ${a.scales[7199]}, ${a.sheds[7199]} shed, fitted to ${a.paces[7199].toFixed(1)})`)
-    assert.ok(shareOf(a.gaps, 5400, 7200, (g) => g > B60 + 1) <= 0.26, `joint (${kind}): ${shareOf(a.gaps, 5400, 7200, (g) => g > B60 + 1)} of frames late at the end (the thread's one in four, no more)`)
-  }
-  // Control: counted in full, they take the picture to the floor.
-  const blamed = play({ frames: 4200, gpu, kind: 'partial', thread, interval: missing, start: 1, config: { jointShare: Infinity } })
-  assert.ok(Math.min(...blamed.scales) === 0.5, 'joint control: counted in full, the thread\'s late frames should take the picture down')
+  // The owner's MacBook at 1920 x 1080, Medium, as its feed was kept on 2026-12-08 (`mac-g5/diag-desktop-med`): the
+  // thread's own work is 7 ms at the median and 11.5 at the slow one in ten, the same before a late frame as before
+  // one on time; and a frame on time begins 10 ms after its refresh, a late one 2 (the GPU is behind: the browser
+  // holds the next frame back). The rule before this one called a late frame partly the thread's at half a frame of
+  // its work and left one out where work and wait made 85% of the frame: on that machine it withheld the lock for
+  // 23 s at 39 to 48 frames a second.
+  const m1 = (i, s, shed) => { const j = 0.6 + 0.8 * chance(i); return { ms: (16 + 32 * s * s - 0.3 * shed) * j, scaled: 32 * s * s * j } }
+  const busy = (i) => 7 + 4 * chance(i * 7 + 3)
+  const behind = (_i, cost) => (cost.ms > B60 ? 2 : 10)
+  const a = play({ frames: 1800, gpu: m1, kind: 'partial', seen: () => 0.25, thread: busy, waits: behind, start: 0.63, slowest: 2 * B60, interval: swapChain() })
+  const taken = lockedAt(a)
+  assert.ok(taken > 0 && msOf(a, 0, taken) <= 3000, `blame: 7 to 11 ms of thread in every frame and a GPU that is late: locked after ${taken < 0 ? 'never' : Math.round(msOf(a, 0, taken))} ms (want <= 3000)`)
+  // Control: a late frame called the thread's at half a frame of its work, as before: no lock in thirty seconds.
+  const blamed = play({ frames: 1800, gpu: m1, kind: 'partial', seen: () => 0.25, thread: () => 9, waits: behind, start: 0.63, slowest: 2 * B60, interval: swapChain(), config: { heldShare: 0.5 } })
+  assert.ok(lockedAt(blamed) < 0, 'blame control: with half a frame of thread work taken for its doing the lock should be withheld')
+  // One frame in four late at any picture with 11 ms of the thread in each (a cheap GPU: 12 ms at scale 1). Before,
+  // this moved nothing; by the lead's ruling of 2026-12-08 the lock is taken where it helps, whoever looks to blame:
+  // the floor is asked, cannot hold the rate either, and the frames come evenly at 30 with the picture given back.
+  const gpu = (i, s, shed) => ({ ms: 6 + 6 * s * s, scaled: 6 * s * s })
+  const missing = (i, c, held, lock = 0) => Math.max(i >= 600 && i % 4 === 0 ? 2 : 1, Math.ceil(Math.max(c.ms, held, lock) / B60 - 1e-9)) * B60
+  const quarter = play({ frames: 3600, gpu, kind: 'partial', seen: () => 0.25, thread: (i) => (i < 600 ? 5 : 11), interval: missing, start: 1, slowest: 2 * B60 })
+  const at = lockedAt(quarter)
+  assert.ok(Math.min(...quarter.scales.slice(0, 600)) === 1 && at > 600 && msOf(quarter, 600, at) <= 8000, `blame: one frame in four late whatever the picture: locked ${at < 0 ? 'never' : Math.round(msOf(quarter, 600, at)) + ' ms'} after it began (want <= 8000: the way down from scale 1 first)`)
+  assert.ok(quarter.sheds[3599] === 0 && quarter.scales[3599] >= 0.9 && evenOf(quarter, at + 60) >= 0.95, `blame: and the picture is given back under it (scale ${quarter.scales[3599]}, ${quarter.sheds[3599]} shed, ${evenOf(quarter, at + 60).toFixed(3)} even)`)
+  // Without a clock (a phone) no lock is taken, as before: the picture comes down and stays.
+  const phone = play({ frames: 3600, gpu, kind: 'none', thread: (i) => (i < 600 ? 5 : 11), interval: missing, start: 1 })
+  assert.ok(Math.max(...phone.locks) === 0 && !phone.g.given, 'blame: without a clock no lock is taken')
   // A busy thread (10 ms) does not hide a GPU that is truly over: every frame late, the picture comes down.
   const over = play({ frames: 1200, gpu: (_i, s) => ({ ms: 6 + 26 * s * s, scaled: 26 * s * s }), kind: 'none', thread: () => 10, start: 1 })
-  assert.ok(over.scales[1199] <= 0.65 && shareOf(over.gaps, 600, 1200, (g) => g > B60 + 1) <= 0.05, `joint: a GPU truly over with a busy thread still comes down (scale ${over.scales[1199]})`)
-  // At the floor, late frames the thread had a hand in say nothing of the GPU's floor: the frame stays the mode's.
-  // (Every frame late above scale 0.6; at the floor three in five, for the thread's sake.) Before, this was 30 for good.
-  const mixed = play({ frames: 3600, gpu: (_i, s) => ({ ms: 6 + 30 * s * s, scaled: 30 * s * s }), kind: 'partial', thread: () => 10, interval: (i, c, held) => Math.max(i % 5 < 3 ? 2 : 1, Math.ceil(Math.max(c.ms, held) / B60 - 1e-9)) * B60, start: 1 })
-  assert.ok(mixed.g.given && Math.max(...mixed.paces) === 0, `joint: the floor's late frames were the thread's too, so the frame stays the mode's (fitted to ${Math.max(...mixed.paces).toFixed(1)} ms)`)
-  assert.ok(Math.max(...mixed.scales.slice(1800)) <= 0.6 + 1e-9 && mixed.sheds[3599] === 0, `joint: and the picture never fills a longer frame (scale up to ${Math.max(...mixed.scales.slice(1800))})`)
-  console.log(`res-governor joint: 11 ms of thread and one frame in four late moves nothing (counted in full: down to ${Math.min(...blamed.scales)}); a GPU truly over still comes down to ${over.scales[1199]}`)
+  assert.ok(over.scales[1199] <= 0.65 && shareOf(over.gaps, 600, 1200, (g) => g > B60 + 1) <= 0.05, `blame: a GPU truly over with a busy thread still comes down (scale ${over.scales[1199]})`)
+  console.log(`res-governor blame: the MacBook's thread (7 to 11 ms a frame) and a late GPU: locked after ${Math.round(msOf(a, 0, taken))} ms (blamed at half a frame: never); one frame in four late at any picture: locked ${Math.round(msOf(quarter, 600, at))} ms on, picture back at ${quarter.scales[3599]}`)
 }
 
 // ── 18. A whole cost: the hold at 30 is let go when the floor fits, whatever shrinks with the pixels; a tier change
@@ -607,7 +692,7 @@ const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i
   assert.ok(a.paces[2399] > B60 + 1 && a.g.paceMs === 0, `floor's reading: held at 30 while no picture fits, let go when the floor does (fitted to ${a.g.paceMs.toFixed(1)} ms at the end)`)
   assert.ok(shareOf(a.gaps, 3900, 5400, (g) => g <= B60 + 1) >= 0.97, `floor's reading: ${shareOf(a.gaps, 3900, 5400, (g) => g <= B60 + 1).toFixed(3)} of the last 25 s at 60`)
   // (The same with the visits off: the model alone, with what it has fitted of the split.)
-  const model = play({ frames: 5400, gpu: split, start: 1, config: { visitHolds: [1e9] } })
+  const model = play({ frames: 5400, gpu: split, start: 1, config: { visitHolds: [1e12] } })
   // A tier change (another floor) asks afresh.
   const g = createGovernor(RANGE)
   for (let i = 0; i < 1500; i++) { if (i % 3) g.sample(g.scale, 40 * g.scale * g.scale, 0, 14 + 40 * g.scale * g.scale - 0.5 * g.shed); g.frame({ budgetMs: B60, intervalMs: 2 * B60, workCpuMs: 3, refreshMs: B60 }) }
@@ -701,17 +786,319 @@ const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i
   console.log(`res-governor phone: ${t.frames} frames in 30 s, ${t.moves} step moves, no pump (quick steps, lenient probes: ${pumped.frames} frames, ${pumped.moves} moves, ${pumped.pumps} pumping windows); over at the floor: stays; a step that fails is shed again in ${longest} frames`)
 }
 
-// ── 21. Given back at the floor's frame, the picture may have only the late frames the floor had. ───────────────────
+// ── 21. Under a lock the picture keeps headroom: a frame late at 30 is three refreshes long. ───────────────────────
 {
   // The M1 Pro's cost with a quarter of jitter: at the floor nothing is later than 33 ms; at scale 0.8 nearly half the
-  // frames take a third refresh. The picture stops where 5% of them do.
+  // frames take a third refresh. Under the lock the picture stops where under one frame in a hundred does (the
+  // MacBook's climbed until 2 to 4.5% did, 2026-12-08).
   const noisy = (i, s, shed) => { const j = 1 + 0.25 * noise(i); return { ms: (12.8 + 30.8 * s * s - 0.3 * shed) * j, scaled: 30.8 * s * s * j } }
-  const a = play({ frames: 5400, gpu: noisy, kind: 'partial', seen: () => 0.25, start: 0.8 })
-  const slow = shareOf(a.gaps, 2700, 5400, (g) => g > 2 * B60 + 1)
-  assert.ok(a.g.paceMs > B60 && slow <= 0.1, `tolerance: ${slow.toFixed(3)} of frames slower than the floor's 30 (want <= 0.1)`)
-  const lax = play({ frames: 5400, gpu: noisy, kind: 'partial', seen: () => 0.25, start: 0.8, config: { paceTolerance: 0.85 } })
-  assert.ok(shareOf(lax.gaps, 2700, 5400, (g) => g > 2 * B60 + 1) > slow * 2 + 0.05, `tolerance control: with no limit the picture should climb into a slower frame (${shareOf(lax.gaps, 2700, 5400, (g) => g > 2 * B60 + 1).toFixed(3)})`)
-  console.log(`res-governor tolerance: given back at 30, ${slow.toFixed(3)} of frames slower (no limit: ${shareOf(lax.gaps, 2700, 5400, (g) => g > 2 * B60 + 1).toFixed(3)})`)
+  // And the same machine with one frame in twenty-five half as dear again (a crash's wear, a block arriving): over
+  // scale 0.55 each of those is three refreshes long, and never two of them come close enough for the quick average.
+  const spiky = (i, s, shed) => { const j = chance(i) < 0.04 ? 1.5 : 1; return { ms: (12.8 + 30.8 * s * s - 0.3 * shed) * j, scaled: 30.8 * s * s * j } }
+  for (const gpu of [noisy, spiky]) {
+    const a = play({ frames: 5400, gpu, kind: 'partial', seen: () => 0.25, start: 0.8, slowest: 2 * B60 }), taken = lockedAt(a)
+    const slow = shareOf(a.gaps, taken, 5400, (g) => g > 2 * B60 + 1)
+    assert.ok(taken > 0 && slow < 0.01 && a.sheds[5399] === 0, `headroom (${gpu === noisy ? 'jitter' : 'spikes'}): ${slow.toFixed(4)} of frames under the lock three refreshes long (want < 0.01), ${a.sheds[5399]} steps shed`)
+  }
+  const a = play({ frames: 5400, gpu: spiky, kind: 'partial', seen: () => 0.25, start: 0.8, slowest: 2 * B60 })
+  const taken = lockedAt(a)
+  const slow = shareOf(a.gaps, taken, 5400, (g) => g > 2 * B60 + 1), early = shareOf(a.gaps, taken, taken + 900, (g) => g > 2 * B60 + 1)
+  assert.ok(taken > 0 && slow < 0.01 && early < 0.01, `headroom: ${slow.toFixed(4)} of frames under the lock three refreshes long, ${early.toFixed(4)} of its first 30 s (want < 0.01)`)
+  assert.ok(a.scales[5399] >= 0.55 && a.sheds[5399] === 0, `headroom: and the picture is still given back, to where the spikes fit (scale ${a.scales[5399]})`)
+  const lax = play({ frames: 5400, gpu: spiky, kind: 'partial', seen: () => 0.25, start: 0.8, slowest: 2 * B60, config: { lockLate: Infinity } })
+  const laxSlow = shareOf(lax.gaps, lockedAt(lax), 5400, (g) => g > 2 * B60 + 1)
+  assert.ok(laxSlow > slow * 2 + 0.02, `headroom control: read against the quick average alone the picture should climb into a slower frame (${laxSlow.toFixed(3)})`)
+  console.log(`res-governor headroom: under the lock ${slow.toFixed(4)} of frames three refreshes long, scale up to ${Math.max(...a.scales.slice(taken))} (no headroom: ${laxSlow.toFixed(3)})`)
+}
+
+// ── 22 to 27 (#941, even frames): where the mode's rate cannot be held, the pacer is asked for the next whole fraction
+//       of the refresh that can be, and frames come evenly at it. Each of these fails on a governor without `lockMs`. ──
+assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor says what it asks of the pacer (`lockMs`)')
+
+// ── 22. The M1 Pro at Medium (no picture reaches 60): locked to 30 within 3 s, kept 10 s, let go only by a visit. ───
+{
+  // 16 ms + 32 ms x scale^2 with two fifths of jitter: 14 to 34 ms at the floor, 24 on average, so unlocked it draws 40
+  // a second in frames of one and two refreshes, mixed (the owner's judder of 2026-12-08 on the ultrawide window at
+  // Medium: 292 gaps of one refresh, 726 of two).
+  const m1 = (i, s, shed) => { const j = 0.6 + 0.8 * chance(i); return { ms: (16 + 32 * s * s - 0.3 * shed) * j, scaled: 32 * s * s * j } }
+  const a = play({ frames: 2400, gpu: m1, kind: 'partial', seen: () => 0.25, start: 0.8, slowest: 2 * B60, interval: swapChain() })
+  const taken = lockedAt(a), takenMs = msOf(a, 0, taken)
+  assert.ok(taken > 0 && Math.abs(a.locks[taken] - 2 * B60) < 0.01, `lock: the pacer is asked for 30 (two refreshes), got ${a.locks[taken]?.toFixed(1)} ms`)
+  assert.ok(takenMs <= 3000, `lock: taken ${Math.round(takenMs)} ms after the frames first came late (want <= 3000)`)
+  // Kept at least a visit's first hold; the visit lets it go for as long as it takes to find the floor late, and takes it again.
+  const letGo = firstAt(taken, 2400, (i) => a.locks[i] === 0), back = firstAt(taken + letGo, 2400, (i) => a.locks[i] > 0)
+  const keptMs = msOf(a, taken, taken + letGo), visitMs = msOf(a, taken + letGo, taken + letGo + back)
+  assert.ok(keptMs >= 10_000 - 50 && keptMs <= 10_600, `lock: kept ${Math.round(keptMs)} ms before the floor is asked again (want 10 s)`)
+  assert.ok(a.sheds[taken + letGo] === QUALITY_STEPS.length && visitMs <= 300, `lock: the visit that finds the floor late lets go for ${Math.round(visitMs)} ms (want <= 300: it is over at the late frame that settles it)`)
+  // Control: a visit that runs its whole length lets the lock go for seconds, a burst of 40 to 60 frames a second.
+  const whole = play({ frames: 2400, gpu: m1, kind: 'partial', seen: () => 0.25, start: 0.8, slowest: 2 * B60, interval: swapChain(), config: { visitEarly: false } })
+  const wTaken = lockedAt(whole), wLetGo = firstAt(wTaken, 2400, (i) => whole.locks[i] === 0)
+  assert.ok(msOf(whole, wTaken + wLetGo, wTaken + wLetGo + firstAt(wTaken + wLetGo, 2400, (i) => whole.locks[i] > 0)) > 1000, 'lock control: a visit with no early answer should let the lock go for a second and more')
+  const second = firstAt(taken + letGo + back, 2400, (i) => a.locks[i] === 0)
+  assert.ok(msOf(a, taken + letGo + back, taken + letGo + back + second) >= 20_000 - 50, 'lock: and the next visit is 20 s on')
+  // Twice confirmed, the floor is asked rarely: 80 s on, then every 160 s (a visit is a burst of frames at another rate).
+  const long = play({ frames: 6000, gpu: m1, kind: 'partial', seen: () => 0.25, start: 0.8, slowest: 2 * B60, interval: swapChain() })
+  const asked = visitsOf(long, lockedAt(long) + 1)
+  assert.ok(asked.length >= 3 && Math.abs(msOf(long, asked[1], asked[2]) - 80_000) < 2000, `lock: the third visit is ${Math.round(msOf(long, asked[1], asked[2]) / 1000)} s after the second (want 80)`)
+  // The gate's 30 s: the rate changes once (60 to 30), and one visit interrupts it.
+  const end = firstAt(0, 2400, (i) => msOf(a, 0, i) >= 30_000)
+  let changes = 0
+  for (let i = 1; i < end; i++) if (a.locks[i] !== a.locks[i - 1]) changes++
+  assert.equal(changes, 3, `lock: in 30 s the lock is taken once and one visit lets go and takes it again (${changes} changes)`)
+  const settled = firstAt(0, 2400, (i) => msOf(a, 0, i) >= 3000)
+  assert.ok(evenOf(a, settled, end) >= 0.95, `lock: ${evenOf(a, settled, end).toFixed(3)} of gaps even after the first 3 s (want >= 0.95)`)
+  assert.ok(a.sheds[end - 1] === 0 && Math.max(...a.scales.slice(taken, end)) >= 0.55, `lock: the picture is given back under it (${a.sheds[end - 1]} steps shed, scale up to ${Math.max(...a.scales.slice(taken, end))})`)
+  // Control: the same governor with a pacer that is never asked draws the judder it was built to end.
+  const unasked = play({ frames: 2400, gpu: m1, kind: 'partial', seen: () => 0.25, start: 0.8, slowest: 2 * B60, pacer: false, interval: swapChain() })
+  assert.ok(evenOf(unasked, settled, end) < 0.9, `lock control: with the pacer not asked the frames should be mixed (${evenOf(unasked, settled, end).toFixed(3)} even)`)
+  console.log(`res-governor lock: 60 that cannot be held: 30 asked of the pacer after ${Math.round(takenMs)} ms, kept ${Math.round(keptMs)} ms, a visit lets go for ${Math.round(visitMs)} ms; ${evenOf(a, settled, end).toFixed(3)} of gaps even after 3 s (pacer not asked: ${evenOf(unasked, settled, end).toFixed(3)})`)
+}
+
+// ── 23. The lock is taken where it helps and not where it does not: under 85% of frames on the mode's beat at the
+//       floor takes it within 3 s; 90% or more never does (the play gate passes such a run); 95% lets it go. ───────────
+{
+  const at = (p, start, config = {}, frames = 3600) => { const a = play({ frames, gpu: near(p), kind: 'partial', seen: () => 0.25, start, slowest: 2 * B60, config }); const taken = lockedAt(a); return { a, taken, ms: taken < 0 ? Infinity : msOf(a, 0, taken) } }
+  /** Times the picture's lock was let go for good (a visit that found the mode's frame), not a visit's own pause. */
+  const releases = (a) => { let n = 0; for (let i = 1; i < a.paces.length; i++) if (a.paces[i] === 0 && a.paces[i - 1] > 0 && a.sheds[i - 1] < QUALITY_STEPS.length && !(a.sheds[i] === QUALITY_STEPS.length && a.locks[i] === 0 && a.paces.slice(i, i + 400).some((p) => p > 0))) n++; return n }
+  // One frame in three late (the MacBook's 39 to 45 frames a second): locked within 3 s from the floor or near it; one
+  // in four too. From scale 0.8 the way down comes first, a tenth at a time (a picture between may hold the rate).
+  const third = at(0.33, 0.55), fourth = at(0.25, 0.55), far = at(0.33, 0.8)
+  assert.ok(third.ms <= 3000 && fourth.ms <= 3000, `take: one frame in three late, locked after ${Math.round(third.ms)} ms; one in four, ${Math.round(fourth.ms)} ms (want <= 3000)`)
+  assert.ok(far.ms <= 3500, `take: one in three from scale 0.8, locked after ${Math.round(far.ms)} ms (want <= 3500)`)
+  // One in five is 80% on the beat: taken, once a visit's frames say so (they are the evidence; 8 s at most here).
+  const fifth = at(0.2, 0.55)
+  assert.ok(fifth.ms <= 8000, `take: one frame in five late, locked after ${Math.round(fifth.ms)} ms (want <= 8000)`)
+  const settled = firstAt(0, 3600, (i) => msOf(third.a, 0, i) >= 3000), end = firstAt(0, 3600, (i) => msOf(third.a, 0, i) >= 30_000)
+  assert.ok(evenOf(third.a, settled, end) >= 0.95, `take: ${evenOf(third.a, settled, end).toFixed(3)} of gaps even after the first 3 s (want >= 0.95)`)
+  // Control: with no lock to take it stays at 60 with one frame in three late, for good.
+  const content = at(0.33, 0.55, { takeShare: Infinity })
+  assert.ok(content.taken < 0 && evenOf(content.a, 180, 3600) < 0.9, `take control: with the lock off the frames should stay mixed (${content.taken < 0 ? 'no lock' : 'locked'}, ${evenOf(content.a, 180, 3600).toFixed(3)} even)`)
+  // Nine frames in ten on the beat, or more, take no lock in five minutes, and no step is left shed for the asking:
+  // one in 30, in 20, in 16 late (the review of #1014: every step was shed for 23 to 84% of five minutes there; main,
+  // 0.5 to 2%), and one in 12 and in 11 (locked for 91% of them before).
+  const said = []
+  for (const p of [0.03, 0.04, 0.05, 0.06, 0.08, 0.09]) {
+    const a = play({ frames: 18_000, gpu: near(p), kind: 'partial', seen: () => 0.25, start: 0.6, slowest: 2 * B60 })
+    const allShed = shareOf(a.sheds, 0, 18_000, (n) => n === QUALITY_STEPS.length)
+    assert.ok(lockedAt(a) < 0, `no lock: ${Math.round(100 - p * 100)}% of frames on the beat took a lock`)
+    assert.ok(allShed <= (p <= 0.06 ? 0.02 : 0.05) && a.sheds[17_999] === 0, `no lock: ${Math.round(p * 100)}% late: every step shed for ${(allShed * 100).toFixed(1)}% of five minutes (want <= ${p <= 0.06 ? 2 : 5}%: main's 0.5 to 2 and 5), ${a.sheds[17_999]} at the end`)
+    said.push(`${Math.round(p * 100)}%: ${(allShed * 100).toFixed(1)}%`)
+  }
+  // Control: asked at one frame in twenty, the floor is visited again and again, or locked.
+  const eager = play({ frames: 18_000, gpu: near(0.06), kind: 'partial', seen: () => 0.25, start: 0.6, slowest: 2 * B60, config: { takeShare: 0.05, releaseShare: 0.02 } })
+  assert.ok(lockedAt(eager) >= 0 || shareOf(eager.sheds, 0, 18_000, (n) => n === QUALITY_STEPS.length) > 0.05, 'no lock control: asked at one in twenty the floor should be locked or left with its steps shed')
+  // Between the two (85 to 90% on the beat) either may be: but a lock taken is never let go and taken again, since
+  // letting go asks for 95%. Five minutes at 10, 12 and 15% late: no release.
+  for (const p of [0.1, 0.12, 0.15]) { const a = at(p, 0.6, {}, 18_000).a; assert.equal(releases(a), 0, `no flap: ${Math.round(p * 100)}% late: the lock was let go ${releases(a)} times in five minutes`) }
+  // A floor that comes to hold the rate (one frame in three late for 7 s, then one in thirty): the first visit after
+  // lets the lock go, and the steps it kept shed come back.
+  const eased = play({ frames: 3600, gpu: near((i) => (i < 300 ? 0.33 : 0.03)), kind: 'partial', seen: () => 0.25, start: 0.55, slowest: 2 * B60 })
+  const took = lockedAt(eased), freed = firstAt(took, 3600, (i) => eased.paces[i] === 0 && eased.locks[i] === 0 && eased.gaps[i] <= B60 + 1 && eased.paces.slice(i, i + 300).every((p) => p === 0))
+  assert.ok(took > 0 && msOf(eased, took, took + freed) <= 10_000 + 2500, `release: a floor 97% on the beat lets the lock go ${Math.round(msOf(eased, took, took + freed))} ms after it was taken (want <= 12500: the first visit, 10 s on)`)
+  assert.ok(eased.sheds[3599] === 0 && Math.max(...eased.paces.slice(took + freed)) === 0, `release: and it stays let go, with the steps back (${eased.sheds[3599]} shed)`)
+  // Control: asked for one late frame in a hundred, a floor at one in thirty keeps the lock.
+  const strict = play({ frames: 3600, gpu: near((i) => (i < 300 ? 0.33 : 0.03)), kind: 'partial', seen: () => 0.25, start: 0.55, slowest: 2 * B60, config: { releaseShare: 0.005 } })
+  assert.ok(strict.g.given, 'release control: asked for one late frame in two hundred the lock should be kept')
+  // One frame in thirty late is a rate that is held: no visit in two minutes, and the picture is not brought down for it.
+  const fine = play({ frames: 7200, gpu: near(0.03), kind: 'partial', seen: () => 0.25, start: 0.67, slowest: 2 * B60 })
+  assert.ok(lockedAt(fine) < 0 && fine.g.visits === 0 && Math.min(...fine.scales) >= 0.6, `no lock: one frame in thirty late takes no lock (lowest scale ${Math.min(...fine.scales)}, ${fine.g.visits} visits)`)
+  console.log(`res-governor take and leave: late at the floor one frame in three: 30 asked after ${Math.round(third.ms)} ms (from 0.8: ${Math.round(far.ms)}), one in four ${Math.round(fourth.ms)}, one in five ${Math.round(fifth.ms)} (lock off: never, ${evenOf(content.a, 180, 3600).toFixed(3)} even); no lock in five minutes, every step shed for ${said.join(', ')}; a floor back at 97%: let go ${Math.round(msOf(eased, took, took + freed))} ms after the lock`)
+}
+
+// ── 24. Late frames the thread made take no lock: a crash's slow frames, and long tasks between frames. ─────────────
+{
+  // A machine that holds 60 only at its floor (10 ms there), and a crash: for four seconds the thread works 30 to 60 ms
+  // a frame (the ROG Ally's `steer` and `draw` laps in a pile-up). Its own work overran the frame: no picture and no
+  // lock would have made those frames sooner.
+  const holds = (_i, s, shed) => ({ ms: 6 + 16 * s * s - 0.2 * shed, scaled: 16 * s * s })
+  const crash = (i) => (i >= 600 && i < 690 ? 30 + 30 * ((noise(i) + 1) / 2) : 3)
+  // (Through four seconds of it the thread's smoothed work alone says the frame is the thread's, `cpuBoundShare`; a
+  // 26 ms lap every third frame stays under that, and is held by each late frame's own work, `heldShare`.)
+  const laps = (i) => (i >= 600 && i < 840 && i % 3 === 0 ? 26 : 3)
+  for (const thread of [crash, laps]) {
+    const x = play({ frames: 1800, gpu: holds, kind: 'partial', seen: () => 0.25, thread, start: 0.5, slowest: 2 * B60 })
+    assert.ok(lockedAt(x) < 0 && x.g.visits === 0 && Math.max(...x.sheds) === 0, `thread (${thread === crash ? 'a crash' : 'a lap every third frame'}): no lock, no visit, nothing shed (${x.g.visits} visits)`)
+  }
+  const a = play({ frames: 1800, gpu: holds, kind: 'partial', seen: () => 0.25, thread: laps, start: 0.5, slowest: 2 * B60 })
+  assert.ok(lockedAt(a) < 0 && a.g.lockChanges === 0 && a.g.visits === 0 && Math.max(...a.sheds) === 0, `thread: a crash's slow frames take no lock and shed nothing (${a.g.lockChanges} lock changes, ${a.g.visits} visits)`)
+  // Control: with every late frame counted as the GPU's, the floor is asked in the middle of the crash and the lock taken.
+  const counted = play({ frames: 1800, gpu: holds, kind: 'partial', seen: () => 0.25, thread: laps, start: 0.5, slowest: 2 * B60, config: { heldShare: Infinity } })
+  assert.ok(lockedAt(counted) >= 600 && lockedAt(counted) < 840, `thread control: counted as the GPU's, the thread's late frames should take the lock (${lockedAt(counted)})`)
+  // Long tasks between frames (a collection, a worker's answer decoded): each frame begins 40 ms after its refresh,
+  // with little work of its own. The same: no lock; counted, a lock.
+  const tasks = (i) => (i >= 600 && i < 690 ? 40 : 0)
+  const late = (i, c, held, lock = 0) => Math.ceil(Math.max(c.ms, held, tasks(i), lock, B60) / B60 - 1e-9) * B60
+  const b = play({ frames: 1800, gpu: holds, kind: 'partial', seen: () => 0.25, waits: (i) => tasks(i), interval: late, start: 0.5, slowest: 2 * B60 })
+  const bCounted = play({ frames: 1800, gpu: holds, kind: 'partial', seen: () => 0.25, waits: (i) => tasks(i), interval: late, start: 0.5, slowest: 2 * B60, config: { heldShare: Infinity } })
+  assert.ok(lockedAt(b) < 0 && b.g.visits === 0 && lockedAt(bCounted) >= 600, `thread: long tasks take no lock (${b.g.visits} visits; counted as the GPU's: locked at frame ${lockedAt(bCounted)})`)
+  // With a whole cost the lock is the model's (the passes read), so a crash cannot take it whatever is counted; its
+  // late frames must still not bring the picture down.
+  const w = play({ frames: 1800, gpu: holds, kind: 'whole', thread: crash, start: 0.67, slowest: 2 * B60 })
+  assert.ok(lockedAt(w) < 0 && Math.min(...w.scales) >= 0.6, `thread (whole cost): no lock, and the picture stays (lowest scale ${Math.min(...w.scales)})`)
+  console.log(`res-governor thread's late frames: no lock for a crash or for long tasks (counted as the GPU's: locked at frames ${lockedAt(counted)} and ${lockedAt(bCounted)})`)
+}
+
+// ── 25. A whole cost: the lock is the model's, taken within 3 s, and a visit reads the floor's passes without letting
+//       it go; nor is it let go when the readings stop. ────────────────────────────────────────────────────────────────
+{
+  // Case 18's machine: no picture fits 60 until the scene gets 40% cheaper at frame 2400.
+  const split = (i, s, shed) => { const l = i < 2400 ? 1 : 0.6; return { ms: (14 + 40 * s * s - 0.5 * shed) * l, scaled: 10 * s * s * l } }
+  const a = play({ frames: 5400, gpu: split, start: 1, slowest: 2 * B60 })
+  const taken = lockedAt(a), freed = firstAt(taken, 5400, (i) => a.locks[i] === 0)
+  assert.ok(taken > 0 && Math.abs(a.locks[taken] - 2 * B60) < 0.01, 'whole lock: the model\'s frame is asked of the pacer')
+  const visits = visitsOf(a, taken).filter((at) => at < taken + freed)
+  assert.ok(visits.length >= 2 && a.g.lockChanges === 2, `whole lock: ${visits.length} visits before the floor fits, and the lock changed ${a.g.lockChanges} times (taken, let go)`)
+  assert.equal(shareOf(a.gaps, taken, taken + freed, (g) => Math.abs(g - 2 * B60) > 1), 0, 'whole lock: every frame under it is two refreshes long, through the visits too')
+  assert.ok(taken + freed > 2400 && shareOf(a.gaps, 3900, 5400, (g) => g <= B60 + 1) >= 0.97, 'whole lock: let go when the passes read at the floor fit, and 60 holds')
+  // An integrated GPU (the review of #1014): 23.5 ms at the floor, 20.7 with every step shed, frames as a swap chain
+  // gives them. One visit reads the floor with every step shed: locked within 3 s (shed one every 45 frames first, it
+  // took 9 s at 45 frames a second). Then the stamps stop for 300 frames: the lock is kept. Then the scene gets 45% cheaper.
+  const intel = (i, s, shed) => { const l = i < 6000 ? 1 : 0.55; return { ms: (16 + 30 * s * s - 0.4 * shed) * l, scaled: 12 * s * s * l } }
+  const b = play({ frames: 9000, gpu: intel, start: 0.67, slowest: 2 * B60, interval: swapChain(), reads: (i) => !(i >= 3000 && i < 3300) })
+  const at = lockedAt(b), end = firstAt(0, 9000, (i) => msOf(b, 0, i) >= 30_000)
+  assert.ok(at > 0 && msOf(b, 0, at) <= 3000, `whole lock: an integrated GPU's lock is taken after ${at < 0 ? 'never' : Math.round(msOf(b, 0, at))} ms (want <= 3000)`)
+  assert.ok(evenOf(b, 0, end) >= 0.9, `whole lock: its first 30 s are ${evenOf(b, 0, end).toFixed(3)} even, from the page's first frame (want >= 0.9)`)
+  assert.equal(shareOf(b.locks, at, 6000, (l) => l === 0), 0, 'whole lock: kept through 300 frames without a reading')
+  const let_go = firstAt(6000, 9000, (i) => b.locks[i] === 0)
+  assert.ok(msOf(b, 6000, 6000 + let_go) <= 12_000 && b.g.lockChanges === 2, `whole lock: let go ${Math.round(msOf(b, 6000, 6000 + let_go))} ms after the scene got cheaper, and the lock changed ${b.g.lockChanges} times in all`)
+  // A floor the steps do buy (20 ms there, 11.6 with every step shed) takes no lock: the visit reads it, and the steps
+  // are then shed one at a time, each with its saving measured.
+  const bought = play({ frames: 1800, gpu: (_i, s, shed) => ({ ms: 5 + 60 * s * s - 1.2 * shed, scaled: 60 * s * s }), start: 1, slowest: 2 * B60 })
+  assert.ok(lockedAt(bought) < 0 && visitsOf(bought).length === 1 && bought.sheds[1799] >= 3 && bought.sheds[1799] < QUALITY_STEPS.length, `whole lock: a floor that fits with steps shed is not locked (${visitsOf(bought).length} visit, ${bought.sheds[1799]} steps shed at the end)`)
+  console.log(`res-governor whole lock: asked of the pacer for ${freed} frames, ${visits.length} visits under it, let go ${taken + freed - 2400} frames after the floor fits; an integrated GPU: locked after ${Math.round(msOf(b, 0, at))} ms, ${evenOf(b, 0, end).toFixed(3)} even over its first 30 s, kept without readings`)
+}
+
+// ── 26. A floor that wavers: a lock taken again soon after a release starts from the next, longer hold. ─────────────
+{
+  // The worst floor for flapping: on time whenever it is asked (through every visit, and for 3 s after one lets the
+  // lock go), one frame in three late the rest of the time. Every visit finds the mode's frame, and every release fails.
+  const waverRun = (config = {}) => {
+    const g = createGovernor(RANGE, config)
+    g.pin(0.55); g.unpin()
+    const drawn = [], releasedAt = []
+    let was = false, ms = 0, calmUntil = 0
+    for (let i = 0; ms < 180_000 && i < 12_000; i++) {
+      const s = g.scale, asked = g.given && g.lockMs === 0 && g.shed === QUALITY_STEPS.length
+      const cost = near(asked || ms < calmUntil ? 0 : 0.33)(i, s, g.shed)
+      drawn.push({ s, cost })
+      if (i >= 2 && i % 3 === 0) { const d = drawn[i - 2]; g.sample(d.s, d.cost.scaled * 0.25, (d.cost.ms - d.cost.scaled) * 0.25) }
+      const gap = Math.max(Math.ceil(Math.max(B60, g.lockMs ?? 0) / B60 - 1e-9), Math.ceil(cost.ms / B60 - 1e-9)) * B60
+      g.frame({ budgetMs: B60, intervalMs: gap, workCpuMs: 3, heldMs: 3, workMs: 3, refreshMs: B60, slowestMs: 2 * B60 })
+      ms += gap
+      // (A release: a visit found the mode's frame, and the picture is no longer given back.)
+      if (was && !g.given) { releasedAt.push(ms); calmUntil = ms + 3000 }
+      was = g.given
+    }
+    return { g, releasedAt }
+  }
+  const a = waverRun(), flat = waverRun({ visitHolds: [10_000] })
+  const apart = a.releasedAt.slice(1).map((at, n) => Math.round((at - a.releasedAt[n]) / 1000))
+  assert.ok(a.releasedAt.length >= 3 && a.releasedAt.length <= 4, `waver: ${a.releasedAt.length} releases in 3 minutes (want 3 or 4: after 10 s, then 20, 40, 80 more)`)
+  assert.ok(apart.every((gap, n) => n === 0 || gap >= apart[n - 1] * 1.5), `waver: each lock is held longer than the last (releases ${apart.join(', ')} s apart)`)
+  assert.ok(flat.releasedAt.length >= a.releasedAt.length * 2, `waver control: with every hold 10 s it should let go far more often (${flat.releasedAt.length})`)
+  console.log(`res-governor waver: a floor on time only when asked: ${a.releasedAt.length} releases in 3 minutes, ${apart.join(', ')} s apart (every hold 10 s: ${flat.releasedAt.length})`)
+}
+
+// ── 27. The whole fractions, by display: the next one that can be held, and never under Quality's lock. ─────────────
+{
+  // [Hz, the mode's refreshes a frame, Quality's, a floor of this many ms -> refreshes asked for]
+  const DISPLAYS = [
+    [60, 1, 2, [[20, 2], [40, 2]]],
+    [120, 2, 4, [[20, 3], [27, 4], [45, 4]]],
+    [144, 2, 4, [[16, 3], [24, 4], [45, 4]]],
+    [165, 3, 5, [[22, 4], [27, 5], [45, 5]]],
+  ]
+  const said = []
+  for (const [hz, own, quality, floors] of DISPLAYS) {
+    const refresh = 1000 / hz
+    for (const [ms, want] of floors) {
+      const a = play({ frames: 1500, gpu: (_i, s, shed) => ({ ms: ms + 30 * (s * s - 0.25) - 0.05 * shed, scaled: 30 * s * s }), kind: 'partial', seen: () => 0.25, start: 0.6, refresh, budget: own * refresh, slowest: quality * refresh })
+      const asked = Math.round(a.g.lockMs / refresh)
+      assert.equal(asked, want, `fractions: ${hz} Hz, a ${ms} ms floor under the mode's ${Math.round(hz / own * 10) / 10} fps: ${asked} refreshes a frame asked for (want ${want}: ${Math.round(hz / want * 100) / 100} fps)`)
+      assert.ok(Math.max(...a.locks) <= quality * refresh + 0.01, `fractions: ${hz} Hz: never a longer frame than Quality's lock (${Math.max(...a.locks).toFixed(1)} ms)`)
+      said.push(`${hz} Hz ${ms} ms: ${Math.round(hz / asked * 100) / 100}`)
+    }
+  }
+  // The second rung: locked at 41.25 on 165 Hz, the scene gets dearer than that frame at the floor: 33 next, and no further.
+  const refresh = 1000 / 165
+  const dearer = play({ frames: 6000, gpu: (i, s, shed) => ({ ms: (i < 1500 ? 22 : 27) + 30 * (s * s - 0.25) - 0.05 * shed, scaled: 30 * s * s }), kind: 'partial', seen: () => 0.25, start: 0.6, refresh, budget: 3 * refresh, slowest: 5 * refresh })
+  assert.ok(Math.round(dearer.locks[1400] / refresh) === 4 && Math.round(dearer.g.lockMs / refresh) === 5, `fractions: 165 Hz, 55 to 41.25 to 33 as the floor gets dearer (${Math.round(dearer.locks[1400] / refresh)} then ${Math.round(dearer.g.lockMs / refresh)} refreshes)`)
+  console.log(`res-governor fractions (fps asked of the pacer): ${said.join(' · ')}; 165 Hz as the floor gets dearer: 55, 41.25, 33`)
+}
+
+// ── 28. A first visit the world's arrival cuts short is made again a step's wait on, not 10 s of late frames on. ───
+{
+  const m1 = (i, s, shed) => ({ ms: 12.8 + 30.8 * s * s - 0.3 * shed, scaled: 30.8 * s * s })
+  const plain = play({ frames: 600, gpu: m1, kind: 'partial', seen: () => 0.25, start: 0.8, slowest: 2 * B60 })
+  const first = visitsOf(plain)[0]
+  const cut = play({ frames: 900, gpu: m1, kind: 'partial', seen: () => 0.25, start: 0.8, slowest: 2 * B60, arriving: (i) => i >= first + 2 && i < first + 62 })
+  const again = visitsOf(cut, first + 3)[0] - (first + 62), taken = lockedAt(cut)
+  assert.ok(again >= 0 && again <= 90, `cut visit: asked again ${again} frames after the arrival (want <= 90: 150 frames of the mode's rate, each interval two)`)
+  assert.ok(taken > 0 && msOf(cut, first + 62, taken) <= 3500, `cut visit: locked ${Math.round(msOf(cut, first + 62, taken))} ms after the arrival (want <= 3500; with 10 s to wait it shed a step every 2.5 s meanwhile)`)
+  console.log(`res-governor cut visit: asked again ${again} frames after the arrival, locked ${Math.round(msOf(cut, first + 62, taken))} ms after it`)
+}
+
+// ── 29. The holds are times, whatever the display: a lock is kept 10 s before its floor is first asked again. ───────
+{
+  // [Hz, the mode's refreshes a frame, Quality's, the floor's frame ms]. Counted in frames of the mode's rate (each
+  // interval rounded to a whole number of them) the first hold was 7.5 s on 120 Hz, 6.4 on 144, 14.5 on 165 at 41.25.
+  const said = []
+  for (const [hz, own, quality, floorMs] of [[60, 1, 2, 22], [120, 2, 4, 21], [144, 2, 4, 20], [165, 3, 5, 22], [165, 3, 5, 27], [240, 4, 8, 22]]) {
+    const refresh = 1000 / hz
+    const a = play({ frames: 6000, gpu: (i, s, shed) => ({ ms: (floorMs + 30 * (s * s - 0.25) - 0.05 * shed) * (0.95 + 0.1 * chance(i)), scaled: 30 * s * s }), kind: 'partial', seen: () => 0.25, start: 0.6, refresh, budget: own * refresh, slowest: quality * refresh })
+    const taken = lockedAt(a), letGo = firstAt(taken, 6000, (i) => a.locks[i] === 0), ms = msOf(a, taken, taken + letGo)
+    assert.ok(taken > 0 && ms >= 10_000 - 50 && ms <= 10_600, `holds: ${hz} Hz, locked at ${Math.round(100_000 / a.locks[taken]) / 100} fps: kept ${Math.round(ms)} ms before the first visit (want 10 s)`)
+    said.push(`${hz} Hz at ${Math.round(100_000 / a.locks[taken]) / 100}: ${Math.round(ms)}`)
+  }
+  console.log(`res-governor holds (ms a lock is kept before its floor is first asked): ${said.join(' · ')}`)
+}
+
+// ── 30. Another display, or another rate, under a lock: the lock is fitted again at once, or the floor asked afresh. ─
+{
+  /** A governor locked on `hz` (its mode `own` refreshes a frame, Quality's `quality`) by a floor of `floorMs`. */
+  const locked = (hz, own, quality, floorMs) => {
+    const refresh = 1000 / hz, g = createGovernor(RANGE)
+    g.pin(0.6); g.unpin()
+    for (let i = 0; i < 900 && !(g.lockMs > 0); i++) {
+      if (i % 3 === 0) g.sample(g.scale, 8 * g.scale * g.scale, 2)
+      g.frame({ budgetMs: own * refresh, intervalMs: Math.ceil(floorMs / refresh) * refresh, workCpuMs: 3, heldMs: 3, workMs: 3, refreshMs: refresh, slowestMs: quality * refresh })
+    }
+    return g
+  }
+  // [from Hz, own, Quality's, floor ms] -> [to Hz, own, Quality's, the refreshes a frame the lock is fitted to there]
+  const MOVES = [
+    [[60, 1, 2, 22], [144, 2, 4, 4]], // 33.3 ms is 4.8 refreshes of 144 Hz: Quality's lock there (36), not 5 refreshes (28.8)
+    [[60, 1, 2, 22], [165, 3, 5, 5]], // 33 on 165 Hz, not 6 refreshes (27.5)
+    [[60, 1, 2, 22], [120, 2, 4, 4]],
+    [[60, 1, 2, 22], [240, 4, 8, 8]],
+    [[165, 3, 5, 22], [60, 1, 2, 2]], // 24.2 ms (41.25) is 1.45 refreshes of 60 Hz: 30, where it had lost the lock
+    [[144, 2, 4, 20], [60, 1, 2, 2]],
+    [[120, 2, 4, 21], [165, 3, 5, 4]], // 25 ms is 4.1 refreshes of 165 Hz: 41.25, not 33
+    [[120, 2, 4, 21], [60, 1, 2, 2]],
+  ]
+  const said = []
+  for (const [[hz, own, quality, floorMs], [to, toOwn, toQuality, want]] of MOVES) {
+    const g = locked(hz, own, quality, floorMs), was = g.lockMs, refresh = 1000 / to
+    assert.ok(was > own * 1000 / hz, `move: locked on ${hz} Hz (${was.toFixed(1)} ms)`)
+    g.frame({ budgetMs: toOwn * refresh, intervalMs: was, workCpuMs: 3, heldMs: 3, workMs: 3, refreshMs: refresh, slowestMs: toQuality * refresh })
+    assert.ok(Math.abs(g.lockMs / refresh - want) < 0.01 && g.given, `move: ${hz} to ${to} Hz under a lock of ${Math.round(100_000 / was) / 100} fps: fitted to ${(g.lockMs / refresh).toFixed(2)} refreshes there at the next frame (want ${want}: ${Math.round(100 * to / want) / 100} fps)`)
+    assert.ok(g.lockMs <= toQuality * refresh + 0.01, `move: ${hz} to ${to} Hz: never a longer frame than Quality's lock`)
+    said.push(`${hz} to ${to} Hz: ${Math.round(100_000 / was) / 100} to ${Math.round(100 * to / want) / 100}`)
+  }
+  // The refresh as it is measured wanders by a hundredth: no move, and nothing changes.
+  const still = locked(60, 1, 2, 22), had = still.lockMs
+  still.frame({ budgetMs: B60 * 1.01, intervalMs: had, workCpuMs: 3, heldMs: 3, workMs: 3, refreshMs: B60 * 1.01, slowestMs: 2 * B60 * 1.01 })
+  assert.equal(still.lockMs, had, 'move: a refresh measured a hundredth off moves nothing')
+  // Another rate within Performance on the same display (120 Hz: 60 to every refresh): the floor's verdict was for
+  // another frame, so the lock is let go and the floor asked afresh (the next whole fraction under 120 is 60).
+  const rate = locked(120, 2, 4, 21), R120 = 1000 / 120
+  assert.ok(Math.abs(rate.lockMs - 3 * R120) < 0.01, 'rate: locked at 40 under a 60 on 120 Hz')
+  rate.frame({ budgetMs: R120, intervalMs: 3 * R120, workCpuMs: 3, heldMs: 3, workMs: 3, refreshMs: R120, slowestMs: 4 * R120 })
+  assert.ok(rate.lockMs === 0 && !rate.given, `rate: a new frame for the mode lets the lock go (asked for ${rate.lockMs.toFixed(1)} ms)`)
+  let n = 0
+  for (; n < 900 && !(rate.lockMs > 0); n++) { if (n % 3 === 0) rate.sample(rate.scale, 8 * rate.scale * rate.scale, 2); rate.frame({ budgetMs: R120, intervalMs: 3 * R120, workCpuMs: 3, heldMs: 3, workMs: 3, refreshMs: R120, slowestMs: 4 * R120 }) }
+  assert.ok(Math.abs(rate.lockMs - 3 * R120) < 0.01 && n * 3 * R120 <= 3000, `rate: and the floor is asked afresh: locked at ${(1000 / rate.lockMs).toFixed(1)} fps again ${Math.round(n * 3 * R120)} ms on`)
+  console.log(`res-governor move (fps the lock is fitted to at the next frame): ${said.join(' · ')}; a new rate on the same display asks afresh`)
 }
 
 // ── 15. Every pass stamped (page/gpu-frame-cost.ts), on stand-in GPU classes. ─────────────────────────────────────
