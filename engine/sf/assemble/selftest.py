@@ -287,6 +287,87 @@ def paint_map_steps(bad):
         e = r['edge_mm_p95']; ok = r['measured_m2'] >= 0.05 and e is not None and ((e <= 15) == want_pass)
         if not ok: bad.append(f'paint map {name}: stripe-edge p95 {e} mm over {r["measured_m2"]} m2, want {"at most" if want_pass else "over"} 15')
         else: print(f'  ok   paint map {name}: stripe-edge p95 {e} mm over {r["measured_m2"]} m2 ({"passes" if want_pass else "fails"} 15)')
+def glass_edge_check(bad):
+    # #961: (1) a ragged binary glass mask (sawtooth seam, detached specks on a painted chart, interior hole, unbled UV
+    # gutter) must FAIL maskgate's edge-quality detector; lampmask.clean_glass_mask on the same mask must PASS it
+    # without bleeding across a 2 px gutter onto a neighboring painted UV chart, while an over-blurred 10-texel ramp
+    # must FAIL aa_ramp_width_px.
+    # (2) render_frame_specks must FAIL a rendered frame with bright paint specks inside dark glass and PASS a clean one.
+    # (3) two-mesh pane car guard: when pane_* parts exist in car.glb, lampmask leaves outside glass R == 0 (preserving
+    # lamps) and maskgate fails if glass leaks onto outside and passes when R == 0.
+    import io
+    import cutlamps as CL, lampmask as LM, maskgate as MG
+    S = 256; yy, xx = np.mgrid[:S, :S]
+    chart_a = (xx >= 20) & (xx < 180) & (yy >= 20) & (yy < 236)
+    chart_b = (xx >= 182) & (xx < 236) & (yy >= 20) & (yy < 236)      # 2 px UV gutter separating an unrelated painted chart
+    covered = chart_a | chart_b
+    dist = (xx - 105) * 0.6 + (yy - 128) * 0.8
+    rng = np.random.default_rng(7)
+    raw = ((dist + rng.normal(0, 2.2, (S, S))) > 0) & chart_a
+    raw[140:146, 130:136] = False                                     # interior dropout hole
+    for sx, sy in ((35, 40), (50, 55), (65, 45), (40, 85), (55, 100), (45, 130), (60, 145), (35, 165)):
+        raw[sy:sy + 3, sx:sx + 3] = True                              # detached specks on paint side
+    old_r = raw.astype(np.uint8) * 255
+    q_old = MG.judge_edge_quality(MG.glass_edge_quality(old_r, covered))
+    if q_old['PASS']: bad.append(f'maskgate.judge_edge_quality: a ragged binary glass mask passed: {q_old}')
+    new_r = LM.clean_glass_mask(raw, covered)
+    q_new = MG.judge_edge_quality(MG.glass_edge_quality(new_r, covered))
+    leak = int((new_r[chart_b] > 0).sum())
+    if not q_new['PASS'] or leak > 0:
+        bad.append(f'lampmask.clean_glass_mask: fixed glass mask failed ({q_new}) or leaked {leak} px into neighboring chart')
+    # Over-blurred (~10+ texel) ramp must fail aa_ramp_width_px ceiling
+    blur_r = LM.clean_glass_mask(raw, covered, smooth_sigma=4.0, ramp_gain=1.0)
+    q_blur = MG.judge_edge_quality(MG.glass_edge_quality(blur_r, covered))
+    if q_blur['PASS'] or 'aa_ramp_width_px' not in q_blur['why']:
+        bad.append(f'maskgate.judge_edge_quality: over-blurred glass mask (width {q_blur["aa_ramp_width_px"]}) passed: {q_blur}')
+    # Render-level speck detector: bright paint specks inside rendered dark glass must fail, clean render must pass
+    hit = (xx >= 16) & (xx < 240) & (yy >= 16) & (yy < 240)
+    g_clean = np.clip((dist + 2.0) / 4.0, 0.0, 1.0).astype(np.float32) * hit
+    rgb_clean = np.full((S, S, 3), 0.85, np.float32) * (1.0 - g_clean[..., None]) + np.array([0.02, 0.025, 0.03], np.float32) * g_clean[..., None]
+    r_clean = MG.render_frame_specks(rgb_clean, g_clean, hit)
+    rgb_speck = rgb_clean.copy(); g_speck = g_clean.copy()
+    for sx in range(130, 220, 12):
+        for sy in range(130, 220, 12):
+            g_speck[sy:sy + 2, sx:sx + 2] = 0.0; rgb_speck[sy:sy + 2, sx:sx + 2] = 0.85   # 256 bright paint specks inside glass
+    r_speck = MG.render_frame_specks(rgb_speck, g_speck, hit)
+    if r_clean['bright_speck_px'] > 0 or r_speck['bright_speck_px'] <= MG.RENDER_BRIGHT_SPECK_PX_MAX:
+        bad.append(f'maskgate.render_frame_specks: clean={r_clean}, speckled={r_speck}')
+    # Two-mesh pane car guard: lampmask.build_mask_rgba(has_panes=True) leaves glass R == 0 while keeping lamps intact,
+    # and maskgate.measure fails if a pane car leaks glass onto outside and passes when R == 0.
+    vy, vx = np.nonzero(covered)
+    vnum = {'glass': raw[vy, vx].astype(float), 'head': ((vx < 40) & (vy < 60)).astype(float),
+            'tail': ((vx > 200) & (vy > 190)).astype(float), 'reflector': np.zeros(len(vy))}
+    vden = np.ones(len(vy))
+    rgba_pane = LM.build_mask_rgba(vnum, vden, vy, vx, S, has_panes=True)
+    rgba_uncut = LM.build_mask_rgba(vnum, vden, vy, vx, S, has_panes=False)
+    if rgba_pane[..., 0].max() != 0 or not np.array_equal(rgba_pane[..., 1:], rgba_uncut[..., 1:]) or rgba_uncut[..., 0].max() == 0:
+        bad.append(f'lampmask.build_mask_rgba(has_panes=True): glass max={rgba_pane[...,0].max()}, uncut max={rgba_uncut[...,0].max()}')
+    d = tempfile.mkdtemp(prefix='vw-panemask-'); MADE.append(d)
+    g2 = np.stack(np.meshgrid(np.linspace(0, 1, 9), np.linspace(-0.5, 0.5, 9)), -1).reshape(-1, 2)
+    pos = np.stack([g2[:, 0], np.zeros(len(g2)), g2[:, 1]], 1); uv = np.stack([g2[:, 0], g2[:, 1] + 0.5], 1)
+    idx = np.array([[i * 9 + j, i * 9 + j + 1, (i + 1) * 9 + j] for i in range(8) for j in range(8)] +
+                   [[i * 9 + j + 1, (i + 1) * 9 + j + 1, (i + 1) * 9 + j] for i in range(8) for j in range(8)])
+    body_p, pane_p = f'{d}/body.glb', f'{d}/pane.glb'
+    CL.write_glb(body_p, [dict(name='body', pos=pos, nrm=np.tile([0.0, 1, 0], (len(pos), 1)), uv=uv, idx=idx, img_rgb=np.full((8, 8, 3), 220, np.uint8))])
+    CL.write_glb(pane_p, [
+        dict(name='outside', pos=pos, nrm=np.tile([0.0, 1, 0], (len(pos), 1)), uv=uv, idx=idx, img_rgb=np.full((8, 8, 3), 220, np.uint8)),
+        dict(name='pane_rear', pos=pos[:9], nrm=np.tile([0.0, 1, 0], (9, 1)), uv=uv[:9], idx=np.array([[0, 1, 2]]), img_rgb=np.full((4, 4, 3), 20, np.uint8)),
+    ])
+    old_env = os.environ.get('CAR_MM'); os.environ['CAR_MM'] = '4600'
+    try:
+        m_leak = np.zeros((32, 32, 4), np.uint8); m_leak[4:16, 4:16, 0] = 255
+        buf = io.BytesIO(); Image.fromarray(m_leak, 'RGBA').save(buf, 'PNG'); LM.attach_mask(pane_p, f'{d}/leak.glb', buf.getvalue())
+        m_zero = np.zeros((32, 32, 4), np.uint8); m_zero[:, :6, 1] = 255; m_zero[:, 26:, 2] = 255
+        buf2 = io.BytesIO(); Image.fromarray(m_zero, 'RGBA').save(buf2, 'PNG'); LM.attach_mask(pane_p, f'{d}/clean.glb', buf2.getvalue())
+        _, eq_leak = MG.measure(body_p, f'{d}/leak.glb', d, d)
+        _, eq_zero = MG.measure(body_p, f'{d}/clean.glb', d, d)
+        if eq_leak['PASS'] or not eq_zero['PASS']:
+            bad.append(f'maskgate pane guard: leak={eq_leak}, clean={eq_zero}')
+    finally:
+        if old_env is None: os.environ.pop('CAR_MM', None)
+        else: os.environ['CAR_MM'] = old_env
+    if not bad:
+        print(f'  ok   glass edge gate: ragged fails ({q_old["jaggy_ratio"]} jaggy), over-blurred fails (width {q_blur["aa_ramp_width_px"]}), clean passes ({q_new["jaggy_ratio"]} jaggy, width {q_new["aa_ramp_width_px"]}, 0 leak), render specks {r_speck["bright_speck_px"]}->0, pane guard ok')
 def dark_paint_fair(bad):
     # #976: source fairing fairs only above the Otsu luminance split, which on a dark car leaves its paint with the generator's crumple (the patrol:
     # 36.9 / 40.9 mm of paint reflection stray on its source, zig-zag white streaks on every dark panel). A dark panel with a pale band and crumpled
@@ -362,6 +443,7 @@ def main():
     wells_cases(bad)
     lamp_shape(bad)
     lamp_spill(bad)
+    glass_edge_check(bad)
     lamp_gate(bad)
     uncut_wheels(bad)
     zebra_front(bad)
