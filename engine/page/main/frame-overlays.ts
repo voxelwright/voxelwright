@@ -927,6 +927,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     clipBelowY: -1e9,
     tubeLights: march.tubeLights.buffer,
     knobs: march.knobs.buffer,
+    target: undefined as Offscreen | undefined,
+    temporal: undefined as OverlayTemporal | undefined,
+    floorY: 0,
   }
 
   let froxelFogRan = false
@@ -1212,6 +1215,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         sourceDisplayInputScratch.clipBelowY = reflected ? march.tubeLights.stageCenter[1] - Math.floor(camera.eye[1] / 64) * 64 : -1e9
         sourceDisplayInputScratch.tubeLights = march.tubeLights.buffer
         sourceDisplayInputScratch.knobs = march.knobs.buffer
+        sourceDisplayInputScratch.target = target
+        sourceDisplayInputScratch.temporal = temporal
+        sourceDisplayInputScratch.floorY = march.tubeLights.stageCenter[1]
         return sourceDisplay.prepare(sourceDisplayInputScratch as SourceDisplayInput)
       }
 
@@ -1244,6 +1250,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             reflected?.frame.recordOpaque(rpass)
             if (rSource && sourceDisplay) sourceDisplay.record(rpass)
             if (rp) falling.recordGlass(rpass)
+            if (rSource && sourceDisplay) sourceDisplay.recordGlass?.(rpass)
             rpass.end()
             if (reflected) recordHeroGlass(reflEnc, reflTarget, reflected, true)
             device.queue.submit([reflEnc.finish()])
@@ -1361,6 +1368,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawBeacons) racing?.recordBeacons(pass)
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
         if (!mainHero && drawPieces && falling) falling.recordGlass(pass)
+        if (drawSource && sourceDisplay) sourceDisplay.recordGlass?.(pass)
         pass.end()
         if (mainHero) {
           if (!off.has('carplay')) drawCarplay(encoder, to, v, seconds, taaActive, overlayTemporal)
