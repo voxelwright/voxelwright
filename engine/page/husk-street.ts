@@ -20,6 +20,12 @@ import { FAR, NEAR } from '../probe/gpu.ts'
 
 /** The nearest cars of the model drawn as the mesh; the rest stay their voxel look. */
 export const HUSK_MAX = 4
+/** `?huskMax=<n>` (development, #961 levels): how many cars of the model draw as the mesh; default HUSK_MAX. */
+const huskMaxParam = () => {
+  const raw = new URLSearchParams(globalThis.location?.search ?? '').get('huskMax')
+  const n = raw === null || raw === '' ? NaN : Number(raw)
+  return Number.isInteger(n) && n >= 0 && n <= 1024 ? n : HUSK_MAX
+}
 
 type V3 = readonly [number, number, number]
 export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'format' | 'view' | 'prevView' | 'prevAspect' | 'ndcJitter' | 'writeVelocity' | 'cameraCut' | 'sun' | 'sunColour' | 'ambient' | 'tubeLights' | 'knobs'> & { world: HuskWorld }
@@ -38,6 +44,7 @@ interface Slot { uniform: GPUBuffer; groups: GPUBindGroup[]; tube: GPUBuffer | n
 interface Last { pos: [number, number, number]; rot: [number, number, number, number]; off: [number, number, number]; size: V3; seen: number }
 
 export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
+  const cap = huskMaxParam()
   const gpu = createHuskGpu(device)
   let loaded: HuskLoaded | null = null
   let triangles = 0
@@ -69,7 +76,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
     byDist.length = 0
     for (const car of cars) byDist.push({ car, d: (car.pos[0] - at[0]) ** 2 + (car.pos[1] - at[1]) ** 2 + (car.pos[2] - at[2]) ** 2 })
     byDist.sort((a, b) => a.d - b.d)
-    for (let i = 0; i < byDist.length && shown.length < HUSK_MAX; i++) {
+    for (let i = 0; i < byDist.length && shown.length < cap; i++) {
       const car = byDist[i].car
       shown.push(car)
       for (const p of car.hide) { p.meshDrawn = true; hidden.add(p) }
@@ -123,7 +130,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
       words[88] = 1; words[89] = 1; words[90] = car.lamps ? Math.max(0, car.lamps[2]) : 0; words[91] = car.lamps ? Math.max(0, car.lamps[0]) : 0
       device.queue.writeBuffer(slot.uniform, 0, words)
     }
-    if (last.size > 4 * HUSK_MAX) for (const [k, l] of last) if (l.seen < frameNo - 2) last.delete(k)
+    if (last.size > 4 * Math.max(cap, 1)) for (const [k, l] of last) if (l.seen < frameNo - 2) last.delete(k)
     velocity = input.writeVelocity
     active = { count: shown.length, lit: gpu.pipelineFor('lit', input.format, input.writeVelocity), glass: gpu.pipelineFor('glass', input.format, input.writeVelocity), world: gpu.worldGroup(input.world) }
     return true
