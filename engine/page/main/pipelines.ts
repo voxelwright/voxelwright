@@ -467,7 +467,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     eagerFog ? import('../fog.ts').then(({ fog }) => fog(device, gpu.sceneFormat, march, { defer: false })) : Promise.resolve<Fog | null>(null),
     eagerAll ? import('../people.ts').then(({ people }) => people(device, gpu.sceneFormat, march, deferPass)) : Promise.resolve<People | null>(null),
     eagerAll ? import('../wand.ts').then(({ wand }) => wand(device, gpu.sceneFormat, march, core, controls, over, deferPass)) : Promise.resolve<Wand | null>(null),
-    eagerAll ? import('../wheels.ts').then(({ wheels }) => wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer, deferPass)) : Promise.resolve<Wheels | null>(null),
+    eagerAll ? import('../wheels.ts').then(({ wheels }) => wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer, { ...deferPass, world: () => ({ globals: march.globals, sunMap: march.sun.all }) })) : Promise.resolve<Wheels | null>(null),
   ])
 
   let planetOpening: Promise<void> | null = null
