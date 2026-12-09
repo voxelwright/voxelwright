@@ -321,6 +321,56 @@ for (const [hz, nq, np] of LOCKS) {
   }
 }
 
+// The governor's lock on the pacer itself (#941, perf-mode.ts `FramePacer.hold`): where the mode's rate cannot be held,
+// the same pacer is held to the next whole fraction of the refresh, and every frame it admits is that many refreshes
+// long. [Hz, Performance's refreshes a frame, each hold the governor may ask for down to Quality's lock]
+const HOLDS = [[60, 1, [2]], [120, 2, [3, 4]], [144, 2, [3, 4]], [165, 3, [4, 5]]]
+const { createFramePacer, createRefreshMeter, LOCK_ROUNDING } = await import('../page/perf-mode.ts')
+for (const [hz, own, holds] of HOLDS) {
+  await ok(`${hz} Hz Performance held by the governor: ${holds.map((n) => `${Math.round((hz / n) * 100) / 100} fps`).join(', then ')}, each frame a whole number of refreshes, the mode's own lock unchanged`, () => {
+    const p = 1000 / hz, jitter = [-0.3, 0.2, 0, 0.3, -0.2, 0.1]
+    const pacer = createFramePacer(60, LOCK_ROUNDING.performance, createRefreshMeter(), 30)
+    let t = 1000, i = 0
+    /** Offers `seconds` of refreshes (with rAF's jitter) and returns the intervals between the frames admitted. */
+    const offer = (seconds) => { const drawn = []; let last = null; for (let k = 0; k < hz * seconds; k++) { t += p; const at = t + jitter[i++ % jitter.length]; if (pacer.due(at)) { if (last !== null) drawn.push(at - last); last = at } } return drawn }
+    offer(2)
+    assert.equal(pacer.vsyncs, own, 'the mode\'s own lock')
+    assert.equal(pacer.held, 0, 'nothing held')
+    for (const n of holds) {
+      pacer.hold(n)
+      assert.equal(pacer.held, n)
+      assert.equal(pacer.vsyncs, own, 'the mode\'s lock is still its own: the governor\'s budget reads it')
+      assert.ok(Math.abs(pacer.interval - own * p) < 0.05 * p, `interval ${pacer.interval}`)
+      const dts = offer(3).slice(1)
+      const r = analysePace(synthetic([null, ...dts], (d) => { d.targetMs.fill(n * p); d.refreshMs = Array(d.frames).fill(p) }))
+      assert.equal(r.targetVsyncs, n)
+      assert.equal(r.lockPct, 100, `every frame ${n} refreshes long (${r.lockPct}% were)`)
+      assert.ok(Math.abs(dts.length - (hz * 3) / n) <= 2, `${dts.length} frames in 3 s`)
+    }
+    // Let go (a visit to the floor, or the floor holds the rate again): the mode's own lock, at once.
+    pacer.hold(0)
+    assert.equal(pacer.held, 0)
+    const back = offer(2).slice(1)
+    assert.ok(back.every((dt) => Math.abs(dt - own * p) < 0.5 * p), 'back at the mode\'s own frames')
+    // A hold of no more refreshes than the lock's own holds nothing.
+    pacer.hold(own)
+    assert.equal(pacer.held, 0, 'a hold at the lock\'s own rate is none')
+  })
+}
+await ok('a late frame under the governor\'s hold is not followed by a short one, and a new hold restarts the schedule', () => {
+  const p = 1000 / 60
+  const pacer = createFramePacer(60, LOCK_ROUNDING.performance, createRefreshMeter(), 30)
+  let t = 0
+  for (let k = 0; k < 120; k++) pacer.due((t += p))
+  pacer.hold(2)
+  const drawn = []
+  // The GPU misses one frame's refresh (the frame due at refresh 10 is offered at 11): 50 ms, then 33.3 again, never 16.7.
+  for (let k = 0; k < 40; k++) { t += p; if (k === 10) continue; if (pacer.due(t)) drawn.push(t) }
+  const dts = drawn.slice(1).map((at, k) => Math.round((at - drawn[k]) / p))
+  assert.ok(dts.includes(3) && !dts.includes(1), `gaps in refreshes: ${dts.join(' ')}`)
+  assert.equal(dts.filter((n) => n === 2).length, dts.length - 1, 'every other frame two refreshes long')
+})
+
 await ok('Gate 2\'s Performance run on 165 Hz, as its intervals were: 3, 4 and 5 refreshes, never 1, is read at 6.06 ms', () => {
   // The shape of gate2/p-1/ring.json (11,536 intervals): 7% on 3 refreshes, 68% on 4, 25% on 5, rAF jitter within 0.3 ms.
   const p = 1000 / 165, jitter = [-0.25, 0.1, 0, 0.2, -0.1, 0.25, -0.2]

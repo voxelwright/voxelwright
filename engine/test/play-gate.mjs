@@ -46,7 +46,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './kit.mjs'
-import { judgePlay, sayVerdict } from './play-verdict.mjs'
+import { evenShares, judgePlay, sayVerdict } from './play-verdict.mjs'
 import { attribute, markScript, sayTrace, startTrace } from './play-trace.mjs'
 import { censusScript, sayCensus, summarizeCensus } from './play-census.mjs'
 
@@ -203,6 +203,8 @@ await context.addInitScript((LAPS) => {
     // (A gap that began before the window opened is not the window's: starting the profiler holds the page 400 ms, and
     // read from the last frame drawn before it, that was the window's first "frame" and a freeze in its verdict, #958.)
     if (G.on && last && last >= G.openedAt && e) {
+      // (The governor's lock on the pacer as the window opened: its changes in the window are counted from here.)
+      G.lockAtOpen ??= { changes: e.governor?.lockChanges ?? null, visits: e.governor?.visits ?? null }
       const gap = now - last
       G.gaps.push(gap)
       const laps = e.laps ?? {}
@@ -212,7 +214,7 @@ await context.addInitScript((LAPS) => {
       if (gap > 150 && G.stalls.length < 40) G.stalls.push({ gapMs: gap, atS: Math.round((now - G.openedAt) / 100) / 10, gpuMs, scale: e.scale, laps: { ...laps } })
       if (now - G.lastSample >= 1000) {
         const g = e.governor
-        G.samples.push({ at: now, gpuMs: G.gpuN ? G.gpuSum / G.gpuN : 0, scale: e.scale, governor: g ? { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, whole: g.whole ?? null, paceMs: g.paceMs ?? 0, changes: g.changes ?? null, grow: g.grow ?? null, lateShare: g.lateShare, costMs: g.cost?.p50 ?? null, costSlowMs: g.cost?.p95 ?? null } : null, frames: G.gaps.length, laps: G.lapMost, kmh: Math.abs(e.alive?.telemetry?.kmh ?? 0) })
+        G.samples.push({ at: now, gpuMs: G.gpuN ? G.gpuSum / G.gpuN : 0, scale: e.scale, governor: g ? { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, whole: g.whole ?? null, paceMs: g.paceMs ?? 0, lockMs: g.lockMs ?? 0, lockChanges: g.lockChanges ?? null, visits: g.visits ?? null, changes: g.changes ?? null, grow: g.grow ?? null, lateShare: g.lateShare, costMs: g.cost?.p50 ?? null, costSlowMs: g.cost?.p95 ?? null } : null, frames: G.gaps.length, laps: G.lapMost, kmh: Math.abs(e.alive?.telemetry?.kmh ?? 0) })
         G.lapMost = {}; G.gpuSum = 0; G.gpuN = 0; G.lastSample = now
       }
     }
@@ -237,21 +239,24 @@ function shoot(page) {
   return { stop() { clearInterval(timer); console.log(`kept ${taken} pictures of the window in ${shotsDir}`) } }
 }
 /**
- * How even the frames were (#941), no part of the verdict: the gaps counted in whole refreshes, the usual gap and the
- * share within half a refresh of it (so any two of those are within a refresh of each other), the share of three
- * refreshes or more, and the frame the governor ended with the picture fitted to where its floor cannot hold the
- * mode's (`governor.paceMs`).
+ * How even the frames were (#941): the gaps counted in whole refreshes; the share within half a refresh of the usual
+ * gap of the second around each (`evenShareByItsSecond`, which the verdict's `even` rule judges: test/play-verdict.mjs
+ * `evenShares`), the same after the window's first three seconds, and, said beside them, the share against the one
+ * usual gap of the whole run; the share of three refreshes or more; the frame the governor ended with the picture
+ * fitted to where its floor cannot hold the mode's (`governor.paceMs`), and what it asked of the pacer in the window:
+ * how often the lock changed (taken, let go, or let go and taken again by a visit to the floor) and how many visits it made.
  */
 function paceOf(got, targetFps) {
   const r1 = (n) => Math.round(n * 10) / 10
   const refreshMs = got.resolution?.refreshHz > 0 ? 1000 / got.resolution.refreshHz : 1000 / 60
-  const sorted = [...got.gaps].sort((a, b) => a - b)
-  const usual = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0
+  const all = evenShares(got.gaps, refreshMs), later = evenShares(got.gaps, refreshMs, 3000)
   const gapsInRefreshes = {}
   for (const g of got.gaps) { const k = Math.max(1, Math.round(g / refreshMs)); gapsInRefreshes[k] = (gapsInRefreshes[k] ?? 0) + 1 }
+  const since = (now, then) => (typeof now === 'number' && typeof then === 'number' ? now - then : null)
   return {
-    targetFps, fittedFps: got.governor?.paceMs > 0 ? r1(1000 / got.governor.paceMs) : 0, refreshMs: r1(refreshMs), usualGapMs: r1(usual), frames: got.gaps.length,
-    evenShare: got.gaps.length >= 60 ? got.gaps.filter((g) => Math.abs(g - usual) <= refreshMs * 0.5).length / got.gaps.length : null,
+    targetFps, fittedFps: got.governor?.paceMs > 0 ? r1(1000 / got.governor.paceMs) : 0, refreshMs: r1(refreshMs), usualGapMs: r1(all.usualGapMs), frames: got.gaps.length,
+    evenShareByItsSecond: all.evenShareByItsSecond, evenShareByItsSecondAfter3s: later.evenShareByItsSecond, evenShare: all.evenShare,
+    heldFps: got.governor?.heldFps ?? 0, lockChanges: since(got.governor?.lockChanges, got.lockAtOpen?.changes), visits: since(got.governor?.visits, got.lockAtOpen?.visits),
     threeRefreshesOrMoreShare: got.gaps.length ? got.gaps.filter((g) => g > refreshMs * 2.5).length / got.gaps.length : null,
     gapsInRefreshes,
   }
@@ -321,7 +326,10 @@ try {
     await page.waitForTimeout(seconds * 1000)
     shooting.stop()
   }
-  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, arrivals: (() => { const a = globalThis.engine.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, governor: globalThis.engine.governor ?? null, resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })() } })
+  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, arrivals: (() => { const a = globalThis.engine.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: globalThis.engine.governor ?? null, resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })() } })
+  // (The governor's feed is kept in a file of its own: 4096 rows.)
+  const feed = got.governor?.feed ?? null
+  if (got.governor) delete got.governor.feed
   const traced = trace ? await trace.stop() : null
   if (chromeTrace) { mkdirSync(dirname(chromeTrace), { recursive: true }); writeFileSync(chromeTrace, await browser.stopTracing()); console.log(`kept ${chromeTrace}`) }
   const peersAtEnd = peers()
@@ -340,18 +348,18 @@ try {
     worstGapMs: r1(sorted.at(-1) ?? 0),
     stalls: got.gaps.filter((g) => g > 150).length,
   }
-  const verdict = judgePlay({ summary, targetFps: device.targetFps ?? 60, samples: got.samples, stalls: got.stalls })
+  // The session is judged against the rate its mode aims at (`device.targetFps`, read before the run), whatever frame
+  // the governor fitted the picture to; how even its frames were (`pace`) is judged whatever rate they came at.
+  const pace = paceOf(got, device.targetFps ?? 60)
+  const verdict = judgePlay({ summary, targetFps: device.targetFps ?? 60, samples: got.samples, stalls: got.stalls, pace })
   const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}, ${stand ? 'standing' : 'night chase'}`
   console.log(`\n${sayVerdict(verdict, label)}`)
   // Each stall with when in the window it fell and what the page's own laps say of that frame: a stall its laps do
   // not account for was not the page's script (the browser, the GPU, or frames the page chose not to draw).
   for (const st of got.stalls) console.log(`  a ${r1(st.gapMs)} ms stall ${st.atS} s into the window, its laps ${Object.entries(st.laps ?? {}).filter(([, v]) => v >= 1).map(([k, v]) => `${k} ${r1(v)}`).join(', ') || 'all under 1 ms'}`)
-  // The session is judged against the rate its mode aims at (`device.targetFps`, read before the run), whatever frame
-  // the governor fitted the picture to. `pace` says how even the frames were and changes no verdict.
-  const pace = paceOf(got, device.targetFps ?? 60)
   const share = (v) => `${Math.round(v * 1000) / 10}%`
-  const told = got.governor ? { scale: got.governor.scale, shed: got.governor.shed, whole: got.governor.whole, paceMs: got.governor.paceMs, cost: got.governor.cost } : null
-  console.log(`  the pace (no part of the verdict): aims at ${pace.targetFps} fps${pace.fittedFps ? `, the governor fits the picture to the ${pace.fittedFps} its floor gives` : ''}; ${pace.evenShare !== null ? `${share(pace.evenShare)} of ${pace.frames} gaps within half a refresh (${Math.round(pace.refreshMs * 5) / 10} ms) of the usual ${pace.usualGapMs} ms, ${share(pace.threeRefreshesOrMoreShare)} of three refreshes or more` : 'too few frames to say'}; gaps in refreshes ${JSON.stringify(pace.gapsInRefreshes)}; governor ${JSON.stringify(told)}`)
+  const told = got.governor ? { scale: got.governor.scale, shed: got.governor.shed, whole: got.governor.whole, paceMs: got.governor.paceMs, lockMs: got.governor.lockMs, cost: got.governor.cost } : null
+  console.log(`  the pace: aims at ${pace.targetFps} fps${pace.fittedFps ? `, the governor fits the picture to the ${pace.fittedFps} its floor gives` : ''}${pace.heldFps ? ` and holds drawing to ${pace.heldFps}` : ''}; ${pace.evenShareByItsSecond !== null ? `${share(pace.evenShareByItsSecond)} of ${pace.frames} gaps within half a refresh (${Math.round(pace.refreshMs * 5) / 10} ms) of the usual gap of the second around each${pace.evenShareByItsSecondAfter3s !== null ? ` (${share(pace.evenShareByItsSecondAfter3s)} after the first 3 s; ${share(pace.evenShare)} against the whole run's usual ${pace.usualGapMs} ms)` : ''}, ${share(pace.threeRefreshesOrMoreShare)} of three refreshes or more` : 'too few frames to say'}; gaps in refreshes ${JSON.stringify(pace.gapsInRefreshes)}; the pacer's lock changed ${pace.lockChanges ?? '?'} times in the window, with ${pace.visits ?? '?'} visits to the floor; governor ${JSON.stringify(told)}`)
   // Each lap over the run's frames: the usual frame, the slow one in twenty, and the worst.
   const lapRows = LAPS.map((name, i) => {
     const xs = []
@@ -456,6 +464,9 @@ try {
   const out = { profile: profileName, prefs, stand, seconds, seed, site: url || site.commit, device, summary, verdict, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, recorder: got.told, arrivals: got.arrivals, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
   const json = arg('json', '')
   if (json) { mkdirSync(dirname(resolve(json)), { recursive: true }); writeFileSync(resolve(json), JSON.stringify(out, null, 1)) }
+  // What the governor was fed frame by frame, and the window's gaps, beside it: test/res-governor.mjs replays a feed
+  // through the governor in Node (`--replay <file>`), so a machine's play is tried against a change without its GPU.
+  if (json && feed) writeFileSync(resolve(json).replace(/\.json$/, '') + '.feed.json', JSON.stringify({ site: out.site, profile: profileName, prefs, device, range: got.governor?.range ?? null, fields: feed.fields, rows: feed.rows, gaps: got.gaps.map((g) => Math.round(g * 100) / 100) }))
   // The chase's driver steers from the page's own thread (scenarios.mjs): if it ever held that thread, the check was
   // part of the stutter it reports.
   // Half a frame: the verdict's smallest fault is a slow frame of two frame times, so a frame that was on time needs a

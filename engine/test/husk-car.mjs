@@ -137,6 +137,27 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   ok('the world\'s light on the mesh: group 1 binds the sun maps and local lights, paint and glass read them through the engine\'s own sunlit and evalLocalLights, no whole-car dim')
 }
 
+// ── The wheels take the world's sun shadow, and the mesh the world's ambient (#948, third round) ──
+// Before, wheels.ts lit its tyres and rims by the sun everywhere: in a building's shadow the body darkened and its wheels
+// stayed sunlit. And the mesh's ambient was the overlay's flat fill alone: at night its door read a fifth of the voxel
+// car's, which also takes the night's fill, the street's bounce and the room light (march.ts \`ambientLight\`).
+{
+  const read = (p) => readFileSync(join(here, p), 'utf8')
+  const { WHEELS_WGSL } = await import('../page/wheels.ts')
+  const src = read('page/wheels.ts')
+  assert.match(WHEELS_WGSL, /@group\(1\) @binding\(0\) var<uniform> g: Globals;\n@group\(1\) @binding\(1\) var sunMap: texture_2d_array<f32>;/, 'wheels: group 1 binds the march globals and sun maps')
+  assert.equal([...WHEELS_WGSL.matchAll(/\bfn sunlit\(/g)].length, 1, 'wheels: the engine\'s own sunlit, once')
+  assert.match(WHEELS_WGSL, /let sunny = sunlit\(in\.seen \+ u\.eye, n, 0u\);[^\n]*\n\s+let sunCol = [^\n]*\* sunSeen;/, 'wheels: the sun on the wheel is shadowed per pixel, in the anchor frame')
+  assert.match(src, /bindGroupLayouts: \[bindLayout, worldLayout\]/, 'wheels: the pipelines carry group 1')
+  assert.match(src, /pass\.setBindGroup\(1, worldGroup\(\)\)/, 'wheels: group 1 is bound when drawn')
+  for (const f of ['page/main/pipelines.ts', 'page/main/tier2.ts']) assert.match(read(f), /world: \(\) => \(\{ globals: march\.globals, sunMap: march\.sun\.all \}\)/, `${f} hands the wheels the march's sun maps`)
+  assert.match(HUSK_WORLD_WGSL, /fn litAmbient\([^)]*\) -> vec3f \{\n\s+return ambientLight\(/, 'mesh: the ambient hook is the engine\'s own ambientLight')
+  assert.match(LIT_WGSL, /let amb = litAmbient\(n, v, nl \* sunSeen, l, u\.ambient\.rgb\)/, 'paint: the ambient comes through the hook')
+  assert.match(GLASS_WGSL, /let amb = litAmbient\(n, v, nl, l, u\.ambient\.rgb\)/, 'glass: the ambient comes through the hook')
+  assert.match(LIT_NO_WORLD_WGSL, /fn litAmbient\([^)]*\) -> vec3f \{ return fallback; \}/, 'source view: the flat ambient as before')
+  ok('the wheels read the sun maps through the engine\'s own sunlit; the mesh car\'s ambient is march.ts ambientLight')
+}
+
 // ── The real pair, when named ──
 if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   const record = JSON.parse(readFileSync(process.env.VW_HUSK_RECORD, 'utf8'))
