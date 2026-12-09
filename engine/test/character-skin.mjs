@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SF_SPECIALIST_SKINS, sfPackedRoster, sfResidentRosterComplete } from '../page/sf-resident-roster.ts'
+import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS, sfPackedRoster, sfResidentRosterComplete } from '../page/sf-resident-roster.ts'
 import {
   CHR_MAGIC,
   CHR_STATIC_FLOATS,
@@ -745,6 +745,23 @@ if (existsSync(shippedManifest)) {
     }
   }
   ok(`shipped SF packs carry the declared geometry, textures and locomotion (${residents.length + specialists.length} models)`)
+}
+
+// #1059: the player's own character ships with the release (it lived only on a builder's machine), stays out of the
+// street roster, and carries every clip the player's moves ask for.
+{
+  const manifest = JSON.parse(readFileSync(shippedManifest, 'utf8'))
+  const entry = manifest.characters.find(c => c.name === SF_PLAYER_SKIN)
+  assert.ok(entry, `${SF_PLAYER_SKIN} is in the shipped manifest`)
+  const { residents, specialists } = sfPackedRoster(manifest)
+  assert.ok(![...residents, ...specialists].includes(SF_PLAYER_SKIN), 'the player character is not handed to the street')
+  const bytes = readFileSync(join(SHIPPED_CHARACTERS_DIR, `${SF_PLAYER_SKIN}.chr`))
+  assert.equal(bytes.byteLength, entry.bytes, 'player pack size matches its manifest')
+  const asset = parseCharacterAuto(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
+  for (const key of ['idle', 'walk', 'run', 'sprint', 'jump', 'drive', 'rifleHold', 'rifleAim', 'rifleFire', 'pistolHold2h', 'pistolDraw', 'rifleDraw', 'hitArmed', 'vaultLow', 'getUpProne']) {
+    assert.notEqual(asset.clipAliases[key], undefined, `player character has ${key}`)
+  }
+  ok(`the player character ${SF_PLAYER_SKIN} ships with ${asset.clips.length} clips and stays off the street roster`)
 }
 
 console.log(`character-skin: ${passed} checks passed`)

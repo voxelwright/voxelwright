@@ -3,6 +3,7 @@
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
 import { huskCarParam, setHuskStreet } from '../husk-car.ts'
 import { createAvatarController } from '../avatar-ctrl.ts'
+import { SF_PLAYER_SKIN } from '../sf-resident-roster.ts'
 import type { Report } from '../../probe/tell.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
 import { WORLD } from '../bay.ts'
@@ -771,6 +772,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     sfResidents: !stageWorkbench && Boolean(LOCAL?.street || WORLD?.release),
     defaultResidentSkins: LOCAL ? LOCAL.residentSkins === true : Boolean(WORLD?.release),
     afterNearPaint: pipelines.afterNearPaint,
+    defaultPlayerAvatar: stageWorkbench ? undefined : LOCAL ? LOCAL.playerAvatar : WORLD?.release ? SF_PLAYER_SKIN : undefined,
     resetTaa: () => pipelines.resetTaa(),
   })
   Object.assign((globalThis as unknown as { engine: object }).engine, {
