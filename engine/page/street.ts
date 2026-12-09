@@ -77,6 +77,8 @@ import {
 import { type JunctionRouter, type MacroArchetype, type RouterOptions } from './junction-graph.ts'
 import { createRival, REPLAN_COOLDOWN_MS, RIVAL_REPLANNED, RIVAL_STRANDED, updateRival, type RivalState } from './race-ai.ts'
 import { BODY_SPAWN, mark } from './pace-probe.ts'
+import { nearestRoads } from './nearest-roads.ts'
+import { createRouteSpans } from './bus-route.ts'
 
 /** What street life asks of the land (the core's exports). */
 export interface Ground {
@@ -115,7 +117,7 @@ export interface CrowdAiStats {
 }
 
 type Ring = Float64Array
-interface Road { key: string; way: number; a: number; b: number; lanes: number; flags: number; next: string[]; ctl: number; cls: number; wired: boolean; blocked: boolean; p: Ring; cum: Ring; len: number; open: boolean | null; weight: number; mx: number; mz: number; railShift?: number; highway?: string; bridge?: boolean; tunnel?: boolean; excavatedTunnel?: boolean; layer: number; hasBridge?: boolean; askGen?: number; view?: RoadView; dryAt?: number }
+interface Road { key: string; way: number; a: number; b: number; lanes: number; flags: number; next: string[]; ctl: number; cls: number; wired: boolean; blocked: boolean; p: Ring; cum: Ring; len: number; open: boolean | null; weight: number; mx: number; mz: number; /** Its place in the order of `roads` (a key loaded again keeps its place; one loaded after its square was dropped goes last). */ seq: number; pickStamp?: number; railShift?: number; highway?: string; bridge?: boolean; tunnel?: boolean; excavatedTunnel?: boolean; layer: number; hasBridge?: boolean; askGen?: number; view?: RoadView; dryAt?: number }
 /** A road as `roads()` gives it: made once per road (its line copied once), its lanes and clearance kept current at each ask. */
 type RoadView = { key: string; name: number; a: number; b: number; ctl: number; lanes: number; flags: number; next: string[]; line: number[]; open: boolean | null }
 interface Slot { x: number; z: number; yaw: number; mapped: boolean; seed: number; key: string; square: string; y?: number; pitch?: number; ok?: boolean; aligned?: boolean }
@@ -1625,6 +1627,7 @@ export function street(o: {
 }): Street {
   // ── The graph, a square at a time ──
   const walkGraph: WalkGraph = createWalkGraph()
+  let roadSeq = 0
   const roads = new Map<string, Road>(), roadsFrom = new Map<number, Road[]>(), roadsTo = new Map<number, Road[]>(), ways = new Map<number, Set<number>>()
   const slots = new Map<number, Slot>(), lines: Line[] = []
   let nextSlotId = 1
@@ -1686,6 +1689,8 @@ export function street(o: {
   const tramLines: TramLine[] = []
   /** The bus and trolleybus routes' pieces (life/transit.json `buses`). */
   const busPieces: BusPiece[] = []
+  /** Each piece's loaded roads, kept until one of its keys is loaded or dropped (#958). */
+  const busRoutes = createRouteSpans<BusPiece, Road>((key) => roads.get(key))
   let routed = false
   const squares = new Map<string, 'asked' | 'held' | 'failed'>()
   interface SquareRecord {
@@ -1789,8 +1794,9 @@ export function street(o: {
             // Close unexcavated tunnels (layer < 0 or tunnel=yes) via `open = false` (not `blocked`, which is reserved for
             // dynamic blast craters and drives `activeCongested` detour routing) (#228).
             const closedTunnel = !excavatedTunnel && (tunnel || layer < 0)
-            const road: Road = { key, way, a, b, lanes: Math.max(1, Math.min(4, lanes)), flags, next: nexts, ctl: isMotorway || isRamp ? 0 : ctl, cls, wired: (flags & 8) !== 0, blocked: false, p, cum, len, open: closedTunnel ? false : null, weight, mx: mid.x, mz: mid.z, highway, bridge, tunnel, excavatedTunnel: excavatedTunnel || undefined, layer, hasBridge: bridge || layer > 0 ? true : undefined }
+            const road: Road = { key, way, a, b, lanes: Math.max(1, Math.min(4, lanes)), flags, next: nexts, ctl: isMotorway || isRamp ? 0 : ctl, cls, wired: (flags & 8) !== 0, blocked: false, p, cum, len, open: closedTunnel ? false : null, weight, mx: mid.x, mz: mid.z, seq: roads.get(key)?.seq ?? roadSeq++, highway, bridge, tunnel, excavatedTunnel: excavatedTunnel || undefined, layer, hasBridge: bridge || layer > 0 ? true : undefined }
             roads.set(key, road)
+            busRoutes.changed(key)
             rec.roadList.push(road)
             let from = roadsFrom.get(a); if (!from) roadsFrom.set(a, from = []); from.push(road)
             let to = roadsTo.get(b); if (!to) roadsTo.set(b, to = []); to.push(road)
@@ -1933,7 +1939,7 @@ export function street(o: {
       walkGraph.removeSquare(name)
       const dropRoads = new Set(rec.roadList)
       for (const road of rec.roadList) {
-        if (roads.get(road.key) === road) roads.delete(road.key)
+        if (roads.get(road.key) === road) { roads.delete(road.key); busRoutes.changed(road.key) }
         blockedRoads.delete(road.key)
         const rf = roadsFrom.get(road.a)
         if (rf) { let w = 0; for (let i = 0; i < rf.length; i++) if (!dropRoads.has(rf[i])) rf[w++] = rf[i]; if (w === 0) roadsFrom.delete(road.a); else rf.length = w }
@@ -5240,14 +5246,14 @@ export function street(o: {
       const m = ready.get(p.kind)
       if (!m) continue
       // Its roads as far as they are here, and where along the piece each begins.
-      let s0 = 0
-      const here: { r: Road; s0: number; i: number }[] = []
-      for (let i = 0; i < p.keys.length; i++) { const r = roads.get(p.keys[i]); if (!r) { s0 += 1000; continue } here.push({ r, s0, i }); s0 += r.len }
+      const { here, end: s0 } = busRoutes.of(p)
       if (!here.length) continue
       const offset = chance(p.seed, 1) * p.apart, moved = (t * 70 + offset) % p.apart
+      // (The road each place is on: the last that begins at or before it, `at` and the beginnings both rising.)
+      let onAt = 0
       for (let at = moved; at < s0; at += p.apart) {
-        let on: (typeof here)[number] | null = null
-        for (const h of here) if (h.s0 <= at) on = h
+        while (onAt + 1 < here.length && here[onAt + 1].s0 <= at) onAt++
+        const on = here[onAt].s0 <= at ? here[onAt] : null
         if (!on || at - on.s0 > on.r.len || roadHeld(on.r.key) || !open(on.r)) continue
         const s = at - on.s0, lane = on.r.lanes - 1
         lanePoint(on.r, lane, s, P)
@@ -5737,6 +5743,8 @@ export function street(o: {
   /** The asphalt test a race's grid stands by (the core's ground top; anywhere when the land cannot say). */
   const asphaltAt = (x: number, z: number) => !o.land.top_at || (o.land.top_at(Math.round(x), Math.round(z)) & 15) === ASPHALT_TOP
   /** A driving car of model `m` put in a lane of a road (the one named, or the open one nearest `at` or the eye), clear of others; returns null when no clear (and optionally hidden) slot exists. */
+  /** How many rings of grid squares round the place are looked over before every loaded road is. */
+  const PUT_RINGS = 24
   const putOnRoad = (m: Model, opts: { at?: readonly [number, number]; roadKey?: string; lane?: number; s?: number; hidden?: boolean; minDist?: number }, role: EmergencyKind | undefined, dress: (c: Car) => void): Car | null => {
     const refX = opts.at ? opts.at[0] : (lastEye ? lastEye[0] : 0)
     const refZ = opts.at ? opts.at[1] : (lastEye ? lastEye[2] : 0)
@@ -5754,13 +5762,12 @@ export function street(o: {
       if (!exactRoad) return null
       candidates.push(exactRoad)
     } else {
-      for (const cand of roads.values()) {
-        if (cand.len < 60 || cand.blocked || (cand.tunnel && !cand.excavatedTunnel) || cand.layer < 0 || cand.open === false) continue
-        if (wantHidden && roadHeld(cand.key)) continue
-        candidates.push(cand)
-      }
-      candidates.sort((a, b) => Math.hypot(a.mx - refX, a.mz - refZ) - Math.hypot(b.mx - refX, b.mz - refZ))
-      if (candidates.length > 48) candidates.length = 48
+      // The 48 open roads nearest, nearest first (#958: not a sort of every loaded road).
+      nearestRoads({
+        k: 48, x: refX, z: refZ, grid: GRID, maxRing: PUT_RINGS, bucket: (gx, gz) => roadGrid.get(cell(gx, gz)), all: () => roads.values(),
+        ok: (cand) => !(cand.len < 60 || cand.blocked || (cand.tunnel && !cand.excavatedTunnel) || cand.layer < 0 || cand.open === false) &&
+          !(wantHidden && roadHeld(cand.key)) && roads.get(cand.key) === cand,
+      }, candidates)
     }
 
     let r: Road | null = null
