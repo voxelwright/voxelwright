@@ -660,7 +660,7 @@ Run one from `engine/` with `node test/<name>.mjs`.
 | Keys and modes | `engine/page/input.ts`, `engine/page/keys.ts` | `engine/test/keys.mjs`, `engine/test/keys-stay.mjs`, `engine/test/input-stack.mjs` |
 | First view, the PLAY sign & Map Dive | `engine/page/first.ts`, `engine/page/entry.ts`, `engine/page/explore.ts` | `engine/test/sf-entry.mjs`, `engine/test/sf-explore.mjs` |
 | Body, canopy | `engine/page/person.ts` | `engine/test/person.mjs` |
-| Skinned animated characters | `engine/page/character-format.ts`, `engine/page/character-anim.ts`, `engine/page/characters.ts`, `engine/page/character-ragdoll.ts`, `engine/page/character-borrow.ts`, `engine/page/avatar-ctrl.ts`, `engine/sf/character-pack.mjs`, `engine/sf/character-facets.mjs`, `engine/sf/character-render.mjs` | `engine/test/character-skin.mjs` |
+| Skinned animated characters | `engine/page/character-format.ts`, `engine/page/character-anim.ts`, `engine/page/characters.ts`, `engine/page/character-ragdoll.ts`, `engine/page/character-borrow.ts`, `engine/page/avatar-ctrl.ts`, `engine/sf/character-pack.mjs`, `engine/sf/character-facets.mjs`, `engine/sf/character-render.mjs` | `engine/test/character-skin.mjs`, `engine/test/character-gpu.mjs`, `engine/test/character-shadow.mjs` |
 | Driving, boost, grip | `engine/page/living.ts`, `engine/core/src/bodies/living.rs` | `engine/test/living.mjs`, `engine/test/fine-living.mjs`, the core's `cargo test` |
 | Car classes | `engine/sf/fleet.mjs`, `engine/sf/cars.mjs` | - |
 | Seat, wheels, summoning | `engine/page/cockpit.ts`, `engine/page/wheels.ts`, `engine/page/summon.ts` | `engine/test/seat-view.mjs` (the seat) |

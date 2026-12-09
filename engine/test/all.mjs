@@ -178,6 +178,7 @@ let checks = [
   ['people-night', 'node', ['test/people-night.mjs'], true],
   ['character-skin', 'node', ['test/character-skin.mjs'], false, here, { noCore: true }],
   ['character-gpu', 'node', ['test/character-gpu.mjs'], true],
+  ['character-shadow', 'node', ['test/character-shadow.mjs'], true],
   ['living', 'node', ['test/living.mjs'], true],
   ['driven', 'node', ['test/driven.mjs'], true],
   ['fine-living', 'node', ['test/fine-living.mjs'], true],

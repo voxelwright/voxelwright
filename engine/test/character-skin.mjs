@@ -32,7 +32,7 @@ import {
   createAnimInstance,
   stepCharacterAnim,
 } from '../page/character-anim.ts'
-import { avatarParam, canClaimSkinnedPerson, resolveCharacterUrl } from '../page/characters.ts'
+import { avatarParam, canClaimSkinnedPerson, resolveCharacterUrl, shadowCascadeMask } from '../page/characters.ts'
 import { ragdollRigFor } from '../page/character-ragdoll.ts'
 import { borrowClips } from '../page/character-borrow.ts'
 import { createWalkBack, poseToLimbTransforms } from '../page/ragdoll-bridge.ts'
@@ -937,6 +937,25 @@ if (existsSync(shippedManifest)) {
     assert.ok(Math.hypot(drawn.at[0] - at[0], drawn.at[2] - at[2]) < 1e-6 && !walkBack.active, `${slug}: back at their place on the street after walking (${drawn.at.map((v) => v.toFixed(1))})`)
   }
   ok(`the ragdoll drives all ${assets.size} shipped skeletons, lent clips fill every street pack, and joints never jump (blends of ${RAGDOLL_OUT_SECONDS} s out of a ragdoll, a walk back after being thrown)`)
+}
+
+{
+  // Which shadow cascades a skinned body is drawn into (#1066). Low sun from +Z: u = +X, v mostly up, so a standing
+  // body's shadow climbs 21 cells up the map from its feet. Cascade radii and the cascade-0-alone radius are Ultra's.
+  const sy = 0.15, sz = Math.sqrt(1 - sy * sy)
+  const u = [1, 0, 0], v = [0, sz, -sy]
+  const radii = [220, 1100], alone0 = 220 * (1 - 2.25 / 1024 - 0.15)
+  const mask = (feet0, feet1 = feet0) => shadowCascadeMask(feet0, feet1, u, v, radii, alone0)
+  // Feet 235 cells down the map from cascade 0's centre: the feet are outside, the chest and head inside.
+  assert.equal(mask([0, -235 / sz, 0]) & 1, 1, 'a body whose feet stand just outside cascade 0 but whose head is inside is drawn into cascade 0')
+  // Feet 170 cells up the map: the head reaches 191, past the start of the 0-to-1 cross-fade at 186.5.
+  assert.equal(mask([0, 170 / sz, 0]), 3, 'a body whose head reaches into the cross-fade band is drawn into both cascades')
+  assert.equal(mask([0, 0, 0]), 1, 'a body at the centre of cascade 0 is drawn into cascade 0 only')
+  assert.equal(mask([400, 0, 0]), 2, 'a body outside cascade 0 and inside cascade 1 is drawn into cascade 1 only')
+  assert.equal(mask([5000, 0, 0]), 0, 'a body outside both cascades is not drawn')
+  // The cross-fade test reads cascade 0's own origin, not cascade 1's (they differ by up to a texel of cascade 1).
+  assert.equal(mask([0, 0, 0], [0, 180 / sz, 0]), 1, "cascade 1's origin does not decide whether cascade 0 answers alone")
+  ok('shadow cascades: a body is drawn wherever its feet-to-head footprint reaches, and into cascade 1 unless cascade 0 alone shades all of it')
 }
 
 console.log(`character-skin: ${passed} checks passed`)

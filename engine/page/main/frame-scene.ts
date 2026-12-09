@@ -533,8 +533,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     aerialExposure: DEFAULT_SKY_EXPOSURE,
     atmoHazeFloor: DEFAULT_ATMO_HAZE_FLOOR,
   }
-  const recordShadowMeshesCb = (shadowPass: GPURenderPassEncoder, cascade: 0 | 1) => {
-    getFalling()?.recordShadowMeshes(shadowPass, cascade)
+  let shadowPiecesThisFrame = false
+  let shadowSkinnedThisFrame = false
+  const recordShadowCastersCb = (shadowPass: GPURenderPassEncoder, cascade: 0 | 1) => {
+    if (shadowPiecesThisFrame) getFalling()?.recordShadowMeshes(shadowPass, cascade)
+    if (shadowSkinnedThisFrame) getFolk()?.characters?.recordShadow(shadowPass, cascade)
   }
 
   const out: ScenePassOut = {
@@ -936,12 +939,18 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         dynShadows.updateView(v.eye, march.sun.s)
         const hasShadowMeshes = Boolean(fallingRef && !off.has('pieces') && !off.has('pieceShadows') && fallingRef.castShadows(dynShadows, v))
         if (drawPeople && folkRef) folkRef.castShadows(dynShadows)
+        // Skinned people cast their own bodies (#1066); a street with no pieces still needs the cascade passes for them.
+        const hasSkinnedCasters = Boolean(drawPeople && folkRef?.hasSkinned && folkRef.characters?.castShadows(dynShadows))
+        shadowPiecesThisFrame = Boolean(hasShadowMeshes && fallingRef)
+        shadowSkinnedThisFrame = hasSkinnedCasters
         dynShadows.render(
           encoder,
-          hasShadowMeshes && fallingRef ? recordShadowMeshesCb : undefined,
+          shadowPiecesThisFrame || hasSkinnedCasters ? recordShadowCastersCb : undefined,
           timedBase ? dynTimingScratch : undefined,
         )
-        if (dynShadows.stats().active) out.dynShadowRan = true
+        const dynLive = dynShadows.stats().active
+        if (dynLive) out.dynShadowRan = true
+        if (drawPeople && folkRef?.hasSkinned) folkRef.characters?.setDynamicShadowLive(dynLive)
       }
 
       // 5b. Analytic overhead catenary wire span sync + 2-cascade light-space soft shadow map (`rg16float`, sampled in march-shade.ts).

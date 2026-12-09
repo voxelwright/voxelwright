@@ -35,7 +35,7 @@ export const RULES = [
   [/^engine\/sf\/(hero-vehicles|hero-atlas|hero-bake)\.mjs$|^engine\/sf\/cars\/[^/]+-cuts\.mjs$/, "the mesh cars' registry and bake, which the gates and hero checks read (#584)", ['types', 'hero-mesh', 'hero-modules', 'bake-mesh', 'mesh-car-wheels', 'source-gate', 'ref-identity', 'gates-oracle', 'gates-geometry', 'gates-geometry-2', 'gates-lights', 'workbench-tooling', 'workbench-determinism', 'street', ...REALM]],
   [/^engine\/sf\/(boards|heroes|street|cars|life|pilot-life|far|landmark|roof-profile)/, "the SF realm's build and data", (m) => ['street', 'asset-workbench', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/(sf\/husk-pack\.mjs|page\/(husk-car|husk-street|husk-view)\.ts)$/, "the mesh car pack and its street and workbench views, with the lamps its mask map lights (#961)", ['types', 'husk-pack', 'husk-car', 'husk-lamps']],
-  [/^engine\/(sf\/character-(pack|facets|render)\.mjs|page\/(character-format|character-anim|characters|avatar-ctrl)\.ts|page\/studio\/characters-ext\.ts)$/, 'skinned animated character importer, format, animation runtime, WebGPU renderer and Studio panel', ['types', 'character-skin', 'character-gpu', 'people', 'person']],
+  [/^engine\/(sf\/character-(pack|facets|render)\.mjs|page\/(character-format|character-anim|characters|avatar-ctrl)\.ts|page\/studio\/characters-ext\.ts)$/, 'skinned animated character importer, format, animation runtime, WebGPU renderer and Studio panel', ['types', 'character-skin', 'character-gpu', 'character-shadow', 'people', 'person']],
   [/^engine\/(sf\/oracle-diff\.mjs|page\/oracle-glb\.ts)$/, 'the workbench diff oracle (bake against its source GLB)', ['types', 'oracle-diff', 'gates-oracle', 'workbench-tooling']],
   [/^engine\/sf\/(ref-identity\.mjs|ref_identity\.py)$/, "the reference-identity check (do a car's photos show that car, #584)", ['ref-identity']],
   [/^engine\/sf\/gates\//, "the output gates and the car's scorecard (#584)", ['gates-oracle', 'gates-geometry', 'gates-geometry-2', 'gates-lights', 'workbench-determinism']],
@@ -173,6 +173,7 @@ export const OUTSIDE_RUNNERS = {
   // Tools, benchmarks, visual capture and model-backed scripts (not pass/fail suite checks)
   'bench.mjs': { kind: 'tool', reason: 'GPU frame-time benchmark (requires exclusive GPU)' },
   'clip.mjs': { kind: 'tool', reason: 'real-time video capture tool for visual inspection' },
+  'character-light.mjs': { kind: 'tool', reason: 'frames and luminance of a skinned character beside a voxel figure in four lights (#1066), for before/after looks' },
   'core-time.mjs': { kind: 'tool', reason: 'wasm sector-generation benchmark' },
   'crash-perf.mjs': { kind: 'tool', reason: 'crash physics benchmark' },
   'door-join.mjs': { kind: 'tool', reason: 'join-payload byte measurement tool' },
