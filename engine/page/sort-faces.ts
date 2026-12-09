@@ -4,6 +4,7 @@ import type { CrashOpening } from './crash-opening.ts'
 import type { DeformState } from './deform.ts'
 import type { HeroFaceCoverer } from './hero-vehicle.ts'
 import type { Born } from './told.ts'
+import { coneFaces, type FaceCones } from './face-cones.ts'
 import { releaseBuffer } from './wasm.ts'
 
 /** A look's faces sorted for the GPU: `count` faces of six words, the last `glass` of them glass; `hasLamp` when one is a lamp. */
@@ -12,6 +13,8 @@ export interface SortedFaces {
   count: number
   glass: number
   hasLamp: boolean
+  /** Its solid faces grouped by which way they look (face-cones.ts, #957): a frame draws only the groups facing the eye. */
+  cones?: FaceCones
 }
 
 /**
@@ -26,7 +29,7 @@ export interface SortFacesScratch {
   mask(need: number): Uint8Array<ArrayBuffer>
 }
 
-export function sortFaces(born: Pick<Born, 'faces' | 'smooth'>, deform: DeformState | undefined, openings: readonly CrashOpening[], scratch?: SortFacesScratch, coverer?: HeroFaceCoverer): SortedFaces {
+export function sortFaces(born: Pick<Born, 'faces' | 'smooth'>, deform: DeformState | undefined, openings: readonly CrashOpening[], scratch?: SortFacesScratch, coverer?: HeroFaceCoverer, grouped = true): SortedFaces {
   const all = born.faces, smooth = born.smooth, total = all.length / 2
   const spheres: number[] = []
   if (deform?.dentCount) {
@@ -152,7 +155,8 @@ export function sortFaces(born: Pick<Born, 'faces' | 'smooth'>, deform: DeformSt
       }
     }
   }
-  return { sorted: at * 6 < sorted.length ? sorted.subarray(0, at * 6) : sorted, count: at, glass, hasLamp }
+  const out = at * 6 < sorted.length ? sorted.subarray(0, at * 6) : sorted
+  return { sorted: out, count: at, glass, hasLamp, cones: grouped ? coneFaces(out, at - glass) : undefined }
   } finally {
     if (ownSplitMask && splitMask) releaseBuffer(splitMask.buffer)
   }
@@ -190,7 +194,7 @@ export function sortFacesJob(born: Pick<Born, 'faces' | 'smooth'>, deform: Defor
       if (result) return result
       let end = row, used = 0
       while (end < total && (end === row || used < units)) { used += 1 + ((all[end * 2 + 1] & 255) || 1); end++ }
-      const part = sortFaces({ faces: all.subarray(row * 2, end * 2), smooth: smooth?.subarray(row * 4, end * 4) }, deform, openings, scratch, coverer)
+      const part = sortFaces({ faces: all.subarray(row * 2, end * 2), smooth: smooth?.subarray(row * 4, end * 4) }, deform, openings, scratch, coverer, false)
       const solidFaces = part.count - part.glass - (part.count ? wallFaces : 0)
       solid = append(solid, solidLen, part.sorted.subarray(0, solidFaces * 6)); solidLen += solidFaces * 6
       walls ??= part.sorted.slice(solidFaces * 6, (part.count - part.glass) * 6)
@@ -200,7 +204,8 @@ export function sortFacesJob(born: Pick<Born, 'faces' | 'smooth'>, deform: Defor
       if (row < total) return null
       const sorted = new Uint32Array(solidLen + walls.length + glassLen)
       sorted.set(solid.subarray(0, solidLen)); sorted.set(walls, solidLen); sorted.set(glass.subarray(0, glassLen), solidLen + walls.length)
-      return (result = { sorted, count: sorted.length / 6, glass: glassLen / 6, hasLamp })
+      const count = sorted.length / 6
+      return (result = { sorted, count, glass: glassLen / 6, hasLamp, cones: coneFaces(sorted, count - glassLen / 6) })
     },
   }
 }

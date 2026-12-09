@@ -640,6 +640,18 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     colorAttachments: tbdrColorAttach1,
     depthStencilAttachment: tbdrDepthAttach,
   }
+  // The rest of the overlay pass from the crumbs on (#957): its depth is always loaded (indoors too, where the first
+  // part cleared it), and its colour targets are the first part's.
+  const tbdrTailDepthAttach: GPURenderPassDepthStencilAttachment = {
+    view: null as unknown as GPUTextureView,
+    depthLoadOp: 'load',
+    depthStoreOp: 'store',
+  }
+  const tbdrTailPassDesc: GPURenderPassDescriptor = {
+    label: 'overlay-tbdr-crumbs',
+    colorAttachments: tbdrColorAttach1,
+    depthStencilAttachment: tbdrTailDepthAttach,
+  }
 
   const voxelGlassColorAttach1: [GPURenderPassColorAttachment] = [
     { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
@@ -1281,7 +1293,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const drawShade = Boolean(shade && ph && !indoors && !off.has('under') && (ph.alive.things.length > 0 || ph.alive.chunks().length > 0) && shade.prepare(to, v, ph.shades(), ph.groundUnder, shadeLight, march.sun.s, overlayTemporal, march.knobs.values.contactShadowStrength, march.knobs.values.scorchGain))
       const drawTracks = Boolean(roadTracks && ph && !indoors && !off.has('under') && roadTracks.prepare(to, v, ph.groundUnder, overlayTemporal))
       const drawWheels = Boolean(!hideWheels && carWheels && !indoors && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal))
-      if (falling) falling.farCut = off.has('fineFar') ? 600 : Infinity
+      if (falling) { falling.farCut = off.has('fineFar') ? 600 : Infinity; falling.turnedAway = !off.has('coneCull') }
       const drawPieces = Boolean(!showSource && falling && !off.has('pieces') && !off.has('fine') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal))
       const mainHero = showSource ? undefined : prepareHero(to, v, overlayTemporal)
       const heroFrame = mainHero?.frame
@@ -1342,7 +1354,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0)
       overlayPasses.mask = overlayMask
       overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0)
-      overlayPasses.passes = (overlayMask ? 1 : 0) + 2 * (mainHero?.glassSkins.length ?? 0) + (mainHero && drawPieces ? 1 : 0) + ((mainHero || drawSource) && taaActive ? 1 : 0)
+      overlayPasses.passes = (overlayMask ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + 2 * (mainHero?.glassSkins.length ?? 0) + (mainHero && drawPieces ? 1 : 0) + ((mainHero || drawSource) && taaActive ? 1 : 0)
       if (overlayMask) {
         if (indoors) {
           // Clear street-level world glass panes so exterior buildings never tint interior walls or NPCs via behindPane().
@@ -1350,6 +1362,11 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           encoder.beginRenderPass(clearPanesPassDesc).end()
         }
         paceRan(PACE_GPU_PIECES_HERO)
+        if (off.has('coneCull')) { // PROBE (not to commit): a 1-pixel clear marks the frame in a Metal trace
+          const g = globalThis as unknown as { __probeMark?: GPUTexture }
+          g.__probeMark ??= device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT })
+          encoder.beginRenderPass({ label: 'probe-mark', colorAttachments: [{ view: g.__probeMark.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end()
+        }
         if (taaActive) {
           tbdrColorAttach2[0].view = to.color
           tbdrColorAttach2[1].view = march.velocityView
@@ -1378,14 +1395,31 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawInteriorSigns && interiorSys) interiorSys.recordSigns(pass)
         if (drawPeople && folk) folk.record(pass)
         if (drawWires && catenaryWires) catenaryWires.record(pass)
-        if (drawCrumbs && debris) debris.record(pass)
-        if (drawTubes) march.tubeLights.record(pass)
-        if (drawBeacons) racing?.recordBeacons(pass)
+        // The crumbs and everything after them go in a pass of their own (#957), in the same order, so the picture is
+        // the same. Their sparks are an indirect draw whose count crumbs-compute writes from this frame's depth, and
+        // Dawn checks an indirect draw's numbers in a compute pass of its own just before the pass that holds it. On
+        // Apple's GPU a pass's vertex stage cannot start until that check has run, and the check waits for every pass
+        // that wrote the depth: in one pass with the cars, the cars' vertex work (2 to 5 ms) waited for the far
+        // model's fragments with nothing beside it. `engine.off` `crumbsInline` keeps them in one pass, for a paired trace.
+        let tail = pass
+        if (drawCrumbs && debris) {
+          if (!off.has('crumbsInline')) {
+            pass.end()
+            tbdrTailPassDesc.colorAttachments = tbdrPassDesc.colorAttachments
+            tbdrTailDepthAttach.view = to.depth
+            tail = encoder.beginRenderPass(tbdrTailPassDesc)
+            tail.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+            tail.setScissorRect(0, 0, to.size[0], to.size[1])
+          }
+          debris.record(tail)
+        }
+        if (drawTubes) march.tubeLights.record(tail)
+        if (drawBeacons) racing?.recordBeacons(tail)
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
-        if (!mainHero && drawPieces && falling) falling.recordGlass(pass)
-        if (drawSource && sourceDisplay) sourceDisplay.recordGlass?.(pass)
-        if (drawHusk && husk) husk.recordGlass(pass)
-        pass.end()
+        if (!mainHero && drawPieces && falling) falling.recordGlass(tail)
+        if (drawSource && sourceDisplay) sourceDisplay.recordGlass?.(tail)
+        if (drawHusk && husk) husk.recordGlass(tail)
+        tail.end()
         if (mainHero) {
           if (!off.has('carplay')) drawCarplay(encoder, to, v, seconds, taaActive, overlayTemporal)
           if (!off.has('heroGlass')) recordHeroGlass(encoder, to, mainHero, false)
