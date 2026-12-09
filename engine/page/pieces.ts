@@ -27,7 +27,7 @@ import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
 import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
 import type { Born } from './told.ts'
 import { releaseBuffer } from './wasm.ts'
-import { sortFaces, sortFacesJob, type SortFacesJob, type SortFacesScratch, type SortedFaces } from './sort-faces.ts'
+import { dentsNow, faceUnits, sortFaces, sortFacesJob, type SortFacesJob, type SortFacesScratch, type SortedFaces } from './sort-faces.ts'
 
 export { sortFaces, type SortFacesScratch, type SortedFaces }
 
@@ -1636,6 +1636,11 @@ const UNIFORMS = OWN + DEFORM_BYTES + CRACKS_BYTES + 48 + TEMPORAL_BYTES // 640 
  */
 export const BENT_GAP = 4
 /**
+ * Drawn frames a voxel car's bent faces are sorted over (#958, `sortFacesJob`): a third of their units a frame, so a
+ * blow's faces come on the third frame drawn after it. Sorted whole on one frame they were 4.5 to 7.1 ms on a ROG Ally.
+ */
+export const BENT_SLICES = 3
+/**
  * Units of a hero piece's face sort done a frame (#958, `sortFacesJob`): a row and one for each of its cells. About
  * 55,000 a millisecond warm on an M1 Pro, so 0.45 ms here and about 1.1 on a ROG Ally, where a hero piece's whole sort
  * was 5 to 12 ms in one frame. One hero piece is sorted at a time.
@@ -1911,6 +1916,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       /** The drawn frame its faces were sorted on (`BENT_GAP`). */
       sorted: number
     }
+    /** A voxel car's bent faces being sorted, a slice a drawn frame (`BENT_SLICES`), for the blows it began with. */
+    bending?: { readonly state: DeformState; readonly revision: number; readonly nose?: CrashOpening; readonly job: SortFacesJob; readonly each: number; stepped: number }
     faces: GPUBuffer
     first: number
     count: number
@@ -2136,25 +2143,51 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       piece.bent = { state, revision: state?.revision, hero, nose, mesh, usedAt: nowMs, sorted: drawnFrame }
     }
   }
+  /**
+   * A voxel car's bent faces (#958): sorted by a job, a third of their units a drawn frame (`BENT_SLICES`), for the dents
+   * its first slice saw, then put on the GPU whole. Its last bent faces draw meanwhile, its unbent ones only before its
+   * first; new blows start the next job at most once every `BENT_GAP` drawn frames after the last faces came, a new
+   * crash (another state) or a torn nose straight away. One job starts a frame (`budget`); those under way each step.
+   */
+  const bentVoxel = (piece: Held, state: DeformState, nose: CrashOpening | undefined, allowUpload: boolean, nowMs: number, budget?: { remaining: number }): Faces => {
+    if (piece.bent && (piece.bent.hero || piece.bent.state !== state || piece.bent.nose !== nose)) releaseBent(piece)
+    if (piece.bending && (piece.bending.state !== state || piece.bending.nose !== nose)) piece.bending = undefined
+    const bent = piece.bent
+    if (allowUpload && !piece.bending && (!bent || (bent.revision !== state.revision && drawnFrame - bent.sorted >= BENT_GAP))
+        && !(budget && budget.remaining <= 0)) {
+      if (budget) budget.remaining--
+      piece.bending = { state, revision: state.revision, nose, job: sortFacesJob(piece.born, dentsNow(state), nose ? [nose] : []),
+        each: Math.ceil(faceUnits(piece.born.faces) / BENT_SLICES), stepped: -1 }
+    }
+    const b = piece.bending
+    if (b && allowUpload && b.stepped !== drawnFrame) {
+      b.stepped = drawnFrame
+      const res = b.job.step(b.each)
+      if (res) {
+        piece.bending = undefined
+        let mesh: Faces
+        try { mesh = toGpu(res, b.nose !== undefined) } finally { releaseBuffer(res.sorted.buffer) }
+        if (piece.bent) releaseBent(piece)
+        piece.bent = { state: b.state, revision: b.revision, hero: undefined, nose: b.nose, mesh, usedAt: nowMs, sorted: drawnFrame }
+      }
+    }
+    if (!piece.bent) return piece
+    if (allowUpload) piece.bent.usedAt = nowMs
+    return piece.bent.mesh
+  }
   /** The faces a piece is drawn from now: rows overlapping active dents or torn openings are split to 1 cell, undamaged rows stay merged. */
   const facesOf = (piece: Held, allowUpload = true, nowMs = performance.now(), budget?: { remaining: number }): Faces => {
     const state = piece.deform
     if (!state?.dentCount && !piece.hero) {
       if (piece.bent) releaseBent(piece)
+      piece.bending = undefined
       return piece
     }
     const nose = (state?.hoodDamage ?? 0) >= 0.35 ? piece.opening : undefined
+    if (!piece.hero) return bentVoxel(piece, state!, nose, allowUpload, nowMs, budget)
+    piece.bending = undefined
     const bent = piece.bent
-    if (bent && bentMeshStale(bent, piece.hero, state, nose)) {
-      // Only new blows on a voxel car (#958): its last bent faces draw until this frame may sort them, and until the
-      // frame's upload is its own, never its unbent faces in between.
-      const newBlows = !piece.hero && !bent.hero && bent.state === state && bent.nose === nose
-      if (newBlows && (!allowUpload || drawnFrame - bent.sorted < BENT_GAP || (budget && budget.remaining <= 0))) {
-        if (allowUpload) bent.usedAt = nowMs
-        return bent.mesh
-      }
-      releaseBent(piece)
-    }
+    if (bent && bentMeshStale(bent, piece.hero, state, nose)) releaseBent(piece)
     if (!piece.bent) {
       const hero = piece.hero
       if (hero) {
@@ -2173,9 +2206,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         }
         return { faces: piece.faces, first: 0, count: 0, glass: 0, hasLamp: false }
       }
-      if (!allowUpload || (budget && budget.remaining <= 0)) return piece
-      if (budget) budget.remaining--
-      piece.bent = { state, revision: state?.revision, hero, nose, mesh: upload(piece.born, state, nose ? [nose] : []), usedAt: nowMs, sorted: drawnFrame }
     } else if (allowUpload) {
       piece.bent.usedAt = nowMs
     }
@@ -2349,6 +2379,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       const piece = p as Held
       if (!live.has(piece) || piece.held.users !== 1 || common.get(piece.born.faces) === piece.held) return
       if (piece.bent) releaseBent(piece)
+      piece.bending = undefined
       piece.born.faces = faces
       piece.born.smooth = smooth
       // The new faces are written to a buffer of their own a slab a frame (`pumpRefits`, #958); the old ones keep

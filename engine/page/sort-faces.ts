@@ -26,8 +26,24 @@ export interface SortFacesScratch {
   mask(need: number): Uint8Array<ArrayBuffer>
 }
 
-export function sortFaces(born: Pick<Born, 'faces' | 'smooth'>, deform: DeformState | undefined, openings: readonly CrashOpening[], scratch?: SortFacesScratch, coverer?: HeroFaceCoverer): SortedFaces {
+/** Rows `sortFaces` has walked (for checks: how much of a sort one frame did, #958). */
+let rowsWalked = 0
+export const sortFacesRows = (): number => rowsWalked
+/** A look's faces as `sortFacesJob` counts its work: a unit a row and one for each of its cells. */
+export function faceUnits(faces: Uint32Array): number {
+  let n = 0
+  for (let i = 1; i < faces.length; i += 2) n += 1 + ((faces[i] & 255) || 1)
+  return n
+}
+/** The dents `sortFaces` reads, as they are now: a job sorting over frames splits by the blows it began with (#958). */
+export function dentsNow(deform: DeformState): Pick<DeformState, 'dentCount' | 'dents'> {
+  const n = Math.min(deform.dentCount, deform.dents.length)
+  return { dentCount: n, dents: deform.dents.slice(0, n).map((d) => ({ center: d.center.slice(), radius: d.radius, dir: d.dir.slice(), depth: d.depth })) }
+}
+
+export function sortFaces(born: Pick<Born, 'faces' | 'smooth'>, deform: Pick<DeformState, 'dentCount' | 'dents'> | undefined, openings: readonly CrashOpening[], scratch?: SortFacesScratch, coverer?: HeroFaceCoverer): SortedFaces {
   const all = born.faces, smooth = born.smooth, total = all.length / 2
+  rowsWalked += total
   const spheres: number[] = []
   if (deform?.dentCount) {
     const n = Math.min(deform.dentCount, deform.dents.length)
@@ -170,7 +186,7 @@ export interface SortFacesJob {
  * whole sort makes (it lays each class in row order). A hero piece's faces, each row split to cells and every cell
  * asked of the hero's coverer, took 5 to 12 ms in one frame on an Ally. Its buffers are its own, grown as they fill.
  */
-export function sortFacesJob(born: Pick<Born, 'faces' | 'smooth'>, deform: DeformState | undefined, openings: readonly CrashOpening[], coverer?: HeroFaceCoverer): SortFacesJob {
+export function sortFacesJob(born: Pick<Born, 'faces' | 'smooth'>, deform: Pick<DeformState, 'dentCount' | 'dents'> | undefined, openings: readonly CrashOpening[], coverer?: HeroFaceCoverer): SortFacesJob {
   const all = born.faces, smooth = born.smooth, total = all.length / 2
   const wallFaces = openings.reduce((sum, opening) => sum + opening.walls.length / 2, 0)
   let words = new Uint32Array(0), mask = new Uint8Array(0)
