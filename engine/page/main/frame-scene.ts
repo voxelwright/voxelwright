@@ -36,7 +36,7 @@ import type { QualityStep } from '../res-governor.ts'
 import type { RestirDIPass } from '../restir.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from '../shader-probe.ts'
 import { DEFAULT_ATMOSPHERE, type SkyLut } from '../sky-lut.ts'
-import { DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, getSkyControls, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, type ResolvedSkyExposures } from '../style.ts'
+import { DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, fogBank, getSkyControls, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, type ResolvedSkyExposures } from '../style.ts'
 import type { Space } from '../space.ts'
 import type { TaaPass } from '../taa.ts'
 import { upscaleJitter, type UpscaleMode } from '../taa-config.ts'
@@ -753,7 +753,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const isDebugOrPlain = (flags & (PICK | COUNT | HEAT | PLAIN)) !== 0 || march.under
       const fogLvl = Math.max(march.fog, marineRef?.strength ?? 0)
       // Style C (#1051) keeps fog a low bank: the sky, clouds and air above it read as clear (`fogLowLying`, style.ts).
-      const fogSky = fogLvl * (1 - 0.85 * getSkyControls().fogLowLying)
+      const fogSky = fogLvl * (1 - 0.85 * getSkyControls().fogLowLying * fogBank(fogLvl))
       const overcast = Math.max(march.rain, march.cloud, 0.72 * fogSky)
       const physSun = shown.rawSun
       // Keep physical sky LUT, clouds, aerial perspective, and fog ambient lit through civil twilight (rawSun.y in [-0.1, 0.1]) even after direct sunlight fades at the horizon (#407).

@@ -69,6 +69,11 @@ check('skyDayFade: none at the horizon, all of it by a sun 0.2 high, smooth betw
   assert.ok(golden > 0.3 && golden < 0.7, `golden hour (sun 0.106) keeps part of the sky: ${golden}`)
 })
 
+check('fogBank: thin haze is not a bank, a real bank is (#1051)', () => {
+  assert.equal(styleMod.fogBank(0), 0); assert.equal(styleMod.fogBank(0.04), 0); assert.equal(styleMod.fogBank(0.78), 1); assert.equal(styleMod.fogBank(0.4), 1)
+  assert.ok(styleMod.fogBank(0.25) > 0.4 && styleMod.fogBank(0.25) < 0.6)
+})
+
 check('frame-scene fades the Style C sky by sun height and keeps it for fog (golden hour must not turn cobalt, #1051)', () => {
   const src = readFileSync(join(here, 'page', 'main', 'frame-scene.ts'), 'utf8')
   assert.match(src, /fadeSkyControls\(getSkyControls\(\), Math\.max\(skyDayFade\(physSun\[1\]\), Math\.min\(1, fogLvl \* 2\)\), skyControlsScratch\)/)

@@ -91,6 +91,12 @@ export function skyDayFade(sunY: number): number {
   return t * t * (3 - 2 * t)
 }
 
+/** How much of the fog is a real bank (0 below 0.1, 1 from 0.4): only a bank is kept low (`fogLowLying`); golden hour's thin haze stays haze (#1051). */
+export function fogBank(fogLvl: number): number {
+  const t = Math.max(0, Math.min(1, (fogLvl - 0.1) / 0.3))
+  return t * t * (3 - 2 * t)
+}
+
 /** Mutable twin of `SkyControls` for the per-frame day fade (zero allocation). */
 export type MutableSkyControls = { -readonly [K in keyof SkyControls]: SkyControls[K] extends readonly [number, number, number] ? [number, number, number] : SkyControls[K] }
 
