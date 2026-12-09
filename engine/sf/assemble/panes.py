@@ -15,7 +15,7 @@ K, MARGIN_MM, NB = 6, 3.0, 72
 RIM_DEPTH_MM, MIN_OPEN_MM, RECESS_MM, GLASS_LUMA = 60.0, 200.0, float(os.environ.get('PANE_RECESS_MM', '10')), float(os.environ.get('PANE_GLASS_LUMA', '45'))
 OPEN_MM = float(os.environ.get('PANE_OPEN_MM', '10')); STEP_MM = float(os.environ.get('PANE_STEP_MM', '8')); GROW = os.environ.get('PANE_GROW', '0') == '1'; SMOOTH_IT = 12
 srcp, labp, envp, wellp, outp, out = sys.argv[1:7]; cls_ = np.load(sys.argv[7])
-t0 = time.time(); m = glbio.read(srcp, want_image=True); IMG = m['img']; TH, TW = IMG.shape[:2]; UVs = m['uv']; IDX = m['idx']; lab = np.load(labp); env = np.load(envp); wells = json.load(open(wellp))
+t0 = time.time(); m = glbio.read(srcp, want_image=True); IMG = m['img']; TH, TW = IMG.shape[:2]; UVs = m['uv']; IDX = m['idx']; lab = np.load(labp); env = dict(np.load(envp)); wells = json.load(open(wellp))
 P = m['pos']; MM = float(os.environ['CAR_MM']) / np.ptp(P[:, 0]); C = (P.min(0) + P.max(0)) / 2
 w = weld(P); t3 = w[m['idx']]; nv = w.max() + 1; wpos = np.zeros((nv, 3)); wpos[w] = P
 cab = np.where(lab >= 1)[0]

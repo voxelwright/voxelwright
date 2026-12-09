@@ -48,7 +48,7 @@ node engine/sf/assemble/run.mjs --list            # the nodes in order
 
 - Sheets and generation calls: the nodes upstream of the two meshes.
 - Before-and-after comparison pictures against an older car. The scratch run's crease row compared against an older car; this one compares against the packed car.
-- The old opening finder still runs its full fit to find and name openings (about 140 s).
+- The old opening finder still runs its full fit to find and name openings (about 12 s); only the names and rough places are used.
 - The classifier does not yet take the measured glass as its boundary (the gate's poke row).
 - Quarter-glass doming, the rear wiper mount, gloss-black trim, and lamps as separate parts.
 - A second car.

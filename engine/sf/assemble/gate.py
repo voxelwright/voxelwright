@@ -29,7 +29,7 @@ EXPECTED = ['pane_windscreen', 'pane_rear', 'pane_left_front_door', 'pane_left_r
             'pane_right_front_door', 'pane_right_rear_door', 'pane_right_quarter']
 glbp, srcp, clsp, labp, outp = sys.argv[1:6]; basep = sys.argv[6] if len(sys.argv) > 6 else None
 NV = int(os.environ.get('GATE_VIEWS', '300')); GAP_DEPTH_MM = 60.0
-env = np.load(os.environ['GATE_ENVELOPE']) if os.environ.get('GATE_ENVELOPE') else None
+env = dict(np.load(os.environ['GATE_ENVELOPE'])) if os.environ.get('GATE_ENVELOPE') else None
 t0 = time.time()
 def load(path):
     j, buf = read_glb(path); nodes = mesh_nodes(j, buf)
