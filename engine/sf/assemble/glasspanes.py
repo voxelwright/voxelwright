@@ -84,7 +84,7 @@ for pi, (name, sd) in enumerate(seed.items()):
     ks = np.unique(Lg[si_]); ks = ks[ks > 0]; grown = np.isin(Lg, ks)
     # the sheet as read, not the seeds again: a second copy of the aperture's part weights the fit to it and the far side curls
     sd['X'] = X[grown.ravel()] if grown.sum() >= len(Xa) // 2 else Xa; sd['grown'] = int(grown.sum()); sd['t'] += time.time() - tp
-own_tree = cKDTree(np.concatenate([v['X'] for v in seed.values()])); own_id = np.concatenate([np.full(len(v['X']), k) for k, v in enumerate(seed.values())])
+own_tree, own_id = ap_tree, ap_id   # bound by what each aperture shows: a sheet read on under a pillar would let neighbours meet there, stacked
 for pi, p in enumerate(rep['panes']):
     name = p['name']; tp = time.time(); sd = seed[name]; Xg = sd['X']; Ti = sd['Ti']; TL = sd['TL']
     c = Xg.mean(0); n2 = np.linalg.svd(Xg - c, full_matrices=False)[2][2]; an = n2 if n2 @ sd['an0'] > 0 else -n2   # the glass's own frame
