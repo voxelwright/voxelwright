@@ -954,8 +954,10 @@ export function living(o: {
   const dhCam = drivePanel.querySelector<HTMLElement>('.dh-cam')!
   const dhNote = drivePanel.querySelector<HTMLElement>('.dh-note')!
   let lastNote = ''
-  const dhSpd = drivePanel.querySelector<HTMLElement>('.dh-spd')!
-  const dhGear = drivePanel.querySelector<HTMLElement>('.dh-gear')!
+  // (Speed and gear change most frames: each is written into its own kept text node, so no child list changes and no
+  // style rule that watches the panel's children is worked out again, #974.)
+  const dhSpd = drivePanel.querySelector<HTMLElement>('.dh-spd')!.firstChild as Text
+  const dhGear = drivePanel.querySelector<HTMLElement>('.dh-gear')!.firstChild as Text
   const dhDrift = drivePanel.querySelector<HTMLElement>('.dh-drift')!
   const dhBars = [...drivePanel.querySelectorAll<HTMLElement>('.dh-rpm i')]
   const dhBoost = drivePanel.querySelector<HTMLElement>('.dh-boost i')!
@@ -969,9 +971,9 @@ export function living(o: {
   let lastHudSpd = -1, lastHudGear = '', lastHudBars = -1, lastHudDrift = false, lastHudBoost = -1, lastHudBoosting = false, lastHudBurn = false
   const updateDriveHud = (kmh: number, g: number, r: number, drifting: boolean, boostFuel = 1, boosting = false, burnoutCharge = 0) => {
     const s = Math.max(0, Math.round(kmh))
-    if (s !== lastHudSpd) { dhSpd.textContent = String(s); lastHudSpd = s }
+    if (s !== lastHudSpd) { dhSpd.data = String(s); lastHudSpd = s }
     const gl = g < 0 ? 'R' : g === 0 ? 'N' : String(g)
-    if (gl !== lastHudGear) { dhGear.textContent = gl; lastHudGear = gl }
+    if (gl !== lastHudGear) { dhGear.data = gl; lastHudGear = gl }
     const lit = Math.max(0, Math.min(12, Math.round(((r - 0.14) / 0.84) * 12)))
     if (lit !== lastHudBars) {
       for (let i = 0; i < 12; i++) {
