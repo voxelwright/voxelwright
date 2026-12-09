@@ -1751,7 +1751,7 @@ export function living(o: {
     for (const thing of order) {
       const job = arrivals.get(thing)
       if (!job) continue
-      if (!mayWear(thing)) { cancelArrival(thing); continue }
+      if (!mayWear(thing)) { cancelArrival(thing); if (!looks.has(thing)) pendingDents.delete(thing); continue }
       for (;;) {
         if (job.fresh && stepped) return
         job.fresh = false
