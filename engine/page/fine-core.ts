@@ -490,7 +490,7 @@ export function lastBakeError(): string {
   const c = getFineCore()
   const len = c?.bake_error_len?.() ?? 0
   if (!c || !len || !c.bake_error_ptr) return ''
-  return new TextDecoder().decode(new Uint8Array(c.memory.buffer, c.bake_error_ptr(), len))
+  return new TextDecoder().decode(wasmView(Uint8Array, c.memory, c.bake_error_ptr(), len))
 }
 
 /** Runs the Rust/Wasm true-surface mesh baker (`core/src/bake.rs`, #262) on triangle geometry. */
