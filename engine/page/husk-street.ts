@@ -33,6 +33,8 @@ export interface HuskStreet extends HuskStreetPass {
   whenReady(): Promise<void>
   /** Sets or clears a per-car paint colour & finish override by stable `HuskCarPose.key` (`null` restores pose/baked livery). */
   setCarPaint(key: number, paint: HuskPaintOverride | null): void
+  /** True when at least one ready mesh car is visible in the frustum this frame (zero-allocation check for envProbe gating). */
+  readonly hasVisible: boolean
   /** Shows the voxel looks again and lets go of the GPU side. */
   unload(): void
 }
@@ -213,6 +215,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
 
   return {
     name,
+    get hasVisible() { return shown.length > 0 },
     setCarPaint(key, paint) {
       if (paint) paintOverrides.set(key, paint)
       else paintOverrides.delete(key)

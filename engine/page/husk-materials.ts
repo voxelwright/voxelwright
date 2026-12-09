@@ -136,7 +136,7 @@ export function writeCarPaintRec(
   out[p + 1] = Math.max(0, paint.color[1])
   out[p + 2] = Math.max(0, paint.color[2])
   out[p + 3] = w
-  if (paint.finish) {
+  if (paint.finish && w > 0) {
     const fl = Math.max(0, Math.min(1, paint.finish.flake ?? 0))
     out[f] = Math.max(HUSK_MIN_ROUGHNESS, Math.min(0.98, paint.finish.roughness))
     out[f + 1] = Math.max(0, Math.min(1, paint.finish.metallic))

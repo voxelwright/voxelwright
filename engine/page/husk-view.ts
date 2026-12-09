@@ -255,7 +255,7 @@ export function huskDrawPlan(header: HuskHeader, level = 0) {
   const draws: { key: string; glass: boolean; opaque: boolean; firstIndex: number; indexCount: number; parts: string[]; colour: string | null; normal: string | null; mask: string | null; material: string | null; tint: number[] | null }[] = []
   for (const r of ranges) {
     const glass = r.part.kind === 'glass'
-    const key = glass ? `glass:${JSON.stringify(r.part.tint)}` : `part:${r.part.name}`
+    const key = glass ? `glass:${JSON.stringify(r.part.tint)}|${r.part.material ?? ''}` : `part:${r.part.name}`
     const last = draws[draws.length - 1]
     if (last && last.key === key && last.firstIndex + last.indexCount === r.firstIndex) {
       last.indexCount += r.part.indexCount; last.parts.push(r.part.name)
@@ -451,7 +451,7 @@ export function createHuskGpu(device: GPUDevice) {
       for (let level = job.mips - 1; level >= 0; level--) {
         const w = Math.max(1, full.width >> level), h = Math.max(1, full.height >> level)
         const bitmap = level === 0 ? full : await createImageBitmap(full, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high', colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
-        if (job.onRefLum && (level === 0 || (w <= 32 && h <= 32 && (w >= 8 || level === job.mips - 1)))) {
+        if (job.onRefLum && (level === 0 || (w <= 32 && h <= 32 && Math.max(w, h) >= 16))) {
           job.onRefLum(estimateBitmapRefLuminance(bitmap))
           job.onRefLum = undefined
         }

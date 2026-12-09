@@ -984,18 +984,20 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       // hysteresis (0.64 on d^2) so equidistant cars never flicker the rolling cubemap origin. When no mesh car
       // is active, leave probePos undefined so envProbe incurs zero idle tracing cost (#961).
       const huskActive = huskStreet() as HuskStreet | null
-      if (probePos === undefined && huskActive && !indoors && !podiumActive && !off.has('husk')) {
+      if (probePos === undefined && huskActive && huskActive.hasVisible && !indoors && !podiumActive && !off.has('husk')) {
         const ridden = ph?.alive.riding !== null && ph?.alive.riding !== undefined ? ph.alive.where(ph.alive.riding)?.at : undefined
-        if (ridden) {
-          probePos = ridden
-          lastHuskProbePiece = undefined
-        } else if (fallingList) {
-          let bestPiece: Piece | undefined
+        let bestPiece: Piece | undefined
+        let riddenMesh = false
+        if (fallingList) {
           let bestD2 = Infinity
           let keepD2 = Infinity
           for (let i = 0; i < fallingList.length; i++) {
             const p = fallingList[i]
             if (!p.meshDrawn) continue
+            if (ridden) {
+              const rdx = p.pos[0] - ridden[0], rdy = p.pos[1] - ridden[1], rdz = p.pos[2] - ridden[2]
+              if (rdx * rdx + rdy * rdy + rdz * rdz < 1600) riddenMesh = true
+            }
             const dx = p.pos[0] - v.eye[0], dy = p.pos[1] - v.eye[1], dz = p.pos[2] - v.eye[2]
             const d2 = dx * dx + dy * dy + dz * dz
             if (p === lastHuskProbePiece) keepD2 = d2
@@ -1004,8 +1006,13 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           if (Number.isFinite(keepD2) && bestPiece !== lastHuskProbePiece && !(bestD2 < keepD2 * 0.64)) {
             bestPiece = lastHuskProbePiece
           }
+        }
+        if (ridden && riddenMesh) {
+          probePos = ridden
+          lastHuskProbePiece = undefined
+        } else if (bestPiece) {
           lastHuskProbePiece = bestPiece
-          probePos = bestPiece?.pos
+          probePos = bestPiece.pos
         } else {
           lastHuskProbePiece = undefined
         }
