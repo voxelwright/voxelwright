@@ -8,11 +8,16 @@
 # wipers and bumps drop out); (4) the pane is that surface from the open middle out to where it meets the glassless body: it
 # stops where it would pass through the body, hover over paint, or come nearer another opening's glass than its own.
 # Nothing is fitted to a label border.
+# Candidate openings (#1002): panes.py also passes recessed closed pieces (a small quarter window can be a closed dark piece behind
+# the frame; so are lamp sockets and grilles). A candidate is kept only when the with-glass mesh shows a glass sheet through most of
+# its aperture and that sheet is not one an opening of the main cabin piece already has; the rest are dropped quietly (listed in
+# panes.json 'candidates_dropped'), and the survivors take their names with the others (panenames.py).
 import sys, os, json, time, numpy as np, open3d as o3d
 from scipy import ndimage
 from scipy.spatial import Delaunay, cKDTree
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import glbio
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import glbio, panenames
 srcp, labp, glassp, wd = sys.argv[1:5]; od = sys.argv[5] if len(sys.argv) > 5 else wd; t0 = time.time(); DBG = os.environ.get('PANE_DEBUG'); SEAT = os.environ.get('PANE_SEAT') == '1'
+CAND_SHARE = 0.5   # a candidate opening needs with-glass hits through this share of its aperture
 TAU, GRID, MARGIN, HOVER, STEP_MM, SMOOTH_MM, BAND, GROW, JUMP, REACH = 15.0, 4.0, 300.0, 6.0, 8.0, 6.0, 150.0, 250.0, 6.0, 40.0   # mm: glass is > TAU from the body; grid; search margin; hover height; seed band past the rim's depth; sheet read past the seeds; depth step that ends a sheet; open region's reach past the glass
 m = glbio.read(srcp, want_image=False); MM = float(os.environ['CAR_MM']) / np.ptp(m['pos'][:, 0]); SP = m['pos'].astype(np.float64) * MM; SI = m['idx'].astype(np.int64); lab = np.load(labp)
 g = glbio.read(glassp, want_image=False); GP = g['pos'].astype(np.float64); GI = g['idx'].astype(np.int64); GP *= float(os.environ['CAR_MM']) / np.ptp(GP[:, 0])
@@ -40,26 +45,40 @@ rep = json.load(open(f'{od}/panes.json')); ap = np.load(f'{od}/apertures.npz'); 
 # Pass 1 (#1002): each opening's glass is what the with-glass mesh shows through that opening's own aperture (panes.py's mask:
 # rays along the opening normal that pass the glassless skin), seen from outside: the first with-glass hit more than TAU from
 # the glassless body. Rays from outside cannot reach seats or dash, and no opening reads glass through another's aperture.
-seed = {}
-for p in rep['panes']:
+seed = {}; dropped_c = []
+for p in list(rep['panes']):
     name = p['name']; tp = time.time(); A_ = lambda k: ap[name + '_' + k]
     c0, au0, av0, an0, Ga = A_('c') * MM, A_('au'), A_('av'), A_('an'), float(A_('grid')) * MM; Am = A_('A')
     ii, jj = np.nonzero(Am[::2, ::2]); ii, jj = ii * 2, jj * 2
     P0 = c0 + (A_('gu0') * MM + jj * Ga)[:, None] * au0 + (A_('gv0') * MM + ii * Ga)[:, None] * av0
-    H = np.abs((A_('rim') * MM - c0) @ an0).max() + 40.0; O = P0 + H * an0
+    H = (np.abs((A_('rim') * MM - c0) @ an0).max() if not p.get('candidate') else ((SP - c0) @ an0).max()) + 40.0; O = P0 + H * an0   # a candidate's rim is a recessed piece's: its rays start outside the whole body
     lo, hi = P0.min(0) - 250, P0.max(0) + 250; near = skin & (fc > lo).all(1) & (fc < hi).all(1); gsel = (gcen > lo - 50).all(1) & (gcen < hi + 50).all(1)
     tg = cloud(SP, SI, near, 150000); sr = cloud(GP, GI, gsel, 150000); TL = np.array(T)
     for d in (30, 15): TL = np.array(R.registration_icp(sr, tg, d, TL, R.TransformationEstimationPointToPlane(), R.ICPConvergenceCriteria(max_iteration=40)).transformation)
     Ti = np.linalg.inv(TL); t = cast(scG, O, np.tile(-an0, (len(O), 1)), Ti); ok = np.isfinite(t); X = O - np.where(ok, t, 0)[:, None] * an0
-    ok &= scB.compute_distance(T32(X)).numpy() > TAU
+    n_hit = int(ok.sum()); dB = scB.compute_distance(T32(X)).numpy(); ok &= dB > TAU; n_tau = int(ok.sum())
     # ...within the rim's own depth band (a ray through a hole in the generated glass reaches the cabin, far deeper), and on
     # the one smooth sheet most hits lie on (trimmed cubic in the opening frame: wipers, trim and stray cabin hits drop out)
     rw = (A_('rim') * MM - c0) @ an0; ok &= ((X - c0) @ an0 > rw.min() - BAND) & ((X - c0) @ an0 < rw.max() + BAND)
-    if ok.sum() < 50: raise SystemExit(f'{name}: no glass found on the with-glass mesh through this opening')
+    if p.get('candidate'):
+        # a window's aperture shows glass nearly everywhere; a socket or grille shows the body (within TAU of the glassless one)
+        share = float(ok.sum() / max(len(O), 1))
+        if ok.sum() < 50 or share < CAND_SHARE: dropped_c.append({'loop': p['loop'], 'centre_mm': p['centre_mm'], 'aperture_rays': int(len(O)), 'with_glass_hit_share': round(n_hit / len(O), 3), 'beyond_body_share': round(n_tau / len(O), 3), 'glass_share': round(share, 3)}); rep['panes'].remove(p); continue
+    elif ok.sum() < 50: raise SystemExit(f'{name}: no glass found on the with-glass mesh through this opening')
     Xo = X[ok] - c0; uu_, vv_, ww_ = Xo @ au0, Xo @ av0, Xo @ an0; kk = np.ones(len(uu_), bool)
     for it in range(6):
         co_ = np.linalg.lstsq(design(uu_[kk], vv_[kk]), ww_[kk], rcond=None)[0]; r_ = np.abs(ww_ - design(uu_, vv_) @ co_); kk = r_ < max(3.0, 3 * 1.4826 * np.median(r_[kk]))
     seed[name] = dict(X=X[ok][kk], Ti=Ti, TL=TL, an0=an0, cells=int(len(O)), band_dropped=int(len(O) - ok.sum()), sheet_dropped=int((~kk).sum()), t=time.time() - tp)
+# A candidate that reads the very same glass cells as an opening of the main cabin piece (its seeds coincide with that opening's
+# within 1.5 mm) is a second look at one window, not a window of its own. Then the survivors are named with the others, the seeds follow their pane's new name.
+base_X = np.concatenate([seed[p['name']]['X'] for p in rep['panes'] if not p.get('candidate')]); base_names = np.concatenate([np.full(len(seed[p['name']]['X']), p['name']) for p in rep['panes'] if not p.get('candidate')]); base_tree = cKDTree(base_X)
+for p in list(rep['panes']):
+    if not p.get('candidate'): continue
+    d_, i_ = base_tree.query(seed[p['name']]['X']); share = float((d_ < 1.5).mean()); on_ = base_names[i_[d_ < 1.5]]
+    if share > 0.3: dropped_c.append({'loop': p['loop'], 'centre_mm': p['centre_mm'], 'glass_share_on_an_opening_sheet': round(share, 3), 'on': {k_: int((on_ == k_).sum()) for k_ in np.unique(on_)}, 'seed_points': int(len(d_))}); rep['panes'].remove(p)
+old_names = [p['name'] for p in rep['panes']]; panenames.assign(rep['panes'], rep['front_sign'])
+seed = {p['name']: seed[o] for p, o in zip(rep['panes'], old_names)}
+rep['candidates_dropped'] = dropped_c; rep['openings_found'] = len(rep['panes'])
 # Pass 2 (#1002): the aperture can be smaller than the glass (a quarter half closed by a panel in the glassless body), and a
 # cubic fitted to part of a pane bends where it is carried past its data. So the seeds name each opening's glass sheet, and
 # the sheet is then read whole: first with-glass hits from outside over a wider grid, more than TAU from the body, joined to

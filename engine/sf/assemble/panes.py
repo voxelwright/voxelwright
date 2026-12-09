@@ -9,12 +9,12 @@ import sys, os, json, time
 DBG = os.environ.get('PANE_DEBUG')
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np, open3d as o3d
-import glbio
+import glbio, panenames
 from open_parts import weld, face_components, boundary, poly_terms, read_glb, mesh_nodes
 K, MARGIN_MM, NB = 6, 3.0, 72
 RIM_DEPTH_MM, MIN_OPEN_MM, RECESS_MM, GLASS_LUMA = 60.0, 200.0, float(os.environ.get('PANE_RECESS_MM', '10')), float(os.environ.get('PANE_GLASS_LUMA', '45'))
 OPEN_MM = float(os.environ.get('PANE_OPEN_MM', '10')); STEP_MM = float(os.environ.get('PANE_STEP_MM', '8')); GROW = os.environ.get('PANE_GROW', '0') == '1'; SMOOTH_IT = 12
-srcp, labp, envp, wellp, outp, out = sys.argv[1:7]; cls_ = np.load(sys.argv[7])
+srcp, labp, envp, wellp, outp, out = sys.argv[1:7]; cls_ = np.load(sys.argv[7]); candp = sys.argv[8] if len(sys.argv) > 8 else None
 t0 = time.time(); m = glbio.read(srcp, want_image=True); IMG = m['img']; TH, TW = IMG.shape[:2]; UVs = m['uv']; IDX = m['idx']; lab = np.load(labp); env = dict(np.load(envp)); wells = json.load(open(wellp))
 P = m['pos']; MM = float(os.environ['CAR_MM']) / np.ptp(P[:, 0]); C = (P.min(0) + P.max(0)) / 2
 w = weld(P); t3 = w[m['idx']]; nv = w.max() + 1; wpos = np.zeros((nv, 3)); wpos[w] = P
@@ -32,13 +32,25 @@ for L in range(nl):
     on = depth_at(pts) <= RIM_DEPTH_MM  # rim points on the envelope = on the frame (glass) surface
     if on.mean() < 0.25 or not on.any() or np.ptp(pts[on], 0).max() * MM < MIN_OPEN_MM: continue
     cands.append((L, pts, float(np.median(depth_at(pts)))))  # whole rim for the frame (the accept test alone uses `on`)
-panes = []; arrays = {}; covered_faces = []
+# Recessed closed pieces (#1002): small cabin-class pieces split.py gave back to the outside part (candidates.npy: piece number per
+# face) are candidate openings too. A small rear quarter window can be a closed dark piece 70 mm behind the frame; lamp sockets and
+# grilles pass the same tests. Each is processed like an opening; the glass stage keeps one only where the with-glass mesh has
+# glass over it and drops the rest. A candidate that fails here is dropped quietly the same way.
+if candp and os.path.exists(candp):
+    cp_ = np.load(candp)
+    for k_ in np.unique(cp_[cp_ > 0]):
+        be2, bl2, nl2 = boundary(t3[np.nonzero(cp_ == k_)[0]], nv, wpos)
+        for L in range(nl2):
+            vid = np.unique(be2[bl2 == L]); pts = wpos[vid]; on = depth_at(pts) <= RIM_DEPTH_MM
+            if on.mean() < 0.25 or not on.any() or np.ptp(pts[on], 0).max() * MM < MIN_OPEN_MM: continue
+            cands.append((100000 + int(k_) * 100 + L, pts, float(np.median(depth_at(pts)))))
+panes = []; arrays = {}; covered_faces = []; dropped = []
 FN = np.cross(P[m['idx'][:, 1]] - P[m['idx'][:, 0]], P[m['idx'][:, 2]] - P[m['idx'][:, 0]]); FN /= np.maximum(np.linalg.norm(FN, axis=1, keepdims=True), 1e-20)
 full = o3d.t.geometry.RaycastingScene(); full.add_triangles(o3d.core.Tensor(P.astype(np.float32)), o3d.core.Tensor(m['idx'].astype(np.uint32)))
 GRID, START, INSET, EXT, RING = 2.0 / MM, 40.0 / MM, float(os.environ.get('PANE_INSET_MM', '5')) / MM, float(os.environ.get('PANE_MARGIN_MM', '15')) / MM, 6.0 / MM
 from scipy import ndimage
-for L, pts, dep in cands:
-    if os.environ.get("PANE_ONLY") and L != int(os.environ["PANE_ONLY"]): continue  # debugging: one opening
+def process(L, pts, dep):
+    if os.environ.get("PANE_ONLY") and L != int(os.environ["PANE_ONLY"]): return  # debugging: one opening
     c = pts.mean(0); X = pts - c; _, _, Vt = np.linalg.svd(X, full_matrices=False); au, av, an = Vt
     if np.dot(an, c - C) < 0: an = -an; av = -av
     # opening mean outward normal: area-weighted normals of the outside-class faces around the rim
@@ -48,7 +60,10 @@ for L, pts, dep in cands:
     PAD = float(np.clip(np.ptp(pts, 0).max(), 150 / MM, 400 / MM))
     lo_u, hi_u, lo_v, hi_v = u0.min() - PAD, u0.max() + PAD, v0.min() - PAD, v0.max() + PAD
     gu = np.arange(lo_u, hi_u, GRID); gv = np.arange(lo_v, hi_v, GRID); U, V = np.meshgrid(gu, gv)
-    start = c + an * (np.abs(X @ an).max() + START)
+    # ray start height along the opening normal: 40 mm outboard of the rim; a candidate's rim is the rim of a recessed piece and may lie
+    # under the outer skin, so its rays start outside the whole body (else they begin inside the shell and every one hits it)
+    HS = np.abs(X @ an).max() + START if L < 100000 else float(((P - c) @ an).max()) + START
+    start = c + an * HS
     org = start + U.reshape(-1, 1) * au + V.reshape(-1, 1) * av
     r = full.cast_rays(o3d.core.Tensor(np.concatenate([org, np.broadcast_to(-an, org.shape)], 1).astype(np.float32)))
     t = r['t_hit'].numpy(); h = np.isfinite(t); f = np.where(h, r['primitive_ids'].numpy(), 0).astype(np.int64)
@@ -61,7 +76,7 @@ for L, pts, dep in cands:
         cnt = np.bincount(lab_.ravel()); cnt[0] = 0; k = cnt.argmax()
     A = ndimage.binary_fill_holes(lab_ == k); A = ndimage.binary_opening(A, iterations=2); hole0 = A.copy()
     tt = t.reshape(U.shape); SK = skin.reshape(U.shape)
-    skin_w = (np.abs(X @ an).max() + START) - tt  # skin hit height along an (relative to c)
+    skin_w = HS - tt  # skin hit height along an (relative to c)
     q2 = lambda a_, b_: np.stack([np.ones_like(a_), a_, b_, a_ * a_, a_ * b_, b_ * b_], 1)  # quadratic: glass is a gentle curve
     overhang_share = [0.0]; hid_pts = [0]; INSET0 = INSET; tilt = [None]; tilt_k = [0.0]; no_pivot = [False]
     def frame_fit(A, drop=None):
@@ -83,7 +98,7 @@ for L, pts, dep in cands:
         # edge (as before). Where a skin surface hides it, the side is an overhang (a spoiler over the rear glass): the skin
         # ring there is the lip's tip, not where the glass sits, so those ring hits are dropped and the hidden rim points
         # themselves (the header under the lip) are the frame points. Nothing is measured against a threshold of this car.
-        Xp = pts - c; pu_, pv_, pw_ = Xp @ au, Xp @ av, Xp @ an; R0 = np.abs(X @ an).max() + START
+        Xp = pts - c; pu_, pv_, pw_ = Xp @ au, Xp @ av, Xp @ an; R0 = HS
         o_ = pts + an * (R0 - pw_)[:, None]
         rh = full.cast_rays(o3d.core.Tensor(np.concatenate([o_, np.broadcast_to(-an, o_.shape)], 1).astype(np.float32)))
         th_ = rh['t_hit'].numpy(); fh_ = np.where(np.isfinite(th_), rh['primitive_ids'].numpy(), 0).astype(np.int64)
@@ -140,7 +155,7 @@ for L, pts, dep in cands:
     # until the surface meets the body (an edge ray between neighbouring cells hits any source triangle) or the skin comes
     # back down to the frame. Ring cells over the flooded lip are not frame edges: the fit is redone without them (2 rounds).
     LIP_GAP = 2 * INSET; drop = None; SKb = SK
-    P3g = org.reshape(*U.shape, 3) - an * (np.abs(X @ an).max() + START)  # grid on the plane through c (w = 0)
+    P3g = org.reshape(*U.shape, 3) - an * HS  # grid on the plane through c (w = 0)
     def flood(surf):
         wp = surf(U.ravel(), V.ravel()).reshape(U.shape); P3 = P3g + an * wp[..., None]
         gap = np.where(SKb, skin_w - wp, -1e9); lip = SKb & (gap > LIP_GAP)
@@ -233,16 +248,16 @@ for L, pts, dep in cands:
                   'margin_clipped_cells': int((ndimage.binary_dilation(A, iterations=int(EXT / GRID)) & front & ~A).sum()),
                   'cabin_in_front_of_pane_cm2': round(float(cab_front.sum() * (GRID * MM) ** 2 / 100), 1),
                   '_V': V3, '_T': tri, '_N': N3, '_ap': ap_, 'lip_cells_flooded': int(under.sum()), 'lip_m2': round(float(under.sum() * (GRID * MM) ** 2 / 1e6), 3), 'ring_cells_dropped_as_lip': ring_dropped, 'rim_hidden_share': round(overhang_share[0], 3), 'rim_hidden_points': hid_pts[0], 'pivot_mm_per_m': round(tilt_k[0] * 1000, 1), 'lip_underside_points': int(len(tilt[0][1])) if tilt[0] is not None else 0})
-# names
+for L, pts, dep in cands:
+    if L < 100000: process(L, pts, dep); continue
+    try: process(L, pts, dep)
+    except Exception as e: dropped.append({'loop': int(L), 'reason': f'{type(e).__name__}: {e}'[:200]})
+for p in panes: p['candidate'] = p['loop'] >= 100000
+# names: the openings of the main cabin piece; each candidate gets its provisional name and its final one in glasspanes.py once the
+# ones with no glass are dropped
+panenames.assign([p for p in panes if not p['candidate']], front_sign)
 for p in panes:
-    n = np.array(p['normal']); x = p['centre_mm'][0]
-    if abs(n[2]) < 0.6: p['name'] = 'pane_windscreen' if np.sign(x) == front_sign else 'pane_rear'
-    else:
-        right = (p['centre_mm'][2] > 0) == (front_sign > 0)  # front x>0, y up -> z>0 is the car's right
-        p['side'] = 'right' if right else 'left'
-for side in ('left', 'right'):
-    sp = sorted([p for p in panes if p.get('side') == side], key=lambda p: -front_sign * p['centre_mm'][0])
-    for i, p in enumerate(sp): p['name'] = f'pane_{side}_' + (['front_door', 'rear_door', 'quarter'][i] if i < 3 else f'extra{i}')
+    if p['candidate']: p['name'] = f"pane_candidate_{p['loop']}"
 aps = {}
 for p in panes:
     arrays[p['name'] + '_V'] = p.pop('_V').astype(np.float32); arrays[p['name'] + '_T'] = p.pop('_T'); arrays[p['name'] + '_N'] = p.pop('_N').astype(np.float32)
@@ -251,7 +266,7 @@ np.savez(f'{out}/panes.npz', **arrays)
 np.savez_compressed(f'{out}/apertures.npz', **aps)  # source units, as the faired mesh
 # faces of the recessed glass-painted surface now behind a pane: the gate treats them as seen through glass (cabin side)
 np.save(f'{out}/pane-covered-faces.npy', np.unique(np.concatenate(covered_faces)) if covered_faces else np.zeros(0, np.int64))
-rep = {'openings_found': len(panes), 'panes': panes, 's': round(time.time() - t0, 1)}
+rep = {'openings_found': len([p for p in panes if not p['candidate']]), 'candidate_openings': len([p for p in panes if p['candidate']]), 'candidate_failed': dropped, 'front_sign': front_sign, 'panes': panes, 's': round(time.time() - t0, 1)}
 json.dump(rep, open(f'{out}/panes.json', 'w'), indent=1)
 for p in panes: print(p['name'], p['aperture_m2'], p['area_m2'], p['frame_fit_rms_mm'], p['margin_clipped_cells'], p['cabin_in_front_of_pane_cm2'])
 print('s', rep['s'])
