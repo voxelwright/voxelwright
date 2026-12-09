@@ -43,7 +43,7 @@ import { said as wiresSaid, wiresForRelease } from './wires.mjs'
 import { buildMap } from './map.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
-import { sfPackedRoster, sfResidentRosterComplete } from '../page/sf-resident-roster.ts'
+import { SF_PLAYER_SKIN, sfPackedRoster, sfResidentRosterComplete } from '../page/sf-resident-roster.ts'
 import { wornLooks } from '../page/hero-limits.mjs'
 import { seated } from './boards.mjs'
 import { loaderPage } from './loading-page.mjs'
@@ -196,6 +196,7 @@ if (existsSync(shippedCharsDir) && readdirSync(shippedCharsDir).some((f) => f.en
     const roster = sfPackedRoster(JSON.parse(readFileSync(characterManifest, 'utf8')))
     const hasPack = slug => existsSync(join(shippedCharsDir, `${slug}.chr`))
     realm.residentSkins = sfResidentRosterComplete(roster.residents.filter(hasPack)) || roster.specialists.some(hasPack)
+    if (hasPack(SF_PLAYER_SKIN)) realm.playerAvatar = SF_PLAYER_SKIN
   }
 }
 

@@ -61,6 +61,28 @@ shape comes from (#262).
 - Change docs in the same pull request as their source. The [documentation gate](guide/documentation.md) enforces this: the `docs-coverage` check fails a branch that changes a component's source without touching its pages, unless a `Docs-unchanged:` line in a commit message or the PR body says why.
 - Track work in GitHub issues. Branches use `feature/`. Commit subjects use
   `[#<issue>] <change>`.
+- **Capture owner product vision in git:** Whenever the owner states a new
+  product requirement, quality bar, or release cutline decision in any thread,
+  update `release/v1-vision.md` (and `release/rubric.json` if it changes a
+  pillar's bar or subchecks) in a commit/PR before settling the thread — never
+  leave product requirements only in chat. Track Public Release 1 blockers in
+  GitHub Milestone `Public Release 1` with `v1:*` labels, express hard
+  dependencies with GitHub's native `blocked_by` links, label claimed tickets
+  `in-progress` (and owner-gated tickets `needs-owner`), check progress with
+  `node scripts/release-status.mjs`, and pick next unblocked tasks via
+  `node scripts/release-status.mjs --next`.
+- **No real vehicle brand names in repo or issues:** Never write real-world
+  car/vehicle brand or model names into GitHub issues, asset filenames, mesh
+  IDs, or shipped JSON metadata. Stick strictly to in-game names (`hoshi_wrt`,
+  `valor_duelist`, `marconi_3`, `toro_furia_60`, `caliber_hawk`, etc.),
+  describe vehicles by silhouette and archetype, keep real-world reference
+  photos private, and ask the owner for reference photos before building.
+- **Paused (owner, December 9, 2026): the `run-agent` launcher does not work.**
+  Until the owner says it is fixed, don't add `run-agent` or `queued` labels
+  and don't rely on `wave-trigger.yml`. To start an issue, launch a
+  top-level thread yourself (`t3_thread_launch` with a worktree off
+  `origin/main`, on the machine the owner names) with a brief that points at
+  the issue. The bullet below describes the flow for when it is fixed.
 - **GitHub issue triggers (`run-agent`):** Adding the `run-agent` label to a `zahynailo`-authored issue fires T3 Code's webhook launcher to spawn a fresh top-level worktree thread off `origin/main` (honoring optional `Model:` / `Effort:` lines at the top of the issue body). When the owner tells an agent in T3 that a task/wave is done or to start the next issue/wave, close the finished issue (if tracked) and set `run-agent` (`gh issue edit <n> --remove-label queued --add-label run-agent`). **When work is already organized into phases/waves** (whether requested by the owner or proposed by the agent) and the owner approves starting phase 1, do not stay open as a long-lived orchestrator: automatically create GitHub Milestones for all phases (with `next-wave: <Next Milestone Title>` in a milestone's description wherever the next phase should auto-advance, omitting it for human gates), create the issues for all phases (with `Model:`/`Effort:` lines where helpful), label phase 1's issues `run-agent` and later phases' issues `queued`, and settle the planning thread. `.github/workflows/wave-trigger.yml` swaps `queued` → `run-agent` automatically when a milestone reaches 0 open issues.
 - The lead decides, builds or delegates, and merges to main. Builders write
   code in their own worktrees.
@@ -88,7 +110,7 @@ shape comes from (#262).
 - Prefer shipping to main and fixing forward over long-lived branches. Keep
   main's checks green and a change easy to undo.
 - Tilt is optional. Use the shortest repeatable local proof.
-- For interactive local dev, run `npm run dev` (`engine/serve.mjs --studio` + Studio Bridge). Claude Code and Codex agents have the `voxelwright-game` MCP server enabled by default (`.mcp.json`, `.claude/settings.json`, `.codex/config.toml`); `.agents/plugins/*/mcp_config.json` is what Antigravity's own app reads, not T3 Code's Antigravity ACP sessions. Under T3, Antigravity (Neon) reads `~/.t3/userdata/providers/antigravity/<hash>/config/mcp_config.json` (per machine, outside the repository), configured with `node scripts/antigravity-mcp.mjs` on dedicated Voxelwright hosts (knz-omarchy, the ROG Ally) or `--guarded` on machines with other projects (the Mac); Neon reaches `voxelwright-game` and `voxelwright-audio` lazily through `call_mcp_tool`, and a session started before the file was written does not have them. Where `game_*` tools are available, load `.agents/skills/game-studio` and prefer `game_session_spawn`, `game_snapshot`, `game_frame`, `game_pick`, `game_camera`, `game_act`, `game_assert`, and `game_worktree_verify` over ad-hoc browser scripts.
+- For interactive local dev, run `npm run dev` (`engine/serve.mjs --studio` + Studio Bridge). Claude Code and Codex agents have the `voxelwright-game` MCP server enabled by default (`.mcp.json`, `.claude/settings.json`, `.codex/config.toml`); `.agents/plugins/*/mcp_config.json` is what Antigravity's own app reads, not T3 Code's Antigravity ACP sessions. Under T3, Antigravity (Neon) reads `~/.t3/userdata/providers/antigravity/<hash>/config/mcp_config.json` (per machine, outside the repository), configured with `node scripts/antigravity-mcp.mjs` on dedicated Voxelwright hosts (knz-omarchy, the ROG Ally) or `--guarded` on machines with other projects (the Mac); Neon reaches `voxelwright-game` and `voxelwright-audio` lazily through `call_mcp_tool`, and a session started before the file was written does not have them. Asked to add a car, use the `voxelwright-factory` tools (`factory_car_create` and the rest, [engine/factory](engine/factory/README.md)): they run the same queue and workflow as the Car Factory page, so a fix to a stage reaches every car. Where `game_*` tools are available, load `.agents/skills/game-studio` and prefer `game_session_spawn`, `game_snapshot`, `game_frame`, `game_pick`, `game_camera`, `game_act`, `game_assert`, and `game_worktree_verify` over ad-hoc browser scripts.
 - Keep evidence short: the command, the result and the measurements that matter.
   Routine changes need no receipt archives.
 - Keep README commands current. Maintain the public guide in `guide/` alongside its source.

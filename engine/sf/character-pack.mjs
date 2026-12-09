@@ -4,6 +4,9 @@
 // Takes any rigged, animated `.glb` (e.g. from Just Add Z, Mixamo, Tripo, or Blender) and turns it into a
 // compact, game-ready `CHR1` binary pack normalized to Voxelwright's canonical character frame:
 //   - Welds unindexed triangle soup & decimates with `meshoptimizer` to a game-weight triangle budget (default 16k)
+//   - Facets (#1065, opt-in `--crease 20`): rebuilds normals from the decimated planes with hard edges sharper than the
+//     crease and bakes the source's own shading into a normal map (character-facets.mjs), so the Style C low-poly
+//     planes read in light at a crowd budget instead of as smooth stock people
 //   - Generates MikkTSpace tangents (with Lengyel fallback)
 //   - Auto-detects forward facing from the skeleton (rotates to -Z), scales to 1.76 m (17.6 cells), grounds feet at Y=0
 //   - Strips horizontal root motion on locomotion clips when detected (opt-out: `--keep-root-motion`)
@@ -11,7 +14,7 @@
 //   - Auto-discovers exports in `~/.local/share/just-add-z/exports` (`--latest` or Studio one-click import)
 //
 // Usage:
-//   node engine/sf/character-pack.mjs <file.glb> [--name slug] [--tris 16000] [--height 1.76] [--tex 1024] [--face 0] [--ship]
+//   node engine/sf/character-pack.mjs <file.glb> [--name slug] [--tris 16000] [--height 1.76] [--tex 1024] [--face 0] [--crease 0] [--ship]
 //   node engine/sf/character-pack.mjs --latest [--name slug] [--tris 16000]
 //   node engine/sf/character-pack.mjs --list
 
@@ -39,6 +42,15 @@ export const LOCAL_CHARACTERS_DIR = process.env.VW_CHARACTERS_DIR
 export const JUST_ADD_Z_EXPORTS_DIR = process.env.JUST_ADD_Z_EXPORTS
   ? resolve(process.env.JUST_ADD_Z_EXPORTS)
   : join(homedir(), '.local', 'share', 'just-add-z', 'exports')
+
+/**
+ * Style C characters are faceted low-poly (#1065): flat planes on clothes, caps and hands. With `--crease <deg>`
+ * (20 is the value reviewed) normals split at every edge whose faces differ by more than that, shallower edges stay
+ * smooth, and the source's own shading is baked into a normal map. Off by default: three cold reviews found the
+ * baked packs closer to the sheets on trousers, sleeves and shirts but further on the elder's quilt and faces, which
+ * follow the Tripo sources' own triangles (#1065), so the shipped roster keeps the smooth packs until the sources do.
+ */
+export const DEFAULT_FACET_CREASE_DEG = 0
 
 const LOCOMOTION_SLOTS = new Set(['idle', 'walk', 'run', 'sprint', 'crouch', 'crouchWalk'])
 
@@ -211,7 +223,7 @@ function weldPrimitive(staticVertices, skinJoints, skinWeights, indices, firstIn
   return { pos, nrm, uv, joints, weights, indices: outIdx, vCount }
 }
 
-async function decimatePrimitive(welded, targetTris) {
+async function decimatePrimitive(welded, targetTris, facetCreaseDeg = 0) {
   await MeshoptSimplifier.ready
   const srcTris = Math.floor(welded.indices.length / 3)
   let indices = welded.indices
@@ -227,7 +239,9 @@ async function decimatePrimitive(welded, targetTris) {
       attrs[i * 5 + 3] = welded.nrm[i * 3 + 1]
       attrs[i * 5 + 4] = welded.nrm[i * 3 + 2]
     }
-    const weights = [0.6, 0.6, 0.04, 0.04, 0.04]
+    // Facets: the source normals are smoothed by the weld, so they must not hold the simplifier back; the
+    // crease pass below rebuilds normals from the decimated planes.
+    const weights = facetCreaseDeg > 0 ? [0.6, 0.6, 0, 0, 0] : [0.6, 0.6, 0.04, 0.04, 0.04]
     let [simplified] = MeshoptSimplifier.simplifyWithAttributes(
       indices, welded.pos, 3, attrs, 5, weights, null, targetIndices, 0.05, [],
     )
@@ -271,8 +285,114 @@ async function decimatePrimitive(welded, targetTris) {
     weights[dst * 4 + 2] = welded.weights[old * 4 + 2]
     weights[dst * 4 + 3] = welded.weights[old * 4 + 3]
   }
-  const tan = await computeMikkTangents(pos, nrm, uv, indices)
-  return { pos, nrm, tan, uv, joints, weights, indices, vCount: uniqueCount }
+  const mesh = { pos, nrm, uv, joints, weights, indices, vCount: uniqueCount }
+  const out = facetCreaseDeg > 0 ? creaseNormals(mesh, facetCreaseDeg) : mesh
+  const tan = await computeMikkTangents(out.pos, out.nrm, out.uv, out.indices)
+  return { ...out, tan }
+}
+
+// ── Facets (#1065): hard normals at every edge sharper than the crease, smooth within a plane ──
+
+/**
+ * Rebuilds vertex normals from the triangles' own planes and splits each vertex wherever its fan crosses an edge
+ * whose two faces differ by more than `creaseDeg`. Faces meeting at a shallower angle share an angle-weighted
+ * normal, so a facet the decimator cut into several triangles still reads as one plane, while every facet edge
+ * stays hard. UV seams and skin data are kept: a split vertex is a copy of its source vertex with a new normal.
+ */
+export function creaseNormals(mesh, creaseDeg) {
+  const { pos, uv, joints, weights, indices } = mesh
+  const T = indices.length / 3
+  const cosCrease = Math.cos((creaseDeg * Math.PI) / 180)
+  // Weld by position only, so a UV seam does not count as a mesh border.
+  const pid = new Uint32Array(mesh.vCount)
+  const byPos = new Map()
+  for (let v = 0; v < mesh.vCount; v++) {
+    const key = `${pos[v * 3]},${pos[v * 3 + 1]},${pos[v * 3 + 2]}`
+    let id = byPos.get(key)
+    if (id === undefined) { id = byPos.size; byPos.set(key, id) }
+    pid[v] = id
+  }
+  const fn = new Float64Array(T * 3) // unit face normals
+  const cornerAngle = new Float64Array(T * 3)
+  for (let f = 0; f < T; f++) {
+    const a = indices[f * 3], b = indices[f * 3 + 1], c = indices[f * 3 + 2]
+    const P = [a, b, c].map((v) => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]])
+    const ux = P[1][0] - P[0][0], uy = P[1][1] - P[0][1], uz = P[1][2] - P[0][2]
+    const vx = P[2][0] - P[0][0], vy = P[2][1] - P[0][1], vz = P[2][2] - P[0][2]
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx
+    const l = Math.hypot(nx, ny, nz)
+    if (l > 0) { nx /= l; ny /= l; nz /= l }
+    fn[f * 3] = nx; fn[f * 3 + 1] = ny; fn[f * 3 + 2] = nz
+    for (let k = 0; k < 3; k++) {
+      const p0 = P[k], p1 = P[(k + 1) % 3], p2 = P[(k + 2) % 3]
+      const ax = p1[0] - p0[0], ay = p1[1] - p0[1], az = p1[2] - p0[2]
+      const bx = p2[0] - p0[0], by = p2[1] - p0[1], bz = p2[2] - p0[2]
+      const d = Math.hypot(ax, ay, az) * Math.hypot(bx, by, bz)
+      cornerAngle[f * 3 + k] = d > 0 ? Math.acos(Math.max(-1, Math.min(1, (ax * bx + ay * by + az * bz) / d))) : 0
+    }
+  }
+  // Union corners that share a position across a shallow edge.
+  const parent = new Int32Array(T * 3)
+  for (let i = 0; i < parent.length; i++) parent[i] = i
+  const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i] } return i }
+  const union = (i, j) => { i = find(i); j = find(j); if (i !== j) parent[Math.max(i, j)] = Math.min(i, j) }
+  const edges = new Map()
+  for (let f = 0; f < T; f++) {
+    for (let k = 0; k < 3; k++) {
+      const pa = pid[indices[f * 3 + k]], pb = pid[indices[f * 3 + (k + 1) % 3]]
+      if (pa === pb) continue
+      const key = pa < pb ? pa * 0x100000000 + pb : pb * 0x100000000 + pa
+      let list = edges.get(key)
+      if (!list) { list = []; edges.set(key, list) }
+      list.push(f * 3 + k) // corner at pa; the corner at pb is f*3 + (k+1)%3
+    }
+  }
+  for (const list of edges.values()) {
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const ci = list[i], cj = list[j]
+        const fi = (ci / 3) | 0, fj = (cj / 3) | 0
+        const dot = fn[fi * 3] * fn[fj * 3] + fn[fi * 3 + 1] * fn[fj * 3 + 1] + fn[fi * 3 + 2] * fn[fj * 3 + 2]
+        if (dot < cosCrease) continue
+        const ciNext = fi * 3 + ((ci % 3) + 1) % 3
+        const cjNext = fj * 3 + ((cj % 3) + 1) % 3
+        // Same pid on both faces: corner ci (at pa) pairs with whichever corner of fj sits at pa.
+        if (pid[indices[ci]] === pid[indices[cj]]) { union(ci, cj); union(ciNext, cjNext) } else { union(ci, cjNext); union(ciNext, cj) }
+      }
+    }
+  }
+  const sum = new Float64Array(T * 9)
+  for (let c = 0; c < T * 3; c++) {
+    const r = find(c), f = (c / 3) | 0, w = cornerAngle[c]
+    sum[r * 3] += fn[f * 3] * w; sum[r * 3 + 1] += fn[f * 3 + 1] * w; sum[r * 3 + 2] += fn[f * 3 + 2] * w
+  }
+  // One output vertex per (source vertex, smoothing group).
+  const outOf = new Map()
+  const src = []
+  const groupOf = []
+  const outIdx = new Uint32Array(indices.length)
+  for (let c = 0; c < T * 3; c++) {
+    const v = indices[c], r = find(c)
+    const key = v * (T * 3) + r
+    let o = outOf.get(key)
+    if (o === undefined) { o = src.length; outOf.set(key, o); src.push(v); groupOf.push(r) }
+    outIdx[c] = o
+  }
+  const n = src.length
+  const out = {
+    pos: new Float32Array(n * 3), nrm: new Float32Array(n * 3), uv: new Float32Array(n * 2),
+    joints: new Uint16Array(n * 4), weights: new Uint16Array(n * 4), indices: outIdx, vCount: n,
+  }
+  for (let o = 0; o < n; o++) {
+    const v = src[o], r = groupOf[o]
+    out.pos.set(pos.subarray(v * 3, v * 3 + 3), o * 3)
+    out.uv.set(uv.subarray(v * 2, v * 2 + 2), o * 2)
+    out.joints.set(joints.subarray(v * 4, v * 4 + 4), o * 4)
+    out.weights.set(weights.subarray(v * 4, v * 4 + 4), o * 4)
+    const l = Math.hypot(sum[r * 3], sum[r * 3 + 1], sum[r * 3 + 2]) || 1
+    out.nrm[o * 3] = sum[r * 3] / l; out.nrm[o * 3 + 1] = sum[r * 3 + 1] / l; out.nrm[o * 3 + 2] = sum[r * 3 + 2] / l
+  }
+  return out
 }
 
 async function computeMikkTangents(pos, nrm, uv, indices) {
@@ -309,6 +429,35 @@ async function computeMikkTangents(pos, nrm, uv, indices) {
     return out
   } catch {
     return computeTangents(pos, nrm, uv, indices)
+  }
+}
+
+function roundFacets({ areaM2, edgeDensity, curvedShare }) {
+  return { areaM2: +areaM2.toFixed(3), edgeDensity: +edgeDensity.toFixed(1), curvedShare: +curvedShare.toFixed(3) }
+}
+
+/**
+ * Removes the source's normal maps, which were baked against its own mesh, not the decimated one; the facet stage
+ * bakes a new one. Images no material uses any more are dropped and the rest are renumbered.
+ */
+export function dropNormalMaps(images, materials) {
+  const used = new Set()
+  for (const m of materials) {
+    for (const k of ['baseColorImage', 'metallicRoughnessImage', 'emissiveImage', 'occlusionImage']) {
+      if (Number.isInteger(m[k]) && m[k] >= 0) used.add(m[k])
+    }
+  }
+  const remap = new Map()
+  const kept = []
+  images.forEach((img, i) => { if (used.has(i)) { remap.set(i, kept.length); kept.push(img) } })
+  const re = (i) => (Number.isInteger(i) && i >= 0 ? remap.get(i) ?? -1 : i)
+  return {
+    images: kept,
+    materials: materials.map((m) => {
+      const out = { ...m, normalImage: -1 }
+      for (const k of ['baseColorImage', 'metallicRoughnessImage', 'emissiveImage', 'occlusionImage']) if (k in m) out[k] = re(m[k])
+      return out
+    }),
   }
 }
 
@@ -406,6 +555,8 @@ export async function importCharacterGlb({
   maxTexSize = 1024,
   faceOffsetDeg = 0,
   keepRootMotion = false,
+  facetCreaseDeg = DEFAULT_FACET_CREASE_DEG,
+  keepNormalMaps,
 }) {
   const t0 = performance.now()
   const warnings = []
@@ -413,6 +564,8 @@ export async function importCharacterGlb({
   heightM = finiteNum(heightM, DEFAULT_CHARACTER_HEIGHT_CELLS / 10, 0.2, 20)
   maxTexSize = Math.round(finiteNum(maxTexSize, 1024, 0, 4096))
   faceOffsetDeg = finiteNum(faceOffsetDeg, 0, -360, 360)
+  facetCreaseDeg = finiteNum(facetCreaseDeg, DEFAULT_FACET_CREASE_DEG, 0, 180)
+  keepNormalMaps ??= facetCreaseDeg <= 0
   const rawBuf = glbBytes ? Buffer.from(glbBytes) : readFileSync(glbPath)
   const sourceLabel = glbPath ? basename(glbPath) : `${name || 'upload'}.glb`
   const slug = slugifyCharacterName(name || sourceLabel)
@@ -442,7 +595,7 @@ export async function importCharacterGlb({
     )
     const primTris = Math.floor(prim.indexCount / 3)
     const primBudget = targetTris > 0 ? Math.max(100, Math.round((targetTris * primTris) / srcTotalTris)) : 0
-    const opt = await decimatePrimitive(welded, primBudget)
+    const opt = await decimatePrimitive(welded, primBudget, facetCreaseDeg)
     optimizedParts.push({ ...opt, materialIndex: prim.materialIndex })
     totalVerts += opt.vCount
     totalIndices += opt.indices.length
@@ -496,7 +649,31 @@ export async function importCharacterGlb({
   const clips = keepRootMotion
     ? parsed.clips
     : stripLocomotionRootMotion(parsed.clips, parsed.clipAliases, parsed.bones.hips, rawHeight)
-  const images = optimizeImages(parsed.images, parsed.materials, maxTexSize, warnings)
+  const dropped = keepNormalMaps ? parsed : dropNormalMaps(parsed.images, parsed.materials)
+  let { materials } = dropped
+  const keptImages = [...dropped.images]
+  // Loaded only for the opt-in facet stage, so serving or importing a smooth pack needs none of its modules.
+  const facets = facetCreaseDeg > 0 ? await import('./character-facets.mjs') : null
+  if (facets) {
+    const { writePng } = await import('./detail.mjs')
+    // The source's facets, which the decimation cannot keep, go into a normal map for each textured material.
+    const size = maxTexSize > 0 ? maxTexSize : 1024
+    const sources = facets.sourceMeshes(parsed)
+    materials = materials.map((m, mi) => {
+      const parts = optimizedParts.filter((p) => p.materialIndex === mi)
+      if (!parts.length || m.baseColorImage < 0) return m
+      const bake = facets.bakeFacetNormalMap({ source: sources.filter((p) => p.materialIndex === mi), low: parts, size })
+      const overlap = bake.stats.sourceOverlap / Math.max(1, bake.stats.texels)
+      if (overlap > 0.001) {
+        const msg = `material ${mi}: ${(100 * overlap).toFixed(2)}% of the normal map sits where source UV islands overlap; the facet transfer there is ambiguous`
+        console.warn(`[character-pack] WARNING: ${msg}`)
+        warnings.push(msg)
+      }
+      keptImages.push({ mimeType: 'image/png', bytes: new Uint8Array(writePng(size, size, bake.rgba)) })
+      return { ...m, normalImage: keptImages.length - 1 }
+    })
+  }
+  const images = optimizeImages(keptImages, materials, maxTexSize, warnings)
 
   const asset = {
     ...parsed,
@@ -510,6 +687,7 @@ export async function importCharacterGlb({
     triangleCount: Math.floor(totalIndices / 3),
     primitives,
     images,
+    materials,
     rootNorm,
     bounds,
     clips,
@@ -517,6 +695,9 @@ export async function importCharacterGlb({
   }
 
   const packed = writeCharacterPack(asset)
+  // The facet check's reference (#1065): how faceted the source's authored shading is (its own corner normals, no
+  // map). The check measures the pack itself against this.
+  const sourceFacets = facets ? roundFacets(facets.facetMetrics({ ...parsed, rootNorm }, null)) : null
   mkdirSync(outDir, { recursive: true })
   const file = `${slug}.chr`
   const outPath = join(outDir, file)
@@ -538,6 +719,7 @@ export async function importCharacterGlb({
     heightM: +(asset.bounds.heightCells / 10).toFixed(2),
     bytes: packed.byteLength,
     sourceBytes: rawBuf.byteLength,
+    ...(sourceFacets ? { sourceFacets } : {}),
     updatedAt: new Date().toISOString(),
   }
   await writeManifestSerialized(outDir, entry)
@@ -563,7 +745,8 @@ async function main() {
   if (has('--help') || has('-h')) {
     console.log([
       'Usage:',
-      '  npm --prefix engine run character -- <model.glb> [--name slug] [--tris 16000] [--height 1.76] [--tex 1024] [--face 0] [--ship]',
+      '  npm --prefix engine run character -- <model.glb> [--name slug] [--tris 16000] [--height 1.76] [--tex 1024] [--face 0] [--crease 0] [--ship]',
+      '    --crease  facet crease in degrees, e.g. 20: hard normals at sharper edges and the source\'s shading baked into a normal map (default 0: smooth, keeps the source\'s normal maps)',
       '  npm --prefix engine run character -- --latest [--name slug] [--tris 16000]',
       '  npm --prefix engine run character -- --list',
       '',
@@ -617,6 +800,7 @@ async function main() {
     maxTexSize: parseCliNum('--tex', 1024),
     faceOffsetDeg: parseCliNum('--face', 0),
     keepRootMotion: has('--keep-root-motion'),
+    facetCreaseDeg: parseCliNum('--crease', DEFAULT_FACET_CREASE_DEG),
   })
 
   console.log(

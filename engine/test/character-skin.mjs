@@ -8,10 +8,10 @@
 //   - `character-pack.mjs` meshoptimizer welding/decimation, manifest generation & `resolveCharacterUrl`
 //   - Zero-cost default: `people.ts` never imports or constructs `characters.ts` unless an avatar is requested.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SF_SPECIALIST_SKINS, sfPackedRoster, sfResidentRosterComplete } from '../page/sf-resident-roster.ts'
+import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS, sfPackedRoster, sfResidentRosterComplete } from '../page/sf-resident-roster.ts'
 import {
   CHR_MAGIC,
   CHR_STATIC_FLOATS,
@@ -26,17 +26,22 @@ import {
 } from '../page/character-format.ts'
 import {
   CLIP_BLEND_SECONDS,
+  RAGDOLL_OUT_SECONDS,
   chooseClipForPerson,
   chooseClipPlanForPerson,
   createAnimInstance,
   stepCharacterAnim,
 } from '../page/character-anim.ts'
 import { avatarParam, canClaimSkinnedPerson, resolveCharacterUrl } from '../page/characters.ts'
+import { ragdollRigFor } from '../page/character-ragdoll.ts'
+import { borrowClips } from '../page/character-borrow.ts'
+import { createWalkBack, poseToLimbTransforms } from '../page/ragdoll-bridge.ts'
 import { NAMED } from '../page/moves.ts'
 import { EACH, createWeaponAnimTracker, drawHandCarry } from '../page/people.ts'
 import { WEAPON_CARRY } from '../page/weapon-pose.ts'
 import { plain } from '../player/serve.mjs'
 import { importCharacterGlb, listPackedCharacters, SHIPPED_CHARACTERS_DIR, slugifyCharacterName } from '../sf/character-pack.mjs'
+import { bakeFacetNormalMap, shadingNormalField } from '../sf/character-facets.mjs'
 
 let passed = 0
 const ok = (msg) => { passed++; console.log(`  ok  ${msg}`) }
@@ -309,6 +314,53 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   ok('character-pack.mjs welding, root-motion stripping, CHR1 output, and manifest listing')
 }
 
+// ── 3b. Facet bake (#1065): a source's facets baked onto a flat low mesh read back as the source's normals ──
+{
+  // Low: one flat quad facing +Z. Source: the same quad folded into a ridge along its diagonal, two planes 22 deg apart.
+  const quad = [[0, 0], [1, 0], [1, 1], [0, 1]]
+  const low = {
+    pos: Float32Array.from(quad.flatMap(([x, y]) => [x, y, 0])),
+    nrm: Float32Array.from(quad.flatMap(() => [0, 0, 1])),
+    tan: Float32Array.from(quad.flatMap(() => [1, 0, 0, 1])),
+    uv: Float32Array.from(quad.flatMap(([x, y]) => [x, y])),
+    indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+  }
+  const ridge = [[0, 0, 0], [1, 0, 0.2], [0, 1, 0.2], [1, 0, 0.2], [1, 1, 0], [0, 1, 0.2]]
+  const faceNormal = (a, b, c) => {
+    const u = [0, 1, 2].map((k) => b[k] - a[k]), v = [0, 1, 2].map((k) => c[k] - a[k])
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    const l = Math.hypot(...n)
+    return n.map((x) => x / l)
+  }
+  const planes = [faceNormal(ridge[0], ridge[1], ridge[2]), faceNormal(ridge[3], ridge[4], ridge[5])]
+  const source = {
+    pos: Float32Array.from(ridge.flat()),
+    nrm: Float32Array.from([planes[0], planes[0], planes[0], planes[1], planes[1], planes[1]].flat()),
+    // The source's UV island sits a texel inside the low quad's, as decimated islands reach past their source's: the
+    // border must still take the facet beside it, not the low surface's own normal (a dark line along every seam).
+    uv: Float32Array.from(ridge.flatMap(([x, y]) => [0.5 + (x - 0.5) * 0.97, 0.5 + (y - 0.5) * 0.97])),
+    indices: Uint32Array.from([0, 1, 2, 3, 4, 5]),
+  }
+  const size = 64
+  const { rgba, stats } = bakeFacetNormalMap({ source: [source], low: [low], size })
+  assert.equal(stats.sourceOverlap, 0)
+  const staticVertices = new Float32Array(4 * CHR_STATIC_FLOATS)
+  for (let v = 0; v < 4; v++) {
+    staticVertices.set([...low.pos.subarray(v * 3, v * 3 + 3), ...low.nrm.subarray(v * 3, v * 3 + 3), ...low.tan.subarray(v * 4, v * 4 + 4), ...low.uv.subarray(v * 2, v * 2 + 2)], v * CHR_STATIC_FLOATS)
+  }
+  const asset = { staticVertices, vertexCount: 4, indices: low.indices, primitives: [{ firstIndex: 0, indexCount: 6, materialIndex: 0 }], materials: [{ normalImage: 0 }], images: [{}] }
+  const field = shadingNormalField(asset, 0, { width: size, height: size, data: rgba }, size)
+  let worst = 0
+  for (const [u, v, plane] of [[0.2, 0.2, 0], [0.8, 0.8, 1], [0.3, 0.5, 0], [0.7, 0.5, 1], [0.001, 0.5, 0], [0.999, 0.5, 1]]) {
+    const p = Math.floor(v * size) * size + Math.floor(u * size)
+    const n = planes[plane]
+    const d = field.normal[p * 3] * n[0] + field.normal[p * 3 + 1] * n[1] + field.normal[p * 3 + 2] * n[2]
+    worst = Math.max(worst, (Math.acos(Math.min(1, d)) * 180) / Math.PI)
+  }
+  assert.ok(worst < 1.5, `baked map reads back the source planes through the shader's tangent frame (worst ${worst.toFixed(2)} deg)`)
+  ok('facet bake round trip: a ridge baked onto a flat quad shades as the ridge (#1065)')
+}
+
 // ── 4. URL / slug helpers & zero-cost-when-off guard ──
 {
   assert.equal(slugifyCharacterName('Voxelwright Style C - Player Animation Master.glb'), 'voxelwright-style-c-player-animation-master')
@@ -345,10 +397,10 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   assert.equal(clips[seated.base.clip].name, 'Sitting Idle')
   assert.equal(clips[chooseClipPlanForPerson(asset, reading).base.clip].name, 'Texting While Standing')
   assert.ok(seated.base.loop && seated.upper === null)
-  assert.equal(canClaimSkinnedPerson(reading), false)
-  assert.equal(canClaimSkinnedPerson(reading, true), true)
-  assert.equal(canClaimSkinnedPerson({ ...reading, filming: .92 }, true), false)
-  ok('seated and phone poses use their fitted full-body loops and preserve filming fallback')
+  // #1059: a phone no longer turns anyone to voxels; a pack with no phone clip borrows one (character-borrow.ts).
+  assert.equal(canClaimSkinnedPerson(reading), true)
+  assert.equal(canClaimSkinnedPerson({ ...reading, filming: .92 }), true)
+  ok('seated and phone poses use their fitted full-body loops')
 }
 
 // ── 5. Full 28-clip combat/weapon/vault/get-up alias resolution & upper-body layered blending ──
@@ -593,14 +645,15 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
 
 // ── 8. Regression 6 (claim guards), URL query security, non-Mixamo hand basis, parser bounds & concurrent manifest ──
 {
-  // Regression 6: skinned renderer declines voxel-only states (ragdoll, canopy, umbrella, phone reading/filming)
+  // Regression 6, narrowed by #1059: only an open parachute canopy is left to the voxel figure. A ragdoll drives the
+  // skeleton, phones play a (borrowed) phone clip, an umbrella is not drawn.
   const basePerson = { at: [0, 0, 0], yaw: 0, seed: 1 }
   assert.equal(canClaimSkinnedPerson(basePerson), true)
-  assert.equal(canClaimSkinnedPerson({ ...basePerson, umbrella: true }), false)
+  assert.equal(canClaimSkinnedPerson({ ...basePerson, umbrella: true }), true)
   assert.equal(canClaimSkinnedPerson({ ...basePerson, canopy: 0.4 }), false)
-  assert.equal(canClaimSkinnedPerson({ ...basePerson, reading: 0.9 }), false)
-  assert.equal(canClaimSkinnedPerson({ ...basePerson, filming: 0.8 }), false)
-  assert.equal(canClaimSkinnedPerson({ ...basePerson, ragdollPose: { feetPos: [0, 0, 0], yaw: 0, limbs: [{}] } }), false)
+  assert.equal(canClaimSkinnedPerson({ ...basePerson, reading: 0.9 }), true)
+  assert.equal(canClaimSkinnedPerson({ ...basePerson, filming: 0.8 }), true)
+  assert.equal(canClaimSkinnedPerson({ ...basePerson, ragdollPose: { feetPos: [0, 0, 0], yaw: 0, limbs: [{}] } }), true, "a ragdoll drives the skinned skeleton (#1059)")
 
   // Security: ?avatar= / ?npcAvatar= reject arbitrary URLs, schemes, protocol-relative hosts, data URIs, path traversal
   assert.equal(avatarParam(new URLSearchParams('avatar=https://evil.example/huge.glb')), null)
@@ -745,6 +798,145 @@ if (existsSync(shippedManifest)) {
     }
   }
   ok(`shipped SF packs carry the declared geometry, textures and locomotion (${residents.length + specialists.length} models)`)
+}
+
+// #1059: the player's own character ships with the release (it lived only on a builder's machine), stays out of the
+// street roster, and carries every clip the player's moves ask for.
+{
+  const manifest = JSON.parse(readFileSync(shippedManifest, 'utf8'))
+  const entry = manifest.characters.find(c => c.name === SF_PLAYER_SKIN)
+  assert.ok(entry, `${SF_PLAYER_SKIN} is in the shipped manifest`)
+  const { residents, specialists } = sfPackedRoster(manifest)
+  assert.ok(![...residents, ...specialists].includes(SF_PLAYER_SKIN), 'the player character is not handed to the street')
+  const bytes = readFileSync(join(SHIPPED_CHARACTERS_DIR, `${SF_PLAYER_SKIN}.chr`))
+  assert.equal(bytes.byteLength, entry.bytes, 'player pack size matches its manifest')
+  const asset = parseCharacterAuto(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
+  for (const key of ['idle', 'walk', 'run', 'sprint', 'jump', 'drive', 'rifleHold', 'rifleAim', 'rifleFire', 'pistolHold2h', 'pistolDraw', 'rifleDraw', 'hitArmed', 'vaultLow', 'getUpProne']) {
+    assert.notEqual(asset.clipAliases[key], undefined, `player character has ${key}`)
+  }
+  ok(`the player character ${SF_PLAYER_SKIN} ships with ${asset.clips.length} clips and stays off the street roster`)
+}
+
+
+// ── #1059: the ragdoll drives every shipped skeleton, missing clips are lent, and transitions never jump ──
+{
+  const packs = readdirSync(SHIPPED_CHARACTERS_DIR).filter(f => f.endsWith('.chr'))
+  const loadPack = (f) => { const b = readFileSync(join(SHIPPED_CHARACTERS_DIR, f)); return parseCharacterAuto(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)) }
+  const assets = new Map(packs.map(f => [f.replace(/\.chr$/, ''), loadPack(f)]))
+  /** World positions (cells, anchor at 0) of every joint node after a step. */
+  const jointsWorld = (inst) => {
+    const m = inst.model, w = inst.worldMats, out = []
+    for (const j of inst.asset.jointNodes) {
+      const x = w[j * 16 + 12], y = w[j * 16 + 13], z = w[j * 16 + 14]
+      out.push([m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]])
+    }
+    return out
+  }
+  const nodeWorld = (inst, node) => {
+    const m = inst.model, w = inst.worldMats, x = w[node * 16 + 12], y = w[node * 16 + 13], z = w[node * 16 + 14]
+    return [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]]
+  }
+  const byName = (asset, name) => asset.nodes.findIndex(n => n.name.toLowerCase().replace(/^.*mixamorig:?/, '') === name)
+  const q = (ax, ay, az, angle) => [ax * Math.sin(angle / 2), ay * Math.sin(angle / 2), az * Math.sin(angle / 2), Math.cos(angle / 2)]
+  const qmul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]]
+  const ragdoll = (at, rot, pelvisY) => poseToLimbTransforms({ id: 1, pelvisPos: [at[0], pelvisY, at[2]], bones: Array.from({ length: 13 }, () => rot), missingLimbs: 0, mode: 2 })
+
+  // 1. Every pack's skeleton takes the ragdoll: standing with the identity turn, the arms hang (hands below shoulders,
+  // close to the body) and the feet stand on the ground; turned onto its back, the head lies by the hips.
+  for (const [slug, asset] of assets) {
+    assert.ok(ragdollRigFor(asset), `${slug}: the ragdoll finds hips, spine, head, arms and legs`)
+    const stand = createAnimInstance(asset)
+    const yaw = 0.7
+    stepCharacterAnim(stand, { at: [40, 0, 60], yaw, seed: 3, ragdollPose: ragdoll([40, 0, 60], q(0, 1, 0, -yaw), 9.45) }, [0, 0, 0], 1)
+    const hand = nodeWorld(stand, byName(asset, 'righthand')), shoulder = nodeWorld(stand, byName(asset, 'rightarm'))
+    const foot = nodeWorld(stand, byName(asset, 'leftfoot')), head = nodeWorld(stand, byName(asset, 'head'))
+    assert.ok(hand[1] < shoulder[1] - 3, `${slug}: standing ragdoll arms hang (hand ${hand[1].toFixed(1)} under shoulder ${shoulder[1].toFixed(1)})`)
+    assert.ok(Math.hypot(hand[0] - shoulder[0], hand[2] - shoulder[2]) < 3, `${slug}: hanging arm stays by the body`)
+    assert.ok(foot[1] > -1.5 && foot[1] < 3, `${slug}: ragdoll ankles at the ground (${foot[1].toFixed(2)})`)
+    const hipsUp = nodeWorld(stand, asset.bones.hips)
+    assert.ok(head[1] > hipsUp[1] + 4 && Math.hypot(head[0] - hipsUp[0], head[2] - hipsUp[2]) < 2, `${slug}: ragdoll head straight over the hips (${head[1].toFixed(1)} over ${hipsUp[1].toFixed(1)})`)
+    const lying = createAnimInstance(asset)
+    stepCharacterAnim(lying, { at: [0, 0, 0], yaw: 0, seed: 3, ragdollPose: ragdoll([0, 0, 0], q(1, 0, 0, Math.PI / 2), 1.6) }, [0, 0, 0], 1)
+    const lh = nodeWorld(lying, byName(asset, 'head')), lp = nodeWorld(lying, byName(asset, 'hips'))
+    assert.ok(Math.abs(lh[1] - lp[1]) < 3 && lh[1] < 5, `${slug}: lying ragdoll head on the ground (${lh[1].toFixed(1)}, hips ${lp[1].toFixed(1)})`)
+    assert.ok(lh[2] > lp[2] + 4, `${slug}: lying on its back puts the head behind the hips`)
+  }
+
+  // 2. Packs lend what a pack lacks: every street pack ends with a lying get-up, a phone clip and a drive. A lent
+  // Get Up Prone starts lying (hips low) and ends standing.
+  const donors = ['style-c', SF_SPECIALIST_SKINS.courier, 'resident-01-tech-founder'].map(slug => assets.get(slug))
+  for (const [slug, asset] of assets) {
+    if (slug === SF_PLAYER_SKIN) continue
+    const lent = borrowClips(asset, donors)
+    for (const key of ['getUpProne', 'phoneRead', 'drive', 'sit', 'hitArmed']) assert.notEqual(lent.clipAliases[key], undefined, `${slug} has ${key} (own or lent)`)
+    // The page lends one slot a frame; a donor clip that fills two slots (hit, hitArmed) is baked once, not twice.
+    let oneByOne = asset
+    for (const key of ['hitArmed', 'hit']) oneByOne = borrowClips(oneByOne, donors, [key])
+    assert.equal(oneByOne.clipAliases.hit, oneByOne.clipAliases.hitArmed, `${slug}: hit and hitArmed share one clip when lent a slot at a time`)
+    if (asset.clipAliases.getUpProne === undefined) {
+      const inst = createAnimInstance(lent)
+      const gp = lent.clipAliases.getUpProne
+      const hipsAt = (time) => { stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 5 }, [0, 0, 0], 0, { clip: lent.clips[gp].name, time }); return nodeWorld(inst, lent.bones.hips)[1] }
+      const start = hipsAt(0), end = hipsAt(lent.clips[gp].duration * 0.79)
+      assert.ok(start < lent.bounds.standHipYCells * 0.45, `${slug}: lent get-up starts lying (hips ${start.toFixed(1)})`)
+      assert.ok(end > lent.bounds.standHipYCells * 0.8, `${slug}: lent get-up ends standing (hips ${end.toFixed(1)} of ${lent.bounds.standHipYCells.toFixed(1)})`)
+    }
+  }
+
+  // 3. Continuity: no joint moves further in one 60 fps frame than a body can (15 m/s, 2.5 cells), through a walk,
+  // run and stop changed every 0.05 s (each change interrupting the last blend), being shot (ragdoll in), lying, and
+  // the ragdoll letting go where the person stands up and walks on.
+  const STEP = 1 / 60, MOST = 2.5
+  for (const slug of ['resident-03-marina-runner', 'npc-s01-sfpd-patrol', 'style-c']) {
+    const asset = borrowClips(assets.get(slug), donors)
+    const inst = createAnimInstance(asset)
+    let t = 10, prev = null, worst = 0, where = ''
+    const step = (p, label) => {
+      stepCharacterAnim(inst, p, [0, 0, 0], t); t += STEP
+      const now = jointsWorld(inst)
+      if (prev) for (let j = 0; j < now.length; j++) {
+        const d = Math.hypot(now[j][0] - prev[j][0], now[j][1] - prev[j][1], now[j][2] - prev[j][2])
+        if (d > worst) { worst = d; where = label }
+      }
+      prev = now
+    }
+    const at = [0, 0, 0]
+    const walker = (walking, running, pace) => ({ at: [at[0], 0, at[2]], yaw: 0, seed: 7, walking, running, pace })
+    for (let i = 0; i < 60; i++) { at[2] -= 14.5 * STEP; step(walker(1, 0, 14.5), 'walk') }
+    const flips = [[1, 1, 32], [0, 0, 0], [1, 0, 14.5], [1, 1, 45], [0, 0, 0], [1, 1, 32]]
+    for (const [w, r, pace] of flips) for (let i = 0; i < 3; i++) { at[2] -= pace * STEP; step(walker(w, r, pace), `switch to pace ${pace}`) }
+    for (let i = 0; i < 30; i++) step(walker(0, 0, 0), 'stop')
+    // Shot: the ragdoll takes the body where it stands and tips it back over 0.6 s, then lies.
+    for (let i = 0; i <= 90; i++) {
+      const tip = Math.min(1, i / 36)
+      step({ ...walker(0, 0, 0), ragdollPose: ragdoll([at[0], 0, at[2] + tip * 6], q(1, 0, 0, tip * Math.PI / 2), 9.45 - tip * 7.85) }, `ragdoll frame ${i}`)
+    }
+    // Up again: the physics get-up stands it upright a step from where it lay, then the ragdoll lets go.
+    for (let i = 0; i <= 40; i++) {
+      const up = Math.min(1, i / 36)
+      step({ ...walker(0, 0, 0), at: [at[0], 0, at[2] + 6], ragdollPose: ragdoll([at[0], 0, at[2] + 6], q(1, 0, 0, (1 - up) * Math.PI / 2), 1.6 + up * 7.85) }, `get-up frame ${i}`)
+    }
+    for (let i = 0; i < 60; i++) step({ ...walker(0, 0, 0), at: [at[0], 0, at[2] + 6] }, 'ragdoll let go')
+    // Thrown: an AK47 round threw one 10.8 m (live, Columbus Ave). The street still has them where they were, so after
+    // getting up there they walk back to it (createWalkBack) instead of being drawn at their place on it at once.
+    const walkBack = createWalkBack()
+    let s = 100, drawn = null
+    const far = [at[0] + 108, 0, at[2]]
+    // The flight there is fast for real (26 m/s); measuring starts with the body lying where it landed.
+    const thrown = ragdoll(far, q(1, 0, 0, Math.PI / 2), 1.6)
+    for (let i = 0; i < 30; i++) { drawn = walkBack.step({ ...walker(0, 0, 0), ragdollPose: thrown }, thrown, s); s += STEP; stepCharacterAnim(inst, drawn, [0, 0, 0], t); t += STEP }
+    prev = null
+    for (let i = 0; i <= 40; i++) {
+      const up = Math.min(1, i / 36)
+      const pose = ragdoll(far, q(1, 0, 0, (1 - up) * Math.PI / 2), 1.6 + up * 7.85)
+      drawn = walkBack.step({ ...walker(0, 0, 0), ragdollPose: pose }, pose, s); s += STEP
+      step(drawn, `thrown get-up frame ${i}`)
+    }
+    for (let i = 0; i < 600; i++) { drawn = walkBack.step(walker(0, 0, 0), null, s); s += STEP; step(drawn, 'walk back to the street') }
+    assert.ok(worst <= MOST, `${slug}: worst joint step ${worst.toFixed(2)} cells in one frame (${where}), at most ${MOST}`)
+    assert.ok(Math.hypot(drawn.at[0] - at[0], drawn.at[2] - at[2]) < 1e-6 && !walkBack.active, `${slug}: back at their place on the street after walking (${drawn.at.map((v) => v.toFixed(1))})`)
+  }
+  ok(`the ragdoll drives all ${assets.size} shipped skeletons, lent clips fill every street pack, and joints never jump (blends of ${RAGDOLL_OUT_SECONDS} s out of a ragdoll, a walk back after being thrown)`)
 }
 
 console.log(`character-skin: ${passed} checks passed`)

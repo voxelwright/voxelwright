@@ -48,7 +48,7 @@ import { GOVERNOR_FEED_FIELDS, QUALITY_STEPS } from '../res-governor.ts'
 import type { RestirDIPass } from '../restir.ts'
 import type { shots as shotsFn } from '../shots.ts'
 import type { SkyLut } from '../sky-lut.ts'
-import { getSkyControls, resetSkyControls, setSkyControls, STYLE, STYLE_C, type SkyControls } from '../style.ts'
+import { getSkyControls, resetSkyControls, setSkyControls, skyFadeRange, STYLE, STYLE_C, type SkyControls } from '../style.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
 import type { Spell } from '../spells.ts'
 import type { Stunts } from '../stunts.ts'
@@ -858,10 +858,12 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
         name: STYLE,
         c: STYLE_C,
         get sky() { return getSkyControls() },
+        /** Sun heights between which the Style C day sky fades in (`{ lo, hi }`, live for sweeps). */
+        get fadeRange() { return skyFadeRange },
         setSky: (patch: Partial<SkyControls>) => {
           const prev = getSkyControls()
           const next = setSkyControls(patch)
-          if (next.atmoHazeFloor !== prev.atmoHazeFloor) getSkyLut()?.invalidate()
+          if (next.atmoHazeFloor !== prev.atmoHazeFloor || next.rayleighScale !== prev.rayleighScale || next.horizonWhiten !== prev.horizonWhiten) getSkyLut()?.invalidate()
           march.invalidateEnvProbe()
           resetTaa()
           return next
@@ -869,7 +871,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
         resetSky: () => {
           const prev = getSkyControls()
           const next = resetSkyControls()
-          if (next.atmoHazeFloor !== prev.atmoHazeFloor) getSkyLut()?.invalidate()
+          if (next.atmoHazeFloor !== prev.atmoHazeFloor || next.rayleighScale !== prev.rayleighScale || next.horizonWhiten !== prev.horizonWhiten) getSkyLut()?.invalidate()
           march.invalidateEnvProbe()
           resetTaa()
           return next

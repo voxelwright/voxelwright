@@ -20,6 +20,8 @@ The car assembler turns a generated car into the game car (#960, #976, #1001). I
 
 The stages run in the Python venv described in the [car-assembler skill](../../../.agents/skills/car-assembler/SKILL.md) (open3d, SciPy, NumPy, Pillow, xatlas, pinned in [requirements.txt](requirements.txt)) and, for `pack` and `render`, in Blender 4.2 LTS. Pass `--python` and `--blender`, or set `VW_ASSEMBLE_PYTHON` and `VW_BLENDER`. Without them the runner uses `~/.village/engine/assemble/venv/bin/python` and `blender` on the PATH. The default `reduce` route also calls the Node that runs `run.mjs` (as `VW_NODE`) for meshoptimizer and MikkTSpace: run `npm --prefix engine ci` first. Blender is needed for `reduce` only with `--reduce blender`.
 
+The [Car Factory](../../factory/README.md) runs it as one step of its car workflow, after the fairing step (`sourcePose` in `engine/sf/source-fair.mjs`). Its page lists these nodes with their times and logs.
+
 ## The command
 
 ```sh

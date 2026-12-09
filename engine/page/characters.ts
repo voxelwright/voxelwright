@@ -12,6 +12,7 @@ import {
   CHR_STATIC_FLOATS,
   MAX_SKIN_JOINTS,
   parseCharacterAuto,
+  type CanonicalClipKey,
   type CharacterAsset,
   type CharacterMaterial,
 } from './character-format.ts'
@@ -25,7 +26,9 @@ import {
 import { PEOPLE_LAMPLIGHT_WGSL, isTownEye, type Person } from './people.ts'
 import { NAMED } from './moves.ts'
 import { chance } from './residents.ts'
-import { SF_SPECIALIST_SKINS, type SfSpecialistSkin } from './sf-resident-roster.ts'
+import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from './sf-resident-roster.ts'
+import { BORROWED_CLIPS, borrowClips } from './character-borrow.ts'
+import { ragdollRigFor } from './character-ragdoll.ts'
 
 /** Maximum concurrent skinned characters drawn in one frame (player + multiplayer + NPCs). */
 export const MAX_CHAR_INSTANCES = 64
@@ -251,7 +254,11 @@ interface GpuMaterial {
 
 interface GpuCharacterModel {
   readonly id: string
-  readonly asset: CharacterAsset
+  /** Replaced (same skeleton, more clips) as clips it lacks are baked from donor packs, one a frame (#1059). */
+  asset: CharacterAsset
+  /** How many donor packs its borrowing last planned against, and the slots still to bake. */
+  borrowFor: number
+  borrowKeys: CanonicalClipKey[]
   readonly staticBuf: GPUBuffer
   readonly skinBuf: GPUBuffer
   readonly indexBuf: GPUBuffer
@@ -295,6 +302,11 @@ export interface CharacterRendererStats {
   readonly activePlayerTime: number
   readonly override: CharacterClipOverride | null
   readonly lastError: string | null
+  /**
+   * Last frame's declined claims for people who have a character (the player, the city's roster) by reason (#1059):
+   * each is a person drawn as the voxel figure instead. `far` and `slots` are budget, the rest are faults to remove.
+   */
+  readonly declined: Readonly<Record<string, number>>
 }
 
 export interface CharacterRenderer {
@@ -326,6 +338,8 @@ export interface CharacterRenderer {
   recordAux(pass: GPURenderPassEncoder): void
   /** Current status & diagnostics. */
   stats(): CharacterRendererStats
+  /** The animation state drawn for a person (by seed) last frame, for Studio and check probes that measure the drawn joints (#1059); read only. */
+  animOf(seed: number): Readonly<CharacterAnimInstance> | undefined
   /** Unloads a cached character model by id (or all models if omitted). */
   unload(id?: string): void
 }
@@ -362,17 +376,19 @@ export function avatarParam(query: URLSearchParams, paramName = 'avatar'): strin
 }
 
 /**
- * Returns true when a `Person` is eligible for skinned rendering.
- * Declines persons in voxel-only states that do not yet have skinned equivalents (ragdoll limbs,
- * open parachute canopy, rain umbrella, or phone filming) so `people.ts` keeps drawing them via `figure()`.
+ * Why a `Person` cannot be drawn skinned, or `null` when it can (#1059). The ragdoll drives the skeleton
+ * (`character-ragdoll.ts`); reading or filming plays the pack's phone clip (lent by `character-borrow.ts` where the pack
+ * has none); an umbrella is not drawn on a skinned body, which is better than a crowd that turns to voxels in the rain.
+ * Only an open parachute canopy is left to `figure()`: a body falling with no canopy drawn would read as a fall.
  */
-export function canClaimSkinnedPerson(p: Person, phoneRead = false): boolean {
-  if (p.ragdollPose?.limbs && p.ragdollPose.limbs.length > 0) return false
-  if ((p.canopy ?? 0) > 0.05) return false
-  if (p.umbrella) return false
-  if ((p.reading ?? 0) > 0.05 && !phoneRead) return false
-  if ((p.filming ?? 0) > 0.05) return false
-  return true
+export function skinnedDeclineReason(p: Person): string | null {
+  if ((p.canopy ?? 0) > 0.05) return 'canopy'
+  return null
+}
+
+/** Returns true when a `Person` is eligible for skinned rendering (`skinnedDeclineReason` is `null`). */
+export function canClaimSkinnedPerson(p: Person): boolean {
+  return skinnedDeclineReason(p) === null
 }
 
 interface CharGpuState {
@@ -411,6 +427,8 @@ export function createCharacterRenderer(
   let npcDefaultId: string | null = null
   let clipOverride: CharacterClipOverride | null = null
   let lastError: string | null = null
+  let declining: Record<string, number> = {}
+  let declined: Record<string, number> = {}
 
   // Lazily initialized GPU resources (zero allocation until the first character model is loaded!)
   let gpu: CharGpuState | null = null
@@ -882,6 +900,8 @@ export function createCharacterRenderer(
       materials,
       uploadMs: Math.round(performance.now() - t0),
       bytes,
+      borrowFor: 0,
+      borrowKeys: [],
     }
     models.set(id, loaded)
     lastError = null
@@ -928,8 +948,48 @@ export function createCharacterRenderer(
 
   function sfAvatar(p: Person): string | undefined {
     if (p.sfSpecialist) return specialistRoster.has(p.sfSpecialist) ? p.sfSpecialist : undefined
-    if (!p.sfResident || residentRoster.length === 0) return undefined
+    // Everyone else in the city wears a resident by their number (#1059): not only those the street flags, but the
+    // hangout regulars, rule actors and remote people, who were left as voxel figures.
+    if (p.own || residentRoster.length === 0) return undefined
     return residentRoster[Math.floor(chance(p.seed, 1037) * residentRoster.length)]
+  }
+
+  /** Packs that lend clips to the city's people (#1059): the player's (combat, lying, driving), the courier's (phone),
+   * and the first resident's (sitting). */
+  function donorSlugs(): string[] {
+    const out: string[] = [SF_PLAYER_SKIN]
+    if (specialistRoster.has(SF_SPECIALIST_SKINS.courier)) out.push(SF_SPECIALIST_SKINS.courier)
+    if (residentRoster.length) out.push(residentRoster[0])
+    return out
+  }
+  const failedDonors = new Set<string>()
+
+  /** Bakes at most one lent clip a frame (1 to 3 ms; a whole pack at once is 7 to 17 ms, a visible hitch). */
+  function stepBorrow(): void {
+    if (residentRoster.length === 0 && specialistRoster.size === 0) return
+    const slugs = donorSlugs()
+    const donors: CharacterAsset[] = []
+    for (const slug of slugs) {
+      const m = models.get(slug)
+      if (m) donors.push(m.asset)
+      else if (!loading.has(slug) && !failedDonors.has(slug)) void load(slug).catch(() => { failedDonors.add(slug) })
+    }
+    if (!donors.length) return
+    for (const m of models.values()) {
+      if (m.id === playerAvatarId) continue
+      if (m.borrowFor !== donors.length) {
+        m.borrowFor = donors.length
+        m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined)
+      }
+      const key = m.borrowKeys.shift()
+      if (key === undefined) continue
+      try {
+        m.asset = borrowClips(m.asset, donors, [key])
+      } catch (e) {
+        lastError = `lending ${key} to ${m.id}: ${e instanceof Error ? e.message : String(e)}`
+      }
+      return
+    }
   }
 
   function avatarFor(p: Person): string | null {
@@ -981,7 +1041,10 @@ export function createCharacterRenderer(
       clipOverride = override?.clip ? { ...override } : null
     },
     beginFrame(anchor, seconds) {
+      declined = declining
+      declining = {}
       frameNo++
+      stepBorrow()
       frameSeconds = seconds
       anchorScratch[0] = anchor[0]
       anchorScratch[1] = anchor[1]
@@ -992,39 +1055,55 @@ export function createCharacterRenderer(
     },
     claim(p, distCells = 0) {
       if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0) return false
-      const courier = p.sfSpecialist === SF_SPECIALIST_SKINS.courier
-      if (!canClaimSkinnedPerson(p, courier)) return false
+      // Who has a character: a decline for them is a voxel figure where a skinned one belongs (`stats().declined`).
+      const wears = Boolean(p.own ? playerAvatarId : p.avatar || npcMap.has(p.seed) || npcDefaultId || sfAvatar(p))
+      const decline = (why: string): false => {
+        if (wears) declining[why] = (declining[why] ?? 0) + 1
+        return false
+      }
+      const why = skinnedDeclineReason(p)
+      if (why) return decline(why)
       if (!p.own) {
         const prevInst = animInstances.get(p.seed)
         const wasSkinned = prevInst !== undefined && prevInst.seenFrame === frameNo - 1
         const maxDist = wasSkinned ? MAX_SKINNED_NPC_DIST_EXIT : MAX_SKINNED_NPC_DIST
-        if (distCells > maxDist) return false
-        if (queued.length >= MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS) return false
+        if (distCells > maxDist) return decline('far')
+        if (queued.length >= MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS) return decline('slots')
       } else if (queued.length >= MAX_CHAR_INSTANCES) {
-        return false
+        return decline('slots')
       }
       const id = avatarFor(p)
       if (!id) {
-        const resident = !p.own && !p.avatar ? sfAvatar(p) : undefined
-        if (resident && loading.size === 0 && !failedResidentLoads.has(resident)) {
-          void load(resident).catch(() => { failedResidentLoads.add(resident) })
+        // A remote player's character (presence.ts sets `avatar`) or a resident's skin loads the first time it is wanted.
+        const want = p.own ? undefined : p.avatar ?? sfAvatar(p)
+        if (want && loading.size === 0 && !failedResidentLoads.has(want)) {
+          void load(want).catch(() => { failedResidentLoads.add(want) })
         }
-        return false
+        return decline('loading')
       }
-      if (!gpu) return false
+      if (!gpu) return decline('loading')
       const model = models.get(id)
-      if (!model) return false
-      if (p.sfResident || p.sfSpecialist) {
+      if (!model) return decline('loading')
+      if (p.ragdollPose?.limbs?.length && !ragdollRigFor(model.asset)) return decline('ragdoll-rig')
+      if (!p.own) {
         const clips = model.asset.clipAliases
-        if (p.inCar && clips.drive === undefined) return false
-        if (p.move?.move === NAMED.sit && clips.sit === undefined) return false
-        if ((p.reading ?? 0) > 0.05 && clips.phoneRead === undefined) return false
-        if ((p.down ?? 0) > 0.35 && clips.getUpProne === undefined && clips.fall === undefined) return false
+        if (p.inCar && clips.drive === undefined) return decline('clip-drive')
+        if (p.move?.move === NAMED.sit && clips.sit === undefined) return decline('clip-sit')
+        if (((p.reading ?? 0) > 0.05 || (p.filming ?? 0) > 0.05) && clips.phoneRead === undefined) return decline('clip-phone')
+        if ((p.down ?? 0) > 0.35 && clips.getUpProne === undefined && clips.fall === undefined) return decline('clip-down')
       }
       let inst = animInstances.get(p.seed)
+      // The pack was lent more clips: same skeleton, so keep playing where it was.
+      if (inst && inst.asset !== model.asset && inst.asset.nodes === model.asset.nodes) inst.asset = model.asset
       if (!inst || inst.asset !== model.asset) {
         inst = createAnimInstance(model.asset)
         animInstances.set(p.seed, inst)
+      } else if (inst.seenFrame !== frameNo - 1) {
+        // Back after a gap (out of view, out of reach, drawn as the voxel figure): start clean rather than blend from,
+        // or draw motion vectors against, a pose from seconds ago.
+        inst.hasPrevPose = false
+        inst.hasOut = false
+        inst.snapElapsed = inst.snapDuration
       }
       const jCount = Math.max(1, model.asset.jointNodes.length)
       if (jointCursor + jCount > MAX_CHAR_INSTANCES * MAX_SKIN_JOINTS) return false
@@ -1176,6 +1255,9 @@ export function createCharacterRenderer(
         }
       }
     },
+    animOf(seed) {
+      return animInstances.get(seed)
+    },
     stats() {
       return {
         loadedModels: [...models.values()].map(modelInfo),
@@ -1189,6 +1271,7 @@ export function createCharacterRenderer(
         activePlayerTime: +lastPlayerTime.toFixed(3),
         override: clipOverride,
         lastError,
+        declined: { ...declined },
       }
     },
     unload(id) {
