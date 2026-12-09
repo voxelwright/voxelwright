@@ -23,7 +23,7 @@ test('assemble separates the personal site from the public realm', (t) => {
   }
   const read = (path) => readFileSync(join(root, path), 'utf8')
   const loader = '\n(() => { document.title = "loading" })()\n'
-  const realm = `<html><head><title>San Francisco</title><link rel="icon" href="data:,"></head><body><script>${loader}</script><script type="application/json">{"to":"/blog/"}</script><script type="module" src="../page/main.js"></script></body></html>`
+  const realm = `<html><head><title>San Francisco</title><link rel="icon" href="data:,"></head><body data-egg-media><script>${loader}</script><script type="application/json">{"to":"/blog/"}</script><script type="module" src="../page/main.js"></script></body></html>`
   put('realm/sf/index.html', realm)
   put('realm/sf/eggs/clip.mp4', 'clip')
   put('realm/sf/races/courses.json', '{}')
@@ -79,6 +79,7 @@ test('assemble separates the personal site from the public realm', (t) => {
   assert.doesNotMatch(read('dist-world/index.html'), /alpha\.js|<script type="module" src=/)
   assert.match(read('dist-world/404.html'), /href="https:\/\/zahynailo\.dev\/blog\/"/)
   assert.doesNotMatch(read('dist-world/404.html'), /<script/)
+  assert.match(read('dist-world/index.html'), /<body data-egg-media>/)
   assert.equal(read('dist-world/eggs/clip.mp4'), 'clip')
   assert.equal(read('dist-world/releases/p/manifest.json'), '{"version":1}')
   assert.equal(read('dist-world/releases/p/manifest.json.br'), 'compressed release')

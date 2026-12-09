@@ -181,11 +181,11 @@ npx wrangler rollback --name voxelwright -m "reason"
 ## Check what is live
 
 ```sh
-cd engine && node test/sf-live.mjs --url https://voxelwright.world/
-curl -s https://voxelwright.world/weather
+cd engine && node test/sf-live.mjs --url https://voxels.world/
+curl -s https://voxels.world/weather
 ```
 
-`sf-live.mjs` opens the realm in Chrome with WebGPU at 25 Mbit/s and 40 ms. It fails unless the park shows within 8 MB on the wire, two clicks on EXPLORE reach the roof, the credits are on the page, and every board's link and the blog's pages answer without a 404.
+`sf-live.mjs` opens the realm in Chrome with WebGPU at 25 Mbit/s and 40 ms. It checks the 10 MiB transfer budget, default arrival, credits, public branding assets and hidden developer controls.
 
 ## Limits
 
