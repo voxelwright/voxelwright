@@ -108,8 +108,8 @@ How a texel gets its class. The paint colour is the commonest colour (1/8 bins) 
 | separation | liner median roughness 0.25 over the panels', coat 0.7 under |
 | mask | glass and lamps at least 98% not repaintable and coated |
 | half metal | at most 1% of texels with metallic between 0.1 and 0.9 |
-| lips | texels on the fender skin 0 to 10 mm outside each arch circle (side-facing, upper half, within 40 mm of the lip plane) in the fender's own colour (the commonest 150 to 250 mm out): at least 85% repaintable; "not present" under 200 texels, where cladding rims the arch |
-| speckle | at most 2% of panel texels more than 0.2 off the median of their 8 nearest |
+| lips | texels on the fender skin 0 to 10 mm outside each arch circle (side-facing, upper half, no more than 40 mm inboard of the lip plane) in the fender's own colour (the commonest 150 to 250 mm out): at least 85% repaintable and coated; "not present" under 200 texels, where cladding rims the arch, or with no fender skin |
+| speckle | at most 2% of panel texels whose roughness or coat is more than 0.2 off the median of their 8 nearest |
 | chrome | metallic ≥ 0.9: roughness ≤ 0.3, at most 10% repaintable; "not present" under 0.05% |
 
 On `uncut6` (December 9, 2026), the flat material fails the liners, separation and mask rows on the Rove, the patrol, the Furia and car2nb (a white hatchback, `car2nb/husk`). The map passes every row on all four. car2nb was meant to be held out but failed first (panel paint share 0.03, the leak above) and passes since the fix:
@@ -121,7 +121,7 @@ On `uncut6` (December 9, 2026), the flat material fails the liners, separation a
 | Furia | 0.48 | 0.97 | 0.84 | 1.00 | 0.7% |
 | car2nb | 0.38 | 1.00 | 0.88 | not present | 0.6% |
 
-`node engine/test/matmap.mjs` runs both self-tests on synthetic texels, among them a well wall, a leaking region and a baked highlight on a black car, each of which failed an earlier rule. The lips row was added for the patrol's matte arch rims: its earlier output reads 0.82 there and fails. Its band was narrowed from 40 to 10 mm after measuring that the rim sits in the first 10 mm, and its probe was kept within 40 mm of the lip plane after a first version took in the well's own wall where it reaches past the arch circle further in.
+`node engine/test/matmap.mjs` runs both self-tests on synthetic texels, among them a well wall, a leaking region and a baked highlight on a black car, each of which failed an earlier rule; the gate's own cases include a coat that flickers under even roughness, a repaintable but matte rim, paint on the glass, and chrome that passes glossy and fails dull and painted. Without the assembler's Python it fails rather than skips, so a missing venv never reads as a pass (CI skips it in `all.mjs`). The lips row was added for the patrol's matte arch rims: its earlier output reads 0.82 there and fails. Its band was narrowed from 40 to 10 mm after measuring that the rim sits in the first 10 mm, and its probe was kept to no more than 40 mm inboard of the lip plane after a first version took in the well's own wall where it reaches past the arch circle further in.
 
 Not done here: no node runs it, and `husk-pack.mjs` and the game do not read `extras.materialTexture` yet. When they do, the map's A needs the same care as the mask's: the coat is 0 on every matte texel, and a browser decoding an RGBA PNG may premultiply or drop texels whose alpha is 0, which is why the pack inverts the mask's A. No exhaust tip or badge is found as chrome (Tripo's metallic singles none out on these cars; they come out matte). The patrol's roof light bar is an accent. Only the builder has looked at the frames.
 

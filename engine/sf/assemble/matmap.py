@@ -64,9 +64,8 @@ def glb_acc(J, B, i):
     CT = {5121: np.uint8, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}; NC = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
     a = J['accessors'][i]; v = J['bufferViews'][a['bufferView']]; o = v.get('byteOffset', 0) + a.get('byteOffset', 0); n = NC[a['type']]
     dt = np.dtype(CT[a['componentType']]); st = v.get('byteStride', 0)
-    if st and st != n * dt.itemsize:
-        raw = np.frombuffer(B, np.uint8, count=st * a['count'], offset=o).reshape(a['count'], st)[:, :n * dt.itemsize]
-        return np.ascontiguousarray(raw).view(dt).reshape(a['count'], n).astype(np.float64)
+    if st and st != n * dt.itemsize:   # interleaved: the view may end right after the last element, not a whole stride later
+        return np.ndarray((a['count'], n), dt, B, offset=o, strides=(st, dt.itemsize)).astype(np.float64)
     return np.frombuffer(B, dt, count=a['count'] * n, offset=o).reshape(a['count'], n).astype(np.float64)
 
 
@@ -179,6 +178,8 @@ def smooth_mean(v, nb):
 def paint_colour(alb, h, opn, nr, free):
     """The car's own colour: the commonest colour (1/8 bins per channel) over open texels in the upper body, off the glass and lamps."""
     sel = free & (h > 0.35) & (opn > 0.6) & (nr[:, 1] > -0.3)
+    if sel.sum() < 100: sel = free   # no open upper body (a part, not a car): the commonest colour off the glass and lamps
+    if not sel.any(): sys.exit('matmap: every texel is glass or lamp; no paint colour to find')
     q = np.clip((alb[sel] * 8).astype(int), 0, 7); key = q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2]
     top = np.bincount(key, minlength=512).argmax(); return alb[sel][key == top].mean(0), float((key == top).mean())
 
@@ -321,11 +322,13 @@ def main(argv):
     opn = openness(scene(to_mm(lo['pos'], frame), lo['idx']), pt, nr); mark('openness')
     nb = neighbours(pt, nr); detail = smooth_mean(1 - np.clip((hn * nr).sum(1), -1, 1), nb); mark('neighbours')
     tuv = (np.stack([xx, yy], 1) + 0.5) / size
-    f = dict(alb=sample(lo['base'], tuv) / 255.0, mask=lo['mask'][(yy * lo['mask'].shape[0]) // size, (xx * lo['mask'].shape[1]) // size], h=pt[:, 1] / np.ptp(pt[:, 1]), ny=nr[:, 1], nz=nr[:, 2], inset=inset(pt), open=opn, detail=detail, t_rough=t_rough, t_metal=t_metal)
+    f = dict(alb=sample(lo['base'], tuv) / 255.0, mask=lo['mask'][(yy * lo['mask'].shape[0]) // size, (xx * lo['mask'].shape[1]) // size], h=(pt[:, 1] - pt[:, 1].min()) / np.ptp(pt[:, 1]), ny=nr[:, 1], nz=nr[:, 2], inset=inset(pt), open=opn, detail=detail, t_rough=t_rough, t_metal=t_metal)
     reg = regions(f['alb'], nb); cls, rep = classify(f, reg); cls = clean(cls, nb); rep['largest_region_share'] = round(float(np.bincount(reg).max() / len(reg)), 3); mark('classify')
     V = np.array([VALUES[c] for c in CLASSES]); vals = V[cls]
     img = np.clip(raster(yy, xx, vals, size) * 255 + 0.5, 0, 255).astype(np.uint8)
-    b1 = io.BytesIO(); Image.fromarray(img, 'RGBA').save(b1, 'PNG'); open(f'{out}/matmap.png', 'wb').write(b1.getvalue())
+    b1 = io.BytesIO(); Image.fromarray(img, 'RGBA').save(b1, 'PNG'); 
+    with open(f'{out}/matmap.png', 'wb') as fh: fh.write(b1.getvalue())
+   
     coat = np.repeat(img[..., 3:4], 3, 2); b2 = io.BytesIO(); Image.fromarray(coat, 'RGB').save(b2, 'PNG')
     attach(low, f'{out}/car-mat.glb', b1.getvalue(), b2.getvalue()); mark('write')
     ccol = np.array([COLOURS[c] for c in CLASSES], np.uint8)[cls]
@@ -336,7 +339,8 @@ def main(argv):
                      tripo_metal=np.percentile(t_metal[cls == k], [10, 50, 90]).round(2).tolist()) for k, c in enumerate(CLASSES) if (cls == k).any()}
     rep.update(size=size, texels=int(len(cls)), ray_miss=round(miss, 4), classes=audit, values={c: VALUES[c] for c in CLASSES}, seconds=T, total_s=round(time.time() - t0, 1),
                channels='R paint mask, G roughness, B metallic, A clear coat')
-    json.dump(rep, open(f'{out}/matmap.json', 'w'), indent=1); print(json.dumps({k: rep[k] for k in ('paint_rgb', 'tripo_paint', 'total_s')}), flush=True)
+    with open(f'{out}/matmap.json', 'w') as fh: json.dump(rep, fh, indent=1)
+    print(json.dumps({k: rep[k] for k in ('paint_rgb', 'tripo_paint', 'total_s')}), flush=True)
     for c, a in audit.items(): print(f'  {c:7s} {a["share"]:.3f}  tripo rough {a["tripo_rough"]} metal {a["tripo_metal"]}')
 
 

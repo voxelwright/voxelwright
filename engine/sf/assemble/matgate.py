@@ -14,11 +14,12 @@
 #   separation liner median roughness at least 0.25 over the panels', liner median coat at least 0.7 under theirs.
 #   mask       glass and lamp texels (the mask map): at least 98% not repaintable and coated.
 #   half metal at most 1% of texels with metallic between 0.1 and 0.9 (rendering rule 11: half a metal reads as grey plastic).
-#   lips       texels on the fender skin round each arch (side-facing, upper half, 0 to 10 mm outside the arch circle, within 40 mm of the
-#              lip plane, so not the well's own wall where it reaches past the circle further in) in the fender's own
-#              colour (the commonest colour 150 to 250 mm outside the circle, 1/4 bins, within 0.2): at least 85% repaintable. A dark or matte ring there reads as a drawn outline round every wheel (the patrol before SKIN_MM in matmap.py: 82%).
-#              "Not present" under 200 such texels, when cladding, not paint, rims the arch.
-#   speckle    panel texels whose roughness differs by more than 0.2 from the median of their 8 nearest same-sheet texels: at most 2%.
+#   lips       texels on the fender skin round each arch (side-facing, upper half, 0 to 10 mm outside the arch circle, no more than 40 mm
+#              inboard of the lip plane, so not the well's own wall where it reaches past the circle further in) in the fender's own
+#              colour (the commonest colour 150 to 250 mm outside the circle, 1/4 bins, within 0.2): at least 85% repaintable and coated.
+#              A dark or matte ring there reads as a drawn outline round every wheel (the patrol before SKIN_MM in matmap.py: 82%).
+#              "Not present" under 200 such texels, when cladding, not paint, rims the arch, or when no fender skin is found.
+#   speckle    panel texels whose roughness or coat differs by more than 0.2 from the median of their 8 nearest same-sheet texels: at most 2%.
 #   chrome     texels with metallic >= 0.9: median roughness <= 0.3 and at most 10% repaintable; "not present" under 0.05% of texels.
 import sys, os, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -84,13 +85,17 @@ def evaluate(pt, nr, mask, mat, wheels, alb):
     else: row('mask', False, why='no mask map: glass and lamps unknown')
     if fender.sum() >= 100:
         lc = lips & (np.abs(alb - alb[main_colour(alb, fender)].mean(0)).max(1) < 0.2)
+        lok = (paint[lc] > 0.5) & (coat[lc] >= 0.9)
         if lc.sum() < LIP_MIN: rows['lips'] = dict(ok=None, texels=int(lc.sum()), note="not present: the arch is rimmed in another colour than the fender's (cladding)")
-        else: row('lips', (paint[lc] > 0.5).mean() >= LIP_PAINT, texels=int(lc.sum()), paint_share=(paint[lc] > 0.5).mean(), bound=f'paint >= {LIP_PAINT}')
+        else: row('lips', lok.mean() >= LIP_PAINT, texels=int(lc.sum()), paint_share=lok.mean(), bound=f'paint and coated >= {LIP_PAINT}')
+    else: rows['lips'] = dict(ok=None, texels=int(fender.sum()), note='not present: no fender skin 150 to 250 mm outside the arches')
     half = ((metal > 0.1) & (metal < 0.9)).mean(); row('half_metal', half <= HALF_METAL, share=half, bound=f'<= {HALF_METAL}')
     if panel.sum() >= 100:
         idx = np.nonzero(panel)[0]; d, j = cKDTree(pt[idx]).query(pt[idx], k=9); same = (nr[idx][j] * nr[idx][:, None, :]).sum(2) > 0.5
-        nb = np.where(same[:, 1:], rough[idx][j[:, 1:]], np.nan); med = np.nanmedian(np.where(np.isnan(nb).all(1)[:, None], rough[idx][:, None], nb), 1)
-        sp = (np.abs(rough[idx] - med) > SPECKLE_STEP).mean(); row('speckle', sp <= SPECKLE, share=sp, bound=f'<= {SPECKLE}')
+        def off(v):
+            nb = np.where(same[:, 1:], v[idx][j[:, 1:]], np.nan); med = np.nanmedian(np.where(np.isnan(nb).all(1)[:, None], v[idx][:, None], nb), 1)
+            return np.abs(v[idx] - med) > SPECKLE_STEP
+        sp = (off(rough) | off(coat)).mean(); row('speckle', sp <= SPECKLE, share=sp, bound=f'<= {SPECKLE}')
     chrome = metal >= 0.9
     if chrome.mean() < CHROME_MIN: rows['chrome'] = dict(ok=None, present=False, share=round(float(chrome.mean()), 5), note='not present: nothing to judge')
     else: row('chrome', np.median(rough[chrome]) <= 0.3 and (paint[chrome] > 0.5).mean() <= 0.1, present=True, share=chrome.mean(), rough_median=np.median(rough[chrome]))
@@ -100,7 +105,7 @@ def evaluate(pt, nr, mask, mat, wheels, alb):
 def material_of(m, yy, xx, size):
     """The material at each texel: the material texture, or the material's factors everywhere (all paint, coated)."""
     if 'material' in m:
-        img = m['material']; S = img.shape[0]; return img[(yy * S) // size, (xx * S) // size].astype(np.float64) / 255.0, 'materialTexture'
+        img = m['material']; return img[(yy * img.shape[0]) // size, (xx * img.shape[1]) // size].astype(np.float64) / 255.0, 'materialTexture'
     pbr = m['mat'].get('pbrMetallicRoughness', {}); n = len(yy)
     return np.tile([1.0, pbr.get('roughnessFactor', 1.0), pbr.get('metallicFactor', 1.0), 1.0], (n, 1)), 'factors (no material texture)'
 
@@ -112,17 +117,18 @@ def main(argv):
     yy, xx, pt, nr, _ = matmap.texels(m, size, length)
     mask = m['mask'][(yy * m['mask'].shape[0]) // size, (xx * m['mask'].shape[1]) // size] if 'mask' in m else np.zeros((len(yy), 4), np.uint8)
     mat, src = material_of(m, yy, xx, size)
-    wl = json.load(open(carj))['wheels']['wheels']; wheels = [dict(key=k, **v) for k, v in wl.items()]
+    with open(carj) as fh: wl = json.load(fh)['wheels']['wheels']; wheels = [dict(key=k, **v) for k, v in wl.items()]
     alb = matmap.sample(m['base'], (np.stack([xx, yy], 1) + 0.5) / size) / 255.0
     rep = evaluate(pt, nr, mask, mat, wheels, alb); rep.update(car=car, source=src)
-    json.dump(rep, open(outp, 'w'), indent=1)
+    with open(outp, 'w') as fh: json.dump(rep, fh, indent=1)
     print(('PASS' if rep['pass'] else 'FAIL'), src)
     for k, r in rep['rows'].items(): print(f"  {k:10s} {'ok  ' if r['ok'] else ('n/a ' if r['ok'] is None else 'FAIL')} {json.dumps({a: b for a, b in r.items() if a not in ('ok', 'bound')})}")
 
 
 def selftest():
     """A synthetic side: a door panel, an arch liner behind its lip, a glass patch. The flat material fails, a separated one passes, and
-    a half metal, a coated liner, a matte rim round the arch and speckled paint each fail their row."""
+    a half metal, a coated liner, a matte rim round the arch (painted or not), speckled roughness or coat, paint on the glass and painted dull
+    chrome each fail their row; glossy unpainted chrome trim passes."""
     rng = np.random.default_rng(3); pts, nrs, kinds = [], [], []
     def add(n, f, nrm, kind):
         pts.append(f(rng.random((n, 2)))); nrs.append(np.tile(nrm, (n, 1))); kinds.extend([kind] * n)
@@ -143,12 +149,18 @@ def selftest():
     coated = good.copy(); coated[kinds == 'liner'] = [0, 0.75, 0, 1]; cases['coated liner'] = (coated, False)
     rim = good.copy(); rim[kinds == 'lip'] = [0, 0.75, 0, 0]; cases['matte rim'] = (rim, False)
     speck = good.copy(); s = (kinds == 'panel') & (rng.random(len(pt)) < 0.06); speck[s, 1] = 0.75; cases['speckled paint'] = (speck, False)
+    flick = good.copy(); flick[s, 3] = 0.0; cases['speckled coat'] = (flick, False)   # roughness even, coat flickers
+    dull = good.copy(); dull[kinds == 'lip'] = [1, 0.75, 0, 0]; cases['repaintable matte rim'] = (dull, False)
+    leak = good.copy(); leak[kinds == 'glass'] = [1, 0.3, 0, 1]; cases['paint on glass'] = (leak, False)
+    trim = good.copy(); trim[kinds == 'other'] = [0, 0.15, 1, 1]; cases['chrome trim'] = (trim, True)
+    dull_chrome = good.copy(); dull_chrome[kinds == 'other'] = [1, 0.6, 1, 1]; cases['painted dull chrome'] = (dull_chrome, False)
+    must = {'matte rim': 'lips', 'repaintable matte rim': 'lips', 'speckled coat': 'speckle', 'paint on glass': 'mask', 'painted dull chrome': 'chrome'}
     bad = []
     for name, (mat, want) in cases.items():
         r = evaluate(pt, nr, mask, mat, wheels, alb); fails = [k for k, v in r['rows'].items() if v['ok'] is False]
         print(f"  {'ok  ' if r['pass'] == want else 'BAD '} {name}: {'pass' if r['pass'] else 'fail ' + ','.join(fails)}")
         if r['pass'] != want: bad.append(name)
-        if name == 'matte rim' and 'lips' not in fails: bad.append('matte rim must fail the lips row')
+        if name in must and must[name] not in fails: bad.append(f'{name} must fail the {must[name]} row')
     r = evaluate(pt, nr, mask, good, wheels, alb)
     if r['rows']['chrome']['ok'] is not None: bad.append('chrome must read not present')
     if bad: sys.exit(f'matgate selftest: {bad}')
