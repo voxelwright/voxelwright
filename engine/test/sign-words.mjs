@@ -33,10 +33,14 @@ const pen = () => new Proxy({
   fillText: () => { page.fillText++ },
   createLinearGradient: () => ({ addColorStop() {} }),
 }, { get: (target, prop) => (prop in target ? target[prop] : () => {}) })
-globalThis.OffscreenCanvas = class { constructor(w, h) { this.width = w; this.height = h } getContext() { return pen() } }
-globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 }
-globalThis.GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2, RENDER_ATTACHMENT: 16 }
-globalThis.GPUBufferUsage = { UNIFORM: 64, VERTEX: 32, COPY_DST: 8 }
+// (Set with `Object.assign`: at a module's top level `globalThis.GPUTextureUsage = {...}` is read by tsc as a declaration of
+// the global for the whole project, which crashed the type check and then narrowed the real constants everywhere.)
+Object.assign(globalThis, {
+  OffscreenCanvas: class { constructor(w, h) { this.width = w; this.height = h } getContext() { return pen() } },
+  GPUShaderStage: { VERTEX: 1, FRAGMENT: 2 },
+  GPUTextureUsage: { TEXTURE_BINDING: 4, COPY_DST: 2, RENDER_ATTACHMENT: 16 },
+  GPUBufferUsage: { UNIFORM: 64, VERTEX: 32, COPY_DST: 8 },
+})
 const uploads = []
 const device = {
   createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
