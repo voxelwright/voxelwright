@@ -14,6 +14,11 @@
 #    Texels within 8 mm of anything that is not paint/glass keep the original bake, with an 8 mm feather after that.
 #    --nosrc flat (the uncut route, #1002): paint texels are exactly neutral, so the low mesh's own vertex normals shade the paint, and the feather is 0.5 mm.
 #    A baked paint delta is 8 bits, a whole code is 0.45 deg, and on a flat door (the normal turns 0.01 to 0.05 deg/mm) that moves a reflection line 10 to 40 mm.
+#    --or-bake <nosrc png> --judge <zebra dir with n-packed-*.npz> --wheels <wheels.json> (the uncut route, #976): build both the flat
+#    paint and the 8-bit --nosrc bake (same 0.5 mm feather), measure each with zebra.py (paint stray p95, tyres in) and crease.py
+#    (against the packed car), and keep the bake only when it passes both rows and turns the creases more than flat does; otherwise
+#    flat, so reflection still comes first (#1052). Whether 8 bits step a car's paint depends on its panels: the patrol's and the
+#    Furia's bake passed both rows, the Rove's flat doors stepped (27.8 mm), so the gates choose per car, not a rule per car.
 import sys, os, io, json, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
@@ -52,8 +57,8 @@ def raster(uv, idx, W, H):
         tri[ys[m], xs[m]] = t; bary[ys[m], xs[m]] = np.stack([l0[m], l1[m], l2[m]], 1)
     return tri, bary
 
-def main(inp, outp, nosrc=None, paint_rgb=None, base=None):
-    FEATHER_MM = 0.5 if nosrc == 'flat' else 8.0
+def main(inp, outp, nosrc=None, paint_rgb=None, base=None, feather=None):
+    FEATHER_MM = feather if feather is not None else 0.5 if nosrc == 'flat' else 8.0
     t0 = time.time(); J, B = glbw.load(inp); parts = glbx.read(inp); rep = {'in': inp, 'out': outp, 'panes': {}, 'body': {}}
     replace = {}
     allp = np.concatenate([p['pos'] for p in parts]); lo, hi = allp.min(0), allp.max(0); MM = CAR_MM / (hi - lo)[0]
@@ -107,7 +112,31 @@ def main(inp, outp, nosrc=None, paint_rgb=None, base=None):
     glbw.save(outp, J, B, replace); rep['seconds'] = round(time.time() - t0, 1)
     json.dump(rep, open(outp.replace('.glb', '.json'), 'w'), indent=1); print(json.dumps(rep))
 
+def pick(inp, outp, bake, paint_rgb, base, judge, wheels, wells):
+    import zebra, crease
+    cand, res = {'flat': 'flat', 'bake': bake}, {}
+    for tag, ns in cand.items():
+        main(inp, outp.replace('.glb', f'-{tag}.glb'), ns, paint_rgb, base, feather=0.5)
+        z = zebra.run(outp.replace('.glb', f'-{tag}.glb'), f'smooth-{tag}', judge, wheels=wheels, wells=wells)
+        mm = [vv['paint']['edge_mm_p95'] for vv in z['views'].values() if vv['paint']['measured_m2'] >= 0.05]   # the views gate_uncut.py reads
+        res[tag] = {'paint_edge_mm_p95_max': max(mm) if mm and None not in mm else None}   # a measured view with no reading fails
+    c = crease.measure(judge, 'packed', [f'smooth-{t}' for t in cand])
+    for t in cand:
+        r = res[t]; r['crease'] = c['min_share_of_ref'][f'smooth-{t}']
+        r['passes'] = r['paint_edge_mm_p95_max'] is not None and r['paint_edge_mm_p95_max'] <= zebra.LIMIT_EDGE_MM_P95 and r['crease'] >= crease.FLOOR
+    chosen = 'bake' if res['bake']['passes'] and res['bake']['crease'] > res['flat']['crease'] else 'flat'
+    for t in cand:
+        for ext in ('.glb', '.json', '-mask.png'):
+            src, dst = outp.replace('.glb', f'-{t}{ext}'), outp.replace('.glb', ext)
+            if not os.path.exists(src):   # the mask is written only when the body has a normal map: drop a stale one
+                if t == chosen and os.path.exists(dst): os.remove(dst)
+            elif t == chosen: os.replace(src, dst)
+            else: os.remove(src)
+    rep = json.load(open(outp.replace('.glb', '.json'))); rep['pick'] = {'chosen': chosen, 'candidates': res}
+    json.dump(rep, open(outp.replace('.glb', '.json'), 'w'), indent=1); print(json.dumps(rep['pick']))
+
 if __name__ == '__main__':
-    a = sys.argv[1:]; ns = a[a.index('--nosrc') + 1] if '--nosrc' in a else None
-    bs = a[a.index('--base') + 1] if '--base' in a else None
-    pj = a[a.index('--paint-from') + 1]; main(a[0], a[1], ns, json.load(open(pj))['paint_rgb'], bs)
+    a = sys.argv[1:]; arg = lambda k: a[a.index(k) + 1] if k in a else None
+    paint_rgb = json.load(open(arg('--paint-from')))['paint_rgb']
+    if arg('--or-bake'): pick(a[0], a[1], arg('--or-bake'), paint_rgb, arg('--base'), arg('--judge'), arg('--wheels'), arg('--wells'))
+    else: main(a[0], a[1], arg('--nosrc'), paint_rgb, arg('--base'))

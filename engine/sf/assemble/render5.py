@@ -31,6 +31,10 @@ for o in body:  # textured parts: no metal, clear coat on the paint, cabin plain
         is_cab = o.name.startswith('cabin')
         b.inputs['Roughness'].default_value = 0.6 if is_cab else 0.35; b.inputs['Coat Weight'].default_value = 0.0 if is_cab else 1.0
         b.inputs['Coat Roughness'].default_value = 0.04
+        # The coat reads the normal map too, as the game's coat does (oracle-glb.ts: every layer reads one normal). Blender's glTF
+        # import links the map to Normal only, so the coat used to shade the low mesh's vertex normals alone and drew their
+        # triangle-sized kinks as jagged white streaks the game car does not have (#976).
+        if b.inputs['Normal'].is_linked: nt.links.new(b.inputs['Normal'].links[0].from_socket, b.inputs['Coat Normal'])
 glass = mat('glass', (0.015, 0.018, 0.022, 1), 0.03, coat=0.0, alpha=0.75)
 for o in meshes:
     if o.name.startswith('pane'): o.data.materials.clear(); o.data.materials.append(glass)
