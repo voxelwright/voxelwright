@@ -111,7 +111,7 @@ export function createFrameCost(opts: {
   let open: Entry | null = null, sent: Entry | null = null
   let frame = 0, read = 0, missed = 0, overlapped = 0, lastSpan = 0, lastSum = 0, lastPasses = 0
   /** The latest end stamp read, ns (as a double: good to the microsecond for a century): an older start is a stale slot. */
-  let latestEnd = 0
+  let latestEnd = 0, staleRun = 0
   const sums = new Float32Array(KEPT)
   const tGap = new Float32Array(TRACE), tWork = new Float32Array(TRACE), tPresent = new Float32Array(TRACE), tSum = new Float32Array(TRACE).fill(-1)
 
@@ -139,7 +139,10 @@ export function createFrameCost(opts: {
       got++
     }
     latestEnd = newest
-    if (got === 0) return
+    // Every stamp older than the latest end read, eight frames running: it is the mark that is wrong (one wild stamp
+    // read far ahead, or the GPU's clock begun again), not the frames. It is let go and the next frame sets it.
+    if (got === 0) { if (e.n > 0 && ++staleRun >= 8) { latestEnd = 0; staleRun = 0 } return }
+    staleRun = 0
     const spanMs = (last - first) / 1e6, sumMs = sum / 1e6
     lastSpan = spanMs; lastSum = sumMs; lastPasses = got
     sums[read % KEPT] = sumMs

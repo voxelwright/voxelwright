@@ -790,7 +790,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       get governor() {
         const g = pacing.governor, cost = getFrameCost()
         return {
-          role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, whole: g.whole, paceMs: g.paceMs, lateShare: g.lateShare, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range,
+          role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, steps: QUALITY_STEPS.slice(0, g.shed), clocked: g.clocked, whole: g.whole, paceMs: g.paceMs, given: g.given, grow: g.grow, changes: g.changes, lateShare: g.lateShare, costPerScale2: g.costPerScale2, fixedMs: g.fixedMs, range: g.range,
           /** The frame's whole GPU cost against the frame the mode aims at (gpu-frame-cost.ts), null where passes are not stamped. */
           cost: cost ? cost.state(governorBudgetMs(pacing)) : null,
           /** The last frames, each `[gap, thread's work, wait to present, the passes' GPU time added up]` ms: built only when read (a check keeps it at the run's end). */

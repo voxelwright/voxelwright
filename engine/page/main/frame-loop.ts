@@ -441,6 +441,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let marchPerScale2 = 0
   /** Frames drawn since the page began, and the display's time of the last one, ms. */
   let drawnFrames = 0, drawnAt = 0
+  /** Whether the frame clock times the frame being drawn, and the frames drawn since it last timed one. */
+  let clockFrame = false, sinceClockFrame = 2
   let taaMs = 0, gtaoMs = 0, clusterLightsMs = 0, dynShadowsMs = 0, volCloudsMs = 0, froxelFogMs = 0
   const frameClock = createFrameClock(started)
   let frameMs = frameClock.frameMs, screenMs = frameClock.screenMs, fastestMs = frameClock.fastestMs
@@ -766,8 +768,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // A frame the page draws (a refresh the pacer let go by returned above): what a check counts and times (`engine.frames`, `engine.frameAt`).
       drawnFrames++
       drawnAt = now
-      // Every pass begun from here to the frame's submit is stamped (gpu-frame-cost.ts), unless the frame clock times this frame.
-      frameCost?.begin(Boolean(clock && !clock.busy) || off.has('frameCost'))
+      // Whether the frame clock times this frame: when its last reading is back, and, where every pass is stamped, on one
+      // frame in three at most. (A GPU quick enough to answer before the next frame had the clock time every frame and
+      // the stamps none, so the governor's whole cost stopped: #941.) Every pass begun from here to the frame's submit
+      // is stamped (gpu-frame-cost.ts) unless the clock times this frame.
+      clockFrame = Boolean(clock && !clock.busy) && !(frameCost?.on && sinceClockFrame < 2)
+      sinceClockFrame = clockFrame ? 0 : sinceClockFrame + 1
+      frameCost?.begin(clockFrame || off.has('frameCost'))
       const { gap, dt, discontinuity } = stepFrameClock(frameClock, now, nowResting, wasResting)
       if (discontinuity) pacing.resetClock()
       pacing.advance(gap, engineFrame)
@@ -907,7 +914,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       lap('spoil')
       const encoder = device.createCommandEncoder()
-      const timed = Boolean(clock && !clock.busy)
+      const timed = clockFrame
       // Round-robin strictly matched (begin, end) timestamp pairs across 4 phases on the 18-slot query set
       // so every Metal command buffer stays strictly non-nested and well under Apple Silicon's attachment cap.
       const timedPhase = timed ? (clock!.paceTurn ? PACE_CLOCK_PHASE : clock!.phase) : -1
