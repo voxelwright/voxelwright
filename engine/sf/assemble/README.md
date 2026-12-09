@@ -120,7 +120,7 @@ The wobble is in the generated surface itself, and fairing barely moves it. The 
 | Furia before | 2.88 | 5.27 | 2.51 | 4.30 | 1.11 mm | 0.99 / 0.87 |
 | Furia after | 2.31 | 4.37 | 1.99 | 3.54 | 1.04 mm | 0.97 / 0.85 |
 
-Both still fail: wobble over 1.5 deg, stray over 1.0 mm, and a crease run over 1.1 m kept under half its turn. That run is there before `seamfair` and not in the packed car (35.9 mm, crease turn kept 0.98): it comes from `paint` leaving the paint texels flat, or the Furia's bake without the source's normal texture, and only a finer paint encoding brings it back. Paint reflection improves a little (Rove 11.9 / 14.0 to 10.4 / 13.2 mm, Furia 11.2 / 10.9 to 11.0 / 10.8). The crease row drops: Rove 0.78 to 0.72 (already failing), Furia 0.93 to 0.90 (still passing). Gaps still wobble most: they are narrower than a texel (3.6 mm), so a groove crossing the texel grid aliases in the stored map whatever is done along it; a finer map or a gap drawn as geometry is the next step.
+Both still fail: wobble over 1.5 deg, stray over 1.0 mm, and a crease run over 1.1 m kept under half its turn. That run is there before `seamfair` and not in the packed car (35.9 mm, crease turn kept 0.98): it comes from `paint` leaving the paint texels flat, or the Furia's bake without the source's normal texture, and only a finer paint encoding brings it back. Paint reflection improves a little (Rove 11.9 / 14.0 to 10.4 / 13.2 mm, Furia 11.2 / 10.9 to 11.0 / 10.8). The crease row drops: Rove 0.78 to 0.72 (already failing), Furia 0.93 to 0.90 (still passing). Gaps still wobble most, and why is not established: the 3.3M source carries 6.2 to 6.6 deg on gaps itself, so a finer map alone would likely keep it, while a synthetic gap about a texel and a half wide fairs well. The patrol keeps its rows (reflection 13.0 / 9.9 to 13.6 / 9.7 mm, crease 0.87 to 0.86). Built by the runner (`--from seamfair`), the Rove reads the same 2.18 deg and its gate rows are unchanged.
 
 ## Material map (uncut route, #961; standalone, no node runs it yet)
 
@@ -173,7 +173,7 @@ Not done here: no node runs it, and `husk-pack.mjs` and the game do not read `ex
 ## Not built
 
 - Sheets and generation calls: the nodes upstream of the two meshes.
-- A seam fix that passes `seamgate.py` (#951): `seamfair` takes the Rove from 2.99 to 2.18 deg, the limit is 1.5. Gaps narrower than a texel need a finer map or geometry. A `seam` gate node is not in the list (about 90 s a car). The 1.5 deg limit sits between the geometry-only reading (0.76, which smooths the seams away) and the drawn car (2.99), not from a person's look.
+- A seam fix that passes `seamgate.py` (#951): `seamfair` takes the Rove from 2.99 to 2.18 deg, the limit is 1.5. The cause of the gaps' remaining wobble is not found. A `seam` gate node is not in the list (about 90 s a car). The 1.5 deg limit sits between the geometry-only reading (0.76, which smooths the seams away) and the drawn car (2.99), not from a person's look.
 - Before-and-after comparison pictures against an older car. The scratch run's crease row compared against an older car; this one compares against the packed car.
 - The old opening finder still runs its full fit to find and name openings (about 12 s); only the names and rough places are used.
 - The classifier does not yet take the measured glass as its boundary (the gate's poke row).
