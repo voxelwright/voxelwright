@@ -36,7 +36,7 @@ import type { QualityStep } from '../res-governor.ts'
 import type { RestirDIPass } from '../restir.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from '../shader-probe.ts'
 import { DEFAULT_ATMOSPHERE, type SkyLut } from '../sky-lut.ts'
-import { DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, fogBank, getSkyControls, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, type ResolvedSkyExposures } from '../style.ts'
+import { DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount, horizonWhitenAmount, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, type ResolvedSkyExposures } from '../style.ts'
 import type { Space } from '../space.ts'
 import type { TaaPass } from '../taa.ts'
 import { upscaleJitter, type UpscaleMode } from '../taa-config.ts'
@@ -229,6 +229,7 @@ interface MutableSkyLutParams {
   sunDir: readonly [number, number, number]
   rayleighScattering: [number, number, number]
   horizonWhiten: number
+  horizonWarm: number
   haze: number
   cameraAltitudeKm: number
   cameraForward: readonly [number, number, number]
@@ -433,6 +434,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
   const skyLutParamsScratch: MutableSkyLutParams = {
     sunDir: shown.rawSun,
     horizonWhiten: 0,
+    horizonWarm: 0,
     rayleighScattering: [DEFAULT_ATMOSPHERE.rayleighScattering[0], DEFAULT_ATMOSPHERE.rayleighScattering[1], DEFAULT_ATMOSPHERE.rayleighScattering[2]],
     haze: 1.0,
     cameraAltitudeKm: 0.05,
@@ -820,7 +822,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
 
       // 2. Physically based Sky & Atmosphere LUTs (dirty-tracked; ~0.03 ms cached noop).
       // Style C's clear-day sky fades out as the sun nears the horizon (golden hour keeps today's warm sky), unless a fog bank lies on the scene (dawn keeps its clear warm sky).
-      const skyControls = fadeSkyControls(getSkyControls(), Math.max(skyDayFade(physSun[1]), Math.min(1, fogLvl * 2)), skyControlsScratch)
+      const styleFade = Math.max(skyDayFade(physSun[1]), Math.min(1, fogLvl * 2))
+      const skyControls = fadeSkyControls(getSkyControls(), styleFade, skyControlsScratch)
       let skyExposure = DEFAULT_SKY_EXPOSURE
       let aerialStrength = 0
       if (skyLutActive && skyLut) {
@@ -829,7 +832,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         const atmoHaze = Math.max(skyControls.atmoHazeFloor, Math.min(2.6, (march.air.haze ?? 1.0) * (1.0 + Math.min(0.35, fogLvl * 0.35) + march.rain * 0.55 + march.cloud * 0.30)))
         skyLutParamsScratch.sunDir = physSun
         skyLutParamsScratch.haze = atmoHaze
-        skyLutParamsScratch.horizonWhiten = skyControls.horizonWhiten
+        skyLutParamsScratch.horizonWhiten = horizonWhitenAmount(skyControls, styleFade, physSun[1])
+        skyLutParamsScratch.horizonWarm = goldenWarmAmount(skyControls, physSun[1], fogLvl)
         for (let k = 0; k < 3; k++) skyLutParamsScratch.rayleighScattering[k] = DEFAULT_ATMOSPHERE.rayleighScattering[k] * skyControls.rayleighScale[k]
         skyLutParamsScratch.cameraAltitudeKm = altQuantKm
         skyLutParamsScratch.cameraForward = extView.forward

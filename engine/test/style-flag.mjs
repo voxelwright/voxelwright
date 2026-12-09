@@ -45,6 +45,8 @@ check('defaultSkyControls: the switch off is today\'s values; style=c takes the 
     clearCloudCover: 0,
     fogLowLying: 0,
     reflectedSkyWhiten: 0,
+    goldenHorizonWarm: 0,
+    dawnHorizonWhiten: 0,
   })
   assert.equal(styleMod.defaultSkyControls('c'), styleMod.STYLE_C_SKY_CONTROLS)
 })
@@ -78,7 +80,24 @@ check('fogBank: thin haze is not a bank, a real bank is (#1051)', () => {
 
 check('frame-scene fades the Style C sky by sun height and keeps it for fog (golden hour must not turn cobalt, #1051)', () => {
   const src = readFileSync(join(here, 'page', 'main', 'frame-scene.ts'), 'utf8')
-  assert.match(src, /fadeSkyControls\(getSkyControls\(\), Math\.max\(skyDayFade\(physSun\[1\]\), Math\.min\(1, fogLvl \* 2\)\), skyControlsScratch\)/)
+  assert.match(src, /styleFade = Math\.max\(skyDayFade\(physSun\[1\]\), Math\.min\(1, fogLvl \* 2\)\)/)
+  assert.match(src, /fadeSkyControls\(getSkyControls\(\), styleFade, skyControlsScratch\)/)
+  assert.match(src, /horizonWarm = goldenWarmAmount\(skyControls, physSun\[1\], fogLvl\)/)
+  assert.match(src, /horizonWhiten = horizonWhitenAmount\(skyControls, styleFade, physSun\[1\]\)/)
+})
+
+check('goldenWarmAmount and horizonWhitenAmount: golden-hour warm only at a low sun without fog, dawn whiten only under the full style at a low sun, off untouched (#1051)', () => {
+  const off = styleMod.DEFAULT_SKY_CONTROLS, c = styleMod.STYLE_C_SKY_CONTROLS
+  for (const y of [-0.2, 0.1, 0.3, 0.9]) for (const f of [0, 0.5, 1]) assert.equal(styleMod.goldenWarmAmount(off, y, f), 0, 'switch off: no warm')
+  assert.equal(styleMod.goldenWarmAmount(c, 0.106, 0.04) > 0.4, true, 'golden hour (C-04 sun 0.106, thin haze) warms')
+  assert.equal(styleMod.goldenWarmAmount(c, 0.45, 0), 0, 'a high sun does not')
+  assert.equal(styleMod.goldenWarmAmount(c, 0.05, 0.6), 0, 'a fog bank keeps its own warm cream')
+  const out = styleMod.makeSkyControlsScratch()
+  for (const y of [-0.2, 0.1, 0.5]) assert.equal(styleMod.horizonWhitenAmount(off, 1, y), 0, 'switch off: no whiten')
+  const faded = (k) => styleMod.fadeSkyControls(c, k, out)
+  assert.equal(styleMod.horizonWhitenAmount(faded(1), 1, 0.05), c.dawnHorizonWhiten, 'dawn fog (full style, low sun): the dawn whiten')
+  assert.equal(styleMod.horizonWhitenAmount(faded(1), 1, 0.6), c.horizonWhiten, 'high sun: the day band')
+  assert.equal(styleMod.horizonWhitenAmount(faded(0), 0, 0.05), 0, 'golden hour (style faded out): nothing')
 })
 
 check('resolveSkyExposures is bit-exact identity at defaults and decouples independently', () => {
