@@ -482,9 +482,10 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.24)) inset, 0 8px 20px rgba(0, 0, 0, 0.48);
 }
 
+/* (No siren animation on the ring: an !important box-shadow outranks any animation of it, so one never showed and
+   only restyled the minimap every frame, #974. test/hud-mutations.mjs.) */
 #minimap.police-wanted {
   box-shadow: 0 0 0 2px rgba(255, 59, 74, 0.85), 0 0 16px rgba(59, 123, 255, 0.55), 0 8px 22px rgba(0, 0, 0, 0.5) !important;
-  animation: ph-mm-siren 0.65s steps(2) infinite;
 }
 #minimap.police-searching {
   box-shadow: 0 0 0 1.5px rgba(77, 141, 255, 0.75), 0 8px 22px rgba(0, 0, 0, 0.5) !important;
@@ -505,10 +506,6 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
 @keyframes ph-low-hp {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.42; }
-}
-@keyframes ph-mm-siren {
-  0% { box-shadow: 0 0 0 2px rgba(255, 59, 74, 0.9), 0 0 18px rgba(255, 59, 74, 0.45), 0 8px 22px rgba(0, 0, 0, 0.5); }
-  50% { box-shadow: 0 0 0 2px rgba(77, 141, 255, 0.9), 0 0 18px rgba(77, 141, 255, 0.45), 0 8px 22px rgba(0, 0, 0, 0.5); }
 }
 
 @media (prefers-reduced-transparency: reduce) {

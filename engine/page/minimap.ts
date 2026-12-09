@@ -294,9 +294,9 @@ html.map-open #minimap { opacity: 0; pointer-events: none; }
 #minimap.carplay-docked { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
 html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: none !important; }
 /* Lift the minimap on desktop when the legacy #tools bar is visible, or to seat the always-visible health bar beneath it.
-   (The bar is visible when it holds a button and realm-ui has not retired it with [hidden]. Not :empty or [style*=…]:
-   inside a :has() on html, either one makes every text write or inline style write on the page restyle about sixty
-   elements, #974; test/hud-mutations.mjs keeps them out.) */
+   (The bar is visible when it holds a button and realm-ui has not retired it with [hidden]. Not [style*=…]: inside a
+   :has() on html it made every inline style write on the page restyle about sixty elements, #974; nor :empty, which
+   would do the same for text. test/hud-mutations.mjs keeps both out.) */
 @media (pointer: fine) {
   html:has(.police-hud:not([hidden]) .ph-health:not([hidden])) #minimap { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 24px); }
   html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not([hidden]) > button) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }

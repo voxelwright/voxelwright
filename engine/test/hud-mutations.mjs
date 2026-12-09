@@ -1,18 +1,20 @@
 // Per-frame HUD writes must not make the browser restyle other panels (#974). A Chrome trace of a night chase on a ROG
 // Ally showed every speed change restyling about sixty elements (weapon slots, the phone's buttons, every panel), 127 ms
 // a second in Document::recalcStyle. The page holds rules like `html:has(...) #minimap`: Chromium keeps one invalidation
-// set for every such rule on the page, and any change that could alter any :has() argument under html applies the whole
-// set to the document. Two things made ordinary HUD writes such a change:
+// set for every such rule on the page, and a change under html that any :has() argument could notice applies the whole
+// set to the document. The traces showed three such changes made by ordinary HUD writes:
 //
-//   1. `:empty` inside a :has() (minimap.ts lifted the minimap over `#tools:not(:empty)`): then replacing an element's
-//      text (`textContent = ...`, which removes the text node and inserts a new one) changes `:empty` and counts.
-//   2. `[style...]` inside a :has() (the same rule, `:not([style*="display: none"])`): then every inline style write on
-//      the page (play-hud's `place`, the boost bar's width) counts.
+//   1. A replaced text node (`textContent = ...` removes the text node and inserts a new one): it counted with or without
+//      `:empty` in a :has(). Writing a kept text node's `data` does not.
+//   2. Any inline style write on the page (play-hud's `place`, the boost bar's width), because one :has() argument named
+//      the style attribute (minimap.ts, `#tools:not([style*="display: none"])`).
+//   3. A `hidden` toggle (DRIFT): `hidden` is named inside many of the page's :has() rules.
 //
-// So this checks two things: no :has() argument in the page's or the kit's styles names `:empty` or the style attribute
-// (the source), and the drive HUD's read-outs, written every frame while driving, change no child list and toggle no
-// `hidden` over many frames of changing speed, gear, revs and drift (a stand-in DOM that counts). (`hidden` is named
-// inside many of the page's :has() rules, so toggling it on DRIFT restyled other panels each time the car slid.)
+// So this checks: no :has() argument in the page's or the kit's styles names the style attribute, or `:empty` (a
+// precaution: that minimap rule named it too, and with it every text change under html is one a :has() could notice);
+// and the drive HUD's read-outs, written every frame while driving, change no child list and toggle no `hidden` over
+// many frames of changing speed, gear, revs and drift (a stand-in DOM that counts). And no rule animates a property it
+// sets !important: such an animation never shows and restyles its element every frame (the minimap's wanted ring).
 //
 //   node test/hud-mutations.mjs
 import { readFileSync, readdirSync, statSync } from 'node:fs'
@@ -24,7 +26,7 @@ const engine = new URL('..', import.meta.url).pathname
 
 // ── 1. The source: what no :has() argument may name, and why ──
 const BANNED = [
-  { re: /:empty\b/, why: 'replacing any text on the page (textContent) would restyle every :has() rule\'s subjects' },
+  { re: /:empty\b/, why: 'a precaution: every text change under html would be one a :has() could notice, restyling every :has() rule\'s subjects' },
   { re: /\[\s*style\b/, why: 'every inline style write on the page (el.style.x = ...) would restyle every :has() rule\'s subjects' },
 ]
 const files = []
@@ -59,6 +61,36 @@ for (const f of files) {
 check(seen > 50, `found the page's :has() rules (${seen} in ${files.length} files)`)
 for (const b of bad) console.log(`       ${b}`)
 check(bad.length === 0, `no :has() argument names :empty or the style attribute (${bad.length} do)`)
+
+// ── 1b. No animation that can never show ──
+// An !important declaration outranks any animation of the same property, so a rule that sets a property !important
+// and runs an animation of it animates nothing that can be seen, and still restyles its element every frame
+// (`#minimap.police-wanted`'s siren ring did, #974).
+const blocks = (text) => {
+  const out = []
+  for (let i = text.indexOf('{'); i >= 0; i = text.indexOf('{', i + 1)) {
+    let depth = 0, j = i
+    for (; j < text.length; j++) { if (text[j] === '{') depth++; else if (text[j] === '}' && --depth === 0) break }
+    out.push({ head: text.slice(text.lastIndexOf('}', i) + 1, i).trim(), body: text.slice(i + 1, j), line: text.slice(0, i).split('\n').length })
+  }
+  return out
+}
+const dead = []
+for (const f of files) {
+  const text = readFileSync(f, 'utf8')
+  if (!text.includes('@keyframes')) continue
+  const all = blocks(text)
+  const frames = new Map(all.filter((b) => b.head.startsWith('@keyframes')).map((b) => [b.head.split(/\s+/)[1], new Set([...b.body.matchAll(/([a-z-]+)\s*:/g)].map((m) => m[1]))]))
+  for (const b of all) {
+    if (b.body.includes('{')) continue
+    const important = new Set([...b.body.matchAll(/([a-z-]+)\s*:[^;{}]*!important/g)].map((m) => m[1]))
+    for (const [, name] of b.body.matchAll(/animation(?:-name)?\s*:\s*([\w-]+)/g)) {
+      for (const prop of frames.get(name) ?? []) if (important.has(prop)) dead.push(`${relative(engine, f)}:${b.line} ${b.head.slice(0, 60)}: animates ${prop} (${name}) over its own !important ${prop}`)
+    }
+  }
+}
+for (const d of dead) console.log(`       ${d}`)
+check(dead.length === 0, `no rule animates a property it sets !important (${dead.length} do)`)
 
 // ── 2. The drive HUD's read-outs: a stand-in DOM that counts child-list changes ──
 const counts = { childList: 0, characterData: 0, hidden: 0 }
