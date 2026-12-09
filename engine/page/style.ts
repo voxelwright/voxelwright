@@ -252,7 +252,7 @@ export function resetSkyControls(): SkyControls {
 export const WINDOW_AMBER = [1.0, 0.7, 0.38] as const
 export const WINDOW_GAIN = 1.4
 /** Style C street lamps at full night, against today's power. */
-export const STREET_LAMP_GAIN = 1.7
+export const STREET_LAMP_GAIN = 1.85
 /** The share of its own surface shading (reflected sky, night fill, street lamps) a lit pane keeps at full night. */
 export const LIT_PANE_SURFACE = 0.12
 /**
