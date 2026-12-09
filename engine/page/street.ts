@@ -1165,6 +1165,9 @@ export interface Street {
   readonly ingestErrors: readonly { name: string; error: string }[]
   readonly squares: number
   readonly ready: boolean
+  /** Roads, car models and robotaxis come so far: it changes while street life is still arriving, and stands still
+   * when a fetch failed (the held loader stops waiting for `ready` then, main/local-ui.ts, #1063). */
+  readonly progress: number
 }
 
 /**
@@ -8673,6 +8676,7 @@ export function street(o: {
     get ingestErrors() { return ingestErrors },
     get squares() { return squares.size },
     get ready() { return roads.size > 0 && ready.size > 0 && robotaxiModels.size === ROBOTAXI_SERVICES.length },
+    get progress() { return roads.size + ready.size + robotaxiModels.size },
     carOfThing(thingId) {
       for (const c of living) if (c.thing?.id === thingId) return { id: c.id, kind: c.kind, ...(c.emergency ? { emergency: c.emergency } : {}) }
       return null

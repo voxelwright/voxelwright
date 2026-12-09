@@ -10,6 +10,9 @@ import type { People } from './people.ts'
 import type { Me } from './person.ts'
 import { sfPackedRoster, sfResidentRosterComplete } from './sf-resident-roster.ts'
 
+/** How long (ms) the player's voxel figure stays hidden while their default character loads, before it is shown anyway. */
+const HIDE_OWN_WHILE_LOADING_MS = 12_000
+
 /** Raw `.glb` files larger than this threshold (bytes) are automatically optimized server-side in dev mode. */
 const SERVER_OPTIMIZE_THRESHOLD_BYTES = 18 * 1024 * 1024
 
@@ -54,6 +57,8 @@ export interface AvatarController {
   setNpc(seed: number, nameOrUrl: string | null): Promise<void>
   /** Previews/forces a clip (`'Idle'`, `'Walk'`, `'Run'`, `'Sprint'`, `'Jump'`, `'Wave'`, `'Driving'`) or `null` for auto locomotion. */
   play(clip: string | null, opts?: { speed?: number; paused?: boolean; time?: number }): void
+  /** Holds one NPC (by seed) in a clip (`null` returns it to its own locomotion). */
+  playNpc(seed: number, clip: string | null, opts?: { speed?: number; paused?: boolean; time?: number }): void
   /** Lists ready characters and available Just Add Z exports from the local server or static manifest. */
   list(): Promise<CharacterCatalog>
   /** Imports a `.glb` from Just Add Z exports (pass filename or omit for newest) via the local server and equips it. */
@@ -75,6 +80,8 @@ export interface AvatarControllerDeps {
   readonly sfResidents?: boolean
   readonly defaultResidentSkins?: boolean
   readonly afterNearPaint: Promise<void>
+  /** The character the player wears unless the address says otherwise (#1059): equipped once the near world has painted. `?avatar=0` keeps the voxel figure. */
+  readonly defaultPlayerAvatar?: string
   readonly resetTaa: () => void
 }
 
@@ -85,11 +92,13 @@ const EMPTY_STATS: CharacterRendererStats = {
   npcAssignments: 0,
   drawnInstances: 0,
   drawnTriangles: 0,
+  shadowCasters: 0,
   activePlayerClip: null,
   activePlayerUpperClip: null,
   activePlayerTime: 0,
   override: null,
   lastError: null,
+  declined: {},
 }
 
 function slugFromName(name: string): string {
@@ -218,6 +227,9 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       r.setNpcAvatar(seed, info.id)
       resetTaa()
     },
+    playNpc(seed, clip, opts) {
+      renderer?.setNpcClip(seed, clip ? { clip, speed: opts?.speed, paused: opts?.paused, time: opts?.time } : null)
+    },
     play(clip, opts) {
       if (!renderer) return
       const next: CharacterClipOverride | null = clip
@@ -290,10 +302,19 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
 
   // Query string auto-equip: `?avatar=<slug>` and optional `?npcAvatar=<slug>` (local slugs only!)
   const initialAvatar = safeQuerySlug(query, 'avatar')
+  const avatarOff = ['0', 'false'].includes(query.get('avatar')?.trim() ?? '')
   if (initialAvatar) {
     void ctrl.use(initialAvatar).catch((e: unknown) => {
       console.warn(`avatar "${initialAvatar}" failed to load:`, e instanceof Error ? e.message : String(e))
     })
+  } else if (deps.defaultPlayerAvatar && !avatarOff) {
+    // The player's own character (#1059): their voxel figure is hidden while it loads, so it never shows and swaps.
+    const slug = deps.defaultPlayerAvatar
+    folk.hideOwn = true
+    const shown = setTimeout(() => { folk.hideOwn = false }, HIDE_OWN_WHILE_LOADING_MS)
+    void deps.afterNearPaint.then(() => ctrl.use(slug)).catch((e: unknown) => {
+      console.warn(`player character "${slug}" failed to load:`, e instanceof Error ? e.message : String(e))
+    }).finally(() => { clearTimeout(shown); folk.hideOwn = false })
   }
   const initialNpcAvatar = safeQuerySlug(query, 'npcAvatar')
   if (initialNpcAvatar) {

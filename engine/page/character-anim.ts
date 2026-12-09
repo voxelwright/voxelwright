@@ -3,6 +3,7 @@
 // Pure TypeScript (no WebGPU imports) so `engine/test/character-skin.mjs` can exercise every pose, blend,
 // weapon transition, upper-body layer, vault/get-up clamp, and `handR` weapon alignment directly in Node.
 import type { CanonicalClipKey, CharacterAsset, CharacterChannel, CharacterClip } from './character-format.ts'
+import { applyRagdollPose, blendSimilarity, ragdollRigFor } from './character-ragdoll.ts'
 import { NAMED } from './moves.ts'
 import { weaponAnimFamilyOf, type Person, type PersonWeaponAnim, type WeaponTransitionKind } from './people.ts'
 
@@ -10,6 +11,10 @@ import { weaponAnimFamilyOf, type Person, type PersonWeaponAnim, type WeaponTran
 export const CLIP_BLEND_SECONDS = 0.16
 /** Snappier cross-fade (seconds) for upper-body combat shots & aim transitions. */
 export const COMBAT_BLEND_SECONDS = 0.08
+/** Blend (seconds) from the animated pose into the ragdoll's when a person is hit (#1059). Short: the blow is sudden. */
+export const RAGDOLL_IN_SECONDS = 0.1
+/** Blend (seconds) from the ragdoll's last pose back into animation once the ragdoll lets go (#1059). */
+export const RAGDOLL_OUT_SECONDS = 0.35
 
 /** Reference ground speeds (world cells/s; 10 cells = 1 m) where walk/run/sprint clips play at 1.0x speed. */
 const WALK_REF_PACE = 14.5
@@ -62,7 +67,8 @@ export interface LayeredClipPlan {
 
 /** Per-character persistent animation state (one per visible player or NPC seed). */
 export interface CharacterAnimInstance {
-  readonly asset: CharacterAsset
+  /** The pack it plays. Swapped in place (same skeleton) when the pack is lent more clips (`character-borrow.ts`). */
+  asset: CharacterAsset
   activeClip: number
   activeTime: number
   activeLoop: boolean
@@ -89,6 +95,26 @@ export interface CharacterAnimInstance {
   upperBlendDuration: number
   lastSeconds: number
   hasPrevPose: boolean
+  // Pose snapshot (#1059): when a transition interrupts another (a clip change mid-blend, the ragdoll taking or letting
+  // go of the body), the last shown pose and placement are frozen here and blended out of, so nothing jumps.
+  /** The last frame's final local TRS, model matrix (anchor-relative) and the anchor it was relative to. */
+  readonly outT: Float32Array<ArrayBuffer>
+  readonly outR: Float32Array<ArrayBuffer>
+  readonly outS: Float32Array<ArrayBuffer>
+  readonly outModel: Float32Array<ArrayBuffer>
+  readonly outAnchor: [number, number, number]
+  hasOut: boolean
+  readonly snapT: Float32Array<ArrayBuffer>
+  readonly snapR: Float32Array<ArrayBuffer>
+  readonly snapS: Float32Array<ArrayBuffer>
+  readonly snapModel: Float32Array<ArrayBuffer>
+  readonly snapAnchor: [number, number, number]
+  snapElapsed: number
+  snapDuration: number
+  /** `null`: the whole body (and its placement) blends from the snapshot; else only the masked nodes. */
+  snapMask: Uint8Array | null
+  /** Whether the ragdoll drove this body last frame. */
+  ragdollOn: boolean
   /** Column-major world model matrix (anchor-relative, world cells) for this frame and last frame. */
   readonly model: Float32Array<ArrayBuffer>
   readonly prevModel: Float32Array<ArrayBuffer>
@@ -152,6 +178,21 @@ export function createAnimInstance(asset: CharacterAsset): CharacterAnimInstance
     upperBlendDuration: COMBAT_BLEND_SECONDS,
     lastSeconds: -1,
     hasPrevPose: false,
+    outT: new Float32Array(nNodes * 3),
+    outR: new Float32Array(nNodes * 4),
+    outS: new Float32Array(nNodes * 3),
+    outModel: new Float32Array(16),
+    outAnchor: [0, 0, 0],
+    hasOut: false,
+    snapT: new Float32Array(nNodes * 3),
+    snapR: new Float32Array(nNodes * 4),
+    snapS: new Float32Array(nNodes * 3),
+    snapModel: new Float32Array(16),
+    snapAnchor: [0, 0, 0],
+    snapElapsed: 0,
+    snapDuration: 0,
+    snapMask: null,
+    ragdollOn: false,
     model: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
     prevModel: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
     prevAnchor: [0, 0, 0],
@@ -285,6 +326,12 @@ export function chooseClipPlanForPerson(
     if (idx >= 0) return { base: { clip: idx, loop: true, rate: override.speed ?? 1 }, upper: null }
   }
 
+  // 0. The ragdoll has the body (#1059): it turns every limb, so the clip only gives the hands, shoulders and toes.
+  if (p.ragdollPose?.limbs?.length) {
+    const idle = pickAlias(asset, 'idle')
+    return { base: { clip: idle >= 0 ? idle : 0, loop: true, rate: 1 }, upper: null }
+  }
+
   // 1. Seated / driving inside a vehicle (always full-body)
   if (p.inCar) {
     const c = pickAlias(asset, 'drive', 'sit', 'idle')
@@ -313,13 +360,15 @@ export function chooseClipPlanForPerson(
     }
   }
 
-  // 4. Knocked down / prone
+  // 4. Knocked down / prone. `down` eases 0 -> 1 as a body goes down and back as it rises (residents thrown by a blast,
+  // downed police), so Get Up Prone is scrubbed by it: backwards going down, forwards getting up, frame 0 lying flat.
+  const gp = asset.clipAliases.getUpProne
+  if (gp !== undefined && (p.down ?? 0) > 0.05) {
+    const maxT = asset.clips[gp].duration * GETUP_END_FRAC
+    const lie = Math.min(1, ((p.down ?? 0) - 0.05) / 0.85)
+    return { base: { clip: gp, loop: false, rate: 0, maxTime: maxT, drivenTime: (1 - lie) * maxT }, upper: null }
+  }
   if ((p.down ?? 0) > 0.35) {
-    const gp = asset.clipAliases.getUpProne
-    if (gp !== undefined) {
-      // Hold frame 0 of Get Up Prone (lying flat on the ground) while down!
-      return { base: { clip: gp, loop: false, rate: 0, drivenTime: 0 }, upper: null }
-    }
     const c = pickAlias(asset, 'fall', 'hitArmed', 'hit', 'idle')
     return { base: { clip: c >= 0 ? c : 0, loop: false, rate: 1 }, upper: null }
   }
@@ -605,6 +654,11 @@ function applyHipsYawOffset(outR: Float32Array, hipsNode: number, yawRad: number
   mulQuat(0, Math.sin(half), 0, Math.cos(half), outR[h4], outR[h4 + 1], outR[h4 + 2], outR[h4 + 3], outR, h4)
 }
 
+/** Samples a clip's local pose at `time` into TRS buffers (bind pose for nodes the clip leaves alone). */
+export function sampleClipPose(asset: CharacterAsset, clip: CharacterClip, time: number, outT: Float32Array, outR: Float32Array, outS: Float32Array): void {
+  evalClipTrs(asset, clip, time, outT, outR, outS)
+}
+
 function evalClipTrs(
   asset: CharacterAsset,
   clip: CharacterClip,
@@ -769,6 +823,24 @@ export function writeCharacterModelMatrix(
 }
 
 /**
+ * Freezes the last shown pose (and placement) as the source of a blend (#1059): the pose shown next blends out of it
+ * over `duration` seconds. `mask` limits it to some nodes (an upper-body change); a whole-body snapshot already
+ * running stays whole.
+ */
+export function snapshotPose(inst: CharacterAnimInstance, duration: number, mask: Uint8Array | null = null): void {
+  if (!inst.hasOut) return
+  if (inst.snapElapsed < inst.snapDuration && inst.snapMask === null) mask = null
+  inst.snapT.set(inst.outT); inst.snapR.set(inst.outR); inst.snapS.set(inst.outS)
+  inst.snapModel.set(inst.outModel)
+  inst.snapAnchor[0] = inst.outAnchor[0]; inst.snapAnchor[1] = inst.outAnchor[1]; inst.snapAnchor[2] = inst.outAnchor[2]
+  inst.snapElapsed = 0
+  inst.snapDuration = duration
+  inst.snapMask = mask
+}
+
+const SNAP_MODEL_SCRATCH = new Float32Array(16)
+
+/**
  * Advances skeletal animation (base locomotion + optional upper-body combat/action layer), updates
  * `prevJoints`/`currJoints` and `prevModel`/`model`, and populates `p.handR` in `weapon-pose.ts` convention.
  */
@@ -798,6 +870,12 @@ export function stepCharacterAnim(
 
   if (want.clip !== inst.activeClip || tokenChanged) {
     if (snapImmediate) {
+      inst.prevClip = -1
+      inst.blendElapsed = inst.blendDuration
+    } else if (inst.prevClip >= 0 && inst.blendElapsed < inst.blendDuration) {
+      // A change while the last one is still blending: blend out of what is shown now, not out of the clip that
+      // was blending in (dropping the half-finished blend would jump).
+      snapshotPose(inst, want.drivenTime !== undefined ? COMBAT_BLEND_SECONDS : CLIP_BLEND_SECONDS)
       inst.prevClip = -1
       inst.blendElapsed = inst.blendDuration
     } else {
@@ -871,7 +949,9 @@ export function stepCharacterAnim(
   const upperTokenChanged = wantUpper !== null && wantUpper.restartToken !== undefined && wantUpper.restartToken !== inst.upperRestartToken
   const wantUpperIdx = wantUpper ? wantUpper.clip : -1
   if (wantUpperIdx !== inst.upperClip || upperTokenChanged) {
-    inst.upperPrevClip = inst.upperClip
+    const upperMidBlend = !snapImmediate && inst.upperBlendElapsed < inst.upperBlendDuration
+    if (upperMidBlend) snapshotPose(inst, COMBAT_BLEND_SECONDS, asset.upperBodyMask)
+    inst.upperPrevClip = upperMidBlend ? -1 : inst.upperClip
     inst.upperPrevTime = inst.upperTime
     inst.upperPrevLoop = inst.upperLoop
     inst.upperClip = wantUpperIdx
@@ -879,7 +959,7 @@ export function stepCharacterAnim(
     inst.upperLoop = wantUpper?.loop ?? true
     inst.upperMaxTime = wantUpper?.maxTime ?? Infinity
     inst.upperRestartToken = wantUpper?.restartToken ?? 0
-    inst.upperBlendElapsed = snapImmediate ? COMBAT_BLEND_SECONDS : 0
+    inst.upperBlendElapsed = snapImmediate || upperMidBlend ? COMBAT_BLEND_SECONDS : 0
     inst.upperBlendDuration = COMBAT_BLEND_SECONDS
   } else if (wantUpper) {
     inst.upperLoop = wantUpper.loop
@@ -949,6 +1029,35 @@ export function stepCharacterAnim(
     }
   }
 
+  // Placement, then the ragdoll (which is relative to it), then any snapshot blend over both.
+  writeCharacterModelMatrix(inst.model, p, anchor, asset.bounds)
+  const rag = p.ragdollPose
+  const rig = rag?.limbs?.length ? ragdollRigFor(asset) : null
+  const ragOn = Boolean(rag && rig)
+  if (ragOn !== inst.ragdollOn) {
+    if (!snapImmediate) snapshotPose(inst, ragOn ? RAGDOLL_IN_SECONDS : RAGDOLL_OUT_SECONDS)
+    inst.ragdollOn = ragOn
+  }
+  if (rag && rig) applyRagdollPose(asset, rig, rag, inst.model, anchor, inst.localT, inst.localR, inst.localS)
+  if (snapImmediate) inst.snapElapsed = inst.snapDuration
+  if (inst.snapElapsed < inst.snapDuration) {
+    inst.snapElapsed += dt
+    const a = Math.min(1, inst.snapElapsed / Math.max(1e-4, inst.snapDuration))
+    const w = a * a * (3 - 2 * a)
+    blendTrsInPlace(nNodes, inst.snapT, inst.snapR, inst.snapS, inst.localT, inst.localR, inst.localS, w, inst.snapMask)
+    if (inst.snapMask === null) {
+      SNAP_MODEL_SCRATCH.set(inst.snapModel)
+      SNAP_MODEL_SCRATCH[12] += inst.snapAnchor[0] - anchor[0]
+      SNAP_MODEL_SCRATCH[13] += inst.snapAnchor[1] - anchor[1]
+      SNAP_MODEL_SCRATCH[14] += inst.snapAnchor[2] - anchor[2]
+      blendSimilarity(SNAP_MODEL_SCRATCH, inst.model, w, inst.model)
+    }
+  }
+  inst.outT.set(inst.localT); inst.outR.set(inst.localR); inst.outS.set(inst.localS)
+  inst.outModel.set(inst.model)
+  inst.outAnchor[0] = anchor[0]; inst.outAnchor[1] = anchor[1]; inst.outAnchor[2] = anchor[2]
+  inst.hasOut = true
+
   // Forward kinematics in topological order, pre-multiplying `rootNorm` at roots
   const nodes = asset.nodes
   const evalOrder = asset.evalOrder
@@ -974,7 +1083,6 @@ export function stepCharacterAnim(
     mulMat4Into(asset.rootNorm, 0, asset.bindMeshMatrix, 0, inst.currJoints, 0)
   }
 
-  writeCharacterModelMatrix(inst.model, p, anchor, asset.bounds)
   if (!inst.hasPrevPose) {
     inst.prevJoints.set(inst.currJoints)
     inst.prevModel.set(inst.model)

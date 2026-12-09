@@ -10,6 +10,9 @@ export const SF_SPECIALIST_SKINS = {
   clerk: 'npc-s06-bodega-clerk',
 } as const
 
+/** The San Francisco player's own packed character (#1059): equipped by default where the release ships it. */
+export const SF_PLAYER_SKIN = 'style-c'
+
 export type SfSpecialistSkin = typeof SF_SPECIALIST_SKINS[keyof typeof SF_SPECIALIST_SKINS]
 
 const specialistSlugs = new Set<string>(Object.values(SF_SPECIALIST_SKINS))

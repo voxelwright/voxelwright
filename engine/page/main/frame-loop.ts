@@ -896,12 +896,22 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // While the opaque loading overlay covers the canvas before `seen.near`, keep feeding sector workers every rAF
       // but throttle invisible WebGPU raymarching to ~4 Hz so the GPU & compositor stay free for the podium video and
       // sector uploads; draw immediately as soon as the opening frustum is ready or `landing.pack` finishes (#840).
-      if (seen.first > 0 && !seen.near && !podiumActive && document.getElementById('loading')) {
+      const cover = seen.first > 0 && !podiumActive ? document.getElementById('loading') : null
+      if (cover && !seen.near) {
         const fp = world.frustumProgress(nearLevels)
         loading.progress(fp.share)
         const nearReady = isMainSurveyReady() && world.stats.stale === 0 && world.stats.made > 0 && fp.done
         const farNeedsTick = !farModel.ready && pose.y <= spaceY && farModel.stats.coming === 0
         if (!nearReady && !farNeedsTick && now - lastCoveredDraw < 250) {
+          recordLastFramePerf(performance.now() - began, false)
+          return
+        }
+        lastCoveredDraw = now
+      } else if (cover && !cover.classList.contains('done') && !cover.classList.contains('failed')) {
+        // The same ~4 Hz after the near picture while the loader still covers the canvas (until `done` starts showing it):
+        // the arrival holds it there over its map until the game is playable (#1063), and full-rate draws nobody sees
+        // only slow the boxes, uploads and shader compiles it is waiting for.
+        if (now - lastCoveredDraw < 250) {
           recordLastFramePerf(performance.now() - began, false)
           return
         }

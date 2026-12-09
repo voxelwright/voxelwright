@@ -12,6 +12,7 @@ import {
   CHR_STATIC_FLOATS,
   MAX_SKIN_JOINTS,
   parseCharacterAuto,
+  type CanonicalClipKey,
   type CharacterAsset,
   type CharacterMaterial,
 } from './character-format.ts'
@@ -23,9 +24,13 @@ import {
   type CharacterPoseResult,
 } from './character-anim.ts'
 import { PEOPLE_LAMPLIGHT_WGSL, isTownEye, type Person } from './people.ts'
+import { DYN_SHADOW_STRUCTS_WGSL, DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './march-shade-wgsl.ts'
+import type { DynamicShadows } from './dynamic-shadows.ts'
 import { NAMED } from './moves.ts'
 import { chance } from './residents.ts'
-import { SF_SPECIALIST_SKINS, type SfSpecialistSkin } from './sf-resident-roster.ts'
+import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from './sf-resident-roster.ts'
+import { BORROWED_CLIPS, borrowClips } from './character-borrow.ts'
+import { ragdollRigFor } from './character-ragdoll.ts'
 
 /** Maximum concurrent skinned characters drawn in one frame (player + multiplayer + NPCs). */
 export const MAX_CHAR_INSTANCES = 64
@@ -39,18 +44,65 @@ const RESERVED_OWN_SLOTS = 2
 const INIT_JOINT_CAPACITY = 2048
 /** Floats per `CharInstance` in the GPU storage buffer (model 16 + prevModel 16 + meta 4 = 36 floats = 144 bytes). */
 const INSTANCE_FLOATS = 36
-/** Floats per `CharFrameU` uniform (vp 16 + prevVp 16 + eye/hasPrev 4 + jitter/res 4 + block/lamps/pad 4 = 44 floats = 176 bytes). */
-const FRAME_UNIFORM_FLOATS = 44
+/** Floats per `CharFrameU` uniform (vp 16 + prevVp 16 + eye/hasPrev 4 + jitter/res 4 + block/lamps/pad 4 + anchor/dynOn 4 = 48 floats = 192 bytes). */
+const FRAME_UNIFORM_FLOATS = 48
+/** Float index of `FrameU.dynOn`: 1 once this frame's dynamic sun shadow map holds this frame's casters (#1066). */
+const FRAME_DYN_ON = 47
+/**
+ * Skinned people cast their own bodies into the dynamic sun shadow cascades and receive them (#1066), in place of
+ * the two boxes `people.ts` casts for a voxel figure. `?charShadows=0` keeps the boxes and the static-map-only
+ * receiver, for before/after frames and for the detectors in `test/character-shadow.mjs`.
+ */
+const SKINNED_SHADOWS_DEFAULT = typeof location === 'undefined' || new URLSearchParams(location.search).get('charShadows') !== '0'
+/** How far a body reaches sideways from the line through its feet (cells): an arm held out, a step. */
+const CASTER_REACH = 12
+/** How high a body reaches above its feet (cells): 17.6 standing, a raised hand or a jump above that. */
+const CASTER_HEIGHT = 21
+
+/**
+ * Which dynamic shadow cascades a skinned body must be drawn into (bit 0: cascade 0, bit 1: cascade 1). `feet0` and
+ * `feet1` are the body's feet relative to each cascade's snapped origin (cells), `u` and `v` the light basis
+ * `dynamic-shadows.ts` builds, `radii` the cascades' half-sizes and `alone0` the half-size within which a receiver
+ * reads cascade 0 alone (`DynamicShadowStats.cascade0Alone`).
+ *
+ * A caster darkens only receivers at its own light-space (u, v), so the body is the light-space footprint of the
+ * segment from its feet to `CASTER_HEIGHT` above them, widened by `CASTER_REACH`. It goes into cascade 0 when that
+ * footprint touches cascade 0's square, and into cascade 1 unless it lies wholly where cascade 0 answers alone.
+ */
+export function shadowCascadeMask(
+  feet0: readonly [number, number, number],
+  feet1: readonly [number, number, number],
+  u: readonly [number, number, number],
+  v: readonly [number, number, number],
+  radii: readonly [number, number],
+  alone0: number,
+): number {
+  // u is horizontal, so a vertical body keeps one u and spans v from its feet to its head.
+  const span = (f: readonly [number, number, number]): [number, number] => {
+    const du = Math.abs(f[0] * u[0] + f[2] * u[2])
+    const v0 = f[0] * v[0] + f[1] * v[1] + f[2] * v[2], v1 = v0 + CASTER_HEIGHT * v[1]
+    const near = v0 * v1 <= 0 ? 0 : Math.min(Math.abs(v0), Math.abs(v1))
+    return [Math.max(du, near), Math.max(du, Math.abs(v0), Math.abs(v1))]
+  }
+  const [near0, far0] = span(feet0)
+  const [near1] = span(feet1)
+  let mask = 0
+  if (near0 <= radii[0] + CASTER_REACH) mask |= 1
+  if (near1 <= radii[1] + CASTER_REACH && !((mask & 1) && far0 + CASTER_REACH <= alone0)) mask |= 2
+  return mask
+}
 /** Floats per `CharMaterialU` uniform (baseColor 4 + emissive/metallic 4 + rough/cutoff/hasNormal/isMask 4 = 12 floats = 48 bytes). */
 const MAT_UNIFORM_FLOATS = 12
 
-const CHAR_WGSL = /* wgsl */ `
+const CHAR_COMMON_WGSL = /* wgsl */ `
 struct FrameU {
   vp: mat4x4f,
   prevVp: mat4x4f,
   eye: vec3f, hasPrevCam: f32,
   ndcJitter: vec2f, res: vec2f,
   block: vec2f, lamps: f32, pad0: f32,
+  // xyz: the anchor that every position here is relative to (absolute cells), w: dynamic sun shadow map is live
+  anchor: vec3f, dynOn: f32,
 }
 struct CharInst {
   model: mat4x4f,
@@ -60,22 +112,75 @@ struct CharInst {
   feetY: f32,
   pad1: f32,
 }
-struct MatU {
-  baseColor: vec4f,
-  emissive: vec3f, metallic: f32,
-  roughness: f32, alphaCutoff: f32, hasNormalMap: f32, isMask: f32,
-}
 @group(0) @binding(0) var<uniform> u: FrameU;
 @group(0) @binding(1) var<storage, read> instances: array<CharInst>;
 @group(0) @binding(2) var<storage, read> currJoints: array<mat4x4f>;
 @group(0) @binding(3) var<storage, read> prevJoints: array<mat4x4f>;
 
+fn skinMatrix(base: u32, jCount: u32, j: vec4<u32>, w: vec4f, usePrev: bool) -> mat4x4f {
+  let wSum = w.x + w.y + w.z + w.w;
+  if (wSum < 0.0001 || jCount == 0u) {
+    return mat4x4f(vec4f(1, 0, 0, 0), vec4f(0, 1, 0, 0), vec4f(0, 0, 1, 0), vec4f(0, 0, 0, 1));
+  }
+  let inv = 1.0 / wSum;
+  let wn = w * inv;
+  let maxJ = jCount - 1u;
+  let j0 = base + min(j.x, maxJ);
+  let j1 = base + min(j.y, maxJ);
+  let j2 = base + min(j.z, maxJ);
+  let j3 = base + min(j.w, maxJ);
+  if (usePrev) {
+    return prevJoints[j0] * wn.x + prevJoints[j1] * wn.y + prevJoints[j2] * wn.z + prevJoints[j3] * wn.w;
+  }
+  return currJoints[j0] * wn.x + currJoints[j1] * wn.y + currJoints[j2] * wn.z + currJoints[j3] * wn.w;
+}
+`
+
+/**
+ * Depth-only skinned caster into one dynamic sun shadow cascade (#1066): the same joint palette as the colour pass,
+ * projected the way `dynamic-shadows.ts` projects its boxes. `sel.delta` is the people anchor minus the cascade's
+ * snapped origin, subtracted in f64 on the CPU so no absolute coordinate reaches f32.
+ */
+const CHAR_SHADOW_WGSL = /* wgsl */ `
+${CHAR_COMMON_WGSL}
+${DYN_SHADOW_STRUCTS_WGSL}
+struct ShadowSel { delta: vec4f }
+@group(1) @binding(0) var<uniform> dynShadow: DynShadowUniforms;
+@group(1) @binding(1) var<uniform> sel: ShadowSel;
+
+@vertex fn vs_shadow(
+  @builtin(instance_index) instIdx: u32,
+  @location(0) p: vec3f,
+  @location(4) joints: vec4<u32>,
+  @location(5) weights: vec4f,
+) -> @builtin(position) vec4f {
+  let inst = instances[instIdx];
+  let sm = skinMatrix(inst.jointOffset, inst.jointCount, joints, weights, false);
+  let worldP = (inst.model * vec4f((sm * vec4f(p, 1.0)).xyz, 1.0)).xyz;
+  let c = dynShadow.cascades[u32(sel.delta.w)];
+  let rel = worldP + sel.delta.xyz;
+  let ndcX = dot(rel, c.axisUTexel.xyz) * c.originInvR.w;
+  let ndcY = dot(rel, c.axisVInvDepth.xyz) * c.originInvR.w;
+  let depth = max((c.axisSDepthHalf.w - dot(rel, c.axisSDepthHalf.xyz)) * c.axisVInvDepth.w, 0.0);
+  return vec4f(ndcX, ndcY, depth, 1.0);
+}
+`
+
+const CHAR_WGSL = /* wgsl */ `
+${CHAR_COMMON_WGSL}
+struct MatU {
+  baseColor: vec4f,
+  emissive: vec3f, metallic: f32,
+  roughness: f32, alphaCutoff: f32, hasNormalMap: f32, isMask: f32,
+}
 ${GLOBALS}
 ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(1) var sunMap: texture_2d_array<f32>;
 @group(1) @binding(2) var panes: texture_2d<f32>;
 @group(1) @binding(3) var<uniform> localLights: LocalLights;
+${dynamicShadowBindings(1, 4)}
+${DYNAMIC_SHADOW_WGSL}
 ${SUNLIT}
 ${LIGHT}
 ${localLightsEval()}
@@ -98,24 +203,6 @@ struct VertOut {
   @location(4) currClip: vec4f,
   @location(5) prevClip: vec4f,
   @location(6) @interpolate(flat) feetY: f32,
-}
-
-fn skinMatrix(base: u32, jCount: u32, j: vec4<u32>, w: vec4f, usePrev: bool) -> mat4x4f {
-  let wSum = w.x + w.y + w.z + w.w;
-  if (wSum < 0.0001 || jCount == 0u) {
-    return mat4x4f(vec4f(1, 0, 0, 0), vec4f(0, 1, 0, 0), vec4f(0, 0, 1, 0), vec4f(0, 0, 0, 1));
-  }
-  let inv = 1.0 / wSum;
-  let wn = w * inv;
-  let maxJ = jCount - 1u;
-  let j0 = base + min(j.x, maxJ);
-  let j1 = base + min(j.y, maxJ);
-  let j2 = base + min(j.z, maxJ);
-  let j3 = base + min(j.w, maxJ);
-  if (usePrev) {
-    return prevJoints[j0] * wn.x + prevJoints[j1] * wn.y + prevJoints[j2] * wn.z + prevJoints[j3] * wn.w;
-  }
-  return currJoints[j0] * wn.x + currJoints[j1] * wn.y + currJoints[j2] * wn.z + currJoints[j3] * wn.w;
 }
 
 @vertex fn vs(
@@ -186,6 +273,14 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   if (direct > 0.0) {
     let sunny = sunlit(in.worldPos, n, 0u);
     if (sunny >= 0.0) { direct *= sunny; }
+    // Moving things (cars, other people, this body's own limbs) from the dynamic cascades (#1066). The normal
+    // offset uses the interpolated surface normal, not the normal map's, so the bias follows the real surface.
+    if (u.dynOn > 0.5 && direct > 0.0) {
+      let geomN = normalize(in.worldNrm) * select(-1.0, 1.0, front);
+      // Absolute cells, as dynamic-shadows.ts keeps its cascade origins (f32 spacing is 0.06 cells at SF's far corner,
+      // 0.3 of an Ultra texel). If those origins become anchor-relative, pass in.worldPos alone.
+      direct *= sampleDynamicSunShadow(in.worldPos + u.anchor, geomN);
+    }
   }
   let open = clamp(0.65 + 0.025 * (in.worldPos.y - in.feetY) + 0.2 * n.y, 0.48, 1.0);
   var col = shade(albedo, n, rd, g.sun, direct, open, rough, 0.0);
@@ -251,7 +346,11 @@ interface GpuMaterial {
 
 interface GpuCharacterModel {
   readonly id: string
-  readonly asset: CharacterAsset
+  /** Replaced (same skeleton, more clips) as clips it lacks are baked from donor packs, one a frame (#1059). */
+  asset: CharacterAsset
+  /** How many donor packs its borrowing last planned against, and the slots still to bake. */
+  borrowFor: number
+  borrowKeys: CanonicalClipKey[]
   readonly staticBuf: GPUBuffer
   readonly skinBuf: GPUBuffer
   readonly indexBuf: GPUBuffer
@@ -290,11 +389,18 @@ export interface CharacterRendererStats {
   readonly npcAssignments: number
   readonly drawnInstances: number
   readonly drawnTriangles: number
+  /** Skinned bodies drawn into the dynamic sun shadow map this frame (0 with `?charShadows=0`). */
+  readonly shadowCasters: number
   readonly activePlayerClip: string | null
   readonly activePlayerUpperClip: string | null
   readonly activePlayerTime: number
   readonly override: CharacterClipOverride | null
   readonly lastError: string | null
+  /**
+   * Last frame's declined claims for people who have a character (the player, the city's roster) by reason (#1059):
+   * each is a person drawn as the voxel figure instead. `far` and `slots` are budget, the rest are faults to remove.
+   */
+  readonly declined: Readonly<Record<string, number>>
 }
 
 export interface CharacterRenderer {
@@ -314,6 +420,8 @@ export interface CharacterRenderer {
   setResidentRoster(slugs: readonly string[], specialists?: readonly SfSpecialistSkin[]): void
   /** Forces/previews a specific animation clip on the player (or `null` for automatic gameplay locomotion). */
   setClipOverride(override: CharacterClipOverride | null): void
+  /** Holds one NPC (by seed) in a clip, as `setClipOverride` does the player (`null` returns it to its own locomotion). */
+  setNpcClip(seed: number, override: CharacterClipOverride | null): void
   /** Begins collecting skinned persons for the current frame (called by `people.ts` at start of `prepare`). */
   beginFrame(anchor: readonly [number, number, number], seconds: number): void
   /** Claims a `Person` for skinned rendering (`distCells` = distance from camera eye). Returns `true` if claimed. */
@@ -324,8 +432,21 @@ export interface CharacterRenderer {
   record(pass: GPURenderPassEncoder): void
   /** Records albedo-demodulation aux pass for TSR (`march.surfaceAuxView`). */
   recordAux(pass: GPURenderPassEncoder): void
+  /** Whether skinned people cast their own bodies into the dynamic sun shadow map (`?charShadows=0` turns it off). */
+  readonly castsOwnShadows: boolean
+  /**
+   * Readies this frame's skinned casters for `shadows`' cascades (after `shadows.updateView`, before `render`).
+   * Returns true when there is anything to draw with `recordShadow`.
+   */
+  castShadows(shadows: DynamicShadows): boolean
+  /** Draws this frame's skinned bodies, depth only, into one cascade pass of the dynamic sun shadow map. */
+  recordShadow(pass: GPURenderPassEncoder, cascade: 0 | 1): void
+  /** Says whether this frame's dynamic sun shadow map was drawn (so the colour pass samples it, never a stale one). */
+  setDynamicShadowLive(live: boolean): void
   /** Current status & diagnostics. */
   stats(): CharacterRendererStats
+  /** The animation state drawn for a person (by seed) last frame, for Studio and check probes that measure the drawn joints (#1059); read only. */
+  animOf(seed: number): Readonly<CharacterAnimInstance> | undefined
   /** Unloads a cached character model by id (or all models if omitted). */
   unload(id?: string): void
 }
@@ -362,17 +483,19 @@ export function avatarParam(query: URLSearchParams, paramName = 'avatar'): strin
 }
 
 /**
- * Returns true when a `Person` is eligible for skinned rendering.
- * Declines persons in voxel-only states that do not yet have skinned equivalents (ragdoll limbs,
- * open parachute canopy, rain umbrella, or phone filming) so `people.ts` keeps drawing them via `figure()`.
+ * Why a `Person` cannot be drawn skinned, or `null` when it can (#1059). The ragdoll drives the skeleton
+ * (`character-ragdoll.ts`); reading or filming plays the pack's phone clip (lent by `character-borrow.ts` where the pack
+ * has none); an umbrella is not drawn on a skinned body, which is better than a crowd that turns to voxels in the rain.
+ * Only an open parachute canopy is left to `figure()`: a body falling with no canopy drawn would read as a fall.
  */
-export function canClaimSkinnedPerson(p: Person, phoneRead = false): boolean {
-  if (p.ragdollPose?.limbs && p.ragdollPose.limbs.length > 0) return false
-  if ((p.canopy ?? 0) > 0.05) return false
-  if (p.umbrella) return false
-  if ((p.reading ?? 0) > 0.05 && !phoneRead) return false
-  if ((p.filming ?? 0) > 0.05) return false
-  return true
+export function skinnedDeclineReason(p: Person): string | null {
+  if ((p.canopy ?? 0) > 0.05) return 'canopy'
+  return null
+}
+
+/** Returns true when a `Person` is eligible for skinned rendering (`skinnedDeclineReason` is `null`). */
+export function canClaimSkinnedPerson(p: Person): boolean {
+  return skinnedDeclineReason(p) === null
 }
 
 interface CharGpuState {
@@ -387,6 +510,9 @@ interface CharGpuState {
   flatNormalTex: GPUTexture
   flatNormalView: GPUTextureView
   frameUniform: GPUBuffer
+  shadowSel: readonly [GPUBuffer, GPUBuffer]
+  shadowBgl: GPUBindGroupLayout
+  shadowPipeline: GPURenderPipeline
   instanceBuf: GPUBuffer
   currJointsBuf: GPUBuffer
   prevJointsBuf: GPUBuffer
@@ -403,6 +529,7 @@ export function createCharacterRenderer(
   const loading = new Map<string, Promise<CharacterModelInfo>>()
   const animInstances = new Map<number, CharacterAnimInstance>()
   const npcMap = new Map<number, string>()
+  const npcClips = new Map<number, CharacterClipOverride>()
   const failedResidentLoads = new Set<string>()
   let residentRoster: readonly string[] = []
   let specialistRoster = new Set<SfSpecialistSkin>()
@@ -411,12 +538,22 @@ export function createCharacterRenderer(
   let npcDefaultId: string | null = null
   let clipOverride: CharacterClipOverride | null = null
   let lastError: string | null = null
+  let declining: Record<string, number> = {}
+  let declined: Record<string, number> = {}
 
   // Lazily initialized GPU resources (zero allocation until the first character model is loaded!)
   let gpu: CharGpuState | null = null
   let gpuInitPromise: Promise<CharGpuState> | null = null
 
-  let worldGroupCache: { panes: GPUTextureView; group: GPUBindGroup } | null = null
+  let worldGroupCache: { panes: GPUTextureView; dyn: ReturnType<Marcher['dynShadowSource']>; group: GPUBindGroup } | null = null
+  let shadowGroupCache: { uniform: GPUBuffer; groups: readonly [GPUBindGroup, GPUBindGroup] } | null = null
+  const castsOwnShadows = SKINNED_SHADOWS_DEFAULT
+  /** Per queued draw, which cascades it is drawn into (bit 0: cascade 0, bit 1: cascade 1). */
+  const shadowCascades = new Uint8Array(MAX_CHAR_INSTANCES)
+  const feet0: [number, number, number] = [0, 0, 0], feet1: [number, number, number] = [0, 0, 0]
+  const basisU: [number, number, number] = [1, 0, 0], basisV: [number, number, number] = [0, 1, 0]
+  const shadowSelData = new Float32Array(4)
+  let shadowCasterCount = 0
 
   const frameUniformData = new Float32Array(FRAME_UNIFORM_FLOATS)
   const instanceData = new Float32Array(MAX_CHAR_INSTANCES * INSTANCE_FLOATS)
@@ -474,6 +611,9 @@ export function createCharacterRenderer(
           { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
           { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
           { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d-array' } },
+          { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
         ],
       })
       const bgl2 = device.createBindGroupLayout({
@@ -488,6 +628,40 @@ export function createCharacterRenderer(
       })
       const layout = device.createPipelineLayout({ label: 'char-layout', bindGroupLayouts: [bgl0, bgl1, bgl2] })
       const module = await shader(device, 'characters', CHAR_WGSL)
+      const shadowBgl = device.createBindGroupLayout({
+        label: 'char-shadow-bgl1',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        ],
+      })
+      const shadowModule = await shader(device, 'character-shadows', CHAR_SHADOW_WGSL)
+      // Depth-only, both faces (open cloth, hair cards), with the same raster bias as the dynamic map's box casters.
+      const shadowPipeline = await device.createRenderPipelineAsync({
+        label: 'char-shadow-caster',
+        layout: device.createPipelineLayout({ label: 'char-shadow-layout', bindGroupLayouts: [bgl0, shadowBgl] }),
+        vertex: {
+          module: shadowModule,
+          entryPoint: 'vs_shadow',
+          buffers: [
+            { arrayStride: CHR_STATIC_FLOATS * 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] },
+            {
+              arrayStride: 16,
+              attributes: [
+                { shaderLocation: 4, offset: 0, format: 'uint16x4' },
+                { shaderLocation: 5, offset: 8, format: 'unorm16x4' },
+              ],
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 1, depthBiasSlopeScale: 1.5 },
+      })
+      const shadowSel = [0, 1].map((c) => device.createBuffer({
+        label: `char-shadow-sel-${c}`,
+        size: 16,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      })) as unknown as readonly [GPUBuffer, GPUBuffer]
       const sampler = device.createSampler({
         label: 'char-sampler',
         magFilter: 'linear',
@@ -545,7 +719,7 @@ export function createCharacterRenderer(
         bgl0, bgl1, bgl2, layout, module, sampler,
         whiteTex, whiteView: whiteTex.createView(),
         flatNormalTex, flatNormalView: flatNormalTex.createView(),
-        frameUniform, instanceBuf, currJointsBuf, prevJointsBuf,
+        frameUniform, shadowSel, shadowBgl, shadowPipeline, instanceBuf, currJointsBuf, prevJointsBuf,
         jointCapacity: INIT_JOINT_CAPACITY,
         group0,
         pipelines: new Map(),
@@ -636,9 +810,12 @@ export function createCharacterRenderer(
   }
 
   function worldGroupFor(g: CharGpuState, panes: GPUTextureView): GPUBindGroup {
-    if (worldGroupCache?.panes !== panes) {
+    // The dynamic shadow map is made lazily and replaced when the quality changes: key on it too.
+    const dyn = march.dynShadowSource()
+    if (worldGroupCache?.panes !== panes || worldGroupCache.dyn !== dyn) {
       worldGroupCache = {
         panes,
+        dyn,
         group: device.createBindGroup({
           label: 'char-bg1',
           layout: g.bgl1,
@@ -647,11 +824,29 @@ export function createCharacterRenderer(
             { binding: 1, resource: march.sun.all },
             { binding: 2, resource: panes },
             { binding: 3, resource: { buffer: march.localLights.buffer } },
+            { binding: 4, resource: { buffer: dyn.uniform } },
+            { binding: 5, resource: dyn.view },
+            { binding: 6, resource: dyn.sampler },
           ],
         }),
       }
     }
     return worldGroupCache.group
+  }
+
+  function shadowGroupsFor(g: CharGpuState, shadows: DynamicShadows): readonly [GPUBindGroup, GPUBindGroup] {
+    if (shadowGroupCache?.uniform !== shadows.uniformBuffer) {
+      const make = (c: 0 | 1) => device.createBindGroup({
+        label: `char-shadow-bg-${c}`,
+        layout: g.shadowBgl,
+        entries: [
+          { binding: 0, resource: { buffer: shadows.uniformBuffer } },
+          { binding: 1, resource: { buffer: g.shadowSel[c] } },
+        ],
+      })
+      shadowGroupCache = { uniform: shadows.uniformBuffer, groups: [make(0), make(1)] }
+    }
+    return shadowGroupCache.groups
   }
 
   async function decodeMippedBitmaps(bytes: Uint8Array<ArrayBuffer>, mimeType: string): Promise<{ width: number; height: number; bitmaps: ImageBitmap[] }> {
@@ -882,6 +1077,8 @@ export function createCharacterRenderer(
       materials,
       uploadMs: Math.round(performance.now() - t0),
       bytes,
+      borrowFor: 0,
+      borrowKeys: [],
     }
     models.set(id, loaded)
     lastError = null
@@ -928,8 +1125,48 @@ export function createCharacterRenderer(
 
   function sfAvatar(p: Person): string | undefined {
     if (p.sfSpecialist) return specialistRoster.has(p.sfSpecialist) ? p.sfSpecialist : undefined
-    if (!p.sfResident || residentRoster.length === 0) return undefined
+    // Everyone else in the city wears a resident by their number (#1059): not only those the street flags, but the
+    // hangout regulars, rule actors and remote people, who were left as voxel figures.
+    if (p.own || residentRoster.length === 0) return undefined
     return residentRoster[Math.floor(chance(p.seed, 1037) * residentRoster.length)]
+  }
+
+  /** Packs that lend clips to the city's people (#1059): the player's (combat, lying, driving), the courier's (phone),
+   * and the first resident's (sitting). */
+  function donorSlugs(): string[] {
+    const out: string[] = [SF_PLAYER_SKIN]
+    if (specialistRoster.has(SF_SPECIALIST_SKINS.courier)) out.push(SF_SPECIALIST_SKINS.courier)
+    if (residentRoster.length) out.push(residentRoster[0])
+    return out
+  }
+  const failedDonors = new Set<string>()
+
+  /** Bakes at most one lent clip a frame (1 to 3 ms; a whole pack at once is 7 to 17 ms, a visible hitch). */
+  function stepBorrow(): void {
+    if (residentRoster.length === 0 && specialistRoster.size === 0) return
+    const slugs = donorSlugs()
+    const donors: CharacterAsset[] = []
+    for (const slug of slugs) {
+      const m = models.get(slug)
+      if (m) donors.push(m.asset)
+      else if (!loading.has(slug) && !failedDonors.has(slug)) void load(slug).catch(() => { failedDonors.add(slug) })
+    }
+    if (!donors.length) return
+    for (const m of models.values()) {
+      if (m.id === playerAvatarId) continue
+      if (m.borrowFor !== donors.length) {
+        m.borrowFor = donors.length
+        m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined)
+      }
+      const key = m.borrowKeys.shift()
+      if (key === undefined) continue
+      try {
+        m.asset = borrowClips(m.asset, donors, [key])
+      } catch (e) {
+        lastError = `lending ${key} to ${m.id}: ${e instanceof Error ? e.message : String(e)}`
+      }
+      return
+    }
   }
 
   function avatarFor(p: Person): string | null {
@@ -980,8 +1217,15 @@ export function createCharacterRenderer(
     setClipOverride(override) {
       clipOverride = override?.clip ? { ...override } : null
     },
+    setNpcClip(seed, override) {
+      if (override?.clip) npcClips.set(seed, { ...override })
+      else npcClips.delete(seed)
+    },
     beginFrame(anchor, seconds) {
+      declined = declining
+      declining = {}
       frameNo++
+      stepBorrow()
       frameSeconds = seconds
       anchorScratch[0] = anchor[0]
       anchorScratch[1] = anchor[1]
@@ -992,45 +1236,61 @@ export function createCharacterRenderer(
     },
     claim(p, distCells = 0) {
       if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0) return false
-      const courier = p.sfSpecialist === SF_SPECIALIST_SKINS.courier
-      if (!canClaimSkinnedPerson(p, courier)) return false
+      // Who has a character: a decline for them is a voxel figure where a skinned one belongs (`stats().declined`).
+      const wears = Boolean(p.own ? playerAvatarId : p.avatar || npcMap.has(p.seed) || npcDefaultId || sfAvatar(p))
+      const decline = (why: string): false => {
+        if (wears) declining[why] = (declining[why] ?? 0) + 1
+        return false
+      }
+      const why = skinnedDeclineReason(p)
+      if (why) return decline(why)
       if (!p.own) {
         const prevInst = animInstances.get(p.seed)
         const wasSkinned = prevInst !== undefined && prevInst.seenFrame === frameNo - 1
         const maxDist = wasSkinned ? MAX_SKINNED_NPC_DIST_EXIT : MAX_SKINNED_NPC_DIST
-        if (distCells > maxDist) return false
-        if (queued.length >= MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS) return false
+        if (distCells > maxDist) return decline('far')
+        if (queued.length >= MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS) return decline('slots')
       } else if (queued.length >= MAX_CHAR_INSTANCES) {
-        return false
+        return decline('slots')
       }
       const id = avatarFor(p)
       if (!id) {
-        const resident = !p.own && !p.avatar ? sfAvatar(p) : undefined
-        if (resident && loading.size === 0 && !failedResidentLoads.has(resident)) {
-          void load(resident).catch(() => { failedResidentLoads.add(resident) })
+        // A remote player's character (presence.ts sets `avatar`) or a resident's skin loads the first time it is wanted.
+        const want = p.own ? undefined : p.avatar ?? sfAvatar(p)
+        if (want && loading.size === 0 && !failedResidentLoads.has(want)) {
+          void load(want).catch(() => { failedResidentLoads.add(want) })
         }
-        return false
+        return decline('loading')
       }
-      if (!gpu) return false
+      if (!gpu) return decline('loading')
       const model = models.get(id)
-      if (!model) return false
-      if (p.sfResident || p.sfSpecialist) {
+      if (!model) return decline('loading')
+      if (p.ragdollPose?.limbs?.length && !ragdollRigFor(model.asset)) return decline('ragdoll-rig')
+      if (!p.own) {
         const clips = model.asset.clipAliases
-        if (p.inCar && clips.drive === undefined) return false
-        if (p.move?.move === NAMED.sit && clips.sit === undefined) return false
-        if ((p.reading ?? 0) > 0.05 && clips.phoneRead === undefined) return false
-        if ((p.down ?? 0) > 0.35 && clips.getUpProne === undefined && clips.fall === undefined) return false
+        if (p.inCar && clips.drive === undefined) return decline('clip-drive')
+        if (p.move?.move === NAMED.sit && clips.sit === undefined) return decline('clip-sit')
+        if (((p.reading ?? 0) > 0.05 || (p.filming ?? 0) > 0.05) && clips.phoneRead === undefined) return decline('clip-phone')
+        if ((p.down ?? 0) > 0.35 && clips.getUpProne === undefined && clips.fall === undefined) return decline('clip-down')
       }
       let inst = animInstances.get(p.seed)
+      // The pack was lent more clips: same skeleton, so keep playing where it was.
+      if (inst && inst.asset !== model.asset && inst.asset.nodes === model.asset.nodes) inst.asset = model.asset
       if (!inst || inst.asset !== model.asset) {
         inst = createAnimInstance(model.asset)
         animInstances.set(p.seed, inst)
+      } else if (inst.seenFrame !== frameNo - 1) {
+        // Back after a gap (out of view, out of reach, drawn as the voxel figure): start clean rather than blend from,
+        // or draw motion vectors against, a pose from seconds ago.
+        inst.hasPrevPose = false
+        inst.hasOut = false
+        inst.snapElapsed = inst.snapDuration
       }
       const jCount = Math.max(1, model.asset.jointNodes.length)
       if (jointCursor + jCount > MAX_CHAR_INSTANCES * MAX_SKIN_JOINTS) return false
       ensureJointCapacity(gpu, jointCursor + jCount)
 
-      const pose = stepCharacterAnim(inst, p, anchorScratch, frameSeconds, p.own ? clipOverride : null)
+      const pose = stepCharacterAnim(inst, p, anchorScratch, frameSeconds, p.own ? clipOverride : npcClips.get(p.seed) ?? null)
       inst.seenFrame = frameNo
 
       const slot = queued.length
@@ -1106,6 +1366,11 @@ export function createCharacterRenderer(
       frameUniformData[41] = wrap(anchorScratch[2], 800)
       frameUniformData[42] = town ? 1 : 0
       frameUniformData[43] = 0
+      frameUniformData[44] = anchorScratch[0]
+      frameUniformData[45] = anchorScratch[1]
+      frameUniformData[46] = anchorScratch[2]
+      // Off until this frame's cascades are drawn: `setDynamicShadowLive` turns it on after `shadows.render`.
+      frameUniformData[FRAME_DYN_ON] = 0
 
       device.queue.writeBuffer(gpu.frameUniform, 0, frameUniformData)
       device.queue.writeBuffer(gpu.instanceBuf, 0, instanceData, 0, queued.length * INSTANCE_FLOATS)
@@ -1176,6 +1441,74 @@ export function createCharacterRenderer(
         }
       }
     },
+    animOf(seed) {
+      return animInstances.get(seed)
+    },
+    castsOwnShadows,
+    castShadows(shadows) {
+      shadowCasterCount = 0
+      if (!castsOwnShadows || !gpu || !queued.length || !preparedFormat) return false
+      const st = shadows.stats()
+      const [sx, sy, sz] = st.sunDir
+      // The light basis `dynamic-shadows.ts` builds (u across, v up the map), to place each body in each cascade.
+      const across = Math.hypot(sz, sx)
+      const ux = across > 1e-4 ? sz / across : 1, uz = across > 1e-4 ? -sx / across : 0
+      const vx = sy * uz, vy = sz * ux - sx * uz, vz = -sy * ux
+      for (let c = 0; c < 2; c++) {
+        const o = st.snappedOrigins[c]
+        shadowSelData[0] = anchorScratch[0] - o[0]
+        shadowSelData[1] = anchorScratch[1] - o[1]
+        shadowSelData[2] = anchorScratch[2] - o[2]
+        shadowSelData[3] = c
+        device.queue.writeBuffer(gpu.shadowSel[c], 0, shadowSelData)
+      }
+      basisU[0] = ux; basisU[2] = uz
+      basisV[0] = vx; basisV[1] = vy; basisV[2] = vz
+      const o0 = st.snappedOrigins[0], o1 = st.snappedOrigins[1]
+      for (let i = 0; i < queued.length; i++) {
+        const io = queued[i].slot * INSTANCE_FLOATS
+        const fx = anchorScratch[0] + instanceData[io + 12], fy = anchorScratch[1] + instanceData[io + 13], fz = anchorScratch[2] + instanceData[io + 14]
+        feet0[0] = fx - o0[0]; feet0[1] = fy - o0[1]; feet0[2] = fz - o0[2]
+        feet1[0] = fx - o1[0]; feet1[1] = fy - o1[1]; feet1[2] = fz - o1[2]
+        const mask = shadowCascadeMask(feet0, feet1, basisU, basisV, st.cascadeRadii, st.cascade0Alone)
+        shadowCascades[i] = mask
+        if (mask) shadowCasterCount++
+      }
+      if (shadowCasterCount) shadowGroupsFor(gpu, shadows)
+      return shadowCasterCount > 0
+    },
+    recordShadow(pass, cascade) {
+      if (!gpu || !shadowCasterCount || !shadowGroupCache) return
+      const bit = cascade === 0 ? 1 : 2
+      pass.setPipeline(gpu.shadowPipeline)
+      pass.setBindGroup(0, gpu.group0)
+      pass.setBindGroup(1, shadowGroupCache.groups[cascade])
+      let lastModel: GpuCharacterModel | null = null
+      for (let i = 0; i < queued.length; i++) {
+        if (!(shadowCascades[i] & bit)) continue
+        const q = queued[i]
+        const m = q.model
+        if (m !== lastModel) {
+          pass.setVertexBuffer(0, m.staticBuf)
+          pass.setVertexBuffer(1, m.skinBuf)
+          pass.setIndexBuffer(m.indexBuf, 'uint32')
+          lastModel = m
+        }
+        for (let pi = 0; pi < m.asset.primitives.length; pi++) {
+          const prim = m.asset.primitives[pi]
+          // The depth-only pass has no alpha test, so a cut-out or see-through primitive (hair cards, lace) would
+          // cast its whole quad; it casts nothing instead. Every shipped pack is opaque.
+          if ((m.asset.materials[prim.materialIndex] ?? m.asset.materials[0])?.alphaMode !== 'OPAQUE') continue
+          pass.drawIndexed(prim.indexCount, 1, prim.firstIndex, 0, q.slot)
+        }
+      }
+    },
+    setDynamicShadowLive(live) {
+      if (!gpu || !queued.length) return
+      // With `?charShadows=0` the map holds each skinned person's box, which would shadow the body inside it.
+      frameUniformData[FRAME_DYN_ON] = live && castsOwnShadows ? 1 : 0
+      device.queue.writeBuffer(gpu.frameUniform, FRAME_DYN_ON * 4, frameUniformData, FRAME_DYN_ON, 1)
+    },
     stats() {
       return {
         loadedModels: [...models.values()].map(modelInfo),
@@ -1184,11 +1517,13 @@ export function createCharacterRenderer(
         npcAssignments: npcMap.size,
         drawnInstances: queued.length,
         drawnTriangles: lastDrawnTris,
+        shadowCasters: shadowCasterCount,
         activePlayerClip: lastPlayerClip,
         activePlayerUpperClip: lastPlayerUpperClip,
         activePlayerTime: +lastPlayerTime.toFixed(3),
         override: clipOverride,
         lastError,
+        declined: { ...declined },
       }
     },
     unload(id) {

@@ -43,6 +43,7 @@ import type { WalkInManager } from '../walkin-interiors.ts'
 import type { Wand } from '../wand.ts'
 import type { Wheels } from '../wheels.ts'
 import { SIDE } from '../world.ts'
+import { fogBank, getSkyControls } from '../style.ts'
 import { nearestPosed, type PlayHooks } from './types.ts'
 
 export const OVERLAY_STAGES = ['under', 'tracks', 'wheels', 'pieces', 'signs', 'people', 'crumbs'] as const
@@ -469,6 +470,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   // Persistent probe & froxel-carry state across frames.
   let heroLodCount0 = 0, heroLodCount1 = 0
   let lastProbeHero: object | undefined
+  let lastHuskProbePiece: Piece | undefined
   let lastProbePosX = NaN
   let lastProbePosY = NaN
   let lastProbePosZ = NaN
@@ -574,20 +576,34 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     frame: null as unknown as HeroFrame,
     glassSkins: heroGlassSkinsScratch,
   }
-  const huskWorldScratch: HuskStreetInput['world'] = {
-    globals: march.globals,
-    sunMap: march.sun.all,
-    localLights: march.localLights.buffer,
-  }
-  const huskInputScratch: { -readonly [K in keyof HuskStreetInput]?: HuskStreetInput[K] } = {
-    world: huskWorldScratch,
-  }
-
   const envProbeOptsScratch = {
     cameraCut: false,
     fog: 0,
     shadows: false,
     podiumDarkroom: false,
+  }
+  const huskWorldEnvProbeScratch: { texture: GPUTextureView; sampler: GPUSampler; weight: number; maxMip: number; exposureScale: number; softboxGain: number } = {
+    texture: null as unknown as GPUTextureView,
+    sampler: null as unknown as GPUSampler,
+    weight: 1,
+    maxMip: 0,
+    exposureScale: 1,
+    softboxGain: 1,
+  }
+  const huskWorldSkyShScratch: { shBuffer: GPUBuffer; exposure: number; blend: number } = {
+    shBuffer: null as unknown as GPUBuffer,
+    exposure: 1,
+    blend: 0,
+  }
+  const huskWorldScratch: HuskStreetInput['world'] = {
+    globals: march.globals,
+    sunMap: march.sun.all,
+    localLights: march.localLights.buffer,
+    envProbe: null,
+    skySh: null,
+  }
+  const huskInputScratch: { -readonly [K in keyof HuskStreetInput]?: HuskStreetInput[K] } = {
+    world: huskWorldScratch,
   }
 
   // Reusable GPU render pass attachments and descriptors.
@@ -931,10 +947,10 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       let deferredFroxelSkyWeight: number | null = null
 
       heroPiecesScratch.length = 0
-      if (heroRenderer && falling && !off.has('pieces') && !off.has('hero') && !indoors) {
-        const list = falling.list()
-        for (let i = 0; i < list.length; i++) {
-          const p = list[i]
+      const fallingList = falling ? falling.list() : null
+      if (heroRenderer && fallingList && !off.has('pieces') && !off.has('hero') && !indoors) {
+        for (let i = 0; i < fallingList.length; i++) {
+          const p = fallingList[i]
           if (p.hero && p.cell > 0) heroPiecesScratch.push(p)
         }
       }
@@ -963,10 +979,51 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       } else {
         probeHero = heroPieces[0] ?? (off.has('streetCars') ? undefined : nearestPosed(streetMeshCars, v.eye))
       }
+      let probePos: readonly [number, number, number] | undefined = probeHero?.pos
+      // When no old voxel hero car is the probe anchor (e.g. street mesh cars only, or hero/streetCars off),
+      // anchor the city envProbe to the player's ridden car or the nearest mesh-drawn car piece with 20% distance
+      // hysteresis (0.64 on d^2) so equidistant cars never flicker the rolling cubemap origin. When no mesh car
+      // is active, leave probePos undefined so envProbe incurs zero idle tracing cost (#961).
+      const huskActive = huskStreet() as HuskStreet | null
+      if (probePos === undefined && huskActive && huskActive.hasVisible && !indoors && !podiumActive && !off.has('husk')) {
+        const ridden = ph?.alive.riding !== null && ph?.alive.riding !== undefined ? ph.alive.where(ph.alive.riding)?.at : undefined
+        let bestPiece: Piece | undefined
+        let riddenMesh = false
+        if (fallingList) {
+          let bestD2 = Infinity
+          let keepD2 = Infinity
+          for (let i = 0; i < fallingList.length; i++) {
+            const p = fallingList[i]
+            if (!p.meshDrawn) continue
+            if (ridden) {
+              const rdx = p.pos[0] - ridden[0], rdy = p.pos[1] - ridden[1], rdz = p.pos[2] - ridden[2]
+              if (rdx * rdx + rdy * rdy + rdz * rdz < 1600) riddenMesh = true
+            }
+            const dx = p.pos[0] - v.eye[0], dy = p.pos[1] - v.eye[1], dz = p.pos[2] - v.eye[2]
+            const d2 = dx * dx + dy * dy + dz * dz
+            if (p === lastHuskProbePiece) keepD2 = d2
+            if (d2 < bestD2) { bestD2 = d2; bestPiece = p }
+          }
+          if (Number.isFinite(keepD2) && bestPiece !== lastHuskProbePiece && !(bestD2 < keepD2 * 0.64)) {
+            bestPiece = lastHuskProbePiece
+          }
+        }
+        if (ridden && riddenMesh) {
+          probePos = ridden
+          lastHuskProbePiece = undefined
+        } else if (bestPiece) {
+          lastHuskProbePiece = bestPiece
+          probePos = bestPiece.pos
+        } else {
+          lastHuskProbePiece = undefined
+        }
+      } else {
+        lastHuskProbePiece = undefined
+      }
       let probeHeroJumped = false
-      if (probeHero !== undefined) {
-        const px = probeHero.pos[0], py = probeHero.pos[1], pz = probeHero.pos[2]
-        if (probeHero !== lastProbeHero) {
+      if (probePos !== undefined) {
+        const px = probePos[0], py = probePos[1], pz = probePos[2]
+        if (probeHero !== lastProbeHero || !Number.isFinite(lastProbePosX)) {
           if (podiumHost || !Number.isFinite(lastProbePosX)) {
             probeHeroJumped = true
           } else {
@@ -974,6 +1031,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             probeHeroJumped = dx * dx + dy * dy + dz * dz > 600 * 600
           }
           lastProbeHero = probeHero
+        } else {
+          const dx = px - lastProbePosX, dy = py - lastProbePosY, dz = pz - lastProbePosZ
+          if (dx * dx + dy * dy + dz * dz > 600 * 600) probeHeroJumped = true
         }
         lastProbePosX = px; lastProbePosY = py; lastProbePosZ = pz
       }
@@ -981,8 +1041,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       envProbeOptsScratch.fog = fogLvl
       envProbeOptsScratch.shadows = (flags & SHADOWS) !== 0
       envProbeOptsScratch.podiumDarkroom = podiumDarkroom
-      const envProbeNow = probeHero !== undefined && !podiumDarkroom && !isDebugOrPlain && !off.has('envProbe')
-        ? march.updateEnvProbe(encoder, probeHero.pos, envProbeOptsScratch)
+      const envProbeNow = probePos !== undefined && !podiumDarkroom && !isDebugOrPlain && !off.has('envProbe')
+        ? march.updateEnvProbe(encoder, probePos, envProbeOptsScratch)
         : null
 
       const prepareHero = (
@@ -1280,7 +1340,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const heroFrame = mainHero?.frame
       const drawSource = showSource && prepareSourceDisplay(to, v, overlayTemporal, false)
       // Generated cars drawn as their HSK1 meshes on the street (#961, `?huskCar=` / `?huskCars=`): intact voxel looks were hidden in collectAll.
-      const husk = huskStreet() as HuskStreet | null; let drawHusk = false
+      const husk = huskActive; let drawHusk = false
       if (husk && !indoors && !podiumActive && !off.has('husk')) {
         heroSunScratch[0] = march.sun.s[0]; heroSunScratch[1] = march.sun.s[1]; heroSunScratch[2] = march.sun.s[2]; heroSunScratch[3] = 1
         const h = huskInputScratch; h.width = to.size[0]; h.height = to.size[1]; h.format = to.format; h.view = v; h.cameraCut = taaReset
@@ -1288,7 +1348,28 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         h.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO; h.writeVelocity = overlayTemporal?.writeVelocity ?? false
         h.sun = heroSunScratch; h.sunColour = march.overlaySun; h.ambient = march.overlayAmbient
         h.tubeLights = march.tubeLights.buffer; h.knobs = march.knobs.buffer
-        huskWorldScratch.globals = march.globals; huskWorldScratch.sunMap = march.sun.all; huskWorldScratch.localLights = march.localLights.buffer
+        huskWorldScratch.globals = march.globals
+        huskWorldScratch.sunMap = march.sun.all
+        huskWorldScratch.localLights = march.localLights.buffer
+        if (envProbeNow) {
+          huskWorldEnvProbeScratch.texture = envProbeNow.texture
+          huskWorldEnvProbeScratch.sampler = envProbeNow.sampler
+          huskWorldEnvProbeScratch.weight = 1
+          huskWorldEnvProbeScratch.maxMip = envProbeNow.maxMip
+          huskWorldEnvProbeScratch.exposureScale = 1
+          huskWorldEnvProbeScratch.softboxGain = 1
+          huskWorldScratch.envProbe = huskWorldEnvProbeScratch
+        } else {
+          huskWorldScratch.envProbe = null
+        }
+        if (skyLutActive && skyLut) {
+          huskWorldSkyShScratch.shBuffer = skyLut.shBuffer
+          huskWorldSkyShScratch.exposure = skyExposure
+          huskWorldSkyShScratch.blend = dayFade * (1 - 0.90 * overcast)
+          huskWorldScratch.skySh = huskWorldSkyShScratch
+        } else {
+          huskWorldScratch.skySh = null
+        }
         h.world = huskWorldScratch
         drawHusk = husk.prepare(huskInputScratch as HuskStreetInput)
       }
@@ -1313,7 +1394,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         const ambC = march.overlayAmbient
         const horC = march.overlayHorizon
         const fogC = march.overlayFogTint
-        const fogMix = Math.min(1, fogLvl * 1.15 + march.rain * 0.55 + march.cloud * 0.35)
+        const fogAir = fogLvl * (1 - 0.85 * getSkyControls().fogLowLying * fogBank(fogLvl))
+        const fogMix = Math.min(1, fogAir * 1.15 + march.rain * 0.55 + march.cloud * 0.35)
         const gMix = goldenHaze * (1 - fogMix)
         // Ground distant wire haze in shaded ambient + damped horizon/fog so wires never glow brighter than shadowed streets behind them (`froxelFog` also runs after `overlay-tbdr`).
         const hScale = 0.24 + 0.20 * fogMix
@@ -1321,7 +1403,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         catenaryHazeScratch[1] = ambC[1] * 0.32 + (horC[1] + (fogC[1] - horC[1]) * fogMix) * hScale + gMix * 0.07
         catenaryHazeScratch[2] = ambC[2] * 0.32 + (horC[2] + (fogC[2] - horC[2]) * fogMix) * hScale - gMix * 0.03
         const hazeNear = fogLvl > 0.45 ? 240 : 360
-        const hazeDensity = 0.00007 * aerialStrength + gMix * 0.00010 + fogLvl * 0.00042 + march.rain * 0.00022
+        const hazeDensity = 0.00007 * aerialStrength + gMix * 0.00010 + fogAir * 0.00042 + march.rain * 0.00022
         catenarySunScratch[0] = sunC[0]; catenarySunScratch[1] = sunC[1]; catenarySunScratch[2] = sunC[2]
         catenaryAmbientScratch[0] = ambC[0]; catenaryAmbientScratch[1] = ambC[1]; catenaryAmbientScratch[2] = ambC[2]
         catenaryLightingScratch.sunDir = march.sun.s
@@ -1468,7 +1550,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         const cloudMist = Math.max(0, march.cloud - 0.15)
         const weatherBlend = Math.min(1, fogLvl * 2.5 + march.rain * 2.0 + cloudMist * 2.0)
         const clearGolden = goldenHaze * (1 - weatherBlend)
-        const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) + march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.000032
+        // Style C (#1051): fog keeps to a low bank over the water instead of filling the whole view (`fogLowLying`).
+        const fogLow = getSkyControls().fogLowLying * fogBank(fogLvl)
+        const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) * (1 - 0.9 * fogLow) + march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.000032
         const heightDens = fogLvl * (0.0049 + 0.0048 * fogLvl) + march.rain * 0.0014 + cloudMist * 0.00045 + clearGolden * 0.00014
         // Push fog onset past the immediate foreground (13 m in dense coastal fog, 19 m in light mist, 16 m in golden haze) so the
         // hero vehicle stays razor-crisp while mid-ground SF city blocks dissolve smoothly into atmospheric depth.
@@ -1524,8 +1608,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           froxelUpdateParamsScratch.baseDensity = baseDens
           froxelUpdateParamsScratch.heightDensity = heightDens
           froxelUpdateParamsScratch.heightBase = 0
-          froxelUpdateParamsScratch.heightTop = fogLvl < 0.05 && clearGolden > 0.04 ? 1050 : 1200
-          froxelUpdateParamsScratch.heightFalloff = fogLvl < 0.05 && clearGolden > 0.04 ? 300 : 360
+          froxelUpdateParamsScratch.heightTop = (fogLvl < 0.05 && clearGolden > 0.04 ? 1050 : 1200) * (1 - fogLow) + 450 * fogLow
+          froxelUpdateParamsScratch.heightFalloff = (fogLvl < 0.05 && clearGolden > 0.04 ? 300 : 360) * (1 - fogLow) + 160 * fogLow
           froxelUpdateParamsScratch.noiseAmount = wNoise
           froxelUpdateParamsScratch.extinctionScale = 1.0
           froxelUpdateParamsScratch.sunDir = march.sun.s

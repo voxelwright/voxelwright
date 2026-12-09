@@ -717,3 +717,60 @@ export function poseToLimbTransforms(pose: RagdollPoseRecord, opts: PoseBridgeOp
     stumpCaps,
   }
 }
+
+/** The walk-back pace (cells a second): the walk clip's own. */
+export const WALK_BACK_PACE = 14.5
+/** Nearer than this (cells) to their place on the street, the blend out of the ragdoll covers the gap. */
+export const WALK_BACK_FROM = 5
+/** Over the last this many cells of a walk back they turn to face the street's way. */
+const WALK_BACK_TURN = 8
+
+interface WalkBackPerson {
+  readonly seed: number
+  readonly at: readonly [number, number, number]
+  readonly yaw: number
+}
+
+/**
+ * Walks a person back to where the street has them after their ragdoll lets go (#1059). The street never moves a
+ * person to where they got up, so without this they are drawn at their place on it at once, metres from where they
+ * stood up (an AK47 round threw one 10.8 m). `step` takes the street's person, their ragdoll pose (or `null`) and the
+ * folk clock (seconds), and returns the person to draw: on their way back at walking pace from where they stood, facing
+ * the way they go, until they reach their place. A ragdoll forgotten while out of sight (more than 1 s ago) is not
+ * walked back from.
+ */
+export function createWalkBack() {
+  const feet = new Map<number, { x: number; z: number; s: number }>()
+  const back = new Map<number, { ox: number; oz: number; d0: number; s0: number }>()
+  return {
+    get active(): boolean { return feet.size > 0 || back.size > 0 },
+    step<P extends WalkBackPerson>(p: P, pose: Pick<RagdollRenderPose, 'feetPos'> | null | undefined, s: number): P {
+      if (pose) {
+        feet.set(p.seed, { x: pose.feetPos[0], z: pose.feetPos[2], s })
+        back.delete(p.seed)
+        return p
+      }
+      const f = feet.get(p.seed)
+      if (f) {
+        feet.delete(p.seed)
+        const ox = f.x - p.at[0], oz = f.z - p.at[2], d0 = Math.hypot(ox, oz)
+        if (d0 > WALK_BACK_FROM && s - f.s < 1) back.set(p.seed, { ox, oz, d0, s0: s })
+      }
+      const w = back.get(p.seed)
+      if (!w) return p
+      const left = w.d0 - WALK_BACK_PACE * (s - w.s0)
+      if (left <= 0 || s < w.s0) { back.delete(p.seed); return p }
+      const k = left / w.d0
+      // Facing the way they go, turning to the street's heading over the last cells so they arrive without a snap.
+      const go = Math.atan2(-w.ox, w.oz)
+      const turn = Math.max(0, Math.min(1, 1 - (left - 1) / WALK_BACK_TURN))
+      let dy = p.yaw - go
+      dy -= Math.round(dy / (2 * Math.PI)) * 2 * Math.PI
+      return {
+        ...p, at: [p.at[0] + w.ox * k, p.at[1], p.at[2] + w.oz * k], yaw: go + dy * turn,
+        walking: 1, running: 0, pace: WALK_BACK_PACE, inCar: false, move: undefined, was: undefined,
+        reading: 0, filming: 0, gettingUp: undefined, says: undefined,
+      }
+    },
+  }
+}

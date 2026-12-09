@@ -1,8 +1,11 @@
 // Tier 2 post-picture composition root (#840): loaded dynamically after initial world frame / paint
 // so gameplay, vehicles, spells, combat, UI panels, streaming residents, telemetry, racing, Studio,
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
+import { behind } from './behind-loader.ts'
 import { huskPackUrls, huskStreetModels, huskVariantFor, setHuskStreet } from '../husk-car.ts'
 import { createAvatarController } from '../avatar-ctrl.ts'
+import { SF_PLAYER_SKIN } from '../sf-resident-roster.ts'
+import { createWalkBack } from '../ragdoll-bridge.ts'
 import type { Report } from '../../probe/tell.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
 import { WORLD } from '../bay.ts'
@@ -189,6 +192,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   let racingBoot: RacingBootHandle | null = null
 
   const EMPTY_PEOPLE: readonly Person[] = []
+  // People walk back to their place on the street after a ragdoll lets go far from it (#1059).
+  const walkBack = createWalkBack()
   const observeNpcFolk = (src: (v: View, s: number) => readonly Person[], outdoorOnly = false) => (v: View, s: number) => {
     if (outdoorOnly && playFeat?.interiors?.active) return EMPTY_PEOPLE
     const list = src(v, s)
@@ -196,10 +201,12 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     for (let i = 0; i < list.length; i++) { const p = list[i]; folkSeen.set(p.seed, p) }
     const r = pipelines.ragdolls
     const limpSize = combatSpells?.limp.size ?? 0
-    if (!r || (!limpSize && !r.activeCount && !shotFolkSeeds.size)) return list
+    if (!r || (!limpSize && !r.activeCount && !shotFolkSeeds.size && !walkBack.active)) return list
     return list.map((p) => {
       const ragdollPose = r.poseFor(p.seed)
       const shot = shotFolkSeeds.has(p.seed)
+      const walked = walkBack.step(p, ragdollPose, s)
+      if (walked !== p) { folkSeen.set(p.seed, walked); return walked }
       if (!ragdollPose && !shot) return p
       return { ...p, ...(ragdollPose ? { ragdollPose } : {}), ...(shot || ragdollPose ? { filming: 0, says: undefined } : {}) }
     })
@@ -362,14 +369,17 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     )
   }
   if (!eagerAll) {
-    setTimeout(() => {
-      if (deviceLoss.isLost()) return
-      void falling.warm?.(); void folk.warm?.(); void carWheels.warm?.(); void shade.warm?.(); void roadTracks.warm?.()
+    // (Held for by the arrival's loader too, main/behind-loader.ts: these overlays' pipelines are made here, after the
+    // preset's shaders were warmed, #1063.)
+    const all = (ws: (Promise<void> | undefined)[]) => Promise.allSettled(ws).then(() => {})
+    void behind('overlay shaders', new Promise<void>((done) => setTimeout(() => {
+      if (deviceLoss.isLost()) { done(); return }
+      const first = all([falling.warm?.(), folk.warm?.(), carWheels.warm?.(), shade.warm?.(), roadTracks.warm?.()])
       setTimeout(() => {
-        if (deviceLoss.isLost()) return
-        void debris.warm?.(); void smoke.warm?.(); void water.warm?.(); void marine.warm?.(); void staff.warm?.()
+        if (deviceLoss.isLost()) { done(); return }
+        void Promise.all([first, all([debris.warm?.(), smoke.warm?.(), water.warm?.(), marine.warm?.(), staff.warm?.()])]).then(() => done())
       }, 0)
-    }, 0)
+    }, 0)))
   }
 
   const wake = () => { slots.bodies = Math.max(slots.bodies, 1) }
@@ -830,6 +840,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     sfResidents: !stageWorkbench && Boolean(LOCAL?.street || WORLD?.release),
     defaultResidentSkins: LOCAL ? LOCAL.residentSkins === true : Boolean(WORLD?.release),
     afterNearPaint: pipelines.afterNearPaint,
+    defaultPlayerAvatar: stageWorkbench ? undefined : LOCAL ? LOCAL.playerAvatar : WORLD?.release ? SF_PLAYER_SKIN : undefined,
     resetTaa: () => pipelines.resetTaa(),
   })
   Object.assign((globalThis as unknown as { engine: object }).engine, {

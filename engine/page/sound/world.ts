@@ -119,7 +119,9 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   let yaw = 0, last = [0, 0, 0], walked = 0, foot = 0, shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
   let roomState: RoomAcoustics | null = null, roomLooked = -9, roomDirty = true, roomYaw = NaN
   const roomEye = [NaN, NaN, NaN]
-  if (scene.acoustics) voice.setAcoustics?.(scene.acoustics)
+  // (`scene.acoustics` may come after the hearing does: the voice is given it when it does, `step` below.)
+  let voiceProbe: AcousticProbe | null = scene.acoustics ?? null
+  if (voiceProbe) voice.setAcoustics?.(voiceProbe)
   const pendingGrind: { due: number; level: number; pan: number }[] = []
   const audioNow = () => (typeof voice.context?.currentTime === 'number' && voice.context.currentTime > 0 ? voice.context.currentTime : clock)
   /** What it has played: blows heard as themselves, blows folded into the heap's grinding. */
@@ -656,6 +658,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       voice.set(SET.under, under ? 1 : 0)
       voice.set(SET.muffle, under ? 650 : cabin ? 20000 - 16600 * (probeVehicle ? seal : 1) : 20000)
       voice.set(SET.cover, under ? 1 : cabin ? 0.45 * (probeVehicle ? seal : 1) : 0)
+      if ((scene.acoustics ?? null) !== voiceProbe) { voiceProbe = scene.acoustics ?? null; voice.setAcoustics?.(voiceProbe) }
       if (scene.acoustics) {
         const dxr = eye[0] - roomEye[0], dyr = eye[1] - roomEye[1], dzr = eye[2] - roomEye[2]
         const movedSq = dxr * dxr + dyr * dyr + dzr * dzr

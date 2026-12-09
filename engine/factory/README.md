@@ -1,0 +1,114 @@
+# Car Factory
+
+The Car Factory turns photos of a car into a game car (#1028). It is one process on the workstation that owns a queue of car jobs. It has a page for people and MCP tools for agents, and both call the same HTTP API. A car asked for on the page and a car an agent adds go through the same queue, the same workflow and the same stage programs. A fix to a stage reaches every car, however it was asked for.
+
+## Run it
+
+```sh
+node engine/factory/server.mjs                 # http://127.0.0.1:5770/
+node engine/factory/server.mjs --offline       # never reads the fal key: no paid step can run
+```
+
+| Flag | What it is |
+| --- | --- |
+| `--port`, `--host` | Where it listens. The default is `127.0.0.1:5770`, this machine only. |
+| `--data` | The data folder (jobs, uploads, workflow versions, brands, garage). The default is `~/.village/engine/factory`. |
+| `--python`, `--blender` | The assembler's Python venv and Blender. Otherwise `VW_ASSEMBLE_PYTHON` and `VW_BLENDER`, then `<data>/config.json`, then the [car assembler](../sf/assemble/README.md)'s defaults. A flag given once is kept in `<data>/config.json`. |
+| `--workbench-dir` | Where Add copies the game pack, as `<dir>/husk/<name>.bin`, for the workbench's `?husk=<name>`. |
+| `--engine` | The engine server that **Podium** opens. The default is `http://127.0.0.1:5740`, which is `npm run dev`. |
+| `--offline` | The fal key is never read, so image and 3D steps on fal fail. Use it for trials on files you already have. |
+
+At start it prints the tools it found. The fairing step needs `engine/page/core.wasm`. A fresh worktree has none: build it with `npm --prefix engine run core`. The assembler's reduce step calls engine's npm packages (meshoptimizer, mikktspace): install them with `npm --prefix engine ci`. Page and status both say when either is missing. One process holds `<data>/daemon.lock`, and `<data>/daemon.json` (mode 0600) holds its address and a token for agents and scripts.
+
+Jobs keep running when the page is closed. A restart picks up where the last process stopped (see [Money and restarts](#money-and-restarts)).
+
+## The page
+
+- **Queue.** Drop one or more photos, give a name and length if you like, and pick a brand from the list or make a new one. A new brand can take a badge picture. Without one, the workflow draws a badge. The form says what the workflow will cost. Each job shows its steps with provider, model, prompt, settings, time, cost and log. You can open any picture full size. When a job is ready for review, its renders and gate rows are at the top, failing rows first. **Podium** opens it on the engine's workbench podium in a new tab, before Add: the factory copies its pack to `<workbench dir>/husk/review-<name>.bin` and opens `/city?stage=workbench&husk=review-<name>` on the engine server (`--engine`, default `http://127.0.0.1:5740`). The engine server must run with `--studio` (as `npm run dev` does) or `--workbench`, and use the same workbench folder (`--workbench-dir`; both default to `vw-workbench` in the system temp folder). The podium stands the pack in place of the workbench's baked Rove (`<dir>/rove.json`), on the engine's own stock wheels. Before it opens the tab, the factory asks the engine server whether the podium can show the car, and says what is missing instead: no server, a server without its workbench, another folder, or no baked Rove. It opens in a tab because the engine's pages refuse to be framed by another origin. **Add to game** puts it in the garage. **Send back** runs it again, reusing every step that did not change. On any step: **Run again from here** (a new take; a paid step is paid again), **Drop in a file** (replace that step's output with your own picture or mesh), and **Edit this step in the workflow**. The assembler step lists its own nodes with times and logs.
+- **Workflows.** Every step's provider, model, prompt and settings, editable. Each save is a new version with a note. Older versions can be viewed. **Fork** makes a copy under a new name to try other prompts or models.
+- **Garage.** The cars added to the game, with the job each came from.
+
+## The MCP tools
+
+`voxelwright-factory` (`node engine/factory/mcp.mjs`, stdio) is registered in `.mcp.json`, `.claude/settings.json` and `.codex/config.toml`. If the factory is not running, the tools start it: from the main checkout when that has the factory, otherwise from the agent's own checkout.
+
+| Tool | What it does |
+| --- | --- |
+| `factory_car_create` | Queue a car from photo paths, with an optional name, brand (`brand` id, or `newBrand` with a name and badge path), length and workflow. Pass an `intent` key when the call might be repeated: the same key returns the first job instead of paying for a second car. |
+| `factory_jobs`, `factory_job`, `factory_job_wait` | List jobs, read one with absolute paths to its files, renders and logs, and wait for one to stop running. |
+| `factory_job_retry`, `factory_job_cancel`, `factory_job_add` | Retry (from a step, or on the latest workflow), stop, and add a reviewed car to the game. |
+| `factory_step_import` | Drop a file into a step, such as a sheet made with a subscription image model. |
+| `factory_workflows`, `factory_workflow`, `factory_workflow_edit`, `factory_workflow_fork` | Read, edit and fork workflows. |
+| `factory_status`, `factory_brands` | Tools found, queue counts, and brands. |
+
+An agent asked to add a car uses these tools rather than running the stages by hand. A fix every car needs belongs in the repository's workflow or stage program, not in an edit saved in one data folder.
+
+## Workflows
+
+A workflow is a list of steps. Each step reads files and writes files, and is one of three kinds:
+
+- **image**: an image model on fal (`fal-ai/nano-banana-pro/edit` and others). It has a prompt, settings and input pictures.
+- **mesh**: a multi-view 3D model on fal (`tripo-h35` and others, through `engine/sf/generate-car-glb.mjs`).
+- **program**: a program in this repository, run with `node`, the assembler's Python, or Blender.
+
+An image or mesh step can use the `import` provider instead of fal. The job then waits until a person or an agent drops in that step's file.
+
+The base workflows are in [workflows/](workflows/) and change by pull request. [car.json](workflows/car.json) does this:
+
+1. Draw the badge, only for a new brand with none.
+2. Draw a 2×2 sheet of the car (front, left, rear and right on mid-grey) from the photos.
+3. Remove the four wheels from that sheet while keeping the glass.
+4. Paint a key-colour copy of that wheel-less sheet (magenta glass, green head lamps, blue tail lamps, yellow markers and reflectors).
+5. Cut all three sheets into views ([programs/cut_sheet.py](programs/cut_sheet.py)): the photo views (`ref`), the wheel-less views (`views`) and the key-colour views (`key`). The cut fails in seconds when a side view's ground shadow is as dark as the tyres and joins them.
+6. Make one Tripo H3.5 mesh of the sealed wheel-less body from the wheel-less views.
+7. Fair it ([programs/fair.mjs](programs/fair.mjs), with `sourcePose` from `engine/sf/source-fair.mjs`).
+8. Assemble with [the car assembler](../sf/assemble/README.md) on its default `uncut` route (`--views`, `--key-views`, `--ref-views`), producing `car.glb` with the glass/lamp mask map, arch-fitted wheels, renders and the six uncut gate rows (`glass_iou`, `lamps`, `wheel_fit`, `paint_reflection`, `crease`, `tail_lamp_shape`).
+9. Pack it as HSK1 for the game (`engine/sf/husk-pack.mjs`).
+
+On fal that is four paid calls, about $1.20 a car, plus $0.15 when a badge is drawn.
+
+A step's fields can hold references: `{input.<name>}`, `{<step>.<output>}`, `{dir}` (the step's own folder), `{repo}`, `{python}` and `{blender}`. The factory refuses a workflow that does not hold: an unknown model, a missing program, a step that reads one that runs later or only sometimes.
+
+An edit names only what it changes (`prompt`, `provider`, `model`, `params`, `enabled`), and each save is a version. The edits are kept in `<data>/workflows/<id>.json`, so a later change to the base still reaches the edited workflow and its forks. A fork follows its parent's latest version. Version 0 is the base alone.
+
+A job keeps the workflow it was started with. **Retry on latest workflow** moves it to the newest version.
+
+## Money and restarts
+
+- A step is reused, not run, when its key matches the one it last finished with. The key covers its settings, the code of its program and that program's dependencies (for fairing, `engine/page/core.wasm` too), its inputs, the keys of the steps it reads, and its take. So after an edit to one prompt, only that step and the ones after it run again.
+- A paid call is split into submit and wait. The request id is saved between them. Until the step's file is saved, a retry or a restart waits on that same request and fetches its answer again, so a file that did not come down (fal busy, a 429, the network) is not paid for twice.
+- A request whose id never came back (the factory stopped, or the connection dropped while sending) may still be billed. Its step fails and says so. A plain retry leaves it failed. **Run again from here** sends a new request, or drop in a file.
+- If fal ends a request with an error, or answers with no file or a wrong one, a retry sends a new request.
+- **Stop** stops waiting, but fal goes on and bills the request. A retry picks up its answer. A retry right after Stop is refused until the step has stopped.
+- The spend shown for a job counts every answered request, every take, once.
+- The page sends each new car with its own key, so a form sent again after its answer was lost gets the first job back.
+- Programs run again after a restart. They write their outputs whole. The assembler step is `incremental`: it keeps its folder on a retry, and the assembler skips its own nodes that are still fresh, so a fix to one stage reruns that stage and the ones after it.
+- Only the process that holds `<data>/daemon.lock` starts steps or sends to fal. It reads the lock again before each, so two processes that broke the same stale lock do not both send.
+- A failed step blocks only the steps that read it.
+- The fal key goes only to `queue.fal.run`, with `X-Fal-Store-IO: 0`. It is never written down, and programs start without any variable whose name ends in `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `CREDENTIALS`.
+
+## Who can reach it
+
+The factory listens on this machine only. Requests must name one of its own host names, which turns away DNS rebinding. Changes are accepted from the page's own origin or with the token from `<data>/daemon.json`. Cross-site requests are refused. These checks keep out web pages. They do not keep out programs on this machine or, with `--host`, devices on that network: either can send the page's origin, and through the factory spend on fal. Run it only where every account and device is yours. The page runs under a content security policy that allows only its own files. Uploads are content-addressed, checked by their bytes (PNG, JPEG, WebP or GLB), and capped at 512 MB, or 40 MB for a picture.
+
+## Files
+
+| Path | What it is |
+| --- | --- |
+| `server.mjs` | The process: config, lock, HTTP API, page. |
+| `runner.mjs` | The queue: slots (4 remote calls, 1 heavy program, 2 light ones), keys, reuse, retries, restarts, Add. |
+| `workflow.mjs` | Workflows: checks, versions and forks, references, models and prices. |
+| `store.mjs` | The data folder: jobs, uploads, brands, garage. |
+| `fal.mjs` | fal's queue API: submit, wait, fetch a result. |
+| `mcp.mjs` | The MCP tools. |
+| `public/` | The page, on the Voxelmorphism kit's plain CSS. |
+| `programs/` | The stage programs the car workflow runs. Every other stage is in `engine/sf`. |
+
+`node engine/test/factory.mjs` (check `factory`) runs one job through a small workflow ([test/fixtures/factory](../test/fixtures/factory)) with fal mocked. It covers reuse, edits, versions and forks, a failing stage, a request fal fails, an answer whose file did not come down, a send whose answer was lost, Stop then Retry, the spend, a restart in both paid states, Add, the API's refusals, one job per intent and the MCP tools. It needs no fal key, Blender or GPU. The sheet cutter's part runs only when the assembler's Python is present.
+
+## Not yet
+
+- No hosted door at studio.voxelwright.world. The factory runs where Blender and the venv are.
+- Generated badges are kept with the brand and the car. They are not yet stamped on the car.
+- A car added here reaches the workbench's `?husk=` and the street's `build.mjs --husk`. The release route for generated cars is not built.
+- Subscription image models (Codex, Nano Banana through Antigravity) come in by **Drop in a file**. No provider runs them yet.

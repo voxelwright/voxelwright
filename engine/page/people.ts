@@ -1439,6 +1439,8 @@ export interface People {
   readonly drawn: { people: number; boxes: number; ms: number }
   /** Optional skinned character renderer (`characters.ts`) attached lazily when player/NPC avatars are used. */
   characters?: CharacterRenderer | null
+  /** While the player's own character is still loading (#1059), their voxel figure is not drawn, so it never shows for a moment and swaps. */
+  hideOwn?: boolean
   /** True when at least one skinned character was prepared for the current frame (for TSR aux normal/albedo pass). */
   readonly hasSkinned: boolean
   /** Records skinned character albedo-demodulation aux draws into `march.surfaceAuxView` when TSR is active. */
@@ -1670,6 +1672,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         // Within arm's reach of the eye, someone else is not drawn (#255: a body lying against the eye filled a corner of
         // the picture and covered the thumb keys), as the page's own body is not: measured to the nearest part of them.
         if (!p.own && off < NEAR_EYE + 20 && nearEye(p, view.eye) < NEAR_EYE) continue
+        if (p.own && self.hideOwn) continue
         // If a skinned character avatar claims this person, skip procedural voxel body boxes while keeping
         // their right-hand carried weapon/item boxes, ground shadow, dynamic sun shadow caster, and nameplate.
         const claimedBySkinned = Boolean(chars?.claim(p, off))
@@ -1730,7 +1733,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           shade[o] = at[0] - anchor[0]; shade[o + 1] = at[1] - anchor[1]; shade[o + 2] = at[2] - anchor[2]; shade[o + 3] = (p.umbrella ? 5 : 2.6) + lying * 2
           shade[o + 4] = -sun[0] / flat; shade[o + 5] = -sun[2] / flat; shade[o + 6] = reach * (1 - lying * 0.8); shade[o + 7] = 0
         }
-        if (shadowPeopleCount < MAX_SHADOW_PEOPLE && off < 1400) {
+        // A skinned body casts itself into the dynamic map (characters.ts, #1066); only voxel figures cast boxes.
+        if (shadowPeopleCount < MAX_SHADOW_PEOPLE && off < 1400 && !(claimedBySkinned && chars?.castsOwnShadows)) {
           const so = shadowPeopleCount++ * 6
           shadowPeople[so] = at[0]
           shadowPeople[so + 1] = at[1]

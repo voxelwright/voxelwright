@@ -12,6 +12,7 @@
 // - `record` / `recordGlass` / `recordAux` bind pipeline + world once and issue one `drawIndexed` per model, level, and
 //   texture set with all cars of that model/level as its instances.
 import { CAR_REC_WORDS, LIT_WORDS, writeLitViewProj, type SourceDisplayInput } from './oracle-glb.ts'
+import { writeCarPaintRec, type HuskPaintOverride } from './husk-materials.ts'
 import { VIS_NORMAL_FORMAT } from './march.ts'
 import { createHuskGpu, type HuskLoaded, type HuskSlices, type HuskTextureSet, type HuskWorld } from './husk-view.ts'
 import {
@@ -52,6 +53,10 @@ export interface HuskStreet extends HuskStreetPass {
   record(pass: GPURenderPassEncoder): void
   recordGlass(pass: GPURenderPassEncoder): void
   recordAux(pass: GPURenderPassEncoder): void
+  /** Sets or clears a per-car paint colour & finish override by stable `HuskCarPose.key` (`null` restores pose/baked livery). */
+  setCarPaint(key: number, paint: HuskPaintOverride | null): void
+  /** True when at least one ready mesh car is visible in the frustum this frame (zero-allocation check for envProbe gating). */
+  readonly hasVisible: boolean
   /** Shows the voxel looks again and lets go of every model's GPU resources. */
   unload(): void
 }
@@ -165,6 +170,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   const byLevel = new Array<number>(HUSK_LEVEL_COUNT).fill(0)
   const poseScratch: HuskCarPose[] = []
   const activePlanGroups: HuskPlanGroup[] = []
+  const paintOverrides = new Map<number, HuskPaintOverride>()
   let carsSeen = 0, carsMeshed = 0, carsDamaged = 0, totalVisible = 0
   let frameNo = 0
   let velocity = false, auxFrames = 0
@@ -187,7 +193,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     const group = device.createBindGroup({ label: `husk-street-bg-${m.name}`, layout: gpu.bindLayout, entries: [
       { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: set.colour }, { binding: 2, resource: gpu.sampler },
       { binding: 3, resource: { buffer: input.tubeLights } }, { binding: 4, resource: { buffer: input.knobs } }, { binding: 5, resource: set.normal },
-      { binding: 6, resource: set.mask }, { binding: 7, resource: { buffer: m.cars! } },
+      { binding: 6, resource: set.mask }, { binding: 7, resource: { buffer: m.cars! } }, { binding: 8, resource: set.material },
     ] })
     m.groups.set(set, { group, version: set.version })
     return group
@@ -347,6 +353,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         m.recs[o + 32] = car.lamps ? Math.max(0, car.lamps[2]) : 0
         m.recs[o + 33] = car.lamps ? Math.max(0, car.lamps[0]) : 0
         m.recs[o + 34] = 0; m.recs[o + 35] = 0
+        writeCarPaintRec(m.recs, o, paintOverrides.get(car.key) ?? car.paint ?? null, m.loaded.paintRefLum)
       }
       device.queue.writeBuffer(m.cars, 0, m.recs.buffer, 0, m.shown.length * CAR_REC_WORDS * 4)
       if (m.last.size > 2 * m.carsSeen + 8) for (const [k, l] of m.last) if (l.seen < frameNo - 2) m.last.delete(k)
@@ -360,7 +367,6 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       drawsNow += m.drawsNow
       trianglesNow += m.trianglesNow
     }
-
     words.set(vp, 0); words.set(prevVp, 32)
     words[64] = input.ndcJitter[0]; words[65] = input.ndcJitter[1]; words[66] = input.width; words[67] = input.height
     words[68] = eye[0]; words[69] = eye[1]; words[70] = eye[2]; words[71] = usePrev ? 1 : 0
@@ -467,11 +473,17 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     uniform.destroy()
     queueBytes = 0
     totalVisible = 0
+    paintOverrides.clear()
   }
 
   return {
     get name() { return (models.find((m) => m.loaded !== null) ?? models[0])?.name ?? '' },
     get names() { return models.filter((m) => m.loaded !== null).map((m) => m.name) },
+    get hasVisible() { return totalVisible > 0 },
+    setCarPaint(key, paint) {
+      if (paint) paintOverrides.set(key, paint)
+      else paintOverrides.delete(key)
+    },
     load(url) {
       const target = models[0]?.name ?? ''
       if (!target) return Promise.reject(new Error('husk street has no model name'))
