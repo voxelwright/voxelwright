@@ -66,11 +66,22 @@ shape comes from (#262).
   update `release/v1-vision.md` (and `release/rubric.json` if it changes a
   pillar's bar or subchecks) in a commit/PR before settling the thread — never
   leave product requirements only in chat. Track Public Release 1 blockers in
-  GitHub Milestone `Public Release 1` with `v1:*` labels, express hard
-  dependencies with GitHub's native `blocked_by` links, label claimed tickets
-  `in-progress` (and owner-gated tickets `needs-owner`), check progress with
-  `node scripts/release-status.mjs`, and pick next unblocked tasks via
-  `node scripts/release-status.mjs --next`.
+  GitHub Milestone `Public Release 1` with `v1:*` pillar labels and
+  `lane:gpu`/`lane:headless` hardware-lane labels (`release/lanes.json`),
+  express hard dependencies with GitHub's native `blocked_by` links, label
+  claimed tickets `in-progress` (and owner-gated tickets `needs-owner`), check
+  progress with `node scripts/release-status.mjs`, and pick next unblocked
+  tasks via `node scripts/release-status.mjs --next --lane <gpu|headless>`.
+- **Autonomous PR, CodeRabbit & merge loop:** Every worktree worker starts with
+  `node scripts/worktree-link.mjs`, runs only the targeted checks covering its
+  changes (never the full ~1 h drawing suite unless changing the full drawing
+  pipeline), opens a PR with `Closes #<issue>` in the body when completing the
+  issue (`Refs #<issue>` if partial) plus a plain-English `## Release notes`
+  section, watches GitHub CI and CodeRabbit review comments, fixes real
+  findings (or replies concisely on intentional design choices), and
+  squash-merges automatically once CI is green and reviews are resolved. For
+  non-trivial systems, rendering, or math PRs, run one cross-provider review
+  before merging.
 - **No real vehicle brand names in repo or issues:** Never write real-world
   car/vehicle brand or model names into GitHub issues, asset filenames, mesh
   IDs, or shipped JSON metadata. Stick strictly to in-game names (`hoshi_wrt`,

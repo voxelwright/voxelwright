@@ -6,11 +6,12 @@
 //   node scripts/release-status.mjs                 terminal scorecard (queries gh if available)
 //   node scripts/release-status.mjs --next          list unblocked, unclaimed v1 issues ready for agents to pick up
 //   node scripts/release-status.mjs --next --label v1:perf   filter --next to one pillar label
+//   node scripts/release-status.mjs --next --lane headless   filter --next to lane:headless or lane:gpu
 //   node scripts/release-status.mjs --offline       skip gh CLI queries
 //   node scripts/release-status.mjs --json          machine-readable JSON summary (works with --next too)
 //   node scripts/release-status.mjs --html [file]   write standalone HTML dashboard (default: release/status.html)
 //   node scripts/release-status.mjs --snapshot      append a dated entry to release/history.jsonl
-//   node scripts/release-status.mjs --check         validate release/rubric.json structure and watched paths
+//   node scripts/release-status.mjs --check         validate release/rubric.json and release/lanes.json
 
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -19,6 +20,7 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const RUBRIC_PATH = resolve(ROOT, 'release/rubric.json')
+const LANES_PATH = resolve(ROOT, 'release/lanes.json')
 const HISTORY_PATH = resolve(ROOT, 'release/history.jsonl')
 const LEVEL_NUM = { L0: 0, L1: 1, L2: 2, L3: 3, L4: 4 }
 
@@ -28,6 +30,34 @@ function run(cmd, args, cwd = ROOT) {
 
 export function loadRubric(path = RUBRIC_PATH) {
   return JSON.parse(readFileSync(path, 'utf8'))
+}
+
+export function loadLanes(path = LANES_PATH) {
+  return JSON.parse(readFileSync(path, 'utf8'))
+}
+
+export function normalizeLaneLabel(lane) {
+  if (!lane) return null
+  const clean = String(lane).trim().toLowerCase()
+  if (clean === 'gpu' || clean === 'lane:gpu') return 'lane:gpu'
+  if (clean === 'headless' || clean === 'lane:headless') return 'lane:headless'
+  throw new Error(`invalid --lane value "${lane}" (expected gpu or headless)`)
+}
+
+export function validateLanes(lanes) {
+  const errors = []
+  if (!lanes || typeof lanes !== 'object') return ['lanes config must be an object']
+  if (!lanes.milestone) errors.push('lanes.json missing milestone')
+  if (!lanes.lanes || typeof lanes.lanes !== 'object' || !lanes.lanes.gpu?.label || !lanes.lanes.headless?.label) {
+    errors.push('lanes.json must define lanes.gpu.label and lanes.headless.label')
+  }
+  if (!Array.isArray(lanes.machines) || lanes.machines.length === 0) errors.push('lanes.json machines must be a non-empty array')
+  for (const m of lanes.machines ?? []) {
+    if (!m.id || !m.environmentId) errors.push(`machine missing id/environmentId: ${JSON.stringify(m)}`)
+    if (typeof m.slots?.gpu !== 'number' || m.slots.gpu < 0) errors.push(`${m.id}: invalid slots.gpu`)
+    if (typeof m.slots?.headless !== 'number' || m.slots.headless < 0) errors.push(`${m.id}: invalid slots.headless`)
+  }
+  return errors
 }
 
 export function validateRubric(rubric, root = ROOT) {
@@ -87,7 +117,7 @@ function fetchMilestoneIssues(milestoneTitle, root = ROOT) {
   }
 }
 
-function fetchSearchIssues(milestoneTitle, searchQuery, label = null, root = ROOT) {
+function fetchSearchIssues(milestoneTitle, searchQuery, labels = [], root = ROOT) {
   const args = [
     'issue', 'list',
     '--milestone', milestoneTitle,
@@ -95,31 +125,40 @@ function fetchSearchIssues(milestoneTitle, searchQuery, label = null, root = ROO
     '--limit', '100',
     '--json', 'number,title,labels,url,updatedAt',
   ]
-  if (label) args.push('--label', label)
+  for (const l of labels) {
+    if (l) args.push('--label', l)
+  }
   const raw = run('gh', args, root)
   return JSON.parse(raw)
 }
 
-export function buildNextQueue(rubric, { label = null, root = ROOT } = {}) {
+export function buildNextQueue(rubric, { label = null, lane = null, root = ROOT } = {}) {
   const m = rubric.milestone.title
-  const ready = fetchSearchIssues(m, 'is:open -is:blocked -linked:pr -label:in-progress -label:needs-owner', label, root)
-  const blocked = fetchSearchIssues(m, 'is:open is:blocked', label, root)
-  const needsOwner = fetchSearchIssues(m, 'is:open label:needs-owner', label, root)
-  const inProgress = fetchSearchIssues(m, 'is:open label:in-progress', label, root)
-  const linkedPr = fetchSearchIssues(m, 'is:open linked:pr', label, root)
+  const laneLabel = normalizeLaneLabel(lane)
+  const labels = [label, laneLabel].filter(Boolean)
+  const ready = fetchSearchIssues(m, 'is:open -is:blocked -linked:pr -label:in-progress -label:needs-owner', labels, root)
+  const blocked = fetchSearchIssues(m, 'is:open is:blocked', labels, root)
+  const needsOwner = fetchSearchIssues(m, 'is:open label:needs-owner', labels, root)
+  const inProgress = fetchSearchIssues(m, 'is:open label:in-progress', labels, root)
+  const linkedPr = fetchSearchIssues(m, 'is:open linked:pr', labels, root)
   const activeMap = new Map()
   for (const i of [...inProgress, ...linkedPr]) activeMap.set(i.number, i)
-  const slim = list => list.map(i => ({
-    number: i.number,
-    title: i.title,
-    url: i.url,
-    pillars: (i.labels ?? []).map(l => l.name).filter(n => n.startsWith('v1:')),
-    labels: (i.labels ?? []).map(l => l.name),
-  }))
+  const slim = list => list.map(i => {
+    const names = (i.labels ?? []).map(l => l.name)
+    return {
+      number: i.number,
+      title: i.title,
+      url: i.url,
+      lane: names.includes('lane:gpu') ? 'gpu' : names.includes('lane:headless') ? 'headless' : null,
+      pillars: names.filter(n => n.startsWith('v1:')),
+      labels: names,
+    }
+  })
   return {
     generatedAt: new Date().toISOString(),
     milestone: rubric.milestone,
     filterLabel: label,
+    filterLane: laneLabel,
     counts: {
       ready: ready.length,
       inProgressOrPr: activeMap.size,
@@ -135,7 +174,8 @@ export function buildNextQueue(rubric, { label = null, root = ROOT } = {}) {
 
 export function renderNextTerminal(queue) {
   const lines = []
-  const scope = queue.filterLabel ? ` [${queue.filterLabel}]` : ''
+  const scopes = [queue.filterLabel, queue.filterLane].filter(Boolean)
+  const scope = scopes.length ? ` [${scopes.join(', ')}]` : ''
   lines.push(`\nVOXELWRIGHT — Next Unblocked Tasks (${queue.milestone.title}${scope})`)
   lines.push(`Ready: ${queue.counts.ready} | In Progress/PR: ${queue.counts.inProgressOrPr} | Needs Owner: ${queue.counts.needsOwner} | Blocked: ${queue.counts.blocked}`)
   lines.push('')
@@ -144,8 +184,9 @@ export function renderNextTerminal(queue) {
   } else {
     lines.push('Ready to claim (add `in-progress` label when starting):')
     for (const i of queue.ready) {
+      const laneTag = i.lane ? `[${i.lane}] ` : ''
       const tags = i.pillars.length ? `[${i.pillars.join(',')}] ` : ''
-      lines.push(`  #${i.number}  ${tags}${i.title}`)
+      lines.push(`  #${i.number}  ${laneTag}${tags}${i.title}`)
     }
   }
   if (queue.needsOwner.length) {
@@ -359,7 +400,7 @@ function renderHtml(report) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2)
   const has = f => args.includes(f)
-  const val = f => {
+  const opt = f => {
     const i = args.indexOf(f)
     return i >= 0 && args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : null
   }
@@ -367,16 +408,20 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const rubric = loadRubric()
   if (has('--check')) {
     const errors = validateRubric(rubric)
+    const hasLanes = existsSync(LANES_PATH)
+    const lanes = hasLanes ? loadLanes() : null
+    if (hasLanes) errors.push(...validateLanes(lanes))
     if (errors.length) {
-      console.error('release/rubric.json validation failed:\n' + errors.map(e => `  - ${e}`).join('\n'))
+      console.error('release config validation failed:\n' + errors.map(e => `  - ${e}`).join('\n'))
       process.exit(1)
     }
-    console.log(`OK: release/rubric.json valid (${rubric.pillars.length} pillars, ${rubric.devices.length} devices)`)
+    const machineCount = lanes?.machines?.length ?? 0
+    console.log(`OK: release/rubric.json & release/lanes.json valid (${rubric.pillars.length} pillars, ${rubric.devices.length} devices, ${machineCount} dispatch machines)`)
     process.exit(0)
   }
 
   if (has('--next')) {
-    const queue = buildNextQueue(rubric, { label: val('--label') })
+    const queue = buildNextQueue(rubric, { label: opt('--label'), lane: opt('--lane') })
     if (has('--json')) console.log(JSON.stringify(queue, null, 2))
     else console.log(renderNextTerminal(queue))
     process.exit(0)
@@ -403,7 +448,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
 
   if (has('--html')) {
-    const outPath = resolve(ROOT, val('--html') || 'release/status.html')
+    const outPath = resolve(ROOT, opt('--html') || 'release/status.html')
     mkdirSync(dirname(outPath), { recursive: true })
     writeFileSync(outPath, renderHtml(report))
     console.log(`Wrote HTML scorecard to ${outPath}`)
