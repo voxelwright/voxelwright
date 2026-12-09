@@ -3312,7 +3312,7 @@ fn style_c_loud(hue: u8) -> bool {
 /// sun displays about half again over its palette value, so the decks are the dusty tones; the deep ones drew tomato
 /// red beside the plates' soft terracotta. The lip is always lighter than its deck, as the plates' copings are.
 const STYLE_C_ROOFS: [(u8, u8); 12] = [
-    (grey(9), grey(7)),
+    (grey(8), grey(7)),
     (grey(10), grey(7)),
     (grey(10), grey(8)),
     (colour(3, 8), colour(3, 7)), // sand
