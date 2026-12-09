@@ -189,12 +189,12 @@ try {
     check(evilRes.status === 403, 'cross-origin request is rejected with HTTP 403')
 
     const tsRes = await fetch(`${wbServer.url}/api/status`, {
-      headers: { Host: 'mac.tail20c5e9.ts.net:10150', Origin: 'https://mac.tail20c5e9.ts.net:10150' },
+      headers: { Host: 'macbook.tail000000.ts.net:10150', Origin: 'https://macbook.tail000000.ts.net:10150' },
     })
     check(tsRes.status === 200, 'tailscale serve (*.ts.net) Host + Origin is accepted for phone access')
 
     // The Voxelmorphism kit and its renderer come from the same origin, so a phone on the tailnet loads them too.
-    const tsHeaders = { Host: 'mac.tail20c5e9.ts.net:10150', Origin: 'https://mac.tail20c5e9.ts.net:10150' }
+    const tsHeaders = { Host: 'macbook.tail000000.ts.net:10150', Origin: 'https://macbook.tail000000.ts.net:10150' }
     const kitAssets = [
       ['/kit/voxelmorphism.css', 'text/css'],
       ['/kit/src/index.js', 'text/javascript'],

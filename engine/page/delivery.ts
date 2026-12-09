@@ -366,7 +366,7 @@ const HANGOUT_TIPS = [
   'Whole Moods Market orders pay big if you know Aisles 1–4 by heart.',
   'Seal every ramen lid before hitting California St hills — learned the hard way.',
   'Never stack a pizza vertically in a scooter basket. Instant 1-star.',
-  'Prius + Gimbal Liquid Mount prints money on dinner peak stacks!',
+  'Pious Hybrid + Gimbal Liquid Mount prints money on dinner peak stacks!',
 ]
 
 /** Default SF Hangout Hubs near iconic restaurant corridors (world metres, matching bay/places.json frame). */
