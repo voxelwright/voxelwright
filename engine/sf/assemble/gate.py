@@ -16,6 +16,8 @@
 #   (GATE_ENVELOPE, from classify.py), and that cross no pane; (b) poke: rays whose source first hit is outside-class at depth t and a pane is hit before
 #   t - 2 mm; (c) smooth: max deviation of each pane from its own bicubic height field, mm; (d) left/right areas within 5%;
 #   (e) overlap: rays crossing two panes within OVER_MM of each other (a pane run on under its neighbour); largest patch <= 4 cm2.
+#   (f) bend: facet normals against each pane's best quadratic surface, area-weighted p95 <= 8 degrees (a surface carried past
+#   the glass it was fitted to curls, and its reflection bends; #1002 Rove quarter 10.5, main 6.2).
 import sys, os, json, time, io, warnings
 warnings.filterwarnings("ignore")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -150,7 +152,13 @@ for k, p in panes.items():
     u, w_, h = X @ Vt[0], X @ Vt[1], X @ Vt[2]; sc_ = max(np.abs(u).max(), np.abs(w_).max())
     A = poly_terms(u / sc_, w_ / sc_); co = np.linalg.lstsq(A, h, rcond=None)[0]
     TT = V[p['tri']]; area = 0.5 * np.linalg.norm(np.cross(TT[:, 1] - TT[:, 0], TT[:, 2] - TT[:, 0]), axis=1).sum() * MM * MM / 1e6
-    pinfo[k] = {'area_m2': round(float(area), 3), 'fit_dev_max_mm': round(float(np.abs(A @ co - h).max() * MM), 2)}
+    # bend (#1002): facet normals against the pane's best quadratic surface, area-weighted p95, degrees. Glass is a gentle
+    # quadric; a surface fitted to part of the glass and carried past it curls at the far side, and its reflection bends
+    q2 = np.stack([np.ones_like(u), u, w_, u * u, u * w_, w_ * w_], 1); cq = np.linalg.lstsq(q2, h, rcond=None)[0]
+    fn = np.cross(TT[:, 1] - TT[:, 0], TT[:, 2] - TT[:, 0]); fa = np.linalg.norm(fn, axis=1); fn /= fa[:, None] + 1e-30; Fc = TT.mean(1) - c; fu, fw = Fc @ Vt[0], Fc @ Vt[1]
+    qn = Vt[2][None] - (cq[1] + 2 * cq[3] * fu + cq[4] * fw)[:, None] * Vt[0][None] - (cq[2] + cq[4] * fu + 2 * cq[5] * fw)[:, None] * Vt[1][None]; qn /= np.linalg.norm(qn, axis=1)[:, None]
+    ang = np.degrees(np.arccos(np.clip(np.abs((fn * qn).sum(1)), 0, 1))); o_ = np.argsort(ang); cw_ = np.cumsum(fa[o_]) / fa.sum()
+    pinfo[k] = {'area_m2': round(float(area), 3), 'fit_dev_max_mm': round(float(np.abs(A @ co - h).max() * MM), 2), 'bend_p95_deg': round(float(ang[o_][min(np.searchsorted(cw_, 0.95), len(o_) - 1)]), 2)}
 lr = {}
 for nm in ('front_door', 'rear_door', 'quarter'):
     l, r = pinfo.get(f'pane_left_{nm}'), pinfo.get(f'pane_right_{nm}')
@@ -166,6 +174,7 @@ res['pass'] = {'seen_colour_patch_le_25cm2': st['patch'] <= 25, 'cabin_bare_patc
                'pane_no_gap': bool(panes) and st['gap'] == 0, 'pane_no_overlap_le_4cm2': bool(panes) and st['over_max'] <= 4, 'pane_no_poke': bool(panes) and st['poke'] == 0,
                'pane_smooth_le_1mm': bool(pinfo) and max(p['fit_dev_max_mm'] for p in pinfo.values()) <= 1.0,
                'pane_lr_area_within_5pct': bool(lr) and max(lr.values()) <= 0.05,
+               'pane_bend_p95_le_8deg': bool(pinfo) and max(p['bend_p95_deg'] for p in pinfo.values()) <= 8.0,
                'texel_le_5mm': res.get('outside_texel_mm', 99) <= 5.0, 'deviation_p99_le_0.8mm': res['outside_deviation_mm']['p99'] <= 0.8}
 res['PASS'] = all(res['pass'].values()); res['s'] = round(time.time() - t0, 1)
 json.dump(res, open(outp, 'w'), indent=1); print(json.dumps(res, indent=1))
