@@ -24,19 +24,17 @@
       "strengths": ["desktop-gpu", "blender", "fast-builds", "linux"]
     },
     {
-      "id": "macbook-pro",
-      "label": "Pavlo’s MacBook Pro",
+      "id": "macbook",
       "environmentId": "c36c56ac-27bb-4c27-98d8-1c02f735423d",
       "local": false,
       "slots": {
         "gpu": 1,
         "headless": 2
       },
-      "strengths": ["apple-silicon", "m1-pro", "webkit-footprint", "safari", "ios"]
+      "strengths": ["apple-silicon", "webkit-footprint", "safari", "ios"]
     },
     {
       "id": "steamdeck",
-      "label": "steamdeck",
       "environmentId": "001f13f2-4027-4b7c-8a2a-3a9166d74fc8",
       "local": false,
       "slots": {
@@ -47,8 +45,8 @@
     }
   ],
   "machineAffinity": {
-    "957": "macbook-pro",
-    "544": "macbook-pro",
+    "957": "macbook",
+    "544": "macbook",
     "941": "steamdeck"
   },
   "modelPools": {
