@@ -126,7 +126,7 @@ export interface MoverBridgeDeps {
   readonly flying: boolean
   readonly joined: Door | null
   readonly moverBudget: { readonly tier: number; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
-  readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit'>
+  readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
   readonly getInner: () => object
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
   readonly world: Pick<World, 'edit' | 'stats'>
