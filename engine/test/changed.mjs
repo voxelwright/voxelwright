@@ -19,6 +19,7 @@ export const RULES = [
   [/^engine\/test\/(kit|all|changed|sf-suite)\.mjs$/, "the checks' own kit", EVERY],
   [/^engine\/test\/plugkit\.mjs$/, "the plugins' checks' kit (plugins/*/check.mjs, which plugged runs)", ['plugkit', 'plugins', 'swap', 'plugged']],
   [/^engine\/test\/fixtures\/factory\//, "the Car Factory check's workflow and stand-in stage (#1028)", ['factory']],
+  [/^engine\/(sf\/assemble\/mat(map|gate)\.py|test\/matmap\.mjs)$/, "the uncut car's material map and its gate (#961)", ['matmap', 'car-assembler']],
   [/^engine\/(sf\/assemble\/|test\/car-assembler\.mjs$)/, "the car assembler's node list and stages (#1001), run outside the checks", ['car-assembler', 'car-assembler-nodes']],
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
