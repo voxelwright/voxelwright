@@ -23,8 +23,8 @@ use crate::fine::{fold_oct, unfold_oct};
 const FINE: usize = 2;
 const OPEN_REACH: usize = 3;
 const MAX_BAKE_CELLS: usize = 8_388_608;
-const MAX_BAKE_VERTS: usize = 2_000_000;
-const MAX_BAKE_TRIS: usize = 4_000_000;
+const MAX_BAKE_VERTS: usize = 3_000_000;
+const MAX_BAKE_TRIS: usize = 6_000_000;
 
 /// Configuration for baking a triangle mesh into fine cells and baked surface corners.
 #[derive(Clone, Copy, Debug)]
@@ -83,6 +83,10 @@ pub struct BakeMetrics {
     pub median_off: f64,
     pub p95_off: f64,
     pub sides_alike: f64,
+    /// Sliver faces the weld collapses, dropped before the largest component was taken (`largest_only`).
+    pub dropped_slivers: usize,
+    /// Pinched edges tolerated in that component (`largest_only`), see `hero_topology::LARGEST_BAD_SHARE`.
+    pub bad_edges: usize,
 }
 
 /// Reusable scratch & output buffers held on `Instance` for zero-copy Wasm FFI.
@@ -97,7 +101,7 @@ pub struct BakeBuf {
     pub posed_verts: Vec<f32>,
     pub normal_axes: [[f32; 3]; 3],
     pub size: [usize; 3],
-    pub metrics: [f64; 16],
+    pub metrics: [f64; 18],
     /// Five-view orthographic RGBA color, metallic-roughness RGBA, and encoded outward normal RGBA.
     /// Layout: concatenated slots `[right, left, top, front, rear]`, sizes recorded in `view_dims`.
     pub views_rgba: Vec<u8>,
@@ -1074,8 +1078,11 @@ pub(crate) fn bake_selected_mesh(
     let (posed, size, raw_tall_ratio, raw_wide_ratio, yaw_deg, front_was_plus, normal_axes) =
         pose_and_fit(verts, indices, spec)?;
     let selected;
+    let (mut dropped_slivers, mut bad_edges) = (0, 0);
     let indices = if largest_only {
-        selected = crate::hero_topology::largest_component(&posed, indices)?;
+        let largest = crate::hero_topology::largest_component(&posed, indices)?;
+        (dropped_slivers, bad_edges) = (largest.dropped_slivers, largest.bad_edges);
+        selected = largest.faces;
         &selected
     } else {
         indices
@@ -1682,6 +1689,8 @@ pub(crate) fn bake_selected_mesh(
             median_off,
             p95_off,
             sides_alike,
+            dropped_slivers,
+            bad_edges,
         },
     })
 }

@@ -481,7 +481,8 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   for (let i = 0; i + n * 3 <= glb.verts.length; i += 3) if (glb.verts[i] === local[0] && glb.verts[i + 1] === local[1] && glb.verts[i + 2] === local[2]) { first = i / 3; break }
   const posedAll = baked.posedVerts.subarray(first * 3, first * 3 + n * 3)
   const { M, residual } = fitAffine(local, posedAll)
-  log(`pose: stage one ${((performance.now() - t0) / 1000).toFixed(1)} s, affine residual ${residual.toExponential(2)} cells`)
+  const slivers = baked.metrics.droppedSlivers, pinches = baked.metrics.badEdges
+  log(`pose: stage one ${((performance.now() - t0) / 1000).toFixed(1)} s, affine residual ${residual.toExponential(2)} cells${slivers || pinches ? `, ${slivers} sliver faces dropped and ${pinches} pinched edges tolerated before the component pick` : ''}`)
   if (residual > 1e-3) throw new Error(`the posed frame is not an affine map of the GLB (residual ${residual} cells)`)
   const L = [M[0][0], M[0][1], M[0][2], M[1][0], M[1][1], M[1][2], M[2][0], M[2][1], M[2][2]], Li = inv3(L)
   const posed = new Float32Array(n * 3), normals = new Float32Array(n * 3)
@@ -510,6 +511,8 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   for (let i = 0; i < n; i++) if (luma[i] >= split) { active[i] = 1; paint++ }
   log(`paint: ${paint} of ${n} vertices (luminance split ${split})`)
   const report = { vertices: n, paintVertices: paint, lumaSplit: split, poseResidual: residual }
+  // Only when there is something to say, so a clean mesh keeps its report (and file) byte for byte.
+  if (slivers || pinches) Object.assign(report, { droppedSlivers: slivers, pinchedEdges: pinches })
   // Erase boxes before fairing, so the fit's normals are faired into the paint around them.
   const replace = new Map()
   const rings = vertexRings(indices, n)
