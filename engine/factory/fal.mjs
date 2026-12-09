@@ -34,23 +34,36 @@ async function readJson(res, label, key) {
   try { return JSON.parse(text) } catch { throw new Error(redact(`${label}: not JSON: ${text.slice(0, 200)}`, key)) }
 }
 
-/** Submits one request; returns the ids to wait on. Throws before anything is sent when there is no key. */
+/** An error that says fal is done with the request: waiting on it again cannot help, only a new request can. */
+export const over = (msg) => Object.assign(new Error(msg), { over: true })
+/** An error that says a request may have reached fal without its id reaching us: it may be billed, and resending may pay twice. */
+const unsure = (msg) => Object.assign(new Error(`${msg}. fal may have taken this request and may bill it`), { unsure: true })
+/** A status that says fal ended the request; 408 and 429 only say "not now". */
+const gone = (status) => status >= 400 && status < 500 && status !== 408 && status !== 429
+
+/**
+ * Submits one request; returns the ids to wait on. Throws before anything is sent when there is no key. An error
+ * fal answered with (any HTTP status) means it did not take the request; any other error after sending is `unsure`.
+ */
 export async function submit({ endpoint, body, key, fetchImpl = fetch, signal }) {
   if (!key) throw new Error('no fal key: set FAL_KEY or the village-fal keyring entry')
   if (!/^[\w-]+(\/[\w.-]+)+$/.test(endpoint)) throw new Error(`not a fal endpoint: ${endpoint}`)
-  const res = await fetchImpl(`${QUEUE}/${endpoint}`, {
-    method: 'POST', signal, redirect: 'error',
-    headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json', ...STORE_IO },
-    body: JSON.stringify(body),
-  })
-  const r = await readJson(res, `fal submit ${endpoint}`, key)
-  if (!r.request_id || !r.status_url || !r.response_url) throw new Error(`fal submit ${endpoint}: no request id in the answer`)
+  let res, text
+  try {
+    res = await fetchImpl(`${QUEUE}/${endpoint}`, {
+      method: 'POST', signal, redirect: 'error',
+      headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json', ...STORE_IO },
+      body: JSON.stringify(body),
+    })
+    text = await res.text()
+  } catch (e) { throw unsure(redact(`fal submit ${endpoint}: ${e?.message ?? e}`, key)) }
+  if (!res.ok) throw new Error(redact(`fal submit ${endpoint}: HTTP ${res.status} ${text.slice(0, 500)}`, key))
+  let r
+  try { r = JSON.parse(text) } catch { throw unsure(redact(`fal submit ${endpoint}: the answer is not JSON: ${text.slice(0, 200)}`, key)) }
+  if (!r.request_id || !r.status_url || !r.response_url) throw unsure(`fal submit ${endpoint}: no request id in the answer`)
   checkFalUrl(r.status_url); checkFalUrl(r.response_url)
   return { requestId: r.request_id, statusUrl: r.status_url, responseUrl: r.response_url }
 }
-
-/** An error that says fal is done with the request: waiting on it again cannot help, only a new request can. */
-const over = (msg) => Object.assign(new Error(msg), { over: true })
 
 /**
  * Waits for a submitted request and returns its result. `onStatus(status)` hears each change. An error with `over`
@@ -70,7 +83,7 @@ export async function wait({ statusUrl, responseUrl, key, fetchImpl = fetch, sig
     if (st.status === 'COMPLETED') {
       if (st.error) throw over(redact(`fal request failed: ${String(st.error).slice(0, 400)}`, key))
       const res = await fetchImpl(responseUrl, { headers, signal, redirect: 'error' })
-      if (res.status >= 400 && res.status < 500) throw over(redact(`fal result: HTTP ${res.status} ${(await res.text()).slice(0, 400)}`, key))
+      if (gone(res.status)) throw over(redact(`fal result: HTTP ${res.status} ${(await res.text()).slice(0, 400)}`, key))
       return readJson(res, 'fal result', key)
     }
     if (st.status === 'FAILED' || st.status === 'CANCELLED' || st.status === 'ERROR') throw over(redact(`fal request ended ${st.status}`, key))
@@ -79,7 +92,7 @@ export async function wait({ statusUrl, responseUrl, key, fetchImpl = fetch, sig
   throw new Error(`fal request still ${last} after ${Math.round(timeoutMs / 60000)} min`)
 }
 
-/** Fetches a result file (a fal media address or a data: URI) as bytes. */
+/** Fetches a result file (a fal media address or a data: URI) as bytes. A file that is gone is `over`. */
 export async function fetchResult(url, { fetchImpl = fetch, signal } = {}) {
   if (url.startsWith('data:')) {
     const comma = url.indexOf(',')
@@ -87,6 +100,6 @@ export async function fetchResult(url, { fetchImpl = fetch, signal } = {}) {
   }
   checkFalUrl(url, { media: true })
   const res = await fetchImpl(url, { signal, redirect: 'error' })
-  if (!res.ok) throw new Error(`fal file: HTTP ${res.status}`)
+  if (!res.ok) throw (gone(res.status) ? over : (m) => new Error(m))(`fal file: HTTP ${res.status}`)
   return Buffer.from(await res.arrayBuffer())
 }

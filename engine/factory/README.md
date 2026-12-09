@@ -18,7 +18,7 @@ node engine/factory/server.mjs --offline       # never reads the fal key: no pai
 | `--engine` | The engine server that **Podium** opens. The default is `http://127.0.0.1:5740`, which is `npm run dev`. |
 | `--offline` | The fal key is never read, so image and 3D steps on fal fail. Use it for trials on files you already have. |
 
-At start it prints the tools it found. The fairing step needs `engine/page/core.wasm`. A fresh worktree has none: build it with `npm --prefix engine run core`. Page and status both say when it is missing. One process holds `<data>/daemon.lock`, and `<data>/daemon.json` (mode 0600) holds its address and a token for agents and scripts.
+At start it prints the tools it found. The fairing step needs `engine/page/core.wasm`. A fresh worktree has none: build it with `npm --prefix engine run core`. The assembler's reduce step calls engine's npm packages (meshoptimizer, mikktspace): install them with `npm --prefix engine ci`. Page and status both say when either is missing. One process holds `<data>/daemon.lock`, and `<data>/daemon.json` (mode 0600) holds its address and a token for agents and scripts.
 
 Jobs keep running when the page is closed. A restart picks up where the last process stopped (see [Money and restarts](#money-and-restarts)).
 
@@ -34,7 +34,7 @@ Jobs keep running when the page is closed. A restart picks up where the last pro
 
 | Tool | What it does |
 | --- | --- |
-| `factory_car_create` | Queue a car from photo paths, with an optional name, brand (`brand` id, or `newBrand` with a name and badge path), length and workflow. |
+| `factory_car_create` | Queue a car from photo paths, with an optional name, brand (`brand` id, or `newBrand` with a name and badge path), length and workflow. Pass an `intent` key when the call might be repeated: the same key returns the first job instead of paying for a second car. |
 | `factory_jobs`, `factory_job`, `factory_job_wait` | List jobs, read one with absolute paths to its files, renders and logs, and wait for one to stop running. |
 | `factory_job_retry`, `factory_job_cancel`, `factory_job_add` | Retry (from a step, or on the latest workflow), stop, and add a reviewed car to the game. |
 | `factory_step_import` | Drop a file into a step, such as a sheet made with a subscription image model. |
@@ -75,17 +75,21 @@ A job keeps the workflow it was started with. **Retry on latest workflow** moves
 
 ## Money and restarts
 
-- A step is reused, not run, when its key matches the one it last finished with. The key covers its settings, the code of its program and that program's dependencies, its inputs, the keys of the steps it reads, and its take. So after an edit to one prompt, only that step and the ones after it run again.
-- A paid call is split into submit and wait. The request id is saved between them. After a restart the step waits on that same request and does not pay again. A step stopped while it was being sent fails with that said, and is not resent. A step stopped after fal answered but before its file was saved also fails, and is not resent. Either one waits for a person to retry or drop in a file.
-- If fal finishes a request with an error, a retry sends a new request.
-- **Stop** stops waiting, but fal goes on and bills the request. A retry picks up its answer.
-- Programs run again after a restart. They write their outputs whole.
+- A step is reused, not run, when its key matches the one it last finished with. The key covers its settings, the code of its program and that program's dependencies (for fairing, `core.wasm` too), its inputs, the keys of the steps it reads, and its take. So after an edit to one prompt, only that step and the ones after it run again.
+- A paid call is split into submit and wait. The request id is saved between them. Until the step's file is saved, a retry or a restart waits on that same request and fetches its answer again, so a file that did not come down (fal busy, a 429, the network) is not paid for twice.
+- A request whose id never came back (the factory stopped, or the connection dropped while sending) may still be billed. Its step fails and says so. A plain retry leaves it failed. **Run again from here** sends a new request, or drop in a file.
+- If fal ends a request with an error, or answers with no file or a wrong one, a retry sends a new request.
+- **Stop** stops waiting, but fal goes on and bills the request. A retry picks up its answer. A retry right after Stop is refused until the step has stopped.
+- The spend shown for a job counts every answered request, every take, once.
+- The page sends each new car with its own key, so a form sent again after its answer was lost gets the first job back.
+- Programs run again after a restart. They write their outputs whole. The assembler step is `incremental`: it keeps its folder on a retry, and the assembler skips its own nodes that are still fresh, so a fix to one stage reruns that stage and the ones after it.
+- Only the process that holds `<data>/daemon.lock` starts steps or sends to fal. It reads the lock again before each, so two processes that broke the same stale lock do not both send.
 - A failed step blocks only the steps that read it.
 - The fal key goes only to `queue.fal.run`, with `X-Fal-Store-IO: 0`. It is never written down, and programs start without any variable whose name ends in `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `CREDENTIALS`.
 
 ## Who can reach it
 
-The factory listens on this machine only. Requests must name one of its own host names, which turns away DNS rebinding. Changes are accepted from the page's own origin or with the token from `<data>/daemon.json`. Cross-site requests are refused. The page runs under a content security policy that allows only its own files. Uploads are content-addressed, checked by their bytes (PNG, JPEG, WebP or GLB), and capped at 512 MB, or 40 MB for a picture.
+The factory listens on this machine only. Requests must name one of its own host names, which turns away DNS rebinding. Changes are accepted from the page's own origin or with the token from `<data>/daemon.json`. Cross-site requests are refused. These checks keep out web pages and other machines, not programs on this one: a local program can send the page's origin, and through the factory spend on fal. Run it only where every account is yours. The page runs under a content security policy that allows only its own files. Uploads are content-addressed, checked by their bytes (PNG, JPEG, WebP or GLB), and capped at 512 MB, or 40 MB for a picture.
 
 ## Files
 
@@ -100,7 +104,7 @@ The factory listens on this machine only. Requests must name one of its own host
 | `public/` | The page, on the Voxelmorphism kit's plain CSS. |
 | `programs/` | The stage programs the car workflow runs. Every other stage is in `engine/sf`. |
 
-`node engine/test/factory.mjs` (check `factory`) runs one job through a small workflow ([test/fixtures/factory](../test/fixtures/factory)) with fal mocked. It covers reuse, edits, versions and forks, a failing stage, a request fal fails, a restart in both paid states, Add, the API's refusals and the MCP tools. It needs no fal key, Python, Blender or GPU.
+`node engine/test/factory.mjs` (check `factory`) runs one job through a small workflow ([test/fixtures/factory](../test/fixtures/factory)) with fal mocked. It covers reuse, edits, versions and forks, a failing stage, a request fal fails, an answer whose file did not come down, a send whose answer was lost, Stop then Retry, the spend, a restart in both paid states, Add, the API's refusals, one job per intent and the MCP tools. It needs no fal key, Blender or GPU. The sheet cutter's part runs only when the assembler's Python is present.
 
 ## Not yet
 

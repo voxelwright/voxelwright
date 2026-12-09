@@ -53,4 +53,5 @@ for v in CL.VIEWS:
         e_ = m & ~ndi.binary_erosion(m); t_[e_] = [255, 0, 0]; tiles.append(np.concatenate([t_, (np.clip(d / max(thr, 1e-3) * 128, 0, 255)).astype(np.uint8)[..., None].repeat(3, -1)], 1))
 np.savez(outp, **out); rep['s'] = round(time.time() - t0, 1); print(json.dumps(rep))
 json.dump(rep, open(outp.replace('.npz', '.json'), 'w'), indent=1)
-if dbg: Image.fromarray(np.concatenate(tiles, 0)).save(dbg, quality=88)
+if dbg:  # the views need not share a width (a sheet cut to each view's car): pad each row to the widest
+    w = max(t.shape[1] for t in tiles); Image.fromarray(np.concatenate([np.pad(t, ((0, 0), (0, w - t.shape[1]), (0, 0))) for t in tiles], 0)).save(dbg, quality=88)

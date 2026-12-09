@@ -13,14 +13,14 @@
 //   node test/factory.mjs
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { estimate, listBases, resolveWorkflow, workflowFaults } from '../factory/workflow.mjs'
-import { createFactory, createHttp } from '../factory/server.mjs'
+import { createFactory, createHttp, missingPackages } from '../factory/server.mjs'
 import { callTool, handle } from '../factory/mcp.mjs'
 import { QUEUE } from '../factory/fal.mjs'
 
@@ -43,6 +43,16 @@ assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'sheet').images = ['{nowh
 assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'sheet').images = ['{badge.image}'] }).some((f) => f.includes('runs only when')))
 assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'mesh_body').model = 'no-such-model' }).some((f) => f.includes('is none of')))
 ok('a missing program, a step read before it runs, an optional step read by a plain one and an unknown model each fault')
+
+{ // the status names engine/'s packages a checkout has not installed (the assembler's reduce step calls them)
+  const repo = mkdtempSync(join(tmpdir(), 'vw-factory-pkg-'))
+  mkdirSync(join(repo, 'engine/node_modules/meshoptimizer'), { recursive: true })
+  writeFileSync(join(repo, 'engine/package.json'), JSON.stringify({ dependencies: { meshoptimizer: '1', mikktspace: '1' } }))
+  writeFileSync(join(repo, 'engine/node_modules/meshoptimizer/package.json'), '{}')
+  assert.deepEqual(missingPackages(repo), ['mikktspace'])
+  rmSync(repo, { recursive: true, force: true })
+  ok('the status names engine packages that are not installed')
+}
 
 // ---- the sheet cutter (when the assembler's Python is here) ----
 // A drawn contact shadow as dark as the tyres joins them where the assembler's wheel finder looks; the cut step fails
@@ -76,10 +86,18 @@ for name, shadow in (('clean', False), ('shadow', True)):
 // ---- a factory on a scratch data folder, fal mocked ----
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64')
 const GLB = Buffer.concat([Buffer.from('glTF'), Buffer.alloc(16)])
-const fal = { submits: [], polls: [], failNext: false, failed: new Set() }
+// failNext: fal ends the next request FAILED. dropNext: fal takes the next request but its answer is lost.
+// media: pictures come from fal's media host, fileFail times answering 503. resultBusy: the result answers 429. hold: in progress.
+const fal = { submits: [], polls: [], failNext: false, failed: new Set(), dropNext: false, media: false, fileFail: 0, resultBusy: 0, hold: false }
+const MEDIA = 'https://v3.fal.media'
 let seq = 0
 async function falFetch(url, opts = {}) {
   const u = new URL(url)
+  if (u.origin === MEDIA) {
+    assert.equal(opts.headers?.Authorization, undefined, 'a result file is fetched without the key')
+    if (fal.fileFail > 0) { fal.fileFail--; return new Response('busy', { status: 503 }) }
+    return new Response(PNG, { status: 200 })
+  }
   assert.equal(u.origin, QUEUE, `the key goes only to fal's queue (asked ${u.origin})`)
   assert.equal(opts.headers?.Authorization, 'Key test-key')
   assert.equal(opts.headers?.['X-Fal-Store-IO'], '0')
@@ -88,12 +106,14 @@ async function falFetch(url, opts = {}) {
     const id = `r${++seq}`
     fal.submits.push({ endpoint: u.pathname.slice(1), id })
     if (fal.failNext) { fal.failed.add(id); fal.failNext = false }
+    if (fal.dropNext) { fal.dropNext = false; throw new TypeError('fetch failed') }
     return json({ request_id: id, status_url: `${QUEUE}/q/requests/${id}/status`, response_url: `${QUEUE}/q/requests/${id}` })
   }
   const [, id, status] = u.pathname.match(/requests\/([\w-]+)(\/status)?$/)
-  if (status) { fal.polls.push(id); return json({ status: fal.failed.has(id) ? 'FAILED' : 'COMPLETED' }) }
+  if (status) { fal.polls.push(id); return json({ status: fal.failed.has(id) ? 'FAILED' : fal.hold ? 'IN_PROGRESS' : 'COMPLETED' }) }
+  if (fal.resultBusy > 0) { fal.resultBusy--; return new Response('slow down', { status: 429 }) }
   const mesh = id === 'r-live' || fal.submits.find((s) => s.id === id)?.endpoint.startsWith('tripo')
-  return json(mesh ? { model_mesh: { url: `data:model/gltf-binary;base64,${GLB.toString('base64')}` } } : { images: [{ url: `data:image/png;base64,${PNG.toString('base64')}` }] })
+  return json(mesh ? { model_mesh: { url: `data:model/gltf-binary;base64,${GLB.toString('base64')}` } } : { images: [{ url: fal.media ? `${MEDIA}/files/sheet.png` : `data:image/png;base64,${PNG.toString('base64')}` }] })
 }
 const meshLib = {
   loadViewDataUris: () => ({}),
@@ -201,6 +221,65 @@ try {
   await until(id, 'review')
   ok('a request fal ended with FAILED is sent again on retry, not waited on')
 
+  // fal answered, but the file did not come down (its media host busy), or the result said 429: a retry waits on the
+  // same request and fetches the answer again. One request, paid once, in the spend.
+  const SHEET = 'fal-ai/nano-banana-pro/edit', dropEdit = () => factory.runner.importStep(id, 'edit', factory.store.saveUpload(Buffer.concat([PNG, Buffer.from(`edit${seq}`)])).id, { by: 'test' })
+  let n0 = submits(SHEET), spent0 = factory.runner.summary(job).cost
+  fal.media = true; fal.fileFail = 1
+  factory.runner.retry(id, { from: 'sheet', by: 'test' })
+  job = await until(id, 'failed')
+  assert.match(job.nodes.sheet.error, /fal file: HTTP 503/)
+  factory.runner.retry(id, { by: 'test' })
+  job = await until(id, ['waiting', 'review'])
+  fal.resultBusy = 1
+  factory.runner.retry(id, { from: 'sheet', by: 'test' })
+  job = await until(id, 'failed')
+  assert.match(job.nodes.sheet.error, /HTTP 429/)
+  factory.runner.retry(id, { by: 'test' })
+  job = await until(id, ['waiting', 'review'])
+  fal.media = false
+  assert.equal(submits(SHEET), n0 + 2, 'two takes, one request each')
+  assert.equal(factory.runner.summary(job).cost, Math.round((spent0 + 0.3) * 100) / 100, 'the spend counts both takes, each once')
+  dropEdit(); job = await until(id, 'review')
+  ok('an answer whose file or result did not come down is fetched again on retry, not paid for again; the spend counts every take once')
+
+  // fal took a request but its answer was lost: a plain retry does not resend it; a new take from that step does.
+  n0 = submits(SHEET)
+  fal.dropNext = true
+  factory.runner.retry(id, { from: 'sheet', by: 'test' })
+  job = await until(id, 'failed')
+  assert.match(job.nodes.sheet.error, /may have taken this request and may bill it\. Run again from here/)
+  factory.runner.retry(id, { by: 'test' })
+  job = await until(id, 'failed')
+  assert.equal(submits(SHEET), n0 + 1, 'a plain retry sent nothing')
+  factory.runner.retry(id, { from: 'sheet', by: 'test' })
+  job = await until(id, ['waiting', 'review'])
+  assert.equal(submits(SHEET), n0 + 2, 'the new take sent one request')
+  dropEdit(); job = await until(id, 'review')
+  ok('a request whose answer was lost while sending fails; only a new take from that step sends it again')
+
+  // Stop, then Retry at once: refused while the stopped step winds down; then the retry picks up the same request.
+  n0 = submits(SHEET)
+  fal.hold = true
+  factory.runner.retry(id, { from: 'sheet', by: 'test' })
+  for (let t = Date.now(); !factory.runner.job(id).nodes.sheet.remote?.requestId; await new Promise((r) => setTimeout(r, 20))) if (Date.now() - t > 5000) throw new Error('the sheet was never sent')
+  factory.runner.cancel(id, { by: 'test' })
+  assert.throws(() => factory.runner.retry(id, { by: 'test' }), /still stopping/)
+  for (let t = Date.now(); factory.runner.running().some((k) => k.startsWith(`${id}/`)); await new Promise((r) => setTimeout(r, 20))) if (Date.now() - t > 5000) throw new Error('the stop never finished')
+  fal.hold = false
+  factory.runner.retry(id, { by: 'test' })
+  job = await until(id, ['waiting', 'review'])
+  assert.equal(submits(SHEET), n0 + 1, 'the retry waited on the request the stopped take had sent')
+  dropEdit(); job = await until(id, 'review')
+  ok('a retry right after a stop is refused until the step has stopped, then picks up the request it had sent')
+
+  // The assembler keeps its folder on a retry, so it can skip its own fresh nodes.
+  writeFileSync(join(data, 'jobs', id, 'nodes', 'assemble', 'kept.txt'), 'x')
+  factory.runner.retry(id, { from: 'assemble', by: 'test' })
+  job = await until(id, 'review')
+  assert.ok(existsSync(join(data, 'jobs', id, 'nodes', 'assemble', 'kept.txt')), 'an incremental step keeps its folder')
+  ok('an incremental program step (the assembler) keeps its folder on a retry')
+
   // A restart: a paid step with a request id waits on it; one cut off while sending fails and is not resent.
   const job2 = factory.runner.createJob({ workflow: 'tiny', inputs: { photos: [photo] }, by: 'test' })
   await until(job2.id, 'waiting')
@@ -264,8 +343,14 @@ try {
   assert.equal((await req('/api/jobs', { method: 'POST', body: '{"workflow":"tiny","inputs":{}}', headers: { Origin: base } })).status, 400, 'the page reaches the API and is told what is missing')
   assert.equal((await req('/kit/fonts/..%2F..%2Fpackage.json')).status, 404, 'no path out of the kit')
   assert.equal((await req(`/api/jobs/${id}/files/..%2F..%2Fdaemon.json`)).status, 404, 'no path out of a job')
+  assert.equal((await req(`/api/jobs/${id}/nodes/..%2F..%2F${job2.id}%2Fnodes%2Fmesh/log`)).status, 404, 'a step log is read only for a step of that job')
+  // The same intent twice (a form sent again after its answer was lost) gets the first job back, not a second car.
+  const ask = () => req('/api/jobs', { method: 'POST', body: JSON.stringify({ workflow: 'tiny', intent: 'test-intent-1', inputs: { photos: [photo] } }), headers: { Origin: base, 'Content-Type': 'application/json' } })
+  const [first, second] = [JSON.parse((await ask()).body), JSON.parse((await ask()).body)]
+  assert.equal(first.id, second.id, 'one job for one intent')
+  factory.runner.cancel(first.id, { by: 'test' })
   assert.match((await req('/')).body, /Car Factory/)
-  ok('the API refuses other hosts, cross-site reads, and changes without the page\'s origin or the token; files stay in their folders')
+  ok('the API refuses other hosts, cross-site reads, and changes without the page\'s origin or the token; files stay in their folders; one intent makes one job')
 
   // The MCP tools speak the same API with the token.
   const daemon = { url: `${base}/`, token }

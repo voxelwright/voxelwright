@@ -28,6 +28,7 @@ export const TOOLS = [
       newBrand: obj({ name: str('the new brand name'), badge: str('absolute path of its badge picture, optional') }, ['name']),
       lengthMm: { type: 'number', description: 'bumper to bumper in mm (default 4600)' },
       workflow: str('workflow id (default "car"); see factory_workflows'),
+      intent: str('optional: your own key for this request (8 to 64 letters, digits, - or _). Calling again with the same key returns the job it made instead of queuing and paying for another, so pass one when you might retry this call'),
       version: { type: 'integer', description: 'a saved version of that workflow (default the latest)' },
     }, ['photos']) },
   { name: 'factory_jobs', description: 'List car jobs, newest first: status (queued, running, waiting, review, failed, cancelled, added), the step it is on, progress and money spent.', inputSchema: obj({ status: str('only jobs with this status') }) },
@@ -133,7 +134,7 @@ export async function callTool(name, args = {}, { data = DEFAULT_DATA, fetchImpl
       let brand = null
       if (args.brand) brand = { id: args.brand }
       else if (args.newBrand?.name) brand = { name: args.newBrand.name, badge: args.newBrand.badge ? await upload(args.newBrand.badge) : undefined }
-      return call('POST', '/api/jobs', { workflow: args.workflow ?? 'car', version: args.version, by, inputs: { photos, name: args.name, brand, lengthMm: args.lengthMm } })
+      return call('POST', '/api/jobs', { workflow: args.workflow ?? 'car', version: args.version, by, intent: args.intent, inputs: { photos, name: args.name, brand, lengthMm: args.lengthMm } })
     }
     case 'factory_jobs': return call('GET', `/api/jobs${args.status ? `?status=${encodeURIComponent(args.status)}` : ''}`)
     case 'factory_job': return forAgent(await call('GET', `/api/jobs/${encodeURIComponent(args.id)}`), data)

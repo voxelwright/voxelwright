@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto'
 import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { fetchResult, falKey, submit, wait } from './fal.mjs'
+import { fetchResult, falKey, over, submit, wait } from './fal.mjs'
 import { EXT, newJobId, slug, sniff } from './store.mjs'
 import { BASE_DIR, fill, KINDS, MODELS, REPO, resolveWorkflow, upstreamOf, workflowFaults } from './workflow.mjs'
 
@@ -22,6 +22,8 @@ export const PAID = (node) => node.kind !== 'program' && node.provider === 'fal'
 const live = (st, key) => Boolean(st.remote?.requestId && !st.remote.over && st.remote.key === key)
 const MIME = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp' }
 const SECRET_ENV = /(^|_)(KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)$/i
+/** This process's environment without its secrets: what every program it starts gets. */
+export const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !SECRET_ENV.test(k)))
 
 /** Short ISO time. */
 const iso = () => new Date().toISOString()
@@ -62,11 +64,11 @@ export function gateRows(outDir) {
   return rows
 }
 
-export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = fetch, keyFn = falKey, slots = { remote: 4, heavy: 1, light: 2 }, mesh = null, bases = BASE_DIR }) {
+export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = fetch, keyFn = falKey, slots = { remote: 4, heavy: 1, light: 2 }, mesh = null, bases = BASE_DIR, ownsLock = () => true }) {
   const busy = { remote: 0, heavy: 0, light: 0 }
   const running = new Map() // `${job}/${node}` -> { abort, child }
   const tools = { repo: REPO, python: config.python, blender: config.blender }
-  let ticking = false, again = false
+  let ticking = false, again = false, lost = false
   let meshLib = mesh
 
   const nodeDir = (job, id) => join(store.jobDir(job.id), 'nodes', id)
@@ -148,7 +150,9 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
   function prepareDir(job, node, st) {
     const dir = nodeDir(job, node.id)
     if (existsSync(dir)) {
-      // A paid or dropped-in step's earlier take is kept beside it, to compare; a program's is replaced.
+      // A paid or dropped-in step's earlier take is kept beside it, to compare; a program's is replaced, unless it is
+      // `incremental`: then it keeps its folder and skips its own fresh work (the assembler reruns only changed nodes).
+      if (node.kind === 'program' && node.incremental) return dir
       if (node.kind !== 'program' && outputsExist(job, node) && st.attempt > 1) {
         rmSync(`${dir}~${st.attempt - 1}`, { recursive: true, force: true })
         renameSync(dir, `${dir}~${st.attempt - 1}`)
@@ -166,7 +170,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
       : node.tool === 'blender' ? [tools.blender, '-b', '-P', program, '--', ...args]
         : [process.execPath, program, ...args]
     if (!cmd[0]) throw new Error(`no ${node.tool} configured (set it in the factory's config.json)`)
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !SECRET_ENV.test(k)))
+    const env = cleanEnv()
     Object.assign(env, fill(node.env ?? {}, ctx), { VW_ASSEMBLE_PYTHON: tools.python ?? '', VW_BLENDER: tools.blender ?? '', CAR_MM: String(job.inputs.lengthMm ?? '') })
     const logPath = join(dir, 'log.txt')
     const fd = openSync(logPath, 'w')
@@ -192,14 +196,23 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     }
   }
 
-  /** Sends a paid request (or picks up the one already sent) and returns fal's result. */
-  async function remote(job, node, st, endpoint, body, signal) {
+  /**
+   * Sends a paid request (or picks up the one already sent) and returns fal's result. Answered is not over: until the
+   * step's file is saved, a retry waits on the same request and fetches its answer again rather than paying twice.
+   */
+  async function remote(job, node, st, endpoint, body, signal, cost) {
     const key = keyFn()
     if (!key) throw new Error('no fal key: set FAL_KEY or the village-fal keyring entry, then retry')
     if (!live(st, st.key)) {
+      if (!ownsLock()) throw new Error('another factory process holds the lock, so this one sends nothing to fal')
       st.remote = { endpoint, key: st.key, sending: iso() }
       save(job)
-      const ids = await submit({ endpoint, body, key, fetchImpl, signal })
+      let ids
+      try { ids = await submit({ endpoint, body, key, fetchImpl, signal }) } catch (e) {
+        if (!e?.unsure) { st.remote = null; throw e } // fal refused it, or it was never sent: nothing to pay for
+        st.unsure = true
+        throw new Error(`${e.message}. Run again from here to send a new request, or drop in a file you have.`)
+      }
       st.remote = { endpoint, key: st.key, ...ids, sent: iso(), status: 'IN_QUEUE' }
       log(job, `${node.id}: sent to ${endpoint} (request ${ids.requestId})`)
       save(job)
@@ -209,8 +222,9 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
       timeoutMs: (node.timeoutMin ?? (node.kind === 'mesh' ? 30 : 10)) * 60_000,
       onStatus: (s) => { st.remote.status = s; save(job) },
     })
-    st.remote.done = iso()
-    st.remote.over = true // answered: whatever happens to the answer now, a retry needs a new request
+    if (!st.remote.answered) { st.remote.answered = iso(); st.spent = Math.round(((st.spent ?? 0) + (cost ?? 0)) * 100) / 100 }
+    st.cost = cost ?? null
+    save(job)
     return result
   }
 
@@ -222,13 +236,13 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const body = { ...(node.params ?? {}), prompt, num_images: 1, output_format: 'png' }
     if (images.length) body.image_urls = images.map((p) => { const b = readFileSync(p); return `data:${MIME[sniff(b)] ?? 'image/png'};base64,${b.toString('base64')}` })
     writeFileSync(join(dir, 'request.json'), JSON.stringify({ endpoint: node.model, prompt, images: images.map((p) => relative(store.jobDir(job.id), p)), params: node.params ?? {} }, null, 1))
-    const result = await remote(job, node, st, node.model, body, signal)
+    const result = await remote(job, node, st, node.model, body, signal, MODELS.image[node.model]?.cost(node.params))
+    // A wrong answer is `over`: a retry sends a new request. A download that fails for now is not: a retry fetches it again.
     const url = result?.images?.[0]?.url
-    if (!url) throw new Error(`${node.model} returned no image${result?.description ? `: ${String(result.description).slice(0, 200)}` : ''}`)
+    if (!url) throw over(`${node.model} returned no image${result?.description ? `: ${String(result.description).slice(0, 200)}` : ''}`)
     const bytes = await fetchResult(url, { fetchImpl, signal })
-    if (!MIME[sniff(bytes)]) throw new Error(`${node.model} returned a file that is not a picture`)
+    if (!MIME[sniff(bytes)]) throw over(`${node.model} returned a file that is not a picture`)
     writeFileSync(join(dir, node.out.image), bytes)
-    st.cost = MODELS.image[node.model]?.cost(node.params) ?? null
   }
 
   async function runMesh(job, node, dir, signal) {
@@ -238,20 +252,20 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const views = meshLib.loadViewDataUris(fill(node.views, ctx))
     const { endpoint, body } = meshLib.buildProviderPayload(node.model, views, { textureQuality: node.params?.textureQuality ?? 'detailed', prompt: node.params?.prompt ?? '' })
     writeFileSync(join(dir, 'request.json'), JSON.stringify({ endpoint, views: Object.keys(views), params: node.params ?? {} }, null, 1))
-    const result = await remote(job, node, st, endpoint, body, signal)
-    const { glbUrl } = meshLib.extractModelOutputUrls(node.model, result)
+    const result = await remote(job, node, st, endpoint, body, signal, MODELS.mesh[node.model]?.cost(node.params))
+    let glbUrl
+    try { ({ glbUrl } = meshLib.extractModelOutputUrls(node.model, result)) } catch (e) { throw over(`${node.model}: ${e?.message ?? e}`) }
     const bytes = await fetchResult(glbUrl, { fetchImpl, signal })
-    if (sniff(bytes) !== 'glb') throw new Error(`${node.model} returned a file that is not a GLB`)
+    if (sniff(bytes) !== 'glb') throw over(`${node.model} returned a file that is not a GLB`)
     writeFileSync(join(dir, `${node.out.glb}.part`), bytes)
     renameSync(join(dir, `${node.out.glb}.part`), join(dir, node.out.glb))
-    st.cost = MODELS.mesh[node.model]?.cost(node.params) ?? null
   }
 
   function start(job, node, key, { resume = false } = {}) {
     const st = job.nodes[node.id]
     const slot = node.slot ?? KINDS[node.kind].slot
     busy[slot]++
-    if (!resume) { st.attempt = (st.attempt ?? 0) + 1; st.cost = null; st.remote = null }
+    if (!resume) { st.attempt = (st.attempt ?? 0) + 1; st.cost = null; st.remote = null; st.unsure = null }
     Object.assign(st, { status: 'running', key, started: resume ? st.started : iso(), ended: null, error: null })
     const dir = resume ? nodeDir(job, node.id) : prepareDir(job, node, st)
     mkdirSync(dir, { recursive: true })
@@ -264,7 +278,10 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const work = node.kind === 'program' ? runProgram(job, node, dir, abort.signal, track)
       : node.kind === 'image' ? runImage(job, node, dir, abort.signal)
         : runMesh(job, node, dir, abort.signal)
+    // A worker that was stopped and outlived its stop must not touch the step a later take owns.
+    const mine = () => running.get(`${job.id}/${node.id}`) === track
     work.then(() => {
+      if (!mine()) return
       const missing = Object.values(node.out).filter((p) => !existsSync(join(dir, p)))
       if (missing.length) throw new Error(`finished but did not write ${missing.join(', ')}`)
       Object.assign(st, { status: 'done', lastKey: key, ended: iso(), ms: (st.ms && resume ? st.ms : 0) + Date.now() - t0 })
@@ -274,14 +291,14 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
         log(job, `${node.id}: kept as ${b.name}'s badge`)
       }
     }).catch((e) => {
+      if (!mine()) return
       if (e?.over && st.remote) st.remote.over = true
-      if (job.status === 'cancelled') Object.assign(st, { status: 'pending', ended: iso(), error: 'stopped' })
+      if (job.status === 'cancelled' && !st.unsure) Object.assign(st, { status: 'pending', ended: iso(), error: 'stopped' })
       else Object.assign(st, { status: 'failed', ended: iso(), error: String(e?.message ?? e).slice(0, 2000) })
       log(job, `${node.id}: ${st.status === 'failed' ? `failed: ${st.error.split('\n')[0]}` : 'stopped'}`)
     }).finally(() => {
       busy[slot]--
-      running.delete(`${job.id}/${node.id}`)
-      settle(job); save(job)
+      if (mine()) { running.delete(`${job.id}/${node.id}`); settle(job); save(job) }
       tick()
     })
   }
@@ -297,6 +314,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
   /** Starts every step that can start. */
   function tick() {
     if (ticking) { again = true; return }
+    if (!ownsLock()) { if (!lost) console.error('factory: another process holds the lock; this one starts nothing'); lost = true; return }
     ticking = true
     try {
       do {
@@ -343,7 +361,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const nodes = job.snapshot.nodes
     const done = nodes.filter((n) => ['done', 'skipped'].includes(job.nodes[n.id].status)).length
     const cur = nodes.find((n) => ['running', 'waiting', 'failed'].includes(job.nodes[n.id].status))
-    const cost = nodes.reduce((a, n) => a + (job.nodes[n.id].cost ?? 0), 0) + (job.spent ?? 0)
+    const cost = nodes.reduce((a, n) => a + (job.nodes[n.id].spent ?? job.nodes[n.id].cost ?? 0), 0) // every paid answer, every take
     return {
       id: job.id, title: job.title, status: job.status, created: job.created, updated: job.updated, by: job.by,
       workflow: job.workflow, brand: job.inputs.brand?.name ?? null, lengthMm: job.inputs.lengthMm,
@@ -395,7 +413,14 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     return Boolean(v)
   }
 
-  function createJob({ workflow = 'car', version, inputs: raw, by = 'page' }) {
+  /**
+   * `intent` is the asker's own key for one request: asking again with it (a response lost on the way, a form sent
+   * twice) returns the job it made instead of queuing, and paying for, another.
+   */
+  function createJob({ workflow = 'car', version, inputs: raw, by = 'page', intent = null }) {
+    if (intent != null && !/^[\w-]{8,64}$/.test(String(intent))) throw Object.assign(new Error('intent is 8 to 64 letters, digits, - or _'), { status: 400 })
+    const same = intent && [...jobs.values()].find((j) => j.intent === intent)
+    if (same) return same
     const wf = resolveWorkflow(workflow, version, store.readOverlay, bases)
     const faults = workflowFaults(wf)
     if (faults.length) throw Object.assign(new Error(`workflow ${wf.id} v${wf.version} does not hold:\n  ${faults.join('\n  ')}`), { status: 400 })
@@ -409,7 +434,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
       return rel
     })
     const job = {
-      id, created: iso(), by: String(by).slice(0, 80), status: 'queued',
+      id, created: iso(), by: String(by).slice(0, 80), status: 'queued', ...(intent ? { intent } : {}),
       title: inputs.name || [inputs.brand?.name, 'car'].filter(Boolean).join(' ') || 'Car',
       workflow: { id: wf.id, version: wf.version, base: wf.base, name: wf.name },
       inputs: { ...inputs, photos, uploads: inputs.photos },
@@ -436,6 +461,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (ACTIVE.includes(job.status) && job.status !== 'waiting') throw Object.assign(new Error(`job ${id} is ${job.status}; stop it first`), { status: 409 })
     if (job.status === 'added') throw Object.assign(new Error(`job ${id} was added to the game; start a new job instead`), { status: 409 })
     if (from && !nodeOf(job, from)) throw Object.assign(new Error(`job ${id} has no step ${from}`), { status: 400 })
+    if ([...running.keys()].some((k) => k.startsWith(`${id}/`))) throw Object.assign(new Error(`job ${id} is still stopping; try again in a moment`), { status: 409 })
     if (latest) {
       const wf = resolveWorkflow(job.workflow.id, undefined, store.readOverlay, bases)
       const faults = workflowFaults(wf)
@@ -446,11 +472,17 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     }
     if (from) job.nodes[from].roll = (job.nodes[from].roll ?? 0) + 1
     const inputs = inputsOf(job)
-    for (const n of job.snapshot.nodes) job.nodes[n.id].status = whenHolds(n, inputs) ? 'pending' : 'skipped'
+    // A request that may have reached fal without its id is not resent by a plain retry, only by a new take from it.
+    const redo = from ? downstreamOf(job, from) : new Set()
+    for (const n of job.snapshot.nodes) {
+      const st = job.nodes[n.id]
+      if (st.unsure && !redo.has(n.id)) st.status = 'failed'
+      else st.status = whenHolds(n, inputs) ? 'pending' : 'skipped'
+    }
     job.status = 'queued'
     job.review = null
     log(job, `retry by ${by}${from ? ` from ${from}` : ''}${latest ? `, workflow ${job.workflow.id} v${job.workflow.version}` : ''}`)
-    save(job)
+    settle(job); save(job)
     tick()
     return job
   }
@@ -490,7 +522,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     copyFileSync(src, join(dir, node.kind === 'image' ? node.out.image : node.out.glb))
     writeFileSync(join(dir, 'request.json'), JSON.stringify({ imported: uploadId, by }, null, 1))
     const key = keyOf(job, node)
-    Object.assign(st, { status: 'done', key, lastKey: key, ended: iso(), imported: uploadId, cost: null, error: null, remote: null })
+    Object.assign(st, { status: 'done', key, lastKey: key, ended: iso(), imported: uploadId, cost: null, error: null, remote: null, unsure: null })
     const inputs = inputsOf(job)
     for (const d of downstreamOf(job, nodeId)) if (d !== nodeId && job.nodes[d].status !== 'skipped') job.nodes[d].status = whenHolds(nodeOf(job, d), inputs) ? 'pending' : 'skipped'
     if (job.status === 'cancelled' || job.status === 'failed' || job.status === 'review') job.status = 'queued'
@@ -559,10 +591,10 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
         if (!PAID(n) || !st.remote || (!st.remote.requestId && !st.remote.sending)) { st.status = 'pending'; log(job, `${n.id}: the factory restarted; running it again`) }
         else if (live(st, st.key)) { st.status = 'pending'; log(job, `${n.id}: the factory restarted; waiting on request ${st.remote.requestId} again`) }
         else if (st.remote.requestId) {
-          Object.assign(st, { status: 'failed', error: `The factory stopped after fal answered request ${st.remote.requestId} but before its file was saved. Retry to send a new request, or drop in a file you have.` })
-          log(job, `${n.id}: interrupted after fal answered; not resent`)
+          Object.assign(st, { status: 'failed', error: `fal ended request ${st.remote.requestId} without a file saved here. Retry sends a new request; or drop in a file you have.` })
+          log(job, `${n.id}: interrupted after fal ended its request; not resent`)
         } else {
-          Object.assign(st, { status: 'failed', error: 'The factory stopped while sending this request to fal, so it may have been paid for without a result here. Retry to send it again, or drop in a file you have.' })
+          Object.assign(st, { status: 'failed', unsure: true, error: 'The factory stopped while sending this request to fal, so fal may have taken it and may bill it. Run again from here to send a new request, or drop in a file you have.' })
           log(job, `${n.id}: interrupted while sending; not resent`)
         }
       }

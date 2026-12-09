@@ -24,7 +24,9 @@ async function api(method, path, body, raw = false) {
 }
 const upload = async (file) => (await api('POST', '/api/uploads', file, true)).id
 
-const state = { view: 'queue', jobs: [], selected: null, detail: null, brands: [], workflows: [], models: null, status: null, wf: null, wfVersion: null, open: new Set(), photos: [], badge: null }
+// One key per car asked for: a form sent again after a lost answer gets the same job back, not a second paid one.
+const newIntent = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (x) => x.toString(16).padStart(2, '0')).join('')
+const state = { view: 'queue', jobs: [], selected: null, detail: null, brands: [], workflows: [], models: null, status: null, wf: null, wfVersion: null, open: new Set(), photos: [], badge: null, intent: newIntent() }
 
 // ---------- header ----------
 function renderHealth() {
@@ -34,6 +36,7 @@ function renderHealth() {
   if (!s.tools.found.python) bits.push('<span class="chip bad">Python missing</span>')
   if (!s.tools.found.blender) bits.push('<span class="chip bad">Blender missing</span>')
   if (!s.tools.found.core) bits.push('<span class="chip bad" title="npm --prefix engine run core">core.wasm not built</span>')
+  if (s.tools.found.packages?.length) bits.push(`<span class="chip bad" title="npm --prefix engine ci: ${esc(s.tools.found.packages.join(', '))}">engine packages missing</span>`)
   bits.push(s.tools.falKey ? '<span class="chip ok">fal key</span>' : '<span class="chip warn" title="Image and 3D steps on fal fail until a key is set">no fal key</span>')
   const q = s.queue
   bits.push(`<span class="chip">${q.running} running · ${q.queued} queued</span>`)
@@ -123,8 +126,8 @@ function wireNewCar() {
         if (!f.brandName.value.trim()) throw new Error('Give the new brand a name')
         brand = { name: f.brandName.value.trim(), badge: state.badge ? await upload(state.badge) : undefined }
       } else if (f.brand.value) brand = { id: f.brand.value }
-      const job = await api('POST', '/api/jobs', { workflow: f.workflow.value, inputs: { photos, name: f.name.value.trim() || undefined, brand, lengthMm: f.lengthMm.value ? Number(f.lengthMm.value) : undefined } })
-      state.photos = []; state.badge = null; f.reset(); $('#badge-hint').textContent = 'Badge picture, optional: without one a badge is drawn'
+      const job = await api('POST', '/api/jobs', { workflow: f.workflow.value, intent: state.intent, inputs: { photos, name: f.name.value.trim() || undefined, brand, lengthMm: f.lengthMm.value ? Number(f.lengthMm.value) : undefined } })
+      state.photos = []; state.badge = null; state.intent = newIntent(); f.reset(); $('#badge-hint').textContent = 'Badge picture, optional: without one a badge is drawn'
       renderThumbs(); renderBrandPick(); renderWfPick()
       await refreshJobs(); await loadBrands()
       select(job.id)
@@ -304,9 +307,10 @@ function wireDetail() {
   $('#detail').addEventListener('change', async (e) => {
     const input = e.target.closest('input[data-import]')
     if (!input?.files[0]) return
+    const job = state.selected, step = input.dataset.import // before the upload: another car may be picked meanwhile
     try {
       const up = await upload(input.files[0])
-      await api('POST', `/api/jobs/${encodeURIComponent(state.selected)}/nodes/${input.dataset.import}/import`, { upload: up })
+      await api('POST', `/api/jobs/${encodeURIComponent(job)}/nodes/${encodeURIComponent(step)}/import`, { upload: up })
       loadDetail()
     } catch (err) { alert(err.message) }
   })

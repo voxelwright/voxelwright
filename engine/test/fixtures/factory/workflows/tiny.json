@@ -14,7 +14,7 @@
     { "id": "edit", "label": "Edit", "kind": "image", "provider": "import", "model": "fal-ai/nano-banana-pro/edit", "prompt": "Remove the glass", "images": ["{sheet.image}"], "out": { "image": "edit.png" } },
     { "id": "mesh", "label": "Mesh", "kind": "mesh", "provider": "fal", "model": "tripo-h35", "params": { "textureQuality": "extreme" }, "views": "{edit.image}", "out": { "glb": "raw.glb" } },
     { "id": "fair", "label": "Fair", "kind": "program", "tool": "node", "program": "engine/test/fixtures/factory/step.mjs", "slot": "heavy", "args": ["fair", "{mesh.glb}", "{dir}/fair.glb"], "out": { "glb": "fair.glb" } },
-    { "id": "assemble", "label": "Assemble", "kind": "program", "tool": "node", "program": "engine/test/fixtures/factory/step.mjs", "assembler": true, "args": ["assemble", "{fair.glb}", "{dir}/out"], "out": { "car": "out/car.glb", "manifest": "out/car.json", "gate": "out/gate.json", "pics": "out/work/pics" } },
+    { "id": "assemble", "label": "Assemble", "kind": "program", "tool": "node", "program": "engine/test/fixtures/factory/step.mjs", "assembler": true, "incremental": true, "args": ["assemble", "{fair.glb}", "{dir}/out"], "out": { "car": "out/car.glb", "manifest": "out/car.json", "gate": "out/gate.json", "pics": "out/work/pics" } },
     { "id": "pack", "label": "Pack", "kind": "program", "tool": "node", "program": "engine/test/fixtures/factory/step.mjs", "args": ["pack", "{assemble.car}", "{dir}/car.bin"], "out": { "pack": "car.bin" } }
   ]
 }

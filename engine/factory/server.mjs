@@ -19,12 +19,18 @@ import { homedir, tmpdir } from 'node:os'
 import { extname, join, normalize, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 import { falKey } from './fal.mjs'
-import { createRunner, gateRows } from './runner.mjs'
+import { cleanEnv, createRunner, gateRows } from './runner.mjs'
 import { DEFAULT_DATA, MAX_UPLOAD, openStore, slug, writeJsonAtomic } from './store.mjs'
 import { BASE_DIR, checkOverride, EDITABLE, estimate, HERE, KINDS, listBases, loadBase, MODELS, REPO, resolveWorkflow, workflowFaults } from './workflow.mjs'
 
 const KIT = join(REPO, 'engine/kit')
 const CORE_WASM = join(REPO, 'engine/page/core.wasm')
+/** engine/package.json's dependencies not installed: the assembler's reduce step calls meshoptimizer and mikktspace through Node. */
+export function missingPackages(repo = REPO) {
+  let deps = {}
+  try { deps = JSON.parse(readFileSync(join(repo, 'engine/package.json'), 'utf8')).dependencies ?? {} } catch {}
+  return Object.keys(deps).filter((n) => !existsSync(join(repo, 'engine/node_modules', n, 'package.json')))
+}
 const TYPES = { '.woff2': 'font/woff2', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.glb': 'model/gltf-binary', '.bin': 'application/octet-stream', '.txt': 'text/plain; charset=utf-8', '.log': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml' }
 
 export function httpError(status, message) { return Object.assign(new Error(message), { status }) }
@@ -34,7 +40,7 @@ export function loadConfig(store, flags = {}) {
   const path = join(store.dirs.root, 'config.json')
   let saved = {}
   try { saved = JSON.parse(readFileSync(path, 'utf8')) } catch {}
-  const which = (b) => { try { return execFileSync('which', [b], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null } catch { return null } }
+  const which = (b) => { try { return execFileSync('which', [b], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv() }).trim() || null } catch { return null } }
   const keep = {}
   for (const k of ['python', 'blender', 'workbenchDir', 'engine']) if (flags[k]) keep[k] = k === 'engine' ? flags[k] : resolve(flags[k])
   if (Object.keys(keep).length) writeJsonAtomic(path, { ...saved, ...keep })
@@ -44,19 +50,24 @@ export function loadConfig(store, flags = {}) {
     workbenchDir: keep.workbenchDir ?? saved.workbenchDir ?? join(tmpdir(), 'vw-workbench'),
     engine: keep.engine ?? saved.engine ?? 'http://127.0.0.1:5740',
   }
-  // core.wasm is built, not checked in: the fairing step needs it (a fresh worktree has none).
-  cfg.found = { python: Boolean(cfg.python && existsSync(cfg.python)), blender: Boolean(cfg.blender && existsSync(cfg.blender)), core: existsSync(CORE_WASM) }
+  // core.wasm is built, not checked in: the fairing step needs it (a fresh worktree has none). So are engine/'s packages.
+  cfg.found = { python: Boolean(cfg.python && existsSync(cfg.python)), blender: Boolean(cfg.blender && existsSync(cfg.blender)), core: existsSync(CORE_WASM), packages: missingPackages() }
   return cfg
 }
 
-/** Takes the one-process lock; returns a release function, or throws naming the process that holds it. */
+/**
+ * Takes the one-process lock; returns a release function, or throws naming the process that holds it. Two processes
+ * breaking the same stale lock can both believe they took it, so `release.owns()` reads it again: the runner asks
+ * before it starts a step or sends to fal, and the one that lost does neither.
+ */
 export function takeLock(store) {
   const lock = join(store.dirs.root, 'daemon.lock')
+  const owns = () => { try { return readFileSync(lock, 'utf8') === String(process.pid) } catch { return false } }
   for (let i = 0; i < 2; i++) {
     try {
       const fd = openSync(lock, 'wx')
       writeFileSync(fd, String(process.pid)); closeSync(fd)
-      return () => rmSync(lock, { force: true })
+      return Object.assign(() => { if (owns()) rmSync(lock, { force: true }) }, { owns })
     } catch (e) {
       if (e.code !== 'EEXIST') throw e
       const pid = Number(readFileSync(lock, 'utf8'))
@@ -87,14 +98,14 @@ function tail(path, lines = 200) {
 
 const inside = (root, p) => { const r = relative(root, p); return r && !r.startsWith('..') && !r.startsWith(sep) && !r.includes(`..${sep}`) }
 
-export function createFactory({ data = DEFAULT_DATA, flags = {}, fetchImpl = fetch, keyFn = falKey, slots, mesh, bases = BASE_DIR } = {}) {
+export function createFactory({ data = DEFAULT_DATA, flags = {}, fetchImpl = fetch, keyFn = falKey, slots, mesh, bases = BASE_DIR, ownsLock } = {}) {
   const store = openStore(data)
   const config = loadConfig(store, flags)
   const clients = new Set()
   const emit = (ev) => { const line = `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`; for (const c of clients) c.write(line) }
-  const runner = createRunner({ store, config, emit, fetchImpl, keyFn, slots, mesh, bases })
+  const runner = createRunner({ store, config, emit, fetchImpl, keyFn, slots, mesh, bases, ownsLock })
   let gitSha = null
-  try { gitSha = execFileSync('git', ['-C', REPO, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() } catch {}
+  try { gitSha = execFileSync('git', ['-C', REPO, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv() }).trim() } catch {}
 
   const listWorkflows = () => {
     const overlays = store.listOverlays()
@@ -159,7 +170,7 @@ export function createFactory({ data = DEFAULT_DATA, flags = {}, fetchImpl = fet
     const count = (s) => jobs.filter((j) => j.status === s).length
     return {
       ok: true, repo: REPO, sha: gitSha, data: store.dirs.root,
-      tools: { python: config.python, blender: config.blender, found: { ...config.found, core: existsSync(CORE_WASM) }, falKey: Boolean(keyFn()) },
+      tools: { python: config.python, blender: config.blender, found: { ...config.found, core: existsSync(CORE_WASM), packages: missingPackages() }, falKey: Boolean(keyFn()) },
       queue: { queued: count('queued'), running: count('running'), waiting: count('waiting'), review: count('review'), failed: count('failed') },
       busy: runner.busy(), running: runner.running(),
       engine: config.engine, workbenchDir: config.workbenchDir,
@@ -263,7 +274,7 @@ export function createHttp(factory, { token, hosts }) {
         if (!b) {
           if (req.method === 'POST') {
             const body = await json(req)
-            const job = runner.createJob({ workflow: body.workflow ?? 'car', version: body.version, inputs: body.inputs ?? {}, by: by(req, body) })
+            const job = runner.createJob({ workflow: body.workflow ?? 'car', version: body.version, inputs: body.inputs ?? {}, by: by(req, body), intent: body.intent ?? null })
             return send(res, 200, runner.summary(job))
           }
           const status = url.searchParams.get('status')
@@ -278,6 +289,7 @@ export function createHttp(factory, { token, hosts }) {
         }
         if (c === 'nodes' && d && e === 'log') {
           const job = runner.job(b)
+          if (!job.snapshot.nodes.some((n) => n.id === d)) throw httpError(404, 'no such step')
           return send(res, 200, tail(join(runner.nodeDir(job, d), 'log.txt'), Number(url.searchParams.get('tail') ?? 200)), TYPES['.txt'])
         }
         if (c === 'assembler' && d && e === 'log') {
@@ -316,8 +328,9 @@ async function main() {
   if (o.help) { console.log(readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); return }
   const port = Number(o.port ?? 5770)
   const host = o.host ?? '127.0.0.1'
-  const factory = createFactory({ data: o.data ?? DEFAULT_DATA, flags: { python: o.python, blender: o.blender, workbenchDir: o['workbench-dir'], engine: o.engine }, ...(o.offline ? { keyFn: () => null } : {}) })
-  const release = takeLock(factory.store)
+  let release = null
+  const factory = createFactory({ data: o.data ?? DEFAULT_DATA, flags: { python: o.python, blender: o.blender, workbenchDir: o['workbench-dir'], engine: o.engine }, ownsLock: () => Boolean(release?.owns()), ...(o.offline ? { keyFn: () => null } : {}) })
+  release = takeLock(factory.store)
   const token = randomBytes(24).toString('hex')
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`, `${host}:${port}`.toLowerCase()])
   const server = createServer(createHttp(factory, { token, hosts }))
@@ -333,6 +346,7 @@ async function main() {
     console.log(`  python ${s.tools.python}${s.tools.found.python ? '' : '  [missing]'}`)
     console.log(`  blender ${s.tools.blender ?? '(none)'}${s.tools.found.blender ? '' : '  [missing]'}`)
     if (!s.tools.found.core) console.log(`  engine/page/core.wasm missing: the fairing step fails until \`npm --prefix engine run core\` builds it`)
+    if (s.tools.found.packages.length) console.log(`  engine packages missing (${s.tools.found.packages.join(', ')}): the assembler's reduce step fails until \`npm --prefix engine ci\``)
     console.log(`  fal key ${s.tools.falKey ? 'found' : o.offline ? 'not read (--offline): steps on fal fail' : 'missing: image and 3D steps on fal will fail until FAL_KEY or the village-fal keyring entry is set'}`)
     console.log(`  queue ${JSON.stringify(s.queue)}`)
   })

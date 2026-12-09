@@ -72,7 +72,7 @@
       "id": "fair_body", "label": "Fair body", "kind": "program", "tool": "node", "slot": "heavy",
       "about": "textures to PNG, then the source fairing at the car's length",
       "program": "engine/factory/programs/fair.mjs",
-      "deps": ["engine/sf/source-fair.mjs", "engine/sf/generate-car-glb.mjs"],
+      "deps": ["engine/sf/source-fair.mjs", "engine/sf/generate-car-glb.mjs", "engine/page/fine-core.ts", "engine/page/core.wasm"],
       "args": ["{mesh_body.glb}", "{dir}/fair.glb", "{input.lengthMm}"],
       "out": { "glb": "fair.glb" }
     },
@@ -80,12 +80,12 @@
       "id": "fair_glass", "label": "Fair glass", "kind": "program", "tool": "node", "slot": "heavy",
       "about": "textures to PNG, then the source fairing at the car's length",
       "program": "engine/factory/programs/fair.mjs",
-      "deps": ["engine/sf/source-fair.mjs", "engine/sf/generate-car-glb.mjs"],
+      "deps": ["engine/sf/source-fair.mjs", "engine/sf/generate-car-glb.mjs", "engine/page/fine-core.ts", "engine/page/core.wasm"],
       "args": ["{mesh_glass.glb}", "{dir}/fair.glb", "{input.lengthMm}"],
       "out": { "glb": "fair.glb" }
     },
     {
-      "id": "assemble", "label": "Assemble", "kind": "program", "tool": "node", "slot": "heavy", "assembler": true,
+      "id": "assemble", "label": "Assemble", "kind": "program", "tool": "node", "slot": "heavy", "assembler": true, "incremental": true,
       "about": "the car assembler (engine/sf/assemble): paint, cabin, panes, wheels, the gates and the renders",
       "program": "engine/sf/assemble/run.mjs",
       "deps": ["engine/sf/assemble"],
