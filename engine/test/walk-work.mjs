@@ -6,15 +6,16 @@
 //
 // Proves, at Columbus on the pilot squares:
 //   1. Work a frame, once warm: no route looked up by key, no routine worked out, and at most 1.6 residents placed in
-//      full for each one shown (main: 402 route lookups and 804 routines a frame for 100 shown).
+//      full for each one shown (main, counted in a copy: 402 route lookups and 819 routines a frame for 100 shown).
 //   2. What a graph keeps does not change what it shows: a graph asked every frame through a moving eye, a phase
 //      change, rain across the shelter line, a blast, a crash and a rewound clock gives, at each sampled moment,
 //      exactly (Object.is, every field) what a graph asked only every twentieth frame gives. (A graph made fresh at
 //      the moment is not the reference: on main too it differs after a phase change, because a route cut to fit one
 //      phase's plan stays cut for the next.)
 //
-//   3. The nav upkeep in `street.ts` `folk` (`page/nav-warm.ts`): over a 10 s drive at 30 m/s it bakes at most half the
-//      tiles that warming 4 tiles round the eye did (main), and round a still or walking eye it warms the same 4 tiles.
+//   3. The nav upkeep in `street.ts` `folk` (`page/nav-warm.ts`), against a model core that bakes the nearest cold
+//      tile: over a 10 s drive at 30 m/s it bakes at most half the tiles that warming 4 tiles round the eye did
+//      (main), and round a walking eye it warms the same 4 tiles.
 //
 //   node engine/test/walk-work.mjs
 import { readFileSync } from 'node:fs'

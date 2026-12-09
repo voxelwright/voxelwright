@@ -919,18 +919,20 @@ export function createWalkGraph() {
   /**
    * Where a resident was when `shock` went off (`placeOf` at its time, clipped to `maxR` round it), or null when out of
    * that reach. Kept per shock and seed while what the place depends on holds (the walk, its busyness, the phase, the
-   * rain, the routes), so a resident is placed once per shock and not again each frame (#974).
+   * rain, the routes, the shock's time, place and reach), so a resident is placed once per shock and not again each frame (#974).
    */
   function shockPlace(shock, wi, seed, hour, rain, maxR) {
     const phase = schedulePhase(hour), wet = rain > 0.3, busy = walks[wi].busy
     let here = shockPlaces.get(shock)
     if (!here) shockPlaces.set(shock, (here = new Map()))
     let e = here.get(seed)
-    if (e && e.wi === wi && e.busy === busy && e.phase === phase && e.wet === wet && e.epoch === routeEpoch) return e.hit ? e : null
+    if (e && e.wi === wi && e.busy === busy && e.phase === phase && e.wet === wet && e.epoch === routeEpoch
+      && e.t === shock.t && e.ax === shock.at[0] && e.az === shock.at[2] && e.maxR === maxR) return e.hit ? e : null
     SHOCK_CLIP[0] = shock.at[0]; SHOCK_CLIP[1] = shock.at[2]; SHOCK_CLIP[2] = maxR
     const hit = !!placeOf(wi, seed, shock.t, hour, rain, SHOCK_SCRATCH, SHOCK_CLIP)
-    if (!e) here.set(seed, (e = { wi, busy, phase, wet, epoch: 0, hit, x: 0, z: 0 }))
+    if (!e) here.set(seed, (e = { wi, busy, phase, wet, epoch: 0, t: 0, ax: 0, az: 0, maxR: 0, hit, x: 0, z: 0 }))
     e.wi = wi; e.busy = busy; e.phase = phase; e.wet = wet; e.epoch = routeEpoch; e.hit = hit
+    e.t = shock.t; e.ax = shock.at[0]; e.az = shock.at[2]; e.maxR = maxR
     if (hit) { e.x = SHOCK_SCRATCH.x; e.z = SHOCK_SCRATCH.z }
     return hit ? e : null
   }
