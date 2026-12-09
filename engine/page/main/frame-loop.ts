@@ -15,6 +15,7 @@ import type { CarPlayFeature } from '../features/carplay.ts'
 import type { PacingFeature } from '../features/pacing.ts'
 import type { FroxelFogApplyParams, FroxelFogPass } from '../froxel-fog.ts'
 import type { GlowPass, GlowSource, PortalMask } from '../glow.ts'
+import { createFrameCost, passesInOrder, type FrameCost } from '../gpu-frame-cost.ts'
 import type { GraphicsSetupChoice } from '../graphics-setup.ts'
 import type { HeroFrame } from '../hero-mesh.ts'
 import type { Hud } from '../hud.ts'
@@ -169,7 +170,7 @@ export interface FrameLoopDeps {
   readonly query: Pick<URLSearchParams, 'get' | 'has'>
   readonly canvas: HTMLCanvasElement
   readonly context: GPUCanvasContext
-  readonly gpu: Pick<Gpu, 'format' | 'sceneFormat' | 'canTime' | 'faults' | 'pipelines'>
+  readonly gpu: Pick<Gpu, 'adapter' | 'format' | 'sceneFormat' | 'canTime' | 'faults' | 'pipelines'>
   readonly device: GPUDevice
   readonly isLost: () => boolean
   readonly getLostWhy: () => string
@@ -201,7 +202,7 @@ export interface FrameLoopDeps {
   readonly getScale: () => number
   readonly getFlags: () => number
   readonly fit: () => Offscreen
-  readonly steer: (budget: number, gap: number, calm?: boolean) => void
+  readonly steer: (budget: number, gap: number, calm?: boolean, heldMs?: number, arriving?: boolean, workMs?: number) => void
   readonly shedding: (step: QualityStep) => boolean
   readonly fixedGpuMs: () => number
   readonly drawnScale: { renderScale: number; shed: number }
@@ -278,6 +279,11 @@ export interface FrameLoopDeps {
 export interface FrameLoopController {
   readonly started: number
   readonly clock: FrameTimestampClock | null
+  /** The frame's whole GPU cost, every pass stamped (gpu-frame-cost.ts): null where the GPU does not draw passes in order, or has no clock to believe. */
+  readonly frameCost: FrameCost | null
+  /** Frames drawn since the page began (a refresh the pacer let go by is not one), and the display's time of the last, ms. */
+  readonly drawnFrames: number
+  readonly drawnAt: number
   readonly sunRoom: SunRoomStats
   readonly frameClock: FrameClock
   readonly watchers: Set<(gap: number) => void>
@@ -420,12 +426,29 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   }
 
   let gpuMs = 0, marchMs = 0, windowMs = 0, frames = 0
+  // The frame's whole GPU cost (gpu-frame-cost.ts, #941): every pass stamped, on a GPU that draws them in order and
+  // whose clock the governor believes (`clocked`: not a phone's). `?framecost=0` leaves it out.
+  const frameCost: FrameCost | null = clocked && query.get('framecost') !== '0' && passesInOrder((gpu.adapter as { info?: { vendor?: string } }).info)
+    ? createFrameCost({
+        device, isLost, faults: gpu.faults,
+        // The governor's whole-cost sample: the frame's passes added up, of which the march's share (its last reading,
+        // by the pixels) grows with the scale and the rest is taken as fixed.
+        onCost: (at, sumMs) => { if (marchPerScale2 > 0) pacing.governor.sample(at, marchPerScale2 * at * at, 0, sumMs) },
+        onOff: (why) => { report.notes.push(`frame cost off: ${why}`) },
+      })
+    : null
+  /** The march's last span over the scale it was drawn at, squared: ms at scale 1 (0 before the frame clock's first reading). */
+  let marchPerScale2 = 0
+  /** Frames drawn since the page began, and the display's time of the last one, ms. */
+  let drawnFrames = 0, drawnAt = 0
+  /** Whether the frame clock times the frame being drawn, and the frames drawn since it last timed one. */
+  let clockFrame = false, sinceClockFrame = 2
   let taaMs = 0, gtaoMs = 0, clusterLightsMs = 0, dynShadowsMs = 0, volCloudsMs = 0, froxelFogMs = 0
   const frameClock = createFrameClock(started)
   let frameMs = frameClock.frameMs, screenMs = frameClock.screenMs, fastestMs = frameClock.fastestMs
 
   /** What a frame costs this thread, smoothed, in ms; split into real JS/encode work vs swapchain/submit wait (#155). `heard` is the mover's answers, summed. */
-  let cpuMs = 0, lastRawCpuMs = 0, workCpuMs = 0, presentWaitMs = 0, mark = 0
+  let cpuMs = 0, lastRawCpuMs = 0, workCpuMs = 0, lastWorkMs = 0, presentWaitMs = 0, mark = 0
   const spent: Record<string, number> = { heard: 0 }
   /** The same parts for the frame now being drawn, or the last one drawn, each as it was and not smoothed: one long frame shows here and hardly at all in `spent` (#367). */
   const laps: Record<string, number> = {
@@ -653,7 +676,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       marchMs = tsWindowed && d > a ? Number(d - a) / 1e6 : Number(b - a) / 1e6
       gpuMs += (marchMs - gpuMs) * 0.1
       // The governor's GPU sample: the march's own span (it grows with the pixels) and the timed output-size passes.
-      if (clocked) pacing.governor.sample(tsSampledScale, marchMs, fixedGpuMs())
+      // (Where every pass is stamped the governor's sample is the whole frame's, given as each of those is read: gpu-frame-cost.ts.)
+      marchPerScale2 = marchMs / Math.max(0.01, tsSampledScale * tsSampledScale)
+      if (clocked && !frameCost?.on) pacing.governor.sample(tsSampledScale, marchMs, fixedGpuMs())
     }
   }
   const tsReadbackOptsScratch = clock
@@ -740,6 +765,16 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         frameClock.last = now
         return
       }
+      // A frame the page draws (a refresh the pacer let go by returned above): what a check counts and times (`engine.frames`, `engine.frameAt`).
+      drawnFrames++
+      drawnAt = now
+      // Whether the frame clock times this frame: when its last reading is back, and, where every pass is stamped, on one
+      // frame in three at most. (A GPU quick enough to answer before the next frame had the clock time every frame and
+      // the stamps none, so the governor's whole cost stopped: #941.) Every pass begun from here to the frame's submit
+      // is stamped (gpu-frame-cost.ts) unless the clock times this frame.
+      clockFrame = Boolean(clock && !clock.busy) && !(frameCost?.on && sinceClockFrame < 2)
+      sinceClockFrame = clockFrame ? 0 : sinceClockFrame + 1
+      frameCost?.begin(clockFrame || off.has('frameCost'))
       const { gap, dt, discontinuity } = stepFrameClock(frameClock, now, nowResting, wasResting)
       if (discontinuity) pacing.resetClock()
       pacing.advance(gap, engineFrame)
@@ -764,7 +799,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         ph?.stuntHud.frame(dt)
         getPhoneOs()?.frame(dt)
         shot?.after(dt)
-        if (!discontinuity) steer(budget, gap, nowResting)
+        // What the thread held of this interval (the last frame's own work, and how long after its refresh this one
+        // began: a long task), and whether the world is still arriving: the governor learns nothing from either (#941).
+        const arriving = !(seen.near > 0) || now - seen.near < 3000 || resetInProgress || getResetWarmFrames() > 0 || now - lastColdShadeDrawAt < 4000
+        // (The last frame's own work goes beside it: only that says the thread had a hand in a late frame, since a
+        // frame also begins long after its refresh when it is the GPU that is behind.)
+        if (!discontinuity) steer(budget, gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving, lastWorkMs)
         // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
         ph?.stepSpells(dt)
       } else {
@@ -876,7 +916,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       lap('spoil')
       const encoder = device.createCommandEncoder()
-      const timed = Boolean(clock && !clock.busy)
+      const timed = clockFrame
       // Round-robin strictly matched (begin, end) timestamp pairs across 4 phases on the 18-slot query set
       // so every Metal command buffer stays strictly non-nested and well under Apple Silicon's attachment cap.
       const timedPhase = timed ? (clock!.paceTurn ? PACE_CLOCK_PHASE : clock!.phase) : -1
@@ -1096,8 +1136,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0)
         encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144)
       }
+      frameCost?.resolve(encoder, getScale())
       const subBegan = performance.now()
       device.queue.submit([encoder.finish()])
+      frameCost?.submitted()
       if (clock) {
         // Piggyback on the existing timestamp-readback `mapAsync` fence with zero extra `onSubmittedWorkDone` IPC overhead.
         gpuInFlight = clock.busy ? Math.min(4, gpuInFlight + 1) : 1
@@ -1218,7 +1260,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const workMs = Math.max(0, frameCpuMs - presentMs)
       cpuMs += (frameCpuMs - cpuMs) * 0.05
       workCpuMs += (workMs - workCpuMs) * 0.05
+      lastWorkMs = workMs
       presentWaitMs += (presentMs - presentWaitMs) * 0.05
+      frameCost?.note(gap, workMs, presentMs)
       drawnScale.renderScale = to.size[0] / Math.max(1, canvas.width)
       drawnScale.shed = pacing.governor.shed
       if (pacing.refreshKnown) autoDetectCtrl.onRefreshKnown(pacing.refreshHz)
@@ -1239,7 +1283,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         settlerSample.floor = g.floor
         settlerSample.shed = g.shed
         settlerSample.clocked = g.clocked
-        settlerSample.totalGpuMs = gpuMs + fixedGpuMs()
+        // (The frame's whole cost where the governor has it, #941; else the frame clock's march and fixed passes.)
+        settlerSample.totalGpuMs = g.whole ? g.fixedMs + g.costPerScale2 * g.scale * g.scale : gpuMs + fixedGpuMs()
         settlerSample.budgetMs = settlerBudget
         settlerSample.lateShare = g.lateShare
         settlerSample.workCpuMs = workCpuMs
@@ -1312,6 +1357,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   return {
     started,
     clock,
+    frameCost,
+    get drawnFrames() { return drawnFrames },
+    get drawnAt() { return drawnAt },
     sunRoom,
     frameClock,
     watchers,
