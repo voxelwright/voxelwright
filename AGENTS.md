@@ -61,6 +61,13 @@ shape comes from (#262).
 - Change docs in the same pull request as their source. The [documentation gate](guide/documentation.md) enforces this: the `docs-coverage` check fails a branch that changes a component's source without touching its pages, unless a `Docs-unchanged:` line in a commit message or the PR body says why.
 - Track work in GitHub issues. Branches use `feature/`. Commit subjects use
   `[#<issue>] <change>`.
+- **Capture owner product vision in git:** Whenever the owner states a new
+  product requirement, quality bar, or release cutline decision in any thread,
+  update `release/v1-vision.md` (and `release/rubric.json` if it changes a
+  pillar's bar or subchecks) in a commit/PR before settling the thread — never
+  leave product requirements only in chat. Track Public Release 1 blockers in
+  GitHub Milestone `Public Release 1` with `v1:*` labels, and check progress
+  with `node scripts/release-status.mjs`.
 - **Paused (owner, December 9, 2026): the `run-agent` launcher does not work.**
   Until the owner says it is fixed, don't add `run-agent` or `queued` labels
   and don't rely on `wave-trigger.yml`. To start an issue, launch a

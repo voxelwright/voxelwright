@@ -1,0 +1,347 @@
+{
+  "version": 1,
+  "release": "Public Release 1",
+  "milestone": {
+    "title": "Public Release 1",
+    "number": 14
+  },
+  "levels": {
+    "L0": "Missing / Spec Only — not built yet or only prototyped.",
+    "L1": "Happy Path — works in dev; major gaps, rough edges, or untested hardware.",
+    "L2": "Consistent Baseline — cohesive, playable end-to-end, no major bugs/soft-locks, automated check exists.",
+    "L3": "Launch Bar Verified — passes automated gates + cold visual/playtest audit + target hardware sign-off.",
+    "L4": "Frozen / Regression-Guarded — locked for release, guarded in checks, bugfixes only."
+  },
+  "devices": [
+    {
+      "id": "macbook",
+      "name": "MacBook (Apple Silicon)",
+      "profile": "desktop",
+      "playGateCommand": "node engine/test/play-gate.mjs --profile desktop --prefs auto",
+      "coldLoadStatus": "unverified",
+      "warmLoadStatus": "unverified",
+      "playGateStatus": "unverified",
+      "controlsStatus": "unverified",
+      "verifiedCommit": null,
+      "verifiedDate": null
+    },
+    {
+      "id": "ally",
+      "name": "ROG Ally (Handheld / iGPU)",
+      "profile": "desktop",
+      "playGateCommand": "node engine/test/play-gate.mjs --profile desktop --prefs min",
+      "coldLoadStatus": "unverified",
+      "warmLoadStatus": "unverified",
+      "playGateStatus": "unverified",
+      "controlsStatus": "unverified",
+      "verifiedCommit": null,
+      "verifiedDate": null
+    },
+    {
+      "id": "iphone",
+      "name": "iPhone (WebKit / Touch)",
+      "profile": "phone",
+      "playGateCommand": "node engine/test/play-gate.mjs --profile phone --prefs auto",
+      "coldLoadStatus": "unverified",
+      "warmLoadStatus": "unverified",
+      "playGateStatus": "unverified",
+      "controlsStatus": "unverified",
+      "verifiedCommit": null,
+      "verifiedDate": null
+    }
+  ],
+  "pillars": [
+    {
+      "id": "perf",
+      "name": "Performance & Loading",
+      "label": "v1:perf",
+      "targetLevel": "L3",
+      "currentLevel": "L1",
+      "summary": "Stable framerate on MacBook/Ally/iPhone (30 fps min on iGPU), zero gameplay stutter, loader holds until fully game-ready.",
+      "gates": [
+        "node engine/test/play-gate.mjs --profile desktop-ultrawide --prefs auto",
+        "node engine/test/play-gate.mjs --profile desktop --prefs min",
+        "node engine/test/play-gate.mjs --profile phone --prefs auto",
+        "node engine/test/play-verdict.mjs"
+      ],
+      "watchedPaths": [
+        "engine/page/main.ts",
+        "engine/page/march.ts",
+        "engine/page/arrival.ts",
+        "engine/page/landing.ts",
+        "engine/page/auto-detect.ts",
+        "engine/page/auto-detect-runtime.ts",
+        "engine/page/gpu-frame-cost.ts"
+      ],
+      "subchecks": [
+        { "id": "perf-play-gate-macbook", "text": "MacBook passes play-gate with zero stutter", "done": false },
+        { "id": "perf-play-gate-ally", "text": "ROG Ally / iGPU holds >=30 fps on minimal settings", "done": false },
+        { "id": "perf-play-gate-iphone", "text": "iPhone WebKit passes play-gate & memory footprint", "done": false },
+        { "id": "perf-loader-ready", "text": "Cold & warm loader holds until 3rd-person handoff has zero hitches", "done": false }
+      ],
+      "signoffs": []
+    },
+    {
+      "id": "cars",
+      "name": "Cars & Vehicle Lighting",
+      "label": "v1:cars",
+      "targetLevel": "L3",
+      "currentLevel": "L1",
+      "summary": "Recognizable, fleet-consistent mesh cars; clearcoat & taillight/headlight bounce on paint, asphalt, cars & smoke; 3 starters + Caliber Hawk rename.",
+      "gates": [
+        "node engine/test/car-lights.mjs",
+        "node engine/test/car-detail.mjs",
+        "node engine/test/car-rear.mjs"
+      ],
+      "watchedPaths": [
+        "engine/page/husk-car.ts",
+        "engine/page/husk-street.ts",
+        "engine/page/hero-mesh.ts",
+        "engine/page/hero-vehicle.ts",
+        "engine/page/valet-models.ts",
+        "engine/sf/cars/"
+      ],
+      "subchecks": [
+        { "id": "cars-fleet-lineup", "text": "Cold critic approves side-by-side fleet lineup (day + rainy night)", "done": false },
+        { "id": "cars-lighting-bounce", "text": "Clearcoat IBL & animated taillights/headlights light paint, asphalt, cars & smoke", "done": false },
+        { "id": "cars-furia-60", "text": "Toro Furia 6.0 (2001 fixed-headlight nose) built; 1991 model renamed Toro Furia Classic & held post-launch", "done": false },
+        { "id": "cars-starters", "text": "3 starter cars built on unified pipeline: Hoshi WRT (blue), Valor Duelist (yellow w/ black stripes), Marconi 3 (red)", "done": false },
+        { "id": "cars-rename-hawk", "text": "Rename patrol/interceptor to Caliber Hawk", "done": false }
+      ],
+      "signoffs": []
+    },
+    {
+      "id": "art",
+      "name": "Artstyle C Cohesion Floor",
+      "label": "v1:art",
+      "targetLevel": "L3",
+      "currentLevel": "L1",
+      "summary": "Style C Phase 2 cohesion floor (#1039) + artbook road surfaces: cobalt day / indigo night sky, vibrant walls, balanced surfaces, improved asphalt/road rendering, zero glaring eyesores across 7 anchor cameras.",
+      "gates": [
+        "node engine/test/asphalt-look.mjs"
+      ],
+      "watchedPaths": [
+        "engine/page/march.ts",
+        "engine/page/asphalt-look.ts",
+        "engine/page/glow.ts",
+        "engine/page/fog.ts",
+        "engine/page/froxel-fog.ts",
+        "engine/page/env-probe.ts",
+        "engine/core/src/bay.rs"
+      ],
+      "subchecks": [
+        { "id": "art-2a-day", "text": "Style C 2A cobalt day sky, low coastal fog & reflections (#1051)", "done": true },
+        { "id": "art-2b-night", "text": "Style C 2B rich indigo night sky, damp roads & night IBL lift", "done": false },
+        { "id": "art-2c-surfaces", "text": "Style C 2C surface value balance & far seam cleanup", "done": false },
+        { "id": "art-2d-walls", "text": "Style C 2D vibrant per-building walls (#1057)", "done": true },
+        { "id": "art-roads", "text": "Improved road surfaces rendering matching the Style C artbook (day & wet night)", "done": false },
+        { "id": "art-default-on", "text": "Style C cohesion floor signed off on all 7 anchor cameras & enabled by default", "done": false }
+      ],
+      "signoffs": []
+    },
+    {
+      "id": "chars",
+      "name": "Character Models & Animation",
+      "label": "v1:chars",
+      "targetLevel": "L3",
+      "currentLevel": "L1",
+      "summary": "Style C planar characters sit naturally in world light (shadows, AO, GI, materials) with competent locomotion & combat animations.",
+      "gates": [
+        "node engine/test/character-gpu.mjs",
+        "node engine/test/character-skin.mjs"
+      ],
+      "watchedPaths": [
+        "engine/page/characters.ts",
+        "engine/page/character-anim.ts",
+        "engine/page/character-ragdoll.ts",
+        "engine/page/avatar-ctrl.ts"
+      ],
+      "subchecks": [
+        { "id": "chars-facets", "text": "Style C planar facets look crisp on shipped character packs (#1065)", "done": false },
+        { "id": "chars-lighting", "text": "Real cast/received shadows, AO, GI and matte-satin materials (#1066)", "done": false },
+        { "id": "chars-locomotion", "text": "Competent locomotion & combat animations without jarring snaps", "done": false }
+      ],
+      "signoffs": []
+    },
+    {
+      "id": "combat",
+      "name": "On-Foot Combat",
+      "label": "v1:combat",
+      "targetLevel": "L3",
+      "currentLevel": "L1",
+      "summary": "Enjoyable, non-frustrating combat with cover, arsenal, expected hit feedback on NPCs & cars, and proper 3D weapon assets.",
+      "gates": [
+        "node engine/test/combat-tools.mjs",
+        "node engine/test/bullet-carve-decals.mjs"
+      ],
+      "watchedPaths": [
+        "engine/page/combat-tools.ts",
+        "engine/page/hands.ts",
+        "engine/page/held.ts",
+        "engine/page/decals.ts"
+      ],
+      "subchecks": [
+        { "id": "combat-feel", "text": "Cover, aiming, self-defense & arsenal feel solid without major bugs", "done": false },
+        { "id": "combat-feedback", "text": "Clear hit feedback on NPCs, cars, and voxel cover", "done": false },
+        { "id": "combat-3d-weapons", "text": "Proper 3D weapon models replace placeholders", "done": false }
+      ],
+      "signoffs": []
+    },
+    {
+      "id": "sound",
+      "name": "Sound & Audio Hygiene",
+      "label": "v1:sound",
+      "targetLevel": "L2",
+      "currentLevel": "L1",
+      "summary": "Every player/world action has at least one passable SFX; volume sliders, mute, tab-blur silence, iOS unlock, zero clipping.",
+      "gates": [
+        "node engine/test/sound.mjs",
+        "node engine/test/sound-combat.mjs",
+        "node engine/test/sounded.mjs"
+      ],
+      "watchedPaths": [
+        "engine/page/sound/"
+      ],
+      "subchecks": [
+        { "id": "sound-coverage", "text": "Action SFX audit: every player & world action has passable audio", "done": false },
+        { "id": "sound-hygiene", "text": "Master/SFX/Music sliders, mute toggle, tab-blur mute & iOS unlock verified", "done": false }
+      ],
+      "signoffs": []
+    },
+    {
+      "id": "ux",
+      "name": "Controls & HUD (KB / Gamepad / Touch)",
+      "label": "v1:ux",
+      "targetLevel": "L3",
+      "currentLevel": "L1",
+      "summary": "Ergonomic GTA Online / FiveM-style controls & HUD across keyboard, gamepad, and touch, with flip & unstuck prompts.",
+      "gates": [
+        "node engine/test/ui-gates.mjs",
+        "node engine/test/intro-hud.mjs",
+        "node engine/test/police-hud.mjs"
+      ],
+      "watchedPaths": [
+        "engine/page/input.ts",
+        "engine/page/gamepad.ts",
+        "engine/page/keys.ts",
+        "engine/page/drive-touch.ts",
+        "engine/page/hud.ts",
+        "engine/page/play-hud.ts",
+        "engine/page/hud-shell.ts"
+      ],
+      "subchecks": [
+        { "id": "ux-kb-mouse", "text": "Keyboard + mouse controls, glyphs & pointer-lock recovery verified", "done": false },
+        { "id": "ux-gamepad", "text": "Gamepad controls & glyphs verified (ROG Ally / controller)", "done": false },
+        { "id": "ux-touch", "text": "Touch HUD & driving/on-foot controls verified on iPhone", "done": false },
+        { "id": "ux-prompts", "text": "Flipped-car HUD prompt and stuck/Unstuck prompt + menu button work", "done": false }
+      ],
+      "signoffs": []
+    },
+    {
+      "id": "ai",
+      "name": "NPC & Police AI",
+      "label": "v1:ai",
+      "targetLevel": "L2",
+      "currentLevel": "L1",
+      "summary": "Basic reasonable NPC, traffic, and police reactions to player driving, combat, and pursuits.",
+      "gates": [
+        "node engine/test/police.mjs",
+        "node engine/test/ai-statetree.mjs"
+      ],
+      "watchedPaths": [
+        "engine/page/police.ts",
+        "engine/page/features/police.ts",
+        "engine/rules/"
+      ],
+      "subchecks": [
+        { "id": "ai-ped-reactions", "text": "Pedestrians react reasonably to nearby cars and combat", "done": false },
+        { "id": "ai-police-pursuit", "text": "Police chase, escalate, lose sight, and clear heat cleanly", "done": false }
+      ],
+      "signoffs": []
+    },
+    {
+      "id": "intro",
+      "name": "First Intro Mission",
+      "label": "v1:intro",
+      "targetLevel": "L3",
+      "currentLevel": "L1",
+      "summary": "Toro Furia police chase -> escape -> garage contact dialogue, name & character picker -> 1-of-3 starter car -> exit phone text installing Valet app.",
+      "gates": [
+        "node engine/test/intro-chase.mjs",
+        "node engine/test/intro-route.mjs",
+        "node engine/test/sf-intro-chase.mjs",
+        "node engine/test/sf-intro-route.mjs"
+      ],
+      "watchedPaths": [
+        "engine/page/intro/",
+        "engine/page/features/intro.ts",
+        "engine/page/features/garages.ts",
+        "engine/page/phone.ts",
+        "engine/page/save.ts"
+      ],
+      "subchecks": [
+        { "id": "intro-furia-chase", "text": "Chase uses Toro Furia 6.0 + Caliber Hawk cruisers with organic driving/boost/hide tutorial prompts", "done": false },
+        { "id": "intro-garage-identity", "text": "Garage contact dialogue lets player enter name & pick character model", "done": false },
+        { "id": "intro-starter-choice", "text": "Player picks 1 of 3 starter cars (Hoshi WRT / Valor Duelist / Marconi 3), persisted for spawn & Valet", "done": false },
+        { "id": "intro-valet-unlock", "text": "Mechanic heat-clearing line + post-exit phone text installs Valet app on click", "done": false },
+        { "id": "intro-recovery-skip", "text": "Failure/reload recovery & returning-player skip verified end-to-end", "done": false }
+      ],
+      "signoffs": []
+    },
+    {
+      "id": "loop",
+      "name": "Post-Intro Loop & Soft-Lock Recovery",
+      "label": "v1:loop",
+      "targetLevel": "L3",
+      "currentLevel": "L1",
+      "summary": "Police/shootouts, garage/respray, unified deliveries + money, Auto Stores podium (buy + free Test Drive), and all 5 recovery flows.",
+      "gates": [
+        "node engine/test/garage.mjs",
+        "node engine/test/garages.mjs",
+        "node engine/test/sf-garage.mjs"
+      ],
+      "watchedPaths": [
+        "engine/page/garage.ts",
+        "engine/page/garages.ts",
+        "engine/page/garage-ui.ts",
+        "engine/page/delivery.ts",
+        "engine/page/delivery-vehicles.ts",
+        "engine/page/delivery-ui.ts",
+        "engine/page/features/delivery.ts",
+        "engine/page/save.ts"
+      ],
+      "subchecks": [
+        { "id": "loop-deliveries", "text": "Unified-pipeline scooter, bespoke delivery vehicles removed, Valet integration, upgrades & shared money", "done": false },
+        { "id": "loop-auto-stores", "text": "SF Auto Stores reuse podium w/ preset palm lighting, buy/color/polish + free Test Drive + hover note", "done": false },
+        { "id": "loop-recovery-all", "text": "Death->hospital, Bay->shore fade, flip prompt, stuck detection + Unstuck, arrest->PD", "done": false },
+        { "id": "loop-prune-cut", "text": "Street races, multiplayer, and unfinished dev modes hidden in public build", "done": false }
+      ],
+      "signoffs": []
+    },
+    {
+      "id": "public",
+      "name": "Public Readiness, CDN & Deploy",
+      "label": "v1:public",
+      "targetLevel": "L3",
+      "currentLevel": "L1",
+      "summary": "Browser/webview fallback, new logo/favicon/OG card, Cloudflare viral cost protection, staging auto-deploy vs manual prod release, F8 feedback.",
+      "gates": [
+        "npm --prefix deploy test",
+        "npm --prefix site run check"
+      ],
+      "watchedPaths": [
+        "deploy/",
+        ".github/workflows/deploy.yml",
+        "engine/page/loading.html"
+      ],
+      "subchecks": [
+        { "id": "public-fallback", "text": "Friendly WebGPU fallback for unsupported browsers & social in-app webviews", "done": false },
+        { "id": "public-branding", "text": "Updated voxels.world logo, favicon & social share OG image", "done": false },
+        { "id": "public-cloudflare-audit", "text": "Cloudflare setup, caching, asset delivery & viral billing-spike audit completed", "done": false },
+        { "id": "public-deploy-split", "text": "Auto-deploy main to dev/staging; manual workflow_dispatch for prod + release notes", "done": false },
+        { "id": "public-feedback", "text": "In-game bug report button (F8) cleanly active & dev banners stripped from prod", "done": false }
+      ],
+      "signoffs": []
+    }
+  ]
+}
