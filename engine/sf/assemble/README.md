@@ -38,7 +38,7 @@ Sixteen nodes, `wells`, `reduce`, `wheels`, `pack`, `paintcolour`, `paint`, `lam
 - `wells` finds the arches on the sealed body. `reduce` runs `reduce_fast.py --outside-only`: the whole body is the outside part (60K triangles, 2048 px colour and normal), no cabin part. `pack` writes the one `outside` node.
 - `wheels` (`wheels_arch.py`) takes the wheels from the body's own arches and nothing else: the hub at each arch's centre, one ground plane under the four tyres, and a tyre radius that leaves the tyre top 7% of the arch radius under the arch circle (`ARCH_GAP`; 17 to 35 mm on car2nb). The reference views carry no wheels on this route, so nothing else can say where they go; a record built from another car's ratios left the tyres 87 to 90 mm under the arch and 25 mm lower at the rear than the front.
 - `lampmask` puts the mask map in `car.glb`: glass (R), head lamp (G), tail lamp (B) and reflector (A) on the outside's colour UVs, from the key views. The sealed body is its input as it is.
-- `car.json` has the same form as on the other route (one node, no panes, no split), so `husk-pack.mjs` and `bake-mesh.mjs --wheels` read it unchanged.
+- `<out>/car.json` has the same form as on the other route (one node, no panes, no split), so `husk-pack.mjs` and `bake-mesh.mjs --wheels` read it unchanged.
 - The rows that need two meshes (cabin share, panes, pane gap, poke, overlap, smoothness, bend, texel size, the pane gate and the side-photo lean) do not exist here. The gate has three rows, in `<out>/gate.json`:
 
 | Row | File | What it holds |

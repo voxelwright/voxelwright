@@ -127,7 +127,7 @@ The default route when `--glass` is not given: one sealed mesh with glass and no
 - The body's views carry no wheels (it was generated without them). Do not look for wheels in them.
 - `--views` on this route is the views the body was made from, which the key views register to (it becomes `--key-mesh-views`). Registering a key view to its own silhouette puts the side views 50 mm out, because the key views carry wheels and the body does not (see the lamp-mask traps).
 - `reduce_fast.py --outside-only` skips the cabin part, so the sealed body is reduced once; uncut1 reduced it twice (labels all 2) and took 64 s against 45 s here at load 23, about 27 s at idle. `pack.py --outside-only` and `manifest.py ... uncut` are the same programs as the other route with a flag.
-- Edge and IoU numbers in `maskgate.json` compare the mask with the key views, which are edited reference pictures, not photographs; the pixel size (about 5 mm) bounds the edge numbers from below.
+- Edge and IoU numbers in `<out>/gates/maskgate.json` compare the mask with the key views, which are edited reference pictures, not photographs; the pixel size (about 5 mm) bounds the edge numbers from below.
 - The tail-lamp row of the lamp gate fails on a car whose key sheet marks too little tail lamp (car2nb: 736 px). That is the gate working; fix the key sheet, never the floor.
 
 ## Refresh when
