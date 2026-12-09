@@ -115,8 +115,8 @@
     },
     {
       "name": "paintcolour", "tool": "python", "program": "zebra.py", "uses": ["glbx.py"],
-      "args": ["{work}/car-packed.glb", "packed", "{work}/zebra", "--wheels", "{work}/wheels.json"],
-      "inputs": ["{work}/car-packed.glb", "{work}/wheels.json"],
+      "args": ["{work}/car-packed.glb", "packed", "{work}/zebra", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
+      "inputs": ["{work}/car-packed.glb", "{work}/wheels.json", "{work}/wells/car.json"],
       "outputs": ["{work}/zebra/zebra-packed.json", "{work}/zebra/n-packed-side.npz", "{work}/zebra/n-packed-front34.npz"]
     },
     {
@@ -127,8 +127,8 @@
     },
     {
       "name": "paint", "routes": ["uncut"], "tool": "python", "program": "smoothshade.py", "uses": ["glbx.py", "glbw.py", "zebra.py", "crease.py"],
-      "args": ["{work}/car-packed.glb", "{work}/car-smooth.glb", "--paint-from", "{work}/zebra/zebra-packed.json", "--or-bake", "{work}/outside-normal-nosrc.png", "--base", "{work}/outside-normal.png", "--judge", "{work}/zebra", "--wheels", "{work}/wheels.json"],
-      "inputs": ["{work}/car-packed.glb", "{work}/zebra/zebra-packed.json", "{work}/zebra/n-packed-side.npz", "{work}/zebra/n-packed-front34.npz", "{work}/outside-normal-nosrc.png", "{work}/outside-normal.png", "{work}/wheels.json"],
+      "args": ["{work}/car-packed.glb", "{work}/car-smooth.glb", "--paint-from", "{work}/zebra/zebra-packed.json", "--or-bake", "{work}/outside-normal-nosrc.png", "--base", "{work}/outside-normal.png", "--judge", "{work}/zebra", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
+      "inputs": ["{work}/car-packed.glb", "{work}/zebra/zebra-packed.json", "{work}/zebra/n-packed-side.npz", "{work}/zebra/n-packed-front34.npz", "{work}/outside-normal-nosrc.png", "{work}/outside-normal.png", "{work}/wheels.json", "{work}/wells/car.json"],
       "outputs": ["{work}/car-smooth.glb", "{work}/car-smooth.json"]
     },
     {
@@ -149,8 +149,8 @@
     },
     {
       "name": "reflection", "tool": "python", "program": "zebra.py", "uses": ["glbx.py"],
-      "args": ["{out}/car.glb", "car", "{work}/zebra", "--wheels", "{work}/wheels.json"],
-      "inputs": ["{out}/car.glb", "{work}/wheels.json"],
+      "args": ["{out}/car.glb", "car", "{work}/zebra", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
+      "inputs": ["{out}/car.glb", "{work}/wheels.json", "{work}/wells/car.json"],
       "outputs": ["{work}/zebra/zebra-car.json", "{work}/zebra/n-car-side.npz", "{work}/zebra/n-car-front34.npz"]
     },
     {

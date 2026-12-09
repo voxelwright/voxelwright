@@ -25,6 +25,8 @@ const carMm = Number(process.env.CAR_MM)
 if (!(carMm > 0)) throw new Error('fairdark: CAR_MM is not set')
 const t0 = performance.now()
 const { json, bin } = parseGlb(readFileSync(inp))
+// The cells below are measured in the primitive's own frame, as source fairing's (which wrote this file) are.
+for (const node of json.nodes ?? []) if (node.matrix || node.rotation || node.scale) throw new Error('fairdark: expects no node rotation or scale')
 const prims = json.meshes.flatMap((mesh) => mesh.primitives)
 const body = prims.reduce((best, p) => (json.accessors[p.attributes.POSITION].count > json.accessors[best.attributes.POSITION].count ? p : best))
 const pos = readAccessor(json, bin, body.attributes.POSITION), nrm = readAccessor(json, bin, body.attributes.NORMAL)
@@ -53,9 +55,12 @@ const cells = new Float32Array(n * 3)
 for (let i = 0; i < n * 3; i++) cells[i] = pos[i] * toCells
 let faired = diffuseNormals(nrm, vertexRings(idx, n), active, SOURCE_FAIR_DEFAULTS.graph)
 faired = ballFilterNormals(cells, faired, active, SOURCE_FAIR_DEFAULTS.ball)
-const acc = json.accessors[body.attributes.NORMAL]
-if (acc.byteOffset ?? 0) throw new Error('fairdark: expects a whole-view NORMAL accessor')
-const bytes = writeGlb(json, bin, new Map([[acc.bufferView, new Uint8Array(Float32Array.from(faired).buffer)]]))
+// The NORMAL accessor's buffer view is replaced whole, so it must hold the normals and nothing else (no other accessor, no stride).
+const acc = json.accessors[body.attributes.NORMAL], nview = json.bufferViews[acc.bufferView]
+if ((acc.byteOffset ?? 0) || acc.componentType !== 5126 || acc.type !== 'VEC3' || nview.byteLength !== n * 12 || (nview.byteStride ?? 12) !== 12 ||
+    json.accessors.some((a) => a !== acc && a.bufferView === acc.bufferView)) throw new Error('fairdark: expects the NORMAL accessor to fill its own float VEC3 buffer view')
+const out = faired instanceof Float32Array ? faired : Float32Array.from(faired)
+const bytes = writeGlb(json, bin, new Map([[acc.bufferView, new Uint8Array(out.buffer, out.byteOffset, out.byteLength)]]))
 writeFileSync(`${outp}.${process.pid}.part`, bytes)
 renameSync(`${outp}.${process.pid}.part`, outp)
 const report = { input: inp, vertices: n, darkVertices: dark, lumaSplit: split, fair: SOURCE_FAIR_DEFAULTS, seconds: +((performance.now() - t0) / 1000).toFixed(1) }

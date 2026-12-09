@@ -1,6 +1,7 @@
 # Zebra (reflection-line) check for a car GLB (#976). Measures how far reflection lines on paint and glass stray from a
 # smooth curve, from the mesh's shading normals (vertex normals, plus its normal map unless --no-nmap).
-#   python -I zebra.py <car.glb> <tag> <out dir> [--no-nmap] [--control] [--views side,front34] [--wheels <wheels.json>]
+#   python -I zebra.py <car.glb> <tag> <out dir> [--no-nmap] [--control] [--views side,front34] [--wheels <wheels.json>] [--wells <wells/car.json>]
+# --wells: the car's front end (wells.py's front_is) points the views and stands the tyres; without it FRONT (env, default x>0) does.
 # --wheels: the game's tyres (wheels.json's default radius, width and centre per wheel, as render5.py stands them) go into the scene as
 #   plain cylinders that hide what is behind them and are never paint (#976). The body has no wheels: without them the empty arches'
 #   liner and suspension detail is read as paint on a car whose paint is as dark as the liner (the patrol: 47K of its 47K side crease
@@ -27,7 +28,7 @@ from PIL import Image
 import glbx
 
 LIMIT_EDGE_MM_P95 = float(os.environ.get('ZEBRA_LIMIT_EDGE_MM_P95', '15'))
-CAR_MM = float(os.environ['CAR_MM']); FRONT = os.environ.get('FRONT', 'x>0')
+CAR_MM = float(os.environ['CAR_MM']); FRONT = os.environ.get('FRONT', 'x>0')   # the default front end when no --wells is given
 WIN_MM, EXCL_MM, CREASE_MM, CREASE_DEG, MIN_PIECE_MM, STRIPE_DEG = 150.0, 8.0, 10.0, 15.0, 100.0, 4.0
 RES = (1600, 900)
 
@@ -76,19 +77,19 @@ def load(path, control, use_nmap):
         p['glass'] = p['name'].lower().startswith('pane')
     return parts
 
-def tyres(path, lo, hi, MM):
+def tyres(path, lo, hi, MM, front):
     """The default tyres of a wheels.json in the GLB's frame (x along the car, y up, z to the right when the front is +x), as render5.py places them."""
-    wh = json.load(open(path)); fs = 1 if FRONT == 'x>0' else -1; xc, zc = (lo[0] + hi[0]) / 2, (lo[2] + hi[2]) / 2; out = []
+    wh = json.load(open(path)); fs = 1 if front == 'x>0' else -1; xc, zc = (lo[0] + hi[0]) / 2, (lo[2] + hi[2]) / 2; out = []
     for key, w in wh['wheels'].items():
         R, Wd = w['radius_mm']['default'], w['width_mm']['default']; side = 1 if key.endswith('right') else -1
         c = o3d.geometry.TriangleMesh.create_cylinder(radius=R / MM, height=Wd / MM, resolution=64, split=1)
-        c.translate((xc + w['arch_centre_mm'][0] / MM, lo[1] + w.get('default_centre_y_mm', w['arch_centre_mm'][1]) / MM,
+        c.translate((xc + w.get('default_centre_x_mm', w['arch_centre_mm'][0]) / MM, lo[1] + w.get('default_centre_y_mm', w['arch_centre_mm'][1]) / MM,
                      zc + fs * side * (w['default_outer_face_outboard_mm'] - Wd / 2) / MM))
         out.append((np.asarray(c.vertices, np.float64), np.asarray(c.triangles, np.int64)))
     return out
 
-def views_of(lo, hi):
-    mid = (lo + hi) / 2; L = (hi - lo)[0]; fs = 1 if FRONT == 'x>0' else -1
+def views_of(lo, hi, front):
+    mid = (lo + hi) / 2; L = (hi - lo)[0]; fs = 1 if front == 'x>0' else -1
     up = np.array([0, 1.0, 0]); left = np.array([0, 0, -1.0 * fs]); fwd = np.array([fs * 1.0, 0, 0])
     ctr = mid.copy()
     return {'side': (ctr, left + up * 0.08, L * 1.55), 'front34': (ctr, fwd * 0.8 + left * 0.6 + up * 0.28, L * 1.6),
@@ -122,16 +123,17 @@ def moments_fit(mask, vals, h):
         out[ok, c] = np.linalg.solve(Ao, rhs[..., None])[:, 0, 0]
     return out, ok
 
-def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'), wheels=None):
-    t0 = time.time(); os.makedirs(out, exist_ok=True)
+def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'), wheels=None, wells=None):
+    t0 = time.time(); os.makedirs(out, exist_ok=True); front = json.load(open(wells))['front_is'] if wells else FRONT
+    if front not in ('x>0', 'x<0'): raise ValueError(f'zebra: front {front!r} is neither x>0 nor x<0')
     parts = load(path, control, use_nmap)
     allp = np.concatenate([p['pos'] for p in parts]); lo, hi = allp.min(0), allp.max(0); MM = CAR_MM / (hi - lo)[0]
     scene = o3d.t.geometry.RaycastingScene(); gid = []
     for k, p in enumerate(parts):
         scene.add_triangles(o3d.core.Tensor(p['pos'].astype(np.float32)), o3d.core.Tensor(p['idx'].astype(np.uint32))); gid.append(k)
-    tyre = tyres(wheels, lo, hi, MM) if wheels else []
+    tyre = tyres(wheels, lo, hi, MM, front) if wheels else []
     for tp, ti in tyre: scene.add_triangles(o3d.core.Tensor(tp.astype(np.float32)), o3d.core.Tensor(ti.astype(np.uint32)))
-    VW = views_of(lo, hi); per = {}
+    VW = views_of(lo, hi, front); per = {}
     for vname in views:
         eye, D = rays(*VW[vname]); H, W = D.shape[:2]
         rr = np.concatenate([np.broadcast_to(eye, D.shape), D], -1).reshape(-1, 6).astype(np.float32)
@@ -167,7 +169,7 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
     cols = np.concatenate([v['C'][v['valid'] & ~v['G'] & ~v['T']] for v in per.values()])
     q = np.clip((cols * 8).astype(int), 0, 7); key = q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2]; mode = np.bincount(key).argmax()
     paint_col = cols[key == mode].mean(0); has_panes = any(p['glass'] for p in parts)
-    res = {'tag': tag, 'glb': path, 'control': control, 'wheels': wheels, 'normal_map': use_nmap and any(p.get('nmap') is not None for p in parts),
+    res = {'tag': tag, 'glb': path, 'control': control, 'wheels': wheels, 'front_is': front, 'normal_map': use_nmap and any(p.get('nmap') is not None for p in parts),
            'paint_rgb': [round(float(x), 3) for x in paint_col], 'limit_edge_mm_p95': LIMIT_EDGE_MM_P95, 'views': {}}
     up = np.array([0, 1.0, 0])
     for vname, v in per.items():
@@ -244,5 +246,5 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
 
 if __name__ == '__main__':
     a = sys.argv[1:]; vs = next((a[i + 1] for i, x in enumerate(a) if x == '--views'), 'side,front34').split(',')
-    wp = a[a.index('--wheels') + 1] if '--wheels' in a else None
-    run(a[0], a[1], a[2], control='--control' in a, use_nmap='--no-nmap' not in a, views=vs, wheels=wp)
+    wp = a[a.index('--wheels') + 1] if '--wheels' in a else None; wl = a[a.index('--wells') + 1] if '--wells' in a else None
+    run(a[0], a[1], a[2], control='--control' in a, use_nmap='--no-nmap' not in a, views=vs, wheels=wp, wells=wl)

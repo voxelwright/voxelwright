@@ -152,7 +152,7 @@ The default route when `--glass` is not given: one sealed mesh with glass and no
   node fairs the class under the split with source fairing's own filters (9.9 / 7.4 mm after). Measure a source with `zebra.py <fair.glb> src <dir>
   --no-nmap --wheels <wheels.json>`: whatever the source carries, every later stage inherits.
 - Without the game's tyres in the scene, `zebra.py` and `crease.py` read the empty arches' liner as paint on a dark car (47K of the patrol's side
-  crease pixels, half of them inside the arches). `--wheels` puts the default tyres in.
+  crease pixels, half of them inside the arches). `--wheels` puts the default tyres in; `--wells <wells/car.json>` gives the front end (without it zebra assumes the front is x>0).
 - Whether an 8-bit paint bake steps depends on the car, so measure, don't pick by rule. The same geometry bake as a float map passes both rows
   (Rove 6.2 / 14.5 mm and 0.84, Furia 3.8 / 8.9 mm and 0.93). Rounded to 8 bits, the Rove's flat doors step (27.8 / 19.9 mm), while the Furia
   (11.2 / 10.9, 0.93) and the faired patrol (13.0 / 9.9, 0.87) still pass. The uncut `paint` node therefore builds flat paint and the bake, gates

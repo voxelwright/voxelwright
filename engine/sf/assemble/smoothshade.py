@@ -112,14 +112,14 @@ def main(inp, outp, nosrc=None, paint_rgb=None, base=None, feather=None):
     glbw.save(outp, J, B, replace); rep['seconds'] = round(time.time() - t0, 1)
     json.dump(rep, open(outp.replace('.glb', '.json'), 'w'), indent=1); print(json.dumps(rep))
 
-def pick(inp, outp, bake, paint_rgb, base, judge, wheels):
+def pick(inp, outp, bake, paint_rgb, base, judge, wheels, wells):
     import zebra, crease
     cand, res = {'flat': 'flat', 'bake': bake}, {}
     for tag, ns in cand.items():
         main(inp, outp.replace('.glb', f'-{tag}.glb'), ns, paint_rgb, base, feather=0.5)
-        z = zebra.run(outp.replace('.glb', f'-{tag}.glb'), f'smooth-{tag}', judge, wheels=wheels)
-        mm = [vv['paint']['edge_mm_p95'] for vv in z['views'].values() if vv['paint']['measured_m2'] >= 0.05 and vv['paint']['edge_mm_p95'] is not None]
-        res[tag] = {'paint_edge_mm_p95_max': max(mm) if mm else None}
+        z = zebra.run(outp.replace('.glb', f'-{tag}.glb'), f'smooth-{tag}', judge, wheels=wheels, wells=wells)
+        mm = [vv['paint']['edge_mm_p95'] for vv in z['views'].values() if vv['paint']['measured_m2'] >= 0.05]   # the views gate_uncut.py reads
+        res[tag] = {'paint_edge_mm_p95_max': max(mm) if mm and None not in mm else None}   # a measured view with no reading fails
     c = crease.measure(judge, 'packed', [f'smooth-{t}' for t in cand])
     for t in cand:
         r = res[t]; r['crease'] = c['min_share_of_ref'][f'smooth-{t}']
@@ -127,8 +127,10 @@ def pick(inp, outp, bake, paint_rgb, base, judge, wheels):
     chosen = 'bake' if res['bake']['passes'] and res['bake']['crease'] > res['flat']['crease'] else 'flat'
     for t in cand:
         for ext in ('.glb', '.json', '-mask.png'):
-            src = outp.replace('.glb', f'-{t}{ext}')
-            if t == chosen: os.replace(src, outp.replace('.glb', ext))
+            src, dst = outp.replace('.glb', f'-{t}{ext}'), outp.replace('.glb', ext)
+            if not os.path.exists(src):   # the mask is written only when the body has a normal map: drop a stale one
+                if t == chosen and os.path.exists(dst): os.remove(dst)
+            elif t == chosen: os.replace(src, dst)
             else: os.remove(src)
     rep = json.load(open(outp.replace('.glb', '.json'))); rep['pick'] = {'chosen': chosen, 'candidates': res}
     json.dump(rep, open(outp.replace('.glb', '.json'), 'w'), indent=1); print(json.dumps(rep['pick']))
@@ -136,5 +138,5 @@ def pick(inp, outp, bake, paint_rgb, base, judge, wheels):
 if __name__ == '__main__':
     a = sys.argv[1:]; arg = lambda k: a[a.index(k) + 1] if k in a else None
     paint_rgb = json.load(open(arg('--paint-from')))['paint_rgb']
-    if arg('--or-bake'): pick(a[0], a[1], arg('--or-bake'), paint_rgb, arg('--base'), arg('--judge'), arg('--wheels'))
+    if arg('--or-bake'): pick(a[0], a[1], arg('--or-bake'), paint_rgb, arg('--base'), arg('--judge'), arg('--wheels'), arg('--wells'))
     else: main(a[0], a[1], arg('--nosrc'), paint_rgb, arg('--base'))

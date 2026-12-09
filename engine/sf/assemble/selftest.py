@@ -294,7 +294,7 @@ def dark_paint_fair(bad):
     import subprocess, shutil
     d = tempfile.mkdtemp(prefix='vw-fairdark-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '4600'}
     node = os.environ.get('VW_NODE') or shutil.which('node')
-    if not node: print('  skip dark paint fairing: no node'); return
+    if not node: bad.append('dark paint fairing: no node (set VW_NODE)'); return
     def zebra(glb, tag):
         subprocess.run([sys.executable, '-I', '-B', f'{here}/zebra.py', glb, tag, d, '--views', 'side'], capture_output=True, text=True, env=env, check=True)
         return json.load(open(f'{d}/zebra-{tag}.json'))['views']['side']['paint']
@@ -306,6 +306,42 @@ def dark_paint_fair(bad):
         e = q['edge_mm_p95']; ok = q['measured_m2'] >= 0.05 and e is not None and ((e <= 15) == want_pass)
         if not ok: bad.append(f'{name}: stripe-edge p95 {e} mm over {q["measured_m2"]} m2, want {"at most" if want_pass else "over"} 15')
         else: print(f'  ok   {name}: stripe-edge p95 {e} mm over {q["measured_m2"]} m2 ({"passes" if want_pass else "fails"} 15)')
+def zebra_front(bad):
+    # Review of #976: zebra.py took the front end from FRONT (env, default x>0), which no node sets, so on a body whose wells.py front is x<0 its
+    # views looked at the far side and its tyres stood on the wrong sides. The same crumpled panel and one tyre, turned 180 degrees about y (a car
+    # whose front is x<0), must measure as the original does when --wells says x<0.
+    import subprocess
+    d = tempfile.mkdtemp(prefix='vw-front-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '4600'}
+    panel_glb(f'{d}/a.glb', 0, crumple_deg=1.5, nx=160, ny=56)
+    raw = open(f'{d}/a.glb', 'rb').read(); jl = struct.unpack_from('<I', raw, 12)[0]; J = json.loads(raw[20:20 + jl]); body = bytearray(raw[28 + jl:])
+    for k in (0, 1):   # positions and normals: (x, y, z) -> (-x, y, -z), a proper rotation, so the winding stays
+        v = J['bufferViews'][J['accessors'][k]['bufferView']]; a = np.frombuffer(body, np.float32, v['byteLength'] // 4, v['byteOffset']).reshape(-1, 3) * [-1, 1, -1]
+        body[v['byteOffset']:v['byteOffset'] + v['byteLength']] = a.astype(np.float32).tobytes()
+        if 'min' in J['accessors'][k]: J['accessors'][k]['min'], J['accessors'][k]['max'] = a.min(0).tolist(), a.max(0).tolist()
+    js = json.dumps(J).encode(); js += b' ' * (-len(js) % 4)
+    with open(f'{d}/b.glb', 'wb') as f:
+        f.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(body))); f.write(struct.pack('<II', len(js), 0x4E4F534A)); f.write(js)
+        f.write(struct.pack('<II', len(body), 0x004E4942)); f.write(bytes(body))
+    tyre = lambda x: {'wheels': {'front_left': {'radius_mm': {'default': 450.0}, 'width_mm': {'default': 200.0}, 'arch_centre_mm': [x, 500.0], 'default_centre_x_mm': x,
+                                                  'default_centre_y_mm': 600.0, 'default_outer_face_outboard_mm': 600.0}}}
+    for name, x, front in (('a', 1000.0, 'x>0'), ('b', -1000.0, 'x<0')):
+        json.dump(tyre(x), open(f'{d}/wheels-{name}.json', 'w')); json.dump({'front_is': front, 'wheels': {}}, open(f'{d}/wells-{name}.json', 'w'))
+    def side(glb, tag, *extra):
+        subprocess.run([sys.executable, '-I', '-B', f'{here}/zebra.py', f'{d}/{glb}.glb', tag, d, '--views', 'side', '--wheels', f'{d}/wheels-{glb}.json', *extra],
+                       capture_output=True, text=True, env=env, check=True)
+        return json.load(open(f'{d}/zebra-{tag}.json'))['views']['side']['paint']
+    a, b = side('a', 'a', '--wells', f'{d}/wells-a.json'), side('b', 'b', '--wells', f'{d}/wells-b.json')
+    if not (abs(a['measured_m2'] - b['measured_m2']) <= 0.02 * a['measured_m2'] and a['edge_mm_p95'] is not None and b['edge_mm_p95'] is not None and abs(a['edge_mm_p95'] - b['edge_mm_p95']) <= 1.0):
+        bad.append(f'zebra front: the turned panel (front x<0) measures {b} against {a} for the original')
+    else: print(f'  ok   zebra front: the panel turned to front x<0 measures {b["measured_m2"]} m2, {b["edge_mm_p95"]} mm as the original ({a["measured_m2"]} m2, {a["edge_mm_p95"]} mm)')
+    # The fault itself: front34 must look at the front end, and a left tyre must stand on the car's left (-z when the front is +x, +z when it is -x).
+    # The turned panel alone cannot show it: views and tyres flip together, so the old code measured the far face of the same panel.
+    os.environ.setdefault('CAR_MM', '4600'); sys.path.insert(0, here); import zebra
+    lo, hi = np.array([-0.5, 0.0, -0.2]), np.array([0.5, 0.3, 0.2])
+    for front, fs in (('x>0', 1), ('x<0', -1)):
+        look = zebra.views_of(lo, hi, front)['front34'][1]; tz = zebra.tyres(f'{d}/wheels-a.json', lo, hi, 4600.0, front)[0][0][:, 2].mean()
+        if look[0] * fs <= 0 or tz * fs >= 0: bad.append(f'zebra front {front}: front34 looks along x {look[0]:+.2f}, the left tyre stands at z {tz:+.3f}')
+        else: print(f'  ok   zebra front {front}: front34 looks from x {look[0]:+.2f} (the front end), the left tyre stands at z {tz:+.3f} (the car\'s left)')
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -328,11 +364,12 @@ def main():
     lamp_spill(bad)
     lamp_gate(bad)
     uncut_wheels(bad)
+    zebra_front(bad)
     squared_flare(bad)
     paint_map_steps(bad)
     dark_paint_fair(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
-    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it')
+    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names')
 if __name__ == '__main__':
     import shutil
     try: main()
