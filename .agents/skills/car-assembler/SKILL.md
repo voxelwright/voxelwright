@@ -70,6 +70,14 @@ same file loaded again.
 
 ## Traps
 
+- The wheel stages assumed a white studio backdrop and a light hub badge on each wheel (foreground `< 235`, the hub a light
+  blob enclosed by dark). A generated car on a flat grey backdrop with black wheels gave no wheels and `wheels` failed with
+  `KeyError: 'front'` (#1002). The `views` node now owns the backdrop (made pure white in `<out>/work/views/`; only it reads
+  `--views`), and `wheelview.py` finds each tyre as an outline circle with no badge. Two traps met building it: the circle
+  through the outer ends of the dark rows above the floor reads the wheel well as tyre (297 px for a 185 px tyre), so only
+  the lower arc is scored; and a loaded tyre's hub sits a few pixels nearer the floor than its outline radius, so the fit
+  lets the outline's bottom fall up to 0.08 R below the floor. `selftest.py` (run by `engine/test/car-assembler.mjs` when
+  the venv is present) covers both on a synthetic view.
 - `classify.py` and `wells.py` used to write their `classes`, `envelope` and `wells` folders beside the program. Run from the
   checkout, that put mesh-derived files in the repository. They now write to the working directory.
 - `glasspanes.py` rewrote the panes' `.npz` and `.json` in place. It also preferred a stale `panes-holefit.npz` left by an

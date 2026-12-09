@@ -3,7 +3,7 @@
   "inputs": {
     "body": "the glassless faired mesh (.glb)",
     "glass": "the with-glass faired mesh of the same car (.glb)",
-    "views": "the reference views folder (left.png, right.png)",
+    "views": "the reference views folder (front, left, rear, right .png), any flat or smoothly shaded backdrop: only the views node reads it",
     "lengthMm": "the car's length in mm",
     "out": "the output folder"
   },
@@ -15,6 +15,12 @@
   },
   "runnerWrites": ["{work}/args.json", "{work}/stages.json"],
   "nodes": [
+    {
+      "name": "views", "tool": "python", "program": "views.py",
+      "args": ["{views}", "{work}/views"],
+      "inputs": ["{views}/front.png", "{views}/left.png", "{views}/rear.png", "{views}/right.png"],
+      "outputs": ["{work}/views/front.png", "{work}/views/left.png", "{work}/views/rear.png", "{work}/views/right.png", "{work}/views/views.json"]
+    },
     {
       "name": "classify", "tool": "python", "program": "classify.py", "uses": ["glbio.py"],
       "args": ["car", "{body}"],
@@ -65,8 +71,8 @@
     },
     {
       "name": "wheels", "tool": "python", "program": "wheels.py", "uses": ["wheelview.py"],
-      "args": ["{work}/wells/car.json", "{views}", "{work}/wheels.json", "{body}"],
-      "inputs": ["{work}/wells/car.json", "{views}/left.png", "{views}/right.png", "{body}"],
+      "args": ["{work}/wells/car.json", "{work}/views", "{work}/wheels.json", "{body}"],
+      "inputs": ["{work}/wells/car.json", "{work}/views/left.png", "{work}/views/right.png", "{body}"],
       "outputs": ["{work}/wheels.json"]
     },
     {
@@ -133,8 +139,8 @@
     },
     {
       "name": "wheelgate", "tool": "python", "program": "wheelgate.py", "uses": ["wheelview.py", "meshside.py", "glbio.py", "report.py"],
-      "args": ["{out}/car.json", "{views}", "{body}", "{work}/wells/car.json", "{out}/wheelgate.json"],
-      "inputs": ["{out}/car.json", "{views}/left.png", "{body}", "{work}/wells/car.json"],
+      "args": ["{out}/car.json", "{work}/views", "{body}", "{work}/wells/car.json", "{out}/wheelgate.json"],
+      "inputs": ["{out}/car.json", "{work}/views/left.png", "{body}", "{work}/wells/car.json"],
       "outputs": ["{out}/wheelgate.json"]
     },
     {
@@ -156,8 +162,8 @@
     },
     {
       "name": "photogate", "tool": "python", "program": "photogate.py", "uses": ["glbslice.py"],
-      "args": ["{out}/car.glb", "{views}/left.png", "{gates}/photogate.json"],
-      "inputs": ["{out}/car.glb", "{views}/left.png"],
+      "args": ["{out}/car.glb", "{work}/views/left.png", "{gates}/photogate.json"],
+      "inputs": ["{out}/car.glb", "{work}/views/left.png"],
       "outputs": ["{gates}/photogate.json"]
     }
   ]

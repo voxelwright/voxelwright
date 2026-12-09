@@ -1,4 +1,4 @@
-# Wheel record from wells.json + the original side views.   python -I wheels.py <wells.json> <views dir> <out.json>   (CAR_MM in env)
+# Wheel record from wells.json + the reference side views as the views node writes them (backdrop white, #1002).   python -I wheels.py <wells.json> <views dir> <out.json>   (CAR_MM in env)
 # Per wheel: arch centre/radius, lip plane, usable depth. Fit rules (same for every car):
 #  largest tyre radius = arch radius - 15 mm; smallest = arch radius / 1.25; largest width = usable depth p10 - 15 mm inset;
 #  smallest width = 0.45 x default radius. husk10b: the default is taken relative to the arch, so it holds whatever the generator
