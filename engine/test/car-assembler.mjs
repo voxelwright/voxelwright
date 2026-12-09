@@ -2,10 +2,17 @@
 // engine/sf/assemble, every input is a workflow input or made by an earlier node, and no two nodes write one file.
 // It reads only nodes.json and the folder, so it runs without Python, Blender or a GPU. It also proves it can fail:
 // the list with one program renamed, one input made later than it is read, and one output written twice must each fault.
+// The reference views have one owner (#1002): only the `views` node reads {views}; every other node reads the views it
+// writes, backdrop made white. When the assembler's venv is present, engine/sf/assemble/selftest.py also runs the views
+// node and the wheel finder on a synthetic grey-backdrop side view with badge-free black wheels (the old finder found none).
 //
 //   node test/car-assembler.mjs [nodes.json]     (default engine/sf/assemble/nodes.json)
 
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { LIST, listFaults, loadList } from '../sf/assemble/run.mjs'
 
 const path = process.argv[2] ?? LIST
@@ -29,3 +36,25 @@ optional.nodes.find((n) => n.name === 'glassgate').inputs.push('{work}/sheetglas
 optional.nodes.find((n) => n.name === 'sheetglass').when = 'sheetWithGlass'
 assert.ok(listFaults(optional).some((f) => f.includes('runs only when sheetWithGlass')), 'a plain input from an optional node must fault')
 console.log('  ok   a missing program, an input read too early, an output written twice and an optional input each fault')
+
+const readsViews = (l) => l.nodes.filter((n) => n.name !== 'views' && JSON.stringify([n.args, n.inputs, n.optional ?? []]).includes('{views}')).map((n) => n.name)
+const viewsFaults = (l) => [...(l.nodes[0]?.name === 'views' ? [] : ['the views node is not first']), ...readsViews(l).map((n) => `${n} reads {views}, not {work}/views`)]
+const vf = viewsFaults(list)
+if (vf.length) {
+  console.error(`car-assembler: ${vf.join('; ')}`)
+  process.exit(1)
+}
+const direct = copy(); direct.nodes.find((n) => n.name === 'wheelgate').args[1] = '{views}'
+assert.ok(viewsFaults(direct).some((f) => f.includes('wheelgate reads {views}')), 'a node reading the source views must fault')
+console.log('  ok   only the views node reads the source views; a node reading them directly faults')
+
+const python = process.env.VW_ASSEMBLE_PYTHON ?? join(homedir(), '.village/engine/assemble/venv/bin/python')
+if (!existsSync(python)) console.log(`  skip the wheel finder self-test: no assembler Python at ${python} (set VW_ASSEMBLE_PYTHON)`)
+else {
+  const r = spawnSync(python, ['-I', '-B', new URL('../sf/assemble/selftest.py', import.meta.url).pathname], { encoding: 'utf8' })
+  process.stdout.write(r.stdout.trimEnd().replace(/^/gm, '  ') + '\n')
+  if (r.status !== 0) {
+    console.error(`car-assembler: the wheel finder self-test failed (exit ${r.status})\n${r.stderr}`)
+    process.exit(1)
+  }
+}
