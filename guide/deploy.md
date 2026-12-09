@@ -129,8 +129,8 @@ voxels.world earns nothing, so a viral week must not become a bill. Requests for
 
 Measured on voxels.world on December 9, 2026, with a new visitor in headless Chromium on a desktop-sized window:
 
-- At 25 Mbit/s and 40 ms: the first frame at 9 s, the whole view at 21 s, after 474 requests and 28 MB.
-- About **220 Worker requests** by the time the view around the player has settled. Standing still adds none, and two minutes of walking (about 100 m) added two. Driving across the city loads more, which was not measured, so the table below also takes 1,000.
+- At 25 Mbit/s and 40 ms: the player's surroundings after 4.5 MB on the wire, which took between 2 and 9 s over three runs on a desktop with an integrated GPU; the whole view at 17 to 21 s (28 MB). Streaming goes on after that, to about 57 MB and 650 requests 45 seconds later.
+- About **220 Worker requests** by the time the view around the player has settled. Standing still adds none, and two minutes of walking (about 100 m) added two. Driving across the city loads more, which was not measured: the 1,000 in the table below is a guess for a long drive. (A visitor who saw every part of the city would ask for about 6,000 files.)
 
 ### On the Workers Free plan
 

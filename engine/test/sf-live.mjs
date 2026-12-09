@@ -32,18 +32,23 @@ await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 40
 const asked = new Map(), done = []
 cdp.on('Network.responseReceived', (e) => asked.set(e.requestId, { url: e.response.url, status: e.response.status, encoding: e.response.headers['content-encoding'] ?? e.response.headers['Content-Encoding'] ?? '' }))
 cdp.on('Network.loadingFinished', (e) => { const a = asked.get(e.requestId); if (a) done.push({ ...a, wire: e.encodedDataLength, at: Date.now() }) })
+/** When each request that runs the Worker (deploy/cloudflare.config.ts runWorkerFirst; the rest are free static
+ * assets) was made. Counted on the context: the page's own session does not see what its workers ask for. */
+const ranWorker = []
+context.on('request', (r) => {
+  const to = new URL(r.url())
+  if (!r.serviceWorker() && to.host === new URL(url).host && /^\/(?:releases|bay|api)\/|^\/weather$/.test(to.pathname)) ranWorker.push(Date.now())
+})
 const sent = (to) => {
   const kinds = {}
-  let n = 0, wire = 0, worker = 0
+  let n = 0, wire = 0
   for (const d of done) {
     if (d.at > to) continue
     n++; wire += d.wire
-    // The paths that run the Worker (deploy/cloudflare.config.ts runWorkerFirst); the rest are free static assets.
-    if (/^\/(?:releases|bay|api)\/|^\/weather$/.test(new URL(d.url).pathname)) worker++
     const path = new URL(d.url).pathname, kind = path.includes('/tiles/') ? 'tiles' : path.includes('/far/') ? 'far' : path.includes('/releases/') ? 'release' : /\.(js|wasm|css|woff2)$/.test(path) ? 'code' : 'other'
     kinds[kind] = (kinds[kind] ?? 0) + d.wire
   }
-  return { requests: n, workerRequests: worker, wireMB: mb(wire), of: Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, mb(v)])) }
+  return { requests: n, workerRequests: ranWorker.filter((at) => at <= to).length, wireMB: mb(wire), of: Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, mb(v)])) }
 }
 
 const results = { url, at: new Date().toISOString() }
