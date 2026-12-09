@@ -92,14 +92,14 @@ interface Entry {
 }
 
 /**
- * `onCost(scale, spanMs, sumMs)`: a frame's reading, with the render scale it was drawn at. `onOff(why)`: it turned
+ * `onCost(scale, sumMs, spanMs)`: a frame's reading (its passes added up, and its first pass's start to its last one's end), with the render scale it was drawn at. `onOff(why)`: it turned
  * itself off (the governor then has no whole cost and steers as on a tile-based GPU).
  */
 export function createFrameCost(opts: {
   device: GPUDevice
   isLost: () => boolean
   faults: string[]
-  onCost: (scale: number, spanMs: number, sumMs: number) => void
+  onCost: (scale: number, sumMs: number, spanMs: number) => void
   onOff: (why: string) => void
 }): FrameCost {
   const { device, isLost, faults, onCost, onOff } = opts
@@ -145,7 +145,7 @@ export function createFrameCost(opts: {
     if (frame - e.frame < TRACE) tSpan[e.frame % TRACE] = spanMs
     // In order, passes cannot add up to more than the stretch they lie in (half a ms and 5% for the stamps' rounding).
     if (sumMs > spanMs * 1.05 + 0.5 && ++overlapped >= 8 && overlapped * 4 > read) { turnOff('pass times overlap: this GPU does not draw passes in order'); return }
-    if (on) onCost(e.scale, spanMs, sumMs)
+    if (on) onCost(e.scale, sumMs, spanMs)
   }
 
   for (let i = 0; i < RING; i++) {

@@ -31,7 +31,9 @@ function run({ frames, load, budget = B60, role = 'drive', config = {}, clocked 
     // A reading of the frame drawn two frames ago, on every third frame.
     if (clocked && i >= 2 && i % 3 === 0) {
       const at = drawnAt[i - 2], j = 1 + (l.jitter ?? 0) * noise(i)
-      g.sample(at, l.k * at * at * j * (1 - 0.06 * Math.min(sheds[i - 2] ?? 0, 3)), fixed * j)
+      // (The whole frame's cost, as gpu-frame-cost.ts gives it where every pass is timed: the model steers.)
+      const scaled = l.k * at * at * j * (1 - 0.06 * Math.min(sheds[i - 2] ?? 0, 3))
+      g.sample(at, scaled, fixed * j, scaled + fixed * j)
     }
     // The interval: the vsync the frame made (a lock waits for its own), or late if the CPU or the GPU took longer.
     const work = Math.max(cost, l.cpu ?? 3)
@@ -187,11 +189,13 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
   const cpuBound = run({ frames: 1200, clocked: false, load: () => ({ k: 4, cpu: 20 }) })
   assert.equal(cpuBound.downs, 0, 'unclocked: CPU-bound late frames must not lower the scale (#155)')
   // Escalating holds: a load just over the line does not saw up and down every second.
+  // (The page opens at the Quality scale and climbs to its level in the first seconds, #941: counted apart.)
   const edge = run({ frames: 3600, clocked: false, load: () => ({ k: 15.5 }) })
-  assert.ok(edge.changes <= 12, `unclocked: ${edge.changes} changes on a load at the edge in a minute`)
-  const noHold = run({ frames: 3600, clocked: false, load: () => ({ k: 15.5 }), config: { dropHolds: [0], probeDwell: 1 } })
-  assert.ok(noHold.changes > edge.changes * 2, `unclocked control: without holds it should saw (${noHold.changes} vs ${edge.changes})`)
-  console.log(`res-governor unclocked: GPU-bound -> ${gpuBound.scales[1199].toFixed(3)}, CPU-bound held, edge ${edge.changes} changes (no holds: ${noHold.changes})`)
+  const edgeAfter = changesIn(edge.scales, 600, 3600), edgeClimb = changesIn(edge.scales, 0, 600)
+  assert.ok(edgeAfter <= 6 && edgeClimb <= 12, `unclocked: ${edgeClimb} changes finding the level and ${edgeAfter} in the 50 s after on a load at the edge`)
+  const noHold = run({ frames: 3600, clocked: false, load: () => ({ k: 15.5 }), config: { dropHolds: [0], probeDwell: 1, descendHold: 0 } })
+  assert.ok(changesIn(noHold.scales, 600, 3600) > Math.max(12, edgeAfter * 2), `unclocked control: without holds it should saw (${changesIn(noHold.scales, 600, 3600)} vs ${edgeAfter})`)
+  console.log(`res-governor unclocked: GPU-bound -> ${gpuBound.scales[1199].toFixed(3)}, CPU-bound held, edge ${edgeClimb} changes finding its level then ${edgeAfter} (no holds: ${changesIn(noHold.scales, 600, 3600)})`)
 }
 
 // ── 8. Pinned and resting. ─────────────────────────────────────────────────────────────────────────────────────
@@ -217,19 +221,21 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
 // `driveMin` (Spatial or Off) stop at `min` (0.5). Holds the floor: on the old governor `driveMin` is ignored and it stops at 0.5.
 {
   const TSR = { ...RANGE, driveMin: 0.35 }
-  const heavy = () => ({ sample: (g, at) => g.sample(at, 120 * at * at, 6) })
+  // (The whole frame's cost, so the model drives; `returnPicture` off, since this case is the floor itself: case 12 holds what happens after it.)
+  const heavy = () => ({ sample: (g, at) => g.sample(at, 120 * at * at, 6, 120 * at * at + 6) })
+  const FLOOR = { returnPicture: false }
   const settle = (g, budget, frames = 900) => { for (let i = 0; i < frames; i++) { if (i % 3 === 0) heavy().sample(g, g.scale); g.frame({ budgetMs: budget, intervalMs: budget * 2, workCpuMs: 2 }) } }
-  const drive = createGovernor(TSR)
+  const drive = createGovernor(TSR, FLOOR)
   settle(drive, B60)
   assert.equal(drive.scale, 0.35, `Performance with TSR drives to its floor (got ${drive.scale})`)
   assert.equal(drive.floor, 0.35, `Governor.floor exposes driveMin in drive role (got ${drive.floor})`)
   assert.ok(drive.lateShare > 0.5, `Governor.lateShare tracks late intervals in clocked drive role (got ${drive.lateShare})`)
   assert.equal(drive.range.driveMin, 0.35)
-  const plain = createGovernor(RANGE)
+  const plain = createGovernor(RANGE, FLOOR)
   settle(plain, B60)
   assert.equal(plain.scale, 0.5, `without driveMin Performance stops at min (got ${plain.scale})`)
   assert.equal(plain.floor, 0.5)
-  const guard = createGovernor(TSR)
+  const guard = createGovernor(TSR, FLOOR)
   guard.setRole('guard')
   assert.equal(guard.floor, 0.5, `Governor.floor keeps min in guard role (got ${guard.floor})`)
   settle(guard, B30)

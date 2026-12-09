@@ -201,7 +201,7 @@ export interface FrameLoopDeps {
   readonly getScale: () => number
   readonly getFlags: () => number
   readonly fit: () => Offscreen
-  readonly steer: (budget: number, gap: number, calm?: boolean) => void
+  readonly steer: (budget: number, gap: number, calm?: boolean, heldMs?: number, arriving?: boolean) => void
   readonly shedding: (step: QualityStep) => boolean
   readonly fixedGpuMs: () => number
   readonly drawnScale: { renderScale: number; shed: number }
@@ -425,14 +425,22 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   // The frame's whole GPU cost (gpu-frame-cost.ts, #941): every pass stamped, on a GPU that draws them in order and
   // whose clock the governor believes (`clocked`: not a phone's). `?framecost=0` leaves it out.
   const frameCost: FrameCost | null = clocked && query.get('framecost') !== '0' && passesInOrder((gpu.adapter as { info?: { vendor?: string } }).info)
-    ? createFrameCost({ device, isLost, faults: gpu.faults, onCost: (_at, _spanMs, _sumMs) => {}, onOff: (why) => { report.notes.push(`frame cost off: ${why}`) } })
+    ? createFrameCost({
+        device, isLost, faults: gpu.faults,
+        // The governor's whole-cost sample: the frame's passes added up, of which the march's share (its last reading,
+        // by the pixels) grows with the scale and the rest is taken as fixed.
+        onCost: (at, sumMs) => { if (marchPerScale2 > 0) pacing.governor.sample(at, marchPerScale2 * at * at, 0, sumMs) },
+        onOff: (why) => { report.notes.push(`frame cost off: ${why}`) },
+      })
     : null
+  /** The march's last span over the scale it was drawn at, squared: ms at scale 1 (0 before the frame clock's first reading). */
+  let marchPerScale2 = 0
   let taaMs = 0, gtaoMs = 0, clusterLightsMs = 0, dynShadowsMs = 0, volCloudsMs = 0, froxelFogMs = 0
   const frameClock = createFrameClock(started)
   let frameMs = frameClock.frameMs, screenMs = frameClock.screenMs, fastestMs = frameClock.fastestMs
 
   /** What a frame costs this thread, smoothed, in ms; split into real JS/encode work vs swapchain/submit wait (#155). `heard` is the mover's answers, summed. */
-  let cpuMs = 0, lastRawCpuMs = 0, workCpuMs = 0, presentWaitMs = 0, mark = 0
+  let cpuMs = 0, lastRawCpuMs = 0, workCpuMs = 0, lastWorkMs = 0, presentWaitMs = 0, mark = 0
   const spent: Record<string, number> = { heard: 0 }
   /** The same parts for the frame now being drawn, or the last one drawn, each as it was and not smoothed: one long frame shows here and hardly at all in `spent` (#367). */
   const laps: Record<string, number> = {
@@ -658,7 +666,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       marchMs = tsWindowed && d > a ? Number(d - a) / 1e6 : Number(b - a) / 1e6
       gpuMs += (marchMs - gpuMs) * 0.1
       // The governor's GPU sample: the march's own span (it grows with the pixels) and the timed output-size passes.
-      if (clocked) pacing.governor.sample(tsSampledScale, marchMs, fixedGpuMs())
+      // (Where every pass is stamped the governor's sample is the whole frame's, given as each of those is read: gpu-frame-cost.ts.)
+      marchPerScale2 = marchMs / Math.max(0.01, tsSampledScale * tsSampledScale)
+      if (clocked && !frameCost?.on) pacing.governor.sample(tsSampledScale, marchMs, fixedGpuMs())
     }
   }
   const tsReadbackOptsScratch = clock
@@ -771,7 +781,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         ph?.stuntHud.frame(dt)
         getPhoneOs()?.frame(dt)
         shot?.after(dt)
-        if (!discontinuity) steer(budget, gap, nowResting)
+        // What the thread held of this interval (the last frame's own work, and how long after its refresh this one
+        // began: a long task), and whether the world is still arriving: the governor learns nothing from either (#941).
+        const arriving = !(seen.near > 0) || now - seen.near < 3000 || resetInProgress || getResetWarmFrames() > 0 || now - lastColdShadeDrawAt < 4000
+        if (!discontinuity) steer(budget, gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving)
         // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
         ph?.stepSpells(dt)
       } else {
@@ -1224,6 +1237,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const workMs = Math.max(0, frameCpuMs - presentMs)
       cpuMs += (frameCpuMs - cpuMs) * 0.05
       workCpuMs += (workMs - workCpuMs) * 0.05
+      lastWorkMs = workMs
       presentWaitMs += (presentMs - presentWaitMs) * 0.05
       frameCost?.note(gap, workMs, presentMs)
       drawnScale.renderScale = to.size[0] / Math.max(1, canvas.width)

@@ -236,7 +236,7 @@ export interface GraphicsSettingsController {
   readonly engineGraphics: EngineGraphicsApi
   readonly windowEffectSetting: WindowEffectSetting
   fixedGpuMs(): number
-  steer(budget: number, gap: number, calm?: boolean): void
+  steer(budget: number, gap: number, calm?: boolean, heldMs?: number, arriving?: boolean): void
   shedding(step: QualityStep): boolean
   fit(): Offscreen
   setWindowEffect(mode: WindowEffect, keep?: boolean): void
@@ -327,13 +327,16 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     + (getLastDynShadowActive() ? getDynShadowsMs() : 0)
     + (getLastVolCloudsActive() ? getVolCloudsMs() : 0)
 
-  const governorFrameInput = { budgetMs: 0, intervalMs: 0, workCpuMs: 0, calm: false }
-  const steer = (budget: number, gap: number, calm = false) => {
+  const governorFrameInput = { budgetMs: 0, intervalMs: 0, workCpuMs: 0, calm: false, heldMs: 0, arriving: false, refreshMs: 0 }
+  const steer = (budget: number, gap: number, calm = false, heldMs = 0, arriving = false) => {
     const governor = pacing.governor, prevShed = governor.shed, was = scale
     governorFrameInput.budgetMs = budget
     governorFrameInput.intervalMs = gap
     governorFrameInput.workCpuMs = getWorkCpuMs()
     governorFrameInput.calm = calm
+    governorFrameInput.heldMs = heldMs
+    governorFrameInput.arriving = arriving
+    governorFrameInput.refreshMs = pacing.refreshKnown ? pacing.refreshMs : 0
     const changed = governor.frame(governorFrameInput)
     scale = governor.scale
     if (changed && (Math.abs(scale - was) >= 0.045 || governor.shed !== prevShed)) {
