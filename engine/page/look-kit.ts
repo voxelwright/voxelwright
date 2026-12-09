@@ -95,9 +95,21 @@ export const kitBytes = (kit: LookKit): number =>
  * lately used dropped first; the street asks only for the nearest of them, so what it made is not dropped for farther.
  */
 export const KIT_REACH = 500, KITS_PER_SECOND = 4
+/**
+ * How many parts' cells and kits the street keeps on the desktop memory tier (bay.ts `TIER`): at least this many, or
+ * the tier's `BUDGET.maxFineKept` where that is more. A street car's look with its kit is at most about 6 MB (the
+ * largest made in a night chase on a ROG Ally: 5.5 MB), so 12 are at most about 72 MB. A phone or a tablet makes no
+ * kits and keeps what its tier did.
+ */
+export const KITS_KEPT = 12
 
-/** What the street did about kits, and what living wore from them: read by the play gate (`Living.arrivals`). */
-export const kitStats = { asked: 0, made: 0, kept: 0, keptBytes: 0, mostBytes: 0 }
+/**
+ * What the street did about kits, and what living wore from them: read by the play gate (`Living.arrivals`). `woke`
+ * counts each part of a car woken by the street by what its kit was then: kept, still being made (`owed`), made ahead
+ * and dropped since, or never asked ahead. `inReach` is the most distinct parts seen within `KIT_REACH` at once, and
+ * `slowestMs` the longest a kit asked ahead took to come.
+ */
+export const kitStats = { asked: 0, made: 0, kept: 0, keptBytes: 0, mostBytes: 0, inReach: 0, slowestMs: 0, woke: { kept: 0, owed: 0, dropped: 0, unasked: 0 } }
 
 /**
  * Paces kits made ahead (`KITS_PER_SECOND`, one at a time), by the clock it is given. `due` says whether one may be

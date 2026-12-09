@@ -31,7 +31,7 @@ import type { Person } from './people.ts'
 import { detailImage, type Piece, type Pieces } from './pieces.ts'
 import type { Fine, Living, Making, Motor, Thing } from './living.ts'
 import { isWornLook } from './living.ts'
-import { KIT_REACH, KITS_PER_SECOND, kitBytes, kitPacer, kitStats, kitsWanted, type LookKit } from './look-kit.ts'
+import { KIT_REACH, KITS_KEPT, KITS_PER_SECOND, kitBytes, kitPacer, kitStats, kitsWanted, type LookKit } from './look-kit.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { Born } from './told.ts'
@@ -44,7 +44,7 @@ import { POLISHED } from './spells.ts'
 import { faces as facesOf } from './fine.ts'
 import { wasmView } from './wasm.ts'
 import { lent, type SharedLent } from './lent.ts'
-import { BUDGET, DEVICE, shareCore, streamCentre, WASM_SHARED_QUERY } from './bay.ts'
+import { BUDGET, DEVICE, shareCore, streamCentre, TIER, WASM_SHARED_QUERY } from './bay.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, squarePackName } from './pack.ts'
 import { buildLidarDomeBorns, buildRobotaxiModel, buildStationBorns, ROBOTAXI_SERVICES, type RobotaxiModel, type RobotaxiService, type StationBorns } from './robotaxi.ts'
@@ -2021,7 +2021,7 @@ export function street(o: {
       awningCache.clear(); pedNearMissCool.clear()
       trimFaces()
       // Trim idle decoded fine car arrays during driving so WeakMap-shadowed car looks don't accumulate (#255).
-      const idleFineCap = DEVICE === 'phone' ? 1 : BUDGET.maxFineKept
+      const idleFineCap = DEVICE === 'phone' ? 1 : fineKeptCap
       for (const k of fineKept.keys()) {
         if (fineKept.size <= idleFineCap) break
         if (cellsAsked.has(k)) continue
@@ -3629,7 +3629,7 @@ export function street(o: {
       fineKept.delete(k)
       fineKeptAt.delete(k)
       fineKeptSync.delete(k)
-      while (fineKept.size >= BUDGET.maxFineKept) {
+      while (fineKept.size >= fineKeptCap) {
         const dropKey = fineKept.keys().next().value!
         fineKept.delete(dropKey)
         fineKeptAt.delete(dropKey)
@@ -4499,6 +4499,10 @@ export function street(o: {
       const outside = new Set(lods(m).map((x) => x.i))
       const extPartIdx = parts.findIndex(({ i }) => outside.has(i))
       const syncLooks = parts.length ? parts.map(({ i }) => fineKeptSync.get(`${m.id}/${c.paint}/${i}`)) : []
+      if (KITS_ON) for (const { i } of parts) {
+        const key = `${m.id}/${c.paint}/${i}`
+        kitStats.woke[fineKeptSync.get(key)?.kit ? 'kept' : fineKept.has(key) ? 'owed' : askedAhead.has(key) ? 'dropped' : 'unasked']++
+      }
       const allSyncReady = parts.length === 0 || syncLooks.every((x) => x !== undefined)
       const fine = allSyncReady && parts.length
         ? buildFineParts(m, c.paint, parts, syncLooks as FineCells[], outside)
@@ -4588,6 +4592,11 @@ export function street(o: {
   let wakeLag = 0.05
   const wakeLags: number[] = []
   /** A look's cells in a colour, made once and kept: the page's faces for a look are kept by its cells (main.ts), so a second car of a kind makes nothing. */
+  /** Kits (look-kit.ts, #958) on the desktop memory tier only, and the parts' cells kept there (`KITS_KEPT`). */
+  const KITS_ON = TIER === 'desktop'
+  const fineKeptCap = KITS_ON ? Math.max(BUDGET.maxFineKept, KITS_KEPT) : BUDGET.maxFineKept
+  /** The parts asked ahead (`warmKits`), and when: to say at a wake whether its kit was dropped since or never asked. */
+  const askedAhead = new Map<string, number>()
   type FineCells = { cells: Uint16Array; wheelProfile?: WheelProfile; carvedSurface?: Uint32Array<ArrayBuffer>; /** Its look kit (look-kit.ts, #958): not on a phone. */ kit?: LookKit }
   type CellsReq = { done: (res: FineCells) => void; fail: (err: Error) => void; retry: () => void; retries: number }
   const preFallbackKeys = new WeakMap<Born, Uint16Array>()
@@ -4642,8 +4651,8 @@ export function street(o: {
     if (!k) {
       const l = m.looks[i]
       const carve = carveSpecOf(m, i)
-      // With its look kit (#958), but not on a phone: a kit holds a byte a cell of outside air beside the cells.
-      const kit = DEVICE !== 'phone' && m.motor ? { per: l.per, front: m.motor.front, outside: l.per <= 4 } : undefined
+      // With its look kit (#958), on the desktop memory tier only: a kit holds a byte a cell of outside air beside the cells.
+      const kit = KITS_ON && m.motor ? { per: l.per, front: m.motor.front, outside: l.per <= 4 } : undefined
       const post = () => maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, cells: true, ...(carve ? { carve } : {}), ...(kit ? { kit } : {}) })
       fineKept.set(key, k = new Promise((done, fail) => { cellsAsked.set(key, { done, fail, retry: post, retries: 0 }) }))
       fineKeptAt.set(key, performance.now())
@@ -4669,20 +4678,27 @@ export function street(o: {
   /**
    * Looks made ahead of a crash (#958): the cells and kit of the cars nearest the eye, within `KIT_REACH`, so that a car
    * struck as it wakes puts its look on as it is born (`wake` finds them in `fineKeptSync`) and is never drawn as its own
-   * cells. One at a time, `KITS_PER_SECOND` at most, the nearest first, and only the nearest `BUDGET.maxFineKept` parts,
+   * cells. Measured from where the eye will be in a second. One at a time, `KITS_PER_SECOND` at most, the nearest first, and only the nearest `fineKeptCap` parts,
    * so that what was made for a near car is not dropped for a farther one. Not on a phone (no kits there).
    */
   const kitPace = kitPacer(KITS_PER_SECOND, () => performance.now())
-  let kitsLookedAt = -Infinity
+  let kitsLookedAt = -Infinity, kitsEye: number[] | null = null
   const warmKits = (eye: readonly number[]) => {
-    if (DEVICE === 'phone' || !kitPace.due()) return
+    if (!KITS_ON || !kitPace.due()) return
     // (Looked for as often as one may be asked, not every frame.)
     const now = performance.now()
     if (now - kitsLookedAt < 1000 / KITS_PER_SECOND) return
+    // Measured from where the eye will be in a second, as it goes now: a chase strikes what is ahead of it.
+    const lead = kitsEye && now - kitsLookedAt < 1000 ? 1000 / (now - kitsLookedAt) : 0
+    const at = kitsEye ? [eye[0] + (eye[0] - kitsEye[0]) * lead, eye[1], eye[2] + (eye[2] - kitsEye[2]) * lead] : eye
+    kitsEye = [eye[0], eye[1], eye[2]]
     kitsLookedAt = now
     const cars = [...parked.values(), ...traffic].filter((c) => !c.thing && !c.evicted && c.model.motor)
     const keyOf = (m: Model, paint: number, i: number) => `${m.id}/${paint}/${i}`
-    const want = kitsWanted(cars, eye, KIT_REACH, BUDGET.maxFineKept, (c) => [c.x, c.y, c.z], (c) => wakeParts(c.model, false).map(({ i }) => keyOf(c.model, c.paint, i)))
+    const partsOf = (c: Car) => wakeParts(c.model, false).map(({ i }) => keyOf(c.model, c.paint, i))
+    const want = kitsWanted(cars, at, KIT_REACH, fineKeptCap, (c) => [c.x, c.y, c.z], partsOf)
+    if (want.length >= fineKeptCap) kitStats.inReach = Math.max(kitStats.inReach, kitsWanted(cars, at, KIT_REACH, Infinity, (c) => [c.x, c.y, c.z], partsOf).length)
+    else kitStats.inReach = Math.max(kitStats.inReach, want.length)
     // Those kept already are kept longest, the nearest last of all: the least lately used is what is dropped.
     for (let k = want.length - 1; k >= 0; k--) {
       const v = fineKept.get(want[k])
@@ -4694,7 +4710,8 @@ export function street(o: {
       const i = Number(key.slice(key.lastIndexOf('/') + 1))
       kitStats.asked++
       kitPace.asked()
-      void fineCells(c.model, c.paint, i).then(kitPace.answered, kitPace.answered)
+      askedAhead.set(key, now)
+      void fineCells(c.model, c.paint, i).then(() => { kitStats.slowestMs = Math.max(kitStats.slowestMs, Math.round(performance.now() - now)); kitPace.answered() }, kitPace.answered)
       return
     }
   }
