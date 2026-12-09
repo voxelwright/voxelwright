@@ -7,6 +7,7 @@
 //
 //   node test/look-arrival.mjs
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 
 // (The page's living things read a little of the browser as they are made: enough of it to stand.)
 const stubElement = () => ({ hidden: false, textContent: '', innerHTML: '', dataset: {}, className: '', style: { setProperty() {}, removeProperty() {} }, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, append() {}, appendChild() {}, replaceChildren() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, querySelector: () => stubElement(), querySelectorAll: () => [], checkVisibility: () => true })
@@ -73,10 +74,31 @@ const blows = (b) => {
 }
 const SPEED = 200
 
-// Worn in slices: the same car, its cells late, struck while they come and while its look is being made.
+// What the one-task way made of these blows on a look worn first: run with `--reference` on main before #958's
+// change (main at 88b0865f, `wear` then `applyDent` blow by blow, this file copied there), so no code of the change
+// makes what it is held to.
+const REFERENCE = { cells: '824f788efc90e995', surface: 'cb08fdfeef8c514f', dents: '88226ccf9b05a4e4', cracks: 'a1a65103df8730e2', shards: '91e5ef9933da5af4', refits: 3, shardCount: 5 }
+const hash = (x) => createHash('sha256').update(x instanceof Uint16Array || x instanceof Uint32Array ? Buffer.from(x.buffer, x.byteOffset, x.byteLength) : JSON.stringify(x)).digest('hex').slice(0, 16)
+const dentsOf = (sys, t) => { const s = sys.damage(t); return s && { ...s, dents: s.dents.map((x) => ({ ...x, center: [...x.center], dir: [...x.dir] })), glassCrack: [...s.glassCrack], cornerDamage: [...s.cornerDamage], cabin: [...s.cabin] } }
+const sortedShards = (x) => [...x].sort((a, b) => a.join() < b.join() ? -1 : 1)
+const digest = (p, t) => {
+  const last = p.refits.at(-1)
+  return { cells: hash(last.kinds), surface: hash(last.surface), dents: hash(dentsOf(p.sys, t)), cracks: hash(p.sys.look(t).parts[0].cracks), shards: hash(sortedShards(p.shards)), refits: p.refits.length, shardCount: p.shards.length }
+}
+if (process.argv.includes('--reference')) {
+  const first = page(undefined)
+  const B = await first.sys.spawn(making(null))
+  for (const [at, n] of blows(first.bodies.get(B.id))) first.sys.hit(B, at, n, SPEED)
+  console.log(JSON.stringify(digest(first, B)))
+  process.exit(0)
+}
+
+// Worn in slices: the same car, its cells late, struck while they come and while its look is being made. Drawn as the
+// street's picture of it meanwhile (`lookHeld`, as street.ts `wake` holds a parked car), as a woken car is.
 const sliced = page(0)
 let give
 const A = await sliced.sys.spawn(making(new Promise((r) => (give = r))))
+A.lookHeld = true
 const hits = blows(sliced.bodies.get(A.id))
 for (const [at, n] of hits.slice(0, 3)) sliced.sys.hit(A, at, n, SPEED)
 give(look)
@@ -85,7 +107,8 @@ check(sliced.made.length === 0 && sliced.sys.look(A).parts.length === 0 && slice
 let frames = 0, mostMade = 0, mostRefits = 0, mostWork = 0
 while (sliced.sys.arrivals.pending && frames < 10_000) {
   const m = sliced.made.length, r = sliced.refits.length
-  sliced.sys.frame(1 / 60)
+  // (Short frames, so that its making is never long enough to be finished at once: this counts the slices.)
+  sliced.sys.frame(1 / 600)
   frames++
   mostMade = Math.max(mostMade, sliced.made.length - m)
   mostRefits = Math.max(mostRefits, sliced.refits.length - r)
@@ -96,39 +119,52 @@ while (sliced.sys.arrivals.pending && frames < 10_000) {
   if (sliced.sys.arrivals.pending) assert.equal(sliced.sys.look(A).parts.length, 0)
   await settle()
 }
-// The one-task way: a car whose look is worn first, then struck by the same blows.
-const first = page(undefined)
-const B = await first.sys.spawn(making(null))
-check(first.made.length === 1 && first.sys.look(B).parts.length === 1, 'without slices a look is worn in the task its cells came in (the one-task path)')
-for (const [at, n] of blows(first.bodies.get(B.id))) first.sys.hit(B, at, n, SPEED)
-
 const stat = sliced.sys.arrivals.worn.at(-1)
-check(!sliced.sys.arrivals.pending && sliced.sys.look(A).parts.length === 1, `it is worn whole on its last slice, ${frames} frames on, and not drawn before (${stat?.dents} blows waited, ${stat?.windows} windows broken)`)
+check(!sliced.sys.arrivals.pending && sliced.sys.look(A).parts.length === 1 && !stat?.whole, `it is worn whole on its last slice, ${frames} frames on, and not drawn before (${stat?.dents} blows waited, ${stat?.windows} windows broken)`)
 check(mostMade <= 1 && mostRefits <= 1, `no frame makes more than one part's look or makes one again (${mostMade}, ${mostRefits})`)
 check(mostWork <= SCAN_CELLS + 1024, `no frame's slices scan more than ${SCAN_CELLS} cells and a row (${mostWork})`)
-check(sliced.refits.length === 1, `its waiting blows' windows are taken in one remesh, not one each (${sliced.refits.length}, against ${first.refits.length} struck one by one)`)
+check(sliced.refits.length === 1, `its waiting blows' windows are taken in one remesh, not one each (${sliced.refits.length}, against ${REFERENCE.refits} struck one by one)`)
 check(sliced.airAsked.length >= 1, `its outside air, to find its windows, is asked of the worker (${sliced.airAsked.length})`)
 check(stat?.windows >= 2, `the blows broke windows (${stat?.windows})`)
 
-// The same look either way.
-const want = first.refits.at(-1), got = sliced.refits.at(-1)
-check(want && got && same(got.kinds, want.kinds) && same(got.size, want.size), `the same cells, cell for cell (${got?.kinds.filter((k) => (k & 15) === 11).length} glass left of ${kinds.filter((k) => (k & 15) === 11).length})`)
-check(want && got && same(got.surface, want.surface), `the same surface, corner for corner (${got?.surface?.length / 2} corners)`)
-const dentsOf = (sys, t) => { const s = sys.damage(t); return s && JSON.stringify({ ...s, revision: 0, dents: s.dents.map((x) => ({ ...x, center: [...x.center], dir: [...x.dir] })), glassCrack: [...s.glassCrack], cornerDamage: [...s.cornerDamage], cabin: [...s.cabin] }) }
-check(dentsOf(sliced.sys, A) === dentsOf(first.sys, B) && sliced.sys.damage(A).revision === first.sys.damage(B).revision, 'the same dents and cracked glass')
-check(JSON.stringify(sliced.sys.look(A).parts[0].cracks) === JSON.stringify(first.sys.look(B).parts[0].cracks), 'the same cracks on what glass is left')
-const sorted = (x) => JSON.stringify([...x].sort((a, b) => a.join() < b.join() ? -1 : 1))
-check(sliced.shards.length > 0 && sorted(sliced.shards) === sorted(first.shards), `the same shards thrown (${sliced.shards.length}), when it is worn`)
+// The same look as main's one-task way made: cells, surface, dents, cracks and shards.
+const got = digest(sliced, A)
+for (const k of ['cells', 'surface', 'dents', 'cracks', 'shards']) check(got[k] === REFERENCE[k], `the same ${k} as main's one-task way (${got[k]})`)
+check(got.shardCount === REFERENCE.shardCount, `as many shards, thrown when it is worn (${got.shardCount})`)
+
+// A look slower to come than the street's old hold (1.5 s): its cells come 1.2 s after the wake and it is made in
+// slices after that. Whoever draws the street's picture of it lets go only when living says so (`holdLook`; before it,
+// street.ts let go at 1.5 s), and the car is drawn every frame as that picture or as its look, never as its own cells.
+const slow = page(0)
+let giveD
+const D = await slow.sys.spawn({ ...making(new Promise((r) => (giveD = r))), hero: { descriptor: { sha256: 'none' } } })
+D.lookHeld = true
+const hold = slow.sys.holdLook ?? ((t, heldFor) => heldFor < 1.5)
+let heldFor = 0, cellsDrawn = 0, worn = -1
+for (let f = 0; f < 600 && worn < 0; f++) {
+  if (f === 72) giveD(look)
+  slow.sys.frame(1 / 60)
+  heldFor += 1 / 60
+  // (As street.ts `landed`: the frame it lets go it still draws its picture; the look, placed first, shows from the next.)
+  const held = D.lookHeld
+  if (held && !hold(D, heldFor)) D.lookHeld = false
+  const onLook = (slow.sys.look(D).parts[0]?.cell ?? 0) > 0
+  if (!held && !onLook) cellsDrawn++
+  if (slow.sys.look(D).parts.length && !slow.sys.arrivals.pending) worn = f
+  await settle()
+}
+check(worn > 90 && cellsDrawn === 0, `a look on at ${(worn / 60).toFixed(2)} s, past the old hold: its own cells drawn in ${cellsDrawn} frames`)
 
 // A car gone while its look is being made leaves nothing: no look, no dents, its parts made so far let go.
 const gone = page(0)
 let giveC
 const C = await gone.sys.spawn(making(new Promise((r) => (giveC = r))))
+C.lookHeld = true
 for (const [at, n] of blows(gone.bodies.get(C.id))) gone.sys.hit(C, at, n, SPEED)
 giveC(look)
 await settle()
-for (let f = 0; f < 400 && gone.made.length === 0; f++) { gone.sys.frame(1 / 60); await settle() }
-for (let f = 0; f < 8; f++) { gone.sys.frame(1 / 60); await settle() }
+for (let f = 0; f < 400 && gone.made.length === 0; f++) { gone.sys.frame(1 / 600); await settle() }
+for (let f = 0; f < 8; f++) { gone.sys.frame(1 / 600); await settle() }
 check(gone.made.length === 1 && gone.sys.arrivals.pending === 1, 'a car part way through its look')
 gone.sys.vanish(C)
 for (let f = 0; f < 50; f++) { gone.sys.frame(1 / 60); await settle() }

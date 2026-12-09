@@ -4662,11 +4662,11 @@ export function street(o: {
       if (!c.landing) continue
       const w = c.thing?.alive ? o.alive.where(c.thing) : null
       if (w && w.at[1] - c.y > SKY / 2) { show(c, view); continue }
-      // Held while its own hero loads (the GPU asset is the street's, already resident), for at most 1.5 s.
+      // Held while its own hero loads (the GPU asset is the street's, already resident): 1.5 s at least, and while its look is coming.
       if (c.thing?.lookHeld) {
-        const status = o.alive.heroStatus(c.thing).status
+        // (Until its own hero is ready and its fine look is on: living.ts `holdLook`, #958, #961.)
         c.heldSince ??= simTime
-        if (status !== 'ready' && status !== 'failed' && status !== 'legacy' && simTime - c.heldSince < 1.5) { show(c, view); continue }
+        if (o.alive.holdLook(c.thing, simTime - c.heldSince)) { show(c, view); continue }
         // Its own look shows from the next frame (living.ts places it before this runs): this one is still the street's.
         c.thing.lookHeld = false
         show(c, view)

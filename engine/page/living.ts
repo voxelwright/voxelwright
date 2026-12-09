@@ -159,6 +159,10 @@ const cachedOutsideAir = (kinds: Uint16Array, size: readonly [number, number, nu
   return mask
 }
 
+/** How long whoever woke a thing draws its picture of it at least, and at most while its cells are fetched (`holdLook`). */
+const HOLD_S = 1.5, HOLD_FETCH_S = 4
+/** The longest a look is made in slices before it is worn at once, and how often its share of a frame grows (#958). */
+const ARRIVAL_LIMIT_MS = 1000, ARRIVAL_STEP_MS = 250
 /** What finding a look's windows ahead of a crash may take of a frame (#958, living's `tendPanes`). */
 const PANE_BUDGET_MS = 1.5
 
@@ -261,6 +265,8 @@ export interface ArrivalStat {
   frames: number; slices: number; scanned: number
   /** Parts whose cells no car had worn before (their faces counted here, not remembered). */
   firstOfModel: number
+  /** Worn at once rather than in slices: its own cells were drawn ('unheld'), or it took `ARRIVAL_LIMIT_MS` ('late'). */
+  whole?: 'unheld' | 'late'
 }
 /** Cells a slice of an arriving look goes over: about 0.3 ms of a scan on a ROG Ally. */
 export const SCAN_CELLS = 1 << 16
@@ -526,6 +532,8 @@ export interface Living {
   frame(dt: number): boolean
   /** Looks being made a slice a frame (#958): how many, the cells the last frame's slices went over, the last 64 worn. */
   readonly arrivals: { readonly pending: number; readonly work: number; readonly worn: readonly ArrivalStat[] }
+  /** Whether whoever woke a thing, `heldFor` seconds ago, still draws its picture of it (street.ts `landed`, #961). */
+  holdLook(thing: Thing, heldFor: number): boolean
   /** Gets on a thing, or off (null). */
   mount(thing: Thing | null, opts?: { suppressDismount?: boolean }): void
   /** Whether the eye of whoever rides from this page is in the seat (V): their own figure is then not drawn. */
@@ -914,6 +922,11 @@ export function living(o: {
   refitLook?: (piece: Piece, kinds: Uint16Array, size: [number, number, number], surface?: Uint32Array) => void
   /** A look's outside air made off the page's thread (streetfaces.ts, #958): without it, it is made here, at once. */
   outsideAir?: (kinds: Uint16Array, size: readonly [number, number, number]) => Promise<Uint8Array>
+  /**
+   * A look's faces made off the page's thread before `look` is asked for it (#958): a promise when they are not made yet
+   * (for these cells or the `fallback`), null when `look` will find them. Without it, `look` makes them where it is.
+   */
+  lookAhead?: (kinds: Uint16Array, size: [number, number, number], fallback?: Uint16Array) => Promise<void> | null
   /**
    * A look that arrives (a woken car's) is made a slice a frame, with the blows that waited for it, in this many ms of
    * each frame, and worn whole on the last (#958). Without it a look is worn in the task it arrives in.
@@ -1373,7 +1386,9 @@ export function living(o: {
   /** A window a blow broke on a look arriving (`dentLook`), taken with the rest (`replaySteps`). */
   type Broke = { w: Worn; z: WindowZone; at: [number, number, number]; rot: [number, number, number, number]; speed: number }
   /** A look being made a slice a frame (#958, `wearSteps`): its parts made so far are not drawn until it is worn. */
-  interface Arrival { parts: WearPart[]; staged: Worn[]; steps: Generator<ArrivalStep, void, void>; fresh: boolean; from: number; stat: ArrivalStat }
+  interface Arrival { parts: WearPart[]; fine?: Fine[]; staged: Worn[]; steps: Generator<ArrivalStep, void, void>; fresh: boolean; from: number; age: number; stat: ArrivalStat }
+  /** What a look arriving will give its thing when it is worn (#958): until then the thing keeps what it had. */
+  type Staged = { eye: [number, number, number]; wheels: WheelProfile | undefined }
   const arrivals = new Map<Thing, Arrival>()
   /** Frames that tended arrivals, the cells and corners the last one went over, and the last 64 looks worn. */
   let arrivalFrame = 0, arrivalWork = 0
@@ -1654,8 +1669,8 @@ export function living(o: {
   }
   const repairLook = (thing: Thing) => {
     // A look being made with the blows it waited for is made again without them.
-    const arriving = arrivals.get(thing)?.parts
-    if (arriving) { cancelArrival(thing); pendingDents.delete(thing); wear(thing, arriving) }
+    const arriving = arrivals.get(thing)
+    if (arriving) { cancelArrival(thing); pendingDents.delete(thing); wear(thing, arriving.parts, arriving.fine) }
     pendingDents.delete(thing)
     dents.repairVehicle(dentId(thing, 0))
     const worn = looks.get(thing)
@@ -1737,21 +1752,46 @@ export function living(o: {
     job.staged.forEach((w, i) => { w.piece.destroy(); dents.clearVehicle(dentId(thing, i)) })
     job.staged = []
   }
+  /** Whether a thing's fine look is still coming: its cells on their way, or being made into its look (#958). */
+  const lookComing = (thing: Thing) => Boolean(thing.finePending) || arrivals.has(thing)
   /**
-   * The looks being made, a slice at a time, in `o.arrivalMs` of this frame (#958): the ridden thing's first. A slice
-   * that cannot be cut (`FRESH`) waits for the start of a frame's share; a look waiting on a worker gives its turn on.
+   * Whether whoever woke a thing still draws its picture of it (street.ts `landed`, #584, #961): while its own hero is not
+   * ready, for `HOLD_S` at least, and then for as long as its fine look is coming (#958: the look, not a clock, lets go;
+   * its making is bounded by `ARRIVAL_LIMIT_MS`, its cells' fetch by `HOLD_FETCH_S`). Let go before, the thing is drawn
+   * as its own cells until its look is on.
    */
-  const tendArrivals = () => {
+  const holdLook = (thing: Thing, heldFor: number) => {
+    const status = heroStatus.get(thing)?.status ?? (thing.hero ? 'waiting for fine skin' : 'legacy')
+    if (status === 'ready' || status === 'failed' || status === 'legacy') return false
+    return heldFor < HOLD_S || arrivals.has(thing) || (Boolean(thing.finePending) && heldFor < HOLD_FETCH_S)
+  }
+  /**
+   * The looks being made, a slice at a time, in `o.arrivalMs` of this frame (#958), the ridden thing's first. A slice
+   * that cannot be cut (`FRESH`) waits for the start of a frame's share; a look waiting on a worker gives its turn on.
+   * Only a look whose thing is still drawn as someone else's picture of it (`lookHeld`) is made in slices: one whose own
+   * cells are drawn is worn at once, as is one made for longer than `ARRIVAL_LIMIT_MS`, and the share grows by
+   * `arrivalMs` for each `ARRIVAL_STEP_MS` the oldest has waited.
+   */
+  const tendArrivals = (dt: number) => {
     arrivalWork = 0
     if (!arrivals.size) return
     arrivalFrame++
-    const start = performance.now(), budget = o.arrivalMs ?? 0
+    const start = performance.now()
+    let oldest = 0
+    for (const [thing, job] of [...arrivals]) {
+      if (!mayWear(thing)) { cancelArrival(thing); if (!looks.has(thing)) pendingDents.delete(thing); continue }
+      const age = (job.age += dt * 1000)
+      if (thing.lookHeld && age < ARRIVAL_LIMIT_MS) { oldest = Math.max(oldest, age); continue }
+      arrivals.delete(thing)
+      job.stat.whole = thing.lookHeld ? 'late' : 'unheld'
+      drain(job.steps)
+    }
+    const budget = (o.arrivalMs ?? 0) * (1 + Math.floor(oldest / ARRIVAL_STEP_MS))
     let stepped = false
     const order = riding && arrivals.has(riding) ? [riding, ...[...arrivals.keys()].filter((t) => t !== riding)] : [...arrivals.keys()]
     for (const thing of order) {
       const job = arrivals.get(thing)
       if (!job) continue
-      if (!mayWear(thing)) { cancelArrival(thing); if (!looks.has(thing)) pendingDents.delete(thing); continue }
       for (;;) {
         if (job.fresh && stepped) return
         job.fresh = false
@@ -1772,7 +1812,7 @@ export function living(o: {
    * them, and its look made again once. Every later blow finds its cracks on the glass the earlier left, as it would on
    * a look worn first (`dentLook`). Returns the shards to throw when it is worn.
    */
-  function* replaySteps(thing: Thing, worn: Worn[], orig: OrigSkin | undefined, job: Arrival): Generator<ArrivalStep, [[number, number, number], number][], void> {
+  function* replaySteps(thing: Thing, worn: Worn[], orig: OrigSkin | undefined, job: Arrival, staged: Staged): Generator<ArrivalStep, [[number, number, number], number][], void> {
     const shards: [[number, number, number], number][] = []
     const gathered = new Map<Worn, { kinds: Uint16Array | null; mask: Uint8Array | null; taken: (Broke & { removed: number[]; dirty: { low: [number, number, number]; size: [number, number, number] } })[] }>()
     for (let k = 0; ; k++) {
@@ -1782,7 +1822,7 @@ export function living(o: {
       if (!body) continue
       yield FRESH
       const broke: Broke[] = []
-      dentLook(thing, worn, body, q.at, q.normal, q.speed, q.push, q.pose, broke)
+      dentLook(thing, worn, body, q.at, q.normal, q.speed, q.push, q.pose, broke, staged)
       job.stat.dents++
       for (const b of broke) {
         let g = gathered.get(b.w)
@@ -1828,9 +1868,9 @@ export function living(o: {
   }
   /** Whether a thing may still wear a look: alive here, not cut, not wearing one (`wear`, and each slice of an arrival). */
   const mayWear = (thing: Thing) => Boolean(o.look) && thing.alive && things.includes(thing) && !looks.has(thing) && !isCarved(thing)
-  const wear = (thing: Thing, parts: WearPart[]) => {
-    if (!mayWear(thing) || arrivals.has(thing) || !parts.length) return
-    const job: Arrival = { parts, staged: [], steps: null!, fresh: false, from: arrivalFrame, stat: { parts: 0, cells: 0, faces: 0, glass: 0, dents: 0, windows: 0, frames: 0, slices: 0, scanned: 0, firstOfModel: 0 } }
+  const wear = (thing: Thing, parts: WearPart[], fine?: Fine[]) => {
+    if (!mayWear(thing) || arrivals.has(thing) || !parts.length) { if (fine) thing.fine = fine; return }
+    const job: Arrival = { parts, ...(fine ? { fine } : {}), staged: [], steps: null!, fresh: false, from: arrivalFrame, age: 0, stat: { parts: 0, cells: 0, faces: 0, glass: 0, dents: 0, windows: 0, frames: 0, slices: 0, scanned: 0, firstOfModel: 0 } }
     job.steps = wearSteps(thing, parts, job)
     if (o.arrivalMs === undefined) drain(job.steps)
     else arrivals.set(thing, job)
@@ -1858,7 +1898,9 @@ export function living(o: {
     stat.parts = wornParts.length
     stat.faces = faces
     const over = lookOver(wornParts, faces)
-    if (over) { console.warn(`a look of ${wornParts.length} parts is more than a look may be (${over}): the thing is drawn as its own cells`); return }
+    if (over) { console.warn(`a look of ${wornParts.length} parts is more than a look may be (${over}): the thing is drawn as its own cells`); if (job.fine) thing.fine = job.fine; return }
+    // Its wheels' profile, eye and cabin as the look gives them, the thing's own from the slice it is worn in.
+    let wheels = thing.wheelProfile
     const carveWheels = rollsOnCarWheels(thing.motor, thing.controls)
     let primaryOrig: OrigSkin | undefined
     let insideOrig: OrigSkin['inside'] | undefined
@@ -1884,8 +1926,8 @@ export function living(o: {
         ? strippedTyres(f.kinds, f.size, f.per, f.low, thing.motor, heroFeet) : f.kinds
       if (carving && !preCarved) yield FRESH
       let carved = carving && !preCarved ? carveWheelWells(uncarved, f.size, f.per, f.low, thing.motor, thing.size, kept !== undefined ? null : rawSurface, thing.ownWheels ? { own: thing.ownWheels } : undefined) : null
-      if (preCarved && !thing.wheelProfile) thing.wheelProfile = f.wheelProfile
-      else if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
+      if (preCarved && !wheels) wheels = f.wheelProfile
+      else if (carved && !wheels) wheels = carved.profile
       if (carved && f.surface && kept === undefined) {
         let bySource = carvedSurfaces.get(f.kinds)
         if (!bySource) carvedSurfaces.set(f.kinds, (bySource = new Map()))
@@ -1897,9 +1939,17 @@ export function living(o: {
       const glass = interior ? EMPTY_GLASS : yield* glassSteps(kinds, f.size)
       stat.glass += glass.length / 3
       let piece: Piece
+      const fallback = f.carvedFallback ?? (carved ? f.kinds : undefined)
+      // (Its faces made by the worker when nothing has made them yet: 7 to 14 ms on the page's thread on a ROG Ally.)
+      const ahead = hurried ? null : o.lookAhead?.(kinds, f.size, fallback)
+      if (ahead) {
+        let made = false
+        ahead.then(() => { made = true }, () => { made = true })
+        while (!made && !hurried) yield WAITING
+      }
       yield FRESH
       try {
-        piece = o.look!(kinds, f.size, { smooth: true, fallback: f.carvedFallback ?? (carved ? f.kinds : undefined), surface })
+        piece = o.look!(kinds, f.size, { smooth: true, fallback, surface })
       } finally {
         if (decodedRawSurface && rawSurface) releaseBuffer(rawSurface.buffer)
         // (A carved surface is kept for the next car of this model and paint: never let go here.)
@@ -1926,7 +1976,7 @@ export function living(o: {
           ...(decodedRawSurface ? { surfaceB64: f.surface as string } : rawSurface ? { surfaceRef: rawSurface } : {}),
           carveWheels,
           motor: thing.motor,
-          wheelProfile: f.wheelProfile ?? carved?.profile ?? thing.wheelProfile,
+          wheelProfile: f.wheelProfile ?? carved?.profile ?? wheels,
           thingLow: [thing.low[0], thing.low[1], thing.low[2]],
           coarseSize: [thing.size[0], thing.size[1], thing.size[2]],
           front: (thing.motor.front & 3) as VehicleFront,
@@ -1944,11 +1994,15 @@ export function living(o: {
       yield 0
     }
     // The eye where it sees out (#74) and the cabin envelope where the rider sits: measured once as its look is worn.
-    const eye = clearEye(eyeOf(thing), thing.motor.front, wornParts)
-    if (eye) thing.eye = eye
-    thing.cabin = fitCabin(thing.size, thing.motor.front, thing.seats, thing.eye ?? eyeOf(thing), wornParts)
-    const shards = yield* replaySteps(thing, staged, primaryOrig, job)
-    // Worn whole, in this slice: its parts, its dents and its broken windows at once.
+    const clear = clearEye(eyeOf(thing), thing.motor.front, wornParts)
+    const eyeAt = clear ?? thing.eye
+    const cabin = fitCabin(thing.size, thing.motor.front, thing.seats, eyeAt ?? eyeOf(thing), wornParts)
+    const shards = yield* replaySteps(thing, staged, primaryOrig, job, { eye: eyeOf({ ...thing, eye: eyeAt }), wheels })
+    // Worn whole, in this slice: its parts, its dents and its broken windows at once, and what the look gives the thing.
+    if (job.fine) thing.fine = job.fine
+    thing.wheelProfile = wheels
+    if (clear) thing.eye = clear
+    thing.cabin = cabin
     if (primaryOrig) origSkins.set(thing.id, primaryOrig)
     if (primaryOrig && insideOrig) primaryOrig.inside = insideOrig
     looks.set(thing, staged)
@@ -2017,8 +2071,8 @@ export function living(o: {
   /** The tyres a worn part's crash field keeps its skin clear of (#584), in that part's fine cells: each foot's
    * carved hub with its tyre's radius and width and 3 cm of clearance. None without a carved wheel profile; every page
    * carves the same profile from the same look, so every page builds the same field. */
-  const crashWheels = (thing: Thing, low: readonly number[], per: number): CrashWheel[] => {
-    const feet = thing.motor.feet, profile = thing.wheelProfile?.feet
+  const crashWheels = (thing: Thing, low: readonly number[], per: number, wheels = thing.wheelProfile): CrashWheel[] => {
+    const feet = thing.motor.feet, profile = wheels?.feet
     if (!profile || profile.length !== feet.length) return []
     const alongX = thing.motor.front < 2, out: CrashWheel[] = []
     for (let i = 0; i < feet.length; i++) {
@@ -2099,9 +2153,9 @@ export function living(o: {
    * A blow on a look (`applyDent`), on the parts `worn`: each dented, its windows cracked, and each window it broke
    * taken out at once, or, given `broke`, told there for a look arriving to take with the rest (#958, `replaySteps`).
    */
-  const dentLook = (thing: Thing, worn: Worn[], body: Piece, hitAt: readonly [number, number, number], worldNormal: readonly [number, number, number] | undefined, speed: number, push: number, pose: Placed | undefined, broke?: Broke[]) => {
+  const dentLook = (thing: Thing, worn: Worn[], body: Piece, hitAt: readonly [number, number, number], worldNormal: readonly [number, number, number] | undefined, speed: number, push: number, pose: Placed | undefined, broke?: Broke[], staged?: Staged) => {
     const pos = pose?.pos ?? body.pos, rot = pose?.rot ?? body.rot
-    const eye = eyeOf(thing), lo = [eye[0] - HEAD_ROOM, eye[1] - SITTING_EYE / 2, eye[2] - HEAD_ROOM], hi = [eye[0] + HEAD_ROOM, eye[1] + HEAD_ROOM, eye[2] + HEAD_ROOM]
+    const eye = staged ? staged.eye : eyeOf(thing), lo = [eye[0] - HEAD_ROOM, eye[1] - SITTING_EYE / 2, eye[2] - HEAD_ROOM], hi = [eye[0] + HEAD_ROOM, eye[1] + HEAD_ROOM, eye[2] + HEAD_ROOM]
     for (const seat of thing.seats ?? []) for (let a = 0; a < 3; a++) {
       lo[a] = Math.min(lo[a], seat[a] - (a === 1 ? 0 : HEAD_ROOM))
       hi[a] = Math.max(hi[a], seat[a] + (a === 1 ? SITTING_EYE + HEAD_ROOM : HEAD_ROOM))
@@ -2123,7 +2177,7 @@ export function living(o: {
       const cabin = { min: lo.map((v, a) => (v - w.low[a]) * w.per) as [number, number, number], max: hi.map((v, a) => (v - w.low[a]) * w.per) as [number, number, number] }
       const prev = dents.get(dentId(thing, i))?.glassCrack
       const was0 = prev ? prev[0] : 0, was1 = prev ? prev[1] : 0, was2 = prev ? prev[2] : 0, was3 = prev ? prev[3] : 0
-      const state = dents.recordImpact(dentId(thing, i), { pos: at, rot: [rot[0], rot[1], rot[2], rot[3]], cell, born: { com: [0, 0, 0], size: w.size }, front: thing.motor.front as 0 | 1 | 2 | 3 }, hitAt, normal, speed, push, cabin, crashWheels(thing, w.low, w.per))
+      const state = dents.recordImpact(dentId(thing, i), { pos: at, rot: [rot[0], rot[1], rot[2], rot[3]], cell, born: { com: [0, 0, 0], size: w.size }, front: thing.motor.front as 0 | 1 | 2 | 3 }, hitAt, normal, speed, push, cabin, crashWheels(thing, w.low, w.per, staged ? staged.wheels : thing.wheelProfile))
       if (!state) return
       w.piece.deform = state
       // A blow chars paint only on a car already burning (#584, #704): a cold crash bends and scrapes, it leaves no soot.
@@ -2728,8 +2782,7 @@ export function living(o: {
                 if (!thing.alive || !things.includes(thing)) return
                 thing.finePending = undefined
                 if (!fine?.length || isCarved(thing)) { pendingDents.delete(thing); return }
-                thing.fine = fine
-                wear(thing, toWearParts(fine))
+                wear(thing, toWearParts(fine), fine)
               }, () => {
                 thing.finePending = undefined
                 pendingDents.delete(thing)
@@ -3105,7 +3158,7 @@ export function living(o: {
         if (involvesPerson || s.speed < DENTS_FROM) continue
         for (const id of [s.a, s.b]) {
           const thing = id ? things.find((t) => t.id === id) : undefined
-          if (!thing || (thing.controls ?? 'drive') !== 'drive' || (!looks.has(thing) && !thing.fine?.length && !thing.kept?.length && !thing.finePending)) continue
+          if (!thing || (thing.controls ?? 'drive') !== 'drive' || (!looks.has(thing) && !thing.fine?.length && !thing.kept?.length && !lookComing(thing))) continue
           hardest ??= new Map()
           if ((hardest.get(thing)?.speed ?? 0) < s.speed) hardest.set(thing, s)
         }
@@ -3203,9 +3256,10 @@ export function living(o: {
       }
     },
     get arrivals() { return { pending: arrivals.size, work: arrivalWork, worn: arrivalStats } },
+    holdLook,
     frame(dt) {
       // (Worn before `follow`, so a look worn in this frame is placed in it.)
-      tendArrivals()
+      tendArrivals(dt)
       follow()
       tendPanes()
       syncGrip()

@@ -76,6 +76,8 @@ export interface LivingWiringDeps {
   ) => void
   /** A look's outside air, made off the page's thread (streetfaces.ts, #958). */
   readonly outsideAir: (kinds: Uint16Array, size: readonly [number, number, number]) => Promise<Uint8Array>
+  /** A look's faces made by the smoother and kept in `lookFaces` (smoother.ts `prebakeLook`). */
+  readonly prebakeLook: (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean) => Promise<Born>
   readonly refitNow: boolean
   readonly falling: Pick<Pieces, 'add' | 'refit'>
   readonly smoke: Puffs
@@ -139,6 +141,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     smoothing,
     smoothen,
     outsideAir,
+    prebakeLook,
     refitNow,
     falling,
     smoke,
@@ -188,6 +191,8 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     return core.ground_at(Math.round(x), Math.round(z))
   }
 
+  // Looks whose faces the smoother made ahead (`lookAhead`): made smooth as `thing`'s are, once, when first worn.
+  const madeAhead = new WeakSet<Born>()
   const alive = living({
     heroRenderer,
     body: () => { const f = getMe().feet; return f ? [f.at[0], f.at[1] + 10, f.at[2]] : null },
@@ -213,7 +218,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
           by.set(key, born)
           if (!born.smooth && opts?.smooth !== false) smoothen(kinds, size, born, 15_000, opts?.surface)
         }
-      }
+      } else if (madeAhead.delete(born) && !born.smooth && opts?.smooth !== false) smoothen(kinds, size, born, 15_000, opts?.surface)
       const piece = falling.add({ ...born, com: [...born.com], low: [...born.low] })
       if (opts?.smooth !== false) piece.skin = kinds
       smoothing.get(born)?.push(piece)
@@ -230,6 +235,11 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       })
     },
     outsideAir,
+    lookAhead: (kinds, size, fallback) => {
+      const key = size.join()
+      if (lookFaces.get(kinds)?.get(key) || (fallback && lookFaces.get(fallback)?.get(key))) return null
+      return prebakeLook(kinds, size, false).then((born) => { if (!born.smooth) madeAhead.add(born) })
+    },
     // A look that arrives is made a slice a frame (#958): 2 ms of each, and a slice that cannot be cut (a part's look,
     // about 2 to 4 ms on a ROG Ally) starts a frame's share, so a frame gives it at most about 5 ms.
     arrivalMs: 2,

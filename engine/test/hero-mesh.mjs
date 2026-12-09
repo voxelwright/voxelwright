@@ -916,6 +916,7 @@ test('choosing a podium paint keeps the existing car and restores the selected f
   const alive = {
     chunks: () => [], carved: () => false, look: () => ({ parts: pieces }), where: () => ({ at: [5, 5, 5] }),
     heroStatus: () => ({ status: 'ready' }),
+    holdLook: () => false,
     spawn(making) {
       pieces.push({ cell: 0.25, skin: making.fine[0].cells, hero: { ...making.hero, skin: { lampSources: [] } } })
       return { id: 1, alive: true, hero: making.hero }

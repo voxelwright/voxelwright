@@ -344,7 +344,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   livingWiring = createLivingWiring({
     query, core, mover, far, controls, over, pose, march,
     getMe: () => personShadow.me,
-    moving, wheelsOff: moverBridge.wheelsOff, lookFaces, smoothing, smoothen,
+    moving, wheelsOff: moverBridge.wheelsOff, lookFaces, smoothing, smoothen, prebakeLook,
     outsideAir: (kinds, size) => { const raw = kinds.slice(); return askSmoother({ raw, size, outsideAir: true }, 15_000, [raw.buffer]).then((a) => { if (!a.air) throw new Error(a.error ?? 'no outside air'); return a.air }) },
     refitNow: query.get('refitnow') === '1', falling, smoke, debris, roadTracks, tireRubber, racingMix, hue,
     heroRenderer: () => pipelines.loadHeroRenderer(), wake, worldPace: () => combatSpells?.worldPace() ?? 1,

@@ -221,6 +221,7 @@ console.log('4. Real street() parked & traffic car OBB raycast and wake/jolt hoo
       vanish: (t) => { t.alive = false },
       carved: () => false,
       heroStatus: () => ({ status: 'ready' }),
+      holdLook: () => false,
     }
     const piecesMock = {
       add: () => ({ destroy() {}, pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, detail: 0, born: { com: [0, 0, 0] } }),
