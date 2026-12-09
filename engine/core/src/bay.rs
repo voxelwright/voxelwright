@@ -3291,7 +3291,7 @@ fn style_c_loud(hue: u8) -> bool {
 /// The colour a roof is drawn in. The bake's roof tints are aerial greys 2 to 9 (sRGB 0.80 to 0.40, most of them 0.80
 /// to 0.57: tar and gravel read light from above), far lighter than roofing's own colour (0.29), and a flat roof under
 /// a high sun comes out near-white (#1101). Sunlight lifts a flat top about half again over its grey (roofing and
-/// asphalt alike), and the day plates draw roof decks at luma 90 to 150 of 255. So under Style C a grey roof is moved
+/// asphalt alike), and roofs sampled in day plate C-00 read luma 90 to 200 of 255, the decks at the lower end. So under Style C a grey roof is moved
 /// into colour bytes 9 to 11 (sRGB about 0.40 to 0.29), keeping its order. Darker greys, hues and the
 /// material's own colour are left. Style off returns the tint as it is.
 #[inline]
