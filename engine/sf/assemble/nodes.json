@@ -229,8 +229,8 @@
     },
     {
       "name": "gate", "routes": ["uncut"], "tool": "python", "program": "gate_uncut.py",
-      "args": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{out}/gate.json"],
-      "inputs": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json"],
+      "args": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{out}/gate.json"],
+      "inputs": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json"],
       "outputs": ["{out}/gate.json"]
     }
   ]
