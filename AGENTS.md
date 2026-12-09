@@ -143,8 +143,11 @@ The owner had been first to spot six visible faults in 14 days.
   - **Google Gemini 4 Neon** (`antigravity`, `gemini-4-neon`, `thought_level`
     tuned to the task) is a first-class default on par with Opus — often
     stronger on **server, backend, systems logic, QA tooling, and bugfixing**.
-    Paused for Voxelwright from December 5, 2026 until the owner says
-    otherwise: his Gemini usage is needed elsewhere.
+    Active again from December 9, 2026 (owner), after a pause from December 5.
+  - **Google Gemini 4 Hydrogen** (`antigravity`, `gemini-4-hydrogen`,
+    `thought_level` tuned to the task) takes well-specified implementation
+    work in parallel with Sonnet and Neon (owner, December 9, 2026), so
+    plain tasks spread across plans instead of queueing on one.
   - **Claude Fable 5.2** (`claudeAgent`, `claude-fable-5-2`, `effort` tuned
     to the task) is for the most challenging, complex work. Fable has its own
     limit on top of the weekly one: never spend it on mundane work, but do use
@@ -166,8 +169,9 @@ The owner had been first to spot six visible faults in 14 days.
 - GPU-heavy jobs that do not need the owner's machines can run on his Google
   Colab GPUs (about 200 hours a month, reachable from a command line).
 - Reach a model only by a route its vendor's terms allow. Delegate to Neon
-  through T3 Code's Antigravity provider only (`antigravity`, model
-  `gemini-4-neon`, option `thought_level`), and never run or wrap its
+  and Hydrogen through T3 Code's Antigravity provider only (`antigravity`,
+  model `gemini-4-neon` or `gemini-4-hydrogen`, option `thought_level`), and
+  never run or wrap its
   command-line tool yourself.
 - Pace usage across Opus, Neon, and Fable to each plan's limits. When one
   model family runs short, shift work toward the other active defaults. If no
