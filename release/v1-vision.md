@@ -4,7 +4,7 @@ Canonical product spec and launch bar for **Public Release 1** (single-player Sa
 
 - **Git owns WHAT & HOW WE PROVE IT:** this document (`release/v1-vision.md`) holds every product requirement, design decision, and cutline; [`release/rubric.json`](rubric.json) binds each pillar to automated gates, watched paths, and commit-stamped sign-offs.
 - **GitHub owns WORK IN FLIGHT:** Milestone [**Public Release 1**](https://github.com/voxelwright/voxelwright/milestone/14) (`#14`) tracks all launch-blocking issues using `v1:*` pillar labels.
-- **Live scorecard:** run `node scripts/release-status.mjs` (or `--html` / `--snapshot`) to combine `release/rubric.json`, git staleness checks, and live GitHub milestone counts.
+- **Live scorecard & next unblocked queue:** run `node scripts/release-status.mjs` (or `--html` / `--snapshot`) for the full scorecard, and `node scripts/release-status.mjs --next` (optional `--label v1:<pillar>`) to list unclaimed, unblocked `Public Release 1` tasks (`-is:blocked -linked:pr -label:in-progress -label:needs-owner`). Use GitHub's native `blocked_by` relationships for hard dependencies, label claimed tickets `in-progress`, and label tickets waiting on owner input/reference photos `needs-owner`.
 
 > **Goal:** Consistency and an enjoyable baseline experience across the whole vertical slice. The game does not need to be feature-complete for Launch 1, but every visible system must feel intentional, cohesive, and free of glaring rough edges or soft-locks.
 
