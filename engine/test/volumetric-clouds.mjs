@@ -10,9 +10,74 @@
 //             16-frame 4x4 Bayer temporal convergence, flight/pan reprojection, and reset full-frame fill
 //   - Test 4: Dynamic resolution switching (0.50x, 0.75x, 1.00x) with 0 reallocs, VOLUMETRIC_CLOUDS_WGSL
 //             composite verification, 0 WebGPU faults, and 1280x720 timestamp-query GPU timing (ms)
+//   - Test 5: Cloud edge continuity & anti-grain gate (#1096): verifies zero 4x4 Bayer block staircase
+//             and zero 2-px bilinear/IGN grain across both 60 fps and slow-frame wind drift, plus `--png`
+//             offline check on full-res SF captures
 //
-//   node engine/test/volumetric-clouds.mjs [--headed]
-import { start } from './kit.mjs'
+//   node engine/test/volumetric-clouds.mjs [--headed] [--png <frame.png>]
+import { readFileSync } from 'node:fs'
+import { arg, start } from './kit.mjs'
+import { decodePng } from './sf-towers.mjs'
+
+/**
+ * Measures cloud-edge 8-px block-boundary steps (4x4 cloud texels at 2x upsample) and 2-px
+ * odd/even grain in the upper sky band (top 22%) of a full-res SF capture PNG (#1096).
+ */
+export function measurePngCloudEdges(pngBuf) {
+  const { w, h, data } = decodePng(pngBuf)
+  const yMax = Math.floor(h * 0.22)
+  const luma = new Float32Array(w * (yMax + 2))
+  for (let y = 0; y < yMax + 2; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4
+      luma[y * w + x] = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]
+    }
+  }
+  const px = new Float64Array(8), py = new Float64Array(8)
+  const cx = new Float64Array(8), cy = new Float64Array(8)
+  let samples = 0
+  for (let y = 2; y < yMax - 2; y++) {
+    for (let x = 2; x < w - 2; x++) {
+      const i = (y * w + x) * 4
+      if (data[i + 2] < 100) continue
+      let lo = 255, hi = 0
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const L = luma[(y + dy) * w + (x + dx)]
+          if (L < lo) lo = L
+          if (L > hi) hi = L
+        }
+      }
+      const range = hi - lo
+      if (range < 4 || range > 65) continue
+      const gx = Math.abs(luma[y * w + x + 1] - luma[y * w + x])
+      const gy = Math.abs(luma[(y + 1) * w + x] - luma[y * w + x])
+      if (gx > 18 || gy > 18) continue
+      px[x & 7] += gx; cx[x & 7]++
+      py[y & 7] += gy; cy[y & 7]++
+      samples++
+    }
+  }
+  const xm = Array.from(px, (v, k) => v / Math.max(1, cx[k]))
+  const ym = Array.from(py, (v, k) => v / Math.max(1, cy[k]))
+  const xBlock = xm[7] / (xm.slice(0, 7).reduce((a, b) => a + b, 0) / 7 || 1e-9)
+  const yBlock = ym[7] / (ym.slice(0, 7).reduce((a, b) => a + b, 0) / 7 || 1e-9)
+  const xOE = (xm[1] + xm[3] + xm[5] + xm[7]) / ((xm[0] + xm[2] + xm[4] + xm[6]) || 1e-9)
+  const yOE = (ym[1] + ym[3] + ym[5] + ym[7]) / ((ym[0] + ym[2] + ym[4] + ym[6]) || 1e-9)
+  return {
+    samples,
+    blockPeak: +Math.max(xBlock, yBlock).toFixed(3),
+    oddEven: +Math.max(xOE, yOE).toFixed(3),
+  }
+}
+
+const pngArg = arg('png', '')
+if (pngArg) {
+  const m = measurePngCloudEdges(readFileSync(pngArg))
+  const ok = m.samples >= 5000 && m.blockPeak < 1.20 && m.oddEven < 1.35
+  console.log(`${ok ? 'ok  ' : 'FAIL'} cloud-edges ${pngArg}: samples=${m.samples}, blockPeak=${m.blockPeak} (< 1.20), oddEven=${m.oddEven} (< 1.35)`)
+  process.exit(ok ? 0 : 1)
+}
 
 const { url, page: open, check, failures, finish } = await start()
 
@@ -607,6 +672,141 @@ fn main() {
       }
     }
 
+    // ── Test 5: Cloud Edge Continuity & Anti-Grain Gate (#1096) ────────────────
+    // Verifies that amortized reprojection and sampleVolumetricClouds() upsampling produce smooth,
+    // continuous cloud edges without 4x4 Bayer block steps (8-px full-res) or 2-px grain at both
+    // 60 fps and slow-frame wind drift (0.25 s/frame).
+    const UPSAMPLE_W = MAX_W
+    const UPSAMPLE_H = 360
+    const upsampleWgsl = /* wgsl */ `
+${cloudsMod.VOLUMETRIC_CLOUDS_WGSL}
+${cloudsMod.volumetricCloudsBindings(0, 0)}
+@group(0) @binding(3) var<storage, read_write> alphaOut: array<f32>;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= ${UPSAMPLE_W}u || gid.y >= ${UPSAMPLE_H}u) { return; }
+  let uv = (vec2f(gid.xy) + 0.5) / vec2f(${MAX_W}.0, ${MAX_H}.0);
+  let c = sampleVolumetricClouds(uv);
+  alphaOut[gid.y * ${UPSAMPLE_W}u + gid.x] = clamp(1.0 - c.a, 0.0, 1.0);
+}
+`
+    const upsampleMod = await gpuMod.shader(device, 'vol-clouds-upsample-probe', upsampleWgsl)
+    const upsamplePipe = await device.createComputePipelineAsync({
+      label: 'vol-clouds-upsample-probe',
+      layout: 'auto',
+      compute: { module: upsampleMod, entryPoint: 'main' },
+    })
+    const upsampleBytes = UPSAMPLE_W * UPSAMPLE_H * 4
+    const upsampleGpuBuf = device.createBuffer({
+      size: upsampleBytes,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    })
+    const upsampleReadBuf = device.createBuffer({
+      size: upsampleBytes,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    })
+
+    const pierYaw = (112 * Math.PI) / 180
+    const pierPitch = (-5 * Math.PI) / 180
+    const pierCam = basisFromForward([
+      Math.sin(pierYaw) * Math.cos(pierPitch),
+      Math.sin(pierPitch),
+      -Math.cos(pierYaw) * Math.cos(pierPitch),
+    ])
+    const measureEdgeContinuity = async (dtSec) => {
+      const edgeParams = {
+        renderSize: [MAX_W, MAX_H],
+        cameraPosKm: [53.39, 0.0105, 66.565],
+        ...pierCam,
+        tanHalfFovY: Math.tan((31 * Math.PI) / 180),
+        sunDir: [0.2, 0.78, 0.59],
+        coverage: 0.56,
+        densityScale: 7.4,
+        cloudType: 0.78,
+        detailErosion: 0.36,
+      }
+      runFrame({ ...edgeParams, time: 30.0, reset: true })
+      for (let f = 1; f <= 32; f++) {
+        runFrame({ ...edgeParams, time: 30.0 + f * dtSec, reset: false })
+      }
+      const enc = device.createCommandEncoder()
+      const uBg = device.createBindGroup({
+        layout: upsamplePipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: clouds.view },
+          { binding: 1, resource: clouds.sampler },
+          { binding: 2, resource: { buffer: clouds.compositeUniforms } },
+          { binding: 3, resource: { buffer: upsampleGpuBuf } },
+        ],
+      })
+      const up = enc.beginComputePass()
+      up.setPipeline(upsamplePipe)
+      up.setBindGroup(0, uBg)
+      up.dispatchWorkgroups(Math.ceil(UPSAMPLE_W / 8), Math.ceil(UPSAMPLE_H / 8))
+      up.end()
+      enc.copyBufferToBuffer(upsampleGpuBuf, 0, upsampleReadBuf, 0, upsampleBytes)
+      device.queue.submit([enc.finish()])
+
+      const maskRes = await readRgba16Rect(clouds.texture, MAX_W / 2, MAX_H / 2)
+      await upsampleReadBuf.mapAsync(GPUMapMode.READ)
+      const fullAlpha = new Float32Array(upsampleReadBuf.getMappedRange().slice(0))
+      upsampleReadBuf.unmap()
+
+      // 1) Half-res cloud-mask 4x4 Bayer block-boundary step ratio.
+      const mw = maskRes.width, mh = maskRes.height >> 1
+      const bx = new Float64Array(4), by = new Float64Array(4)
+      const bcx = new Float64Array(4), bcy = new Float64Array(4)
+      for (let y = 1; y < mh - 1; y++) {
+        for (let x = 1; x < mw - 1; x++) {
+          const a = 1 - maskRes.data[(y * mw + x) * 4 + 3]
+          const ax = 1 - maskRes.data[(y * mw + x + 1) * 4 + 3]
+          const ay = 1 - maskRes.data[((y + 1) * mw + x) * 4 + 3]
+          if (a > 0.02 || ax > 0.02) { bx[x & 3] += Math.abs(ax - a); bcx[x & 3]++ }
+          if (a > 0.02 || ay > 0.02) { by[y & 3] += Math.abs(ay - a); bcy[y & 3]++ }
+        }
+      }
+      const xm4 = Array.from(bx, (v, i) => v / Math.max(1, bcx[i]))
+      const ym4 = Array.from(by, (v, i) => v / Math.max(1, bcy[i]))
+      const blockStep4 = Math.max(
+        xm4[3] / ((xm4[0] + xm4[1] + xm4[2]) / 3 || 1e-9),
+        ym4[3] / ((ym4[0] + ym4[1] + ym4[2]) / 3 || 1e-9),
+      )
+
+      // 2) Full-res upsampled 8-px block-boundary peak & 2-px odd/even grain ratio on cloud edges.
+      const fx = new Float64Array(8), fy = new Float64Array(8)
+      const fcx = new Float64Array(8), fcy = new Float64Array(8)
+      let edgePx = 0
+      for (let y = 2; y < UPSAMPLE_H - 2; y++) {
+        for (let x = 2; x < UPSAMPLE_W - 2; x++) {
+          const a = fullAlpha[y * UPSAMPLE_W + x]
+          const ax = fullAlpha[y * UPSAMPLE_W + x + 1]
+          const ay = fullAlpha[(y + 1) * UPSAMPLE_W + x]
+          if (a > 0.02 && a < 0.98) {
+            fx[x & 7] += Math.abs(ax - a); fcx[x & 7]++
+            fy[y & 7] += Math.abs(ay - a); fcy[y & 7]++
+            edgePx++
+          }
+        }
+      }
+      const xm8 = Array.from(fx, (v, i) => v / Math.max(1, fcx[i]))
+      const ym8 = Array.from(fy, (v, i) => v / Math.max(1, fcy[i]))
+      const blockPeak8 = Math.max(
+        xm8[7] / (xm8.slice(0, 7).reduce((s, v) => s + v, 0) / 7 || 1e-9),
+        ym8[7] / (ym8.slice(0, 7).reduce((s, v) => s + v, 0) / 7 || 1e-9),
+      )
+      const oddEven2 = Math.max(
+        (xm8[1] + xm8[3] + xm8[5] + xm8[7]) / ((xm8[0] + xm8[2] + xm8[4] + xm8[6]) || 1e-9),
+        (ym8[1] + ym8[3] + ym8[5] + ym8[7]) / ((ym8[0] + ym8[2] + ym8[4] + ym8[6]) || 1e-9),
+      )
+      return { edgePx, blockStep4, blockPeak8, oddEven2 }
+    }
+
+    const edge60 = await measureEdgeContinuity(1 / 60)
+    const edgeSlow = await measureEdgeContinuity(0.25)
+    upsampleGpuBuf.destroy()
+    upsampleReadBuf.destroy()
+
     const finalStats = clouds.stats()
     clouds.destroy()
 
@@ -706,6 +906,7 @@ fn main() {
         probeAllFinite,
         gpuTiming,
       },
+      test5: { edge60, edgeSlow },
       statsBefore16,
     }
   })
@@ -793,6 +994,17 @@ fn main() {
   } else {
     console.log('  (timestamp-query not available on this adapter)')
   }
+
+  // Test 5: Cloud Edge Continuity & Anti-Grain Gate (#1096)
+  const { edge60, edgeSlow } = report.test5
+  check(
+    edge60.edgePx > 5000 && edge60.blockStep4 < 1.18 && edge60.blockPeak8 < 1.15 && edge60.oddEven2 < 1.25,
+    `Test 5 cloud edges @ 60 fps: blockStep4=${edge60.blockStep4.toFixed(3)} (< 1.18), blockPeak8=${edge60.blockPeak8.toFixed(3)} (< 1.15), oddEven2=${edge60.oddEven2.toFixed(3)} (< 1.25) [edgePx=${edge60.edgePx}]`,
+  )
+  check(
+    edgeSlow.edgePx > 5000 && edgeSlow.blockStep4 < 1.18 && edgeSlow.blockPeak8 < 1.15 && edgeSlow.oddEven2 < 1.25,
+    `Test 5 cloud edges @ 4 fps wind: blockStep4=${edgeSlow.blockStep4.toFixed(3)} (< 1.18), blockPeak8=${edgeSlow.blockPeak8.toFixed(3)} (< 1.15), oddEven2=${edgeSlow.oddEven2.toFixed(3)} (< 1.25) [edgePx=${edgeSlow.edgePx}]`,
+  )
 } catch (e) {
   failures.push(String(e))
 }

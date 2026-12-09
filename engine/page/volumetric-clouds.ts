@@ -219,17 +219,38 @@ struct VolumetricCloudsParams {
   flags: vec4f,
 }
 
-// Samples linear HDR (inScatteredRadiance.rgb, transmittance.a) at full-screen UV in [0, 1]^2,
-// safely clamped inside the active dynamic-resolution sub-rect of the persistent cloud texture.
+// Samples linear HDR (inScatteredRadiance.rgb, transmittance.a) at full-screen UV in [0, 1]^2
+// using 4-tap uniform cubic B-spline filtering (Ruijters et al., C2 continuous) so the half-res
+// cloud buffer upsamples to soft, continuous cloud edges with zero 2-pixel bilinear faceting.
 fn sampleVolumetricClouds(uv: vec2f) -> vec4f {
   if (volCloudsParams.flags.x <= 0.0) {
     return vec4f(0.0, 0.0, 0.0, 1.0);
   }
   let uvScale = volCloudsParams.uvScaleInvAlloc.xy;
-  let halfTexel = volCloudsParams.uvScaleInvAlloc.zw * 0.5;
+  let invAlloc = volCloudsParams.uvScaleInvAlloc.zw;
+  let halfTexel = invAlloc * 0.5;
   let maxUv = max(uvScale - halfTexel, halfTexel);
-  let clampedUv = clamp(uv * uvScale, halfTexel, maxUv);
-  var cloud = textureSampleLevel(volCloudsTex, volCloudsSampler, clampedUv, 0.0);
+  let activeSize = max(volCloudsParams.flags.zw, vec2f(1.0));
+  let texPos = uv * activeSize - 0.5;
+  let f = fract(texPos);
+  let base = texPos - f;
+  let f2 = f * f;
+  let f3 = f2 * f;
+  let w0 = (1.0 / 6.0) * (1.0 - 3.0 * f + 3.0 * f2 - f3);
+  let w1 = (1.0 / 6.0) * (4.0 - 6.0 * f2 + 3.0 * f3);
+  let w2 = (1.0 / 6.0) * (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3);
+  let w3 = (1.0 / 6.0) * f3;
+  let g0 = w0 + w1;
+  let g1 = w2 + w3;
+  let h0 = (w1 / max(g0, vec2f(1e-5))) - 0.5 + base;
+  let h1 = (w3 / max(g1, vec2f(1e-5))) + 1.5 + base;
+  let uv0 = clamp(h0 * invAlloc, halfTexel, maxUv);
+  let uv1 = clamp(h1 * invAlloc, halfTexel, maxUv);
+  let t00 = textureSampleLevel(volCloudsTex, volCloudsSampler, vec2f(uv0.x, uv0.y), 0.0);
+  let t10 = textureSampleLevel(volCloudsTex, volCloudsSampler, vec2f(uv1.x, uv0.y), 0.0);
+  let t01 = textureSampleLevel(volCloudsTex, volCloudsSampler, vec2f(uv0.x, uv1.y), 0.0);
+  let t11 = textureSampleLevel(volCloudsTex, volCloudsSampler, vec2f(uv1.x, uv1.y), 0.0);
+  var cloud = mix(mix(t11, t01, g0.x), mix(t10, t00, g0.x), g0.y);
   let strength = clamp(volCloudsParams.flags.y, 0.0, 1.0);
   if (strength < 0.9999) {
     cloud = vec4f(cloud.rgb * strength, mix(1.0, cloud.a, strength));
@@ -936,7 +957,8 @@ fn cs_trace_clouds(@builtin(global_invocation_id) gid: vec3u) {
 
   let maxSteps = i32(u.ambGroundSteps.w);
   let baseDt = span / f32(maxSteps);
-  let jitter = fract(ignNoise(vec2f(coord)) + f32(u.counts.x & 255u) * 0.61803399);
+  // Advance IGN phase once per 16-frame pixel visit so temporal accumulation averages out step noise.
+  let jitter = fract(ignNoise(vec2f(coord)) + f32((u.counts.x >> 4u) & 255u) * 0.61803399);
 
   var t = tStart + jitter * baseDt;
   var transmittance = 1.0;
@@ -1020,7 +1042,9 @@ fn cs_trace_clouds(@builtin(global_invocation_id) gid: vec3u) {
   let okRgb = (radiance >= vec3f(0.0)) & (radiance <= vec3f(F16_MAX_VAL));
   let safeRgb = clamp(select(vec3f(0.0), radiance, okRgb), vec3f(0.0), vec3f(F16_MAX_VAL));
   let safeTrans = clamp(select(1.0, transmittance, transmittance >= 0.0 && transmittance <= 1.0), 0.0, 1.0);
-  let hitDistKm = select(0.5 * (tStart + tEnd), weightedDist / max(distWeight, 1e-5), distWeight > 1e-4);
+  // Use a cloud-base fallback distance on clear rays so reprojection velocity stays continuous across cloud edges.
+  let fallbackDistKm = mix(tStart, tEnd, 0.25);
+  let hitDistKm = select(fallbackDistKm, weightedDist / max(distWeight, 1e-5), distWeight > 1e-4);
 
   textureStore(traceOut, vec2i(coord), vec4f(safeRgb, safeTrans));
   textureStore(distOut, vec2i(coord), vec4f(hitDistKm, 0.0, 0.0, 0.0));
@@ -1045,6 +1069,39 @@ fn sanitizeCloud(c: vec4f) -> vec4f {
   return vec4f(rgb, a);
 }
 
+// 5-tap Catmull-Rom history lookup (clamped to its cross-neighborhood min/max) so repeated
+// wind and camera reprojection stays crisp without bilinear diffusion blur or ringing.
+fn sampleHistoryCatmullRom(uv: vec2f, prevDims: vec2f, halfTexel: vec2f, maxTexUv: vec2f) -> vec4f {
+  let samplePos = uv * prevDims;
+  let texPos1 = floor(samplePos - 0.5) + 0.5;
+  let f = samplePos - texPos1;
+  let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  let w3 = f * f * (-0.5 + 0.5 * f);
+  let w12 = w1 + w2;
+  let offset12 = w2 / max(w12, vec2f(1e-5));
+  let invMax = u.prevScaleInvMax.zw;
+  let uv0 = clamp((texPos1 - 1.0) * invMax, halfTexel, maxTexUv);
+  let uv3 = clamp((texPos1 + 2.0) * invMax, halfTexel, maxTexUv);
+  let uv12 = clamp((texPos1 + offset12) * invMax, halfTexel, maxTexUv);
+  let s0 = textureSampleLevel(historyIn, linearSamp, vec2f(uv12.x, uv0.y), 0.0);
+  let s1 = textureSampleLevel(historyIn, linearSamp, vec2f(uv0.x, uv12.y), 0.0);
+  let s2 = textureSampleLevel(historyIn, linearSamp, vec2f(uv12.x, uv12.y), 0.0);
+  let s3 = textureSampleLevel(historyIn, linearSamp, vec2f(uv3.x, uv12.y), 0.0);
+  let s4 = textureSampleLevel(historyIn, linearSamp, vec2f(uv12.x, uv3.y), 0.0);
+  let res = s0 * (w12.x * w0.y) + s1 * (w0.x * w12.y) + s2 * (w12.x * w12.y) + s3 * (w3.x * w12.y) + s4 * (w12.x * w3.y);
+  let wSum = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+  let lo = min(s2, min(min(s0, s1), min(s3, s4)));
+  let hi = max(s2, max(max(s0, s1), max(s3, s4)));
+  return sanitizeCloud(clamp(res / max(wSum, 1e-5), lo, hi));
+}
+
+fn bayerCoord(b: vec2i, bayerOff: vec2u, maxBlock: vec2i, maxCoord: vec2u) -> vec2i {
+  let cb = clamp(b, vec2i(0), maxBlock);
+  return vec2i(min(vec2u(cb) * 4u + bayerOff, maxCoord));
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_reproject_clouds(@builtin(global_invocation_id) gid: vec3u) {
   let cloudW = u32(u.cloudDims.x);
@@ -1061,6 +1118,11 @@ fn cs_reproject_clouds(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
 
+  if (u.weather.x <= 0.0001) {
+    textureStore(historyOut, vec2i(coord), vec4f(0.0, 0.0, 0.0, 1.0));
+    return;
+  }
+
   let bayerOff = u.sched.xy;
   let maxCoord = vec2u(cloudW - 1u, cloudH - 1u);
   let block = coord >> vec2u(2u);
@@ -1068,37 +1130,34 @@ fn cs_reproject_clouds(@builtin(global_invocation_id) gid: vec3u) {
   let ownTraced = min(block * 4u + bayerOff, maxCoord);
   let isTraced = all(coord == ownTraced);
 
-  // Gather 3x3 neighborhood of newly traced block samples for ghost-free clamping & spatial fallback
-  var nMin = vec4f(F16_MAX_VAL, F16_MAX_VAL, F16_MAX_VAL, 1.0);
-  var nMax = vec4f(0.0, 0.0, 0.0, 0.0);
-  var spatialSum = vec4f(0.0);
-  var spatialW = 0.0;
-  let pF = vec2f(coord);
+  // Smooth C0-continuous 2x2 bilinear lattice over the current frame's traced Bayer samples
+  // so hit-distance lookup and out-of-frustum spatial fill never jump at 4x4 block boundaries.
+  let gPos = (vec2f(coord) - vec2f(bayerOff)) * 0.25;
+  let b0 = vec2i(floor(gPos));
+  let bf = clamp(gPos - vec2f(b0), vec2f(0.0), vec2f(1.0));
+  let c00 = bayerCoord(b0, bayerOff, maxBlock, maxCoord);
+  let c10 = bayerCoord(b0 + vec2i(1, 0), bayerOff, maxBlock, maxCoord);
+  let c01 = bayerCoord(b0 + vec2i(0, 1), bayerOff, maxBlock, maxCoord);
+  let c11 = bayerCoord(b0 + vec2i(1, 1), bayerOff, maxBlock, maxCoord);
 
-  for (var dy = -1; dy <= 1; dy++) {
-    for (var dx = -1; dx <= 1; dx++) {
-      let nb = clamp(vec2i(block) + vec2i(dx, dy), vec2i(0), maxBlock);
-      let nbCoord = min(vec2u(nb) * 4u + bayerOff, maxCoord);
-      let s = sanitizeCloud(textureLoad(traceTex, vec2i(nbCoord), 0));
-      nMin = min(nMin, s);
-      nMax = max(nMax, s);
-      let dVec = vec2f(nbCoord) - pF;
-      let w = 1.0 / (1.0 + dot(dVec, dVec) * 0.12);
-      spatialSum += s * w;
-      spatialW += w;
-    }
-  }
-  let spatialFill = spatialSum / max(spatialW, 1e-5);
-
-  // Reproject current pixel's cloud-shell point into previous frame via prevViewProj
+  // Reproject current pixel's cloud-shell point (camera + wind drift) into previous frame via prevViewProj
   let historyValid = u.sched.w != 0u;
   var hasPrev = false;
-  var histVal = spatialFill;
+  var histVal = vec4f(0.0, 0.0, 0.0, 1.0);
 
   if (historyValid) {
     let uv = (vec2f(coord) + 0.5) * u.prevAndInvDims.zw;
     let rd = rayDirForUv(uv);
-    let hitDistKm = max(textureLoad(distTex, vec2i(ownTraced), 0).r, 0.5);
+    var hitDistKm: f32;
+    if (isTraced) {
+      hitDistKm = max(textureLoad(distTex, vec2i(coord), 0).r, 0.5);
+    } else {
+      let d00 = max(textureLoad(distTex, c00, 0).r, 0.5);
+      let d10 = max(textureLoad(distTex, c10, 0).r, 0.5);
+      let d01 = max(textureLoad(distTex, c01, 0).r, 0.5);
+      let d11 = max(textureLoad(distTex, c11, 0).r, 0.5);
+      hitDistKm = mix(mix(d00, d10, bf.x), mix(d01, d11, bf.x), bf.y);
+    }
     let relFromPrevKm = u.camDeltaScaleX.xyz + rd * hitDistKm;
     let prevClip = u.prevViewProj * vec4f(relFromPrevKm, 1.0);
     if (prevClip.w > 1e-4) {
@@ -1108,8 +1167,7 @@ fn cs_reproject_clouds(@builtin(global_invocation_id) gid: vec3u) {
         let prevScale = u.prevScaleInvMax.xy;
         let halfTexel = u.prevScaleInvMax.zw * 0.5;
         let maxTexUv = max(prevScale - halfTexel, halfTexel);
-        let sampleUv = clamp(prevUv * prevScale, halfTexel, maxTexUv);
-        histVal = sanitizeCloud(textureSampleLevel(historyIn, linearSamp, sampleUv, 0.0));
+        histVal = sampleHistoryCatmullRom(prevUv, u.prevAndInvDims.xy, halfTexel, maxTexUv);
         hasPrev = true;
       }
     }
@@ -1119,19 +1177,27 @@ fn cs_reproject_clouds(@builtin(global_invocation_id) gid: vec3u) {
   if (isTraced) {
     let fresh = sanitizeCloud(textureLoad(traceTex, vec2i(coord), 0));
     if (hasPrev) {
-      let clampedHist = clamp(histVal, nMin, nMax);
-      // Strong fresh weight ensures 16-frame convergence while gently damping IGN jitter
-      outVal = mix(clampedHist, fresh, 0.90);
+      // Smoothly damp per-visit IGN step noise while snapping quickly on real coverage/disocclusion jumps.
+      // Normalize RGB difference by peak HDR radiance so sunlit noon clouds do not trip the snap threshold on step noise.
+      let diffA = abs(fresh.a - histVal.a);
+      let peakRgb = max(max(fresh.r, max(fresh.g, fresh.b)), max(histVal.r, max(histVal.g, histVal.b)));
+      let diffRgb = max(abs(fresh.r - histVal.r), max(abs(fresh.g - histVal.g), abs(fresh.b - histVal.b))) / (1.0 + peakRgb);
+      let diff = max(diffA, diffRgb);
+      let freshW = mix(0.22, 0.94, smoothstep(0.20, 0.50, diff));
+      outVal = mix(histVal, fresh, freshW);
     } else {
       outVal = fresh;
     }
   } else if (hasPrev) {
-    // 3x3 neighborhood clamp around newly traced pixels prevents ghosting while preserving detail
-    let margin = (nMax - nMin) * 0.02 + vec4f(0.002, 0.002, 0.002, 0.005);
-    outVal = clamp(histVal, max(nMin - margin, vec4f(0.0)), min(nMax + margin, vec4f(F16_MAX_VAL, F16_MAX_VAL, F16_MAX_VAL, 1.0)));
+    // Keep converged per-texel reprojected history untouched (no 4x4 block-quantized clamp).
+    outVal = histVal;
   } else {
-    // Instant spatial fill for out-of-frustum / disoccluded pixels
-    outVal = spatialFill;
+    // Smooth C0 bilinear spatial fill for out-of-frustum / disoccluded pixels.
+    let s00 = sanitizeCloud(textureLoad(traceTex, c00, 0));
+    let s10 = sanitizeCloud(textureLoad(traceTex, c10, 0));
+    let s01 = sanitizeCloud(textureLoad(traceTex, c01, 0));
+    let s11 = sanitizeCloud(textureLoad(traceTex, c11, 0));
+    outVal = mix(mix(s00, s10, bf.x), mix(s01, s11, bf.x), bf.y);
   }
 
   textureStore(historyOut, vec2i(coord), sanitizeCloud(outVal));
@@ -1524,6 +1590,7 @@ export async function createVolumetricClouds(
   const prevForward: [number, number, number] = [0, 0, -1]
   let prevTanHalf = Math.tan(Math.PI / 6)
   let prevAspect = 16 / 9
+  let prevTime = 0
   let prevCloudW = maxCloudW
   let prevCloudH = maxCloudH
   let lastRenderW = maxW
@@ -1735,10 +1802,12 @@ export async function createVolumetricClouds(
       const wrappedX = ((camX % wrapSpan) + wrapSpan) % wrapSpan
       const wrappedZ = ((camZ % wrapSpan) + wrapSpan) % wrapSpan
 
-      // Camera translation delta computed in float64 before writing to float32 uniform.
-      const deltaX = useHistory ? camX - prevCamPosKm[0] : 0
-      const deltaY = useHistory ? camAlt - prevCamPosKm[1] : 0
-      const deltaZ = useHistory ? camZ - prevCamPosKm[2] : 0
+      // Camera translation + wind drift delta computed in float64 before writing to float32 uniform.
+      // Density samples `pos + wind * time`, so a parcel at `pos` now was at `pos + wind * dt` last frame.
+      const dtSec = useHistory ? clamp(time - prevTime, -2, 2) : 0
+      const deltaX = useHistory ? (camX - prevCamPosKm[0]) + wind[0] * dtSec : 0
+      const deltaY = useHistory ? (camAlt - prevCamPosKm[1]) + wind[1] * dtSec : 0
+      const deltaZ = useHistory ? (camZ - prevCamPosKm[2]) + wind[2] * dtSec : 0
 
       // Pack 352-byte uniform block (zero GC).
       // 0: cloudDims
@@ -1842,6 +1911,7 @@ export async function createVolumetricClouds(
       prevForward[0] = fwd[0]; prevForward[1] = fwd[1]; prevForward[2] = fwd[2]
       prevTanHalf = tanHalf
       prevAspect = aspect
+      prevTime = time
       prevCloudW = cloudW
       prevCloudH = cloudH
       lastRenderW = renderW
