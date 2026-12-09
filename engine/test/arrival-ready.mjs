@@ -15,8 +15,9 @@
 //
 //   node test/arrival-ready.mjs [--profile desktop-ultrawide|desktop|phone] [--prefs auto|min|med|high|ultra]
 //                               [--url https://voxels.world/ | --dist <folder> [--built | --code <engine folder>]] [--after 30]
-//                               [--json file] [--headed] [--throttle]
+//                               [--json file] [--headed] [--throttle] [--query sound=0&...]
 //
+// `--query` adds to the page's address (to take one piece out and see whether a stall goes with it).
 // `--throttle` opens it on a 25 Mbit/s link with 40 ms of latency (as test/sf-loader.mjs does).
 //
 // `--code` serves another checkout's page over the built folder (a before beside an after).
@@ -121,7 +122,8 @@ if (has('throttle')) {
   await link.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: 25e6 / 8, uploadThroughput: 5e6 / 8 })
 }
   console.log(`arrival-ready: ${site.address} (${site.commit ?? ''}), ${profileName}, prefs ${prefs}`)
-  await page.goto(site.address)
+  const query = arg('query', '')
+  await page.goto(query ? `${site.address}${site.address.includes('?') ? '&' : '?'}${query}` : site.address)
   await page.waitForFunction(() => globalThis.__ready?.marks.in || globalThis.__ready?.marks.failed, null, { timeout: 300_000, polling: 250 })
   const failed = await page.evaluate(() => globalThis.__ready.marks.failed)
   if (failed) throw new Error('the realm failed as it started')
@@ -136,7 +138,7 @@ if (has('throttle')) {
   await page.keyboard.up('KeyW')
   await page.evaluate((m) => { globalThis.__ready.moved = m }, moved)
   await page.waitForTimeout(after * 1000)
-  out = await page.evaluate(() => globalThis.__ready)
+  out = await page.evaluate(() => ({ ...globalThis.__ready, loads: performance.getEntriesByType('resource').map((r) => [r.name.replace(/[?#].*$/, '').split('/').slice(-2).join('/'), r.startTime, r.responseEnd]) }))
 } finally {
   await undo()
 }
@@ -166,6 +168,12 @@ if (marks.loaderDone === undefined || marks.going === undefined || marks.in === 
 // The arrival itself: loader gone to player down.
 const arr = gapsIn(marks.loaderDone ?? marks.going, marks.in)
 const wArr = worst(arr)
+// (What a stall over the drops comes after: the files asked for in the second before it, and the long tasks in it.)
+if (wArr[1] > HITCH) {
+  const asked = (out.loads ?? []).filter(([, t]) => t >= wArr[0] - wArr[1] - 1000 && t <= wArr[0]).map(([n, t]) => `${n} at ${s(t)}`)
+  const tasks = longs.filter(([t, d]) => t + d >= wArr[0] - wArr[1] && t <= wArr[0]).map(([t, d]) => `${d.toFixed(0)} ms at ${s(t)}`)
+  console.log(`  before the worst frame of the drops: asked for ${asked.length ? asked.slice(0, 12).join(', ') : 'nothing'}; long tasks ${tasks.length ? tasks.join(', ') : 'none'}`)
+}
 check(wArr[1] <= HITCH, `the map and its drops: worst frame ${wArr[1].toFixed(0)} ms at ${s(wArr[0])} (bound ${HITCH} ms), ${arr.filter((x) => x[1] > HITCH).length} over it, long tasks ${blockedIn(marks.loaderDone ?? marks.going, marks.in).toFixed(0)} ms over ${s(marks.in - (marks.loaderDone ?? marks.going))}`)
 
 // After landing: second by second.
