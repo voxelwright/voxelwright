@@ -455,7 +455,8 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       // would otherwise queue pictures nobody sees). Whatever else is shown after it is asked for (`asked`) drops it,
       // but for a picture (`painted`) that only a newer picture followed: it lands, and the newer is painted next (a
       // logo coming nearer shows each picture as it comes, not nothing until the eye stops).
-      let painting = false, next: { work: SignWork; kind: string; crisp: boolean; mine: number } | null = null
+      type Ask = { work: SignWork; kind: string; crisp: boolean; mine: number }
+      let painting = false, next: Ask | null = null
       const fromWorker = (work: SignWork, kind: string, crisp = false) => {
         video = null
         showing = { kind, ready: false }
@@ -470,7 +471,9 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
         let bitmap: ImageBitmap | null = null
         try { bitmap = await painter.paint({ ...job.work, w: pixels[0], h: pixels[1] }) } catch { /* said on the console by the painter; what it showed stays */ }
         painting = false
-        const current = job.mine === asked && !next, followed = job.kind === 'image' && next?.kind === 'image' && next.mine === asked
+        // (Read again after the wait: `next` may have been set while it was painted.)
+        const after = next as Ask | null
+        const current = job.mine === asked && !after, followed = job.kind === 'image' && after?.kind === 'image' && after.mine === asked
         if (bitmap && !current && !followed) bitmap.close()
         else if (bitmap) { sentPicture(bitmap); held.crisp = job.crisp; showing = { kind: job.kind, ready: current } }
         void ask()
