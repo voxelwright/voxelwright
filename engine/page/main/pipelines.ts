@@ -1,5 +1,6 @@
 // Critical Frame-1 GPU pipeline creation, lazy secondary pass loaders, staggered warmup, and deferred sound (#83, #708, #840).
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
+import { behind } from './behind-loader.ts'
 import { BUDGET, CATENARY_WIRES_ON, ON as BAY_ON, type Source } from '../bay.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { Crumbs } from '../crumbs.ts'
@@ -1101,7 +1102,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           ambient: false,
         }
         const h = rawHearing(voice, {
-          acoustics: deps.getPillars()?.acoustics ?? null,
+          // (Read live: on the arrival the sound starts behind the held loader, before the pillars that probe the room may be up.)
+          get acoustics() { return deps.getPillars()?.acoustics ?? null },
           ground: core.ground_at,
           paving: core.paving_at,
           rain: () => march.rain,
@@ -1256,7 +1258,12 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     loaderDone,
     afterNearPaint,
     afterDissolve,
-    releaseBehindLoader: () => { heldForArrival = true; releaseEarly() },
+    releaseBehindLoader: () => {
+      heldForArrival = true
+      releaseEarly()
+      // (The sound is set up from the release too, behind the held loader, so its set-up does not stall the drops.)
+      if (soundEnabled && !globalThis.VW_LANDING) void behind('sound', new Promise<void>((r) => setTimeout(r, 0)).then(() => startSound()))
+    },
     get heldForArrival() { return heldForArrival },
     shaders,
     firstPictured: () => { ctrl.firstDrawn = true; firstPicturedResolve?.(); firstPicturedResolve = null },
@@ -1350,8 +1357,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   void afterDissolve.then(() => { ctrl.dissolved = true })
   // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.
   // In a static realm, wait until `afterDissolve` so the 40+ AI audio MP3 prefetches never compete with initial world tiles or the loader dissolve.)
-  // (Not released early behind the arrival's held loader: the game is played without its sound's prefetches, and they
-  // would share the link with the map and the landing's tiles.)
+  // The arrival starts it behind its held loader instead (`releaseBehindLoader`): started 1 s after the loader went, its
+  // set-up (`sound()` and the hearing, one task of 220-340 ms on an M1 Pro) stalled the map's drops past 250 ms, #1063.
+  // Its MP3s are not fetched then either way: they warm once a tap or key lets the audio run (sound/ai.ts `maybeWarmup`).
   if (soundEnabled && !globalThis.VW_LANDING) void (LOCAL ? afterLoaderGone : firstPicture).then(() => setTimeout(() => { void startSound() }, 0))
 
   return ctrl
