@@ -8,7 +8,10 @@
 // street life) are linked from the staged release rather than cloned (the city's 12k files and 6.6 GB), or with
 // `--reuse <dist>` from an earlier build of the same release (its manifest the same bytes), and nothing is
 // Brotli-compressed (a host sends the plain files). Only `packs/` is written, since it is the build's own. It needs
-// an `--out` of its own: never dist-sf, which deploy/assemble.mjs ships.
+// an `--out` of its own: never dist-sf, which deploy/assemble.mjs ships. `--extra-car <record.json>` (with `--fast`
+// only; repeatable) adds one baked car record kept outside the repository (sf/bake-mesh.mjs) to the build's street
+// cars beside the release's own, so a local run can show it (`?streetModel=<its id>`): the release's cars folder is
+// then a folder of links to its own files, with the record copied in and an index that lists both (#961).
 //
 // By default the page takes the combined release the data lane staged (`450-city-paint/sf`: tiles, names, graphs,
 // street life, cars and the far model), copying its pointer and the one release it names; that release must be the one
@@ -59,6 +62,8 @@ const quality = Number(arg('quality', '11'))
 const fast = process.argv.includes('--fast')
 const reuse = arg('reuse', null) ? resolve(arg('reuse', null)) : null
 if (reuse && !fast) { console.error('--reuse goes with --fast'); process.exit(1) }
+const extraCars = process.argv.flatMap((a, i) => (a === '--extra-car' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
+if (extraCars.length && !fast) { console.error('--extra-car goes with --fast: a release never carries a car from outside it'); process.exit(1) }
 // deploy/assemble.mjs ships engine/dist-sf as it finds it: a linked, uncompressed build must never land there.
 if (fast && (!arg('out', null) || out === resolve(root, 'dist-sf'))) { console.error('--fast needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)'); process.exit(1) }
 if (reuse && (reuse === out || reuse.startsWith(out + sep))) { console.error(`--reuse ${reuse} is inside --out ${out}, which the build clears first`); process.exit(1) }
@@ -223,6 +228,7 @@ if (staged) {
       symlinkSync(join(linkFrom, entry), join(relDst, entry))
     }
     console.log(`  --fast: release ${named.release.slice(0, 12)} linked from ${linkFrom}`)
+    if (extraCars.length) addExtraCars(relDst, linkFrom)
   } else {
     // Not what a run keeps beside it for itself (`.bay-store`, a link to its store of objects): only the release's files.
     cloneTree(relSrc, relDst)
@@ -290,6 +296,33 @@ if (realm.street) {
   console.log(`  junction graph: ${made.squares} squares, ${made.bytes.length} bytes${made.folded ? ' (folded now)' : ''}`)
 }
 
+/**
+ * `--extra-car` (#961): the linked release's `cars` link becomes a folder of links to its files, so nothing is written
+ * through to the staged release; each record is copied in beside them and listed in a new `index.json`.
+ */
+function addExtraCars(relDst, linkFrom) {
+  const carsDst = join(relDst, 'cars'), carsSrc = join(linkFrom, 'cars')
+  if (!existsSync(join(carsSrc, 'index.json'))) fail(`--extra-car: the release has no cars/index.json at ${carsSrc}`)
+  if (lstatSync(carsDst).isSymbolicLink()) {
+    rmSync(carsDst)
+    mkdirSync(carsDst)
+    for (const entry of readdirSync(carsSrc)) symlinkSync(join(carsSrc, entry), join(carsDst, entry))
+  }
+  const index = JSON.parse(readFileSync(join(carsSrc, 'index.json'), 'utf8'))
+  for (const file of extraCars) {
+    const record = JSON.parse(readFileSync(file, 'utf8')), id = basename(file, '.json')
+    if (!/^[a-z0-9_-]{1,64}$/i.test(id) || !Array.isArray(record.looks) || !record.motor) fail(`--extra-car ${file} is not a baked car record`)
+    if (record.heroMesh || record.heroSubMeshes || record.heroLod1 || record.heroSurfaceMask) fail(`--extra-car ${file} has sidecars, which this does not copy`)
+    if (index.cars.some((c) => c.id === id)) fail(`--extra-car ${id}: the release already has a car of that id`)
+    rmSync(join(carsDst, `${id}.json`), { force: true })
+    copyFileSync(file, join(carsDst, `${id}.json`))
+    index.cars.push({ id, name: record.name ?? id, kind: record.kind ?? 'car', size: record.size, front: record.motor.front ?? 0, path: `${id}.json` })
+    console.log(`  --extra-car ${id}: ${file}`)
+  }
+  rmSync(join(carsDst, 'index.json'))
+  writeFileSync(join(carsDst, 'index.json'), JSON.stringify(index))
+}
+
 // ── Release packs (#82): bundle tiny release objects into VXPK packs under releases/<pin>/packs/ without touching manifest.json ──
 if (!noPacks) {
   const relDir = join(out, 'sf', dirname(pointer.manifest))
@@ -331,7 +364,7 @@ if (!noPacks) {
   }
   // 3. Cars: index + all vehicle JSONs in one pack.
   if (manifest.cars?.index && manifest.cars?.objects && !streetManifest) {
-    const carPaths = [manifest.cars.index.path, ...Object.values(manifest.cars.objects).map((r) => r.path)]
+    const carPaths = [manifest.cars.index.path, ...Object.values(manifest.cars.objects).map((r) => r.path), ...extraCars.map((f) => `cars/${basename(f)}`)]
     packedFiles += writePack('cars.pack', carPaths); packCount++
     packsMeta.cars = 'packs/cars.pack'
   }

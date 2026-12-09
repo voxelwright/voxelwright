@@ -121,7 +121,7 @@ type SignalledLine = Line & { lights: NonNullable<Line['lights']> }
 /** A piece of one directed service, starting `offset` cells from its route's origin. */
 interface TramLine extends SignalledLine { route: number; offset: number; admitted: Set<number> }
 interface Look { size: [number, number, number]; per: number; low: [number, number, number]; palette: number[]; runs: string; roles?: string[]; surface?: string }
-interface Model { heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLivery?: { variant?: string }; id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number; /** Its detail atlas as the library has it (sf/detail.mjs), and what pieces.ts answers once it holds it (0 until then). */ detail?: { png: string }; detailId?: number }
+interface Model { heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; /** Where a body baked from a wheel manifest has its wheels (#961). */ wheelProfile?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLivery?: { variant?: string }; id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number; /** Its detail atlas as the library has it (sf/detail.mjs), and what pieces.ts answers once it holds it (0 until then). */ detail?: { png: string }; detailId?: number }
 /** How a drawn car comes to life (`wake`): with its inside, the speed it is given, when it was struck, and what to do with it then. */
 interface Waking { inside: boolean; push?: [number, number, number]; asked?: number; then?: (t: Thing) => void }
 interface Car {
@@ -4497,6 +4497,7 @@ export function street(o: {
         ...(fine ? { fine } : {}),
         ...(finePending ? { finePending } : {}),
         ambient: !c.toDrive, parked: isParked, strobes: !!(c.emergency && c.sirenActive),
+        ...(ownWheelsOf(m) ? { ownWheels: ownWheelsOf(m) } : {}),
       })
       if (c.evicted || !thing.alive) {
         if (thing.alive) o.alive.vanish(thing)
@@ -4571,6 +4572,14 @@ export function street(o: {
       }
     }
   }
+  /** A record's own wheels (`wheelProfile`, a body baked from a wheel manifest, #961), checked as a hero's are. */
+  const ownWheelsOf = (m: Model): WheelProfile | undefined => {
+    if (m.wheelProfile === undefined || !m.motor) return undefined
+    try {
+      const own = parseHeroWheels(m.wheelProfile, new URL(`${m.id}.json`, o.cars).href)
+      return own && own.feet.length === m.motor.feet.length ? own : undefined
+    } catch (error) { console.warn(`${m.id}: ${String(error)}`); return undefined }
+  }
   const carveSpecOf = (m: Model, i: number): WorkerCarveSpec | undefined => {
     const l = m.looks[i]
     const interior = i > 0 && l.per > 4
@@ -4579,6 +4588,7 @@ export function street(o: {
     if (m.heroWheels !== undefined) {
       try { heroFeet = parseHeroWheels(m.heroWheels, new URL(`${m.id}.json`, o.cars).href) } catch {}
     }
+    const ownFeet = ownWheelsOf(m)
     return {
       per: l.per,
       low: l.low,
@@ -4589,6 +4599,7 @@ export function street(o: {
       },
       thingSize: m.size,
       ...(heroFeet ? { heroFeet } : {}),
+      ...(ownFeet ? { ownFeet } : {}),
       ...(l.surface ? { surface: l.surface } : {}),
     }
   }
