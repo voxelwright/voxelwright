@@ -249,7 +249,7 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
     const { governorBudgetMs } = await import('../page/main/frame-loop.ts')
     const { createRefreshMeter, qualitySpecFor, QUALITY_SPECS } = await import('../page/perf-mode.ts')
     const { scaleRangeFor } = await import('../page/main/boot.ts')
-    const { setBudgetTier } = await import('../page/bay.ts')
+    const { BUDGETS, setBudgetTier } = await import('../page/bay.ts')
 
     // 10a. Budget must NOT inflate to 80 ms when GPU-bound frames push screenMs to 80+ ms.
     const bootPerfBudget = governorBudgetMs({ interval: 16.67, refreshMs: 16.67, refreshKnown: false, rate: 60, mode: 'performance' })
@@ -312,6 +312,13 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
     assert.equal(phoneSpec.taaMeta, false, 'phone ultra disables taaMeta')
     assert.ok(phoneSpec.froxelDims[0] <= 120, `phone ultra froxelDims capped (got ${phoneSpec.froxelDims.join('x')})`)
     assert.equal(qualitySpecFor('ultra', false), QUALITY_SPECS.ultra, 'desktop ultra spec stays unchanged')
+    // #957: an M1 Pro whose boot probe reads `min` gets the `igpu` budget, and a player who then picks Medium has the
+    // upscaler on. Its resolve must be the prepared one there (taa.ts: the output-size pass reads one packed texture),
+    // not the legacy pass that reads every raw buffer for every output pixel: 2 ms a frame at 1280 by 720 on that Mac.
+    assert.equal(BUDGETS.igpu.taaPrepared, true, 'an integrated GPU resolves through the prepared path')
+    for (const tier of ['tablet', 'desktop', 'ultra']) assert.equal(BUDGETS[tier].taaPrepared, true, `${tier} resolves through the prepared path`)
+    // (A phone and a headset keep the single pass: the prepared path's two render-size textures are 32 B a texel.)
+    for (const tier of ['phone', 'xr']) assert.equal(BUDGETS[tier].taaPrepared, false, `${tier} keeps the single-pass resolve`)
     console.log('res-governor #903 guards: PASS (budget, refresh meter, phone ultra floor & VRAM caps)')
   } finally {
     if (prevLoc === undefined) delete globalThis.location

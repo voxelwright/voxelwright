@@ -102,6 +102,8 @@ export interface TaaInput {
   sharpness?: number
   /** Upscaling pipeline mode: `'tsr'` (temporal FSR/TSR + EASU, default) or `'easu'` (spatial FSR 1 EASU only). */
   mode?: 'tsr' | 'easu'
+  /** This frame's resolve path, over the pass's own (`TaaOptions.prepared`): a measurement switch (`engine.off`, #957). */
+  prepared?: boolean
 }
 
 export interface TaaStats {
@@ -2436,7 +2438,7 @@ export async function createTaa(
       const useSharpen = sharpness > 1e-4
       const runPass2 = useSharpen || demodMode
 
-      const prepared = usePreparedPath && mode === 'tsr' && !demodMode
+      const prepared = (input.prepared ?? usePreparedPath) && mode === 'tsr' && !demodMode
       lastPath = mode === 'easu' ? 'easu' : prepared ? 'prepared' : 'legacy'
       if (prepared) {
         // Render size first (where the clock starts), then the output-size accumulate (where it ends unless RCAS runs).

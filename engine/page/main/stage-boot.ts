@@ -17,6 +17,7 @@ import type { Marcher, View } from '../march.ts'
 import type { Ask } from '../mover.ts'
 import type { Neighborhood } from '../neighborhood.ts'
 import type { DiffOracle, SourceDisplayPass } from '../oracle-glb.ts'
+import type { HuskView } from '../husk-view.ts'
 import type { Piece, Pieces } from '../pieces.ts'
 import type { PodiumGraphics, PodiumHost } from '../podium.ts'
 import type { Puffs } from '../puffs.ts'
@@ -266,6 +267,12 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
     let setSourceDisplay: ((on: boolean, choice?: string) => Promise<boolean>) | undefined
     const sourceParam = query.get('source')?.trim() ?? ''
     const sourceWanted = Boolean(sourceParam && sourceParam !== '0' && sourceParam !== 'false')
+    // A generated car that is not in the registry (#961): `?husk=<name>` draws `<workbench dir>/husk/<name>.bin` (an HSK1
+    // pack from sf/husk-pack.mjs) where the staged car stands. Off unless asked: nothing is imported or built until then.
+    const huskParam = query.get('husk')?.trim() ?? ''
+    const huskWanted = /^[a-z0-9_-]{1,80}$/i.test(huskParam) && huskParam !== '0' && huskParam !== 'false'
+    let huskOn = false
+    let setHuskDisplay: ((on: boolean, name?: string) => Promise<boolean>) | undefined
     if (stageWorkbench) {
       const oracleMod = ['../oracle-glb', 'ts'].join('.')
       let oracle: Promise<DiffOracle> | null = null
@@ -310,12 +317,49 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         }
         o.setDisplay(true)
         sourceDisplayOn = true
+        if (huskOn && husk) { (await husk).setDisplay(false); huskOn = false }
         deps.setSourceDisplay(o)
         deps.resetTaa()
         return true
       }
-      Object.assign((globalThis as unknown as { engine: object }).engine, { oracle: ensureOracle })
+      const huskMod = ['../husk-view', 'ts'].join('.')
+      let husk: Promise<HuskView> | null = null
+      let huskName = ''
+      let huskLoad: Awaited<ReturnType<HuskView['load']>> | null = null
+      const ensureHusk = () => husk ??= (import(huskMod) as Promise<typeof import('../husk-view.ts')>)
+        .then((m) => m.createHuskView(device, march.localLights.buffer, march.tubeLights.buffer))
+      setHuskDisplay = async (on: boolean, name?: string) => {
+        if (!on) {
+          huskOn = false
+          if (husk) (await husk).setDisplay(false)
+          // The registered car's source view comes back if it was on.
+          deps.setSourceDisplay(sourceDisplayOn && oracle ? await oracle : null)
+          deps.resetTaa()
+          return false
+        }
+        const want = name ?? (huskName || huskParam)
+        if (!/^[a-z0-9_-]{1,80}$/i.test(want)) throw new Error('no husk pack named: open the workbench with ?husk=<name>')
+        const h = await ensureHusk()
+        if (want !== huskName) {
+          huskLoad = await h.load(`/workbench/asset/husk/${want}.bin`)
+          huskName = want
+        }
+        // The staged car's middle: its pieces' own centres of mass need not be (a hero is a cropped skin).
+        const origin = (workbench.status().asset as { origin?: readonly number[] } | null)?.origin
+        h.setAnchor(origin ? [origin[0], origin[2]] : null)
+        h.setDisplay(true)
+        huskOn = true
+        deps.setSourceDisplay(h)
+        deps.resetTaa()
+        return true
+      }
+      Object.assign((globalThis as unknown as { engine: object }).engine, {
+        oracle: ensureOracle,
+        husk: async () => husk ? { ...(await husk).stats(), on: huskOn, name: huskName, load: huskLoad && { bytes: huskLoad.bytes, parts: huskLoad.parts, triangles: huskLoad.triangles, uploadMs: huskLoad.uploadMs } } : null,
+      })
       Object.assign(workbench, {
+        getHuskDisplay: () => huskOn,
+        setHuskDisplay,
         getSourceDisplay: () => sourceDisplayOn,
         getSourceLevel: () => sourceLevel,
         setSourceDisplay,
@@ -323,8 +367,8 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
     }
 
     const lightAsked = query.get('light')?.trim() as StudioLightPresetId | undefined
-    const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-cyber' : stageWorkbench && deps.getPodiumActive() && (!query.has('hour') || sourceWanted) ? 'nfs-white' : undefined)
-    const assetAsked = podiumHost?.asset ?? query.get('asset')?.trim() ?? (stageWorkbench && sourceWanted ? '/workbench/asset/rove.json' : undefined)
+    const defaultLightPreset = lightAsked || (podiumHost ? 'nfs-cyber' : stageWorkbench && deps.getPodiumActive() && (!query.has('hour') || sourceWanted || huskWanted) ? 'nfs-white' : undefined)
+    const assetAsked = podiumHost?.asset ?? query.get('asset')?.trim() ?? (stageWorkbench && (sourceWanted || huskWanted) ? '/workbench/asset/rove.json' : undefined)
     if (stageWorkbench && (assetAsked || defaultLightPreset)) {
       void firstPicture.then(async () => {
         if (assetAsked) {
@@ -348,6 +392,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         if (sourceWanted && setSourceDisplay) {
           await setSourceDisplay(true, sourceParam === '1' || sourceParam === 'true' ? 'full' : sourceParam)
         }
+        if (huskWanted && setHuskDisplay) await setHuskDisplay(true, huskParam)
         await podiumHost?.ready(workbench, graphics)
         if (podiumHost) {
           const asset = workbench.status().asset as { heroMesh?: unknown }
