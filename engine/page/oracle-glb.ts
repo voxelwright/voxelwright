@@ -137,7 +137,7 @@ struct V { @builtin(position) clip: vec4f, @location(0) @interpolate(flat) tags:
 @fragment fn fs(i: V) -> @location(0) vec4u { return i.tags; }`
 
 /** Floats in the lit shader's uniform (`LitU`). */
-export const LIT_WORDS = 96
+export const LIT_WORDS = 92
 
 /**
  * The lit shader's world-light hooks where there is no world (the source view): the sun unshadowed, no local lights.
@@ -167,8 +167,6 @@ struct LitU {
   clipState: vec4f,
   // x: 1 when the pack carries a tangent-space normal map and per-vertex frames and it is on (#947); y: green's sign.
   material: vec4f,
-  // xyz: the absolute point (the march's frame, cells) that \`world\` is measured from; read by the world-light hooks.
-  origin: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> u: LitU;

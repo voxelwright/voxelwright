@@ -77,6 +77,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
     if (!loaded || !shown.length) return false
     frameNo++
     const v = input.view
+    // The march's anchor (march.ts): the world hooks (husk-view.ts) read `in.world` as the sun maps and lights do, from it.
     origin[0] = Math.floor(v.eye[0] / 64) * 64; origin[1] = Math.floor(v.eye[1] / 64) * 64; origin[2] = Math.floor(v.eye[2] / 64) * 64
     eye[0] = v.eye[0] - origin[0]; eye[1] = v.eye[1] - origin[1]; eye[2] = v.eye[2] - origin[2]
     const aspect = input.width / input.height
@@ -114,7 +115,6 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
       words.set(input.sun, 72); words.set(input.sunColour, 76); words.set(input.ambient, 80)
       words[84] = -1e9; words[85] = 0.35; words[86] = 1.0; words[87] = 0.04
       words[88] = 1; words[89] = 1; words[90] = 0; words[91] = 0
-      words[92] = origin[0]; words[93] = origin[1]; words[94] = origin[2]; words[95] = 0
       device.queue.writeBuffer(slot.uniform, 0, words)
     }
     if (last.size > 4 * HUSK_MAX) for (const [k, l] of last) if (l.seen < frameNo - 2) last.delete(k)

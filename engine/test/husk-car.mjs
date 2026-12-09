@@ -100,20 +100,34 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   // The engine's own rules, not a copy: sunlit (march.ts) and evalLocalLights (lights.ts), each defined once.
   assert.equal([...shader.matchAll(/\bfn sunlit\(/g)].length, 1)
   assert.equal([...shader.matchAll(/\bfn evalLocalLights\(/g)].length, 1)
-  assert.match(HUSK_WORLD_WGSL, /fn litSunSeen\([^)]*\) -> f32 \{\n\s+let sunny = sunlit\(p \+ u\.origin\.xyz, n, 0u\);/, 'the sun hook reads the sun maps at the absolute point')
-  assert.match(HUSK_WORLD_WGSL, /return evalLocalLights\(p \+ u\.origin\.xyz, n, rd, albedo, rough, coat, 0\.0\);/, 'the local-light hook reads the local lights at the absolute point')
+  // The frame (#948, second round): sunlit and evalLocalLights take the point from the march's anchor
+  // (Math.floor(eye / 64) * 64), the frame the sun maps, \`g.eye\` and the light buffer's positions and grid are in. The
+  // mesh's \`in.world\` is measured from the same anchor, so the hooks pass it as it is. The first round added the
+  // anchor back (an absolute point, ~66,000 cells off): \`sunlit\` found no map and said -1 (read as lit, so the body
+  // never took the sun's shadow and at dawn missed the sun) and no lamp's grid cell held it (the body never took a
+  // lamp: a test lamp beside the car added 0.000 to its door while lighting its wheels).
+  assert.match(HUSK_WORLD_WGSL, /fn litSunSeen\([^)]*\) -> f32 \{\n\s+let sunny = sunlit\(p, n, 0u\);/, 'the sun hook reads the sun maps at the anchor-relative point')
+  assert.match(HUSK_WORLD_WGSL, /return evalLocalLights\(p, n, rd, albedo, rough, coat, 0\.0\);/, 'the local-light hook reads the local lights at the anchor-relative point')
+  assert.doesNotMatch(HUSK_WORLD_WGSL + LIT_WGSL, /u\.origin|origin: vec4f/, 'no absolute origin reaches the world hooks')
+  const anchorOf = /\[?\s*Math\.floor\(v\.eye\[(\d)\] \/ 64\) \* 64/g
+  for (const [name, src] of [['husk-view', view], ['husk-street', pass]]) {
+    assert.deepEqual([...src.matchAll(anchorOf)].map((m) => m[1]).slice(0, 3), ['0', '1', '2'], `${name} measures from the march's anchor`)
+  }
+  const march = read('page/march.ts'), lightsMain = read('page/main/local-lights.ts')
+  assert.match(march, /const anchor = view\.eye\.map\(\(v\) => Math\.floor\(v \/ SIDE\) \* SIDE\)/, 'the march anchors at SIDE')
+  assert.match(read('page/world.ts'), /export const SIDE = 64\n/, 'SIDE is the 64 cells the mesh passes anchor at')
+  assert.match(lightsMain, /const ancX = Math\.floor\(v\.eye\[0\] \/ SIDE\) \* SIDE/, 'the light buffer is anchored as the march is')
   // The paint and the glass both use the hooks: the sun's direct light through the shadow, the local lights added.
   assert.match(LIT_WGSL, /let sunSeen = litSunSeen\(in\.world,[^\n]*\n[\s\S]*let sunIrrad = solar \* studio \* sunSeen;/, 'paint: the direct sun is shadowed per pixel')
   assert.match(LIT_WGSL, /let localLit = litLocal\([^\n]*\n\s+return diffuse \+ coatTerm \+ env \+ localLit;/, 'paint: local lights are added')
   assert.match(GLASS_WGSL, /let nl = max\(dot\(n, l\), 0\.0\) \* litSunSeen\(in\.world, n\);/, 'glass: the sun is shadowed per pixel')
   assert.match(GLASS_WGSL, /litLocal\(in\.world, n, -v, tint\.rgb/, 'glass: local lights reach it')
-  // The source view (no world) has the hooks as stubs, and every LitU writer has room for the origin.
+  // The source view (no world) has the hooks as stubs; every LitU writer sizes its uniform by LIT_WORDS.
   assert.match(LIT_NO_WORLD_WGSL, /fn litSunSeen\([^)]*\) -> f32 \{ return 1\.0; \}/)
-  assert.equal(LIT_WORDS, 96)
-  assert.match(LIT_WGSL, /material: vec4f,\n(\s*\/\/[^\n]*\n)*\s*origin: vec4f,\n\}/, 'LitU ends with the origin, words 92..95')
+  assert.equal(LIT_WORDS, 92)
+  assert.match(LIT_WGSL, /material: vec4f,\n\}/, 'LitU ends with the material, words 88..91')
   for (const [name, src] of [['husk-view', view], ['husk-street', pass]]) {
-    assert.doesNotMatch(src, /new Float32Array\(92\)|size: 92 \* 4/, `${name} sizes its uniform by LIT_WORDS`)
-    assert.match(src, /words\[92\] = \w+(\[0\])?; words\[93\] = \w+(\[1\])?; words\[94\] = \w+(\[2\])?;/, `${name} writes the origin`)
+    assert.doesNotMatch(src, /new Float32Array\(9\d\)|size: 9\d \* 4|words\[9[2-5]\]/, `${name} sizes its uniform by LIT_WORDS and writes inside it`)
   }
   // The street pass binds group 1 for every draw, from the march's own buffers; no whole-car dimming is left.
   assert.match(pass, /function draw\([^)]*\) \{\n\s+if \(!loaded \|\| !active\) return\n\s+pass\.setBindGroup\(1, active\.world\)/)

@@ -37,7 +37,9 @@ export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: 
  * The world's light on the mesh car (#948), group 1: the march's globals and sun maps for the world's shadow on each
  * pixel, and the local lights (street lamps, shop fronts, other cars' lamps) the road and the voxel pieces take. The
  * rules are the engine's own (march.ts \`sunlit\`, lights.ts \`evalLocalLights\`), read with the same arguments
- * pieces.ts gives them; this only measures the point from the march's frame (\`u.origin\` + the pass-relative point).
+ * pieces.ts gives them. Both take the point in the march's frame, cells from its anchor (\`Math.floor(eye / 64) * 64\`,
+ * march.ts): the frame \`in.world\` is already in, because the pass measures from the same anchor. Never the absolute
+ * point: off the sun maps \`sunlit\` says -1 (read as lit) and off the light grid no lamp reaches it (#948).
  */
 export const HUSK_WORLD_WGSL = /* wgsl */ `
 ${GLOBALS}
@@ -49,12 +51,12 @@ ${SUNLIT}
 ${localLightsEval()}
 // In the world's shadow where the sun's maps say so; where they cannot say, in the sun (as pieces.ts reads them).
 fn litSunSeen(p: vec3f, n: vec3f) -> f32 {
-  let sunny = sunlit(p + u.origin.xyz, n, 0u);
+  let sunny = sunlit(p, n, 0u);
   return select(1.0, sunny, sunny >= 0.0);
 }
 fn litLocal(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, coat: f32) -> vec3f {
   if (localLights.info.x == 0u) { return vec3f(0.0); }
-  return evalLocalLights(p + u.origin.xyz, n, rd, albedo, rough, coat, 0.0);
+  return evalLocalLights(p, n, rd, albedo, rough, coat, 0.0);
 }
 `
 
@@ -371,7 +373,6 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     words.set(input.sun, 72); words.set(input.sunColour, 76); words.set(input.ambient, 80)
     words[84] = input.clipBelowY; words[85] = 0.35; words[86] = 1.0; words[87] = 0.04
     words[88] = 1; words[89] = 1; words[90] = 0; words[91] = 0
-    words[92] = ox; words[93] = oy; words[94] = oz; words[95] = 0
     device.queue.writeBuffer(slot.uniform, 0, words)
 
     let drawWheels = false
