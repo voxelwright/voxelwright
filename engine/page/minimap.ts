@@ -1767,6 +1767,55 @@ function buildStreetLabels(map: MapData): StreetLabel[] {
   return out
 }
 
+/**
+ * Text drawn from sprites painted on an OffscreenCanvas (#974). Setting `font` on a canvas in the page makes the browser
+ * bring the page's pending style changes up to date first, in the middle of the frame; one off the page does not. A
+ * glyph is painted once for each place it falls within a device pixel (to a quarter), and drawn at whole device pixels,
+ * so it lands where `fillText` with `textAlign` centre and `textBaseline` middle would put it, to an eighth of a pixel.
+ * `draw` returns false where there is no OffscreenCanvas (the caller sets the font itself, as before).
+ */
+export function glyphSprites(make: ((w: number, h: number) => OffscreenCanvas) | null = typeof OffscreenCanvas === 'function' ? (w, h) => new OffscreenCanvas(w, h) : null) {
+  const sprites = new Map<string, { canvas: OffscreenCanvas; half: number }>()
+  /** The last glyph drawn, so a repaint of the same one looks nothing up (no string made a repaint). */
+  const last: { text: string; font: string; colour: string; dpr: number; fx: number; fy: number; sprite: { canvas: OffscreenCanvas; half: number } | null } = { text: '', font: '', colour: '', dpr: 0, fx: 0, fy: 0, sprite: null }
+  return {
+    /** How many sprites were painted (each a font set off the page): for checks. */
+    get painted() { return sprites.size },
+    draw(ctx: CanvasRenderingContext2D, text: string, font: string, colour: string, x: number, y: number, dpr: number): boolean {
+      if (!make) return false
+      const cx = x * dpr, cy = y * dpr
+      let ix = Math.floor(cx), iy = Math.floor(cy), fx = Math.round((cx - ix) * 4) / 4, fy = Math.round((cy - iy) * 4) / 4
+      if (fx === 1) { ix++; fx = 0 }
+      if (fy === 1) { iy++; fy = 0 }
+      let s = last.sprite
+      if (!s || last.text !== text || last.font !== font || last.colour !== colour || last.dpr !== dpr || last.fx !== fx || last.fy !== fy) {
+        const key = `${text}|${font}|${colour}|${dpr}|${fx}|${fy}`
+        s = sprites.get(key) ?? null
+        Object.assign(last, { text, font, colour, dpr, fx, fy, sprite: null })
+      }
+      if (!s) {
+        if (sprites.size >= 256) { sprites.clear(); last.sprite = null }
+        const half = Math.ceil(16 * dpr), canvas = make(half * 2, half * 2), g = canvas.getContext('2d', { willReadFrequently: true })
+        if (!g) return false
+        g.setTransform(dpr, 0, 0, dpr, 0, 0)
+        g.font = font
+        g.fillStyle = colour
+        g.textAlign = 'center'
+        g.textBaseline = 'middle'
+        g.fillText(text, (half + fx) / dpr, (half + fy) / dpr)
+        s = { canvas, half }
+        sprites.set(`${text}|${font}|${colour}|${dpr}|${fx}|${fy}`, s)
+      }
+      last.sprite = s
+      ctx.save()
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.drawImage(s.canvas, ix - s.half, iy - s.half)
+      ctx.restore()
+      return true
+    },
+  }
+}
+
 export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const styleEl = document.createElement('style')
   styleEl.textContent = STYLE
@@ -3651,6 +3700,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     mmRoot.classList.toggle('carplay-docked', next)
     html.classList.toggle('carplay-docked', next)
   }
+  const glyphs = glyphSprites()
   const drawMinimapOverlay = (vp: Float32Array, cam: MapCamera, playerYaw: number, speedGlow: number, driftGlow: number, cssWArg?: number, cssHArg?: number) => {
     const cssW = cssWArg ?? (mmRoot.clientWidth || (carPlayDocked ? 244 : 0))
     const cssH = cssHArg ?? (mmRoot.clientHeight || (carPlayDocked ? 150 : 0))
@@ -3799,11 +3849,16 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       ctx.strokeStyle = 'rgba(237, 231, 220, 0.72)'
       ctx.stroke()
       ctx.shadowBlur = 0
-      ctx.fillStyle = '#ede7dc'
-      ctx.font = `700 ${cssW < 130 ? 7.5 : 8.5}px ui-monospace, SFMono-Regular, Menlo, monospace`
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      ctx.fillText('N', nx + pad, ny + pad + 0.5)
+      const nFont = `700 ${cssW < 130 ? 7.5 : 8.5}px ui-monospace, SFMono-Regular, Menlo, monospace`
+      // (From a sprite painted off the page, #974: a font set on this canvas, which is in the page, made the browser
+      // bring every pending style change up to date first, 0.75 ms a repaint on a ROG Ally.)
+      if (!glyphs.draw(ctx, 'N', nFont, '#ede7dc', nx + pad, ny + pad + 0.5, dpr)) {
+        ctx.fillStyle = '#ede7dc'
+        ctx.font = nFont
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText('N', nx + pad, ny + pad + 0.5)
+      }
       ctx.restore()
     }
 

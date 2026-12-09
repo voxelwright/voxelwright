@@ -709,6 +709,249 @@ interface Landing { eye: [number, number, number]; tiles: Record<string, Rec>; r
 interface Section { layer: string; pos: [number, number, number]; cell: number; c0: number[]; c2: number[]; uw: [number, number]; start: number; count: number; runs: { way: number; start: number; count: number; lods: number[] }[]; lo: number[]; hi: number[] }
 interface Head { sections: Section[]; styles: { storey: number; bay: number; wide: number; tall: number; glass: number[] }[]; sun: { vector: [number, number, number] } | null; grouped: boolean }
 
+// ── The draw loop's list (#974) ──
+// On a ROG Ally the loop over every held section and run cost about 1.1 ms of the page's thread a frame (0.67 of it the
+// loop's own, most of that the first touch of each section's boxes), and gave the same answers frame after frame. A
+// band's sections are laid flat in typed arrays once, the first time it is drawn; the draws the loop chose are kept, and
+// issued again without a test while nothing the tests read has changed: the eye, the view's planes, the reach, the
+// detail, the neon lights' boxes and the bands each drawn tile holds (the same objects in the same order: a band that
+// arrived, left or was let go changes that). "Changed" is any change (exact equality), so the list is what the tests
+// would give. Runs of one section drawn one after another whose faces are contiguous are one draw: the same faces, in
+// the same order, with the same state.
+
+/** A band's sections as the draw loop reads them, flat. Per section: `box` lo xyz hi xyz, `axes` c0 xyz c2 xyz,
+ *  `slot`, `hero` (1: no detail levels), its runs from `runFrom[i]` to `runFrom[i + 1]`. Per run: `way`, `start`, and
+ *  `counts[r * (L + 1)]` its count, then its count at each of the L detail levels (0 where it has none). */
+export interface FarFlat { secs: number; box: Float64Array; axes: Float64Array; slot: Int32Array; hero: Uint8Array; runFrom: Int32Array; way: Int32Array; start: Int32Array; counts: Int32Array; L: number }
+export interface FarDrawSection { s: Pick<Section, 'layer' | 'c0' | 'c2' | 'runs' | 'lo' | 'hi'>; slot: number }
+export interface FarDrawHeld { buffer: GPUBuffer; sections: FarDrawSection[]; flat?: FarFlat }
+export interface FarDrawTile { key: string; lo: number[]; hi: number[]; anyHeld: boolean; lastSeen: number; lastD: number; full: boolean; listed: boolean[]; held: (FarDrawHeld | null | 'coming')[] }
+/** What a frame's draw loop reads besides the tiles. `planes`: the view's four side planes (`setPlanes`). */
+export interface FarDrawView { ex: number; ey: number; ez: number; planes: Float64Array; cutReach: number; inv10Focal: number; exact: boolean; furthCells: number; changed: ReadonlySet<string>; neonBoxes: Float64Array; neonCount: number }
+/** The calls the loop makes on a render pass. */
+export interface FarDrawPass { setVertexBuffer(slot: number, buffer: GPUBuffer): void; setBindGroup(index: number, group: GPUBindGroup, offsets: Uint32Array, start: number, length: number): void; draw(vertices: number, instances: number, firstVertex: number, firstInstance: number): void }
+
+export function flattenBand(sections: readonly FarDrawSection[], L: number): FarFlat {
+  const secs = sections.length
+  let runs = 0
+  for (const { s } of sections) runs += s.runs.length
+  const f: FarFlat = { secs, box: new Float64Array(secs * 6), axes: new Float64Array(secs * 6), slot: new Int32Array(secs), hero: new Uint8Array(secs), runFrom: new Int32Array(secs + 1), way: new Int32Array(runs), start: new Int32Array(runs), counts: new Int32Array(runs * (L + 1)), L }
+  let r = 0
+  for (let i = 0; i < secs; i++) {
+    const { s, slot } = sections[i]
+    for (let a = 0; a < 3; a++) { f.box[i * 6 + a] = s.lo[a]; f.box[i * 6 + 3 + a] = s.hi[a]; f.axes[i * 6 + a] = s.c0[a]; f.axes[i * 6 + 3 + a] = s.c2[a] }
+    f.slot[i] = slot
+    f.hero[i] = s.layer === 'hero' ? 1 : 0
+    f.runFrom[i] = r
+    for (const run of s.runs) {
+      f.way[r] = run.way; f.start[r] = run.start
+      const o = r * (L + 1)
+      f.counts[o] = run.count
+      for (let k = 0; k < L; k++) f.counts[o + 1 + k] = run.lods[k] ?? 0
+      r++
+    }
+  }
+  f.runFrom[secs] = r
+  return f
+}
+
+/** The far model's draws, kept from frame to frame (one per far model: `issue` each frame). */
+export class FarDraws {
+  /** How many times the sections' and runs' tests were run (the list rebuilt), and the section tests in all: for checks. */
+  rebuilds = 0
+  sectionTests = 0
+  faces = 0
+  sections = 0
+  drawn = 0
+  /** The draws: their band's buffer, section slot, first face and count; `neon` the same for the neon pipeline. */
+  private n = 0
+  private bufs: (GPUBuffer | null)[] = []
+  private slot = new Int32Array(256)
+  private start = new Int32Array(256)
+  private count = new Int32Array(256)
+  private nn = 0
+  private nBufs: (GPUBuffer | null)[] = []
+  private nSlot = new Int32Array(16)
+  private nStart = new Int32Array(16)
+  private nCount = new Int32Array(16)
+  /** What the list was made from. */
+  private made = false
+  private key = new Float64Array(19)
+  private keyNeon = new Float64Array(0)
+  private bands: (FarDrawHeld | null)[] = []
+  private bandTile = new Int32Array(64)
+  private bandBox = new Float64Array(64 * 6)
+  private bandN = 0
+  private offset = new Uint32Array(1)
+  /** Whether a box (lo xyz hi xyz at `o`) meets any of the neon lights' boxes (`hitsNeon`). */
+  private static hits(b: Float64Array, o: number, boxes: Float64Array, count: number) {
+    for (let i = 0; i < count; i++) {
+      const q = i * 6
+      if (b[o + 3] >= boxes[q] && b[o] <= boxes[q + 3] && b[o + 4] >= boxes[q + 1] && b[o + 1] <= boxes[q + 4] && b[o + 5] >= boxes[q + 2] && b[o + 2] <= boxes[q + 5]) return true
+    }
+    return false
+  }
+  private readonly lods: readonly number[]
+  private readonly C: number
+  constructor(lods: readonly number[], C: number) { this.lods = lods; this.C = C }
+
+  private grow(which: 'draw' | 'neon', at: number) {
+    const twice = (a: Int32Array) => { const b = new Int32Array(a.length * 2); b.set(a); return b }
+    if (which === 'draw') { if (at < this.slot.length) return; this.slot = twice(this.slot); this.start = twice(this.start); this.count = twice(this.count) }
+    else { if (at < this.nSlot.length) return; this.nSlot = twice(this.nSlot); this.nStart = twice(this.nStart); this.nCount = twice(this.nCount) }
+  }
+  /** Adds a draw, as one with the draw before it when it is the same band and section and its faces follow on. */
+  private add(neon: boolean, buf: GPUBuffer, slot: number, start: number, count: number) {
+    const bufs = neon ? this.nBufs : this.bufs, m = neon ? this.nn : this.n
+    const slots = neon ? this.nSlot : this.slot, starts = neon ? this.nStart : this.start, counts = neon ? this.nCount : this.count
+    if (m > 0 && bufs[m - 1] === buf && slots[m - 1] === slot && starts[m - 1] + counts[m - 1] === start) { counts[m - 1] += count; return }
+    this.grow(neon ? 'neon' : 'draw', m)
+    const s2 = neon ? this.nSlot : this.slot, st2 = neon ? this.nStart : this.start, c2 = neon ? this.nCount : this.count
+    bufs[m] = buf; s2[m] = slot; st2[m] = start; c2[m] = count
+    if (neon) this.nn++; else this.n++
+  }
+
+  /** Chooses the frame's draws (again only when what they were chosen from changed) and issues them on `out`. */
+  issue(out: FarDrawPass, blockBind: GPUBindGroup, blockStride: number, tiles: readonly FarDrawTile[], v: FarDrawView): void {
+    const { ex, ey, ez, planes, cutReach, exact, furthCells, changed } = v, C = this.C
+    // The tiles drawn, and their bands (per tile: a few comparisons, no section read).
+    let same = this.made, bandN = 0, drawn = 0
+    for (let ti = 0; ti < tiles.length; ti++) {
+      const t = tiles[ti]
+      if (!t.anyHeld || t.lastSeen <= 0 || t.lastD > furthCells || changed.has(t.key)) continue
+      const fdx = Math.max(Math.abs(t.lo[0] - ex), Math.abs(t.hi[0] - ex))
+      const fdy = Math.max(Math.abs(t.lo[1] - ey), Math.abs(t.hi[1] - ey))
+      const fdz = Math.max(Math.abs(t.lo[2] - ez), Math.abs(t.hi[2] - ez))
+      if (Math.hypot(fdx, fdy, fdz) < cutReach) continue
+      const cut = t.held[C]
+      if (exact && !t.listed[C]) continue
+      drawn++
+      const useCut = (!t.full || exact) && cut && cut !== 'coming'
+      const kFrom = useCut ? C : 0, kTo = useCut ? C + 1 : C
+      for (let bk = kFrom; bk < kTo; bk++) {
+        const h = t.held[bk]
+        if (!h || h === 'coming') continue
+        if (bandN >= this.bandTile.length) {
+          const b = new Int32Array(this.bandTile.length * 2); b.set(this.bandTile); this.bandTile = b
+          const x = new Float64Array(this.bandBox.length * 2); x.set(this.bandBox); this.bandBox = x
+        }
+        if (this.bands[bandN] !== h || this.bandTile[bandN] !== ti) { same = false; this.bands[bandN] = h; this.bandTile[bandN] = ti }
+        // (A tile's box grows as its bands come: the neon test reads it.)
+        const bb = this.bandBox, o = bandN * 6
+        if (bb[o] !== t.lo[0] || bb[o + 1] !== t.lo[1] || bb[o + 2] !== t.lo[2] || bb[o + 3] !== t.hi[0] || bb[o + 4] !== t.hi[1] || bb[o + 5] !== t.hi[2]) {
+          same = false
+          bb[o] = t.lo[0]; bb[o + 1] = t.lo[1]; bb[o + 2] = t.lo[2]; bb[o + 3] = t.hi[0]; bb[o + 4] = t.hi[1]; bb[o + 5] = t.hi[2]
+        }
+        bandN++
+      }
+    }
+    if (bandN !== this.bandN) { same = false; for (let i = bandN; i < this.bandN; i++) this.bands[i] = null }
+    this.bandN = bandN
+    this.drawn = drawn
+    const key = this.key
+    if (key[0] !== ex || key[1] !== ey || key[2] !== ez || key[3] !== cutReach || key[4] !== v.inv10Focal || key[5] !== (exact ? 1 : 0) || key[6] !== furthCells) {
+      same = false
+      key[0] = ex; key[1] = ey; key[2] = ez; key[3] = cutReach; key[4] = v.inv10Focal; key[5] = exact ? 1 : 0; key[6] = furthCells
+    }
+    for (let i = 0; i < 12; i++) if (key[7 + i] !== planes[i]) { same = false; key[7 + i] = planes[i] }
+    const neonLen = v.neonCount * 6
+    if (this.keyNeon.length !== neonLen) { same = false; this.keyNeon = new Float64Array(neonLen) }
+    for (let i = 0; i < neonLen; i++) if (this.keyNeon[i] !== v.neonBoxes[i]) { same = false; this.keyNeon[i] = v.neonBoxes[i] }
+    if (!same) this.choose(v)
+    // Issued: the band's buffer once, the section's uniforms once, then its draws.
+    const offset = this.offset
+    let lastBuf: GPUBuffer | null = null, lastSlot = -1
+    for (let i = 0; i < this.n; i++) {
+      const buf = this.bufs[i]!, slot = this.slot[i]
+      if (buf !== lastBuf) { out.setVertexBuffer(0, buf); lastBuf = buf; lastSlot = -1 }
+      if (slot !== lastSlot) { offset[0] = slot * blockStride; out.setBindGroup(1, blockBind, offset, 0, 1); lastSlot = slot }
+      out.draw(4, this.count[i], 0, this.start[i])
+    }
+  }
+  /** Whether the list holds draws for the neon pipeline; `issueNeon` issues them (after the pass has switched to it). */
+  get neonDraws() { return this.nn }
+  issueNeon(out: FarDrawPass, blockBind: GPUBindGroup, blockStride: number): void {
+    const offset = this.offset
+    let lastBuf: GPUBuffer | null = null, lastSlot = -1
+    for (let i = 0; i < this.nn; i++) {
+      const buf = this.nBufs[i]!, slot = this.nSlot[i]
+      if (buf !== lastBuf) { out.setVertexBuffer(0, buf); lastBuf = buf }
+      if (slot !== lastSlot) { offset[0] = slot * blockStride; out.setBindGroup(1, blockBind, offset, 0, 1); lastSlot = slot }
+      out.draw(4, this.nCount[i], 0, this.nStart[i])
+    }
+  }
+
+  /** The tests, as `pass` ran them before #974, on the flat sections, into the list. */
+  private choose(v: FarDrawView) {
+    this.rebuilds++
+    this.made = true
+    const { ex, ey, ez, planes, cutReach, inv10Focal, neonBoxes, neonCount } = v, lods = this.lods, L = lods.length
+    const hits = FarDraws.hits
+    this.n = 0; this.nn = 0
+    let faces = 0, sections = 0, tests = 0, lastTile = -1, tileNeon = false
+    for (let bi = 0; bi < this.bandN; bi++) {
+      const h = this.bands[bi]!, ti = this.bandTile[bi]
+      if (ti !== lastTile) {
+        lastTile = ti
+        tileNeon = neonCount > 0 && hits(this.bandBox, bi * 6, neonBoxes, neonCount)
+      }
+      const f = h.flat ??= flattenBand(h.sections, L)
+      const box = f.box, axes = f.axes, buf = h.buffer
+      for (let si = 0; si < f.secs; si++) {
+        tests++
+        const o = si * 6
+        const lo0 = box[o], lo1 = box[o + 1], lo2 = box[o + 2], hi0 = box[o + 3], hi1 = box[o + 4], hi2 = box[o + 5]
+        const sfx = Math.max(Math.abs(lo0 - ex), Math.abs(hi0 - ex))
+        const sfy = Math.max(Math.abs(lo1 - ey), Math.abs(hi1 - ey))
+        const sfz = Math.max(Math.abs(lo2 - ez), Math.abs(hi2 - ez))
+        if (Math.hypot(sfx, sfy, sfz) < cutReach) continue
+        // In view (`inView`).
+        const l0 = lo0 - ex, l1 = lo1 - ey, l2 = lo2 - ez, h0 = hi0 - ex, h1 = hi1 - ey, h2 = hi2 - ez
+        let seen = true
+        for (let q = 0; q < 12; q += 3) {
+          const nx = planes[q], ny = planes[q + 1], nz = planes[q + 2]
+          if (nx * (nx > 0 ? h0 : l0) + ny * (ny > 0 ? h1 : l1) + nz * (nz > 0 ? h2 : l2) < 0) { seen = false; break }
+        }
+        if (!seen) continue
+        // How far (`boxAway`), and so the detail level.
+        const dx = ex < lo0 ? lo0 - ex : ex > hi0 ? ex - hi0 : 0
+        const dy = ey < lo1 ? lo1 - ey : ey > hi1 ? ey - hi1 : 0
+        const dz = ez < lo2 ? lo2 - ez : ez > hi2 ? ez - hi2 : 0
+        const least = Math.hypot(dx, dy, dz) * inv10Focal
+        let k = -1
+        if (!f.hero[si]) for (let li = 0; li < L; li++) if (lods[li] <= least) { k = li; break }
+        const secNeon = tileNeon && hits(box, o, neonBoxes, neonCount)
+        const slot = f.slot[si]
+        let bound = false
+        for (let r = f.runFrom[si], end = f.runFrom[si + 1]; r < end; r++) {
+          // Facing the eye (`facing`).
+          const way = f.way[r]
+          let faced: boolean
+          if (way === 1) faced = ey > lo1
+          else {
+            const a = way < 4 ? o : o + 3
+            const sign = way & 1 ? 1 : -1
+            const sx = sign * axes[a], sy = sign * axes[a + 1], sz = sign * axes[a + 2]
+            faced = sx * (ex - (sx > 0 ? lo0 : hi0)) + sy * (ey - (sy > 0 ? lo1 : hi1)) + sz * (ez - (sz > 0 ? lo2 : hi2)) > 0
+          }
+          if (!faced) continue
+          const count = f.counts[r * (L + 1) + (k < 0 ? 0 : 1 + k)]
+          if (!count) continue
+          this.add(false, buf, slot, f.start[r], count)
+          if (secNeon) this.add(true, buf, slot, f.start[r], count)
+          bound = true
+          faces += count
+        }
+        if (bound) sections++
+      }
+    }
+    // Let go of the buffers of draws no longer listed (a band let go is destroyed: the list must not hold it).
+    for (let i = this.n; i < this.bufs.length && this.bufs[i]; i++) this.bufs[i] = null
+    for (let i = this.nn; i < this.nBufs.length && this.nBufs[i]; i++) this.nBufs[i] = null
+    this.faces = faces; this.sections = sections; this.sectionTests += tests
+  }
+}
+
 export interface Far {
   readonly listing: Listing | null
   /** Draws the far model into `to`, after the march (whose depth it reads) and before what is drawn among the cells. */
@@ -893,7 +1136,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
 
   // ── Tiles ──
   const size = listing.size, bands = listing.bands, lods = listing.lods
-  interface Held { band: number; buffer: GPUBuffer; bytes: number; sections: { s: Section; slot: number; mid: number[] }[]; used: number; seenAt: number }
+  interface Held { band: number; buffer: GPUBuffer; bytes: number; sections: { s: Section; slot: number; mid: number[] }[]; used: number; seenAt: number; flat?: FarFlat }
   /** Lets a band's buffers go: destroys its face buffer and recycles its sections' uniform slots. */
   const drop = (h: Held) => { h.buffer.destroy(); for (const s of h.sections) blockFree.push(s.slot) }
   // A tile's slots: its bands, then (last) the landing's cut of it.
@@ -1100,16 +1343,6 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     }
     return (Math.max(0, Math.min(1, x1) - Math.max(-1, x0)) * Math.max(0, Math.min(1, y1) - Math.max(-1, y0))) / 4
   }
-  /** Closed-form O(1) visibility check for a face run (maximizes `sign * dot(axis, eye - corner)` over the AABB). */
-  const facing = (way: number, s: Section, ex: number, ey: number, ez: number) => {
-    if (way === 1) return ey > s.lo[1]
-    const axis = way < 4 ? s.c0 : s.c2
-    const sign = way & 1 ? 1 : -1
-    const sx = sign * axis[0], sy = sign * axis[1], sz = sign * axis[2]
-    return sx * (ex - (sx > 0 ? s.lo[0] : s.hi[0]))
-      + sy * (ey - (sy > 0 ? s.lo[1] : s.hi[1]))
-      + sz * (ez - (sz > 0 ? s.lo[2] : s.hi[2])) > 0
-  }
   const needBuf: boolean[] = new Array(C).fill(false)
   const fetchBuf: boolean[] = new Array(C + 1).fill(false)
   const uBuf = new Float32Array(40)
@@ -1241,19 +1474,10 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   }
 
   const neonBoxes = new Float64Array(NEON_LIGHTS * 6)
-  // Pre-allocated deferred draw list for sections overlapping active neon emitters so `pass` switches to `neonPipeline`
-  // at most once per frame (zero mid-pass pipeline thrashing on Vulkan/Metal, zero per-frame allocations, #429).
-  const neonBufs: (GPUBuffer | null)[] = []
-  let neonSlots = new Int32Array(64), neonStarts = new Int32Array(64), neonCounts = new Int32Array(64)
-  const deferNeon = (buf: GPUBuffer, slot: number, start: number, count: number, n: number) => {
-    if (n >= neonSlots.length) {
-      const cap = neonSlots.length * 2
-      const ns = new Int32Array(cap); ns.set(neonSlots); neonSlots = ns
-      const na = new Int32Array(cap); na.set(neonStarts); neonStarts = na
-      const nc = new Int32Array(cap); nc.set(neonCounts); neonCounts = nc
-    }
-    neonBufs[n] = buf; neonSlots[n] = slot; neonStarts[n] = start; neonCounts[n] = count
-  }
+  // The draws, kept from frame to frame (#974); the neon pipeline's (sections near a neon light) are issued after the
+  // rest, so the pass switches pipeline at most once a frame (#429).
+  const draws = new FarDraws(lods, C)
+  const drawView: FarDrawView = { ex: 0, ey: 0, ez: 0, planes, cutReach: 0, inv10Focal: 0, exact: false, furthCells: 0, changed, neonBoxes, neonCount: 0 }
   const pass = (encoder: GPUCommandEncoder, colours: GPUTextureView[], depth: GPUTextureView, sz: readonly [number, number], allocSz: readonly [number, number], view: View, pipeline: GPURenderPipeline, clear: boolean, clearPortalMask = false, neonPipeline: GPURenderPipeline | null = null) => {
     const activeMarch = getMarch()
     frame++
@@ -1590,85 +1814,21 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         neonCount++
       }
     }
-    const hitsNeon = (lo: readonly number[], hi: readonly number[]) => {
-      for (let i = 0; i < neonCount; i++) {
-        const o = i * 6
-        if (hi[0] >= neonBoxes[o] && lo[0] <= neonBoxes[o + 3] && hi[1] >= neonBoxes[o + 1] && lo[1] <= neonBoxes[o + 4] && hi[2] >= neonBoxes[o + 2] && lo[2] <= neonBoxes[o + 5]) return true
-      }
-      return false
-    }
-    let neonDraws = 0
     out.setViewport(0, 0, sz[0], sz[1], 0, 1)
     out.setScissorRect(0, 0, sz[0], sz[1])
     out.setPipeline(pipeline)
     out.setBindGroup(0, bind)
-    let faces = 0, sections = 0, drawn = 0
     const rawCutReach = wedge ? near : reach
     const cutReach = Math.max(0, rawCutReach - (rawCutReach >= 500 ? Math.min(250, rawCutReach * 0.05) : 0))
-    const inv10Focal = self.detail / (10 * focal)
-    for (let ti = 0; ti < tiles.length; ti++) {
-      const t = tiles[ti]
-      if (!t.anyHeld || t.lastSeen <= 0 || t.lastD > furthCells || changed.has(t.key)) continue
-      const fdx = Math.max(Math.abs(t.lo[0] - ex), Math.abs(t.hi[0] - ex))
-      const fdy = Math.max(Math.abs(t.lo[1] - ey), Math.abs(t.hi[1] - ey))
-      const fdz = Math.max(Math.abs(t.lo[2] - ez), Math.abs(t.hi[2] - ez))
-      if (Math.hypot(fdx, fdy, fdz) < cutReach) continue
-      const cut = t.held[C]
-      if (exact && !t.listed[C]) continue
-      drawn++
-      const tileNeon = neonCount > 0 && hitsNeon(t.lo, t.hi)
-      const useCut = (!t.full || exact) && cut && cut !== 'coming'
-      const kFrom = useCut ? C : 0
-      const kTo = useCut ? C + 1 : C
-      for (let bk = kFrom; bk < kTo; bk++) {
-        const h = t.held[bk]
-        if (!h || h === 'coming') continue
-        let vbufBound = false
-        const secs = h.sections
-        for (let si = 0; si < secs.length; si++) {
-          const { s, slot } = secs[si]
-          const sfx = Math.max(Math.abs(s.lo[0] - ex), Math.abs(s.hi[0] - ex))
-          const sfy = Math.max(Math.abs(s.lo[1] - ey), Math.abs(s.hi[1] - ey))
-          const sfz = Math.max(Math.abs(s.lo[2] - ez), Math.abs(s.hi[2] - ez))
-          if (Math.hypot(sfx, sfy, sfz) < cutReach) continue
-          if (!inView(ex, ey, ez, s.lo, s.hi)) continue
-          const ds = away(ex, ey, ez, s.lo, s.hi)
-          const least = ds * inv10Focal
-          let k = -1
-          if (s.layer !== 'hero') {
-            for (let li = 0; li < lods.length; li++) if (lods[li] <= least) { k = li; break }
-          }
-          const secNeon = tileNeon && hitsNeon(s.lo, s.hi)
-          let bound = false
-          const runs = s.runs
-          for (let ri = 0; ri < runs.length; ri++) {
-            const run = runs[ri]
-            if (!facing(run.way, s, ex, ey, ez)) continue
-            const count = k < 0 ? run.count : run.lods[k]
-            if (!count) continue
-            if (!vbufBound) { out.setVertexBuffer(0, h.buffer); vbufBound = true }
-            if (!bound) { out.setBindGroup(1, blockBind, [slot * blockStride]); bound = true }
-            out.draw(4, count, 0, run.start)
-            if (secNeon) deferNeon(h.buffer, slot, run.start, count, neonDraws++)
-            faces += count
-          }
-          if (bound) sections++
-        }
-      }
-    }
-    if (neonDraws > 0) {
+    const dv = drawView
+    dv.ex = ex; dv.ey = ey; dv.ez = ez; dv.cutReach = cutReach; dv.inv10Focal = self.detail / (10 * focal); dv.exact = exact; dv.furthCells = furthCells; dv.neonCount = neonCount
+    draws.issue(out, blockBind, blockStride, tiles, dv)
+    if (draws.neonDraws > 0) {
       out.setPipeline(neonPipeline!)
-      let lastBuf: GPUBuffer | null = null, lastSlot = -1
-      for (let i = 0; i < neonDraws; i++) {
-        const buf = neonBufs[i]!, slot = neonSlots[i]
-        neonBufs[i] = null
-        if (buf !== lastBuf) { out.setVertexBuffer(0, buf); lastBuf = buf }
-        if (slot !== lastSlot) { out.setBindGroup(1, blockBind, [slot * blockStride]); lastSlot = slot }
-        out.draw(4, neonCounts[i], 0, neonStarts[i])
-      }
+      draws.issueNeon(out, blockBind, blockStride)
     }
     out.end()
-    stats.faces = faces; stats.sections = sections; stats.tiles = drawn
+    stats.faces = draws.faces; stats.sections = draws.sections; stats.tiles = draws.drawn
   }
   return self
 }

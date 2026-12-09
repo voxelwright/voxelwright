@@ -1227,6 +1227,19 @@ html[data-vx-solid="1"] #realm .quick-menu,
 html[data-vx-solid="1"] #realm .quick-menu .qm-plate { background: #1a232a; }
 `
 
+/**
+ * A value read off the page's computed style, kept until the window's size, turn or full screen changes (#974): a read in
+ * a frame makes the browser bring every pending style change up to date there and then, on the page's thread.
+ */
+export function keptRead<T>(read: () => T, win: Pick<EventTarget, 'addEventListener'> = globalThis, doc: Pick<EventTarget, 'addEventListener'> | undefined = globalThis.document): () => T {
+  let kept: { v: T } | null = null
+  const drop = () => { kept = null }
+  win.addEventListener('resize', drop)
+  win.addEventListener('orientationchange', drop)
+  doc?.addEventListener('fullscreenchange', drop)
+  return () => (kept ??= { v: read() }).v
+}
+
 export function playHud(o: {
   ui: { root: HTMLElement; readonly kit: Kit | null }
   me: Me
@@ -1308,15 +1321,27 @@ export function playHud(o: {
   const probe = document.createElement('div')
   probe.style.cssText = 'position:fixed;inset:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)'
   document.body.append(probe)
-  const safe = () => { const s = getComputedStyle(probe); return { top: parseFloat(s.paddingTop) || 0, right: parseFloat(s.paddingRight) || 0, bottom: parseFloat(s.paddingBottom) || 0, left: parseFloat(s.paddingLeft) || 0 } }
+  // (Read once and kept, #974: reading a computed style in a frame made the browser bring every pending style change
+  // up to date there and then, 0.5 ms a frame on a ROG Ally. `env()` changes only with the window's size or turn.)
+  const safe = keptRead(() => { const s = getComputedStyle(probe); return { top: parseFloat(s.paddingTop) || 0, right: parseFloat(s.paddingRight) || 0, bottom: parseFloat(s.paddingBottom) || 0, left: parseFloat(s.paddingLeft) || 0 } })
   const meets = (a: Box, b: Box) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
   /** How far a kit part's solid stands up and to the left of its face (half its --vx-face-z, SPEC), and the voxel drawn past it all round, CSS px. */
+  // (Kept a second, and until the window changes, #974: the kit sets `--vx` and `--vx-face-z` when it builds a part,
+  // which a frame reading them would otherwise wait on.)
+  const solids = new WeakMap<HTMLElement, { lift: number; bleed: number; at: number }>()
+  let solidsFrom = 0
+  addEventListener('resize', () => { solidsFrom = performance.now() })
   const solidOf = (el: HTMLElement) => {
-    if (!el.hasAttribute('data-vx-live')) return { lift: 0, bleed: 0 }
+    const now = performance.now(), had = solids.get(el)
+    if (had && had.at >= solidsFrom && now - had.at < 1000) return had
+    const got = { lift: 0, bleed: 0, at: now }
+    solids.set(el, got)
+    if (!el.hasAttribute('data-vx-live')) return got
     const cv = el.querySelector<HTMLElement>(':scope > .vx-canvas')
-    if (!cv || !cv.checkVisibility()) return { lift: 0, bleed: 0 }
+    if (!cv || !cv.checkVisibility()) return got
     const cs = getComputedStyle(el), vx = parseFloat(cs.getPropertyValue('--vx')) || 4
-    return { lift: (parseFloat(cs.getPropertyValue('--vx-face-z')) || 0) * 0.5 * vx, bleed: vx }
+    got.lift = (parseFloat(cs.getPropertyValue('--vx-face-z')) || 0) * 0.5 * vx; got.bleed = vx
+    return got
   }
 
   // ── Kit adoption (the slim look holds in the first view and in play: what the kit built before this sheet came is built again) ──
@@ -2435,7 +2460,9 @@ export function playHud(o: {
   let askVoxelEl: HTMLElement | null = null
   let aimMetAt = -Infinity
   let cuePos: [number, number] | null = null
-  const place = (el: HTMLElement, x: number, y: number) => { el.style.translate = `${Math.round(x)}px ${Math.round(y)}px` }
+  // (Written only when it moves: a style written a frame, even the value it had, is a style the browser works out again.)
+  const placed = new WeakMap<HTMLElement, string>()
+  const place = (el: HTMLElement, x: number, y: number) => { const v = `${Math.round(x)}px ${Math.round(y)}px`; if (placed.get(el) !== v) { placed.set(el, v); el.style.translate = v } }
   o.watch((gap) => {
     flushKit()
     const eng = o.engaged()
@@ -2684,7 +2711,8 @@ export function playHud(o: {
       const card = cardAt(drawX, drawY)
       const hitsAim = Boolean(aimBox && meets(card, aimBox))
       const hideCue = hitsAim || hitsBody(drawX, drawY) || card.top < s.top || card.bottom > vh - s.bottom || card.left < s.left || card.right > vw - s.right
-      cues.style.visibility = hideCue ? 'hidden' : ''
+      const vis = hideCue ? 'hidden' : ''
+      if (cues.style.visibility !== vis) cues.style.visibility = vis
       cuePos = hideCue ? null : [drawX, drawY]
     } else {
       cuePos = null
@@ -2709,7 +2737,7 @@ export function playHud(o: {
       const far = Math.hypot(dx, dy)
       if (far > 32) { dx *= 32 / far; dy *= 32 / far }
       // (A slide steers across only, drive-touch.ts: its cap does not go up or down.)
-      cap.style.translate = `${Math.round(dx)}px ${html.classList.contains('steer-slide') ? 0 : Math.round(dy)}px`
+      place(cap, dx, html.classList.contains('steer-slide') ? 0 : dy)
     }
     // While the radial tool wheel is open, the body stands: what is held to move it is let go each frame, before
     // it is read (person.ts). (Keys only: by touch a thumb on the stick still steers, as one moves while changing a weapon
