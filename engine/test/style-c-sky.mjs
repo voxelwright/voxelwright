@@ -1,0 +1,199 @@
+// Style C day sky gate (#1051, tracker #1039): a `?style=c` clear-noon frame must show a cobalt zenith over a light,
+// off-white horizon band, as the artbook's day plates do. Bounds come from the plates, never from a render:
+//
+//   plate (sky-only crop, sRGB 0..255)   zenith mean        zenith R/B   horizon near-white share (R,G,B > 235)
+//   W-01 hill street noon                8, 98, 240         0.03         0.0002
+//   C-02 pier noon                       35, 131, 234       0.15         0.0019
+//   DR-02 street race noon               56, 129, 229       0.24         0.0010
+//
+//   zenith R/B  <= 2 x the palest plate's (0.24 -> 0.48)  a pale, washed zenith (main: 0.55) fails
+//   zenith B    >= 0.85 x the dimmest plate's (229 -> 195) a dark, muddy sky does not pass as cobalt
+//   horizon haze share <= 0.10   near-white pixels in a smooth patch (7x7 luma span <= 8); cumulus does not count. Plates hold under 0.002; main's day horizon holds 0.50
+//
+// The frame is the hill-day-car anchor (engine/test/style-c-anchors.mjs) with its own sky patches, drawn with this
+// checkout's page code over a built SF folder, in Chrome with WebGPU, at a small window (preset as the host picks).
+//
+//   node test/style-c-sky.mjs [--dist dist-sf] [--built | --code <engine folder>] [--png <frame.png> [--car | --grid]] [--self-check] [--headed]
+//
+// `--png` judges a frame already on disk (a style-c-anchors capture) without a browser (`--car`: also the hill car's hood against main's paint); `--self-check` judges the plates'
+// own numbers (must pass) and main's measured day sky (must fail) with no GPU.
+import { readFileSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { existsSync } from 'node:fs'
+import { arg, CHROME, has, here, launchChrome, still, turn } from './kit.mjs'
+import { ANCHORS, measureFrame } from './style-c-anchors.mjs'
+import { decodePng } from './sf-towers.mjs'
+
+/** Plate-derived bounds (see the header table). */
+export const BOUNDS = Object.freeze({ zenithRedOverBlueMax: 0.48, zenithBlueMin: 195, horizonNearWhiteMax: 0.10 })
+
+/** Judges measured sky patches; returns the failed checks (empty = pass). */
+export function judgeDaySky({ skyZenithRgb, horizonNearWhiteShare, horizonHazeShare }) {
+  // Haze is a smooth near-white wash; cumulus is near-white too but has form and edges, so it is not counted (#1051 defect 3).
+  const haze = horizonHazeShare ?? horizonNearWhiteShare
+  const [r, , b] = skyZenithRgb
+  const fails = []
+  const rb = b > 0 ? r / b : Infinity
+  if (!(rb <= BOUNDS.zenithRedOverBlueMax)) fails.push(`zenith R/B ${rb.toFixed(3)} > ${BOUNDS.zenithRedOverBlueMax} (not cobalt: ${skyZenithRgb.join(',')})`)
+  if (!(b >= BOUNDS.zenithBlueMin)) fails.push(`zenith blue ${b} < ${BOUNDS.zenithBlueMin} (sky too dark)`)
+  if (!(haze <= BOUNDS.horizonNearWhiteMax)) fails.push(`horizon haze share ${haze} > ${BOUNDS.horizonNearWhiteMax} (white horizon)`)
+  return fails
+}
+
+/**
+ * Judges the hill car's hood patch: the car keeps its own paint under the cobalt sky (the clearcoat must not tint it).
+ * Main's hood (Ultra, 3 repeats, ~/.cache/vw-style-c/shots/baseline-main/summary.json) is 175,100,142 with run spread under 0.2;
+ * a repainted hood is a defect, so each channel may sit within `HOOD_TOLERANCE` of it. Style C before the reflection fix: 155,71,155.
+ */
+export const HOOD_MAIN = Object.freeze([175.1, 99.7, 142.2])
+export const HOOD_TOLERANCE = 16
+/** Blue gets a tighter bound: a lavender band across the hood is a blue excess (the sky's reflection added to red paint). p2a's hood held blue 155.6 (+13.4, a visible violet band, #1051 defect 4); main's glare rows already read 1.17 B/R. */
+export const HOOD_BLUE_TOLERANCE = 8
+export function judgeCarHood(carHoodRgb) {
+  const fails = []
+  carHoodRgb.forEach((v, i) => { const tol = i === 2 ? HOOD_BLUE_TOLERANCE : HOOD_TOLERANCE; if (!(Math.abs(v - HOOD_MAIN[i]) <= tol)) fails.push(`hood ${'RGB'[i]} ${v} is ${Math.abs(v - HOOD_MAIN[i]).toFixed(1)} from main's ${HOOD_MAIN[i]} (> ${tol}): the sky tints the car's paint`) })
+  return fails
+}
+
+/**
+ * Cloud grid measurement (#1051 follow-up), no pass/fail yet: in the top 30% of a frame, the mean luma step between
+ * neighbouring pixels at each phase (x mod 8, y mod 8), over soft gradients only (cloud edges, not buildings or wires).
+ * A grid stamped by the cloud pass shows as one phase above the rest (`ratio` = max / median); `odd/even` compares odd
+ * and even phases, a period-2 pattern that tracks the fine dither. Measured on saved Ultra frames: baseline-main pier
+ * y 1.16, p2a pier y 1.30, golden 1.02-1.21 either side, so it does not separate faulty frames yet and carries no bound.
+ */
+export function cloudGridPhases(pngBuf, { period = 8, top = 0.30 } = {}) {
+  const { w, h, data } = decodePng(pngBuf)
+  const L = (x, y) => { const i = (y * w + x) * 4; return 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2] }
+  const y1 = Math.floor(h * top)
+  const hx = new Float64Array(period), nx = new Float64Array(period), hy = new Float64Array(period), ny = new Float64Array(period)
+  for (let y = 1; y < y1 - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const c = L(x, y), dx = Math.abs(c - L(x - 1, y)), dy = Math.abs(c - L(x, y - 1))
+    if (dx > 12 || dy > 12) continue
+    if (Math.abs(L(x + 1, y) - L(x - 1, y)) + Math.abs(L(x, y + 1) - L(x, y - 1)) < 1.5) continue
+    hx[x % period] += dx; nx[x % period]++; hy[y % period] += dy; ny[y % period]++
+  }
+  const sum = (s, n) => {
+    const m = [...s].map((v, i) => (n[i] ? v / n[i] : 0))
+    const sorted = [...m].sort((a, b) => a - b), med = sorted[period >> 1]
+    const even = m.filter((_, i) => i % 2 === 0), odd = m.filter((_, i) => i % 2 === 1)
+    const avg = (a) => a.reduce((p, q) => p + q, 0) / a.length
+    return { ratio: med > 0 ? +(Math.max(...m) / med).toFixed(3) : 0, oddOverEven: +(avg(odd) / Math.max(1e-6, avg(even))).toFixed(3), phases: m.map((v) => +v.toFixed(3)) }
+  }
+  return { x: sum(hx, nx), y: sum(hy, ny) }
+}
+
+const report = (label, m) => {
+  const fails = judgeDaySky(m)
+  console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${label}: zenith ${m.skyZenithRgb.join(',')}, horizon near-white ${m.horizonNearWhiteShare} (haze ${m.horizonHazeShare})`)
+  for (const f of fails) console.log(`         ${f}`)
+  return fails
+}
+
+const CAM = ANCHORS.find((a) => a.name === 'hill-day-car')
+
+if (has('self-check')) {
+  const bad = []
+  for (const [label, m] of [
+    ['W-01 plate', { skyZenithRgb: [8, 98, 240], horizonNearWhiteShare: 0.0002 }],
+    ['C-02 plate', { skyZenithRgb: [35, 131, 234], horizonNearWhiteShare: 0.0019 }],
+    ['DR-02 plate', { skyZenithRgb: [56, 129, 229], horizonNearWhiteShare: 0.001 }],
+  ]) if (judgeDaySky(m).length) bad.push(`${label} should pass`)
+  // main (f7af16c6) at Ultra, hill-day-car, 3 repeats (~/.cache/vw-style-c/shots/baseline-main/summary.json)
+  if (!judgeDaySky({ skyZenithRgb: [141.2, 205.1, 254.4], horizonNearWhiteShare: 0.5387 }).length) bad.push('main\'s day sky should fail')
+  // haze vs cloud (#1051): main's washed horizon is 0.50 smooth near-white and fails; a frame with 40% cumulus but a clear gap passes
+  if (!judgeDaySky({ skyZenithRgb: [8, 98, 240], horizonNearWhiteShare: 0.5357, horizonHazeShare: 0.495 }).length) bad.push('main\'s smooth white horizon should fail')
+  if (judgeDaySky({ skyZenithRgb: [8, 98, 240], horizonNearWhiteShare: 0.4, horizonHazeShare: 0.01 }).length) bad.push('a cumulus-filled horizon should pass')
+  if (!judgeDaySky({ skyZenithRgb: [8, 98, 240], horizonNearWhiteShare: 0.4, horizonHazeShare: 0.4 }).length) bad.push('the same near-white as smooth haze should fail')
+  if (!judgeDaySky({ skyZenithRgb: [20, 60, 120], horizonNearWhiteShare: 0 }).length) bad.push('a dark sky should fail')
+  if (judgeCarHood([155.3, 71.0, 155.0]).length === 0) bad.push('the repainted hood (155,71,155) should fail')
+  if (judgeCarHood([178.9, 99.8, 155.6]).length === 0) bad.push('p2a\'s lavender-banded hood (178.9,99.8,155.6) should fail')
+  if (judgeCarHood([180, 100, 148]).length) bad.push('a hood within 8 of main\'s blue (180,100,148) should pass')
+  console.log(bad.length ? `style-c-sky --self-check FAILED: ${bad.join('; ')}` : 'style-c-sky --self-check: ok (plates pass, main and a dark sky fail)')
+  process.exit(bad.length ? 1 : 0)
+}
+
+const png = arg('png', '')
+if (png && has('grid')) {
+  const g = cloudGridPhases(readFileSync(png))
+  console.log(`cloud grid (measurement only) ${png}: x ratio ${g.x.ratio} odd/even ${g.x.oddOverEven} [${g.x.phases.join(' ')}]; y ratio ${g.y.ratio} odd/even ${g.y.oddOverEven} [${g.y.phases.join(' ')}]`)
+  process.exit(0)
+}
+if (png) {
+  const m = measureFrame(readFileSync(png), CAM.patches)
+  const fails = report(png, m)
+  if (has('car')) {
+    const hood = judgeCarHood(m.carHoodRgb)
+    console.log(`  ${hood.length ? 'FAIL' : 'ok  '} car hood ${m.carHoodRgb.join(',')}`)
+    for (const f of hood) console.log(`         ${f}`)
+    fails.push(...hood)
+  }
+  process.exit(fails.length ? 1 : 0)
+}
+
+const given = arg('dist', process.env.ENGINE_SF_DIST ?? 'dist-sf'), dist = isAbsolute(given) ? given : resolve(here, given)
+if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`nothing was read: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.mjs --fast --out <dir>, and pass --dist <dir>)`); process.exit(1) }
+
+const back = await turn()
+let site = null, browser = null
+const stop = () => { site?.stop?.(); back() }
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { console.error(`stopped by ${signal}`); stop(); process.exit(1) })
+let fails = ['nothing was measured']
+try {
+  if (has('built')) {
+    const { plain } = await import('../player/serve.mjs')
+    site = await plain(dist, '127.0.0.1', 0)
+  } else {
+    site = await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
+  }
+  browser = await launchChrome({ ...CHROME, headless: !has('headed') })
+  const context = await browser.newContext({ viewport: { width: 1280, height: 488 }, deviceScaleFactor: 1 })
+  const page = await context.newPage()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message.slice(0, 200)))
+  const url = new URL(`${site.url}/sf/index.html`)
+  for (const [k, v] of Object.entries({ style: 'c', first: '0', arrival: '0', boards: '0', street: '0', people: '0', sound: '0', music: '0', fire: '0', rest: '0' })) url.searchParams.set(k, v)
+  await page.goto(url.href)
+  await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine?.realmControls), null, { timeout: 300_000 })
+  if (await page.evaluate(() => document.documentElement.dataset.failed === '1')) throw new Error('SF realm failed to boot')
+  // Fold the Settings sheet that opens by default with `first=0` (it pauses the frame), then hide the page's DOM.
+  for (let i = 0; i < 6; i++) {
+    const open = await page.evaluate(() => { const s = document.querySelector('#realm-sky, #realm .sky'); return Boolean(globalThis.engine?.menuPaused || (s && !s.hasAttribute('hidden') && getComputedStyle(s).display !== 'none')) })
+    if (!open) break
+    await page.evaluate(() => { const f = document.querySelector('#realm .fold'); if (f instanceof HTMLElement) f.click() })
+    await page.waitForTimeout(200)
+  }
+  await page.addStyleTag({ content: 'body > :not(canvas) { visibility: hidden !important; }' })
+  const styled = await page.evaluate((cam) => {
+    const e = globalThis.engine
+    if (e.me?.on) e.me.walk(false)
+    e.off.add('people')
+    Object.assign(e.pose, { x: cam.at[0], y: cam.at[1], z: cam.at[2], yaw: (cam.yaw * Math.PI) / 180, pitch: (cam.pitch * Math.PI) / 180 })
+    e.fov = cam.fov
+    e.realmControls?.sky?.set?.(cam.weather.sky)
+    e.hour = cam.hour; e.fog = cam.weather.fog; e.rain = cam.weather.rain
+    e.skyLut?.invalidate?.(); e.envProbe?.invalidate?.()
+    return { c: e.style?.c ?? false, preset: e.graphics?.preset ?? null }
+  }, CAM)
+  if (!styled.c) throw new Error('the page did not take ?style=c (engine.style.c is false)')
+  await page.waitForFunction(() => { const e = globalThis.engine, s = e.world?.stats; return !e.settling && s?.wanted === 0 && s?.stale === 0 && e.far?.whole }, null, { timeout: 120_000, polling: 250 }).catch(() => console.log('  warn: world not fully settled in 120 s'))
+  await page.evaluate(() => { const e = globalThis.engine; e.taa?.reset?.(); e.volClouds?.reset?.(); e.skyLut?.invalidate?.() })
+  await still(page, { sun: true, limit: 20_000 }).catch(() => null)
+  await page.evaluate(() => new Promise((done) => { let n = 0; const t = () => (++n >= 40 ? done() : requestAnimationFrame(t)); requestAnimationFrame(t) }))
+  const shot = await page.screenshot({ type: 'png' })
+  const out = join(tmpdir(), `style-c-sky-${process.pid}.png`)
+  writeFileSync(out, shot)
+  console.log(`style-c-sky: hill-day-car under ?style=c (${styled.preset} preset, ${site.commit ?? 'built'}), frame ${out}`)
+  fails = report('day sky', measureFrame(shot, CAM.patches))
+  if (errors.length) { fails.push(`page errors: ${errors.join('; ')}`); console.log(`  FAIL page errors: ${errors.join('; ')}`) }
+  await context.close()
+} catch (err) {
+  fails = [String(err?.message ?? err)]
+  console.error(`style-c-sky: ${fails[0]}`)
+} finally {
+  await browser?.close?.().catch(() => {})
+  stop()
+}
+console.log(fails.length ? `style-c-sky FAILED: ${fails.length} check(s)` : 'style-c-sky: all passed')
+process.exit(fails.length ? 1 : 0)

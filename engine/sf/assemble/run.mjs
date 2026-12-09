@@ -74,7 +74,7 @@ function routeFaults(list, route, exists) {
     names.add(node.name)
     for (const [choice, v] of Object.entries(node.choices ?? { '': {} })) {   // a node with `choices` runs one of them: each must hold
       const c = { ...node, ...v }, label = choice ? `${at} (${node.choose}=${choice})` : at
-      if (!['python', 'blender'].includes(c.tool)) faults.push(`${label}: tool ${c.tool} is neither python nor blender`)
+      if (!['python', 'blender', 'node'].includes(c.tool)) faults.push(`${label}: tool ${c.tool} is none of python, blender, node`)
       if (!c.program) faults.push(`${label}: no program`)
       else if (!exists(c.program)) faults.push(`${label}: program ${c.program} is missing`)
       for (const u of c.uses ?? []) if (!exists(u)) faults.push(`${label}: module ${u} is missing`)
@@ -118,7 +118,8 @@ export function resolveNode(base, vals, tools) {
   const groups = (node.optional ?? []).filter((g) => vals[g.when])
   const args = [...node.args, ...groups.flatMap((g) => g.args)].map(fill)
   const program = join(HERE, node.program)
-  const cmd = node.tool === 'blender' ? [tools.blender, '-b', '-P', program, '--', ...args] : [tools.python, '-I', '-B', program, ...args]
+  const cmd = node.tool === 'blender' ? [tools.blender, '-b', '-P', program, '--', ...args]
+    : node.tool === 'node' ? [process.execPath, program, ...args] : [tools.python, '-I', '-B', program, ...args]
   return {
     name: node.name, cmd, program,
     env: Object.fromEntries(Object.entries(node.env ?? {}).map(([k, v]) => [k, fill(v)])),

@@ -8,9 +8,11 @@ interface CookCore {
   bay_room(bytes: number): number
   bay_cook(stripWires: number): number
   bay_cooked(): number
+  bay_style?(on: number): void
 }
 
-type CookAsk = { id: number; buf: ArrayBuffer; stripWires: boolean }
+/** `style`: the page's Style C flag (#1057): the cook reads walls by it, so a cooked pack carries its walls. */
+type CookAsk = { id: number; buf: ArrayBuffer; stripWires: boolean; style?: boolean }
 type CookMsg = { wasm: WebAssembly.Module | null } | CookAsk
 
 const worker = self as unknown as Worker
@@ -48,10 +50,11 @@ const getCore = (): Promise<CookCore> => (corePromise ??= openCore())
 let queue: Promise<void> = Promise.resolve()
 
 async function handle(ask: CookAsk): Promise<void> {
-  const { id, buf, stripWires } = ask
+  const { id, buf, stripWires, style } = ask
   let transferredBack = false
   try {
     const core = await getCore()
+    core.bay_style?.(style ? 1 : 0)
     const bytes = new Uint8Array(buf)
     // Ask for room first, then read memory.buffer (growing linear memory detaches old views).
     const at = core.bay_room(bytes.length)

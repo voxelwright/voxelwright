@@ -802,7 +802,8 @@ export class PoliceSystem {
       const twoHanded = o.role !== 'patrol'
       const fireAge = this.simTime - o.lastFiredAt
       const helmet = o.role === 'swat' || (o.role === 'patrol' && o.seed % 3 === 0)
-      const sfSpecialist = o.state === 'down' ? undefined : helmet ? SF_SPECIALIST_SKINS.pursuit : SF_SPECIALIST_SKINS.patrol
+      // Down, an officer keeps their uniform (#1059): the skinned body lies down by `down` instead of turning to voxels.
+      const sfSpecialist = helmet ? SF_SPECIALIST_SKINS.pursuit : SF_SPECIALIST_SKINS.patrol
       let move: Person['move'] | undefined
       if (o.state === 'down') {
         move = { move: NAMED.fall, t: Math.min(2, o.downAge) }
@@ -819,7 +820,8 @@ export class PoliceSystem {
         yaw: o.yaw,
         seed: o.seed,
         sfSpecialist,
-        weaponAnim: sfSpecialist ? { tool: twoHanded ? 'rifle' : 'pistol', ads: o.seesPlayer, fireAge, fireSeq: o.lastFiredAt } : undefined,
+        down: o.state === 'down' ? Math.min(1, o.downAge / 0.6) : 0,
+        weaponAnim: sfSpecialist && o.state !== 'down' ? { tool: twoHanded ? 'rifle' : 'pistol', ads: o.seesPlayer, fireAge, fireSeq: o.lastFiredAt } : undefined,
         stride: o.stride,
         walking: o.state === 'down' ? 0 : o.speed > 2 ? 1 : 0,
         running: o.state === 'down' ? 0 : clamp((o.speed - 18) / 18, 0, 1),

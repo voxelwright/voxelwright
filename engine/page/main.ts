@@ -20,6 +20,7 @@ import { hud } from './hud.ts'
 import { input } from './input.ts'
 import type { InteriorSystem } from './interiors.ts'
 import { loading } from './loading.ts'
+import { behind } from './main/behind-loader.ts'
 import { LOCAL } from './local.ts'
 import { createAtmosphere } from './main/atmosphere.ts'
 import { bootEngineShell } from './main/boot.ts'
@@ -441,12 +442,17 @@ async function main() {
     })
     void pipelines.nearPicture.then(async () => {
       if (camera.arrivalAsked) {
+        // The arrival holds the loader until the game is playable (entry.ts `runArrival`): everything that waits for
+        // the dissolve starts now, behind it, and every pipeline of this preset is compiled before the map is shown.
         loading.progress(0.86)
+        pipelines.releaseBehindLoader()
+        void behind('shaders', pipelines.warmActiveShadersBehindLoader({ maxMs: phone ? 30_000 : 20_000 }))
       } else {
         await pipelines.warmActiveShadersBehindLoader()
         pipelines.finishLoading()
       }
-      void pipelines.afterDissolve.then(() => pwa.registerSw())
+      // (After the loader is gone even when the arrival holds it: the offline cache is not needed to play.)
+      void pipelines.loaderDone.then(() => new Promise((r) => setTimeout(r, 1000))).then(() => pwa.registerSw())
     })
   }
 

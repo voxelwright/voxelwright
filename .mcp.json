@@ -7,6 +7,10 @@
     "voxelwright-audio": {
       "command": "node",
       "args": ["engine/sound/workbench/mcp.mjs"]
+    },
+    "voxelwright-factory": {
+      "command": "node",
+      "args": ["engine/factory/mcp.mjs"]
     }
   }
 }

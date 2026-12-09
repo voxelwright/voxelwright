@@ -87,8 +87,10 @@ export const GLOBALS_SKY_GAIN_F32 = GLOBALS_LIGHT_SUN_F32 + 184 + NEON_LIGHTS * 
 export const GLOBALS_BYTES = (GLOBALS_SKY_GAIN_F32 + 4) * 4
 /** Float32 index of `ShadeExtra.skyExposures` (`vec4f`: visible, reflected, diffuse SH, aerial perspective, #1042). */
 export const SHADE_EXTRA_SKY_EXPOSURES_F32 = 104
+/** Float32 index of `ShadeExtra.skyReflect` (`vec4f`: x = reflected-sky whitening 0..1, yzw unused; Style C, #1051). */
+export const SHADE_EXTRA_SKY_REFLECT_F32 = SHADE_EXTRA_SKY_EXPOSURES_F32 + 4
 /** Byte size of `ShadeExtra` uniform buffer shared by `march-shade.ts` and `march-trace.ts`. */
-export const SHADE_EXTRA_BYTES = (SHADE_EXTRA_SKY_EXPOSURES_F32 + 4) * 4
+export const SHADE_EXTRA_BYTES = (SHADE_EXTRA_SKY_REFLECT_F32 + 4) * 4
 /** Where `Looks.edits` begins in the looks buffer, bytes: after the palette, materials, far, cover, wedge, bear, keep and letters. */
 const EDITS_AT = 256 * 16 + 16 * 32 + 16 + 512 + 64 + (2 + 2 * LIT_LETTERS) * 16
 /**
@@ -994,6 +996,8 @@ export interface MarcherDrawExtra {
   readonly visibleSkyGain?: number
   /** Decoupled reflected-sky gain (default `1.0`), wired into `reflSkyBasePhys()` and PBR `envSky` (#1042). */
   readonly reflectedSkyGain?: number
+  /** Reflected-sky whitening, 0..1 (default `0`): pulls the reflected sky's channels toward its brightest so cars keep today's pale reflection under a cobalt sky (Style C, #1051). */
+  readonly reflectedSkyWhiten?: number
   /** Decoupled diffuse sky SH irradiance exposure (`evalSkyIrradianceSH`). Defaults to `skyExposure` (#1042). */
   readonly skyShExposure?: number
   /** Decoupled aerial-perspective / haze exposure (`sampleAerialPerspective` & analytic `hazeColour`). Defaults to `skyExposure` (#1042). */
@@ -1206,6 +1210,8 @@ export interface Marcher {
   probeShade(encoder: GPUCommandEncoder, to: Target, queryBuf: GPUBuffer, worldTexView: GPUTextureView, scissor: readonly [number, number, number, number]): void
   /** Glass pane transmittance & distance target for downstream passes. */
   panes(size: readonly [number, number]): GPUTextureView
+  /** The dynamic sun shadow map's uniform, depth array and compare sampler (fallbacks while none is attached), for overlay receivers. */
+  dynShadowSource(): { readonly uniform: GPUBuffer; readonly view: GPUTextureView; readonly sampler: GPUSampler }
   /** Analytic screen-space motion vectors (rg16float: prevUV - curUV, active sub-rect to.size inside allocSize). */
   readonly velocityView: GPUTextureView
   /** The last frame's motion vectors if they are the size of a target allocated at `size` (to.allocSize), else null: for
@@ -3021,6 +3027,8 @@ fn clayNormal(p: vec3f) -> vec3f {
   const wireShadowFallbackSamp = device.createSampler({ label: 'march-wireshadow-fallback-samp', magFilter: 'linear', minFilter: 'linear' })
 
   let extDynShadows: DynamicShadows | null = null
+  let dynShadowSourceFor: DynamicShadows | null | undefined
+  let dynShadowSource: { uniform: GPUBuffer; view: GPUTextureView; sampler: GPUSampler } | null = null
   let extCatenaryWires: CatenaryWires | null = null
   let extSkyLut: SkyLut | null = null
   let extGi: VoxelGIPass | null = null
@@ -3884,6 +3892,17 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       pass.end()
     },
     panes: panesView,
+    dynShadowSource() {
+      if (dynShadowSourceFor !== extDynShadows) {
+        dynShadowSourceFor = extDynShadows
+        dynShadowSource = {
+          uniform: extDynShadows?.uniformBuffer ?? dynShadowFallbackUniform,
+          view: extDynShadows?.shadowTextureView ?? dynShadowFallbackView,
+          sampler: extDynShadows?.compareSampler ?? dynShadowFallbackCmp,
+        }
+      }
+      return dynShadowSource!
+    },
     get velocityView() { return lastAux.velocityView },
     velocityFor(size) { return lastAux.velocity.width === size[0] && lastAux.velocity.height === size[1] ? lastAux.velocityView : null },
     get visNormalView() { return lastAux.visNormalView },
@@ -5009,6 +5028,11 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       shadeExtraBuf[SHADE_EXTRA_SKY_EXPOSURES_F32 + 1] = baseSkyExposure * reflectedSkyGain
       shadeExtraBuf[SHADE_EXTRA_SKY_EXPOSURES_F32 + 2] = skyShExposure
       shadeExtraBuf[SHADE_EXTRA_SKY_EXPOSURES_F32 + 3] = aerialExposure
+      // Reflected-sky whitening (floats 108..111, Style C #1051): 0 = reflections see the LUT's hue as is.
+      shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32] = extra?.reflectedSkyWhiten ?? 0
+      shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 1] = 0
+      shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 2] = 0
+      shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 3] = 0
       device.queue.writeBuffer(shadeExtra, 0, shadeExtraRaw)
       if (useCaustics && waterCausticsFeed) {
         causticsSunColor[0] = f[GLOBALS_LIGHT_SUN_F32]

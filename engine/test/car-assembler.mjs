@@ -6,7 +6,9 @@
 // writes, backdrop made white. When the assembler's venv is present, engine/sf/assemble/selftest.py also runs the views
 // node and the wheel finder on a synthetic grey-backdrop side view with badge-free black wheels (the old finder found none).
 //
-//   node test/car-assembler.mjs [nodes.json]     (default engine/sf/assemble/nodes.json)
+//   node test/car-assembler.mjs [nodes.json] [--no-python]   (default engine/sf/assemble/nodes.json)
+//
+// Without --no-python, a missing assembler Python venv fails instead of silently skipping selftest.py.
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -15,7 +17,25 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { LIST, ROUTES, listFaults, loadList, resolveNode, routeNodes } from '../sf/assemble/run.mjs'
 
-const path = process.argv[2] ?? LIST
+let noPython = false
+let path = LIST
+let seenPath = false
+for (const a of process.argv.slice(2)) {
+  if (a === '--no-python') noPython = true
+  else if (a === '--help' || a === '-h') {
+    console.log('Usage: node test/car-assembler.mjs [nodes.json] [--no-python]')
+    process.exit(0)
+  } else if (a.startsWith('-')) {
+    console.error(`car-assembler: unknown option ${a}\nUsage: node test/car-assembler.mjs [nodes.json] [--no-python]`)
+    process.exit(2)
+  } else if (!seenPath) {
+    path = a
+    seenPath = true
+  } else {
+    console.error(`car-assembler: unexpected argument ${a}\nUsage: node test/car-assembler.mjs [nodes.json] [--no-python]`)
+    process.exit(2)
+  }
+}
 const list = loadList(path)
 const faults = listFaults(list)
 if (faults.length) {
@@ -83,13 +103,26 @@ const direct = copy(); direct.nodes.find((n) => n.name === 'wheelgate').args[1] 
 assert.ok(viewsFaults(direct).some((f) => f.includes('wheelgate reads {views}')), 'a node reading the source views must fault')
 console.log('  ok   only the views node reads the source views; a node reading them directly faults')
 
-const python = process.env.VW_ASSEMBLE_PYTHON ?? join(homedir(), '.village/engine/assemble/venv/bin/python')
-if (!existsSync(python)) console.log(`  skip the wheel finder self-test: no assembler Python at ${python} (set VW_ASSEMBLE_PYTHON)`)
-else {
+if (noPython) {
+  console.log('  skip selftest.py (--no-python): Python wheel, closed-body, lamp, and uncut self-tests did not run')
+} else {
+  const envPython = process.env.VW_ASSEMBLE_PYTHON
+  const python = envPython || join(homedir(), '.village/engine/assemble/venv/bin/python')
+  if (!existsSync(python)) {
+    console.error(
+      `car-assembler: missing assembler Python at ${python}` +
+      `${envPython ? ' (from VW_ASSEMBLE_PYTHON)' : ''}; cannot run selftest.py.\n` +
+      '  Create the venv (see .agents/skills/car-assembler/SKILL.md):\n' +
+      '    uv venv --python 3.13 ~/.village/engine/assemble/venv\n' +
+      '    uv pip install --python ~/.village/engine/assemble/venv/bin/python -r engine/sf/assemble/requirements.txt\n' +
+      '  Or set VW_ASSEMBLE_PYTHON=<path>, or pass --no-python to check nodes.json only.',
+    )
+    process.exit(1)
+  }
   const r = spawnSync(python, ['-I', '-B', new URL('../sf/assemble/selftest.py', import.meta.url).pathname], { encoding: 'utf8' })
-  process.stdout.write(r.stdout.trimEnd().replace(/^/gm, '  ') + '\n')
-  if (r.status !== 0) {
-    console.error(`car-assembler: the wheel finder self-test failed (exit ${r.status})\n${r.stderr}`)
+  if (r.stdout.trim()) process.stdout.write(r.stdout.trimEnd().replace(/^/gm, '  ') + '\n')
+  if (r.error || r.status !== 0) {
+    console.error(`car-assembler: selftest.py failed (${r.error ? r.error.message : `exit ${r.status}`})\n${r.stderr}`)
     process.exit(1)
   }
 }

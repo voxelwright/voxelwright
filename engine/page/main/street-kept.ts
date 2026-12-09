@@ -1,5 +1,6 @@
 // Local realm kept-car spawning, street life (traffic, robotaxis, junctions),
 // neighborhood places/signs, and billboards/signboards extracted from `engine/page/main.ts` (#450, #584, #711).
+import { behind } from './behind-loader.ts'
 import { offscreen, pace, type Gpu } from '../../probe/gpu.ts'
 import { bayFile, holds, ON as BAY_ON, placesData, shareCore, STREAM, names as streets, WASM_SHARED_QUERY } from '../bay.ts'
 import { boardsHere, planesHere } from '../boards-gate.ts'
@@ -358,7 +359,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     const streetCfg = LOCAL.street
     const nearMissWhoosh: Patch = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }
     // Load street life and sculpt robotaxis dynamically after the loader dissolve so street.ts (~170 KB) stays out of initial boot (#840).
-    void afterDissolve.then(() => Promise.all([import('../street.ts'), import('../robotaxi.ts'), import('../street-mesh.ts')])).then(([{ street: streetOf }, { adoptRobotaxiModels, buildRobotaxiModel, ROBOTAXI_SERVICES }, sm]) => {
+    void behind('street life', afterDissolve.then(() => Promise.all([import('../street.ts'), import('../robotaxi.ts'), import('../street-mesh.ts')])).then(([{ street: streetOf }, { adoptRobotaxiModels, buildRobotaxiModel, ROBOTAXI_SERVICES }, sm]) => {
       streetMeshMod = sm
       sm.setStreetMesh(streetMeshFlag)
       // On phones (`facePool`), reuse the single shared lent `streetfaces.ts` Wasm worker instead of spawning a
@@ -428,7 +429,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       streetLife = life
       life.enabled = !((deps.isLanding() && first && !first.engaged) || deps.isPodiumActive())
       if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((view) => life.folk(view, deps.getSoloSimTime()), true))
-    }).catch((e: unknown) => { console.warn('street life init failed:', e) })
+    }).catch((e: unknown) => { console.warn('street life init failed:', e) }))
   }
 
   let neighborhoodReady: Promise<void> = Promise.resolve()
@@ -486,7 +487,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   // On `arrivalAsked`, defer Ina Coolbrith Park billboards past `afterDissolve` so their shader/screen loads never
   // compete with `map.bin` and the 3D arrival drop.
   const boardsPromise: Promise<Signboards | null> = boardsWanted
-    ? (boardsEdit ? loadSignboards() : (arrivalAsked ? afterDissolve : afterNearPaint).then(loadSignboards))
+    ? (boardsEdit ? loadSignboards() : behind('boards', (arrivalAsked ? afterDissolve : afterNearPaint).then(loadSignboards)))
     : Promise.resolve(null)
   const engineObj = (globalThis as unknown as { engine?: object }).engine
   if (engineObj) {

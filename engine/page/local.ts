@@ -69,6 +69,8 @@ export interface Local extends Realm {
   street?: { life: string; cars: string; junctions?: string }
   /** The release includes a complete packed San Francisco resident roster. */
   residentSkins?: boolean
+  /** The packed character the player wears by default (#1059), when the release ships it: `sf-resident-roster.ts` `SF_PLAYER_SKIN`. */
+  playerAvatar?: string
   /** Embedded Bay metadata (sf/build.mjs): landmarks and road-mark square table, avoiding extra Worker requests on load. */
   bay?: { heroes?: unknown[]; marksSquares?: string }
   /** Release packs (sf/build.mjs, pack.ts): bundled small files under the release's packs/ folder. */
