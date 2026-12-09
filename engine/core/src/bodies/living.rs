@@ -109,7 +109,6 @@ struct VehicleImpact {
     outward: V,
     speed: f32,
     push: f32,
-    against_hull: bool,
 }
 
 /// Continuous Gershgorin-bounded lateral effective mass for simultaneous Jacobi wheel-grip updates.
@@ -357,6 +356,8 @@ pub struct Live {
     pub detached_panels: u8,
     /// Remaining structural integrity of each breakaway body panel (`1.0` intact, `0.0` detached, #584).
     pub panel_health: [f32; 6],
+    /// Coarse 10 cm cells cleared from the parent chassis when each breakaway panel detached, kept for `repair()` (#1141).
+    pub(super) detached_panel_cells: [Vec<([usize; 3], Kind)>; 6],
     /// Remaining seconds of electrical powertrain stall caused by live wire / flooded electrical arcs (#601).
     pub elec_stall: f32,
     /// A race keeps its driver in (#704, `Bodies::keep`): a blow that would break this vehicle leaves it whole and
@@ -382,6 +383,7 @@ impl Live {
             wetness: 0.0, surface_grip: 0.0, surf_base: 1.0, wheelbase: 28.0, road_grade: 0.0, road_cross: 0.0, hull: None, given: [0.0; 3],
             detached_wheels: 0, carved_wheels: 0, wheel_health: [1.0; 4],
             detached_panels: 0, panel_health: [1.0; 6],
+            detached_panel_cells: std::array::from_fn(|_| Vec::new()),
             elec_stall: 0.0,
             keep: false, wrecked: false,
             pilot: None, pilot_steer: None,
@@ -424,6 +426,9 @@ impl Live {
         self.wheel_health = [1.0; 4];
         self.detached_panels = 0;
         self.panel_health = [1.0; 6];
+        for saved in &mut self.detached_panel_cells {
+            saved.clear();
+        }
         self.steer_rad = 0.0;
         self.road_grade = 0.0;
         self.road_cross = 0.0;
@@ -509,9 +514,9 @@ impl Live {
     }
 
     /// A crash on a rolling vehicle at a point of the world, its outward normal there, how fast it closed and how hard
-    /// (`Bodies::meetings` calls it, by way of `Bodies::apply_vehicle_impact`, #332):
-    /// - from 35 cells a second a strike on the world or a loose body can push in the struck face. Hull pairs
-    ///   retain their box support during car-to-car impacts, where a whole face moving exaggerates a local dent;
+    /// (`Bodies::meetings` calls it, by way of `Bodies::apply_vehicle_impact`, #332, #1141):
+    /// - from 35 cells a second a strike on the world, a loose body, or another vehicle's hull pushes in the struck face
+    ///   so collision-hull shortening matches visual crumpling in traffic crashes as well as wall hits;
     /// - over `tough * 0.55` the wheels near the point lose health, and one with none left is sheared off: its foot
     ///   carries nothing and casts no ray, and what is to fly off is answered (`DetachedPart`).
     fn apply_impact(
@@ -519,7 +524,7 @@ impl Live {
         b: &Body,
         impact: VehicleImpact,
     ) -> Vec<DetachedPart> {
-        let VehicleImpact { point, outward, speed: impact_speed, push, against_hull, .. } = impact;
+        let VehicleImpact { point, outward, speed: impact_speed, push, .. } = impact;
         let mut detached = Vec::new();
         if self.hull.is_none() || !self.rides()
             || !impact_speed.is_finite()
@@ -540,7 +545,7 @@ impl Live {
         };
 
         let hull_depth = crush_depth_for_impact(impact_speed, push);
-        if hull_depth > 0.0 && !against_hull {
+        if hull_depth > 0.0 {
             if let Some(hull) = &mut self.hull {
                 hull.crush_local(local_norm, hull_depth);
             }
@@ -2234,18 +2239,33 @@ impl Bodies {
             return false;
         };
         let old_bounds = self.list[at].live.as_ref().and_then(|l| l.hull_bounds());
+        let mut restored_cells = false;
         let new_bounds = {
             let b = &mut self.list[at];
-            let live = b.live.as_mut().unwrap();
-            live.detached_wheels = live.carved_wheels;
-            live.wheel_health = [1.0; 4];
-            live.detached_panels = 0;
-            live.panel_health = [1.0; 6];
-            live.elec_stall = 0.0;
-            live.hurt = false;
-            live.wrecked = false;
-            if let Some(hull) = &mut live.hull {
-                hull.clear_crush();
+            let saved_panels = {
+                let live = b.live.as_mut().unwrap();
+                live.detached_wheels = live.carved_wheels;
+                live.wheel_health = [1.0; 4];
+                live.detached_panels = 0;
+                live.panel_health = [1.0; 6];
+                live.elec_stall = 0.0;
+                live.hurt = false;
+                live.wrecked = false;
+                if let Some(hull) = &mut live.hull {
+                    hull.clear_crush();
+                }
+                std::mem::replace(&mut live.detached_panel_cells, std::array::from_fn(|_| Vec::new()))
+            };
+            for cells in saved_panels {
+                for (c, k) in cells {
+                    if c[0] < b.size[0] && c[1] < b.size[1] && c[2] < b.size[2] {
+                        let idx = b.at(c[0], c[1], c[2]);
+                        if b.cells[idx] == 0 {
+                            b.cells[idx] = k;
+                            restored_cells = true;
+                        }
+                    }
+                }
             }
             b.wear = 0.0;
             // Its points are made again from its cells, and those under the wheels it has taken away (`off_the_wheels`).
@@ -2376,6 +2396,13 @@ impl Bodies {
             }
         }
         self.list[at].rouse();
+        if restored_cells {
+            self.broadphase_stale = true;
+            let parent = &self.list[at];
+            let faces = support::faces_of(&parent.cells, parent.size);
+            let (pid, pcount, psize, pcom, pborn) = (parent.id, parent.count, parent.size, parent.com, parent.born);
+            self.emit_born(pid, pcount, psize, pcom, pborn, faces);
+        }
         true
     }
 
@@ -2395,24 +2422,27 @@ impl Bodies {
             hi[2].saturating_sub(lo[2]).max(1),
         ];
         let char_kind = crate::kinds::kind(crate::kinds::STEEL, crate::kinds::grey(14));
-        let (grid, born, orig_born, skin_parent, parent_clip_words) = {
-            let src = &self.list[src_idx];
+        let (grid, born, orig_born, skin_parent, parent_clip_words, parent_born) = {
+            let src = &mut self.list[src_idx];
             let mut grid = vec![0 as Kind; size[0] * size[1] * size[2]];
+            let mut cleared: Vec<([usize; 3], Kind)> = Vec::new();
             let mut count = 0usize;
             for y in 0..size[1] {
                 for z in 0..size[2] {
                     for x in 0..size[0] {
                         let (sx, sy, sz) = (lo[0] + x, lo[1] + y, lo[2] + z);
                         if sx < src.size[0] && sy < src.size[1] && sz < src.size[2] {
-                            let mut k = src.cells[src.at(sx, sy, sz)];
-                            if k == 0 {
+                            let orig_k = src.cells[src.at(sx, sy, sz)];
+                            if orig_k == 0 {
                                 continue;
                             }
+                            let mut k = orig_k;
                             if part.panel.is_some() {
-                                if material(k) == GLASS {
+                                if material(orig_k) == GLASS {
                                     continue;
                                 }
-                                if material(k) == crate::kinds::LAMP {
+                                cleared.push(([sx, sy, sz], orig_k));
+                                if material(orig_k) == crate::kinds::LAMP {
                                     k = char_kind;
                                 }
                             }
@@ -2420,6 +2450,25 @@ impl Bodies {
                             count += 1;
                         }
                     }
+                }
+            }
+            // Clear detached breakaway panel cells from the parent's 10 cm coarse grid so detached panels leave no
+            // phantom residual collision hull or points on the chassis, while saving them for `repair()` (#1141).
+            let mut parent_born = None;
+            if let Some(panel_idx) = part.panel {
+                const MIN_CHASSIS_CELLS: usize = 16;
+                if !cleared.is_empty() && src.count.saturating_sub(cleared.len()) >= MIN_CHASSIS_CELLS {
+                    for &(c, _) in &cleared {
+                        let idx = src.at(c[0], c[1], c[2]);
+                        src.cells[idx] = 0;
+                    }
+                    if let Some(live) = src.live.as_mut() {
+                        let slot = (panel_idx as usize).min(5);
+                        live.detached_panel_cells[slot].extend(cleared);
+                    }
+                    super::carve::refresh_panel_geometry(src);
+                    let faces = support::faces_of(&src.cells, src.size);
+                    parent_born = Some((src.id, src.count, src.size, src.com, src.born, faces));
                 }
             }
             // If the chassis cells in that region were already carved/hollow, synthesize a compact steel chunk.
@@ -2440,8 +2489,12 @@ impl Bodies {
                     [panel_idx as f32, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                 )
             });
-            (grid, born, src.orig_born, sp, parent_clip)
+            (grid, born, src.orig_born, sp, parent_clip, parent_born)
         };
+        if let Some((pid, pcount, psize, pcom, pborn, pfaces)) = parent_born {
+            self.broadphase_stale = true;
+            self.emit_born(pid, pcount, psize, pcom, pborn, pfaces);
+        }
         let mut body = Body::new(self.next, grid, size, born).seat(self.origin);
         self.next += 1;
         body.pos = part.world_pos;
@@ -2878,8 +2931,7 @@ impl Bodies {
                 if speed < CRUSH_FROM || face_push <= 0.0 {
                     continue;
                 }
-                let against_hull = other != NONE && self.list[other].live.as_ref().is_some_and(|l| l.hull.is_some());
-                let crash = VehicleImpact { body: idx, point: add(body.pos, r), outward, speed, push: face_push, against_hull };
+                let crash = VehicleImpact { body: idx, point: add(body.pos, r), outward, speed, push: face_push };
                 if let Some(previous) = crashes.iter_mut().find(|c| c.body == idx) {
                     if face_push > previous.push {
                         *previous = crash;
@@ -4464,7 +4516,7 @@ pub mod tests {
             (add(b.pos, r_world), turn(b.rot, [0.6, 0.0, 0.8]), add(b.pos, r_world), b.speed_at(r_world))
         };
         let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
-        let parts = bodies.apply_vehicle_impact(VehicleImpact { body: idx, point: hit_world, outward: norm_world, speed: 165.0, push: 32_000.0, against_hull: false });
+        let parts = bodies.apply_vehicle_impact(VehicleImpact { body: idx, point: hit_world, outward: norm_world, speed: 165.0, push: 32_000.0 });
         let wheel_part = parts.iter().find(|p| p.wheel == 3).expect("front-right wheel (index 3) must detach");
         {
             let b = the(&bodies, id);
@@ -4520,7 +4572,7 @@ pub mod tests {
                 let wp = add(b.pos, turn(b.rot, sub(local_pt, b.com)));
                 let wn = turn(b.rot, [1.0, 0.0, 0.0]);
                 let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
-                let parts = bodies.apply_vehicle_impact(VehicleImpact { body: idx, point: wp, outward: wn, speed, push: 6_000.0, against_hull: false });
+                let parts = bodies.apply_vehicle_impact(VehicleImpact { body: idx, point: wp, outward: wn, speed, push: 6_000.0 });
                 assert!(parts.is_empty(), "moderate bump at speed {speed} must not detach anything: {parts:?}");
             }
         }
@@ -7957,7 +8009,6 @@ mod handling_307_tests {
                 outward: wn,
                 speed: 52.0,
                 push: 8_000.0,
-                against_hull: false,
             });
             assert!(parts.is_empty(), "bump below tough * 0.48 must not detach panels");
             let live = the(&bodies, id).live.as_ref().unwrap();
@@ -7977,7 +8028,6 @@ mod handling_307_tests {
             outward: wn,
             speed: 140.0,
             push: 28_000.0,
-            against_hull: false,
         });
         let panel_part = parts.iter().find(|p| p.panel == Some(0)).expect("frontBumper (panel 0) must detach on severe nose crash");
         assert_eq!(panel_part.wheel, u8::MAX);
@@ -8023,6 +8073,131 @@ mod handling_307_tests {
         let live = the(&bodies, id).live.as_ref().unwrap();
         assert_eq!(live.detached_panels, 0);
         assert_eq!(live.panel_health, [1.0; 6]);
+    }
+
+    #[test]
+    fn car_vs_car_impact_shortens_collision_hull() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        // Wide level road so two cars can collide head-on/rear-end cleanly.
+        let pad: Vec<Run> = (low[2] - 40..low[2] + 60)
+            .map(|z| Run { x0: low[0] - 40, x1: low[0] + 220, y: low[1] - 1, z, kind: kind(CONCRETE, OWN) })
+            .collect();
+        bodies.ground.push(Edit::Runs(pad), false, None);
+        let striker = car(&mut bodies, low);
+        let parked = car(&mut bodies, [low[0] + 70, low[1], low[2]]);
+        run(&mut bodies, 1.0, striker, [0.0; 3]);
+        let (_, striker_hi_before) = the(&bodies, striker).live.as_ref().unwrap().hull_bounds().unwrap();
+        let (parked_lo_before, _) = the(&bodies, parked).live.as_ref().unwrap().hull_bounds().unwrap();
+
+        assert!(bodies.kick(striker, [180.0, 0.0, 0.0]));
+        for _ in 0..45 {
+            bodies.out.clear();
+            bodies.advance(STEP);
+        }
+
+        let striker_hull = the(&bodies, striker).live.as_ref().unwrap().hull.as_ref().unwrap();
+        let (_, striker_hi_after) = striker_hull.bounds();
+        assert!(
+            striker_hull.is_crushed() && striker_hi_before[0] - striker_hi_after[0] > 0.25,
+            "car-vs-car impact must shorten striker collision hull: before={:.3}, after={:.3}, crushed={}",
+            striker_hi_before[0], striker_hi_after[0], striker_hull.is_crushed()
+        );
+        let parked_hull = the(&bodies, parked).live.as_ref().unwrap().hull.as_ref().unwrap();
+        let (parked_lo_after, _) = parked_hull.bounds();
+        assert!(
+            parked_hull.is_crushed() && parked_lo_after[0] - parked_lo_before[0] > 0.25,
+            "car-vs-car impact must shorten struck car's rear collision hull: before={:.3}, after={:.3}, crushed={}",
+            parked_lo_before[0], parked_lo_after[0], parked_hull.is_crushed()
+        );
+    }
+
+    #[test]
+    fn detached_panel_clears_parent_coarse_cells_and_repair_restores_them() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+
+        let (size, front, count_before) = {
+            let b = the(&bodies, id);
+            (b.size, b.live.as_ref().unwrap().front, b.count)
+        };
+        let (lo, hi) = panel_local_box(size, front, 0);
+        let panel_non_glass_before = {
+            let b = the(&bodies, id);
+            let mut n = 0usize;
+            for y in lo[1]..hi[1] {
+                for z in lo[2]..hi[2] {
+                    for x in lo[0]..hi[0] {
+                        let k = b.cells[b.at(x, y, z)];
+                        if k != 0 && material(k) != GLASS {
+                            n += 1;
+                        }
+                    }
+                }
+            }
+            n
+        };
+        assert!(panel_non_glass_before > 0, "frontBumper panel box must hold solid cells before detach");
+
+        let (wp, wn) = {
+            let b = the(&bodies, id);
+            (add(b.pos, turn(b.rot, sub([41.0, 3.0, 9.0], b.com))), turn(b.rot, [1.0, 0.0, 0.0]))
+        };
+        let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
+        let parts = bodies.apply_vehicle_impact(VehicleImpact {
+            body: idx,
+            point: wp,
+            outward: wn,
+            speed: 140.0,
+            push: 28_000.0,
+        });
+        let panel_part = parts.iter().find(|p| p.panel == Some(0)).expect("frontBumper must detach");
+
+        bodies.out.clear();
+        let _panel_body_id = bodies.spawn_detached_part(id, panel_part).expect("spawn detached frontBumper");
+
+        // Detached panel cells must be cleared from the parent's 10 cm coarse grid and parent BORN emitted.
+        let parent_after = the(&bodies, id);
+        assert_eq!(
+            parent_after.count,
+            count_before - panel_non_glass_before,
+            "parent cell count must drop by exact detached panel cells"
+        );
+        let mut remaining_in_panel = 0usize;
+        for y in lo[1]..hi[1] {
+            for z in lo[2]..hi[2] {
+                for x in lo[0]..hi[0] {
+                    let k = parent_after.cells[parent_after.at(x, y, z)];
+                    if k != 0 && material(k) != GLASS {
+                        remaining_in_panel += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(remaining_in_panel, 0, "detached frontBumper cells must be cleared in parent coarse grid");
+        let saw_parent_born = records(&bodies.out, BORN).iter().any(|r| r[0] == id);
+        assert!(saw_parent_born, "detaching a panel must emit BORN for the updated parent chassis");
+
+        // Repair restores the cleared panel cells back into the parent's coarse grid.
+        bodies.out.clear();
+        assert!(bodies.repair(id));
+        let parent_repaired = the(&bodies, id);
+        assert_eq!(parent_repaired.count, count_before, "repair must restore parent cell count");
+        let mut restored_in_panel = 0usize;
+        for y in lo[1]..hi[1] {
+            for z in lo[2]..hi[2] {
+                for x in lo[0]..hi[0] {
+                    let k = parent_repaired.cells[parent_repaired.at(x, y, z)];
+                    if k != 0 && material(k) != GLASS {
+                        restored_in_panel += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(restored_in_panel, panel_non_glass_before, "repair must restore detached frontBumper cells");
+        assert!(records(&bodies.out, BORN).iter().any(|r| r[0] == id), "repair restoring panel cells must emit BORN");
     }
 
     #[test]
