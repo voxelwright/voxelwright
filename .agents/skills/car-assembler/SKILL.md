@@ -153,11 +153,13 @@ The default route when `--glass` is not given: one sealed mesh with glass and no
   --no-nmap --wheels <wheels.json>`: whatever the source carries, every later stage inherits.
 - Without the game's tyres in the scene, `zebra.py` and `crease.py` read the empty arches' liner as paint on a dark car (47K of the patrol's side
   crease pixels, half of them inside the arches). `--wheels` puts the default tyres in.
-- The crease row against flat paint is an 8-bit limit, proven, not a bake fault: the same geometry bake as a float map passes both rows (Rove
-  6.2 / 14.5 mm and 0.84, Furia 3.8 / 8.9 mm and 0.93); rounded to 8 bits it fails reflection (Rove 27.8 / 19.9 mm). Every 8-bit variant tried
-  (a tilt dead zone of 1 to 4 degrees with slope one, a smoothstep gate on the tilt, Bayer and random dither, hard edges in the low mesh, bilateral
-  or longer vertex-normal smoothing) passed one row and failed the other on at least one car. The fix is a finer normal encoding in the pack and the
+- Whether an 8-bit paint bake steps depends on the car, so measure, don't pick by rule. The same geometry bake as a float map passes both rows
+  (Rove 6.2 / 14.5 mm and 0.84, Furia 3.8 / 8.9 mm and 0.93). Rounded to 8 bits, the Rove's flat doors step (27.8 / 19.9 mm), while the Furia
+  (11.2 / 10.9, 0.93) and the faired patrol (13.0 / 9.9, 0.87) still pass. The uncut `paint` node therefore builds flat paint and the bake, gates
+  both, and keeps the bake only when it passes both rows (`smoothshade.py --or-bake`; `<out>/work/car-smooth.json` `pick`). A tilt dead zone, dither, hard
+  low-mesh edges and longer smoothing all did worse than one of the two. The Rove's crease row waits on a finer normal encoding in the pack and the
   page's decoder (`engine/sf/husk-pack.mjs`, `engine/page`).
+- `zebra.py` skips pixels within 10 mm of a crease, so a jagged highlight running along a character line passes its gate. Look at the renders.
 
 ## Refresh when
 
