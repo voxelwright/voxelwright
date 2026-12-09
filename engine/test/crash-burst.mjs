@@ -12,12 +12,18 @@
 //
 // A dented voxel car's faces are sorted again for its blows the same way: the first on its own frame, the rest at most
 // once in four frames, its last bent faces drawn in between (2.9 to 11.3 ms a sort on the Ally, in four of the frames).
+//
+// A hero piece's voxel faces (each row split to cells, every cell asked of the hero's coverer) are sorted a slice a
+// frame, one piece at a time, where the whole sort held one frame 5 to 12 ms on the Ally, in four of the crash's frames.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { VehicleDeformation } from '../page/deform.ts'
 import * as heroMesh from '../page/hero-mesh.ts'
 import { updateHeroOccupancy } from '../page/hero-vehicle.ts'
+import { GT_COUPE, outsideAir, sculptCoupeScript } from '../page/car-sculpt.ts'
+import { faces as fineFaces } from '../page/fine.ts'
+import { createHeroFaceCoverer } from '../page/hero-vehicle.ts'
 import { pieces as createPieces, sortFaces } from '../page/pieces.ts'
 import { packHeroMesh } from '../sf/hero-mesh.mjs'
 
@@ -27,6 +33,8 @@ const SIZE = [40, 24, 30], [W, H, D] = SIZE, CELLS = W * H * D
 const AHEAD_CELLS = 131_072
 // How often one car's crash field may be built after its first blow: once in four frames, 67 ms at 60 Hz.
 const FIELD_EVERY = 4
+// What a frame may ask a hero's coverer: 25,000 cells, about half a millisecond on an M1 Pro and 1.2 on the Ally.
+const COVERED_A_FRAME = 25_000
 const at = (x, y, z) => (y * D + z) * W + x
 
 /** A box of body (kind 12) with a pane of glass (kind 11) along one side, as a car's look holds them. */
@@ -264,6 +272,69 @@ test('a voxel car dented on frame after frame sorts its bent faces on the first 
     const got = new Uint32Array(bent.at(-1).bytes.buffer, 0, want.count * 6)
     assert.equal(ps.faces, want.count, 'the faces drawn are the last blow\'s')
     assert.deepEqual([...got], [...want.sorted], 'word for word')
+  } finally {
+    Object.assign(globalThis, prev)
+  }
+})
+
+test('a hero piece\'s voxel faces are sorted a slice a frame, the same words in the end, and a second car of its model shares them', async () => {
+  const prev = { GPUShaderStage: globalThis.GPUShaderStage, GPUBufferUsage: globalThis.GPUBufferUsage, GPUTextureUsage: globalThis.GPUTextureUsage }
+  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+  globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+  try {
+    const written = []
+    const device = {
+      limits: { minUniformBufferOffsetAlignment: 256 },
+      createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+      createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}), createBindGroup: () => ({}),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createBuffer: (desc) => ({ label: desc.label, size: desc.size, bytes: new Uint8Array(desc.size), destroy() {} }),
+      createRenderPipeline: () => ({}), createRenderPipelineAsync: async () => ({}),
+      queue: {
+        writeBuffer(buf, offset, data) { if (buf.label !== 'piece faces') return; buf.bytes.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), offset); written.push(buf) },
+        writeTexture() {}, onSubmittedWorkDone: () => Promise.resolve(),
+      },
+    }
+    const march = { looks: {}, globals: {}, sun: { all: {} }, localLights: { buffer: {} }, tubeLights: { buffer: {} }, knobs: { buffer: {} }, panes: () => ({}) }
+    const ps = await createPieces(device, 'rgba16float', march)
+    // The coupe at 2.5 cm, worn as a hero: its coverer asks `mechanical` once a cell, which counts the cells asked.
+    const car = sculptCoupeScript({ ...GT_COUPE, per: 4 }), kinds = car.cells, size = car.size
+    let asked = 0
+    const original = { kinds, size, exteriorAir: outsideAir(kinds, size), cabinSill: 20, mechanical: () => { asked++; return false } }
+    const heroOf = () => ({ skin: {}, front: 0, planes: [], original })
+    const born = { faces: fineFaces(kinds, size), low: [0, 0, 0], size, com: [0, 0, 0] }
+    const want = sortFaces(born, undefined, [], undefined, createHeroFaceCoverer({ born, hero: heroOf() }))
+    const total = asked
+    asked = 0
+    const to = { size: [640, 360], format: 'rgba16float' }, cam = { eye: [0, 5, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+    const frame = () => { asked = 0; ps.prepare(to, cam, [0, 1, 0]); return asked }
+    const piece = ps.add(born)
+    piece.hero = heroOf()
+    const perFrame = []
+    for (let i = 0; i < 60 && ps.faces === 0; i++) perFrame.push(frame())
+    assert.equal(ps.faces, want.count, `the piece draws its sorted faces in the end (${ps.faces} of ${want.count})`)
+    assert.ok(Math.max(...perFrame) <= COVERED_A_FRAME, `no frame asks the coverer of more than ${COVERED_A_FRAME} cells (asked ${perFrame.join(', ')} of ${total})`)
+    const got = new Uint32Array(written.at(-1).bytes.buffer, 0, want.count * 6)
+    assert.deepEqual([...got], [...want.sorted], 'word for word what one sort makes')
+    // A second car of the model, worn the same way: it takes the first's faces, sorting nothing.
+    const twin = ps.add({ ...born })
+    twin.hero = heroOf()
+    const writes = written.length
+    const twinAsked = frame() + frame()
+    assert.equal(twinAsked, 0, 'the second car asks the coverer nothing')
+    assert.equal(written.length, writes, 'and writes no voxel faces of its own')
+    assert.equal(ps.faces, 2 * want.count, 'both draw them')
+    // Three pieces of other faces wait their turn, one sort at a time: the last draws once all their slices are done,
+    // a frame for each slice of each and one to begin each, and never later (#958: the wait is bounded by the work).
+    const units = (f) => { let n = 0; for (let i = 0; i < f.length / 2; i++) n += 1 + ((f[i * 2 + 1] & 255) || 1); return n }
+    const queued = [0, 1, 2].map(() => { const p = ps.add({ ...born, faces: born.faces.slice() }); p.hero = heroOf(); return p })
+    const bound = queued.reduce((sum, p) => sum + Math.ceil(units(p.born.faces) / COVERED_A_FRAME) + 2, 0)
+    let frames = 0
+    while (frames < 200 && ps.faces < 5 * want.count) { frame(); frames++ }
+    assert.equal(ps.faces, 5 * want.count, 'all five draw their faces in the end')
+    assert.ok(frames <= bound, `three queued pieces all draw within ${bound} frames (took ${frames})`)
+    console.log(`  three queued hero pieces of ${units(born.faces)} units each: all drawn in ${frames} frames`)
   } finally {
     Object.assign(globalThis, prev)
   }

@@ -2175,6 +2175,8 @@ test('wasmOutsideAir matches JS BFS, stripWindowGlass fast-path returns exact di
     const to = { size: [640, 360], format: 'rgba16float' }
     const cam = { eye: [0, 5, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     const beforeHeroPrep = faceBufCreates
+    // A hero piece's faces are sorted a slice a frame from the frame after it is first drawn (#958).
+    ps.prepare(to, cam, [0, 1, 0])
     ps.prepare(to, cam, [0, 1, 0])
     assert.equal(faceBufCreates - beforeHeroPrep, 1, 'two intact hero cars of the same model share 1 hero-filtered GPU buffer')
 
