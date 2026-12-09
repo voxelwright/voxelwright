@@ -7,6 +7,7 @@
 # And the lamp gate (#961): lampgate.py on a synthetic outside node (a flat grid, UV = x and z) with no mask map must FAIL (today's car.glb
 # has none), with head lamps at the x = 0 end and tail lamps at the x = 1 end on both sides must PASS, and with the tail lamp on one side only
 # must FAIL naming that side.
+# And seamgate.verdict (#951): a car whose crease (or gap) readings are lost fails even when the other kind is smooth.
 # And wells.py on a wide-fendered body (arches found; #1002), and on a body with no arch (a plain stop), the tail-lamp shape row (lampshape.py: a lamp
 # with a ring removed fails), and the uncut route's wheels (#1002): wheels_arch.py on synthetic wells, wheelgate_uncut.judge on its record (must pass) and on uncut1's
 # borrowed-ratio placement (must fail: tyre 87 to 90 mm under the arch, front and rear tyre bottoms 27 mm apart), and a squared-off SUV flare:
@@ -423,6 +424,21 @@ def zebra_front(bad):
         look = zebra.views_of(lo, hi, front)['front34'][1]; tz = zebra.tyres(f'{d}/wheels-a.json', lo, hi, 4600.0, front)[0][0][:, 2].mean()
         if look[0] * fs <= 0 or tz * fs >= 0: bad.append(f'zebra front {front}: front34 looks along x {look[0]:+.2f}, the left tyre stands at z {tz:+.3f}')
         else: print(f'  ok   zebra front {front}: front34 looks from x {look[0]:+.2f} (the front end), the left tyre stands at z {tz:+.3f} (the car\'s left)')
+def seam_verdict(bad):
+    # seamgate.verdict (#951): a seam kind the tested car lost must fail on its own, even when the other kind's readings
+    # are smooth and make up most of the pixels; a whole, smooth car passes.
+    os.environ.setdefault('CAR_MM', '4600'); import seamgate
+    row = lambda w, s, m: {'length_m': m, 'wobble_deg_mean': w, 'wobble_deg_p90': w, 'stray_mm_p50': s, 'stray_mm_p90': s}
+    whole = {'gap': row(0.8, 0.5, 9.0), 'crease': row(0.7, 0.3, 1.0), 'border': row(3.0, 1.0, 50.0)}
+    no_crease = dict(whole, crease=row(None, None, 0.0))
+    cases = (('smooth whole car', whole, {'gap': 1.0, 'crease': 1.0}, True),
+             ('crease readings lost', no_crease, {'gap': 1.0, 'crease': 0.0}, False),
+             ('gap readings lost', dict(whole, gap=row(None, None, 0.0)), {'gap': 0.0, 'crease': 1.0}, False))
+    for name, car, cover, want in cases:
+        _, fails = seamgate.verdict(car, cover, True)
+        if (not fails) != want: bad.append(f'seamgate verdict, {name}: {"PASS" if not fails else "FAIL"} {fails}, want {"PASS" if want else "FAIL"}')
+        else: print(f'  ok   seamgate verdict, {name}: {"PASS" if not fails else "FAIL " + "; ".join(fails)}')
+
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -450,8 +466,9 @@ def main():
     squared_flare(bad)
     paint_map_steps(bad)
     dark_paint_fair(bad)
+    seam_verdict(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
-    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names')
+    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names, and the seam gate fails a car that lost its creases or gaps')
 if __name__ == '__main__':
     import shutil
     try: main()

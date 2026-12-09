@@ -122,6 +122,19 @@ def summarise(rows):
                      'stray_mm_p90': round(float(np.percentile(s, 90)), 2) if s.size else None}
     return out
 
+def verdict(car, cover, ref_has_gaps):
+    """car: summarise()'s rows; cover: share of the reference's pixels of each kind (gap, crease) the tested mesh gave a reading
+    for, over the kinds the reference has. Returns (length-weighted gap+crease wobble, fails). A seam kind the tested mesh lost
+    (an opening, a melted panel) fails on its own, so it cannot read as smooth or hide behind another kind's readings."""
+    fails = [f'measured {c:.2f} of the reference {k} pixels < {MIN_COVERAGE}' for k, c in cover.items() if c < MIN_COVERAGE]
+    gc = [car[k] for k in ('gap', 'crease') if car[k]['wobble_deg_mean'] is not None]
+    wl = sum(c['wobble_deg_mean'] * c['length_m'] for c in gc) / max(sum(c['length_m'] for c in gc), 1e-9)
+    if wl > LIMIT_WOBBLE_DEG: fails.append(f'gap+crease wobble {wl:.2f} deg > {LIMIT_WOBBLE_DEG}')
+    sp = car['gap']['stray_mm_p90']
+    if sp is None and ref_has_gaps: fails.append('the reference has gaps but the tested mesh gave no colour stray reading')
+    if sp is not None and sp > LIMIT_STRAY_MM: fails.append(f'gap colour stray p90 {sp} mm > {LIMIT_STRAY_MM}')
+    return wl, fails
+
 def run(path, tag, out, ref=None, views=('side', 'front34', 'rear34'), mmpx=1.25, wheels=None, wells=None, control=False, use_nmap=True):
     t0 = time.time(); os.makedirs(out, exist_ok=True)
     if ref:
@@ -131,30 +144,22 @@ def run(path, tag, out, ref=None, views=('side', 'front34', 'rear34'), mmpx=1.25
     rpaint, _ = paint_mask(rper)
     res = {'tag': tag, 'glb': path, 'ref': ref, 'control': control, 'normal_map': use_nmap, 'mm_per_px': mmpx,
            'limit_wobble_deg': LIMIT_WOBBLE_DEG, 'limit_stray_mm': LIMIT_STRAY_MM, 'views': {}}
-    rows = []; gc_ref = gc_got = 0
+    rows = []; ref_px = [0, 0, 0]; got_px = [0, 0, 0]
     for vn in views:
         v, rv = per[vn], rper[vn]
         if v['N'].shape != rv['N'].shape: raise ValueError(f'seamgate: {vn} renders differ in size {v["N"].shape} vs {rv["N"].shape}')
         sm = seams(rv, rpaint[vn]); wob, stray = measure(v, sm)
         row = dict(wob=wob, stray=stray, kind=sm['kind'], mmpx=mmpx); rows.append(row)
-        gc_ref += int((sm['kind'] < 2).sum()); gc_got += int(((sm['kind'] < 2) & np.isfinite(wob)).sum())
+        for k in range(3): ref_px[k] += int((sm['kind'] == k).sum()); got_px[k] += int(((sm['kind'] == k) & np.isfinite(wob)).sum())
         res['views'][vn] = summarise([row])
         img = np.zeros(v['N'].shape[:2] + (3,), np.float32)
         sh = np.clip((v['N'] * np.array([0.3, 0.8, 0.5])).sum(-1), 0, 1) * 0.35 + 0.1; img[v['valid']] = sh[v['valid'], None]
         hm = np.clip(np.nan_to_num(wob) / 4.0, 0, 1); img[sm['ys'], sm['xs']] = np.stack([hm, 1 - np.abs(hm - 0.5) * 2, 1 - hm], -1)
         Image.fromarray((img * 255).astype(np.uint8)).save(f'{out}/seam-{tag}-{vn}.png')
     car = summarise(rows); res['car'] = car
-    gc = [car[k] for k in ('gap', 'crease') if car[k]['wobble_deg_mean'] is not None]
-    wl = sum(c['wobble_deg_mean'] * c['length_m'] for c in gc) / max(sum(c['length_m'] for c in gc), 1e-9)
-    res['gap_crease_wobble_deg'] = round(wl, 2)
-    cover = gc_got / gc_ref if gc_ref else 0.0; res['gap_crease_coverage'] = round(cover, 3)
-    fails = []
-    # a seam the tested mesh no longer has a whole window of surface along (an opening, a melted panel) is not a smooth one
-    if cover < MIN_COVERAGE: fails.append(f'measured {cover:.2f} of the reference gap and crease pixels < {MIN_COVERAGE}')
-    if wl > LIMIT_WOBBLE_DEG: fails.append(f'gap+crease wobble {wl:.2f} deg > {LIMIT_WOBBLE_DEG}')
-    sp = car['gap']['stray_mm_p90']
-    if sp is None and any((r['kind'] == 0).any() for r in rows): fails.append('the reference has gaps but the tested mesh gave no colour stray reading')
-    if sp is not None and sp > LIMIT_STRAY_MM: fails.append(f'gap colour stray p90 {sp} mm > {LIMIT_STRAY_MM}')
+    cover = {KINDS[k]: round(got_px[k] / ref_px[k], 3) for k in range(2) if ref_px[k]}
+    wl, fails = verdict(car, cover, ref_px[0] > 0)
+    res['gap_crease_wobble_deg'] = round(wl, 2); res['coverage'] = cover
     res['verdict'] = 'FAIL' if fails else 'PASS'; res['fails'] = fails; res['seconds'] = round(time.time() - t0, 1)
     json.dump(res, open(f'{out}/seam-{tag}.json', 'w'), indent=1)
     print(tag, res['verdict'], res['gap_crease_wobble_deg'], json.dumps(car), res['seconds'], 's', flush=True)
