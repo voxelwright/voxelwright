@@ -1629,6 +1629,13 @@ const UNIFORMS = OWN + DEFORM_BYTES + CRACKS_BYTES + 48 + TEMPORAL_BYTES // 640 
  * visual, collisions only update the hero crash-field/deform uniforms, so skip rebuilding `bent.mesh` on
  * `state`/`revision` changes unless voxel fallback (`hero === undefined`) is active (#929).
  */
+/**
+ * Frames between two sorts of one voxel car's bent faces for new blows (#958). Its first dent is sorted on the frame
+ * it comes; the blows after it (a dozen in as many frames in a chase's crash) are gathered into one sort at most this
+ * many drawn frames on, and its last bent faces draw meanwhile. On a ROG Ally each sort was 2.9 to 11.3 ms.
+ */
+export const BENT_GAP = 4
+
 export function bentMeshStale(
   bent: { readonly state?: DeformState; readonly revision?: number; readonly hero?: WornHero; readonly nose?: CrashOpening },
   hero: WornHero | undefined,
@@ -1895,6 +1902,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       mesh: Faces
       sharedHero?: { map: Map<string, Shared>; key: string; held: Shared }
       usedAt: number
+      /** The drawn frame its faces were sorted on (`BENT_GAP`). */
+      sorted: number
     }
     faces: GPUBuffer
     first: number
@@ -2081,6 +2090,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     if (!byKey) byFaces.set(faces, (byKey = new Map()))
     return byKey
   }
+  /** Frames drawn (`prepare` with `advanceHistory`): the clock `BENT_GAP` goes by. */
+  let drawnFrame = 0
   /** The faces a piece is drawn from now: rows overlapping active dents or torn openings are split to 1 cell, undamaged rows stay merged. */
   const facesOf = (piece: Held, allowUpload = true, nowMs = performance.now(), budget?: { remaining: number }): Faces => {
     const state = piece.deform
@@ -2089,7 +2100,15 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       return piece
     }
     const nose = (state?.hoodDamage ?? 0) >= 0.35 ? piece.opening : undefined
-    if (piece.bent && bentMeshStale(piece.bent, piece.hero, state, nose)) {
+    const bent = piece.bent
+    if (bent && bentMeshStale(bent, piece.hero, state, nose)) {
+      // Only new blows on a voxel car (#958): its last bent faces draw until this frame may sort them, and until the
+      // frame's upload is its own, never its unbent faces in between.
+      const newBlows = !piece.hero && !bent.hero && bent.state === state && bent.nose === nose
+      if (newBlows && (!allowUpload || drawnFrame - bent.sorted < BENT_GAP || (budget && budget.remaining <= 0))) {
+        if (allowUpload) bent.usedAt = nowMs
+        return bent.mesh
+      }
       releaseBent(piece)
     }
     if (!piece.bent) {
@@ -2101,7 +2120,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           let shared = map.get(key)
           if (shared) {
             shared.users++
-            piece.bent = { state, revision: state?.revision, hero, nose, mesh: shared, sharedHero: { map, key, held: shared }, usedAt: nowMs }
+            piece.bent = { state, revision: state?.revision, hero, nose, mesh: shared, sharedHero: { map, key, held: shared }, usedAt: nowMs, sorted: drawnFrame }
             return shared
           }
           if (!allowUpload || (budget && budget.remaining <= 0)) {
@@ -2110,7 +2129,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           if (budget) budget.remaining--
           shared = { ...upload(piece.born, undefined, [], false, piece), users: 1 }
           map.set(key, shared)
-          piece.bent = { state, revision: state?.revision, hero, nose, mesh: shared, sharedHero: { map, key, held: shared }, usedAt: nowMs }
+          piece.bent = { state, revision: state?.revision, hero, nose, mesh: shared, sharedHero: { map, key, held: shared }, usedAt: nowMs, sorted: drawnFrame }
           return shared
         }
       }
@@ -2118,7 +2137,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         return hero ? { faces: piece.faces, first: 0, count: 0, glass: 0, hasLamp: false } : piece
       }
       if (budget) budget.remaining--
-      piece.bent = { state, revision: state?.revision, hero, nose, mesh: upload(piece.born, state, nose ? [nose] : [], false, hero ? piece : undefined), usedAt: nowMs }
+      piece.bent = { state, revision: state?.revision, hero, nose, mesh: upload(piece.born, state, nose ? [nose] : [], false, hero ? piece : undefined), usedAt: nowMs, sorted: drawnFrame }
     } else if (allowUpload) {
       piece.bent.usedAt = nowMs
     }
@@ -2363,6 +2382,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     warm,
     prepare(to, view, sun, mirrors = true, encoder, minYCells, temporal, advanceHistory = true) {
       const t0 = performance.now()
+      if (advanceHistory) drawnFrame++
       pumpRefits()
       const n = liveList.length
       if (!n || !pipeline || !pipelineVel || !piecesMod || !nearest || !tint || !glint || !nearestVel || !tintVel || !glintVel) {

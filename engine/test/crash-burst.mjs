@@ -9,12 +9,16 @@
 //
 // A car's crash field is built on its first blow's frame, and the blows after it are gathered into one build every few
 // frames: a chase's crash lands a blow a frame, and each build (2.3 to 7.5 ms on the Ally) ran in seven of the eleven.
+//
+// A dented voxel car's faces are sorted again for its blows the same way: the first on its own frame, the rest at most
+// once in four frames, its last bent faces drawn in between (2.9 to 11.3 ms a sort on the Ally, in four of the frames).
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { VehicleDeformation } from '../page/deform.ts'
 import * as heroMesh from '../page/hero-mesh.ts'
 import { updateHeroOccupancy } from '../page/hero-vehicle.ts'
+import { pieces as createPieces, sortFaces } from '../page/pieces.ts'
 import { packHeroMesh } from '../sf/hero-mesh.mjs'
 
 const { createHeroRenderer, heroOccupancyWrites } = heroMesh
@@ -203,4 +207,64 @@ test('a car struck on frame after frame builds its crash field on the first blow
     assert.equal(after.slice(0, FIELD_EVERY).reduce((a, b) => a + b, 0), 1, `the last blows are built within ${FIELD_EVERY} frames (${after.join('')})`)
     assert.equal(after.slice(FIELD_EVERY).reduce((a, b) => a + b, 0), 0, 'and nothing is built once the field holds every blow')
   })
+})
+
+test('a voxel car dented on frame after frame sorts its bent faces on the first blow, then at most once in four frames, never drawing them unbent', async () => {
+  const prev = { GPUShaderStage: globalThis.GPUShaderStage, GPUBufferUsage: globalThis.GPUBufferUsage, GPUTextureUsage: globalThis.GPUTextureUsage }
+  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+  globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+  try {
+    const bent = []
+    const device = {
+      limits: { minUniformBufferOffsetAlignment: 256 },
+      createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+      createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}), createBindGroup: () => ({}),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createBuffer: (desc) => ({ label: desc.label, size: desc.size, bytes: new Uint8Array(desc.size), destroy() {} }),
+      createRenderPipeline: () => ({}), createRenderPipelineAsync: async () => ({}),
+      queue: {
+        writeBuffer(buf, offset, data) {
+          if (buf.label !== 'piece faces') return
+          buf.bytes.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), offset)
+          bent.push(buf)
+        },
+        writeTexture() {}, onSubmittedWorkDone: () => Promise.resolve(),
+      },
+    }
+    const march = { looks: {}, globals: {}, sun: { all: {} }, localLights: { buffer: {} }, tubeLights: { buffer: {} }, knobs: { buffer: {} }, panes: () => ({}) }
+    const ps = await createPieces(device, 'rgba16float', march)
+    // A car's side: rows eight cells long along x, solid paint.
+    const rows = 4000, faces = new Uint32Array(rows * 2)
+    for (let i = 0; i < rows; i++) { faces[i * 2] = ((i % 20) * 8) | ((i / 20 | 0) % 40 << 10) | ((i / 800 | 0) << 20); faces[i * 2 + 1] = 8 | (12 << 16) }
+    const born = { faces, low: [0, 0, 0], size: [160, 40, 5], com: [0, 0, 0] }
+    const car = ps.add(born)
+    const to = { size: [640, 360], format: 'rgba16float' }, cam = { eye: [0, 5, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+    const frame = () => { const before = bent.length; ps.prepare(to, cam, [0, 1, 0]); return bent.length - before }
+    frame()
+    // Its damage, as deform.ts keeps it: a blow a frame on its side.
+    const tracker = new VehicleDeformation(), body = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [160, 40, 40] }, front: 0 }
+    let state
+    const sorts = [], drawn = []
+    for (let i = 0; i < 12; i++) {
+      state = tracker.recordImpact(1, body, [60 + i * 2, 20, 0], [0, 0, 1], 60, 2000)
+      car.deform = state
+      sorts.push(frame())
+      drawn.push(ps.faces)
+    }
+    assert.equal(sorts[0], 1, 'the first dent is sorted on its own frame')
+    const total = sorts.reduce((a, b) => a + b, 0)
+    assert.ok(total <= Math.ceil(sorts.length / FIELD_EVERY), `twelve blows on twelve frames sort at most ${Math.ceil(sorts.length / FIELD_EVERY)} times (sorted ${total}: ${sorts.join('')})`)
+    assert.ok(drawn.every((n) => n > rows), `every frame draws bent faces, split where dented, never the ${rows} unbent rows (${drawn.join(', ')})`)
+    const after = []
+    for (let i = 0; i < FIELD_EVERY + 2; i++) after.push(frame())
+    assert.equal(after.slice(0, FIELD_EVERY).reduce((a, b) => a + b, 0), 1, `the last blows are sorted within ${FIELD_EVERY} frames (${after.join('')})`)
+    assert.equal(after.slice(FIELD_EVERY).reduce((a, b) => a + b, 0), 0, 'and nothing is sorted once the faces hold every blow')
+    const want = sortFaces(born, state, [])
+    const got = new Uint32Array(bent.at(-1).bytes.buffer, 0, want.count * 6)
+    assert.equal(ps.faces, want.count, 'the faces drawn are the last blow\'s')
+    assert.deepEqual([...got], [...want.sorted], 'word for word')
+  } finally {
+    Object.assign(globalThis, prev)
+  }
 })
