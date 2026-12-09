@@ -164,7 +164,7 @@ function syntheticCar() {
   const staticLines = boot.split('\n').filter((l) => l.includes("from '../husk-view.ts'"))
   assert.deepEqual(staticLines, ["import type { HuskView } from '../husk-view.ts'"], 'only a type import of the husk view at the top')
   // The overlay pass reaches the view only through the one source-display slot, and its glass only when it draws.
-  assert.match(overlays, /if \(drawSource && sourceDisplay\) sourceDisplay\.recordGlass\?\.\(pass\)/)
+  assert.match(overlays, /if \(drawSource && sourceDisplay\) sourceDisplay\.recordGlass\?\.\(tail\)/)
   assert.match(overlays, /if \(rSource && sourceDisplay\) sourceDisplay\.recordGlass\?\.\(rpass\)/)
   // The street's generated car (#961, page/husk-street.ts, test/husk-car.mjs) has its own slot; the workbench view none.
   assert.doesNotMatch(overlays, /husk-view|HuskView/, 'the overlay pass knows no husk view of its own')
