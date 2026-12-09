@@ -446,6 +446,43 @@ v.context.state = 'running'
 sceneWorld.combat.saberUpdate(2, 0, false, [30, 0, 0])
 check(sceneWorld.combat.saberActive, 'saberUpdate restores saber voices once AudioContext resumes running')
 
+// saberIgnite preserves spatial gain/pan/after options on both held hum loops
+postedWorklet.length = 0
+sceneWorld.combat.saberIgnite({ gain: 0.15, pan: -0.9, after: 0.5 })
+sceneWorld.voice.flush()
+const igniteMsgs = postedWorklet.filter((m) => m.notes).flatMap((m) => Array.from(m.notes))
+check(igniteMsgs.length >= 36, `saberIgnite schedules ignition + both hum holds cleanly (${igniteMsgs.length / 12} notes)`)
+sceneWorld.combat.stopAll()
+sceneWorld.voice.flush()
+
+// YouTube provider preserves iframe mute across positive gain updates until mute() -> unMute() cycle
+const { createYouTubeProvider } = await import('../page/sound/radio-providers.ts')
+let ytUnmuteCalls = 0
+let ytMuteCalls = 0
+const mockFactory = (cfg) => {
+  const p = {
+    loadVideoById() {},
+    loadPlaylist() {},
+    playVideo() {},
+    pauseVideo() {},
+    seekTo() {},
+    setVolume() {},
+    mute() { ytMuteCalls++ },
+    unMute() { ytUnmuteCalls++ },
+    getCurrentTime: () => 0,
+    getVideoData: () => ({ title: 'T', author: 'A', video_id: 'dQw4w9WgXcQ' }),
+  }
+  setTimeout(() => cfg.onReady(), 0)
+  return p
+}
+const ytProv = createYouTubeProvider({ createPlayer: mockFactory })
+await ytProv.playPlaylist({ id: 'yt-test', provider: 'youtube', name: 'T', uri: 'https://youtu.be/dQw4w9WgXcQ', accent: '#f00' })
+ytProv.setVolume(0.5) // User may have muted inside iframe; positive update alone must not call unMute()
+const unmutesAfterPosOnly = ytUnmuteCalls
+ytProv.setVolume(0) // Code-applied mute
+ytProv.setVolume(0.6) // Releasing code-applied mute calls unMute()
+check(unmutesAfterPosOnly === 0 && ytMuteCalls === 1 && ytUnmuteCalls === 1, 'YouTube provider only calls unMute() when releasing a code-applied mute')
+
 // BUS.head lives on SET.head and reacts live to SFX slider changes without touching world hush
 v.setVolume({ master: 1, sfx: 0.25, muted: false })
 check(Math.abs(lastSetFromWorklet(SET.head) - 0.25) < 1e-4, 'SFX slider drives SET.head live for active head-bus effects (0.25)')

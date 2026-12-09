@@ -1082,6 +1082,7 @@ export function combatSound(voice: CombatVoice, options: CombatSoundOptions = {}
   let saberBasePitch = COMBAT_PATCHES.saberHum.pitch
   let saberWasClashing = false
   let saberPausedAt: Vec3 | null | undefined = undefined
+  let saberLastBase: Play | undefined = undefined
   let combatPaused = false
   let saberLastSwingAt = -10
   let saberLastClashAt = -10
@@ -1137,10 +1138,10 @@ export function combatSound(voice: CombatVoice, options: CombatSoundOptions = {}
     return ok
   }
 
-  const startSaberLoops = (at?: Vec3) => {
-    const base = spatial(at ? { at } : undefined, 18, false)
-    saberId1 = voice.hold(COMBAT_PATCHES.saberHum, { ...base, bus: BUS.world, pitch: saberBasePitch, force: 0.72 })
-    saberId2 = voice.hold(COMBAT_PATCHES.saberHumHarmonic, { ...base, bus: BUS.world, pitch: saberBasePitch * 1.048, force: 0.44 })
+  const startSaberLoops = (base?: Play) => {
+    const opts = base ?? spatial(undefined, 18, false)
+    saberId1 = voice.hold(COMBAT_PATCHES.saberHum, { ...opts, bus: BUS.world, pitch: saberBasePitch, force: 0.72 })
+    saberId2 = voice.hold(COMBAT_PATCHES.saberHumHarmonic, { ...opts, bus: BUS.world, pitch: saberBasePitch * 1.048, force: 0.44 })
   }
 
   const releaseSaber = () => {
@@ -1171,7 +1172,14 @@ export function combatSound(voice: CombatVoice, options: CombatSoundOptions = {}
   const saberUpdate = (speed: number, angularSpeed = 0, clashing = false, at?: Vec3): void => {
     if (!saberId1 && !saberId2) {
       if (combatPaused || saberPausedAt === undefined) return
-      startSaberLoops(at ?? saberPausedAt ?? undefined)
+      const resumeBase: Play | undefined = at
+        ? { ...saberLastBase, ...spatial({ at }, 18, false), after: undefined }
+        : saberLastBase
+          ? { ...saberLastBase, after: undefined }
+          : saberPausedAt
+            ? spatial({ at: saberPausedAt }, 18, false)
+            : undefined
+      startSaberLoops(resumeBase)
       if (!saberId1 && !saberId2) return
       saberPausedAt = undefined
     }
@@ -1289,8 +1297,9 @@ export function combatSound(voice: CombatVoice, options: CombatSoundOptions = {}
       saberBasePitch = clamp(opts?.pitch ?? COMBAT_PATCHES.saberHum.pitch, 45, 220, 92)
       const force = clamp(opts?.force ?? 0.86, 0.15, 1, 0.86)
       const base = spatial(opts, 18, false)
+      saberLastBase = base
       voice.play(COMBAT_PATCHES.saberIgnite, { ...base, force, pitch: saberBasePitch * 1.55 })
-      startSaberLoops(opts?.at)
+      startSaberLoops(base)
       saberLastSwingAt = clock() - 1
       saberLastClashAt = clock() - 1
       return saberId1 !== 0 || saberId2 !== 0
@@ -1298,6 +1307,7 @@ export function combatSound(voice: CombatVoice, options: CombatSoundOptions = {}
 
     saberRetract(opts) {
       saberPausedAt = undefined
+      saberLastBase = undefined
       releaseSaber()
       const force = clamp(opts?.force ?? 0.8, 0.15, 1, 0.8)
       voice.play(COMBAT_PATCHES.saberRetract, {
@@ -1584,6 +1594,7 @@ export function combatSound(voice: CombatVoice, options: CombatSoundOptions = {}
     stopAll() {
       combatPaused = false
       saberPausedAt = undefined
+      saberLastBase = undefined
       releaseSaber()
       laserStop()
     },
@@ -1594,7 +1605,12 @@ export function combatSound(voice: CombatVoice, options: CombatSoundOptions = {}
         releaseSaber()
         laserStop()
       } else if (saberPausedAt !== undefined) {
-        startSaberLoops(saberPausedAt ?? undefined)
+        const resumeBase: Play | undefined = saberLastBase
+          ? { ...saberLastBase, after: undefined }
+          : saberPausedAt
+            ? spatial({ at: saberPausedAt }, 18, false)
+            : undefined
+        startSaberLoops(resumeBase)
         if (saberId1 || saberId2) saberPausedAt = undefined
       }
     },

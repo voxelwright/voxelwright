@@ -1507,6 +1507,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
   let desiredVolume = 0.85
   let lastSentVol = -1
   let lastVolAt = 0
+  let mutedByZeroVol = false
   let consecutiveErrors = 0
   let lastPositionSec = 0
   let lastPlaylistIndex: number | undefined
@@ -1788,10 +1789,14 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
     lastVolAt = now()
     try {
       if (pct <= 0) {
+        mutedByZeroVol = true
         target.mute?.()
         target.setVolume(0)
       } else {
-        target.unMute?.()
+        if (mutedByZeroVol) {
+          mutedByZeroVol = false
+          target.unMute?.()
+        }
         target.setVolume(pct)
       }
     } catch { /* ignore */ }

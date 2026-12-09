@@ -6985,7 +6985,7 @@ export function street(o: {
         }
       }
       for (const c of living) {
-        if (!c.emergency || !c.sirenActive || !c.thing?.alive || c.landing || c.thing === o.alive.riding) continue
+        if (!c.emergency || !c.sirenActive || !c.thing?.alive || !c.thing.strobes || c.landing || c.thing === o.alive.riding) continue
         const w = o.alive.where(c.thing)
         if (!w) continue
         const d = Math.hypot(w.at[0] - view.eye[0], w.at[1] - view.eye[1], w.at[2] - view.eye[2])
