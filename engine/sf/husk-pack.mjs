@@ -24,19 +24,29 @@
 // pane budgets apply only where panes exist. From level 2 the cabin is dropped and no part keeps a tangent frame (the
 // street binds the flat normal map there); from level 2 the page draws what panes are left as opaque dark parts.
 //
-//   node sf/husk-pack.mjs <car.glb> <car.json> <out.bin>
+// Phone variant (`--phone` / `{ variant: 'phone' }`, #961): top level L1 (omits L0) and caps every texture at 1024 px
+// so each model's GPU allocation (geometry buffers + full RGBA8 mip chains) stays within `HUSK_PHONE_MAX_BYTES` (30 MB).
+//
+//   node sf/husk-pack.mjs <car.glb> <car.json> <out.bin> [--phone]
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { MeshoptSimplifier as Simplifier } from 'meshoptimizer'
-import { readPng } from './detail.mjs'
+import { readPng, writePng } from './detail.mjs'
 import { PACK_VERTEX_FLOATS, readContainer, vertexTangentFrames, wheelArchFit, writeContainer } from './oracle-diff.mjs'
 
 export const HUSK_MAGIC = 'HSK1'
 export const MM_PER_FINE = 25
 /** The vertex's ninth float: 0 paint, 2 cabin, 3 glass (1 is ORC1's wheel flag, left unused here). */
 export const PART_KINDS = Object.freeze({ paint: 0, cabin: 2, glass: 3 })
+/** Hard per-model GPU memory ceiling for the phone variant (30 MB, #961). */
+export const HUSK_PHONE_MAX_BYTES = 30_000_000
+/** Pack variants: desktop carries L0..L4 with full textures; phone starts at L1 with 1K textures (<= 30 MB GPU). */
+export const HUSK_VARIANTS = Object.freeze({
+  desktop: Object.freeze({ topLevel: 0, maxTextureSize: 0 }),
+  phone: Object.freeze({ topLevel: 1, maxTextureSize: 1024 }),
+})
 await Simplifier.ready
 /**
  * The budgets (triangles) of each level: `body` is shared by the paint parts (outside and lamps), `cabin` by the cabin,
@@ -211,8 +221,120 @@ export function buildLevels(parts, levels = HUSK_LEVELS) {
   })
 }
 
+const SRGB_TO_LIN = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
+const linToSrgbByte = (v) => {
+  const c = Math.max(0, Math.min(1, v))
+  const s = c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055
+  return Math.round(s * 255)
+}
+
+/** Width and height from a PNG's IHDR chunk without decompressing it. */
+export function pngDimensions(bytes) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  return { width: v.getUint32(16), height: v.getUint32(20) }
+}
+
+/**
+ * Downsamples an RGBA pixel buffer so neither side exceeds `maxSize`, preserving aspect ratio.
+ * `mode`: `'srgb'` (colour, box-averaged in linear space), `'normal'` (tangent-space normal, re-normalised), or `'linear'` (mask).
+ */
+export function downsampleRgba({ width, height, data }, maxSize, mode = 'linear') {
+  if (!(maxSize > 0) || (width <= maxSize && height <= maxSize)) return { width, height, data }
+  const scale = maxSize / Math.max(width, height)
+  const tw = Math.max(1, Math.round(width * scale)), th = Math.max(1, Math.round(height * scale))
+  const out = new Uint8Array(tw * th * 4)
+  for (let y = 0; y < th; y++) {
+    const sy0 = Math.floor(y * height / th), sy1 = Math.max(sy0 + 1, Math.ceil((y + 1) * height / th))
+    for (let x = 0; x < tw; x++) {
+      const sx0 = Math.floor(x * width / tw), sx1 = Math.max(sx0 + 1, Math.ceil((x + 1) * width / tw))
+      let r = 0, g = 0, b = 0, a = 0, n = 0
+      for (let sy = sy0; sy < sy1 && sy < height; sy++) {
+        for (let sx = sx0; sx < sx1 && sx < width; sx++) {
+          const i = (sy * width + sx) * 4
+          if (mode === 'srgb') {
+            r += SRGB_TO_LIN[data[i]]; g += SRGB_TO_LIN[data[i + 1]]; b += SRGB_TO_LIN[data[i + 2]]; a += data[i + 3]
+          } else if (mode === 'normal') {
+            r += data[i] / 127.5 - 1; g += data[i + 1] / 127.5 - 1; b += data[i + 2] / 127.5 - 1; a += data[i + 3]
+          } else {
+            r += data[i]; g += data[i + 1]; b += data[i + 2]; a += data[i + 3]
+          }
+          n++
+        }
+      }
+      const o = (y * tw + x) * 4
+      if (mode === 'srgb') {
+        out[o] = linToSrgbByte(r / n); out[o + 1] = linToSrgbByte(g / n); out[o + 2] = linToSrgbByte(b / n); out[o + 3] = Math.round(a / n)
+      } else if (mode === 'normal') {
+        const len = Math.hypot(r, g, b) || 1
+        out[o] = Math.round((r / len * 0.5 + 0.5) * 255)
+        out[o + 1] = Math.round((g / len * 0.5 + 0.5) * 255)
+        out[o + 2] = Math.round((b / len * 0.5 + 0.5) * 255)
+        out[o + 3] = 255
+      } else {
+        out[o] = Math.round(r / n); out[o + 1] = Math.round(g / n); out[o + 2] = Math.round(b / n); out[o + 3] = Math.round(a / n)
+      }
+    }
+  }
+  return { width: tw, height: th, data: out }
+}
+
+/** Downsamples a PNG buffer if larger than `maxSize`; returns the input unchanged when already within bounds. */
+function downsamplePng(pngBytes, maxSize, mode) {
+  if (!(maxSize > 0)) return pngBytes
+  const { width, height } = pngDimensions(pngBytes)
+  if (width <= maxSize && height <= maxSize) return pngBytes
+  const resized = downsampleRgba(readPng(pngBytes), maxSize, mode)
+  return new Uint8Array(writePng(resized.width, resized.height, resized.data))
+}
+
+/**
+ * Exact GPU memory allocated by `husk-view.ts` `loadSliced` for an `HSK1` pack (bytes):
+ * vertex + tangent-frame + index buffers across every kept level, plus RGBA8 full mip chains (`w * h * 4 * 4/3`)
+ * for each unique texture section referenced by the kept levels (normal maps are only bound below level 2).
+ */
+export function huskGpuBytes(buf) {
+  const { header, section } = readContainer(buf, HUSK_MAGIC)
+  const meta = new Map(header.parts.map((p) => [p.name, p]))
+  const levels = header.levels ?? [{ level: 0, parts: header.parts }]
+  let totalVertices = 0, totalIndices = 0
+  const texSeen = new Map()
+  const tintSeen = new Set()
+  const addTex = (slot, name) => {
+    const key = `${slot}:${name}`
+    if (!name || texSeen.has(key)) return
+    const { width, height } = pngDimensions(section(name))
+    texSeen.set(key, { name, slot, width, height, bytes: Math.round(width * height * 4 * 4 / 3) })
+  }
+  for (const L of levels) {
+    const flat = L.level >= 2
+    for (const lp of L.parts) {
+      totalVertices += lp.vertexCount
+      totalIndices += lp.indexCount
+      const m = meta.get(lp.name) ?? lp
+      if (m.kind === 'glass') {
+        tintSeen.add(JSON.stringify(m.tint ?? null))
+      } else {
+        if (m.colour) addTex('colour', m.colour)
+        if (!flat && m.normal) addTex('normal', m.normal)
+        if (m.mask) addTex('mask', m.mask)
+      }
+    }
+  }
+  const vertexBytes = Math.max(16, totalVertices * PACK_VERTEX_FLOATS * 4)
+  const frameBytes = Math.max(16, totalVertices * 9 * 4)
+  const indexBytes = Math.max(16, totalIndices * 4)
+  const geometry = vertexBytes + frameBytes + indexBytes
+  let textures = tintSeen.size * 4
+  for (const t of texSeen.values()) textures += t.bytes
+  return { total: geometry + textures, geometry, textures, vertexBytes, frameBytes, indexBytes, textureList: [...texSeen.values()] }
+}
+
 /** Parts (as `readGlbParts` gives them) and the manifest into an HSK1 container. */
-export function packHusk(parts, manifest, { source = '' } = {}) {
+export function packHusk(parts, manifest, { source = '', variant = 'desktop', maxTextureSize } = {}) {
+  const spec = HUSK_VARIANTS[variant]
+  if (!spec) throw new Error(`unknown husk variant "${variant}" (expected desktop or phone)`)
+  const capTex = maxTextureSize ?? spec.maxTextureSize
+  const levelSpecs = HUSK_LEVELS.filter((b) => b.level >= spec.topLevel)
   const outside = parts.find((p) => p.name === 'outside')
   if (!outside) throw new Error('the GLB has no node named outside')
   const frame = huskFrame(outside, manifest)
@@ -233,25 +355,25 @@ export function packHusk(parts, manifest, { source = '' } = {}) {
     base.push({ name: p.name, kind, vertex, index: p.indices, frame: null })
     const meta = { name: p.name, kind, vertexCount: n, indexCount: p.indices.length, triangles: p.indices.length / 3, colour: null, normal: null, mask: null, frame: false, roughness: p.roughness, tint: null }
     if (kind === 'glass') meta.tint = p.baseColor
-    if (p.basePng) { sections[`${p.name}.colour`] = p.basePng; meta.colour = `${p.name}.colour` }
+    if (p.basePng) { sections[`${p.name}.colour`] = downsamplePng(p.basePng, capTex, 'srgb'); meta.colour = `${p.name}.colour` }
     if (p.maskPng && p.uvs && kind !== 'glass') {
       const mask = readPng(p.maskPng)
-      sections[`${p.name}.mask`] = packMask(mask)
-      meta.mask = `${p.name}.mask`
       lampSamples(mask, vertex, p.indices, lampSums)
+      sections[`${p.name}.mask`] = packMask(downsampleRgba(mask, capTex, 'linear'))
+      meta.mask = `${p.name}.mask`
     }
     if (p.normalPng && p.uvs) {
       // Turning about y keeps handedness, so the frames turn like the normals.
       const f = vertexTangentFrames(p.positions, p.normals, p.uvs, p.indices)
       if (frame.sx < 0) for (let i = 0; i < f.length; i += 3) { f[i] = -f[i]; f[i + 2] = -f[i + 2] }
       base[base.length - 1].frame = f
-      sections[`${p.name}.normal`] = p.normalPng
+      sections[`${p.name}.normal`] = downsamplePng(p.normalPng, capTex, 'normal')
       meta.normal = `${p.name}.normal`
       meta.frame = true
     }
     metas.push(meta)
   }
-  const levels = buildLevels(base).map((L) => ({
+  const levels = buildLevels(base, levelSpecs).map((L) => ({
     level: L.level,
     triangles: L.parts.reduce((a, p) => a + p.index.length / 3, 0),
     parts: L.parts.map((p) => {
@@ -262,13 +384,14 @@ export function packHusk(parts, manifest, { source = '' } = {}) {
       return { name: p.name, kind: p.kind, vertexCount: p.vertex.length / F, indexCount: p.index.length, triangles: p.index.length / 3, frame: p.frame !== null }
     }),
   }))
-  // The header's parts are level 0's: counts as reduced, textures as the node had them.
+  // The header's parts reflect the top level present in this pack (L0 on desktop, L1 on phone).
   for (const m of metas) {
-    const l0 = levels[0].parts.find((p) => p.name === m.name)
-    m.vertexCount = l0.vertexCount; m.indexCount = l0.indexCount; m.triangles = l0.triangles; m.frame = l0.frame
+    const top = levels[0].parts.find((p) => p.name === m.name)
+    if (top) { m.vertexCount = top.vertexCount; m.indexCount = top.indexCount; m.triangles = top.triangles; m.frame = top.frame }
+    else { m.vertexCount = 0; m.indexCount = 0; m.triangles = 0; m.frame = false }
   }
   const header = {
-    version: 2, source,
+    version: 2, variant, maxTextureSize: capTex || null, source,
     frame: 'fine cells (2.5 cm); x forward, y up, z right; origin: outside box middle on the lowest tyre bottom',
     lengthMm: frame.lengthMm, mmPerUnit: frame.mmPerUnit, groundMm: frame.groundMm, turned: frame.sx < 0,
     parts: metas, wheels: huskWheels(manifest, frame),
@@ -335,19 +458,24 @@ export function decodeHuskPack(buf) {
   const { header, section } = readContainer(buf, HUSK_MAGIC)
   const copy = (name, Ctor) => { const s = section(name); return new Ctor(s.buffer.slice(s.byteOffset, s.byteOffset + s.byteLength)) }
   const textures = (m) => ({ colourBytes: m.colour ? section(m.colour) : null, normalBytes: m.normal ? section(m.normal) : null, maskBytes: m.mask ? section(m.mask) : null })
-  const parts = header.parts.map((m) => ({
-    ...m,
-    vertex: copy(`${m.name}.vertex`, Float32Array),
-    index: copy(`${m.name}.index`, Uint32Array),
-    frameData: m.frame ? copy(`${m.name}.frame`, Float32Array) : null,
-    ...textures(m),
-  }))
+  const topLevel = header.levels?.[0]?.level ?? 0
+  const stemOf = (name, level) => (level === 0 ? name : `${name}.L${level}`)
+  const parts = header.parts.map((m) => {
+    const stem = stemOf(m.name, topLevel)
+    return {
+      ...m,
+      vertex: m.vertexCount > 0 ? copy(`${stem}.vertex`, Float32Array) : new Float32Array(0),
+      index: m.indexCount > 0 ? copy(`${stem}.index`, Uint32Array) : new Uint32Array(0),
+      frameData: m.frame ? copy(`${stem}.frame`, Float32Array) : null,
+      ...textures(m),
+    }
+  })
   // A version 1 pack has level 0 only.
   const levels = (header.levels ?? [{ level: 0, triangles: parts.reduce((a, p) => a + p.triangles, 0), parts: header.parts }]).map((L) => ({
     level: L.level,
     triangles: L.triangles,
     parts: L.level === 0 && !header.levels ? parts : L.parts.map((m) => {
-      const stem = L.level === 0 ? m.name : `${m.name}.L${L.level}`
+      const stem = stemOf(m.name, L.level)
       return {
         ...header.parts.find((h) => h.name === m.name), ...m,
         vertex: copy(`${stem}.vertex`, Float32Array),
@@ -359,28 +487,44 @@ export function decodeHuskPack(buf) {
   return { header, parts, levels }
 }
 
-export function buildHuskPack({ glbPath, manifestPath, outPath }) {
+export function buildHuskPack({ glbPath, manifestPath, outPath, variant = 'desktop', maxTextureSize } = {}) {
   const parts = readGlbParts(readFileSync(glbPath))
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  const bytes = packHusk(parts, manifest, { source: glbPath.split('/').pop() })
+  const bytes = packHusk(parts, manifest, { source: glbPath.split('/').pop(), variant, maxTextureSize })
+  const gpu = huskGpuBytes(bytes)
   mkdirSync(dirname(outPath), { recursive: true })
   const tmp = `${outPath}.${process.pid}.part`
   writeFileSync(tmp, bytes)
   renameSync(tmp, outPath)
-  return { path: outPath, bytes: bytes.byteLength }
+  return { path: outPath, bytes: bytes.byteLength, variant, gpuBytes: gpu.total, gpu }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const [glbPath, manifestPath, outPath] = process.argv.slice(2)
+  const args = process.argv.slice(2)
+  let variant = 'desktop'
+  const pos = []
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--phone') variant = 'phone'
+    else if (args[i] === '--variant' && args[i + 1]) { variant = args[++i] }
+    else pos.push(args[i])
+  }
+  const [glbPath, manifestPath, outPath] = pos
   if (!glbPath || !manifestPath || !outPath) {
-    console.error('usage: node sf/husk-pack.mjs <car.glb> <car.json> <out.bin>')
+    console.error('usage: node sf/husk-pack.mjs <car.glb> <car.json> <out.bin> [--phone | --variant desktop|phone]')
     process.exit(2)
   }
   const t0 = performance.now()
-  const out = buildHuskPack({ glbPath, manifestPath, outPath })
-  const { header, levels } = decodeHuskPack(readFileSync(outPath).buffer)
-  console.log(`${out.path}: ${out.bytes} bytes in ${Math.round(performance.now() - t0)} ms`)
+  const out = buildHuskPack({ glbPath, manifestPath, outPath, variant })
+  const buf = readFileSync(outPath).buffer
+  const { header, levels } = decodeHuskPack(buf)
+  const gpu = huskGpuBytes(buf)
+  console.log(`${out.path} (${variant}): ${out.bytes} bytes on disk, ${(gpu.total / 1e6).toFixed(2)} MB GPU (geom ${(gpu.geometry / 1e6).toFixed(2)} + tex ${(gpu.textures / 1e6).toFixed(2)}) in ${Math.round(performance.now() - t0)} ms`)
   for (const L of levels) console.log(`  L${L.level}: ${String(L.triangles).padStart(6)} tris  ${L.parts.map((p) => `${p.name} ${p.triangles}`).join(', ')}`)
   for (const p of header.parts) console.log(`  ${p.name.padEnd(22)} ${p.kind.padEnd(6)} ${String(p.triangles).padStart(6)} tris${p.colour ? ' colour' : ''}${p.normal ? ' normal' : ''}${p.mask ? ' mask' : ''}`)
+  for (const t of gpu.textureList) console.log(`  tex ${t.slot.padEnd(7)} ${t.name.padEnd(24)} ${t.width}x${t.height} (${(t.bytes / 1e6).toFixed(2)} MB mipped)`)
   if (header.lamps.head || header.lamps.tail) console.log(`  lamps (fine cells, left then right): head ${JSON.stringify(header.lamps.head)} tail ${JSON.stringify(header.lamps.tail)}`)
+  if (variant === 'phone' && gpu.total > HUSK_PHONE_MAX_BYTES) {
+    console.error(`FAIL: phone pack GPU footprint ${(gpu.total / 1e6).toFixed(2)} MB exceeds ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB budget`)
+    process.exit(1)
+  }
 }

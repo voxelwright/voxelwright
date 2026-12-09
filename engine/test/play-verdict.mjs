@@ -183,17 +183,28 @@ export function judgeReport(context) {
 export const HUSK_LOAD_OVER_MS = 8
 
 /**
- * The mesh car's load (#961, `?huskCar=<name>&huskHold=1` in test/play-gate.mjs), judged from the window's gaps (ms) and
- * the time each ended (`gapAt`, the page's clock) beside the load's stamps (`load.startedAt`, `load.readyAt`: the pack's
- * fetch began and its last level was on the GPU) and what the street pass said at the end. Two rules:
- * `drawn`: every car of the model is the mesh (`drawn === cars`) once loaded; `load`: no frame between the stamps ran
- * more than `HUSK_LOAD_OVER_MS` over the 95th percentile of the frames outside them. A load that drew the pack in one
- * frame (whole buffers, every texture) holds that frame for as long as its uploads take, and fails the second.
+ * The mesh car's load (#961, `?huskCar=<name>&huskHold=1` or `?huskCars=...&huskHold=1` in test/play-gate.mjs),
+ * judged from the window's gaps (ms) and the time each ended (`gapAt`, the page's clock) beside the load's stamps
+ * (`load.startedAt`, `load.readyAt`: fetch began and every loaded model's last level was on the GPU) and what the
+ * street pass said at the end. Four rules:
+ *   `drawn`  every intact car of the model(s) is the mesh (`drawn === cars - damaged`) once loaded;
+ *   `load`   no frame overlapping `[startedAt, readyAt)` ran more than `HUSK_LOAD_OVER_MS` over the 95th percentile
+ *            of the frames outside it (skipped only when the GPU holds every frame past 2.5 refreshes);
+ *   `thread` neither any single husk upload call nor the sum of husk calls inside one frame exceeded `overMs` (catches
+ *            part-1's back-to-back whole-pack `writeBuffer`s even when each call alone is under 8 ms and even on a
+ *            GPU-bound iGPU);
+ *   `sliced` at most one slow (>= 2 ms) husk upload call (`writeBuffer`, `writeTexture`, `copyExternalImageToTexture`)
+ *            lands in any single frame (sliced upload executes <= 1 slice per frame across all models).
  */
-export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, cars = null, drawn = null, overMs = HUSK_LOAD_OVER_MS, budgetMs = 1000 / 60 } = {}) {
+export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, cars = null, drawn = null, damaged = 0, overMs = HUSK_LOAD_OVER_MS, budgetMs = 1000 / 60 } = {}) {
   const failures = []
   const fail = (rule, message) => failures.push({ rule, message })
-  const facts = { cars: num(cars), drawn: num(drawn), loadMs: null, loadFrames: 0, loadWorstMs: null, p95Ms: null, callWorstMs: null, callWorst: null, gapRule: null, overMs }
+  const facts = {
+    cars: num(cars), drawn: num(drawn), damaged: num(damaged) ?? 0,
+    loadMs: null, loadFrames: 0, loadWorstMs: null, p95Ms: null,
+    callWorstMs: null, callWorst: null, frameWorstMs: null, frameWorstCalls: 0,
+    gapRule: null, overMs,
+  }
   const t0 = num(load?.startedAt), t1 = num(load?.readyAt)
   if (t0 === null || t1 === null) {
     fail('load', t0 === null ? 'the load never began (no `huskCar`, or `huskHold` never released)' : 'the pack did not finish loading in the window')
@@ -201,7 +212,12 @@ export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, 
   }
   facts.loadMs = r1(t1 - t0)
   const inside = [], outside = []
-  for (let i = 0; i < gaps.length; i++) (gapAt[i] > t0 && gapAt[i] <= t1 ? inside : outside).push(gaps[i])
+  for (let i = 0; i < gaps.length; i++) {
+    // A frame spans [gapAt[i] - gaps[i], gapAt[i]]: include any frame that overlaps [t0, t1), so a stalled frame
+    // finishing right after `readyAt` is never misclassified as outside the load window.
+    const end = gapAt[i], start = end - gaps[i]
+    ;(end > t0 && start < t1 ? inside : outside).push(gaps[i])
+  }
   if (outside.length < 60 || inside.length < 1) {
     fail('evidence', `${outside.length} frames outside the load and ${inside.length} in it: not a load to judge (needs 60 and 1)`)
     return { ok: false, failures, facts }
@@ -211,24 +227,60 @@ export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, 
   const worst = Math.max(...inside)
   Object.assign(facts, { loadFrames: inside.length, loadWorstMs: r1(worst), p95Ms: r1(p95) })
   // On a GPU-bound page (usual frame over 2.5 refreshes) the frames are quantised by the GPU and a slow one is noise: the
-  // thread rule above is then the verdict, and the gap rule is said as skipped.
+  // thread and slicing rules below are then the verdict, and the gap rule is said as skipped.
   const usual = outside[Math.floor(outside.length / 2)]
   facts.gapRule = usual > 2.5 * budgetMs ? 'skipped: the GPU holds every frame' : 'judged'
   if (facts.gapRule === 'judged' && worst > p95 + overMs) fail('load', `a ${r1(worst)} ms frame in the ${facts.loadMs} ms load (${inside.length} frames), over the run's slow frames (${r1(p95)} ms) by more than ${overMs} ms`)
   // The page's thread, where the GPU hides the frame it held (a GPU-bound page's frames are long whatever the thread did):
-  // no single call of the mesh car's upload (a resource labelled `husk-...`) may hold it longer than the bound.
-  const mine = calls.filter((c) => /husk/.test(c.on ?? '') && c.at > t0 && c.at <= t1 + 50)
+  // judge both single calls and per-frame bursts of the pack's upload calls (resources labelled `husk-...`).
+  const mine = calls.filter((c) => /husk/.test(c.on ?? '') && c.at >= t0 && c.at <= t1 + 50)
   const heavy = mine.reduce((a, c) => (c.ms > (a?.ms ?? 0) ? c : a), null)
   if (heavy) { facts.callWorstMs = r1(heavy.ms); facts.callWorst = `${heavy.call} on ${heavy.on}` }
-  if (heavy && heavy.ms > overMs) fail('thread', `${heavy.call} on ${heavy.on} held the page's thread for ${r1(heavy.ms)} ms in the load, over ${overMs} ms`)
+
+  // Bucket each husk call into the frame `(gapAt[i - 1], gapAt[i]]` it ran in (or a 16 ms cluster outside `gapAt`).
+  const isUpload = (c) => /writeBuffer|writeTexture|copyExternalImageToTexture/.test(c.call ?? '')
+  const buckets = new Map()
+  const bucketKey = (at) => {
+    if (gapAt.length) {
+      let lo = 0, hi = gapAt.length - 1
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (gapAt[mid] < at) lo = mid + 1; else hi = mid }
+      if (gapAt[lo] >= at && at >= gapAt[lo] - gaps[lo] - 1) return `f:${lo}`
+    }
+    return `t:${Math.floor((at - t0) / Math.max(16, budgetMs))}`
+  }
+  for (const c of mine) {
+    const k = bucketKey(c.at)
+    let b = buckets.get(k)
+    if (!b) { b = { totalMs: 0, uploadCalls: 0, names: [] }; buckets.set(k, b) }
+    b.totalMs += c.ms
+    if (isUpload(c)) { b.uploadCalls++; b.names.push(`${c.call}(${c.on} ${r1(c.ms)}ms)`) }
+  }
+  let worstBurst = null, worstUploads = null
+  for (const b of buckets.values()) {
+    if (!worstBurst || b.totalMs > worstBurst.totalMs) worstBurst = b
+    if (!worstUploads || b.uploadCalls > worstUploads.uploadCalls) worstUploads = b
+  }
+  if (worstBurst) facts.frameWorstMs = r1(worstBurst.totalMs)
+  if (worstUploads) facts.frameWorstCalls = worstUploads.uploadCalls
+
+  if (heavy && heavy.ms > overMs) {
+    fail('thread', `${heavy.call} on ${heavy.on} held the page's thread for ${r1(heavy.ms)} ms in the load, over ${overMs} ms`)
+  } else if (worstBurst && worstBurst.totalMs > overMs) {
+    fail('thread', `husk upload burst held one frame for ${r1(worstBurst.totalMs)} ms (${worstBurst.names.join(' + ')}), over ${overMs} ms`)
+  }
+  if (worstUploads && worstUploads.uploadCalls > 1) {
+    fail('sliced', `${worstUploads.uploadCalls} slow husk upload calls ran in a single frame (${worstUploads.names.join(', ')}): un-sliced upload (budget is at most 1 slice per frame)`)
+  }
+
+  const expectedDrawn = num(cars) !== null ? Math.max(0, num(cars) - (num(damaged) ?? 0)) : null
   if (!(num(cars) > 0)) fail('evidence', 'no car of the model stood in the street: nothing was drawn to judge')
-  else if (num(drawn) !== num(cars)) fail('drawn', `${drawn} of ${cars} cars of the model are the mesh once loaded`)
+  else if (num(drawn) !== expectedDrawn) fail('drawn', `${drawn} of ${expectedDrawn} intact cars of the model are the mesh once loaded`)
   return { ok: failures.length === 0, failures, facts }
 }
 
 export function sayHuskLoad(v) {
   const f = v.facts
-  return [`husk load: ${v.ok ? 'ok' : 'FAILED'} · ${f.loadMs ?? '-'} ms over ${f.loadFrames} frames · worst ${f.loadWorstMs ?? '-'} ms against the run's p95 ${f.p95Ms ?? '-'} ms + ${f.overMs} (${f.gapRule ?? '-'}) · drawn ${f.drawn ?? '-'} of ${f.cars ?? '-'} cars · longest husk upload call ${f.callWorstMs ?? '-'} ms${f.callWorst ? ` (${f.callWorst})` : ''}`, ...v.failures.map((x) => `  FAIL ${x.rule}: ${x.message}`)].join('\n')
+  return [`husk load: ${v.ok ? 'ok' : 'FAILED'} · ${f.loadMs ?? '-'} ms over ${f.loadFrames} frames · worst ${f.loadWorstMs ?? '-'} ms against the run's p95 ${f.p95Ms ?? '-'} ms + ${f.overMs} (${f.gapRule ?? '-'}) · drawn ${f.drawn ?? '-'} of ${f.cars ?? '-'} cars · longest husk upload call ${f.callWorstMs ?? '-'} ms${f.callWorst ? ` (${f.callWorst})` : ''} · worst frame burst ${f.frameWorstMs ?? '-'} ms (${f.frameWorstCalls} calls)`, ...v.failures.map((x) => `  FAIL ${x.rule}: ${x.message}`)].join('\n')
 }
 
 /** One line a failure, for a console. */
@@ -382,6 +434,44 @@ if (isMain) {
     const heldByCall = run(frames(30, 16.7), { calls: [{ call: 'queue.writeBuffer', ms: 24, at: 200 * 16.7 + 100, on: 'husk-vertex' }, { call: 'queue.writeBuffer', ms: 90, at: 200 * 16.7 + 150, on: 'trees' }] })
     check(heldByCall.failures.map((x) => x.rule).join() === 'thread', 'a 24 ms writeBuffer of the pack in a GPU-bound load fails `thread` (another resource\'s call is not the pack\'s)')
     check(run(frames(30, 16.7), { cars: 0, drawn: 0 }).failures.map((x) => x.rule).join() === 'evidence', 'no cars is no evidence')
+    // Hardened detector c (#961): catches part-1 un-sliced uploads even on a GPU-bound iGPU where every single call is < 8 ms.
+    const igpuGaps = [...frames(200, 133), ...frames(30, 133), ...frames(100, 133)]
+    const igpuAt = at(igpuGaps, 0)
+    const part1Burst = judgeHuskLoad({
+      gaps: igpuGaps, gapAt: igpuAt,
+      load: { startedAt: igpuAt[199], readyAt: igpuAt[205] },
+      calls: [
+        { call: 'queue.writeBuffer', ms: 4.9, at: igpuAt[200] - 80, on: 'husk-vertex' },
+        { call: 'queue.writeBuffer', ms: 4.8, at: igpuAt[200] - 75, on: 'husk-frame' },
+        { call: 'queue.writeBuffer', ms: 2.1, at: igpuAt[200] - 72, on: 'husk-index' },
+      ],
+      cars: 60, drawn: 60,
+    })
+    check(!part1Burst.ok && part1Burst.failures.map((x) => x.rule).join(',') === 'thread,sliced', 'part-1 back-to-back whole-pack writeBuffers in one frame (< 8 ms each) fail both `thread` and `sliced` even on a GPU-bound iGPU')
+    const part1FastCpu = judgeHuskLoad({
+      gaps: igpuGaps, gapAt: igpuAt,
+      load: { startedAt: igpuAt[199], readyAt: igpuAt[205] },
+      calls: [
+        { call: 'queue.writeBuffer', ms: 3.1, at: igpuAt[201] - 50, on: 'husk-vertex' },
+        { call: 'queue.writeBuffer', ms: 3.0, at: igpuAt[201] - 46, on: 'husk-frame' },
+      ],
+      cars: 60, drawn: 60,
+    })
+    check(!part1FastCpu.ok && part1FastCpu.failures.map((x) => x.rule).join(',') === 'sliced', 'two slow husk upload calls in one frame (< 8 ms total) still fail `sliced`')
+    const part2Sliced = judgeHuskLoad({
+      gaps: igpuGaps, gapAt: igpuAt,
+      load: { startedAt: igpuAt[199], readyAt: igpuAt[229] },
+      calls: Array.from({ length: 12 }, (_, i) => ({ call: i < 6 ? 'queue.writeBuffer' : 'queue.copyExternalImageToTexture', ms: 4.9, at: igpuAt[200 + i] - 20, on: i < 6 ? 'husk-vertex' : 'husk-colour-outside' })),
+      cars: 60, drawn: 60,
+    })
+    check(part2Sliced.ok, 'part-2 sliced upload (at most one 4.9 ms call per frame across 12 frames on an iGPU) passes')
+    // A stalled frame that began before readyAt and finished after readyAt is caught as inside the load window.
+    const trailGaps = [...frames(200, 16.7), 16.7, 45, ...frames(200, 16.7)]
+    const trailAt = at(trailGaps, 0)
+    const trailingStall = judgeHuskLoad({ gaps: trailGaps, gapAt: trailAt, load: { startedAt: trailAt[199], readyAt: trailAt[200] + 10 }, cars: 60, drawn: 60 })
+    check(!trailingStall.ok && trailingStall.failures.map((x) => x.rule).join(',') === 'load', 'a frame stalled past readyAt is included in the load window and fails `load`')
+    // Damaged cars handed off to voxels do not falsely fail `drawn`.
+    check(run(frames(30, 16.7), { cars: 60, drawn: 58, damaged: 2 }).ok, 'damaged cars handed off to their voxel body do not fail `drawn`')
   }
 
   if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }

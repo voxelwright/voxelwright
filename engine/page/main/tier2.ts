@@ -1,7 +1,7 @@
 // Tier 2 post-picture composition root (#840): loaded dynamically after initial world frame / paint
 // so gameplay, vehicles, spells, combat, UI panels, streaming residents, telemetry, racing, Studio,
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
-import { huskCarParam, setHuskStreet } from '../husk-car.ts'
+import { huskPackUrls, huskStreetModels, huskVariantFor, setHuskStreet } from '../husk-car.ts'
 import { createAvatarController } from '../avatar-ctrl.ts'
 import type { Report } from '../../probe/tell.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
@@ -258,29 +258,51 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   water.light(sunNow, atmos.shown.day)
   carWheels.light(sunNow, atmos.shown.day, atmos.shown.direct)
 
-  // A generated car drawn as its mesh on the street (#961, development only): `?huskCar=<name>` loads `husk/<name>.bin`
-  // beside the page (sf/build.mjs --husk), else the workbench's, and draws every near street car of model <name> as
-  // it. Off unless asked: nothing is imported, fetched or made until then.
-  const huskCar = huskCarParam(query)
-  if (huskCar) {
+  // Generated cars drawn as their HSK1 meshes on the street (#961): `?huskCar=<name>`, `?huskCars=a,b,c`, or
+  // `HUSK_STREET_MODELS` loads `husk/<name>.bin` (or `husk/<name>.phone.bin` on phone/constrained tiers, <= 30 MB)
+  // beside the page (sf/build.mjs --husk), else the workbench's, and draws intact street cars of each model as its
+  // instanced mesh. Off unless asked: nothing is imported, fetched or made until then.
+  const huskModels = huskStreetModels(query)
+  if (huskModels.length) {
+    const huskVariant = huskVariantFor(query, phone, budgetTier)
     // A lazy chunk of its own in the SF bundle: fetched only here.
     void import('../husk-street.ts').then(async (m) => {
-      const hs = m.createHuskStreet(device, huskCar)
-      // `huskLoad` says when the pack began loading and when its last level was ready (the play gate's load-window
-      // check, #961). `?huskHold=1` holds the load until `engine.huskGo()`, so the gate can start it in a quiet, warm scene.
-      const stamps: { startedAt: number | null; readyAt: number | null } = { startedAt: null, readyAt: null }
+      const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), { variant: huskVariant })
+      // `huskLoad` says when loading began and when every loaded model's last level was ready (the play gate's
+      // load-window check, #961). `?huskHold=1` holds the load until `engine.huskGo()`, for a quiet, warm scene.
+      const stamps: {
+        startedAt: number | null
+        readyAt: number | null
+        variant: string
+        models: Record<string, { startedAt: number | null; readyAt: number | null; bytes: number; gpuBytes: number; variant: string; url: string }>
+      } = { startedAt: null, readyAt: null, variant: huskVariant, models: {} }
       const engine = globalThis as unknown as { engine: Record<string, unknown> }
       engine.engine.huskLoad = stamps
       if (query.get('huskHold') === '1') await new Promise<void>((go) => { engine.engine.huskGo = () => go() })
       stamps.startedAt = performance.now()
-      let load: Awaited<ReturnType<typeof hs.load>> | null = null
-      for (const url of [new URL(`husk/${huskCar}.bin`, location.href).href, `/workbench/asset/husk/${huskCar}.bin`]) {
-        try { load = await hs.load(url); break } catch (e) { console.warn(`huskCar: ${e instanceof Error ? e.message : String(e)}`) }
-      }
-      if (!load) return
-      setHuskStreet(hs)
-      Object.assign(engine.engine, { huskStreet: () => ({ ...hs.stats(), load }) })
-      await hs.whenReady?.()
+      const loads: Record<string, Awaited<ReturnType<typeof hs.loadModel>>> = {}
+      let loadedCount = 0
+      await Promise.all(huskModels.map(async (cfg) => {
+        const packName = cfg.pack ?? cfg.id
+        const urls = huskPackUrls(packName, huskVariant, location.href)
+        const mStarted = performance.now()
+        try {
+          const load = await hs.loadModel(cfg.id, urls)
+          loads[cfg.id] = load
+          stamps.models[cfg.id] = { startedAt: mStarted, readyAt: null, bytes: load.bytes, gpuBytes: load.gpuBytes, variant: load.variant, url: load.url }
+          loadedCount++
+          if (loadedCount === 1) {
+            setHuskStreet(hs)
+            Object.assign(engine.engine, { huskStreet: () => ({ ...hs.stats(), load: loads[huskModels[0].id] ?? Object.values(loads)[0] ?? null, loads }) })
+          }
+          await hs.whenModelReady(cfg.id)
+          stamps.models[cfg.id].readyAt = performance.now()
+        } catch (e) {
+          console.warn(`huskCar(${cfg.id}): ${e instanceof Error ? e.message : String(e)}`)
+        }
+      }))
+      if (!loadedCount) return
+      await hs.whenReady()
       stamps.readyAt = performance.now()
     })
   }

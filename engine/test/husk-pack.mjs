@@ -10,7 +10,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
-import { HUSK_MAGIC, decodeHuskPack, huskArchFit, packHusk, readGlbParts } from '../sf/husk-pack.mjs'
+import { HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, huskArchFit, huskGpuBytes, packHusk, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
 import { huskDrawPlan } from '../page/husk-view.ts'
 
@@ -280,6 +280,44 @@ function syntheticCar() {
   assert.equal(v1.levels[0].parts.length, header.parts.length)
   assert.deepEqual(huskDrawPlan(v1.header, 0).draws.length > 0, true, 'the page plans a version 1 pack')
   ok('a pane over its budget and a missing level fail; a version 1 pack still reads as level 0')
+}
+
+// ── Phone variant (#961): top level L1 + 1K textures, GPU allocation <= 30 MB per model ──
+{
+  const { nodes, manifest } = bigCar({ panes: true })
+  // Give the synthetic car real 2K colour + 2K normal + 1K cabin textures (matching real desktop cars' ~60 MB GPU footprint).
+  const tex2kColour = png(2048, 2048, [180, 90, 60, 255])
+  const tex2kNormal = png(2048, 2048, [128, 128, 255, 255])
+  const tex1kCabin = png(1024, 1024, [70, 50, 40, 255])
+  nodes[0].basePng = tex2kColour
+  nodes[0].normalPng = tex2kNormal
+  nodes[1].basePng = tex1kCabin
+  const read = readGlbParts(glb(nodes))
+
+  const deskBytes = packHusk(read, manifest, { variant: 'desktop' })
+  const deskGpu = huskGpuBytes(deskBytes)
+  assert.ok(deskGpu.total > HUSK_PHONE_MAX_BYTES, `desktop pack with 2K textures (${(deskGpu.total / 1e6).toFixed(1)} MB) exceeds the 30 MB phone budget`)
+
+  const phoneBytes = packHusk(read, manifest, { variant: 'phone' })
+  const phonePack = decodeHuskPack(phoneBytes)
+  const phoneGpu = huskGpuBytes(phoneBytes)
+  assert.equal(phonePack.header.variant, 'phone')
+  assert.deepEqual(phonePack.levels.map((L) => L.level), [1, 2, 3, 4], 'phone variant omits L0 and keeps L1..L4')
+  assert.ok(phonePack.levels[0].triangles <= (15000 + 2000 + 2000) * BUDGET_SLACK, `phone top level L1 within budget (${phonePack.levels[0].triangles} tris)`)
+  for (const t of phoneGpu.textureList) {
+    assert.ok(t.width <= 1024 && t.height <= 1024, `phone texture ${t.name} capped at 1K (${t.width}x${t.height})`)
+  }
+  const outsidePart = phonePack.parts.find((p) => p.name === 'outside')
+  assert.deepEqual(pngDimensions(outsidePart.colourBytes), { width: 1024, height: 1024 }, '2K colour downsampled to 1K')
+  assert.deepEqual(pngDimensions(outsidePart.normalBytes), { width: 1024, height: 1024 }, '2K normal downsampled to 1K')
+  assert.ok(phoneGpu.total <= HUSK_PHONE_MAX_BYTES, `phone pack GPU memory ${(phoneGpu.total / 1e6).toFixed(2)} MB must be <= ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB`)
+  for (const lv of [1, 2, 3, 4]) {
+    const plan = huskDrawPlan(phonePack.header, lv)
+    assert.ok(plan.draws.length > 0 && plan.draws.every((d) => d.firstIndex + d.indexCount <= plan.indices), `huskDrawPlan handles phone L${lv}`)
+  }
+  assert.throws(() => huskDrawPlan(phonePack.header, 0), /no level 0/, 'phone pack explicitly lacks L0')
+  assert.throws(() => packHusk(read, manifest, { variant: 'bogus' }), /unknown husk variant/)
+  ok(`phone variant: L1..L4 (${phonePack.levels.map((L) => `L${L.level} ${L.triangles}`).join(', ')}), 1K textures, GPU ${(phoneGpu.total / 1e6).toFixed(2)} MB <= 30 MB (desktop was ${(deskGpu.total / 1e6).toFixed(2)} MB)`)
 }
 
 // ── Off by default: no import, no draw ──
