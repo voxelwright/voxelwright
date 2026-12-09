@@ -95,11 +95,19 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   const read = (p) => readFileSync(join(here, p), 'utf8')
   const view = read('page/husk-view.ts'), pass = read('page/husk-street.ts'), overlays = read('page/main/frame-overlays.ts'), boot = read('page/main/stage-boot.ts')
   const shader = LIT_INSTANCED_SHADER_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL
-  // The shader's group 1 and the layout's entries agree, binding for binding.
-  const bound = [...shader.matchAll(/@group\(1\) @binding\((\d)\) var(<uniform>)? (\w+): ([\w<>]+);/g)].map((m) => [Number(m[1]), m[3], m[4]])
-  assert.deepEqual(bound, [[0, 'g', 'Globals'], [1, 'sunMap', 'texture_2d_array<f32>'], [2, 'localLights', 'LocalLights']], 'group 1 binds the march globals, the sun maps and the local lights')
+  // The shader's group 1 and the layout's entries agree, binding for binding; materialTex lives per-part in group 0.
+  const bound = [...shader.matchAll(/@group\(1\) @binding\((\d)\) var(<uniform>)? (\w+): ([^;]+);/g)].map((m) => [Number(m[1]), m[3], m[4]])
+  assert.deepEqual(bound, [
+    [0, 'g', 'Globals'], [1, 'sunMap', 'texture_2d_array<f32>'], [2, 'localLights', 'LocalLights'],
+    [3, 'envProbeTex', 'texture_cube<f32>'], [4, 'envProbeSampler', 'sampler'], [5, 'skySh', 'array<vec4f, 9>'],
+    [6, 'huskEnv', 'HuskEnv'],
+  ], 'group 1 binds globals, sun maps, local lights, envProbe cubemap, sky SH, and huskEnv')
+  assert.match(shader, /@group\(0\) @binding\(8\) var materialTex: texture_2d<f32>;/, 'materialTex is bound per draw in group 0 next to mask')
+  assert.match(view, /\{ binding: 8, resource: d\.set\.material \}/, 'husk-view binds each part\'s material view in group 0')
+  assert.match(pass, /\{ binding: 8, resource: set\.material \}/, 'husk-street binds each part\'s material view in group 0')
+  assert.match(pass, /writeCarPaintRec\(recs, o, paintOverrides\.get\(car\.key\) \?\? car\.paint \?\? null, loaded\.paintRefLum\)/, 'husk-street writes per-instance paint and finish into CarRec')
   assert.match(view, /bindGroupLayouts: \[bindLayout, worldLayout\]/, 'the mesh pipelines carry group 1')
-  assert.match(view, /label: 'husk-world-bgl',\n\s+entries: \[\n\s+\{ binding: 0, [^\n]*buffer: \{ type: 'uniform' \} \},\n\s+\{ binding: 1, [^\n]*sampleType: 'unfilterable-float', viewDimension: '2d-array' \} \},\n\s+\{ binding: 2, [^\n]*buffer: \{ type: 'uniform' \} \},/, 'the layout matches what the shader declares')
+  assert.match(view, /label: 'husk-world-bgl',\n\s+entries: \[\n\s+\{ binding: 0, [^\n]*buffer: \{ type: 'uniform' \} \},\n\s+\{ binding: 1, [^\n]*sampleType: 'unfilterable-float', viewDimension: '2d-array' \} \},\n\s+\{ binding: 2, [^\n]*buffer: \{ type: 'uniform' \} \},\n\s+\{ binding: 3, [^\n]*sampleType: 'float', viewDimension: 'cube' \} \},\n\s+\{ binding: 4, [^\n]*sampler: \{ type: 'filtering' \} \},\n\s+\{ binding: 5, [^\n]*buffer: \{ type: 'uniform' \} \},\n\s+\{ binding: 6, [^\n]*buffer: \{ type: 'uniform' \} \},/, 'the layout matches what the shader declares')
   assert.match(view, /code: LIT_INSTANCED_SHADER_WGSL \+ HUSK_WORLD_WGSL \+ GLASS_WGSL/, 'the mesh module is built with the world hooks')
   // The engine's own rules, not a copy: sunlit (march.ts) and evalLocalLights (lights.ts), each defined once.
   assert.equal([...shader.matchAll(/\bfn sunlit\(/g)].length, 1)
@@ -123,7 +131,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   assert.match(lightsMain, /const ancX = Math\.floor\(v\.eye\[0\] \/ SIDE\) \* SIDE/, 'the light buffer is anchored as the march is')
   // The paint and the glass both use the hooks: the sun's direct light through the shadow, the local lights added.
   assert.match(LIT_WGSL, /let sunSeen = litSunSeen\(in\.world,[^\n]*\n[\s\S]*let sunIrrad = solar \* studio \* sunSeen;/, 'paint: the direct sun is shadowed per pixel')
-  assert.match(LIT_WGSL, /let localLit = litLocal\([^\n]*\n\s+return diffuse \+ coatTerm \+ env \+ localLit \+ litLampGlow\(mask, in\.lamps\) \* exposure;/, 'paint: local lights are added')
+  assert.match(LIT_WGSL, /let localLit = litLocal\([^\n]*\n\s+return diffuse \+ coatTerm \+ env \+ localLit \+ retroLit \+ litLampGlow\(mask, in\.lamps\) \* exposure;/, 'paint: local lights and retro-reflection are added')
   assert.match(GLASS_WGSL, /let nl = max\(dot\(n, l\), 0\.0\) \* litSunSeen\(in\.world, n\);/, 'glass: the sun is shadowed per pixel')
   assert.match(GLASS_WGSL, /litLocal\(in\.world, n, -v, tint\.rgb/, 'glass: local lights reach it')
   // The source view (no world) has the hooks as stubs; every LitU writer sizes its uniform by LIT_WORDS.
@@ -136,7 +144,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   // The street pass binds group 1 for every draw, from the march's own buffers; no whole-car dimming is left.
   assert.match(pass, /function draw\([^)]*\) \{\n\s+if \(!loaded \|\| !active \|\| !drawInput\) return\n\s+pass\.setBindGroup\(1, active\.world\)/)
   assert.doesNotMatch(pass, /words\[75\]|huskSunlit|litAim/, 'no whole-car sun dimming')
-  assert.match(overlays, /h\.world = \{ globals: march\.globals, sunMap: march\.sun\.all, localLights: march\.localLights\.buffer \}/)
+  assert.match(overlays, /huskWorldScratch\.globals = march\.globals\n\s+huskWorldScratch\.sunMap = march\.sun\.all\n\s+huskWorldScratch\.localLights = march\.localLights\.buffer[\s\S]*h\.world = huskWorldScratch/)
   assert.match(boot, /createHuskView\(device, \(\) => \(\{ globals: march\.globals, sunMap: march\.sun\.all, localLights: march\.localLights\.buffer \}\)/)
   ok('the world\'s light on the mesh: group 1 binds the sun maps and local lights, paint and glass read them through the engine\'s own sunlit and evalLocalLights, no whole-car dim')
 }

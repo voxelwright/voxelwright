@@ -1,0 +1,325 @@
+// Calibrated automotive PBR materials, city envProbeTex IBL, sky SH irradiance, chassis/specular AO,
+// retro-reflection, and per-instance paint recolouring for uncut & multi-part HSK1 mesh cars (#961).
+//
+// Single owner of:
+//   - Optional per-part RGBA8 linear material map layout (`@group(0) @binding(8)`):
+//     R = paintMask, G = roughness, B = metallic, A = clearcoatWeight.
+//   - Default 1x1 fallback material texel (`HUSK_MATERIAL_FALLBACK_RGBA`) so packs without a material map stay glossy
+//     clearcoated paint unchanged.
+//   - `HuskEnv` uniform block (envProbe cubemap weight/maxMip/exposure/softboxGain + sky SH exposure/blend).
+//   - Per-instance `CarRec` paint colour, reference luminance, & finish encoding (`writeCarPaintRec`).
+//   - Shared WGSL PBR helpers (`HUSK_PBR_WGSL`) matching `hero-mesh.ts` automotive optics.
+
+/** Linear RGBA8 fallback texel when a part has no material map: paintMask=1, rough=0.35 (89/255), metal=0, coat=1. */
+export const HUSK_MATERIAL_FALLBACK_RGBA = new Uint8Array([255, 89, 0, 255])
+
+/** Float32 words in `HuskEnv` uniform (`probe: vec4f`, `sky: vec4f`). */
+export const HUSK_ENV_WORDS = 8
+
+/** Float32 offset of reference paint luminance (`lamps.z`) inside `CarRec`. */
+export const CAR_REC_REF_LUM_OFFSET = 34
+
+/** Float32 offset of `paint: vec4f` inside `CarRec` (after `world`, `prevWorld`, `lamps`). */
+export const CAR_REC_PAINT_OFFSET = 36
+
+/** Float32 offset of `finish: vec4f` inside `CarRec` (after `paint`). */
+export const CAR_REC_FINISH_OFFSET = 40
+
+/** Minimum GGX roughness (matches `hero-mesh.ts:2906` and pre-upgrade `oracle-glb.ts` clearcoat sharpness). */
+export const HUSK_MIN_ROUGHNESS = 0.03
+
+/** Default linear reference paint luminance when a pack has not measured its mean albedo luminance. */
+export const HUSK_DEFAULT_REF_LUM = 0.35
+
+/** City environment cubemap input supplied to `HuskWorld` (mirrors `hero-mesh.ts` `HeroView.envProbe`). */
+export interface HuskEnvProbe {
+  readonly texture: GPUTextureView
+  readonly sampler: GPUSampler
+  readonly weight?: number
+  readonly maxMip: number
+  readonly exposureScale?: number
+  readonly softboxGain?: number
+}
+
+/** Diffuse L2 Spherical Harmonics sky irradiance input supplied to `HuskWorld` (mirrors `hero-mesh.ts` `HeroView.sky`). */
+export interface HuskSkySh {
+  readonly shBuffer: GPUBuffer
+  readonly exposure: number
+  readonly blend: number
+}
+
+/**
+ * Per-instance paint tint & optional finish override written into `CarRec` (`lamps.z`, `paint`, and `finish`).
+ * Applied only where `paintMask > 0.5` so trim, chrome, glass, lamps, reflectors, and decals stay untouched.
+ * When omitted or `weight === 0`, the override is a strict no-op (preserving baked liveries such as Patrol).
+ */
+export interface HuskPaintOverride {
+  /** Linear RGB target paint colour (in `[0, 1]`). */
+  readonly color: readonly [number, number, number]
+  /** Blend weight in `[0, 1]` (default `1`; `0` disables recolouring). */
+  readonly weight?: number
+  /** Mean linear luminance of the pack's baked paint (preserves baked AO/shading across light and dark base paints). */
+  readonly refLuminance?: number
+  /** Optional finish override for painted regions (`roughness`, `metallic`, `clearcoat`, `flake`). */
+  readonly finish?: {
+    readonly roughness: number
+    readonly metallic: number
+    readonly clearcoat: number
+    /** Metallic flake & view-angle flop intensity in `[0, 1]` (default `0`). */
+    readonly flake?: number
+  }
+}
+
+/** Calibrated automotive paint finish presets aligned with `hero-mesh.ts` `OEM_MATERIALS`. */
+export const HUSK_PAINT_FINISHES = {
+  solidGloss: { roughness: 0.16, metallic: 0.0, clearcoat: 1.0, flake: 0.0 },
+  metallicFlake: { roughness: 0.28, metallic: 0.65, clearcoat: 1.0, flake: 0.75 },
+  pearlFlake: { roughness: 0.34, metallic: 0.55, clearcoat: 1.0, flake: 0.90 },
+  satinWrap: { roughness: 0.48, metallic: 0.15, clearcoat: 0.20, flake: 0.15 },
+  matteWrap: { roughness: 0.82, metallic: 0.0, clearcoat: 0.0, flake: 0.0 },
+} as const satisfies Record<string, NonNullable<HuskPaintOverride['finish']>>
+
+const srgbByteToLinear = (b: number): number => {
+  const c = b / 255
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+}
+
+/**
+ * Estimates a pack's mean linear albedo luminance from a small decoded mip bitmap (e.g. 16x16 or 8x8),
+ * ignoring fully transparent / near-black gutter texels. Runs once off the hot frame loop at texture decode time.
+ */
+export function estimateBitmapRefLuminance(bitmap: ImageBitmap): number {
+  const w = Math.min(32, Math.max(1, bitmap.width))
+  const h = Math.min(32, Math.max(1, bitmap.height))
+  let ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null
+  if (typeof OffscreenCanvas !== 'undefined') {
+    ctx = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true })
+  } else if (typeof document !== 'undefined') {
+    const c = document.createElement('canvas')
+    c.width = w; c.height = h
+    ctx = c.getContext('2d', { willReadFrequently: true })
+  }
+  if (!ctx) return HUSK_DEFAULT_REF_LUM
+  ctx.drawImage(bitmap, 0, 0, w, h)
+  const data = ctx.getImageData(0, 0, w, h).data
+  let sum = 0
+  let count = 0
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 128) continue
+    const l = 0.2126 * srgbByteToLinear(data[i]) + 0.7152 * srgbByteToLinear(data[i + 1]) + 0.0722 * srgbByteToLinear(data[i + 2])
+    if (l < 0.004) continue
+    sum += l
+    count++
+  }
+  return count > 0 ? Math.max(0.015, Math.min(1.0, sum / count)) : HUSK_DEFAULT_REF_LUM
+}
+
+/** Writes per-instance `refLum` (`lamps.z`), `paint` (+36..+39), and `finish` (+40..+43) into a `CarRec` Float32Array. */
+export function writeCarPaintRec(
+  out: Float32Array,
+  offset: number,
+  paint?: HuskPaintOverride | null,
+  defaultRefLum = 0,
+): void {
+  const p = offset + CAR_REC_PAINT_OFFSET
+  const f = offset + CAR_REC_FINISH_OFFSET
+  if (!paint) {
+    out[offset + CAR_REC_REF_LUM_OFFSET] = 0
+    out[p] = 0; out[p + 1] = 0; out[p + 2] = 0; out[p + 3] = 0
+    out[f] = 0; out[f + 1] = 0; out[f + 2] = 0; out[f + 3] = 0
+    return
+  }
+  const refLum = paint.refLuminance ?? defaultRefLum
+  out[offset + CAR_REC_REF_LUM_OFFSET] = refLum > 0 ? Math.max(0.015, Math.min(1.0, refLum)) : 0
+  const w = Math.max(0, Math.min(1, paint.weight ?? 1))
+  out[p] = Math.max(0, paint.color[0])
+  out[p + 1] = Math.max(0, paint.color[1])
+  out[p + 2] = Math.max(0, paint.color[2])
+  out[p + 3] = w
+  if (paint.finish && w > 0) {
+    const fl = Math.max(0, Math.min(1, paint.finish.flake ?? 0))
+    out[f] = Math.max(HUSK_MIN_ROUGHNESS, Math.min(0.98, paint.finish.roughness))
+    out[f + 1] = Math.max(0, Math.min(1, paint.finish.metallic))
+    out[f + 2] = Math.max(0, Math.min(1, paint.finish.clearcoat))
+    // `w = 0` means no finish override; `w >= 1` enables the override with `flake = w - 1`.
+    out[f + 3] = 1.0 + fl
+  } else {
+    out[f] = 0; out[f + 1] = 0; out[f + 2] = 0; out[f + 3] = 0
+  }
+}
+
+/** WGSL uniform struct for city environment probe + sky SH parameters (`@group(1) @binding(6)`). */
+export const HUSK_ENV_STRUCT_WGSL = /* wgsl */ `
+struct HuskEnv {
+  // x: probe weight (0..1, >0.01 enables envProbeTex sampling), y: maxMip, z: exposureScale, w: softboxGain
+  probe: vec4f,
+  // x: sky SH exposure (hero-mesh scale), y: sky SH blend (0..1), z: reserved, w: reserved
+  sky: vec4f,
+}
+`
+
+/**
+ * Shared WGSL PBR material, AO, paint tinting, metallic flop/flake, and env-probe result struct embedded in `litWgsl`.
+ * Mirrors `hero-mesh.ts` automotive optics (Lagarde specular occlusion, chassis height AO, dual-layer metallic paint
+ * with view-angle flop and distance-antialiased micro-flake).
+ */
+export const HUSK_PBR_WGSL = /* wgsl */ `
+struct LitEnvResult {
+  fill: vec3f,
+  skyBase: vec3f,
+  skyCoat: vec3f,
+  specAO: f32,
+  coatAO: f32,
+}
+
+// Lagarde & de Rousiers specular occlusion (matches hero-mesh.ts specularOcclusion).
+fn huskSpecularOcclusion(nv: f32, aoEff: f32, rough: f32) -> f32 {
+  return clamp(pow(nv + aoEff, exp2(-16.0 * rough - 1.0)) - 1.0 + aoEff, 0.0, 1.0);
+}
+
+// Chassis-height ambient visibility (matches hero-mesh.ts:2951-2955): pack localY is fine cells (2.5 cm) above tyre floor,
+// so ~60 fine cells = 1.5 m roof height. Grounds lower sills and bumpers without crushing upper panels.
+fn huskChassisVisibility(localY: f32, hasProbe: bool) -> f32 {
+  let h = clamp(localY / 60.0, 0.0, 1.0);
+  let lo = select(0.40, 0.62, hasProbe);
+  let e0 = select(0.12, 0.04, hasProbe);
+  let e1 = select(0.68, 0.32, hasProbe);
+  return mix(lo, 1.0, smoothstep(e0, e1, h));
+}
+
+// Per-instance paint recolouring: applied strictly where paintMask > 0.5 (preserving trim, chrome, glass, lamps, decals).
+// Preserves baked AO, panel gradients, and creases via srcLum / refLum (normalised against the pack's mean paint
+// luminance so both light white bases and dark black bases recolour cleanly without flattening or muddying).
+fn huskApplyPaintTint(albedo: vec3f, paintMask: f32, tint: vec4f, refLumIn: f32) -> vec3f {
+  if (tint.a <= 0.001 || paintMask <= 0.5) { return albedo; }
+  let w = clamp(tint.a, 0.0, 1.0) * smoothstep(0.5, 0.65, paintMask);
+  let srcLum = dot(albedo, vec3f(0.2126, 0.7152, 0.0722));
+  let refLum = max(select(refLumIn, ${HUSK_DEFAULT_REF_LUM}, refLumIn <= 0.001), 0.015);
+  let detail = clamp(srcLum / refLum, 0.25, 1.35);
+  return mix(albedo, tint.rgb * detail, w);
+}
+
+// Deterministic body-space hash for metallic paint micro-flake sparkle (zero UV seams).
+fn huskFlakeHash(cell: vec3f) -> f32 {
+  let p = fract(cell * vec3f(0.1031, 0.1030, 0.0973));
+  let q = p + dot(p, p.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+
+// View-angle metallic flop (richer/deeper colour at grazing angles) + distance-antialiased micro-flake glint.
+// \`localFw\` must be computed in uniform control flow (\`length(fwidth(in.localPos))\`) to obey WGSL uniformity rules.
+fn huskMetallicFlop(baseCol: vec3f, nv: f32, metal: f32, paintMask: f32, flakeGain: f32) -> vec3f {
+  let strength = clamp(max(metal * 0.70, flakeGain), 0.0, 1.0) * step(0.5, paintMask);
+  if (strength <= 0.001) { return baseCol; }
+  let flop = pow(clamp(1.0 - nv, 0.0, 1.0), 1.65);
+  let grazingCol = baseCol * vec3f(0.52, 0.54, 0.62);
+  return mix(baseCol, grazingCol, flop * strength * 0.65);
+}
+
+fn huskMetallicFlakeSparkle(localPos: vec3f, localFw: f32, nh: f32, metal: f32, paintMask: f32, flakeGain: f32) -> f32 {
+  let strength = clamp(max(metal * 0.55, flakeGain), 0.0, 1.0) * step(0.5, paintMask);
+  if (strength <= 0.01) { return 0.0; }
+  // Fade out smoothly once a screen pixel spans more than ~1.5 flake cells so distant paint never aliases (Rendering Rule 12).
+  let distFade = 1.0 - smoothstep(0.012, 0.055, localFw);
+  if (distFade <= 0.001) { return 0.0; }
+  let cell = floor(localPos * 120.0);
+  let rnd = huskFlakeHash(cell);
+  let glint = smoothstep(0.86, 0.995, rnd) * pow(clamp(nh, 0.0, 1.0), 18.0);
+  return glint * strength * distFade * 0.55;
+}
+`
+
+export interface HuskMaterialDefaults {
+  readonly defaultMatView: GPUTextureView
+  readonly dummyEnvProbeView: GPUTextureView
+  readonly dummyEnvSampler: GPUSampler
+  readonly dummySkySh: GPUBuffer
+  readonly envUniform: GPUBuffer
+  writeEnv(probe?: HuskEnvProbe | null, skySh?: HuskSkySh | null): void
+  destroy(): void
+}
+
+/**
+ * Allocates fallback GPU textures and buffers for mesh-car PBR & world bindings (default per-part material map,
+ * dummy envProbe cubemap, dummy sky SH irradiance buffer, and `HuskEnv` uniform). Zero per-frame allocs on `writeEnv`.
+ */
+export function createHuskMaterialDefaults(device: GPUDevice): HuskMaterialDefaults {
+  const defaultMatTex = device.createTexture({
+    label: 'husk-default-material',
+    size: [1, 1],
+    format: 'rgba8unorm',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  })
+  device.queue.writeTexture({ texture: defaultMatTex }, HUSK_MATERIAL_FALLBACK_RGBA, { bytesPerRow: 4 }, [1, 1])
+  const defaultMatView = defaultMatTex.createView()
+
+  const dummyEnvProbeTex = device.createTexture({
+    label: 'husk-dummy-env-probe',
+    size: [1, 1, 6],
+    format: 'rgba16float',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  })
+  const dummyEnvProbeView = dummyEnvProbeTex.createView({ dimension: 'cube' })
+  const dummyEnvSampler = device.createSampler({
+    label: 'husk-dummy-env-sampler',
+    magFilter: 'linear',
+    minFilter: 'linear',
+    mipmapFilter: 'linear',
+  })
+
+  // 9 x vec4f = 144 bytes of zeros (zero sky SH irradiance when absent).
+  const dummySkySh = device.createBuffer({
+    label: 'husk-dummy-sky-sh',
+    size: 9 * 16,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  })
+
+  const envUniform = device.createBuffer({
+    label: 'husk-env-u',
+    size: HUSK_ENV_WORDS * 4,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  })
+  const envWords = new Float32Array(HUSK_ENV_WORDS)
+  const lastWords = new Float32Array(HUSK_ENV_WORDS)
+  lastWords.fill(NaN)
+
+  function writeEnv(probe?: HuskEnvProbe | null, skySh?: HuskSkySh | null): void {
+    if (probe) {
+      envWords[0] = Math.max(0, Math.min(1, probe.weight ?? 1))
+      envWords[1] = Math.max(0, probe.maxMip)
+      envWords[2] = probe.exposureScale ?? 1
+      envWords[3] = probe.softboxGain ?? 1
+    } else {
+      envWords[0] = 0; envWords[1] = 4; envWords[2] = 1; envWords[3] = 1
+    }
+    if (skySh) {
+      envWords[4] = skySh.exposure
+      envWords[5] = Math.max(0, Math.min(1, skySh.blend))
+    } else {
+      envWords[4] = 0; envWords[5] = 0
+    }
+    envWords[6] = 0; envWords[7] = 0
+    let dirty = false
+    for (let i = 0; i < HUSK_ENV_WORDS; i++) {
+      if (envWords[i] !== lastWords[i]) { dirty = true; break }
+    }
+    if (!dirty) return
+    lastWords.set(envWords)
+    device.queue.writeBuffer(envUniform, 0, envWords)
+  }
+
+  return {
+    defaultMatView,
+    dummyEnvProbeView,
+    dummyEnvSampler,
+    dummySkySh,
+    envUniform,
+    writeEnv,
+    destroy() {
+      defaultMatTex.destroy()
+      dummyEnvProbeTex.destroy()
+      dummySkySh.destroy()
+      envUniform.destroy()
+    },
+  }
+}
