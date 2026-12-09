@@ -105,6 +105,10 @@ const lookAway = () => { view.eye = [mx, 60, mz]; view.forward = [-tx / tl, 0, -
 const boreKeys = new Set(bore.map((r) => r.key))
 const civil = (keys) => st.snapshot(view.eye[0], view.eye[2], 30000).filter((c) => c.kind === 'traffic' && !c.racer && keys.has(c.road)).length
 const run = (seconds, each) => { for (let t = 0; t < seconds; t += 0.05) { step(0.05); each?.() } }
+// At least `seconds`, then on until `done()` or `cap` seconds: for what a section looks for in the cars the street happens to
+// send to one short road, which is an event to wait for and not a minute to guess (the street's cars are its own luck, #958).
+const runUntil = (seconds, cap, done, each) => { for (let t = 0; t < cap && (t < seconds || !done()); t += 0.05) { step(0.05); each?.() } }
+const EVENT_CAP_S = 300
 
 console.log('1. no race: the bore carries the street\'s own cars')
 lookAlong()
@@ -120,9 +124,23 @@ const held = new Set(st.raceTraffic({ line, density: 1 }))
 check([...boreKeys].every((k) => held.has(k)), `every road of the bore is held (${[...boreKeys].filter((k) => held.has(k)).length} of ${boreKeys.size}; ${held.size} held in all)`)
 const feeders = st.roads(view.eye[0], view.eye[2], 30000).filter((r) => !boreKeys.has(r.key) && r.next.length > 0 && r.next.every((k) => boreKeys.has(k)))
 check(feeders.every((r) => held.has(r.key)), `the roads that lead only into it are held (${feeders.length})`)
-let onHeld = 0, made = 0
-run(60, () => { onHeld = Math.max(onHeld, civil(held)); made = Math.max(made, st.snapshot(view.eye[0], view.eye[2], 30000).filter((c) => c.kind === 'traffic').length) })
-check(onHeld === 0, `none of the street's own cars on a held road for a minute (most at once: ${onHeld})`)
+// A car in sight when the hold is made is not taken off the road: it drives out ("one in sight drives out", street.ts
+// `raceTraffic`; the one that was there left in 1 to 21 s, in 20 runs, and which cars are in sight when the race
+// starts is the street's luck). So the cars on the held roads in the first frame are let leave, by DRIVE_OUT_S; every
+// other car is never on one. (A bound of "none, all minute" failed 6 runs in 10 on b1f057b8 for that car alone.)
+const DRIVE_OUT_S = 40
+const onHeldNow = () => st.snapshot(view.eye[0], view.eye[2], 30000).filter((c) => c.kind === 'traffic' && !c.racer && held.has(c.road))
+const inSight = new Set()
+let onHeld = 0, stayed = 0, made = 0, since = 0
+run(60, () => {
+  since += 0.05
+  const here = onHeldNow()
+  if (since < 0.1) for (const c of here) inSight.add(c.id)
+  onHeld = Math.max(onHeld, here.filter((c) => !inSight.has(c.id)).length)
+  if (since > DRIVE_OUT_S) stayed = Math.max(stayed, here.length)
+  made = Math.max(made, st.snapshot(view.eye[0], view.eye[2], 30000).filter((c) => c.kind === 'traffic').length)
+})
+check(onHeld === 0 && stayed === 0, `none of the street's own cars comes onto a held road for a minute, and the ${inSight.size} that stood on one in sight has driven out by ${DRIVE_OUT_S} s (most new at once: ${onHeld}, still there after ${DRIVE_OUT_S} s: ${stayed})`)
 check(made > 10, `the street keeps its cars round the bore (${made})`)
 
 console.log('3. the race\'s traffic density')
@@ -163,14 +181,19 @@ for (const r of allRoads) for (const n of [r.a, r.b]) degree.set(n, (degree.get(
 const signRoads = allRoads.filter((r) => r.ctl === 1 && (degree.get(r.b) ?? 0) >= 5 && r.line.length >= 4)
 const civilAt = () => st.snapshot(view.eye[0], view.eye[2], 30000).filter((c) => c.kind === 'traffic' && !c.racer)
 const endOf = (r) => { const L = r.line, ex = L[L.length - 2], ez = L[L.length - 1], dx = ex - L[L.length - 4], dz = ez - L[L.length - 3], dl = Math.hypot(dx, dz) || 1; return { ex, ez, fx: dx / dl, fz: dz / dl } }
-const waits = new Map()
+const waits = new Map(), stoppers = new Map()
 let signRoad = null
 for (const r of signRoads.slice(0, 60)) {
   const { ex, ez, fx, fz } = endOf(r)
   view.eye = [ex - fx * 300, 60, ez - fz * 300]; view.forward = [fx, 0, fz]
-  run(20, () => { for (const c of civilAt()) if (c.wait === 'stop sign' && byKey.get(c.road)?.ctl === 1) waits.set(c.road, (waits.get(c.road) ?? 0) + 1) })
-  if ((waits.get(r.key) ?? 0) >= 20) { signRoad = r; break }
+  run(20, () => { for (const c of civilAt()) if (c.wait === 'stop sign' && byKey.get(c.road)?.ctl === 1) { waits.set(c.road, (waits.get(c.road) ?? 0) + 1); (stoppers.get(c.road) ?? stoppers.set(c.road, new Set()).get(c.road)).add(c.id) } })
+  if ((stoppers.get(r.key)?.size ?? 0) >= 4) break
 }
+// The road where most different cars stopped, not the first where one did, and not the one with most car-frames: a car
+// that stands there for good, in the street's own gridlock (section 8), scores the most of those and lets none through
+// in a race either (one car in 20 runs of 25 at 49459f9d). The claims below need cars that come and go.
+const flow = (r) => stoppers.get(r.key)?.size ?? 0
+for (const r of signRoads.slice(0, 60)) if ((waits.get(r.key) ?? 0) >= 20 && flow(r) > (signRoad ? flow(signRoad) : 0)) signRoad = r
 check(!!signRoad, `with no race the street's own cars stop at a sign (${signRoad ? `${waits.get(signRoad.key)} car-frames at ${signRoad.key}` : `none found on ${signRoads.length} sign roads`})`)
 if (signRoad) {
   // The line: that road, then on through its junction along the straightest road out of it.
@@ -185,7 +208,10 @@ if (signRoad) {
   let signWaits = 0, marshalWaits = 0
   const crossSeen = new Map()
   const passed = new Set()
-  run(90, () => {
+  // The marshal's two claims are about a car that comes: none stops at the sign, and one drives on through. The 90 s are
+  // the least watched; the street sends its cars as it will (none came to this road in 90 s in 4 runs of 25 at 49459f9d),
+  // so the watch goes on, with the first claim held the whole time, until a car has driven on, at most EVENT_CAP_S.
+  runUntil(90, EVENT_CAP_S, () => passed.size > 0, () => {
     for (const c of civilAt()) {
       if (c.road === signRoad.key && (c.wait === 'stop sign' || c.wait === 'its turn' || c.wait === 'lights')) signWaits++
       if (crossKeys.has(c.road) && c.wait === 'marshal') marshalWaits++
@@ -202,7 +228,8 @@ if (signRoad) {
   run(5)
   view.eye = [ex - fx * 300, 60, ez - fz * 300]
   st.raceTraffic(null)
-  run(30, () => { for (const c of civilAt()) if (c.road === signRoad.key && c.wait === 'stop sign') signAgain++ })
+  // (A car at a sign waits as 'stop sign', or 'its turn' when another is at the junction first, as the claim above counts them.)
+  runUntil(30, EVENT_CAP_S, () => signAgain > 0, () => { for (const c of civilAt()) if (c.road === signRoad.key && (c.wait === 'stop sign' || c.wait === 'its turn')) signAgain++ })
   check(signAgain > 0, `with the race let go the sign stops cars again (${signAgain} car-frames)`)
 }
 
