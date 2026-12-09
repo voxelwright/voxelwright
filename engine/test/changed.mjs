@@ -186,6 +186,7 @@ export const OUTSIDE_RUNNERS = {
   'replay-session.mjs': { kind: 'tool', reason: 'session report replayer and memory profiler' },
   'shot.mjs': { kind: 'tool', reason: 'screenshot tool against a running shared world' },
   'sitting.mjs': { kind: 'tool', reason: 'long interactive playtest frame-time recorder' },
+  'style-c-anchors.mjs': { kind: 'tool', reason: 'Style C 7-camera SF anchor capture, patch measurement, and plate comparison tool (#1041)' },
   'versus.mjs': { kind: 'tool', reason: 'manual visual reference comparison tool' },
   'wait.mjs': { kind: 'tool', reason: 'film recorder for making-wait UX' },
   'wish.mjs': { kind: 'tool', reason: 'live model-backed ask-bar capture tool (calls external LLM)' },
