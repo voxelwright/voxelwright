@@ -5,6 +5,7 @@
 // Metal, eliminates 2x2 fragment helper-quad waste on silhouette edges, skips empty sky/air at 1/16th pixel cost,
 // and keeps Metal shader compilation well under 1 s across every mode permutation.
 import type { World } from './world.ts'
+import { STYLE_C, warmWindowWgsl } from './style.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
 import { SKY_LUT_WGSL, skyLutBindings } from './march-shade-wgsl.ts'
 
@@ -2353,7 +2354,7 @@ fn reflLitWindow(fine: vec3i) -> f32 {
   let w = reflHash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 23u);
   return smoothstep(0.7, 0.72, w) * (0.35 + 0.65 * fract(w * 17.0));
 }
-fn reflWindowGlow(ci: u32, fine: vec3i) -> ReflWinGlow {
+${STYLE_C ? warmWindowWgsl('reflWindowGlow', 'ReflWinGlow') : 'fn reflWindowGlow'}(ci: u32, fine: vec3i) -> ReflWinGlow {
   var res = ReflWinGlow(0.0, vec3f(0.0));
   if (ci >= 248u) {
     if (ci == 249u) { res = ReflWinGlow(0.45, vec3f(1.0, 0.64, 0.30)); }

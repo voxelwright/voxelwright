@@ -154,8 +154,18 @@ export function cloudGridPhases(pngBuf, { period = 8, top = 0.30 } = {}) {
  *   that washes the pool into the road fails; and pool <= 1.15 x the brightest plate pool (147.9 -> 170), so it does not blow out
  *
  * NR-01's sky is mostly lanterns and buildings and is left out of the sky bounds. Our patches are `night` on the anchor.
+ *
+ * Contrast (round 2): a night lifted evenly in grey passes every floor and reads as overcast dusk. The plates tint their
+ * shadows indigo and let the lamps and windows carry the light:
+ *
+ *   share of mid-tones (luma 30..200) that are neutral (saturation < 0.18), whole frame:
+ *     NR-01 0.137, NR-02 0.206, W-02 0.159, NR-04 0.159, CB-03 0.180     the grey lift: clear 0.61, rain 0.41
+ *     <= 1.2 x the greyest plate's (0.206 -> 0.25)
+ *   lamp pool over the surrounding wall (pool / facade luma, from the table above): NR-01 1.32, NR-02 1.54, W-02 3.92
+ *     >= 0.85 x the faintest (1.32 -> 1.12), on the anchor's pale `wall` patch, which no lamp reaches   the grey lift: 0.81
+ *   The plates' walls are saturated paint and ours is pale, so the second reads brightness only, never hue.
  */
-export const NIGHT = Object.freeze({ skyBlueMin: 50, skyBlueOverRedMin: 2.5, skyHue: [205, 250], warmShareMin: 0.24, roadMin: 36, facadeMin: 32, flankMin: 28, poolOverRoadMin: 1.2, poolMax: 170 })
+export const NIGHT = Object.freeze({ neutralShareMax: 0.25, poolOverWallMin: 1.12, skyBlueMin: 50, skyBlueOverRedMin: 2.5, skyHue: [205, 250], warmShareMin: 0.24, roadMin: 36, facadeMin: 32, flankMin: 28, poolOverRoadMin: 1.2, poolMax: 170 })
 const hueOf = (r, g, b) => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b); if (mx === mn) return -1; return mx === r ? 60 * (((g - b) / (mx - mn) + 6) % 6) : mx === g ? 60 * (2 + (b - r) / (mx - mn)) : 60 * (4 + (r - g) / (mx - mn)) }
 /** Reads one night frame: `cam` is its anchor (its `patches.skyZenith` and `night` boxes). */
 export function nightStats(pngBuf, cam) {
@@ -163,9 +173,10 @@ export function nightStats(pngBuf, cam) {
   let n = 0, rs = 0, gs = 0, bs = 0
   for (let y = Math.floor(skyPatch[1] * h); y < skyPatch[3] * h; y++) for (let x = Math.floor(skyPatch[0] * w); x < skyPatch[2] * w; x++) { const i = (y * w + x) * ch; n++; rs += data[i]; gs += data[i + 1]; bs += data[i + 2] }
   const skyRgb = [rs, gs, bs].map((v) => +(v / Math.max(1, n)).toFixed(1))
-  let bright = 0, warm = 0
+  let bright = 0, warm = 0, mid = 0, neutral = 0
   for (let i = 0; i < w * h * ch; i += ch) {
-    const r = data[i], g = data[i + 1], b = data[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b)
+    const r = data[i], g = data[i + 1], b = data[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if (l >= 30 && l <= 200) { mid++; if ((mx - mn) / mx < 0.18) neutral++ }
     if (mx < 170) continue
     bright++
     const hu = hueOf(r, g, b)
@@ -178,7 +189,14 @@ export function nightStats(pngBuf, cam) {
     lum.sort((p, q) => p - q)
     patches[name] = +lum[lum.length >> 1].toFixed(1)
   }
-  return { skyRgb, skyHue: Math.round(hueOf(...skyRgb)), warmShare: +(warm / Math.max(1, bright)).toFixed(3), patches }
+  return { skyRgb, skyHue: Math.round(hueOf(...skyRgb)), warmShare: +(warm / Math.max(1, bright)).toFixed(3), neutralShare: +(neutral / Math.max(1, mid)).toFixed(3), patches }
+}
+/** `needsWall`: the anchor has a pale wall patch beside its lamp pool. */
+export function judgeNightContrast({ neutralShare, patches: { pool, wall } = {} }, needsWall = wall !== undefined) {
+  const fails = [], N = NIGHT
+  if (!(neutralShare <= N.neutralShareMax)) fails.push(`flat grey night: ${neutralShare} of mid-tones are neutral (> ${N.neutralShareMax}); the plates' shadows are tinted indigo`)
+  if (needsWall && !(pool / wall >= N.poolOverWallMin)) fails.push(`lamp pool does not stand out: pool ${pool} over the unlit pale wall ${wall} = ${(pool / wall).toFixed(2)} (>= ${N.poolOverWallMin})`)
+  return fails
 }
 export function judgeNightSky({ skyRgb, skyHue, warmShare }) {
   const fails = [], [r, , b] = skyRgb, N = NIGHT
@@ -194,6 +212,16 @@ export function judgeNightPatches({ road, facade, flank, pool }, needsPool = poo
   if (!(flank >= N.flankMin)) fails.push(`car flank unreadable: luma ${flank} < ${N.flankMin}`)
   if (needsPool && (!(pool / road >= N.poolOverRoadMin) || !(pool <= N.poolMax))) fails.push(`lamp pool washed out or blown: pool ${pool} over road ${road} = ${(pool / road).toFixed(2)} (>= ${N.poolOverRoadMin}), pool <= ${N.poolMax}`)
   return fails
+}
+
+/**
+ * A night frame is only comparable with global illumination on (#1117): with it off the same code reads much brighter
+ * (clear-night road 31.6 against 19.4), so a GI-off frame can pass the street floors on light the player never sees.
+ * `meta` is the capture's JSON beside the frame (style-c-anchors writes `live.giActive`). `null` or no field: the state is
+ * unknown (older captures did not record it), which is reported but not rejected.
+ */
+export function judgeNightCapture(meta) {
+  return meta?.live?.giActive === false ? ['captured with global illumination off (giActive: false): not comparable, capture again'] : []
 }
 
 const report = (label, m) => {
@@ -248,6 +276,18 @@ if (has('self-check')) {
   if (!judgeNightPatches({ road: 90, facade: 80, flank: 60, pool: 96 }).length) bad.push('a lift that washes the lamp pool into the road should fail')
   if (!judgeNightPatches({ road: 80, facade: 80, flank: 60, pool: 210 }).length) bad.push('a blown lamp pool should fail')
   if (!judgeNightPatches({ road: 50, facade: 50, flank: 50 }, true).length) bad.push('a missing lamp pool patch should fail where one is needed')
+  for (const [label, m] of [
+    ['NR-01', { neutralShare: 0.137, patches: { pool: 121.7, wall: 92.4 } }],
+    ['NR-02', { neutralShare: 0.206, patches: { pool: 104, wall: 67.5 } }],
+    ['W-02', { neutralShare: 0.159, patches: { pool: 147.9, wall: 37.7 } }],
+    ['CB-03', { neutralShare: 0.18 }],
+  ]) if (judgeNightContrast(m).length) bad.push(`night plate ${label} contrast should pass: ${judgeNightContrast(m).join('; ')}`)
+  // Round 1's frames (~/.cache/vw-style-c/shots/p2bf-final): every street floor but two passed, and they read as overcast dusk
+  if (judgeNightContrast({ neutralShare: 0.613, patches: { pool: 69.1, wall: 85.2 } }).length < 2) bad.push('the grey-lifted clear night should fail both contrast checks')
+  if (!judgeNightContrast({ neutralShare: 0.409 }).length) bad.push('the grey-lifted rain night should fail the contrast check')
+  if (!judgeNightContrast({ neutralShare: 0.2, patches: { pool: 69 } }, true).length) bad.push('a missing wall patch should fail where one is needed')
+  if (!judgeNightCapture({ live: { giActive: false } }).length) bad.push('a frame captured with GI off should be rejected')
+  if (judgeNightCapture({ live: { giActive: true } }).length) bad.push('a frame captured with GI on should be accepted')
   console.log(bad.length ? `style-c-sky --self-check FAILED: ${bad.join('; ')}` : 'style-c-sky --self-check: ok (plates pass, main and a dark sky fail)')
   process.exit(bad.length ? 1 : 0)
 }
@@ -268,8 +308,10 @@ if (png && has('fog')) {
 if (png && has('night')) {
   const cam = ANCHORS.find((a) => a.night && png.includes(a.name))
   if (!cam) { console.error(`nothing was judged: ${png} is not named for a night anchor (${ANCHORS.filter((a) => a.night).map((a) => a.name).join(', ')})`); process.exit(1) }
-  const m = nightStats(readFileSync(png), cam), fails = [...judgeNightSky(m), ...judgeNightPatches(m.patches, 'pool' in cam.night)]
-  console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${png} (${cam.name}): sky ${m.skyRgb.join(',')} hue ${m.skyHue}, warm ${m.warmShare}, ${Object.entries(m.patches).map(([k, v]) => `${k} ${v}`).join(', ')}`)
+  const sidecar = png.replace(/\.png$/, '.json'), meta = existsSync(sidecar) ? JSON.parse(readFileSync(sidecar, 'utf8')) : null
+  if (meta?.live?.giActive === undefined) console.log(`  warn: ${sidecar} does not record giActive; GI state unknown`)
+  const m = nightStats(readFileSync(png), cam), fails = [...judgeNightCapture(meta), ...judgeNightSky(m), ...judgeNightPatches(m.patches, 'pool' in cam.night), ...judgeNightContrast(m, 'wall' in cam.night)]
+  console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${png} (${cam.name}): sky ${m.skyRgb.join(',')} hue ${m.skyHue}, warm ${m.warmShare}, neutral ${m.neutralShare}, ${Object.entries(m.patches).map(([k, v]) => `${k} ${v}`).join(', ')}`)
   for (const f of fails) console.log(`         ${f}`)
   process.exit(fails.length ? 1 : 0)
 }

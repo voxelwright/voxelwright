@@ -247,3 +247,23 @@ export function resetSkyControls(): SkyControls {
   activeSkyControls = defaultSkyControls(STYLE)
   return activeSkyControls
 }
+
+/** Style C lit windows at full night (#1117): warm panes are deepened to amber and a little brighter; cool (blue-led) panes keep their own. */
+export const WINDOW_AMBER = [1.0, 0.7, 0.38] as const
+export const WINDOW_GAIN = 1.4
+/** Style C street lamps at full night, against today's power. */
+export const STREET_LAMP_GAIN = 1.7
+/** The share of its own surface shading (reflected sky, night fill, street lamps) a lit pane keeps at full night. */
+export const LIT_PANE_SURFACE = 0.12
+/**
+ * WGSL that wraps a window-glow function in the Style C amber (#1117), for the march and its reflections: emits `fn <name>`
+ * and ends with `fn <name>Raw`, so the caller's own body becomes the raw one. The weight is the night sky's (1 at day 0,
+ * 0 from day 0.35), so golden hour keeps today's windows.
+ */
+export const warmWindowWgsl = (name: string, type: string): string => `fn ${name}(ci: u32, fine: vec3i) -> ${type} {
+  let wg = ${name}Raw(ci, fine);
+  if (wg.tint.r < wg.tint.b) { return wg; }
+  let t = clamp(1.0 - g.day / 0.35, 0.0, 1.0);
+  return ${type}(wg.power * mix(1.0, ${WINDOW_GAIN.toFixed(2)}, t * t), wg.tint * mix(vec3f(1.0), vec3f(${WINDOW_AMBER.map((v) => v.toFixed(2)).join(', ')}), t * t));
+}
+fn ${name}Raw`

@@ -566,14 +566,16 @@ fn air(col: vec3f, rd: vec3f, dist: f32) -> vec3f { return mix(col, hazeColour(r
  */
 // Style C night lift (#1117): ambient added after the GI mix, at full night only (the same weight as colours(): 1 at day 0,
 // 0 from day 0.35). Where GI is on, the ambient is max(GI, floor), so the sky fill alone left the road between the lamps near
-// black. It falls off as the paint gets lighter (NIGHT_LIFT_FALLOFF x albedo luminance): an even lift that made the dark road
-// readable turned white walls to daylight. A surface that never sets nightAlbedo (the street's mesh car) takes the whole lift.
+// black. It falls off as the paint gets lighter (1 / (1 + NIGHT_LIFT_FALLOFF x albedo luminance squared)): dark paint (the
+// road, a dark car) keeps most of it and pale walls almost none, so an even lift cannot turn white walls to daylight. A surface that never sets nightAlbedo (the street's mesh car) takes the whole lift.
+// It is indigo, not grey (green holds the luminance the street floors read, blue carries the tint): an even grey lift made a
+// clear night read as overcast dusk, with pale walls brighter than the lamp pools.
 // Without ?style=c the shader text is unchanged.
-const NIGHT_LIFT = [0.58, 0.58, 0.78] as const
-const NIGHT_LIFT_FALLOFF = 8
+const NIGHT_LIFT = [0.45, 0.66, 1.4] as const
+const NIGHT_LIFT_FALLOFF = 40
 const lightWgsl = (useF16: boolean) => /* wgsl */ `
 ${STYLE_C ? `var<private> nightAlbedo: f32 = 0.0;
-fn nightLift() -> vec3f { let t = clamp(1.0 - g.day / 0.35, 0.0, 1.0); return vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')}) * (t * t / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo)); }` : ''}
+fn nightLift() -> vec3f { let t = clamp(1.0 - g.day / 0.35, 0.0, 1.0); return vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')}) * (t * t / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo * nightAlbedo)); }` : ''}
 const ROOM_LIGHT = 1.6;
 // The light of the night sky and the town's glow on a face (#255), the one rule for both precisions. The bodies, the
 // people and the far model are shaded in f32 and the world in f16 where the GPU has it: when the f32 copy was 13 times

@@ -144,8 +144,8 @@ export const ANCHORS = [
     hour: 22.0,
     weather: { sky: 'clear', fog: 0, rain: 0 },
     car: { model: 'patrol', x: 52251.7, z: 66740.0, yawDeg: -35.0, coat: 180 << 8 },
-    // Named night patches (#1117), judged by `style-c-sky.mjs --night`: road between the lamps, the shadowed teal wall, the car's shadowed side, and the lamp pool on the crossing.
-    night: { road: [0.240, 0.840, 0.440, 0.940], facade: [0.012, 0.540, 0.120, 0.630], flank: [0.452, 0.525, 0.480, 0.565], pool: [0.360, 0.515, 0.420, 0.545] },
+    // Named night patches (#1117), judged by `style-c-sky.mjs --night`: road between the lamps, the shadowed teal wall, the car's shadowed side, the lamp pool on the crossing, and the pale wall on the right that no lamp reaches.
+    night: { road: [0.240, 0.840, 0.440, 0.940], facade: [0.012, 0.540, 0.120, 0.630], flank: [0.452, 0.525, 0.480, 0.565], pool: [0.360, 0.515, 0.420, 0.545], wall: [0.720, 0.500, 0.800, 0.620] },
     patches: {
       skyZenith: [0.47, 0.02, 0.56, 0.16],
       horizonBand: [0.46, 0.22, 0.55, 0.34],
@@ -778,6 +778,14 @@ async function runCli() {
           requestAnimationFrame(tick)
         }), settleFrames)
         vlog(cam.name, `settle done (${settledCount}/${settleFrames} frames), reading state & capturing screenshot...`)
+
+        // Global illumination's pass compiles in the background, so a quick run could take its frame before it was on, and
+        // that frame reads much brighter at night than what a player sees (#1117). Wait for it where the preset draws it.
+        if (['high', 'ultra'].includes(prefs)) {
+          const gi = await page.waitForFunction(() => globalThis.engine?.gi?.active === true, null, { timeout: 180_000, polling: 500 }).then(() => true, () => false)
+          if (!gi) console.log(`  warn: ${cam.name}: global illumination not active after 180 s; the frame records giActive: false`)
+          else await page.evaluate((frames) => new Promise((done) => { let n = 0; const deadline = performance.now() + 60_000; const t = () => (++n >= frames || performance.now() >= deadline ? done() : requestAnimationFrame(t)); requestAnimationFrame(t) }), settleFrames)
+        }
 
         // Read actual live render scale / camera / sun map state before capture.
         const liveState = await page.evaluate((hasCar) => {

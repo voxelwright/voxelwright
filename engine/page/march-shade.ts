@@ -9,7 +9,7 @@
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
 import type { World } from './world.ts'
 import { MARKS } from './marks.ts'
-import { STYLE_C } from './style.ts'
+import { STYLE_C, LIT_PANE_SURFACE, warmWindowWgsl } from './style.ts'
 import { ASPHALT_LOOK_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
@@ -1287,16 +1287,7 @@ fn litWindow(fine: vec3i) -> f32 {
 }
 // Coherent per-window night lighting (#352): bay.rs encodes procedural window states in GLASS colour
 // indices 248..255 so every cell of a window shares one on/off state and warmth without world-grid cuts.
-// Style C (#1117): lit panes read amber against cool facades (W-02, NR-01). Main's panes are already warm-tinted but wash to
-// cream in the tone mapper, so warm panes are deepened toward amber; cool (blue-led) panes keep their own. Their power stays:
-// dimming them (0.7) dropped them out of the frame's bright pixels, and the windows read less warm, not more.
-const WINDOW_AMBER = ${STYLE_C ? 'vec3f(1.0, 0.70, 0.38)' : 'vec3f(1.0)'};
-fn windowGlow(ci: u32, fine: vec3i) -> WindowGlow {
-  let wg = windowGlowRaw(ci, fine);
-  let warm = wg.tint.r >= wg.tint.b;
-  return WindowGlow(wg.power, select(wg.tint, wg.tint * WINDOW_AMBER, warm));
-}
-fn windowGlowRaw(ci: u32, fine: vec3i) -> WindowGlow {
+${STYLE_C ? warmWindowWgsl('windowGlow', 'WindowGlow') : 'fn windowGlow'}(ci: u32, fine: vec3i) -> WindowGlow {
   if (ci >= 248u) {
     if (ci == 248u) { return WindowGlow(0.0, vec3f(0.0)); }
     if (ci == 249u) { return WindowGlow(0.45, vec3f(1.0, 0.64, 0.30)); }
@@ -1898,7 +1889,7 @@ fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t:
     let sunny = sunlit(p, n, level);
     if (sunny >= 0.0) { direct *= sunny; }
   }
-  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, m.rough, 0.0, 0.0);
+  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, m.rough, 0.0, 0.0);${STYLE_C ? '\n  var paneSurface = 1.0;' : ''}
   if (NIGHT && g.weather.z > 0.0) {
     let dark = g.weather.z;
     let fine = cell * i32(1u << level);
@@ -1910,7 +1901,11 @@ fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t:
       let wg = windowGlow(ci, fine);
       let pic = select(screenOf(p), vec4f(0.0, 0.0, 0.0, g.air.z * 0.9), g.portal.z > g.portal.x);
       let paneMod = nightPanePattern(p, n, fine, t, ci);
-      let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= 248u);
+      let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= 248u);${STYLE_C ? `
+      // Style C (#1117): a lit pane is a light. Its surface shading (the sky in smooth glass, the night fill, the street
+      // lamps) added a pale blue-white on top of the amber and washed every lit window to cream.
+      let nightT = clamp(1.0 - g.day / 0.35, 0.0, 1.0);
+      if (wg.power > 0.0) { paneSurface = 1.0 - ${(1 - LIT_PANE_SURFACE).toFixed(2)} * nightT * nightT; col *= paneSurface; }` : ''}
       col += wg.tint * wg.power * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * vGrad * paneMod * (1.0 - pic.a) + pic.rgb * 0.8;
     }
   }
@@ -1918,10 +1913,10 @@ fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t:
     if (USE_CLUSTER_LIGHTS) {
       if (shadeExtra.anchorInfo.w < 0.5 && clusterParams.counts.x > 0u && t < 4000.0) {
         let linZ = max(t * dot(rd, g.forward), NEAR);
-        col += evalClusteredLocalLights(p, n, rd, albedo, m.rough, 0.0, 0.0, shadows == 1u, t, screenUv, linZ);
+        col += evalClusteredLocalLights(p, n, rd, albedo, m.rough, 0.0, 0.0, shadows == 1u, t, screenUv, linZ)${STYLE_C ? ' * paneSurface' : ''};
       }
     } else if (shadeExtra.anchorInfo.w < 0.5 && localLights.info.x > 0u && t < 1600.0) {
-      col += evalLocalLights(p, n, rd, albedo, m.rough, 0.0, 0.0, shadows == 1u, t);
+      col += evalLocalLights(p, n, rd, albedo, m.rough, 0.0, 0.0, shadows == 1u, t)${STYLE_C ? ' * paneSurface' : ''};
     }
   }
   return col;
