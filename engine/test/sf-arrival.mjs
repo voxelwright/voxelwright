@@ -11,10 +11,10 @@
 //     dismissing early onto the blue veil or Ina Coolbrith Park) and the arrival still completes.
 // Frames along the way are saved for looking at (`--shots`).
 //
-//   node test/sf-arrival.mjs [--no-build] [--dist dist-sf] [--shots ~/.village/engine/sf/arrival] [--only desk,first,still,phone,throttled] [--headed]
+//   node test/sf-arrival.mjs [--no-build] [--dist dist-sf] [--code <engine folder>] [--shots ~/.village/engine/sf/arrival] [--only desk,first,still,phone,throttled] [--headed]
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
@@ -34,7 +34,9 @@ if (!has('no-build')) {
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })
-const site = await plain(dist, '127.0.0.1', 0)
+// `--code <engine folder>` draws that checkout's page code over the built folder (test/sf-overlay.mjs), so a branch is
+// judged without a release build of its own.
+const site = has('code') ? await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here))) : await plain(dist, '127.0.0.1', 0)
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
 const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })

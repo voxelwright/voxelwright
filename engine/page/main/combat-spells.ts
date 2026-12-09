@@ -512,7 +512,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
   const bootPillars = async (): Promise<void> => {
     if (!LOCAL || stageWorkbench) await startPillars()
-    else if (!globalThis.VW_LANDING) void behind(afterDissolve.then(startPillars))
+    else if (!globalThis.VW_LANDING) void behind('pillars', afterDissolve.then(startPillars))
   }
 
   const localRagdolls = !far && query.get('ragdolls') !== '0'
@@ -858,7 +858,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   let jointHandle = 0
   let litAt = 0
 
-  const spellsReady = behind((eagerAll ? Promise.resolve() : (LOCAL ? afterDissolve : firstPicture).then(() => new Promise<void>((r) => setTimeout(r, 0)))).then(() => Promise.all([
+  const spellsReady = behind('spells', (eagerAll ? Promise.resolve() : (LOCAL ? afterDissolve : firstPicture).then(() => new Promise<void>((r) => setTimeout(r, 0)))).then(() => Promise.all([
     import('../cleave.ts').then(({ createCleave }) => createCleave(gpu, gpu.sceneFormat, {
       reach: CLEAVE_REACH,
       onCut: cleft,

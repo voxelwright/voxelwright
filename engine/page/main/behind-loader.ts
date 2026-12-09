@@ -4,12 +4,12 @@
 // the arrival (entry.ts `runArrival`) keeps the loader up until all of them have settled. A failed piece settles too:
 // the game opens without it, as it did before, rather than waiting forever.
 
-const loads = new Set<Promise<void>>()
+const loads = new Map<Promise<void>, string>()
 
-/** Says that `p` is part of what makes the game playable. Returns `p` unchanged. */
-export const behind = <T>(p: Promise<T>): Promise<T> => {
+/** Says that `p` (named `what`, for whoever asks what the loader waits for) is part of what makes the game playable. Returns `p` unchanged. */
+export const behind = <T>(what: string, p: Promise<T>): Promise<T> => {
   const settled = p.then(() => {}, () => {})
-  loads.add(settled)
+  loads.set(settled, what)
   void settled.then(() => { loads.delete(settled) })
   return p
 }
@@ -17,10 +17,13 @@ export const behind = <T>(p: Promise<T>): Promise<T> => {
 /** How many said loads have not settled yet. */
 export const behindPending = (): number => loads.size
 
+/** The names of the said loads that have not settled yet (`engine.behind`, for the checks). */
+export const behindNames = (): string[] => [...loads.values()]
+
 /** Settles once every said load has settled, including any said while waiting (a load may start another as it ends). */
 export const behindSettled = async (): Promise<void> => {
   while (loads.size) {
-    await Promise.all([...loads])
+    await Promise.all([...loads.keys()])
     await new Promise<void>((r) => setTimeout(r, 0))
   }
 }

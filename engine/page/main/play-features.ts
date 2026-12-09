@@ -503,7 +503,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   if (!LOCAL || deliveryAsked || introAsked) {
     ready = ensurePlayFeatures()
   } else {
-    if (!globalThis.VW_LANDING) void behind(afterDissolve.then(() => ensurePlayFeatures()))
+    if (!globalThis.VW_LANDING) void behind('play features', afterDissolve.then(() => ensurePlayFeatures()))
     ready = Promise.resolve()
   }
 

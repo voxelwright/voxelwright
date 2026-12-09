@@ -446,7 +446,7 @@ async function main() {
         // the dissolve starts now, behind it, and every pipeline of this preset is compiled before the map is shown.
         loading.progress(0.86)
         pipelines.releaseBehindLoader()
-        void behind(pipelines.warmActiveShadersBehindLoader({ maxMs: phone ? 30_000 : 20_000 }))
+        void behind('shaders', pipelines.warmActiveShadersBehindLoader({ maxMs: phone ? 30_000 : 20_000 }))
       } else {
         await pipelines.warmActiveShadersBehindLoader()
         pipelines.finishLoading()

@@ -2,7 +2,7 @@
 // (`if (LOCAL)`), `globalThis.engine` gameplay/world properties, `carSummon` / `summonCarNow`,
 // saved-place memory & `arriveHome`, and mobile summon / radio triggers extracted from `engine/page/main.ts`
 // (#255, #385, #450, #524, #526, #709, #711, #715).
-import { behindPending } from './behind-loader.ts'
+import { behindNames, behindPending } from './behind-loader.ts'
 import { actions } from '../actions.ts'
 import {
   CATENARY_WIRES_ON,
@@ -1439,7 +1439,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         over.notice(`Your ${name} is parked nearby`, 5000)
       },
     })
-    Object.assign(engineObj, { homecoming: home.arrived, carSummon })
+    Object.assign(engineObj, { homecoming: home.arrived, carSummon, behind: behindNames })
     remembering.hold('arrival', true)
     void ctrl.arrive(home.arrival).finally(() => remembering.hold('arrival', false))
   }

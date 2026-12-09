@@ -71,7 +71,8 @@ await context.addInitScript(() => {
     const e = globalThis.engine
     if (!e) return
     const st = e.world?.stats, sh = e.shaders
-    R.samples.push({ t: performance.now(), wanted: st?.wanted ?? -1, stale: st?.stale ?? -1, sh: sh ? `${sh.compiled}/${sh.total}${sh.ready ? ' ready' : ''}` : '', fetches: performance.getEntriesByType('resource').length, at: e.pose ? [e.pose.x, e.pose.z] : null })
+    const car = e.homecoming?.car
+    R.samples.push({ t: performance.now(), wanted: st?.wanted ?? -1, stale: st?.stale ?? -1, sh: sh ? `${sh.compiled}/${sh.total}${sh.ready ? ' ready' : ''}` : '', fetches: performance.getEntriesByType('resource').length, at: e.pose ? [e.pose.x, e.pose.z] : null, waits: [...(e.behind?.() ?? []), ...(car === 'asked' ? ['last car'] : []), ...(e.homecoming && !e.homecoming.stand ? ['footing'] : [])] })
   }, 250)
   const mark = (name) => { R.marks[name] ??= performance.now() }
   const tick = (t) => {
@@ -159,6 +160,17 @@ check(bIn <= BLOCKED_MS, `first ${SETTLE_S} s after landing: most-blocked second
 let readyAt = null
 for (let i = 0; i + 3 <= perSec.length; i++) if (perSec.slice(i, i + 3).every((p) => p.worst <= HITCH && p.blocked <= BLOCKED_MS)) { readyAt = perSec[i].at; break }
 check(moved !== null && moved - marks.in <= 1000, `keys answer: W moved the player ${moved === null ? 'not at all in 15 s' : `${((moved - marks.in) / 1000).toFixed(2)} s after landing`} (bound 1 s)`)
+// What the loader waited for, and how long each was the last thing it waited for.
+{
+  const last = {}
+  for (let i = 1; i < samples.length; i++) {
+    const x = samples[i]
+    if (x.t > (marks.loaderDone ?? Infinity)) break
+    for (const w of x.waits ?? []) last[w] = x.t
+  }
+  const said = Object.entries(last).sort((a, b) => b[1] - a[1]).map(([w, t]) => `${w} until ${s(t)}`)
+  console.log(`  the loader waited for: ${said.length ? said.join(', ') : 'nothing it names'}`)
+}
 // What was still loading as and after they landed.
 const at = (t) => samples.reduce((b, x) => (x.t <= t ? x : b), samples[0])
 for (const dt of [0, 2000, 5000, 10000, 20000]) {

@@ -289,7 +289,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
   if (!LOCAL || query.get('telemetry') === '1') {
     ready = ensureTelemetry()
   } else {
-    if (!globalThis.VW_LANDING) void behind(afterDissolve.then(() => ensureTelemetry()))
+    if (!globalThis.VW_LANDING) void behind('telemetry', afterDissolve.then(() => ensureTelemetry()))
     ready = Promise.resolve()
   }
 
