@@ -6,7 +6,7 @@
 // exits 0 and the run goes on.
 //
 //   node engine/sf/assemble/run.mjs --body <glassless.glb> --glass <with-glass.glb> --views <dir> --length-mm <n> --out <dir>
-//        [--baseline <one-mesh.glb>] [--sheet-with-glass <dir> --sheet-no-glass <dir> --sheet-mesh-views <dir>]
+//        [--baseline <one-mesh.glb>] [--sheet-with-glass <dir> --sheet-no-glass <dir> --sheet-mesh-views <dir>] [--key-views <dir> --key-mesh-views <dir>]
 //        [--from <node>] [--to <node>] [--only <node>[,<node>...]] [--force] [--list]
 //        [--reduce fast|blender] [--python <path>] [--blender <path>]
 //
@@ -136,6 +136,8 @@ const OPTIONS = {
   'sheet-with-glass': { type: 'string', description: "optional: the sheet's views with glass" },
   'sheet-no-glass': { type: 'string', description: "optional: the sheet's views with the glass removed" },
   'sheet-mesh-views': { type: 'string', description: 'optional: the views the glassless mesh was made from' },
+  'key-views': { type: 'string', description: 'optional: the key-colour views (glass magenta, head lamps green, tail lamps blue, markers yellow); turns on the lampmask node' },
+  'key-mesh-views': { type: 'string', description: 'optional, with --key-views: the views the glassless mesh was made from' },
   reduce: { type: 'string', description: 'the reduce route: fast (default) or blender (the old Blender stage)' },
   from: { type: 'string', description: 'start at this node' },
   to: { type: 'string', description: 'stop after this node' },
@@ -158,6 +160,7 @@ function main() {
   for (const k of ['body', 'glass', 'views', 'length-mm', 'out']) if (!o[k]) throw new Error(`--${k} is required (node engine/sf/assemble/run.mjs --list shows the nodes)`)
   const sheet = ['sheet-with-glass', 'sheet-no-glass', 'sheet-mesh-views'].filter((k) => o[k])
   if (sheet.length && sheet.length < 3) throw new Error('--sheet-with-glass, --sheet-no-glass and --sheet-mesh-views go together')
+  if (!o['key-views'] !== !o['key-mesh-views']) throw new Error('--key-views and --key-mesh-views go together')
   const lengthMm = Number(o['length-mm'])
   if (!(lengthMm > 0)) throw new Error(`--length-mm ${o['length-mm']} is not a length`)
   const out = resolve(o.out), work = join(out, 'work'), gates = join(out, 'gates')
@@ -165,7 +168,7 @@ function main() {
   const choices = list.nodes.find((n) => n.name === 'reduce')?.choices ?? {}
   if (!(reduce in choices)) throw new Error(`--reduce ${reduce} is none of ${Object.keys(choices).join(', ')}`)
   const vals = { out, work, gates, here: HERE, lengthMm, reduce }
-  for (const k of ['body', 'glass', 'views', 'baseline', 'sheet-with-glass', 'sheet-no-glass', 'sheet-mesh-views']) {
+  for (const k of ['body', 'glass', 'views', 'baseline', 'sheet-with-glass', 'sheet-no-glass', 'sheet-mesh-views', 'key-views', 'key-mesh-views']) {
     if (!o[k]) continue
     const p = resolve(o[k])
     if (!existsSync(p)) throw new Error(`--${k} ${p} does not exist`)

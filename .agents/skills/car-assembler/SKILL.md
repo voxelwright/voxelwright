@@ -104,6 +104,20 @@ same file loaded again.
 - `photogate.py` loaded a GLB reader from another scratch folder with `exec`. That reader is now the `glbslice.py`
   module.
 
+## Traps (lamp mask, #961)
+
+- The key views are edited copies of the car's source views: they carry wheels, the glassless body does not. `register_view` on a key
+  view put the side views 50 mm out (the wheels pull the silhouette fit); against the wheelless mesh views it is 7 to 8 mm.
+  `lampmask.py` therefore registers the mesh view to the body and the key view to the mesh view (`cutlamps.to_frame`, the same
+  call `glassmask.py` uses; both import it from `cutlamps.py`). Do not write a second registration.
+- The key views are a different size from the mesh views (the Rove's key views 1000 px, its mesh views 836 px): resize the key view to
+  the mesh view's size before `fit_frame`, whose scale grid stops at 0.85 to 1.15.
+- `car.glb` has one writer, `paintcheck`. `lampmask` writes `car-masked.glb` and `paintcheck` copies that when `--key-views` is given, so
+  no two nodes write the same file and the later nodes' inputs stay fresh.
+- A mask is a glTF image the standard slots do not use. It is attached as `extras.maskTexture` on the outside material (and named
+  `outside_mask`), which Blender and the other glTF readers ignore.
+- Alpha is stored as is (255 where reflector); `husk-pack.mjs` inverts it for the pack.
+
 ## Refresh when
 
 - open3d, SciPy or NumPy changes a major or minor version. Rerun the assembler on the first car and compare
