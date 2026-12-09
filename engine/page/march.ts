@@ -569,7 +569,7 @@ fn air(col: vec3f, rd: vec3f, dist: f32) -> vec3f { return mix(col, hazeColour(r
 // black. It falls off as the paint gets lighter (NIGHT_LIFT_FALLOFF x albedo luminance): an even lift that made the dark road
 // readable turned white walls to daylight. A surface that never sets nightAlbedo (the street's mesh car) takes the whole lift.
 // Without ?style=c the shader text is unchanged.
-const NIGHT_LIFT = [0.40, 0.40, 0.55] as const
+const NIGHT_LIFT = [0.58, 0.58, 0.78] as const
 const NIGHT_LIFT_FALLOFF = 8
 const lightWgsl = (useF16: boolean) => /* wgsl */ `
 ${STYLE_C ? `var<private> nightAlbedo: f32 = 0.0;
