@@ -1924,6 +1924,8 @@ export function living(o: {
               w.glass = filterGlassCoords(w.glass, res.kinds, w.size)
               updateHeroOccupancy(w.piece, res.kinds, w.size, res.dirty, before)
             } else {
+              // Its glass is what it was less the window taken, in the same order: no need to look again (#958).
+              glassCache.set(res.kinds, filterGlassCoords(w.glass, res.kinds, w.size))
               remeshWorn(w, res.kinds, w.size, res.surface)
             }
             for (const [fx, fy, fz] of res.centroids) {
