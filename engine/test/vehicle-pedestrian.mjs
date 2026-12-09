@@ -32,14 +32,14 @@ try {
     residents.sort((a, b) => Math.hypot(a.at[0] - v.eye[0], a.at[2] - v.eye[2]) - Math.hypot(b.at[0] - v.eye[0], b.at[2] - v.eye[2]))
     const target = residents.find(p => {
       const [x, y, z] = p.at
-      for (let dx = -105; dx <= 15; dx += 5) for (let dz = -10; dz <= 10; dz += 5) {
+      for (let dx = -145; dx <= 15; dx += 5) for (let dz = -10; dz <= 10; dz += 5) {
         if (Math.abs(e.feet(Math.round(x + dx), Math.round(z + dz)) - y) > 3) return false
       }
       return true
     })
     if (!target) throw new Error('no resident beside a clear stretch of pavement')
     const { seed, at: [x, y, z] } = target
-    const car = await e.alive.spawn(e.car([Math.round(x) - 100, Math.round(y) + 2, Math.round(z) - 9]))
+    const car = await e.alive.spawn(e.car([Math.round(x) - 140, Math.round(y) + 2, Math.round(z) - 9]))
     e.alive.mount(car)
     return { seed, x, y, z }
   }, !!sf)

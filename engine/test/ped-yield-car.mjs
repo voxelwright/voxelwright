@@ -1,0 +1,452 @@
+// Deterministic CPU + WASM regression checks for pedestrians yielding to slow-rolling cars (#738).
+// Proves with `vehicle-pedestrian.ts`, `street.ts`, real `core.wasm`, and `detectPedestrianGlitches`:
+//   1. Unit geometry & hysteresis of `evaluateRollingCarYield` / `rollingCarOf`:
+//      - walking-pace car rolling toward a walker in its swept corridor -> 'step' clear of the car
+//      - walker approaching the corridor from the side -> 'wait' at the driveway edge
+//      - parallel sidewalk walker beside slow street traffic -> null (no false stops)
+//      - reversing car & car starting from rest with throttle pressed -> yields
+//      - wall-blocked lateral side -> steps to the open side
+//      - car at speed (> ROLL_YIELD_MAX_SPEED) -> null (no polite yield)
+//   2. Full `street.ts` + WASM ORCA + `strikePedestrians` driveway entry (7.2 km/h):
+//      walkers stop or step aside, 0 walkers struck, then resume walking once the car passes, 0 glitches.
+//   3. Full `street.ts` + WASM ORCA + `strikePedestrians` garage exit (0 -> 7.2 km/h):
+//      0 walkers struck in the doorway.
+//   4. Full `street.ts` + WASM ORCA + `strikePedestrians` car at speed (27 km/h):
+//      still knocks down a walker directly in its path.
+//
+//   node engine/test/ped-yield-car.mjs
+import { readFile } from 'node:fs/promises'
+import { street } from '../page/street.ts'
+import { detectPedestrianGlitches } from '../page/recorder.ts'
+import {
+  evaluateRollingCarYield,
+  ROLL_YIELD_MAX_SPEED,
+  rollingCarOf,
+  strikePedestrians,
+} from '../page/vehicle-pedestrian.ts'
+
+const failures = []
+const check = (ok, what) => {
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`)
+  if (!ok) failures.push(what)
+}
+
+const wasmPath = new URL('../page/core.wasm', import.meta.url)
+const wasmBytes = await readFile(wasmPath)
+async function freshCore() {
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {})
+  return instance.exports
+}
+
+function applyRuns(core, runs) {
+  const words = [1, runs.length]
+  for (const r of runs) words.push(r[0], r[1], r[2], r[3], r[4])
+  const ptr = core.edits_room(words.length)
+  new Int32Array(core.memory.buffer, ptr, words.length).set(words)
+  core.world_edit(-1)
+}
+
+// ── 1. Unit geometry & hysteresis of rolling-car yield ──────────────────────
+console.log('1. vehicle-pedestrian.ts rolling-car yield geometry, wall probe, reverse & speed bounds')
+{
+  const carSize = [42, 16, 20]
+  const carCom = [21, 8, 10]
+  // Car rolling East (+x) at 20 cells/s (7.2 km/h), centered at (0, 0, 0): front bumper at x = +21, halfW = 10.
+  const rolling = rollingCarOf(7, [0, 8, 0], [1, 0, 0], carSize, 20, 0.5, carCom, 0)
+  check(rolling !== null && rolling.mx === 1 && rolling.mz === 0 && rolling.hl === 21 && rolling.hw === 10,
+    'rollingCarOf builds East-bound travel frame at walking pace (20 cells/s)')
+
+  // 1a. Walker directly in front of bumper (x = +45, z = +2) -> steps aside toward +z (nearer edge).
+  const stepRes = evaluateRollingCarYield(45, 0, 2, 0, 12, 3.05, [rolling])
+  check(stepRes?.action === 'step' && stepRes.side === 1 && stepRes.dirZ > 0.85,
+    `walker in front of rolling car steps aside (action=${stepRes?.action}, side=${stepRes?.side}, dirZ=${stepRes?.dirZ?.toFixed(2)})`)
+
+  // 1b. Wall on +z side -> flips to open -z side!
+  const wallRes = evaluateRollingCarYield(45, 0, 4, 0, 12, 3.05, [rolling], undefined, undefined, undefined, (_px, _py, _pz, _rx, _rz, sign) => (sign === 1 ? 0 : 24))
+  check(wallRes?.action === 'step' && wallRes.side === -1 && wallRes.dirZ < -0.85,
+    `walker with wall on +z side steps to open -z side (side=${wallRes?.side}, dirZ=${wallRes?.dirZ?.toFixed(2)})`)
+
+  // 1c. Walker approaching driveway from North (z = -28, walking South +z at 13 cells/s) -> waits at edge.
+  const waitRes = evaluateRollingCarYield(42, 0, -28, 0, 13, 3.05, [rolling])
+  check(waitRes?.action === 'wait',
+    `walker approaching driveway perpendicularly waits at the edge (action=${waitRes?.action})`)
+
+  // 1d. Walker walking AWAY from driveway (z = -28, walking North -z at 13 cells/s) -> keeps walking (null).
+  const awayRes = evaluateRollingCarYield(42, 0, -28, 0, -13, 3.05, [rolling])
+  check(awayRes === null, `walker already past the driveway keeps walking (got ${awayRes?.action ?? 'null'})`)
+
+  // 1e. Sidewalk walker walking PARALLEL to a slow street car (z = -28, walking East +x) -> null (no false stop).
+  const parallelRes = evaluateRollingCarYield(42, 0, -28, 13, 0, 3.05, [rolling])
+  check(parallelRes === null, `sidewalk walker walking parallel to slow street car is not stopped (got ${parallelRes?.action ?? 'null'})`)
+
+  // 1f. Car reversing slowly West (-x, speed = -18) -> walker behind rear bumper (x = -45) steps aside.
+  const reversing = rollingCarOf(8, [0, 8, 0], [1, 0, 0], carSize, -18, -0.5, carCom, 0)
+  const revRes = evaluateRollingCarYield(-45, 0, 1, 0, 12, 3.05, [reversing])
+  check(reversing !== null && reversing.mx === -1 && revRes?.action === 'step',
+    `walker behind slowly reversing car steps aside (mx=${reversing?.mx}, action=${revRes?.action})`)
+
+  // 1g. Car starting from rest inside a garage bay (speed = 0, throttle go = +0.55) -> walker outside door yields.
+  const starting = rollingCarOf(9, [0, 8, 0], [1, 0, 0], carSize, 0, 0.55, carCom, 0)
+  const startRes = starting ? evaluateRollingCarYield(42, 0, 0, 0, 12, 3.05, [starting]) : null
+  check(starting !== null && startRes?.action === 'step',
+    `car starting to roll from rest with throttle pressed alerts walkers outside the door (action=${startRes?.action})`)
+
+  // 1h. Parked car (speed = 0, go = 0) -> null (handled by static ORCA).
+  const parked = rollingCarOf(10, [0, 8, 0], [1, 0, 0], carSize, 0, 0, carCom, 0)
+  check(parked === null, 'parked car with zero throttle produces no rolling-car yield')
+
+  // 1i. Car at speed (> ROLL_YIELD_MAX_SPEED) -> does NOT trigger new yield; already-clear walker waits while car accelerates past.
+  const fast = rollingCarOf(11, [0, 8, 0], [1, 0, 0], carSize, 65, 1, carCom, 0)
+  const freshFast = fast ? evaluateRollingCarYield(45, 0, 0, 0, 12, 3.05, [fast]) : null
+  const inPathFast = fast ? evaluateRollingCarYield(45, 0, 0, 0, 12, 3.05, [fast], 11, 1, 'step') : null
+  const clearedFast = fast ? evaluateRollingCarYield(25, 0, 22, 0, -12, 3.05, [fast], 11, 1, 'wait') : null
+  check(freshFast === null && inPathFast === null,
+    'car at speed (65 cells/s = 23.4 km/h) does not yield fresh or still-in-path walkers')
+  check(clearedFast?.action === 'wait',
+    `walker who already stepped clear keeps waiting as car accelerates past 52 cells/s (action=${clearedFast?.action})`)
+
+  const hystCar = rollingCarOf(7, [0, 8, 0], [1, 0, 0], carSize, ROLL_YIELD_MAX_SPEED + 4, 0.4, carCom, 0)
+  const freshAtHyst = hystCar ? evaluateRollingCarYield(45, 0, 0, 0, 12, 3.05, [hystCar]) : null
+  const keptAtHyst = hystCar ? evaluateRollingCarYield(45, 0, 0, 0, 12, 3.05, [hystCar], 7, 1, 'step') : null
+  check(freshAtHyst === null && keptAtHyst?.action === 'step',
+    `speed hysteresis ignores fresh car above ${ROLL_YIELD_MAX_SPEED} cells/s while holding active yield cleanly`)
+}
+
+// ── Shared Headless `street.ts` + Real `core.wasm` Driveway Harness ─────────
+async function runDrivewaySim({ cx = 700, cz = 4070, walks, wallRuns = [], makeCar }, fn) {
+  const core = await freshCore()
+  const fy = core.feet_at(cx, cz)
+  if (wallRuns.length) {
+    applyRuns(core, wallRuns(fy))
+    core.nav_bake_area(cx, cz, 3, 64)
+  }
+  const origFetch = globalThis.fetch
+  const origWorker = globalThis.Worker
+  const origMatchMedia = globalThis.matchMedia
+  const origDocument = globalThis.document
+  const sq = { walk: walks, roads: [], park: [], rail: [], heads: [] }
+
+  globalThis.Worker = class { postMessage() {} terminate() {} }
+  globalThis.matchMedia = () => ({ matches: false })
+  globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
+  globalThis.fetch = async (url) => {
+    const s = String(url)
+    if (s.endsWith('life/index.json')) return new Response(JSON.stringify({ life: { '500.0_4250.0': { path: 'sq.json' } } }), { status: 200 })
+    if (s.endsWith('life/sq.json')) return new Response(JSON.stringify(sq), { status: 200 })
+    if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [] }), { status: 200 })
+    return new Response('{}', { status: 404 })
+  }
+
+  let clockSec = 1000
+  const car = makeCar(fy)
+  const noopPieces = { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} }
+  const noopAlive = {
+    things: [car],
+    riding: car,
+    where: (th) => th._where ?? null,
+    spawn: async () => ({ alive: false }),
+    place() {},
+    kick() {},
+    vanish() {},
+    hit() {},
+    mount() {},
+  }
+  const noopHud = { cue: () => ({ remove() {} }), notice() {} }
+  const noopInput = { held: () => false, always: () => () => {}, push: () => () => {} }
+
+  try {
+    const st = street({
+      life: new URL('http://local/life/'),
+      cars: new URL('http://local/cars/'),
+      land: core,
+      hour: () => 13,
+      rain: () => 0,
+      clock: () => clockSec,
+      shocks: [],
+      bodies: () => [],
+      settled: () => [],
+      feet: () => null,
+      pieces: noopPieces,
+      alive: noopAlive,
+      vehicleRagdolls: true,
+      hud: noopHud,
+      input: noopInput,
+    })
+    const view = { eye: [cx, fy + 18, cz], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+    st.warmAt(cx, cz)
+    for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 10))
+    let simSec = 0
+    const step = (dt = 1 / 60) => {
+      simSec += dt
+      clockSec += dt
+      return st.folk(view, simSec)
+    }
+    await fn({ core, car, fy, step, getSimSec: () => simSec })
+  } finally {
+    globalThis.fetch = origFetch
+    globalThis.Worker = origWorker
+    globalThis.matchMedia = origMatchMedia
+    globalThis.document = origDocument
+  }
+}
+
+// Helper: quaternion for yaw around +Y when car local +X points along `(fx, fz)`.
+function yawQuat(fx, fz) {
+  const ang = Math.atan2(-fz, fx)
+  return [0, Math.sin(ang * 0.5), 0, Math.cos(ang * 0.5)]
+}
+
+// ── 2. Slow driveway entry across a busy SF pavement into a garage doorway ──
+console.log('2. Slow car rolling across pavement into garage doorway: walkers yield/step aside, 0 struck, then resume')
+{
+  const cx = 700, cz = 4070
+  // Dense N-S pavement segments so multiple Ring-1 walkers stroll across the driveway in both directions.
+  const walks = []
+  for (let k = -3; k <= 3; k++) {
+    walks.push([100 + k * 2, 101 + k * 2, 0, 100, cx + k * 2, cz - 240, cx + k * 2, cz + 240])
+  }
+  const body = { size: [42, 16, 20], com: [21, 8, 10] }
+  await runDrivewaySim({
+    cx, cz, walks,
+    makeCar: (fy) => ({
+      id: 42,
+      alive: true,
+      controls: 'drive',
+      size: body.size,
+      motor: { front: 0 },
+      state: { speed: 0, go: 0 },
+      _where: { at: [cx - 260, fy + 8, cz], front: [1, 0, 0], com: body.com },
+    }),
+  }, async ({ core, car, fy, step, getSimSec }) => {
+    const dt = 1 / 60
+    const rot = yawQuat(1, 0)
+    // Warm up 1 s so Ring-1 walkers are populated along the N-S sidewalk, then pick a live moving walker as the driveway center.
+    let list = []
+    for (let f = 0; f < 60; f++) list = step(dt)
+    const target = list.find((p) => p.lod === 1 && (p.walking ?? 0) > 0.5 && Math.abs(p.at[2] - cz) < 160)
+      ?? list.find((p) => p.lod === 1 && Math.abs(p.at[2] - cz) < 180)
+    const doorZ = target ? target.at[2] : cz
+    // Build a solid garage facade wall at x = cx + 18 with a 4.2 m open doorway centered on `doorZ`.
+    const runs = []
+    for (let y = fy; y < fy + 26; y++) {
+      for (let z = Math.round(doorZ) - 140; z < Math.round(doorZ) - 21; z++) runs.push([cx + 18, cx + 24, y, z, 8])
+      for (let z = Math.round(doorZ) + 22; z <= Math.round(doorZ) + 140; z++) runs.push([cx + 18, cx + 24, y, z, 8])
+    }
+    applyRuns(core, runs)
+    core.nav_bake_area(cx, Math.round(doorZ), 3, 64)
+
+    // Place the car ~3.5 m West of the sidewalk aiming straight at `target` through the doorway.
+    car._where.at[0] = cx - 58
+    car._where.at[2] = doorZ
+
+    const struckSeeds = new Set()
+    const yieldedSeeds = new Set()
+    let steppedCount = 0
+    let waitedCount = 0
+    const prevMap = new Map(), overlapMap = new Map()
+    const stuckFindings = [], teleportFindings = []
+    let nextGlitchCheck = getSimSec() + 1.0
+
+    // Roll East at 20 cells/s (7.2 km/h) across the sidewalk into the bay at x = cx + 75.
+    const rollSpeed = 20
+    for (let f = 0; f < 540; f++) {
+      const fromPos = [...car._where.at]
+      if (car._where.at[0] < cx + 75) {
+        car.state.speed = rollSpeed
+        car.state.go = 0.55
+        car._where.at[0] += rollSpeed * dt
+      } else {
+        car.state.speed = 0
+        car.state.go = 0
+      }
+      const toPos = [...car._where.at]
+      list = step(dt)
+      for (const p of list) {
+        if (p.activity === 'yielding_step') { yieldedSeeds.add(p.seed); steppedCount++ }
+        if (p.activity === 'yielding_wait') { yieldedSeeds.add(p.seed); waitedCount++ }
+      }
+      strikePedestrians(body, { fromPos, toPos, fromRot: rot, toRot: rot }, dt, list, (p) => struckSeeds.add(p.seed))
+      if (getSimSec() >= nextGlitchCheck) {
+        nextGlitchCheck += 1.0
+        for (const fd of detectPedestrianGlitches(list, prevMap, overlapMap, getSimSec() * 1000, (x, z) => core.ground_at(x, z), (x, z) => core.top_at(x, z), [cx, fy, doorZ], 400)) {
+          if (fd.subtype === 'stuck') stuckFindings.push(fd)
+          if (fd.subtype === 'teleport') teleportFindings.push(fd)
+        }
+      }
+    }
+    const stillYieldingAfter = list.filter((p) => p.activity === 'yielding_step' || p.activity === 'yielding_wait').length
+    check(Boolean(target), `aimed slow garage entry directly across live Ring-1 walker at z=${doorZ.toFixed(1)}`)
+    check(yieldedSeeds.size >= 1 && steppedCount > 0 && waitedCount > 0,
+      `walkers both stepped aside and waited for the slow-rolling car (${yieldedSeeds.size} walkers, stepFrames=${steppedCount}, waitFrames=${waitedCount})`)
+    check(struckSeeds.size === 0,
+      `0 walkers struck while rolling slowly across the pavement into the doorway (struck=${struckSeeds.size})`)
+    check(stillYieldingAfter === 0,
+      `all walkers resumed normal walking once the car cleared the pavement (stillYielding=${stillYieldingAfter})`)
+    check(stuckFindings.length === 0 && teleportFindings.length === 0,
+      `0 stuck or teleport pedestrian glitches during driveway yield (stuck=${stuckFindings.length}, teleport=${teleportFindings.length})`)
+  })
+}
+
+// ── 3. Slow garage exit (starting from rest inside the bay, rolling West) ───
+console.log('3. Slow car pulling out of garage doorway (0 -> 7.2 km/h): 0 walkers struck in the doorway')
+{
+  const cx = 700, cz = 4070
+  const walks = []
+  for (let k = -2; k <= 2; k++) {
+    walks.push([200 + k * 2, 201 + k * 2, 0, 100, cx + k * 2, cz - 240, cx + k * 2, cz + 240])
+  }
+  const body = { size: [42, 16, 20], com: [21, 8, 10] }
+  await runDrivewaySim({
+    cx, cz, walks,
+    makeCar: (fy) => ({
+      id: 43,
+      alive: true,
+      controls: 'drive',
+      size: body.size,
+      motor: { front: 0 },
+      state: { speed: 0, go: 0 },
+      _where: { at: [cx + 240, fy + 8, cz], front: [-1, 0, 0], com: body.com },
+    }),
+  }, async ({ car, step }) => {
+    const dt = 1 / 60
+    const rot = yawQuat(-1, 0)
+    let list = []
+    for (let f = 0; f < 60; f++) list = step(dt)
+    const target = list.find((p) => p.lod === 1 && Math.abs(p.at[2] - cz) < 180)
+    const doorZ = target ? target.at[2] : cz
+    // Position the car inside the bay 4.5 m behind the sidewalk, aimed straight out across `target`.
+    car._where.at[0] = cx + 45
+    car._where.at[2] = doorZ
+
+    const struckSeeds = new Set()
+    let stepped = 0, waited = 0
+    let speed = 0
+    for (let f = 0; f < 420; f++) {
+      const fromPos = [...car._where.at]
+      if (car._where.at[0] > cx - 80) {
+        speed = Math.min(20, speed + 35 * dt) // smooth acceleration 0 -> 7.2 km/h
+        car.state.speed = speed
+        car.state.go = 0.55
+        car._where.at[0] -= speed * dt
+      } else {
+        speed = 0
+        car.state.speed = 0
+        car.state.go = 0
+      }
+      const toPos = [...car._where.at]
+      list = step(dt)
+      for (const p of list) {
+        if (p.activity === 'yielding_step') stepped++
+        if (p.activity === 'yielding_wait') waited++
+      }
+      strikePedestrians(body, { fromPos, toPos, fromRot: rot, toRot: rot }, dt, list, (p) => struckSeeds.add(p.seed))
+    }
+    check(Boolean(target) && (stepped > 0 || waited > 0), `walker right outside the doorway yielded as the car pulled out (stepFrames=${stepped}, waitFrames=${waited})`)
+    check(struckSeeds.size === 0,
+      `0 walkers struck while accelerating out of the garage doorway across the pavement (struck=${struckSeeds.size})`)
+  })
+}
+
+// ── 4. Car accelerating from rest past release speed (0 -> 75 cells/s) ──────
+console.log('4. Car accelerating from rest past 52 cells/s: walker who stepped clear stays clear until car passes')
+{
+  const cx = 700, cz = 4070
+  const walks = [
+    [350, 351, 0, 100, cx - 180, cz, cx + 180, cz],
+  ]
+  const body = { size: [42, 16, 20], com: [21, 8, 10] }
+  await runDrivewaySim({
+    cx, cz, walks,
+    makeCar: (fy) => ({
+      id: 45,
+      alive: true,
+      controls: 'drive',
+      size: body.size,
+      motor: { front: 0 },
+      state: { speed: 0, go: 0 },
+      _where: { at: [cx - 260, fy + 8, cz], front: [1, 0, 0], com: body.com },
+    }),
+  }, async ({ car, step }) => {
+    const dt = 1 / 60
+    const rot = yawQuat(1, 0)
+    let list = []
+    for (let f = 0; f < 30; f++) list = step(dt)
+    const target = list.find((p) => p.lod === 1 && Math.abs(p.at[2] - cz) < 4)
+    check(Boolean(target), `found Ring-1 walker ahead of accelerating car (${target ? `x=${target.at[0].toFixed(1)}` : 'none'})`)
+    if (target) {
+      // 5.8 m bumper gap (79 cells center-to-center) accelerating at 25 cells/s² through 42 and 52 cells/s up to 75 cells/s.
+      car._where.at[0] = target.at[0] - 79
+      car._where.at[2] = target.at[2]
+      const struckSeeds = new Set()
+      let speed = 0
+      let waitedAboveRelease = 0
+      for (let f = 0; f < 240; f++) {
+        const fromPos = [...car._where.at]
+        speed = Math.min(75, speed + 25 * dt)
+        car.state.speed = speed
+        car.state.go = 0.8
+        car._where.at[0] += speed * dt
+        const toPos = [...car._where.at]
+        list = step(dt)
+        if (speed > 52) {
+          const w = list.find((p) => p.seed === target.seed)
+          if (w?.activity === 'yielding_wait') waitedAboveRelease++
+        }
+        strikePedestrians(body, { fromPos, toPos, fromRot: rot, toRot: rot }, dt, list, (p) => struckSeeds.add(p.seed))
+      }
+      check(waitedAboveRelease > 0, `walker who stepped clear stayed waiting as car passed above 52 cells/s (waitFrames=${waitedAboveRelease})`)
+      check(!struckSeeds.has(target.seed), `walker did not walk back into the side of the accelerating car (struck=${struckSeeds.size})`)
+    }
+  })
+}
+
+// ── 5. Car at speed still knocks pedestrians down as before ─────────────────
+console.log('5. Car at speed (27 km/h) still knocks down a walker directly in its path')
+{
+  const cx = 700, cz = 4070
+  const walks = [
+    [300, 301, 0, 100, cx - 180, cz, cx + 180, cz],
+  ]
+  const body = { size: [42, 16, 20], com: [21, 8, 10] }
+  await runDrivewaySim({
+    cx, cz, walks,
+    makeCar: (fy) => ({
+      id: 44,
+      alive: true,
+      controls: 'drive',
+      size: body.size,
+      motor: { front: 0 },
+      state: { speed: 0, go: 0 },
+      _where: { at: [cx - 260, fy + 8, cz], front: [1, 0, 0], com: body.com },
+    }),
+  }, async ({ car, step }) => {
+    const dt = 1 / 60
+    const rot = yawQuat(1, 0)
+    let list = []
+    for (let f = 0; f < 30; f++) list = step(dt)
+    const target = list.find((p) => p.lod === 1 && Math.abs(p.at[2] - cz) < 4)
+    check(Boolean(target), `found Ring-1 sidewalk target walker on car path (${target ? `x=${target.at[0].toFixed(1)}` : 'none'})`)
+    if (target) {
+      car._where.at[0] = target.at[0] - 110
+      car._where.at[2] = target.at[2]
+      const struckSeeds = new Set()
+      const fastSpeed = 75 // 7.5 m/s = 27 km/h (> ROLL_YIELD_MAX_SPEED)
+      for (let f = 0; f < 180 && struckSeeds.size === 0; f++) {
+        const fromPos = [...car._where.at]
+        car.state.speed = fastSpeed
+        car.state.go = 1
+        car._where.at[0] += fastSpeed * dt
+        const toPos = [...car._where.at]
+        list = step(dt)
+        strikePedestrians(body, { fromPos, toPos, fromRot: rot, toRot: rot }, dt, list, (p) => struckSeeds.add(p.seed))
+      }
+      check(struckSeeds.size >= 1, `car at speed (75 cells/s = 27 km/h) still strikes walker (struck=${struckSeeds.size})`)
+    }
+  })
+}
+
+if (failures.length) {
+  console.error(`\nped-yield-car: ${failures.length} FAILED:\n  ${failures.join('\n  ')}`)
+  process.exit(1)
+}
+console.log('\nped-yield-car: ok')

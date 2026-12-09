@@ -68,7 +68,9 @@ their line numbers move daily. When a fact here and the code disagree, the code 
   from `about.mjs`. Both write absolute world positions into the `f32` buffer from `crowd_agents_ptr`
   (`soa[CROWD_POS_X * cap + i]`, `soa[FIELD_POS_X * cap + i]`); `nav_find_path` and `nav_flow_*` take absolute
   `f32` coordinates too. `street.ts` steps it every frame with the frame `dt`; parked and nearby cars enter as
-  wall segments and static circles.
+  wall segments and static circles (player-driven cars stay in ORCA up to `ROLL_YIELD_MAX_SPEED = 42` cells/s,
+  where Ring 1 walkers also run `evaluateRollingCarYield` from `vehicle-pedestrian.ts` to step aside or wait at
+  driveways before resuming; above 42 cells/s the car skips ORCA so `strikePedestrians` resolves high-speed knockdown).
 - **Rule actors** (`about.mjs`): `PACE = 13` cells/s; up to `WASM_SEARCHES_PER_TICK = 12` `nav_find_path`
   calls a tick, else the JS grid A* `way()` (`GRID = 4`, `LOOKED_MOST = 900`, greedy weight 1.3). ORCA only
   when two or more moving actors are within 140 cells.
