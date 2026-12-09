@@ -890,7 +890,7 @@
     "engine/kit/package.json": [
       "name"
     ],
-    "deploy/cloudflare.config.ts": "lines:^name: world"
+    "deploy/cloudflare.config.ts": "lines:name:|domains:"
   },
   "guide/quickstart.md": {
     "world": "file",

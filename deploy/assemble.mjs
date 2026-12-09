@@ -11,7 +11,7 @@
 //     page never asks for them (sf/build.mjs reads them from ~/.village to draw the road's marks).
 // The Brotli copies are kept only where worker.mjs sends them (releases/, bay/); the platform compresses the rest.
 //
-//   node deploy/assemble.mjs [--realm engine/dist-sf] [--site site/dist]
+//   node deploy/assemble.mjs [--realm engine/dist-sf] [--site site/dist] [--dev] [--world-only]
 import { createHash } from 'node:crypto'
 import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
@@ -22,6 +22,8 @@ import { securityHeaders } from './worker.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url)), repo = dirname(here)
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return resolve(repo, at > 0 ? process.argv[at + 1] : fallback) }
+const flag = (name) => process.argv.includes(`--${name}`)
+const dev = flag('dev'), worldOnly = flag('world-only')
 const realm = arg('realm', 'engine/dist-sf'), site = arg('site', 'site/dist')
 const fail = (why) => { console.error(`assemble: ${why}`); process.exit(1) }
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
@@ -87,8 +89,8 @@ const favicon = siteFiles.get('blog/favicon.svg')
 if (!favicon) fail(`${relative(repo, site)} holds no blog/favicon.svg: cd site && npm run build`)
 placeWorld(favicon, 'favicon.svg')
 const personal = 'https://zahynailo.dev'
-const worldOrigin = 'https://voxelwright.world'
-const TITLE = 'Voxelwright — San Francisco'
+const worldOrigin = dev ? 'https://dev.voxels.world' : 'https://voxelwright.world'
+const TITLE = dev ? 'Voxelwright (Dev) — San Francisco' : 'Voxelwright — San Francisco'
 const DESCRIPTION = 'San Francisco at true size in 10 cm voxels, drawn live with WebGPU in the browser. Walk it, drive it, or make things in it by talking to your own AI.'
 const CARD_ALT = 'The Voxelwright plate over San Francisco’s voxel skyline: “San Francisco in 10 cm WebGPU voxels”, voxelwright.world.'
 const attr = (text) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
@@ -100,7 +102,8 @@ function worldPage(html) {
     .replace(/<title>[^<]*<\/title>/, `<title>${attr(TITLE)}</title>`)
     .replace('<link rel="icon" href="data:,">', '<link rel="icon" href="/favicon.svg" type="image/svg+xml">')
   const themeMeta = /<meta\s+name="theme-color"/i.test(page) ? '' : '<meta name="theme-color" content="#10141a">\n'
-  return page.replace('</head>', `${themeMeta}<link rel="manifest" href="/manifest.webmanifest">
+  const robotsMeta = dev ? '<meta name="robots" content="noindex, nofollow">\n' : ''
+  return page.replace('</head>', `${themeMeta}${robotsMeta}<link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -178,7 +181,7 @@ function assemble(folder, entries, headers, world) {
 
   if (world) {
     page('404.html', NOT_FOUND)
-    writeFileSync(join(out, 'robots.txt'), 'User-agent: *\nAllow: /\n')
+    writeFileSync(join(out, 'robots.txt'), dev ? 'User-agent: *\nDisallow: /\n' : 'User-agent: *\nAllow: /\n')
     // Build the PWA service worker with a deterministic shell version and precache list from the assembled output.
     const isCoreShell = (p) => (
       p === 'manifest.webmanifest' ||
@@ -225,6 +228,7 @@ function assemble(folder, entries, headers, world) {
       '# release itself and the binary files are sent by worker.mjs, which sets their headers.',
       '/*',
       ...security,
+      ...(dev ? ['  X-Robots-Tag: noindex, nofollow'] : []),
       '/current.json',
       '  Cache-Control: no-cache',
       ...earlyHints,
@@ -269,5 +273,5 @@ function assemble(folder, entries, headers, world) {
   if (biggest > 25 * 1048576) fail('a file over 25 MiB: over the Workers limit for one static asset')
 }
 
-assemble('dist', siteFiles, siteHeaders, false)
-assemble('dist-world', worldFiles, '', true)
+if (!worldOnly) assemble('dist', siteFiles, siteHeaders, false)
+assemble(dev ? 'dist-world-dev' : 'dist-world', worldFiles, '', true)

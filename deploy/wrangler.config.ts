@@ -3,5 +3,10 @@
 import { defineWranglerConfig } from "wrangler/experimental-config";
 
 export default defineWranglerConfig(({ mode }) => ({
-  assetsDirectory: mode === "world" ? "dist-world" : mode === "audio" ? "dist-audio" : mode === "studio" ? "dist-studio" : "dist",
+  assetsDirectory:
+    mode === "world" ? "dist-world"
+    : mode === "world-dev" ? "dist-world-dev"
+    : mode === "audio" ? "dist-audio"
+    : mode === "studio" ? "dist-studio"
+    : "dist",
 }));

@@ -3,16 +3,17 @@ title: Deploy
 description: How San Francisco reaches voxelwright.world and the blog reaches zahynailo.dev, from assembly to rollback.
 ---
 
-Two Cloudflare Workers serve everything public. **`voxelwright`** serves the San Francisco realm at voxelwright.world. **`zahynailo`** serves the owner's front page and blog at zahynailo.dev. Both are built from one checkout by [deploy/](https://github.com/voxelwright/voxelwright/tree/main/deploy), and every push to main that touches `engine/`, `site/` or `deploy/` (other than documentation Markdown) ships both.
+Two public Cloudflare Workers serve `voxels.world` and `zahynailo.dev`, alongside `voxelwright-dev` (`dev.voxels.world`) for staging/dev builds, `voxelwright-audio`, and `voxelwright-studio`. **`voxelwright`** serves the San Francisco realm at voxels.world. **`zahynailo`** serves the owner's front page and blog at zahynailo.dev. All are built from one checkout by [deploy/](https://github.com/voxelwright/voxelwright/tree/main/deploy): pushes to `main` auto-deploy to `dev.voxels.world` (when `vars.DEV_DEPLOY == 'on'`), while production deploys (`voxels.world` + `zahynailo.dev`) and GitHub Releases run only on manual `workflow_dispatch`.
 
 | Worker | Domains | Assets folder | Worker code |
 | --- | --- | --- | --- |
 | `voxelwright` | voxels.world, www.voxels.world, voxelwright.world, www.voxelwright.world | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*`, `/weather`, `/api/feedback`, and `/api/admin/*` |
+| `voxelwright-dev` | dev.voxels.world | `deploy/dist-world-dev` | `worker.mjs` (entry point `world-worker.mjs`; isolated from prod D1/R2 by default and serves `X-Robots-Tag: noindex, nofollow`) |
 | `voxelwright-audio` | audio.voxelwright.world | `deploy/dist-audio` | `audio-worker.mjs` for `/auth/*`, `/api/*`, `/audio/*`, `/staging/*` and `/mcp` (public listening from Cloudflare + Cloudflare Access gated edits proxied to the VPS origin) |
 | `zahynailo` | zahynailo.dev, www.zahynailo.dev | `deploy/dist` | none: static assets only |
 | `voxelwright-studio` | studio.voxelwright.world | `deploy/dist-studio` | none: static assets only (see [Studio](#studio)) |
 
-One [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/cloudflare.config.ts) describes all four. `cf deploy --mode world` picks `voxelwright`, `cf deploy --mode audio` picks `voxelwright-audio`, `cf deploy --mode studio` picks `voxelwright-studio`, and plain `cf deploy` picks `zahynailo`. [wrangler.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/wrangler.config.ts) points each mode at its folder. None of the Workers has a `workers.dev` address (`workersDev: false`), so nothing reaches them without the zones' rules in front.
+One [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/cloudflare.config.ts) describes all targets. `cf deploy --mode world` picks `voxelwright`, `cf deploy --mode world-dev` picks `voxelwright-dev`, `cf deploy --mode audio` picks `voxelwright-audio`, `cf deploy --mode studio` picks `voxelwright-studio`, and plain `cf deploy` picks `zahynailo`. [wrangler.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/wrangler.config.ts) points each mode at its folder. None of the Workers has a `workers.dev` address (`workersDev: false`), so nothing reaches them without the zones' rules in front.
 
 ## How a request is answered
 
@@ -40,7 +41,7 @@ Cloudflare runs a zone's Single Redirect rules before either Worker. Then each W
 [assemble.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/assemble.mjs) turns one realm build and one site build into the two folders. It refuses to run unless `engine/dist-sf/sf/index.html`, `site/dist/index.html` and `site/dist/blog/index.html` exist.
 
 - **`deploy/dist`** is `site/dist` (the front page at `/` and `/lite/`, the blog under `/blog/`, `/robots.txt`, `/404.html` and the site's `_headers`) with the realm's first view laid over `/`. [landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/landing.mjs) takes the realm build's `landing/` folder (`engine/sf/build.mjs`: the slim landing bundle, the release objects its still view reads, gzipped as `<file>.gz` because this Worker runs no code), puts its files beside the site's, lays its page over the front page and adds their caching to `_headers`. A browser without WebGPU, `?view=2d`, reduced motion or a failed engine gets the front page as `/lite/` has it. A realm built without a `landing/` folder leaves `/` as the plain front page. See [the site](/site#the-realms-first-view-at-).
-- **`deploy/dist-world`** is `engine/dist-sf` with its `sf/` folder lifted to the root, beside the engine's own folders. Assembly then:
+- **`deploy/dist-world`** (or **`deploy/dist-world-dev`** when `assemble.mjs --dev` is passed for `dev.voxels.world`; `--world-only` skips writing `deploy/dist`) is `engine/dist-sf` with its `sf/` folder lifted to the root, beside the engine's own folders. Assembly then:
   - adds the early-alpha notice (`alpha.js`) to every HTML page through [notice.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/notice.mjs), and publishes the sign it shows, `deploy/alpha-sign.webp`, at `/alpha-sign.webp`;
   - marks `index.html` `data-opens="map"`, so the realm opens straight on the map (the first view is zahynailo.dev's now; `?first=1` keeps it), gives it the title `Voxelwright — San Francisco`, a description, the site's favicon (`/favicon.svg`, from the site build), its canonical and Open Graph and X tags, and points its `/blog/` links at zahynailo.dev;
   - publishes the world's own share card, `deploy/og-world.png` (1200 × 630, the voxel skyline under the Voxelwright plate), at `/og.png`;
@@ -134,7 +135,7 @@ Measured on voxels.world on December 9, 2026, with a new visitor in headless Chr
 
 ### On the Workers Free plan
 
-The bill is always $0, and the risk is an outage instead. The account gets 100,000 Worker requests a day, shared by all its Workers (`voxelwright-audio` too). That is about **400 visitors a day**, or 100 who drive around for long. Past it the city's tiles answer `429` until midnight UTC, even though the files are there.
+The bill is always $0, and the risk is an outage instead. The account gets 100,000 Worker requests a day, shared by all its Workers (`voxelwright-audio` and the staging `voxelwright-dev` too). That is about **400 visitors a day**, or 100 who drive around for long. Past it the city's tiles answer `429` until midnight UTC, even though the files are there.
 
 ### On Workers Paid
 
@@ -198,6 +199,7 @@ npm --prefix deploy run ship
 
 | Flag | Effect |
 | --- | --- |
+| `--dev` | Build (`assemble.mjs --dev`) and deploy only `dev.voxels.world` (`--mode world-dev`). |
 | `--world-only`, `--site-only` | Deploy one Worker. |
 | `--public` | Build with procedural eggs only. |
 | `--skip-build` | Deploy whatever the last assembly left in the two folders. |
@@ -208,9 +210,7 @@ npm --prefix deploy run ship
 `ship` does not install packages, run tests, fetch the data bundle or roll back. Its live check fails when `/weather` fails, so an outage at the weather service fails a good deploy.
 
 <Warning>
-Shipping changes both public sites at once, and so does merging. The `deploy` workflow runs on every push to main whose changes touch `engine/**`, `site/**`, `deploy/**` or the workflow itself. Markdown files are left out, except blog posts under `site/posts/`, so a docs-only merge does not redeploy.
-
-The workflow has no approval step of its own. It deploys both Workers in the `production` environment, and only that environment's protection rules, kept in GitHub's settings, can hold it back.
+Production deploys (`voxels.world` + `zahynailo.dev`) and GitHub Releases do **not** run automatically on push to `main`: they require an explicit manual `workflow_dispatch` (`target: production`, the default). Pushes to `main` touching `engine/**`, `site/**`, `deploy/**`, `site/posts/**`, or `.github/workflows/deploy.yml` auto-deploy only to `dev.voxels.world` (`voxelwright-dev` in the `staging` environment) once `vars.DEV_DEPLOY == 'on'`.
 
 The redirect rules are set by hand on the zones through the Rulesets API. No deploy touches them.
 
@@ -219,19 +219,24 @@ Changing the workflow, the environment or the redirects changes what the public 
 
 ## In CI
 
-[deploy.yml](https://github.com/voxelwright/voxelwright/blob/main/.github/workflows/deploy.yml) runs on main in the `production` environment, which holds `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. It fetches the private egg media when the `EGG_OVERLAY_TAG` variable names a release. Three things are cached between runs: the unpacked egg media (keyed by the release tag), the built core wasm (keyed by the `engine/core/**` hash and the Rust version, so a merge that leaves the core alone skips the Rust install and the release build) and the data bundle under `~/.village/engine` (keyed by the pin; `data.mjs fetch` checks its stamp and files and downloads again on any mismatch). The checkout is shallow; only the `release` job fetches history. Four tracks then run side by side, each with its own log printed afterwards: the site (install, test, build), `deploy/` (install, test), the data fetch and, on a cache miss, the core's release build. A failure in any one fails the step. The realm build follows with `--br-only releases/,bay/`, because only those folders keep their Brotli copies and assembly drops the rest. Both folders are assembled before either Worker moves. The workflow's token is read-only, except in the separate `release` job that runs `release.mjs` after both Workers pass.
+[deploy.yml](https://github.com/voxelwright/voxelwright/blob/main/.github/workflows/deploy.yml) splits staging and production on `main`:
 
-[publish.sh](https://github.com/voxelwright/voxelwright/blob/main/deploy/publish.sh) then deploys `voxelwright` and `zahynailo` side by side, each with its own scratch files. Their builds take turns under a lock, because `cf deploy` writes both into the same build output folder and two at once wipe each other's output. Each build and upload holds the lock; the live checks overlap. Each Worker is checked:
+- **Push to `main`** (when `vars.DEV_DEPLOY == 'on'`) or **`workflow_dispatch` with `target: dev`** runs in the `staging` environment, assembles with `node deploy/assemble.mjs --dev`, and calls `bash deploy/publish.sh dev` to deploy `voxelwright-dev` (`https://dev.voxels.world`) with live checks and rollback. It does not touch `voxels.world`, `zahynailo.dev`, or GitHub Releases.
+- **Manual `workflow_dispatch` with `target: production`** (the default) runs in the `production` environment, assembles both `dist/` and `dist-world/`, and calls `bash deploy/publish.sh production` to deploy `voxelwright` and `zahynailo` side by side, followed by the `release` job (`node deploy/release.mjs`, optionally passing `inputs.notes` via `--notes-file -`).
+
+Both paths share the same cached build pipeline. It fetches the private egg media when the `EGG_OVERLAY_TAG` variable names a release. Three things are cached between runs: the unpacked egg media (keyed by the release tag), the built core wasm (keyed by the `engine/core/**` hash and the Rust version, so a merge that leaves the core alone skips the Rust install and the release build) and the data bundle under `~/.village/engine` (keyed by the pin; `data.mjs fetch` checks its stamp and files and downloads again on any mismatch). The checkout is shallow; only the `release` job fetches history. Four tracks then run side by side, each with its own log printed afterwards: the site (install, test, build), `deploy/` (install, test), the data fetch and, on a cache miss, the core's release build. A failure in any one fails the step. The realm build follows with `--br-only releases/,bay/`, because only those folders keep their Brotli copies and assembly drops the rest. The workflow's token is read-only, except in the `release` job that runs `release.mjs` after manual production verification passes.
+
+[publish.sh](https://github.com/voxelwright/voxelwright/blob/main/deploy/publish.sh) deploys either `voxelwright-dev` (`dev`) or `voxelwright` and `zahynailo` side by side (`production`), each with its own scratch files. Their builds take turns under a lock, because `cf deploy` writes into the same build output folder and two at once wipe each other's output. Each build and upload holds the lock; the live checks overlap. Each Worker is checked:
 
 1. `wrangler deployments status` shows the new commit on 100% of traffic.
-2. Pages answer `200`, retrying briefly while Cloudflare propagates the new Worker version: `/`, `/current.json` (matching the pinned release) and the pinned manifest for voxels.world, and `/`, `/blog/` and `/blog/feed.xml` for zahynailo.dev.
-3. For voxelwright.world, the manifest arrives with `Content-Encoding: br` and the same length as its `.br` file in `dist-world`.
+2. Pages answer `200`, retrying briefly while Cloudflare propagates the new Worker version: `/`, `/current.json` (matching the pinned release) and the pinned manifest for `voxels.world` / `dev.voxels.world`, and `/`, `/blog/` and `/blog/feed.xml` for `zahynailo.dev` (passing `CF-Access-Client-Id` / `CF-Access-Client-Secret` when configured).
+3. For world Workers (`voxelwright` and `voxelwright-dev`), the manifest arrives with `Content-Encoding: br` and the same length as its `.br` file in the assembled folder.
 
-If a check fails after the upload, the script runs `wrangler rollback` for that Worker. Each outcome, and the traffic status after an error, goes to the Actions summary. The two are independent: a failure on one rolls back only that Worker and leaves the other on its new version, and the step fails if either failed. `publish.sh` reads `GITHUB_SHA` and `GITHUB_STEP_SUMMARY` and uses GNU `stat`, so it runs only in Actions.
+If a check fails after the upload, the script runs `wrangler rollback` for that Worker. Each outcome, and the traffic status after an error, goes to the Actions summary. In production, the two are independent: a failure on one rolls back only that Worker and leaves the other on its new version, and the step fails if either failed. `publish.sh` reads `GITHUB_SHA` and `GITHUB_STEP_SUMMARY` and uses GNU `stat`, so it runs only in Actions.
 
 ## Releases
 
-Once `publish.sh` succeeds for both Workers, the workflow runs [release.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/release.mjs) to record the deploy as a GitHub Release. A failed or rolled-back deploy never publishes a release.
+Once `publish.sh production` succeeds for both production Workers on a manual `workflow_dispatch`, the workflow runs [release.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/release.mjs) to record the deploy as a GitHub Release. A failed or rolled-back deploy never publishes a release, and staging deploys to `dev.voxels.world` never publish one either.
 
 - **Tagging.** Deploy releases use `vYYYY.MM.DD.N` in UTC (for example `v2026.11.26.1`, incrementing `N` for multiple deploys in one day) and set `make_latest: "true"`. This keeps live deploy releases clearly separated from `sf-data-*` data bundles and `eggs-overlay-*` media overlays.
 - **Change range.** Each release covers every first-parent change on `main` since the previous deploy release tag. If a docs-only PR landed between deploys, or an earlier deploy failed before a fix merged, all newly live changes appear in the next release's notes.
