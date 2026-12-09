@@ -219,17 +219,38 @@ struct VolumetricCloudsParams {
   flags: vec4f,
 }
 
-// Samples linear HDR (inScatteredRadiance.rgb, transmittance.a) at full-screen UV in [0, 1]^2,
-// safely clamped inside the active dynamic-resolution sub-rect of the persistent cloud texture.
+// Samples linear HDR (inScatteredRadiance.rgb, transmittance.a) at full-screen UV in [0, 1]^2
+// using 4-tap uniform cubic B-spline filtering (Ruijters et al., C2 continuous) so the half-res
+// cloud buffer upsamples to soft, continuous cloud edges with zero 2-pixel bilinear faceting.
 fn sampleVolumetricClouds(uv: vec2f) -> vec4f {
   if (volCloudsParams.flags.x <= 0.0) {
     return vec4f(0.0, 0.0, 0.0, 1.0);
   }
   let uvScale = volCloudsParams.uvScaleInvAlloc.xy;
-  let halfTexel = volCloudsParams.uvScaleInvAlloc.zw * 0.5;
+  let invAlloc = volCloudsParams.uvScaleInvAlloc.zw;
+  let halfTexel = invAlloc * 0.5;
   let maxUv = max(uvScale - halfTexel, halfTexel);
-  let clampedUv = clamp(uv * uvScale, halfTexel, maxUv);
-  var cloud = textureSampleLevel(volCloudsTex, volCloudsSampler, clampedUv, 0.0);
+  let activeSize = max(volCloudsParams.flags.zw, vec2f(1.0));
+  let texPos = uv * activeSize - 0.5;
+  let f = fract(texPos);
+  let base = texPos - f;
+  let f2 = f * f;
+  let f3 = f2 * f;
+  let w0 = (1.0 / 6.0) * (1.0 - 3.0 * f + 3.0 * f2 - f3);
+  let w1 = (1.0 / 6.0) * (4.0 - 6.0 * f2 + 3.0 * f3);
+  let w2 = (1.0 / 6.0) * (1.0 + 3.0 * f + 3.0 * f2 - f3);
+  let w3 = (1.0 / 6.0) * f3;
+  let g0 = w0 + w1;
+  let g1 = w2 + w3;
+  let h0 = (w1 / max(g0, vec2f(1e-5))) - 0.5 + base;
+  let h1 = (w3 / max(g1, vec2f(1e-5))) + 1.5 + base;
+  let uv0 = clamp(h0 * invAlloc, halfTexel, maxUv);
+  let uv1 = clamp(h1 * invAlloc, halfTexel, maxUv);
+  let t00 = textureSampleLevel(volCloudsTex, volCloudsSampler, vec2f(uv0.x, uv0.y), 0.0);
+  let t10 = textureSampleLevel(volCloudsTex, volCloudsSampler, vec2f(uv1.x, uv0.y), 0.0);
+  let t01 = textureSampleLevel(volCloudsTex, volCloudsSampler, vec2f(uv0.x, uv1.y), 0.0);
+  let t11 = textureSampleLevel(volCloudsTex, volCloudsSampler, vec2f(uv1.x, uv1.y), 0.0);
+  var cloud = mix(mix(t11, t01, g0.x), mix(t10, t00, g0.x), g0.y);
   let strength = clamp(volCloudsParams.flags.y, 0.0, 1.0);
   if (strength < 0.9999) {
     cloud = vec4f(cloud.rgb * strength, mix(1.0, cloud.a, strength));
@@ -244,12 +265,14 @@ fn compositeVolumetricClouds(sky: vec3f, uv: vec2f) -> vec3f {
 }
 `
 
-// 4x4 Bayer sub-pixel order (0..15) so all 16 sub-pixels visit evenly across 16 frames.
+// Stratified Latin-square 4x4 sub-pixel order (0..15): visits all 16 sub-pixels once per 16 frames
+// while hitting every X column {0,1,2,3} and every Y row {0,1,2,3} once in every 4 consecutive frames,
+// preventing vertical/horizontal 4- and 8-pixel comb stripes when clouds drift rapidly along an axis.
 const BAYER_OFFSETS: readonly (readonly [number, number])[] = [
-  [0, 0], [2, 2], [2, 0], [0, 2],
-  [1, 1], [3, 3], [3, 1], [1, 3],
-  [1, 0], [3, 2], [3, 0], [1, 2],
-  [0, 1], [2, 3], [2, 1], [0, 3],
+  [0, 0], [2, 2], [1, 3], [3, 1],
+  [2, 0], [0, 2], [3, 3], [1, 1],
+  [1, 0], [3, 2], [0, 3], [2, 1],
+  [3, 0], [1, 2], [2, 3], [0, 1],
 ]
 
 // Uniform layout sizes (16-byte aligned).
@@ -583,7 +606,7 @@ struct CloudUniforms {
   windTime: vec4f,
   // 13: invWeatherTileKm, invShapeTileKm, invDetailTileKm, detailErosion
   scales: vec4f,
-  // 14: camDeltaKm.xyz (curCamPosKm - prevCamPosKm), prevUvScaleX
+  // 14: camDeltaKm.xyz (curCamPosKm - prevCamPosKm + wind * dt), baseFreshW (rate-independent)
   camDeltaScaleX: vec4f,
   // 15: bayerOffX (u32), bayerOffY (u32), fullFrame (0/1), historyValid (0/1)
   sched: vec4u,
@@ -706,6 +729,8 @@ fn cs_cloud_occupancy(@builtin(global_invocation_id) gid: vec3u) {
 }
 `
 
+const MAX_DISOCC_PIXELS = 32768
+
 const TRACE_CLOUDS_WGSL = /* wgsl */ `
 ${RUNTIME_UNIFORMS_WGSL}
 
@@ -729,13 +754,15 @@ const LIGHT_CONE_XY = array<vec2f, 6>(
 );
 
 @group(0) @binding(7) var<storage, read> cloudBits: array<u32>;
+@group(0) @binding(8) var<storage, read> disoccCountBuf: array<u32>;
+@group(0) @binding(9) var<storage, read> disoccCoordsBuf: array<u32>;
 
 // Walk horizontal columns and clip their occupied radial bands against the curved
 // shell. Return the envelope of all hits. Very long user-specified rays retain
 // their unvisited tail when the DDA budget runs out.
 fn cloudOccupiedInterval(rd: vec3f, shellSpan: vec2f) -> vec2f {
   let scale = u.scales.x * ${MACRO_DIM}.0;
-  let origin = (u.camPosTan.xz + u.windTime.xz * u.windTime.w * 0.45) * scale;
+  let origin = (u.camPosTan.xz + u.windTime.xz * u.windTime.w) * scale;
   let v = rd.xz * scale;
   var cell = vec2i(floor(origin + v * shellSpan.x));
   var t = shellSpan.x;
@@ -768,8 +795,11 @@ fn cloudOccupiedInterval(rd: vec3f, shellSpan: vec2f) -> vec2f {
   return hits;
 }
 
-fn ignNoise(xy: vec2f) -> f32 {
-  return fract(52.9829189 * fract(dot(xy, vec2f(0.06711056, 0.00583715))));
+fn cloudJitterHash(c: vec2u) -> f32 {
+  var h = c.x * 1664525u + c.y * 1013904223u + 374761393u;
+  h = (h ^ (h >> 15u)) * 2246822519u;
+  h = (h ^ (h >> 13u)) * 3266489917u;
+  return f32((h ^ (h >> 16u)) & 0x00ffffffu) * (1.0 / 16777216.0);
 }
 
 fn hgPhase(cosTheta: f32, g: f32) -> f32 {
@@ -793,7 +823,7 @@ fn sampleCloudDensity(posKm: vec3f, h: f32, useDetail: bool) -> f32 {
     return 0.0;
   }
   let windShift = u.windTime.xyz * u.windTime.w;
-  let weatherUv = (posKm.xz + windShift.xz * 0.45) * u.scales.x;
+  let weatherUv = (posKm.xz + windShift.xz) * u.scales.x;
   let weather = textureSampleLevel(weatherTex, repeatSamp, weatherUv, 0.0);
 
   let cov = clamp(u.weather.x, 0.0, 1.0);
@@ -817,7 +847,7 @@ fn sampleCloudDensity(posKm: vec3f, h: f32, useDetail: bool) -> f32 {
 
   var dens = baseWithCov;
   if (useDetail && u.scales.w > 0.001) {
-    let detailUvw = (posKm + windShift * 1.35) * u.scales.z;
+    let detailUvw = (posKm + windShift) * u.scales.z;
     let detail = textureSampleLevel(detailNoiseTex, repeatSamp, detailUvw, 0.0);
     let detailFbm = detail.r * 0.625 + detail.g * 0.25 + detail.b * 0.125;
     let detailContrast = clamp((detailFbm - 0.18) * 1.38, 0.0, 1.0);
@@ -891,39 +921,16 @@ fn evalSunEnergy(tau: f32, cosTheta: f32) -> f32 {
   return scatter * powderBlend * (4.0 * CLOUD_PI);
 }
 
-@compute @workgroup_size(8, 8, 1)
-fn cs_trace_clouds(@builtin(global_invocation_id) gid: vec3u) {
-  let cloudW = u32(u.cloudDims.x);
-  let cloudH = u32(u.cloudDims.y);
-  let fullFrame = u.sched.z != 0u;
+struct CloudRayResult {
+  color: vec4f,
+  hitDistKm: f32,
+}
 
-  var coord: vec2u;
-  if (fullFrame) {
-    if (gid.x >= cloudW || gid.y >= cloudH) {
-      return;
-    }
-    coord = gid.xy;
-  } else {
-    if (gid.x >= u.counts.y || gid.y >= u.counts.z) {
-      return;
-    }
-    coord = min(gid.xy * 4u + u.sched.xy, vec2u(cloudW - 1u, cloudH - 1u));
-  }
-
-  let uv = (vec2f(coord) + 0.5) * u.prevAndInvDims.zw;
-  let rd = rayDirForUv(uv);
-  let camAltKm = u.camPosTan.y;
-  let interval = cloudShellInterval(camAltKm, rd.y);
+fn marchCloudRay(coord: vec2u, rd: vec3f, interval: vec2f, occupied: vec2f) -> CloudRayResult {
   let tStart = interval.x;
   let tEnd = interval.y;
   let span = tEnd - tStart;
-
-  if (span <= 0.001 || u.weather.x <= 0.0001) {
-    textureStore(traceOut, vec2i(coord), vec4f(0.0, 0.0, 0.0, 1.0));
-    textureStore(distOut, vec2i(coord), vec4f(max(tStart, 10.0), 0.0, 0.0, 0.0));
-    return;
-  }
-
+  let camAltKm = u.camPosTan.y;
   let rEarth = u.shell.x;
   let minAlt = u.shell.y;
   let invThick = u.shell.w;
@@ -936,7 +943,9 @@ fn cs_trace_clouds(@builtin(global_invocation_id) gid: vec3u) {
 
   let maxSteps = i32(u.ambGroundSteps.w);
   let baseDt = span / f32(maxSteps);
-  let jitter = fract(ignNoise(vec2f(coord)) + f32(u.counts.x & 255u) * 0.61803399);
+  // Aperiodic per-pixel hash + golden-ratio temporal sequence per 16-frame visit (avoids IGN's
+  // 0.556/texel period-2 wave that manifests as 4-px stripes at half-res).
+  let jitter = fract(cloudJitterHash(coord) + f32((u.counts.x >> 4u) & 255u) * 0.61803399);
 
   var t = tStart + jitter * baseDt;
   var transmittance = 1.0;
@@ -945,7 +954,6 @@ fn cs_trace_clouds(@builtin(global_invocation_id) gid: vec3u) {
   var distWeight = 0.0;
   var zeroStreak = 0;
 
-  let occupied = cloudOccupiedInterval(rd, interval);
   // Preserve the baseline three fine empty steps and subsequent two-step stride.
   // Entry refinement and distance fading still use the original shell origin.
   var firstStep = 0;
@@ -1020,10 +1028,87 @@ fn cs_trace_clouds(@builtin(global_invocation_id) gid: vec3u) {
   let okRgb = (radiance >= vec3f(0.0)) & (radiance <= vec3f(F16_MAX_VAL));
   let safeRgb = clamp(select(vec3f(0.0), radiance, okRgb), vec3f(0.0), vec3f(F16_MAX_VAL));
   let safeTrans = clamp(select(1.0, transmittance, transmittance >= 0.0 && transmittance <= 1.0), 0.0, 1.0);
-  let hitDistKm = select(0.5 * (tStart + tEnd), weightedDist / max(distWeight, 1e-5), distWeight > 1e-4);
+  // Use a cloud-base fallback distance on clear rays so reprojection velocity stays continuous across cloud edges.
+  let fallbackDistKm = mix(tStart, tEnd, 0.25);
+  let hitDistKm = select(fallbackDistKm, weightedDist / max(distWeight, 1e-5), distWeight > 1e-4);
+  return CloudRayResult(vec4f(safeRgb, safeTrans), hitDistKm);
+}
 
-  textureStore(traceOut, vec2i(coord), vec4f(safeRgb, safeTrans));
-  textureStore(distOut, vec2i(coord), vec4f(hitDistKm, 0.0, 0.0, 0.0));
+@compute @workgroup_size(8, 8, 1)
+fn cs_trace_clouds(@builtin(global_invocation_id) gid: vec3u) {
+  let cloudW = u32(u.cloudDims.x);
+  let cloudH = u32(u.cloudDims.y);
+  let fullFrame = u.sched.z != 0u;
+
+  var coord: vec2u;
+  if (fullFrame) {
+    if (gid.x >= cloudW || gid.y >= cloudH) {
+      return;
+    }
+    coord = gid.xy;
+  } else {
+    if (gid.x >= u.counts.y || gid.y >= u.counts.z) {
+      return;
+    }
+    coord = min(gid.xy * 4u + u.sched.xy, vec2u(cloudW - 1u, cloudH - 1u));
+  }
+
+  let uv = (vec2f(coord) + 0.5) * u.prevAndInvDims.zw;
+  let rd = rayDirForUv(uv);
+  let camAltKm = u.camPosTan.y;
+  let interval = cloudShellInterval(camAltKm, rd.y);
+  let tStart = interval.x;
+  let tEnd = interval.y;
+  let span = tEnd - tStart;
+
+  if (span <= 0.001 || u.weather.x <= 0.0001) {
+    textureStore(traceOut, vec2i(coord), vec4f(0.0, 0.0, 0.0, 1.0));
+    textureStore(distOut, vec2i(coord), vec4f(max(tStart, 10.0), 0.0, 0.0, 0.0));
+    return;
+  }
+
+  let occupied = cloudOccupiedInterval(rd, interval);
+  let res = marchCloudRay(coord, rd, interval, occupied);
+  textureStore(traceOut, vec2i(coord), res.color);
+  textureStore(distOut, vec2i(coord), vec4f(res.hitDistKm, 0.0, 0.0, 0.0));
+}
+
+// Compacted indirect trace for out-of-frustum / border-entry pixels so clouds drifting into
+// the viewport enter crisp at full half-res instead of carrying blurry 4x4 spatial-fill stripes.
+@compute @workgroup_size(64, 1, 1)
+fn cs_trace_disocc(@builtin(global_invocation_id) gid: vec3u) {
+  let count = min(disoccCountBuf[0], ${MAX_DISOCC_PIXELS}u);
+  if (gid.x >= count) {
+    return;
+  }
+  let packed = disoccCoordsBuf[gid.x];
+  let coord = vec2u(packed & 0xffffu, packed >> 16u);
+  let uv = (vec2f(coord) + 0.5) * u.prevAndInvDims.zw;
+  let rd = rayDirForUv(uv);
+  let interval = cloudShellInterval(u.camPosTan.y, rd.y);
+  let span = interval.y - interval.x;
+  if (span <= 0.001 || u.weather.x <= 0.0001) {
+    textureStore(traceOut, vec2i(coord), vec4f(0.0, 0.0, 0.0, 1.0));
+    textureStore(distOut, vec2i(coord), vec4f(max(interval.x, 10.0), 0.0, 0.0, 0.0));
+    return;
+  }
+  let occ = cloudOccupiedInterval(rd, interval);
+  let res = marchCloudRay(coord, rd, interval, occ);
+  textureStore(traceOut, vec2i(coord), res.color);
+  textureStore(distOut, vec2i(coord), vec4f(res.hitDistKm, 0.0, 0.0, 0.0));
+}
+`
+
+const DISOCC_ARGS_WGSL = /* wgsl */ `
+@group(0) @binding(0) var<storage, read> disoccCount: array<u32>;
+@group(0) @binding(1) var<storage, read_write> indirectArgs: array<u32>;
+
+@compute @workgroup_size(1, 1, 1)
+fn cs_disocc_args() {
+  let count = min(disoccCount[0], ${MAX_DISOCC_PIXELS}u);
+  indirectArgs[0] = (count + 63u) / 64u;
+  indirectArgs[1] = 1u;
+  indirectArgs[2] = 1u;
 }
 `
 
@@ -1036,13 +1121,50 @@ ${RUNTIME_UNIFORMS_WGSL}
 @group(0) @binding(3) var historyIn: texture_2d<f32>;
 @group(0) @binding(4) var linearSamp: sampler;
 @group(0) @binding(5) var historyOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(6) var distHistoryIn: texture_2d<f32>;
+@group(0) @binding(7) var distHistoryOut: texture_storage_2d<r32float, write>;
+@group(0) @binding(8) var<storage, read_write> disoccCount: array<atomic<u32>>;
+@group(0) @binding(9) var<storage, read_write> disoccCoords: array<u32>;
 
 fn sanitizeCloud(c: vec4f) -> vec4f {
-  let okRgb = (c.rgb >= vec3f(0.0)) & (c.rgb <= vec3f(F16_MAX_VAL));
+  // Guard NaN/Inf without teleporting small negative cubic overshoots (e.g. -0.01 transmittance) to 1.0.
+  let okRgb = (c.rgb >= vec3f(-F16_MAX_VAL)) & (c.rgb <= vec3f(F16_MAX_VAL));
   let rgb = clamp(select(vec3f(0.0), c.rgb, okRgb), vec3f(0.0), vec3f(F16_MAX_VAL));
-  let okA = c.a >= 0.0 && c.a <= 1.0;
+  let okA = c.a >= -F16_MAX_VAL && c.a <= F16_MAX_VAL;
   let a = clamp(select(1.0, c.a, okA), 0.0, 1.0);
   return vec4f(rgb, a);
+}
+
+// Unit-sum 5-tap Catmull-Rom history lookup: folds the omitted 4 corner weights into the center
+// tap so total weight is identically 1.0 with |H(w)| <= 1.0 (zero recursive wave amplification
+// and zero bilinear cross-clamp peak clipping).
+fn sampleHistoryCatmullRom(uv: vec2f, prevDims: vec2f, halfTexel: vec2f, maxTexUv: vec2f) -> vec4f {
+  let samplePos = uv * prevDims;
+  let texPos1 = floor(samplePos - 0.5) + 0.5;
+  let f = samplePos - texPos1;
+  let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  let w3 = f * f * (-0.5 + 0.5 * f);
+  let w12 = w1 + w2;
+  let offset12 = w2 / max(w12, vec2f(1e-5));
+  let invMax = u.prevScaleInvMax.zw;
+  let uv0 = clamp((texPos1 - 1.0) * invMax, halfTexel, maxTexUv);
+  let uv3 = clamp((texPos1 + 2.0) * invMax, halfTexel, maxTexUv);
+  let uv12 = clamp((texPos1 + offset12) * invMax, halfTexel, maxTexUv);
+  let s0 = textureSampleLevel(historyIn, linearSamp, vec2f(uv12.x, uv0.y), 0.0);
+  let s1 = textureSampleLevel(historyIn, linearSamp, vec2f(uv0.x, uv12.y), 0.0);
+  let s2 = textureSampleLevel(historyIn, linearSamp, vec2f(uv12.x, uv12.y), 0.0);
+  let s3 = textureSampleLevel(historyIn, linearSamp, vec2f(uv3.x, uv12.y), 0.0);
+  let s4 = textureSampleLevel(historyIn, linearSamp, vec2f(uv12.x, uv3.y), 0.0);
+  let wCorner = (w0.x + w3.x) * (w0.y + w3.y);
+  let res = s0 * (w12.x * w0.y) + s1 * (w0.x * w12.y) + s2 * (w12.x * w12.y + wCorner) + s3 * (w3.x * w12.y) + s4 * (w12.x * w3.y);
+  return sanitizeCloud(res);
+}
+
+fn bayerCoord(b: vec2i, bayerOff: vec2u, maxBlock: vec2i, maxCoord: vec2u) -> vec2i {
+  let cb = clamp(b, vec2i(0), maxBlock);
+  return vec2i(min(vec2u(cb) * 4u + bayerOff, maxCoord));
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -1057,7 +1179,15 @@ fn cs_reproject_clouds(@builtin(global_invocation_id) gid: vec3u) {
   let fullFrame = u.sched.z != 0u;
   if (fullFrame) {
     let direct = sanitizeCloud(textureLoad(traceTex, vec2i(coord), 0));
+    let directDist = max(textureLoad(distTex, vec2i(coord), 0).r, 0.5);
     textureStore(historyOut, vec2i(coord), direct);
+    textureStore(distHistoryOut, vec2i(coord), vec4f(directDist, 0.0, 0.0, 0.0));
+    return;
+  }
+
+  if (u.weather.x <= 0.0001) {
+    textureStore(historyOut, vec2i(coord), vec4f(0.0, 0.0, 0.0, 1.0));
+    textureStore(distHistoryOut, vec2i(coord), vec4f(10.0, 0.0, 0.0, 0.0));
     return;
   }
 
@@ -1068,73 +1198,120 @@ fn cs_reproject_clouds(@builtin(global_invocation_id) gid: vec3u) {
   let ownTraced = min(block * 4u + bayerOff, maxCoord);
   let isTraced = all(coord == ownTraced);
 
-  // Gather 3x3 neighborhood of newly traced block samples for ghost-free clamping & spatial fallback
-  var nMin = vec4f(F16_MAX_VAL, F16_MAX_VAL, F16_MAX_VAL, 1.0);
-  var nMax = vec4f(0.0, 0.0, 0.0, 0.0);
-  var spatialSum = vec4f(0.0);
-  var spatialW = 0.0;
-  let pF = vec2f(coord);
+  // Smooth C0-continuous 2x2 bilinear lattice over the current frame's traced Bayer samples
+  // for out-of-frustum spatial fill and first-frame distance fallback.
+  let gPos = (vec2f(coord) - vec2f(bayerOff)) * 0.25;
+  let b0 = vec2i(floor(gPos));
+  let bf = clamp(gPos - vec2f(b0), vec2f(0.0), vec2f(1.0));
+  let c00 = bayerCoord(b0, bayerOff, maxBlock, maxCoord);
+  let c10 = bayerCoord(b0 + vec2i(1, 0), bayerOff, maxBlock, maxCoord);
+  let c01 = bayerCoord(b0 + vec2i(0, 1), bayerOff, maxBlock, maxCoord);
+  let c11 = bayerCoord(b0 + vec2i(1, 1), bayerOff, maxBlock, maxCoord);
 
-  for (var dy = -1; dy <= 1; dy++) {
-    for (var dx = -1; dx <= 1; dx++) {
-      let nb = clamp(vec2i(block) + vec2i(dx, dy), vec2i(0), maxBlock);
-      let nbCoord = min(vec2u(nb) * 4u + bayerOff, maxCoord);
-      let s = sanitizeCloud(textureLoad(traceTex, vec2i(nbCoord), 0));
-      nMin = min(nMin, s);
-      nMax = max(nMax, s);
-      let dVec = vec2f(nbCoord) - pF;
-      let w = 1.0 / (1.0 + dot(dVec, dVec) * 0.12);
-      spatialSum += s * w;
-      spatialW += w;
-    }
-  }
-  let spatialFill = spatialSum / max(spatialW, 1e-5);
-
-  // Reproject current pixel's cloud-shell point into previous frame via prevViewProj
+  // Reproject current pixel's cloud-shell point (camera + rigid wind drift) into previous frame via prevViewProj.
   let historyValid = u.sched.w != 0u;
   var hasPrev = false;
-  var histVal = spatialFill;
+  var histVal = vec4f(0.0, 0.0, 0.0, 1.0);
+  var outDist = 10.0;
 
   if (historyValid) {
     let uv = (vec2f(coord) + 0.5) * u.prevAndInvDims.zw;
     let rd = rayDirForUv(uv);
-    let hitDistKm = max(textureLoad(distTex, vec2i(ownTraced), 0).r, 0.5);
-    let relFromPrevKm = u.camDeltaScaleX.xyz + rd * hitDistKm;
-    let prevClip = u.prevViewProj * vec4f(relFromPrevKm, 1.0);
-    if (prevClip.w > 1e-4) {
-      let prevNdc = prevClip.xy / prevClip.w;
-      let prevUv = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-      if (prevUv.x >= 0.0 && prevUv.x <= 1.0 && prevUv.y >= 0.0 && prevUv.y <= 1.0) {
-        let prevScale = u.prevScaleInvMax.xy;
-        let halfTexel = u.prevScaleInvMax.zw * 0.5;
-        let maxTexUv = max(prevScale - halfTexel, halfTexel);
-        let sampleUv = clamp(prevUv * prevScale, halfTexel, maxTexUv);
-        histVal = sanitizeCloud(textureSampleLevel(historyIn, linearSamp, sampleUv, 0.0));
-        hasPrev = true;
+    let prevDims = u.prevAndInvDims.xy;
+    let maxPrevCoord = max(vec2i(prevDims) - vec2i(1), vec2i(0));
+    var hitDistKm: f32;
+    if (isTraced) {
+      hitDistKm = max(textureLoad(distTex, vec2i(coord), 0).r, 0.5);
+    } else {
+      let hintCoord = clamp(vec2i(uv * prevDims), vec2i(0), maxPrevCoord);
+      let dHist = textureLoad(distHistoryIn, hintCoord, 0).r;
+      if (dHist > 0.5) {
+        hitDistKm = dHist;
+      } else {
+        let d00 = max(textureLoad(distTex, c00, 0).r, 0.5);
+        let d10 = max(textureLoad(distTex, c10, 0).r, 0.5);
+        let d01 = max(textureLoad(distTex, c01, 0).r, 0.5);
+        let d11 = max(textureLoad(distTex, c11, 0).r, 0.5);
+        hitDistKm = mix(mix(d00, d10, bf.x), mix(d01, d11, bf.x), bf.y);
       }
     }
+    outDist = hitDistKm;
+    var relFromPrevKm = u.camDeltaScaleX.xyz + rd * hitDistKm;
+    var prevClip = u.prevViewProj * vec4f(relFromPrevKm, 1.0);
+    if (prevClip.w > 1e-4) {
+      var prevNdc = prevClip.xy / prevClip.w;
+      var prevUv = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+      if (prevUv.x >= 0.0 && prevUv.x <= 1.0 && prevUv.y >= 0.0 && prevUv.y <= 1.0) {
+        if (!isTraced) {
+          let prevDistCoord = clamp(vec2i(prevUv * prevDims), vec2i(0), maxPrevCoord);
+          let advDist = textureLoad(distHistoryIn, prevDistCoord, 0).r;
+          if (advDist > 0.5) {
+            outDist = advDist;
+            // One fixed-point distance refinement when moving cloud edges cross depth steps.
+            if (abs(advDist - hitDistKm) > 0.5) {
+              relFromPrevKm = u.camDeltaScaleX.xyz + rd * advDist;
+              prevClip = u.prevViewProj * vec4f(relFromPrevKm, 1.0);
+              if (prevClip.w > 1e-4) {
+                prevNdc = prevClip.xy / prevClip.w;
+                prevUv = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+              }
+            }
+          }
+        }
+        if (prevUv.x >= 0.0 && prevUv.x <= 1.0 && prevUv.y >= 0.0 && prevUv.y <= 1.0) {
+          let prevScale = u.prevScaleInvMax.xy;
+          let halfTexel = u.prevScaleInvMax.zw * 0.5;
+          let maxTexUv = max(prevScale - halfTexel, halfTexel);
+          histVal = sampleHistoryCatmullRom(prevUv, prevDims, halfTexel, maxTexUv);
+          hasPrev = true;
+        }
+      }
+    }
+  } else if (isTraced) {
+    outDist = max(textureLoad(distTex, vec2i(coord), 0).r, 0.5);
+  } else {
+    let d00 = max(textureLoad(distTex, c00, 0).r, 0.5);
+    let d10 = max(textureLoad(distTex, c10, 0).r, 0.5);
+    let d01 = max(textureLoad(distTex, c01, 0).r, 0.5);
+    let d11 = max(textureLoad(distTex, c11, 0).r, 0.5);
+    outDist = mix(mix(d00, d10, bf.x), mix(d01, d11, bf.x), bf.y);
   }
 
   var outVal: vec4f;
   if (isTraced) {
     let fresh = sanitizeCloud(textureLoad(traceTex, vec2i(coord), 0));
     if (hasPrev) {
-      let clampedHist = clamp(histVal, nMin, nMax);
-      // Strong fresh weight ensures 16-frame convergence while gently damping IGN jitter
-      outVal = mix(clampedHist, fresh, 0.90);
+      // Rate-independent base refresh: averages ~3-4 jitter phases at 60 fps while converging
+      // in 1 visit on slow frames so multi-second parallax lag never accumulates.
+      let diffA = abs(fresh.a - histVal.a);
+      let peakRgb = max(max(fresh.r, max(fresh.g, fresh.b)), max(histVal.r, max(histVal.g, histVal.b)));
+      let diffRgb = max(abs(fresh.r - histVal.r), max(abs(fresh.g - histVal.g), abs(fresh.b - histVal.b))) / (1.0 + peakRgb);
+      let diff = max(diffA, diffRgb);
+      let baseW = clamp(u.camDeltaScaleX.w, 0.35, 0.96);
+      let freshW = mix(baseW, 0.96, smoothstep(0.10, 0.35, diff));
+      outVal = mix(histVal, fresh, freshW);
     } else {
       outVal = fresh;
     }
   } else if (hasPrev) {
-    // 3x3 neighborhood clamp around newly traced pixels prevents ghosting while preserving detail
-    let margin = (nMax - nMin) * 0.02 + vec4f(0.002, 0.002, 0.002, 0.005);
-    outVal = clamp(histVal, max(nMin - margin, vec4f(0.0)), min(nMax + margin, vec4f(F16_MAX_VAL, F16_MAX_VAL, F16_MAX_VAL, 1.0)));
+    // Keep converged per-texel reprojected history untouched (no 4x4 block-quantized clamp).
+    outVal = histVal;
   } else {
-    // Instant spatial fill for out-of-frustum / disoccluded pixels
-    outVal = spatialFill;
+    // Queue out-of-frustum / border-entry pixels for exact indirect raymarching; keep smooth C0
+    // bilinear fill as fallback if a large camera cut exceeds MAX_DISOCC_PIXELS.
+    let slot = atomicAdd(&disoccCount[0], 1u);
+    if (slot < ${MAX_DISOCC_PIXELS}u) {
+      disoccCoords[slot] = (coord.y << 16u) | coord.x;
+    }
+    let s00 = sanitizeCloud(textureLoad(traceTex, c00, 0));
+    let s10 = sanitizeCloud(textureLoad(traceTex, c10, 0));
+    let s01 = sanitizeCloud(textureLoad(traceTex, c01, 0));
+    let s11 = sanitizeCloud(textureLoad(traceTex, c11, 0));
+    outVal = mix(mix(s00, s10, bf.x), mix(s01, s11, bf.x), bf.y);
   }
 
   textureStore(historyOut, vec2i(coord), sanitizeCloud(outVal));
+  textureStore(distHistoryOut, vec2i(coord), vec4f(max(outDist, 0.5), 0.0, 0.0, 0.0));
 }
 `
 
@@ -1229,11 +1406,12 @@ export async function createVolumetricClouds(
   const reportedMaxCloud: readonly [number, number] = [maxCloudW, maxCloudH]
 
   // Compile init + runtime compute shaders and sky composite shader in parallel.
-  const [genShapeMod, genDetailMod, genWeatherMod, traceMod, reprojectMod, compSkyMod, macroMod] = await Promise.all([
+  const [genShapeMod, genDetailMod, genWeatherMod, traceMod, disoccArgsMod, reprojectMod, compSkyMod, macroMod] = await Promise.all([
     shader(device, 'vol-clouds-gen-shape', GEN_SHAPE_WGSL),
     shader(device, 'vol-clouds-gen-detail', GEN_DETAIL_WGSL),
     shader(device, 'vol-clouds-gen-weather', GEN_WEATHER_WGSL),
     shader(device, 'vol-clouds-trace', TRACE_CLOUDS_WGSL),
+    shader(device, 'vol-clouds-disocc-args', DISOCC_ARGS_WGSL),
     shader(device, 'vol-clouds-reproject', REPROJECT_CLOUDS_WGSL),
     shader(device, 'vol-clouds-composite-sky', COMPOSITE_SKY_WGSL),
     shader(device, 'vol-clouds-occupancy', MACRO_WGSL),
@@ -1261,8 +1439,17 @@ export async function createVolumetricClouds(
       { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
       { binding: 5, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 6, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'r32float', viewDimension: '2d' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+    ],
+  })
+  const disoccArgsBgl = device.createBindGroupLayout({
+    label: 'vol-clouds-disocc-args-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
     ],
   })
   const reprojectBgl = device.createBindGroupLayout({
@@ -1274,10 +1461,15 @@ export async function createVolumetricClouds(
       { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
       { binding: 5, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'r32float', viewDimension: '2d' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
     ],
   })
 
-  const [genShapePipe, genDetailPipe, genWeatherPipe, tracePipe, reprojectPipe] = await Promise.all([
+  const tracePl = device.createPipelineLayout({ bindGroupLayouts: [traceBgl] })
+  const [genShapePipe, genDetailPipe, genWeatherPipe, tracePipe, disoccTracePipe, disoccArgsPipe, reprojectPipe] = await Promise.all([
     device.createComputePipelineAsync({
       label: 'vol-clouds-gen-shape',
       layout: device.createPipelineLayout({ bindGroupLayouts: [genShapeBgl] }),
@@ -1295,8 +1487,18 @@ export async function createVolumetricClouds(
     }),
     device.createComputePipelineAsync({
       label: 'vol-clouds-trace',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [traceBgl] }),
+      layout: tracePl,
       compute: { module: traceMod, entryPoint: 'cs_trace_clouds' },
+    }),
+    device.createComputePipelineAsync({
+      label: 'vol-clouds-trace-disocc',
+      layout: tracePl,
+      compute: { module: traceMod, entryPoint: 'cs_trace_disocc' },
+    }),
+    device.createComputePipelineAsync({
+      label: 'vol-clouds-disocc-args',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [disoccArgsBgl] }),
+      compute: { module: disoccArgsMod, entryPoint: 'cs_disocc_args' },
     }),
     device.createComputePipelineAsync({
       label: 'vol-clouds-reproject',
@@ -1408,11 +1610,30 @@ export async function createVolumetricClouds(
     }),
   ]
 
+  const distHistoryTextures: readonly [GPUTexture, GPUTexture] = [
+    device.createTexture({
+      label: 'vol-clouds-dist-history-0',
+      size: [maxCloudW, maxCloudH, 1],
+      format: 'r32float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+    }),
+    device.createTexture({
+      label: 'vol-clouds-dist-history-1',
+      size: [maxCloudW, maxCloudH, 1],
+      format: 'r32float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+    }),
+  ]
+
   const traceView = traceTex.createView()
   const distView = distTex.createView()
   const historyViews: readonly [GPUTextureView, GPUTextureView] = [
     historyTextures[0].createView(),
     historyTextures[1].createView(),
+  ]
+  const distHistoryViews: readonly [GPUTextureView, GPUTextureView] = [
+    distHistoryTextures[0].createView(),
+    distHistoryTextures[1].createView(),
   ]
 
   const repeatSampler = device.createSampler({
@@ -1455,6 +1676,29 @@ export async function createVolumetricClouds(
   const macroBuffer = device.createBuffer({
     size: MACRO_DIM * MACRO_DIM * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   })
+  const disoccCountBuf = device.createBuffer({
+    label: 'vol-clouds-disocc-count',
+    size: 4,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  })
+  const disoccCoordsBuf = device.createBuffer({
+    label: 'vol-clouds-disocc-coords',
+    size: MAX_DISOCC_PIXELS * 4,
+    usage: GPUBufferUsage.STORAGE,
+  })
+  const disoccIndirectBuf = device.createBuffer({
+    label: 'vol-clouds-disocc-indirect',
+    size: 12,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT,
+  })
+  const disoccArgsBindGroup = device.createBindGroup({
+    label: 'vol-clouds-disocc-args-bg',
+    layout: disoccArgsBgl,
+    entries: [
+      { binding: 0, resource: { buffer: disoccCountBuf } },
+      { binding: 1, resource: { buffer: disoccIndirectBuf } },
+    ],
+  })
   const macroPipe = await device.createComputePipelineAsync({
     layout: 'auto', compute: { module: macroMod, entryPoint: 'cs_cloud_occupancy' },
   })
@@ -1477,8 +1721,44 @@ export async function createVolumetricClouds(
       { binding: 5, resource: traceView },
       { binding: 6, resource: distView },
       { binding: 7, resource: { buffer: macroBuffer } },
+      { binding: 8, resource: { buffer: disoccCountBuf } },
+      { binding: 9, resource: { buffer: disoccCoordsBuf } },
     ],
   })
+  const disoccTraceBindGroups: readonly [GPUBindGroup, GPUBindGroup] = [
+    device.createBindGroup({
+      label: 'vol-clouds-disocc-trace-bg-0',
+      layout: traceBgl,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuffer } },
+        { binding: 1, resource: shapeView },
+        { binding: 2, resource: detailView },
+        { binding: 3, resource: weatherView },
+        { binding: 4, resource: repeatSampler },
+        { binding: 5, resource: historyViews[0] },
+        { binding: 6, resource: distHistoryViews[0] },
+        { binding: 7, resource: { buffer: macroBuffer } },
+        { binding: 8, resource: { buffer: disoccCountBuf } },
+        { binding: 9, resource: { buffer: disoccCoordsBuf } },
+      ],
+    }),
+    device.createBindGroup({
+      label: 'vol-clouds-disocc-trace-bg-1',
+      layout: traceBgl,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuffer } },
+        { binding: 1, resource: shapeView },
+        { binding: 2, resource: detailView },
+        { binding: 3, resource: weatherView },
+        { binding: 4, resource: repeatSampler },
+        { binding: 5, resource: historyViews[1] },
+        { binding: 6, resource: distHistoryViews[1] },
+        { binding: 7, resource: { buffer: macroBuffer } },
+        { binding: 8, resource: { buffer: disoccCountBuf } },
+        { binding: 9, resource: { buffer: disoccCoordsBuf } },
+      ],
+    }),
+  ]
 
   // Ping-pong reprojection bind groups: index 0 reads history[1] -> writes history[0]; index 1 reverses.
   const reprojectBindGroups: readonly [GPUBindGroup, GPUBindGroup] = [
@@ -1492,6 +1772,10 @@ export async function createVolumetricClouds(
         { binding: 3, resource: historyViews[1] },
         { binding: 4, resource: clampSampler },
         { binding: 5, resource: historyViews[0] },
+        { binding: 6, resource: distHistoryViews[1] },
+        { binding: 7, resource: distHistoryViews[0] },
+        { binding: 8, resource: { buffer: disoccCountBuf } },
+        { binding: 9, resource: { buffer: disoccCoordsBuf } },
       ],
     }),
     device.createBindGroup({
@@ -1504,16 +1788,21 @@ export async function createVolumetricClouds(
         { binding: 3, resource: historyViews[0] },
         { binding: 4, resource: clampSampler },
         { binding: 5, resource: historyViews[1] },
+        { binding: 6, resource: distHistoryViews[0] },
+        { binding: 7, resource: distHistoryViews[1] },
+        { binding: 8, resource: { buffer: disoccCountBuf } },
+        { binding: 9, resource: { buffer: disoccCoordsBuf } },
       ],
     }),
   ]
 
   // Estimated persistent GPU VRAM footprint (bytes).
   const vramBytes = macroBuffer.size +
+    disoccCountBuf.size + disoccCoordsBuf.size + disoccIndirectBuf.size +
     CLOUD_LUT_DIMS.shapeSize ** 3 * 4 +
     CLOUD_LUT_DIMS.detailSize ** 3 * 4 +
     CLOUD_LUT_DIMS.weatherSize ** 2 * 4 +
-    maxCloudW * maxCloudH * (8 + 4 + 8 + 8) +
+    maxCloudW * maxCloudH * (8 + 4 + 8 + 8 + 4 + 4) +
     CLOUD_UNIFORM_BYTES +
     COMPOSITE_UNIFORM_BYTES
 
@@ -1524,6 +1813,7 @@ export async function createVolumetricClouds(
   const prevForward: [number, number, number] = [0, 0, -1]
   let prevTanHalf = Math.tan(Math.PI / 6)
   let prevAspect = 16 / 9
+  let prevTime = 0
   let prevCloudW = maxCloudW
   let prevCloudH = maxCloudH
   let lastRenderW = maxW
@@ -1723,22 +2013,28 @@ export async function createVolumetricClouds(
       const g2 = clamp(params.backScatterG ?? DEFAULT_CLOUD_SHELL.backScatterG, -0.92, 0.0)
       const strength = clamp(params.strength ?? 1.0, 0, 1)
 
-      const fullFrame = params.reset === true || !historyValid
+      const rawDt = historyValid ? time - prevTime : 0
+      const camJumpKm = historyValid ? Math.hypot(camX - prevCamPosKm[0], camAlt - prevCamPosKm[1], camZ - prevCamPosKm[2]) : 0
+      // Invalidate temporal history after multi-second stalls/tab-sleeps (> 0.5 s) or teleports (> 0.5 km),
+      // where 16-frame 3D cloud parallax and wind travel exceed valid 2D reprojection bounds.
+      const fullFrame = params.reset === true || !historyValid || Math.abs(rawDt) > 0.5 || camJumpKm > 0.5
       const useHistory = historyValid && !fullFrame
       const bayerIndex = frames & 15
       const bayer = BAYER_OFFSETS[bayerIndex]
       const blockW = ceilDiv(cloudW, 4)
       const blockH = ceilDiv(cloudH, 4)
 
-      // Wrap XZ modulo the weather tile LCM (48 km) in float64 so float32 noise stays crisp anywhere on Earth.
+      // Wrap XZ modulo the weather tile LCM (120 km) in float64 so float32 noise stays crisp anywhere on Earth.
       const wrapSpan = DEFAULT_CLOUD_SHELL.weatherTileKm * 4
       const wrappedX = ((camX % wrapSpan) + wrapSpan) % wrapSpan
       const wrappedZ = ((camZ % wrapSpan) + wrapSpan) % wrapSpan
 
-      // Camera translation delta computed in float64 before writing to float32 uniform.
-      const deltaX = useHistory ? camX - prevCamPosKm[0] : 0
-      const deltaY = useHistory ? camAlt - prevCamPosKm[1] : 0
-      const deltaZ = useHistory ? camZ - prevCamPosKm[2] : 0
+      // Camera translation + exact rigid wind drift delta computed in float64 before writing to float32 uniform.
+      // Density samples `pos + wind * time`, so a parcel at `pos` now was at `pos + wind * dt` last frame.
+      const dtSec = useHistory ? rawDt : 0
+      const deltaX = useHistory ? (camX - prevCamPosKm[0]) + wind[0] * dtSec : 0
+      const deltaY = useHistory ? (camAlt - prevCamPosKm[1]) + wind[1] * dtSec : 0
+      const deltaZ = useHistory ? (camZ - prevCamPosKm[2]) + wind[2] * dtSec : 0
 
       // Pack 352-byte uniform block (zero GC).
       // 0: cloudDims
@@ -1772,8 +2068,9 @@ export async function createVolumetricClouds(
       uf[53] = 1 / DEFAULT_CLOUD_SHELL.shapeTileKm
       uf[54] = 1 / DEFAULT_CLOUD_SHELL.detailTileKm
       uf[55] = detailErosion
-      // 14: camDeltaScaleX
-      uf[56] = deltaX; uf[57] = deltaY; uf[58] = deltaZ; uf[59] = prevCloudW / maxCloudW
+      // 14: camDeltaScaleX (xyz = camDelta + wind * dt, w = rate-independent base fresh weight)
+      const baseFreshW = useHistory ? clamp(1 - Math.exp(-(16 * Math.abs(dtSec)) / 0.5), 0.38, 0.95) : 1.0
+      uf[56] = deltaX; uf[57] = deltaY; uf[58] = deltaZ; uf[59] = baseFreshW
       // 15: sched (vec4u)
       uu[60] = bayer[0]; uu[61] = bayer[1]; uu[62] = fullFrame ? 1 : 0; uu[63] = useHistory ? 1 : 0
       // 16: counts (vec4u)
@@ -1823,8 +2120,11 @@ export async function createVolumetricClouds(
         p.end()
       }
 
-      // Pass 2: Temporal reprojection & 3x3 neighborhood clamping into ping-pong history output.
+      // Pass 2: Temporal reprojection & disocclusion compaction into ping-pong history output.
       const writeIdx = ping
+      if (!fullFrame) {
+        encoder.clearBuffer(disoccCountBuf, 0, 4)
+      }
       {
         const p = encoder.beginComputePass(
           ts?.reproject ? { label: 'vol-clouds-reproject', timestampWrites: ts.reproject } : reprojectPassDesc,
@@ -1832,6 +2132,14 @@ export async function createVolumetricClouds(
         p.setPipeline(reprojectPipe)
         p.setBindGroup(0, reprojectBindGroups[writeIdx])
         p.dispatchWorkgroups(ceilDiv(cloudW, 8), ceilDiv(cloudH, 8))
+        if (!fullFrame) {
+          p.setPipeline(disoccArgsPipe)
+          p.setBindGroup(0, disoccArgsBindGroup)
+          p.dispatchWorkgroups(1)
+          p.setPipeline(disoccTracePipe)
+          p.setBindGroup(0, disoccTraceBindGroups[writeIdx])
+          p.dispatchWorkgroupsIndirect(disoccIndirectBuf, 0)
+        }
         p.end()
       }
 
@@ -1842,6 +2150,7 @@ export async function createVolumetricClouds(
       prevForward[0] = fwd[0]; prevForward[1] = fwd[1]; prevForward[2] = fwd[2]
       prevTanHalf = tanHalf
       prevAspect = aspect
+      prevTime = time
       prevCloudW = cloudW
       prevCloudH = cloudH
       lastRenderW = renderW
@@ -1957,7 +2266,12 @@ export async function createVolumetricClouds(
       distTex.destroy()
       historyTextures[0].destroy()
       historyTextures[1].destroy()
+      distHistoryTextures[0].destroy()
+      distHistoryTextures[1].destroy()
       macroBuffer.destroy()
+      disoccCountBuf.destroy()
+      disoccCoordsBuf.destroy()
+      disoccIndirectBuf.destroy()
       uniformBuffer.destroy()
       compositeUniforms.destroy()
       compSkyUniformBuf?.destroy()
