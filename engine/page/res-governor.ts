@@ -470,7 +470,12 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       overMinRun = 0; restoreRun = 0; raiseRun = 0
       return back
     }
-    if (trial) { trial = false; late = share; return decide(f) }
+    if (trial) {
+      trial = false; late = share
+      // (Too few frames to say what the floor gives: the frame it had stays, and the floor decides once it has them.)
+      if (!decide(f)) paceMs = savedPace
+      return true
+    }
     given = true; paceMs = savedPace; shed = savedShed; late = floorLate; lastRaise = false; calmRun = 0; hold = c.descendHold
     // (The model goes back with the picture: the readings of the floor's last frames, still to come, are let go by.)
     k = savedK; fixed = savedFixed; overRun = 0; outliers = 0; panic = false; arrived = 3
@@ -479,6 +484,20 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     visits++
     visitIn = c.visitHolds[Math.min(visits, c.visitHolds.length - 1)]
     refCost = whole ? floorCost() : costAt(floor())
+    return true
+  }
+
+  /**
+   * A visit the world's arrival cuts short (a reset, a shading pipeline's first draw: shedding every step may be one)
+   * is called off: its frames would teach nothing, and the floor is no place to wait. The picture goes back as it was
+   * and the floor is asked again after the first of `visitHolds`.
+   */
+  const callOff = (): boolean => {
+    visiting = 0; trial = false
+    paceMs = savedPace; shed = savedShed; k = savedK; fixed = savedFixed
+    sinceVisit = 0; visitIn = Math.max(visitIn, c.visitHolds[0])
+    setScale(bound(savedScale))
+    sinceChange = 0; sinceStep = 0
     return true
   }
 
@@ -763,7 +782,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     frame(f: GovernorFrame): boolean {
       // While the world arrives, readings are of a frame that will not last and late frames are the loading's. (The
       // readings of its last frames come a few frames after it: they are let go by too.)
-      if (role === 'off' || f.arriving) { pending = false; arrived = 4; return false }
+      if (role === 'off' || f.arriving) { pending = false; arrived = 4; return visiting > 0 && role !== 'off' ? callOff() : false }
       if (arrived > 0) { arrived--; pending = false }
       tk = f.calm ? 1 : clamp(Math.round(f.intervalMs / f.budgetMs), 1, 4)
       // Whole cost: readings that stop (a GPU whose frames the frame clock times every one of) leave a model that

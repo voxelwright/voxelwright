@@ -540,6 +540,15 @@ const firstAt = (from, to, test) => { for (let i = from; i < to; i++) if (test(i
   assert.ok(freed <= 700, `burst: 60 is back ${freed} frames after the burst (want <= 700: the first visit comes 10 s after the picture was given back)`)
   assert.ok(shareOf(a.gaps, 3600, 6000, (g) => g <= B60 + 1) >= 0.97, `burst: ${shareOf(a.gaps, 3600, 6000, (g) => g <= B60 + 1).toFixed(3)} of the last 40 s at 60 (60 at scale 0.65 was there to be had)`)
   assert.ok(a.sheds[5999] === 0 && a.scales[5999] >= 0.6, `burst: and the picture is back where it was (scale ${a.scales[5999]}, ${a.sheds[5999]} shed)`)
+  // A visit the world's arrival cuts short (shedding every step can be a shading pipeline's first draw, and the page
+  // then says `arriving` for four seconds) is called off at once: the floor is no place to wait. It is asked again 10 s on.
+  const m1 = (i, s, shed) => ({ ms: 12.8 + 30.8 * s * s - 0.3 * shed, scaled: 30.8 * s * s })
+  const plain = play({ frames: 1500, gpu: m1, kind: 'partial', seen: () => 0.25, start: 0.8 })
+  const second = visitsOf(plain)[1]
+  const cut = play({ frames: 1500, gpu: m1, kind: 'partial', seen: () => 0.25, start: 0.8, arriving: (i) => i >= second + 2 && i < second + 122 })
+  const atFloor = cut.sheds.slice(second, second + 130).filter((n) => n === QUALITY_STEPS.length).length, again = visitsOf(cut, second + 3)[0] - second
+  assert.ok(second > 0 && atFloor <= 4, `call-off: a visit cut short by the world arriving is at the floor for ${atFloor} frames (want <= 4; before it waited there until the arrival was over)`)
+  assert.ok(cut.paces[second + 10] > B60 && cut.sheds[second + 10] === 0 && again >= 300 + 100, `call-off: the picture goes back as it was, and the floor is asked again ${again} frames on (10 s after the arrival)`)
   // Control: without the timed visit it runs at 30 for the rest of the session.
   const never = play({ frames: 6000, gpu: storm, kind: 'partial', clock: blind, start: 0.8, config: { visitHolds: [600, 1e9] } })
   assert.ok(shareOf(never.gaps, 3600, 6000, (g) => g <= B60 + 1) < 0.05, 'burst control: with no later visit the hold at 30 should never be let go')
