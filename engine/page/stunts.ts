@@ -748,10 +748,16 @@ export function stunts(o: {
   const multEl = document.createElement('span')
   multEl.className = 'st-mult'
   row.append(labelEl, scoreEl, multEl)
+  // (The label, score, multiplier and chain change while driving: each is written into a text node of its own, never
+  // `textContent`, so no child list changes under the page, #974.)
+  const labelText = labelEl.appendChild(document.createTextNode(''))
+  const scoreTextNode = scoreEl.appendChild(document.createTextNode(''))
+  const multText = multEl.appendChild(document.createTextNode(''))
 
   const chainEl = document.createElement('div')
   chainEl.className = 'st-chain'
   chainEl.hidden = true
+  const chainTextNode = chainEl.appendChild(document.createTextNode(''))
 
   const barWrap = document.createElement('div')
   barWrap.className = 'st-bar'
@@ -850,12 +856,12 @@ export function stunts(o: {
       lastFading = fading
     }
     if (s.label !== lastLabel) {
-      labelEl.textContent = s.label
+      labelText.data = s.label
       lastLabel = s.label
     }
     const scoreText = s.phase === 'banked' ? `+${fmtScore(s.score)}` : fmtScore(s.score)
     if (scoreText !== lastScoreText) {
-      scoreEl.textContent = scoreText
+      scoreTextNode.data = scoreText
       lastScoreText = scoreText
     }
     const showMult = s.phase === 'active'
@@ -863,7 +869,7 @@ export function stunts(o: {
     if (multKey !== lastMult) {
       multEl.hidden = !showMult
       if (showMult) {
-        multEl.textContent = `×${s.multiplier}`
+        multText.data = `×${s.multiplier}`
         multEl.dataset.tier = String(s.multiplier)
       }
       lastMult = multKey
@@ -876,7 +882,7 @@ export function stunts(o: {
       : ''
     if (chainText !== lastChainText) {
       chainEl.hidden = !chainText
-      chainEl.textContent = chainText
+      chainTextNode.data = chainText
       lastChainText = chainText
     }
     if (s.phase === 'active') {

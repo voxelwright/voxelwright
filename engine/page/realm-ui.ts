@@ -1835,7 +1835,8 @@ export function realmControls(page: RealmPage) {
 
   document.body.append(root)
   // The page's own bar of tools, its round button and its plain reset are this one's now.
-  for (const id of ['tools', 'boom']) { const old = document.getElementById(id); if (old) old.style.display = 'none' }
+  // (`hidden` as well as the style: minimap.ts's :has() reads `hidden`, never the style attribute, #974.)
+  for (const id of ['tools', 'boom']) { const old = document.getElementById(id); if (old) { old.style.display = 'none'; old.hidden = true } }
 
   const $ = <T extends Element>(s: string) => root.querySelector<T>(s)!
   const panel = $<HTMLElement>('#realm-sky')
