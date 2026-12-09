@@ -55,6 +55,8 @@ export type AutoDetectApi = (() => QualityTier) & {
   readonly rates: GpuRates
   readonly memoryTier: MemoryTier
   readonly probed: boolean
+  /** The session's settler (#941): tiers stepped down, eligible play counted and how long the tier has looked exhausted (ms), and the tier the player chose where it was lowered. */
+  readonly settler: { readonly downshifts: number; readonly activeMs: number; readonly floorMs: number; readonly cpuBoundMs: number; readonly exhaustedMs: number; readonly chosen: QualityTier | null }
 }
 
 export interface ResolveGraphicsInput {
@@ -585,7 +587,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     setVolCloudsEnabled(nextVolCloudsEnabled)
     setFroxelFogEnabled(nextFroxelFogEnabled)
     if (!sharpPinned && !userSetSharpness) taaSharpness = spec.taaSharp && !features.fastShade ? 0.34 : 0
-    pacing.governor.setRange(scaleRangeFor(upscaleMode, tier, features.fastShade, phone))
+    pacing.governor.setRange(scaleRangeFor(upscaleMode, tier, features.fastShade, phone), prev !== tier)
     if (prev !== tier) getTelemetry()?.event('graphics_changed', { from: prev, to: tier })
     if (keep) try { storage.setItem?.('village.graphics', tier) } catch { /* this visit only */ }
 
@@ -742,14 +744,18 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     isLost,
     setPaused,
     applyAutoTier: (tier, reason) => {
-      autoTier = tier
+      // (What detection says; a chosen tier lowered by the settler is not a detection.)
+      const lowering = reason === 'settler' && !choice.autoDetected
+      if (!lowering) autoTier = tier
       if (reason !== 'manual-probe') {
         const spec = qualitySpecFor(tier, phone)
         if (!userSetUpscale && !upscalePinned) setUpscaleMode(hasCompute ? spec.upscale : 'off', false)
         if (!userSetSharpness && !sharpPinned) taaSharpness = spec.taaSharp && !spec.fastShade ? 0.30 : 0
         if (!userSetMotionBlur) pacing.setMotionBlur(spec.motionBlur ? 1 : 0, false)
       }
-      if (!choice.autoDetected || choice.setup === 'custom') return
+      if (choice.setup === 'custom') return
+      // A tier the player chose that does not hold the rate is lowered for this session; the choice is still kept (#941).
+      if (!choice.autoDetected) { if (lowering) choice.lower(tier); return }
       choice.autoDetect(reason === 'manual-probe')
     },
     notify: (msg) => over.notice(msg, 4500),
@@ -767,6 +773,13 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     rates: { enumerable: true, get: () => autoDetectCtrl.rates },
     memoryTier: { enumerable: true, get: () => bootAuto.memoryTier },
     probed: { enumerable: true, get: () => bootAuto.probed },
+    settler: {
+      enumerable: true,
+      get: () => {
+        const st = autoDetectCtrl.settler
+        return { downshifts: st.downshifts, activeMs: Math.round(st.activeMs), floorMs: Math.round(st.floorMs), cpuBoundMs: Math.round(st.cpuBoundMs), exhaustedMs: Math.round(st.exhaustedMs), chosen: choice.chosen }
+      },
+    },
   })
 
   const graphics: GraphicsApi = {

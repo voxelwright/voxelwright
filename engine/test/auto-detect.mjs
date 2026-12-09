@@ -249,12 +249,55 @@ check('AutoSettler catches #841 0.35 muddy limbo, respects CPU-bound & eligibili
   assert.equal(shifted, 'min')
   assert.equal(settler.downshifts, 2)
 
-  // Session cap (max 2 downshifts) prevents further shifts even if hypothetically called on 'high'
-  for (let i = 0; i < 100; i++) assert.equal(settler.update({ ...base, tier: 'high', scale: 0.35, shed: 5 }), null)
+  // A third step is allowed (Ultra may come down to Min, #941); the session cap (3) stops a fourth
+  shifted = null
+  for (let i = 0; i < 200 && !shifted; i++) shifted = settler.update({ ...base, tier: 'high', scale: 0.35, shed: 5 })
+  assert.equal(shifted, 'med')
+  assert.equal(settler.downshifts, 3)
+  for (let i = 0; i < 200; i++) assert.equal(settler.update({ ...base, tier: 'high', scale: 0.35, shed: 5 }), null)
 
   // Reset restores fresh budget (manual Settings Auto-detect click)
   settler.reset()
   assert.equal(settler.downshifts, 0)
+})
+
+check('AutoSettler (#941): a lock the governor took is exhaustion wherever the scale climbed, and frames that are not play pause the count', () => {
+  const play = {
+    dtMs: 100, eligible: true, tier: 'ultra', driving: true, scale: 0.67, floor: 0.67, shed: 7, clocked: true,
+    totalGpuMs: 22.8, budgetMs: 16.67, lateShare: 0.1, workCpuMs: 5, given: false,
+  }
+  // Under a lock the picture is given back above the floor (scale 0.9, nothing shed, the cost under the lock's frame):
+  // by the old test nothing was exhausted, so a chosen Ultra that only holds 30 was never lowered.
+  const locked = { ...play, scale: 0.9, shed: 0, totalGpuMs: 20, budgetMs: 33.3, given: true }
+  const old = createAutoSettler()
+  let shifted = null
+  for (let i = 0; i < 200 && !shifted; i++) shifted = old.update({ ...locked, given: false })
+  assert.equal(shifted, null, 'without `given` a lock above the floor reads as fitting')
+  const settler = createAutoSettler()
+  for (let i = 0; i < 200 && !shifted; i++) shifted = settler.update(locked)
+  assert.equal(shifted, 'high')
+  // A chase whose world goes stale for a frame now and then: 2 s exhausted, a stale frame, 2 s more is a dwell.
+  const s2 = createAutoSettler()
+  for (let i = 0; i < 35; i++) s2.update(play) // the warm-up
+  for (let i = 0; i < 20; i++) assert.equal(s2.update(play), null)
+  assert.ok(s2.floorMs >= 1900, `counted ${s2.floorMs} ms`)
+  assert.equal(s2.update({ ...play, eligible: false }), null)
+  assert.ok(s2.floorMs >= 1900, 'an ineligible frame keeps what was counted')
+  shifted = null
+  for (let i = 0; i < 20 && !shifted; i++) shifted = s2.update(play)
+  assert.equal(shifted, 'high')
+  // A Steam Deck at Ultra: the thread works 11 ms of 16.7 (over the CPU-bound share) but the GPU takes 22.8, longer:
+  // fewer pixels buy the rate, so it is not the thread's. A thread longer than the GPU still is.
+  const deck = createAutoSettler()
+  shifted = null
+  for (let i = 0; i < 200 && !shifted; i++) shifted = deck.update({ ...play, workCpuMs: 11 })
+  assert.equal(shifted, 'high')
+  const thread = createAutoSettler()
+  for (let i = 0; i < 200; i++) assert.equal(thread.update({ ...play, workCpuMs: 12, totalGpuMs: 11.5 }), null)
+  assert.ok(thread.cpuBoundMs > 10_000 && thread.exhaustedMs === 0)
+  // Min has nowhere lower to go: the governor's lock to 30 is the fallback there.
+  const s3 = createAutoSettler()
+  for (let i = 0; i < 200; i++) assert.equal(s3.update({ ...locked, tier: 'min' }), null)
 })
 
 await (async () => {

@@ -338,7 +338,12 @@ export interface Governor {
   readonly lateShare: number
   readonly slowLateShare: number
   readonly range: GovernorRange
-  setRange(range: GovernorRange): void
+  /**
+   * A new range. A new floor or ceiling asks the floor's verdict afresh (the lock and the picture given back are let
+   * go); so does `fresh` where the range is the same: another quality tier is another frame to fit (#941: High, Med
+   * and Min share one range, and a lock kept from Ultra would lower them too, one after another).
+   */
+  setRange(range: GovernorRange, fresh?: boolean): void
   /** `drive` or `guard` (from the mode); `guard` lowers its resting scale to the mode's ceiling. Ignored while pinned. */
   setRole(role: 'drive' | 'guard'): void
   /** Pins the scale (manual resolution, `?scale=`): the role is `off` until `unpin`. */
@@ -1060,11 +1065,11 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     get slowLateShare() { return miss },
     get range() { return r },
     get pinned() { return pinned },
-    setRange(next: GovernorRange) {
+    setRange(next: GovernorRange, fresh = false) {
       const lo = floor(), hi = ceiling()
       r = next
       // A new floor or ceiling (another tier, another upscaler) is another machine to the floor's verdict: it is asked afresh.
-      if (Math.abs(floor() - lo) > 1e-6 || Math.abs(ceiling() - hi) > 1e-6) {
+      if (fresh || Math.abs(floor() - lo) > 1e-6 || Math.abs(ceiling() - hi) > 1e-6) {
         if (visiting > 0) shed = savedShed
         settle()
         sinceVisit = 1e9
