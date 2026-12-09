@@ -8,7 +8,7 @@
 //    `tap.ts`, and proves Google AI audio replaces synth music, beds, and SFX with speed-of-sound
 //    delay, underwater muffle, live A/B mode switch to synth, and strict -1 dBFS ceiling compliance.
 //
-//   node test/ai-audio.mjs [--node-only]
+//   node test/ai-audio.mjs [--node-only] [--local-packs]
 
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -59,9 +59,10 @@ import {
   probeDuration,
 } from '../sound/generate-ai-audio.mjs'
 import * as ears from './ears.mjs'
-import { chrome, has, serve } from './kit.mjs'
+import { CHROME, has, launchChrome, serve } from './kit.mjs'
 
 const nodeOnly = has('node-only')
+const localPacks = has('local-packs')
 const failures = []
 const check = (ok, what) => {
   console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`)
@@ -386,7 +387,7 @@ try {
       'daytime park crossfades to night and surface ambience falls silent underwater')
 
     const command = fileURLToPath(new URL('../sound/packs/build-world.mjs', import.meta.url))
-    const verified = execFileSync(process.execPath, [command, '--verify'], { encoding: 'utf8' }).trim()
+    const verified = execFileSync(process.execPath, [command, '--verify', ...(localPacks ? ['--local'] : [])], { encoding: 'utf8' }).trim()
     check(verified.startsWith('ok:'), verified)
   }
 
@@ -408,10 +409,11 @@ try {
     const packPort = packServer.address().port
     const manifestUrl = `http://127.0.0.1:${packPort}/manifest.json`
 
-    const appServer = await serve('/dev/null')
+    const appServer = await serve('/dev/null', localPacks ? ['--recorded-sound'] : [])
     let browser
     try {
-      browser = await chrome()
+      // The lab runs Web Audio and DOM only. Keep this check independent of the rendering queue.
+      browser = await launchChrome({ ...CHROME, args: ['--disable-gpu'] })
       const page = await (await browser.newContext({ viewport: { width: 800, height: 600 } })).newPage()
       page.on('pageerror', (e) => failures.push(`page error: ${e.message}`))
       await page.goto(`${appServer.url}/page/sound/lab.html`)
@@ -515,17 +517,17 @@ try {
       check(rainHz > 840 && rainHz < 920 && ears.rms(rainMuffled.l) < ears.rms(rainDry.l) * 0.45, `AI rain bed plays at ${rainHz.toFixed(0)} Hz and underwater muffle attenuates it by ${ears.db(ears.rms(rainMuffled.l) / Math.max(1e-6, ears.rms(rainDry.l))).toFixed(1)} dB`)
 
       // The realm's actual bundled MP3 bank, reached through the normal hearing API.
-      const recorded = await page.evaluate(async () => {
+      const recorded = await page.evaluate(async (local) => {
         const [{ sound }, { hearing }] = await Promise.all([
           import('/page/sound/sound.ts'), import('/page/sound/world.ts'),
         ])
         const voice = await sound({ aiMode: 'ai' })
         await voice.context.resume()
         await voice.ai.ready
-        let hour = 12
+        let hour = 12, top = 3, rain = 0
         const realm = hearing(voice, {
-          ground: () => 0, top: () => 3, kind: (_x, y) => y === -1 ? 10 : 0, paving: () => 0,
-          under: () => false, rain: () => 0, hour: () => hour, making: () => false,
+          ground: () => 0, top: () => top, kind: (_x, y) => y === -1 ? 10 : 0, paving: () => 0,
+          under: () => false, afoot: () => true, rain: () => rain, hour: () => hour, making: () => false,
           flames: () => new Float32Array(), bodies: () => 0,
         }, { music: false })
         const near = [0, 20, 0], foot = [0, 0, 0]
@@ -544,16 +546,40 @@ try {
         realm.frame(near, 0, 0.5)
         await new Promise((r) => setTimeout(r, 450))
         const night = voice.ai.stats.activeBeds.includes('amb_night')
+        let localSounds = null
+        if (local) {
+          hour = 12
+          top = 6
+          realm.frame(near, 0, 0.5)
+          const until = Date.now() + 4000
+          while (Date.now() < until && !(voice.ai.stats.activeBeds.includes('amb_city') && voice.ai.hasSample('world_pass') && voice.ai.hasSample('world_thunder'))) {
+            await new Promise((r) => setTimeout(r, 50))
+          }
+          const before = voice.ai.stats.sfxPlayed
+          realm.environment.pass([40, 10, 60], 38)
+          const afterPass = voice.ai.stats.sfxPlayed
+          rain = 0.9
+          for (let i = 0; i < 125 && voice.ai.stats.sfxPlayed === afterPass; i++) realm.frame(near, 0, 0.5)
+          localSounds = {
+            city: voice.ai.stats.activeBeds.includes('amb_city'),
+            pass: afterPass === before + 1,
+            thunder: voice.ai.stats.sfxPlayed === afterPass + 1,
+          }
+        }
         voice.ai.mode = 'synth'
         const synthBefore = voice.ai.stats.sfxPlayed
         realm.environment.feet({ kind: 'step', at: foot, speed: 15 })
         voice.flush()
         const synth = voice.ai.stats.sfxPlayed === synthBefore
         await new Promise((r) => setTimeout(r, 3100))
-        const cleared = !voice.ai.stats.activeBeds.some((name) => name === 'amb_park' || name === 'amb_night')
+        const cleared = !voice.ai.stats.activeBeds.some((name) => name.startsWith('amb_'))
         await voice.context.close()
-        return { played, park, night, synth, cleared }
-      })
+        return { played, park, night, synth, cleared, localSounds }
+      }, localPacks)
+      if (localPacks) {
+        check(recorded.localSounds?.city && recorded.localSounds.pass && recorded.localSounds.thunder,
+          `local city bed, passing traffic and thunder play via the actual Sonniss overlay (${JSON.stringify(recorded.localSounds)})`)
+      }
       check(recorded.played === 2 && recorded.park && recorded.night && recorded.synth && recorded.cleared,
         `bundled wood step and landing play in Chrome (${recorded.played}/2), park/night beds start (${recorded.park}/${recorded.night}), synth fallback and bed cleanup work (${recorded.synth}/${recorded.cleared})`)
 

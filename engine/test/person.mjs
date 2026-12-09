@@ -43,10 +43,22 @@ try {
   await page.waitForTimeout(1200)
   const stood = await feet(page), street = await page.evaluate(() => globalThis.engine.ground(76, 408.3) * 10)
   check(Math.abs(stood.at[1] - (street + 1)) < 1.5 && stood.speed < 1, `got down from the air, the body stands with its feet on the street (${(stood.at[1] - street).toFixed(1)} cells over the land's top)`)
+  await page.waitForFunction(() => globalThis.engine.ears?.environment)
+  await page.evaluate(() => {
+    const env = globalThis.engine.ears.environment
+    const original = env.feet.bind(env)
+    globalThis.__personFoley = { step: 0, land: 0 }
+    env.feet = (event) => {
+      globalThis.__personFoley[event.kind]++
+      original(event)
+    }
+  })
   await page.keyboard.down('KeyW')
   await page.waitForTimeout(2000)
   const walked = await feet(page)
   check(walked.speed > 11 && walked.speed < 18 && walked.at[0] - stood.at[0] > 15, `W walks it east at ${(walked.speed / 10).toFixed(1)} m/s (${((walked.at[0] - stood.at[0]) / 10).toFixed(1)} m in two seconds)`)
+  const stepSounds = await page.evaluate(() => globalThis.__personFoley.step)
+  check(stepSounds >= 2, `walking emits footstep audio events from body contacts (${stepSounds} in two seconds)`)
   if (out) await page.screenshot({ path: join(out, 'walking.png') })
   await page.keyboard.down('ShiftLeft')
   await page.waitForTimeout(2000)
@@ -58,6 +70,9 @@ try {
   check(high > 4, `Space jumps (${(high / 10).toFixed(2)} m off the road, still running)`)
   await page.keyboard.up('ShiftLeft'); await page.keyboard.up('KeyW')
   await settled(page)
+  await page.waitForFunction(() => !globalThis.engine.me.aloft, null, { timeout: 8000 })
+  const landSounds = await page.evaluate(() => globalThis.__personFoley.land)
+  check(landSounds === 1, `jump emits one landing audio event after contact (${landSounds})`)
   // To its left, the eye still looking east: the body turns that way and goes (cars are parked close on the right).
   const before = await feet(page)
   await page.keyboard.down('KeyA'); await page.waitForTimeout(800); await page.keyboard.up('KeyA')

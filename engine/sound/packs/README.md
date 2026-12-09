@@ -23,6 +23,7 @@ node engine/sound/packs/build-world.mjs
 node engine/sound/packs/build-world.mjs --verify
 node engine/sound/packs/build-world.mjs --local
 node engine/sound/packs/build-world.mjs --local --verify
+node engine/test/ai-audio.mjs --local-packs
 node engine/serve.mjs --recorded-sound
 ```
 
