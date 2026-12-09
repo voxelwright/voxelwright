@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // Repeatable combat, impact & vocal foley extractor from local Sonniss/Nox sound packs (#648, #860).
 //
-// Reads raw WAV entries directly from zip archives in `/home/pasha_knz/Downloads/` via a short-lived
+// Reads raw WAV entries directly from zip archives in `~/Downloads/` via a short-lived
 // temp directory (never commits or retains raw WAVs inside the repository), trims leading silence to
 // <5 ms onset transient, loudness-matches within strict -1 dBFS headroom (<= 0.891 linear), encodes
 // compact 44.1 kHz stereo MP3s under `engine/page/sound/ai/sfx/`, and updates `manifest.json` while
 // preserving all existing music, radio, stations, beds, engines, and fal.ai SFX entries.
 //
 // Usage:
-//   node engine/sound/packs/extract.mjs [--downloads /home/pasha_knz/Downloads] [--out engine/page/sound/ai]
+//   node engine/sound/packs/extract.mjs [--downloads ~/Downloads] [--out engine/page/sound/ai]
 //   node engine/sound/packs/extract.mjs --cue npc_hit_male
 //   node engine/sound/packs/extract.mjs --verify-only
 //   node engine/sound/packs/extract.mjs --dry-run
@@ -34,16 +34,24 @@ const PRE_ENCODE_PEAK_CAP = 0.794
 export const MAX_ONSET_MS = 5.0
 
 const EXTRACT_PY = `
-import sys, zipfile
-archive_path, entry, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+import json, shutil, sys, zipfile
+archive_path, locator, out_path = sys.argv[1:]
+locator = json.loads(locator)
 with zipfile.ZipFile(archive_path) as zf:
-    with open(out_path, "wb") as dst:
-        dst.write(zf.read(entry))
+    if isinstance(locator, str):
+        member = zf.getinfo(locator)
+    else:
+        matches = [m for m in zf.infolist() if f"{m.CRC:08x}" == locator["crc"] and m.file_size == locator["bytes"]]
+        if len(matches) != 1:
+            raise ValueError(f"expected one WAV for CRC {locator['crc']}, got {len(matches)}")
+        member = matches[0]
+    with zf.open(member) as src, open(out_path, "wb") as dst:
+        shutil.copyfileobj(src, dst)
 `
 
 /** Extracts a single zip entry to a temporary path using Python zipfile (supports Zip64). */
-export function extractZipEntry(archivePath, entry, destPath) {
-  execFileSync('python3', ['-c', EXTRACT_PY, archivePath, entry, destPath], { stdio: 'pipe' })
+export function extractZipEntry(archivePath, locator, destPath) {
+  execFileSync('python3', ['-c', EXTRACT_PY, archivePath, JSON.stringify(locator), destPath], { stdio: 'pipe' })
 }
 
 /** Decodes an audio file (or slice) into interleaved 44.1 kHz stereo float32 PCM. */

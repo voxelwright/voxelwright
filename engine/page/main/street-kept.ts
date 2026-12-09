@@ -413,6 +413,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
             }
           }
         },
+        onPass: (at, kmh) => deps.getEars()?.environment.pass(at, kmh),
         onHorn: (info) => {
           deps.getEars()?.trafficHorn(info.at, info.annoyed)
         },

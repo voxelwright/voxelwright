@@ -1,3 +1,4 @@
+import type { FootSound } from './sound/environment.ts'
 // A person's own body (#264, the bodies lane): someone at a page walks the world on their feet.
 //
 // The body is a living thing of the core's (bodies/living.rs `figure`): a box on a leg that is a spring, taken to
@@ -169,6 +170,7 @@ export function person(o: {
   /** Who they are to look at, and what they are called. */
   seed: number
   name?: string
+  onFoot?: (event: FootSound) => void
 }): Me {
   const M = 10
   let on = false, id = 0, asked = false, askedAt = 0, askRetries = 0, view: Me['view'] = 'behind', can: Can = AS_IT_IS, clock = 1
@@ -188,6 +190,7 @@ export function person(o: {
     return true
   }
   /** How fast it is going down (cells a second, eased), and when it last left its feet or opened its canopy: for what its limbs do in the air. */
+  let footfall = 0, fallSpeed = 0, feetKnown = false
   let sinking = 0, airborne = 0, hung = 0, stoodOff = 0, standOff = 0
   // Which way is up for the body as the core last said (the turn from its own upright to the world's), and the eye's, which follows it over a fifth of a second.
   let frame: Q = [0, 0, 0, 1], tilt: Q = [0, 0, 0, 1]
@@ -338,7 +341,7 @@ export function person(o: {
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
     const low: [number, number, number] = [Math.round(o.pose.x * M) - 2, Math.round(o.pose.y * M - EYES + LEG), Math.round(o.pose.z * M) - 1]
     heading = o.pose.yaw - Math.PI / 2
-    sinking = 0
+    sinking = 0; fallSpeed = 0; feetKnown = false
     eyeY = o.pose.y * M
     asked = true
     askedAt = performance.now()
@@ -432,10 +435,21 @@ export function person(o: {
       }
       for (const l of told.live) if (l.id === id) {
         frame[0] = l.frame[0]; frame[1] = l.frame[1]; frame[2] = l.frame[2]; frame[3] = l.frame[3]
-        if (l.feet === 0 && !off) airborne = performance.now() / 1000
+        const wasOff = off
+        if (l.feet === 0 && !off) {
+          airborne = performance.now() / 1000
+          fallSpeed = 0
+        }
         // Its feet on something, the canopy is done: the air had it and has let it go, or it never took the air at all.
         if (canopy && !l.aloft && (aloft || (l.feet > 0 && performance.now() - opened > 300))) canopy = false
         aloft = l.aloft; off = l.feet === 0
+        if (feetKnown && wasOff && !off && can.fly === 0 && o.onFoot) {
+          const landing = feet()
+          if (landing && fallSpeed >= 24 && performance.now() / 1000 - airborne >= 0.12) {
+            o.onFoot({ kind: 'land', at: landing.at, speed: fallSpeed })
+          }
+        }
+        feetKnown = true
       }
       if (motorNow() !== flyingMotor) { flyingMotor = motorNow(); o.send({ motor: { id, numbers: numbers(motorOf(can, flying(), canopy)) } }) }
     },
@@ -552,6 +566,14 @@ export function person(o: {
           if (instSpeed < 0.5 && moveSpeed < 1.5) moveSpeed = 0
         }
         if (dt > 0 && Math.abs(rise) < 60) sinking += (-rise / dt - sinking) * Math.min(1, dt * 10)
+        if (off) fallSpeed = Math.max(fallSpeed, sinking)
+        const halfStride = Math.floor(stride * 2)
+        if (halfStride !== footfall) {
+          footfall = halfStride
+          if (feetKnown && !off && !isDown && step < 20 && moveSpeed > 3) {
+            o.onFoot?.({ kind: 'step', at: f.at, speed: moveSpeed })
+          }
+        }
         walking += ((speed > 3 ? 1 : 0) - walking) * Math.min(1, dt * 8)
         crouchBlend += ((crouching ? 1 : 0) - crouchBlend) * (1 - Math.exp(-dt * 14))
         if (!crouching && crouchBlend < 1e-3) crouchBlend = 0
@@ -578,15 +600,15 @@ export function person(o: {
         if (walking > 0.5) standOff = 0
         stoodOff += (standOff - stoodOff) * (1 - Math.exp(-dt * 2))
         const near = behind(), inHead = view === 'head' || tilted(), back = inHead ? 0 : near.back + 30 * hung + STAND_OFF.back * stoodOff, over = inHead ? 0 : near.over + 12 * hung + STAND_OFF.over * stoodOff, aside = inHead ? 0 : near.aside + STAND_OFF.aside * stoodOff
-        const off = [up[0] * over - look[0] * back + right[0] * aside, up[1] * over - look[1] * back + right[1] * aside, up[2] * over - look[2] * back + right[2] * aside], far = Math.hypot(off[0], off[1], off[2])
+        const eyeOffset = [up[0] * over - look[0] * back + right[0] * aside, up[1] * over - look[1] * back + right[1] * aside, up[2] * over - look[2] * back + right[2] * aside], far = Math.hypot(eyeOffset[0], eyeOffset[1], eyeOffset[2])
         // Not through a wall (`clearWay`): it comes in at once and goes out again slowly.
         // And what will be in the way where the body is going brings it in before it gets there (`roomAfter`).
         const going = [Math.cos(heading) * speed * AHEAD, 0, Math.sin(heading) * speed * AHEAD]
-        room = roomAfter(room, clearWay(stands, head, off), level && speed > 1 ? clearWay(stands, [head[0] + going[0], head[1], head[2] + going[2]], off) : 1, dt)
+        room = roomAfter(room, clearWay(stands, head, eyeOffset), level && speed > 1 ? clearWay(stands, [head[0] + going[0], head[1], head[2] + going[2]], eyeOffset) : 1, dt)
         backNow = inHead ? 0 : far * room
-        o.pose.x = (head[0] + off[0] * room) / M
-        o.pose.y = (head[1] + off[1] * room) / M
-        o.pose.z = (head[2] + off[2] * room) / M
+        o.pose.x = (head[0] + eyeOffset[0] * room) / M
+        o.pose.y = (head[1] + eyeOffset[1] * room) / M
+        o.pose.z = (head[2] + eyeOffset[2] * room) / M
       }
       return true
     },

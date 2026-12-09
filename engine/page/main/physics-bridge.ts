@@ -1016,6 +1016,7 @@ export interface PersonShadowDeps {
   readonly jumpEye: (to: Partial<Pose>) => void
   readonly setFov: (fov: number) => void
   readonly setInTheWay: (fn: () => readonly (readonly [number, number, number])[]) => void
+  readonly onFoot: Parameters<typeof personFn>[0]['onFoot']
   readonly person: typeof personFn
   readonly behindAt: typeof behindAtFn
   readonly presence: typeof presenceFn
@@ -1177,6 +1178,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     folk,
     seed: seedOf(others?.name ?? 'me'),
     name: others?.name,
+    onFoot: deps.onFoot,
   })
   // The residents go round this person's own body when it is on its feet, and round everyone else who is here.
   const waysFull: (readonly [number, number, number])[] = []

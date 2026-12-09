@@ -48,7 +48,10 @@ import { arrival, ground as groundOf } from './ground.mjs'
 import { createInboxRoutes, DEFAULT_INBOX } from './inbox.mjs'
 import { AnchorZoneManager, ballCovers, blocksOf, compactLogEntries, policyOf, worldRows, zoneOf } from './anchor-zones.mjs'
 
+import { overlayClip, overlayDir, withRecordedOverlay } from './sound/packs/overlay.mjs'
+
 const root = dirname(fileURLToPath(import.meta.url))
+const recordedSound = process.argv.includes('--recorded-sound')
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const port = Number(arg('port', '5740'))
 const studioOn = process.argv.includes('--studio')
@@ -71,12 +74,15 @@ const BODY_MOST = 2 << 20
 
 const send = (res, code, body, type = 'text/plain; charset=utf-8') => { res.writeHead(code, { ...HEADERS, 'Content-Type': type }); res.end(body) }
 
-async function file(res, path, host = '') {
+async function file(res, path, host = '', allowRecorded = false) {
   const rel = normalize(path).replace(/^[/\\]+/, '')
   // Of a plugin (plugins.mjs) a page may have its page side, and no more.
   if (rel.startsWith('..') || !(OPEN.includes(rel.split(sep)[0]) || /^blocks[/\\][a-z-]+\.ts$/.test(rel) || rel === 'sf-walks.mjs' || /^plugins[/\\][a-z0-9-]+[/\\]page\.ts$/.test(rel)) || !(extname(rel) in TYPES)) return send(res, 404, 'not here')
   let body
   try { body = await readFile(rel.startsWith('plugins') ? join(pluginsDir, rel.slice(8)) : join(root, rel)) } catch { return send(res, 404, 'not here') }
+  if (allowRecorded && rel === join('page', 'sound', 'ai', 'manifest.json')) {
+    body = JSON.stringify(withRecordedOverlay(JSON.parse(body)))
+  }
   if (extname(rel) === '.ts') {
     try { body = stripTypeScriptTypes(body.toString('utf8')) } catch (e) { return send(res, 500, `${rel}: ${e.message}`) }
   }
@@ -2049,10 +2055,20 @@ const server = createServer((req, res) => {
     const named = /^\/bay\/([0-9._]+|tiles\/[0-2]\/-?[0-9]+_-?[0-9]+|tiles\/index)\.(bay|json)$/.exec(url.pathname)
     try { return send(res, 200, readFileSync(join(process.env.VILLAGE_BAY_ROOT ?? join(homedir(), '.village', 'engine', 'bay'), 'packs', `${named[1]}.${named[2]}`)), named[2] === 'json' ? TYPES['.json'] : 'application/octet-stream') } catch { return send(res, 404, 'no such square of the Bay') }
   }
+  const allowRecorded = recordedSound && req.method === 'GET' && isLoopbackReq(req)
+  if (allowRecorded && url.pathname.startsWith('/page/sound/ai/')) {
+    const clip = url.pathname.slice('/page/sound/ai/'.length)
+    if (overlayClip.test(clip)) {
+      return void readFile(join(overlayDir, clip)).then(
+        (bytes) => send(res, 200, bytes, TYPES['.mp3']),
+        () => send(res, 404, 'no such recorded clip'),
+      )
+    }
+  }
   if (url.pathname === '/favicon.ico') return send(res, 204, '')
   // The address a phone is sent is the city, which measures itself; the probe keeps its own.
   const path = url.pathname === '/' || url.pathname === '/city' ? 'page/index.html' : url.pathname === '/probe' ? 'probe/index.html' : url.pathname
-  done(file(res, path, String(req.headers.host ?? '').replace(/:\d+$/, '')))
+  done(file(res, path, String(req.headers.host ?? '').replace(/:\d+$/, ''), allowRecorded))
 })
 try { coreIs = coreOnDisk() } catch { /* no core built: nothing serves a world anyway */ }
 server.listen(port, '127.0.0.1', () => {

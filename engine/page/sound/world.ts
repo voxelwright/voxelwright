@@ -21,11 +21,17 @@ import type { Things } from '../things.ts'
 import { vehicleProbe } from './vehicle-probe.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
+import { environmentSound } from './environment.ts'
 
 /** What the page gives once: how to ask the land, and what is so now. */
 export interface Scene {
   /** The land's own top at a column, in cells (the core's `ground_at`): under -1 is sea. */
   ground(x: number, z: number): number
+  /** Local terrain material without allocating sectors, for ambience. */
+  top?(x: number, z: number): number
+  afoot?(): boolean
+  /** Where flowing water lands, in cells. */
+  falls?(): readonly (readonly [number, number, number])[]
   /** What sort of ground is under someone on foot there (the core's `paving_at`: block sort 0..5, plus 8 when paved). */
   paving(x: number, z: number): number
   rain(): number
@@ -103,6 +109,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   const SEA_DX = Array.from({ length: 8 }, (_, a) => Math.sin((a * Math.PI) / 4))
   const SEA_DZ = Array.from({ length: 8 }, (_, a) => -Math.cos((a * Math.PI) / 4))
   const combat = combatSound(voice)
+  const environment = environmentSound(voice, scene)
   listenRacing(voice.mixer)
   /** How much is going wrong near by, 0 to 1: blasts, things coming down, fire. It dies away over some seconds. */
   let threat = 0, snow = false, snowLooked = -9, place = ''
@@ -116,7 +123,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   let hornIds: number[] = []
   let sirenId = 0, sirenPhase = 0, sirenLastClock = 0
   const eye = [0, 0, 0] as [number, number, number]
-  let yaw = 0, last = [0, 0, 0], walked = 0, foot = 0, shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
+  let yaw = 0, last = [0, 0, 0], shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
   let roomState: RoomAcoustics | null = null, roomLooked = -9, roomDirty = true, roomYaw = NaN
   const roomEye = [NaN, NaN, NaN]
   // (`scene.acoustics` may come after the hearing does: the voice is given it when it does, `step` below.)
@@ -349,6 +356,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
     realm = { key: moodKey(m.like, 0, typeof m.mode === 'string' && Object.hasOwn(MODES, m.mode) ? m.mode : ''), pace: num(m.pace, PACE[0], PACE[1], 0), drive: typeof m.drive === 'number' ? num(m.drive, 0, 1, 0) : null, now: m.now === true }
   }
   return {
+    environment,
     voice, blast, count, music, radio, combat, sounded, tuned, follows,
     /** The racing mix, for the page to tell what the race is doing: `racing('zoneSlowMo', true)`, `racingPulse('pursuitBreakerSmash')`. `highSpeed` and `inTunnel` are read from the driven car and the room each frame, when there is one. */
     racing(flag: RacingFlag, on: boolean) { voice.mixer?.set(flag, on) },
@@ -726,16 +734,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       loose *= Math.exp(-dt * 8)
       voice.set(SET.rumble, scene.bodies() > 0 || grind > 0.02 ? Math.min(0.55, grind + Math.min(0.15, scene.bodies() / 3000)) : 0)
       voice.set(SET.rumblePan, grindPan)
-      // Steps: with the eye at head height over the ground and going at a walk or a run, a foot falls every 75 cm.
-      const along = Math.hypot(eye[0] - last[0], eye[2] - last[2]) / M
-      if (!under && !scene.riding?.() && high < 2.6 && speed > 0.4 && speed < 9) {
-        walked += along
-        if (walked > 0.75) {
-          walked = 0; foot ^= 1
-          const sort = scene.paving(Math.round(eye[0]), Math.round(eye[2]))
-          voice.play(sort >= 8 || sort >= 3 ? WORLD.step : sort === 1 ? WORLD.stepLoose : WORLD.stepSoft, { force: Math.min(0.8, 0.35 + speed / 14) * (0.85 + 0.3 * Math.random()), size: 0.92 + 0.16 * Math.random(), pan: foot ? 0.12 : -0.12 })
-        }
-      } else walked = 0
+      environment.frame(eye, dt, under, cabin, speed, high)
       last[0] = eye[0]; last[1] = eye[1]; last[2] = eye[2]
       // The music follows the place. Danger first and at once; then making; then where the ears are.
       if (music) {

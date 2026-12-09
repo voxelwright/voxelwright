@@ -516,6 +516,7 @@ export function loadManifest(outDir) {
       const parsed = JSON.parse(readFileSync(path, 'utf8'))
       if (parsed && parsed.version === 1) {
         return {
+          ...parsed,
           version: 1,
           generatedAt: new Date().toISOString(),
           music: { ...(parsed.music ?? {}) },
@@ -627,7 +628,15 @@ export async function generateCatalog({
 } = {}) {
   const isFalItem = (item, model) => item.provider === 'fal' || model === MODELS.falSfx || String(model).startsWith('fal-ai/')
 
-  const plan = items.map((item) => {
+  const manifest = loadManifest(outDir)
+  // Ordinary generator runs preserve recorded cues, including cues inside shared Lyria sources.
+  const pending = items.flatMap((item) => {
+    if (item.kind === 'bed' && manifest.beds[item.cue]?.packTakes?.length) return []
+    if (item.kind === 'sfx-fal' && manifest.sfx[item.cue]?.packTakes?.length) return []
+    if (item.slices?.every((slice) => manifest.sfx[slice.cue]?.packTakes?.length)) return []
+    return [item]
+  })
+  const plan = pending.map((item) => {
     const model = modelOverride || item.model
     const useFal = isFalItem(item, model)
     const safeId = item.id.replace(/\//g, '__')
@@ -680,7 +689,6 @@ export async function generateCatalog({
   }
 
   mkdirSync(rawDir, { recursive: true })
-  const manifest = loadManifest(outDir)
   let fetched = 0
   let processed = 0
   const workers = Math.max(1, Math.min(concurrency, plan.length))
@@ -739,6 +747,10 @@ export async function generateCatalog({
       let cursor = 0
       for (const sl of item.slices) {
         const count = sl.variations ?? 1
+        if (manifest.sfx[sl.cue]?.packTakes?.length) {
+          cursor += count
+          continue
+        }
         const files = []
         let avgDur = 0
         for (let v = 0; v < count; v++) {

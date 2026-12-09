@@ -158,6 +158,11 @@ export interface AiAudio {
   updateTrack(channel: string, opts: { pace?: number; drive?: number | null }): void
   /** Immediately hushes/stops all active AI music tracks (used by `voice.hush(BUS.music)`). */
   hushMusic(fadeSec?: number): void
+  /** Fade the recorded environment beds towards the listener's current surroundings. */
+  setAmbience(levels: Readonly<Record<AmbienceBed, number>>): void
+  ambienceGain(gain: number): void
+  /** Whether a sample is ready. An available sample is prefetched when first needed. */
+  hasSample(cue: string): boolean
   /** Returns true if a Google AI SFX cue exists in the manifest AND its buffer is ready (starts lazy decode if not yet decoded). */
   playSfx(cue: string, opts: AiSfxPlay): boolean
   /** Updates a `SET.*` parameter. Returns true when `ai` owns that bed and `dsp.ts` should receive 0 for it. */
@@ -215,6 +220,11 @@ export function makeCeilingCurve(samples = 4097, ceiling = CEILING): Float32Arra
   return curve
 }
 
+const AMBIENCE = ['amb_city', 'amb_city_night', 'amb_park', 'amb_night', 'amb_water'] as const
+type AmbienceBed = typeof AMBIENCE[number]
+const ambienceBeds: ReadonlySet<string> = new Set(AMBIENCE)
+const isAmbience = (name: BedName): name is AmbienceBed => ambienceBeds.has(name)
+
 type BedName =
   | 'rain'
   | 'wind'
@@ -234,6 +244,7 @@ type BedName =
   | 'police_yelp'
   | 'scooter_motor'
   | 'scooter_roll'
+  | AmbienceBed
 
 const ALL_BEDS: readonly BedName[] = [
   'rain',
@@ -254,6 +265,7 @@ const ALL_BEDS: readonly BedName[] = [
   'police_yelp',
   'scooter_motor',
   'scooter_roll',
+  ...AMBIENCE,
 ]
 
 const BED_SET_INDEX: Record<number, BedName> = {
@@ -280,6 +292,7 @@ interface ActiveBed {
   lastPan: number
   lastRate: number
   lastFreq: number
+  release?: ReturnType<typeof setTimeout>
 }
 
 interface ActiveTrack {
@@ -510,6 +523,8 @@ export function createAiAudio(
   setVals[SET.play] = 1
   setVals[SET.master] = 1
   let lastSimRpm = NaN, lastSimLoad = NaN, lastSimLevel = NaN
+  const surroundings: Record<AmbienceBed, number> = { amb_city: 0, amb_city_night: 0, amb_park: 0, amb_night: 0, amb_water: 0 }
+  let ambienceDuck = 1
   let bedsDirty = false
   let bedsFlushQueued = false
 
@@ -572,6 +587,10 @@ export function createAiAudio(
 
   const CORE_WARMUP = [
     'world_step',
+    'world_step_soft',
+    'world_land',
+    'world_landing_voice',
+    'world_npc_laugh',
     'world_crack',
     'world_boom',
     'hit_brick',
@@ -923,9 +942,9 @@ export function createAiAudio(
 
   /** Where the racing mix has dulled the city's beds to (Hz); the cabin, the sea and the fire's own distance dull them further. */
   let ambienceCut = 20000
-  const AMBIENCE_BEDS: ReadonlySet<string> = new Set(['rain', 'wind', 'fire', 'surf', 'waymo_avas', 'police_wail', 'police_yelp'])
+  const AMBIENCE_BEDS: ReadonlySet<string> = new Set([...AMBIENCE, 'rain', 'wind', 'fire', 'surf', 'waymo_avas', 'police_wail', 'police_yelp'])
   const ensureBed = (name: BedName): ActiveBed | null => {
-    if (mode !== 'ai' || !manifest) return null
+    if (mode !== 'ai' || !manifest || context.state !== 'running') return null
     const entry = manifest.beds[name]
     if (!entry) return null
     const existing = activeBeds.get(name)
@@ -958,12 +977,13 @@ export function createAiAudio(
     src.start(context.currentTime, Math.random() * Math.max(0.01, buf.duration * 0.5))
 
     if (AMBIENCE_BEDS.has(name)) filter.frequency.value = ambienceCut
-    const bed: ActiveBed = { source: src, gain, panner, filter, lastGain: NaN, lastPan: NaN, lastRate: NaN, lastFreq: NaN }
+    const bed: ActiveBed = { source: src, gain, panner, filter, lastGain: 0, lastPan: 0, lastRate: 1, lastFreq: filter.frequency.value }
     activeBeds.set(name, bed)
     return bed
   }
 
   const bedMixGain = (name: BedName): number => {
+    if (isAmbience(name)) return surroundings[name] * ambienceDuck * 0.36
     const cover = clamp(setVals[SET.cover], 0, 1)
     const ext = 1 - 0.55 * cover
     const engineKind = Math.round(clamp(setVals[SET.engineKind], 0, 2))
@@ -1057,10 +1077,10 @@ export function createAiAudio(
     bedsDirty = false
     const now = context.currentTime
     const isAi = mode === 'ai'
-    const setGain = (bed: ActiveBed, v: number) => {
+    const setGain = (bed: ActiveBed, v: number, tau = 0.06) => {
       if (Math.abs(v - bed.lastGain) > 2e-4 || (v === 0 && bed.lastGain !== 0)) {
         bed.lastGain = v
-        bed.gain.gain.setTargetAtTime(v, now, 0.06)
+        bed.gain.gain.setTargetAtTime(v, now, tau)
       }
     }
     const setPan = (bed: ActiveBed, v: number, tau: number) => {
@@ -1084,8 +1104,27 @@ export function createAiAudio(
     for (let i = 0; i < ALL_BEDS.length; i++) {
       const name = ALL_BEDS[i]
       const target = bedMixGain(name)
-      const bed = target > 0.001 ? ensureBed(name) : activeBeds.get(name) ?? null
+      const bed = activeBeds.get(name) ?? (isAi && target > 0.001 ? ensureBed(name) : null)
       if (!bed) continue
+      if (isAmbience(name)) {
+        const volume = isAi && target > 0.001 ? target : 0
+        setGain(bed, volume, 0.45)
+        if (volume > 0) {
+          clearTimeout(bed.release)
+          bed.release = undefined
+        } else if (bed.release === undefined) {
+          bed.release = setTimeout(() => {
+            bed.source.stop()
+            bed.source.disconnect()
+            bed.filter.disconnect()
+            bed.panner.disconnect()
+            bed.gain.disconnect()
+            activeBeds.delete(name)
+            evictBuffers()
+          }, 3000)
+        }
+        continue
+      }
       setGain(bed, isAi ? target : 0)
       if (name === 'fire') {
         setPan(bed, clamp(setVals[SET.firePan], -1, 1), 0.08)
@@ -1420,7 +1459,9 @@ export function createAiAudio(
     // On phones skip eager decode of all ~16 ambient beds (~56 MB uncompressed stereo float32 PCM at boot);
     // `set()` lazy-loads each bed on demand the moment its level rises above 0.005 (#255).
     if (DEVICE !== 'phone') {
-      for (const bed of Object.values(manifest.beds)) enqueueWarmup(bed.file)
+      for (const [name, bed] of Object.entries(manifest.beds)) {
+        if (!ambienceBeds.has(name)) enqueueWarmup(bed.file)
+      }
     }
     for (const cue of cues) {
       const resolved = resolveSfxEntry(cue)
@@ -1451,6 +1492,23 @@ export function createAiAudio(
       // The fire's and the robotaxi's filters follow their own distance and speed: they take the cut in `refreshBeds`.
       for (const [name, bed] of activeBeds) if (AMBIENCE_BEDS.has(name) && name !== 'fire' && name !== 'waymo_avas' && name !== 'police_wail' && name !== 'police_yelp') rampFreq(bed.filter.frequency, f, now, 0.05)
       if (activeBeds.has('fire') || activeBeds.has('waymo_avas') || activeBeds.has('police_wail') || activeBeds.has('police_yelp')) refreshBeds()
+    },
+    setAmbience(levels) {
+      for (const name of AMBIENCE) surroundings[name] = clamp(levels[name], 0, 1)
+      scheduleRefreshBeds()
+    },
+    ambienceGain(gain) {
+      ambienceDuck = clamp(gain, 0, 1)
+      scheduleRefreshBeds()
+    },
+    hasSample(cue) {
+      if (mode !== 'ai' || context.state !== 'running') return false
+      const resolved = resolveSfxEntry(cue)
+      if (!resolved) return false
+      for (const file of resolved.entry.files) if (touchBuffer(file)) return true
+      const file = resolved.entry.files.find((path) => !failed.has(path))
+      if (file) void loadBuffer(file)
+      return false
     },
     get enabled() { return mode === 'ai' && manifestLoaded },
     get stats(): AiAudioStats {

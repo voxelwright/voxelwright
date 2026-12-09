@@ -1,0 +1,65 @@
+// Source selections for the world mix. Patterns match WAV basenames in the committed inventory.
+// Sonniss takes are addressed by ZIP CRC so the local source name need not reach shipped metadata.
+const nox = (name) => ({ pack: 'nox', name: new RegExp(name + '\\.wav$', 'i') })
+const sonniss = (crc) => ({ pack: 'sonniss', crc })
+const shot = (name, duration, options = {}) => ({ take: nox(name), duration, count: 3, ...options })
+const step = (name) => shot('Footsteps_' + name, 0.34, { count: 4, level: -20 })
+const land = (name, count = 3) => shot('Footsteps_' + name, 0.48, { level: -16, count })
+const bed = (name) => ({ take: nox('Ambiance_' + name + '_Loop_(Mono|Stereo)'), duration: 12 })
+
+export const WORLD_PACK_SFX = {
+  world_step: step('Tile_Walk_\\d+'),
+  world_step_soft: step('DirtyGround_Walk_\\d+'),
+  world_step_loose: step('Gravel_Walk_\\d+'),
+  world_step_grass: step('Walk_Grass_Mono_\\d+'),
+  world_step_wood: step('Wood_Walk_\\d+'),
+  world_step_metal: step('MetalV1_Walk_\\d+'),
+  world_step_sand: step('Sand_Walk_\\d+'),
+  world_step_snow: step('Snow_Walk_\\d+'),
+  world_step_leaves: step('Leaves_Walk_\\d+'),
+  world_step_mud: step('Mud_Walk_\\d+'),
+  world_step_water: step('WaterV1_Walk_\\d+'),
+  world_land: land('Tile_Jump_Land_\\d+'),
+  world_land_soft: land('DirtyGround_Jump_Land_\\d+'),
+  world_land_grass: land('Grass_Jump_Land_\\d+'),
+  world_land_wood: land('Wood_Jump_Land_\\d+', 2),
+  world_land_metal: land('MetalV1_Jump_Land_\\d+'),
+  world_land_sand: land('Sand_Jump_Land_\\d+'),
+  world_land_snow: land('Snow_Jump_Land_\\d+'),
+  world_land_water: shot('Footsteps_Water_Jump_Light_\\d+', 0.7, { level: -15 }),
+  world_splash: shot('Footsteps_Water_Jump_Big_\\d+', 1.1, { level: -16 }),
+  world_landing_voice: shot('Voice_(Male|Female)_V[12]_Land_Mono_0[12]', 0.5, { count: 8, level: -20 }),
+  world_npc_laugh: shot('Voice_(Male|Female)_V[12]_Laugh_Short_Mono_0[12]', 0.7, { count: 8, level: -21 }),
+
+  hit_water: shot('Footsteps_Water_Jump_Light_\\d+', 0.7),
+  hit_wood: shot('Footsteps_Wood_Jump_Land_\\d+', 0.35, { count: 2 }),
+  hit_rock: shot('Footsteps_Rock_Jump_Land_\\d+', 0.4),
+  hit_sand: shot('Footsteps_Sand_Jump_Land_\\d+', 0.35),
+  hit_grass: shot('Footsteps_Grass_Jump_Land_\\d+', 0.35),
+  hit_earth: shot('Footsteps_DirtyGround_Jump_Land_\\d+', 0.35),
+  break_leaves: shot('Footsteps_Grass_Tall_Movement_\\d+', 0.95, { count: 2 }),
+  world_car_door: shot('Vehicle_Car_Door_Closing_Exterior_Mono_\\d+', 0.55),
+  world_ev_door: shot('Vehicle_Car_Door_Closing_Interior_Mono_\\d+', 0.55),
+  world_car_start: shot('Vehicle_Car_Start_Engine_Exterior_Mono', 1.25, { count: 1 }),
+  hit_concrete: { take: sonniss('946ef9b3'), duration: 0.55, count: 1 },
+  hit_steel: { take: sonniss('8c41ef90'), duration: 0.65, count: 3, hits: true, gap: 1.0 },
+  break_glass: { take: sonniss('d307f665'), duration: 1.2, count: 1 },
+  // Existing in-game pass-by and thunder templates have a synthetic fallback.
+  world_pass: { take: sonniss('f16b8276'), duration: 2, count: 3, hits: true, lead: 0.45, gap: 3.5, level: -17 },
+  world_thunder: { take: sonniss('237c518b'), duration: 6, count: 1, hits: true, lead: 0.08, gap: 4, level: -17 },
+}
+
+export const WORLD_PACK_BEDS = {
+  rain: bed('Rain_Strong'),
+  wind: bed('Wind_Calm'),
+  fire: { ...bed('Fire_Big'), duration: 8 },
+  surf: bed('Sea'),
+  engine: { take: nox('Vehicle_Car_Engine_1000_RPM_Rear_Exterior_Loop_Mono'), duration: 6 },
+  engine_high: { take: nox('Vehicle_Car_Engine_2000_RPM_Rear_Exterior_Loop_Mono'), duration: 6 },
+
+  amb_park: { ...bed('Forest_Birds'), level: -28 },
+  amb_night: { ...bed('Night'), level: -28 },
+  amb_water: { ...bed('Waterfall_Calm'), level: -28 },
+  amb_city: { take: sonniss('af1d44fd'), start: 20, duration: 12, level: -27 },
+  amb_city_night: { take: sonniss('1b641eb7'), start: 30, duration: 12, level: -29 },
+}

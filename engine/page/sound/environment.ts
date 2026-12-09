@@ -1,0 +1,163 @@
+// Effects driven by contact and by where the listener is in the realm.
+import { cueOf, tagCues } from './ai.ts'
+import { HIT, MATERIALS, WORLD } from './kinds.ts'
+import { BUS, type Sound } from './sound.ts'
+import type { Scene } from './world.ts'
+
+export type FootSound =
+  | { kind: 'step'; at: readonly [number, number, number]; speed: number }
+  | { kind: 'land'; at: readonly [number, number, number]; speed: number }
+
+const extra = {
+  stepGrass: { ...HIT.grass },
+  stepWood: { ...WORLD.step, pitch: 155 },
+  stepMetal: { ...WORLD.step, pitch: 260 },
+  stepSand: { ...WORLD.stepLoose, pitch: 70 },
+  stepSnow: { ...WORLD.stepLoose, pitch: 58 },
+  stepLeaves: { ...HIT.leaves },
+  stepMud: { ...WORLD.stepSoft, pitch: 55 },
+  stepWater: { ...HIT.water },
+  land: { ...WORLD.bodyBump },
+  landSoft: { ...HIT.earth },
+  landGrass: { ...HIT.grass },
+  landWood: { ...HIT.wood },
+  landMetal: { ...HIT.steel, ring: 0.22 },
+  landSand: { ...HIT.sand },
+  landSnow: { ...HIT.sand, pitch: 70 },
+  landWater: { ...HIT.water },
+  splash: { ...HIT.water },
+  landingVoice: { ...WORLD.bodyBump },
+  npcLaugh: { ...WORLD.stepSoft },
+  pass: { ...WORLD.stepLoose, pitch: 62, air: { from: 1100, to: 180, for: 0.65, gain: 0.7 } },
+  thunder: { ...WORLD.boom, pitch: 37 },
+} satisfies Record<string, import('./patch.ts').Patch>
+tagCues(extra, (key) => 'world_' + key.replace(/[A-Z]/g, (ch) => '_' + ch.toLowerCase()))
+export const ENVIRONMENT_SFX = extra
+
+const HARD = [WORLD.step, extra.land] as const
+const SOFT = [WORLD.stepSoft, extra.landSoft] as const
+const LOOSE = [WORLD.stepLoose, extra.landSoft] as const
+const WATER = [extra.stepWater, extra.landWater] as const
+
+/** Pick a surface from the contact column. World kinds store the base material in the low four bits. */
+function surface(scene: Scene, at: readonly [number, number, number]) {
+  const x = Math.floor(at[0]), y = Math.floor(at[1] + 0.4), z = Math.floor(at[2])
+  if (MATERIALS[scene.kind(x, y, z) & 15] === 'water') return WATER
+  const k = scene.kind(x, y - 1, z) || scene.kind(x, y - 2, z)
+  switch (MATERIALS[k & 15]) {
+    case 'grass': return [extra.stepGrass, extra.landGrass] as const
+    case 'wood': return [extra.stepWood, extra.landWood] as const
+    case 'steel': case 'lamp': return [extra.stepMetal, extra.landMetal] as const
+    case 'sand': return k >> 8 === 1 && y > 300
+      ? [extra.stepSnow, extra.landSnow] as const
+      : [extra.stepSand, extra.landSand] as const
+    case 'water': return WATER
+    case 'leaves': return [extra.stepLeaves, extra.landSoft] as const
+    case 'earth': return scene.rain() > 0.4
+      ? [extra.stepMud, extra.landSoft] as const
+      : (scene.paving(x, z) & 7) === 1 ? LOOSE : SOFT
+    case 'rock': return (scene.paving(x, z) & 7) === 1 ? LOOSE : HARD
+    default: return HARD
+  }
+}
+
+const unit = (n: number) => Math.min(1, Math.max(0, n))
+const directions = [[1, 0], [0, 1], [-1, 0], [0, -1], [0.707, 0.707], [-0.707, 0.707], [-0.707, -0.707], [0.707, -0.707]] as const
+const TELEPORT_SPEED = 80
+const stormDelay = () => 25 + 35 * Math.random()
+
+export function environmentSound(voice: Sound, scene: Scene) {
+  let clock = 0
+  let nextLook = 0
+  let nextPass = 0
+  let nextLaugh = 0
+  let side = -1
+  let thunderIn = stormDelay()
+  let wet: boolean | undefined
+  let waterTime = 0
+  let lastSplash = -Infinity
+  const levels = { amb_city: 0, amb_city_night: 0, amb_park: 0, amb_night: 0, amb_water: 0 }
+
+  return {
+    feet(event: FootSound) {
+      if (scene.riding?.() || scene.under()) return
+      const [step, land] = surface(scene, event.at)
+      if (event.kind === 'step') {
+        side = -side
+        voice.play(step, { force: Math.min(0.83, 0.35 + event.speed / 140), pan: side * 0.1, size: 0.94 + Math.random() * 0.12 })
+      } else {
+        voice.play(land, { force: Math.min(0.95, 0.35 + event.speed / 170) })
+        const cue = cueOf(extra.landingVoice)
+        if (event.speed > 85 && cue && voice.ai?.hasSample(cue)) voice.play(extra.landingVoice, { force: 0.65 })
+      }
+    },
+    pass(at: readonly [number, number, number], kmh: number) {
+      if (!scene.afoot?.() || scene.riding?.() || scene.under() || clock < nextPass) return
+      nextPass = clock + 1.8
+      voice.play(extra.pass, { at, force: 0.4 + 0.45 * unit((kmh - 20) / 45), reach: 15, travels: false, bus: BUS.ambient })
+    },
+    laugh(at: readonly [number, number, number]) {
+      const cue = cueOf(extra.npcLaugh)
+      if (!cue || !voice.ai?.hasSample(cue) || clock < nextLaugh) return
+      nextLaugh = clock + 1
+      voice.play(extra.npcLaugh, { at, force: 0.52, reach: 7, travels: false, bus: BUS.ambient })
+    },
+    frame(eye: readonly [number, number, number], dt: number, under: boolean, cabin: boolean, speed: number, high: number) {
+      if (dt <= 0) return
+      clock += dt
+      // Wait for a settled crossing so a bobbing camera and a spawn in water stay quiet.
+      if (wet === undefined || !scene.afoot?.() || scene.riding?.() || speed > TELEPORT_SPEED) {
+        wet = under
+        waterTime = 0
+      } else if (under !== wet) {
+        waterTime += dt
+        if (waterTime >= 0.14) {
+          wet = under
+          waterTime = 0
+          if (clock - lastSplash > 0.65) {
+            lastSplash = clock
+            voice.play(extra.splash, { force: Math.min(0.8, 0.38 + speed / 20), size: under ? 1.1 : 0.85 })
+          }
+        }
+      } else waterTime = 0
+
+      const rain = scene.rain()
+      if (rain >= 0.7 && !under && (thunderIn -= dt) <= 0) {
+        thunderIn = stormDelay()
+        const side = Math.random() * Math.PI * 2
+        const at = [eye[0] + 1100 * Math.cos(side), eye[1] + 350, eye[2] + 1100 * Math.sin(side)] as const
+        voice.play(extra.thunder, { at, force: cabin ? 0.45 : 0.75, reach: 140, travels: false, bus: BUS.ambient })
+      }
+
+      if (!voice.ai || clock < nextLook) return
+      nextLook = clock + 0.5
+      let urban = 0, green = 0, land = 0
+      if (!under && scene.top && high < 100) {
+        for (const radius of [80, 220]) for (const [dx, dz] of directions) {
+          const x = Math.round(eye[0] + radius * dx), z = Math.round(eye[2] + radius * dz)
+          const kind = MATERIALS[scene.top(x, z) & 15]
+          if (kind === 'air' || kind === 'water') continue
+          land++
+          if (kind === 'grass' || kind === 'leaves') green++
+          else if (kind === 'asphalt' || kind === 'concrete' || kind === 'brick' || kind === 'roofing') urban++
+        }
+      }
+      const hour = scene.hour()
+      const night = 1 - unit(Math.min(hour - 5.5, 21 - hour) / 1.5)
+      const outdoors = under ? 0 : (1 - unit(high / 100)) * (cabin ? 0.45 : 1)
+      const built = unit(urban / Math.max(land, 1) * 1.6) * outdoors
+      const grown = unit(green / Math.max(land, 1) * 1.6) * outdoors * (1 - rain * 0.7)
+      let water = 0
+      if (outdoors > 0) for (const at of scene.falls?.() ?? []) {
+        const d = Math.hypot(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2])
+        water = Math.max(water, unit(1 - d / 280))
+      }
+      levels.amb_city = built * (1 - night)
+      levels.amb_city_night = built * night
+      levels.amb_park = grown * (1 - night)
+      levels.amb_night = grown * night
+      levels.amb_water = water * outdoors
+      voice.ai.setAmbience(levels)
+    },
+  }
+}

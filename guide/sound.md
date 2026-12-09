@@ -1,9 +1,9 @@
 ---
 title: Sound
-description: How the engine makes every sound as it plays, from small data patches and a synthesiser on the audio thread, and how the sound is judged with nobody listening.
+description: How the engine plays recorded samples and synthesized sounds, and how it checks the mix.
 ---
 
-Nothing the engine plays is a recording. Every sound is computed sample by sample while it plays, by one synthesiser that runs in an AudioWorklet. What to play is described by a **patch**: a small JSON object that says what is struck, plucked, blown or rubbed and what the thing is. A model can write one, a rule can send one, and the world's own materials are written the same way.
+The engine mixes recorded and generated samples with sounds made live by an AudioWorklet synthesizer. Feet, impacts, weather, cars and music use samples when available. The synthesizer plays instruments, custom sounds from rules, and fallback effects. A **patch** is a small JSON object that describes what is struck, plucked, blown or rubbed.
 
 The code lives in [engine/page/sound/](https://github.com/voxelwright/voxelwright/tree/main/engine/page/sound). The judge that scores how it sounds lives in [engine/ears/](https://github.com/voxelwright/voxelwright/tree/main/engine/ears).
 
@@ -19,23 +19,26 @@ flowchart LR
   C --> S[sound.ts: where, how loud, how late]
   S -- "notes, 12 numbers each" --> D[dsp.ts: the synthesiser, audio thread]
   W -- "bed levels (SET)" --> D
-  D --> O[speakers]
+  S --> A[ai.ts sampled sounds]
+  A --> L[shared master ceiling]
+  D --> L
+  L --> O[speakers]
 ```
 
-The main thread decides **what** and **where**. The audio thread decides **how it sounds**. They talk only through messages: a compiled patch under a number, a batch of notes, and levels to ease towards.
+The main thread chooses sounds, positions them and starts samples. For synthesized sounds it sends compiled patches, batches of notes and bed levels to the AudioWorklet.
 
 <Note>
 These hold everywhere in the sound code:
 
 - **A patch is data, never code.** `patch()` reads it as a stranger's: anything that is not exactly the form is refused with a reason, and every number has a range.
-- **The ceiling is in the synthesiser, after everything.** No patch, level or bug can make output louder than `CEILING` (-1 dBFS). A sample that is not a number silences and resets the synthesiser.
+- **The master output caps the combined mix at −1 dBFS.** The synthesizer also limits its own output and resets if a sample is non-finite.
 - **Nothing is allocated on the audio thread after the constructor.** Voices come from fixed pools; a full pool gives up its quietest voice.
 - **The sample rate is the device's.** Nothing may assume 48 kHz.
 </Note>
 
 ## How it starts
 
-`sound()` in [sound.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/sound.ts) makes one `AudioContext` with `latencyHint: 'interactive'`, loads `dsp.ts` as the worklet module and connects one `AudioWorkletNode` named `village-voice` straight to the output.
+`sound()` in [sound.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/sound.ts) makes one `AudioContext` with `latencyHint: 'interactive'`, loads `dsp.ts` as the worklet module and connects the `village-voice` worklet and the Web Audio samples to the shared master ceiling.
 
 - Browsers only allow sound after a gesture. The context is resumed by the first `pointerup`, `touchend`, `click` or `keydown` anywhere (or immediately if `navigator.userActivation.hasBeenActive` is already true when deferred audio finishes starting), and again after a call, a lock or an app switch has stopped it. A touch going down is not enough; its coming up is.
 - On an iPhone the ringer switch silences page audio unless the page says it is playing media, so `sound()` sets `navigator.audioSession.type = 'playback'` where it exists.
@@ -43,6 +46,12 @@ These hold everywhere in the sound code:
 - The picture never waits for sound. [pipelines.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/main/pipelines.ts) defers starting `sound()` until after the loader dissolve (`afterDissolve`) so `AudioContext` creation and audio prefetches never compete with cold launch or arrival; a worklet that fails to load leaves a silent page, not a broken one.
 
 `dsp.ts` has no runtime imports, so the same file runs in Node as `new Synth(rate).render(left, right)`. Sample-rate filter and envelope coefficients are precomputed in the constructor, and undriven modal resonators and unity-cutoff voices take fast paths. The checks and the benchmark render the exact code the page plays.
+
+## Recorded world sound
+
+Footsteps and landings follow the player’s body and the material it touches. Rain, wind, surf and fire use field recordings. Birds by day and insects at night follow green spaces. Moving water becomes audible near the base of falls, and entering or leaving water plays a splash. Hard landings can trigger a grunt, and a resident who laughs can play a short recorded laugh.
+
+The bundled game carries processed Nox Sound recordings. A local Sonniss overlay adds city day and night ambience, passing cars, thunder, and several material impacts. Passing cars and thunder have synthesized fallbacks. See the [pack build and licence notes](https://github.com/voxelwright/voxelwright/tree/main/engine/sound/packs).
 
 ## A patch
 

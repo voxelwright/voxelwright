@@ -138,6 +138,9 @@ interface Model { heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero
 /** How a drawn car comes to life (`wake`): with its inside, the speed it is given, when it was struck, and what to do with it then. */
 interface Waking { inside: boolean; push?: [number, number, number]; asked?: number; then?: (t: Thing) => void }
 interface Car {
+  /** Last horizontal distance squared to a listener on foot, in cells squared. */
+  passDistance?: number
+  passHeard?: boolean
   id: number; model: Model; paint: number; kind: 'parked' | 'traffic' | 'cable' | 'tram'; seed: number
   /** A streetcar's line. */
   track?: TramLine
@@ -1615,6 +1618,8 @@ export function street(o: {
   onCrash?: (info: StreetCrash) => void
   /** Called when a nearby traffic car honks back after the player honks or at a stuck robotaxi. */
   onHorn?: (info: TrafficHorn) => void
+  /** A nearby moving vehicle has reached the closest point of its pass. */
+  onPass?: (at: readonly [number, number, number], kmh: number) => void
   /** Called when a bystander yells at a stuck robotaxi blocking an intersection or narrow street. */
   onShout?: (info: CrowdShout) => void
   /** Called when an autonomous robotaxi emits an exterior/stuck sound cue (stuck alert, hazard tick, LiDAR scan, brake sigh, support chime, reverse warble, yield). */
@@ -4993,6 +4998,17 @@ export function street(o: {
 
   // ── Traffic ──
   const traffic: Car[] = []
+  const passBy = (car: Car, eye: readonly number[], listen: boolean) => {
+    const d2 = (car.x - eye[0]) ** 2 + (car.z - eye[2]) ** 2
+    const prior = car.passDistance
+    car.passDistance = d2
+    if (!listen || d2 > 200 ** 2) car.passHeard = false
+    else if (prior !== undefined && d2 > prior && prior < 125 ** 2 &&
+             !car.passHeard && car.v >= 20 / 0.36 && Math.abs(car.y - eye[1]) < 45) {
+      car.passHeard = true
+      o.onPass?.([car.x, car.y + 8, car.z], car.v * 0.36)
+    }
+  }
   let rng = 0x2545f491
   const random = () => { rng ^= rng << 13; rng ^= rng >>> 17; rng ^= rng << 5; return (rng >>> 0) / 4294967296 }
   /** Who is crossing each junction now, and the way each came in and goes out: cars that cross no one's path (straight on, from the same way or the opposite one) share it. */
@@ -8026,6 +8042,11 @@ export function street(o: {
       cableCars(simDt, o.clock(), view)
       lap('cables')
       const feet = o.feet()
+      if (o.onPass) {
+        const listener = feet ?? eye
+        const listen = Boolean(feet) && simDt > 0
+        for (const car of traffic) passBy(car, listener, listen && !car.thing?.alive)
+      }
       lap('feet')
       shaken(view)
       lap('shaken')

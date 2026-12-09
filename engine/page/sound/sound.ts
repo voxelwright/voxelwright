@@ -201,6 +201,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       const v = k < 3 ? g[k + 1] : c[k - 2]
       if (Math.abs(v - seen[k]) > (k < 3 ? 0.002 : 4) || (v === (k < 3 ? 1 : OPEN_HZ) && seen[k] !== v)) {
         seen[k] = v; sets.push(duckTargets[k], v)
+        if (k === 2) ai.ambienceGain(v)
         // The sample layer is dulled by the same cutoffs: the music bus for the radio, the city's own beds for the ambience.
         if (k === 4) ai.lowpass('radio', v); else if (k === 5) ai.lowpass('ambience', v)
       }

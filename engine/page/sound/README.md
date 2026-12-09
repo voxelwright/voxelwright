@@ -1,10 +1,10 @@
 # page/sound: the sound engine
 
-Every sound the engine plays is synthesised here as it plays, from patches: small JSON objects that describe what is struck, plucked, blown or rubbed. No recording is used. `dsp.ts` is the synthesiser and runs on the audio thread as an AudioWorklet; everything else runs on the page's main thread and decides what to play, where and how loud.
+The sound engine plays recorded and generated samples alongside live synthesis. Samples in `ai/manifest.json` cover music, ambience and many built-in effects. A **patch** describes what is struck, plucked, blown or rubbed. `dsp.ts` is the AudioWorklet that synthesizes patches for instruments, rules and fallback sounds.
 
 The concepts, the patch form, the signal chain and how sound is judged are in [guide/sound.md](../../../guide/sound.md). The sources and measurements behind it are in the [game-sound skill](../../../.agents/skills/game-sound/SKILL.md).
 
-**Two rules hold in every file here.** A patch is data and is never run: `patch()` in `patch.ts` is its only reader and refuses anything outside the form. Loudness is capped inside `dsp.ts`, after everything, so no patch or level can exceed `CEILING`.
+**Two rules hold in every file here.** A patch is data and is never run: `patch()` in `patch.ts` is its only reader and refuses anything outside the form. The combined Web Audio output is capped at `CEILING` (−1 dBFS).
 
 ## Files
 
@@ -14,8 +14,9 @@ The concepts, the patch form, the signal chain and how sound is judged are in [g
 | `dsp.ts` | the synthesiser (`Synth`): voice pools, beds, the room, the buses and the ceiling. No runtime imports, so the same file is the page's worklet (`village-voice`) and what the checks render in Node. It also holds `EngineLoops`, the `village-engine` worklet that plays a car's simulated engine loops from one engine phase (#715) |
 | `sim-engine.ts` | with Settings → Engine sound → Simulated (`ai.simEngines`, switchable live) or `?engines=sim`, chooses the driven car's simulated engine (`engineFor`, by name), cuts its loops out of the decoded file for `village-engine`, and sends it the rpm, throttle and level (#715) |
 | `sound.ts` | `sound()`: the audio context, the unlock on the first gesture, `play()`, `hold()`, `hear()`, and the shared `-1 dBFS` master ceiling merging `dsp.ts` and `ai.ts` |
-| `ai.ts` | Google AI (Lyria 3 / Flow Music) asset loader and Web Audio mixer: replaces place music, car radio FM stations, ambient/vehicle beds, and built-in SFX when `ai/manifest.json` is present, with seamless fallback to `dsp.ts` |
+| `ai.ts` | the recorded and generated sample loader and Web Audio mixer: replaces place music, car radio FM stations, ambient/vehicle beds, and built-in SFX when `ai/manifest.json` is present, with seamless fallback to `dsp.ts` |
 | `world.ts` | `hearing()`: turns what the page knows (tools, blasts, the solver's report, weather, steps, the driven vehicle, rules' sounds) into plays and bed levels each frame, and picks the place's music |
+| `environment.ts` | maps player foot contacts to surface samples and drives splashes, passing cars, thunder, recorded vocal reactions and location-dependent ambience |
 | `mixer.ts` | the racing mix: four priority tiers (player, world, radio, city) ducked and dulled by five race flags, with attack and release; pure numbers, no allocation, handed to `dsp.ts` (`DUCK`) and the sample layer by `sound.ts`. Checked by `ears/race-mix.mjs` |
 | `radio.ts` | the car radio's stations, ducking and station memory, and the pass-by whooshes heard driving fast |
 | `kinds.ts` | the world's own patches: `HIT` and `BREAK` for each of the core's materials, `WORLD` for steps, blasts, tools, vehicle foley, and damped body/car impacts (`bodyBump`, `carBump`, `carCrunch`) |
@@ -46,7 +47,9 @@ npm run serve
 
 Open `http://127.0.0.1:5740/page/sound/lab.html` and tap anywhere to start sound.
 
-In the game page, `?sound=0` turns sound off, `?audio=ai` (default) or `?audio=synth` switches between pre-generated Google AI audio (`ai/manifest.json`) and the procedural AudioWorklet fallback, `?music=1` turns the place's music on, `?radio=` picks the car radio's first station (`0`, `1` or a station's id), and `?voices=babble` or `?voices=speech` gives a voice to what people say in a shared world.
+In the game page, `?sound=0` turns sound off, `?audio=ai` (default) or `?audio=synth` switches between recorded and generated samples (`ai/manifest.json`) and the procedural AudioWorklet fallback, `?music=1` turns the place's music on, `?radio=` picks the car radio's first station (`0`, `1` or a station's id), and `?voices=babble` or `?voices=speech` gives a voice to what people say in a shared world.
+
+The [recorded packs](../../sound/packs/README.md) can be rebuilt from the original ZIP archives. To audition the local Sonniss overlay, run `node engine/serve.mjs --recorded-sound` from the repository root.
 
 To generate or import AI audio assets into `engine/page/sound/ai/` (Google AI Lyria 3 for music/radio + fal.ai ElevenLabs SFX v3 for beds/SFX):
 

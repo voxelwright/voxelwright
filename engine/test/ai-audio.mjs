@@ -19,6 +19,9 @@ import { fileURLToPath } from 'node:url'
 import { CEILING, SET } from '../page/sound/dsp.ts'
 import { patch } from '../page/sound/patch.ts'
 import { cueOf, makeCeilingCurve } from '../page/sound/ai.ts'
+import { ENVIRONMENT_SFX, environmentSound } from '../page/sound/environment.ts'
+import { WORLD_PACK_SFX } from '../sound/packs/world-cues.mjs'
+import { findWorldHits } from '../sound/packs/build-world.mjs'
 import { BREAK, HIT, WORLD } from '../page/sound/kinds.ts'
 import { COMBAT_PATCHES } from '../page/sound/combat.ts'
 import { RADIO_PATCHES } from '../page/sound/radio.ts'
@@ -95,13 +98,15 @@ try {
     check(Object.keys(MOODS).every((m) => musicCues.has(m)), `all ${Object.keys(MOODS).length} place MOODS have Lyria catalog entries`)
     check(Object.keys(RADIO_MOODS).every((r) => radioCues.has(r)), `all ${Object.keys(RADIO_MOODS).length} car radio stations have Lyria catalog entries`)
     check(
-      BED_ITEMS.length === 16 &&
-        ['engine_high', 'turbo', 'ev_hum', 'ev_motor', 'waymo_avas', 'scooter_motor', 'scooter_roll'].every((cue) =>
-          BED_ITEMS.some((b) => b.cue === cue),
-        ),
-      `all 16 continuous ambient/vehicle beds (combustion, EV, Waymo AVAS, e-scooter) are defined in catalog`,
+      ['rain', 'wind', 'fire', 'surf', 'engine', 'engine_high', 'turbo', 'ev_hum', 'ev_motor',
+        'waymo_avas', 'scooter_motor', 'scooter_roll', 'police_wail', 'police_yelp'].every((cue) =>
+        BED_ITEMS.some((b) => b.cue === cue),
+      ) && new Set(BED_ITEMS.map((item) => item.cue)).size === BED_ITEMS.length,
+      `all required environmental and vehicle beds are defined with unique cue IDs (${BED_ITEMS.length} catalog entries)`,
     )
-    check(FAL_SFX_ITEMS.length === 101, `all ${FAL_SFX_ITEMS.length} bespoke per-cue fal.ai ElevenLabs SFX items are defined`)
+    check(FAL_SFX_ITEMS.every((item) => item.prompt && item.durationSec > 0 && item.variations > 0) &&
+      new Set(FAL_SFX_ITEMS.map((item) => item.cue)).size === FAL_SFX_ITEMS.length,
+    `all ${FAL_SFX_ITEMS.length} per-cue fal.ai SFX items have unique IDs and a complete recipe`)
     const REQUIRED_PACK_CUES = [
       'npc_hit_male', 'npc_hit_female', 'npc_pain_male', 'npc_pain_female', 'police_shots_fired',
       'headshot_dink', 'impact_steel', 'impact_concrete', 'impact_brick', 'impact_wood',
@@ -126,7 +131,10 @@ try {
     )
 
     const sfxCues = new Set(SFX_SOURCES.flatMap((s) => s.slices.map((sl) => sl.cue)))
+    for (const item of [...FAL_SFX_ITEMS, ...PACK_SFX_ITEMS]) sfxCues.add(item.cue)
+    for (const cue of Object.keys(WORLD_PACK_SFX)) sfxCues.add(cue)
     const taggedPatches = [
+      ...Object.values(ENVIRONMENT_SFX),
       ...Object.values(HIT),
       ...Object.values(BREAK),
       ...Object.values(WORLD),
@@ -137,10 +145,12 @@ try {
       DOOR_BELL,
     ]
     const untagged = taggedPatches.filter((p) => !cueOf(p))
-    const unmapped = taggedPatches.filter((p) => { const c = cueOf(p); return c && !sfxCues.has(c) && c !== 'combat_saber_hum_harmonic' })
+    // These two procedural layers are intentionally held rather than played as one-shot sample cues.
+    const heldOnly = new Set(['combat_saber_hum_harmonic', 'world_police_siren'])
+    const unmapped = taggedPatches.map(cueOf).filter((c) => c && !sfxCues.has(c) && !heldOnly.has(c))
     const invalidPatch = taggedPatches.find((p) => !('patch' in patch(JSON.parse(JSON.stringify(p)))))
     check(untagged.length === 0, `all ${taggedPatches.length} built-in SFX patches have registered AI cue IDs`)
-    check(unmapped.length === 0, `every registered SFX cue exists in ai-catalog.mjs (${sfxCues.size} cues across ${SFX_SOURCES.length} source packs)`)
+    check(unmapped.length === 0, `every sampled SFX cue is catalogued (${sfxCues.size} cues, missing: ${unmapped.join(', ') || 'none'})`)
     check(!invalidPatch, 'WeakMap cue registration never mutates Patch objects (strict patch() schema preserved)')
 
     const est = estimateCostUsd(ALL_CATALOG_ITEMS)
@@ -277,6 +287,13 @@ try {
       dryRun: true,
     })
     check(cachedRun.estimatedUsd === 0, 'resumable raw cache skips already-generated items ($0.00 on re-run)')
+    const recordedDir = join(work, 'existing-recording')
+    mkdirSync(recordedDir)
+    const existing = { ...gen.manifest, beds: { rain: { ...gen.manifest.beds.rain, source: 'nox', packTakes: ['0749e5b6'] } }, engines: { kept: {} } }
+    writeFileSync(join(recordedDir, 'manifest.json'), JSON.stringify(existing))
+    const kept = await generateCatalog({ items: [BED_ITEMS[0]], outDir: recordedDir, rawDir, force: true })
+    check(kept.fetched === 0 && kept.processed === 0 && kept.manifest.beds.rain.source === 'nox' && kept.manifest.engines.kept,
+      'generator preserves a recorded bed and engine metadata even with an empty provider cache')
 
     // Flow Music export import matches filenames cleanly and merges into manifest.
     check(matchImportFile('baydrive.mp3')?.type === 'radio' && matchImportFile('music/town.wav')?.type === 'music' && matchImportFile('hit_brick_1.mp3')?.type === 'sfx', 'Flow Music file matcher recognizes music, radio, bed, and SFX naming conventions')
@@ -327,8 +344,54 @@ try {
     )
   }
 
+  console.log('4. Recorded world cue selection and processing')
+  {
+    const pcm = new Float32Array(44100 * 2 * 4)
+    for (const at of [0.3, 1.3, 2.7]) pcm.fill(0.18, Math.round(at * 88200), Math.round((at + 0.05) * 88200))
+    const windows = findWorldHits(pcm, { count: 3, duration: 0.25, gap: 0.4 }).sort((a, b) => a - b)
+    check(windows.length === 3 && windows.every((at, i) => Math.abs(at - [0.3, 1.3, 2.7][i]) < 0.05),
+      'long take extractor finds three distinct, separated hits near their attack')
+    const sounds = []
+    let material = 10, riding = false, under = false, hour = 12, afoot = true, ambience
+    const env = environmentSound({
+      play: (p) => sounds.push(cueOf(p)),
+      ai: { setAmbience: (levels) => { ambience = { ...levels } }, hasSample: () => true },
+    }, {
+      riding: () => riding, under: () => under, afoot: () => afoot, kind: (_x, y) => y === -1 ? material : 0,
+      rain: () => 0, top: () => material, paving: () => 0, hour: () => hour, falls: () => [],
+    })
+    const at = [0, 0, 0]
+    env.feet({ kind: 'step', at, speed: 15 })
+    material = 12
+    env.feet({ kind: 'land', at, speed: 35 })
+    riding = true
+    env.feet({ kind: 'step', at, speed: 35 })
+    riding = false
+    env.pass([4, 1, 9], 35)
+    env.pass([4, 1, 9], 35)
+    env.laugh(at)
+    material = 3
+    env.frame(at, 0.5, under, false, 1, 2)
+    const day = ambience
+    hour = 2
+    env.frame(at, 0.5, under, false, 1, 2)
+    const night = ambience
+    under = true
+    env.frame(at, 0.05, under, false, 1, 2)
+    env.frame(at, 0.1, under, false, 1, 2)
+    env.frame(at, 0.5, under, false, 1, 2)
+    check(sounds.join(',') === 'world_step_wood,world_land_metal,world_pass,world_npc_laugh,world_splash',
+      'feet select wood and metal recordings, riding quiets steps, one passing car and one settled splash sound')
+    check(day.amb_park > 0 && day.amb_night === 0 && night.amb_night > 0 && night.amb_park === 0 && Object.values(ambience).every((v) => v === 0),
+      'daytime park crossfades to night and surface ambience falls silent underwater')
+
+    const command = fileURLToPath(new URL('../sound/packs/build-world.mjs', import.meta.url))
+    const verified = execFileSync(process.execPath, [command, '--verify'], { encoding: 'utf8' }).trim()
+    check(verified.startsWith('ok:'), verified)
+  }
+
   if (!nodeOnly) {
-    console.log('4. Real Chrome Web Audio playback, spatial delay, underwater muffle & ceiling')
+    console.log('5. Real Chrome Web Audio playback, spatial delay, underwater muffle & ceiling')
     const packServer = createServer((req, res) => {
       const rel = (req.url || '/').replace(/^\/+/, '').split('?')[0]
       const full = join(packDir, rel)
@@ -450,6 +513,49 @@ try {
         v.flush()
       })
       check(rainHz > 840 && rainHz < 920 && ears.rms(rainMuffled.l) < ears.rms(rainDry.l) * 0.45, `AI rain bed plays at ${rainHz.toFixed(0)} Hz and underwater muffle attenuates it by ${ears.db(ears.rms(rainMuffled.l) / Math.max(1e-6, ears.rms(rainDry.l))).toFixed(1)} dB`)
+
+      // The realm's actual bundled MP3 bank, reached through the normal hearing API.
+      const recorded = await page.evaluate(async () => {
+        const [{ sound }, { hearing }] = await Promise.all([
+          import('/page/sound/sound.ts'), import('/page/sound/world.ts'),
+        ])
+        const voice = await sound({ aiMode: 'ai' })
+        await voice.context.resume()
+        await voice.ai.ready
+        let hour = 12
+        const realm = hearing(voice, {
+          ground: () => 0, top: () => 3, kind: (_x, y) => y === -1 ? 10 : 0, paving: () => 0,
+          under: () => false, rain: () => 0, hour: () => hour, making: () => false,
+          flames: () => new Float32Array(), bodies: () => 0,
+        }, { music: false })
+        const near = [0, 20, 0], foot = [0, 0, 0]
+        realm.frame(near, 0, 0.5)
+        const until = Date.now() + 8000
+        while (Date.now() < until && !(voice.ai.stats.activeBeds.includes('amb_park') && voice.ai.hasSample('world_step_wood') && voice.ai.hasSample('world_land_wood'))) {
+          await new Promise((r) => setTimeout(r, 50))
+        }
+        const before = voice.ai.stats.sfxPlayed
+        realm.environment.feet({ kind: 'step', at: foot, speed: 15 })
+        realm.environment.feet({ kind: 'land', at: foot, speed: 45 })
+        voice.flush()
+        const played = voice.ai.stats.sfxPlayed - before
+        const park = voice.ai.stats.activeBeds.includes('amb_park')
+        hour = 2
+        realm.frame(near, 0, 0.5)
+        await new Promise((r) => setTimeout(r, 450))
+        const night = voice.ai.stats.activeBeds.includes('amb_night')
+        voice.ai.mode = 'synth'
+        const synthBefore = voice.ai.stats.sfxPlayed
+        realm.environment.feet({ kind: 'step', at: foot, speed: 15 })
+        voice.flush()
+        const synth = voice.ai.stats.sfxPlayed === synthBefore
+        await new Promise((r) => setTimeout(r, 3100))
+        const cleared = !voice.ai.stats.activeBeds.some((name) => name === 'amb_park' || name === 'amb_night')
+        await voice.context.close()
+        return { played, park, night, synth, cleared }
+      })
+      check(recorded.played === 2 && recorded.park && recorded.night && recorded.synth && recorded.cleared,
+        `bundled wood step and landing play in Chrome (${recorded.played}/2), park/night beds start (${recorded.park}/${recorded.night}), synth fallback and bed cleanup work (${recorded.synth}/${recorded.cleared})`)
 
       // D) Conductor music replacement (town @ 523.25 Hz) + strict -1 dBFS ceiling under overload + synth fallback.
       const tMusic = await page.evaluate(async () => {

@@ -57,7 +57,7 @@ export interface PipelinesDeps {
   readonly world: World
   readonly core: Pick<
     Core,
-    'memory' | 'ground_at' | 'paving_at' | 'feet_at' | 'edits_room' | 'world_edit' | 'world_kind' | 'world_solid' | 'world_solid_box'
+    'memory' | 'ground_at' | 'top_at' | 'paving_at' | 'feet_at' | 'edits_room' | 'world_edit' | 'world_kind' | 'world_solid' | 'world_solid_box'
   >
   readonly controls: Input
   readonly over: Hud
@@ -1106,6 +1106,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           // (Read live: on the arrival the sound starts behind the held loader, before the pillars that probe the room may be up.)
           get acoustics() { return deps.getPillars()?.acoustics ?? null },
           ground: core.ground_at,
+          top: core.top_at,
+          afoot: () => deps.getPlayHooks()?.me.on === true,
+          falls: () => ctrl.water?.landings ?? [],
           paving: core.paving_at,
           rain: () => march.rain,
           under: () => march.under,

@@ -1,13 +1,13 @@
 ---
 name: game-sound
-description: How Voxelwright's engine makes sound (#247), all of it synthesised in an AudioWorklet from patches that are strict data (engine/page/sound/). What makes game sound good, physically informed synthesis (modes, strings, noise beds), the patch form a model writes, the loudness ceiling, how it is checked without ears, AudioWorklet on iOS Safari, and what is not verified. Load before changing engine/page/sound/, adding a sound to the engine, or asking a model for a patch. The old home's sound (samples, babble) is `web-audio-voice`.
+description: How Voxelwright's engine makes sound (#247), with recorded and generated samples and an AudioWorklet synthesiser for live patches (engine/page/sound/). What makes game sound good, physically informed synthesis (modes, strings, noise beds), the patch form a model writes, the loudness ceiling, how it is checked without ears, AudioWorklet on iOS Safari, and what is not verified. Load before changing engine/page/sound/, adding a sound to the engine, or asking a model for a patch. The old home's sound (samples, babble) is `web-audio-voice`.
 ---
 
 # Sound in the engine
 
 > **Changed by #715 (December 5, 2026), read `engine-sim`.** With Settings → Engine sound → Simulated or `?engines=sim` (Shared by default until it sounds real), each combustion car plays its own engine, rendered by engine-sim into rpm/load loops and played by `dsp.ts` `EngineLoops` (worklet `village-engine`, chosen by `engine/page/sound/sim-engine.ts`); the shared `engine`/`engine_high` beds and the synth engine are silent while it sounds.
 >
-> **Changed by #267 (November 29, 2026), read `google-ai-audio` for the AI sample/music layer.** Built-in place music, FM car radio stations, ambient/vehicle beds, and built-in SFX now play from the pre-generated AI pack (`engine/page/sound/ai.ts`) when `engine/page/sound/ai/manifest.json` is present (Lyria 3 for music/radio, fal.ai ElevenLabs SFX v3 for beds/SFX). The AudioWorklet synth documented below still runs playable instruments, custom realm-rule patches/modes, and the `?audio=synth` fallback.
+> **Changed by #267 (November 29, 2026), read `google-ai-audio` for the AI sample/music layer.** Built-in place music, FM car radio stations, ambient/vehicle beds, and built-in SFX play from the sample manifest (`engine/page/sound/ai.ts`) when `engine/page/sound/ai/manifest.json` is present (Lyria 3 for music/radio, fal.ai ElevenLabs SFX v3 for beds/SFX). The AudioWorklet synth documented below still runs playable instruments, custom realm-rule patches/modes, and the `?audio=synth` fallback.
 >
 > **Changed by #410 (November 14, 2026), read `sound-judge` first.** The music now plays at 0.95 (not half) through a
 > compressor on its bus and measures about -26 to -21 LUFS; rain is wash and drops, not mostly hiss; steps have a low
@@ -18,6 +18,8 @@ Version 7, November 14, 2026 (music, instruments, model-written sounds, a rule's
 Verified on the installed Chrome (headless, macOS, M1 Pro, 44.1 kHz device) and Playwright's WebKit build on the same Mac.
 **No iPhone has played it yet** (see Limits). Nobody who wrote it has heard it: every claim about how a thing
 sounds is a measurement or a principle, and is marked as such.
+
+The recorded world mix (#648) uses player-body contact events for footsteps and landings. Humidity and ground type select the step, and the page plays it through the same `Sound` interface as a patch. `environment.ts` uses time, terrain and nearby falling water to choose the ambience. Its sampled beds start on demand and release their sources after fading out. Use `node engine/test/ai-audio.mjs` for browser routing and `node engine/sound/packs/build-world.mjs --verify` for the rendered clips.
 
 ## Sources, and how far each was read
 
@@ -44,7 +46,7 @@ output, not by the source.
 
 ## What makes it good, as built
 
-1. **No two blows alike.** Nothing is a recording, so nothing repeats: the grit in a touch is fresh noise, and
+1. **No two synthesized blows alike.** The grit in a synthesized touch is fresh noise, and
    the page varies size and force by about 10% a blow (`world.ts`). The check renders two blows and requires
    them to differ.
 2. **Layers.** A patch is a touch, a body that rings, an optional rush of air and optional pieces going on
@@ -341,7 +343,7 @@ whether the mix is right. The owner chose recorded foley over synthesised wood a
 - Nothing is occluded: a wall between does not dull a sound. Nothing is Doppler-shifted: the pass-by whoosh
   (below) is a played sweep, not a shift of the passing thing's own sound. The room is one small reverb for
   everywhere.
-- Residents' steps, doors other than a driven car's, and water that flows make no sound yet. A driven vehicle does: engine,
+- Residents' footsteps and most building doors remain silent. Falling water has a distance-based bed. A driven vehicle has engine,
   tyre and road beds (`world.ts` `drive`, with `boost` setting `SET.turboBoost`), one-shot foley (`carEvent`: door,
   start, shift, pop, landing), a horn, the cabin and the radio (below).
 - A struck string has no double decay and at most twelve partials; plate, lump and cup mode ratios are our

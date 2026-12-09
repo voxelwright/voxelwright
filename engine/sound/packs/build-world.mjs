@@ -1,0 +1,246 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { DEFAULT_AI_OUT_DIR, MAX_PEAK_LINEAR, decodeStereoPcm, extractZipEntry, readFullManifest, SAMPLE_RATE } from './extract.mjs'
+import { DEFAULT_CATALOG_PATH, DEFAULT_DOWNLOADS_DIR } from './inventory.mjs'
+import { overlayDir, readRecordedOverlay, withRecordedOverlay } from './overlay.mjs'
+import { WORLD_PACK_BEDS, WORLD_PACK_SFX } from './world-cues.mjs'
+
+const entries = JSON.parse(readFileSync(DEFAULT_CATALOG_PATH, 'utf8')).entries
+const levelsPath = fileURLToPath(new URL('./world-levels.json', import.meta.url))
+const recipes = [
+  ...Object.entries(WORLD_PACK_SFX).map(([cue, recipe]) => ({ cue, recipe, kind: 'sfx', key: cue })),
+  ...Object.entries(WORLD_PACK_BEDS).map(([cue, recipe]) => ({ cue, recipe, kind: 'beds', key: `bed:${cue}` })),
+]
+const levels = JSON.parse(readFileSync(levelsPath, 'utf8'))
+const db = (x) => 20 * Math.log10(Math.max(x, 1e-9))
+const amp = (x) => 10 ** (x / 20)
+
+function envelope(pcm, ms) {
+  const hop = Math.round(ms * SAMPLE_RATE / 1000) * 2
+  const blocks = []
+  for (let from = 0; from < pcm.length; from += hop) {
+    const to = Math.min(from + hop, pcm.length)
+    let power = 0
+    for (let i = from; i < to; i++) power += pcm[i] ** 2
+    blocks.push(Math.sqrt(power / (to - from)))
+  }
+  return blocks
+}
+
+function peak(pcm) {
+  let max = 0
+  for (const x of pcm) max = Math.max(max, Math.abs(x))
+  return max
+}
+
+function level(pcm, kind) {
+  const ms = kind === 'sfx' ? 50 : pcm.length / (2 * SAMPLE_RATE) * 1000
+  return db(Math.max(...envelope(pcm, ms)))
+}
+
+function readEncoded(path) {
+  const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', path, '-ac', '2', '-ar', String(SAMPLE_RATE), '-f', 'f32le', 'pipe:1'], { maxBuffer: 16 * 1024 * 1024 })
+  return new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4)
+}
+
+/** Distinct transients or swells in one take. The 20 ms energy rise locates sharp hits, energy locates pass-bys. */
+export function findWorldHits(pcm, { count, duration, lead = 0, gap = duration, swell = false }) {
+  const hopSec = 0.02
+  const rms = envelope(pcm, hopSec * 1000)
+  const candidates = rms.map((v, i) => {
+    const rise = Math.max(0, v - (rms[i - 1] ?? 0))
+    const at = i * hopSec
+    const start = Math.max(0, at - lead - hopSec)
+    return { at, start, score: swell ? v : rise * 2.2 + v * 0.2 }
+  }).filter(({ start, score }) => score > 0.001 && start + duration <= pcm.length / (2 * SAMPLE_RATE))
+  candidates.sort((a, b) => b.score - a.score)
+  const hits = []
+  for (const hit of candidates) {
+    if (hits.every((prior) => Math.abs(prior.at - hit.at) >= gap)) hits.push(hit)
+    if (hits.length === count) break
+  }
+  return hits.map(({ start }) => start)
+}
+
+function cutShot(pcm, recipe) {
+  const env = envelope(pcm, 1)
+  const top = Math.max(...env)
+  if (top < 0.001) throw new Error('silent take')
+  const onset = env.findIndex((v) => v >= top * amp(-24))
+  const first = recipe.lead ? 0 : Math.max(0, Math.round((onset - 2) * SAMPLE_RATE / 1000))
+  const frames = Math.min(pcm.length / 2 - first, Math.round(recipe.duration * SAMPLE_RATE))
+  const out = pcm.slice(first * 2, (first + frames) * 2)
+  const fadeIn = Math.max(1, Math.min(frames / 4, (recipe.lead ? Math.min(0.3, recipe.lead) : 0.002) * SAMPLE_RATE))
+  const fadeOut = Math.max(1, Math.min(frames / 3, (recipe.lead ? 0.45 : 0.045) * SAMPLE_RATE))
+  for (let i = 0; i < frames; i++) {
+    const gain = Math.min(1, i / fadeIn, (frames - 1 - i) / fadeOut)
+    out[i * 2] *= gain
+    out[i * 2 + 1] *= gain
+  }
+  return out
+}
+
+/** Fold the continuation of the cut onto its head. At wrap the source advances one sample. */
+export function crossfadeWorldBed(pcm, seconds) {
+  const frames = Math.round(seconds * SAMPLE_RATE)
+  const fade = Math.round(1.25 * SAMPLE_RATE)
+  if (pcm.length < (frames + fade) * 2 || frames <= fade) throw new Error('take is too short for the requested loop')
+  const out = pcm.slice(0, frames * 2)
+  for (let i = 0; i < fade; i++) {
+    const t = i / (fade - 1)
+    const head = Math.sin(t * Math.PI / 2), tail = Math.cos(t * Math.PI / 2)
+    for (let ch = 0; ch < 2; ch++) {
+      out[i * 2 + ch] = pcm[(frames + i) * 2 + ch] * tail + pcm[i * 2 + ch] * head
+    }
+  }
+  return out
+}
+
+function verify(path, kind, recipe, target) {
+  const pcm = readEncoded(path)
+  const max = peak(pcm)
+  const rms = level(pcm, kind)
+  if (!Number.isFinite(max) || max > MAX_PEAK_LINEAR || rms < -45) throw new Error(`${path}: bad peak ${db(max)} dBFS or level ${rms} dBFS`)
+  if (rms > target + 2 || rms < target - 6) throw new Error(`${path}: level ${rms.toFixed(1)} dBFS misses target ${target} (outside -6/+2 dB)`)
+  if (kind === 'beds') {
+    if (Math.abs(pcm.length / (2 * SAMPLE_RATE) - recipe.duration) > 0.01) throw new Error(`${path}: wrong loop duration`)
+    // Compare the join with natural adjacent-sample changes in its first and last 30 ms.
+    let changes = 0
+    const n = Math.round(SAMPLE_RATE * 0.03) * 2
+    for (let i = 2; i < n; i++) {
+      changes += (pcm[i] - pcm[i - 2]) ** 2
+      changes += (pcm[pcm.length - i] - pcm[pcm.length - i - 2]) ** 2
+    }
+    const seam = Math.max(Math.abs(pcm[0] - pcm.at(-2)), Math.abs(pcm[1] - pcm.at(-1)))
+    if (seam > Math.max(0.005, 6 * Math.sqrt(changes / (2 * (n - 2))))) throw new Error(`${path}: loop clicks at wrap`)
+  } else if (!recipe.lead) {
+    const env = envelope(pcm, 1)
+    const onset = env.findIndex((v) => v >= Math.max(...env) * amp(-24))
+    if (onset < 0 || onset > 10) throw new Error(`${path}: starts ${onset} ms late`)
+  }
+  return Number((pcm.length / (2 * SAMPLE_RATE)).toFixed(3))
+}
+
+function encode(pcm, path, kind, recipe, target) {
+  const gain = amp(target - level(pcm, kind))
+  for (let i = 0; i < pcm.length; i++) pcm[i] *= gain
+  execFileSync('ffmpeg', [
+    '-y', '-v', 'error', '-f', 'f32le', '-ar', String(SAMPLE_RATE), '-ac', '2', '-i', 'pipe:0',
+    '-af', 'alimiter=limit=0.73:attack=1:release=5:level=0:latency=1',
+    '-c:a', 'libmp3lame', '-b:a', kind === 'beds' ? '80k' : '72k', path,
+  ], { input: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength) })
+  return verify(path, kind, recipe, target)
+}
+
+function targetFor(cue, recipe) {
+  const target = levels[cue] ?? recipe.level
+  if (!Number.isFinite(target)) throw new Error(`${cue}: missing mix target`)
+  return target
+}
+
+function render(row, work, downloads) {
+  const { cue, kind, recipe } = row
+  const matches = entries.filter((e) => e.pack === recipe.take.pack && (recipe.take.crc
+    ? e.crc === recipe.take.crc
+    : recipe.take.name.test(e.entry.split('/').at(-1))))
+  if (!matches.length || (recipe.take.crc && matches.length !== 1)) throw new Error(`${cue}: missing or ambiguous source take`)
+  const takes = matches.filter((e, i) => matches.findIndex((m) => m.crc === e.crc) === i).slice(0, recipe.hits ? 1 : recipe.count ?? 1)
+  const dir = join(work, kind)
+  mkdirSync(dir, { recursive: true })
+  const clips = []
+  for (const source of takes) {
+    const wav = join(work, 'source.wav')
+    const locator = source.pack === 'sonniss' ? { crc: source.crc, bytes: source.bytes } : source.entry
+    extractZipEntry(join(downloads, source.archive), locator, wav)
+    const windows = recipe.hits
+      ? findWorldHits(decodeStereoPcm(wav), { ...recipe, swell: cue === 'world_pass' })
+      : [recipe.start ?? 0]
+    for (const startSec of windows) {
+      const pcm = decodeStereoPcm(wav, { startSec, readDurSec: recipe.duration + (kind === 'beds' ? 1.25 : 0.1) })
+      const cut = kind === 'beds' ? crossfadeWorldBed(pcm, recipe.duration) : cutShot(pcm, recipe)
+      const filename = kind === 'beds' ? `${cue}.mp3` : `${cue}_${clips.length}.mp3`
+      const path = join(dir, filename)
+      const duration = encode(cut, path, kind, recipe, targetFor(cue, recipe))
+      const publicName = recipe.take.pack === 'nox' ? filename : `${filename.slice(0, -4)}-${createHash('sha256').update(readFileSync(path)).digest('hex').slice(0, 16)}.mp3`
+      const rel = `${recipe.take.pack === 'nox' ? '' : 'recorded/'}${kind}/${publicName}`
+      clips.push({ path, rel, duration, crc: source.crc })
+    }
+  }
+  if (clips.length !== (recipe.count ?? 1)) throw new Error(`${cue}: found ${clips.length} of ${recipe.count ?? 1} distinct clips`)
+  const provenance = { source: recipe.take.pack, packTakes: clips.map(({ crc }) => crc) }
+  const entry = kind === 'beds'
+    ? { file: clips[0].rel, duration: clips[0].duration, loop: true, ...provenance }
+    : { files: clips.map(({ rel }) => rel), duration: Math.max(...clips.map(({ duration }) => duration)), ...provenance }
+  return { ...row, entry, clips }
+}
+
+function writeManifest(root, manifest) {
+  const path = join(root, 'manifest.json')
+  const tmp = `${path}.${process.pid}.tmp`
+  mkdirSync(root, { recursive: true })
+  try {
+    writeFileSync(tmp, JSON.stringify(manifest, null, 2) + '\n')
+    renameSync(tmp, path)
+  } finally { rmSync(tmp, { force: true }) }
+}
+
+function main() {
+  const args = process.argv.slice(2)
+  const local = args.includes('--local')
+  const check = args.includes('--verify')
+  const downloadsAt = args.indexOf('--downloads')
+  if (downloadsAt >= 0 && (!args[downloadsAt + 1] || args[downloadsAt + 1].startsWith('--'))) throw new Error('--downloads needs a folder')
+  const downloads = downloadsAt < 0 ? DEFAULT_DOWNLOADS_DIR : resolve(args.splice(downloadsAt, 2)[1])
+  const keys = args.filter((arg) => arg !== '--local' && arg !== '--verify')
+  for (const key of keys) if (!recipes.some((row) => row.key === key)) throw new Error(`unknown cue: ${key}`)
+  const selected = recipes.filter((row) => (row.recipe.take.pack === 'nox' || local) && (!keys.length || keys.includes(row.key)))
+  if (keys.some((key) => !selected.some((row) => row.key === key))) throw new Error('Sonniss cues require --local')
+  const manifest = readFullManifest(DEFAULT_AI_OUT_DIR)
+  if (check) {
+    const bank = local ? withRecordedOverlay(manifest) : manifest
+    let clips = 0
+    for (const { cue, kind, recipe } of selected) {
+      const entry = bank[kind][cue]
+      const files = kind === 'beds' ? [entry?.file] : entry?.files
+      if (!files || files.length !== (recipe.count ?? 1) || files.some((file) => !file) || entry.source !== recipe.take.pack) throw new Error(`missing recorded ${cue}`)
+      const root = recipe.take.pack === 'nox' ? DEFAULT_AI_OUT_DIR : overlayDir
+      for (const file of files) {
+        verify(join(root, file), kind, recipe, targetFor(cue, recipe))
+        clips++
+      }
+    }
+    console.log(`ok: ${clips} recorded clips across ${selected.length} cues and beds checked`)
+    return
+  }
+
+  const work = mkdtempSync(join(tmpdir(), 'vw-world-audio-'))
+  try {
+    // All selected cuts must decode and pass verification before publishing anything.
+    const made = selected.map((row) => {
+      try { return render(row, work, downloads) }
+      catch (error) { throw new Error(`${row.key}: ${error.message}`, { cause: error }) }
+    })
+    const overlay = local ? readRecordedOverlay() : null
+    for (const { cue, kind, recipe, clips, entry } of made) {
+      const bundled = recipe.take.pack === 'nox'
+      const root = bundled ? DEFAULT_AI_OUT_DIR : overlayDir
+      for (const clip of clips) {
+        const path = join(root, clip.rel)
+        mkdirSync(dirname(path), { recursive: true })
+        copyFileSync(clip.path, path)
+      }
+      const bank = bundled ? manifest : overlay
+      bank[kind][cue] = entry
+    }
+    writeManifest(DEFAULT_AI_OUT_DIR, manifest)
+    if (overlay) writeManifest(overlayDir, overlay)
+    console.log(`built ${made.reduce((n, row) => n + row.clips.length, 0)} recorded clips for ${made.length} cues and beds`)
+  } finally { rmSync(work, { recursive: true, force: true }) }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()

@@ -1,32 +1,44 @@
-# Sound Pack Inventory & Extractor (`engine/sound/packs/`)
+# Recorded sound packs
 
 Repeatable metadata catalog and audio extraction pipeline for locally downloaded recorded sound packs ([#648](https://github.com/voxelwright/voxelwright/issues/648), [#860](https://github.com/voxelwright/voxelwright/issues/860)).
 
 ## Source packs & license boundary
 
-| Pack | Archives (`/home/pasha_knz/Downloads/`) | Raw WAVs | License |
+| Pack | Archives in `~/Downloads/` | Raw WAVs | License |
 | --- | --- | --- | --- |
 | Nox Sound Essentials Series | `Essentials_Series_NOX_SOUND.zip` | 1,644 | CC0 |
 | Sonniss #GameAudioGDC Bundle 2026 (Part 9) | `Sonniss.com-GDC2026-GameAudioBundle1of5..5of5.zip` | 347 | Sonniss GDC 2026 EULA |
 
-- **No raw pack WAVs in git**: The Sonniss EULA forbids redistributing unpackaged sound effects or using them for AI training, while allowing trimmed, processed game clips inside a game. `inventory.mjs` inspects zip central directories only, and `extract.mjs` extracts candidate WAVs to a temporary directory that is removed immediately after encoding.
-- Only trimmed, loudness-matched, re-encoded 44.1 kHz stereo MP3 clips under `engine/page/sound/ai/sfx/` and the metadata index [catalog.json](catalog.json) are committed.
+The inventory lists 1,991 WAVs by library, archive, size and CRC. The inventory describes branded vehicle takes by archetype and the extractor resolves them by archive, CRC and size. It reads the ZIP directory without unpacking it. The build streams selected WAVs into a temporary folder, processes them and removes the folder.
 
-## Commands
+[Nox Sound Essentials](https://nox-sound-design.itch.io/essentials-series-sfx-nox-sound) is CC0. The [Sonniss GDC licence](https://sonniss.com/gdc-bundle-license/) allows synchronized use in finished projects and restricts separate distribution of the effects, including edits. New Sonniss cuts live in the ignored `engine/.recorded-sound/` directory and are served only in explicitly enabled local development. The game bundle carries edited Nox MP3s.
 
-Run from the repository root:
+## Rebuild and check the world mix
+
+From the repository root, with FFmpeg and Python 3 available:
 
 ```sh
-# Rebuild committed metadata catalog from /home/pasha_knz/Downloads/
 node engine/sound/packs/inventory.mjs
+node engine/sound/packs/build-world.mjs
+node engine/sound/packs/build-world.mjs --verify
+node engine/sound/packs/build-world.mjs --local
+node engine/sound/packs/build-world.mjs --local --verify
+node engine/serve.mjs --recorded-sound
+```
 
-# Preview extraction plan without reading or encoding audio
+Archives default to `~/Downloads` and both build commands accept `--downloads <folder>`. Pass cue names or bed names such as `world_step_wood` or `bed:rain` to rebuild or verify a subset. The local server uses the overlay at `http://127.0.0.1:5740`. Static release builds use the bundled bank.
+
+[world-cues.mjs](world-cues.mjs) selects the recordings and [world-levels.json](world-levels.json) records the replaced mix levels. One-shots use the loudest 50 ms RMS, and beds use whole-loop RMS. The builder splits long recordings at spaced energy rises or peaks, fades one-shot edges, and crossfades the end of each bed into its start. Decoded verification checks starts, loop joins, level and the −1 dBFS ceiling. Peak-limited one-shots may sit up to 6 dB below the reference level. Each new manifest entry records the source pack and ZIP CRCs.
+
+The bundled bank has eleven footstep surfaces, eight landing variants by surface, splashes, exertion and laughter, surface impacts, door and ignition foley, and recorded rain, wind, fire, surf, engine, park, night and falling-water beds. Sonniss adds city day and night, full passing cars, thunder, and concrete, steel and glass effects in the local overlay. Park and night differ by time of day, and the falling-water bed follows proximity to a water feature. The engine and high-RPM recordings serve the shared engine mix when a per-car simulated engine is unavailable or disabled.
+
+Held horns, turbo and EV pedestrian alerts, tire squeal, specialized vehicle chimes, tennis and other sport effects, weather underwater, distinct material breaks and intelligible dialogue still use their existing generated, synthesized or speech sources where the packs lack a matching take. The supplied recordings also lack the modern gunshots and shell drops used by the combat mix.
+
+## Rebuild the existing combat mix
+
+```sh
 node engine/sound/packs/extract.mjs --dry-run
-
-# Extract, strip leading silence (<5 ms onset), loudness-match (<= -1 dBFS), and update manifest.json
-node engine/sound/packs/extract.mjs
-
-# Re-verify committed MP3s against -1 dBFS peak ceiling and <5 ms onset latency (no Downloads zip needed)
+node engine/sound/packs/extract.mjs --cue npc_hit_male
 node engine/sound/packs/extract.mjs --verify-only
 ```
 
@@ -53,10 +65,3 @@ All 17 cues are registered in [ai-catalog.mjs](../ai-catalog.mjs) (`PACK_SFX_CUE
 | `sfx/weapon_dryfire` | 3 | Sonniss (`HD Lock And Mechanism` / `Board Game` / `USA Hotel`) | Dry-fire trigger / mechanism clicks |
 | `sfx/weapon_bolt` | 3 | Sonniss (`HD Lock And Mechanism` / `Antique Small Metals`) | Mechanical spring slide / bolt-cycle clacks |
 | `sfx/weapon_boom` | 3 | Sonniss (`Federico Soler - Effective Trailer Booms Vol. 2`) | Low-frequency sub-boom layer for heavy weapon punch |
-
-## Honest pack gaps
-
-Verified across all 1,644 Nox WAVs and 347 Sonniss GDC 2026 WAVs:
-
-- **Modern firearm gunshots & brass shell drops**: Neither pack includes recordings of modern firearm blasts (Five-Seven pistol, Desert Eagle .50, MAC-10 SMG, AK-47 rifle, AWP sniper) or brass shell casing drops. Those remain layered/synthesized in `#861` (combining crisp generated supersonic cracks with the pack mechanical clicks, bolt cycles, and sub-boom punch above).
-- **World ambience & footsteps slice (#648)**: Remaining Nox/Sonniss environmental assets (surface footsteps, landings, city/park/night ambience, passing traffic, thunder) are catalogued in [catalog.json](catalog.json) for follow-up `#648` extraction slices.

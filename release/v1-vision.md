@@ -78,6 +78,7 @@ Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s
 ## Pillar 6 — Sound (`v1:sound`)
 
 - **Action coverage:** Every player and world action has at least one passable audio effect (driving, boost, collisions, footsteps, combat/weapons, impacts, police sirens, UI/phone/garage interactions).
+- **Recorded world sound (#648):** use recordings wherever the supplied packs have a suitable take. Footsteps and landings follow surfaces. City, park and night ambience, passing traffic, water, thunder and voice reactions follow activity in the realm.
 - **Audio hygiene & settings:**
   - Master, SFX, and Music volume sliders + quick mute toggle in settings.
   - Clean mute/pause on tab blur/backgrounding.
