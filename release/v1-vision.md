@@ -60,8 +60,9 @@ Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s
 
 ## Pillar 4 — Character Models & Animation (`v1:chars`)
 
-- **Look & world integration:** Character models match Style C planar sculpted design (clean facets, matte-satin roughness) and sit convincingly in the world's lighting (real cast/received dynamic sun shadows, AO, GI, and matching materials — `#1065`, `#1066`).
-- **Animations:** Most common player and NPC interactions — locomotion (idle, walk, run, sprint, turning, strafing/backwards transitions) and on-foot combat — are animated competently without jarring snaps or voxel fallback regressions at normal play distances.
+- **No voxel characters ever (hard rule):** Player characters and NPCs — just like cars — must **never** appear as voxels at any distance, crowd count, hit state, or ragdoll. Unlike cars (which shear to a 2.5 cm voxel core), characters have **no voxel internals either**. Remove the 45 m / >64-NPC voxel fallback (`#1097`) and keep every visible character as a Style C mesh (using mesh LODs / distance culling instead of voxel figures).
+- **Look & world integration:** Character models match Style C planar sculpted design (clean facets, matte-satin roughness) and sit convincingly in the world's lighting (real cast/received dynamic sun shadows, AO, GI, and matching materials — `#1065`, `#1066`, `#1078`).
+- **Animations & crowd feel:** Most common player and NPC interactions — locomotion (idle, walk, run, sprint, step-phase blends, strafing/backwards clips, smooth turn facing — `#1083`) and on-foot combat — are animated competently without jarring snaps; crowds have seeded height variety and staggered clip start phases (`#1097`).
 
 ---
 
@@ -193,6 +194,7 @@ Keep these **out** of Milestone `Public Release 1`:
 
 ## Decision Log
 
+- **2026-12-09 (Owner):** Locked **no voxel characters ever** rule: neither player characters nor NPCs may appear as voxels at any distance/state, and unlike cars, characters have no voxel internals either (`#1097`).
 - **2026-12-09 (Owner):** Enforced strict IP/naming hygiene: never put real-world car brand/model names in GitHub tickets, asset filenames, mesh IDs, or shipped JSON metadata (use strictly in-game names like `toro_furia_60`, `hoshi_wrt`, `valor_duelist`, `marconi_3`, `caliber_hawk`); describe vehicles by silhouette/archetype and ask owner for reference photos before building.
 - **2026-12-09 (Owner):** Added **bespoke reference-matched reusable wheels** (`#1094`, rendered on par with car body materials & lighting), decoupled via wheel-ID binding so new v1 car bodies and bespoke wheels build in parallel without blocking each other.
 - **2026-12-09 (Owner):** Locked intro showcase car to **Toro Furia 6.0** (fixed-headlight wedge supercar nose); renamed the existing pop-up model in code to **Toro Furia Classic** and deferred it to post-launch.

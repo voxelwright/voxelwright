@@ -158,9 +158,10 @@
         "engine/page/avatar-ctrl.ts"
       ],
       "subchecks": [
+        { "id": "chars-no-voxels", "text": "Zero voxel characters at any distance/state (remove 45 m / >64-NPC voxel fallback; no voxel internals) + crowd height & phase variety (#1097)", "done": false },
         { "id": "chars-facets", "text": "Style C planar facets look crisp on shipped character packs (#1065)", "done": false },
-        { "id": "chars-lighting", "text": "Real cast/received shadows, AO, GI and matte-satin materials (#1066)", "done": false },
-        { "id": "chars-locomotion", "text": "Competent locomotion & combat animations without jarring snaps", "done": false }
+        { "id": "chars-lighting", "text": "Real cast/received shadows, AO, GI and matte-satin materials (#1066) + flat-road shoe height (#1078)", "done": false },
+        { "id": "chars-locomotion", "text": "Competent locomotion & combat animations without jarring snaps (#1083)", "done": false }
       ],
       "signoffs": []
     },
