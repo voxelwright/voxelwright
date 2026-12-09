@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
-import { claimDailyReport, FEEDBACK_DAILY_AI, FEEDBACK_DAILY_BLOBS, FEEDBACK_DAILY_REPORTS } from './feedback-store.mjs'
+import { claimDailyReport, ensureFeedbackSchema, FEEDBACK_DAILY_AI, FEEDBACK_DAILY_BLOBS, FEEDBACK_DAILY_REPORTS } from './feedback-store.mjs'
 import { createWorldWorker } from './worker.mjs'
 
 /** D1's `prepare().bind().all()` and `batch()` over SQLite in memory: the real statements, the real constraints. */
@@ -117,6 +117,15 @@ test('a database that refuses (its daily limit) is a 503 the page can send again
   const res = await post(env)
   assert.equal(res.status, 503)
   assert.equal(res.headers.get('Retry-After'), '3600')
+})
+
+test('a report whose row is refused gives its place in the day’s budget back', async () => {
+  const { env } = world()
+  const db = env.FEEDBACK_DB
+  await ensureFeedbackSchema(db)
+  db.batch = async () => { throw new Error('D1_ERROR: database full') }
+  assert.equal((await post(env)).status, 503)
+  assert.equal(db.sql.prepare('SELECT reports FROM feedback_budget').get().reports, 0)
 })
 
 test('an R2 upload that fails keeps the report once, with no key to a missing blob: a retry would store it twice', async () => {

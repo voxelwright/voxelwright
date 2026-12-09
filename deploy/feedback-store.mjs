@@ -98,6 +98,7 @@ const SCHEMA_STATEMENTS = [
 export const CLAIM_BUDGET_SQL = `INSERT INTO feedback_budget (day, reports) VALUES (?, 1)
   ON CONFLICT(day) DO UPDATE SET reports = feedback_budget.reports + 1 WHERE feedback_budget.reports < ?
   RETURNING reports`
+export const RELEASE_BUDGET_SQL = `UPDATE feedback_budget SET reports = reports - 1 WHERE day = ? AND reports > 0`
 
 const VALID_CATEGORIES = new Set(['spot', 'bug', 'feature', 'building', 'stuck', 'vehicle', 'perf', 'other'])
 
@@ -856,6 +857,8 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
   try {
     await dbWrite()
   } catch {
+    // Give the claimed place back, so a storage fault does not leave the day's reports spent once storage recovers.
+    await db.prepare(RELEASE_BUDGET_SQL).bind(datePrefix).run().catch(() => {})
     return later(503, 3600, STORAGE_DOWN)
   }
 

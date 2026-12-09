@@ -603,7 +603,7 @@
     ]
   },
   "guide/deploy.md": {
-    "deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint",
+    "deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint|FEEDBACK_LIMITER|headSamplingRate",
     "deploy/worker.mjs": "lines:^export const WEATHER|cacheTtlByStatus|status: 406|max-age=31536000|pathname === '/weather'",
     "deploy/feedback-store.mjs": "lines:^export const FEEDBACK_DAILY",
     "deploy/encoding.mjs": "file",

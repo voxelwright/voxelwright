@@ -34,10 +34,12 @@ cdp.on('Network.responseReceived', (e) => asked.set(e.requestId, { url: e.respon
 cdp.on('Network.loadingFinished', (e) => { const a = asked.get(e.requestId); if (a) done.push({ ...a, wire: e.encodedDataLength, at: Date.now() }) })
 /** When each request that runs the Worker (deploy/cloudflare.config.ts runWorkerFirst; the rest are free static
  * assets) was made. Counted on the context: the page's own session does not see what its workers ask for. */
-const ranWorker = []
+const ranWorker = [], hosts = new Set([new URL(url).host])
+// The default address redirects (voxelwright.world to voxels.world): count on the host the page lands on as well.
+page.on('framenavigated', (f) => { if (f === page.mainFrame() && /^https?:/.test(f.url())) hosts.add(new URL(f.url()).host) })
 context.on('request', (r) => {
   const to = new URL(r.url())
-  if (!r.serviceWorker() && to.host === new URL(url).host && /^\/(?:releases|bay|api)\/|^\/weather$/.test(to.pathname)) ranWorker.push(Date.now())
+  if (!r.serviceWorker() && hosts.has(to.host) && /^\/(?:releases|bay|api)\/|^\/weather$/.test(to.pathname)) ranWorker.push(Date.now())
 })
 const sent = (to) => {
   const kinds = {}

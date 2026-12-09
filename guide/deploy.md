@@ -113,7 +113,7 @@ What the endpoint can cost is bounded (`deploy/feedback-store.mjs`), whoever is 
 | Reports a day classified by a model (`FEEDBACK_DAILY_AI`) | 300 | The deterministic heuristic classifies |
 | Reports a day that keep a trace and screenshot in R2 (`FEEDBACK_DAILY_BLOBS`) | 75 | Only the D1 row is kept |
 
-A D1 write that is refused (a daily quota used up, or a full database) answers `503` with `Retry-After`. An R2 upload that fails loses only that file: the report is still stored, without its key. The page keeps a report that got `429` or `503` and sends it again on a later visit or when the network returns. One address sending steadily can use up a day's 500 reports; the limit protects the bill, not the queue. Nothing prunes the database, which holds 500 MB on the Free plan, about 50,000 reports.
+A D1 write that is refused (a daily quota used up, or a full database) answers `503` with `Retry-After`, and gives its place in the day's budget back. An R2 upload that fails loses only that file: the report is still stored, without its key. The page keeps a report that got `429` or `503` and sends it again on a later visit or when the network returns. One address sending steadily can use up a day's 500 reports; the limit protects the bill, not the queue. Nothing prunes the database, which holds 500 MB on the Free plan, about 50,000 reports.
 
 Before turning R2 on, give the bucket a 30-day expiry, or its storage and bill only grow:
 
@@ -121,6 +121,8 @@ Before turning R2 on, give the bucket a 30-day expiry, or its storage and bill o
 cd deploy
 npx wrangler r2 bucket lifecycle add voxelwright-feedback expire-reports --expire-days 30
 ```
+
+Run it again with the dev bucket's name when `DEV_FEEDBACK_R2_NAME` gives `dev.voxels.world` one.
 
 All report text and classifier outputs are tagged `untrusted` (`trust_policy.never_feed_to_coding_agents: true`). `GET /api/admin/hotspots` and `PATCH /api/admin/hotspots` are gated by Cloudflare Zero Trust Access (`deploy/access.mjs`, Access application covering `voxels.world/api/admin/*` and `voxelwright.world/api/admin/*`) with `Cache-Control: no-store` and `X-Robots-Tag: noindex`. Instead of opening one raw GitHub issue per player click, [hotspots.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/hotspots.mjs) lets the owner review clustered `(city_id, grid_cell)` hotspots (`list`), promote verified clusters into one deduplicated GitHub issue (`promote`, wrapping untrusted player text for human triage), and mark them resolved for a release (`resolve` — automatically re-opening to `open` if a new report arrives in that grid cell later).
 
