@@ -39,6 +39,36 @@ const LIFE = 50
 /** Stride in f32s per AvbdBody struct (10 x vec4f = 40 floats = 160 bytes). */
 export const AVBD_BODY_FLOATS = 40
 export const AVBD_BODY_BYTES = AVBD_BODY_FLOATS * 4
+
+/** Samples the struck cell kind at `at` (or nearby within `radius` if `at` is air) before an edit clears it. */
+export function sampleStruckKind(
+  worldKind: (x: number, y: number, z: number) => number,
+  at: readonly [number, number, number],
+  radius = 4,
+): number {
+  const cx = Math.round(at[0]), cy = Math.round(at[1]), cz = Math.round(at[2])
+  const center = worldKind(cx, cy, cz)
+  if (center) return center
+  const reach = Math.max(1, Math.min(4, Math.round(radius)))
+  for (let r = 1; r <= reach; r++) {
+    for (const [dx, dy, dz] of [[0, -r, 0], [r, 0, 0], [-r, 0, 0], [0, 0, r], [0, 0, -r], [0, r, 0]] as const) {
+      const k = worldKind(cx + dx, cy + dy, cz + dz)
+      if (k) return k
+    }
+  }
+  return 0
+}
+
+/** Linear RGB rubble burst colour for a struck cell `kind` via `hue`, falling back to `fallback` for air. */
+export function rubbleBurstColor(
+  kind: number,
+  hue: ((kind: number) => ArrayLike<number>) | undefined,
+  fallback: readonly [number, number, number] = [0.42, 0.38, 0.34],
+): [number, number, number] {
+  if (!kind || !hue) return [fallback[0], fallback[1], fallback[2]]
+  const c = hue(kind)
+  return [c[0], c[1], c[2]]
+}
 const HASH_BUCKETS = 8192
 const HASH_BUCKET_CAP = 16
 const MAX_CANDIDATES = 128

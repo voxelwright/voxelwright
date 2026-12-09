@@ -4,7 +4,7 @@
 import { actions } from '../actions.ts'
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import type { Report } from '../../probe/tell.ts'
-import type { AvbdRubble } from '../avbd-rubble.ts'
+import { rubbleBurstColor, sampleStruckKind, type AvbdRubble } from '../avbd-rubble.ts'
 import { ON as BAY_ON } from '../bay.ts'
 import type { CarPlay } from '../carplay.ts'
 import type { Cleave, CleaveCut } from '../cleave.ts'
@@ -163,6 +163,7 @@ export interface CombatSpellsDeps {
   readonly groundUnder: (x: number, y: number, z: number) => number
   readonly view: () => View
   readonly baseAimForward: () => readonly [number, number, number]
+  readonly hue?: (kind: number) => ArrayLike<number>
   readonly getShown: () => { readonly sun: readonly number[]; readonly day: number }
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
   readonly getCarPlay: () => CarPlay | null
@@ -250,7 +251,7 @@ export interface CombatSpellsController {
   knockByVehicle(p: Person, impulse: V3): void
   knock(at: readonly number[], radius: number, power: number, cut?: number): void
   shootFolk(from: readonly [number, number, number], dir: readonly [number, number, number], reach: number, weapon: ShotWeapon, opts?: { caliber?: number; dt?: number }): BoneRayHit<Person> | null
-  blasted(at: readonly [number, number, number], radius: number): void
+  blasted(at: readonly [number, number, number], radius: number, color?: readonly [number, number, number]): void
   cleft(cut: CleaveCut): void
   cut(at?: readonly number[], radius?: number): Promise<{ at: V3; [key: string]: unknown } | null>
   groundSample(x: number, z: number): { y: number; kind: number }
@@ -285,7 +286,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     gpu, world, march, core, over, staff, alive, me, moving, went, smoke, debris, water,
     ragdolls, folkSeen, shotFolkSeeds, shocks, cuts, pose, tempo, query, canvas, controls,
     phone, far, first, stageWorkbench, eagerAll, hasCompute, afterDissolve, firstPicture,
-    report, off, mover, folkClock, groundUnder, view, baseAimForward,
+    report, off, mover, folkClock, groundUnder, view, baseAimForward, hue,
     getShown, getEars, getCarPlay, getFlames, getPortalToggle, getStreetLife, getPoliceFeat,
     getRacing, getInteriorSys, getWalkInSys, getPlayedHud, getRealmUiRef, getTelemetry,
     getTools, getTool, pickTool, getFlags, getHeard, getMoverAge, getVisiting,
@@ -675,11 +676,11 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   }
 
   /** A blast's marks beyond the cells it empties (#226, #166): the grass laid flat and burnt, rubble thrown, the smoke's walls looked at again, its frame of ink, and whoever stood near it. */
-  const blasted = (at: readonly [number, number, number], radius: number) => {
+  const blasted = (at: readonly [number, number, number], radius: number, color?: readonly [number, number, number]) => {
     grass?.setShock(at, radius * 4, Math.min(2, radius / 8))
     grass?.scorch(at, radius * 1.4)
     grass?.flatten(at, radius * 2.5)
-    if (rubble && radius >= 10 && !off.has('avbd')) rubble.spawnBurst(at, radius, Math.min(256, Math.round(radius * 6)), core.ground_at(Math.round(at[0]), Math.round(at[2])), [0.42, 0.38, 0.34], { emberHeat: 0.6 })
+    if (rubble && radius >= 10 && !off.has('avbd')) rubble.spawnBurst(at, radius, Math.min(256, Math.round(radius * 6)), core.ground_at(Math.round(at[0]), Math.round(at[2])), color ?? [0.42, 0.38, 0.34], { emberHeat: 0.6 })
     const r = radius * 2 + 16
     smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
     if (radius >= 10) {
@@ -704,7 +705,21 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     cuts.push({ at, radius: 44 })
     getPoliceFeat()?.reportCrime('explosion', [at[0], at[1], at[2]], { scale: 1.15 })
     grass?.setShock(at, 600, 1.4)
-    if (rubble && !off.has('avbd')) rubble.spawnBurst(at, 30, 96, core.ground_at(at[0], at[2]), [0.55, 0.5, 0.42], { emberHeat: 0.9, speedScale: 1.4 })
+    if (rubble && !off.has('avbd')) {
+      let cutKind = 0
+      if (hit?.bodyId) {
+        cutKind = (moving.get(hit.bodyId)?.born.faces[1] ?? 0) >>> 16
+      } else if (hit && !hit.car && hit.npcSeed === undefined) {
+        cutKind = core.world_kind(
+          Math.floor(hit.pos[0] - hit.normal[0] * 0.5),
+          Math.floor(hit.pos[1] - hit.normal[1] * 0.5),
+          Math.floor(hit.pos[2] - hit.normal[2] * 0.5),
+        )
+      }
+      if (!cutKind) cutKind = sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, 4)
+      const cutColor = rubbleBurstColor(cutKind, hue, [0.55, 0.5, 0.42])
+      rubble.spawnBurst(at, 30, 96, core.ground_at(at[0], at[2]), cutColor, { emberHeat: 0.9, speedScale: 1.4 })
+    }
     // (whoever the sheet passed through: within a metre and a half of it, within 45 m)
     for (const p of folkSeen.values()) {
       const o = [p.at[0] - cutData.eye[0], p.at[1] + 9 - cutData.eye[1], p.at[2] - cutData.eye[2]]
