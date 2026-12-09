@@ -23,6 +23,8 @@ test('release/lanes.json validates cleanly and normalizeLaneLabel handles aliase
   const lanes = loadLanes()
   assert.deepEqual(validateLanes(lanes), [])
   assert.equal(lanes.machines.length, 3)
+  assert.ok(validateLanes(null).length > 0)
+  assert.ok(validateLanes({ milestone: 'Public Release 1', machines: lanes.machines }).some(e => e.includes('lanes.gpu.label')))
   assert.equal(normalizeLaneLabel('gpu'), 'lane:gpu')
   assert.equal(normalizeLaneLabel('lane:headless'), 'lane:headless')
   assert.equal(normalizeLaneLabel(null), null)

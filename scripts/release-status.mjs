@@ -48,6 +48,9 @@ export function validateLanes(lanes) {
   const errors = []
   if (!lanes || typeof lanes !== 'object') return ['lanes config must be an object']
   if (!lanes.milestone) errors.push('lanes.json missing milestone')
+  if (!lanes.lanes || typeof lanes.lanes !== 'object' || !lanes.lanes.gpu?.label || !lanes.lanes.headless?.label) {
+    errors.push('lanes.json must define lanes.gpu.label and lanes.headless.label')
+  }
   if (!Array.isArray(lanes.machines) || lanes.machines.length === 0) errors.push('lanes.json machines must be a non-empty array')
   for (const m of lanes.machines ?? []) {
     if (!m.id || !m.environmentId) errors.push(`machine missing id/environmentId: ${JSON.stringify(m)}`)
@@ -405,8 +408,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const rubric = loadRubric()
   if (has('--check')) {
     const errors = validateRubric(rubric)
-    const lanes = existsSync(LANES_PATH) ? loadLanes() : null
-    if (lanes) errors.push(...validateLanes(lanes))
+    const hasLanes = existsSync(LANES_PATH)
+    const lanes = hasLanes ? loadLanes() : null
+    if (hasLanes) errors.push(...validateLanes(lanes))
     if (errors.length) {
       console.error('release config validation failed:\n' + errors.map(e => `  - ${e}`).join('\n'))
       process.exit(1)
