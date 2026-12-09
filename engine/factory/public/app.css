@@ -144,9 +144,9 @@ select.input { padding-right: 4px; }
 .photos { display: flex; gap: 6px; overflow-x: auto; }
 .photos button, .shots button, .views button, .out-img { padding: 0; border: 1px solid #ffffff1f; background: #0c1114; cursor: zoom-in; }
 .photos img { height: 64px; display: block; }
-.review { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); gap: 16px; }
+.review-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); gap: 16px; }
 .shots { display: grid; gap: 8px; min-width: 0; }
-.shots .hero img { width: 100%; display: block; aspect-ratio: 16 / 10; object-fit: contain; background: #e9ecee; }
+.shots .hero img { width: 100%; display: block; aspect-ratio: 16 / 9; object-fit: contain; background: #0c1114; }
 .strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; }
 .strip button { position: relative; }
 .strip img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; display: block; background: #e9ecee; }
@@ -225,7 +225,7 @@ table.sub td { padding: 3px 6px; border-bottom: 1px solid #ffffff0a; font-varian
 @media (max-width: 860px) {
   .view { grid-template-columns: minmax(0, 1fr); }
   .side { position: static; max-height: none; overflow: visible; }
-  .review { grid-template-columns: minmax(0, 1fr); }
+  .review-grid { grid-template-columns: minmax(0, 1fr); }
   .step-row { grid-template-columns: 12px minmax(0, 1fr) auto; }
   .step-what, .step-cost { display: none; }
   .step-body { padding-left: 12px; }

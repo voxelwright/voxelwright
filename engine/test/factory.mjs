@@ -44,6 +44,15 @@ assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'sheet').images = ['{badg
 assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'mesh_body').model = 'no-such-model' }).some((f) => f.includes('is none of')))
 ok('a missing program, a step read before it runs, an optional step read by a plain one and an unknown model each fault')
 
+{ // A job's or a step's status is also a class on its pill, dot or row: a rule that starts with a status name styles
+  // every element with that status. `.review` once laid out the review panel and stretched every "ready for review" pill.
+  const css = readFileSync(join(here, '../factory/public/app.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  const statuses = ['queued', 'running', 'waiting', 'review', 'failed', 'cancelled', 'added', 'pending', 'done', 'skipped']
+  const bare = [...css.matchAll(new RegExp(`(?:^|[\\s,{}>+~])\\.(${statuses.join('|')})(?![\\w-])`, 'g'))].map((m) => m[1])
+  assert.deepEqual(bare, [], `the page's CSS styles a status by itself (.${bare.join(', .')}): name layout classes apart from statuses`)
+  ok('no CSS rule styles a status class by itself')
+}
+
 { // the status names engine/'s packages a checkout has not installed (the assembler's reduce step calls them)
   const repo = mkdtempSync(join(tmpdir(), 'vw-factory-pkg-'))
   mkdirSync(join(repo, 'engine/node_modules/meshoptimizer'), { recursive: true })

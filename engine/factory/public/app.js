@@ -223,7 +223,7 @@ function renderReview(j, review) {
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib)
   })
   const name = (p) => p.split('/').pop().replace(/^car-|\.png$/g, '')
-  return `<section class="review">
+  return `<section class="review-grid">
     <div class="shots">
       <button class="hero" data-img="${fileUrl(j.id, pics[0])}" data-cap="${esc(name(pics[0]))}"><img src="${fileUrl(j.id, pics[0])}" alt="${esc(name(pics[0]))}"></button>
       <div class="strip">${pics.map((p) => `<button data-img="${fileUrl(j.id, p)}" data-cap="${esc(name(p))}" title="${esc(name(p))}"><img src="${fileUrl(j.id, p)}" alt="${esc(name(p))}" loading="lazy"><span>${esc(name(p))}</span></button>`).join('')}</div>
