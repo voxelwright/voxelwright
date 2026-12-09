@@ -139,6 +139,52 @@ def squared_flare(bad):
     rows, car, ok = WG.judge(mine, wl, {k: v['arch_edge_y_mm'] for k, v in wl['wheels'].items()})
     if not ok: bad.append(f'wheels_arch: the squared flare failed the gate at the lip: {rows} {car}')
     else: print(f'  ok   wheels_arch on a squared flare: top gap {[r_["top_gap_mm"]["value"] for r_ in rows.values()]} mm, tyre bottoms {car["ground_spread_mm"]["value"]} mm apart')
+def panel_glb(path, tilt_deg):
+    # a gently curved panel (a sphere patch, radius 18 m, so its normal turns 0.003 deg/mm: a flat door), 4.6 m long, vertex normals analytic, UV planar,
+    # one paint-white colour texture and a normal map holding a slow tilt of at most tilt_deg along u (0: flat). Stored 8 bit: the tilt steps in whole codes.
+    import io
+    nx, ny, R = 40, 14, 4.0; v, n, uv, t = [], [], [], []
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            x, y = -0.5 + i / nx, 0.05 + 0.25 * j / ny; z = -(R - np.sqrt(R * R - x * x - (y - 0.17) ** 2)); nn = np.array([x / R, (y - 0.17) / R, -1.0]); nn /= np.linalg.norm(nn)
+            v.append([x, y, z]); n.append(nn); uv.append([i / nx, 1 - j / ny])
+    for j in range(ny):
+        for i in range(nx):
+            a = j * (nx + 1) + i; t += [[a, a + 1, a + nx + 1], [a + 1, a + nx + 2, a + nx + 1]]
+    pos, nrm, uvs = (np.array(a, np.float32) for a in (v, n, uv)); idx = np.array(t, np.uint32).ravel()
+    S = 256; u = (np.arange(S) + 0.5) / S; tilt = np.radians(tilt_deg) * np.sin(2 * np.pi * u * 2.3)[None, :].repeat(S, 0)
+    nm = np.stack([0.5 + 0.5 * np.sin(tilt), np.full((S, S), 0.5), 0.5 + 0.5 * np.cos(tilt)], -1); nm = (np.clip(np.round(nm * 255), 0, 255)).astype(np.uint8)
+    png = lambda a: (lambda b: (Image.fromarray(a).save(b, 'PNG'), b.getvalue())[1])(io.BytesIO())
+    imgs = [png(np.full((8, 8, 3), (209, 209, 207), np.uint8)), png(nm)]
+    blobs = [pos.tobytes(), nrm.tobytes(), uvs.tobytes(), idx.tobytes()] + imgs; views, off = [], 0
+    for b in blobs: views.append({'buffer': 0, 'byteOffset': off, 'byteLength': len(b)}); off += len(b) + (-len(b) % 4)
+    body = b''.join(b + b'\0' * (-len(b) % 4) for b in blobs)
+    J = {'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}], 'nodes': [{'name': 'outside', 'mesh': 0}], 'buffers': [{'byteLength': len(body)}], 'bufferViews': views,
+         'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': len(pos), 'type': 'VEC3', 'min': pos.min(0).tolist(), 'max': pos.max(0).tolist()},
+                       {'bufferView': 1, 'componentType': 5126, 'count': len(pos), 'type': 'VEC3'}, {'bufferView': 2, 'componentType': 5126, 'count': len(pos), 'type': 'VEC2'},
+                       {'bufferView': 3, 'componentType': 5125, 'count': len(idx), 'type': 'SCALAR'}],
+         'meshes': [{'primitives': [{'attributes': {'POSITION': 0, 'NORMAL': 1, 'TEXCOORD_0': 2}, 'indices': 3, 'material': 0}]}],
+         'materials': [{'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}, 'metallicFactor': 0, 'roughnessFactor': 0.35}, 'normalTexture': {'index': 1}, 'doubleSided': True}],
+         'textures': [{'source': 0}, {'source': 1}], 'images': [{'bufferView': 4, 'mimeType': 'image/png'}, {'bufferView': 5, 'mimeType': 'image/png'}]}
+    js = json.dumps(J).encode(); js += b' ' * (-len(js) % 4)
+    with open(path, 'wb') as f:
+        f.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(body))); f.write(struct.pack('<II', len(js), 0x4E4F534A)); f.write(js)
+        f.write(struct.pack('<II', len(body), 0x004E4942)); f.write(body)
+def paint_map_steps(bad):
+    # #1002: a smooth panel whose baked 8-bit paint map steps in whole codes (a slow tilt of 0.9 deg is two codes, 0.45 deg each) must fail zebra.py's paint row;
+    # the paint stage's flat paint (smoothshade.py --nosrc flat) must pass on the same panel, vertex normals alone shading it.
+    import subprocess
+    d = tempfile.mkdtemp(prefix='vw-paintmap-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '4600'}
+    def zebra(glb, tag):
+        subprocess.run([sys.executable, '-I', '-B', f'{here}/zebra.py', glb, tag, d, '--views', 'side'], capture_output=True, text=True, env=env, check=True)
+        return json.load(open(f'{d}/zebra-{tag}.json'))['views']['side']['paint']
+    panel_glb(f'{d}/stepped.glb', 0.9); a = zebra(f'{d}/stepped.glb', 'stepped')
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/smoothshade.py', f'{d}/stepped.glb', f'{d}/flat.glb', '--paint-from', f'{d}/zebra-stepped.json', '--nosrc', 'flat'], capture_output=True, text=True, env=env, check=True)
+    b = zebra(f'{d}/flat.glb', 'flat')
+    for name, r, want_pass in (('stepped 8-bit paint map', a, False), ('flat paint', b, True)):
+        e = r['edge_mm_p95']; ok = r['measured_m2'] >= 0.05 and e is not None and ((e <= 15) == want_pass)
+        if not ok: bad.append(f'paint map {name}: stripe-edge p95 {e} mm over {r["measured_m2"]} m2, want {"at most" if want_pass else "over"} 15')
+        else: print(f'  ok   paint map {name}: stripe-edge p95 {e} mm over {r["measured_m2"]} m2 ({"passes" if want_pass else "fails"} 15)')
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -159,8 +205,9 @@ def main():
     lamp_gate(bad)
     uncut_wheels(bad)
     squared_flare(bad)
+    paint_map_steps(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
-    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included')
+    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it')
 if __name__ == '__main__':
     import shutil
     try: main()

@@ -13,7 +13,7 @@ import open3d as o3d
 import xatlas
 from PIL import Image
 from scipy import ndimage, sparse
-from scipy.sparse.linalg import spsolve
+from scipy.sparse.linalg import spsolve, splu
 import glbio
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -30,6 +30,7 @@ CAGE, RAY = float(os.environ.get('CAGE', '0.003')), float(os.environ.get('RAY', 
 AGREE = 0.5                            # a ray hit counts when the high normal is within 60 degrees of the low normal
 NSMOOTH, FEAT = 8, 0.8                 # vertex-normal diffusion rounds, and only over neighbours within acos(0.8) = 37 degrees
 FIT_ITERS, FIT_LAM, FIT_MU, FIT_SAMPLES, FIT_CUT_MM = 3, 1e-3, 1e-3, 1_500_000, 4.0
+LS_LAM, NMODE = 1e-3, os.environ.get('NMODE', 'ls' if OUTSIDE_ONLY else 'avg')   # the uncut route (#1002) fits its vertex normals; the two-mesh route keeps the barycentric mean
 O = o3d.core.Tensor
 tmp = f'{out}/reduce-tmp'; shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
 NODE = os.environ.get('VW_NODE') or shutil.which('node') or 'node'
@@ -156,6 +157,13 @@ def vertex_normals(hs, hi, lp, li, sampled):
         wgt = (bw[None, :, k].repeat(len(li), 0).reshape(-1) * ok)[:, None] * hnq
         for j in range(3): acc[:, j] += np.bincount(np.repeat(li[:, k], L), wgt[:, j], len(lp))
     wid = weld_ids(p64); nw = wid.max() + 1; accw = np.stack([np.bincount(wid, acc[:, j], nw) for j in range(3)], 1); ln = unit(accw)[wid]
+    if NMODE == 'ls':   # the vertex normals whose interpolation over each face best matches the high normals at the lattice points (least squares, welded vertices)
+        nf = len(li); rows = np.repeat(np.arange(nf * L), 3); cols = np.stack([wid[li[:, k]] for k in range(3)], 1)            # [nf, 3]
+        cols = np.repeat(cols, L, axis=0).reshape(-1); vals = np.stack([np.tile(bw[:, k], nf) for k in range(3)], 1).reshape(-1)
+        vals = vals * np.repeat(ok.astype(np.float64), 3)
+        A = sparse.csr_matrix((vals, (rows, cols)), shape=(nf * L, nw)); M = (A.T @ A).tocsc(); M = M + LS_LAM * sparse.identity(nw) * M.diagonal().mean()
+        solve = splu(M.tocsc()); rhs = A.T @ hnq; X = np.stack([solve.solve(rhs[:, j]) for j in range(3)], 1); X = unit(np.where(np.linalg.norm(X, axis=1, keepdims=True) > 1e-9, X, accw))
+        ln = X[wid]
     ed = wid[np.concatenate([li[:, [0, 1]], li[:, [1, 2]], li[:, [2, 0]]])]; ed = np.concatenate([ed, ed[:, ::-1]]); ed = np.unique(ed[ed[:, 0] != ed[:, 1]], axis=0)
     a = np.zeros((nw, 3)); a[wid] = ln
     for _ in range(NSMOOTH):
