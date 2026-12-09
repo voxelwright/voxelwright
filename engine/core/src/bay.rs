@@ -3288,25 +3288,53 @@ fn style_c_loud(hue: u8) -> bool {
     matches!(hue, 4..=11 | 17..=19)
 }
 
-/// The colour a roof is drawn in. The bake's roof tints are aerial greys 2 to 9 (sRGB 0.80 to 0.40, most of them 0.80
-/// to 0.57: tar and gravel read light from above), far lighter than roofing's own colour (0.29), and a flat roof under
-/// a high sun comes out near-white (#1101). Sunlight lifts a flat top about half again over its grey (roofing and
-/// asphalt alike), and roofs sampled in day plate C-00 read luma 90 to 200 of 255, the decks at the lower end. So under Style C a grey roof is moved
-/// into colour bytes 9 to 11 (sRGB about 0.40 to 0.29), keeping its order. Darker greys, hues and the
-/// material's own colour are left. Style off returns the tint as it is.
+/// Style C's roofs: a deck colour and the lighter cap its roofline trim takes (`style_c_cap`), one pair per building.
+/// Seven of the twelve are mid greys and five are warm (sand, tan, two terracottas, brown), about the mix the roofs and
+/// copings in day plates C-00 and DR-02 show. A flat top under a high sun displays about half again over its palette
+/// value, so these are the dusty and deep tones; none of them draws near white.
+const STYLE_C_ROOFS: [(u8, u8); 12] = [
+    (grey(8), grey(7)),
+    (grey(9), grey(7)),
+    (grey(10), grey(8)),
+    (colour(3, 8), colour(3, 8)), // sand
+    (grey(9), grey(7)),
+    (colour(1, 5), colour(1, 8)), // terracotta
+    (grey(10), grey(8)),
+    (colour(2, 8), colour(2, 8)), // tan
+    (grey(8), grey(7)),
+    (colour(2, 9), colour(2, 8)), // brown
+    (grey(9), grey(7)),
+    (colour(1, 8), colour(2, 8)), // faded terracotta
+];
+
+/// The pair of `STYLE_C_ROOFS` a building's key draws.
 #[inline]
-fn roof_tint(tint: u8) -> u8 {
-    if is_style_c() { style_c_roof(tint) } else { tint }
+fn style_c_roof(key: u32) -> (u8, u8) {
+    STYLE_C_ROOFS[(hash(key as i32, 0, 0x2007_70e5) % STYLE_C_ROOFS.len() as u32) as usize]
 }
 
-/// Style C's roof grey (`roof_tint`): colour bytes 1 to 3 become 9, 4 to 6 become 10 and 7 to 11 become 11.
-fn style_c_roof(tint: u8) -> u8 {
-    match tint {
-        1..=3 => 9,
-        4..=6 => 10,
-        7..=11 => 11,
-        _ => tint,
+/// The colour a roof is drawn in. The bake's roof tints are aerial greys (colour bytes 1 to 11, sRGB 0.86 to 0.29,
+/// most of them light: tar and gravel read light from above), and a flat roof under a high sun comes out near-white
+/// (#1101). Under Style C a grey roof takes its building's own tone (`style_c_roof`), so neighbouring roofs can be
+/// told apart. Darker greys, hues and the material's own colour are left. Style off returns the tint as it is, without
+/// asking for the key.
+#[inline]
+fn roof_tint(tint: u8, key: impl FnOnce() -> u32) -> u8 {
+    if is_style_c() && (1..=11).contains(&tint) { style_c_roof(key()).0 } else { tint }
+}
+
+/// Style C's roofline cap (#1101): the top course of a cornice or eave trim stands out past the wall, and where it was
+/// paper white (the material's own, a pale grey or a palest hue) it drew a broken white line round every dark deck.
+/// There it takes the lighter step of the building's roof tone. `dy` is the cell's height from the roof; only the top
+/// course changes, and the wall face under it never does.
+#[inline]
+fn style_c_cap(k: Kind, b: &Building, dy: i32, size: i32) -> Kind {
+    if !is_style_c() || dy <= -size {
+        return k;
     }
+    let c = (k >> 8) as u8;
+    let paper = c <= grey(4) || (c >= 16 && (c - 16) % 10 == 0);
+    if paper { kind(material(k), style_c_roof(style_c_key(b)).1) } else { k }
 }
 
 /// Whether a wall's colour is a pale painted tone, which Style C makes more vivid (`style_c_boost`).
@@ -9070,7 +9098,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 if living_roof_foliage(*tint) {
                     kind(GRASS, *tint)
                 } else {
-                    kind(ROOFING, roof_tint(*tint))
+                    kind(ROOFING, roof_tint(*tint, || style_c_key(b)))
                 }
             } else if mid < clear_y + 4 {
                 kind(CONCRETE, grey(5))
@@ -9102,7 +9130,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 } else if living_roof_foliage(*tint) {
                     kind(GRASS, *tint)
                 } else {
-                    kind(ROOFING, roof_tint(*tint))
+                    kind(ROOFING, roof_tint(*tint, || style_c_key(b)))
                 }
             } else if let Some(form) = tower_base(b, p, mid - c.g, size) {
                 form
@@ -9123,7 +9151,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             }
         }
         What::Mass(roof, tint, wall) => if mid > *roof { 0 } else if mid > *roof - size {
-            if material(*wall) == GLASS { kind(GLASS, colour(14, 7)) } else if living_roof_foliage(*tint) { kind(GRASS, *tint) } else { kind(ROOFING, roof_tint(*tint)) }
+            if material(*wall) == GLASS { kind(GLASS, colour(14, 7)) } else if living_roof_foliage(*tint) { kind(GRASS, *tint) } else { kind(ROOFING, roof_tint(*tint, || u32::from(*wall))) }
         } else { *wall },
         What::By(b, p, roof, stepped) => {
             if size == 1 && mid <= c.g + c.kerb {
@@ -9193,7 +9221,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             }
             // Multi-step classical roofline cornice & eave trim (preserving all #60 stepped/pitched/short guards).
             if let Some(k) = cornice_at(b, p, up, top, *stepped, size) {
-                return k;
+                return style_c_cap(k, b, up - top, size);
             }
             // Rich 3D bay-window projections on flat-fronted residential street fronts.
             if let Some(k) = synthetic_bay_at(b, p, up, top, street_y, size) {
@@ -14757,21 +14785,49 @@ mod style_c_walls_tests {
 mod style_c_roofs {
     use super::*;
 
-    /// #1101: under Style C no grey roof is lighter than grey 8 (colour byte 9); the order of the greys is kept; hues,
-    /// own and dark greys are left; and with the style off every tint is drawn as it is.
+    /// #1101: under Style C a grey roof takes one of the building's roof tones (several greys and several warm ones,
+    /// none pale); hues, own and dark greys are left; and with the style off every tint is drawn as it is.
     #[test]
-    fn style_c_roofs_are_mid_greys_and_style_off_is_unchanged() {
+    fn style_c_roofs_vary_by_building_and_style_off_is_unchanged() {
         style(false);
-        for t in 0..=255u8 { assert_eq!(roof_tint(t), t, "style off changed roof tint {t}"); }
+        for t in 0..=255u8 { assert_eq!(roof_tint(t, || panic!("style off asked for a key")), t, "style off changed roof tint {t}"); }
         style(true);
-        let mut last = 0;
-        for t in 1..=11u8 {
-            let r = roof_tint(t);
-            assert!((grey(8)..=grey(10)).contains(&r), "roof grey {t} -> {r}, not a mid grey");
-            assert!(r >= last, "roof grey order lost at {t}");
-            last = r;
+        let mut seen = std::collections::BTreeSet::new();
+        for key in 0..2000u32 {
+            let r = roof_tint(3, || key);
+            assert_eq!(r, roof_tint(9, || key), "a building's roof takes one tone whatever grey was baked");
+            seen.insert(r);
         }
-        for t in (0..=0u8).chain(12..=255) { assert_eq!(roof_tint(t), t, "style on changed non-pale roof tint {t}"); }
+        let greys = seen.iter().filter(|&&c| c < 16).count();
+        let warm = seen.iter().filter(|&&c| c >= 16 && (c - 16) / 10 <= 3).count();
+        assert!(greys >= 3 && warm >= 4 && greys + warm == seen.len(), "roof tones {seen:?}");
+        for (deck, cap) in STYLE_C_ROOFS {
+            for c in [deck, cap] {
+                assert!(c >= grey(7), "roof tone {c} is pale");
+                assert!(c < 16 || !matches!((c - 16) % 10, 0 | 1 | 7), "roof tone {c} is pale");
+            }
+        }
+        for t in (0..=0u8).chain(12..=255) { assert_eq!(roof_tint(t, || 1), t, "style on changed non-pale roof tint {t}"); }
+        style(false);
+    }
+
+    /// #1101: only the top course of a paper-white roofline changes; coloured trim, the courses under it and the style
+    /// off are left.
+    #[test]
+    fn style_c_cap_takes_the_paper_white_top_course_only() {
+        let b = Building { first: 0, count: 0, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None, storey: 32, module: 30, home: false, special: 0, ground_floor: 0, seed: 7, base: 0, has_surveyed_bays: false, eave_med: 100, low: [0, 0], high: [200, 200] };
+        let white = kind(PLASTER, WHITE);
+        style(false);
+        assert_eq!(style_c_cap(white, &b, 0, 1), white);
+        style(true);
+        for dy in [0, 1] {
+            let k = style_c_cap(white, &b, dy, 1);
+            assert!(k != white && material(k) == PLASTER, "cap at dy={dy} stayed paper white");
+        }
+        assert_eq!(style_c_cap(white, &b, -1, 1), white, "the course under the cap is the wall's");
+        assert_ne!(style_c_cap(white, &b, -1, 2), white, "a 20 cm cell at dy=-1 is the top course");
+        let red = kind(PLASTER, colour(0, 4));
+        assert_eq!(style_c_cap(red, &b, 0, 1), red, "coloured trim is left");
         style(false);
     }
 }
