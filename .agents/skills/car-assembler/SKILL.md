@@ -118,6 +118,18 @@ same file loaded again.
   `outside_mask`), which Blender and the other glTF readers ignore.
 - Alpha is stored as is (255 where reflector); `husk-pack.mjs` inverts it for the pack.
 
+## Traps (uncut route, #1002)
+
+The default route when `--glass` is not given: one sealed mesh with glass and no wheels, the mask map for glass and lamps, the game's wheels from the arches. `engine/sf/assemble/README.md` lists its 16 nodes and three gate rows.
+
+- The wheel stage reads the arches' circle fit (`wells.py`) and nothing else; the gate reads the arch edge off the mesh (`meshside.py`), a different measurement of the same place. A gate that read the circle would only repeat the stage.
+- uncut1 (a hand run) borrowed another car's per-axle ratios for the wheels (hub 39 and 45 mm under the arch centre, tyre top 87 to 90 mm under the arch, tyre bottoms 25 mm apart front to rear). The accepted two-mesh cars were measured the same way on their photographs: 82 to 102 mm under the arch. They would fail this wheel gate too. The uncut rule is one constant for every car, `ARCH_GAP = 0.07` of the arch radius, with the four tyre bottoms in one plane.
+- The body's views carry no wheels (it was generated without them). Do not look for wheels in them.
+- `--views` on this route is the views the body was made from, which the key views register to (it becomes `--key-mesh-views`). Registering a key view to its own silhouette puts the side views 50 mm out, because the key views carry wheels and the body does not (see the lamp-mask traps).
+- `reduce_fast.py --outside-only` skips the cabin part, so the sealed body is reduced once; uncut1 reduced it twice (labels all 2) and took 64 s against 45 s here at load 23, about 27 s at idle. `pack.py --outside-only` and `manifest.py ... uncut` are the same programs as the other route with a flag.
+- Edge and IoU numbers in `maskgate.json` compare the mask with the key views, which are edited reference pictures, not photographs; the pixel size (about 5 mm) bounds the edge numbers from below.
+- The tail-lamp row of the lamp gate fails on a car whose key sheet marks too little tail lamp (car2nb: 736 px). That is the gate working; fix the key sheet, never the floor.
+
 ## Refresh when
 
 - open3d, SciPy or NumPy changes a major or minor version. Rerun the assembler on the first car and compare

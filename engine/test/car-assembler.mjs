@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { LIST, listFaults, loadList, resolveNode } from '../sf/assemble/run.mjs'
+import { LIST, ROUTES, listFaults, loadList, resolveNode, routeNodes } from '../sf/assemble/run.mjs'
 
 const path = process.argv[2] ?? LIST
 const list = loadList(path)
@@ -22,7 +22,7 @@ if (faults.length) {
   console.error(`car-assembler: ${path} does not hold:\n  ${faults.join('\n  ')}`)
   process.exit(1)
 }
-console.log(`  ok   ${list.nodes.length} nodes: every program present, every input made earlier or given, no output written twice`)
+console.log(`  ok   ${list.nodes.length} nodes (${ROUTES.map((r) => `${routeNodes(list, r).length} on ${r}`).join(', ')}): every program present, every input made earlier or given, no output written twice, on each route`)
 
 const copy = () => structuredClone(list)
 const gone = copy(); gone.nodes.find((n) => n.name === 'photogate').program = 'no-such-program.py'
@@ -41,10 +41,10 @@ const dec = copy(); dec.nodes.find((n) => n.name === 'reduce').uses.push('no-suc
 assert.ok(listFaults(dec).some((f) => f.includes('module no-such-module.mjs is missing')), 'a missing helper of the default choice must fault')
 const pick = copy(); pick.nodes.find((n) => n.name === 'reduce').default = 'nope'
 assert.ok(listFaults(pick).some((f) => f.includes('`default` that is one of them')), 'a default that is no choice must fault')
-const reduceNode = list.nodes.find((n) => n.name === 'reduce')
-assert.equal(resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'fast' }, { python: 'py', blender: 'bl' }).cmd[0], 'py', 'the fast route runs in Python')
-assert.equal(resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'blender' }, { python: 'py', blender: 'bl' }).cmd[0], 'bl', '--reduce blender runs Blender')
-assert.throws(() => resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'nope' }, { python: 'py', blender: 'bl' }), /none of fast, blender/)
+const reduceNode = list.nodes.find((n) => n.name === 'reduce' && n.choices)
+assert.equal(resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'fast', route: 'twomesh' }, { python: 'py', blender: 'bl' }).cmd[0], 'py', 'the fast route runs in Python')
+assert.equal(resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'blender', route: 'twomesh' }, { python: 'py', blender: 'bl' }).cmd[0], 'bl', '--reduce blender runs Blender')
+assert.throws(() => resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'nope', route: 'twomesh' }, { python: 'py', blender: 'bl' }), /none of fast, blender/)
 console.log('  ok   a missing program, an input read too early, an output written twice and an optional input each fault; reduce picks fast or blender')
 
 const lampNode = list.nodes.find((n) => n.name === 'lampmask'), paintNode = list.nodes.find((n) => n.name === 'paintcheck')
@@ -53,6 +53,24 @@ assert.equal(resolveNode(lampNode, { ...lampVals, keyViews: undefined }, { pytho
 assert.ok(resolveNode(paintNode, lampVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-masked.glb'), 'with key views the car is the masked one')
 assert.ok(!resolveNode(paintNode, { ...lampVals, keyViews: undefined }, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-masked.glb'), 'without key views the car is the painted one')
 console.log('  ok   lampmask runs only with --key-views, and then paintcheck takes the masked car')
+
+// The uncut route (#1002): one sealed mesh, no second mesh. No node of it may read the glass mesh, the labels, the classes, the panes or the split,
+// and the two-mesh nodes (the cabin, panes and pane gates) must be off.
+const uncut = routeNodes(list, 'uncut'), twomesh = routeNodes(list, 'twomesh')
+const gatherUncut = JSON.stringify(uncut.map((n) => [n.args, n.inputs, n.outputs, n.optional ?? []]))
+for (const banned of ['{glass}', 'labels.npy', 'panes', 'split.json', 'classes']) assert.ok(!gatherUncut.includes(banned), `no uncut node may touch ${banned}`)
+for (const name of ['views', 'classify', 'split', 'openings', 'glass', 'sheetglass', 'glassgate', 'photogate', 'gateclasses']) assert.ok(!uncut.some((n) => n.name === name), `${name} is a two-mesh node`)
+for (const name of ['wheels', 'wheelgate', 'gate']) assert.notEqual(uncut.find((n) => n.name === name)?.program, twomesh.find((n) => n.name === name)?.program, `${name} has its own program on the uncut route`)
+for (const [name, flag] of [['reduce', '--outside-only'], ['pack', '--outside-only'], ['manifest', 'uncut']]) assert.ok(uncut.find((n) => n.name === name).args.includes(flag), `uncut ${name} runs with ${flag}`)
+for (const name of ['maskgate', 'lampgate', 'wheelgate', 'gate']) assert.ok(uncut.some((n) => n.name === name), `the uncut gate has its ${name} row`)
+const leak = copy(); leak.nodes.find((n) => n.name === 'reduce' && n.routes?.[0] === 'uncut').args.push('{glass}')
+assert.ok(listFaults(leak).some((f) => f.includes('the uncut route has no {glass}')), 'an uncut node reading the glass mesh must fault')
+const stray = copy(); stray.nodes.find((n) => n.name === 'reduce' && n.routes?.[0] === 'uncut').inputs.push('{work}/labels.npy')
+assert.ok(listFaults(stray).some((f) => f.includes('the uncut route has no labels.npy')), 'an uncut node reading the labels must fault')
+const ghost = copy(); ghost.nodes.find((n) => n.name === 'gate' && n.routes?.[0] === 'uncut').routes = ['nowhere']
+assert.ok(listFaults(ghost).some((f) => f.includes('route nowhere is none of')), 'a route nobody runs must fault')
+assert.equal(resolveNode(list.nodes.find((n) => n.name === 'gate' && n.routes[0] === 'uncut'), { work: '/w', out: '/o', gates: '/g', route: 'twomesh' }, { python: 'py', blender: 'bl' }), null, 'an uncut node is off on the two-mesh route')
+console.log(`  ok   the uncut route runs ${uncut.length} nodes and reads no glass mesh, labels, classes, panes or split; its own reduce, wheels, pack, manifest and gates replace the two-mesh ones`)
 
 const readsViews = (l) => l.nodes.filter((n) => n.name !== 'views' && JSON.stringify([n.args, n.inputs, n.optional ?? []]).includes('{views}')).map((n) => n.name)
 const viewsFaults = (l) => [...(l.nodes[0]?.name === 'views' ? [] : ['the views node is not first']), ...readsViews(l).map((n) => `${n} reads {views}, not {work}/views`)]
