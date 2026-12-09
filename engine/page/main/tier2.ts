@@ -1,6 +1,7 @@
 // Tier 2 post-picture composition root (#840): loaded dynamically after initial world frame / paint
 // so gameplay, vehicles, spells, combat, UI panels, streaming residents, telemetry, racing, Studio,
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
+import { behind } from './behind-loader.ts'
 import { huskCarParam, setHuskStreet } from '../husk-car.ts'
 import { createAvatarController } from '../avatar-ctrl.ts'
 import type { Report } from '../../probe/tell.ts'
@@ -303,14 +304,17 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     )
   }
   if (!eagerAll) {
-    setTimeout(() => {
-      if (deviceLoss.isLost()) return
-      void falling.warm?.(); void folk.warm?.(); void carWheels.warm?.(); void shade.warm?.(); void roadTracks.warm?.()
+    // (Held for by the arrival's loader too, main/behind-loader.ts: these overlays' pipelines are made here, after the
+    // preset's shaders were warmed, #1063.)
+    const all = (ws: (Promise<void> | undefined)[]) => Promise.allSettled(ws).then(() => {})
+    void behind('overlay shaders', new Promise<void>((done) => setTimeout(() => {
+      if (deviceLoss.isLost()) { done(); return }
+      const first = all([falling.warm?.(), folk.warm?.(), carWheels.warm?.(), shade.warm?.(), roadTracks.warm?.()])
       setTimeout(() => {
-        if (deviceLoss.isLost()) return
-        void debris.warm?.(); void smoke.warm?.(); void water.warm?.(); void marine.warm?.(); void staff.warm?.()
+        if (deviceLoss.isLost()) { done(); return }
+        void Promise.all([first, all([debris.warm?.(), smoke.warm?.(), water.warm?.(), marine.warm?.(), staff.warm?.()])]).then(() => done())
       }, 0)
-    }, 0)
+    }, 0)))
   }
 
   const wake = () => { slots.bodies = Math.max(slots.bodies, 1) }

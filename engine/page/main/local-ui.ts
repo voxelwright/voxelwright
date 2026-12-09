@@ -2,7 +2,7 @@
 // (`if (LOCAL)`), `globalThis.engine` gameplay/world properties, `carSummon` / `summonCarNow`,
 // saved-place memory & `arriveHome`, and mobile summon / radio triggers extracted from `engine/page/main.ts`
 // (#255, #385, #450, #524, #526, #709, #711, #715).
-import { behindNames } from './behind-loader.ts'
+import { behindNames, behindSettled, headway } from './behind-loader.ts'
 import { actions } from '../actions.ts'
 import {
   CATENARY_WIRES_ON,
@@ -841,12 +841,19 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
    * What the held loader still waits for before the arrival shows the map (entry.ts `Arrival.playable`): the loads said in
    * main/behind-loader.ts, every box of the world the eye wants made (it is all made under the map within seconds, and
    * made under the drops it held them to 3-5 fps on an iGPU, #1063), and street life's roads and cars round the eye.
+   * Those two are waited for only while they get on: a pool with no room, a tile backing off or a fetch that failed
+   * stands still, and after `STALL_MS` of that the map is shown as things are, not at the arrival's last resort.
    */
-  const loaderWaits = (): string[] => [
-    ...behindNames(),
-    ...(world.stats.wanted > 0 || world.stats.stale > 0 ? ['world'] : []),
-    ...(getStreetLife() && !getStreetLife()!.ready ? ['street life squares'] : []),
-  ]
+  const worldOn = headway(true), lifeOn = headway(false)
+  /** With `stalled`, those no longer waited for are named too, as `<name> (stalled)` (`engine.behind`, for the checks). */
+  const loaderWaits = (stalled = false): string[] => {
+    const now = performance.now(), life = getStreetLife(), left = world.stats.wanted + world.stats.stale, out = behindNames()
+    const still = (name: string, waiting: boolean, on: boolean) => { if (waiting && (on || stalled)) out.push(on ? name : `${name} (stalled)`) }
+    if (left === 0) worldOn.reset()
+    still('world', left > 0, left > 0 && worldOn(left, now))
+    still('street life squares', !!life && !life.ready, !!life && !life.ready && lifeOn(life.progress, now))
+    return out
+  }
   if (LOCAL) {
     const localCfg = LOCAL
     own.keys.set('Backspace', () => void askReset())
@@ -900,10 +907,18 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       })
     }
     if (!boardsWanted && !arrivalAsked) noWayIn()
+    // The arrival held the loader at the first near picture (main.ts `releaseBehindLoader`), and only its `shown` lets it
+    // go. If the arrival is not run after all (asked in some other way first), let it go once what it waited for is in.
+    const arrivalDropped = () => {
+      if (!arrivalAsked) return
+      void afterNearPaint.then(() => Promise.race([behindSettled(), new Promise<void>((r) => setTimeout(r, 45_000))]))
+        .then(() => { finishLoading(); unveil?.() })
+    }
 
     // Launch the entry/arrival controller immediately once Tier 2 is ready — never gated behind `boardsPromise`
     // (billboards are unused by `entry.ts`) or `realm-ui.ts`, so `voxels.world` drops straight onto the 3D map.
-    if (first && !first.engaged && !globalThis.VW_LANDING && (arrivalAsked || boardsWanted)) {
+    if (!(first && !first.engaged && !globalThis.VW_LANDING)) arrivalDropped()
+    else if (arrivalAsked || boardsWanted) {
       void Promise.all([import('../entry.ts'), lists(), ensureMapSystem(), neighborhoodReady]).then(([{ createEntry }, within, readyMap]) => {
         let sharedWarmed = false
         entryCtrl = createEntry({
@@ -968,8 +983,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         const nextWay = entryCtrl.explore
         setWay(nextWay)
         Object.assign(engineObj, { explore: nextWay, entry: entryCtrl })
-        if (getMeant()) void nextWay.go()
-        else if (getAskedAct()) { setAskedAct(false); nextWay.act() }
+        if (getMeant()) { arrivalDropped(); void nextWay.go() }
+        else if (getAskedAct()) { arrivalDropped(); setAskedAct(false); nextWay.act() }
         else if (arrivalAsked) { loading.progress(0.92); arriveHome(entryCtrl, within) }
       }).catch((e) => {
         console.error('entry init failed:', e)
@@ -1457,7 +1472,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         over.notice(`Your ${name} is parked nearby`, 5000)
       },
     })
-    Object.assign(engineObj, { homecoming: home.arrived, carSummon, behind: loaderWaits })
+    Object.assign(engineObj, { homecoming: home.arrived, carSummon, behind: () => loaderWaits(true) })
     remembering.hold('arrival', true)
     void ctrl.arrive(home.arrival).finally(() => remembering.hold('arrival', false))
   }

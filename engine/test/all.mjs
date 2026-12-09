@@ -140,6 +140,7 @@ let checks = [
   ['save', 'node', ['test/save.mjs'], false, here, { noCore: true }],
   ['save-page', 'node', ['test/save-page.mjs'], true],
   ['homecoming', 'node', ['test/homecoming.mjs'], false, here, { noCore: true }],
+  ['behind-loader', 'node', ['test/behind-loader.mjs'], false, here, { noCore: true }],
   ['garages', 'node', ['test/garages.mjs'], false, here, { noCore: true }],
   ['police', 'node', ['test/police.mjs'], false, here, { noCore: true }],
   ['police-hud', 'node', ['test/police-hud.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],

@@ -59,11 +59,23 @@ else {
   }
 }
 
-const giveBack = await turn()
-const giveQuiet = await quiet({ within: 600_000 })
 const peers = () => holders().filter((h) => h.pid !== process.pid).map((h) => `pid ${h.pid} (${h.what})`)
-const peersAtStart = peers()
-const browser = await launchChrome({ ...CHROME, headless: !has('headed'), args: [...CHROME.args, '--disable-blink-features=AutomationControlled'] })
+// (Everything from taking the GPU on is undone in the `finally` below, a launch that fails or Ctrl-C included.)
+let giveBack = null, giveQuiet = null, browser = null, peersAtStart = []
+let out = null
+const undo = async () => {
+  await browser?.close().catch(() => {})
+  site.stop?.()
+  giveQuiet?.()
+  giveBack?.()
+  giveQuiet = giveBack = null
+}
+for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => { void undo().finally(() => process.exit(130)) })
+try {
+giveBack = await turn()
+giveQuiet = await quiet({ within: 600_000 })
+peersAtStart = peers()
+browser = await launchChrome({ ...CHROME, headless: !has('headed'), args: [...CHROME.args, '--disable-blink-features=AutomationControlled'] })
 const context = await browser.newContext({ ...PROFILES[profileName], bypassCSP: true })
 if (prefs !== 'auto') {
   await context.addInitScript((tier) => {
@@ -74,14 +86,16 @@ await context.addInitScript(() => {
   const R = (globalThis.__ready = { frames: [], longs: [], marks: {}, samples: [], moved: null, errors: [] })
   addEventListener('error', (e) => R.errors.push(String(e.message).slice(0, 200)))
   addEventListener('unhandledrejection', (e) => R.errors.push(String(e.reason?.message ?? e.reason).slice(0, 200)))
-  setInterval(() => {
+  const sample = (t) => {
     const e = globalThis.engine
     if (!e) return
     const st = e.world?.stats, sh = e.shaders
     const car = e.homecoming?.car
-    R.samples.push({ t: performance.now(), wanted: st?.wanted ?? -1, stale: st?.stale ?? -1, sh: sh ? `${sh.compiled}/${sh.total}${sh.ready ? ' ready' : ''}` : '', fetches: performance.getEntriesByType('resource').length, at: e.pose ? [e.pose.x, e.pose.z] : null, waits: [...(e.behind?.() ?? []), ...(car === 'asked' ? ['last car'] : []), ...(e.homecoming && !e.homecoming.stand ? ['footing'] : [])] })
-  }, 250)
-  const mark = (name) => { R.marks[name] ??= performance.now() }
+    R.samples.push({ t, wanted: st?.wanted ?? -1, stale: st?.stale ?? -1, sh: sh ? `${sh.compiled}/${sh.total}${sh.ready ? ' ready' : ''}` : '', fetches: performance.getEntriesByType('resource').length, at: e.pose ? [e.pose.x, e.pose.z] : null, waits: [...(e.behind?.() ?? []), ...(car === 'asked' ? ['last car'] : []), ...(e.homecoming && !e.homecoming.stand ? ['footing'] : [])] })
+  }
+  setInterval(() => sample(performance.now()), 250)
+  // (One more the moment they land, so what is still loading then is read then, not up to 250 ms before.)
+  const mark = (name) => { if (R.marks[name] === undefined) { R.marks[name] = performance.now(); if (name === 'in') sample(R.marks.in) } }
   const tick = (t) => {
     R.frames.push(t)
     const el = document.getElementById('loading')
@@ -106,8 +120,6 @@ if (has('throttle')) {
   await link.send('Network.enable')
   await link.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: 25e6 / 8, uploadThroughput: 5e6 / 8 })
 }
-let out = null
-try {
   console.log(`arrival-ready: ${site.address} (${site.commit ?? ''}), ${profileName}, prefs ${prefs}`)
   await page.goto(site.address)
   await page.waitForFunction(() => globalThis.__ready?.marks.in || globalThis.__ready?.marks.failed, null, { timeout: 300_000, polling: 250 })
@@ -126,10 +138,7 @@ try {
   await page.waitForTimeout(after * 1000)
   out = await page.evaluate(() => globalThis.__ready)
 } finally {
-  await browser.close().catch(() => {})
-  site.stop?.()
-  giveQuiet?.()
-  giveBack?.()
+  await undo()
 }
 
 const { frames, longs, marks, samples, moved, errors } = out
@@ -151,6 +160,9 @@ const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 const worst = (g) => g.reduce((m, x) => (x[1] > m[1] ? x : m), [0, 0])
 
+// (Without these marks the checks below would read nothing and pass.)
+check(marks.loaderDone !== undefined && marks.going !== undefined && marks.in !== undefined, `the loader went (${T('loaderDone')}), the map was shown (${T('going')}) and the player came down (${T('in')})`)
+if (marks.loaderDone === undefined || marks.going === undefined || marks.in === undefined) { console.log('arrival-ready: FAIL'); process.exit(1) }
 // The arrival itself: loader gone to player down.
 const arr = gapsIn(marks.loaderDone ?? marks.going, marks.in)
 const wArr = worst(arr)
@@ -174,7 +186,7 @@ for (let i = 0; i + 3 <= perSec.length; i++) if (perSec.slice(i, i + 3).every((p
 // As they land: what was the loader held for, and is it in?
 {
   const x = samples.reduce((b, y) => (y.t <= marks.in ? y : b), samples[0])
-  const left = (x?.waits ?? []).filter((w) => w !== 'world')
+  const left = (x?.waits ?? []).filter((w) => !w.startsWith('world'))
   check(left.length === 0, `as they land, nothing the loader waited for is still loading (${left.length ? left.join(', ') : 'none'})`)
   check(x && x.wanted >= 0 && x.wanted <= LANDING_SECTORS, `as they land, ${x?.wanted} boxes of the world are still to make (bound ${LANDING_SECTORS})`)
 }

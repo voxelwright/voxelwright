@@ -809,6 +809,9 @@ export function createEntry(o: EntryNeeds): EntryController {
     const entering = !o.first.engaged
     const g = a.goal
     const arriving = (on: boolean) => document.documentElement.classList.toggle('arriving', on)
+    // (Said once: when the map is shown, or else when the arrival ends or is cancelled before it was.)
+    let toldShown = false
+    const tellShown = () => { if (!toldShown) { toldShown = true; a.shown?.() } }
     const cleanup = () => {
       if (cancelled) return
       cancelled = true
@@ -819,7 +822,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       setGoing(false)
       arriving(false)
       if (o.first.engaged) { o.setFov(openFov()); state = 'in' } else { o.setFov(o.home().fov); state = 'idle' }
-      a.shown?.()
+      tellShown()
       resolvePending?.()
       resolvePending = null
     }
@@ -937,7 +940,7 @@ export function createEntry(o: EntryNeeds): EntryController {
         if (entering) o.first.engage()
         furnishRealm()
         cancelRun = null
-        a.shown?.()
+        tellShown()
         a.here?.()
         resolve()
       }
@@ -972,7 +975,7 @@ export function createEntry(o: EntryNeeds): EntryController {
               if ((t > 0.15 && ready()) || t > HOLD_MOST) {
                 hidden = false
                 times.shown = now
-                a.shown?.()
+                tellShown()
                 began = now
               }
               return

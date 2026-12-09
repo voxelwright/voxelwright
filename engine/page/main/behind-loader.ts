@@ -6,9 +6,10 @@
 
 const loads = new Map<Promise<void>, string>()
 
-/** Says that `p` (named `what`, for whoever asks what the loader waits for) is part of what makes the game playable. Returns `p` unchanged. */
+/** Says that `p` (named `what`, for whoever asks what the loader waits for) is part of what makes the game playable.
+ * Returns `p` unchanged. (Its failure is said here: the handler below takes it, so it is not an unhandled rejection.) */
 export const behind = <T>(what: string, p: Promise<T>): Promise<T> => {
-  const settled = p.then(() => {}, () => {})
+  const settled = p.then(() => {}, (e: unknown) => { console.warn(`${what} did not load:`, e) })
   loads.set(settled, what)
   void settled.then(() => { loads.delete(settled) })
   return p
@@ -23,4 +24,22 @@ export const behindSettled = async (): Promise<void> => {
     await Promise.all([...loads.keys()])
     await new Promise<void>((r) => setTimeout(r, 0))
   }
+}
+
+/** How long a thing waited for may make no headway before the loader stops waiting for it (ms, #1063). */
+export const STALL_MS = 5000
+
+/**
+ * Whether something counted (the world's boxes still wanted, street life's roads and cars) is still getting on: it has
+ * reached a new best (lower when `lower`, else higher) within `STALL_MS`. A pool with no room, a tile backing off or a
+ * fetch that failed stands still, and the loader then shows the game as it is rather than waiting out its last resort.
+ * Churn that comes back to where it was is no headway; `reset` once it is done, so new work later starts afresh.
+ */
+export const headway = (lower: boolean, stallMs = STALL_MS) => {
+  let best = lower ? Infinity : -Infinity, since = 0
+  const on = (at: number, now: number): boolean => {
+    if (lower ? at < best : at > best) { best = at; since = now }
+    return now - since < stallMs
+  }
+  return Object.assign(on, { reset: () => { best = lower ? Infinity : -Infinity } })
 }
