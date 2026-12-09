@@ -1896,6 +1896,54 @@ export function living(o: {
     }
     return windows
   }
+  /**
+   * Blows a struck window out into shards: its cells still glass taken (`stripWindowGlass`), the look made again or the
+   * hero's occupancy cut (#584). Each took 1.7 to 5.5 ms on a ROG Ally, and a blow can break all four (#958).
+   */
+  const breakWindow = (thing: Thing, { w, z, at, rot, speed }: Broke) => {
+    const orig = origSkins.get(thing.id)
+    const heroActive = Boolean(w.piece.hero)
+    const surf = heroActive ? w.surface : ensureWornSurface(thing.id, w)
+    // Its panes, found ahead (`tendPanes`): the outside air is only needed to find them here, for a look cut since.
+    const found = panesNow(thing, w)
+    const fits = found && found.size.every((n, a) => n === w.size[a])
+    const outside = !fits && orig && w.kinds.length === orig.kinds.length ? (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)) : undefined
+    const res = stripWindowGlass(w.kinds, w.size, w.per, (thing.motor.front & 3) as VehicleFront, z, surf, { outside, glass: w.glass, panes: found })
+    if (res.removedCount <= 0) return
+    if (w.piece.cracks) w.piece.cracks[z] = null
+    if (heroActive) {
+      // Hero mesh owns the glass surface via occupancy clipping (`heroFaceCovered` already hides MAT_GLASS
+      // and glass-adjacent voxel faces on `w.piece`), so update occupancy + glass list without remeshing voxels.
+      const before = w.kinds
+      w.kinds = res.kinds
+      w.surface = res.surface
+      w.glass = filterGlassCoords(w.glass, res.kinds, w.size)
+      updateHeroOccupancy(w.piece, res.kinds, w.size, res.dirty, before)
+    } else {
+      // Its glass is what it was less the window taken, in the same order: no need to look again (#958).
+      glassCache.set(res.kinds, filterGlassCoords(w.glass, res.kinds, w.size))
+      remeshWorn(w, res.kinds, w.size, res.surface)
+    }
+    for (const [fx, fy, fz] of res.centroids) {
+      const offset = turned(rot, [fx / w.per, fy / w.per, fz / w.per])
+      o.fx?.shatterGlass?.([at[0] + offset[0], at[1] + offset[1], at[2] + offset[2]], Math.min(1, speed / 95))
+    }
+  }
+  /** Windows live blows broke beyond the first of a frame, oldest first (`breakOwedWindow`), and the frame one last broke. */
+  const windowsOwed: (Broke & { thing: Thing })[] = []
+  let frameCount = 0, windowBrokeAt = -1
+  /** The oldest window owed whose look is still worn, once a frame: a window of a look worn since (repaired, cut) is dropped. */
+  const breakOwedWindow = () => {
+    frameCount++
+    while (windowsOwed.length) {
+      const owed = windowsOwed.shift()!
+      if (!looks.get(owed.thing)?.includes(owed.w)) continue
+      windowBrokeAt = frameCount
+      breakWindow(owed.thing, owed)
+      if (owed.thing === riding) syncRepairBtn()
+      return
+    }
+  }
   const applyDent = (thing: Thing, hitAt: readonly [number, number, number], worldNormal: readonly [number, number, number] | undefined, speed: number, push: number, pose: Placed | undefined, broke?: Broke[]) => {
     const worn = looks.get(thing), body = o.piece(thing.id)
     if (!worn || !body) {
@@ -1957,39 +2005,15 @@ export function living(o: {
           w.piece.cracks[z] = [w.glass[near] + 0.5, w.glass[near + 1] + 0.5, w.glass[near + 2] + 0.5]
         }
         // Heavy glass crack (>= 0.72): cleanly blow that window out into reflective shards (#584).
-        const orig = origSkins.get(thing.id)
         for (let z = 0; z < 4; z++) {
           if (state.glassCrack[z] < 0.72 || (w.shatteredGlass & (1 << z)) !== 0 || !w.glass.length) continue
           w.shatteredGlass |= 1 << z
+          const struck: Broke = { w, z: z as WindowZone, at: [at[0], at[1], at[2]], rot: [rot[0], rot[1], rot[2], rot[3]], speed }
           // (A look being worn with its waiting blows takes its windows together: `replayDents`.)
-          if (broke) { broke.push({ w, z: z as WindowZone, at: [at[0], at[1], at[2]], rot: [rot[0], rot[1], rot[2], rot[3]], speed }); continue }
-          const heroActive = Boolean(w.piece.hero)
-          const surf = heroActive ? w.surface : ensureWornSurface(thing.id, w)
-          // Its panes, found ahead (`tendPanes`): the outside air is only needed to find them here, for a look cut since.
-          const found = panesNow(thing, w)
-          const fits = found && found.size.every((n, a) => n === w.size[a])
-          const outside = !fits && orig && w.kinds.length === orig.kinds.length ? (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)) : undefined
-          const res = stripWindowGlass(w.kinds, w.size, w.per, (thing.motor.front & 3) as VehicleFront, z as WindowZone, surf, { outside, glass: w.glass, panes: found })
-          if (res.removedCount > 0) {
-            if (w.piece.cracks) w.piece.cracks[z] = null
-            if (heroActive) {
-              // Hero mesh owns the glass surface via occupancy clipping (`heroFaceCovered` already hides MAT_GLASS
-              // and glass-adjacent voxel faces on `w.piece`), so update occupancy + glass list without remeshing voxels.
-              const before = w.kinds
-              w.kinds = res.kinds
-              w.surface = res.surface
-              w.glass = filterGlassCoords(w.glass, res.kinds, w.size)
-              updateHeroOccupancy(w.piece, res.kinds, w.size, res.dirty, before)
-            } else {
-              // Its glass is what it was less the window taken, in the same order: no need to look again (#958).
-              glassCache.set(res.kinds, filterGlassCoords(w.glass, res.kinds, w.size))
-              remeshWorn(w, res.kinds, w.size, res.surface)
-            }
-            for (const [fx, fy, fz] of res.centroids) {
-              const offset = turned(rot, [fx / w.per, fy / w.per, fz / w.per])
-              o.fx?.shatterGlass?.([at[0] + offset[0], at[1] + offset[1], at[2] + offset[2]], Math.min(1, speed / 95))
-            }
-          }
+          if (broke) { broke.push(struck); continue }
+          // One window a frame (#958): the first on the blow, any others it broke on the frames after (`breakOwedWindow`).
+          if (windowBrokeAt === frameCount) windowsOwed.push({ thing, ...struck })
+          else { windowBrokeAt = frameCount; breakWindow(thing, struck) }
         }
       }
     })
@@ -3015,6 +3039,7 @@ export function living(o: {
     },
     frame(dt) {
       follow()
+      breakOwedWindow()
       tendPanes()
       syncGrip()
       syncKeep()
