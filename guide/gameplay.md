@@ -627,6 +627,7 @@ Add these to the page's address. "Realm" means the San Francisco realm, as `./wo
 | `kit=plain` | Both | Panels in plain HTML, without the kit's voxel styling |
 | `street=0` | Realm | No street life (traffic, parked cars, pedestrians) |
 | `streetMesh=0\|1`, `streetModel=patrol`, `heroGlassMax=6` | Realm | Sleeping street cars of a mesh model draw their mesh (on by default on all devices; `0` disables); every street car one model, for checks; how many mesh cars nearest you keep see-through glass (6 desktop, 3 constrained iOS/iPadOS/mobile) |
+| `huskCar=<name>` | Realm (development only) | Off unless given. Draws the four nearest street cars of the model `<name>` as its HSK1 pack's mesh instead of their voxel bodies; the voxel body keeps physics, seats and picks and still casts the sun shadow. Needs a local `sf/build.mjs --fast --husk <name>.bin` build (with `--extra-car` for the record) and `streetModel=<name>`; nothing is fetched without it |
 | `people=0` | Both | No people |
 | `heroes=0` | Both | No landmarks by rule, on a Bay world |
 | `sound=0`, `music=1` | Both | No sound; turn the place's music on |

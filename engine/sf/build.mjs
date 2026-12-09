@@ -12,6 +12,8 @@
 // only; repeatable) adds one baked car record kept outside the repository (sf/bake-mesh.mjs) to the build's street
 // cars beside the release's own, so a local run can show it (`?streetModel=<its id>`): the release's cars folder is
 // then a folder of links to its own files, with the record copied in and an index that lists both (#961).
+// `--husk <name>.bin` (with `--fast` only; repeatable) copies an HSK1 pack to `sf/husk/<name>.bin`, which
+// `?huskCar=<name>` draws over that model's nearest street cars (#961).
 //
 // By default the page takes the combined release the data lane staged (`450-city-paint/sf`: tiles, names, graphs,
 // street life, cars and the far model), copying its pointer and the one release it names; that release must be the one
@@ -64,6 +66,8 @@ const reuse = arg('reuse', null) ? resolve(arg('reuse', null)) : null
 if (reuse && !fast) { console.error('--reuse goes with --fast'); process.exit(1) }
 const extraCars = process.argv.flatMap((a, i) => (a === '--extra-car' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
 if (extraCars.length && !fast) { console.error('--extra-car goes with --fast: a release never carries a car from outside it'); process.exit(1) }
+const huskPacks = process.argv.flatMap((a, i) => (a === '--husk' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
+if (huskPacks.length && !fast) { console.error('--husk goes with --fast: a release never carries a generated car\'s pack'); process.exit(1) }
 // deploy/assemble.mjs ships engine/dist-sf as it finds it: a linked, uncompressed build must never land there.
 if (fast && (!arg('out', null) || out === resolve(root, 'dist-sf'))) { console.error('--fast needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)'); process.exit(1) }
 if (reuse && (reuse === out || reuse.startsWith(out + sep))) { console.error(`--reuse ${reuse} is inside --out ${out}, which the build clears first`); process.exit(1) }
@@ -529,6 +533,17 @@ if (landingScript) {
   const made = writeLanding({ out, page: readFileSync(join(out, 'sf/index.html'), 'utf8'), realm, script: landingScript, pointer, manifest, graphs: GRAPHS })
   console.log(`  the landing (landing/): ${made.files} files, ${made.mb} MB; ${made.code} code files, ${made.tiles} tiles (${made.tileMb} MB before gzip), ${made.names} squares of names`)
 } else console.log('  no landing: it needs the bundled page (esbuild)')
+
+// `--husk <name>.bin` (#961, with `--fast` only; repeatable): an HSK1 pack (sf/husk-pack.mjs) kept outside the
+// repository, copied to sf/husk/ (a --fast build compresses nothing) so the page's `?huskCar=<name>` draws street cars of model <name>
+// as its mesh (page/husk-car.ts). Never in a release: a release is not `--fast`.
+for (const file of huskPacks) {
+  const name = basename(file, '.bin')
+  if (!/^[a-z0-9_-]{1,80}$/i.test(name) || readFileSync(file).subarray(0, 4).toString('latin1') !== 'HSK1') fail(`--husk ${file} is not an HSK1 pack named <name>.bin`)
+  mkdirSync(join(out, 'sf', 'husk'), { recursive: true })
+  copyFileSync(file, join(out, 'sf', 'husk', `${name}.bin`))
+  console.log(`  --husk ${name}: ${file} (open sf/index.html?streetModel=${name}&huskCar=${name})`)
+}
 
 // ── --fast: no Brotli, and what was linked counted apart ──
 if (fast) {

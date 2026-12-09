@@ -209,6 +209,7 @@ let checks = [
   ['oracle-diff', 'node', ['test/oracle-diff.mjs'], false],
   ['oracle-level-wheels', 'node', ['test/oracle-level-wheels.mjs'], false],
   ['husk-pack', 'node', ['test/husk-pack.mjs'], false],
+  ['husk-car', 'node', ['test/husk-car.mjs'], false],
   ['wheel-stance', 'node', ['test/wheel-stance.mjs'], false],
   ['source-gate', 'node', ['test/source-gate.mjs'], false],
   ['gates-oracle', 'node', ['test/gates-oracle.mjs'], false],

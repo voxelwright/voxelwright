@@ -1,5 +1,7 @@
 // Per-frame overlay, hero/street mesh, Studio Podium planar reflection, shared TBDR overlay pass,
 // 3D froxel volumetric fog, and plugin draw orchestration extracted from `engine/page/main.ts` (#165, #584, #630).
+import { huskStreet } from '../husk-car.ts'
+import type { HuskStreet, HuskStreetInput } from '../husk-street.ts'
 import { FAR, NEAR, type Offscreen } from '../../probe/gpu.ts'
 import type { CarPlay } from '../carplay.ts'
 import type { CatenaryLighting, CatenaryWires } from '../catenary-wires.ts'
@@ -908,6 +910,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const seenFirst = getSeenFirst()
 
       let drewPieces = false
+      const huskInputScratch: { -readonly [K in keyof HuskStreetInput]?: HuskStreetInput[K] } = {}
       const sourceDisplayInputScratch = {
     width: 1,
     height: 1,
@@ -1283,6 +1286,17 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const mainHero = showSource ? undefined : prepareHero(to, v, overlayTemporal)
       const heroFrame = mainHero?.frame
       const drawSource = showSource && prepareSourceDisplay(to, v, overlayTemporal, false)
+      // A generated car drawn as its mesh on the street (#961, `?huskCar=`): its voxel look was hidden in collect.
+      const husk = huskStreet() as HuskStreet | null; let drawHusk = false
+      if (husk && !indoors && !podiumActive && !off.has('husk')) {
+        heroSunScratch[0] = march.sun.s[0]; heroSunScratch[1] = march.sun.s[1]; heroSunScratch[2] = march.sun.s[2]; heroSunScratch[3] = 1
+        const h = huskInputScratch; h.width = to.size[0]; h.height = to.size[1]; h.format = to.format; h.view = v; h.cameraCut = taaReset
+        h.prevView = overlayTemporal?.prevView ?? undefined; h.prevAspect = overlayTemporal?.prevAspect
+        h.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO; h.writeVelocity = overlayTemporal?.writeVelocity ?? false
+        h.sun = heroSunScratch; h.sunColour = march.overlaySun; h.ambient = march.overlayAmbient
+        h.tubeLights = march.tubeLights.buffer; h.knobs = march.knobs.buffer
+        drawHusk = husk.prepare(huskInputScratch as HuskStreetInput)
+      }
       const drawSigns = !podiumActive && !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)
       const drawWalkInSigns = !podiumActive && !indoors && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
       const drawInteriorSigns = !podiumActive && !off.has('signs') && (interiorSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
@@ -1325,7 +1339,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         drawWires = catenaryWires.prepare(to, v, catenaryLightingScratch as CatenaryLighting, farModel.depth, overlayTemporal)
       }
       lastCatenaryActive = drawWires
-      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0)
+      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0)
       overlayPasses.mask = overlayMask
       overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0)
       overlayPasses.passes = (overlayMask ? 1 : 0) + 2 * (mainHero?.glassSkins.length ?? 0) + (mainHero && drawPieces ? 1 : 0) + ((mainHero || drawSource) && taaActive ? 1 : 0)
@@ -1358,6 +1372,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawPieces && falling) { falling.record(pass); drewPieces = true }
         heroFrame?.recordOpaque(pass)
         if (drawSource && sourceDisplay) sourceDisplay.record(pass)
+        if (drawHusk && husk) husk.record(pass)
         if (drawSigns && neighborhood) neighborhood.recordSigns(pass)
         if (drawWalkInSigns && walkInSys) walkInSys.recordSigns(pass)
         if (drawInteriorSigns && interiorSys) interiorSys.recordSigns(pass)
@@ -1369,6 +1384,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
         if (!mainHero && drawPieces && falling) falling.recordGlass(pass)
         if (drawSource && sourceDisplay) sourceDisplay.recordGlass?.(pass)
+        if (drawHusk && husk) husk.recordGlass(pass)
         pass.end()
         if (mainHero) {
           if (!off.has('carplay')) drawCarplay(encoder, to, v, seconds, taaActive, overlayTemporal)
@@ -1403,6 +1419,11 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           aux.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
           sourceDisplay.recordAux(aux)
           aux.end()
+        }
+        if (drawHusk && husk && taaActive) {
+          auxColorAttach[0].view = march.surfaceAuxView; auxDepthAttach.view = to.depth
+          const aux = encoder.beginRenderPass(auxPassDesc)
+          aux.setViewport(0, 0, to.size[0], to.size[1], 0, 1); husk.recordAux(aux); aux.end()
         }
         // On-demand scissored workbench shader probe pass reading final `to.depth` explicitly so occluded interior faces
         // can never overwrite frontmost visible surface samples regardless of driver early-Z behavior (#584).
