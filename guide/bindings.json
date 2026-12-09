@@ -1188,6 +1188,12 @@
     "engine/page/racing/pursuit-breakers.ts": "lines:^export const (STEP|CAR_ROOF|KERB_GAP_M|GANTRY_CLEARANCE_M|MIN_BLOCK_M|MIN_SPACING_M|ROAR_KMH|BREAKER_KINDS|CORRIDORS)|breakKmh: \\d+|releaseSec: |^export (function|class) ",
     "engine/sf/races/breakers.json": "lines:\"(id|kind|corridor)\":"
   },
+  "engine/factory/README.md": {
+    "engine/factory/server.mjs": "lines:^port: \\{|^python: \\{|^offline: \\{|const PAGE_CSP",
+    "engine/factory/workflow.mjs": "lines:^'[a-z0-9/.-]+': \\{ label|^export const (EDITABLE|KINDS)",
+    "engine/factory/runner.mjs": "lines:slots = \\{|^const SECRET_ENV",
+    "engine/factory/mcp.mjs": "lines:^\\{ name: 'factory_"
+  },
   "engine/sf/assemble/README.md": {
     "engine/sf/assemble/run.mjs": "lines:^  '?[a-z-]+'?: \\{ type: |^export function (listFaults|staleBecause)",
     "engine/sf/assemble/nodes.json": "lines:\"name\": \"\\w+\"|\"when\": \"\\w+\""

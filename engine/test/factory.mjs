@@ -1,0 +1,256 @@
+// The Car Factory (#1028) holds without fal, Python or Blender: every shipped workflow is whole; overlays version and
+// forks follow their parent; and one job runs a small workflow (engine/test/fixtures/factory) end to end against a
+// mocked fal queue, through the same runner and HTTP API the page and the MCP tools use. It proves the promises the
+// factory makes about money and restarts:
+//   - an unchanged step is reused, and a retry pays for nothing that did not change;
+//   - a workflow edit reruns that step and the steps after it, and nothing else;
+//   - after a restart a paid step waits on the request it already sent, and one cut off while sending is never resent;
+//   - a request fal ended with an error is sent again on retry, not waited on forever;
+//   - a failing stage stops only the steps after it, and a retry from it finishes the car;
+//   - Add puts the car in the garage and where the game reads it;
+//   - the API refuses other hosts, cross-site pages and changes without the page's origin or the token.
+//
+//   node test/factory.mjs
+
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createServer, request } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { estimate, listBases, resolveWorkflow, workflowFaults } from '../factory/workflow.mjs'
+import { createFactory, createHttp } from '../factory/server.mjs'
+import { callTool, handle } from '../factory/mcp.mjs'
+import { QUEUE } from '../factory/fal.mjs'
+
+const here = new URL('.', import.meta.url).pathname
+const BASES = join(here, 'fixtures/factory/workflows')
+const ok = (msg) => console.log(`  ok   ${msg}`)
+
+// ---- shipped workflows ----
+for (const base of listBases()) {
+  const faults = workflowFaults(resolveWorkflow(base.id, undefined, () => null))
+  assert.deepEqual(faults, [], `workflow ${base.id} does not hold:\n  ${faults.join('\n  ')}`)
+}
+const car = resolveWorkflow('car', undefined, () => null)
+assert.equal(estimate(car).total, 1.95, 'the car workflow costs $1.95 a car on fal (three edits at $0.15, two Tripo H3.5 meshes at $0.75)')
+ok(`${listBases().length} shipped workflow(s) hold; the car workflow is $${estimate(car).total} a car`)
+
+const broken = (f) => { const w = structuredClone(car); f(w); return workflowFaults(w) }
+assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'cut').program = 'engine/factory/programs/nope.py' }).some((f) => f.includes('is missing')))
+assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'sheet').images = ['{nowheels.image}'] }).some((f) => f.includes('is no earlier node')))
+assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'sheet').images = ['{badge.image}'] }).some((f) => f.includes('runs only when')))
+assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'mesh_body').model = 'no-such-model' }).some((f) => f.includes('is none of')))
+ok('a missing program, a step read before it runs, an optional step read by a plain one and an unknown model each fault')
+
+// ---- a factory on a scratch data folder, fal mocked ----
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64')
+const GLB = Buffer.concat([Buffer.from('glTF'), Buffer.alloc(16)])
+const fal = { submits: [], polls: [], failNext: false, failed: new Set() }
+let seq = 0
+async function falFetch(url, opts = {}) {
+  const u = new URL(url)
+  assert.equal(u.origin, QUEUE, `the key goes only to fal's queue (asked ${u.origin})`)
+  assert.equal(opts.headers?.Authorization, 'Key test-key')
+  assert.equal(opts.headers?.['X-Fal-Store-IO'], '0')
+  const json = (o) => new Response(JSON.stringify(o), { status: 200 })
+  if (opts.method === 'POST') {
+    const id = `r${++seq}`
+    fal.submits.push({ endpoint: u.pathname.slice(1), id })
+    if (fal.failNext) { fal.failed.add(id); fal.failNext = false }
+    return json({ request_id: id, status_url: `${QUEUE}/q/requests/${id}/status`, response_url: `${QUEUE}/q/requests/${id}` })
+  }
+  const [, id, status] = u.pathname.match(/requests\/([\w-]+)(\/status)?$/)
+  if (status) { fal.polls.push(id); return json({ status: fal.failed.has(id) ? 'FAILED' : 'COMPLETED' }) }
+  const mesh = id === 'r-live' || fal.submits.find((s) => s.id === id)?.endpoint.startsWith('tripo')
+  return json(mesh ? { model_mesh: { url: `data:model/gltf-binary;base64,${GLB.toString('base64')}` } } : { images: [{ url: `data:image/png;base64,${PNG.toString('base64')}` }] })
+}
+const meshLib = {
+  loadViewDataUris: () => ({}),
+  buildProviderPayload: () => ({ endpoint: 'tripo3d/h3.5/multiview-to-3d', body: {} }),
+  extractModelOutputUrls: (_m, r) => ({ glbUrl: r.model_mesh.url }),
+}
+
+const data = mkdtempSync(join(tmpdir(), 'vw-factory-test-'))
+const opts = { data, flags: { workbenchDir: join(data, 'wb') }, fetchImpl: falFetch, keyFn: () => 'test-key', mesh: meshLib, bases: BASES }
+let factory = createFactory(opts)
+factory.runner.recover()
+
+const until = async (id, want, ms = 20_000) => {
+  const end = Date.now() + ms
+  for (;;) {
+    const job = factory.runner.job(id)
+    if ([want].flat().includes(job.status)) return job
+    if (Date.now() > end) throw new Error(`job ${id} is ${job.status}, not ${want}:\n${job.events.map((e) => e.msg).join('\n')}`)
+    await new Promise((r) => setTimeout(r, 50))
+  }
+}
+const submits = (endpoint) => fal.submits.filter((s) => s.endpoint === endpoint).length
+
+try {
+  // A new brand with no badge draws one; the job waits on the step that takes a dropped-in file.
+  const photo = factory.store.saveUpload(PNG).id
+  let job = factory.runner.createJob({ workflow: 'tiny', inputs: { photos: [photo], brand: { name: 'Acme Motors' } }, by: 'test' })
+  const id = job.id
+  job = await until(id, 'waiting')
+  assert.equal(job.nodes.edit.status, 'waiting')
+  assert.deepEqual([submits('fal-ai/nano-banana-pro'), submits('fal-ai/nano-banana-pro/edit')], [1, 1], 'the badge and the sheet were each sent once')
+  assert.ok(factory.store.brand('acme-motors')?.badge, 'the drawn badge is kept as the new brand\'s')
+  ok('a new brand draws its badge once and keeps it; the job waits on the step that takes a file')
+
+  // The dropped-in file moves it on to review, with the gate rows and renders read from the assembler's folder.
+  factory.runner.importStep(id, 'edit', factory.store.saveUpload(Buffer.concat([PNG, Buffer.from('edit')])).id, { by: 'test' })
+  job = await until(id, 'review')
+  assert.equal(submits('tripo3d/h3.5/multiview-to-3d'), 1)
+  assert.equal(job.review.rows.length, 2)
+  assert.deepEqual(job.review.rows.filter((r) => !r.pass).map((r) => r.row), ['wheels_round'])
+  assert.equal(job.review.pics.length, 1)
+  assert.equal(JSON.parse(readFileSync(join(factory.runner.nodeDir(job, 'assemble'), 'out/car.json'), 'utf8')).lengthMm, 4600, 'programs get CAR_MM')
+  ok('a dropped-in file runs the rest; review carries 2 gate rows (1 failing, first) and the renders')
+
+  // Sent back unchanged: every step is reused and nothing is paid for again.
+  const before = fal.submits.length
+  factory.runner.retry(id, { by: 'test' })
+  job = await until(id, 'review')
+  assert.equal(fal.submits.length, before, 'a retry with nothing changed sends nothing')
+  assert.ok(job.snapshot.nodes.filter((n) => job.nodes[n.id].status === 'done').every((n) => job.nodes[n.id].reused), 'every step reused')
+  ok('a retry with nothing changed reuses every step and sends nothing')
+
+  // An edit to one step's settings reruns that step and the ones after it, and nothing else.
+  factory.editWorkflow('tiny', { node: 'mesh', change: { params: { textureQuality: 'detailed' } }, note: 'cheaper mesh', by: 'test' })
+  assert.equal(factory.editWorkflow('tiny', { node: 'mesh', change: { params: { textureQuality: 'detailed' } }, by: 'test' }).versions, 1, 'an edit that changes nothing makes no version')
+  factory.runner.retry(id, { latest: true, by: 'test' })
+  job = await until(id, 'review')
+  assert.equal(job.workflow.version, 1)
+  assert.equal(submits('tripo3d/h3.5/multiview-to-3d'), 2, 'the edited mesh step was sent again')
+  assert.equal(submits('fal-ai/nano-banana-pro/edit'), 1, 'the sheet before it was not')
+  assert.deepEqual(['sheet', 'edit'].map((n) => job.nodes[n].reused), [true, true])
+  assert.deepEqual(['mesh', 'fair', 'assemble', 'pack'].map((n) => job.nodes[n].reused), [false, false, false, false])
+  ok('an edit to the mesh step reruns it and the steps after it; the sheet and the dropped-in file are reused')
+
+  // Versions and forks: version 0 is the base; a fork follows its parent's later edits.
+  factory.forkWorkflow('tiny', { name: 'glass trial', by: 'test' })
+  factory.editWorkflow('tiny', { node: 'sheet', change: { prompt: 'A sheet, four views' }, by: 'test' })
+  assert.equal(resolveWorkflow('tiny-glass-trial', undefined, factory.store.readOverlay, BASES).nodes.find((n) => n.id === 'sheet').prompt, 'A sheet, four views', 'a fork follows its parent')
+  assert.equal(resolveWorkflow('tiny', 0, factory.store.readOverlay, BASES).nodes.find((n) => n.id === 'mesh').params.textureQuality, 'extreme', 'version 0 is the base')
+  factory.editWorkflow('tiny', { node: 'sheet', change: { prompt: 'A sheet of this car' }, by: 'test' })
+  assert.equal(factory.store.readOverlay('tiny').versions.at(-1).overrides.sheet, undefined, 'a change back to the base value leaves the overlay')
+  assert.throws(() => factory.editWorkflow('tiny', { node: 'fair', change: { program: 'x.mjs' } }), /not editable/)
+  ok('versions keep each edit, version 0 is the base, a fork follows its parent, and a program cannot be swapped by an edit')
+
+  // A failing stage stops the steps after it; a retry from it finishes the car.
+  process.env.FACTORY_TEST_FAIL = 'fair'
+  factory.runner.retry(id, { from: 'fair', by: 'test' })
+  job = await until(id, 'failed')
+  assert.equal(job.nodes.fair.status, 'failed')
+  assert.match(job.nodes.fair.error, /failing on purpose/)
+  assert.deepEqual(['assemble', 'pack'].map((n) => job.nodes[n].status), ['pending', 'pending'])
+  delete process.env.FACTORY_TEST_FAIL
+  factory.runner.retry(id, { from: 'fair', by: 'test' })
+  job = await until(id, 'review')
+  process.env.FACTORY_TEST_FAIL = 'assemble'
+  factory.runner.retry(id, { from: 'assemble', by: 'test' })
+  job = await until(id, 'failed')
+  assert.match(job.nodes.assemble.error, /^exited 1\nnode wheels failed \(exit 1\) after 5 ms\nTraceback[^\n]*\nKeyError: 'front'/, 'a failure inside the assembler leads with the failing stage and its log')
+  assert.deepEqual(factory.jobDetail(id).assembler.filter((a) => a.failed).map((a) => a.name), ['wheels'], 'the assembler step marks which of its nodes failed')
+  delete process.env.FACTORY_TEST_FAIL
+  factory.runner.retry(id, { from: 'assemble', by: 'test' })
+  job = await until(id, 'review')
+  ok('a failing stage fails the job with its log tail and blocks only what reads it; inside the assembler it names the stage and its log; a retry finishes the car')
+
+  // fal ending a request with an error: a retry sends a new request instead of waiting on the dead one.
+  fal.failNext = true
+  const sheets = submits('fal-ai/nano-banana-pro/edit')
+  factory.runner.retry(id, { from: 'sheet', by: 'test' })
+  job = await until(id, 'failed')
+  assert.match(job.nodes.sheet.error, /ended FAILED/)
+  factory.runner.retry(id, { by: 'test' })
+  job = await until(id, ['waiting', 'review'])
+  assert.equal(submits('fal-ai/nano-banana-pro/edit'), sheets + 2, 'the failed request was sent again, once')
+  factory.runner.importStep(id, 'edit', factory.store.saveUpload(Buffer.concat([PNG, Buffer.from('edit')])).id, { by: 'test' })
+  await until(id, 'review')
+  ok('a request fal ended with FAILED is sent again on retry, not waited on')
+
+  // A restart: a paid step with a request id waits on it; one cut off while sending fails and is not resent.
+  const job2 = factory.runner.createJob({ workflow: 'tiny', inputs: { photos: [photo] }, by: 'test' })
+  await until(job2.id, 'waiting')
+  factory.runner.importStep(job2.id, 'edit', factory.store.saveUpload(Buffer.concat([PNG, Buffer.from('edit')])).id, { by: 'test' })
+  await until(job2.id, 'review')
+  const doc = factory.store.readJob(job2.id)
+  Object.assign(doc.nodes.mesh, { status: 'running', lastKey: null, remote: { endpoint: 'tripo3d/h3.5/multiview-to-3d', key: doc.nodes.mesh.key, requestId: 'r-live', statusUrl: `${QUEUE}/q/requests/r-live/status`, responseUrl: `${QUEUE}/q/requests/r-live` } })
+  for (const n of ['fair', 'assemble', 'pack']) doc.nodes[n].status = 'pending'
+  rmSync(join(data, 'jobs', job2.id, 'nodes', 'mesh', 'raw.glb'))
+  doc.status = 'running'
+  factory.store.writeJob(doc)
+  const job3 = factory.runner.createJob({ workflow: 'tiny', inputs: { photos: [photo], name: 'cut off' }, by: 'test' })
+  await until(job3.id, 'waiting')
+  const doc3 = factory.store.readJob(job3.id)
+  Object.assign(doc3.nodes.sheet, { status: 'running', lastKey: null, remote: { endpoint: 'fal-ai/nano-banana-pro/edit', key: doc3.nodes.sheet.key, sending: new Date().toISOString() } })
+  doc3.nodes.edit.status = 'pending'
+  doc3.status = 'running'
+  factory.store.writeJob(doc3)
+  const sent = fal.submits.length
+  factory = createFactory(opts)
+  factory.runner.recover()
+  const back = await until(job2.id, 'review')
+  const cut = await until(job3.id, 'failed')
+  assert.equal(fal.submits.length, sent, 'nothing was sent again after the restart')
+  assert.match(cut.nodes.sheet.error, /while sending/)
+  assert.equal(back.nodes.mesh.reused, false, 'the mesh step took the answer to the request it had already sent')
+  assert.ok(fal.polls.includes('r-live'))
+  ok('after a restart a paid step waits on its saved request, and one cut off while sending fails without being resent')
+
+  // The podium: the pack goes where the workbench's ?husk= reads it, before Add.
+  const pod = factory.runner.podium(id)
+  assert.ok(existsSync(join(data, 'wb', 'husk', `${pod.name}.bin`)) && pod.url.includes(`stage=workbench`) && pod.url.endsWith(`husk=${pod.name}`))
+  ok(`the podium copy is ${pod.name}.bin, opened with ?stage=workbench&husk=`)
+
+  // Add: the car goes to the garage and to the workbench's husk folder.
+  job = factory.runner.add(id, { by: 'test', carId: 'Acme Test' })
+  assert.equal(job.status, 'added')
+  for (const f of ['acme-test.bin', 'car.glb', 'car.json', 'car-meta.json', 'pics/car-side.png', 'badge.png']) assert.ok(existsSync(join(data, 'garage', 'acme-test', f)), `garage has ${f}`)
+  assert.ok(existsSync(join(data, 'wb', 'husk', 'acme-test.bin')), 'the workbench reads it with ?husk=acme-test')
+  assert.throws(() => factory.runner.retry(id), /added to the game/)
+  ok('Add puts the pack, the car, its renders and badge in the garage and the pack where ?husk= reads it')
+
+  // The HTTP API: the page by its origin, agents by the token, nobody else.
+  const token = 'test-token'
+  const server = createServer(createHttp(factory, { token, hosts: new Set() }))
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const port = server.address().port
+  const host = `127.0.0.1:${port}`
+  const hosts = new Set([host])
+  server.removeAllListeners('request')
+  server.on('request', createHttp(factory, { token, hosts }))
+  const base = `http://${host}`
+  const req = (path, init = {}) => fetch(base + path, init).then(async (r) => ({ status: r.status, body: await r.text() }))
+  assert.equal((await req('/api/status')).status, 200)
+  // fetch drops a Host header, so this one goes by node:http (a DNS-rebinding page arrives with its own host name).
+  const rebound = await new Promise((r, j) => request({ host: '127.0.0.1', port, path: '/api/status', headers: { Host: 'evil.example' } }, (res) => { res.resume(); r(res.statusCode) }).on('error', j).end())
+  assert.equal(rebound, 403, 'another host name')
+  assert.equal((await req('/api/jobs', { method: 'POST', body: '{}' })).status, 403, 'a change with neither the origin nor the token')
+  assert.equal((await req('/api/jobs', { method: 'POST', body: '{}', headers: { Origin: 'https://evil.example' } })).status, 403, 'a change from another origin')
+  assert.equal((await req('/api/status', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403, 'a read from another site')
+  assert.equal((await req('/api/jobs', { method: 'POST', body: '{"workflow":"tiny","inputs":{}}', headers: { Origin: base } })).status, 400, 'the page reaches the API and is told what is missing')
+  assert.equal((await req('/kit/fonts/..%2F..%2Fpackage.json')).status, 404, 'no path out of the kit')
+  assert.equal((await req(`/api/jobs/${id}/files/..%2F..%2Fdaemon.json`)).status, 404, 'no path out of a job')
+  assert.match((await req('/')).body, /Car Factory/)
+  ok('the API refuses other hosts, cross-site reads, and changes without the page\'s origin or the token; files stay in their folders')
+
+  // The MCP tools speak the same API with the token.
+  const daemon = { url: `${base}/`, token }
+  const list = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, {})
+  assert.ok(list.result.tools.some((t) => t.name === 'factory_car_create'))
+  const wf = await callTool('factory_workflow', { id: 'tiny' }, { data, daemon })
+  assert.equal(wf.nodes.find((n) => n.id === 'mesh').params.textureQuality, 'detailed')
+  const agentJob = await callTool('factory_job', { id }, { data, daemon })
+  assert.equal(agentJob.status, 'added')
+  assert.ok(agentJob.review.renders.every((p) => existsSync(p)), 'an agent gets paths it can open')
+  const bad = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'factory_job_retry', arguments: { id } } }, { data, daemon })
+  assert.equal(bad.result.isError, true)
+  ok('the MCP tools read the same jobs and workflows through the API, and report refusals as tool errors')
+  server.close()
+} finally {
+  delete process.env.FACTORY_TEST_FAIL
+  rmSync(data, { recursive: true, force: true })
+}
+console.log('factory: ok')

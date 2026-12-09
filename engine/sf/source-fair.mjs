@@ -457,6 +457,10 @@ export function inpaintFaces(tex, uvs, indices, faces, ring) {
   return written
 }
 
+/** The posed frame a generated car with no registry entry is faired in (the CLI's defaults; the Car Factory's fair step, #1028). */
+export const sourcePose = ({ long, pad = 2, fitTall = 0, fitWide = 0, flipFront = false, symmetrize = true, bilateralIters = 5 }) =>
+  ({ long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos: 0.72 })
+
 /** Fairs and erases one GLB's body (its largest primitive). Returns the new GLB bytes and a report. */
 export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], fair = SOURCE_FAIR_DEFAULTS, log = () => {} }) {
   const { json, bin } = parseGlb(glbBytes)
@@ -599,7 +603,7 @@ async function main(argv) {
     thicken = hero.sourceFix.thicken ?? []
     fair = hero.sourceFix.fair === false ? null : { graph: { ...SOURCE_FAIR_DEFAULTS.graph, ...hero.sourceFix.fair?.graph }, ball: { ...SOURCE_FAIR_DEFAULTS.ball, ...hero.sourceFix.fair?.ball } }
   } else {
-    pose = { long: Number(flag('long', 184)), pad: Number(flag('pad', 2)), fitTall: Number(flag('fit-tall', 0)), fitWide: Number(flag('fit-wide', 0)), flipFront: argv.includes('--flip-front'), symmetrize: !argv.includes('--no-symmetrize'), bilateralIters: Number(flag('bilateral-iters', 5)), creaseCos: 0.72 }
+    pose = sourcePose({ long: Number(flag('long', 184)), pad: Number(flag('pad', 2)), fitTall: Number(flag('fit-tall', 0)), fitWide: Number(flag('fit-wide', 0)), flipFront: argv.includes('--flip-front'), symmetrize: !argv.includes('--no-symmetrize'), bilateralIters: Number(flag('bilateral-iters', 5)) })
   }
   argv.forEach((a, i) => { if (a === '--erase') erase.push(argv[i + 1].split(',').map((s, k) => (k === 6 ? s === 'mirror' : Number(s)))) })
   if (argv.includes('--no-fair')) fair = null

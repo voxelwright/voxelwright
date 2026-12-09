@@ -218,6 +218,7 @@ let checks = [
   ['oracle-level-wheels', 'node', ['test/oracle-level-wheels.mjs'], false],
   ['husk-pack', 'node', ['test/husk-pack.mjs'], false],
   ['car-assembler', 'node', ['test/car-assembler.mjs'], false],
+  ['factory', 'node', ['test/factory.mjs'], false, here, { noCore: true }],
   ['husk-car', 'node', ['test/husk-car.mjs'], false],
   ['wheel-stance', 'node', ['test/wheel-stance.mjs'], false],
   ['source-gate', 'node', ['test/source-gate.mjs'], false],

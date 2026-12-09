@@ -1,0 +1,582 @@
+// The Car Factory's queue and runner (#1028). One process owns it (server.mjs holds the lock). Jobs run in the order
+// they were asked for; within the free slots (remote calls, one heavy program, two light ones) a later job's step
+// starts while an earlier job's long step runs. Each step's state is written before and after it runs, so a restart
+// picks up where the last process stopped:
+//   - a paid call whose request id was saved is waited on again, never sent twice;
+//   - a paid call stopped while it was being sent is marked failed with that said, for a person to retry;
+//   - a program is run again (programs are free and write their outputs whole).
+// A step is reused without running when its key (its settings, the programs it runs, and its inputs' keys) matches
+// the one it last finished with, so an edit to one prompt reruns that step and the steps after it, and nothing else.
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { join, relative, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { fetchResult, falKey, submit, wait } from './fal.mjs'
+import { EXT, newJobId, slug, sniff } from './store.mjs'
+import { BASE_DIR, fill, KINDS, MODELS, REPO, resolveWorkflow, upstreamOf, workflowFaults } from './workflow.mjs'
+
+export const ACTIVE = ['queued', 'running', 'waiting']
+export const PAID = (node) => node.kind !== 'program' && node.provider === 'fal'
+/** A request fal still works on for this step as it is now, to wait on rather than pay for again. */
+const live = (st, key) => Boolean(st.remote?.requestId && !st.remote.over && st.remote.key === key)
+const MIME = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp' }
+const SECRET_ENV = /(^|_)(KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)$/i
+
+/** Short ISO time. */
+const iso = () => new Date().toISOString()
+
+const hashCache = new Map()
+/** The content hash of a file or of every file under a folder (bytecode caches left out). */
+export function contentHash(path) {
+  const st = statSync(path)
+  const tag = `${st.mtimeMs}:${st.size}`
+  const hit = hashCache.get(path)
+  if (hit?.tag === tag && !st.isDirectory()) return hit.hash
+  const h = createHash('sha256')
+  if (st.isDirectory()) {
+    for (const name of readdirSync(path).sort()) {
+      if (name === '__pycache__' || name.startsWith('.')) continue
+      h.update(name).update(contentHash(join(path, name)))
+    }
+  } else h.update(readFileSync(path))
+  const hash = h.digest('hex')
+  hashCache.set(path, { tag, hash })
+  return hash
+}
+
+/** The gate rows a finished car carries: every row of the assembler's gate files, passing or not. */
+export function gateRows(outDir) {
+  const rows = []
+  const read = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')) } catch { return null } }
+  const add = (gate, doc) => {
+    if (!doc) return
+    if (doc.pass && typeof doc.pass === 'object') for (const [row, ok] of Object.entries(doc.pass)) rows.push({ gate, row, pass: ok === true })
+    else if (typeof doc.pass === 'boolean') rows.push({ gate, row: gate, pass: doc.pass })
+    for (const [k, v] of Object.entries(doc)) if (/^pass_at_/.test(k) && typeof v === 'boolean') rows.push({ gate, row: k, pass: v })
+  }
+  add('gate', read(join(outDir, 'gate.json')))
+  add('wheelgate', read(join(outDir, 'wheelgate.json')))
+  const gates = join(outDir, 'gates')
+  if (existsSync(gates)) for (const f of readdirSync(gates).filter((f) => f.endsWith('.json')).sort()) add(f.slice(0, -5), read(join(gates, f)))
+  return rows
+}
+
+export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = fetch, keyFn = falKey, slots = { remote: 4, heavy: 1, light: 2 }, mesh = null, bases = BASE_DIR }) {
+  const busy = { remote: 0, heavy: 0, light: 0 }
+  const running = new Map() // `${job}/${node}` -> { abort, child }
+  const tools = { repo: REPO, python: config.python, blender: config.blender }
+  let ticking = false, again = false
+  let meshLib = mesh
+
+  const nodeDir = (job, id) => join(store.jobDir(job.id), 'nodes', id)
+  const nodeOf = (job, id) => job.snapshot.nodes.find((n) => n.id === id)
+  const log = (job, msg) => { job.events = [...(job.events ?? []), { at: iso(), msg }].slice(-200) }
+  const save = (job) => { store.writeJob(job); emit({ type: 'job', job: summary(job) }) }
+
+  function inputsOf(job) {
+    const dir = store.jobDir(job.id)
+    return { ...job.inputs, photos: job.inputs.photos.map((p) => join(dir, p)), brand: job.inputs.brand ? { ...job.inputs.brand, badge: job.inputs.brand.badge ?? null } : null }
+  }
+  function ctxOf(job, node) {
+    const outputs = {}
+    for (const n of job.snapshot.nodes) {
+      const st = job.nodes[n.id]
+      if (st.status === 'done') outputs[n.id] = Object.fromEntries(Object.entries(n.out).map(([k, p]) => [k, join(nodeDir(job, n.id), p)]))
+    }
+    return { inputs: inputsOf(job), outputs, dir: nodeDir(job, node.id), ...tools }
+  }
+
+  /** What a step would be run with, and so whether its last result still holds. */
+  function keyOf(job, node) {
+    const ctx = ctxOf(job, node)
+    const h = createHash('sha256')
+    const def = { kind: node.kind, provider: node.provider, model: node.model, params: node.params ?? null, tool: node.tool, program: node.program }
+    if (node.kind === 'image') { def.prompt = fill(node.prompt, ctx); def.images = fill(node.images ?? [], ctx).map((p) => contentHash(p)) }
+    if (node.kind === 'mesh') def.views = fill(node.views, ctx)
+    if (node.kind === 'program') {
+      def.args = fill(node.args, ctx); def.env = fill(node.env ?? {}, ctx)
+      def.code = [node.program, ...(node.deps ?? [])].map((p) => contentHash(join(REPO, p)))
+    }
+    def.upstream = upstreamOf(node).map((u) => job.nodes[u]?.key ?? null)
+    def.inputs = Object.keys(job.inputs).filter((k) => JSON.stringify(node).includes(`{input.${k}`)).map((k) => [k, job.inputs[k]])
+    def.roll = job.nodes[node.id].roll ?? 0
+    return h.update(JSON.stringify(def)).digest('hex').slice(0, 24)
+  }
+
+  const outputsExist = (job, node) => Object.values(node.out).every((p) => existsSync(join(nodeDir(job, node.id), p)))
+
+  /**
+   * A job's status from its steps: running while a step runs or can start; failed when a step failed and nothing
+   * else can go on (a failed step blocks only the steps after it); waiting while a dropped-in file can still move it on.
+   */
+  function derive(job) {
+    if (job.status === 'cancelled' || job.status === 'added') return job.status
+    const nodes = job.snapshot.nodes
+    const sts = nodes.map((n) => job.nodes[n.id].status)
+    const runnable = nodes.some((n) => job.nodes[n.id].status === 'pending' && upstreamOf(n).every((u) => job.nodes[u]?.status === 'done'))
+    if (sts.includes('running')) return 'running'
+    if (runnable) return sts.some((s) => s === 'done' || s === 'failed') ? 'running' : 'queued'
+    if (sts.includes('waiting')) return 'waiting'
+    if (sts.includes('failed')) return 'failed'
+    if (sts.every((s) => s === 'done' || s === 'skipped')) return 'review'
+    return 'failed'
+  }
+
+  function settle(job) {
+    const before = job.status
+    job.status = derive(job)
+    if (job.status === 'review' && before !== 'review') {
+      const asm = job.snapshot.nodes.find((n) => n.assembler)
+      job.review = asm ? reviewOf(job, asm) : { rows: [], fails: 0, pics: [] }
+      log(job, job.review.fails ? `ready for review, ${job.review.fails} gate row(s) fail` : 'ready for review, every gate row passes')
+    }
+    if (job.status !== before) log(job, `${before} → ${job.status}`)
+  }
+
+  function reviewOf(job, asm) {
+    const dir = nodeDir(job, asm.id)
+    const out = join(dir, 'out')
+    const rows = gateRows(out)
+    const picsDir = join(dir, asm.out.pics ?? 'out/work/pics')
+    const pics = existsSync(picsDir) ? readdirSync(picsDir).filter((f) => f.endsWith('.png')).sort().map((f) => relative(store.jobDir(job.id), join(picsDir, f))) : []
+    return { rows, fails: rows.filter((r) => !r.pass).length, pics }
+  }
+
+  // ---- running one step ----
+
+  function prepareDir(job, node, st) {
+    const dir = nodeDir(job, node.id)
+    if (existsSync(dir)) {
+      // A paid or dropped-in step's earlier take is kept beside it, to compare; a program's is replaced.
+      if (node.kind !== 'program' && outputsExist(job, node) && st.attempt > 1) {
+        rmSync(`${dir}~${st.attempt - 1}`, { recursive: true, force: true })
+        renameSync(dir, `${dir}~${st.attempt - 1}`)
+      } else rmSync(dir, { recursive: true, force: true })
+    }
+    mkdirSync(dir, { recursive: true })
+    return dir
+  }
+
+  async function runProgram(job, node, dir, signal, track) {
+    const ctx = ctxOf(job, node)
+    const args = fill(node.args, ctx).map(String)
+    const program = join(REPO, node.program)
+    const cmd = node.tool === 'python' ? [tools.python, '-I', '-B', program, ...args]
+      : node.tool === 'blender' ? [tools.blender, '-b', '-P', program, '--', ...args]
+        : [process.execPath, program, ...args]
+    if (!cmd[0]) throw new Error(`no ${node.tool} configured (set it in the factory's config.json)`)
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !SECRET_ENV.test(k)))
+    Object.assign(env, fill(node.env ?? {}, ctx), { VW_ASSEMBLE_PYTHON: tools.python ?? '', VW_BLENDER: tools.blender ?? '', CAR_MM: String(job.inputs.lengthMm ?? '') })
+    const logPath = join(dir, 'log.txt')
+    const fd = openSync(logPath, 'w')
+    writeFileSync(fd, `$ ${cmd.map((c) => (/\s/.test(c) ? JSON.stringify(c) : c)).join(' ')}\n`)
+    const nice = process.platform === 'win32' ? cmd : ['nice', ...cmd]
+    const code = await new Promise((res, rej) => {
+      const child = spawn(nice[0], nice.slice(1), { cwd: dir, env, stdio: ['ignore', fd, fd] })
+      track.child = child
+      const limit = setTimeout(() => { child.kill('SIGTERM'); rej(new Error(`still running after ${node.timeoutMin ?? 60} min; stopped`)) }, (node.timeoutMin ?? 60) * 60_000)
+      signal.addEventListener('abort', () => child.kill('SIGTERM'), { once: true })
+      child.on('error', (e) => { clearTimeout(limit); rej(e) })
+      child.on('exit', (c, sig) => { clearTimeout(limit); res(c ?? sig) })
+    })
+    closeSync(fd)
+    if (signal.aborted) throw new Error('stopped')
+    if (code !== 0) {
+      const text = readFileSync(logPath, 'utf8')
+      // A program that runs others (the assembler) names the one that failed and its log: lead with that log's end.
+      const inner = [...text.matchAll(/^(.*\bfailed\b.*?)Log: (\S+)\s*$/gm)].at(-1)
+      let cause = ''
+      if (inner) try { cause = `${inner[1].replace(/;.*$/, '').trim()}\n${readFileSync(inner[2], 'utf8').trim().split('\n').slice(-5).join('\n')}\n\n` } catch {}
+      throw new Error(`exited ${code}\n${cause}${text.trim().split('\n').slice(-6).join('\n')}`)
+    }
+  }
+
+  /** Sends a paid request (or picks up the one already sent) and returns fal's result. */
+  async function remote(job, node, st, endpoint, body, signal) {
+    const key = keyFn()
+    if (!key) throw new Error('no fal key: set FAL_KEY or the village-fal keyring entry, then retry')
+    if (!live(st, st.key)) {
+      st.remote = { endpoint, key: st.key, sending: iso() }
+      save(job)
+      const ids = await submit({ endpoint, body, key, fetchImpl, signal })
+      st.remote = { endpoint, key: st.key, ...ids, sent: iso(), status: 'IN_QUEUE' }
+      log(job, `${node.id}: sent to ${endpoint} (request ${ids.requestId})`)
+      save(job)
+    } else log(job, `${node.id}: waiting again on request ${st.remote.requestId}`)
+    const result = await wait({
+      statusUrl: st.remote.statusUrl, responseUrl: st.remote.responseUrl, key, fetchImpl, signal,
+      timeoutMs: (node.timeoutMin ?? (node.kind === 'mesh' ? 30 : 10)) * 60_000,
+      onStatus: (s) => { st.remote.status = s; save(job) },
+    })
+    st.remote.done = iso()
+    st.remote.over = true // answered: whatever happens to the answer now, a retry needs a new request
+    return result
+  }
+
+  async function runImage(job, node, dir, signal) {
+    const ctx = ctxOf(job, node)
+    const prompt = fill(node.prompt, ctx)
+    const images = fill(node.images ?? [], ctx)
+    const st = job.nodes[node.id]
+    const body = { ...(node.params ?? {}), prompt, num_images: 1, output_format: 'png' }
+    if (images.length) body.image_urls = images.map((p) => { const b = readFileSync(p); return `data:${MIME[sniff(b)] ?? 'image/png'};base64,${b.toString('base64')}` })
+    writeFileSync(join(dir, 'request.json'), JSON.stringify({ endpoint: node.model, prompt, images: images.map((p) => relative(store.jobDir(job.id), p)), params: node.params ?? {} }, null, 1))
+    const result = await remote(job, node, st, node.model, body, signal)
+    const url = result?.images?.[0]?.url
+    if (!url) throw new Error(`${node.model} returned no image${result?.description ? `: ${String(result.description).slice(0, 200)}` : ''}`)
+    const bytes = await fetchResult(url, { fetchImpl, signal })
+    if (!MIME[sniff(bytes)]) throw new Error(`${node.model} returned a file that is not a picture`)
+    writeFileSync(join(dir, node.out.image), bytes)
+    st.cost = MODELS.image[node.model]?.cost(node.params) ?? null
+  }
+
+  async function runMesh(job, node, dir, signal) {
+    meshLib ??= await import(pathToFileURL(join(REPO, 'engine/sf/generate-car-glb.mjs')).href)
+    const ctx = ctxOf(job, node)
+    const st = job.nodes[node.id]
+    const views = meshLib.loadViewDataUris(fill(node.views, ctx))
+    const { endpoint, body } = meshLib.buildProviderPayload(node.model, views, { textureQuality: node.params?.textureQuality ?? 'detailed', prompt: node.params?.prompt ?? '' })
+    writeFileSync(join(dir, 'request.json'), JSON.stringify({ endpoint, views: Object.keys(views), params: node.params ?? {} }, null, 1))
+    const result = await remote(job, node, st, endpoint, body, signal)
+    const { glbUrl } = meshLib.extractModelOutputUrls(node.model, result)
+    const bytes = await fetchResult(glbUrl, { fetchImpl, signal })
+    if (sniff(bytes) !== 'glb') throw new Error(`${node.model} returned a file that is not a GLB`)
+    writeFileSync(join(dir, `${node.out.glb}.part`), bytes)
+    renameSync(join(dir, `${node.out.glb}.part`), join(dir, node.out.glb))
+    st.cost = MODELS.mesh[node.model]?.cost(node.params) ?? null
+  }
+
+  function start(job, node, key, { resume = false } = {}) {
+    const st = job.nodes[node.id]
+    const slot = node.slot ?? KINDS[node.kind].slot
+    busy[slot]++
+    if (!resume) { st.attempt = (st.attempt ?? 0) + 1; st.cost = null; st.remote = null }
+    Object.assign(st, { status: 'running', key, started: resume ? st.started : iso(), ended: null, error: null })
+    const dir = resume ? nodeDir(job, node.id) : prepareDir(job, node, st)
+    mkdirSync(dir, { recursive: true })
+    const abort = new AbortController()
+    const track = { abort, child: null }
+    running.set(`${job.id}/${node.id}`, track)
+    log(job, `${node.id}: ${resume ? 'resumed' : `started (take ${st.attempt})`}`)
+    settle(job); save(job)
+    const t0 = Date.now()
+    const work = node.kind === 'program' ? runProgram(job, node, dir, abort.signal, track)
+      : node.kind === 'image' ? runImage(job, node, dir, abort.signal)
+        : runMesh(job, node, dir, abort.signal)
+    work.then(() => {
+      const missing = Object.values(node.out).filter((p) => !existsSync(join(dir, p)))
+      if (missing.length) throw new Error(`finished but did not write ${missing.join(', ')}`)
+      Object.assign(st, { status: 'done', lastKey: key, ended: iso(), ms: (st.ms && resume ? st.ms : 0) + Date.now() - t0 })
+      log(job, `${node.id}: done in ${Math.round((Date.now() - t0) / 1000)} s${st.cost ? `, $${st.cost.toFixed(2)}` : ''}`)
+      if (node.saves === 'brandBadge' && job.inputs.brand && !job.inputs.brand.badge) {
+        const b = store.addBrand({ name: job.inputs.brand.name, badgeFile: join(dir, node.out.image) })
+        log(job, `${node.id}: kept as ${b.name}'s badge`)
+      }
+    }).catch((e) => {
+      if (e?.over && st.remote) st.remote.over = true
+      if (job.status === 'cancelled') Object.assign(st, { status: 'pending', ended: iso(), error: 'stopped' })
+      else Object.assign(st, { status: 'failed', ended: iso(), error: String(e?.message ?? e).slice(0, 2000) })
+      log(job, `${node.id}: ${st.status === 'failed' ? `failed: ${st.error.split('\n')[0]}` : 'stopped'}`)
+    }).finally(() => {
+      busy[slot]--
+      running.delete(`${job.id}/${node.id}`)
+      settle(job); save(job)
+      tick()
+    })
+  }
+
+  // One object per job for the life of the process: every change is made on it and written from it.
+  const jobs = new Map()
+  const held = (id) => {
+    let job = jobs.get(id)
+    if (!job) { job = store.readJob(id); jobs.set(id, job) }
+    return job
+  }
+
+  /** Starts every step that can start. */
+  function tick() {
+    if (ticking) { again = true; return }
+    ticking = true
+    try {
+      do {
+        again = false
+        for (const job of [...jobs.values()].sort((a, b) => a.id.localeCompare(b.id))) {
+          if (!ACTIVE.includes(job.status)) continue
+          let changed = false
+          for (const node of job.snapshot.nodes) {
+            const st = job.nodes[node.id]
+            if (st.status !== 'pending') continue
+            const ups = upstreamOf(node).map((u) => job.nodes[u]?.status)
+            if (!ups.every((s) => s === 'done')) continue
+            let key
+            try { key = keyOf(job, node) } catch (e) {
+              Object.assign(st, { status: 'failed', error: `could not read its inputs: ${e.message}` }); changed = true; continue
+            }
+            if (st.lastKey === key && outputsExist(job, node)) {
+              Object.assign(st, { status: 'done', key, reused: true }); changed = true
+              log(job, `${node.id}: unchanged, reused`)
+              continue
+            }
+            st.reused = false
+            if (node.provider === 'import') {
+              Object.assign(st, { status: 'waiting', key }); changed = true
+              log(job, `${node.id}: waiting for its file to be dropped in`)
+              continue
+            }
+            const slot = node.slot ?? KINDS[node.kind].slot
+            if (busy[slot] >= slots[slot]) continue
+            start(job, node, key, { resume: PAID(node) && live(st, key) })
+            changed = false // start() saved
+            again = true
+            break
+          }
+          if (changed) { settle(job); save(job) }
+        }
+      } while (again)
+    } finally { ticking = false }
+  }
+
+  // ---- what the server and the MCP ask for ----
+
+  function summary(job) {
+    const nodes = job.snapshot.nodes
+    const done = nodes.filter((n) => ['done', 'skipped'].includes(job.nodes[n.id].status)).length
+    const cur = nodes.find((n) => ['running', 'waiting', 'failed'].includes(job.nodes[n.id].status))
+    const cost = nodes.reduce((a, n) => a + (job.nodes[n.id].cost ?? 0), 0) + (job.spent ?? 0)
+    return {
+      id: job.id, title: job.title, status: job.status, created: job.created, updated: job.updated, by: job.by,
+      workflow: job.workflow, brand: job.inputs.brand?.name ?? null, lengthMm: job.inputs.lengthMm,
+      progress: { done, total: nodes.length }, step: cur ? { id: cur.id, label: cur.label, status: job.nodes[cur.id].status } : null,
+      cost: Math.round(cost * 100) / 100, photo: job.inputs.photos[0] ?? null,
+      fails: job.review?.fails ?? null, car: job.car ?? null,
+    }
+  }
+
+  function validateInputs(wf, raw) {
+    const inputs = {}
+    for (const [name, spec] of Object.entries(wf.inputs)) {
+      const v = raw?.[name]
+      if (spec.type === 'images') {
+        const list = Array.isArray(v) ? v : []
+        if (list.length < (spec.min ?? 1) || list.length > (spec.max ?? 8)) throw Object.assign(new Error(`${spec.label ?? name}: give ${spec.min ?? 1} to ${spec.max ?? 8} pictures`), { status: 400 })
+        inputs[name] = list.map((id) => { const p = store.uploadPath(id); if (!['png', 'jpeg', 'webp'].includes(sniff(readFileSync(p)))) throw Object.assign(new Error(`${id} is not a picture`), { status: 415 }); return id })
+      } else if (spec.type === 'number') {
+        const n = v === undefined || v === null || v === '' ? spec.default : Number(v)
+        if (!Number.isFinite(n) || (spec.min !== undefined && n < spec.min) || (spec.max !== undefined && n > spec.max)) throw Object.assign(new Error(`${spec.label ?? name}: ${v} is outside ${spec.min}–${spec.max}`), { status: 400 })
+        inputs[name] = n
+      } else if (spec.type === 'text') {
+        const s = v === undefined || v === null ? '' : String(v).trim()
+        if (s.length > 80) throw Object.assign(new Error(`${spec.label ?? name}: at most 80 characters`), { status: 400 })
+        if (!s && !spec.optional) throw Object.assign(new Error(`${spec.label ?? name} is needed`), { status: 400 })
+        inputs[name] = s || null
+      } else if (spec.type === 'brand') {
+        if (!v) { inputs[name] = null; continue }
+        let b
+        if (v.id) {
+          b = store.brand(String(v.id))
+          if (!b) throw Object.assign(new Error(`no brand ${v.id}`), { status: 400 })
+          inputs[name] = { id: b.id, name: b.name, badge: b.badge, isNew: false, needsBadge: !b.badge }
+        } else if (v.name) {
+          const existed = store.listBrands().some((x) => x.id === slug(v.name, 32))
+          b = store.addBrand({ name: v.name, badgeFile: v.badge ? store.uploadPath(v.badge) : null })
+          inputs[name] = { id: b.id, name: b.name, badge: b.badge, isNew: !existed, needsBadge: !b.badge }
+        } else throw Object.assign(new Error('a brand is { id } from the list or { name, badge? } for a new one'), { status: 400 })
+      } else throw new Error(`input ${name} has unknown type ${spec.type}`)
+    }
+    return inputs
+  }
+
+  const whenHolds = (node, inputs) => {
+    if (node.enabled === false) return false
+    if (!node.when) return true
+    let v = inputs
+    for (const p of node.when.split('.')) v = v?.[p]
+    return Boolean(v)
+  }
+
+  function createJob({ workflow = 'car', version, inputs: raw, by = 'page' }) {
+    const wf = resolveWorkflow(workflow, version, store.readOverlay, bases)
+    const faults = workflowFaults(wf)
+    if (faults.length) throw Object.assign(new Error(`workflow ${wf.id} v${wf.version} does not hold:\n  ${faults.join('\n  ')}`), { status: 400 })
+    const inputs = validateInputs(wf, raw)
+    const id = newJobId()
+    const dir = store.jobDir(id)
+    mkdirSync(join(dir, 'inputs'), { recursive: true })
+    const photos = inputs.photos.map((u, i) => {
+      const rel = `inputs/photo-${i + 1}${u.slice(u.lastIndexOf('.'))}`
+      copyFileSync(store.uploadPath(u), join(dir, rel))
+      return rel
+    })
+    const job = {
+      id, created: iso(), by: String(by).slice(0, 80), status: 'queued',
+      title: inputs.name || [inputs.brand?.name, 'car'].filter(Boolean).join(' ') || 'Car',
+      workflow: { id: wf.id, version: wf.version, base: wf.base, name: wf.name },
+      inputs: { ...inputs, photos, uploads: inputs.photos },
+      snapshot: { inputs: wf.inputs, nodes: wf.nodes },
+      nodes: Object.fromEntries(wf.nodes.map((n) => [n.id, { status: whenHolds(n, inputs) ? 'pending' : 'skipped', attempt: 0, roll: 0 }])),
+      events: [],
+    }
+    log(job, `asked for by ${job.by}, workflow ${wf.id} v${wf.version}`)
+    store.writeJob(job)
+    jobs.set(id, job)
+    emit({ type: 'job', job: summary(job) })
+    tick()
+    return job
+  }
+
+  function downstreamOf(job, from) {
+    const out = new Set([from])
+    for (const n of job.snapshot.nodes) if (upstreamOf(n).some((u) => out.has(u))) out.add(n.id)
+    return out
+  }
+
+  function retry(id, { from = null, latest = false, by = 'page' } = {}) {
+    const job = held(id)
+    if (ACTIVE.includes(job.status) && job.status !== 'waiting') throw Object.assign(new Error(`job ${id} is ${job.status}; stop it first`), { status: 409 })
+    if (job.status === 'added') throw Object.assign(new Error(`job ${id} was added to the game; start a new job instead`), { status: 409 })
+    if (from && !nodeOf(job, from)) throw Object.assign(new Error(`job ${id} has no step ${from}`), { status: 400 })
+    if (latest) {
+      const wf = resolveWorkflow(job.workflow.id, undefined, store.readOverlay, bases)
+      const faults = workflowFaults(wf)
+      if (faults.length) throw Object.assign(new Error(`workflow ${wf.id} does not hold:\n  ${faults.join('\n  ')}`), { status: 400 })
+      for (const n of wf.nodes) job.nodes[n.id] ??= { status: 'pending', attempt: 0, roll: 0 }
+      job.snapshot = { inputs: wf.inputs, nodes: wf.nodes }
+      job.workflow = { id: wf.id, version: wf.version, base: wf.base, name: wf.name }
+    }
+    if (from) job.nodes[from].roll = (job.nodes[from].roll ?? 0) + 1
+    const inputs = inputsOf(job)
+    for (const n of job.snapshot.nodes) job.nodes[n.id].status = whenHolds(n, inputs) ? 'pending' : 'skipped'
+    job.status = 'queued'
+    job.review = null
+    log(job, `retry by ${by}${from ? ` from ${from}` : ''}${latest ? `, workflow ${job.workflow.id} v${job.workflow.version}` : ''}`)
+    save(job)
+    tick()
+    return job
+  }
+
+  function cancel(id, { by = 'page' } = {}) {
+    const job = held(id)
+    if (!ACTIVE.includes(job.status) && job.status !== 'failed') throw Object.assign(new Error(`job ${id} is ${job.status}`), { status: 409 })
+    job.status = 'cancelled'
+    const paid = []
+    for (const [k, t] of running) if (k.startsWith(`${id}/`)) { t.abort.abort(); if (job.nodes[k.split('/')[1]].remote?.requestId) paid.push(k.split('/')[1]) }
+    for (const n of job.snapshot.nodes) if (job.nodes[n.id].status === 'waiting') job.nodes[n.id].status = 'pending'
+    log(job, `stopped by ${by}${paid.length ? `; fal keeps working on ${paid.join(', ')} and bills it; a retry picks the result up` : ''}`)
+    save(job)
+    return job
+  }
+
+  /**
+   * A file made elsewhere for an image or mesh step: the step waiting on it (provider `import`), or one that finished
+   * or failed, whose output it replaces. The steps after it run again; the job starts again if it had stopped.
+   */
+  function importStep(id, nodeId, uploadId, { by = 'page' } = {}) {
+    const job = held(id)
+    const node = nodeOf(job, nodeId)
+    if (!node || node.kind === 'program') throw Object.assign(new Error(`step ${nodeId} takes no file`), { status: 400 })
+    const st = job.nodes[nodeId]
+    if (!['waiting', 'done', 'failed', 'pending'].includes(st.status)) throw Object.assign(new Error(`step ${nodeId} is ${st.status}`), { status: 409 })
+    if (job.status === 'added') throw Object.assign(new Error(`job ${id} was added to the game`), { status: 409 })
+    const busyAfter = [...downstreamOf(job, nodeId)].filter((d) => running.has(`${id}/${d}`))
+    if (busyAfter.length) throw Object.assign(new Error(`step ${busyAfter.join(', ')} of job ${id} is running and reads this step; stop the job first`), { status: 409 })
+    if (!upstreamOf(node).every((u) => job.nodes[u].status === 'done')) throw Object.assign(new Error(`step ${nodeId} waits on earlier steps`), { status: 409 })
+    const src = store.uploadPath(uploadId)
+    const kind = sniff(readFileSync(src))
+    if (node.kind === 'image' ? !MIME[kind] : kind !== 'glb') throw Object.assign(new Error(`step ${nodeId} takes ${node.kind === 'image' ? 'a picture' : 'a GLB mesh'}`), { status: 415 })
+    st.attempt = (st.attempt ?? 0) + 1
+    st.roll = (st.roll ?? 0) + 1
+    const dir = prepareDir(job, node, st)
+    copyFileSync(src, join(dir, node.kind === 'image' ? node.out.image : node.out.glb))
+    writeFileSync(join(dir, 'request.json'), JSON.stringify({ imported: uploadId, by }, null, 1))
+    const key = keyOf(job, node)
+    Object.assign(st, { status: 'done', key, lastKey: key, ended: iso(), imported: uploadId, cost: null, error: null, remote: null })
+    const inputs = inputsOf(job)
+    for (const d of downstreamOf(job, nodeId)) if (d !== nodeId && job.nodes[d].status !== 'skipped') job.nodes[d].status = whenHolds(nodeOf(job, d), inputs) ? 'pending' : 'skipped'
+    if (job.status === 'cancelled' || job.status === 'failed' || job.status === 'review') job.status = 'queued'
+    job.review = null
+    log(job, `${nodeId}: file dropped in by ${by}`)
+    settle(job); save(job); tick()
+    return job
+  }
+
+  /** Puts a reviewed car in the garage and where the game's ?husk= reads it. */
+  function add(id, { by = 'page', carId = null } = {}) {
+    const job = held(id)
+    if (job.status !== 'review') throw Object.assign(new Error(`job ${id} is ${job.status}, not ready for review`), { status: 409 })
+    const asm = job.snapshot.nodes.find((n) => n.assembler)
+    const pack = job.snapshot.nodes.find((n) => n.out?.pack)
+    if (!asm || !pack) throw Object.assign(new Error('this workflow makes no game car'), { status: 400 })
+    const name = slug(carId ?? job.inputs.name ?? `${job.inputs.brand?.name ?? 'car'}-${job.id.slice(-4)}`, 40) || `car-${job.id.slice(-4)}`
+    const dir = store.garageDir(name)
+    if (existsSync(dir)) throw Object.assign(new Error(`a car named ${name} is already in the garage; give another name`), { status: 409 })
+    mkdirSync(dir, { recursive: true })
+    const asmDir = nodeDir(job, asm.id)
+    copyFileSync(join(nodeDir(job, pack.id), pack.out.pack), join(dir, `${name}.bin`))
+    copyFileSync(join(asmDir, asm.out.car), join(dir, 'car.glb'))
+    copyFileSync(join(asmDir, asm.out.manifest), join(dir, 'car.json'))
+    if (existsSync(join(asmDir, asm.out.pics))) cpSync(join(asmDir, asm.out.pics), join(dir, 'pics'), { recursive: true })
+    const badge = job.inputs.brand?.badge ?? (job.nodes.badge?.status === 'done' ? join(nodeDir(job, 'badge'), nodeOf(job, 'badge').out.image) : null)
+    if (badge && existsSync(badge)) copyFileSync(badge, join(dir, `badge${EXT[sniff(readFileSync(badge))] ?? '.png'}`))
+    if (config.workbenchDir) {
+      mkdirSync(join(config.workbenchDir, 'husk'), { recursive: true })
+      copyFileSync(join(dir, `${name}.bin`), join(config.workbenchDir, 'husk', `${name}.bin`))
+    }
+    const meta = { id: name, title: job.title, brand: job.inputs.brand?.name ?? null, job: job.id, workflow: job.workflow, added: iso(), by, gates: { fails: job.review?.fails ?? null, rows: job.review?.rows?.length ?? null } }
+    writeFileSync(join(dir, 'car-meta.json'), JSON.stringify(meta, null, 1) + '\n')
+    job.status = 'added'
+    job.car = { id: name, dir, pack: join(dir, `${name}.bin`) }
+    log(job, `added to the game as ${name} by ${by}`)
+    save(job)
+    return job
+  }
+
+  /**
+   * The job's game pack where the engine's workbench reads `?husk=` (before Add, so a car can be looked at on the
+   * podium first). The engine server must use the same workbench folder (`serve.mjs --workbench-dir`).
+   */
+  function podium(id) {
+    const job = held(id)
+    const pack = job.snapshot.nodes.find((n) => n.out?.pack)
+    if (!pack || job.nodes[pack.id].status !== 'done') throw Object.assign(new Error(`job ${id} has no game pack yet`), { status: 409 })
+    if (!config.workbenchDir) throw Object.assign(new Error('no workbench folder configured'), { status: 400 })
+    const name = `review-${slug(job.title, 24) || 'car'}-${job.id.slice(-4)}`
+    mkdirSync(join(config.workbenchDir, 'husk'), { recursive: true })
+    copyFileSync(join(nodeDir(job, pack.id), pack.out.pack), join(config.workbenchDir, 'husk', `${name}.bin`))
+    const url = `${String(config.engine ?? 'http://127.0.0.1:5740').replace(/\/$/, '')}/city?seat=1&studio=1&stage=workbench&people=0&fire=0&hour=12.5&husk=${name}`
+    return { name, url, workbenchDir: config.workbenchDir }
+  }
+
+  /** Loads every job, puts interrupted steps right, and starts the queue. */
+  function recover() {
+    for (const id of store.listJobIds()) {
+      const job = store.readJob(id)
+      let changed = false
+      for (const n of job.snapshot.nodes) {
+        const st = job.nodes[n.id]
+        if (st.status !== 'running') continue
+        changed = true
+        if (!PAID(n) || !st.remote || (!st.remote.requestId && !st.remote.sending)) { st.status = 'pending'; log(job, `${n.id}: the factory restarted; running it again`) }
+        else if (live(st, st.key)) { st.status = 'pending'; log(job, `${n.id}: the factory restarted; waiting on request ${st.remote.requestId} again`) }
+        else if (st.remote.requestId) {
+          Object.assign(st, { status: 'failed', error: `The factory stopped after fal answered request ${st.remote.requestId} but before its file was saved. Retry to send a new request, or drop in a file you have.` })
+          log(job, `${n.id}: interrupted after fal answered; not resent`)
+        } else {
+          Object.assign(st, { status: 'failed', error: 'The factory stopped while sending this request to fal, so it may have been paid for without a result here. Retry to send it again, or drop in a file you have.' })
+          log(job, `${n.id}: interrupted while sending; not resent`)
+        }
+      }
+      if (changed) { settle(job); store.writeJob(job) }
+      jobs.set(id, job)
+    }
+    tick()
+  }
+
+  return {
+    recover, tick, createJob, retry, cancel, importStep, add, podium, summary,
+    job: held,
+    jobs: () => [...jobs.values()].sort((a, b) => b.id.localeCompare(a.id)),
+    busy: () => ({ ...busy }), running: () => [...running.keys()],
+    nodeDir,
+  }
+}
