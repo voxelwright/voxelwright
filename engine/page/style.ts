@@ -66,15 +66,15 @@ export const DEFAULT_SKY_CONTROLS: SkyControls = Object.freeze({
 /** Style C day sky (#1051): deep cobalt zenith, lighter horizon band that stays off white. Values tuned against artbook W-01/C-02. */
 export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   visibleSkyGain: 0.8,
-  reflectedSkyGain: 1.0,
+  reflectedSkyGain: 0.8,
   skyShGain: 1.0,
   aerialGain: 1.0,
   atmoHazeFloor: 0.15,
   rayleighScale: Object.freeze([0.1, 0.45, 1.4]) as readonly [number, number, number],
   horizonWhiten: 0.4,
-  clearCloudCover: 0.48,
+  clearCloudCover: 0.56,
   fogLowLying: 1,
-  reflectedSkyWhiten: 0.25,
+  reflectedSkyWhiten: 0.4,
 })
 
 /** Default sky controls for a visual style: `'c'` takes the Style C day sky, anything else today's values. */
@@ -116,7 +116,7 @@ export function fadeSkyControls(controls: SkyControls, k: number, out: MutableSk
   const f = k >= 1 ? 1 : k <= 0 ? 0 : k
   const mix = (a: number, b: number): number => (f === 1 ? b : a + (b - a) * f)
   out.visibleSkyGain = mix(d.visibleSkyGain, controls.visibleSkyGain)
-  out.reflectedSkyGain = controls.reflectedSkyGain
+  out.reflectedSkyGain = mix(d.reflectedSkyGain, controls.reflectedSkyGain)
   out.skyShGain = controls.skyShGain
   out.aerialGain = controls.aerialGain
   out.atmoHazeFloor = mix(d.atmoHazeFloor, controls.atmoHazeFloor)

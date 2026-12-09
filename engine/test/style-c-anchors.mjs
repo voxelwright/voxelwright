@@ -198,21 +198,35 @@ function pixelBox(w, h, box) {
   return [x0, y0, x1, y1]
 }
 
+/** Luma span (0..255) a 7x7 neighbourhood may have and still count as a smooth wash rather than a cloud's edge or form. Main's washed horizon spans a median 1.4 (p90 5); a Style C cumulus patch 76-89 (p50). */
+export const HAZE_SMOOTH_RANGE = 8
+
 /** Measures sky zenith, horizon band, near-white share, car hood mean & top-5%, and whole-frame grey/vivid shares. */
 export function measureFrame(pngBuf, patches) {
   const { w, h, data } = decodePng(pngBuf)
+  // A pixel is smooth when its 7x7 neighbourhood spans at most HAZE_SMOOTH_RANGE luma: haze is a smooth wash, a cloud has edges and form (#1051).
+  const isSmooth = (px, py) => {
+    let lo = 1e9, hi = -1
+    for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+      const xx = Math.max(0, Math.min(w - 1, px + dx)), yy = Math.max(0, Math.min(h - 1, py + dy)), i = (yy * w + xx) * 4
+      const l = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]
+      if (l < lo) lo = l
+      if (l > hi) hi = l
+    }
+    return hi - lo <= HAZE_SMOOTH_RANGE
+  }
   const meanBox = (box, extra) => {
     const [x0, y0, x1, y1] = pixelBox(w, h, box)
-    let sr = 0, sg = 0, sb = 0, n = 0, nearWhite = 0
+    let sr = 0, sg = 0, sb = 0, n = 0, nearWhite = 0, haze = 0
     for (let y = y0; y < y1; y++) {
       for (let x = x0; x < x1; x++) {
         const i = (y * w + x) * 4
         const r = data[i], g = data[i + 1], b = data[i + 2]
         sr += r; sg += g; sb += b; n++
-        if (extra === 'nearWhite' && r > 235 && g > 235 && b > 235) nearWhite++
+        if (extra === 'nearWhite' && r > 235 && g > 235 && b > 235) { nearWhite++; if (isSmooth(x, y)) haze++ }
       }
     }
-    return { rgb: [round1(sr / n), round1(sg / n), round1(sb / n)], count: n, nearWhiteShare: round4(nearWhite / n), pxBox: [x0, y0, x1, y1] }
+    return { rgb: [round1(sr / n), round1(sg / n), round1(sb / n)], count: n, nearWhiteShare: round4(nearWhite / n), hazeShare: round4(haze / n), pxBox: [x0, y0, x1, y1] }
   }
 
   const zenith = meanBox(patches.skyZenith)
@@ -255,6 +269,7 @@ export function measureFrame(pngBuf, patches) {
     skyZenithRgb: zenith.rgb,
     horizonBandRgb: horizon.rgb,
     horizonNearWhiteShare: horizon.nearWhiteShare,
+    horizonHazeShare: horizon.hazeShare,
     carHoodRgb,
     carHoodTop5Rgb,
     greyShare: round4(grey / totalPx),
@@ -337,7 +352,7 @@ function stitchSideBySide(shotPath, platePath, outPath) {
 }
 
 /** Minimal pure-Node RGBA PNG encoder (used by `--self-check` for synthetic test frames). */
-function encodePngRgba(w, h, rgba) {
+export function encodePngRgba(w, h, rgba) {
   const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
   const chunk = (type, data) => {
     const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0)
@@ -399,6 +414,18 @@ function runSelfCheck() {
   if (mA.carHoodTop5Rgb[0] !== 255 || mA.carHoodTop5Rgb[1] !== 255) throw new Error(`bad carHoodTop5Rgb: ${JSON.stringify(mA.carHoodTop5Rgb)}`)
   if (Math.abs(mA.greyShare - 0.61) > 0.002) throw new Error(`expected greyShare~0.61, got ${mA.greyShare}`)
   if (Math.abs(mA.vividShare - 0.39) > 0.002) throw new Error(`expected vividShare~0.39, got ${mA.vividShare}`)
+
+  // Haze is not cloud (#1051): a flat white wash counts as haze; the same share of near-white as lumpy cumulus on blue does not.
+  const mFlat = measureFrame(pngA, { skyZenith: [0, 0, 1, 0.2], horizonBand: [0, 0.25, 1, 0.35] })
+  if (mFlat.horizonHazeShare !== 1) throw new Error(`a flat white band should be all haze, got ${mFlat.horizonHazeShare}`)
+  const rgbaC = new Uint8Array(w * h * 4)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4
+    const cloud = y >= 20 && y < 40 && ((Math.floor(x / 10) + Math.floor(y / 5)) % 2 === 0) // white blocks with hard edges on blue
+    rgbaC[i] = cloud ? 250 : 20; rgbaC[i + 1] = cloud ? 250 : 100; rgbaC[i + 2] = cloud ? 250 : 255; rgbaC[i + 3] = 255
+  }
+  const mC = measureFrame(encodePngRgba(w, h, rgbaC), { skyZenith: [0, 0, 1, 0.2], horizonBand: [0, 0.2, 1, 0.4] })
+  if (mC.horizonNearWhiteShare < 0.4 || mC.horizonHazeShare > 0.02) throw new Error(`cumulus must count as near-white but not as haze: ${mC.horizonNearWhiteShare} / ${mC.horizonHazeShare}`)
 
   // Second frame with 10% pixels shifted by +10 in R -> diff changedShare === 0.1.
   const rgbaB = new Uint8Array(rgba)
