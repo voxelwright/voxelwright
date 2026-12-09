@@ -79,10 +79,7 @@ The default vehicle acoustics path (`?acoustics=0` disables it) feeds driven bed
   `village-voice`; in Node `new Synth(rate).render(l, r)` gives the same samples. Messages: `define`, `notes`
   (twelve float64 each: frame, patch, pitch, size, force, held, left, right, low-pass, room, bus, piece), `set`,
   `hush`, and for a named held note `release`, `glide` and `place`.
-- `sound.ts`: the context, the unlock, `play(patch, {at, force, size, reach, ...})`, `listen(eye, yaw)`,
-  `hear(at)`. `kinds.ts`: the world's own patches, by the core's materials. `world.ts`: what the page tells
-  (tools, blasts, the solver's words, a frame) turned into plays and bed levels. `tap.ts`: a worklet that
-  copies what passes it, for checks and clips. `lab.html`: every sound, played by hand.
+- `sound.ts`: the context, the unlock (`pointerup`, `touchend`, `click`, `keydown`, plus `statechange` interruption recovery), `visibilitychange`/`pagehide`/`freeze` suspend, Master/SFX/Music/Mute bus scaling (`audio-prefs.ts`), `play(patch, {at, force, size, reach, ...})`, `listen(eye, yaw)`, `hear(at)`. `kinds.ts`: the world's own patches, by the core's materials. `world.ts`: what the page tells (tools, blasts, elevated/on-foot steps via `onFoot`, water plunge splash, unified street/police/player `policeSiren` sources, `setPaused(true)` combat/cleave/held-loop cleanup, the solver's words, a frame) turned into plays and bed levels. `tap.ts`: a worklet that copies what passes it, for checks and clips. `lab.html`: every sound, played by hand.
 
 ## Music (`page/sound/music/`)
 

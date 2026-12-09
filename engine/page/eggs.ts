@@ -50,6 +50,7 @@ import type { Crumbs } from './crumbs.ts'
 import type { Puffs } from './puffs.ts'
 import type { SfismEggKind } from './banner-fleet.ts'
 import { createBannerEggs } from './banner-eggs.ts'
+import { loadAudioPrefs, subscribeAudioPrefs, type AudioPrefs } from './sound/audio-prefs.ts'
 
 export interface EggsPage {
   device: GPUDevice
@@ -295,6 +296,18 @@ export function eggs(page: EggsPage) {
   // lets its sound play; its file comes after, whole, as a blob (a static host may not serve byte ranges).
   let media: HTMLVideoElement | null = null
   const files = new Map<string, Promise<string>>()
+  let currentAudioPrefs: AudioPrefs = loadAudioPrefs()
+  const syncEggMediaVolume = (m: HTMLVideoElement | null = media) => {
+    if (!m) return
+    const hidden = typeof document !== 'undefined' && document.hidden
+    m.volume = Math.max(0, Math.min(1, currentAudioPrefs.master * currentAudioPrefs.music))
+    m.muted = Boolean(running?.blocked || currentAudioPrefs.muted || hidden)
+  }
+  subscribeAudioPrefs((next) => {
+    currentAudioPrefs = next
+    syncEggMediaVolume()
+  })
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => syncEggMediaVolume())
   const element = () => {
     if (media) return media
     media = document.createElement('video')
@@ -304,6 +317,7 @@ export function eggs(page: EggsPage) {
     media.setAttribute('aria-hidden', 'true')
     media.style.display = 'none'
     document.body.append(media)
+    syncEggMediaVolume(media)
     media.addEventListener('ended', () => stop(false, true))
     return media
   }
@@ -342,7 +356,7 @@ export function eggs(page: EggsPage) {
   /** A tap again while its sound was held back: the sound, now. */
   const unblock = (current: NonNullable<typeof running>) => {
     current.blocked = false
-    current.media!.muted = false
+    syncEggMediaVolume(current.media ?? media)
     run(current)
     showPlayer()
     tell('Sound on.')
@@ -359,7 +373,7 @@ export function eggs(page: EggsPage) {
     if (running?.egg === egg && (running.title ?? TITLES(egg)) === label) return running.blocked ? unblock(running) : stop()
     stop(true, false, true)
     const m = element()
-    m.muted = false
+    syncEggMediaVolume(m)
     m.loop = false
     // Started inside the gesture before it has a file: some browsers let an element play sound later only if it was
     // first started from a tap.
@@ -485,7 +499,7 @@ export function eggs(page: EggsPage) {
     march.screen.portal = false
     page.setPortal?.(false)
     const m = element()
-    m.muted = false
+    syncEggMediaVolume(m)
     m.loop = false
     // Start inside the user gesture before the file arrives so sound & Web Audio Equalizer unlock on iOS/Chrome.
     wakeAudio()

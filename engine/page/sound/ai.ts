@@ -1058,25 +1058,25 @@ export function createAiAudio(
     const now = context.currentTime
     const isAi = mode === 'ai'
     const setGain = (bed: ActiveBed, v: number) => {
-      if (Math.abs(v - bed.lastGain) > 2e-4 || (v === 0 && bed.lastGain !== 0)) {
+      if (!(Math.abs(v - bed.lastGain) <= 2e-4) || (v === 0 && bed.lastGain !== 0)) {
         bed.lastGain = v
         bed.gain.gain.setTargetAtTime(v, now, 0.06)
       }
     }
     const setPan = (bed: ActiveBed, v: number, tau: number) => {
-      if (Math.abs(v - bed.lastPan) > 5e-4) {
+      if (!(Math.abs(v - bed.lastPan) <= 5e-4)) {
         bed.lastPan = v
         bed.panner.pan.setTargetAtTime(v, now, tau)
       }
     }
     const setRate = (bed: ActiveBed, v: number, tau: number) => {
-      if (Math.abs(v - bed.lastRate) > 5e-4) {
+      if (!(Math.abs(v - bed.lastRate) <= 5e-4)) {
         bed.lastRate = v
         bed.source.playbackRate.setTargetAtTime(v, now, tau)
       }
     }
     const setFreq = (bed: ActiveBed, v: number, tau: number) => {
-      if (Math.abs(v - bed.lastFreq) > 1.0) {
+      if (!(Math.abs(v - bed.lastFreq) <= 1.0)) {
         bed.lastFreq = v
         bed.filter.frequency.setTargetAtTime(v, now, tau)
       }
