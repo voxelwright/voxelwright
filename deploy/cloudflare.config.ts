@@ -40,7 +40,9 @@ function buildWorldWorker({ dev, feedbackR2 }) {
         notFoundHandling: "404-page",
         // /releases/ is the city's pinned release; /bay/ the road's marks and landmarks; /weather San Francisco's weather now;
         // /api/feedback & /api/admin/* community pin-reporting and Access-gated hotspot triage.
-        runWorkerFirst: ["/releases/*", "/bay/*", "/weather", "/api/feedback", "/api/admin/*"],
+        // Their stored `.br` copies are static assets (free, #1113): engine/page/stored.ts decodes them where the browser can.
+        // A `!` rule wins over the others, and `*` matches across folders (workers-shared rules-engine.ts).
+        runWorkerFirst: ["/releases/*", "/bay/*", "!/releases/*.br", "!/bay/*.br", "/weather", "/api/feedback", "/api/admin/*"],
       },
       entrypoint: "./world-worker.mjs",
       env: {

@@ -8,6 +8,7 @@
 //   [8..8+L]  JSON object mapping relative member path -> [byteOffset, byteLength]
 //   [8+L..]   concatenated raw member payloads
 
+import { fetchStored } from './stored.ts'
 import { releaseBuffer } from './wasm.ts'
 
 export interface PackConfig {
@@ -123,7 +124,7 @@ function acquirePack(url: string, pin: boolean): CachedPack | null {
     evicted: false,
     pinned: pin,
   }
-  const p = fetch(url).then(async (r) => {
+  const p = fetchStored(url).then(async (r) => {
     if (!r.ok) return null
     const buf = await r.arrayBuffer()
     const bytes = new Uint8Array(buf)

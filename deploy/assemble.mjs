@@ -18,7 +18,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { landingFiles, landingFront, LANDING_HEADERS } from './landing.mjs'
 import { withPublicLaunch } from './world-launch.mjs'
-import { securityHeaders } from './worker.mjs'
+import { BAY_CACHE, RELEASE_CACHE, securityHeaders } from './worker.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url)), repo = dirname(here)
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return resolve(repo, at > 0 ? process.argv[at + 1] : fallback) }
@@ -211,7 +211,8 @@ function assemble(folder, entries, headers, world) {
     const worldHeaders = [
       '# The realm (engine/dist-sf). Security headers on everything (worker.mjs holds them; the CSP names the inline',
       '# scripts of the pages above by hash). The release pointer is asked for every time, so a new pin shows at once; the',
-      '# release itself and the binary files are sent by worker.mjs, which sets their headers.',
+      '# release itself and the binary files are sent by worker.mjs, which sets their headers; their stored .br copies are',
+      '# static (engine/page/stored.ts decodes them) and get the same caching here.',
       '/*',
       ...security,
       ...(dev ? ['  X-Robots-Tag: noindex, nofollow'] : []),
@@ -241,6 +242,10 @@ function assemble(folder, entries, headers, world) {
       '# Pre-generated AI audio beds and SFX change only with an audio pack rebuild.',
       '/page/sound/ai/*',
       '  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000',
+      '/releases/*',
+      `  Cache-Control: ${RELEASE_CACHE}`,
+      '/bay/*',
+      `  Cache-Control: ${BAY_CACHE}`,
       '',
       headers,
     ].join('\n')

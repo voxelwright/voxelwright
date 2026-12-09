@@ -5,6 +5,7 @@
 // chase on the Ally had 39 ms a second of `ResponseBodyLoader::DidFinishLoadingBody` there, up to 14 ms in one frame.
 
 import { isPackCached, readPackedBytes } from './pack.ts'
+import { fetchStored } from './stored.ts'
 import { releaseBuffer } from './wasm.ts'
 
 /** What the page asks for: absolute URLs, because a worker resolves relative ones against its own script. */
@@ -60,7 +61,7 @@ export async function readFar<H extends { grouped?: boolean }>(ask: FarAsk, sign
   }
   if (signal?.aborted) { releaseBuffer(buf); throw aborted(signal) }
   if (!buf) {
-    const answer = await fetch(ask.url, signal ? { signal } : undefined)
+    const answer = await fetchStored(ask.url, signal ? { signal } : undefined)
     if (!answer.ok) throw new Error(`${answer.status}`)
     buf = await answer.arrayBuffer()
   }
