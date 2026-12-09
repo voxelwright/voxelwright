@@ -84,6 +84,14 @@ same file loaded again.
   the lower arc is scored; and a loaded tyre's hub sits a few pixels nearer the floor than its outline radius, so the fit
   lets the outline's bottom fall up to 0.08 R below the floor. `selftest.py` (run by `engine/test/car-assembler.mjs` when
   the venv is present) covers both on a synthetic view.
+- Tripo can return a "glassless" body whose windows are closed: solid surfaces painted to look like glass (#1002). The
+  assembler did not notice: `split` gave a cabin of 28,545 of 4,998,656 faces (0.6%), `reduce` spent 200 s on it, `openings`
+  wrote `{"openings_found": 0, "panes": []}` and exited 0, and `glass` died on `np.concatenate` of an empty list. Cabin /
+  faces measured 0.27 to 0.42 on every good body (0.272 car 2, 0.366 the Rove, 0.400 husk5, 0.422 husk4) and 0.0057 on the
+  closed one. `split.py` now stops under `MIN_CABIN_SHARE` (0.05) with the share, the floor and what to do, and `panes.py`
+  exits non-zero when it finds no opening. The runner removes a failed node's outputs, so the number survives in the
+  node's log and the runner's `last line:`. `selftest.py` holds a synthetic open and closed box for it. The fix for the
+  stop is upstream: generate the glassless body again, never lower the floor to pass one car.
 - `classify.py` and `wells.py` used to write their `classes`, `envelope` and `wells` folders beside the program. Run from the
   checkout, that put mesh-derived files in the repository. They now write to the working directory.
 - `glasspanes.py` rewrote the panes' `.npz` and `.json` in place. It also preferred a stale `panes-holefit.npz` left by an
