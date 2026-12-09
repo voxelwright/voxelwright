@@ -53,6 +53,7 @@ import { wasmView } from './wasm.ts'
 import { lent, type SharedLent } from './lent.ts'
 import { BUDGET, DEVICE, shareCore, streamCentre, TIER, WASM_SHARED_QUERY } from './bay.ts'
 import { LOCAL } from './local.ts'
+import { fetchStored } from './stored.ts'
 import { PACKS_ENABLED, readPackedJson, squarePackName } from './pack.ts'
 import { buildLidarDomeBorns, buildRobotaxiModel, buildStationBorns, ROBOTAXI_SERVICES, type RobotaxiModel, type RobotaxiService, type StationBorns } from './robotaxi.ts'
 import {
@@ -1936,7 +1937,7 @@ export function street(o: {
       const packed = await readPackedJson<T>(packUrl, `life/${relPath}`)
       if (packed) return packed
     }
-    return fetch(new URL(relPath, o.life)).then((r) => (r.ok ? (r.json() as Promise<T>) : null), () => null)
+    return fetchStored(new URL(relPath, o.life)).then((r) => (r.ok ? (r.json() as Promise<T>) : null), () => null)
   }
   /** Evicts 1 km street-life squares behind the player (`> keepMargin`) and past `BUDGET.maxStreetSquares` so plain driving stays O(1) in JS heap (#255), measured from the nearer of the eye and the stream centre ahead (`streetSquaresToEvict`, #651). Distances are in 0.1 m world cells (`4_500 = 450 m`, `6_000 = 600 m` on phones). */
   const evictFarSquares = (eye: readonly number[], aheadX: number, aheadZ: number) => {
@@ -3630,7 +3631,7 @@ export function street(o: {
       const packed = await readPackedJson<T>(carsPackUrl, `cars/${relPath}`)
       if (packed) return packed
     }
-    return fetch(new URL(relPath, o.cars)).then((r) => (r.ok ? (r.json() as Promise<T>) : null), () => null)
+    return fetchStored(new URL(relPath, o.cars)).then((r) => (r.ok ? (r.json() as Promise<T>) : null), () => null)
   }
   /** The kept vehicles' listing, and each of them: as the life files are, the first time street life is on (#81). */
   const EXCLUDED_STREET_CARS = new Set(['rove'])

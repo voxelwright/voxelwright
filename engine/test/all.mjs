@@ -76,6 +76,7 @@ let checks = [
   ['overlay-pass', 'node', ['test/overlay-pass.mjs'], false, here, { noCore: true }],
   ['far-upload', 'node', ['test/far-upload.mjs'], false, here, { noCore: true }],
   ['far-fetch', 'node', ['test/far-fetch.mjs'], false, here, { noCore: true }],
+  ['stored', 'node', ['test/stored.mjs'], false, here, { noCore: true }],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
   ['far-draws', 'node', ['test/far-draws.mjs'], false, here, { noCore: true }],
   ['hud-style-reads', 'node', ['test/hud-style-reads.mjs'], false, here, { noCore: true }],

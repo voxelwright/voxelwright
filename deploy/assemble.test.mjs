@@ -131,6 +131,9 @@ test('assemble separates the personal site from the public realm', (t) => {
   // security headers on everything; the CSP allows the page's inline scripts by hash and nothing inline otherwise
   const headers = read('dist-world/_headers')
   const all = headers.slice(headers.indexOf('/*\n'), headers.indexOf('/current.json'))
+  // The stored .br copies are static assets (#1113): they get the caching the Worker gives their plain addresses.
+  assert.match(headers, /^\/releases\/\*\n {2}Cache-Control: public, max-age=31536000, immutable$/m)
+  assert.match(headers, /^\/bay\/\*\n {2}Cache-Control: public, max-age=86400, stale-while-revalidate=604800$/m)
   const sha = (text) => `'sha256-${createHash('sha256').update(text).digest('base64')}'`
   const csp = all.match(/^ {2}Content-Security-Policy: (.+)$/m)[1]
   const gate = /<script>(\(function startRealm[\s\S]*?)<\/script>/.exec(index)?.[1]
@@ -221,7 +224,7 @@ test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with
     assert.equal(world.name, 'voxelwright')
     assert.deepEqual(world.domains, ['voxels.world', 'www.voxels.world', 'voxelwright.world', 'www.voxelwright.world'])
     assert.equal(world.entrypoint, './world-worker.mjs')
-    assert.deepEqual(world.assets.runWorkerFirst, ['/releases/*', '/bay/*', '/weather', '/api/feedback', '/api/admin/*'])
+    assert.deepEqual(world.assets.runWorkerFirst, ['/releases/*', '/bay/*', '!/releases/*.br', '!/bay/*.br', '/weather', '/api/feedback', '/api/admin/*'])
     assert.equal(world.env.ASSETS.type, 'assets')
     assert.equal(world.env.FEEDBACK_DB.type, 'd1')
     assert.equal(world.env.FEEDBACK_DB.id, '3b394a2f-5733-4822-bc01-3be5bfc7e57d')
