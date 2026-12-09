@@ -61,6 +61,22 @@ shape comes from (#262).
 - Change docs in the same pull request as their source. The [documentation gate](guide/documentation.md) enforces this: the `docs-coverage` check fails a branch that changes a component's source without touching its pages, unless a `Docs-unchanged:` line in a commit message or the PR body says why.
 - Track work in GitHub issues. Branches use `feature/`. Commit subjects use
   `[#<issue>] <change>`.
+- **Capture owner product vision in git:** Whenever the owner states a new
+  product requirement, quality bar, or release cutline decision in any thread,
+  update `release/v1-vision.md` (and `release/rubric.json` if it changes a
+  pillar's bar or subchecks) in a commit/PR before settling the thread — never
+  leave product requirements only in chat. Track Public Release 1 blockers in
+  GitHub Milestone `Public Release 1` with `v1:*` labels, express hard
+  dependencies with GitHub's native `blocked_by` links, label claimed tickets
+  `in-progress` (and owner-gated tickets `needs-owner`), check progress with
+  `node scripts/release-status.mjs`, and pick next unblocked tasks via
+  `node scripts/release-status.mjs --next`.
+- **No real vehicle brand names in repo or issues:** Never write real-world
+  car/vehicle brand or model names into GitHub issues, asset filenames, mesh
+  IDs, or shipped JSON metadata. Stick strictly to in-game names (`hoshi_wrt`,
+  `valor_duelist`, `marconi_3`, `toro_furia_60`, `caliber_hawk`, etc.),
+  describe vehicles by silhouette and archetype, keep real-world reference
+  photos private, and ask the owner for reference photos before building.
 - **Paused (owner, December 9, 2026): the `run-agent` launcher does not work.**
   Until the owner says it is fixed, don't add `run-agent` or `queued` labels
   and don't rely on `wave-trigger.yml`. To start an issue, launch a

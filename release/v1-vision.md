@@ -1,0 +1,200 @@
+# Voxelwright — Public Release 1 Vision & Requirements
+
+Canonical product spec and launch bar for **Public Release 1** (single-player San Francisco baseline at `voxels.world`).
+
+- **Git owns WHAT & HOW WE PROVE IT:** this document (`release/v1-vision.md`) holds every product requirement, design decision, and cutline; [`release/rubric.json`](rubric.json) binds each pillar to automated gates, watched paths, and commit-stamped sign-offs.
+- **GitHub owns WORK IN FLIGHT:** Milestone [**Public Release 1**](https://github.com/voxelwright/voxelwright/milestone/14) (`#14`) tracks all launch-blocking issues using `v1:*` pillar labels.
+- **Live scorecard & next unblocked queue:** run `node scripts/release-status.mjs` (or `--html` / `--snapshot`) for the full scorecard, and `node scripts/release-status.mjs --next` (optional `--label v1:<pillar>`) to list unclaimed, unblocked `Public Release 1` tasks (`-is:blocked -linked:pr -label:in-progress -label:needs-owner`). Use GitHub's native `blocked_by` relationships for hard dependencies, label claimed tickets `in-progress`, and label tickets waiting on owner input/reference photos `needs-owner`.
+
+> **Goal:** Consistency and an enjoyable baseline experience across the whole vertical slice. The game does not need to be feature-complete for Launch 1, but every visible system must feel intentional, cohesive, and free of glaring rough edges or soft-locks.
+
+---
+
+## Pillar 1 — Performance & Loading (`v1:perf`)
+
+- **Target hardware:** MacBook (Apple Silicon), ROG Ally, iPhone, and integrated iGPU desktop (e.g. Intel UHD 770).
+- **Framerate & smoothness:**
+  - Playable without major bugs, crashes, or severe performance issues.
+  - Stable framerate on MacBook, ROG Ally, and iPhone; **stable 30 fps floor on Minimal settings on integrated iGPU**, even if visual features are toned back significantly.
+  - **Zero gameplay stutter:** must pass `node engine/test/play-gate.mjs` on target hardware/profiles with settings a player actually gets.
+- **Cold & warm loading:**
+  - Loading (cold and warm) is stable and preloads all required world chunks, cars, people, and shaders **before** dismissing the loader.
+  - The camera hands off to third-person on the player's character **only when the game is fully ready** — zero post-landing stutter or hitches allowed (e.g. zero >50 ms frames in the first 10 s after handoff).
+  - Cold-load download weight and throttled-network arrival remain reasonable with an honest progress indicator.
+
+---
+
+## Pillar 2 — Cars (`v1:cars`)
+
+Owner bar (verbatim):
+> "As long as cars are instantly recognizable, owners of the cars can really feel them, the quality is consistent across the board (across car fleet, and across one car's qualities — e.g. good shape, poor material look, or good looking paint, and simplistic wheels) — we are good. Cars should not contrast with themselves and each other. The shape, consistency, material work and most importantly — the lighting — will do the work, even if we have less triangles given our constraints (but given that we have our bespoke engine that we shape into anything we need we have fewer constraints than many). Lighting is the most important — how it plays with the paint and coat, how taillights illuminate (both the animation and how it plays with its own car paint, asphalt, other cars and environment like smoke, same for front lights and other LEDs)."
+
+- **Fleet & intra-car consistency:** Every launch car uses the unified mesh car pipeline with matching material, wheel, glass, and reflection standards — verified in a side-by-side fleet lineup in both daylight and rainy night.
+- **Bespoke reference-matched reusable wheels (decoupled so new cars & wheels run in parallel):** Upgrade the car pipeline (`#1094`) to generate bespoke wheels directly from each car's reference image and store them as decoupled, reusable wheel assets referenced by wheel ID (ready for future vehicle customization across other cars). Because uncut car bodies already keep open wheel wells + arch metadata, new car body work (`#1080`, `#1081`, `#1087`) proceeds in parallel and simply saves a wheel reference crop, then binds its bespoke wheel ID once `#1094` lands — zero body re-generation. Wheels must be rendered on par with the rest of the car in materials, shading, clearcoat/metallic alloy response, tire rubber, and lighting — never simplistic stand-in wheels that contrast with the body.
+- **Lighting priority:** Clearcoat + OEM paint response to sky/envProbe IBL; crisp animated taillights, brake lights, headlights, and LEDs that visibly cast bounce/glow onto car paint, asphalt, nearby cars, and smoke.
+- **Naming & IP hygiene (strict):** Never put real-world vehicle brand or model names in GitHub tickets, asset filenames, mesh IDs, or shipped JSON metadata — stick strictly to in-game names (`toro_furia_60`, `toro_furia_classic`, `hoshi_wrt`, `valor_duelist`, `marconi_3`, `caliber_hawk`, etc.) everywhere in the repo. Describe vehicles by silhouette and archetype in specs/tickets, keep real-world reference photos only in private folders/docs, and **always ask the owner for reference photos before building** a new vehicle or wheel.
+- **Launch roster requirements:**
+  - **Intro showcase car:** **Toro Furia 6.0** (`toro_furia_60`) — early-2000s Italian mid-engine wedge supercar with flush fixed glass-covered headlights and twin round taillights (fitting cleanly into the uncut single-mesh + glass-lens headlight pipeline). The existing pop-up headlight model in code is renamed **Toro Furia Classic** (`toro_furia_classic`) and held for a post-launch release once articulated pop-up headlights ship.
+  - **Starter cars (3 SF / Bay Area choices awarded after intro — ask owner for reference photos before building):**
+    1. **Hoshi WRT** (`hoshi_wrt`) — new brand *Hoshi*, compact AWD rally sedan with hood scoop, flared fenders, and rear wing (popular in SF). Default color: **Blue**.
+    2. **Valor Duelist** (`valor_duelist`) — modern retro-styled 2-door American muscle coupe in **Yellow**, with quad round headlights, hood scoop, two black hood stripes, and black side-skirt stripes (modernized to blend cleanly with the roster).
+    3. **Marconi 3** (`marconi_3`) — sleek minimalist electric 4-door SF commuter sedan. Default color: **Red**.
+  - **Pre-release rename:** Rename `patrol` / `interceptor` to a pedestrian-friendly name: **Caliber Hawk** (`caliber_hawk`).
+  - **Delivery scooter:** Regenerate scooter using the same unified car pipeline; remove other bespoke delivery-only vehicles.
+
+---
+
+## Pillar 3 — Artstyle C Cohesion Floor (`v1:art`)
+
+Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s SEGA Arcade × Clean Sculpted Low-Poly Planar 3D) and tracker `#1039`.
+
+- **Launch 1 Bar ("Cohesion Floor" = `#1039` Phase 2 + Tier 1/2/3 alignment + artbook road surfaces):**
+  1. **Three-tier material hierarchy holds everywhere the player goes:**
+     - Tier 1 (Environment): electric cobalt day sky, rich cobalt-indigo night sky (never crushed flat black), saturated non-muddy 10 cm voxel facades (`2D`), balanced surface values with no blown/iridescent artifacts (`2C`), wet-night reflections (`2B`), and **improved road surface rendering matching the Style C artbook** (clean asphalt texture/value, crisp markings, convincing wet/specular response under day sun and night neon/taillights).
+     - Tier 2 (Characters): clean planar matte-satin 3D (zero 2D outlines) lit by the same sun, shadows, AO, GI, and neon as the world.
+     - Tier 3 (Hero Vehicles): sole mirror-gloss clearcoat surfaces in the world.
+  2. **Cold review bar:** Across all 7 Style C anchor cameras (hill street day, skyline day, pier day, golden hour, coastal fog dawn, Chinatown night, rain night), an unanchored reviewer sees one intentional art style with zero glaring "broken/legacy" eyesores.
+- **Deferred to Post-Launch (`#1039` Phases 3–4):** Bespoke set pieces (rooftop turntable garage `W-05`, harbor container yard `NR-05`), Chinatown lantern strings, full pixel-art signage pass, racing curbs everywhere.
+
+---
+
+## Pillar 4 — Character Models & Animation (`v1:chars`)
+
+- **Look & world integration:** Character models match Style C planar sculpted design (clean facets, matte-satin roughness) and sit convincingly in the world's lighting (real cast/received dynamic sun shadows, AO, GI, and matching materials — `#1065`, `#1066`).
+- **Animations:** Most common player and NPC interactions — locomotion (idle, walk, run, sprint, turning, strafing/backwards transitions) and on-foot combat — are animated competently without jarring snaps or voxel fallback regressions at normal play distances.
+
+---
+
+## Pillar 5 — On-Foot Combat (`v1:combat`)
+
+- **Baseline feel:** Competent and generally enjoyable — no major bugs, not frustrating.
+- **Core verbs:** Player can take cover, defend themselves, and use their arsenal reliably.
+- **Hit feedback:** Shots produce immediate, expected visual/audio/physical feedback when hitting NPCs, cars, and destructible voxel surfaces.
+- **3D weapon assets:** Replace current placeholder weapons with proper 3D weapon models (generated or sourced to match the visual hierarchy).
+
+---
+
+## Pillar 6 — Sound (`v1:sound`)
+
+- **Action coverage:** Every player and world action has at least one passable audio effect (driving, boost, collisions, footsteps, combat/weapons, impacts, police sirens, UI/phone/garage interactions).
+- **Audio hygiene & settings:**
+  - Master, SFX, and Music volume sliders + quick mute toggle in settings.
+  - Clean mute/pause on tab blur/backgrounding.
+  - No audio clipping, distortion, or stuck/runaway looping sounds.
+  - Reliable audio autoplay unlock on iOS Safari and desktop browsers.
+
+---
+
+## Pillar 7 — Controls & HUD (`v1:ux`)
+
+- **Style:** Ergonomic **GTA Online / FiveM-style** controls and HUD.
+- **Input parity:** Clean, comfortable controls and accurate glyphs across **keyboard + mouse**, **gamepad**, and **touch** (iPhone).
+- **Contextual prompts & recovery UX:**
+  - Car-flip HUD prompt appears reliably whenever the player's car flips.
+  - Stuck-in-geometry detection displays a recovery key prompt; Pause/Menu includes an **"Unstuck"** button.
+  - Clean pointer-lock Esc / re-entry without losing input or freezing.
+
+---
+
+## Pillar 8 — NPC & Police AI (`v1:ai`)
+
+- **Baseline reactions:** Pedestrians, traffic, and police exhibit basic, reasonable reactions to player actions (driving near/onto sidewalks, collisions, gunfire/combat, police pursuit, sight-line break & escape).
+- **No severe gridlock or zombie states** during normal free-roam and intro chases.
+
+---
+
+## Pillar 9 — First Intro Mission (`v1:intro`)
+
+Serves as both the **vertical-slice hook** (puts the player straight into high-energy action, leaving a great first impression and thirst for more) and the **organic tutorial** (gradually introducing driving, steering, boost, evading police, and using the garage).
+
+### Beat Sheet
+1. **Cold open chase:** Player is already driving the high-performance **Toro Furia 6.0**, pursued by SFPD (**Caliber Hawk** cruisers). Gradual on-screen prompts introduce steering, driving, and boost.
+2. **Escape & delivery:** Player breaks sight / hides from the police and delivers the Furia to the designated garage.
+3. **Garage contact & identity setup:**
+   - The mechanic/contact who ordered the Furia is impressed by the player's driving:
+     > *"Hah, they didn't lie about you, what's your name again? I might need someone with skills like yours."*
+   - Player enters their **name** and chooses their **player character model** (selectable from the full cast built so far).
+4. **Starter car reward (1 of 3):**
+   - Contact responds:
+     > *"Nice to meet you, {player}. Here, you'll need this — had a customer for it, but they will not be picking it up."*
+   - Player chooses **1 of 3 starter cars** (**Hoshi WRT** blue, **Valor Duelist** yellow w/ black hood & skirt stripes, or **Marconi 3** red).
+   - Chosen car is persisted as the player's owned starter vehicle: it spawns with them on future loads and can be summoned via Valet.
+   - Contact explains the garage heat-clearing loop:
+     > *"You can come into the shop anytime and I'll help you lose the heat, just make sure you're not followed."*
+5. **Valet app unlock on exit:**
+   - As the player drives/walks out of the garage, a phone message arrives from the mechanic:
+     > *"Sent you this app, this is on us — so you don't get stuck anywhere, consider this company benefits."*
+   - Clicking the message installs the **Valet app** on the player's phone.
+6. **Edge cases & persistence:**
+   - Wrecking, getting busted, or reloading mid-intro recovers cleanly without soft-locking.
+   - Returning players (save has `introCompleted`) skip the intro and spawn with their saved name, character model, Valet app, and starter car (with an option to replay intro if desired).
+
+---
+
+## Pillar 10 — Post-Intro Loop, Economy & Recovery (`v1:loop`)
+
+### Active Minutes 5–30 Loops (IN for Launch 1)
+1. **Police chases & shootouts** + **Garage / respray** (lose heat when unfollowed, respray/customize cars).
+2. **Deliveries (integrated with core game):**
+   - Regenerate delivery scooter through the unified car pipeline; remove other bespoke delivery-specific vehicles.
+   - Delivery vehicle is added as a free vehicle in the player's Valet.
+   - Delivery app lets the player purchase **delivery-specific upgrades** for their vehicles.
+   - Completing deliveries adds to the player's **overall in-game money**.
+3. **Auto Stores (buying & free test drives):**
+   - Drive/walk into an Auto Store matching real SF dealerships → **reuse existing Car Podium** UI/scene with **preset palm lighting** and no dev controls.
+   - Browse vehicle models, choose color and paint finish/polish, and buy with in-game money.
+   - **Test Drive button:** lets the player drive the car off the lot for free with zero punishment.
+   - **Buy button hover note:** *"More ways to earn money coming soon — feel free to drive it off the lot, this one's on us."*
+
+### Failure & Soft-Lock Recovery
+- **Death in combat:** Respawn at the nearest hospital (using existing SF hospital locations on the map).
+- **Driving / falling into the Bay:** Fade to black and quickly relocate the player to the nearest shore (no swimming in v1).
+- **Flipped car:** Flip controls work reliably and show the HUD prompt on how to flip.
+- **Stuck in geometry / models:** Automatic stuck detection shows a key prompt to recover; Pause/Menu also has an **"Unstuck"** button that moves the player (and current car if inside one) to the nearest flat ground.
+- **Arrested / busted by police:** Respawn at the nearest Police Department (PD).
+
+### Scope Pruning
+- Hide or disable half-finished prototypes, dev-only controls, and cut modes (street races, multiplayer) in public production builds.
+
+---
+
+## Pillar 11 — Public Launch Readiness & Infrastructure (`v1:public`)
+
+- **Single-player launch:** Multiplayer is explicitly out of scope and hidden/disabled for v1.
+- **Browser & WebGPU compatibility:**
+  - Warm, clear fallback card for unsupported browsers and in-app webviews (X, Reddit, Discord, Instagram) explaining how to open in a WebGPU-capable browser.
+  - Graceful handling of WebGPU device loss, tab backgrounding/resume, private browsing / blocked `localStorage`.
+- **Branding & social sharing:**
+  - Polished Open Graph share image (`/og.png`) for social media previews plus updated `voxels.world` logo and favicon.
+  - Visible credits and data attributions (`CREDITS.md` / `DATA-LICENSES.md`).
+  - No dev banners, test rooftop boards, or debug overlays leaking into production.
+- **Cloudflare, CDN & Viral Cost Protection (CRITICAL):**
+  - Audit package and asset delivery strategy, Cloudflare Worker routing, Cache-Control / edge caching, Brotli/chunking, R2/Worker invocation counts, and cold-load latency.
+  - **Hard constraint:** This is a free, owner-funded hobby project with $0 revenue. Architecture must survive a viral traffic spike without runaway Cloudflare Worker, R2, or egress bills (maximize static/CDN edge caching, minimize uncached Worker hits, cap/protect paid bindings like D1/R2/AI).
+- **Release & Deploy Process:**
+  - Split CI deploy before public announcement: auto-deploy `main` to a **staging/dev environment** (e.g. `dev.voxels.world`) for fast agent & owner verification, while **production `voxels.world` deploy + GitHub Release notes** becomes an explicit **manual `workflow_dispatch`** (triggerable by the owner or an agent on request).
+- **Public feedback intake:** Easy in-game bug report button (extending F8 / `#828`) attaching device, GPU, FPS, and flight-recorder context.
+
+---
+
+## Explicitly Deferred to Post-Launch (v1 Cutline)
+
+Keep these **out** of Milestone `Public Release 1`:
+- **Multiplayer** (shared worlds, lobbies, `master/`, WebRTC sync, griefing controls).
+- **Street Races** (needs dedicated polish pass; cut/hidden for v1).
+- **Global City Expansion** (Odesa, Paris, Waves 4–5 `#830`–`#833`).
+- **Neural Voxel R&D** (Colab teacher/student pipeline, Steps 1–3).
+- **Style C Phase 3–4 Decorative Set Pieces** (rooftop turntable garage `W-05`, container yard `NR-05`, Chinatown lantern strings, racing curbs everywhere).
+- **Articulated car sub-parts & Toro Furia Classic** (pop-up headlights for the 1991 Furia Classic, active spoilers, opening doors/hoods).
+- **Swimming** (replaced by fade-to-black shore recovery in v1).
+- **Expanded Economy / Jobs** (addressed via free Test Drive in Auto Stores for v1).
+
+---
+
+## Decision Log
+
+- **2026-12-09 (Owner):** Enforced strict IP/naming hygiene: never put real-world car brand/model names in GitHub tickets, asset filenames, mesh IDs, or shipped JSON metadata (use strictly in-game names like `toro_furia_60`, `hoshi_wrt`, `valor_duelist`, `marconi_3`, `caliber_hawk`); describe vehicles by silhouette/archetype and ask owner for reference photos before building.
+- **2026-12-09 (Owner):** Added **bespoke reference-matched reusable wheels** (`#1094`, rendered on par with car body materials & lighting), decoupled via wheel-ID binding so new v1 car bodies and bespoke wheels build in parallel without blocking each other.
+- **2026-12-09 (Owner):** Locked intro showcase car to **Toro Furia 6.0** (fixed-headlight wedge supercar nose); renamed the existing pop-up model in code to **Toro Furia Classic** and deferred it to post-launch.
+- **2026-12-09 (Owner):** Added **improved road surfaces rendering matching the Style C artbook** to the Launch 1 Artstyle C cohesion floor.
+- **2026-12-09 (Owner):** Locked Public Release 1 as single-player launch; cut Street Races from v1; confirmed Toro Furia as intro showcase car; selected 3 SF starter cars (Hoshi WRT blue, Valor Duelist yellow w/ black stripes, Marconi 3 red); renamed `patrol`/`interceptor` → Caliber Hawk; defined integrated Deliveries + Auto Stores podium w/ free Test Drive; specified all 5 failure/recovery behaviors (hospital, shore fade, flip prompt, stuck detection + Unstuck, PD respawn); mandated Cloudflare viral cost-protection audit and staging vs manual prod deploy split.

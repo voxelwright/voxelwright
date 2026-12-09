@@ -1206,5 +1206,13 @@
     "engine/sf/assemble/reduce_fast.py": "lines:^(PRE_FACTOR|CAGE, RAY|AGREE|NSMOOTH, FEAT|FIT_ITERS)|^(OUT_TRIS, CAB_TRIS)|po\\.padding|^def (fit|mikk|vertex_normals)",
     "engine/sf/assemble/reduce_dec.mjs": "lines:NORMAL_WEIGHT|simplifyWithUpdate",
     "engine/sf/assemble/requirements.txt": "lines:xatlas"
+  },
+  "release/v1-vision.md": {
+    "release/rubric.json": [
+      "milestone.title",
+      "milestone.number",
+      "levels"
+    ],
+    "scripts/release-status.mjs": "lines:^//   node scripts/release-status\\.mjs"
   }
 }
