@@ -581,6 +581,26 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     shadows: false,
     podiumDarkroom: false,
   }
+  const huskWorldEnvProbeScratch: { texture: GPUTextureView; sampler: GPUSampler; weight: number; maxMip: number; exposureScale: number; softboxGain: number } = {
+    texture: null as unknown as GPUTextureView,
+    sampler: null as unknown as GPUSampler,
+    weight: 1,
+    maxMip: 0,
+    exposureScale: 1,
+    softboxGain: 1,
+  }
+  const huskWorldSkyShScratch: { shBuffer: GPUBuffer; exposure: number; blend: number } = {
+    shBuffer: null as unknown as GPUBuffer,
+    exposure: 1,
+    blend: 0,
+  }
+  const huskWorldScratch: HuskStreetInput['world'] = {
+    globals: march.globals,
+    sunMap: march.sun.all,
+    localLights: march.localLights.buffer,
+    envProbe: null,
+    skySh: null,
+  }
 
   // Reusable GPU render pass attachments and descriptors.
   const reflColorAttach: [GPURenderPassColorAttachment] = [
@@ -956,10 +976,34 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       } else {
         probeHero = heroPieces[0] ?? (off.has('streetCars') ? undefined : nearestPosed(streetMeshCars, v.eye))
       }
+      let probePos: readonly [number, number, number] | undefined = probeHero?.pos
+      // When no old voxel hero car is the probe anchor (e.g. street mesh cars only, or hero/streetCars off),
+      // anchor the city envProbe to the player's ridden car, nearest mesh-drawn car piece, or camera eye (#961).
+      const huskActive = huskStreet() as HuskStreet | null
+      if (probePos === undefined && huskActive && !indoors && !podiumActive && !off.has('husk')) {
+        const ridden = ph?.alive.riding !== null && ph?.alive.riding !== undefined ? ph.alive.where(ph.alive.riding)?.at : undefined
+        if (ridden) {
+          probePos = ridden
+        } else if (falling) {
+          let bestPiece: Piece | undefined
+          let bestD2 = Infinity
+          const list = falling.list()
+          for (let i = 0; i < list.length; i++) {
+            const p = list[i]
+            if (!p.meshDrawn) continue
+            const dx = p.pos[0] - v.eye[0], dy = p.pos[1] - v.eye[1], dz = p.pos[2] - v.eye[2]
+            const d2 = dx * dx + dy * dy + dz * dz
+            if (d2 < bestD2) { bestD2 = d2; bestPiece = p }
+          }
+          probePos = bestPiece?.pos ?? v.eye
+        } else {
+          probePos = v.eye
+        }
+      }
       let probeHeroJumped = false
-      if (probeHero !== undefined) {
-        const px = probeHero.pos[0], py = probeHero.pos[1], pz = probeHero.pos[2]
-        if (probeHero !== lastProbeHero) {
+      if (probePos !== undefined) {
+        const px = probePos[0], py = probePos[1], pz = probePos[2]
+        if (probeHero !== lastProbeHero || !Number.isFinite(lastProbePosX)) {
           if (podiumHost || !Number.isFinite(lastProbePosX)) {
             probeHeroJumped = true
           } else {
@@ -967,6 +1011,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             probeHeroJumped = dx * dx + dy * dy + dz * dz > 600 * 600
           }
           lastProbeHero = probeHero
+        } else {
+          const dx = px - lastProbePosX, dy = py - lastProbePosY, dz = pz - lastProbePosZ
+          if (dx * dx + dy * dy + dz * dz > 600 * 600) probeHeroJumped = true
         }
         lastProbePosX = px; lastProbePosY = py; lastProbePosZ = pz
       }
@@ -974,8 +1021,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       envProbeOptsScratch.fog = fogLvl
       envProbeOptsScratch.shadows = (flags & SHADOWS) !== 0
       envProbeOptsScratch.podiumDarkroom = podiumDarkroom
-      const envProbeNow = probeHero !== undefined && !podiumDarkroom && !isDebugOrPlain && !off.has('envProbe')
-        ? march.updateEnvProbe(encoder, probeHero.pos, envProbeOptsScratch)
+      const envProbeNow = probePos !== undefined && !podiumDarkroom && !isDebugOrPlain && !off.has('envProbe')
+        ? march.updateEnvProbe(encoder, probePos, envProbeOptsScratch)
         : null
 
       const prepareHero = (
@@ -1273,7 +1320,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const heroFrame = mainHero?.frame
       const drawSource = showSource && prepareSourceDisplay(to, v, overlayTemporal, false)
       // A generated car drawn as its mesh on the street (#961, `?huskCar=`): its voxel look was hidden in collect.
-      const husk = huskStreet() as HuskStreet | null; let drawHusk = false
+      const husk = huskActive; let drawHusk = false
       if (husk && !indoors && !podiumActive && !off.has('husk')) {
         heroSunScratch[0] = march.sun.s[0]; heroSunScratch[1] = march.sun.s[1]; heroSunScratch[2] = march.sun.s[2]; heroSunScratch[3] = 1
         const h = huskInputScratch; h.width = to.size[0]; h.height = to.size[1]; h.format = to.format; h.view = v; h.cameraCut = taaReset
@@ -1281,7 +1328,29 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         h.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO; h.writeVelocity = overlayTemporal?.writeVelocity ?? false
         h.sun = heroSunScratch; h.sunColour = march.overlaySun; h.ambient = march.overlayAmbient
         h.tubeLights = march.tubeLights.buffer; h.knobs = march.knobs.buffer
-        h.world = { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }
+        huskWorldScratch.globals = march.globals
+        huskWorldScratch.sunMap = march.sun.all
+        huskWorldScratch.localLights = march.localLights.buffer
+        if (envProbeNow) {
+          huskWorldEnvProbeScratch.texture = envProbeNow.texture
+          huskWorldEnvProbeScratch.sampler = envProbeNow.sampler
+          huskWorldEnvProbeScratch.weight = 1
+          huskWorldEnvProbeScratch.maxMip = envProbeNow.maxMip
+          huskWorldEnvProbeScratch.exposureScale = 1
+          huskWorldEnvProbeScratch.softboxGain = 1
+          huskWorldScratch.envProbe = huskWorldEnvProbeScratch
+        } else {
+          huskWorldScratch.envProbe = null
+        }
+        if (skyLutActive && skyLut) {
+          huskWorldSkyShScratch.shBuffer = skyLut.shBuffer
+          huskWorldSkyShScratch.exposure = skyExposure
+          huskWorldSkyShScratch.blend = dayFade * (1 - 0.90 * overcast)
+          huskWorldScratch.skySh = huskWorldSkyShScratch
+        } else {
+          huskWorldScratch.skySh = null
+        }
+        h.world = huskWorldScratch
         drawHusk = husk.prepare(huskInputScratch as HuskStreetInput)
       }
       const drawSigns = !podiumActive && !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)
