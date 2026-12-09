@@ -14,7 +14,8 @@
 #   largest hole <= the baseline's largest (or 4 cm2).
 #  panes: (a) gap: rays whose source first hit is the main cabin (labels 1|2), more than 60 mm inside the envelope
 #   (GATE_ENVELOPE, from classify.py), and that cross no pane; (b) poke: rays whose source first hit is outside-class at depth t and a pane is hit before
-#   t - 2 mm; (c) smooth: max deviation of each pane from its own bicubic height field, mm; (d) left/right areas within 5%.
+#   t - 2 mm; (c) smooth: max deviation of each pane from its own bicubic height field, mm; (d) left/right areas within 5%;
+#   (e) overlap: rays crossing two panes within OVER_MM of each other (a pane run on under its neighbour); largest patch <= 4 cm2.
 import sys, os, json, time, io, warnings
 warnings.filterwarnings("ignore")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -28,7 +29,7 @@ Image.MAX_IMAGE_PIXELS = None
 EXPECTED = ['pane_windscreen', 'pane_rear', 'pane_left_front_door', 'pane_left_rear_door', 'pane_left_quarter',
             'pane_right_front_door', 'pane_right_rear_door', 'pane_right_quarter']
 glbp, srcp, clsp, labp, outp = sys.argv[1:6]; basep = sys.argv[6] if len(sys.argv) > 6 else None
-NV = int(os.environ.get('GATE_VIEWS', '300')); GAP_DEPTH_MM = 60.0
+NV = int(os.environ.get('GATE_VIEWS', '300')); GAP_DEPTH_MM = 60.0; OVER_MM = 60.0
 env = dict(np.load(os.environ['GATE_ENVELOPE'])) if os.environ.get('GATE_ENVELOPE') else None
 t0 = time.time()
 def load(path):
@@ -70,7 +71,7 @@ res['outside_deviation_mm'] = {'mean': round(float(d.mean()), 3), 'p99': round(f
 # ray views
 srcn = {'pos': SP, 'tri': SI, 'uv': src['uv'], 'img': src['img']}
 ss, _ = scene(srcn); opq = [n for n in (outside, cabin) if n is not None]; sa_, ida = scene(*opq)
-plist = list(panes.values()); sp_ = scene(*plist)[0] if plist else None
+plist = list(panes.values()); sp_ = scene(*plist)[0] if plist else None; pscenes = [scene(q)[0] for q in plist]; pnames = list(panes.keys())
 allm = opq + plist; sall, idall = scene(*allm)
 base = None
 if basep:
@@ -78,7 +79,7 @@ if basep:
 centre = (SP.min(0) + SP.max(0)) / 2; radius = np.linalg.norm(np.ptp(SP, 0)) / 2 * 1.02
 pitch = 10.0 / MM; n = int(2 * radius / pitch) + 1; g = (np.arange(n) - n / 2) * pitch
 mcab = (lab >= 1) if lab is not None else (cls == 1)
-st = dict(cmp=0, bad=0, patch=0, patch_view=-1, sil=0, hole=0, hole_base=0, hole_max=0, hole_view=-1, gap=0, gap_max=0, poke=0, poke_max=0, gap_views=0, poke_views=0, bare=0, bare_max=0, bare_view=-1, hole_base_max=0)
+st = dict(cmp=0, bad=0, patch=0, patch_view=-1, sil=0, hole=0, hole_base=0, hole_max=0, hole_view=-1, gap=0, gap_max=0, poke=0, poke_max=0, gap_views=0, poke_views=0, bare=0, bare_max=0, bare_view=-1, hole_base_max=0, over=0, over_max=0, over_view=-1, over_pairs={})
 box = np.ones((3, 3), bool)
 for vi, v in enumerate(directions(300)[::max(1, 300 // NV)]):
     ax = np.cross(v, [0, 1, 0] if abs(v[1]) < .9 else [1, 0, 0]); ax /= np.linalg.norm(ax); bx = np.cross(v, ax)
@@ -127,6 +128,17 @@ for vi, v in enumerate(directions(300)[::max(1, 300 // NV)]):
         poke = hs & (cls[fs] == 0) & hp & ((ts - tp) * MM > 2.0)
         st['gap'] += int(gap.sum()); st['poke'] += int(poke.sum()); st['gap_views'] += int(gap.any()); st['poke_views'] += int(poke.any())
         st['gap_max'] = max(st['gap_max'], int(gap.sum())); st['poke_max'] = max(st['poke_max'], int(poke.sum()))
+        # overlap (#1002): a ray that crosses two panes within OVER_MM of each other (one pane run under its neighbour)
+        hi_ = np.nonzero(hp)[0]
+        if len(plist) > 1 and len(hi_):
+            Rh = o3d.core.Tensor(R.numpy()[hi_]); tk = np.stack([q.cast_rays(Rh)['t_hit'].numpy() for q in pscenes], 1)
+            o_ = np.argsort(tk, 1); ts_ = np.take_along_axis(tk, o_, 1); dd = (ts_[:, 1] - ts_[:, 0]) * MM; two = np.isfinite(dd) & (dd < OVER_MM)
+            ov = np.zeros(n * n, bool); ov[hi_[two]] = True; st['over'] += int(two.sum())
+            for a_, b_ in zip(o_[two, 0], o_[two, 1]):
+                k_ = '+'.join(sorted((pnames[a_], pnames[b_]))); st['over_pairs'][k_] = st['over_pairs'].get(k_, 0) + 1
+            if two.any():
+                m_ = np.bincount(ndimage.label(ov.reshape(n, n))[0].ravel())[1:].max()
+                if m_ > st['over_max']: st['over_max'], st['over_view'] = int(m_), vi
 res['seen_colour'] = {'compared_rays': st['cmp'], 'bad_share': round(st['bad'] / max(st['cmp'], 1), 5), 'largest_patch_cm2': st['patch'], 'patch_view': st['patch_view'], 'views': NV, 'pitch_mm': 10}
 res['cabin_bare'] = {'rays': st['bare'], 'largest_patch_cm2': st['bare_max'], 'view': st['bare_view']}
 res['holes'] = {'silhouette_rays': st['sil'], 'hole_rays': st['hole'], 'baseline_hole_rays': st['hole_base'] if basep else None,
@@ -145,12 +157,13 @@ for nm in ('front_door', 'rear_door', 'quarter'):
     if l and r: lr[nm] = round(abs(l['area_m2'] - r['area_m2']) / max(l['area_m2'], r['area_m2']), 3)
 res['panes'] = pinfo; res['pane_lr_area_diff'] = lr
 res['pane_rays'] = {k: st[k] for k in ('gap', 'gap_views', 'gap_max', 'poke', 'poke_views', 'poke_max')}
+res['pane_overlap'] = {'rays': st['over'], 'largest_patch_cm2': st['over_max'], 'view': st['over_view'], 'pairs': st['over_pairs'], 'depth_mm': OVER_MM}
 res['openings_missing_pane'] = [e for e in EXPECTED if e not in panes]
 ex = res['holes']['excess_rays']
 res['pass'] = {'seen_colour_patch_le_25cm2': st['patch'] <= 25, 'cabin_bare_patch_le_4cm2': st['bare_max'] <= 4,
                'holes_excess_le_0.1pct_and_largest_le_baseline_or_4cm2': ex <= 0.001 * st['sil'] and st['hole_max'] <= max(4, st['hole_base_max']),
                'one_pane_per_opening': not res['openings_missing_pane'] and len(panes) == len(EXPECTED),
-               'pane_no_gap': bool(panes) and st['gap'] == 0, 'pane_no_poke': bool(panes) and st['poke'] == 0,
+               'pane_no_gap': bool(panes) and st['gap'] == 0, 'pane_no_overlap_le_4cm2': bool(panes) and st['over_max'] <= 4, 'pane_no_poke': bool(panes) and st['poke'] == 0,
                'pane_smooth_le_1mm': bool(pinfo) and max(p['fit_dev_max_mm'] for p in pinfo.values()) <= 1.0,
                'pane_lr_area_within_5pct': bool(lr) and max(lr.values()) <= 0.05,
                'texel_le_5mm': res.get('outside_texel_mm', 99) <= 5.0, 'deviation_p99_le_0.8mm': res['outside_deviation_mm']['p99'] <= 0.8}

@@ -61,12 +61,12 @@
       "name": "openings", "tool": "python", "program": "panes.py", "uses": ["glbio.py", "open_parts.py"],
       "args": ["{body}", "{work}/labels.npy", "{work}/envelope/car.npz", "{work}/wells/car.json", "{work}/outside.glb", "{work}/openings", "{work}/classes-fixed.npy"],
       "inputs": ["{body}", "{work}/labels.npy", "{work}/envelope/car.npz", "{work}/wells/car.json", "{work}/outside.glb", "{work}/classes-fixed.npy"],
-      "outputs": ["{work}/openings/panes.npz", "{work}/openings/panes.json", "{work}/openings/pane-covered-faces.npy"]
+      "outputs": ["{work}/openings/panes.npz", "{work}/openings/panes.json", "{work}/openings/pane-covered-faces.npy", "{work}/openings/apertures.npz"]
     },
     {
       "name": "glass", "tool": "python", "program": "glasspanes.py", "uses": ["glbio.py"],
       "args": ["{body}", "{work}/labels.npy", "{glass}", "{work}", "{work}/openings"],
-      "inputs": ["{body}", "{work}/labels.npy", "{glass}", "{work}/openings/panes.npz", "{work}/openings/panes.json"],
+      "inputs": ["{body}", "{work}/labels.npy", "{glass}", "{work}/openings/panes.npz", "{work}/openings/panes.json", "{work}/openings/apertures.npz"],
       "outputs": ["{work}/panes.npz", "{work}/panes.json"]
     },
     {
