@@ -1,7 +1,7 @@
 // The San Francisco realm's sky (#450), from the static folder: beside test/sf.mjs, which measures
 // the rest of the realm. Served as any host of plain files serves it, opened in Chrome with WebGPU.
 //
-//   node test/sf-look.mjs [--no-build] [--base dist-sf-base] [--only gate,look,steady] [--rounds 5] [--shots ~/.village/engine/sf/look]
+//   node test/sf-look.mjs [--no-build] [--dist dist-sf] [--base dist-sf-base] [--only gate,look,steady] [--rounds 5] [--shots ~/.village/engine/sf/look]
 //
 // It says:
 //   - gate: what the march costs on a clear dry day at the park's camera, at street level on Taylor St and 150 m over
@@ -22,22 +22,26 @@
 // or from this checkout before the change. Without it the gate fails (`--only look` leaves it out).
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, film, has, here, quiet, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
-const dist = join(here, arg('dist', 'dist-sf')), base = join(here, arg('base', 'dist-sf-base')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'look'))
+const dist = resolve(here, arg('dist', 'dist-sf')), base = resolve(here, arg('base', 'dist-sf-base')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'look'))
 const only = new Set(arg('only', 'gate,look,steady').split(',')), rounds = Number(arg('rounds', '5'))
 const round = (n, to = 2) => Math.round(n * 10 ** to) / 10 ** to
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs')], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
   console.log(built.stdout.trim())
+}
+if (!existsSync(join(dist, 'sf/index.html'))) {
+  console.error(`No SF build at ${dist}. Build it first or omit --no-build.`)
+  process.exit(1)
 }
 mkdirSync(shots, { recursive: true })
 

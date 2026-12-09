@@ -914,6 +914,7 @@ struct Skybridge {
 }
 
 const SKYBRIDGE_CLEAR: i32 = 48; // 4.8 m clearance over road/plaza
+const SKYBRIDGE_MAX_ROAD_GRADE: f32 = 0.4; // generous for a continuous crossing, below a cut between switchback legs
 
 impl Skybridge {
     #[inline]
@@ -1948,8 +1949,9 @@ fn refresh_adjacent_skybridges(packs: &mut [Pack], added_key: (i32, i32, i32)) {
 /// over Howard St, Pier 39 over The Embarcadero, and Japan Center over Webster St).
 /// Consecutive collinear outer-ring edges are merged first so split footprint walls match their full span.
 /// A span is a pair of antiparallel edges >= 8 m long separated by 1.5..15.0 m with open street/plaza/grass on
-/// both sides; spans that cross ROAD on both sides (with an elevated deck above `SKYBRIDGE_CLEAR`) become
-/// elevated skybridges, and narrow connected spans (<= 5.5 m, e.g. Pier 39's L-shaped legs) propagate at elbows.
+/// both sides. A pair of ROAD samples gives crossing evidence only if the ground between them has a
+/// plausible road grade. Spans with that evidence and a deck above `SKYBRIDGE_CLEAR` become skybridges,
+/// and narrow connected spans (<= 5.5 m, e.g. Pier 39's L-shaped legs) propagate at elbows.
 /// A span that joins no building at either end while the road beside it runs on past an end is a house standing
 /// between two roads, not a bridge (the Presidio's houses on Sherman Road and Simonds Loop, #425).
 fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
@@ -1980,6 +1982,15 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
             }
         }
         255
+    };
+    let ground_at = |x: f32, z: f32| -> f32 {
+        let (xi, zi) = (x.floor() as i32, z.floor() as i32);
+        // The class grid extends past the tile's DEM. Use the tile holding the ground at the probe. Until it is
+        // loaded, this tile's edge stands in, so a flat span at a seam still opens.
+        std::iter::once(p).chain(others)
+            .find(|q| (1..=10).contains(&q.tstep) && q.holds(xi, zi))
+            .unwrap_or(p)
+            .ground_height(xi, zi)
     };
     let sample_pack_h = |q: &Pack, x: f32, z: f32| -> Option<i32> {
         let xi = x.floor() as i32;
@@ -2108,8 +2119,9 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
                 let (snx, snz) = (sign * nx, sign * nz);
                 let samples = ((ov / 20.0) as i32).max(4);
                 let mut inb = 0i32;
-                let mut both_road = 0i32;
-                let mut both_road_street = 0i32;
+                let mut road_pairs = 0i32;
+                let mut crossings = 0i32;
+                let mut street_crossings = 0i32;
                 let mut both_open = 0i32;
                 let mut max_clear_h = i32::MIN;
                 let out_d = perp * 0.5 + 25.0;
@@ -2117,24 +2129,30 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
                     let t = lo + ov * (s as f32 / samples as f32);
                     let mx = ax + uax * t + snx * (perp * 0.5);
                     let mz = az + uaz * t + snz * (perp * 0.5);
-                    let c1 = cls_at(mx - snx * out_d, mz - snz * out_d);
-                    let c2 = cls_at(mx + snx * out_d, mz + snz * out_d);
+                    let (x1, z1) = (mx - snx * out_d, mz - snz * out_d);
+                    let (x2, z2) = (mx + snx * out_d, mz + snz * out_d);
+                    let (c1, c2) = (cls_at(x1, z1), cls_at(x2, z2));
                     if c1 == 255 || c2 == 255 {
                         continue;
                     }
                     inb += 1;
-                    if c1 == ROAD && c2 == ROAD {
-                        both_road += 1;
-                        let cm = cls_at(mx, mz);
-                        if matches!(cm, ROAD | PAVEMENT) {
-                            both_road_street += 1;
-                        }
-                        if let Some(h) = height_at(mx, mz) {
-                            max_clear_h = max_clear_h.max(h);
-                        }
-                    }
                     if matches!(c1, ROAD | PAVEMENT | GRASS_HERE) && matches!(c2, ROAD | PAVEMENT | GRASS_HERE) {
                         both_open += 1;
+                    }
+                    if c1 != ROAD || c2 != ROAD {
+                        continue;
+                    }
+                    road_pairs += 1;
+                    // A switchback can put road on both sides of a building, several metres apart in height.
+                    if (ground_at(x2, z2) - ground_at(x1, z1)).abs() > 2.0 * out_d * SKYBRIDGE_MAX_ROAD_GRADE {
+                        continue;
+                    }
+                    crossings += 1;
+                    if matches!(cls_at(mx, mz), ROAD | PAVEMENT) {
+                        street_crossings += 1;
+                    }
+                    if let Some(h) = height_at(mx, mz) {
+                        max_clear_h = max_clear_h.max(h);
                     }
                 }
                 if inb >= 3 && both_open * 10 >= inb * 6 {
@@ -2143,11 +2161,11 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
                     // street right-of-way (PAVEMENT/ROAD) or span a wide arterial (>= 5 road samples).
                     let has_deck = max_clear_h >= SKYBRIDGE_CLEAR + 8;
                     let wide_ok = if perp <= 55.0 {
-                        both_road >= 2
+                        crossings >= 2
                     } else if perp <= 100.0 {
-                        both_road >= 2 && (both_road_street >= 2 || both_road >= 5)
+                        crossings >= 2 && (street_crossings >= 2 || crossings >= 5)
                     } else {
-                        ring.len() > 4 && both_road < inb && (both_road_street >= 2 || both_road >= 5)
+                        ring.len() > 4 && road_pairs < inb && (street_crossings >= 2 || crossings >= 5)
                     };
                     // A skybridge joins something: at least one end of the span runs into a building (the rest of its own
                     // footprint, or the next one). A house standing on its own between two roads (the Presidio's, whose
@@ -3286,6 +3304,55 @@ impl Evidence {
 /// stays at mid.
 fn style_c_loud(hue: u8) -> bool {
     matches!(hue, 4..=11 | 17..=19)
+}
+
+/// Style C's roofs: a deck colour and the lighter cap its roofline trim takes (`style_c_cap`), one pair per building.
+/// Seven of the twelve are mid greys and five are warm (sand, tan, terracotta, brown, red-brown), about the mix the
+/// roofs and copings in day plates C-00 and DR-02 show. A flat top under a high sun displays about half again over its
+/// palette value, so these are the dusty tones; the deep ones drew tomato red beside the plates' soft terracotta.
+const STYLE_C_ROOFS: [(u8, u8); 12] = [
+    (grey(8), grey(7)),
+    (grey(9), grey(7)),
+    (grey(10), grey(8)),
+    (colour(3, 8), colour(3, 8)), // sand
+    (grey(9), grey(7)),
+    (colour(1, 8), colour(1, 8)), // terracotta
+    (grey(10), grey(8)),
+    (colour(2, 8), colour(2, 8)), // tan
+    (grey(8), grey(7)),
+    (colour(2, 9), colour(2, 8)), // brown
+    (grey(9), grey(7)),
+    (colour(1, 9), colour(1, 8)), // red-brown
+];
+
+/// The pair of `STYLE_C_ROOFS` a building's key draws.
+#[inline]
+fn style_c_roof(key: u32) -> (u8, u8) {
+    STYLE_C_ROOFS[(hash(key as i32, 0, 0x2007_70e5) % STYLE_C_ROOFS.len() as u32) as usize]
+}
+
+/// The colour a roof is drawn in. The bake's roof tints are aerial greys (colour bytes 1 to 11, sRGB 0.86 to 0.29,
+/// most of them light: tar and gravel read light from above), and a flat roof under a high sun comes out near-white
+/// (#1101). Under Style C a grey roof takes its building's own tone (`style_c_roof`), so neighbouring roofs can be
+/// told apart. Darker greys, hues and the material's own colour are left. Style off returns the tint as it is, without
+/// asking for the key.
+#[inline]
+fn roof_tint(tint: u8, key: impl FnOnce() -> u32) -> u8 {
+    if is_style_c() && (1..=11).contains(&tint) { style_c_roof(key()).0 } else { tint }
+}
+
+/// Style C's roofline cap (#1101): the top course of a cornice or eave trim stands out past the wall, and where it was
+/// paper white (the material's own, a pale grey or a palest hue) it drew a broken white line round every dark deck.
+/// There it takes the lighter step of the building's roof tone. `dy` is the cell's height from the roof; only the top
+/// course changes, and the wall face under it never does.
+#[inline]
+fn style_c_cap(k: Kind, b: &Building, dy: i32, size: i32) -> Kind {
+    if !is_style_c() || dy <= -size {
+        return k;
+    }
+    let c = (k >> 8) as u8;
+    let paper = c <= grey(4) || (c >= 16 && (c - 16) % 10 == 0);
+    if paper { kind(material(k), style_c_roof(style_c_key(b)).1) } else { k }
 }
 
 /// Whether a wall's colour is a pale painted tone, which Style C makes more vivid (`style_c_boost`).
@@ -9049,7 +9116,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 if living_roof_foliage(*tint) {
                     kind(GRASS, *tint)
                 } else {
-                    kind(ROOFING, *tint)
+                    kind(ROOFING, roof_tint(*tint, || style_c_key(b)))
                 }
             } else if mid < clear_y + 4 {
                 kind(CONCRETE, grey(5))
@@ -9081,7 +9148,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 } else if living_roof_foliage(*tint) {
                     kind(GRASS, *tint)
                 } else {
-                    kind(ROOFING, *tint)
+                    kind(ROOFING, roof_tint(*tint, || style_c_key(b)))
                 }
             } else if let Some(form) = tower_base(b, p, mid - c.g, size) {
                 form
@@ -9102,7 +9169,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             }
         }
         What::Mass(roof, tint, wall) => if mid > *roof { 0 } else if mid > *roof - size {
-            if material(*wall) == GLASS { kind(GLASS, colour(14, 7)) } else if living_roof_foliage(*tint) { kind(GRASS, *tint) } else { kind(ROOFING, *tint) }
+            if material(*wall) == GLASS { kind(GLASS, colour(14, 7)) } else if living_roof_foliage(*tint) { kind(GRASS, *tint) } else { kind(ROOFING, roof_tint(*tint, || u32::from(*wall))) }
         } else { *wall },
         What::By(b, p, roof, stepped) => {
             if size == 1 && mid <= c.g + c.kerb {
@@ -9172,7 +9239,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             }
             // Multi-step classical roofline cornice & eave trim (preserving all #60 stepped/pitched/short guards).
             if let Some(k) = cornice_at(b, p, up, top, *stepped, size) {
-                return k;
+                return style_c_cap(k, b, up - top, size);
             }
             // Rich 3D bay-window projections on flat-fronted residential street fronts.
             if let Some(k) = synthetic_bay_at(b, p, up, top, street_y, size) {
@@ -11946,14 +12013,14 @@ mod tests {
         clear();
     }
 
-    #[test]
-    fn wide_skybridge_with_split_edge_stays_open_and_paints_asphalt_across_full_width() {
+    fn wide_skybridge_tile(rise_per_metre: i16, gw: i32) -> Vec<u8> {
         // Reproduces Two Embarcadero Center's 9.5 m wide landscaped pedestrian skybridge over Davis St:
         // - Road runs N-S across x in 120..280 (16 m wide), ground at y = 25.
         // - Skybridge spans E-W across x in 60..355 (29.5 m long), z in 150..245 (9.5 m wide),
         //   with a collinear split + duplicate vertex on the north edge (60 -> 325 -> 325 -> 355).
         // - Middle walkway slab sits at y = 81 (5.6 m above ground) between 8.0 m (y = 105) planter edges.
-        let (gw, gstep, tw, tstep) = (41i32, 10i32, 80i32, 5i32);
+        // `gw` is the ground grid's samples a side, 10 cells apart; 41 covers the whole class grid.
+        let (gstep, tw, tstep) = (10i32, 80i32, 5i32);
         let verts: &[[i32; 3]] = &[
             [60, 150, 3],
             [325, 150, 3],
@@ -11966,11 +12033,15 @@ mod tests {
         for w in [0x3159_4142i32, 0, 0, 400, gstep, gw, 0, 0, tstep, tw, 0, 0, 1, verts.len() as i32, 0, 0] {
             bytes.extend(w.to_le_bytes());
         }
-        for _ in 0..(gw * gw) { bytes.extend(25i16.to_le_bytes()); }
+        for r in 0..gw {
+            for _ in 0..gw {
+                bytes.extend((25 + r as i16 * rise_per_metre).to_le_bytes());
+            }
+        }
         for r in 0..tw {
             let z = r * tstep;
             let roof_y: i16 = if (185..215).contains(&z) { 81 } else { 105 };
-            for _ in 0..tw { bytes.extend(roof_y.to_le_bytes()); }
+            for _ in 0..tw { bytes.extend((roof_y + (z as i16 + 5) * rise_per_metre / 10).to_le_bytes()); }
         }
         for r in 0..tw {
             let z = r * tstep;
@@ -11994,6 +12065,39 @@ mod tests {
         for w in [0i32, verts.len() as i32, wall as i32, trim as i32, style as i32, 25] { bytes.extend(w.to_le_bytes()); }
         for v in verts { for c in v { bytes.extend(c.to_le_bytes()); } }
 
+        bytes
+    }
+
+    #[test]
+    fn a_building_between_two_legs_of_a_steep_switchback_stays_solid() {
+        // The opposing road samples differ by 8.7 m over 14.5 m. The high roof of the
+        // building between them gives clearance, so the old detector accepted the road pair.
+        let bytes = wide_skybridge_tile(6, 41);
+        clear();
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+        assert_ne!(material(top(200, 195)), ASPHALT, "the slope between the roads keeps its own surface");
+        assert_ne!(kind_single(200, 155, 195), 0, "the building stays solid at ground level");
+        clear();
+    }
+
+    #[test]
+    fn a_flat_skybridge_whose_far_road_is_past_the_loaded_ground_still_opens() {
+        // The ground stops at z = 260, short of the south road probes at z = 270, as at a tile seam
+        // before the neighbour loads. The class grid still says road there.
+        let bytes = wide_skybridge_tile(0, 27);
+        clear();
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+        assert_eq!(kind_single(200, 40, 198), 0, "open air at car height under the bridge");
+        clear();
+    }
+
+    #[test]
+    fn wide_skybridge_with_split_edge_stays_open_and_paints_asphalt_across_full_width() {
+        let bytes = wide_skybridge_tile(0, 41);
         clear();
         let at = room(bytes.len());
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
@@ -14733,6 +14837,57 @@ mod style_c_walls_tests {
 }
 
 #[cfg(test)]
+mod style_c_roofs {
+    use super::*;
+
+    /// #1101: under Style C a grey roof takes one of the building's roof tones (several greys and several warm ones,
+    /// none pale); hues, own and dark greys are left; and with the style off every tint is drawn as it is.
+    #[test]
+    fn style_c_roofs_vary_by_building_and_style_off_is_unchanged() {
+        style(false);
+        for t in 0..=255u8 { assert_eq!(roof_tint(t, || panic!("style off asked for a key")), t, "style off changed roof tint {t}"); }
+        style(true);
+        let mut seen = std::collections::BTreeSet::new();
+        for key in 0..2000u32 {
+            let r = roof_tint(3, || key);
+            assert_eq!(r, roof_tint(9, || key), "a building's roof takes one tone whatever grey was baked");
+            seen.insert(r);
+        }
+        let greys = seen.iter().filter(|&&c| c < 16).count();
+        let warm = seen.iter().filter(|&&c| c >= 16 && (c - 16) / 10 <= 3).count();
+        assert!(greys >= 3 && warm >= 4 && greys + warm == seen.len(), "roof tones {seen:?}");
+        for (deck, cap) in STYLE_C_ROOFS {
+            for c in [deck, cap] {
+                assert!(c >= grey(7), "roof tone {c} is pale");
+                assert!(c < 16 || !matches!((c - 16) % 10, 0 | 1 | 7), "roof tone {c} is pale");
+            }
+        }
+        for t in (0..=0u8).chain(12..=255) { assert_eq!(roof_tint(t, || 1), t, "style on changed non-pale roof tint {t}"); }
+        style(false);
+    }
+
+    /// #1101: only the top course of a paper-white roofline changes; coloured trim, the courses under it and the style
+    /// off are left.
+    #[test]
+    fn style_c_cap_takes_the_paper_white_top_course_only() {
+        let b = Building { first: 0, count: 0, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None, storey: 32, module: 30, home: false, special: 0, ground_floor: 0, seed: 7, base: 0, has_surveyed_bays: false, eave_med: 100, low: [0, 0], high: [200, 200] };
+        let white = kind(PLASTER, WHITE);
+        style(false);
+        assert_eq!(style_c_cap(white, &b, 0, 1), white);
+        style(true);
+        for dy in [0, 1] {
+            let k = style_c_cap(white, &b, dy, 1);
+            assert!(k != white && material(k) == PLASTER, "cap at dy={dy} stayed paper white");
+        }
+        assert_eq!(style_c_cap(white, &b, -1, 1), white, "the course under the cap is the wall's");
+        assert_ne!(style_c_cap(white, &b, -1, 2), white, "a 20 cm cell at dy=-1 is the top course");
+        let red = kind(PLASTER, colour(0, 4));
+        assert_eq!(style_c_cap(red, &b, 0, 1), red, "coloured trim is left");
+        style(false);
+    }
+}
+
+#[cfg(test)]
 mod style_c_census {
     use super::*;
 
@@ -14776,5 +14931,57 @@ mod style_c_census {
         println!("tiles raw {raw}, other {other}");
         println!("plaster walls [own, grey, hue] {plaster:?}; changed {changed:?}; changed hued by tone {tones:?}");
         println!("buildings {all}, repainted {ruled} ({:.0}%), homes among them {homes}", 100.0 * ruled as f64 / all.max(1) as f64);
+    }
+    /// Roof tint bytes over built samples of the densest packs (#1101): `VW_STYLE_C_TILES=<dir> cargo test --lib
+    /// style_c_census::roofs -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn roofs() {
+        let Ok(dir) = std::env::var("VW_STYLE_C_TILES") else { return };
+        let mut files: Vec<_> = std::fs::read_dir(dir).expect("dir").flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "bay"))
+            .map(|e| (e.metadata().map_or(0, |m| m.len()), e.path())).collect();
+        files.sort();
+        let mut hist = std::collections::BTreeMap::<u8, usize>::new();
+        let mut n = 0usize;
+        for (_, path) in files.iter().rev().take(40) {
+            let bytes = std::fs::read(path).expect("read");
+            let Some(p) = read_bay1(&bytes, false) else { println!("unread {}", path.display()); continue };
+            for j in 0..p.tw {
+                for i in 0..p.tw {
+                    let (x, z) = (p.tx0 + i * p.tstep + p.tstep / 2, p.tz0 + j * p.tstep + p.tstep / 2);
+                    if !matches!(p.building_idx(x, z), Some((_, probe)) if probe.inside) { continue }
+                    *hist.entry(p.tint[(j * p.tw + i) as usize]).or_default() += 1;
+                    n += 1;
+                }
+            }
+        }
+        let mut v: Vec<_> = hist.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        println!("built samples {n}");
+        for (t, k) in v.iter().take(30) { println!("tint {t:3}: {k:8} ({:.1}%)", 100.0 * *k as f64 / n as f64); }
+    }
+    /// Tall buildings' wall kinds over every pack (#1101): `VW_STYLE_C_TILES=<dir> cargo test --lib
+    /// style_c_census::towers -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn towers() {
+        let Ok(dir) = std::env::var("VW_STYLE_C_TILES") else { return };
+        let mut hist = std::collections::BTreeMap::<(u8, u8), usize>::new();
+        let mut n = 0usize;
+        for e in std::fs::read_dir(dir).expect("dir").flatten() {
+            if !e.path().extension().is_some_and(|x| x == "bay") { continue }
+            let bytes = std::fs::read(e.path()).expect("read");
+            let Some(p) = read_bay1(&bytes, false) else { continue };
+            for b in &p.buildings {
+                if b.eave_med - b.base < 400 { continue }
+                *hist.entry((material(b.wall), (b.wall >> 8) as u8)).or_default() += 1;
+                n += 1;
+            }
+        }
+        let mut v: Vec<_> = hist.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        println!("towers over 40 m {n}");
+        for ((m, c), k) in v.iter().take(25) { println!("material {m:2} colour {c:3}: {k:5}"); }
     }
 }

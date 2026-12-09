@@ -14,6 +14,7 @@ import type { DrivingFrame, EngineFrame } from '../feature-registry.ts'
 import type { CarPlayFeature } from '../features/carplay.ts'
 import type { PacingFeature } from '../features/pacing.ts'
 import type { FroxelFogApplyParams, FroxelFogPass } from '../froxel-fog.ts'
+import { isDofActive, isLookCompositeActive } from '../looks.ts'
 import type { GlowPass, GlowSource, PortalMask } from '../glow.ts'
 import { createFrameCost, passesInOrder, type FrameCost } from '../gpu-frame-cost.ts'
 import type { GraphicsSetupChoice } from '../graphics-setup.ts'
@@ -138,6 +139,7 @@ interface MutableOverlayFrameInput {
   isDebugOrPlain: boolean
   cameraCut: boolean
   taaActive: boolean
+  overlayAuxNeeded: boolean
   taaReset: boolean
   upscaleActive: boolean
   upscaleMode: UpscaleMode
@@ -564,6 +566,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     isDebugOrPlain: false,
     cameraCut: false,
     taaActive: false,
+    overlayAuxNeeded: false,
     taaReset: false,
     upscaleActive: false,
     upscaleMode: 'tsr',
@@ -623,11 +626,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const settlerSample: {
     dtMs: number; eligible: boolean; tier: QualityTier; driving: boolean
     scale: number; floor: number; shed: number; clocked: boolean
-    totalGpuMs: number; budgetMs: number; lateShare: number; workCpuMs: number; given: boolean; whole: boolean
+    totalGpuMs: number; budgetMs: number; lateShare: number; workCpuMs: number; given: boolean; whole: boolean; canLock30: boolean
   } = {
     dtMs: 0, eligible: false, tier: getActiveTier(), driving: false,
     scale: 1, floor: 0.5, shed: 0, clocked: false,
-    totalGpuMs: 0, budgetMs: 16.67, lateShare: 0, workCpuMs: 0, given: false, whole: false,
+    totalGpuMs: 0, budgetMs: 16.67, lateShare: 0, workCpuMs: 0, given: false, whole: false, canLock30: false,
   }
 
   // In-flight timestamp readback metadata (guarded by `clock.busy` so at most one readback runs at a time).
@@ -700,25 +703,26 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const onDissolveShown = () => farModel.shown()
 
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) return
+    const resume = () => {
+      if (document.hidden || isLost()) return
       const now = performance.now()
       frameClock.resumed = true
       frameClock.last = now
+      frameRan = now
       world.resetWatchdog(now)
       if (getTicking() && getTickSentAt() > 0) setTickSentAt(now)
       // WebKit/iOS can invalidate the WebGPU canvas swapchain while backgrounded even when the device survives.
-      if (!isLost()) {
-        try { context.configure({ device, format: gpu.format, alphaMode: getPortalAlpha() ? 'premultiplied' : 'opaque' }) } catch { /* handled on draw or device.lost */ }
-      }
-    })
+      try { context.configure({ device, format: gpu.format, alphaMode: getPortalAlpha() ? 'premultiplied' : 'opaque' }) } catch { /* handled on draw or device.lost */ }
+    }
+    document.addEventListener('visibilitychange', resume)
+    globalThis.addEventListener?.('pageshow', (event) => { if (event.persisted) resume() })
   }
 
   const frame = (now: number, inBurst?: boolean) => {
     if (isLost()) return
     const podiumActive = getPodiumActive ? getPodiumActive() : initialPodiumActive
     // (While a burst draws, the screen's own frames wait: the burst's frames are all the GPU is given.)
-    if (bursting && inBurst !== true) { requestAnimationFrame(frame); return }
+    if ((bursting || document.hidden) && inBurst !== true) { requestAnimationFrame(frame); return }
     streamProbe.raf(now)
     try {
       // At rest, a screen frame that comes too soon after the last one drawn is let go by, unseen by the watchers too: what
@@ -989,6 +993,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const sceneOut = sceneRenderer.renderScenePass(sceneInputScratch)
 
       const upscaleMode = getUpscaleMode()
+      const pillars = getPillars()
+      const glowLook = pillars?.glowLookForFrame((now - started) / 1000) ?? null
+      const overlayAuxNeeded = Boolean(isLookCompositeActive(glowLook) || isDofActive(glowLook))
       let heroFrame: HeroFrame | undefined
       let drewPieces = false
       let froxelFogRan = false
@@ -1009,6 +1016,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         overlayInputScratch.isDebugOrPlain = sceneOut.isDebugOrPlain
         overlayInputScratch.cameraCut = cameraCut
         overlayInputScratch.taaActive = sceneOut.taaActive
+        overlayInputScratch.overlayAuxNeeded = overlayAuxNeeded
         overlayInputScratch.taaReset = sceneOut.taaReset
         overlayInputScratch.upscaleActive = sceneOut.upscaleActive
         overlayInputScratch.upscaleMode = upscaleMode
@@ -1045,7 +1053,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       let taaRan = false
       const taaPass = getTaaPass()
       const froxelFog = getFroxelFog()
-      const pillars = getPillars()
       if (sceneOut.upscaleActive && taaPass) {
         paceRan(PACE_GPU_POST_FX)
         canvasSizeScratch[0] = canvas.width
@@ -1141,7 +1148,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           fxNow,
           fxNow ? to.depth : null,
           portalMask,
-          pillars?.glowLookForFrame((now - started) / 1000) ?? null,
+          glowLook,
           march.day,
           worldRate,
           shown.low,
@@ -1290,10 +1297,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           && !navigator.webdriver && !document.hidden
           && (!first || first.engaged) && !mapSys?.opaque && !globalThis.VW_LANDING && !podiumActive
           && !interiorSys?.active && !paused && !menuPaused && !resetInProgress && getResetWarmFrames() === 0
-          // (Streaming frames count where the governor reads the frame's whole GPU cost: in a chase the world is
-          // nearly always arriving somewhere, and those frames are the play the tier must hold, #941. Late intervals
-          // alone, as a phone has, are not trusted while it arrives.)
-          && seen.near > 0 && (world.stats.stale === 0 || g.whole) && (now - lastColdShadeDrawAt > 4000),
+          // (Streaming frames count once past the opening 3 s arrival window or where the governor reads the frame's whole
+          // GPU cost: in a chase sectors arrive ahead of the car continually, and gating phones on `stale === 0` wiped
+          // `floorMs` to zero during active driving, #941. Menus, landing, cold shaders and resets still clear on phones.)
+          && seen.near > 0 && (now - seen.near >= 3000 || world.stats.stale === 0 || g.whole) && (now - lastColdShadeDrawAt > 4000),
         )
         settlerSample.tier = getActiveTier()
         settlerSample.driving = g.role === 'drive'
@@ -1308,6 +1315,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         settlerSample.workCpuMs = workCpuMs
         settlerSample.given = g.given
         settlerSample.whole = g.whole
+        settlerSample.canLock30 = pacing.tier !== 'xr' && pacing.rate > 30
         autoDetectCtrl.tickSettler(settlerSample as AutoSettlerSample)
       }
       paceProbe.noteStructuralFrame(gap)

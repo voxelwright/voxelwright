@@ -2,7 +2,7 @@
 // bodies and the world as they meet it. The page tells it of each blast, which answers with
 // what the blast threw out and loosened, and then asks it every frame to move the bodies on. It answers in the core's own
 // words (told.ts reads them). Everything is done in the order asked.
-import { dropped, near, need, open, setTaken } from './bay.ts'
+import { dropped, ground, holds, near, need, open, setTaken, unpin } from './bay.ts'
 import { SLEEPERS_A_LOOK, sleepWatch } from './sleep-watch.ts'
 import { wasmView } from './wasm.ts'
 
@@ -262,6 +262,37 @@ let queue: Promise<void> = Promise.resolve()
  */
 let dead = false
 
+export interface LandingGroundAsk {
+  id: number
+  x: number
+  z: number
+  radius: number
+  reply: MessagePort
+}
+
+// A recovery probe runs alongside ordinary steps. Keep its tiles until the page's
+// release arrives in the same FIFO as the figure or vehicle placement.
+const landingPins = new Map<number, () => void>()
+function finishLanding(id: number): void {
+  landingPins.get(id)?.()
+  landingPins.delete(id)
+}
+async function prepareLanding({ id, x, z, radius, reply }: LandingGroundAsk): Promise<void> {
+  const pins: object[] = []
+  let cancelled = false, settled = false, ok = false
+  landingPins.set(id, () => { cancelled = true; if (settled) unpin(pins) })
+  try {
+    const core = await ready, lowX = x - radius, lowZ = z - radius, highX = x + radius + 1, highZ = z + radius + 1
+    const why = await ground(core, lowX, lowZ, highX, highZ, 1, 2000, pins)
+    ok = !why && holds(core, lowX, lowZ, highX, highZ, 1)
+  } catch { /* The page can retry without placing a body. */ }
+  settled = true
+  if (cancelled) unpin(pins)
+  else if (!ok) finishLanding(id)
+  reply.postMessage(ok && !cancelled)
+  reply.close()
+}
+
 async function handle(data: Ask): Promise<void> {
   if (dead) return
   const podium = (data as unknown as { podium?: boolean }).podium
@@ -428,6 +459,14 @@ const unsupported = (core: Core): Pick<Answer, 'asleepUnsupported'> => {
   return { asleepUnsupported: { count, id: count && at ? at(0) : 0, at: count && at ? [at(1), at(2), at(3)] : [0, 0, 0], unjudged: core.bodies_asleep_unjudged?.() ?? 0 } }
 }
 
-self.onmessage = (e: MessageEvent<Ask>) => {
-  queue = queue.then(() => handle(e.data)).catch(() => {})
+self.onmessage = (e: MessageEvent<Ask | { prepareLanding: LandingGroundAsk } | { finishLanding: number }>) => {
+  const data = e.data
+  if ('prepareLanding' in data) {
+    void prepareLanding(data.prepareLanding)
+    return
+  }
+  queue = queue.then(() => {
+    if ('finishLanding' in data) finishLanding(data.finishLanding)
+    else return handle(data)
+  }).catch(() => {})
 }

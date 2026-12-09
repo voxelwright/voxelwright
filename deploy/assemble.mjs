@@ -3,10 +3,10 @@
 //     "/lite/", the blog under "/blog/", robots.txt, 404.html and the site's own _headers; and the realm's first view at
 //     "/" (#708): the realm build's landing/ (engine/sf/landing.mjs) beside them, its page laid over the personal one
 //     (landing.mjs). No other realm files and no alpha notice.
-//   - deploy/dist-world (voxelwright.world): the SF realm (engine/dist-sf, from `node engine/sf/build.mjs`) at the root:
+//   - deploy/dist-world (voxels.world): the SF realm (engine/dist-sf, from `node engine/sf/build.mjs`) at the root:
 //     its sf/ folder (the page, the release pointer, the release, kept things, eggs, credits) becomes "/", beside the
-//     engine's page/, kit/, blocks/ and bay/, with the alpha notice, the world's own share card (og-world.png at
-//     /og.png), the site's favicon, social metadata, a dark 404 and security headers whose CSP names each inline
+//     engine's page/, kit/, blocks/ and bay/, with a browser fallback, the game's share card and icon, social
+//     metadata, a dark 404 and security headers whose CSP names each inline
 //     script of the pages by its SHA-256 (worker.mjs holds the policy). The release's street graphs stay out: the
 //     page never asks for them (sf/build.mjs reads them from ~/.village to draw the road's marks).
 // The Brotli copies are kept only where worker.mjs sends them (releases/, bay/); the platform compresses the rest.
@@ -17,7 +17,7 @@ import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, m
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { landingFiles, landingFront, LANDING_HEADERS } from './landing.mjs'
-import { withNotice } from './notice.mjs'
+import { withPublicLaunch } from './world-launch.mjs'
 import { securityHeaders } from './worker.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url)), repo = dirname(here)
@@ -49,15 +49,14 @@ for (const file of files(realm)) {
   if (path.startsWith('sf/')) path = path.slice(3)
   if (path.endsWith('.br') && !SENT_BY_WORKER(path)) continue
   if (BROTLI_ONLY_BINARY(path) && existsSync(`${file}.br`)) continue
-  if (UNUSED(path)) continue
+  if (UNUSED(path) || (!dev && path.startsWith('races/'))) continue
   if (path.startsWith('landing/')) continue // zahynailo.dev's (below)
   placeWorld(file, path)
 }
-placeWorld(join(here, 'alpha.js'), 'alpha.js')
-placeWorld(join(here, 'alpha-sign.webp'), 'alpha-sign.webp')
 placeWorld(join(here, 'og-world.png'), 'og.png')
+placeWorld(join(here, 'logo-world.png'), 'logo.png')
 placeWorld(join(here, 'manifest.webmanifest'), 'manifest.webmanifest')
-for (const icon of ['icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png']) {
+for (const icon of ['favicon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png']) {
   placeWorld(join(here, 'icons', icon), `icons/${icon}`)
 }
 
@@ -84,35 +83,32 @@ if (existsSync(join(landingAt, 'index.html'))) {
 ${LANDING_HEADERS}`
 } else console.log(`assemble: no landing in ${relative(repo, realm)}: zahynailo.dev's / is the plain front page (node engine/sf/build.mjs)`)
 
-// The site's favicon, as its build published it under the blog.
-const favicon = siteFiles.get('blog/favicon.svg')
-if (!favicon) fail(`${relative(repo, site)} holds no blog/favicon.svg: cd site && npm run build`)
-placeWorld(favicon, 'favicon.svg')
 const personal = 'https://zahynailo.dev'
-const worldOrigin = dev ? 'https://dev.voxels.world' : 'https://voxelwright.world'
-const TITLE = dev ? 'Voxelwright (Dev) — San Francisco' : 'Voxelwright — San Francisco'
-const DESCRIPTION = 'San Francisco at true size in 10 cm voxels, drawn live with WebGPU in the browser. Walk it, drive it, or make things in it by talking to your own AI.'
-const CARD_ALT = 'The Voxelwright plate over San Francisco’s voxel skyline: “San Francisco in 10 cm WebGPU voxels”, voxelwright.world.'
+const worldOrigin = dev ? 'https://dev.voxels.world' : 'https://voxels.world'
+const FAVICON = '<link rel="icon" href="/icons/favicon.png" sizes="32x32" type="image/png">'
+const TITLE = dev ? 'Voxelwright (Dev) — San Francisco' : 'voxels.world — San Francisco'
+const DESCRIPTION = 'Walk or drive through a full-scale San Francisco made of 10 cm voxels. Play in your browser at voxels.world.'
+const CARD_ALT = 'The voxels.world wordmark and voxel globe above the words San Francisco, over the city skyline.'
 const attr = (text) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 function worldPage(html) {
   // The built realm embeds its board destinations as JSON. Leave third-party and realm asset URLs alone.
   // It opens on the map, as if PLAY had been pressed (#708, main.ts): the first view is zahynailo.dev's landing now.
   const page = html.replace(/(["'])\/blog\//g, `$1${personal}/blog/`)
-    .replace(/<html lang="en"/, '<html lang="en" data-opens="map"')
+    .replace(/<html\b/, `<html ${dev ? '' : 'data-public-release '}data-opens="map"`)
     .replace(/<title>[^<]*<\/title>/, `<title>${attr(TITLE)}</title>`)
-    .replace('<link rel="icon" href="data:,">', '<link rel="icon" href="/favicon.svg" type="image/svg+xml">')
+    .replace('<link rel="icon" href="data:,">', '')
   const themeMeta = /<meta\s+name="theme-color"/i.test(page) ? '' : '<meta name="theme-color" content="#10141a">\n'
   const robotsMeta = dev ? '<meta name="robots" content="noindex, nofollow">\n' : ''
-  return page.replace('</head>', `${themeMeta}${robotsMeta}<link rel="manifest" href="/manifest.webmanifest">
+  return withPublicLaunch(page.replace('</head>', `${FAVICON}\n${themeMeta}${robotsMeta}<link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Voxelwright">
+<meta name="apple-mobile-web-app-title" content="voxels.world">
 <link rel="canonical" href="${worldOrigin}/">
 <meta name="description" content="${attr(DESCRIPTION)}">
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="Voxelwright">
+<meta property="og:site_name" content="voxels.world">
 <meta property="og:title" content="${attr(TITLE)}">
 <meta property="og:description" content="${attr(DESCRIPTION)}">
 <meta property="og:url" content="${worldOrigin}/">
@@ -126,12 +122,12 @@ function worldPage(html) {
 <meta name="twitter:description" content="${attr(DESCRIPTION)}">
 <meta name="twitter:image" content="${worldOrigin}/og.png">
 <meta name="twitter:image:alt" content="${attr(CARD_ALT)}">
-</head>`)
+</head>`))
 }
 
 // The world's 404, in the realm's dark (#10141a) with the kit's plate colours. No inline script, so nothing to hash.
 const NOT_FOUND = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Page not found · Voxelwright</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><meta name="robots" content="noindex">
+<title>Page not found · voxels.world</title>${FAVICON}<meta name="robots" content="noindex">
 <style>
 :root { color-scheme: dark; }
 html, body { margin: 0; min-height: 100%; background: #10141a; color: #e8ebf2; }
@@ -167,9 +163,8 @@ function assemble(folder, entries, headers, world) {
   rmSync(out, { recursive: true, force: true })
   const hashes = new Set()
   const page = (path, html) => {
-    const published = withNotice(html)
-    for (const hash of inlineScriptHashes(published)) hashes.add(hash)
-    writeFileSync(join(out, path), published)
+    for (const hash of inlineScriptHashes(html)) hashes.add(hash)
+    writeFileSync(join(out, path), html)
   }
   for (const [path, from] of entries) {
     mkdirSync(dirname(join(out, path)), { recursive: true })
@@ -185,9 +180,8 @@ function assemble(folder, entries, headers, world) {
     // Build the PWA service worker with a deterministic shell version and precache list from the assembled output.
     const isCoreShell = (p) => (
       p === 'manifest.webmanifest' ||
-      p === 'favicon.svg' ||
-      p === 'alpha.js' ||
-      p === 'alpha-sign.webp' ||
+      p === 'logo.png' ||
+      p === 'icons/favicon.png' ||
       p === 'page/main.js' ||
       p === 'page/core.wasm' ||
       /^assets\/(?:main|core)-[^/]+\.(?:js|wasm)$/.test(p) ||
@@ -208,17 +202,9 @@ function assemble(folder, entries, headers, world) {
     const precacheUrls = ['/', ...precachePaths.map((p) => `/${p}`)]
     const swSource = readFileSync(join(here, 'sw.js'), 'utf8')
       .replace("/*SHELL_VERSION*/'dev'", JSON.stringify(shellVersion))
-      .replace("/*PRECACHE*/['/', '/manifest.webmanifest', '/favicon.svg']", JSON.stringify(precacheUrls))
+      .replace("/*PRECACHE*/['/', '/manifest.webmanifest', '/icons/favicon.png']", JSON.stringify(precacheUrls))
     writeFileSync(join(out, 'sw.js'), swSource)
 
-    const indexHtml = existsSync(join(out, 'index.html')) ? readFileSync(join(out, 'index.html'), 'utf8') : ''
-    const linkedMain = indexHtml.match(/<script\s+type="module"\s+src="(?:\.\.\/|\.\/|\/)?(assets\/main-[^"/?#]+\.js)"/)?.[1]
-    const mainEntry = (linkedMain && entries.has(linkedMain) ? linkedMain : null) ?? [...entries.keys()].filter((p) => /^assets\/main-[^/]+\.js$/.test(p)).sort()[0]
-    const earlyHints = mainEntry ? [
-      '# Early Hints (103): start fetching the entry module before the HTML body finishes arriving.',
-      '/',
-      `  Link: </${mainEntry}>; rel=modulepreload`,
-    ] : []
     const security = Object.entries(securityHeaders([...hashes].sort())).map(([name, value]) => `  ${name}: ${value}`)
     // Workers static assets reads at most 2,000 characters a line.
     if (security.some((line) => line.length >= 2000)) fail('a security header line is over 2,000 characters: too many inline scripts')
@@ -231,7 +217,6 @@ function assemble(folder, entries, headers, world) {
       ...(dev ? ['  X-Robots-Tag: noindex, nofollow'] : []),
       '/current.json',
       '  Cache-Control: no-cache',
-      ...earlyHints,
       '# The service worker is revalidated on every visit so shell updates take effect promptly.',
       '/sw.js',
       '  Cache-Control: no-cache',

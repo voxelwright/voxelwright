@@ -541,7 +541,7 @@ const treeWords = (n) => {
 }
 
 // ── F4: { forget } still waits for a jump's tiles, so what a reset spawns after it stands on loaded ground ──
-await check('F4: mover.ts { forget } waits for the tiles of a jump before later asks run', async () => {
+await check('F4: mover.ts waits for terrain after a jump and before recovery placement', async () => {
   const res = runFreshWorkerProbe(`
     import { readdirSync, readFileSync } from 'node:fs'
     const wasmBytes = readFileSync('./page/core.wasm')
@@ -565,7 +565,7 @@ await check('F4: mover.ts { forget } waits for the tiles of a jump before later 
     const { port1, port2 } = new MessageChannel()
     port1.onmessage = (m) => {
       const { id, key } = m.data
-      if (key.startsWith('20_') || key.startsWith('19_') || key.startsWith('21_')) {
+      if (/^(19|20|21|29|30)_/.test(key)) {
         setTimeout(() => port1.postMessage({ id, body: null }), 300)
         return
       }
@@ -593,11 +593,17 @@ await check('F4: mover.ts { forget } waits for the tiles of a jump before later 
     dispatch({ ball: { from: [50000, 200, 50000], speed: [0, 0, 0], radius: 3, kind: 12 }, age: 2 })
     await wait(() => posted.some((m) => m.words))
     const waited = Date.now() - t0
+    const { stageRecoveryGround } = await import('./page/main/recovery.ts')
+    const landingAt = Date.now()
+    const release = await stageRecoveryGround({ postMessage: dispatch }, 75000, 75000, 4)
+    const landingWait = Date.now() - landingAt
+    release?.()
     port1.close()
-    console.log(JSON.stringify({ waited }))
+    console.log(JSON.stringify({ waited, landingWait, landingReady: !!release }))
     process.exit(0)
   `)
   assert.ok(res.waited >= 250, `the ball after forget waited for the jump's tiles (${res.waited} ms of 300)`)
+  assert.ok(res.landingReady && res.landingWait >= 250, `recovery waited for its tiles (${res.landingWait} ms of 300)`)
 })
 
 // ── D5: world.take() defers pool.give() until flush() writes topBuffer, and flush() is public ─

@@ -3,6 +3,7 @@ import { FRAME, ON as BAY_ON, STREAM, holds, need, place } from '../bay.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
 import type { Living, Thing } from '../living.ts'
+import type { LandingGroundAsk } from '../mover.ts'
 import type { MapData } from '../nav-data.ts'
 import type { Me } from '../person.ts'
 import { findLanding, hospitalNear, LANDING_REACH, nearestPlace, ON_FOOT_LANDING, shoreNear, stuckDetector, tipped, type Column, type Footprint, type RecoveryGround } from '../player-recovery.ts'
@@ -29,7 +30,7 @@ interface RecoveryOptions {
   promptAllowed(): boolean
   outcomePending(): boolean
   occupied(x: number, y: number, z: number, radius: number, ignore: Thing | null): boolean
-  prepare(x: number, z: number): void
+  prepare(x: number, z: number, radius: number): Promise<(() => void) | null>
   jumpEye(to: Partial<Pose>): void
   onRelocate(): void
 }
@@ -37,6 +38,33 @@ interface RecoveryOptions {
 const stations = SF_POLICE_STATIONS.map(([name, lat, lon]) => ({ ...place(lat, lon), name }))
 const drive = (thing: Thing | null): thing is Thing => !!thing?.alive && (thing.controls ?? 'drive') === 'drive'
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+let nextLandingId = 0
+
+/** The mover holds these tiles until the placement and its release have reached its queue. */
+export function stageRecoveryGround(worker: Worker, x: number, z: number, radius: number): Promise<(() => void) | null> {
+  const id = ++nextLandingId
+  const channel = new MessageChannel()
+  const release = () => { worker.postMessage({ finishLanding: id }) }
+  return new Promise((resolve) => {
+    const finish = (loaded: boolean) => {
+      clearTimeout(timeout)
+      channel.port1.close()
+      if (!loaded) release()
+      resolve(loaded ? release : null)
+    }
+    const timeout = setTimeout(() => finish(false), 2500)
+    channel.port1.onmessage = (event: MessageEvent<boolean>) => finish(event.data === true)
+    const prepareLanding: LandingGroundAsk = { id, x, z, radius, reply: channel.port2 }
+    try {
+      worker.postMessage({ prepareLanding }, [channel.port2])
+    } catch {
+      clearTimeout(timeout)
+      channel.port1.close()
+      channel.port2.close()
+      resolve(null)
+    }
+  })
+}
 
 /** Solo recovery owns the move from request through placement. Reset invalidates any outstanding tile/map work. */
 export function createRecovery(o: RecoveryOptions) {
@@ -60,6 +88,7 @@ export function createRecovery(o: RecoveryOptions) {
   let active: symbol | null = null, releaseInput: (() => void) | null = null
   let pendingOutcome: { kind: PoliceOutcome; from: Column } | null = null
   let loadingMap = false, nextMapRequestAt = 0
+  let facilityRetryAt = 0
   let lastDry: Column | null = null, submerged = 0, retryDelay = 0
   let sampled = 0, embedded = false, stuck = false
   const jam = stuckDetector()
@@ -67,10 +96,11 @@ export function createRecovery(o: RecoveryOptions) {
   const solid = (x: number, y: number, z: number) => core.world_solid ? Boolean(core.world_solid(x, y, z)) : Boolean(core.world_kind(x, y, z))
   const ready = () => o.available() && !o.outcomePending() && !active && (!me.on || !!me.feet)
   const waitingForHospitalMap = () => pendingOutcome?.kind === 'wasted' && !o.map()
-  const canRecover = () => ready() && (!pendingOutcome || waitingForHospitalMap())
+  const canRecover = () => ready() && (!pendingOutcome || waitingForHospitalMap() || performance.now() < facilityRetryAt)
   const reset = () => {
     active = null
     pendingOutcome = null
+    facilityRetryAt = 0
     releaseInput?.()
     releaseInput = null
     scrim.classList.remove('covered')
@@ -130,6 +160,20 @@ export function createRecovery(o: RecoveryOptions) {
       }
       return current() ? findLanding(ground, center, nearest, footprint, BAY_ON) : null
     }
+    const retryFacility = () => {
+      if (reason !== 'busted' && reason !== 'wasted') return false
+      pendingOutcome = { kind: reason, from }
+      facilityRetryAt = performance.now() + 2000
+      return true
+    }
+    const landingAtFacility = async (center: Column) => {
+      const landing = await searchThere(center)
+      if (!landing && current() && !loaded(Math.round(center.x), Math.round(center.z), LANDING_REACH + body.radius)) {
+        retryFacility()
+      }
+      return landing
+    }
+    let releaseGround: (() => void) | null = null
     let destination = '', land = null, keepCar = !!car
     try {
       await wait(160)
@@ -137,7 +181,7 @@ export function createRecovery(o: RecoveryOptions) {
       if (reason === 'busted') {
         const station = nearestPlace(stations, from, (p) => p.frame === FRAME)
         if (station) {
-          land = await searchThere(station)
+          land = await landingAtFacility(station)
           if (land) destination = station.name
         }
       } else if (reason === 'wasted') {
@@ -148,7 +192,7 @@ export function createRecovery(o: RecoveryOptions) {
         }
         const hospital = hospitalNear(map.places, from)
         if (hospital) {
-          land = await searchThere({ x: hospital.x * M, z: hospital.z * M })
+          land = await landingAtFacility({ x: hospital.x * M, z: hospital.z * M })
           if (land) destination = hospital.name
         }
       } else {
@@ -175,6 +219,7 @@ export function createRecovery(o: RecoveryOptions) {
           }
         }
       }
+      if (pendingOutcome && (reason === 'busted' || reason === 'wasted')) return
       if (current() && !land && lastDry) land = await searchThere(lastDry)
       if (current() && !land) land = await searchThere(o.home)
       if (!current()) return
@@ -184,7 +229,15 @@ export function createRecovery(o: RecoveryOptions) {
         return
       }
       const { x, y, z } = land
-      o.prepare(x, z)
+      releaseGround = await o.prepare(x, z, keepCar ? body.radius : ON_FOOT_LANDING.radius)
+      if (!current()) return
+      if (!releaseGround) {
+        if (!retryFacility()) {
+          o.hud.notice('Ground is still loading. Try Unstuck again.', 3000)
+          retryDelay = 2
+        }
+        return
+      }
       if (keepCar && car?.alive && alive.riding === car && seated) {
         // The solver's place command clears velocity, spin and water stall while retaining damage and the rider.
         alive.place(car, [x, y + (seated.com?.[1] ?? car.size[1] / 2) + 5, z], headingQuat(car.motor.front, yaw - Math.PI / 2))
@@ -210,6 +263,7 @@ export function createRecovery(o: RecoveryOptions) {
         retryDelay = 2
       }
     } finally {
+      releaseGround?.()
       if (active === token) {
         active = null
         releaseInput?.()
@@ -231,6 +285,7 @@ export function createRecovery(o: RecoveryOptions) {
     const ride = alive.riding
     const at = (ride ? alive.where(ride)?.at : null) ?? me.feet?.at
     pendingOutcome = { kind, from: { x: at?.[0] ?? pose.x * M, z: at?.[2] ?? pose.z * M } }
+    facilityRetryAt = 0
     if (waitingForHospitalMap()) o.hud.notice('Finding the nearest hospital…', 3000)
   }
   touch.addEventListener('click', unstuck)
@@ -255,7 +310,7 @@ export function createRecovery(o: RecoveryOptions) {
     unstuck,
     reset,
     frame(dt: number) {
-      if (dt > 0 && pendingOutcome && ready()) {
+      if (dt > 0 && pendingOutcome && ready() && performance.now() >= facilityRetryAt) {
         if (!waitingForHospitalMap()) {
           const { kind, from } = pendingOutcome
           pendingOutcome = null
@@ -271,7 +326,7 @@ export function createRecovery(o: RecoveryOptions) {
           })
         }
       }
-      if (dt <= 0 || !canRecover() || !o.promptAllowed()) {
+      if (dt <= 0 || !canRecover()) {
         prompt.hidden = true
         submerged = sampled = 0
         stuck = embedded = false
@@ -291,6 +346,13 @@ export function createRecovery(o: RecoveryOptions) {
       const wet = belowWaterline && !(y >= tunnel && y < tunnel + 55) && loaded(x, z, 0) && core.ground_at(x, z) < -4
       submerged = wet ? submerged + dt : 0
       if (submerged > 0.2 && !retryDelay) { void recover('shore'); return }
+      if (!o.promptAllowed()) {
+        prompt.hidden = true
+        stuck = embedded = false
+        sampled = 0
+        jam.reset()
+        return
+      }
       // Only sample embedded geometry and viable dry fallback columns at 5 Hz.
       sampled -= dt
       if (sampled <= 0) {

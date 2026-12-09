@@ -1,10 +1,15 @@
 // Targeted landing and prompt regressions for the solo recovery path (#1089).
 import { deepEqual, equal, ok } from 'node:assert/strict'
 import { test } from 'node:test'
-import { place } from '../page/bay.ts'
-import { createRecovery } from '../page/main/recovery.ts'
-import { findLanding, hospitalNear, landingAt, nearestPlace, ON_FOOT_LANDING, shoreNear, stuckDetector, tipped } from '../page/player-recovery.ts'
+import { setImmediate } from 'node:timers/promises'
 import { SF_POLICE_STATIONS } from '../page/sf-police-stations.ts'
+
+// A small, resident Bay tile enables water detection without the streaming server.
+globalThis.location = new URL('http://localhost/?bay=1_1')
+const { ON, place } = await import('../page/bay.ts')
+const { createRecovery } = await import('../page/main/recovery.ts')
+const { findLanding, hospitalNear, landingAt, nearestPlace, ON_FOOT_LANDING, shoreNear, stuckDetector, tipped } = await import('../page/player-recovery.ts')
+delete globalThis.location
 
 const flat = {
   loaded: () => true,
@@ -79,22 +84,29 @@ test('Unstuck can stay on the bridge deck above water', () => {
 
 const central = place(37.798645, -122.409863)
 const hospitalX = central.x + 600, hospitalZ = central.z - 20
-for (const [outcome, x, z, message, lateMap] of [
-  ['busted', central.x, central.z, 'Released at Central Station.'],
-  ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.'],
-  ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.', true],
-]) test(`${outcome} ${lateMap ? 'waits for the map without blocking play' : 'waits for an active world and exits the car at the destination'}`, { timeout: 4000 }, async () => {
+function recoveryDocument() {
   const elements = new Map()
-  const makeElement = () => ({
-    classList: new Set(),
-    append() {},
-    setAttribute() {},
-    addEventListener() {},
-  })
   globalThis.document = {
-    createElement() { const el = makeElement(); el.classList.remove = el.classList.delete; return el },
+    createElement() {
+      const classList = new Set()
+      classList.remove = classList.delete
+      return { classList, append() {}, setAttribute() {}, addEventListener() {} }
+    },
     body: { append(el) { elements.set(el.id, el) } },
   }
+  return elements
+}
+
+for (const [outcome, x, z, message, loading] of [
+  ['busted', central.x, central.z, 'Released at Central Station.'],
+  ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.'],
+  ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.', 'map'],
+  ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.', 'terrain'],
+]) test(`${outcome} ${loading ? `waits for the ${loading} without blocking play` : 'waits for an active world and exits the car at the destination'}`, { timeout: 4000 }, async (t) => {
+  const elements = recoveryDocument()
+  const lateMap = loading === 'map', lateGround = loading === 'terrain'
+  let now = performance.now()
+  t.mock.method(performance, 'now', () => now)
   const vehicle = { alive: true }
   const pose = { x: central.x / 10 + 100, y: 3, z: central.z / 10, yaw: 0, pitch: 0 }
   const original = { ...pose }, calls = [], notes = []
@@ -108,6 +120,10 @@ for (const [outcome, x, z, message, lateMap] of [
   const rideAt = [original.x * 10, 23, original.z * 10]
   let finishMap
   const mapLoad = new Promise((resolve) => { finishMap = resolve })
+  let startGround, finishGround
+  const groundStarted = new Promise((resolve) => { startGround = resolve })
+  const groundLoad = new Promise((resolve) => { finishGround = resolve })
+  let groundRequests = 0
   const controller = createRecovery({
     core: { ground_at: flat.ground, feet_at: flat.feet, world_kind: flat.kind, world_solid: () => 0 },
     inner: () => ({}),
@@ -123,7 +139,14 @@ for (const [outcome, x, z, message, lateMap] of [
     map: () => mapReady ? { places: hospitals } : null,
     ensureMap: () => { mapRequests++; return mapLoad },
     available: () => available, promptAllowed: () => true, outcomePending: () => false,
-    occupied: () => false, prepare: () => {},
+    occupied: () => false,
+    async prepare() {
+      if (lateGround && ++groundRequests === 1) {
+        startGround()
+        return groundLoad
+      }
+      return () => {}
+    },
     jumpEye: (to) => Object.assign(pose, to), onRelocate: relocated,
   })
   try {
@@ -145,12 +168,58 @@ for (const [outcome, x, z, message, lateMap] of [
       controller.frame(0.02)
     }
     ok(elements.get('recovery-fade').classList.has('covered'))
+    if (lateGround) {
+      await groundStarted
+      deepEqual(calls, [])
+      finishGround(null)
+      await setImmediate()
+      equal(controller.canRecover(), true)
+      equal(elements.get('recovery-fade').classList.has('covered'), false)
+      deepEqual(calls, [])
+      rideAt[0] += 10000
+      now += 2100
+      controller.frame(0.02)
+    }
     await arrived
     deepEqual(calls.slice(-2), [
       ['walk', true, x / 10, z / 10],
       ['mount', null, { keepEyePosition: true }],
     ])
     deepEqual(notes, lateMap ? ['Finding the nearest hospital…', message] : [message])
+  } finally {
+    controller.reset()
+    delete globalThis.document
+  }
+})
+
+test('falling into the Bay triggers a shore move while recovery prompts are hidden', { timeout: 4000 }, async () => {
+  equal(ON, true)
+  const elements = recoveryDocument()
+  const ground = (x) => x <= 0 ? -30 : 10
+  const notes = []
+  const pose = { x: 0, y: -0.4, z: 0, yaw: 0, pitch: 0 }
+  let relocated
+  const arrived = new Promise((resolve) => { relocated = resolve })
+  const controller = createRecovery({
+    core: { ground_at: ground, feet_at: (x) => ground(x) + 1, world_kind: (x, y) => y <= ground(x) ? 7 : 0 },
+    inner: () => ({}),
+    controls: { push: () => () => {}, always: () => () => {} },
+    me: { on: true, feet: { at: [0, -4, 0], yaw: 0 }, walk() {}, down() {} },
+    alive: { riding: null },
+    pose, home: { x: 100, z: 0 },
+    hud: { notice: (message) => notes.push(message) },
+    map: () => null, ensureMap: async () => false,
+    available: () => true, promptAllowed: () => false, outcomePending: () => false,
+    occupied: () => false, prepare: async () => () => {},
+    jumpEye: (to) => Object.assign(pose, to), onRelocate: relocated,
+  })
+  try {
+    for (let frame = 0; frame < 3; frame++) controller.frame(0.1)
+    equal(elements.get('recovery-prompt').hidden, true)
+    ok(elements.get('recovery-fade').classList.has('covered'))
+    await arrived
+    ok(pose.x > 0 && pose.x < 10)
+    deepEqual(notes, ['Back on dry ground.'])
   } finally {
     controller.reset()
     delete globalThis.document

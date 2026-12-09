@@ -1401,6 +1401,10 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     dofCocView: GPUTextureView | null
     dofOutTex: GPUTexture | null
     dofOutView: GPUTextureView | null
+    baBind: GPUBindGroup | null
+    baSurfAux: GPUTextureView | null
+    baVis1: GPUTextureView | null
+    baDepth: GPUTextureView | null
   }
 
   let lookState: LookState | null = null
@@ -1476,6 +1480,10 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       dofCocView: null,
       dofOutTex: null,
       dofOutView: null,
+      baBind: null,
+      baSurfAux: null,
+      baVis1: null,
+      baDepth: null,
     }
   }
 
@@ -1864,15 +1872,23 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       const baFlags = (buffers.vis1 ? 1 : 0) | (effDepth ? 2 : 0)
       brightAuxScratch[0] = auxW; brightAuxScratch[1] = auxH; brightAuxScratch[2] = baFlags; brightAuxScratch[3] = 1
       device.queue.writeBuffer(ls.brightAuxUbo, 0, brightAuxScratch)
-      const baBind = device.createBindGroup({
-        layout: ls.brightAuxLayout,
-        entries: [
-          { binding: 0, resource: { buffer: ls.brightAuxUbo } },
-          { binding: 1, resource: buffers.surfaceAux },
-          { binding: 2, resource: buffers.vis1 ?? ls.dummyVis1 },
-          { binding: 3, resource: effDepth ?? ls.dummyDepth },
-        ],
-      })
+      const baVis1 = buffers.vis1 ?? ls.dummyVis1
+      const baDepth = effDepth ?? ls.dummyDepth
+      if (!ls.baBind || ls.baSurfAux !== buffers.surfaceAux || ls.baVis1 !== baVis1 || ls.baDepth !== baDepth) {
+        ls.baSurfAux = buffers.surfaceAux
+        ls.baVis1 = baVis1
+        ls.baDepth = baDepth
+        ls.baBind = device.createBindGroup({
+          layout: ls.brightAuxLayout,
+          entries: [
+            { binding: 0, resource: { buffer: ls.brightAuxUbo } },
+            { binding: 1, resource: buffers.surfaceAux },
+            { binding: 2, resource: baVis1 },
+            { binding: 3, resource: baDepth },
+          ],
+        })
+      }
+      const baBind = ls.baBind
       const pb = encoder.beginRenderPass({ colorAttachments: [{ view: k.views[0], loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
       pb.setViewport(0, 0, qActive[0], qActive[1], 0, 1)
       pb.setScissorRect(0, 0, qActive[0], qActive[1])

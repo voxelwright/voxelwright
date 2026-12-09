@@ -508,7 +508,7 @@ export interface Living {
   /** The last impacts told, newest last (at most 64). */
   readonly struck: Struck[]
   /** Where a thing is: its middle of mass (cells), how it is turned, and which way its front points along the ground. */
-  where(thing: Thing): { at: [number, number, number]; rot: [number, number, number, number]; front: [number, number, number]; com?: readonly [number, number, number] } | null
+  where(thing: Thing): { at: [number, number, number]; rot: [number, number, number, number]; front: [number, number, number]; com?: readonly [number, number, number]; size?: readonly [number, number, number] } | null
   /** The eight corners of a thing's own box where they are now (cells), or null: what the controls keep off while it is ridden (play-hud.ts). */
   corners(thing: Thing): [number, number, number][] | null
   /** The Race Tuner's handling and chase-camera knobs (race-tuner.ts), read live; the defaults change nothing. */
@@ -1121,7 +1121,7 @@ export function living(o: {
     const piece = o.piece(thing.id)
     if (!piece) return null
     const f = turned(piece.rot, FRONTS[thing.motor.front]), flat = Math.hypot(f[0], f[2]) || 1
-    return { at: piece.pos, rot: piece.rot, front: [f[0] / flat, 0, f[2] / flat], com: piece.born?.com }
+    return { at: piece.pos, rot: piece.rot, front: [f[0] / flat, 0, f[2] / flat], com: piece.born?.com, size: piece.born?.size }
   }
   /** Where a place in a thing's own cells (from its low corner) is in the world now (cells), or null. */
   const placeOf = (thing: Thing, p: readonly number[]): [number, number, number] | null => {

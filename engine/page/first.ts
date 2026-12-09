@@ -19,6 +19,8 @@ import { creditLines } from './credits.ts'
 export interface First {
   /** Whether the visitor has engaged: the controls are shown. */
   readonly engaged: boolean
+  /** Resolves once the gameplay controls are first shown. */
+  readonly entered: Promise<void>
   /** Shows the controls, as the visitor's own first move does. */
   engage(): void
   /** The first view again, from the realm, as the eye starts back to it: the controls hidden, what holds while it is up started again, the host told `back`. */
@@ -112,6 +114,11 @@ html:has(#first-credits:popover-open) #realm .sky { visibility: hidden; }
 export function firstView(on: boolean, opts?: { onRadio?: () => void; deferKit?: Promise<void> }): First {
   const html = document.documentElement
   let engaged = !on
+  let resolveEntry: (() => void) | null = null
+  const entered = new Promise<void>((resolve) => {
+    if (engaged) resolve()
+    else resolveEntry = resolve
+  })
   const style = document.createElement('style')
   style.textContent = STYLE
   const root = document.createElement('div')
@@ -155,6 +162,8 @@ export function firstView(on: boolean, opts?: { onRadio?: () => void; deferKit?:
     engaged = true
     for (const stop of stops.splice(0)) stop()
     html.classList.remove('first')
+    resolveEntry?.()
+    resolveEntry = null
     // The hardware builds itself as it comes (the kit's own assembling; still, where motion is not wanted).
     // (Not the settings key and its panel: they were there in the first view.)
     for (const el of document.querySelectorAll('#realm [data-vx-live]')) if (!el.closest('.fold, .sky')) void kit?.live(el)?.play('assemble')
@@ -190,6 +199,7 @@ export function firstView(on: boolean, opts?: { onRadio?: () => void; deferKit?:
   if (on && embedded) window.focus()
   return {
     get engaged() { return engaged },
+    entered,
     engage,
     back,
     during(start) { starts.push(start); if (!engaged) stops.push(start()) },

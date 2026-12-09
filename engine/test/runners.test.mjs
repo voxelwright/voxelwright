@@ -102,6 +102,9 @@ test('sf.mjs opens the supplied absolute build directory before starting the bro
     const result = runNode('test/sf.mjs', ['--no-build', '--dist', dist, '--shots', dist])
     assert.equal(result.status, 1)
     assert.match(result.stderr, /absolute-build-probe/)
+    const look = runNode('test/sf-look.mjs', ['--no-build', '--dist', dist, '--shots', dist, '--only', 'look'])
+    assert.equal(look.status, 1)
+    assert.equal(look.stderr.trim(), `No SF build at ${dist}. Build it first or omit --no-build.`)
   } finally {
     rmSync(dist, { recursive: true, force: true })
   }

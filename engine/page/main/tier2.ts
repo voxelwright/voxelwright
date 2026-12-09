@@ -8,7 +8,7 @@ import { SF_PLAYER_SKIN } from '../sf-resident-roster.ts'
 import { createWalkBack } from '../ragdoll-bridge.ts'
 import type { Report } from '../../probe/tell.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
-import { ON as BAY_ON, WORLD } from '../bay.ts'
+import { STREAM, WORLD } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { CombatTools } from '../combat-tools.ts'
 import type { Edit } from '../edits.ts'
@@ -61,7 +61,7 @@ import { createMapNav } from './map-nav.ts'
 import { createMoverBridge, createPersonShadow } from './physics-bridge.ts'
 import type { PipelinesController } from './pipelines.ts'
 import { createPlayFeatures, type PlayFeaturesController } from './play-features.ts'
-import { createRecovery } from './recovery.ts'
+import { createRecovery, stageRecoveryGround } from './recovery.ts'
 import { initRacingBoot, type RacingBootDeps, type RacingBootHandle } from './racing-boot.ts'
 import { bootPortalAndFlight, createRealmsAndMaking, type PortalDrawFn } from './realms-making.ts'
 import { createSmoother } from './smoother.ts'
@@ -766,11 +766,14 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
         return streetKept?.streetLife?.snapshot(x, z, radius + 65).some((c) =>
           !c.living && Math.abs(c.y - y) < 20 && Math.hypot(c.x - x, c.z - z) < radius + Math.hypot(c.long, c.wide) / 2) ?? false
       },
-      prepare(x, z) {
-        if (!BAY_ON) return
-        mover.postMessage({ bay: [x, z] } as never)
-        personShadow.shadow?.postMessage({ bay: [x, z] })
+      async prepare(x, z, radius) {
+        if (!STREAM) return () => {}
+        const worker = moverBridge.moverWorker
+        if (!worker) return null
+        const release = await stageRecoveryGround(worker, x, z, radius)
+        if (!release || worker !== moverBridge.moverWorker) { release?.(); return null }
         streetKept?.streetLife?.warmAt(x, z)
+        return release
       },
       jumpEye,
       onRelocate() {
@@ -780,7 +783,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       },
     })
     localUi.resetting.add(recovery.reset)
-    frameLoop.watchers.add((gap) => recovery?.frame(frameLoop.paused ? 0 : Math.min(0.1, gap / 1000)))
+    frameLoop.watchers.add((gap) => recovery?.frame(frameLoop.paused || frameLoop.isMenuPaused() || mapNav.mapSys?.open
+      ? 0 : Math.min(0.1, gap / 1000)))
   }
 
   // 13. Social, PhoneOS, Interiors, Walk-ins, Delivery, Garages, Police & Intro Chase.

@@ -13,13 +13,15 @@ const { pacingFeature: pacing } = await import('../page/features/pacing.ts')
 const { createGraphicsSetup, LEVEL_SHED, featuresShed, levelSheds } = await import('../page/graphics-setup.ts')
 const { QUALITY_SPECS, detectQualityTier, qualityFeaturesOf, readResolutionPrefs } = await import('../page/perf-mode.ts')
 const { QUALITY_STEPS } = await import('../page/res-governor.ts')
+const { BUDGETS, setBudgetTier } = await import('../page/bay.ts')
+const { scaleRangeFor } = await import('../page/main/boot.ts')
 
 let n = 0
 const ok = (name, fn) => { fn(); n++; console.log(`ok ${n} ${name}`) }
 const frames = (hz, seconds, t = 0) => { for (let i = 0; i < hz * seconds; i++) pacing.due((t += 1000 / hz)); return t }
 
 /** A simulated page at 165 Hz with configurable hardware auto-detect tier. */
-const page = (first = 'high', hwTier = 'high') => {
+const page = (first = 'high', hwTier = 'high', defaultRate) => {
   const blur = []
   pacing.destroy()
   pacing.init({ tier: 'desktop', blur: (s) => blur.push(s), storage: null, display: {} })
@@ -36,6 +38,7 @@ const page = (first = 'high', hwTier = 'high') => {
   const choice = createGraphicsSetup({
     pacing,
     detect: () => hwTier,
+    ...(defaultRate ? { defaultRate } : {}),
     applyTier: (tier, features) => { picture.tier = tier; picture.features = { ...features } },
     dynamicResolution: () => { picture.dynamic = true },
     upscaler: (mode) => { picture.upscaler = mode },
@@ -281,6 +284,75 @@ ok('lower (#941): a chosen tier that does not hold the rate runs lower this sess
   auto.choice.lower('min')
   assert.equal(auto.choice.setup, 'custom')
   assert.equal(auto.picture.tier, 'med')
+})
+
+ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#941)', () => {
+  // Auto-detected min on a slow GPU defaults to 30 fps, and leaving min restores 60 fps on every path.
+  const slowBoot = page('high', 'min', () => 30)
+  slowBoot.choice.load(null)
+  assert.equal(slowBoot.choice.setup, 'min')
+  assert.equal(slowBoot.choice.loweredRate, 30)
+  assert.equal(pacing.rate, 30)
+  assert.equal(pacing.mode, 'quality')
+  // Choosing a higher preset or URL override restores pacing to 60.
+  slowBoot.choice.choose('ultra')
+  assert.equal(slowBoot.choice.loweredRate, null)
+  assert.equal(pacing.rate, 60)
+  assert.equal(pacing.mode, 'performance')
+  // Re-running autoDetect re-applies the 30 default when still on slow min.
+  slowBoot.choice.autoDetect(false)
+  assert.equal(slowBoot.choice.loweredRate, 30)
+  assert.equal(pacing.rate, 30)
+  // URL `?quality=ultra` clears the 30 lock and restores 60.
+  slowBoot.choice.address({ get: (k) => (k === 'quality' ? 'ultra' : null) })
+  assert.equal(slowBoot.choice.loweredRate, null)
+  assert.equal(pacing.rate, 60)
+
+  const savedUltra = page('high', 'min', () => 30)
+  savedUltra.choice.load({ v: 4, setup: 'ultra', autoDetect: false })
+  assert.equal(savedUltra.choice.setup, 'ultra')
+  assert.equal(pacing.rate, 60)
+  assert.equal(savedUltra.choice.loweredRate, null)
+
+  // Session-only lowerRate(30) locks pacing to 30 without persisting or mutating the kept limit.
+  savedUltra.choice.lower('min')
+  savedUltra.choice.lowerRate(30)
+  assert.equal(pacing.rate, 30)
+  assert.equal(savedUltra.choice.loweredRate, 30)
+  assert.equal(savedUltra.picture.kept, 0)
+  assert.deepEqual(savedUltra.choice.kept(), { v: 4, setup: 'ultra', autoDetect: false })
+
+  // Leaving via choose('med') restores pacing.rate to 60; leaving via custom() also restores 60.
+  savedUltra.choice.choose('med')
+  assert.equal(savedUltra.choice.loweredRate, null)
+  assert.equal(pacing.rate, 60)
+  savedUltra.choice.lowerRate(30)
+  assert.equal(pacing.rate, 30)
+  savedUltra.choice.choose('custom')
+  assert.equal(savedUltra.choice.loweredRate, null)
+  assert.equal(pacing.rate, 60)
+  // Custom ignores lowerRate.
+  savedUltra.choice.lowerRate(30)
+  assert.equal(savedUltra.choice.loweredRate, null)
+  assert.equal(pacing.rate, 60)
+
+  // Min tier emergency scale floor & far detail cutoff: respects each hardware budget (igpu/desktop 0.35, phone/tablet 0.5, xr 0.6).
+  assert.equal(QUALITY_SPECS.min.farDetail, 2.0)
+  assert.equal(QUALITY_SPECS.med.farDetail, 0.75)
+  assert.equal(BUDGETS.igpu.driveMinRenderScale, 0.35)
+  setBudgetTier('igpu')
+  assert.equal(scaleRangeFor('off', 'min', true, false).min, 0.35)
+  assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, 0.35)
+  assert.equal(scaleRangeFor('off', 'med', false, false).driveMin, 0.5)
+  setBudgetTier('phone')
+  assert.equal(scaleRangeFor('off', 'min', true, true).driveMin, 0.5)
+  assert.equal(scaleRangeFor('tsr', 'min', true, true).driveMin, 0.5)
+  setBudgetTier('tablet')
+  assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, 0.5)
+  setBudgetTier('xr')
+  assert.equal(scaleRangeFor('off', 'min', true, false).min, 0.6)
+  assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, 0.6)
+  setBudgetTier('desktop')
 })
 
 pacing.destroy()

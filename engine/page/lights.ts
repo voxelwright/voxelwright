@@ -246,6 +246,12 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
   let masks = localLightMask(p);
   if ((masks.x | masks.y) == 0u) { return vec3f(0.0); }
   let quality = localLights.info.y;
+  let omv = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
+  let omv2 = omv * omv;
+  let coatFres = (0.35 + 0.85 * (0.06 + 0.94 * (omv2 * omv2))) * clearcoat;
+  let smoothness = max(1.0 - rough, 0.0);
+  let shininess = mix(8.0, 64.0, smoothness);
+  let specScale = smoothness * smoothness * 0.38;
   ${opts.withOcclusion ? 'let occOn = LOCAL_OCCLUDE && allowOcc && hitDist < 600.0 && (localLights.info.z & 1u) != 0u;' : ''}
   var diffSum = vec3f(0.0);
   var specSum = vec3f(0.0);
@@ -294,13 +300,16 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
         let hv = normalize(L - rd);
         let ndh = max(dot(n, hv), 0.0);
         if (clearcoat > 0.05) {
-          let fres = 0.06 + 0.94 * pow(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 4.0);
-          let sharp = pow(ndh, 96.0) * 0.55 + pow(ndh, 20.0) * 0.09;
-          specSum += rad * sharp * (0.35 + 0.85 * fres) * clearcoat * l.shape.w;
+          let n2 = ndh * ndh;
+          let n4 = n2 * n2;
+          let n8 = n4 * n4;
+          let n16 = n8 * n8;
+          let n32 = n16 * n16;
+          let n64 = n32 * n32;
+          let sharp = (n64 * n32) * 0.55 + (n16 * n4) * 0.09;
+          specSum += rad * sharp * coatFres * l.shape.w;
         } else {
-          let smoothness = max(1.0 - rough, 0.0);
-          let shininess = mix(8.0, 64.0, smoothness);
-          let spec = pow(ndh, shininess) * smoothness * smoothness * 0.38;
+          let spec = pow(ndh, shininess) * specScale;
           diffSum += rad * spec * l.shape.w;
         }
         ${opts.withWet ? `if (wet > 0.02) {

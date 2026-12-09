@@ -113,6 +113,8 @@ export interface QualityFeatures {
 export interface QualitySpec extends QualityFeatures {
   readonly maxCanvasPixels: number
   readonly marchDetail: number
+  /** Far-model face screen-size cutoff in pixels (`far.ts` `detail`, default 0.75; coarser on `min` for integrated GPUs, #941). */
+  readonly farDetail: number
   readonly autotile: boolean
   readonly dynShadows: boolean
   readonly dynShadowSize: number
@@ -141,6 +143,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     fastShade: true,
     maxCanvasPixels: 921_600,
     marchDetail: 1.75,
+    farDetail: 2.0,
     autotile: false,
     dynShadows: false,
     dynShadowSize: 512,
@@ -167,6 +170,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     fastShade: false,
     maxCanvasPixels: Infinity,
     marchDetail: 1,
+    farDetail: 0.75,
     autotile: true,
     dynShadows: true,
     dynShadowSize: 512,
@@ -193,6 +197,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     fastShade: false,
     maxCanvasPixels: Infinity,
     marchDetail: 1,
+    farDetail: 0.75,
     autotile: true,
     dynShadows: true,
     dynShadowSize: 1024,
@@ -219,6 +224,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     fastShade: false,
     maxCanvasPixels: Infinity,
     marchDetail: 1,
+    farDetail: 0.75,
     autotile: true,
     dynShadows: true,
     dynShadowSize: 2048,

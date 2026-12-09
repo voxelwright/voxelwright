@@ -95,9 +95,9 @@ def views_of(lo, hi, front):
     return {'side': (ctr, left + up * 0.08, L * 1.55), 'front34': (ctr, fwd * 0.8 + left * 0.6 + up * 0.28, L * 1.6),
             'door': (ctr + fwd * L * 0.12 + left * 0.0, left + fwd * 0.25 + up * 0.1, L * 0.75)}
 
-def rays(target, direction, dist):
-    W, H = RES; d = direction / np.linalg.norm(direction); eye = target + d * dist; f = -d
-    right = np.cross(f, [0, 1, 0]); right /= np.linalg.norm(right); u = np.cross(right, f); t = math.tan(math.atan(18 / 50))
+def rays(target, direction, dist, res=None, fov_tan=None):
+    W, H = res or RES; d = direction / np.linalg.norm(direction); eye = target + d * dist; f = -d
+    right = np.cross(f, [0, 1, 0]); right /= np.linalg.norm(right); u = np.cross(right, f); t = fov_tan or math.tan(math.atan(18 / 50))
     jj, ii = np.meshgrid(np.arange(W), np.arange(H)); x = (jj + 0.5 - W / 2) / (W / 2) * t; y = -(ii + 0.5 - H / 2) / (W / 2) * t
     D = f[None, None] + x[..., None] * right + y[..., None] * u; D /= np.linalg.norm(D, axis=-1, keepdims=True)
     return eye, D
@@ -123,48 +123,58 @@ def moments_fit(mask, vals, h):
         out[ok, c] = np.linalg.solve(Ao, rhs[..., None])[:, 0, 0]
     return out, ok
 
+def scene_of(parts, wheels, lo, hi, MM, front):
+    """open3d ray scene of the parts (geometry id = part index) and, after them, the game's tyres; returns (scene, tyres)."""
+    scene = o3d.t.geometry.RaycastingScene()
+    for p in parts: scene.add_triangles(o3d.core.Tensor(p['pos'].astype(np.float32)), o3d.core.Tensor(p['idx'].astype(np.uint32)))
+    tyre = tyres(wheels, lo, hi, MM, front) if wheels else []
+    for tp, ti in tyre: scene.add_triangles(o3d.core.Tensor(tp.astype(np.float32)), o3d.core.Tensor(ti.astype(np.uint32)))
+    return scene, tyre
+
+def shade(parts, scene, tyre, eye, D, bilinear_colour=False):
+    """Cast one view's rays and shade every hit as the game does: the interpolated vertex normal, turned by the normal map in the
+    vertex tangent frame. Returns per-pixel N (shading normal, facing the eye), C (base colour), G (glass part), P (hit point),
+    valid, D (ray directions) and T (a tyre). bilinear_colour: filter the colour texture as the game does (zebra's own paint test
+    reads the nearest texel)."""
+    H, W = D.shape[:2]
+    rr = np.concatenate([np.broadcast_to(eye, D.shape), D], -1).reshape(-1, 6).astype(np.float32)
+    hit = scene.cast_rays(o3d.core.Tensor(rr)); th = hit['t_hit'].numpy(); gidh = hit['geometry_ids'].numpy(); prim = hit['primitive_ids'].numpy()
+    bu = hit['primitive_uvs'].numpy(); valid = np.isfinite(th)
+    N = np.zeros((H * W, 3)); C = np.zeros((H * W, 3)); G = np.zeros(H * W, bool); P = np.full((H * W, 3), np.nan); T = np.zeros(H * W, bool)
+    Dv = D.reshape(-1, 3); P[valid] = eye + Dv[valid] * th[valid, None]
+    for k, p in enumerate(parts):
+        sel = valid & (gidh == k)
+        if not sel.any(): continue
+        tri = p['idx'][prim[sel]]; b1 = bu[sel, 0:1]; b2 = bu[sel, 1:2]; b0 = 1 - b1 - b2
+        n = p['nrm'][tri[:, 0]] * b0 + p['nrm'][tri[:, 1]] * b1 + p['nrm'][tri[:, 2]] * b2
+        n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
+        if 'uv' in p:
+            uv = p['uv'][tri[:, 0]] * b0 + p['uv'][tri[:, 1]] * b1 + p['uv'][tri[:, 2]] * b2
+            C[sel] = sample(p['col'], uv, bilinear_colour) * p['colf'][:3] if p['col'] is not None else p['colf'][:3]
+            if p.get('nmap') is not None:
+                t = p['tan'][tri[:, 0]] * b0 + p['tan'][tri[:, 1]] * b1 + p['tan'][tri[:, 2]] * b2
+                if os.environ.get('ZEBRA_TANGENT') == 'face': t = p['ftan'][prim[sel]].copy()  # diagnostic: per-face frame
+                t -= n * (t * n).sum(1, keepdims=True); t /= np.linalg.norm(t, axis=1, keepdims=True).clip(1e-12)
+                bt = np.cross(n, t) * p['tsign'][tri[:, 0], None]; tn = sample(p['nmap'], uv) * 2 - 1
+                n = t * tn[:, 0:1] + bt * tn[:, 1:2] + n * tn[:, 2:3]; n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
+        else: C[sel] = p['colf'][:3]
+        flip = (n * Dv[sel]).sum(1) > 0; n[flip] *= -1; N[sel] = n; G[sel] = p['glass']
+    for k, (tp, ti) in enumerate(tyre):   # a tyre: flat-shaded, never paint or glass, so its outline is an edge like any other
+        sel = valid & (gidh == len(parts) + k)
+        if not sel.any(): continue
+        t3 = tp[ti[prim[sel]]]; n = np.cross(t3[:, 1] - t3[:, 0], t3[:, 2] - t3[:, 0]); n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
+        n[(n * Dv[sel]).sum(1) > 0] *= -1; N[sel] = n; T[sel] = True
+    return dict(H=H, W=W, N=N.reshape(H, W, 3), C=C.reshape(H, W, 3), G=G.reshape(H, W), P=P.reshape(H, W, 3),
+                valid=valid.reshape(H, W), D=D, T=T.reshape(H, W))
+
 def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'), wheels=None, wells=None):
     t0 = time.time(); os.makedirs(out, exist_ok=True); front = json.load(open(wells))['front_is'] if wells else FRONT
     if front not in ('x>0', 'x<0'): raise ValueError(f'zebra: front {front!r} is neither x>0 nor x<0')
     parts = load(path, control, use_nmap)
     allp = np.concatenate([p['pos'] for p in parts]); lo, hi = allp.min(0), allp.max(0); MM = CAR_MM / (hi - lo)[0]
-    scene = o3d.t.geometry.RaycastingScene(); gid = []
-    for k, p in enumerate(parts):
-        scene.add_triangles(o3d.core.Tensor(p['pos'].astype(np.float32)), o3d.core.Tensor(p['idx'].astype(np.uint32))); gid.append(k)
-    tyre = tyres(wheels, lo, hi, MM, front) if wheels else []
-    for tp, ti in tyre: scene.add_triangles(o3d.core.Tensor(tp.astype(np.float32)), o3d.core.Tensor(ti.astype(np.uint32)))
+    scene, tyre = scene_of(parts, wheels, lo, hi, MM, front)
     VW = views_of(lo, hi, front); per = {}
-    for vname in views:
-        eye, D = rays(*VW[vname]); H, W = D.shape[:2]
-        rr = np.concatenate([np.broadcast_to(eye, D.shape), D], -1).reshape(-1, 6).astype(np.float32)
-        hit = scene.cast_rays(o3d.core.Tensor(rr)); th = hit['t_hit'].numpy(); gidh = hit['geometry_ids'].numpy(); prim = hit['primitive_ids'].numpy()
-        bu = hit['primitive_uvs'].numpy(); valid = np.isfinite(th)
-        N = np.zeros((H * W, 3)); C = np.zeros((H * W, 3)); G = np.zeros(H * W, bool); P = np.full((H * W, 3), np.nan); T = np.zeros(H * W, bool)
-        Dv = D.reshape(-1, 3); P[valid] = eye + Dv[valid] * th[valid, None]
-        for k, p in enumerate(parts):
-            sel = valid & (gidh == k)
-            if not sel.any(): continue
-            tri = p['idx'][prim[sel]]; b1 = bu[sel, 0:1]; b2 = bu[sel, 1:2]; b0 = 1 - b1 - b2
-            n = p['nrm'][tri[:, 0]] * b0 + p['nrm'][tri[:, 1]] * b1 + p['nrm'][tri[:, 2]] * b2
-            n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
-            if 'uv' in p:
-                uv = p['uv'][tri[:, 0]] * b0 + p['uv'][tri[:, 1]] * b1 + p['uv'][tri[:, 2]] * b2
-                C[sel] = sample(p['col'], uv, False) * p['colf'][:3] if p['col'] is not None else p['colf'][:3]
-                if p.get('nmap') is not None:
-                    t = p['tan'][tri[:, 0]] * b0 + p['tan'][tri[:, 1]] * b1 + p['tan'][tri[:, 2]] * b2
-                    if os.environ.get('ZEBRA_TANGENT') == 'face': t = p['ftan'][prim[sel]].copy()  # diagnostic: per-face frame
-                    t -= n * (t * n).sum(1, keepdims=True); t /= np.linalg.norm(t, axis=1, keepdims=True).clip(1e-12)
-                    bt = np.cross(n, t) * p['tsign'][tri[:, 0], None]; tn = sample(p['nmap'], uv) * 2 - 1
-                    n = t * tn[:, 0:1] + bt * tn[:, 1:2] + n * tn[:, 2:3]; n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
-            else: C[sel] = p['colf'][:3]
-            flip = (n * Dv[sel]).sum(1) > 0; n[flip] *= -1; N[sel] = n; G[sel] = p['glass']
-        for k, (tp, ti) in enumerate(tyre):   # a tyre: flat-shaded, never paint or glass, so its outline is an edge like any other
-            sel = valid & (gidh == len(parts) + k)
-            if not sel.any(): continue
-            t3 = tp[ti[prim[sel]]]; n = np.cross(t3[:, 1] - t3[:, 0], t3[:, 2] - t3[:, 0]); n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
-            n[(n * Dv[sel]).sum(1) > 0] *= -1; N[sel] = n; T[sel] = True
-        per[vname] = dict(H=H, W=W, N=N.reshape(H, W, 3), C=C.reshape(H, W, 3), G=G.reshape(H, W), P=P.reshape(H, W, 3),
-                          valid=valid.reshape(H, W), D=D, T=T.reshape(H, W))
+    for vname in views: per[vname] = shade(parts, scene, tyre, *rays(*VW[vname]))
     # dominant body colour over all views (non-glass, non-tyre hits)
     cols = np.concatenate([v['C'][v['valid'] & ~v['G'] & ~v['T']] for v in per.values()])
     q = np.clip((cols * 8).astype(int), 0, 7); key = q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2]; mode = np.bincount(key).argmax()
