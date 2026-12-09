@@ -287,6 +287,7 @@ let checks = [
   ['world-living-city', 'node', ['test/world-living-city.mjs'], false],
   ['cable-overlap', 'node', ['test/cable-overlap.mjs'], false],
   ['banner-fleet', 'node', ['test/banner-fleet.mjs'], false],
+  ['boards-gate', 'node', ['test/boards-gate.mjs'], false],
   ['neon', 'node', ['test/neon.mjs'], false],
   ['entry-explore', 'node', ['--test', 'test/entry-explore.mjs'], false, here, { noCore: true }],
   ['taken', 'node', ['test/taken.mjs'], true],

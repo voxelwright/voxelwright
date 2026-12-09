@@ -2,6 +2,7 @@
 // neighborhood places/signs, and billboards/signboards extracted from `engine/page/main.ts` (#450, #584, #711).
 import { offscreen, pace, type Gpu } from '../../probe/gpu.ts'
 import { bayFile, holds, ON as BAY_ON, placesData, shareCore, STREAM, names as streets, WASM_SHARED_QUERY } from '../bay.ts'
+import { boardsHere } from '../boards-gate.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Edit } from '../edits.ts'
 import type { Explore } from '../explore.ts'
@@ -448,9 +449,10 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
 
   // The realm's billboards and the banner its plane tows (#450, boards.ts): decoupled from `loading.done()` so the
   // loader clears as soon as `nearPicture` is ready and boards + their screens/letterlight shaders load cleanly right after.
-  // `?boards=0` leaves them out, `?boards=edit` opens their editor (sf/boards.mjs) immediately.
+  // Only on the landing (boards-gate.ts): `?boards=1` shows them anywhere, `?boards=0` leaves them out, `?boards=edit` opens
+  // their editor (sf/boards.mjs) immediately.
   let signboards: Signboards | null = null
-  const boardsWanted = Boolean(LOCAL?.signs && !far && query.get('boards') !== '0')
+  const boardsWanted = Boolean(LOCAL?.signs && !far && boardsHere(query))
   const boardsEdit = query.get('boards') === 'edit'
   const loadSignboards = (): Promise<Signboards | null> => {
     if (!boardsWanted) return Promise.resolve(null)

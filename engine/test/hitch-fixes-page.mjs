@@ -142,7 +142,7 @@ try {
   console.log('2. SF lettering board far picture repainted on reset')
   sfSite = await plain(dist)
   const sfPage = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 })
-  await sfPage.goto(`${sfSite.url}/sf/index.html?fire=0&people=0&scale=1&rest=0`, { waitUntil: 'domcontentloaded' })
+  await sfPage.goto(`${sfSite.url}/sf/index.html?boards=1&fire=0&people=0&scale=1&rest=0`, { waitUntil: 'domcontentloaded' })
   await sfPage.waitForFunction(() => globalThis.engine?.seen?.near > 0 && globalThis.engine?.boards?.records?.length > 0, null, { timeout: 60_000 })
 
   const park = await sfPage.evaluate(() => {

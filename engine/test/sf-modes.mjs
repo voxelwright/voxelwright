@@ -73,7 +73,7 @@ const open = async (size, at, { kept = {}, query = '', dark = false } = {}) => {
   page.on('console', (m) => { if (m.type() === 'error' && !(report === null && /status of 502/.test(m.text()))) errors.push(`${size}: ${m.text()}`); else notes.push(m.text()) })
   await page.clock.setFixedTime(at)
   await context.addInitScript((kept) => { if (sessionStorage.getItem('kept-once')) return; sessionStorage.setItem('kept-once', '1'); for (const [k, v] of Object.entries(kept)) localStorage.setItem(k, v) }, kept)
-  await page.goto(`${site.url}/sf/index.html${query}`)
+  await page.goto(`${site.url}/sf/index.html?boards=1${query.replace(/^\?/, '&')}`)
   await ready(page)
   await page.waitForTimeout(1500)
   return { context, page, notes }
