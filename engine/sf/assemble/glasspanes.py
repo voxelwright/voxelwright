@@ -69,13 +69,17 @@ for p in list(rep['panes']):
     for it in range(6):
         co_ = np.linalg.lstsq(design(uu_[kk], vv_[kk]), ww_[kk], rcond=None)[0]; r_ = np.abs(ww_ - design(uu_, vv_) @ co_); kk = r_ < max(3.0, 3 * 1.4826 * np.median(r_[kk]))
     seed[name] = dict(X=X[ok][kk], Ti=Ti, TL=TL, an0=an0, cells=int(len(O)), band_dropped=int(len(O) - ok.sum()), sheet_dropped=int((~kk).sum()), t=time.time() - tp)
-# A candidate that reads the very same glass cells as an opening of the main cabin piece (its seeds coincide with that opening's
-# within 1.5 mm) is a second look at one window, not a window of its own. Then the survivors are named with the others, the seeds follow their pane's new name.
-base_X = np.concatenate([seed[p['name']]['X'] for p in rep['panes'] if not p.get('candidate')]); base_names = np.concatenate([np.full(len(seed[p['name']]['X']), p['name']) for p in rep['panes'] if not p.get('candidate')]); base_tree = cKDTree(base_X)
+# A candidate inside the frame of an opening of the main cabin piece (its centre within that opening's rim extent, in the opening's
+# own plane, and near its plane) is a recessed part of one window, not a window of its own: dropped. Then the survivors are named
+# with the others, the seeds follow their pane's new name.
+def inside_opening(cp, bp):
+    c_ = ap[bp['name'] + '_c'] * MM; au_, av_, an_ = ap[bp['name'] + '_au'], ap[bp['name'] + '_av'], ap[bp['name'] + '_an']; rim = (ap[bp['name'] + '_rim'] * MM - c_)
+    cc_ = np.array(cp['centre_mm']) + (SP.min(0) + SP.max(0)) / 2 - c_; u_, v_ = rim @ au_, rim @ av_
+    return u_.min() <= cc_ @ au_ <= u_.max() and v_.min() <= cc_ @ av_ <= v_.max() and abs(cc_ @ an_) < 150.0
 for p in list(rep['panes']):
     if not p.get('candidate'): continue
-    d_, i_ = base_tree.query(seed[p['name']]['X']); share = float((d_ < 1.5).mean()); on_ = base_names[i_[d_ < 1.5]]
-    if share > 0.3: dropped_c.append({'loop': p['loop'], 'centre_mm': p['centre_mm'], 'glass_share_on_an_opening_sheet': round(share, 3), 'on': {k_: int((on_ == k_).sum()) for k_ in np.unique(on_)}, 'seed_points': int(len(d_))}); rep['panes'].remove(p)
+    host = [b_['name'] for b_ in rep['panes'] if not b_.get('candidate') and inside_opening(p, b_)]
+    if host: dropped_c.append({'loop': p['loop'], 'centre_mm': p['centre_mm'], 'inside_opening': host}); rep['panes'].remove(p)
 old_names = [p['name'] for p in rep['panes']]; panenames.assign(rep['panes'], rep['front_sign'])
 seed = {p['name']: seed[o] for p, o in zip(rep['panes'], old_names)}
 rep['candidates_dropped'] = dropped_c; rep['openings_found'] = len(rep['panes'])
