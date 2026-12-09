@@ -80,6 +80,7 @@ let checks = [
   ['hud-mutations', 'node', ['test/hud-mutations.mjs'], false, here, { noCore: true }],
   ['nearest-roads', 'node', ['test/nearest-roads.mjs'], false, here, { noCore: true }],
   ['bus-route', 'node', ['test/bus-route.mjs'], false, here, { noCore: true }],
+  ['vent-face', 'node', ['test/vent-face.mjs'], false, here, { noCore: true }],
   ['grass-refresh', 'node', ['test/grass-refresh.mjs'], false, here, { noCore: true }],
   ['stream-probe', 'node', ['test/stream-probe.mjs'], false, here, { noCore: true }],
   ['stream-at-speed', 'node', ['test/stream-at-speed.mjs'], false, here, { noCore: true }],
