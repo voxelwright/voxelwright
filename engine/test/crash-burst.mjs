@@ -1,0 +1,174 @@
+// The work a car crash lays on the page's thread, moved off the crash's own frames (#958). In a traced night chase on a
+// ROG Ally a crash was eleven frames of 55 to 92 ms. Each check here counts the work done on the frames it was moved
+// from (cells written, fields built), never times.
+//
+// A crashed car's live occupancy is filled ahead of the blow: the blow's frame packed and sent the whole car
+// (`packVolumeBytes` 8.7 ms of a 92 ms frame). With the intact kinds filled a slab a frame while the car is near
+// (`HeroRenderer.warmLive`), the blow's frame sends only the box the glass left, and the texture the car then draws from
+// holds exactly the cells a whole write would have.
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { test } from 'node:test'
+import * as heroMesh from '../page/hero-mesh.ts'
+import { updateHeroOccupancy } from '../page/hero-vehicle.ts'
+import { packHeroMesh } from '../sf/hero-mesh.mjs'
+
+const { createHeroRenderer, heroOccupancyWrites } = heroMesh
+const SIZE = [40, 24, 30], [W, H, D] = SIZE, CELLS = W * H * D
+// What a frame ahead may fill: the brief's 1.5 ms a frame on the Ally, where packing a 905,000-cell patrol car took 8.7 ms.
+const AHEAD_CELLS = 131_072
+const at = (x, y, z) => (y * D + z) * W + x
+
+/** A box of body (kind 12) with a pane of glass (kind 11) along one side, as a car's look holds them. */
+function intactKinds() {
+  const kinds = new Uint16Array(CELLS)
+  for (let y = 4; y < 20; y++) for (let z = 3; z < 27; z++) for (let x = 2; x < 38; x++) {
+    const shell = x === 2 || x === 37 || y === 4 || y === 19 || z === 3 || z === 26
+    if (shell) kinds[at(x, y, z)] = z === 3 && y >= 12 && y < 18 && x >= 10 && x < 30 ? 11 : 12
+  }
+  return kinds
+}
+/** The intact kinds with the pane taken, and the box it was in (what `stripWindowGlass` returns). */
+function struck(kinds) {
+  const after = kinds.slice()
+  for (let y = 12; y < 18; y++) for (let x = 10; x < 30; x++) after[at(x, y, 3)] = 0
+  return { after, dirty: { low: [10, 12, 3], size: [20, 6, 1] } }
+}
+const binary = (kinds) => Uint8Array.from(kinds, (k) => (k ? 1 : 0))
+
+/** A device that keeps what each 3D texture was given, cell by cell, and counts the cells sent to each. */
+function recordingDevice() {
+  const made = [], written = new Map()
+  let cellsSent = 0
+  const device = {
+    limits: { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 },
+    lost: new Promise(() => {}),
+    pushErrorScope() {}, popErrorScope: async () => null,
+    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}), createBindGroup: () => ({}),
+    createBuffer: ({ size, label }) => ({ size, label, destroy() {} }),
+    createTexture: (desc) => {
+      const texture = { ...desc, createView: () => ({}), destroy() { texture.destroyed = true } }
+      if (desc.dimension === '3d' && desc.format === 'r8uint') { texture.cells = new Uint8Array(desc.size[0] * desc.size[1] * desc.size[2]); made.push(texture) }
+      return texture
+    },
+    createRenderPipeline: (desc) => ({ label: desc.label }),
+    createRenderPipelineAsync: async (desc) => ({ label: desc.label }),
+    queue: {
+      writeBuffer(buffer, offset, data) { written.set(buffer, new Uint32Array((data.buffer ?? data).slice(data.byteOffset ?? 0, (data.byteOffset ?? 0) + (data.byteLength ?? data.length)))) },
+      writeTexture({ texture, origin = [0, 0, 0] }, data, { bytesPerRow, rowsPerImage }, size) {
+        if (!texture.cells) return
+        const [w, h, d] = size, [tw, th] = texture.size
+        cellsSent += w * h * d
+        for (let z = 0; z < d; z++) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          texture.cells[((z + origin[2]) * th + y + origin[1]) * tw + x + origin[0]] = data[z * rowsPerImage * bytesPerRow + y * bytesPerRow + x]
+        }
+      },
+      onSubmittedWorkDone: () => Promise.resolve(),
+    },
+  }
+  return { device, made, written, sent: () => cellsSent }
+}
+/** A texture's cells in the kinds' own order (x fastest, then z, then y), to set beside `binary(kinds)`. */
+function asKinds(texture) {
+  const out = new Uint8Array(CELLS), [tw, th] = texture.size
+  for (let y = 0; y < H; y++) for (let z = 0; z < D; z++) for (let x = 0; x < W; x++) out[at(x, y, z)] = texture.cells[(z * th + y) * tw + x]
+  return out
+}
+
+async function withRenderer(run) {
+  const prev = { GPUShaderStage: globalThis.GPUShaderStage, GPUBufferUsage: globalThis.GPUBufferUsage, GPUTextureUsage: globalThis.GPUTextureUsage, GPUColorWrite: globalThis.GPUColorWrite }
+  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128 }
+  globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+  globalThis.GPUColorWrite = { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 }
+  try {
+    const rec = recordingDevice()
+    const vertices = [0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, -1, .1, 0, 0, 1, 0, 0, 0, -1, 0, .1]
+    const mesh = packHeroMesh({ vertices: Float32Array.from(vertices), tags: Uint8Array.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+      ranges: Uint32Array.from([0, 3, 0, 0]), indices: Uint16Array.from([0, 1, 2]), atlas: new Uint8Array(128 * 128 * 4) })
+    const sha = createHash('sha256').update(mesh).digest('hex')
+    const payload = mesh.buffer.slice(mesh.byteOffset, mesh.byteOffset + mesh.byteLength)
+    const renderer = await createHeroRenderer(rec.device, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload }), 'rgba16float')
+    const kinds = intactKinds()
+    const root = await renderer.loadSkin('model', 1, { descriptor: { version: 1, url: '/car.hms', sha256: sha, byteLength: mesh.byteLength }, baseline: { size: SIZE, kinds }, charts: [[0, 0, 0, 0, 1, 1]] })
+    const loaded = rec.made.length
+    const skin = renderer.forkSkin(root, 'car:1', 2)
+    const view = { vp: new Float32Array(16), eye: [0, 0, 0], sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1],
+      ambient: [.2, .2, .2, 1], tubeAnchor: [0, 0, 0], tubeLights: {}, knobs: {}, lighting: { globals: {}, sunMap: {}, localLights: {} } }
+    const frame = (live) => {
+      const instance = { skin, worldMat: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 5, 1], ...(live ? { live } : {}) }
+      const before = rec.sent()
+      renderer.prepare(view, { width: 64, height: 64, format: 'rgba16float' }, { ndcJitter: [0, 0], writeVelocity: true, main: true }, [instance]).discard()
+      return rec.sent() - before
+    }
+    await run({ renderer, skin, kinds, frame, rec, liveTextures: () => rec.made.slice(loaded) })
+    renderer.destroy()
+  } finally {
+    Object.assign(globalThis, prev)
+  }
+}
+
+test('a blow sends only its own box when the car was filled ahead, and the car draws exactly the cells a whole write gives', async () => {
+  await withRenderer(async ({ renderer, skin, kinds, frame, liveTextures }) => {
+    renderer.warmLive?.(skin, kinds)
+    const ahead = []
+    for (let i = 0; i < 12; i++) ahead.push(frame(undefined))
+    assert.ok(ahead.every((n) => n <= AHEAD_CELLS), `no frame ahead fills more than ${AHEAD_CELLS} cells (${ahead.join(', ')})`)
+    const { after, dirty } = struck(kinds)
+    const boxCells = dirty.size[0] * dirty.size[1] * dirty.size[2]
+    const writes = heroOccupancyWrites?.()
+    const sent = frame({ kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: kinds })
+    if (writes) assert.equal(heroOccupancyWrites().box - writes.box, 1, 'the counter a page reads says the blow wrote a box')
+    assert.ok(sent <= boxCells, `the blow's frame sends at most its box of ${boxCells} cells (sent ${sent} of the car's ${CELLS})`)
+    const live = liveTextures().filter((t) => !t.destroyed)
+    assert.equal(live.length, 1, 'the car draws from one live texture')
+    assert.deepEqual(asKinds(live[0]), binary(after), 'it holds exactly the struck kinds, as a whole write would')
+    // The next blow writes its own box into the same texture, as before.
+    const again = after.slice(); again[at(20, 19, 15)] = 0
+    const next = frame({ kinds: again, size: SIZE, origin: [0, 0, 0], revision: 2, dirty: { low: [20, 19, 15], size: [1, 1, 1] } })
+    assert.equal(next, 1, 'a second blow sends its one cell')
+    assert.deepEqual(asKinds(live[0]), binary(again))
+  })
+})
+
+test('an intact car draws as intact while it is filled ahead', async () => {
+  await withRenderer(async ({ renderer, skin, kinds, frame, rec }) => {
+    renderer.warmLive?.(skin, kinds)
+    for (let i = 0; i < 4; i++) frame(undefined)
+    // The instance's mode word (171): its first bit says the car reads live occupancy. Unset until a revision exists.
+    const words = [...rec.written.entries()].filter(([b]) => b.label === 'hero-instance-uniforms').map(([, w]) => w)
+    assert.ok(words.length > 0)
+    for (const w of words) assert.equal(w[171] & 1, 0, 'no live occupancy is read before the blow')
+  })
+})
+
+test('a blow before the car is filled, or cut from other kinds, still writes the whole struck car', async () => {
+  for (const [why, warmFrames, base] of [['the blow came first', 1, 'intact'], ['the kinds were not the ones filled', 12, 'other']]) {
+    await withRenderer(async ({ renderer, skin, kinds, frame, liveTextures }) => {
+      renderer.warmLive?.(skin, kinds)
+      for (let i = 0; i < warmFrames; i++) frame(undefined)
+      const { after, dirty } = struck(kinds)
+      frame({ kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: base === 'intact' ? kinds : kinds.slice() })
+      const live = liveTextures().filter((t) => !t.destroyed)
+      assert.equal(live.length, 1, `${why}: one live texture, the one filled ahead let go`)
+      assert.deepEqual(asKinds(live[0]), binary(after), `${why}: it holds the struck kinds`)
+    })
+  }
+})
+
+test('updateHeroOccupancy carries the blow box from the intact kinds, and only from them', () => {
+  const kinds = intactKinds(), { after, dirty } = struck(kinds)
+  const piece = () => ({ hero: { original: { kinds, size: SIZE } } })
+  const first = piece()
+  updateHeroOccupancy(first, after, SIZE, dirty, kinds)
+  assert.equal(first.hero.live.revision, 1)
+  assert.deepEqual(first.hero.live.dirty, dirty)
+  assert.equal(first.hero.live.base, kinds, 'the box is measured from the intact kinds')
+  const cropped = { ...piece(), texOffset: [1, 0, 0] }
+  updateHeroOccupancy(cropped, after, SIZE, dirty, kinds)
+  assert.equal(cropped.hero.live.base, undefined, 'a cropped look has no intact base')
+  const other = piece()
+  updateHeroOccupancy(other, after, SIZE, dirty, kinds.slice())
+  assert.equal(other.hero.live.base, undefined, 'a box measured from other kinds is not passed as from the intact ones')
+})

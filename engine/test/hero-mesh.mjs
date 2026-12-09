@@ -1716,6 +1716,7 @@ test('repairLook clears heroPartMask and heroPlanes, fast-paths loaded orig.hero
       async loadSkin(id, gen) { loadCalls++; return makeSkin(id, gen) },
       forkSkin(parent, id, gen) { forkCalls++; return makeSkin(id, gen) },
       releaseSkin() {},
+      warmLive() {},
       prepare() { throw new Error('unused') },
       destroy() {},
     }

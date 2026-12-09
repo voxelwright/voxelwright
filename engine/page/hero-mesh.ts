@@ -29,6 +29,13 @@ const VERTEX_BYTES = 20
 const KIDNEY_DEPTH = 6
 const CRASH_RIG_NONE = new Float32Array(CRASH_RIG_OUT_FLOATS)
 const CAP_VERTEX_BYTES = 36
+/**
+ * Cells of a car's live occupancy filled a frame ahead of a crash (#958): 8 rows of a patrol car's 195 by 80, 0.2 ms on
+ * an M1 Pro and about 0.6 on a ROG Ally, so the whole car (58 rows) is ready in 8 frames. One car a frame.
+ */
+export const WARM_LIVE_CELLS = 131_072
+/** Cars whose live occupancy is kept filled ahead at once (each about 0.9 MB of GPU memory for a patrol car). */
+export const WARM_LIVE_MAX = 6
 const align = (bytes: number, step: number) => Math.ceil(bytes / step) * step
 type V3 = readonly [number, number, number]
 type V4 = readonly [number, number, number, number]
@@ -84,6 +91,11 @@ export interface HeroCrop extends HeroGrid {
   readonly revision: number
   /** Dirty local texture box from the preceding revision, when dimensions and crop origin match. */
   readonly dirty?: { readonly low: V3; readonly size: V3 }
+  /**
+   * The first revision only: the intact kinds `dirty` is measured from (the array given to `warmLive`), so a texture
+   * filled from them ahead of the blow takes only that box (#958).
+   */
+  readonly base?: ArrayLike<number>
 }
 export interface HeroAssetInput {
   readonly descriptor: HeroDescriptor
@@ -306,6 +318,12 @@ function crashRigOf(mesh: MeshData): Float32Array<ArrayBuffer> | null {
 }
 /** How many meshes' crash rigs have been found (for checks: they are found as a mesh is prepared, never in a frame). */
 export function heroCrashRigsFound(): number { return crashRigsFound }
+/**
+ * How each car's live occupancy texture was written (#958): `whole` (made and packed whole, or with no box), `box` (a
+ * revision's box only) and `ahead` (a slab filled ahead by `warmLive`).
+ */
+const occupancyWrites = { whole: 0, box: 0, ahead: 0 }
+export function heroOccupancyWrites(): { readonly whole: number; readonly box: number; readonly ahead: number } { return { ...occupancyWrites } }
 /** The rig's input moved from a mesh's rest cells into the crash field's (rest = field * scale + origin). */
 export function crashRigLocal(rig: Float32Array, origin: V3, scale: number): Float32Array<ArrayBuffer> {
   const out = new Float32Array(rig)
@@ -370,11 +388,12 @@ function packVolumeBytes(
   isMask: boolean,
   box: { readonly low: V3; readonly size: V3 } = { low: [0, 0, 0], size },
   alreadyBinary = false,
+  scratch?: Uint8Array<ArrayBuffer>,
 ): Uint8Array<ArrayBuffer> {
   const [sx, , sz] = size
   const [ox, oy, oz] = box.low
   const [w, h, d] = box.size
-  const bytes = new Uint8Array(w * h * d)
+  const bytes = scratch && scratch.length >= w * h * d ? scratch.subarray(0, w * h * d) : new Uint8Array(w * h * d)
   const sliceStride = sz * sx
   if ((!isMask || alreadyBinary) && values instanceof Uint8Array) {
     for (let z = 0; z < d; z++) {
@@ -413,9 +432,10 @@ function packVolumeBytes(
 function writeVolume(device: GPUDevice, texture: GPUTexture, size: V3, values: ArrayLike<number>,
   box: { readonly low: V3; readonly size: V3 } = { low: [0,0,0], size },
   alreadyBinary = false,
+  scratch?: Uint8Array<ArrayBuffer>,
 ) {
   const [w, h] = box.size
-  const bytes = packVolumeBytes(size, values, texture.format === 'r8uint', box, alreadyBinary)
+  const bytes = packVolumeBytes(size, values, texture.format === 'r8uint', box, alreadyBinary, scratch)
   // writeTexture accepts tightly packed rows. Atlas and occupancy never go through a staging buffer.
   device.queue.writeTexture({ texture, origin: box.low }, bytes, { bytesPerRow: w, rowsPerImage: h }, box.size)
 }
@@ -3717,6 +3737,8 @@ interface SkinState {
   /** Keep just the old pose key. The parent may release its own GPU resources on split. */
   readonly parent?: HeroSkin
   live?: { readonly grid: HeroCrop; readonly revision: number; readonly gpu: Held<GPUTexture>; readonly view: GPUTextureView }
+  /** Its live occupancy filled ahead from its intact kinds (`warmLive`), a slab of rows a frame until `next` is its height. */
+  warm?: { readonly kinds: ArrayLike<number>; readonly size: V3; next: number; gpu: Held<GPUTexture> | null; view: GPUTextureView | null }
   cap?: { readonly key: string; readonly gpu: Held<GPUBuffer> | null }
   /** Cached per-slot `objectGroup` keyed by `slot.instances` buffer + bound views to avoid per-frame `createBindGroup`. */
   objGroups?: WeakMap<GPUBuffer, { occ: GPUTextureView; heat: GPUTextureView; crash: GPUTextureView; group: GPUBindGroup }>
@@ -3772,6 +3794,12 @@ export interface HeroRenderer {
   loadSkin(id: HeroSkin['id'], generation: number, input: HeroAssetInput): Promise<HeroSkin>
   forkSkin(parent: HeroSkin, id: HeroSkin['id'], generation: number): HeroSkin
   releaseSkin(id: HeroSkin['id'], generation: number): void
+  /**
+   * Fills this skin's live occupancy from its intact kinds ahead of any damage, `WARM_LIVE_CELLS` a frame inside
+   * `prepare`, nearest the eye first (#958): its first damaged revision (`HeroCrop.base` set to these kinds) then
+   * writes only its dirty box on the blow's frame. Asked of at most `WARM_LIVE_MAX` skins at once; others fill whole.
+   */
+  warmLive(skin: HeroSkin, kinds: ArrayLike<number>): void
   prepare(view: HeroView, target: HeroTarget, temporal: HeroTemporal, instances: readonly HeroInstance[],
     debug?: ShaderDebugView): HeroFrame
   destroy(): void
@@ -4126,6 +4154,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     if (skins.get(state.skin.id) !== state) return
     skins.delete(state.skin.id)
     state.live?.gpu.release()
+    dropWarm(state)
     state.cap?.gpu?.release()
     state.lineage.release()
   }
@@ -4139,6 +4168,43 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     const state: SkinState = { skin, lineage, parent }
     skins.set(id,state)
     return skin
+  }
+  let warmCount = 0
+  let warmScratch = new Uint8Array(0)
+  const warmBox: { low: [number, number, number]; size: [number, number, number] } = { low: [0, 0, 0], size: [0, 0, 0] }
+  function dropWarm(state: SkinState) {
+    if (!state.warm) return
+    state.warm.gpu?.release()
+    state.warm = undefined
+    warmCount--
+  }
+  /** One slab of rows of the unfinished warm occupancy nearest the eye (`warmLive`). */
+  function pumpWarm(instances: readonly HeroInstance[], eye: ArrayLike<number>) {
+    if (!warmCount) return
+    let best: SkinState | undefined, bestDistSq = Infinity
+    for (let k = 0; k < instances.length; k++) {
+      const inst = instances[k], state = skins.get(inst.skin.id)
+      if (!state || state.skin !== inst.skin || !state.warm || state.warm.next >= state.warm.size[1]) continue
+      const dx = inst.worldMat[12] - eye[0], dy = inst.worldMat[13] - eye[1], dz = inst.worldMat[14] - eye[2]
+      const distSq = dx * dx + dy * dy + dz * dz
+      if (distSq < bestDistSq) { bestDistSq = distSq; best = state }
+    }
+    const warm = best?.warm
+    if (!warm) return
+    const [w, h, d] = warm.size
+    if (!warm.gpu) {
+      const texture = device.createTexture({ label: 'hero-r8uint-live', size: warm.size, dimension: '3d', format: 'r8uint',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+      warm.gpu = hold(texture, t => t.destroy())
+      warm.view = texture.createView()
+    }
+    const rows = Math.max(1, Math.min(h - warm.next, Math.floor(WARM_LIVE_CELLS / (w * d))))
+    if (warmScratch.length < rows * w * d) warmScratch = new Uint8Array(rows * w * d)
+    warmBox.low[1] = warm.next
+    warmBox.size[0] = w; warmBox.size[1] = rows; warmBox.size[2] = d
+    writeVolume(device, warm.gpu.value, warm.size, warm.kinds, warmBox, false, warmScratch)
+    occupancyWrites.ahead++
+    warm.next += rows
   }
   function requireSkin(skin: HeroSkin): SkinState {
     const state = skins.get(skin.id)
@@ -4202,6 +4268,14 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       }
       const state = skins.get(id)
       if (state?.skin.generation === generation) dropSkin(state)
+    },
+    warmLive(skin,kinds) {
+      const state = skins.get(skin.id)
+      if (!state || state.skin !== skin || state.live || state.warm || warmCount >= WARM_LIVE_MAX) return
+      const size = state.lineage.value.asset.size
+      if (kinds.length !== extent(device,size)) return
+      state.warm = { kinds, size, next: 0, gpu: null, view: null }
+      warmCount++
     },
     prepare(view,target,temporal,instances,debug = 'beauty') {
       requireAlive()
@@ -4283,6 +4357,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       }
       const viewGroup = vg.group
 
+      if (temporal.main) pumpWarm(instances, view.eye)
       crashFrame++
       if ((crashFrame & 63) === 0) forgetCrashGrids(false)
       // Rate-limit crash-field rebuilds to at most 1 dirty vehicle per frame, prioritizing the nearest car to the camera (#929).
@@ -4356,13 +4431,25 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
                 || !Number.isSafeInteger(dirty.size[i]) || dirty.size[i] <= 0 || n+dirty.size[i] > live.size[i]))) {
                 throw new RangeError('Invalid hero occupancy update')
               }
+              const warm = state.warm
               if (sameLayout && priorLive.gpu.exclusive) {
-                writeVolume(device,priorLive.gpu.value,live.size,live.kinds,
-                  priorLive.revision+1 === live.revision ? dirty : undefined)
+                const box = priorLive.revision+1 === live.revision ? dirty : undefined
+                writeVolume(device,priorLive.gpu.value,live.size,live.kinds,box)
+                occupancyWrites[box ? 'box' : 'whole']++
                 state.live = { grid: live, revision: live.revision, gpu: priorLive.gpu, view: priorLive.view }
+              } else if (!priorLive && warm?.gpu && warm.view && warm.next >= warm.size[1] && dirty && live.base === warm.kinds
+                  && live.origin.every(n => n === 0) && live.size.every((n,i) => n === warm.size[i])) {
+                // Filled ahead from the intact kinds this revision was cut from (`warmLive`): only the blow's box is sent.
+                writeVolume(device,warm.gpu.value,live.size,live.kinds,dirty)
+                occupancyWrites.box++
+                state.live = { grid: live, revision: live.revision, gpu: warm.gpu, view: warm.view }
+                warm.gpu = null
+                dropWarm(state)
               } else {
                 const texture = volume(device,live.size,'r8uint',live.kinds)
+                occupancyWrites.whole++
                 priorLive?.gpu.release()
+                dropWarm(state)
                 state.live = { grid: live, revision: live.revision, gpu: hold(texture,t => t.destroy()), view: texture.createView() }
               }
             }
