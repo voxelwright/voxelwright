@@ -27,6 +27,12 @@ const mockGlobals = () => {
   globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 }
   globalThis.GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2, RENDER_ATTACHMENT: 16 }
   globalThis.GPUBufferUsage = { UNIFORM: 64, VERTEX: 32, COPY_DST: 8 }
+  // The sign worker's stand-in (signs' words are painted off the page's thread since #997; test/sign-words.mjs runs
+  // the real one): each picture asked for comes back a moment later, as the worker's does, to be copied into the atlas.
+  globalThis.Worker = class {
+    postMessage(ask) { setImmediate(() => this.onmessage?.({ data: { id: ask.id, bitmap: { width: ask.w, height: ask.h, close() {} } } })) }
+    terminate() {}
+  }
 }
 mockGlobals()
 let paints = 0

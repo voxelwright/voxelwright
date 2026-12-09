@@ -221,6 +221,8 @@ for L, pts, dep in cands:
     cab_front = A & h.reshape(U.shape) & ~skin.reshape(U.shape) & (skin_w > wpane)
     area = 0.5 * np.linalg.norm(np.cross(V3[tri[:, 1]] - V3[tri[:, 0]], V3[tri[:, 2]] - V3[tri[:, 0]]), axis=1).sum() * MM * MM / 1e6
     cen = (c - C) * MM
+    # the opening's own aperture for the glass stage (#1002): its frame, grid, aperture mask (A), pane region (R_) and rim loop
+    ap_ = {'c': c, 'au': au, 'av': av, 'an': an, 'gu0': gu[0], 'gv0': gv[0], 'grid': GRID, 'A': A, 'R': R_, 'rim': pts, 'wpane': wpane.astype(np.float32)}
     if DBG:
         from PIL import Image
         im = np.zeros(U.shape + (3,), np.uint8); im[SK] = 90; im[rec & ~A] = [0, 0, 160]; np.save(f'{DBG}/hd-{L}.npy', hd); im[A] = [220, 60, 40]; im[hole0] = [255, 200, 0]; im[ring] = [0, 255, 0]
@@ -230,7 +232,7 @@ for L, pts, dep in cands:
                   'frame_ring_points': int(ring.sum()), 'frame_fit_rms_mm': round(fit_rms, 2), 'frame_ring_kept': round(ring_kept, 2), 'inset_mm': round(INSET * MM, 1), 'margin_mm': round(EXT * MM, 1),
                   'margin_clipped_cells': int((ndimage.binary_dilation(A, iterations=int(EXT / GRID)) & front & ~A).sum()),
                   'cabin_in_front_of_pane_cm2': round(float(cab_front.sum() * (GRID * MM) ** 2 / 100), 1),
-                  '_V': V3, '_T': tri, '_N': N3, 'lip_cells_flooded': int(under.sum()), 'lip_m2': round(float(under.sum() * (GRID * MM) ** 2 / 1e6), 3), 'ring_cells_dropped_as_lip': ring_dropped, 'rim_hidden_share': round(overhang_share[0], 3), 'rim_hidden_points': hid_pts[0], 'pivot_mm_per_m': round(tilt_k[0] * 1000, 1), 'lip_underside_points': int(len(tilt[0][1])) if tilt[0] is not None else 0})
+                  '_V': V3, '_T': tri, '_N': N3, '_ap': ap_, 'lip_cells_flooded': int(under.sum()), 'lip_m2': round(float(under.sum() * (GRID * MM) ** 2 / 1e6), 3), 'ring_cells_dropped_as_lip': ring_dropped, 'rim_hidden_share': round(overhang_share[0], 3), 'rim_hidden_points': hid_pts[0], 'pivot_mm_per_m': round(tilt_k[0] * 1000, 1), 'lip_underside_points': int(len(tilt[0][1])) if tilt[0] is not None else 0})
 # names
 for p in panes:
     n = np.array(p['normal']); x = p['centre_mm'][0]
@@ -241,9 +243,12 @@ for p in panes:
 for side in ('left', 'right'):
     sp = sorted([p for p in panes if p.get('side') == side], key=lambda p: -front_sign * p['centre_mm'][0])
     for i, p in enumerate(sp): p['name'] = f'pane_{side}_' + (['front_door', 'rear_door', 'quarter'][i] if i < 3 else f'extra{i}')
+aps = {}
 for p in panes:
     arrays[p['name'] + '_V'] = p.pop('_V').astype(np.float32); arrays[p['name'] + '_T'] = p.pop('_T'); arrays[p['name'] + '_N'] = p.pop('_N').astype(np.float32)
+    for k_, v_ in p.pop('_ap').items(): aps[p['name'] + '_' + k_] = np.asarray(v_)
 np.savez(f'{out}/panes.npz', **arrays)
+np.savez_compressed(f'{out}/apertures.npz', **aps)  # source units, as the faired mesh
 # faces of the recessed glass-painted surface now behind a pane: the gate treats them as seen through glass (cabin side)
 np.save(f'{out}/pane-covered-faces.npy', np.unique(np.concatenate(covered_faces)) if covered_faces else np.zeros(0, np.int64))
 rep = {'openings_found': len(panes), 'panes': panes, 's': round(time.time() - t0, 1)}

@@ -329,7 +329,13 @@ export function heroCrashRigsFound(): number { return crashRigsFound }
  * revision's box only) and `ahead` (a slab filled ahead by `warmLive`).
  */
 const occupancyWrites = { whole: 0, box: 0, ahead: 0 }
-export function heroOccupancyWrites(): { readonly whole: number; readonly box: number; readonly ahead: number } { return { ...occupancyWrites } }
+/**
+ * Why each whole write was whole (#958): `cold` (no warm asked: a hero worn on a look already cut, or past
+ * `WARM_LIVE_MAX`), `unwarmed` (its warm not yet filled), `cut` (its first revision not cut from the warmed kinds),
+ * `layout` (its crop moved or resized), `skipped` (a revision's box missed); and the most cells one wrote.
+ */
+const wholeWhy = { cold: 0, unwarmed: 0, cut: 0, layout: 0, skipped: 0, mostCells: 0 }
+export function heroOccupancyWrites(): { readonly whole: number; readonly box: number; readonly ahead: number; readonly why: Readonly<typeof wholeWhy> } { return { ...occupancyWrites, why: { ...wholeWhy } } }
 /** The rig's input moved from a mesh's rest cells into the crash field's (rest = field * scale + origin). */
 export function crashRigLocal(rig: Float32Array, origin: V3, scale: number): Float32Array<ArrayBuffer> {
   const out = new Float32Array(rig)
@@ -3461,6 +3467,8 @@ export class HeroHeat {
   private blastSeeded = false
   /** The source that burns on (`burn`): where it is, the seconds each slab is owed, the strength that last filled each, and the slab laid next. */
   private burning?: { readonly at: readonly [number, number, number, number]; readonly owed: Float32Array; readonly full: Float32Array; next: number }
+  /** Blows' deposits owed (`owe`), oldest first: each row of each laid in that order, a third of its rows a frame (`settle`). */
+  private owed: Owed[] = []
   /** The rows changed since `takeDirty`. */
   private dirtyFrom = Infinity
   private dirtyTo = -Infinity
@@ -3474,6 +3482,7 @@ export class HeroHeat {
   get values() { return this.bytes }
 
   at(rest: V3): number {
+    this.payOwed(0,this.size[1])
     const [x,y,z] = rest.map(Math.floor), [sx,sy,sz] = this.size
     if (x < 0 || y < 0 || z < 0 || x >= sx || y >= sy || z >= sz) return 0
     return (this.bytes?.[(y*sz+z)*sx+x] ?? 0)/255
@@ -3517,7 +3526,52 @@ export class HeroHeat {
   deposit(center: V3, sigma: number, seconds: number, gain = 1): void {
     if (!center.every(Number.isFinite) || !(sigma > 0 && seconds > 0 && gain > 0)
         || !Number.isFinite(sigma+seconds+gain)) return
+    this.payOwed(0,this.size[1])
     this.lay(center,sigma,seconds,gain,0,this.size[1])
+  }
+
+  /**
+   * `deposit`, owed (#958): a blow's scorch on a burning car reaches most of its volume, and laid whole on each of a car's
+   * fields (its exterior, each sub-mesh, its far skin) it held the blow's frame 11 ms on a ROG Ally. Each `settle`
+   * (`settleHeroHeat`, once a drawn frame) lays a third of its rows, so it is whole on the third frame drawn after the
+   * blow. Every row of the field gets the deposits and burns in the order they were asked for: `burn`, `deposit` and
+   * `at` first lay the owed rows they reach. The field counts as changed (`revision`) from the blow.
+   */
+  owe(center: V3, sigma: number, seconds: number, gain = 1): void {
+    if (!center.every(Number.isFinite) || !(sigma > 0 && seconds > 0 && gain > 0)
+        || !Number.isFinite(sigma+seconds+gain)) return
+    const from = Math.max(0,Math.floor(center[1]-sigma*3.5)), to = Math.min(this.size[1],Math.ceil(center[1]+sigma*3.5))
+    if (to <= from) return
+    this.owed.push({ center: [center[0],center[1],center[2]], sigma, seconds, gain, from, laid: new Uint8Array(to-from), next: from, each: Math.ceil((to-from)/HEAT_OWED_FRAMES) })
+    owingHeat.add(this)
+    this.revision++
+  }
+
+  /** Lays the next third of each owed deposit's rows, oldest first; whether any is still owed. */
+  settle(): boolean {
+    for (const o of this.owed) {
+      let n = o.each
+      while (n > 0 && o.next < o.from+o.laid.length) {
+        const y = o.next++
+        if (o.laid[y-o.from]) continue
+        this.payOwed(y,y+1)
+        n--
+      }
+    }
+    while (this.owed.length && this.owed[0].next >= this.owed[0].from+this.owed[0].laid.length) this.owed.shift()
+    return this.owed.length > 0
+  }
+
+  /** Lays every owed deposit's rows `y0` to `y1` not yet laid, oldest deposit first. */
+  private payOwed(y0: number, y1: number): void {
+    for (const o of this.owed) {
+      const end = o.from+o.laid.length
+      for (let y = Math.max(y0,o.from), last = Math.min(y1,end); y < last; y++) {
+        if (o.laid[y-o.from]) continue
+        o.laid[y-o.from] = 1
+        this.lay(o.center,o.sigma,o.seconds,o.gain,y,y+1)
+      }
+    }
   }
 
   /**
@@ -3544,6 +3598,7 @@ export class HeroHeat {
     const from = Math.max(0,Math.floor(center[1]-sigma*3.5)), to = Math.min(this.size[1],Math.ceil(center[1]+sigma*3.5))
     const y0 = from+Math.floor((to-from)*j/BURN_SLABS), y1 = from+Math.floor((to-from)*(j+1)/BURN_SLABS)
     if (y1 <= y0) return
+    this.payOwed(y0,y1)
     b.full[j] = this.lay(center,sigma,owed,gain,y0,y1) ? 0 : gain
   }
 
@@ -3605,6 +3660,16 @@ export class HeroHeat {
     }
     return grew
   }
+}
+/** A blow's deposit owed (`HeroHeat.owe`): its rows `from` on, which are laid, and the row its settling reaches next. */
+interface Owed { readonly center: V3; readonly sigma: number; readonly seconds: number; readonly gain: number; readonly from: number; readonly laid: Uint8Array; next: number; readonly each: number }
+/** Drawn frames a blow's deposit is laid over (`HeroHeat.settle`): whole on the third. */
+export const HEAT_OWED_FRAMES = 3
+/** Fields with deposits owed, drawn or not. */
+const owingHeat = new Set<HeroHeat>()
+/** A third of every owed deposit's rows (`HeroHeat.owe`), once a drawn frame (the hero renderer's main `prepare`). */
+export function settleHeroHeat(): void {
+  for (const heat of owingHeat) if (!heat.settle()) owingHeat.delete(heat)
 }
 /** A burning source's volume is laid in this many slabs, one a call (`HeroHeat.burn`). */
 const BURN_SLABS = 12
@@ -3806,6 +3871,8 @@ export interface HeroRenderer {
    * writes only its dirty box on the blow's frame. Asked of at most `WARM_LIVE_MAX` skins at once; others fill whole.
    */
   warmLive(skin: HeroSkin, kinds: ArrayLike<number>): void
+  /** How cars' live occupancy textures were written, and why each whole one was (`heroOccupancyWrites`): read by the play gate. */
+  occupancyWrites(): ReturnType<typeof heroOccupancyWrites>
   prepare(view: HeroView, target: HeroTarget, temporal: HeroTemporal, instances: readonly HeroInstance[],
     debug?: ShaderDebugView): HeroFrame
   destroy(): void
@@ -4282,6 +4349,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       const state = skins.get(id)
       if (state?.skin.generation === generation) dropSkin(state)
     },
+    occupancyWrites: heroOccupancyWrites,
     warmLive(skin,kinds) {
       const state = skins.get(skin.id)
       if (!state || state.skin !== skin || state.live || state.warm || warmCount >= WARM_LIVE_MAX) return
@@ -4370,7 +4438,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       }
       const viewGroup = vg.group
 
-      if (temporal.main) { mainFrame++; pumpWarm(instances, view.eye) }
+      if (temporal.main) { mainFrame++; pumpWarm(instances, view.eye); settleHeroHeat() }
       crashFrame++
       if ((crashFrame & 63) === 0) forgetCrashGrids(false)
       // Rate-limit crash-field rebuilds to at most 1 dirty vehicle per frame, prioritizing the nearest car to the camera (#929),
@@ -4453,6 +4521,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
                 const box = priorLive.revision+1 === live.revision ? dirty : undefined
                 writeVolume(device,priorLive.gpu.value,live.size,live.kinds,box)
                 occupancyWrites[box ? 'box' : 'whole']++
+                if (!box) { wholeWhy.skipped++; wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length) }
                 state.live = { grid: live, revision: live.revision, gpu: priorLive.gpu, view: priorLive.view }
               } else if (!priorLive && warm?.gpu && warm.view && warm.next >= warm.size[1] && dirty && live.base === warm.kinds
                   && live.origin.every(n => n === 0) && live.size.every((n,i) => n === warm.size[i])) {
@@ -4465,6 +4534,8 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
               } else {
                 const texture = volume(device,live.size,'r8uint',live.kinds)
                 occupancyWrites.whole++
+                wholeWhy[priorLive ? 'layout' : !warm ? 'cold' : warm.next < warm.size[1] ? 'unwarmed' : 'cut']++
+                wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length)
                 priorLive?.gpu.release()
                 dropWarm(state)
                 state.live = { grid: live, revision: live.revision, gpu: hold(texture,t => t.destroy()), view: texture.createView() }

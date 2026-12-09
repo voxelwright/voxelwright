@@ -1,17 +1,19 @@
 # Window panes measured from the same car generated WITH glass (#960, husk12).
 #   CAR_MM=<len> python -I glasspanes.py <glassless faired.glb> <labels.npy> <with-glass.glb> <work dir> [<openings dir>]
-# Reads the openings panes.py found (<openings dir>/panes.json, panes.npz: names and rough place only; default the work dir) and
+# Reads the openings panes.py found (<openings dir>/panes.json: names; apertures.npz: each opening's frame and aperture mask) and
 # writes <work dir>/panes.npz / panes.json (in place when the two folders are one).
-# Per opening: (1) the with-glass mesh is fitted rigidly onto the glassless outer skin round the opening; (2) rays from inside the
-# cabin find its glass (hits farther than TAU from any glassless surface), also under overhangs; (3) a cubic height field is fitted
-# to those hits (robust: wipers and bumps drop out); (4) the pane is that surface from the open middle out to where it meets the
-# glassless body: it stops where it would pass through the body, or hover over paint. Nothing is fitted to a label border.
+# Per opening: (1) the with-glass mesh is fitted rigidly onto the glassless outer skin round the opening; (2) rays from outside
+# through the opening's own aperture find its glass (first hits farther than TAU from any glassless surface, within BAND of the
+# rim's depth, on one smooth sheet) (#1002); (3) a cubic height field is fitted to those hits in the glass's own frame (robust:
+# wipers and bumps drop out); (4) the pane is that surface from the open middle out to where it meets the glassless body: it
+# stops where it would pass through the body, hover over paint, or come nearer another opening's glass than its own.
+# Nothing is fitted to a label border.
 import sys, os, json, time, numpy as np, open3d as o3d
 from scipy import ndimage
-from scipy.spatial import Delaunay
+from scipy.spatial import Delaunay, cKDTree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import glbio
 srcp, labp, glassp, wd = sys.argv[1:5]; od = sys.argv[5] if len(sys.argv) > 5 else wd; t0 = time.time(); DBG = os.environ.get('PANE_DEBUG'); SEAT = os.environ.get('PANE_SEAT') == '1'
-TAU, GRID, MARGIN, HOVER, STEP_MM, SMOOTH_MM = 15.0, 4.0, 300.0, 6.0, 8.0, 6.0   # mm: glass is > TAU from the body; grid; search margin; hover height
+TAU, GRID, MARGIN, HOVER, STEP_MM, SMOOTH_MM, BAND, GROW, JUMP, REACH = 15.0, 4.0, 300.0, 6.0, 8.0, 6.0, 150.0, 250.0, 6.0, 40.0   # mm: glass is > TAU from the body; grid; search margin; hover height; seed band past the rim's depth; sheet read past the seeds; depth step that ends a sheet; open region's reach past the glass
 m = glbio.read(srcp, want_image=False); MM = float(os.environ['CAR_MM']) / np.ptp(m['pos'][:, 0]); SP = m['pos'].astype(np.float64) * MM; SI = m['idx'].astype(np.int64); lab = np.load(labp)
 g = glbio.read(glassp, want_image=False); GP = g['pos'].astype(np.float64); GI = g['idx'].astype(np.int64); GP *= float(os.environ['CAR_MM']) / np.ptp(GP[:, 0])
 GP += np.array([(SP[:, 0].max() + SP[:, 0].min()) / 2 - (GP[:, 0].max() + GP[:, 0].min()) / 2, SP[:, 1].max() - GP[:, 1].max(), (SP[:, 2].max() + SP[:, 2].min()) / 2 - (GP[:, 2].max() + GP[:, 2].min()) / 2])
@@ -34,25 +36,62 @@ def basis(an):
     up = np.array([0, 1.0, 0]) if abs(an[1]) < 0.9 else np.array([1.0, 0, 0]); av = unit(up - (up @ an) * an); return np.cross(av, an), av
 EXP = [(i, j) for i in range(4) for j in range(4 - i)]
 def design(u, v): return np.stack([(u / 500) ** i * (v / 500) ** j for i, j in EXP], 1)
-old = np.load(f'{od}/panes-holefit.npz' if os.path.exists(f'{od}/panes-holefit.npz') else f'{od}/panes.npz'); rep = json.load(open(f'{od}/panes.json')); arrays = {}; G_ = max(1, int(round(STEP_MM / GRID)))
+rep = json.load(open(f'{od}/panes.json')); ap = np.load(f'{od}/apertures.npz'); arrays = {}; G_ = max(1, int(round(STEP_MM / GRID)))
+# Pass 1 (#1002): each opening's glass is what the with-glass mesh shows through that opening's own aperture (panes.py's mask:
+# rays along the opening normal that pass the glassless skin), seen from outside: the first with-glass hit more than TAU from
+# the glassless body. Rays from outside cannot reach seats or dash, and no opening reads glass through another's aperture.
+seed = {}
 for p in rep['panes']:
-    name = p['name']; tp = time.time(); Vo = old[name + '_V'].astype(np.float64) * MM; an = unit(Vo[old[name + '_T']].reshape(-1, 3, 3)[:, 0].mean(0) * 0 + np.array(p['normal'], float)); c = Vo.mean(0)
-    lo, hi = Vo.min(0) - 200, Vo.max(0) + 200; near = skin & (fc > lo).all(1) & (fc < hi).all(1); gsel = (gcen > lo - 50).all(1) & (gcen < hi + 50).all(1)
+    name = p['name']; tp = time.time(); A_ = lambda k: ap[name + '_' + k]
+    c0, au0, av0, an0, Ga = A_('c') * MM, A_('au'), A_('av'), A_('an'), float(A_('grid')) * MM; Am = A_('A')
+    ii, jj = np.nonzero(Am[::2, ::2]); ii, jj = ii * 2, jj * 2
+    P0 = c0 + (A_('gu0') * MM + jj * Ga)[:, None] * au0 + (A_('gv0') * MM + ii * Ga)[:, None] * av0
+    H = np.abs((A_('rim') * MM - c0) @ an0).max() + 40.0; O = P0 + H * an0
+    lo, hi = P0.min(0) - 250, P0.max(0) + 250; near = skin & (fc > lo).all(1) & (fc < hi).all(1); gsel = (gcen > lo - 50).all(1) & (gcen < hi + 50).all(1)
     tg = cloud(SP, SI, near, 150000); sr = cloud(GP, GI, gsel, 150000); TL = np.array(T)
     for d in (30, 15): TL = np.array(R.registration_icp(sr, tg, d, TL, R.TransformationEstimationPointToPlane(), R.ICPConvergenceCriteria(max_iteration=40)).transformation)
-    Ti = np.linalg.inv(TL)
-    for rnd in (0, 1):   # round 0 finds the glass with the old pane's normal, round 1 repeats in the glass's own frame
-        au, av = basis(an); uo, vo = (Vo - c) @ au, (Vo - c) @ av
-        gu = np.arange(uo.min() - MARGIN, uo.max() + MARGIN, GRID); gv = np.arange(vo.min() - MARGIN, vo.max() + MARGIN, GRID); U, V = np.meshgrid(gu, gv); sh = U.shape
-        O = c + U.reshape(-1, 1) * au + V.reshape(-1, 1) * av - 700 * an; t = cast(scG, O, np.tile(an, (len(O), 1)), Ti); ok = np.isfinite(t); X = O + np.where(ok, t, 0)[:, None] * an
-        dB = scB.compute_distance(T32(X)).numpy(); glass = (ok & (dB > TAU)).reshape(sh)
-        foot = np.zeros(sh, bool); iu = np.clip(((uo - gu[0]) / GRID).astype(int), 0, sh[1] - 1); iv = np.clip(((vo - gv[0]) / GRID).astype(int), 0, sh[0] - 1); foot[iv, iu] = True
-        foot = ndimage.binary_dilation(foot, iterations=int(40 / GRID)); L, n = ndimage.label(glass)
-        if n == 0: raise SystemExit(f'{name}: no glass found on the with-glass mesh over this opening')
-        cnt = ndimage.sum(foot, L, np.arange(1, n + 1)); comp = L == (1 + int(np.argmax(cnt))); Xg = X[comp.ravel()]
-        if rnd == 0:
-            c = Xg.mean(0); n2 = np.linalg.svd(Xg - c, full_matrices=False)[2][2]; an = n2 if n2 @ an > 0 else -n2
-    u, v, w = U[comp], V[comp], (Xg - c) @ an; keep = np.ones(len(u), bool)
+    Ti = np.linalg.inv(TL); t = cast(scG, O, np.tile(-an0, (len(O), 1)), Ti); ok = np.isfinite(t); X = O - np.where(ok, t, 0)[:, None] * an0
+    ok &= scB.compute_distance(T32(X)).numpy() > TAU
+    # ...within the rim's own depth band (a ray through a hole in the generated glass reaches the cabin, far deeper), and on
+    # the one smooth sheet most hits lie on (trimmed cubic in the opening frame: wipers, trim and stray cabin hits drop out)
+    rw = (A_('rim') * MM - c0) @ an0; ok &= ((X - c0) @ an0 > rw.min() - BAND) & ((X - c0) @ an0 < rw.max() + BAND)
+    if ok.sum() < 50: raise SystemExit(f'{name}: no glass found on the with-glass mesh through this opening')
+    Xo = X[ok] - c0; uu_, vv_, ww_ = Xo @ au0, Xo @ av0, Xo @ an0; kk = np.ones(len(uu_), bool)
+    for it in range(6):
+        co_ = np.linalg.lstsq(design(uu_[kk], vv_[kk]), ww_[kk], rcond=None)[0]; r_ = np.abs(ww_ - design(uu_, vv_) @ co_); kk = r_ < max(3.0, 3 * 1.4826 * np.median(r_[kk]))
+    seed[name] = dict(X=X[ok][kk], Ti=Ti, TL=TL, an0=an0, cells=int(len(O)), band_dropped=int(len(O) - ok.sum()), sheet_dropped=int((~kk).sum()), t=time.time() - tp)
+# Pass 2 (#1002): the aperture can be smaller than the glass (a quarter half closed by a panel in the glassless body), and a
+# cubic fitted to part of a pane bends where it is carried past its data. So the seeds name each opening's glass sheet, and
+# the sheet is then read whole: first with-glass hits from outside over a wider grid, more than TAU from the body, joined to
+# the seeds without a depth jump, and nearer this opening's aperture seeds than any other's (neighbours meet at the pillar).
+ap_tree = cKDTree(np.concatenate([v['X'] for v in seed.values()])); ap_id = np.concatenate([np.full(len(v['X']), k) for k, v in enumerate(seed.values())])
+for pi, (name, sd) in enumerate(seed.items()):
+    tp = time.time(); Xa = sd['X']; c = Xa.mean(0); n2 = np.linalg.svd(Xa - c, full_matrices=False)[2][2]; an = n2 if n2 @ sd['an0'] > 0 else -n2; au, av = basis(an)
+    ua, va, wa = (Xa - c) @ au, (Xa - c) @ av, (Xa - c) @ an
+    gu = np.arange(ua.min() - GROW, ua.max() + GROW, GRID); gv = np.arange(va.min() - GROW, va.max() + GROW, GRID); U, V = np.meshgrid(gu, gv); sh = U.shape
+    O = c + U.reshape(-1, 1) * au + V.reshape(-1, 1) * av + (wa.max() + 150.0) * an; tt = np.zeros(len(O)); ok = np.zeros(len(O), bool); go = np.ones(len(O), bool)
+    for layer in range(4):   # past body hits (a roof lip or spoiler over the glass) to the first hit that is not body
+        ix = np.nonzero(go)[0]; t = cast(scG, O[ix] - tt[ix, None] * an, np.tile(-an, (len(ix), 1)), sd['Ti']); hit = np.isfinite(t); tt[ix[hit]] += t[hit]; go[ix[~hit]] = False
+        gl = np.zeros(len(O), bool); gl[ix[hit]] = scB.compute_distance(T32(O[ix[hit]] - tt[ix[hit], None] * an)).numpy() > TAU; ok |= gl; go &= ~gl; tt[go] += 1.0
+    X = O - tt[:, None] * an; w = ((X - c) @ an).reshape(sh)
+    ok &= (ap_id[ap_tree.query(X)[1]] == pi); g = ok.reshape(sh) & (w > wa.min() - BAND) & (w < wa.max() + BAND)
+    jump = np.zeros(sh, bool)
+    for ax_ in (0, 1):
+        d_ = np.abs(np.diff(w, axis=ax_)) > JUMP; both = g[:-1] & g[1:] if ax_ == 0 else g[:, :-1] & g[:, 1:]; d_ &= both
+        if ax_ == 0: jump[:-1] |= d_; jump[1:] |= d_
+        else: jump[:, :-1] |= d_; jump[:, 1:] |= d_
+    Lg, _ = ndimage.label(g & ~jump); si_ = (np.clip(((va - gv[0]) / GRID).astype(int), 0, sh[0] - 1), np.clip(((ua - gu[0]) / GRID).astype(int), 0, sh[1] - 1))
+    ks = np.unique(Lg[si_]); ks = ks[ks > 0]; grown = np.isin(Lg, ks)
+    # the sheet as read, not the seeds again: a second copy of the aperture's part weights the fit to it and the far side curls
+    sd['X'] = X[grown.ravel()] if grown.sum() >= len(Xa) // 2 else Xa; sd['grown'] = int(grown.sum()); sd['t'] += time.time() - tp
+own_tree, own_id = ap_tree, ap_id   # bound by what each aperture shows: a sheet read on under a pillar would let neighbours meet there, stacked
+for pi, p in enumerate(rep['panes']):
+    name = p['name']; tp = time.time(); sd = seed[name]; Xg = sd['X']; Ti = sd['Ti']; TL = sd['TL']
+    c = Xg.mean(0); n2 = np.linalg.svd(Xg - c, full_matrices=False)[2][2]; an = n2 if n2 @ sd['an0'] > 0 else -n2   # the glass's own frame
+    au, av = basis(an); u, v, w = (Xg - c) @ au, (Xg - c) @ av, (Xg - c) @ an
+    gu = np.arange(u.min() - MARGIN, u.max() + MARGIN, GRID); gv = np.arange(v.min() - MARGIN, v.max() + MARGIN, GRID); U, V = np.meshgrid(gu, gv); sh = U.shape
+    comp = np.zeros(sh, bool); comp[np.clip(((v - gv[0]) / GRID).astype(int), 0, sh[0] - 1), np.clip(((u - gu[0]) / GRID).astype(int), 0, sh[1] - 1)] = True
+    keep = np.ones(len(u), bool)
     for it in range(5):
         co = np.linalg.lstsq(design(u[keep], v[keep]), w[keep], rcond=None)[0]; res = w - design(u, v) @ co; sg = 1.4826 * np.median(np.abs(res[keep] - np.median(res[keep]))); keep = np.abs(res) < max(1.5, 3 * sg)
     fit_p95 = float(np.percentile(np.abs(res[keep]), 95)); shift = [0.0]
@@ -61,18 +100,23 @@ for p in rep['panes']:
         W = surf(U, V); Xs = c + U.reshape(-1, 1) * au + V.reshape(-1, 1) * av + W[:, None] * an; cp = scB.compute_closest_points(T32(Xs)); q = cp['points'].numpy().astype(np.float64); pid = cp['primitive_ids'].numpy()
         ds = np.linalg.norm(Xs - q, axis=1); nf = FN[pid]; h = ((Xs - q) * nf).sum(1); par = np.abs(nf @ an) > 0.8
         return Xs, ds.reshape(sh), ((lab[pid] == 0) & par & (h > 0)).reshape(sh), h.reshape(sh)
-    Xs, ds, infront, h = state(); Lb, nb = ndimage.label(ds > TAU); S = Lb == (1 + int(np.argmax(ndimage.sum(comp, Lb, np.arange(1, nb + 1)))))
+    Xs, ds, infront, h = state()
+    # bound (#1002): a cell is this pane's only where its surface point is nearer this opening's glass seeds than any other,
+    # and within REACH of measured glass (past the glass the fitted surface floats over cowl or sill and would flood out)
+    # opening's: neighbouring windows meet at the pillar between them, and no flood runs across openings
+    own = (own_id[own_tree.query(Xs)[1]] == pi).reshape(sh)
+    ok_ = own & ndimage.binary_dilation(comp, iterations=int(REACH / GRID)); Lb, nb = ndimage.label((ds > TAU) & ok_); S = Lb == (1 + int(np.argmax(ndimage.sum(comp, Lb, np.arange(1, nb + 1)))))
     # seat: where the surface hovers over near-parallel paint just outside the open middle, move it in until it does not
     band = ndimage.binary_dilation(S, iterations=int(25 / GRID)) & ~S; proud = band & infront & (ds < 25)
     proud_p90 = float(np.percentile(h[proud], 90)) if proud.sum() > 50 else 0.0
     # (measured only: on the first car this read 8-16 mm on every pane, mostly frame returns that sit behind real glass, so it does not move the pane)
     if SEAT and proud.sum() > 50:
-        shift[0] = float(np.percentile(h[proud], 90)) + 2.0; Xs, ds, infront, h = state(); Lb, nb = ndimage.label(ds > TAU); S = Lb == (1 + int(np.argmax(ndimage.sum(comp, Lb, np.arange(1, nb + 1)))))
+        shift[0] = float(np.percentile(h[proud], 90)) + 2.0; Xs, ds, infront, h = state(); Lb, nb = ndimage.label((ds > TAU) & ok_); S = Lb == (1 + int(np.argmax(ndimage.sum(comp, Lb, np.arange(1, nb + 1)))))
     # out to the body: a band cell joins the pane when the straight run to it from the nearest open cell passes through no body
-    # surface, and it does not hover within HOVER mm over paint
-    band = ndimage.binary_dilation(S, iterations=int(2.5 * TAU / GRID)) & ~S; _, (ir, ic) = ndimage.distance_transform_edt(~S, return_indices=True)
+    # surface, it does not hover within HOVER mm over paint, and it is this opening's (own)
+    band = ndimage.binary_dilation(S, iterations=int(2.5 * TAU / GRID)) & ~S & ok_; _, (ir, ic) = ndimage.distance_transform_edt(~S, return_indices=True)
     bi = np.nonzero(band.ravel())[0]; si = (ir.ravel()[bi] * sh[1] + ic.ravel()[bi]); A_, B_ = Xs[si], Xs[bi]; th = cast(scB, A_, B_ - A_); free = ~(th < 1.0)
-    Rg = S.copy().ravel(); Rg[bi[free & ~(infront.ravel()[bi] & (ds.ravel()[bi] < HOVER))]] = True; Rg = ndimage.binary_fill_holes(Rg.reshape(sh)); L2, _ = ndimage.label(Rg); Rg = L2 == L2[np.unravel_index(np.argmax(S.ravel()), sh)] if not Rg[S].all() else L2 == np.bincount(L2[S]).argmax()
+    Rg = S.copy().ravel(); Rg[bi[free & ~(infront.ravel()[bi] & (ds.ravel()[bi] < HOVER))]] = True; Rg = ndimage.binary_fill_holes(Rg.reshape(sh)) & own; L2, _ = ndimage.label(Rg); Rg = L2 == L2[np.unravel_index(np.argmax(S.ravel()), sh)] if not Rg[S].all() else L2 == np.bincount(L2[S]).argmax()
     # mesh (panes.py's outline: 0.5 level of the smoothed region at sub-cell crossings, Delaunay inside)
     Ms = ndimage.gaussian_filter(Rg.astype(np.float32), SMOOTH_MM / GRID); bp = []
     for ax_ in (0, 1):
@@ -90,10 +134,11 @@ for p in rep['panes']:
     C0 = (SP.min(0) + SP.max(0)) / 2
     p.update({'area_m2': round(float(area), 3), 'centre_mm': np.round(c - C0).tolist(), 'normal': np.round(an, 3).tolist(), 'source': 'with-glass mesh', 'glass_samples': int(comp.sum()), 'glass_fit_p95_mm': round(fit_p95, 2),
               'glass_fit_kept': round(float(keep.mean()), 3), 'seat_in_mm': round(shift[0], 1), 'hover_p90_mm': round(proud_p90, 1), 'open_cells': int(S.sum()), 'edge_cells_added': int(Rg.sum() - S.sum()), 'edge_cells_blocked_by_body': int((~free).sum()),
-              'local_fit_shift_mm': np.round(TL[:3, 3] - np.array(T)[:3, 3], 1).tolist(), 's': round(time.time() - tp, 1)})
+              'local_fit_shift_mm': np.round(TL[:3, 3] - np.array(T)[:3, 3], 1).tolist(), 'aperture_rays': sd['cells'], 'seed_band_dropped': sd['band_dropped'], 'seed_sheet_dropped': sd['sheet_dropped'], 'sheet_cells_grown': sd['grown'], 'not_own_cells': int((~own & (ds > TAU)).sum()), 's': round(time.time() - tp + sd['t'], 1)})
     if DBG:
         from PIL import Image
-        im = np.zeros(sh + (3,), np.uint8); im[ds <= TAU] = 70; im[Rg] = [60, 90, 200]; im[S] = [40, 160, 60]; im[comp & ~S] = [230, 200, 0]; Image.fromarray(im[::-1]).save(f'{DBG}/glass-{name}.png')
+        np.savez(f'{DBG}/glass-{name}.npz', seeds=Xg, U=U, V=V, c=c, au=au, av=av, an=an, co=co, Rg=Rg, S=S, own=own, ds=ds, MM=MM)
+        im = np.zeros(sh + (3,), np.uint8); im[ds <= TAU] = 70; im[(ds > TAU) & ~own] = [150, 30, 30]; im[Rg] = [60, 90, 200]; im[S] = [40, 160, 60]; im[comp & ~S] = [230, 200, 0]; Image.fromarray(im[::-1]).save(f'{DBG}/glass-{name}.png')
     print(name, {k_: p[k_] for k_ in ('area_m2', 'glass_samples', 'glass_fit_p95_mm', 'glass_fit_kept', 'seat_in_mm', 'edge_cells_added', 'edge_cells_blocked_by_body', 's')})
 os.replace(f'{wd}/panes.npz', f'{wd}/panes-holefit.npz') if od == wd and not os.path.exists(f'{wd}/panes-holefit.npz') else None
 np.savez(f'{wd}/panes.npz', **arrays); rep['s_glasspanes'] = round(time.time() - t0, 1); json.dump(rep, open(f'{wd}/panes.json', 'w'), indent=1); print('s', rep['s_glasspanes'])

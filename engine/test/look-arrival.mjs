@@ -95,6 +95,11 @@ const digest = (p, t) => {
   const B = await first.sys.spawn(making(null))
   const before = scans()
   for (const [at, n] of blows(first.bodies.get(B.id))) first.sys.hit(B, at, n, SPEED)
+  // A live blow breaks one window a frame (#958, living's `breakOwedWindow`): the first on the blow, the others on the
+  // frames after, and in the end the same cells as main's, which broke them all on the blow.
+  const perFrame = [first.refits.length]
+  for (let f = 0; f < 6; f++) { first.sys.frame(1 / 60); perFrame.push(first.refits.length - perFrame.reduce((a, b) => a + b, 0)) }
+  check(perFrame.every((n) => n <= 1), `no more than one window is taken on a frame (${perFrame.join(', ')})`)
   const got = digest(first, B)
   check(first.sys.arrivals.worn.at(-1)?.kit === false, 'a look worn with no kit says so')
   check(got.refits === REFERENCE.refits && got.cells === REFERENCE.cells && got.surface === REFERENCE.surface, `struck after it is worn, as main: ${got.refits} remeshes, the same cells and surface`)
