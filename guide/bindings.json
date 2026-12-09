@@ -5,6 +5,14 @@
   ".agents/skills/bay-sources/SKILL.md": {
     "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS) ="
   },
+  ".agents/skills/brotli-decoder/SKILL.md": {
+    "engine/core/brotli/Cargo.toml": "lines:brotli-decompressor|^opt-level|^lto|^panic",
+    "engine/core/brotli/src/lib.rs": "lines:pub const MOST|pub extern \"C\" fn",
+    "engine/page/brotli.ts": "lines:export (const|function|async function)",
+    "engine/page/stored.ts": "lines:GIVE_UP|WIRE_HEADER|let decoder|NOT_BROTLI|EVICT_RELEASE_ASSET",
+    "engine/sf/bundle.mjs": "lines:brotli",
+    "engine/core/build.mjs": "lines:brotli"
+  },
   ".agents/skills/cell-engine/SKILL.md": {
     "engine/core/src/tree.rs": "lines:^pub const (SIDE|UNIFORM)|^pub type Kind"
   },

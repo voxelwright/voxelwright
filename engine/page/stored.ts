@@ -2,10 +2,11 @@
 // each file under releases/ and bay/ that Brotli makes smaller. The plain address runs the Worker (deploy/worker.mjs),
 // which sends that copy with `Content-Encoding: br`: one billed request per file, about 220 for a new visit. The `.br`
 // address itself is a static asset (deploy/cloudflare.config.ts leaves it out of runWorkerFirst), free and unlimited,
-// but sent as plain bytes. Where the browser can decode Brotli itself (`DecompressionStream('brotli')`: Safari 18.4+,
-// Firefox 147+, Node; not Chromium yet), this asks for the `.br` and decodes it here. Anywhere else, or when the `.br`
-// is not there (a file Brotli did not shrink, the page server, a release built without copies), it asks the plain
-// address as before.
+// but sent as plain bytes. This asks for the `.br` and decodes it: in a stream where the browser decodes Brotli itself
+// (`DecompressionStream('brotli')`: Safari 18.4+, Firefox 147+, Node), else with the wasm decoder (brotli.ts: Chromium),
+// fetched the first time it is needed. When the `.br` is not there (a file Brotli did not shrink, the page server, a
+// release built without copies), will not decode, or the decoder will not load, it asks the plain address as before.
+import { decodeBrotli, NOT_BROTLI } from './brotli.ts'
 
 const FORMAT = 'brotli' as CompressionFormat
 
@@ -14,14 +15,24 @@ export const decodesBrotli = (() => {
   try { new DecompressionStream(FORMAT); return true } catch { return false }
 })()
 
+/** How this context decodes: in a stream, with the wasm decoder, or not at all (the plain address every time). */
+let decoder: 'stream' | 'wasm' | 'none' = decodesBrotli ? 'stream' : typeof WebAssembly === 'object' ? 'wasm' : 'none'
+/** For the checks: decode with the wasm decoder even where a stream would do. */
+export const useWasmDecoder = () => { decoder = 'wasm' }
+
 /** Files under these folders have stored copies (sf/build.mjs `--br-only releases/,bay/`). */
 const STORED = /\/(?:releases|bay)\//
 
-// A host with no copies at all (the page server) answers 404 to every `.br`: after a few in a row, stop asking.
+// A host with no copies at all (the page server) answers 404 to every `.br` and 200 to the plain address: after a few
+// of those in a row, stop asking. A miss whose plain address is missing too is no sign either way, and once a copy has
+// come this host has them (a file Brotli did not shrink has none), so then it never stops.
 const GIVE_UP = 3
-let missedInARow = 0
+let missedInARow = 0, copiesCame = false
 
-const TYPES: Record<string, string> = { '.json': 'application/json', '.txt': 'text/plain; charset=utf-8' }
+/** The header on a decoded answer naming the address that came over the wire (the service worker keeps that one). */
+export const WIRE_HEADER = 'X-VW-Wire'
+
+const TYPES: Record<string, string> = { '.json': 'application/json', '.txt': 'text/plain; charset=utf-8', '.png': 'image/png' }
 const typeOf = (path: string) => TYPES[path.slice(path.lastIndexOf('.'))] ?? 'application/octet-stream'
 
 /** What `stored` does, for the checks and sf-live: files decoded here, and plain asks. */
@@ -35,7 +46,7 @@ export const storedTally = { decoded: 0, plain: 0 }
 export async function fetchStored(url: string | URL, init?: RequestInit): Promise<Response> {
   const href = String(url)
   const at = new URL(href, typeof location !== 'undefined' ? location.href : undefined)
-  if (!decodesBrotli || missedInARow >= GIVE_UP || !STORED.test(at.pathname) || at.pathname.endsWith('.br') || (init?.method && init.method !== 'GET')) {
+  if (decoder === 'none' || missedInARow >= GIVE_UP || !STORED.test(at.pathname) || at.pathname.endsWith('.br') || (init?.method && init.method !== 'GET')) {
     storedTally.plain++
     return fetch(url, init)
   }
@@ -50,14 +61,25 @@ export async function fetchStored(url: string | URL, init?: RequestInit): Promis
   }
   if (answer?.ok && answer.body) {
     missedInARow = 0
+    copiesCame = true
     // Decoded here, whole, so a copy cut short or corrupt (on the wire or in the service worker's cache) falls back to
     // the plain address instead of failing in the caller's read of the body on every visit.
-    let body: ArrayBuffer | null = null
+    let body: ArrayBuffer | null = null, brokenDecoder = false
     try {
-      body = await new Response(answer.body.pipeThrough(new DecompressionStream(FORMAT))).arrayBuffer()
+      body = decoder === 'stream'
+        ? await new Response(answer.body.pipeThrough(new DecompressionStream(FORMAT))).arrayBuffer()
+        : await answer.arrayBuffer().then((compressed) => {
+          if (init?.signal?.aborted) throw init.signal.reason ?? new DOMException('aborted', 'AbortError')
+          return decodeBrotli(compressed).catch((e: Error) => {
+            // A decoder that will not load (brotli.wasm missing, no worker) is given up on; a bad copy is evicted below.
+            if (e.message !== NOT_BROTLI) { decoder = 'none'; brokenDecoder = true }
+            throw e
+          })
+        })
     } catch (e) {
       if (init?.signal?.aborted) throw e
-      try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'EVICT_RELEASE_ASSET', url: copy.href }) } catch {}
+      // Only a copy that is itself bad leaves the service worker's cache: not one a decoder that failed to load never read.
+      if (!brokenDecoder) try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'EVICT_RELEASE_ASSET', url: copy.href }) } catch {}
     }
     if (body) {
       storedTally.decoded++
@@ -65,10 +87,12 @@ export async function fetchStored(url: string | URL, init?: RequestInit): Promis
       headers.delete('content-length')
       headers.delete('content-encoding')
       headers.set('content-type', typeOf(at.pathname))
+      headers.set(WIRE_HEADER, copy.href)
       return new Response(body, { status: answer.status, statusText: answer.statusText, headers })
     }
   }
-  if (answer?.status === 404) missedInARow++
   storedTally.plain++
-  return fetch(url, init)
+  const plain = await fetch(url, init)
+  if (answer?.status === 404 && plain.ok && !copiesCame) missedInARow++
+  return plain
 }

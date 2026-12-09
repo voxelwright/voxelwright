@@ -95,7 +95,7 @@ Every WebGPU browser sends `Accept-Encoding: br`, so dropping the plain binaries
 
 The `.br` copies are also static assets: `runWorkerFirst` in [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/cloudflare.config.ts) leaves out `!/releases/*.br` and `!/bay/*.br` (a `!` rule wins, and `*` matches across folders), so asking for one directly is free and runs no Worker. The edge sends their bytes as they are, without `Content-Encoding`, and `_headers` gives them the same `Cache-Control` as the table above.
 
-Where the browser decodes Brotli itself (`DecompressionStream('brotli')`: Safari 18.4 and later, Firefox 147 and later; not Chromium yet), [stored.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/stored.ts) asks for the `.br` copy of each release and bay file and decodes it on the thread that asked. A file without a copy (Brotli did not make it smaller), a copy that will not decode, or a failed ask falls back to the plain address and the Worker. After three missing copies in a row (the page server has none) it stops asking for them. Chromium still reads every file through the Worker until a decoder ships in the engine's wasm (#1113).
+[stored.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/stored.ts) asks for the `.br` copy of each release and bay file, including the cars' meshes and masks, and decodes it. It uses `DecompressionStream('brotli')` where the browser has it (Safari 18.4 and later, Firefox 147 and later). Elsewhere (Chromium) it uses a Brotli decoder built as wasm from `engine/core/brotli`, 59 KB on the wire and fetched only by browsers that need it. The page's files are decoded in a worker, never on the page's thread (the [brotli-decoder skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/brotli-decoder/SKILL.md) has the measurements). A file without a copy (Brotli did not make it smaller), a copy that will not decode, a decoder that will not load, or a failed ask falls back to the plain address and the Worker. stored.ts stops asking for copies only on a host that has none (the page server): after three missing copies in a row whose plain files answer, and none ever found.
 
 ## The weather endpoint
 
@@ -141,6 +141,8 @@ Measured on voxels.world on December 9, 2026, with a new visitor in headless Chr
 
 - At 25 Mbit/s and 40 ms: the player's surroundings after 4.5 MB on the wire, which took between 2 and 9 s over three runs on a desktop with an integrated GPU; the whole view at 17 to 21 s (28 MB). Streaming goes on after that, to about 57 MB and 650 requests 45 seconds later.
 - About **220 Worker requests** by the time the view around the player has settled. Standing still adds none, and two minutes of walking (about 100 m) added two. Driving across the city loads more, which was not measured: the 1,000 in the table below is a guess for a long drive. (A visitor who saw every part of the city would ask for about 6,000 files.)
+
+Those 220 were measured before #1113. The city's files now come as their stored `.br` copies (above), which run no Worker, in every browser that decodes Brotli in a stream or loads the wasm decoder. `engine/test/sf-live.mjs` counts only requests that run the Worker, and fails at 20 or more. The new count is not measured yet: it needs a production deploy.
 
 ### On the Workers Free plan
 

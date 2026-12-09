@@ -11,7 +11,7 @@ import { releaseBuffer, wasmView } from './wasm.ts'
 import { HELD, streamHeld } from './stream-probe.ts'
 import { save } from './save.ts'
 import { STYLE_C } from './style.ts'
-import { fetchStored } from './stored.ts'
+import { fetchStored, WIRE_HEADER } from './stored.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -1466,14 +1466,16 @@ export function overheadWires(x: number, z: number, radius: number): readonly nu
 export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, digests: 0, verifiedHits: 0, lastError: '' }
 const MAX_VERIFIED_KEYS = 4096
 const verifiedTiles = new Set<string>()
-function markVerified(url: string, bytes: number, sha256: string) {
+// The service worker keeps what came over the wire: the stored `.br` copy when stored.ts read one (its `X-VW-Wire`), else
+// the plain address (#1113).
+const wireOf = (answer: Response | null, url: string) => answer?.headers?.get(WIRE_HEADER) ?? url
+function markVerified(url: string, bytes: number, sha256: string, wire = url) {
   if (verifiedTiles.size >= MAX_VERIFIED_KEYS) verifiedTiles.clear()
   verifiedTiles.add(`${url}\0${bytes}\0${sha256}`)
-  // The service worker keeps what came over the wire: the stored `.br` copy when stored.ts asked for it (#1113).
-  try { for (const at of [url, `${url}.br`]) globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'MARK_VERIFIED', url: at, bytes, sha256 }) } catch {}
+  try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'MARK_VERIFIED', url: wire, bytes, sha256 }) } catch {}
 }
-function evictCorruptAsset(url: string) {
-  try { for (const at of [url, `${url}.br`]) globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'EVICT_RELEASE_ASSET', url: at }) } catch {}
+function evictCorruptAsset(wire: string) {
+  try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'EVICT_RELEASE_ASSET', url: wire }) } catch {}
 }
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -1713,7 +1715,7 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
         if (found.bytes === undefined) { tally.bytes += body.byteLength; return body }
         if (body.byteLength !== found.bytes) {
           mismatch = `size mismatch (got ${body.byteLength}, expected ${found.bytes})`
-          evictCorruptAsset(found.url)
+          evictCorruptAsset(wireOf(answer, found.url))
         } else if (!found.sha256) {
           tally.bytes += body.byteLength
           return body
@@ -1734,13 +1736,13 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
           if ((sum ?? found.sha256) === found.sha256) {
             tally.bytes += body.byteLength
             if (sum) {
-              markVerified(found.url, found.bytes, found.sha256)
+              markVerified(found.url, found.bytes, found.sha256, wireOf(answer, found.url))
               passed(found.url, body)
             }
             return body
           }
           mismatch = `sha256 mismatch (got ${String(sum).slice(0, 12)}, expected ${found.sha256.slice(0, 12)})`
-          evictCorruptAsset(found.url)
+          evictCorruptAsset(wireOf(answer, found.url))
         }
       }
     } catch {
