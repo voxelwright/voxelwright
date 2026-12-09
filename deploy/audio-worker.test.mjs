@@ -38,7 +38,7 @@ async function makeRsaFixture() {
 const BASE_ENV = {
   ACCESS_TEAM_DOMAIN: 'https://blue-surf-144a.cloudflareaccess.com',
   ACCESS_AUD: 'aud-audio-workbench-test',
-  OWNER_EMAIL: 'pavlo.zahynailo@gmail.com',
+  OWNER_EMAIL: 'owner@example.com',
   SESSION_SECRET: 's'.repeat(48),
   AUDIO_ORIGIN_URL: 'https://origin.example/vw-audio',
   AUDIO_ORIGIN_SECRET: 'origin-secret-very-long-random-value',
@@ -97,7 +97,7 @@ describe('audio-worker Cloudflare Access JWT & session auth', () => {
     const basePayload = {
       iss: BASE_ENV.ACCESS_TEAM_DOMAIN,
       aud: [BASE_ENV.ACCESS_AUD],
-      email: 'Pavlo.Zahynailo@gmail.com',
+      email: 'Owner@example.com',
       iat: now - 10,
       nbf: now - 10,
       exp: now + 3600,
@@ -106,7 +106,7 @@ describe('audio-worker Cloudflare Access JWT & session auth', () => {
     const validJwt = await signJwt(basePayload)
     const ok = await verifyAccessJwt(validJwt, BASE_ENV, { fetchImpl: mockFetch, nowSec: now })
     assert.equal(ok.ok, true)
-    assert.equal(ok.email, 'pavlo.zahynailo@gmail.com')
+    assert.equal(ok.email, 'owner@example.com')
 
     // Fails closed if any config variable is missing
     assert.equal((await verifyAccessJwt(validJwt, { ...BASE_ENV, ACCESS_AUD: '' }, { fetchImpl: mockFetch, nowSec: now })).ok, false)
@@ -190,7 +190,7 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
     // 1. Unauthenticated public read proxies to origin with origin secret and NO auth user (even if client tries to spoof X-VW-Auth-User!).
     const pubLib = await worker.fetch(
       new Request('https://audio.voxelwright.world/api/library', {
-        headers: { 'X-VW-Auth-User': 'pavlo.zahynailo@gmail.com', 'X-VW-Origin-Secret': 'spoofed' },
+        headers: { 'X-VW-Auth-User': 'owner@example.com', 'X-VW-Origin-Secret': 'spoofed' },
       }),
       env,
     )

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Inventory builder for local recorded sound packs (#648, #860).
 //
-// Reads zip file central directories from `/home/pasha_knz/Downloads/` (no raw WAV extraction into git)
+// Reads zip file central directories from `~/Downloads/` (no raw WAV extraction into git)
 // and emits a committed metadata catalog at `engine/sound/packs/catalog.json`.
 //
 // Usage:
@@ -9,12 +9,13 @@
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-export const DEFAULT_DOWNLOADS_DIR = '/home/pasha_knz/Downloads'
+export const DEFAULT_DOWNLOADS_DIR = join(homedir(), 'Downloads')
 export const DEFAULT_CATALOG_PATH = join(here, 'catalog.json')
 
 export const PACK_ARCHIVES = [
