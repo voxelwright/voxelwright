@@ -145,6 +145,7 @@ export const LIT_WORDS = 92
  */
 export const LIT_NO_WORLD_WGSL = /* wgsl */ `
 fn litSunSeen(p: vec3f, n: vec3f) -> f32 { return 1.0; }
+fn litAmbient(n: vec3f, v: vec3f, direct: f32, l: vec3f, fallback: vec3f) -> vec3f { return fallback; }
 fn litLocal(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, coat: f32) -> vec3f { return vec3f(0.0); }
 `
 
@@ -295,7 +296,8 @@ fn litShade(in: LitV, front: bool) -> vec3f {
     directCoat = coat * sunF * ggxSpec(coatR, nv, nl, nh) * nl * sunIrrad;
   }
 
-  let amb = u.ambient.rgb * knobs.lighting0.z * studio;
+  // The light from all about (a hook: the source view has the overlay's flat ambient, the street's mesh car the world's).
+  let amb = litAmbient(n, v, nl * sunSeen, l, u.ambient.rgb) * knobs.lighting0.z * studio;
   let reflectGain = knobs.paint1.y;
   let environmentGain = knobs.lamps0.w;
   var sky = amb * environmentGain * studio;
