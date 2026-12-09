@@ -42,7 +42,8 @@ import { buildMechanicalInterior } from './chassis.mjs'
 import { DETAIL_SIZE, detailOf, readPng, writePng } from './detail.mjs'
 import { HANDLING } from './fleet.mjs'
 import { HERO_VEHICLES } from './hero-vehicles.mjs'
-import { footStart, wheelLook } from '../page/wheel-spec.ts'
+import { footStart, SUSPENSION_SAG, wheelLook } from '../page/wheel-spec.ts'
+import { manifestFloorMm, manifestWheelCells, readWheelManifest } from './wheel-manifest.mjs'
 import { paintBase, paintColour } from './paints.mjs'
 import { clipInteriorToShell, fillPockets, hollowShell, lightOf, paintOf } from './sculpt-cars.mjs'
 
@@ -4264,6 +4265,44 @@ function withHeroLod1(record, hero) {
   return hero.heroLod1Bytes ? { ...rest, heroLod1Charts: hero.heroLod1Charts } : rest
 }
 
+/**
+ * Puts the ground `groundBelow.mm` under a body with no tyres (#961): one vertex no triangle uses, in the middle of the
+ * body's plan, that far below its lowest point (glTF's +y up; the car `groundBelow.lengthMm` long along its longer
+ * level axis). The pose takes its bounds over every vertex, so the body is posed that far over the box's floor and
+ * the tyres a wheel manifest gives stand on row 0, as a source's own tyres do; it makes no cell. `bakeGlbToCar`
+ * checks where the body landed.
+ */
+function withGroundPoint(glb, { mm, lengthMm }) {
+  const v = glb.verts, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
+  for (let i = 0; i < v.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], v[i + k]); hi[k] = Math.max(hi[k], v[i + k]) }
+  const units = mm * Math.max(hi[0] - lo[0], hi[2] - lo[2]) / lengthMm
+  const verts = new Float32Array(v.length + 3)
+  verts.set(v)
+  verts.set([(lo[0] + hi[0]) / 2, lo[1] - units, (lo[2] + hi[2]) / 2], v.length)
+  const uvs = new Float32Array(glb.uvs.length + 2)
+  uvs.set(glb.uvs)
+  glb.verts = verts
+  glb.uvs = uvs
+}
+
+/**
+ * A wheel manifest's wheels in a baked body's cells (#961), after checking the body landed where the pose was asked to
+ * put it: its lowest cell `manifestFloorMm` over the box's floor, and its front at +x as the manifest's is.
+ */
+function manifestCells(manifest, baked, { long, pad }) {
+  const [w, h, d] = baked.size
+  const lift = manifestFloorMm(manifest) / (manifest.lengthMm / long)
+  let low = -1
+  for (let y = 0; y < h && low < 0; y++) for (let i = y * w * d; i < (y + 1) * w * d; i++) if (baked.cells[i]) { low = y; break }
+  if (low < 0 || Math.abs(low - Math.floor(lift)) > 1) {
+    throw new Error(`wheel manifest: the body's lowest cell is row ${low}, not ${Math.floor(lift)} (${manifestFloorMm(manifest).toFixed(1)} mm over the ground): is the GLB +y up?`)
+  }
+  if (baked.metrics && baked.metrics.frontWasPlus === false) {
+    throw new Error('wheel manifest: the bake turned the body round (its front was -x), but the manifest has its front at +x')
+  }
+  return { ...manifestWheelCells(manifest, { long, pad, lift, depth: d }), lift }
+}
+
 export function bakeGlbGeometryStage(opts) {
   const {
     glbPath,
@@ -4279,6 +4318,7 @@ export function bakeGlbGeometryStage(opts) {
     heroOnly = false,
     cache = true,
     cacheDir = join(homedir(), '.village', 'engine', 'bake-cache'),
+    groundBelow = null,
   } = opts
   const s0 = performance.now()
   const glbBytes = readFileSync(glbPath)
@@ -4328,7 +4368,7 @@ export function bakeGlbGeometryStage(opts) {
   const hash = createHash('sha256')
     .update(`VWBK:${BAKE_CACHE_VERSION}:`)
     .update(glbBytes)
-    .update(JSON.stringify({ long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos, T, needViews }))
+    .update(JSON.stringify({ long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos, T, needViews, ...(groundBelow ? { groundBelow } : {}) }))
     .update(recipe?.cacheKey ?? '')
     .digest('hex')
   const cachePath = cache && !recipe ? join(resolve(cacheDir), `${hash}.vwbake.bin`) : ''
@@ -4371,6 +4411,7 @@ export function bakeGlbGeometryStage(opts) {
   }
 
   const glb = readGlb(glbBytes, { hero: Boolean(recipe) })
+  if (groundBelow && !recipe) withGroundPoint(glb, groundBelow)
   const baked = wasmBakeMesh(glb.verts, glb.indices, {
     long,
     pad,
@@ -4561,9 +4602,16 @@ export function bakeGlbToCar(opts) {
     outDir = '',
     existingJsonPath = '',
     existingRecord = null,
+    wheelManifest = null,
   } = opts
 
   const t0 = performance.now()
+  // Wheels from a manifest (#961, sf/wheel-manifest.mjs): a body with empty wells and no tyres, posed over the ground.
+  const manifest = wheelManifest
+    ? readWheelManifest(typeof wheelManifest === 'string' ? JSON.parse(readFileSync(wheelManifest, 'utf8')) : wheelManifest,
+      typeof wheelManifest === 'string' ? wheelManifest : 'wheel manifest')
+    : null
+  if (manifest && opts.hero) throw new Error('a wheel manifest is for a body with no wheels; a reviewed hero has its own')
   if (heroOnly && opts.hero) {
     let prev = existingRecord
     if (!prev) {
@@ -4672,11 +4720,13 @@ export function bakeGlbToCar(opts) {
     id, hero: opts.hero,
     cache,
     cacheDir,
+    ...(manifest ? { groundBelow: { mm: manifestFloorMm(manifest), lengthMm: manifest.lengthMm } } : {}),
   })
   const baked = stage1.baked
   const s2Start = performance.now()
 
   const [w, h, d] = baked.size
+  const fromManifest = manifest ? manifestCells(manifest, baked, { long, pad }) : null
   const per = 4
   const origCells = Uint16Array.from(baked.cells)
   let outsideKinds = Uint16Array.from(baked.cells)
@@ -4700,6 +4750,7 @@ export function bakeGlbToCar(opts) {
   }
 
   const useModeA = !stage1.hero && extSheetReady && (preferSheet || !stage1.hasBaseTex)
+  if (fromManifest && (useModeA || !stage1.views)) throw new Error('a wheel manifest needs a GLB with its own base-colour texture (no sheet)')
   if (useModeA) {
     // Mode A: External 5-view sheet + material map (fallback for untextured high-res geometry GLBs).
     const groundRow = (() => {
@@ -4838,7 +4889,7 @@ export function bakeGlbToCar(opts) {
       badges,
       brand,
       semanticMasks: semanticMasks ?? (maskDir || null),
-      preparedWells: stage1.hero?.source.wells,
+      preparedWells: stage1.hero?.source.wells ?? fromManifest?.wells,
     })
     outsideKinds = built.kinds
     if (built.voxelRule) voxelRule = built.voxelRule
@@ -5475,7 +5526,7 @@ export function bakeGlbToCar(opts) {
       }
     }
   }
-  const wheelRow = stage1.hero?.source.wheels.slice(2).sort((a,b) => a.z-b.z)
+  const wheelRow = (stage1.hero?.source.wheels ?? fromManifest?.wheels)?.slice(2).sort((a,b) => a.z-b.z)
   const footZLeft = +((wheelRow?.[0].z ?? zMin + 4) / per).toFixed(2)
   const footZRight = +((wheelRow?.[1].z ?? zMax - 4) / per).toFixed(2)
   const footY = +((frontW.y) / per).toFixed(2)
@@ -5484,7 +5535,10 @@ export function bakeGlbToCar(opts) {
   // page/wheel-spec.ts `footStart`); any other car's at its measured hub.
   const spec = HERO_VEHICLES[cabin]?.wheels
   const rearHubY = +(rearW.y / per).toFixed(2)
-  const startOf = (axle) => (spec ? footStart(spec, axle, axle === 'rear' ? rearHubY : footY, footReach) : footY)
+  // A car with a wheel manifest the same way, with the manifest's tyre on each axle (#961).
+  const manifestStart = (well) => +(well.y / per + footReach * (1 - SUSPENSION_SAG) - well.r / per).toFixed(3)
+  const startOf = (axle) => (fromManifest ? manifestStart(axle === 'rear' ? rearW : frontW)
+    : spec ? footStart(spec, axle, axle === 'rear' ? rearHubY : footY, footReach) : footY)
   const frontX = +(frontW.x / per).toFixed(2)
   const rearX = +(rearW.x / per).toFixed(2)
 
@@ -5573,7 +5627,9 @@ export function bakeGlbToCar(opts) {
   const cabSurfaceB64 = cabinLook?.surface?.length ? encodeSurface(cabinLook.surface) : ''
   // A mesh car's arches are baked empty, for the wheels page/wheels.ts draws; its outside looks get tyres and rims in
   // the same cylinders (`fillTyres`, #584), on copies: the physics body, the hero bake and the detail picture keep none.
-  const tyreProfile = stage1.hero ? { feet: heroWheelsOf(stage1.hero.source, spec) } : null
+  // A manifest car's arches are empty too, and its looks take the manifest's tyres the same way (#961).
+  const tyreProfile = stage1.hero ? { feet: heroWheelsOf(stage1.hero.source, spec) }
+    : fromManifest ? { feet: heroWheelsOf(fromManifest, null) } : null
   const tyreKinds = tyreProfile ? tyreKindsOf(wheels, paintKind) : null
   const tyred = (kinds, size, lookPer) => {
     if (!tyreProfile) return kinds
@@ -5627,6 +5683,8 @@ export function bakeGlbToCar(opts) {
     if (hero.heroLamps) record.heroLamps = hero.heroLamps
   }
   if (mechanical) record.mechanical = mechanical
+  // Where a manifest car's wheels are, for the page to carve and draw them as said (page/wheel-carve.ts `own`, #961).
+  if (fromManifest) record.wheelProfile = tyreProfile.feet.map((f) => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, +v.toFixed(3)])))
   const totalMs = +(performance.now() - t0).toFixed(0)
   const stage2Ms = +(performance.now() - s2Start).toFixed(0)
 
@@ -5822,7 +5880,7 @@ if (isMain) {
   const outDir = arg('out')
   const id = arg('id', 'car')
   if (!glbPath || !outDir) {
-    console.error('usage: node sf/bake-mesh.mjs --glb <file.glb> --out <lib-dir> --id <id> [--name "..."] [--long 184] [--tall 0.307] [--wide 0.435] [--cabin saloon|suv] [--sheet <png> --mats <png>] [--masks <dir>] [--export-masks <dir>] [--hero-only] [--provenance] [--no-cache]')
+    console.error('usage: node sf/bake-mesh.mjs --glb <file.glb> --out <lib-dir> --id <id> [--name "..."] [--long 184] [--tall 0.307] [--wide 0.435] [--cabin saloon|suv] [--sheet <png> --mats <png>] [--masks <dir>] [--export-masks <dir>] [--wheels <manifest.json>] [--hero-only] [--provenance] [--no-cache]')
     process.exit(1)
   }
   const outAbs = resolve(outDir)
@@ -5850,6 +5908,7 @@ if (isMain) {
     ...(arg('cache') ? { cacheDir: resolve(arg('cache')) } : {}),
     ...(arg('masks') ? { maskDir: resolve(arg('masks')) } : {}),
     ...(arg('export-masks') ? { exportMasksDir: resolve(arg('export-masks')) } : {}),
+    ...(arg('wheels') ? { wheelManifest: resolve(arg('wheels')) } : {}),
     provenance: !flag('no-provenance'),
   })
   const entry = writeBakedCar(outAbs, id, record, { heroBytes, heroSubMeshes, heroLod1Bytes, heroSurfaceMaskBytes })

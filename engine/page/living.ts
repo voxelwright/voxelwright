@@ -316,6 +316,7 @@ export interface Making {
   /** True only for ambient street traffic or parked cars woken by street.ts (eligible for tier vehicle caps); kept, summoned, and owned vehicles omit this and are never auto-retired (#255). */ ambient?: boolean
   /** True when the vehicle is parked / engine off (running DRLs and tail lamps off); defaults to true for driveable vehicles until mounted unless explicitly false (workbench / AI traffic). */ parked?: boolean
   /** True when a patrol vehicle's emergency lightbar strobes are active; defaults to false until mounted or explicitly enabled. */ strobes?: boolean
+  /** Where its record says its wheels are (`wheelProfile`, a body baked from a wheel manifest, #961): its arches are carved and its wheels drawn as said, not measured off its look. */ ownWheels?: WheelProfile
 }
 /**
  * Whether `living.ts` should project dynamic police emergency flasher point lights for a living vehicle:
@@ -1648,7 +1649,7 @@ export function living(o: {
       const heroFeet = thing.hero?.wheels
       const uncarved = carving && !preCarved && heroFeet && heroFeet.feet.length === thing.motor.feet.length
         ? strippedTyres(f.kinds, f.size, f.per, f.low, thing.motor, heroFeet) : f.kinds
-      let carved = carving && !preCarved ? carveWheelWells(uncarved, f.size, f.per, f.low, thing.motor, thing.size, kept !== undefined ? null : rawSurface) : null
+      let carved = carving && !preCarved ? carveWheelWells(uncarved, f.size, f.per, f.low, thing.motor, thing.size, kept !== undefined ? null : rawSurface, thing.ownWheels ? { own: thing.ownWheels } : undefined) : null
       if (preCarved && !thing.wheelProfile) thing.wheelProfile = f.wheelProfile
       else if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
       if (carved && f.surface && kept === undefined) {

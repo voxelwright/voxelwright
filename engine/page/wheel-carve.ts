@@ -175,7 +175,7 @@ export function carveWheelWells(
   motor: CarveMotor,
   thingSize: readonly [number, number, number],
   surface?: Uint32Array | null,
-  opts?: { cache?: boolean },
+  opts?: { cache?: boolean; own?: WheelProfile },
 ): { kinds: Uint16Array<ArrayBuffer>; profile: WheelProfile; surface?: Uint32Array<ArrayBuffer> } | null {
   if (!rollsOnCarWheels(motor as Pick<Motor, 'feet' | 'upright'>)) return null
   // Only carve the full outside shell part, never an interior cabin sub-part.
@@ -295,12 +295,16 @@ export function carveWheelWells(
       const baseMinY = Math.floor(minY)
       const maxCarR = thingSize[1] >= 16 ? 3.80 : 3.48
       const fitR = Math.max(foot.at[1] - baseMinY + 0.12, bakedR)
-      const radius = thingSize[1] >= 22
+      // A record that says where its wheels are (`wheelProfile`, a body baked from a wheel manifest, #961) is not
+      // measured: its tyres are carved and drawn where and as large as it says.
+      const own = opts?.own && opts.own.feet.length === motor.feet.length ? opts.own.feet[motor.feet.indexOf(foot)] : undefined
+      const radius = own ? own.radius : thingSize[1] >= 22
         ? Math.min(4.7, Math.max(3.2, thingSize[1] * 0.135))
         : Math.max(2.9, Math.min(maxCarR, Math.min(fitR, minReach * 0.67)))
-      const width = Math.max(2.2, Math.min(3.2, radius * 0.74))
-      const centerLat = sideLow ? outerLat + width * 0.5 - 0.06 : outerLat - width * 0.5 + 0.06
-      const restHubY = baseMinY + radius
+      const width = own ? own.width : Math.max(2.2, Math.min(3.2, radius * 0.74))
+      const centerLat = own ? own.centerLat : sideLow ? outerLat + width * 0.5 - 0.06 : outerLat - width * 0.5 + 0.06
+      const restHubY = own ? own.restHubY : baseMinY + radius
+      if (own) minY = own.minY
 
       // 3. Carve the static tire & hub cylinder cleanly out of the outside look.
       const carveR = radius + 0.20
