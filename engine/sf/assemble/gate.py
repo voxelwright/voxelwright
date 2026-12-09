@@ -6,8 +6,9 @@
 #   A ray is bad if any channel differs by > 60/255, or if the source sees skin (not main cabin) and the assembly's first hit
 #   is 10 mm or more away from it (a hole in the skin showing what is behind, or something poking through). Bad masks get a 3x3 opening (drops seam lines and texture-res detail);
 #   report the share of compared rays and the largest connected bad patch in cm2 (1 ray = 1 cm2). Pass: patch <= 25 cm2.
-#   With GATE_PAINT (the zebra json of the packed car), a ray whose colour is paint on both sides (delight.paint_colour: paint
-#   in light or shadow) is not bad: the delight node changes paint brightness on purpose; paint against trim still is.
+#   With GATE_PAINT (the zebra json of the packed car), a ray is not bad where the source shows paint in light or shadow
+#   (delight.paint_colour's wide class) and the car shows the paint colour itself (its 0.15 class): delight relights paint on
+#   purpose. A grey or dark blotch on the car's paint, or paint against trim, still is.
 #  skin shows cabin: rays whose source first hit is outside-class skin (in the given, corrected classes) but whose first hit on
 #   the whole car (panes included) is the cabin node: a hole in the outside part with the cabin's copy behind it (round 1's door
 #   blotch). Largest connected patch, cm2. Pass: <= 4 cm2. Pane gaps are counted separately below.
@@ -101,7 +102,7 @@ for vi, v in enumerate(directions(300)[::max(1, 300 // NV)]):
         s_ = gb == ida[k]; ca[s_] = colour(nd, fb[s_], ub[s_])
     diff = np.abs(cs - ca).max(1) > 60
     if PAINT is not None:  # delight (#1002) relights paint on purpose: paint seen as paint on both sides is not a blotch
-        diff &= ~(delight.paint_colour(cs / 255.0, PAINT)[1] & delight.paint_colour(ca / 255.0, PAINT)[1])
+        diff &= ~(delight.paint_colour(ca / 255.0, PAINT)[0] & delight.paint_colour(cs / 255.0, PAINT)[1])  # car: paint colour itself
     bad = np.zeros(n * n, bool); bad[np.nonzero(both)[0][diff]] = True
     skin = hs & ~mcab[fs]  # source sees body skin (not through an opening)
     bad |= skin & ha & (np.abs(ts - ta) * MM >= 10)  # assembly sees something else there (deeper: a hole in the skin; nearer: a poke)

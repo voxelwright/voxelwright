@@ -116,8 +116,9 @@ same file loaded again.
   map carries it. In the studio render the rear door's band went from 0.80 to 0.89 of the door above it; the rest is real light.
   Do not flatten the normal map to chase it.
 - The main gate's colour row compares the car with the source mesh. After `delight` that row reported a 703 cm² patch on the
-  Rove that was the delight itself; `GATE_PAINT` makes paint-on-both-sides a match. With the new rule the two `land1025`
-  cars without delight still read 0, as before.
+  Rove that was the delight itself; with `GATE_PAINT` a ray is a match where the source is paint in light or shadow and the car is the paint
+  colour itself (the 0.15 class). Letting both sides use the wide class would have passed a mid-grey blotch on a white car;
+  the strict car side fails a 10 cm grey square on car 2's door at 110 cm². Both delit cars read 0.
 - Times on knz-omarchy, December 9, 2026: `delight` 12.6 s, `lightgate` 4.0 s on car 2.
 
 ## Traps (lamp mask, #961)
