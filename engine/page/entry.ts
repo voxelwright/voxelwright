@@ -503,7 +503,8 @@ export function createEntry(o: EntryNeeds): EntryController {
   const skipping = (since: number, allowMapKey: boolean, cut: () => void) => {
     const skip = (e: Event) => {
       // Never swallow taps/keys aimed at visible UI dialogs, Settings, or failure cards.
-      if (e.target instanceof Element && e.target.closest('#realm-sky, #realm .fold, .vw-fail, dialog[open], [popover]:popover-open')) return
+      // (Nor the loader's own buttons: Skip, Reload.)
+      if (e.target instanceof Element && e.target.closest('#loading, #realm-sky, #realm .fold, .vw-fail, dialog[open], [popover]:popover-open')) return
       const key = e instanceof KeyboardEvent ? e : null
       if (key && (['Shift', 'Control', 'Alt', 'Meta'].includes(key.key) || key.ctrlKey || key.metaKey || key.altKey || /^F\d+$/.test(key.key))) return
       // During Map Visit fast-travel, let plain `M` pass through to reopen the map cleanly (cancelling the dive).
@@ -956,7 +957,8 @@ export function createEntry(o: EntryNeeds): EntryController {
         seg = plan.length
         began = performance.now()
       }
-      stops.push(skipping(times.went, false, () => { cutRequested = true; if (streamDone && standing()) { if (!swingFrom) down(); finish() } }))
+      // (Not while the loader is held over the map: a tap there lands no one before what they need is in.)
+      stops.push(skipping(times.went, false, () => { if (hidden) return; cutRequested = true; if (streamDone && standing()) { if (!swingFrom) down(); finish() } }))
       o.shot({
         after() {
           if (cancelled) return

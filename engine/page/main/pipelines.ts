@@ -513,7 +513,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   let releaseEarly!: () => void
   const releasedEarly = new Promise<void>((r) => { releaseEarly = r })
   let heldForArrival = false
-  const afterDissolve = LOCAL ? Promise.race([loaderDone.then(() => new Promise<void>((r) => setTimeout(r, 1000))), releasedEarly]) : nearPicture
+  const afterLoaderGone = LOCAL ? loaderDone.then(() => new Promise<void>((r) => setTimeout(r, 1000))) : nearPicture
+  const afterDissolve = LOCAL ? Promise.race([afterLoaderGone, releasedEarly]) : nearPicture
 
   const vehicleAcoustics = query.get('acoustics') !== '0'
   // Settings -> Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine.
@@ -1349,7 +1350,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   void afterDissolve.then(() => { ctrl.dissolved = true })
   // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.
   // In a static realm, wait until `afterDissolve` so the 40+ AI audio MP3 prefetches never compete with initial world tiles or the loader dissolve.)
-  if (soundEnabled && !globalThis.VW_LANDING) void (LOCAL ? afterDissolve : firstPicture).then(() => setTimeout(() => { void startSound() }, 0))
+  // (Not released early behind the arrival's held loader: the game is played without its sound's prefetches, and they
+  // would share the link with the map and the landing's tiles.)
+  if (soundEnabled && !globalThis.VW_LANDING) void (LOCAL ? afterLoaderGone : firstPicture).then(() => setTimeout(() => { void startSound() }, 0))
 
   return ctrl
 }

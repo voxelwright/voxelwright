@@ -14,9 +14,6 @@ export const behind = <T>(what: string, p: Promise<T>): Promise<T> => {
   return p
 }
 
-/** How many said loads have not settled yet. */
-export const behindPending = (): number => loads.size
-
 /** The names of the said loads that have not settled yet (`engine.behind`, for the checks). */
 export const behindNames = (): string[] => [...loads.values()]
 

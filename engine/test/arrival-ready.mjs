@@ -4,6 +4,9 @@
 // no `webdriver` flag, the owner's window and saved settings), every frame's gap and every long task kept from the
 // first script on, and the moments that matter marked: the loader gone, the map up, the player down (`explore.state`
 // 'in'). It fails unless:
+//   - as the player lands, nothing the loader was held for is still loading (engine.behind: the game's pieces, its
+//     shaders, the world's boxes round the eye, street life), the last car is made, and at most LANDING_SECTORS boxes of
+//     the world are wanted (the old page landed with 11,700 to 14,000 still to make, and ran at 3-5 fps for 20 s on an iGPU);
 //   - from the loader's end to the player down, no frame takes longer than HITCH ms (the map and its drops are smooth);
 //   - from the player down on, the page is playable at once: over the first SETTLE_S seconds no frame takes longer
 //     than HITCH ms, and no second of them has its main thread blocked by long tasks for more than BLOCKED_MS.
@@ -12,7 +15,9 @@
 //
 //   node test/arrival-ready.mjs [--profile desktop-ultrawide|desktop|phone] [--prefs auto|min|med|high|ultra]
 //                               [--url https://voxels.world/ | --dist <folder> [--built | --code <engine folder>]] [--after 30]
-//                               [--json file] [--headed]
+//                               [--json file] [--headed] [--throttle]
+//
+// `--throttle` opens it on a 25 Mbit/s link with 40 ms of latency (as test/sf-loader.mjs does).
 //
 // `--code` serves another checkout's page over the built folder (a before beside an after).
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -30,6 +35,8 @@ export const HITCH = 250
 export const SETTLE_S = 5
 /** Most of a second the page's thread may spend in long tasks while it is meant to be playable. */
 export const BLOCKED_MS = 500
+/** Most boxes of the world still to make as the player lands: what this machine's iGPU makes in under half a second (about 2,500 a second measured under the map). */
+export const LANDING_SECTORS = 1000
 
 const profileName = arg('profile', 'desktop-ultrawide'), prefs = arg('prefs', 'ultra')
 const after = Number(arg('after', '30'))
@@ -94,6 +101,11 @@ await context.addInitScript(() => {
 })
 
 const page = await context.newPage()
+if (has('throttle')) {
+  const link = await context.newCDPSession(page)
+  await link.send('Network.enable')
+  await link.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: 25e6 / 8, uploadThroughput: 5e6 / 8 })
+}
 let out = null
 try {
   console.log(`arrival-ready: ${site.address} (${site.commit ?? ''}), ${profileName}, prefs ${prefs}`)
@@ -159,6 +171,13 @@ check(bIn <= BLOCKED_MS, `first ${SETTLE_S} s after landing: most-blocked second
 // When it actually became playable: the start of the first 3 s run with no frame over HITCH and no second over BLOCKED_MS.
 let readyAt = null
 for (let i = 0; i + 3 <= perSec.length; i++) if (perSec.slice(i, i + 3).every((p) => p.worst <= HITCH && p.blocked <= BLOCKED_MS)) { readyAt = perSec[i].at; break }
+// As they land: what was the loader held for, and is it in?
+{
+  const x = samples.reduce((b, y) => (y.t <= marks.in ? y : b), samples[0])
+  const left = (x?.waits ?? []).filter((w) => w !== 'world')
+  check(left.length === 0, `as they land, nothing the loader waited for is still loading (${left.length ? left.join(', ') : 'none'})`)
+  check(x && x.wanted >= 0 && x.wanted <= LANDING_SECTORS, `as they land, ${x?.wanted} boxes of the world are still to make (bound ${LANDING_SECTORS})`)
+}
 check(moved !== null && moved - marks.in <= 1000, `keys answer: W moved the player ${moved === null ? 'not at all in 15 s' : `${((moved - marks.in) / 1000).toFixed(2)} s after landing`} (bound 1 s)`)
 // What the loader waited for, and how long each was the last thing it waited for.
 {

@@ -451,7 +451,8 @@ async function main() {
         await pipelines.warmActiveShadersBehindLoader()
         pipelines.finishLoading()
       }
-      void pipelines.afterDissolve.then(() => pwa.registerSw())
+      // (After the loader is gone even when the arrival holds it: the offline cache is not needed to play.)
+      void pipelines.loaderDone.then(() => new Promise((r) => setTimeout(r, 1000))).then(() => pwa.registerSw())
     })
   }
 
