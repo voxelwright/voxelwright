@@ -1,4 +1,5 @@
 // Black-box gameplay flight recorder, passive anomaly watchers, F8 / /bug feedback UI, and scenario harness wiring (#64, #255).
+import { behind } from './behind-loader.ts'
 import type { Gpu } from '../../probe/gpu.ts'
 import type { Report } from '../../probe/tell.ts'
 import { ON as BAY_ON, tally, where } from '../bay.ts'
@@ -288,7 +289,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
   if (!LOCAL || query.get('telemetry') === '1') {
     ready = ensureTelemetry()
   } else {
-    if (!globalThis.VW_LANDING) void afterDissolve.then(() => { void ensureTelemetry() })
+    if (!globalThis.VW_LANDING) void behind(afterDissolve.then(() => ensureTelemetry()))
     ready = Promise.resolve()
   }
 

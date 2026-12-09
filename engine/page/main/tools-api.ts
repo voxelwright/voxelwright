@@ -1,6 +1,7 @@
 // Tools roster, fighting input mode, diagnostic step/screenshot probes, spells & hands wiring,
 // live WASM core hot-swap (`recore`), `globalThis.engine` public console/test API, `ownHold`,
 // `fine`/`beside` cell handover, and `playHooks` assembly extracted from `engine/page/main.ts`.
+import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
 import { offscreen, pace, type Gpu } from '../../probe/gpu.ts'
 import type { Asker } from '../ask.ts'
@@ -716,7 +717,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   grip.onchange = casts
   casts()
   if (!LOCAL) await ensureSpellsMod()
-  else if (!globalThis.VW_LANDING) void afterDissolve.then(() => { void ensureSpellsMod() })
+  else if (!globalThis.VW_LANDING) void behind(afterDissolve.then(() => ensureSpellsMod()))
   /** Casts a spell at a target, and says why not if it could not be. */
   const spell = (which: Spell, target: Aim | null) => { if (!magic) return 'spells loading'; const why = magic.cast(which, target, view()); if (why) over.notice(why); return why }
   staff.oncast = (target) => {

@@ -234,6 +234,14 @@ export interface PipelinesController {
   readonly loaderDone: Promise<void>
   readonly afterNearPaint: Promise<void>
   readonly afterDissolve: Promise<void>
+  /**
+   * The arrival (#711) keeps the loader up until the game is playable (owner, 2026-12-09: the loader ended long before
+   * the game had loaded, and the player was down 10-20 s before keys answered). This starts what waits for the
+   * loader's dissolve (`afterDissolve`) now, behind it, so that it is all loaded before the map is shown.
+   */
+  releaseBehindLoader(): void
+  /** Whether `releaseBehindLoader` was called: the loader is held for the arrival, and only the arrival lets it go. */
+  readonly heldForArrival: boolean
   readonly shaders: ShaderWarmupStatus
   firstPictured(): void
   nearPictured(): void
@@ -501,7 +509,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ? nearPicture.then(() => new Promise<void>((r) => requestAnimationFrame(() => setTimeout(() => { ctrl.nearPainted = true; r() }, 50))))
     : nearPicture.then(() => { ctrl.nearPainted = true })
   // Resolves after the loader's 950 ms dissolve clears (`loading.done()`), keeping heavy background fetches off the dissolve animation and off arrival map downloads (#840).
-  const afterDissolve = LOCAL ? loaderDone.then(() => new Promise<void>((r) => setTimeout(r, 1000))) : nearPicture
+  // The arrival releases it early (`releaseBehindLoader`) so that all of it loads behind the loader instead of under the map and the player.
+  let releaseEarly!: () => void
+  const releasedEarly = new Promise<void>((r) => { releaseEarly = r })
+  let heldForArrival = false
+  const afterDissolve = LOCAL ? Promise.race([loaderDone.then(() => new Promise<void>((r) => setTimeout(r, 1000))), releasedEarly]) : nearPicture
 
   const vehicleAcoustics = query.get('acoustics') !== '0'
   // Settings -> Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine.
@@ -1016,7 +1028,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       if (settled) return
       shadersSkipped = true
       doneNow(true)
-      ctrl.finishLoading()
+      // (Held for the arrival, the loader goes when the map is shown: Skip only stops waiting for the shaders.)
+      if (!heldForArrival) ctrl.finishLoading()
     })
 
     timer = setTimeout(() => {
@@ -1039,7 +1052,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     }).then(() => {
       if (nextSliceIndex >= total && !deps.getLost()) {
         markShadersReady()
-        if (!loaderWarmStopped && !shadersSkipped && !loaderDismissed) {
+        // (Held for the arrival, the loader is not done with the shaders: it says "Ready" only once the map is shown.)
+        if (!loaderWarmStopped && !shadersSkipped && !loaderDismissed && !heldForArrival) {
           loading.step('shaders')
         }
         doneNow(false)
@@ -1241,6 +1255,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     loaderDone,
     afterNearPaint,
     afterDissolve,
+    releaseBehindLoader: () => { heldForArrival = true; releaseEarly() },
+    get heldForArrival() { return heldForArrival },
     shaders,
     firstPictured: () => { ctrl.firstDrawn = true; firstPicturedResolve?.(); firstPicturedResolve = null },
     nearPictured: () => { nearPicturedResolve?.(); nearPicturedResolve = null },

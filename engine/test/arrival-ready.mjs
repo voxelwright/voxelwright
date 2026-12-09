@@ -1,0 +1,178 @@
+// Is the game ready when the loader says it is? (owner, 2026-12-09: "Loading screen ends long before the game actually
+// finishes loading - you transition to map while it's lagging, then you transition to a player character and it takes
+// another 10-20 seconds until it's interactive.") The real SF page, opened cold as a player opens it (the arrival on,
+// no `webdriver` flag, the owner's window and saved settings), every frame's gap and every long task kept from the
+// first script on, and the moments that matter marked: the loader gone, the map up, the player down (`explore.state`
+// 'in'). It fails unless:
+//   - from the loader's end to the player down, no frame takes longer than HITCH ms (the map and its drops are smooth);
+//   - from the player down on, the page is playable at once: over the first SETTLE_S seconds no frame takes longer
+//     than HITCH ms, and no second of them has its main thread blocked by long tasks for more than BLOCKED_MS.
+// The bounds are a player's (a frame over a quarter second is a visible stall; a second with half of it blocked is
+// one where keys do not answer), not this run's.
+//
+//   node test/arrival-ready.mjs [--profile desktop-ultrawide|desktop|phone] [--prefs auto|min|med|high|ultra]
+//                               [--url https://voxels.world/ | --dist <folder> [--built | --code <engine folder>]] [--after 30]
+//                               [--json file] [--headed]
+//
+// `--code` serves another checkout's page over the built folder (a before beside an after).
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './kit.mjs'
+
+const PROFILES = {
+  'desktop-ultrawide': { viewport: { width: 3384, height: 1289 }, deviceScaleFactor: 1 },
+  desktop: { viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 },
+  phone: { viewport: { width: 440, height: 755 }, screen: { width: 440, height: 956 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true },
+}
+/** A frame longer than this is a stall a player sees. */
+export const HITCH = 250
+/** Seconds after landing that must already be playable. */
+export const SETTLE_S = 5
+/** Most of a second the page's thread may spend in long tasks while it is meant to be playable. */
+export const BLOCKED_MS = 500
+
+const profileName = arg('profile', 'desktop-ultrawide'), prefs = arg('prefs', 'ultra')
+const after = Number(arg('after', '30'))
+if (!PROFILES[profileName]) { console.error(`--profile is one of ${Object.keys(PROFILES).join(', ')}`); process.exit(1) }
+
+const url = arg('url', '')
+let site
+if (url) site = { url, address: url, stop: () => {}, commit: 'deployed' }
+else {
+  const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf')))
+  if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`${join(dist, 'sf', 'index.html')} is missing: pass --dist <a built SF folder>`); process.exit(3) }
+  if (has('built')) {
+    const { plain } = await import('../player/serve.mjs')
+    const served = await plain(dist, '127.0.0.1', 0)
+    site = { ...served, commit: 'the built folder', address: `${served.url}/sf/index.html` }
+  } else {
+    const { overlay } = await import('./sf-overlay.mjs')
+    const served = await overlay(dist, resolve(arg('code', here)))
+    site = { ...served, address: `${served.url}/sf/index.html` }
+  }
+}
+
+const giveBack = await turn()
+const giveQuiet = await quiet({ within: 600_000 })
+const peers = () => holders().filter((h) => h.pid !== process.pid).map((h) => `pid ${h.pid} (${h.what})`)
+const peersAtStart = peers()
+const browser = await launchChrome({ ...CHROME, headless: !has('headed'), args: [...CHROME.args, '--disable-blink-features=AutomationControlled'] })
+const context = await browser.newContext({ ...PROFILES[profileName], bypassCSP: true })
+if (prefs !== 'auto') {
+  await context.addInitScript((tier) => {
+    try { localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: tier, autoDetect: false })) } catch { /* the page detects */ }
+  }, prefs)
+}
+await context.addInitScript(() => {
+  const R = (globalThis.__ready = { frames: [], longs: [], marks: {}, samples: [], moved: null, errors: [] })
+  addEventListener('error', (e) => R.errors.push(String(e.message).slice(0, 200)))
+  addEventListener('unhandledrejection', (e) => R.errors.push(String(e.reason?.message ?? e.reason).slice(0, 200)))
+  setInterval(() => {
+    const e = globalThis.engine
+    if (!e) return
+    const st = e.world?.stats, sh = e.shaders
+    R.samples.push({ t: performance.now(), wanted: st?.wanted ?? -1, stale: st?.stale ?? -1, sh: sh ? `${sh.compiled}/${sh.total}${sh.ready ? ' ready' : ''}` : '', fetches: performance.getEntriesByType('resource').length, at: e.pose ? [e.pose.x, e.pose.z] : null })
+  }, 250)
+  const mark = (name) => { R.marks[name] ??= performance.now() }
+  const tick = (t) => {
+    R.frames.push(t)
+    const el = document.getElementById('loading')
+    if (el && !R.marks.loaderSeen) mark('loaderSeen')
+    if (R.marks.loaderSeen && (!el || el.classList.contains('done'))) mark('loaderDone')
+    if (document.documentElement.classList.contains('arriving')) mark('arriving')
+    const st = globalThis.engine?.explore?.state
+    if (st === 'going') mark('going')
+    if (st === 'in') mark('in')
+    if (document.documentElement.dataset.failed === '1') mark('failed')
+    requestAnimationFrame(tick)
+  }
+  requestAnimationFrame(tick)
+  try {
+    new PerformanceObserver((list) => { for (const e of list.getEntries()) R.longs.push([e.startTime, e.duration]) }).observe({ type: 'longtask', buffered: true })
+  } catch { /* no long tasks said */ }
+})
+
+const page = await context.newPage()
+let out = null
+try {
+  console.log(`arrival-ready: ${site.address} (${site.commit ?? ''}), ${profileName}, prefs ${prefs}`)
+  await page.goto(site.address)
+  await page.waitForFunction(() => globalThis.__ready?.marks.in || globalThis.__ready?.marks.failed, null, { timeout: 300_000, polling: 250 })
+  const failed = await page.evaluate(() => globalThis.__ready.marks.failed)
+  if (failed) throw new Error('the realm failed as it started')
+  // Keys answer? W held from the moment the player is down until they have moved half a metre (or 15 s).
+  await page.mouse.click(PROFILES[profileName].viewport.width / 2, PROFILES[profileName].viewport.height / 2).catch(() => {})
+  const from = await page.evaluate(() => [globalThis.engine.pose.x, globalThis.engine.pose.z])
+  await page.keyboard.down('KeyW')
+  const moved = await page.waitForFunction((f) => {
+    const p = globalThis.engine.pose
+    return Math.hypot(p.x - f[0], p.z - f[1]) > 0.5 ? performance.now() : false
+  }, from, { timeout: 15_000, polling: 'raf' }).then((h) => h.jsonValue(), () => null)
+  await page.keyboard.up('KeyW')
+  await page.evaluate((m) => { globalThis.__ready.moved = m }, moved)
+  await page.waitForTimeout(after * 1000)
+  out = await page.evaluate(() => globalThis.__ready)
+} finally {
+  await browser.close().catch(() => {})
+  site.stop?.()
+  giveQuiet?.()
+  giveBack?.()
+}
+
+const { frames, longs, marks, samples, moved, errors } = out
+const peersAfter = peers()
+if (peersAtStart.length || peersAfter.length) console.log(`  VOID: another job held the GPU (${[...peersAtStart, ...peersAfter].join(', ')})`)
+if (errors.length) console.log(`  page errors: ${errors.slice(0, 5).join(' | ')}`)
+const gapsIn = (a, b) => {
+  const g = []
+  for (let i = 1; i < frames.length; i++) if (frames[i] > a && frames[i] <= b) g.push([frames[i], frames[i] - frames[i - 1]])
+  return g
+}
+const blockedIn = (a, b) => longs.reduce((s, [t, d]) => s + Math.max(0, Math.min(b, t + d) - Math.max(a, t)), 0)
+const s = (ms) => (ms / 1000).toFixed(2) + ' s'
+const T = (name) => marks[name] !== undefined ? s(marks[name]) : '—'
+console.log(`  loader up ${T('loaderSeen')}, loader done ${T('loaderDone')}, map up ${T('going')}, player down ${T('in')}`)
+
+const end = frames[frames.length - 1]
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+const worst = (g) => g.reduce((m, x) => (x[1] > m[1] ? x : m), [0, 0])
+
+// The arrival itself: loader gone to player down.
+const arr = gapsIn(marks.loaderDone ?? marks.going, marks.in)
+const wArr = worst(arr)
+check(wArr[1] <= HITCH, `the map and its drops: worst frame ${wArr[1].toFixed(0)} ms at ${s(wArr[0])} (bound ${HITCH} ms), ${arr.filter((x) => x[1] > HITCH).length} over it, long tasks ${blockedIn(marks.loaderDone ?? marks.going, marks.in).toFixed(0)} ms over ${s(marks.in - (marks.loaderDone ?? marks.going))}`)
+
+// After landing: second by second.
+const perSec = []
+for (let t = marks.in; t + 1000 <= end; t += 1000) {
+  const g = gapsIn(t, t + 1000)
+  perSec.push({ at: (t - marks.in) / 1000, fps: g.length, worst: Math.round(worst(g)[1]), blocked: Math.round(blockedIn(t, t + 1000)) })
+}
+console.log('  after landing (s: fps / worst frame ms / long-task ms):')
+console.log('   ' + perSec.map((p) => `${p.at.toFixed(0)}:${p.fps}/${p.worst}/${p.blocked}`).join('  '))
+const firstSettle = perSec.slice(0, SETTLE_S)
+const wIn = Math.max(...firstSettle.map((p) => p.worst)), bIn = Math.max(...firstSettle.map((p) => p.blocked))
+check(wIn <= HITCH, `first ${SETTLE_S} s after landing: worst frame ${wIn} ms (bound ${HITCH} ms)`)
+check(bIn <= BLOCKED_MS, `first ${SETTLE_S} s after landing: most-blocked second ${bIn} ms of long tasks (bound ${BLOCKED_MS} ms)`)
+// When it actually became playable: the start of the first 3 s run with no frame over HITCH and no second over BLOCKED_MS.
+let readyAt = null
+for (let i = 0; i + 3 <= perSec.length; i++) if (perSec.slice(i, i + 3).every((p) => p.worst <= HITCH && p.blocked <= BLOCKED_MS)) { readyAt = perSec[i].at; break }
+check(moved !== null && moved - marks.in <= 1000, `keys answer: W moved the player ${moved === null ? 'not at all in 15 s' : `${((moved - marks.in) / 1000).toFixed(2)} s after landing`} (bound 1 s)`)
+// What was still loading as and after they landed.
+const at = (t) => samples.reduce((b, x) => (x.t <= t ? x : b), samples[0])
+for (const dt of [0, 2000, 5000, 10000, 20000]) {
+  const x = at(marks.in + dt)
+  if (x) console.log(`  +${dt / 1000} s: sectors wanted ${x.wanted}, stale ${x.stale}, shaders ${x.sh}, requests so far ${x.fetches}`)
+}
+const meanFps = (ps) => (ps.length ? ps.reduce((n, p) => n + p.fps, 0) / ps.length : 0).toFixed(1)
+console.log(`  frames a second: first 5 s down ${meanFps(perSec.slice(0, 5))}, 5-15 s ${meanFps(perSec.slice(5, 15))}, last 10 s ${meanFps(perSec.slice(-10))}`)
+console.log(`  playable from ${readyAt === null ? 'never in the window' : `${readyAt} s after landing`}`)
+
+if (arg('json', '')) {
+  const file = resolve(arg('json', ''))
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, JSON.stringify({ marks, perSec, longs, readyAt, moved, samples, profile: profileName, prefs, site: site.address }, null, 1))
+}
+console.log(failures.length ? `FAILED: ${failures.length}` : 'passed')
+process.exit(failures.length ? 1 : 0)

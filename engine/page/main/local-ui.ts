@@ -2,6 +2,7 @@
 // (`if (LOCAL)`), `globalThis.engine` gameplay/world properties, `carSummon` / `summonCarNow`,
 // saved-place memory & `arriveHome`, and mobile summon / radio triggers extracted from `engine/page/main.ts`
 // (#255, #385, #450, #524, #526, #709, #711, #715).
+import { behindPending } from './behind-loader.ts'
 import { actions } from '../actions.ts'
 import {
   CATENARY_WIRES_ON,
@@ -818,6 +819,16 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     }
   }
 
+
+  // What the arrival asked street life to make ready (its models, the squares round the landing): street life may still be
+  // loading behind the loader when it asks (main/behind-loader.ts), so it is asked again once it is there.
+  const lifeWarm: { shared: boolean; at: [number, number] | null } = { shared: false, at: null }
+  const warmLife = () => {
+    const life = getStreetLife()
+    if (!life) return
+    if (lifeWarm.shared) { lifeWarm.shared = false; life.prewarm() }
+    if (lifeWarm.at) { life.warmAt(lifeWarm.at[0], lifeWarm.at[1]); lifeWarm.at = null }
+  }
   if (LOCAL) {
     const localCfg = LOCAL
     own.keys.set('Backspace', () => void askReset())
@@ -914,11 +925,13 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
             sharedWarmed = true
             farModel.left()
             if (BAY_ON && !marksAsked) markRoads(4)
-            getStreetLife()?.prewarm()
+            lifeWarm.shared = true
+            warmLife()
             carSummon.prewarm()
           },
           prewarmSpot: (xM, zM) => {
-            getStreetLife()?.warmAt(Math.round(xM * M), Math.round(zM * M))
+            lifeWarm.at = [Math.round(xM * M), Math.round(zM * M)]
+            warmLife()
           },
           ground: {
             within,
@@ -1393,6 +1406,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       claim: (at) => getNeighborhood()?.claim(at),
       hold: (at) => getNeighborhood()?.hold(at),
       settled: () => getNeighborhood()?.built ?? true,
+      playable: () => { warmLife(); return behindPending() === 0 },
       restore: async ({ kind, left }, by) => {
         const ask = remadeOf(kind, kind.respray ?? null)
         if (!ask) return null
