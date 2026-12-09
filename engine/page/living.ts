@@ -809,6 +809,42 @@ export function pickAmbientVictim<T extends { alive: boolean; ambient?: boolean 
   return null
 }
 
+/**
+ * The drive HUD's panel (speed, gear, RPM bar, boost bar, the camera toast and note, DRIFT), built once, and the
+ * update a driving frame calls. Speed and gear change most frames: each is written into its own kept text node, never
+ * `textContent`, so no child list changes under the page. A child list change there made the browser restyle about
+ * sixty elements of other panels a frame (#974); test/hud-mutations.mjs counts them.
+ */
+export function driveReadout(panel: HTMLElement) {
+  panel.innerHTML = '<div class="dh-cam" hidden></div><div class="dh-note" hidden></div><div class="dh-top"><span class="dh-spd">0</span><span class="dh-unit">km/h</span><span class="dh-gear">N</span><span class="dh-drift" style="display:none">DRIFT</span></div><div class="dh-rpm">' + '<i></i>'.repeat(12) + '</div><div class="dh-boost"><i style="width:100%"></i></div>'
+  const spd = panel.querySelector<HTMLElement>('.dh-spd')!.firstChild as Text
+  const gear = panel.querySelector<HTMLElement>('.dh-gear')!.firstChild as Text
+  const drift = panel.querySelector<HTMLElement>('.dh-drift')!
+  const bars = [...panel.querySelectorAll<HTMLElement>('.dh-rpm i')]
+  const boost = panel.querySelector<HTMLElement>('.dh-boost i')!
+  let lastSpd = -1, lastGear = '', lastBars = -1, lastDrift = false, lastBoost = -1, lastBoosting = false, lastBurn = false
+  const update = (kmh: number, g: number, r: number, drifting: boolean, boostFuel = 1, boosting = false, burnoutCharge = 0) => {
+    const s = Math.max(0, Math.round(kmh))
+    if (s !== lastSpd) { spd.data = String(s); lastSpd = s }
+    const gl = g < 0 ? 'R' : g === 0 ? 'N' : String(g)
+    if (gl !== lastGear) { gear.data = gl; lastGear = gl }
+    const lit = Math.max(0, Math.min(12, Math.round(((r - 0.14) / 0.84) * 12)))
+    if (lit !== lastBars) {
+      for (let i = 0; i < 12; i++) bars[i].className = i < lit ? (i >= 10 ? 'red' : i >= 7 ? 'hot' : 'on') : ''
+      lastBars = lit
+    }
+    // (DRIFT is shown and put away by its style, not `hidden`: rules on the page watch `hidden` inside html:has(), so
+    // each toggle restyled other panels, #974.)
+    if (drifting !== lastDrift) { drift.style.display = drifting ? '' : 'none'; lastDrift = drifting }
+    const burn = burnoutCharge > 0.05
+    const pct = Math.max(0, Math.min(100, Math.round((burn ? burnoutCharge : boostFuel) * 100)))
+    if (pct !== lastBoost) { boost.style.width = `${pct}%`; lastBoost = pct }
+    if (boosting !== lastBoosting) { panel.classList.toggle('boost', boosting); lastBoosting = boosting }
+    if (burn !== lastBurn) { panel.classList.toggle('burn', burn); lastBurn = burn }
+  }
+  return { cam: panel.querySelector<HTMLElement>('.dh-cam')!, note: panel.querySelector<HTMLElement>('.dh-note')!, update }
+}
+
 export function living(o: {
   /** Optional ambient vehicle cap override (defaults to `BUDGET.maxLiving`, #255). */
   maxAmbient?: number
@@ -950,44 +986,14 @@ export function living(o: {
   const cabin = cockpit(o.hud)
   // Sleek speed, gear, RPM bar, subtle boost bar, camera-mode toast and DRIFT indicator shown while driving a car.
   const drivePanel = o.hud.panel('drive-hud')
-  drivePanel.innerHTML = '<div class="dh-cam" hidden></div><div class="dh-note" hidden></div><div class="dh-top"><span class="dh-spd">0</span><span class="dh-unit">km/h</span><span class="dh-gear">N</span><span class="dh-drift" hidden>DRIFT</span></div><div class="dh-rpm">' + '<i></i>'.repeat(12) + '</div><div class="dh-boost"><i style="width:100%"></i></div>'
-  const dhCam = drivePanel.querySelector<HTMLElement>('.dh-cam')!
-  const dhNote = drivePanel.querySelector<HTMLElement>('.dh-note')!
+  const { cam: dhCam, note: dhNote, update: updateDriveHud } = driveReadout(drivePanel)
   let lastNote = ''
-  // (Speed and gear change most frames: each is written into its own kept text node, so no child list changes and no
-  // style rule that watches the panel's children is worked out again, #974.)
-  const dhSpd = drivePanel.querySelector<HTMLElement>('.dh-spd')!.firstChild as Text
-  const dhGear = drivePanel.querySelector<HTMLElement>('.dh-gear')!.firstChild as Text
-  const dhDrift = drivePanel.querySelector<HTMLElement>('.dh-drift')!
-  const dhBars = [...drivePanel.querySelectorAll<HTMLElement>('.dh-rpm i')]
-  const dhBoost = drivePanel.querySelector<HTMLElement>('.dh-boost i')!
   let camToastTimer: ReturnType<typeof setTimeout> | undefined
   const showCamToast = () => {
     clearTimeout(camToastTimer)
     dhCam.textContent = `CAM · ${cam.label}`
     dhCam.hidden = false
     camToastTimer = setTimeout(() => { dhCam.hidden = true }, 1500)
-  }
-  let lastHudSpd = -1, lastHudGear = '', lastHudBars = -1, lastHudDrift = false, lastHudBoost = -1, lastHudBoosting = false, lastHudBurn = false
-  const updateDriveHud = (kmh: number, g: number, r: number, drifting: boolean, boostFuel = 1, boosting = false, burnoutCharge = 0) => {
-    const s = Math.max(0, Math.round(kmh))
-    if (s !== lastHudSpd) { dhSpd.data = String(s); lastHudSpd = s }
-    const gl = g < 0 ? 'R' : g === 0 ? 'N' : String(g)
-    if (gl !== lastHudGear) { dhGear.data = gl; lastHudGear = gl }
-    const lit = Math.max(0, Math.min(12, Math.round(((r - 0.14) / 0.84) * 12)))
-    if (lit !== lastHudBars) {
-      for (let i = 0; i < 12; i++) {
-        const b = dhBars[i]
-        b.className = i < lit ? (i >= 10 ? 'red' : i >= 7 ? 'hot' : 'on') : ''
-      }
-      lastHudBars = lit
-    }
-    if (drifting !== lastHudDrift) { dhDrift.hidden = !drifting; lastHudDrift = drifting }
-    const burn = burnoutCharge > 0.05
-    const pct = Math.max(0, Math.min(100, Math.round((burn ? burnoutCharge : boostFuel) * 100)))
-    if (pct !== lastHudBoost) { dhBoost.style.width = `${pct}%`; lastHudBoost = pct }
-    if (boosting !== lastHudBoosting) { drivePanel.classList.toggle('boost', boosting); lastHudBoosting = boosting }
-    if (burn !== lastHudBurn) { drivePanel.classList.toggle('burn', burn); lastHudBurn = burn }
   }
   const resetDriveState = () => {
     cam.reset()

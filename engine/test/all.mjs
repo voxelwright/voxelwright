@@ -75,6 +75,7 @@ let checks = [
   ['far-draws', 'node', ['test/far-draws.mjs'], false, here, { noCore: true }],
   ['hud-style-reads', 'node', ['test/hud-style-reads.mjs'], false, here, { noCore: true }],
   ['minimap-glyphs', 'node', ['test/minimap-glyphs.mjs'], false, here, { noCore: true }],
+  ['hud-mutations', 'node', ['test/hud-mutations.mjs'], false, here, { noCore: true }],
   ['grass-refresh', 'node', ['test/grass-refresh.mjs'], false, here, { noCore: true }],
   ['stream-probe', 'node', ['test/stream-probe.mjs'], false, here, { noCore: true }],
   ['stream-at-speed', 'node', ['test/stream-at-speed.mjs'], false, here, { noCore: true }],
