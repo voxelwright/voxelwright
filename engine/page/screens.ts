@@ -253,6 +253,10 @@ export interface Screen {
 export interface Under { view: GPUTextureView; rect: [number, number, number, number]; crop: [number, number, number, number] }
 export interface Screens {
   add(o: { /** Across and up, in pixels of its picture: for a panel of LEDs, one each. */ pixels: [number, number]; tiles?: [number, number]; both?: boolean; /** A panel of LEDs, a pixel of its picture each. */ leds?: boolean; style: Style }): Screen
+  /** Updates dirty mip chains on the GPU before an enclosing render pass begins (#957). */
+  prepareMips(encoder: GPUCommandEncoder): boolean
+  /** Records visible, in-frustum screens into an active render pass (e.g. `overlay-tbdr`) without opening a separate pass. */
+  record(pass: GPURenderPassEncoder, to: Target, view: View, time: number, day: number, dull?: number, faced?: GPUTextureView | null, writeVel?: boolean, temporal?: OverlayTemporal): boolean
   /** `day` is how far it is day (0 to 1), `dull` how far cloud, rain or fog take the daylight off cloth (0 to 1). */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, time: number, day: number, dull?: number, /** The far model's depth, where there is one (far.ts). */ faced?: GPUTextureView | null, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal): void
   readonly count: number
@@ -371,6 +375,65 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
   interface Held extends Screen { uniforms: GPUBuffer; bind(faced: GPUTextureView, crisp: boolean): GPUBindGroup; tiles: [number, number]; both: boolean; leds: [number, number]; style: Style; tick(): void; mipsDirty: boolean; mipSteps: MipStep[] }
   const live = new Set<Held>()
   const block = new ArrayBuffer(176), f = new Float32Array(block), u = new Uint32Array(block)
+  const recordInto = (
+    pass: GPURenderPassEncoder,
+    to: Target,
+    view: View,
+    time: number,
+    day: number,
+    dull = 0,
+    faced: GPUTextureView | null = null,
+    writeVel = false,
+    temporal?: OverlayTemporal,
+  ): boolean => {
+    if (!live.size) return false
+    const jx = temporal?.ndcJitter[0] ?? 0
+    const jy = temporal?.ndcJitter[1] ?? 0
+    const aspect = to.size[0] / to.size[1]
+    const r0 = view.right[0], r1 = view.right[1], r2 = view.right[2]
+    const u0 = view.up[0], u1 = view.up[1], u2 = view.up[2]
+    const f0 = view.forward[0], f1 = view.forward[1], f2 = view.forward[2]
+    const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
+    const tanY = view.tanHalf * 1.05, tanX = tanY * aspect
+    const secX = Math.hypot(1, tanX), secY = Math.hypot(1, tanY)
+    let bound = false
+    for (const s of live) {
+      if (s.hidden || !s.mask) continue
+      const fx = s.at[0] - ex, fy = s.at[1] - ey, fz = s.at[2] - ez
+      const rad = Math.hypot(s.hu[0], s.hu[1], s.hu[2]) + Math.hypot(s.hv[0], s.hv[1], s.hv[2]) + Math.hypot(s.bend[0], s.bend[1], s.bend[2]) + Math.abs(s.wave) + 2
+      const depth = fx * f0 + fy * f1 + fz * f2
+      if (depth + rad < 1) continue
+      const posD = depth > 0 ? depth : 0
+      if (Math.abs(fx * r0 + fy * r1 + fz * r2) > posD * tanX + rad * secX) continue
+      if (Math.abs(fx * u0 + fy * u1 + fz * u2) > posD * tanY + rad * secY) continue
+      if (!bound) {
+        pass.setPipeline(writeVel ? pipelineVel : pipeline)
+        bound = true
+      }
+      const far = Math.hypot(fx, fy, fz)
+      const glows = s.style.glows && !s.unlit
+      f[0] = r0; f[1] = r1; f[2] = r2; f[3] = view.tanHalf
+      f[4] = u0; f[5] = u1; f[6] = u2; f[7] = aspect
+      f[8] = f0; f[9] = f1; f[10] = f2; f[11] = time
+      f[12] = fx; f[13] = fy; f[14] = fz
+      f[15] = glows ? 0.94 * (day * (s.style.day ?? 1) + (1 - day) * (s.style.dim ?? 1)) : Math.max(s.unlit ? 0 : s.style.least ?? 0, (0.2 + 0.58 * day) * (1 - 0.3 * dull))
+      f[16] = s.hu[0]; f[17] = s.hu[1]; f[18] = s.hu[2]; f[19] = s.wave
+      f[20] = s.hv[0]; f[21] = s.hv[1]; f[22] = s.hv[2]; f[23] = s.style.glows ? Math.max(0.6, far * 0.0015, s.push) : 0
+      u[24] = s.mask >>> 0; u[25] = s.tiles[0]; u[26] = s.tiles[1]; u[27] = s.both ? 1 : 0
+      // (By night a tenth of its light is over what a lit wall gives back: the last pass spreads that.)
+      f[28] = s.leds[0]; f[29] = s.leds[1]; f[30] = glows ? 0.1 * (s.style.glow ?? 1) * (1 - day) : 0; f[31] = s.twist
+      f[32] = s.bend[0]; f[33] = s.bend[1]; f[34] = s.bend[2]; f[35] = 0
+      f[36] = jx; f[37] = jy; f[39] = 0
+      const feed = s.feed
+      u[38] = feed ? (feed.projection === 'scene' ? 2 : 1) : 0
+      if (feed) { f[40] = feed.uvScale[0] * (feed.mirrorX ? -1 : 1); f[41] = feed.uvScale[1]; f[42] = to.size[0]; f[43] = to.size[1] }
+      device.queue.writeBuffer(s.uniforms, 0, block)
+      pass.setBindGroup(0, s.bind(faced ?? none, s.crisp))
+      pass.draw((SEGMENTS + 1) * 2)
+    }
+    return bound
+  }
+
   return {
     get count() { return live.size },
     add({ pixels, tiles = [1, 1], both = false, leds = false, style }) {
@@ -521,10 +584,12 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       live.add(held)
       return held
     },
-    draw(encoder, to, view, time, day, dull = 0, faced = null, velocityView = null, temporal) {
-      if (!live.size) return
+    prepareMips(encoder) {
+      if (!live.size) return false
+      let anyVisible = false
       for (const s of live) {
         s.tick()
+        if (!s.hidden && s.mask) anyVisible = true
         if (s.mipsDirty && !s.hidden && s.mask && !s.feed) {
           s.mipsDirty = false
           for (let i = 0; i < s.mipSteps.length; i++) {
@@ -537,6 +602,43 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
           }
         }
       }
+      return anyVisible
+    },
+    record: recordInto,
+    draw(encoder, to, view, time, day, dull = 0, faced = null, velocityView = null, temporal) {
+      if (!live.size) return
+      const aspect = to.size[0] / to.size[1]
+      const r0 = view.right[0], r1 = view.right[1], r2 = view.right[2]
+      const u0 = view.up[0], u1 = view.up[1], u2 = view.up[2]
+      const f0 = view.forward[0], f1 = view.forward[1], f2 = view.forward[2]
+      const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
+      const tanY = view.tanHalf * 1.05, tanX = tanY * aspect
+      const secX = Math.hypot(1, tanX), secY = Math.hypot(1, tanY)
+      let anyInView = false
+      for (const s of live) {
+        s.tick()
+        if (s.hidden || !s.mask) continue
+        if (s.mipsDirty && !s.feed) {
+          s.mipsDirty = false
+          for (let i = 0; i < s.mipSteps.length; i++) {
+            const step = s.mipSteps[i]
+            const mp = encoder.beginRenderPass({ label: 'screens-mip', colorAttachments: [{ view: step.dst, loadOp: 'clear', storeOp: 'store' }] })
+            mp.setPipeline(mipPipeline)
+            mp.setBindGroup(0, step.bind)
+            mp.draw(3)
+            mp.end()
+          }
+        }
+        const fx = s.at[0] - ex, fy = s.at[1] - ey, fz = s.at[2] - ez
+        const rad = Math.hypot(s.hu[0], s.hu[1], s.hu[2]) + Math.hypot(s.hv[0], s.hv[1], s.hv[2]) + Math.hypot(s.bend[0], s.bend[1], s.bend[2]) + Math.abs(s.wave) + 2
+        const depth = fx * f0 + fy * f1 + fz * f2
+        if (depth + rad < 1) continue
+        const posD = depth > 0 ? depth : 0
+        if (Math.abs(fx * r0 + fy * r1 + fz * r2) > posD * tanX + rad * secX) continue
+        if (Math.abs(fx * u0 + fy * u1 + fz * u2) > posD * tanY + rad * secY) continue
+        anyInView = true
+      }
+      if (!anyInView) return
       const writeVel = Boolean(velocityView && temporal?.writeVelocity)
       const pass = encoder.beginRenderPass({
         colorAttachments: writeVel
@@ -546,38 +648,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
-      pass.setPipeline(writeVel ? pipelineVel : pipeline)
-      const jx = temporal?.ndcJitter[0] ?? 0
-      const jy = temporal?.ndcJitter[1] ?? 0
-      const aspect = to.size[0] / to.size[1]
-      const r0 = view.right[0], r1 = view.right[1], r2 = view.right[2]
-      const u0 = view.up[0], u1 = view.up[1], u2 = view.up[2]
-      const f0 = view.forward[0], f1 = view.forward[1], f2 = view.forward[2]
-      const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
-      for (const s of live) {
-        if (s.hidden || !s.mask) continue
-        const fx = s.at[0] - ex, fy = s.at[1] - ey, fz = s.at[2] - ez
-        const far = Math.hypot(fx, fy, fz)
-        const glows = s.style.glows && !s.unlit
-        f[0] = r0; f[1] = r1; f[2] = r2; f[3] = view.tanHalf
-        f[4] = u0; f[5] = u1; f[6] = u2; f[7] = aspect
-        f[8] = f0; f[9] = f1; f[10] = f2; f[11] = time
-        f[12] = fx; f[13] = fy; f[14] = fz
-        f[15] = glows ? 0.94 * (day * (s.style.day ?? 1) + (1 - day) * (s.style.dim ?? 1)) : Math.max(s.unlit ? 0 : s.style.least ?? 0, (0.2 + 0.58 * day) * (1 - 0.3 * dull))
-        f[16] = s.hu[0]; f[17] = s.hu[1]; f[18] = s.hu[2]; f[19] = s.wave
-        f[20] = s.hv[0]; f[21] = s.hv[1]; f[22] = s.hv[2]; f[23] = s.style.glows ? Math.max(0.6, far * 0.0015, s.push) : 0
-        u[24] = s.mask >>> 0; u[25] = s.tiles[0]; u[26] = s.tiles[1]; u[27] = s.both ? 1 : 0
-        // (By night a tenth of its light is over what a lit wall gives back: the last pass spreads that.)
-        f[28] = s.leds[0]; f[29] = s.leds[1]; f[30] = glows ? 0.1 * (s.style.glow ?? 1) * (1 - day) : 0; f[31] = s.twist
-        f[32] = s.bend[0]; f[33] = s.bend[1]; f[34] = s.bend[2]; f[35] = 0
-        f[36] = jx; f[37] = jy; f[39] = 0
-        const feed = s.feed
-        u[38] = feed ? (feed.projection === 'scene' ? 2 : 1) : 0
-        if (feed) { f[40] = feed.uvScale[0] * (feed.mirrorX ? -1 : 1); f[41] = feed.uvScale[1]; f[42] = to.size[0]; f[43] = to.size[1] }
-        device.queue.writeBuffer(s.uniforms, 0, block)
-        pass.setBindGroup(0, s.bind(faced ?? none, s.crisp))
-        pass.draw((SEGMENTS + 1) * 2)
-      }
+      recordInto(pass, to, view, time, day, dull, faced, writeVel, temporal)
       pass.end()
     },
   }

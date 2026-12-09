@@ -1413,7 +1413,7 @@ test('the crash rig finds each kidney, each headlamp, the hood hinge and the fen
 test('the hero shader moves rigid parts, the hood and the seams with one function for both frames', () => {
   const src = HERO_SHADER
   assert.match(src, /rig: array<vec4f, 24>/)
-  assert.equal(HERO_INSTANCE_BYTES, 752 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig')
+  assert.equal(HERO_INSTANCE_BYTES, 784 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig and carved dirty AABB')
   // Current and previous position share crashMove, so a rigid kidney never smears under TAA.
   assert.match(src, /if \(crash\) \{ bent = crashMove\(p, n, tags\); \}/)
   assert.match(src, /if \(crash\) \{ prevP = bent\.pos; \}/)
@@ -1426,6 +1426,10 @@ test('the hero shader moves rigid parts, the hood and the seams with one functio
   // An opened front panel's inner face draws as dark primed steel instead of letting the eye through the car.
   assert.match(src, /&& !crashOpened\(in\)\) \{ return false; \}/)
   assert.match(src, /let matteBack = !front && \(\(obj\.sizeMode\.w & 4u\) != 0u \|\| m\.charAmt > 0\.5 \|\| openedBack\);/)
+  // Damaged hero cars skip 27-tap supportedCell outside the carved dirty AABB and fast-path strict interior cells (#957).
+  assert.match(src, /liveDirtyLo: vec4f, liveDirtyHi: vec4f/)
+  assert.match(src, /obj\.liveDirtyLo\.w > 0\.5 && \(any\(in\.rest < obj\.liveDirtyLo\.xyz\) \|\| any\(in\.rest > obj\.liveDirtyHi\.xyz\)\)/)
+  assert.match(src, /if \(all\(origin >= vec3i\(0\)\) && all\(origin < size\) && all\(p > vec3f\(origin\)\) && textureLoad\(baseline, origin, 0\)\.r != 0u\)/)
 })
 
 test('each car\'s lamp signature packs into parts.y with zero as the old look, and the shader reads every style (#584)', async () => {

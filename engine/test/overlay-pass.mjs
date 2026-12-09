@@ -96,5 +96,19 @@ console.log('a frame through the stand-in')
   check(enc.passes.some((p) => p.draws.includes('indirect') && p.label === 'overlay-tbdr-crumbs'), 'the indirect draw is in overlay-tbdr-crumbs')
 }
 
+console.log('fixed-cost overlay & shader guards (#957)')
+{
+  const loopSrc = readFileSync(new URL('../page/main/frame-loop.ts', import.meta.url), 'utf8')
+  const piecesSrc = readFileSync(new URL('../page/pieces.ts', import.meta.url), 'utf8')
+  const screensSrc = readFileSync(new URL('../page/screens.ts', import.meta.url), 'utf8')
+  const farSrc = readFileSync(new URL('../page/far.ts', import.meta.url), 'utf8')
+  check(/overlayAuxNeeded\s*=\s*Boolean\(isLookCompositeActive\(glowLook\)\s*\|\|\s*isDofActive\(glowLook\)\)/.test(loopSrc) && /const runOverlayAux = taaActive && overlayAuxNeeded/.test(src), 'overlay surfaceAux passes are gated on active look composite or DoF (skipped in normal play)')
+  check(/skin\.hasGlass !== false/.test(src) && !/label:\s*'overlay-voxel-glass'/.test(src) && /const heroGlassPasses = hasHeroGlass && mainHero \? \(activeProbe \? 2 \* mainHero\.glassSkins\.length : 2\) : 0/.test(src), 'hero glass filters out non-glass sub-meshes, batches normal play to 2 passes total, and merges voxel glass')
+  check(/getCarplayUnit\(\)\?\.record\(pass,/.test(src) && /anyInView/.test(screensSrc), 'CarPlay records inline inside overlay-tbdr and screens.ts frustum-culls before opening a pass')
+  check(/override GHOST: bool = false;/.test(piecesSrc) && /override SOLID_CULL: bool = true;/.test(piecesSrc) && /constants:\s*\{\s*GHOST:\s*1\s*\}/.test(piecesSrc) && /constants:\s*\{\s*SOLID_CULL:\s*0\s*\}/.test(piecesSrc), 'pieces.ts specializes GHOST discard out of normal solid pipelines and early-rejects rigid back-facing solid quads')
+  const farVs = farSrc.slice(farSrc.indexOf('fn farVertex('), farSrc.indexOf('@vertex fn vs('))
+  check(farVs.length > 0 && !/\bpow\s*\(/.test(farVs) && /dot\(n, baseWorld\) >= 0\.0/.test(farVs), 'far.ts farVertex avoids per-vertex pow() and rejects back-facing quads before projection')
+}
+
 if (failures.length) { console.log(`\noverlay-pass: ${failures.length} failed`); process.exit(1) }
 console.log('\noverlay-pass: ok')

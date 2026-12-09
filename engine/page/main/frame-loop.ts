@@ -14,6 +14,7 @@ import type { DrivingFrame, EngineFrame } from '../feature-registry.ts'
 import type { CarPlayFeature } from '../features/carplay.ts'
 import type { PacingFeature } from '../features/pacing.ts'
 import type { FroxelFogApplyParams, FroxelFogPass } from '../froxel-fog.ts'
+import { isDofActive, isLookCompositeActive } from '../looks.ts'
 import type { GlowPass, GlowSource, PortalMask } from '../glow.ts'
 import { createFrameCost, passesInOrder, type FrameCost } from '../gpu-frame-cost.ts'
 import type { GraphicsSetupChoice } from '../graphics-setup.ts'
@@ -138,6 +139,7 @@ interface MutableOverlayFrameInput {
   isDebugOrPlain: boolean
   cameraCut: boolean
   taaActive: boolean
+  overlayAuxNeeded: boolean
   taaReset: boolean
   upscaleActive: boolean
   upscaleMode: UpscaleMode
@@ -564,6 +566,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     isDebugOrPlain: false,
     cameraCut: false,
     taaActive: false,
+    overlayAuxNeeded: false,
     taaReset: false,
     upscaleActive: false,
     upscaleMode: 'tsr',
@@ -989,6 +992,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const sceneOut = sceneRenderer.renderScenePass(sceneInputScratch)
 
       const upscaleMode = getUpscaleMode()
+      const pillars = getPillars()
+      const glowLook = pillars?.glowLookForFrame((now - started) / 1000) ?? null
+      const overlayAuxNeeded = Boolean(isLookCompositeActive(glowLook) || isDofActive(glowLook))
       let heroFrame: HeroFrame | undefined
       let drewPieces = false
       let froxelFogRan = false
@@ -1009,6 +1015,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         overlayInputScratch.isDebugOrPlain = sceneOut.isDebugOrPlain
         overlayInputScratch.cameraCut = cameraCut
         overlayInputScratch.taaActive = sceneOut.taaActive
+        overlayInputScratch.overlayAuxNeeded = overlayAuxNeeded
         overlayInputScratch.taaReset = sceneOut.taaReset
         overlayInputScratch.upscaleActive = sceneOut.upscaleActive
         overlayInputScratch.upscaleMode = upscaleMode
@@ -1045,7 +1052,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       let taaRan = false
       const taaPass = getTaaPass()
       const froxelFog = getFroxelFog()
-      const pillars = getPillars()
       if (sceneOut.upscaleActive && taaPass) {
         paceRan(PACE_GPU_POST_FX)
         canvasSizeScratch[0] = canvas.width
@@ -1141,7 +1147,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           fxNow,
           fxNow ? to.depth : null,
           portalMask,
-          pillars?.glowLookForFrame((now - started) / 1000) ?? null,
+          glowLook,
           march.day,
           worldRate,
           shown.low,

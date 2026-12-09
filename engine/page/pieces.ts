@@ -120,6 +120,10 @@ fn pieceTownLamps(at: vec3f, n: vec3f) -> f32 {
 }
 ${GLASS}
 ${DEFORM_WGSL}
+// Specialize ghost stipple discard out of normal solid pipelines (#957) so Apple Silicon TBDR keeps hardware Early-Z,
+// and early-reject rigid back-facing solid quads before projection/prevClip work (off for double-sided glass passes).
+override GHOST: bool = false;
+override SOLID_CULL: bool = true;
 struct Out {
   // (Invariant: the glass's nearest-layer pass and the passes that draw it must reach the very same depth.)
   @builtin(position) @invariant pos: vec4f,
@@ -163,17 +167,33 @@ fn unfold(word: u32) -> vec3f {
   let long = f32(b & 255u);
   let axis = (b >> 8u) & 3u;
   let side = f32((b >> 10u) & 1u);
+  let signN = side * 2.0 - 1.0;
+  var n = vec3f(0.0);
+  if (axis == 1u) { n = vec3f(0.0, signN, 0.0); }
+  else if (axis == 2u) { n = vec3f(0.0, 0.0, signN); }
+  else { n = vec3f(signN, 0.0, 0.0); }
+  let turned = mat3x3f(u.c0, u.c1, u.c2);
+  let worldN = select(select(u.c0, u.c1, axis == 1u), u.c2, axis == 2u) * signN;
+  // Early backface reject for rigid flat solid quads (#957): dot(worldN, baseWorld) is identical across all 4 corners
+  // of a planar face, so back-facing quads skip deformPoint, projection, prevWorld and prevClip completely.
+  if (SOLID_CULL && u.deform.status.x < 0.5 && (u.smoothOn <= 1.5 || ((words.x | words.y | words.z | words.w) & 0x80000000u) == 0u)) {
+    let planePt = start + select(vec3f(0.0), n, side > 0.5);
+    let baseWorld = u.pos + turned * ((planePt - u.com) * u.cell) - u.eye;
+    if (dot(worldN, baseWorld) >= 0.0) {
+      var cullOut: Out;
+      cullOut.pos = vec4f(2.0, 2.0, 2.0, 1.0);
+      return cullOut;
+    }
+  }
   // Orient all six face directions consistently CCW outward so hardware backface culling drops back-facing quads.
   let flip = select(side > 0.5, side < 0.5, axis == 2u);
   let vi = select(v, v ^ 1u, flip);
   let cu = f32(vi & 1u);
   let cv = f32((vi >> 1u) & 1u);
   var p = start;
-  var n = vec3f(0.0);
-  if (axis == 1u) { p += vec3f(cu * long, side, cv); n = vec3f(0.0, side * 2.0 - 1.0, 0.0); }
-  else if (axis == 2u) { p += vec3f(cu * long, cv, side); n = vec3f(0.0, 0.0, side * 2.0 - 1.0); }
-  else { p += vec3f(side, cv, cu * long); n = vec3f(side * 2.0 - 1.0, 0.0, 0.0); }
-  let turned = mat3x3f(u.c0, u.c1, u.c2);
+  if (axis == 1u) { p += vec3f(cu * long, side, cv); }
+  else if (axis == 2u) { p += vec3f(cu * long, cv, side); }
+  else { p += vec3f(side, cv, cu * long); }
   var out: Out;
   out.open = 1.0;
   // (Only on things finer than the world's cells: the core's bodies, a held block of the world, stay as they were.)
@@ -198,8 +218,11 @@ fn unfold(word: u32) -> vec3f {
   let clip = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
   out.curClip = clip;
   out.pos = vec4f(clip.x - u.jitterX * clip.w, clip.y - u.jitterY * clip.w, clip.z, clip.w);
-  let prevTurned = mat3x3f(u.prevC0, u.prevC1, u.prevC2);
-  let prevWorld = u.prevPos + prevTurned * ((bent.pos - u.com) * u.cell);
+  let prevWorld = select(
+    world + u.eye,
+    u.prevPos + mat3x3f(u.prevC0, u.prevC1, u.prevC2) * ((bent.pos - u.com) * u.cell),
+    u.hasPrevObj > 1.5,
+  );
   out.prevClip = u.prevViewProj * vec4f(prevWorld, 1.0);
   out.at = p;
   out.tex = shaped + u.texOffChar.xyz;
@@ -609,8 +632,9 @@ fn evalSolid(in: Out) -> vec4f {
   if (lining) { albedo = vec3f(0.010, 0.011, 0.013); }
   else if (cleavedCutSteel) { albedo = vec3f(0.30, 0.32, 0.35); }
   // Its detail over its cells' own colour, and how far the picture has a lamp here.
+  // Far coarse pieces draw their glass faces opaque inside the solid pass (#957), shaded via the glazed path below.
   var lens = 0.0;
-  var glazed = 0.0;
+  var glazed = select(0.0, 1.0, stuff == 11u);
   var detailCover = 0.0;
   var procBadgeHit = 0.0;
   var procBadgeRough = 0.20;
@@ -1019,7 +1043,7 @@ fn evalSolid(in: Out) -> vec4f {
     col = mix(col, zBand, zWeight * (1.0 - detailCover * 0.65 * (1.0 - lens)));
   }
   let lin = max(col, vec3f(0.0));
-  if ((u.ghost & 1) != 0) {
+  if (GHOST && (u.ghost & 1) != 0) {
     // Every other pixel, in a grain that drifts upward, and paler: the world shows through.
     let p = vec2u(in.pos.xy);
     ${probe ? '' : 'if (((p.x + p.y + u32(in.at.y * u.cell * 4.0)) & 1u) == 0u) { discard; }'}
@@ -1473,6 +1497,8 @@ export interface Pieces {
   record(pass: GPURenderPassEncoder): void
   /** Records the prepared glass into the same pass, after everything solid that may be seen through it (people, signs, crumbs): its nearest pane's depth is written. */
   recordGlass(pass: GPURenderPassEncoder): void
+  /** True when at least one visible piece requires transparent multi-pass voxel glass in `recordGlass` (#957). */
+  readonly hasGlass: boolean
   /** Workbench-only lazy shader probe for solid piece faces matching `depthView`. */
   probeSolid(pass: GPURenderPassEncoder, queryBuf: GPUBuffer, outBuf: GPUBuffer, depthView: GPUTextureView): void
   /** Workbench-only lazy shader probe for nearest glass panes matching `depthView`. */
@@ -1671,12 +1697,18 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const detailView = () => detailTexture.createView({ dimension: '2d-array' })
   const shared = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: both, buffer: {} }, { binding: 1, visibility: both, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} }, { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: {} }, { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [own, shared] })
-  const drawn = (mod: GPUShaderModule, entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true, targetFormat = format): GPURenderPipelineDescriptor => ({
-    label: `pieces ${entryPoint}`, layout,
-    vertex: { module: mod, entryPoint: 'vs', buffers: [{ arrayStride: 24, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }, { shaderLocation: 1, offset: 4, format: 'uint32' }, { shaderLocation: 2, offset: 8, format: 'uint32x4' }] }] },
+  const drawn = (mod: GPUShaderModule, entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true, targetFormat = format, ghost = false): GPURenderPipelineDescriptor => ({
+    label: `pieces ${entryPoint}${ghost ? ' ghost' : ''}`, layout,
+    vertex: {
+      module: mod,
+      entryPoint: 'vs',
+      ...(glass || near ? { constants: { SOLID_CULL: 0 } } : {}),
+      buffers: [{ arrayStride: 24, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }, { shaderLocation: 1, offset: 4, format: 'uint32' }, { shaderLocation: 2, offset: 8, format: 'uint32x4' }] }],
+    },
     fragment: {
       module: mod,
       entryPoint,
+      ...(ghost ? { constants: { GHOST: 1 } } : {}),
       targets: [
         { format: targetFormat, ...(near ? { writeMask: 0 } : glass ? { blend: { color: glass, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } } } : {}) },
         ...(writeVel ? [{ format: VELOCITY_FORMAT, ...(velWriteMask ? {} : { writeMask: 0 }) }] : []),
@@ -1688,6 +1720,15 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   })
   let piecesMod: GPUShaderModule | null = null
   let pipeline: GPURenderPipeline | null = null
+  let ghostPipeline: GPURenderPipeline | null = null
+  let ghostPipelineVel: GPURenderPipeline | null = null
+  let ghostAlphaPipeline: GPURenderPipeline | null = null
+  const ensureGhostPipe = (writeVel: boolean, alpha: boolean): GPURenderPipeline | null => {
+    if (!piecesMod) return null
+    if (alpha) return (ghostAlphaPipeline ??= device.createRenderPipeline(drawn(piecesMod, 'fs', undefined, false, false, true, 'rgba16float', true)))
+    if (writeVel) return (ghostPipelineVel ??= device.createRenderPipeline(drawn(piecesMod, 'fs_vel', undefined, false, true, true, format, true)))
+    return (ghostPipeline ??= device.createRenderPipeline(drawn(piecesMod, 'fs', undefined, false, false, true, format, true)))
+  }
   let nearest: GPURenderPipeline | null = null
   let tint: GPURenderPipeline | null = null
   let glint: GPURenderPipeline | null = null
@@ -1773,7 +1814,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     const makeProbe = (entryPoint: string, glass: boolean) => device.createRenderPipeline({
       label: `pieces-probe-${entryPoint}`,
       layout: pLayout,
-      vertex: vState,
+      vertex: glass ? { ...vState, constants: { SOLID_CULL: 0 } } : vState,
       fragment: {
         module: pMod,
         entryPoint,
@@ -2187,6 +2228,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const visiblePieces: Held[] = []
   const visibleFaces: Faces[] = []
   const visibleOffsets: number[] = []
+  const visibleOpaqueGlass: boolean[] = []
   let visibleCount = 0
   // Pre-allocated parallel arrays for dynamic directional shadow hero meshes (zero per-frame allocations).
   const MAX_SHADOW_HERO_PIECES = 16
@@ -2578,21 +2620,29 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         const pdx = piece.pos[0] - piece.prevPos[0], pdy = piece.pos[1] - piece.prevPos[1], pdz = piece.pos[2] - piece.prevPos[2]
         const objValid = piece.hasPrev && (pdx * pdx + pdy * pdy + pdz * pdz) <= 200 * 200
         const [pxq, pyq, pzq, pwq] = piece.prevRot
+        const objMoved = objValid && (pdx !== 0 || pdy !== 0 || pdz !== 0 || x !== pxq || y !== pyq || z !== pzq || w !== pwq)
         const pm00 = 1 - 2 * (pyq * pyq + pzq * pzq), pm10 = 2 * (pxq * pyq + pzq * pwq), pm20 = 2 * (pxq * pzq - pyq * pwq)
         const pm01 = 2 * (pxq * pyq - pzq * pwq), pm11 = 1 - 2 * (pxq * pxq + pzq * pzq), pm21 = 2 * (pyq * pzq + pxq * pwq)
         const pm02 = 2 * (pxq * pzq + pyq * pwq), pm12 = 2 * (pyq * pzq - pxq * pwq), pm22 = 1 - 2 * (pxq * pxq + pyq * pyq)
-        f[tOff + 0] = piece.prevPos[0] - anchorX; f[tOff + 1] = piece.prevPos[1] - anchorY; f[tOff + 2] = piece.prevPos[2] - anchorZ; f[tOff + 3] = objValid ? 1 : 0
+        f[tOff + 0] = piece.prevPos[0] - anchorX; f[tOff + 1] = piece.prevPos[1] - anchorY; f[tOff + 2] = piece.prevPos[2] - anchorZ; f[tOff + 3] = objValid ? (objMoved ? 2 : 1) : 0
         f[tOff + 4] = pm00; f[tOff + 5] = pm10; f[tOff + 6] = pm20; f[tOff + 7] = jx
         f[tOff + 8] = pm01; f[tOff + 9] = pm11; f[tOff + 10] = pm21; f[tOff + 11] = jy
         f[tOff + 12] = pm02; f[tOff + 13] = pm12; f[tOff + 14] = pm22; f[tOff + 15] = hasPrevCam ? 1 : 0
         if (prevVP) f.set(prevVP, tOff + 16)
         else f.fill(0, tOff + 16, tOff + 32)
         const faces = facesOf(piece, true, t0, uploadBudget)
-        if (faces.glass) { preparedGlass = true; glassPieces++ }
+        // Far coarse voxel pieces (near edge > 26 m, matching HERO_LOD1_DIST = 260, cell >= 1, non-ghost) draw glass
+        // faces opaque in the single solid pass (#957) instead of 3 separate transparent glass passes, matching distant
+        // hero cars' `opaqueGlass` rule while keeping smooth curved fine windows (#262) on the unculled glass pipeline.
+        const distSq = (cx - eye0) * (cx - eye0) + (cy - eye1) * (cy - eye1) + (cz - eye2) * (cz - eye2)
+        const opaqueCut = 260 + rad
+        const opaqueGlass = faces.glass > 0 && cell >= 1 && !piece.ghost && distSq > opaqueCut * opaqueCut
+        if (faces.glass && !opaqueGlass) { preparedGlass = true; glassPieces++ }
         drawnFaces += faces.count
         visiblePieces[visibleCount] = piece
         visibleFaces[visibleCount] = faces
         visibleOffsets[visibleCount] = visibleCount * uniformStride
+        visibleOpaqueGlass[visibleCount] = opaqueGlass
         visibleCount++
       }
       // Clear trailing slots so destroyed pieces and their `skin`/mesh buffers are never pinned across frames (#544).
@@ -2600,6 +2650,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         visiblePieces.length = visibleCount
         visibleFaces.length = visibleCount
         visibleOffsets.length = visibleCount
+        visibleOpaqueGlass.length = visibleCount
       }
 
       if (visibleCount > 0) {
@@ -2642,22 +2693,27 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       preparedMirrors = mirrors
       return true
     },
+    get hasGlass() { return preparedGlass },
     record(pass) {
       if (!visibleCount || !preparedPanes) return
       if (!pipeline || !pipelineVel) return
-      pass.setPipeline(preparedAlpha && alphaPipes ? alphaPipes[0] : preparedWriteVel ? pipelineVel : pipeline)
+      const solidPipe = preparedAlpha && alphaPipes ? alphaPipes[0] : preparedWriteVel ? pipelineVel : pipeline
+      let activePipe: GPURenderPipeline = solidPipe
+      pass.setPipeline(activePipe)
       pass.setBindGroup(1, litFor(preparedPanes))
       let boundVbo: GPUBuffer | null = null
       for (let i = 0; i < visibleCount; i++) {
-        const faces = visibleFaces[i], solid = faces.count - faces.glass
-        // The solid faces.
-        if (solid > 0) {
+        const faces = visibleFaces[i], opaqueGlass = visibleOpaqueGlass[i]
+        const count = opaqueGlass ? faces.count : faces.count - faces.glass
+        if (count > 0) {
+          const wantPipe = visiblePieces[i].ghost ? (ensureGhostPipe(preparedWriteVel, preparedAlpha) ?? solidPipe) : solidPipe
+          if (wantPipe !== activePipe) { pass.setPipeline(wantPipe); activePipe = wantPipe }
           pass.setBindGroup(0, ownBind, [visibleOffsets[i]])
           if (faces.faces !== boundVbo) {
             pass.setVertexBuffer(0, faces.faces)
             boundVbo = faces.faces
           }
-          pass.draw(4, solid, 0, faces.first)
+          pass.draw(4, count, 0, faces.first)
         }
       }
     },
@@ -2676,7 +2732,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           let boundVbo: GPUBuffer | null = null
           for (let i = 0; i < visibleCount; i++) {
             const faces = visibleFaces[i]
-            if (!faces.glass) continue
+            if (!faces.glass || visibleOpaqueGlass[i]) continue
             pass.setBindGroup(0, ownBind, [visibleOffsets[i]])
             if (faces.faces !== boundVbo) {
               pass.setVertexBuffer(0, faces.faces)
