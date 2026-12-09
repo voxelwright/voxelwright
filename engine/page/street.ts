@@ -23,7 +23,14 @@ import type { HeroRenderer } from './hero-mesh.ts'
 import type { WheelVehicle } from './wheels.ts'
 import { rollsOnCarWheels, type WheelProfile } from './wheel-carve.ts'
 import type { WorkerCarveSpec } from './streetfaces.ts'
-import { VEHICLE_IMPACT_SPEED } from './vehicle-pedestrian.ts'
+import {
+  evaluateRollingCarYield,
+  ROLL_YIELD_MAX_SPEED,
+  rollingCarOf,
+  vehicleBoxCenter,
+  type RollingCar,
+  type RollingCarYield,
+} from './vehicle-pedestrian.ts'
 import { intersectRayObb, MAT, obbFromBottomCenter, type StreetCarHit } from './ray-hit.ts'
 import type { View } from './march.ts'
 import type { LocalLightSink } from './lights.ts'
@@ -2193,11 +2200,15 @@ export function street(o: {
     seen: number
     clock: number
     r2Pass: number
-    mode: 'walk' | PanicRole | 'rain'
+    mode: 'walk' | PanicRole | 'rain' | 'yield'
     rainSpot?: { x: number; z: number; y: number } | null
     coverSpot?: { x: number; z: number; y: number } | null
     panicAt?: number
     crouched?: boolean
+    /** Hysteresis memory for yielding/stepping aside from a slow-rolling car (#738). */
+    yieldCarId?: number
+    yieldSide?: 1 | -1
+    yieldAction?: 'step' | 'wait'
     /** Rolling net-displacement anchor & speed (cells/s) to catch oscillation and obstacle pinning (#255). */
     anchorX: number
     anchorZ: number
@@ -2236,6 +2247,24 @@ export function street(o: {
     [1, 0], [-1, 0], [0, 1], [0, -1],
     [0.7071, 0.7071], [-0.7071, 0.7071], [0.7071, -0.7071], [-0.7071, -0.7071],
   ]
+  const YIELD_PROBE_DISTS = [6, 12, 18, 24] as const
+  /** Route-return pull rate (1/s) used when estimating a walker's desired velocity toward their sidewalk route. */
+  const YIELD_ROUTE_PULL_PER_S = 3.2
+  const probeYieldClearance = (sx: number, sy: number, sz: number, rx: number, rz: number, sign: 1 | -1): number => {
+    let clear = 0
+    for (let i = 0; i < YIELD_PROBE_DISTS.length; i++) {
+      const dist = YIELD_PROBE_DISTS[i]
+      const tx = sx + rx * sign * dist, tz = sz + rz * sign * dist
+      const ix = Math.round(tx), iz = Math.round(tz)
+      const ng = groundAt(ix, iz)
+      if (!Number.isFinite(ng) || ng <= -25) break
+      const nfy = surfaceFoot(o.land.feet_at(ix, iz), ng)
+      if (Math.abs(nfy - sy) > 8) break
+      if (o.land.world_kind(ix, nfy + 6, iz) !== 0 || o.land.world_kind(ix, nfy + 14, iz) !== 0) break
+      clear = dist
+    }
+    return clear
+  }
   const findAwningNear = (bx: number, by: number, bz: number): { x: number; z: number; y: number } | null => {
     const key = ((bx >> 3) * 100003) ^ (bz >> 3)
     const cached = awningCache.get(key)
@@ -2540,18 +2569,29 @@ export function street(o: {
       x: number; y: number; z: number; yaw: number
       nomX: number; nomZ: number
       prefVx: number; prefVz: number; maxSpeed: number; flags: number
-      mode: 'walk' | PanicRole | 'rain'
+      mode: 'walk' | PanicRole | 'rain' | 'yield'
       panicRole: PanicRole | null
       panicThreat: ActiveThreat | null
       panicEnv: number
       crouched: boolean
       rainSheltered: boolean
+      carYield: RollingCarYield | null
       hornFlinch: number; hornTurn: number; hornToward: number; hornGlance: number
       rtReact: { car: Car; env: number; toward: number; dist: number } | null
       shockDown: number
       glance: number
       rvoSlot: number
       movedSpeed: number
+    }
+    // Driven living vehicles near Ring 1 for driveway/pavement yielding (#738).
+    const rollingCars: RollingCar[] = []
+    for (let ti = 0; ti < o.alive.things.length; ti++) {
+      const th = o.alive.things[ti]
+      if (th.alive === false || (th.controls ?? 'drive') !== 'drive') continue
+      const w = o.alive.where(th)
+      if (!w || Math.hypot(w.at[0] - eye[0], w.at[2] - eye[2]) > 470) continue
+      const rc = rollingCarOf(th.id ?? (ti + 1), w.at, w.front, w.size ?? th.size, th.state?.speed ?? 0, th.state?.go ?? 0, w.com, th.motor?.front)
+      if (rc) rollingCars.push(rc)
     }
     const preps: PedPrep[] = []
     const rvoIndices: number[] = []
@@ -2734,12 +2774,13 @@ export function street(o: {
         }
       }
       let st: CrowdAgentState | null = null
-      let mode: 'walk' | PanicRole | 'rain' = 'walk'
+      let mode: 'walk' | PanicRole | 'rain' | 'yield' = 'walk'
       let panicRole: PanicRole | null = null
       let panicThreat: ActiveThreat | null = null
       let panicEnv = 0
       let crouched = false
       let rainSheltered = false
+      let carYield: RollingCarYield | null = null
       let prefVx = 0, prefVz = 0, maxSpeed = Math.max(16, ev.speed * 1.35)
       let flags = CROWD_FLAG_IGNORE_WORLD
       let rvoSlot = -1
@@ -2900,8 +2941,45 @@ export function street(o: {
           st!.crouched = false
         }
 
-        // Rain-awning shelter seeking when rain > 0.3 (Ring 1 & Ring 2, non-panicking, off crosswalks).
-        if (!panicRole && rain > 0.3 && down <= 0.3 && !ev.crossing && ev.kind !== 1 && !rtReact && chance(seed, 521) < 0.82) {
+        // Driveway/pavement yield for slow-rolling vehicles (Ring 1, non-panicking, upright, #738).
+        const prevYieldAction = st!.yieldAction
+        if (!panicRole && effDown <= 0.3 && lod === 1 && rollingCars.length > 0) {
+          const nomRouteVx = !ev.frozen && ev.walking > 0.05 ? hx * ev.speed : 0
+          const nomRouteVz = !ev.frozen && ev.walking > 0.05 ? hz * ev.speed : 0
+          const wantVx = nomRouteVx + (nomX - st!.x) * YIELD_ROUTE_PULL_PER_S
+          const wantVz = nomRouteVz + (nomZ - st!.z) * YIELD_ROUTE_PULL_PER_S
+          carYield = evaluateRollingCarYield(
+            st!.x, st!.y, st!.z, wantVx, wantVz, PED_RVO_RADIUS, rollingCars,
+            st!.yieldCarId, st!.yieldSide, st!.yieldAction,
+            probeYieldClearance,
+          )
+          if (carYield) {
+            mode = 'yield'
+            st!.yieldCarId = carYield.carId
+            st!.yieldSide = carYield.side
+            st!.yieldAction = carYield.action
+            st!.yieldUntil = undefined
+            flags = CROWD_FLAG_IGNORE_WORLD
+            if (carYield.action === 'step') {
+              maxSpeed = Math.max(24, ev.speed * 1.8)
+              prefVx = carYield.dirX * maxSpeed
+              prefVz = carYield.dirZ * maxSpeed
+            } else {
+              prefVx = 0; prefVz = 0; maxSpeed = 10
+            }
+          } else {
+            st!.yieldCarId = undefined
+            st!.yieldSide = undefined
+            st!.yieldAction = undefined
+          }
+        } else {
+          st!.yieldCarId = undefined
+          st!.yieldSide = undefined
+          st!.yieldAction = undefined
+        }
+
+        // Rain-awning shelter seeking when rain > 0.3 (Ring 1 & Ring 2, non-panicking, non-yielding, off crosswalks).
+        if (!panicRole && !carYield && rain > 0.3 && down <= 0.3 && !ev.crossing && ev.kind !== 1 && !rtReact && chance(seed, 521) < 0.82) {
           if (st!.rainSpot === undefined) {
             const baseAwning = findAwningNear(Math.round(nomX), Math.round(y), Math.round(nomZ))
             if (baseAwning) {
@@ -2993,8 +3071,8 @@ export function street(o: {
           }
         }
 
-        // Reset progress window on mode transitions so starting a sprint/walk never lags.
-        if (st!.mode !== mode) {
+        // Reset progress window on mode transitions (and wait <-> step yield transitions) so starting to step never lags.
+        if (st!.mode !== mode || (mode === 'yield' && st!.yieldAction !== prevYieldAction)) {
           st!.anchorX = st!.x
           st!.anchorZ = st!.z
           st!.anchorAt = seconds
@@ -3004,7 +3082,7 @@ export function street(o: {
         }
 
         // Stuck recovery: sidestep around blocking patios/cars/corners first, then yield/idle cleanly if boxed in (#255).
-        if ((flags & CROWD_FLAG_STATIC) === 0 && !perimeterWait) {
+        if (mode !== 'yield' && (flags & CROWD_FLAG_STATIC) === 0 && !perimeterWait) {
           if (st!.yieldUntil !== undefined && seconds < st!.yieldUntil) {
             prefVx = 0; prefVz = 0; maxSpeed = 10
           } else {
@@ -3044,12 +3122,13 @@ export function street(o: {
         }
 
         let movedSpeed = ev.speed
+        const prevMode = st!.mode
         st!.mode = mode
         if (wasmRvo && rvoIndices.length < maxRvoPeds) {
           rvoSlot = rvoIndices.length
           rvoIndices.push(preps.length)
         } else if (!wasmRvo) {
-          // Graceful non-WASM fallback: smooth kinematic integration for panic/rain, existing `held` smoothing for normal walk.
+          // Graceful non-WASM fallback: smooth kinematic integration for panic/rain/yield, existing `held` smoothing for normal walk.
           if (mode !== 'walk') {
             if (dt > 1e-4) {
               const prevX = st!.x, prevZ = st!.z
@@ -3058,9 +3137,20 @@ export function street(o: {
               st!.vx = prefVx * clamped; st!.vz = prefVz * clamped
               const [tx, tz] = separateFromBodies(st!.x + st!.vx * dt, st!.y, st!.z + st!.vz * dt, seed, panicRole || activeThreats.length ? 32 : 24)
               const ng = groundAt(tx, tz)
-              if (Number.isFinite(ng) && ng > -25) {
+              const nfy = Number.isFinite(ng) && ng > -25 ? surfaceFoot(o.land.feet_at(Math.round(tx), Math.round(tz)), ng) : -29
+              let hitWall = false
+              if (mode === 'yield' && Number.isFinite(ng) && ng > -25 && nfy > -25) {
+                const steps = Math.max(1, Math.ceil(Math.hypot(tx - prevX, tz - prevZ)))
+                for (let s = 1; s <= steps; s++) {
+                  const sx = Math.round(prevX + ((tx - prevX) * s) / steps)
+                  const sz = Math.round(prevZ + ((tz - prevZ) * s) / steps)
+                  const sfy = surfaceFoot(o.land.feet_at(sx, sz), groundAt(sx, sz))
+                  if (o.land.world_kind(sx, sfy + 6, sz) !== 0 || o.land.world_kind(sx, sfy + 14, sz) !== 0) { hitWall = true; break }
+                }
+              }
+              if (Number.isFinite(ng) && ng > -25 && !hitWall) {
                 st!.x = tx; st!.z = tz
-                st!.y = surfaceFoot(o.land.feet_at(Math.round(tx), Math.round(tz)), ng)
+                st!.y = nfy
               } else {
                 st!.vx = 0; st!.vz = 0
               }
@@ -3070,6 +3160,11 @@ export function street(o: {
           } else if (dt <= 1e-4 && !stale) {
             x = st!.x; z = st!.z; y = st!.y
           } else if (lod === 1) {
+            const prevX = st!.x, prevZ = st!.z
+            // Preserve kinematic yield displacement when returning to normal walk so non-WASM walkers glide back instead of jumping.
+            if (prevMode === 'yield' && !stale) {
+              held.set(seed, { x: prevX - x, z: prevZ - z, at: seconds })
+            }
             let a = held.get(seed)
             if (want || hdx || hdz || rtdx || rtdz || a) {
               if (!a) held.set(seed, a = { x: 0, z: 0, at: seconds })
@@ -3082,6 +3177,11 @@ export function street(o: {
             ;[x, z] = separateFromBodies(x, y, z, seed, panicRole || activeThreats.length ? 32 : 24)
             y = smoothFeetAt(x, z, hx, hz, feetAt(x, z))
             st!.x = x; st!.z = z; st!.y = y
+            if (dt > 1e-4) {
+              st!.vx = (x - prevX) / dt
+              st!.vz = (z - prevZ) / dt
+              movedSpeed = Math.hypot(st!.vx, st!.vz)
+            }
           } else {
             st!.x = x; st!.z = z; st!.y = y
           }
@@ -3089,13 +3189,13 @@ export function street(o: {
 
         preps.push({
           ev, st, x, y, z, yaw, nomX, nomZ, prefVx, prefVz, maxSpeed, flags,
-          mode, panicRole, panicThreat, panicEnv, crouched, rainSheltered,
+          mode, panicRole, panicThreat, panicEnv, crouched, rainSheltered, carYield,
           hornFlinch, hornTurn, hornToward, hornGlance, rtReact, shockDown, glance: 0, rvoSlot, movedSpeed,
         })
       } else {
         preps.push({
           ev, st, x, y, z, yaw, nomX, nomZ, prefVx, prefVz, maxSpeed, flags,
-          mode, panicRole, panicThreat, panicEnv, crouched, rainSheltered,
+          mode, panicRole, panicThreat, panicEnv, crouched, rainSheltered, carYield: null,
           hornFlinch, hornTurn, hornToward, hornGlance, rtReact, shockDown, glance: 0, rvoSlot, movedSpeed: ev.speed,
         })
       }
@@ -3143,14 +3243,18 @@ export function street(o: {
         addBoxObst(c.x, c.y, c.z, fx, fz, c.model.long * 0.5, c.model.wide * 0.5, fx * c.v, fz * c.v)
       }
       for (const th of o.alive.things) {
+        if (th.alive === false) continue
         const w = o.alive.where(th)
         if (!w) continue
-        const hl = Math.max(th.size[0], th.size[2]) * 0.5, hw = Math.min(th.size[0], th.size[2]) * 0.5
         const spd = th.state?.speed ?? 0
-        // A moving player vehicle resolves actual contact in the mover. Static crowd obstacles
-        // would project the pedestrian clear of its bumper before the sweep can see them.
-        if (o.vehicleRagdolls && th === o.alive.riding && (th.controls ?? 'drive') === 'drive' && Math.abs(spd) >= VEHICLE_IMPACT_SPEED) continue
-        addBoxObst(w.at[0], w.at[1] - th.size[1] * 0.5, w.at[2], w.front[0], w.front[2], hl, hw, w.front[0] * spd, w.front[2] * spd)
+        // A fast player vehicle resolves actual contact in the mover (`strikePedestrians`); static crowd
+        // obstacles would project the pedestrian clear of its bumper before the sweep can see them.
+        // At walking/driveway pace (`<= ROLL_YIELD_MAX_SPEED`), keep the vehicle in ORCA too so yielding
+        // walkers never clip its bumper or side while stepping clear (#738).
+        if (o.vehicleRagdolls && th === o.alive.riding && (th.controls ?? 'drive') === 'drive' && Math.abs(spd) > ROLL_YIELD_MAX_SPEED) continue
+        const box = vehicleBoxCenter(w.at, w.front, w.size ?? th.size, w.com, th.motor?.front)
+        if (!box) continue
+        addBoxObst(box.cx, box.cy, box.cz, box.fx, box.fz, box.hl, box.hw, box.fx * spd, box.fz * spd)
       }
       for (let ci = 0; ci < traffic.length; ci++) addCarObst(traffic[ci])
       for (let ci = 0; ci < depotCars.length; ci++) addCarObst(depotCars[ci])
@@ -3350,6 +3454,18 @@ export function street(o: {
           let to = towardThreat - yaw; to -= Math.round(to / (Math.PI * 2)) * Math.PI * 2
           glance = Math.max(-1, Math.min(1, to)) * panicEnv
         }
+      } else if (pr.mode === 'yield' && pr.carYield) {
+        const cy = pr.carYield
+        if (cy.action === 'step' && pr.st && Math.hypot(pr.st.vx, pr.st.vz) > 1.5) {
+          yaw = Math.atan2(pr.st.vx, -pr.st.vz)
+          let to = cy.towardCar - yaw; to -= Math.round(to / (Math.PI * 2)) * Math.PI * 2
+          glance = Math.max(-1, Math.min(1, to)) * (0.55 + 0.45 * cy.urgency)
+        } else {
+          let by = cy.towardCar - yaw; by -= Math.round(by / (Math.PI * 2)) * Math.PI * 2
+          yaw += by * (0.55 + 0.35 * cy.urgency)
+          let to = cy.towardCar - yaw; to -= Math.round(to / (Math.PI * 2)) * Math.PI * 2
+          glance = Math.max(-1, Math.min(1, to))
+        }
       } else if (pr.mode === 'rain' && pr.st && Math.hypot(pr.st.vx, pr.st.vz) > 1.5) {
         yaw = Math.atan2(pr.st.vx, -pr.st.vz)
       } else if (lod === 1 || rtReact) {
@@ -3398,6 +3514,10 @@ export function street(o: {
       } else if (panicRole === 'glance') {
         walkingVal = panicThreat && panicThreat.age < 3.5 ? 0 : ev.walking
         activityVal = 'startled'
+      } else if (pr.mode === 'yield' && pr.carYield) {
+        walkingVal = pr.carYield.action === 'step' && actualSpeed > 1.5 ? 1 : 0
+        paceVal = walkingVal > 0 ? Math.max(ev.speed, actualSpeed) : ev.speed
+        activityVal = walkingVal > 0 ? 'yielding_step' : 'yielding_wait'
       } else if (pr.mode === 'rain') {
         walkingVal = pr.rainSheltered ? 0 : (actualSpeed > 1.5 ? 1 : 0)
         activityVal = pr.rainSheltered ? 'sheltering' : 'seeking_shelter'
@@ -3411,14 +3531,14 @@ export function street(o: {
       p.pace = paceVal
       p.running = paceVal > 16.5 && walkingVal > 0.2 ? Math.min(1, (paceVal - 16.5) / 8) : 0
       // Ring 3 skips phone reading & micro-animations; Ring 1 & 2 show posture/reading/umbrella cleanly.
-      p.reading = lod <= 2 && !rtReact && !panicRole && ev.still && ev.far && chance(seed, 29) < 0.45 && !hornFlinch ? ease((ev.stood - 2.5) / 1.2) : 0
+      p.reading = lod <= 2 && !rtReact && !panicRole && pr.mode !== 'yield' && ev.still && ev.far && chance(seed, 29) < 0.45 && !hornFlinch ? ease((ev.stood - 2.5) / 1.2) : 0
       const wasShot = Math.max(down, pr.shockDown) > 0.05 || Boolean(o.injured?.(seed))
       p.filming = !wasShot && panicRole === 'film' ? panicEnv : 0
       p.robotaxiId = rtReact?.car.id
       p.move = panicRole === 'shelter' && pr.crouched ? { move: NAMED_MOVES.duck, t: Math.max(0.2, seconds - (pr.st?.panicAt ?? seconds)) } : undefined
       p.name = undefined
       p.says = undefined
-      if (rtReact && !panicRole && !wasShot && activeThreats.length === 0) {
+      if (rtReact && !panicRole && pr.mode !== 'yield' && !wasShot && activeThreats.length === 0) {
         const svc = serviceOf(rtReact.car)
         const isFilmer = chance(seed, 71) < 0.54
         const phaseIdx = Math.floor((nowPerf + chance(seed, 72) * 10) / 5.5)

@@ -80,6 +80,36 @@ The list below is the twomesh route's; the uncut route's nodes are the ones abov
 
 `node engine/test/car-assembler.mjs` checks the list without running it, on any machine. It fails when a node's program or module is missing, when an input is made by no earlier node and is no workflow input, or when two nodes write the same file, and when any node but `views` reads the source views. When the assembler's Python is present it also runs `selftest.py`: a synthetic side view on a grey backdrop with badge-free black wheels, flattened at the floor and joined above by the wheel wells, must give two wheels a side within 1.5 px and 2%.
 
+## Seam waviness (#951; standalone, no node runs it yet)
+
+```sh
+# uncut route: seams from the dark-paint-faired body
+CAR_MM=<mm> python -I -B engine/sf/assemble/seamgate.py <out>/car.glb car <dir> --ref <out>/work/body-faired.glb \
+  --wheels <out>/work/wheels.json --wells <out>/work/wells/car.json
+# two-mesh route (no node writes body-faired.glb there): seams from the faired body you passed as --body
+CAR_MM=<mm> python -I -B engine/sf/assemble/seamgate.py <out>/car.glb car <dir> --ref <body.glb> \
+  --wheels <out>/work/wheels.json --wells <out>/work/wells/car.json
+# the same car without its normal map (geometry and vertex normals only)
+CAR_MM=<mm> python -I -B engine/sf/assemble/seamgate.py <out>/car.glb nomap <dir> --ref <out>/work/body-faired.glb \
+  --wheels <out>/work/wheels.json --wells <out>/work/wells/car.json --no-nmap
+```
+
+Other flags: `--views` (default `side,front34,rear34`) and `--mm-per-px` (default 1.25).
+
+`seamgate.py` measures the places `zebra.py` leaves out: panel gaps, character lines and the borders of lamps, glass and trim, where a generated car's reflections go wavy and jagged. It shades the car the way the game does (`zebra.shade`: vertex normals turned by the normal map, base colour) at 1.25 mm a pixel in three views. Seams are where the normal turns faster than 3 deg/mm or the luminance changes faster than 0.02/mm. It finds them on `--ref`, and draws the tested car with the reference's cameras and tyres, so both are seen along the same rays even when their bounds differ, and a change that melts a gap cannot shrink the set it is judged on. It fails when fewer than 80% of the reference's gap pixels, or of its crease pixels (each kind on its own), get a reading on the tested car (an opening or a melted panel where a seam was). It also fails when a kind's seams keep less than half the reference's normal turn across them, 3 mm to each side. It fails as well when any stretch of seam longer than 50 mm keeps less than half its turn, averaged over 5 mm, so one flattened crease fails even while the others keep the kind's ratio up. That catches a crease flattened into a plain panel, which would otherwise read as no wobble. The fresh Rove has such a run: 1.2 m of crease, consistent with its failing crease row above. Either way, lost seams do not read as smooth ones. Colour is filtered bilinearly, as the game filters it. At each seam pixel it samples the shading normal 12 mm each way along the seam, takes away a quadratic fit (so a curved seam's own bend is not counted), and reports the RMS of what is left in degrees. It does the same with luminance and divides by the luminance gradient across the seam to give how far the colour edge strays sideways, in mm. A seam is a `border` when one side, 6 mm across, is not paint. It is a `gap` when there is paint on both sides and a dark line between them, and a `crease` otherwise. It passes when the length-weighted gap-and-crease wobble is at most 1.5 deg (`SEAM_LIMIT_WOBBLE_DEG`) and the gaps' colour stray p90 is at most 1.0 mm (`SEAM_LIMIT_STRAY_MM`). Borders are reported but not gated. It writes `<dir>/seam-<tag>.json` and a heat picture per view, and takes about 70 s, or 150 s with a 3M-triangle `--ref`.
+
+Where the Rove's seam wobble comes from (December 9, 2026: `uncut11`, seams from `body-faired.glb`, gap-and-crease deg, with gaps alone in brackets):
+
+| Mesh | Wobble |
+| --- | --- |
+| generated source, before fairing (`raw.glb`) | 3.50 (6.37) |
+| after source fairing (`fair.glb`) | 3.29 (6.16) |
+| after `fairdark` (`body-faired.glb`) | 3.39 (6.59) |
+| `car.glb` without its normal map (`--no-nmap`) | 0.76 (1.15); keeps 0.39 of the gaps' and 0.20 of the creases' turn: smoothed away, FAIL |
+| `car.glb` as the game draws it | 2.95 (6.72), FAIL; 2.99 on a fresh build of this branch in the reference's frame, keeping 0.92 / 0.59 of the turn |
+
+The wobble is in the generated surface itself, and fairing barely moves it. The 60K mesh's own vertex normals do not carry it, but they keep too little of the seams' shape to stand without the map. It reaches the game through the normal map: `smoothshade.py --nosrc flat` leaves paint neutral, but every paint texel within `EXCL_MM` (8 mm) of a non-paint texel keeps the source's original bake, and so do the gap lines themselves. Three changes were tried. Taking that band to 0 mm gave 2.54. Also flattening non-paint lines narrower than 12 mm between paint gave 2.16 (gaps 5.50), and narrower than 30 mm gave 1.99 (gaps 5.09). None reached the limit, so none is in `smoothshade.py`. The gap texels still keep wobble from somewhere not yet found. The gaps' colour stray is 1.18 mm p90 on `car.glb` (bilinear colour; 1.59 nearest-texel) against 0.95 on the source, from the 2048 px colour transfer (3.65 mm a texel).
+
 ## Material map (uncut route, #961; standalone, no node runs it yet)
 
 ```sh
@@ -131,6 +161,7 @@ Not done here: no node runs it, and `husk-pack.mjs` and the game do not read `ex
 ## Not built
 
 - Sheets and generation calls: the nodes upstream of the two meshes.
+- A fix for seam waviness (#951), a `seam` node, and a synthetic self-test for `seamgate.py`. The test would be a smooth curved groove that must pass and the same groove with mm-scale jitter that must fail. Today's limit of 1.5 deg sits between the geometry-only reading (0.76, which smooths the seams away) and the drawn car (2.99), not from a person's look.
 - Before-and-after comparison pictures against an older car. The scratch run's crease row compared against an older car; this one compares against the packed car.
 - The old opening finder still runs its full fit to find and name openings (about 12 s); only the names and rough places are used.
 - The classifier does not yet take the measured glass as its boundary (the gate's poke row).
