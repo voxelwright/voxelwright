@@ -1074,9 +1074,10 @@ export function createCharacterRenderer(
       }
       const id = avatarFor(p)
       if (!id) {
-        const resident = !p.own && !p.avatar ? sfAvatar(p) : undefined
-        if (resident && loading.size === 0 && !failedResidentLoads.has(resident)) {
-          void load(resident).catch(() => { failedResidentLoads.add(resident) })
+        // A remote player's character (presence.ts sets `avatar`) or a resident's skin loads the first time it is wanted.
+        const want = p.own ? undefined : p.avatar ?? sfAvatar(p)
+        if (want && loading.size === 0 && !failedResidentLoads.has(want)) {
+          void load(want).catch(() => { failedResidentLoads.add(want) })
         }
         return decline('loading')
       }

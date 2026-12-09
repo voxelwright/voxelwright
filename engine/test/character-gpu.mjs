@@ -273,17 +273,18 @@ try {
       const z = look.eye[2] + look.forward[2] * 42 + look.right[2] * stride
       return { seed, sfResident, at: [x, e.feet(x, z), z], yaw: e.pose.yaw + Math.PI }
     }
+    // A remote player in a shared world (presence.ts) wears the player's character by `avatar`, loaded when first seen.
     const people = [make(0, -15, true), make(1, 15, true), make(2, 0, false),
-      { ...make(3, 0, false), sfSpecialist: chef }]
+      { ...make(3, 0, false), sfSpecialist: chef }, { ...make(4, 30, false), avatar: 'remote-player-test' }]
     e.folk.from.push(() => people)
     e.folk.characters.setResidentRoster(slugs, [chef])
     globalThis.characterTestResidents = people
   }, { slugs, chef })
-  await page.waitForFunction(() => globalThis.engine.avatar.status().drawnInstances === 4, null, { timeout: 25_000 })
+  await page.waitForFunction(() => globalThis.engine.avatar.status().drawnInstances === 5, null, { timeout: 25_000 })
   const assigned = await page.evaluate(() => globalThis.characterTestResidents.map(p => globalThis.engine.folk.characters.avatarFor(p)))
-  check([...slugs, chef].every(slug => loads.filter(x => x === slug).length === 1), `near SF characters load each model once (${loads.join(', ')})`)
+  check([...slugs, chef, 'remote-player-test'].every(slug => loads.filter(x => x === slug).length === 1), `near SF characters load each model once, a remote player's own too (${loads.join(', ')})`)
   // A person the street did not name as a resident still wears a roster skin (#1059), so no one near is voxel.
-  check(assigned[0] === slugs[1] && assigned[1] === slugs[0] && slugs.includes(assigned[2]) && assigned[3] === chef,
+  check(assigned[0] === slugs[1] && assigned[1] === slugs[0] && slugs.includes(assigned[2]) && assigned[3] === chef && assigned[4] === 'remote-player-test',
     `the roster assigns distinct resident skins by seed, gives unnamed people one too, and selects specialist skins by role (${assigned.join(', ')})`)
   check(consoleErrors.length === 0, `zero console/WebGPU errors (${consoleErrors.length}${consoleErrors.length ? ': ' + consoleErrors.join('; ') : ''})`)
 } catch (e) {
