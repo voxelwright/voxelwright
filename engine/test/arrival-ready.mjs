@@ -118,7 +118,7 @@ await context.addInitScript(() => {
     new PerformanceObserver((list) => {
       for (const e of list.getEntries()) {
         if (e.duration < 150) continue
-        R.loafs.push([e.startTime, e.duration, (e.scripts ?? []).filter((x) => x.duration >= 20).map((x) => `${x.invoker || x.invokerType} ${String(x.sourceURL ?? '').replace(/[?#].*$/, '').split('/').slice(-2).join('/')}${x.sourceFunctionName ? ` ${x.sourceFunctionName}` : ''} ${Math.round(x.duration)} ms`), Math.round(e.styleAndLayoutStart ? e.startTime + e.duration - e.styleAndLayoutStart : 0)])
+        R.loafs.push([e.startTime, e.duration, (e.scripts ?? []).filter((x) => x.duration >= 20).map((x) => `${x.invoker || x.invokerType} ${String(x.sourceURL ?? '').replace(/[?#].*$/, '').split('/').slice(-2).join('/')}${x.sourceFunctionName ? ` ${x.sourceFunctionName}` : ''}${x.sourceCharPosition >= 0 ? ` @${x.sourceCharPosition}` : ''} (${x.invokerType}) ${Math.round(x.duration)} ms`), Math.round(e.styleAndLayoutStart ? e.startTime + e.duration - e.styleAndLayoutStart : 0)])
       }
     }).observe({ type: 'long-animation-frame', buffered: true })
   } catch { /* not this browser */ }
