@@ -39,6 +39,7 @@ import type { PortalJunction } from './portal.ts'
 import type { CameraDescriptor } from './screens.ts'
 import type { BufferFrame } from './buffer-qa.ts'
 import { palette } from './palette.ts'
+import { DEFAULT_SKY_EXPOSURE } from './style.ts'
 
 /**
  * A number an address asks for (#81: the measuring knobs, `?workers=`, `?pool=`, `?farfaces=` and the like), kept
@@ -80,8 +81,14 @@ export const LIT_LETTERS = 32
 export const NEON_LIGHTS = 2
 /** Float32 index of `Globals.lightSun`, after the view and both level arrays. */
 export const GLOBALS_LIGHT_SUN_F32 = 36 + MAX_LEVELS * 32
+/** Float32 index of `Globals.skyGain` (`vec4f`: visibleSkyGain, reflectedSkyGain, skyShGain, hazeGain, #1042). */
+export const GLOBALS_SKY_GAIN_F32 = GLOBALS_LIGHT_SUN_F32 + 184 + NEON_LIGHTS * 20
 /** Byte size of the shared `Globals` uniform buffer across every pass that binds `march.globals`. */
-export const GLOBALS_BYTES = GLOBALS_LIGHT_SUN_F32 * 4 + 192 + 512 + 32 + NEON_LIGHTS * 80
+export const GLOBALS_BYTES = (GLOBALS_SKY_GAIN_F32 + 4) * 4
+/** Float32 index of `ShadeExtra.skyExposures` (`vec4f`: visible, reflected, diffuse SH, aerial perspective, #1042). */
+export const SHADE_EXTRA_SKY_EXPOSURES_F32 = 104
+/** Byte size of `ShadeExtra` uniform buffer shared by `march-shade.ts` and `march-trace.ts`. */
+export const SHADE_EXTRA_BYTES = (SHADE_EXTRA_SKY_EXPOSURES_F32 + 4) * 4
 /** Where `Looks.edits` begins in the looks buffer, bytes: after the palette, materials, far, cover, wedge, bear, keep and letters. */
 const EDITS_AT = 256 * 16 + 16 * 32 + 16 + 512 + 64 + (2 + 2 * LIT_LETTERS) * 16
 /**
@@ -354,6 +361,8 @@ struct Globals {
   moon: vec4f,
   portal: vec4f,
   neon: array<Neon, ${NEON_LIGHTS}>,
+  // x: visibleSkyGain, y: reflectedSkyGain, z: skyShGain, w: hazeGain (#1042).
+  skyGain: vec4f,
 }
 struct Beacon { at: vec4f, span: vec4f, colour: vec4f, more: vec4f }
 struct Neon { base: vec4f, cyan: vec4f, red: vec4f, top: vec4f, chase: vec4u }
@@ -525,7 +534,7 @@ fn edited(p: vec3f) -> bool {
 
 /** The sky's own colour along a look, and what the air between does to a thing seen far off. */
 export const AIR = /* wgsl */ `
-fn skyBase(rd: vec3f) -> vec3f {
+fn skyBaseRaw(rd: vec3f) -> vec3f {
   let up = clamp(rd.y, 0.0, 1.0);
   var horizon = g.skyHorizon.rgb;
   if (g.low > 0.0) {
@@ -537,6 +546,7 @@ fn skyBase(rd: vec3f) -> vec3f {
   col += g.lightSun.rgb * vec3f(1.0, 0.8, 0.56) * (pow(toward, 6.0) * 0.22 + pow(toward, 3.0) * g.skyHorizon.a);
   return mix(col, horizon * 0.94, clamp(-rd.y * 6.0, 0.0, 1.0));
 }
+fn skyBase(rd: vec3f) -> vec3f { return skyBaseRaw(rd) * g.skyGain.x; }
 fn haze(rd: vec3f, dist: f32) -> f32 {
   let low = (g.eye.y - g.sea) / 12000.0;
   let rise = rd.y * dist / 12000.0;
@@ -544,7 +554,7 @@ fn haze(rd: vec3f, dist: f32) -> f32 {
   if (abs(rise) > 0.01) { thick *= (1.0 - exp(-rise)) / rise; }
   return 1.0 - exp(-dist * 0.00003 * g.air.x * thick);
 }
-fn hazeColour(rd: vec3f) -> vec3f { return skyBase(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * 1.6; }
+fn hazeColour(rd: vec3f) -> vec3f { return skyBaseRaw(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * (1.6 * g.skyGain.w); }
 fn air(col: vec3f, rd: vec3f, dist: f32) -> vec3f { return mix(col, hazeColour(rd), haze(rd, dist)); }
 `
 
@@ -623,7 +633,7 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let omNdv5 = omNdv2 * omNdv2 * omNdv;
   let above = 0.5 + 0.5 * n.y;
   let refl = reflect(rd, n);
-  let envSky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25)));
+  let envSky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25))) * g.skyGain.y;
   let envUp = smoothstep(-0.65, 0.65, refl.y);
   let roomMask = 1.0 - smoothstep(0.0, 0.15, direct);
   let bounceW = (0.6 - 0.4 * n.y) * (0.5 + 0.5 * max(-dot(n, sun), 0.0)) * g.lightSun.a;
@@ -962,8 +972,8 @@ export const VELOCITY_FORMAT: GPUTextureFormat = 'rg16float'
 export const VIS_NORMAL_FORMAT: GPUTextureFormat = 'rgba16float'
 /** Tiles of the sun's maps drawn each frame. */
 export const SUN_TILES_A_FRAME = 8
-/** Default linear exposure multiplier applied to Sky-View & Aerial Perspective LUT radiance (#407). */
-export const DEFAULT_SKY_EXPOSURE = 1.12
+/** Default linear exposure multiplier applied to Sky-View & Aerial Perspective LUT radiance (#407, owned by style.ts). */
+export { DEFAULT_SKY_EXPOSURE }
 
 export interface MarcherDrawExtra {
   /** Halton(2, 3) sub-pixel jitter in render-res pixels ([-0.5, 0.5]). Defaults to [0, 0]. */
@@ -978,8 +988,16 @@ export interface MarcherDrawExtra {
   readonly skyLutBlend?: number
   /** Unclamped physical sun unit direction for Sky-View LUT sampling. */
   readonly skySunDir?: readonly [number, number, number]
-  /** Linear exposure multiplier applied to Sky-View & Aerial Perspective radiance. */
+  /** Linear exposure multiplier applied to Sky-View & Aerial Perspective radiance (base exposure). */
   readonly skyExposure?: number
+  /** Decoupled visible-sky gain (default `1.0`), wired into `skyBasePhys()` and analytic `skyBase()` (#1042). */
+  readonly visibleSkyGain?: number
+  /** Decoupled reflected-sky gain (default `1.0`), wired into `reflSkyBasePhys()` and PBR `envSky` (#1042). */
+  readonly reflectedSkyGain?: number
+  /** Decoupled diffuse sky SH irradiance exposure (`evalSkyIrradianceSH`). Defaults to `skyExposure` (#1042). */
+  readonly skyShExposure?: number
+  /** Decoupled aerial-perspective / haze exposure (`sampleAerialPerspective` & analytic `hazeColour`). Defaults to `skyExposure` (#1042). */
+  readonly aerialExposure?: number
   /** Weather overcast desaturation amount in [0, 1] for Sky-View LUT. */
   readonly skyOvercast?: number
   /** Physical aerial perspective blend strength in [0, 1]. */
@@ -2431,11 +2449,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   // ── Persistent grow-only Visibility, Beam & Half-Res G-Buffer textures (0 reallocs across steer scale changes!) ──
   const traceParams = device.createBuffer({ label: 'march-trace-params', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const shadeExtra = device.createBuffer({ label: 'march-shade-extra', size: 416, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const shadeExtra = device.createBuffer({ label: 'march-shade-extra', size: SHADE_EXTRA_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const traceParamsRaw = new ArrayBuffer(64)
   const traceParamsU32 = new Uint32Array(traceParamsRaw)
   const traceParamsF32 = new Float32Array(traceParamsRaw)
-  const shadeExtraRaw = new ArrayBuffer(416)
+  const shadeExtraRaw = new ArrayBuffer(SHADE_EXTRA_BYTES)
   const shadeExtraBuf = new Float32Array(shadeExtraRaw)
   const shadeExtraU32 = new Uint32Array(shadeExtraRaw)
 
@@ -3425,6 +3443,7 @@ fn clayNormal(p: vec3f) -> vec3f {
       u[at + 18] = 0
       u[at + 19] = 0
     }
+    f.set(skyGain, GLOBALS_SKY_GAIN_F32)
     device.queue.writeBuffer(globals, 0, block)
     return anchor as [number, number, number]
   }
@@ -3433,6 +3452,8 @@ fn clayNormal(p: vec3f) -> vec3f {
   /** Whether the last frame's draw had the froxels fog the picture: every `tell` until the next one says so (the sun's
    * plan and a readback write the globals too, and the last write before the submit is what the far model reads). */
   let froxelsOwnFog = false
+  const skyGain = new Float32Array([1, 1, 1, 1])
+  f.set(skyGain, GLOBALS_SKY_GAIN_F32)
   let air: Air = { haze: 1, clouds: 1 }
   let beacons: readonly Beacon[] = []
   let neonLights: readonly NeonLight[] = []
@@ -4606,7 +4627,18 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       // On the pure flat Studio Podium, there are zero voxel crevices/corners, so FLAT (bit 32) skips openness()/GTAO/grime
       // with bit-identical AO=1.0 while letting USE_GTAO=1 dead-code-eliminate openness() from march-shade.
       const marchFlags = podiumFast ? (flags | FLAT) : flags
-      if (!isReadback) froxelsOwnFog = Boolean(extra?.froxelFogActive)
+      const baseSkyExposure = extra?.skyExposure ?? DEFAULT_SKY_EXPOSURE
+      const visibleSkyGain = extra?.visibleSkyGain ?? 1.0
+      const reflectedSkyGain = extra?.reflectedSkyGain ?? 1.0
+      const skyShExposure = extra?.skyShExposure ?? baseSkyExposure
+      const aerialExposure = extra?.aerialExposure ?? baseSkyExposure
+      if (!isReadback) {
+        froxelsOwnFog = Boolean(extra?.froxelFogActive)
+        skyGain[0] = visibleSkyGain
+        skyGain[1] = reflectedSkyGain
+        skyGain[2] = extra?.skyShExposure !== undefined && skyShExposure !== baseSkyExposure && baseSkyExposure > 0 ? skyShExposure / baseSkyExposure : 1.0
+        skyGain[3] = extra?.aerialExposure !== undefined && aerialExposure !== baseSkyExposure && baseSkyExposure > 0 ? aerialExposure / baseSkyExposure : 1.0
+      }
       const anchor = tell(view, to.size, marchFlags, time, starts)
       if (!isReadback) {
         lastDrawAnchor[0] = anchor[0]
@@ -4925,7 +4957,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       shadeExtraBuf[32] = physSun[0]
       shadeExtraBuf[33] = physSun[1]
       shadeExtraBuf[34] = physSun[2]
-      shadeExtraBuf[35] = extra?.skyExposure ?? DEFAULT_SKY_EXPOSURE
+      shadeExtraBuf[35] = baseSkyExposure
       shadeExtraBuf[36] = extra?.skyOvercast ?? 0
       shadeExtraBuf[37] = extra?.aerialStrength ?? 0
       shadeExtraBuf[38] = extra?.camAltKm ?? Math.max(0.005, rawView.eye[1] * 0.0001)
@@ -4972,6 +5004,11 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       shadeExtraU32[101] = isReadback ? 0 : hoverWords[1]
       shadeExtraU32[102] = isReadback ? 0 : hoverWords[2]
       shadeExtraU32[103] = isReadback ? 0 : hoverWords[3]
+      // Decoupled sky/IBL/aerial exposures (floats 104..107, #1042).
+      shadeExtraBuf[SHADE_EXTRA_SKY_EXPOSURES_F32] = baseSkyExposure * visibleSkyGain
+      shadeExtraBuf[SHADE_EXTRA_SKY_EXPOSURES_F32 + 1] = baseSkyExposure * reflectedSkyGain
+      shadeExtraBuf[SHADE_EXTRA_SKY_EXPOSURES_F32 + 2] = skyShExposure
+      shadeExtraBuf[SHADE_EXTRA_SKY_EXPOSURES_F32 + 3] = aerialExposure
       device.queue.writeBuffer(shadeExtra, 0, shadeExtraRaw)
       if (useCaustics && waterCausticsFeed) {
         causticsSunColor[0] = f[GLOBALS_LIGHT_SUN_F32]

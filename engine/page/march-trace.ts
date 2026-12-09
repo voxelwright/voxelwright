@@ -2187,6 +2187,8 @@ struct ShadeExtra {
   patDeep4: vec4f,
   patPuddle: vec4f,
   patRipple: vec4f,
+  hover: vec4u,
+  skyExposures: vec4f,
 }
 struct ReflParams {
   // x=fullW, y=fullH, z=reflW, w=reflH
@@ -2279,11 +2281,11 @@ fn reflCloud(p: vec2f) -> f32 {
   return sum;
 }
 fn reflSkyBasePhys(rd: vec3f) -> vec3f {
-  let analytic = skyBase(rd);
+  let analytic = skyBaseRaw(rd) * g.skyGain.y;
   let lutBlend = shadeExtra.atmoInfo.x;
   if (lutBlend <= 0.001) { return analytic; }
   let physSun = shadeExtra.skySunDir.xyz;
-  let expo = shadeExtra.skySunDir.w;
+  let expo = shadeExtra.skyExposures.y;
   var phys = sampleSkyView(rd, physSun) * expo;
   if (rd.y < 0.0) {
     let horiz = sampleSkyView(normalize(vec3f(rd.x, 0.015, rd.z)), physSun) * expo;

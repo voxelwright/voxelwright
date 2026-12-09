@@ -112,6 +112,7 @@ export interface OverlayFrameInput {
   readonly dayFade: number
   readonly physSun: readonly [number, number, number]
   readonly skyLutActive: boolean
+  /** Decoupled diffuse sky SH / hero IBL exposure (`skyShExposure`, #1042); equals `skyExposure` by default. */
   readonly skyExposure: number
   readonly aerialStrength: number
   readonly shownDirect: number
@@ -1091,6 +1092,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (skyLutActive && skyLut) {
           heroSkyScratch.lut = skyLut
           heroSkyScratch.sun = physSun
+          // Decoupled diffuse SH / hero IBL exposure (`skyShExposure`, #1042) — unaffected by `visibleSkyGain`.
           heroSkyScratch.exposure = skyExposure
           heroSkyScratch.blend = dayFade * (1 - 0.90 * overcast)
           heroViewScratch.sky = heroSkyScratch
