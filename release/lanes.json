@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "milestone": "Public Release 1",
+  "dispatchIntervalMinutes": 10,
+  "lanes": {
+    "gpu": {
+      "label": "lane:gpu",
+      "description": "Tasks requiring a live WebGPU/browser GPU slot (shaders, GPU timing, 3D visuals, workbench, live gameplay)."
+    },
+    "headless": {
+      "label": "lane:headless",
+      "description": "Tasks running cleanly without GPU contention (CI, deploy, Cloudflare, audio, Rust/Wasm/Node logic, mesh geometry CPU tools)."
+    }
+  },
+  "machines": [
+    {
+      "id": "knz-omarchy",
+      "environmentId": "a97424c3-4c5e-48fd-a956-ffaf8db23265",
+      "local": true,
+      "slots": {
+        "gpu": 1,
+        "headless": 3
+      },
+      "strengths": ["desktop-gpu", "blender", "fast-builds", "linux"]
+    },
+    {
+      "id": "macbook-pro",
+      "label": "Pavlo’s MacBook Pro",
+      "environmentId": "c36c56ac-27bb-4c27-98d8-1c02f735423d",
+      "local": false,
+      "slots": {
+        "gpu": 1,
+        "headless": 2
+      },
+      "strengths": ["apple-silicon", "m1-pro", "webkit-footprint", "safari", "ios"]
+    },
+    {
+      "id": "steamdeck",
+      "label": "steamdeck",
+      "environmentId": "001f13f2-4027-4b7c-8a2a-3a9166d74fc8",
+      "local": false,
+      "slots": {
+        "gpu": 1,
+        "headless": 1
+      },
+      "strengths": ["ryzen-z1-extreme", "igpu-30fps-floor", "handheld-gpu", "linux"]
+    }
+  ],
+  "machineAffinity": {
+    "957": "macbook-pro",
+    "544": "macbook-pro",
+    "941": "steamdeck"
+  },
+  "modelPools": {
+    "visualOrAmbiguous": {
+      "pillars": ["v1:art", "v1:cars", "v1:chars", "v1:intro"],
+      "candidates": [
+        { "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "options": { "effort": "high" } },
+        { "providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": { "thought_level": "high" } }
+      ]
+    },
+    "systemsPerfDebug": {
+      "pillars": ["v1:perf", "v1:ai", "v1:combat"],
+      "candidates": [
+        { "providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": { "thought_level": "high" } },
+        { "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "options": { "effort": "high" } }
+      ]
+    },
+    "wellSpecified": {
+      "pillars": ["v1:public", "v1:sound", "v1:ux", "v1:loop"],
+      "candidates": [
+        { "providerInstanceId": "claudeAgent", "model": "claude-sonnet-5-5", "options": { "effort": "high" } },
+        { "providerInstanceId": "antigravity", "model": "gemini-4-hydrogen", "options": { "thought_level": "high" } },
+        { "providerInstanceId": "codex2", "model": "gpt-6.2-sol", "options": { "reasoningEffort": "high" } }
+      ]
+    }
+  },
+  "workerPolicy": {
+    "timeBoxMinutes": 90,
+    "worktreeLinkCommand": "node scripts/worktree-link.mjs",
+    "codeRabbitEnabled": true,
+    "autoMergeWhenGreenAndClean": true,
+    "closeIssueKeyword": "Closes #<issue>"
+  }
+}

@@ -1213,6 +1213,10 @@
       "milestone.number",
       "levels"
     ],
+    "release/lanes.json": [
+      "milestone",
+      "dispatchIntervalMinutes"
+    ],
     "scripts/release-status.mjs": "lines:^//   node scripts/release-status\\.mjs"
   }
 }
