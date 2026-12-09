@@ -190,10 +190,10 @@ export const HUSK_LOAD_OVER_MS = 8
  * more than `HUSK_LOAD_OVER_MS` over the 95th percentile of the frames outside them. A load that drew the pack in one
  * frame (whole buffers, every texture) holds that frame for as long as its uploads take, and fails the second.
  */
-export function judgeHuskLoad({ gaps = [], gapAt = [], load = null, cars = null, drawn = null, overMs = HUSK_LOAD_OVER_MS } = {}) {
+export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, cars = null, drawn = null, overMs = HUSK_LOAD_OVER_MS } = {}) {
   const failures = []
   const fail = (rule, message) => failures.push({ rule, message })
-  const facts = { cars: num(cars), drawn: num(drawn), loadMs: null, loadFrames: 0, loadWorstMs: null, p95Ms: null, overMs }
+  const facts = { cars: num(cars), drawn: num(drawn), loadMs: null, loadFrames: 0, loadWorstMs: null, p95Ms: null, callWorstMs: null, callWorst: null, overMs }
   const t0 = num(load?.startedAt), t1 = num(load?.readyAt)
   if (t0 === null || t1 === null) {
     fail('load', t0 === null ? 'the load never began (no `huskCar`, or `huskHold` never released)' : 'the pack did not finish loading in the window')
@@ -211,6 +211,12 @@ export function judgeHuskLoad({ gaps = [], gapAt = [], load = null, cars = null,
   const worst = Math.max(...inside)
   Object.assign(facts, { loadFrames: inside.length, loadWorstMs: r1(worst), p95Ms: r1(p95) })
   if (worst > p95 + overMs) fail('load', `a ${r1(worst)} ms frame in the ${facts.loadMs} ms load (${inside.length} frames), over the run's slow frames (${r1(p95)} ms) by more than ${overMs} ms`)
+  // The page's thread, where the GPU hides the frame it held (a GPU-bound page's frames are long whatever the thread did):
+  // no single call of the mesh car's upload (a resource labelled `husk-...`) may hold it longer than the bound.
+  const mine = calls.filter((c) => /husk/.test(c.on ?? '') && c.at > t0 && c.at <= t1 + 50)
+  const heavy = mine.reduce((a, c) => (c.ms > (a?.ms ?? 0) ? c : a), null)
+  if (heavy) { facts.callWorstMs = r1(heavy.ms); facts.callWorst = `${heavy.call} on ${heavy.on}` }
+  if (heavy && heavy.ms > overMs) fail('thread', `${heavy.call} on ${heavy.on} held the page's thread for ${r1(heavy.ms)} ms in the load, over ${overMs} ms`)
   if (!(num(cars) > 0)) fail('evidence', 'no car of the model stood in the street: nothing was drawn to judge')
   else if (num(drawn) !== num(cars)) fail('drawn', `${drawn} of ${cars} cars of the model are the mesh once loaded`)
   return { ok: failures.length === 0, failures, facts }
@@ -218,7 +224,7 @@ export function judgeHuskLoad({ gaps = [], gapAt = [], load = null, cars = null,
 
 export function sayHuskLoad(v) {
   const f = v.facts
-  return [`husk load: ${v.ok ? 'ok' : 'FAILED'} · ${f.loadMs ?? '-'} ms over ${f.loadFrames} frames · worst ${f.loadWorstMs ?? '-'} ms against the run's p95 ${f.p95Ms ?? '-'} ms + ${f.overMs} · drawn ${f.drawn ?? '-'} of ${f.cars ?? '-'} cars`, ...v.failures.map((x) => `  FAIL ${x.rule}: ${x.message}`)].join('\n')
+  return [`husk load: ${v.ok ? 'ok' : 'FAILED'} · ${f.loadMs ?? '-'} ms over ${f.loadFrames} frames · worst ${f.loadWorstMs ?? '-'} ms against the run's p95 ${f.p95Ms ?? '-'} ms + ${f.overMs} · drawn ${f.drawn ?? '-'} of ${f.cars ?? '-'} cars · longest husk upload call ${f.callWorstMs ?? '-'} ms${f.callWorst ? ` (${f.callWorst})` : ''}`, ...v.failures.map((x) => `  FAIL ${x.rule}: ${x.message}`)].join('\n')
 }
 
 /** One line a failure, for a console. */
@@ -368,6 +374,8 @@ if (isMain) {
     check(run([...frames(10, 16.7), 41, ...frames(19, 16.7)]).failures.map((x) => x.rule).join() === 'load', 'a load that holds one frame for 41 ms fails `load`')
     check(run(frames(30, 16.7), { drawn: 59 }).failures.map((x) => x.rule).join() === 'drawn', 'a car of the model left as voxels fails `drawn`')
     check(!judgeHuskLoad({ gaps: frames(300, 16.7), gapAt: at(frames(300, 16.7), 0), load: { startedAt: 3000, readyAt: null }, cars: 60, drawn: 60 }).ok, 'a load that never finished fails')
+    const heldByCall = run(frames(30, 16.7), { calls: [{ call: 'queue.writeBuffer', ms: 24, at: 200 * 16.7 + 100, on: 'husk-vertex' }, { call: 'queue.writeBuffer', ms: 90, at: 200 * 16.7 + 150, on: 'trees' }] })
+    check(heldByCall.failures.map((x) => x.rule).join() === 'thread', 'a 24 ms writeBuffer of the pack in a GPU-bound load fails `thread` (another resource\'s call is not the pack\'s)')
     check(run(frames(30, 16.7), { cars: 0, drawn: 0 }).failures.map((x) => x.rule).join() === 'evidence', 'no cars is no evidence')
   }
 
