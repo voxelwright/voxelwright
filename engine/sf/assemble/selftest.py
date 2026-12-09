@@ -7,6 +7,9 @@
 # And the lamp gate (#961): lampgate.py on a synthetic outside node (a flat grid, UV = x and z) with no mask map must FAIL (today's car.glb
 # has none), with head lamps at the x = 0 end and tail lamps at the x = 1 end on both sides must PASS, and with the tail lamp on one side only
 # must FAIL naming that side.
+# And the uncut route's wheels (#1002): wheels_arch.py on synthetic wells, wheelgate_uncut.judge on its record (must pass) and on uncut1's
+# borrowed-ratio placement (must fail: tyre 87 to 90 mm under the arch, front and rear tyre bottoms 27 mm apart), and a squared-off SUV flare:
+# the arch trace must drop a valance corner beside it, and the placement must pass the gate read at the lip, not the circle top.
 #   python -I selftest.py            (engine/test/car-assembler.mjs runs it when the assembler's venv is present)
 import sys, os, json, struct, tempfile, numpy as np
 from PIL import Image
@@ -83,6 +86,59 @@ def lamp_gate(bad):
     r = masked('one', [slice(0, 32)])
     if r['PASS'] or 'tail' not in r['why']: bad.append(f'lampgate: a tail lamp on one side only passed: {r}')
     else: print(f'  ok   lampgate fails a tail lamp on one side only: {r["why"]}')
+def uncut_wheels(bad):
+    # The uncut route's wheels (#1002): wheels_arch.py places them from the arches (wells.json) alone, and wheelgate_uncut.judge reads each arch's EDGE
+    # (here the synthetic edge = arch circle top - 2 mm, as car2nb measured) and must fail the placement uncut1 made with another car's ratios
+    # (hub 39 / 45 mm under the arch centre, tyre 346 / 353 mm: 87 to 90 mm under the arch, tyre bottoms 27 mm apart front to rear) and pass this one.
+    import subprocess
+    import wheelgate_uncut as WG
+    d = tempfile.mkdtemp(prefix='vw-wheels-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__))
+    arch = {'front': (1375.3, 208.2, 395.7), 'rear': (-1470.6, 196.2, 402.2)}; wells = {'front_is': 'x>0', 'wheels': {}}
+    for end, (cx, cy, R) in arch.items():
+        for side, lip in (('left', 921.2), ('right', 922.3)):
+            wells['wheels'][f'{end}_{side}'] = {'arch_centre_x_mm': cx, 'arch_centre_y_mm': cy, 'arch_radius_mm': R, 'arch_top_y_mm': cy + R, 'lip_plane_outboard_mm': lip,
+                                                'usable_depth_upper_disc_mm': {'p10': 346.6, 'median': 352.7, 'p90': 352.8}}
+    json.dump(wells, open(f'{d}/wells.json', 'w'))
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/wheels_arch.py', f'{d}/wells.json', f'{d}/wheels.json'], check=True, capture_output=True)
+    mine = json.load(open(f'{d}/wheels.json'))['wheels']; edge = {k: v['arch_centre_y_mm'] + v['arch_radius_mm'] - 2 for k, v in wells['wheels'].items()}
+    borrowed = {k: {'radius_mm': {'default': r}, 'default_centre_x_mm': w['arch_centre_x_mm'], 'default_centre_y_mm': y} for (k, w), r, y in
+                zip(wells['wheels'].items(), (346.2, 346.2, 353.0, 353.0), (169.1, 169.1, 151.0, 151.0))}
+    rows, car, ok = WG.judge(mine, wells, edge)
+    if not ok: bad.append(f'wheelgate_uncut: the arch placement failed its own gate: {rows} {car}')
+    else: print(f'  ok   wheelgate_uncut passes the arch placement: top gap {[r_["top_gap_mm"]["value"] for r_ in rows.values()]} mm, tyre bottoms {car["ground_spread_mm"]["value"]} mm apart')
+    rows, car, ok = WG.judge(borrowed, wells, edge)
+    if ok or rows['front_left']['top_gap_mm']['pass'] or car['ground_spread_mm']['pass']: bad.append(f'wheelgate_uncut: the borrowed-ratio placement passed: {rows} {car}')
+    else: print(f'  ok   wheelgate_uncut fails the borrowed-ratio placement: top gap {[r_["top_gap_mm"]["value"] for r_ in rows.values()]} mm, tyre bottoms {car["ground_spread_mm"]["value"]} mm apart')
+    through = {k: {**v, 'radius_mm': {'default': v['radius_mm']['default'] + 40}} for k, v in mine.items()}
+    if WG.judge(through, wells, edge)[2]: bad.append('wheelgate_uncut: a tyre 40 mm through the arch passed')
+    else: print('  ok   wheelgate_uncut fails a tyre 40 mm larger (through the arch)')
+def squared_flare(bad):
+    # A squared-off SUV flare (#1002, the Rove's second body): (1) wells.arch_run must keep the arch's own hump and drop the rear valance
+    # corner that stands over sill + 40 mm and joins it through a dip (the longest raised run took it and the fit came out R 469, 37 mm rearward);
+    # (2) wheels_arch.py on the Rove's arches (circle top 24 / 21 mm over the flat lip) must pass wheelgate_uncut.judge read at the LIP:
+    # pinning the hub to the circle centre put the front tyre 8.6 mm through the arch, the rear 71 mm under it, tyre bottoms 45 mm apart.
+    import subprocess, wells as WL
+    import wheelgate_uncut as WG
+    x = np.arange(-2150.0, -600.0, 2.0); sill = 130.0; cx_true = -1350.0
+    hump = np.clip(590.0 - np.maximum(np.abs(x - cx_true) - 220.0, 0) * 2.6, sill, None)        # flat top 440 mm long, straight sides
+    yb = np.where(x < -1729, 176.0 + np.maximum(-1760 - x, 0) * 1.45, hump)                       # behind the arch: a dip at 176 (over sill + 40), then the valance corner
+    yb[x < -1950] = np.nan                                                                          # past the bumper: no outer skin (as the Rove's trace)
+    run = WL.arch_run(yb, sill); xs, ys = x[run], yb[run]
+    A = np.stack([xs, ys, np.ones_like(xs)], 1); fx = np.linalg.lstsq(A, xs ** 2 + ys ** 2, rcond=None)[0][0] / 2   # wells.py's circle fit, centre x
+    if xs.min() < -1790 or abs(fx - cx_true) > 15: bad.append(f'wells.arch_run: run {xs.min():.0f}..{xs.max():.0f}, fit centre {fx:.0f} (true {cx_true}): took the valance corner')
+    else: print(f'  ok   wells.arch_run keeps the hump {xs.min():.0f}..{xs.max():.0f} mm (fit centre {fx:.0f}, true {cx_true:.0f}) and drops the valance corner')
+    d = tempfile.mkdtemp(prefix='vw-flare-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__))
+    arch = {'front': (1422.9, 206.3, 417.3, 600.0), 'rear': (-1353.2, 179.4, 427.9, 586.0)}; wl = {'front_is': 'x>0', 'wheels': {}}
+    for end, (cx, cy, R, e) in arch.items():
+        for side in ('left', 'right'):
+            wl['wheels'][f'{end}_{side}'] = {'arch_centre_x_mm': cx, 'arch_centre_y_mm': cy, 'arch_radius_mm': R, 'arch_top_y_mm': cy + R, 'arch_edge_y_mm': e,
+                                             'lip_plane_outboard_mm': 910.0, 'usable_depth_upper_disc_mm': {'p10': 308.1, 'median': 325.0, 'p90': 332.9}}
+    json.dump(wl, open(f'{d}/wells.json', 'w'))
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/wheels_arch.py', f'{d}/wells.json', f'{d}/wheels.json'], check=True, capture_output=True)
+    mine = json.load(open(f'{d}/wheels.json'))['wheels']
+    rows, car, ok = WG.judge(mine, wl, {k: v['arch_edge_y_mm'] for k, v in wl['wheels'].items()})
+    if not ok: bad.append(f'wheels_arch: the squared flare failed the gate at the lip: {rows} {car}')
+    else: print(f'  ok   wheels_arch on a squared flare: top gap {[r_["top_gap_mm"]["value"] for r_ in rows.values()]} mm, tyre bottoms {car["ground_spread_mm"]["value"]} mm apart')
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -101,8 +157,10 @@ def main():
             else: print(f'  ok   {view} wheel at ({cx}, {cy}) r {r} px (drawn ({hx}, {want}) r {R_OUT - FLAT}), hub from {w["hub_from"]}')
     closed_body_stop(bad)
     lamp_gate(bad)
+    uncut_wheels(bad)
+    squared_flare(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
-    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, and the lamp gate fails no mask or one-sided lamps and passes both')
+    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included')
 if __name__ == '__main__':
     import shutil
     try: main()
