@@ -62,11 +62,13 @@ check('fadeSkyControls: today\'s values at k = 0, the style\'s at k = 1, and the
   assert.ok(mid.rayleighScale[2] > 1 && mid.rayleighScale[2] < c.rayleighScale[2] && mid.horizonWhiten > 0 && mid.horizonWhiten < c.horizonWhiten, 'in between at k=0.5')
 })
 
-check('skyDayFade: none at the horizon, all of it by a sun 0.2 high, smooth between (#1051)', () => {
-  assert.equal(styleMod.skyDayFade(-0.3), 0); assert.equal(styleMod.skyDayFade(0), 0)
-  assert.equal(styleMod.skyDayFade(0.2), 1); assert.equal(styleMod.skyDayFade(0.887), 1)
+check('skyDayFade: none at the horizon, all of it by a sun 0.35 high, smooth between (#1051)', () => {
+  assert.equal(styleMod.skyDayFade(-0.3), 0); assert.equal(styleMod.skyDayFade(0.1), 0)
+  assert.equal(styleMod.skyDayFade(0.35), 1); assert.equal(styleMod.skyDayFade(0.887), 1); assert.equal(styleMod.skyDayFade(0.449), 1)
   const golden = styleMod.skyDayFade(0.106)
-  assert.ok(golden > 0.3 && golden < 0.7, `golden hour (sun 0.106) keeps part of the sky: ${golden}`)
+  assert.ok(golden < 0.01, `golden hour (C-04's sun, 0.106 high) keeps today's sky: ${golden}`)
+  const mid = styleMod.skyDayFade(0.225)
+  assert.ok(mid > 0.3 && mid < 0.7, `in between at 0.225: ${mid}`)
 })
 
 check('fogBank: thin haze is not a bank, a real bank is (#1051)', () => {

@@ -82,8 +82,8 @@ export function defaultSkyControls(style: VisualStyle = STYLE): SkyControls {
   return style === 'c' ? STYLE_C_SKY_CONTROLS : DEFAULT_SKY_CONTROLS
 }
 
-/** Sun heights (`rawSun.y`) between which Style C's day sky fades in: none at `lo` (golden hour's end), all of it from `hi`. Live for sweeps through `engine.style.fadeRange`. */
-export const skyFadeRange = { lo: 0.0, hi: 0.2 }
+/** Sun heights (`rawSun.y`) between which Style C's day sky fades in: none at `lo` (golden hour, C-04's sun is 0.106 high), all of it from `hi` (16:00 is 0.45). Live for sweeps through `engine.style.fadeRange`. */
+export const skyFadeRange = { lo: 0.1, hi: 0.35 }
 
 /** How much of the Style C day sky a sun this high (`rawSun.y`) keeps: 0 at or below `lo`, 1 at or above `hi`, smooth between. */
 export function skyDayFade(sunY: number): number {
