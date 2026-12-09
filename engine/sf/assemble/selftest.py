@@ -4,6 +4,9 @@
 # wheel finder read the grey backdrop as car and needed the badge, so it found no wheels here.
 # It also holds the closed-body stop (#1002): split.py on a small synthetic body, a subdivided box whose cabin patch is one side, 17% of the
 # faces (windows open: must pass) and the same box with a 0.4% patch (windows closed: must stop with the share in its message).
+# And the lamp gate (#961): lampgate.py on a synthetic outside node (a flat grid, UV = x and z) with no mask map must FAIL (today's car.glb
+# has none), with head lamps at the x = 0 end and tail lamps at the x = 1 end on both sides must PASS, and with the tail lamp on one side only
+# must FAIL naming that side.
 #   python -I selftest.py            (engine/test/car-assembler.mjs runs it when the assembler's venv is present)
 import sys, os, json, struct, tempfile, numpy as np
 from PIL import Image
@@ -56,6 +59,30 @@ def closed_body_stop(bad):
         if want_stop and (r.returncode == 0 or 'closed windows' not in r.stderr or f'{100 * got:.1f}%' not in r.stderr): bad.append(f'split {name}: did not stop, or not with its share (exit {r.returncode}, {r.stderr.strip()[-160:]})')
         elif not want_stop and r.returncode != 0: bad.append(f'split {name}: stopped at share {got}: {r.stderr.strip()[-160:]}')
         else: print(f'  ok   split on {name}: cabin share {got}, ' + ('stopped: ' + r.stderr.strip().splitlines()[-1][:90] if want_stop else 'went on'))
+def lamp_gate(bad):
+    import subprocess, io
+    import cutlamps as CL, lampmask
+    d = tempfile.mkdtemp(prefix='vw-lamps-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); n = 40
+    g = np.stack(np.meshgrid(np.linspace(0, 1, n + 1), np.linspace(-0.5, 0.5, n + 1)), -1).reshape(-1, 2)
+    pos = np.stack([g[:, 0], np.zeros(len(g)), g[:, 1]], 1); uv = np.stack([g[:, 0], g[:, 1] + 0.5], 1)
+    idx = np.array([[i * (n + 1) + j, i * (n + 1) + j + 1, (i + 1) * (n + 1) + j] for i in range(n) for j in range(n)] +
+                   [[i * (n + 1) + j + 1, (i + 1) * (n + 1) + j + 1, (i + 1) * (n + 1) + j] for i in range(n) for j in range(n)])
+    CL.write_glb(f'{d}/car.glb', [dict(name='outside', pos=pos, nrm=np.tile([0.0, 1, 0], (len(pos), 1)), uv=uv, idx=idx, img_rgb=np.full((8, 8, 3), 200, np.uint8))])
+    def gate(path):
+        subprocess.run([sys.executable, '-I', '-B', f'{here}/lampgate.py', path, f'{d}/gate.json'], check=True, capture_output=True, env={**os.environ, 'CAR_MM': '4600'}); return json.load(open(f'{d}/gate.json'))
+    def masked(name, tail_sides):
+        m = np.zeros((64, 64, 4), np.uint8); m[:, :12, 1] = 255                       # head lamp across the x < 0.19 end, both sides
+        for rows in tail_sides: m[rows, 52:, 2] = 255                                 # tail lamp at the x > 0.81 end
+        buf = io.BytesIO(); Image.fromarray(m, 'RGBA').save(buf, 'PNG'); lampmask.attach_mask(f'{d}/car.glb', f'{d}/{name}.glb', buf.getvalue()); return gate(f'{d}/{name}.glb')
+    r = gate(f'{d}/car.glb')
+    if r['PASS'] or r['mask_map']: bad.append(f'lampgate: a car with no mask map passed: {r}')
+    else: print(f'  ok   lampgate fails a car with no mask map: {r["why"][:60]}')
+    r = masked('both', [slice(0, 64)])
+    if not r['PASS']: bad.append(f'lampgate: head and tail lamps on both sides failed: {r}')
+    else: print(f'  ok   lampgate passes head and tail lamps on both sides: head {r["areas_cm2"]["head"]}')
+    r = masked('one', [slice(0, 32)])
+    if r['PASS'] or 'tail' not in r['why']: bad.append(f'lampgate: a tail lamp on one side only passed: {r}')
+    else: print(f'  ok   lampgate fails a tail lamp on one side only: {r["why"]}')
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -73,8 +100,9 @@ def main():
                 bad.append(f'{view}: hub ({cx}, {cy}) r {r}, want ({hx}, {want}) r {R_OUT - FLAT}')
             else: print(f'  ok   {view} wheel at ({cx}, {cy}) r {r} px (drawn ({hx}, {want}) r {R_OUT - FLAT}), hub from {w["hub_from"]}')
     closed_body_stop(bad)
+    lamp_gate(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
-    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, and split stops on a body with closed windows')
+    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, and the lamp gate fails no mask or one-sided lamps and passes both')
 if __name__ == '__main__':
     import shutil
     try: main()

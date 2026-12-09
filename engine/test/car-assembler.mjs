@@ -47,6 +47,13 @@ assert.equal(resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'blender'
 assert.throws(() => resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'nope' }, { python: 'py', blender: 'bl' }), /none of fast, blender/)
 console.log('  ok   a missing program, an input read too early, an output written twice and an optional input each fault; reduce picks fast or blender')
 
+const lampNode = list.nodes.find((n) => n.name === 'lampmask'), paintNode = list.nodes.find((n) => n.name === 'paintcheck')
+const lampVals = { work: '/w', out: '/o', body: '/b', keyViews: '/k', keyMeshViews: '/m' }
+assert.equal(resolveNode(lampNode, { ...lampVals, keyViews: undefined }, { python: 'py', blender: 'bl' }), null, 'lampmask is off without --key-views')
+assert.ok(resolveNode(paintNode, lampVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-masked.glb'), 'with key views the car is the masked one')
+assert.ok(!resolveNode(paintNode, { ...lampVals, keyViews: undefined }, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-masked.glb'), 'without key views the car is the painted one')
+console.log('  ok   lampmask runs only with --key-views, and then paintcheck takes the masked car')
+
 const readsViews = (l) => l.nodes.filter((n) => n.name !== 'views' && JSON.stringify([n.args, n.inputs, n.optional ?? []]).includes('{views}')).map((n) => n.name)
 const viewsFaults = (l) => [...(l.nodes[0]?.name === 'views' ? [] : ['the views node is not first']), ...readsViews(l).map((n) => `${n} reads {views}, not {work}/views`)]
 const vf = viewsFaults(list)
