@@ -54,6 +54,8 @@ const FRAME_DYN_ON = 47
  * receiver, for before/after frames and for the detectors in `test/character-shadow.mjs`.
  */
 const SKINNED_SHADOWS_DEFAULT = typeof location === 'undefined' || new URLSearchParams(location.search).get('charShadows') !== '0'
+/** `?charDebug=ao` draws only the characters' ambient occlusion term (white = open, black = enclosed). */
+const DEBUG_AO = typeof location !== 'undefined' && new URLSearchParams(location.search).get('charDebug') === 'ao'
 /** How far a body reaches sideways from the line through its feet (cells): an arm held out, a step. */
 const CASTER_REACH = 12
 /** How high a body reaches above its feet (cells): 17.6 standing, a raised hand or a jump above that. */
@@ -100,7 +102,9 @@ struct FrameU {
   prevVp: mat4x4f,
   eye: vec3f, hasPrevCam: f32,
   ndcJitter: vec2f, res: vec2f,
-  block: vec2f, lamps: f32, pad0: f32,
+  block: vec2f, lamps: f32,
+  // 1: draw only the ambient occlusion term (?charDebug=ao), to look at the bake on its own
+  debugAo: f32,
   // xyz: the anchor that every position here is relative to (absolute cells), w: dynamic sun shadow map is live
   anchor: vec3f, dynOn: f32,
 }
@@ -295,6 +299,8 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   if (in.hasAo > 0.5) {
     open = clamp(in.ao, 0.0, 1.0) * mix(0.75, 1.0, smoothstep(0.0, 3.0, aboveFeet));
   }
+  // Scaled into the picture's exposure so 1 reads light grey and the folds read dark, not all clipped to white.
+  if (u.debugAo > 0.5) { return vec4f(vec3f(open * 0.22), 1.0); }
   var col = shade(albedo, n, rd, g.sun, direct, open, rough, 0.0);
 
   // Add material emissive if present
@@ -1394,7 +1400,7 @@ export function createCharacterRenderer(
       frameUniformData[40] = wrap(anchorScratch[0], 1280)
       frameUniformData[41] = wrap(anchorScratch[2], 800)
       frameUniformData[42] = town ? 1 : 0
-      frameUniformData[43] = 0
+      frameUniformData[43] = DEBUG_AO ? 1 : 0
       frameUniformData[44] = anchorScratch[0]
       frameUniformData[45] = anchorScratch[1]
       frameUniformData[46] = anchorScratch[2]
