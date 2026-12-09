@@ -5,8 +5,8 @@ use crate::bodies::Mix;
 use crate::nav::heightfield::{
     DIR_NEG_X, DIR_NEG_Z, DIR_OFFSETS, DIR_POS_X, DIR_POS_Z, MOVE_CLIMB, MOVE_DROP, MOVE_NONE,
     MOVE_VAULT, MOVE_WALK, NAV_STEP, NavSpan, SPAN_RUBBLE, SpanEdge, TILE_CELLS, TILE_COL_COUNT,
-    TILE_COLS, VoxelSource, classify_transition, col_center, col_index, extract_tile,
-    move_allowed, opposite_dir, world_to_col, world_to_tile,
+    TILE_COLS, TileExtract, GAP_PROBE_CELLS, RawHeightfield, SECTOR_CELLS, VoxelSource, classify_transition, col_center, col_index,
+    extract_tile, move_allowed, opposite_dir, world_to_col, world_to_tile,
 };
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::cmp::Reverse;
@@ -264,6 +264,41 @@ fn segment_regions(spans: &mut [NavSpan], edges: &[SpanEdge]) -> u16 {
     region_id
 }
 
+/// One direction's border links and portals, worked out against the neighbour as it stood (#974).
+struct BorderOut {
+    a_links: Vec<(u16, u16, u8)>,
+    b_links: Vec<(u16, u16, u8)>,
+    a_portals: Vec<BorderPortal>,
+    b_portals: Vec<BorderPortal>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PendingStage {
+    Extract,
+    Finish,
+    Border(u8),
+    Commit,
+}
+
+/// A tile being baked over several calls (#974). Readers never see it: the old tile (or none) stays in `tiles` until
+/// `Commit` swaps it in with its neighbours' links in one step, exactly as `bake_tile` would at that moment.
+struct PendingBake {
+    key: TileKey,
+    /// The key was dirty (a cached tile being rebaked) when the bake began; otherwise a cold tile.
+    rebake: bool,
+    /// An edit reached the tile or its border since the bake began: start again from the world as it now stands.
+    stale: bool,
+    stage: PendingStage,
+    extract: Option<TileExtract>,
+    tile: Option<NavTile>,
+    /// Per direction: the neighbour's generation when its border was worked out (`None`: no neighbour), and the work.
+    borders: [Option<(Option<u32>, Option<BorderOut>)>; 4],
+}
+
+/// Cells of the largest single unit of bake work (one sector's slab of an edited tile's cells); a call to `upkeep`
+/// examines at most its budget plus this.
+pub const MAX_UNIT_CELLS: i64 = SECTOR_CELLS;
+
 /// Manages cached navigation tiles, dirty invalidation queue, edit Y-bounds, and cross-tile portals.
 pub struct TileCache {
     pub tiles: NavMap<TileKey, NavTile>,
@@ -274,6 +309,10 @@ pub struct TileCache {
     /// Up to two pinned tiles (e.g., start & goal during `find_path`) immune to cache eviction.
     pinned: [Option<TileKey>; 2],
     generation: u32,
+    /// The tile `upkeep` is baking a slice at a time, if any.
+    pending: Option<PendingBake>,
+    /// Cells examined by the last `upkeep` call (for its bound's check).
+    pub last_upkeep_cells: i64,
 }
 
 impl Default for TileCache {
@@ -291,6 +330,8 @@ impl TileCache {
             edit_y_bounds: NavMap::default(),
             pinned: [None; 2],
             generation: 0,
+            pending: None,
+            last_upkeep_cells: 0,
         }
     }
 
@@ -301,6 +342,8 @@ impl TileCache {
         self.edit_y_bounds.clear();
         self.pinned = [None; 2];
         self.generation = 0;
+        self.pending = None;
+        self.last_upkeep_cells = 0;
     }
 
     /// Pins up to two tiles so `evict_furthest` never evicts them.
@@ -359,6 +402,16 @@ impl TileCache {
         let tz1 = raw_tz1.saturating_add(1);
 
         let record_y = lo[1] < hi[1] && lo[1] > i32::MIN / 4 && hi[1] < i32::MAX / 4;
+
+        // A tile being baked in slices whose cells (or border cells) this edit may reach starts again.
+        if let Some(p) = self.pending.as_mut()
+            && p.key.0 >= tx0
+            && p.key.0 <= tx1
+            && p.key.1 >= tz0
+            && p.key.1 <= tz1
+        {
+            p.stale = true;
+        }
 
         // Guard against unbounded/corrupt edit boxes (e.g. fuzz inputs spanning i32::MIN..i32::MAX)
         // and iterate cached tiles directly when the dirty box is larger than the cache.
@@ -433,45 +486,24 @@ impl TileCache {
     /// Rebuilds one tile from `src`, segments regions, and updates cross-tile portals with existing neighbors.
     pub fn bake_tile<S: VoxelSource>(&mut self, src: &mut S, tx: i32, tz: i32) {
         let key = (tx, tz);
+        if self.pending.as_ref().is_some_and(|p| p.key == key) {
+            self.pending = None;
+        }
         self.dirty_set.remove(&key);
 
         let edit_y = self.edit_y_for(key);
         let raw = extract_tile(src, tx, tz, edit_y);
-        let mut spans = raw.spans;
-        let edges = raw.edges;
-        let region_count = segment_regions(&mut spans, &edges);
-        let has_special_edges = edges.iter().any(|e| e.move_kind != MOVE_WALK);
-        let max_span_y = spans.iter().map(|s| s.y).max().unwrap_or(i32::MIN);
-
+        let mut tile = assemble_tile(raw);
         self.generation = self.generation.wrapping_add(1).max(1);
-        let mut tile = NavTile {
-            tx,
-            tz,
-            generation: self.generation,
-            col_spans: raw.col_spans,
-            spans,
-            edges,
-            region_count,
-            portals: Vec::new(),
-            intra_links: Vec::new(),
-            abstract_dirty: true,
-            has_special_edges,
-            border_links: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
-            max_span_y,
-        };
+        tile.generation = self.generation;
 
         // Link borders with each existing cardinal neighbor tile.
         for dir in 0..4u8 {
             let (dx, dz) = DIR_OFFSETS[dir as usize];
             let nkey = (tx + dx, tz + dz);
             if let Some(mut neighbor) = self.tiles.remove(&nkey) {
-                let opp = opposite_dir(dir);
-                // Strip stale portals and border links on `neighbor` pointing back to `key`.
-                neighbor.portals.retain(|p| p.neighbor_tile != key);
-                neighbor.border_links[opp as usize].clear();
-
-                build_border_portals(src, &mut tile, &mut neighbor, dir);
-                neighbor.abstract_dirty = true;
+                let (out, _) = border_out(src, &tile, &neighbor, dir);
+                link_border(&mut tile, &mut neighbor, dir, out);
                 self.tiles.insert(nkey, neighbor);
             }
         }
@@ -483,6 +515,176 @@ impl TileCache {
         if self.tiles.len() > MAX_CACHED_TILES {
             self.evict_furthest(tx, tz);
         }
+    }
+
+    /// The walkers' nav upkeep for one frame (#974): bakes the dirty tile nearest `(fx, fz)` (fine cells), else the
+    /// nearest missing tile within `radius_tiles`, a slice at a time, examining about `budget` cells (at most
+    /// `budget + MAX_UNIT_CELLS`). A tile becomes visible only when it is whole, exactly as `bake_tile` would make it
+    /// then; until that call the old tile (or none) serves. Returns the tiles completed in this call.
+    pub fn upkeep<S: VoxelSource>(&mut self, src: &mut S, fx: f32, fz: f32, radius_tiles: i32, budget: i64) -> usize {
+        let mut left = budget;
+        let mut done = 0usize;
+        while left > 0 {
+            if self.pending.is_none() && !self.start_next(fx, fz, radius_tiles) {
+                break;
+            }
+            if self.step_pending(src, &mut left) {
+                done += 1;
+            }
+        }
+        self.last_upkeep_cells = budget - left;
+        done
+    }
+
+    /// Whether a tile is being baked in slices.
+    #[inline]
+    pub fn pending_key(&self) -> Option<TileKey> {
+        self.pending.as_ref().map(|p| p.key)
+    }
+
+    /// Whether the pending bake has read everything and only its commit is left.
+    #[cfg(test)]
+    pub fn pending_at_commit(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.stage == PendingStage::Commit && !p.stale)
+    }
+
+    /// Picks the next tile for `upkeep`: the nearest dirty tile, else the nearest missing one round the eye.
+    fn start_next(&mut self, fx: f32, fz: f32, radius_tiles: i32) -> bool {
+        self.dirty_queue.retain(|k| self.dirty_set.contains(k));
+        let (key, rebake) = if !self.dirty_queue.is_empty() {
+            self.dirty_queue.sort_unstable_by(|&(ax, az), &(bx, bz)| {
+                let da = tile_dist_sq(ax, az, fx, fz);
+                let db = tile_dist_sq(bx, bz, fx, fz);
+                db.total_cmp(&da)
+            });
+            // It stays in `dirty_set` (and counted dirty) until its bake commits.
+            let Some(key) = self.dirty_queue.pop() else { return false };
+            (key, true)
+        } else {
+            let r = radius_tiles.clamp(0, 16);
+            let cx = world_to_tile(fx.floor() as i32);
+            let cz = world_to_tile(fz.floor() as i32);
+            let mut best: Option<(TileKey, i32)> = None;
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    let key = (cx + dx, cz + dz);
+                    let d2 = dx * dx + dz * dz;
+                    if !self.tiles.contains_key(&key) && best.is_none_or(|(_, b)| d2 < b) {
+                        best = Some((key, d2));
+                    }
+                }
+            }
+            let Some((key, _)) = best else { return false };
+            (key, false)
+        };
+        self.pending = Some(PendingBake {
+            key,
+            rebake,
+            stale: true,
+            stage: PendingStage::Extract,
+            extract: None,
+            tile: None,
+            borders: [None, None, None, None],
+        });
+        true
+    }
+
+    /// One unit of the pending bake's work at a time until `left` is spent; returns `true` when it committed.
+    fn step_pending<S: VoxelSource>(&mut self, src: &mut S, left: &mut i64) -> bool {
+        while *left > 0 {
+            let Some(p) = self.pending.as_mut() else { return false };
+            let key = p.key;
+            // Baked out of band (or evicted) since it began: nothing left to do.
+            if (p.rebake && !self.dirty_set.contains(&key)) || (!p.rebake && self.tiles.contains_key(&key)) {
+                self.pending = None;
+                return false;
+            }
+            if p.stale {
+                p.stale = false;
+                p.stage = PendingStage::Extract;
+                p.extract = Some(TileExtract::new(src, key.0, key.1, self.edit_y_bounds.get(&key).copied()));
+                p.tile = None;
+                p.borders = [None, None, None, None];
+            }
+            match p.stage {
+                PendingStage::Extract => {
+                    let e = p.extract.as_mut().expect("pending extract");
+                    if e.step(src, left) {
+                        p.stage = PendingStage::Finish;
+                    }
+                }
+                PendingStage::Finish => {
+                    let raw = p.extract.take().expect("pending extract").finish();
+                    *left -= (raw.spans.len() + raw.edges.len()) as i64;
+                    p.tile = Some(assemble_tile(raw));
+                    p.stage = PendingStage::Border(0);
+                }
+                PendingStage::Border(dir) => {
+                    let (dx, dz) = DIR_OFFSETS[dir as usize];
+                    let nkey = (key.0 + dx, key.1 + dz);
+                    let tile = p.tile.as_ref().expect("pending tile");
+                    p.borders[dir as usize] = Some(match self.tiles.get(&nkey) {
+                        Some(n) => {
+                            let (out, pairs) = border_out(src, tile, n, dir);
+                            // Border cells of an edited tile may have the world make a sector to read them.
+                            let made = src.tile_edited(key.0, key.1) || src.tile_edited(nkey.0, nkey.1);
+                            let probed = TILE_COLS as i64 + pairs * GAP_PROBE_CELLS;
+                            *left -= if made { probed.max(SECTOR_CELLS) } else { probed };
+                            (Some(n.generation), Some(out))
+                        }
+                        None => {
+                            *left -= 1;
+                            (None, None)
+                        }
+                    });
+                    if dir < 3 {
+                        p.stage = PendingStage::Border(dir + 1);
+                    } else {
+                        // The commit starts a call of its own: it may work a border out again (`commit`).
+                        p.stage = PendingStage::Commit;
+                        *left = (*left).min(0);
+                    }
+                }
+                PendingStage::Commit => {
+                    let p = self.pending.take().expect("pending bake");
+                    *left -= self.commit(src, p);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Swaps a whole pending tile in, linking its borders as `bake_tile` does; a border whose neighbour changed since
+    /// it was worked out is worked out again here. Returns the cells examined.
+    fn commit<S: VoxelSource>(&mut self, src: &mut S, mut p: PendingBake) -> i64 {
+        let key = p.key;
+        let mut cells = 0i64;
+        self.dirty_set.remove(&key);
+        let mut tile = p.tile.take().expect("pending tile");
+        self.generation = self.generation.wrapping_add(1).max(1);
+        tile.generation = self.generation;
+        for dir in 0..4u8 {
+            let (dx, dz) = DIR_OFFSETS[dir as usize];
+            let nkey = (key.0 + dx, key.1 + dz);
+            if let Some(mut neighbor) = self.tiles.remove(&nkey) {
+                let out = match p.borders[dir as usize].take() {
+                    Some((Some(g), Some(out))) if g == neighbor.generation => out,
+                    _ => {
+                        let (out, pairs) = border_out(src, &tile, &neighbor, dir);
+                        cells += TILE_COLS as i64 + pairs * GAP_PROBE_CELLS;
+                        out
+                    }
+                };
+                link_border(&mut tile, &mut neighbor, dir, out);
+                self.tiles.insert(nkey, neighbor);
+            }
+        }
+        self.tiles.insert(key, tile);
+        if self.tiles.len() > MAX_CACHED_TILES {
+            self.evict_furthest(key.0, key.1);
+        }
+        cells + 1
     }
 
     /// Sorts the dirty queue by squared distance to `(fx, fz)` (fine cells) and incrementally
@@ -644,17 +846,53 @@ fn tile_dist_sq(tx: i32, tz: i32, fx: f32, fz: f32) -> f32 {
     dx * dx + dz * dz
 }
 
-/// Scans the shared 16-column border between `tile_a` and `tile_b` (with `tile_b` in direction `dir`
-/// from `tile_a`), populating both fine `border_links` and merged coarse `BorderPortal`s on both tiles.
-fn build_border_portals<S: VoxelSource>(
-    src: &mut S,
-    tile_a: &mut NavTile,
-    tile_b: &mut NavTile,
-    dir: u8,
-) {
+/// A baked tile from its extracted heightfield: regions segmented, flags and height found. Its `generation` is set by
+/// whoever puts it in the cache.
+fn assemble_tile(raw: RawHeightfield) -> NavTile {
+    let mut spans = raw.spans;
+    let edges = raw.edges;
+    let region_count = segment_regions(&mut spans, &edges);
+    let has_special_edges = edges.iter().any(|e| e.move_kind != MOVE_WALK);
+    let max_span_y = spans.iter().map(|s| s.y).max().unwrap_or(i32::MIN);
+    NavTile {
+        tx: raw.tx,
+        tz: raw.tz,
+        generation: 0,
+        col_spans: raw.col_spans,
+        spans,
+        edges,
+        region_count,
+        portals: Vec::new(),
+        intra_links: Vec::new(),
+        abstract_dirty: true,
+        has_special_edges,
+        border_links: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+        max_span_y,
+    }
+}
+
+/// Puts one border's work on both tiles, first stripping `tile_b`'s stale links back to `tile_a`.
+fn link_border(tile_a: &mut NavTile, tile_b: &mut NavTile, dir: u8, out: BorderOut) {
+    let opp = opposite_dir(dir);
+    let key_a = (tile_a.tx, tile_a.tz);
+    tile_b.portals.retain(|p| p.neighbor_tile != key_a);
+    tile_b.border_links[opp as usize].clear();
+    tile_a.border_links[dir as usize].extend(out.a_links);
+    tile_b.border_links[opp as usize].extend(out.b_links);
+    tile_a.portals.extend(out.a_portals);
+    tile_b.portals.extend(out.b_portals);
+    tile_b.abstract_dirty = true;
+}
+
+/// Scans the shared 16-column border between `tile_a` and `tile_b` (with `tile_b` in direction `dir` from `tile_a`),
+/// working out both fine `border_links` and merged coarse `BorderPortal`s for both tiles. Returns them and the span
+/// pairs probed.
+fn border_out<S: VoxelSource>(src: &mut S, tile_a: &NavTile, tile_b: &NavTile, dir: u8) -> (BorderOut, i64) {
     let opp = opposite_dir(dir);
     let key_a = (tile_a.tx, tile_a.tz);
     let key_b = (tile_b.tx, tile_b.tz);
+    let mut out = BorderOut { a_links: Vec::new(), b_links: Vec::new(), a_portals: Vec::new(), b_portals: Vec::new() };
+    let mut probed = 0i64;
 
     // Candidate border link along the 16 positions `p in 0..TILE_COLS`.
     #[derive(Clone, Copy)]
@@ -691,15 +929,16 @@ fn build_border_portals<S: VoxelSource>(
             for ib in 0..nb as u16 {
                 let b_idx = sb0 + ib;
                 let span_b = tile_b.spans[b_idx as usize];
+                probed += 1;
                 let (ab, ba) = classify_transition(src, wx_a, wz_a, &span_a, wx_b, wz_b, &span_b);
                 if ab == MOVE_NONE && ba == MOVE_NONE {
                     continue;
                 }
                 if ab != MOVE_NONE {
-                    tile_a.border_links[dir as usize].push((a_idx, b_idx, ab));
+                    out.a_links.push((a_idx, b_idx, ab));
                 }
                 if ba != MOVE_NONE {
-                    tile_b.border_links[opp as usize].push((b_idx, a_idx, ba));
+                    out.b_links.push((b_idx, a_idx, ba));
                 }
                 pairs.push(Pair {
                     pos: p,
@@ -715,7 +954,7 @@ fn build_border_portals<S: VoxelSource>(
     }
 
     if pairs.is_empty() {
-        return;
+        return (out, probed);
     }
 
     // Group contiguous runs sharing `(reg_a, reg_b, move_ab, move_ba)` into compact portals.
@@ -741,7 +980,7 @@ fn build_border_portals<S: VoxelSource>(
         let (wxa, wya, wza) = tile_a.span_world(mid.span_a);
         let (wxb, wyb, wzb) = tile_b.span_world(mid.span_b);
 
-        tile_a.portals.push(BorderPortal {
+        out.a_portals.push(BorderPortal {
             local_span: mid.span_a,
             neighbor_tile: key_b,
             neighbor_span: mid.span_b,
@@ -753,7 +992,7 @@ fn build_border_portals<S: VoxelSource>(
             wy: wya,
             wz: wza,
         });
-        tile_b.portals.push(BorderPortal {
+        out.b_portals.push(BorderPortal {
             local_span: mid.span_b,
             neighbor_tile: key_a,
             neighbor_span: mid.span_a,
@@ -768,4 +1007,5 @@ fn build_border_portals<S: VoxelSource>(
 
         i = j;
     }
+    (out, probed)
 }

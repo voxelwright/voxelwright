@@ -14,8 +14,9 @@
 //      phase's plan stays cut for the next.)
 //
 //   3. The nav upkeep in `street.ts` `folk` (`page/nav-warm.ts`), against a model core that bakes the nearest cold
-//      tile: over a 10 s drive at 30 m/s it bakes at most half the tiles that warming 4 tiles round the eye did
-//      (main), and round a walking eye it warms the same 4 tiles.
+//      tile a call: over a 10 s drive at 30 m/s it bakes at most half the tiles that warming 4 tiles round the eye
+//      did (main), round a walking eye it warms the same 4 tiles, every call asks `nav_upkeep` for its budget of
+//      cells (a tile a slice at a time, #974), and a long frame asks for nothing.
 //
 //   node engine/test/walk-work.mjs
 import { readFileSync } from 'node:fs'
@@ -98,9 +99,11 @@ console.log('3. Nav tiles baked round a moving eye')
   const fakeLand = () => {
     const baked = new Set(), radii = []
     return {
-      baked, radii,
-      nav_dirty_count: () => 0,
-      nav_rebake_budget: () => 0,
+      baked, radii, budgets: [],
+      nav_upkeep(fx, fz, r, cells) {
+        this.budgets.push(cells)
+        return this.nav_bake_area(fx, fz, r, 1)
+      },
       nav_bake_area(fx, fz, r, most) {
         radii.push(r)
         const cx = Math.floor(fx / 64), cz = Math.floor(fz / 64)
@@ -129,6 +132,11 @@ console.log('3. Nav tiles baked round a moving eye')
     check(after <= before / 2, `a 10 s drive at 30 m/s bakes ${after} tiles (warming 4 tiles round it: ${before})`)
     const walking = drive('warm', 14)
     check(walking.radii.every((r) => r === 4) && walking.baked.size === drive('main', 14).baked.size, `round a walking eye it warms 4 tiles round it, as before (${walking.baked.size} tiles)`)
+    check(walking.budgets.length === 600 && walking.budgets.every((c) => c === warm.UPKEEP_CELLS), `every frame asks nav_upkeep for ${warm.UPKEEP_CELLS} cells, a tile a slice at a time`)
+    const land = fakeLand(), at = warm.createNavWarm()
+    warm.warmNav(land, at, 1000, 2000, 1 / 60)
+    warm.warmNav(land, at, 1010, 2000, 0.2)
+    check(land.budgets.length === 1, 'a long frame (a hitch or a pause) bakes nothing')
   }
 }
 

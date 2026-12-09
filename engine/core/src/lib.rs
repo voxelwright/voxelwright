@@ -3274,6 +3274,24 @@ pub extern "C" fn nav_rebake_budget(fx: f32, fz: f32, max_tiles: usize) -> usize
     })
 }
 
+/// The walkers' nav upkeep for one frame (#974): bakes the dirty tile nearest `(fx, fz)`, else the nearest missing
+/// tile within `radius_tiles`, a slice at a time, examining about `budget_cells` cells (one sector's slab more at
+/// most). A tile is seen only when whole; the old one serves until then. Returns the tiles completed in this call.
+#[unsafe(no_mangle)]
+pub extern "C" fn nav_upkeep(fx: f32, fz: f32, radius_tiles: i32, budget_cells: i32) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        if fx.is_finite() && fz.is_finite() {
+            i.last_focus_xz = Some([fx.floor() as i32, fz.floor() as i32]);
+        }
+        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
+        let baked = i.nav.upkeep(&mut bodies.ground, fx, fz, radius_tiles, budget_cells.max(1) as i64);
+        trim_phone_nav_tiles(i, fx, fz);
+        prune_phone_ground_edits(i);
+        baked
+    })
+}
+
 /// Ensures nav tiles within `radius_tiles` around `(fx, fz)` are baked (up to `max_tiles`, nearest-first).
 #[unsafe(no_mangle)]
 pub extern "C" fn nav_bake_area(fx: f32, fz: f32, radius_tiles: i32, max_tiles: usize) -> usize {
