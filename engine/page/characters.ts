@@ -383,6 +383,8 @@ export interface CharacterRenderer {
   setResidentRoster(slugs: readonly string[], specialists?: readonly SfSpecialistSkin[]): void
   /** Forces/previews a specific animation clip on the player (or `null` for automatic gameplay locomotion). */
   setClipOverride(override: CharacterClipOverride | null): void
+  /** Holds one NPC (by seed) in a clip, as `setClipOverride` does the player (`null` returns it to its own locomotion). */
+  setNpcClip(seed: number, override: CharacterClipOverride | null): void
   /** Begins collecting skinned persons for the current frame (called by `people.ts` at start of `prepare`). */
   beginFrame(anchor: readonly [number, number, number], seconds: number): void
   /** Claims a `Person` for skinned rendering (`distCells` = distance from camera eye). Returns `true` if claimed. */
@@ -490,6 +492,7 @@ export function createCharacterRenderer(
   const loading = new Map<string, Promise<CharacterModelInfo>>()
   const animInstances = new Map<number, CharacterAnimInstance>()
   const npcMap = new Map<number, string>()
+  const npcClips = new Map<number, CharacterClipOverride>()
   const failedResidentLoads = new Set<string>()
   let residentRoster: readonly string[] = []
   let specialistRoster = new Set<SfSpecialistSkin>()
@@ -1175,6 +1178,10 @@ export function createCharacterRenderer(
     setClipOverride(override) {
       clipOverride = override?.clip ? { ...override } : null
     },
+    setNpcClip(seed, override) {
+      if (override?.clip) npcClips.set(seed, { ...override })
+      else npcClips.delete(seed)
+    },
     beginFrame(anchor, seconds) {
       declined = declining
       declining = {}
@@ -1244,7 +1251,7 @@ export function createCharacterRenderer(
       if (jointCursor + jCount > MAX_CHAR_INSTANCES * MAX_SKIN_JOINTS) return false
       ensureJointCapacity(gpu, jointCursor + jCount)
 
-      const pose = stepCharacterAnim(inst, p, anchorScratch, frameSeconds, p.own ? clipOverride : null)
+      const pose = stepCharacterAnim(inst, p, anchorScratch, frameSeconds, p.own ? clipOverride : npcClips.get(p.seed) ?? null)
       inst.seenFrame = frameNo
 
       const slot = queued.length
@@ -1465,7 +1472,8 @@ export function createCharacterRenderer(
     },
     setDynamicShadowLive(live) {
       if (!gpu || !queued.length) return
-      frameUniformData[FRAME_DYN_ON] = live ? 1 : 0
+      // With `?charShadows=0` the map holds each skinned person's box, which would shadow the body inside it.
+      frameUniformData[FRAME_DYN_ON] = live && castsOwnShadows ? 1 : 0
       device.queue.writeBuffer(gpu.frameUniform, FRAME_DYN_ON * 4, frameUniformData, FRAME_DYN_ON, 1)
     },
     stats() {

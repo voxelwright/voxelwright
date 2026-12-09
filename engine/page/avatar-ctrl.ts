@@ -57,6 +57,8 @@ export interface AvatarController {
   setNpc(seed: number, nameOrUrl: string | null): Promise<void>
   /** Previews/forces a clip (`'Idle'`, `'Walk'`, `'Run'`, `'Sprint'`, `'Jump'`, `'Wave'`, `'Driving'`) or `null` for auto locomotion. */
   play(clip: string | null, opts?: { speed?: number; paused?: boolean; time?: number }): void
+  /** Holds one NPC (by seed) in a clip (`null` returns it to its own locomotion). */
+  playNpc(seed: number, clip: string | null, opts?: { speed?: number; paused?: boolean; time?: number }): void
   /** Lists ready characters and available Just Add Z exports from the local server or static manifest. */
   list(): Promise<CharacterCatalog>
   /** Imports a `.glb` from Just Add Z exports (pass filename or omit for newest) via the local server and equips it. */
@@ -224,6 +226,9 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       const info = await r.load(nameOrUrl)
       r.setNpcAvatar(seed, info.id)
       resetTaa()
+    },
+    playNpc(seed, clip, opts) {
+      renderer?.setNpcClip(seed, clip ? { clip, speed: opts?.speed, paused: opts?.paused, time: opts?.time } : null)
     },
     play(clip, opts) {
       if (!renderer) return
