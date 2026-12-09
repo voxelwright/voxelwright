@@ -91,6 +91,12 @@ Every answer, the `404`, `406` and the weather's included, carries the security 
 
 Every WebGPU browser sends `Accept-Encoding: br`, so dropping the plain binaries costs real visitors nothing.
 
+### Reading the copies without the Worker
+
+The `.br` copies are also static assets: `runWorkerFirst` in [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/cloudflare.config.ts) leaves out `!/releases/*.br` and `!/bay/*.br` (a `!` rule wins, and `*` matches across folders), so asking for one directly is free and runs no Worker. The edge sends their bytes as they are, without `Content-Encoding`, and `_headers` gives them the same `Cache-Control` as the table above.
+
+Where the browser decodes Brotli itself (`DecompressionStream('brotli')`: Safari 18.4 and later, Firefox 147 and later; not Chromium yet), [stored.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/stored.ts) asks for the `.br` copy of each release and bay file and decodes it on the thread that asked. A file without a copy (Brotli did not make it smaller), a copy that will not decode, or a failed ask falls back to the plain address and the Worker. After three missing copies in a row (the page server has none) it stops asking for them. Chromium still reads every file through the Worker until a decoder ships in the engine's wasm (#1113).
+
 ## The weather endpoint
 
 `GET /weather` (or `HEAD`; any other method gets `405` with `Allow: GET, HEAD`) answers San Francisco's weather now for the realm's "SF now" sky. The Worker reads the last eight observations from the National Weather Service's SFO station (`api.weather.gov/stations/KSFO`), takes the newest one that reports cloud layers, and answers:
