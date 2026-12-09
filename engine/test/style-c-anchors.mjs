@@ -7,7 +7,7 @@
 //   node engine/test/style-c-anchors.mjs [--prefs ultra|min|med|high|auto] [--profile desktop-ultrawide|desktop|phone]
 //       [--query "style=c"] [--only hill-day-car,skyline-day] [--out DIR] [--label NAME]
 //       [--repeat 3] [--plates DIR] [--dist DIR | --url URL] [--built] [--code DIR] [--headed]
-//       [--settle-frames 32] [--sky JSON] [--self-check]
+//       [--settle-frames 32] [--sky JSON] [--sweep JSON-ARRAY] [--self-check]
 //
 // A visual QA tool, not a pass/fail suite check (registered in test/changed.mjs OUTSIDE_RUNNERS as kind: 'tool').
 import { spawnSync } from 'node:child_process'
@@ -428,6 +428,8 @@ async function runCli() {
   const queryStr = arg('query', '')
   // `--sky '{"horizonWhiten":0.4}'`: live `engine.style.setSky` overrides on every camera, for sweeping a knob without a rebuild.
   const skyPatch = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
+  // `--sweep '[{...},{...}]'`: after each camera's own frame, draws one more frame per `setSky` patch in the same session and prints its patch numbers (no files).
+  const skySweep = arg('sweep', '') ? JSON.parse(arg('sweep', '')) : []
   const platesDir = arg('plates', '') ? resolve(arg('plates', '')) : ''
   const onlyRaw = arg('only', '')
   const label = arg('label', [prefs, queryStr ? queryStr.replace(/[^a-zA-Z0-9_-]+/g, '_') : ''].filter(Boolean).join('-'))
@@ -604,7 +606,7 @@ async function runCli() {
         const tCam = Date.now()
         // 1. Drop render scale briefly during terrain streaming & hero car prep so rAF/worker queues stay responsive
         //    even at 3384x1289 Ultra on an iGPU, preventing GPU watchdog/TDR timeouts. Restored before settling.
-        await page.evaluate((cam, patch) => {
+        await page.evaluate(({ cam, patch }) => {
           const e = globalThis.engine
           e.scale = 0.25
           if (e.me?.on) e.me.walk(false)
@@ -627,7 +629,7 @@ async function runCli() {
           e.skyLut?.invalidate?.()
           e.envProbe?.invalidate?.()
           if (patch) e.style?.setSky?.(patch)
-        }, cam, skyPatch)
+        }, { cam, patch: skyPatch })
 
         // Wait for terrain & far city to stream at the new camera location.
         vlog(cam.name, 'waiting for world stream...')
@@ -843,6 +845,14 @@ async function runCli() {
         bucket.files.push(pngPath)
         bucket.carInfo = carInfo
         bucket.device = device
+
+        for (const [i, patch] of skySweep.entries()) {
+          await page.evaluate((p) => { const e = globalThis.engine; e.style.setSky(p); e.taa?.reset?.(); e.volClouds?.reset?.() }, { ...(skyPatch ?? {}), ...patch })
+          await page.evaluate(() => new Promise((done) => { let n = 0; const t = () => (++n >= 30 ? done() : requestAnimationFrame(t)); requestAnimationFrame(t) }))
+          const m = measureFrame(await page.screenshot({ type: 'png', timeout: 120_000 }), cam.patches)
+          console.log(`  sweep ${i} ${cam.name.padEnd(14)} ${JSON.stringify(patch)}  zenith=(${formatRgb(m.skyZenithRgb)}) horiz=(${formatRgb(m.horizonBandRgb)}) nw=${(m.horizonNearWhiteShare * 100).toFixed(1)}%` + (m.carHoodRgb ? ` hood=(${formatRgb(m.carHoodRgb)}) top5=(${formatRgb(m.carHoodTop5Rgb)})` : ''))
+        }
+        if (skySweep.length) await page.evaluate((p) => { const e = globalThis.engine; e.style.resetSky(); if (p) e.style.setSky(p) }, skyPatch)
 
         const elapsed = ((Date.now() - tCam) / 1000).toFixed(1)
         console.log(

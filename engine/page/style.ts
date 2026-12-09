@@ -71,10 +71,10 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   aerialGain: 1.0,
   atmoHazeFloor: 0.15,
   rayleighScale: Object.freeze([0.1, 0.45, 1.4]) as readonly [number, number, number],
-  horizonWhiten: 0.6,
+  horizonWhiten: 0.4,
   clearCloudCover: 0.56,
   fogLowLying: 1,
-  reflectedSkyWhiten: 0.6,
+  reflectedSkyWhiten: 0.25,
 })
 
 /** Default sky controls for a visual style: `'c'` takes the Style C day sky, anything else today's values. */
