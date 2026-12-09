@@ -249,6 +249,16 @@ try {
       'a motor that is not one': why(reply({ ...living, motor: { front: 0 } })),
     }
     check(Object.values(refusals).every(Boolean), `refused: ${Object.entries(refusals).map(([k, v]) => `${k} (${v.slice(0, 60) || 'TAKEN'})`).join('; ')}`)
+    // Near the limits (#584): a look is limited by its boxes and faces, not its filled cells. A solid cabin of
+    // 1,937,500 filled cells in a 1.94 million cell box is taken (the old 1.5 million filled limit refused it); a cabin
+    // box of 5,000,000 is taken and one of 5,020,000 is not, however little of it is filled.
+    const kind = look.cells.find(Boolean), cabin = (size, filled) => ({ size, per: 8, low: [-4, -2, -4], ...runsOf(Uint16Array.from({ length: size[0] * size[1] * size[2] }, (_, i) => (i < filled ? kind : 0))) })
+    const near = {
+      solid: why(reply({ ...living, look: [living.look[0], cabin([125, 124, 125], 1_937_500)] })),
+      box: why(reply({ ...living, look: [living.look[0], cabin([250, 100, 200], 1000)] })),
+      over: why(reply({ ...living, look: [living.look[0], cabin([251, 100, 200], 1000)] })),
+    }
+    check(near.solid === '' && near.box === '' && /5020000 cells \(most 5000000 a part\)/.test(near.over), `a typed look near the limits: a solid 1.94M-cell cabin ${near.solid || 'taken'}, a 5,000,000 cell box ${near.box || 'taken'}, a 5,020,000 cell box ${near.over || 'TAKEN'}`)
     // Turned to each facing: every cell of the body, every foot and every cell of the look keeps its place on the body
     // (a turn, never a mirror), and the placing lays the turned body exactly.
     const FRONT = { east: [1, 0], west: [-1, 0], south: [0, 1], north: [0, -1] }, WAY = [[1, 0], [-1, 0], [0, 1], [0, -1]]

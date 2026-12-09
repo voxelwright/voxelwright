@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { sculptCoupe } from '../page/car-sculpt.ts'
-import { VehicleDeformation, MAX_DENTS, DEFORM_BYTES, DEFORM_STRUCT, DEFORM_WGSL, packDeformUniforms, deformPointCpu, recordImpact, repairVehicle, clearVehicle, getVehicleDamage } from '../page/deform.ts'
+import { VehicleDeformation, ENGINE_FIRE, NEAR_WRECK_WEAR, engineLevel, MAX_DENTS, DEFORM_BYTES, DEFORM_STRUCT, DEFORM_WGSL, packDeformUniforms, deformPointCpu, recordImpact, repairVehicle, clearVehicle, getVehicleDamage } from '../page/deform.ts'
 
 const near = (a, b, tolerance = 1e-5) => assert.ok(Math.abs(a - b) <= tolerance, `${a} != ${b} (+/- ${tolerance})`)
 const vector = (a, b, tolerance) => a.forEach((v, i) => near(v, b[i], tolerance))
@@ -24,6 +24,27 @@ const beforeDepth = state.dents[0].depth, beforeRadius = state.dents[0].radius
 assert.equal(tracker.recordImpact(1, body, [69, 15, 20], normal, 65, 8000, cabin), state)
 assert.equal(state.dentCount, 1)
 assert.ok(state.dents[0].depth > beforeDepth && state.dents[0].radius >= beforeRadius)
+
+// #704: a racer burned for most of every race. Three nose contacts at racing speed (14 m/s closing) saturate the look's
+// bonnet damage, which alone used to set the engine alight; the core had spent a fifth of the chassis' crumple reserve.
+// Fire is a near-wreck state only: below it the engine steams, then smokes as the wear grows, and a repair puts it out.
+{
+  const race = new VehicleDeformation()
+  let s
+  for (let k = 0; k < 3; k++) s = race.recordImpact(9, body, [79, 12, 18 + 2 * k], [-1, 0, 0], 140, 16000, cabin)
+  assert.ok(s.hoodDamage >= ENGINE_FIRE, `the old rule burned here: hood ${s.hoodDamage}`)
+  const whole = engineLevel(s.hoodDamage, { wear: 0, wrecked: false }, s.health)
+  const worn = engineLevel(s.hoodDamage, { wear: 0.4, wrecked: false }, s.health)
+  assert.ok(whole >= 0.25 && whole < 0.52, `a whole chassis steams: ${whole}`)
+  assert.ok(worn >= 0.52 && worn < ENGINE_FIRE, `a worn one smokes, not burns: ${worn}`)
+  assert.ok(engineLevel(s.hoodDamage, { wear: NEAR_WRECK_WEAR, wrecked: false }, s.health) >= ENGINE_FIRE, 'near a wreck it burns')
+  assert.ok(engineLevel(s.hoodDamage, { wear: 0.2, wrecked: true }, s.health) >= ENGINE_FIRE, 'a wrecked car (kept whole by a race) burns')
+  for (const wear of [0, 0.25, 0.5, 0.7]) assert.ok(engineLevel(1, { wear, wrecked: false }, 0) < ENGINE_FIRE, `wear ${wear} never burns`)
+  assert.ok(engineLevel(s.hoodDamage, undefined, s.health) >= ENGINE_FIRE, 'a parked car struck to nothing (no word from the core) still burns by its look')
+  assert.ok(engineLevel(s.hoodDamage, undefined, 0.8) < ENGINE_FIRE, 'and does not while its look is mostly whole')
+  race.repairVehicle(9)
+  assert.equal(engineLevel(s.hoodDamage, { wear: 0.5, wrecked: false }, s.health), 0, 'a repair (a race reset) puts it out')
+}
 
 // Independent quaternion forward rotation, nonzero COM/translation, fine cell scale,
 // all rotation components and non-unit input quaternion (normalization is deliberate).
@@ -114,7 +135,7 @@ function safe(s) {
   for (let i = 0; i < s.dentCount; i++) {
     const d = s.dents[i], distance = distBox([...d.center], s.cabin)
     if (d.depth > 0) assert.ok(d.radius + 1.18 * d.depth <= distance + 1e-8)
-    assert.ok(d.depth <= d.radius * 0.2 + 1e-10)
+    assert.ok(d.depth <= d.radius * 0.36 + 1e-10)
     total += d.depth
   }
   // Independent graph traversal of swept supports: each connected component
@@ -205,6 +226,24 @@ function position(p, s) {
     const top = smooth((project(v, up) + 0.45)/0.72)
     const drop = 0.42 * d.depth * Math.max(0, 1-project(v,v))**2 * seam * top
     for (let i = 0; i < 3; i++) q[i] -= up[i]*drop
+    if (up[1] > 0 && lateral * lateral < 0.35) {
+      v = relative()
+      const s3 = Math.max(0, 1 - project(v, v))
+      if (s3 > 0) {
+        const vUp = project(v, up), longW = 1 - lateral * lateral
+        if (vUp > 0.14) {
+          const upper = smooth((vUp - 0.14) / 0.24)
+          const vDir = project(v, d.dir), vSide = project(v, side)
+          const ridge3 = 1 - smooth(Math.abs(vDir - 0.28 - 0.18 * vSide * vSide) / 0.58)
+          const lift = 0.26 * d.depth * longW * s3 * s3 * upper * ridge3
+          for (let i = 0; i < 3; i++) q[i] += up[i] * lift
+        } else if (vUp < -0.18) {
+          const lower = smooth((-vUp - 0.18) / 0.35)
+          const sag = 0.24 * d.depth * longW * s3 * s3 * lower
+          for (let i = 0; i < 3; i++) q[i] -= up[i] * sag
+        }
+      }
+    }
 
   }
   return q

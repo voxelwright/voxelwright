@@ -14,6 +14,8 @@
 //
 // The site's security headers (#81) live here once: assemble.mjs writes them into dist-world/_headers for the static
 // assets, with the page's inline scripts' hashes in the CSP, and every answer below carries them too.
+import { hasUnsafePath, parseCookies, verifyAccessJwt } from './access.mjs'
+import { ingestFeedback, queryAdminHotspots, updateHotspotStatus } from './feedback-store.mjs'
 import { takesBrotli } from './encoding.mjs'
 
 const TYPES = { '.json': 'application/json', '.bin': 'application/octet-stream', '.bay': 'application/octet-stream', '.far': 'application/octet-stream', '.pack': 'application/octet-stream', '.txt': 'text/plain; charset=utf-8' }
@@ -73,9 +75,9 @@ function brotliCopy(url) {
 const BAY_CACHE = 'public, max-age=86400, stale-while-revalidate=604800'
 const RELEASE_CACHE = 'public, max-age=31536000, immutable'
 
-async function weather() {
+async function weather(fetchImpl = globalThis.fetch) {
   try {
-    const answer = await fetch(WEATHER, { headers: { 'User-Agent': 'voxelwright.world (https://voxelwright.world)', Accept: 'application/geo+json' }, cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 600, '400-599': 60 } } })
+    const answer = await fetchImpl(WEATHER, { headers: { 'User-Agent': 'voxelwright.world (https://voxelwright.world)', Accept: 'application/geo+json' }, cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 600, '400-599': 60 } } })
     if (!answer.ok) throw Error(`${answer.status}`)
     // The latest report that saw the sky: an hour's main report sometimes comes with its layers unread (none at all,
     // not even CLR), and the specials between say what it left out. Newest first.
@@ -95,45 +97,124 @@ async function weather() {
   }
 }
 
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url)
-    const readable = request.method === 'GET' || request.method === 'HEAD'
-    if (url.pathname === '/weather') {
-      if (!readable) return secured(new Response('Only GET and HEAD', { status: 405, headers: { Allow: 'GET, HEAD', 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } }))
-      return secured(await weather())
-    }
-    const bay = url.pathname.startsWith('/bay/'), release = url.pathname.startsWith('/releases/')
-    const wantsBrotli = takesBrotli(request.headers.get('Accept-Encoding'))
-    if (readable && wantsBrotli && !url.pathname.endsWith('.br')) {
-      const squeezed = await env.ASSETS.fetch(new Request(brotliCopy(url), { headers: request.headers }))
-      if (squeezed.status === 200 || squeezed.status === 304) {
-        const answer = secured(squeezed, { body: request.method === 'HEAD' || squeezed.status === 304 ? null : squeezed.body, encodeBody: 'manual' })
-        answer.headers.set('Content-Type', TYPES[extension(url.pathname)] ?? 'application/octet-stream')
-        answer.headers.set('Content-Encoding', 'br')
-        answer.headers.set('Vary', 'Accept-Encoding')
-        // A release is named by its hash and never changes; the bay's files change only with a rebuild.
-        if (release) answer.headers.set('Cache-Control', RELEASE_CACHE)
-        if (bay) answer.headers.set('Cache-Control', BAY_CACHE)
-        return answer
-      }
-    }
-    const plain = await env.ASSETS.fetch(request)
-    if (plain.status === 404 && readable && !url.pathname.endsWith('.br')) {
-      const hasBr = await env.ASSETS.fetch(new Request(brotliCopy(url), { method: 'HEAD' }))
-      if (hasBr.status === 200) {
-        return secured(new Response('Brotli encoding required (send Accept-Encoding: br)', {
-          status: 406,
-          headers: { 'Content-Type': 'text/plain; charset=utf-8', Vary: 'Accept-Encoding' },
-        }))
-      }
-    }
-    const answer = secured(plain)
-    if (release && plain.status === 200) {
-      answer.headers.set('Cache-Control', RELEASE_CACHE)
-      answer.headers.set('Vary', 'Accept-Encoding')
-    }
-    if (bay && (plain.status === 200 || plain.status === 304)) answer.headers.set('Cache-Control', BAY_CACHE)
-    return answer
-  },
+function jsonAnswer(data, status = 200, extraHeaders = {}) {
+  return secured(
+    new Response(JSON.stringify(data), {
+      status,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        ...extraHeaders,
+      },
+    }),
+  )
 }
+
+function isSameOriginFeedbackPost(request, url) {
+  const fetchSite = (request.headers.get('Sec-Fetch-Site') || '').toLowerCase()
+  if (fetchSite === 'cross-site') return false
+  const origin = request.headers.get('Origin')
+  if (!origin) return true
+  return origin.toLowerCase() === url.origin.toLowerCase()
+}
+
+export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(Date.now() / 1000) } = {}) {
+  const fetcher = (...args) => (fetchImpl ?? globalThis.fetch)(...args)
+  async function handleRequest(request, env, ctx, url) {
+    const method = request.method.toUpperCase()
+    const readable = method === 'GET' || method === 'HEAD'
+
+      if (url.pathname.startsWith('/api/')) {
+        if (hasUnsafePath(url.pathname)) {
+          return jsonAnswer({ error: 'Invalid request path' }, 400)
+        }
+        if (url.pathname === '/api/feedback') {
+          if (method !== 'POST') {
+            return jsonAnswer({ error: 'Method not allowed' }, 405, { Allow: 'POST' })
+          }
+          if (!isSameOriginFeedbackPost(request, url)) {
+            return jsonAnswer({ error: 'Cross-origin feedback submission rejected' }, 403)
+          }
+          const result = await ingestFeedback(request, env, { ctx, fetchImpl: fetcher })
+          return jsonAnswer(result.body, result.status)
+        }
+        if (url.pathname === '/api/admin/hotspots') {
+          if (!readable && method !== 'PATCH') {
+            return jsonAnswer({ error: 'Method not allowed' }, 405, { Allow: 'GET, HEAD, PATCH' })
+          }
+          const token = request.headers.get('Cf-Access-Jwt-Assertion') || parseCookies(request.headers.get('Cookie')).CF_Authorization || ''
+          const verified = await verifyAccessJwt(token, env, { fetchImpl: fetcher, nowSec: nowSec(), allowServiceToken: true })
+          if (!verified.ok) {
+            const status = verified.reason === 'unauthorized-principal' ? 403 : 401
+            return jsonAnswer({ error: 'Cloudflare Access authentication required', reason: verified.reason }, status, { 'X-Robots-Tag': 'noindex' })
+          }
+          if (method === 'PATCH') {
+            if (!isSameOriginFeedbackPost(request, url)) {
+              return jsonAnswer({ error: 'Cross-origin hotspot update rejected' }, 403, { 'X-Robots-Tag': 'noindex' })
+            }
+            let body
+            try {
+              body = await request.json()
+            } catch {
+              return jsonAnswer({ error: 'Body must be JSON' }, 400, { 'X-Robots-Tag': 'noindex' })
+            }
+            const result = await updateHotspotStatus(body, env)
+            return jsonAnswer(result.body, result.status, { 'X-Robots-Tag': 'noindex' })
+          }
+          const result = await queryAdminHotspots(url, env)
+          return jsonAnswer(result.body, result.status, { 'X-Robots-Tag': 'noindex' })
+        }
+        return jsonAnswer({ error: 'Not found' }, 404)
+      }
+
+      if (url.pathname === '/weather') {
+        if (!readable) return secured(new Response('Only GET and HEAD', { status: 405, headers: { Allow: 'GET, HEAD', 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } }))
+        return secured(await weather(fetcher))
+      }
+      const bay = url.pathname.startsWith('/bay/'), release = url.pathname.startsWith('/releases/')
+      const wantsBrotli = takesBrotli(request.headers.get('Accept-Encoding'))
+      if (readable && wantsBrotli && !url.pathname.endsWith('.br')) {
+        const squeezed = await env.ASSETS.fetch(new Request(brotliCopy(url), { headers: request.headers }))
+        if (squeezed.status === 200 || squeezed.status === 304) {
+          const answer = secured(squeezed, { body: method === 'HEAD' || squeezed.status === 304 ? null : squeezed.body, encodeBody: 'manual' })
+          answer.headers.set('Content-Type', TYPES[extension(url.pathname)] ?? 'application/octet-stream')
+          answer.headers.set('Content-Encoding', 'br')
+          answer.headers.set('Vary', 'Accept-Encoding')
+          // A release is named by its hash and never changes; the bay's files change only with a rebuild.
+          if (release) answer.headers.set('Cache-Control', RELEASE_CACHE)
+          if (bay) answer.headers.set('Cache-Control', BAY_CACHE)
+          return answer
+        }
+      }
+      const plain = await env.ASSETS.fetch(request)
+      if (plain.status === 404 && readable && !url.pathname.endsWith('.br')) {
+        const hasBr = await env.ASSETS.fetch(new Request(brotliCopy(url), { method: 'HEAD' }))
+        if (hasBr.status === 200) {
+          return secured(new Response('Brotli encoding required (send Accept-Encoding: br)', {
+            status: 406,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8', Vary: 'Accept-Encoding' },
+          }))
+        }
+      }
+      const answer = secured(plain)
+      if (release && plain.status === 200) {
+        answer.headers.set('Cache-Control', RELEASE_CACHE)
+        answer.headers.set('Vary', 'Accept-Encoding')
+      }
+      if (bay && (plain.status === 200 || plain.status === 304)) answer.headers.set('Cache-Control', BAY_CACHE)
+      return answer
+  }
+  return {
+    async fetch(request, env, ctx) {
+      const url = new URL(request.url)
+      const response = await handleRequest(request, env, ctx, url)
+      if (url.hostname === 'dev.voxels.world' && !response.headers.has('X-Robots-Tag')) {
+        // Every response from handleRequest already passes through secured() with mutable Headers; mutate in place to preserve encodeBody: 'manual'.
+        response.headers.set('X-Robots-Tag', 'noindex, nofollow')
+      }
+      return response
+    },
+  }
+}
+
+export default createWorldWorker()

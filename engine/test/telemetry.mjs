@@ -61,7 +61,7 @@ check(parseSince('30m') === 1_800_000 && parseSince('24h') === 86_400_000 && par
     input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => false, top: 'moving', locked: false, always: () => {}, use: () => {}, hold: () => {}, thumb: null, stickSide: 'left' },
     pose: { x: 0, y: 10, z: 0, yaw: 0, pitch: 0 }, fov: () => 70,
     view: () => ({ eye: [0, 100, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
-    march: { pick: async () => null }, me: { on: false, feet: null, aloft: false, canopy: false },
+    march: { pickDrawn: async () => null }, me: { on: false, feet: null, aloft: false, canopy: false },
     alive: { riding: null, rider: null, things: [], where: () => null, telemetry: null, damage: () => null, struck: [] },
     street: () => null, worldStats: () => ({ wanted: 0, stale: 0, ready: 1, poolUsed: 0, poolWords: 100, full: 0, crashed: 0 }),
     mended: () => ({ movers: 0, makers: 0 }), tileFails: () => 0,
@@ -287,7 +287,7 @@ try {
       pose: { x: 10, y: 12, z: 10, yaw: 0, pitch: 0 },
       fov: () => 70,
       view: () => ({ eye: [100, 120, 100], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
-      march: { pick: async () => null },
+      march: { pickDrawn: async () => null },
       me: { on: false, feet: null, aloft: false, canopy: false },
       alive: {
         things: [sword, saloon],
@@ -496,22 +496,26 @@ try {
   const hiddenBefore = await page.evaluate(() => document.querySelector('[data-panel="feedback"]')?.hasAttribute('hidden'))
   check(hiddenBefore === true, 'feedback panel is hidden before F8 (zero HUD footprint)')
 
-  // Double F8 during open must never push two input layers and lock keyboard (#394, #383)
+  // Synchronous modal open + double F8 during open must never push two input layers and lock keyboard (#394, #383)
   const doubleF8 = await page.evaluate(async () => {
     const e = globalThis.engine
     const topBefore = e.input.top
     const fbEventsBefore = e.recorder.events.filter((ev) => ev.kind === 'feedback').length
-    await Promise.all([e.feedback.open(), e.feedback.open()])
+    const p1 = e.feedback.open()
+    const syncOpenState = e.feedback.isOpen
+    const syncTopWhileOpen = e.input.top
+    const p2 = e.feedback.open()
+    await Promise.all([p1, p2])
     const openState = e.feedback.isOpen
     const topWhileOpen = e.input.top
     e.feedback.close()
     const topAfterClose = e.input.top
     const fbEventsAfterCancel = e.recorder.events.filter((ev) => ev.kind === 'feedback').length
-    return { topBefore, openState, topWhileOpen, topAfterClose, fbEventsBefore, fbEventsAfterCancel }
+    return { topBefore, syncOpenState, syncTopWhileOpen, openState, topWhileOpen, topAfterClose, fbEventsBefore, fbEventsAfterCancel }
   })
   check(
-    doubleF8.openState === true && doubleF8.topWhileOpen === 'feedback' && doubleF8.topAfterClose === doubleF8.topBefore && doubleF8.fbEventsAfterCancel === doubleF8.fbEventsBefore,
-    `double F8 open pops cleanly to "${doubleF8.topAfterClose}" without locking input or logging cancelled feedback event`,
+    doubleF8.syncOpenState === true && doubleF8.syncTopWhileOpen === 'feedback' && doubleF8.openState === true && doubleF8.topWhileOpen === 'feedback' && doubleF8.topAfterClose === doubleF8.topBefore && doubleF8.fbEventsAfterCancel === doubleF8.fbEventsBefore,
+    `synchronous open & double F8 open pops cleanly to "${doubleF8.topAfterClose}" without locking input or logging cancelled feedback event`,
   )
 
   // Backdrop click keeps draft text for the next F8 open (#384), then Send clears it
@@ -542,7 +546,29 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-panel="feedback"]')?.hasAttribute('hidden'), null, { timeout: 8000 })
   check(true, 'F8 feedback modal submitted to /api/feedback and closed cleanly')
 
-  // Offline / failed `/bug` must open F8 dialog with Download button instead of discarding the report (#394)
+  // 1-click pin+chip submit (no typed note needed) + verify the 3 chips
+  await page.keyboard.press('F8')
+  await page.waitForSelector('[data-panel="feedback"]:not([hidden])', { timeout: 5000 })
+  const chipLabels = await page.locator('[data-panel="feedback"] .fb-cats button').allTextContents()
+  check(
+    chipLabels.length === 3 &&
+    chipLabels[0] === 'This spot looks wrong' &&
+    chipLabels[1] === 'Bug / glitch' &&
+    chipLabels[2] === 'Request a place / feature',
+    `feedback modal exposes the 3 frictionless chips (${JSON.stringify(chipLabels)})`,
+  )
+  await page.waitForFunction(() => {
+    const img = document.querySelector('[data-panel="feedback"] .fb-shot')
+    return img && img.complete && img.naturalWidth > 0
+  }, null, { timeout: 5000 })
+  const quickBox = await page.locator('[data-panel="feedback"] .fb-shot-wrap').boundingBox()
+  await page.locator('[data-panel="feedback"] .fb-shot-wrap').click({ position: { x: Math.round(quickBox.width * 0.45), y: Math.round(quickBox.height * 0.52) } })
+  await page.locator('[data-panel="feedback"] .fb-cats button').nth(1).click()
+  await page.locator('[data-panel="feedback"] button.go').click()
+  await page.waitForFunction(() => document.querySelector('[data-panel="feedback"]')?.hasAttribute('hidden'), null, { timeout: 8000 })
+  check(true, '1-click pin+chip submit succeeded with empty note')
+
+  // Offline / failed `/bug` must queue in IndexedDB AND open F8 dialog with Download button instead of discarding (#394)
   await page.route('**/api/feedback', (route) => route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"offline"}' }))
   await page.evaluate(() => {
     const input = document.querySelector('#line')
@@ -552,14 +578,17 @@ try {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }))
   })
   await page.waitForSelector('[data-panel="feedback"]:not([hidden])', { timeout: 5000 })
-  const offlineDialog = await page.evaluate(() => {
+  const offlineDialog = await page.evaluate(async () => {
     const text = document.querySelector('[data-panel="feedback"] input.fb-text')?.value ?? ''
     const dlVisible = !document.querySelector('[data-panel="feedback"] .fb-row button')?.hasAttribute('hidden')
-    return { text, dlVisible }
+    const queued = await globalThis.engine.recorder.pendingFeedbackCount()
+    return { text, dlVisible, queued }
   })
-  check(offlineDialog.text === 'offline report must not be discarded' && offlineDialog.dlVisible, `/bug offline opens F8 dialog with captured text and Download button (${JSON.stringify(offlineDialog)})`)
+  check(offlineDialog.text === 'offline report must not be discarded' && offlineDialog.dlVisible && offlineDialog.queued >= 1, `/bug offline queues in IndexedDB and opens F8 dialog with captured text and Download button (${JSON.stringify(offlineDialog)})`)
   await page.evaluate(() => globalThis.engine.feedback.close())
   await page.unroute('**/api/feedback')
+  const drainedOffline = await page.evaluate(() => globalThis.engine.recorder.flushFeedbackQueue())
+  check(drainedOffline.sent >= 1 && drainedOffline.remaining === 0, `IndexedDB offline feedback queue drained once back online (${JSON.stringify(drainedOffline)})`)
 
   // Verify ask-bar `/bug ...` one-line submission when online
   await page.evaluate(() => {

@@ -42,10 +42,25 @@ and when to break them, is in `agentic-development`.
   - Sonnet and ChatGPT/Codex (Astra or Sol): use **only** for targeted, very
     well-specified tasks with no room for assumptions; avoid ChatGPT/Codex
     unless genuinely needed or capacity requires it.
+  - Image generation: strictly prefer the new **Nano Banana 3 via Antigravity
+    CLI** (`agy`, or Antigravity's `image-generator` subagent) for all image
+    assets, concept art, and stand-in references.
 - Start each unit in a fresh thread (`delegate_task`). Do not send new orders
   into a long, finished lane thread: a 1,900-item thread carries stale context,
   and the owner stopped one. A completed delegate wakes the lead, so don't poll
   it.
+- **`run-agent` is paused** (owner, December 9, 2026): the launcher does not
+  work. Until the owner says it is fixed, start each issue by launching its
+  thread yourself (`t3_thread_launch`, worktree off `origin/main`) and skip
+  the labels in the next bullet.
+- **GitHub milestone triggers (for multi-phase plans):** When a plan already has
+  phases/waves and the owner approves starting phase 1, set up GitHub Milestones
+  for all phases (`next-wave: <Next Milestone Title>` in the description for
+  auto-chained engineering phases; omit it for human gates), create all phase
+  issues (with optional `Model:`/`Effort:` lines at the top of the body), label
+  phase 1 issues `run-agent` and later phase issues `queued`, and settle the
+  planning thread. Ensure every PR includes `Closes #<issue>` so closing the
+  last issue in a milestone triggers `.github/workflows/wave-trigger.yml`.
 - Split work by file, not by topic. Agents that run at once get separate files,
   and each brief says which files are off limits and who owns them. Five agents
   ran together without merge conflicts this way. Two agents that both edit
@@ -75,7 +90,9 @@ and when to break them, is in `agentic-development`.
   - end the turn while checks run: run them in the background and wake on the
     notification, with no polling loops or long foreground timeouts;
   - constraints: off-limit files, the shared GPU, disk, and Mapillary photos
-    kept out of git and public posts;
+    kept out of git and public posts; heavy vehicle steps (bake, capture, mask
+    cut, split, fair) go through the machine's queue, `node engine/heavy.mjs`,
+    never a private `flock` or a daemon the lane starts itself (see The machine);
   - commit format: `[#issue] change`, no co-author lines;
   - a short reply format with a line limit.
 - Give each delegate an isolated worktree through `delegate_task`
@@ -135,6 +152,26 @@ and when to break them, is in `agentic-development`.
   90 minutes on its own parent. Rerun a red page check once, and keep its output, before
   calling it a regression. Nine checks fail under load. Track this in #465
   rather than retrying forever.
+- Heavy jobs share one queue per machine (`engine/heavy.mjs`, #584): a lane
+  runs `node engine/heavy.mjs submit bake|capture|cut|fair|split ...`, which
+  prints a job id at once, then `node engine/heavy.mjs wait <id> --max 540`
+  (exit 124 means still going: call it again). It runs one heavy job at a time,
+  in line by priority then arrival, each in a fresh process with the
+  submitting worktree's own code; a capture gets a GPU turn before its daemon
+  starts and the daemon is stopped when the capture ends. `node
+  engine/heavy.mjs status` shows what runs, what waits, lanes still on `flock
+  ~/.village/heavy.lock` (the queue holds that lock too, so they still
+  exclude each other) and who holds the GPU turns. Each job's record names
+  its host (this machine only, for now), its data root (`VW_DATA_ROOT`, else
+  the home folder's `.village`), what it needs (Node 24, WebGPU, the memory
+  its kind last took), the files it reads and writes with their sha256 and
+  how a copy elsewhere counts as equal (`--input`, `--output`, and a bake's or
+  capture's own: a capture reads its bake's record, sidecars and provenance)
+  and, once done, its wait in line, wait for the lock, run time and peak
+  memory, so jobs can later move to other hosts. A job with no exit record
+  is logged lost, never done, and `wait` fails on it. Before the queue, a bake of
+  107-118 s took up to 1,223 s, and three idle daemons from one lane held both
+  turns while another lane's captures timed out.
 - Disk: `scripts/hygiene.sh` runs hourly from launchd. It removes clean, merged
   worktrees and alarms below 60 GiB free. Long data jobs (the city bake, facade
   paint) keep their own reserve and run from pinned copies under

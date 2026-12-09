@@ -14,6 +14,9 @@
 //   the hills                  what the world sends comes back 0.71 s later, dark, and again fainter
 //   the head                   a bus for what is heard inside the head (a spell's own sounds): the world's hush and
 //                              the ears' dullness after a blast do not reach it; the ceiling does
+//   the tiers                  the player's sounds, the world's, the radio's and the city's ambience are kept apart until
+//                              the room, and the lower three are ducked and dulled by what the race is doing (mixer.ts);
+//                              the room itself is never ducked
 //   the ceiling                a limiter that looks 3 ms ahead and then a hard stop: nothing leaves louder than CEILING,
 //                              whatever a patch says, and a number that is not a number silences and resets everything
 //
@@ -32,20 +35,125 @@ export const NOTE = 12
  * lands), how dull the ears are to it (`earMuffle`, Hz: after a blast, while time is stopped) and how much of it the
  * hills send back (`hillGain`).
  */
-export const SET = { rain: 0, wind: 1, fire: 2, firePan: 3, fireLp: 4, surf: 5, surfPan: 6, under: 7, rumble: 8, rumblePan: 9, muffle: 10, roomTime: 11, roomGain: 12, world: 13, music: 14, play: 15, master: 16, cover: 17, engineRpm: 18, engineLoad: 19, engineTone: 20, tireSlip: 21, roadRoll: 22, roadRough: 23, turboBoost: 24, worldHush: 25, earMuffle: 26, hillGain: 27, engineKind: 28, waymoAvas: 29, waymoAvasPan: 30 } as const
+export const SET = { rain: 0, wind: 1, fire: 2, firePan: 3, fireLp: 4, surf: 5, surfPan: 6, under: 7, rumble: 8, rumblePan: 9, muffle: 10, roomTime: 11, roomGain: 12, world: 13, music: 14, play: 15, master: 16, cover: 17, engineRpm: 18, engineLoad: 19, engineTone: 20, tireSlip: 21, roadRoll: 22, roadRough: 23, turboBoost: 24, worldHush: 25, earMuffle: 26, hillGain: 27, engineKind: 28, waymoAvas: 29, waymoAvasPan: 30, policeSiren: 47, policeSirenPan: 48, policeSirenYelp: 49 } as const
 /** Real-time voxel acoustics channels extending `SET` (31..46): FDN high-frequency damping, early-reflection gain/damping, architectural enclosure, and 4 spatialized early-reflection delay taps. */
 export const ACOUSTIC = { roomDamp: 31, erGain: 32, enclosure: 33, erDamp: 34, erDelay0: 35, erGain0: 36, erPan0: 37, erDelay1: 38, erGain1: 39, erPan1: 40, erDelay2: 41, erGain2: 42, erPan2: 43, erDelay3: 44, erGain3: 45, erPan3: 46 } as const
-const SETS = 47
+/**
+ * Priority tiers of the mix (RAGE-style, driven by `mixer.ts`): what the player is driving and what crashes beside them
+ * stands over what comes down in the world, which stands over the radio, which stands over the city's own ambience.
+ * `DUCK` is how far the three lower tiers are brought down (linear gain, 1 is none) and how dull they are made (Hz,
+ * 20000 is not at all). Smoothed by the mixer, so they are applied as given: not eased again here, only ramped inside
+ * the block so a step of the control rate does not click. The player's own tier is never ducked.
+ */
+export const TIER = { player: 0, world: 1, radio: 2, ambience: 3 } as const
+export const DUCK = { world: 47, radio: 48, ambience: 49, worldLp: 50, radioLp: 51, ambienceLp: 52 } as const
+const SETS = 53
 /** The least and the most each may be set to: a level is 0 to 1 whoever asks. */
-const LEAST = [0, 0, 0, -1, 40, 0, -1, 0, 0, -1, 40, 0.1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, -1, 0.05, 0, 0, 0.05, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1], MOST = [1, 1, 1, 1, 20000, 1, 1, 1, 1, 1, 20000, 8, 1, 1.5, 1.5, 1.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 20000, 1, 2, 1, 1, 0.95, 1, 1, 0.95, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1]
+const LEAST = [0, 0, 0, -1, 40, 0, -1, 0, 0, -1, 40, 0.1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, -1, 0.05, 0, 0, 0.05, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1, 0, 0, 0, 40, 40, 40], MOST = [1, 1, 1, 1, 20000, 1, 1, 1, 1, 1, 20000, 8, 1, 1.5, 1.5, 1.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 20000, 1, 2, 1, 1, 0.95, 1, 1, 0.95, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1, 1, 1, 1, 20000, 20000, 20000]
 /** `head` is heard inside the head: it is not hushed, dulled or muffled with the world, and nothing of the world or the music takes its voices. */
-export const BUS = { world: 0, music: 1, play: 2, head: 3 } as const
+export const BUS = { world: 0, music: 1, play: 2, head: 3, vehicle: 4, impact: 5, ambient: 6 } as const
 /** The hills: how late they answer (s), where their answer loses its top (Hz), how much of it they answer again, and how loud it comes back. */
 const HILL_LATE = 0.71, HILL_DARK = 1250, HILL_AGAIN = 0.34, HILL_BACK = 0.85
 const BLOCK = 128
 const MV = 64, MM = 12, SV = 16, TV = 16, AV = 24, GV = 40, PENDING = 4096
 
+// One shared history for all image sources. A moving fractional read head
+// shifts pitch by 1 - d(path length)/dt / 343, including listener motion.
+export class VehicleAcoustics {
+  private history = new Float32Array(16384)
+  private cabin: Float32Array
+  private cabinMask: number
+  private tail: Float32Array
+  private taps: Int32Array
+  private tailLength: number
+  private feedback: number
+  private smooth: number
+  private pos = 0
+  private tailPos = 0
+  private seal = 0
+  private tailLow = 0
+  private tunnel = 0
+  private target = new Float32Array(22)
+  private paths = Array.from({ length: 5 }, () => ({ delay: 0, slope: 0, gain: 0, low: 0, pan: 0, cutoff: 0, replacing: false }))
+  readonly rate: number
+
+  constructor(rate: number) {
+    this.rate = rate
+    this.smooth = 1 - Math.exp(-1 / (0.009 * rate))
+    // Sparse FIR delays in ms at the driver's two ears. Longest tap is
+    // 1,968 samples at 48 kHz. Tail loop has an 80 ms low-frequency RT60.
+    this.taps = Int32Array.from([1.3, 3.8, 8.2, 31, 2.1, 5.2, 10.7, 41], ms => Math.min(8191, Math.round(rate * ms / 1000)))
+    this.tailLength = Math.min(2048, Math.round(rate * 0.0113))
+    this.cabin = new Float32Array(2 ** Math.ceil(Math.log2(this.taps[7] + 1)))
+    this.cabinMask = this.cabin.length - 1
+    this.tail = new Float32Array(this.tailLength)
+    this.feedback = 0.001 ** (this.tailLength / (rate * 0.08))
+  }
+
+  update(packet: Float32Array, frameSeconds = 1 / 60) {
+    if (packet.length !== 22) return
+    for (let i = 0; i < packet.length; i++) if (!Number.isFinite(packet[i])) return
+    this.target.set(packet)
+    for (let j = 0; j < 5; j++) {
+      const p = 2 + j * 4, path = this.paths[j]
+      this.target[p] *= this.rate
+      if (this.target[p] >= 16383) this.target[p + 1] = 0
+      if (this.target[p + 1] && Math.abs(this.target[p] - path.delay) > this.rate * 0.009) path.replacing = true
+      path.slope = Math.min(0.35, Math.abs(this.target[p] - path.delay) / (this.rate * Math.max(0.004, Math.min(frameSeconds, 0.1))))
+      if (packet[p + 1] > 0) path.cutoff = 1 - Math.exp(-TAU * packet[p + 3] / this.rate)
+    }
+  }
+
+  clear() {
+    this.history.fill(0)
+    this.cabin.fill(0)
+    this.tail.fill(0)
+    this.tailLow = 0
+    for (let j = 0; j < this.paths.length; j++) this.paths[j].low = 0
+  }
+
+  mix(l: Float32Array, r: Float32Array, wl: Float32Array, wr: Float32Array, len: number) {
+    const c = this.cabin, h = this.history, t = this.taps, s = this.smooth
+    for (let i = 0; i < len; i++) {
+      const pos = this.pos, mono = (l[i] + r[i]) * 0.5
+      this.seal += s * (this.target[0] - this.seal)
+      this.tunnel += s * (this.target[1] - this.tunnel)
+      c[pos & this.cabinMask] = mono
+      const left = 0.23 * c[(pos - t[0]) & this.cabinMask] - 0.16 * c[(pos - t[1]) & this.cabinMask] + 0.09 * c[(pos - t[2]) & this.cabinMask] + 0.04 * c[(pos - t[3]) & this.cabinMask]
+      const right = 0.22 * c[(pos - t[4]) & this.cabinMask] - 0.15 * c[(pos - t[5]) & this.cabinMask] + 0.1 * c[(pos - t[6]) & this.cabinMask] + 0.03 * c[(pos - t[7]) & this.cabinMask]
+      this.tailLow += 0.35 * (this.tail[this.tailPos] - this.tailLow)
+      this.tail[this.tailPos] = (left + right) * 0.5 + this.tailLow * this.feedback
+      if (++this.tailPos >= this.tailLength) this.tailPos = 0
+      let wallL = 0, wallR = 0
+      for (let j = 0; j < 5; j++) {
+        const path = this.paths[j], p = 2 + j * 4
+        const gain = this.target[p + 1]
+        if (path.gain < 0.0001 && (!gain || path.replacing)) {
+          path.gain = 0
+          path.low = 0
+          path.replacing = false
+          path.delay = this.target[p]
+          if (!gain) continue
+        }
+        path.gain += s * ((path.replacing ? 0 : gain) - path.gain)
+        path.pan += s * (this.target[p + 2] - path.pan)
+        if (gain && !path.replacing) path.delay += Math.max(-path.slope, Math.min(path.slope, this.target[p] - path.delay))
+        const read = pos - Math.max(1, path.delay), index = Math.floor(read)
+        const sample = h[index & 16383] + (read - index) * (h[(index + 1) & 16383] - h[index & 16383])
+        path.low += path.cutoff * (sample - path.low)
+        wallL += path.low * path.gain * (1 - 0.8 * path.pan)
+        wallR += path.low * path.gain * (1 + 0.8 * path.pan)
+      }
+      h[pos] = mono + (wallL + wallR) * 0.22 * this.tunnel
+      wl[i] += l[i] + this.seal * (left + this.tailLow * 0.35 - 0.3 * l[i]) + wallL * (1 - 0.6 * this.seal)
+      wr[i] += r[i] + this.seal * (right + this.tailLow * 0.35 - 0.3 * r[i]) + wallR * (1 - 0.6 * this.seal)
+      this.pos = (pos + 1) & 16383
+    }
+  }
+}
+
 export class Synth {
+  readonly vehicle: VehicleAcoustics | null
   readonly sr: number
   frame = 0
   /** What it has done: voices sounding now, voices cut short for a newer one, the loudest sample out, the most the limiter held back (1 is none), notes dropped for want of room, blocks silenced for a bad number. */
@@ -99,9 +207,24 @@ export class Synth {
   private hLen: number; private hBuf: Float32Array[]; private hAt = 0; private hZ = new Float64Array(2); private hLive = 0; private readonly hillCut: number
   private lastEar = -1; private lastEarCut = 1; private ear = new Float64Array(4)
   // The ceiling.
+  // Priority tiers: the player's and the city's ambience have their own buffers (the world tier is `bus[0..1]`, the radio `bus[2..3]`), ducked and dulled before they meet the room.
+  private drvL = new Float32Array(BLOCK); private drvR = new Float32Array(BLOCK); private ambL = new Float32Array(BLOCK); private ambR = new Float32Array(BLOCK)
+  /** Left and right buffers by bus id (0 world, 1 music, 2 play, 3 head, 4 vehicle, 5 impact, 6 ambient); the vehicle's is null when there is none. */
+  private busL: (Float32Array | null)[] = []; private busR: (Float32Array | null)[] = []
+  /** Grains by where they sound: 0 the world tier, 1 ambience, 2 the player. */
+  private gBufL: Float32Array[] = []; private gBufR: Float32Array[] = []
+  private gTier = new Uint8Array(GV); private gTierNow = 1
+  /** What the world's, the radio's and the city's voices send to the room, kept apart so that a ducked tier sends less to it too (the player's and the rest go to `send`). */
+  private sendW = new Float32Array(BLOCK); private sendM = new Float32Array(BLOCK); private sendA = new Float32Array(BLOCK)
+  /** Gain each tier ended the last block at (world, radio, ambience), and the low-pass state (two poles, two channels) and cutoff of each. */
+  private dkG = new Float32Array([1, 1, 1]); private dkZ = new Float64Array(12); private dkHz = new Float32Array([-1, -1, -1]); private dkC = new Float32Array([1, 1, 1])
+  /** For the checks: when set, each tier's mono sum after ducking (before the room and the limiter) is copied here at `stemAt`: player, world, radio, ambience. Never allocated here. */
+  stems: Float32Array[] | null = null; stemAt = 0
   private look: number; private lBuf: Float32Array[]; private lAt = 0; private lEnv = 0; private lGain = 1; private mfl = new Float32Array(4); private duck = 0; private dc = new Float64Array(4); private glue = 0
 
-  constructor(sr: number) {
+  constructor(sr: number, vehicle = false) {
+    this.vehicle = vehicle ? new VehicleAcoustics(sr) : null
+    if (vehicle) this.bus.push(new Float32Array(BLOCK), new Float32Array(BLOCK))
     this.sr = sr
     this.c80 = 1 - Math.exp((-TAU * 80) / sr)
     this.c300 = 1 - Math.exp((-TAU * 300) / sr)
@@ -128,6 +251,11 @@ export class Synth {
     this.lBuf = [new Float32Array(this.look), new Float32Array(this.look)]
     this.target.set([0, 0, 0, 0, 20000, 0, 0, 0, 0, 0, 20000, 0.9, 0.5, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20000, 0])
     this.target.set([0.55, 0, 0, 0.35, 0.018, 0, -0.7, 0.029, 0, 0.7, 0.043, 0, -0.35, 0.061, 0, 0.35], 31)
+    this.target.set([1, 1, 1, 20000, 20000, 20000], DUCK.world)
+    const b = this.bus
+    this.busL = [b[0], b[2], b[4], b[6], vehicle ? b[8] : null, this.drvL, this.ambL]
+    this.busR = [b[1], b[3], b[5], b[7], vehicle ? b[9] : null, this.drvR, this.ambR]
+    this.gBufL = [b[0], this.ambL, this.drvL]; this.gBufR = [b[1], this.ambR, this.drvR]
     this.now.set(this.target)
   }
 
@@ -200,11 +328,11 @@ export class Synth {
   private lpCoef(hz: number) { return hz >= 18000 ? 1 : 1 - Math.exp((-TAU * Math.max(40, hz)) / this.sr) }
 
   /** Fills `n` frames of left and right. */
-  render(L: Float32Array, R: Float32Array, n = L.length) {
-    for (let at = 0; at < n; at += BLOCK) this.block(L, R, at, Math.min(BLOCK, n - at))
+  render(L: Float32Array, R: Float32Array, n = L.length, input?: Float32Array[]) {
+    for (let at = 0; at < n; at += BLOCK) this.block(L, R, at, Math.min(BLOCK, n - at), input)
   }
 
-  private block(L: Float32Array, R: Float32Array, at: number, len: number) {
+  private block(L: Float32Array, R: Float32Array, at: number, len: number, input?: Float32Array[]) {
     const end = this.frame + len
     for (let i = this.waiting - 1; i >= 0; i--) {
       if (this.pending[i * NOTE] >= end) continue
@@ -213,15 +341,26 @@ export class Synth {
       this.pending.copyWithin(i * NOTE, (this.waiting - 1) * NOTE, this.waiting * NOTE)
       this.waiting--
     }
-    for (let i = 0; i < SETS; i++) this.now[i] += (this.target[i] - this.now[i]) * 0.035
-    for (const b of this.bus) b.fill(0, 0, len)
-    this.send.fill(0, 0, len)
+    for (let i = 0; i < DUCK.world; i++) this.now[i] += (this.target[i] - this.now[i]) * 0.035
+    // The ducks were smoothed by the mixer already: easing them again would only blunt the attack.
+    for (let i = DUCK.world; i < SETS; i++) this.now[i] = this.target[i]
+    for (let i = 0; i < this.bus.length; i++) this.bus[i].fill(0, 0, len)
+    this.drvL.fill(0, 0, len); this.drvR.fill(0, 0, len); this.ambL.fill(0, 0, len); this.ambR.fill(0, 0, len)
+    if (this.vehicle && input?.[0]) {
+      const left = input[0], right = input[1] ?? left
+      for (let i = 0; i < len; i++) {
+        this.bus[8][i] = left[at+i]
+        this.bus[9][i] = right[at+i]
+      }
+    }
+    this.send.fill(0, 0, len); this.sendW.fill(0, 0, len); this.sendM.fill(0, 0, len); this.sendA.fill(0, 0, len)
     let voices = 0
     for (let v = 0; v < MV; v++) if (this.mOn[v]) { voices++; this.modes(v, len) }
     for (let v = 0; v < SV; v++) if (this.sOn[v]) { voices++; this.string(v, len) }
     for (let v = 0; v < TV; v++) if (this.tOn[v]) { voices++; this.tone(v, len) }
     for (let v = 0; v < AV; v++) if (this.aOn[v]) { voices++; this.air(v, len) }
     this.beds(len)
+    this.vehicle?.mix(this.bus[8], this.bus[9], this.drvL, this.drvR, len)
     this.stats.voices = voices
     this.out(L, R, at, len)
     this.frame = end
@@ -233,7 +372,7 @@ export class Synth {
     if (!p) return
     const wait = Math.max(0, Math.round(q[i] - this.frame)), size = Math.min(8, Math.max(0.125, q[i + 3] || 1)), force = Math.min(1, Math.max(0.02, q[i + 4])), piece = q[i + 11] === 1, id = q[i + 11] >= 2 ? q[i + 11] | 0 : 0
     const pitch = Math.min(0.45 * this.sr, Math.max(16, q[i + 2] > 0 ? q[i + 2] : p.pitch / size))
-    const gl = Math.min(1, Math.max(0, q[i + 6])), gr = Math.min(1, Math.max(0, q[i + 7])), lp = q[i + 8] > 0 ? q[i + 8] : 20000, send = Math.min(1, Math.max(0, q[i + 9])), bus = q[i + 10] === 1 ? 1 : q[i + 10] === 2 ? 2 : q[i + 10] === 3 ? 3 : 0
+    const gl = Math.min(1, Math.max(0, q[i + 6])), gr = Math.min(1, Math.max(0, q[i + 7])), lp = q[i + 8] > 0 ? q[i + 8] : 20000, send = Math.min(1, Math.max(0, q[i + 9])), bus = this.vehicle && q[i + 10] === BUS.vehicle ? BUS.vehicle : q[i + 10] === 1 ? 1 : q[i + 10] === 2 ? 2 : q[i + 10] === 3 ? 3 : q[i + 10] === BUS.impact ? BUS.impact : q[i + 10] === BUS.ambient ? BUS.ambient : 0
     const gain = Math.min(1, Math.max(0, p.gain)) * force ** 1.2 * (piece ? 0.5 : 1)
     const v = p.strung ? this.pluck(p, wait, pitch, force, gain, id ? 0 : q[i + 5], gl, gr, lp, send, bus) : p.tone ? this.hold(p, wait, pitch, force, gain, id ? 1e6 : q[i + 5], gl, gr, lp, send, bus) : this.strike(p, wait, pitch, force, gain, p.how === 3 ? Math.max(0.02, id ? 30 : q[i + 5] || 0.3) : 0, piece, gl, gr, lp, send, bus)
     if (v < 0) { this.stats.dropped++; return }
@@ -259,7 +398,7 @@ export class Synth {
     for (let v = 0; v < n; v++) {
       if (!on[v]) return v
       // What is played by hand is never cut short for the world or the music, nor is what is heard in the head.
-      if ((buses[v] === 2 && bus !== 2) || (buses[v] === 3 && bus < 2)) continue
+      if ((buses[v] === 2 && bus !== 2) || (buses[v] === 3 && (bus < 2 || bus > 3))) continue
       const l = loud ? loud[v] : v
       if (l < least) { least = l; best = v }
     }
@@ -292,7 +431,7 @@ export class Synth {
     // The body of a blow on a thing that rings: the two meeting push the air once, low and short, under the ring (the
     // thump of a hammer on steel, of a clapper in a bell). Without it a ringing thing is a tone with no weight. Dull
     // stuff is its own thump. In the world only: a played note has none.
-    if (bus === 0 && !rub && !piece && !(p.pieces > 0) && p.ring > 0.2 && n < MM && this.mF[at] > 150) {
+    if ((bus === BUS.world || bus === BUS.vehicle) && !rub && !piece && !(p.pieces > 0) && p.ring > 0.2 && n < MM && this.mF[at] > 150) {
       const f = Math.min(150, Math.max(65, this.mF[at] * 0.3)), t60 = 0.09, r = Math.exp(-6.908 / (t60 * sr)), w = (TAU * f) / sr
       this.mF[at + n] = f; this.mR[at + n] = r; this.mA1[at + n] = 2 * r * Math.cos(w); this.mA2[at + n] = -r * r
       this.mB[at + n] = 0.4 * Math.sin(w); this.mY1[at + n] = 0; this.mY2[at + n] = 0
@@ -342,7 +481,7 @@ export class Synth {
 
   private hold(p: Compiled, wait: number, pitch: number, force: number, gain: number, dur: number, gl: number, gr: number, lp: number, send: number, bus: number) {
     let v = -1, oldest = -1
-    for (let k = 0; k < TV; k++) { if (!this.tOn[k]) { v = k; oldest = -1; break } if (((this.tBus[k] === 2 || this.tId[k]) && bus !== 2) || (this.tBus[k] === 3 && bus < 2)) continue; if (this.tAge[k] > oldest) { oldest = this.tAge[k]; v = k } }
+    for (let k = 0; k < TV; k++) { if (!this.tOn[k]) { v = k; oldest = -1; break } if (((this.tBus[k] === 2 || this.tId[k]) && bus !== 2) || (this.tBus[k] === 3 && (bus < 2 || bus > 3))) continue; if (this.tAge[k] > oldest) { oldest = this.tAge[k]; v = k } }
     if (v < 0) return -1
     if (oldest >= 0) this.stats.stolen++
     const sr = this.sr
@@ -374,7 +513,7 @@ export class Synth {
   // ── Voices ──────────────────────────────────────────────────────────────
   /** Puts a voice's block (in tmp from `s`) on its bus through its own low-pass, and some of it to the room. Returns the loudest sample. */
   private mix(s: number, len: number, gl: number, gr: number, c: number, z: number, send: number, bus: number): number {
-    const t = this.tmp, l = this.bus[bus * 2], r = this.bus[bus * 2 + 1], room = this.send
+    const t = this.tmp, l = this.busL[bus] ?? this.bus[0], r = this.busR[bus] ?? this.bus[1], room = bus === BUS.world ? this.sendW : bus === BUS.music ? this.sendM : bus === BUS.ambient ? this.sendA : this.send
     let peak = 0
     if (c === 1) {
       if (send === 0) {
@@ -598,14 +737,15 @@ export class Synth {
     for (let v = 0; v < GV; v++) {
       if (this.gOn[v]) continue
       const n = time * this.sr
-      this.gOn[v] = 1; this.gPh[v] = 0; this.gInc[v] = Math.min(0.4, f / this.sr); this.gMul[v] = 2 ** (chirp / n); this.gAmp[v] = amp; this.gDec[v] = Math.exp(-6.9 / n)
+      this.gOn[v] = 1; this.gTier[v] = this.gTierNow; this.gPh[v] = 0; this.gInc[v] = Math.min(0.4, f / this.sr); this.gMul[v] = 2 ** (chirp / n); this.gAmp[v] = amp; this.gDec[v] = Math.exp(-6.9 / n)
       this.gGl[v] = Math.sqrt(0.5 * (1 - pan)); this.gGr[v] = Math.sqrt(0.5 * (1 + pan))
       return
     }
   }
 
   private beds(len: number) {
-    const l = this.bus[0], r = this.bus[1], sr = this.sr, now = this.now, S = this.bed, dt = len / sr
+    const l = this.ambL, r = this.ambR, sr = this.sr, now = this.now, S = this.bed, dt = len / sr
+    this.gTierNow = 1
     const rain = now[SET.rain], wind = now[SET.wind], fire = now[SET.fire], surf = now[SET.surf], under = now[SET.under], rumble = now[SET.rumble]
     // What is over your head keeps the weather out: under a roof, under the sea, or inside an enclosed building.
     const open = 1 - Math.min(1, Math.max(0, Math.max(now[SET.cover], now[ACOUSTIC.enclosure] * 0.72)))
@@ -690,14 +830,18 @@ export class Synth {
       S[40] = a; S[41] = b
       if (this.rand() < 2.4 * under * dt) this.grain(300 + 900 * this.rand(), 0.03 + 0.06 * this.rand(), 0.06 + 0.6 * this.rand() ** 3, 0.6, this.rand() * 2 - 1)
     }
+    this.gTierNow = 0
+    const wl0 = this.bus[0], wr0 = this.bus[1]
     if (rumble > 0.003) {
       // Rubble shifting: a low grinding with stones knocking in it.
       const pan = now[SET.rumblePan], gl = Math.sqrt(0.5 * (1 - pan)), gr = Math.sqrt(0.5 * (1 + pan))
       let a = S[44], b = S[45], c = S[46]
-      for (let i = 0; i < len; i++) { const n1 = this.rand() * 2 - 1; a += c80 * (n1 - a); b += c300 * (n1 - b); c += c80 * (b - c); const y = (a * 3 + c * 1.5) * rumble; l[i] += y * gl; r[i] += y * gr }
+      for (let i = 0; i < len; i++) { const n1 = this.rand() * 2 - 1; a += c80 * (n1 - a); b += c300 * (n1 - b); c += c80 * (b - c); const y = (a * 3 + c * 1.5) * rumble; wl0[i] += y * gl; wr0[i] += y * gr }
       S[44] = a; S[45] = b; S[46] = c
       for (let k = 30 * rumble * dt; k > 0; k--) if (this.rand() < k) this.grain(180 + 1400 * this.rand() ** 2, 0.004 + 0.02 * this.rand(), rumble * (0.05 + 0.2 * this.rand() ** 2), -0.2, Math.max(-1, Math.min(1, pan + (this.rand() - 0.5) * 0.6)))
     }
+    this.gTierNow = 2
+    const vehicleL = this.bus[8] ?? this.drvL, vehicleR = this.bus[9] ?? this.drvR
     // Driven vehicle: combustion engine growl (`engineKind = 0`), electric car AVAS + inverter whine (`engineKind = 1`),
     // or electric scooter brushless hub-motor whirr (`engineKind = 2`), plus tire screech and surface-aware road roll.
     const rpm = now[SET.engineRpm], load = now[SET.engineLoad], tone = now[SET.engineTone], boost = now[SET.turboBoost]
@@ -720,7 +864,7 @@ export class Synth {
           const nz = this.rand() * 2 - 1
           air += c1200 * (nz - air)
           const y = aSig + iSig + air * 0.015 * (load + boost) * fade
-          l[i] += y * 0.98; r[i] += y * 1.02
+          vehicleL[i] += y * 0.98; vehicleR[i] += y * 1.02
         }
         S[50] = phA; S[52] = phI; S[55] = air
       } else if (engineKind === 2) {
@@ -733,7 +877,7 @@ export class Synth {
           phH += incH; if (phH >= 1) phH -= 1
           phB += incB; if (phB >= 1) phB -= 1
           const y = (0.65 * Math.sin(TAU * phH) + 0.22 * Math.sin(TAU * phH * 2) + 0.14 * Math.sin(TAU * phB)) * amp
-          l[i] += y; r[i] += y
+          vehicleL[i] += y; vehicleR[i] += y
         }
         S[50] = phH; S[52] = phB
       } else {
@@ -761,7 +905,7 @@ export class Synth {
           z1 = 2 * v1 - z1; z2 = 2 * v2 - z2
           const spool = Math.sin(TAU * tph) * turboOn * 0.046 * fade + (boost > 0.01 ? (Math.sin(TAU * tph * 1.5) * 0.45 + air * 0.9) * boost * 0.055 * fade : 0)
           const y = (v2 * 0.85 + v1 * 0.22 * load) * amp + spool
-          l[i] += y * 0.96; r[i] += y * 1.04
+          vehicleL[i] += y * 0.96; vehicleR[i] += y * 1.04
         }
         S[50] = ph; S[51] = sub; S[52] = tph; S[53] = z1; S[54] = z2; S[55] = air
       }
@@ -797,7 +941,7 @@ export class Synth {
         scL += c1200 * (n1 - scL); scR += c1200 * (n2 - scR)
         const sL = Math.tanh((v1 * 1.1 + w1 * 0.55) * 0.45) * sqAmp + scL * scrubAmp
         const sR = Math.tanh((w1 * 1.1 + v1 * 0.55) * 0.45) * sqAmp + scR * scrubAmp
-        l[i] += sL; r[i] += sR
+        vehicleL[i] += sL; vehicleR[i] += sR
       }
       S[61] = x1; S[62] = x2; S[63] = y1; S[64] = y2; S[65] = scL; S[66] = scR
       if (rough > 0.25) for (let k = 45 * slip * rough * dt; k > 0; k--) if (this.rand() < k) this.grain(400 + 2400 * this.rand() ** 2, 0.003 + 0.012 * this.rand(), 0.08 * slip * rough, -0.35, this.rand() * 2 - 1)
@@ -810,7 +954,7 @@ export class Synth {
         const n1 = this.rand() * 2 - 1, n2 = this.rand() * 2 - 1
         r1 += c80 * (n1 - r1); r2 += c300 * (n2 - r2); r3 += c1200 * (n1 - r3)
         const lo = r1 * 1.6 + r2 * 0.55, hi = (r3 - r2) * 0.22
-        l[i] += (lo + hi) * amp; r[i] += (lo - hi * 0.6) * amp
+        vehicleL[i] += (lo + hi) * amp; vehicleR[i] += (lo - hi * 0.6) * amp
       }
       S[70] = r1; S[71] = r2; S[72] = r3
       if (rough > 0.3) for (let k = 28 * roll * rough * dt; k > 0; k--) if (this.rand() < k) this.grain(260 + 1800 * this.rand() ** 2, 0.003 + 0.01 * this.rand(), 0.05 * roll * rough, -0.25, this.rand() * 2 - 1)
@@ -819,14 +963,65 @@ export class Synth {
       if (!this.gOn[v]) continue
       let ph = this.gPh[v], inc = this.gInc[v], amp = this.gAmp[v]
       const mul = this.gMul[v], dec = this.gDec[v], gl = this.gGl[v], gr = this.gGr[v]
-      for (let i = 0; i < len; i++) { ph += inc; if (ph >= 1) ph -= 1; inc *= mul; amp *= dec; const y = Math.sin(TAU * ph) * amp; l[i] += y * gl; r[i] += y * gr }
+      const gl2 = this.gBufL[this.gTier[v]], gr2 = this.gBufR[this.gTier[v]]
+      for (let i = 0; i < len; i++) { ph += inc; if (ph >= 1) ph -= 1; inc *= mul; amp *= dec; const y = Math.sin(TAU * ph) * amp; gl2[i] += y * gl; gr2[i] += y * gr }
       this.gPh[v] = ph; this.gInc[v] = Math.min(0.45, inc); this.gAmp[v] = amp
       if (amp < 1e-4) this.gOn[v] = 0
     }
   }
 
   // ── The room, the buses, the ceiling ────────────────────────────────────
+  /**
+   * One lower tier ducked and dulled: `k` 0 the world's, 1 the radio's (low-pass only: its gain is taken after the glue
+   * so that the duck is as deep as it says), 2 the city's ambience. The gain is ramped across the block from where the
+   * last block left it; below 18 kHz two poles take the top off. Nothing is done while the tier is neutral.
+   */
+  private duckTier(k: number, l: Float32Array, r: Float32Array, gain: number, hz: number, len: number) {
+    const z = this.dkZ, o = k * 4
+    if (hz !== this.dkHz[k]) { this.dkHz[k] = hz; this.dkC[k] = this.lpCoef(hz) }
+    const c = this.dkC[k]
+    if (c < 1) {
+      let a = z[o], b = z[o + 1], d = z[o + 2], e = z[o + 3]
+      for (let i = 0; i < len; i++) { a += c * (l[i] - a); b += c * (a - b); d += c * (r[i] - d); e += c * (d - e); l[i] = b; r[i] = e }
+      z[o] = a; z[o + 1] = b; z[o + 2] = d; z[o + 3] = e
+    } else if (len > 0) { z[o] = z[o + 1] = l[len - 1]; z[o + 2] = z[o + 3] = r[len - 1] }
+    if (k === 1) return
+    const g0 = this.dkG[k]
+    if (g0 !== 1 || gain !== 1) {
+      const step = (gain - g0) / len
+      let g = g0
+      for (let i = 0; i < len; i++) { g += step; l[i] *= g; r[i] *= g }
+    }
+    this.dkG[k] = gain
+  }
+
+  /** The tiers of the mix before the room: the world's and the city's ducked, the player's left alone, and all three joined on the world bus. */
+  private tiers(len: number) {
+    const now = this.now, wl = this.bus[0], wr = this.bus[1], al = this.ambL, ar = this.ambR, dl = this.drvL, dr = this.drvR, st = this.stems
+    const gw = this.dkG[0], gr = this.dkG[1], ga = this.dkG[2]
+    this.duckTier(0, wl, wr, now[DUCK.world], now[DUCK.worldLp], len)
+    this.duckTier(2, al, ar, now[DUCK.ambience], now[DUCK.ambienceLp], len)
+    this.duckTier(1, this.bus[2], this.bus[3], 1, now[DUCK.radioLp], len)
+    if (st) {
+      const n = Math.min(len, st[0].length - this.stemAt), at = this.stemAt
+      for (let i = 0; i < n; i++) { st[0][at + i] = 0.5 * (dl[i] + dr[i]); st[1][at + i] = 0.5 * (wl[i] + wr[i]); st[3][at + i] = 0.5 * (al[i] + ar[i]) }
+    }
+    for (let i = 0; i < len; i++) { wl[i] += al[i] + dl[i]; wr[i] += ar[i] + dr[i] }
+    // What the ducked tiers send to the room is brought down with them (the room's own sound is not touched: only how much of these goes in).
+    const send = this.send
+    this.joinSend(send, this.sendW, gw, now[DUCK.world], len)
+    this.joinSend(send, this.sendM, gr, now[DUCK.radio], len)
+    this.joinSend(send, this.sendA, ga, now[DUCK.ambience], len)
+  }
+  /** `from` into `into`, ramped from gain `g0` to `g1` across the block. */
+  private joinSend(into: Float32Array, from: Float32Array, g0: number, g1: number, len: number) {
+    const step = (g1 - g0) / len
+    let g = g0
+    for (let i = 0; i < len; i++) { g += step; into[i] += from[i] * g }
+  }
+
   private out(L: Float32Array, R: Float32Array, at: number, len: number) {
+    this.tiers(len)
     const now = this.now, sr = this.sr, [wl, wr, ml, mr, pl, pr, hl, hr] = this.bus, send = this.send
     // The room: what was sent waits 12 ms, then goes round four lines that feed each other, losing their top as they go.
     const time = Math.min(8, Math.max(0.1, now[SET.roomTime])), back = now[SET.roomGain], pre = this.rPre, rb = this.rBuf, rl = this.rLen, rz = this.rZ, ra = this.rAt
@@ -948,12 +1143,16 @@ export class Synth {
     // to take hold, it let each blow through and pulled down what rang after it: the blows stood out more, not less.)
     const glueDown = this.glueDown
     let glue = this.glue
+    // The radio's tier: ducked after the glue, ramped across the block.
+    const rgT = now[DUCK.radio], rg0 = this.dkG[1], rgStep = (rgT - rg0) / len, stm = this.stems ? this.stems[2] : null, stAt = this.stemAt
+    let rg = rg0
     for (let i = 0; i < len; i++) {
       const w = Math.abs(wl[i]) + Math.abs(wr[i])
       duck = w > duck ? w : duck * ease
       const mb = Math.max(Math.abs(ml[i]), Math.abs(mr[i]))
       glue = mb > glue ? mb : glue * glueDown
-      const under = (music / (1 + 2.5 * Math.min(1, duck))) * (glue > 0.05 ? (0.05 / glue) ** 0.55 : 1) * 2.4
+      const under = (music / (1 + 2.5 * Math.min(1, duck))) * (glue > 0.05 ? (0.05 / glue) ** 0.55 : 1) * 2.4 * (rg += rgStep)
+      if (stm !== null && stAt + i < stm.length) stm[stAt + i] = 0.5 * (ml[i] + mr[i]) * under
       let el = wl[i] * world * quiet, er = wr[i] * world * quiet
       if (ec < 1) { e[0] += ec * (el - e[0]); e[1] += ec * (e[0] - e[1]); e[2] += ec * (er - e[2]); e[3] += ec * (e[2] - e[3]); el = e[1]; er = e[3] } else { e[0] = el; e[1] = el; e[2] = er; e[3] = er }
       let l = (el + ml[i] * under + pl[i] * play) * master, r = (er + mr[i] * under + pr[i] * play) * master
@@ -978,16 +1177,131 @@ export class Synth {
       if (o > peak) peak = o
       L[at + i] = ol; R[at + i] = or
     }
+    this.dkG[1] = rgT; if (this.stems) this.stemAt += len
     this.glue = glue; this.duck = duck; this.lEnv = env; this.lGain = gain; this.lAt = lat; this.stats.peak = peak; this.stats.held = held
     if (bad) { this.silence(); L.fill(0, at, at + len); R.fill(0, at, at + len) }
   }
 
   /** Everything stops and is forgotten: after a number that is not a number, which nothing should ever make. */
   silence() {
+    this.vehicle?.clear()
     this.stats.reset++
-    for (const on of [this.mOn, this.sOn, this.tOn, this.aOn, this.gOn]) on.fill(0)
-    for (const b of [...this.rBuf, ...this.lBuf, ...this.hBuf, this.rPre, this.rZ, this.erBuf, this.erZ, this.mfl, this.sBuf]) b.fill(0)
+    this.mOn.fill(0); this.sOn.fill(0); this.tOn.fill(0); this.aOn.fill(0); this.gOn.fill(0)
+    for (let i = 0; i < this.rBuf.length; i++) this.rBuf[i].fill(0)
+    for (let i = 0; i < this.lBuf.length; i++) this.lBuf[i].fill(0)
+    for (let i = 0; i < this.hBuf.length; i++) this.hBuf[i].fill(0)
+    this.rPre.fill(0); this.rZ.fill(0); this.erBuf.fill(0); this.erZ.fill(0); this.mfl.fill(0); this.sBuf.fill(0)
     this.bed.fill(0); this.dc.fill(0); this.hZ.fill(0); this.ear.fill(0); this.hLive = 0; this.erLive = 0; this.glue = 0; this.duck = 0; this.lEnv = 0; this.lGain = 1
+    this.dkZ.fill(0); this.drvL.fill(0); this.drvR.fill(0); this.ambL.fill(0); this.ambR.fill(0)
+  }
+}
+
+// ── A car's own engine (#715) ─────────────────────────────────────────────
+// Loops rendered by engine-sim (engine/sound/engine-loops.mjs), each a whole number of engine cycles at one rpm, on
+// load and off load. Every loop is read from one engine phase (cycles turned so far), so two rungs sounding together
+// are in step and their crossfade (amplitude, by log rpm) neither swells nor cancels. Rung k reads its sample at
+// ((phase + shift_k) mod cycles_k) * samplesPerCycle_k: at any rpm, at the pitch that rpm asks, with no drift. The
+// shifts are found here when the loops arrive, by lining up each rung's mean cycle with its neighbour's, so a decoder
+// that moves the file by a few milliseconds cannot put rungs out of step. Measured (#715): the worst dip between two
+// rungs went from -17.5 dB at random phase to -1.9 dB.
+
+export interface EngineLoop { rpm: number; on: boolean; cycles: number; data: Float32Array }
+interface Rung { rpm: number; data: Float32Array; n: number; cycles: number; per: number; shift: number }
+
+/** Points in a cycle's template, for lining rungs up. */
+const ENGINE_TEMPLATE = 512
+
+/** A cycle of `r` averaged over its cycles, ENGINE_TEMPLATE points long. */
+function engineTemplate(r: Rung): Float64Array {
+  const t = new Float64Array(ENGINE_TEMPLATE)
+  for (let c = 0; c < r.cycles; c++) {
+    for (let j = 0; j < ENGINE_TEMPLATE; j++) {
+      const q = (c + j / ENGINE_TEMPLATE) * r.per, i = Math.floor(q), f = q - i
+      t[j] += r.data[i % r.n] * (1 - f) + r.data[(i + 1) % r.n] * f
+    }
+  }
+  return t
+}
+
+/** How far (a fraction of a cycle) `b` must be read ahead to line up with `a`. */
+function engineLag(a: Float64Array, b: Float64Array): number {
+  let best = -Infinity, at = 0
+  for (let s = 0; s < ENGINE_TEMPLATE; s++) {
+    let c = 0
+    for (let j = 0; j < ENGINE_TEMPLATE; j++) c += a[j] * b[(j + s) % ENGINE_TEMPLATE]
+    if (c > best) { best = c; at = s }
+  }
+  return at / ENGINE_TEMPLATE
+}
+
+export class EngineLoops {
+  on: Rung[] = []
+  off: Rung[] = []
+  /** Engine cycles per minute for each rpm: 1/2 for a four-stroke, 1 for a two-stroke. */
+  perRev = 0.5
+  phase = 0
+  /** Where the game wants it (set from the page) and where it is (eased toward that per sample). */
+  want = { rpm: 0, throttle: 0, level: 0 }
+  rpm = 0; throttle = 0; level = 0
+  readonly sr: number
+
+  constructor(sampleRate: number) { this.sr = sampleRate }
+
+  /** Takes an engine's loops (`stroke` 4 or 2) and lines every rung up with the one below it, off load with on load. */
+  load(loops: EngineLoop[], stroke = 4): void {
+    this.perRev = 2 / stroke
+    const rung = (l: EngineLoop): Rung => ({ rpm: l.rpm, data: l.data, n: l.data.length, cycles: l.cycles, per: l.data.length / l.cycles, shift: 0 })
+    this.on = loops.filter((l) => l.on).map(rung).sort((a, b) => a.rpm - b.rpm)
+    this.off = loops.filter((l) => !l.on).map(rung).sort((a, b) => a.rpm - b.rpm)
+    let anchor: Float64Array | null = null
+    for (const set of [this.on, this.off]) {
+      let prev: Float64Array | null = null
+      for (let k = 0; k < set.length; k++) {
+        const t = engineTemplate(set[k])
+        const ref = prev ?? anchor
+        if (ref) set[k].shift = ((k ? set[k - 1].shift : this.on[0]?.shift ?? 0) + engineLag(ref, t)) % 1
+        if (k === 0 && !anchor) anchor = t
+        prev = t
+      }
+    }
+    this.level = 0
+  }
+
+  /** Adds the engine into `out` for `frames` samples. */
+  render(out: Float32Array, frames: number): void {
+    const on = this.on, off = this.off
+    if (!on.length && !off.length) return
+    const sr = this.sr, w = this.want
+    const kRpm = 1 - Math.exp(-1 / (0.025 * sr)), kThrottle = 1 - Math.exp(-1 / (0.06 * sr)), kLevel = 1 - Math.exp(-1 / (0.035 * sr))
+    for (let i = 0; i < frames; i++) {
+      this.rpm += (w.rpm - this.rpm) * kRpm
+      this.throttle += (w.throttle - this.throttle) * kThrottle
+      this.level += (w.level - this.level) * kLevel
+      this.phase += this.rpm * this.perRev / 60 / sr
+      if (this.level < 1e-5) continue
+      const t = this.throttle * Math.PI / 2
+      out[i] += this.level * (Math.sin(t) * this.sample(on) + Math.cos(t) * this.sample(off))
+    }
+  }
+
+  /** The set's two rungs either side of the rpm, crossfaded by amplitude on log rpm. */
+  private sample(set: Rung[]): number {
+    const last = set.length - 1
+    if (last < 0) return 0
+    const rpm = this.rpm
+    if (rpm <= set[0].rpm) return this.read(set[0])
+    if (rpm >= set[last].rpm) return this.read(set[last])
+    let k = 0
+    while (set[k + 1].rpm < rpm) k++
+    const t = Math.log(rpm / set[k].rpm) / Math.log(set[k + 1].rpm / set[k].rpm)
+    return (1 - t) * this.read(set[k]) + t * this.read(set[k + 1])
+  }
+
+  private read(r: Rung): number {
+    let c = (this.phase + r.shift) % r.cycles
+    if (c < 0) c += r.cycles
+    const q = c * r.per, i = Math.floor(q), f = q - i
+    return r.data[i % r.n] * (1 - f) + r.data[(i + 1) % r.n] * f
   }
 }
 
@@ -1001,12 +1315,23 @@ declare const currentFrame: number
 if (typeof AudioWorkletProcessor !== 'undefined') {
   const clock = typeof performance !== 'undefined' ? () => performance.now() : () => Date.now()
   class Voice extends AudioWorkletProcessor {
-    synth = new Synth(sampleRate)
+    synth: Synth
     told = 0; spent = 0; worst = 0; blocks = 0
-    constructor() {
+    constructor(options?: AudioWorkletNodeOptions) {
       super()
+      this.synth = new Synth(sampleRate, options?.processorOptions?.vehicle === true)
       this.port.onmessage = (e: MessageEvent) => {
         const m = e.data
+        if (m === 'stats') {
+          this.port.postMessage({ ...this.synth.stats, named: this.synth.named(), frame: currentFrame, ms: this.spent / this.blocks, worst: this.worst, blocks: this.blocks })
+          this.spent = 0; this.worst = 0; this.blocks = 0
+          this.synth.stats.peak = 0; this.synth.stats.held = 1
+          return
+        }
+        if (m.vehicle) {
+          this.synth.vehicle?.update(m.vehicle, m.dt)
+          this.port.postMessage('vehicle-ready')
+        }
         if (m.define) this.synth.define(m.define[0], m.define[1])
         if (m.notes) this.synth.notes(m.notes)
         if (m.set) for (let i = 0; i + 1 < m.set.length; i += 2) this.synth.set(m.set[i], m.set[i + 1])
@@ -1017,20 +1342,38 @@ if (typeof AudioWorkletProcessor !== 'undefined') {
         if (m.acoustics) this.synth.acoustics(m.acoustics)
       }
     }
-    process(_: Float32Array[][], outputs: Float32Array[][]) {
+    process(inputs: Float32Array[][], outputs: Float32Array[][]) {
       const out = outputs[0], t0 = clock()
       this.synth.frame = currentFrame
-      this.synth.render(out[0], out[1] ?? out[0], out[0].length)
+      this.synth.render(out[0], out[1] ?? out[0], out[0].length, inputs[0])
       const ms = clock() - t0
       this.spent += ms; this.blocks++
       if (ms > this.worst) this.worst = ms
       if (currentFrame - this.told >= sampleRate) {
-        this.port.postMessage({ ...this.synth.stats, named: this.synth.named(), frame: currentFrame, ms: this.spent / this.blocks, worst: this.worst, blocks: this.blocks })
-        this.told = currentFrame; this.spent = 0; this.worst = 0; this.blocks = 0
-        this.synth.stats.peak = 0; this.synth.stats.held = 1
+        this.port.postMessage('stats-ready')
+        this.told = currentFrame
       }
       return true
     }
   }
   registerProcessor('village-voice', Voice)
+
+  // Messages in: {loops: EngineLoop[], stroke} (an empty list stops it), {want: [rpm, throttle 0..1, level]}.
+  class Engine extends AudioWorkletProcessor {
+    engine = new EngineLoops(sampleRate)
+    constructor() {
+      super()
+      this.port.onmessage = (e: MessageEvent) => {
+        const m = e.data
+        if (m.loops) this.engine.load(m.loops, m.stroke)
+        if (m.want) { const w = this.engine.want; w.rpm = m.want[0]; w.throttle = m.want[1]; w.level = m.want[2] }
+      }
+    }
+    process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+      const out = outputs[0][0]
+      if (out) this.engine.render(out, out.length)
+      return true
+    }
+  }
+  registerProcessor('village-engine', Engine)
 }

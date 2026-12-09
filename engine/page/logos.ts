@@ -134,12 +134,17 @@ export const MARKS: Record<string, Mark> = {
 /** How finely a glyph is drawn to be read as pixel art: pixels a unit of its square of 24. */
 const FINE = 20
 const glyphs = new Map<string, Uint8ClampedArray>()
-/** Its glyph in flat colours as its pixel art at `side` px draws it, FINE pixels a unit (drawn once). */
+/**
+ * Its glyph in flat colours as its pixel art at `side` px draws it, FINE pixels a unit (drawn once). Its canvas is kept
+ * in memory (`willReadFrequently`): Chrome draws a 2D canvas on the GPU by default, and reading one back waits for
+ * every frame the GPU has queued. In a race that read took 197 ms the first time a sign came into view (#704, Bay to
+ * Broadway at 361 m); test/canvas-readback.mjs holds every read-back canvas of the page to this.
+ */
 const glyphOf = (mark: Mark, side: number) => {
   const fine = side >= (mark.pixels.finer ?? 0), key = `${mark.name}${fine ? ' fine' : ''}`
   let got = glyphs.get(key)
   if (!got) {
-    const paper = new OffscreenCanvas(24 * FINE, 24 * FINE), pen = paper.getContext('2d')!
+    const paper = new OffscreenCanvas(24 * FINE, 24 * FINE), pen = paper.getContext('2d', { willReadFrequently: true })!
     pen.scale(FINE, FINE); mark.pixels.paint(pen, fine)
     glyphs.set(key, (got = pen.getImageData(0, 0, 24 * FINE, 24 * FINE).data))
   }
@@ -220,7 +225,7 @@ export function sign(pen: Pen, mark: Mark, w: number, h: number, legs = 0, seen?
   // Drawn at its own size and sampled 10 to 25 times over, a pixel shown was one point of it, and Twitch's eyes, the
   // X's strokes and the "in" fell between the points (#450, ~/.village/engine/sf/logos). Under ART pixels tall, as
   // pixel art (`art`); over, its own lines, smoothed.
-  const up = Math.max(1, Math.min(h, Math.floor(seen[1]))), across = Math.max(1, Math.min(w, Math.floor(seen[0]))), small = new OffscreenCanvas(across, up), drawn = small.getContext('2d')!
+  const up = Math.max(1, Math.min(h, Math.floor(seen[1]))), across = Math.max(1, Math.min(w, Math.floor(seen[0]))), small = new OffscreenCanvas(across, up), drawn = small.getContext('2d', { willReadFrequently: true })!
   if (up < ART) art(drawn, mark, across, up)
   else { drawn.scale(across / w, up / h); mark.draw(drawn, w, h) }
   pen.save(); pen.imageSmoothingEnabled = false; pen.drawImage(small, 0, 0, w, h); pen.restore()

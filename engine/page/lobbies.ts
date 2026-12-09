@@ -28,6 +28,7 @@ import { where } from './bay.ts'
 import { legends } from './typeface.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
+import { save } from './save.ts'
 
 /** Where the lobby a join chose waits while the page loads again (main.ts takes it): this tab's, never the address. */
 export const TICKET = 'village.join'
@@ -58,8 +59,8 @@ const upFor = (since: number, short = false) => {
   const s = Math.max(0, Date.now() / 1000 - since)
   return s < 60 ? (short ? 'now' : 'just now') : s < 3600 ? `${Math.floor(s / 60)}${short ? 'm' : ' min'}` : s < 86400 ? `${Math.floor(s / 3600)}${short ? 'h' : ' h'}` : `${Math.floor(s / 86400)}${short ? 'd' : ' d'}`
 }
-const named = () => { try { return localStorage.getItem(NAME) ?? '' } catch { return '' } }
-const keepName = (name: string) => { try { if (name) localStorage.setItem(NAME, name); else localStorage.removeItem(NAME) } catch { /* a window that keeps nothing */ } }
+const named = () => { try { return save.prefs.getItem(NAME) ?? '' } catch { return '' } }
+const keepName = (name: string) => { try { if (name) save.prefs.setItem(NAME, name); else save.prefs.removeItem(NAME) } catch { /* a window that keeps nothing */ } }
 
 /** What a refusal says, and what to do next. */
 function said(why: Why, o: { message?: string; wait?: number; pin?: string } = {}): [string, string] {

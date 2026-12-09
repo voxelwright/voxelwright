@@ -13,16 +13,23 @@ WebAssembly JS API, and the probes below.
 
 ## Toolchain
 
-- `rustup target add wasm32-unknown-unknown` is the only thing added to the machine. No
-  wasm-bindgen, wasm-pack, wasm-opt or emscripten: nothing generates glue.
+- `rustup target add wasm32-unknown-unknown` is the only required toolchain addition. No
+  wasm-bindgen, wasm-pack, or emscripten: nothing generates glue. When `wasm-opt` (Binaryen) is
+  installed in `PATH`, `engine/core/build.mjs --release` also runs `wasm-opt -O3 --enable-simd --enable-bulk-memory`
+  (plus Rust's standard Wasm features) post-link and includes its version in the cache key.
 - `engine/core/.cargo/config.toml` turns on `+simd128,+bulk-memory` for the wasm target.
   The probe page found 128-bit SIMD in every browser it met. `fine.rs` uses `core::arch::wasm32`
   SIMD (`i32x4_add`) for 3D prefix sums in `facesWithSmooth`; the rest comes from the compiler.
-- `npm run core` (in `engine/`) builds release wasm and copies it to `engine/page/core.wasm`,
-  which is ignored by git. A fresh checkout needs it before the city page works.
+- `npm run core` (in `engine/`) builds the `fast-wasm` profile (opt-level 2, no LTO, 16 codegen units, incremental:
+  about 5 s a rebuild against 35 s) and copies it to `engine/page/core.wasm`; `npm run core -- --release` builds the
+  production profile, which CI and every deploy use. Without a flag, `CI` set means release.
+  The file is ignored by git. A fresh checkout needs it before the city page works.
 - The build passes `--remap-path-prefix` through `cargo --config`, which adds to the target's flags in
   `.cargo/config.toml`. Do not move it to `RUSTFLAGS`: an environment variable replaces those flags and SIMD goes with them.
-- Release profile: `opt-level 3`, `lto`, one codegen unit, `panic = "abort"`. With SF packs, heroes,
+- Release profile: `opt-level 3`, `lto`, one codegen unit, `panic = "abort"`, `strip = true`; `fast-wasm` inherits it with `opt-level 2`,
+  no LTO, 16 codegen units and incremental builds (the wasm is a little bigger and slower; same code, same panic mode).
+- Layouts shared with TypeScript (`RoomSignature`, `PathSignature`, `Deform`, BVH and cluster-light structs) are locked by
+  `core/src/abi_check.rs` (an exported JSON table) and `test/ffi-abi.mjs`; the two Rust/JS mirrors by `test/wasm-parity.mjs`. With SF packs, heroes,
   living vehicles, and `fine.rs` meshing/sculpting, `engine/page/core.wasm` is ~983 kB raw.
 
 ## How it is called
@@ -41,8 +48,11 @@ WebAssembly JS API, and the probes below.
 - One instance in each worker (`engine/page/worker.ts`) and one on the main thread for small
   questions (`ground_at`). No shared memory, no wasm threads: answers go back as transferred
   typed arrays.
-- Loading: `WebAssembly.instantiateStreaming(fetch('/page/core.wasm'), {})` in a page (the
-  server sends `application/wasm`), `WebAssembly.instantiate(bytes, {})` in Node.
+- Loading: the page compiles the Wasm core once via `WebAssembly.compileStreaming(fetch(url))`
+  (with `WebAssembly.compile(arrayBuffer)` fallback) in `engine/page/bay.ts` (`compileCore`), instantiates
+  via `WebAssembly.instantiate(module, {})`, and shares the compiled `WebAssembly.Module` to `worker.ts`,
+  `mover.ts`, `streetfaces.ts`, and `robotaxi-maker.ts` (`share` / `shareCore` / `recore`) so workers
+  instantiate with zero re-fetch and zero re-compile; Node loads `WebAssembly.instantiate(bytes, {})`.
 
 ## What belongs in Rust first (and what does not)
 
@@ -60,7 +70,7 @@ from TypeScript to `engine/core/src/fine.rs` gave 3.6× to 7.5× speedups with b
   intermediate grids inside Wasm linear memory eliminates repeated JS typed-array allocations
   and JS↔Wasm marshaling copies.
 - **Deterministic world, tree, and simulation rules** shared across browser Web Workers and
-  Node (`city.rs`, `bay.rs`, `tree.rs`, `support.rs`, `bodies.rs`).
+  Node (`city.rs`, `bay.rs`, `tree.rs`, `support.rs`, `bodies/`).
 
 **Keep in TypeScript (or WGSL) instead of reflexively porting:**
 

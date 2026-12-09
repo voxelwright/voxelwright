@@ -249,7 +249,7 @@ mkdirSync(OUT, { recursive: true })
 const made = []
 if (args.only !== 'server') for (const p of platforms) made.push(master(p, version, epoch))
 if (args.only !== 'master') {
-  run('node', ['core/build.mjs'], { cwd: ENGINE, stdio: ['ignore', 'inherit', 'inherit'] })
+  run('node', ['core/build.mjs', '--release'], { cwd: ENGINE, stdio: ['ignore', 'inherit', 'inherit'] })
   const files = serverFiles()
   console.log(`the server's engine files: ${files.length}`)
   for (const p of platforms) made.push(await server(p, version, epoch, files))

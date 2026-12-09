@@ -29,12 +29,17 @@
 //   ?fardetail=0.75      how many pixels across a face must be to be drawn
 //   ?farlanding=<url>    a landing cut's landing.json (sf/far/landing.mjs), for a release that does not list one
 //   ?farcutfit=1.6       how many times taller than the cut's tallest picture it is still trusted as the whole of the landing's
-import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
+import { DEPTH, FAR, NEAR, withShader, type Target } from '../probe/gpu.ts'
 import { AIR, EDITED, EDITS, FOG, GLOBALS, HANDOVER, LANDMARK_LIGHT, LEAF_NIGHT, LIGHT, NEON_LIGHT, NEON_LIGHTS, NIGHT_WALL, NOISE, PANE_LIGHT, SCREEN, bounded, type Marcher, type View } from './march.ts'
-import { BUDGET as HELD, TIER } from './bay.ts'
+import { BUDGET as HELD, TIER, lookaheadOf } from './bay.ts'
+import { createVelocityTracker, lookahead } from './perf-mode.ts'
 import { LOCAL } from './local.ts'
+import { mark, FAR_UPLOAD } from './pace-probe.ts'
+import { streamFar } from './stream-probe.ts'
+import { uploadFaces } from './far-upload.ts'
 import { LOCKERS, SLOTS } from './lockers.ts'
-import { PACKS_ENABLED, isPackCached, readPackedBytes } from './pack.ts'
+import { PACKS_ENABLED } from './pack.ts'
+import { farFetcher } from './far-fetch.ts'
 import { releaseBuffer } from './wasm.ts'
 
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -68,7 +73,7 @@ struct V {
 // run on from one to the next); its turn, a column at a time.
 // A landmark's section (whole 1) has every face drawn, each at least a pixel across. A tree's crown (whole 2) is
 // leaf: by night it takes the city's glow and the street's lamps (LEAF_NIGHT).
-struct B { pos: vec3f, cell: f32, nth: u32, u0: f32, w0: f32, whole: u32, c0: vec3f, pad3: f32, c2: vec3f, pad4: f32 }
+struct B { pos: vec3f, cell: f32, nth: u32, u0: f32, w0: f32, whole: u32, c0: vec3f, born: f32, c2: vec3f, pad4: f32 }
 struct Style { size: vec4f, glass: vec4f }
 struct Styles { s: array<Style, 16> }
 @group(0) @binding(0) var<uniform> v: V;
@@ -199,8 +204,14 @@ fn ours(in: Out) -> bool {
   let stepAlong = fwidth(dot(in.seen, v.forward));
   // Where the world was changed, the cells hold the change, however far off.
   if (edited(in.seen)) { return false; }
+  // Smooth 0.35 s screen-space IGN dissolve-in when a newly streamed far-model tile or finer detail band arrives.
+  if (b.born > 0.0 && v.light.w > 0.0) {
+    let age = (v.light.w - b.born) / 0.35;
+    if (age < 1.0 && handoverIgn(in.pos.xy + vec2f(f32((in.id ^ b.nth) & 31u) * 7.0, 0.0)) > max(age, 0.0)) { return false; }
+  }
   let dist = length(in.seen);
-  let reach = reachAt(in.seen, v.reach, v.wedge, v.bear, v.keep0, v.keep1);
+  let baseReach = reachAt(in.seen, v.reach, v.wedge, v.bear, v.keep0, v.keep1);
+  let reach = select(baseReach, ditherReach(baseReach, in.pos.xy), v.light.w > 0.0);
   let z = textureLoad(marched, vec2i(in.pos.xy), 0);
   if (z >= 1.0) { return dist >= reach; }
   let along = dot(in.seen, v.forward);
@@ -210,7 +221,9 @@ fn ours(in: Out) -> bool {
   // model's to add: up Grant Ave, past where the far model begins 100 m off, the march had handed the street over and
   // the far model drew a building's columns 15 m off across it.
   let metAt = in.seen * (met / max(along, 1e-3));
-  if (dist < reach && (dist < reach * 0.9 || length(metAt) < reachAt(metAt, v.reach, v.wedge, v.bear, v.keep0, v.keep1))) { return false; }
+  let metBaseReach = reachAt(metAt, v.reach, v.wedge, v.bear, v.keep0, v.keep1);
+  let metReach = select(metBaseReach, ditherReach(metBaseReach, in.pos.xy), v.light.w > 0.0);
+  if (dist < reach && (dist < reach * 0.9 || length(metAt) < metReach)) { return false; }
   // Nearer than what the march met by more than a pixel's step of this face's depth. The march's rays move by TAA's
   // sub-pixel jitter each frame and these faces do not: where a far roof lies level with the cells' roof, a plain
   // "nearer" went to one and then the other as the jitter moved, and the roof flickered between the two. Level, the
@@ -400,7 +413,7 @@ fn shadeFar(in: Out) -> vec4f {
     col = inFog(col, rd, dist);
     if (outAlpha < 1.0) { outAlpha = mix(outAlpha, 1.0, fogged(rd, dist).x * 0.65); }
   }
-  // Linear HDR radiance directly; glow.ts handles bloom and AgX tonemapping.
+  // Linear HDR radiance directly; glow.ts handles bloom and display mapping.
   return vec4f(max(col, vec3f(0.0)), outAlpha);
 }
 @fragment fn fs(in: Out) -> Drawn {
@@ -503,6 +516,24 @@ type Rec = { path: string; bytes: number; sha256: string }
 
 /** A partial or legacy pack may draw faces over the cells without owning the surrounding ground. */
 export const grounded = (listing: Listing): Set<string> => new Set(listing.ground ?? [])
+
+/** Distance from a point to a box (cells), zero inside it: the far tiles' `d`. Allocation-free. */
+export function boxAway(ex: number, ey: number, ez: number, lo: readonly number[], hi: readonly number[]): number {
+  const dx = ex < lo[0] ? lo[0] - ex : ex > hi[0] ? ex - hi[0] : 0
+  const dy = ey < lo[1] ? lo[1] - ey : ey > hi[1] ? ey - hi[1] : 0
+  const dz = ez < lo[2] ? lo[2] - ez : ez > hi[2] ? ez - hi[2] : 0
+  return Math.hypot(dx, dy, dz)
+}
+/**
+ * How far a tile is for prefetching (#651): the nearer of its distance from the eye (`d`) and from the place the eye is
+ * heading for (`ex + dx, ez + dz`, perf-mode.ts `lookahead`). A tile 400 m ahead of a car at 150 mph asks as if it were
+ * under it, and one 400 m behind asks as far as it is. With no shift (`dx = dz = 0`) it is `d`, unchanged.
+ */
+export function prefetchAway(d: number, ex: number, ey: number, ez: number, dx: number, dz: number, lo: readonly number[], hi: readonly number[]): number {
+  if (dx === 0 && dz === 0) return d
+  const ahead = boxAway(ex + dx, ey, ez + dz, lo, hi)
+  return ahead < d ? ahead : d
+}
 
 export interface FarWantSortItem {
   band: number
@@ -678,6 +709,249 @@ interface Landing { eye: [number, number, number]; tiles: Record<string, Rec>; r
 interface Section { layer: string; pos: [number, number, number]; cell: number; c0: number[]; c2: number[]; uw: [number, number]; start: number; count: number; runs: { way: number; start: number; count: number; lods: number[] }[]; lo: number[]; hi: number[] }
 interface Head { sections: Section[]; styles: { storey: number; bay: number; wide: number; tall: number; glass: number[] }[]; sun: { vector: [number, number, number] } | null; grouped: boolean }
 
+// ── The draw loop's list (#974) ──
+// On a ROG Ally the loop over every held section and run cost about 1.1 ms of the page's thread a frame (0.67 of it the
+// loop's own, most of that the first touch of each section's boxes), and gave the same answers frame after frame. A
+// band's sections are laid flat in typed arrays once, the first time it is drawn; the draws the loop chose are kept, and
+// issued again without a test while nothing the tests read has changed: the eye, the view's planes, the reach, the
+// detail, the neon lights' boxes and the bands each drawn tile holds (the same objects in the same order: a band that
+// arrived, left or was let go changes that). "Changed" is any change (exact equality), so the list is what the tests
+// would give. Runs of one section drawn one after another whose faces are contiguous are one draw: the same faces, in
+// the same order, with the same state.
+
+/** A band's sections as the draw loop reads them, flat. Per section: `box` lo xyz hi xyz, `axes` c0 xyz c2 xyz,
+ *  `slot`, `hero` (1: no detail levels), its runs from `runFrom[i]` to `runFrom[i + 1]`. Per run: `way`, `start`, and
+ *  `counts[r * (L + 1)]` its count, then its count at each of the L detail levels (0 where it has none). */
+export interface FarFlat { secs: number; box: Float64Array; axes: Float64Array; slot: Int32Array; hero: Uint8Array; runFrom: Int32Array; way: Int32Array; start: Int32Array; counts: Int32Array; L: number }
+export interface FarDrawSection { s: Pick<Section, 'layer' | 'c0' | 'c2' | 'runs' | 'lo' | 'hi'>; slot: number }
+export interface FarDrawHeld { buffer: GPUBuffer; sections: FarDrawSection[]; flat?: FarFlat }
+export interface FarDrawTile { key: string; lo: number[]; hi: number[]; anyHeld: boolean; lastSeen: number; lastD: number; full: boolean; listed: boolean[]; held: (FarDrawHeld | null | 'coming')[] }
+/** What a frame's draw loop reads besides the tiles. `planes`: the view's four side planes (`setPlanes`). */
+export interface FarDrawView { ex: number; ey: number; ez: number; planes: Float64Array; cutReach: number; inv10Focal: number; exact: boolean; furthCells: number; changed: ReadonlySet<string>; neonBoxes: Float64Array; neonCount: number }
+/** The calls the loop makes on a render pass. */
+export interface FarDrawPass { setVertexBuffer(slot: number, buffer: GPUBuffer): void; setBindGroup(index: number, group: GPUBindGroup, offsets: Uint32Array, start: number, length: number): void; draw(vertices: number, instances: number, firstVertex: number, firstInstance: number): void }
+
+export function flattenBand(sections: readonly FarDrawSection[], L: number): FarFlat {
+  const secs = sections.length
+  let runs = 0
+  for (const { s } of sections) runs += s.runs.length
+  const f: FarFlat = { secs, box: new Float64Array(secs * 6), axes: new Float64Array(secs * 6), slot: new Int32Array(secs), hero: new Uint8Array(secs), runFrom: new Int32Array(secs + 1), way: new Int32Array(runs), start: new Int32Array(runs), counts: new Int32Array(runs * (L + 1)), L }
+  let r = 0
+  for (let i = 0; i < secs; i++) {
+    const { s, slot } = sections[i]
+    for (let a = 0; a < 3; a++) { f.box[i * 6 + a] = s.lo[a]; f.box[i * 6 + 3 + a] = s.hi[a]; f.axes[i * 6 + a] = s.c0[a]; f.axes[i * 6 + 3 + a] = s.c2[a] }
+    f.slot[i] = slot
+    f.hero[i] = s.layer === 'hero' ? 1 : 0
+    f.runFrom[i] = r
+    for (const run of s.runs) {
+      f.way[r] = run.way; f.start[r] = run.start
+      const o = r * (L + 1)
+      f.counts[o] = run.count
+      for (let k = 0; k < L; k++) f.counts[o + 1 + k] = run.lods[k] ?? 0
+      r++
+    }
+  }
+  f.runFrom[secs] = r
+  return f
+}
+
+/** The far model's draws, kept from frame to frame (one per far model: `issue` each frame). */
+export class FarDraws {
+  /** How many times the sections' and runs' tests were run (the list rebuilt), and the section tests in all: for checks. */
+  rebuilds = 0
+  sectionTests = 0
+  faces = 0
+  sections = 0
+  drawn = 0
+  /** The draws: their band's buffer, section slot, first face and count; `neon` the same for the neon pipeline. */
+  private n = 0
+  private bufs: (GPUBuffer | null)[] = []
+  private slot = new Int32Array(256)
+  private start = new Int32Array(256)
+  private count = new Int32Array(256)
+  private nn = 0
+  private nBufs: (GPUBuffer | null)[] = []
+  private nSlot = new Int32Array(16)
+  private nStart = new Int32Array(16)
+  private nCount = new Int32Array(16)
+  /** What the list was made from. */
+  private made = false
+  private key = new Float64Array(19)
+  private keyNeon = new Float64Array(0)
+  private bands: (FarDrawHeld | null)[] = []
+  private bandTile = new Int32Array(64)
+  private bandBox = new Float64Array(64 * 6)
+  private bandN = 0
+  private offset = new Uint32Array(1)
+  /** Whether a box (lo xyz hi xyz at `o`) meets any of the neon lights' boxes (`hitsNeon`). */
+  private static hits(b: Float64Array, o: number, boxes: Float64Array, count: number) {
+    for (let i = 0; i < count; i++) {
+      const q = i * 6
+      if (b[o + 3] >= boxes[q] && b[o] <= boxes[q + 3] && b[o + 4] >= boxes[q + 1] && b[o + 1] <= boxes[q + 4] && b[o + 5] >= boxes[q + 2] && b[o + 2] <= boxes[q + 5]) return true
+    }
+    return false
+  }
+  private readonly lods: readonly number[]
+  private readonly C: number
+  constructor(lods: readonly number[], C: number) { this.lods = lods; this.C = C }
+
+  private grow(which: 'draw' | 'neon', at: number) {
+    const twice = (a: Int32Array) => { const b = new Int32Array(a.length * 2); b.set(a); return b }
+    if (which === 'draw') { if (at < this.slot.length) return; this.slot = twice(this.slot); this.start = twice(this.start); this.count = twice(this.count) }
+    else { if (at < this.nSlot.length) return; this.nSlot = twice(this.nSlot); this.nStart = twice(this.nStart); this.nCount = twice(this.nCount) }
+  }
+  /** Adds a draw, as one with the draw before it when it is the same band and section and its faces follow on. */
+  private add(neon: boolean, buf: GPUBuffer, slot: number, start: number, count: number) {
+    const bufs = neon ? this.nBufs : this.bufs, m = neon ? this.nn : this.n
+    const slots = neon ? this.nSlot : this.slot, starts = neon ? this.nStart : this.start, counts = neon ? this.nCount : this.count
+    if (m > 0 && bufs[m - 1] === buf && slots[m - 1] === slot && starts[m - 1] + counts[m - 1] === start) { counts[m - 1] += count; return }
+    this.grow(neon ? 'neon' : 'draw', m)
+    const s2 = neon ? this.nSlot : this.slot, st2 = neon ? this.nStart : this.start, c2 = neon ? this.nCount : this.count
+    bufs[m] = buf; s2[m] = slot; st2[m] = start; c2[m] = count
+    if (neon) this.nn++; else this.n++
+  }
+
+  /** Chooses the frame's draws (again only when what they were chosen from changed) and issues them on `out`. */
+  issue(out: FarDrawPass, blockBind: GPUBindGroup, blockStride: number, tiles: readonly FarDrawTile[], v: FarDrawView): void {
+    const { ex, ey, ez, planes, cutReach, exact, furthCells, changed } = v, C = this.C
+    // The tiles drawn, and their bands (per tile: a few comparisons, no section read).
+    let same = this.made, bandN = 0, drawn = 0
+    for (let ti = 0; ti < tiles.length; ti++) {
+      const t = tiles[ti]
+      if (!t.anyHeld || t.lastSeen <= 0 || t.lastD > furthCells || changed.has(t.key)) continue
+      const fdx = Math.max(Math.abs(t.lo[0] - ex), Math.abs(t.hi[0] - ex))
+      const fdy = Math.max(Math.abs(t.lo[1] - ey), Math.abs(t.hi[1] - ey))
+      const fdz = Math.max(Math.abs(t.lo[2] - ez), Math.abs(t.hi[2] - ez))
+      if (Math.hypot(fdx, fdy, fdz) < cutReach) continue
+      const cut = t.held[C]
+      if (exact && !t.listed[C]) continue
+      drawn++
+      const useCut = (!t.full || exact) && cut && cut !== 'coming'
+      const kFrom = useCut ? C : 0, kTo = useCut ? C + 1 : C
+      for (let bk = kFrom; bk < kTo; bk++) {
+        const h = t.held[bk]
+        if (!h || h === 'coming') continue
+        if (bandN >= this.bandTile.length) {
+          const b = new Int32Array(this.bandTile.length * 2); b.set(this.bandTile); this.bandTile = b
+          const x = new Float64Array(this.bandBox.length * 2); x.set(this.bandBox); this.bandBox = x
+        }
+        if (this.bands[bandN] !== h || this.bandTile[bandN] !== ti) { same = false; this.bands[bandN] = h; this.bandTile[bandN] = ti }
+        // (A tile's box grows as its bands come: the neon test reads it.)
+        const bb = this.bandBox, o = bandN * 6
+        if (bb[o] !== t.lo[0] || bb[o + 1] !== t.lo[1] || bb[o + 2] !== t.lo[2] || bb[o + 3] !== t.hi[0] || bb[o + 4] !== t.hi[1] || bb[o + 5] !== t.hi[2]) {
+          same = false
+          bb[o] = t.lo[0]; bb[o + 1] = t.lo[1]; bb[o + 2] = t.lo[2]; bb[o + 3] = t.hi[0]; bb[o + 4] = t.hi[1]; bb[o + 5] = t.hi[2]
+        }
+        bandN++
+      }
+    }
+    if (bandN !== this.bandN) { same = false; for (let i = bandN; i < this.bandN; i++) this.bands[i] = null }
+    this.bandN = bandN
+    this.drawn = drawn
+    const key = this.key
+    if (key[0] !== ex || key[1] !== ey || key[2] !== ez || key[3] !== cutReach || key[4] !== v.inv10Focal || key[5] !== (exact ? 1 : 0) || key[6] !== furthCells) {
+      same = false
+      key[0] = ex; key[1] = ey; key[2] = ez; key[3] = cutReach; key[4] = v.inv10Focal; key[5] = exact ? 1 : 0; key[6] = furthCells
+    }
+    for (let i = 0; i < 12; i++) if (key[7 + i] !== planes[i]) { same = false; key[7 + i] = planes[i] }
+    const neonLen = v.neonCount * 6
+    if (this.keyNeon.length !== neonLen) { same = false; this.keyNeon = new Float64Array(neonLen) }
+    for (let i = 0; i < neonLen; i++) if (this.keyNeon[i] !== v.neonBoxes[i]) { same = false; this.keyNeon[i] = v.neonBoxes[i] }
+    if (!same) this.choose(v)
+    // Issued: the band's buffer once, the section's uniforms once, then its draws.
+    const offset = this.offset
+    let lastBuf: GPUBuffer | null = null, lastSlot = -1
+    for (let i = 0; i < this.n; i++) {
+      const buf = this.bufs[i]!, slot = this.slot[i]
+      if (buf !== lastBuf) { out.setVertexBuffer(0, buf); lastBuf = buf; lastSlot = -1 }
+      if (slot !== lastSlot) { offset[0] = slot * blockStride; out.setBindGroup(1, blockBind, offset, 0, 1); lastSlot = slot }
+      out.draw(4, this.count[i], 0, this.start[i])
+    }
+  }
+  /** Whether the list holds draws for the neon pipeline; `issueNeon` issues them (after the pass has switched to it). */
+  get neonDraws() { return this.nn }
+  issueNeon(out: FarDrawPass, blockBind: GPUBindGroup, blockStride: number): void {
+    const offset = this.offset
+    let lastBuf: GPUBuffer | null = null, lastSlot = -1
+    for (let i = 0; i < this.nn; i++) {
+      const buf = this.nBufs[i]!, slot = this.nSlot[i]
+      if (buf !== lastBuf) { out.setVertexBuffer(0, buf); lastBuf = buf }
+      if (slot !== lastSlot) { offset[0] = slot * blockStride; out.setBindGroup(1, blockBind, offset, 0, 1); lastSlot = slot }
+      out.draw(4, this.nCount[i], 0, this.nStart[i])
+    }
+  }
+
+  /** The tests, as `pass` ran them before #974, on the flat sections, into the list. */
+  private choose(v: FarDrawView) {
+    this.rebuilds++
+    this.made = true
+    const { ex, ey, ez, planes, cutReach, inv10Focal, neonBoxes, neonCount } = v, lods = this.lods, L = lods.length
+    const hits = FarDraws.hits
+    this.n = 0; this.nn = 0
+    let faces = 0, sections = 0, tests = 0, lastTile = -1, tileNeon = false
+    for (let bi = 0; bi < this.bandN; bi++) {
+      const h = this.bands[bi]!, ti = this.bandTile[bi]
+      if (ti !== lastTile) {
+        lastTile = ti
+        tileNeon = neonCount > 0 && hits(this.bandBox, bi * 6, neonBoxes, neonCount)
+      }
+      const f = h.flat ??= flattenBand(h.sections, L)
+      const box = f.box, axes = f.axes, buf = h.buffer
+      for (let si = 0; si < f.secs; si++) {
+        tests++
+        const o = si * 6
+        const lo0 = box[o], lo1 = box[o + 1], lo2 = box[o + 2], hi0 = box[o + 3], hi1 = box[o + 4], hi2 = box[o + 5]
+        const sfx = Math.max(Math.abs(lo0 - ex), Math.abs(hi0 - ex))
+        const sfy = Math.max(Math.abs(lo1 - ey), Math.abs(hi1 - ey))
+        const sfz = Math.max(Math.abs(lo2 - ez), Math.abs(hi2 - ez))
+        if (Math.hypot(sfx, sfy, sfz) < cutReach) continue
+        // In view (`inView`).
+        const l0 = lo0 - ex, l1 = lo1 - ey, l2 = lo2 - ez, h0 = hi0 - ex, h1 = hi1 - ey, h2 = hi2 - ez
+        let seen = true
+        for (let q = 0; q < 12; q += 3) {
+          const nx = planes[q], ny = planes[q + 1], nz = planes[q + 2]
+          if (nx * (nx > 0 ? h0 : l0) + ny * (ny > 0 ? h1 : l1) + nz * (nz > 0 ? h2 : l2) < 0) { seen = false; break }
+        }
+        if (!seen) continue
+        // How far (`boxAway`), and so the detail level.
+        const dx = ex < lo0 ? lo0 - ex : ex > hi0 ? ex - hi0 : 0
+        const dy = ey < lo1 ? lo1 - ey : ey > hi1 ? ey - hi1 : 0
+        const dz = ez < lo2 ? lo2 - ez : ez > hi2 ? ez - hi2 : 0
+        const least = Math.hypot(dx, dy, dz) * inv10Focal
+        let k = -1
+        if (!f.hero[si]) for (let li = 0; li < L; li++) if (lods[li] <= least) { k = li; break }
+        const secNeon = tileNeon && hits(box, o, neonBoxes, neonCount)
+        const slot = f.slot[si]
+        let bound = false
+        for (let r = f.runFrom[si], end = f.runFrom[si + 1]; r < end; r++) {
+          // Facing the eye (`facing`).
+          const way = f.way[r]
+          let faced: boolean
+          if (way === 1) faced = ey > lo1
+          else {
+            const a = way < 4 ? o : o + 3
+            const sign = way & 1 ? 1 : -1
+            const sx = sign * axes[a], sy = sign * axes[a + 1], sz = sign * axes[a + 2]
+            faced = sx * (ex - (sx > 0 ? lo0 : hi0)) + sy * (ey - (sy > 0 ? lo1 : hi1)) + sz * (ez - (sz > 0 ? lo2 : hi2)) > 0
+          }
+          if (!faced) continue
+          const count = f.counts[r * (L + 1) + (k < 0 ? 0 : 1 + k)]
+          if (!count) continue
+          this.add(false, buf, slot, f.start[r], count)
+          if (secNeon) this.add(true, buf, slot, f.start[r], count)
+          bound = true
+          faces += count
+        }
+        if (bound) sections++
+      }
+    }
+    // Let go of the buffers of draws no longer listed (a band let go is destroyed: the list must not hold it).
+    for (let i = this.n; i < this.bufs.length && this.bufs[i]; i++) this.bufs[i] = null
+    for (let i = this.nn; i < this.nBufs.length && this.nBufs[i]; i++) this.nBufs[i] = null
+    this.faces = faces; this.sections = sections; this.sectionTests += tests
+  }
+}
+
 export interface Far {
   readonly listing: Listing | null
   /** Draws the far model into `to`, after the march (whose depth it reads) and before what is drawn among the cells. */
@@ -692,6 +966,12 @@ export interface Far {
   lockerHeader(words: Uint32Array<ArrayBuffer>): void
   /** Metres from the eye where faces begin. */
   reach: number
+  /**
+   * Whether the landing's cut alone is the far model at its eye, whatever the lens (#708: zahynailo.dev's landing holds
+   * only the cut, and an upright phone's lens is taller than the one it was cut for). Off, a view the cut was not made
+   * for asks for the bands. Away from the cut's eye the bands are asked for either way.
+   */
+  cutAlone: boolean
   /** Metres from the eye where faces begin in the listing's wedge. */
   near: number
   /** Pixels across a face must be to be drawn. */
@@ -731,18 +1011,22 @@ export interface Far {
   readonly depth: GPUTextureView | null
   /** Dedicated `r8unorm` window portal alpha mask written when `march.screen.portal` is active (works even on `rg11b10ufloat` HDR targets). */
   readonly portalMask: GPUTextureView | null
+  /** Starts async background compilation of deferred `fsPortal` pipeline (idempotent). */
+  warmSecondary?(): void
 }
 
 /** The far model whose listing is at `base`far.json (a folder beside the page) or in the release manifest `base` names, or one that draws nothing. */
-export async function far(device: GPUDevice, format: GPUTextureFormat, march: Marcher, base: string | null): Promise<Far> {
+export async function far(device: GPUDevice, format: GPUTextureFormat, march: Marcher | (() => Marcher), base: string | null, preloaded?: unknown): Promise<Far> {
+  const getMarch = typeof march === 'function' ? march : () => march
   const stats = { faces: 0, sections: 0, tiles: 0, held: 0, heldBytes: 0, fetched: 0, fetchedBytes: 0, coming: 0, covered: 0, failed: 0, error: '' }
-  const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, near: 0, detail: 1, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null }
+  const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, cutAlone: false, near: 0, detail: 1, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null, warmSecondary() {} }
   const reachAsked = bounded(query.get('farreach'), 500, 0, 20_000)
   if (!base || reachAsked <= 0) return none
   // A folder with far.json in it, or a release's manifest (engine/sf/release.md), whose `far` is the same listing.
   const file = base.endsWith('.json') ? base : `${base}far.json`
   base = file.slice(0, file.lastIndexOf('/') + 1)
-  const listing = await fetch(file).then((r) => (r.ok ? (r.json() as Promise<Listing & { far?: Listing }>) : null)).then((l) => l?.far ?? l).catch(() => null)
+  const listing = (preloaded && typeof preloaded === 'object' ? (preloaded as Listing & { far?: Listing }) : null)
+    ?? await fetch(file).then((r) => (r.ok ? (r.json() as Promise<Listing & { far?: Listing }>) : null)).then((l) => l?.far ?? l).catch(() => null)
   if (!listing || !Object.keys(listing.tiles).length) return none
   // The landing's cut: the release's, or one asked for by address (its own landing.json, its paths from there).
   const landingAt = samePath(query.get('farlanding'))
@@ -750,20 +1034,40 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     ? await fetch(landingAt).then((r) => (r.ok ? (r.json() as Promise<Landing>) : null)).then((l) => (l ? { ...l, base: new URL('.', new URL(landingAt, location.href)).href } : null)).catch(() => null)
     : listing.landing ? { ...listing.landing, base } : null
 
-  const module = await shader(device, 'far', CODE)
   const vertexBuffers: GPUVertexBufferLayout[] = [{ arrayStride: 20, stepMode: 'instance', attributes: [0, 1, 2, 3, 4].map((n) => ({ shaderLocation: n, offset: n * 4, format: 'uint32' as const })) }]
-  const vertex: GPUVertexState = { module, entryPoint: 'vs', buffers: vertexBuffers }
-  const vertexNeon: GPUVertexState = { module, entryPoint: 'vsNeon', buffers: vertexBuffers }
   const F = GPUShaderStage.FRAGMENT, VF = GPUShaderStage.VERTEX | F
   const viewLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: {} }, { binding: 1, visibility: VF, buffer: {} }, { binding: 2, visibility: F, buffer: {} }, { binding: 3, visibility: F, texture: { sampleType: 'depth' } }, { binding: 4, visibility: F, texture: {} }, { binding: 5, visibility: F, buffer: { type: 'read-only-storage' } }] })
   const blockLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: { hasDynamicOffset: true, minBindingSize: 64 } }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout, blockLayout] })
-  const pipelineFor = (entry: string, ...targets: GPUTextureFormat[]) => device.createRenderPipelineAsync({
-    label: `far ${entry}`, layout, vertex,
-    fragment: { module, entryPoint: entry, targets: targets.map((format) => ({ format })) },
+  const pipelineDesc = (mod: GPUShaderModule, entry: string, ...targets: GPUTextureFormat[]): GPURenderPipelineDescriptor => ({
+    label: `far ${entry}`, layout, vertex: { module: mod, entryPoint: 'vs', buffers: vertexBuffers },
+    fragment: { module: mod, entryPoint: entry, targets: targets.map((format) => ({ format })) },
     primitive: { topology: 'triangle-strip', cullMode: 'none' },
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
   })
+  // Compile critical Frame-1 `far fs` and `far depth` in parallel; defer `fsPortal` (background async warm) and `fsIds` (lazy diagnostic readback).
+  const [{ module, picture }, merging] = await Promise.all([
+    withShader(device, 'far', CODE, async (mod) => ({
+      module: mod,
+      picture: await device.createRenderPipelineAsync(pipelineDesc(mod, 'fs', format)),
+    })),
+    withShader(device, 'far depth', MERGE, (mergeModule) => device.createRenderPipelineAsync({
+      label: 'far depth', layout: 'auto', vertex: { module: mergeModule, entryPoint: 'vs' }, fragment: { module: mergeModule, entryPoint: 'fs', targets: [] },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+    })),
+  ])
+  const vertexNeon: GPUVertexState = { module, entryPoint: 'vsNeon', buffers: vertexBuffers }
+  const pipelineFor = (entry: string, ...targets: GPUTextureFormat[]) => device.createRenderPipelineAsync(pipelineDesc(module, entry, ...targets))
+  let picturePortal: GPURenderPipeline | null = null, picturePortalMaking = false
+  const warmPortal = () => {
+    if (picturePortal || picturePortalMaking) return
+    picturePortalMaking = true
+    void pipelineFor('fsPortal', format, 'r8unorm').then(
+      (p) => { picturePortal = p },
+      (e) => { picturePortalMaking = false; console.error('far fsPortal pipeline failed', e) },
+    )
+  }
+  let numbers: GPURenderPipeline | null = null
   const neonBlend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } }
   const neonPipelineMake = (portal: boolean) => device.createRenderPipelineAsync({
     label: portal ? 'far fsNeonPortal' : 'far fsNeon', layout, vertex: vertexNeon,
@@ -775,11 +1079,6 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     primitive: { topology: 'triangle-strip', cullMode: 'none' },
     depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'equal' },
   })
-  const [picture, picturePortal, numbers] = await Promise.all([
-    pipelineFor('fs', format),
-    pipelineFor('fsPortal', format, 'r8unorm'),
-    pipelineFor('fsIds', 'rgba8unorm'),
-  ])
   // Compile additive neon-wash pipelines lazily on the first night frame with an active neon blade sign so boot and daytime pay zero compile cost (#429).
   let pictureNeon: GPURenderPipeline | null = null, pictureNeonMaking = false
   let picturePortalNeon: GPURenderPipeline | null = null, picturePortalNeonMaking = false
@@ -799,11 +1098,6 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   }
   // (The windows' keys are for placing the eggs' lockers, by the tools: made the first time they are asked for.)
   let keyed: Promise<GPURenderPipeline> | null = null
-  const mergeModule = await shader(device, 'far depth', MERGE)
-  const merging = await device.createRenderPipelineAsync({
-    label: 'far depth', layout: 'auto', vertex: { module: mergeModule, entryPoint: 'vs' }, fragment: { module: mergeModule, entryPoint: 'fs', targets: [] },
-    depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
-  })
   const mergeBinds = new WeakMap<GPUTextureView, GPUBindGroup>()
   const uniforms = device.createBuffer({ size: 160 + EDITS * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const windows = device.createBuffer({ size: 16 * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -842,7 +1136,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
 
   // ── Tiles ──
   const size = listing.size, bands = listing.bands, lods = listing.lods
-  interface Held { band: number; buffer: GPUBuffer; bytes: number; sections: { s: Section; slot: number; mid: number[] }[]; used: number; seenAt: number }
+  interface Held { band: number; buffer: GPUBuffer; bytes: number; sections: { s: Section; slot: number; mid: number[] }[]; used: number; seenAt: number; flat?: FarFlat }
   /** Lets a band's buffers go: destroys its face buffer and recycles its sections' uniform slots. */
   const drop = (h: Held) => { h.buffer.destroy(); for (const s of h.sections) blockFree.push(s.slot) }
   // A tile's slots: its bands, then (last) the landing's cut of it.
@@ -864,48 +1158,9 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   const failedGround = new Set<string>()
   let covered = ''
 
-  // Offload header JSON parsing and 20-byte grouped face de-interleaving to a worker (#83) so tile loads never hitch frames.
-  type Unpacked = { head: Head; faces: Uint8Array<ArrayBuffer> }
-  let unpacker: Worker | null = null
-  let unpackSeq = 0
-  const unpacking = new Map<number, { resolve: (u: Unpacked) => void; reject: (e: Error) => void }>()
-  const unpackLocal = (buf: ArrayBuffer): Unpacked => {
-    const bytes = new Uint8Array(buf)
-    const length = new DataView(buf).getUint32(4, true)
-    const head = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + length))) as Head
-    let faces = bytes.subarray(8 + length)
-    const n = faces.length / 20
-    if (head.grouped) {
-      const flat = new Uint8Array(faces.length)
-      for (let j = 0; j < 20; j++) { const from = j * n; for (let i = 0; i < n; i++) flat[i * 20 + j] = faces[from + i] }
-      faces = flat
-    }
-    return { head, faces }
-  }
-  const unpack = (buf: ArrayBuffer): Promise<Unpacked> => {
-    if (typeof Worker === 'undefined') return Promise.resolve(unpackLocal(buf))
-    if (!unpacker) {
-      unpacker = new Worker(new URL('./far-unpack.ts', import.meta.url), { type: 'module' })
-      unpacker.onmessage = (e: MessageEvent<{ id: number; head?: Head; buf?: ArrayBuffer; offset?: number; length?: number; error?: string }>) => {
-        const job = unpacking.get(e.data.id)
-        if (!job) return
-        unpacking.delete(e.data.id)
-        if (e.data.error || !e.data.head || !e.data.buf) job.reject(new Error(e.data.error ?? 'far unpack failed'))
-        else job.resolve({ head: e.data.head, faces: new Uint8Array(e.data.buf, e.data.offset ?? 0, e.data.length) })
-      }
-      unpacker.onerror = () => {
-        for (const job of unpacking.values()) job.reject(new Error('far unpack worker failed'))
-        unpacking.clear()
-        unpacker?.terminate()
-        unpacker = null
-      }
-    }
-    const id = ++unpackSeq
-    return new Promise<Unpacked>((resolve, reject) => {
-      unpacking.set(id, { resolve, reject })
-      unpacker!.postMessage({ id, buf }, [buf])
-    })
-  }
+  // Far tiles are fetched, their packs cached and their faces unpacked in a worker (#83, #974): no far response body
+  // is received on the page's thread. The planner below still says what to ask for and when.
+  const fetcher = farFetcher<Head>(() => HELD)
 
   // Release packs (#82): landing cut in one pack and band 0 in 2 km square packs (sf/build.mjs), or an explicit
   // `?farpacks=<index.json>` override. Falls back cleanly to fetching individual .far objects if a pack is absent.
@@ -932,11 +1187,6 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       }
     }
     return packUrl ? { packUrl, relPath } : null
-  }
-  const packed = (t: Tile, band: number, rec: Rec): Promise<Uint8Array<ArrayBuffer> | null> | null => {
-    const info = packUrlOf(t, band, rec)
-    if (!info) return null
-    return readPackedBytes(info.packUrl, info.relPath).then((bytes) => (bytes && (rec.bytes === undefined || bytes.byteLength === rec.bytes) ? bytes : null))
   }
 
   // Pace GPU vertex/uniform uploads for unpacked .far tiles across frames by per-frame work budget so teleport/reset
@@ -969,8 +1219,10 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       }
       const t0 = performance.now()
       const res = work()
-      uploadFrameMs += performance.now() - t0
+      const ms = performance.now() - t0
+      uploadFrameMs += ms
       uploadFrameBytes += bytes
+      streamFar(ms, bytes)
       return res
     })
     uploadGate = run.then(() => {}, () => {})
@@ -982,17 +1234,12 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     t.held[band] = 'coming'
     stats.coming++
     try {
-      const inPack = await packed(t, band, rec)
-      const answer = inPack ? null : await fetch(new URL(rec.path, releaseBaseUrl))
-      if (answer && !answer.ok) throw new Error(`${answer.status}`)
-      // `readPackedBytes` already returns a fresh copy; transfer its buffer directly without a second duplicate copy (#544).
-      const raw = inPack
-        ? (inPack.byteOffset === 0 && inPack.byteLength === inPack.buffer.byteLength ? inPack.buffer : inPack.slice().buffer)
-        : await answer!.arrayBuffer()
-      const wireBytes = raw.byteLength
-      const { head, faces } = await unpack(raw)
+      // The tile from its pack when it holds one of the listed size, else from its own address (far-fetch.ts).
+      const inPack = packUrlOf(t, band, rec)
+      const { head, faces, wire: wireBytes } = await fetcher.read({ url: new URL(rec.path, releaseBaseUrl).href, pack: inPack?.packUrl ?? null, member: inPack?.relPath ?? null, size: rec.bytes ?? -1 })
       try {
-        await withUploadSlot(faces.byteLength, () => {
+        // A slice a call (far-upload.ts, #958): the tile is held once its last slice is in, never before.
+        await uploadFaces(device, `far ${t.key}/${band}`, faces, withUploadSlot, (buffer) => {
           // The windows' styles from the first object that has them (a cut's are its bands').
           if (!styled && head.styles?.length) {
             const s = new Float32Array(16 * 8)
@@ -1001,14 +1248,14 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
             styled = true
           }
           if (head.sun && !sunBaked) sunBaked = head.sun.vector
-          const buffer = device.createBuffer({ label: `far ${t.key}/${band}`, size: Math.max(20, faces.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-          device.queue.writeBuffer(buffer, 0, faces)
+          mark(FAR_UPLOAD)
+          const bornSec = !first && band < C ? Math.max(0.01, (performance.now() - startPerf) * 0.001) : 0
           const sections = head.sections.map((s) => {
             secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
             secU32[4] = 0
             secF32[5] = s.uw?.[0] ?? 0; secF32[6] = s.uw?.[1] ?? 0
             secU32[7] = s.layer === 'hero' ? 1 : s.layer.includes('crown') ? 2 : 0
-            secF32[8] = s.c0[0]; secF32[9] = s.c0[1]; secF32[10] = s.c0[2]; secF32[11] = 0
+            secF32[8] = s.c0[0]; secF32[9] = s.c0[1]; secF32[10] = s.c0[2]; secF32[11] = bornSec
             secF32[12] = s.c2[0]; secF32[13] = s.c2[1]; secF32[14] = s.c2[2]; secF32[15] = 0
             const slot = allocBlock(secBytes)
             // The tile's box is what its faces fill, once any are here (a face may reach past its tile).
@@ -1041,12 +1288,10 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   }
 
   /** Zero-allocation scalar AABB distance to eye (cells). */
-  const away = (ex: number, ey: number, ez: number, lo: readonly number[], hi: readonly number[]) => {
-    const dx = ex < lo[0] ? lo[0] - ex : ex > hi[0] ? ex - hi[0] : 0
-    const dy = ey < lo[1] ? lo[1] - ey : ey > hi[1] ? ey - hi[1] : 0
-    const dz = ez < lo[2] ? lo[2] - ez : ez > hi[2] ? ez - hi[2] : 0
-    return Math.hypot(dx, dy, dz)
-  }
+  const away = boxAway
+  /** The eye's smoothed velocity, for streaming ahead of a fast one (#651): a car's 400 m ahead, not its 400 m behind. */
+  const eyeVelocity = createVelocityTracker()
+  const aheadParams = lookaheadOf(TIER)
   /** Precomputed 4 side frustum plane normals for the current frame (zero per-tile allocations). */
   const planes = new Float64Array(12)
   const setPlanes = (view: View, aspect: number) => {
@@ -1098,16 +1343,6 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     }
     return (Math.max(0, Math.min(1, x1) - Math.max(-1, x0)) * Math.max(0, Math.min(1, y1) - Math.max(-1, y0))) / 4
   }
-  /** Closed-form O(1) visibility check for a face run (maximizes `sign * dot(axis, eye - corner)` over the AABB). */
-  const facing = (way: number, s: Section, ex: number, ey: number, ez: number) => {
-    if (way === 1) return ey > s.lo[1]
-    const axis = way < 4 ? s.c0 : s.c2
-    const sign = way & 1 ? 1 : -1
-    const sx = sign * axis[0], sy = sign * axis[1], sz = sign * axis[2]
-    return sx * (ex - (sx > 0 ? s.lo[0] : s.hi[0]))
-      + sy * (ey - (sy > 0 ? s.lo[1] : s.hi[1]))
-      + sz * (ez - (sz > 0 ? s.lo[2] : s.hi[2])) > 0
-  }
   const needBuf: boolean[] = new Array(C).fill(false)
   const fetchBuf: boolean[] = new Array(C + 1).fill(false)
   const uBuf = new Float32Array(40)
@@ -1135,6 +1370,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   const defaultFarthest = conn?.saveData || conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g' || conn?.effectiveType === '3g' ? 6_000 : TIER === 'phone' ? 8_000 : 16_000
   /** How far past the reach a tile is still drawn, metres. */
   const FURTHEST = bounded(query.get('farthest'), defaultFarthest, 100, 50_000)
+  const startPerf = performance.now()
   let frame = 0
   let whole = true
   /** Until `shown` only the landing's cut of the view is fetched (`ready` says when it is here); then what the view needs; after `left`, the rest. */
@@ -1149,7 +1385,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   let kept: readonly number[] | null = null
 
   const self: Far = {
-    listing, reach: reachAsked, near: bounded(query.get('farnear'), 100, 0, 5_000), detail: bounded(query.get('fardetail'), 0.75, 0.05, 16), stats,
+    listing, reach: reachAsked, cutAlone: false, near: bounded(query.get('farnear'), 100, 0, 5_000), detail: bounded(query.get('fardetail'), 0.75, 0.05, 16), stats,
     get whole() { return whole },
     get ready() { return ready },
     shown() { first = false },
@@ -1187,11 +1423,14 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     held: () => tiles.flatMap((t) => t.held.flatMap((h, k) => (h && h !== 'coming' ? [t.recs[k]!.path] : []))),
     get depth() { return own?.view ?? null },
     get portalMask() { return maskTex?.view ?? null },
+    warmSecondary() { warmPortal() },
     draw(encoder, to, view) {
+      const activeMarch = getMarch()
       const alloc = to.allocSize ?? to.size
-      const usePortal = march.screen.portal && march.screen.up > 0
-      const wantNeon = march.lights > 0 && march.neonLights.length > 0
-      if (usePortal) pass(encoder, [to.color, ownMask(alloc)], to.depth, to.size, alloc, view, picturePortal, false, true, wantNeon ? neonPipelineFor(true) : null)
+      const usePortal = activeMarch.screen.portal && activeMarch.screen.up > 0
+      const wantNeon = activeMarch.lights > 0 && activeMarch.neonLights.length > 0
+      if (usePortal && !picturePortal) warmPortal()
+      if (usePortal && picturePortal) pass(encoder, [to.color, ownMask(alloc)], to.depth, to.size, alloc, view, picturePortal, false, true, wantNeon ? neonPipelineFor(true) : null)
       else pass(encoder, [to.color], to.depth, to.size, alloc, view, picture, false, false, wantNeon ? neonPipelineFor(false) : null)
       if (!stats.faces || !own) return
       let bind = mergeBinds.get(own.view)
@@ -1204,7 +1443,11 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       merge.draw(3)
       merge.end()
     },
-    drawIds(encoder, ids, depth, size, view) { pass(encoder, [ids], depth, size, size, view, numbers, true) },
+    drawIds(encoder, ids, depth, size, view) {
+      // Diagnostic/tool readback outside `frame()`: compile `fsIds` lazily on first call.
+      numbers ??= device.createRenderPipeline(pipelineDesc(module, 'fsIds', 'rgba8unorm'))
+      pass(encoder, [ids], depth, size, size, view, numbers, true)
+    },
     async drawKeys(encoder, keys, at, depth, size, view) { pass(encoder, [keys, at], depth, size, size, view, await (keyed ??= pipelineFor('fsKeys', 'rgba32uint', 'rgba32float')), true) },
     lockers(words) { device.queue.writeBuffer(lockerTable, 0, words) },
     lockerHeader(words) { device.queue.writeBuffer(lockerTable, 4, words) },
@@ -1231,20 +1474,12 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   }
 
   const neonBoxes = new Float64Array(NEON_LIGHTS * 6)
-  // Pre-allocated deferred draw list for sections overlapping active neon emitters so `pass` switches to `neonPipeline`
-  // at most once per frame (zero mid-pass pipeline thrashing on Vulkan/Metal, zero per-frame allocations, #429).
-  const neonBufs: (GPUBuffer | null)[] = []
-  let neonSlots = new Int32Array(64), neonStarts = new Int32Array(64), neonCounts = new Int32Array(64)
-  const deferNeon = (buf: GPUBuffer, slot: number, start: number, count: number, n: number) => {
-    if (n >= neonSlots.length) {
-      const cap = neonSlots.length * 2
-      const ns = new Int32Array(cap); ns.set(neonSlots); neonSlots = ns
-      const na = new Int32Array(cap); na.set(neonStarts); neonStarts = na
-      const nc = new Int32Array(cap); nc.set(neonCounts); neonCounts = nc
-    }
-    neonBufs[n] = buf; neonSlots[n] = slot; neonStarts[n] = start; neonCounts[n] = count
-  }
+  // The draws, kept from frame to frame (#974); the neon pipeline's (sections near a neon light) are issued after the
+  // rest, so the pass switches pipeline at most once a frame (#429).
+  const draws = new FarDraws(lods, C)
+  const drawView: FarDrawView = { ex: 0, ey: 0, ez: 0, planes, cutReach: 0, inv10Focal: 0, exact: false, furthCells: 0, changed, neonBoxes, neonCount: 0 }
   const pass = (encoder: GPUCommandEncoder, colours: GPUTextureView[], depth: GPUTextureView, sz: readonly [number, number], allocSz: readonly [number, number], view: View, pipeline: GPURenderPipeline, clear: boolean, clearPortalMask = false, neonPipeline: GPURenderPipeline | null = null) => {
+    const activeMarch = getMarch()
     frame++
     const reach = self.reach * 10, aspect = sz[0] / sz[1], focal = sz[1] / (2 * view.tanHalf), eye = view.eye
     const ex = eye[0], ey = eye[1], ez = eye[2]
@@ -1252,9 +1487,9 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     // The march's map of held tiles is 64 a side round the eye's tile (the city is wider than that: 32 km).
     const mapX = Math.floor(ex / size) - 32, mapZ = Math.floor(ez / size) - 32
     const map: [number, number] = [mapX, mapZ]
-    const shaded = sunBaked && march.sun.s ? sunBaked[0] * march.sun.s[0] + sunBaked[1] * march.sun.s[1] + sunBaked[2] * march.sun.s[2] > 0.999 : false
+    const shaded = sunBaked && activeMarch.sun.s ? sunBaked[0] * activeMarch.sun.s[0] + sunBaked[1] * activeMarch.sun.s[1] + sunBaked[2] * activeMarch.sun.s[2] > 0.999 : false
     const there = !!landing && Math.hypot(ex - landing.eye[0], ey - landing.eye[1], ez - landing.eye[2]) < LANDED
-    const exact = there && !!cutLook && sz[1] <= cutTall && view.tanHalf <= cutTan.y && view.tanHalf * aspect <= cutTan.x && Math.hypot(ex - landing!.eye[0], ey - landing!.eye[1], ez - landing!.eye[2]) < 10 && view.forward[0] * cutLook[0] + view.forward[1] * cutLook[1] + view.forward[2] * cutLook[2] > 0.99999
+    const exact = there && Math.hypot(ex - landing!.eye[0], ey - landing!.eye[1], ez - landing!.eye[2]) < 10 && (self.cutAlone || (!!cutLook && sz[1] <= cutTall && view.tanHalf <= cutTan.y && view.tanHalf * aspect <= cutTan.x && view.forward[0] * cutLook[0] + view.forward[1] * cutLook[1] + view.forward[2] * cutLook[2] > 0.99999))
     const want: { t: Tile; band: number; d: number; seen: number; bytes: number; packUrl: string | null; packHot: number }[] = []
     cover.fill(0)
     let short = false
@@ -1269,6 +1504,8 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       moveX = ex; moveY = ey; moveZ = ez; lastMovedAt = nowPerf
     }
     const stationary = nowPerf - lastMovedAt >= 6_000
+    const eyeV = eyeVelocity.update(ex, ez, nowPerf)
+    const lead = lookahead(eyeV[0], eyeV[1], aheadParams), leadX = lead.dx, leadZ = lead.dz
     const unseenMaxD = TIER === 'phone' ? 12_000 : 30_000
     // On phones never prefetch unseen finer bands behind the camera: `planVisibleFinerReclaim` immediately evicts
     // unseen finer bands (`tier 1`), which created an infinite fetch/evict/pack-refetch thrash loop (#544).
@@ -1279,11 +1516,13 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       const t = tiles[ti]
       const d = away(ex, ey, ez, t.lo, t.hi)
       const seen = d < furthCells && inView(ex, ey, ez, t.lo, t.hi) ? coverage(view, aspect, t.lo, t.hi) : 0
-      t.lastD = d
+      // Unseen tiles are asked for by their distance from the nearer of the eye and where it is heading (#651), so a fast car prefetches ahead.
+      const dPre = seen ? d : prefetchAway(d, ex, ey, ez, leadX, leadZ, t.lo, t.hi)
+      t.lastD = dPre
       t.lastSeen = seen
-      if (d >= furthCells || (!seen && d > unseenMaxD)) {
+      if (d >= furthCells || (!seen && dPre > unseenMaxD)) {
         for (let k = 0; k < C; k++) needBuf[k] = false
-      } else if (d > unseenFinerD && !seen) {
+      } else if (dPre > unseenFinerD && !seen) {
         for (let k = 0; k < C; k++) needBuf[k] = k === 0
       } else {
         const dDetail = d * detailOver10
@@ -1328,7 +1567,9 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       const enough = exact && !t.fails[C]
       const seenBool = seen > 0
       for (let k = 0; k < C; k++) {
-        fetchBuf[k] = first ? (k === 0 && seenBool && !cutting && !exact) : landed ? (needBuf[k] && seenBool && (cutting ? !enough : !exact)) : needBuf[k]
+        // Before `shown()` (`first`), when at the landing viewpoint (`there`), fetch ONLY the landing cut (`k === C`,
+        // `landing.pack`) — never 3-4 MB of `far0-*.pack` band-0 tiles on upright/non-exact lenses before `seen.near` (#840).
+        fetchBuf[k] = first ? (k === 0 && seenBool && !there) : landed ? (needBuf[k] && seenBool && (cutting ? !enough : !exact)) : needBuf[k]
       }
       fetchBuf[C] = !all && seenBool && cutting
       for (let k = 0; k <= C; k++) {
@@ -1338,7 +1579,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         if (canFetch) {
           const pInfo = k === 0 || k === C ? packUrlOf(t, k, t.recs[k]!) : null
           const packUrl = pInfo?.packUrl ?? null
-          want.push({ t, band: k === C ? -1 : k, d, seen, bytes: t.recs[k]?.bytes ?? 0, packUrl, packHot: packUrl && isPackCached(packUrl) ? 1 : 0 })
+          want.push({ t, band: k === C ? -1 : k, d: dPre, seen, bytes: t.recs[k]?.bytes ?? 0, packUrl, packHot: packUrl && fetcher.hot(packUrl) ? 1 : 0 })
         }
         if (k === C && first && (h === 'coming' || !t.fails[k])) short = true
       }
@@ -1401,8 +1642,10 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         fetchWant.push(w)
       }
     }
+    const baseMaxComing = TIER === 'phone' ? 6 : 12
+    const maxComing = first && fetchWant.length > 0 && fetchWant.every((w) => w.band < 0) ? Math.max(baseMaxComing, fetchWant.length) : baseMaxComing
     const needsVisibleFinerReclaim = minMissingFiner < Infinity && fetchWant.some((w) => w.seen > 0 && w.band > 0 && held + comingFaces + farBandReserve(w.band, w.bytes) > BUDGET)
-    if (stats.coming < 6 && needsVisibleFinerReclaim) {
+    if (stats.coming < baseMaxComing && needsVisibleFinerReclaim) {
       const evictable: { t: Tile; h: Held; k: number; tier: 0 | 1 | 2; band: number; dist: number; used: number; faces: number }[] = []
       const phoneBaseStaleMs = 8_000
       const phoneBaseFarCells = 25_000
@@ -1425,12 +1668,14 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     const effMissingBase = phoneCapHorizon
       ? nearMissingBase || (minMissingFarBase < Infinity && held + comingFaces + minMissingFarBase <= horizonBudget)
       : seenMissingBase
-    const plan = planFarFetches(fetchWant, held, comingFaces, stats.coming, BUDGET, effMissingBase, seenComing, minMissingFiner, 6, unseenBudget)
+    // All landing-cut slices share one deduplicated `landing.pack` HTTP fetch and pace GPU uploads via `withUploadSlot`,
+    // so admit them in one pass instead of stalling across 10+ full-screen render frames (#840).
+    const plan = planFarFetches(fetchWant, held, comingFaces, stats.coming, BUDGET, effMissingBase, seenComing, minMissingFiner, maxComing, unseenBudget)
     for (const w of plan.admit) void load(w.t, w.band < 0 ? C : w.band)
     // Whole once every visible tile has its cut (if exact) or its coarse band plus every finer band that fits within BUDGET.
-    // While concurrency is saturated (`stats.coming >= 6`) and a visible finer band still waits on reclaim headroom, keep
+    // While concurrency is saturated (`stats.coming >= baseMaxComing`) and a visible finer band still waits on reclaim headroom, keep
     // `whole = false` until a fetch slot opens and reclaim runs (#544).
-    whole = plan.whole && !(stats.coming >= 6 && needsVisibleFinerReclaim)
+    whole = plan.whole && !(stats.coming >= baseMaxComing && needsVisibleFinerReclaim)
     // Over the budget: drop stale bands first, then finest out-of-view / furthest bands, then furthest out-of-view band 0
     // (and on phones, horizon band-0 tiles past 2.5 km when wide panoramas still exceed BUDGET, trimmed down to 95% with
     // fetch admission gated at 90% so evicted horizon tiles never oscillate, #83, #255, #544).
@@ -1490,7 +1735,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     }
     stats.held = held; stats.heldBytes = heldBytes
     // The faces' light was read off a clear afternoon: it is theirs as far as the day is clear (the march's own overcast).
-    const fair = Math.max(0, Math.min(1, march.day)) * (1 - Math.max(march.rain, march.cloud, 0.2 * march.fog))
+    const fair = Math.max(0, Math.min(1, activeMarch.day)) * (1 - Math.max(activeMarch.rain, activeMarch.cloud, 0.2 * activeMarch.fog))
     const w = listing.wedge && view.tanHalf < NARROW ? listing.wedge : null
     const near = Math.min(reach, 10 * Math.max(self.near, onCut || exact ? landing?.reach ?? self.reach : 0))
     const wedge = w ? [w.at[0], w.at[1], w.far * 10, near, (w.from * Math.PI) / 180, (w.to * Math.PI) / 180] : null
@@ -1501,14 +1746,14 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     uBuf[4] = view.right[0]; uBuf[5] = view.right[1]; uBuf[6] = view.right[2]; uBuf[7] = aspect
     uBuf[8] = view.up[0]; uBuf[9] = view.up[1]; uBuf[10] = view.up[2]; uBuf[11] = reach
     uBuf[12] = view.forward[0]; uBuf[13] = view.forward[1]; uBuf[14] = view.forward[2]; uBuf[15] = shaded ? 1 : 0
-    uBuf[16] = march.sun.s[0]; uBuf[17] = march.sun.s[1]; uBuf[18] = march.sun.s[2]; uBuf[19] = (2 * view.tanHalf) / sz[1]
+    uBuf[16] = activeMarch.sun.s[0]; uBuf[17] = activeMarch.sun.s[1]; uBuf[18] = activeMarch.sun.s[2]; uBuf[19] = (2 * view.tanHalf) / sz[1]
     if (wedge) {
       uBuf[20] = wedge[0] - ex; uBuf[21] = wedge[1] - ez; uBuf[22] = wedge[2]; uBuf[23] = wedge[3]
       uBuf[24] = wedge[4]; uBuf[25] = wedge[5]; uBuf[26] = 0; uBuf[27] = 0
     } else {
       uBuf[20] = 0; uBuf[21] = 0; uBuf[22] = 0; uBuf[23] = 0; uBuf[24] = 0; uBuf[25] = 0; uBuf[26] = 0; uBuf[27] = 0
     }
-    uBuf[28] = 1 + (light.fill - 1) * fair; uBuf[29] = 1 + (light.gain - 1) * fair; uBuf[30] = photoFit; uBuf[31] = 0
+    uBuf[28] = 1 + (light.fill - 1) * fair; uBuf[29] = 1 + (light.gain - 1) * fair; uBuf[30] = photoFit; uBuf[31] = !clear && !exact ? Math.max(0.01, (nowPerf - startPerf) * 0.001) : 0
     if (kept && wedge) {
       uBuf[32] = kept[0] - ex; uBuf[33] = kept[1] - ey; uBuf[34] = kept[2] - ez; uBuf[35] = 0
       uBuf[36] = kept[3] - ex; uBuf[37] = kept[4] - ey; uBuf[38] = kept[5] - ez; uBuf[39] = 1
@@ -1532,14 +1777,14 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     if (coverDirty) {
       coverInit = true; prevReach = reach; prevNear = wedgeNear; prevMapX = mapX; prevMapZ = mapZ; prevKept = kept; prevEditsSig = editsSig
       prevCover.set(cover)
-      march.farCover(map, size, reach, cover, wedge, kept, edits.map((e) => [...e]))
+      activeMarch.farCover(map, size, reach, cover, wedge, kept, edits.map((e) => [...e]))
       let cnt = 0
       for (let i = 0; i < 128; i++) { for (let v = cover[i]; v; v &= v - 1) cnt++ }
       stats.covered = cnt
     }
 
     let bind = viewBinds.get(depth)
-    if (!bind) { bind = device.createBindGroup({ layout: viewLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: march.globals } }, { binding: 2, resource: { buffer: windows } }, { binding: 3, resource: depth }, { binding: 4, resource: march.screen.view }, { binding: 5, resource: { buffer: lockerTable } }] }); viewBinds.set(depth, bind) }
+    if (!bind) { bind = device.createBindGroup({ layout: viewLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: activeMarch.globals } }, { binding: 2, resource: { buffer: windows } }, { binding: 3, resource: depth }, { binding: 4, resource: activeMarch.screen.view }, { binding: 5, resource: { buffer: lockerTable } }] }); viewBinds.set(depth, bind) }
     const out = encoder.beginRenderPass({
       label: 'far',
       colorAttachments: colours.map((view, idx) => ({
@@ -1551,8 +1796,8 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       depthStencilAttachment: { view: ownDepth(allocSz), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
     })
     let neonCount = 0
-    if (neonPipeline && march.lights > 0 && march.neonLights.length > 0) {
-      const list = march.neonLights
+    if (neonPipeline && activeMarch.lights > 0 && activeMarch.neonLights.length > 0) {
+      const list = activeMarch.neonLights
       for (let i = 0; i < list.length && neonCount < NEON_LIGHTS; i++) {
         const nl = list[i]
         if (nl.span <= 0 || nl.range <= 0) continue
@@ -1569,84 +1814,21 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         neonCount++
       }
     }
-    const hitsNeon = (lo: readonly number[], hi: readonly number[]) => {
-      for (let i = 0; i < neonCount; i++) {
-        const o = i * 6
-        if (hi[0] >= neonBoxes[o] && lo[0] <= neonBoxes[o + 3] && hi[1] >= neonBoxes[o + 1] && lo[1] <= neonBoxes[o + 4] && hi[2] >= neonBoxes[o + 2] && lo[2] <= neonBoxes[o + 5]) return true
-      }
-      return false
-    }
-    let neonDraws = 0
     out.setViewport(0, 0, sz[0], sz[1], 0, 1)
     out.setScissorRect(0, 0, sz[0], sz[1])
     out.setPipeline(pipeline)
     out.setBindGroup(0, bind)
-    let faces = 0, sections = 0, drawn = 0
-    const cutReach = wedge ? near : reach
-    const inv10Focal = self.detail / (10 * focal)
-    for (let ti = 0; ti < tiles.length; ti++) {
-      const t = tiles[ti]
-      if (!t.anyHeld || t.lastSeen <= 0 || t.lastD > furthCells || changed.has(t.key)) continue
-      const fdx = Math.max(Math.abs(t.lo[0] - ex), Math.abs(t.hi[0] - ex))
-      const fdy = Math.max(Math.abs(t.lo[1] - ey), Math.abs(t.hi[1] - ey))
-      const fdz = Math.max(Math.abs(t.lo[2] - ez), Math.abs(t.hi[2] - ez))
-      if (Math.hypot(fdx, fdy, fdz) < cutReach) continue
-      const cut = t.held[C]
-      if (exact && !t.listed[C]) continue
-      drawn++
-      const tileNeon = neonCount > 0 && hitsNeon(t.lo, t.hi)
-      const useCut = (!t.full || exact) && cut && cut !== 'coming'
-      const kFrom = useCut ? C : 0
-      const kTo = useCut ? C + 1 : C
-      for (let bk = kFrom; bk < kTo; bk++) {
-        const h = t.held[bk]
-        if (!h || h === 'coming') continue
-        let vbufBound = false
-        const secs = h.sections
-        for (let si = 0; si < secs.length; si++) {
-          const { s, slot } = secs[si]
-          const sfx = Math.max(Math.abs(s.lo[0] - ex), Math.abs(s.hi[0] - ex))
-          const sfy = Math.max(Math.abs(s.lo[1] - ey), Math.abs(s.hi[1] - ey))
-          const sfz = Math.max(Math.abs(s.lo[2] - ez), Math.abs(s.hi[2] - ez))
-          if (Math.hypot(sfx, sfy, sfz) < cutReach) continue
-          if (!inView(ex, ey, ez, s.lo, s.hi)) continue
-          const ds = away(ex, ey, ez, s.lo, s.hi)
-          const least = ds * inv10Focal
-          let k = -1
-          if (s.layer !== 'hero') {
-            for (let li = 0; li < lods.length; li++) if (lods[li] <= least) { k = li; break }
-          }
-          const secNeon = tileNeon && hitsNeon(s.lo, s.hi)
-          let bound = false
-          const runs = s.runs
-          for (let ri = 0; ri < runs.length; ri++) {
-            const run = runs[ri]
-            if (!facing(run.way, s, ex, ey, ez)) continue
-            const count = k < 0 ? run.count : run.lods[k]
-            if (!count) continue
-            if (!vbufBound) { out.setVertexBuffer(0, h.buffer); vbufBound = true }
-            if (!bound) { out.setBindGroup(1, blockBind, [slot * blockStride]); bound = true }
-            out.draw(4, count, 0, run.start)
-            if (secNeon) deferNeon(h.buffer, slot, run.start, count, neonDraws++)
-            faces += count
-          }
-          if (bound) sections++
-        }
-      }
-    }
-    if (neonDraws > 0) {
+    const rawCutReach = wedge ? near : reach
+    const cutReach = Math.max(0, rawCutReach - (rawCutReach >= 500 ? Math.min(250, rawCutReach * 0.05) : 0))
+    const dv = drawView
+    dv.ex = ex; dv.ey = ey; dv.ez = ez; dv.cutReach = cutReach; dv.inv10Focal = self.detail / (10 * focal); dv.exact = exact; dv.furthCells = furthCells; dv.neonCount = neonCount
+    draws.issue(out, blockBind, blockStride, tiles, dv)
+    if (draws.neonDraws > 0) {
       out.setPipeline(neonPipeline!)
-      let lastBuf: GPUBuffer | null = null, lastSlot = -1
-      for (let i = 0; i < neonDraws; i++) {
-        const buf = neonBufs[i]!, slot = neonSlots[i]
-        neonBufs[i] = null
-        if (buf !== lastBuf) { out.setVertexBuffer(0, buf); lastBuf = buf }
-        if (slot !== lastSlot) { out.setBindGroup(1, blockBind, [slot * blockStride]); lastSlot = slot }
-        out.draw(4, neonCounts[i], 0, neonStarts[i])
-      }
+      draws.issueNeon(out, blockBind, blockStride)
     }
     out.end()
-    stats.faces = faces; stats.sections = sections; stats.tiles = drawn
+    stats.faces = draws.faces; stats.sections = draws.sections; stats.tiles = draws.drawn
   }
   return self
 }

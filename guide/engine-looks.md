@@ -23,7 +23,7 @@ flowchart LR
 
 | Theme ID | Look | Lighting & Albedo | Plane Ink (`visSurfTag`) | 3D Surface Pattern |
 | --- | --- | --- | --- | --- |
-| `natural` | Natural AgX | Continuous linear HDR + AgX | Off | None |
+| `natural` | Natural | Continuous linear HDR + calibrated GT7 by default | Off | None |
 | `spiderverse` | Spider-Verse | 3-step crisp cel on demodulated lighting (`color / surfaceAux.rgb`) | 1 px deep indigo-black ink | World/velocity-locked 45° Ben-Day halftone + velocity speed-lines |
 | `ghibli` | Ghibli Painterly | 4-step soft painterly cel washes on demodulated lighting | 1 px warm sepia-charcoal ink | 3D building-locked cold-press watercolor paper grain + subtle wind lines |
 | `noir` | Film Noir | 3-step chiaroscuro monochrome with selective crimson/amber accent | 1 px stark black ink | World-locked mezzotint halftone grain |
@@ -45,7 +45,7 @@ Key invariants:
 
 1. **`cs_tile_max`** (`@workgroup_size(16, 16)`): exact workgroup tree reduction finding the dominant pixel velocity per `16×16` tile (rejecting `(2, 2)` sentinels and non-finite inputs).
 2. **`cs_neighbor_max`** (`@workgroup_size(8, 8)`): `3×3` tile dilation so moving silhouettes streak smoothly past tile borders.
-3. **`cs_motion_blur`** (`@workgroup_size(8, 8)`): soft depth-aware bidirectional gather along `neighborMax` and center velocity. Static tiles fast-path untouched, static foregrounds never bleed into moving backgrounds, and `motionBlur <= 0`, `reducedMotion: true`, or `cameraCut: true` bypass all three passes cleanly.
+3. **`cs_motion_blur`** (`@workgroup_size(8, 8)`): soft depth-aware bidirectional gather along `neighborMax` and center velocity. Static tiles fast-path untouched, static foregrounds never bleed into moving backgrounds, and `motionBlur <= 0`, `reducedMotion: true`, or `cameraCut: true` bypass all three passes cleanly. `glow.ts` no longer runs any screen-space radial or drift smear in the final composite pass, and applies triangular interleaved gradient noise dithering (`±0.5/255`) before writing the 8-bit swapchain.
 
 ## Halo-free Depth of Field and anamorphic bokeh
 

@@ -45,7 +45,8 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 
 | Address | What it is |
 | --- | --- |
-| `/` and `/index.md` | The personal front page (`generator/front.mjs`): name, one line, links to Voxelwright World, the blog and the socials. `SITE_PERSONAL_HOME=0` leaves it out. |
+| `/` and `/index.md` | The personal front page (`generator/front.mjs`): name, one line, links to Voxelwright World, the blog and the socials. `SITE_PERSONAL_HOME=0` leaves it out. On zahynailo.dev, [deploy](/deploy) lays the realm's first view over it (see [The realm's first view at /](#the-realms-first-view-at-)). |
+| `/lite/` and `/lite.md` | The same front page at its own address: the quick, plain page, unchanged when `/` shows the realm's first view. Listed in `llms.txt` and the sitemap beside `/`. |
 | `/blog/` | The list of posts. |
 | `/blog/<slug>/` | A post, with every file from its folder beside it. |
 | `/blog/tags/`, `/blog/tags/<tag>/` | Tags. |
@@ -55,7 +56,7 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 | `/blog/sitemap.xml` | Every page route, `/` first when the front page is built. |
 | `/robots.txt` | Allows everyone, names the AI crawlers it welcomes, and points at the sitemap. |
 | `/404.html` | "Lost in the fog", the host's not-found page. It has no Markdown twin. |
-| `/_headers` | `static/_headers` with every path moved under the base, because the host reads it only at the top. Its `/*` rule stays `/*`: the security headers cover the whole origin. |
+| `/_headers` | `static/_headers` with every path moved under the base, because the host reads it only at the top. Content-hashed kit chunks (`chunk-*`) and core stylesheets (`voxelmorphism-*.css`, `site-*.css`) are marked `immutable` for a year; its `/*` rule stays `/*` so the security headers cover the whole origin. |
 
 <Note>
 Every page route has a Markdown twin at the same address with `.md` in place of the trailing slash: `/blog/hello/` is `/blog/hello.md`, and the base itself is `/blog/index.md`. Each HTML page links its twin with `<link rel="alternate" type="text/markdown">`. Keep that mapping in `lib/paths.mjs` and nowhere else; the dev server and the Worker read it too.
@@ -103,7 +104,7 @@ A feature may add `head` and `bodyEnd` HTML to every page, add pages of its own,
 
 ## The kit
 
-`voxelmorphism` is installed from `../engine/kit`. Each build copies the parts the pages use, listed in `PARTS` in [generator/kit.mjs](https://github.com/voxelwright/voxelwright/blob/main/site/generator/kit.mjs), with the kit's stylesheet and fonts, into `/blog/vendor/village/`. Every page is fitted as the Signal Desk's walnut instrument (`FITTING` in `generator/pages.mjs`), and at night (the system's setting or the Lights key) the same case has its lights down.
+`voxelmorphism` is installed from `../engine/kit`. Each build copies the parts the pages use, listed in `PARTS` in [generator/kit.mjs](https://github.com/voxelwright/voxelwright/blob/main/site/generator/kit.mjs), with the kit's fonts into `/blog/vendor/village/`, and content-hashes both `voxelmorphism-<hash>.css` and `site-<hash>.css` (`generator/build.mjs`, linked by `generator/pages.mjs` with `immutable` caching in `static/_headers`). Every page is fitted as the Signal Desk's walnut instrument (`FITTING` in `generator/pages.mjs`), and at night (the system's setting or the Lights key) the same case has its lights down.
 
 - The kit's stylesheet alone is the plain page, so every page reads without script.
 - `static/site.js` starts the kit. It calls `use()` with the renderer, or `use(null)` for a plain page, before the first `adopt()`, so a page never opens a second WebGPU device.
@@ -112,11 +113,19 @@ A feature may add `head` and `bodyEnd` HTML to every page, add pages of its own,
 
 The design rules are in the [site-craft skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/site-craft/SKILL.md).
 
-## The landing
+## The realm's first view at /
 
-The landing is a full-screen 3D view of San Francisco from Ina Coolbrith Park, with the site's menu as signs on real roofs. Its files are in `site/static/landing/`. The city model is an export of the [Ina place](https://github.com/voxelwright/voxelwright/tree/main/engine/landing/ina), refreshed by `site/scripts/landing/prepare.mjs`.
+On zahynailo.dev, `/` shows the realm's first view: Ina Coolbrith Park, the PLAY / FREE ROAM and BLOG signs, the lockers and their eggs (the video eggs and the YouTube skyline among them), the radio and the settings gear. It is the engine's own page, built by `engine/sf/build.mjs` as a slim bundle of its own (`landing/`, from `engine/page/landing.ts`) that leaves the game out: no street life, traffic, kept cars, people, physics, delivery, racing or map. It makes only the cells its still view can see, lets its sector makers go once the view is whole, and keeps only what it holds of the world's pool on the GPU. PLAY opens [voxelwright.world](https://voxelwright.world/) in a new tab, and the realm there opens straight on the map (`?first=1` keeps the old first view).
 
-It is built only with `base: "/"`. The shipped site is mounted at `/blog/` and puts the front page at `/`, so the landing is not on zahynailo.dev today. Its files are still published: the 404 page reuses its poster (`ina.webp`), and the share cards are painted from the poster and its sign painter.
+[deploy/landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/landing.mjs) lays the landing's page over the front page, so `/` is one document. A gate in its `<head>` picks one before anything is drawn: on live WebGPU visits it starts `import()` of the landing bundle immediately inside `<head>`, and `engine/page/landing-setup.ts` streams `.gz` binary decompression directly through `DecompressionStream('gzip')`. A browser without WebGPU, `?view=2d`, reduced motion, Save-Data or forced colours gets the front page on `DOMContentLoaded` exactly as `/lite/` has it, and so does a visitor whose engine fails. Only the chosen page's code is fetched, and crawlers read the front page's words either way.
+
+The dev server lays it over `/` too when `engine/dist-sf/landing/` exists (`SITE_LANDING=<folder>` names another build, `SITE_LANDING=0` turns it off).
+
+## The older landing
+
+The older landing is a full-screen 3D view of San Francisco from Ina Coolbrith Park, with the site's menu as signs on real roofs. Its files are in `site/static/landing/`. The city model is an export of the [Ina place](https://github.com/voxelwright/voxelwright/tree/main/engine/landing/ina), refreshed by `site/scripts/landing/prepare.mjs`.
+
+It is built only with `base: "/"`. The shipped site is mounted at `/blog/`, so this landing is not on zahynailo.dev; the realm's first view (above) is. Its files are still published: the 404 page reuses its poster (`ina.webp`), and the share cards are painted from the poster and its sign painter.
 
 It carries easter eggs: break the B off BLOG to leave LOG, IDDQD, the moon that changes size, the Konami code on the tow banner, "do a barrel roll", the Matrix ("neo" or a tap on a red tower light), and the Rickroll and Bad Apple!! on the city's windows. The two videos come from private media named by `VOXELWRIGHT_EGG_MEDIA`, and a build without it ships none. Each egg and its check are in [scripts/landing/README.md](https://github.com/voxelwright/voxelwright/blob/main/site/scripts/landing/README.md).
 

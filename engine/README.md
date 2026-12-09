@@ -9,10 +9,12 @@ rustup target add wasm32-unknown-unknown   # once
 cd engine
 npm ci
 npx playwright install chromium   # once on Linux, for page checks
-npm run core     # build core/ to page/core.wasm; a clean, committed core/ is copied from a cache instead
+npm run core     # build core/ to page/core.wasm, fast profile (about 5 s a rebuild); a clean, committed core/ is copied from a cache instead
+npm run core -- --release   # the production build: full LTO, one codegen unit (about 35 s); CI and every deploy use it
 npm run serve    # the page server on http://127.0.0.1:5740
 npm run dev      # page server + native in-game T3 Studio Bridge + MCP (auto-loads Studio on /city)
 npm run audio    # Audio Workbench dev app + voxelwright-audio MCP on http://127.0.0.1:5750
+npm run character -- --latest  # import & optimize newest Just Add Z .glb into ~/.village/characters/<slug>.chr (or pass <file.glb>)
 npm run studio   # standalone Studio Bridge + Game-Use MCP on http://127.0.0.1:5764
 ```
 
@@ -38,6 +40,8 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 | `--port` | 5740 | The port, on 127.0.0.1 only |
 | `--studio` | off | Start the loopback Studio Bridge alongside the page server and load Studio automatically on `/city` |
 | `--studio-port` | 5764 | Port for the Studio Bridge when `--studio` is enabled |
+| `--workbench` | off | Enable loopback `/workbench/asset/*`, `/workbench/bake`, and `/workbench/mask` routes even without `--studio`; `/workbench/bake` takes a hero car's pose and options from `sf/hero-vehicles.mjs` by its id |
+| `--workbench-dir` | system temp (`vw-workbench`) | Directory served and written by the Asset Workbench routes |
 | `--reports` | `~/.village/engine/reports.jsonl` | Where device reports from pages are kept |
 | `--inbox` | `~/.village/engine/inbox` | Where in-game feedback (`/api/feedback`), play-session traces (`/api/session`) and inbox summaries (`/api/inbox`) are kept |
 | `--world` | none | A file that keeps one shared world across restarts |
@@ -61,6 +65,7 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 | [page/sound/](page/sound/README.md) | The synthesiser, the music and how the world sounds |
 | [sf/](sf/) | The San Francisco realm: its record (`realm.json`), signs, eggs, lockers and the static build (`sf/build.mjs`) |
 | [sf/far/](sf/far/README.md) | The far view of the city, baked as faces |
+| [sf/assemble/](sf/assemble/README.md) | The car assembler: two faired meshes of a generated car to the game car, as a node list with one runner (`node sf/assemble/run.mjs`) |
 | [bay/](bay/README.md) | The Bay Area from open data: the Python pipeline that makes the city's tiles |
 | [kit/](kit/README.md) | The Voxelmorphism UI kit and its fonts |
 | [blocks/](blocks/README.md) | The kit drawn by the engine as cubes |
@@ -93,7 +98,7 @@ The servers and tools at the top level:
 | `plugins.mjs`, `plug.mjs` | Load engine plugins; have a running world pick them up again |
 | `about.mjs` | How a body the world moves finds its way round things |
 | `text.mjs` | The one rule for showing text people or models wrote |
-| `inbox.mjs` | Same-origin `/api/feedback`, `/api/session` and `/api/inbox` storage: writes feedback bundles, sibling canvas/anomaly screenshots, session tags and session traces under `~/.village/engine/inbox` |
+| `inbox.mjs` | Same-origin `/api/feedback` (JSON or `multipart/form-data` with gzipped trace), `/api/session` and `/api/inbox` storage: writes feedback bundles, sibling canvas/anomaly screenshots, session tags and session traces under `~/.village/engine/inbox` |
 | `scan.mjs` | Scans recent feedback and play sessions in the local inbox (skipping `fault-injection`-tagged test sessions unless `--include-fault-injection` is passed), clusters anomalies by root signature and prints prompt-injection-hardened agent briefs (`--brief <id>`) |
 | `replay.mjs` | Replays a saved feedback or session bundle in Chrome with WebGPU, restoring world edits, exact camera pose, foot/driving inputs, traffic PRNG, and `unclean_exit` crash breadcrumbs (`replayKeyframes`, `replayUncleanExit`) |
 | `playtest.mjs` | Automated & AI-scriptable (`--script actions.json`) open-world GTA-style playtester (destroying buildings, stealing/driving/crashing cars, rubble parkour) that flushes telemetry to the inbox |
@@ -111,14 +116,34 @@ node test/all.mjs --only falls,blast
 npm run sf                        # the San Francisco realm from static files, its look, phone memory soaks and its loader
 npm run lobby                     # every check of playing in someone else's server
 npm run typecheck
+# A worktree's shortcuts (the root's scripts):
+npm --prefix .. run check -- --profile=car    # a named slice of these checks (car, render, ai, audio; --profile=fast is the root's static checks); none runs city, blast or falls
+node ../scripts/worktree-link.mjs    # link the main checkout's built engine/dist-sf, engine/node_modules and home/node_modules into this worktree (a real folder is never replaced): network-opt, the SF checks, tsc and --profile=fast then run with no build or npm ci
+node ../scripts/check-remote.mjs --host=<gpu box>   # sync this worktree to a desktop GPU box over ssh, run city, blast and falls there, stream the result (--dry-run prints the plan)
+# Heavy vehicle jobs, one machine-wide queue (#584): one at a time, each in a fresh process of this worktree
+node heavy.mjs submit bake <bake arguments>     # as workbench.mjs bake takes them; prints {id, runnerPid} at once; also capture, cut, fair, split, cpu, gpu
+node heavy.mjs wait <job id> --max 540          # the job's exit code, or 124 while it is still queued or running
+node heavy.mjs status                           # running, waiting, lanes still on flock, GPU turn holders, last jobs
 node test/bench.mjs               # how fast the march is against test/baseline.json
 node test/drive-smooth.mjs --curve    # what going at 0, 60, 120 and 180 km/h costs a frame (--sf <folder> for San Francisco)
 node test/drive-soak.mjs --dist dist-sf --seed 1 --capture-anomalies   # seeded simulated-time downtown drive soak; files full anomalies to inbox (--guard for budget)
+node test/drive-soak.mjs --telemetry --tier phone --fps 60 --out /tmp/drive   # a seeded route for 60 s (the soak's driver, without its deliberate rams and pile-ups, --rams puts the rams back; the path driven still varies a little with frame timing) as one JSON report: frame-time p50/p95/p99, hitches over 1.5x the budget, streaming stall, peak GPU bytes, four keyframe PNGs (--tier desktop|ultra, --fps 30, --replay <bundle>, --dry-run checks the schema with no browser)
 node test/chaos-soak.mjs --dist dist-sf --seeds 3 --minutes 4 --guard  # seeded worst-case chaos soak (--from <scenario>, --minutes 20 for nightly, files to inbox)
 node test/scenarios.mjs --all --dist dist-sf          # 7 pre-seeded downtown SF worst-case scenarios (--run <name> --seed N, files to inbox)
+node test/play-gate.mjs --url https://voxels.world/ --prefs ultra      # the deployed realm played in the owner's desktop window at his setting: a night chase, judged against the frame rate it aims at (--profile phone, --prefs auto for a first visit, --dist DIR for a build)
+node test/play-gate.mjs --dist DIR --prefs med --trace /tmp/trace       # why it was not smooth: the functions that held the late frames by name and line (--ablate: what each part of the frame costs the GPU, `--ablate frag:far,nodraw:far --burst` a single pass's fragments and draws by frames drawn back to back; --census: its draw calls, vertices, loads, stores and buffer writes by pass; --query "a=1": a page switch (`--query "streetModel=lmcar2&huskCar=lmcar2&huskHold=1"` with `--stand` also judges the mesh car's load window: every car a mesh, no upload call over 8 ms); --chrome-trace FILE: every process)
+node test/play-verdict.mjs --report report.json                        # the same verdict on a player's report (its context JSON); with no flag, the check that the owner's reported sessions all fail
 node test/replay-session.mjs --all --dist dist-sf --guard              # replay anonymized Report JSON & crash fixtures on phone tier
+node ../scripts/audit-course.mjs bay-to-broadway --no-images   # a race course's corridor: dead ends, floating buildings, breaker clips, kerb seams (--dist DIR adds frames, a contact sheet and the marking checks)
+node test/audit-course.mjs        # that auditor's detectors on planted defects and clean controls
+node sf/intro/route.mjs           # the intro chase's road (Bay Bridge, I-80 West, US-101 South) from the pinned release into page/intro/chase-route.ts (--check compares)
+node test/sf-intro-route.mjs --dist <a folder sf/build.mjs wrote> --shots   # that road surveyed cell by cell and driven at 160 km/h by a real car: holes, lips, obstructions, missing barriers, impacts, stalls (--survey or --drive alone, --traffic, --guard, --size 640x360 for a drive near real time on a slow GPU)
+node test/intro-route.mjs         # the route file's own shape, and each of that run's detectors on a planted defect and a clean control
+node test/intro-chase.mjs         # the chase's rules without a GPU: its places on the route, lanes, the pack's pace, the escape clock, the roadblock's cells
+node test/sf-intro-chase.mjs --dist <a folder sf/build.mjs wrote> --shots   # ?intro=1 played: the Interceptor pack keeps up to the handover, the roadblock wrecks a car driven into it, an exit loses the police and starts the delivery (--police suv must fail; --only pack,roadblock,exit)
 node test/paired.mjs --b 'bricks=1'   # what a change costs the march, A and B measured turn about
 node test/look.mjs --out file.png --at 0,40,0 --look 20,-8   # one picture with given settings
+node test/style-c-anchors.mjs --dist /tmp/sf-qa2 --prefs ultra --repeat 3   # 7 fixed SF anchor cameras, patch metrics, run-to-run spread (--query, --only, --plates, --self-check)
 node test/read.mjs                # the device reports the server kept
 node playtest.mjs --scenarios all # automated GTA-style playtest into the local inbox
 node scan.mjs --since 24h         # cluster recent feedback & session anomalies (--include-fault-injection, --brief <id>)

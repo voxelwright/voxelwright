@@ -1,24 +1,26 @@
 # deploy
 
-Builds and ships the two Cloudflare Workers. `voxelwright` serves the San Francisco realm at voxelwright.world. `zahynailo` serves the owner's front page and blog at zahynailo.dev as static assets only. The main-branch workflow (`.github/workflows/deploy.yml`) builds both once and ships both. [The deploy guide](../guide/deploy.md) explains the request routing, the Brotli handling, `/weather`, the data bundle and the CI checks.
+Builds and ships the Cloudflare Workers. `voxelwright` serves the San Francisco realm at voxels.world (with voxelwright.world redirecting `301` to voxels.world). `voxelwright-dev` serves staging/dev builds of the realm at dev.voxels.world (`noindex`). `zahynailo` serves the owner's front page and blog at zahynailo.dev as static assets only. The CI workflow (`.github/workflows/deploy.yml`) auto-deploys `main` pushes to `dev.voxels.world` (when `vars.DEV_DEPLOY == 'on'`), while production deploys (`voxels.world` + `zahynailo.dev`) and GitHub Release publishing run only on manual `workflow_dispatch`. [The deploy guide](../guide/deploy.md) explains the request routing, the Brotli handling, `/weather`, the data bundle and the CI checks.
 
-**Every push to main that touches `engine/`, `site/` or `deploy/` deploys both sites publicly.** Markdown outside `site/posts/` does not trigger a deploy.
+**Pushes to main deploy only to `dev.voxels.world` (`voxelwright-dev`); production deploys and GitHub Releases require manual `workflow_dispatch`.** Markdown outside `site/posts/` does not trigger a deploy.
 
 ## Files
 
 | File | What it holds |
 | --- | --- |
-| `assemble.mjs` | Writes `dist/` (zahynailo.dev: `site/dist` as it is) and `dist-world/` (voxelwright.world: `engine/dist-sf` with the alpha notice, the share card, the favicon, the PWA manifest, icons and generated service worker, a dark 404 and `_headers` with immutable caching for content-hashed `/assets/*` and `/kit/voxelmorphism-*.css` and a CSP that hashes the pages' inline scripts). |
-| `manifest.webmanifest`, `sw.js`, `icons/`, `make-icons.mjs` | The PWA manifest (`fullscreen` / `standalone`, shortcuts, `focus-existing` launch handler), Voxelmorphism PNG icons (`192`, `512`, `maskable`, `apple-touch-icon`) and service worker (shell precache, bounded LRU `/releases/*` tile cache with old-release pruning on `/current.json`, `/bay/*` stale-while-revalidate and offline `/weather` fallback). |
+| `assemble.mjs` | Writes `dist/` (zahynailo.dev: `site/dist` with the realm's first view laid over `/`, the plain front page kept at `/lite/`) and `dist-world/` (voxelwright.world) or `dist-world-dev/` (dev.voxels.world when `--dev` is passed, adding `noindex` metadata, `Disallow: /` in `robots.txt` and `X-Robots-Tag: noindex, nofollow`; pass `--world-only` to skip writing `dist/`). Realm assembly takes `engine/dist-sf` with the alpha notice, share card, favicon, PWA manifest, icons and generated service worker, a dark 404 and `_headers` with 103 Early Hints `Link` modulepreload on `/`, immutable caching for content-hashed `/assets/*`, `/loading-*.webp`, `/loader-*` and `/kit/voxelmorphism-*.css`, `<2000`-character line enforcement, and a CSP that hashes the pages' inline scripts. |
+| `landing.mjs` | zahynailo.dev's `/` (#708): lays the realm build's `landing/` page over the front page as one document whose `<head>` picks the live view (starting `import()` of the landing bundle immediately on WebGPU visits) or the plain front page (`?view=2d`, reduced motion, no WebGPU, a failed engine), lists the landing's files and their `_headers`, and overlays them for the site's dev server. |
+| `manifest.webmanifest`, `sw.js`, `icons/`, `make-icons.mjs` | The PWA manifest (`fullscreen` / `standalone`, shortcuts, `focus-existing` launch handler), Voxelmorphism PNG icons (`192`, `512`, `maskable`, `apple-touch-icon`) and service worker (shell precache, bounded LRU `/releases/*` tile cache with old-release pruning on `/current.json`, verified-tile tagging via `MARK_VERIFIED`/`X-VW-Verified` and corrupt-entry eviction via `EVICT_RELEASE_ASSET`, `/bay/*` stale-while-revalidate and offline `/weather` fallback). |
 | `notice.mjs`, `alpha.js`, `alpha-sign.webp` | The early-alpha notice that assembly adds to the realm's pages, and the sign it shows. |
-| `worker.mjs`, `world-worker.mjs`, `encoding.mjs` | The `voxelwright` Worker's code: `/weather`, each release (`.bay`, `.far`, `.pack`, JSON) and bay file sent as its stored `.br` copy, and the security headers and CSP both the Worker and `_headers` use. |
+| `worker.mjs`, `world-worker.mjs`, `access.mjs`, `feedback-store.mjs`, `jev-classifier.mjs`, `encoding.mjs`, `hotspots.mjs` | The `voxelwright` Worker's code and triage CLI: `/weather`, `/api/feedback` (`POST` multipart + gzip trace -> D1 metadata/context + optional R2 blobs returning `202`, async Jev JSON classification via `@cf/ibm-granite/granite-4.0-h-micro` keyed by `(city_id, grid_cell)`), Access-gated `GET`/`PATCH` `/api/admin/hotspots`, `hotspots.mjs` CLI to promote clusters into deduplicated GitHub Issues and mark them resolved per release, each release (`.bay`, `.far`, `.pack`, JSON) and bay file sent as its stored `.br` copy, and the security headers and CSP both the Worker and `_headers` use. |
 | `og-world.png` | voxelwright.world's share card (1200 × 630), published as `/og.png`. |
-| `cloudflare.config.ts`, `wrangler.config.ts` | Both Workers. `--mode world` is `voxelwright`; the default is `zahynailo`. |
+| `cloudflare.config.ts`, `wrangler.config.ts` | Worker targets. `--mode world` is `voxelwright` (`voxels.world` + `voxelwright.world`, binding `FEEDBACK_DB` (`voxelwright-feedback`) and `AI`, while gating `FEEDBACK_R2` behind `FEEDBACK_R2=on` or `FEEDBACK_STORAGE=on`); `--mode world-dev` is `voxelwright-dev` (`dev.voxels.world`, `dist-world-dev`, isolated from prod D1/R2 unless `DEV_FEEDBACK_DB_ID` / `DEV_FEEDBACK_R2_NAME` are set); the default is `zahynailo`. |
 | `data.mjs`, `data.json` | The realm's data bundle and the release that holds it. |
-| `ship.mjs` | One-command local deploy. |
-| `publish.sh` | CI's deploy, live check and rollback for each Worker. Actions only. |
+| `ship.mjs` | One-command local deploy (`--dev` ships to `dev.voxels.world`). |
+| `publish.sh` | CI's deploy, live check and rollback (`dev` for `voxelwright-dev` or `production` for `voxelwright` + `zahynailo`). Actions only. |
 | `release.mjs` | Records a verified deploy as a GitHub Release (`vYYYY.MM.DD.N`) with grouped, meaningful release notes. |
 | `*-rule*.json` | Single Redirect rules on the two zones. |
+| `studio.mjs` | studio.voxelwright.world: `publish` uploads this commit's Car Podium build (`engine/podium/build.mjs`) as a `studio-<12 hex>` prerelease; `assemble` writes `dist-studio/` (landing, latest showroom, headers, redirects). |
 
 ## Test
 
@@ -36,13 +38,13 @@ npm --prefix deploy run ship
 npm --prefix deploy run ship -- --dry-run      # print the steps only
 ```
 
-It builds the core, the realm, the site and both folders, deploys `voxelwright` then `zahynailo` with `HEAD`'s SHA as the message, and checks what is live. Flags: `--world-only`, `--site-only`, `--public` (procedural eggs only), `--skip-build`, `--skip-live`, `--allow-dirty`, `--dry-run`. It does not install packages, run tests or fetch the data bundle.
+It builds the core, the realm, the site and both folders, deploys `voxelwright` then `zahynailo` with `HEAD`'s SHA as the message, and checks what is live. Flags: `--dev` (build and ship only `dev.voxels.world` via `--mode world-dev`), `--world-only`, `--site-only`, `--public` (procedural eggs only), `--skip-build`, `--skip-live`, `--allow-dirty`, `--dry-run`. It does not install packages, run tests or fetch the data bundle.
 
 Or step by step:
 
 ```sh
 npm ci --prefix site && npm ci --prefix deploy
-npm --prefix engine run core && node engine/sf/build.mjs
+npm --prefix engine run core -- --release && node engine/sf/build.mjs
 npm --prefix site run build && node deploy/assemble.mjs
 (cd deploy && npx cf deploy --mode world)     # voxelwright.world from dist-world
 (cd deploy && npx cf deploy)                  # zahynailo.dev from dist
@@ -63,6 +65,14 @@ When the first view changes too (a new pin, the arrival, the lens, the air or th
 
 ```sh
 cd engine && node sf/loading.mjs
+```
+
+The loader has two other ways to load, picked in the realm's settings (**Loading screen**) or by `?loader=`: the podium (the Car Podium's black Richter K3 under Heat Neon, a looping film the engine renders from a Car Podium build) and the postcards (the city's best views in its looks). Render them again when the K3, the look of the night or the city's looks change, and commit `engine/sf/loaders/`. Each needs ffmpeg (libx264 for the film, libwebp for the stills and cards) and the GPU; the podium's two films take about an hour each on a handheld (every frame is drawn at twice its size), the cards a few minutes. `sf/build.mjs` writes each file beside the page under a name of its bytes (`loader-*`).
+
+```sh
+gh release download studio-<commit> -p podium.tar.gz -D "$HOME/podium" && tar -xzf "$HOME/podium/podium.tar.gz" -C "$HOME/podium"   # or node engine/podium/build.mjs
+cd engine && node sf/loading-podium.mjs --podium "$HOME/podium"   # sf/loaders/podium-*.mp4, its posters and stills
+cd engine && node sf/loading-postcards.mjs --no-build   # sf/loaders/card-*.webp
 ```
 
 ## The share card
@@ -109,6 +119,17 @@ Then set `EGG_OVERLAY_TAG` to the new tag.
 - **Owner-locked modifications**: every write route, draft/staging endpoint, SSE stream, and `POST /mcp` requires Cloudflare Zero Trust Access authentication (`GET /auth/login` verified via RS256 JWKS against `ACCESS_TEAM_DOMAIN` + `ACCESS_AUD` + `OWNER_EMAIL`, minting a signed `__Host-vw_audio_session` cookie with same-origin CSRF checks). Remote MCP accepts an Access Service Token or `Authorization: Bearer <AUDIO_MCP_TOKEN>`.
 - **Origin backend (`deploy/audio-server/`)**: `voxelwright-audio.service` runs `engine/sound/workbench/server.mjs --mode hosted` on `127.0.0.1:8796` behind Caddy (`/vw-audio/*`) strictly for live APIs, `ffmpeg` audio processing, persistent saves, and MCP, requiring `X-VW-Origin-Secret` on every request and enforcing SSRF protection on URL imports. If the origin is offline, the Worker falls back seamlessly to its bundled static catalog and `/audio/*` files for public listening.
 
+## Studio (`studio.voxelwright.world`)
+
+`voxelwright-studio` (`npx cf deploy --mode studio`) is static assets only: a landing page with two doors, Car Podium and Audio Studio, and the latest published showroom at `/podium/`. The car is baked on the machine with its sources, so a build is published from there once its commit is pushed:
+
+```sh
+node deploy/studio.mjs publish --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "$bakes/steiner.json"  # --dry-run builds only
+node deploy/studio.mjs assemble --local <folder of unpacked builds> && (cd deploy && npx cf deploy --mode studio)
+```
+
+`publish` starts `.github/workflows/studio.yml`, which assembles the newest published showroom and deploys with a live check. The workflow does nothing until the repository variable `STUDIO_SITE` is `on`, the owner's switch for the new hostname. [The deploy guide](../guide/deploy.md#studio) has the details.
+
 ## Redirects
 
 Four Single Redirect rules sit on the zones, and Cloudflare runs them before either Worker. Deploys never touch them. Changing them changes what the public internet sees, so it is the owner's call.
@@ -134,7 +155,7 @@ for part in a b; do npx cf rulesets rules create "$RULESET_ID" --zone zahynailo.
 
 ## Releases
 
-After `publish.sh` confirms both Workers are live on `main`, `.github/workflows/deploy.yml` runs `node release.mjs` to publish a GitHub Release tagged `vYYYY.MM.DD.N` (UTC date + daily sequence) and marked **Latest**, keeping deploy releases distinct from `sf-data-*` data bundles.
+After `publish.sh production` confirms both production Workers are live on `main` (via manual `workflow_dispatch`), `.github/workflows/deploy.yml` runs `node release.mjs` to publish a GitHub Release tagged `vYYYY.MM.DD.N` (UTC date + daily sequence) and marked **Latest**, keeping deploy releases distinct from `sf-data-*` data bundles. Pushes to `main` deploy only `dev.voxels.world` and do not publish GitHub Releases.
 
 To preview or publish a release locally:
 
@@ -149,7 +170,7 @@ Flags: `--dry-run`, `--update` (refresh an already-published release in place), 
 
 ## Roll back
 
-CI deploys `voxelwright` first, then `zahynailo`, and rolls a Worker back itself when its live check fails after the upload (see [the guide](../guide/deploy.md#in-ci)). By hand, select the Worker by name, and add a version ID after `rollback` to pick one:
+CI builds `voxelwright` and `zahynailo` one at a time (they share one build output folder), checks them side by side, and rolls a Worker back itself when its live check fails after the upload (see [the guide](../guide/deploy.md#in-ci)). By hand, select the Worker by name, and add a version ID after `rollback` to pick one:
 
 ```sh
 cd deploy
@@ -171,4 +192,4 @@ curl -s https://voxelwright.world/weather
 - Each request to `/releases/*`, `/bay/*` or `/weather` runs Worker code and counts against the Workers Free plan's 100,000 requests a day. Past it those requests fail and the city stops loading until the daily reset. Workers Paid removes the cap, which is the owner's call. `zahynailo` runs no code and never counts.
 - A static asset can be at most 25 MiB, and a version at most 20,000 files on the Free plan. `assemble.mjs` fails past either.
 - A static host may not serve byte ranges, so the eggs fetch each clip whole before playing it.
-- `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are secrets of the `production` environment. The workflow runs its job only on main.
+- `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are secrets of the `production` and `staging` environments. `push` to `main` targets `staging` (`dev.voxels.world`) only when `vars.DEV_DEPLOY == 'on'`; production deploys and GitHub Releases run only on `workflow_dispatch` (`target: production`) in the `production` environment.

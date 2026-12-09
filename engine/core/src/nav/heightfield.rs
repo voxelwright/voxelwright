@@ -147,6 +147,15 @@ pub trait VoxelSource {
     fn tile_region(&mut self, _tx: i32, _tz: i32, _y_lo: i32, _y_hi: i32) -> Option<Region> {
         None
     }
+    /// Optional slab `[y0..y1)` of the tile's box, inside one sector, so a sliced bake gathers an edited tile's cells a
+    /// sector at a time (#974). `None` means the source only gives whole boxes (`tile_region`).
+    fn tile_region_slab(&mut self, _tx: i32, _tz: i32, _y0: i32, _y1: i32) -> Option<Region> {
+        None
+    }
+    /// Whether an edit reaches tile `(tx, tz)`'s column, so reading its cells may have the world make whole sectors.
+    fn tile_edited(&mut self, _tx: i32, _tz: i32) -> bool {
+        false
+    }
     /// Optional direct 256-column extractor for unedited Bay tiles (avoids building 3–4 full 64³ sectors
     /// and evicting `Ground::kept` just to sample 16×16 nav columns).
     fn fast_bay_spans(
@@ -180,6 +189,15 @@ impl VoxelSource for Ground {
             [tx * TILE_CELLS, y_lo, tz * TILE_CELLS],
             [TILE_CELLS as usize, h, TILE_CELLS as usize],
         ))
+    }
+
+    fn tile_edited(&mut self, tx: i32, tz: i32) -> bool {
+        self.has_edit_in_box([tx * TILE_CELLS, i32::MIN / 2, tz * TILE_CELLS], [(tx + 1) * TILE_CELLS, i32::MAX / 2, (tz + 1) * TILE_CELLS])
+    }
+
+    fn tile_region_slab(&mut self, tx: i32, tz: i32, y0: i32, y1: i32) -> Option<Region> {
+        let h = (y1 - y0).max(1) as usize;
+        Some(self.region([tx * TILE_CELLS, y0, tz * TILE_CELLS], [TILE_CELLS as usize, h, TILE_CELLS as usize]))
     }
 
     fn fast_bay_spans(
@@ -466,289 +484,412 @@ const fn classify_dy(dy: i32) -> u8 {
     }
 }
 
-/// Extracts the complete 16×16 multi-layer walkable heightfield and intra-tile edges for tile `(tx, tz)`.
-pub fn extract_tile<S: VoxelSource>(
-    src: &mut S,
-    tx: i32,
-    tz: i32,
-    edit_y: Option<(i32, i32)>,
-) -> RawHeightfield {
-    let (y_lo, y_hi) = src.tile_y_bounds(tx, tz, edit_y);
-    let min_foot = src.min_foot_y();
-    let x0 = tx * TILE_CELLS;
-    let z0 = tz * TILE_CELLS;
-    let h = (y_hi - y_lo).max(1) as usize;
+/// Cells one span pair's gap probe reads at most (3 gap cells × the 15 probed heights).
+pub const GAP_PROBE_CELLS: i64 = 3 * (AGENT_TALL as i64 - 3);
+/// Cells of one sector (64³): what a unit that may have the world make a sector is charged, so a sliced bake's call
+/// does at most one such unit.
+pub const SECTOR_CELLS: i64 = 64 * 64 * 64;
 
-    let mut used_fast_bay = false;
-    let (region, raw_spans, col_counts) = if let Some((spans, counts)) = src.fast_bay_spans(tx, tz, y_lo, y_hi, min_foot) {
-        used_fast_bay = true;
-        (None, spans, counts)
-    } else {
-        let region = src.tile_region(tx, tz, y_lo, y_hi);
-        let mut col_state = [ColScan::EMPTY; TILE_COL_COUNT];
-        let mut raw_spans: Vec<NavSpan> = Vec::with_capacity(TILE_COL_COUNT * 2);
-        let mut col_counts = [0u8; TILE_COL_COUNT];
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ExtractStage {
+    Spans,
+    Gather,
+    Probe,
+    Scan,
+    Pack,
+    Edges,
+    Csr,
+    Done,
+}
 
-        // If any column starts in air at `y_lo` (e.g. a deep crater or steep drop), probe down up to
-        // 64 cells once to locate the solid floor directly underneath `y_lo`.
-        for cz in 0..TILE_COLS {
-            let wz = col_center(tz, cz);
-            let lz = cz * (NAV_STEP as usize) + (NAV_STEP as usize / 2);
-            for cx in 0..TILE_COLS {
-                let wx = col_center(tx, cx);
-                let lx = cx * (NAV_STEP as usize) + (NAV_STEP as usize / 2);
-                let cidx = col_index(cx, cz);
-                let k0 = match &region {
-                    Some(r) => r.cells[lx + 64 * lz],
-                    None => src.kind(wx, y_lo, wz),
-                };
-                if k0 == 0 {
-                    let mut py = y_lo - 1;
-                    let stop = (y_lo - 64).max(min_foot - 1);
-                    while py >= stop {
-                        let kp = src.kind(wx, py, wz);
-                        if kp != 0 {
-                            let mat = material(kp);
-                            if mat != WATER && py + 1 >= min_foot {
-                                let st = &mut col_state[cidx];
-                                st.has_floor = true;
-                                st.floor_y = py + 1;
-                                st.floor_mat = mat;
-                                st.floor_flags = if rubble(kp) { SPAN_RUBBLE } else { 0 };
-                                st.air_run = (y_lo - (py + 1)).min(u16::MAX as i32) as u16;
-                                if st.air_run >= AGENT_TALL as u16 {
-                                    let idx = raw_spans.len() as u16;
-                                    raw_spans.push(NavSpan {
-                                        y: st.floor_y,
-                                        clearance: st.air_run,
-                                        material: st.floor_mat,
-                                        flags: st.floor_flags,
-                                        region: u16::MAX,
-                                        edge_start: 0,
-                                        edge_count: 0,
-                                        col: cidx as u8,
-                                    });
-                                    col_counts[cidx] = col_counts[cidx].saturating_add(1);
-                                    st.emitted = true;
-                                    st.last_span = idx;
-                                }
-                            }
-                            break;
-                        }
-                        py -= 1;
-                    }
-                }
-            }
-        }
+/// One tile's extraction, resumable (#974): `step` does whole units of work (a sector slab of the edited tile's cells,
+/// a row of floor probes, one layer of the column scan, a row of edges) until its budget of cells is spent, so a tile
+/// whose bake takes several milliseconds is spread over several frames. `extract_tile` runs the same steps to the end
+/// in one call: the sliced and the whole bake are one code path and give the same tile.
+pub struct TileExtract {
+    pub tx: i32,
+    pub tz: i32,
+    y_lo: i32,
+    y_hi: i32,
+    h: usize,
+    min_foot: i32,
+    stage: ExtractStage,
+    used_fast_bay: bool,
+    region: Option<Region>,
+    gather_y: i32,
+    cursor: usize,
+    col_state: [ColScan; TILE_COL_COUNT],
+    raw_spans: Vec<NavSpan>,
+    col_counts: [u8; TILE_COL_COUNT],
+    col_spans: [(u16, u8); TILE_COL_COUNT],
+    spans: Vec<NavSpan>,
+    temp_edges: Vec<(u16, SpanEdge)>,
+    edges: Vec<SpanEdge>,
+}
 
-        // Layer-major vertical scan: when `region` is present, reads directly from the flat `Region`
-        // slice with zero HashMap lookups or `Sector::Bits` rebuilds.
-        if let Some(ref reg) = region {
-            let cells = &reg.cells;
-            for ly in 0..h {
-                let y = y_lo + ly as i32;
-                let y_base = ly * 4096;
-                for cz in 0..TILE_COLS {
-                    let z_base = y_base + (cz * 4 + 2) * 64 + 2;
-                    let row_base = cz * TILE_COLS;
-                    for cx in 0..TILE_COLS {
-                        let cidx = row_base + cx;
-                        let k = cells[z_base + cx * 4];
-                        let st = &mut col_state[cidx];
-                        if k == 0 {
-                            if st.has_floor {
-                                st.air_run = st.air_run.saturating_add(1);
-                                if !st.emitted {
-                                    if st.air_run >= AGENT_TALL as u16 {
-                                        if raw_spans.len() < (u16::MAX as usize) - 1 && col_counts[cidx] < u8::MAX {
-                                            let idx = raw_spans.len() as u16;
-                                            raw_spans.push(NavSpan {
-                                                y: st.floor_y,
-                                                clearance: st.air_run,
-                                                material: st.floor_mat,
-                                                flags: st.floor_flags,
-                                                region: u16::MAX,
-                                                edge_start: 0,
-                                                edge_count: 0,
-                                                col: cidx as u8,
-                                            });
-                                            col_counts[cidx] += 1;
-                                            st.emitted = true;
-                                            st.last_span = idx;
-                                        }
-                                    }
-                                } else {
-                                    raw_spans[st.last_span as usize].clearance = st.air_run;
-                                }
-                            }
-                        } else {
-                            st.air_run = 0;
-                            st.emitted = false;
-                            let mat = material(k);
-                            if mat != WATER && y + 1 >= min_foot {
-                                st.has_floor = true;
-                                st.floor_y = y + 1;
-                                st.floor_mat = mat;
-                                st.floor_flags = if rubble(k) { SPAN_RUBBLE } else { 0 };
-                            } else {
-                                st.has_floor = false;
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            for y in y_lo..y_hi {
-                for cz in 0..TILE_COLS {
-                    let wz = col_center(tz, cz);
-                    let row_base = cz * TILE_COLS;
-                    for cx in 0..TILE_COLS {
-                        let wx = col_center(tx, cx);
-                        let cidx = row_base + cx;
-                        let k = src.kind(wx, y, wz);
-                        let st = &mut col_state[cidx];
-                        if k == 0 {
-                            if st.has_floor {
-                                st.air_run = st.air_run.saturating_add(1);
-                                if !st.emitted {
-                                    if st.air_run >= AGENT_TALL as u16 {
-                                        if raw_spans.len() < (u16::MAX as usize) - 1 && col_counts[cidx] < u8::MAX {
-                                            let idx = raw_spans.len() as u16;
-                                            raw_spans.push(NavSpan {
-                                                y: st.floor_y,
-                                                clearance: st.air_run,
-                                                material: st.floor_mat,
-                                                flags: st.floor_flags,
-                                                region: u16::MAX,
-                                                edge_start: 0,
-                                                edge_count: 0,
-                                                col: cidx as u8,
-                                            });
-                                            col_counts[cidx] += 1;
-                                            st.emitted = true;
-                                            st.last_span = idx;
-                                        }
-                                    }
-                                } else {
-                                    raw_spans[st.last_span as usize].clearance = st.air_run;
-                                }
-                            }
-                        } else {
-                            st.air_run = 0;
-                            st.emitted = false;
-                            let mat = material(k);
-                            if mat != WATER && y + 1 >= min_foot {
-                                st.has_floor = true;
-                                st.floor_y = y + 1;
-                                st.floor_mat = mat;
-                                st.floor_flags = if rubble(k) { SPAN_RUBBLE } else { 0 };
-                            } else {
-                                st.has_floor = false;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Any span still open to air at the top of the scan window reaches open sky.
-        for st in &col_state {
-            if st.emitted && st.last_span != u16::MAX {
-                raw_spans[st.last_span as usize].clearance = u16::MAX;
-            }
-        }
-        (region, raw_spans, col_counts)
-    };
-
-    // Pack spans contiguously by column so `col_spans[c]` gives an O(1) slice per column.
-    let mut col_spans = [(0u16, 0u8); TILE_COL_COUNT];
-    let mut offset = 0u16;
-    for c in 0..TILE_COL_COUNT {
-        col_spans[c] = (offset, col_counts[c]);
-        offset = offset.saturating_add(col_counts[c] as u16);
-    }
-    let mut write_cursor = [0u16; TILE_COL_COUNT];
-    for c in 0..TILE_COL_COUNT {
-        write_cursor[c] = col_spans[c].0;
-    }
-    let mut spans = vec![
-        NavSpan {
-            y: 0,
-            clearance: 0,
-            material: 0,
-            flags: 0,
-            region: u16::MAX,
-            edge_start: 0,
-            edge_count: 0,
-            col: 0,
-        };
-        raw_spans.len()
-    ];
-    for s in raw_spans {
-        let c = s.col as usize;
-        let dst = write_cursor[c] as usize;
-        spans[dst] = s;
-        write_cursor[c] += 1;
-    }
-
-    // Build intra-tile directed neighbor edges along +X/-X and +Z/-Z, probing all 3 gap cells
-    // together per vertical layer directly from `region` (or `bay::nav_barrier_column` on Bay).
-    let mut temp_edges: Vec<(u16, SpanEdge)> = Vec::with_capacity(spans.len() * 4);
-    let mut probe_barrier = |wx: i32, wz: i32, y_hi: i32| -> u8 {
-        if used_fast_bay {
-            return crate::bay::nav_barrier_column(wx, wz, y_hi);
-        }
-        probe_barrier_dense(
-            |wy| {
-                if let Some(ref reg) = region {
-                    let lx = wx - x0;
-                    let ly = wy - y_lo;
-                    let lz = wz - z0;
-                    if (0..TILE_CELLS).contains(&lx)
-                        && ly >= 0
-                        && (ly as usize) < h
-                        && (0..TILE_CELLS).contains(&lz)
-                    {
-                        return reg.cells[lx as usize + 64 * (lz as usize + 64 * ly as usize)] != 0;
-                    }
-                }
-                src.kind(wx, wy, wz) != 0
-            },
+impl TileExtract {
+    pub fn new<S: VoxelSource>(src: &mut S, tx: i32, tz: i32, edit_y: Option<(i32, i32)>) -> Self {
+        let (y_lo, y_hi) = src.tile_y_bounds(tx, tz, edit_y);
+        Self {
+            tx,
+            tz,
+            y_lo,
             y_hi,
-        )
-    };
-    let region_gap_barrier = |base_col: usize, stride: usize, y_hi: i32| -> Option<u8> {
-        let reg = region.as_ref()?;
-        let ly_start = y_hi + 3 - y_lo;
-        let ly_end = y_hi + AGENT_TALL - 1 - y_lo;
-        if ly_start < 0 || (ly_end as usize) >= h {
-            return None;
+            h: (y_hi - y_lo).max(1) as usize,
+            min_foot: src.min_foot_y(),
+            stage: ExtractStage::Spans,
+            used_fast_bay: false,
+            region: None,
+            gather_y: y_lo,
+            cursor: 0,
+            col_state: [ColScan::EMPTY; TILE_COL_COUNT],
+            raw_spans: Vec::new(),
+            col_counts: [0u8; TILE_COL_COUNT],
+            col_spans: [(0u16, 0u8); TILE_COL_COUNT],
+            spans: Vec::new(),
+            temp_edges: Vec::new(),
+            edges: Vec::new(),
         }
-        let cells = &reg.cells;
-        let s2 = stride * 2;
-        let s3 = stride * 3;
-        for dy in 11..AGENT_TALL {
-            let p = base_col + (((y_hi + dy - y_lo) as usize) << 12);
-            if (cells[p + stride] | cells[p + s2] | cells[p + s3]) != 0 {
-                return Some(3);
-            }
-        }
-        for dy in 7..=10 {
-            let p = base_col + (((y_hi + dy - y_lo) as usize) << 12);
-            if (cells[p + stride] | cells[p + s2] | cells[p + s3]) != 0 {
-                return Some(2);
-            }
-        }
-        for dy in 3..=6 {
-            let p = base_col + (((y_hi + dy - y_lo) as usize) << 12);
-            if (cells[p + stride] | cells[p + s2] | cells[p + s3]) != 0 {
-                return Some(1);
-            }
-        }
-        Some(0)
-    };
+    }
 
-    for cz in 0..TILE_COLS {
+    #[inline]
+    pub fn done(&self) -> bool {
+        self.stage == ExtractStage::Done
+    }
+
+    /// Does whole units of work until `budget` (cells examined) is spent or the tile is whole; returns whether it is.
+    /// A call with any budget left does at least one unit, so it may overshoot by one unit (`MAX_UNIT_CELLS`).
+    pub fn step<S: VoxelSource>(&mut self, src: &mut S, budget: &mut i64) -> bool {
+        while self.stage != ExtractStage::Done {
+            if *budget <= 0 {
+                return false;
+            }
+            *budget -= self.unit(src);
+        }
+        true
+    }
+
+    /// The extracted tile; call once `step` has returned `true`.
+    pub fn finish(self) -> RawHeightfield {
+        debug_assert!(self.done());
+        RawHeightfield { tx: self.tx, tz: self.tz, col_spans: self.col_spans, spans: self.spans, edges: self.edges }
+    }
+
+    /// One unit of work; returns the cells it examined.
+    fn unit<S: VoxelSource>(&mut self, src: &mut S) -> i64 {
+        let (tx, tz, y_lo, y_hi, h) = (self.tx, self.tz, self.y_lo, self.y_hi, self.h);
+        match self.stage {
+            ExtractStage::Spans => {
+                if let Some((spans, counts)) = src.fast_bay_spans(tx, tz, y_lo, y_hi, self.min_foot) {
+                    self.used_fast_bay = true;
+                    self.raw_spans = spans;
+                    self.col_counts = counts;
+                    self.stage = ExtractStage::Pack;
+                    (TILE_COL_COUNT * h) as i64
+                } else {
+                    self.raw_spans = Vec::with_capacity(TILE_COL_COUNT * 2);
+                    self.stage = ExtractStage::Gather;
+                    TILE_COL_COUNT as i64
+                }
+            }
+            ExtractStage::Gather => {
+                let y_end = y_lo + h as i32;
+                let y0 = self.gather_y;
+                // One sector's slab of the tile's box at a time (tiles and sectors share their x and z edges).
+                let y1 = ((y0.div_euclid(TILE_CELLS) + 1) * TILE_CELLS).min(y_end);
+                let slab = if y0 == y_lo && y1 == y_end { None } else { src.tile_region_slab(tx, tz, y0, y1) };
+                let cells;
+                match slab {
+                    Some(part) => {
+                        let reg = self.region.get_or_insert_with(|| {
+                            Region::new([tx * TILE_CELLS, y_lo, tz * TILE_CELLS], [TILE_CELLS as usize, h, TILE_CELLS as usize])
+                        });
+                        let at = (y0 - y_lo) as usize * 4096;
+                        reg.cells[at..at + part.cells.len()].copy_from_slice(&part.cells);
+                        cells = SECTOR_CELLS;
+                        self.gather_y = y1;
+                    }
+                    None => {
+                        // A source that cannot give slabs (or a box inside one sector) gives the whole box at once.
+                        self.region = src.tile_region(tx, tz, y_lo, y_hi);
+                        cells = ((4096 * h) as i64).max(SECTOR_CELLS);
+                        self.gather_y = y_end;
+                    }
+                }
+                if self.gather_y >= y_end {
+                    self.stage = ExtractStage::Probe;
+                    self.cursor = 0;
+                }
+                cells
+            }
+            ExtractStage::Probe => {
+                let cells = self.probe_row(src, self.cursor);
+                self.cursor += 1;
+                if self.cursor >= TILE_COLS {
+                    self.stage = ExtractStage::Scan;
+                    self.cursor = 0;
+                }
+                cells
+            }
+            ExtractStage::Scan => {
+                self.scan_layer(src, self.cursor);
+                self.cursor += 1;
+                if self.cursor >= h {
+                    // Any span still open to air at the top of the scan window reaches open sky.
+                    for st in &self.col_state {
+                        if st.emitted && st.last_span != u16::MAX {
+                            self.raw_spans[st.last_span as usize].clearance = u16::MAX;
+                        }
+                    }
+                    self.stage = ExtractStage::Pack;
+                }
+                TILE_COL_COUNT as i64
+            }
+            ExtractStage::Pack => {
+                self.pack_columns();
+                self.temp_edges = Vec::with_capacity(self.spans.len() * 4);
+                self.stage = ExtractStage::Edges;
+                self.cursor = 0;
+                (TILE_COL_COUNT + self.spans.len()) as i64
+            }
+            ExtractStage::Edges => {
+                let pairs = self.edges_row(src, self.cursor);
+                self.cursor += 1;
+                if self.cursor >= TILE_COLS {
+                    self.stage = ExtractStage::Csr;
+                }
+                TILE_COLS as i64 + pairs * GAP_PROBE_CELLS
+            }
+            ExtractStage::Csr => {
+                self.pack_edges();
+                self.region = None;
+                self.stage = ExtractStage::Done;
+                (self.spans.len() + self.edges.len()) as i64
+            }
+            ExtractStage::Done => 0,
+        }
+    }
+
+    /// If any column of row `cz` starts in air at `y_lo` (e.g. a deep crater or steep drop), probe down up to 64 cells
+    /// once to locate the solid floor directly underneath `y_lo`.
+    fn probe_row<S: VoxelSource>(&mut self, src: &mut S, cz: usize) -> i64 {
+        let (tx, tz, y_lo, min_foot) = (self.tx, self.tz, self.y_lo, self.min_foot);
+        let mut cells = 0i64;
+        let wz = col_center(tz, cz);
+        let lz = cz * (NAV_STEP as usize) + (NAV_STEP as usize / 2);
+        for cx in 0..TILE_COLS {
+            let wx = col_center(tx, cx);
+            let lx = cx * (NAV_STEP as usize) + (NAV_STEP as usize / 2);
+            let cidx = col_index(cx, cz);
+            cells += 1;
+            let k0 = match &self.region {
+                Some(r) => r.cells[lx + 64 * lz],
+                None => src.kind(wx, y_lo, wz),
+            };
+            if k0 == 0 {
+                let mut py = y_lo - 1;
+                let stop = (y_lo - 64).max(min_foot - 1);
+                while py >= stop {
+                    cells += 1;
+                    let kp = src.kind(wx, py, wz);
+                    if kp != 0 {
+                        let mat = material(kp);
+                        if mat != WATER && py + 1 >= min_foot {
+                            let st = &mut self.col_state[cidx];
+                            st.has_floor = true;
+                            st.floor_y = py + 1;
+                            st.floor_mat = mat;
+                            st.floor_flags = if rubble(kp) { SPAN_RUBBLE } else { 0 };
+                            st.air_run = (y_lo - (py + 1)).min(u16::MAX as i32) as u16;
+                            if st.air_run >= AGENT_TALL as u16 {
+                                let idx = self.raw_spans.len() as u16;
+                                self.raw_spans.push(NavSpan {
+                                    y: st.floor_y,
+                                    clearance: st.air_run,
+                                    material: st.floor_mat,
+                                    flags: st.floor_flags,
+                                    region: u16::MAX,
+                                    edge_start: 0,
+                                    edge_count: 0,
+                                    col: cidx as u8,
+                                });
+                                self.col_counts[cidx] = self.col_counts[cidx].saturating_add(1);
+                                st.emitted = true;
+                                st.last_span = idx;
+                            }
+                        }
+                        break;
+                    }
+                    py -= 1;
+                }
+            }
+        }
+        cells
+    }
+
+    /// Layer-major vertical scan of layer `ly`: when `region` is present, reads directly from the flat `Region` slice
+    /// with zero HashMap lookups or `Sector::Bits` rebuilds.
+    fn scan_layer<S: VoxelSource>(&mut self, src: &mut S, ly: usize) {
+        let (tx, tz, min_foot) = (self.tx, self.tz, self.min_foot);
+        let y = self.y_lo + ly as i32;
+        let y_base = ly * 4096;
+        for cz in 0..TILE_COLS {
+            let z_base = y_base + (cz * 4 + 2) * 64 + 2;
+            let row_base = cz * TILE_COLS;
+            let wz = col_center(tz, cz);
+            for cx in 0..TILE_COLS {
+                let cidx = row_base + cx;
+                let k = match &self.region {
+                    Some(reg) => reg.cells[z_base + cx * 4],
+                    None => src.kind(col_center(tx, cx), y, wz),
+                };
+                let st = &mut self.col_state[cidx];
+                if k == 0 {
+                    if st.has_floor {
+                        st.air_run = st.air_run.saturating_add(1);
+                        if !st.emitted {
+                            if st.air_run >= AGENT_TALL as u16
+                                && self.raw_spans.len() < (u16::MAX as usize) - 1
+                                && self.col_counts[cidx] < u8::MAX
+                            {
+                                let idx = self.raw_spans.len() as u16;
+                                self.raw_spans.push(NavSpan {
+                                    y: st.floor_y,
+                                    clearance: st.air_run,
+                                    material: st.floor_mat,
+                                    flags: st.floor_flags,
+                                    region: u16::MAX,
+                                    edge_start: 0,
+                                    edge_count: 0,
+                                    col: cidx as u8,
+                                });
+                                self.col_counts[cidx] += 1;
+                                st.emitted = true;
+                                st.last_span = idx;
+                            }
+                        } else {
+                            self.raw_spans[st.last_span as usize].clearance = st.air_run;
+                        }
+                    }
+                } else {
+                    st.air_run = 0;
+                    st.emitted = false;
+                    let mat = material(k);
+                    if mat != WATER && y + 1 >= min_foot {
+                        st.has_floor = true;
+                        st.floor_y = y + 1;
+                        st.floor_mat = mat;
+                        st.floor_flags = if rubble(k) { SPAN_RUBBLE } else { 0 };
+                    } else {
+                        st.has_floor = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Packs spans contiguously by column so `col_spans[c]` gives an O(1) slice per column.
+    fn pack_columns(&mut self) {
+        let mut col_spans = [(0u16, 0u8); TILE_COL_COUNT];
+        let mut offset = 0u16;
+        for c in 0..TILE_COL_COUNT {
+            col_spans[c] = (offset, self.col_counts[c]);
+            offset = offset.saturating_add(self.col_counts[c] as u16);
+        }
+        let mut write_cursor = [0u16; TILE_COL_COUNT];
+        for c in 0..TILE_COL_COUNT {
+            write_cursor[c] = col_spans[c].0;
+        }
+        let raw_spans = std::mem::take(&mut self.raw_spans);
+        let mut spans = vec![
+            NavSpan {
+                y: 0,
+                clearance: 0,
+                material: 0,
+                flags: 0,
+                region: u16::MAX,
+                edge_start: 0,
+                edge_count: 0,
+                col: 0,
+            };
+            raw_spans.len()
+        ];
+        for s in raw_spans {
+            let c = s.col as usize;
+            let dst = write_cursor[c] as usize;
+            spans[dst] = s;
+            write_cursor[c] += 1;
+        }
+        self.col_spans = col_spans;
+        self.spans = spans;
+    }
+
+    /// Builds row `cz`'s intra-tile directed neighbour edges along +X/-X and +Z/-Z, probing all 3 gap cells together
+    /// per vertical layer directly from `region` (or `bay::nav_barrier_column` on Bay). Returns the span pairs probed.
+    fn edges_row<S: VoxelSource>(&mut self, src: &mut S, cz: usize) -> i64 {
+        let (tx, tz, y_lo, h) = (self.tx, self.tz, self.y_lo, self.h);
+        let x0 = tx * TILE_CELLS;
+        let z0 = tz * TILE_CELLS;
+        let used_fast_bay = self.used_fast_bay;
+        let region = &self.region;
+        let col_spans = &self.col_spans;
+        let spans = &self.spans;
+        let temp_edges = &mut self.temp_edges;
+        let mut pairs = 0i64;
+        let mut probe_barrier = |wx: i32, wz: i32, y_hi: i32| -> u8 {
+            if used_fast_bay {
+                return crate::bay::nav_barrier_column(wx, wz, y_hi);
+            }
+            probe_barrier_dense(
+                |wy| {
+                    if let Some(reg) = region {
+                        let lx = wx - x0;
+                        let ly = wy - y_lo;
+                        let lz = wz - z0;
+                        if (0..TILE_CELLS).contains(&lx)
+                            && ly >= 0
+                            && (ly as usize) < h
+                            && (0..TILE_CELLS).contains(&lz)
+                        {
+                            return reg.cells[lx as usize + 64 * (lz as usize + 64 * ly as usize)] != 0;
+                        }
+                    }
+                    src.kind(wx, wy, wz) != 0
+                },
+                y_hi,
+            )
+        };
+        let region_gap_barrier = |base_col: usize, stride: usize, y_hi: i32| -> Option<u8> {
+            let reg = region.as_ref()?;
+            let ly_start = y_hi + 3 - y_lo;
+            let ly_end = y_hi + AGENT_TALL - 1 - y_lo;
+            if ly_start < 0 || (ly_end as usize) >= h {
+                return None;
+            }
+            let cells = &reg.cells;
+            let s2 = stride * 2;
+            let s3 = stride * 3;
+            for dy in 11..AGENT_TALL {
+                let p = base_col + (((y_hi + dy - y_lo) as usize) << 12);
+                if (cells[p + stride] | cells[p + s2] | cells[p + s3]) != 0 {
+                    return Some(3);
+                }
+            }
+            for dy in 7..=10 {
+                let p = base_col + (((y_hi + dy - y_lo) as usize) << 12);
+                if (cells[p + stride] | cells[p + s2] | cells[p + s3]) != 0 {
+                    return Some(2);
+                }
+            }
+            for dy in 3..=6 {
+                let p = base_col + (((y_hi + dy - y_lo) as usize) << 12);
+                if (cells[p + stride] | cells[p + s2] | cells[p + s3]) != 0 {
+                    return Some(1);
+                }
+            }
+            Some(0)
+        };
+
         let wz_a = col_center(tz, cz);
         let lz_a = cz * 4 + 2;
         for cx in 0..TILE_COLS {
@@ -770,6 +911,7 @@ pub fn extract_tile<S: VoxelSource>(
                     for ib in 0..nb as u16 {
                         let b_idx = sb0 + ib;
                         let span_b = spans[b_idx as usize];
+                        pairs += 1;
                         let (ab, ba) = classify_transition_gap(
                             |y_hi| {
                                 if let Some(b) = region_gap_barrier(base_col, 1, y_hi) {
@@ -809,6 +951,7 @@ pub fn extract_tile<S: VoxelSource>(
                     for ib in 0..nb as u16 {
                         let b_idx = sb0 + ib;
                         let span_b = spans[b_idx as usize];
+                        pairs += 1;
                         let (ab, ba) = classify_transition_gap(
                             |y_hi| {
                                 if let Some(b) = region_gap_barrier(base_col, 64, y_hi) {
@@ -839,31 +982,48 @@ pub fn extract_tile<S: VoxelSource>(
                 }
             }
         }
+        pairs
     }
 
-    // Pack edges into CSR format per span.
-    let mut counts = vec![0u16; spans.len()];
-    for &(from, _) in &temp_edges {
-        counts[from as usize] = counts[from as usize].saturating_add(1);
-    }
-    let mut edge_off = 0usize;
-    let mut cursors = vec![0usize; spans.len()];
-    for (i, sp) in spans.iter_mut().enumerate() {
-        let c = counts[i].min(u8::MAX as u16);
-        sp.edge_start = edge_off.min(u16::MAX as usize) as u16;
-        sp.edge_count = c as u8;
-        cursors[i] = edge_off;
-        edge_off += c as usize;
-    }
-    let mut edges = vec![SpanEdge { to_span: 0, dir: 0, move_kind: MOVE_NONE }; edge_off];
-    for (from, edge) in temp_edges {
-        let f = from as usize;
-        let end = spans[f].edge_start as usize + spans[f].edge_count as usize;
-        if cursors[f] < end {
-            edges[cursors[f]] = edge;
-            cursors[f] += 1;
+    /// Packs edges into CSR format per span.
+    fn pack_edges(&mut self) {
+        let spans = &mut self.spans;
+        let temp_edges = std::mem::take(&mut self.temp_edges);
+        let mut counts = vec![0u16; spans.len()];
+        for &(from, _) in &temp_edges {
+            counts[from as usize] = counts[from as usize].saturating_add(1);
         }
+        let mut edge_off = 0usize;
+        let mut cursors = vec![0usize; spans.len()];
+        for (i, sp) in spans.iter_mut().enumerate() {
+            let c = counts[i].min(u8::MAX as u16);
+            sp.edge_start = edge_off.min(u16::MAX as usize) as u16;
+            sp.edge_count = c as u8;
+            cursors[i] = edge_off;
+            edge_off += c as usize;
+        }
+        let mut edges = vec![SpanEdge { to_span: 0, dir: 0, move_kind: MOVE_NONE }; edge_off];
+        for (from, edge) in temp_edges {
+            let f = from as usize;
+            let end = spans[f].edge_start as usize + spans[f].edge_count as usize;
+            if cursors[f] < end {
+                edges[cursors[f]] = edge;
+                cursors[f] += 1;
+            }
+        }
+        self.edges = edges;
     }
+}
 
-    RawHeightfield { tx, tz, col_spans, spans, edges }
+/// Extracts the complete 16×16 multi-layer walkable heightfield and intra-tile edges for tile `(tx, tz)` in one call.
+pub fn extract_tile<S: VoxelSource>(
+    src: &mut S,
+    tx: i32,
+    tz: i32,
+    edit_y: Option<(i32, i32)>,
+) -> RawHeightfield {
+    let mut e = TileExtract::new(src, tx, tz, edit_y);
+    let mut budget = i64::MAX;
+    e.step(src, &mut budget);
+    e.finish()
 }

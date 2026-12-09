@@ -1,0 +1,573 @@
+// Five-region non-overlapping HUD shell, declarative ModeDescriptor registry, popLayout notice exit,
+// comfort/accessibility preferences, and shared `?data=worst` stress fixture (#812).
+// Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
+import { save, type StorageLike } from './save.ts'
+
+/** The 5 mutually non-overlapping HUD regions over the live picture. */
+export type HudSlot = 'nav' | 'telemetry' | 'event' | 'world' | 'input'
+
+export const HUD_SLOTS: readonly HudSlot[] = ['nav', 'telemetry', 'event', 'world', 'input']
+
+/**
+ * Active gameplay modes plus forward-looking typed hooks (`plane`, `shooter`, `melee`, `multiplayer`)
+ * so future lanes declare their HUD contract instead of piling ad-hoc flags into `main.ts`.
+ */
+export type HudModeId =
+  | 'foot'
+  | 'drive'
+  | 'race'
+  | 'fly'
+  | 'build'
+  | 'garage'
+  | 'interior'
+  | 'plane'
+  | 'shooter'
+  | 'melee'
+  | 'multiplayer'
+
+export interface ModeDescriptor {
+  readonly id: HudModeId
+  readonly label: string
+  /** Declared owner panel keys per region (at most one primary cluster per slot at rest). */
+  readonly slots: Readonly<Record<HudSlot, readonly string[]>>
+  /** Center-screen aim reticle mode. */
+  readonly reticle: 'dot' | 'cross' | 'none'
+  /** Whether the collapsed Make trigger is permitted at rest. */
+  readonly allowAskRest: boolean
+  /** Whether idle controls gently quiet down after pointer lock / inactivity. */
+  readonly quietFade: boolean
+  /** Maximum unobstructed viewport area allowed to be occupied by chrome at rest (0..1 fraction). */
+  readonly maxDesktopCoverage: number
+  readonly maxMobileCoverage: number
+}
+
+const DEFAULT_MODES: readonly ModeDescriptor[] = [
+  {
+    id: 'foot',
+    label: 'On foot',
+    slots: { nav: ['minimap'], telemetry: [], event: ['notices', 'phone-toast'], world: ['cues'], input: ['tool-chip', 'touch-foot'] },
+    reticle: 'dot',
+    allowAskRest: false,
+    quietFade: true,
+    maxDesktopCoverage: 0.06,
+    maxMobileCoverage: 0.11,
+  },
+  {
+    id: 'drive',
+    label: 'Driving',
+    slots: { nav: ['minimap'], telemetry: ['drive-hud'], event: ['notices', 'stunts', 'radio-toast'], world: ['cues'], input: ['touch-drive'] },
+    reticle: 'none',
+    allowAskRest: false,
+    quietFade: true,
+    maxDesktopCoverage: 0.08,
+    maxMobileCoverage: 0.14,
+  },
+  {
+    id: 'race',
+    label: 'Racing',
+    slots: { nav: ['minimap'], telemetry: ['drive-hud', 'race-lap'], event: ['notices', 'race-split'], world: ['cues'], input: ['touch-drive'] },
+    reticle: 'none',
+    allowAskRest: false,
+    quietFade: false,
+    maxDesktopCoverage: 0.10,
+    maxMobileCoverage: 0.16,
+  },
+  {
+    id: 'fly',
+    label: 'Flying',
+    slots: { nav: ['minimap'], telemetry: [], event: ['notices'], world: ['cues'], input: ['tool-chip', 'touch-fly'] },
+    reticle: 'dot',
+    allowAskRest: false,
+    quietFade: true,
+    maxDesktopCoverage: 0.06,
+    maxMobileCoverage: 0.12,
+  },
+  {
+    id: 'build',
+    label: 'Building',
+    slots: { nav: ['minimap'], telemetry: ['wand-says'], event: ['notices'], world: ['cues'], input: ['wand-bar', 'tool-chip'] },
+    reticle: 'cross',
+    allowAskRest: true,
+    quietFade: false,
+    maxDesktopCoverage: 0.09,
+    maxMobileCoverage: 0.15,
+  },
+  {
+    id: 'garage',
+    label: 'Garage',
+    slots: { nav: [], telemetry: [], event: ['notices'], world: [], input: ['garage-ui'] },
+    reticle: 'none',
+    allowAskRest: false,
+    quietFade: false,
+    maxDesktopCoverage: 0.30,
+    maxMobileCoverage: 0.42,
+  },
+  {
+    id: 'interior',
+    label: 'Interior',
+    slots: { nav: [], telemetry: [], event: ['notices'], world: ['cues'], input: ['tool-chip', 'touch-foot'] },
+    reticle: 'dot',
+    allowAskRest: false,
+    quietFade: true,
+    maxDesktopCoverage: 0.05,
+    maxMobileCoverage: 0.11,
+  },
+  // Typed extension descriptors for future game modes (zero visual bloat until activated).
+  {
+    id: 'plane',
+    label: 'Aircraft',
+    slots: { nav: ['minimap'], telemetry: ['flight-tape'], event: ['notices'], world: ['cues'], input: ['touch-flight'] },
+    reticle: 'cross',
+    allowAskRest: false,
+    quietFade: false,
+    maxDesktopCoverage: 0.10,
+    maxMobileCoverage: 0.16,
+  },
+  {
+    id: 'shooter',
+    label: 'Shooter',
+    slots: { nav: ['minimap'], telemetry: ['ammo-vitals'], event: ['notices'], world: ['cues'], input: ['tool-chip', 'touch-combat'] },
+    reticle: 'cross',
+    allowAskRest: false,
+    quietFade: false,
+    maxDesktopCoverage: 0.08,
+    maxMobileCoverage: 0.14,
+  },
+  {
+    id: 'melee',
+    label: 'Melee',
+    slots: { nav: ['minimap'], telemetry: ['stamina-vitals'], event: ['notices'], world: ['cues'], input: ['tool-chip', 'touch-combat'] },
+    reticle: 'dot',
+    allowAskRest: false,
+    quietFade: true,
+    maxDesktopCoverage: 0.07,
+    maxMobileCoverage: 0.13,
+  },
+  {
+    id: 'multiplayer',
+    label: 'Shared room',
+    slots: { nav: ['minimap'], telemetry: ['room-pill'], event: ['notices', 'said'], world: ['cues'], input: ['tool-chip', 'touch-foot'] },
+    reticle: 'dot',
+    allowAskRest: false,
+    quietFade: true,
+    maxDesktopCoverage: 0.07,
+    maxMobileCoverage: 0.12,
+  },
+]
+
+const modeRegistry = new Map<HudModeId, ModeDescriptor>(DEFAULT_MODES.map((m) => [m.id, m]))
+
+export function registerHudMode(descriptor: ModeDescriptor): void {
+  modeRegistry.set(descriptor.id, descriptor)
+}
+
+export function getHudMode(id: HudModeId): ModeDescriptor {
+  return modeRegistry.get(id) ?? modeRegistry.get('foot')!
+}
+
+export function listHudModes(): readonly ModeDescriptor[] {
+  return [...modeRegistry.values()]
+}
+
+export interface HudModeFlags {
+  readonly override?: HudModeId | null
+  readonly interior?: boolean
+  readonly garage?: boolean
+  readonly racing?: boolean
+  readonly driving?: boolean
+  readonly flying?: boolean
+  readonly building?: boolean
+  readonly shooter?: boolean
+  readonly melee?: boolean
+  readonly multiplayer?: boolean
+}
+
+/** Resolves the single authoritative HUD mode from gameplay state flags. */
+export function activeHudMode(flags: HudModeFlags): ModeDescriptor {
+  if (flags.override && modeRegistry.has(flags.override)) return modeRegistry.get(flags.override)!
+  if (flags.garage) return getHudMode('garage')
+  if (flags.interior) return getHudMode('interior')
+  if (flags.racing) return getHudMode('race')
+  if (flags.driving) return getHudMode('drive')
+  if (flags.flying) return getHudMode('fly')
+  if (flags.building) return getHudMode('build')
+  if (flags.shooter) return getHudMode('shooter')
+  if (flags.melee) return getHudMode('melee')
+  if (flags.multiplayer) return getHudMode('multiplayer')
+  return getHudMode('foot')
+}
+
+// ── Priority event queue (pure logic + popLayout DOM exit) ──
+
+export type EventPriority = 'low' | 'normal' | 'high' | 'critical'
+
+const PRIORITY_RANK: Readonly<Record<EventPriority, number>> = { low: 0, normal: 1, high: 2, critical: 3 }
+
+export interface EventItem {
+  readonly id: number
+  readonly text: string
+  readonly priority: EventPriority
+  readonly createdAt: number
+  readonly durationMs: number
+}
+
+export interface EventQueue {
+  push(text: string, opts?: { priority?: EventPriority; durationMs?: number; now?: number }): EventItem
+  dismiss(id: number): boolean
+  items(): readonly EventItem[]
+  clear(): void
+}
+
+/** Bounded priority toast/notice queue (`limit = 2` so two related messages stay legible without stacking over play). */
+export function createEventQueue(limit = 2): EventQueue {
+  let seq = 0
+  const list: EventItem[] = []
+  return {
+    push(text, opts = {}) {
+      const item: EventItem = {
+        id: ++seq,
+        text,
+        priority: opts.priority ?? 'normal',
+        createdAt: opts.now ?? Date.now(),
+        durationMs: opts.durationMs ?? 4000,
+      }
+      if (list.length >= limit) {
+        // Evict the lowest-priority oldest entry so a critical warning never drops behind an ambient hint.
+        let dropIdx = 0
+        for (let i = 1; i < list.length; i++) {
+          if (PRIORITY_RANK[list[i].priority] < PRIORITY_RANK[list[dropIdx].priority]) dropIdx = i
+        }
+        if (PRIORITY_RANK[item.priority] >= PRIORITY_RANK[list[dropIdx].priority]) list.splice(dropIdx, 1)
+        else return item
+      }
+      list.push(item)
+      list.sort((a, b) => PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority] || a.createdAt - b.createdAt)
+      return item
+    },
+    dismiss(id) {
+      const idx = list.findIndex((i) => i.id === id)
+      if (idx < 0) return false
+      list.splice(idx, 1)
+      return true
+    },
+    items: () => list.slice(),
+    clear() { list.length = 0 },
+  }
+}
+
+/**
+ * `popLayout` exit helper for stacked notices/toasts: pulls the leaving element out of flex flow immediately
+ * (`position: absolute` pinned at its last box, `data-exiting="1"`, `aria-hidden="true"`) so sibling elements
+ * glide simultaneously instead of waiting for a dissolve gap. Removes immediately when `instant` or reduced motion.
+ */
+export function popLayoutRemove(el: HTMLElement, durationMs = 150, instant = false): void {
+  if (!el.isConnected) return
+  const reduced = instant || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches)
+    || document.documentElement.dataset.vxMotion === 'reduce'
+  if (reduced || durationMs <= 0 || !el.offsetParent) {
+    el.remove()
+    return
+  }
+  const top = el.offsetTop
+  const left = el.offsetLeft
+  const width = el.offsetWidth
+  el.dataset.exiting = '1'
+  el.setAttribute('aria-hidden', 'true')
+  el.style.position = 'absolute'
+  el.style.top = `${top}px`
+  el.style.left = `${left}px`
+  el.style.width = `${width}px`
+  el.style.pointerEvents = 'none'
+  el.style.margin = '0'
+  setTimeout(() => { if (el.isConnected) el.remove() }, durationMs)
+}
+
+// ── Shared bounding-box geometry checks (reused by live QA & `engine/test/ui-gates.mjs`) ──
+
+export interface RectBox {
+  readonly id: string
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+}
+
+export interface BoxOverlap {
+  readonly a: string
+  readonly b: string
+  readonly area: number
+}
+
+/** Returns every pair of boxes overlapping by more than `marginPx` in both axes. */
+export function findOverlaps(boxes: readonly RectBox[], marginPx = 0.5): BoxOverlap[] {
+  const out: BoxOverlap[] = []
+  for (let i = 0; i < boxes.length; i++) {
+    const a = boxes[i]
+    for (let j = i + 1; j < boxes.length; j++) {
+      const b = boxes[j]
+      const w = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+      const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+      if (w > marginPx && h > marginPx) out.push({ a: a.id, b: b.id, area: Math.round(w * h) })
+    }
+  }
+  return out
+}
+
+/** Exact clipped union coverage fraction (`0..1`) via vertical scanline sweep (no double counting). */
+export function computeCoverage(boxes: readonly RectBox[], viewportW: number, viewportH: number): number {
+  if (viewportW <= 0 || viewportH <= 0 || boxes.length === 0) return 0
+  const clipped = boxes
+    .map((b) => ({
+      left: Math.max(0, Math.min(viewportW, b.left)),
+      right: Math.max(0, Math.min(viewportW, b.right)),
+      top: Math.max(0, Math.min(viewportH, b.top)),
+      bottom: Math.max(0, Math.min(viewportH, b.bottom)),
+    }))
+    .filter((b) => b.right > b.left && b.bottom > b.top)
+  if (!clipped.length) return 0
+  const xs = [...new Set(clipped.flatMap((b) => [b.left, b.right]))].sort((a, b) => a - b)
+  let covered = 0
+  for (let i = 0; i < xs.length - 1; i++) {
+    const x0 = xs[i], x1 = xs[i + 1], dx = x1 - x0
+    if (dx <= 0) continue
+    const segs = clipped.filter((b) => b.left <= x0 && b.right >= x1).map((b) => [b.top, b.bottom] as const).sort((a, b) => a[0] - b[0])
+    if (!segs.length) continue
+    let curTop = segs[0][0], curBot = segs[0][1]
+    for (let k = 1; k < segs.length; k++) {
+      if (segs[k][0] <= curBot) curBot = Math.max(curBot, segs[k][1])
+      else { covered += dx * (curBot - curTop); curTop = segs[k][0]; curBot = segs[k][1] }
+    }
+    covered += dx * (curBot - curTop)
+  }
+  return covered / (viewportW * viewportH)
+}
+
+// ── Shared comfort & accessibility preferences (`vw.uiAccess.v1`) ──
+
+export type ColorVisionMode = 'none' | 'protanopia' | 'deuteranopia' | 'tritanopia'
+
+export interface UiAccessPrefs {
+  readonly scale: number // 0.85 .. 1.35
+  readonly vision: ColorVisionMode
+  readonly captions: boolean
+  readonly reducedMotion: boolean
+  readonly reducedTransparency: boolean
+  readonly clickSfx: boolean
+}
+
+export const UI_ACCESS_PREF = 'vw.uiAccess.v1' as const
+
+export const DEFAULT_UI_ACCESS: UiAccessPrefs = {
+  scale: 1,
+  vision: 'none',
+  captions: false,
+  reducedMotion: false,
+  reducedTransparency: false,
+  clickSfx: true,
+}
+
+const VALID_VISION = new Set<ColorVisionMode>(['none', 'protanopia', 'deuteranopia', 'tritanopia'])
+
+export function loadUiAccess(storage: StorageLike | null = save.prefs): UiAccessPrefs {
+  if (!storage) return DEFAULT_UI_ACCESS
+  try {
+    const raw = storage.getItem(UI_ACCESS_PREF)
+    if (!raw) return DEFAULT_UI_ACCESS
+    const p = JSON.parse(raw) as Partial<UiAccessPrefs>
+    const scale = typeof p.scale === 'number' && Number.isFinite(p.scale) ? Math.max(0.85, Math.min(1.35, Math.round(p.scale * 20) / 20)) : 1
+    const vision = p.vision && VALID_VISION.has(p.vision) ? p.vision : 'none'
+    return {
+      scale,
+      vision,
+      captions: Boolean(p.captions),
+      reducedMotion: Boolean(p.reducedMotion),
+      reducedTransparency: Boolean(p.reducedTransparency),
+      clickSfx: p.clickSfx === undefined ? true : Boolean(p.clickSfx),
+    }
+  } catch { return DEFAULT_UI_ACCESS }
+}
+
+export function saveUiAccess(prefs: UiAccessPrefs, storage: StorageLike | null = save.prefs): void {
+  if (!storage) return
+  try { storage.setItem(UI_ACCESS_PREF, JSON.stringify(prefs)) } catch { /* private mode */ }
+}
+
+export function applyUiAccess(prefs: UiAccessPrefs, root: HTMLElement = document.documentElement): void {
+  root.style.setProperty('--vw-ui-scale', String(prefs.scale))
+  if (prefs.vision === 'none') delete root.dataset.vxVision
+  else root.dataset.vxVision = prefs.vision
+  if (prefs.captions) root.dataset.vxCaptions = '1'
+  else delete root.dataset.vxCaptions
+  if (prefs.reducedMotion) root.dataset.vxMotion = 'reduce'
+  else delete root.dataset.vxMotion
+  if (prefs.reducedTransparency) root.dataset.vxSolid = '1'
+  else delete root.dataset.vxSolid
+  root.dataset.vxSfx = prefs.clickSfx ? '1' : '0'
+}
+
+// ── Shared `?data=worst` UI stress fixture helper ──
+
+export function isWorstData(search = typeof location !== 'undefined' ? location.search : ''): boolean {
+  try { return new URLSearchParams(search).get('data') === 'worst' } catch { return false }
+}
+
+export const WORST_DATA = {
+  street: 'Dr. Carlton B. Goodlett Place & Embarcadero Promenade Northbound',
+  localeUa: 'Доставка гарячого рамену — Північний Біч, вул. Коламбус 1488',
+  station: 'KVRX 107.9 FM — LATE NIGHT TELEMETRY & SYNTHWAVE ARCHIVE',
+  track: 'Midnight Embarcadero (Extended Unmastered 12-Inch Dub Version)',
+  audioFile: 'car_turbo_wastegate_flutter_tunnel_echo_rev_v12.wav',
+  counts: { zero: 0, one: 1, large: 1284 },
+} as const
+
+// ── Shooter HUD, dynamic 4-pip reticle, AWP 2-stage scope, & opt-in hitmarkers (#865) ──
+
+export const SHOOTER_PREFS_KEY = 'vw.shooterPrefs.v1' as const
+
+export interface ShooterPrefs {
+  /** Opt-in hitmarker ticks on confirmed entity/NPC/vehicle hits (strictly off by default). */
+  readonly combatHitmarkers: boolean
+}
+
+export const DEFAULT_SHOOTER_PREFS: ShooterPrefs = {
+  combatHitmarkers: false,
+}
+
+export function loadShooterPrefs(storage: StorageLike | null = save.prefs): ShooterPrefs {
+  if (!storage) return DEFAULT_SHOOTER_PREFS
+  try {
+    const raw = storage.getItem(SHOOTER_PREFS_KEY)
+    if (!raw) return DEFAULT_SHOOTER_PREFS
+    const p = JSON.parse(raw) as Partial<ShooterPrefs>
+    return { combatHitmarkers: p.combatHitmarkers === true }
+  } catch {
+    return DEFAULT_SHOOTER_PREFS
+  }
+}
+
+export function saveShooterPrefs(prefs: ShooterPrefs, storage: StorageLike | null = save.prefs): void {
+  if (!storage) return
+  try {
+    storage.setItem(SHOOTER_PREFS_KEY, JSON.stringify({ combatHitmarkers: Boolean(prefs.combatHitmarkers) }))
+  } catch { /* private mode */ }
+}
+
+export const EXPERIMENTAL_TOOLS_KEY = 'vw.experimentalTools.v1' as const
+
+/** Loads the opt-in Experimental weapon wheel slot preference (off by default). */
+export function loadExperimentalTools(storage: StorageLike | null = save.prefs): boolean {
+  if (!storage) return false
+  try {
+    return storage.getItem(EXPERIMENTAL_TOOLS_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+/** Saves the opt-in Experimental weapon wheel slot preference for the user. */
+export function saveExperimentalTools(enabled: boolean, storage: StorageLike | null = save.prefs): void {
+  if (!storage) return
+  try {
+    storage.setItem(EXPERIMENTAL_TOOLS_KEY, enabled ? 'true' : 'false')
+  } catch { /* private mode */ }
+}
+
+export type ZoomStage = 0 | 1 | 2
+
+/** Default magnification factor when aiming down sights (ADS) on non-scoped weapons. */
+export const ADS_ZOOM_FACTOR = 1.5
+
+/** AWP 2-stage zoom magnification factors: hipfire (1x), stage 1 (2.2x), stage 2 (4.5x). */
+export const AWP_ZOOM_FACTORS = [1, 2.2, 4.5] as const
+
+export function scopeZoomFactor(stage: number): number {
+  if (stage === 1) return AWP_ZOOM_FACTORS[1]
+  if (stage === 2) return AWP_ZOOM_FACTORS[2]
+  return AWP_ZOOM_FACTORS[0]
+}
+
+/** Exact vertical FOV (degrees) for a perspective magnification factor `zoomFactor`. */
+export function scopeZoomFovDeg(baseFovDeg: number, zoomFactor: number): number {
+  const base = Number.isFinite(baseFovDeg) && baseFovDeg > 0 ? baseFovDeg : 70
+  if (!Number.isFinite(zoomFactor) || zoomFactor <= 1) return base
+  return (2 * Math.atan(Math.tan((base * Math.PI) / 360) / zoomFactor) * 180) / Math.PI
+}
+
+/**
+ * Projects live angular `spreadRad` into CSS pixel crosshair half-gap around center aim.
+ * Snaps tight at `minGapPx` when stationary/counter-strafed (`spreadRad <= accurateSpreadRad`).
+ */
+export function spreadToCrosshairGapPx(
+  spreadRad: number,
+  fovDeg = 70,
+  viewportHeightPx = 720,
+  opts?: { minGapPx?: number; maxGapPx?: number; accurateSpreadRad?: number },
+): number {
+  const minGap = opts?.minGapPx ?? 4
+  const maxGap = opts?.maxGapPx ?? 72
+  const accThreshold = opts?.accurateSpreadRad ?? 0.0025
+  if (!Number.isFinite(spreadRad) || spreadRad <= accThreshold) return minGap
+  const fov = Number.isFinite(fovDeg) && fovDeg > 1 && fovDeg < 179 ? fovDeg : 70
+  const vh = Number.isFinite(viewportHeightPx) && viewportHeightPx > 0 ? viewportHeightPx : 720
+  const tanHalf = Math.tan((fov * Math.PI) / 360)
+  const projected = (Math.tan(Math.min(0.45, spreadRad - accThreshold)) / Math.max(1e-4, tanHalf)) * (vh * 0.5)
+  return Math.max(minGap, Math.min(maxGap, Math.round((minGap + projected) * 10) / 10))
+}
+
+/** Tool names and weapon IDs that activate `'shooter'` HUD mode. */
+export const SHOOTER_WEAPON_NAMES: ReadonlySet<string> = new Set([
+  'Rifle',
+  'Six-Seven Pistol',
+  'Deagle .50',
+  'Mac-10',
+  'AK47',
+  'AWP',
+  'Rocket',
+  'Laser',
+  'rifle',
+  'six-seven',
+  'five-seven',
+  'deagle',
+  'mac10',
+  'mac-10',
+  'ak47',
+  'awp',
+  'rocket',
+  'laser',
+])
+
+export function isShooterWeaponName(name: string | null | undefined): boolean {
+  return typeof name === 'string' && SHOOTER_WEAPON_NAMES.has(name)
+}
+
+export function weaponHasScope(nameOrId: string | null | undefined): boolean {
+  return nameOrId === 'AWP' || nameOrId === 'awp'
+}
+
+/**
+ * Clean telemetry contract consumed by the shooter HUD (`play-hud.ts`) and camera/viewkick (`main.ts`).
+ * Populated by `#863` (`combat-tools.ts`) when present, with live `main.ts` fallback for existing firearms.
+ */
+export interface ShooterTelemetry {
+  readonly weaponName: string
+  readonly weaponId?: string
+  readonly active: boolean
+  readonly spreadRad: number
+  readonly moveSpeed: number
+  readonly accurateThreshold: number
+  readonly accurate: boolean
+  readonly recoilPitchDeg: number
+  readonly recoilYawDeg: number
+  readonly recoilIndex?: number
+  readonly mag: number | null
+  readonly magSize: number | null
+  readonly reserve: number | null
+  readonly reloading: boolean
+  readonly reloadProgress?: number
+  readonly hasScope: boolean
+  readonly zoomStage: ZoomStage
+  readonly zoomFactor: number
+  /** True when aiming down sights (ADS) on either a non-scoped firearm zoom or a scoped optic. */
+  readonly ads?: boolean
+  readonly fovDeg?: number
+}

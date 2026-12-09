@@ -1,0 +1,250 @@
+# Zebra (reflection-line) check for a car GLB (#976). Measures how far reflection lines on paint and glass stray from a
+# smooth curve, from the mesh's shading normals (vertex normals, plus its normal map unless --no-nmap).
+#   python -I zebra.py <car.glb> <tag> <out dir> [--no-nmap] [--control] [--views side,front34] [--wheels <wheels.json>] [--wells <wells/car.json>]
+# --wells: the car's front end (wells.py's front_is) points the views and stands the tyres; without it FRONT (env, default x>0) does.
+# --wheels: the game's tyres (wheels.json's default radius, width and centre per wheel, as render5.py stands them) go into the scene as
+#   plain cylinders that hide what is behind them and are never paint (#976). The body has no wheels: without them the empty arches'
+#   liner and suspension detail is read as paint on a car whose paint is as dark as the liner (the patrol: 47K of its 47K side crease
+#   pixels were mostly inside the arches), which no player sees.
+# --control: replace every vertex normal by the normal of a heavily smoothed copy (1000 rounds of one-ring averaging over
+#   the welded mesh) and drop the normal map: the analytically smooth reference a person sees as clean.
+# Rules (same for every car; nothing hand-marked):
+#   paint  = base colour within 0.15 (RGB) of the body's dominant colour (mode of an 8-level histogram over all views);
+#   glass  = nodes named pane*; if a car has none, dark (lum < .55) grey non-paint (chroma < .12) pixels above half height that do not
+#            face up (|n.up| < .9), in connected pieces of at least 0.04 m2;
+#   excluded = within 8 mm of anything not in the region, of a depth jump (silhouette, edge, gap), or of a crease (normals
+#            10 mm apart differ by more than 15 deg: character lines, handles, gaps, edges); pieces under 100 x 100 mm skipped.
+#   fit    = local quadratic of the normal field over a 200 mm box on the car, inside each piece; the wobble is the angle
+#            between the normal and the fit (deg); stripe edges (reflection elevation in 4 deg stripes, and azimuth) stray
+#            from the fit's iso-line by (phase - fit phase) / |grad fit phase| (mm on the surface, capped at 100 mm).
+#   verdict: PASS when every region/view with >= 0.05 m2 measured has stripe-edge stray p95 <= 15 mm (the degrees are
+#            reported; they separate faulty from clean less well, because large-scale shape leaks into them).
+#   fit window 150 mm: control vs faulty separated best of 150/200 (control edge p95 <= 12.3 mm, faulty >= 25.8 mm).
+import sys, os, json, time, math
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import numpy as np, open3d as o3d
+from scipy import ndimage, sparse
+from PIL import Image
+import glbx
+
+LIMIT_EDGE_MM_P95 = float(os.environ.get('ZEBRA_LIMIT_EDGE_MM_P95', '15'))
+CAR_MM = float(os.environ['CAR_MM']); FRONT = os.environ.get('FRONT', 'x>0')   # the default front end when no --wells is given
+WIN_MM, EXCL_MM, CREASE_MM, CREASE_DEG, MIN_PIECE_MM, STRIPE_DEG = 150.0, 8.0, 10.0, 15.0, 100.0, 4.0
+RES = (1600, 900)
+
+def weld(pos, eps):
+    q = np.round(pos / eps).astype(np.int64); _, inv = np.unique(q, axis=0, return_inverse=True); return inv.ravel()
+
+def smooth_normals(part, rounds=100):
+    pos, idx = part['pos'], part['idx']; ext = np.ptp(pos, axis=0).max(); w = weld(pos, ext * 1e-5); nu = w.max() + 1
+    f = w[idx]; r = np.concatenate([f[:, 0], f[:, 1], f[:, 2], f[:, 1], f[:, 2], f[:, 0]])
+    c = np.concatenate([f[:, 1], f[:, 2], f[:, 0], f[:, 0], f[:, 1], f[:, 2]])
+    A = sparse.csr_matrix((np.ones(len(r)), (r, c)), shape=(nu, nu)); A.data[:] = 1; A = A + sparse.identity(nu)
+    A = sparse.diags(1 / np.asarray(A.sum(1)).ravel()) @ A
+    e1 = pos[idx[:, 1]] - pos[idx[:, 0]]; e2 = pos[idx[:, 2]] - pos[idx[:, 0]]; fn = np.cross(e1, e2)
+    n = np.zeros((nu, 3))
+    for k in range(3): np.add.at(n, f[:, k], fn)
+    n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
+    for _ in range(rounds): n = A @ n; n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
+    part['nrm'] = n[w]; part['nmap'] = None
+
+def tangents(part):
+    pos, idx, uv, n = part['pos'], part['idx'], part['uv'].copy(), part['nrm']; uv[:, 1] = 1 - uv[:, 1]  # GL v up
+    e1 = pos[idx[:, 1]] - pos[idx[:, 0]]; e2 = pos[idx[:, 2]] - pos[idx[:, 0]]
+    d1 = uv[idx[:, 1]] - uv[idx[:, 0]]; d2 = uv[idx[:, 2]] - uv[idx[:, 0]]
+    det = d1[:, 0] * d2[:, 1] - d2[:, 0] * d1[:, 1]; r = np.where(np.abs(det) > 1e-20, 1 / np.where(det == 0, 1, det), 0)[:, None]
+    T = (e1 * d2[:, 1:2] - e2 * d1[:, 1:2]) * r; Bt = (e2 * d1[:, 0:1] - e1 * d2[:, 0:1]) * r
+    vt = np.zeros_like(pos); vb = np.zeros_like(pos)
+    for k in range(3): np.add.at(vt, idx[:, k], T); np.add.at(vb, idx[:, k], Bt)
+    vt -= n * (vt * n).sum(1, keepdims=True); vt /= np.linalg.norm(vt, axis=1, keepdims=True).clip(1e-12)
+    part['ftan'] = T / np.linalg.norm(T, axis=1, keepdims=True).clip(1e-20); part['fbt'] = Bt
+    part['tan'] = vt; part['tsign'] = np.where((np.cross(n, vt) * vb).sum(1) < 0, -1.0, 1.0)
+
+def sample(img, uv, bilinear=True):
+    H, W = img.shape[:2]; x = (uv[:, 0] % 1) * W - 0.5; y = (uv[:, 1] % 1) * H - 0.5
+    if not bilinear: return img[np.clip(np.round(y).astype(int), 0, H - 1), np.clip(np.round(x).astype(int), 0, W - 1)]
+    x0 = np.floor(x).astype(int); y0 = np.floor(y).astype(int); fx = (x - x0)[:, None]; fy = (y - y0)[:, None]
+    g = lambda yy, xx: img[np.clip(yy, 0, H - 1), np.clip(xx, 0, W - 1)]
+    return (g(y0, x0) * (1 - fx) + g(y0, x0 + 1) * fx) * (1 - fy) + (g(y0 + 1, x0) * (1 - fx) + g(y0 + 1, x0 + 1) * fx) * fy
+
+def load(path, control, use_nmap):
+    parts = [p for p in glbx.read(path) if not any(s in p['name'].lower() for s in ('wheel', 'cabin', 'cylinder'))]
+    for p in parts:
+        if 'nrm' not in p or control: smooth_normals(p, 1000 if control else 0)
+        if not use_nmap: p['nmap'] = None
+        if use_nmap and p['nmap'] is not None and os.environ.get('ZEBRA_NMAP_NPY'): p['nmap'] = np.load(os.environ['ZEBRA_NMAP_NPY'])  # float map (diagnostic)
+        if p['nmap'] is not None and 'uv' in p: tangents(p)
+        p['glass'] = p['name'].lower().startswith('pane')
+    return parts
+
+def tyres(path, lo, hi, MM, front):
+    """The default tyres of a wheels.json in the GLB's frame (x along the car, y up, z to the right when the front is +x), as render5.py places them."""
+    wh = json.load(open(path)); fs = 1 if front == 'x>0' else -1; xc, zc = (lo[0] + hi[0]) / 2, (lo[2] + hi[2]) / 2; out = []
+    for key, w in wh['wheels'].items():
+        R, Wd = w['radius_mm']['default'], w['width_mm']['default']; side = 1 if key.endswith('right') else -1
+        c = o3d.geometry.TriangleMesh.create_cylinder(radius=R / MM, height=Wd / MM, resolution=64, split=1)
+        c.translate((xc + w.get('default_centre_x_mm', w['arch_centre_mm'][0]) / MM, lo[1] + w.get('default_centre_y_mm', w['arch_centre_mm'][1]) / MM,
+                     zc + fs * side * (w['default_outer_face_outboard_mm'] - Wd / 2) / MM))
+        out.append((np.asarray(c.vertices, np.float64), np.asarray(c.triangles, np.int64)))
+    return out
+
+def views_of(lo, hi, front):
+    mid = (lo + hi) / 2; L = (hi - lo)[0]; fs = 1 if front == 'x>0' else -1
+    up = np.array([0, 1.0, 0]); left = np.array([0, 0, -1.0 * fs]); fwd = np.array([fs * 1.0, 0, 0])
+    ctr = mid.copy()
+    return {'side': (ctr, left + up * 0.08, L * 1.55), 'front34': (ctr, fwd * 0.8 + left * 0.6 + up * 0.28, L * 1.6),
+            'door': (ctr + fwd * L * 0.12 + left * 0.0, left + fwd * 0.25 + up * 0.1, L * 0.75)}
+
+def rays(target, direction, dist):
+    W, H = RES; d = direction / np.linalg.norm(direction); eye = target + d * dist; f = -d
+    right = np.cross(f, [0, 1, 0]); right /= np.linalg.norm(right); u = np.cross(right, f); t = math.tan(math.atan(18 / 50))
+    jj, ii = np.meshgrid(np.arange(W), np.arange(H)); x = (jj + 0.5 - W / 2) / (W / 2) * t; y = -(ii + 0.5 - H / 2) / (W / 2) * t
+    D = f[None, None] + x[..., None] * right + y[..., None] * u; D /= np.linalg.norm(D, axis=-1, keepdims=True)
+    return eye, D
+
+def moments_fit(mask, vals, h):
+    # local quadratic least squares in a (2h+1)^2 box at every pixel, inside mask; returns fitted value (k channels), support
+    d = np.arange(-h, h + 1) / h; m = mask.astype(np.float64)
+    def corr(img, a, b): return ndimage.correlate1d(ndimage.correlate1d(img, d ** a, axis=1, mode='constant'), d ** b, axis=0, mode='constant')
+    ex = [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)]
+    # correlate gives sum over neighbours q of img(p+q) * q^a: basis phi(q) = (q/h)^a, value at centre = coefficient 0
+    mom = {}
+    for a in range(5):
+        for b in range(5 - a): mom[(a, b)] = corr(m, a, b)
+    A = np.empty(mask.shape + (6, 6))
+    for k, (a1, b1) in enumerate(ex):
+        for l, (a2, b2) in enumerate(ex): A[..., k, l] = mom[(a1 + a2, b1 + b2)]
+    out = np.zeros(mask.shape + (vals.shape[-1],)); sup = mom[(0, 0)]
+    ok = mask & (sup >= 0.25 * (2 * h + 1) ** 2)
+    if not ok.any(): return out, ok
+    Ao = A[ok] + np.eye(6) * 1e-6
+    for c in range(vals.shape[-1]):
+        rhs = np.stack([corr(m * vals[..., c], a, b) for a, b in ex], -1)[ok]
+        out[ok, c] = np.linalg.solve(Ao, rhs[..., None])[:, 0, 0]
+    return out, ok
+
+def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'), wheels=None, wells=None):
+    t0 = time.time(); os.makedirs(out, exist_ok=True); front = json.load(open(wells))['front_is'] if wells else FRONT
+    if front not in ('x>0', 'x<0'): raise ValueError(f'zebra: front {front!r} is neither x>0 nor x<0')
+    parts = load(path, control, use_nmap)
+    allp = np.concatenate([p['pos'] for p in parts]); lo, hi = allp.min(0), allp.max(0); MM = CAR_MM / (hi - lo)[0]
+    scene = o3d.t.geometry.RaycastingScene(); gid = []
+    for k, p in enumerate(parts):
+        scene.add_triangles(o3d.core.Tensor(p['pos'].astype(np.float32)), o3d.core.Tensor(p['idx'].astype(np.uint32))); gid.append(k)
+    tyre = tyres(wheels, lo, hi, MM, front) if wheels else []
+    for tp, ti in tyre: scene.add_triangles(o3d.core.Tensor(tp.astype(np.float32)), o3d.core.Tensor(ti.astype(np.uint32)))
+    VW = views_of(lo, hi, front); per = {}
+    for vname in views:
+        eye, D = rays(*VW[vname]); H, W = D.shape[:2]
+        rr = np.concatenate([np.broadcast_to(eye, D.shape), D], -1).reshape(-1, 6).astype(np.float32)
+        hit = scene.cast_rays(o3d.core.Tensor(rr)); th = hit['t_hit'].numpy(); gidh = hit['geometry_ids'].numpy(); prim = hit['primitive_ids'].numpy()
+        bu = hit['primitive_uvs'].numpy(); valid = np.isfinite(th)
+        N = np.zeros((H * W, 3)); C = np.zeros((H * W, 3)); G = np.zeros(H * W, bool); P = np.full((H * W, 3), np.nan); T = np.zeros(H * W, bool)
+        Dv = D.reshape(-1, 3); P[valid] = eye + Dv[valid] * th[valid, None]
+        for k, p in enumerate(parts):
+            sel = valid & (gidh == k)
+            if not sel.any(): continue
+            tri = p['idx'][prim[sel]]; b1 = bu[sel, 0:1]; b2 = bu[sel, 1:2]; b0 = 1 - b1 - b2
+            n = p['nrm'][tri[:, 0]] * b0 + p['nrm'][tri[:, 1]] * b1 + p['nrm'][tri[:, 2]] * b2
+            n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
+            if 'uv' in p:
+                uv = p['uv'][tri[:, 0]] * b0 + p['uv'][tri[:, 1]] * b1 + p['uv'][tri[:, 2]] * b2
+                C[sel] = sample(p['col'], uv, False) * p['colf'][:3] if p['col'] is not None else p['colf'][:3]
+                if p.get('nmap') is not None:
+                    t = p['tan'][tri[:, 0]] * b0 + p['tan'][tri[:, 1]] * b1 + p['tan'][tri[:, 2]] * b2
+                    if os.environ.get('ZEBRA_TANGENT') == 'face': t = p['ftan'][prim[sel]].copy()  # diagnostic: per-face frame
+                    t -= n * (t * n).sum(1, keepdims=True); t /= np.linalg.norm(t, axis=1, keepdims=True).clip(1e-12)
+                    bt = np.cross(n, t) * p['tsign'][tri[:, 0], None]; tn = sample(p['nmap'], uv) * 2 - 1
+                    n = t * tn[:, 0:1] + bt * tn[:, 1:2] + n * tn[:, 2:3]; n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
+            else: C[sel] = p['colf'][:3]
+            flip = (n * Dv[sel]).sum(1) > 0; n[flip] *= -1; N[sel] = n; G[sel] = p['glass']
+        for k, (tp, ti) in enumerate(tyre):   # a tyre: flat-shaded, never paint or glass, so its outline is an edge like any other
+            sel = valid & (gidh == len(parts) + k)
+            if not sel.any(): continue
+            t3 = tp[ti[prim[sel]]]; n = np.cross(t3[:, 1] - t3[:, 0], t3[:, 2] - t3[:, 0]); n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
+            n[(n * Dv[sel]).sum(1) > 0] *= -1; N[sel] = n; T[sel] = True
+        per[vname] = dict(H=H, W=W, N=N.reshape(H, W, 3), C=C.reshape(H, W, 3), G=G.reshape(H, W), P=P.reshape(H, W, 3),
+                          valid=valid.reshape(H, W), D=D, T=T.reshape(H, W))
+    # dominant body colour over all views (non-glass, non-tyre hits)
+    cols = np.concatenate([v['C'][v['valid'] & ~v['G'] & ~v['T']] for v in per.values()])
+    q = np.clip((cols * 8).astype(int), 0, 7); key = q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2]; mode = np.bincount(key).argmax()
+    paint_col = cols[key == mode].mean(0); has_panes = any(p['glass'] for p in parts)
+    res = {'tag': tag, 'glb': path, 'control': control, 'wheels': wheels, 'front_is': front, 'normal_map': use_nmap and any(p.get('nmap') is not None for p in parts),
+           'paint_rgb': [round(float(x), 3) for x in paint_col], 'limit_edge_mm_p95': LIMIT_EDGE_MM_P95, 'views': {}}
+    up = np.array([0, 1.0, 0])
+    for vname, v in per.items():
+        H, W, N, C, P, valid = v['H'], v['W'], v['N'], v['C'], v['P'], v['valid']
+        step = np.linalg.norm(np.diff(P, axis=1), axis=-1) * MM; mmpx = float(np.nanmedian(step))
+        # depth jumps: neighbour more than 4 px footprints away in 3D
+        jump = np.zeros((H, W), bool)
+        dx = np.linalg.norm(P[:, 1:] - P[:, :-1], axis=-1) * MM; dy = np.linalg.norm(P[1:] - P[:-1], axis=-1) * MM
+        bx = ~(dx < 4 * mmpx); by = ~(dy < 4 * mmpx)
+        jump[:, 1:] |= bx; jump[:, :-1] |= bx; jump[1:] |= by; jump[:-1] |= by; jump &= valid
+        k = max(1, int(round(CREASE_MM / mmpx)))
+        crease = np.zeros((H, W), bool); cc = math.cos(math.radians(CREASE_DEG))
+        for sh in ((0, k), (k, 0)):
+            a = N[:H - sh[0], :W - sh[1]]; b = N[sh[0]:, sh[1]:]; c = (a * b).sum(-1) < cc
+            crease[:H - sh[0], :W - sh[1]] |= c; crease[sh[0]:, sh[1]:] |= c
+        lum = C.mean(-1); chroma = C.max(-1) - C.min(-1); hgt = (P[..., 1] - lo[1]) / (hi - lo)[1]
+        paint = valid & ~v['G'] & ~v['T'] & (np.linalg.norm(C - paint_col, axis=-1) < 0.15)
+        if has_panes: glass = valid & v['G']
+        else:
+            g0 = valid & ~v['T'] & (lum < 0.55) & ~paint & (chroma < 0.12) & (hgt > 0.5) & (np.abs((N * up).sum(-1)) < 0.9)
+            lab, nl = ndimage.label(g0); area = ndimage.sum(np.ones_like(lab), lab, np.arange(1, nl + 1)) * (mmpx ** 2) / 1e6
+            glass = np.isin(lab, 1 + np.nonzero(area >= 0.04)[0])
+        e = max(1, int(round(EXCL_MM / mmpx))); st = np.ones((2 * e + 1, 2 * e + 1), bool)
+        h = max(2, int(round(WIN_MM / 2 / mmpx))); minpx = (MIN_PIECE_MM / mmpx) ** 2
+        D = v['D']; vout = {'mm_per_px': round(mmpx, 2)}
+        zeb = np.full((H, W, 3), 0.25, np.float32); heat = np.zeros((H, W), np.float32); measured_all = np.zeros((H, W), bool)
+        sh = np.clip((N * np.array([0.3, 0.8, 0.5])).sum(-1), 0, 1) * 0.5 + 0.25
+        zeb[valid] = (sh[valid, None] * np.array([0.55, 0.55, 0.6]))
+        for rname, region in (('paint', paint), ('glass', glass)):
+            bad = ~region | jump | crease; ok = region & ~ndimage.binary_dilation(bad, st)
+            lab, nl = ndimage.label(ok); sizes = ndimage.sum(np.ones_like(lab), lab, np.arange(1, nl + 1))
+            fitN = np.zeros((H, W, 3)); meas = np.zeros((H, W), bool); sl = ndimage.find_objects(lab)
+            for i, s in enumerate(sl):
+                if sizes[i] < minpx: continue
+                y0, y1 = max(0, s[0].start - h), min(H, s[0].stop + h); x0, x1 = max(0, s[1].start - h), min(W, s[1].stop + h)
+                m = lab[y0:y1, x0:x1] == i + 1
+                f, sup = moments_fit(m, N[y0:y1, x0:x1], h); fitN[y0:y1, x0:x1][sup] = f[sup]; meas[y0:y1, x0:x1] |= sup
+            fn = fitN / np.linalg.norm(fitN, axis=-1, keepdims=True).clip(1e-12)
+            ang = np.degrees(np.arccos(np.clip((N * fn).sum(-1), -1, 1)))
+            # stripes: reflection direction of the view ray; elevation and azimuth phases, real and fitted
+            def refl(n): return D - 2 * (D * n).sum(-1, keepdims=True) * n
+            r, rf = refl(N), refl(fn)
+            el, elf = np.degrees(np.arcsin(np.clip(r[..., 1], -1, 1))) / STRIPE_DEG, np.degrees(np.arcsin(np.clip(rf[..., 1], -1, 1))) / STRIPE_DEG
+            az, azf = np.degrees(np.arctan2(r[..., 2], r[..., 0])) / STRIPE_DEG, np.degrees(np.arctan2(rf[..., 2], rf[..., 0])) / STRIPE_DEG
+            disp = []
+            for ph, phf in ((el, elf), (az, azf)):
+                gy, gx = np.gradient(np.where(meas, phf, np.nan)); g = np.hypot(gx, gy)
+                s_ = np.floor(ph); edge = np.zeros((H, W), bool)
+                edge[:, :-1] |= (s_[:, :-1] != s_[:, 1:]) & meas[:, 1:]; edge[:-1] |= (s_[:-1] != s_[1:]) & meas[1:]
+                edge &= meas & np.isfinite(g) & (g > 1e-6) & (np.abs(ph - phf) < 2)
+                disp.append(np.minimum(np.abs(ph - phf)[edge] / g[edge] * mmpx, 100.0))
+            disp = np.concatenate(disp); a = ang[meas]; area = meas.sum() * mmpx ** 2 / 1e6
+            vout[rname] = {'measured_m2': round(float(area), 3), 'region_m2': round(float(region.sum() * mmpx ** 2 / 1e6), 3),
+                           'wobble_deg_p50': round(float(np.median(a)), 3) if a.size else None,
+                           'wobble_deg_p95': round(float(np.percentile(a, 95)), 3) if a.size else None,
+                           'edge_mm_p50': round(float(np.median(disp)), 1) if disp.size else None,
+                           'edge_mm_p95': round(float(np.percentile(disp, 95)), 1) if disp.size else None, 'edge_px': int(disp.size)}
+            stripe = (np.floor(el) % 2 == 0)
+            vis = region & valid
+            zeb[vis] = np.where(stripe[vis, None], 0.95, 0.04) * np.where(meas[vis, None], 1.0, 0.55) + np.where(meas[vis, None], 0, 0.2)
+            heat[meas] = ang[meas]; measured_all |= meas
+        res['views'][vname] = vout
+        np.savez_compressed(f'{out}/n-{tag}-{vname}.npz', N=N.astype(np.float16), paint=paint, valid=valid, mmpx=mmpx)  # for crease.py
+        Image.fromarray((np.clip(zeb, 0, 1) * 255).astype(np.uint8)).save(f'{out}/zebra-{tag}-{vname}.png')
+        hm = np.clip(heat / 2.0, 0, 1); hv = np.stack([hm, 1 - np.abs(hm - 0.5) * 2, 1 - hm], -1) * measured_all[..., None]
+        hv[~measured_all & valid] = 0.2
+        Image.fromarray((hv * 255).astype(np.uint8)).save(f'{out}/wobble-{tag}-{vname}.png')
+    fails = [(vn, rn) for vn, vv in res['views'].items() for rn in ('paint', 'glass')
+             if vv[rn]['measured_m2'] >= 0.05 and vv[rn]['edge_mm_p95'] is not None and vv[rn]['edge_mm_p95'] > LIMIT_EDGE_MM_P95]
+    res['verdict'] = 'FAIL' if fails else 'PASS'; res['fails'] = fails; res['seconds'] = round(time.time() - t0, 1)
+    json.dump(res, open(f'{out}/zebra-{tag}.json', 'w'), indent=1)
+    print(tag, res['verdict'], json.dumps({vn: {rn: (vv[rn]['wobble_deg_p50'], vv[rn]['wobble_deg_p95'], vv[rn]['edge_mm_p50'], vv[rn]['edge_mm_p95'], vv[rn]['measured_m2']) for rn in ('paint', 'glass')} for vn, vv in res['views'].items()}), res['seconds'], 's', flush=True)
+    return res
+
+if __name__ == '__main__':
+    a = sys.argv[1:]; vs = next((a[i + 1] for i, x in enumerate(a) if x == '--views'), 'side,front34').split(',')
+    wp = a[a.index('--wheels') + 1] if '--wheels' in a else None; wl = a[a.index('--wells') + 1] if '--wells' in a else None
+    run(a[0], a[1], a[2], control='--control' in a, use_nmap='--no-nmap' not in a, views=vs, wheels=wp, wells=wl)

@@ -4,10 +4,14 @@
 //   3. Post-stall / tab-resume pedestrian snap-teleport guard in `street.ts` + stale `latestFolk` flush in `recorder.ts`
 //   4. Swept living-vehicle blocker stall recycle in `street.ts` (`findSweptBlocker` -> `sweptVehicleStall`)
 //   5. Volumetric spherical front-hemisphere soft-particle depth fade in `puffs.ts`
+//   6. The iPhone bundle of December 5, 2026 (#707): a report reads its pick from the drawn frame and never draws one
+//      (the draw compiled a pipeline and froze the page 6.6 s), and the crash box writes at once when the memory it
+//      can see climbs, and keeps the garage's phases and each first draw with a shade pipeline (a tab died at Avenue
+//      Body Shop's door with none of these on record).
 //
 //   node engine/test/feedback-anomalies.mjs
 import { readFile } from 'node:fs/promises'
-import { auditHudLayout, createRecorder, effectiveHudViewport, isVehicleStuckAnomaly } from '../page/recorder.ts'
+import { auditHudLayout, CRASH_MEMORY_JUMP_BYTES, CRASH_STORAGE_KEY, createRecorder, effectiveHudViewport, fitBeaconPayload, isVehicleStuckAnomaly } from '../page/recorder.ts'
 import { puffs } from '../page/puffs.ts'
 import { street } from '../page/street.ts'
 
@@ -204,7 +208,7 @@ console.log('3b. recorder.ts flushes stale latestFolk across > 1.5 s stall witho
       pose: { x: 100, y: 66, z: 100, yaw: 0, pitch: 0 },
       fov: () => 60,
       view: () => ({ eye: [100, 66, 100], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }),
-      march: { pick: async () => null },
+      march: { pickDrawn: async () => null },
       me: { on: true, feet: { at: [100, 50, 100], yaw: 0, speed: 0 }, aloft: false, canopy: false, figure: null },
       input: { top: 'walk', held: () => false, stick: [0, 0] },
       alive: { things: [], riding: null, struck: [], where: () => null, damage: () => null, telemetry: null },
@@ -444,7 +448,7 @@ console.log('5. puffs.ts volumetric spherical front-hemisphere soft-particle dep
   globalThis.GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2, RENDER_ATTACHMENT: 16 }
   globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 }
   await puffs(fakeDevice, 'rgba16float')
-  const puffWgsl = shaders[0] ?? ''
+  const puffWgsl = shaders.find((s) => s.includes('sphereZ')) ?? shaders.at(-1) ?? ''
 
   check(
     puffWgsl.includes('let sphereZ = sqrt(max(1.0 - r * r, 0.0))')
@@ -453,26 +457,245 @@ console.log('5. puffs.ts volumetric spherical front-hemisphere soft-particle dep
       && puffWgsl.includes('if (in.more.w < 0.0)'),
     `puffs.ts WGSL shader compiles with spherical front-hemisphere fade & engine-flame bypass`,
   )
+}
 
-  // Numerical parity with WGSL for screenshot geometry (12 m blast cloud at z=22.8 m, debris inside front half at z=16.0 m)
-  const smoothstep = (e0, e1, x) => { const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t) }
-  const evalSoftFade = (radius, r, fragZ, sceneZ) => {
-    const sphereZ = Math.sqrt(Math.max(1 - r * r, 0))
-    const volBlend = smoothstep(2.5, 8.0, radius)
-    const frontSpan = Math.min(radius * sphereZ * 0.72, 75.0) * volBlend
-    const frontZ = Math.max(2.0, fragZ - frontSpan)
-    if (frontZ >= sceneZ) return 0
-    const fadeDist = Math.max(1.2, Math.min(18.0, radius * 1.4)) + frontSpan
-    const raw = Math.max(0, Math.min(1, (sceneZ - frontZ) / fadeDist))
-    return raw * (2 - raw)
+// ── 6. #707: a report never draws; the crash box catches a memory climb and the garage's phases ──
+console.log('6. recorder.ts: report picks from the drawn frame; crash box writes on a memory climb and keeps garage phases (#707)')
+{
+  const kept = new Map()
+  const store = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) }
+  let wasm = 40 << 20, fromFrame = 0, drawn = 0
+  const rec = createRecorder({
+    build: 'test', localRealm: 'sf', bay: false,
+    env: () => ({}), release: async () => 'test', gpuFaults: () => [],
+    pose: { x: 100, y: 66, z: 100, yaw: 0, pitch: 0 }, fov: () => 60,
+    view: () => ({ eye: [1000, 660, 1000], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }),
+    march: { pickDrawn: async () => { fromFrame++; return { t: 50, material: 3, colour: 4 } }, pick: async () => { drawn++; return null } },
+    me: { on: false, feet: null, aloft: false, canopy: false, figure: null },
+    input: { top: 'moving', held: () => false, stick: [0, 0] },
+    alive: { things: [], riding: null, rider: null, struck: [], where: () => null, damage: () => null, telemetry: null },
+    street: () => null,
+    worldStats: () => ({ wanted: 0, stale: 0, ready: 1, poolUsed: 0, poolWords: 1, full: 0, crashed: 0 }),
+    mended: () => ({ movers: 0, makers: 0 }), tileFails: () => 0,
+    perf: () => ({ frameMs: 16, gpuMs: 8, cpuMs: 4, scale: 1, bodies: 0, loose: 0, burning: 0, paused: false, resting: false, mapOpen: false, firstStill: false }),
+    settings: () => ({ hour: 13, rain: 0, fog: 0, graphics: 'high', hud: null }),
+    clock: () => 1000, groundAt: () => 50, topAt: () => 6, worldKind: () => 0, whereLabel: () => 'South Van Ness Ave',
+    endpointBase: null, storage: store, heartbeatMs: 2000,
+    crashState: () => ({ settingsOpen: false, feedbackOpen: false, debris: 0, smokeGrids: 0, smokeCells: 0, pageWasm: wasm, moverWasm: 0, makerWasm: [], gpu: null }),
+  })
+  rec.frame(0.016, 16, 1000)
+  const first = rec.heartbeats
+  wasm += CRASH_MEMORY_JUMP_BYTES / 2
+  rec.frame(0.016, 16, 1300)
+  const small = rec.heartbeats
+  wasm += CRASH_MEMORY_JUMP_BYTES
+  rec.frame(0.016, 16, 1600)
+  const crumb = JSON.parse(kept.get(CRASH_STORAGE_KEY))
+  check(first === 1 && small === 1 && rec.heartbeats === 2 && crumb.memory.pageWasm === wasm,
+    `a climb of ${CRASH_MEMORY_JUMP_BYTES >> 20} MB or more is written at once, half that waits for the heartbeat (heartbeats ${first}, ${small}, ${rec.heartbeats}; crumb ${crumb.memory.pageWasm >> 20} MB)`)
+  rec.event('garage_phase', { phase: 'arriving' })
+  rec.frame(0.016, 16, 3700)
+  const phased = JSON.parse(kept.get(CRASH_STORAGE_KEY))
+  check(phased.events.some((e) => e.kind === 'garage_phase' && e.data?.phase === 'arriving'), `the crash box keeps the garage's phase (${JSON.stringify(phased.events.map((e) => e.kind))})`)
+  rec.event('cold_draw', { n: 7 })
+  const cold = JSON.parse(kept.get(CRASH_STORAGE_KEY))
+  check(cold.events.some((e) => e.kind === 'cold_draw' && e.data?.n === 7), `a first draw with a shade pipeline is in the crash box at once (${JSON.stringify(cold.events.at(-1))})`)
+  const r = await rec.report('', { screenshot: false, submit: false })
+  check(fromFrame === 1 && drawn === 0 && r.payload.pick?.material === 3 && r.payload.pick?.distanceM === 5,
+    `a report reads its pick from the drawn frame and draws none (from the frame ${fromFrame}, drawn ${drawn}, ${JSON.stringify(r.payload.pick && { material: r.payload.pick.material, distanceM: r.payload.pick.distanceM })})`)
+  rec.enabled = false
+
+  // Browser-mode (`deferPeriodic: true`) defers scale_changed, crash, and periodic heartbeats off rAF while keeping cold_draw immediate.
+  let syncWrites = 0
+  const deferMap = new Map()
+  const deferStore = {
+    getItem: (k) => deferMap.get(k) ?? null,
+    setItem: (k, v) => { syncWrites++; deferMap.set(k, v) },
+    removeItem: (k) => { deferMap.delete(k) },
   }
-  const debrisInside = evalSoftFade(120, 0.25, 228, 160)
-  const objectInFront = evalSoftFade(120, 0.25, 228, 120)
-  const smallPuff = evalSoftFade(2.0, 0.25, 100, 99.5)
-  check(
-    debrisInside > 0.1 && objectInFront === 0 && smallPuff === 0,
-    `spherical fade envelopes debris inside front hemisphere (${debrisInside.toFixed(2)} > 0), clips foreground (0), and preserves small puffs <= 2.5 cells (0)`,
-  )
+  const deferRec = createRecorder({
+    env: () => ({}), release: async () => 'test', gpuFaults: () => [],
+    pose: { x: 100, y: 66, z: 100, yaw: 0, pitch: 0 }, fov: () => 60,
+    view: () => ({ eye: [1000, 660, 1000], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }),
+    march: { pickDrawn: async () => null },
+    me: { on: false, feet: null, aloft: false, canopy: false, figure: null },
+    input: { top: 'moving', held: () => false, stick: [0, 0] },
+    alive: { things: [], riding: null, rider: null, struck: [], where: () => null, damage: () => null, telemetry: null },
+    street: () => null,
+    worldStats: () => ({ wanted: 0, stale: 0, ready: 1, poolUsed: 0, poolWords: 1, full: 0, crashed: 0 }),
+    mended: () => ({ movers: 0, makers: 0 }), tileFails: () => 0,
+    perf: () => ({ frameMs: 16, gpuMs: 8, cpuMs: 4, scale: 1, bodies: 0, loose: 0, burning: 0, paused: false, resting: false, mapOpen: false, firstStill: false }),
+    settings: () => ({ hour: 13, rain: 0, fog: 0, graphics: 'high', hud: null }),
+    clock: () => 1000, groundAt: () => 50, topAt: () => 6, worldKind: () => 0, whereLabel: () => 'South Van Ness Ave',
+    endpointBase: null, storage: deferStore, heartbeatMs: 2000, deferPeriodic: true,
+    crashState: () => ({ settingsOpen: false, feedbackOpen: false, debris: 0, smokeGrids: 0, smokeCells: 0, pageWasm: 16 << 20, moverWasm: 0, makerWasm: [], gpu: null }),
+  })
+  syncWrites = 0
+  deferRec.frame(0.016, 16, performance.now() + 3000)
+  deferRec.event('scale_changed', { scale: 0.6 })
+  deferRec.event('crash', { speed: 50 })
+  check(syncWrites === 0, `deferPeriodic keeps periodic heartbeat, scale_changed, and crash off synchronous rAF (syncWrites=${syncWrites})`)
+  await new Promise((r) => setTimeout(r, 15))
+  check(syncWrites === 1, `coalesced post-frame timer flushes exactly 1 breadcrumb write (writes=${syncWrites})`)
+  const beforeCold = syncWrites
+  deferRec.event('cold_draw', { n: 2 })
+  check(syncWrites === beforeCold + 1, `immediate crash event cold_draw still writes synchronously (writes=${syncWrites - beforeCold})`)
+  deferRec.enabled = false
+}
+
+// ── 7. A session that sits at 16 fps is reported (December 8, 2026) ─────────
+// The owner played at a steady 16 fps for 26 s and the recorder raised one `frame_stall`, because it only flags
+// single gaps over 150 ms. `low_frame_rate` judges the median gap of the last 10 s of active play against the target,
+// and every report carries the adapter, the governor, the target and the resolution setup.
+console.log('7. recorder.ts: low_frame_rate for a session held under its target; hardware and pacing facts in every report')
+{
+  const governor = { role: 'performance', scale: 0.62, floor: 0.5, shed: 2 }
+  const resolution = { setup: 'auto', auto: true, autoDetected: true, detected: 'high', fixed: false }
+  const make = ({ targetFps, paused = false } = {}) => {
+    const flags = { paused }
+    const rec = createRecorder({
+      build: 'test', localRealm: 'sf', bay: false,
+      env: () => ({ ua: 'Mozilla/5.0 test', gpu: { vendor: 'apple', architecture: 'metal-3', device: '', description: 'Apple M2', limits: { big: 1 } } }),
+      release: async () => 'test', gpuFaults: () => [],
+      pose: { x: 100, y: 66, z: 100, yaw: 0, pitch: 0 }, fov: () => 60,
+      view: () => ({ eye: [1000, 660, 1000], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }),
+      march: { pickDrawn: async () => null },
+      me: { on: false, feet: null, aloft: false, canopy: false, figure: null },
+      input: { top: 'moving', held: () => false, stick: [0, 0] },
+      alive: { things: [], riding: null, rider: null, struck: [], where: () => null, damage: () => null, telemetry: null },
+      street: () => null,
+      worldStats: () => ({ wanted: 0, stale: 0, ready: 1, poolUsed: 0, poolWords: 1, full: 0, crashed: 0 }),
+      mended: () => ({ movers: 0, makers: 0 }), tileFails: () => 0,
+      perf: () => ({ frameMs: 60, gpuMs: 40, cpuMs: 12, scale: 0.62, bodies: 0, loose: 0, burning: 0, paused: flags.paused, resting: false, mapOpen: false, firstStill: false, ...(targetFps !== undefined ? { targetFps } : {}) }),
+      settings: () => ({ hour: 13, rain: 0, fog: 0, graphics: 'high', hud: null }),
+      governor: () => governor,
+      resolution: () => resolution,
+      clock: () => 1000, groundAt: () => 50, topAt: () => 6, worldKind: () => 0, whereLabel: () => 'Market St',
+      endpointBase: null, storage: null,
+    })
+    return { rec, flags }
+  }
+  // Synthetic frame times start at the recorder's own clock, as rAF's do (cooldowns and holds run on the wall clock).
+  const play = (rec, from, gapMs, seconds) => {
+    let t = from
+    const end = from + seconds * 1000
+    while (t < end) { t += gapMs; rec.frame(gapMs / 1000, gapMs, t) }
+    return t
+  }
+  const lows = (rec) => rec.anomalies.filter((a) => a.kind === 'low_frame_rate')
+
+  {
+    const { rec } = make({ targetFps: 60 })
+    play(rec, performance.now(), 62, 30)
+    const got = lows(rec)
+    const d = got[0]?.detail ?? {}
+    check(got.length === 1 && got[0].severity === 'high',
+      `30 s of 62 ms gaps at target 60 raises low_frame_rate once inside its cooldown (got ${got.length})`)
+    check(d.fpsP50 === 16 && d.targetFps === 60 && d.windowS >= 10 && d.gpuMs === 40 && d.cpuMs === 12 && d.scale === 0.62 && d.graphics === 'high'
+      && d.governor?.role === 'performance' && d.governor?.shed === 2,
+    `its detail names the fps, the target, the window, the timings, the graphics and the governor (${JSON.stringify(d)})`)
+    check(/16 fps/.test(got[0]?.summary ?? '') && /60/.test(got[0]?.summary ?? ''), `its summary says the fps and the target ("${got[0]?.summary}")`)
+    check(rec.summary().anomaliesByKind.low_frame_rate === 1, `summary() counts it by kind (${JSON.stringify(rec.summary().anomaliesByKind)})`)
+    rec.enabled = false
+  }
+  {
+    const { rec } = make({ targetFps: 60 })
+    play(rec, performance.now(), 16.7, 30)
+    check(lows(rec).length === 0, `30 s at 60 fps raises none (got ${lows(rec).length})`)
+    rec.enabled = false
+  }
+  {
+    const { rec } = make({ targetFps: 30 })
+    play(rec, performance.now(), 33.3, 30)
+    check(lows(rec).length === 0, `30 s locked at 30 fps with target 30 raises none (got ${lows(rec).length})`)
+    rec.enabled = false
+  }
+  {
+    const { rec } = make()
+    play(rec, performance.now(), 62, 30)
+    check(lows(rec)[0]?.detail?.targetFps === 60, `with no target given the detector judges against 60 (got ${lows(rec)[0]?.detail?.targetFps})`)
+    rec.enabled = false
+  }
+  {
+    const { rec } = make({ targetFps: 60, paused: true })
+    play(rec, performance.now(), 62, 30)
+    check(lows(rec).length === 0, `30 s of slow frames while paused raises none (got ${lows(rec).length})`)
+    rec.enabled = false
+  }
+  {
+    const { rec } = make({ targetFps: 60 })
+    const hold = rec.beginHold('test', 60_000)
+    const t = play(rec, performance.now(), 62, 30)
+    rec.endHold(hold)
+    play(rec, t, 16.7, 5)
+    check(lows(rec).length === 0, `30 s of slow frames inside a harness hold raise none (got ${lows(rec).length})`)
+    rec.enabled = false
+  }
+  {
+    const { rec } = make({ targetFps: 60 })
+    let t = play(rec, performance.now(), 16.7, 15)
+    t += 40_000
+    rec.frame(0.05, 40_000, t)
+    play(rec, t, 16.7, 15)
+    check(lows(rec).length === 0, `one 40 s resume gap in a 60 fps session raises none (got ${lows(rec).length})`)
+    rec.enabled = false
+  }
+  {
+    // A 16 fps session that hitches 1.5 s every 8 s is still slow: the hitches are left out, the window still fills.
+    const { rec } = make({ targetFps: 60 })
+    let t = performance.now()
+    for (let k = 0; k < 5; k++) {
+      t = play(rec, t, 62, 8)
+      t += 1500
+      rec.frame(1.5, 1500, t)
+    }
+    check(lows(rec).length === 1, `40 s of 62 ms gaps with a 1.5 s hitch every 8 s raises low_frame_rate (got ${lows(rec).length})`)
+    rec.enabled = false
+  }
+  {
+    // The median, not the mean: 60% of frames on time and 40% at 62 ms is a hitchy 60 fps (mean 34.9 ms), not a slow one.
+    const mixed = (fastShare) => {
+      const { rec } = make({ targetFps: 60 })
+      let t = performance.now()
+      const end = t + 30_000
+      for (let i = 0; t < end; i++) {
+        const g = (i % 5) < fastShare * 5 ? 16.7 : 62
+        t += g
+        rec.frame(g / 1000, g, t)
+      }
+      const n = lows(rec).length
+      rec.enabled = false
+      return n
+    }
+    const mostlyOnTime = mixed(0.6)
+    const mostlySlow = mixed(0.4)
+    check(mostlyOnTime === 0 && mostlySlow === 1,
+      `the median decides: 60% on time raises none (got ${mostlyOnTime}), 60% at 62 ms raises one (got ${mostlySlow})`)
+  }
+  {
+    const { rec } = make({ targetFps: 60 })
+    play(rec, performance.now(), 62, 8)
+    check(lows(rec).length === 0, `the first 10 s of a session are not judged (got ${lows(rec).length})`)
+    const snap = rec.snapshotSync({ reason: 'test' })
+    const m = snap.meta
+    check(m.gpu?.vendor === 'apple' && m.gpu?.description === 'Apple M2' && m.gpu?.limits === undefined,
+      `a report's meta carries the adapter's vendor, architecture, device and description only (${JSON.stringify(m.gpu)})`)
+    check(m.governor?.role === 'performance' && m.governor?.scale === 0.62 && m.governor?.floor === 0.5 && m.governor?.shed === 2,
+      `a report's meta carries the governor (${JSON.stringify(m.governor)})`)
+    check(m.targetFps === 60, `a report's meta carries the target frame rate (${m.targetFps})`)
+    check(m.resolution?.setup === 'auto' && m.resolution?.detected === 'high' && m.resolution?.fixed === false && Object.keys(m.resolution ?? {}).length === 5,
+      `a report's meta carries the resolution setup, trimmed to five keys (${JSON.stringify(m.resolution)})`)
+    // The smallest trimmed stage keeps them too.
+    const big = { ...snap, events: Array.from({ length: 12 }, (_, i) => ({ t: i, kind: 'x', data: { pad: 'p'.repeat(7000) } })) }
+    const fitted = JSON.parse(fitBeaconPayload(big).body)
+    check(fitted.meta?.gpu?.vendor === 'apple' && fitted.meta?.governor?.role === 'performance' && fitted.meta?.targetFps === 60 && fitted.meta?.resolution?.setup === 'auto',
+      `the trimmed beacon keeps gpu, governor, targetFps and resolution (${JSON.stringify(fitted.meta && { gpu: fitted.meta.gpu, targetFps: fitted.meta.targetFps })})`)
+    const { payload } = await rec.report('slow', { screenshot: false, submit: false })
+    check(payload.meta.gpu?.vendor === 'apple' && payload.meta.governor?.shed === 2 && payload.meta.targetFps === 60 && payload.meta.resolution?.setup === 'auto'
+      && !JSON.stringify({ gpu: payload.meta.gpu, governor: payload.meta.governor, resolution: payload.meta.resolution }).includes('Mozilla'),
+    `a feedback payload carries the same facts and no user agent in them (${JSON.stringify(payload.meta.gpu)})`)
+    rec.enabled = false
+  }
 }
 
 if (failures.length) {

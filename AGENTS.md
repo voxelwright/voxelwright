@@ -61,6 +61,40 @@ shape comes from (#262).
 - Change docs in the same pull request as their source. The [documentation gate](guide/documentation.md) enforces this: the `docs-coverage` check fails a branch that changes a component's source without touching its pages, unless a `Docs-unchanged:` line in a commit message or the PR body says why.
 - Track work in GitHub issues. Branches use `feature/`. Commit subjects use
   `[#<issue>] <change>`.
+- **Capture owner product vision in git:** Whenever the owner states a new
+  product requirement, quality bar, or release cutline decision in any thread,
+  update `release/v1-vision.md` (and `release/rubric.json` if it changes a
+  pillar's bar or subchecks) in a commit/PR before settling the thread — never
+  leave product requirements only in chat. Track Public Release 1 blockers in
+  GitHub Milestone `Public Release 1` with `v1:*` pillar labels and
+  `lane:gpu`/`lane:headless` hardware-lane labels (`release/lanes.json`),
+  express hard dependencies with GitHub's native `blocked_by` links, label
+  claimed tickets `in-progress` (and owner-gated tickets `needs-owner`), check
+  progress with `node scripts/release-status.mjs`, and pick next unblocked
+  tasks via `node scripts/release-status.mjs --next --lane <gpu|headless>`.
+- **Autonomous PR, CodeRabbit & merge loop:** Every worktree worker starts with
+  `node scripts/worktree-link.mjs`, runs only the targeted checks covering its
+  changes (never the full ~1 h drawing suite unless changing the full drawing
+  pipeline), opens a PR with `Closes #<issue>` in the body when completing the
+  issue (`Refs #<issue>` if partial) plus a plain-English `## Release notes`
+  section, watches GitHub CI and CodeRabbit review comments, fixes real
+  findings (or replies concisely on intentional design choices), and
+  squash-merges automatically once CI is green and reviews are resolved. For
+  non-trivial systems, rendering, or math PRs, run one cross-provider review
+  before merging.
+- **No real vehicle brand names in repo or issues:** Never write real-world
+  car/vehicle brand or model names into GitHub issues, asset filenames, mesh
+  IDs, or shipped JSON metadata. Stick strictly to in-game names (`hoshi_wrt`,
+  `valor_duelist`, `marconi_3`, `toro_furia_60`, `caliber_hawk`, etc.),
+  describe vehicles by silhouette and archetype, keep real-world reference
+  photos private, and ask the owner for reference photos before building.
+- **Paused (owner, December 9, 2026): the `run-agent` launcher does not work.**
+  Until the owner says it is fixed, don't add `run-agent` or `queued` labels
+  and don't rely on `wave-trigger.yml`. To start an issue, launch a
+  top-level thread yourself (`t3_thread_launch` with a worktree off
+  `origin/main`, on the machine the owner names) with a brief that points at
+  the issue. The bullet below describes the flow for when it is fixed.
+- **GitHub issue triggers (`run-agent`):** Adding the `run-agent` label to a `zahynailo`-authored issue fires T3 Code's webhook launcher to spawn a fresh top-level worktree thread off `origin/main` (honoring optional `Model:` / `Effort:` lines at the top of the issue body). When the owner tells an agent in T3 that a task/wave is done or to start the next issue/wave, close the finished issue (if tracked) and set `run-agent` (`gh issue edit <n> --remove-label queued --add-label run-agent`). **When work is already organized into phases/waves** (whether requested by the owner or proposed by the agent) and the owner approves starting phase 1, do not stay open as a long-lived orchestrator: automatically create GitHub Milestones for all phases (with `next-wave: <Next Milestone Title>` in a milestone's description wherever the next phase should auto-advance, omitting it for human gates), create the issues for all phases (with `Model:`/`Effort:` lines where helpful), label phase 1's issues `run-agent` and later phases' issues `queued`, and settle the planning thread. `.github/workflows/wave-trigger.yml` swaps `queued` → `run-agent` automatically when a milestone reaches 0 open issues.
 - The lead decides, builds or delegates, and merges to main. Builders write
   code in their own worktrees.
 - A change lands when the lead has run the changed flow and the checks that
@@ -82,12 +116,12 @@ shape comes from (#262).
   others will build on, or anything that handles real people's data.
 - GitHub's check workflows run on pull requests and pushes to main (`check.yml`:
   root gate, `site` and `deploy` tests, `engine/core` `cargo test`, and
-  `engine` `tsc --noEmit`; no GPU drawing checks). Put the local check commands
+  `engine` `tsc --noEmit` plus the check that every `engine/test` script has a runner; no GPU drawing checks). Put the local check commands
   and result lines (the active package's checks plus the root gate) in the PR.
 - Prefer shipping to main and fixing forward over long-lived branches. Keep
   main's checks green and a change easy to undo.
 - Tilt is optional. Use the shortest repeatable local proof.
-- For interactive local dev, run `npm run dev` (`engine/serve.mjs --studio` + Studio Bridge). Claude Code and Codex agents have the `voxelwright-game` MCP server enabled by default (`.mcp.json`, `.claude/settings.json`, `.codex/config.toml`); `.agents/plugins/*/mcp_config.json` is what Antigravity's own app reads, not T3 Code's Antigravity ACP sessions. Under T3, Antigravity (Neon) reads `~/.t3/userdata/providers/antigravity/<hash>/config/mcp_config.json` (per machine, outside the repository), configured with `node scripts/antigravity-mcp.mjs` on dedicated Voxelwright hosts (knz-omarchy, the ROG Ally) or `--guarded` on machines with other projects (the Mac); Neon reaches `voxelwright-game` and `voxelwright-audio` lazily through `call_mcp_tool`, and a session started before the file was written does not have them. Where `game_*` tools are available, load `.agents/skills/game-studio` and prefer `game_session_spawn`, `game_snapshot`, `game_frame`, `game_pick`, `game_camera`, `game_act`, `game_assert`, and `game_worktree_verify` over ad-hoc browser scripts.
+- For interactive local dev, run `npm run dev` (`engine/serve.mjs --studio` + Studio Bridge). Claude Code and Codex agents have the `voxelwright-game` MCP server enabled by default (`.mcp.json`, `.claude/settings.json`, `.codex/config.toml`); `.agents/plugins/*/mcp_config.json` is what Antigravity's own app reads, not T3 Code's Antigravity ACP sessions. Under T3, Antigravity (Neon) reads `~/.t3/userdata/providers/antigravity/<hash>/config/mcp_config.json` (per machine, outside the repository), configured with `node scripts/antigravity-mcp.mjs` on dedicated Voxelwright hosts (knz-omarchy, the ROG Ally) or `--guarded` on machines with other projects (the Mac); Neon reaches `voxelwright-game` and `voxelwright-audio` lazily through `call_mcp_tool`, and a session started before the file was written does not have them. Asked to add a car, use the `voxelwright-factory` tools (`factory_car_create` and the rest, [engine/factory](engine/factory/README.md)): they run the same queue and workflow as the Car Factory page, so a fix to a stage reaches every car. Where `game_*` tools are available, load `.agents/skills/game-studio` and prefer `game_session_spawn`, `game_snapshot`, `game_frame`, `game_pick`, `game_camera`, `game_act`, `game_assert`, and `game_worktree_verify` over ad-hoc browser scripts.
 - Keep evidence short: the command, the result and the measurements that matter.
   Routine changes need no receipt archives.
 - Keep README commands current. Maintain the public guide in `guide/` alongside its source.
@@ -108,8 +142,19 @@ The owner had been first to spot six visible faults in 14 days.
   gate.
 - Judge a baseline independently before it becomes a floor. A gate that only
   forbids getting worse keeps every fault in its first render.
-- Every fault the owner finds becomes an automatic check, and that check must
-  fail on the old output.
+- A gate's bounds come from what a person must get (the frame rate the game
+  aims at, the photograph), never from the run's own numbers or the machine
+  it ran on. On December 8, 2026 a smoothness guard whose ceiling was
+  `max(1000, p50 * 16)` ms passed a build the owner played at 16 fps (#940).
+  A claim that play is smooth cites `node engine/test/play-gate.mjs` on the
+  head it is made for, in the window and with the settings a player has.
+- Every defect anyone finds (the owner, a reviewer, a builder) raises one
+  question: how could a program have caught this? Build or extend that check
+  right away, in the same branch as the fix. It must fail on the old output
+  and pass on the fixed one. If no program can catch it, say why in the
+  report. (Owner, December 5, 2026: "Each time a defect is identified all
+  agents job is to ask a question - how can this be detected automatically -
+  and improve tooling right away.")
 - The lead opens every picture at full size before relaying it, and embeds it in
   the report.
 - A projection longer than a day names what bounds it and gives a source. The
@@ -131,18 +176,41 @@ The owner had been first to spot six visible faults in 14 days.
   - **Google Gemini 4 Neon** (`antigravity`, `gemini-4-neon`, `thought_level`
     tuned to the task) is a first-class default on par with Opus — often
     stronger on **server, backend, systems logic, QA tooling, and bugfixing**.
+    Active again from December 9, 2026 (owner), after a pause from December 5.
+  - **Google Gemini 4 Hydrogen** (`antigravity`, `gemini-4-hydrogen`,
+    `thought_level` tuned to the task) takes well-specified implementation
+    work in parallel with Sonnet and Neon (owner, December 9, 2026), so
+    plain tasks spread across plans instead of queueing on one.
   - **Claude Fable 5.2** (`claudeAgent`, `claude-fable-5-2`, `effort` tuned
     to the task) is for the most challenging, complex work. Fable has its own
     limit on top of the weekly one: never spend it on mundane work, but do use
     it where complexity calls for it.
-  - **Sonnet** and **ChatGPT/Codex (`gpt-6.2-astra`, `gpt-6.2-sol`)** may be
-    used **only** for targeted, very well-specified tasks with no room for
-    assumptions; still avoid ChatGPT/Codex unless genuinely needed or
-    Anthropic/Google capacity requires it.
-- Reach a model only by a route its vendor's terms allow. Delegate to Neon
-  through T3 Code's Antigravity provider only (`antigravity`, model
-  `gemini-4-neon`, option `thought_level`), and never run or wrap its
-  command-line tool yourself.
+  - **Claude Sonnet 5.5** (`claudeAgent`, `claude-sonnet-5-5`) is the first
+    choice for any well-specified work (owner, December 5, 2026): a fault
+    with a known place, a HUD or layout fix, a detector built against a known
+    fault, wiring, docs, mechanical edits, a pre-screen of frames before a
+    cold review, and most sub-builders inside a lane. Before giving work to
+    Opus, ask whether Sonnet would do it as well; if so, use Sonnet. In the
+    car retro it found more of the known defects than Opus at half the cost,
+    with more false alarms, so it never passes or fails work by itself.
+  - **ChatGPT/Codex** (`codex2`): `gpt-6.2-sol` and `gpt-6.2-astra` take
+    clearly defined coding tasks with a crisp stop condition.
+  - **Image generation:** Strictly prefer the new **Nano Banana 3 via
+    Antigravity CLI** (`agy`, or the Antigravity `image-generator` subagent
+    when already in an Antigravity session) for all image generation work —
+    stand-in references, concept art, logos, share images, and visual assets
+    (owner, December 9, 2026). Do not default to Codex or older image models
+    when Nano Banana 3 via Antigravity CLI is available.
+  - Say the model and why in each brief. Opus and Fable are for ambiguity,
+    look work and faults whose cause is unknown, not for volume.
+- GPU-heavy jobs that do not need the owner's machines can run on his Google
+  Colab GPUs (about 200 hours a month, reachable from a command line).
+- Reach a model only by a route its vendor's terms allow. Delegate text and
+  coding work to Neon and Hydrogen through T3 Code's Antigravity provider only
+  (`antigravity`, model `gemini-4-neon` or `gemini-4-hydrogen`, option
+  `thought_level`), and never run or wrap its command-line tool yourself for
+  coding delegation (Nano Banana 3 image generation via Antigravity CLI is the
+  explicit exception above).
 - Pace usage across Opus, Neon, and Fable to each plan's limits. When one
   model family runs short, shift work toward the other active defaults. If no
   work remains, give Opus, Neon, or Fable a deep improvement task, such as
@@ -181,6 +249,9 @@ Before building or changing UI, read [DESIGN.md](DESIGN.md).
     linear memory rather than bouncing across JS↔Wasm.
   - Deterministic world generation, octree encoding, structural support, and
     physics shared across workers and Node.
+- No new dual-language mirrors: logic that lives in Rust/Wasm stays there, and TypeScript calls the export instead of
+  porting it. The two that exist (`car-sculpt.ts`/`fine.rs`, `deform.ts`/`living.rs`) are held by `engine/test/wasm-parity.mjs`,
+  and every struct shared with the page by `engine/core/src/abi_check.rs` and `engine/test/ffi-abi.mjs`: change both sides together.
 - Keep AudioWorklet DSP (`engine/page/sound/dsp.ts`, zero-import single-module
   requirement), WebGPU/DOM orchestration, and short off-thread JS searches
   (like music rule scoring) in allocation-free TypeScript unless profiling

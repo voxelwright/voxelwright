@@ -5,7 +5,7 @@ description: Making Voxelwright's engine fast on purpose, from measurement and f
 
 # Performance
 
-Version 1, 2026-12-01 (#304). A discipline skill: it holds measurement, hardware mechanics, runtime models, and
+Version 1.4, 2026-12-08 (#957: a Metal System Trace per pass and stage). Version 1.3, 2026-12-08 (#957: what the M1's fixed GPU time is). Version 1.2, 2026-12-08 (#942: why a run was not smooth). Version 1.1, 2026-12-05 (#704: dynamic resolution). Version 1, 2026-12-01 (#304). A discipline skill: it holds measurement, hardware mechanics, runtime models, and
 engineering judgment across the engine. It links — and does not repeat — Voxelwright's technology skills:
 `rust-wasm-core` (Wasm build, exports, `#139` rules), `raw-webgpu` (WebGPU/WGSL traps, GPU timing, shader
 overrides), `webkit-footprint` (iOS jetsam and `WKWebView` measurement), and `cell-engine` (world boxes, marcher,
@@ -23,6 +23,20 @@ as constants. Depth lives in `references/`; read only the file the task needs:
   memory detachment, worker transfers and `SharedArrayBuffer`/COEP, CPU-side GPU uploads and pipeline stalls.
 - [references/city-scale-algorithms.md](references/city-scale-algorithms.md): complexity cliffs, spatial
   structures, incremental compaction, time-slicing, memory high-water reclamation.
+- [references/per-pixel-cost.md](references/per-pixel-cost.md): what a rendered pixel of the march costs, part by
+  part (#704), and how voxel and ray-marched renderers and open-world engines keep that down, each technique set
+  against the cost of ours it is aimed at.
+- [references/streaming-at-speed.md](references/streaming-at-speed.md): how shipped engines stream round a fast
+  eye, what our streamer asks for at a speed, what the Gate 2 hitches were, and the stream probe's classes.
+- [references/dynamic-resolution.md](references/dynamic-resolution.md): how UE, Unity HDRP, Intel, FSR2 and Nixxes
+  govern dynamic resolution (signal, headroom, hysteresis, range, upscaling, quality steps), and what
+  `res-governor.ts` takes from each.
+- [references/metal-trace.md](references/metal-trace.md): Apple's own per-pass clock on a Mac (`engine/test/metal-trace.mjs`,
+  #957): how a Metal System Trace of Chrome's GPU process is recorded and read by WebGPU pass label, what its vertex,
+  fragment and compute intervals mean on a tile-based GPU, and what it cannot see.
+- [references/open-world-racing.md](references/open-world-racing.md): what GTA V, Forza, Frostbite, UE5 and others
+  do for a city at speed (pass resolutions, LOD and impostors, occlusion, async compute, per-system budgets, vehicle
+  LODs), each judged against the frame-cost ledger's measured rows (`scripts/frame-ledger.mjs`).
 
 ## Not a rulebook
 
@@ -36,12 +50,13 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
 
 ## Our ground truth
 
-- **Frame budgets and pacing.** 60 Hz = **16.67 ms**, 120 Hz = **8.33 ms**. `engine/page/main.ts` tracks smoothed
-  `frameMs`, `gpuMs`, `cpuMs`, `workCpuMs`, and `presentWaitMs` inside `frame()`, drops to `REST_MS = 1000 / 30`
-  (30 Hz) when idle at arrival, and delegates resolution scaling to `steerScale` (`engine/page/steer.ts`). On
-  clocked desktops (`gpu.canTime && navigator.maxTouchPoints === 0`), `steerScale` targets `0.6 * budget` minus
-  full-res `fixedGpuMs`. On phones, iOS `timestamp-query` is untrusted (`raw-webgpu`), so `steerScale` backs off
-  on late `frameMs` (`> budget * 1.12`) only when not CPU-bound (`workCpuMs <= budget * 0.72`).
+- **Frame budgets and pacing.** 60 Hz = **16.67 ms**, 120 Hz = **8.33 ms**. `engine/page/main/frame-loop.ts` tracks smoothed
+  `frameMs`, `gpuMs`, `cpuMs`, `workCpuMs`, and `presentWaitMs` inside `frame()`, drops to `REST_MS = 1000 / 30` (`engine/page/main/camera.ts`)
+  (30 Hz) when idle at arrival, and leaves resolution to the dynamic resolution governor (`engine/page/res-governor.ts`,
+  owned by `features/pacing.ts`, #704; wired in `engine/page/main/graphics-settings.ts`). On clocked desktops (`gpu.canTime && DEVICE !== 'phone'`) it aims
+  the clock's march plus timed output-size passes at 85% of the frame; on phones, iOS `timestamp-query` is untrusted
+  (`raw-webgpu`), so it backs off on late intervals only when not CPU-bound (`workCpuMs <= budget * 0.72`). See
+  [references/dynamic-resolution.md](references/dynamic-resolution.md).
 - **Memory ceiling and tiers.** An iPhone tab dies when `com.apple.WebKit.WebContent` hits `LIMIT_MB = 2048` MiB
   (`engine/test/webkit-footprint.mjs`), with WebGPU buffers and textures billed to `WebContent`
   (`webkit-footprint`). The macOS WebKit check fails over `BUDGET_MB = 1640` MiB. Per-tier caps (`pool`,
@@ -52,23 +67,72 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
   12 MiB L2, E-core 64 KiB L1D / 4 MiB L2. x86 and most non-Apple ARM64 use **64-byte** lines. Never hardcode 64
   bytes when padding for false sharing.
 - **Rust/Wasm build.** `engine/core/Cargo.toml` sets `edition = "2024"`, `crate-type = ["cdylib", "rlib"]`,
-  `[profile.release]` `opt-level = 3`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, and `[profile.test]`
-  `opt-level = 2`. `engine/core/.cargo/config.toml` enables `+simd128,+bulk-memory` for `wasm32-unknown-unknown`.
-  `engine/core/build.mjs` passes `--remap-path-prefix` via `cargo --config` (never `RUSTFLAGS`, which wipes SIMD)
-  and caches clean builds with APFS clones; no `wasm-opt` or `wasm-bindgen` is used.
+  `[profile.release]` `opt-level = 3`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, `[profile.test]`
+  `opt-level = 2`, and `[profile.fast-wasm]` (opt-level 2, no LTO, 16 codegen units, incremental: the local default of `build.mjs`;
+  time and size claims are made on `build.mjs --release`). `engine/core/.cargo/config.toml` enables `+simd128,+bulk-memory` for `wasm32-unknown-unknown`.
+  `engine/core/build.mjs` passes `--remap-path-prefix` via `cargo --config` (never `RUSTFLAGS`, which wipes SIMD),
+  runs `wasm-opt -O3 --enable-simd --enable-bulk-memory` post-link on `--release` when Binaryen is installed,
+  and caches clean builds with APFS clones; no `wasm-bindgen` is used. `engine/page/bay.ts` compiles the Wasm core once
+  on the main thread (`compileCore`) and shares the compiled `WebAssembly.Module` to workers (`share`, `shareCore`),
+  overlapping `kerbs.bin`/`bridges.bin` fetches with GPU/worker boot (`deferSurvey`) and sharing immutable survey and
+  tile buffers via `SharedArrayBuffer` when `crossOriginIsolated`.
 - **Where hot code and boundaries live.**
   - Wasm core: `engine/core/src/lib.rs` (`INSTANCE`, `edits_room`, `merge_rows`, `core_mem_stat`),
     `engine/core/src/scratch.rs` (`Scratch`, `BlastBounds`, `FINE_BLOCKS`, `TREE_WORDS`), `engine/core/src/fine.rs`
     (`i32x4_add`), `engine/core/src/solver.rs` (`FastMix`), `engine/core/src/joints.rs` (`f32x4`),
     `engine/core/src/broadphase.rs` (`SpatialHash`, `DynamicBvh`, `IslandSolver`).
-  - Page & workers: `engine/page/main.ts` (`frame`, `sunMost`, `SUN_SHARE = 1 / 12`, `drawAhead`),
-    `engine/page/world.ts` (`World.update`, `replan`, `send`, `tidy`, `take`, `flush`, `Pool`),
+  - Page & workers: `engine/page/main/frame-loop.ts` (`frame`, `sunMost`, `SUN_SHARE = 1 / 12`), `engine/page/main/physics-bridge.ts` (`drawAhead`),
+    `engine/page/world.ts` (`World.update`, `replan`, `send`, `take`, `flush`, `Pool`; a column's edits merged on a maker,
+    `tidyAway`), `engine/page/tidy.ts` (`planTidy`, `mergeRows`, shared by the page and `worker.ts`'s `TidyAsk`, #704),
     `engine/page/worker.ts`, `engine/page/mover.ts`, `engine/page/told.ts`, `engine/page/bay.ts` (`share`,
     `open`), `engine/page/fine-core.ts`.
   - GPU & timing: `engine/page/march.ts` (`warmVis`, `requireVisPipeline`, `warmShade`, `requireShadePipeline`,
     `tend`), `engine/page/pieces.ts`, `engine/page/sun.ts`, `engine/probe/gpu.ts` (`openGpu`, `attachGpuLedger`,
     `pace`, `passTime`), `engine/test/bench.mjs` (`SLOWER = 1.1`, `BUSY = 1.3`), `engine/serve.mjs` (`HEADERS`).
 
+- **Whether it is smooth is the play gate's to say (#940).** `node engine/test/play-gate.mjs` plays San Francisco in the
+  owner's window with a player's saved Graphics setting and no `webdriver` flag, and `engine/test/play-verdict.mjs`
+  judges it against the frame rate the page aims at (median at least 90% of it, slow frames at least half, one stall
+  a minute, no gap over 250 ms, the GPU inside its budget, no lap over 50 ms, nine gaps in ten within half a refresh
+  of the usual gap of their own second: frames of one and two refreshes mixed are judder, and passed as "median 60"
+  before #941), the same on every machine. Measured on
+  2026-12-08 on the owner's desktop (3384 by 1289, Intel UHD 770) against the deployed build `9dd7f5a9`: a first
+  visit ran the night chase at a median 30 fps with 55 stalls in 31 s, the governor at its floor (0.5) with all
+  seven quality steps shed and the GPU still at 53 ms a frame; at Ultra, 15 fps and 93 ms. Every check then on main
+  passed, because none played what he plays: `drive-smooth.mjs` pins the picture's size and compares going with
+  standing (it prices a change, it does not say the game is smooth), and the scenarios ran a phone at the tier the
+  page detects. A claim that play is smooth cites a play-gate verdict on the head it is made for. A slow GPU is not a
+  reason to pass: holding the frame rate there is the tier's and the governor's job.
+- **Why it was not smooth is the play gate's to say too (#942).** Every run prints each lap of the page's thread
+  (usual, slow one in twenty, worst) and the browser's calls that held the thread, the longest with its caller; that
+  alone named a 112 ms `copyExternalImageToTexture` on the deployed, bundled page. `--trace` lays Chrome's samples
+  over the run's frames and names the functions in the late ones (`engine/test/play-trace.mjs`); `--ablate` reads
+  what each part of the frame costs by leaving it out; `--census` counts the frame's passes, draw calls, vertices and
+  buffer writes by pass (`engine/test/play-census.mjs`); `--query` passes a page switch; `--chrome-trace` keeps every
+  process's trace. Run the gate on a Vulkan machine as well as a Metal one before calling a hold fixed: an upload of a
+  2D canvas the GPU holds took 0.2 ms on an M1 Pro and 40 ms on an AMD APU (#942). Measured on
+  2026-12-08 on an M1 Pro (Medium, 1920 by 1080 window, a 1280 by 720 canvas): the frame took 26 to 28 ms while the
+  page's GPU clock read 5.5 ms, the cost by render scale fitted 17 ms + 25 ms x scale^2, and the GPU process spent
+  23 ms a frame waiting for the page's commands before it could present. The clock times some passes only and reads
+  low on Apple GPUs: never take it for the frame's GPU time, and never tell a governor it is. A 2D canvas kept in
+  memory (`willReadFrequently`) that a GPU picture is drawn on (a WebGPU canvas, an accelerated canvas, a video) is
+  read back from the GPU on upload while the thread waits: 90 to 125 ms a time in a chase.
+- **What the M1's fixed GPU time is (#957, 2026-12-08, the same chase).** Work at the output's size and vertex work,
+  each the same at scale 0.35 as at 0.5: the pieces and cars (6.7 to 7.0 ms; their pass's draws 5.4 to 6.5, of which
+  fragments 1.2 to 1.3: the rest is the vertex side of a million faces, not split further), the upscaler (3.2 to 3.7),
+  the far model's draws (1.4 to 2.4), wheels and lights (about 1 each). Not the targets' allocation: allocated at the
+  size drawn (the census read them at 640 by 360) they saved nothing. What load and store cost at the size drawn is
+  not settled (clearing 3 of a frame's 30 loads read 0.4 to 1.1 ms, inside the spread; an empty pass may be dropped by
+  the driver, so repeating one prices nothing). That Mac's boot probe reads `min`, which gives it the `igpu` budget,
+  and that budget ran the upscaler's legacy resolve until then: 2 ms a frame. Cost a single pass with the gate's
+  probes (`--ablate frag:far,nodraw:far --burst`), never with its timestamp span: `hero-glass` read 9 ms of span and
+  nothing when left out. And a saving on passes the governor's clock times is spent, not kept: pinned at scale 0.5 the
+  cheaper resolve took the chase from 26.8 and 27.6 ms to 23.7 and 23.3 (median 30 to 60 fps); governed, the governor
+  took its shed quality step back and raised the scale (0.5–0.575 to 0.55–0.65), and the frame went from 27.5 and 26.7
+  ms to 30.0 and 29.0.
+  A Metal System Trace then split the pieces' pass (`overlay-tbdr`) by stage, toggled in one trace
+  ([references/metal-trace.md](references/metal-trace.md)): its cost is its own vertex stage, 2 to 4 ms with nothing
+  running beside it, then 1.4 to 1.5 ms of fragments; scissored to one pixel its vertex stage did not shrink.
 ## Rules
 
 Each rule gives the mechanism, the chain of slowdowns or bugs it prevents, how to spot it, and when it does not
@@ -180,7 +244,7 @@ apply.
 12. **Bound GPU upload bytes, readbacks, and resource churn per frame.** Pre-allocate grow-only targets
     (`engine/probe/gpu.ts` `offscreen`, `engine/page/march.ts` G-buffers) so `steerScale` only updates viewports
     with zero texture reallocations. Never write the same uniform buffer twice before `queue.submit`
-    (`raw-webgpu`). Keep `mapAsync(READ)` off the critical path (gated like `clock.busy` in `engine/page/main.ts`)
+    (`raw-webgpu`). Keep `mapAsync(READ)` off the critical path (gated like `clock.busy` in `engine/page/main/frame-loop.ts`)
     and upload only dirty slices (`engine/page/crumbs.ts`, `engine/page/pieces.ts`). *Broken:* reallocating
     textures on scale changes stalls drivers and fragments WebKit memory; sync readbacks serialize CPU and GPU.
     *Spot:* `createTexture`/`createBuffer` in `frame()`/`resize()` without grow-only guard, `await mapAsync` in

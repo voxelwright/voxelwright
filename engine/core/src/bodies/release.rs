@@ -1,0 +1,931 @@
+use super::*;
+
+impl Bodies {
+    pub(crate) fn record(&mut self, tag: u32, words: &[u32]) {
+        self.out.push(tag);
+        self.out.push(words.len() as u32);
+        self.out.extend_from_slice(words);
+    }
+
+    /// An edit of the solver's own: into its world, and told.
+    pub(crate) fn change(&mut self, mut runs: Vec<Run>) {
+        if runs.is_empty() {
+            return;
+        }
+        if !runs.is_sorted_by_key(|r| (r.y, r.z, r.x0)) {
+            runs.sort_unstable_by_key(|r| (r.y, r.z, r.x0));
+        }
+        if runs.capacity() > runs.len().saturating_add(256) {
+            runs.shrink_to_fit();
+        }
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for r in &runs {
+            lo = [lo[0].min(r.x0), lo[1].min(r.y), lo[2].min(r.z)];
+            hi = [hi[0].max(r.x1), hi[1].max(r.y.saturating_add(1)), hi[2].max(r.z.saturating_add(1))];
+        }
+        let mut words: Vec<u32> = Vec::with_capacity(6 + runs.len() * 5);
+        words.extend(lo.iter().chain(hi.iter()).map(|&v| v as u32));
+        for r in &runs {
+            words.extend_from_slice(&[r.x0 as u32, r.x1 as u32, r.y as u32, r.z as u32, r.kind as u32]);
+        }
+        let emptied = runs.iter().any(|r| r.kind == 0);
+        self.record(EDIT, &words);
+        self.wake_in_cells(lo, hi, 2);
+        self.stir(lo, hi);
+        self.ground.push(Edit::Runs(runs), true, None);
+        if emptied && self.joints.active_count() > 0 {
+            self.invalidate_joint_world_anchors();
+        }
+    }
+
+    /// Compact 3D box-clearing/fill edit (`EDIT_BOXES = 15`, wire tag `5`): 64-500x smaller than 1-cell `Run`s.
+    pub(crate) fn change_boxes(&mut self, boxes: Vec<BoxRun>) {
+        if boxes.is_empty() {
+            return;
+        }
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for b in &boxes {
+            lo = [lo[0].min(b.x0), lo[1].min(b.y0), lo[2].min(b.z0)];
+            hi = [hi[0].max(b.x1), hi[1].max(b.y1), hi[2].max(b.z1)];
+        }
+        let mut words: Vec<u32> = Vec::with_capacity(6 + boxes.len() * 7);
+        words.extend(lo.iter().chain(hi.iter()).map(|&v| v as u32));
+        for b in &boxes {
+            words.extend_from_slice(&[b.x0 as u32, b.x1 as u32, b.y0 as u32, b.y1 as u32, b.z0 as u32, b.z1 as u32, b.kind as u32]);
+        }
+        let emptied = boxes.iter().any(|b| b.kind == 0);
+        self.record(EDIT_BOXES, &words);
+        self.wake_in_cells(lo, hi, 2);
+        self.stir(lo, hi);
+        self.ground.push(Edit::Boxes(boxes), true, None);
+        if emptied && self.joints.active_count() > 0 {
+            self.invalidate_joint_world_anchors();
+        }
+    }
+
+    pub(super) fn emit_born(&mut self, id: u32, count: usize, size: [usize; 3], com: V, born: [i32; 3], faces: Vec<u32>) {
+        let carved = self.list.iter().find(|b| b.id == id).and_then(|b| b.live.as_ref()).is_some_and(|l| l.carved);
+        let mut words = Vec::with_capacity(11 + faces.len());
+        words.extend_from_slice(&[id, count as u32 | (carved as u32) << 31, size[0] as u32, size[1] as u32, size[2] as u32]);
+        words.extend(com.iter().map(|v| v.to_bits()));
+        words.extend(born.iter().map(|&v| v as u32));
+        words.extend(faces);
+        self.record(BORN, &words);
+    }
+
+    pub(super) fn born(&mut self, body: &Body) {
+        let faces = support::faces_of(&body.cells, body.size);
+        self.emit_born(body.id, body.count, body.size, body.com, body.born, faces);
+    }
+
+    /// Carves a world-space sphere out of a moving body, updating or splitting it in place.
+    /// Returns the number of cells removed. (These four are asked from outside, in the world's cells.)
+    pub fn carve_sphere(&mut self, body_id: u32, center: [f32; 3], radius: f32) -> usize {
+        self.carve_sphere_at(body_id, self.origin.heard(center), radius)
+    }
+
+    /// The same, of a place counted as the bodies' are.
+    pub(super) fn carve_sphere_at(&mut self, body_id: u32, center: V, radius: f32) -> usize {
+        self.carve_body(body_id, |b, next| carve::carve_sphere(b, center, radius, next))
+    }
+
+    /// Carves a world-space sphere out of a moving body with material-resistance options.
+    pub fn carve_sphere_with(&mut self, body_id: u32, center: [f32; 3], radius: f32, opts: carve::CarveOptions) -> usize {
+        let center = self.origin.heard(center);
+        self.carve_body(body_id, |b, next| carve::carve_sphere_with(b, center, radius, opts, next))
+    }
+
+    /// Carves a world-space capsule (swept blade or bullet tunnel) out of a moving body.
+    /// Returns the number of cells removed.
+    pub fn carve_capsule(&mut self, body_id: u32, a: [f32; 3], b: [f32; 3], radius: f32) -> usize {
+        let (a, b) = (self.origin.heard(a), self.origin.heard(b));
+        self.carve_body(body_id, |body, next| carve::carve_capsule(body, a, b, radius, next))
+    }
+
+    /// Slices a moving body along a world-space plane of given kerf thickness.
+    /// Returns the number of cells removed.
+    pub fn carve_plane(&mut self, body_id: u32, point: [f32; 3], normal: [f32; 3], thickness: f32) -> usize {
+        let point = self.origin.heard(point);
+        self.carve_body(body_id, |body, next| carve::carve_plane(body, point, normal, thickness, next))
+    }
+
+    pub(super) fn carve_body(&mut self, body_id: u32, f: impl FnOnce(&mut Body, &mut u32) -> carve::CarveReport) -> usize {
+        let Some(idx) = self.list.iter().position(|b| b.id == body_id) else {
+            return 0;
+        };
+        // A person's own body (and whoever it stands for elsewhere) is not cut as cells are (#332).
+        if self.list[idx].live.as_ref().is_some_and(|l| l.figure || l.ghost) {
+            return 0;
+        }
+        let (old_pos, old_rot, old_com, old_radius, old_born, orig_born, skin_parent) = {
+            let b = &self.list[idx];
+            let sp = if b.skin_parent != 0 {
+                b.skin_parent
+            } else if b.live.as_ref().is_some_and(|l| l.rides()) {
+                b.id
+            } else {
+                0
+            };
+            (b.pos, b.rot, b.com, b.radius, b.born, b.orig_born, sp)
+        };
+        let is_skinned = skin_parent != 0;
+        let pre_off = [
+            old_born[0].wrapping_sub(orig_born[0]) as f32,
+            old_born[1].wrapping_sub(orig_born[1]) as f32,
+            old_born[2].wrapping_sub(orig_born[2]) as f32,
+        ];
+        let mut next = self.next;
+        let report = f(&mut self.list[idx], &mut next);
+        self.next = next;
+        if report.removed == 0 {
+            return 0;
+        }
+        let mut orig_params = report.cut_params;
+        match report.cut_kind {
+            SKIN_CUT_SPHERE | SKIN_CUT_PLANE => {
+                orig_params[0] += pre_off[0];
+                orig_params[1] += pre_off[1];
+                orig_params[2] += pre_off[2];
+            }
+            SKIN_CUT_CAPSULE => {
+                orig_params[0] += pre_off[0];
+                orig_params[1] += pre_off[1];
+                orig_params[2] += pre_off[2];
+                orig_params[3] += pre_off[0];
+                orig_params[4] += pre_off[1];
+                orig_params[5] += pre_off[2];
+            }
+            _ => {}
+        }
+        self.broadphase_stale = true;
+        // Its fire is in its old cells: it is taken, and given back to whichever piece each burning cell is now in.
+        let burning = self.fire.take_body(body_id);
+        let emit_dust_group = |bodies: &mut Bodies, cells: &[([usize; 3], Kind)]| {
+            if cells.is_empty() {
+                return;
+            }
+            let n = cells.len();
+            let chunks = (n / 16).clamp(1, 8);
+            let step = n.div_ceil(chunks);
+            for chunk in cells.chunks(step) {
+                let mut sum = [0.0f32; 3];
+                for &(c, _) in chunk {
+                    let local = [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5];
+                    let world = add(old_pos, turn(old_rot, sub(local, old_com)));
+                    sum = add(sum, world);
+                }
+                let p = scale(sum, 1.0 / chunk.len() as f32);
+                let kind = chunk[0].1;
+                let p = bodies.origin.words(p);
+                bodies.record(DUST, &[p[0], p[1], p[2], kind as u32, chunk.len() as u32]);
+            }
+        };
+        if is_skinned {
+            // Keep MAT_GLASS dust chunks separate from steel/paint dust on vehicles so the page spawns sparkling glass shards (#584).
+            let (glass_cells, other_cells): (Vec<_>, Vec<_>) =
+                report.removed_cells.iter().copied().partition(|&(_, k)| material(k) == GLASS);
+            emit_dust_group(self, &glass_cells);
+            emit_dust_group(self, &other_cells);
+        } else {
+            emit_dust_group(self, &report.removed_cells);
+        }
+        let reach = old_radius.ceil() as i32 + 2;
+        let center = self.origin.cell(old_pos);
+        self.stir(center.map(|c| c - reach), center.map(|c| c + reach));
+
+        if report.destroyed {
+            let body = self.take_out(idx, false);
+            self.detach_removed_body(body.id);
+            if body.live.is_some() {
+                // A living thing of which nothing is left is told as no more (`BROKE`, nothing born of it, as
+                // `vanish` tells it): what the page's living and the world's records let it go on. Told as `GONE`,
+                // its rider and its record stayed (#332).
+                self.record(BROKE, &[body.id]);
+            } else {
+                let words = self.origin.placed(&body);
+                self.record(GONE, &words);
+            }
+            return report.removed;
+        }
+
+        self.list[idx].rouse();
+        if let Some(live) = self.list[idx].live.as_mut() {
+            live.carved = true;
+        }
+        self.keep_joints_on(idx, old_born, old_com);
+        // It lives on, cut: told as born again under its own id (the page draws it anew, and a car keeps its rider and
+        // its look). It did not break: `BROKE` would tell the page it is no more (#332).
+        let (id, count, size, com, born, faces, skin_words) = {
+            let b = &self.list[idx];
+            let sw = if is_skinned {
+                build_skin_clip_words(b, skin_parent, report.cut_kind, orig_params)
+            } else {
+                None
+            };
+            (b.id, b.count, b.size, b.com, b.born, carve::rebuild_faces(b), sw)
+        };
+        self.emit_born(id, count, size, com, born, faces);
+        if let Some(words) = skin_words {
+            self.record(SKIN_CLIP, &words);
+        }
+        let mut placed: Vec<u32> = Vec::with_capacity(8 * (1 + report.split_bodies.len()));
+        placed.extend(self.origin.placed(&self.list[idx]));
+        let mut kept: Vec<(u32, [i32; 3], [usize; 3])> = vec![(id, born, size)];
+        // What it split into is held to the same budgets as what a blast frees: a crumb is dust, and past the device's
+        // body budget a piece is dust rather than one more body.
+        // The biggest first: when the budget runs short it is the smallest that are dust. Nothing cut here (the body
+        // itself, already told as born, or a piece of it) is let go to make room for another (#332).
+        let (body_cap, small_cap) = (self.body_limit(), self.debris_small_limit());
+        let mut debris = self.list.iter().filter(|b| b.live.is_none() && !b.asleep).count();
+        let focus = Some(self.origin.cell(self.list[idx].pos));
+        let mut islands = report.split_bodies;
+        islands.sort_by_key(|b| std::cmp::Reverse(b.count));
+        for mut island in islands {
+            let crumb = island.count < 4 || (island.count < SMALL && debris >= small_cap);
+            if crumb || (self.list.len() >= body_cap && {
+                let spared: Vec<u32> = kept.iter().map(|k| k.0).collect();
+                match self.retire_oldest_debris_for(&spared, focus) {
+                    sleep::RetireOutcome::Awake => {
+                        debris = debris.saturating_sub(1);
+                        false
+                    }
+                    sleep::RetireOutcome::Asleep => false,
+                    sleep::RetireOutcome::None => true,
+                }
+            }) {
+                let at = self.origin.words(island.pos);
+                let k = island.cells.iter().copied().find(|&k| k != 0).unwrap_or(0);
+                self.record(DUST, &[at[0], at[1], at[2], k as u32, island.count as u32]);
+                continue;
+            }
+            if is_skinned {
+                island.passing = false;
+                island.persist_sleep = true;
+            }
+            island.rouse();
+            let faces = carve::rebuild_faces(&island);
+            self.emit_born(island.id, island.count, island.size, island.com, island.born, faces);
+            if is_skinned {
+                if let Some(words) = build_skin_clip_words(&island, skin_parent, report.cut_kind, orig_params) {
+                    self.record(SKIN_CLIP, &words);
+                }
+            }
+            placed.extend(self.origin.placed(&island));
+            kept.push((island.id, island.born, island.size));
+            debris += 1;
+            self.list.push(island);
+        }
+        // Where each piece is, told with its birth: drawn otherwise at its first cell's place, unturned, until the next
+        // step says where it is (#332).
+        self.record(MOVES, &placed);
+        if let Some(cut) = self.cutting.as_mut() {
+            cut.extend(kept.iter().map(|k| k.0));
+        }
+        if let Some(cells) = burning {
+            self.give_fire_back(old_born, cells, &kept);
+        }
+        report.removed
+    }
+
+    /// After a body's cells changed (carved, cropped, or charred and weighed again), its joints are kept on the cells
+    /// they held: their anchors are counted from its new middle and corner, and those on cells now gone snap.
+    /// `old_born` and `old_com` are its corner and middle before. One owner for carving and fire (#332).
+    pub(super) fn keep_joints_on(&mut self, idx: usize, old_born: [i32; 3], old_com: V) {
+        if self.joints.active_count() == 0 {
+            return;
+        }
+        let body_id = self.list[idx].id;
+        let (new_born, new_com) = (self.list[idx].born, self.list[idx].com);
+        let born_delta = [new_born[0] - old_born[0], new_born[1] - old_born[1], new_born[2] - old_born[2]];
+        let com_shift = [
+            born_delta[0] as f32 + new_com[0] - old_com[0],
+            born_delta[1] as f32 + new_com[1] - old_com[1],
+            born_delta[2] as f32 + new_com[2] - old_com[2],
+        ];
+        let body_ref = &self.list[idx];
+        let snapped = self.joints.invalidate_body_cells(body_id, |c| {
+            let shifted = [
+                c[0] as i32 - born_delta[0],
+                c[1] as i32 - born_delta[1],
+                c[2] as i32 - born_delta[2],
+            ];
+            body_ref.solid(shifted)
+        });
+        // Keep surviving joints anchored to the same physical voxels after tight cropping.
+        if born_delta != [0, 0, 0] || dot(com_shift, com_shift) > 1e-10 {
+            let mut active_ids: Vec<u32> = Vec::new();
+            for j in self.joints.joints() {
+                if !j.broken && (j.body_a == body_id || j.body_b == body_id) {
+                    active_ids.push(j.id);
+                }
+            }
+            for jid in active_ids {
+                if let Some(j) = self.joints.get_mut(jid) {
+                    if j.body_a == body_id {
+                        j.local_a = sub(j.local_a, com_shift);
+                        if let crate::joints::VoxelAnchorKind::BodyCell { body_id: bid, cell } = j.anchor_a.kind {
+                            if bid == body_id {
+                                j.anchor_a = crate::joints::VoxelAnchor::body_cell(
+                                    bid,
+                                    [
+                                        (cell[0] as i32 - born_delta[0]).max(0) as usize,
+                                        (cell[1] as i32 - born_delta[1]).max(0) as usize,
+                                        (cell[2] as i32 - born_delta[2]).max(0) as usize,
+                                    ],
+                                );
+                            }
+                        }
+                    }
+                    if j.body_b == body_id {
+                        j.local_b = sub(j.local_b, com_shift);
+                        if let crate::joints::VoxelAnchorKind::BodyCell { body_id: bid, cell } = j.anchor_b.kind {
+                            if bid == body_id {
+                                j.anchor_b = crate::joints::VoxelAnchor::body_cell(
+                                    bid,
+                                    [
+                                        (cell[0] as i32 - born_delta[0]).max(0) as usize,
+                                        (cell[1] as i32 - born_delta[1]).max(0) as usize,
+                                        (cell[2] as i32 - born_delta[2]).max(0) as usize,
+                                    ],
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.wake_joint_bodies(&snapped);
+    }
+
+    /// Hands a carved body's fire (`cells`, in its grid before the carve, whose corner was `old_born`) to whichever of
+    /// the pieces it left (`kept`: id, corner and size) now holds each burning cell; a cell carved away goes out.
+    pub(super) fn give_fire_back(&mut self, old_born: [i32; 3], cells: Vec<([usize; 3], u8)>, kept: &[(u32, [i32; 3], [usize; 3])]) {
+        let mut given: Vec<(u32, Vec<([usize; 3], u8)>)> = Vec::new();
+        for (c, ticks) in cells {
+            let at = [old_born[0] + c[0] as i32, old_born[1] + c[1] as i32, old_born[2] + c[2] as i32];
+            for &(id, born, size) in kept {
+                let local = [at[0] - born[0], at[1] - born[1], at[2] - born[2]];
+                if (0..3).any(|a| local[a] < 0 || local[a] as usize >= size[a]) {
+                    continue;
+                }
+                let Some(b) = self.list.iter().find(|b| b.id == id) else { continue };
+                if !b.solid(local) {
+                    continue;
+                }
+                let local = local.map(|v| v as usize);
+                match given.iter_mut().find(|(gid, _)| *gid == id) {
+                    Some((_, list)) => list.push((local, ticks)),
+                    None => given.push((id, vec![(local, ticks)])),
+                }
+                break;
+            }
+        }
+        for (id, cells) in given {
+            self.fire.put_body(id, cells);
+        }
+    }
+
+    /// What is no longer held round a point comes loose and is a body. `radius` is how big the blast there was:
+    /// what it loosened is thrown from it, small pieces harder than big. Returns how many bodies were made.
+    ///
+    /// Runs synchronously for explicit `bodies_release` callers (`make/place.mjs` stand checks and world edit checks).
+    /// Blasts, secondary fuses, and impact crushes go through the time-sliced `release_box_below` path (#259).
+    pub fn release(&mut self, at: [i32; 3], radius: i32) -> usize {
+        self.release_box_below_sync(
+            at,
+            radius,
+            [SETTLE[0], SETTLE[1], SETTLE[0]],
+            48.min(SETTLE[1] as i32 / 2),
+            usize::MAX,
+        )
+    }
+
+    /// The same, asked of a box `side` cells across (22 m tall, most of it above the point): a small change needs
+    /// only a narrow box, which is quick.
+    pub fn release_in(&mut self, at: [i32; 3], radius: i32, side: usize) -> usize {
+        self.release_box(at, radius, [side, SETTLE[1], side], usize::MAX)
+    }
+
+    /// As `release`, asked in a box of a given size round the place. A thing that reaches the box's top is left alone,
+    /// so a blast asks in one as tall as ever, however narrow. A landing's dent asks in a small one: it is asked eight
+    /// times a second while a house comes down, and the asking is most of what the solver then does.
+    pub(super) fn release_box(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], max_bodies: usize) -> usize {
+        self.release_box_below(at, radius, size, 48.min(size[1] as i32 / 2), max_bodies)
+    }
+
+    /// Synchronous support release used by `release()` (`bodies_release`).
+    pub(super) fn release_box_below_sync(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], below: i32, max_bodies: usize) -> usize {
+        // Phone tier: cap every support-analysis box to 80x112x80 (~716K cells) so mover SupportScratch never blows Wasm linear memory (#255).
+        let size = if self.tier == Tier::Phone {
+            [size[0].min(80), size[1].min(112), size[2].min(80)]
+        } else {
+            size
+        };
+        let side = size[0];
+        let low = [at[0] - side as i32 / 2, at[1] - below.min(size[1] as i32 / 2), at[2] - side as i32 / 2];
+        let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
+        self.wake_in_cells(low, hi, 2);
+        #[cfg(test)]
+        let t0 = std::time::Instant::now();
+        #[cfg(test)]
+        let mut sync_cold = 0usize;
+        let mut region = {
+            let mut region = Region::new(low, size);
+            if size[0] > 0 && size[1] > 0 && size[2] > 0 {
+                let s = SIDE as i32;
+                let sbox = (
+                    low.map(|v| v.div_euclid(s)),
+                    [
+                        (low[0] + size[0] as i32 - 1).div_euclid(s),
+                        (low[1] + size[1] as i32 - 1).div_euclid(s),
+                        (low[2] + size[2] as i32 - 1).div_euclid(s),
+                    ],
+                );
+                let mut last_col: Option<(i32, i32, (i32, i32))> = None;
+                region.sectors(|sx, sy, sz, region| {
+                    let _c = self.ground.region_sector(sx, sy, sz, &mut last_col, sbox, false, false, region);
+                    #[cfg(test)]
+                    if _c { sync_cold += 1; }
+                });
+            }
+            region
+        };
+        #[cfg(test)]
+        let t1 = std::time::Instant::now();
+        let (pieces, dust) = support::release(&mut region, Some((at, radius)));
+        if self.tier == Tier::Phone {
+            crate::support::trim_phone_scratch();
+        }
+        #[cfg(test)]
+        let t2 = std::time::Instant::now();
+        #[cfg(test)]
+        if std::env::var("TIMES").is_ok() { eprintln!("    release in {size:?}: gathered in {:.0} ms, asked in {:.0} ms, {} pieces", (t1 - t0).as_secs_f32() * 1e3, (t2 - t1).as_secs_f32() * 1e3, pieces.len()) }
+        let made = self.take(pieces, dust, Some((at, radius)), max_bodies);
+        #[cfg(test)]
+        {
+            let gms = (t1 - t0).as_secs_f64() * 1e3;
+            let sms = (t2 - t1).as_secs_f64() * 1e3;
+            let tms = t2.elapsed().as_secs_f64() * 1e3;
+            tests::SF_PROF.with(|p| {
+                let mut p = p.borrow_mut();
+                p.gather_ms += gms;
+                p.gather_max_ms = p.gather_max_ms.max(gms);
+                p.gather_cold_sectors += sync_cold;
+                p.solve_ms += sms;
+                p.solve_max_ms = p.solve_max_ms.max(sms);
+                p.take_ms += tms;
+                p.take_max_ms = p.take_max_ms.max(tms);
+                p.jobs_done += 1;
+            });
+        }
+        made
+    }
+
+    /// Drops `Ground::recent_mutations` entries older than every started `SupportJob` and streaming `Far`
+    /// job (or up to `edit_gen` when none remain) so the bounded mutation log stays empty at rest (#259, #541).
+    pub(super) fn prune_ground_mutations(&mut self) {
+        let support_min = self
+            .support_jobs
+            .iter()
+            .filter(|j| !j.is_unstarted())
+            .map(|j| j.edits_gen_at().min(j.gather_fill_gen()))
+            .min();
+        let far_min = self
+            .far
+            .iter()
+            .filter(|f| f.blocks.is_some())
+            .map(|f| f.edit_gen)
+            .min();
+        let min_gen = match (support_min, far_min) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => self.ground.edit_gen,
+        };
+        self.ground.prune_mutations_before(min_gen);
+    }
+
+    /// Invalidates any `Far` job already in its post-`far_loose` `Found` gathering phase whose horizontal
+    /// footprint overlaps newly loaded/regrown columns `[lo, hi)` so a mid-gather pack arrival cannot release
+    /// an intact building (#541). Streaming `Far` jobs (`blocks.is_some()`) repair automatically via `recent_mutations`.
+    pub(super) fn invalidate_far_found_columns(&mut self, lo: [i32; 2], hi: [i32; 2]) {
+        for f in &mut self.far {
+            if f.found.is_some()
+                && f.low[0] < hi[0]
+                && f.low[0].saturating_add(WIDE[0] as i32) > lo[0]
+                && f.low[2] < hi[1]
+                && f.low[2].saturating_add(WIDE[2] as i32) > lo[1]
+            {
+                f.found = None;
+                f.blocks = None;
+                f.next_sector = 0;
+                f.repair_sectors.clear();
+                f.repair_next = 0;
+                f.repair_rounds = 0;
+            }
+        }
+    }
+
+    /// Advances a deferred `SupportJob`'s `Gather` phase by one budgeted slice, repairing any sectors
+    /// overlapped by `is_fill` mutations (`Ground::recent_mutations`) before transitioning into `SeedPack`
+    /// so multi-slice gathers never tear newly built/rested structures across sector seams (#259).
+    pub(super) fn gather_support_job_slice(
+        job: &mut support::SupportJob,
+        ground: &mut Ground,
+        cold_budget: usize,
+        fast_budget: usize,
+        finish_column: bool,
+        avoid_evict: bool,
+    ) -> (bool, bool, usize) {
+        let sbox = job.sector_box();
+        let mut last_col: Option<(i32, i32, (i32, i32))> = None;
+        let mut total_cold = 0usize;
+        let mut did_cold = false;
+        let (mut pass_done, cold_used, fast_used, pass_cold) = job.gather_pass(
+            cold_budget,
+            fast_budget,
+            finish_column,
+            ground.edit_gen,
+            |sx, sy, sz, regather, region| {
+                let c = ground.region_sector(sx, sy, sz, &mut last_col, sbox, avoid_evict, regather, region);
+                if c {
+                    total_cold += 1;
+                }
+                c
+            },
+        );
+        did_cold |= pass_cold;
+        if pass_done && job.can_start_repair() && ground.edit_gen != job.gather_fill_gen() {
+            let mut repairs = Vec::new();
+            ground.collect_fill_repair_sectors(job.gather_fill_gen(), job.low(), job.size(), &mut repairs);
+            job.set_repair_sectors(repairs, ground.edit_gen);
+            if job.has_repairs() {
+                let rem_cold = cold_budget.saturating_sub(cold_used);
+                let rem_fast = fast_budget.saturating_sub(fast_used);
+                if rem_cold > 0 && rem_fast > 0 {
+                    let (rep_done, _, _, rep_cold) = job.gather_pass(
+                        rem_cold,
+                        rem_fast,
+                        false,
+                        ground.edit_gen,
+                        |sx, sy, sz, regather, region| {
+                            let c = ground.region_sector(sx, sy, sz, &mut last_col, sbox, avoid_evict, regather, region);
+                            if c {
+                                total_cold += 1;
+                            }
+                            c
+                        },
+                    );
+                    did_cold |= rep_cold;
+                    pass_done = rep_done;
+                } else {
+                    pass_done = false;
+                }
+            }
+        }
+        if pass_done && job.is_gather_ready_to_finish() {
+            job.finish_gather();
+            (true, did_cold, total_cold)
+        } else {
+            (false, did_cold, total_cold)
+        }
+    }
+
+    /// Revalidates a completed [`support::SupportJob`] against live `Ground` mutations (including
+    /// middle-inserted `after = Some(k)` edits, `world_regrow`/`forget_columns`, and `forget_all`,
+    /// dropping cleared cells while preserving solid cells with their current live kind, #259, #332)
+    /// and hands the pieces to `take()`.
+    pub(super) fn take_finished_support_job(&mut self, job: support::SupportJob) {
+        let shove = job.shove();
+        let max_bodies = job.max_bodies();
+        let edits_gen_at = job.edits_gen_at();
+        let jlow = job.low();
+        let jsize = job.size();
+        let jhi = [jlow[0] + jsize[0] as i32, jlow[1] + jsize[1] as i32, jlow[2] + jsize[2] as i32];
+        let (pieces, dust) = job.finish_pieces();
+        if pieces.is_empty() && dust.is_empty() {
+            self.prune_ground_mutations();
+            #[cfg(test)]
+            tests::SF_PROF.with(|p| p.borrow_mut().jobs_done += 1);
+            return;
+        }
+        #[cfg(test)]
+        let t_rev = std::time::Instant::now();
+        #[cfg(test)]
+        let fills_before_rev = self.ground.fills;
+        let cur_gen = self.ground.edit_gen;
+        let (pieces, dust) = if cur_gen != edits_gen_at {
+            let all_fills = edits_gen_at < self.ground.dropped_mutation_gen;
+            let mut clear_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
+            let mut fill_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
+            if !all_fills {
+                for &(mgen, is_fill, lo, hi) in &self.ground.recent_mutations {
+                    if mgen <= edits_gen_at {
+                        continue;
+                    }
+                    if lo[0] >= jhi[0]
+                        || hi[0] <= jlow[0]
+                        || lo[1] >= jhi[1]
+                        || hi[1] <= jlow[1]
+                        || lo[2] >= jhi[2]
+                        || hi[2] <= jlow[2]
+                    {
+                        continue;
+                    }
+                    if is_fill {
+                        fill_boxes.push((lo, hi));
+                    } else {
+                        clear_boxes.push((lo, hi));
+                    }
+                }
+            }
+            if !all_fills && clear_boxes.is_empty() && fill_boxes.is_empty() {
+                (pieces, dust)
+            } else {
+                let in_any = |boxes: &[([i32; 3], [i32; 3])], x: i32, y: i32, z: i32| -> bool {
+                    boxes.iter().any(|&(lo, hi)| {
+                        x >= lo[0] && x < hi[0] && y >= lo[1] && y < hi[1] && z >= lo[2] && z < hi[2]
+                    })
+                };
+                support::revalidate_loose(pieces, dust, |x, y, z, k| {
+                    let key = [x >> 6, y >> 6, z >> 6];
+                    if let Some((kept, _)) = self.ground.kept.get(&key) {
+                        return match kept {
+                            Kept::Same(k0) => *k0,
+                            Kept::Cells(cells) => cells[at_cell((x & 63) as usize, (y & 63) as usize, (z & 63) as usize)],
+                        };
+                    }
+                    if all_fills || in_any(&fill_boxes, x, y, z) {
+                        return self.ground.kind(x, y, z);
+                    }
+                    if in_any(&clear_boxes, x, y, z) {
+                        return if self.ground.solid(x, y, z) { k } else { 0 };
+                    }
+                    k
+                })
+            }
+        } else {
+            (pieces, dust)
+        };
+        #[cfg(test)]
+        let rev_ms = t_rev.elapsed().as_secs_f64() * 1e3;
+        #[cfg(test)]
+        let rev_fills = self.ground.fills.saturating_sub(fills_before_rev) as usize;
+        #[cfg(test)]
+        let t_take = std::time::Instant::now();
+        if !pieces.is_empty() || !dust.is_empty() {
+            self.take(pieces, dust, shove, max_bodies);
+        }
+        self.prune_ground_mutations();
+        #[cfg(test)]
+        {
+            let take_ms = t_take.elapsed().as_secs_f64() * 1e3;
+            tests::SF_PROF.with(|p| {
+                let mut p = p.borrow_mut();
+                p.reval_ms += rev_ms;
+                p.reval_max_ms = p.reval_max_ms.max(rev_ms);
+                p.reval_fills += rev_fills;
+                p.take_ms += take_ms;
+                p.take_max_ms = p.take_max_ms.max(take_ms);
+                p.jobs_done += 1;
+            });
+        }
+    }
+
+    /// Finishes the front queued `SupportJob` synchronously when `support_jobs` reaches its hard cap so
+    /// bursts of non-overlapping blasts never grow the queue without bound or drop releases (#259).
+    pub(super) fn finish_front_support_job(&mut self) {
+        if self.support_jobs.is_empty() {
+            return;
+        }
+        #[cfg(test)]
+        let tf = std::time::Instant::now();
+        let mut job = self.support_jobs.remove(0);
+        while job.needs_gather() {
+            Self::gather_support_job_slice(&mut job, &mut self.ground, usize::MAX, usize::MAX, false, true);
+        }
+        while !job.step(usize::MAX / 2) {}
+        self.take_finished_support_job(job);
+        #[cfg(test)]
+        tests::SF_PROF.with(|p| {
+            let mut p = p.borrow_mut();
+            p.forced_flushes += 1;
+            p.forced_flush_ms += tf.elapsed().as_secs_f64() * 1e3;
+        });
+    }
+
+    /// Like `release_box`, with an explicit downward margin (`below` cells under `at[1]`) so street-level vehicle
+    /// impacts bias their scan window upward to catch tall severed tree trunks and canopies without leaving them floating.
+    ///
+    /// Enqueues a deferred time-sliced [`support::SupportJob`] so neither sector gathering (`Ground::region`) nor
+    /// `support::release` stalls the mover on a single call (#259, #332). Overlapping unstarted boxes whose union fits
+    /// within the per-tier merged ceiling coalesce into one job; a hard queue cap (`4` phone, `8` desktop/tablet)
+    /// bounds worst-case burst depth by finishing the front job.
+    pub(super) fn release_box_below(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], below: i32, max_bodies: usize) -> usize {
+        #[cfg(test)]
+        if tests::SYNC_RELEASE_FOR_BENCH.with(|c| c.get()) {
+            return self.release_box_below_sync(at, radius, size, below, max_bodies);
+        }
+        // Phone tier: cap every support-analysis box (including secondary fuse blasts and
+        // release_in callers) to 64x96x64 (~393K cells) so in-flight SupportJob buffers stay <= ~4 MB (#255, #544).
+        let size = if self.tier == Tier::Phone {
+            [size[0].min(64), size[1].min(96), size[2].min(64)]
+        } else {
+            size
+        };
+        let side = size[0];
+        let low = [at[0] - side as i32 / 2, at[1] - below.min(size[1] as i32 / 2), at[2] - side as i32 / 2];
+        let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
+        // Small impact boxes (`crush()` `[20,32,20]`, `[28,48,28]`, `[48,96,48]`, `<= 250_000` cells) run
+        // synchronously ONLY when they do not overlap any queued `SupportJob`: purely deterministic geometry
+        // (never gated on LRU `Ground::kept` cache state), and never jumping ahead of a queued blast job (#259).
+        let vol = size[0].saturating_mul(size[1]).saturating_mul(size[2]);
+        let overlaps_queued = self.support_jobs.iter().any(|j| {
+            let jl = j.low();
+            let js = j.size();
+            let jh = [jl[0] + js[0] as i32, jl[1] + js[1] as i32, jl[2] + js[2] as i32];
+            low[0] < jh[0] && jl[0] < hi[0]
+                && low[1] < jh[1] && jl[1] < hi[1]
+                && low[2] < jh[2] && jl[2] < hi[2]
+        });
+        if vol <= 250_000 && !overlaps_queued {
+            return self.release_box_below_sync(at, radius, size, below, max_bodies);
+        }
+        self.wake_in_cells(low, hi, 2);
+        let edits_gen_at = self.ground.edit_gen;
+        // Coalesce with any unstarted queued job whose box overlaps this one and whose union stays within
+        // the per-tier merged ceiling; an already-started job must finish and revalidate first.
+        let max_merged = if self.tier == Tier::Phone {
+            [64, 96, 64]
+        } else {
+            [SETTLE[0] + 32, SETTLE[1], SETTLE[2] + 32]
+        };
+        if self.support_jobs.iter_mut().any(|j| {
+            j.try_merge_unstarted(low, size, Some((at, radius)), max_bodies, edits_gen_at, max_merged)
+        }) {
+            return 0;
+        }
+        let max_jobs = if self.tier == Tier::Phone { 2 } else { 8 };
+        if self.support_jobs.len() >= max_jobs {
+            self.finish_front_support_job();
+        }
+        let mut job = crate::support::SupportJob::new_deferred(
+            low,
+            size,
+            Some((at, radius)),
+            max_bodies,
+            edits_gen_at,
+        );
+        job.set_phone(self.tier == Tier::Phone);
+        self.support_jobs.push(job);
+        0
+    }
+
+    /// Maximum active bodies allowed simultaneously (single owner: `BUDGET.maxBodies` via `world_budget`, #255).
+    #[inline]
+    pub(super) fn body_limit(&self) -> usize {
+        self.max_bodies
+    }
+
+    /// Small-fragment budget before new small pieces (`< SMALL` cells) turn directly into dust.
+    #[inline]
+    pub(super) fn debris_small_limit(&self) -> usize {
+        match self.tier {
+            Tier::Phone => 32,
+            Tier::Tablet => 72,
+            Tier::Desktop => DEBRIS,
+        }
+    }
+
+    /// Retires the oldest/furthest eligible loose debris body to dust so new blasts stay within `body_limit` on phones (#255, #477).
+    #[cfg(test)]
+    pub(super) fn retire_oldest_debris(&mut self) -> bool {
+        self.retire_oldest_debris_for(&[], None) != sleep::RetireOutcome::None
+    }
+
+    /// Retires one eligible loose debris body to dust (never one of `spared`, `cutting`, living, persistent, held,
+    /// jointed, burning, or supporting any protected/evicted-Bay body; sleeping loose debris is retired cleanly
+    /// without waking unrelated lower bodies in its island such as a parked car, #477).
+    pub(super) fn retire_oldest_debris_for(&mut self, spared: &[u32], focus: Option<[i32; 3]>) -> sleep::RetireOutcome {
+        let Some((idx, was_asleep)) = self.pick_retire_debris(spared, focus) else {
+            return sleep::RetireOutcome::None;
+        };
+        let old = if was_asleep {
+            self.take_out_retired_sleeper(idx, true)
+        } else {
+            self.take_out(idx, true)
+        };
+        self.detach_removed_body(old.id);
+        let words = self.origin.placed(&old);
+        let at = self.origin.words(old.pos);
+        self.record(DUST, &[at[0], at[1], at[2], old.stuff as u32, (old.count as u32).min(6)]);
+        self.record(GONE, &words);
+        self.broadphase_stale = true;
+        if was_asleep {
+            sleep::RetireOutcome::Asleep
+        } else {
+            sleep::RetireOutcome::Awake
+        }
+    }
+
+    /// Pieces that have come loose leave the world and are bodies; crumbs of them are dust. A blast throws them.
+    pub(super) fn take(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>, thrown: Option<([i32; 3], i32)>, max_bodies: usize) -> usize {
+        if let Some(p) = pieces.first() {
+            self.aim(p.low);
+        }
+        let mut taken: Vec<Run> = Vec::new();
+        for r in dust.iter().chain(pieces.iter().flat_map(|p| p.runs.iter())) {
+            taken.push(Run { kind: 0, ..*r });
+        }
+        for r in &dust {
+            let words = [(r.x0 as f32 + 0.5).to_bits(), (r.y as f32 + 0.5).to_bits(), (r.z as f32 + 0.5).to_bits(), r.kind as u32, (r.x1 - r.x0) as u32];
+            self.record(DUST, &words);
+        }
+        self.change(taken);
+        // What nothing threw (a fire ate what held it, a wide box let it go) and is small comes down as rubble at
+        // once, and is told as dust. As bodies, a burning street's crumbs were 500 new ones a second for as long as it
+        // burnt (asked once a second, where the fire last ate), and the solver never caught up.
+        let quiet = thrown.is_none_or(|(_, radius)| radius == 0);
+        let (crumbs, mut pieces): (Vec<support::Loose>, Vec<support::Loose>) = pieces.into_iter().partition(|p| quiet && p.cells < SMALL);
+        if !crumbs.is_empty() {
+            let mut loose: Vec<([i32; 3], Kind)> = Vec::new();
+            for p in &crumbs {
+                let words = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits(), p.runs[0].kind as u32, p.cells as u32];
+                self.record(DUST, &words);
+                loose.extend(p.runs.iter().flat_map(|r| (r.x0..r.x1).map(move |x| ([x, r.y, r.z], r.kind))));
+            }
+            loose.sort_unstable_by_key(|&(c, _)| (c[1], c[2], c[0]));
+            self.heap(&loose);
+        }
+        let body_cap = self.body_limit();
+        let small_cap = self.debris_small_limit();
+        // When loose pieces would exceed remaining body slots, prioritize the largest structural slabs so giant
+        // collapsing sections always become rigid bodies while tiny splinters gracefully become dust.
+        if self.list.len().saturating_add(pieces.len()) > body_cap || pieces.len() > max_bodies {
+            pieces.sort_unstable_by(|a, b| b.cells.cmp(&a.cells));
+        }
+        let mut made = 0;
+        let mut debris = self.list.iter().filter(|b| b.live.is_none() && !b.asleep).count();
+        let retire_on_cap = self.tier == Tier::Phone;
+        let focus = thrown.map(|(at, _)| at).or_else(|| pieces.first().map(|p| p.low));
+        // Every body made in this call is spared: past the cap, the largest made a moment ago was retired for a smaller
+        // one, and told as born and gone in one answer (#332). What does not fit comes down as dust, the smallest last.
+        let mut made_here: Vec<u32> = Vec::new();
+        for p in pieces {
+            if made >= max_bodies || (p.cells < SMALL && debris >= small_cap) {
+                let mid = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits()];
+                self.record(DUST, &[mid[0], mid[1], mid[2], p.runs[0].kind as u32, p.cells as u32]);
+                continue;
+            }
+            if self.list.len() >= body_cap {
+                let outcome = if retire_on_cap {
+                    self.retire_oldest_debris_for(&made_here, focus)
+                } else {
+                    sleep::RetireOutcome::None
+                };
+                match outcome {
+                    sleep::RetireOutcome::Awake => debris = debris.saturating_sub(1),
+                    sleep::RetireOutcome::Asleep => {}
+                    sleep::RetireOutcome::None => {
+                        let mid = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits()];
+                        self.record(DUST, &[mid[0], mid[1], mid[2], p.runs[0].kind as u32, p.cells as u32]);
+                        continue;
+                    }
+                }
+            }
+            made += 1;
+            debris += 1;
+            let size = [(p.high[0] - p.low[0]) as usize, (p.high[1] - p.low[1]) as usize, (p.high[2] - p.low[2]) as usize];
+            let mut body = Body::new(self.next, support::grid_of(&p.runs, p.low, size), size, p.low).seat(self.origin);
+            self.next += 1;
+            if max_bodies != usize::MAX {
+                body.limit_points(LUMP_POINTS);
+                body.lump = true;
+                body.passing = body.count < 40;
+            } else if thrown.is_none() || self.list.len() > 80 {
+                // Wide-box collapsing building chunks and crowded small/medium blast debris use bounded collision
+                // hulls; keep large structural panels (`count >= BREAKS`) non-lump so collapsing houses still
+                // collide, tip, and shatter into rubble instead of landing flat and re-baking mid-air.
+                if body.count < BREAKS {
+                    body.limit_points(if body.count < SMALL || self.list.len() > 80 { LUMP_POINTS } else { 64 });
+                    if body.count < SMALL || self.list.len() > 80 {
+                        body.lump = true;
+                    }
+                } else {
+                    body.limit_points(64);
+                }
+            }
+            if self.persist_debris {
+                body.persist_sleep = body.qualifies_for_persist_sleep();
+            }
+            if let Some((at, radius)) = thrown {
+                self.throw(&mut body, at, radius);
+            }
+            self.born(&body);
+            made_here.push(body.id);
+            self.list.push(body);
+            self.broadphase_stale = true;
+        }
+        made
+    }
+}

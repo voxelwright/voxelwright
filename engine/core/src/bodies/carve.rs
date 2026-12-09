@@ -43,12 +43,23 @@ pub struct CarveReport {
     pub split_bodies: Vec<Body>,
     /// `true` when every remaining voxel of the body was removed.
     pub destroyed: bool,
+    /// `SKIN_CLIP` cut primitive kind (`0=mask_only, 1=sphere, 2=plane, 3=capsule`).
+    pub cut_kind: u32,
+    /// Cut primitive parameters in pre-carve body-local 10 cm voxel coordinates (`p0..p7`).
+    pub cut_params: [f32; 8],
 }
 
 impl CarveReport {
     #[inline]
     fn empty() -> Self {
-        Self { removed: 0, removed_cells: Vec::new(), split_bodies: Vec::new(), destroyed: false }
+        Self {
+            removed: 0,
+            removed_cells: Vec::new(),
+            split_bodies: Vec::new(),
+            destroyed: false,
+            cut_kind: SKIN_CUT_MASK_ONLY,
+            cut_params: [0.0; 8],
+        }
     }
 }
 
@@ -251,7 +262,147 @@ pub fn burn_cells(body: &mut Body, burnt: &[([usize; 3], Kind)], next_id: &mut u
             removed_cells.push((c, was));
         }
     }
-    finalize_carve(body, removed_cells, next_id)
+    finalize_carve(body, removed_cells, SKIN_CUT_MASK_ONLY, [0.0; 8], next_id)
+}
+
+/// Materials that bullets and shrapnel readily shatter or chip on dynamic bodies (windows, lights,
+/// wooden crates/trim, plaster panels, foliage) without carving through steel chassis or wheel mounts.
+#[inline]
+pub fn is_bullet_brittle(mat: u8) -> bool {
+    matches!(
+        mat,
+        crate::kinds::GLASS
+            | crate::kinds::WOOD
+            | crate::kinds::PLASTER
+            | crate::kinds::LAMP
+            | crate::kinds::LEAVES
+    )
+}
+
+/// Chips or shatters brittle/light cells (`GLASS`, `WOOD`, `PLASTER`, `LAMP`, `LEAVES`) around a
+/// ray-struck local voxel cell on `body` (#862). Uses `SKIN_CUT_MASK_ONLY` so skinned vehicles clip
+/// strictly to the removed cells (shattering windows/lamps without clipping adjacent steel pillars).
+/// High-energy armor-piercing impacts (`>= 10_000 J`, e.g. `.50 cal` or shaped-charge jets) can also
+/// chip the single struck masonry (`BRICK`/`CONCRETE`/`ROOFING`) cell.
+pub fn carve_bullet_cells(
+    body: &mut Body,
+    local_cell: [i32; 3],
+    hit_kind: Kind,
+    energy: f32,
+    is_pierce: bool,
+    next_id: &mut u32,
+) -> CarveReport {
+    if body.count == 0 || !energy.is_finite() || energy <= 0.0 {
+        return CarveReport::empty();
+    }
+    if (0..3).any(|a| local_cell[a] < 0 || (local_cell[a] as usize) >= body.size[a]) {
+        return CarveReport::empty();
+    }
+    let hit_mat = material(hit_kind);
+    let can_chip_heavy_masonry =
+        matches!(hit_mat, crate::kinds::BRICK | crate::kinds::CONCRETE | crate::kinds::ROOFING)
+            && energy >= 10_000.0;
+    if !is_bullet_brittle(hit_mat) && !can_chip_heavy_masonry {
+        return CarveReport::empty();
+    }
+    let min_energy = crate::ballistics::chip_energy_threshold(hit_mat);
+    if !is_pierce && energy < min_energy {
+        return CarveReport::empty();
+    }
+
+    let radius: f32 = match hit_mat {
+        crate::kinds::GLASS => {
+            if energy >= 10_000.0 {
+                4.2
+            } else if energy >= 1_200.0 {
+                3.2
+            } else if energy >= 400.0 {
+                2.5
+            } else {
+                1.8
+            }
+        }
+        crate::kinds::LAMP => {
+            if energy >= 1_200.0 { 1.35 } else { 0.9 }
+        }
+        crate::kinds::PLASTER => {
+            if energy >= 10_000.0 {
+                1.8
+            } else if energy >= 1_200.0 {
+                1.25
+            } else {
+                0.9
+            }
+        }
+        crate::kinds::WOOD | crate::kinds::LEAVES => {
+            if energy >= 10_000.0 {
+                1.65
+            } else if energy >= 1_200.0 {
+                1.15
+            } else {
+                0.85
+            }
+        }
+        _ => 0.75,
+    };
+
+    let center = [
+        local_cell[0] as f32 + 0.5,
+        local_cell[1] as f32 + 0.5,
+        local_cell[2] as f32 + 0.5,
+    ];
+    let Some((lo, hi)) = clamp_aabb(
+        [center[0] - radius, center[1] - radius, center[2] - radius],
+        [center[0] + radius, center[1] + radius, center[2] + radius],
+        body.size,
+    ) else {
+        return CarveReport::empty();
+    };
+
+    let [sx, _, sz] = body.size;
+    let stride_y = sx * sz;
+    let r_sq = radius * radius;
+    let target = [local_cell[0] as usize, local_cell[1] as usize, local_cell[2] as usize];
+    let mut removed_cells = Vec::new();
+
+    for y in lo[1]..hi[1] {
+        let dy = y as f32 + 0.5 - center[1];
+        let dy2 = dy * dy;
+        let y_off = y * stride_y;
+        for z in lo[2]..hi[2] {
+            let dz = z as f32 + 0.5 - center[2];
+            let dyz2 = dy2 + dz * dz;
+            if dyz2 > r_sq {
+                continue;
+            }
+            let row = y_off + z * sx;
+            for x in lo[0]..hi[0] {
+                let idx = row + x;
+                let k = body.cells[idx];
+                if k == 0 {
+                    continue;
+                }
+                let dx = x as f32 + 0.5 - center[0];
+                if dx * dx + dyz2 > r_sq {
+                    continue;
+                }
+                let m = material(k);
+                let removable = if hit_mat == crate::kinds::GLASS {
+                    m == crate::kinds::GLASS
+                } else if is_bullet_brittle(hit_mat) {
+                    m == hit_mat || m == crate::kinds::GLASS || m == crate::kinds::LAMP
+                } else {
+                    x == target[0] && y == target[1] && z == target[2]
+                };
+                if removable {
+                    body.cells[idx] = 0;
+                    removed_cells.push(([x, y, z], k));
+                }
+            }
+        }
+    }
+
+    finalize_carve(body, removed_cells, SKIN_CUT_MASK_ONLY, [0.0; 8], next_id)
 }
 
 /// Carves a world-space sphere out of `body` (hard geometric carve).
@@ -320,7 +471,13 @@ pub fn carve_sphere_with(
         }
     }
 
-    finalize_carve(body, removed_cells, next_id)
+    finalize_carve(
+        body,
+        removed_cells,
+        SKIN_CUT_SPHERE,
+        [local.center[0], local.center[1], local.center[2], radius, 0.0, 0.0, 0.0, 0.0],
+        next_id,
+    )
 }
 
 /// Carves a world-space capsule (swept blade cut or projectile tunnel) out of `body` (hard carve).
@@ -402,7 +559,13 @@ pub fn carve_capsule_with(
         }
     }
 
-    finalize_carve(body, removed_cells, next_id)
+    finalize_carve(
+        body,
+        removed_cells,
+        SKIN_CUT_CAPSULE,
+        [cap.a[0], cap.a[1], cap.a[2], cap.b[0], cap.b[1], cap.b[2], radius, 0.0],
+        next_id,
+    )
 }
 
 /// Slices `body` along a world-space plane with total kerf `thickness` (`half_thickness = thickness * 0.5`).
@@ -456,7 +619,22 @@ pub fn carve_plane(
         }
     }
 
-    finalize_carve(body, removed_cells, next_id)
+    finalize_carve(
+        body,
+        removed_cells,
+        SKIN_CUT_PLANE,
+        [
+            plane.point[0],
+            plane.point[1],
+            plane.point[2],
+            plane.normal[0],
+            plane.normal[1],
+            plane.normal[2],
+            plane.half_thickness,
+            0.0,
+        ],
+        next_id,
+    )
 }
 
 #[inline]
@@ -502,7 +680,13 @@ thread_local! {
 /// Runs fast bit-packed 6-connected component analysis on the remaining voxels,
 /// tight-crops and rebuilds `body` in place, and spawns `k - 1` disconnected islands
 /// with exact world-space continuity and linear + angular momentum conservation.
-fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_id: &mut u32) -> CarveReport {
+fn finalize_carve(
+    body: &mut Body,
+    removed_cells: Vec<([usize; 3], Kind)>,
+    cut_kind: u32,
+    cut_params: [f32; 8],
+    next_id: &mut u32,
+) -> CarveReport {
     let removed = removed_cells.len();
     if removed == 0 {
         return CarveReport::empty();
@@ -514,6 +698,14 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
     let stride_y = sx * sz;
     let old_hull = crushed_hull(body);
     let feet_held = feet_held(body, &removed_cells);
+    let old_orig_born = body.orig_born;
+    let effective_skin_parent = if body.skin_parent != 0 {
+        body.skin_parent
+    } else if body.live.as_ref().is_some_and(|l| l.rides()) {
+        body.id
+    } else {
+        0
+    };
 
     SCRATCH.with(|cell| {
         let mut guard = cell.borrow_mut();
@@ -543,7 +735,14 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
             body.still = 0.0;
             body.rouse();
             sync_hull_after_carve(body);
-            return CarveReport { removed, removed_cells, split_bodies: Vec::new(), destroyed: true };
+            return CarveReport {
+                removed,
+                removed_cells,
+                split_bodies: Vec::new(),
+                destroyed: true,
+                cut_kind,
+                cut_params,
+            };
         }
 
         s.comps.clear();
@@ -583,6 +782,9 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
                     old_born[2] + comp.lo[2] as i32,
                 ];
             }
+            if effective_skin_parent != 0 {
+                body.skin_parent = effective_skin_parent;
+            }
             rebuild_physics(body, &mut s.sharp, &mut s.flat);
             after_crop(body, comp.lo, old_com, old_hull, feet_held);
             let com_in_parent = [
@@ -596,7 +798,14 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
             body.spin = old_spin;
             body.still = 0.0;
             body.rouse();
-            return CarveReport { removed, removed_cells, split_bodies: Vec::new(), destroyed: false };
+            return CarveReport {
+                removed,
+                removed_cells,
+                split_bodies: Vec::new(),
+                destroyed: false,
+                cut_kind,
+                cut_params,
+            };
         }
 
         // k >= 2 components: keep the largest component on `body` (ties broken deterministically by
@@ -630,6 +839,9 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
                 body.cells = grid;
                 body.size = new_size;
                 body.born = new_born;
+                if effective_skin_parent != 0 {
+                    body.skin_parent = effective_skin_parent;
+                }
                 rebuild_physics(body, &mut s.sharp, &mut s.flat);
                 after_crop(body, comp.lo, old_com, old_hull, feet_held);
                 let com_in_parent = [
@@ -674,6 +886,8 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
                     thrown: old_thrown,
                     passing: old_passing,
                     born: new_born,
+                    orig_born: if effective_skin_parent != 0 { old_orig_born } else { new_born },
+                    skin_parent: effective_skin_parent,
                     live: None,
                     asleep: false,
                     persist_sleep: false,
@@ -694,7 +908,7 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
             }
         }
 
-        CarveReport { removed, removed_cells, split_bodies, destroyed: false }
+        CarveReport { removed, removed_cells, split_bodies, destroyed: false, cut_kind, cut_params }
     })
 }
 

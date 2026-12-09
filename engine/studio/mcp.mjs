@@ -68,8 +68,9 @@ export const CORE_GAME_TOOLS = [
         url: { type: 'string', description: 'Optional explicit game page or server URL (e.g. http://127.0.0.1:5760/city?fly=0); its path and query are kept unless path is given. With realm "sf", an SF page served by serve.mjs --release.' },
         worktreePath: { type: 'string', description: 'Optional absolute git worktree path to serve and test (its serve.mjs, or with realm "sf" its engine/dist-sf and Studio modules).' },
         path: { type: 'string', description: 'Page path (may include a query); default "/city", or "/sf/index.html" for realm "sf".' },
-        realm: { type: 'string', description: '"city" (default), "sf" (an SF release build), or a server realm id passed as ?realm=<id>.' },
+        realm: { type: 'string', description: '"city" (default), "workbench" (bare Asset Workbench stage without traffic/HUD), "sf" (an SF release build), or a server realm id passed as ?realm=<id>.' },
         distDir: { type: 'string', description: 'With realm "sf": the assembled release folder to serve (holds sf/index.html), e.g. engine/dist-sf or a sf/build.mjs --fast --out folder.' },
+        overlay: { type: 'boolean', description: 'With realm "sf": serve static SF tiles overlaid with live TypeScript-stripped page modules and core.wasm from worktreePath.' },
         device: { type: 'string', enum: ['desktop', 'iphone-portrait', 'iphone-landscape'], description: 'Screen preset: desktop 1280x720 @1x; iphone-portrait 390x844 @3x touch with 59/34 px top/bottom safe area; iphone-landscape 844x390 @3x touch with 59 px side and 21 px bottom safe area. Default desktop.' },
         at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: 'Starting position [x, y, z] in metres.' },
         look: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Starting camera [yaw, pitch] in degrees.' },
@@ -118,12 +119,12 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_frame',
-    description: 'Render and capture a game frame PNG: normal canvas, raymarch step heatmap (mode="heat"), or building/surface segmentation (mode="farIds"). Supports save=true and includeImage=true.',
+    description: 'Render and capture a game frame PNG: normal canvas, raymarch step heatmap (mode="heat"), building/surface segmentation (mode="farIds"), or false-color fine-piece debug views (`beauty`, `role`, `material`, `atlas`, `normal`, `deform`). Supports save=true and includeImage=true.',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: { type: 'string' },
-        mode: { type: 'string', enum: ['color', 'heat', 'farIds'], description: 'Capture mode (default "color").' },
+        mode: { type: 'string', enum: ['color', 'heat', 'farIds', 'beauty', 'role', 'material', 'atlas', 'normal', 'deform'], description: 'Capture mode (default "color").' },
         includeImage: { type: 'boolean' },
         save: { type: 'boolean' },
       },
@@ -132,7 +133,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_pick',
-    description: '3D ray-pick into the voxel world at normalized screen coordinates (u, v in 0..1; default center crosshair 0.5, 0.5). Returns exact voxel cell [x,y,z], distance, material kind, color, geo (tile, street, latLon), building id, and nearest vehicle/entity.',
+    description: '3D ray-pick into the voxel world at normalized screen coordinates (u, v in 0..1; default center crosshair 0.5, 0.5). Returns exact voxel cell [x,y,z], distance, material kind, color, geo (tile, street, latLon), building id, nearest vehicle/entity, and `assetPick` (fine-voxel cell, smooth normal, detail atlas texel, and bake provenance) when picking a workbench asset.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -252,7 +253,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_flight_recorder',
-    description: 'Read the built-in black-box flight recorder (engine.recorder): last 30s of 5 Hz keyframes (default maxKeyframes=150), discrete events, replay edits, all 23 passive anomaly detectors, and session summary.',
+    description: 'Read the built-in black-box flight recorder (engine.recorder): last 30s of 5 Hz keyframes (default maxKeyframes=150), discrete events, replay edits, all 25 passive anomaly detectors, and session summary.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -303,7 +304,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_assert',
-    description: 'Verify structured game invariants in one call: zero GPU faults, zero critical anomalies, frameMs under budget, settled sectors, every visible gameplay HUD control clear of the character body and inside the viewport and safe area (hudClearOfBody, naming each overlapping element), and on headless sessions zero page errors, console errors or failed requests.',
+    description: 'Verify structured game invariants in one call: zero GPU faults, zero critical anomalies, frameMs under budget, settled sectors, structural smoothness & shader warmup budgets (noSyncPipelines, maxInFlightPostBoot, maxLayoutReadsPerSec, maxStorageWritesPerSec, maxMoverStepMs, maxMoverStepsPeak, maxWindowStalls, maxWindowWorstGapMs), every visible gameplay HUD control clear of the character body and inside the viewport and safe area (hudClearOfBody, naming each overlapping element), and on headless sessions zero page errors, console errors or failed requests.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -317,6 +318,15 @@ export const CORE_GAME_TOOLS = [
         noPageErrors: { type: 'boolean', description: 'Headless only: fail on any uncaught page error so far.' },
         noConsoleErrors: { type: 'boolean', description: 'Headless only: fail on any console.error so far.' },
         noHttpErrors: { type: 'boolean', description: 'Headless only: fail on any HTTP >= 400 response or failed request so far.' },
+        resetPaceWindow: { type: 'boolean', description: 'Reset the always-on structural pace window counters.' },
+        noSyncPipelines: { type: 'boolean', description: 'Fail if any synchronous GPU pipeline compile occurred after shader warm-up ready.' },
+        maxInFlightPostBoot: { type: 'integer', minimum: 0, description: 'Fail if peak post-boot in-flight GPU/worker queue depth exceeded this value.' },
+        maxLayoutReadsPerSec: { type: 'number', minimum: 0, description: 'Fail if DOM layout reads per second in the structural window exceeded this rate. Layout reads are only counted once hooks are installed (?pace=1 or engine.pace.hook()); without them this budget fails, and the assert installs the hooks so the next one measures (result field structuralHooks).' },
+        maxStorageWritesPerSec: { type: 'number', minimum: 0, description: 'Fail if storage writes per second in the structural window exceeded this rate. Counted only once hooks are installed, as for maxLayoutReadsPerSec.' },
+        maxMoverStepMs: { type: 'number', minimum: 0, description: 'Fail if peak mover worker physics step duration (ms) exceeded this budget.' },
+        maxMoverStepsPeak: { type: 'integer', minimum: 0, description: 'Fail if peak 120 Hz mover substeps in a single tick exceeded this count.' },
+        maxWindowStalls: { type: 'integer', minimum: 0, description: 'Fail if frame stalls in the structural window exceeded this count.' },
+        maxWindowWorstGapMs: { type: 'number', minimum: 0, description: 'Fail if worst frame gap (ms) in the structural window exceeded this budget.' },
       },
       additionalProperties: false,
     },

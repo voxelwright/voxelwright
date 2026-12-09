@@ -1,0 +1,385 @@
+// rally_boxer: the Apex Courier RS, a widebody rally hatch. A 2.5 L flat-four
+// with unequal-length headers, so its pulses reach the collector unevenly: an
+// off-beat, lumpy burble under load that smooths out on the overrun.
+//
+// Structure adapted from Ange Yaghi's engine-sim `assets/engines/atg-video-2/
+// 02_subaru_ej25_uh.mr` (MIT, Copyright 2022 AngeTheGreat; tools/engine-sim/LICENSE):
+// the head flow table, the boxer crank and the camshaft layout. Numbers are ours.
+//
+// Real-engine numbers, from the Subaru EJ257 (WRX STI) the car is modelled on:
+//   bore 99.5 mm, stroke 79.0 mm, 2457 cc, firing order 1-3-2-4,
+//   compression 8.2:1 (the 2004-06 US STI)
+//   - https://en.wikipedia.org/wiki/Subaru_EJ_engine
+//   - https://dsportmag.com/the-tech/subaru-ej257-bottom-end-breakdown/
+// Estimates (no primary source): cam durations and lifts, timing curve, masses,
+// redline 7200, and the six gear ratios and 3.9 final drive (kept from the
+// upstream file, not checked against Subaru's).
+// The turbo is not simulated (engine-sim has no boost). The exhaust is longer
+// (1.2 m) and more restricted than the upstream file's, with the same
+// minimal_muffling_02 impulse response.
+//
+// Unequal-length headers: cylinders 1 and 3 (right bank) fire back to back, then
+// 2 and 4 (left bank). The left bank's primaries cross under the engine and are
+// about 0.7 m longer (2 ms of travel at 343 m/s) and quieter at the collector, so
+// the four pulses are unevenly spaced and unevenly loud. Measured (on load, 1500-
+// 7200 rpm): only 11-42% of the order energy below 1 kHz sits on the firing
+// order and its multiples (an even four: 100%); the rest sits on odd multiples
+// of half a crank order (2.5, 3.5, 4.5), which is the off-beat. Crank order 1
+// itself stays 30-50 dB down. On the overrun 59-84% returns to the firing family.
+// The delay is only right at simulation_frequency 10000 on renderers built
+// before commit 1c084c64; keep this file at 10000.
+
+import "engine_sim.mr"
+
+units units()
+constants constants()
+impulse_response_library ir_lib()
+label cycle(2 * 360 * units.deg)
+
+private node turbulence_to_flame_speed_ratio {
+    alias output __out:
+        function(5.0)
+            .add_sample(0.0, 3.0)
+            .add_sample(5.0, 1.5 * 5.0)
+            .add_sample(10.0, 1.5 * 10.0)
+            .add_sample(15.0, 1.1 * 1.5 * 15.0)
+            .add_sample(20.0, 1.25 * 1.5 * 20.0)
+            .add_sample(25.0, 1.25 * 1.5 * 25.0)
+            .add_sample(30.0, 1.25 * 1.5 * 30.0)
+            .add_sample(35.0, 1.25 * 1.5 * 35.0)
+            .add_sample(40.0, 1.25 * 1.5 * 40.0)
+            .add_sample(45.0, 1.25 * 1.5 * 45.0);
+}
+
+private node wires {
+    output wire1: ignition_wire();
+    output wire2: ignition_wire();
+    output wire3: ignition_wire();
+    output wire4: ignition_wire();
+}
+
+private node courier_head {
+    input intake_camshaft;
+    input exhaust_camshaft;
+    // 614.3 cc swept per cylinder / (8.2 - 1) = 85.3 cc clearance.
+    input chamber_volume: 85.3 * units.cc;
+    input intake_runner_volume: 150.0 * units.cc;
+    input intake_runner_cross_section_area: 1.75 * units.inch * 1.75 * units.inch;
+    input exhaust_runner_volume: 55.0 * units.cc;
+    input exhaust_runner_cross_section_area: 1.3 * units.inch * 1.3 * units.inch;
+    input flip_display: false;
+    alias output __out: head;
+
+    // Port flow (cfm at 28 inH2O against lift in thou), from the upstream EJ25 head.
+    function intake_flow(50 * units.thou)
+    intake_flow
+        .add_flow_sample(0, 0)
+        .add_flow_sample(50, 58)
+        .add_flow_sample(100, 103)
+        .add_flow_sample(150, 156)
+        .add_flow_sample(200, 214)
+        .add_flow_sample(250, 249)
+        .add_flow_sample(300, 268)
+        .add_flow_sample(350, 280)
+        .add_flow_sample(400, 280)
+        .add_flow_sample(450, 281)
+
+    function exhaust_flow(50 * units.thou)
+    exhaust_flow
+        .add_flow_sample(0, 0)
+        .add_flow_sample(50, 37)
+        .add_flow_sample(100, 72)
+        .add_flow_sample(150, 113)
+        .add_flow_sample(200, 160)
+        .add_flow_sample(250, 196)
+        .add_flow_sample(300, 222)
+        .add_flow_sample(350, 235)
+        .add_flow_sample(400, 245)
+        .add_flow_sample(450, 246)
+
+    generic_cylinder_head head(
+        chamber_volume: chamber_volume,
+        intake_runner_volume: intake_runner_volume,
+        intake_runner_cross_section_area: intake_runner_cross_section_area,
+        exhaust_runner_volume: exhaust_runner_volume,
+        exhaust_runner_cross_section_area: exhaust_runner_cross_section_area,
+        intake_port_flow: intake_flow,
+        exhaust_port_flow: exhaust_flow,
+        valvetrain: standard_valvetrain(
+            intake_camshaft: intake_camshaft,
+            exhaust_camshaft: exhaust_camshaft
+        ),
+        flip_display: flip_display
+    )
+}
+
+// Bank 0 holds cylinders 1 and 3, bank 1 holds 2 and 4; firing 1-3-2-4 at
+// 0, 180, 360 and 540 degrees.
+private node courier_camshaft {
+    input intake_lobe_profile;
+    input exhaust_lobe_profile;
+    input intake_lobe_center;
+    input exhaust_lobe_center;
+    input base_radius;
+
+    output intake_cam_0: _intake_cam_0;
+    output exhaust_cam_0: _exhaust_cam_0;
+    output intake_cam_1: _intake_cam_1;
+    output exhaust_cam_1: _exhaust_cam_1;
+
+    camshaft_parameters params(advance: 0 * units.deg, base_radius: base_radius)
+
+    camshaft _intake_cam_0(params, lobe_profile: intake_lobe_profile)
+    camshaft _exhaust_cam_0(params, lobe_profile: exhaust_lobe_profile)
+    camshaft _intake_cam_1(params, lobe_profile: intake_lobe_profile)
+    camshaft _exhaust_cam_1(params, lobe_profile: exhaust_lobe_profile)
+
+    label rot360(360 * units.deg)
+
+    _exhaust_cam_0
+        .add_lobe(rot360 - exhaust_lobe_center + (0.0 / 4) * cycle)
+        .add_lobe(rot360 - exhaust_lobe_center + (1.0 / 4) * cycle)
+    _intake_cam_0
+        .add_lobe(rot360 + intake_lobe_center + (0.0 / 4) * cycle)
+        .add_lobe(rot360 + intake_lobe_center + (1.0 / 4) * cycle)
+    _exhaust_cam_1
+        .add_lobe(rot360 - exhaust_lobe_center + (2.0 / 4) * cycle)
+        .add_lobe(rot360 - exhaust_lobe_center + (3.0 / 4) * cycle)
+    _intake_cam_1
+        .add_lobe(rot360 + intake_lobe_center + (2.0 / 4) * cycle)
+        .add_lobe(rot360 + intake_lobe_center + (3.0 / 4) * cycle)
+}
+
+public node rally_boxer_engine {
+    alias output __out: engine;
+
+    engine engine(
+        name: "Apex Courier RS 2.5 flat-four",
+        starter_torque: 70 * units.lb_ft,
+        starter_speed: 500 * units.rpm,
+        redline: 7200 * units.rpm,
+        fuel: fuel(
+            max_burning_efficiency: 0.9,
+            turbulence_to_flame_speed_ratio: turbulence_to_flame_speed_ratio()
+        ),
+        throttle_gamma: 2.0,
+        hf_gain: 0.01,
+        noise: 1.0,
+        jitter: 0.4,
+        simulation_frequency: 10000
+    )
+
+    wires wires()
+
+    label stroke(79.0 * units.mm)
+    label bore(99.5 * units.mm)
+    label rod_length(130.5 * units.mm)
+    label rod_mass(535 * units.g)
+    label compression_height(25.4 * units.mm)
+    label crank_mass(9.4 * units.kg)
+    label flywheel_mass(6.8 * units.kg)
+    label flywheel_radius(6 * units.inch)
+
+    crankshaft c0(
+        throw: stroke / 2,
+        flywheel_mass: flywheel_mass,
+        mass: crank_mass,
+        friction_torque: 1.0 * units.lb_ft,
+        moment_of_inertia:
+            disk_moment_of_inertia(mass: crank_mass, radius: stroke / 2)
+            + disk_moment_of_inertia(mass: flywheel_mass, radius: flywheel_radius) * 2
+            + disk_moment_of_inertia(mass: 10 * units.kg, radius: 6.0 * units.cm),
+        position_x: 0.0,
+        position_y: 0.0,
+        tdc: 180 * units.deg
+    )
+
+    rod_journal rj0(angle: 0.0 * units.deg)
+    rod_journal rj1(angle: 180.0 * units.deg)
+    rod_journal rj2(angle: 0.0 * units.deg)
+    rod_journal rj3(angle: 180.0 * units.deg)
+    c0
+        .add_rod_journal(rj0)
+        .add_rod_journal(rj1)
+        .add_rod_journal(rj2)
+        .add_rod_journal(rj3)
+
+    piston_parameters piston_params(
+        mass: 566 * units.g,
+        compression_height: compression_height,
+        wrist_pin_position: 0.0,
+        displacement: 0.0
+    )
+
+    connecting_rod_parameters cr_params(
+        mass: rod_mass,
+        moment_of_inertia: rod_moment_of_inertia(mass: rod_mass, length: rod_length),
+        center_of_mass: 0.0,
+        length: rod_length
+    )
+
+    intake intake(
+        plenum_volume: 2.0 * units.L,
+        plenum_cross_section_area: 30.0 * units.cm2,
+        intake_flow_rate: k_carb(900.0),
+        runner_flow_rate: k_carb(300.0),
+        runner_length: 12.0 * units.inch,
+        idle_flow_rate: k_carb(0.0),
+        idle_throttle_plate_position: 0.9975,
+        velocity_decay: 1.0
+    )
+
+    exhaust_system_parameters es_params(
+        outlet_flow_rate: k_carb(700.0),
+        primary_tube_length: 20.0 * units.inch,
+        primary_flow_rate: k_carb(350.0),
+        velocity_decay: 1.0,
+        volume: 20.0 * units.L
+    )
+
+    exhaust_system exhaust0(
+        es_params,
+        length: 1200 * units.mm,
+        audio_volume: 1.0,
+        impulse_response: ir_lib.minimal_muffling_02
+    )
+
+    cylinder_bank_parameters bank_params(
+        bore: bore,
+        deck_height: stroke / 2 + rod_length + compression_height
+    )
+
+    // Short right-bank primaries, long crossover left-bank primaries.
+    cylinder_bank b0(bank_params, angle: 90.0 * units.deg)
+    cylinder_bank b1(bank_params, angle: -90.0 * units.deg)
+    b0
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.001)),
+            connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj0,
+            intake: intake,
+            exhaust_system: exhaust0,
+            ignition_wire: wires.wire1,
+            primary_length: 300 * units.mm,
+            sound_attenuation: 1.0
+        )
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.002)),
+            connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj3,
+            intake: intake,
+            exhaust_system: exhaust0,
+            ignition_wire: wires.wire3,
+            primary_length: 340 * units.mm,
+            sound_attenuation: 0.95
+        )
+        .set_cylinder_head(
+            courier_head(
+                flip_display: true,
+                intake_camshaft: camshaft.intake_cam_0,
+                exhaust_camshaft: camshaft.exhaust_cam_0)
+        )
+    b1
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.001)),
+            connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj1,
+            intake: intake,
+            exhaust_system: exhaust0,
+            ignition_wire: wires.wire2,
+            primary_length: 1000 * units.mm,
+            sound_attenuation: 0.85
+        )
+        .add_cylinder(
+            piston: piston(piston_params, blowby: k_28inH2O(0.002)),
+            connecting_rod: connecting_rod(cr_params),
+            rod_journal: rj2,
+            intake: intake,
+            exhaust_system: exhaust0,
+            ignition_wire: wires.wire4,
+            primary_length: 1050 * units.mm,
+            sound_attenuation: 0.8
+        )
+        .set_cylinder_head(
+            courier_head(
+                flip_display: false,
+                intake_camshaft: camshaft.intake_cam_1,
+                exhaust_camshaft: camshaft.exhaust_cam_1)
+        )
+
+    engine
+        .add_cylinder_bank(b0)
+        .add_cylinder_bank(b1)
+    engine.add_crankshaft(c0)
+
+    harmonic_cam_lobe intake_lobe(
+        duration_at_50_thou: 236 * units.deg,
+        gamma: 2.0,
+        lift: 9.9 * units.mm,
+        steps: 100
+    )
+    harmonic_cam_lobe exhaust_lobe(
+        duration_at_50_thou: 232 * units.deg,
+        gamma: 2.0,
+        lift: 9.6 * units.mm,
+        steps: 100
+    )
+    courier_camshaft camshaft(
+        intake_lobe_profile: intake_lobe,
+        exhaust_lobe_profile: exhaust_lobe,
+        intake_lobe_center: 114 * units.deg,
+        exhaust_lobe_center: 112 * units.deg,
+        base_radius: 17.0 * units.mm
+    )
+
+    function timing_curve(1000 * units.rpm)
+    timing_curve
+        .add_sample(0000 * units.rpm, 18 * units.deg)
+        .add_sample(1000 * units.rpm, 18 * units.deg)
+        .add_sample(2000 * units.rpm, 24 * units.deg)
+        .add_sample(3000 * units.rpm, 30 * units.deg)
+        .add_sample(4000 * units.rpm, 34 * units.deg)
+        .add_sample(8000 * units.rpm, 34 * units.deg)
+
+    ignition_module ignition_module(
+        timing_curve: timing_curve,
+        rev_limit: 7600 * units.rpm,
+        limiter_duration: 0.1)
+    ignition_module
+        .connect_wire(wires.wire1, (0.0 / 4.0) * cycle)
+        .connect_wire(wires.wire3, (1.0 / 4.0) * cycle)
+        .connect_wire(wires.wire2, (2.0 / 4.0) * cycle)
+        .connect_wire(wires.wire4, (3.0 / 4.0) * cycle)
+    engine.add_ignition_module(ignition_module)
+}
+
+label car_mass(1480 * units.kg)
+
+private node apex_courier_rs {
+    alias output __out:
+        vehicle(
+            mass: car_mass,
+            drag_coefficient: 0.36,
+            cross_sectional_area: 2.2 * units.m2,
+            diff_ratio: 3.9,
+            tire_radius: 0.33 * units.m,
+            rolling_resistance: 0.015 * car_mass * 9.81
+        );
+}
+
+private node apex_courier_rs_transmission {
+    alias output __out:
+        transmission(max_clutch_torque: 350 * units.lb_ft)
+            .add_gear(3.636)
+            .add_gear(2.375)
+            .add_gear(1.761)
+            .add_gear(1.346)
+            .add_gear(0.971)
+            .add_gear(0.756);
+}
+
+public node main {
+    set_engine(rally_boxer_engine())
+    set_vehicle(apex_courier_rs())
+    set_transmission(apex_courier_rs_transmission())
+}

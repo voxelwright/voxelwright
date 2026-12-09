@@ -11,9 +11,11 @@
 //     credits key, and the banner never under it;
 //   - the key opens the panel: the weather and the graphics, no Say and no Reset world; open, it leaves the EXPLORE
 //     board, its tower (projected from its record) and BLOG clear;
-//   - a press on Fog brings fog, and a press on Low draws at Low and keeps it (localStorage), and neither asks for
-//     the way in nor leaves the focus on the control: Enter after it opens the eggs' line, as in the first view;
-//   - the key folds the panel again, and Low is still chosen after a reload;
+//   - a press on Fog brings fog, a press on Min switches to Minimal quality and keeps it (the save, page/save.ts), and
+//     neither asks for the way in nor leaves the focus on the control: Enter after it opens the eggs' line, as in the
+//     first view;
+//   - Custom opens individual toggles, upscaling and dynamic resolution; the key folds the panel again, and Custom
+//     settings survive reload;
 //   - (desk and upright phone) two presses on the EXPLORE board still go in, the panel folded behind the key there,
 //     and the way back comes to the first view with the key shown and the panel folded.
 import { existsSync, mkdirSync } from 'node:fs'
@@ -77,11 +79,14 @@ const look = (page) => page.evaluate(() => {
     key: vis(key), words: key.textContent.trim(), name: key.getAttribute('aria-label'), glyph: key.dataset.vxIcon, covers, cramped, panelAt: [s.left, s.top, s.width, s.height].map(Math.round), keep: keep.map((b) => `${b.id} ${[b.x0, b.y0, b.x1, b.y1].map(Math.round).join(',')}`), at: [Math.round(k.x0), Math.round(k.y0), Math.round(k.x1 - k.x0), Math.round(k.y1 - k.y0)], vw: innerWidth, vh: innerHeight,
     over: boards.filter((b) => meets(grown, b)).map((b) => b.id), credits: !!document.querySelector('#first .credits') && meets(grown, box(document.querySelector('#first .credits'))),
     panel: vis(document.querySelector('#realm .sky')), others,
-    parts: Object.fromEntries(Object.entries({ weather: '#realm .sky .weather', graphics: '#realm .sky .graphics', time: '#realm .sky .vx-slider', credits: '#realm .sky .sky-credits-link', radio: '#realm .sky .radio', say: '#realm .sky .say', reset: '#realm .sky .reset', home: '#realm .sky .home' }).map(([n, s]) => [n, vis(document.querySelector(s))])),
-    weather: e.realmControls.sky.weather, preset: e.graphics.preset, resolution: e.graphics.resolution, kept: (() => { try { return localStorage.getItem('village.graphics') } catch { return null } })(),
-    checked: document.querySelector('#realm input[name=realm-graphics]:checked')?.value ?? null,
+    parts: Object.fromEntries(Object.entries({ weather: '#realm .sky .weather', graphics: '#realm .sky .setups', time: '#realm .sky .vx-slider', credits: '#realm .sky .sky-credits-link', radio: '#realm .sky .radio', say: '#realm .sky .say', reset: '#realm .sky .reset', home: '#realm .sky .home' }).map(([n, s]) => [n, vis(document.querySelector(s))])),
+    weather: e.realmControls.sky.weather, preset: e.graphics.preset, resolution: e.graphics.resolution, kept: (() => { try { return globalThis.engine.save.prefs.getItem('village.graphics') } catch { return null } })(),
+    checked: document.querySelector('#realm input[name=realm-setup]:checked')?.value ?? null,
+    autoText: document.querySelector('#realm output.setup-auto')?.value ?? '',
+    flags: e.flags,
+    togglesShown: vis(document.querySelector('#realm .sky .gfx-toggles')),
     resAutoShown: vis(document.querySelector('#realm .sky .res-auto')),
-    resFpsShown: vis(document.querySelector('#realm .sky .res-fps')),
+    limitShown: vis(document.querySelector('#realm .sky .fps-limit')),
     resManualShown: vis(document.querySelector('#realm .sky .res-manual')),
     focus: !!document.activeElement && document.querySelector('#realm').contains(document.activeElement),
     engaged: e.first.engaged, first: document.documentElement.classList.contains('first'), state: e.explore.state,
@@ -96,7 +101,7 @@ try {
     console.log(`${size}:`)
     const phone = size !== 'desk', context = await browser.newContext(SIZES[size]), page = await context.newPage()
     page.on('pageerror', (e) => errors.push(`${size}: ${e.message}`))
-    await page.goto(`${site.url}/sf/index.html`)
+    await page.goto(`${site.url}/sf/index.html?boards=1&arrival=0`)
     await ready(page)
     await page.waitForTimeout(2000)
     const shut = await look(page)
@@ -121,30 +126,39 @@ try {
     await page.screenshot({ path: join(shots, `${size}-open.png`) })
     check(open.panel && !open.cramped.length, `every seat's words are inside its key${open.cramped.length ? ` (not ${open.cramped.join(', ')})` : ''}`)
     check(open.panel && !open.covers.length, `the open panel (${open.panelAt.join(', ')}) leaves clear ${open.keep.join('; ')}${open.covers.length ? ` (but covers ${open.covers.join(', ')})` : ''}`)
-    check(open.panel && open.parts.weather && open.parts.graphics && open.parts.credits && open.parts.radio && !open.parts.say && !open.parts.reset && !open.parts.home && !open.engaged && open.state === 'idle', `the key opens the panel: ${Object.entries(open.parts).map(([n, v]) => `${n} ${v ? 'shown' : 'hidden'}`).join(', ')}; nobody in, the board ${open.state}`)
+    check(open.panel && open.parts.weather && open.parts.time && open.parts.credits && !open.parts.say && !open.parts.reset && !open.parts.home && !open.engaged && open.state === 'idle', `the key opens the panel (World & Sky): ${Object.entries(open.parts).map(([n, v]) => `${n} ${v ? 'shown' : 'hidden'}`).join(', ')}; nobody in, the board ${open.state}`)
 
     await press(page, phone, ...(await middle(page, `#realm .weather label:has(${label('realm-weather', 'fog')})`)))
-    await press(page, phone, ...(await middle(page, `#realm .graphics label:has(${label('realm-graphics', 'low')})`)))
+    await press(page, phone, ...(await middle(page, '#esc-tab-graphics')))
+    await page.waitForTimeout(250)
+    const openGfx = await look(page)
+    check(openGfx.panel && openGfx.parts.graphics && !openGfx.cramped.length && openGfx.resolution.autoDetected && openGfx.checked === openGfx.resolution.detected && !openGfx.togglesShown && !openGfx.limitShown && !openGfx.resAutoShown, `Graphics tab opens with Auto-detect (${openGfx.resolution.detected}), seats fit, and hides Custom controls${openGfx.cramped.length ? ` (cramped: ${openGfx.cramped.join(', ')})` : ''}`)
+    await press(page, phone, ...(await middle(page, `#realm .setups label:has(${label('realm-setup', 'min')})`)))
     await page.waitForTimeout(600)
     const used = await look(page)
     check(used.weather === 'fog', `a press on Fog brings fog (${used.weather})`)
-    check(used.preset === 'low' && used.kept === 'low' && used.checked === 'low' && used.resolution.auto === false, 'Low keeps the manual resolution preset')
+    check(used.preset === 'min' && used.kept === 'min' && used.checked === 'min' && !used.resolution.autoDetected && used.resolution.auto === true, 'Min switches to minimal quality, clears Auto, and keeps dynamic resolution on')
     check(!used.focus && !used.engaged && used.state === 'idle', 'graphics settings keep the landing view active')
-    const selected = await page.evaluate(() => ({
-      mode: document.querySelector('input[name=realm-upscale]:checked')?.value,
-      preset: document.querySelector('input[name=realm-up-preset]:checked')?.value,
-    }))
-    check(selected.mode === 'tsr' && selected.preset === 'quality' && used.resolution.scale === 0.67, 'fresh landing uses TSR Quality')
+    // (Custom opens Graphics feature toggles; Screen tab holds FPS limit, Dynamic resolution, Upscaling, Sharpness and Motion blur.)
+    await press(page, phone, ...(await middle(page, `#realm .setups label:has(${label('realm-setup', 'custom')})`)))
+    await page.locator('#realm .gfx-toggles label:has(input[data-feature=shadows])').click()
+    check(await page.evaluate(() => (engine.flags & 1) === 0 && !engine.first.engaged), 'toggling Shadows off in Custom updates flags on landing')
+    await page.locator('#realm .gfx-toggles label:has(input[data-feature=shadows])').click()
+    await press(page, phone, ...(await middle(page, '#esc-tab-screen')))
+    await page.waitForTimeout(200)
     await page.locator('#realm .upscale-modes label:has(input[value=easu])').click()
+    await page.locator('#realm label.res-auto').click()
+    const manual = await look(page)
+    check(!manual.resolution.auto && manual.limitShown && manual.resManualShown, 'Screen tab: Dynamic resolution off reveals manual resolution presets and fader')
     await page.locator('#realm .res-presets label:has(input[value=balanced])').click()
     check(await page.evaluate(() => engine.upscaler.mode === 'easu' && engine.upscaler.preset === 'balanced' && !engine.first.engaged), 'Spatial and Balanced apply before entering play')
-    await page.locator('#realm .realm-looks summary').click()
-    await page.locator('#realm input[name=realm-look]').nth(1).check()
-    check(await page.evaluate(() => engine.march.lookTheme === document.querySelector('input[name=realm-look]:checked').value && !engine.first.engaged), 'look themes apply before entering play')
-    await page.locator('#realm .realm-looks summary').click()
     await page.locator('#realm label.res-auto').click()
     const dynamic = await look(page)
-    check(dynamic.resolution.auto && dynamic.resFpsShown && !dynamic.resManualShown, 'Dynamic resolution shows Target FPS')
+    check(dynamic.resolution.auto && dynamic.limitShown && !dynamic.resManualShown, 'Screen tab: Dynamic resolution on keeps the FPS limit shown and hides the fader')
+    await press(page, phone, ...(await middle(page, '#esc-tab-world')))
+    await page.waitForTimeout(250)
+    await page.locator('#realm .themes label').nth(1).click()
+    check(await page.evaluate(() => engine.march.lookTheme === document.querySelector('input[name=realm-look]:checked').value && !engine.first.engaged), 'look themes apply before entering play')
     if (!phone) {
       // The hour's fader dragged and let go over the picture gives the keys back too.
       const [fx, fy] = await middle(page, '#realm .sky .vx-slider')
@@ -185,8 +199,8 @@ try {
     await ready(page)
     const kept = await look(page)
     check(await page.evaluate(() => engine.upscaler.mode === 'easu' && engine.upscaler.preset === 'auto'), 'saved landing settings survive reload')
-    check(kept.preset === 'low' && kept.checked === 'low' && !kept.panel && kept.key, `after a reload Low is still chosen (${kept.preset}, checked ${kept.checked}), the key there and its panel folded`)
-    await page.evaluate(() => { try { localStorage.removeItem('village.graphics'); localStorage.removeItem('village.resolution') } catch { /* nothing kept */ } })
+    check(kept.resolution.setup === 'custom' && kept.checked === 'custom' && kept.preset === 'min' && !kept.panel && kept.key, `after a reload Custom is still chosen (${kept.resolution.setup}, base ${kept.preset}, checked ${kept.checked}), the key there and its panel folded`)
+    await page.evaluate(() => { try { globalThis.engine.save.prefs.removeItem('village.graphics'); globalThis.engine.save.prefs.removeItem('village.resolution'); globalThis.engine.save.prefs.removeItem('village.upscaler') } catch { /* nothing kept */ } })
 
     if (size !== 'side') {
       // Open the panel, then go in: the panel is folded once in play. On a desk by pressing EXPLORE (opening the 3D
@@ -212,8 +226,8 @@ try {
     }
     if (size === 'desk') {
       // With no board that leads in, a key ends the first view: on a desk the panel is then open in its corner, as before #506.
-      await page.evaluate(() => localStorage.setItem('village.upscaler', JSON.stringify({ mode: 'off' })))
-      await page.goto(`${site.url}/sf/index.html?boards=0`)
+      await page.evaluate(() => { globalThis.engine.save.prefs.setItem('village.upscaler', JSON.stringify({ mode: 'off' })); globalThis.engine.save.flush() })
+      await page.goto(`${site.url}/sf/index.html?boards=0&arrival=0`)
       await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine.first, null, { timeout: 300_000 })
       await page.waitForTimeout(1000)
       check(await page.evaluate(() => engine.upscaler.mode === 'off' && engine.upscaler.preset === 'auto'), 'an existing Off preference alone preserves dynamic resolution')

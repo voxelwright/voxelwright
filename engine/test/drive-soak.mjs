@@ -13,28 +13,18 @@
 //     so `node engine/scan.mjs --since 1h` clusters it immediately after the soak ends.
 //
 //   node test/drive-soak.mjs [--dist dist-sf] [--minutes 5] [--seed 1] [--guard] [--out DIR] [--inbox DIR | --no-inbox] [--capture-anomalies] [--heap] [--headed]
-import { mkdirSync, writeFileSync } from 'node:fs'
+//
+// Telemetry mode (any of --telemetry, --fps, --tier, --rams, --replay, --dry-run; see `--help`): a seeded route for 60 s
+// on a chosen tier and frame budget, reported as one compact JSON (frame-time percentiles, hitches, streaming stall,
+// peak GPU bytes) with four keyframe PNGs, for an agent to run, read and change code against.
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { arg, has } from './kit.mjs'
-import {
-  asciiSeries,
-  BUDGET,
-  computeGrowthPerKm,
-  evaluatePhoneBudget,
-  launchPhoneSession,
-  MB,
-  mb,
-  printGrowthTable,
-  printSummaryTable,
-  sleep,
-  summarizeSamples,
-  writePlotArtifacts,
-} from './phone-memory.mjs'
 import { soakFaults } from './soak-faults.mjs'
 
-export { BUDGET }
+const isMain = Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 
 /** Deterministic PRNG (Mulberry32) so any seed replays the exact same route choices. */
 export function mulberry32(seed) {
@@ -94,6 +84,233 @@ const seedPageMathRandom = (seed) => {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Telemetry mode: the pure parts (arguments, statistics, the report and its schema). No browser, no Playwright, so
+// `--help` and `--dry-run` work anywhere, and the numbers' arithmetic is checked without a GPU.
+// ---------------------------------------------------------------------------------------------------------------
+export const TELEMETRY_SCHEMA = 'vw.drive-telemetry/1'
+export const TELEMETRY_FPS = [30, 60]
+/** A frame is a hitch when it takes longer than this many frame budgets (1000 / fps ms). */
+export const HITCH_FACTOR = 1.5
+/** The share of the route, by simulated driving time, at which the four keyframe PNGs are taken. */
+export const SHOT_FRACTIONS = [0.1, 0.35, 0.6, 0.9]
+/** How each tier is spawned: the studio device preset, a viewport that overrides it, and a pinned resolution scale. */
+export const TELEMETRY_TIERS = {
+  phone: { device: 'iphone-portrait', viewport: null, scale: null, about: 'iPhone portrait, 3x, touch: the page takes itself for a phone (page/bay.ts tierOf)' },
+  desktop: { device: 'desktop', viewport: null, scale: null, about: 'desktop 1280x720 at 1x, resolution scale steered to the frame budget' },
+  ultra: { device: 'desktop', viewport: [2560, 1440], scale: 1, about: 'desktop 2560x1440 with the resolution scale pinned to 1 (the full cost of every pixel)' },
+}
+
+export const DRIVE_SOAK_USAGE = `Usage: node test/drive-soak.mjs [options]
+
+Two modes. With none of the telemetry flags it is the long soak (#255, #304): drives the seeded downtown route like the
+owner on an iPhone, with pile-ups and rockets, and checks the phone memory budget.
+
+  --dist <dir>  --minutes <n>  --seed <n>  --guard  --out <dir>  --inbox <dir> | --no-inbox  --capture-anomalies  --heap  --headed
+
+Telemetry mode (any of --telemetry, --fps, --tier, --rams, --replay, --dry-run): drives one seeded high-speed SF route (the soak's
+driver, without its deliberate rams, pile-ups and rockets), measures the frames it takes, and writes a compact
+JSON report and four keyframe PNGs. A shot that cannot be captured is named in the report's errors, not fatal.
+
+  --fps <30|60>                  The frame budget: a hitch is a frame over ${HITCH_FACTOR}x it (default 60)
+  --tier <phone|desktop|ultra>   phone: iPhone portrait. desktop: 1280x720. ultra: 2560x1440, resolution pinned (default phone)
+  --seconds <10..600>            Simulated driving time of the route (default 60)
+  --seed <n>                     Which seeded route plan (default 1): district order, traffic seed, simulated clock. The path actually
+                                 driven still varies with frame timing (see route.distM and route.crashes in the report), so compare
+                                 those before comparing frame times between two runs
+  --rams                         Let the driver steer into traffic to cause crashes, as the long soak does (default: it does not)
+  --replay <bundle.json>         Drive a recorded session bundle (engine/replay.mjs keyframes) instead of the seeded route: the closer
+                                 to repeatable (two replays ended about 9 m apart; compare route.endAt), still not bit-identical
+  --dist <dir>                   The SF release to serve (default: engine/dist-sf, else the main checkout's)
+  --out <dir>                    Where telemetry.json and key-1..4.png go (default: a new folder under the temp dir)
+  --json                         Print only the compact report JSON on stdout (progress goes to stderr)
+  --dry-run                      Check the arguments and the report schema on seeded synthetic frames; open no browser
+  -h, --help                     Show this help and exit
+
+The report (schema ${TELEMETRY_SCHEMA}): frames {n, p50, p95, p99, max, hitches} in ms, stall {ms, streamingMs, events, longestMs} (frames
+drawn while the world was still streaming sectors in: ms is their time beyond the frame budget), gpu {peakBytes} (page-counted WebGPU buffers and textures, not driver
+VRAM), the route's distance and speed, and the four shots. Exit 0 when a valid report was written, 1 when the run failed.`
+
+/** True when argv asks for telemetry mode rather than the long soak. */
+export const wantsTelemetry = (argv) => argv.some((a) => /^--(telemetry|fps|tier|rams|replay|dry-run)(=|$)/.test(a))
+
+/** Parses telemetry arguments (argv without node and the script); throws a message for anything wrong. */
+export function parseTelemetryArgs(argv) {
+  const known = new Set(['telemetry', 'dry-run', 'json', 'help', 'rams', 'fps', 'tier', 'seconds', 'seed', 'dist', 'out', 'replay'])
+  const valued = new Set(['fps', 'tier', 'seconds', 'seed', 'dist', 'out', 'replay'])
+  const seen = new Map()
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (a === '-h') { seen.set('help', true); continue }
+    if (!a.startsWith('--')) throw new Error(`unexpected argument: ${a}`)
+    const eq = a.indexOf('=')
+    const name = eq > 0 ? a.slice(2, eq) : a.slice(2)
+    if (!known.has(name)) throw new Error(`--${name} is not a telemetry option (the long soak's flags do not apply here); see --help`)
+    if (!valued.has(name)) { seen.set(name, true); continue }
+    const v = eq > 0 ? a.slice(eq + 1) : argv[++i]
+    if (v === undefined || v.startsWith('--')) throw new Error(`--${name} needs a value`)
+    seen.set(name, v)
+  }
+  const opt = (name) => seen.get(name)
+  const flag = (name) => seen.has(name)
+  const got = { fps: opt('fps'), tier: opt('tier'), seconds: opt('seconds'), seed: opt('seed'), dist: opt('dist'), out: opt('out'), replay: opt('replay'), json: flag('json'), 'dry-run': flag('dry-run'), help: flag('help'), telemetry: flag('telemetry'), rams: flag('rams') }
+  const whole = (name, fallback, least, most) => {
+    if (got[name] === undefined) return fallback
+    const n = Number(got[name])
+    if (!Number.isInteger(n) || n < least || n > most) throw new Error(`--${name} takes a whole number from ${least} to ${most} (got "${got[name]}")`)
+    return n
+  }
+  const fps = whole('fps', 60, 1, 1000)
+  if (!TELEMETRY_FPS.includes(fps)) throw new Error(`--fps is ${TELEMETRY_FPS.join(' or ')} (got ${fps})`)
+  const tier = got.tier ?? 'phone'
+  if (!(tier in TELEMETRY_TIERS)) throw new Error(`--tier is ${Object.keys(TELEMETRY_TIERS).join(', ')} (got "${tier}")`)
+  return {
+    help: Boolean(got.help), fps, tier, seconds: whole('seconds', 60, 10, 600), seed: whole('seed', 1, 1, 2 ** 31 - 1),
+    dist: got.dist ?? null, out: got.out ?? null, replay: got.replay ?? null, json: Boolean(got.json), dryRun: Boolean(got['dry-run']), rams: Boolean(got.rams),
+  }
+}
+
+const round = (n, places = 2) => Math.round(n * 10 ** places) / 10 ** places
+
+/** The p-th percentile (0..100) of an ascending list, by linear interpolation between ranks; 0 for an empty list. */
+export function percentile(sorted, p) {
+  if (!sorted.length) return 0
+  const at = (Math.min(100, Math.max(0, p)) / 100) * (sorted.length - 1)
+  const lo = Math.floor(at), hi = Math.ceil(at)
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (at - lo)
+}
+
+/** Frame-time statistics, in ms, of the gaps between drawn frames against a frame budget. */
+export function frameStats(gaps, budgetMs) {
+  const sorted = Float64Array.from(gaps).sort()
+  const hitchMs = budgetMs * HITCH_FACTOR
+  let hitches = 0
+  for (const g of gaps) if (g > hitchMs) hitches++
+  return {
+    n: gaps.length, budgetMs: round(budgetMs), hitchMs: round(hitchMs),
+    p50: round(percentile(sorted, 50)), p95: round(percentile(sorted, 95)), p99: round(percentile(sorted, 99)), max: round(sorted.at(-1) ?? 0),
+    hitches,
+  }
+}
+
+/**
+ * Streaming stall, from the frames drawn while the world was still streaming sectors in (`settling`: 1): `ms` is what
+ * those frames cost beyond the frame budget (a frame on budget is not a stall), `streamingMs` all their time, and a
+ * run is a stretch of consecutive streaming frames (`longestMs` its longest, in time).
+ */
+export function stallStats(gaps, settling, budgetMs) {
+  let over = 0, streaming = 0, events = 0, longest = 0, run = 0
+  for (let i = 0; i < gaps.length; i++) {
+    if (settling[i]) {
+      if (run === 0) events++
+      run += gaps[i]; streaming += gaps[i]; over += Math.max(0, gaps[i] - budgetMs)
+      if (run > longest) longest = run
+    } else run = 0
+  }
+  return { ms: round(over, 1), streamingMs: round(streaming, 1), events, longestMs: round(longest, 1), source: 'frames drawn while engine.settling or engine.world.stats had sectors wanted or stale (the page\'s own "making N sectors")' }
+}
+
+/** The four keyframe shots: when (a share of the route) and the name each file gets. */
+export const keyframePlan = () => SHOT_FRACTIONS.map((at, i) => ({ name: `key-${i + 1}`, at }))
+
+/** Seeded synthetic frames for --dry-run and the arithmetic's own checks: steady near the budget, a few hitches. */
+export function syntheticFrames({ fps, seconds, seed }) {
+  const rng = mulberry32(seed * 7919 + fps)
+  const budget = 1000 / fps
+  const n = Math.round(seconds * fps)
+  const gaps = [], settling = []
+  for (let i = 0; i < n; i++) {
+    const spike = rng() < 0.012
+    gaps.push(round(spike ? budget * (1.6 + rng() * 3) : budget * (0.9 + rng() * 0.2)))
+    settling.push(spike || (i > 0 && settling[i - 1] && rng() < 0.4) ? 1 : 0)
+  }
+  return { gaps, settling, gpuPeakBytes: Math.round(900e6 + rng() * 300e6) }
+}
+
+/** Assembles the report from what was measured. `dryRun` marks it synthetic. */
+export function buildReport({ args, device, route, gaps, settling, gpu, shots, errors = [], dryRun = false }) {
+  const mbOf = (b) => round(b / 1048576, 1)
+  return {
+    schema: TELEMETRY_SCHEMA,
+    dryRun,
+    args: { fps: args.fps, tier: args.tier, seconds: args.seconds, seed: args.seed, rams: Boolean(args.rams), replay: args.replay ?? null },
+    device,
+    route,
+    frames: frameStats(gaps, 1000 / args.fps),
+    stall: stallStats(gaps, settling, 1000 / args.fps),
+    gpu: { peakBytes: gpu.peakBytes, peakMB: mbOf(gpu.peakBytes), sessionPeakBytes: gpu.sessionPeakBytes ?? null, what: 'page-counted WebGPU buffers and textures (engine.gpuLedger), sampled 4 times a second over the route; not driver VRAM' },
+    shots,
+    errors,
+  }
+}
+
+/** What is wrong with a report, as lines of text (empty when it is valid): shape, finite numbers, ordering, four shots. */
+export function validateReport(r) {
+  const bad = []
+  const num = (path, v, { int = false, min = 0 } = {}) => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) bad.push(`${path} is not a finite number`)
+    else if (v < min) bad.push(`${path} is below ${min}`)
+    else if (int && !Number.isInteger(v)) bad.push(`${path} is not a whole number`)
+  }
+  if (!r || typeof r !== 'object') return ['the report is not an object']
+  if (r.schema !== TELEMETRY_SCHEMA) bad.push(`schema is not ${TELEMETRY_SCHEMA}`)
+  if (typeof r.dryRun !== 'boolean') bad.push('dryRun is not a boolean')
+  if (!TELEMETRY_FPS.includes(r.args?.fps)) bad.push('args.fps is not 30 or 60')
+  if (!(r.args?.tier in TELEMETRY_TIERS)) bad.push('args.tier is not a tier')
+  const f = r.frames ?? {}
+  for (const k of ['n', 'hitches']) num(`frames.${k}`, f[k], { int: true })
+  for (const k of ['budgetMs', 'hitchMs', 'p50', 'p95', 'p99', 'max']) num(`frames.${k}`, f[k])
+  if (!(f.n > 0)) bad.push('frames.n is 0: no frame was timed')
+  if (!(f.p50 <= f.p95 && f.p95 <= f.p99 && f.p99 <= f.max)) bad.push('frames percentiles are not p50 <= p95 <= p99 <= max')
+  if (f.hitches > f.n) bad.push('frames.hitches is more than frames.n')
+  if (f.hitchMs !== undefined && f.budgetMs !== undefined && Math.abs(f.hitchMs - f.budgetMs * HITCH_FACTOR) > 0.02) bad.push(`frames.hitchMs is not ${HITCH_FACTOR} x budgetMs`)
+  for (const k of ['ms', 'streamingMs', 'events', 'longestMs']) num(`stall.${k}`, r.stall?.[k])
+  if (r.stall && r.stall.ms > r.stall.streamingMs) bad.push('stall.ms (the excess) is more than stall.streamingMs')
+  num('gpu.peakBytes', r.gpu?.peakBytes, { int: true })
+  num('gpu.peakMB', r.gpu?.peakMB)
+  if (!Array.isArray(r.shots) || r.shots.length !== 4) bad.push('shots is not four keyframes')
+  else r.shots.forEach((s, i) => {
+    if (s?.name !== `key-${i + 1}`) bad.push(`shots[${i}].name is not key-${i + 1}`)
+    if (!(s?.at > 0 && s.at < 1)) bad.push(`shots[${i}].at is not a share of the route`)
+    if (!r.dryRun && typeof s?.path !== 'string' && typeof s?.error !== 'string') bad.push(`shots[${i}] has no file and no error`)
+  })
+  if (!Array.isArray(r.errors)) bad.push('errors is not a list')
+  if (!r.route || !Array.isArray(r.route.districts)) bad.push('route.districts is not a list')
+  return bad
+}
+
+/** The dry-run report: real arguments, real route plan, seeded synthetic frames, no browser. */
+export function dryRunReport(args) {
+  const { gaps, settling, gpuPeakBytes } = syntheticFrames(args)
+  const tier = TELEMETRY_TIERS[args.tier]
+  return buildReport({
+    args, dryRun: true,
+    device: { preset: tier.device, viewport: tier.viewport, scale: tier.scale, about: tier.about },
+    route: { kind: args.replay ? 'replay' : 'seeded-owner-drive', seed: args.seed, districts: seededDistricts(args.seed).map((d) => d.name), distM: null, avgKmh: null, maxKmh: null },
+    gaps, settling, gpu: { peakBytes: gpuPeakBytes, sessionPeakBytes: null },
+    shots: keyframePlan().map((s) => ({ ...s, path: null })),
+  })
+}
+
+if (isMain && (process.argv.includes('--help') || process.argv.includes('-h'))) {
+  console.log(DRIVE_SOAK_USAGE)
+  process.exit(0)
+}
+if (isMain && wantsTelemetry(process.argv.slice(2)) && process.argv.includes('--dry-run')) {
+  let args
+  try { args = parseTelemetryArgs(process.argv.slice(2)) } catch (e) { console.error(`drive-soak: ${e.message}\n\n${DRIVE_SOAK_USAGE}`); process.exit(2) }
+  const report = dryRunReport(args)
+  const problems = validateReport(report)
+  if (problems.length) { console.error(`drive-soak: the report does not match its schema:\n  ${problems.join('\n  ')}`); process.exit(1) }
+  console.log(JSON.stringify(report))
+  console.error(`drive-soak: dry run ok: ${args.tier} @ ${args.fps} fps, ${args.seconds} s, seed ${args.seed}; ${report.frames.n} synthetic frames, p50/p95/p99 ${report.frames.p50}/${report.frames.p95}/${report.frames.p99} ms, ${report.frames.hitches} hitches; schema ${TELEMETRY_SCHEMA} valid`)
+  process.exit(0)
+}
+
+// The long soak and the live telemetry run need the browser; Playwright loads only from here, after the exits above.
+const { BUDGET, MB, asciiSeries, computeGrowthPerKm, evaluatePhoneBudget, launchPhoneSession, mb, printGrowthTable, printSummaryTable, sleep, summarizeSamples, writePlotArtifacts } = await import('./phone-memory.mjs')
+export { BUDGET }
 
 /** Installs a deterministic simulated `folkClock` and seeds `street.rng` before downtown loads. */
 async function installSimClock(page, seed) {
@@ -342,9 +559,9 @@ async function blastPileupAndResume(page, wreckAt, blastBuilding) {
  *   - Full throttle + boost on straights, braking only for sharp turns; deliberately steers into traffic to
  *     build 3+ car pile-ups; recovers cleanly with a deterministic road unstick when stuck.
  */
-async function runOwnerDrive(page, { durationSec, seed, districts, onProgress, onPhase }) {
+async function runOwnerDrive(page, { durationSec, seed, districts, onProgress, onPhase, pileups = true, rams = true }) {
   const streetSeed = streetSeedFor(seed)
-  await page.evaluate(({ durationSec, seed, streetSeed, districts }) => {
+  await page.evaluate(({ durationSec, seed, streetSeed, districts, pileups, rams }) => {
     let a = seed >>> 0
     const rng = () => {
       a = (a + 0x6d2b79f5) >>> 0
@@ -647,7 +864,7 @@ async function runOwnerDrive(page, { durationSec, seed, districts, onProgress, o
       state.prevKmh = kmh
 
       // Check whether a 3+ car pile-up has formed near us so the outer loop can fire rockets into it.
-      if (!state.pendingPileup && simT - state.lastPileupAt >= 28 && state.distM - state.lastPileupDistM >= 180) {
+      if (pileups && !state.pendingPileup && simT - state.lastPileupAt >= 28 && state.distM - state.lastPileupDistM >= 180) {
         let clusterLive = 0
         for (const t of e.alive.things) {
           if (!t.alive || t === car) continue
@@ -711,7 +928,7 @@ async function runOwnerDrive(page, { durationSec, seed, districts, onProgress, o
         tx = pt.tx; tz = pt.tz
       }
       // Deliberately steer into traffic ahead to cause high-speed rams and pile-ups!
-      const ram = pickRamTarget(cx, cz, heading, simT)
+      const ram = rams ? pickRamTarget(cx, cz, heading, simT) : null
       if (ram) { tx = ram.x; tz = ram.z }
 
       const err = wrapAngle(Math.atan2(tz - cz, tx - cx) - heading)
@@ -812,7 +1029,7 @@ async function runOwnerDrive(page, { durationSec, seed, districts, onProgress, o
       },
       status: snapshot,
     }
-  }, { durationSec, seed, streetSeed, districts })
+  }, { durationSec, seed, streetSeed, districts, pileups, rams })
 
   const startedAt = Date.now()
   // Wall-clock safety cap so a wedged page can never run forever even when simDriveS is slow on an iGPU.
@@ -868,6 +1085,201 @@ async function runOwnerDrive(page, { durationSec, seed, districts, onProgress, o
   const finalStats = await page.evaluate(() => globalThis.__driveSoak?.stop?.() ?? null).catch(() => null)
   await page.evaluate(() => globalThis.__soakClock?.stop?.()).catch(() => {})
   return finalStats
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Telemetry mode: the live run, through the `voxelwright-game` MCP handler (studio/mcp.mjs) so it spawns the same
+// arbitrated headless session an agent's game_session_spawn does, with the device presets and the GPU turn.
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * A stand-in for a Playwright `page` over MCP: `evaluate(fn, arg)` runs `fn(arg)` in the game page with game_eval and
+ * returns its JSON value. game_eval caps a result at 64 KB, so the result is parked in the page and read back in
+ * chunks; each call has its own slot, since the route driver and the shot taker evaluate side by side.
+ * `call(name, args)` is the MCP tool call: it returns the tool's structured result or throws its error.
+ */
+export function pageOverMcp(call, sessionId, { chunk = 48_000 } = {}) {
+  let seq = 0
+  const evalIn = async (expression) => (await call('game_eval', { sessionId, expression })).value
+  return {
+    async evaluate(fn, arg) {
+      const slot = ++seq
+      const callText = typeof fn === 'function' ? `(${fn.toString()})(${arg === undefined ? '' : JSON.stringify(arg)})` : String(fn)
+      const len = await evalIn(`(async () => { const r = await ${callText}; (globalThis.__vwRets ??= {})[${slot}] = JSON.stringify(r === undefined ? null : r); return globalThis.__vwRets[${slot}].length })()`)
+      let text = ''
+      for (let at = 0; at < len; at += chunk) text += await evalIn(`globalThis.__vwRets[${slot}].slice(${at}, ${at + chunk})`)
+      await evalIn(`delete globalThis.__vwRets[${slot}]`).catch(() => {})
+      return JSON.parse(text)
+    },
+  }
+}
+
+/** Page-side: counts every drawn frame's gap (engine.watch), whether the world was still streaming sectors in, and the GPU bytes held. */
+const installCollector = () => {
+  const e = globalThis.engine
+  if (typeof e?.watch !== 'function') throw new Error('engine.watch is missing: cannot time frames')
+  const cap = 60_000
+  const gaps = new Float32Array(cap), settling = new Uint8Array(cap)
+  const rec = { n: 0, on: false, held: false, skip: 0, peak: 0, lastAt: 0 }
+  const held = () => { const t = e.gpuLedger?.().totalBytes; if (typeof t === 'number' && t > rec.peak) rec.peak = t }
+  const off = e.watch((gap) => {
+    if (!rec.on) return
+    if (rec.skip > 0) { rec.skip--; return } // the frame after a held stretch carries the whole stretch in its gap
+    if (rec.n < cap) {
+      const w = e.world?.stats
+      gaps[rec.n] = gap
+      settling[rec.n] = e.settling || (w && (w.wanted > 0 || w.stale > 0)) ? 1 : 0 // the page's own "making N sectors"
+      rec.n++
+    }
+    const now = performance.now()
+    if (now - rec.lastAt >= 250) { rec.lastAt = now; held() }
+  })
+  globalThis.__vwTelemetry = {
+    start() { rec.n = 0; rec.peak = 0; rec.on = true; held() },
+    stop() { rec.on = false; held(); off() },
+    /** Pauses the count while the harness itself costs frames (a screenshot), then drops the frames its cost reached. */
+    hold(on) { rec.on = !on; if (!on) rec.skip = 2 },
+    read: () => ({ n: rec.n, gaps: Array.from(gaps.subarray(0, rec.n), (g) => Math.round(g * 100) / 100), settling: Array.from(settling.subarray(0, rec.n)), peak: rec.peak, sessionPeak: e.gpuLedger?.().peakBytes ?? 0, full: rec.n >= cap }),
+  }
+  return true
+}
+
+/** Page-side: the tier's graphics preset and resolution (a pinned scale, or steered to the target frame rate: 30 or 60). */
+const configureTier = ({ scale, fps }) => {
+  const e = globalThis.engine
+  const applied = {}
+  try { e.graphics.preset = 'high'; applied.graphics = e.graphics.preset } catch (err) { applied.graphicsError = String(err?.message ?? err) }
+  try { e.graphics.resolution = scale ? { scale, auto: false } : { auto: true, target: fps }; applied.resolution = e.graphics.resolution } catch (err) { applied.resolutionError = String(err?.message ?? err) }
+  applied.tier = e.tiles?.device ?? null
+  applied.canvas = [document.querySelector('canvas')?.width ?? 0, document.querySelector('canvas')?.height ?? 0]
+  applied.adapter = e.gpu?.adapter ?? null
+  return applied
+}
+
+/** Runs the telemetry route for real and returns { report, outDir }. Throws when no valid report could be made. */
+export async function runDriveTelemetry(args, log = console.error) {
+  const tier = TELEMETRY_TIERS[args.tier]
+  const outDir = resolve(args.out ?? join(tmpdir(), `voxelwright-drive-telemetry-${args.tier}-${args.fps}-s${args.seed}-${Date.now()}`))
+  mkdirSync(outDir, { recursive: true })
+  const districts = seededDistricts(args.seed)
+  const bundle = args.replay ? JSON.parse(readFileSync(resolve(args.replay), 'utf8')) : null
+  if (bundle && !(Array.isArray(bundle.keyframes) && bundle.keyframes.length >= 2)) throw new Error(`${args.replay} has no keyframes to replay (a flight-recorder session bundle has them)`)
+  const replayMs = bundle ? Math.max(5000, (bundle.keyframes.at(-1).t - bundle.keyframes[0].t)) : 0
+  const seconds = bundle ? Math.round(replayMs / 1000) : args.seconds
+
+  const { createStudioBridge } = await import('../studio/bridge.mjs')
+  const capturesDir = join(outDir, '.captures') // the hub's default is ~/.village: a run leaves nothing there
+  const bridge = await createStudioBridge({ port: 0, writeRuntimeState: false, autoConnectT3: false, capturesDir })
+  const call = async (name, a) => {
+    const res = await bridge.mcp.callTool(name, a)
+    if (res.isError) throw new Error(`${name}: ${res.content?.[0]?.text ?? 'failed'}`)
+    return res.structuredContent ?? {}
+  }
+  let sessionId = null
+  const close = async () => {
+    if (sessionId) await call('game_session_close', { sessionId }).catch(() => {})
+    sessionId = null
+    await bridge.close().catch(() => {})
+    rmSync(capturesDir, { recursive: true, force: true })
+  }
+  const onSig = () => void close().finally(() => process.exit(1))
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, onSig)
+
+  try {
+    log(`drive-telemetry: spawning ${args.tier} (${tier.device}${tier.viewport ? ` ${tier.viewport.join('x')}` : ''}), ${args.fps} fps budget, ${bundle ? `replay of ${args.replay}` : `seed ${args.seed}, ${seconds} s`}`)
+    // hour, weather and rest=0 pinned: the first view's idle throttle would otherwise halve the frame rate being measured.
+    const spawned = await call('game_session_spawn', {
+      realm: 'sf', ...(args.dist ? { distDir: resolve(args.dist) } : {}), path: '/sf/index.html?hour=12&rain=0&fog=0&rest=0',
+      device: tier.device, ...(tier.viewport ? { viewport: tier.viewport } : {}), timeoutMs: 300_000,
+    })
+    sessionId = spawned.sessionId
+    if (!sessionId) throw new Error('game_session_spawn returned no sessionId')
+    const page = pageOverMcp(call, sessionId)
+    const explored = await call('game_act', { sessionId, action: 'explore', timeoutMs: 120_000 })
+    log(`drive-telemetry: in the city (${JSON.stringify(explored).slice(0, 120)})`)
+
+    if (!bundle) await page.evaluate(seedPageMathRandom, args.seed) // as the long soak's init script does, from here on
+    const applied = await page.evaluate(configureTier, { scale: tier.scale, fps: args.fps })
+    if (tier.device === 'iphone-portrait' && applied.tier !== 'phone') throw new Error(`the page took itself for a ${applied.tier}, not a phone: the numbers would not be the phone's`)
+    await page.evaluate(installCollector)
+
+    let stats = null
+    let progress
+    const t0 = Date.now()
+    if (bundle) {
+      progress = async () => (Date.now() - t0) / (replayMs + 2000)
+    } else {
+      await installSimClock(page, args.seed)
+      await moveDowntown(page, districts[0].startAt, args.seed)
+      const car = await enterStartingCar(page, null, districts[0].startAt)
+      if (!car.ok) throw new Error('could not enter a starting car')
+      log(`drive-telemetry: seated in ${car.name} (${car.how}); driving`)
+      progress = async () => ((await page.evaluate(() => globalThis.__driveSoak?.state?.simDriveS ?? 0)) / seconds)
+    }
+
+    const shots = []
+    const takeShot = async (plan) => {
+      // A capture stalls the page for as long as it takes (seconds at 2560x1440): it is not the game's hitch, so it is not counted.
+      await page.evaluate(() => globalThis.__vwTelemetry.hold(true)).catch(() => {})
+      try {
+        const r = await call('game_frame', { sessionId, save: true, includeImage: false, timeoutMs: 120_000 })
+        if (!r.screenshotPath) throw new Error('no screenshotPath in the frame result')
+        const dest = join(outDir, `${plan.name}.png`)
+        copyFileSync(r.screenshotPath, dest)
+        return { ...plan, path: dest }
+      } catch (err) {
+        log(`drive-telemetry: ${plan.name} failed: ${err.message}`)
+        return { ...plan, path: null, error: String(err.message).slice(0, 200) }
+      } finally {
+        await page.evaluate(() => globalThis.__vwTelemetry.hold(false)).catch(() => {})
+      }
+    }
+    const plan = keyframePlan()
+    let polling = true
+    const poller = (async () => {
+      while (polling && shots.length < plan.length) {
+        await sleep(500)
+        const at = await progress().catch(() => 0)
+        if (at >= plan[shots.length].at) shots.push(await takeShot(plan[shots.length]))
+      }
+    })()
+
+    await page.evaluate(() => globalThis.__vwTelemetry.start())
+    if (bundle) {
+      const { replayKeyframes } = await import('../replay.mjs')
+      const out = await replayKeyframes(page, bundle, { speed: 1 })
+      // The replay measures no distance, so record where the player ends: two replays of one file compare by this.
+      const endAt = await page.evaluate(() => { const p = globalThis.engine.pose; return [p.x, p.y, p.z].map((v) => Math.round(v * 100) / 100) }).catch(() => null)
+      stats = { replayedFrames: out.replayedFrames, failedSteps: out.failedSteps, firstError: out.firstError, endAt }
+    } else {
+      stats = await runOwnerDrive(page, { durationSec: seconds, seed: args.seed, districts, pileups: false, rams: args.rams, onPhase: () => {}, onProgress: (st) => st && log(`    route [sim ${st.simDriveS}/${st.targetDriveS}s]: ${(st.distM / 1000).toFixed(2)} km, avg ${st.avgKmh} km/h (top ${st.maxKmh}), crashes ${st.crashes}`) })
+    }
+    polling = false
+    await poller
+    for (const p of plan.slice(shots.length)) shots.push(await takeShot(p)) // a route that ended early still gets its four
+
+    const read = await page.evaluate(() => { const r = globalThis.__vwTelemetry.read(); globalThis.__vwTelemetry.stop(); return r })
+    const status = await call('game_status', { sessionId }).catch(() => ({}))
+    const errors = [...(spawned.pageErrors ?? []), ...(status.recentPageErrors ?? [])].map((m) => String(m).slice(0, 200))
+    if (!read.n) throw new Error('no frame was timed: engine.watch gave nothing during the route')
+    for (const sh of shots) if (!sh.path) errors.push(`${sh.name} was not captured: ${sh.error}`)
+    const report = buildReport({
+      args: { ...args, seconds },
+      device: { preset: tier.device, viewport: tier.viewport, scale: tier.scale, about: tier.about, applied },
+      route: bundle
+        ? { kind: 'replay', seed: args.seed, districts: [], distM: null, avgKmh: null, maxKmh: null, replayedFrames: stats.replayedFrames, failedSteps: stats.failedSteps, firstError: stats.firstError, endAt: stats.endAt }
+        : { kind: 'seeded-owner-drive', seed: args.seed, districts: stats?.districtsVisited ?? districts.map((d) => d.name), distM: stats?.distM ?? null, avgKmh: stats?.avgKmh ?? null, maxKmh: stats?.maxKmh ?? null, crashes: stats?.crashes ?? 0 },
+      gaps: read.gaps, settling: read.settling, gpu: { peakBytes: read.peak, sessionPeakBytes: read.sessionPeak }, shots, errors,
+    })
+    if (read.full) report.errors.push('the frame buffer filled (60000 frames): the tail of the route is not in the statistics')
+    const problems = validateReport(report)
+    if (problems.length) throw new Error(`the report does not match its schema:\n  ${problems.join('\n  ')}`)
+    writeFileSync(join(outDir, 'telemetry.json'), JSON.stringify(report))
+    return { report, outDir }
+  } finally {
+    for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.off(sig, onSig)
+    await close()
+  }
 }
 
 /** Runs the high-speed SF driving, pile-up, and rocket soak programmatically or via CLI. */
@@ -1082,7 +1494,25 @@ export async function runDriveSoak(options = {}) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain && wantsTelemetry(process.argv.slice(2))) {
+  let args
+  try { args = parseTelemetryArgs(process.argv.slice(2)) } catch (e) { console.error(`drive-soak: ${e.message}\n\n${DRIVE_SOAK_USAGE}`); process.exit(2) }
+  try {
+    const { report, outDir } = await runDriveTelemetry(args, args.json ? console.error : console.log)
+    if (args.json) console.log(JSON.stringify(report))
+    else {
+      const f = report.frames
+      console.log(`\ndrive-telemetry: ${args.tier} @ ${args.fps} fps budget (${f.budgetMs} ms), ${f.n} frames: p50 ${f.p50} / p95 ${f.p95} / p99 ${f.p99} / max ${f.max} ms, ${f.hitches} hitches over ${f.hitchMs} ms, streaming stall ${report.stall.ms} ms over budget (${report.stall.streamingMs} ms streaming) in ${report.stall.events} runs, GPU peak ${report.gpu.peakMB} MB`)
+      console.log(`report ${join(outDir, 'telemetry.json')}\nshots  ${report.shots.map((s) => s.path ?? 'FAILED').join('  ')}`)
+    }
+    process.exit(0)
+  } catch (e) {
+    console.error(`drive-telemetry: FAILED: ${e.message}`)
+    process.exit(1)
+  }
+}
+
+if (isMain) {
   const guard = has('guard')
   const minutes = Number(arg('minutes', '5'))
   const seed = Number(arg('seed', '1'))

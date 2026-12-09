@@ -6,6 +6,8 @@ import type { PickInfo } from '../recorder.ts'
 import { isWorldSettled } from './agent-bridge.ts'
 import type { StudioExtensionRegistry } from './ext.ts'
 import type { StudioCtx, StudioEngineHandle, StudioExtension } from './types.ts'
+import { makeAssetWorkbenchExtension } from './workbench-ext.ts'
+import { makeCharactersExtension } from './characters-ext.ts'
 
 /**
  * San Francisco landmarks in world metres (UTM 10N, as `engine.pose` has them on the SF realm). `target` is where the
@@ -584,4 +586,6 @@ export function registerBuiltInExtensions(registry: StudioExtensionRegistry): vo
   registry.register(makeCityTilesExtension())
   registry.register(makeSoundLabExtension())
   registry.register(makeWorkshopPlusExtension())
+  registry.register(makeAssetWorkbenchExtension())
+  registry.register(makeCharactersExtension())
 }

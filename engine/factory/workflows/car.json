@@ -1,0 +1,89 @@
+{
+  "id": "car",
+  "name": "Car from photos",
+  "about": "One or more photos of a car to the game car (#1028): a four-view reference sheet, the same sheet with the wheels out and the glass kept, a key-colour copy for glass and lamps, the views cut from each, one sealed mesh, fairing, the car assembler (#1001, uncut route), and the HSK1 pack the game draws (#961).",
+  "inputs": {
+    "photos": { "type": "images", "label": "Photos", "min": 1, "max": 8, "about": "photos of the car from any angles; two three-quarter views are enough" },
+    "name": { "type": "text", "label": "Name", "optional": true, "about": "what the car is called in the game" },
+    "brand": { "type": "brand", "label": "Brand", "optional": true, "about": "a brand from the list, or a new one with an optional badge; a new brand without a badge gets one drawn" },
+    "lengthMm": { "type": "number", "label": "Length (mm)", "default": 4600, "min": 2500, "max": 7000, "about": "bumper to bumper; every stage scales by it" }
+  },
+  "nodes": [
+    {
+      "id": "badge", "label": "Badge", "kind": "image", "when": "brand.needsBadge", "saves": "brandBadge",
+      "about": "draws a badge for a new brand that came without one, and keeps it as the brand's badge (putting it on the body is not built yet)",
+      "provider": "fal", "model": "fal-ai/nano-banana-pro",
+      "prompt": "A chrome car badge for a fictional car maker called \"{input.brand.name}\", seen straight on, centred on a flat mid-grey background. A simple emblem shape. No other text.",
+      "params": { "resolution": "1K", "aspect_ratio": "1:1" },
+      "images": [],
+      "out": { "image": "badge.png" }
+    },
+    {
+      "id": "sheet", "label": "Reference sheet", "kind": "image",
+      "about": "the four views the meshes are made from, drawn from the photos in one image",
+      "provider": "fal", "model": "fal-ai/nano-banana-pro/edit",
+      "prompt": "Make one 2×2 studio sheet of this car: the front view at top left, the left side with the front pointing left at top right, the rear view at bottom left, the right side with the front pointing right at bottom right. Straight-on views of the whole car at the same scale on a flat mid-grey (#808080) backdrop, with no shadow on the ground. Remove badges, logos, lettering and number plates.",
+      "params": { "resolution": "2K", "aspect_ratio": "16:9" },
+      "images": ["{input.photos}"],
+      "out": { "image": "sheet.png" }
+    },
+    {
+      "id": "nowheels", "label": "Remove wheels", "kind": "image",
+      "about": "the same sheet with the wheels out and the glass kept, so the single mesh has empty wheel wells",
+      "provider": "fal", "model": "fal-ai/nano-banana-pro/edit",
+      "prompt": "Remove all four wheels in all four views. In the front and rear views the tyres under the body are gone too. The wheel wells are empty and dark. Keep all window glass and everything else unchanged.",
+      "params": { "resolution": "2K", "aspect_ratio": "16:9" },
+      "images": ["{sheet.image}"],
+      "out": { "image": "sheet.png" }
+    },
+    {
+      "id": "key", "label": "Key-colour sheet", "kind": "image",
+      "about": "the wheel-less sheet painted with flat key colours for glass and lamps, which the assembler turns into the car's mask map",
+      "provider": "fal", "model": "fal-ai/nano-banana-pro/edit",
+      "prompt": "Edit all four views into a flat key-colour mask for glass and lamps while keeping everything else unchanged: paint all window glass solid flat magenta (#FF00FF), all head lamps solid flat green (#00FF00), all tail lamps solid flat blue (#0000FF), and all side markers, indicators and reflectors solid flat yellow (#FFFF00). Flat unshaded colours with crisp edges. Change nothing else.",
+      "params": { "resolution": "2K", "aspect_ratio": "16:9" },
+      "images": ["{nowheels.image}"],
+      "out": { "image": "sheet.png" }
+    },
+    {
+      "id": "cut", "label": "Cut views", "kind": "program", "tool": "python", "slot": "light",
+      "about": "cuts the photo, wheel-less and key-colour sheets into front, left, rear and right views at the sheet's own split lines",
+      "program": "engine/factory/programs/cut_sheet.py",
+      "args": ["{sheet.image}", "{dir}/ref", "{nowheels.image}", "{dir}/views", "{key.image}", "{dir}/key"],
+      "out": { "ref": "ref", "views": "views", "key": "key", "report": "cut.json" }
+    },
+    {
+      "id": "mesh", "label": "3D mesh", "kind": "mesh",
+      "about": "the sealed body with glass and empty wheel wells from its four wheel-less views",
+      "provider": "fal", "model": "tripo-h35",
+      "params": { "textureQuality": "extreme" },
+      "views": "{cut.views}",
+      "out": { "glb": "raw.glb" }
+    },
+    {
+      "id": "fair", "label": "Fair mesh", "kind": "program", "tool": "node", "slot": "heavy",
+      "about": "textures to PNG, then the source fairing at the car's length",
+      "program": "engine/factory/programs/fair.mjs",
+      "deps": ["engine/sf/source-fair.mjs", "engine/sf/generate-car-glb.mjs", "engine/page/fine-core.ts", "engine/page/core.wasm"],
+      "args": ["{mesh.glb}", "{dir}/fair.glb", "{input.lengthMm}"],
+      "out": { "glb": "fair.glb" }
+    },
+    {
+      "id": "assemble", "label": "Assemble", "kind": "program", "tool": "node", "slot": "heavy", "assembler": true, "incremental": true,
+      "about": "the car assembler (engine/sf/assemble, uncut route): paint, mask map for glass and lamps, arch wheels, the gates and the renders",
+      "program": "engine/sf/assemble/run.mjs",
+      "deps": ["engine/sf/assemble"],
+      "args": ["--body", "{fair.glb}", "--views", "{cut.views}", "--key-views", "{cut.key}", "--ref-views", "{cut.ref}", "--length-mm", "{input.lengthMm}",
+        "--out", "{dir}/out", "--python", "{python}", "--blender", "{blender}"],
+      "out": { "car": "out/car.glb", "manifest": "out/car.json", "gate": "out/gate.json", "wheelgate": "out/wheelgate.json", "gates": "out/gates", "pics": "out/work/pics" }
+    },
+    {
+      "id": "pack", "label": "Game pack", "kind": "program", "tool": "node", "slot": "light",
+      "about": "the HSK1 pack the game draws over a street car (?husk=, #961)",
+      "program": "engine/sf/husk-pack.mjs",
+      "deps": ["engine/sf/oracle-diff.mjs"],
+      "args": ["{assemble.car}", "{assemble.manifest}", "{dir}/car.bin"],
+      "out": { "pack": "car.bin" }
+    }
+  ]
+}

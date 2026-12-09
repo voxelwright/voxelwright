@@ -90,10 +90,11 @@ async function mainCheckoutRoot() {
   } catch { return null }
 }
 
-/** The SF release build a session serves: `distDir`, else `<engine>/dist-sf`, else the main checkout's. */
+/** The SF release build a session serves: `distDir`, else `<engine>/dist-sf`, else `ENGINE_SF_DIST`, else the main checkout's. */
 export async function resolveSfDist(distDir, engineDir = ENGINE_ROOT) {
   const candidates = distDir ? [resolve(distDir)] : [join(engineDir, 'dist-sf')]
   if (!distDir) {
+    if (process.env.ENGINE_SF_DIST) candidates.push(resolve(process.env.ENGINE_SF_DIST))
     const main = await mainCheckoutRoot()
     if (main) candidates.push(join(main, 'engine', 'dist-sf'))
   }
@@ -493,6 +494,8 @@ export class GameSessionHub {
       viewport: s.meta.viewport ?? null,
       worktreePath: s.meta.worktreePath ?? null,
       servedFrom: s.meta.servedFrom ?? null,
+      servedCommit: s.meta.servedCommit ?? null,
+      overlay: Boolean(s.meta.overlay),
       branch: s.meta.branch ?? null,
       device: s.meta.device ?? null,
       distDir: s.meta.distDir ?? null,
@@ -834,6 +837,7 @@ export class GameSessionHub {
     path,
     realm,
     distDir,
+    overlay,
     device = 'desktop',
     at,
     look,
@@ -870,18 +874,32 @@ export class GameSessionHub {
       let baseUrl = url
       let dist = null
       let servedFrom = ''
+      let servedCommit = null
+      let usedOverlay = false
       if (staticSf) {
-        dist = await resolveSfDist(distDir ?? (worktreePath ? join(engineDir, 'dist-sf') : undefined), engineDir)
-        const { plain } = await import(pathToFileURL(join(ENGINE_ROOT, 'player', 'serve.mjs')).href)
-        ownedSite = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engineDir) })
-        baseUrl = ownedSite.url
-        servedFrom = dist
+        dist = await resolveSfDist(distDir, engineDir)
+        const hasLocalDist = existsSync(join(engineDir, 'dist-sf', 'sf', 'index.html'))
+        const main = await mainCheckoutRoot()
+        const inWorktree = Boolean(worktreePath) || (main !== null && resolve(main) !== REPO_ROOT)
+        usedOverlay = overlay === true || (overlay !== false && !distDir && inWorktree && !hasLocalDist)
+        if (usedOverlay) {
+          const { overlay: startSfOverlay } = await import(pathToFileURL(join(ENGINE_ROOT, 'test', 'sf-overlay.mjs')).href)
+          ownedSite = await startSfOverlay(dist, engineDir, { extraHandler: studioModuleHandler(engineDir) })
+          baseUrl = ownedSite.url
+          servedCommit = ownedSite.commit
+          servedFrom = `${engineDir} (overlay over ${dist})`
+        } else {
+          const { plain } = await import(pathToFileURL(join(ENGINE_ROOT, 'player', 'serve.mjs')).href)
+          ownedSite = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engineDir) })
+          baseUrl = ownedSite.url
+          servedFrom = dist
+        }
       } else if (baseUrl) {
         servedFrom = baseUrl
       } else {
         if (worktreePath) {
           const absWt = resolve(worktreePath)
-          const wt = await this.ensureWorktreeServer(absWt)
+          const wt = await this.ensureWorktreeServer(absWt, { extraArgs: realm === 'workbench' ? ['--workbench'] : [] })
           baseUrl = wt.url
           servedFrom = absWt
         } else {
@@ -895,7 +913,7 @@ export class GameSessionHub {
             baseUrl = this.#defaultGameUrl
             servedFrom = `defaultGameUrl:${this.#defaultGameUrl}`
           } else {
-            ownedServer = await startEngineServer({ engineDir: ENGINE_ROOT, port: 0 })
+            ownedServer = await startEngineServer({ engineDir: ENGINE_ROOT, port: 0, extraArgs: realm === 'workbench' ? ['--workbench'] : [] })
             baseUrl = ownedServer.url
             servedFrom = REPO_ROOT
           }
@@ -909,7 +927,14 @@ export class GameSessionHub {
       if (!staticSf) target.searchParams.set('studio', '1')
       target.searchParams.set('headless', '1')
       if (!target.searchParams.has('fly')) target.searchParams.set('fly', '0')
-      if (realm && realm !== 'sf' && realm !== 'city') target.searchParams.set('realm', realm)
+      if (realm === 'workbench') {
+        target.searchParams.set('stage', 'workbench')
+        if (!target.searchParams.has('people')) target.searchParams.set('people', '0')
+        if (!target.searchParams.has('fire')) target.searchParams.set('fire', '0')
+        if (!target.searchParams.has('hour') && hour === undefined) target.searchParams.set('hour', '12.5')
+      } else if (realm && realm !== 'sf' && realm !== 'city') {
+        target.searchParams.set('realm', realm)
+      }
       if (Array.isArray(at) && at.length === 3) target.searchParams.set('at', at.join(','))
       if (Array.isArray(look) && look.length === 2) target.searchParams.set('look', look.join(','))
       if (hour !== undefined) target.searchParams.set('hour', String(hour))
@@ -930,8 +955,10 @@ export class GameSessionHub {
           url: target.origin + target.pathname + target.search,
           worktreePath: worktreePath ? resolve(worktreePath) : null,
           servedFrom,
+          servedCommit,
+          overlay: usedOverlay,
           viewport: size,
-          realm: staticSf || realm === 'sf' ? 'sf' : realm ?? 'city',
+          realm: staticSf || realm === 'sf' ? 'sf' : realm === 'workbench' ? 'workbench' : realm ?? 'city',
           device,
           dpr: preset.dpr,
           safeArea: preset.safeArea,
@@ -1138,7 +1165,7 @@ export class GameSessionHub {
   }
 
   /** Ensures a worktree has a running `serve.mjs` preview server on an ephemeral loopback port. */
-  async ensureWorktreeServer(worktreePath, { rebuildCore = false } = {}) {
+  async ensureWorktreeServer(worktreePath, { rebuildCore = false, extraArgs = [] } = {}) {
     const abs = resolve(worktreePath)
     const engineDir = join(abs, 'engine')
     if (!existsSync(join(engineDir, 'serve.mjs'))) {
@@ -1151,7 +1178,7 @@ export class GameSessionHub {
     }
     const existing = this.#worktreeServers.get(abs)
     if (existing && existing.process.exitCode === null) return { ...existing, coreBuilt }
-    const srv = await startEngineServer({ engineDir, port: 0 })
+    const srv = await startEngineServer({ engineDir, port: 0, extraArgs })
     const entry = { ...srv, worktreePath: abs, engineDir, startedAt: Date.now() }
     this.#worktreeServers.set(abs, entry)
     return { ...entry, coreBuilt }

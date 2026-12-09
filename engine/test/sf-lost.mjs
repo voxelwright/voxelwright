@@ -38,6 +38,36 @@ try {
   await page.waitForTimeout(200)
   const still = await page.evaluate(() => !!document.querySelector('.vw-fail')?.open)
   check(still, `Escape does not put the card away (${still})`)
+  await ctx.close()
+
+  // WebKit/iOS tears down RemoteGPU with `reason: 'destroyed'` when a tab is backgrounded or hits IPC timeout;
+  // main.ts never calls `device.destroy()` itself, so `reason: 'destroyed'` while the page is open must still show
+  // the modal reload card, clear `html.arriving`, and prevent audio from waking on app resume.
+  const ctx2 = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  const page2 = await ctx2.newPage()
+  await page2.goto(`${site.url}/sf/index.html?fly=0&first=1`)
+  await page2.waitForFunction(() => globalThis.engine?.seen?.near > 0 && globalThis.engine?.gpu?.device, null, { timeout: limit })
+  await page2.evaluate(() => {
+    document.documentElement.classList.add('arriving')
+    globalThis.engine.gpu.device.destroy()
+  })
+  await page2.waitForFunction(() => !!document.querySelector('.vw-fail'), null, { timeout: 15_000 })
+  await page2.waitForTimeout(200)
+  const s2 = await page2.evaluate(() => {
+    const card = document.querySelector('.vw-fail'), r = card.getBoundingClientRect()
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+    return {
+      tag: card.tagName,
+      modal: card.matches(':modal'),
+      onTop: card.contains(hit),
+      arriving: document.documentElement.classList.contains('arriving'),
+      top: globalThis.engine.input.top,
+      audioRunning: Boolean(globalThis.engine.ears?.voice?.running),
+    }
+  })
+  check(s2.tag === 'DIALOG' && s2.modal && s2.onTop && !s2.arriving && s2.top === 'lost' && !s2.audioRunning,
+    `device.destroy() (WebKit background teardown) shows modal card, clears arriving, and silences audio (${JSON.stringify(s2)})`)
+  await ctx2.close()
 } finally {
   await browser.close()
   site.stop()

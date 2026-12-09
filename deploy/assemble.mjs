@@ -1,6 +1,8 @@
 // Builds the two static asset folders from one realm and one site build:
-//   - deploy/dist (zahynailo.dev): the site alone (site/dist, from `npm run build` in site/): the personal page at "/",
-//     the blog under "/blog/", robots.txt, 404.html and the site's own _headers. No realm files and no alpha notice.
+//   - deploy/dist (zahynailo.dev): the site (site/dist, from `npm run build` in site/): the personal page at "/" and
+//     "/lite/", the blog under "/blog/", robots.txt, 404.html and the site's own _headers; and the realm's first view at
+//     "/" (#708): the realm build's landing/ (engine/sf/landing.mjs) beside them, its page laid over the personal one
+//     (landing.mjs). No other realm files and no alpha notice.
 //   - deploy/dist-world (voxelwright.world): the SF realm (engine/dist-sf, from `node engine/sf/build.mjs`) at the root:
 //     its sf/ folder (the page, the release pointer, the release, kept things, eggs, credits) becomes "/", beside the
 //     engine's page/, kit/, blocks/ and bay/, with the alpha notice, the world's own share card (og-world.png at
@@ -9,16 +11,19 @@
 //     page never asks for them (sf/build.mjs reads them from ~/.village to draw the road's marks).
 // The Brotli copies are kept only where worker.mjs sends them (releases/, bay/); the platform compresses the rest.
 //
-//   node deploy/assemble.mjs [--realm engine/dist-sf] [--site site/dist]
+//   node deploy/assemble.mjs [--realm engine/dist-sf] [--site site/dist] [--dev] [--world-only]
 import { createHash } from 'node:crypto'
 import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { landingFiles, landingFront, LANDING_HEADERS } from './landing.mjs'
 import { withNotice } from './notice.mjs'
 import { securityHeaders } from './worker.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url)), repo = dirname(here)
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return resolve(repo, at > 0 ? process.argv[at + 1] : fallback) }
+const flag = (name) => process.argv.includes(`--${name}`)
+const dev = flag('dev'), worldOnly = flag('world-only')
 const realm = arg('realm', 'engine/dist-sf'), site = arg('site', 'site/dist')
 const fail = (why) => { console.error(`assemble: ${why}`); process.exit(1) }
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
@@ -45,6 +50,7 @@ for (const file of files(realm)) {
   if (path.endsWith('.br') && !SENT_BY_WORKER(path)) continue
   if (BROTLI_ONLY_BINARY(path) && existsSync(`${file}.br`)) continue
   if (UNUSED(path)) continue
+  if (path.startsWith('landing/')) continue // zahynailo.dev's (below)
   placeWorld(file, path)
 }
 placeWorld(join(here, 'alpha.js'), 'alpha.js')
@@ -62,23 +68,42 @@ for (const file of files(site)) {
   if (path === '_headers') { siteHeaders = readFileSync(file, 'utf8'); continue }
   siteFiles.set(path, file)
 }
+// zahynailo.dev's "/" is the realm's first view (#708, landing.mjs): the landing's files beside the site's, its page laid
+// over the front page (which /lite/ keeps as it was), and their caching. Without a landing (a realm built before it), "/"
+// is the front page as the site built it.
+const landingAt = join(realm, 'landing')
+if (existsSync(join(landingAt, 'index.html'))) {
+  for (const [path, from] of landingFiles(landingAt)) {
+    if (siteFiles.has(path)) fail(`/${path} comes from both the site and the landing (${relative(repo, landingAt)})`)
+    siteFiles.set(path, from)
+  }
+  if (!siteFiles.has('index.html') || !siteFiles.has('lite/index.html')) fail(`${relative(repo, site)} holds no front page at / and /lite/: cd site && npm run build`)
+  siteFiles.set('index.html', { text: landingFront(readFileSync(siteFiles.get('index.html'), 'utf8'), readFileSync(join(landingAt, 'index.html'), 'utf8')) })
+  siteHeaders = `${siteHeaders.trimEnd()}
+
+${LANDING_HEADERS}`
+} else console.log(`assemble: no landing in ${relative(repo, realm)}: zahynailo.dev's / is the plain front page (node engine/sf/build.mjs)`)
+
 // The site's favicon, as its build published it under the blog.
 const favicon = siteFiles.get('blog/favicon.svg')
 if (!favicon) fail(`${relative(repo, site)} holds no blog/favicon.svg: cd site && npm run build`)
 placeWorld(favicon, 'favicon.svg')
 const personal = 'https://zahynailo.dev'
-const worldOrigin = 'https://voxelwright.world'
-const TITLE = 'Voxelwright — San Francisco'
+const worldOrigin = dev ? 'https://dev.voxels.world' : 'https://voxelwright.world'
+const TITLE = dev ? 'Voxelwright (Dev) — San Francisco' : 'Voxelwright — San Francisco'
 const DESCRIPTION = 'San Francisco at true size in 10 cm voxels, drawn live with WebGPU in the browser. Walk it, drive it, or make things in it by talking to your own AI.'
 const CARD_ALT = 'The Voxelwright plate over San Francisco’s voxel skyline: “San Francisco in 10 cm WebGPU voxels”, voxelwright.world.'
 const attr = (text) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 function worldPage(html) {
   // The built realm embeds its board destinations as JSON. Leave third-party and realm asset URLs alone.
+  // It opens on the map, as if PLAY had been pressed (#708, main.ts): the first view is zahynailo.dev's landing now.
   const page = html.replace(/(["'])\/blog\//g, `$1${personal}/blog/`)
+    .replace(/<html lang="en"/, '<html lang="en" data-opens="map"')
     .replace(/<title>[^<]*<\/title>/, `<title>${attr(TITLE)}</title>`)
     .replace('<link rel="icon" href="data:,">', '<link rel="icon" href="/favicon.svg" type="image/svg+xml">')
   const themeMeta = /<meta\s+name="theme-color"/i.test(page) ? '' : '<meta name="theme-color" content="#10141a">\n'
-  return page.replace('</head>', `${themeMeta}<link rel="manifest" href="/manifest.webmanifest">
+  const robotsMeta = dev ? '<meta name="robots" content="noindex, nofollow">\n' : ''
+  return page.replace('</head>', `${themeMeta}${robotsMeta}<link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -148,6 +173,7 @@ function assemble(folder, entries, headers, world) {
   }
   for (const [path, from] of entries) {
     mkdirSync(dirname(join(out, path)), { recursive: true })
+    if (typeof from === 'object') { writeFileSync(join(out, path), from.text); continue }
     if (!world || !path.endsWith('.html')) { cloneOrCopy(from, join(out, path)); continue }
     const html = readFileSync(from, 'utf8')
     page(path, path === 'index.html' ? worldPage(html) : html)
@@ -155,7 +181,7 @@ function assemble(folder, entries, headers, world) {
 
   if (world) {
     page('404.html', NOT_FOUND)
-    writeFileSync(join(out, 'robots.txt'), 'User-agent: *\nAllow: /\n')
+    writeFileSync(join(out, 'robots.txt'), dev ? 'User-agent: *\nDisallow: /\n' : 'User-agent: *\nAllow: /\n')
     // Build the PWA service worker with a deterministic shell version and precache list from the assembled output.
     const isCoreShell = (p) => (
       p === 'manifest.webmanifest' ||
@@ -167,7 +193,9 @@ function assemble(folder, entries, headers, world) {
       /^assets\/(?:main|core)-[^/]+\.(?:js|wasm)$/.test(p) ||
       /^kit\/voxelmorphism(?:-[0-9a-f]+)?\.css$/.test(p) ||
       /^loading-[^/]+\.webp$/.test(p) ||
-      /^kit\/fonts\/.*\.woff2$/.test(p) ||
+      p === 'kit/fonts/vox-zakon/vox-zakon-400-normal.woff2' ||
+      p === 'kit/fonts/vox-zakon/vox-zakon-text-400-normal.woff2' ||
+      p === 'kit/fonts/ibm-plex-sans/ibm-plex-sans-latin-wght-normal.woff2' ||
       /^icons\/icon-(?:192|512)\.png$/.test(p)
     )
     const precachePaths = [...entries.keys()].filter(isCoreShell).sort()
@@ -183,17 +211,27 @@ function assemble(folder, entries, headers, world) {
       .replace("/*PRECACHE*/['/', '/manifest.webmanifest', '/favicon.svg']", JSON.stringify(precacheUrls))
     writeFileSync(join(out, 'sw.js'), swSource)
 
+    const indexHtml = existsSync(join(out, 'index.html')) ? readFileSync(join(out, 'index.html'), 'utf8') : ''
+    const linkedMain = indexHtml.match(/<script\s+type="module"\s+src="(?:\.\.\/|\.\/|\/)?(assets\/main-[^"/?#]+\.js)"/)?.[1]
+    const mainEntry = (linkedMain && entries.has(linkedMain) ? linkedMain : null) ?? [...entries.keys()].filter((p) => /^assets\/main-[^/]+\.js$/.test(p)).sort()[0]
+    const earlyHints = mainEntry ? [
+      '# Early Hints (103): start fetching the entry module before the HTML body finishes arriving.',
+      '/',
+      `  Link: </${mainEntry}>; rel=modulepreload`,
+    ] : []
     const security = Object.entries(securityHeaders([...hashes].sort())).map(([name, value]) => `  ${name}: ${value}`)
     // Workers static assets reads at most 2,000 characters a line.
-    if (security.some((line) => line.length > 2000)) fail('a security header line is over 2,000 characters: too many inline scripts')
-    writeFileSync(join(out, '_headers'), [
+    if (security.some((line) => line.length >= 2000)) fail('a security header line is over 2,000 characters: too many inline scripts')
+    const worldHeaders = [
       '# The realm (engine/dist-sf). Security headers on everything (worker.mjs holds them; the CSP names the inline',
       '# scripts of the pages above by hash). The release pointer is asked for every time, so a new pin shows at once; the',
       '# release itself and the binary files are sent by worker.mjs, which sets their headers.',
       '/*',
       ...security,
+      ...(dev ? ['  X-Robots-Tag: noindex, nofollow'] : []),
       '/current.json',
       '  Cache-Control: no-cache',
+      ...earlyHints,
       '# The service worker is revalidated on every visit so shell updates take effect promptly.',
       '/sw.js',
       '  Cache-Control: no-cache',
@@ -202,8 +240,10 @@ function assemble(folder, entries, headers, world) {
       '  Cache-Control: public, max-age=3600',
       '/icons/*',
       '  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000',
-      '# The loader\'s pictures are named by their content.',
+      '# The loader\'s pictures, posters, postcards and films are named by their content.',
       '/loading-*.webp',
+      '  Cache-Control: public, max-age=31536000, immutable',
+      '/loader-*',
       '  Cache-Control: public, max-age=31536000, immutable',
       '# Content-hashed engine bundles, chunks, WebAssembly core and stylesheet.',
       '/assets/*',
@@ -213,10 +253,18 @@ function assemble(folder, entries, headers, world) {
       '# Fonts keep their names but almost never change: a week, then checked in the background for a month.',
       '/kit/fonts/*',
       '  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000',
+      '# Pre-generated AI audio beds and SFX change only with an audio pack rebuild.',
+      '/page/sound/ai/*',
+      '  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000',
       '',
       headers,
-    ].join('\n'))
+    ].join('\n')
+    const over = worldHeaders.split('\n').find((line) => line.length >= 2000)
+    if (over) fail(`a _headers line in ${folder} is ${over.length} characters: Workers static assets allows under 2,000`)
+    writeFileSync(join(out, '_headers'), worldHeaders)
   } else if (headers) {
+    const over = headers.split('\n').find((line) => line.length >= 2000)
+    if (over) fail(`a _headers line in ${folder} is ${over.length} characters: Workers static assets allows under 2,000`)
     writeFileSync(join(out, '_headers'), headers)
   }
   const all = files(out), bytes = all.reduce((n, f) => n + statSync(f).size, 0), biggest = Math.max(...all.map((f) => statSync(f).size))
@@ -225,5 +273,5 @@ function assemble(folder, entries, headers, world) {
   if (biggest > 25 * 1048576) fail('a file over 25 MiB: over the Workers limit for one static asset')
 }
 
-assemble('dist', siteFiles, siteHeaders, false)
-assemble('dist-world', worldFiles, '', true)
+if (!worldOnly) assemble('dist', siteFiles, siteHeaders, false)
+assemble(dev ? 'dist-world-dev' : 'dist-world', worldFiles, '', true)

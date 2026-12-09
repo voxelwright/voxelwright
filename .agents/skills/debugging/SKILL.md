@@ -34,11 +34,11 @@ seen failing on the old code.
 ## Our ground truth
 
 - **Units in traces.** `engine.pose` and keyframe poses are metres; the core, recorder vehicles, picks, rewind
-  and `world.mjs` are cells (1 cell = 10 cm, `M = 10`). `G = 98.0` cells/s², `STEP = 1/120` s (`bodies.rs`).
+  and `world.mjs` are cells (1 cell = 10 cm, `M = 10`). `G = 98.0` cells/s², `STEP = 1/120` s (`bodies/mod.rs`).
   San Francisco's arrival is about x 516,467, z 664,023 cells, where a world `f32` moves in steps of 1/32 cell in
   x and 1/16 in z; bodies now count from a floating `Origin` (#331).
 - **What watches.** The flight recorder (`engine/page/recorder.ts`) is always on: 30 s of 5 Hz keyframes, events,
-  edits, and 24 anomaly kinds (`AnomalyKind`), plus a crash breadcrumb in `localStorage` that survives a killed
+  edits, and 25 anomaly kinds (`AnomalyKind`), plus a crash breadcrumb in `localStorage` that survives a killed
   tab and becomes `unclean_exit` on the next boot. `scan.mjs` clusters inbox traces; `replay.mjs` replays one.
 - **What does not.** Replay is not deterministic: 5 Hz inputs, wall-clock sleeps, unseeded `Math.random()` in
   page modules, no state hash. Rust panics reach JS as `RuntimeError: unreachable` with no message (`panic =

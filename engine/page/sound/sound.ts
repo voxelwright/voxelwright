@@ -6,12 +6,13 @@
 // by the first pointer-up, touch-end, click or key anywhere: a touch going down is not enough for a browser, its
 // coming up is. On an iPhone the ringer switch silences a page's sound unless the page says it is playing something
 // (navigator.audioSession), so it says so.
-import { ACOUSTIC, NOTE, SET, BUS } from './dsp.ts'
+import { ACOUSTIC, DUCK, NOTE, SET, BUS, TIER } from './dsp.ts'
+import { mixer, OPEN_HZ, type Mixer } from './mixer.ts'
 import { compile, type Patch } from './patch.ts'
 import { createAiAudio, cueOf, makeCeilingCurve, type AiAudio } from './ai.ts'
 import { applyPathToHear, type AcousticProbe, type RoomAcoustics } from './acoustics.ts'
 
-export { ACOUSTIC, SET, BUS }
+export { ACOUSTIC, DUCK, SET, BUS, TIER }
 /** Metres a second. */
 const SPEED = 343
 /** Cells in a metre. */
@@ -38,12 +39,14 @@ export interface Play {
   room?: number
   /** Metres at which it is half as loud as close to: a hammer blow 4, a charge 40. */
   reach?: number
-  /** Which bus (BUS): the world's unless said. `BUS.head` is for a spell's own sounds: the world's hush and the ears' dullness (SET.worldHush, SET.earMuffle) do not reach it. */
+  /** Which bus (BUS): the world's unless said. `BUS.head` is for a spell's own sounds: the world's hush and the ears' dullness (SET.worldHush, SET.earMuffle) do not reach it. `BUS.impact` is the player's tier of the racing mix (crashes, horns, pass-bys: never ducked) and `BUS.ambient` the city's (ducked first). */
   bus?: number
   /** -1 to 1, for what is heard in the head. */
   pan?: number
   /** Whether it waits for sound to cross the distance (a blast does; default yes). */
   travels?: boolean
+  /** Force AudioWorklet synthesis instead of AI SFX sample playback (e.g. to match a held synth patch). */
+  synth?: boolean
 }
 export interface Told { voices: number; stolen: number; peak: number; held: number; dropped: number; reset: number; ms: number; worst: number; blocks: number; frame: number; /** The names of the held tones that sound now. */ named?: number[] }
 
@@ -77,22 +80,30 @@ export interface Sound {
   readonly told: Told | null
   /** What this thread has spent on sound, ms a frame, smoothed. */
   readonly spent: number
+  /** The racing mix: set what the race is doing (`racing`) and the tiers duck and dull as `mixer.ts` says. Optional for offline test doubles. */
+  readonly mixer?: Mixer
   /** A node everything passes, for a meter or a recorder. */
   readonly out: AudioNode
   /** Google AI (Lyria 3 / Flow Music) audio playback layer (optional for offline test doubles). */
   readonly ai?: AiAudio
   /** Attaches or clears a live voxel-acoustics probe used by `hear()` for wall occlusion and breach diffraction. */
+  vehicleAcoustics?(packet: Float32Array, dt: number): void
   setAcoustics?(probe: AcousticProbe | null): void
   /** Applies a 20-float Rust `RoomSignature` buffer atomically to the synthesiser's room FDN and early-reflection taps. */
   acoustics?(room: RoomAcoustics | Float32Array): void
+  /** Permanently silences and suspends audio for this session (e.g. after fatal GPU loss) so visibility/touch never wakes it. */
+  silence?(): void
   flush(): void
 }
 
 export interface SoundOpts {
+  vehicleAcoustics?: boolean
   /** Override URL for `ai/manifest.json` (used by tests). */
   aiManifestUrl?: string
   /** Initial playback mode ('ai' uses Google AI assets when present; 'synth' forces procedural AudioWorklet). */
   aiMode?: 'ai' | 'synth'
+  /** Each combustion car plays its own simulated engine (`?engines=sim`, #715). */
+  simEngines?: boolean
   /** Optional live voxel-acoustics probe for real-time wall occlusion and breach diffraction. */
   acoustics?: AcousticProbe | null
 }
@@ -103,8 +114,9 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   if (session) try { session.type = 'playback' } catch { /* an older Safari: the switch decides */ }
   const context = new AudioContext({ latencyHint: 'interactive' })
   await context.audioWorklet.addModule(new URL('./dsp.ts', import.meta.url))
-  const node = new AudioWorkletNode(context, 'village-voice', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] })
-  const ai = createAiAudio(context, { manifestUrl: opts.aiManifestUrl, initialMode: opts.aiMode })
+  const vehicle = opts.vehicleAcoustics === true
+  const node = new AudioWorkletNode(context, 'village-voice', { processorOptions: { vehicle }, numberOfInputs: vehicle ? 1 : 0, numberOfOutputs: 1, outputChannelCount: [2] })
+  const ai = createAiAudio(context, { vehicleInput: vehicle ? node : undefined, manifestUrl: opts.aiManifestUrl, initialMode: opts.aiMode, simEngines: opts.simEngines })
   // Merge AudioWorklet synth and Google AI sample/music buses into one master ceiling stage (-1 dBFS) -> out -> destination.
   const mix = context.createGain()
   const limiter = context.createWaveShaper()
@@ -117,15 +129,40 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   limiter.connect(out)
   out.connect(context.destination)
   let told: Told | null = null
-  node.port.onmessage = (e: MessageEvent<Told>) => { told = e.data }
+  // Bound the control queue to one in-flight update and the latest frame.
+  let vehicleBusy = false, latestVehicle: Float32Array | null = null, latestDt = 0
+  const sendVehicle = (packet: Float32Array, dt: number) => {
+    if (vehicleBusy) { latestVehicle = packet; latestDt = dt; return }
+    vehicleBusy = true
+    node.port.postMessage({ vehicle: packet, dt })
+  }
+  node.port.onmessage = (e: MessageEvent<Told | 'stats-ready' | 'vehicle-ready'>) => {
+    if (e.data === 'vehicle-ready') {
+      vehicleBusy = false
+      if (latestVehicle) { sendVehicle(latestVehicle, latestDt); latestVehicle = null }
+      return
+    }
+    if (e.data === 'stats-ready') node.port.postMessage('stats')
+    else told = e.data
+  }
 
   // Any touch or key starts it, and starts it again after a call, a lock or a switch of apps has stopped it.
-  let hidden = false
-  const wake = () => { if (context.state !== 'running' && !hidden) void context.resume().catch(() => {}) }
-  for (const type of ['pointerup', 'touchend', 'click', 'keydown']) addEventListener(type, wake, { capture: true, passive: true })
+  let hidden = false, silenced = false
+  const wake = () => { if (!silenced && context.state !== 'running' && !hidden) void context.resume().catch(() => {}) }
+  const wakeTypes = ['pointerup', 'touchend', 'click', 'keydown'] as const
+  for (const type of wakeTypes) addEventListener(type, wake, { capture: true, passive: true })
   // If audio init was deferred past first picture and the visitor already interacted meanwhile, resume right away.
   if (navigator.userActivation?.hasBeenActive) wake()
-  document.addEventListener('visibilitychange', () => { hidden = document.hidden; if (hidden) void context.suspend().catch(() => {}); else if (navigator.userActivation?.hasBeenActive ?? true) wake() })
+  const onVis = () => { hidden = document.hidden; if (hidden || silenced) void context.suspend().catch(() => {}); else if (navigator.userActivation?.hasBeenActive ?? true) wake() }
+  document.addEventListener('visibilitychange', onVis)
+  const silence = () => {
+    if (silenced) return
+    silenced = true
+    for (const type of wakeTypes) removeEventListener(type, wake, { capture: true })
+    document.removeEventListener('visibilitychange', onVis)
+    try { out.gain.setValueAtTime(0, context.currentTime) } catch { /* context closed */ }
+    void context.suspend().catch(() => {})
+  }
 
   const ids = new Map<Patch, number>(), spare: number[] = []
   let last = 0
@@ -141,6 +178,41 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   let lastPathTrans = 1, lastPathOccl = 0, lastPathDiff = 0, lastPathCut = 20000
   const lastPathDir: [number, number, number] = [0, 0, -1]
   let notes: number[] = [], sets: number[] = [], spent = 0, held = 1
+  // The racing mix. The synthesiser ducks its own tiers from `DUCK` (before the room); the sample layer is told the same
+  // gains by scaling the levels it was asked for, so one mixer rules both and neither is ducked twice (the synthesiser is
+  // given what was asked, the samples what was asked times the tier's gain).
+  const racing = mixer()
+  // The sample layer starts its music bus at 0.95 and nothing may ask for it before the radio does, so the duck starts from there.
+  const raw = new Float32Array(53), seen = Float32Array.of(1, 1, 1, OPEN_HZ, OPEN_HZ, OPEN_HZ), sent = new Float32Array(53)
+  const workletSent = new Float32Array(53).fill(NaN)
+  raw[SET.music] = sent[SET.music] = 0.95
+  const tierOf = new Int8Array(53).fill(-1)
+  for (const w of [SET.rain, SET.wind, SET.fire, SET.surf, SET.waymoAvas, SET.policeSiren]) tierOf[w] = TIER.ambience
+  tierOf[SET.rumble] = TIER.world; tierOf[SET.music] = TIER.radio
+  let mixAt = context.currentTime
+  const duckTargets = [DUCK.world, DUCK.radio, DUCK.ambience, DUCK.worldLp, DUCK.radioLp, DUCK.ambienceLp]
+  const mixStep = () => {
+    const t = context.currentTime, dt = t - mixAt
+    mixAt = t
+    if (!(dt > 0)) return
+    racing.step(dt)
+    const g = racing.gain, c = racing.cutoff
+    for (let k = 0; k < 6; k++) {
+      const v = k < 3 ? g[k + 1] : c[k - 2]
+      if (Math.abs(v - seen[k]) > (k < 3 ? 0.002 : 4) || (v === (k < 3 ? 1 : OPEN_HZ) && seen[k] !== v)) {
+        seen[k] = v; sets.push(duckTargets[k], v)
+        // The sample layer is dulled by the same cutoffs: the music bus for the radio, the city's own beds for the ambience.
+        if (k === 4) ai.lowpass('radio', v); else if (k === 5) ai.lowpass('ambience', v)
+      }
+    }
+    // What the sample layer plays is scaled the same way, when the scale moved.
+    for (let w = 0; w < raw.length; w++) {
+      const tier = tierOf[w]
+      if (tier < 0) continue
+      const v = raw[w] * g[tier]
+      if (Math.abs(v - sent[w]) > 0.002 * Math.max(1, raw[w])) { sent[w] = v; ai.set(w, v) }
+    }
+  }
 
   const clearPathCache = () => { lastPathX = NaN }
   const hear = (at: readonly [number, number, number], reach = 4) => {
@@ -187,15 +259,18 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     }
     const whenSec = (how.when ?? context.currentTime + (how.after ?? 0)) + late
     // One-shot built-in cues use Google AI generated/sliced audio when available; held notes, playable instruments,
-    // custom realm-rule patches, and ungenerated cues fall back seamlessly to AudioWorklet synthesis.
-    if (name === 0) {
+    // custom realm-rule patches, explicit synth-forced calls, and ungenerated cues fall back seamlessly to AudioWorklet synthesis.
+    if (name === 0 && !how.synth) {
       const cue = cueOf(patch)
+      const busId = how.bus ?? BUS.world
+      const tier = busId === BUS.world ? TIER.world : busId === BUS.ambient ? TIER.ambience : -1
+      const dull = tier < 0 ? OPEN_HZ : racing.cutoff[tier]
       if (cue && ai.playSfx(cue, {
-        gain,
+        gain: tier < 0 ? gain : gain * racing.gain[tier],
         pan,
-        lp,
+        lp: dull < OPEN_HZ ? (lp > 0 ? Math.min(lp, dull) : dull) : lp,
         when: whenSec,
-        bus: how.bus ?? BUS.world,
+        bus: busId === BUS.impact || busId === BUS.ambient ? BUS.world : busId,
         size: how.size ?? 1,
         force: how.force ?? 0.7,
         dur: how.dur,
@@ -214,7 +289,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     return true
   }
   return {
-    context, out, ai,
+    context, out, ai, mixer: racing,
     get running() { return context.state === 'running' },
     get told() { return told },
     get spent() { return spent },
@@ -235,12 +310,14 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       ear.right = [Math.cos(yaw), Math.sin(yaw)]
       ear.ahead = [Math.sin(yaw), -Math.cos(yaw)]
       clearPathCache()
+      mixStep()
       flush()
     },
     setAcoustics(next) {
       probe = next
       clearPathCache()
     },
+    vehicleAcoustics: vehicle ? sendVehicle : undefined,
     acoustics(room) {
       const raw = room instanceof Float32Array ? room : room.raw
       if (raw.length >= 1 && Number.isFinite(raw[0])) roomEnclosure = Math.max(0, Math.min(1, raw[0]))
@@ -248,12 +325,21 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     },
     set(which, value) {
       if (which === ACOUSTIC.enclosure && Number.isFinite(value)) roomEnclosure = Math.max(0, Math.min(1, value))
-      const handledByAi = ai.set(which, value)
-      sets.push(which, handledByAi ? 0 : value)
+      if (which >= 0 && which < raw.length) raw[which] = value
+      const tier = which >= 0 && which < tierOf.length ? tierOf[which] : -1
+      const scaled = tier < 0 ? value : value * racing.gain[tier]
+      if (tier >= 0) sent[which] = scaled
+      const handledByAi = ai.set(which, scaled)
+      const outVal = handledByAi ? 0 : value
+      if (which < 0 || which >= workletSent.length || workletSent[which] !== outVal) {
+        if (which >= 0 && which < workletSent.length) workletSent[which] = outVal
+        sets.push(which, outVal)
+      }
     },
     hush(bus) {
       if (bus === BUS.music) ai.hushMusic(0.08)
       node.port.postMessage({ hush: bus })
     },
+    silence,
   }
 }

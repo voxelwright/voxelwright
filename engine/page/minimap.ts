@@ -2,8 +2,11 @@
 // Renders on the engine's existing GPUDevice via MapGpu (4x MSAA WebGPU) with a razor-sharp 2D Canvas
 // overlay for border-gliding compass & destination pips, directional player arrow, street/landmark labels,
 // and interactive click-to-route GPS navigation.
+import { actions } from './actions.ts'
 import { MapGpu, cameraMatrices, projectMapPoint, unprojectToGround, type MapCamera } from './map-gpu.ts'
 import { computeMultiStopRoute, computeRoute, describeSpot, formatDistance, snapToRoad, trackRoute, type GpsRoute, type GpsStop, type MultiStopRoute, type RouteProgress } from './gps.ts'
+import { MOMENTUM_DECAY, projectMomentum, rubberBand } from '../kit/src/core/motion.js'
+import { isWorstData, WORST_DATA } from './hud-shell.ts'
 import {
   SEARCH_CATEGORIES,
   buildSearchIndex,
@@ -88,6 +91,114 @@ export interface MapSystemOptions {
   onVisit?(x: number, z: number, name: string, cam: MapCameraSnapshot): Promise<boolean | void> | boolean | void
   /** Optional indoor store floorplan state (switches minimap into GTA 6 indoor store radar with pink target dots). */
   interior?: () => IndoorMapState | null
+  /**
+   * Draws a layer of its own over the corner map's picture, under its pins and the player's arrow (a race's route,
+   * checkpoints and rivals, features/racing.ts). `project` puts a world place (metres) on the canvas in CSS pixels, or
+   * null behind the camera.
+   */
+  layer?: (ctx: CanvasRenderingContext2D, map: { project(x: number, z: number): readonly [number, number, ...number[]] | null; pxPerMetre: number; bounds: null }) => void
+  /**
+   * Places of a kind the player can use, pinned on both maps (#711: the garages, features/garages.ts): a round badge
+   * with a glyph, kept at the corner map's edge when off it, named on the full map.
+   */
+  markers?: () => readonly MapMarker[]
+}
+
+/** A pin on both maps (`markers`): where (metres), its name, its badge's colour and glyph (an SVG path in a 24-unit box). */
+export interface MapMarker { x: number; z: number; name: string; colour: string; glyph: string }
+
+const markerGlyphs = new Map<string, Path2D>()
+/**
+ * Draws `markers` (a badge each, `r` px, its glyph white), named if `named` where its name has room (no two names over
+ * each other: the nearer the middle is named first). With `edge`, the nearest one off the canvas (the way to it from
+ * the middle) is kept at its edge, so one of a kind is always in reach and a city of them is not a ring round it.
+ */
+function drawMarkers(ctx: CanvasRenderingContext2D, markers: readonly MapMarker[], project: (x: number, z: number) => readonly number[] | null, w: number, h: number, r: number, edge: boolean, named: boolean) {
+  const seen: { m: MapMarker; x: number; y: number; off: boolean; d: number }[] = []
+  let nearestOff: (typeof seen)[number] | null = null
+  for (const m of markers) {
+    const p = project(m.x, m.z)
+    if (!p) continue
+    const [x, y] = p, off = x < r || y < r || x > w - r || y > h - r, d = Math.hypot(x - w / 2, y - h / 2)
+    if (!off) seen.push({ m, x, y, off, d })
+    else if (edge && (!nearestOff || d < nearestOff.d)) nearestOff = { m, x, y, off, d }
+  }
+  if (nearestOff) seen.push(nearestOff)
+  seen.sort((a, b) => a.d - b.d)
+  // Where each pin's badge is drawn (on the full map it stands on a stem above its place). A pin whose badge would
+  // cover a nearer one's is left out until the map is zoomed in far enough to part them (#733: two shops a door apart).
+  const kept: { m: MapMarker; x: number; y: number; off: boolean }[] = []
+  for (const { m, off, ...at } of seen) {
+    let { x, y } = at
+    if (off) { x = Math.max(r + 2, Math.min(w - r - 2, x)); y = Math.max(r + 2, Math.min(h - r - 2, y)) }
+    const by = named ? y - (r + 7) : y
+    if (named && kept.some((k) => Math.hypot(k.x - x, k.y - by) < r * 2 + 2)) continue
+    kept.push({ m, x, y: by, off })
+  }
+  // The pins first, then their names over them all, so no pin's stem or badge is drawn across a name.
+  for (const { m, x, y, off } of kept) {
+    ctx.save()
+    ctx.globalAlpha = off ? 0.82 : 1
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.4)'
+    ctx.shadowBlur = 4
+    // On the full map a pin stands over its place on a stem, so the player's arrow there does not hide it.
+    if (named) {
+      const foot = y + r + 7
+      ctx.beginPath()
+      ctx.moveTo(x - r * 0.5, foot - r - 4)
+      ctx.lineTo(x + r * 0.5, foot - r - 4)
+      ctx.lineTo(x, foot)
+      ctx.closePath()
+      ctx.fillStyle = m.colour
+      ctx.fill()
+    }
+    ctx.beginPath()
+    ctx.arc(x, y, r, 0, Math.PI * 2)
+    ctx.fillStyle = m.colour
+    ctx.fill()
+    ctx.shadowBlur = 0
+    ctx.lineWidth = 1.6
+    ctx.strokeStyle = '#ffffff'
+    ctx.stroke()
+    let glyph = markerGlyphs.get(m.glyph)
+    if (!glyph) { glyph = new Path2D(m.glyph); markerGlyphs.set(m.glyph, glyph) }
+    const s = (r * 1.25) / 24
+    ctx.translate(x - 12 * s, y - 12 * s)
+    ctx.scale(s, s)
+    ctx.fillStyle = '#ffffff'
+    ctx.fill(glyph)
+    ctx.restore()
+  }
+  if (!named) return
+  // A name goes to the right of its pin, or to its left where the right has no room on the canvas; never over
+  // another name or another pin (its badge and stem), the nearer the middle named first.
+  const pins = kept.map(({ x, y }): [number, number, number, number] => [x - r, y - r, x + r, y + r * 2 + 7])
+  const labels: [number, number, number, number][] = []
+  const hits = (box: readonly number[], own: number) => box[0] < 2 || box[2] > w - 2 || box[1] < 2 || box[3] > h - 2
+    || labels.some((b) => b[0] < box[2] && box[0] < b[2] && b[1] < box[3] && box[1] < b[3])
+    || pins.some((b, i) => i !== own && b[0] < box[2] && box[0] < b[2] && b[1] < box[3] && box[1] < b[3])
+  ctx.save()
+  ctx.font = '700 11.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
+  ctx.textBaseline = 'middle'
+  kept.forEach(({ m, x, y, off }, i) => {
+    if (off) return
+    const tw = ctx.measureText(m.name).width
+    const right: [number, number, number, number] = [x + r + 3, y - 8, x + r + 7 + tw, y + 8]
+    const left: [number, number, number, number] = [x - r - 7 - tw, y - 8, x - r - 3, y + 8]
+    const box = !hits(right, i) ? right : !hits(left, i) ? left : null
+    if (!box) return
+    labels.push(box)
+    const tx = box === right ? x + r + 5 : x - r - 5
+    // (On a dark plate, so the map's own marks, a one-way arrow or a tree, never show between its words.)
+    ctx.fillStyle = 'rgba(13, 17, 25, 0.78)'
+    ctx.beginPath()
+    ctx.roundRect(box[0], box[1] + 1, box[2] - box[0], box[3] - box[1] - 2, 4)
+    ctx.fill()
+    ctx.textAlign = box === right ? 'left' : 'right'
+    ctx.fillStyle = '#ffffff'
+    ctx.fillText(m.name, tx, y)
+  })
+  ctx.restore()
 }
 
 export type MapWaypoint = GpsStop
@@ -112,6 +223,8 @@ export interface MapSystem {
   readonly data: MapData | null
   /** Live 3D WebGPU minimap canvas (for in-car CarPlay dashboard blitting). */
   readonly canvas: HTMLCanvasElement
+  /** The live minimap's last frame as a texture of the page's device, for the car's screen to draw without leaving the GPU (map-gpu.ts `kept`); null until one is drawn after the first ask. */
+  readonly kept: { view: GPUTextureView; w: number; h: number } | null
   /** Live 2D minimap overlay canvas (player chevron, North compass, destination pins). */
   readonly overlayCanvas: HTMLCanvasElement
   /** True when the corner `#minimap` widget is docked onto the vehicle's 3D CarPlay screen. */
@@ -147,46 +260,90 @@ export interface MapSystem {
 }
 
 const STYLE = /* css */ `
-/* ── GTA VI-style 3D Minimap HUD ── */
+/* ── Surface 3: Slim Bolted Voxelmorphism 2.0 Corner Minimap (#812) ── */
+/* Compact desktop footprint (~164x102 px); play-hud.ts #where stands cleanly on --mm-h. */
+:root { --mm-w: min(164px, calc(100vw - 250px)); --mm-h: calc(var(--mm-w) * 102 / 164); }
 #minimap {
   position: fixed;
   left: max(18px, env(safe-area-inset-left));
   bottom: max(18px, env(safe-area-inset-bottom));
-  width: 244px;
-  height: 150px;
+  width: var(--mm-w);
+  height: var(--mm-h);
+  box-sizing: border-box;
+  padding: 3px;
+  border-radius: 7px;
+  background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%));
+  box-shadow:
+    0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset,
+    0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset,
+    0 8px 22px rgb(0 0 0 / 0.48),
+    0 1px 4px rgb(0 0 0 / 0.34);
+  backdrop-filter: var(--vx-hw-blur, none);
+  -webkit-backdrop-filter: var(--vx-hw-blur, none);
   z-index: 6;
   cursor: pointer;
   pointer-events: auto;
   user-select: none;
   -webkit-user-select: none;
   touch-action: manipulation;
-  transition: opacity 0.28s ease-out, transform 0.2s cubic-bezier(0.2, 0.85, 0.25, 1);
+  transition: opacity 0.24s ease-out, transform 0.18s cubic-bezier(0.23, 1, 0.32, 1);
 }
 #minimap[hidden] { display: none !important; }
 html.first #minimap { display: none !important; }
 html.map-open #minimap { opacity: 0; pointer-events: none; }
 #minimap.carplay-docked { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
 html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: none !important; }
-/* The tool bar (index.html #tools, 13 tools since #226) runs under the minimap's corner on a laptop screen: lift the minimap only when #tools is actually visible (not hidden by realm-ui / play-hud). */
+/* Lift the minimap on desktop when the legacy #tools bar is visible, or to seat the always-visible health bar beneath it.
+   (The bar is visible when it holds a button and realm-ui has not retired it with [hidden]. Not [style*=…]: inside a
+   :has() on html it made every inline style write on the page restyle about sixty elements, #974; nor :empty, which
+   would do the same for text. test/hud-mutations.mjs keeps both out.) */
 @media (pointer: fine) {
-  html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not(:empty):not([style*="display: none"]):not([style*="display:none"])) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
+  html:has(.police-hud:not([hidden]) .ph-health:not([hidden])) #minimap { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 24px); }
+  html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not([hidden]) > button) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
+  html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not([hidden]) > button):has(.police-hud:not([hidden]) .ph-health:not([hidden])) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 76px); }
 }
+
+#minimap .mm-screw {
+  position: absolute;
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 50%;
+  background: var(--vx-hw-screw, linear-gradient(135deg, #748894, #28333a));
+  box-shadow: 0 0.5px 1px rgb(0 0 0 / 0.72) inset, 0 0.5px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30));
+  pointer-events: none;
+  z-index: 3;
+}
+#minimap .mm-screw::after {
+  content: "";
+  position: absolute;
+  left: 0.7px;
+  right: 0.7px;
+  top: 1.4px;
+  height: 0.7px;
+  background: rgb(0 0 0 / 0.62);
+  transform: rotate(-32deg);
+}
+#minimap .mm-screw.tl { top: 2px; left: 2px; }
+#minimap .mm-screw.tr { top: 2px; right: 2px; }
+#minimap .mm-screw.bl { bottom: 2px; left: 2px; }
+#minimap .mm-screw.br { bottom: 2px; right: 2px; }
 
 #minimap .mm-clip {
   position: absolute;
-  inset: 0;
+  inset: 3px;
   border-radius: 4px;
   overflow: hidden;
-  background: #173642;
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.5), 0 1px 0 rgba(255, 255, 255, 0.14);
+  background: var(--vx-hw-well, #101519);
+  box-shadow: 0 1.5px 5px rgb(0 0 0 / 0.78) inset;
 }
 #minimap .mm-rim {
   position: absolute;
   inset: 0;
   border-radius: 4px;
-  border: 2px solid rgba(94, 114, 146, 0.45);
-  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.18), inset -1px -1px 0 rgba(6, 10, 18, 0.65);
+  border: 1px solid rgb(0 0 0 / 0.45);
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.08) inset, 0 -1px 0 rgb(0 0 0 / 0.45) inset;
   pointer-events: none;
+  transition: border-color 0.16s ease-out;
 }
 #minimap canvas, #world-map canvas {
   position: absolute !important;
@@ -195,34 +352,42 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   height: 100% !important;
   display: block;
 }
-/* Overlay extends 8 px past the rounded clip so border-gliding N and pink destination pips sit cleanly on the edge. */
+/* Overlay extends 6 px past the slim bezel so border-gliding N and destination pips sit cleanly on the edge. */
 #minimap .mm-ov {
-  inset: -8px !important;
-  width: calc(100% + 16px) !important;
-  height: calc(100% + 16px) !important;
+  inset: -6px !important;
+  width: calc(100% + 12px) !important;
+  height: calc(100% + 12px) !important;
   pointer-events: none;
+  z-index: 4;
 }
 #minimap .mm-key {
   position: absolute;
-  right: 8px;
-  bottom: 7px;
-  padding: 2px 6px;
-  border-radius: 5px;
-  background: rgba(12, 16, 22, 0.68);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  color: rgba(242, 246, 250, 0.88);
-  font: 600 10px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  right: 6px;
+  bottom: 6px;
+  padding: 1.5px 5px;
+  border-radius: 3.5px;
+  background: rgb(16 21 25 / 0.84);
+  border: 1px solid var(--vx-hw-rule, rgb(180 206 222 / 0.18));
+  color: #ede7dc;
+  font: 600 9.5px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
   letter-spacing: 0.04em;
   pointer-events: none;
-  opacity: 0.55;
-  transition: opacity 0.18s ease-out;
+  opacity: 0.74;
+  z-index: 5;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.55);
+  transition: opacity 0.16s ease-out;
 }
-#minimap:hover { transform: translateY(-1px); }
-#minimap:hover .mm-rim { border-color: rgba(255, 255, 255, 0.42); }
-#minimap:hover .mm-key { opacity: 1; }
-#minimap:focus-visible .mm-rim { border-color: #ff4fa0; box-shadow: 0 0 0 2px rgba(255, 42, 133, 0.55); }
+#minimap:focus-visible {
+  outline: 2px solid #5eead4;
+  outline-offset: 2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  #minimap:hover { transform: translateY(-1px); }
+  #minimap:hover .mm-rim { border-color: rgb(237 231 220 / 0.34); }
+  #minimap:hover .mm-key { opacity: 1; }
+}
 
-/* Touch layouts: keep bottom-left completely free for the floating thumb stick and place minimap cleanly in top-left. */
+/* Touch layouts: keep bottom-left free for the hollow thumb gimbal and place slim minimap at top-left. */
 @media (pointer: coarse) {
   #minimap .mm-key { display: none; }
   html.drawer #minimap,
@@ -237,14 +402,22 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
     top: calc(env(safe-area-inset-top, 0px) + 14px);
     bottom: auto;
     left: max(14px, calc(env(safe-area-inset-left) + 14px));
-    width: 124px;
-    height: 74px;
+    width: 104px;
+    height: 64px;
+    padding: 2.5px;
+    border-radius: 6px;
   }
-  #minimap .mm-clip, #minimap .mm-rim { border-radius: 3px; }
+  #minimap .mm-clip { inset: 2.5px; border-radius: 3.5px; }
+  #minimap .mm-rim { border-radius: 3.5px; }
+  #minimap .mm-screw { width: 3px; height: 3px; }
+  #minimap .mm-screw.tl { top: 1.5px; left: 1.5px; }
+  #minimap .mm-screw.tr { top: 1.5px; right: 1.5px; }
+  #minimap .mm-screw.bl { bottom: 1.5px; left: 1.5px; }
+  #minimap .mm-screw.br { bottom: 1.5px; right: 1.5px; }
   #minimap .mm-ov {
-    inset: -6px !important;
-    width: calc(100% + 12px) !important;
-    height: calc(100% + 12px) !important;
+    inset: -5px !important;
+    width: calc(100% + 10px) !important;
+    height: calc(100% + 10px) !important;
   }
 }
 @media (pointer: coarse) and (orientation: landscape) {
@@ -252,29 +425,60 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
     top: calc(env(safe-area-inset-top, 0px) + 14px);
     bottom: auto;
     left: max(14px, calc(env(safe-area-inset-left) + 14px));
-    width: 136px;
-    height: 78px;
+    width: 110px;
+    height: 66px;
+    padding: 2.5px;
+    border-radius: 6px;
   }
-  #minimap .mm-clip, #minimap .mm-rim { border-radius: 3px; }
+  #minimap .mm-clip { inset: 2.5px; border-radius: 3.5px; }
+  #minimap .mm-rim { border-radius: 3.5px; }
+  #minimap .mm-screw { width: 3px; height: 3px; }
+  #minimap .mm-screw.tl { top: 1.5px; left: 1.5px; }
+  #minimap .mm-screw.tr { top: 1.5px; right: 1.5px; }
+  #minimap .mm-screw.bl { bottom: 1.5px; left: 1.5px; }
+  #minimap .mm-screw.br { bottom: 1.5px; right: 1.5px; }
+  #minimap .mm-ov {
+    inset: -5px !important;
+    width: calc(100% + 10px) !important;
+    height: calc(100% + 10px) !important;
+  }
 }
 
-/* ── Full-Screen Interactive Map & GPS Navigator ── */
+/* ── Full-Screen Dark-Slate Cartographic SF Map (#812) ── */
 #world-map {
+  --wm-bg: #12161d;
+  --wm-surface: rgb(18 22 29 / 0.86);
+  --wm-surface-hi: rgb(22 27 36 / 0.94);
+  --wm-well: #1a202a;
+  --wm-border: rgb(237 231 220 / 0.13);
+  --wm-border-hi: rgb(237 231 220 / 0.25);
+  --wm-ink: #ede7dc;
+  --wm-ink-dim: rgb(237 231 220 / 0.66);
+  --wm-ink-faint: rgb(237 231 220 / 0.44);
+  --wm-terra: #d47245;
+  --wm-terra-hi: #df8054;
+  --wm-terra-lo: #b85e36;
+  --wm-cyan: #5eead4;
+  --wm-cyan-soft: rgb(94 234 212 / 0.14);
+  --wm-cyan-border: rgb(94 234 212 / 0.38);
+  --wm-blur: blur(16px) saturate(1.2);
+  --wm-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --wm-sheet-ease: var(--vx-sheet-ease, cubic-bezier(0.32, 0.72, 0, 1));
   position: fixed;
   inset: 0;
   z-index: 40;
-  background: #0d4b82;
+  background: var(--wm-bg);
   opacity: 0;
-  transform: scale(0.985);
+  transform: scale(0.988);
   pointer-events: none;
-  transition: opacity 0.18s ease-out, transform 0.2s cubic-bezier(0.2, 0.9, 0.25, 1);
+  transition: opacity 0.18s ease-out, transform 0.2s var(--wm-ease);
   user-select: none;
   -webkit-user-select: none;
   font: 500 13px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans", system-ui, sans-serif;
-  color: #eef3f8;
+  color: var(--wm-ink);
 }
 @keyframes wm-open {
-  from { opacity: 0.04; transform: scale(0.988); }
+  from { opacity: 0.04; transform: scale(0.99); }
   to { opacity: 1; transform: scale(1); }
 }
 #world-map[hidden] { display: none !important; }
@@ -283,7 +487,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   transform: scale(1);
   pointer-events: auto;
   transition: none;
-  animation: wm-open 0.16s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+  animation: wm-open 0.16s var(--wm-ease) both;
 }
 #world-map.dive {
   background: transparent;
@@ -292,7 +496,9 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   pointer-events: none;
 }
 #world-map.dive .wm-head,
+#world-map.dive .wm-close-wrap,
 #world-map.dive .wm-tools,
+#world-map.dive .wm-route-card,
 #world-map.dive .wm-dock,
 #world-map.dive .wm-search-here {
   opacity: 0;
@@ -308,7 +514,21 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 #world-map .wm-stage.dragging { cursor: grabbing; }
 #world-map .wm-ov { pointer-events: none; }
 
-/* Floating dark-glass cartographic HUD chrome + Apple Maps Quick Search */
+/* Expanded invisible >=44x44px hitboxes on touch controls without visually bloating chrome. */
+@media (pointer: coarse) {
+  #world-map .vx-hit-44 {
+    position: relative;
+  }
+  #world-map .vx-hit-44::before {
+    content: "";
+    position: absolute;
+    inset: min(0px, calc((100% - 44px) / 2));
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+/* Floating top-left dark-slate Search card + category filter chips */
 #world-map .wm-head {
   position: absolute;
   top: max(16px, calc(env(safe-area-inset-top) + 10px));
@@ -316,46 +536,59 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   display: flex;
   flex-direction: column;
   gap: 8px;
-  width: min(356px, calc(100vw - 260px));
+  width: min(348px, calc(100vw - 128px));
   max-height: calc(100vh - max(32px, calc(env(safe-area-inset-top) + env(safe-area-inset-bottom) + 28px)));
   pointer-events: none;
-  z-index: 4;
+  z-index: 6;
 }
 #world-map .wm-search {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px;
-  border-radius: 20px;
-  background: rgba(14, 21, 34, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.17);
-  backdrop-filter: blur(22px) saturate(1.45);
-  -webkit-backdrop-filter: blur(22px) saturate(1.45);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  padding: 9px 10px;
+  border-radius: 16px;
+  background: var(--wm-surface);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.44), 0 1px 0 rgb(255 255 255 / 0.06) inset;
   pointer-events: auto;
+  min-width: 0;
   min-height: 0;
-  transition: background 0.16s ease, box-shadow 0.16s ease;
+  transition: background-color 0.16s ease-out, border-color 0.16s ease-out, box-shadow 0.16s ease-out;
 }
 #world-map .wm-search.open {
-  background: rgba(13, 19, 31, 0.86);
-  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  background: var(--wm-surface-hi);
+  border-color: var(--wm-border-hi);
+  box-shadow: 0 16px 40px rgb(0 0 0 / 0.54), 0 1px 0 rgb(255 255 255 / 0.08) inset;
 }
 #world-map .wm-search-grab {
   display: none;
-  width: 38px;
-  height: 4px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.28);
-  margin: -2px auto 2px;
+  width: 100%;
+  height: 16px;
   border: 0;
   padding: 0;
-  cursor: pointer;
+  margin: -4px 0 -2px;
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+  place-items: center;
+}
+#world-map .wm-search-grab:active { cursor: grabbing; }
+#world-map .wm-search-grab::after {
+  content: "";
+  display: block;
+  width: 34px;
+  height: 3.5px;
+  border-radius: 999px;
+  background: rgb(237 231 220 / 0.28);
 }
 #world-map .wm-search-row {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+  min-width: 0;
 }
 #world-map .wm-search-box {
   flex: 1;
@@ -364,45 +597,51 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   align-items: center;
   gap: 8px;
   height: 38px;
-  padding: 0 10px 0 11px;
-  border-radius: 13px;
-  background: rgba(255, 255, 255, 0.09);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  transition: background 0.14s, border-color 0.14s, box-shadow 0.14s;
+  padding: 0 9px 0 11px;
+  border-radius: 11px;
+  background: var(--wm-well);
+  border: 1px solid var(--wm-border);
+  transition: background-color 0.14s ease-out, border-color 0.14s ease-out, box-shadow 0.14s ease-out;
 }
 #world-map .wm-search-box:focus-within {
-  background: rgba(255, 255, 255, 0.13);
-  border-color: rgba(255, 255, 255, 0.34);
-  box-shadow: 0 0 0 2px rgba(98, 168, 255, 0.25);
+  background: #202733;
+  border-color: var(--wm-cyan-border);
+  box-shadow: 0 0 0 2px rgb(94 234 212 / 0.16);
 }
 #world-map .wm-search-mag {
   flex: none;
-  color: rgba(220, 232, 246, 0.72);
+  color: var(--wm-ink-dim);
   display: grid;
   place-items: center;
 }
+/* Strictly 16px unconditionally to eliminate iOS Safari auto-zoom on focus. */
 #world-map .wm-search-input {
   flex: 1;
   min-width: 0;
   border: 0;
   outline: none;
   background: transparent;
-  color: #ffffff;
-  font: 500 14px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  color: var(--wm-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans", system-ui, sans-serif;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.25;
   padding: 0;
-  caret-color: #ff4fa0;
+  caret-color: var(--wm-cyan);
+  user-select: text;
+  -webkit-user-select: text;
 }
 #world-map .wm-search-input::placeholder {
-  color: rgba(210, 224, 240, 0.62);
+  color: var(--wm-ink-faint);
 }
 #world-map .wm-search-input::-webkit-search-cancel-button { display: none; }
 #world-map .wm-search-kbd {
   flex: none;
   padding: 1px 6px;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.11);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: rgba(226, 236, 248, 0.72);
+  border-radius: 4px;
+  background: rgb(237 231 220 / 0.08);
+  border: 1px solid var(--wm-border);
+  color: var(--wm-ink-dim);
   font: 600 11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
   pointer-events: none;
 }
@@ -410,50 +649,52 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 #world-map .wm-search.has-text .wm-search-kbd { display: none; }
 #world-map .wm-search-clear {
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   border: 0;
-  background: rgba(255, 255, 255, 0.26);
-  color: #0e1622;
+  background: rgb(237 231 220 / 0.22);
+  color: #12161d;
   font: 700 13px/1 system-ui, sans-serif;
   cursor: pointer;
   display: grid;
   place-items: center;
   padding: 0;
+  transition: background-color 0.14s ease-out;
 }
-#world-map .wm-search-clear:hover { background: rgba(255, 255, 255, 0.42); }
 #world-map .wm-search-clear[hidden] { display: none; }
 #world-map .wm-search-close {
   flex: none;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.1);
-  color: #f3f7fc;
-  font: 500 19px/1 system-ui, sans-serif;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--wm-border);
+  background: var(--wm-well);
+  color: var(--wm-ink);
+  font: 500 18px/1 system-ui, sans-serif;
   cursor: pointer;
   display: grid;
   place-items: center;
   padding: 0;
-  transition: background 0.14s, transform 0.12s;
+  transition: background-color 0.14s ease-out, border-color 0.14s ease-out, transform 0.12s var(--wm-ease);
 }
-#world-map .wm-search-close:hover { background: rgba(255, 255, 255, 0.2); }
 #world-map .wm-search-close:active { transform: scale(0.94); }
 #world-map .wm-search-close[hidden] { display: none; }
 
-/* Horizontal Apple Maps category pills */
+/* Horizontal category filter chips — touch-action: pan-x prevents map pan/scroll bleed */
 #world-map .wm-cat-strip {
   flex: none;
   display: flex;
-  gap: 6px;
+  gap: 5px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
   scrollbar-width: none;
-  padding: 1px 0 2px;
+  padding: 1px 16px 2px 2px;
   margin: 0 -2px;
-  padding-inline: 2px;
   -webkit-overflow-scrolling: touch;
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 18px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 18px), transparent 100%);
 }
 #world-map .wm-cat-strip::-webkit-scrollbar { display: none; }
 #world-map .wm-cat-strip[hidden] { display: none; }
@@ -462,50 +703,45 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 11px 0 6px;
+  height: 30px;
+  padding: 0 11px 0 8px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  background: rgba(255, 255, 255, 0.09);
-  color: #f3f7fc;
-  font: 600 12.5px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  border: 1px solid var(--wm-border);
+  background: var(--wm-well);
+  color: var(--wm-ink);
+  font: 500 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   white-space: nowrap;
   cursor: pointer;
-  touch-action: manipulation;
-  transition: background 0.14s, border-color 0.14s, transform 0.12s;
-}
-#world-map .wm-cat-pill:hover {
-  background: rgba(255, 255, 255, 0.18);
-  border-color: rgba(255, 255, 255, 0.28);
+  touch-action: pan-x;
+  transition: background-color 0.14s ease-out, border-color 0.14s ease-out, color 0.14s ease-out, transform 0.12s var(--wm-ease);
 }
 #world-map .wm-cat-pill:active { transform: scale(0.97); }
 #world-map .wm-cat-pill.on {
-  background: var(--cat-bg, #ff2a85);
-  border-color: rgba(255, 255, 255, 0.36);
-  color: #ffffff;
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.28);
+  background: var(--wm-ink);
+  border-color: transparent;
+  color: #12161d;
+  font-weight: 600;
 }
 #world-map .wm-cat-ico {
-  width: 21px;
-  height: 21px;
-  border-radius: 50%;
+  width: 16px;
+  height: 16px;
   display: grid;
   place-items: center;
-  color: #ffffff;
+  color: var(--wm-ink-dim);
   flex: none;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
 #world-map .wm-cat-pill.on .wm-cat-ico {
-  background: rgba(0, 0, 0, 0.22) !important;
+  color: #12161d;
 }
 
-/* Expanded search panel body (Recents, Suggested, Autocomplete, Category Results) */
+/* Expanded search panel body */
 #world-map .wm-search-body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
   min-height: 0;
-  max-height: min(440px, calc(100vh - 250px));
+  max-height: min(390px, calc(100vh - 280px));
 }
 #world-map .wm-search-body[hidden] { display: none; }
 #world-map .wm-filter-bar {
@@ -514,33 +750,34 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   align-items: center;
   gap: 6px;
   overflow-x: auto;
+  touch-action: pan-x;
   scrollbar-width: none;
 }
 #world-map .wm-filter-bar::-webkit-scrollbar { display: none; }
 #world-map .wm-filter-bar[hidden] { display: none; }
 #world-map .wm-filter-pill {
   flex: none;
-  height: 28px;
+  height: 27px;
   padding: 0 11px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(235, 243, 252, 0.9);
-  font: 600 12px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  border: 1px solid var(--wm-border);
+  background: var(--wm-well);
+  color: var(--wm-ink-dim);
+  font: 600 11.5px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.14s, color 0.14s, border-color 0.14s;
+  touch-action: pan-x;
+  transition: background-color 0.14s ease-out, color 0.14s ease-out, border-color 0.14s ease-out;
 }
-#world-map .wm-filter-pill:hover { background: rgba(255, 255, 255, 0.16); }
 #world-map .wm-filter-pill.on {
-  background: rgba(255, 255, 255, 0.94);
-  color: #101824;
+  background: var(--wm-ink);
+  color: #12161d;
   border-color: transparent;
 }
 #world-map .wm-filter-count {
   margin-left: auto;
-  font: 600 11.5px/1 -apple-system, system-ui, sans-serif;
-  color: rgba(206, 222, 238, 0.74);
+  font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--wm-ink-dim);
   white-space: nowrap;
   padding-right: 2px;
   font-variant-numeric: tabular-nums;
@@ -554,9 +791,11 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding-right: 2px;
+  padding: 4px 2px 10px 0;
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+  scrollbar-color: rgb(237 231 220 / 0.2) transparent;
+  mask-image: linear-gradient(180deg, transparent 0%, rgb(0 0 0 / 0.5) 2.5%, #000 7%, #000 90%, rgb(0 0 0 / 0.5) 95.5%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgb(0 0 0 / 0.5) 2.5%, #000 7%, #000 90%, rgb(0 0 0 / 0.5) 95.5%, transparent 100%);
 }
 #world-map .wm-sec-head {
   display: flex;
@@ -565,60 +804,67 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   padding: 2px 4px 0;
 }
 #world-map .wm-sec-title {
-  font: 700 12.5px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
-  color: rgba(244, 248, 254, 0.94);
-  letter-spacing: 0.01em;
+  font: 600 11px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--wm-ink-dim);
 }
 #world-map .wm-sec-action {
   border: 0;
   background: transparent;
-  color: #6ab5ff;
+  color: var(--wm-cyan);
   font: 600 11.5px/1 -apple-system, system-ui, sans-serif;
   cursor: pointer;
-  padding: 2px 4px;
+  padding: 3px 6px;
   border-radius: 6px;
+  transition: background-color 0.14s ease-out;
 }
-#world-map .wm-sec-action:hover { background: rgba(106, 181, 255, 0.14); }
 #world-map .wm-list-group {
   display: flex;
   flex-direction: column;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  background: rgb(26 32 42 / 0.72);
+  border: 1px solid var(--wm-border);
   overflow: hidden;
 }
 #world-map .wm-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 11px;
+  padding: 9px 10px;
   border: 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  border-bottom: 1px solid rgb(237 231 220 / 0.07);
   background: transparent;
-  color: #f4f8fc;
+  color: var(--wm-ink);
   text-align: left;
   cursor: pointer;
   width: 100%;
+  min-width: 0;
   font: inherit;
-  transition: background 0.12s;
+  transition: background-color 0.12s ease-out;
 }
 #world-map .wm-row:last-child { border-bottom: 0; }
-#world-map .wm-row:hover,
 #world-map .wm-row.hi {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgb(237 231 220 / 0.08);
 }
 #world-map .wm-row.sel {
-  background: rgba(255, 42, 133, 0.18);
+  background: var(--wm-cyan-soft);
 }
 #world-map .wm-row-ico {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   display: grid;
   place-items: center;
   flex: none;
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  background: #141922;
+  border: 1px solid var(--wm-border-hi);
+  color: var(--wm-ink);
+}
+#world-map .wm-row.sel .wm-row-ico {
+  background: var(--wm-ink);
+  border-color: transparent;
+  color: #12161d;
 }
 #world-map .wm-row-info {
   flex: 1;
@@ -628,8 +874,8 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   gap: 2px;
 }
 #world-map .wm-row-name {
-  font: 600 13.5px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-  color: #ffffff;
+  font: 600 13px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  color: var(--wm-ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -637,7 +883,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 #world-map .wm-row-sub {
   font-size: 11.5px;
   line-height: 1.25;
-  color: rgba(206, 221, 238, 0.78);
+  color: var(--wm-ink-dim);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -645,21 +891,21 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 #world-map .wm-row-addr {
   font-size: 11px;
   line-height: 1.25;
-  color: rgba(182, 200, 222, 0.64);
+  color: var(--wm-ink-faint);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 #world-map .wm-row-dist {
   flex: none;
-  font: 600 11.5px/1 -apple-system, system-ui, sans-serif;
-  color: rgba(214, 228, 244, 0.76);
+  font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--wm-ink-dim);
   font-variant-numeric: tabular-nums;
 }
 #world-map .wm-empty {
-  padding: 18px 12px;
+  padding: 16px 12px;
   text-align: center;
-  color: rgba(210, 224, 240, 0.76);
+  color: var(--wm-ink-dim);
   font-size: 12.5px;
   display: flex;
   flex-direction: column;
@@ -667,27 +913,29 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   gap: 8px;
 }
 #world-map .wm-empty-btn {
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.1);
-  color: #ffffff;
+  border: 1px solid var(--wm-border-hi);
+  background: var(--wm-well);
+  color: var(--wm-ink);
   font: 600 12px/1 -apple-system, system-ui, sans-serif;
   padding: 7px 12px;
   border-radius: 999px;
   cursor: pointer;
+  transition: background-color 0.14s ease-out;
 }
-#world-map .wm-empty-btn:hover { background: rgba(255, 255, 255, 0.2); }
 
-/* Subtle hover status line below search when collapsed */
+/* Subtle hover status chip below search when collapsed — strict ellipsis truncation */
 #world-map .wm-hover-pill {
   align-self: flex-start;
   max-width: 100%;
-  padding: 4px 11px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 5px 11px;
   border-radius: 999px;
-  background: rgba(11, 17, 25, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  color: rgba(218, 230, 242, 0.84);
+  background: var(--wm-surface);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  color: var(--wm-ink-dim);
   font-size: 11.5px;
   white-space: nowrap;
   overflow: hidden;
@@ -696,131 +944,326 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 }
 #world-map .wm-hover-pill[hidden] { display: none; }
 
-/* Apple Maps "Search here" floating pill when panned away during active search */
+/* Floating "Search here" pill when panned away during active search */
 #world-map .wm-search-here {
   position: absolute;
   left: 50%;
-  bottom: calc(max(16px, calc(env(safe-area-inset-bottom) + 10px)) + 74px);
+  top: max(16px, calc(env(safe-area-inset-top) + 10px));
   transform: translateX(-50%);
-  z-index: 5;
-  height: 36px;
-  padding: 0 18px;
+  z-index: 7;
+  height: 34px;
+  padding: 0 16px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  background: rgba(16, 25, 40, 0.84);
-  backdrop-filter: blur(18px) saturate(1.4);
-  -webkit-backdrop-filter: blur(18px) saturate(1.4);
-  color: #ffffff;
-  font: 600 13.5px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.42);
+  border: 1px solid var(--wm-cyan-border);
+  background: var(--wm-surface-hi);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  color: var(--wm-ink);
+  font: 600 12.5px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.42);
   cursor: pointer;
   pointer-events: auto;
-  transition: background 0.14s, transform 0.14s;
+  transition: background-color 0.14s ease-out, transform 0.14s var(--wm-ease);
 }
-#world-map .wm-search-here:hover { background: rgba(26, 39, 60, 0.92); transform: translateX(-50%) translateY(-1px); }
 #world-map .wm-search-here:active { transform: translateX(-50%) scale(0.97); }
 #world-map .wm-search-here[hidden] { display: none; }
 
-#world-map .wm-route-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 10px 9px 12px;
-  border-radius: 13px;
-  background: rgba(14, 16, 24, 0.84);
-  border: 1px solid rgba(255, 45, 136, 0.45);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36), 0 0 18px rgba(255, 42, 133, 0.16);
+/* Top-right Close button */
+#world-map .wm-close-wrap {
+  position: absolute;
+  top: max(16px, calc(env(safe-area-inset-top) + 10px));
+  right: max(16px, calc(env(safe-area-inset-right) + 10px));
+  z-index: 7;
   pointer-events: auto;
 }
+#world-map .wm-close {
+  border: 1px solid var(--wm-border);
+  border-radius: 999px;
+  height: 36px;
+  padding: 0 13px;
+  background: var(--wm-surface);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  color: var(--wm-ink);
+  font: 600 12.5px/1 -apple-system, system-ui, sans-serif;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.36);
+  touch-action: manipulation;
+  transition: background-color 0.14s ease-out, border-color 0.14s ease-out;
+}
+#world-map .wm-close kbd {
+  padding: 1.5px 5px;
+  border-radius: 4px;
+  background: rgb(237 231 220 / 0.1);
+  border: 1px solid var(--wm-border);
+  font: 600 10px/1.2 ui-monospace, SFMono-Regular, monospace;
+  color: var(--wm-ink-dim);
+}
+
+/* Compact Right-Side Vertical Map Control Rail (3D / 2D · ◎ · + · −) */
+#world-map .wm-tools {
+  position: absolute;
+  right: max(16px, calc(env(safe-area-inset-right) + 10px));
+  bottom: max(16px, calc(env(safe-area-inset-bottom) + 10px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px;
+  gap: 2px;
+  border-radius: 999px;
+  background: var(--wm-surface);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.42), 0 1px 0 rgb(255 255 255 / 0.06) inset;
+  pointer-events: auto;
+  z-index: 6;
+}
+#world-map .wm-rail-sep {
+  width: 18px;
+  height: 1px;
+  background: var(--wm-border);
+  margin: 2px 0;
+  pointer-events: none;
+}
+#world-map .wm-btn {
+  border: 0;
+  border-radius: 999px;
+  width: 32px;
+  height: 30px;
+  padding: 0;
+  background: transparent;
+  color: var(--wm-ink-dim);
+  font: 600 11px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: manipulation;
+  transition: background-color 0.14s ease-out, color 0.14s ease-out;
+}
+#world-map .wm-btn.wm-zoom-in,
+#world-map .wm-btn.wm-zoom-out {
+  font-size: 16px;
+  font-weight: 500;
+}
+#world-map .wm-btn.wm-center {
+  font-size: 14px;
+}
+#world-map .wm-btn.on {
+  background: var(--wm-cyan-soft);
+  color: var(--wm-cyan);
+  box-shadow: 0 0 0 1px var(--wm-cyan-border) inset;
+}
+
+/* POI Detail Card (Desktop bottom-left floating card / Mobile draggable snap-point sheet) */
+#world-map .wm-route-card {
+  position: absolute;
+  left: max(16px, calc(env(safe-area-inset-left) + 10px));
+  bottom: max(16px, calc(env(safe-area-inset-bottom) + 10px));
+  width: min(312px, calc(100vw - 88px));
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 13px 13px;
+  border-radius: 16px;
+  background: var(--wm-surface-hi);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  box-shadow: 0 14px 36px rgb(0 0 0 / 0.52), 0 1px 0 rgb(255 255 255 / 0.06) inset;
+  pointer-events: auto;
+  z-index: 7;
+  touch-action: pan-x;
+  will-change: transform;
+  transition: transform 240ms var(--wm-sheet-ease), opacity 180ms ease-out;
+}
 #world-map .wm-route-card[hidden] { display: none; }
+#world-map .wm-sheet-grab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  height: 18px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  cursor: grab;
+  touch-action: none;
+}
+#world-map .wm-sheet-grab:active { cursor: grabbing; }
+#world-map .wm-sheet-grab i {
+  display: block;
+  width: 32px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgb(237 231 220 / 0.28);
+  transition: background-color 0.14s ease-out;
+}
+#world-map .wm-route-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+}
 #world-map .wm-route-dot {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
+  margin-top: 5px;
   border-radius: 50%;
   flex: none;
-  background: #ff2a85;
-  box-shadow: 0 0 0 3px rgba(255, 42, 133, 0.25), 0 0 10px #ff2a85;
+  background: var(--wm-cyan);
+  box-shadow: 0 0 0 3px var(--wm-cyan-soft);
 }
 #world-map .wm-route-info {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   min-width: 0;
   flex: 1;
 }
 #world-map .wm-route-name {
-  font-weight: 650;
-  font-size: 13px;
-  color: #ffffff;
+  font-weight: 600;
+  font-size: 14.5px;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: var(--wm-ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 #world-map .wm-route-meta {
   font-size: 11.5px;
-  color: rgba(255, 186, 218, 0.92);
+  line-height: 1.3;
+  color: var(--wm-ink-dim);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#world-map .wm-route-extra {
+  display: none;
+  padding-top: 8px;
+  border-top: 1px solid rgb(237 231 220 / 0.09);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--wm-ink-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#world-map .wm-route-card[data-snap="mid"] .wm-route-extra:not(:empty) {
+  display: block;
+}
+#world-map .wm-route-acts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+  margin-top: 2px;
 }
 #world-map .wm-visit {
-  flex: none;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
   border: 0;
-  background: #ff2a85;
-  color: #ffffff;
-  font: 600 12px/1 -apple-system, system-ui, sans-serif;
+  background: linear-gradient(180deg, var(--wm-terra-hi) 0%, var(--wm-terra) 100%);
+  color: #fff8f2;
+  font: 600 12.5px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   cursor: pointer;
   white-space: nowrap;
-  box-shadow: 0 2px 10px rgba(255, 42, 133, 0.35);
+  box-shadow: 0 1px 0 rgb(255 224 200 / 0.28) inset, 0 2px 10px rgb(0 0 0 / 0.32);
+  transition: filter 0.14s ease-out, transform 0.12s var(--wm-ease);
 }
-#world-map .wm-visit:hover { background: #ff4496; }
+#world-map .wm-visit:active { transform: scale(0.97); }
 #world-map .wm-visit[hidden] { display: none; }
+#world-map .wm-set-route {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--wm-cyan-border);
+  background: var(--wm-cyan-soft);
+  color: var(--wm-cyan);
+  font: 600 12.5px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease-out, border-color 0.14s ease-out, transform 0.12s var(--wm-ease);
+}
+#world-map .wm-set-route:active { transform: scale(0.97); }
+#world-map .wm-set-route[hidden] { display: none; }
+#world-map .wm-route-acts:has(.wm-visit[hidden]) {
+  grid-template-columns: 1fr;
+}
+#world-map .wm-clear {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid var(--wm-border);
+  background: var(--wm-well);
+  color: var(--wm-ink-dim);
+  font: 600 15px/1 system-ui, sans-serif;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  transition: background-color 0.14s ease-out, color 0.14s ease-out, border-color 0.14s ease-out;
+}
+
+/* Pre-entry starting-location picker preserves centered Play here placement & >=48px CTA */
 #world-map .wm-entry-hint { display: none; }
 #world-map.entry-pick .wm-route-card:not([hidden]) {
+  position: static;
+  width: auto;
   display: grid;
   gap: 10px;
   flex: none;
   padding: 14px;
-  border-radius: 17px;
-  background: rgba(14, 16, 24, 0.94);
+  border-radius: 16px;
+  background: var(--wm-surface-hi);
+  touch-action: auto;
 }
+#world-map.entry-pick .wm-sheet-grab,
 #world-map.entry-pick .wm-route-dot,
+#world-map.entry-pick .wm-route-extra,
+#world-map.entry-pick .wm-set-route,
 #world-map.entry-pick .wm-clear,
 #world-map.entry-pick .wm-hint,
 #world-map.entry-pick.search-open .wm-dock { display: none; }
+#world-map.entry-pick .wm-route-acts {
+  grid-template-columns: 1fr;
+}
 #world-map.entry-pick .wm-route-name {
-  font-size: 23px;
+  font-size: 22px;
   line-height: 1.15;
   white-space: normal;
   overflow-wrap: anywhere;
 }
 #world-map.entry-pick .wm-route-meta {
-  margin-top: 4px;
-  color: #cbd5e2;
+  margin-top: 3px;
+  color: var(--wm-ink-dim);
   font-size: 13px;
 }
 #world-map.entry-pick .wm-route-meta:empty { display: none; }
 #world-map.entry-pick .wm-visit {
   min-height: 48px;
   height: auto;
-  border-radius: 10px;
-  padding: 8px 15px;
-  background: #be115d;
-  font-size: 18px;
+  border-radius: 11px;
+  padding: 10px 16px;
+  background: linear-gradient(180deg, var(--wm-terra-hi) 0%, var(--wm-terra-lo) 100%);
+  font-size: 17px;
   font-weight: 700;
   line-height: 1.2;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 2px 14px rgba(255, 42, 133, 0.3);
+  box-shadow: 0 1px 0 rgb(255 224 200 / 0.28) inset, 0 4px 16px rgb(0 0 0 / 0.36);
 }
-#world-map.entry-pick .wm-visit:hover { background: #cc1466; }
-#world-map.entry-pick .wm-visit:active { background: #a90e50; }
-#world-map.entry-pick .wm-visit:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #world-map.entry-pick .wm-entry-hint {
   display: block;
   margin: 0;
-  color: #cbd5e2;
-  font-size: 13px;
+  color: var(--wm-ink-dim);
+  font-size: 12.5px;
   text-align: center;
 }
 #world-map.entry-pick :is(.wm-places, .wm-cat-strip) {
@@ -832,6 +1275,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
     position: fixed;
     top: calc(50% + 20px);
     left: 50%;
+    bottom: auto;
     transform: translateX(-50%);
     box-sizing: border-box;
     width: 320px;
@@ -845,6 +1289,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
     width: min(320px, calc(100vw - 404px));
   }
 }
+
 #world-map .wm-loading {
   position: absolute;
   left: 50%;
@@ -855,13 +1300,13 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   gap: 10px;
   padding: 10px 16px;
   border-radius: 999px;
-  background: rgba(11, 17, 25, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  color: #eef4fa;
+  background: var(--wm-surface-hi);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  color: var(--wm-ink);
   font: 600 13px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.42);
   pointer-events: none;
 }
 #world-map .wm-loading[hidden] { display: none; }
@@ -869,221 +1314,108 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.24);
-  border-top-color: #ff2a85;
+  border: 2px solid rgb(237 231 220 / 0.22);
+  border-top-color: var(--wm-cyan);
   animation: wm-spin 0.75s linear infinite;
 }
 @keyframes wm-spin { to { transform: rotate(360deg); } }
-#world-map .wm-clear {
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.08);
-  color: #eef3f8;
-  font: 600 15px/1 system-ui, sans-serif;
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-}
-#world-map .wm-clear:hover { background: rgba(255, 42, 133, 0.28); border-color: rgba(255, 42, 133, 0.55); }
 
-#world-map .wm-tools {
-  position: absolute;
-  top: max(16px, calc(env(safe-area-inset-top) + 10px));
-  right: max(16px, calc(env(safe-area-inset-right) + 10px));
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  pointer-events: auto;
-}
-#world-map .wm-group {
-  display: flex;
-  padding: 3px;
-  gap: 2px;
-  border-radius: 12px;
-  background: rgba(11, 17, 25, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
-}
-#world-map .wm-btn {
-  border: 0;
-  border-radius: 9px;
-  min-width: 34px;
-  height: 34px;
-  padding: 0 10px;
-  background: transparent;
-  color: rgba(232, 239, 246, 0.86);
-  font: 600 12.5px/1 -apple-system, system-ui, sans-serif;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  touch-action: manipulation;
-  transition: background 0.14s, color 0.14s;
-}
-#world-map .wm-btn:hover { background: rgba(255, 255, 255, 0.12); color: #ffffff; }
-#world-map .wm-btn.on { background: #ff2a85; color: #ffffff; box-shadow: 0 2px 10px rgba(255, 42, 133, 0.42); }
-#world-map .wm-btn kbd {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.14);
-  font: 600 10.5px/1.3 ui-monospace, SFMono-Regular, monospace;
-  color: rgba(255, 255, 255, 0.88);
-}
-
+/* Quick Places bottom-center dock (clears bottom-left POI card & bottom-right control rail) */
 #world-map .wm-dock {
   position: absolute;
   left: 50%;
   bottom: max(16px, calc(env(safe-area-inset-bottom) + 10px));
   transform: translateX(-50%);
-  max-width: calc(100vw - 32px);
+  max-width: min(540px, calc(100vw - 160px));
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   pointer-events: none;
+  z-index: 5;
+}
+#world-map:has(.wm-route-card:not([hidden])):not(.entry-pick) .wm-dock {
+  max-width: min(500px, calc(100vw - 690px));
+}
+@media (max-width: 980px) {
+  #world-map:has(.wm-route-card:not([hidden])):not(.entry-pick) .wm-dock {
+    display: none;
+  }
 }
 #world-map .wm-places {
   display: flex;
-  gap: 6px;
-  padding: 5px;
-  border-radius: 14px;
-  background: rgba(11, 17, 25, 0.76);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
+  gap: 5px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--wm-surface);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.36);
   max-width: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
   scrollbar-width: none;
   pointer-events: auto;
 }
 #world-map .wm-places::-webkit-scrollbar { display: none; }
 #world-map .wm-chip {
   flex: none;
-  border: 0;
-  border-radius: 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
   padding: 6px 11px;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(235, 242, 248, 0.9);
-  font: 600 12px/1.2 -apple-system, system-ui, sans-serif;
+  background: transparent;
+  color: var(--wm-ink-dim);
+  font: 500 12px/1.2 -apple-system, system-ui, sans-serif;
   white-space: nowrap;
   cursor: pointer;
-  touch-action: manipulation;
-  transition: background 0.14s, color 0.14s;
+  touch-action: pan-x;
+  transition: background-color 0.14s ease-out, color 0.14s ease-out;
 }
-#world-map .wm-chip:hover { background: rgba(255, 255, 255, 0.18); color: #ffffff; }
-#world-map .wm-chip.on { background: #ff2a85; color: #ffffff; }
-
+#world-map .wm-chip.on {
+  background: var(--wm-ink);
+  color: #12161d;
+  font-weight: 600;
+}
 #world-map .wm-hint {
-  padding: 4px 11px;
+  max-width: 100%;
+  padding: 3.5px 11px;
   border-radius: 999px;
-  background: rgba(11, 17, 25, 0.66);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: rgba(220, 232, 244, 0.78);
-  font-size: 11.5px;
+  background: rgb(18 22 29 / 0.72);
+  border: 1px solid rgb(237 231 220 / 0.09);
+  color: var(--wm-ink-faint);
+  font-size: 11px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-@media (pointer: coarse) {
-  #world-map .wm-btn { min-width: 38px; height: 38px; }
-  #world-map .wm-btn kbd { display: none; }
-  #world-map .wm-search-kbd { display: none; }
-  #world-map .wm-chip { padding: 8px 13px; font-size: 13px; }
-  #world-map .wm-hint { font-size: 11px; }
-  #world-map .wm-cat-pill { height: 36px; padding: 0 13px 0 7px; font-size: 13px; }
-  #world-map .wm-row { padding: 10px 12px; }
-}
-/* Landscape phone: compact Apple Maps left floating frosted card leaving map open on right. */
-@media (max-height: 460px) and (min-width: 560px) {
-  #world-map .wm-head {
-    top: max(10px, calc(env(safe-area-inset-top) + 6px));
-    left: max(12px, calc(env(safe-area-inset-left) + 8px));
-    width: min(304px, 44vw);
-    max-height: calc(100vh - max(20px, calc(env(safe-area-inset-bottom) + 14px)));
-  }
-  #world-map .wm-search { padding: 8px; border-radius: 17px; }
-  #world-map .wm-search-body { max-height: calc(100vh - 150px); }
-  #world-map .wm-hover-pill { display: none; }
-  #world-map.search-open .wm-dock { display: none; }
-  #world-map.search-open .wm-search-here {
-    left: calc(min(304px, 44vw) + (100vw - min(304px, 44vw)) * 0.5);
-    bottom: max(14px, calc(env(safe-area-inset-bottom) + 8px));
-  }
-}
-/* Narrow viewports (portrait phone): top toolbar, compact search bar below it when idle, and Apple Maps frosted bottom sheet when open! */
-@media (max-width: 680px) and (min-height: 461px), (max-width: 559px) {
-  #world-map .wm-tools {
-    left: max(12px, env(safe-area-inset-left));
-    right: max(12px, env(safe-area-inset-right));
-    top: max(12px, calc(env(safe-area-inset-top) + 8px));
-    justify-content: space-between;
-  }
-  #world-map .wm-head {
-    top: calc(max(12px, calc(env(safe-area-inset-top) + 8px)) + 50px);
-    left: max(12px, env(safe-area-inset-left));
-    right: max(12px, env(safe-area-inset-right));
-    width: auto;
-    max-height: none;
-  }
-  #world-map .wm-hover-pill { display: none; }
-  #world-map.search-open .wm-dock { display: none; }
-  #world-map.entry-pick:not(.search-open) .wm-cat-strip { display: none; }
-  #world-map.search-open .wm-search {
-    position: fixed;
-    left: max(8px, env(safe-area-inset-left));
-    right: max(8px, env(safe-area-inset-right));
-    bottom: max(8px, env(safe-area-inset-bottom));
-    z-index: 8;
-    max-height: 70vh;
-    border-radius: 22px;
-    padding: 10px 11px 12px;
-  }
-  #world-map.search-open .wm-search-grab { display: block; }
-  #world-map.search-open .wm-search-body { max-height: calc(70vh - 118px); }
-  #world-map.search-open.search-results:not(.search-tall) .wm-search {
-    max-height: 43vh;
-  }
-  #world-map.search-open.search-results:not(.search-tall) .wm-search-body {
-    max-height: calc(43vh - 112px);
-  }
-  #world-map.search-open .wm-search-here {
-    bottom: calc(43vh + max(18px, env(safe-area-inset-bottom)));
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  #minimap, #world-map { transition: none !important; animation: none !important; }
-}
-/* ── Multi-Stop GPS Reorderable Stop List (Apple Maps / Google Maps style) ── */
+/* Multi-Stop GPS Reorderable Stop List */
 #world-map .wm-stops {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  margin-top: 6px;
-  padding: 8px 10px;
+  padding: 9px 10px;
   border-radius: 14px;
-  background: rgba(11, 17, 26, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: var(--wm-surface-hi);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
   pointer-events: auto;
-  max-height: 220px;
+  max-height: 210px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 #world-map .wm-stops[hidden] { display: none; }
 #world-map .wm-stops-hdr {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font: 700 10.5px/1.2 -apple-system, system-ui, sans-serif;
+  font: 600 10.5px/1.2 -apple-system, system-ui, sans-serif;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: rgba(220, 232, 248, 0.72);
+  color: var(--wm-ink-dim);
   padding-bottom: 2px;
 }
 #world-map .wm-stop-row {
@@ -1091,9 +1423,10 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   align-items: center;
   gap: 8px;
   padding: 6px 8px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 9px;
+  background: var(--wm-well);
+  border: 1px solid rgb(237 231 220 / 0.08);
+  min-width: 0;
 }
 #world-map .wm-stop-num {
   width: 20px;
@@ -1102,21 +1435,21 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font: 800 11px/1 -apple-system, system-ui, sans-serif;
-  color: #fff;
+  font: 700 11px/1 ui-monospace, SFMono-Regular, monospace;
+  color: #12161d;
   flex: none;
 }
 #world-map .wm-stop-copy { min-width: 0; flex: 1; }
 #world-map .wm-stop-name {
   font: 600 12px/1.2 -apple-system, system-ui, sans-serif;
-  color: #f4f7fb;
+  color: var(--wm-ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 #world-map .wm-stop-sub {
   font: 500 10.5px/1.2 -apple-system, system-ui, sans-serif;
-  color: rgba(215, 226, 242, 0.68);
+  color: var(--wm-ink-dim);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1126,14 +1459,231 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   width: 24px;
   height: 24px;
   border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.08);
-  color: #eef3f8;
-  font: 700 11px/1 -apple-system, system-ui, sans-serif;
+  border: 1px solid var(--wm-border);
+  background: rgb(237 231 220 / 0.06);
+  color: var(--wm-ink);
+  font: 600 11px/1 -apple-system, system-ui, sans-serif;
   cursor: pointer;
+  transition: background-color 0.12s ease-out;
 }
-#world-map .wm-stop-mv:hover:not(:disabled) { background: rgba(255, 255, 255, 0.2); }
 #world-map .wm-stop-mv:disabled { opacity: 0.3; cursor: default; }
+
+/* Keyboard focus indicators */
+#world-map :is(button, input):focus-visible {
+  outline: 2px solid var(--wm-cyan);
+  outline-offset: 1px;
+}
+#world-map .wm-search-input:focus-visible {
+  outline: none;
+}
+
+/* Fine-pointer hover states strictly gated */
+@media (hover: hover) and (pointer: fine) {
+  #world-map .wm-search-clear:hover { background: rgb(237 231 220 / 0.38); }
+  #world-map .wm-search-close:hover { background: #232b38; border-color: var(--wm-border-hi); }
+  #world-map .wm-cat-pill:hover { background: #232b38; border-color: var(--wm-border-hi); }
+  #world-map .wm-cat-pill.on:hover { background: #f5f0e7; border-color: transparent; }
+  #world-map .wm-filter-pill:hover { background: #232b38; color: var(--wm-ink); }
+  #world-map .wm-filter-pill.on:hover { background: #f5f0e7; color: #12161d; }
+  #world-map .wm-sec-action:hover { background: var(--wm-cyan-soft); }
+  #world-map .wm-row:hover { background: rgb(237 231 220 / 0.08); }
+  #world-map .wm-row.sel:hover { background: rgb(94 234 212 / 0.20); }
+  #world-map .wm-empty-btn:hover { background: #232b38; }
+  #world-map .wm-search-here:hover { background: #202733; transform: translateX(-50%) translateY(-1px); }
+  #world-map .wm-close:hover { background: #202733; border-color: var(--wm-border-hi); }
+  #world-map .wm-btn:hover { background: rgb(237 231 220 / 0.10); color: var(--wm-ink); }
+  #world-map .wm-btn.on:hover { background: rgb(94 234 212 / 0.22); color: var(--wm-cyan); }
+  #world-map .wm-visit:hover { filter: brightness(1.07); }
+  #world-map .wm-set-route:hover { background: rgb(94 234 212 / 0.22); border-color: rgb(94 234 212 / 0.56); }
+  #world-map .wm-clear:hover { background: rgb(212 114 69 / 0.24); border-color: rgb(212 114 69 / 0.52); color: var(--wm-ink); }
+  #world-map .wm-sheet-grab:hover i { background: rgb(237 231 220 / 0.48); }
+  #world-map .wm-chip:hover { background: rgb(237 231 220 / 0.10); color: var(--wm-ink); }
+  #world-map .wm-chip.on:hover { background: #f5f0e7; color: #12161d; }
+  #world-map .wm-stop-mv:hover:not(:disabled) { background: rgb(237 231 220 / 0.16); }
+}
+
+@media (pointer: coarse) {
+  #world-map .wm-btn { width: 38px; height: 38px; font-size: 12px; }
+  #world-map .wm-tools { gap: 4px; padding: 5px; }
+  #world-map .wm-close kbd { display: none; }
+  #world-map .wm-search-kbd { display: none; }
+  #world-map .wm-chip { padding: 8px 13px; font-size: 13px; }
+  #world-map .wm-hint { font-size: 11px; }
+  #world-map .wm-cat-pill { height: 34px; padding: 0 13px 0 9px; font-size: 12.5px; }
+  #world-map .wm-row { padding: 10px 12px; }
+  #world-map .wm-visit, #world-map .wm-set-route { height: 42px; font-size: 13.5px; }
+}
+
+/* Landscape phone: compact left search card + compact bottom-left sheet + right rail */
+@media (max-height: 460px) and (min-width: 560px) {
+  #world-map .wm-head {
+    top: max(10px, calc(env(safe-area-inset-top) + 6px));
+    left: max(12px, calc(env(safe-area-inset-left) + 8px));
+    width: min(304px, 44vw);
+    max-height: calc(100vh - max(20px, calc(env(safe-area-inset-bottom) + 14px)));
+  }
+  #world-map .wm-search { padding: 8px; border-radius: 14px; }
+  #world-map .wm-search-body { max-height: calc(100vh - 148px); }
+  #world-map .wm-hover-pill { display: none; }
+  #world-map.search-open .wm-dock,
+  #world-map.search-open .wm-route-card { display: none; }
+  #world-map .wm-route-card {
+    left: max(12px, calc(env(safe-area-inset-left) + 8px));
+    bottom: max(10px, calc(env(safe-area-inset-bottom) + 6px));
+    width: min(304px, 44vw);
+  }
+  #world-map.search-open .wm-search-here {
+    left: calc(min(304px, 44vw) + (100vw - min(304px, 44vw)) * 0.5);
+  }
+}
+
+/* Narrow / portrait phone: top search bar + top-right close + right vertical rail + draggable bottom sheets */
+@media (max-width: 680px) and (min-height: 461px), (max-width: 559px) {
+  #world-map .wm-close-wrap {
+    top: max(12px, calc(env(safe-area-inset-top) + 8px));
+    right: max(12px, env(safe-area-inset-right));
+  }
+  #world-map .wm-close {
+    height: 38px;
+    padding: 0 12px;
+  }
+  #world-map .wm-tools {
+    top: calc(max(12px, calc(env(safe-area-inset-top) + 8px)) + 50px);
+    bottom: auto;
+    right: max(12px, env(safe-area-inset-right));
+  }
+  #world-map .wm-head {
+    top: max(12px, calc(env(safe-area-inset-top) + 8px));
+    left: max(12px, env(safe-area-inset-left));
+    right: calc(max(12px, env(safe-area-inset-right)) + 72px);
+    width: auto;
+    max-height: none;
+  }
+  #world-map .wm-hover-pill { display: none; }
+  #world-map.search-open .wm-dock,
+  #world-map.search-open .wm-route-card:not(.entry-keep) { display: none; }
+  #world-map.entry-pick:not(.search-open) .wm-cat-strip { display: none; }
+  #world-map.entry-pick .wm-head {
+    top: calc(max(12px, calc(env(safe-area-inset-top) + 8px)) + 48px);
+    right: max(12px, env(safe-area-inset-right));
+  }
+  #world-map:not(.entry-pick) .wm-route-card {
+    left: max(8px, env(safe-area-inset-left));
+    right: max(8px, env(safe-area-inset-right));
+    bottom: max(8px, env(safe-area-inset-bottom));
+    width: auto;
+    border-radius: 18px;
+  }
+  #world-map.search-open .wm-search {
+    position: fixed;
+    left: max(8px, env(safe-area-inset-left));
+    right: max(8px, env(safe-area-inset-right));
+    bottom: max(8px, env(safe-area-inset-bottom));
+    z-index: 8;
+    max-height: 70vh;
+    border-radius: 20px;
+    padding: 8px 11px 12px;
+    transition: transform 240ms var(--wm-sheet-ease), max-height 220ms var(--wm-sheet-ease);
+  }
+  #world-map.search-open .wm-search-grab { display: grid; }
+  #world-map.search-open .wm-search-body { max-height: calc(70vh - 118px); }
+  #world-map.search-open.search-results:not(.search-tall) .wm-search {
+    max-height: 43vh;
+  }
+  #world-map.search-open.search-results:not(.search-tall) .wm-search-body {
+    max-height: calc(43vh - 112px);
+  }
+  #world-map.search-open .wm-search-here {
+    top: calc(max(12px, calc(env(safe-area-inset-top) + 8px)) + 48px);
+  }
+}
+
+/* Accessibility: reduced transparency (media query + user toggle html[data-vx-solid="1"]) */
+@media (prefers-reduced-transparency: reduce) {
+  #minimap {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  #minimap .mm-key { background: #101519; }
+  #world-map {
+    --wm-surface: #141920;
+    --wm-surface-hi: #161c24;
+    --wm-blur: none;
+  }
+  #world-map .wm-search,
+  #world-map .wm-route-card,
+  #world-map .wm-tools,
+  #world-map .wm-close,
+  #world-map .wm-places,
+  #world-map .wm-stops,
+  #world-map .wm-hover-pill,
+  #world-map .wm-search-here,
+  #world-map .wm-loading {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+html[data-vx-solid="1"] #minimap {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html[data-vx-solid="1"][data-vx-finish="smoke"] #minimap {
+  background: linear-gradient(180deg, #323842 0%, #1a1e24 100%);
+}
+html[data-vx-solid="1"][data-vx-finish="opal"] #minimap {
+  background: linear-gradient(180deg, #eef3f7 0%, #cbd7e0 100%);
+}
+html[data-vx-solid="1"] #minimap .mm-key { background: #101519; }
+html[data-vx-solid="1"] #world-map {
+  --wm-surface: #141920;
+  --wm-surface-hi: #161c24;
+  --wm-blur: none;
+}
+html[data-vx-solid="1"] #world-map :is(.wm-search, .wm-route-card, .wm-tools, .wm-close, .wm-places, .wm-stops, .wm-hover-pill, .wm-search-here, .wm-loading) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Accessibility: higher contrast */
+@media (prefers-contrast: more) {
+  #minimap {
+    box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.6) inset, 0 8px 20px rgb(0 0 0 / 0.72);
+  }
+  #minimap .mm-key {
+    border-color: rgb(255 255 255 / 0.55);
+    opacity: 1;
+  }
+  #world-map {
+    --wm-border: rgb(237 231 220 / 0.38);
+    --wm-border-hi: rgb(237 231 220 / 0.64);
+    --wm-ink-dim: rgb(237 231 220 / 0.86);
+    --wm-ink-faint: rgb(237 231 220 / 0.68);
+  }
+}
+
+/* Accessibility: reduced motion (media query + user toggle html[data-vx-motion="reduce"]) */
+@media (prefers-reduced-motion: reduce) {
+  #minimap,
+  #minimap .mm-rim,
+  #minimap .mm-key,
+  #world-map,
+  #world-map .wm-search,
+  #world-map .wm-route-card,
+  #world-map .wm-spin {
+    transition-duration: 0.001ms !important;
+    animation: none !important;
+  }
+}
+html[data-vx-motion="reduce"] #minimap,
+html[data-vx-motion="reduce"] #minimap .mm-rim,
+html[data-vx-motion="reduce"] #minimap .mm-key,
+html[data-vx-motion="reduce"] #world-map,
+html[data-vx-motion="reduce"] #world-map .wm-search,
+html[data-vx-motion="reduce"] #world-map .wm-route-card,
+html[data-vx-motion="reduce"] #world-map .wm-spin {
+  transition-duration: 0.001ms !important;
+  animation: none !important;
+}
 `
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v)
@@ -1220,6 +1770,55 @@ function buildStreetLabels(map: MapData): StreetLabel[] {
   return out
 }
 
+/**
+ * Text drawn from sprites painted on an OffscreenCanvas (#974). Setting `font` on a canvas in the page makes the browser
+ * bring the page's pending style changes up to date first, in the middle of the frame; one off the page does not. A
+ * glyph is painted once for each place it falls within a device pixel (to a quarter), and drawn at whole device pixels,
+ * so it lands where `fillText` with `textAlign` centre and `textBaseline` middle would put it, to an eighth of a pixel.
+ * `draw` returns false where there is no OffscreenCanvas (the caller sets the font itself, as before).
+ */
+export function glyphSprites(make: ((w: number, h: number) => OffscreenCanvas) | null = typeof OffscreenCanvas === 'function' ? (w, h) => new OffscreenCanvas(w, h) : null) {
+  const sprites = new Map<string, { canvas: OffscreenCanvas; half: number }>()
+  /** The last glyph drawn, so a repaint of the same one looks nothing up (no string made a repaint). */
+  const last: { text: string; font: string; colour: string; dpr: number; fx: number; fy: number; sprite: { canvas: OffscreenCanvas; half: number } | null } = { text: '', font: '', colour: '', dpr: 0, fx: 0, fy: 0, sprite: null }
+  return {
+    /** How many sprites were painted (each a font set off the page): for checks. */
+    get painted() { return sprites.size },
+    draw(ctx: CanvasRenderingContext2D, text: string, font: string, colour: string, x: number, y: number, dpr: number): boolean {
+      if (!make) return false
+      const cx = x * dpr, cy = y * dpr
+      let ix = Math.floor(cx), iy = Math.floor(cy), fx = Math.round((cx - ix) * 4) / 4, fy = Math.round((cy - iy) * 4) / 4
+      if (fx === 1) { ix++; fx = 0 }
+      if (fy === 1) { iy++; fy = 0 }
+      let s = last.sprite
+      if (!s || last.text !== text || last.font !== font || last.colour !== colour || last.dpr !== dpr || last.fx !== fx || last.fy !== fy) {
+        const key = `${text}|${font}|${colour}|${dpr}|${fx}|${fy}`
+        s = sprites.get(key) ?? null
+        Object.assign(last, { text, font, colour, dpr, fx, fy, sprite: null })
+      }
+      if (!s) {
+        if (sprites.size >= 256) { sprites.clear(); last.sprite = null }
+        const half = Math.ceil(16 * dpr), canvas = make(half * 2, half * 2), g = canvas.getContext('2d', { willReadFrequently: true })
+        if (!g) return false
+        g.setTransform(dpr, 0, 0, dpr, 0, 0)
+        g.font = font
+        g.fillStyle = colour
+        g.textAlign = 'center'
+        g.textBaseline = 'middle'
+        g.fillText(text, (half + fx) / dpr, (half + fy) / dpr)
+        s = { canvas, half }
+        sprites.set(`${text}|${font}|${colour}|${dpr}|${fx}|${fy}`, s)
+      }
+      last.sprite = s
+      ctx.save()
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.drawImage(s.canvas, ix - s.half, iy - s.half)
+      ctx.restore()
+      return true
+    },
+  }
+}
+
 export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const styleEl = document.createElement('style')
   styleEl.textContent = STYLE
@@ -1238,6 +1837,10 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   mmRoot.setAttribute('aria-label', 'Open interactive map (M)')
   mmRoot.hidden = true
   mmRoot.innerHTML = /* html */ `
+    <i class="mm-screw tl" aria-hidden="true"></i>
+    <i class="mm-screw tr" aria-hidden="true"></i>
+    <i class="mm-screw bl" aria-hidden="true"></i>
+    <i class="mm-screw br" aria-hidden="true"></i>
     <div class="mm-clip">
       <canvas class="mm-gpu"></canvas>
       <div class="mm-rim"></div>
@@ -1248,7 +1851,55 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   document.body.append(mmRoot)
   const mmGpu = mmRoot.querySelector<HTMLCanvasElement>('.mm-gpu')!
   const mmOv = mmRoot.querySelector<HTMLCanvasElement>('.mm-ov')!
-  const mmCtx = mmOv.getContext('2d')!
+  const mmKey = mmRoot.querySelector<HTMLElement>('.mm-key')!
+  // Painted in memory: the car's screen draws this canvas on its own paper, which is in memory too (screens.ts), and a
+  // canvas the GPU holds drawn on one in memory is read back from the GPU while the page's thread waits (#942).
+  const mmCtx = mmOv.getContext('2d', { willReadFrequently: true })!
+  // Cached layout & visibility for the corner HUD minimap to avoid per-frame `getComputedStyle` / `clientWidth` reflows.
+  let mmCssW = 0, mmCssH = 0, mmVisOk = false, mmLayoutAt = -1e9
+  const invalidateMmLayout = () => { mmLayoutAt = -1e9 }
+  const hasResizeObserver = typeof ResizeObserver === 'function'
+  if (hasResizeObserver) {
+    const ro = new ResizeObserver((entries) => {
+      const e = entries[0]
+      if (!e) return
+      mmCssW = Math.round(e.contentRect.width)
+      mmCssH = Math.round(e.contentRect.height)
+      mmLayoutAt = -1e9
+    })
+    ro.observe(mmRoot)
+  }
+  if (typeof addEventListener === 'function') addEventListener('resize', invalidateMmLayout, { passive: true })
+  const readMmLayout = (docked: boolean, nowMs: number): { w: number; h: number; visible: boolean } => {
+    const refreshMs = hasResizeObserver && mmCssW >= 10 && mmCssH >= 10 ? 2000 : 120
+    if (nowMs - mmLayoutAt >= refreshMs || (mmCssW < 10 && !mmRoot.hidden)) {
+      mmLayoutAt = nowMs
+      mmCssW = mmRoot.clientWidth
+      mmCssH = mmRoot.clientHeight
+      if (docked) {
+        mmVisOk = true
+      } else if (mmCssW >= 10 && mmCssH >= 10) {
+        const cs = getComputedStyle(mmRoot)
+        mmVisOk = cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) >= 0.02
+      } else {
+        mmVisOk = false
+      }
+    }
+    const w = mmCssW || (docked ? 244 : 0)
+    const h = mmCssH || (docked ? 150 : 0)
+    return { w, h, visible: docked ? (w >= 10 && h >= 10) : (w >= 10 && h >= 10 && mmVisOk) }
+  }
+  const mmCamScratch: MapCamera = {
+    cx: 0, cz: 0, yaw: 0, tilt: 0.88, span: 132, style: 0, extrude: 0.92, targetOffsetY: -0.24,
+    playerX: 0, playerZ: 0, routeAlong: 0, routeFadeLen: 18, time: 0, destActive: false, destX: 0, destZ: 0, night: 0,
+  }
+  let lastMmRenderAt = -1e9
+  let lastMmW = 0, lastMmH = 0, lastMmPx = NaN, lastMmPz = NaN, lastMmYaw = NaN, lastMmPYaw = NaN
+  let lastMmSpan = NaN, lastMmAhead = NaN, lastMmTilt = NaN, lastMmNight = NaN, lastMmRoute = NaN
+  let lastMmSpd = NaN, lastMmDrift = NaN, lastMmDest = false, lastMmDocked = false
+  let lastMmRouteOn = false, lastMmMarkerHash = NaN
+  const lastMmVp = new Float32Array(16)
+  let hasLastMmVp = false
 
   // ── Fullscreen Interactive Map DOM ──
   const wmRoot = document.createElement('div')
@@ -1265,17 +1916,17 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     </div>
     <div class="wm-head">
       <div class="wm-search">
-        <button class="wm-search-grab" type="button" aria-label="Resize search sheet"></button>
+        <button class="wm-search-grab" type="button" aria-label="Drag to resize or dismiss search sheet"></button>
         <div class="wm-search-row">
           <div class="wm-search-box">
             <span class="wm-search-mag" aria-hidden="true">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-3.6-3.6"/></svg>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-3.6-3.6"/></svg>
             </span>
             <input class="wm-search-input" type="search" autocomplete="off" spellcheck="false" placeholder="Search San Francisco…" aria-label="Search places, categories, or streets" />
             <span class="wm-search-kbd" aria-hidden="true">/</span>
-            <button class="wm-search-clear" type="button" aria-label="Clear query" hidden>&times;</button>
+            <button class="wm-search-clear vx-hit-44" type="button" aria-label="Clear query" hidden>&times;</button>
           </div>
-          <button class="wm-search-close" type="button" aria-label="Close search" hidden>&times;</button>
+          <button class="wm-search-close vx-hit-44" type="button" aria-label="Close search" hidden>&times;</button>
         </div>
         <div class="wm-cat-strip" role="list" aria-label="Category suggestions"></div>
         <div class="wm-search-body" hidden>
@@ -1284,36 +1935,40 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
             <button class="wm-filter-pill wm-f-view" type="button" aria-pressed="false">In View</button>
             <span class="wm-filter-count"></span>
           </div>
-          <div class="wm-search-scroll" role="listbox" aria-label="Search results"></div>
+          <div class="wm-search-scroll vx-fade-y" role="listbox" aria-label="Search results"></div>
         </div>
       </div>
       <div class="wm-hover-pill" hidden></div>
-      <div class="wm-route-card" hidden>
+      <div class="wm-stops" hidden></div>
+    </div>
+    <div class="wm-route-card" data-snap="collapsed" hidden>
+      <button class="wm-sheet-grab" type="button" aria-label="Drag to expand or dismiss place details"><i></i></button>
+      <div class="wm-route-head">
         <span class="wm-route-dot" aria-hidden="true"></span>
         <div class="wm-route-info">
           <div class="wm-route-name"></div>
           <div class="wm-route-meta"></div>
         </div>
-        <button class="wm-visit" type="button" title="Fast travel to destination">Visit</button>
-        <p class="wm-entry-hint">Pick another spot on the map or search.</p>
-        <button class="wm-clear" type="button" title="Clear GPS route (Backspace)" aria-label="Clear GPS route">&times;</button>
+        <button class="wm-clear vx-hit-44" type="button" title="Clear GPS route (Backspace)" aria-label="Clear GPS route">&times;</button>
       </div>
-      <div class="wm-stops" hidden></div>
+      <div class="wm-route-extra"></div>
+      <div class="wm-route-acts">
+        <button class="wm-visit" type="button" title="Fast travel to destination">Fast Travel</button>
+        <button class="wm-set-route" type="button" title="Focus or recompute GPS route">Set Route</button>
+      </div>
+      <p class="wm-entry-hint">Pick another spot on the map or search.</p>
     </div>
     <button class="wm-search-here" type="button" hidden>Search here</button>
-    <div class="wm-tools">
-      <div class="wm-group" role="group" aria-label="Map view">
-        <button class="wm-btn wm-2d on" type="button" aria-pressed="true">2D</button>
-        <button class="wm-btn wm-3d" type="button" aria-pressed="false">3D</button>
-      </div>
-      <div class="wm-group">
-        <button class="wm-btn wm-zoom-in" type="button" title="Zoom in (+)" aria-label="Zoom in">+</button>
-        <button class="wm-btn wm-zoom-out" type="button" title="Zoom out (-)" aria-label="Zoom out">&minus;</button>
-        <button class="wm-btn wm-center" type="button" title="Center on player" aria-label="Center on player">&#9678;</button>
-      </div>
-      <div class="wm-group">
-        <button class="wm-btn wm-close" type="button" aria-label="Close map">Close <kbd>M</kbd></button>
-      </div>
+    <div class="wm-close-wrap">
+      <button class="wm-close vx-hit-44" type="button" aria-label="Close map">Close <kbd>M</kbd></button>
+    </div>
+    <div class="wm-tools" role="group" aria-label="Map controls">
+      <button class="wm-btn wm-3d vx-hit-44" type="button" aria-pressed="false">3D</button>
+      <button class="wm-btn wm-2d on vx-hit-44" type="button" aria-pressed="true">2D</button>
+      <span class="wm-rail-sep" aria-hidden="true"></span>
+      <button class="wm-btn wm-center vx-hit-44" type="button" title="Center on player" aria-label="Center on player">&#9678;</button>
+      <button class="wm-btn wm-zoom-in vx-hit-44" type="button" title="Zoom in (+)" aria-label="Zoom in">+</button>
+      <button class="wm-btn wm-zoom-out vx-hit-44" type="button" title="Zoom out (-)" aria-label="Zoom out">&minus;</button>
     </div>
     <div class="wm-dock">
       <div class="wm-places"></div>
@@ -1342,9 +1997,12 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const wmHoverPill = wmRoot.querySelector<HTMLElement>('.wm-hover-pill')!
   const wmSearchHereBtn = wmRoot.querySelector<HTMLButtonElement>('.wm-search-here')!
   const wmRouteCard = wmRoot.querySelector<HTMLElement>('.wm-route-card')!
+  const wmSheetGrab = wmRoot.querySelector<HTMLButtonElement>('.wm-sheet-grab')!
   const wmRouteName = wmRoot.querySelector<HTMLElement>('.wm-route-name')!
   const wmRouteMeta = wmRoot.querySelector<HTMLElement>('.wm-route-meta')!
+  const wmRouteExtra = wmRoot.querySelector<HTMLElement>('.wm-route-extra')!
   const wmVisitBtn = wmRoot.querySelector<HTMLButtonElement>('.wm-visit')!
+  const wmSetRouteBtn = wmRoot.querySelector<HTMLButtonElement>('.wm-set-route')!
   const wmClearBtn = wmRoot.querySelector<HTMLButtonElement>('.wm-clear')!
   wmVisitBtn.hidden = !opts.onVisit
   const wmBtn2d = wmRoot.querySelector<HTMLButtonElement>('.wm-2d')!
@@ -1399,9 +2057,21 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const updateHint = () => {
     wmHintEl.textContent = coarse.matches
       ? 'Search or tap anywhere to set GPS route · Drag to pan'
-      : 'Search (/) or click anywhere to route · Drag to pan · Scroll to zoom · M to close'
+      : `Search (/) or click anywhere to route · Drag to pan · Scroll to zoom · ${actions.glyph('map', 'keyboard')} to close`
   }
-  updateHint()
+  const syncMapKeyLabels = () => {
+    const g = actions.glyph('map', 'keyboard')
+    mmRoot.setAttribute('aria-label', `Open interactive map (${g})`)
+    mmKey.textContent = g
+    updateHint()
+    if (!entrySession) {
+      const kbd = document.createElement('kbd')
+      kbd.textContent = g
+      wmCloseBtn.replaceChildren('Close ', kbd)
+    }
+  }
+  syncMapKeyLabels()
+  actions.onChange(syncMapKeyLabels)
   coarse.addEventListener('change', updateHint)
 
   // Active GPS state
@@ -1417,11 +2087,11 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
   const stopColor = (kind?: MapWaypoint['kind'], accent?: string) => {
     if (accent) return accent
-    if (kind === 'pickup') return '#ff4d3d'
-    if (kind === 'shop') return '#38bdf8'
-    if (kind === 'dropoff') return '#10b981'
-    if (kind === 'hangout') return '#f59e0b'
-    return '#ff2a85'
+    if (kind === 'pickup') return '#d47245'
+    if (kind === 'shop') return '#5eead4'
+    if (kind === 'dropoff') return '#6ee7b7'
+    if (kind === 'hangout') return '#e5c07b'
+    return '#ede7dc'
   }
 
   const syncStopsPanel = () => {
@@ -1496,22 +2166,28 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (entrySession && entryTarget) {
       wmRouteName.textContent = entryTarget.name
       wmRouteMeta.textContent = entryTarget.subtitle ?? ''
+      wmRouteExtra.textContent = ''
+      wmRouteCard.dataset.snap = 'collapsed'
       wmVisitBtn.textContent = 'Play here'
       wmVisitBtn.title = 'Play here (Enter)'
       wmVisitBtn.setAttribute('aria-label', `Play here, ${entryTarget.name}`)
       wmVisitBtn.hidden = false
+      wmSetRouteBtn.hidden = true
       wmRouteCard.hidden = false
       for (const b of wmPlacesEl.querySelectorAll<HTMLButtonElement>('.wm-chip')) {
         b.classList.toggle('on', b.dataset.name === entryTarget.name)
       }
       return
     }
-    wmVisitBtn.textContent = 'Visit'
+    wmVisitBtn.textContent = 'Fast Travel'
     wmVisitBtn.title = 'Fast travel to destination'
     wmVisitBtn.removeAttribute('aria-label')
     wmVisitBtn.hidden = !opts.onVisit
+    wmSetRouteBtn.hidden = false
     if (!destination || !route) {
       wmRouteCard.hidden = true
+      wmRouteCard.dataset.snap = 'collapsed'
+      wmRouteCard.style.removeProperty('transform')
       for (const b of wmPlacesEl.querySelectorAll('.wm-chip')) b.classList.remove('on')
       return
     }
@@ -1520,6 +2196,12 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     const walkMin = Math.max(1, Math.round(rem / 85))
     wmRouteName.textContent = destination.name
     wmRouteMeta.textContent = `${formatDistance(rem)} · ~${driveMin} min drive · ${walkMin} min walk`
+    const spotDetail = map ? describeSpot(map, destination.x, destination.z) : ''
+    const roadSnap = map ? snapToRoad(map, destination.x, destination.z, 90)?.street : ''
+    const extraParts = [roadSnap && roadSnap !== destination.name ? roadSnap : '', spotDetail && spotDetail !== destination.name ? spotDetail : ''].filter(Boolean)
+    wmRouteExtra.textContent = extraParts.length
+      ? `${extraParts.join(' · ')} · Active GPS route — swipe down to dismiss.`
+      : 'Active GPS route — swipe down to dismiss.'
     wmRouteCard.hidden = false
     syncStopsPanel()
     for (const b of wmPlacesEl.querySelectorAll<HTMLButtonElement>('.wm-chip')) {
@@ -1750,10 +2432,12 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     closeSearch(true)
     wmRoot.classList.remove('open', 'entry-pick')
     wmRoot.setAttribute('aria-label', 'City map and GPS navigation')
-    wmHoverPill.after(wmRouteCard)
+    wmHead.after(wmRouteCard)
     html.classList.remove('map-open')
     wmLoading.hidden = true
-    wmCloseBtn.innerHTML = 'Close <kbd>M</kbd>'
+    const closeKbd = document.createElement('kbd')
+    closeKbd.textContent = actions.glyph('map', 'keyboard')
+    wmCloseBtn.replaceChildren('Close ', closeKbd)
     wmCloseBtn.setAttribute('aria-label', 'Close map')
     wmCenterBtn.title = 'Center on player'
     wmCenterBtn.setAttribute('aria-label', 'Center on player')
@@ -1837,7 +2521,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
           else cancelEntry()
           return true
         }
-        if (code === 'KeyM' && !e.shiftKey && !e.repeat) {
+        if (actions.matches('map', code) && !e.shiftKey && !e.repeat) {
           e.preventDefault()
           cancelEntry()
           return true
@@ -1851,7 +2535,13 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         if (code === 'Minus' || code === 'NumpadSubtract') { wmCam.tSpan *= 1.28; clampTargetToMap(); return true }
         if (code === 'Digit2') { setMode('2d'); return true }
         if (code === 'Digit3') { setMode('3d'); return true }
-        if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
+        if (
+          ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code) ||
+          actions.matches('moveForward', code) ||
+          actions.matches('moveBack', code) ||
+          actions.matches('moveLeft', code) ||
+          actions.matches('moveRight', code)
+        ) {
           wmHeld.add(code)
           return true
         }
@@ -1905,6 +2595,10 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       wmCam.vx = 0; wmCam.vz = 0
       if (categoryPillsDirty) rebuildCategoryPills()
       syncRouteCard()
+      if (isWorstData() && !searchOpen && !searchCommitted) {
+        wmHoverPill.textContent = WORST_DATA.street
+        wmHoverPill.hidden = false
+      }
       void wmRoot.offsetWidth
       wmRoot.classList.add('open')
       wmHeld.clear()
@@ -1924,7 +2618,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
             else toggle(false)
             return true
           }
-          if (code === 'KeyM' && !e.shiftKey && !e.repeat) {
+          if (actions.matches('map', code) && !e.shiftKey && !e.repeat) {
             e.preventDefault()
             toggle(false)
             return true
@@ -1937,7 +2631,13 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
           if (code === 'Minus' || code === 'NumpadSubtract') { wmCam.tSpan *= 1.28; clampTargetToMap(); return true }
           if (code === 'Digit2') { setMode('2d'); return true }
           if (code === 'Digit3') { setMode('3d'); return true }
-          if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
+          if (
+            ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code) ||
+            actions.matches('moveForward', code) ||
+            actions.matches('moveBack', code) ||
+            actions.matches('moveLeft', code) ||
+            actions.matches('moveRight', code)
+          ) {
             wmHeld.add(code)
             return true
           }
@@ -1993,8 +2693,101 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     toggle(false)
     void opts.onVisit(x, z, name, snap)
   })
+  wmSetRouteBtn.addEventListener('click', (e) => {
+    e.stopPropagation()
+    if (!destination) return
+    if (!route) setDestination(destination.x, destination.z, destination.name)
+    frameRouteOrPoint(destination.x, destination.z)
+  })
   wmClearBtn.addEventListener('click', () => clearDestination())
   wmCloseBtn.addEventListener('click', () => { if (entrySession) cancelEntry(); else toggle(false) })
+
+  // 2-phase direct-manipulation snap-point sheet physics (1:1 tracking + rubberBand + projectMomentum).
+  const bindSnapSheet = (
+    sheetEl: HTMLElement,
+    grabEl: HTMLElement,
+    handlers: {
+      isMid: () => boolean
+      canDismiss: () => boolean
+      onSnap: (snap: 'collapsed' | 'mid') => void
+      onDismiss: () => void
+    },
+  ) => {
+    let activeId: number | null = null
+    let startY = 0
+    let lastY = 0
+    let lastT = 0
+    let vy = 0
+    let moved = false
+    const isReduced = () => reducedMotion.matches || html.dataset.vxMotion === 'reduce'
+
+    grabEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return
+      e.stopPropagation()
+      activeId = e.pointerId
+      startY = lastY = e.clientY
+      lastT = performance.now()
+      vy = 0
+      moved = false
+      grabEl.setPointerCapture(e.pointerId)
+      sheetEl.style.transition = 'none'
+    })
+
+    grabEl.addEventListener('pointermove', (e) => {
+      if (activeId !== e.pointerId) return
+      e.stopPropagation()
+      const now = performance.now()
+      const dy = e.clientY - startY
+      const dtMs = Math.max(4, now - lastT)
+      vy = vy * 0.55 + ((e.clientY - lastY) / dtMs) * 0.45
+      lastY = e.clientY
+      lastT = now
+      if (Math.abs(dy) > 5) moved = true
+      const upLimit = handlers.isMid() ? 0 : -28
+      let visualY = dy
+      if (dy < upLimit) visualY = upLimit + rubberBand(dy - upLimit, 160, 0.55)
+      else if (!handlers.canDismiss() && dy > 24) visualY = 24 + rubberBand(dy - 24, 140, 0.55)
+      sheetEl.style.transform = `translate3d(0, ${visualY.toFixed(1)}px, 0)`
+    })
+
+    const finish = (e: PointerEvent) => {
+      if (activeId !== e.pointerId) return
+      e.stopPropagation()
+      const dy = e.clientY - startY
+      activeId = null
+      sheetEl.style.transition = isReduced() ? 'none' : ''
+      sheetEl.style.transform = ''
+      if (!moved) {
+        handlers.onSnap(handlers.isMid() ? 'collapsed' : 'mid')
+        return
+      }
+      const projected = projectMomentum(dy, vy, MOMENTUM_DECAY)
+      if (handlers.canDismiss() && (projected > 108 || dy > 86) && (!handlers.isMid() || projected > 190)) {
+        handlers.onDismiss()
+      } else if (projected > 42 || dy > 36) {
+        handlers.onSnap('collapsed')
+      } else if (projected < -44 || dy < -32) {
+        handlers.onSnap('mid')
+      } else {
+        handlers.onSnap(handlers.isMid() ? 'mid' : 'collapsed')
+      }
+    }
+    grabEl.addEventListener('pointerup', finish)
+    grabEl.addEventListener('pointercancel', finish)
+  }
+
+  bindSnapSheet(wmRouteCard, wmSheetGrab, {
+    isMid: () => wmRouteCard.dataset.snap === 'mid',
+    canDismiss: () => !entrySession,
+    onSnap: (snap) => { wmRouteCard.dataset.snap = snap },
+    onDismiss: () => { clearDestination() },
+  })
+  bindSnapSheet(wmSearchCard, wmSearchGrab, {
+    isMid: () => wmRoot.classList.contains('search-tall'),
+    canDismiss: () => true,
+    onSnap: (snap) => { wmRoot.classList.toggle('search-tall', snap === 'mid') },
+    onDismiss: () => { closeSearch(true) },
+  })
 
   // ── Apple Maps-style Quick POI Search & Category Suggestions ──
   const getSearchAnchor = (useMapCenter = false): { x: number; z: number } => {
@@ -2117,12 +2910,10 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       btn.type = 'button'
       btn.className = 'wm-cat-pill'
       btn.dataset.cat = cat.id
-      btn.style.setProperty('--cat-bg', cat.color)
       btn.setAttribute('role', 'listitem')
       const ico = document.createElement('span')
       ico.className = 'wm-cat-ico'
-      ico.style.background = cat.color
-      ico.innerHTML = iconSvg(cat.icon, 12)
+      ico.innerHTML = iconSvg(cat.icon, 13)
       const lbl = document.createElement('span')
       lbl.textContent = cat.label
       btn.append(ico, lbl)
@@ -2171,8 +2962,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
     const ico = document.createElement('span')
     ico.className = 'wm-row-ico'
-    ico.style.background = optsRow.color
-    ico.innerHTML = iconSvg(optsRow.icon, 15)
+    ico.innerHTML = iconSvg(optsRow.icon, 14)
 
     const info = document.createElement('span')
     info.className = 'wm-row-info'
@@ -2479,7 +3269,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         subtitle: `${searchTotal} place${searchTotal === 1 ? '' : 's'} · ${map?.title || 'San Francisco'}`,
         query: searchQuery,
         icon: 'pin',
-        color: '#ff2a85',
+        color: '#202833',
       })
     }
 
@@ -2529,15 +3319,12 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     wmSearchInput.select()
   }
 
-  // Stop map pan/zoom events from leaking through the search UI chrome
+  // Stop map pan/zoom events from leaking through the floating map UI chrome
   for (const ev of ['pointerdown', 'pointermove', 'wheel'] as const) {
     wmSearchCard.addEventListener(ev, (e) => e.stopPropagation())
+    wmRouteCard.addEventListener(ev, (e) => e.stopPropagation())
     wmSearchHereBtn.addEventListener(ev, (e) => e.stopPropagation())
   }
-  wmSearchGrab.addEventListener('click', (e) => {
-    e.stopPropagation()
-    wmRoot.classList.toggle('search-tall')
-  })
   wmSearchInput.addEventListener('focus', () => {
     if (!searchOpen) {
       searchOpen = true
@@ -2916,11 +3703,12 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     mmRoot.classList.toggle('carplay-docked', next)
     html.classList.toggle('carplay-docked', next)
   }
-  const drawMinimapOverlay = (vp: Float32Array, cam: MapCamera, playerYaw: number, speedGlow: number, driftGlow: number) => {
-    const cssW = mmRoot.clientWidth || (carPlayDocked ? 244 : 0)
-    const cssH = mmRoot.clientHeight || (carPlayDocked ? 150 : 0)
+  const glyphs = glyphSprites()
+  const drawMinimapOverlay = (vp: Float32Array, cam: MapCamera, playerYaw: number, speedGlow: number, driftGlow: number, cssWArg?: number, cssHArg?: number) => {
+    const cssW = cssWArg ?? (mmRoot.clientWidth || (carPlayDocked ? 244 : 0))
+    const cssH = cssHArg ?? (mmRoot.clientHeight || (carPlayDocked ? 150 : 0))
     if (cssW < 10 || cssH < 10) return
-    const pad = cssW < 134 ? 6 : 8
+    const pad = cssW < 130 ? 5 : 6
     const ovW = cssW + pad * 2, ovH = cssH + pad * 2
     const dpr = Math.min(2.5, devicePixelRatio || 1)
     const pw = Math.round(ovW * dpr), ph = Math.round(ovH * dpr)
@@ -2931,17 +3719,32 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     ctx.clearRect(0, 0, mmOv.width, mmOv.height)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
-    const radius = cssW < 160 ? 12 : 14
+    const radius = cssW < 130 ? 6 : 7
+    if (opts.layer) {
+      const a = projectMapPoint(vp, cam.playerX, 0, cam.playerZ, cssW, cssH), b = projectMapPoint(vp, cam.playerX + 10, 0, cam.playerZ, cssW, cssH)
+      const pxPerMetre = a && b ? Math.hypot(b[0] - a[0], b[1] - a[1]) / 10 : 1
+      const clipInset = cssW < 130 ? 2.5 : 3
+      const clipR = cssW < 130 ? 3.5 : 4
+      ctx.save()
+      ctx.translate(pad, pad)
+      ctx.beginPath()
+      ctx.roundRect(clipInset, clipInset, cssW - clipInset * 2, cssH - clipInset * 2, clipR)
+      ctx.clip()
+      try { opts.layer(ctx, { project: (x, z) => projectMapPoint(vp, x, 1, z, cssW, cssH), pxPerMetre, bounds: null }) } catch (e) { console.warn('minimap layer failed', e) }
+      ctx.restore()
+    }
+    const marked = opts.markers?.()
+    if (marked?.length) drawMarkers(ctx, marked, (x, z) => projectMapPoint(vp, x, 1, z, cssW, cssH), cssW, cssH, cssW < 130 ? 7 : 8.5, true, false)
     const pProj = projectMapPoint(vp, cam.playerX, 0.8, cam.playerZ, cssW, cssH)
-    const px = pProj ? clamp(pProj[0], 18, cssW - 18) : cssW * 0.5
-    const py = pProj ? clamp(pProj[1], 18, cssH - 18) : cssH * 0.74
+    const px = pProj ? clamp(pProj[0], 14, cssW - 14) : cssW * 0.5
+    const py = pProj ? clamp(pProj[1], 14, cssH - 14) : cssH * 0.68
 
     const navPill = !carPlayDocked && destination && route ? (() => {
       const rem = progress ? progress.remainingM : route.totalM
       const distStr = formatDistance(rem)
-      const sub = cssW >= 180 ? (destination.name.length > 22 ? `${destination.name.slice(0, 21)}…` : destination.name) : ''
-      const mainFont = `700 ${cssW < 160 ? 11.5 : 13.5}px -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif`
-      const subFont = '600 10.5px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'
+      const sub = cssW >= 156 ? (destination.name.length > 16 ? `${destination.name.slice(0, 15)}…` : destination.name) : ''
+      const mainFont = `700 ${cssW < 130 ? 10 : 11.5}px ui-monospace, SFMono-Regular, Menlo, monospace`
+      const subFont = '500 9.5px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'
       ctx.font = mainFont
       const mainW = ctx.measureText(distStr).width
       let subW = 0
@@ -2949,37 +3752,38 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         ctx.font = subFont
         subW = ctx.measureText(sub).width
       }
-      const x = 6, y = 6
-      const w = Math.min(cssW - 12, Math.max(mainW, subW) + 14)
-      const h = sub ? 37 : 22
+      const x = 5, y = 5
+      const w = Math.min(cssW - 10, Math.max(mainW, subW) + 12)
+      const h = sub ? 31 : 19
       return { distStr, sub, mainFont, subFont, x, y, w, h }
     })() : null
 
-    // 1. Active destination: in-frame pin OR GTA VI neon-pink border pip gliding smoothly around the rounded rim!
+    // 1. Active destination: in-frame pin OR terracotta border pip gliding smoothly around the bezel rim.
     if (destination) {
       const dProj = projectMapPoint(vp, destination.x, 1.0, destination.z, cssW, cssH)
-      const inFrame = dProj && dProj[0] > 10 && dProj[0] < cssW - 10 && dProj[1] > 10 && dProj[1] < cssH - 10
+      const inFrame = dProj && dProj[0] > 8 && dProj[0] < cssW - 8 && dProj[1] > 8 && dProj[1] < cssH - 8
       if (inFrame && dProj) {
         const dx = dProj[0] + pad, dy = dProj[1] + pad
         const pulse = (time * 1.1) % 1
         ctx.save()
+        if (!reducedMotion.matches && html.dataset.vxMotion !== 'reduce') {
+          ctx.beginPath()
+          ctx.arc(dx, dy, 5 + pulse * 9, 0, Math.PI * 2)
+          ctx.strokeStyle = `rgba(212, 114, 69, ${(1 - pulse) * 0.85})`
+          ctx.lineWidth = 1.8
+          ctx.stroke()
+        }
+        ctx.shadowColor = 'rgba(212, 114, 69, 0.72)'
+        ctx.shadowBlur = 8
         ctx.beginPath()
-        ctx.arc(dx, dy, 6 + pulse * 11, 0, Math.PI * 2)
-        ctx.strokeStyle = `rgba(255, 42, 133, ${(1 - pulse) * 0.85})`
-        ctx.lineWidth = 2
-        ctx.stroke()
-        ctx.shadowColor = 'rgba(255, 42, 133, 0.85)'
-        ctx.shadowBlur = 10
-        ctx.beginPath()
-        ctx.arc(dx, dy, 5.5, 0, Math.PI * 2)
-        ctx.fillStyle = '#ff2a85'
+        ctx.arc(dx, dy, 4.8, 0, Math.PI * 2)
+        ctx.fillStyle = '#d47245'
         ctx.fill()
-        ctx.lineWidth = 1.8
-        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 1.6
+        ctx.strokeStyle = '#ede7dc'
         ctx.stroke()
         ctx.restore()
       } else {
-        // Compute exact screen-space direction toward destination from player's position & camera yaw!
         const bearing = Math.atan2(destination.x - cam.playerX, -(destination.z - cam.playerZ)) - cam.yaw
         const dirX = Math.sin(bearing), dirY = -Math.cos(bearing)
         let [bx, by] = rayOnRoundedRect(px, py, dirX, dirY, cssW, cssH, radius)
@@ -2993,14 +3797,14 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
           }
         }
         ctx.save()
-        ctx.shadowColor = 'rgba(255, 42, 133, 0.9)'
-        ctx.shadowBlur = 10
+        ctx.shadowColor = 'rgba(212, 114, 69, 0.8)'
+        ctx.shadowBlur = 8
         ctx.beginPath()
-        ctx.arc(bx + pad, by + pad, cssW < 160 ? 5.5 : 6.5, 0, Math.PI * 2)
-        ctx.fillStyle = '#ff2d88'
+        ctx.arc(bx + pad, by + pad, cssW < 130 ? 4.5 : 5.2, 0, Math.PI * 2)
+        ctx.fillStyle = '#d47245'
         ctx.fill()
         ctx.lineWidth = 1.4
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)'
+        ctx.strokeStyle = '#ede7dc'
         ctx.stroke()
         ctx.restore()
       }
@@ -3014,14 +3818,14 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         if (!sp || sp[0] < 6 || sp[0] > cssW - 6 || sp[1] < 6 || sp[1] > cssH - 6) continue
         ctx.save()
         ctx.beginPath()
-        ctx.arc(sp[0] + pad, sp[1] + pad, 6.5, 0, Math.PI * 2)
+        ctx.arc(sp[0] + pad, sp[1] + pad, 6, 0, Math.PI * 2)
         ctx.fillStyle = stopColor(st.kind, st.accent)
         ctx.fill()
         ctx.lineWidth = 1.4
-        ctx.strokeStyle = '#ffffff'
+        ctx.strokeStyle = '#12161d'
         ctx.stroke()
-        ctx.fillStyle = '#ffffff'
-        ctx.font = '700 8.5px -apple-system, system-ui, sans-serif'
+        ctx.fillStyle = '#12161d'
+        ctx.font = '700 8px ui-monospace, SFMono-Regular, Menlo, monospace'
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
         ctx.fillText(String(i + 1), sp[0] + pad, sp[1] + pad + 0.5)
@@ -3029,90 +3833,91 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       }
     }
 
-    // 2. GTA VI circular black 'N' North compass badge gliding along the rounded border!
+    // 2. Clean recessed 'N' North compass pip gliding along the slim machined bezel.
     {
-      const northRel = -cam.yaw // North is world bearing 0
+      const northRel = -cam.yaw
       const ndx = Math.sin(northRel), ndy = -Math.cos(northRel)
       const [nx0, ny0] = rayOnRoundedRect(cssW * 0.5, cssH * 0.5, ndx, ndy, cssW, cssH, radius)
-      const nr = cssW < 160 ? 7.2 : 8.5
+      const nr = cssW < 130 ? 5.8 : 6.8
       const inset = nr + 1.5
       const nx = clamp(nx0, inset, cssW - inset), ny = clamp(ny0, inset, cssH - inset)
       ctx.save()
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.65)'
-      ctx.shadowBlur = 5
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.72)'
+      ctx.shadowBlur = 4
       ctx.beginPath()
       ctx.arc(nx + pad, ny + pad, nr, 0, Math.PI * 2)
-      ctx.fillStyle = '#0d1117'
+      ctx.fillStyle = '#101519'
       ctx.fill()
-      ctx.lineWidth = 1.4
-      ctx.strokeStyle = 'rgba(232, 238, 245, 0.85)'
+      ctx.lineWidth = 1.2
+      ctx.strokeStyle = 'rgba(237, 231, 220, 0.72)'
       ctx.stroke()
       ctx.shadowBlur = 0
-      ctx.fillStyle = '#ffffff'
-      ctx.font = `700 ${cssW < 160 ? 8.5 : 10}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      ctx.fillText('N', nx + pad, ny + pad + 0.5)
+      const nFont = `700 ${cssW < 130 ? 7.5 : 8.5}px ui-monospace, SFMono-Regular, Menlo, monospace`
+      // (From a sprite painted off the page, #974: a font set on this canvas, which is in the page, made the browser
+      // bring every pending style change up to date first, 0.75 ms a repaint on a ROG Ally.)
+      if (!glyphs.draw(ctx, 'N', nFont, '#ede7dc', nx + pad, ny + pad + 0.5, dpr)) {
+        ctx.fillStyle = '#ede7dc'
+        ctx.font = nFont
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText('N', nx + pad, ny + pad + 0.5)
+      }
       ctx.restore()
     }
 
-    // 3. GTA VI circular dark-disc + white-ring + white directional chevron player badge,
-    //    with a sleek speed-adaptive / drift-reactive glow & pulse while driving fast!
+    // 3. Recessed dark-disc + warm-cream chevron player reticle with subtle mint-cyan speed / terracotta drift pulse.
     {
       const cx = px + pad, cy = py + pad
       const relYaw = wrapAngle(playerYaw - cam.yaw)
-      const r = cssW < 160 ? 7.5 : 9.5
+      const r = cssW < 130 ? 6.2 : 7.6
       const activeGlow = Math.max(speedGlow, driftGlow)
       ctx.save()
       ctx.translate(cx, cy)
 
       if (activeGlow > 0.02) {
-        // Blend smoothly from electric cyan-white at high speed to hot neon-pink/amber while drifting.
         const dMix = clamp(driftGlow * 1.15, 0, 1)
-        const gr = Math.round(108 + (255 - 108) * dMix)
-        const gg = Math.round(224 + (62 - 224) * dMix)
-        const gb = Math.round(255 + (148 - 255) * dMix)
+        const gr = Math.round(94 + (212 - 94) * dMix)
+        const gg = Math.round(234 + (114 - 234) * dMix)
+        const gb = Math.round(212 + (69 - 212) * dMix)
 
-        // Subtle ambient aura tight to the player badge (always inside minimap bounds).
-        const auraR = r * (1.75 + activeGlow * 0.45)
-        const aura = ctx.createRadialGradient(0, 0, r * 0.75, 0, 0, auraR)
-        aura.addColorStop(0, `rgba(${gr}, ${gg}, ${gb}, ${(0.22 + activeGlow * 0.34).toFixed(3)})`)
+        const auraR = r * (1.7 + activeGlow * 0.42)
+        const aura = ctx.createRadialGradient(0, 0, r * 0.72, 0, 0, auraR)
+        aura.addColorStop(0, `rgba(${gr}, ${gg}, ${gb}, ${(0.20 + activeGlow * 0.30).toFixed(3)})`)
         aura.addColorStop(1, `rgba(${gr}, ${gg}, ${gb}, 0)`)
         ctx.beginPath()
         ctx.arc(0, 0, auraR, 0, Math.PI * 2)
         ctx.fillStyle = aura
         ctx.fill()
 
-        // Smooth speed/drift expanding pulse ring (static subtle accent ring under prefers-reduced-motion).
-        if (!reducedMotion.matches) {
+        if (!reducedMotion.matches && html.dataset.vxMotion !== 'reduce') {
           const pulseFreq = 1.15 + speedGlow * 0.75 + driftGlow * 0.55
           const pT = (time * pulseFreq) % 1
-          const ringR = r + 1 + pT * (r * (0.95 + activeGlow * 0.45))
-          const ringAlpha = (1 - pT) * (1 - pT) * (0.35 + activeGlow * 0.48)
+          const ringR = r + 1 + pT * (r * (0.9 + activeGlow * 0.4))
+          const ringAlpha = (1 - pT) * (1 - pT) * (0.34 + activeGlow * 0.44)
           ctx.beginPath()
           ctx.arc(0, 0, ringR, 0, Math.PI * 2)
           ctx.strokeStyle = `rgba(${gr}, ${gg}, ${gb}, ${ringAlpha.toFixed(3)})`
-          ctx.lineWidth = 1.5 + driftGlow * 0.5
+          ctx.lineWidth = 1.4 + driftGlow * 0.4
           ctx.stroke()
         } else {
           ctx.beginPath()
-          ctx.arc(0, 0, r + 2.5, 0, Math.PI * 2)
-          ctx.strokeStyle = `rgba(${gr}, ${gg}, ${gb}, ${(0.28 + activeGlow * 0.32).toFixed(3)})`
-          ctx.lineWidth = 1.4
+          ctx.arc(0, 0, r + 2.2, 0, Math.PI * 2)
+          ctx.strokeStyle = `rgba(${gr}, ${gg}, ${gb}, ${(0.28 + activeGlow * 0.30).toFixed(3)})`
+          ctx.lineWidth = 1.3
           ctx.stroke()
         }
       }
 
       ctx.shadowColor = activeGlow > 0.05
-        ? (driftGlow > 0.2 ? `rgba(255, 58, 146, ${(0.55 + driftGlow * 0.35).toFixed(2)})` : `rgba(108, 224, 255, ${(0.45 + speedGlow * 0.35).toFixed(2)})`)
-        : 'rgba(0, 0, 0, 0.65)'
-      ctx.shadowBlur = activeGlow > 0.05 ? 8 + activeGlow * 4 : 6
+        ? (driftGlow > 0.2 ? `rgba(212, 114, 69, ${(0.52 + driftGlow * 0.32).toFixed(2)})` : `rgba(94, 234, 212, ${(0.42 + speedGlow * 0.32).toFixed(2)})`)
+        : 'rgba(0, 0, 0, 0.68)'
+      ctx.shadowBlur = activeGlow > 0.05 ? 7 + activeGlow * 3 : 5
       ctx.beginPath()
       ctx.arc(0, 0, r, 0, Math.PI * 2)
-      ctx.fillStyle = '#11161d'
+      ctx.fillStyle = '#101519'
       ctx.fill()
-      ctx.lineWidth = 1.75
-      ctx.strokeStyle = driftGlow > 0.25 ? '#ff72b2' : speedGlow > 0.45 ? '#ccf4ff' : '#ffffff'
+      ctx.lineWidth = 1.6
+      ctx.strokeStyle = driftGlow > 0.25 ? '#d47245' : '#5eead4'
       ctx.stroke()
       ctx.shadowBlur = 0
       ctx.rotate(relYaw)
@@ -3122,31 +3927,31 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       ctx.lineTo(0, r * 0.16)
       ctx.lineTo(-r * 0.44, r * 0.42)
       ctx.closePath()
-      ctx.fillStyle = '#ffffff'
+      ctx.fillStyle = '#ede7dc'
       ctx.fill()
       ctx.restore()
     }
 
-    // 4. Top-left crisp GTA VI distance readout (`0.78 mi` / `240 ft`) backed by a compact dark pill when navigating!
+    // 4. Compact dark-slate distance readout pill when navigating
     if (navPill) {
       const px0 = pad + navPill.x, py0 = pad + navPill.y
       ctx.save()
       ctx.beginPath()
-      ctx.roundRect(px0, py0, navPill.w, navPill.h, 7)
-      ctx.fillStyle = 'rgba(10, 14, 22, 0.78)'
+      ctx.roundRect(px0, py0, navPill.w, navPill.h, 5)
+      ctx.fillStyle = 'rgba(18, 22, 29, 0.86)'
       ctx.fill()
       ctx.lineWidth = 1
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
+      ctx.strokeStyle = 'rgba(237, 231, 220, 0.16)'
       ctx.stroke()
       ctx.textAlign = 'left'
       ctx.textBaseline = 'top'
       ctx.font = navPill.mainFont
-      ctx.fillStyle = '#ffffff'
-      ctx.fillText(navPill.distStr, px0 + 7, py0 + 4)
+      ctx.fillStyle = '#ede7dc'
+      ctx.fillText(navPill.distStr, px0 + 6, py0 + 3.5)
       if (navPill.sub) {
         ctx.font = navPill.subFont
-        ctx.fillStyle = 'rgba(255, 198, 226, 0.96)'
-        ctx.fillText(navPill.sub, px0 + 7, py0 + 21)
+        ctx.fillStyle = '#5eead4'
+        ctx.fillText(navPill.sub, px0 + 6, py0 + 17.5)
       }
       ctx.restore()
     }
@@ -3169,7 +3974,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     const used: [number, number, number, number][] = []
     const stageR = wmStage.getBoundingClientRect()
     let leftChromeRight = 14
-    for (const el of wmRoot.querySelectorAll<HTMLElement>('.wm-search, .wm-route-card, .wm-tools, .wm-dock, .wm-search-here')) {
+    for (const el of wmRoot.querySelectorAll<HTMLElement>('.wm-search, .wm-route-card, .wm-tools, .wm-close-wrap, .wm-dock, .wm-search-here')) {
       if (el.hidden || !el.offsetParent) continue
       const r = el.getBoundingClientRect()
       if (r.width > 2 && r.height > 2) {
@@ -3316,44 +4121,44 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       const pillW = tw + 22, pillH = 22
       const bx = pr[0] - 8, by = pr[1] - pillH * 0.5
       const showLabel = isDest || isHover || fits(bx, by, bx + pillW, by + pillH)
-      // Dot marker
+      // Calm cartographic dot marker
       ctx.beginPath()
       ctx.arc(pr[0], pr[1], isHover || isDest ? 5.2 : 4, 0, Math.PI * 2)
-      ctx.fillStyle = isDest ? '#ff2a85' : p.kind === 'park' ? '#49c683' : '#f7b955'
+      ctx.fillStyle = isDest ? '#d47245' : p.kind === 'park' ? '#6ee7b7' : '#ede7dc'
       ctx.fill()
       ctx.lineWidth = 1.6
-      ctx.strokeStyle = '#0e141c'
+      ctx.strokeStyle = '#12161d'
       ctx.stroke()
       if (showLabel && !isDest) {
         const lx = pr[0] + 9, ly = pr[1]
-        ctx.fillStyle = isHover ? 'rgba(14, 20, 30, 0.92)' : 'rgba(12, 18, 28, 0.76)'
+        ctx.fillStyle = isHover ? 'rgba(22, 27, 36, 0.94)' : 'rgba(18, 22, 29, 0.84)'
         ctx.beginPath()
         ctx.roundRect(lx - 4, ly - 10, tw + 10, 20, 6)
         ctx.fill()
-        ctx.strokeStyle = isHover ? 'rgba(255, 110, 174, 0.75)' : 'rgba(255, 255, 255, 0.16)'
+        ctx.strokeStyle = isHover ? 'rgba(94, 234, 212, 0.55)' : 'rgba(237, 231, 220, 0.16)'
         ctx.lineWidth = 1
         ctx.stroke()
-        ctx.fillStyle = '#f3f7fb'
+        ctx.fillStyle = '#ede7dc'
         ctx.fillText(p.name, lx + 1, ly + 0.5)
       }
     }
     ctx.restore()
 
-    // 3b. Apple Maps-style Search Result Pins & Numbered Cluster Badges (IMG_6797)
+    // 3b. Monochrome dark-slate Search Result Pins & Numbered Cluster Badges
     if (hasSearchPins) {
       ctx.save()
-      // Subtle background dots for dense overflow POIs
+      // Subtle slate dots for dense overflow POIs
       for (const d of searchDots) {
         ctx.beginPath()
-        ctx.arc(d.x, d.y, 3.2, 0, Math.PI * 2)
-        ctx.fillStyle = d.color
+        ctx.arc(d.x, d.y, 3, 0, Math.PI * 2)
+        ctx.fillStyle = '#1e2632'
         ctx.fill()
         ctx.lineWidth = 1
-        ctx.strokeStyle = 'rgba(10, 15, 24, 0.85)'
+        ctx.strokeStyle = 'rgba(237, 231, 220, 0.55)'
         ctx.stroke()
       }
 
-      // Draw clusters & single category pins (selected/hovered drawn last on top!)
+      // Draw clusters & single category pins (selected/hovered drawn last on top)
       const ordered = [...searchLabelPlacements].sort((a, b) => {
         const aTop = (a.cl === hoveredCluster || a.cl.lead.poi.id === selectedSearchPoiId || a.cl.lead.poi.id === hoveredSearchPoiId) ? 1 : 0
         const bTop = (b.cl === hoveredCluster || b.cl.lead.poi.id === selectedSearchPoiId || b.cl.lead.poi.id === hoveredSearchPoiId) ? 1 : 0
@@ -3365,60 +4170,60 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         const poi = cl.lead.poi
         const isSel = cl.kind === 'single' && (poi.id === selectedSearchPoiId || destination?.name === poi.name)
         const isHov = cl === hoveredCluster || (cl.kind === 'single' && poi.id === hoveredSearchPoiId)
-        const r = cl.kind === 'cluster' ? (isHov ? 15.5 : 14) : (isHov || isSel ? 14.5 : 12)
+        const r = cl.kind === 'cluster' ? (isHov ? 15 : 13.5) : (isHov || isSel ? 14 : 11.5)
 
-        // Highlight halo for hovered/selected result
+        // Subtle mint-cyan / warm-cream halo for hovered/selected result
         if (isHov || isSel) {
           ctx.beginPath()
-          ctx.arc(cl.x, cl.y, r + 5.5, 0, Math.PI * 2)
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.22)'
+          ctx.arc(cl.x, cl.y, r + 5, 0, Math.PI * 2)
+          ctx.fillStyle = isSel ? 'rgba(94, 234, 212, 0.24)' : 'rgba(237, 231, 220, 0.20)'
           ctx.fill()
         }
 
-        // Circular badge with dark drop shadow and crisp white border
+        // Monochrome dark-slate disc (inverts to warm cream when selected)
         ctx.save()
         ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
         ctx.shadowBlur = 9
         ctx.shadowOffsetY = 2
         ctx.beginPath()
         ctx.arc(cl.x, cl.y, r, 0, Math.PI * 2)
-        ctx.fillStyle = poi.color
+        ctx.fillStyle = isSel ? '#ede7dc' : '#1a202a'
         ctx.fill()
         ctx.shadowBlur = 0
         ctx.shadowOffsetY = 0
-        ctx.lineWidth = isHov || isSel ? 2.4 : 1.8
-        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = isHov || isSel ? 2 : 1.6
+        ctx.strokeStyle = cl.kind === 'cluster' ? '#5eead4' : isSel ? '#12161d' : 'rgba(237, 231, 220, 0.82)'
         ctx.stroke()
         ctx.restore()
 
         if (cl.kind === 'cluster') {
-          ctx.fillStyle = '#ffffff'
-          ctx.font = '700 12.5px -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif'
+          ctx.fillStyle = '#ede7dc'
+          ctx.font = '700 12px ui-monospace, SFMono-Regular, Menlo, monospace'
           ctx.textAlign = 'center'
           ctx.textBaseline = 'middle'
           ctx.fillText(String(cl.count), cl.x, cl.y + 0.5)
         } else {
           ctx.save()
           ctx.translate(cl.x, cl.y)
-          drawPinGlyph(ctx, poi.icon, r)
+          drawPinGlyph(ctx, poi.icon, r, isSel ? '#12161d' : '#ede7dc')
           ctx.restore()
         }
 
-        // Clean Apple Maps outlined label beside pin ("Name" and "+N more" for clusters)
+        // Crisp outlined warm-cream label beside pin
         if (show) {
-          ctx.font = '700 11.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
+          ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
           ctx.textAlign = 'left'
           ctx.textBaseline = 'middle'
-          ctx.lineWidth = 3.6
-          ctx.strokeStyle = 'rgba(10, 15, 24, 0.92)'
+          ctx.lineWidth = 3.4
+          ctx.strokeStyle = 'rgba(14, 18, 24, 0.92)'
           ctx.strokeText(label, lx, ly)
-          ctx.fillStyle = '#ffffff'
+          ctx.fillStyle = '#ede7dc'
           ctx.fillText(label, lx, ly)
           if (sub) {
-            ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
-            ctx.lineWidth = 3.2
+            ctx.font = '500 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
+            ctx.lineWidth = 3.0
             ctx.strokeText(sub, lx, ly + 13)
-            ctx.fillStyle = 'rgba(232, 240, 248, 0.92)'
+            ctx.fillStyle = 'rgba(237, 231, 220, 0.72)'
             ctx.fillText(sub, lx, ly + 13)
           }
         }
@@ -3426,7 +4231,10 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       ctx.restore()
     }
 
-    // 4. Player sight cone + GTA VI circular directional arrow badge (hidden in pre-entry picker before player lands)
+    const marked = entrySession ? null : opts.markers?.()
+    if (marked?.length) drawMarkers(ctx, marked, (x, z) => projectMapPoint(vp, x, 1.5, z, cssW, cssH), cssW, cssH, 11, false, true)
+
+    // 4. Player sight cone + mint-cyan reticle directional arrow badge
     if (!entrySession) {
       const pProj = projectMapPoint(vp, cam.playerX, 2, cam.playerZ, cssW, cssH)
       if (pProj) {
@@ -3435,92 +4243,86 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         ctx.save()
         ctx.translate(px, py)
         ctx.rotate(relYaw)
-        // Soft directional FOV cone
         const grad = ctx.createRadialGradient(0, 0, 4, 0, 0, 44)
-        grad.addColorStop(0, 'rgba(255, 255, 255, 0.36)')
-        grad.addColorStop(1, 'rgba(255, 255, 255, 0.0)')
+        grad.addColorStop(0, 'rgba(94, 234, 212, 0.34)')
+        grad.addColorStop(1, 'rgba(94, 234, 212, 0.0)')
         ctx.beginPath()
         ctx.moveTo(0, 0)
         ctx.arc(0, 0, 44, -Math.PI * 0.5 - 0.45, -Math.PI * 0.5 + 0.45)
         ctx.closePath()
         ctx.fillStyle = grad
         ctx.fill()
-        // Outer white-bordered dark circle
         ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
         ctx.shadowBlur = 8
         ctx.beginPath()
-        ctx.arc(0, 0, 11.5, 0, Math.PI * 2)
-        ctx.fillStyle = '#0f141b'
+        ctx.arc(0, 0, 11, 0, Math.PI * 2)
+        ctx.fillStyle = '#12161d'
         ctx.fill()
-        ctx.lineWidth = 2.2
-        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 2.1
+        ctx.strokeStyle = '#5eead4'
         ctx.stroke()
-        // Crisp white arrow chevron
         ctx.shadowBlur = 0
         ctx.beginPath()
-        ctx.moveTo(0, -6.5)
-        ctx.lineTo(5, 4.8)
-        ctx.lineTo(0, 2)
-        ctx.lineTo(-5, 4.8)
+        ctx.moveTo(0, -6.2)
+        ctx.lineTo(4.8, 4.6)
+        ctx.lineTo(0, 1.8)
+        ctx.lineTo(-4.8, 4.6)
         ctx.closePath()
-        ctx.fillStyle = '#ffffff'
+        ctx.fillStyle = '#ede7dc'
         ctx.fill()
         ctx.restore()
       }
     }
 
-    // 5. Active Neon-Pink GPS Destination Pin (or Entry Start Pin) + Drop Ripple + Floating Tag
+    // 5. Active Terracotta GPS Destination Pin (or Entry Start Pin) + Drop Ripple + Floating Tag
     const pinTarget = entrySession ? entryTarget : (destination && route ? destination : null)
     if (pinTarget) {
       const dProj = projectMapPoint(vp, pinTarget.x, 1.5, pinTarget.z, cssW, cssH)
       if (dProj) {
         const dx = dProj[0], dy = dProj[1]
         ctx.save()
-        // Drop ripple burst when freshly placed
         const age = time - pinDropAt
-        if (age >= 0 && age < 0.85) {
+        if (age >= 0 && age < 0.85 && !reducedMotion.matches && html.dataset.vxMotion !== 'reduce') {
           const k = age / 0.85
           ctx.beginPath()
-          ctx.arc(dx, dy, 8 + k * 34, 0, Math.PI * 2)
-          ctx.strokeStyle = `rgba(255, 45, 136, ${(1 - k) * 0.9})`
-          ctx.lineWidth = 2.5 * (1 - k * 0.5)
+          ctx.arc(dx, dy, 8 + k * 32, 0, Math.PI * 2)
+          ctx.strokeStyle = `rgba(212, 114, 69, ${(1 - k) * 0.85})`
+          ctx.lineWidth = 2.2 * (1 - k * 0.5)
           ctx.stroke()
         }
-        // Teardrop neon-pink waypoint pin with glowing shadow
-        const bounce = age >= 0 && age < 0.35 ? -Math.sin((age / 0.35) * Math.PI) * 10 : 0
+        const bounce = age >= 0 && age < 0.35 && !reducedMotion.matches && html.dataset.vxMotion !== 'reduce'
+          ? -Math.sin((age / 0.35) * Math.PI) * 9 : 0
         ctx.translate(dx, dy + bounce)
-        ctx.shadowColor = 'rgba(255, 42, 133, 0.72)'
-        ctx.shadowBlur = 14
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.58)'
+        ctx.shadowBlur = 12
         ctx.beginPath()
         ctx.moveTo(0, 0)
         ctx.bezierCurveTo(-11, -12, -13, -24, 0, -28)
         ctx.bezierCurveTo(13, -24, 11, -12, 0, 0)
         ctx.closePath()
-        ctx.fillStyle = '#ff2a85'
+        ctx.fillStyle = '#d47245'
         ctx.fill()
         ctx.lineWidth = 2
-        ctx.strokeStyle = '#ffffff'
+        ctx.strokeStyle = '#ede7dc'
         ctx.stroke()
-        // Inner hot dot
         ctx.shadowBlur = 0
         ctx.beginPath()
-        ctx.arc(0, -17.5, 4.2, 0, Math.PI * 2)
-        ctx.fillStyle = '#ffffff'
+        ctx.arc(0, -17.5, 4, 0, Math.PI * 2)
+        ctx.fillStyle = '#ede7dc'
         ctx.fill()
 
-        // Crisp floating destination tag above pin
         const rem = !entrySession && route ? (progress ? progress.remainingM : route.totalM) : 0
         const tag = entrySession ? pinTarget.name : `${pinTarget.name} · ${formatDistance(rem)}`
         ctx.font = '600 12px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'
         const tw = ctx.measureText(tag).width + 18
-        ctx.fillStyle = 'rgba(13, 17, 25, 0.88)'
+        ctx.fillStyle = 'rgba(18, 22, 29, 0.92)'
         ctx.beginPath()
         ctx.roundRect(-tw * 0.5, -56, tw, 23, 8)
         ctx.fill()
-        ctx.strokeStyle = 'rgba(255, 42, 133, 0.7)'
+        ctx.strokeStyle = 'rgba(212, 114, 69, 0.56)'
         ctx.lineWidth = 1.2
         ctx.stroke()
-        ctx.fillStyle = '#ffffff'
+        ctx.fillStyle = '#ede7dc'
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
         ctx.fillText(tag, 0, -44.2)
@@ -3541,11 +4343,11 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         ctx.arc(0, -14, 11, 0, Math.PI * 2)
         ctx.fillStyle = col
         ctx.fill()
-        ctx.lineWidth = 2
-        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 1.8
+        ctx.strokeStyle = '#12161d'
         ctx.stroke()
-        ctx.fillStyle = '#ffffff'
-        ctx.font = '800 11px -apple-system, system-ui, sans-serif'
+        ctx.fillStyle = '#12161d'
+        ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace'
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
         ctx.fillText(String(i + 1), 0, -13.5)
@@ -3555,31 +4357,31 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
     // 6. Clickable North Compass Rose when map is rotated away from North
     if (Math.abs(wrapAngle(cam.yaw)) > 0.03) {
-      const cx = cssW - 36, cy = 84, r = 18
+      const cx = cssW - 36, cy = 84, r = 17
       northBtnPos = { x: cx, y: cy, r }
       ctx.save()
       ctx.translate(cx, cy)
       ctx.beginPath()
       ctx.arc(0, 0, r, 0, Math.PI * 2)
-      ctx.fillStyle = 'rgba(11, 17, 25, 0.82)'
+      ctx.fillStyle = 'rgba(18, 22, 29, 0.88)'
       ctx.fill()
-      ctx.lineWidth = 1.4
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)'
+      ctx.lineWidth = 1.3
+      ctx.strokeStyle = 'rgba(237, 231, 220, 0.22)'
       ctx.stroke()
       ctx.rotate(-cam.yaw)
       ctx.beginPath()
-      ctx.moveTo(0, -12)
-      ctx.lineTo(4.5, 2)
-      ctx.lineTo(-4.5, 2)
+      ctx.moveTo(0, -11)
+      ctx.lineTo(4.2, 2)
+      ctx.lineTo(-4.2, 2)
       ctx.closePath()
-      ctx.fillStyle = '#ff2a85'
+      ctx.fillStyle = '#d47245'
       ctx.fill()
       ctx.beginPath()
-      ctx.moveTo(0, 12)
-      ctx.lineTo(4.5, 2)
-      ctx.lineTo(-4.5, 2)
+      ctx.moveTo(0, 11)
+      ctx.lineTo(4.2, 2)
+      ctx.lineTo(-4.2, 2)
       ctx.closePath()
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.45)'
+      ctx.fillStyle = 'rgba(237, 231, 220, 0.36)'
       ctx.fill()
       ctx.restore()
     } else {
@@ -3607,28 +4409,28 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     const pulse = (time * 1.6) % 1
     ctx.beginPath()
     ctx.arc(dx, dy, 12 + pulse * 26, 0, Math.PI * 2)
-    ctx.strokeStyle = `rgba(255, 45, 136, ${(1 - pulse) * 0.85})`
+    ctx.strokeStyle = `rgba(212, 114, 69, ${(1 - pulse) * 0.85})`
     ctx.lineWidth = 2.2
     ctx.stroke()
     ctx.beginPath()
     ctx.arc(dx, dy, 6.5, 0, Math.PI * 2)
-    ctx.fillStyle = '#ff2a85'
+    ctx.fillStyle = '#d47245'
     ctx.fill()
     ctx.lineWidth = 2
-    ctx.strokeStyle = '#ffffff'
+    ctx.strokeStyle = '#ede7dc'
     ctx.stroke()
     if (target.name) {
       ctx.font = '700 12px -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif'
       const label = target.name.toUpperCase()
       const tw = ctx.measureText(label).width + 20
-      ctx.fillStyle = 'rgba(10, 15, 22, 0.82)'
+      ctx.fillStyle = 'rgba(18, 22, 29, 0.88)'
       ctx.beginPath()
       ctx.roundRect(dx - tw * 0.5, dy - 38, tw, 23, 8)
       ctx.fill()
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)'
+      ctx.strokeStyle = 'rgba(237, 231, 220, 0.22)'
       ctx.lineWidth = 1
       ctx.stroke()
-      ctx.fillStyle = '#ffffff'
+      ctx.fillStyle = '#ede7dc'
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
       ctx.fillText(label, dx, dy - 26.2)
@@ -3637,7 +4439,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   }
 
   const renderDive = (state: MapDiveState) => {
-    if (!mmRoot.hidden) mmRoot.hidden = true
+    if (!mmRoot.hidden) { mmRoot.hidden = true; invalidateMmLayout() }
     if (!map || opts.paused()) return
     const gpuDpr = Math.min(1.5, devicePixelRatio || 1)
     const w = Math.round((wmStage.clientWidth || innerWidth) * gpuDpr)
@@ -3655,7 +4457,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const drawIndoorMinimap = (indoor: IndoorMapState) => {
     const cssW = mmRoot.clientWidth, cssH = mmRoot.clientHeight
     if (cssW < 10 || cssH < 10) return
-    const pad = cssW < 134 ? 6 : 8
+    const pad = cssW < 130 ? 5 : 6
     const ovW = cssW + pad * 2, ovH = cssH + pad * 2
     const dpr = Math.min(2.5, devicePixelRatio || 1)
     const pw = Math.round(ovW * dpr), ph = Math.round(ovH * dpr)
@@ -3801,16 +4603,16 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     const indoor = engaged ? (opts.interior?.() ?? null) : null
 
     if (!engaged) {
-      if (!mmRoot.hidden) { mmRoot.hidden = true; gpu.release(mmGpu); mmOv.width = 0; mmOv.height = 0 }
+      if (!mmRoot.hidden) { mmRoot.hidden = true; invalidateMmLayout(); lastMmPx = NaN; gpu.release(mmGpu); mmOv.width = 0; mmOv.height = 0 }
       if (!entrySession) {
         if (isOpen) toggle(false)
         return
       }
     }
-    if (engaged && mmRoot.hidden && (map || indoor)) mmRoot.hidden = false
+    const nowPerf = performance.now()
+    if (engaged && mmRoot.hidden && (map || indoor)) { mmRoot.hidden = false; invalidateMmLayout(); lastMmPx = NaN }
     if (!isOpen && indoor && !opts.paused()) {
-      const cs = getComputedStyle(mmRoot)
-      if (mmRoot.clientWidth >= 10 && mmRoot.clientHeight >= 10 && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) >= 0.02) {
+      if (readMmLayout(false, nowPerf).visible) {
         drawIndoorMinimap(indoor)
       }
       return
@@ -3844,8 +4646,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     // 2. Fullscreen Map Mode (interactive pan/zoom/tilt + crisp 4x MSAA full-viewport render)
     if (isOpen) {
       // Smooth keyboard WASD / Arrow panning
-      const moveFwd = (wmHeld.has('KeyW') || wmHeld.has('ArrowUp') ? 1 : 0) - (wmHeld.has('KeyS') || wmHeld.has('ArrowDown') ? 1 : 0)
-      const moveSide = (wmHeld.has('KeyD') || wmHeld.has('ArrowRight') ? 1 : 0) - (wmHeld.has('KeyA') || wmHeld.has('ArrowLeft') ? 1 : 0)
+      const moveFwd = (wmHeld.has(actions.codeOf('moveForward')) || wmHeld.has('ArrowUp') ? 1 : 0) - (wmHeld.has(actions.codeOf('moveBack')) || wmHeld.has('ArrowDown') ? 1 : 0)
+      const moveSide = (wmHeld.has(actions.codeOf('moveRight')) || wmHeld.has('ArrowRight') ? 1 : 0) - (wmHeld.has(actions.codeOf('moveLeft')) || wmHeld.has('ArrowLeft') ? 1 : 0)
       if (moveFwd || moveSide) {
         const panSpeed = wmCam.tSpan * 1.35 * dt
         const fx = Math.sin(wmCam.yaw), fz = -Math.cos(wmCam.yaw)
@@ -3889,13 +4691,11 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
     // 3. GTA VI 3D Minimap HUD Mode (renders when visible, OR offscreen while docked into 3D CarPlay!)
     const docked = carPlayDocked && !isOpen
-    const cssW = mmRoot.clientWidth || (docked ? 244 : 0)
-    const cssH = mmRoot.clientHeight || (docked ? 150 : 0)
-    if (cssW < 10 || cssH < 10) return
-    if (!docked) {
-      const cs = getComputedStyle(mmRoot)
-      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.02) return
-    }
+    if (docked !== lastMmDocked) { lastMmDocked = docked; invalidateMmLayout(); lastMmPx = NaN }
+    const mmLayout = readMmLayout(docked, nowPerf)
+    if (!mmLayout.visible) return
+    const cssW = mmLayout.w
+    const cssH = mmLayout.h
 
     if (!mmYawInit) { mmYaw = p.yaw; mmYawInit = true }
     else mmYaw = wrapAngle(mmYaw + wrapAngle(p.yaw - mmYaw) * (1 - Math.exp(-dt * (p.driving ? 8.5 : 10))))
@@ -3942,29 +4742,75 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     const dpr = Math.min(2, devicePixelRatio || 1)
     const w = Math.round(cssW * dpr)
     const h = Math.round(cssH * dpr)
-    const mmCam: MapCamera = {
-      cx: p.x + fwdX * mmLookAhead,
-      cz: p.z + fwdZ * mmLookAhead,
-      yaw: mmYaw,
-      tilt: mmTilt,
-      span: mmSpan,
-      style: 0,
-      extrude: 0.92,
-      targetOffsetY: -0.24,
-      playerX: p.x,
-      playerZ: p.z,
-      routeAlong: progress?.alongM ?? 0,
-      routeFadeLen: 18,
-      time,
-      destActive: !!destination,
-      destX: destination?.x ?? 0,
-      destZ: destination?.z ?? 0,
-      night,
+    const routeAlong = progress?.alongM ?? 0
+    const destActive = !!destination
+    const routeOn = !!route
+    const gpuUnchanged =
+      hasLastMmVp &&
+      w === lastMmW && h === lastMmH &&
+      Math.abs(p.x - lastMmPx) < 0.05 && Math.abs(p.z - lastMmPz) < 0.05 &&
+      Math.abs(mmYaw - lastMmYaw) < 5e-4 &&
+      Math.abs(mmSpan - lastMmSpan) < 0.05 && Math.abs(mmLookAhead - lastMmAhead) < 0.05 &&
+      Math.abs(mmTilt - lastMmTilt) < 5e-4 && Math.abs(night - lastMmNight) < 5e-4 &&
+      Math.abs(routeAlong - lastMmRoute) < 0.1 &&
+      destActive === lastMmDest && routeOn === lastMmRouteOn && !destActive && !routeOn
+    let markerHash = 0
+    const mmMarkers = opts.markers?.()
+    if (mmMarkers && mmMarkers.length) {
+      markerHash = mmMarkers.length
+      for (let i = 0; i < mmMarkers.length; i++) {
+        const m = mmMarkers[i]
+        markerHash = (Math.imul(markerHash, 31) + Math.round(m.x * 10)) | 0
+        markerHash = (Math.imul(markerHash, 31) + Math.round(m.z * 10)) | 0
+      }
     }
-    const t0 = performance.now()
-    const vp = gpu.render(mmGpu, w, h, mmCam)
-    renderMs = renderMs * 0.85 + (performance.now() - t0) * 0.15
-    if (vp) drawMinimapOverlay(vp, mmCam, p.yaw, mmSpeedNorm, mmDriftNorm)
+    const overlayUnchanged =
+      gpuUnchanged &&
+      Math.abs(p.yaw - lastMmPYaw) < 5e-4 &&
+      Math.abs(mmSpeedNorm - lastMmSpd) < 5e-4 &&
+      Math.abs(mmDriftNorm - lastMmDrift) < 5e-4 &&
+      !opts.layer &&
+      markerHash === lastMmMarkerHash
+    // Skip redundant 4x MSAA GPU render + separate queue.submit when the corner HUD minimap terrain camera is static
+    // (decoupled from 2D markers so static scenes with landmarks/car markers avoid both GPU and 2D redraws),
+    // and cap moving corner HUD radar redraws at ~33 Hz (fullscreen interactive map stays at full native refresh rate).
+    if (overlayUnchanged) return
+    if (Number.isFinite(lastMmPx) && w === lastMmW && h === lastMmH && nowPerf - lastMmRenderAt < 30.0) return
+    const mmCam = mmCamScratch
+    mmCam.cx = p.x + fwdX * mmLookAhead
+    mmCam.cz = p.z + fwdZ * mmLookAhead
+    mmCam.yaw = mmYaw
+    mmCam.tilt = mmTilt
+    mmCam.span = mmSpan
+    mmCam.playerX = p.x
+    mmCam.playerZ = p.z
+    mmCam.routeAlong = routeAlong
+    mmCam.time = time
+    mmCam.destActive = destActive
+    mmCam.destX = destination?.x ?? 0
+    mmCam.destZ = destination?.z ?? 0
+    mmCam.night = night
+    let vp: Float32Array | null = null
+    if (gpuUnchanged) {
+      vp = lastMmVp
+    } else {
+      const t0 = performance.now()
+      const rendered = gpu.render(mmGpu, w, h, mmCam)
+      renderMs = renderMs * 0.85 + (performance.now() - t0) * 0.15
+      if (rendered) {
+        lastMmVp.set(rendered)
+        hasLastMmVp = true
+        vp = lastMmVp
+      }
+    }
+    if (vp) {
+      lastMmRenderAt = nowPerf
+      lastMmW = w; lastMmH = h; lastMmPx = p.x; lastMmPz = p.z; lastMmYaw = mmYaw; lastMmPYaw = p.yaw
+      lastMmSpan = mmSpan; lastMmAhead = mmLookAhead; lastMmTilt = mmTilt; lastMmNight = night; lastMmRoute = routeAlong
+      lastMmSpd = mmSpeedNorm; lastMmDrift = mmDriftNorm; lastMmDest = destActive; lastMmRouteOn = routeOn
+      lastMmMarkerHash = markerHash
+      drawMinimapOverlay(vp, mmCam, p.yaw, mmSpeedNorm, mmDriftNorm, cssW, cssH)
+    }
   }
 
   const setDive = (state: MapDiveState | null) => {
@@ -4003,6 +4849,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     get ready() { return !!map },
     get data() { return map },
     get canvas() { return mmGpu },
+    get kept() { return gpu.kept(mmGpu) },
     get overlayCanvas() { return mmOv },
     get carPlayDocked() { return carPlayDocked },
     setCarPlayDocked,
@@ -4072,7 +4919,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         snapEntryCamera(entryTarget)
         pinDropAt = time
       }
-      if (opts.engaged()) mmRoot.hidden = false
+      if (opts.engaged()) { mmRoot.hidden = false; invalidateMmLayout() }
       // If a destination or multi-stop route was active before a map refresh, re-route on the new graph.
       if (waypoints.length > 0) recomputeWaypoints()
       else if (destination) setDestination(destination.x, destination.z, destination.name)

@@ -26,143 +26,49 @@
 //     2. `cs_sharpen` (optional perceptual RCAS).
 import { shader } from '../probe/gpu.ts'
 import { VIS_SURF_TAG_WGSL } from './march-trace.ts'
-
-/** Default 16-sample Halton(2, 3) cycle length (backward-compatible with `haltonJitter`). */
-export const HALTON_COUNT = 16
-/** Maximum adaptive Halton(2, 3) phase count for aggressive upscaling ratios (FSR 2/3 formula). */
-export const MAX_HALTON_COUNT = 64
-
-export type UpscaleMode = 'tsr' | 'easu' | 'off'
-export type UpscalePreset = 'auto' | 'native' | 'quality' | 'balanced' | 'performance' | 'ultra'
-
-export interface UpscalePresetSpec {
-  readonly id: UpscalePreset
-  readonly label: string
-  readonly shortLabel: string
-  readonly auto: boolean
-  readonly scale: number | null
-}
-
-/** Industry-standard super-resolution quality tiers (matching FSR / DLSS / MetalFX scale factors). */
-export const UPSCALE_PRESETS: readonly UpscalePresetSpec[] = [
-  { id: 'auto', label: 'Dynamic', shortLabel: 'Auto', auto: true, scale: null },
-  { id: 'native', label: 'Native AA', shortLabel: 'Native', auto: false, scale: 1.0 },
-  { id: 'quality', label: 'Quality (67%)', shortLabel: 'Quality', auto: false, scale: 0.67 },
-  { id: 'balanced', label: 'Balanced (59%)', shortLabel: 'Balanced', auto: false, scale: 0.59 },
-  { id: 'performance', label: 'Performance (50%)', shortLabel: 'Perf', auto: false, scale: 0.5 },
-  { id: 'ultra', label: 'Ultra Perf (35%)', shortLabel: 'Ultra', auto: false, scale: 0.35 },
-] as const
-
-export const UPSCALE_MODES: readonly UpscaleMode[] = ['tsr', 'easu', 'off'] as const
-
-function halton(index: number, base: number): number {
-  let factor = 1
-  let result = 0
-  let i = index
-  while (i > 0) {
-    factor /= base
-    result += factor * (i % base)
-    i = Math.floor(i / base)
-  }
-  return result
-}
-
-const HALTON_64: readonly (readonly [number, number])[] = Array.from({ length: MAX_HALTON_COUNT }, (_, i) => [
-  halton(i + 1, 2) - 0.5,
-  halton(i + 1, 3) - 0.5,
-] as const)
-
-/**
- * FSR 2/3 scale-adaptive jitter phase count: `clamp(ceil(8 * (outputWidth / renderWidth)^2), 8, 64)`.
- * Ensures native 1.0x converges in 8 frames while 0.5x/0.35x upscaling fills every output sub-pixel.
- */
-export function jitterPhaseCount(renderWidth: number, outputWidth: number): number {
-  const ratio = Math.max(1, outputWidth) / Math.max(1, renderWidth)
-  return Math.max(8, Math.min(MAX_HALTON_COUNT, Math.ceil(8 * ratio * ratio)))
-}
-
-/**
- * Returns the 16-sample Halton(2, 3) pixel jitter centered in `[-0.5, 0.5]` render-resolution pixels.
- * Zero-GC: returns a pre-allocated tuple.
- *
- * Sign convention: render pixel `(ix, iy)` samples the scene at `(ix + 0.5 + jx, iy + 0.5 + jy)`.
- */
-export function haltonJitter(
-  frameIndex: number,
-  _renderWidth = 1,
-  _renderHeight = 1,
-): readonly [number, number] {
-  return HALTON_64[(frameIndex | 0) & 15]
-}
-
-/**
- * Scale-adaptive Halton(2, 3) pixel jitter using `jitterPhaseCount(renderWidth, outputWidth)`.
- * Zero-GC: returns a pre-allocated tuple from `HALTON_64`.
- */
-export function upscaleJitter(
-  frameIndex: number,
-  renderWidth: number,
-  outputWidth: number,
-): readonly [number, number] {
-  const count = jitterPhaseCount(renderWidth, outputWidth)
-  const idx = (((frameIndex | 0) % count) + count) % count
-  return HALTON_64[idx]
-}
-
-/**
- * 64-sample Halton(2, 3) pixel jitter in `[-0.5, 0.5]` render-resolution pixels (used by Cinema Photo Mode).
- * Zero-GC: returns a pre-allocated tuple from `HALTON_64`.
- */
-export function halton64Jitter(sampleIndex: number): readonly [number, number] {
-  const idx = (((sampleIndex | 0) % MAX_HALTON_COUNT) + MAX_HALTON_COUNT) % MAX_HALTON_COUNT
-  return HALTON_64[idx]
-}
-
-/**
- * 64-sample Halton(2, 3) NDC jitter `[+2*jx/w, -2*jy/h]` for Cinema Photo Mode supersampling.
- */
-export function halton64JitterNdc(
-  sampleIndex: number,
-  renderWidth: number,
-  renderHeight: number,
-): readonly [number, number] {
-  const [jx, jy] = halton64Jitter(sampleIndex)
-  const w = Math.max(1, renderWidth)
-  const h = Math.max(1, renderHeight)
-  return [(2 * jx) / w, (-2 * jy) / h]
-}
-
-/**
- * Converts the frame's Halton(2, 3) pixel jitter into WebGPU clip/NDC offset `[+2*jx/w, -2*jy/h]`.
- * Raymarchers add this offset to the primary ray NDC; rasterizers subtract it from clip XY
- * (`clip.xy -= ndcJitter * clip.w`) so pixel centers sample the same continuous scene point.
- */
-export function haltonJitterNdc(
-  frameIndex: number,
-  renderWidth: number,
-  renderHeight: number,
-): readonly [number, number] {
-  const [jx, jy] = HALTON_64[(frameIndex | 0) & 15]
-  const w = Math.max(1, renderWidth)
-  const h = Math.max(1, renderHeight)
-  return [(2 * jx) / w, (-2 * jy) / h]
-}
-
-export function upscaleJitterNdc(
-  frameIndex: number,
-  renderWidth: number,
-  renderHeight: number,
-  outputWidth: number,
-): readonly [number, number] {
-  const [jx, jy] = upscaleJitter(frameIndex, renderWidth, outputWidth)
-  const w = Math.max(1, renderWidth)
-  const h = Math.max(1, renderHeight)
-  return [(2 * jx) / w, (-2 * jy) / h]
-}
+import {
+  DT_BLEND_WGSL,
+  frameRatio,
+  type UpscaleMode,
+  type UpscalePreset,
+  type UpscalePresetSpec,
+} from './taa-config.ts'
+export {
+  blendTau,
+  clampFrameDt,
+  DT_BLEND_WGSL,
+  dtBlendAlpha,
+  dtSampleCap,
+  frameRatio,
+  HALTON_COUNT,
+  halton64Jitter,
+  halton64JitterNdc,
+  haltonJitter,
+  haltonJitterNdc,
+  jitterPhaseCount,
+  MAX_HALTON_COUNT,
+  TEMPORAL_DT_MAX,
+  TEMPORAL_DT_MIN,
+  TEMPORAL_REF_HZ,
+  UPSCALE_MODES,
+  UPSCALE_PRESETS,
+  upscaleJitter,
+  upscaleJitterNdc,
+  type UpscaleMode,
+  type UpscalePreset,
+  type UpscalePresetSpec,
+} from './taa-config.ts'
 
 export interface TaaOptions {
   /** Allocate `rgba8unorm` 16-bit depth + luma-stability history textures (default `true`; disable on phones to save VRAM). */
   depthHistory?: boolean
+  /**
+   * Resolve through the prepared path (#704, default `true`): a render-size pass packs what each render texel offers
+   * (colour, depth, face, plane tag, reactive, albedo) once, and the output-size pass reads only that. `false` keeps the
+   * legacy single pass (`?tsr=legacy`), which reads every raw buffer for every output pixel. Native 1:1 demodulation
+   * always takes the legacy pass.
+   */
+  prepared?: boolean
 }
 
 export interface TaaInput {
@@ -190,10 +96,14 @@ export interface TaaInput {
   disableDemod?: boolean
   /** Hard history reset on teleport, camera cut, or realm switch. */
   reset?: boolean
+  /** Seconds since the last rendered frame (not scaled by slow motion); a 60 Hz frame when left out. History settles in the same time at any frame rate. */
+  dt?: number
   /** Optional perceptual FSR RCAS sharpening strength in `[0, 1]` (default `0.30`; `0` skips sharpening). */
   sharpness?: number
   /** Upscaling pipeline mode: `'tsr'` (temporal FSR/TSR + EASU, default) or `'easu'` (spatial FSR 1 EASU only). */
   mode?: 'tsr' | 'easu'
+  /** This frame's resolve path, over the pass's own (`TaaOptions.prepared`): a measurement switch (`engine.off`, #957). */
+  prepared?: boolean
 }
 
 export interface TaaStats {
@@ -215,6 +125,8 @@ export interface TaaStats {
   outputSize: readonly [number, number]
   /** Last active `renderSize` `[width, height]`. */
   renderSize: readonly [number, number]
+  /** Which resolve drew the last frame: `prepared` (render-size prepare + output-size accumulate), `legacy`, or `easu`. */
+  path: 'prepared' | 'legacy' | 'easu'
 }
 
 export interface FrameInterpInput {
@@ -261,18 +173,21 @@ export interface TaaPass {
   destroy(): void
 }
 
-const DEFAULT_SHARPNESS = 0.30
-const PARAMS_FLOATS = 24
+const DEFAULT_SHARPNESS = 0.34
+const PARAMS_FLOATS = 28
 const PARAMS_BYTES = PARAMS_FLOATS * 4
 const RESOLVE_PASS_DESC: GPUComputePassDescriptor = { label: 'taa-resolve' }
 const EASU_PASS_DESC: GPUComputePassDescriptor = { label: 'fsr-easu' }
 const SHARPEN_PASS_DESC: GPUComputePassDescriptor = { label: 'fsr-rcas' }
-const HISTORY_USAGE =
+const PREPARE_PASS_DESC: GPUComputePassDescriptor = { label: 'taa-prepare' }
+const ACCUM_PASS_DESC: GPUComputePassDescriptor = { label: 'taa-accumulate' }
+// Functions, not constants: `GPUTextureUsage` exists only in a browser, and Node imports this module for its dt helpers.
+const historyUsage = () =>
   GPUTextureUsage.TEXTURE_BINDING |
   GPUTextureUsage.STORAGE_BINDING |
   GPUTextureUsage.RENDER_ATTACHMENT |
   GPUTextureUsage.COPY_SRC
-const META_USAGE =
+const metaUsage = () =>
   GPUTextureUsage.TEXTURE_BINDING |
   GPUTextureUsage.STORAGE_BINDING
 
@@ -290,7 +205,10 @@ struct TaaParams {
   jitterFlags: vec4f,
   // x: hasMeta (1 = depth/plane/luma history active, 0 = off), y: hasVis (vis0/vis1 bound), z: hasSurfAux (surfaceAux bound), w: demodMode (1 = native 1:1 irradiance demodulation active)
   metaFlags: vec4f,
+  // x: frame ratio (dt * 60, clamped [0.25, 4]): every per-frame keep-factor below is raised to it; yzw: pad
+  timeInfo: vec4f,
 }
+${DT_BLEND_WGSL}
 
 // Replace NaN/Inf/negative values so corrupt inputs can never poison history.
 fn cleanRgb(c: vec3f) -> vec3f {
@@ -382,22 +300,9 @@ fn unpackReactive(packed: f32) -> f32 {
 }
 `
 
-const RESOLVE_WGSL = /* wgsl */ `
-${COMMON_WGSL}
-
-@group(0) @binding(0) var colorTex: texture_2d<f32>;
-@group(0) @binding(1) var depthTex: texture_depth_2d;
-@group(0) @binding(2) var velTex: texture_2d<f32>;
-@group(0) @binding(3) var historyIn: texture_2d<f32>;
-@group(0) @binding(4) var historyOut: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(5) var linSamp: sampler;
-@group(0) @binding(6) var<uniform> params: TaaParams;
-@group(0) @binding(7) var metaIn: texture_2d<f32>;
-@group(0) @binding(8) var metaOut: texture_storage_2d<rgba8unorm, write>;
-@group(0) @binding(9) var vis0Tex: texture_2d<u32>;
-@group(0) @binding(10) var vis1Tex: texture_2d<f32>;
-@group(0) @binding(11) var surfaceAuxTex: texture_2d<f32>;
-
+// What the legacy resolve (`?tsr=legacy`) and the prepared accumulate share. Each module that includes it declares
+// `loadKarisClamped`, `loadSurfTagClamped`, `historyIn`, `linSamp` and `metaOut` (WGSL resolves module scope in any order).
+const RESOLVE_SHARED_WGSL = /* wgsl */ `
 // Exact ray-to-AABB clip from history toward neighborhood mean mu.
 // Returns (clippedYCoCg, clipFrac) where clipFrac = 0 means untouched and 1 means clipped all the way to mu.
 struct ClipResult {
@@ -463,17 +368,6 @@ fn easuTapWeight(off: vec2f, dir: vec2f, aniso: vec2f, lob: f32, clp: f32) -> f3
    -off.x * dir.y + off.y * dir.x,
   ) * aniso;
   return lanczos2Fast(dot(v, v), lob, clp);
-}
-
-fn loadKarisClamped(coord: vec2i, maxI: vec2i) -> vec3f {
-  return karisFwd(cleanRgb(textureLoad(colorTex, clamp(coord, vec2i(0), maxI), 0).rgb));
-}
-
-fn loadSurfTagClamped(coord: vec2i, maxI: vec2i) -> u32 {
-  let q = clamp(coord, vec2i(0), maxI);
-  let d = textureLoad(depthTex, q, 0);
-  let marched = isMarchedDepth(d, textureLoad(vis1Tex, q, 0).w);
-  return visSurfTag(textureLoad(vis0Tex, q, 0), marched);
 }
 
 // Silhouette-guided AMD FidelityFX FSR 1.0 EASU (12-tap Edge-Adaptive Spatial Upsampling) in Karis HDR space.
@@ -609,6 +503,15 @@ fn fetchHistoryBicubic(prevUV: vec2f, outSize: vec2f, invCap: vec2f) -> vec4f {
   let texPos1 = floor(pos - 0.5) + 0.5;
   let f = pos - texPos1;
 
+  // Exact Catmull-Rom identity when prevUV lands on a texel center (static camera / integer motion):
+  // w0 = w2 = w3 = 0, w1 = 1 -> 1 textureLoad instead of 5 bicubic bilinear fetches (20 texels).
+  if (abs(f.x) < 0.015 && abs(f.y) < 0.015) {
+    let sp = clamp(vec2i(floor(texPos1)), vec2i(0), vec2i(outSize) - vec2i(1, 1));
+    let s = textureLoad(historyIn, sp, 0);
+    let conf = clamp(select(0.0, s.a, s.a >= 0.0 && s.a <= 1.0), 0.0, 1.0);
+    return vec4f(karisFwd(cleanRgb(s.rgb)), conf);
+  }
+
   let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
   let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
   let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
@@ -645,10 +548,10 @@ fn fetchHistoryBicubic(prevUV: vec2f, outSize: vec2f, invCap: vec2f) -> vec4f {
   let min5 = min(k2, min(min(k0, k1), min(k3, k4)));
   let max5 = max(k2, max(max(k0, k1), max(k3, k4)));
   let rawBicubic = (k0 * wt0 + k1 * wt1 + k2 * wt2 + k3 * wt3 + k4 * wt4) / wtSum;
-  // Soft anti-ringing: keep crisp Catmull-Rom detail on smooth/mid-contrast edges while strictly
-  // clamping high-contrast HDR edges (lights, neon, silhouettes) to [min5, max5] for zero halos.
+  // Soft anti-ringing: keep crisp Catmull-Rom detail on normal architectural/road edges while strictly
+  // clamping high-contrast HDR edges (lights, neon, bright silhouettes) to [min5, max5] for zero halos.
   let span5 = max5 - min5;
-  let hdrRingGuard = smoothstep(0.18, 0.45, max(span5.r, max(span5.g, span5.b)));
+  let hdrRingGuard = smoothstep(0.35, 0.72, max(span5.r, max(span5.g, span5.b)));
   let bicubic = mix(max(rawBicubic, vec3f(0.0)), clamp(rawBicubic, min5, max5), hdrRingGuard);
 
   // Confidence uses the central bilinear tap (no negative ringing on confidence).
@@ -662,6 +565,37 @@ fn storeMeta(px: vec2i, hasMeta: bool, depthNorm: f32, surfTag: u32, lockVal: f3
     textureStore(metaOut, px, vec4f(d16.x, d16.y, f32(surfTag) / 255.0, packLockReact(lockVal, reactive)));
   }
 }
+`
+
+const RESOLVE_WGSL = /* wgsl */ `
+${COMMON_WGSL}
+
+@group(0) @binding(0) var colorTex: texture_2d<f32>;
+@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(2) var velTex: texture_2d<f32>;
+@group(0) @binding(3) var historyIn: texture_2d<f32>;
+@group(0) @binding(4) var historyOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(5) var linSamp: sampler;
+@group(0) @binding(6) var<uniform> params: TaaParams;
+@group(0) @binding(7) var metaIn: texture_2d<f32>;
+@group(0) @binding(8) var metaOut: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(9) var vis0Tex: texture_2d<u32>;
+@group(0) @binding(10) var vis1Tex: texture_2d<f32>;
+@group(0) @binding(11) var surfaceAuxTex: texture_2d<f32>;
+
+fn loadKarisClamped(coord: vec2i, maxI: vec2i) -> vec3f {
+  return karisFwd(cleanRgb(textureLoad(colorTex, clamp(coord, vec2i(0), maxI), 0).rgb));
+}
+
+fn loadSurfTagClamped(coord: vec2i, maxI: vec2i) -> u32 {
+  let q = clamp(coord, vec2i(0), maxI);
+  let d = textureLoad(depthTex, q, 0);
+  let marched = isMarchedDepth(d, textureLoad(vis1Tex, q, 0).w);
+  return visSurfTag(textureLoad(vis0Tex, q, 0), marched);
+}
+
+
+${RESOLVE_SHARED_WGSL}
 
 @compute @workgroup_size(8, 8)
 fn cs_easu(@builtin(global_invocation_id) gid: vec3u) {
@@ -785,13 +719,21 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   var fallbackSum = vec3f(0.0);
   var fallbackW = 0.0;
 
+  let upscaleT = smoothstep(1.02, 1.25, max(scaleRatio.x, scaleRatio.y));
+  let kSharp = mix(-5.5, -4.2, upscaleT);
+
   var m1 = vec3f(0.0);
   var m2 = vec3f(0.0);
   var boxMin = vec3f(1e6);
   var boxMax = vec3f(-1e6);
+  var cM1 = vec3f(0.0);
+  var cM2 = vec3f(0.0);
+  var cMin = vec3f(1e6);
+  var cMax = vec3f(-1e6);
   var albMin = vec3f(1.0);
   var albMax = vec3f(0.0);
   var statCount = 0.0;
+  var crossCount = 0.0;
 
   for (var dy = -1; dy <= 1; dy++) {
     for (var dx = -1; dx <= 1; dx++) {
@@ -839,6 +781,13 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
       m2 += cYcc * cYcc;
       boxMin = min(boxMin, cYcc);
       boxMax = max(boxMax, cYcc);
+      if (abs(dx) + abs(dy) <= 1) {
+        crossCount += 1.0;
+        cM1 += cYcc;
+        cM2 += cYcc * cYcc;
+        cMin = min(cMin, cYcc);
+        cMax = max(cMax, cYcc);
+      }
 
       // Anti-leak 90-degree voxel face bilateral factor (prevents bright walls bleeding onto shaded corners).
       let faceWeight = select(1.0, 0.15, hasVis && centerFace != 0u && tapFace != 0u && tapFace != centerFace);
@@ -850,7 +799,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
       let dist2Render = dot(dRender, dRender);
 
       if (dist2Out < 3.2) {
-        let ws = exp(-3.0 * dist2Out) * faceWeight;
+        let ws = exp(kSharp * dist2Out) * faceWeight;
         sharpSum += cKaris * ws;
         sharpW += ws;
       }
@@ -888,7 +837,11 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
 
   // Max effective sample capacity scales with upscaling area to match adaptive Halton phase coverage.
   let upscaleArea = clamp(scaleRatio.x * scaleRatio.y, 1.0, 9.0);
-  let maxSamples = mix(10.0, 18.0, clamp((upscaleArea - 1.0) / 5.0, 0.0, 1.0));
+  // Caps are tuned as frames at 60 Hz. Above 60 Hz the static cap grows to the same wall-clock window; below, it keeps
+  // its 60 Hz count, because a still picture has nothing to ghost and fewer samples would only alias more at 30 fps.
+  let fr = params.timeInfo.x;
+  let cap60 = mix(10.0, 18.0, clamp((upscaleArea - 1.0) / 5.0, 0.0, 1.0));
+  let maxSamples = max(cap60, dtCap(cap60, fr));
 
   if (resetFlag > 0.5 || offScreen) {
     let resetKaris = select(mix(fallbackKaris, sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis), 0.5), curKaris, demodMode);
@@ -963,14 +916,20 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
     disocc = select(0.0, smoothstep(1.2, 4.0, velDiffPx) * 0.55, centerDepth > closestDepth + 1e-4);
   }
 
-  // 3x3 YCoCg variance clipping:
+  // Rounded (3x3 + 5-tap cross) YCoCg variance clipping:
   //   - Static: gamma ~ 1.28 (up to 1.48 when depth-stable & luma-locked for zero thin-line shimmer).
   //   - Moving: tightens to 0.78 (and tightens further where albedo texture variance is high under sub-native motion).
   //   - Depth/Plane disoccluded or property-reactive (water/lamps/mixed-glass): tightens fast for zero ghosts.
   let invStat = 1.0 / max(statCount, 1.0);
-  let mu = m1 * invStat;
-  let variance = max(m2 * invStat - mu * mu, vec3f(0.0));
-  let sigma = sqrt(variance);
+  let mu3 = m1 * invStat;
+  let sig3 = sqrt(max(m2 * invStat - mu3 * mu3, vec3f(0.0)));
+  let invCross = 1.0 / max(crossCount, 1.0);
+  let mu5 = cM1 * invCross;
+  let sig5 = sqrt(max(cM2 * invCross - mu5 * mu5, vec3f(0.0)));
+  let mu = select(mu3, 0.5 * (mu3 + mu5), crossCount > 0.5);
+  let sigma = select(sig3, 0.5 * (sig3 + sig5), crossCount > 0.5);
+  let rBoxMin = select(boxMin, 0.5 * (boxMin + cMin), crossCount > 0.5);
+  let rBoxMax = select(boxMax, 0.5 * (boxMax + cMax), crossCount > 0.5);
 
   let motionT = clamp(velPx * 0.16, 0.0, 1.0);
   let staticLock = prevLock * (1.0 - motionT) * (1.0 - disocc);
@@ -987,8 +946,8 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   // Guard zero-span / collinear-chroma axes against rgba16float history quantization (~5e-4 ULP),
   // preventing clipTowardMu from collapsing t -> 0 on neutral concrete, roads, sky, and fog.
   let clipEps = vec3f(5e-4, 1.5e-3, 1.5e-3);
-  let clipMin = min(max(boxMin, mu - gamma * sigma), mu) - clipEps;
-  let clipMax = max(min(boxMax, mu + gamma * sigma), mu) + clipEps;
+  let clipMin = min(max(rBoxMin, mu - gamma * sigma), mu) - clipEps;
+  let clipMax = max(min(rBoxMax, mu + gamma * sigma), mu) + clipEps;
 
   let histYcc = rgbToYCoCg(hist.rgb);
   let clipped = clipTowardMu(clipMin, clipMax, mu, histYcc);
@@ -996,26 +955,30 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
 
   // On strong depth/plane disocclusion, blend in crisp edge-adaptive EASU (when upscaling).
   var incomingKaris = curKaris;
-  if (disocc > 0.45 && !demodMode) {
+  if (disocc > 0.40 && !demodMode && upscaleT > 0.05) {
     let easuFresh = sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis);
-    incomingKaris = mix(curKaris, easuFresh, smoothstep(0.45, 0.90, disocc) * 0.7);
+    incomingKaris = mix(curKaris, easuFresh, smoothstep(0.40, 0.85, disocc) * 0.75 * upscaleT);
   }
 
   // Confidence-driven spatial-temporal accumulation:
   var hPrev = histConf * maxSamples;
-  let motionCap = mix(maxSamples, 5.5, motionT);
+  // Under motion history is held to the same time window at any rate. Rejection (clip, disocclusion, reactive) stays per
+  // frame: a wrong history is wrong whenever it is seen, and spreading its rejection over time would ghost at 120 Hz.
+  let motionCap = mix(maxSamples, dtCap(mix(4.0, 7.5, upscaleT), fr), motionT);
   hPrev = min(hPrev, motionCap);
   hPrev *= (1.0 - 0.72 * clipped.amount);
   hPrev *= (1.0 - 0.94 * disocc);
   hPrev *= (1.0 - 0.80 * surfReactive);
 
-  let upscaleT = smoothstep(1.02, 1.25, max(scaleRatio.x, scaleRatio.y));
-  let baseFloor = mix(0.45, 0.015, upscaleT);
-  var wFloor = mix(baseFloor, 0.48, max(max(motionT, clipped.amount), disocc));
+  let invalidT = max(clipped.amount, disocc);
+  let baseFloor = mix(0.42, 0.018, upscaleT);
+  let motionFloor = mix(0.46, 0.11, upscaleT);
+  var wFloor = mix(baseFloor, motionFloor, motionT);
+  wFloor = mix(wFloor, 0.52, invalidT);
   wFloor = max(wFloor, surfReactive * 0.65);
   let wIn = max(sharpW, wFloor);
 
-  let reactFloor = min(0.88, surfReactive * surfReactive * 1.45);
+  let reactFloor = dtAlpha(min(0.88, surfReactive * surfReactive * 1.45), fr);
   let alpha = max(clamp(wIn / max(hPrev + wIn, 1e-4), 0.005, 1.0), reactFloor);
   let resolvedKaris = mix(clippedKaris, incomingKaris, alpha);
   let hNew = min(hPrev + wIn, maxSamples);
@@ -1025,8 +988,528 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   let lHist = ycocgLuma(hist.rgb);
   let lRelDiff = abs(lCur - lHist) / max(0.08, max(lCur, lHist));
   let stableNow = (1.0 - smoothstep(0.08, 0.25, lRelDiff)) * (1.0 - motionT) * (1.0 - disocc) * (1.0 - clipped.amount) * (1.0 - surfReactive);
-  let newLock = clamp(mix(prevLock * 0.92, stableNow, select(0.32, 0.70, stableNow < prevLock)), 0.0, 1.0);
-  let newReactive = clamp(max(max(disocc, surfReactive), prevReactive * 0.5), 0.0, 1.0);
+  let newLock = clamp(mix(prevLock * dtKeep(0.92, fr), stableNow, dtAlpha(select(0.32, 0.70, stableNow < prevLock), fr)), 0.0, 1.0);
+  let newReactive = clamp(max(max(disocc, surfReactive), prevReactive * dtKeep(0.5, fr)), 0.0, 1.0);
+
+  textureStore(historyOut, px, vec4f(karisInv(resolvedKaris), clamp(hNew / maxSamples, 0.01, 1.0)));
+  storeMeta(px, hasMeta, minDepthNorm, centerTag, newLock, newReactive);
+}
+`
+
+// The prepared TSR path (#704): runs at render resolution once per render texel instead of once per output pixel
+// (4x fewer pixels at scale 0.5, 8x at 0.35). Uses a 10x10 workgroup shared-memory tile to compute the entire 3x3
+// render-space neighborhood (Karis YCoCg mean/stddev/AABB, dilated velocity, min/max log depth, albedo span) in one
+// pass, packing into two render-size rgba32uint textures so output-size cs_accumulate only loads a 2x2 cell + 1 stat:
+//   prepTex:
+//     x: Karis-weighted colour r, g (f16 pair)
+//     y: b (f16, low half) | 16-bit log depth (high half: center depth on bypass, else 3x3 min depth)
+//     z: 3x3 closest-depth dilated velocity (f16 pair; (2,2) sentinel preserved)
+//     w: face(3) | tag(8)<<3 | react7(7)<<11 | marched(1)<<18 | centerBypass(1)<<19 | depthDiff(1)<<20 | albSpan3(3)<<21 | maxDepthDelta8(8)<<24
+//   statTex:
+//     x: YCoCg mu.xy (f16)      y: mu.z, sigma.x (f16)      z: sigma.yz (f16)
+//     w: 6 x 5-bit Chebyshev AABB ratios ((mu - boxMin) / (2.83*sigma), (boxMax - mu) / (2.83*sigma))
+const PREPARE_WGSL = /* wgsl */ `
+${COMMON_WGSL}
+
+@group(0) @binding(0) var colorTex: texture_2d<f32>;
+@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(2) var vis0Tex: texture_2d<u32>;
+@group(0) @binding(3) var vis1Tex: texture_2d<f32>;
+@group(0) @binding(4) var surfaceAuxTex: texture_2d<f32>;
+@group(0) @binding(5) var velTex: texture_2d<f32>;
+@group(0) @binding(6) var<uniform> params: TaaParams;
+@group(0) @binding(7) var prepOut: texture_storage_2d<rgba32uint, write>;
+@group(0) @binding(8) var statOut: texture_storage_2d<rgba32uint, write>;
+
+var<workgroup> shCol: array<vec3f, 100>;
+var<workgroup> shDepth: array<f32, 100>;
+var<workgroup> shVel: array<vec2f, 100>;
+var<workgroup> shAlb: array<vec4f, 100>;
+var<workgroup> shMeta: array<u32, 100>;
+
+@compute @workgroup_size(8, 8)
+fn cs_prepare(
+  @builtin(global_invocation_id) gid: vec3u,
+  @builtin(local_invocation_id) lid: vec3u,
+  @builtin(local_invocation_index) lidx: u32,
+  @builtin(workgroup_id) wid: vec3u,
+) {
+  let renderSizeI = vec2i(params.renderInfo.xy);
+  let renderMaxI = renderSizeI - vec2i(1, 1);
+  let hasVis = params.metaFlags.y > 0.5;
+  let hasSurfAux = params.metaFlags.z > 0.5;
+  let tileOrigin = vec2i(wid.xy) * 8 - vec2i(1, 1);
+
+  // Cooperatively load the 10x10 render-space tile (8x8 workgroup + 1-texel halo) once into shared memory.
+  for (var i = lidx; i < 100u; i += 64u) {
+    let lx = i32(i % 10u);
+    let ly = i32(i / 10u);
+    let q = clamp(tileOrigin + vec2i(lx, ly), vec2i(0), renderMaxI);
+
+    let d = textureLoad(depthTex, q, 0);
+    var marched = false;
+    var face = 0u;
+    var tag = 0u;
+    if (hasVis) {
+      marched = isMarchedDepth(d, textureLoad(vis1Tex, q, 0).w);
+      if (marched) {
+        let v0 = textureLoad(vis0Tex, q, 0);
+        if (((v0.w >> 23u) & 1u) != 0u) {
+          face = (v0.w >> 20u) & 7u;
+        }
+        tag = visSurfTag(v0, true);
+      }
+    }
+    var alb = vec4f(0.0);
+    var react7 = 0u;
+    if (hasSurfAux && marched) {
+      let aux = textureLoad(surfaceAuxTex, q, 0);
+      alb = vec4f(clamp(aux.rgb, vec3f(0.25), vec3f(1.0)), 1.0);
+      react7 = u32(floor(clamp(aux.a, 0.0, 0.90) * (127.0 / 0.90) + 0.5));
+    }
+    shCol[i] = karisFwd(cleanRgb(textureLoad(colorTex, q, 0).rgb));
+    shDepth[i] = depthToLogNorm(linearizeDepth(d));
+    shVel[i] = textureLoad(velTex, q, 0).xy;
+    shAlb[i] = alb;
+    shMeta[i] = face | (tag << 3u) | (react7 << 11u) | (select(0u, 1u, marched) << 18u);
+  }
+  workgroupBarrier();
+
+  let px = vec2i(gid.xy);
+  if (px.x >= renderSizeI.x || px.y >= renderSizeI.y) {
+    return;
+  }
+
+  let cx = lid.x + 1u;
+  let cy = lid.y + 1u;
+  let ci = cy * 10u + cx;
+  let centerCol = shCol[ci];
+  let centerNorm = shDepth[ci];
+  let rawVel = shVel[ci];
+  let centerMeta = shMeta[ci];
+  let centerBypass = rawVel.x > 1.5 && rawVel.y > 1.5;
+
+  var closestNorm = 2.0;
+  var farthestNorm = -1.0;
+  var closestVel = rawVel;
+  var m1 = vec3f(0.0);
+  var m2 = vec3f(0.0);
+  var boxMin = vec3f(1e6);
+  var boxMax = vec3f(-1e6);
+  var cM1 = vec3f(0.0);
+  var cM2 = vec3f(0.0);
+  var cMin = vec3f(1e6);
+  var cMax = vec3f(-1e6);
+  var albMin = vec3f(1.0);
+  var albMax = vec3f(0.0);
+  var anyAlb = false;
+
+  for (var dy: i32 = -1; dy <= 1; dy++) {
+    let row = u32(i32(cy) + dy) * 10u;
+    for (var dx: i32 = -1; dx <= 1; dx++) {
+      let ti = row + u32(i32(cx) + dx);
+      let dNorm = shDepth[ti];
+      if (dNorm < closestNorm) {
+        closestNorm = dNorm;
+        closestVel = shVel[ti];
+      }
+      farthestNorm = max(farthestNorm, dNorm);
+      let a = shAlb[ti];
+      if (a.w > 0.5) {
+        albMin = min(albMin, a.rgb);
+        albMax = max(albMax, a.rgb);
+        anyAlb = true;
+      }
+      let cYcc = rgbToYCoCg(shCol[ti]);
+      m1 += cYcc;
+      m2 += cYcc * cYcc;
+      boxMin = min(boxMin, cYcc);
+      boxMax = max(boxMax, cYcc);
+      if (abs(dx) + abs(dy) <= 1) {
+        cM1 += cYcc;
+        cM2 += cYcc * cYcc;
+        cMin = min(cMin, cYcc);
+        cMax = max(cMax, cYcc);
+      }
+    }
+  }
+
+  // Rounded (3x3 + 5-tap cross) moments and AABB: tightens diagonal silhouette ghosts with zero extra reads.
+  let mu3 = m1 * (1.0 / 9.0);
+  let sig3 = sqrt(max(m2 * (1.0 / 9.0) - mu3 * mu3, vec3f(0.0)));
+  let mu5 = cM1 * (1.0 / 5.0);
+  let sig5 = sqrt(max(cM2 * (1.0 / 5.0) - mu5 * mu5, vec3f(0.0)));
+  let mu = 0.5 * (mu3 + mu5);
+  let sigma = 0.5 * (sig3 + sig5);
+  let rBoxMin = min(0.5 * (boxMin + cMin), mu);
+  let rBoxMax = max(0.5 * (boxMax + cMax), mu);
+
+  // Chebyshev bound for rounded 3x3 + cross: pack ratios against 3.2 * sigma with ceil so bounds never over-tighten.
+  let safeSig = max(sigma, vec3f(1e-6));
+  let loR = clamp((mu - rBoxMin) / (safeSig * 3.2), vec3f(0.0), vec3f(1.0));
+  let hiR = clamp((rBoxMax - mu) / (safeSig * 3.2), vec3f(0.0), vec3f(1.0));
+  let bLo = vec3u(min(vec3f(31.0), ceil(loR * 31.0)));
+  let bHi = vec3u(min(vec3f(31.0), ceil(hiR * 31.0)));
+  let boxBits = bLo.x | (bLo.y << 5u) | (bLo.z << 10u) | (bHi.x << 15u) | (bHi.y << 20u) | (bHi.z << 25u);
+
+  let albDiff = max(albMax - albMin, vec3f(0.0));
+  let albSpan = select(0.0, max(albDiff.r, max(albDiff.g, albDiff.b)), anyAlb);
+  let albSpan3 = u32(floor(clamp(albSpan * 2.0, 0.0, 1.0) * 7.0 + 0.5));
+  let depthDiff = centerNorm > closestNorm + 1e-4;
+  let dStore = select(closestNorm, centerNorm, centerBypass);
+  let d16 = u32(floor(clamp(dStore, 0.0, 1.0) * 65535.0 + 0.5));
+  let maxDepthDelta8 = u32(floor(clamp((farthestNorm - closestNorm) * 4.0, 0.0, 1.0) * 255.0 + 0.5));
+  let flags = centerMeta
+    | (select(0u, 1u, centerBypass) << 19u)
+    | (select(0u, 1u, depthDiff) << 20u)
+    | (albSpan3 << 21u)
+    | (maxDepthDelta8 << 24u);
+
+  textureStore(prepOut, px, vec4u(
+    pack2x16float(centerCol.rg),
+    (pack2x16float(vec2f(centerCol.b, 0.0)) & 0xffffu) | (d16 << 16u),
+    pack2x16float(closestVel),
+    flags,
+  ));
+  textureStore(statOut, px, vec4u(
+    pack2x16float(mu.xy),
+    pack2x16float(vec2f(mu.z, sigma.x)),
+    pack2x16float(sigma.yz),
+    boxBits,
+  ));
+}
+`
+
+const ACCUM_WGSL = /* wgsl */ `
+${COMMON_WGSL}
+
+@group(0) @binding(0) var prepTex: texture_2d<u32>;
+@group(0) @binding(1) var statTex: texture_2d<u32>;
+@group(0) @binding(2) var historyIn: texture_2d<f32>;
+@group(0) @binding(3) var historyOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(4) var linSamp: sampler;
+@group(0) @binding(5) var<uniform> params: TaaParams;
+@group(0) @binding(6) var metaIn: texture_2d<f32>;
+@group(0) @binding(7) var metaOut: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(8) var velTex: texture_2d<f32>;
+
+fn prepCol(q: vec4u) -> vec3f {
+  return vec3f(unpack2x16float(q.x), unpack2x16float(q.y).x);
+}
+
+fn loadKarisClamped(coord: vec2i, maxI: vec2i) -> vec3f {
+  let q = textureLoad(prepTex, clamp(coord, vec2i(0), maxI), 0);
+  return vec3f(unpack2x16float(q.x), unpack2x16float(q.y).x);
+}
+
+fn prepBilinKaris(pos: vec2f, maxI: vec2i) -> vec3f {
+  let p = pos - vec2f(0.5);
+  let i0 = vec2i(floor(p));
+  let f = fract(p);
+  let c00 = prepCol(textureLoad(prepTex, clamp(i0, vec2i(0), maxI), 0));
+  let c10 = prepCol(textureLoad(prepTex, clamp(i0 + vec2i(1, 0), vec2i(0), maxI), 0));
+  let c01 = prepCol(textureLoad(prepTex, clamp(i0 + vec2i(0, 1), vec2i(0), maxI), 0));
+  let c11 = prepCol(textureLoad(prepTex, clamp(i0 + vec2i(1, 1), vec2i(0), maxI), 0));
+  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+
+fn loadSurfTagClamped(coord: vec2i, maxI: vec2i) -> u32 {
+  return (textureLoad(prepTex, clamp(coord, vec2i(0), maxI), 0).w >> 3u) & 255u;
+}
+
+${RESOLVE_SHARED_WGSL}
+
+@compute @workgroup_size(8, 8)
+fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
+  let outSizeF = params.outputInfo.xy;
+  let outSizeI = vec2i(outSizeF);
+  let px = vec2i(gid.xy);
+  if (px.x >= outSizeI.x || px.y >= outSizeI.y) {
+    return;
+  }
+
+  let invOut = params.outputInfo.zw;
+  let curUV = (vec2f(px) + 0.5) * invOut;
+  let renderSizeF = params.renderInfo.xy;
+  let invRender = params.renderInfo.zw;
+  let renderMaxI = vec2i(renderSizeF) - vec2i(1, 1);
+  let jitter = params.jitterFlags.xy;
+  let resetFlag = params.jitterFlags.w;
+  let hasMeta = params.metaFlags.x > 0.5;
+  let hasVis = params.metaFlags.y > 0.5;
+  let hasSurfAux = params.metaFlags.z > 0.5;
+  let demodMode = false;
+
+  let renderPos = curUV * renderSizeF;
+  let unjitCenterI = clamp(vec2i(floor(renderPos)), vec2i(0), renderMaxI);
+  let scaleRatio = outSizeF * invRender;
+  let upscaleT = smoothstep(1.02, 1.25, max(scaleRatio.x, scaleRatio.y));
+
+  // Since |jitter| <= 0.5, both unjitCenterI = floor(renderPos) and centerI = floor(renderPos - jitter)
+  // are guaranteed to lie inside the 2x2 cell [base2 .. base2 + (1,1)], so 4 unconditional prepTex loads
+  // cover bypass checks, center metadata, and sub-pixel Gaussian reconstruction with zero branch divergence.
+  let sampleCenter = renderPos - jitter;
+  let centerI = clamp(vec2i(floor(sampleCenter)), vec2i(0), renderMaxI);
+  let base2 = vec2i(floor(sampleCenter - vec2f(0.5)));
+  let c00 = clamp(base2, vec2i(0), renderMaxI);
+  let c10 = clamp(base2 + vec2i(1, 0), vec2i(0), renderMaxI);
+  let c01 = clamp(base2 + vec2i(0, 1), vec2i(0), renderMaxI);
+  let c11 = clamp(base2 + vec2i(1, 1), vec2i(0), renderMaxI);
+
+  let q00 = textureLoad(prepTex, c00, 0);
+  let q10 = textureLoad(prepTex, c10, 0);
+  let q01 = textureLoad(prepTex, c01, 0);
+  let q11 = textureLoad(prepTex, c11, 0);
+
+  let uX = unjitCenterI.x != c00.x;
+  let uY = unjitCenterI.y != c00.y;
+  let unjitQ = select(select(q00, q10, uX), select(q01, q11, uX), uY);
+
+  // Check center overlay bypass ((2,2) velocity sentinel packed into prepTex.w bit 19).
+  // Reconstruct upscaled overlays with 12-tap Silhouette-Guided EASU instead of blurry bilinear.
+  if (((unjitQ.w >> 19u) & 1u) != 0u) {
+    let ovKaris = select(prepCol(unjitQ), sampleEasuKaris(renderPos, renderMaxI, hasVis), upscaleT > 0.05);
+    let ovDepth = f32(unjitQ.y >> 16u) / 65535.0;
+    let ovTag = (unjitQ.w >> 3u) & 255u;
+    textureStore(historyOut, px, vec4f(karisInv(ovKaris), 0.01));
+    storeMeta(px, hasMeta, ovDepth, ovTag, 0.0, 1.0);
+    return;
+  }
+
+  let cX = centerI.x != c00.x;
+  let cY = centerI.y != c00.y;
+  let centerQ = select(select(q00, q10, cX), select(q01, q11, cX), cY);
+
+  let cFlags = centerQ.w;
+  let centerFace = cFlags & 7u;
+  let centerTag = (cFlags >> 3u) & 255u;
+  let centerMarched = ((cFlags >> 18u) & 1u) != 0u;
+  let surfReactive = select(0.0, f32((cFlags >> 11u) & 127u) * (0.90 / 127.0), hasSurfAux && centerMarched);
+  let minDepthNorm = f32(centerQ.y >> 16u) / 65535.0;
+  let maxDepthNorm = min(1.0, minDepthNorm + f32((cFlags >> 24u) & 255u) * (0.25 / 255.0));
+
+  // Dilated velocity at closest foreground depth (precomputed in cs_prepare).
+  let velRaw = unpack2x16float(centerQ.z);
+  if (velRaw.x > 1.5 && velRaw.y > 1.5) {
+    let ovKaris = select(prepCol(unjitQ), sampleEasuKaris(renderPos, renderMaxI, hasVis), upscaleT > 0.05);
+    textureStore(historyOut, px, vec4f(karisInv(ovKaris), 0.01));
+    storeMeta(px, hasMeta, minDepthNorm, centerTag, 0.0, 1.0);
+    return;
+  }
+
+  // Unrolled 4-tap tight sub-pixel reconstruction over the 2x2 cell using hardware exp2.
+  // Tighter at 1:1 native (-5.5) so neighbor texels never pre-blur native AA; crisp FSR 2 footprint (-4.2) when upscaling.
+  var sharpSum = vec3f(0.0);
+  var sharpW = 0.0;
+  var fallbackSum = vec3f(0.0);
+  var fallbackW = 0.0;
+  let kSharp = mix(-5.5, -4.2, upscaleT) * 1.44269504;
+  let kFall = -3.3903333;  // -2.35 * log2(e)
+
+  {
+    let fw = select(1.0, 0.15, hasVis && centerFace != 0u && (q00.w & 7u) != 0u && (q00.w & 7u) != centerFace);
+    let dR = (vec2f(c00) + 0.5 + jitter) - renderPos;
+    let dO = dR * scaleRatio;
+    let d2O = dot(dO, dO);
+    let col = prepCol(q00);
+    if (d2O < 3.2) { let ws = exp2(kSharp * d2O) * fw; sharpSum += col * ws; sharpW += ws; }
+    let wf = exp2(kFall * dot(dR, dR)) * fw; fallbackSum += col * wf; fallbackW += wf;
+  }
+  {
+    let fw = select(1.0, 0.15, hasVis && centerFace != 0u && (q10.w & 7u) != 0u && (q10.w & 7u) != centerFace);
+    let dR = (vec2f(c10) + 0.5 + jitter) - renderPos;
+    let dO = dR * scaleRatio;
+    let d2O = dot(dO, dO);
+    let col = prepCol(q10);
+    if (d2O < 3.2) { let ws = exp2(kSharp * d2O) * fw; sharpSum += col * ws; sharpW += ws; }
+    let wf = exp2(kFall * dot(dR, dR)) * fw; fallbackSum += col * wf; fallbackW += wf;
+  }
+  {
+    let fw = select(1.0, 0.15, hasVis && centerFace != 0u && (q01.w & 7u) != 0u && (q01.w & 7u) != centerFace);
+    let dR = (vec2f(c01) + 0.5 + jitter) - renderPos;
+    let dO = dR * scaleRatio;
+    let d2O = dot(dO, dO);
+    let col = prepCol(q01);
+    if (d2O < 3.2) { let ws = exp2(kSharp * d2O) * fw; sharpSum += col * ws; sharpW += ws; }
+    let wf = exp2(kFall * dot(dR, dR)) * fw; fallbackSum += col * wf; fallbackW += wf;
+  }
+  {
+    let fw = select(1.0, 0.15, hasVis && centerFace != 0u && (q11.w & 7u) != 0u && (q11.w & 7u) != centerFace);
+    let dR = (vec2f(c11) + 0.5 + jitter) - renderPos;
+    let dO = dR * scaleRatio;
+    let d2O = dot(dO, dO);
+    let col = prepCol(q11);
+    if (d2O < 3.2) { let ws = exp2(kSharp * d2O) * fw; sharpSum += col * ws; sharpW += ws; }
+    let wf = exp2(kFall * dot(dR, dR)) * fw; fallbackSum += col * wf; fallbackW += wf;
+  }
+
+  let fallbackKaris = fallbackSum / max(fallbackW, 1e-5);
+  let sharpKaris = select(fallbackKaris, sharpSum / max(sharpW, 1e-5), sharpW > 1e-4);
+  let curKaris = mix(fallbackKaris, sharpKaris, smoothstep(0.02, 0.18, sharpW));
+
+  let vel = select(vec2f(0.0), velRaw, abs(velRaw) < vec2f(10.0));
+  let prevUV = curUV + vel;
+  let velPx = length(vel * outSizeF);
+
+  let offScreen = prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0;
+
+  // Max effective sample capacity scales with upscaling area to match adaptive Halton phase coverage.
+  let upscaleArea = clamp(scaleRatio.x * scaleRatio.y, 1.0, 9.0);
+  let fr = params.timeInfo.x;
+  let cap60 = mix(10.0, 18.0, clamp((upscaleArea - 1.0) / 5.0, 0.0, 1.0));
+  let maxSamples = max(cap60, dtCap(cap60, fr));
+
+  if (resetFlag > 0.5 || offScreen) {
+    let resetKaris = select(curKaris, mix(fallbackKaris, sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis), 0.65), upscaleT > 0.05);
+    let initConf = clamp(max(sharpW, 0.08) / maxSamples, 0.01, 1.0);
+    textureStore(historyOut, px, vec4f(karisInv(resetKaris), initConf));
+    storeMeta(px, hasMeta, minDepthNorm, centerTag, 0.0, 1.0);
+    return;
+  }
+
+  let hist = fetchHistoryBicubic(prevUV, outSizeF, params.capInfo.zw);
+  let histConf = hist.a;
+  if (histConf <= 0.001) {
+    let resetKaris = select(curKaris, mix(fallbackKaris, sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis), 0.65), upscaleT > 0.05);
+    let initConf = clamp(max(sharpW, 0.08) / maxSamples, 0.01, 1.0);
+    textureStore(historyOut, px, vec4f(karisInv(resetKaris), initConf));
+    storeMeta(px, hasMeta, minDepthNorm, centerTag, 0.0, 1.0);
+    return;
+  }
+
+  // Depth + Voxel Plane/Face ID disocclusion & temporal luma-stability lock from metadata history.
+  var disocc = 0.0;
+  var prevLock = 0.0;
+  var prevReactive = 0.0;
+  if (hasMeta) {
+    if (velPx < 0.02) {
+      let m00 = textureLoad(metaIn, px, 0);
+      let p00 = unpackDepthNorm16(m00.xy);
+      let logGap = max(minDepthNorm - p00, p00 - maxDepthNorm);
+      disocc = smoothstep(0.0179, 0.0493, logGap);
+      prevLock = unpackLock(m00.w);
+      prevReactive = unpackReactive(m00.w);
+    } else {
+      let outMaxI = outSizeI - vec2i(1, 1);
+      let prevBase = vec2i(floor(prevUV * outSizeF - vec2f(0.5)));
+      let m00 = textureLoad(metaIn, clamp(prevBase, vec2i(0), outMaxI), 0);
+      let m10 = textureLoad(metaIn, clamp(prevBase + vec2i(1, 0), vec2i(0), outMaxI), 0);
+      let m01 = textureLoad(metaIn, clamp(prevBase + vec2i(0, 1), vec2i(0), outMaxI), 0);
+      let m11 = textureLoad(metaIn, clamp(prevBase + vec2i(1, 1), vec2i(0), outMaxI), 0);
+
+      let p00 = unpackDepthNorm16(m00.xy);
+      let p10 = unpackDepthNorm16(m10.xy);
+      let p01 = unpackDepthNorm16(m01.xy);
+      let p11 = unpackDepthNorm16(m11.xy);
+      let prevMinNorm = min(min(p00, p10), min(p01, p11));
+      let prevMaxNorm = max(max(p00, p10), max(p01, p11));
+
+      // log2(1.25)/18 = 0.0179, log2(1.85)/18 = 0.0493.
+      let logGap = max(minDepthNorm - prevMaxNorm, prevMinNorm - maxDepthNorm);
+      disocc = smoothstep(0.0179, 0.0493, logGap);
+
+      // Exact Voxel Plane/Face ID disocclusion: check centerTag first and only load axial neighbor tags on mismatch.
+      if (hasVis) {
+        let t00 = u32(floor(m00.z * 255.0 + 0.5));
+        let t10 = u32(floor(m10.z * 255.0 + 0.5));
+        let t01 = u32(floor(m01.z * 255.0 + 0.5));
+        let t11 = u32(floor(m11.z * 255.0 + 0.5));
+        if (centerTag != 0u && velPx > 0.25 && t00 != 0u && t10 != 0u && t01 != 0u && t11 != 0u) {
+          if (t00 != centerTag && t10 != centerTag && t01 != centerTag && t11 != centerTag) {
+            let tagL = loadSurfTagClamped(centerI + vec2i(-1, 0), renderMaxI);
+            let tagR = loadSurfTagClamped(centerI + vec2i( 1, 0), renderMaxI);
+            let tagU = loadSurfTagClamped(centerI + vec2i( 0,-1), renderMaxI);
+            let tagD = loadSurfTagClamped(centerI + vec2i( 0, 1), renderMaxI);
+            let m00Hit = t00 == tagL || t00 == tagR || t00 == tagU || t00 == tagD;
+            let m10Hit = t10 == tagL || t10 == tagR || t10 == tagU || t10 == tagD;
+            let m01Hit = t01 == tagL || t01 == tagR || t01 == tagU || t01 == tagD;
+            let m11Hit = t11 == tagL || t11 == tagR || t11 == tagU || t11 == tagD;
+            if (!m00Hit && !m10Hit && !m01Hit && !m11Hit) {
+              disocc = max(disocc, smoothstep(0.25, 0.85, velPx) * 0.88);
+            }
+          }
+        }
+      }
+
+      prevLock = 0.25 * (unpackLock(m00.w) + unpackLock(m10.w) + unpackLock(m01.w) + unpackLock(m11.w));
+      prevReactive = max(max(unpackReactive(m00.w), unpackReactive(m10.w)), max(unpackReactive(m01.w), unpackReactive(m11.w)));
+    }
+  } else if (((cFlags >> 20u) & 1u) != 0u) {
+    // Lightweight velocity-discontinuity fallback on phones when metaTex is disabled.
+    let centerVel = textureLoad(velTex, unjitCenterI, 0).xy;
+    let velDiffPx = length((vel - select(vec2f(0.0), centerVel, abs(centerVel) < vec2f(10.0))) * outSizeF);
+    disocc = smoothstep(1.2, 4.0, velDiffPx) * 0.55;
+  }
+
+  // Unpack precomputed 3x3 YCoCg mean, stddev, and AABB from statTex (1 load instead of 9 taps).
+  let st = textureLoad(statTex, centerI, 0);
+  let s1 = unpack2x16float(st.y);
+  let mu = vec3f(unpack2x16float(st.x), s1.x);
+  let sigma = vec3f(s1.y, unpack2x16float(st.z));
+  let bb = st.w;
+  let loR = vec3f(f32(bb & 31u), f32((bb >> 5u) & 31u), f32((bb >> 10u) & 31u)) * (3.2 / 31.0);
+  let hiR = vec3f(f32((bb >> 15u) & 31u), f32((bb >> 20u) & 31u), f32((bb >> 25u) & 31u)) * (3.2 / 31.0);
+  let boxMin = mu - loR * sigma;
+  let boxMax = mu + hiR * sigma;
+
+  let motionT = clamp(velPx * 0.16, 0.0, 1.0);
+  let staticLock = prevLock * (1.0 - motionT) * (1.0 - disocc);
+  var gamma = mix(1.28, 0.78, motionT);
+  gamma = mix(gamma, 1.48, staticLock * 0.65);
+  if (hasSurfAux && !demodMode && centerMarched) {
+    let albT = f32((cFlags >> 21u) & 7u) * (1.0 / 7.0);
+    gamma *= mix(1.0, 0.82, albT * motionT);
+  }
+  gamma = mix(gamma, 0.55, surfReactive * 0.75);
+  gamma = mix(gamma, 0.30, disocc);
+
+  // Guard zero-span / collinear-chroma axes against rgba16float history quantization (~5e-4 ULP),
+  // preventing clipTowardMu from collapsing t -> 0 on neutral concrete, roads, sky, and fog.
+  let clipEps = vec3f(5e-4, 1.5e-3, 1.5e-3);
+  let clipMin = min(max(boxMin, mu - gamma * sigma), mu) - clipEps;
+  let clipMax = max(min(boxMax, mu + gamma * sigma), mu) + clipEps;
+
+  let histYcc = rgbToYCoCg(hist.rgb);
+  let clipped = clipTowardMu(clipMin, clipMax, mu, histYcc);
+  let clippedKaris = yCoCgToRgb(clipped.col);
+
+  // On strong depth/plane disocclusion while upscaling, blend crisp 12-tap Silhouette-Guided EASU.
+  var incomingKaris = curKaris;
+  if (disocc > 0.40 && upscaleT > 0.05) {
+    let easuFresh = sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis);
+    incomingKaris = mix(curKaris, easuFresh, smoothstep(0.40, 0.85, disocc) * 0.75 * upscaleT);
+  }
+
+  // Confidence-driven spatial-temporal accumulation:
+  // Separate valid smooth motion from actual disocclusion/clipping so Quality/Balanced/Perf retain
+  // accumulated sub-pixel super-resolution while driving instead of collapsing to single-frame blur.
+  var hPrev = histConf * maxSamples;
+  let motionCap = mix(maxSamples, dtCap(mix(4.0, 7.5, upscaleT), fr), motionT);
+  hPrev = min(hPrev, motionCap);
+  hPrev *= (1.0 - 0.72 * clipped.amount);
+  hPrev *= (1.0 - 0.94 * disocc);
+  hPrev *= (1.0 - 0.80 * surfReactive);
+
+  let invalidT = max(clipped.amount, disocc);
+  let baseFloor = mix(0.42, 0.018, upscaleT);
+  let motionFloor = mix(0.46, 0.11, upscaleT);
+  var wFloor = mix(baseFloor, motionFloor, motionT);
+  wFloor = mix(wFloor, 0.52, invalidT);
+  wFloor = max(wFloor, surfReactive * 0.65);
+  let wIn = max(sharpW, wFloor);
+
+  let reactFloor = dtAlpha(min(0.88, surfReactive * surfReactive * 1.45), fr);
+  let alpha = max(clamp(wIn / max(hPrev + wIn, 1e-4), 0.005, 1.0), reactFloor);
+  let resolvedKaris = mix(clippedKaris, incomingKaris, alpha);
+  let hNew = min(hPrev + wIn, maxSamples);
+
+  // Update temporal luma stability lock (high when static & luma-consistent, instantly released on disocc/motion/reactive).
+  let lCur = ycocgLuma(incomingKaris);
+  let lHist = ycocgLuma(hist.rgb);
+  let lRelDiff = abs(lCur - lHist) / max(0.08, max(lCur, lHist));
+  let stableNow = (1.0 - smoothstep(0.08, 0.25, lRelDiff)) * (1.0 - motionT) * (1.0 - disocc) * (1.0 - clipped.amount) * (1.0 - surfReactive);
+  let newLock = clamp(mix(prevLock * dtKeep(0.92, fr), stableNow, dtAlpha(select(0.32, 0.70, stableNow < prevLock), fr)), 0.0, 1.0);
+  let newReactive = clamp(max(max(disocc, surfReactive), prevReactive * dtKeep(0.5, fr)), 0.0, 1.0);
 
   textureStore(historyOut, px, vec4f(karisInv(resolvedKaris), clamp(hNew / maxSamples, 0.01, 1.0)));
   storeMeta(px, hasMeta, minDepthNorm, centerTag, newLock, newReactive);
@@ -1111,10 +1594,15 @@ fn cs_sharpen(@builtin(global_invocation_id) gid: vec3u) {
   let lMax = max(lC, max(max(lN, lS), max(lW, lE)));
   let nz = 0.25 * (lN + lS + lW + lE) - lC;
   let noiseRatio = clamp(abs(nz) / max(lMax - lMin, 1e-4), 0.0, 1.0);
-  let noiseDamp = 1.0 - 0.5 * smoothstep(0.55, 1.0, noiseRatio);
+  let noiseDamp = 1.0 - 0.35 * smoothstep(0.65, 1.0, noiseRatio);
+
+  // Gently boost RCAS strength for upscaled presets (Quality/Balanced/Perf/Ultra) without oversharpening Native 1:1.
+  let upRatio = max(params.outputInfo.x * params.renderInfo.z, params.outputInfo.y * params.renderInfo.w);
+  let scaleBoost = mix(1.0, 1.28, smoothstep(1.05, 1.85, upRatio));
+  let effSharp = clamp(sharpness * scaleBoost, 0.0, 1.0);
 
   // FSR_RCAS_LIMIT = 0.25 - 1/16 = 0.1875.
-  let lobe = max(peak, -0.1875) * sharpness * noiseDamp;
+  let lobe = max(peak, -0.1875) * effSharp * noiseDamp;
 
   let sharpened = ((n + s + w + e) * lobe + c) / (1.0 + 4.0 * lobe);
   let safePerc = clamp(sharpened, min5, max5);
@@ -1320,12 +1808,45 @@ export async function createTaa(
   options: TaaOptions = {},
 ): Promise<TaaPass> {
   const useDepthHistory = options.depthHistory ?? true
+  const usePreparedPath = options.prepared ?? true
 
-  const [resolveModule, sharpenModule, interpModule] = await Promise.all([
+  const [resolveModule, sharpenModule, interpModule, prepareModule, accumModule] = await Promise.all([
     shader(device, 'taa-resolve', RESOLVE_WGSL),
     shader(device, 'taa-sharpen', SHARPEN_WGSL),
     shader(device, 'taa-interp', INTERP_WGSL),
+    shader(device, 'taa-prepare', PREPARE_WGSL),
+    shader(device, 'taa-accumulate', ACCUM_WGSL),
   ])
+
+  const prepareBindLayout = device.createBindGroupLayout({
+    label: 'taa-prepare-layout',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'uint' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba32uint' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba32uint' } },
+    ],
+  })
+
+  const accumBindLayout = device.createBindGroupLayout({
+    label: 'taa-accumulate-layout',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'uint' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'uint' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba8unorm' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+    ],
+  })
 
   const resolveBindLayout = device.createBindGroupLayout({
     label: 'taa-resolve-layout',
@@ -1374,7 +1895,7 @@ export async function createTaa(
 
   const resolvePipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [resolveBindLayout] })
   const interpPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [interpBindLayout] })
-  const [resolvePipeline, easuPipeline, sharpenPipeline, interpDilatePipeline, interpFramePipeline] = await Promise.all([
+  const [resolvePipeline, easuPipeline, sharpenPipeline, interpDilatePipeline, interpFramePipeline, preparePipeline, accumPipeline] = await Promise.all([
     device.createComputePipelineAsync({
       label: 'taa-resolve',
       layout: resolvePipelineLayout,
@@ -1400,6 +1921,16 @@ export async function createTaa(
       layout: interpPipelineLayout,
       compute: { module: interpModule, entryPoint: 'cs_interp_frame' },
     }),
+    device.createComputePipelineAsync({
+      label: 'taa-prepare',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [prepareBindLayout] }),
+      compute: { module: prepareModule, entryPoint: 'cs_prepare' },
+    }),
+    device.createComputePipelineAsync({
+      label: 'taa-accumulate',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [accumBindLayout] }),
+      compute: { module: accumModule, entryPoint: 'cs_accumulate' },
+    }),
   ])
 
   const sampler = device.createSampler({
@@ -1422,9 +1953,9 @@ export async function createTaa(
   let capH = Math.max(1, Math.round(maxOutputSize[1]))
 
   const makeTarget = (label: string, w: number, h: number) =>
-    device.createTexture({ label, size: [w, h], format: 'rgba16float', usage: HISTORY_USAGE })
+    device.createTexture({ label, size: [w, h], format: 'rgba16float', usage: historyUsage() })
   const makeMeta = (label: string, w: number, h: number) =>
-    device.createTexture({ label, size: [w, h], format: 'rgba8unorm', usage: META_USAGE })
+    device.createTexture({ label, size: [w, h], format: 'rgba8unorm', usage: metaUsage() })
 
   let histTex: [GPUTexture, GPUTexture] = [makeTarget('taa-hist-0', capW, capH), makeTarget('taa-hist-1', capW, capH)]
   let histView: [GPUTextureView, GPUTextureView] = [histTex[0].createView(), histTex[1].createView()]
@@ -1503,6 +2034,99 @@ export async function createTaa(
   let cachedVis1: GPUTextureView | null = null
   let cachedSurfAux: GPUTextureView | null = null
   let resolveBinds: [GPUBindGroup, GPUBindGroup] | null = null
+
+  // The prepared path's render-size texture (16 B a render texel), grown to the largest render allocation seen; its
+  // bind groups are cached on the views they read, so a steady frame makes none.
+  let prepTex: GPUTexture | null = null
+  let prepView: GPUTextureView | null = null
+  let statTex: GPUTexture | null = null
+  let statView: GPUTextureView | null = null
+  let prepCapW = 0
+  let prepCapH = 0
+  let prepBind: GPUBindGroup | null = null
+  let prepBindKey: readonly GPUTextureView[] = []
+  let accumBinds: [GPUBindGroup, GPUBindGroup] | null = null
+  let accumVelocity: GPUTextureView | null = null
+  let accumPrep: GPUTextureView | null = null
+  let accumStat: GPUTextureView | null = null
+  let accumHist: GPUTextureView | null = null
+  let lastPath: 'prepared' | 'legacy' | 'easu' = 'legacy'
+
+  const ensurePrep = (w: number, h: number): { prep: GPUTextureView; stat: GPUTextureView } => {
+    if (!prepTex || !statTex || w > prepCapW || h > prepCapH) {
+      prepTex?.destroy()
+      statTex?.destroy()
+      prepCapW = Math.max(prepCapW, w)
+      prepCapH = Math.max(prepCapH, h)
+      prepTex = device.createTexture({
+        label: 'taa-prepared',
+        size: [prepCapW, prepCapH],
+        format: 'rgba32uint',
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+      })
+      statTex = device.createTexture({
+        label: 'taa-prepared-stats',
+        size: [prepCapW, prepCapH],
+        format: 'rgba32uint',
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+      })
+      prepView = prepTex.createView()
+      statView = statTex.createView()
+      prepBind = null
+      accumBinds = null
+    }
+    return { prep: prepView!, stat: statView! }
+  }
+
+  const getPrepBind = (prep: GPUTextureView, stat: GPUTextureView, color: GPUTextureView, depth: GPUTextureView, vis0: GPUTextureView, vis1: GPUTextureView, surfAux: GPUTextureView, velocity: GPUTextureView): GPUBindGroup => {
+    const key = [prep, stat, color, depth, vis0, vis1, surfAux, velocity]
+    if (prepBind && key.every((v, i) => v === prepBindKey[i])) return prepBind
+    prepBindKey = key
+    prepBind = device.createBindGroup({
+      label: 'taa-prepare-bg',
+      layout: prepareBindLayout,
+      entries: [
+        { binding: 0, resource: color },
+        { binding: 1, resource: depth },
+        { binding: 2, resource: vis0 },
+        { binding: 3, resource: vis1 },
+        { binding: 4, resource: surfAux },
+        { binding: 5, resource: velocity },
+        { binding: 6, resource: { buffer: uniformBuffer } },
+        { binding: 7, resource: prep },
+        { binding: 8, resource: stat },
+      ],
+    })
+    return prepBind
+  }
+
+  const getAccumBinds = (prep: GPUTextureView, stat: GPUTextureView, velocity: GPUTextureView): [GPUBindGroup, GPUBindGroup] => {
+    if (accumBinds && accumPrep === prep && accumStat === stat && accumVelocity === velocity && accumHist === histView[0]) return accumBinds
+    accumPrep = prep
+    accumStat = stat
+    accumVelocity = velocity
+    accumHist = histView[0]
+    const make = (from: 0 | 1): GPUBindGroup => {
+      const to = from === 0 ? 1 : 0
+      return device.createBindGroup({
+        label: `taa-accumulate-${from}to${to}`,
+        layout: accumBindLayout,
+        entries: [
+          { binding: 0, resource: prep },
+          { binding: 1, resource: stat },
+          { binding: 2, resource: histView[from] },
+          { binding: 3, resource: histView[to] },
+          { binding: 4, resource: sampler },
+          { binding: 5, resource: { buffer: uniformBuffer } },
+          { binding: 6, resource: metaView[from] },
+          { binding: 7, resource: metaView[to] },
+          { binding: 8, resource: velocity },
+        ],
+      })
+    }
+    accumBinds = [make(0), make(1)]
+    return accumBinds
+  }
 
   let readIdx: 0 | 1 = 0
   let historyValid = false
@@ -1802,33 +2426,58 @@ export async function createTaa(
       uniformF32[21] = hasVis ? 1 : 0
       uniformF32[22] = hasSurfAux ? 1 : 0
       uniformF32[23] = demodMode ? 1 : 0
+      uniformF32[24] = frameRatio(input.dt ?? 0)
       device.queue.writeBuffer(uniformBuffer, 0, uniformRaw)
 
       const vis0 = input.vis0 ?? dummyVis0View
       const vis1 = input.vis1 ?? dummyVis1View
       const surfAux = input.surfaceAux ?? dummySurfAuxView
-      const binds = getResolveBinds(input.color, input.depth, input.velocity, vis0, vis1, surfAux)
       const writeIdx: 0 | 1 = readIdx === 0 ? 1 : 0
       const groupsX = (outW + 7) >> 3
       const groupsY = (outH + 7) >> 3
       const useSharpen = sharpness > 1e-4
       const runPass2 = useSharpen || demodMode
 
-      const passDesc = mode === 'easu' ? EASU_PASS_DESC : RESOLVE_PASS_DESC
-      const resolvePass = encoder.beginComputePass(
-        timing
-          ? {
-              label: passDesc.label,
-              timestampWrites: runPass2
-                ? { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex }
-                : timing,
-            }
-          : passDesc,
-      )
-      resolvePass.setPipeline(mode === 'easu' ? easuPipeline : resolvePipeline)
-      resolvePass.setBindGroup(0, binds[readIdx])
-      resolvePass.dispatchWorkgroups(groupsX, groupsY)
-      resolvePass.end()
+      const prepared = (input.prepared ?? usePreparedPath) && mode === 'tsr' && !demodMode
+      lastPath = mode === 'easu' ? 'easu' : prepared ? 'prepared' : 'legacy'
+      if (prepared) {
+        // Render size first (where the clock starts), then the output-size accumulate (where it ends unless RCAS runs).
+        const { prep, stat } = ensurePrep(allocW, allocH)
+        const prepPass = encoder.beginComputePass(
+          timing
+            ? { label: PREPARE_PASS_DESC.label, timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex } }
+            : PREPARE_PASS_DESC,
+        )
+        prepPass.setPipeline(preparePipeline)
+        prepPass.setBindGroup(0, getPrepBind(prep, stat, input.color, input.depth, vis0, vis1, surfAux, input.velocity))
+        prepPass.dispatchWorkgroups((renderW + 7) >> 3, (renderH + 7) >> 3)
+        prepPass.end()
+        const accumPass = encoder.beginComputePass(
+          timing && !runPass2
+            ? { label: ACCUM_PASS_DESC.label, timestampWrites: { querySet: timing.querySet, endOfPassWriteIndex: timing.endOfPassWriteIndex } }
+            : ACCUM_PASS_DESC,
+        )
+        accumPass.setPipeline(accumPipeline)
+        accumPass.setBindGroup(0, getAccumBinds(prep, stat, input.velocity)[readIdx])
+        accumPass.dispatchWorkgroups(groupsX, groupsY)
+        accumPass.end()
+      } else {
+        const passDesc = mode === 'easu' ? EASU_PASS_DESC : RESOLVE_PASS_DESC
+        const resolvePass = encoder.beginComputePass(
+          timing
+            ? {
+                label: passDesc.label,
+                timestampWrites: runPass2
+                  ? { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex }
+                  : timing,
+              }
+            : passDesc,
+        )
+        resolvePass.setPipeline(mode === 'easu' ? easuPipeline : resolvePipeline)
+        resolvePass.setBindGroup(0, getResolveBinds(input.color, input.depth, input.velocity, vis0, vis1, surfAux)[readIdx])
+        resolvePass.dispatchWorkgroups(groupsX, groupsY)
+        resolvePass.end()
+      }
 
       readIdx = writeIdx
       historyValid = mode === 'tsr'
@@ -1876,6 +2525,7 @@ export async function createTaa(
         capacity: [capW, capH] as const,
         outputSize: [lastOutW, lastOutH] as const,
         renderSize: [lastRenderW, lastRenderH] as const,
+        path: lastPath,
       }
     },
     destroy() {
@@ -1892,6 +2542,14 @@ export async function createTaa(
       sharpTex = null
       sharpView = null
       sharpBinds = null
+      prepTex?.destroy()
+      prepTex = null
+      prepView = null
+      statTex?.destroy()
+      statTex = null
+      statView = null
+      prepBind = null
+      accumBinds = null
       interpDilateTex?.destroy()
       interpDilateTex = null
       interpDilateView = null

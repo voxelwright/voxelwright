@@ -131,8 +131,10 @@ export function categorizeCue(kind, cue) {
     if (['engine', 'engine_high', 'turbo', 'tire', 'road'].includes(cue)) return 'Combustion Cars'
     if (cue.startsWith('ev_') || cue.startsWith('waymo_')) return 'EV & Waymo'
     if (cue.startsWith('scooter_')) return 'E-Scooter'
+    if (cue.startsWith('police_')) return 'Police & Emergency'
     return 'Ambient'
   }
+  if (cue.startsWith('police_')) return 'Police & Emergency'
   if (cue.startsWith('hit_')) return 'Material Hits'
   if (cue.startsWith('break_')) return 'Material Breaks'
   if (cue.startsWith('world_car_') || cue === 'world_body_bump') return 'Cars'

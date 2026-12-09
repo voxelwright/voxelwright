@@ -1,10 +1,10 @@
 // Regression tests for #129 (iPhone feedback s-mwyy70nl-xye8a):
-// 1. Dynamic resolution scaler (`steerScale`) must not slash scale when CPU-bound or sawtooth-thrash on phones.
+// 1. The dynamic resolution governor (`createGovernor`) must not slash scale when CPU-bound or sawtooth-thrash on phones.
 // 2. Camera `clearWay` deduplicates integer cell probes without missing thin 1-cell walls.
 // 3. `trafficObstacleGap` breaks perpendicular mutual deadlocks while preventing overlaps.
 // 4. `street()` rejects short road stubs whose endpoint enters a solid building and trims lanes whose width clips a wall.
 import assert from 'node:assert/strict'
-import { steerScale } from '../page/steer.ts'
+import { createGovernor } from '../page/res-governor.ts'
 import { clearWay } from '../page/eye.ts'
 import { street, trafficObstacleGap, stepDeepensOverlap } from '../page/street.ts'
 import { createRecorder } from '../page/recorder.ts'
@@ -15,53 +15,58 @@ import { hearing } from '../page/sound/world.ts'
 import { readFile } from 'node:fs/promises'
 import { createWalkGraph } from '../sf-walks.mjs'
 
-// ── 1. steerScale: CPU-bound guard, unclocked deadband, GPU-bound backoff, desktop fast-drop ──
+// ── 1. The dynamic resolution governor without a clock (phones): CPU-bound guard, on-time probing, GPU-bound backoff ──
+// (res-governor.ts, #704, replaced steerScale; engine/test/res-governor.mjs holds its traces.)
 {
-  // Exact iPhone driving scenario: frameMs 20.5 ms driven by cpuMs 16.5 ms (gpuMs 2 ms, clocked=false).
-  const s = { scale: 0.45, held: 0, lateRun: 0, backoffs: 0, sinceDrop: 999 }
+  const RANGE = { min: 0.4, max: 0.75, quality: 0.67 }
+  const at = (scale) => { const g = createGovernor(RANGE); g.pin(scale); g.unpin(); return g }
+  // Exact iPhone driving scenario: 20.5 ms frames driven by 16.5 ms of main-thread work (no clock).
+  const s = at(0.45)
   let changes = 0
-  for (let i = 0; i < 600; i++) {
-    if (steerScale(s, { budget: 16.67, gap: 20.5, frameMs: 20.5, cpuMs: 16.5, gpuMs: 2.0, marchMs: 2.0, clocked: false, calm: false, fixed: false })) changes++
-  }
+  for (let i = 0; i < 600; i++) if (s.frame({ budgetMs: 16.67, intervalMs: 20.5, workCpuMs: 16.5 })) changes++
   assert.equal(s.scale, 0.45, 'CPU-bound phone frames must not slash render scale')
   assert.equal(changes, 0, 'CPU-bound phone frames must trigger zero offscreen reallocations')
 
-  // Marginal unclocked frames (17.8 ms, inside 1.04..1.12 deadband): must not sawtooth.
-  const sDead = { scale: 0.5, held: 0, lateRun: 0, backoffs: 0, sinceDrop: 999 }
+  // Marginal frames (17.8 ms: not late, not on time): the scale neither falls nor probes up.
+  const sDead = at(0.5)
   let deadChanges = 0
-  for (let i = 0; i < 600; i++) {
-    if (steerScale(sDead, { budget: 16.67, gap: 17.8, frameMs: 17.8, cpuMs: 8.5, gpuMs: 4.0, marchMs: 4.0, clocked: false, calm: false, fixed: false })) deadChanges++
+  for (let i = 0; i < 600; i++) if (sDead.frame({ budgetMs: 16.67, intervalMs: 17.8, workCpuMs: 8.5 })) deadChanges++
+  assert.equal(sDead.scale, 0.5, 'marginal phone frames keep a steady scale')
+  assert.equal(deadChanges, 0, 'marginal frames cause no sawtooth')
+
+  // Genuine GPU-bound phone frames (22 ms, 5.5 ms of work): back off within a few frames, come down a drop at a time
+  // with a wait between two (since #994 the way down is `descendHold`, 20 frames, where it was 90: a load that has
+  // grown is come down from in under a second, in the same number of reallocations), never rise while frames are
+  // late, and change nothing more once at the floor.
+  const sGpu = at(0.6)
+  const drops = []
+  let rises = 0
+  for (let i = 0; i < 900; i++) {
+    const was = sGpu.scale
+    sGpu.frame({ budgetMs: 16.67, intervalMs: 22, workCpuMs: 5.5 })
+    if (sGpu.scale < was) drops.push(i); else if (sGpu.scale > was) rises++
   }
-  assert.equal(sDead.scale, 0.5, 'marginal phone frames in deadband keep steady scale')
-  assert.equal(deadChanges, 0, 'deadband prevents sawtooth oscillation')
+  assert.ok(drops.length > 0 && drops[0] < 10, `GPU-bound phone must back off within a few frames (frame ${drops[0]})`)
+  const closest = Math.min(...drops.slice(1).map((at, k) => at - drops[k]))
+  assert.ok(drops.length < 2 || closest >= 20, `two phone backoffs are at least 20 frames apart (${closest})`)
+  assert.ok(drops.length <= 4, `a phone comes down from 0.6 to its floor in a few reallocations (${drops.length})`)
+  assert.equal(rises, 0, 'a phone whose frames are late never raises its scale')
+  assert.equal(sGpu.scale, RANGE.min, 'GPU-bound phone frames end at the floor')
+  assert.ok(drops.at(-1) < 300, `and it stays there: no change after frame ${drops.at(-1)}`)
 
-  // Genuine GPU-bound phone frames (frameMs 22 ms, cpuMs 5.5 ms): must back off and hold >= 150 frames cooldown.
-  const sGpu = { scale: 0.6, held: 0, lateRun: 0, backoffs: 0, sinceDrop: 999 }
-  assert.equal(steerScale(sGpu, { budget: 16.67, gap: 22, frameMs: 22, cpuMs: 5.5, gpuMs: 15, marchMs: 15, clocked: false, calm: false, fixed: false }), true)
-  assert.ok(sGpu.scale < 0.6, `GPU-bound phone must back off (got ${sGpu.scale})`)
-  assert.ok(sGpu.held >= 150, `phone backoff cooldown must be >= 150 frames (got ${sGpu.held})`)
+  // Comfortably fast frames: steps back up after the probe's dwell.
+  const sUp = at(0.5)
+  for (let i = 0; i < 400; i++) sUp.frame({ budgetMs: 16.67, intervalMs: 16.7, workCpuMs: 7 })
+  assert.ok(sUp.scale > 0.5, `fast phone frames step scale back up (got ${sUp.scale})`)
 
-  // Comfortably fast phone frames (frameMs 16.7 ms, cpuMs 7 ms): smoothly recovers upward.
-  sGpu.held = 0
-  assert.equal(steerScale(sGpu, { budget: 16.67, gap: 16.7, frameMs: 16.7, cpuMs: 7.0, gpuMs: 4.0, marchMs: 4.0, clocked: false, calm: false, fixed: false }), true)
-  assert.ok(sGpu.scale > 0.5, `fast phone frames step scale back up (got ${sGpu.scale})`)
+  // (How a machine with a GPU clock comes down is res-governor.mjs's to hold: since #994 a partial clock is not
+  // steered on at all, and two readings no longer drop the scale by themselves.)
 
-  // Clocked desktop sudden heavy GPU view: fast-drop still triggers on two late frames.
-  const sDesk = { scale: 0.8, held: 10, lateRun: 0, backoffs: 0, sinceDrop: 999 }
-  steerScale(sDesk, { budget: 16.67, gap: 30, frameMs: 17, cpuMs: 4, gpuMs: 25, marchMs: 28, clocked: true, calm: false, fixed: false })
-  const dropped = steerScale(sDesk, { budget: 16.67, gap: 30, frameMs: 20, cpuMs: 4, gpuMs: 28, marchMs: 28, clocked: true, calm: false, fixed: false })
-  assert.equal(dropped, true, 'clocked desktop fast-drop triggers on consecutive GPU-late frames')
-  assert.ok(sDesk.scale <= 0.5, `desktop fast-drop fits GPU budget (got ${sDesk.scale})`)
-
-  // #155 iPhone swapchain-wait scenario: total cpuMs is 29.3 ms because getCurrentTexture() blocks on Metal,
-  // but real main-thread workCpuMs is 7.3 ms -> MUST scale down from 1.0 instead of locking at 1.0.
-  const sSwap = { scale: 1.0, held: 0, lateRun: 0, backoffs: 0, sinceDrop: 999 }
-  assert.equal(
-    steerScale(sSwap, { budget: 16.67, gap: 35, frameMs: 35.3, cpuMs: 29.3, workCpuMs: 7.3, gpuMs: 6.7, marchMs: 6.7, clocked: false, calm: false, fixed: false }),
-    true,
-    'GPU swapchain wait in cpuMs must not block render-scale backoff when workCpuMs is low (#155)',
-  )
-  assert.ok(sSwap.scale < 1.0, `scale must drop below 1.0 on GPU-bound phone frames (got ${sSwap.scale})`)
+  // #155 iPhone swapchain wait: the frame's CPU time is 29 ms because getCurrentTexture() blocks on Metal, but the
+  // main thread's own work is 7.3 ms. The governor reads the work, so it backs off instead of locking at its max.
+  const sSwap = at(0.75)
+  for (let i = 0; i < 10; i++) sSwap.frame({ budgetMs: 16.67, intervalMs: 35, workCpuMs: 7.3 })
+  assert.ok(sSwap.scale < 0.75, `scale must drop on GPU-bound phone frames despite the swapchain wait (got ${sSwap.scale})`)
 }
 
 // ── 2. clearWay: deduplicates integer cells while never skipping a 1-cell wall ──
@@ -214,7 +219,7 @@ import { createWalkGraph } from '../sf-walks.mjs'
       input: { top: 'play', held: () => false, stick: [0, 0] },
       pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, fov: () => 60,
       view: () => ({ eye: [0, 0, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 }),
-      march: { pick: async () => null },
+      march: { pickDrawn: async () => null },
       me: { on: false, feet: null, aloft: false, canopy: false },
       alive: { riding: null, things: [], struck: [], where: () => null, telemetry: null, damage: () => null },
       street: () => null,
@@ -329,7 +334,7 @@ import { createWalkGraph } from '../sf-walks.mjs'
     input: { top: 'play', held: () => false, stick: [0, 0] },
     pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, fov: () => 60,
     view: () => ({ eye: [0, 0, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 }),
-    march: { pick: async () => null },
+    march: { pickDrawn: async () => null },
     me: { on: false, feet: null, aloft: false, canopy: false },
     alive: { riding: null, things: [], struck: [], where: () => null, telemetry: null, damage: () => null },
     street: () => null,
@@ -489,4 +494,4 @@ import { createWalkGraph } from '../sf-walks.mjs'
   assert.ok(stationaryCalls >= 4 && stationaryCalls <= 8, `stationary acoustics probeRoom must stay capped near 2 Hz (got ${stationaryCalls} calls in 3 s)`)
 }
 
-console.log('iphone-perf-fixes: PASS (steerScale, clearWay, deadlock tie-breaker, short-stub & lane-width building clearance, corner-sweep overlap, async JPEG capture, walkGraph culling, demolition Edit::Boxes/tellCore/crumbs, recorder hold windows, Bay no-alloc single-cell queries & driving acoustics cadence)')
+console.log('iphone-perf-fixes: PASS (governor, clearWay, deadlock tie-breaker, short-stub & lane-width building clearance, corner-sweep overlap, async JPEG capture, walkGraph culling, demolition Edit::Boxes/tellCore/crumbs, recorder hold windows, Bay no-alloc single-cell queries & driving acoustics cadence)')

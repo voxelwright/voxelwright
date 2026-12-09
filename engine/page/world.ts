@@ -4,21 +4,25 @@
 // wrapped round the box, so moving the camera makes and drops sectors at the edges and moves
 // nothing. Workers make the sectors; this file decides which, keeps their trees in one pool of
 // words, and tells the shader which part of each box is whole enough to march.
-import { streamForColumn, type Edit } from './edits.ts'
+import { stream, streamForColumn, type Edit } from './edits.ts'
+import { maxMergeWordsOf, planTidy } from './tidy.ts'
+import { mark, BOX_SHIFT, POOL_EVICT, TILE_SWAP } from './pace-probe.ts'
+import { streamAhead, streamAsk, streamMoved, streamOn, streamTake, streamUpdate } from './stream-probe.ts'
+import { createVelocityTracker, lookahead, type LookaheadParams } from './perf-mode.ts'
 import { releaseBuffer } from './wasm.ts'
-import type { Answer, Ask, DrainedPillarEvents, PillarAnswer, PillarAsk, PillarCommand, WorkerAnswer } from './worker.ts'
-import {
-  cableKindToCode,
-  type CableChainPartSpec,
-  type CableSnapRecord,
-  type EqsCandidateRecord,
-  type PancakeEventRecord,
-  type SightSampleRecord,
-  type SteamEventRecord,
-  type StressCreakRecord,
-  type ThrusterPartSpec,
+import type { Answer, Ask, DrainedPillarEvents, PillarAnswer, PillarAsk, PillarCommand, TidyAnswer, TidyAsk, WorkerAnswer } from './worker.ts'
+import { cableKindToCode } from './contraptions-cable.ts'
+import type {
+  CableChainPartSpec,
+  CableSnapRecord,
+  EqsCandidateRecord,
+  PancakeEventRecord,
+  SightSampleRecord,
+  SteamEventRecord,
+  StressCreakRecord,
+  ThrusterPartSpec,
 } from './contraptions.ts'
-import { BAY, share, silent, TIER } from './bay.ts'
+import { BAY, end, lookaheadOf, share, silent, TIER } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'
 
 export const SIDE = 64
@@ -32,7 +36,55 @@ const MISSING = 0, QUEUED = 1, FLYING = 2, READY = 3, STALE = 4, STALE_FLYING = 
  */
 const MOST_HOLD_OFF = 30_000
 /** A column's key in the maps of what to hold off and retry: a number, so a replan makes no string for each column. */
+/**
+ * How far a column is for asking, in its box's sectors (#704): the nearer of its distance from the eye (`ex, ez`) and
+ * from where the eye is heading (`lx, lz`: the eye shifted along its velocity, held inside the box). `cx, cz` is the
+ * column's middle, all in cells. A box that moves gains a whole face of columns at once; when the makers cannot make
+ * them all before the eye is there (on Course 1 a metre of travel asks for about nine columns, at about 13 ms each),
+ * the ones the eye is heading for are asked first, so the road ahead is whole while the face's far corners wait. With no lead
+ * (`lx = ex, lz = ez`: standing, walking, or `leadAsks` off) it is the distance from the eye, as it was.
+ */
+export function askAway(cx: number, cz: number, ex: number, ez: number, lx: number, lz: number, size: number): number {
+  const d = Math.hypot(cx - ex, cz - ez), a = Math.hypot(cx - lx, cz - lz)
+  return (a < d ? a : d) / size
+}
+
+export interface ColumnAskRankInput {
+  readonly far: number
+  readonly levelIndex: number
+  readonly inFrustum: boolean
+  readonly inDriveCone: boolean
+  readonly movingFast: boolean
+  readonly farFrom: number
+  readonly stale: boolean
+}
+
+/**
+ * Priority rank for a sector column ask (lower ranks are popped and sent first).
+ * When moving fast, columns inside the forward frustum/driving cone invert level bias so finer
+ * L0/L1/L2 levels finish ahead of rear/side coarse columns rather than lagging behind the bumper.
+ */
+export function columnAskRank(input: ColumnAskRankInput): number {
+  if (input.stale) return -1
+  const inForward = input.movingFast && input.inFrustum && input.inDriveCone
+  const levelBias = inForward ? input.levelIndex * 0.15 : -input.levelIndex * 0.05
+  const conePenalty = input.movingFast && !input.inDriveCone ? 6 : 0
+  return input.far + levelBias + conePenalty + (input.inFrustum ? 0 : 25) + (input.levelIndex >= input.farFrom ? 100 : 0)
+}
+
 export const columnKey = (level: number, sx: number, sz: number) => level * 4294967296 + (sx & 0xffff) * 65536 + (sz & 0xffff)
+
+/** Camera horizontal frustum for frustum-first sector scheduling and `seen.near` readiness (#840). */
+export interface WorldFrustum {
+  /** Camera eye in finest cells. */
+  readonly eye: readonly [number, number, number]
+  /** Camera unit forward vector. */
+  readonly forward: readonly [number, number, number]
+  /** Camera unit right vector. */
+  readonly right: readonly [number, number, number]
+  /** Camera horizontal half-FOV tangent (`tanHalf * aspect`). */
+  readonly tanHalfX: number
+}
 
 export interface WorldOptions {
   /** Sectors a side of every box: across, up, deep. Multiples of 4. */
@@ -61,6 +113,8 @@ export interface WorldOptions {
   maxWorkerWasmBytes?: number
   /** Minimum ms between lossless maker worker recycles (#544). Defaults to 15_000 ms. */
   recycleCooldownMs?: number
+  /** Pure Studio Podium world mode (#630): flat floor + turntable with zero buildings/roads. */
+  podium?: boolean
 }
 
 /** A run of the pool that is free. */
@@ -69,11 +123,25 @@ interface Run { at: number; size: number }
 /** The pool of words every sector's tree lives in: best fit, neighbours joined when freed. */
 export class Pool {
   private free: Run[]
-  readonly capacity: number
+  capacity: number
   used = 0
   constructor(words: number) {
     this.capacity = Math.max(0, words - 64)
     this.free = this.capacity > 0 ? [{ at: 64, size: this.capacity }] : []
+  }
+  /** One past the last word held: what the pool must keep to keep everything it holds (#708, World `fit`). */
+  end(): number {
+    const last = this.free.at(-1), top = this.capacity + 64
+    return last && last.at + last.size === top ? last.at : top
+  }
+  /** Makes the pool `words` long (a multiple of 64, never below `end()`), by growing or cutting its free end. */
+  resize(words: number) {
+    if (words % 64 || words < this.end()) throw new Error(`a pool of ${words} words cannot keep the ${this.end()} it holds`)
+    const top = this.capacity + 64, last = this.free.at(-1)
+    if (last && last.at + last.size === top) last.size += words - top
+    else if (words > top) this.free.push({ at: top, size: words - top })
+    if (this.free.at(-1)?.size === 0) this.free.pop()
+    this.capacity = words - 64
   }
   /** Number of free runs currently tracked (diagnostic for fragmentation). */
   get runs(): number { return this.free.length }
@@ -176,10 +244,28 @@ class Level {
   whole: { low: [number, number, number]; high: [number, number, number] } = { low: [0, 0, 0], high: [0, 0, 0] }
   readonly index: number
   readonly grid: readonly [number, number, number]
+  private readonly gx: number
+  private readonly gy: number
+  private readonly gz: number
+  private readonly slots: number
+  private readonly pow2: boolean
+  private readonly maskX: number
+  private readonly maskY: number
+  private readonly maskZ: number
+  private readonly shiftX: number
+  private readonly shiftXZ: number
   constructor(index: number, grid: readonly [number, number, number]) {
     this.index = index
     this.grid = grid
-    const slots = grid[0] * grid[1] * grid[2]
+    const gx = grid[0], gy = grid[1], gz = grid[2]
+    this.gx = gx; this.gy = gy; this.gz = gz
+    const slots = gx * gy * gz
+    this.slots = slots
+    const isPow2 = (n: number) => n > 0 && (n & (n - 1)) === 0
+    this.pow2 = isPow2(gx) && isPow2(gy) && isPow2(gz)
+    this.maskX = gx - 1; this.maskY = gy - 1; this.maskZ = gz - 1
+    this.shiftX = this.pow2 ? Math.clz32(1) - Math.clz32(gx) : 0
+    this.shiftXZ = this.pow2 ? this.shiftX + (Math.clz32(1) - Math.clz32(gz)) : 0
     this.wanted = slots
     this.state = new Uint8Array(slots)
     this.key = new Int32Array(slots * 3)
@@ -187,22 +273,31 @@ class Level {
     this.size = new Int32Array(slots)
     this.asked = new Int32Array(slots)
     this.high = new Uint8Array(slots)
-    this.top = new Uint32Array(slots + (slots / 64) * 2 + grid[0] * grid[2] + (grid[0] * grid[2]) / 16)
+    this.top = new Uint32Array(slots + (slots / 64) * 2 + gx * gz + (gx * gz) / 16)
   }
   slot(sx: number, sy: number, sz: number): number {
-    const [gx, gy, gz] = this.grid
-    return mod(sx, gx) + gx * (mod(sz, gz) + gz * mod(sy, gy))
+    if (this.pow2) return (sx & this.maskX) | ((sz & this.maskZ) << this.shiftX) | ((sy & this.maskY) << this.shiftXZ)
+    return mod(sx, this.gx) + this.gx * (mod(sz, this.gz) + this.gz * mod(sy, this.gy))
   }
   holds(sx: number, sy: number, sz: number): boolean {
-    const o = this.origin, g = this.grid
-    return sx >= o[0] && sx < o[0] + g[0] && sy >= o[1] && sy < o[1] + g[1] && sz >= o[2] && sz < o[2] + g[2]
+    const o = this.origin
+    return sx >= o[0] && sx < o[0] + this.gx && sy >= o[1] && sy < o[1] + this.gy && sz >= o[2] && sz < o[2] + this.gz
   }
   /** Sets what the shader reads for a slot, and how high its contents reach in it. */
   show(slot: number, word: number, high: number) {
-    const [gx, gy, gz] = this.grid, slots = gx * gy * gz
+    const gx = this.gx, gz = this.gz, slots = this.slots
     this.top[slot] = word
     this.high[slot] = high
-    const wx = slot % gx, wz = Math.floor(slot / gx) % gz, wy = Math.floor(slot / (gx * gz))
+    let wx: number, wz: number, wy: number
+    if (this.pow2) {
+      wx = slot & this.maskX
+      wz = (slot >>> this.shiftX) & this.maskZ
+      wy = slot >>> this.shiftXZ
+    } else {
+      wx = slot % gx
+      wz = Math.floor(slot / gx) % gz
+      wy = Math.floor(slot / (gx * gz))
+    }
     const mask = slots + 2 * ((wx >> 2) + (gx >> 2) * ((wz >> 2) + (gz >> 2) * (wy >> 2)))
     const bit = (wx & 3) + 4 * (wz & 3) + 16 * (wy & 3)
     if (word) this.top[mask + (bit >> 5)] |= 1 << (bit & 31)
@@ -247,6 +342,10 @@ export interface WorldStats {
   wholeLevels: number
   /** For each box: sectors made, the workers' time making them (ms), and the words of trees it now keeps. */
   boxes: { made: number; ms: number; words: number }[]
+  /** Columns' edits sent to a maker to be merged (`tidyOnMakers`, #704), the merges kept, and those let go (the column's edits changed meanwhile, or the maker failed). */
+  tidiesAway: number
+  tidiesKept: number
+  tidiesDropped: number
 }
 
 /** Whether an edit's numbers hold rows of finer cells (tags 3 and 4) anywhere among them: one edit may be balls and rows one after another (edits.ts). */
@@ -319,6 +418,59 @@ export class World {
   private readonly maxWorkerWasmBytes: number
   private readonly recycleCooldownMs: number
   private plan = true
+  /** Active camera frustum for frustum-first column prioritization, and whether to defer back-hemisphere & coarse levels until `seen.near` (#840). */
+  private hasFrustum = false
+  private frustumOnly = false
+  private fEyeX = 0
+  private fEyeY = 0
+  private fEyeZ = 0
+  private fFwdX = 0
+  private fFwdY = 0
+  private fFwdZ = -1
+  private fTanX = 1
+  private readonly fPlanes = new Float64Array(9)
+  /**
+   * Whether asks lead the eye along its velocity (`askAway`, #704), by the far model's own rule (perf-mode.ts
+   * `lookahead`, #651). Off unless asked for (`?nearlead=1`): the order is then by distance from the eye alone. It
+   * changes nothing until the makers are past their reach, which no race reaches yet.
+   */
+  leadAsks = false
+  /**
+   * Whether a column's edits are merged by a maker (`tidyAway`, #704) rather than in `send` on this thread, where one
+   * merge took 28 to 60 ms at the Broadway tunnel (G3-F2). On in the page (main.ts); off, the merge is the page core's
+   * own `merge`, as the tests that check the plan (#544) want it.
+   */
+  tidyOnMakers = false
+  /** Columns sent to a maker to be merged, by box (`tidyAway`), and each merge on its way by its id. */
+  private tidying: Set<number>[] = []
+  private tidyPending = new Map<number, { level: number; key: number; list: Edit[]; snap: Edit[]; maker: Maker }>()
+  /**
+   * Whether a maker is asked for its next column as it answers (#704), not only once a frame in `update`. Off unless
+   * asked for (`?asknow=1`): asks then leave once a drawn frame. On, the makers took twice the columns a second at
+   * 80 m/s (591 against 296) and the finest box was whole 42 m ahead of the eye where it had been 8 m; and more
+   * frames were late at every speed (21 against 13 at 80 m/s, 39 against 28 at 40, 64 against 45 at 20, one run
+   * each). Until that is understood it stays a switch. On, a column's edits are merged (`tidy`, up to 60 ms) in the
+   * maker's message handler instead of in the frame, and the planned columns go on being handed out while the frame
+   * loop is paused or the tab hidden (the plan is finite: it ends).
+   */
+  askOnAnswer = false
+  /**
+   * Main-thread budget (ms per `update()`) for applying incoming worker column answers (`take()`).
+   * `0` (default) applies every answer immediately inside `worker.onmessage` (fastest initial load and unit tests).
+   * Set > 0 during live play (e.g. `2.0` ms after `seen.near`) so bursts of worker completions spread across frames
+   * instead of creating 6-8 ms main-thread spikes in a single frame.
+   */
+  takeBudgetMs = 0
+  private pendingTakes: Answer[] = []
+  private pendingTakeHead = 0
+  private answerSendsThisFrame = 0
+  private static readonly MAX_PENDING_TAKES = 20
+  /** The lead's seconds and its most, metres: the tier's (bay.ts `lookaheadOf`), as the far model's. */
+  leadParams: LookaheadParams = lookaheadOf(TIER)
+  private readonly eyeTracker = createVelocityTracker()
+  /** The lead as of the last update, cells (0, 0: none). */
+  private leadX = 0
+  private leadZ = 0
   /** The boxes that moved in the last update. */
   moved: number[] = []
   stats: WorldStats
@@ -337,9 +489,10 @@ export class World {
     this.levels = Array.from({ length: levels }, (_, i) => new Level(i, grid))
     this.stride = this.levels[0].top.length
     this.pool = new Pool(poolWords)
-    this.poolBuffer = device.createBuffer({ label: 'trees', size: poolWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+    this.poolBuffer = device.createBuffer({ label: 'trees', size: poolWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
     this.topBuffer = device.createBuffer({ label: 'boxes', size: this.stride * levels * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-    this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lastFailure: null, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })) }
+    this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lastFailure: null, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })), tidiesAway: 0, tidiesKept: 0, tidiesDropped: 0 }
+    this.podium = !!options.podium
     for (let i = 0; i < options.workers; i++) this.workers.push(this.hire())
   }
 
@@ -347,9 +500,20 @@ export class World {
   private hire(): Maker {
     const worker = share(new Worker(new URL(`./worker.ts${BAY}`, import.meta.url), { type: 'module' }))
     const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, retiring: false, lose: () => {} }
-    if (this.core) worker.postMessage({ core: this.core })
+    if (this.core) worker.postMessage(this.coreModule ? { core: this.core, module: this.coreModule } : { core: this.core })
+    if (this.podium) worker.postMessage({ podium: true })
     const isPillarAnswer = (msg: WorkerAnswer): msg is PillarAnswer => 'kind' in msg && msg.kind === 'pillars'
     worker.onmessage = (e: MessageEvent<WorkerAnswer>) => {
+      const began = streamOn() ? performance.now() : 0
+      if ('kind' in e.data && e.data.kind === 'tidy') {
+        slot.pillarIds.delete(e.data.id)
+        if (typeof e.data.wasmBytes === 'number') slot.wasmBytes = e.data.wasmBytes
+        this.tidied(e.data)
+        // A merge that failed left a core that may have trapped: the maker is let go, as one that failed a column is.
+        if (e.data.failed) { lose({ cause: 'failed', message: `merge: ${String(e.data.failed).slice(0, 380)}` }); return }
+        if (slot.retiring && slot.busy === 0 && slot.pillarIds.size === 0) this.recycle(slot)
+        return
+      }
       if (isPillarAnswer(e.data)) {
         const reply = e.data
         slot.pillarIds.delete(reply.id)
@@ -371,6 +535,7 @@ export class World {
         if (this.core && ++this.coreFails >= 3) {
           const droppedUrl = this.core
           this.core = null
+          this.coreModule = null
           this.coreReverted = true
           this.onCoreReverted?.({ url: droppedUrl, failures: this.coreFails, message: String(msg.failed) })
         }
@@ -389,11 +554,23 @@ export class World {
       slot.asked.delete(msg.id)
       slot.askedAt.delete(msg.id)
       slot.askedInfo.delete(msg.id)
-      try {
-        this.take(msg)
-      } finally {
-        releaseBuffer(msg.words?.buffer)
-        releaseBuffer(msg.sizes?.buffer)
+      if (this.takeBudgetMs > 0) {
+        this.pendingTakes.push(msg)
+      } else {
+        this.applyAnswer(msg, began)
+      }
+      // With `askOnAnswer`, the maker that answered is asked for its next column now, not at the next frame's `update`
+      // (#704): asked once a frame, a maker that makes a column in 13 ms stands idle for the rest of a 33 ms frame, and
+      // at 40 m/s the stream falls behind with half its makers idle. During live play (`takeBudgetMs > 0`), cap
+      // intra-frame refills per update (`workers.length * 2`) and refill only the answering maker so a burst of trivial
+      // empty/sky columns after a box shift cannot spin up a 6-8 ms `postMessage` ping-pong storm inside one frame.
+      const allowRefill = this.takeBudgetMs <= 0
+        || (this.pendingTakeCount < World.MAX_PENDING_TAKES && this.answerSendsThisFrame < Math.max(2, this.workers.length * 2))
+      if (this.askOnAnswer && allowRefill && this.asks.length && !this.resting) {
+        const sent = this.takeBudgetMs > 0 ? this.sendTo(slot, 1) : (this.send(), 1)
+        this.answerSendsThisFrame += sent
+        // What this send spent on columns' edits is this interval's, said now (said at the next `update` it landed a row late).
+        if (began && (this.sentReachMs > 0 || this.sentTidyMs > 0)) { streamUpdate(0, 0, 0, 0, this.sentReachMs, this.sentTidyMs); this.sentReachMs = 0; this.sentTidyMs = 0 }
       }
       // Wasm linear memory can only grow; once a maker crosses its tier ceiling, drain in-flight asks and recycle it
       // cleanly with zero lost asks and without incrementing `stats.crashed` (#544).
@@ -437,6 +614,8 @@ export class World {
       }
       this.stats.crashed++
       if (failure) this.stats.lastFailure = failure
+      // Its merges will not come: their columns may be merged again.
+      for (const [id, p] of this.tidyPending) if (p.maker === slot) { this.tidyPending.delete(id); this.tidying[p.level]?.delete(p.key) }
       const lost = slot.asked
       const at = this.workers.indexOf(slot)
       if (wait > 0) { this.workers.splice(at, 1); this.rehires.push(performance.now() + wait) }
@@ -451,6 +630,33 @@ export class World {
     return slot
   }
 
+  /** Wakes any lacking columns whose world footprint overlaps a newly arrived Bay tile `[x0..x1, z0..z1]` (world cells). */
+  wakeLacking(x0: number, z0: number, x1: number, z1: number): void {
+    const f = this.fineScale, pad = 96
+    const bx0 = x0 - pad, bz0 = z0 - pad, bx1 = x1 + pad, bz1 = z1 + pad
+    let woke = false
+    for (let i = 0; i < this.again.length; i++) {
+      const a = this.again[i]
+      const size = SIDE << a.level
+      const cx0 = (a.sx * size) / f, cx1 = ((a.sx + 1) * size) / f
+      const cz0 = (a.sz * size) / f, cz1 = ((a.sz + 1) * size) / f
+      if (cx1 > bx0 && cx0 < bx1 && cz1 > bz0 && cz0 < bz1) { a.due = 0; woke = true }
+    }
+    if (this.lackingCols.size) {
+      for (const [k, c] of this.lackingCols) {
+        const size = SIDE << c.level
+        const cx0 = (c.sx * size) / f, cx1 = ((c.sx + 1) * size) / f
+        const cz0 = (c.sz * size) / f, cz1 = ((c.sz + 1) * size) / f
+        if (cx1 > bx0 && cx0 < bx1 && cz1 > bz0 && cz0 < bz1) {
+          this.lackingCols.delete(k)
+          this.holdOff.delete(k)
+          this.tries.delete(k)
+          woke = true
+        }
+      }
+    }
+    if (woke) this.plan = true
+  }
   /** Cleanly terminates an idle maker worker whose Wasm linear memory exceeded `maxWorkerWasmBytes` and hires a fresh replacement (#544). */
   private recycle(slot: Maker) {
     const at = this.workers.indexOf(slot)
@@ -472,6 +678,11 @@ export class World {
   farFrom = Infinity
   /** True when surveyed far-model ground owns `[x0..x1, z0..z1]` with no failed fetch or overflow edit, so coarse columns past `farFrom` with no edits need not stream redundant tiles until `refreshFar` falls back. */
   farCovered: ((x0: number, z0: number, x1: number, z1: number) => boolean) | null = null
+  /**
+   * True for a column box (the world's cells) no picture of this page will see, so it is never made: set only where the
+   * eye stands still (#708, the landing: landing-view.ts). Such a column is held as empty, as one the far model covers.
+   */
+  unseen: ((x0: number, z0: number, x1: number, z1: number) => boolean) | null = null
   /**
    * How many of the finest cells (a sector's, the eye's) lie along one of the world's (an edit's box, the far model's,
    * `merge`'s): 1, 2 or 4 with `fine` 0, 1 or 2 (#397).
@@ -496,12 +707,17 @@ export class World {
   }
   /** The core the workers were last told to use (`recore`), for one hired after. */
   private core: string | null = null
+  private coreModule: WebAssembly.Module | null = null
+  /** Pure Studio Podium world mode (#630): forwarded to newly hired workers and toggled via `setPodium`. */
+  private podium = false
   /** Consecutive `{ failed }` responses while `this.core` is active: caps bad-URL respawn churn (#330). */
   private coreFails = 0
   /** True once a hot-swapped `recore()` URL was dropped after repeated maker failures (#391). */
   coreReverted = false
   /** Optional trace hook called when a hot-swapped core URL is reverted to stock `core.wasm` (#391). */
   onCoreReverted?: (info: { url: string; failures: number; message: string }) => void
+  /** Columns held off after `answer.lacking` on a finer box; woken immediately when their Bay tile arrives (`wakeLacking`). */
+  private lackingCols = new Map<number, { level: number; sx: number; sz: number }>()
   /** Columns made while a tile they need had not come (#450): made again when due, a little later each time. */
   private again: { level: number; sx: number; sz: number; y0: number; y1: number; id: number; due: number }[] = []
   private tries = new Map<number, number>()
@@ -575,6 +791,7 @@ export class World {
     this.reachBytes = 0
     this.failTries.clear()
     this.holdOff.clear()
+    this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
     for (const e of old) this.touch(e, false)
@@ -588,6 +805,8 @@ export class World {
    * draws either binds its buffers again (march.ts `rebind`). Sectors that were being made are asked for again.
    */
   trade(other: World) {
+    this.dropPendingTakes()
+    other.dropPendingTakes()
     this.flush()
     other.flush()
     for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editsBytes', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
@@ -612,15 +831,19 @@ export class World {
    * The core has been built again (#264, the workshop): every worker takes the module at `url`, and every sector is
    * made again by it. What was made before is shown until its like comes back, so the picture is never empty.
    */
-  recore(url: string) {
+  recore(url: string, module?: WebAssembly.Module) {
+    this.dropPendingTakes()
     this.core = url
+    this.coreModule = module ?? null
     this.coreFails = 0
     this.coreReverted = false
     this.failTries.clear()
     this.holdOff.clear()
+    this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
-    for (const w of this.workers) w.worker.postMessage({ core: url })
+    const msg = module ? { core: url, module } : { core: url }
+    for (const w of this.workers) w.worker.postMessage(msg)
     for (const level of this.levels) {
       let changed = false
       for (let slot = 0; slot < level.state.length; slot++) {
@@ -630,6 +853,41 @@ export class World {
       }
       if (changed) level.statsDirty = true
     }
+    this.plan = true
+  }
+
+  /**
+   * Switches all sector-making workers into or out of pure Studio Podium mode (#630),
+   * releasing all resident sectors and flushing empty top pointers to the GPU so stale
+   * podium subsurface (`y <= 255`) or stale city terrain can never occlude the new stage
+   * or starve near levels via `STALE` replan priority.
+   */
+  setPodium(on: boolean) {
+    const want = !!on
+    if (this.podium === want) return
+    this.podium = want
+    this.dropPendingTakes()
+    this.failTries.clear()
+    this.holdOff.clear()
+    this.lackingCols.clear()
+    this.poolFullKeys.clear()
+    this.evictedKeys.clear()
+    this.again.length = 0
+    this.tries.clear()
+    this.asks.length = 0
+    for (const w of this.workers) w.worker.postMessage({ podium: want })
+    for (const level of this.levels) {
+      for (let slot = 0; slot < level.state.length; slot++) {
+        this.release(level, slot)
+        level.asked[slot] = 0
+      }
+      level.origin = [NaN, NaN, NaN]
+      level.whole = { low: [0, 0, 0], high: [0, 0, 0] }
+      level.isWhole = false
+      level.dirty = true
+      level.statsDirty = true
+    }
+    this.flush()
     this.plan = true
   }
 
@@ -823,10 +1081,10 @@ export class World {
     const f = this.fineScale
     for (const level of this.levels) {
       const size = SIDE << level.index
-      const lo = [e.box[0], e.box[1], e.box[2]].map((v) => Math.floor((v * f) / size))
-      const hi = [e.box[3], e.box[4], e.box[5]].map((v) => Math.floor((v * f - 1) / size))
+      const lo0 = Math.floor((e.box[0] * f) / size), lo1 = Math.floor((e.box[1] * f) / size), lo2 = Math.floor((e.box[2] * f) / size)
+      const hi0 = Math.floor((e.box[3] * f - 1) / size), hi1 = Math.floor((e.box[4] * f - 1) / size), hi2 = Math.floor((e.box[5] * f - 1) / size)
       const columns = this.reach[level.index] ??= new Map()
-      if (keep) for (let sz = lo[2]; sz <= hi[2]; sz++) for (let sx = lo[0]; sx <= hi[0]; sx++) {
+      if (keep) for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
         const key = column(sx, sz), list = columns.get(key)
         if (list) {
           list.push(e)
@@ -837,7 +1095,7 @@ export class World {
         }
       }
       let changed = false
-      for (let sy = lo[1]; sy <= hi[1]; sy++) for (let sz = lo[2]; sz <= hi[2]; sz++) for (let sx = lo[0]; sx <= hi[0]; sx++) {
+      for (let sy = lo1; sy <= hi1; sy++) for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
         if (!level.holds(sx, sy, sz)) continue
         const slot = level.slot(sx, sy, sz)
         if (level.state[slot] === READY) { level.state[slot] = STALE; changed = true }
@@ -867,6 +1125,7 @@ export class World {
 
   /** Dispatches one batch of Wave 2C-1 pillar commands to a worker core and returns its typed results & drained events (#601). */
   runPillars(commands: readonly PillarCommand[], opts: { drain?: boolean } = {}): Promise<PillarAnswer> {
+    this.wake()
     let target: Maker | null = null
     for (const w of this.workers) {
       if (w.retiring) continue
@@ -1007,10 +1266,17 @@ export class World {
   }
 
   /** Moves the boxes to be round `eye` (in the finest cells), asks for what is missing, and writes what changed to the GPU. */
+  /** `send`'s ms gathering columns' edits (`getReach`, `streamForColumn`) and merging them (`tidy`), for stream-probe.ts. */
+  private sentReachMs = 0
+  private sentTidyMs = 0
   update(eye: readonly [number, number, number]) {
+    const timed = streamOn(), t0 = timed ? performance.now() : 0
+    this.answerSendsThisFrame = 0
     this.moved.length = 0
     const ex = eye[0], ey = eye[1], ez = eye[2]
     this.lastEye = [ex, ey, ez]
+    const v = this.eyeTracker.update(ex, ez, performance.now())
+    if (this.leadAsks) { const ahead = lookahead(v[0], v[1], this.leadParams); this.leadX = ahead.dx; this.leadZ = ahead.dz } else { this.leadX = 0; this.leadZ = 0 }
     for (const level of this.levels) {
       const size = SIDE << level.index, g = level.grid, o = level.origin
       const ox = Math.floor(ex / size) - (g[0] >> 1)
@@ -1021,6 +1287,8 @@ export class World {
       level.dirty = true
       level.statsDirty = true
       this.moved.push(level.index)
+      mark(BOX_SHIFT)
+      streamMoved(level.index)
       this.plan = true
       // Each slot now belongs to one sector of the new box: drop what it held if that was another.
       for (let wy = 0; wy < g[1]; wy++) for (let wz = 0; wz < g[2]; wz++) for (let wx = 0; wx < g[0]; wx++) {
@@ -1051,7 +1319,7 @@ export class World {
     if (this.holdOff.size) {
       let woke = false
       for (const [k, due] of this.holdOff) {
-        if (due <= now) { this.holdOff.delete(k); this.poolFullKeys.delete(k); this.evictedKeys.delete(k); woke = true }
+        if (due <= now) { this.holdOff.delete(k); this.lackingCols.delete(k); this.poolFullKeys.delete(k); this.evictedKeys.delete(k); woke = true }
       }
       if (this.moved.length > 0 && this.evictedKeys.size) {
         let pendingFree = 0
@@ -1089,17 +1357,92 @@ export class World {
         })
       }
     }
+    if (this.pendingTakeHead < this.pendingTakes.length) this.drainPendingTakes()
+    const t1 = timed ? performance.now() : 0
     if (this.plan) this.replan(eye)
+    if (this.asks.length) this.wake()
+    const t2 = timed ? performance.now() : 0
     this.send()
+    const t3 = timed ? performance.now() : 0
     this.flush()
+    if (timed) {
+      streamUpdate(t1 - t0, t2 - t1, t3 - t2, performance.now() - t3, this.sentReachMs, this.sentTidyMs); this.sentReachMs = 0; this.sentTidyMs = 0
+      // Moving (over 1 m/s): how far ahead of the eye the two finest boxes are whole, metres.
+      const speed = Math.hypot(v[0], v[1])
+      if (speed > 10) streamAhead(this.wholeAhead(0, v[0] / speed, v[1] / speed) / 10, this.levels.length > 1 ? this.wholeAhead(1, v[0] / speed, v[1] / speed) / 10 : NaN)
+    }
+    if (this.restsWhenWhole) this.restIfWhole()
+  }
+
+  /**
+   * Whether the makers rest while there is nothing to make (#708: the landing's view stands still). Once the world has
+   * been whole for `restAfterMs`, every idle maker is let go with its core and its tiles (55 MB of wasm each on a desk);
+   * the next `update` with something to ask, or a pillar command, hires them all again. Off by default: a world whose
+   * eye moves keeps its makers.
+   */
+  restsWhenWhole = false
+  restAfterMs = 3000
+  /** Whether the makers are let go (`restsWhenWhole`) until there is something to make. */
+  resting = false
+  private wholeSince = 0
+  private restIfWhole() {
+    const s = this.stats
+    const idle = !this.resting && this.pendingTakeHead >= this.pendingTakes.length && !this.asks.length && !this.again.length && !this.rehires.length && s.made > 0 && s.wanted === 0 && s.stale === 0 && s.flying === 0
+      && this.workers.every((w) => w.busy === 0 && w.pillarIds.size === 0)
+    if (!idle) { this.wholeSince = 0; return }
+    const now = performance.now()
+    if (!this.wholeSince) this.wholeSince = now
+    if (now - this.wholeSince < this.restAfterMs) return
+    for (const w of this.workers) { end(w.worker); w.worker.terminate() }
+    this.workers = []
+    this.resting = true
+    this.wholeSince = 0
+    // Nothing more is made while it rests: the pool's buffer keeps what it holds and gives back the rest.
+    this.fit(this.pool.end())
+  }
+  /** Hires the makers again after they rested: what they held is fetched again from the page's held tiles. */
+  private wake() {
+    if (!this.resting) return
+    this.resting = false
+    this.fit(this.options.poolWords)
+    for (let i = 0; i < this.options.workers; i++) this.workers.push(this.hire())
+  }
+
+  /** Called when `poolBuffer` is another buffer than it was (`fit`): whoever binds it binds it again (march.ts `rebind`). */
+  onPoolBuffer: (() => void) | null = null
+  /**
+   * Makes the pool's buffer `words` long, rounded up to 1 MiB and never below what it holds, copying what it holds into
+   * the new one (#708): the landing's still view filled 108 MB of its 160 once whole. Only while the makers rest or as
+   * they wake, so nothing is written to the old buffer after the copy. The old buffer goes once the copy is done.
+   */
+  private fit(words: number) {
+    const MIB = 1 << 18
+    words = Math.ceil(Math.max(words, this.pool.end()) / MIB) * MIB
+    const old = this.poolBuffer
+    if (words * 4 === old.size) return
+    const next = this.device.createBuffer({ label: 'trees', size: words * 4, usage: old.usage })
+    const encoder = this.device.createCommandEncoder({ label: 'trees fit' })
+    encoder.copyBufferToBuffer(old, 0, next, 0, Math.min(old.size, words * 4, this.pool.end() * 4))
+    this.device.queue.submit([encoder.finish()])
+    old.destroy()
+    this.poolBuffer = next
+    this.pool.resize(words)
+    this.stats.poolWords = words
+    this.onPoolBuffer?.()
   }
 
   /** The columns made without a tile they need, whose time has come: made again, unless something else has been. */
   private retry() {
-    const now = performance.now(), due = this.again.filter((a) => a.due <= now)
-    if (!due.length) return
-    this.again = this.again.filter((a) => a.due > now)
-    for (const a of due) {
+    const now = performance.now()
+    let keep = 0
+    let anyDue = false
+    for (let i = 0; i < this.again.length; i++) {
+      const a = this.again[i]
+      if (a.due > now) {
+        this.again[keep++] = a
+        continue
+      }
+      anyDue = true
       const level = this.levels[a.level]
       for (let sy = a.y0; sy <= a.y1; sy++) {
         if (!level.holds(a.sx, sy, a.sz)) continue
@@ -1107,18 +1450,136 @@ export class World {
         if (level.state[slot] === READY && level.asked[slot] === a.id) { level.state[slot] = STALE; level.statsDirty = true; this.plan = true }
       }
     }
+    if (anyDue) this.again.length = keep
+  }
+
+  /**
+   * Configures camera-frustum column prioritization (and optional `frustumOnly` gating before `seen.near` so back-hemisphere
+   * sectors and coarse levels past `farFrom` wait until the opening view is ready, #840). Allocation-free when unchanged.
+   */
+  setFrustum(frustum: WorldFrustum | null, only = false): void {
+    const nextOnly = !!frustum && only
+    if (!frustum) {
+      if (this.hasFrustum || this.frustumOnly) {
+        this.hasFrustum = false
+        this.frustumOnly = false
+        this.plan = true
+      }
+      return
+    }
+    const ex = frustum.eye[0], ey = frustum.eye[1], ez = frustum.eye[2]
+    const f0 = frustum.forward[0], f1 = frustum.forward[1], f2 = frustum.forward[2]
+    const r0 = frustum.right[0], r1 = frustum.right[1], r2 = frustum.right[2]
+    const tx = Math.max(0.1, frustum.tanHalfX * 1.25)
+    const changed =
+      !this.hasFrustum ||
+      this.frustumOnly !== nextOnly ||
+      f0 * this.fFwdX + f1 * this.fFwdY + f2 * this.fFwdZ < 0.999 ||
+      Math.abs(tx - this.fTanX) > 0.02 ||
+      Math.abs(ex - this.fEyeX) > 32 ||
+      Math.abs(ey - this.fEyeY) > 32 ||
+      Math.abs(ez - this.fEyeZ) > 32
+    if (!changed) return
+    this.hasFrustum = true
+    this.frustumOnly = nextOnly
+    this.fEyeX = ex; this.fEyeY = ey; this.fEyeZ = ez
+    this.fFwdX = f0; this.fFwdY = f1; this.fFwdZ = f2
+    this.fTanX = tx
+    // Left, right, and front half-space inward normals (dot(n, p - eye) >= 0 is inside).
+    this.fPlanes[0] = f0 * tx + r0; this.fPlanes[1] = f1 * tx + r1; this.fPlanes[2] = f2 * tx + r2
+    this.fPlanes[3] = f0 * tx - r0; this.fPlanes[4] = f1 * tx - r1; this.fPlanes[5] = f2 * tx - r2
+    this.fPlanes[6] = f0; this.fPlanes[7] = f1; this.fPlanes[8] = f2
+    this.plan = true
+  }
+
+  /** Whether column `(sx, sz)` in `level` lies inside the active camera frustum (always keeps the 3×3 ring round the eye). */
+  private columnInFrustum(level: Level, sx: number, sz: number): boolean {
+    if (!this.hasFrustum) return true
+    const size = SIDE << level.index
+    const esx = Math.floor(this.fEyeX / size), esz = Math.floor(this.fEyeZ / size)
+    if (Math.abs(sx - esx) <= 1 && Math.abs(sz - esz) <= 1) return true
+    const l0 = sx * size - this.fEyeX, h0 = l0 + size
+    const l1 = level.origin[1] * size - this.fEyeY, h1 = l1 + level.grid[1] * size
+    const l2 = sz * size - this.fEyeZ, h2 = l2 + size
+    const p = this.fPlanes
+    for (let k = 0; k < 9; k += 3) {
+      const nx = p[k], ny = p[k + 1], nz = p[k + 2]
+      if (nx * (nx > 0 ? h0 : l0) + ny * (ny > 0 ? h1 : l1) + nz * (nz > 0 ? h2 : l2) < 0) return false
+    }
+    return true
+  }
+
+  /**
+   * Axis-aligned sub-box `[bx0, bx1) x [bz0, bz1)` inside `level`'s inner half-box that bounds all in-frustum columns
+   * (plus the 3×3 ring around the eye). Using the AABB ensures `grow(level)` expands `level.whole` across the entire
+   * visible opening view so `march.ts` marches every visible pixel without clipped diagonal corners (#840).
+   */
+  private frustumHalfBox(level: Level): [number, number, number, number] {
+    const g = level.grid, o = level.origin
+    const hx0 = o[0] + (g[0] >> 2), hx1 = hx0 + (g[0] >> 1)
+    const hz0 = o[2] + (g[2] >> 2), hz1 = hz0 + (g[2] >> 1)
+    if (!this.hasFrustum) return [hx0, hx1, hz0, hz1]
+    let bx0 = hx1, bx1 = hx0, bz0 = hz1, bz1 = hz0
+    for (let sz = hz0; sz < hz1; sz++) {
+      for (let sx = hx0; sx < hx1; sx++) {
+        if (!this.columnInFrustum(level, sx, sz)) continue
+        if (sx < bx0) bx0 = sx
+        if (sx + 1 > bx1) bx1 = sx + 1
+        if (sz < bz0) bz0 = sz
+        if (sz + 1 > bz1) bz1 = sz + 1
+      }
+    }
+    return bx0 < bx1 && bz0 < bz1 ? [bx0, bx1, bz0, bz1] : [hx0, hx1, hz0, hz1]
+  }
+
+  /**
+   * Readiness of the inner half-box across `levels`, scoped to the opening camera frustum's forward AABB when active (#840).
+   * Matches `l.whole >= l.grid / 2` when no frustum is set.
+   */
+  frustumProgress(levels: readonly Level[]): { ready: number; total: number; share: number; done: boolean } {
+    let ready = 0, total = 0
+    for (let li = 0; li < levels.length; li++) {
+      const l = levels[li], g = l.grid, o = l.origin
+      if (Number.isNaN(o[0]) || Number.isNaN(o[1]) || Number.isNaN(o[2])) return { ready: 0, total: 1, share: 0, done: false }
+      const [x0, x1, z0, z1] = this.frustumHalfBox(l)
+      const y0 = o[1] + (g[1] >> 2), y1 = y0 + (g[1] >> 1)
+      for (let sz = z0; sz < z1; sz++) {
+        for (let sx = x0; sx < x1; sx++) {
+          total++
+          let colReady = true
+          for (let sy = y0; sy < y1; sy++) {
+            if (l.state[l.slot(sx, sy, sz)] < READY) { colReady = false; break }
+          }
+          if (colReady) ready++
+        }
+      }
+    }
+    return { ready, total, share: total > 0 ? ready / total : 0, done: total > 0 && ready === total }
   }
 
   /** Lists what to ask for, nearest first within each box, the changed before the new. */
   private replan(eye: readonly [number, number, number]) {
     this.plan = false
-    this.asks = []
+    this.asks.length = 0
     const now = performance.now()
     for (const level of this.levels) {
       const g = level.grid, o = level.origin, size = SIDE << level.index
       let changed = false
       for (let i = 0; i < level.state.length; i++) if (level.state[i] === QUEUED) { level.state[i] = MISSING; changed = true }
-      for (let sz = o[2]; sz < o[2] + g[2]; sz++) for (let sx = o[0]; sx < o[0] + g[0]; sx++) {
+      if (this.frustumOnly && level.index >= this.farFrom) {
+        if (changed) level.statsDirty = true
+        continue
+      }
+      // Where the eye is heading, held inside this box: no further than half a sector short of its leading face.
+      const reach = (Math.min(g[0], g[2]) / 2 - 0.5) * size, lead = Math.hypot(this.leadX, this.leadZ), held = lead > reach ? reach / lead : 1
+      const lx = eye[0] + this.leadX * held, lz = eye[2] + this.leadZ * held
+      const movingFast = lead > 0
+      const hx = movingFast ? this.leadX / lead : 0, hz = movingFast ? this.leadZ / lead : 0
+      // While `frustumOnly` is active before `seen.near`, scope strictly to the forward in-frustum half-box AABB
+      // so workers never spend boot time or tile fetches on back-hemisphere or outer-rim sectors before `seen.near`.
+      const [sx0, sx1, sz0, sz1] = this.frustumOnly ? this.frustumHalfBox(level) : [o[0], o[0] + g[0], o[2], o[2] + g[2]]
+      for (let sz = sz0; sz < sz1; sz++) for (let sx = sx0; sx < sx1; sx++) {
+        const inF = !this.hasFrustum || this.columnInFrustum(level, sx, sz)
         if (this.holdOff.size) {
           const due = this.holdOff.get(columnKey(level.index, sx, sz))
           if (due !== undefined && due > now) continue
@@ -1132,9 +1593,13 @@ export class World {
           stale ||= state === STALE
         }
         if (y0 > y1) continue
-        // How far the column is from the eye, in this level's sectors: every box fills from its middle outwards, the far ones a little sooner (boxes past the far model's handover come last).
-        const far = Math.hypot((sx + 0.5) * size - eye[0], (sz + 0.5) * size - eye[2]) / size
-        this.asks.push({ level: level.index, sx, sz, y0, y1, rank: stale ? -1 : far - level.index * 0.05 + (level.index >= this.farFrom ? 100 : 0) })
+        // How far the column is from the eye, in this level's sectors: in-frustum/forward-cone columns first (finer levels first when moving fast), then every box fills from its middle outwards.
+        const cx = (sx + 0.5) * size, cz = (sz + 0.5) * size
+        const far = askAway(cx, cz, eye[0], eye[2], lx, lz, size)
+        const dx = cx - eye[0], dz = cz - eye[2], dist = Math.hypot(dx, dz)
+        const inDriveCone = movingFast && (dist <= size * 1.5 || dx * hx + dz * hz >= dist * 0.5)
+        const rank = columnAskRank({ far, levelIndex: level.index, inFrustum: inF, inDriveCone, movingFast, farFrom: this.farFrom, stale })
+        this.asks.push({ level: level.index, sx, sz, y0, y1, rank })
         for (let sy = y0; sy <= y1; sy++) {
           const slot = level.slot(sx, sy, sz)
           if (level.state[slot] === MISSING) { level.state[slot] = QUEUED; changed = true }
@@ -1146,9 +1611,13 @@ export class World {
   }
 
   private send() {
-    for (const w of this.workers) {
-      if (w.retiring) continue
-      while (w.busy < 2 && this.asks.length) {
+    for (const w of this.workers) this.sendTo(w, 2)
+  }
+
+  private sendTo(w: Maker, maxPerCall: number): number {
+    if (w.retiring) return 0
+    let dispatched = 0
+    while (w.busy < 2 && dispatched < maxPerCall && this.asks.length) {
         const ask = this.asks.pop()!
         const level = this.levels[ask.level]
         let any = false
@@ -1161,14 +1630,16 @@ export class World {
         }
         if (!any) continue
         level.statsDirty = true
+        const timed = streamOn(), r0 = timed ? performance.now() : 0
         const reach = this.getReach(ask.level, ask.sx, ask.sz)
+        if (timed) this.sentReachMs += performance.now() - r0
         const size = SIDE << ask.level, f = this.fineScale
         // (the far model knows the world's cells; the sector's are the finest, #397)
         const colX0 = Math.floor((ask.sx * size) / f), colX1 = Math.ceil(((ask.sx + 1) * size) / f)
         const colY0 = Math.floor((ask.y0 * size) / f), colY1 = Math.ceil(((ask.y1 + 1) * size) / f)
         const colZ0 = Math.floor((ask.sz * size) / f), colZ1 = Math.ceil(((ask.sz + 1) * size) / f)
         const lod = Math.max(0, ask.level - (this.options.fine ?? 0))
-        if (ask.level >= this.farFrom && reach.length === 0 && this.farCovered?.(colX0, colZ0, colX1, colZ1)) {
+        if (reach.length === 0 && ((ask.level >= this.farFrom && this.farCovered?.(colX0, colZ0, colX1, colZ1)) || this.unseen?.(colX0, colZ0, colX1, colZ1))) {
           // Past the far model's handover where verified far-model ground is already resident: skip fetching redundant coarse tiles.
           // Gate on `reach.length === 0` (not filtered `edits.length === 0`) because `farModel.edited(edit.box)` discards the
           // entire padded union box in the far shader, so intervening or vertically adjacent columns in `reach` must still draw.
@@ -1184,17 +1655,49 @@ export class World {
           level.dirty = true
           continue
         }
-        if (reach.length > 0 && this.shouldTidy(reach)) this.tidy(reach, ask.level, ask.sx, ask.sz)
+        if (reach.length > 0 && this.shouldTidy(reach)) {
+          const m0 = timed ? performance.now() : 0
+          if (this.tidyOnMakers) this.tidyAway(reach, ask.level, ask.sx, ask.sz, w)
+          else this.tidy(reach, ask.level, ask.sx, ask.sz)
+          if (timed) this.sentTidyMs += performance.now() - m0
+        }
         // Filter edits and individual runs/boxes to this column box before transferring to workers (#544).
+        const c0 = timed ? performance.now() : 0
         const { words: edits, heights } = streamForColumn(reach, colX0, colX1, colY0, colY1, colZ0, colZ1, lod)
+        if (timed) this.sentReachMs += performance.now() - c0
         w.busy++
         const askId = this.nextId++
         w.asked.add(askId)
         w.askedAt.set(askId, performance.now())
         w.askedInfo.set(askId, { level: ask.level, sx: ask.sx, sz: ask.sz })
+        streamAsk()
         w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks } satisfies Ask, [edits.buffer, heights.buffer])
-      }
+        dispatched++
     }
+    return dispatched
+  }
+
+  /**
+   * How far ahead of the eye (as of the last `update`) box `level` is whole across the road, cells: along the heading
+   * `hx, hz` (a unit vector) at the eye's height, the least of three lines, the eye's and one `side` cells to each
+   * side, each followed until a sector that is not here yet or the box's edge. What a fast eye sees of the stream:
+   * past this distance the box's cells are the next coarser box's (stream-probe.ts `aheadM`, test/stream-sim.mjs).
+   */
+  wholeAhead(level: number, hx: number, hz: number, side = 80): number {
+    const L = this.levels[level], eye = this.lastEye
+    if (!L || !eye) return 0
+    const size = SIDE << level, sy = Math.floor(eye[1] / size), step = size / 4
+    let least = Infinity
+    for (let k = -1; k <= 1; k++) {
+      const x = eye[0] - hz * side * k, z = eye[2] + hx * side * k
+      let d = 0
+      for (; d < least; d += step) {
+        const sx = Math.floor((x + hx * d) / size), sz = Math.floor((z + hz * d) / size)
+        if (!L.holds(sx, sy, sz) || L.state[L.slot(sx, sy, sz)] < READY) break
+      }
+      if (d < least) least = d
+    }
+    return least
   }
 
   /** Whether `reach` has enough row edits or row words to merit a `tidy()` pass. */
@@ -1208,161 +1711,74 @@ export class World {
     return rowCount >= 4 || (rowCount >= 2 && rowWords >= 32_000)
   }
 
-  /**
-   * A column's edits made fewer: compacts row edits using size-tiered (LSM-style) merging so arriving small rubble edits
-   * never force re-merging a large head every few edits, while large coarse columns (> 160,000 row words) compact bounded
-   * tail chunks and LSM tiers instead of aborting permanently (#544). Balls/boxes stay before merged rows (the core applies
-   * later compact edits to earlier rows, preserving exact order). With an edit of finer cells among them the order is kept:
-   * each contiguous run of edits of rows becomes one.
-   */
+  /** The column `sx, sz` of box `level` in the world's cells, and the coarseness `merge` takes it at (#397). */
+  private tidyColumn(level: number, sx: number, sz: number) {
+    const size = SIDE << level, f = this.fineScale
+    return { lod: Math.max(0, level - (this.options.fine ?? 0)), x0: Math.floor((sx * size) / f), x1: Math.ceil(((sx + 1) * size) / f), z0: Math.floor((sz * size) / f), z1: Math.ceil(((sz + 1) * size) / f) }
+  }
+
+  /** A column's edits made fewer on this thread (tidy.ts `planTidy`, the page's own core's `merge`): tests, and with `tidyOnMakers` off. */
   private tidy(reach: Edit[], level: number, sx: number, sz: number) {
-    const size = SIDE << level, out: Edit[] = []
-    // `merge` (the core's `merge_rows`) takes the column in the world's cells, at the world's coarseness (#397).
-    const f = this.fineScale, lod = Math.max(0, level - (this.options.fine ?? 0))
-    const x0 = Math.floor((sx * size) / f), x1 = Math.ceil(((sx + 1) * size) / f), z0 = Math.floor((sz * size) / f), z1 = Math.ceil(((sz + 1) * size) / f)
-    const rows = (e: Edit) => e.words[0] === 1 || e.words[0] === 2
-    const fine = (e: Edit) => e.words[0] === 3 || e.words[0] === 4
-    const nonEmpty = (e: Edit) => e.words.length > 0 && !(e.words[0] === 2 && (e.words.length < 2 || e.words[1] <= 0))
-    const created: Edit[] = []
-    const merge = (edits: Edit[]) => { const m = this.options.merge(edits, lod, x0, x1, z0, z1); mergedEdits.add(m); created.push(m); return m }
-    const MAX_MERGE_WORDS = TIER === 'phone' ? 80_000 : 160_000
-    if (!reach.some(fine)) {
-      // Pass 1: Size-tiered compaction of contiguous `rows` runs between compact edits (`Ball` tag 0 / `Boxes` tag 5).
-      let changed = false
-      for (let i = 0; i < reach.length;) {
-        if (!rows(reach[i])) { out.push(reach[i++]); continue }
-        let j = i
-        while (j < reach.length && rows(reach[j])) j++
-        if (j - i < 2) {
-          out.push(reach[i])
-        } else {
-          // Within a contiguous rows run, keep a large already-merged head untouched until tail reaches 25% of it
-          // and keep each merge call within `MAX_MERGE_WORDS`.
-          let cut = i, tailWords = 0
-          for (let k = j - 1; k >= i; k--) {
-            const w = reach[k].words.length
-            if (k < j - 1 && ((w >= 20_000 && w >= tailWords * 4) || tailWords + w > MAX_MERGE_WORDS)) { cut = k + 1; break }
-            tailWords += w
-          }
-          if (j - cut >= 4 || (j - cut >= 2 && tailWords >= 32_000)) {
-            for (let k = i; k < cut; k++) out.push(reach[k])
-            const m = merge(reach.slice(cut, j))
-            if (nonEmpty(m)) out.push(m)
-            changed = true
-          } else {
-            for (let k = i; k < j; k++) out.push(reach[k])
-          }
-        }
-        i = j
-      }
-      if (!changed) {
-        // Pass 2: Collapse `rows` scattered across interleaved compact edits. Never permanently abort above 160k words
-        // and never bypass the 160k budget / 4x LSM head guard (strictly O(N) linear bounded chunks, #544).
-        let rowCount = 0, rowWords = 0
-        for (let i = 0; i < reach.length; i++) if (rows(reach[i])) { rowCount++; rowWords += reach[i].words.length }
-        if (rowCount < 2) return
-        if (rowWords <= MAX_MERGE_WORDS) {
-          if (rowCount < 8) return
-          out.length = 0
-          for (let i = 0; i < reach.length; i++) if (!rows(reach[i])) out.push(reach[i])
-          const m = merge(reach)
-          if (nonEmpty(m)) out.push(m)
-        } else {
-          const compactSlice = (slice: Edit[], dst: Edit[]) => {
-            for (let k = 0; k < slice.length; k++) if (!rows(slice[k])) dst.push(slice[k])
-            const m = merge(slice)
-            if (nonEmpty(m)) dst.push(m)
-          }
-          // Step A: LSM tail compaction respecting both the 160k cap and the 4x head guard from the first row edit.
-          let cur = reach
-          let anyMerged = false
-          {
-            let cut = cur.length, tailRows = 0, tailWords = 0
-            for (let k = cur.length - 1; k >= 0; k--) {
-              if (!rows(cur[k])) continue
-              const w = cur[k].words.length
-              if (tailRows >= 1 && (tailWords + w > MAX_MERGE_WORDS || (w >= 20_000 && w >= tailWords * 4))) break
-              tailRows++
-              tailWords += w
-              cut = k
-            }
-            if (tailRows >= 4 || (tailRows >= 2 && tailWords >= 32_000)) {
-              const next: Edit[] = cur.slice(0, cut)
-              compactSlice(cur.slice(cut), next)
-              cur = next
-              anyMerged = true
-            }
-          }
-          // Step B: If a backlog still has >= 8 row edits, do one linear disjoint pass packing adjacent spans <= 160k words
-          // (never re-merging an already-large tier into a tiny tail or snowballing > 160k in O(N^2)).
-          let curRows = 0, curWords = 0
-          for (let i = 0; i < cur.length; i++) if (rows(cur[i])) { curRows++; curWords += cur[i].words.length }
-          if (curRows >= 8 && curWords > MAX_MERGE_WORDS) {
-            const next: Edit[] = []
-            let gStart = -1, gLastRow = -1, gRows = 0, gWords = 0
-            const flushGroup = (end: number) => {
-              if (gStart < 0) return
-              const split = gLastRow + 1
-              if (gRows >= 2) { compactSlice(cur.slice(gStart, split), next); anyMerged = true }
-              else for (let k = gStart; k < split; k++) next.push(cur[k])
-              // Preserve any non-row edits between this group's last row edit and the next group in their exact place.
-              for (let k = split; k < end; k++) next.push(cur[k])
-              gStart = -1; gLastRow = -1; gRows = 0; gWords = 0
-            }
-            for (let i = 0; i < cur.length; i++) {
-              const e = cur[i]
-              if (!rows(e)) {
-                if (gStart < 0) next.push(e)
-                continue
-              }
-              const w = e.words.length
-              if (gStart < 0) {
-                gStart = i; gLastRow = i; gRows = 1; gWords = w
-              } else if (gWords + w <= MAX_MERGE_WORDS && !(gWords >= 20_000 && gWords >= w * 4 && gRows === 1) && !(w >= 20_000 && w >= gWords * 4)) {
-                gLastRow = i; gRows++; gWords += w
-              } else {
-                flushGroup(i)
-                gStart = i; gLastRow = i; gRows = 1; gWords = w
-              }
-            }
-            flushGroup(cur.length)
-            cur = next
-            curRows = 0; curWords = 0
-            for (let i = 0; i < cur.length; i++) if (rows(cur[i])) { curRows++; curWords += cur[i].words.length }
-          }
-          // If overlapping runs collapsed total rowWords under the 160k ceiling, finish with one clean merge
-          // unless a large head still exceeds 4x the remaining tail (respecting the LSM head guard near 160k).
-          let maxW = 0
-          for (let i = 0; i < cur.length; i++) if (rows(cur[i]) && cur[i].words.length > maxW) maxW = cur[i].words.length
-          const headGuarded = maxW >= 20_000 && maxW >= (curWords - maxW) * 4
-          if (curRows >= 2 && curWords <= MAX_MERGE_WORDS && !headGuarded) {
-            const next: Edit[] = []
-            compactSlice(cur, next)
-            cur = next
-            anyMerged = true
-          }
-          if (!anyMerged) return
-          out.length = 0
-          out.push(...cur)
-        }
-      }
-    } else for (let i = 0; i < reach.length;) {
-      let j = i
-      while (j < reach.length && rows(reach[j])) j++
-      if (j - i >= 2) {
-        const m = merge(reach.slice(i, j))
-        if (nonEmpty(m)) out.push(m)
-      } else if (j > i) out.push(reach[i])
-      if (j < reach.length) out.push(reach[j])
-      i = j + 1
+    const { lod, x0, x1, z0, z1 } = this.tidyColumn(level, sx, sz)
+    const plan = planTidy(reach, (edits) => this.options.merge(edits, lod, x0, x1, z0, z1), maxMergeWordsOf(TIER))
+    if (plan) this.adoptTidy(reach, level, column(sx, sz), plan.out, plan.created)
+  }
+
+  /**
+   * A column's edits made fewer by a maker (#704), off the page's thread: the column is asked for unmerged meanwhile
+   * (merging changes no cell), and the merged list replaces `reach`'s when it comes back (`tidied`), if the edits it
+   * was made from are still the list's first. One column is merged at a time. The maker least busy, other than `not`
+   * (the one the column itself is about to be asked of) where there is another, takes it.
+   */
+  private tidyAway(reach: Edit[], level: number, sx: number, sz: number, not: Maker) {
+    const key = column(sx, sz), going = (this.tidying[level] ??= new Set())
+    if (going.has(key) || this.reach[level]?.get(key) !== reach) return
+    let target: Maker | null = null
+    for (const w of this.workers) {
+      if (w.retiring) continue
+      const load = w.busy + w.pillarIds.size + (w === not ? 0.5 : 0)
+      if (!target || load < target.busy + target.pillarIds.size + (target === not ? 0.5 : 0)) target = w
     }
+    if (!target) return
+    const { lod, x0, x1, z0, z1 } = this.tidyColumn(level, sx, sz)
+    const words = stream(reach) as Int32Array<ArrayBuffer>, ends = new Int32Array(reach.length), boxes = new Int32Array(reach.length * 6)
+    let at = 0
+    for (let i = 0; i < reach.length; i++) { at += reach[i].words.length; ends[i] = at; boxes.set(reach[i].box, i * 6) }
+    const id = this.nextPillarId++
+    going.add(key)
+    target.pillarIds.add(id)
+    this.tidyPending.set(id, { level, key, list: reach, snap: reach.slice(), maker: target })
+    this.stats.tidiesAway++
+    target.worker.postMessage({ kind: 'tidy', id, lod, x0, x1, z0, z1, maxWords: maxMergeWordsOf(TIER), words, ends, boxes } satisfies TidyAsk, [words.buffer, ends.buffer, boxes.buffer])
+  }
+
+  /** A maker's merged column (`tidyAway`): kept where the column's list still starts with the edits it was made from. */
+  private tidied(answer: TidyAnswer) {
+    const p = this.tidyPending.get(answer.id)
+    if (!p) return
+    this.tidyPending.delete(answer.id)
+    this.tidying[p.level]?.delete(p.key)
+    const merged = answer.merged ?? []
+    const list = this.reach[p.level]?.get(p.key)
+    let same = !answer.failed && !!answer.order && list === p.list && list.length >= p.snap.length
+    for (let i = 0; same && i < p.snap.length; i++) if (list![i] !== p.snap[i]) same = false
+    if (!same || !answer.order || !list) { for (const m of merged) releaseBuffer(m.buffer); this.stats.tidiesDropped++; return }
+    const created: Edit[] = merged.map((m, k) => ({ words: m, box: [answer.boxes![k * 6], answer.boxes![k * 6 + 1], answer.boxes![k * 6 + 2], answer.boxes![k * 6 + 3], answer.boxes![k * 6 + 4], answer.boxes![k * 6 + 5]] }))
+    const out = Array.from(answer.order, (o) => (o >= 0 ? p.snap[o] : created[-1 - o]))
+    for (let i = p.snap.length; i < list.length; i++) out.push(list[i])
+    this.adoptTidy(list, p.level, p.key, out, created)
+    this.stats.tidiesKept++
+  }
+
+  /** A column's list `reach` becomes `out` (in place: it is the one `reach` holds), `created` being every edit the merge made. */
+  private adoptTidy(reach: Edit[], level: number, key: number, out: Edit[], created: Edit[]) {
+    for (const m of created) mergedEdits.add(m)
     const keepOut = new Set(out)
     releaseMerged(reach, keepOut)
     releaseMerged(created, keepOut)
     reach.length = 0
     reach.push(...out)
     // Sync tracked owned-merged byte size for this cached reach column and enforce `maxReachBytes` (#544).
-    const key = column(sx, sz)
     const columns = this.reach[level]
     if (columns && columns.get(key) === reach) {
       const sizes = this.reachSizes[level] ??= new Map()
@@ -1510,19 +1926,101 @@ export class World {
   }
 
   /** A worker's answer: keep each sector that is still wanted. */
+  /** What the last `take` wrote to the pool (words), put out of it and flushed, for stream-probe.ts. */
+  private tookWords = 0
+  private tookEvicts = 0
+  private tookFlushes = 0
+  /** Applies one worker column answer, releasing its transferred ArrayBuffers and logging stream timing. */
+  private applyAnswer(msg: Answer, began: number) {
+    try {
+      this.take(msg)
+    } finally {
+      releaseBuffer(msg.words?.buffer)
+      releaseBuffer(msg.sizes?.buffer)
+    }
+    if (began) streamTake(performance.now() - began, this.tookWords, this.tookEvicts, this.tookFlushes, msg.ms)
+  }
+
+  /** Number of worker column answers queued awaiting budgeted `take()` drain. */
+  get pendingTakeCount(): number { return this.pendingTakes.length - this.pendingTakeHead }
+
+  /** Drops any queued worker column answers and returns their backing buffers immediately. */
+  dropPendingTakes() {
+    for (let i = this.pendingTakeHead; i < this.pendingTakes.length; i++) {
+      const msg = this.pendingTakes[i]
+      releaseBuffer(msg.words?.buffer)
+      releaseBuffer(msg.sizes?.buffer)
+    }
+    this.pendingTakes.length = 0
+    this.pendingTakeHead = 0
+  }
+
+  /**
+   * Drains queued worker column answers up to `takeBudgetMs` (always at least one per call so streaming never stalls,
+   * and capping queue backlog at `MAX_PENDING_TAKES` so transferred ArrayBuffers cannot accumulate).
+   */
+  drainPendingTakes(budgetMs = this.takeBudgetMs): number {
+    const len = this.pendingTakes.length
+    if (this.pendingTakeHead >= len) return 0
+    const unlimited = budgetMs <= 0
+    const start = performance.now()
+    const timed = streamOn()
+    let drained = 0
+    while (this.pendingTakeHead < len) {
+      const backlog = len - this.pendingTakeHead
+      if (!unlimited && drained > 0 && backlog <= World.MAX_PENDING_TAKES && performance.now() - start >= budgetMs) break
+      const msg = this.pendingTakes[this.pendingTakeHead++]
+      const t0 = timed ? performance.now() : 0
+      this.applyAnswer(msg, t0)
+      drained++
+    }
+    if (this.pendingTakeHead >= len) {
+      this.pendingTakes.length = 0
+      this.pendingTakeHead = 0
+    } else if (this.pendingTakeHead >= 16) {
+      this.pendingTakes.copyWithin(0, this.pendingTakeHead, len)
+      this.pendingTakes.length = len - this.pendingTakeHead
+      this.pendingTakeHead = 0
+    }
+    return drained
+  }
+
   private take(answer: Answer) {
+    mark(TILE_SWAP)
+    this.tookWords = 0; this.tookEvicts = 0; this.tookFlushes = 0
     const level = this.levels[answer.level]
     const colKey = columnKey(answer.level, answer.sx, answer.sz)
     this.coreFails = 0
     this.errorLosses = 0
     if (this.failTries.size) this.failTries.delete(colKey)
-    if (this.holdOff.size) { this.holdOff.delete(colKey); this.poolFullKeys.delete(colKey); this.evictedKeys.delete(colKey) }
+    if (this.holdOff.size) { this.holdOff.delete(colKey); this.lackingCols.delete(colKey); this.poolFullKeys.delete(colKey); this.evictedKeys.delete(colKey) }
     let at = 0, hadFull = false
     this.stats.makeMs += answer.ms
     this.stats.refused += answer.refused
     this.stats.boxes[answer.level].ms += answer.ms
     this.stats.boxes[answer.level].made += answer.sizes.length
     if (answer.pillarEvents && this.onPillarEvents) this.onPillarEvents(answer.pillarEvents)
+    // On finer boxes, a `lacking` answer means a listed Bay tile timed out or failed: leave the column MISSING/STALE
+    // under backoff (woken immediately when the tile arrives via `wakeLacking`) so `level.whole` never hides valid
+    // coarser buildings behind an empty-water hole.
+    if (answer.lacking && answer.level < this.levels.length - 1) {
+      this.stats.lacking++
+      const n = (this.tries.get(colKey) ?? 0) + 1
+      this.tries.set(colKey, n)
+      const due = performance.now() + Math.min(30_000, 400 * 2 ** Math.min(n - 1, 6))
+      for (let i = 0; i < answer.sizes.length; i++) {
+        const sy = answer.y0 + i
+        if (!level.holds(answer.sx, sy, answer.sz)) continue
+        const slot = level.slot(answer.sx, sy, answer.sz)
+        const state = level.state[slot]
+        if ((state !== FLYING && state !== STALE_FLYING) || level.asked[slot] !== answer.id) continue
+        level.state[slot] = state === STALE_FLYING ? STALE : MISSING
+      }
+      level.statsDirty = true
+      this.lackingCols.set(colKey, { level: answer.level, sx: answer.sx, sz: answer.sz })
+      this.holdOff.set(colKey, due)
+      return
+    }
     for (let i = 0; i < answer.sizes.length; i++) {
       const n = answer.sizes[i], sy = answer.y0 + i, from = at
       at += n
@@ -1548,6 +2046,7 @@ export class World {
       if (room < 0 && this.freed.length > 0) {
         level.dirty = true
         this.flush()
+        this.tookFlushes++
         room = this.pool.take(n)
       }
       if (room < 0 && level.at[slot] >= 0 && this.pool.canTakeAfterGiving(n, level.at[slot], level.size[slot])) {
@@ -1558,9 +2057,12 @@ export class World {
         level.show(slot, 0, 0)
         this.deferFree(oldAt, oldSize)
         this.flushInternal(false)
+        this.tookFlushes++
         room = this.pool.take(n)
       }
       if (room < 0) {
+        mark(POOL_EVICT)
+        this.tookEvicts++
         room = this.evictFor(n, level, slot, answer.sx, sy, answer.sz, state === STALE_FLYING)
       }
       if (room < 0) {
@@ -1574,6 +2076,7 @@ export class World {
       level.size[slot] = n
       level.state[slot] = READY
       this.device.queue.writeBuffer(this.poolBuffer, room * 4, answer.words, from, n)
+      this.tookWords += n
       // The root says which is the highest leaf that holds anything (tree.rs).
       level.show(slot, room, (((answer.words[from + 2] >>> 24) & 15) + 1) * 4)
     }
@@ -1587,10 +2090,16 @@ export class World {
       this.stats.lacking++
       const n = (this.tries.get(colKey) ?? 0) + 1
       this.tries.set(colKey, n)
-      this.again.push({ level: answer.level, sx: answer.sx, sz: answer.sz, y0: answer.y0, y1: answer.y0 + answer.sizes.length - 1, id: answer.id, due: performance.now() + Math.min(30_000, 2000 * 2 ** Math.min(n - 1, 4)) })
+      this.again.push({ level: answer.level, sx: answer.sx, sz: answer.sz, y0: answer.y0, y1: answer.y0 + answer.sizes.length - 1, id: answer.id, due: performance.now() + Math.min(30_000, 400 * 2 ** Math.min(n - 1, 6)) })
     } else if (this.tries.size) this.tries.delete(colKey)
-    // A sector changed while it was being made is wanted again.
-    if (!hadFull) this.plan ||= level.state.includes(STALE) || level.state.includes(MISSING)
+    // A sector changed while it was being made is wanted again. Single pass, skipped when `this.plan` is already queued.
+    if (!hadFull && !this.plan) {
+      const st = level.state
+      for (let i = 0; i < st.length; i++) {
+        const s = st[i]
+        if (s === STALE || s === MISSING) { this.plan = true; break }
+      }
+    }
   }
 
   /** Writes each changed box to the GPU, works out how much of it is whole, and returns deferred pool frees (#330). */
@@ -1681,6 +2190,10 @@ export class World {
   /** The biggest box round the middle of a level in which every sector is made: from the middle sector, a face at a time, while the layer it would take in is all made. */
   private grow(level: Level) {
     const g = level.grid, o = level.origin
+    if (Number.isNaN(o[0]) || Number.isNaN(o[1]) || Number.isNaN(o[2])) {
+      level.whole = { low: [0, 0, 0], high: [0, 0, 0] }
+      return
+    }
     const made = (sx: number, sy: number, sz: number) => level.state[level.slot(sx, sy, sz)] >= READY
     const low: [number, number, number] = [o[0] + (g[0] >> 1), o[1] + (g[1] >> 1), o[2] + (g[2] >> 1)]
     const high: [number, number, number] = [low[0], low[1], low[2]]

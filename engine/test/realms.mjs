@@ -18,6 +18,9 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 const dir = join(tmpdir(), `engine-realms-${process.pid}`)
 rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true })
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+// An ask is taken by the world's own thread, so what it did is read when it has shown, not after a guessed pause: the suite
+// ran this check at 55 s on a loaded machine (21 s alone) and two reads came before their asks had landed (#958).
+const until = async (ready, ms = 20_000) => { for (const end = Date.now() + ms; Date.now() < end && !(await ready()); ) await wait(50) }
 /** The server, keeping home in one file and the other realms in a folder, resting a realm after `idle` seconds. */
 async function serve(idle, extra = []) {
   const server = spawn('node', ['serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', join(dir, 'home.log'), '--realms', join(dir, 'realms'), '--idle', String(idle), ...extra], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
@@ -106,11 +109,11 @@ try {
   await s.post(`${R}/world/ask`, BUILD); await wait(600)
   const there = await s.get(`${R}/world/at?${CELL}`), atHome = await s.get(`/world/at?${CELL}`)
   check(there.body.material === 8 && atHome.body.material === 0, 'brick put down in the realm is there and not at home')
-  await s.post('/world/ask', { by: 'check', rule: { id: 'greeter', name: 'Someone', source: 'on("start", (world) => world.actor("guide", {name: "Odile", at: [700, 4009]}))' } }); await wait(300)
+  await s.post('/world/ask', { by: 'check', rule: { id: 'greeter', name: 'Someone', source: 'on("start", (world) => world.actor("guide", {name: "Odile", at: [700, 4009]}))' } }); await until(async () => (await s.get('/world/realm')).body.rules.includes('greeter'))
   check((await s.get('/world/realm')).body.rules.includes('greeter') && (await s.get(`${R}/world/realm`)).body.rules.length === 0, 'a rule put into home is home\'s alone')
 
   // What a realm is: changed by an ask in it, only what is given.
-  await s.post(`${R}/world/ask`, { by: 'check', realm: { look: { hour: 7 } } }); await wait(200)
+  await s.post(`${R}/world/ask`, { by: 'check', realm: { look: { hour: 7 } } }); await until(async () => (await s.get(R)).body.look.hour === 7)
   const record = (await s.get(R)).body
   check(record.name === 'A grey dawn' && record.look.hour === 7 && record.look.rain === 0.3 && record.arrive.yaw === 1.57, 'an ask in the realm changes how it looks: the hour given, and the rain, the name and the arrival as they were')
 

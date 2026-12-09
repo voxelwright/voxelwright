@@ -1,0 +1,657 @@
+// Hardware-, display-, and runtime-aware graphics auto-detector (#704, #811 follow-up).
+//
+// Strictly erasable TypeScript with zero DOM or WebGPU globals so Node tests import it directly
+// (`engine/test/auto-detect.mjs`). Separates three orthogonal axes:
+//   1. Memory ceiling (`MemoryTier`: `'constrained' | 'standard' | 'large'`) — protects the 2048 MB
+//      iOS/iPadOS WebKit `WebContent` jetsam wall and low-RAM devices without conflating screen size
+//      with GPU speed or disabling mouse/trackpad input (`isTouchOnlyInput` stays separate).
+//   2. Render quality (`QualityTier`: `'min' | 'med' | 'high' | 'ultra'`) — predicted analytically
+//      from measured GPU rates (`marchMpMs`, `bwMpMs`, cached locally per hardware fingerprint) and
+//      actual backing canvas pixel count + display refresh target.
+//   3. Closed-loop runtime settling (`createAutoSettler`) — session-only GPU-bound downshift fed
+//      from `res-governor.ts` (`scale`, `floor`, `shed`, `lateShare`, `gpuMs`, `workCpuMs`) that
+//      catches thermal throttling or heavy downtown scenes without poisoning the 30-day cache.
+import { LOCK_ROUNDING, refreshesPerFrame, type BudgetTier } from './perf-mode.ts'
+
+export type MemoryTier = 'constrained' | 'standard' | 'large'
+export type AutoQualityTier = 'min' | 'med' | 'high' | 'ultra'
+
+export const AUTODETECT_VERSION = 1
+/** Bump whenever shader or per-tier pass costs change enough to invalidate cached GPU probe rates. */
+export const BENCH_VERSION = 1
+export const AUTODETECT_STORAGE_KEY = 'village.autodetect'
+export const AUTODETECT_TTL_MS = 30 * 24 * 60 * 60 * 1000
+/** Minimum backing pixel count ratio change before a window/monitor resize re-evaluates auto quality. */
+export const RESIZE_REEVAL_RATIO = 1.25
+/** Cap backing canvas pixels on `'constrained'` memory so 13" iPad Pro G-buffers stay inside WebKit's 2 GB jetsam ceiling. */
+export const CONSTRAINED_MAX_CANVAS_PIXELS = 2_073_600
+/** Cap backing canvas pixels on `'min'` (`fastShade`) quality tier (720p pixel count). */
+export const MIN_QUALITY_MAX_CANVAS_PIXELS = 921_600
+
+export interface AdapterHints {
+  readonly vendor?: string
+  readonly architecture?: string
+  readonly device?: string
+  readonly description?: string
+  readonly gpu?: string
+  readonly isFallbackAdapter?: boolean
+  readonly hasCompute?: boolean
+  readonly canF16?: boolean
+  readonly maxTextureDimension2D?: number
+  readonly maxBufferSize?: number
+  readonly maxStorageBufferBindingSize?: number
+  readonly vramGiB?: number
+}
+
+export interface MemoryEnv {
+  readonly touch: number
+  readonly shortSide: number
+  readonly ua: string
+  readonly hasUaData: boolean
+  readonly deviceMemory?: number
+  readonly hardwareConcurrency?: number
+  readonly maxBufferSize?: number
+  readonly qualityTier?: AutoQualityTier
+  /** Explicit `?tier=` override (`phone`, `tablet`, `igpu`, `desktop`, `ultra`, `xr`, `constrained`, `standard`, `large`, `auto`). */
+  readonly override?: string | null
+}
+
+export interface InputEnv {
+  readonly touch: number
+  readonly shortSide: number
+  /** True when the primary or any attached pointer is fine (mouse / trackpad, e.g. `(any-pointer: fine)`). */
+  readonly finePointer: boolean
+}
+
+export interface GpuRates {
+  /** Measured or estimated raymarch+shade cost in ms per rendered megapixel (probe-calibrated units). */
+  readonly marchMpMs: number
+  /** Measured or estimated screen-space compute/memory-bandwidth cost in ms per output megapixel. */
+  readonly bwMpMs: number
+  readonly source: 'probe' | 'prior'
+}
+
+export interface AutoDetectCacheEntry {
+  readonly v: number
+  readonly benchVersion: number
+  readonly fingerprint: string
+  readonly marchMpMs: number
+  readonly bwMpMs: number
+  readonly measuredAt: number
+}
+
+export interface DisplayHints {
+  readonly cssWidth: number
+  readonly cssHeight: number
+  readonly dpr: number
+  /** Display refresh rate in Hz (default 60 until `RefreshMeter.known` reports otherwise). */
+  readonly refreshHz?: number
+  readonly xr?: boolean
+  /** Optional memory-tier canvas pixel cap (defaults to `CONSTRAINED_MAX_CANVAS_PIXELS` on `'constrained'`, `Infinity` otherwise). */
+  readonly budgetMaxCanvasPixels?: number
+  /** Optional memory-tier max render scale (defaults to `0.75` on `'constrained'`, `1.0` otherwise). */
+  readonly budgetMaxRenderScale?: number
+}
+
+export interface TierCostBreakdown {
+  readonly tier: AutoQualityTier
+  readonly predictedMs: number
+  readonly targetMs: number
+  readonly headroomMs: number
+  readonly outputPixels: number
+  readonly renderPixels: number
+  readonly allowed: boolean
+}
+
+export interface AutoDetectDecision {
+  readonly tier: AutoQualityTier
+  readonly memoryTier: MemoryTier
+  readonly reason: 'fallback' | 'no-compute' | 'cost-model'
+  readonly rates: GpuRates
+  readonly breakdown: readonly TierCostBreakdown[]
+}
+
+export interface StorageLike {
+  getItem(key: string): string | null
+  setItem?(key: string, value: string): void
+  removeItem?(key: string): void
+}
+
+/**
+ * True on iOS and iPadOS WebKit browsers (Safari, `CriOS`, `FxiOS`, `EdgiOS`, iPadOS desktop-mode Safari,
+ * and macOS `WKWebView` shaped as mobile in `webkit-footprint.mjs`), where `com.apple.WebKit.WebContent`
+ * hits a hard 2048 MB per-process jetsam kill regardless of device RAM.
+ * Explicitly excludes Chromium/Firefox/Edge/Opera on Windows/Linux/Android (whose UAs also include
+ * `AppleWebKit/537.36` and may have `maxTouchPoints > 0` on touch laptops).
+ */
+export function isAppleMobileWebKit(ua: string, touch: number, hasUaData: boolean): boolean {
+  if (/iPhone|iPad|iPod/i.test(ua)) return true
+  if (/Macintosh/i.test(ua) && touch > 1 && !hasUaData && !/(?:Chrome|Chromium|Firefox|Edg|OPR)\//i.test(ua)) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Classifies the OS memory & streaming ceiling without conflating phone vs tablet screen width with GPU speed:
+ * - `'constrained'`: all iOS/iPadOS WebKit, small touch screens (Android phones & Playwright `PHONE_CONTEXT`),
+ *   and `<= 4 GB` low-RAM devices.
+ * - `'large'`: high-core (`>= 12`) + large-buffer (`>= 2 GiB`) unconstrained desktops running `'ultra'` quality
+ *   (or explicit `?tier=ultra`), so multi-core desktops with integrated GPUs never get 24M far faces or 240 Hz sim.
+ * - `'standard'`: all other desktops/laptops.
+ */
+export function memoryTierOf(env: MemoryEnv): MemoryTier {
+  const ov = typeof env.override === 'string' ? env.override.trim().toLowerCase() : ''
+  if (ov && ov !== 'auto') {
+    if (ov === 'phone' || ov === 'tablet' || ov === 'constrained') return 'constrained'
+    if (ov === 'ultra' || ov === 'large') return 'large'
+    if (ov === 'desktop' || ov === 'igpu' || ov === 'standard' || ov === 'xr') return 'standard'
+  }
+  if (
+    (env.touch > 0 && env.shortSide < 600)
+    || isAppleMobileWebKit(env.ua, env.touch, env.hasUaData)
+    || (env.deviceMemory !== undefined && Number.isFinite(env.deviceMemory) && env.deviceMemory <= 4)
+  ) {
+    return 'constrained'
+  }
+  const bigBuf = (env.maxBufferSize ?? 0) >= 2 * (1 << 30)
+  const manyCores = (env.hardwareConcurrency ?? 0) >= 12
+  if (manyCores && bigBuf && env.qualityTier === 'ultra') return 'large'
+  return 'standard'
+}
+
+/**
+ * Maps `MemoryTier` + orthogonal `xr` flag to the engine's `BudgetTier` table in `bay.ts` (`BUDGETS`).
+ * Both phones and iPads map to `'phone'` (the tested 2048 MB jetsam-safe ceiling) so iPadOS receives every
+ * Rust `Tier::Phone` and JS streaming/eviction guard.
+ */
+export function memoryTierToBudgetTier(memoryTier: MemoryTier, xr = false): BudgetTier {
+  if (xr) return 'xr'
+  if (memoryTier === 'constrained') return 'phone'
+  if (memoryTier === 'large') return 'ultra'
+  return 'desktop'
+}
+
+/**
+ * True only when the device is a touch-only phone screen without a fine pointer (mouse/trackpad).
+ * Kept separate from `MemoryTier` so a 4 GB non-touch laptop or an iPad with Magic Keyboard/trackpad
+ * never has mouse look or pointer-lock disabled.
+ */
+export function isTouchOnlyInput(env: InputEnv): boolean {
+  return env.touch > 0 && env.shortSide < 600 && !env.finePointer
+}
+
+/** Resolution-independent hardware fingerprint used strictly as a local cache key in `save.prefs`. */
+export function hardwareFingerprint(hints: AdapterHints): string {
+  const norm = (s: string | undefined) => (s ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+  const storageGiB = hints.maxStorageBufferBindingSize
+    ? Math.max(0, Math.round(hints.maxStorageBufferBindingSize / (256 * (1 << 20)))) // 256 MiB buckets
+    : 0
+  return [
+    norm(hints.vendor),
+    norm(hints.architecture),
+    norm(hints.device),
+    norm(hints.description || hints.gpu),
+    hints.isFallbackAdapter ? 'fb1' : 'fb0',
+    hints.canF16 ? 'f16' : 'f32',
+    `s${storageGiB}`,
+  ].join('|')
+}
+
+export function readAutoDetectCache(
+  storage: StorageLike | null | undefined,
+  fingerprint: string,
+  nowMs = Date.now(),
+): GpuRates | null {
+  try {
+    const raw = storage?.getItem(AUTODETECT_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<AutoDetectCacheEntry> | null
+    if (!parsed || typeof parsed !== 'object') return null
+    if (parsed.v !== AUTODETECT_VERSION || parsed.benchVersion !== BENCH_VERSION) return null
+    if (parsed.fingerprint !== fingerprint) return null
+    if (
+      typeof parsed.marchMpMs !== 'number' || !Number.isFinite(parsed.marchMpMs) || parsed.marchMpMs <= 0
+      || typeof parsed.bwMpMs !== 'number' || !Number.isFinite(parsed.bwMpMs) || parsed.bwMpMs <= 0
+      || typeof parsed.measuredAt !== 'number' || !Number.isFinite(parsed.measuredAt)
+    ) {
+      return null
+    }
+    const age = nowMs - parsed.measuredAt
+    if (age > AUTODETECT_TTL_MS || age < -60_000) return null
+    return { marchMpMs: parsed.marchMpMs, bwMpMs: parsed.bwMpMs, source: 'probe' }
+  } catch {
+    return null
+  }
+}
+
+export function writeAutoDetectCache(
+  storage: StorageLike | null | undefined,
+  fingerprint: string,
+  rates: GpuRates,
+  nowMs = Date.now(),
+): boolean {
+  if (rates.source !== 'probe') return false
+  if (!(rates.marchMpMs > 0) || !Number.isFinite(rates.marchMpMs)) return false
+  if (!(rates.bwMpMs > 0) || !Number.isFinite(rates.bwMpMs)) return false
+  try {
+    if (!storage?.setItem) return false
+    const entry: AutoDetectCacheEntry = {
+      v: AUTODETECT_VERSION,
+      benchVersion: BENCH_VERSION,
+      fingerprint,
+      marchMpMs: Math.round(rates.marchMpMs * 1000) / 1000,
+      bwMpMs: Math.round(rates.bwMpMs * 1000) / 1000,
+      measuredAt: Math.round(nowMs),
+    }
+    storage.setItem(AUTODETECT_STORAGE_KEY, JSON.stringify(entry))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function clearAutoDetectCache(storage: StorageLike | null | undefined): boolean {
+  try {
+    if (!storage) return false
+    if (storage.removeItem) storage.removeItem(AUTODETECT_STORAGE_KEY)
+    else storage.setItem?.(AUTODETECT_STORAGE_KEY, '')
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Lean cold-start prior used only when the live GPU probe is bypassed (`?bench=0`, `navigator.webdriver`,
+ * `document.hidden`) or fails. Grounded in what Dawn/WebKit actually expose (`vendor`, `architecture`,
+ * `isFallbackAdapter`, limits) plus minimal description fallbacks, returning rates in the same
+ * probe-calibrated ms/MP units as `probeGpuCapacity()`.
+ */
+export function priorRatesFor(hints: AdapterHints, memoryTier: MemoryTier): GpuRates {
+  if (hints.isFallbackAdapter || hints.hasCompute === false) {
+    return { marchMpMs: 28, bwMpMs: 14, source: 'prior' }
+  }
+  const vendor = (hints.vendor ?? '').toLowerCase()
+  const arch = (hints.architecture ?? '').toLowerCase()
+  const name = [hints.description, hints.device, hints.gpu].filter(Boolean).join(' ')
+
+  if (/\b(llvmpipe|swiftshader)\b/i.test(name)) {
+    return { marchMpMs: 28, bwMpMs: 14, source: 'prior' }
+  }
+  // Low-throughput desktop integrated GPUs (Intel Gen9/11/12LP/Xe-LPG UHD/Iris, AMD Vega 3-8).
+  const intelWeakArch = vendor === 'intel' && /^(gen-(9|11|12lp)|xe-?lpg?)$/.test(arch)
+  const intelWeakName = /\bintel\b/i.test(name) && /\b(uhd|hd\s+graphics|iris|integrated)\b/i.test(name) && !/\barc\b/i.test(name)
+  const genericWeakName = /\b(uhd\s+graphics|hd\s+graphics|iris\s+(?:plus|xe)|radeon\s+vega\s+[3678]\b)\b/i.test(name)
+  if (intelWeakArch || intelWeakName || genericWeakName) {
+    return { marchMpMs: 8.5, bwMpMs: 4.8, source: 'prior' }
+  }
+  // Flagship discrete desktop GPUs (RTX 4080/4090/5080/5090, RX 7900 XTX / 9070 XT, or >=20 GiB VRAM).
+  const capable16k = (hints.maxTextureDimension2D ?? 16384) >= 16384
+  if (
+    memoryTier !== 'constrained'
+    && capable16k
+    && (/\brtx\s*(4080|4090|5080|5090)\b|\b(7900\s*xtx|9070\s*xt)\b/i.test(name) || (hints.vramGiB ?? 0) >= 20)
+  ) {
+    return { marchMpMs: 0.18, bwMpMs: 0.11, source: 'prior' }
+  }
+  // Mid-range mobile / handheld APUs (Radeon 680M/780M/880M/890M, Steam Deck Van Gogh/Aerith, constrained Apple/Adreno/Mali).
+  if (
+    memoryTier === 'constrained'
+    || /\b(680m|780m|880m|890m|van\s*gogh|aerith|adreno|mali)\b/i.test(name)
+    || (vendor === 'amd' && /^rdna-?2$/.test(arch) && /custom|van\s*gogh|aerith/i.test(name))
+  ) {
+    return { marchMpMs: 1.15, bwMpMs: 0.65, source: 'prior' }
+  }
+  // Standard discrete desktop GPU (RTX 3060/4060 class) or Apple Silicon desktop.
+  return { marchMpMs: 0.55, bwMpMs: 0.30, source: 'prior' }
+}
+
+/**
+ * Per-tier GPU workload coefficients expressed strictly in probe-equivalent megapixels so that every
+ * GPU pass (including resolution-independent 3D GI cascades, 3D froxel grids, sun shadow tiles, and
+ * dynamic shadows) scales linearly with actual GPU throughput (`marchMpMs`, `bwMpMs`) across the ~40x
+ * range from Intel UHD 770 to RTX 5090.
+ *
+ * Calibrated to M1 Pro reference (`marchMpMs ≈ 1.0`, `bwMpMs ≈ 0.55`, Embarcadero 10 PM chase camera
+ * in `.agents/skills/performance/references/per-pixel-cost.md` plus `#841` prepared TSR & render-res bloom):
+ *   - `min`: fast-shade + 720p pixel cap + coarse marchDetail 1.75, zero GI/volumetrics/TSR.
+ *   - `med`: full shade + GTAO + volClouds + 80x48x32 froxels + 512 dynShadows + TSR, no GI/ReSTIR.
+ *   - `high`: adds 3-cascade VoxelGI + ReSTIR-DI + sparseVis + splitRefl + 160x90x64 froxels + 1024 dynShadows.
+ *   - `ultra`: adds 240x135x96 froxels (3.37x volume), 2048 dynShadows (4x texels), and sharper target scale.
+ *
+ * `targetRenderMP` lets TSR tiers scale cleanly to 4K (where `0.50` scale is already full 1080p internal)
+ * clamped inside `[minNominalScale, maxNominalScale]` so we never evaluate at muddy `< 0.50` scale.
+ */
+interface TierCostModel {
+  readonly kMarch: number
+  readonly fixedMarchMP: number
+  readonly kBw: number
+  readonly fixedBwMP: number
+  readonly minNominalScale: number
+  readonly maxNominalScale: number
+  readonly targetRenderMP: number
+  readonly maxCanvasPixels: number
+}
+
+export const TIER_COST_MODELS: Readonly<Record<AutoQualityTier, TierCostModel>> = {
+  min: {
+    kMarch: 3.2,
+    fixedMarchMP: 0.45,
+    kBw: 1.0,
+    fixedBwMP: 0.2,
+    minNominalScale: 0.75,
+    maxNominalScale: 0.80,
+    targetRenderMP: 0.65,
+    maxCanvasPixels: MIN_QUALITY_MAX_CANVAS_PIXELS,
+  },
+  med: {
+    kMarch: 5.8,
+    fixedMarchMP: 1.1,
+    kBw: 2.0,
+    fixedBwMP: 0.9,
+    minNominalScale: 0.50,
+    maxNominalScale: 0.75,
+    targetRenderMP: 1.45,
+    maxCanvasPixels: Infinity,
+  },
+  high: {
+    kMarch: 8.6,
+    fixedMarchMP: 3.1,
+    kBw: 3.2,
+    fixedBwMP: 3.2,
+    minNominalScale: 0.55,
+    maxNominalScale: 0.75,
+    targetRenderMP: 1.50,
+    maxCanvasPixels: Infinity,
+  },
+  ultra: {
+    kMarch: 9.2,
+    fixedMarchMP: 4.8,
+    kBw: 4.0,
+    fixedBwMP: 6.6,
+    minNominalScale: 0.67,
+    maxNominalScale: 0.85,
+    targetRenderMP: 2.80,
+    maxCanvasPixels: Infinity,
+  },
+}
+
+/** Constant JS + WebGPU command-encode / submit floor (ms), independent of GPU shader speed. */
+export const CPU_SUBMIT_OVERHEAD_MS = 0.8
+/** Fraction of target frame budget the predicted GPU time must fit inside (20% safety margin for worst-case views). */
+export const TARGET_HEADROOM_SHARE = 0.80
+/**
+ * A tier is taken only when its predicted time is this far (share of the headroom budget) inside the budget. Two boots of
+ * one M1 Pro read within 5% of each other and still tiered differently, because the machine sat on `med`'s edge (12.8 to
+ * 14.1 ms against 13.3): a reading as close to the edge as that cannot be told from the edge, so it is not given the
+ * higher tier, and the same machine gets the same tier from every boot (#943).
+ */
+export const TIER_DECISION_BAND = 0.08
+
+/** Backing canvas pixels for a tier, matching `main.ts`'s `Math.min(dpr, 2)` clamp and budget/tier pixel caps. */
+export function effectiveDisplayPixels(
+  display: DisplayHints,
+  tier: AutoQualityTier,
+  memoryTier: MemoryTier,
+): number {
+  const effDpr = Math.min(Math.max(0.5, Number.isFinite(display.dpr) ? display.dpr : 1), 2)
+  const w = Math.max(1, Math.round(Math.max(1, display.cssWidth) * effDpr))
+  const h = Math.max(1, Math.round(Math.max(1, display.cssHeight) * effDpr))
+  const raw = w * h
+  const budgetCap = display.budgetMaxCanvasPixels
+    ?? (memoryTier === 'constrained' ? CONSTRAINED_MAX_CANVAS_PIXELS : Infinity)
+  const cap = Math.min(budgetCap, TIER_COST_MODELS[tier].maxCanvasPixels)
+  return Number.isFinite(cap) && raw > cap ? cap : raw
+}
+
+/**
+ * Target frame time (ms) for a tier on this display, matching `perf-mode.ts` `refreshesPerFrame`
+ * (e.g. 60 Hz → 16.67 ms, 120 Hz → 16.67 ms, 144 Hz → 13.89 ms, 165 Hz → 18.18 ms, 75 Hz → 13.33 ms,
+ * XR → 13.89 ms at 72 Hz, `min` → 33.33 ms 30 fps playable floor).
+ */
+export function targetFrameMs(tier: AutoQualityTier, display: DisplayHints): number {
+  const hz = display.refreshHz && Number.isFinite(display.refreshHz) && display.refreshHz >= 30
+    ? display.refreshHz
+    : 60
+  if (display.xr) {
+    const xrFps = Math.max(72, Math.min(hz, 90))
+    return 1000 / xrFps
+  }
+  if (tier === 'min') return 1000 / 30
+  const vsyncs = refreshesPerFrame(hz, 60, LOCK_ROUNDING.performance, 30)
+  const lockedFps = hz / Math.max(1, vsyncs)
+  return 1000 / Math.max(30, lockedFps)
+}
+
+/**
+ * Maximum auto-detected tier allowed by the memory ceiling:
+ * On `'constrained'` memory (iOS/iPadOS WebKit 2048 MB jetsam + `<= 4 GB` devices), auto-detect caps at
+ * `'med'` so VoxelGI + ReSTIR 3D clipmaps/face buffers never push `webkit-footprint.mjs --guard` past
+ * `1640 MiB`. Players on high-RAM phones/iPads can still manually select `'high'` in Settings.
+ */
+export function maxAutoTierForMemory(memoryTier: MemoryTier): AutoQualityTier {
+  return memoryTier === 'constrained' ? 'med' : 'ultra'
+}
+
+const TIER_ORDER: readonly AutoQualityTier[] = ['min', 'med', 'high', 'ultra']
+const tierRank = (t: AutoQualityTier): number => TIER_ORDER.indexOf(t)
+
+export function predictTierFrameMs(
+  rates: GpuRates,
+  display: DisplayHints,
+  tier: AutoQualityTier,
+  memoryTier: MemoryTier,
+): TierCostBreakdown {
+  const m = TIER_COST_MODELS[tier]
+  const outputPixels = effectiveDisplayPixels(display, tier, memoryTier)
+  const maxScale = display.budgetMaxRenderScale ?? (memoryTier === 'constrained' ? 0.75 : 1.0)
+  const outMP = outputPixels / 1_000_000
+  const wantedScale = outMP > 0 ? Math.sqrt(m.targetRenderMP / outMP) : m.maxNominalScale
+  const nomScale = Math.min(maxScale, Math.max(m.minNominalScale, Math.min(m.maxNominalScale, wantedScale)))
+  const renderPixels = Math.round(outputPixels * nomScale * nomScale)
+  const renMP = renderPixels / 1_000_000
+  const predictedMs =
+    rates.marchMpMs * (m.kMarch * renMP + m.fixedMarchMP)
+    + rates.bwMpMs * (m.kBw * outMP + m.fixedBwMP)
+    + CPU_SUBMIT_OVERHEAD_MS
+  const targetMs = targetFrameMs(tier, display)
+  const budgetMs = targetMs * TARGET_HEADROOM_SHARE
+  const allowed = tierRank(tier) <= tierRank(maxAutoTierForMemory(memoryTier))
+  return {
+    tier,
+    predictedMs: Math.round(predictedMs * 100) / 100,
+    targetMs: Math.round(targetMs * 100) / 100,
+    headroomMs: Math.round((budgetMs - predictedMs) * 100) / 100,
+    outputPixels,
+    renderPixels,
+    allowed,
+  }
+}
+
+/**
+ * Selects the highest `QualityTier` allowed by `memoryTier` whose predicted GPU frame time fits
+ * inside `80%` of the display's target frame budget less `TIER_DECISION_BAND`, falling back to `'min'`.
+ */
+export function selectQualityTier(
+  rates: GpuRates,
+  display: DisplayHints,
+  memoryTier: MemoryTier,
+  hints: Pick<AdapterHints, 'isFallbackAdapter' | 'hasCompute'> = {},
+): AutoDetectDecision {
+  const breakdown = TIER_ORDER.map((t) => predictTierFrameMs(rates, display, t, memoryTier))
+  if (hints.isFallbackAdapter) {
+    return { tier: 'min', memoryTier, reason: 'fallback', rates, breakdown }
+  }
+  if (hints.hasCompute === false) {
+    return { tier: 'min', memoryTier, reason: 'no-compute', rates, breakdown }
+  }
+  let chosen: AutoQualityTier = 'min'
+  for (let i = breakdown.length - 1; i >= 0; i--) {
+    const b = breakdown[i]
+    if (b.allowed && b.headroomMs >= (b.targetMs * TARGET_HEADROOM_SHARE) * TIER_DECISION_BAND) {
+      chosen = b.tier
+      break
+    }
+  }
+  return { tier: chosen, memoryTier, reason: 'cost-model', rates, breakdown }
+}
+
+/** True when backing pixel count changed enough (e.g. moving window 1080p <-> 4K) to re-evaluate auto quality. */
+export function shouldReevalOnResize(prevPixels: number, nextPixels: number): boolean {
+  if (!(prevPixels > 0) || !(nextPixels > 0)) return false
+  const ratio = nextPixels > prevPixels ? nextPixels / prevPixels : prevPixels / nextPixels
+  return ratio >= RESIZE_REEVAL_RATIO
+}
+
+/** One step lower than `tier`, or `null` when already at `'min'`. */
+export function lowerQualityTier(tier: AutoQualityTier): AutoQualityTier | null {
+  const i = tierRank(tier)
+  return i > 0 ? TIER_ORDER[i - 1] : null
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Closed-loop runtime settler (session-only GPU-bound downshift fed from `res-governor.ts`)
+
+export interface AutoSettlerConfig {
+  /** Minimum elapsed active gameplay time (ms) before the settler can trigger its first downshift. */
+  readonly warmupMs: number
+  /** Sustained duration (ms) in low-scale limbo (`scale < lowScaleThreshold`) before downshifting. */
+  readonly lowScaleDwellMs: number
+  /** Scale below which a tier is considered "muddy limbo" even if `res-governor` holds 60 fps via `0.35` floor. */
+  readonly lowScaleThreshold: number
+  /** Sustained duration (ms) pinned at `floor` with shed steps or high late-frame share before downshifting. */
+  readonly floorDwellMs: number
+  /** Shed step count at `floor` that counts as GPU exhaustion. */
+  readonly shedTrigger: number
+  /** Unclocked/clocked `lateShare` threshold at `floor` that counts as GPU exhaustion. */
+  readonly lateShareTrigger: number
+  /** `workCpuMs / budgetMs` above which the frame is CPU-bound (never downshift GPU quality for CPU stalls). */
+  readonly cpuBoundShare: number
+  /** Cooldown (ms) after a downshift before evaluating the new tier. */
+  readonly cooldownMs: number
+  /** Maximum automatic downshifts allowed in one session. */
+  readonly maxDownshifts: number
+}
+
+export const AUTO_SETTLER_DEFAULTS: AutoSettlerConfig = {
+  warmupMs: 3500,
+  lowScaleDwellMs: 4500,
+  lowScaleThreshold: 0.50,
+  floorDwellMs: 3500,
+  shedTrigger: 2,
+  lateShareTrigger: 0.35,
+  cpuBoundShare: 0.65,
+  cooldownMs: 5000,
+  maxDownshifts: 2,
+}
+
+/** Allocation-free per-frame snapshot passed from `main.ts` / `res-governor.ts` into `AutoSettler.update`. */
+export interface AutoSettlerSample {
+  /** Frame delta in ms (clamped internally to avoid tab-switch spikes). */
+  readonly dtMs: number
+  /** True only during real outdoor gameplay when `autoDetected`, engaged, visible, settled, and not compiling. */
+  readonly eligible: boolean
+  readonly tier: AutoQualityTier
+  /** True when the governor is actively driving dynamic resolution (`role === 'drive'`). */
+  readonly driving: boolean
+  readonly scale: number
+  readonly floor: number
+  readonly shed: number
+  readonly clocked: boolean
+  /** Total timed GPU cost (`marchMs + fixedGpuMs`), or 0 when unclocked. */
+  readonly totalGpuMs: number
+  readonly budgetMs: number
+  readonly lateShare: number
+  readonly workCpuMs: number
+}
+
+export interface AutoSettler {
+  readonly downshifts: number
+  /** Feeds one frame's governor telemetry. Returns the next lower tier when a downshift should occur, else `null`. */
+  update(sample: AutoSettlerSample): AutoQualityTier | null
+  /** Resets timers and session downshift budget (call after manual Settings Auto-detect click). */
+  reset(): void
+}
+
+/**
+ * Session-only closed-loop safety net: watches `res-governor.ts` during real outdoor gameplay and steps
+ * down one quality tier when the GPU is either pinned in muddy `< 0.50` scale limbo (catching `#841`'s
+ * `0.35` TSR floor where `shed` stays 0) or pinned at `floor` with shed steps / late frames while not
+ * CPU-bound. Never upshifts automatically and never overwrites the 30-day cached probe rates.
+ */
+export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): AutoSettler {
+  const c: AutoSettlerConfig = { ...AUTO_SETTLER_DEFAULTS, ...config }
+  let activeMs = 0
+  let lowScaleMs = 0
+  let floorMs = 0
+  let cooldownMs = 0
+  let downshifts = 0
+
+  return {
+    get downshifts() { return downshifts },
+    update(s: AutoSettlerSample): AutoQualityTier | null {
+      if (!s.eligible || !s.driving || downshifts >= c.maxDownshifts) {
+        lowScaleMs = 0
+        floorMs = 0
+        return null
+      }
+      const next = lowerQualityTier(s.tier)
+      if (!next) {
+        lowScaleMs = 0
+        floorMs = 0
+        return null
+      }
+      const dt = Math.max(0, Math.min(100, Number.isFinite(s.dtMs) ? s.dtMs : 0))
+      if (dt <= 0) return null
+
+      if (cooldownMs > 0) {
+        cooldownMs = Math.max(0, cooldownMs - dt)
+        lowScaleMs = 0
+        floorMs = 0
+        return null
+      }
+
+      activeMs += dt
+      if (activeMs < c.warmupMs) return null
+
+      const budget = s.budgetMs > 0 ? s.budgetMs : 16.67
+      const cpuBound = s.workCpuMs > budget * c.cpuBoundShare
+      if (cpuBound) {
+        lowScaleMs = Math.max(0, lowScaleMs - dt * 2)
+        floorMs = Math.max(0, floorMs - dt * 2)
+        return null
+      }
+
+      // Condition A: Governor is holding frame rate only by crushing scale into muddy < 0.50 limbo
+      // (only triggers when `floor < lowScaleThreshold`, e.g. `#841`'s `0.35` TSR Performance floor).
+      const inLowLimbo = s.floor < c.lowScaleThreshold - 0.01 && s.scale < c.lowScaleThreshold - 0.005
+      if (inLowLimbo) lowScaleMs += dt
+      else lowScaleMs = Math.max(0, lowScaleMs - dt * 2)
+
+      // Condition B: Governor is pinned at its floor and shedding quality steps, exceeding GPU budget, or missing frames.
+      const atFloor = s.scale <= s.floor + 0.02
+      const gpuExhausted = s.shed >= c.shedTrigger
+        || s.lateShare > c.lateShareTrigger
+        || (s.clocked && s.totalGpuMs > budget * 1.02)
+      if (atFloor && gpuExhausted) floorMs += dt
+      else floorMs = Math.max(0, floorMs - dt * 2)
+
+      if (lowScaleMs >= c.lowScaleDwellMs || floorMs >= c.floorDwellMs) {
+        downshifts++
+        lowScaleMs = 0
+        floorMs = 0
+        cooldownMs = c.cooldownMs
+        return next
+      }
+      return null
+    },
+    reset() {
+      activeMs = 0
+      lowScaleMs = 0
+      floorMs = 0
+      cooldownMs = 0
+      downshifts = 0
+    },
+  }
+}

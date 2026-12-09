@@ -35,7 +35,7 @@ Each point belongs to the one square whose half-open bounds contain it, so these
 
 ## Street life
 
-`life.py` writes `<square>.json`, `transit.json` and an `index.json` of `{path, bytes, sha256}` records. A life file keeps `walk`, `roads`, `park`, `rail` and `heads` as flat number arrays, carries the four point arrays above, and stores each way's OSM tags once in `roadTags`. Its docstring gives every field. `transit.json` holds the streetcar and cable car routes and the bus and trolleybus routes with their stops.
+`life.py` writes `<square>.json`, `transit.json` and an `index.json` of `{path, bytes, sha256}` records. A life file keeps `walk`, `roads`, `park`, `rail` and `heads` as flat number arrays, carries the four point arrays above, and stores each way's OSM tags once in `roadTags`. Its docstring gives every field. Both mapped `parking` sides and inferred kerb slots in `park` follow one-way street directions (`parking_slot_reversed` checks forward/reverse edges in `roads`, and inferred left-kerb slots keep the one-way tangent rather than flipping 180°), while skipping motorway/ramp shoulders and divided-boulevard center medians (`busway` or opposing `trunk`/`primary` carriageways). `transit.json` holds the streetcar and cable car routes and the bus and trolleybus routes with their stops.
 
 ```sh
 ~/.village/engine/bay/venv/bin/python engine/sf/life.py --graphs GRAPHS --out OUT

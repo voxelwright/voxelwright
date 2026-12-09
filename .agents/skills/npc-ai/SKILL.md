@@ -41,7 +41,7 @@ them. A reviewer judges what runs, and a claim (a comment, a doc, a test name) t
 ## Our ground truth
 
 - **Units.** A cell is 10 cm; times are seconds unless a module says ms. `G = 98.0` cells/s², body `STEP = 1/120`
-  s (`engine/core/src/bodies.rs`). San Francisco sits near x 516 000, z 664 000 cells, where one `f32` step is
+  s (`engine/core/src/bodies/mod.rs`). San Francisco sits near x 516 000, z 664 000 cells, where one `f32` step is
   0.0625 cells.
 
   | Real | Ours |
@@ -54,7 +54,7 @@ them. A reviewer judges what runs, and a claim (a comment, a doc, a test name) t
   | MOBIL: b_safe 4 m/s², threshold 0.1 m/s², bias 0.3 m/s² | 40, 1, 3 cells/s² |
   | Recast: human radius 0.4 m, cell size r/2 to r/3 | 4 cells, 1.3 to 2 cells (ours samples every `NAV_STEP = 4`) |
 
-- **What runs where.** `far` in `main.ts` is set for a joined, `?realm=` or `?shared` page.
+- **What runs where.** `far` in `main/physics-bridge.ts` is set for a joined, `?realm=` or `?shared` page.
 
   | Piece | Solo SF page | Shared world (`world.mjs`) |
   |---|---|---|
@@ -81,7 +81,7 @@ them. A reviewer judges what runs, and a claim (a comment, a doc, a test name) t
    `living-city.mjs` calls itself "ready for `world.mjs` and rules to drive", but nothing reads its intents back
    into movement; `perception.rs` and `eqs.rs` are exported and called only by a test. *Broken:* a reviewer
    tunes code that never runs, or files a play bug against it. *Spot:* trace every export to a live caller
-   (`main.ts`, `street.ts`, `world.mjs`, `about.mjs`) before judging it. *Does not apply:* never.
+   (`main/street-kept.ts`, `street.ts`, `world.mjs`, `about.mjs`) before judging it. *Does not apply:* never.
 
 2. **Keep the three layers apart: choose, steer, move.** Reynolds splits motion into "action selection,
    steering, and locomotion". A decision says where and why; steering turns that into a wanted velocity;

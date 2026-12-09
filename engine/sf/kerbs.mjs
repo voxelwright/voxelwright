@@ -18,8 +18,9 @@
 //
 // Winding convention: every polyline is oriented so LEFT of (P_i -> P_{i+1}) in (x east, z south),
 // i.e. cross(P_{i+1} - P_i, Q - P_i) > 0, is PAVEMENT, and RIGHT (< 0) is ROAD.
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const MAGIC = 0x4252454b // 'KERB'
 const VERSION = 1
@@ -165,8 +166,77 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
     return false
   }
 
+  const sampleVote = (mx, mz, nx, nz) => {
+    let v = 0
+    for (const off of [12, 24, 36]) {
+      const dRoadL = distTo(roadGrid, mx + nx * off, mz + nz * off)
+      const dRoadR = distTo(roadGrid, mx - nx * off, mz - nz * off)
+      // Positive vote means LEFT = PAVEMENT, RIGHT = ROAD.
+      if (Math.min(dRoadL, dRoadR) < 120) {
+        if (dRoadR < dRoadL - 2.5) v += 1
+        else if (dRoadL < dRoadR - 2.5) v -= 1
+      }
+      const dPaveL = distTo(paveGrid, mx + nx * off, mz + nz * off)
+      const dPaveR = distTo(paveGrid, mx - nx * off, mz - nz * off)
+      if (Math.min(dPaveL, dPaveR) < 45) {
+        if (dPaveL < dPaveR - 2.5) v += 0.5
+        else if (dPaveR < dPaveL - 2.5) v -= 0.5
+      }
+    }
+    return v
+  }
+
+  const segVote = (a, b) => {
+    const [ax, az] = a, [bx, bz] = b
+    const dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz)
+    if (l < 1) return 0
+    const nx = -dz / l, nz = dx / l
+    const samples = Math.max(1, Math.min(8, Math.floor(l / 40)))
+    const w = l / samples
+    let sv = 0
+    for (let s = 0; s < samples; s++) {
+      const f = (s + 0.5) / samples
+      sv += sampleVote(ax + dx * f, az + dz * f, nx, nz) * w
+    }
+    return sv
+  }
+
+  const crossesRoad = (a, b) => {
+    const x0 = Math.floor(Math.min(a[0], b[0]) / BUCKET), x1 = Math.floor(Math.max(a[0], b[0]) / BUCKET)
+    const z0 = Math.floor(Math.min(a[1], b[1]) / BUCKET), z1 = Math.floor(Math.max(a[1], b[1]) / BUCKET)
+    const ccw = (p, q, r) => (r[1] - p[1]) * (q[0] - p[0]) > (q[1] - p[1]) * (r[0] - p[0])
+    for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
+      for (const s of roadGrid.get(`${gx}_${gz}`) ?? []) {
+        const c = [s[0], s[1]], d = [s[2], s[3]]
+        if (ccw(a, c, d) !== ccw(b, c, d) && ccw(a, b, c) !== ccw(a, b, d)) return true
+      }
+    }
+    return false
+  }
+
   const seenPoly = new Set()
   const polys = []
+  const emitRun = (runPts, runClosed) => {
+    // Quantize to quarter-cells (2.5 cm) and subdivide any giant edge so deltas fit in int16.
+    const q = runPts.map((p) => [Math.round(p[0] * 4), Math.round(p[1] * 4)])
+    const pts = [q[0]]
+    for (let i = 1; i < q.length; i++) {
+      const prev = pts[pts.length - 1], cur = q[i]
+      const dx = cur[0] - prev[0], dz = cur[1] - prev[1]
+      if (dx === 0 && dz === 0) continue
+      const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dz)) / MAX_DELTA))
+      for (let s = 1; s <= steps; s++) {
+        pts.push([Math.round(prev[0] + (dx * s) / steps), Math.round(prev[1] + (dz * s) / steps)])
+      }
+    }
+    // For a closed loop, omit the repeated final vertex (bit 31 marks closure back to pts[0]).
+    if (runClosed && pts.length >= 3 && pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1]) {
+      pts.pop()
+    }
+    if (pts.length < (runClosed ? 3 : 2)) return
+    polys.push({ closed: runClosed, pts })
+  }
+
   for (const g of graphs) {
     for (const k of g.kerbs ?? []) {
       const raw = k.line
@@ -198,59 +268,65 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
 
       // Orient so LEFT of (a -> b) is PAVEMENT (+), RIGHT is ROAD (-).
       const area2 = closed ? signedArea2(simp) : 0
-      const absArea = Math.abs(area2) * 0.5
-      let vote = 0
-      if (closed && absArea < 40000 && !hasRoadInside(simp)) {
-        // Small closed traffic/median island: interior is PAVEMENT -> want area2 > 0.
-        vote = area2 >= 0 ? 1 : -1
-      } else {
+      if (closed && !hasRoadInside(simp)) {
+        // Closed traffic/median/plaza island with no roads inside: interior is PAVEMENT -> want area2 > 0.
+        if (area2 < 0) simp.reverse()
+        emitRun(simp, true)
+      } else if (closed) {
+        // Closed kerb loop enclosing one or more roads (e.g. DataSF Ferry Plaza island 5698):
+        // split at road crossings and orientation flips so every curb face keeps ROAD vs PAVEMENT consistent.
+        const pieces = []
         for (let i = 0; i + 1 < simp.length; i++) {
-          const [ax, az] = simp[i], [bx, bz] = simp[i + 1]
-          const dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz)
-          if (l < 1) continue
-          const nx = -dz / l, nz = dx / l // LEFT normal
-          const samples = Math.max(1, Math.min(8, Math.floor(l / 40)))
-          const w = l / samples
-          for (let s = 0; s < samples; s++) {
-            const f = (s + 0.5) / samples
-            const mx = ax + dx * f, mz = az + dz * f
-            for (const off of [12, 24]) {
-              const dRoadL = distTo(roadGrid, mx + nx * off, mz + nz * off)
-              const dRoadR = distTo(roadGrid, mx - nx * off, mz - nz * off)
-              const dPaveL = distTo(paveGrid, mx + nx * off, mz + nz * off)
-              const dPaveR = distTo(paveGrid, mx - nx * off, mz - nz * off)
-              // Positive vote means LEFT = PAVEMENT, RIGHT = ROAD.
-              let v = 0
-              if (dRoadR < dRoadL - 2.5) v += 1
-              else if (dRoadL < dRoadR - 2.5) v -= 1
-              if (dPaveL < dPaveR - 2.5) v += 0.5
-              else if (dPaveR < dPaveL - 2.5) v -= 0.5
-              vote += v * w
-            }
+          const a = simp[i], b = simp[i + 1], l = Math.hypot(b[0] - a[0], b[1] - a[1])
+          const n = Math.max(1, Math.ceil(l / 100))
+          for (let s = 0; s < n; s++) {
+            const p0 = s === 0 ? a : [a[0] + ((b[0] - a[0]) * s) / n, a[1] + ((b[1] - a[1]) * s) / n]
+            const p1 = s + 1 === n ? b : [a[0] + ((b[0] - a[0]) * (s + 1)) / n, a[1] + ((b[1] - a[1]) * (s + 1)) / n]
+            const cross = crossesRoad(p0, p1)
+            const v = cross ? 0 : segVote(p0, p1)
+            pieces.push({ p0, p1, cross, dir: v > 0 ? 1 : v < 0 ? -1 : 0 })
           }
         }
-        if (vote === 0 && closed) vote = area2 >= 0 ? 1 : -1
-      }
-      if (vote < 0) simp.reverse()
-
-      // Quantize to quarter-cells (2.5 cm) and subdivide any giant edge so deltas fit in int16.
-      const q = simp.map((p) => [Math.round(p[0] * 4), Math.round(p[1] * 4)])
-      const pts = [q[0]]
-      for (let i = 1; i < q.length; i++) {
-        const prev = pts[pts.length - 1], cur = q[i]
-        const dx = cur[0] - prev[0], dz = cur[1] - prev[1]
-        if (dx === 0 && dz === 0) continue
-        const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dz)) / MAX_DELTA))
-        for (let s = 1; s <= steps; s++) {
-          pts.push([Math.round(prev[0] + (dx * s) / steps), Math.round(prev[1] + (dz * s) / steps)])
+        // Fill neutral (0) non-crossing corner pieces from neighboring decided pieces.
+        for (let pass = 0; pass < 4; pass++) {
+          for (let i = 0; i < pieces.length; i++) {
+            if (pieces[i].cross || pieces[i].dir !== 0) continue
+            const prev = pieces[(i - 1 + pieces.length) % pieces.length]
+            const next = pieces[(i + 1) % pieces.length]
+            if (!prev.cross && prev.dir !== 0) pieces[i].dir = prev.dir
+            else if (!next.cross && next.dir !== 0) pieces[i].dir = next.dir
+          }
         }
+        const runs = []
+        let cur = null, curDir = 0
+        for (const pc of pieces) {
+          if (pc.cross || pc.dir === 0) {
+            if (cur) { runs.push({ pts: cur, dir: curDir }); cur = null; curDir = 0 }
+            continue
+          }
+          if (!cur || pc.dir !== curDir) {
+            if (cur) runs.push({ pts: cur, dir: curDir })
+            cur = [pc.p0, pc.p1]
+            curDir = pc.dir
+          } else {
+            cur.push(pc.p1)
+          }
+        }
+        if (cur) runs.push({ pts: cur, dir: curDir })
+        if (runs.length > 1 && !pieces[0].cross && !pieces[pieces.length - 1].cross && runs[0].dir === runs[runs.length - 1].dir) {
+          const last = runs.pop()
+          runs[0].pts = [...last.pts, ...runs[0].pts.slice(1)]
+        }
+        for (const r of runs) {
+          if (r.dir < 0) r.pts.reverse()
+          emitRun(r.pts, false)
+        }
+      } else {
+        let vote = 0
+        for (let i = 0; i + 1 < simp.length; i++) vote += segVote(simp[i], simp[i + 1])
+        if (vote < 0) simp.reverse()
+        emitRun(simp, false)
       }
-      // For a closed loop, omit the repeated final vertex (bit 31 marks closure back to pts[0]).
-      if (closed && pts.length >= 3 && pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1]) {
-        pts.pop()
-      }
-      if (pts.length < (closed ? 3 : 2)) continue
-      polys.push({ closed, pts })
     }
   }
   return polys
@@ -298,7 +374,7 @@ export function said(bytes) {
   return `${dv.getInt32(8, true)} polylines, ${dv.getInt32(12, true)} vertices, ${bytes.length} bytes`
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())) {
+if (process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false } })()) {
   const [dir, out] = process.argv.slice(2)
   const bytes = kerbsBytes(kerbsIn(dir))
   writeFileSync(out, bytes)

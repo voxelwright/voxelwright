@@ -39,8 +39,8 @@ These hold everywhere in the sound code:
 
 - Browsers only allow sound after a gesture. The context is resumed by the first `pointerup`, `touchend`, `click` or `keydown` anywhere (or immediately if `navigator.userActivation.hasBeenActive` is already true when deferred audio finishes starting), and again after a call, a lock or an app switch has stopped it. A touch going down is not enough; its coming up is.
 - On an iPhone the ringer switch silences page audio unless the page says it is playing media, so `sound()` sets `navigator.audioSession.type = 'playback'` where it exists.
-- The page suspends the context while it is hidden.
-- The picture never waits for sound. [main.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/main.ts) defers starting `sound()` until right after the first picture is drawn so `AudioContext` creation never blocks cold launch; a worklet that fails to load leaves a silent page, not a broken one.
+- The page suspends the context while it is hidden. On fatal GPU loss, `main/fail-card.ts` calls `silenceAudio` (`voice.silence()` in `main/pipelines.ts`) so gesture and `visibilitychange` wake listeners are removed, `out.gain` is muted, and the context stays suspended instead of resuming ambient beds over a stopped canvas.
+- The picture never waits for sound. [pipelines.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/main/pipelines.ts) defers starting `sound()` until after the loader dissolve (`afterDissolve`) so `AudioContext` creation and audio prefetches never compete with cold launch or arrival; a worklet that fails to load leaves a silent page, not a broken one.
 
 `dsp.ts` has no runtime imports, so the same file runs in Node as `new Synth(rate).render(left, right)`. Sample-rate filter and envelope coefficients are precomputed in the constructor, and undriven modal resonators and unity-cutoff voices take fast paths. The checks and the benchmark render the exact code the page plays.
 
@@ -137,7 +137,7 @@ A note starts on one of four fixed pools, chosen by its compiled patch. A fifth 
 
 When a pool is full the quietest voice gives way. A voice on the play bus is never taken for the world or the music, and neither is one on the head bus.
 
-There are four buses (`BUS`): `world`, `music`, `play` and `head`. The head bus is for what is heard inside the head: the Cleave's and Time's own sounds. Three `SET` values act on the world bus alone and never reach the head bus: `worldHush` (0 none to 1 silent), `earMuffle` (a two-pole low-pass in Hz, 20,000 for none) and `hillGain` (how much of the world bus is sent to the hills). All three default to no effect, and with them at their defaults the synthesiser renders the same samples as before they existed.
+There are seven buses (`BUS`): `world`, `music`, `play` and `head`, and `vehicle`, `impact` and `ambient`, which [the racing mix](#the-racing-mix) sorts into its tiers. The head bus is for what is heard inside the head: the Cleave's and Time's own sounds. Three `SET` values act on the world bus alone and never reach the head bus: `worldHush` (0 none to 1 silent), `earMuffle` (a two-pole low-pass in Hz, 20,000 for none) and `hillGain` (how much of the world bus is sent to the hills). All three default to no effect, and with them at their defaults the synthesiser renders the same samples as before they existed.
 
 **The hills** are one delay line a side, fed from the world bus: what is sent comes back 0.71 s later through a 1,250 Hz low-pass, and 0.34 of that goes round again. Their answer returns into the world bus, so it is hushed and dulled with the rest. The line is not run while nothing is sent and it has been silent for two trips.
 
@@ -154,11 +154,20 @@ flowchart LR
   LP --> PB[play bus]
   LP --> RS[room send]
   LP --> HB[head bus]
-  B[beds and the driven vehicle] --> WB
-  RS --> RM[room: 12 ms pre-delay, 4-line damped FDN + 4-tap early reflections] --> WB
-  WB --> HL[hills: 0.71 s, 1,250 Hz low-pass, 0.34 fed back] --> WB
-  WB --> WH[worldHush, then earMuffle low-pass] --> SUM[sum x master]
-  MB --> DK[ducked under a loud world, then compressed] --> SUM
+  LP --> AB[ambient bus]
+  LP --> IB[player tier: impact and vehicle buses, never ducked]
+  B[beds] --> AB
+  DV[the driven vehicle] --> IB
+  WB --> DW[world tier: DUCK gain and low-pass]
+  AB --> DA[city tier: DUCK gain and low-pass]
+  MB --> DR[radio tier: DUCK low-pass]
+  DW --> WB2[world bus, joined]
+  DA --> WB2
+  IB --> WB2
+  RS --> RM[room: 12 ms pre-delay, 4-line damped FDN + 4-tap early reflections] --> WB2
+  WB2 --> HL[hills: 0.71 s, 1,250 Hz low-pass, 0.34 fed back] --> WB2
+  WB2 --> WH[worldHush, then earMuffle low-pass] --> SUM[sum x master]
+  DR --> DK[ducked under a loud world, then compressed] --> SUM
   PB --> SUM
   SUM --> MU[muffle low-pass: under the sea, in a car]
   MU --> HS[head bus joins]
@@ -177,16 +186,16 @@ The limiter's look-ahead is why a key on an instrument leaves the synthesiser 3 
 
 | What happens | What is heard | Where |
 | --- | --- | --- |
-| A tool is used | the hammer plays the struck material's `HIT` and `BREAK` patches, a charge its `BREAK` alone; the torch, brick and cannon have their own; `Cleave` (and the older `Cutter`) plays `WORLD.cut` on what it met | `used()` |
+| A tool is used | the hammer plays the struck material's `HIT` and `BREAK` patches, a charge its `BREAK` alone; the torch and brick have their own, and the cannon calls `combat.cannonFire()`; `Cleave` (and the older `Cutter`) plays `WORLD.cut` on what it met | `used()` |
 | The Cleave, beat by beat | on the head bus: `cleaveAim` as the point is taken out; `cleaveDraw`, one held tone bent up as the stroke lengthens; on release `cleaveStrike` drawn and struck again 127 ms on, with the world bus hushed by 0.92 for 0.42 s; as the cut lands a boom in the head, concrete breaking out in the world, and the hills opened | `cleave(phase, intensity)` |
 | Time stopped or wound back | the world bus hushed by 0.7 and dulled to 380 Hz for as long as it lasts; on the head bus the `rewind` patch as a deep stroke when time stops, a clock once a second while it stands and up to twelve times a second while it is wound back | `rewind(state, speed)` |
 | A blast landing close | the world bus silent for 50 to 300 ms, the ears dull after (down to 700 Hz) and clearing over a few seconds, and the hills opened so that its boom comes back off them. The page calls it; `blast()` alone does not | `blastHush(strength)` |
 | A blast | a crack for those near and a boom that carries, late by distance. A blast under 8 cells (the hammer) plays nothing here: the hammer is heard through `used()` | `blast()` |
 | The solver's report | a living thing striking something (`told.struck`, with its speed and material): a person bumping a car or wall is silent at walking speed and plays a muted `bodyBump` when running, while vehicle impacts play damped `carBump`, `carCrunch` at speed and `BREAK.glass` on severe crashes (never ringing `HIT.steel`); loose bodies whose speed changed sharply play their five heaviest blows and fold the rest into the rubble's grinding bed; a living body (a driven car, a person) is never read this way, so speeding up and braking make no sound of their own | `told()` |
-| Glass turning to dust | the glass `BREAK` patch | `told()` |
+| Glass turning to dust | the glass `BREAK` patch (`amount >= 1`, including single-cell bullet glass chips) | `told()` |
 | Each frame | rain, wind (stronger with height and speed), fire (louder and closer with more flames nearby), surf (the sea looked for in eight directions), the sea overhead | `frame()` |
 | Walking | a step every 75 cm with the eye at head height, hard, soft or loose by the ground's paving | `frame()` |
-| Driving | engine, tyre and road beds from `drive()`, whose `boost` sets the turbo whine; one-shots from `carEvent()` (door, start, shift, pop, landing); damped collisions from `carCrash()`; a two-note `horn()` | called from `engine/page/living.ts`, through the hooks `main.ts` hands it |
+| Driving | engine, tyre and road beds from `drive()`, whose `boost` sets the turbo whine; one-shots from `carEvent()` (door, start, shift, pop, landing); damped collisions from `carCrash()`; a two-note `horn()`; pausing (`setPaused(true)`) silences continuous vehicle/world beds, releases held horns/sirens, and hushes the world bus while keeping music/radio and head buses live | called from `engine/page/living.ts`, through the hooks `main/living-wiring.ts` / `main/tools-api.ts` hand it (paused from `main/frame-loop.ts`) |
 | Driving fast past something | a pass-by whoosh, and the radio | `radio.ts`, below |
 | A made thing | its own `hit` and `break` in place of its material's; one with a surface can be played | [things.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/things.ts) |
 | A rule's sound | a kept word or the rule's own patch, placed where the rule says, or following someone | `sounded()`, `follows()` |
@@ -196,7 +205,7 @@ The world's own patches are in [kinds.ts](https://github.com/voxelwright/voxelwr
 
 ## Combat, lightsabers, ballistics and tennis
 
-[combat.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/combat.ts) exports `COMBAT_PATCHES` (strict data patches validated by `patch.ts`) and `combatSound(voice)`, a self-contained foley controller that drives `dsp.ts` through the standard `Sound` interface without modifying the worklet:
+[combat.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/combat.ts) exports `COMBAT_PATCHES`, `WEAPON_PATCHES`, `IMPACT_PATCHES`, and `VOCAL_PATCHES` (strict data patches validated by `patch.ts`) and `combatSound(voice)`, a self-contained foley controller that drives `dsp.ts` (and `ai.ts` pack cues when loaded in `manifest.json`) through the standard `Sound` interface without modifying the worklet:
 
 | System | Patches | Controller methods & behavior |
 | --- | --- | --- |
@@ -204,6 +213,8 @@ The world's own patches are in [kinds.ts](https://github.com/voxelwright/voxelwr
 | Blade friction & blunt strikes | `bladeStab`, `bladeScrape`, `bluntHit` | `bladeStab({ force, dur, pullOut, material })` and `bladeScrape({ force, dur, speed })` drive noise-excited modal resonators (`how: 'rubbed'`); `bluntHit({ force, material })` plays a damped low-mid impact thud |
 | Lightsaber / plasma blade | `saberIgnite`, `saberRetract`, `saberHum`, `saberHumHarmonic`, `saberSwing`, `saberClash` | `saberIgnite()` plays snap-hiss ignition and holds a continuous dual-oscillator warm plasma hum (`saberHum` + detuned `saberHumHarmonic`); `saberUpdate(speed, angularSpeed, clashing, at)` (aliased `updateSaber`) bends both oscillators with velocity-driven Doppler pitch and filter-brightness sweeps, triggers fast-swing air sweeps, and fires high-voltage plasma clash crackles; `saberRetract()` releases the hum with a descending retraction whine |
 | Ranged ballistics & thermal laser | `bulletCrack`, `ricochet`, `shockwaveBoom`, `shockwaveCrack`, `shockwaveOccluded`, `laserSizzle`, `laserHum` | `bulletCrack({ speed })` plays a supersonic N-wave crack/whiz; `ricochet()` plays a fast downward-chirping metallic zing; `shockwaveBoom({ occluded })` layers an open-air shock crack with the boom or crossfades to a low-pass muffled sub-thump when occluded; `laserSizzle({ active, heat, dur })` and `laserStop()` run continuous or timed thermal laser hum and ablation sizzle |
+| Firearms & mechanical foley | `WEAPON_PATCHES` (`sixSeven*`, `deagle*`, `mac10*`, `ak47*`, `awp*`, `weaponBoom`, `awpBolt`, `awpZoom`, `reload`, `dryFire`, `shellCasing`, `rocketLaunch`, `cannonFire`) | `sixSeven()`, `deagle()`, `mac10()`, `ak47()`, `awp()` (and `gunshot()`) layer supersonic synth transients, chamber body punch, `weapon_boom`, and delayed `shellCasing()` tinkles; `awpBolt()` (`weapon_bolt`), `awpZoom()`, `reload()` (`weapon_reload`), `dryFire()` (`weapon_dryfire`), `rocketLaunch()`, and `cannonFire()` cover mechanical cycling and launchers |
+| Material bullet impacts & vocals | `IMPACT_PATCHES`, `VOCAL_PATCHES` | `bulletImpact(mat, at, dist)` plays material-specific hits (`steel`, `concrete`, `brick`, `wood`, `glass`, `water`, `flesh`, and `headshot` dink) via `impact_*` / `headshot_dink` or synth fallback; `npcVocal({ seed, voice, kind })` triggers deterministic male/female hit/pain reactions (`npcVoiceOf(seed)` -> `npc_hit_*` / `npc_pain_*`); `policeShotsFired()` triggers cooldown-throttled police/witness dispatch radio (`police_shots_fired`) |
 | Tennis mini-game | `tennisPop`, `tennisFrame`, `tennisBounce`, `tennisNet` | `tennisBounce({ surface, velocity })` pitches the hollow-sphere court bounce by surface (`hard` > `clay` > `grass`); `tennisPop({ velocity, sweetSpot })` blends tight stringbed resonance at the sweet spot with a duller off-center frame-hit clank near the rim; `tennisNet()` snaps the net cord |
 
 Every patch stays within `CEILING` (-1 dBFS) even when all systems fire together.
@@ -229,11 +240,11 @@ Three things change while you drive.
 
 - The horn ducks the radio by 60%. A hard landing or a crash ducks it for a moment. It never drops below 32%, and it comes back slowly.
 - Playback continues seamlessly between the landing page, walking on foot, and getting in or out of a car.
-- The radio remembers the last station or playlist you used and the exact track and timestamp where you stopped (`localStorage` `voxelwright.radio.pref`, with `ai.ts` `getTrackPosition` / `setTrackPosition` and YouTube `getCurrentTime` / `seekTo`), resuming from that moment when you press Play, switch back to that station, or reload the page.
+- The radio remembers the last station or playlist you used and the exact track and timestamp where you stopped (the save's `voxelwright.radio.pref`, with `ai.ts` `getTrackPosition` / `setTrackPosition` and YouTube `getCurrentTime` / `seekTo`), resuming from that moment when you press Play, switch back to that station, or reload the page.
 - The now-playing line and the station toast name the song and the station, never the model or synth that made it; `test/radio.mjs` fails if a generator credit shows.
-- The radio starts off for new players and stays off when they enter a car. Press N or Play to start Bay Drive FM, or choose a station in the Radio picker. A `?radio=` override can set the starting station.
+- The hosted Car Podium opens with Bay Drive FM and remembers the listener’s choice. In the city, the radio starts off for new players and stays off when they enter their own car, while entering an NPC car turns on a random station and re-entering that car plays the last station used in it. Press N on foot, Q while driving, or Play to start or choose a station in the Radio picker. A `?radio=` override can set the starting station.
 
-Open the picker from the Radio key (bottom-left/top-left on the landing page, top-right beside Phone on foot, top-right rail while driving), `Shift+N` (`R` while driving), Radio in settings, or by tapping the station toast. YouTube plays through its embedded player. Spotify and Apple Music are behind `?radio_providers=all` and require provider configuration. The horn and crashes also duck streaming audio. Whenever radio is active, `pwa.ts` mirrors the active station or streaming track to `navigator.mediaSession` so lock screens, Control Center and hardware media keys control playback and station or track changes.
+Open the picker from the Radio key (bottom-left/top-left on the landing page, top-right beside Phone on foot, top-right rail while driving), `Shift+N` on foot (`Q` while driving), Radio in settings, or by tapping the station toast. YouTube plays through its embedded player. Spotify and Apple Music are behind `?radio_providers=all` and require provider configuration. The horn and crashes also duck streaming audio. Whenever radio is active, `pwa.ts` mirrors the active station or streaming track to `navigator.mediaSession` so lock screens, Control Center and hardware media keys control playback and station or track changes.
 
 **Pass-by whooshes.** Above 70 km/h, a `whoosh` patch (a band of noise sweeping from 2,800 Hz down to 260 Hz) and a lower `whooshTail` 55 ms later are played on the side something passes. They are triggered three ways:
 
@@ -298,16 +309,51 @@ What people say has no voice unless the address asks for one. In a shared world,
 | `?music=1` | the place's music |
 | `?voices=babble` or `?voices=speech` | a voice for what people say (shared world only) |
 | `?radio=0`, `?radio=1`, `?radio=baydrive`, `twinpeaks` or `fillmore` | the car radio's first station: off, Bay Drive FM, or the one named |
+| `?engines=sim` | each combustion car plays its own simulated engine (below) instead of the shared engine beds; the same as Settings → Engine sound → Simulated, for this visit |
+
+## A car's own engine
+
+With **Settings → Engine sound → Simulated** (or `?engines=sim`), every combustion car plays its own engine, simulated. The choice can be switched while driving, to hear the two side by side, and it is kept in the browser (`vw.engineSound`). It is Shared by default until it sounds like a real engine: the owner's first listen (December 5, 2026) found it right as a simulation but far from a recording, and that work continues in #715. The Richter K3's engine is the first on the simulator's new sound (below); nobody has yet listened to it beside a recording. [engine-sim](https://github.com/ange-yaghi/engine-sim) by Ange Yaghi (MIT), kept and changed in [tools/engine-sim](https://github.com/voxelwright/voxelwright/tree/main/tools/engine-sim), simulates the crank, pistons, valves and gas of a real engine design and makes its sound from the exhaust. Nothing is simulated while you play: [engine-loops.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/engine-loops.mjs) renders each engine ahead of time and the page plays the loops.
+
+| Car | Engine |
+| --- | --- |
+| Richter K3 | BMW B58 3.0 L inline-six turbo |
+| sports coupe | 4.5 L flat-plane V8 |
+| Apex Courier RS | 2.5 L turbo flat-four, unequal-length headers |
+| blue saloon, and any car a player makes | 2.0 L inline-four |
+| delivery van | 3.5 L 60-degree V6 |
+| box truck | 7.4 L big-block V8 |
+| kart | 206 cc single (a racing kart's four-stroke) |
+| FogRunner 150 moped | 150 cc single |
+
+Which car plays which engine is [profiles.json](https://github.com/voxelwright/voxelwright/blob/main/tools/engine-sim/engines/voxelwright/profiles.json): its `match` is tested against the car's name. Electric cars and scooters keep their own beds.
+
+**How a set is made.** For each engine, `engine-loops.mjs` holds the crank on engine-sim's dynamometer at a ladder of rpm from idle to redline, each rung at most 28% above the last, once with the throttle open (on load) and once closed (off load: the car coasting, the engine turned by the wheels). From each render it cuts a loop of a whole number of engine cycles (two turns of the crank), about 1.2 s, on the crank marks the renderer writes, and folds its last 30 ms over its first so it comes round without a click. Each loop is set to a designed loudness, from -27 dB at idle to -17 dB at redline on load, and off load 4 dB under that at idle (the game idles on the off-load set) and 8 dB under at redline, and the loops are laid end to end, each twice, in one MP3 per engine (about 0.5 MB). The manifest's `engines` entry says where each loop's window starts. The window starts half a loop in, so if a browser's decoder shifts the file by a few milliseconds the window still holds the same periodic sound.
+
+**An engine that is not held still.** A real engine never repeats a cycle: each burn is a little faster or slower than the last, the crank speeds up at every firing, and an idle wanders by half a percent to a percent. Measured against steady recordings of three real idles, the first renders were the same cycle over and over (0.98 like themselves a cycle later, where the recordings are 0.82 to 0.93) and the Richter's "idle" was not burning at all. The simulator now draws each burn (how fast the flame goes, how long its kernel takes, and now and then a partial burn or a misfire), and makes the sound from what leaves the tailpipe: the pipe breathing, each firing's sharp edge less what the silencers take off, and the hiss of the gas through the exhaust valves, which comes in a burst with each firing and grows with load. A profile with `"load": "soft"` is rendered driving a car through a driveline that gives, and with `"free_idle": true` its idle is the engine idling by itself on a governor, in a 4 s loop. The Richter K3's engine is the only one moved over so far; its idle loop is now 0.85 like itself a cycle later and 0.40 four cycles later, and its file is 583 KB. The other seven are still held rigidly and use the simulator's first sound.
+
+**How it plays.** [sim-engine.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/sim-engine.ts) cuts each loop out of the decoded file and hands them to the synthesiser's audio thread ([dsp.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/dsp.ts) `EngineLoops`, the `village-engine` worklet). The game's rpm (0.15 at idle, 1 at the shift) becomes the engine's own between its idle and redline. Every loop is read from one engine phase, the cycles turned so far, so each sounds at exactly that rpm and the two rungs either side are in step; they are crossfaded by amplitude on log rpm. When the loops arrive, each rung's mean cycle is lined up with its neighbour's, so a decoder that shifts the file cannot put them out of step. Rungs left at random phases cancelled each other by up to 17 dB between rungs, and differently on every drive; in step the level stays within 2.2 dB. The pedal crossfades on load and off load (equal power, eased over 60 ms). It goes into the same cabin and vehicle acoustics as the other driven beds. While it sounds, the shared `engine` and `engine_high` beds and the synthesiser's engine stay silent; the `turbo` whistle, tyres, road and foley are unchanged. Until a car's engine has loaded, or when there is no engine pack, the shared beds play as before.
+
+**Checked by** `node engine/test/engine-loops.mjs`: each loop turns within 2% of the rpm it is played as and sits on the harmonics of its own engine cycle (rpm / 120 for a four-stroke), at least 6 dB above the gaps between them and above the same comb a semitone off, there is no click where it comes round, the window is periodic, the player's level between any two rungs stays within 3 dB at any start phase (and the check fails when the rungs are put out of step), off load is at least 3 dB under on load, and on load does not get quieter as rpm rises. An engine that idles by itself is held differently at idle: its loop must be 0.6 to 0.93 like itself one cycle later (a held or motored engine is 0.98, and that check fails on the Richter's old file), the comb is not applied to it (a 1% wander moves its 48th harmonic half a tooth, and real idles score 0 to 23 dB on it), and between it and the rung above the level may dip 4 dB, since a firing idle and a driven engine are different sounds. It also holds the player's sums and that every car in `profiles.json` gets its engine.
+
+To change an engine, edit its `.mr` under `tools/engine-sim/engines/voxelwright/`, then:
+
+```sh
+uvx cmake -S tools/engine-sim -B tools/engine-sim/build && uvx cmake --build tools/engine-sim/build -j 16
+node engine/sound/engine-loops.mjs --only b58
+node engine/test/engine-loops.mjs --only b58
+```
 
 ## AI audio (Google AI Lyria 3 music + fal.ai ElevenLabs SFX v3)
 
-When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.json`, [ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/ai.ts) replaces procedural place music and car radio FM stations (`baydrive`, `twinpeaks`, `fillmore`) with **Google AI Lyria 3** tracks, and replaces all 16 continuous ambient/vehicle beds and 101 built-in world, vehicle, combat, delivery, and stunt SFX with **fal.ai ElevenLabs Sound Effects v3** clips.
+When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.json`, [ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/ai.ts) replaces procedural place music and car radio FM stations (`baydrive`, `twinpeaks`, `fillmore`) with **Google AI Lyria 3** tracks, replaces all 16 continuous ambient/vehicle beds and 101 built-in world, vehicle, combat, delivery, and stunt SFX with **fal.ai ElevenLabs Sound Effects v3** clips, and serves 17 recorded combat, impact, vocal, and weapon-handling Foley cues (`PACK_SFX_CUES` / `PACK_SFX_ITEMS` in [ai-catalog.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/ai-catalog.mjs)) extracted from Nox Essentials (CC0) and Sonniss GDC 2026 (EULA) archives by [engine/sound/packs/](https://github.com/voxelwright/voxelwright/tree/main/engine/sound/packs).
 
 - **Powertrain-aware vehicles & autonomous Waymo/PayMo audio**: Driven vehicles route distinct beds, one-shot foley, and horns by powertrain (`SET.engineKind` via `powertrainOf` in [living.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/living.ts)):
-  - **Combustion cars**: dual-RPM `engine` + `engine_high` crossfade, `turbo` boost whistle, 6-speed shifts, and exhaust overrun pops.
+  - **Combustion cars**: each car's own simulated engine (see [A car's own engine](#a-cars-own-engine)); the shared dual-RPM `engine` + `engine_high` crossfade plays until it loads or when there is none. Also the `turbo` boost whistle, 6-speed shifts, and exhaust overrun pops.
   - **Electric cars** (PayMo robotaxis, Pious Hybrid, EVs): single-speed direct drive with low-speed AVAS harmonic hum (`ev_hum`), smooth traction inverter whine (`ev_motor`), soft power-latch door (`world_ev_door`), boot chime (`world_ev_start`), and electric torque surge (`world_ev_boost`) with zero combustion shift or exhaust pops.
   - **Electric scooters** (`VoltZip E-Scooter`): brushless hub-motor whirr (`scooter_motor`), light 10-inch wheel asphalt buzz (`scooter_roll`), rental unlock/lock digital chirps (`world_scooter_unlock`/`lock`), metallic handlebar bell (`world_scooter_bell`), and light curb landing clack (`world_scooter_thump`).
   - **Autonomous robotaxis in SF traffic**: spatialized passing AVAS hum (`waymo_avas`) plus lifelike stuck-in-traffic cues (`world_waymo_stuck_chime`, `world_waymo_hazard_tick`, `world_waymo_lidar_scan`, `world_waymo_brake_sigh`, `world_waymo_support_beep`, `world_waymo_reverse`, and `world_waymo_yield`).
+  - **Police & emergency sirens (CC0)**: spatialized `police_wail` and `police_yelp` siren loops (falling back to the `policeSiren` synth voice under `?audio=synth`), plus Audio Studio-editable `police_hilo`, `police_piercer`, `police_wail_alt`, `police_yelp_alt` beds and `police_airhorn` / `police_manual_blip` one-shots from Freesound pack `3714` (`guitarguy1985`, CC0).
 - **Same spatialization and ceiling**: Every AI sample and bed routes through Web Audio distance attenuation, stereo panning, speed-of-sound delay (`far / 343` s), distance low-pass, underwater/cabin muffle, Cleave/Time `worldHush`, music ducking, and a shared `-1 dBFS` master ceiling stage on `voice.out`. MP3 warmup is deferred until `AudioContext` unlocks so cold page load stays under the wire budget. Decoded PCM `AudioBuffer`s are split into two bounded LRU pools: streaming tracks/beds (`BUDGET.audioCacheBytes`: 16 MiB on phones, 48 MiB on tablets, 192 MiB on desktop) and a dedicated short-SFX pool (`sfxCache`: 4 MiB on phones, 12 MiB on tablets, 32 MiB on desktop). Stream eviction always drops idle tracks/beds oldest-first and never evicts the newly admitted buffer or any currently playing bed or track (temporarily exceeding the cap instead of silencing audio), while short one-shot SFX never share eviction pressure with music/beds/radio and never thrash; on a cold SFX miss, `playSfx` starts lazy decoding in the background and returns `false` so `sound.ts` plays the AudioWorklet synth fallback immediately (never silent on slow decodes and never double-played late). Phones also skip eager bed warmup and multi-variation SFX pre-decoding, lazy-loading each bed/clip on demand, and preload the next radio station track only when its decoded PCM fits alongside playing audio.
 - **Automatic fallback**: Playable instruments (`instrument.ts`), custom realm-rule patches (`plugins/sound`, `kept/`), custom realm-rule musical modes (`world.music({ mode })`), and any cue absent from `manifest.json` fall back transparently to `dsp.ts`.
 - **Generating or importing assets**:
@@ -323,6 +369,10 @@ When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.
 
   # Or import exported .mp3/.wav tracks from Google Flow Music (flowmusic.app)
   node engine/sound/generate-ai-audio.mjs --import /path/to/flow-music-exports
+
+  # Rebuild pack inventory metadata and extract/verify recorded Nox & Sonniss combat Foley cues (<5 ms onset, <= -1 dBFS)
+  node engine/sound/packs/inventory.mjs
+  node engine/sound/packs/extract.mjs --verify-only
   ```
 
 Pass `?audio=synth` (or toggle **Google AI (Lyria)** vs **Procedural Synth** in `/page/sound/lab.html`) to A/B compare against the AudioWorklet synthesiser. See the [google-ai-audio skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/google-ai-audio/SKILL.md) for API details and limits.
@@ -382,10 +432,33 @@ It serves a local studio web app at `http://127.0.0.1:5750` (`engine/sound/workb
 - Inspect every sound, bed, place music track, and FM radio track alongside its prompt, model, duration, prompt influence, variations, loop/LUFS settings, and waveform.
 - Quickly regenerate any sound with the same or edited settings (`fal-ai/elevenlabs/sound-effects/v3` or Gemini `lyria-3-clip-preview` / `lyria-3-pro-preview`), upload a local audio file, or import from an HTTP(S) audio link into a staged preview draft — A/B compare against the saved audio, then save to `engine/page/sound/ai/` and `manifest.json` or discard.
 - Manage FM car radio stations: create new custom stations, edit metadata, add tracks (by AI generation, file upload, link, or existing library track), reorder playlists, and remove tracks. Custom stations and multi-track playlists load automatically in-car via `manifest.json`.
-- The page is a night console built on the [Voxelmorphism kit](/kit)'s slim look (`data-vx-look="slim"`): low-profile machined keys, latching band keys for mode switching, dials for prompt influence, LUFS and monitor volume, faders for duration, crossfade and seek, switches for loop, normalize and stage-as-draft, and lit wells for waveforms. The server sends `engine/kit/`, `engine/blocks/` and `engine/probe/` itself (TypeScript with its types stripped, as `engine/kit/tools/serve.mjs` does), so the kit draws with the engine's renderer from the same origin on `127.0.0.1` and through Tailscale Serve. The library list keeps its own plain rows so 101 cues cost no GPU canvases; the detail pane is released and adopted again on every rebuild.
+- The page is the **AW–02** mastering console built on the [Voxelmorphism kit](/kit)'s slim look (`data-vx-look="slim"`, with a 4-finish switcher for `alloy`, `walnut`, `smoke`, and `opal` and warm walnut side-cheek trim): a 54 px top deck with latching mode keys and zero-shift morphing `Save all` / `Regenerate` actions, flush-left library status indicators with middle-truncated asset paths and eased scroll fade, a recessed OLED `FIELD SCOPE` waveform well, an ordered `-24 -12 -6 -3 0` dBFS stereo segmented VU meter, LED-pipped spun-brass dials (`data-vx-pips`) for monitor trim, prompt influence, LUFS and monitor volume, faders for duration, crossfade and seek, switches for loop, normalize and stage-as-draft, and instant-open `data-vx-instant` MCP dialog. The server sends `engine/kit/`, `engine/blocks/` and `engine/probe/` itself (TypeScript with its types stripped, as `engine/kit/tools/serve.mjs` does), so the kit draws with the engine's renderer from the same origin on `127.0.0.1` and through Tailscale Serve. The library list keeps its own plain rows so 101 cues cost no GPU canvases; the detail pane is released and adopted again on every rebuild.
 - Keys: Space plays or stops, ↑ and ↓ move through the list, R regenerates, ⌘S (Ctrl+S) saves the selected draft. Below 860 px wide the page shows the list or the detail, with a back key, 44 px touch targets and 16 px fields; below 560 px the forms take one field to a row. A phone on its side (at most 520 px tall, at least 640 px wide) gets one row of mode keys, one row of transport, and the library beside the detail. The bars run edge to edge, and the notch insets pad only their contents. No pane scrolls sideways.
 - **MCP access (`voxelwright-audio`)**: `engine/sound/workbench/mcp.mjs` (wired in `.mcp.json`, `.claude/settings.json`, `.codex/config.toml`, and `.agents/plugins/voxelwright-audio/`, and mounted at `POST /mcp` on the workbench server) exposes 17 tools so AI agents can inspect, regenerate, import, save drafts, and manage radio stations with live SSE updates in the browser UI.
 - **Public hosting (`audio.voxelwright.world`)**: `deploy/assemble-audio.mjs` and `deploy/audio-worker.mjs` serve the bundled UI, kit, and fallback audio directly from Cloudflare Workers Static Assets for public read-only listening, while locking all edits, drafts, staging audio, and remote MCP behind Cloudflare Zero Trust Access and forwarding live API/`ffmpeg` operations to `engine/sound/workbench/server.mjs --mode hosted` (`deploy/audio-server/`).
+
+## The racing mix
+
+While you race, `mixer.ts` ducks the mix by priority, in the manner of RAGE's. There are four tiers, highest first:
+
+| Tier | What is in it | Ducked? |
+| --- | --- | --- |
+| Player | the engine, turbo, tyre and road beds, the vehicle's own foley, your horn, crashes and pass-by whooshes (`BUS.impact`, and `BUS.vehicle`) | never |
+| World | everything else on the world's bus (`BUS.world`): blasts, breaking things, rubble, tool blows, steps, combat, a rule's sounds, the radio's tuning clicks | a little |
+| Radio | the FM stations, the place's music, and an external stream's volume | a lot |
+| City | rain, wind, surf, fire, far robotaxis and traffic horns (`BUS.ambient`) | the most |
+
+Five flags say what the race is doing. Each lowers the lower tiers by some decibels and takes the top off them, with its own attack and release (seconds to cover 90% of the way). Depths add, to at most -30 dB; the low-pass is the lowest of those on.
+
+| Flag | Where it comes from | Attack / release | World | Radio | City |
+| --- | --- | --- | --- | --- | --- |
+| `zoneSlowMo` | the page: `voxelwright:zone` with `{ active }`, or `hearing().racing('zoneSlowMo', on)` | 0.12 s / 0.9 s | -4 dB, 5 kHz | -10 dB, 1.8 kHz | -14 dB, 1.4 kHz |
+| `inTunnel` | read each frame from the room `acoustics.rs` measured (enclosure 0.6 and RT60 0.9 s to enter, 0.45 and 0.7 s to leave) | 0.25 s / 0.7 s | none | -2 dB | -12 dB, 2.5 kHz |
+| `nearMiss` | `voxelwright:nearmiss`, held 0.6 s | 0.03 s / 0.5 s | -2 dB | -6 dB, 5 kHz | -6 dB |
+| `pursuitBreakerSmash` | `voxelwright:pursuit-breaker-smash`, held 1.4 s | 0.015 s / 1.1 s | -3 dB | -16 dB, 1.2 kHz | -18 dB, 1 kHz |
+| `highSpeed` | the driven car's speed, on at 130 km/h and off under 110 | 0.5 s / 1.2 s | none | -2 dB | -6 dB, 8 kHz |
+
+The ducks reach the synthesiser as six numbers (`DUCK`: a gain and a cutoff for the world, radio and city tiers). It applies them before the room, and what a ducked tier sends to the room goes down with it, so the room's signature (`acoustics.rs`: RT60, early reflections, breach diffraction) is never touched: a crash in a tunnel keeps the tunnel's tail while the weather and the radio sink under it. The sample layer is told the same gains: the radio and the beds it plays are scaled by the tier's gain, and a one-shot is scaled when it is played. The low-pass reaches the synthesiser, one-shot samples, the AI pack's music bus (one filter at its head) and its city beds (rain, wind, fire, surf, robotaxi hum, through their own filters). The player's beds share a bus with the city's, so they are never filtered. The matrix stacks with the older duckers, which are still there: the synthesiser's own world-over-music sidechain, and the horn and crash duck in `radio.ts`. With every flag on, the radio and the city reach the -30 dB floor. The page raises both events itself (`features/racing-mix.ts`): the Zone while a spell has slowed the world below 0.6 of its pace (until it is back above 0.8), and a pursuit-breaker smash when the driven car crashes hard (a crash strength of 0.6 or more) above 50 km/h while a police or ambulance siren is on in the street. The Race Tuner's Audio ducking sets the mixer's `scale` (0 to 2): every depth is multiplied by it and every dulling goes that much of its way, so 0 never ducks and 1 is the matrix above.
 
 ## Checks
 
@@ -403,6 +476,7 @@ node test/drive-quiet.mjs # the real page and Chrome
 node test/radio.mjs     # Node, then the installed Chrome (--node-only for Node alone)
 node test/sound-combat.mjs # Node only: offline DSP checks for combat, lightsabers, ballistics, and tennis
 node test/acoustics.mjs    # Node only: compiled Wasm core voxel acoustics + Synth early reflections, RT60, breach diffraction & CEILING
+node ears/race-mix.mjs     # Node only: the racing mix, a fixed ten-second race through the ducking matrix
 node test/ai-audio.mjs  # Node + Chrome: Lyria 3 CLI/importer/slicer + real Web Audio Google AI playback & ceiling
 node test/audio-workbench.mjs # Node + Chrome: Audio Workbench service, HTTP + stdio MCP, radio CRUD & web UI
 node test/listen.mjs --out clip.webm   # not a check: records picture and sound together
@@ -415,14 +489,27 @@ node test/listen.mjs --out clip.webm   # not a check: records picture and sound 
 | `sound` | patches do what their words say (steel rings longer than brick, a bigger piece is lower, strings are in tune), the form refuses what is not a patch, nothing passes the ceiling, and what a block costs |
 | `sound-combat` | every combat, lightsaber, ballistic, and tennis patch validates as strict data, renders non-silent output under `CEILING` with zero NaN/Inf, and hits its spectral/modulation checks (`parryClash` brighter than `bluntHit`/`shockwaveBoom`, `saberUpdate` Doppler pitch/brightness modulation, open vs occluded shockwave, sweet-spot vs rim tennis pop) |
 | `acoustics` | compiled Wasm core 32–64 ray room probes (open sky vs concrete tunnel slap-echo vs concrete/wood/foliage rooms) and live wall-breach diffraction wired into `dsp.ts` `Synth` and `world.ts` `hearing()` at 44.1 and 48 kHz with zero NaNs and strict `CEILING` headroom |
+| `race-mix` (`ears/race-mix.mjs`) | a fixed ten-second race (cruise, tunnel, near miss, Zone, pursuit-breaker smash, recovery) rendered with the racing mix on and off, each tier measured as the synthesiser leaves it: the player's tier is identical sample for sample, the radio and city duck by what the matrix says and in tier order, each flag's attack and release are inside bounds, the low-pass dulls what it should, a tunnel crash keeps its RT60 and early reflections, the mix peaks under the ceiling with nothing dropped or reset, and the same race renders to the same samples |
 | `music` | the rules measure what they say, the search beats chance, every note is in the mood's scale, a handover leaves no hole and no click |
 | `judged` | the judge, above |
 | `heard` | the real page with its sound tapped as it leaves the synthesiser: what the page does makes the sound it should, when it should, as loud as it should |
 | `played` | the lab with real keys and touches: a key sounds the right note soon, a held note lasts as long as the key, a piano key let go is damped |
 | `sounded` | a rule's sound on the real server and page: placed where the rule put it, late by distance, and what no rule should send is not heard |
 | `drive-quiet` | a car driven on clear road up to about 55 km/h and braked plays no struck-material sound (a driven car's own speed changes once rang `HIT.steel` a few times a second) |
-| `radio` | each station composes in scale with no gap and stays under the ceiling, the tuning sounds and whooshes are bounded, a whoosh is silent below 70 km/h, pans to its side and sweeps down; in Chrome, N cycles stations, the name shows and fades, the station is remembered, the horn ducks it, and the near-miss event whooshes |
+| `radio` | each station composes in scale with no gap and stays under the ceiling, the tuning sounds and whooshes are bounded, a whoosh is silent below 70 km/h, pans to its side and sweeps down, and NPC cars start with a random station and remember the last station used per car; in Chrome, Q opens the full radio UI while driving (N and R do not), the name shows and fades, the station is remembered, the horn ducks it, and the near-miss event whooshes |
 
 `listen.mjs` records a clip for someone who was not there; it measures nothing. No check can say whether a hammer on brick sounds like one. That is what the lab is for.
 
 The [game-sound skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/game-sound/SKILL.md) holds the sources, measurements and limits behind all of this. The kit's interface cues in `engine/kit/src/core/sound.js` (recorded switch clicks and a few short synthesized cues) are separate from this engine; see [the kit](/kit).
+
+## Vehicle acoustics
+
+Vehicle acoustics are enabled by default. In landscape, press V while driving to switch views. Drive the same narrow street in chase and cockpit views, then pass under a roof with walls on both sides. Damage a window while seated and compare the seal before and after repair. Add `acoustics=0` to the URL and reload for the original mix with the same seat camera. Both sampled vehicle beds and the procedural engine, road and exhaust pop use this path.
+
+Five rays read the edited 10 cm world around the driven vehicle when it moves (`> 4` cells or `> 0.12` rad, spaced at least `0.06 s`, or every `0.25 s` stationary, and immediately on entering or leaving a car; cabin `seal` still updates every frame). The four horizontal rays reach 12.5 m and the roof ray reaches 6.5 m. Up to four voxel faces return directional echoes whose pitch follows the changing mirror-to-ear distance. Glass, concrete, steel and rock return brighter echoes than brick or plaster. Opposing lateral walls within 10 m and a roof feed the echoes back into a tunnel tail.
+
+To keep audio updates allocation-free during gameplay, `sound.ts` tracks sent `SET` values so unchanged parameters are not posted to the AudioWorklet each frame, and `sound/ai.ts` dirty-tracks `AudioParam` ramps and coalesces `refreshBeds()` across calls within the same turn via a microtask while starting newly audible beds synchronously.
+
+Inside an enclosed cockpit, eight nonzero stereo impulse-response taps model arrivals from 1.3 to 41 ms. A damped feedback line extends the decay to a nominal 80 ms RT60. The synthetic response uses a measured cabin decay as its target. Tap placement is approximate. Each window's damage reduces the seal, with full damage opening it. The game currently has no separately operable car window or door. [Kaplanis, figure 7](https://vbn.aau.dk/ws/files/549544266/PHD_Neofytos_Kaplanis_E_pdf.pdf#page=45)
+
+Run `node engine/test/acoustics.mjs` after building the core to check tunnel geometry, Doppler, transition sample steps and CPU on the current machine. The fixed vehicle buffers occupy about 75.4 KiB at 48 kHz (at most 105.3 KiB at higher rates), including two mix blocks and control data. Browser overhead and whole-tab iPhone memory require a device measurement.

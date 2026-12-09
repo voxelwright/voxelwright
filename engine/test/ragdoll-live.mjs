@@ -14,7 +14,7 @@ Object.assign(globalThis, {
 const noop = () => ({})
 const renderer = await wheels({
   createShaderModule: () => ({ getCompilationInfo: () => ({ messages: [] }) }),
-  createBindGroupLayout: noop, createPipelineLayout: noop, createRenderPipelineAsync: noop,
+  createBindGroupLayout: noop, createPipelineLayout: noop, createRenderPipelineAsync: async () => ({}),
   createBuffer: noop, createBindGroup: noop, queue: { writeBuffer: noop },
 }, 'rgba8unorm', {})
 const vehicle = {
@@ -24,7 +24,7 @@ const vehicle = {
 }
 const view = { eye: [0, 0, 50], forward: [0, 0, -1], up: [0, 1, 0], right: [1, 0, 0], tanHalf: 1 }
 for (let mask = 0; mask < 16; mask++) {
-  // The top four bits are not read (they were panels, #332): set, they change nothing.
+  // The top four bits are the chassis wear in fifteenths (#704; they were panels, #332): they change no wheel.
   for (let panels = 0; panels < 16; panels++) {
     const words = Uint32Array.of(11, 12, 21, 0, 3, 4, 0, 0, 0, 15 | (171 << 8) | (127 << 16) | (mask << 24) | (panels << 28), 0, 0, 0, 0)
     const f = new Float32Array(words.buffer)
@@ -34,8 +34,8 @@ for (let mask = 0; mask < 16; mask++) {
     const [live] = read(words).live
     assert.deepEqual(live, {
       id: 21, speed: 12.5, feet: 3, touches: 4, go: 0.75, turn: -0.25, rise: 1,
-      aloft: true, boosting: true, launching: true, needsRepair: true, boost: 171 / 255, burnout: 127 / 255,
-      frame: [0, 1, 0, 0], detachedWheels: mask,
+      aloft: true, boosting: true, launching: true, needsRepair: true, wrecked: false, boost: 171 / 255, burnout: 127 / 255,
+      frame: [0, 1, 0, 0], detachedWheels: mask, wear: panels / 15,
     })
     vehicle.detachedWheels = live.detachedWheels
     renderer.step(1 / 60, [vehicle], () => 0)

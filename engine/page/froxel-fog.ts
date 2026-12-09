@@ -15,6 +15,7 @@
 //     Blends volumetric fog cleanly in linear HDR: `color = color * transmittance + inScatter`.
 import { FAR, NEAR, shader, type V3 } from '../probe/gpu.ts'
 import type { View } from './march.ts'
+import { dtBlendAlpha } from './taa-config.ts'
 
 /** Default froxel grid dimensions (width x height x depth slices). */
 export const DEFAULT_FROXEL_DIMS: readonly [number, number, number] = [160, 90, 64]
@@ -30,7 +31,9 @@ export const MAX_FROXEL_WAKES = 32
 const METERS_PER_CELL = 0.1
 const INV_4PI = 1 / (4 * Math.PI)
 const GOLDEN_RATIO_CONJ = 0.6180339887498949
-const INJECT_UNIFORM_BYTES = 448
+const INJECT_UNIFORM_BYTES = 464
+/** The history blend inside a vehicle or blast wake, as the share of the new frame taken each 60 Hz frame. */
+export const WAKE_ALPHA_60HZ = 0.35
 const SAMPLING_UNIFORM_BYTES = 32
 const LIGHTS_BUFFER_BYTES = 16 + MAX_FROXEL_LIGHTS * 64
 const WAKES_BUFFER_BYTES = 16 + MAX_FROXEL_WAKES * 64
@@ -141,11 +144,11 @@ struct InjectUniforms {
   sunDirG: vec4f,
   // 10: sunColor.rgb, sunVisibility (0..1)
   sunColVis: vec4f,
-  // 11: ambientSky.rgb, sunShadowMode (0=none, 1=depth, 2=visibility)
+  // 11: ambientSky.rgb, sunShadowMode (0=none, 1=depth, 2=visibility, 3=toroidal SunMaps r32float)
   ambSkyMode: vec4f,
   // 12: ambientGround.rgb, shadowBias
   ambGroundBias: vec4f,
-  // 13: temporalAlpha, jitterPhase ([0, 1)), hasHistory (0/1), jitterEnabled (0/1)
+  // 13: temporalAlpha (dt-normalized), jitterPhase ([0, 1)), hasHistory (0/1), jitterEnabled (0/1)
   temporal: vec4f,
   // 14: prevNearDist, prevMaxDist, prevInvLog2Ratio, frameIndex
   prevDepth: vec4f,
@@ -163,6 +166,8 @@ struct InjectUniforms {
   oroTerrain: vec4f,
   // 27: xyz=coastalAdvectOrigin ((eye - coastalWind * time) * ridgeScale, f64), w=windShear
   oroAdvect: vec4f,
+  // 28: x=wake history alpha (dt-normalized), yzw=pad
+  timing: vec4f,
 }
 `
 
@@ -209,6 +214,7 @@ struct FroxelWakeBuffer {
 @group(0) @binding(5) var currScatter: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(6) var<storage, read> wakes: FroxelWakeBuffer;
 @group(0) @binding(7) var terrainHeightTex: texture_2d<f32>;
+@group(0) @binding(8) var sunMapTex: texture_2d<f32>;
 
 fn sliceToDepthLocal(sliceIdx: f32, invSlices: f32, nearDist: f32, log2Ratio: f32) -> f32 {
   return nearDist * exp2(clamp(sliceIdx * invSlices, 0.0, 1.0) * log2Ratio);
@@ -469,7 +475,31 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
         let bankAtten = exp(-depthIntoBank * u.heightFog.x * 0.18);
         sunVis *= mix(0.45, 1.0, bankAtten);
       }
-      if (u.ambSkyMode.w > 0.5) {
+      if (u.ambSkyMode.w > 2.5) {
+        // Toroidal voxel SunMaps lookup (r32float, f64-wrapped eyeU/eyeV/eyeS packed in sunShadowProj).
+        let sunU = u.sunShadowProj[0].xyz;
+        let invTexel = u.sunShadowProj[0].w;
+        let sunV = u.sunShadowProj[1].xyz;
+        let sunSide = i32(u.sunShadowProj[1].w);
+        let sunDirMap = u.sunShadowProj[2].xyz;
+        let eyeS = u.sunShadowProj[2].w;
+        let eyeU = u.sunShadowProj[3].x;
+        let eyeV = u.sunShadowProj[3].y;
+        let around = u.sunShadowProj[3].z;
+        let minVis = u.sunShadowProj[3].w;
+        let du = dot(relPos, sunU) * invTexel;
+        let dv = dot(relPos, sunV) * invTexel;
+        let edgeDist = max(abs(du), abs(dv));
+        if (edgeDist < around && sunSide > 0) {
+          let wrap = sunSide - 1;
+          let at = (vec2i(floor(vec2f(eyeU + du, eyeV + dv))) + sunSide) & vec2i(wrap);
+          let blocker = textureLoad(sunMapTex, at, 0).r;
+          let dVal = eyeS + dot(relPos, sunDirMap) + 0.5 / max(invTexel, 1e-6);
+          let rawLit = select(minVis, 1.0, dVal >= blocker);
+          let fade = smoothstep(around * 0.85, around, edgeDist);
+          sunVis *= mix(rawLit, 1.0, fade);
+        }
+      } else if (u.ambSkyMode.w > 0.5) {
         let sc = u.sunShadowProj * vec4f(relPos, 1.0);
         if (sc.w > 1e-4) {
           let sndc = sc.xyz / sc.w;
@@ -544,7 +574,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
         let prevVal = textureSampleLevel(prevScatter, linearSamp, vec3f(prevUv, prevW), 0.0);
         // Clamp to non-negative finite values before EMA blending; respond faster inside dynamic wake tunnels.
         let safePrev = max(prevVal, vec4f(0.0));
-        let wakeAlphaBoost = select(0.0, 0.35, wakeCarve < 0.96 || wakeRimBoost > 0.04);
+        let wakeAlphaBoost = select(0.0, u.timing.x, wakeCarve < 0.96 || wakeRimBoost > 0.04);
         let effAlpha = clamp(max(u.temporal.x, wakeAlphaBoost), 0.01, 1.0);
         result = mix(safePrev, result, effAlpha);
       }
@@ -836,6 +866,29 @@ export interface FroxelOrographicParams {
   }
 }
 
+export interface FroxelSunMapParams {
+  /** Single 2D `r32float` layer view from `SunMaps.layers[level]`. */
+  view: GPUTextureView
+  /** Sun-map basis vectors (`SunMaps.u`, `SunMaps.v`, `SunMaps.s`). */
+  u: V3
+  v: V3
+  dir: V3
+  /** World cells per sun-map texel (`1 << level`). */
+  texel: number
+  /** Width/height of the toroidal sun map in texels (`SUN_SIDE`). */
+  sunSide: number
+  /** Active half-span in texels around the camera (`SUN_AROUND * SUN_TILE - 2`). */
+  sunAroundTexels: number
+  /** Camera wrapped U texel coordinate `mod(dot(eye, u) / texel, sunSide)`, computed in f64. */
+  eyeU: number
+  /** Camera wrapped V texel coordinate `mod(dot(eye, v) / texel, sunSide)`, computed in f64. */
+  eyeV: number
+  /** Camera sun-axis offset `dot(eye - anchor, dir) + sunFar`, computed in f64. */
+  eyeS: number
+  /** Shadowed floor visibility in `[0, 1]` so shadowed canyons retain soft ambient bounce (default `0.14`). */
+  minVisibility?: number
+}
+
 export interface FroxelFogUpdateParams {
   /** Scene depth for discontinuity detection, retained for this frame’s composite. */
   depthTex?: GPUTextureView | GPUTexture
@@ -877,7 +930,9 @@ export interface FroxelFogUpdateParams {
   /** Optional 4x4 column-major matrix mapping camera-relative world position to shadow clip space. */
   sunShadowProj?: Float32Array | readonly number[] | null
   /** How to interpret `sunShadowMap`: `'depth'` compares `z <= r`, `'visibility'` uses `r` directly. */
-  sunShadowMode?: 'none' | 'depth' | 'visibility'
+  sunShadowMode?: 'none' | 'depth' | 'visibility' | 'sunmap'
+  /** Optional toroidal voxel `SunMaps` layer for city-wide volumetric sun shafts (f64-wrapped). */
+  sunMap?: FroxelSunMapParams | null
   /** Depth bias when `sunShadowMode === 'depth'` (default `0.002`). */
   sunShadowBias?: number
   /** Ambient overhead sky radiance (default `[0.22, 0.27, 0.36]`). */
@@ -890,8 +945,10 @@ export interface FroxelFogUpdateParams {
   orographic?: FroxelOrographicParams
   /** Optional explicit wake list. If omitted, uploads wakes maintained by the bounded ring buffer (`pushWake` / `pushVehicleWake` / `pushExplosionWake` / `stepWakes`). */
   wakes?: readonly FroxelWakeInput[]
-  /** Temporal EMA blend factor (default `0.10`). */
+  /** Temporal EMA blend factor at 60 Hz (default `0.10`); each frame takes `1 - exp(-dt / tau)` for the matching `tau`. */
   temporalAlpha?: number
+  /** Seconds since the last rendered frame (not scaled by slow motion); a 60 Hz frame when left out. */
+  dt?: number
   /** Enable per-frame Z-slice jitter (default `true`). */
   temporalJitter?: boolean
   /** Discard temporal history immediately for this frame (default `false`). */
@@ -1080,6 +1137,7 @@ export async function createFroxelFog(
       { binding: 5, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '3d' } },
       { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
     ],
   })
 
@@ -1105,7 +1163,27 @@ export async function createFroxelFog(
     ],
   })
 
-  const [injectPipeline, integratePipeline] = await Promise.all([
+  const compositePipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [compositeLayout] })
+  const compositePipelines = new Map<GPUTextureFormat, GPURenderPipeline>()
+  const compositeDesc = (format: GPUTextureFormat): GPURenderPipelineDescriptor => ({
+    label: `froxel-composite-${format}`,
+    layout: compositePipelineLayout,
+    vertex: { module: compositeModule, entryPoint: 'vs' },
+    fragment: {
+      module: compositeModule,
+      entryPoint: 'fs',
+      targets: [{
+        format,
+        blend: {
+          // Linear HDR blend: dst = dst * transmittance + inScatter (preserving dst alpha).
+          color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      }],
+    },
+  })
+
+  const [injectPipeline, integratePipeline, defaultComposite, rg11Composite] = await Promise.all([
     device.createComputePipelineAsync({
       label: 'froxel-inject',
       layout: device.createPipelineLayout({ bindGroupLayouts: [injectLayout] }),
@@ -1116,30 +1194,18 @@ export async function createFroxelFog(
       layout: device.createPipelineLayout({ bindGroupLayouts: [integrateLayout] }),
       compute: { module: integrateModule, entryPoint: 'cs_integrate' },
     }),
+    device.createRenderPipelineAsync(compositeDesc('rgba16float')).catch(() => null),
+    device.features?.has('rg11b10ufloat-renderable')
+      ? device.createRenderPipelineAsync(compositeDesc('rg11b10ufloat')).catch(() => null)
+      : Promise.resolve(null),
   ])
+  if (defaultComposite) compositePipelines.set('rgba16float', defaultComposite)
+  if (rg11Composite) compositePipelines.set('rg11b10ufloat', rg11Composite)
 
-  const compositePipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [compositeLayout] })
-  const compositePipelines = new Map<GPUTextureFormat, GPURenderPipeline>()
   const getCompositePipeline = (format: GPUTextureFormat): GPURenderPipeline => {
     let pipe = compositePipelines.get(format)
     if (!pipe) {
-      pipe = device.createRenderPipeline({
-        label: `froxel-composite-${format}`,
-        layout: compositePipelineLayout,
-        vertex: { module: compositeModule, entryPoint: 'vs' },
-        fragment: {
-          module: compositeModule,
-          entryPoint: 'fs',
-          targets: [{
-            format,
-            blend: {
-              // Linear HDR blend: dst = dst * transmittance + inScatter (preserving dst alpha).
-              color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          }],
-        },
-      })
+      pipe = device.createRenderPipeline(compositeDesc(format))
       compositePipelines.set(format, pipe)
     }
     return pipe
@@ -1173,6 +1239,21 @@ export async function createFroxelFog(
     [1, 1],
   )
   const dummyShadowView = dummyShadowTex.createView()
+
+  // Default 1x1 unfilterable r32float texture (-1e30 = always lit) when no SunMaps layer is bound.
+  const dummySunMapTex = device.createTexture({
+    label: 'froxel-sunmap-dummy',
+    size: [1, 1],
+    format: 'r32float',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  })
+  device.queue.writeTexture(
+    { texture: dummySunMapTex },
+    new Float32Array([-1e30]),
+    { bytesPerRow: 4 },
+    [1, 1],
+  )
+  const dummySunMapView = dummySunMapTex.createView()
 
   // Default 1x1 flat 2D heightmap when no external terrain/building elevation map is bound.
   const dummyTerrainTex = device.createTexture({
@@ -1291,6 +1372,7 @@ export async function createFroxelFog(
   const makeInjectBinds = (
     shadowView: GPUTextureView,
     terrainView: GPUTextureView,
+    sunMapView: GPUTextureView,
   ): readonly [GPUBindGroup, GPUBindGroup] => [
     device.createBindGroup({
       label: 'froxel-inject-bg-0',
@@ -1304,6 +1386,7 @@ export async function createFroxelFog(
         { binding: 5, resource: scatterViews[0] },
         { binding: 6, resource: { buffer: wakesBuffer } },
         { binding: 7, resource: terrainView },
+        { binding: 8, resource: sunMapView },
       ],
     }),
     device.createBindGroup({
@@ -1318,13 +1401,15 @@ export async function createFroxelFog(
         { binding: 5, resource: scatterViews[1] },
         { binding: 6, resource: { buffer: wakesBuffer } },
         { binding: 7, resource: terrainView },
+        { binding: 8, resource: sunMapView },
       ],
     }),
   ]
 
   let cachedShadowView: GPUTextureView = dummyShadowView
   let cachedTerrainView: GPUTextureView = dummyTerrainView
-  let injectBinds: readonly [GPUBindGroup, GPUBindGroup] = makeInjectBinds(dummyShadowView, dummyTerrainView)
+  let cachedSunMapView: GPUTextureView = dummySunMapView
+  let injectBinds: readonly [GPUBindGroup, GPUBindGroup] = makeInjectBinds(dummyShadowView, dummyTerrainView, dummySunMapView)
 
   const integrateBinds: readonly [GPUBindGroup, GPUBindGroup] = [
     device.createBindGroup({
@@ -1681,19 +1766,25 @@ export async function createFroxelFog(
       const shadowView = params.sunShadowMap ?? dummyShadowView
       const oro = params.orographic
       const terrainView = oro?.terrainHeightMap ?? dummyTerrainView
-      if (shadowView !== cachedShadowView || terrainView !== cachedTerrainView) {
+      const sunMap = params.sunMap ?? null
+      const sunMapView = sunMap?.view ?? dummySunMapView
+      if (shadowView !== cachedShadowView || terrainView !== cachedTerrainView || sunMapView !== cachedSunMapView) {
         cachedShadowView = shadowView
         cachedTerrainView = terrainView
-        injectBinds = makeInjectBinds(shadowView, terrainView)
+        cachedSunMapView = sunMapView
+        injectBinds = makeInjectBinds(shadowView, terrainView, sunMapView)
       }
       let shadowModeNum = 0
-      if (params.sunShadowMap && params.sunShadowProj) {
+      if (sunMap && params.sunShadowMode !== 'none') {
+        shadowModeNum = 3
+      } else if (params.sunShadowMap && params.sunShadowProj) {
         shadowModeNum = params.sunShadowMode === 'visibility' ? 2 : params.sunShadowMode === 'none' ? 0 : 1
       }
 
       const ambSky = params.ambientSky ?? [0.22, 0.27, 0.36]
       const ambGround = params.ambientGround ?? [0.12, 0.11, 0.10]
-      const temporalAlpha = Math.max(0.01, Math.min(1, params.temporalAlpha ?? 0.1))
+      const dt = params.dt ?? 0
+      const temporalAlpha = Math.max(0.01, Math.min(1, dtBlendAlpha(params.temporalAlpha ?? 0.1, dt)))
       const temporalJitter = params.temporalJitter ?? true
       const useHistory = historyValid && !params.reset
 
@@ -1833,7 +1924,12 @@ export async function createFroxelFog(
         injectF32.fill(0, 64, 80)
       }
 
-      if (shadowModeNum > 0 && params.sunShadowProj) {
+      if (shadowModeNum === 3 && sunMap) {
+        injectF32[80] = sunMap.u[0]; injectF32[81] = sunMap.u[1]; injectF32[82] = sunMap.u[2]; injectF32[83] = 1 / Math.max(sunMap.texel, 1e-6)
+        injectF32[84] = sunMap.v[0]; injectF32[85] = sunMap.v[1]; injectF32[86] = sunMap.v[2]; injectF32[87] = sunMap.sunSide
+        injectF32[88] = sunMap.dir[0]; injectF32[89] = sunMap.dir[1]; injectF32[90] = sunMap.dir[2]; injectF32[91] = sunMap.eyeS
+        injectF32[92] = sunMap.eyeU; injectF32[93] = sunMap.eyeV; injectF32[94] = sunMap.sunAroundTexels; injectF32[95] = Math.max(0, Math.min(1, sunMap.minVisibility ?? 0.14))
+      } else if (shadowModeNum > 0 && params.sunShadowProj) {
         for (let i = 0; i < 16; i++) injectF32[80 + i] = params.sunShadowProj[i] ?? 0
       } else {
         injectF32.fill(0, 80, 96)
@@ -1865,6 +1961,7 @@ export async function createFroxelFog(
       injectF32[109] = (ey - cWind[1] * time) * ridgeScale
       injectF32[110] = (ez - cWind[2] * time) * ridgeScale
       injectF32[111] = windShear
+      injectF32[112] = dtBlendAlpha(WAKE_ALPHA_60HZ, dt); injectF32[113] = 0; injectF32[114] = 0; injectF32[115] = 0
       device.queue.writeBuffer(injectUniforms, 0, injectBuf)
 
       // Keep sampling uniform block in sync for `FROXEL_FOG_WGSL` consumers.
@@ -1999,6 +2096,7 @@ export async function createFroxelFog(
       scatterTex1.destroy()
       integratedTexture.destroy()
       dummyShadowTex.destroy()
+      dummySunMapTex.destroy()
       dummyTerrainTex.destroy()
       dummyFarDepthTex.destroy()
       injectUniforms.destroy()

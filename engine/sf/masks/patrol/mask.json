@@ -1,0 +1,186 @@
+{
+  "version": 1,
+  "mode": "override",
+  "assetId": "patrol",
+  "assetType": "vehicle",
+  "yAxis": "bottom-up (matches detailAtlas tx,ty)",
+  "views": {
+    "front": {
+      "W": 320,
+      "H": 232
+    },
+    "rear": {
+      "W": 320,
+      "H": 232
+    },
+    "left": {
+      "W": 780,
+      "H": 232
+    },
+    "right": {
+      "W": 780,
+      "H": 232
+    },
+    "top": {
+      "W": 780,
+      "H": 320
+    }
+  },
+  "classes": {
+    "NONE": {
+      "id": 0,
+      "rgba": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "aliases": [
+        "EMPTY",
+        "VOID"
+      ]
+    },
+    "PAINT": {
+      "id": 1,
+      "rgba": [
+        230,
+        57,
+        70,
+        255
+      ],
+      "aliases": [
+        "ALBEDO"
+      ]
+    },
+    "TRIM": {
+      "id": 2,
+      "rgba": [
+        58,
+        134,
+        255,
+        255
+      ],
+      "aliases": [
+        "MATTE"
+      ]
+    },
+    "GLASS": {
+      "id": 3,
+      "rgba": [
+        0,
+        245,
+        212,
+        255
+      ],
+      "aliases": []
+    },
+    "LAMP": {
+      "id": 4,
+      "rgba": [
+        255,
+        190,
+        11,
+        255
+      ],
+      "aliases": [
+        "EMISSIVE"
+      ]
+    },
+    "WHEEL": {
+      "id": 5,
+      "rgba": [
+        155,
+        93,
+        229,
+        255
+      ],
+      "aliases": []
+    },
+    "CHROME": {
+      "id": 6,
+      "rgba": [
+        216,
+        226,
+        220,
+        255
+      ],
+      "aliases": [
+        "METAL"
+      ]
+    },
+    "RUBBER": {
+      "id": 7,
+      "rgba": [
+        92,
+        71,
+        66,
+        255
+      ],
+      "aliases": [
+        "TYRE"
+      ]
+    },
+    "BADGE": {
+      "id": 8,
+      "rgba": [
+        255,
+        0,
+        110,
+        255
+      ],
+      "aliases": []
+    },
+    "PLATE": {
+      "id": 9,
+      "rgba": [
+        46,
+        196,
+        182,
+        255
+      ],
+      "aliases": []
+    }
+  },
+  "review": "Pearl-white studio source, texture-seeded and traced: windscreen, backlight and door glass; angry-brow headlamps, lower DRL blades, twin-element tail lamps, centre stop lamp and amber/red side markers; upper and lower grille, hood vent, mirrors, splitter and diffuser as satin trim; quad tips chrome with dark bores; plate pocket. Mask written back from the semantic cut.",
+  "sourceSha256": "eb2da9ae0b29c7d16dbd6d8f6ca352c5b3de1bed6cebfd99286b58f430bc45dd",
+  "components": [
+    3277556,
+    140,
+    140,
+    140,
+    140
+  ],
+  "componentSha256": "3f930968852d2fa27ae6e1e36b78d5880b7f290ef1b931fe3ce16159e3ccf702",
+  "projection": {
+    "pose": {
+      "long": 191,
+      "pad": 2,
+      "fitTall": 0.282,
+      "fitWide": 0.397,
+      "bilateralIters": 5
+    },
+    "scale": 4,
+    "axes": [
+      "right",
+      "left",
+      "top",
+      "front",
+      "rear"
+    ],
+    "size": [
+      195,
+      58,
+      80
+    ],
+    "component": 0
+  },
+  "maskSha256": {
+    "front": "9a4f157f7a84d97701a90e3244b4cb5809d1e94e091fc8185823895d9f57d370",
+    "rear": "c549940d56f559cdeb4755450c1e873dc6709391875f270d6f3dfda15481c144",
+    "left": "a5e1dfa642eb474f381128a8a2c2f7119d8ec8f0e9832be3ceb4e14af3ab65f4",
+    "right": "a5e1dfa642eb474f381128a8a2c2f7119d8ec8f0e9832be3ceb4e14af3ab65f4",
+    "top": "85309f12707240bd0ce29e582a01fa7730d3168b392c08aa4aeb0d8a2f8bb9b6"
+  },
+  "seeds": [],
+  "marks": []
+}

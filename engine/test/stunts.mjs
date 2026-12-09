@@ -212,7 +212,7 @@ try {
   await page.waitForFunction(() => globalThis.engine.stunts.state.phase === 'banked', null, { timeout: 6000 }).catch(() => {})
   const bankedInfo = await page.evaluate(() => ({
     state: globalThis.engine.stunts.state,
-    stored: localStorage.getItem('voxelwright.stunts.v1'),
+    stored: globalThis.engine.save.prefs.getItem('voxelwright.stunts.v1'),
     text: document.querySelector('[data-panel="stunts"]').textContent.trim(),
   }))
   if (out) await page.screenshot({ path: join(out, '03-banked.png') })

@@ -2,9 +2,10 @@
 
 import gzip
 import json
+import math
 import struct
 import zlib
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 import zipfile
 
@@ -14,6 +15,7 @@ from shapely.geometry import Polygon, Point, shape
 from shapely.strtree import STRtree
 
 from street_furniture import bake as furniture, encode
+from street_detail_sources import palm_kind
 from earth import style
 from street_sources import UTM
 from mapped_water import for_square as square_water, level_of, levelled, mask as water_mask
@@ -360,8 +362,8 @@ STEPS = 64  # on a pavement sample: a flight of steps, drawn as level treads (co
 
 def half_width(lanes):
     """Half a road's width in cells from its lanes (both ways): 1.75 m a lane and 3.5 m for kerbside parking, at least
-    7 m, less half a metre. Within it a road is always road."""
-    return max(70, 17.5 * lanes + 35) - 5
+    5 m (9 m total for 1-lane alleys, 13 m for 2+ lanes), less half a metre. Within it a road is always road."""
+    return max(50, 17.5 * lanes + 35) - 5
 
 
 def furthest(lanes):
@@ -401,7 +403,7 @@ def carriageway(sq, src, network, stats):
     still run on (#580). The bake grows asphalt out from every DataSF centreline,
     and paper streets and stair streets have one with no road under it: over raw ground they were lumpy ramps up to
     300%. Here each road sample belongs to whichever centreline reaches it first through the road, kerbs being walls:
-    an OSM drivable road's, or a DataSF centreline's where it runs more than half a road's width from any OSM road.
+    an OSM drivable road's, or a DataSF centreline's where it runs beyond `furthest` of every OSM road (#704).
     Nothing grows past the end of an OSM road that no road carries straight on from (a dead end, the stem of a T, the
     foot of Kearny Street's steps), nor `furthest` from its centreline. Within half a road's width of an OSM road stays
     road whatever reaches it, so a road keeps its edge where a stair street meets it. What else was road becomes pavement, or grass where the aerial
@@ -423,8 +425,8 @@ def carriageway(sq, src, network, stats):
         joins.setdefault(b, []).append(a)
     walked = np.array([p for e in network["pavements"] for p in e["line"]] or [[0, 0]], float)
     inside = lambda p: h[1] - 50 <= p[0] <= h[1] + h[3] + 50 and h[2] - 50 <= p[1] <= h[2] + h[3] + 50
-    near, axis, walls, paper, past, reach = (Image.new("1", (tw, tw)) for _ in range(6))
-    dn, da, dw, dp, dpast, dr = map(ImageDraw.Draw, (near, axis, walls, paper, past, reach))
+    near, axis, walls, steps_mask, paper, past, reach = (Image.new("1", (tw, tw)) for _ in range(7))
+    dn, da, dw, ds, dp, dpast, dr = map(ImageDraw.Draw, (near, axis, walls, steps_mask, paper, past, reach))
     for (a, b), n in lanes.items():
         half, most = half_width(n) / 5, furthest(n) / 5
         dn.line([pixel(a), pixel(b)], fill=1, width=round(2 * half))
@@ -450,23 +452,52 @@ def carriageway(sq, src, network, stats):
                            (x + uz * side + ux * 36, z - ux * side + uz * 36), (x - uz * side + ux * 36, z + ux * side + uz * 36)], fill=1)
     for k in network["kerbs"]:
         dw.line([pixel(p) for p in k["line"]], fill=1, width=2)
-    sq.centrelines = []
+    for e in network["pavements"]:
+        if e["kind"] == "steps":
+            pts = [pixel(p) for p in e["line"]]
+            dw.line(pts, fill=1, width=2)
+            ds.line(pts, fill=1, width=2)
+    all_centrelines = []
     for f in json.loads(src.read("streets.geojson"))["features"]:
         p, g = f["properties"], f["geometry"]
         if g is None or p.get("active") in (False, "false") or p.get("date_dropped"):
             continue
         for line in g["coordinates"] if g["type"] == "MultiLineString" else [g["coordinates"]]:
-            sq.centrelines.append([cells(*q[:2]) for q in line])
-            dp.line([pixel(q) for q in sq.centrelines[-1]], fill=1, width=3)
-    near = np.asarray(near)
+            all_centrelines.append([cells(*q[:2]) for q in line])
+            dp.line([pixel(q) for q in all_centrelines[-1]], fill=1, width=3)
+    reach_arr = np.asarray(reach)
+    # Keep only DataSF centrelines that run beyond every OSM road's reach (paper streets, not drivable roads).
+    sq.centrelines = []
+    for line in all_centrelines:
+        pts = np.asarray(line, float)
+        if len(pts) < 2:
+            continue
+        run = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))])
+        if run[-1] < 20:
+            continue
+        t = np.arange(0, run[-1] + 1e-6, 10.0)
+        px = np.rint((np.interp(t, run, pts[:, 0]) - h[10]) / 5).astype(int)
+        pz = np.rint((np.interp(t, run, pts[:, 1]) - h[11]) / 5).astype(int)
+        ok = (px >= 0) & (px < tw) & (pz >= 0) & (pz < tw)
+        if ok.any() and (~reach_arr[pz[ok], px[ok]]).any():
+            sq.centrelines.append(line)
+    steep = np.zeros((tw, tw), bool)
+    if getattr(sq, "ground", None) is not None:
+        gy, gx = np.gradient(sq.ground.astype(np.float32) / 10.0)
+        slope_1m = np.hypot(gx, gy)
+        slope_2 = np.repeat(np.repeat(slope_1m[:-1, :-1], 2, 0), 2, 1)[:tw, :tw]
+        steep = (slope_2 > 0.40) & ~grow(np.asarray(axis), 4)
+    near = np.asarray(near) & ~np.asarray(steps_mask) & ~steep
     past = np.asarray(past) & ~near
-    free = road & ~np.asarray(walls) & np.asarray(reach)
+    free = road & ~(np.asarray(walls) | steep) & reach_arr
     mine = np.asarray(axis) & road
-    theirs = np.asarray(paper) & ~near & road & ~mine
+    # A DataSF centreline is a paper street's only beyond every OSM road's reach. Seeded nearer, its front won the race to
+    # the lanes beside OSM's axis and paved them over in strips (out of the Broadway Tunnel's portals, #704).
+    theirs = np.asarray(paper) & ~reach_arr & road & ~mine
     for _ in range(36):  # as far as the bake grows a carriageway (18 m)
         mine = grow(mine) & free & ~theirs & ~past
         theirs = grow(theirs) & free & ~mine
-    mine = grow(mine) & road & np.asarray(reach) & ~theirs & ~past  # the kerb line itself is the road's, as in the bake
+    mine = grow(mine) & road & reach_arr & ~theirs & ~past  # the kerb line itself is the road's, as in the bake
     demote = road & ~mine & ~near
     with src.open("naip.png") as f:
         red = np.asarray(Image.open(f).convert("RGB"))[:, :, 0].astype(np.float32)
@@ -479,9 +510,9 @@ def carriageway(sq, src, network, stats):
     stats["carriagewayToPavement"] = int((demote & ~leafy).sum())
     stats["carriagewayToGrass"] = int((demote & leafy).sum())
     # The paving of paper streets and stairways: what was carriageway, and pavement out of every OSM road's reach.
-    sq.paper = demote | (((sq.cls & 7) == 1) & ~np.asarray(reach))
+    sq.paper = demote | (((sq.cls & 7) == 1) & ~reach_arr)
     # Within 15 m of a DataSF centreline that runs where no OSM road does: a paper street's right of way and its banks.
-    sq.alongside = grow(np.asarray(paper) & ~near, 30)
+    sq.alongside = grow(np.asarray(paper) & ~reach_arr, 30)
 
 
 def ground_samples(sq, px):
@@ -790,6 +821,62 @@ def inland_water(sq, detail, stats):
         sq.g2 = np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1)
 
 
+TRUNK_PALM = 1 << 16  # species bit: palm tree (0 = broadleaf/untagged, core bay.rs `TRUNK_PALM`)
+TRUNK_SPECIES_KNOWN = 1 << 17  # DataSF/OSM species matched; suppresses legacy fallback on confirmed broadleaf
+TRUNK_PALM_FAN = 1 << 18  # fan palm (Washingtonia / Trachycarpus) vs feather/date palm
+
+
+def trees(sq, src, detail, stats):
+    """Tag baked trunks with DataSF street-tree and OSM `leaf_type=palm` species flags."""
+    if not sq.trunks:
+        return
+    bins = defaultdict(list)
+    if "trees.geojson" in src.namelist():
+        for feature in json.loads(src.read("trees.geojson")).get("features", ()):
+            p = feature.get("properties") or {}
+            if str(p.get("planttype", "")).lower() != "tree" or not p.get("longitude") or not p.get("latitude"):
+                continue
+            x, z = cells(float(p["longitude"]), float(p["latitude"]))
+            bins[x // 40, z // 40].append((x, z, palm_kind(p.get("species")), 0))
+    for entry in detail.get("osmTrees", ()):
+        if len(entry) < 4:
+            continue
+        x, z, tag = int(entry[1]), int(entry[2]), entry[3]
+        pk = tag if tag in ("fan", "feather") else ("feather" if tag is True or tag == "palm" else None)
+        bins[x // 40, z // 40].append((x, z, pk, 1))
+    if not bins:
+        return
+    mask = TRUNK_PALM | TRUNK_SPECIES_KNOWN | TRUNK_PALM_FAN
+    for tr in sq.trunks:
+        tx, tz = tr[0], tr[1]
+        bx, bz = tx // 40, tz // 40
+        best_ds, best_any = None, None
+        for dx in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                for x, z, pk, prio in bins.get((bx + dx, bz + dz), ()):
+                    dist = math.hypot(tx - x, tz - z)
+                    if dist > 35:
+                        continue
+                    cand = (dist, prio, pk)
+                    if best_any is None or dist < best_any[0]:
+                        best_any = cand
+                    if prio == 0 and (best_ds is None or dist < best_ds[0]):
+                        best_ds = cand
+        match = best_ds if best_ds is not None and (best_any is None or best_ds[0] <= best_any[0] + 15) else best_any
+        flags = int(tr[3]) & ~mask
+        if match is not None:
+            pk = match[2]
+            flags |= TRUNK_SPECIES_KNOWN
+            if pk is not None:
+                flags |= TRUNK_PALM
+                if pk == "fan":
+                    flags |= TRUNK_PALM_FAN
+                stats["palmTrunks"] += 1
+            else:
+                stats["broadleafTrunks"] += 1
+        tr[3] = flags
+
+
 def apply(path, archive, sidecar, graph, stage=5, *, public_works_fixtures):
     sq = Square(path)
     stats = Counter()
@@ -797,6 +884,7 @@ def apply(path, archive, sidecar, graph, stage=5, *, public_works_fixtures):
         detail = json.load(observations)
         if detail["version"] != 1 or detail["square"] != path.stem:
             raise ValueError("incorrect street detail input")
+        trees(sq, src, detail, stats)
         audit = buildings(sq, src, detail, stats)
         inland_water(sq, detail, stats)
         if stage >= 2:

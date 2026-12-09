@@ -16,8 +16,97 @@ import { DEPTH, GLOWS_OVER, shader } from '../probe/gpu.ts'
 
 /** How far towards and away from the viewer a cube may be, in cubes. */
 const Z_RANGE = 512
-/** Size of a part's uniform block and its aligned dynamic offset, in bytes. */
-const SLOT = 256
+/** Maximum clustered local emissive emitters packed per part uniform slot. */
+const MAX_EMITTERS = 16
+/** Size of a part's uniform block and its aligned dynamic offset, in bytes (multiple of 256). */
+const SLOT = 1024
+
+// Allocation-free 4x4 spatial binning scratch buffers for extracting local emissive groove/LED lights.
+const binX = new Float32Array(MAX_EMITTERS)
+const binY = new Float32Array(MAX_EMITTERS)
+const binZ = new Float32Array(MAX_EMITTERS)
+const binR = new Float32Array(MAX_EMITTERS)
+const binG = new Float32Array(MAX_EMITTERS)
+const binB = new Float32Array(MAX_EMITTERS)
+const binW = new Float32Array(MAX_EMITTERS)
+
+function packEmitters(frame: Frame, out: Float32Array, base: number): void {
+  const metaOff = base + 64
+  const bounce = frame.localBounce ?? 0.48
+  const lightGlow = frame.light.glow
+  if (bounce <= 0 || lightGlow <= 0 || frame.glows === false || frame.count === 0) {
+    out[metaOff] = 0; out[metaOff + 1] = 0; out[metaOff + 2] = 0; out[metaOff + 3] = 0
+    return
+  }
+  const { pos, col, count } = frame
+  const glowScale = Math.min(lightGlow, 3.0) * 0.36
+  let glowCount = 0
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (let i = 0; i < count; i++) {
+    const a = col[i * 4 + 3]
+    if (a <= 0.01) continue
+    const x = pos[i * 8], y = pos[i * 8 + 1]
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (y < minY) minY = y
+    if (y > maxY) maxY = y
+    glowCount++
+  }
+  if (glowCount === 0) {
+    out[metaOff] = 0; out[metaOff + 1] = 0; out[metaOff + 2] = 0; out[metaOff + 3] = 0
+    return
+  }
+  const posOff = base + 68
+  const colOff = base + 132
+  const reach = frame.localBounceRadius ?? Math.max(4.5, (frame.glowRadius ?? 2.4) * 3.0)
+  let emitted = 0
+  if (glowCount <= MAX_EMITTERS) {
+    for (let i = 0; i < count; i++) {
+      const a = col[i * 4 + 3]
+      if (a <= 0.01) continue
+      const p = i * 8, c = i * 4
+      const sz = pos[p + 3]
+      const po = posOff + emitted * 4, co = colOff + emitted * 4
+      out[po] = pos[p]; out[po + 1] = pos[p + 1]; out[po + 2] = pos[p + 2]; out[po + 3] = Math.max(0.85, sz * 0.85)
+      out[co] = col[c]; out[co + 1] = col[c + 1]; out[co + 2] = col[c + 2]; out[co + 3] = Math.min(a * glowScale * sz * sz, 2.2)
+      emitted++
+    }
+  } else {
+    binX.fill(0); binY.fill(0); binZ.fill(0); binR.fill(0); binG.fill(0); binB.fill(0); binW.fill(0)
+    const spanX = Math.max(maxX - minX, 0.001)
+    const spanY = Math.max(maxY - minY, 0.001)
+    const invX = 4 / spanX, invY = 4 / spanY
+    const softR = Math.max(0.95, Math.hypot(spanX * 0.25, spanY * 0.25) * 0.28)
+    for (let i = 0; i < count; i++) {
+      const a = col[i * 4 + 3]
+      if (a <= 0.01) continue
+      const p = i * 8, c = i * 4
+      const x = pos[p], y = pos[p + 1], z = pos[p + 2], sz = pos[p + 3]
+      const gx = Math.min(3, Math.floor((x - minX) * invX))
+      const gy = Math.min(3, Math.floor((y - minY) * invY))
+      const b = gy * 4 + gx
+      const w = a * glowScale * sz * sz
+      binX[b] += x * w; binY[b] += y * w; binZ[b] += z * w
+      binR[b] += col[c] * w; binG[b] += col[c + 1] * w; binB[b] += col[c + 2] * w
+      binW[b] += w
+    }
+    for (let b = 0; b < MAX_EMITTERS; b++) {
+      const w = binW[b]
+      if (w <= 0) continue
+      const inv = 1 / w
+      const po = posOff + emitted * 4, co = colOff + emitted * 4
+      out[po] = binX[b] * inv; out[po + 1] = binY[b] * inv; out[po + 2] = binZ[b] * inv; out[po + 3] = softR
+      out[co] = binR[b] * inv; out[co + 1] = binG[b] * inv; out[co + 2] = binB[b] * inv
+      // Soft-shoulder power compression keeps dense key rings lush without clipping bright caps white.
+      out[co + 3] = (w / (1 + w * 0.22)) * 1.45
+      emitted++
+    }
+  }
+  out[metaOff] = emitted
+  out[metaOff + 1] = bounce
+  out[metaOff + 2] = reach
+  out[metaOff + 3] = 0
+}
 
 export interface Light {
   /** Towards the light. */
@@ -67,6 +156,10 @@ export interface Frame {
   groundSoft?: number
   glowRadius?: number
   glowStrength?: number
+  /** Local emissive bounce strength onto neighbouring faces (default 0.48 when light.glow > 0; 0 disables). */
+  localBounce?: number
+  /** Smooth cutoff radius for local emissive bounce, in voxels. */
+  localBounceRadius?: number
 }
 
 /** Where a part goes: its picture's corner on what is drawn into (px), or how its cubes come to be seen in the world. */
@@ -118,6 +211,9 @@ struct Part {
   lrect: vec4f,     // the light's view of this part: corner, 1 / size, in cubes
   region: vec4f,    // where that view is kept in the map of depths: corner and size, 0 to 1
   eye: vec4f,       // towards the viewer (w = 0) or position of the viewer in the part's coordinates (w = 1)
+  emitMeta: vec4f,  // emitter count, local bounce strength, smooth falloff reach (voxels), unused
+  emitPos: array<vec4f, ${MAX_EMITTERS}>, // xyz = centroid in cubes, w = soft radius
+  emitCol: array<vec4f, ${MAX_EMITTERS}>, // rgb = emissive colour, w = effective power
 }
 @group(0) @binding(0) var<uniform> part: Part;
 @group(0) @binding(1) var depths: texture_depth_2d;
@@ -226,8 +322,40 @@ ${world ? `    // The world's picture has one sample a pixel and cubes of any si
     let cosine = max(dot(n, halfway) / max(length(halfway), 0.0001), 0.0);
     c += part.gleam.rgb * (i.finish.y * direct * pow(cosine, 6.0));
   }
-  // Cubes that glow keep their colour whatever the light does.
+  // Cubes that glow keep their colour whatever the light does, and cast local bounce light onto neighbouring faces.
   let g = max(i.color.a, 0.0) * part.gleam.a;
+  let emitCount = u32(part.emitMeta.x);
+  if (emitCount > 0u) {
+    var bounce = vec3f(0.0);
+    let reach = max(part.emitMeta.z, 1.0);
+    let invReach2 = 1.0 / (reach * reach);
+    let toward = part.eye.xyz - i.p * part.eye.w;
+    let viewDir = toward / max(length(toward), 0.0001);
+    for (var ei = 0u; ei < emitCount; ei++) {
+      let ep = part.emitPos[ei];
+      let ec = part.emitCol[ei];
+      let toE = ep.xyz - i.p;
+      let d2 = dot(toE, toE);
+      let win = max(0.0, 1.0 - d2 * invReach2);
+      let att = (win * win) / (d2 + ep.w * ep.w);
+      let invD = inverseSqrt(max(d2, 0.0001));
+      let ldir = toE * invD;
+      // Direct cosine facing into the groove + subtle near-field cavity interreflection for pressed shoulders.
+      let ndlE = max(dot(n, ldir), 0.0) * 0.92 + 0.18 * clamp(1.0 - max(0.0, -dot(n, ldir)) * 0.5, 0.35, 1.0);
+      var contrib = ec.w * att * ndlE;
+      if (i.finish.y > 0.0) {
+        let hvec = ldir + viewDir;
+        let hdot = max(dot(n, hvec) / max(length(hvec), 0.0001), 0.0);
+        contrib += ec.w * att * pow(hdot, 10.0) * i.finish.y * 0.55;
+      }
+      bounce += ec.rgb * contrib;
+    }
+    let cavity = 0.55 + 0.45 * ao;
+    let bounceAmt = part.emitMeta.y * (1.0 - min(g, 1.0) * 0.78) * cavity;
+    // Matte dark PBT still reflects subtle dielectric Fresnel sheen of adjacent groove light.
+    let albedoBounce = mix(base, vec3f(0.95), 0.18);
+    c += albedoBounce * bounce * bounceAmt;
+  }
   c = mix(c, base * (0.86 + 0.14 * min(l, 1.15)) * seamLight, g * 0.36);
   ${world ? `// The world's last pass makes whatever is over ${GLOWS_OVER} of full glow (glow.ts): the kit's white is kept under it.
   return vec4f(c * ${GLOWS_OVER}, 1.0);` : `let through = clamp(-1.0 - i.color.a, 0.0, 1.0);
@@ -480,6 +608,7 @@ export async function blocks(device: GPUDevice, format: GPUTextureFormat, option
         region[0] / MAP, region[1] / MAP, region[2] / MAP, region[3] / MAP,
         eye?.[0] ?? (world ? 0 : -frame.shear[0]), eye?.[1] ?? (world ? 0 : -frame.shear[1]), eye?.[2] ?? 1, eye ? 1 : 0,
       ], laid.length * PER + 16)
+      packEmitters(frame, slotValues, laid.length * PER)
       laid.push({ first: used, count, at, ox, oy, s, shear: frame.shear, w: frame.wpx, h: frame.hpx, region, glows: light.glow > 0 && !!frame.glows })
       used += count
       return true

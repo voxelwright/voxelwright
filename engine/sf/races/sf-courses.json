@@ -1,0 +1,339 @@
+{
+  "schema": "voxelwright.sf-courses/1",
+  "about": "San Francisco race courses (page/racing/courses.ts reads and checks them). at, segment and line are [x, z] in world metres in the SF realm's frame (x east of UTM zone 10's middle meridian less 500 km, z counted south from northing 4250 km: the frame of sf/corridor-views.json); the renderer's 10 cm cells are these times ten. headingDeg is clockwise from north. Each gate's road is the drivable road it stands on, as the pinned release's street graph has it (name, highway, tunnel, and the graph segment nearest the gate), so the check needs no release. A gate with floorM counts only within bandM of that height (the tunnel bore under surface Broadway: its floor and axis from page/broadway-wgsl.ts, its radius wide enough for both bores); covered gates are under a roof and get a short beacon. Downtown Market Street is car-free in the graph, so the Market gates stand on its drivable east end.",
+  "frame": "10n4250",
+  "release": "20493e9e5b1c7acd4a92f74d9a2df71d99d73c6dc6d6179edd3f06c58c91012c",
+  "courses": [
+    {
+      "id": "bay-to-broadway",
+      "rev": 3,
+      "name": "Bay to Broadway",
+      "mode": "sprint",
+      "laps": 1,
+      "blurb": "From the Ferry Building up the Embarcadero and Broadway, through the tunnel under Russian Hill, back across North Beach, and down Hyde Street to the Bay at Aquatic Park.",
+      "start": {
+        "at": [53377.4, 66752],
+        "headingDeg": -36.7,
+        "road": {
+          "name": "The Embarcadero",
+          "highway": "primary",
+          "tunnel": false,
+          "segment": [[53386.8, 66764.5], [53376.8, 66751]]
+        }
+      },
+      "checkpoints": [
+        {
+          "id": "embarcadero-broadway",
+          "label": "The Embarcadero at Broadway",
+          "at": [53023.6, 66290.2],
+          "radiusM": 16,
+          "road": {
+            "name": "The Embarcadero",
+            "highway": "primary",
+            "tunnel": false,
+            "segment": [[53009.5, 66284.9], [53016.7, 66295.3]]
+          }
+        },
+        {
+          "id": "tunnel-east-portal",
+          "label": "Broadway Tunnel, east portal",
+          "at": [51868.9, 66507.9],
+          "radiusM": 12,
+          "road": {
+            "name": "Broadway",
+            "highway": "primary",
+            "tunnel": false,
+            "segment": [[51875.8, 66503.1], [51858.2, 66508.5]]
+          }
+        },
+        {
+          "id": "tunnel-bore",
+          "label": "Inside the Broadway Tunnel",
+          "at": [51542.6, 66566.9],
+          "radiusM": 12,
+          "floorM": 46.2,
+          "bandM": 8,
+          "covered": true,
+          "road": {
+            "name": "Broadway",
+            "highway": "primary",
+            "tunnel": true,
+            "segment": [[51829.6, 66515.2], [51252.2, 66613.4]]
+          }
+        },
+        {
+          "id": "washington-square",
+          "label": "North Beach: Columbus Avenue at Union Street",
+          "at": [51921.6, 66175.7],
+          "radiusM": 12,
+          "road": {
+            "name": "Columbus Avenue",
+            "highway": "secondary",
+            "tunnel": false,
+            "segment": [[51927.5, 66175], [51916.7, 66165.9]]
+          }
+        },
+        {
+          "id": "chestnut-hyde",
+          "label": "Russian Hill: Chestnut Street into Hyde Street, the way down",
+          "at": [51073.4, 65886],
+          "radiusM": 12,
+          "road": {
+            "name": "Hyde Street",
+            "highway": "tertiary",
+            "tunnel": false,
+            "segment": [[51072.9, 65882], [51074.7, 65892.7]]
+          }
+        }
+      ],
+      "finish": {
+        "id": "hyde-beach",
+        "label": "Hyde Street at Beach: the cable-car turnaround by Aquatic Park",
+        "at": [51004.4, 65469.5],
+        "radiusM": 12,
+        "road": {
+          "name": "Hyde Street",
+          "highway": "tertiary",
+          "tunnel": false,
+          "segment": [[51003.2, 65464.7], [51006.4, 65477.3]]
+        }
+      },
+      "shortcuts": []
+    },
+    {
+      "id": "neon-alley-circuit",
+      "rev": 1,
+      "name": "Neon Alley Circuit",
+      "mode": "circuit",
+      "laps": 2,
+      "blurb": "Two laps from Chinatown through the Financial District to the open end of Market Street and back under Stockton, with the alleys there for anyone who dares.",
+      "start": {
+        "at": [52250.5, 66732.6],
+        "headingDeg": 170.5,
+        "road": {
+          "name": "Grant Avenue",
+          "highway": "unclassified",
+          "tunnel": false,
+          "segment": [[52252, 66741.3], [52237.9, 66656]]
+        }
+      },
+      "checkpoints": [
+        {
+          "id": "old-saint-marys",
+          "label": "Grant Avenue at California (Old Saint Mary's)",
+          "at": [52302.6, 67045.6],
+          "radiusM": 12,
+          "road": {
+            "name": "Grant Avenue",
+            "highway": "residential",
+            "tunnel": false,
+            "segment": [[52302.8, 67047], [52302.6, 67045.6]]
+          }
+        },
+        {
+          "id": "financial-district",
+          "label": "Financial District: Montgomery at California",
+          "at": [52580.7, 66999.3],
+          "radiusM": 12,
+          "road": {
+            "name": "Montgomery Street",
+            "highway": "secondary",
+            "tunnel": false,
+            "segment": [[52580.7, 66999.3], [52580.9, 67000.3]]
+          }
+        },
+        {
+          "id": "market-drumm",
+          "label": "Market Street at Drumm",
+          "at": [53146.7, 66949.5],
+          "radiusM": 16,
+          "road": {
+            "name": "Market Street",
+            "highway": "tertiary",
+            "tunnel": false,
+            "segment": [[53146.7, 66949.5], [53174, 66921.8]]
+          }
+        },
+        {
+          "id": "market-sutter",
+          "label": "Market Street at Sutter",
+          "at": [52819.8, 67280.4],
+          "radiusM": 14,
+          "road": {
+            "name": "Market Street",
+            "highway": "tertiary",
+            "tunnel": false,
+            "segment": [[52855.7, 67243.7], [52819.8, 67280.4]]
+          }
+        },
+        {
+          "id": "dragon-gate",
+          "label": "Dragon Gate: Grant Avenue at Bush",
+          "at": [52335.1, 67254.9],
+          "radiusM": 12,
+          "road": {
+            "name": "Grant Avenue",
+            "highway": "residential",
+            "tunnel": false,
+            "segment": [[52334.4, 67259.6], [52335.1, 67254.9]]
+          }
+        },
+        {
+          "id": "stockton-sacramento",
+          "label": "Out of the Stockton Tunnel at Sacramento",
+          "at": [52145.1, 66966],
+          "radiusM": 12,
+          "road": {
+            "name": "Stockton Street",
+            "highway": "tertiary",
+            "tunnel": false,
+            "segment": [[52145.1, 66966], [52144, 66959.3]]
+          }
+        }
+      ],
+      "finish": {
+        "id": "chinatown-line",
+        "label": "Chinatown line: Grant Avenue at Washington",
+        "at": [52253, 66747.4],
+        "radiusM": 10,
+        "road": {
+          "name": "Grant Avenue",
+          "highway": "unclassified",
+          "tunnel": false,
+          "segment": [[52253, 66747.4], [52252, 66741.3]]
+        }
+      },
+      "shortcuts": [
+        {
+          "id": "waverly-place",
+          "label": "Waverly Place, behind the painted balconies",
+          "road": {
+            "name": "Waverly Place",
+            "highway": "residential"
+          },
+          "line": [[52206.8, 66755.1], [52221.8, 66844.1], [52223.2, 66852.8], [52238.4, 66943.4], [52239.6, 66950.3]]
+        },
+        {
+          "id": "commercial-street",
+          "label": "Commercial Street, Montgomery to Grant",
+          "road": {
+            "name": "Commercial Street",
+            "highway": "residential"
+          },
+          "line": [[52277.3, 66893.8], [52401.9, 66873.2], [52421.7, 66870.2], [52555.6, 66847.8], [52566.5, 66845.9]]
+        },
+        {
+          "id": "leidesdorff-street",
+          "label": "Leidesdorff Street, beside Montgomery",
+          "road": {
+            "name": "Leidesdorff Street",
+            "highway": "service"
+          },
+          "line": [[52615.1, 66785.1], [52623.6, 66836.5], [52631.7, 66885.2], [52651, 66978.1], [52654.2, 66996.8], [52670.6, 67092.4]]
+        },
+        {
+          "id": "belden-place",
+          "label": "Belden Place, Bush to Pine",
+          "road": {
+            "name": "Belden Place",
+            "highway": "service"
+          },
+          "line": [[52483.9, 67123.6], [52485.2, 67131], [52495.7, 67190.4]]
+        }
+      ]
+    },
+    {
+      "id": "hillcrest-free-for-all",
+      "rev": 1,
+      "name": "Hillcrest Free-For-All",
+      "mode": "open",
+      "laps": 1,
+      "blurb": "Five checkpoints in any order, from the top of Lombard over the Pacific Heights ridge to the Marina, then the Golden Gate approach to finish. Pick your own streets.",
+      "start": {
+        "at": [50635.3, 66076],
+        "headingDeg": -99.6,
+        "road": {
+          "name": "Lombard Street",
+          "highway": "trunk",
+          "tunnel": false,
+          "segment": [[50640.1, 66070.7], [50623.4, 66073.4]]
+        }
+      },
+      "checkpoints": [
+        {
+          "id": "lombard-crest",
+          "label": "Top of the crooked block: Lombard at Hyde",
+          "at": [51091.8, 65995],
+          "radiusM": 12,
+          "road": {
+            "name": "Lombard Street",
+            "highway": "tertiary",
+            "tunnel": false,
+            "segment": [[51091.8, 65995], [51090.7, 65995.1]]
+          }
+        },
+        {
+          "id": "lafayette-park",
+          "label": "Lafayette Park: Washington at Laguna",
+          "at": [50232.6, 67084.6],
+          "radiusM": 12,
+          "road": {
+            "name": "Washington Street",
+            "highway": "residential",
+            "tunnel": false,
+            "segment": [[50241.9, 67083], [50232.6, 67084.6]]
+          }
+        },
+        {
+          "id": "alta-plaza",
+          "label": "Alta Plaza: Jackson at Steiner",
+          "at": [49638, 67083.5],
+          "radiusM": 12,
+          "road": {
+            "name": "Jackson Street",
+            "highway": "residential",
+            "tunnel": false,
+            "segment": [[49638, 67083.5], [49628, 67085.1]]
+          }
+        },
+        {
+          "id": "pacific-heights-crest",
+          "label": "Pacific Heights crest: Broadway at Divisadero",
+          "at": [49168.1, 66955.8],
+          "radiusM": 12,
+          "road": {
+            "name": "Broadway",
+            "highway": "residential",
+            "tunnel": false,
+            "segment": [[49180.3, 66954], [49168.1, 66955.8]]
+          }
+        },
+        {
+          "id": "marina-baker",
+          "label": "Marina Boulevard at Baker (Palace of Fine Arts)",
+          "at": [48653, 65658.1],
+          "radiusM": 16,
+          "road": {
+            "name": "Marina Boulevard",
+            "highway": "secondary",
+            "tunnel": false,
+            "segment": [[48642.1, 65659.9], [48653, 65658.1]]
+          }
+        }
+      ],
+      "finish": {
+        "id": "golden-gate-approach",
+        "label": "Golden Gate approach: Merchant Road at the toll plaza",
+        "at": [46177.7, 65542.4],
+        "radiusM": 16,
+        "road": {
+          "name": "Merchant Road",
+          "highway": "secondary",
+          "tunnel": false,
+          "segment": [[46162.8, 65555.5], [46177.7, 65542.4]]
+        }
+      },
+      "shortcuts": []
+    }
+  ]
+}

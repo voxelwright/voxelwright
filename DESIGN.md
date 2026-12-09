@@ -33,6 +33,41 @@ The corners and edges hold the controls, and tools are chosen from a wheel with 
 second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, `explore.ts` or
 `input.ts`. `engine/test/sf-hud.mjs` fails a control that meets the character's box.
 
+- **Every pixel on the desktop HUD must earn its place.** Never keep a permanent clickable button,
+  bottom dock, or mode switcher on desktop for an action already owned by a shortcut or the momentary
+  tool wheel (`Tab`). Do not invent filler telemetry (no decorative walk-speed readouts).
+  <!-- 2026-12-06: “it shouldn't look at the hud and make the 'phone' on screen button pretty - it should ask itself like, why is this button even here (if we talk desktop hud)”, “that 'dock' on the bottom is ridiculous too”, “and 'walk speed' really?” -->
+
+- **Stay slim on both desktop and mobile.** Hardware bezels are thin machined frames, not bulky slabs.
+  Keep desktop On Foot at least 94% unobstructed (`1280×720`) and mobile touch at least 89% unobstructed
+  (`844×390` and `390×844`). Visual touch keys stay compact (~33–38 px) with invisible `::before` hit
+  areas at least `44×44 px`. Hollow thumbstick rings stay open inside even under
+  `prefers-reduced-transparency: reduce` (solidify the rim stroke, never flood the center).
+  <!-- 2026-12-07: “Mobile looks today bulky ... Yes better. Desktop shall also be less bulky.” -->
+
+- **Physical hardware vs. in-world software exception.** Primary Voxelwright interfaces (gameplay HUD
+  keys, corner minimap bezel, radial tool wheel, in-game `Esc` settings console, Car Podium, and Audio
+  Studio `AW-02`) use machined voxel hardware (`alloy`, `walnut`, `smoke`, `opal` finishes) rendered in
+  3D WebGPU with local emissive groove bounce and a zero-shift CSS fallback — never flat generic boxes
+  or rounded glass pills. The **in-game smartphone OS, phone apps, and full-screen SF Map** are the
+  intentional exception: clean, refined in-world software (warm charcoal/cream and dark slate) rather
+  than chunky voxel hardware.
+  <!-- 2026-12-06: Phone apps & full-screen map are clean software inside the world; hardware UI uses 3D voxel craft with local groove lighting. -->
+
+- **Frequency-gated motion & direct manipulation.** Keyboard-initiated and high-frequency actions
+  (`Tab` wheel, `Enter` Make bar, number swaps, tab switching, adjacent tooltips after first hover)
+  respond with `0 ms` enter delay. Small keycaps rebound with crisp spring bounce; large panels and
+  consoles are critically damped (`damping = 1.0`, one entrance per container, no inner double-stagger).
+  Every draggable control (faders, rotary encoders, thumbstick, Phone swipe-to-stow, Map sheet) uses a
+  strict 2-phase split: 1:1 pointer tracking with preserved grab offset and zero transition while held,
+  and velocity-seeded spring / momentum projection on release. Destructive hold-to-confirm actions fill
+  with a `linear` `clip-path` while held and snap back quickly (`200 ms`) on cancel.
+  <!-- 2026-12-06: Adopted from emilkowalski/skills (`/animate`, `/choreograph`, `/gestures`, `/mobile-native`, `/animation-performance`, `/break-ui`, `/fix-layout-shift`). -->
+
+- **Unanchored design briefs.** When exploring a new UI direction with a design tool or reviewer, give
+  the problem, constraints, and real current-head screenshots — never prescribe the layout upfront.
+  <!-- 2026-12-06: “restart, re-roll now” on over-constrained brief; “these are also incredibly old screenshots”. -->
+
 ## The player's experience
 
 Everything else the player meets (the first minutes, keyboard, touch and gamepad and switching between them,

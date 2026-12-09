@@ -12,7 +12,7 @@
 //     [3] nVerts  = total vertices across all spans
 //     [4] nPiers  = number of concrete viaduct piers
 //   Then `nSpans` span records, each:
-//     uint16  flags    (0:motorway, 1:barL, 2:barR, 3:piers, 4:capS, 5:capE, 6..8:lanes, 9..11:layer+2, 12:twoWay)
+//     uint16  flags    (0:motorway, 1:barL, 2:barR, 3:piers, 4:capS, 5:capE, 6..8:lanes, 9..11:layer+2, 12:twoWay, 13:against)
 //     uint8   thick    (structural box-girder slab thickness in 10 cm cells)
 //     uint8   reserved (0)
 //     uint16  m        (vertex count >= 2)
@@ -32,12 +32,279 @@ export const MAGIC = 0x47445242 // 'BRDG'
 const VERSION = 1
 const MAX_DELTA = 30000
 
-/** Read a `.json.br` (or plain `.json`) bridges survey from disk. */
+/**
+ * Spans the survey draws shorter than the structure is, each made good by one more span that ends on the survey's own
+ * end vertex (`joins`: the way and its first or last x, z, y4). The survey takes a span's ends from the street graph's
+ * bridge way; where the ground was cut away for longer than that way, the road met the cut as a trench and then the
+ * deck's end as a wall. The added span carries the street graph's layer for the road that leads onto the bridge, so
+ * street traffic on that road rides it too (`bay_bridge_y` gives a layer-0 road only layer-0 decks). A fix names the
+ * vertex it joins, so a survey that has moved on fails here instead of being bent.
+ */
+export const SPAN_FIXES = [
+  {
+    // US-101 South onto its bridge over Paul Avenue (#712, the intro chase's road at 11,006 to 11,030 m): the ground
+    // falls 5 m in the 22 m before the surveyed span begins, and that span's end stood 5.6 m over the bottom. This
+    // deck begins on the last whole ground north of the cut, as wide as the road there (a grounded ramp-in for its
+    // first 2 m, barriers after), and climbs 3.5% to the surveyed end.
+    joins: { wid: '48191417', end: 'start', at: [527488, 746499, 990] },
+    span: {
+      wid: '48191417', name: 'James Lick Freeway', hw: 'motorway', kind: 'approach', layer: 0, thick: 16,
+      // motorway, both barriers, an elevated junction at its end, 5 lanes, layer 0
+      flags: 1 | 2 | 4 | 32 | (5 << 6) | (2 << 9),
+      v: [[527418, 746275, 956, 110, 116, 6], [527430, 746314, 962, 115, 116, 2], [527488, 746499, 990, 140, 116, 2]],
+    },
+  },
+]
+
+/**
+ * Runs of deck whose surveyed heights wave where the road does not (the lidar's returns off traffic and gantries, and
+ * spans that meet as a shelf), each faired between two of the survey's own vertices. `wids` are the run's ways in the
+ * order they are driven; `from` and `to` are the vertices (x, z, y4) the fairing runs between, both kept as surveyed
+ * so the joints beyond them do not move; `window` is the metres each height is averaged over (less near either end,
+ * down to nothing at the end itself). A vertex another span shares with the run moves with it, and so does a pier
+ * that stood under the deck. A fix names its ends, so a survey that has moved on fails here instead of being bent.
+ */
+export const PROFILE_FIXES = [
+  {
+    // The Bay Bridge's upper deck down from the Rincon anchorage (#712, the intro chase's road at 2,857 to 3,292 m):
+    // surveyed as a staircase with a hump on each tread (0.7 m at 2,985 m and 3,082 m; a 1.1 m dip and a 1.4 m hump
+    // at 3,166 to 3,190 m), which threw a car at 160 km/h into the air and across the lanes. The lower deck under
+    // it, and its piers, fall evenly.
+    wids: ['8921938', '1343738800'], from: [538466, 674949, 2113], to: [535511, 678126, 1600], window: 100,
+  },
+  {
+    // I-80 West over Fourth Street (#712, at 3,834 to 4,018 m): one span ends level for 18 m and the next begins
+    // falling 9%, a crest a car at 160 km/h leaves the road over.
+    wids: ['617730080', '510583844'], from: [531447, 681674, 885], to: [530115, 682952, 605], window: 100,
+  },
+  // Five short kinks (#712), each where two surveyed grades meet within a few metres: 3 to 3.8% of turn in 8 m, 0.6
+  // to 0.75 g off a car's wheels at 160 km/h. None is a 5% hump over 16 m; the check reads them over 8 m (KINK_M).
+  {
+    // The upper deck's approach at 3,253 m (heights as the first fix leaves them): its window narrows to nothing at
+    // the way's end, 39 m on, so a 6.2% grade still met 3.5% there.
+    wids: ['1343738800'], from: [536318, 677458, 1775], to: [535511, 678126, 1600], window: 60,
+  },
+  {
+    // I-80 West from 4,053 to 4,264 m, stored against the drive: the grade changes by 2 to 3.6% at vertices 13 to
+    // 35 m apart, read as dips at 4,120, 4,187 and 4,208 m and a crest at 4,151 m.
+    wids: ['510583844'], from: [529866, 683187, 565], to: [528354, 684666, 374], window: 80,
+  },
+  // I-80 West at 4,866 m: 2.2% up turns to 0.8% down in 25 m.
+  { wids: ['845978827'], from: [524408, 688174, 446], to: [523258, 689165, 477], window: 60 },
+  // 101 South at 9,446 to 9,469 m: a 0.5 m hump on the surveyed line, 1.9% up then 3% down within 22 m.
+  { wids: ['48037053'], from: [521585, 731131, 515], to: [521984, 732541, 499], window: 60 },
+  // 101 South before Paul Avenue at 11,052 m: SPAN_FIXES' approach climbs 3.5%, the surveyed span 5.6% for 22 m, then
+  // 2.9%. A car at 160 km/h rode 0.2 m light for 15 m over it. (Its start is SPAN_FIXES' joint and stays put.)
+  { wids: ['48191417'], from: [527488, 746499, 990], to: [527669, 747032, 1080], window: 40 },
+]
+/** A pier moves with a faired deck when it stood within this of the run's line (cells) and its top this far or less under the deck's (cells). */
+const PIER_REACH = 160, PIER_UNDER = 25
+
+/** `spans` with every vertex `moved` names ("x,z,y4") at its new height: a joint two spans share moves in both. */
+const raised = (spans, moved) => spans.map((s) => (s.v.some((p) => moved.has(`${p[0]},${p[1]},${p[2]}`)) ? { ...s, v: s.v.map((p) => { const y = moved.get(`${p[0]},${p[1]},${p[2]}`); return y === undefined ? p : [p[0], p[1], y, ...p.slice(3)] }) } : s))
+const spanOf = (spans, wid, fix) => spans.find((x) => String(x.wid) === wid) ?? (() => { throw new Error(`bridges: the survey has no span for way ${wid}: drop or redo its ${fix} fix`) })()
+
+/** `survey` with PROFILE_FIXES' runs faired (a new object; the survey itself is left alone). */
+export function fairedSpans(survey, fixes = PROFILE_FIXES) {
+  let spans = [...(survey?.spans ?? [])], piers = [...(survey?.piers ?? [])]
+  const meets = (p, q) => p[0] === q[0] && p[1] === q[1]
+  for (const f of fixes) {
+    const ways = f.wids.map((wid) => spanOf(spans, wid, 'profile'))
+    // The run in the order it is driven: each way turned so that it begins where the one before it ended.
+    let run = []
+    ways.forEach((s, n) => {
+      const v = [...s.v], tail = run.at(-1)
+      if (tail) {
+        if (!meets(v[0], tail) && meets(v.at(-1), tail)) v.reverse()
+        else if (!meets(v[0], tail)) throw new Error(`bridges: way ${s.wid} does not begin where way ${ways[n - 1].wid} ends: redo the profile fix`)
+        v.shift()
+      } else if (ways.length > 1 ? !ways[1].v.some((p, i, all) => (i === 0 || i === all.length - 1) && meets(p, v.at(-1))) : v.findIndex((p) => meets(p, f.from)) > v.findIndex((p) => meets(p, f.to))) v.reverse()
+      run.push(...v)
+    })
+    const same = (p, q) => meets(p, q) && p[2] === q[2]
+    const a = run.findIndex((p) => same(p, f.from)), b = run.findIndex((p) => same(p, f.to))
+    if (a < 0 || b <= a) throw new Error(`bridges: ways ${f.wids.join(', ')} no longer run from ${f.from} to ${f.to}: redo the profile fix`)
+    run = run.slice(a, b + 1)
+    const m = [0]
+    for (let i = 1; i < run.length; i++) m.push(m[i - 1] + Math.hypot(run[i][0] - run[i - 1][0], run[i][1] - run[i - 1][1]) / 10)
+    const length = m.at(-1)
+    /** The surveyed height (quarter cells) `d` metres along the run. */
+    const was = (d) => { let i = 1; while (i < m.length - 1 && m[i] < d) i++; return run[i - 1][2] + ((run[i][2] - run[i - 1][2]) * (d - m[i - 1])) / (m[i] - m[i - 1] || 1) }
+    const faired = (d) => { const h = Math.floor(Math.min(f.window / 2, d, length - d)); let sum = 0; for (let o = -h; o <= h; o++) sum += was(d + o); return sum / (2 * h + 1) }
+    const moved = new Map()
+    run.forEach((p, i) => { const y = Math.round(faired(m[i])); if (y !== p[2]) moved.set(`${p[0]},${p[1]},${p[2]}`, y) })
+    spans = raised(spans, moved)
+    piers = piers.map((p) => {
+      let best = null
+      for (let i = 1; i < run.length; i++) {
+        const ax = run[i - 1][0], az = run[i - 1][1], l = (m[i] - m[i - 1]) * 10 || 1
+        const t = Math.max(0, Math.min(l, ((p[0] - ax) * (run[i][0] - ax) + (p[1] - az) * (run[i][1] - az)) / l))
+        const off = Math.hypot(p[0] - ax - ((run[i][0] - ax) * t) / l, p[1] - az - ((run[i][1] - az) * t) / l)
+        if (!best || off < best.off) best = { off, d: m[i - 1] + t / 10 }
+      }
+      const under = was(best.d) / 4 - p[2], by = Math.round((faired(best.d) - was(best.d)) / 4)
+      return best.off <= PIER_REACH && under >= 0 && under <= PIER_UNDER && by ? [p[0], p[1], p[2] + by, ...p.slice(3)] : p
+    })
+  }
+  return { ...survey, spans, piers }
+}
+
+/**
+ * Ramps the survey holds above or below the road they join or leave while the two decks still share cells. The
+ * survey keeps one height across a deck and takes it on the deck's own line; a ramp banked into its curve, or climbing
+ * away before it is clear of the road, stands over the road's edge, and the two decks blend into a slope no lane has.
+ * Along `wids`, in the order the survey lists their vertices (which may be against the traffic), each vertex from
+ * `from` to `to` (x, z, y4; the first and the last of the run where not given) takes the height of `onto` beside it,
+ * so the ramp and the road are one surface there. Beyond that stretch the ramp comes back to its surveyed height
+ * over JOIN_EASE metres.
+ */
+export const JOIN_FIXES = [
+  {
+    // The off-ramp that leaves I-80 West on the left at Fourth Street (#712, beside the intro chase's road from
+    // 3,910 to 4,084 m): it shares the road's deck for 170 m, surveyed 0.2 to 0.5 m under its left-hand lanes.
+    wids: ['8915062'], onto: '510583844', to: [529787, 683455, 505],
+  },
+  {
+    // The on-ramp that joins I-80 West from the right at 4,505 m (#712): still 0.5 m under the road at 4,321 m,
+    // where the two decks share 3 m. Level with it from there to the merge (SHUT_FIXES holds the barrier that far).
+    wids: ['876616474', '31609103'], onto: '510583844', to: [527868, 684990, 367],
+  },
+  {
+    // The off-ramp that leaves I-80 West 430 m before the 101 interchange (#712, beside the intro chase's road from
+    // 4,945 m): surveyed climbing 0.5 m in its first 20 m, while it still lies on the road's right-hand lanes for
+    // another 50 m.
+    wids: ['26779355'], onto: '31129732', to: [522749, 689694, 508],
+  },
+  {
+    // I-80 West's on-ramp before the 101 interchange (#712, beside the chase's road from 5,234 m to the merge at
+    // 5,360 m): surveyed 0.4 to 0.75 m over the road whose right-hand lane it lies on, a bank of 0.7 m in 3 m.
+    wids: ['27397440', '394443199'], onto: '31129732', from: [522273, 691862, 558],
+  },
+  {
+    // The ramp to 101 where its right-hand branch leaves (#712, the chase's own road from 5,522 to 5,590 m): the
+    // branch is surveyed 0.2 to 0.4 m under the road while it still lies on its right-hand side.
+    wids: ['8915263'], onto: '154966358', from: [523243, 695090, 557],
+  },
+]
+/** A joined ramp's vertex lies within this of the road it joins (cells): further, and the fix names the wrong road. */
+const JOIN_REACH = 200
+/** The metres over which a joined ramp returns to its surveyed height past either end of the stretch. */
+const JOIN_EASE = 40
+
+/** `survey` with JOIN_FIXES' ramps at the height of the road they join (a new object; the survey itself is left alone). */
+export function joinedSpans(survey, fixes = JOIN_FIXES) {
+  let spans = [...(survey?.spans ?? [])]
+  for (const f of fixes) {
+    const onto = spanOf(spans, f.onto, 'join').v, run = []
+    for (const wid of f.wids) for (const p of spanOf(spans, wid, 'join').v) if (!run.length || run.at(-1)[0] !== p[0] || run.at(-1)[1] !== p[1]) run.push(p)
+    const find = (at, or) => (at ? run.findIndex((p) => p[0] === at[0] && p[1] === at[1] && p[2] === at[2]) : or)
+    const a = find(f.from, 0), b = find(f.to, run.length - 1)
+    if (a < 0 || b < a) throw new Error(`bridges: ways ${f.wids.join(', ')} no longer run from ${f.from ?? 'their start'} to ${f.to ?? 'their end'}: redo the join fix`)
+    /** How far vertex i stands from the road's height beside it (quarter cells), on the piece of the road's line nearest it. */
+    const off = (i) => {
+      const p = run[i]
+      let best = null
+      for (let k = 1; k < onto.length; k++) {
+        const q = onto[k - 1], dx = onto[k][0] - q[0], dz = onto[k][1] - q[1]
+        const t = Math.max(0, Math.min(1, ((p[0] - q[0]) * dx + (p[1] - q[1]) * dz) / (dx * dx + dz * dz || 1)))
+        const far = Math.hypot(p[0] - q[0] - dx * t, p[1] - q[1] - dz * t)
+        if (!best || far < best.far) best = { far, by: q[2] + (onto[k][2] - q[2]) * t - p[2] }
+      }
+      if (best.far > JOIN_REACH) throw new Error(`bridges: the vertex ${p.slice(0, 2)} of ways ${f.wids.join(', ')} is ${Math.round(best.far / 10)} m from way ${f.onto}: redo the join fix`)
+      return best.by
+    }
+    const moved = new Map(), move = (i, by) => { if (Math.round(by)) moved.set(`${run[i][0]},${run[i][1]},${run[i][2]}`, run[i][2] + Math.round(by)) }
+    for (let i = a; i <= b; i++) move(i, off(i))
+    // (Past either end, the end's own shift fading to nothing over JOIN_EASE metres.)
+    for (const [end, step] of [[a, -1], [b, 1]]) {
+      const by = off(end)
+      for (let i = end + step, m = 0; i >= 0 && i < run.length; i += step) {
+        m += Math.hypot(run[i][0] - run[i - step][0], run[i][1] - run[i - step][1]) / 10
+        if (m >= JOIN_EASE) break
+        move(i, by * (1 - m / JOIN_EASE))
+      }
+    }
+    spans = raised(spans, moved)
+  }
+  return { ...survey, spans }
+}
+
+/**
+ * Barriers the survey opened where nothing joins. It opens a deck's side wherever another deck of its level lies
+ * against it, at any height: right for a merge, wrong for two roads a step apart. Each fix shuts `side` (the survey's
+ * own vertex flags: 1 the right of the way in the order the survey lists its vertices, 2 the left, 3 both) at the
+ * listed vertices (x, z) of one way; a vertex's say holds halfway to the vertices either side of it. A fix that
+ * names a side already shut fails.
+ */
+export const SHUT_FIXES = [
+  // The Bay Bridge's upper deck over the lower (#712, the chase's road at 3,166 m): open on the right for 2 m.
+  { wid: '1343738800', side: 1, at: [[536474, 677310]] },
+  // I-80 West and the on-ramp that joins it at 4,505 m (#712, 4,262 to 4,328 m): the ramp climbs beside the road
+  // from 1.3 m under it, with both open to each other. Shut until the ramp is up (JOIN_FIXES has it level from there).
+  { wid: '510583844', side: 2, at: [[528354, 684666], [528010, 685005]] },
+  { wid: '31609103', side: 1, at: [[527897, 684959], [527924, 684927], [528113, 684704], [528166, 684640], [528236, 684549]] },
+  { wid: '876616474', side: 1, at: [[527897, 684959]] },
+  // I-80 West and its on-ramp before the 101 interchange (#712, 5,176 to 5,245 m): the ramp climbs beside the road
+  // from 1.9 m under it, with both open to each other. Shut until the ramp is up (JOIN_FIXES has it level from there).
+  { wid: '31129732', side: 1, at: [[522396, 691366], [522391, 691586], [522393, 691842]] },
+  { wid: '27397440', side: 2, at: [[522273, 691366], [522266, 691631], [522273, 691862]] },
+  // I-80 West's median (#712, 5,309 to 5,430 m): open on the left onto the eastbound road 0.5 to 1.0 m below.
+  { wid: '31129732', side: 2, at: [[522491, 692613], [522552, 692932], [522584, 693095]] },
+  { wid: '254299122', side: 2, at: [[522584, 693095], [522649, 693323], [522797, 693688]] },
+  { wid: '1343735695', side: 2, at: [[522797, 693688], [522814, 693729]] },
+  // The ramp to 101 where 101 South and its on-ramp come alongside (#712, the chase's road at 5,875 to 5,911 m):
+  // open on the right onto a deck 0.6 to 0.4 m below. From 5,911 m the two are within 0.2 m, and stay open.
+  { wid: '154966358', side: 2, at: [[523703, 698096], [523721, 698318]] },
+]
+
+/** `survey` with SHUT_FIXES' barriers shut (a new object; the survey itself is left alone). */
+export function shutSpans(survey, fixes = SHUT_FIXES) {
+  let spans = [...(survey?.spans ?? [])]
+  for (const f of fixes) {
+    const s = spanOf(spans, f.wid, 'barrier'), at = (p) => f.at.some((q) => q[0] === p[0] && q[1] === p[1])
+    for (const q of f.at) if (!s.v.some((p) => p[0] === q[0] && p[1] === q[1] && (p[5] & f.side) === f.side)) throw new Error(`bridges: way ${f.wid} has no vertex at ${q} open on side ${f.side}: redo the barrier fix`)
+    spans = spans.map((x) => (x === s ? { ...s, v: s.v.map((p) => (at(p) ? [...p.slice(0, 5), p[5] & ~f.side, ...p.slice(6)] : p)) } : x))
+  }
+  return { ...survey, spans }
+}
+
+/**
+ * One-way spans whose vertices the survey lists against their traffic (OSM way ids), from the city run's street graphs
+ * (each one-way road is the graph's in the direction it is driven): the survey joins its chains either way round. A
+ * deck is painted by its traffic's left and right (core bridges.rs `deck_marking`: the yellow edge on the left), so
+ * each carries the flag AGAINST (#712). `engine/test/intro-route.mjs` derives the list again where the graphs are.
+ */
+export const AGAINST_TRAFFIC = ['27652088', '27660104', '31487923', '31487927', '31609103', '48582250', '59766616', '119237653', '154966358', '510583844', '617730086', '778988054', '778988068', '876616474', '8915263', '930251366', '983283669']
+const AGAINST = 1 << 13
+
+/** `survey` with AGAINST_TRAFFIC's spans flagged (a new object; the survey itself is left alone). */
+export function againstSpans(survey, ways = AGAINST_TRAFFIC) {
+  const spans = [...(survey?.spans ?? [])]
+  for (const wid of ways) if (!spans.some((x) => String(x.wid) === wid)) throw new Error(`bridges: the survey has no span for way ${wid}: drop it from AGAINST_TRAFFIC`)
+  return { ...survey, spans: spans.map((x) => (ways.includes(String(x.wid)) ? { ...x, flags: (x.flags ?? 0) | AGAINST } : x)) }
+}
+
+/** `survey` with SPAN_FIXES' spans added (a new object; the survey itself is left alone). */
+export function fixedSpans(survey, fixes = SPAN_FIXES) {
+  const spans = [...(survey?.spans ?? [])]
+  for (const f of fixes) {
+    const s = spans.find((x) => String(x.wid) === f.joins.wid)
+    if (!s) throw new Error(`bridges: the survey has no span for way ${f.joins.wid}: drop or redo its fix`)
+    const at = f.joins.end === 'start' ? s.v[0] : s.v.at(-1), mine = f.joins.end === 'start' ? f.span.v.at(-1) : f.span.v[0]
+    if ([0, 1, 2].some((k) => at[k] !== f.joins.at[k])) throw new Error(`bridges: way ${f.joins.wid}'s ${f.joins.end} is ${at.slice(0, 3)}, not the ${f.joins.at} its fix was written for: redo the fix`)
+    if ([0, 1, 2].some((k) => mine[k] !== at[k])) throw new Error(`bridges: the fix for way ${f.joins.wid} does not end on the vertex it joins`)
+    spans.push(f.span)
+  }
+  return { ...survey, spans }
+}
+
+/** Read a `.json.br` (or plain `.json`) bridges survey from disk, with the fixes above applied to the committed one. */
 export function bridgesSurvey(path = DEFAULT_SURVEY) {
   if (!path || !existsSync(path)) return { version: 1, frame: '10n4250', spans: [], piers: [] }
   const raw = readFileSync(path)
   const text = path.endsWith('.br') ? brotliDecompressSync(raw).toString('utf8') : raw.toString('utf8')
-  return JSON.parse(text)
+  const survey = JSON.parse(text)
+  return path === DEFAULT_SURVEY ? fixedSpans(againstSpans(shutSpans(joinedSpans(fairedSpans(survey))))) : survey
 }
 
 /** Subdivide any span segment whose delta exceeds int16 range. */

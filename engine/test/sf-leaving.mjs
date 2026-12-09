@@ -26,7 +26,7 @@ if (!has('no-build')) {
 }
 mkdirSync(shots, { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
-const at = `${site.url}/sf/index.html`
+const at = `${site.url}/sf/index.html?boards=1`
 const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
 try {
   for (const [w, h, name] of [[1280, 720, 'wide'], [390, 844, 'phone']]) {

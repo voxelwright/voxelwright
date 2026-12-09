@@ -80,7 +80,7 @@ try {
     if (r.status() >= 400 && !r.url().includes('/weather')) { console.error('  HTTP:', r.status(), r.url()); errors.push(`http ${r.status()} ${r.url()}`) }
   })
 
-  await page.goto(`${site.url}/sf/index.html`)
+  await page.goto(`${site.url}/sf/index.html?boards=1`)
   await waitReady(page)
   await page.waitForTimeout(900)
 
@@ -226,7 +226,7 @@ try {
   await page.locator('#world-map .wm-chip', { hasText: 'Coit Tower' }).click()
   await page.waitForTimeout(300)
   const visitText = await page.evaluate(() => document.querySelector('#world-map .wm-visit')?.textContent ?? '')
-  check(visitText === 'Visit', `in-game map button restores Visit label (${visitText})`)
+  check(visitText === 'Fast Travel', `in-game map button shows Fast Travel label (${visitText})`)
   await page.locator('#world-map .wm-visit').click()
   await page.waitForTimeout(650)
   await page.screenshot({ path: join(shots, '05-visit-coit-mid-desktop.png') })
@@ -269,7 +269,7 @@ try {
   const rmCtx = await browser.newContext({ viewport: { width: 1280, height: 720 }, reducedMotion: 'reduce' })
   const rmPage = await rmCtx.newPage()
   rmPage.on('pageerror', (e) => errors.push(`rm pageerror: ${e.message}`))
-  await rmPage.goto(`${site.url}/sf/index.html`)
+  await rmPage.goto(`${site.url}/sf/index.html?boards=1`)
   await waitReady(rmPage)
   await rmPage.evaluate(() => globalThis.engine.explore.go())
   await rmPage.waitForTimeout(650)
@@ -289,7 +289,7 @@ try {
   await watchMapLabels(phone)
   const cdp = await phoneCtx.newCDPSession(phone)
   await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 59, bottom: 34, left: 0, right: 0 } })
-  await phone.goto(`${site.url}/sf/index.html`)
+  await phone.goto(`${site.url}/sf/index.html?boards=1`)
   await waitReady(phone)
   await phone.waitForTimeout(700)
 

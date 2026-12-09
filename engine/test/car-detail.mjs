@@ -178,7 +178,8 @@ console.log('fictional brand badges (Marconi & Richter)')
     let opaque = 0
     for (let i = 0; i < b.width * b.height; i++) if (b.data[i * 4 + 3] >= 200) opaque++
     const cornersClear = [0, b.width - 1, (b.height - 1) * b.width, b.height * b.width - 1].every((i) => b.data[i * 4 + 3] === 0)
-    check(b.width === 128 && b.height === 128 && opaque > 2500 && cornersClear, `${brand}: 128x128 RGBA badge loads with clean transparent corners (${opaque} opaque px)`)
+    // Badges are square RGBA at 128 or 256 (the Richter roundel is 256 x 256 for the close podium crops).
+    check((b.width === 128 || b.width === 256) && b.width === b.height && opaque > 2500 && cornersClear, `${brand}: ${b.width}x${b.height} square RGBA badge loads with clean transparent corners (${opaque} opaque px)`)
     const atlas = new Uint8Array(DETAIL_SIZE[0] * DETAIL_SIZE[1] * 4)
     const stampedFront = stampAtlasBadge(atlas, DETAIL_SIZE[0], 'front', 320, 240, b, 160, 120, 20)
     const stampedRear = stampAtlasBadge(atlas, DETAIL_SIZE[0], 'rear', 320, 240, b, 160, 120, 20)

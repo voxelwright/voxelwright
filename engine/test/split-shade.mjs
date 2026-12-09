@@ -818,6 +818,51 @@ try {
       faults: [...gpu.faults],
     }
 
+    // ═════════════════════════════════════════════════════════════════════════
+    // 7. ULTRA-WIDE / 4K (>65,535 WORKGROUPS) 2D INDIRECT EDGE DISPATCH (#704)
+    // ═════════════════════════════════════════════════════════════════════════
+    // Fill a 3840x1500 frustum with a flat wall marked with bit 64 (non-flat-fillable cell) so all
+    // 3/4 non-coarse pixels (4,320,000 px = 67,500 workgroups > WebGPU's 65,535 1D limit) enter
+    // `edgeListRW`. A 1D indirect dispatch (`wgX > 65535`) silently no-ops on WebGPU, leaving 3/4
+    // of `vis0Tex` untouched (`solidHits === 1024/4096`); 2D indirect (`wgX <= 65535, wgY >= 2`)
+    // traces every edge pixel including the bottom-right corner (`solidHits === 4096/4096`).
+    uploadWorld(({ fillBox }) => {
+      fillBox(0, 0, 50, 256, 256, 54, RED_PLASTER | 64)
+    })
+    m.rain = 0
+    m.splitRefl = false
+    m.sparseVis = true
+    m.light([0.25, 0.70, -0.66], 1, 0, 1)
+    const wideW = 3840, wideH = 1500
+    const wideView = lookAt([128, 128, 10], [128, 128, 50], 0.40)
+    const wideTarget = gpuMod.offscreen(gpu, [wideW, wideH], fmt)
+    {
+      const enc = device.createCommandEncoder()
+      m.draw(enc, { ...wideTarget, size: [wideW, wideH], allocSize: [wideW, wideH] }, wideView, SHADOWS | FLAT, 1.0, undefined, undefined, undefined, { resetHistory: true })
+      // Read back a 64x64 bottom-right crop of vis0Tex (64 * 16 = 1024 B/row, 256-aligned).
+      enc.copyTextureToBuffer(
+        { texture: m.vis0Texture, origin: [wideW - 64, wideH - 64, 0] },
+        { buffer: rbBuf, bytesPerRow: 1024 },
+        [64, 64],
+      )
+      device.queue.submit([enc.finish()])
+      await rbBuf.mapAsync(GPUMapMode.READ, 0, 1024 * 64)
+      const visU32 = new Uint32Array(rbBuf.getMappedRange(0, 1024 * 64).slice(0))
+      rbBuf.unmap()
+      let solidHits = 0
+      for (let i = 0; i < 64 * 64; i++) {
+        if (visU32[i * 4 + 3] !== 0) solidHits++
+      }
+      const edgeStats = await m.readEdgeWorklistStats()
+      out.wide3440 = {
+        edgeStats,
+        solidHits,
+        cropPixels: 64 * 64,
+        faults: [...gpu.faults],
+      }
+    }
+    wideTarget.destroy()
+
     rbBuf.destroy()
     maxTarget.destroy()
     return out
@@ -905,6 +950,18 @@ try {
   check(
     d.faults.length === 0 && d.nonFinite === 0 && d.neg === 0,
     `zero WebGPU faults and 0 NaN/Inf/negative pixels across all dynamic-res frames (faults=${d.faults.length}, nonFinite=${d.nonFinite}, neg=${d.neg})`,
+  )
+
+  const wide = results.wide3440
+  check(
+    wide.edgeStats &&
+    wide.edgeStats.count > 65535 * 64 &&
+    wide.edgeStats.wgX > 0 &&
+    wide.edgeStats.wgX <= 65535 &&
+    wide.edgeStats.wgY >= 2 &&
+    wide.solidHits === wide.cropPixels &&
+    wide.faults.length === 0,
+    `3440x1440 >65,535-workgroup 2D indirect edge dispatch traces bottom-right cleanly (count=${wide.edgeStats?.count}, wg=${wide.edgeStats?.wgX}x${wide.edgeStats?.wgY}, solidHits=${wide.solidHits}/${wide.cropPixels}, faults=${wide.faults.length})`,
   )
 } catch (err) {
   check(false, `split-shade check threw: ${err?.stack ?? err?.message ?? err}`)

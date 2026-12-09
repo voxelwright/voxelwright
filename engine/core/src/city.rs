@@ -727,6 +727,9 @@ fn stamp_yard(s: &mut Scratch, x0: i32, z0: i32, reaches: &impl Fn(i32, i32, i32
 /// sort of block it is (0 open country, 1 shore, 2 park, 3 homes, 4 towers, 5 yard). It reads the rule and changes
 /// nothing: the people of the town are never cells of it.
 pub fn footing(x: i32, z: i32) -> (i32, bool, i32) {
+    if crate::podium::on() {
+        return crate::podium::footing(x, z);
+    }
     if crate::bay::on() {
         return crate::bay::footing(x, z);
     }
@@ -738,6 +741,9 @@ pub fn footing(x: i32, z: i32) -> (i32, bool, i32) {
 
 /// What the ground's top is made of at a column by the land's own rule, before anything was done to it: its kind.
 pub fn top(x: i32, z: i32) -> Kind {
+    if crate::podium::on() {
+        return crate::podium::top(x, z);
+    }
     if crate::bay::on() {
         return crate::bay::top(x, z);
     }
@@ -1994,6 +2000,9 @@ fn ground_range(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
 
 /// Which sectors of a column of sectors are worth making: below the first is all earth, above the last all air.
 pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
+    if crate::podium::on() {
+        return crate::podium::span(sx, sz, lod);
+    }
     if crate::bay::on() {
         return crate::bay::span(sx, sz, lod);
     }
@@ -2022,6 +2031,9 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
 
 /// Makes one sector of the city in `s`, at the coarseness `s` was started with.
 pub fn make(s: &mut Scratch) {
+    if crate::podium::on() {
+        return crate::podium::make(s);
+    }
     // The Bay from data (#373), where its packs are loaded, in place of the town.
     if crate::bay::on() {
         return crate::bay::make(s);

@@ -9,6 +9,13 @@ import type { Marcher, View } from './march.ts'
 import type { Me } from './person.ts'
 import type { Street } from './street.ts'
 import { FRAME, latLon, ON as BAY_ON, TIER, tileOf } from './bay.ts'
+import {
+  buildFeedbackFormData,
+  createFeedbackQueue,
+  encodeFeedbackUpload,
+  type FeedbackQueue,
+  type QueuedFeedbackRecord,
+} from './feedback-queue.ts'
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low'
 
@@ -29,6 +36,7 @@ export type AnomalyKind =
   | 'pool_exhausted'
   | 'tile_load_failure'
   | 'frame_stall'
+  | 'low_frame_rate'
   | 'console_error'
   | 'hud_overlap'
   | 'hud_safe_area'
@@ -302,6 +310,31 @@ export interface CrashBreadcrumb {
   events: CrashEvent[]
 }
 
+/** The adapter a report came from: `GPUAdapterInfo`'s strings, as `describe` (probe/tell.ts) put them in `env.gpu`. */
+export interface ReportGpu {
+  vendor?: string
+  architecture?: string
+  device?: string
+  description?: string
+}
+
+/** The dynamic resolution governor's state (res-governor.ts, `engine.governor`): what it is doing, how far it has gone. */
+export interface GovernorFacts {
+  role: string
+  scale: number
+  floor: number
+  shed: number
+}
+
+/** `engine.graphics.resolution` trimmed to how the resolution was chosen (graphics-settings.ts). */
+export interface ResolutionFacts {
+  setup: string
+  auto: boolean
+  autoDetected: boolean
+  detected: string
+  fixed: boolean
+}
+
 export interface SessionTrace {
   version: 1
   kind: 'session' | 'feedback'
@@ -334,6 +367,14 @@ export interface SessionTrace {
     }
     /** Exact rendered camera eye (metres) and look angles (radians) at snapshot time, including third-person / driving cam offset. */
     camera?: [number, number, number, number, number, number]
+    /** The WebGPU adapter as `env.gpu` described it (no limits, no features), when it is known. */
+    gpu?: ReportGpu
+    /** The dynamic resolution governor at snapshot time (res-governor.ts), when it runs. */
+    governor?: GovernorFacts | null
+    /** Frames a second the page aims at: the pacing rate, or 60 when drawing every refresh or not known. */
+    targetFps?: number
+    /** The resolution setup tools read at `engine.graphics.resolution`, trimmed to what says how it was chosen. */
+    resolution?: ResolutionFacts | null
     /** Optional metadata attached by automated soak runners (seed, route, GPU quietness, etc.). */
     soak?: Record<string, unknown>
   }
@@ -457,7 +498,7 @@ export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body
       capturedAt: trace.capturedAt,
       reason: trace.reason,
       ...(trace.tags ? { tags: trace.tags } : {}),
-      meta: { url: trace.meta.url, build: trace.meta.build, release: trace.meta.release, bay: trace.meta.bay, localRealm: trace.meta.localRealm, viewport: trace.meta.viewport, dpr: trace.meta.dpr, env: {}, settings: trace.meta.settings },
+      meta: { url: trace.meta.url, build: trace.meta.build, release: trace.meta.release, bay: trace.meta.bay, localRealm: trace.meta.localRealm, viewport: trace.meta.viewport, dpr: trace.meta.dpr, env: {}, settings: trace.meta.settings, gpu: trace.meta.gpu, governor: trace.meta.governor, targetFps: trace.meta.targetFps, resolution: trace.meta.resolution },
       summary: trace.summary,
       keyframes: [],
       events: trace.events.slice(-5),
@@ -853,7 +894,8 @@ export interface RecorderDeps {
   pose: { x: number; y: number; z: number; yaw: number; pitch: number }
   fov: () => number
   view: () => View
-  march: Marcher
+  /** Only what the last frame drew: the recorder never draws (a draw can compile a pipeline, #707). */
+  march: Pick<Marcher, 'pickDrawn'>
   me: Me
   alive: Living
   street: () => Street | null
@@ -871,8 +913,13 @@ export interface RecorderDeps {
   tileFails: () => number
   /** Optional last tile fetch/ingest failure reason for `tile_load_failure` detail (#392). */
   tileLastError?: () => string
-  perf: () => { frameMs: number; gpuMs: number; cpuMs: number; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean; /** Bodies asleep with nothing under them, as the mover's core last counted them (#370). */ asleepUnsupported?: { count: number; id: number; at: readonly [number, number, number]; unjudged?: number } | null }
+  /** `targetFps`: frames a second the pacer aims at (absent or 0: every refresh, judged against 60). */
+  perf: () => { frameMs: number; gpuMs: number; cpuMs: number; targetFps?: number; rawCpuMs?: number; laps?: Readonly<Record<string, number>>; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean; /** Bodies asleep with nothing under them, as the mover's core last counted them (#370). */ asleepUnsupported?: { count: number; id: number; at: readonly [number, number, number]; unjudged?: number } | null }
   settings: () => { hour: number | null; rain: number; fog: number; graphics: string; hud: string | null }
+  /** The dynamic resolution governor's state (res-governor.ts), read when `low_frame_rate` fires and in reports. */
+  governor?: () => GovernorFacts | null
+  /** `engine.graphics.resolution` (graphics-settings.ts), read only for reports; trimmed to `ResolutionFacts`. */
+  resolution?: () => ResolutionFacts | null
   clock: () => number
   groundAt: (x: number, z: number) => number
   tunnelY?: (x: number, z: number) => number
@@ -913,6 +960,8 @@ export interface RecorderDeps {
   crashBlackbox?: boolean
   /** Override crash heartbeat cadence in ms (defaults to 2000 ms). */
   heartbeatMs?: number
+  /** Defer non-critical breadcrumb writes and DOM HUD layout reads off rAF via `setTimeout(..., 0)` (defaults to true when using real `localStorage`, false for injected test storage). */
+  deferPeriodic?: boolean
   /** Combined WASM + GPU memory budget in bytes for Safari/iPhone `memory_pressure` checks when `performance.memory` is absent (#395). */
   memoryBudgetBytes?: number
   /** Optional Web Locks adapter for live-tab detection (defaults to `navigator.locks` when available; `null` disables, #395). */
@@ -921,12 +970,18 @@ export interface RecorderDeps {
     request?(name: string, callback: () => Promise<void>): Promise<void>
   } | null
   endpointBase: string | null
+  /** Optional dedicated endpoint for human feedback (`POST /api/feedback`), independent of session telemetry `endpointBase`. */
+  feedbackEndpoint?: string | null
+  /** Optional offline IndexedDB feedback queue adapter (defaults to `vw-feedback-queue-v1`; `null` disables queueing). */
+  feedbackQueue?: FeedbackQueue | null
 }
 
 export interface Recorder {
   readonly sessionId: string
-  /** Base URL for telemetry & feedback endpoints (`''` for same-origin, `null` when disabled/offline). */
+  /** Base URL for telemetry endpoints (`''` for same-origin, `null` when disabled/offline). */
   readonly endpointBase: string | null
+  /** Endpoint for user feedback submissions (`'/api/feedback'`, or `null` when disabled). */
+  readonly feedbackEndpoint: string | null
   readonly anomalies: readonly Anomaly[]
   readonly events: readonly TraceEvent[]
   readonly keyframes: readonly Keyframe[]
@@ -943,7 +998,7 @@ export interface Recorder {
   /** Adds a session-level tag (such as `fault-injection`) carried into snapshots and inbox flushes. */
   tag(name: string): void
   /** Called once per animation frame in main.ts. */
-  frame(dt: number, gapMs: number, now: number): void
+  frame(dt: number, gapMs: number, now: number, rawPerf?: { readonly rawCpuMs?: number; readonly laps?: Readonly<Record<string, number>> }): void
   /** Called immediately after `device.queue.submit()` inside main.ts's frame loop so canvas captures are never blank. */
   onPresented(canvas: HTMLCanvasElement): void
   /** Records a discrete gameplay/system event into the rolling log. */
@@ -974,12 +1029,18 @@ export interface Recorder {
   captureCanvas(maxWidth?: number): Promise<string | null>
   /** Raycasts from the current view (or normalized viewport pin [u, v] in 0..1) and resolves material + geo + nearest vehicle. */
   pickAt(pin?: readonly [number, number] | null): Promise<PickInfo | null>
+  /** Builds a synchronous SessionTrace snapshot without performing an async pick. */
+  snapshotSync(options?: { reason?: string; pick?: PickInfo | null; voxelBox?: boolean; tags?: readonly string[] }): SessionTrace
   /** Builds a self-contained SessionTrace snapshot of the current rolling black box. */
   snapshot(options?: { reason?: string; pick?: boolean; pin?: readonly [number, number] | null; voxelBox?: boolean; tags?: readonly string[] }): Promise<SessionTrace>
   /** Captures a full FeedbackPayload (canvas screenshot + pick + frozen 30 s black-box trace) and optionally POSTs it to `/api/feedback`. */
-  report(message: string, options?: { category?: string; pin?: readonly [number, number] | null; screenshot?: boolean; submit?: boolean; endpoint?: string }): Promise<{ payload: FeedbackPayload; sent: boolean; id?: string; error?: string }>
+  report(message: string, options?: { category?: string; pin?: readonly [number, number] | null; screenshot?: boolean; submit?: boolean; endpoint?: string }): Promise<{ payload: FeedbackPayload; sent: boolean; queued?: boolean; queueId?: string; id?: string; error?: string }>
   /** Submits an already-captured FeedbackPayload through the recorder's configured endpoint and logs the `feedback` event (#394). */
-  submitFeedback(payload: FeedbackPayload, endpoint?: string): Promise<{ sent: boolean; id?: string; error?: string }>
+  submitFeedback(payload: FeedbackPayload, endpoint?: string): Promise<{ sent: boolean; queued?: boolean; queueId?: string; id?: string; error?: string }>
+  /** Flushes any offline-queued feedback reports to the server. */
+  flushFeedbackQueue(): Promise<{ sent: number; remaining: number }>
+  /** Returns how many feedback reports are currently queued offline in IndexedDB. */
+  pendingFeedbackCount(): Promise<number>
   /** Flushes the current session summary & trace to `/api/session`. */
   flush(reason?: string, beacon?: boolean): Promise<boolean>
   /** Concise health summary for playtests and dashboards. */
@@ -998,13 +1059,25 @@ export const CRASH_HEARTBEAT_MS = 2000 // 0.5 Hz crash black-box heartbeat (#255
 export const CRASH_EVENTS_MAX = 20
 export const CRASH_MAX_AGE_MS = 24 * 3600_000
 const CRASH_MAX_BYTES = 8192
-const IMMEDIATE_CRASH_EVENTS = new Set(['settings_opened', 'graphics_changed', 'device_lost', 'error', 'unhandledrejection'])
-const PROMPT_CRASH_EVENTS = new Set(['blast', 'crash', 'scale_changed', 'gpu_fault', 'worker_lost', 'settings_closed', 'reset'])
+const IMMEDIATE_CRASH_EVENTS = new Set(['settings_opened', 'graphics_changed', 'device_lost', 'error', 'unhandledrejection', 'cold_draw'])
+const PROMPT_CRASH_EVENTS = new Set(['blast', 'crash', 'scale_changed', 'gpu_fault', 'worker_lost', 'settings_closed', 'reset', 'garage_phase'])
 const NOTABLE_CRASH_EVENTS = new Set([
   'blast', 'crash', 'settings_opened', 'settings_closed', 'graphics_changed', 'scale_changed',
   'device_lost', 'gpu_fault', 'worker_lost', 'error', 'unhandledrejection', 'mount', 'dismount',
   'reset', 'feedback', 'summon', 'visibility', 'memory_pressure', 'map_opened',
+  // The garage's work (features/garages.ts): an iPhone tab died at Avenue Body Shop's door and its breadcrumb could not
+  // say whether the bay's work had begun (#707).
+  'garage_phase', 'garage',
+  // A first draw with a `march-shade` pipeline (march.ts `coldShadeDraws`): WebKit compiles its Metal then (#431, #707).
+  'cold_draw',
 ])
+/**
+ * How much the memory the crash box can see (Wasm memories and the GPU ledger) may grow past the last breadcrumb before
+ * one is written at once. Jetsam kills a phone's tab with no event, and a 2 s heartbeat can miss the climb that did
+ * it (#707: the tab at Avenue Body Shop's door died within about 3 s of its last breadcrumb).
+ */
+export const CRASH_MEMORY_JUMP_BYTES = 64 << 20
+const CRASH_MEMORY_WATCH_MS = 250
 const KEYFRAMES_MAX = 150 // 30 seconds at 5 Hz
 const EVENTS_MAX = 300
 const EDITS_MAX = 100
@@ -1042,13 +1115,74 @@ const BLUR_HELD_S = 2.0
 const OVERLAP_MIN_CELLS = 4.0 // 40 cm overlap threshold
 const OVERLAP_DEEP_CELLS = 8.0 // 80 cm instant overlap / high-speed tunneling threshold
 const STALL_MS = 150
+// `low_frame_rate` (December 8, 2026): a session held at 16 fps raised one `frame_stall` in 26 s, since no single gap
+// passed 150 ms. The median gap over the last 10 s of active play is judged against the target, once a second.
+const LOW_FPS_WINDOW_MS = 10_000
+const LOW_FPS_RATIO = 1.25
+const LOW_FPS_COOLDOWN_MS = 30_000
+const LOW_FPS_EVERY_MS = 1000
+/** A gap this long is a resume or a hitch (`frame_stall` reports it), not a frame rate: it is left out of the window. */
+const LOW_FPS_LONG_MS = 1000
+const LOW_FPS_MIN_FRAMES = 20
+/** Ten seconds at 400 Hz; a full ring is judged as it is. */
+const LOW_FPS_RING = 4096
+const DEFAULT_TARGET_FPS = 60
+
+/** The target a session is judged against: the pacer's rate, or 60 when it draws every refresh or none is given. */
+export const targetFpsOf = (fps: number | undefined): number =>
+  typeof fps === 'number' && Number.isFinite(fps) && fps > 0 ? fps : DEFAULT_TARGET_FPS
+
+/** The `k`-th smallest of `a[0..n)`, in place (Hoare's selection): no allocation, average O(n). */
+function selectKth(a: Float32Array, n: number, k: number): number {
+  let lo = 0
+  let hi = n - 1
+  while (lo < hi) {
+    const pivot = a[(lo + hi) >> 1]
+    let i = lo
+    let j = hi
+    while (i <= j) {
+      while (a[i] < pivot) i++
+      while (a[j] > pivot) j--
+      if (i <= j) {
+        const t = a[i]; a[i] = a[j]; a[j] = t
+        i++
+        j--
+      }
+    }
+    if (k <= j) hi = j
+    else if (k >= i) lo = i
+    else return a[k]
+  }
+  return a[k]
+}
+
+const strOf = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v ? v.slice(0, max) : undefined)
+
+/** `env.gpu` (probe/tell.ts `describe`) narrowed to the adapter's four strings; undefined while unknown. */
+export function reportGpuOf(env: Record<string, unknown>): ReportGpu | undefined {
+  const g = env.gpu
+  if (!g || typeof g !== 'object') return undefined
+  const src = g as Record<string, unknown>
+  const out: ReportGpu = {}
+  for (const k of ['vendor', 'architecture', 'device', 'description'] as const) {
+    const v = strOf(src[k], 120)
+    if (v) out[k] = v
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+const governorOf = (g: GovernorFacts | null | undefined): GovernorFacts | null =>
+  g ? { role: String(g.role).slice(0, 24), scale: r2(g.scale), floor: r2(g.floor), shed: g.shed } : null
+
+const resolutionOf = (r: ResolutionFacts | null | undefined): ResolutionFacts | null =>
+  r ? { setup: String(r.setup).slice(0, 24), auto: Boolean(r.auto), autoDetected: Boolean(r.autoDetected), detected: String(r.detected).slice(0, 24), fixed: Boolean(r.fixed) } : null
 const HUD_CONTROL_SELECTOR = [
   '#aim', '#hud', '#tools', '#card', '#where', '#minimap', '#ask-row', '#alpha-notice',
-  '#realm .cue.on', '#realm .act :is(.use, .up, .down, .walks, .toolkey)', '#realm .held',
+  '#realm .cue.on', '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)', '#realm .held',
   '#realm .fold', '#realm .sky', '#realm .egg-line', '#realm .lobbies',
   '[data-panel="summon"] button', '[data-panel="wand-take"] button',
   '[data-panel="living"] button', '[data-panel="drive-hud"]', '[data-panel="stunts"]',
-  '[data-panel="radio-yt"]',
+  '[data-panel="radio-yt"]', '.police-hud .ph-wanted', '.police-hud .ph-health',
 ].join(', ')
 
 const DELIBERATE_MOVE_EVENTS = new Set(['summon', 'mount', 'dismount', 'teleport', 'visit', 'district', 'district_jump', 'reset'])
@@ -1069,6 +1203,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   const edits: ReplayEdit[] = []
   const anomalies: Anomaly[] = []
   const gaps: number[] = []
+  // `low_frame_rate`: active frames' gaps in a ring, copied into `lowScratch` once a second to take the median.
+  const lowRing = new Float32Array(LOW_FPS_RING)
+  const lowScratch = new Float32Array(LOW_FPS_RING)
+  let lowHead = 0
+  let lowCount = 0
+  let lowJudgedAt = -Infinity
   const cooldowns = new Map<string, number>()
   const tags = new Set<string>()
   let anomalySeq = 0
@@ -1100,6 +1240,46 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let heartbeatSeq = 0
   let lastHeartbeatMs = -Infinity
   let lastHeartbeatWriteMs = -Infinity
+  /** What the last breadcrumb counted (Wasm + GPU bytes), and when the count was last looked at. */
+  let crumbMemoryBytes = 0
+  let lastMemoryWatchMs = -Infinity
+  const deferBreadcrumb = typeof setTimeout === 'function' && (deps.deferPeriodic ?? !deps.storage)
+  let breadcrumbTimer: ReturnType<typeof setTimeout> | null = null
+  let hudLayoutTimer: ReturnType<typeof setTimeout> | null = null
+  const clearDeferredTimers = () => {
+    if (breadcrumbTimer !== null) { clearTimeout(breadcrumbTimer); breadcrumbTimer = null }
+    if (hudLayoutTimer !== null) { clearTimeout(hudLayoutTimer); hudLayoutTimer = null }
+  }
+  const scheduleBreadcrumb = () => {
+    if (!crashStorage || pageClosed || pageHidden) return
+    if (!deferBreadcrumb) {
+      writeBreadcrumb(false)
+      return
+    }
+    if (breadcrumbTimer !== null) return
+    breadcrumbTimer = setTimeout(() => {
+      breadcrumbTimer = null
+      if (!enabled || pageClosed || pageHidden) return
+      writeBreadcrumb(false)
+    }, 0)
+  }
+  const scheduleHudLayout = () => {
+    if (deps.hudLayout) {
+      checkHudLayout()
+      return
+    }
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return
+    if (typeof setTimeout !== 'function') {
+      checkHudLayout()
+      return
+    }
+    if (hudLayoutTimer !== null) return
+    hudLayoutTimer = setTimeout(() => {
+      hudLayoutTimer = null
+      if (!enabled || pageClosed || pageHidden) return
+      checkHudLayout()
+    }, 0)
+  }
   let pageClosed = false
   let pageHidden = typeof document !== 'undefined' && Boolean(document.hidden)
   let deviceLostInfo: { reason: string; message?: string } | null = null
@@ -1268,6 +1448,29 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let cachedSafeInsets: SafeInsets | null = null
   let safeProbeEl: HTMLDivElement | null = null
 
+  const resolvedFeedbackEndpoint =
+    deps.feedbackEndpoint !== undefined
+      ? deps.feedbackEndpoint
+      : (deps.endpointBase !== null ? `${deps.endpointBase}/api/feedback` : null)
+  const fbQueue = deps.feedbackQueue === undefined ? createFeedbackQueue() : deps.feedbackQueue
+
+  const sendQueuedRecord = async (rec: QueuedFeedbackRecord): Promise<{ sent: boolean; permanent?: boolean; id?: string; error?: string }> => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { sent: false, error: 'offline' }
+    }
+    try {
+      const res = await fetch(rec.endpoint, { method: 'POST', body: buildFeedbackFormData(rec) })
+      if (res.ok) {
+        const body = await res.json().catch(() => ({})) as { id?: string }
+        return { sent: true, id: body.id }
+      }
+      const permanent = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429
+      return { sent: false, permanent, error: `server answered ${res.status}` }
+    } catch (e) {
+      return { sent: false, error: e instanceof Error ? e.message : String(e) }
+    }
+  }
+
   // Pending one-shot canvas capture callbacks resolved synchronously inside `onPresented()`
   const pendingShots: { maxWidth: number; resolve: (dataUrl: string | null) => void; timer: ReturnType<typeof setTimeout> }[] = []
 
@@ -1375,6 +1578,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   }
 
   const writeBreadcrumb = (clean: boolean) => {
+    if (breadcrumbTimer !== null) { clearTimeout(breadcrumbTimer); breadcrumbTimer = null }
     if (!crashStorage) return
     if (pageClosed && !clean && !deviceLostInfo) return
     if (!clean) heartbeatSeq++
@@ -1388,6 +1592,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       crashStorage.setItem(CRASH_STORAGE_KEY, raw)
       lastCrashBreadcrumb = crumb
       lastHeartbeatWriteMs = performance.now()
+      crumbMemoryBytes = crumb.memory.totalWasm + (crumb.memory.gpu?.totalBytes ?? 0)
     } catch {
       /* storage unavailable, private mode, or quota exceeded */
     }
@@ -1419,7 +1624,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (IMMEDIATE_CRASH_EVENTS.has(kind)) {
       writeBreadcrumb(false)
     } else if (PROMPT_CRASH_EVENTS.has(kind) && performance.now() - lastHeartbeatWriteMs >= 250) {
-      writeBreadcrumb(false)
+      scheduleBreadcrumb()
     }
   }
 
@@ -1539,6 +1744,37 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     return out
   }
 
+  /** Judges the last 10 s of active frames' gaps against the target (`low_frame_rate`); called at most once a second. */
+  const judgeFrameRate = (p: ReturnType<RecorderDeps['perf']>) => {
+    let n = 0
+    let spanMs = 0
+    let i = lowHead
+    while (n < lowCount && spanMs < LOW_FPS_WINDOW_MS) {
+      i = i === 0 ? LOW_FPS_RING - 1 : i - 1
+      const g = lowRing[i]
+      lowScratch[n++] = g
+      spanMs += g
+    }
+    if (n < LOW_FPS_MIN_FRAMES || (spanMs < LOW_FPS_WINDOW_MS && n < LOW_FPS_RING)) return
+    const medianMs = selectKth(lowScratch, n, n >> 1)
+    const targetFps = targetFpsOf(p.targetFps)
+    if (!(medianMs > (LOW_FPS_RATIO * 1000) / targetFps)) return
+    const fps = Math.round(1000 / medianMs)
+    const windowS = r1(spanMs / 1000)
+    pushAnomaly(
+      'low_frame_rate',
+      'high',
+      `Low frame rate: ${fps} fps over ${windowS} s of play (target ${Math.round(targetFps)}, gpu ${p.gpuMs.toFixed(1)} ms, cpu ${p.cpuMs.toFixed(1)} ms, scale ${p.scale.toFixed(2)})`,
+      {
+        fpsP50: fps, targetFps: r1(targetFps), windowS, gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs), scale: r2(p.scale),
+        graphics: deps.settings().graphics, governor: governorOf(deps.governor?.()),
+      },
+      playerCell(),
+      'low_frame_rate',
+      LOW_FPS_COOLDOWN_MS,
+    )
+  }
+
   // Global browser error, console.error & gameplay event listeners
   ensureConsoleErrorHook()
   consoleErrorListeners.add((message, isWebGpu, stack) => {
@@ -1604,6 +1840,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     })
     window.addEventListener('pagehide', () => {
       pageClosed = true
+      clearDeferredTimers()
       dropTabLock()
       writeBreadcrumb(true)
       if (enabled && deps.endpointBase !== null && frames - lastFlushedFrames >= 30 && (frames > 60 || anomalies.length > 0)) {
@@ -1618,6 +1855,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         if (!pageHidden) writeBreadcrumb(false)
       }
     })
+    if (resolvedFeedbackEndpoint && fbQueue) {
+      window.addEventListener('online', () => { void self.flushFeedbackQueue() })
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        setTimeout(() => { if (!pageClosed) void self.flushFeedbackQueue() }, 2500)
+      }
+    }
   }
 
   const checkAnomalies = (dt: number, now: number, cars: VehicleSnap[], worldDt = dt) => {
@@ -2213,7 +2456,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     let layout: { items: HudRect[]; viewport: [number, number]; safe: SafeInsets } | null = null
     if (deps.hudLayout) {
       layout = deps.hudLayout()
-    } else if (typeof document !== 'undefined' && !document.hidden) {
+    } else if (typeof document !== 'undefined' && !document.hidden && typeof document.getElementById === 'function' && typeof document.querySelectorAll === 'function') {
       // Skip while a mobile virtual keyboard or page scroll temporarily shifts fixed HUD chrome off-screen
       if (document.getElementById('ask')?.classList.contains('open')) return
       if (typeof window !== 'undefined') {
@@ -2228,6 +2471,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const safe = readSafeInsets()
       const els = [...document.querySelectorAll(HUD_CONTROL_SELECTOR)]
       const visible: Element[] = []
+      const visibleRects: DOMRect[] = []
       for (const el of els) {
         if (el.closest('[hidden]')) continue
         const checkVis = (el as Element & { checkVisibility?: (opts?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }).checkVisibility
@@ -2240,12 +2484,20 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         const b = el.getBoundingClientRect()
         if (b.width <= 1 || b.height <= 1) continue
         visible.push(el)
+        visibleRects.push(b)
       }
-      // Drop elements contained inside another selected element so ancestor/child never clash with themselves
-      const filtered = visible.filter((el) => !visible.some((other) => other !== el && other.contains(el)))
-      const items: HudRect[] = filtered.map((el) => {
-        const b = el.getBoundingClientRect()
-        return {
+      // Drop elements contained inside another selected element so ancestor/child never clash with themselves;
+      // reuse already-measured DOMRects to avoid a duplicate getBoundingClientRect() sweep.
+      const items: HudRect[] = []
+      for (let i = 0; i < visible.length; i++) {
+        const el = visible[i]
+        let nested = false
+        for (let j = 0; j < visible.length; j++) {
+          if (i !== j && visible[j].contains(el)) { nested = true; break }
+        }
+        if (nested) continue
+        const b = visibleRects[i]
+        items.push({
           name: labelHudElement(el),
           left: b.left,
           top: b.top,
@@ -2253,8 +2505,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           bottom: b.bottom,
           reticle: el.id === 'aim',
           modal: el.matches('#realm .sky, #alpha-notice'),
-        }
-      })
+        })
+      }
       layout = { items, viewport: [vw, vh], safe }
     }
     if (!layout || !layout.items.length) return
@@ -2294,8 +2546,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const fn = from[i]
       if (typeof fn !== 'function' || wrappedFolk.has(fn)) continue
       const slot = i
-      const wrapped = (...args: unknown[]) => {
-        const res = fn(...args)
+      const wrapped = (viewArg: unknown, secArg: unknown) => {
+        const res = fn(viewArg, secArg)
         latestFolk[slot] = Array.isArray(res) ? res : null
         return res
       }
@@ -2500,6 +2752,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   const self: Recorder = {
     sessionId,
     get endpointBase() { return deps.endpointBase },
+    get feedbackEndpoint() { return resolvedFeedbackEndpoint },
     get anomalies() { return anomalies },
     get events() { return events },
     get keyframes() { return keyframes },
@@ -2511,8 +2764,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     get enabled() { return enabled },
     set enabled(v: boolean) {
       enabled = v
-      if (!v) dropTabLock()
-      else if (!pageClosed && !deviceLostInfo) acquireTabLock()
+      if (!v) {
+        clearDeferredTimers()
+        dropTabLock()
+      } else if (!pageClosed && !deviceLostInfo) acquireTabLock()
     },
 
     tag(name) {
@@ -2520,13 +2775,46 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       if (clean) tags.add(clean)
     },
 
-    frame(dt, gapMs, now) {
+    frame(dt, gapMs, now, rawPerf) {
       if (!enabled) return
       frames++
       worldSinceWatch += dt
       const p = deps.perf()
       const perfNow = performance.now()
       const heldNow = isHeld(perfNow)
+      const recordFrameStall = (stallMs: number) => {
+        stalls++
+        const rawCpuMs = p.rawCpuMs ?? rawPerf?.rawCpuMs
+        const lapsSrc = p.laps ?? rawPerf?.laps
+        let lapsDetail: Record<string, number> | undefined
+        if (lapsSrc) {
+          const picked: Record<string, number> = {}
+          for (const k of ['update', 'street', 'fallOn', 'draw', 'present'] as const) {
+            const v = lapsSrc[k]
+            if (typeof v === 'number' && Number.isFinite(v)) picked[k] = r1(v)
+          }
+          for (const [k, v] of Object.entries(lapsSrc)) {
+            if (!(k in picked) && typeof v === 'number' && Number.isFinite(v) && v >= 0.5) picked[k] = r1(v)
+          }
+          if (Object.keys(picked).length) lapsDetail = picked
+        }
+        pushAnomaly(
+          'frame_stall',
+          'medium',
+          `Frame stall ${Math.round(stallMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies})`,
+          {
+            gapMs: r1(stallMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
+            ...(rawCpuMs !== undefined && Number.isFinite(rawCpuMs) ? { rawCpuMs: r1(rawCpuMs) } : {}),
+            ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
+            ...(p.presentWaitMs !== undefined ? { presentWaitMs: r1(p.presentWaitMs) } : {}),
+            ...(lapsDetail ? { laps: lapsDetail } : {}),
+            scale: r2(p.scale), bodies: p.bodies, loose: p.loose,
+          },
+          playerCell(),
+          'frame_stall',
+          5000,
+        )
+      }
       if (heldNow) {
         holdSpanned = true
       } else {
@@ -2538,43 +2826,21 @@ export function createRecorder(deps: RecorderDeps): Recorder {
             // First frame after a harness hold ended: its rAF gap spans the held window.
             // Only report a stall if unheld time *after* the hold itself exceeded STALL_MS.
             const postHoldMs = Math.min(gapMs, Math.max(0, perfNow - lastHoldEndedAt))
-            if (postHoldMs > STALL_MS && now - startedMs > 3000) {
-              stalls++
-              pushAnomaly(
-                'frame_stall',
-                'medium',
-                `Frame stall ${Math.round(postHoldMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies})`,
-                {
-                  gapMs: r1(postHoldMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
-                  ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
-                  ...(p.presentWaitMs !== undefined ? { presentWaitMs: r1(p.presentWaitMs) } : {}),
-                  scale: r2(p.scale), bodies: p.bodies, loose: p.loose,
-                },
-                playerCell(),
-                'frame_stall',
-                5000,
-              )
-            }
+            if (postHoldMs > STALL_MS && now - startedMs > 3000) recordFrameStall(postHoldMs)
           } else {
             gaps.push(gapMs)
             if (gaps.length > GAPS_MAX) gaps.shift()
             if (gapMs > worstGapMs) worstGapMs = gapMs
-            if (gapMs > STALL_MS && now - startedMs > 3000) {
-              stalls++
-              pushAnomaly(
-                'frame_stall',
-                'medium',
-                `Frame stall ${Math.round(gapMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies})`,
-                {
-                  gapMs: r1(gapMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
-                  ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
-                  ...(p.presentWaitMs !== undefined ? { presentWaitMs: r1(p.presentWaitMs) } : {}),
-                  scale: r2(p.scale), bodies: p.bodies, loose: p.loose,
-                },
-                playerCell(),
-                'frame_stall',
-                5000,
-              )
+            if (gapMs > STALL_MS && now - startedMs > 3000) recordFrameStall(gapMs)
+            // A long gap is left out, not a reset: a 16 fps session that hitches every few seconds is still slow.
+            if (gapMs >= 0 && gapMs <= LOW_FPS_LONG_MS) {
+              lowRing[lowHead] = gapMs
+              lowHead = (lowHead + 1) % LOW_FPS_RING
+              if (lowCount < LOW_FPS_RING) lowCount++
+            }
+            if (now - lowJudgedAt >= LOW_FPS_EVERY_MS && now - startedMs > LOW_FPS_WINDOW_MS) {
+              lowJudgedAt = now
+              judgeFrameRate(p)
             }
           }
         }
@@ -2627,7 +2893,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           const rw = riding ? deps.alive.where(riding) : null
           const tel = deps.alive.telemetry
           const dmg = riding ? deps.alive.damage(riding) : null
-          const held = ['typing', 'feedback'].includes(deps.input.top) ? [] : TRACKED_KEYS.filter((k) => deps.input.held(k))
+          const held = deps.input.top === 'typing' || deps.input.top === 'feedback' ? [] : TRACKED_KEYS.filter((k) => deps.input.held(k))
           const st = deps.street()
 
           keyframes.push({
@@ -2667,31 +2933,47 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         }
       }
 
-      // Low-frequency passive detectors (near-zero overhead): 1 Hz pedestrians, 0.5 Hz HUD, 0.2 Hz JS heap
-      // On a > 1.5 s frame stall / suspend resume, `latestFolk` still holds pre-pause snapshots until `folk.draw` runs
-      // later in this frame; clear tracked state and defer the next pedestrian baseline so we never compare stale pre-pause
-      // coordinates against post-pause coordinates 1 s later (#347).
+      // Low-frequency passive detectors: run at most one per frame (else-if) so 1 Hz pedestrian,
+      // 0.5 Hz HUD layout (DOM reads), 0.2 Hz heap, and 0.5 Hz localStorage heartbeat never stack on one frame.
+      // When custom test hooks (`deps.hudLayout` / `deps.pedestrians` / `deps.storage`) are supplied in deterministic unit tests,
+      // keep running them on the exact frame their period elapses.
+      const testHooks = Boolean(deps.hudLayout || deps.pedestrians || deps.storage)
+      let ranPeriodic = false
       if (gapMs > 1500) {
         pedTrack.clear()
         pedOverlapStreak.clear()
         lastPedCheckCenter = null
         latestFolk.fill(null)
         lastPedMs = now
-      } else if (now - lastPedMs >= PED_WATCH_MS) {
+      } else if ((!ranPeriodic || testHooks) && now - lastPedMs >= PED_WATCH_MS) {
         lastPedMs = now
+        ranPeriodic = true
         checkPedestrians(now)
       }
-      if (now - lastHudMs >= HUD_WATCH_MS) {
+      if ((!ranPeriodic || testHooks) && now - lastHudMs >= HUD_WATCH_MS) {
         lastHudMs = now
-        checkHudLayout()
+        ranPeriodic = true
+        scheduleHudLayout()
       }
-      if (now - lastMemMs >= MEM_WATCH_MS) {
+      if ((!ranPeriodic || testHooks) && now - lastMemMs >= MEM_WATCH_MS) {
         lastMemMs = now
+        ranPeriodic = true
         checkMemory(now, 'periodic')
       }
-      if (crashStorage && !pageClosed && !pageHidden && now - lastHeartbeatMs >= heartbeatIntervalMs) {
+      if (crashStorage && !pageClosed && !pageHidden && (!ranPeriodic || testHooks) && now - lastHeartbeatMs >= heartbeatIntervalMs) {
         lastHeartbeatMs = now
-        writeBreadcrumb(false)
+        ranPeriodic = true
+        scheduleBreadcrumb()
+      } else if (crashStorage && deps.crashState && !pageClosed && !pageHidden && (!ranPeriodic || testHooks) && now - lastMemoryWatchMs >= CRASH_MEMORY_WATCH_MS) {
+        // Between heartbeats, a climb in what the crash box can see is written at once (#707).
+        lastMemoryWatchMs = now
+        const cs = deps.crashState()
+        let bytes = cs.pageWasm + cs.moverWasm + (cs.gpu?.totalBytes ?? 0)
+        for (let i = 0; i < cs.makerWasm.length; i++) bytes += cs.makerWasm[i]
+        if (bytes - crumbMemoryBytes >= CRASH_MEMORY_JUMP_BYTES) {
+          lastHeartbeatMs = now
+          writeBreadcrumb(false)
+        }
       }
     },
 
@@ -2876,8 +3158,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     async pickAt(pin = null) {
       const base = deps.view()
       let v = base
-      if (pin && Number.isFinite(pin[0]) && Number.isFinite(pin[1])) {
-        const aspect = innerWidth / Math.max(1, innerHeight)
+      const pinned = Boolean(pin && Number.isFinite(pin[0]) && Number.isFinite(pin[1]))
+      if (pin && pinned) {
+        const vw = typeof innerWidth !== 'undefined' ? innerWidth : 1280
+        const vh = typeof innerHeight !== 'undefined' ? innerHeight : 720
+        const aspect = vw / Math.max(1, vh)
         const nx = (pin[0] * 2 - 1) * base.tanHalf * aspect
         const ny = (1 - pin[1] * 2) * base.tanHalf
         const fx = base.forward[0] + base.right[0] * nx + base.up[0] * ny
@@ -2886,7 +3171,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         const len = Math.hypot(fx, fy, fz) || 1
         v = { ...base, forward: [fx / len, fy / len, fz / len] }
       }
-      const hit = await deps.march.pick(v).catch(() => null)
+      // Read what the last frame drew there, never a fresh draw: a pick draw compiles a pipeline on WebKit's GPU queue,
+      // seconds on a phone, and the report froze the page it was reporting on (#707).
+      const hit = await deps.march.pickDrawn(pin && pinned ? pin[0] : 0.5, pin && pinned ? pin[1] : 0.5).catch(() => null)
       if (!hit) return null
       const cell: [number, number, number] = [
         Math.floor(v.eye[0] + v.forward[0] * (hit.t + 0.3)),
@@ -2938,14 +3225,15 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       }
     },
 
-    async snapshot(options = {}) {
+    snapshotSync(options = {}) {
       const p = deps.perf()
       const s = deps.settings()
       const v = deps.view()
       const camYaw = Math.atan2(v.forward[0], -v.forward[2])
       const camPitch = Math.asin(Math.max(-1, Math.min(1, v.forward[1])))
-      const pick = options.pick ? await self.pickAt(options.pin ?? null) : null
       const voxelAround = options.voxelBox ? sampleVoxelAround(playerCell()) : null
+      const env = deps.env()
+      const gpu = reportGpuOf(env)
       const allTags = new Set<string>(tags)
       if (Array.isArray(options.tags)) {
         for (const t of options.tags) {
@@ -2972,7 +3260,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           localRealm: deps.localRealm,
           viewport: [typeof innerWidth !== 'undefined' ? innerWidth : 0, typeof innerHeight !== 'undefined' ? innerHeight : 0],
           dpr: typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1,
-          env: deps.env(),
+          env,
           settings: {
             hour: s.hour,
             rain: r2(s.rain),
@@ -2983,9 +3271,13 @@ export function createRecorder(deps: RecorderDeps): Recorder {
             hud: s.hud,
           },
           camera: [r2(v.eye[0] / 10), r2(v.eye[1] / 10), r2(v.eye[2] / 10), r3(camYaw), r3(camPitch), r1(deps.fov())],
+          ...(gpu ? { gpu } : {}),
+          governor: governorOf(deps.governor?.()),
+          targetFps: r1(targetFpsOf(p.targetFps)),
+          resolution: resolutionOf(deps.resolution?.()),
         },
         summary: self.summary(),
-        pick,
+        pick: options.pick ?? null,
         voxelAround,
         keyframes: [...keyframes],
         events: [...events],
@@ -2996,18 +3288,38 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       }
     },
 
+    async snapshot(options = {}) {
+      const pick = options.pick ? await self.pickAt(options.pin ?? null) : null
+      return self.snapshotSync({ reason: options.reason, pick, voxelBox: options.voxelBox, tags: options.tags })
+    },
+
     async submitFeedback(payload, explicitEndpoint) {
       pushEvent('feedback', { message: payload.feedback.message.slice(0, 140), category: payload.feedback.category })
-      const endpoint = explicitEndpoint ?? (deps.endpointBase !== null ? `${deps.endpointBase}/api/feedback` : null)
+      const endpoint = explicitEndpoint ?? resolvedFeedbackEndpoint
       if (!endpoint) return { sent: false, error: 'no feedback endpoint configured' }
-      try {
-        const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
-        if (!res.ok) return { sent: false, error: `server answered ${res.status}` }
-        const body = await res.json().catch(() => ({})) as { id?: string }
-        return { sent: true, id: body.id }
-      } catch (e) {
-        return { sent: false, error: e instanceof Error ? e.message : String(e) }
+      const { record } = await encodeFeedbackUpload(payload, endpoint)
+      const res = await sendQueuedRecord(record)
+      if (res.sent) {
+        if (fbQueue) void self.flushFeedbackQueue()
+        return { sent: true, id: res.id }
       }
+      if (!res.permanent && fbQueue) {
+        const queued = await fbQueue.enqueue(record)
+        if (queued) {
+          return { sent: false, queued: true, queueId: record.queueId, error: res.error }
+        }
+      }
+      return { sent: false, error: res.error }
+    },
+
+    async flushFeedbackQueue() {
+      if (!fbQueue) return { sent: 0, remaining: 0 }
+      return fbQueue.flush(sendQueuedRecord)
+    },
+
+    async pendingFeedbackCount() {
+      if (!fbQueue) return 0
+      return fbQueue.count()
     },
 
     async report(message, options = {}) {
@@ -3074,6 +3386,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       for (const k of Object.keys(lifetimeByKind)) delete lifetimeByKind[k]
       for (const k of Object.keys(unreplayableEdits)) delete unreplayableEdits[k]
       gaps.length = 0
+      lowHead = 0
+      lowCount = 0
+      lowJudgedAt = -Infinity
       cooldowns.clear()
       overlapStreak.clear()
       pedTrack.clear()

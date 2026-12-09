@@ -40,17 +40,14 @@ our code where it is wrong and change this file. What does not bend: float spaci
 - **Depth.** `depth24plus`, standard (not reversed) Z, `NEAR = 1`, `FAR = 100000` cells. Only `far.ts` keeps a
   reversed-Z `depth32float`. A 24-bit step at distance d is about d² × 6e-8 cells: 0.06 cells at 100 m, 1.5 cells at
   500 m (where the far model takes over), 6 cells at 1 km. That is arithmetic, not a measurement.
-- **Light scale.** No physical units and no auto-exposure. Exposure is fixed: `DAY_EXPOSURE = 1.08`,
-  `NIGHT_EXPOSURE = 0.70`. The march scales the direct sun by 3.6, the sky LUT has `sunIlluminance` 20 and its own
+- **Light scale.** No physical units. Static exposure is the default; `?adapt=1` enables bounded eye adaptation. Base exposure: `DAY_EXPOSURE = 1.08`,
+  `NIGHT_EXPOSURE = 0.65`. The march scales the direct sun by 3.6, the sky LUT has `sunIlluminance` 20 and its own
   `skyExposure`, GI injects sun at `7.2 + 4.8 * day` and replaces the 34 % `ROOM_LIGHT` + outdoor floor with `nightFill + GI_FLOOR` (`0.042`) while scaling `envSpec` by `giOpenness` (#407), and lamps and headlights are numbers tuned by eye.
-- **Colour.** Linear HDR (`rg11b10ufloat` or `rgba16float`), bloom, then AgX (ACES on `?tonemap=aces`), then grade and
-  tint in display space, written to a non-sRGB swapchain with no dither. Rain streaks go on after the tone map.
+- **Colour.** Linear HDR (`rg11b10ufloat` or `rgba16float`), bloom, then calibrated GT7 (AgX on `?tonemap=agx`, ACES on `?tonemap=aces`), then grade, tint and triangular IGN 8-bit dither (`dither8Bit`, ±0.5/255) in display space, written to a non-sRGB swapchain. Rain streaks go on after the tone map.
 - **Time.** 16-sample Halton(2, 3) jitter on the march only. Motion vectors are camera-only; anything drawn by
   raster in front of the march gets the sentinel `(2, 2)` and skips TAA history. GI, SVGF, ReSTIR, clouds and froxels
   each keep their own history; GTAO keeps none and relies on TAA.
-- **What runs.** Default preset `high`. Phones get no GI or ReSTIR. `low` turns off GTAO, dynamic shadows, clouds and
-  froxels. Built but unused by the page: the sky's SH irradiance, GI's demand passes and specular,
-  `evalClusterLightGGX`.
+- **What runs.** Graphics preset is selected before boot via `detectQualityTier` (`igpu` -> `min`, `phone` -> `med`, `ultra` -> `ultra`, `tablet`/`desktop`/`xr` -> `high`) and can be switched live across `min | med | high | ultra | custom` + `Auto-detect` (`perf-mode.ts` `QUALITY_SPECS`). `min` (`igpu` default) caps the backing canvas at 720p pixel count (921,600 px), uses 512 sun maps and 64 px env probes, disables GI, ReSTIR, GTAO, clouds, froxels, dynamic shadows, sparse visibility, motion blur and TSR, keeps see-through glass with sky/Fresnel reflections, and enables `FAST_SHADE` (compiling out micro-bevel normals, soft sun PCF, legacy openness AO, SSS, and inline secondary reflection traces) with `1.75` march detail. `med` enables TSR, GTAO, clouds, 512 dynamic shadows and `80x48x32` froxels without GI/ReSTIR. `high` adds GI, ReSTIR, sparse vis, split reflections, 1024 dynamic shadows and `120x68x48` froxels; `ultra` raises dynamic shadows to 2048, env probes to 256 px, `minRenderScale` to `0.67`, `160x90x64` froxels and `taaMeta`. Built but unused by the page: GI's demand passes and specular, `evalClusterLightGGX` (`skySh` L2 irradiance is now sampled in `march-shade.ts` via `skyShIrr`).
 
 ## Rules
 
@@ -60,7 +57,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
    `1 / (2^EV100 × 1.2)`. *Broken:* each pass gets its own multiplier; the sky drifts from the ground it lights,
    fog glows brighter than the sky behind it, GI outshines direct light after a tweak, and bloom thresholds stop
    meaning anything. *Spot:* a new bare constant multiplying radiance (`* 7.2`, `* 3.6`, `* 10.5`) or a second
-   exposure (`skyExposure` now shares `DEFAULT_SKY_EXPOSURE = 1.12` across `march.ts` and `main.ts`). *Does not apply:* we need not adopt lux; a fixed exposure makes
+   exposure (`DEFAULT_SKY_EXPOSURE = 1.12` and the decoupled sky/IBL/haze knobs `visibleSkyGain`, `reflectedSkyGain`, `skyShGain`, `aerialGain`, `atmoHazeFloor` have one owner in `engine/page/style.ts`, wired into `Globals.skyGain`, `ShadeExtra.skyExposures`, `main/frame-scene.ts`, and `main/frame-overlays.ts`, #1042). *Does not apply:* we need not adopt lux; a fixed exposure makes
    relative scales enough. Adding auto-exposure would change that, because absolute values then decide what is
    seen.
 
@@ -130,10 +127,14 @@ our code where it is wrong and change this file. What does not bend: float spaci
 
 9. **One sun, one moon, one direction.** The direction that lights, shadows, scatters in fog and paints the sky's
    bright spot must be the same vector, or the scene contradicts itself. *Broken:* holding the march's sun at y ≥ 0.06
-   while the sky's sets sends shadows away from the glow (`main.ts` `lightBy` now fades the sun's own light, `direct`,
+   while the sky's sets sends shadows away from the glow (`main/atmosphere.ts` `lightBy` now fades the sun's own light, `direct`,
    to zero over `rawSun.y` in `[0, 0.06]`, while `day`, the sky's share of the day, keeps its pace through twilight).
    *Spot:* two copies (`sun`, `rawSun`) feeding different passes without fading direct light before the hold takes over. *Does not
    apply:* a deliberate artistic hold, if the sky is held the same way.
+   The moon's direct share is one number, `MOON_DIRECT` in `march.ts` (0.08, #948; the fog's moon in-scatter takes the same
+   proportion): above a street lamp's light it paints every building's moon shadow as a hard, stair-stepped blue-and-brown
+   edge across a lit street and hides a car's beam (`engine/test/beam-pool.mjs` reads asphalt only, by the frame's own
+   material readback). Moonlight at night is the sky's fill and the lamps, with a faint cool moon beneath them.
 
 10. **Shadows: caster, receiver and bias are decisions; stability beats resolution.** Shadow acne comes from a map
     that "quantizes the depth over an entire texel"; Peter Panning "results when the depth offset used is too
@@ -163,7 +164,10 @@ our code where it is wrong and change this file. What does not bend: float spaci
     bang for buck takeaway". Ours keeps one falloff in two copies: `localLightsEval` divides by `1 + d²/dHalf²`, the
     march's `evalClusteredLocalLights` by `srcR² + d²`, and they agree only because `lights.ts` multiplies each
     clustered light's colour by `dHalf²` before upload. Local-light specular is Blinn-Phong while the sun's is GGX,
-    and the GGX helper `evalClusterLightGGX` has a third falloff and serves only tests. *Broken:* a change to one copy
+    and the GGX helper `evalClusterLightGGX` has a third falloff and serves only tests. The wet-road streak
+    (`wetLightSheen`) and the headlight return off paint and signs (`retroReturn`) live once, in `restir.ts`'s
+    `NIGHT_SURFACE_WGSL`, shared by the march and ReSTIR; the march's `retroLocalLights` uses the clustered
+    `srcR² + d²` falloff, and `localLightsEval` still has its own wet streak (#662). *Broken:* a change to one copy
     makes a lamp light a wall one way and a car beside it another, or changes the street's brightness with the
     preset; a lamp's highlight on wet asphalt has a different shape from the sun's. *Spot:* a new light evaluation
     not shared from one WGSL function, or a scale applied on the CPU to match a shader. *Does not apply:* never;
@@ -193,7 +197,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
 ## Review rubric
 
 This rubric is a floor, not the list of what to look for. Reviewers handed a list in batch 1 found fewer defects
-than those who read the code freely (#304, status of 2026-12-01: 8 to 10 against 13 and 14). Read the whole pass and its caller in `main.ts` first, then check at least:
+than those who read the code freely (#304, status of 2026-12-01: 8 to 10 against 13 and 14). Read the whole pass and its caller in `main/` (`frame-scene.ts`, `frame-overlays.ts`, `pipelines.ts`) first, then check at least:
 
 1. **Scale and units.** Convert every constant you cite into cells, metres, linear radiance or pixels. Which preset,
    tier and switch does the code run under?

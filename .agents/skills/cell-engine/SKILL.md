@@ -187,7 +187,7 @@ across: what stood on it comes loose), brick (a ball of brick; with nothing unde
 falls). The cutter and the brick are edits of the page's own, told to the solver with
 `world_edit`, which is then asked what they left unheld. `test/tools.mjs` uses each.
 
-## Bodies: what comes loose and moves (`core/src/bodies.rs`)
+## Bodies: what comes loose and moves (`core/src/bodies/`)
 
 - A body is a small box of cells with a place, a turn, a speed and a spin. Lengths are cells,
   times seconds, a step 1/120 s, at most three steps a call: when the solver cannot keep up
@@ -338,7 +338,7 @@ did not move. The picture is a new texture whenever its size changes, so what th
 it is thrown away and made again then. Corners in the world are darker too (`open` squared), the
 sky's fill is a fifth less, and a blast leaves a thicker, darker column of smoke.
 
-## Coming down into heaps (#160, `bodies.rs`: `sitting`, `lumps`; `page/sun.ts`; `page/world.ts`)
+## Coming down into heaps (#160, `bodies/settle.rs`: `sitting`; `bodies/breakup.rs`: `lumps`; `page/sun.ts`; `page/world.ts`)
 
 Counted first (`cargo test --release where_the_stuff_goes -- --ignored --nocapture`, `SPARKS=1`
 for fire too): where the cells go when the board's rubble and ruin rows are acted. What it found,
@@ -620,7 +620,10 @@ front coming down, staying down and losing no cell.
   asking afterwards is that a ray over deep water walks on down to the floor: the `far`
   bench row is 8% dearer (38.7 against 35.8 ms).
 - A coarse column under the sea keeps its ground a cell under the top, however shallow the
-  water, so far shallows stay water.
+  water, so far shallows stay water. The Bay does the same (`bay.rs` `under_the_sea`, #710):
+  without it a coarse cell, being what its middle is, filled with the bed (3 m down) up to the
+  sea's own level from 6.4 m cells on, was met before the sea, and the far Bay was a flat
+  beige band of sand in every view over it (`the_far_bay_is_sea_not_its_bed`).
 - `test/sea.mjs`: looks down over the lake meet the top at the eye's height over it, also on
   the last three cells of water before the shore, with skips and without; from under it no
   look meets it.
@@ -827,7 +830,7 @@ off, with fire off. Crumbs were not it. With fire on the houses are still coming
 bodies moving, 7,586 cells burning) and the still is of a collapse. With fire off all is at rest, and what lies
 there is tilted slabs in house colours, not a heap. The row is now shot without fire; the heap is the next lever.
 
-## Rubble lies as heaps (`bodies.rs`: `pour`, `heap`; November 12)
+## Rubble lies as heaps (`bodies/settle.rs`: `pour`, `heap`; November 12)
 
 A body that stopped askew used to be cut along the world's cells: a slab of stairs with holes in it, in house
 colours. And most of what a charge emptied was nothing: its middle, lumps under three cells, and everything once
@@ -1393,7 +1396,7 @@ Not done, and known:
 - A wide box's sides are ground too: a thing wider than 32 m, or cut by the box of the last charge, can stand on them.
 - When cells leave a block, what it is of is not looked for again until none are left (it may be taken for stronger).
 
-## What goes up when hit (`kinds.rs` `CHARGED`, bit 5; `bodies.rs` `go_up`; #160, November 12)
+## What goes up when hit (`kinds.rs` `CHARGED`, bit 5; `bodies/breakup.rs` `go_up`; #160, November 12)
 
 Bit 5 of a kind (32) says the cell goes up when hit. Bits 6 and 7 are still free; bit 4 is rubble, the material the low
 four, the colour the high byte. Nothing in the town is made of it: placing such things changes the town's sum and is the
@@ -1791,6 +1794,34 @@ full speed: say it again four times a second.
   figure, no hinged parts, no behaviour scripts. A thing's feet see the standing world only: it drives through
   nothing but does not ride up onto another body. No shadow under it (no body casts one).
 
+## What a look costs a page, and its limits (#584, December 5)
+
+A worn look (a part of 4 or more cells to the body's, `hero-limits.mjs` `isWornLook`) is limited by one rule,
+`page/living.ts` `lookWithin`, which the page's `wear`, the bake (`sf/bake-mesh.mjs` `assertPageDrawsLooks`), a typed
+thing (`make/alive.mjs`) and a look from the shared world all use. Measured on the Polygon, Furia and Steiner records
+in Node on knz-omarchy (`~/.cache/vw-cells/REPORT.md`):
+- **The box costs, not the filled cells.** The smoother (`facesWithSmooth`, the streetfaces worker) grows Wasm to 22-26
+  bytes a cell of the box padded 7 a side (194 MB for the Polygon's 6.74 million cell cabin, a transient peak as the car
+  is worn); the page keeps a part's cells dense (2 bytes a cell, twice for a worn cabin); the shared world sends them
+  dense (16 MB a part). Faces, GPU bytes and the record's runs follow the surface. 87 % of the Polygon's cabin was
+  inside cells that cost none of these.
+- **The limits**: 5 million cells in a part's box (`FINE_PART_CELLS`, a ratchet over the cut Polygon cabin's 4.29
+  million, not a phone measurement), 12 million in all the worn boxes (`FINE_CELLS`), 1 million exposed faces across them
+  (`FINE_FACES`, `exposedFaces`: a filled cell's side on an empty cell or the box's edge; always even). Filled cells
+  are not limited: the old 1.5 million filled limit refused the Polygon and rewarded hollowing, which doubled the
+  faces and changed nothing that costs.
+- **A cabin's box is its cells'.** The bake lays a hero's cabin in fixed fractions of the outside's box, then cuts it to
+  the box of its filled cells (`sf/cabin.mjs` `cropToFilled`, the surface words re-keyed with it): the smoother's faces
+  and smooth words came out byte for byte the same, moved, on all three records. Its floor is `FLOOR_DEPTH` (3 cm) deep
+  instead of a slab down to the pan. The cabin cells the chassis buries (it is laid after the cabin, in its air) are
+  kept: emptying those two outside cells deep added faces (256 on the Furia, 2,116 on the Steiner) and cut no box.
+- **Counting faces in JS** is one pass with no allocation, 16 ms over the Polygon's 6.74 million cell cabin; `wear`
+  caches it per cells array.
+- **Not built, for a bus or a truck**: a smoother that works on bricks near the surface (its peak would scale with
+  the surface, not the box), and long outsides split into parts along their length (part 0 is the whole outside to
+  `wear`: the hero baseline, wheel carving and repair read it; a part past 0 at 4 a cell is dented and carved like an
+  outside). A 12 m bus's cabin by fractions is 25 million cells.
+
 ## Shape finer than a cell: three ways measured (#259, November 13)
 
 A made thing at 2.5 cm cells is a metre or two across and up to 54,000 cells. Three ways to hold and draw one were
@@ -1872,7 +1903,7 @@ the plain page first every round (as `--bricks` once was) this form read 2% high
 - **The handover** (`engine.fineRest`, `fine.ts` `restedRows`): a thing drawn beside the world, lying turned, becomes
   finer cells of the world where it lies: every finer cell whose middle lies in one of the thing's cells takes its
   kind. A piano tipped 112 degrees: 53,795 cells from 53,764, 5,862 rows, 62 kB. It is the page's doing: the solver's
-  bodies are 10 cm cells and put down as such (`bodies.rs`), so a thing that falls by the solver is not yet this.
+  bodies are 10 cm cells and put down as such (`bodies/`), so a thing that falls by the solver is not yet this.
 - **The phone's settings in Chrome on the Mac** (not a phone; 1170 x 2532, 8 x 8 x 8 sectors a box, 8 boxes, a
   128 MB pool; `finesun=0`): nothing fine, 0.98 to 0.99 of a plain page, rays and all; the piano 5 m off, rays 1.21,
   all 1.15. `engine.steps` fails at that width (a row of 1170 pixels is not a multiple of 256 bytes).
@@ -2849,7 +2880,7 @@ rule out puts back what they replaced. What cost time, and what to keep:
   for everything it can say (height, water, what the top is made of, which part of the town) and read cells only
   for what stands there, last, on the few places that passed.
 - **The core dropped the sector it had just stored** when more than 4,096 were kept and that one was all of one
-  kind (`bodies.rs` `store`: `retain` kept only sectors with cells), and the read that followed failed inside the
+  kind (`bodies/ground.rs` `store`: `retain` kept only sectors with cells), and the read that followed failed inside the
   core. Anything that asks about many places far apart meets it. Mended, with a test.
 - **The sea is not cells.** It lies wherever the ground is under the sea's level (`city.rs` `SEA`, -1): a rule is
   told the bed's height there, and that the surface is at 0. Rivers and lakes are the same water, so "shore" asks
@@ -3218,3 +3249,106 @@ street's frame 0.02 to 0.06 ms for what strikes what and at most 0.24 ms for the
   set down on a vehicle (`taken`).
 - **Not done**: a car sent away to make room is gone, not drawn again where it lay; cable cars run to their
   clock and stop for nothing; a streetcar and a car that meet nose to nose on one lane both wait.
+
+## What a pixel of the march costs, and cuts that change no pixel (#704, December 5)
+
+The frame-cost ledger said the march was the frame and gave it one figure. `scripts/frame-ledger.mjs --only march`
+takes it apart at the Embarcadero chase view (10 PM, M1 Pro, every turn held, two repeats up to 1.3 ms apart at
+scale 0.5 and 2.5 at 0.8): the frame was 15.9 ms + 31.4 a rendered megapixel, and of the second figure the march is
+three quarters.
+
+| Part | ms a rendered megapixel | How it was costed |
+|---|---|---|
+| The beam (a quarter of the size each way) | 1.4 | its pass frozen (`march.ablate`) |
+| Visibility: one ray in four pixels | 2.8 | frozen |
+| Visibility: the flat fill between them | 1.0 | frozen |
+| Visibility: the rays the fill could not answer for | 5.5 | frozen |
+| GTAO and its depth pre-pass | 0.3 | frozen |
+| Split reflections | 1.5 | left out |
+| Shading | 15.2, and about 1 ms fixed | left out |
+| of which: the sun's shadow taps | 5.1 | compiled out (`SHADE_CUT`) |
+| normals fitted from neighbour cells | 3.4 | compiled out |
+| autotile and bevels | 2.7 | compiled out |
+| road marks | 2.1 | compiled out |
+| mirrors' sky and glints | 1.5 | compiled out |
+| haze and aerial perspective | 1.2 | compiled out |
+| the night's own lights on walls | 0 (0.7 ms fixed) | compiled out |
+| all of those at once | 11.5 | compiled out |
+| what is left: the lighting itself, the lookups of GI, ReSTIR and GTAO | 3.8 | by difference |
+| The last pass (bloom, tone map) | 1.8, and 1.1 fixed | left out |
+
+- **Shading pays for reads, not arithmetic.** With everything compiled out of it but the loads and the writes, the
+  pass costs about a millisecond at any size. Its dear parts each ask the tree or a map many times a pixel.
+- **Freeze a pass to cost it.** Leaving a pass out changes what every later pass does (no visibility, nothing to
+  shade). Not running it and leaving what it last wrote bound costs it alone, on a still view. A frozen pass must
+  be frozen only after one whole frame at the scale being measured, or its outputs are another size's.
+- **Compile a part out, do not branch round it** (as for mirrors, above): the ledger swaps a `const` line through
+  `march.reshade` and waits until the pipeline that draws is the one asked for (`march.shadeDrawn`). A variant
+  still compiling is stood in for by another, and a timing taken then is of the wrong shader.
+- **Count steps as a frame takes them.** `engine.steps()` counts one plain ray a pixel, which no frame traces.
+  `engine.stepsBy()` counts with the beam's head start and the sparse fill at work (`march.countAsDrawn`) and
+  sorts the steps by how far off what the ray met is.
+- **At a racer's render size the rays are already short, and almost nothing is far.** At 960 x 540 a pixel takes
+  7.6 steps at the Embarcadero, 9.2 in the tunnel, 7.2 on Broadway and 9.1 at the start line, where one plain ray a
+  pixel takes 22.6, 16.6, 13.1 and 21.2: the beam and the fill save half to two thirds of the steps. So the trace's
+  6.8 ms a megapixel is mostly what a ray costs to set out and to walk down the tree where it lands, not steps
+  through air, and a cut that saves steps saves little. The fill answers 15 to 24% of pixels without a ray: 34 to
+  51% of those within 10 m, 1 to 12% of those from 30 to 100 m, where a pole, a tree or a car stands in nearly
+  every beam and the fill may not trust its four corners. 47 to 98% of pixels meet something within 30 m, under 6%
+  anything past 100 m and 0.3% anything past 300 m, so a coarser world far off has next to no pixels to save on
+  from a chase camera. The sky is 25 to 32% of the picture at the two open stations and takes 28 to 29% of the
+  steps there (7 to 11 a pixel: a ray the beam could not call sky climbs out through every box).
+
+Four cuts came of it, each a switch, each held by `engine/test/march-cuts.mjs` to the same picture with no clock in
+the check (`engine.marchShot`: the march alone, no jitter, no histories, compared to the byte):
+
+1. **Near probes** (`solidNear`, `kindNear` in `march-shade.ts`; `?nearprobes=0`). A wall off the grid asked 16
+   cells round it and a hill's step up to 38, each a walk from the top of the sector's tree: 13 reads in six hops.
+   All of them lie in one or two blocks of sixteen. The walk is kept as far as the block (the sector's entry and
+   the block's node) and made again only for a cell in another; the cells are asked a side at a time so those of
+   one block follow each other. Autotile's and the bevels' neighbours go the same way. Walks from the top, counted a pixel: 0.97 for 4.1 at the Embarcadero, 1.7 for 7.4 on
+   Broadway (76 to 77% fewer), and the audit finds every one of 1,089 cells round each pixel answered alike. The
+   group it serves (fitted normals, autotile, bevels) costs 6.1 ms a megapixel; it was expected to save a third of
+   that, about 2 ms. Not resolved by the clock on a shared GPU (below).
+2. **The octant skip** (`emptyOctant` in `march-trace.ts`; `?octskip=0`). In an empty child of a node the ray
+   stepped a child at a time. One test of the node's mask against a pattern says the 2 x 2 x 2 round it is empty,
+   and the step is as wide as two: at sectors, blocks of sixteen and blocks of four. Off under `PLAIN`, so
+   `test/skips.mjs` asks with it and without. A plain ray takes 22.3 steps for 24.6 at the Embarcadero (9% fewer)
+   and 12.9 for 13.1 on Broadway uphill (1.6%), and Broadway's picture is the same to the byte. It was expected
+   to take 10 to 20% off the trace (its source measured 21% on a tree with no tight boxes and no roofs); with the
+   beam's head start a ray is 7 to 9 steps and the saving is less than that again. Honest work, not a lever.
+3. **The sky a mirror shows** was worked out for every mirror pixel and thrown away where a traced reflection
+   took its place (`?lazysky=0`). Expected under 0.5 ms a megapixel; too small to time beside other work.
+4. **A road mark's crossings** were looked for by walking a square's segments a second time, on most asphalt.
+   Where every line of a kind runs within 14 degrees of the first, none can cross another (a crossing is over 30
+   degrees off), and the second walk is skipped (`MARK_CROSSINGS_LAZY` in `marks.ts`). Segments walked a pixel: 1.96 for 2.28 at the
+   Embarcadero (14% fewer); none fewer on Broadway, whose marks cross. Expected a tenth of the marks' 2.1 ms a
+   megapixel.
+
+Timed together, interleaved A B A B on one ordinary GPU turn (`frame-ledger.mjs --shared --paired`, five pairs,
+load average over 100, frames of 80 to 150 ms), all of them off cost 4.7 ms more at scale 0.5 (spread 0.3 to
+15.5) and 2.8 more at 0.8 (-5.3 to 16.9): the sign expected, the size inside the noise. No single cut came out
+of the noise alone. The quiet figure is the gate's. **The march is not halved by these**: they take out work that
+was wasted, a few per cent; what is left is reads of the tree and the sun maps that depend on where a surface is,
+not on the eye, done again for every pixel every frame.
+
+- **A cut that was built, counted and taken out: spans beside the sun's maps.** The sun's shadow taps are the
+  dearest part of shading (5.1 ms a megapixel), and a soft shadow reads 8 texels to learn that a point is nowhere
+  near an edge. A second map an eighth of the side held the least and greatest depth of each 8 x 8 texels and four
+  round them, so that one read could answer for the 8, exactly: lit past the greatest by the six texels a tap's
+  slope can take off, dark short of the least by as much. The picture was the same to the byte, and it read more
+  texels, not fewer: 6.3 a pixel for 5.7 at the Embarcadero, 8.3 for 8.0 on Broadway. A lit point is itself the last
+  solid thing on its sun line: its own texel holds its own depth, so it is never six texels past the greatest of its
+  neighbourhood, and only deep shade answered early (about one lookup in fifty). It had been expected to save 3 ms a
+  megapixel. An early answer for lit ground has to know the ground's own plane; a span of raw depths cannot.
+  Count the work before timing it: the count took a minute and needed no quiet GPU.
+- **`from` is a reserved word in WGSL**, and a shader that does not compile fails the whole page. The queue for the
+  GPU was twenty minutes that evening; the error came after it. `node test/march-cuts.mjs --soft` opens the page on
+  Chrome's software adapter (`--use-webgpu-adapter=swiftshader`), which takes no GPU turn, and swaps every switch
+  in once: a compile error in a minute. The place never becomes whole there in any time worth waiting, so it
+  compares nothing.
+- **Not done, and why the march is not halved.** Everything above changes no pixel. What is left of the shading
+  is mostly work that depends on where a surface is and not on the eye (its colour, trims, marks, fitted normal,
+  shadow), done again for every pixel every frame; shading it once in the surface's own space is a project
+  (`performance/references/per-pixel-cost.md`). Fewer pixels is the upscaler's question. The edge rays (5.5 ms a
+  megapixel) are the largest part untouched.

@@ -1,3 +1,6 @@
+<img width="288" height="436" alt="Warning! building in public. Proceed with caution. Things break and change fast." src="https://github.com/user-attachments/assets/a4698c07-0fe4-45a4-8774-d090fd18a135" />
+
+
 # Voxelwright
 
 Voxelwright is one systemic, multiplayer world that people make by talking, and the stack that builds it: its own engine (10 cm cells drawn with raw WebGPU, its core in Rust), UI kit (Voxelmorphism), fonts, sound, servers and site generator. Today the world is San Francisco, live at [voxelwright.world](https://voxelwright.world). Pavlo Zahynailo builds it with AI agents.
@@ -48,7 +51,7 @@ Village, a private home for a family with villagers, reminders and the Elder, ca
 
 ## Checks
 
-The root check runner covers skills, the documentation, the paused Village folders and, on a machine with a built `engine/dist-sf`, its San Francisco carriageway and Greenwich steps (`sf-carriageway`, `sf-steps`). Each active part has its own tests; see [Contributing](CONTRIBUTING.md). Install the dependencies with `npm ci` in both `home/` and `host/`, then run from the repository root:
+The root check runner covers skills, the documentation, the paused Village folders and, on a machine with a built `engine/dist-sf`, its San Francisco carriageway, Greenwich steps and hotspot geometry (`sf-carriageway`, `sf-steps`, `sf-spots`). Each active part has its own tests; see [Contributing](CONTRIBUTING.md). Install the dependencies with `npm ci` in both `home/` and `host/`, then run from the repository root:
 
 ```sh
 npm run check

@@ -1,0 +1,119 @@
+// The hosted Car Podium (studio.voxelwright.world): what podium/build.mjs takes of a baked car, the folder it writes,
+// how Settings orders branches and commits (page/podium-ui.ts), and that the scenes a visitor sees are the garage rigs
+// named as a nod. Node only: the page itself is opened by hand or on a GPU host (guide/studio.md).
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { all, carSidecars, copyCar } from '../podium/build.mjs'
+import { podiumSceneOptions } from '../page/podium-ui.ts'
+import { STUDIO_LIGHT_PRESETS } from '../page/workbench-lights.ts'
+import { shotTransition } from '../page/podium-camera.ts'
+import { here } from './kit.mjs'
+
+const failures = []
+const check = (what, fn) => {
+  try { fn(); console.log(`  ok   ${what}`) } catch (err) { console.log(`  FAIL ${what}: ${err instanceof Error ? err.message : String(err)}`); failures.push(what) }
+}
+const sha256 = (b) => createHash('sha256').update(b).digest('hex')
+
+const work = mkdtempSync(join(tmpdir(), 'vw-podium-'))
+try {
+  // A small baked car: the fields the vehicle adapter asks for, and two content-named sidecars.
+  const mesh = Buffer.from('HMS1 a mesh'), mask = Buffer.from('a surface mask png')
+  const meshName = `${sha256(mesh)}.hms`, maskName = `${sha256(mask)}.png`
+  const bake = join(work, 'bake')
+  mkdirSync(bake)
+  const doc = { name: 'Test Car', kind: 'car', size: [4, 2, 2], body: { runs: '' }, motor: {}, heroMesh: { url: meshName, sha256: sha256(mesh), byteLength: mesh.length },
+    heroSubMeshes: [{ mesh: { url: meshName } }], heroSurfaceMask: { url: maskName }, note: 'not-a-sidecar.hms' }
+  writeFileSync(join(bake, 'car.json'), JSON.stringify(doc))
+  writeFileSync(join(bake, meshName), mesh)
+  writeFileSync(join(bake, maskName), mask)
+  writeFileSync(join(bake, `${'0'.repeat(64)}.hms`), 'an older bake the car does not name')
+
+  check('a missing --car argument fails the build', () => {
+    assert.throws(() => all('--car', ['--car', 'one.json', '--car', '--branch', 'main']), /needs a value/)
+  })
+  check('carSidecars finds every content-named file the car names, once, and nothing else', () => {
+    assert.deepEqual(carSidecars(doc), [meshName, maskName].sort())
+  })
+  check('copyCar copies the car and only its sidecars', () => {
+    const out = join(work, 'copied')
+    const made = copyCar(join(bake, 'car.json'), out)
+    assert.deepEqual(made, { file: 'car.json', name: 'Test Car', sidecars: 2 })
+    assert.deepEqual(readdirSync(out).sort(), ['car.json', meshName, maskName].sort())
+  })
+  check('copyCar refuses a sidecar whose bytes are not its name, one that is missing, and a file that is not a car', () => {
+    const bad = join(work, 'bad')
+    mkdirSync(bad)
+    writeFileSync(join(bad, 'car.json'), JSON.stringify(doc))
+    writeFileSync(join(bad, meshName), 'tampered')
+    writeFileSync(join(bad, maskName), mask)
+    assert.throws(() => copyCar(join(bad, 'car.json'), join(work, 'bad-out')), /does not hash to its name/)
+    rmSync(join(bad, meshName))
+    assert.throws(() => copyCar(join(bad, 'car.json'), join(work, 'bad-out')), /not beside it/)
+    writeFileSync(join(bad, 'thing.json'), JSON.stringify({ name: 'chair' }))
+    assert.throws(() => copyCar(join(bad, 'thing.json'), join(work, 'bad-out')), /not a baked car/)
+  })
+
+  check('camera presets orbit around the car, land on the requested lens and retarget from the live eye', () => {
+    const start = { x: 0, y: 0, z: 5, yaw: 0, pitch: 0, fov: 41 }
+    const rear = shotTransition(start, [0, 0, 0], { lookOffset: [0, 0, 0], offset: [0, 0, -50], fov: 45 })
+    const middle = rear.sample(0.5)
+    assert.ok(Math.abs(Math.hypot(middle.x, middle.z) - 5) < 1e-6 && Math.abs(middle.x) > 4.9)
+    assert.ok(rear.duration <= 450 && rear.duration >= 200)
+    assert.equal(middle.fov, 43)
+    const detail = shotTransition(middle, [0, 0, 0], { lookOffset: [16, 3, 9], offset: [2, 3, 10], fov: 23 })
+    for (const key of Object.keys(start)) assert.ok(Math.abs(detail.sample(0)[key] - middle[key]) < 1e-6, key)
+    const end = detail.sample(1)
+    for (const [key, wanted] of Object.entries({ x: 1.8, y: 0.6, z: 1.9, fov: 23 })) assert.ok(Math.abs(end[key] - wanted) < 1e-6, key)
+    const wrap = shotTransition({ ...start, yaw: Math.PI - 0.1 }, [0, 0, 0], { lookOffset: [0, 0, 0], offset: [1, 0, -50] })
+    assert.ok(Math.abs(wrap.sample(1).yaw - wrap.sample(0).yaw) < 0.2, 'crossing ±180° travels the short way')
+  })
+
+  check('the podium offers the same lights in the same order as the IDE', () => {
+    assert.deepEqual([...podiumSceneOptions().matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g)].map((m) => m.slice(1)), STUDIO_LIGHT_PRESETS.map((p) => [p.id, p.label]))
+    for (const p of STUDIO_LIGHT_PRESETS) assert.doesNotMatch(`${p.label} ${p.description}`, /nfs|need for speed/i, p.id)
+  })
+
+  check('podium/build.mjs writes the page, the podium entry before main, the workbench chunks and the car', () => {
+    const out = join(work, 'site')
+    const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: here, encoding: 'utf8' }).trim()
+    const second = join(work, 'second')
+    copyCar(join(bake, 'car.json'), second)
+    writeFileSync(join(second, 'car.json'), JSON.stringify({ ...doc, name: 'Second Car' }))
+    execFileSync(process.execPath, ['podium/build.mjs', '--car', join(bake, 'car.json'), '--car', join(second, 'car.json'), '--out', out, '--branch', 'test-branch'], { cwd: here, stdio: ['ignore', 'ignore', 'pipe'] })
+    const html = readFileSync(join(out, 'index.html'), 'utf8')
+    const record = JSON.parse(/<script type="application\/json" id="podium">([^<]*)<\/script>/.exec(html)[1])
+    assert.equal(record.commit, commit)
+    assert.equal(record.branch, 'test-branch')
+    assert.equal(record.car, 'car/car.json')
+    assert.equal(record.carName, 'Test Car')
+    assert.deepEqual(record.cars.map((model) => model.carName), ['Test Car', 'Second Car'])
+    for (const model of record.cars) {
+      assert.equal(JSON.parse(readFileSync(join(out, model.car), 'utf8')).name, model.carName)
+      assert.ok(existsSync(join(out, model.car, '..', maskName)))
+    }
+    assert.equal(record.index, undefined)
+    const podium = html.indexOf('src="./assets/podium-'), main = html.indexOf('<script type="module" src="./assets/main-')
+    assert.ok(podium > 0 && main > podium, 'the podium entry runs before main')
+    assert.doesNotMatch(html, /src="\/page\/main\.ts"/)
+    const assets = readdirSync(join(out, 'assets'))
+    for (const chunk of [/^c-workbench-[0-9a-f]{8}\.js$/, /^c-workbench-vehicle-[0-9a-f]{8}\.js$/, /^c-podium-ui-[0-9a-f]{8}\.js$/, /^core-[0-9a-f]{8}\.wasm$/]) {
+      assert.ok(assets.some((f) => chunk.test(f)), `assets/ has ${chunk}`)
+    }
+    assert.ok(existsSync(join(out, 'car', meshName)) && existsSync(join(out, 'car', maskName)))
+    assert.equal(JSON.parse(readFileSync(join(out, 'build.json'), 'utf8')).commit, commit)
+    // What a visitor reads in the podium's controls and the light rigs' names.
+    const scripts = assets.filter((f) => f.endsWith('.js')).map((f) => [f, readFileSync(join(out, 'assets', f), 'utf8')])
+    for (const word of ['Night Garage', 'Heat Neon', 'Palm Split']) assert.ok(scripts.some(([, text]) => text.includes(word)), word)
+    // Nothing the page ships names the game the scenes nod to: not a label, not a shader's comment (only the ids, nfs-*).
+    for (const [f, text] of scripts) assert.doesNotMatch(text.replace(/nfs-(white|neon|cyber)/g, ''), /\bnfs\b|need for speed/i, f)
+  })
+} finally {
+  rmSync(work, { recursive: true, force: true })
+}
+if (failures.length) { console.error(`podium: ${failures.length} failed`); process.exit(1) }
+console.log('podium: all passed')

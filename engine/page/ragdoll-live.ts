@@ -1,9 +1,385 @@
-// Associates street residents with the solver's own ragdoll identifiers (#166).
+// Associates street residents with the solver's own ragdoll identifiers (#166),
+// resolves per-bone capsule hits along weapon rays, computes directional bone-scaled
+// impulses, and tracks downed / KO lifecycle states (#859).
 import {
-  BONE, RAGDOLL_MODE, poseToLimbTransforms, type BoneId, type LimbTransform,
+  BONE, BONE_COUNT, RAGDOLL_MODE, poseToLimbTransforms, type BoneId, type LimbTransform,
   type RagdollPoseRecord, type RagdollRenderPose, type Vec3,
 } from './ragdoll-bridge.ts'
 import type { CombatSound } from './sound/combat.ts'
+
+/** Linear impulse threshold (`kg * cells/s`) above which `ragdoll.rs::apply_hit` forces `FullRagdoll`. */
+export const RAGDOLL_KNOCKDOWN_IMPULSE = 450
+
+/** Direct-fire weapon categories handled by per-bone shot resolution (#859). */
+export type ShotWeapon = 'rifle' | 'laser' | 'cannon'
+
+/** High-level combat health / knockdown state tracked per ragdoll actor (#859). */
+export type RagdollHealthState = 'active' | 'staggered' | 'downed' | 'ko'
+
+/** Minimal pedestrian view needed for per-bone raycasting (`Person` satisfies this). */
+export interface ShootablePerson {
+  readonly seed: number
+  readonly at: readonly [number, number, number]
+  readonly yaw: number
+  readonly down?: number
+  readonly ragdollPose?: RagdollRenderPose
+}
+
+/** Closest bone capsule intersection along a weapon ray. */
+export interface BoneRayHit<T extends ShootablePerson = ShootablePerson> {
+  readonly person: T
+  readonly bone: BoneId
+  readonly dist: number
+  readonly pos: Vec3
+  readonly alreadyRagdoll: boolean
+}
+
+export interface ShotImpactOptions {
+  /** Ballistic caliber (`0` = 9 mm, `1` = 5.56 mm rifle, `2` = .50); ignored for laser/cannon. */
+  caliber?: number
+  /** Beam step duration in seconds for continuous laser fire. */
+  dt?: number
+  /** True when the struck NPC is already down in `FullRagdoll` / KO. */
+  alreadyDowned?: boolean
+  /** Prior accumulated damage (`0..1+`) on this NPC before this hit. */
+  prevDamage?: number
+}
+
+export interface ShotImpactSpec {
+  readonly bone: BoneId
+  readonly impulse: Vec3
+  readonly impulseMag: number
+  readonly cutEnergy: number
+  readonly damage: number
+  readonly fatal: boolean
+  readonly knocksDown: boolean
+}
+
+export interface HitOptions {
+  /** Incremental combat damage (`0..1+`); crossing `1.0` marks the actor KO'd. */
+  damage?: number
+  /** Explicitly marks this hit as fatal/KO (e.g. headshot, direct cannon hit). */
+  ko?: boolean
+  /** Override whether initial spawn enables autonomous `auto_stand_up` reflexes (forced `false` when `ko` is true). */
+  enableReflexes?: boolean
+  /** Skip generic `bluntHit` when ballistic impact audio already sounded at the hit point (#861). */
+  suppressBlunt?: boolean
+  /** Trigger NPC hit/pain vocal reaction (default `true`, cooldown-throttled per NPC, #861). */
+  vocal?: boolean
+}
+
+interface BoneCapsuleSpec {
+  readonly bone: BoneId
+  readonly com: readonly [number, number, number]
+  readonly length: number
+  readonly radius: number
+  readonly axis: 'right' | 'up' | 'fwd'
+}
+
+/**
+ * 13-bone humanoid capsule dimensions in 10 cm cells matching `engine/core/src/ragdoll.rs::standing_scaled`
+ * (`tall = 1, broad = 1`), with slight silhouette padding so shoulder/limb shots register cleanly without
+ * hitting bystanders.
+ */
+const BONE_CAPSULES: readonly BoneCapsuleSpec[] = [
+  { bone: BONE.Pelvis, com: [0, 9.45, 0], length: 3.55, radius: 1.15, axis: 'right' },
+  { bone: BONE.Chest, com: [0, 12.6, 0], length: 5.0, radius: 1.55, axis: 'up' },
+  { bone: BONE.Head, com: [0, 16.65, 0], length: 2.9, radius: 1.15, axis: 'up' },
+  { bone: BONE.UpperArmL, com: [-2.55, 12.9, 0], length: 3.8, radius: 0.8, axis: 'up' },
+  { bone: BONE.ForearmL, com: [-2.55, 9.3, 0], length: 4.1, radius: 0.7, axis: 'up' },
+  { bone: BONE.UpperArmR, com: [2.55, 12.9, 0], length: 3.8, radius: 0.8, axis: 'up' },
+  { bone: BONE.ForearmR, com: [2.55, 9.3, 0], length: 4.1, radius: 0.7, axis: 'up' },
+  { bone: BONE.ThighL, com: [-1.02, 6.75, 0], length: 4.5, radius: 0.95, axis: 'up' },
+  { bone: BONE.ShinL, com: [-1.02, 2.5, 0], length: 4.0, radius: 0.8, axis: 'up' },
+  { bone: BONE.FootL, com: [-1.02, 0.5, -0.55], length: 2.8, radius: 0.6, axis: 'fwd' },
+  { bone: BONE.ThighR, com: [1.02, 6.75, 0], length: 4.5, radius: 0.95, axis: 'up' },
+  { bone: BONE.ShinR, com: [1.02, 2.5, 0], length: 4.0, radius: 0.8, axis: 'up' },
+  { bone: BONE.FootR, com: [1.02, 0.5, -0.55], length: 2.8, radius: 0.6, axis: 'fwd' },
+]
+
+/** Vital or weight-bearing bone bits whose severing always incapacitates an NPC. */
+const LETHAL_SEVER_MASK =
+  (1 << BONE.Head)
+  | (1 << BONE.Chest)
+  | (1 << BONE.ThighL)
+  | (1 << BONE.ThighR)
+  | (1 << BONE.ShinL)
+  | (1 << BONE.ShinR)
+
+function raySphereDist(
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+  cx: number, cy: number, cz: number,
+  r: number, maxDist: number,
+): number | null {
+  const rx = ox - cx, ry = oy - cy, rz = oz - cz
+  const b = rx * dx + ry * dy + rz * dz
+  const c = rx * rx + ry * ry + rz * rz - r * r
+  if (c <= 0) return 0
+  if (b > 0) return null
+  const disc = b * b - c
+  if (disc < 0) return null
+  const t = -b - Math.sqrt(disc)
+  return t >= 0 && t <= maxDist ? t : null
+}
+
+/** Exact analytical ray-vs-capsule intersection distance along unit `dir` in `[0, maxDist]`, or `null` on miss. */
+export function rayCapsuleDistance(
+  origin: readonly [number, number, number],
+  dir: readonly [number, number, number],
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+  radius: number,
+  maxDist: number,
+): number | null {
+  if (!Number.isFinite(radius) || radius <= 0 || !Number.isFinite(maxDist) || maxDist <= 0) return null
+  const ox = origin[0], oy = origin[1], oz = origin[2]
+  const dx = dir[0], dy = dir[1], dz = dir[2]
+  const bax = b[0] - a[0], bay = b[1] - a[1], baz = b[2] - a[2]
+  const lenSq = bax * bax + bay * bay + baz * baz
+  if (lenSq < 1e-8) return raySphereDist(ox, oy, oz, dx, dy, dz, a[0], a[1], a[2], radius, maxDist)
+
+  const len = Math.sqrt(lenSq)
+  const invLen = 1 / len
+  const ux = bax * invLen, uy = bay * invLen, uz = baz * invLen
+  const oax = ox - a[0], oay = oy - a[1], oaz = oz - a[2]
+  const dDotU = dx * ux + dy * uy + dz * uz
+  const oaDotU = oax * ux + oay * uy + oaz * uz
+  const dpx = dx - ux * dDotU, dpy = dy - uy * dDotU, dpz = dz - uz * dDotU
+  const oapx = oax - ux * oaDotU, oapy = oay - uy * oaDotU, oapz = oaz - uz * oaDotU
+  const qa = dpx * dpx + dpy * dpy + dpz * dpz
+  const qb = oapx * dpx + oapy * dpy + oapz * dpz
+  const qc = oapx * oapx + oapy * oapy + oapz * oapz - radius * radius
+  if (qc <= 0 && oaDotU >= 0 && oaDotU <= len) return 0
+
+  let best = Infinity
+  if (qa > 1e-10) {
+    const disc = qb * qb - qa * qc
+    if (disc >= 0) {
+      const tCyl = (-qb - Math.sqrt(disc)) / qa
+      if (tCyl >= 0 && tCyl <= maxDist) {
+        const s = oaDotU + tCyl * dDotU
+        if (s >= 0 && s <= len) best = tCyl
+      }
+    }
+  }
+  const tA = raySphereDist(ox, oy, oz, dx, dy, dz, a[0], a[1], a[2], radius, Math.min(best, maxDist))
+  if (tA !== null && tA < best) best = tA
+  const tB = raySphereDist(ox, oy, oz, dx, dy, dz, b[0], b[1], b[2], radius, Math.min(best, maxDist))
+  if (tB !== null && tB < best) best = tB
+  return best <= maxDist ? best : null
+}
+
+/**
+ * Resolves the closest per-bone capsule hit across standing NPCs and active ragdolls along `from + t * dir`
+ * (`0 < t < reach`). Live ragdolls are tested against their actual 13-bone world transforms (skipping severed limbs).
+ */
+export function raycastFolkBones<T extends ShootablePerson>(
+  from: readonly [number, number, number],
+  dir: readonly [number, number, number],
+  reach: number,
+  people: Iterable<T>,
+  poseLookup?: (seed: number) => RagdollRenderPose | undefined,
+): BoneRayHit<T> | null {
+  if (!Number.isFinite(reach) || reach <= 0) return null
+  const dLen = Math.hypot(dir[0], dir[1], dir[2])
+  if (!Number.isFinite(dLen) || dLen < 1e-8) return null
+  const dx = dir[0] / dLen, dy = dir[1] / dLen, dz = dir[2] / dLen
+  const uDir: Vec3 = [dx, dy, dz]
+  const capA: Vec3 = [0, 0, 0]
+  const capB: Vec3 = [0, 0, 0]
+
+  let bestDist = reach
+  let bestHit: BoneRayHit<T> | null = null
+
+  for (const p of people) {
+    const pose = poseLookup?.(p.seed) ?? p.ragdollPose
+    const isRag = Boolean(pose && pose.limbs.length === BONE_COUNT)
+    const cx = isRag ? pose!.pelvisPos[0] : p.at[0]
+    const cy = isRag ? pose!.pelvisPos[1] : p.at[1] + 9.5 * (1 - (p.down ?? 0) * 0.75)
+    const cz = isRag ? pose!.pelvisPos[2] : p.at[2]
+    const broadR = isRag ? 16 : 13
+    const rx = cx - from[0], ry = cy - from[1], rz = cz - from[2]
+    const along = rx * dx + ry * dy + rz * dz
+    if (along + broadR < 0 || along - broadR > bestDist) continue
+    const perpSq = rx * rx + ry * ry + rz * rz - along * along
+    if (perpSq > broadR * broadR) continue
+
+    if (isRag) {
+      const limbs = pose!.limbs
+      for (let i = 0; i < BONE_COUNT; i++) {
+        const limb = limbs[i]
+        if (!limb.visible) continue
+        const spec = BONE_CAPSULES[i]
+        const f = limb.frame
+        let ax: number, ay: number, az: number
+        if (spec.axis === 'right') {
+          ax = f[0]; ay = f[1]; az = f[2]
+        } else if (spec.axis === 'fwd') {
+          ax = -f[6]; ay = -f[7]; az = -f[8]
+        } else {
+          ax = f[3]; ay = f[4]; az = f[5]
+        }
+        const half = Math.max(0, 0.5 * (spec.length - 2 * spec.radius))
+        capA[0] = limb.com[0] - ax * half
+        capA[1] = limb.com[1] - ay * half
+        capA[2] = limb.com[2] - az * half
+        capB[0] = limb.com[0] + ax * half
+        capB[1] = limb.com[1] + ay * half
+        capB[2] = limb.com[2] + az * half
+        const t = rayCapsuleDistance(from, uDir, capA, capB, spec.radius, bestDist)
+        if (t !== null && t < bestDist) {
+          bestDist = t
+          bestHit = {
+            person: p,
+            bone: spec.bone,
+            dist: t,
+            pos: [from[0] + dx * t, from[1] + dy * t, from[2] + dz * t],
+            alreadyRagdoll: true,
+          }
+        }
+      }
+    } else {
+      const cosY = Math.cos(p.yaw), sinY = Math.sin(p.yaw)
+      const down = Math.max(0, Math.min(1, p.down ?? 0))
+      const pitch = down * (Math.PI * 0.5)
+      const cosP = Math.cos(pitch), sinP = Math.sin(pitch)
+      const footLift = down * 1.4
+      for (let i = 0; i < BONE_COUNT; i++) {
+        const spec = BONE_CAPSULES[i]
+        let lx = spec.com[0], ly = spec.com[1], lz = spec.com[2]
+        let lax = spec.axis === 'right' ? 1 : 0
+        let lay = spec.axis === 'up' ? 1 : 0
+        let laz = spec.axis === 'fwd' ? -1 : 0
+        if (down > 0.02) {
+          // Pitch standing skeleton supine when already ducking/lying from a blast shock.
+          const py = ly * cosP - lz * sinP + footLift
+          const pz = ly * sinP + lz * cosP
+          ly = py; lz = pz
+          const pay = lay * cosP - laz * sinP
+          const paz = lay * sinP + laz * cosP
+          lay = pay; laz = paz
+        }
+        // Match `ragdoll.rs::standing_scaled`: yaw = 0 faces -Z, positive yaw turns right (-yaw around +Y).
+        const wx = p.at[0] + lx * cosY - lz * sinY
+        const wy = p.at[1] + ly
+        const wz = p.at[2] + lx * sinY + lz * cosY
+        const ax = lax * cosY - laz * sinY
+        const ay = lay
+        const az = lax * sinY + laz * cosY
+        const half = Math.max(0, 0.5 * (spec.length - 2 * spec.radius))
+        capA[0] = wx - ax * half
+        capA[1] = wy - ay * half
+        capA[2] = wz - az * half
+        capB[0] = wx + ax * half
+        capB[1] = wy + ay * half
+        capB[2] = wz + az * half
+        const t = rayCapsuleDistance(from, uDir, capA, capB, spec.radius, bestDist)
+        if (t !== null && t < bestDist) {
+          bestDist = t
+          bestHit = {
+            person: p,
+            bone: spec.bone,
+            dist: t,
+            pos: [from[0] + dx * t, from[1] + dy * t, from[2] + dz * t],
+            alreadyRagdoll: false,
+          }
+        }
+      }
+    }
+  }
+
+  return bestHit
+}
+
+/**
+ * Computes strictly directional, weapon- and bone-scaled impulse (`kg * cells/s`), cut energy, damage,
+ * and knockdown/KO outcome aligned with `ragdoll.rs::apply_hit` (`knockdown_impulse = 450`).
+ *
+ * - Rifle: `Head`/`Chest`/`Pelvis` knock down (`>= 450`, `Head` instant KO); limbs stagger (`HitReaction`, `< 450`).
+ * - Laser: light directional recoil scaled by beam `dt` with high thermal `cutEnergy` for clean limb severing.
+ * - Cannon: heavy directional knockdown + KO across every bone.
+ */
+export function resolveShotImpact(
+  bone: BoneId,
+  dir: readonly [number, number, number],
+  weapon: ShotWeapon,
+  opts: ShotImpactOptions = {},
+): ShotImpactSpec {
+  const dLen = Math.hypot(dir[0], dir[1], dir[2]) || 1
+  const dx = dir[0] / dLen, dy = dir[1] / dLen, dz = dir[2] / dLen
+  const prevDamage = opts.prevDamage ?? 0
+  const alreadyDowned = Boolean(opts.alreadyDowned)
+
+  let mag = 0
+  let cutEnergy = 0
+  let damage = 0
+  let fatal = false
+
+  if (weapon === 'rifle') {
+    const cal = opts.caliber ?? 1
+    // Caliber tiers: 0 = 9mm SMG, 1 = 5.56/7.62 rifle, 2 = .50 hand cannon, 5 = 5.7mm AP pistol, 6 = .338 magnum sniper.
+    const calScale = cal === 0 ? 0.78 : cal === 5 ? 0.88 : cal === 6 ? 1.9 : cal >= 2 ? 1.45 : 1.0
+    switch (bone) {
+      case BONE.Head:
+        mag = 560 * calScale; damage = 1.0; fatal = true; break
+      case BONE.Chest:
+        mag = 500 * calScale; damage = cal === 6 ? 1.0 : 0.65; fatal = cal === 6; break
+      case BONE.Pelvis:
+        mag = 470 * calScale; damage = cal === 6 ? 1.0 : 0.55; fatal = cal === 6; break
+      case BONE.ThighL:
+      case BONE.ThighR:
+        mag = 320 * calScale; damage = cal === 6 ? 0.85 : 0.35; break
+      case BONE.UpperArmL:
+      case BONE.UpperArmR:
+        mag = 260 * calScale; damage = cal === 6 ? 0.8 : 0.28; break
+      case BONE.ShinL:
+      case BONE.ShinR:
+        mag = 240 * calScale; damage = cal === 6 ? 0.75 : 0.25; break
+      case BONE.ForearmL:
+      case BONE.ForearmR:
+        mag = 200 * calScale; damage = cal === 6 ? 0.7 : 0.2; break
+      default: // FootL / FootR
+        mag = 180 * calScale; damage = cal === 6 ? 0.65 : 0.15; break
+    }
+    if ((cal === 0 || cal === 5) && bone === BONE.Head) mag = Math.max(mag, 470)
+    if (alreadyDowned) mag *= 0.75
+  } else if (weapon === 'laser') {
+    const dt = Number.isFinite(opts.dt) && (opts.dt ?? 0) > 0 ? opts.dt! : 1 / 60
+    const rate = Math.min(1, Math.max(0.15, dt * 18))
+    if (bone === BONE.Head) {
+      mag = 260 * rate; cutEnergy = 95; damage = 1.0; fatal = true
+    } else if (bone === BONE.Chest || bone === BONE.Pelvis) {
+      mag = 240 * rate; cutEnergy = 130; damage = 0.55 * rate
+    } else {
+      mag = 175 * rate; cutEnergy = 110; damage = 0.4 * rate
+    }
+    if (alreadyDowned) mag *= 0.7
+  } else {
+    // Cannon: 80 cm steel ball at 42 m/s delivers heavy directional knockdown + instant KO.
+    const center = bone === BONE.Head || bone === BONE.Chest || bone === BONE.Pelvis
+    mag = center ? 950 : 780
+    damage = 1.0
+    fatal = true
+    if (alreadyDowned) mag *= 0.7
+  }
+
+  if (prevDamage + damage >= 1.0) fatal = true
+  // A fatal killing blow on a standing NPC must cross `knockdown_impulse` so they drop cleanly into `FullRagdoll`.
+  if (fatal && !alreadyDowned && mag < RAGDOLL_KNOCKDOWN_IMPULSE + 30) {
+    mag = RAGDOLL_KNOCKDOWN_IMPULSE + 30
+  }
+
+  return {
+    bone,
+    impulse: [dx * mag, dy * mag, dz * mag],
+    impulseMag: mag,
+    cutEnergy,
+    damage,
+    fatal,
+    knocksDown: mag >= RAGDOLL_KNOCKDOWN_IMPULSE,
+  }
+}
 
 type Reply<T> = T | Promise<T>
 
@@ -51,7 +427,7 @@ export interface RagdollMoverCallbacks {
   onReflexChange?(npcId: number, state: Readonly<RagdollReflexState>): void
   /** The final feet anchor is available to the NPC owner when locomotion resumes. */
   onSettled?(npcId: number, pose: RagdollRenderPose): void
-  combatAudio?: Pick<CombatSound, 'bluntHit' | 'bladeStab' | 'shockwaveBoom'>
+  combatAudio?: Pick<CombatSound, 'bluntHit' | 'bladeStab' | 'shockwaveBoom'> & Partial<Pick<CombatSound, 'npcVocal'>>
 }
 
 export interface RagdollLiveOptions {
@@ -71,8 +447,14 @@ interface Actor {
   mover: RagdollMoverCallbacks
   pendingHits: number
   pose?: RagdollRenderPose
+  lastLyingPose?: RagdollRenderPose
   lastPelvis?: Vec3
   reflex: RagdollReflexState
+  damage: number
+  hits: number
+  ko: boolean
+  lastVocalAtMs: number
+  state: RagdollHealthState
   // POSE has no detached-body translations. Keep the joint frame at first observed separation.
   detached: Map<BoneId, LimbTransform>
 }
@@ -102,6 +484,10 @@ export class RagdollLiveController {
     this.nowMs = options.nowMs ?? (() => performance.now())
   }
 
+  get activeCount(): number {
+    return this.byNpc.size
+  }
+
   poseFor(npcId: number): RagdollRenderPose | undefined {
     return this.byNpc.get(npcId)?.pose
   }
@@ -114,7 +500,28 @@ export class RagdollLiveController {
     return this.byNpc.get(npcId)?.reflex
   }
 
-  private async ensureActor(npcId: number, npcPos: Readonly<Vec3>, mover: RagdollMoverCallbacks): Promise<{ actor: Actor; id: number } | null> {
+  isKnockedOut(npcId: number): boolean {
+    return this.byNpc.get(npcId)?.ko ?? false
+  }
+
+  damageOf(npcId: number): number {
+    return this.byNpc.get(npcId)?.damage ?? 0
+  }
+
+  hitCountOf(npcId: number): number {
+    return this.byNpc.get(npcId)?.hits ?? 0
+  }
+
+  healthStateOf(npcId: number): RagdollHealthState | undefined {
+    return this.byNpc.get(npcId)?.state
+  }
+
+  private async ensureActor(
+    npcId: number,
+    npcPos: Readonly<Vec3>,
+    mover: RagdollMoverCallbacks,
+    enableReflexes = this.enableSurvivalReflexes,
+  ): Promise<{ actor: Actor; id: number } | null> {
     const at: Vec3 = [npcPos[0], npcPos[1], npcPos[2]]
     let actor = this.byNpc.get(npcId)
     let created = false
@@ -126,6 +533,11 @@ export class RagdollLiveController {
         mover,
         pendingHits: 0,
         reflex: emptyReflexState(),
+        damage: 0,
+        hits: 0,
+        ko: false,
+        lastVocalAtMs: -Infinity,
+        state: 'active',
         detached: new Map(),
       }
       this.byNpc.set(npcId, actor)
@@ -145,7 +557,7 @@ export class RagdollLiveController {
     }
     actor.ragdollId = id
     this.byRagdoll.set(id, actor)
-    if (created && this.enableSurvivalReflexes && mover.ragdollEnableReflexes) {
+    if (created && enableReflexes && !actor.ko && mover.ragdollEnableReflexes) {
       await mover.ragdollEnableReflexes(id)
     }
     return { actor, id }
@@ -158,9 +570,17 @@ export class RagdollLiveController {
   }
 
   /** Use a bone for a blunt hit, a bone and cut energy for a blade, or a radius for a blast. */
-  async onHitOrBlast(npcId: number, npcPos: Readonly<Vec3>, impulse: Readonly<Vec3>, boneOrRadius: HitOrBlast, mover: RagdollMoverCallbacks): Promise<boolean> {
+  async onHitOrBlast(
+    npcId: number,
+    npcPos: Readonly<Vec3>,
+    impulse: Readonly<Vec3>,
+    boneOrRadius: HitOrBlast,
+    mover: RagdollMoverCallbacks,
+    opts?: HitOptions,
+  ): Promise<boolean> {
     const at: Vec3 = [...npcPos], push: Vec3 = [...impulse]
-    const resolved = await this.ensureActor(npcId, at, mover)
+    const wantReflexes = (opts?.enableReflexes ?? this.enableSurvivalReflexes) && !opts?.ko
+    const resolved = await this.ensureActor(npcId, at, mover, wantReflexes)
     if (!resolved) return false
     const { actor, id } = resolved
     const target = typeof boneOrRadius === 'number' ? { bone: boneOrRadius } : boneOrRadius
@@ -172,12 +592,32 @@ export class RagdollLiveController {
     } finally {
       actor.pendingHits--
     }
+    const wasKo = actor.ko
+    actor.hits++
+    actor.damage += opts?.damage ?? 0
+    const impMag = Math.hypot(push[0], push[1], push[2])
+    if (opts?.ko || actor.damage >= 1.0) {
+      actor.ko = true
+      actor.state = 'ko'
+    } else if (impMag >= RAGDOLL_KNOCKDOWN_IMPULSE || actor.state === 'downed') {
+      actor.state = 'downed'
+    } else if (actor.state === 'active') {
+      actor.state = 'staggered'
+    }
     actor.reflex.settledSinceMs = null
     actor.reflex.standUpRequested = false
     const audio = mover.combatAudio
     if ('radius' in target) audio?.shockwaveBoom({ at, radius: target.radius })
     else if (cut > 0) audio?.bladeStab({ at, material: 'flesh' })
-    else audio?.bluntHit({ at, material: 'flesh' })
+    else if (!opts?.suppressBlunt) audio?.bluntHit({ at, material: 'flesh' })
+    if (opts?.vocal !== false && !wasKo && audio?.npcVocal) {
+      const nowMs = this.nowMs()
+      if (nowMs - actor.lastVocalAtMs >= 550) {
+        actor.lastVocalAtMs = nowMs
+        const pain = actor.state === 'downed' || (actor.ko && bone !== BONE.Head) || impMag >= RAGDOLL_KNOCKDOWN_IMPULSE || actor.hits >= 2 || 'radius' in target || cut > 0
+        audio.npcVocal({ at, seed: npcId, kind: pain ? 'pain' : 'hit' })
+      }
+    }
     return true
   }
 
@@ -237,10 +677,10 @@ export class RagdollLiveController {
     return true
   }
 
-  /** Explicitly triggers a dynamic prone/supine stand-up recovery transition (#601). */
+  /** Explicitly triggers a dynamic prone/supine stand-up recovery transition (#601). Refused once KO'd (#859). */
   async requestStandUp(npcId: number): Promise<boolean> {
     const actor = this.byNpc.get(npcId)
-    if (!actor || !actor.ragdollId) return false
+    if (!actor || !actor.ragdollId || actor.ko) return false
     actor.reflex.standUpRequested = true
     this.setActiveReflex(actor, RAGDOLL_REFLEX.StandingUp)
     if (actor.mover.ragdollStandUp) {
@@ -255,10 +695,14 @@ export class RagdollLiveController {
     for (const record of poses) {
       const actor = this.byRagdoll.get(record.id)
       if (!actor) continue
-      // The upright spawn can precede the hit. A recovered intact person can resume their route.
-      if (record.mode === RAGDOLL_MODE.Locomotion && !record.missingLimbs && (!actor.pose || actor.pendingHits)) continue
+      // The upright spawn can precede the hit. A recovered intact non-KO person can resume their route.
+      if (record.mode === RAGDOLL_MODE.Locomotion && !record.missingLimbs && !actor.ko && (!actor.pose || actor.pendingHits)) continue
       const pose = poseToLimbTransforms(record)
-      if (record.mode === RAGDOLL_MODE.Locomotion && !record.missingLimbs) {
+      if ((record.missingLimbs & LETHAL_SEVER_MASK) !== 0) {
+        actor.ko = true
+        actor.state = 'ko'
+      }
+      if (!actor.ko && record.mode === RAGDOLL_MODE.Locomotion && !record.missingLimbs) {
         this.setActiveReflex(actor, RAGDOLL_REFLEX.None)
         this.byNpc.delete(actor.npcId)
         this.byRagdoll.delete(record.id)
@@ -268,12 +712,33 @@ export class RagdollLiveController {
       for (const cap of pose.stumpCaps) {
         if (!actor.detached.has(cap.severedBone)) actor.detached.set(cap.severedBone, pose.limbs[cap.severedBone])
       }
+      if (actor.ko) {
+        if (record.mode === RAGDOLL_MODE.FullRagdoll) {
+          actor.lastLyingPose = pose
+          actor.pose = pose
+        } else if (actor.lastLyingPose && (record.mode === RAGDOLL_MODE.GetUp || record.mode === RAGDOLL_MODE.Locomotion)) {
+          // A KO'd NPC never pops back upright even if prior survival reflexes try to stand them up.
+          actor.pose = actor.lastLyingPose
+        } else {
+          actor.pose = pose
+        }
+        actor.lastPelvis = [record.pelvisPos[0], record.pelvisPos[1], record.pelvisPos[2]]
+        this.setActiveReflex(actor, RAGDOLL_REFLEX.None)
+        continue
+      }
       const prev = actor.lastPelvis
       const pel = record.pelvisPos
       const moved = prev
         ? Math.hypot(pel[0] - prev[0], pel[1] - prev[1], pel[2] - prev[2])
         : Number.POSITIVE_INFINITY
       actor.lastPelvis = [pel[0], pel[1], pel[2]]
+
+      if (record.mode === RAGDOLL_MODE.FullRagdoll) {
+        actor.lastLyingPose = pose
+        if (actor.state !== 'downed') actor.state = 'downed'
+      } else if (record.mode === RAGDOLL_MODE.HitReaction && actor.state === 'active') {
+        actor.state = 'staggered'
+      }
 
       if (record.mode === RAGDOLL_MODE.GetUp) {
         actor.reflex.settledSinceMs = null

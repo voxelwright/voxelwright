@@ -1,7 +1,7 @@
-// Keys a tooltip offers keep working in one page (#245): in a shared world, E gets on a car and G picks up a made
+// Keys a tooltip offers keep working in one page (#245): in a shared world, F gets on a car and G picks up a made
 // thing after a ride, after B twice (also pressed while a car's cue shows) and after a trip to another realm and
 // back, with no reload. Each of these takes the person off their feet and puts them back, and the feet's mode used to
-// take every mode put over it with it: E's (`beside`) and the hands' (`offered`) were gone while their owners
+// take every mode put over it with it: F's (`beside`) and the hands' (`offered`) were gone while their owners
 // thought they were there. The real server, world process and page; no model is run.
 //
 //   node test/keys-stay.mjs
@@ -32,7 +32,7 @@ try {
 
   const tap = async (code) => { await page.keyboard.press(code); await wait(150) }
   const modes = () => page.evaluate(() => { const i = globalThis.engine.input; return { top: i.top, offered: i.live('offered'), afoot: i.live('afoot') } })
-  /** A car made beside the person, its cue showing; E gets on, W drives a little, E gets off. Answers whether E got on. */
+  /** A car made beside the person, its cue showing; F gets on, W drives a little, F gets off. Answers whether F got on. */
   let cars = 0
   const car = async () => {
     const ref = await page.evaluate(async () => {
@@ -44,13 +44,13 @@ try {
   }
   const ride = async () => {
     const near = await page.waitForFunction(() => globalThis.engine.alive.near?.ref ?? null, null, { timeout: 10_000 }).then((h) => h.jsonValue(), () => null)
-    await tap('KeyE')
+    await tap('KeyF')
     const on = await page.waitForFunction(() => globalThis.engine.alive.riding?.ref ?? null, null, { timeout: 3000 }).then((h) => h.jsonValue(), () => null)
     if (!on) return { near, on }
     await page.keyboard.down('KeyW'); await wait(700); await page.keyboard.up('KeyW')
     await page.keyboard.down('KeyS'); await wait(700); await page.keyboard.up('KeyS')
     await wait(600)
-    await tap('KeyE')
+    await tap('KeyF')
     const off = await page.waitForFunction(() => !globalThis.engine.alive.riding && globalThis.engine.me.on && globalThis.engine.me.feet, null, { timeout: 10_000 }).then(() => true, () => false)
     return { near, on, off }
   }
@@ -89,13 +89,13 @@ try {
   check(first.reach && first.held, `G picks up a made thing that is aimed at within reach (in reach ${first.reach}, picked up ${first.held})`)
   await car()
   const one = await ride()
-  check(!!one.on && one.off, `E gets on a car beside the person, W drives it and E gets off (${JSON.stringify(one)})`)
+  check(!!one.on && one.off, `F gets on a car beside the person, W drives it and F gets off (${JSON.stringify(one)})`)
 
   console.log('After a ride')
   let m = await modes()
   check(m.offered && m.afoot, `the hands' keys and the feet's are still there (${JSON.stringify(m)})`)
   const again = await ride()
-  check(!!again.on && again.off, `E gets on the same car again (${JSON.stringify(again)})`)
+  check(!!again.on && again.off, `F gets on the same car again (${JSON.stringify(again)})`)
   const g1 = await pickUp()
   check(g1.reach && g1.held, `G picks up a made thing (${JSON.stringify(g1)})`)
 
@@ -110,7 +110,7 @@ try {
   m = await modes()
   check(cue && m.offered && m.afoot, `the cue's key was there as B was pressed (${cue}), and the hands' and the feet's are there after (${JSON.stringify(m)})`)
   const b = await ride()
-  check(!!b.on && b.off, `E gets on the car whose cue showed (${JSON.stringify(b)})`)
+  check(!!b.on && b.off, `F gets on the car whose cue showed (${JSON.stringify(b)})`)
   const g2 = await pickUp()
   check(g2.reach && g2.held, `G picks up a made thing (${JSON.stringify(g2)})`)
 
@@ -124,7 +124,7 @@ try {
   check(m.offered && m.afoot, `and back home, on foot, the hands' keys and the feet's are there (${JSON.stringify(m)})`)
   await car()
   const r = await ride()
-  check(!!r.on && r.off, `E gets on a car (${JSON.stringify(r)})`)
+  check(!!r.on && r.off, `F gets on a car (${JSON.stringify(r)})`)
   const g3 = await pickUp()
   check(g3.reach && g3.held, `G picks up a made thing (${JSON.stringify(g3)})`)
 } catch (e) { failures.push(`stopped: ${e.message}`); console.error(e) }

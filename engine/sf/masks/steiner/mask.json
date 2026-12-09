@@ -1,0 +1,186 @@
+{
+  "version": 1,
+  "mode": "override",
+  "assetId": "steiner",
+  "assetType": "vehicle",
+  "yAxis": "bottom-up (matches detailAtlas tx,ty)",
+  "views": {
+    "front": {
+      "W": 328,
+      "H": 224
+    },
+    "rear": {
+      "W": 328,
+      "H": 224
+    },
+    "left": {
+      "W": 740,
+      "H": 224
+    },
+    "right": {
+      "W": 740,
+      "H": 224
+    },
+    "top": {
+      "W": 740,
+      "H": 328
+    }
+  },
+  "classes": {
+    "NONE": {
+      "id": 0,
+      "rgba": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "aliases": [
+        "EMPTY",
+        "VOID"
+      ]
+    },
+    "PAINT": {
+      "id": 1,
+      "rgba": [
+        230,
+        57,
+        70,
+        255
+      ],
+      "aliases": [
+        "ALBEDO"
+      ]
+    },
+    "TRIM": {
+      "id": 2,
+      "rgba": [
+        58,
+        134,
+        255,
+        255
+      ],
+      "aliases": [
+        "MATTE"
+      ]
+    },
+    "GLASS": {
+      "id": 3,
+      "rgba": [
+        0,
+        245,
+        212,
+        255
+      ],
+      "aliases": []
+    },
+    "LAMP": {
+      "id": 4,
+      "rgba": [
+        255,
+        190,
+        11,
+        255
+      ],
+      "aliases": [
+        "EMISSIVE"
+      ]
+    },
+    "WHEEL": {
+      "id": 5,
+      "rgba": [
+        155,
+        93,
+        229,
+        255
+      ],
+      "aliases": []
+    },
+    "CHROME": {
+      "id": 6,
+      "rgba": [
+        216,
+        226,
+        220,
+        255
+      ],
+      "aliases": [
+        "METAL"
+      ]
+    },
+    "RUBBER": {
+      "id": 7,
+      "rgba": [
+        92,
+        71,
+        66,
+        255
+      ],
+      "aliases": [
+        "TYRE"
+      ]
+    },
+    "BADGE": {
+      "id": 8,
+      "rgba": [
+        255,
+        0,
+        110,
+        255
+      ],
+      "aliases": []
+    },
+    "PLATE": {
+      "id": 9,
+      "rgba": [
+        46,
+        196,
+        182,
+        255
+      ],
+      "aliases": []
+    }
+  },
+  "review": "Pearl-white studio source (Tripo H3.5, split and faired), texture-seeded and traced with engine/sf/hero-mask-draft.mjs: windscreen, backlight and side glass; round headlamps, intake DRL blades, full-width tail lamp bar, centre stop lamp and rear reflectors; three front intakes, side intakes, wing louvres, mirrors, lip and diffuser as trim; the nose crest painted over as trim; twin oval tips darkened as trim under the procedural dark-chrome tips; plate pocket. Mask written back from the semantic cut.",
+  "sourceSha256": "cf3d5cf0546bdb44276c429016a9aa1d7d972dc1857ced01d64ce51a5c2835ca",
+  "components": [
+    3313914,
+    140,
+    140,
+    140,
+    140
+  ],
+  "componentSha256": "eea8f73a3efa258404442252ae00036c8edffb65916444db26522d7de2295683",
+  "projection": {
+    "pose": {
+      "long": 181,
+      "pad": 2,
+      "fitTall": 0.287,
+      "fitWide": 0.419,
+      "bilateralIters": 5
+    },
+    "scale": 4,
+    "axes": [
+      "right",
+      "left",
+      "top",
+      "front",
+      "rear"
+    ],
+    "size": [
+      185,
+      56,
+      82
+    ],
+    "component": 0
+  },
+  "maskSha256": {
+    "front": "54a98cdcca462fda51d656e7720959145f565db1b64fd09fb8706ae000cfec86",
+    "rear": "c3ff8f364d322bba275114acbf88bb74673030d625d8cbf3c2e2c5cda51c3a56",
+    "left": "f16b1b7ab6f2a452751d6ea22115eac658a234a6b7c857eb80fecb4e06154411",
+    "right": "f16b1b7ab6f2a452751d6ea22115eac658a234a6b7c857eb80fecb4e06154411",
+    "top": "92bca58345088bce81667e5f0520331479b09a845a9078d831e309bc26e0a941"
+  },
+  "seeds": [],
+  "marks": []
+}

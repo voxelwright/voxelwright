@@ -6,10 +6,13 @@
 // guest's), and what is typed on the ask bar (hud.ts) is said. Names and words are text that whoever is
 // there typed: they are drawn as letters and listed, and nothing here acts on them.
 import type { Hud } from './hud.ts'
+import { WORLD } from './bay.ts'
+import { SF_PLAYER_SKIN } from './sf-resident-roster.ts'
 import type { Link, Someone } from './link.ts'
 import type { Doing, People, Person } from './people.ts'
 import { runningAt, strideAt } from './people.ts'
 import { NAMED, type Move } from './moves.ts'
+import { save } from './save.ts'
 
 interface Other { /** How far the head is turned to whoever spoke last (radians to the right), brought round gently. */ glance: number; who: Someone; shown: [number, number, number]; yaw: number; stride: number; walking: number; down: number; flinch: number; heard: number; says: string; until: number; pace: number; /** The move it is in: which setting, the move, when it began (seconds on the world's clock), its aim; and the one before, while this takes over. */ doing: { n: number; move: Move; since: number; aim?: [number, number, number] } | null; before: { move: Move; since: number; aim?: [number, number, number] } | null }
 
@@ -22,9 +25,9 @@ const REST: Move = { keys: [{ t: 0 }], hold: true }
 export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [number, number, number]; yaw: number; frame?: readonly [number, number, number, number] }, taken: Set<number>): { readonly count: number; readonly name: string; say(text: string): void; standing(): readonly (readonly [number, number, number])[]; where(by: string): readonly [number, number, number] | null } {
   const asked = new URLSearchParams(location.search).get('name')
   let kept = ''
-  try { kept = localStorage.getItem('village.name') ?? '' } catch { /* a page that may keep nothing */ }
+  try { kept = save.prefs.getItem('village.name') ?? '' } catch { /* a page that may keep nothing */ }
   const name = (asked || kept || `guest ${far.me.slice(0, 3)}`).slice(0, 24)
-  try { if (asked) localStorage.setItem('village.name', name) } catch { /* the same */ }
+  try { if (asked) save.prefs.setItem('village.name', name) } catch { /* the same */ }
   const others = new Map<string, Other>()
   let spoke: { by: string; at: readonly [number, number, number]; until: number } | null = null
   far.onhere = (who) => {
@@ -97,7 +100,7 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
       const clock = far.clock(), doing: Doing | undefined = o.doing ? { move: o.doing.move, t: clock - o.doing.since, aim: o.doing.aim } : undefined
       // Asked to think (#264), it shows that it has heard and is about to speak: dots that come and go, until its words do.
       const pause = o.who.thinking ? '.'.repeat(1 + (Math.floor(now / 350) % 3)) : ''
-      shown.push({ at: o.shown, yaw: o.yaw, frame: o.who.frame, seed: o.who.was ?? seedOf(o.who.name || o.who.by), stride: o.stride, walking: o.walking, down: o.down, flinch: o.flinch, glance: o.glance, struck: o.who.struck ? { t: clock - o.who.struck.t / 1000, way: o.who.struck.way } : undefined, time: seconds, name: o.who.name, says: o.who.thinking ? pause : now < o.until ? o.says : '', look: o.who.look, running: runningAt(o.pace), pace: o.pace, move: doing, was: o.before && doing ? { move: o.before.move, t: clock - o.before.since, aim: o.before.aim } : undefined, inCar: doing?.move === NAMED.drive })
+      shown.push({ at: o.shown, yaw: o.yaw, frame: o.who.frame, seed: o.who.was ?? seedOf(o.who.name || o.who.by), sfResident: Boolean(WORLD?.release && o.who.was !== undefined), avatar: WORLD?.release && o.who.was === undefined ? SF_PLAYER_SKIN : undefined, stride: o.stride, walking: o.walking, down: o.down, flinch: o.flinch, glance: o.glance, struck: o.who.struck ? { t: clock - o.who.struck.t / 1000, way: o.who.struck.way } : undefined, time: seconds, name: o.who.name, says: o.who.thinking ? pause : now < o.until ? o.says : '', look: o.who.look, running: runningAt(o.pace), pace: o.pace, move: doing, moveName: o.who.move?.name, was: o.before && doing ? { move: o.before.move, t: clock - o.before.since, aim: o.before.aim } : undefined, inCar: doing?.move === NAMED.drive })
     }
     return shown
   })

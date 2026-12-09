@@ -47,6 +47,9 @@ pub struct Hull {
     /// cells and what is shut between them, two tapered corners nested 4.7 cells into each other's outlines and
     /// travelled so (0.24 s, test/crash-stack.mjs): the telemetry measures outlines.
     inside: Vec<bool>,
+    /// Waist/chassis Y band `[lo, hi]` in COM frame where slices span >= 85% of full X and Z extent, so pitched or
+    /// tapered corners at body height never slip through empty corner cells while keeping air over bonnet/boot open.
+    waist: [f32; 2],
 }
 
 impl Hull {
@@ -54,6 +57,7 @@ impl Hull {
         let [sx, sy, sz] = b.size;
         let mut inside = vec![false; b.cells.len()];
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        let mut slice_bounds = Vec::with_capacity(sy);
         for y in 0..sy {
             // The rectangle round what is solid at this height.
             let (mut x0, mut x1, mut z0, mut z1) = (usize::MAX, 0, usize::MAX, 0);
@@ -74,9 +78,19 @@ impl Hull {
             }
             lo = [lo[0].min(x0 as f32), lo[1].min(y as f32), lo[2].min(z0 as f32)];
             hi = [hi[0].max(x1 as f32 + 1.0), hi[1].max(y as f32 + 1.0), hi[2].max(z1 as f32 + 1.0)];
+            slice_bounds.push((y, x1 - x0 + 1, z1 - z0 + 1));
+        }
+        let full_x = (hi[0] - lo[0]).max(1.0);
+        let full_z = (hi[2] - lo[2]).max(1.0);
+        let (mut waist_lo, mut waist_hi) = (f32::MAX, f32::MIN);
+        for (y, wx, wz) in slice_bounds {
+            if wx as f32 >= 0.85 * full_x && wz as f32 >= 0.85 * full_z {
+                waist_lo = waist_lo.min(y as f32 - b.com[1]);
+                waist_hi = waist_hi.max(y as f32 + 1.0 - b.com[1]);
+            }
         }
         let (mid, half) = ([0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0 - b.com[a]), [0, 1, 2].map(|a| (hi[a] - lo[a]) / 2.0));
-        Hull { mid, half, original: (sub(mid, half), add(mid, half)), crushed: false, inside }
+        Hull { mid, half, original: (sub(mid, half), add(mid, half)), crushed: false, inside, waist: [waist_lo, waist_hi] }
     }
 
     #[inline]
@@ -152,12 +166,36 @@ impl Hull {
         self.set_bounds(lo, hi);
     }
 
-    fn holds(&self, b: &Body, point: V) -> bool {
-        if self.crushed && (0..3).any(|a| (point[a] - self.mid[a]).abs() > self.half[a] + 1e-4) {
+    pub(super) fn holds(&self, b: &Body, point: V) -> bool {
+        if (0..3).any(|a| (point[a] - self.mid[a]).abs() > self.half[a] + 1e-4) {
             return false;
         }
-        let c = add(point, b.com).map(|v| v.floor() as i32);
-        (0..3).all(|a| c[a] >= 0 && (c[a] as usize) < b.size[a]) && self.inside[b.at(c[0] as usize, c[1] as usize, c[2] as usize)]
+        if point[1] >= self.waist[0] - 1e-4 && point[1] <= self.waist[1] + 1e-4 {
+            return true;
+        }
+        let c = [0, 1, 2].map(|a| ((point[a] + b.com[a]).floor() as i32).clamp(0, b.size[a] as i32 - 1) as usize);
+        self.inside[b.at(c[0], c[1], c[2])]
+    }
+
+    /// Highest Y (COM frame) where `inside` is solid across `(cx, cz)` overlapping `[x0..=x1, z0..=z1]` in `b`'s grid.
+    fn local_top_y(&self, b: &Body, lo_x: f32, hi_x: f32, lo_z: f32, hi_z: f32) -> f32 {
+        let [sx, sy, sz] = b.size;
+        let x0 = ((lo_x + b.com[0]).floor() as i32).clamp(0, sx as i32 - 1) as usize;
+        let x1 = ((hi_x + b.com[0]).floor() as i32).clamp(0, sx as i32 - 1) as usize;
+        let z0 = ((lo_z + b.com[2]).floor() as i32).clamp(0, sz as i32 - 1) as usize;
+        let z1 = ((hi_z + b.com[2]).floor() as i32).clamp(0, sz as i32 - 1) as usize;
+        let max_y_idx = ((self.mid[1] + self.half[1] + b.com[1] - 1e-4).floor() as i32).clamp(0, sy as i32 - 1) as usize;
+        let min_y_idx = ((self.mid[1] - self.half[1] + b.com[1]).floor() as i32).clamp(0, sy as i32 - 1) as usize;
+        for y in (min_y_idx..=max_y_idx).rev() {
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    if self.inside[b.at(x, y, z)] {
+                        return (y as f32 + 1.0 - b.com[1]).min(self.mid[1] + self.half[1]);
+                    }
+                }
+            }
+        }
+        self.mid[1] + self.half[1]
     }
 }
 
@@ -173,16 +211,37 @@ impl Boxed {
         Boxed { mid: add(sub(b.pos, from), turn(b.rot, hull.mid)), ways: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|w| turn(b.rot, w)), half: hull.half }
     }
 
+    fn of_points(b: &Body, from: V) -> Boxed {
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for &p in &b.points {
+            for a in 0..3 {
+                lo[a] = lo[a].min(p[a]);
+                hi[a] = hi[a].max(p[a]);
+            }
+        }
+        let (local_mid, half) = if lo[0] <= hi[0] {
+            (
+                [0, 1, 2].map(|a| (lo[a] + hi[a]) * 0.5),
+                [0, 1, 2].map(|a| ((hi[a] - lo[a]) * 0.5).max(0.25)),
+            )
+        } else {
+            let h = [b.size[0] as f32 * 0.5, b.size[1] as f32 * 0.5, b.size[2] as f32 * 0.5];
+            ([h[0] - b.com[0], h[1] - b.com[1], h[2] - b.com[2]], h)
+        };
+        Boxed { mid: add(sub(b.pos, from), turn(b.rot, local_mid)), ways: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|w| turn(b.rot, w)), half }
+    }
+
     /// How far it reaches from its middle along a way.
     fn reach(&self, u: V) -> f32 {
         (0..3).map(|k| self.half[k] * dot(self.ways[k], u).abs()).sum()
     }
 
-    /// Its eight corners and the middles of its twelve edges. A body's own points are corners of its cells, at most
-    /// 160 of them, six to eight cells apart on a van: between two of them a rounded corner went 4.8 cells into
-    /// another vehicle's outline, and stayed so while the two were pressed together (0.27 s, test/crash-stack.mjs).
+    /// Its eight corners, twelve edge midpoints, six face centers, and four mid-height flank quarter points.
     fn outer(&self) -> impl Iterator<Item = V> + '_ {
-        (0..27).map(|k| [k % 3, k / 3 % 3, k / 9].map(|s| s as f32 - 1.0)).filter(|s| s.iter().filter(|&&v| v == 0.0).count() <= 1)
+        (0..27)
+            .map(|k| [k % 3, k / 3 % 3, k / 9].map(|s| s as f32 - 1.0))
+            .filter(|s| s.iter().filter(|&&v| v == 0.0).count() <= 2)
+            .chain([[0.5, 0.0, 1.0], [-0.5, 0.0, 1.0], [0.5, 0.0, -1.0], [-0.5, 0.0, -1.0]])
             .map(|s| (0..3).fold(self.mid, |p, k| add(p, scale(self.ways[k], s[k] * self.half[k]))))
     }
 }
@@ -193,8 +252,8 @@ impl Boxed {
 ///
 /// - touching, the way they overlap least;
 /// - one well inside the other (`INSIDE`: more than a step at any speed puts it), back the way it came in: the way
-///   it would have taken least time to get so far at the speed `vel` the first closes on the second with. Two that
-///   are 3 m into each other nose to tail are nearer out sideways (2 m), where the kerb and the parked cars are.
+///   it would have taken least time to get so far at the speed `vel` the first closes on the second with. Tests both
+///   signs of each axis so a fast car that crossed the other's midpoint is pushed back along `-vel`, never forward.
 fn part(a: &Boxed, b: &Boxed, flat: bool, vel: V) -> Option<(V, f32)> {
     let d = sub(a.mid, b.mid);
     let up = [0.0, 1.0, 0.0];
@@ -202,20 +261,28 @@ fn part(a: &Boxed, b: &Boxed, flat: bool, vel: V) -> Option<(V, f32)> {
     let (mut least, mut soonest): (Option<(V, f32)>, Option<(V, f32, f32)>) = (None, None);
     for u in a.ways.iter().chain(&b.ways) {
         let along = dot(d, *u);
-        let over = a.reach(*u) + b.reach(*u) - along.abs();
+        let reach = a.reach(*u) + b.reach(*u);
+        let over = reach - along.abs();
         if over <= 0.0 {
             return None;
         }
         if u[1].abs() > 0.7 && (flat || over > share) {
             continue;
         }
-        let n = scale(*u, if along >= 0.0 { 1.0 } else { -1.0 });
+        let n_least = scale(*u, if along >= 0.0 { 1.0 } else { -1.0 });
         if least.is_none_or(|(_, o)| over < o) {
-            least = Some((n, over));
+            least = Some((n_least, over));
         }
-        let closing = -dot(vel, n);
-        if closing > CLOSING && soonest.is_none_or(|(_, _, t)| over / closing < t) {
-            soonest = Some((n, over, over / closing));
+        for sign in [1.0f32, -1.0] {
+            let n = scale(*u, sign);
+            let closing = -dot(vel, n);
+            if closing > CLOSING {
+                let exit = reach - sign * along;
+                let t = exit / closing;
+                if soonest.is_none_or(|(_, _, best_t)| t < best_t) {
+                    soonest = Some((n, exit, t));
+                }
+            }
         }
     }
     least.map(|l| if l.1 >= INSIDE { soonest.map_or(l, |(n, over, _)| (n, over)) } else { l })
@@ -267,7 +334,70 @@ pub(super) fn meet(a: &Body, ha: &Hull, b: &Body, hb: &Hull, found: &mut Vec<(V,
             found.push(if flip { (from, r, n, 0.0) } else { (r, from, n, 0.0) });
         }
     }
-    (!found.is_empty()).then_some((n, deepest))
+    (!found.is_empty()).then_some((n, deepest)).or_else(|| {
+        // OBBs overlap (`part` returned `Some`) yet no sampled point landed in `holds`; synthesize a fallback contact
+        // in the OBB overlap region so overlapping hulls always generate separating impulses and positional ease.
+        let (ba, bb, apart) = (Boxed::of(a, ha, a.pos), Boxed::of(b, hb, a.pos), sub(b.pos, a.pos));
+        let clamp_to = |pt: V, bx: &Boxed| -> V {
+            (0..3).fold(bx.mid, |acc, k| add(acc, scale(bx.ways[k], dot(sub(pt, bx.mid), bx.ways[k]).clamp(-bx.half[k], bx.half[k]))))
+        };
+        let mid = scale(add(clamp_to(bb.mid, &ba), clamp_to(ba.mid, &bb)), 0.5);
+        found.push((mid, sub(mid, apart), n, 0.0));
+        Some((n, over))
+    })
+}
+
+/// Collides a living vehicle's solid `Hull` against a non-hulled living body (e.g. a player `figure` or `ghost`) so
+/// people cannot walk through open doors/windows into hollow vehicle cabins, while still allowing standing on bonnets
+/// and roofs (`local_top_y`). Emits contacts as `(ra, rb, n, depth)` ordered by `veh_is_first`.
+pub(super) fn meet_body(veh: &Body, hull: &Hull, other: &Body, veh_is_first: bool, found: &mut Vec<(V, V, V, f32)>) {
+    let other_box = Boxed::of_points(other, veh.pos);
+    let mut veh_box = Boxed::of(veh, hull, veh.pos);
+    // Cap the effective vehicle OBB top to the solid hull height under `other`'s local XZ footprint so standing on a
+    // bonnet or boot pushes up (+Y) rather than sideways off the car.
+    let other_local = back(veh.rot, sub(other_box.mid, veh_box.mid));
+    let other_rx = other_box.reach(veh_box.ways[0]);
+    let other_rz = other_box.reach(veh_box.ways[2]);
+    let (hull_lo, hull_hi) = hull.bounds();
+    let local_mid_x = hull.mid[0] + other_local[0];
+    let local_mid_z = hull.mid[2] + other_local[2];
+    let top_y = hull.local_top_y(veh, local_mid_x - other_rx, local_mid_x + other_rx, local_mid_z - other_rz, local_mid_z + other_rz);
+    if top_y < hull_hi[1] - 0.1 {
+        let new_half_y = ((top_y - hull_lo[1]) * 0.5).max(0.5);
+        let new_mid_y = hull_lo[1] + new_half_y;
+        veh_box.mid = turn(veh.rot, [hull.mid[0], new_mid_y, hull.mid[2]]);
+        veh_box.half[1] = new_half_y;
+    }
+
+    let Some((n_out, over)) = part(&other_box, &veh_box, false, sub(other.vel, veh.vel)) else { return };
+    // `n_out` pushes `other` away from `veh`. Contacts in `found` must push body `i` (`a` if `veh_is_first`, else `other`).
+    let n_pair = if veh_is_first { scale(n_out, -1.0) } else { n_out };
+    let push_contact = |from_veh: V, r_other: V, depth: f32, found: &mut Vec<(V, V, V, f32)>| {
+        if veh_is_first {
+            found.push((from_veh, r_other, n_pair, depth));
+        } else {
+            found.push((r_other, from_veh, n_pair, depth));
+        }
+    };
+
+    let own_other = Boxed::of_points(other, other.pos);
+    let apart = sub(other.pos, veh.pos);
+    let before = found.len();
+    for r_other in other.turned.iter().copied().chain(own_other.outer()).chain(std::iter::once(own_other.mid)) {
+        let from_veh = add(apart, r_other);
+        if dot(from_veh, from_veh) > veh.radius * veh.radius || !hull.holds(veh, back(veh.rot, from_veh)) {
+            continue;
+        }
+        let depth = (veh_box.reach(n_out) - dot(sub(from_veh, veh_box.mid), n_out)).clamp(0.0, over);
+        push_contact(from_veh, r_other, depth, found);
+    }
+    if found.len() == before {
+        let clamp_to = |pt: V, bx: &Boxed| -> V {
+            (0..3).fold(bx.mid, |acc, k| add(acc, scale(bx.ways[k], dot(sub(pt, bx.mid), bx.ways[k]).clamp(-bx.half[k], bx.half[k]))))
+        };
+        let mid_veh = scale(add(clamp_to(other_box.mid, &veh_box), clamp_to(veh_box.mid, &other_box)), 0.5);
+        push_contact(mid_veh, sub(mid_veh, apart), over, found);
+    }
 }
 
 /// How far a pair so far into each other is eased apart this step.
@@ -287,7 +417,7 @@ impl Bodies {
     /// was the ground: a car moved to where a wall a metre high stood was put up on it, and looked for from inside a
     /// taller one the ground was found at once, eight cells over the car's middle, #332. And with the whole climb
     /// dropped when a tread met a wall, a car moved up a hill to a wall was put down in the hill.)
-    fn along(&mut self, at: usize, by: V) {
+    fn along(&mut self, at: usize, by: V) -> V {
         let from = self.list[at].pos;
         let o = self.origin;
         let far = (by[0] * by[0] + by[2] * by[2]).sqrt();
@@ -295,20 +425,31 @@ impl Bodies {
         // the solid, or finds none.
         let mut top = |p: V| living::ray(&mut self.ground, o, add(p, [0.0, 8.0, 0.0]), [0.0, -1.0, 0.0], 48.0).filter(|&down| down > 0.0).map(|down| p[1] + 8.0 - down);
         let treads = (far / TREAD).ceil().max(1.0) as usize;
-        let rise = top(from).map_or(0.0, |first| {
-            let mut ground = first;
-            for k in 1..=treads {
-                // Looked for from as high over the last tread as the car's middle was over the first.
-                let p = add(from, scale(by, k as f32 / treads as f32));
-                // A wall, a drop, or no ground at all: the road ends at the tread before, and what it rose to there
-                // is kept.
-                let Some(next) = top([p[0], from[1] + ground - first, p[2]]).filter(|next| (next - ground).abs() <= KERB) else { break };
-                ground = next;
+        let (clear_frac, rise) = match top(from) {
+            Some(first) => {
+                let mut ground = first;
+                let mut clear_frac = 0.0f32;
+                for k in 1..=treads {
+                    let frac = k as f32 / treads as f32;
+                    // Looked for from as high over the last tread as the car's middle was over the first.
+                    let p = add(from, scale(by, frac));
+                    // A wall, a drop, or no ground at all: stop before the obstacle rather than teleporting into it.
+                    let Some(next) = top([p[0], from[1] + ground - first, p[2]]).filter(|next| (next - ground).abs() <= KERB) else { break };
+                    ground = next;
+                    clear_frac = frac;
+                }
+                (clear_frac, ground - first)
             }
-            ground - first
-        });
-        let most = GRADE * far;
-        self.list[at].pos = add(add(from, by), [0.0, rise.clamp(-most, most), 0.0]);
+            None => {
+                let probe = o.cell(add(from, [0.0, 8.0, 0.0]));
+                let in_solid = self.ground.solid(probe[0], probe[1], probe[2]);
+                (if in_solid { 0.0 } else { 1.0 }, 0.0)
+            }
+        };
+        let moved_by = scale(by, clear_frac);
+        let most = GRADE * far * clear_frac;
+        self.list[at].pos = add(add(from, moved_by), [0.0, rise.clamp(-most, most), 0.0]);
+        moved_by
     }
 
     /// Moves a vehicle that has just been put somewhere out of the vehicles that are coming into that place, ahead
@@ -334,8 +475,11 @@ impl Bodies {
                     // other only across the way that one comes.
                     let flat = (n[0] * n[0] + n[2] * n[2]).sqrt().max(0.5);
                     let by = scale([n[0] / flat, 0.0, n[2] / flat], far / flat + 0.5);
-                    self.along(at, by);
-                    way = add(way, by);
+                    let actual = self.along(at, by);
+                    if dot(actual, actual) < 0.01 {
+                        break;
+                    }
+                    way = add(way, actual);
                     moved = true;
                 }
             }
@@ -401,7 +545,7 @@ mod tests {
             let woken = car(&mut bodies, [low[0], low[1] + 60, low[2] + 200]);
             assert!(bodies.place(woken, [at[0] + 15.0, at[1] + 1.0, at[2]], [0.0, 0.0, 0.0, 1.0]));
             let put = spot(&bodies, woken);
-            assert!(put[0] - at[0] >= 40.0, "a wall {high} cells high: it is put clear ahead of the striker ({:.1} ahead)", put[0] - at[0]);
+            assert!(put[0] > at[0] + 15.0 && put[0] < x0 as f32, "a wall {high} cells high: it stops before the wall at {x0} instead of teleporting inside ({:.1})", put[0]);
             assert!((put[1] - at[1] - 1.0).abs() < 0.5, "a wall {high} cells high: it is put at the height it had over the road, not up in the wall or on it ({:.1} cells higher)", put[1] - at[1] - 1.0);
         }
     }
@@ -464,8 +608,12 @@ mod tests {
         let woken = car(&mut bodies, [low[0], low[1] + 60, low[2] + 200]);
         assert!(bodies.place(woken, [at[0] + 15.0, at[1] + 1.0, at[2]], [0.0, 0.0, 0.0, 1.0]));
         let put = spot(&bodies, woken);
-        let (by, foot) = (put[1] - at[1] - 1.0, (rose(25) - rose(at[0] as i32 + 15 - from)) as f32);
-        assert!(put[0] - at[0] >= 40.0 && put[0] >= (from + 26) as f32, "it is put clear ahead of the striker ({:.1} ahead), where the wall stands", put[0] - at[0]);
+        let rose_x = (put[0] as i32 - from).clamp(0, 25);
+        let (by, foot) = (put[1] - at[1] - 1.0, (rose(rose_x) - rose(at[0] as i32 + 15 - from)) as f32);
+        // Previously this test checked `put[0] >= from + 26` because `along()` kept horizontal travel after breaking
+        // on the wall, teleporting woken cars deep inside building walls (`vehicle_in_solid`). Now it stops at the
+        // wall's foot while preserving the climb made up to that point.
+        assert!(put[0] > at[0] + 15.0 && put[0] < (from + 26) as f32, "it stops before the wall at {} instead of teleporting inside ({:.1})", from + 26, put[0]);
         assert!((by - foot).abs() < 1.5, "the road at the wall's foot is {foot} cells higher than where it was, and the car is put {by:.1} higher");
     }
 
@@ -501,5 +649,76 @@ mod tests {
             let left = ahead(&boxed(mine), &boxed(theirs), sub(theirs.vel, mine.vel));
             assert!(left.is_none(), "pitched {degrees} degrees: it is still {:.2} cells in the one behind", left.map_or(0.0, |l| l.1));
         }
+    }
+
+    #[test]
+    fn crushed_tbone_and_offset_hulls_always_produce_contacts_in_meet() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let a_id = car(&mut bodies, low);
+        let b_id = car(&mut bodies, [low[0] + 60, low[1], low[2]]);
+        for _ in 0..60 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        // T-bone and crush both hulls so sparse corners miss `holds()`, forcing face-center / fallback contacts.
+        let rot90 = [0.0, std::f32::consts::FRAC_1_SQRT_2, 0.0, std::f32::consts::FRAC_1_SQRT_2];
+        let pa = spot(&bodies, a_id);
+        assert!(bodies.place(b_id, [pa[0] + 2.0, pa[1] + 2.5, pa[2] + 14.0], rot90));
+        for id in [a_id, b_id] {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            let h = b.live.as_mut().unwrap().hull.as_mut().unwrap();
+            h.crush_local([1.0, 0.0, 0.0], 14.0);
+            h.crush_local([-1.0, 0.0, 0.0], 14.0);
+        }
+        let a = bodies.list.iter().find(|b| b.id == a_id).unwrap();
+        let b = bodies.list.iter().find(|b| b.id == b_id).unwrap();
+        let ha = a.live.as_ref().unwrap().hull.as_ref().unwrap();
+        let hb = b.live.as_ref().unwrap().hull.as_ref().unwrap();
+        let mut found = Vec::new();
+        let res = meet(a, ha, b, hb, &mut found);
+        assert!(res.is_some() && !found.is_empty(), "overlapping crushed/T-boned hulls must never return empty contacts");
+    }
+
+    #[test]
+    fn deeply_penetrated_fast_car_past_midpoint_pushes_back_against_velocity() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let a_id = car(&mut bodies, low);
+        let b_id = car(&mut bodies, [low[0] + 120, low[1], low[2]]);
+        for _ in 0..60 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        let pb = spot(&bodies, b_id);
+        // Place `a` 4 cells PAST `b`'s midpoint (`along > 0`), still overlapping deeply (`over >= INSIDE`), moving at +400 cells/s.
+        assert!(bodies.place(a_id, [pb[0] + 4.0, pb[1], pb[2]], [0.0, 0.0, 0.0, 1.0]));
+        let a = bodies.list.iter().find(|b| b.id == a_id).unwrap();
+        let b = bodies.list.iter().find(|b| b.id == b_id).unwrap();
+        let ha = a.live.as_ref().unwrap().hull.as_ref().unwrap();
+        let hb = b.live.as_ref().unwrap().hull.as_ref().unwrap();
+        let (n, far) = part(&Boxed::of(a, ha, a.pos), &Boxed::of(b, hb, a.pos), false, [400.0, 0.0, 0.0]).expect("boxes overlap");
+        assert!(n[0] < -0.9 && far > 40.0, "past midpoint at +400 cells/s must push BACK along -X, not forward through (n={n:?}, far={far})");
+    }
+
+    #[test]
+    fn along_stops_before_building_wall_instead_of_teleporting_inside() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        for _ in 0..120 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        let at = spot(&bodies, id);
+        let wall_x0 = at[0] as i32 + 12;
+        let wall: Vec<Run> = (2400..2440)
+            .flat_map(|y| (low[2] - 10..low[2] + 30).map(move |z| Run { x0: wall_x0, x1: wall_x0 + 30, y, z, kind: kind(CONCRETE, OWN) }))
+            .collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
+        let moved = bodies.along(idx, [40.0, 0.0, 0.0]);
+        let after = spot(&bodies, id);
+        assert!(after[0] < wall_x0 as f32 && moved[0] < 12.0, "along() must stop before wall at {wall_x0}, got x={:.2}, moved={moved:?}", after[0]);
     }
 }

@@ -34,16 +34,20 @@ panic, `RefCell` or an unhandled rejection actually do) are facts, not opinions.
 Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has moved.
 
 - **The Rust core** (`engine/core`): edition 2024, `crate-type = ["cdylib", "rlib"]`, no dependencies.
-  `[profile.release]` sets `panic = "abort"`, `lto`, one codegen unit; it leaves `overflow-checks` and
+  `[profile.release]` sets `panic = "abort"`, `lto`, one codegen unit (`[profile.fast-wasm]`, the local `build.mjs` default,
+  inherits it with `opt-level 2`, no LTO and 16 units); it leaves `overflow-checks` and
   `debug-assertions` at their release defaults (off). There is no `[lints]` table, no Clippy config file and no
   crate-level `#![deny]`/`#![allow]`. About 64,500 lines outside `#[cfg(test)] mod tests` in 37 files;
-  `bodies.rs` alone is 10,970 lines. 401 `#[test]`s, all unit tests inside the files; no `tests/` directory, no property-test crate.
-- **How it is checked.** CI's `engine-core` job runs `cargo test --locked` (the test profile, `opt-level = 2`,
-  overflow checks on). `engine/test/all.mjs` runs `cargo test --release`, which builds without overflow checks.
+  `bodies/living.rs` alone is 7,797 lines (the bodies module was one 20,019-line file before #661 split it into `bodies/`). About 740 `#[test]`s (December 2026, after #679 pruned them), all unit tests inside the files, plus one integration test, `tests/probe_shift.rs`, that reruns them with every origin shifted; no property-test crate.
+- **How it is checked.** CI's `engine-core` job runs the lib tests as is and under `PROBE_SHIFT`, split over ten shards
+  by `scripts/core-tests.mjs` (the test profile, `opt-level = 2`, overflow checks on; no debug info, incremental
+  compilation or ThinLTO), and skips both when `engine/core` matches a run that passed. `engine/test/all.mjs` runs `cargo test --release`, which builds without overflow checks.
   **Clippy never runs on `engine/core`**; it runs with `-D warnings` only on `master/`. CI's `engine-types` job
   runs `npx tsc --noEmit` on `engine/`.
-- **The wasm edge.** 209 exports, `#[unsafe(no_mangle)] pub extern "C" fn` over numbers and addresses:
-  175 in `lib.rs`, 17 in `melee_ffi.rs`, 17 in `water_ffi.rs` (one, `melee_pose`, is `pub unsafe extern "C"`
+- **The wasm edge.** 390 exports, `#[unsafe(no_mangle)] pub extern "C" fn` over numbers and addresses:
+  286 in `lib.rs`, 17 in `melee_ffi.rs`, 17 in `water_ffi.rs`, 10 in `source_gate.rs`, 7 in `crash_field.rs`, 50 in the hero mesh modules (`hero_topology.rs` 36,
+  `hero_format.rs` 8, `hero_preqem.rs` 6), 2 in `abi_check.rs` (the layout table `test/ffi-abi.mjs` reads) and
+  1 in `bodies/living.rs` (`crush_depth_for_impact_export`, for `test/wasm-parity.mjs`) (one, `melee_pose`, is `pub unsafe extern "C"`
   with a `# Safety` contract). Most state is one `thread_local!` `RefCell<Instance>` reached by
   `INSTANCE.with_borrow_mut`; about ten more `thread_local!` blocks hold their own state (`bay.rs`'s packs and
   caches, `melee_ffi.rs` `ARENA`, `water_ffi.rs` `ROOM`, scratch buffers). The host writes input into memory the core hands
@@ -58,7 +62,7 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   `noFallthroughCasesInSwitch`. `allowJs` is on but `checkJs` is not, and no file has `// @ts-check`, so
   **no `.mjs` file is type-checked**: not `engine/world.mjs` (the multiplayer host, 1,859 lines), not
   `engine/rules/*.mjs`, not `serve.mjs` or `engine/test/*.mjs` even though `include` names them.
-- **Escape hatches in `engine/page`:** 118 `as unknown as`, 20 `as never` (19 in `main.ts`), no `as any`, 9
+- **Escape hatches in `engine/page`:** 118 `as unknown as`, 20 `as never` (19 in `main.ts`, now split under `main/`), no `as any`, 9
   `: any` (all in `models.ts`), no `@ts-ignore`; 42 `.catch(() => {})`; 123 `Math.random()` calls.
 - **Worker messages.** `mover.ts` `AskFields` is one interface of about 30 optional fields (`blast?`, `tick?`,
   `cleave?`, `spawn?`, ...). Since #398 `Ask` lets through at most one primary of them (`blast`, `release`,
@@ -69,7 +73,7 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
 - **When a core call fails.** `worker.ts` and `mover.ts` catch around every call and post `{ failed }`.
   `world.ts` `hire` answers a failed sector worker by backing off that column and replacing the worker (and
   stops handing new workers its other `core` URL after three failures); makers lost to `onerror` one after another
-  are hired again 0, 1, 2, 4 ... 30 s later. A mover that fails marks itself dead and closes; `main.ts` replaces it on
+  are hired again 0, 1, 2, 4 ... 30 s later. A mover that fails marks itself dead and closes; `main/physics-bridge.ts` replaces it on
   every failure (`loseMover`), at once and then, while none takes a clean step, 1, 2, 4 ... 30 s later, as it does a
   shadow (`worker-recovery.ts` `rehireDelay`, #398).
   `world.mjs` is fail-stop: `fail` sets `stopped` and rethrows, and `serve.mjs` logs "the world stopped".

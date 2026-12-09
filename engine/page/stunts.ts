@@ -1,13 +1,14 @@
 // Driving Stunt & Combo System (#30): rewards drifts, San Francisco hill jumps, 180/360 J-turns,
 // traffic near-misses (`voxelwright:nearmiss`), and sustained high-speed runs with a Forza Horizon /
 // Burnout-style x1..x5 combo chain, 2.8s grace timer, crisp banking chime, bust on hard crashes,
-// and localStorage personal bests. Zero CPU/DOM overhead when parked or not driving.
+// and personal bests kept in the save (save.prefs). Zero CPU/DOM overhead when parked or not driving.
 import type { Hud } from './hud.ts'
 import type { Living } from './living.ts'
 import type { Struck } from './told.ts'
 import { BUS, type Sound } from './sound/sound.ts'
 import type { Patch } from './sound/patch.ts'
 import { tagCue } from './sound/ai.ts'
+import { save } from './save.ts'
 
 export type StuntKind = 'drift' | 'air' | 'spin' | 'nearmiss' | 'speed'
 export type StuntPhase = 'idle' | 'active' | 'banked' | 'busted'
@@ -189,7 +190,7 @@ export function createStuntEngine(o: {
   storage?: Pick<Storage, 'getItem' | 'setItem'> | null
   key?: string
 } = {}): StuntEngine {
-  const storage = o.storage === undefined ? (typeof localStorage !== 'undefined' ? localStorage : null) : o.storage
+  const storage = o.storage === undefined ? save.prefs : o.storage
   const key = o.key ?? STORAGE_KEY
   const records: StuntRecords = readRecords(storage, key)
 
@@ -725,6 +726,11 @@ export function stunts(o: {
   alive: Living
   hud: Hud
   sound?: () => Sound | null
+  /**
+   * While true, no stunt is scored, sounded or shown, and a run under way is dropped unbanked (the intro's chase, #712:
+   * the drive is the story's, not a score's). Asked every frame and on every near miss and crash.
+   */
+  quiet?: () => boolean
 }): Stunts {
   const core = createStuntEngine()
   const panel = o.hud.panel('stunts')
@@ -742,10 +748,16 @@ export function stunts(o: {
   const multEl = document.createElement('span')
   multEl.className = 'st-mult'
   row.append(labelEl, scoreEl, multEl)
+  // (The label, score, multiplier and chain change while driving: each is written into a text node of its own, never
+  // `textContent`, so no child list changes under the page, #974.)
+  const labelText = labelEl.appendChild(document.createTextNode(''))
+  const scoreTextNode = scoreEl.appendChild(document.createTextNode(''))
+  const multText = multEl.appendChild(document.createTextNode(''))
 
   const chainEl = document.createElement('div')
   chainEl.className = 'st-chain'
   chainEl.hidden = true
+  const chainTextNode = chainEl.appendChild(document.createTextNode(''))
 
   const barWrap = document.createElement('div')
   barWrap.className = 'st-bar'
@@ -779,11 +791,14 @@ export function stunts(o: {
   }
 
   // Listen to traffic near-miss and hard crash custom events from reactive SF traffic (#29).
+  const quiet = () => o.quiet?.() === true
   const onNearMiss = (e: Event) => {
+    if (quiet()) return
     const detail = (e as CustomEvent<NearMissDetail | undefined>).detail
     if (core.nearMiss(detail)) render()
   }
   const onCrash = (e: Event) => {
+    if (quiet()) return
     const riding = o.alive.riding
     if (!riding || (riding.controls ?? 'drive') !== 'drive') return
     const detail = (e as CustomEvent<CrashDetail | undefined>).detail
@@ -808,12 +823,13 @@ export function stunts(o: {
   let bannerFadeLeft = 0
   const impactsBuf: number[] = []
 
+  let popTimer: ReturnType<typeof setTimeout> | undefined
   const triggerPop = () => {
     if (!popPending) return
     popPending = false
-    panel.classList.remove('pop')
-    void panel.offsetWidth
+    clearTimeout(popTimer)
     panel.classList.add('pop')
+    popTimer = setTimeout(() => { panel.classList.remove('pop'); popTimer = undefined }, 65)
   }
 
   const render = () => {
@@ -840,12 +856,12 @@ export function stunts(o: {
       lastFading = fading
     }
     if (s.label !== lastLabel) {
-      labelEl.textContent = s.label
+      labelText.data = s.label
       lastLabel = s.label
     }
     const scoreText = s.phase === 'banked' ? `+${fmtScore(s.score)}` : fmtScore(s.score)
     if (scoreText !== lastScoreText) {
-      scoreEl.textContent = scoreText
+      scoreTextNode.data = scoreText
       lastScoreText = scoreText
     }
     const showMult = s.phase === 'active'
@@ -853,7 +869,7 @@ export function stunts(o: {
     if (multKey !== lastMult) {
       multEl.hidden = !showMult
       if (showMult) {
-        multEl.textContent = `×${s.multiplier}`
+        multText.data = `×${s.multiplier}`
         multEl.dataset.tier = String(s.multiplier)
       }
       lastMult = multKey
@@ -866,7 +882,7 @@ export function stunts(o: {
       : ''
     if (chainText !== lastChainText) {
       chainEl.hidden = !chainText
-      chainEl.textContent = chainText
+      chainTextNode.data = chainText
       lastChainText = chainText
     }
     if (s.phase === 'active') {
@@ -894,6 +910,17 @@ export function stunts(o: {
 
   return {
     frame(dt: number) {
+      if (quiet()) {
+        // Dropped, not banked: nothing scored before the quiet is paid out in it, and nothing struck in it busts after.
+        if (core.phase !== 'idle' || wasRidingId !== 0) {
+          core.resetSession()
+          bannerFadeLeft = 0
+          render()
+        }
+        wasRidingId = 0
+        lastStruck = o.alive.struck[o.alive.struck.length - 1] ?? null
+        return
+      }
       const riding = o.alive.riding
       const isDrive = !!riding && (riding.controls ?? 'drive') === 'drive'
       if (!isDrive) {
@@ -937,11 +964,13 @@ export function stunts(o: {
       render()
     },
     nearMiss(detail) {
+      if (quiet()) return false
       const ok = core.nearMiss(detail)
       if (ok) render()
       return ok
     },
     bust() {
+      if (quiet()) return false
       const ok = core.bust()
       if (ok) render()
       return ok

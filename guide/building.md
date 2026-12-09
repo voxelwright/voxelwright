@@ -35,7 +35,7 @@ A mocked provider or a saved model reply proves the pipeline, never a model inte
 
 ## The root check runner
 
-`scripts/check.mjs` runs the checks listed in `scripts/checks.mjs` with free ports and one shared dev server, at most four at a time. `--ci` skips checks marked local-only, and `--webgl` runs Chrome with software WebGL2. Logs are written to `.check/<name>.log`. [Repository checks](/checks) lists every check and [Check runner](/check-cli) its options; both pages are generated from those files. The list covers the documentation, the paused Village folders (`home/`, `host/`, `street/`) and two local checks of the built San Francisco release (`sf-carriageway` and `sf-steps`, where `engine/dist-sf` exists). It runs none of the engine's, kit's, master's, site's or deploy's own tests.
+`scripts/check.mjs` runs the checks listed in `scripts/checks.mjs` with free ports and one shared dev server, at most four at a time. `--ci` skips checks marked local-only, and `--webgl` runs Chrome with software WebGL2. Logs are written to `.check/<name>.log`. [Repository checks](/checks) lists every check and [Check runner](/check-cli) its options; both pages are generated from those files. The list covers the documentation, the paused Village folders (`home/`, `host/`, `street/`) and three local checks of the built San Francisco release (`sf-carriageway`, `sf-steps` and `sf-spots`, where `engine/dist-sf` exists). It runs none of the engine's, kit's, master's, site's or deploy's own tests.
 
 ## The documentation gate
 
@@ -95,4 +95,7 @@ node scripts/docs.mjs                       # every page against its sources
 node scripts/docs.mjs mentions              # paths, links and commands only
 node scripts/doc-coverage.mjs               # every changed component has a reviewed page
 npm run check -- --list                     # every check and whether CI runs it
+npm run check -- --profile=fast             # only the root's static checks, about 3 s (also car, render, ai, audio: slices of the engine's checks, none of them city, blast or falls)
+node scripts/worktree-link.mjs              # link the main checkout's built engine/dist-sf and its engine/ and home/ node_modules into this worktree
+node scripts/check-remote.mjs --host=<box>  # run the heavy GPU checks on a desktop GPU box over ssh (--dry-run prints the plan)
 ```

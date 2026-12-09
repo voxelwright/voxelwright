@@ -38,3 +38,27 @@ Read 2026-12-01 for #304. **Opened** means the page or PDF text was fetched and 
 | Brandon Jones (Toji), [WebGPU Buffer Uploads](https://toji.dev/webgpu-best-practices/buffer-uploads.html) & [Dynamic Shader Construction](https://toji.dev/webgpu-best-practices/dynamic-shader-construction.html) | `queue.writeBuffer()` preferred default and preferred from Wasm (avoids extra copy); `mappedAtCreation` for one-time generated static buffers (browser zero-inits); 2–3 buffer staging ring only when profiled; compute shaders for algorithmic data; WGSL `override` constants | Opened |
 | Agner Fog, *The microarchitecture of Intel, AMD and VIA CPUs* (2025), [PDF](https://www.agner.org/optimize/microarchitecture.pdf) | Downloaded for reference on CPU microarchitecture; specific pipeline details beyond `optimizing_cpp.pdf` were not quoted | Opened (reference only) |
 | Standard algorithmic complexity (O(N²) pairwise collision, spatial hashing, BVH, LSM-style compaction) | General algorithmic patterns grounded in Voxelwright's own measured numbers (`cell-engine`, `broadphase.rs`, `world.ts`) | Recall |
+
+## Open-world racing at speed (#704)
+
+Read 2026-12-05. The table with each source's verdict is in
+[references/open-world-racing.md](references/open-world-racing.md#sources): two were Opened (Courrèges' GTA V frame
+study; the Simplygon and Turn 10 pages on Forza's vehicle LODs, through a summarising fetch), the rest are Listing or
+Recall and give no numbers.
+
+## Per-pixel cost of a ray-marched world (#704)
+
+Read 2026-12-05 for [references/per-pixel-cost.md](references/per-pixel-cost.md). The keys are the ones that file cites.
+
+| Key | Source | Used for | Verdict |
+|---|---|---|---|
+| ESVO | Samuli Laine and Tero Karras, *Efficient Sparse Voxel Octrees* (I3D 2010), [PDF](https://www.nvidia.com/docs/IO/88889/laine2010i3d_paper.pdf) | Beam optimization (section 4.2: 4 x 4 or 8 x 8 blocks, a ray a corner, stop at a voxel too small to cover a coarse ray), the stop at a voxel small against the distance (Figure 8, line 11), Table 2's Mrays/s with and without the beam | Opened (the PDF's text, extracted) |
+| 64-tree | dubiousconst282, [A guide to fast voxel ray tracing using sparse 64-trees](https://dubiousconst282.github.io/2024/10/03/voxel-ray-tracing/) (2024) | Ancestor memoization (16,903 to 8,896 cycles a ray), 2 x 2 x 2 step coalescing (8,898 to 7,052, "21% faster"), octant mirroring ("around 10%"), on an integrated GPU | Opened (through a summarising fetch) |
+| Teardown-acko | Steven Wittens, [Teardown Frame Teardown](https://acko.net/blog/teardown-frame-teardown/) | The 1-bit world volume with mips for rays after the G-buffer, two AO samples a pixel, half-size volumetrics, blue noise and temporal blends | Opened (through a summarising fetch) |
+| Teardown-jdm | Juan Diego Montoya, [Teardown Teardown](https://juandiegomontoya.github.io/teardown_breakdown.html) | AO rays capped at 24 units and reflections at 32, one ray a light, the world volume's size and three mips | Opened (through a summarising fetch) |
+| GTAV-1, GTAV-2 | Adrian Courrèges, GTA V Graphics Study, [part 1](https://www.adriancourreges.com/blog/2015/11/02/gta-v-graphics-study/), [part 2](https://www.adriancourreges.com/blog/2015/11/02/gta-v-graphics-study-part-2/) | The shadow blur skipped where a pre-pass at an eighth of the size found no edge; half-size SSAO; 128 x 128 cube faces of low-poly scenery; distant lights as 32 x 32 quads | Opened (through a summarising fetch) |
+| Gears-VRS | Chris Wallis (The Coalition), [Moving Gears to Tier 2 Variable Rate Shading](https://devblogs.microsoft.com/directx/gears-vrs-tier2/) (2021) | Sobel on the last frame's luminance in 8 x 8 tiles; 13.3 to 12.3, 12.1, 11.9 ms at 4K on an RX 6900 XT; diminishing returns at 1080p or lower | Opened (through a summarising fetch) |
+| R6-CB | Jalal Eddine El Mansouri, *Rendering Rainbow Six Siege* (GDC 2016), [GDC Vault](https://www.gdcvault.com/play/1022990/Rendering-Rainbow-Six-Siege) | "up to 50% faster rendering times" from checkerboard | Listing (the abstract only; no hardware or resolution) |
+| COD-VRS | Michal Drobot, *Software-based Variable Rate Shading in Call of Duty: Modern Warfare* (SIGGRAPH 2020), [Activision research](https://research.activision.com/publications/2020-09/software-based-variable-rate-shading-in-call-of-duty--modern-war) | That VRS can be done in software | Snippet |
+| (none) | Texel and object-space shading (Hillesland and Yang 2016; Oxide's Nitrous) | The direction of a surface cache | Recall |
+

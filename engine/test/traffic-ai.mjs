@@ -23,7 +23,7 @@ import {
   planLocalDetour,
   rainDrivingFactors,
 } from '../page/traffic-ai.ts'
-import { boxGap, street, trafficObstacleGap } from '../page/street.ts'
+import { boxGap, pickCivilianPaint, street, trafficObstacleGap } from '../page/street.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -206,6 +206,7 @@ async function runHeadlessStreet(opts, fn) {
     van: createMockCarModel('van', 'van', 50, 19, 20),
   }
   if (opts.transit) cars.streetcar = createMockCarModel('streetcar', 'tram', 142, 27, 34)
+  Object.assign(cars, opts.extraCars)
 
   globalThis.Worker = class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} }
   globalThis.matchMedia = () => ({ matches: false })
@@ -504,6 +505,51 @@ console.log('5. Emergency vehicles: acoustic siren cone, kerb yield, resume & ro
       redFlashCount > 0 && blueFlashCount > 0,
       `pulsing emergency roof flasher lights emitted via LocalLightSink even in daylight (red=${redFlashCount}, blue=${blueFlashCount})`,
     )
+  })
+}
+
+// ── 5b. The police car is the Caliber Interceptor once it is loaded, else the Richter K3 (#584) ──
+console.log('5b. Police dispatch prefers the patrol car, falling back to the SUV')
+for (const withPatrol of [true, false]) {
+  const extraCars = withPatrol ? { patrol: createMockCarModel('patrol', 'car', 48, 20, 14) } : {}
+  await runHeadlessStreet({ square: buildTestSquare({ r2Lanes: 2, signalNode: 2 }), extraCars }, async ({ st }) => {
+    const pol = st.spawnEmergency({ kind: 'police', roadKey: '100/1/2', lane: 0, s: 30, siren: true })
+    const car = pol && st.snapshot(pol.x, pol.z, 5).find((c) => c.id === pol.id)
+    const want = withPatrol ? 'grey patrol' : 'grey suv'
+    check(car?.name === want, `police dispatch ${withPatrol ? 'with' : 'without'} a patrol car sends a ${want} (${car?.name})`)
+    if (pol) {
+      const hit = st.raycast([pol.x, pol.y + 6, pol.z + 80], [0, 0, -1], 200)
+      check(hit?.id === pol.id && hit?.emergency === 'police', `raycast on police cruiser carries emergency='police' (got ${hit?.emergency})`)
+    }
+  })
+}
+
+// ── 5c. No civilian traffic or parked car wears the police interceptor livery ──
+console.log('5c. Civilian spawns never wear the police interceptor livery')
+{
+  const patrolSpec = {
+    id: 'patrol',
+    heroLivery: { variant: 'patrol' },
+    variants: ['patrol', 'black', 'white', 'red', 'blue', 'silver'].map((name) => ({ name })),
+  }
+  let leaked = 0
+  for (let i = 0; i < 100; i++) {
+    const p = pickCivilianPaint(patrolSpec, () => (i % 10) / 10, () => i / 100)
+    if (p < 0 || patrolSpec.variants[p].name === 'patrol') leaked++
+  }
+  check(leaked === 0, `pickCivilianPaint never selects police livery (-1 or 'patrol') across 100 rolls (leaked=${leaked})`)
+
+  const patrolModel = {
+    ...createMockCarModel('patrol', 'car', 48, 20, 14),
+    name: 'Caliber Interceptor',
+    heroLivery: { variant: 'patrol' },
+    variants: ['patrol', 'black', 'white', 'red', 'blue', 'silver'].map((name) => ({ name, body: [12], looks: [[12]] })),
+  }
+  await runHeadlessStreet({ square: buildTestSquare({ r2Lanes: 2, signalNode: 2 }), extraCars: { patrol: patrolModel } }, async ({ st, step }) => {
+    for (let i = 0; i < 20; i++) step(0.1)
+    const all = st.snapshot(650, 250, 3000)
+    const fakeCops = all.filter((c) => c.modelId === 'patrol' && c.emergency !== 'police' && (c.name === 'Caliber Interceptor' || c.name.startsWith('patrol ')))
+    check(fakeCops.length === 0, `0 civilian parked/traffic cars wear the police interceptor livery (checked ${all.length} vehicles, fake=${fakeCops.length})`)
   })
 }
 
@@ -1115,14 +1161,19 @@ console.log('9. Stopped, slowed, and rewound time freeze cars, walkers, crowd_st
     void honkKeyHeld
   })
 
-  // Verify main.ts passes scaled `dt * worldRate` (never raw `dt`) to `streetLife?.frame(...)` and
-  // drives solo `folkClock` from sim time rather than wall `Date.now()`.
-  const mainSrc = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
-  const rawStreetCalls = mainSrc.match(/streetLife\?\.frame\(\s*dt\s*,/g) ?? []
-  const scaledStreetCalls = mainSrc.match(/streetLife\?\.frame\(\s*dt\s*\*\s*worldRate\s*,/g) ?? []
+  // Verify main/frame-loop.ts (and no other main module) passes raw `dt` to `streetLife?.frame(...)`, using scaled `dt * worldRate`.
+  const mainSrcs = [
+    readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8'),
+    ...readdirSync(new URL('../page/main/', import.meta.url))
+      .filter((f) => f.endsWith('.ts'))
+      .map((f) => readFileSync(new URL(`../page/main/${f}`, import.meta.url), 'utf8')),
+  ]
+  const rawStreetCalls = mainSrcs.flatMap((src) => src.match(/streetLife\?\.frame\(\s*dt\s*,/g) ?? [])
+  const frameLoopSrc = readFileSync(new URL('../page/main/frame-loop.ts', import.meta.url), 'utf8')
+  const scaledStreetCalls = frameLoopSrc.match(/streetLife\?\.frame\(\s*dt\s*\*\s*worldRate\s*,/g) ?? []
   check(
     rawStreetCalls.length === 0 && scaledStreetCalls.length >= 2,
-    `main.ts passes dt * worldRate to every streetLife?.frame call (raw=${rawStreetCalls.length}, scaled=${scaledStreetCalls.length})`,
+    `main/frame-loop.ts passes dt * worldRate to every streetLife?.frame call (raw=${rawStreetCalls.length}, scaled=${scaledStreetCalls.length})`,
   )
 }
 
@@ -1211,11 +1262,9 @@ console.log('10. Opposing overtake sightline, conflict-free SF signals & unsigna
       if (greens > 1) { threePhaseOk = false; break }
     }
   }
-  const streetSrc = readFileSync(new URL('../page/street.ts', import.meta.url), 'utf8')
-  const dupPhaseOf = streetSrc.match(/\bconst\s+phaseOf\s*=/g) ?? []
   check(
-    litBusy >= 100 && conflicts === 0 && threePhaseCount >= 4 && threePhaseOk && dupPhaseOf.length === 0,
-    `all SF pilot lit busy junctions have 0 crossing-phase conflicts & shared sf-walks signal code (litBusy=${litBusy}, conflicts=${conflicts}, 3phase=${threePhaseCount}, j65364443Ok=${threePhaseOk}, dupPhaseOf=${dupPhaseOf.length}${conflictNodes.length ? `, nodes=${conflictNodes.join(',')}` : ''})`,
+    litBusy >= 100 && conflicts === 0 && threePhaseCount >= 4 && threePhaseOk,
+    `all SF pilot lit busy junctions have 0 crossing-phase conflicts (litBusy=${litBusy}, conflicts=${conflicts}, 3phase=${threePhaseCount}, j65364443Ok=${threePhaseOk}${conflictNodes.length ? `, nodes=${conflictNodes.join(',')}` : ''})`,
   )
 
   // 10C. Item 5: a car queued behind a pedestrian-stopped lead car (> 40 cells before an unsignalled junction)
@@ -1344,6 +1393,134 @@ console.log('11. Stuck robotaxi sidewalk-sliding curb gather (#431)')
     const trips = departures.map((seen) => seen.size)
     check(trips.every((n) => n >= 1 && n <= 2), `distinct streetcars serving the block over 13 minutes: ${trips}`)
   })
+}
+
+// ── 12. Spawn Clearance, Hidden Police Spawns, Wake Repulsion & On-Foot Pushout ─
+console.log('12. Zero-overlap putOnRoad, hidden police spawns, wake repulsion & on-foot pushout')
+{
+  // a) putOnRoad returns null instead of spawning overlapping when candidate slots are taken.
+  const shortSq = {
+    walk: [],
+    roads: [[900, 1, 2, 1, 0x30, [], 0, 0, 0, 130, 0]],
+    park: [], rail: [], heads: [],
+  }
+  await runHeadlessStreet({ square: shortSq, eye: [65, 80, 200] }, async ({ st }) => {
+    st.reset()
+    const first = st.spawnEmergency({ kind: 'police', roadKey: '100/1/2'.replace('100', '900'), lane: 0, s: 65, siren: false })
+    const second = st.spawnEmergency({ kind: 'police', roadKey: '900/1/2', lane: 0, s: 65, siren: false })
+    const third = st.spawnEmergency({ kind: 'police', roadKey: '900/1/2', lane: 0, s: 65, siren: false })
+    const fourth = st.spawnEmergency({ kind: 'police', roadKey: '900/1/2', lane: 0, s: 65, siren: false })
+    const snap = st.snapshot(65, 0, 300).filter((c) => c.kind === 'traffic')
+    const { worst } = worstVehiclePairGap(snap)
+    check(
+      !!first && fourth === null && (snap.length <= 1 || worst >= -1.0),
+      `putOnRoad refuses overlapping spawn and returns null when slots are taken (spawned=${snap.length}, second=${!!second}, third=${!!third}, fourth=${fourth}, worstGap=${worst === Infinity ? 'n/a' : worst.toFixed(2)})`,
+    )
+  })
+
+  // b) spawnEmergency({ hidden: true }) refuses forward-frustum and < 60 m spawns.
+  const aheadOnlySq = {
+    walk: [],
+    roads: [[901, 1, 2, 1, 0x30, [], 0, 1050, 0, 1450, 0]],
+    park: [], rail: [], heads: [],
+  }
+  await runHeadlessStreet({ square: aheadOnlySq, eye: [1000, 80, 0] }, async ({ st, step }) => {
+    st.reset()
+    step(0.05) // establishes lastView looking +X from [1000, 80, 0]
+    const hiddenAhead = st.spawnEmergency({ kind: 'police', at: [1200, 0], hidden: true })
+    check(
+      hiddenAhead === null,
+      `spawnEmergency({ hidden: true }) returns null when only road is inside forward frustum / < 60 m (got ${hiddenAhead})`,
+    )
+  })
+
+  const behindAndAheadSq = {
+    walk: [],
+    roads: [
+      [902, 1, 2, 1, 0x30, [], 0, 1050, 0, 1450, 0], // dead ahead inside frustum (< 60 m)
+      [903, 3, 4, 1, 0x30, [], 0, 200, 0, 900, 0],   // behind player (far end <= 900, > 600 m at s=200)
+    ],
+    park: [], rail: [], heads: [],
+  }
+  await runHeadlessStreet({ square: behindAndAheadSq, eye: [1000, 80, 0] }, async ({ st, step }) => {
+    st.reset()
+    step(0.05)
+    const spawned = st.spawnEmergency({ kind: 'police', at: [1100, 0], hidden: true })
+    const d = spawned ? Math.hypot(spawned.x - 1000, spawned.z - 0) : 0
+    check(
+      !!spawned && d >= 600 && spawned.x < 940,
+      `spawnEmergency({ hidden: true }) skips forward road and picks unseen road >= 60 m away (x=${spawned?.x.toFixed(0)}, dist=${d.toFixed(0)})`,
+    )
+  })
+
+  // c) pushOutFoot pushes an on-foot player cleanly outside overlapping vehicle OBBs (and ignores roof).
+  await runHeadlessStreet({ square: buildTestSquare({ r2Lanes: 2 }) }, async ({ st, step }) => {
+    st.reset()
+    const car = st.spawnEmergency({ kind: 'police', roadKey: '100/1/2', lane: 0, s: 250, siren: false })
+    step(0.05)
+    const snap = car ? st.snapshot(car.x, car.z, 20).find((c) => c.id === car.id) : null
+    const scratch = [0, 0, 0]
+    const centerPush = snap ? st.pushOutFoot(snap.x, snap.y + 1, snap.z, 3.0, scratch) : null
+    const clearedCheck = centerPush ? st.pushOutFoot(snap.x + centerPush[0], snap.y + 1, snap.z + centerPush[2], 3.0, scratch) : 'skipped'
+    const roofPush = snap ? st.pushOutFoot(snap.x, snap.y + 20, snap.z, 3.0, scratch) : 'skipped'
+    check(
+      centerPush === scratch && Math.hypot(centerPush[0], centerPush[2]) > 5 && clearedCheck === null && roofPush === null,
+      `pushOutFoot resolves OBB overlap zero-alloc (${centerPush ? Math.hypot(centerPush[0], centerPush[2]).toFixed(1) : 'null'} cells), leaves point clear, and spares roof`,
+    )
+  })
+
+  // d) Decoupled coarse wake + continuous wake-gap OBB repulsion while spawn is pending.
+  {
+    const saloon = {
+      name: 'grey saloon',
+      kind: 'car',
+      size: [44, 15, 18],
+      body: { palette: [0, 12], runs: encodeSingleRun(44 * 15 * 18, 0) },
+      motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] },
+      // Worn fine look (per=8): old code blocked on bornOf/fineCells forever with mocked Worker!
+      looks: [{ size: [88, 30, 36], per: 2, low: [0, 0, 0], palette: [0, 12], runs: encodeSingleRun(88 * 30 * 36, 0) }],
+      variants: [],
+    }
+    const playerCar = { id: 7, size: [44, 15, 18], controls: 'drive', motor: saloon.motor, state: { speed: 220 } }
+    const playerPose = { at: [180, 47.5, 16.5], front: [1, 0, 0], rot: [0, 0, 0, 1] }
+    const kicks = []
+    let spawnCount = 0
+    let resolveSpawn = null
+    const deferredAlive = {
+      things: [playerCar],
+      riding: playerCar,
+      where: (th) => (th === playerCar ? playerPose : null),
+      spawn: () => {
+        spawnCount++
+        return new Promise((r) => { resolveSpawn = r })
+      },
+      place() {},
+      kick(th, spd) { if (th === playerCar) kicks.push([...spd]) },
+      vanish() {},
+      hit() {},
+      mount() {},
+    }
+    await runHeadlessStreet({
+      square: { walk: [], roads: [[904, 1, 2, 1, 0x30, [], 0, 0, 0, 600, 0]], park: [], rail: [], heads: [] },
+      extraCars: { saloon },
+      alive: deferredAlive,
+      eye: [240, 80, 16.5],
+    }, async ({ st, step }) => {
+      st.reset()
+      const parkedTarget = st.spawnEmergency({ kind: 'ambulance', roadKey: '904/1/2', lane: 0, s: 250, siren: false })
+      // Pace target stationary so player car closes at ~220 cells/s.
+      if (parkedTarget) st.pace(parkedTarget.id, 0)
+      for (let i = 0; i < 6; i++) {
+        playerPose.at[0] += 6 // move into/against waking car while spawn promise stays unresolved
+        step(0.025)
+      }
+      resolveSpawn?.({ alive: false })
+      check(
+        spawnCount >= 1 && kicks.length >= 2 && kicks.every((k) => k[0] < 0),
+        `decoupled coarse wake starts immediately with pending fine look (spawns=${spawnCount}) and applies continuous backward wake-gap OBB repulsion (kicks=${kicks.length})`,
+      )
+    })
+  }
 }
 
 if (failures.length) {

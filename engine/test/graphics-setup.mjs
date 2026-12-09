@@ -1,0 +1,253 @@
+// The Graphics presets (#704, #811 follow-up, page/graphics-setup.ts): Min, Med, High, Ultra, Custom and Auto-detect
+// over the real pacing feature, with no GPU and no page.
+//   - autoDetect runs before boot (`load(null)`) and can be triggered again (`autoDetect()`);
+//   - choosing a preset applies its `QualityFeatures` without overwriting Screen settings (limit, blur, dynamic resolution, upscaler);
+//   - choosing `custom` (or editing any Custom feature) starts from the active tier (`base`, `features`) so nothing jumps;
+//   - Screen's frame-rate limit (`setLimit`), Match display (`{ fps: 0 }`), and persistence alongside any Graphics preset;
+//   - v4 persistence (`setup`, `autoDetect`, `base`, `features`, `limit`), v1-v3 migration, `?quality=`, `?mode=`, `?fps=max`.
+//
+//   node test/graphics-setup.mjs
+import assert from 'node:assert/strict'
+
+const { pacingFeature: pacing } = await import('../page/features/pacing.ts')
+const { createGraphicsSetup, LEVEL_SHED, featuresShed, levelSheds } = await import('../page/graphics-setup.ts')
+const { QUALITY_SPECS, detectQualityTier, qualityFeaturesOf, readResolutionPrefs } = await import('../page/perf-mode.ts')
+const { QUALITY_STEPS } = await import('../page/res-governor.ts')
+
+let n = 0
+const ok = (name, fn) => { fn(); n++; console.log(`ok ${n} ${name}`) }
+const frames = (hz, seconds, t = 0) => { for (let i = 0; i < hz * seconds; i++) pacing.due((t += 1000 / hz)); return t }
+
+/** A simulated page at 165 Hz with configurable hardware auto-detect tier. */
+const page = (first = 'high', hwTier = 'high') => {
+  const blur = []
+  pacing.destroy()
+  pacing.init({ tier: 'desktop', blur: (s) => blur.push(s), storage: null, display: {} })
+  frames(165, 3)
+  const picture = {
+    tier: hwTier,
+    features: qualityFeaturesOf(hwTier),
+    dynamic: true,
+    upscaler: QUALITY_SPECS[hwTier].upscale,
+    kept: 0,
+    saved: [],
+    told: [],
+  }
+  const choice = createGraphicsSetup({
+    pacing,
+    detect: () => hwTier,
+    applyTier: (tier, features) => { picture.tier = tier; picture.features = { ...features } },
+    dynamicResolution: () => { picture.dynamic = true },
+    upscaler: (mode) => { picture.upscaler = mode },
+    changed: (setup, meta) => picture.told.push({ setup, ...meta }),
+  }, () => { picture.kept++; picture.saved.push(choice.kept()) }, first)
+  return { choice, picture, blur }
+}
+
+ok('detectQualityTier maps hardware classes: igpu -> min, phone -> med, tablet/desktop/xr -> high, ultra -> ultra', () => {
+  assert.equal(detectQualityTier('igpu'), 'min')
+  assert.equal(detectQualityTier('phone'), 'med')
+  assert.equal(detectQualityTier('tablet'), 'high')
+  assert.equal(detectQualityTier('desktop'), 'high')
+  assert.equal(detectQualityTier('xr'), 'high')
+  assert.equal(detectQualityTier('ultra'), 'ultra')
+})
+
+ok('auto-detect runs before boot (`load(null)`) and can be re-triggered at any time (`autoDetect()`)', () => {
+  const { choice, picture } = page('high', 'min')
+  choice.load(null)
+  assert.equal(choice.setup, 'min')
+  assert.equal(choice.autoDetected, true)
+  assert.equal(picture.tier, 'min')
+  assert.equal(picture.features.fastShade, true)
+
+  // Manual override clears autoDetected.
+  choice.choose('high')
+  assert.equal(choice.setup, 'high')
+  assert.equal(choice.autoDetected, false)
+  assert.equal(picture.tier, 'high')
+  assert.equal(picture.features.gi, true)
+
+  // Re-triggering auto-detect restores the detected tier and sets autoDetected back to true.
+  const detected = choice.autoDetect()
+  assert.equal(detected, 'min')
+  assert.equal(choice.setup, 'min')
+  assert.equal(choice.autoDetected, true)
+  assert.equal(picture.tier, 'min')
+  assert.equal(picture.features.fastShade, true)
+})
+
+ok('each preset (min, med, high, ultra) applies its feature profile without overwriting Screen settings', () => {
+  const { choice, picture } = page('high', 'high')
+  choice.choose('custom')
+  choice.setLimit({ fps: 120 })
+  picture.dynamic = false
+  picture.upscaler = 'off'
+  pacing.setMotionBlur(0.2, false)
+
+  choice.choose('med')
+  assert.equal(choice.setup, 'med')
+  assert.equal(choice.autoDetected, false)
+  assert.equal(picture.tier, 'med')
+  assert.equal(picture.features.fastShade, false)
+  assert.equal(picture.features.volumetrics, true)
+  assert.equal(picture.features.gi, false)
+  assert.equal(picture.dynamic, false, 'Screen dynamic resolution untouched')
+  assert.equal(picture.upscaler, 'off', 'Screen upscaler untouched')
+  assert.equal(pacing.motionBlur, 0.2, 'Screen motion blur untouched')
+  assert.deepEqual(choice.limit, { fps: 120 }, 'Screen FPS limit untouched')
+
+  choice.choose('min')
+  assert.equal(picture.features.fastShade, true)
+
+  choice.choose('ultra')
+  assert.equal(picture.tier, 'ultra')
+  assert.equal(picture.features.gi, true)
+  assert.equal(picture.features.fastShade, false)
+  assert.equal(choice.choose('nope'), undefined)
+  assert.equal(choice.setup, 'ultra')
+})
+
+ok('Custom starts from the active tier as it is: its base tier, features, lock and blur; nothing jumps', () => {
+  for (const tier of ['min', 'med', 'high', 'ultra']) {
+    const { choice, picture } = page('high', tier)
+    choice.choose(tier)
+    const lock = pacing.lockedFps, blur = pacing.motionBlur
+    choice.choose('custom')
+    assert.equal(choice.setup, 'custom')
+    assert.equal(choice.base, tier)
+    assert.equal(choice.autoDetected, false)
+    assert.equal(pacing.lockedFps, lock)
+    assert.equal(pacing.motionBlur, blur)
+    assert.deepEqual(picture.features, qualityFeaturesOf(tier))
+    assert.deepEqual(choice.limit, { fps: 60, from: 'performance' })
+  }
+})
+
+ok('toggling Custom features (`setFeatures`) switches to Custom and preserves the other settings', () => {
+  const { choice, picture } = page('high', 'high')
+  choice.choose('high')
+  choice.setFeatures({ gi: false, volumetrics: false })
+  assert.equal(choice.setup, 'custom')
+  assert.equal(choice.base, 'high')
+  assert.equal(choice.features.gi, false)
+  assert.equal(choice.features.volumetrics, false)
+  assert.equal(choice.features.shadows, true)
+  assert.equal(picture.features.gi, false)
+  assert.equal(picture.features.shadows, true)
+
+  // Returning to Ultra puts all Ultra features back.
+  choice.choose('ultra')
+  assert.equal(choice.setup, 'ultra')
+  assert.equal(picture.features.gi, true)
+  assert.equal(picture.features.volumetrics, true)
+})
+
+ok('Custom FPS limit: Match display draws every refresh; a rate holds at or under it', () => {
+  const { choice } = page()
+  choice.choose('custom')
+  assert.equal(pacing.lockedFps, 55)
+  choice.setLimit({ fps: 0 }); assert.equal(pacing.interval, 0); assert.equal(pacing.lockedFps, 165)
+  choice.setLimit({ fps: 45 }); assert.ok(Math.abs(pacing.lockedFps - 41.3) < 0.2, `${pacing.lockedFps}`)
+  choice.setLimit({ fps: 30 }); assert.ok(Math.abs(pacing.lockedFps - 27.5) < 0.2); assert.equal(pacing.mode, 'quality')
+  choice.setLimit({ fps: 60 }); assert.equal(pacing.lockedFps, 55); assert.equal(pacing.mode, 'performance')
+  choice.setLimit({ fps: 360 }); assert.ok(Math.abs(pacing.lockedFps - 165) < 0.5)
+})
+
+ok('persistence (v4): keeps setup, autoDetect, Custom base/features, and Screen limit independently', () => {
+  const { choice, picture } = page('high', 'min')
+  choice.autoDetect()
+  assert.deepEqual(picture.saved.at(-1), { v: 4, setup: 'min', autoDetect: true })
+
+  choice.choose('med')
+  assert.deepEqual(picture.saved.at(-1), { v: 4, setup: 'med', autoDetect: false })
+
+  choice.setLimit({ fps: 120 })
+  assert.deepEqual(picture.saved.at(-1), { v: 4, setup: 'med', autoDetect: false, limit: { fps: 120 } }, 'FPS limit stays saved under preset med without switching to Custom')
+
+  choice.setFeatures({ gi: true })
+  choice.setLimit({ fps: 100 })
+  assert.deepEqual(picture.saved.at(-1), {
+    v: 4,
+    setup: 'custom',
+    autoDetect: false,
+    base: 'med',
+    features: { shadows: true, mirrors: true, volumetrics: true, gi: true, fastShade: false },
+    limit: { fps: 100 },
+  })
+
+  // Reloading restores custom and limit.
+  const kept = JSON.parse(JSON.stringify(picture.saved.at(-1)))
+  const b = page('high', 'min')
+  b.choice.load(readResolutionPrefs(kept))
+  assert.equal(b.choice.setup, 'custom')
+  assert.equal(b.choice.base, 'med')
+  assert.equal(b.choice.autoDetected, false)
+  assert.equal(b.choice.features.gi, true)
+  assert.deepEqual(b.choice.limit, { fps: 100 })
+  assert.ok(Math.abs(pacing.lockedFps - 82.5) < 0.2)
+
+  // Reloading an auto-detect save re-runs detect() for the current hardware while preserving Screen limit.
+  const c = page('high', 'ultra')
+  c.choice.load(readResolutionPrefs({ v: 4, setup: 'min', autoDetect: true, limit: { fps: 120 } }))
+  assert.equal(c.choice.setup, 'ultra')
+  assert.equal(c.choice.autoDetected, true)
+  assert.deepEqual(c.choice.limit, { fps: 120 })
+})
+
+ok('v1-v3 migration: old quality/performance migrate to auto-detect, while custom & target=0 preserve custom', () => {
+  const a = page('high', 'min')
+  a.choice.load(readResolutionPrefs({ v: 3, setup: 'quality', auto: true }))
+  assert.equal(a.choice.setup, 'min')
+  assert.equal(a.choice.autoDetected, true)
+
+  const b = page('high', 'min')
+  b.choice.load(readResolutionPrefs({ v: 2, target: 60, auto: true }))
+  assert.equal(b.choice.setup, 'min')
+  assert.equal(b.choice.autoDetected, true)
+
+  const c = page('high', 'high')
+  c.choice.load(readResolutionPrefs({ v: 3, setup: 'custom', limit: { fps: 100 } }))
+  assert.equal(c.choice.setup, 'custom')
+  assert.equal(c.choice.autoDetected, false)
+  assert.deepEqual(c.choice.limit, { fps: 100 })
+
+  const d = page('high', 'high')
+  d.choice.load(readResolutionPrefs({ v: 2, target: 0 }))
+  assert.equal(d.choice.setup, 'custom')
+  assert.deepEqual(d.choice.limit, { fps: 0 })
+})
+
+ok('address overrides (?quality=, ?mode=, ?fps=max) and engineer rate (--bench) are for the visit only', () => {
+  const { choice, picture } = page('high', 'high')
+  const q = (o) => ({ get: (k) => o[k] ?? null })
+  choice.address(q({ quality: 'min' }))
+  assert.equal(choice.setup, 'min'); assert.equal(picture.tier, 'min')
+  choice.address(q({ mode: 'quality' }))
+  assert.equal(pacing.mode, 'quality'); assert.equal(pacing.lockedFps, 33); assert.equal(choice.setup, 'min', 'visual tier stays min')
+  choice.address(q({ fps: 'max' }))
+  assert.equal(choice.setup, 'min', 'visual tier stays min'); assert.equal(pacing.lockedFps, 165); assert.deepEqual(choice.limit, { fps: 0 })
+  assert.equal(picture.kept, 0, 'none of it is kept')
+
+  choice.setEngineerRate(0)
+  assert.equal(pacing.interval, 0); assert.equal(pacing.rate, 0)
+  choice.setEngineerRate(30); assert.equal(pacing.lockedFps, 33)
+  choice.setEngineerRate(60); assert.equal(pacing.lockedFps, 55)
+})
+
+ok('tier and feature shedding match QUALITY_STEPS', () => {
+  assert.deepEqual([...QUALITY_STEPS], ['fogHalfRate', 'giHalfRate', 'giFarLean', 'sunTilesHalfShare', 'lightsBudget', 'restirOff', 'giOff'])
+  const shed = (level) => QUALITY_STEPS.filter((step) => levelSheds(level, step))
+  assert.deepEqual(shed('min'), ['fogHalfRate', 'giHalfRate', 'giFarLean', 'sunTilesHalfShare', 'lightsBudget', 'restirOff', 'giOff'])
+  assert.deepEqual(shed('med'), ['fogHalfRate'])
+  assert.deepEqual(shed('high'), [])
+  assert.deepEqual(shed('ultra'), [])
+  assert.deepEqual(LEVEL_SHED, { min: 7, med: 1, high: 0, ultra: 0 })
+
+  // Custom toggling GI on from min un-sheds everything.
+  const customWithGi = QUALITY_STEPS.filter((step) => featuresShed({ ...qualityFeaturesOf('min'), fastShade: false, gi: true }, 'min', step))
+  assert.deepEqual(customWithGi, [])
+})
+
+pacing.destroy()
+console.log(`graphics-setup: ${n} checks passed`)

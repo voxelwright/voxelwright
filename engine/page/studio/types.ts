@@ -2,7 +2,9 @@
 // Uses strictly erasable syntax (Node stripTypeScriptTypes + tsconfig erasableSyntaxOnly).
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
+import type { PieceDebugView } from '../pieces.ts'
 import type { Recorder, PickInfo, SessionTrace, Anomaly } from '../recorder.ts'
+import type { AssetWorkbench } from '../workbench.ts'
 
 export interface StudioControlState {
   owner: string | null
@@ -188,6 +190,8 @@ export interface StudioEngineHandle {
   graphics?: { presets: readonly string[]; preset: string; resolution?: { scale: number; auto: boolean; target: number; fixed: boolean } }
   ears?: { voice?: unknown; radio?: unknown }
   workshop?: { refresh(): Promise<number>; show(open: boolean): void; readonly open: boolean }
+  falling?: { debugView: PieceDebugView; list(): readonly unknown[] }
+  workbench?: AssetWorkbench
   watch?(fn: (gap: number) => void): () => void
 }
 
@@ -240,8 +244,8 @@ export interface StudioCtx {
   readonly control: StudioControlState
   captureBookmark(): GameBookmark
   teleportToBookmark(bookmark: GameBookmark): void
-  captureFrame(mode?: 'color' | 'heat' | 'farIds'): Promise<{ dataUrl: string; width: number; height: number; mode: string }>
-  pickAt(u?: number, v?: number): Promise<PickInfo & { farBuildingId?: number | null; farFace?: number | null }>
+  captureFrame(mode?: 'color' | 'heat' | 'farIds' | PieceDebugView): Promise<{ dataUrl: string; width: number; height: number; mode: string }>
+  pickAt(u?: number, v?: number): Promise<PickInfo & { farBuildingId?: number | null; farFace?: number | null; assetPick?: unknown }>
   readRecorder(reason?: string): Promise<SessionTrace | null>
   openComposerWithDraft(draft: ThreadLaunchDraft): void
   openThread(threadId: string, environmentId?: string): void

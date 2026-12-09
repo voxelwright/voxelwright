@@ -19,8 +19,107 @@
 // another lane's with it, since that lane would go on thinking its mode is there and its keys would do nothing.
 
 import { gamepad, radialDeadzone, TOUCH_DEADZONE, type DriveAxes, type PadNav, type RumbleImpact, type RumbleTelemetry } from './gamepad.ts'
+import { save, type StorageLike } from './save.ts'
 
 export type { DriveAxes, PadNav, RumbleImpact, RumbleTelemetry }
+
+/** Standard shooter yaw angle per raw mouse count (`m_yaw = 0.022°`, degrees). */
+export const MOUSE_YAW_DEG = 0.022
+/** Standard shooter yaw angle per raw mouse count (`m_yaw = 0.022°`, radians). */
+export const MOUSE_YAW_RAD = MOUSE_YAW_DEG * (Math.PI / 180)
+export const MOUSE_PREFS_KEY = 'vw.mousePrefs.v1' as const
+export const DEFAULT_MOUSE_SENSITIVITY = 2.0
+export const DEFAULT_ZOOM_SENSITIVITY = 1.0
+export const MIN_MOUSE_SENSITIVITY = 0.05
+export const MAX_MOUSE_SENSITIVITY = 20
+export const MIN_ZOOM_SENSITIVITY = 0.1
+export const MAX_ZOOM_SENSITIVITY = 5
+
+export interface MousePrefs {
+  readonly sensitivity: number
+  readonly zoomSensitivity: number
+}
+
+export const DEFAULT_MOUSE_PREFS: MousePrefs = {
+  sensitivity: DEFAULT_MOUSE_SENSITIVITY,
+  zoomSensitivity: DEFAULT_ZOOM_SENSITIVITY,
+}
+
+export function clampMouseSensitivity(v: number): number {
+  if (!Number.isFinite(v)) return DEFAULT_MOUSE_SENSITIVITY
+  return Math.max(MIN_MOUSE_SENSITIVITY, Math.min(MAX_MOUSE_SENSITIVITY, Math.round(v * 1000) / 1000))
+}
+
+export function clampZoomSensitivity(v: number): number {
+  if (!Number.isFinite(v)) return DEFAULT_ZOOM_SENSITIVITY
+  return Math.max(MIN_ZOOM_SENSITIVITY, Math.min(MAX_ZOOM_SENSITIVITY, Math.round(v * 1000) / 1000))
+}
+
+export function loadMousePrefs(storage: StorageLike | null = save.prefs): MousePrefs {
+  if (!storage) return DEFAULT_MOUSE_PREFS
+  try {
+    const raw = storage.getItem(MOUSE_PREFS_KEY)
+    if (!raw) return DEFAULT_MOUSE_PREFS
+    const p = JSON.parse(raw) as Partial<MousePrefs>
+    return {
+      sensitivity: typeof p.sensitivity === 'number' ? clampMouseSensitivity(p.sensitivity) : DEFAULT_MOUSE_SENSITIVITY,
+      zoomSensitivity: typeof p.zoomSensitivity === 'number' ? clampZoomSensitivity(p.zoomSensitivity) : DEFAULT_ZOOM_SENSITIVITY,
+    }
+  } catch {
+    return DEFAULT_MOUSE_PREFS
+  }
+}
+
+export function saveMousePrefs(prefs: MousePrefs, storage: StorageLike | null = save.prefs): void {
+  if (!storage) return
+  try {
+    storage.setItem(MOUSE_PREFS_KEY, JSON.stringify({
+      sensitivity: clampMouseSensitivity(prefs.sensitivity),
+      zoomSensitivity: clampZoomSensitivity(prefs.zoomSensitivity),
+    }))
+  } catch { /* private mode */ }
+}
+
+/**
+ * Scoped zoom sensitivity scaling (`zoom_sensitivity_ratio_mouse`): scales turn rate proportionally to the tangent
+ * of the active zoomed half-FOV relative to the unzoomed half-FOV (`tan(zoomFov/2) / tan(baseFov/2) * zoomSensitivity`).
+ */
+export function zoomSensitivityScale(
+  zoomFovDeg: number | null | undefined,
+  baseFovDeg: number | null | undefined,
+  zoomSensitivity = DEFAULT_ZOOM_SENSITIVITY,
+): number {
+  if (
+    zoomFovDeg === null ||
+    zoomFovDeg === undefined ||
+    baseFovDeg === null ||
+    baseFovDeg === undefined ||
+    !Number.isFinite(zoomFovDeg) ||
+    !Number.isFinite(baseFovDeg) ||
+    zoomFovDeg <= 0 ||
+    baseFovDeg <= 0 ||
+    zoomFovDeg >= baseFovDeg
+  ) {
+    return 1
+  }
+  const ratio = Math.tan((zoomFovDeg * Math.PI) / 360) / Math.tan((baseFovDeg * Math.PI) / 360)
+  return ratio * clampZoomSensitivity(zoomSensitivity)
+}
+
+/** Converts raw mouse counts (`movementX` / `-movementY`) into radians using exact `m_yaw = 0.022°`. */
+export function mouseDeltaRad(
+  counts: number,
+  sensitivity: number,
+  opts?: { zoomSensitivity?: number; zoomFovDeg?: number | null; baseFovDeg?: number | null },
+): number {
+  if (!Number.isFinite(counts) || counts === 0) return 0
+  return (
+    counts *
+    clampMouseSensitivity(sensitivity) *
+    MOUSE_YAW_RAD *
+    zoomSensitivityScale(opts?.zoomFovDeg ?? null, opts?.baseFovDeg ?? null, opts?.zoomSensitivity ?? DEFAULT_ZOOM_SENSITIVITY)
+  )
+}
 
 /** The device the player used last (#382): what a prompt names. `keys` and `mouse` are a desk's, `touch` a screen's, `pad` a gamepad's. */
 export type Device = 'keys' | 'mouse' | 'touch' | 'pad'
@@ -44,6 +143,8 @@ export interface Mode {
   readonly every?: boolean
   /** While this mode is live the picture does not take the pointer (a click on it is only a click) and no key means what it means everywhere (#450: a realm's first view, a still picture). Whatever a lane lays over it that is not solid leaves it so. */
   readonly still?: boolean
+  /** Fatal mode (such as GPU loss): stays on top of the stack even if deferred modules push modes after it. */
+  readonly terminal?: boolean
   /** A key going down (its `code`). True if this mode took it. */
   key?(code: string, e: KeyboardEvent): boolean | void
   /** A click with the pointer held, or a tap on the use button. True if this mode took it. */
@@ -77,13 +178,17 @@ export interface Input {
   readonly top: string
   /** Whether the picture holds the pointer. */
   readonly locked: boolean
-  /** A key that means the same in every mode but a text one (Enter opens the ask bar). It is asked before the modes. */
-  always(code: string, act: (e: KeyboardEvent) => boolean | void): void
+  /** A key that means the same in every mode but a text one (Enter opens the ask bar). It is asked before the modes. Returns what unbinds it again. */
+  always(code: string, act: (e: KeyboardEvent) => boolean | void): () => void
   /** Does what a click with the pointer held does: for the checks and for buttons a lane adds. */
   use(): void
+  /** Dispatches a single key press through the active mode stack (e.g. mobile Reload tapping `KeyR`). */
+  tap?(code: string): void
   /** Does what the picture's button going down (true) or coming up does, and what a right click does: for the checks and for buttons a lane adds. Returns whether a mode took the press. */
   press?(down: boolean): boolean
   secondary?(): void
+  /** Registers whether the player currently holds a firearm (used by gamepad X reload vs use). */
+  setHasFirearm?(fn: (() => boolean) | null): void
   /** Turns the head by so much (radians: right, up), as the mouse would: a live mode's `move` may take it. For the checks. */
   turnBy?(dx: number, dy: number): void
   /** Holds a key down or lets it up, as a key on the keyboard would be (an on-screen key for a thumb: up and down in flight). Nothing in a text mode. */
@@ -101,23 +206,31 @@ export interface Input {
   readonly device?: Device
   /** Hears the device used last change. Returns what stops it. */
   onDevice?(hear: (device: Device) => void): () => void
+  /** Hears the pointer lock released by the browser (Escape in play), not by our own exitPointerLock or focus loss. Returns what stops it. */
+  onPointerEscape?(hear: () => void): () => void
   /** Continuous dual-motor haptic feedback while driving; pass null to silence motors. */
   rumble?(telemetry: RumbleTelemetry | null): void
   /** One-shot strong-motor haptic pulse for hill landings, gear upshifts, and crash impacts. */
   pulse?(kind: RumbleImpact, intensity?: number): void
+  /** Mouse look sensitivity (`m_yaw = 0.022°` per count). Persisted in `vw.mousePrefs.v1`. */
+  sensitivity?: number
+  /** Scoped zoom sensitivity ratio (`zoom_sensitivity_ratio_mouse`, default `1.0`). */
+  zoomSensitivity?: number
+  /** Updates active scoped zoom FOV (degrees) and unzoomed base FOV for proportional scoped turn scaling. */
+  setZoomFov?(zoomFovDeg: number | null, baseFovDeg?: number): void
 }
 
 /** Whether keys typed there are letters of the page's own DOM (a line someone is writing on). A key, a fader or a radio in focus takes no letters: W still walks (#450). */
 const PRESSED = new Set(['radio', 'checkbox', 'range', 'button'])
-export const written = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || (target instanceof HTMLInputElement && !PRESSED.has(target.type)) || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)
+export const written = (target: EventTarget | null) => typeof HTMLElement !== 'undefined' && target instanceof HTMLElement && (target.isContentEditable || (target instanceof HTMLInputElement && !PRESSED.has(target.type)) || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)
 
 /** Keys that press whatever control has the focus (a key, a link, a toggle): there they are the control's, not the world's (#383). */
 const PRESSES = new Set(['Enter', 'NumpadEnter', 'Space'])
 const CONTROL = 'button, a[href], summary, input, [role="button"], [role="link"], [role="option"], [role="tab"], [role="radio"], [role="checkbox"], [role="switch"], [role="menuitem"]'
 /** Whether a key pressed with the focus there presses a control of the page's own DOM (the picture and the page itself are no control). */
-export const pressable = (target: EventTarget | null) => target instanceof Element && target !== document.body && target.tagName !== 'CANVAS' && !!target.closest(CONTROL)
+export const pressable = (target: EventTarget | null) => typeof Element !== 'undefined' && target instanceof Element && target !== document.body && target.tagName !== 'CANVAS' && !!target.closest(CONTROL)
 /** Whether the focus is inside an open dialog: keys there are the dialog's, and none means what it means everywhere (#383). */
-const inDialog = (target: EventTarget | null) => target instanceof Element && !!target.closest('dialog[open], [aria-modal="true"]')
+export const inDialog = (target: EventTarget | null) => typeof Element !== 'undefined' && target instanceof Element && !!target.closest('dialog[open], [aria-modal="true"]')
 
 /** Selectors for interactive DOM controls that expect a `click` on a touch tap (even while another finger is held down). */
 const MULTI_TOUCH_CLICKABLE = 'button, a[href], label, input:not([type="range"]), select, textarea, summary, [role="button"], [role="option"], [role="tab"], [role="radio"], [role="checkbox"], [role="switch"], [tabindex]:not([tabindex="-1"]), #minimap, #ask-row, .tap, .says, [data-panel="radio-toast"], .ryt-lbl'
@@ -321,8 +434,22 @@ function enableMultiTouchClicks(canvas: HTMLCanvasElement) {
   document.addEventListener('visibilitychange', () => { if (document.hidden) clear() })
 }
 
-export function input(canvas: HTMLCanvasElement, { phone = false, useButton = null as Element | null } = {}): Input {
-  const stack: Mode[] = [], down = new Set<string>(), everywhere = new Map<string, (e: KeyboardEvent) => boolean | void>()
+export function input(
+  canvas: HTMLCanvasElement,
+  { phone = false, useButton = null as Element | null, storage = save.prefs as StorageLike | null } = {},
+): Input {
+  type AlwaysHandler = (e: KeyboardEvent) => boolean | void
+  const stack: Mode[] = [], down = new Set<string>(), everywhere = new Map<string, Set<AlwaysHandler>>()
+  const runAlways = (code: string, e: KeyboardEvent): boolean => {
+    const set = everywhere.get(code)
+    if (!set) return false
+    const list = [...set]
+    for (let i = list.length - 1; i >= 0; i--) if (list[i](e) === true) return true
+    return false
+  }
+  let mousePrefs = loadMousePrefs(storage)
+  let activeZoomFov: number | null = null
+  let activeBaseFov = 70
   let right = 0, up = 0
   const touch = { move: null as null | { id: number; x: number; y: number; dx: number; dy: number }, turn: null as null | { id: number; x: number; y: number } }
   const stick: [number, number] = [0, 0]
@@ -373,7 +500,7 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
   const dispatchKey = (code: string) => {
     if (top()?.text) return
     const synth = typeof KeyboardEvent === 'function' ? new KeyboardEvent('keydown', { code }) : ({ code, preventDefault() {} } as unknown as KeyboardEvent)
-    if (!top()?.every && !still() && everywhere.get(code)?.(synth) === true) return
+    if (!top()?.every && !still() && runAlways(code, synth)) return
     each((m) => m.key?.(code, synth))
   }
   // ── The device used last (#382) ──
@@ -420,7 +547,7 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     if (act === 'menu' && (!scope || scope === document.body)) {
       const waiting = [...document.querySelectorAll<HTMLElement>('[data-pad-ask]')].find(shown)
       if (waiting) { delete waiting.dataset.padAsk; waiting.dataset.padMenu = ''; const first = focusables(waiting)[0]; if (first) padFocus(first); return true }
-      if (everywhere.get('PadMenu')?.(synthetic('PadMenu')) === true) return true
+      if (runAlways('PadMenu', synthetic('PadMenu'))) return true
     }
     if (!scope) {
       // A solid mode that takes every key (the tool wheel, an instrument) is steered by its keys: the d-pad is the arrows.
@@ -462,7 +589,18 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
   function synthetic(code: string) {
     return typeof KeyboardEvent === 'function' ? new KeyboardEvent('keydown', { code }) : ({ code, preventDefault() {} } as unknown as KeyboardEvent)
   }
-  const pad = gamepad({ key: dispatchKey, use, isMounted: () => live('mounted'), isText: () => !!top()?.text, nav, touched: () => used('pad') })
+  let hasFirearmFn: (() => boolean) | null = null
+  const pad = gamepad({
+    key: dispatchKey,
+    use,
+    secondary,
+    hasFirearm: () => hasFirearmFn?.() ?? false,
+    isMounted: () => live('mounted'),
+    isNearVehicle: () => live('beside') || live('take'),
+    isText: () => !!top()?.text,
+    nav,
+    touched: () => used('pad'),
+  })
 
   addEventListener('keydown', (e) => { if (e.isTrusted) used('keys') }, true)
   addEventListener('pointerdown', (e) => { if (e.isTrusted) used(e.pointerType === 'touch' ? 'touch' : 'mouse') }, true)
@@ -485,7 +623,7 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     // (With ⌘ down a Mac sends no keyup for the letter: it is not held, or it would walk on for good. #383)
     if (!e.metaKey || !/^(Key|Digit)/.test(e.code)) down.add(e.code)
     if (e.code === 'Escape') cancel()
-    if (!top()?.every && !still() && !inDialog(e.target) && everywhere.get(e.code)?.(e) === true) return
+    if (!top()?.every && !still() && !inDialog(e.target) && runAlways(e.code, e)) return
     each((m) => m.key?.(e.code, e))
   })
   // The control the pointer last pressed, while it keeps the focus that press gave it (any other focus forgets it).
@@ -503,7 +641,40 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
   addEventListener('blur', clearAll)
   document.addEventListener('visibilitychange', () => { if (document.hidden) clearAll() })
   // Escape with the pointer held lets the pointer go, and a browser may not say the key was pressed: the pointer let go calls off the same.
-  document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement !== canvas) cancel() })
+  let wasLocked = document.pointerLockElement === canvas
+  let programmaticUnlock = false
+  const escapeHearers = new Set<() => void>()
+  const nativeExitPointerLock = typeof document.exitPointerLock === 'function' ? document.exitPointerLock.bind(document) : null
+  if (nativeExitPointerLock) {
+    document.exitPointerLock = () => {
+      if (document.pointerLockElement) programmaticUnlock = true
+      nativeExitPointerLock()
+    }
+  }
+  document.addEventListener('pointerlockchange', () => {
+    const nowLocked = document.pointerLockElement === canvas
+    if (nowLocked) {
+      wasLocked = true
+      programmaticUnlock = false
+      return
+    }
+    if (!wasLocked) return
+    wasLocked = false
+    const wasProgrammatic = programmaticUnlock
+    programmaticUnlock = false
+    cancel()
+    // Active play modes like `mounted` (driving) and `interior` use `solid: true` to shadow
+    // lower movement keys; only `still`, `text`, and `every` modes are modals/overlays that
+    // should suppress opening Settings when Escape releases pointer lock.
+    if (wasProgrammatic || still() || top()?.text || top()?.every) return
+    // Defer one tick so blur / visibilitychange / focus state has settled (e.g. Alt-Tab)
+    // and any synchronous Escape keydown in the same turn runs first.
+    setTimeout(() => {
+      if (document.hidden || !document.hasFocus()) return
+      if (document.pointerLockElement === canvas) return
+      for (const h of escapeHearers) h()
+    }, 0)
+  })
   canvas.addEventListener('mousedown', (e) => {
     pressTaken = false
     if (phone || still() || document.pointerLockElement !== canvas) return
@@ -520,10 +691,41 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
   })
   if (useButton) bindUseButton(useButton, { use, press })
   enableMultiTouchClicks(canvas)
+  const mouseOpts: { zoomSensitivity: number; zoomFovDeg: number | null; baseFovDeg: number } = { zoomSensitivity: mousePrefs.zoomSensitivity, zoomFovDeg: activeZoomFov, baseFovDeg: activeBaseFov }
+  const applyMouseDelta = (dx: number, dy: number) => {
+    if (dx === 0 && dy === 0) return
+    mouseOpts.zoomSensitivity = mousePrefs.zoomSensitivity
+    mouseOpts.zoomFovDeg = activeZoomFov
+    mouseOpts.baseFovDeg = activeBaseFov
+    turned(
+      mouseDeltaRad(dx, mousePrefs.sensitivity, mouseOpts),
+      mouseDeltaRad(-dy, mousePrefs.sensitivity, mouseOpts),
+    )
+  }
+  let lastRawPointerAt = -1e9
+  // Prefer unbuffered `pointerrawupdate` under pointer lock (Chromium) to avoid waiting for vsync-aligned `mousemove`
+  // dispatch (saves up to 1 frame of look latency); keep `mousemove` for browsers without it and synthetic events.
+  if (typeof window !== 'undefined' && 'onpointerrawupdate' in window) {
+    addEventListener('pointerrawupdate', (ev) => {
+      if (document.pointerLockElement !== canvas) return
+      const pe = ev as PointerEvent
+      if (!pe.isTrusted) return
+      lastRawPointerAt = performance.now()
+      const coalesced = typeof pe.getCoalescedEvents === 'function' ? pe.getCoalescedEvents() : null
+      if (coalesced && coalesced.length > 0) {
+        let dx = 0, dy = 0
+        for (let i = 0; i < coalesced.length; i++) { dx += coalesced[i].movementX; dy += coalesced[i].movementY }
+        applyMouseDelta(dx, dy)
+      } else {
+        applyMouseDelta(pe.movementX, pe.movementY)
+      }
+    }, { passive: true })
+  }
   addEventListener('mousemove', (e) => {
     if (document.pointerLockElement !== canvas) return
-    turned(e.movementX * 0.0022, -e.movementY * 0.0022)
-  })
+    if (e.isTrusted && performance.now() - lastRawPointerAt < 100) return
+    applyMouseDelta(e.movementX, e.movementY)
+  }, { passive: true })
   addEventListener('wheel', (e) => { if (!written(e.target)) each((m) => m.wheel?.(e.deltaY)) }, { passive: true })
   // A phone: the left half of the screen is a stick to move by, the right half turns the head.
   canvas.addEventListener('pointerdown', (e) => {
@@ -541,7 +743,8 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
   canvas.addEventListener('pointermove', (e) => {
     if (touch.move?.id === e.pointerId) { touch.move.dx = (e.clientX - touch.move.x) / 60; touch.move.dy = (e.clientY - touch.move.y) / 60 }
     if (touch.turn?.id === e.pointerId) {
-      turned((e.clientX - touch.turn.x) * 0.005, -(e.clientY - touch.turn.y) * 0.005)
+      const zScale = zoomSensitivityScale(activeZoomFov, activeBaseFov, mousePrefs.zoomSensitivity)
+      turned((e.clientX - touch.turn.x) * 0.005 * zScale, -(e.clientY - touch.turn.y) * 0.005 * zScale)
       touch.turn.x = e.clientX
       touch.turn.y = e.clientY
     }
@@ -575,12 +778,16 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     },
     get device() { return device },
     onDevice(hear) { hearers.add(hear); return () => { hearers.delete(hear) } },
+    onPointerEscape(hear) { escapeHearers.add(hear); return () => { escapeHearers.delete(hear) } },
     rumble(telemetry: RumbleTelemetry | null) { pad.rumble(telemetry) },
     pulse(kind: RumbleImpact, intensity?: number) { pad.pulse(kind, intensity) },
     push(mode) {
       // A press held under a solid mode ends as it is covered: its owner would not hear what comes next (#383).
       if (mode.solid) release()
-      stack.push(mode)
+      // A terminal mode (e.g. fatal GPU loss) stays at the top so deferred imports cannot steal keys from it.
+      const termAt = mode.terminal ? -1 : stack.findIndex((m) => m.terminal)
+      if (termAt >= 0) stack.splice(termAt, 0, mode)
+      else stack.push(mode)
       resetForMode(mode)
       if (mode.text) { document.exitPointerLock?.(); pad.stopRumble() }
       return () => {
@@ -594,10 +801,22 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     live,
     get top() { return top()?.name ?? '' },
     get locked() { return document.pointerLockElement === canvas },
-    always(code, act) { everywhere.set(code, act) },
+    always(code, act) {
+      let set = everywhere.get(code)
+      if (!set) { set = new Set(); everywhere.set(code, set) }
+      set.add(act)
+      return () => {
+        const cur = everywhere.get(code)
+        if (!cur) return
+        cur.delete(act)
+        if (cur.size === 0) everywhere.delete(code)
+      }
+    },
     use,
+    tap: dispatchKey,
     press,
     secondary: () => { secondary() },
+    setHasFirearm(fn) { hasFirearmFn = fn },
     turnBy: turned,
     hold(code, on) {
       if (!on) { down.delete(code); return }
@@ -608,5 +827,19 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     get stickSide() { return stickSide },
     // (A thumb already down on the stick keeps steering until it is lifted: the side is for touches that come next. #383)
     set stickSide(side) { stickSide = side },
+    get sensitivity() { return mousePrefs.sensitivity },
+    set sensitivity(v: number) {
+      mousePrefs = { ...mousePrefs, sensitivity: clampMouseSensitivity(v) }
+      saveMousePrefs(mousePrefs, storage)
+    },
+    get zoomSensitivity() { return mousePrefs.zoomSensitivity },
+    set zoomSensitivity(v: number) {
+      mousePrefs = { ...mousePrefs, zoomSensitivity: clampZoomSensitivity(v) }
+      saveMousePrefs(mousePrefs, storage)
+    },
+    setZoomFov(zoomFovDeg: number | null, baseFovDeg = 70) {
+      activeZoomFov = zoomFovDeg !== null && Number.isFinite(zoomFovDeg) && zoomFovDeg > 0 ? zoomFovDeg : null
+      if (Number.isFinite(baseFovDeg) && baseFovDeg > 0) activeBaseFov = baseFovDeg
+    },
   }
 }

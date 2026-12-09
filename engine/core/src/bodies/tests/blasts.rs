@@ -1,0 +1,1023 @@
+use super::*;
+
+#[test]
+fn what_goes_up_when_hit_sets_off_the_next() {
+    // Three drums of the kind that goes up, put on the street by an edit, 2.5 m apart along a house front. A
+    // charge catches the first and no other. Each goes off a moment after it is caught, and catches the next.
+    use crate::city::{BLOCK_X, BLOCK_Z, Block, block as what};
+    use crate::kinds::{CHARGED, STEEL, colour, kind};
+    let (bx, bz) = (-12..12).flat_map(|bz| (-12..12).map(move |bx| (bx, bz))).find(|&(bx, bz)| what(bx, bz) == Block::Homes && city::ground(bx * BLOCK_X + 500, bz * BLOCK_Z + 150) > 80).unwrap();
+    let (x, z) = (bx * BLOCK_X + 140 + 76 * 4 + 38, bz * BLOCK_Z + 150 - 30);
+    let y = (0..3).map(|k| city::ground(x + 25 * k, z)).max().unwrap() + 6;
+    let mut bodies = Bodies::new();
+    let drums: Vec<[i32; 3]> = (0..3).map(|k| [x + 25 * k, y, z]).collect();
+    for at in &drums {
+        bodies.ground.push(Edit::Ball { centre: *at, radius: 4, kind: kind(STEEL, colour(0, 4)) | CHARGED }, false, None);
+    }
+    let left = |bodies: &mut Bodies, at: [i32; 3]| bodies.ground.region(at.map(|c| c - 4), [9; 3]).cells.iter().filter(|&&k| charged(k)).count();
+    assert!(drums.iter().all(|at| left(&mut bodies, *at) > 200), "the drums are there");
+    let wall = |bodies: &mut Bodies| bodies.ground.region([x - 20, y, z + 20], [110, 30, 30]).cells.iter().filter(|&&k| k != 0 && !crate::kinds::rubble(k)).count();
+    let wall_before = wall(&mut bodies);
+    // A charge of 12, 10 cells short of the first drum: the second is 35 off.
+    let bursts = |bodies: &Bodies| { let (mut n, mut i) = (0, 0); while i < bodies.out.len() { n += (bodies.out[i] == BURST) as usize; i += 2 + bodies.out[i + 1] as usize } n };
+    bodies.blast([x - 10, y, z], 12, None, false);
+    assert_eq!(bursts(&bodies), 0, "nothing goes off in the same breath as the charge");
+    assert_eq!([left(&mut bodies, drums[0]) > 0, left(&mut bodies, drums[1]) > 200, left(&mut bodies, drums[2]) > 200], [false, true, true], "the first drum is gone and the others stand");
+    // When each went off, in sixtieths of a second.
+    let mut went: Vec<i32> = Vec::new();
+    for tick in 0..150 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        for _ in 0..bursts(&bodies) { went.push(tick) }
+    }
+    assert_eq!(went.len(), 3, "three drums went off, at {went:?}");
+    assert!(went[0] >= 6 && went.windows(2).all(|w| w[1] - w[0] >= 6), "each a moment after the last: {went:?}");
+    assert!(drums.iter().all(|at| left(&mut bodies, *at) == 0), "no drum is left");
+    let wall_after = wall(&mut bodies);
+    assert!(wall_after + 500 < wall_before, "the house front beside them is broken into: {wall_before} cells before, {wall_after} after");
+    let mut t = 0.0;
+    while bodies.busy() > 0 && t < 40.0 { bodies.out.clear(); bodies.advance(1.0 / 60.0); t += 1.0 / 60.0 }
+    assert_eq!(bodies.busy(), 0, "all is at rest");
+}
+
+/// Not a check: how long the solver's calls take when big charges go off along a row of houses. `cargo test --release big_charges -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn big_charges_timed() {
+    use crate::city::{BLOCK_X, BLOCK_Z, Block, block as what};
+    use std::time::Instant;
+    let (bx, bz) = (-12..12).flat_map(|bz| (-12..12).map(move |bx| (bx, bz))).find(|&(bx, bz)| what(bx, bz) == Block::Homes && city::ground(bx * BLOCK_X + 500, bz * BLOCK_Z + 150) > 80).unwrap();
+    let (x, z) = (bx * BLOCK_X + 140 + 76 * 4 + 38, bz * BLOCK_Z + 150);
+    let mut bodies = Bodies::new();
+    let mut t = 0.0f32;
+    let mut worst = (0.0f32, 0usize, 0.0f32);
+    for k in 0..5 {
+        let at = [x - 150 + k * 76, city::ground(x, z) + 20, z + 20];
+        let t0 = Instant::now();
+        let made = bodies.blast(at, 40, None, false);
+        eprintln!("{t:5.1} s: blast {k} made {made} bodies in {:.0} ms; {} moving", t0.elapsed().as_secs_f32() * 1000.0, bodies.list.len());
+        for _ in 0..54 {
+            bodies.out.clear();
+            let (n, t0) = (bodies.list.len(), Instant::now());
+            bodies.advance(1.0 / 60.0);
+            let ms = t0.elapsed().as_secs_f32() * 1000.0;
+            if ms > worst.0 { worst = (ms, n, t) }
+            if ms > 30.0 { eprintln!("{t:5.1} s: a call took {ms:.0} ms with {n} bodies ({} cells), {} points tried, {} pair points, {} crushes, {} put down", bodies.list.iter().map(|b| b.count).sum::<usize>(), bodies.tried, bodies.paired, bodies.crushes, bodies.rested.len()) }
+            t += 1.0 / 60.0;
+        }
+    }
+    while !bodies.list.is_empty() && t < 40.0 {
+        bodies.out.clear();
+        let (n, t0) = (bodies.list.len(), Instant::now());
+        bodies.advance(1.0 / 60.0);
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        if ms > worst.0 { worst = (ms, n, t) }
+        if ms > 30.0 { eprintln!("{t:5.1} s: a call took {ms:.0} ms with {n} bodies, {} points tried, {} pair points, {} crushes", bodies.tried, bodies.paired, bodies.crushes) }
+        t += 1.0 / 60.0;
+    }
+    eprintln!("all at rest at {t:.1} s; the longest call took {:.0} ms with {} bodies at {:.1} s; {} bodies in all", worst.0, worst.1, worst.2, bodies.rested.len());
+}
+
+/// Not a check: where the stuff goes when the board's rubble and ruin rows are acted on the houses across from the
+/// start (#160). `cargo test --release where_the_stuff_goes -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn where_the_stuff_goes() {
+    use crate::kinds::*;
+    let home = [700, city::ground(700, 4070), 4070];
+    let (low, size) = ([380, home[1] - 60, 3820], [640usize, 300, 320]);
+    let built = |k: Kind| !matches!(material(k), 0 | EARTH | ROCK | GRASS | SAND | ASPHALT);
+    // The rows as rows.mjs had them on November 12 (ruin has since used six charges of 32): where the eye is, how
+    // it is turned and tilted, the charges' turns and size.
+    let rows: [(&str, [i32; 3], f32, f32, [f32; 5], i32); 2] = [
+        ("rubble", [home[0], home[1] + 35, home[2] + 40], 9f32.to_radians(), 12.6f32.to_radians(), [-0.22, 0.0, 0.22, -0.11, 0.11], 16),
+        ("ruin", [home[0] + 80, home[1] + 170, home[2] + 130], 0.0, -0.62, [-0.5, -0.25, 0.0, 0.25, 0.5], 40),
+    ];
+    for (name, eye, yaw, pitch, turns, radius) in rows {
+        // With fire too when asked: SPARKS=1.
+        for spark in if std::env::var("SPARKS").is_ok() { vec![false, true] } else { vec![false] } {
+            let mut bodies = Bodies::new();
+            let before = Region::gather(low, size, &bodies.ground.edits, &mut bodies.ground.scratch);
+            let solid = |r: &Region, p: [f32; 3]| {
+                let c = [p[0].floor() as i32 - low[0], p[1].floor() as i32 - low[1], p[2].floor() as i32 - low[2]];
+                c.iter().zip(size).all(|(&v, n)| v >= 0 && (v as usize) < n) && r.cells[r.at(c[0] as usize, c[1] as usize, c[2] as usize)] != 0
+            };
+            let (mut emptied, mut middle, mut glass, mut born_small, mut born_big, mut biggest, mut t) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0.0f32);
+            for turn in turns {
+                let (y, p) = (yaw + turn, pitch);
+                let f = [y.sin() * p.cos(), p.sin(), -y.cos() * p.cos()];
+                let now = Region::gather(low, size, &bodies.ground.edits, &mut bodies.ground.scratch);
+                let mut d = 0.0f32;
+                while d < 900.0 && !solid(&now, [eye[0] as f32 + f[0] * d, eye[1] as f32 + f[1] * d, eye[2] as f32 + f[2] * d]) { d += 0.5 }
+                let reach = d + radius as f32 * 0.3;
+                let at = [(eye[0] as f32 + f[0] * reach).round() as i32, (eye[1] as f32 + f[1] * reach).round() as i32, (eye[2] as f32 + f[2] * reach).round() as i32];
+                bodies.ground.push(Edit::Ball { centre: at, radius, kind: 0 }, false, None);
+                let left = Region::gather(low, size, &bodies.ground.edits, &mut bodies.ground.scratch);
+                bodies.ground.undo();
+                for i in 0..now.cells.len() {
+                    if now.cells[i] != 0 && left.cells[i] == 0 {
+                        emptied += 1;
+                        let (x, yy, z) = ((i % size[0]) as i32 + low[0], (i / (size[0] * size[2])) as i32 + low[1], ((i / size[0]) % size[2]) as i32 + low[2]);
+                        let dd = (x - at[0]).pow(2) + (yy - at[1]).pow(2) + (z - at[2]).pow(2);
+                        if material(now.cells[i]) == GLASS { glass += 1 } else if (dd as f32) < (radius * radius) as f32 * 0.16 { middle += 1 }
+                    }
+                }
+                let first = bodies.next;
+                bodies.blast(at, radius, None, spark);
+                for b in bodies.list.iter().filter(|b| b.id >= first) {
+                    if b.count <= 100 { born_small += b.count } else { born_big += b.count }
+                    biggest = biggest.max(b.count);
+                }
+                eprintln!("  {name} spark {spark}: charge at {at:?}, {d:.0} cells off; {} bodies now", bodies.list.len());
+                for _ in 0..40 { bodies.out.clear(); bodies.advance(1.0 / 60.0); t += 1.0 / 60.0 }
+            }
+            while (!bodies.list.is_empty() || !bodies.fire.alight.is_empty()) && t < 200.0 { bodies.out.clear(); bodies.advance(1.0 / 60.0); t += 1.0 / 60.0 }
+            let after = Region::gather(low, size, &bodies.ground.edits, &mut bodies.ground.scratch);
+            let (s0, s1) = (before.cells.iter().filter(|&&k| built(k)).count(), after.cells.iter().filter(|&&k| built(k)).count());
+            // What is where nothing was: by height over the ground there, and street side or house side of the fronts.
+            let (mut gone, mut new, mut by_height, mut street, mut wood0, mut wood1) = (0usize, 0usize, [0usize; 4], 0usize, 0usize, 0usize);
+            for i in 0..before.cells.len() {
+                let (b, a) = (before.cells[i], after.cells[i]);
+                if matches!(material(b), WOOD | ROOFING | LEAVES) { wood0 += 1 }
+                if matches!(material(a), WOOD | ROOFING | LEAVES) { wood1 += 1 }
+                if b != 0 && a == 0 { gone += 1 }
+                if b == 0 && a != 0 {
+                    new += 1;
+                    let (x, y, z) = ((i % size[0]) as i32 + low[0], (i / (size[0] * size[2])) as i32 + low[1], ((i / size[0]) % size[2]) as i32 + low[2]);
+                    let h = y - city::ground(x, z);
+                    by_height[if h < 5 { 0 } else if h < 15 { 1 } else if h < 40 { 2 } else { 3 }] += 1;
+                    if z >= 4000 { street += 1 }
+                }
+            }
+            eprintln!("{name}, sparks {spark}: at rest after {t:.0} s. Built cells {s0} before, {s1} after ({} lost).", s0 as i64 - s1 as i64);
+            eprintln!("  the charges emptied {emptied}: {middle} in their middles (dust), {glass} glass (dust); bodies born of {born_small} cells in lumps of 100 or fewer, {born_big} in bigger (the biggest {biggest})");
+            eprintln!("  cells gone from where they were {gone}; cells now where nothing was {new}: {} under 0.5 m over the ground, {} to 1.5 m, {} to 4 m, {} higher; {street} of them on the street side of the fronts", by_height[0], by_height[1], by_height[2], by_height[3]);
+            eprintln!("  what burns (wood, roofing, leaves): {wood0} before, {wood1} after\n");
+        }
+    }
+}
+
+/// Not a check: what holds up what still stands when the board's ruin row has been acted (#160): for every built
+/// cell over the street's first metre, where the path that holds it reaches the ground (the box's floor or one
+/// of its sides) and what the path cost. `cargo test --release what_holds_a_gutted_front -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn what_holds_a_gutted_front() {
+    use crate::kinds::*;
+    let home = [700, city::ground(700, 4070), 4070];
+    let eye = [home[0] + 80, home[1] + 170, home[2] + 130];
+    let mut bodies = Bodies::new();
+    let (low, size) = ([380, home[1] - 60, 3820], [640usize, 300, 320]);
+    let mut struck: Vec<[i32; 3]> = Vec::new();
+    for turn in [-0.9f32, -0.7, -0.5, -0.3, -0.1, 0.1, 0.3, 0.5, 0.7, 0.9] {
+        let (y, p) = (turn, -0.62f32);
+        let f = [y.sin() * p.cos(), p.sin(), -y.cos() * p.cos()];
+        let mut d = 0.0f32;
+        while d < 900.0 && !bodies.ground.solid((eye[0] as f32 + f[0] * d).floor() as i32, (eye[1] as f32 + f[1] * d).floor() as i32, (eye[2] as f32 + f[2] * d).floor() as i32) { d += 0.5 }
+        let reach = d + 32.0 * 0.3;
+        let at = [(eye[0] as f32 + f[0] * reach).round() as i32, (eye[1] as f32 + f[1] * reach).round() as i32, (eye[2] as f32 + f[2] * reach).round() as i32];
+        bodies.blast(at, 32, None, std::env::var("SPARKS").is_ok());
+        struck.push(at);
+        for _ in 0..42 { bodies.out.clear(); let (n, big, t0) = (bodies.list.len(), bodies.list.iter().map(|b| b.count).max().unwrap_or(0), std::time::Instant::now()); bodies.advance(1.0 / 60.0); let ms = t0.elapsed().as_secs_f32() * 1e3; if ms > 80.0 { eprintln!("    a call took {ms:.0} ms with {n} bodies (the biggest {big} cells), {} after; {} words told", bodies.list.len(), bodies.out.len()) } }
+    }
+    // GRID=1: charges set through the houses as well, at the feet of the walls that carry them, every 5 m.
+    if std::env::var("GRID").is_ok() {
+        for z in [3850, 3900, 3950] {
+            for x in (600..=950).step_by(50) {
+                let at = [x, city::ground(x, z) + 15, z];
+                let n = bodies.blast(at, 32, None, std::env::var("SPARKS").is_ok());
+                struck.push(at);
+                eprintln!("  charge at {at:?} made {n} bodies; {} moving", bodies.list.len());
+                for _ in 0..42 { bodies.out.clear(); let (n, big, t0) = (bodies.list.len(), bodies.list.iter().map(|b| b.count).max().unwrap_or(0), std::time::Instant::now()); bodies.advance(1.0 / 60.0); let ms = t0.elapsed().as_secs_f32() * 1e3; if ms > 80.0 { eprintln!("    a call took {ms:.0} ms with {n} bodies (the biggest {big} cells), {} after; {} words told", bodies.list.len(), bodies.out.len()) } }
+            }
+        }
+    }
+    let mut t = 0.0;
+    while (!bodies.list.is_empty() || !bodies.far.is_empty()) && t < 120.0 { bodies.out.clear(); let (n, big, t0) = (bodies.list.len(), bodies.list.iter().map(|b| b.count).max().unwrap_or(0), std::time::Instant::now()); bodies.advance(1.0 / 60.0); let ms = t0.elapsed().as_secs_f32() * 1e3; if ms > 80.0 { eprintln!("    a call took {ms:.0} ms with {n} bodies (the biggest {big} cells), {} after; {} words told", bodies.list.len(), bodies.out.len()) } t += 1.0 / 60.0; if ((t * 60.0) as i32) % 120 == 0 { eprintln!("  {t:.0} s on: {} bodies moving of {} cells, {} born so far; lumps {}, broken {}, other under 160 cells {}, other bigger {}; points {}; oldest {:.0} s", bodies.list.len(), bodies.list.iter().map(|b| b.count).sum::<usize>(), bodies.next, bodies.list.iter().filter(|b| b.lump).count(), bodies.list.iter().filter(|b| !b.lump && b.broken > 0).count(), bodies.list.iter().filter(|b| !b.lump && b.broken == 0 && b.count < 160).count(), bodies.list.iter().filter(|b| !b.lump && b.broken == 0 && b.count >= 160).count(), bodies.list.iter().map(|b| b.points.len()).sum::<usize>(), bodies.list.iter().map(|b| b.age).fold(0.0, f32::max)) } }
+    eprintln!("at rest {t:.0} s after the last charge; {} bodies in all, {} still moving, {} crushes", bodies.next, bodies.list.len(), bodies.crushes);
+    SPENT.with(|s| { let s = s.borrow(); eprintln!("the steps spent: points against the world {:.1} s, bodies against bodies {:.1} s, the touches' pushes {:.1} s ({:.0} touches in all), easing and crushing {:.1} s, breaking {:.1} s, moving on and lying down {:.1} s", s[0], s[1], s[2], s[6], s[3], s[4], s[5]) });
+    if std::env::var("FAST").is_ok() { return }
+    let tell = |name: &str, r: &Region| {
+        let (out, join, cost) = support::loose_how(r, None);
+        let [nx, _, nz] = r.size;
+        let layer = nx * nz;
+        // Where each cell's path ends: 1 the floor, 2 to 5 the sides -x, +x, -z, +z; 0 not followed yet.
+        let mut root = vec![0u8; r.cells.len()];
+        let (mut by_root, mut by_cost, mut by_stuff, mut unheld) = ([0usize; 6], [0usize; 6], std::collections::BTreeMap::<(u8, u8), usize>::new(), 0usize);
+        let mut path: Vec<usize> = Vec::new();
+        for i in 0..r.cells.len() {
+            let k = r.cells[i];
+            if k == 0 || support::is_ground(k) { continue }
+            let (x, y, z) = (i % nx, i / layer, i / nx % nz);
+            if (r.low[1] + y as i32) < city::ground(r.low[0] + x as i32, r.low[2] + z as i32) + 10 { continue }
+            if out[i] { unheld += 1; continue }
+            path.clear();
+            let mut j = i;
+            while root[j] == 0 {
+                path.push(j);
+                let (jx, jy, jz) = (j % nx, j / layer, j / nx % nz);
+                match join[j] & 127 {
+                    1 => { root[j] = if jx == 0 { 2 } else if jx == nx - 1 { 3 } else if jz == 0 { 4 } else if jz == nz - 1 { 5 } else if jy == 0 { 1 } else { 1 }; }
+                    2 => j -= layer,
+                    3 => j -= 1,
+                    4 => j += 1,
+                    5 => j -= nx,
+                    6 => j += nx,
+                    7 => j += layer,
+                    _ => { root[j] = 1 }
+                }
+            }
+            let at = root[j];
+            for &p in &path { root[p] = at }
+            by_root[at as usize] += 1;
+            let c = cost[i];
+            let b = if c == 0 { 0 } else if c <= 10 { 1 } else if c <= 30 { 2 } else if c <= 50 { 3 } else if c <= 90 { 4 } else { 5 };
+            by_cost[b] += 1;
+            if c > 0 { *by_stuff.entry((material(k), b as u8)).or_insert(0) += 1 }
+        }
+        eprintln!("{name}: paths end at the floor {}, the sides -x {}, +x {}, -z {}, +z {}; not held {unheld}", by_root[1], by_root[2], by_root[3], by_root[4], by_root[5]);
+        eprintln!("  by cost: resting all the way {}, 1 to 10 {}, to 30 {}, to 50 {}, to 90 {}, more {}", by_cost[0], by_cost[1], by_cost[2], by_cost[3], by_cost[4], by_cost[5]);
+        eprintln!("  not resting, by (material, cost band): {by_stuff:?}");
+        // The pieces the unheld cells make, and why each is or is not let go.
+        let unreached = (0..r.cells.len()).filter(|&i| out[i] && cost[i] == 255).count();
+        eprintln!("  of all unheld cells {} were never reached, {} were on a join that tore", unreached, out.iter().filter(|&&l| l).count() - unreached);
+        let mut seen = vec![false; r.cells.len()];
+        let mut pieces: Vec<(usize, [usize; 3], [usize; 3], usize)> = Vec::new();
+        for start in 0..r.cells.len() {
+            if !out[start] || seen[start] { continue }
+            let (mut n, mut lo, mut hi, mut torn, mut stack) = (0usize, [usize::MAX; 3], [0usize; 3], 0usize, vec![start]);
+            seen[start] = true;
+            while let Some(i) = stack.pop() {
+                n += 1;
+                if cost[i] != 255 { torn += 1 }
+                let c = [i % nx, i / layer, i / nx % nz];
+                for a in 0..3 { lo[a] = lo[a].min(c[a]); hi[a] = hi[a].max(c[a]) }
+                let mut go = |j: usize| if out[j] && !seen[j] { seen[j] = true; stack.push(j) };
+                if c[0] > 0 { go(i - 1) }
+                if c[0] + 1 < nx { go(i + 1) }
+                if c[2] > 0 { go(i - nx) }
+                if c[2] + 1 < nz { go(i + nx) }
+                if c[1] > 0 { go(i - layer) }
+                if c[1] + 1 < r.size[1] { go(i + layer) }
+            }
+            pieces.push((n, lo, hi, torn));
+        }
+        pieces.sort_unstable_by_key(|p| std::cmp::Reverse(p.0));
+        for (n, lo, hi, torn) in pieces.iter().take(8) {
+            let edge = lo[0] == 0 || lo[2] == 0 || hi[0] == nx - 1 || hi[2] == nz - 1 || hi[1] == r.size[1] - 1;
+            eprintln!("    a piece of {n} cells ({torn} on torn joins) from {:?} to {:?} in the world{}", [0, 1, 2].map(|a| r.low[a] + lo[a] as i32), [0, 1, 2].map(|a| r.low[a] + hi[a] as i32), if edge { ": at the box's edge, left alone" } else { "" });
+        }
+        eprintln!("    {} pieces in all", pieces.len());
+    };
+    let untouched = Region::gather(low, size, &[], &mut bodies.ground.scratch);
+    tell("the whole row before anything, in one box", &untouched);
+    let t0 = std::time::Instant::now();
+    let whole = Region::gather(low, size, &bodies.ground.edits, &mut bodies.ground.scratch);
+    let t1 = std::time::Instant::now();
+    support::loose(&whole);
+    eprintln!("gathering the whole row ({} edits) took {:.0} ms, asking what is loose in it {:.0} ms", bodies.ground.edits.len(), (t1 - t0).as_secs_f32() * 1e3, t1.elapsed().as_secs_f32() * 1e3);
+    tell("the whole row in one box", &whole);
+    // Asked again where each charge went off, round after round, until nothing more comes loose.
+    let census = |bodies: &mut Bodies| {
+        let r = Region::gather(low, size, &bodies.ground.edits, &mut bodies.ground.scratch);
+        let (mut high, mut street) = (0usize, 0usize);
+        for i in 0..r.cells.len() {
+            let k = r.cells[i];
+            if k == 0 || support::is_ground(k) { continue }
+            let (x, y, z) = (low[0] + (i % size[0]) as i32, low[1] + (i / (size[0] * size[2])) as i32, low[2] + (i / size[0] % size[2]) as i32);
+            let h = y - city::ground(x, z);
+            if z < 4000 && h >= 30 && x >= 560 && x < 980 { high += 1 }
+            if z >= 4012 && h >= 2 { street += 1 }
+        }
+        (high, street)
+    };
+    eprintln!("built cells 3 m or more up behind the fronts, and cells over the street: {:?}", census(&mut bodies));
+    if std::env::var("AGAIN").is_ok() {
+        for round in 0..8 {
+            let (mut made, t0) = (0, std::time::Instant::now());
+            for at in &struck { made += bodies.release(*at, 0) }
+            let ms = t0.elapsed().as_secs_f32() * 1e3;
+            let cells: usize = bodies.list.iter().map(|b| b.count).sum();
+            let biggest = bodies.list.iter().map(|b| (b.count, b.stuff)).max().unwrap_or((0, 0));
+            let mut t = 0.0;
+            while (!bodies.list.is_empty() || !bodies.far.is_empty()) && t < 120.0 { bodies.out.clear(); bodies.advance(1.0 / 60.0); t += 1.0 / 60.0 }
+            eprintln!("round {round}: asking again made {made} bodies of {cells} cells (the biggest {biggest:?}) in {ms:.0} ms, at rest in {t:.0} s; {:?}", census(&mut bodies));
+            if made == 0 { break }
+        }
+    }
+    for at in [struck[4], struck[5]] {
+        let r = Region::gather([at[0] - 80, at[1] - 48, at[2] - 80], SETTLE, &bodies.ground.edits, &mut bodies.ground.scratch);
+        let t0 = std::time::Instant::now();
+        support::loose(&r);
+        eprintln!("asking what is loose in the box round a charge took {:.0} ms", t0.elapsed().as_secs_f32() * 1e3);
+        tell(&format!("the box round the charge at {at:?}"), &r);
+    }
+}
+
+#[test]
+fn what_a_blast_loosens_becomes_bodies_and_lies_down() {
+    // The house front the support rule's own check breaks: a street's edge in a block of homes, blasted along its ground floor.
+    use crate::city::{BLOCK_X, BLOCK_Z, Block, block as what};
+    let (bx, bz) = (-12..12).flat_map(|bz| (-12..12).map(move |bx| (bx, bz))).find(|&(bx, bz)| what(bx, bz) == Block::Homes && city::ground(bx * BLOCK_X + 500, bz * BLOCK_Z + 150) > 80).unwrap();
+    let (x, z) = (bx * BLOCK_X + 140 + 76 * 4 + 38, bz * BLOCK_Z + 150);
+    let y = city::ground(x, z) + 14;
+    let mut bodies = Bodies::new();
+    for i in 0..5 {
+        for j in 0..3 {
+            bodies.ground.push(Edit::Ball { centre: [x - 40 + i * 20, y, z + j * 30], radius: 16, kind: 0 }, false, None);
+        }
+    }
+    let at = [x, y, z];
+    // What is built in a box well round the house, before anything moves and when all is still again.
+    let (low, size) = ([x - 200, y - 80, z - 200], [400usize, 320, 400]);
+    let built = |bodies: &mut Bodies| Region::gather(low, size, &bodies.ground.edits, &mut bodies.ground.scratch).cells.iter().filter(|&&k| k != 0 && !crate::support::is_ground(k)).count();
+    let before = built(&mut bodies);
+    let made = bodies.release(at, 16);
+    assert!(made > 0, "nothing came loose");
+    let loose: usize = bodies.list.iter().map(|b| b.count).sum();
+    run(&mut bodies, 40.0);
+    assert!(bodies.list.is_empty(), "{} bodies never came to rest", bodies.list.len());
+    // No cell is made by falling, and under a tenth are lost: what lands hard breaks, and the smallest bits of that are dust.
+    let after = built(&mut bodies);
+    assert!(after <= before && (before - after) * 10 < loose, "{before} cells were built before {loose} of them came loose, and {after} when they lay down")
+}
+
+#[test]
+fn island_stack_of_three_persistent_bodies_sleeps_and_wakes_together() {
+    let ground = city::ground(X, Z);
+    let mut bodies = Bodies::new();
+    let size = [10, 4, 10];
+    for level in 0..3 {
+        let mut b = Body::new(level + 1, block(size, kind(crate::kinds::WOOD, OWN)), size, [X, ground + 1 + level as i32 * 4, Z]).seat(bodies.origin);
+        b.persist_sleep = true;
+        bodies.list.push(b);
+    }
+    // Let the stack settle and fall asleep together as one island.
+    let mut t = 0.0f32;
+    while bodies.busy() > 0 && t < 8.0 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        t += 1.0 / 60.0;
+    }
+    assert_eq!(bodies.list.len(), 3, "persistent bodies must stay as oriented rigid bodies rather than converting to world cells");
+    assert!(bodies.list.iter().all(|b| b.asleep), "all 3 stacked bodies must sleep together: {:?}", bodies.list.iter().map(|b| (b.id, b.asleep, b.vel, b.still, b.island_id)).collect::<Vec<_>>());
+    let island_id = bodies.list[0].island_id;
+    assert_ne!(island_id, 0, "sleeping stack must have a non-zero island id");
+    assert!(bodies.list.iter().all(|b| b.island_id == island_id), "all 3 stacked bodies must share one island id: {:?}", bodies.list.iter().map(|b| b.island_id).collect::<Vec<_>>());
+    assert_eq!(bodies.busy(), 0);
+
+    // Verify 0 velocity/position updates while asleep, even when an unrelated awake body elsewhere forces `step()` to run.
+    // Read in the world's cells, and the distant body seated by the origin the stack is counted from (#321).
+    let saved_origin = bodies.origin;
+    let saved: Vec<([f64; 3], Q)> = bodies.list.iter().map(|b| (bodies.place_of(b), b.rot)).collect();
+    let mut distant = Body::new(99, block([6, 6, 6], kind(crate::kinds::WOOD, OWN)), [6, 6, 6], [X + 400, ground + 80, Z + 400]).seat(bodies.origin);
+    distant.persist_sleep = true;
+    bodies.list.push(distant);
+    for _ in 0..30 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        for (k, &(pos, rot)) in saved.iter().enumerate() {
+            assert!(bodies.list[k].asleep, "sleeping stack body {k} must stay asleep");
+            assert_eq!(bodies.list[k].vel, [0.0; 3], "sleeping stack body {k} must have 0 velocity updates");
+            assert_eq!(bodies.list[k].spin, [0.0; 3], "sleeping stack body {k} must have 0 spin updates");
+            let now = bodies.place_of(&bodies.list[k]);
+            if bodies.origin == saved_origin {
+                assert_eq!(now, pos, "sleeping stack body {k} must not drift while asleep");
+            } else {
+                assert!((0..3).all(|a| (now[a] - pos[a]).abs() < 1e-4), "sleeping stack body {k} drifted across origin recentre: {now:?} vs {pos:?}");
+            }
+            assert_eq!(bodies.list[k].rot, rot, "sleeping stack body {k} must not rotate while asleep");
+        }
+    }
+    bodies.list.pop();
+
+    // Wake ONLY the bottom body via `wake_in_aabb` covering strictly the bottom half of body 0 (well below body 1 & 2).
+    let bottom_aabb = bodies.list[0].aabb();
+    let bottom_lo = bottom_aabb.min;
+    let bottom_hi = [bottom_aabb.max[0], bottom_aabb.min[1] + 1.0, bottom_aabb.max[2]];
+    assert!(!bodies.list[1].aabb().intersects(&Aabb::new(bottom_lo, bottom_hi)), "query box must not touch middle body");
+    assert!(!bodies.list[2].aabb().intersects(&Aabb::new(bottom_lo, bottom_hi)), "query box must not touch top body");
+    bodies.wake_in_aabb(bottom_lo, bottom_hi);
+    assert!(bodies.list.iter().all(|b| !b.asleep), "waking the bottom body must wake all 3 bodies in its island immediately");
+
+    // Let them sleep again, then verify direct wake (`list[0].asleep = false`) wakes all 3 in the exact same step.
+    t = 0.0;
+    while bodies.busy() > 0 && t < 8.0 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        t += 1.0 / 60.0;
+    }
+    assert!(bodies.list.iter().all(|b| b.asleep));
+    bodies.list[0].asleep = false;
+    let mut rest_budget = 4;
+    bodies.step(STEP, &mut rest_budget);
+    assert!(bodies.list.iter().all(|b| !b.asleep), "waking the bottom body must wake all 3 in the same step");
+}
+
+#[test]
+fn hybrid_persist_policy_keeps_structural_bodies_and_pours_brittle_rubble() {
+    let ground = city::ground(X, Z);
+    // Unit policy checks on `qualifies_for_persist_sleep`.
+    let wood_prop = Body::new(1, block([6, 6, 6], kind(crate::kinds::WOOD, OWN)), [6, 6, 6], [X, ground + 10, Z]); // 216 cells wood
+    assert!(wood_prop.qualifies_for_persist_sleep());
+
+    let small_brick = Body::new(2, block([6, 6, 6], kind(BRICK, OWN)), [6, 6, 6], [X, ground + 10, Z]); // 216 cells brittle < 250
+    assert!(!small_brick.qualifies_for_persist_sleep());
+
+    let big_brick = Body::new(3, block([8, 6, 6], kind(BRICK, OWN)), [8, 6, 6], [X, ground + 10, Z]); // 288 cells brittle >= 250
+    assert!(big_brick.qualifies_for_persist_sleep());
+
+    let mut lump = Body::new(4, block([8, 6, 6], kind(crate::kinds::WOOD, OWN)), [8, 6, 6], [X, ground + 10, Z]);
+    lump.lump = true;
+    assert!(!lump.qualifies_for_persist_sleep());
+
+    let mut passing = Body::new(5, block([8, 6, 6], kind(crate::kinds::WOOD, OWN)), [8, 6, 6], [X, ground + 10, Z]);
+    passing.passing = true;
+    assert!(!passing.qualifies_for_persist_sleep());
+
+    let tiny = Body::new(6, block([4, 4, 4], kind(crate::kinds::WOOD, OWN)), [4, 4, 4], [X, ground + 10, Z]); // 64 < SMALL
+    assert!(!tiny.qualifies_for_persist_sleep());
+
+    // End-to-end check: structural prop sleeps in place while small brittle masonry converts back to world cells.
+    let mut bodies = Bodies::new();
+    bodies.persist_debris = true;
+    let mut prop = wood_prop;
+    prop.persist_sleep = prop.qualifies_for_persist_sleep();
+    let mut rubble_block = Body::new(7, block([6, 6, 6], kind(BRICK, OWN)), [6, 6, 6], [X + 30, ground + 10, Z]);
+    rubble_block.persist_sleep = rubble_block.qualifies_for_persist_sleep();
+    bodies.list.push(prop);
+    bodies.list.push(rubble_block);
+
+    let mut t = 0.0f32;
+    while bodies.busy() > 0 && t < 8.0 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        t += 1.0 / 60.0;
+    }
+    assert_eq!(bodies.list.len(), 1, "brittle masonry < 250 cells must pour into world cells while structural prop persists");
+    assert_eq!(bodies.list[0].id, 1);
+    assert!(bodies.list[0].asleep);
+}
+
+#[test]
+fn bodies_broadphase_query_and_raycast_find_expected_bodies() {
+    let ground = city::ground(X, Z);
+    let mut bodies = Bodies::new();
+    bodies.list.push(Body::new(1, block([8, 8, 8], kind(crate::kinds::WOOD, OWN)), [8, 8, 8], [X, ground + 10, Z]));
+    bodies.list.push(Body::new(2, block([8, 8, 8], kind(crate::kinds::WOOD, OWN)), [8, 8, 8], [X + 40, ground + 10, Z]));
+    bodies.list.push(Body::new(3, block([8, 8, 8], kind(crate::kinds::WOOD, OWN)), [8, 8, 8], [X + 20, ground + 50, Z]));
+    bodies.rebuild_broadphase();
+
+    let mut hits = Vec::new();
+    bodies.broadphase_query_aabb(
+        Aabb::new([X as f32 - 2.0, (ground + 8) as f32, Z as f32 - 2.0], [X as f32 + 12.0, (ground + 20) as f32, Z as f32 + 12.0]),
+        &mut hits,
+    );
+    assert_eq!(hits, vec![0]);
+
+    let origin = [X as f32 - 10.0, (ground + 14) as f32, (Z + 4) as f32];
+    let inv_dir = [1.0, f32::INFINITY, f32::INFINITY];
+    bodies.broadphase_raycast(origin, inv_dir, 100.0, &mut hits);
+    assert_eq!(hits, vec![0, 1], "horizontal +X ray must hit bodies 0 and 1 and skip elevated body 2");
+}
+
+#[test]
+fn systemic_hinge_anchor_destruction_drops_door() {
+    let ground = city::ground(X, Z);
+    let y0 = ground + 90;
+    let mut bodies = Bodies::new();
+
+    // Build a solid concrete doorframe post high above the street so the door hangs over open air.
+    let post: Vec<Run> = (y0..y0 + 16)
+        .map(|y| Run { x0: X, x1: X + 1, y, z: Z, kind: kind(CONCRETE, OWN) })
+        .collect();
+    bodies.ground.push(Edit::Runs(post), false, None);
+    assert!(bodies.ground.solid(X, y0 + 8, Z), "anchor voxel must start solid");
+
+    // Spawn a wooden door panel beside the post with open air underneath it.
+    let door_size = [8, 12, 2];
+    let door = Body::new(1, block(door_size, kind(WOOD, OWN)), door_size, [X + 2, y0 + 2, Z]).seat(bodies.origin);
+    let initial_y = door.pos[1];
+    bodies.list.push(door);
+    bodies.next = 2;
+
+    // Hinge the door to the world doorframe voxel `(X, y0 + 8, Z)`.
+    let pivot = [(X + 2) as f32, (y0 + 8) as f32, Z as f32 + 1.0];
+    let jid = bodies.add_hinge(0, 1, pivot, [0.0, 1.0, 0.0], [X, y0 + 8, Z]);
+    assert_ne!(jid, 0, "hinge creation must return a non-zero joint id");
+    assert_eq!(bodies.joints.active_count(), 1);
+
+    // Hold for 0.6 s: the hinge supports the door against gravity and prevents solidification.
+    for _ in 0..36 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    assert_eq!(bodies.joints.active_count(), 1, "hinge must stay intact while its world voxel stands");
+    assert_eq!(bodies.list.len(), 1, "hinged door must remain a dynamic body");
+    let y_held = bodies.list[0].pos[1];
+    assert!(
+        (y_held - initial_y).abs() < 1.5,
+        "hinged door must stay suspended near initial_y={initial_y:.2} (got {y_held:.2})"
+    );
+
+    // Destroy the world voxel anchoring the hinge via `blast`: the joint must snap automatically.
+    bodies.blast([X, y0 + 8, Z], 4, None, false);
+    assert!(!bodies.ground.solid(X, y0 + 8, Z), "blast must clear the hinge anchor voxel");
+    assert_eq!(bodies.joints.active_count(), 0, "destroying the anchor voxel must snap the hinge automatically");
+
+    // Step another 0.5 s: the unhinged door falls freely under gravity.
+    for _ in 0..30 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    let door_after = bodies.list.iter().find(|b| b.id == 1).expect("door should still be falling in air");
+    assert!(
+        door_after.pos[1] < initial_y - 6.0 && door_after.vel[1] < -20.0,
+        "unhinged door must fall under gravity (initial_y={initial_y:.2}, pos_y={:.2}, vel_y={:.2})",
+        door_after.pos[1],
+        door_after.vel[1]
+    );
+}
+
+#[test]
+fn systemic_burning_wood_floats_and_extinguishes_in_water() {
+    let ground = city::ground(X, Z);
+    let sea_y = (ground + 70) as f32;
+    let mut bodies = Bodies::new();
+    bodies.set_env(Some(sea_y), 0.0);
+
+    // Drop a burning wooden crate from above the sea plane so it plunges underwater,
+    // quenches with steam puffs, and floats near its hydrostatic equilibrium waterline.
+    let wood = kind(WOOD, OWN);
+    let size = [6, 4, 6];
+    let mut crate_body = Body::new(1, block(size, wood), size, [X, sea_y as i32 + 10, Z]);
+    crate_body.persist_sleep = true;
+    bodies.list.push(crate_body);
+    bodies.next = 2;
+
+    // Ignite bottom and middle cells of the wooden crate.
+    assert!(bodies.fire.ignite_body(1, [2, 0, 2], wood));
+    assert!(bodies.fire.ignite_body(1, [3, 1, 3], wood));
+    assert!(bodies.fire.ignite_body(1, [2, 2, 2], wood));
+    assert!(bodies.fire.dynamic_cell_count() >= 3);
+
+    let steam_kind = kind(WATER, crate::kinds::WHITE) as u32;
+    let mut saw_steam = false;
+    let mut min_y = f32::MAX;
+    for _ in 0..240 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        if let Some(b) = bodies.list.iter().find(|b| b.id == 1) {
+            min_y = min_y.min(b.pos[1]);
+        }
+        let mut i = 0;
+        while i < bodies.out.len() {
+            let tag = bodies.out[i];
+            let len = bodies.out[i + 1] as usize;
+            if tag == DUST && len >= 5 && bodies.out[i + 5] == steam_kind {
+                saw_steam = true;
+            }
+            i += 2 + len;
+        }
+    }
+
+    let b = bodies.list.iter().find(|b| b.id == 1).expect("wooden body must remain afloat");
+    assert!(saw_steam, "water quenching dynamic fire must emit steam DUST puffs");
+    assert_eq!(
+        bodies.fire.dynamic_cell_count(),
+        0,
+        "plunging burning wood into water must extinguish its flames"
+    );
+    // Equilibrium COM of a 4-cell wood block (rho=0.6 vs 1.025) sits ~0.34 cells below sea_y.
+    assert!(
+        b.pos[1] > sea_y - 3.0 && b.pos[1] < sea_y + 3.0,
+        "wooden crate must float near sea_y={sea_y:.1} (got pos_y={:.2}, min_y={min_y:.2}, ground={ground})",
+        b.pos[1]
+    );
+}
+
+#[test]
+fn systemic_bullet_penetrates_wood_and_hits_ragdoll() {
+    use crate::ragdoll::{BoneId, POSE_WIRE_BYTES, RagdollMode, unpack_pose};
+
+    let ground = city::ground(X, Z);
+    let base_y = ground + 90;
+    let mut bodies = Bodies::new();
+
+    // Build a concrete floor platform and a 1-cell wooden wall panel in front of the ragdoll.
+    let mut runs: Vec<Run> = Vec::new();
+    for z in Z - 12..=Z + 12 {
+        runs.push(Run { x0: X - 10, x1: X + 40, y: base_y - 1, z, kind: kind(CONCRETE, OWN) });
+    }
+    for y in base_y..base_y + 22 {
+        for z in Z - 6..=Z + 6 {
+            runs.push(Run { x0: X + 10, x1: X + 11, y, z, kind: kind(WOOD, OWN) });
+        }
+    }
+    bodies.ground.push(Edit::Runs(runs), false, None);
+
+    // Spawn a standing active ragdoll behind the wood wall.
+    let rid = bodies.ragdoll_spawn([(X + 22) as f32, base_y as f32, Z as f32], 0.0);
+    assert_eq!(bodies.ragdolls.len(), 1);
+    assert_eq!(bodies.ragdolls[0].ragdoll.mode, RagdollMode::Locomotion);
+
+    let chest = bodies.origin.told(bodies.ragdolls[0].ragdoll.bones[BoneId::Chest.index()].pos);
+    let panel_cell = [X + 10, chest[1].floor() as i32, chest[2].floor() as i32];
+    assert!(bodies.ground.solid(panel_cell[0], panel_cell[1], panel_cell[2]), "wood panel must stand before shot");
+
+    // Fire a 5.56mm rifle bullet straight through the wood panel into the ragdoll's chest.
+    let pid = bodies.ballistics_fire(
+        crate::ballistics::Caliber::Rifle556,
+        [(X + 2) as f32, chest[1], chest[2]],
+        [1.0, 0.0, 0.0],
+    );
+    assert_ne!(pid, 0);
+
+    bodies.out.clear();
+    bodies.advance(1.0 / 60.0);
+
+    // 1. Wood panel was penetrated and chipped out.
+    assert!(
+        !bodies.ground.solid(panel_cell[0], panel_cell[1], panel_cell[2]),
+        "rifle bullet must punch through and chip wood panel cell {panel_cell:?}"
+    );
+    // 2. Ragdoll behind panel took the chest impact and entered HitReaction.
+    assert_eq!(
+        bodies.ragdolls[0].ragdoll.mode,
+        RagdollMode::HitReaction,
+        "penetrating rifle bullet must trigger ragdoll HitReaction"
+    );
+    assert!(
+        bodies.ragdolls[0].ragdoll.bones[BoneId::Chest.index()].vel[0] > 0.1,
+        "chest bone must gain forward +X velocity from bullet momentum transfer"
+    );
+
+    // 3. `POSE` (tag 14) record emitted with 1 + 17 = 18 payload words unpacking cleanly to 67 bytes.
+    let mut unpacked_pose = None;
+    let mut i = 0;
+    while i < bodies.out.len() {
+        let tag = bodies.out[i];
+        let len = bodies.out[i + 1] as usize;
+        if tag == POSE {
+            assert_eq!(len, 18, "POSE record payload must be ragdoll_id + 17 packed u32 words");
+            assert_eq!(bodies.out[i + 2], rid);
+            let mut padded = [0u8; 68];
+            for k in 0..17 {
+                padded[k * 4..k * 4 + 4].copy_from_slice(&bodies.out[i + 3 + k].to_le_bytes());
+            }
+            let raw: [u8; POSE_WIRE_BYTES] = padded[..POSE_WIRE_BYTES].try_into().unwrap();
+            unpacked_pose = Some(unpack_pose(&raw));
+        }
+        i += 2 + len;
+    }
+    let pose = unpacked_pose.expect("Bodies::advance must emit a POSE (tag 14) wire record");
+    assert_eq!(pose.mode, RagdollMode::HitReaction);
+    assert!(pose.pelvis_pos.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn systemic_mirror_laser_ignites_wood_around_corner() {
+    let ground = city::ground(X, Z);
+    let y0 = ground + 95;
+    let mut bodies = Bodies::new();
+
+    // Build:
+    // - A concrete baffle wall between `(X, y0, Z)` and `(X + 40, y0, Z)` blocking direct sight.
+    // - A `POLISHED | STEEL` mirror wall at `z = Z + 20` (facing `-Z`).
+    // - A flammable `WOOD` wall around the corner at `x = X + 40`.
+    let mut runs: Vec<Run> = Vec::new();
+    for y in y0 - 2..=y0 + 2 {
+        for z in Z - 5..=Z + 5 {
+            runs.push(Run { x0: X + 20, x1: X + 21, y, z, kind: kind(CONCRETE, OWN) });
+            runs.push(Run { x0: X + 40, x1: X + 41, y, z, kind: kind(WOOD, OWN) });
+        }
+        runs.push(Run {
+            x0: X + 14,
+            x1: X + 28,
+            y,
+            z: Z + 20,
+            kind: kind(crate::kinds::STEEL, OWN) | crate::kinds::POLISHED,
+        });
+    }
+    bodies.ground.push(Edit::Runs(runs), false, None);
+
+    // Fire a 45-degree laser toward `(1, 0, 1)`: bounces off the polished mirror at `z = Z + 20`
+    // into `(1, 0, -1)` around the concrete corner and strikes the wood wall at `x = X + 40`.
+    let origin = [X as f32 + 0.5, y0 as f32 + 0.5, Z as f32 + 0.5];
+    let segs = bodies.beams_fire(origin, [1.0, 0.0, 1.0], 200.0, 0.1);
+    assert!(segs >= 2, "laser must bounce off the POLISHED mirror (segments={segs})");
+    assert!(
+        bodies
+            .last_beam
+            .events
+            .iter()
+            .any(|e| matches!(e, crate::beams::BeamEvent::MirrorBounce { .. })),
+        "expected a MirrorBounce event off POLISHED steel"
+    );
+    assert!(
+        bodies
+            .last_beam
+            .events
+            .iter()
+            .any(|e| matches!(e, crate::beams::BeamEvent::IgniteVoxel { cell } if cell[0] == X + 40)),
+        "expected reflected beam to ignite the wood wall at x={} (events={:?})",
+        X + 40,
+        bodies.last_beam.events
+    );
+    assert!(
+        !bodies.fire.alight.is_empty(),
+        "ignited wood voxel around the corner must be live in `Bodies.fire.alight`"
+    );
+    assert!(
+        bodies.fire.alight.keys().any(|c| c[0] == X + 40),
+        "alight cell must lie on the around-the-corner wood wall"
+    );
+
+    // Advance simulation: fire emits `FIRE` record and thermal map cools smoothly.
+    bodies.out.clear();
+    bodies.advance(0.1);
+    let mut saw_fire = false;
+    let mut i = 0;
+    while i < bodies.out.len() {
+        if bodies.out[i] == FIRE {
+            saw_fire = true;
+        }
+        i += 2 + bodies.out[i + 1] as usize;
+    }
+    assert!(saw_fire, "burning wood wall ignited by reflected laser must emit FIRE output");
+}
+
+#[test]
+fn systemic_timesliced_support_job_no_stall() {
+    let ground = city::ground(X, Z);
+    let y0 = ground + 80;
+    let mut bodies = Bodies::new();
+
+    // Place an unsupported 10x6x10 (600 cells >= SMALL) floating brick slab well inside a 160x128x160 box.
+    let mut runs: Vec<Run> = Vec::new();
+    for y in y0..y0 + 6 {
+        for z in Z - 5..Z + 5 {
+            runs.push(Run { x0: X - 5, x1: X + 5, y, z, kind: kind(BRICK, OWN) });
+        }
+    }
+    bodies.ground.push(Edit::Runs(runs), false, None);
+    assert!(bodies.ground.solid(X, y0 + 2, Z));
+
+    // Enqueue a time-sliced SupportJob onto Bodies.
+    bodies.enqueue_support_job([X - 80, y0 - 32, Z - 80], [160, 128, 160], None);
+    assert_eq!(bodies.support_jobs.len(), 1);
+
+    let mut slices = 0usize;
+    let mut prev_progress = 0.0f32;
+    let mut max_slice_ms = 0.0f64;
+    while !bodies.support_jobs.is_empty() && slices < 500 {
+        let p = bodies.support_jobs[0].progress();
+        assert!(p >= prev_progress - 1e-6, "SupportJob progress must be monotonic ({p} < {prev_progress})");
+        prev_progress = p;
+        bodies.out.clear();
+        let t0 = std::time::Instant::now();
+        bodies.advance(1.0 / 60.0);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        max_slice_ms = max_slice_ms.max(ms);
+        slices += 1;
+    }
+    eprintln!(
+        "systemic SupportJob(160x128x160, budget=50_000): {slices} slices, max_slice={max_slice_ms:.2} ms, spawned_bodies={}",
+        bodies.list.len()
+    );
+    assert!(bodies.support_jobs.is_empty(), "SupportJob must finish within 500 slices");
+    assert!(slices > 1, "160x128x160 SupportJob must advance incrementally across multiple frames (slices={slices})");
+    assert!(
+        !bodies.ground.solid(X, y0 + 2, Z),
+        "finished SupportJob must remove unsupported slab cells from Ground"
+    );
+    assert!(
+        !bodies.list.is_empty() && bodies.list.iter().map(|b| b.count).sum::<usize>() == 600,
+        "finished SupportJob must spawn the 600-cell unsupported slab as a dynamic body via `take()`"
+    );
+    #[cfg(not(debug_assertions))]
+    assert!(
+        max_slice_ms < 25.0,
+        "time-sliced SupportJob per-frame step must stay bounded (got max={max_slice_ms:.2} ms)"
+    );
+}
+
+#[test]
+fn bullet_carves_glass_window_on_steel_frame_without_damaging_steel() {
+    let mut bodies = Bodies::new();
+    let ground = city::ground(X, Z);
+    let base_y = ground + 20;
+
+    // Build a dynamic body resembling a vehicle side/cabin: 12x8x6 steel frame with a 6x4 glass
+    // window on the -Z face and a lamp cell on the lower-left steel corner.
+    let size = [12, 8, 6];
+    let mut cells = vec![0 as Kind; size[0] * size[1] * size[2]];
+    let at_idx = |x: usize, y: usize, z: usize| x + size[0] * (z + size[2] * y);
+    for y in 0..size[1] {
+        for z in 0..size[2] {
+            for x in 0..size[0] {
+                let border = x == 0 || x == size[0] - 1 || y == 0 || y == size[1] - 1 || z == 0 || z == size[2] - 1;
+                if !border {
+                    continue;
+                }
+                let is_window = z == 0 && (3..9).contains(&x) && (3..7).contains(&y);
+                let is_lamp = z == 0 && x == 1 && y == 1;
+                cells[at_idx(x, y, z)] = if is_window {
+                    kind(GLASS, OWN)
+                } else if is_lamp {
+                    kind(crate::kinds::LAMP, OWN)
+                } else {
+                    kind(crate::kinds::STEEL, OWN)
+                };
+            }
+        }
+    }
+    let born = [X + 10, base_y, Z + 10];
+    let mut body = Body::new(1, cells, size, born);
+    body.pos = bodies.origin.heard([born[0] as f32 + body.com[0], born[1] as f32 + body.com[1], born[2] as f32 + body.com[2]]);
+    bodies.next = 2;
+    let count_mat = |b: &Body, mat: u8| b.cells.iter().filter(|&&k| k != 0 && material(k) == mat).count();
+    let glass_before = count_mat(&body, GLASS);
+    let steel_before = count_mat(&body, crate::kinds::STEEL);
+    let lamp_before = count_mat(&body, crate::kinds::LAMP);
+    assert_eq!(glass_before, 24);
+    assert_eq!(lamp_before, 1);
+    bodies.list.push(body);
+
+    // 1. Shoot a 5.56 rifle bullet straight into the center of the GLASS window.
+    bodies.ballistics_fire(
+        crate::ballistics::Caliber::Rifle556,
+        [(born[0] + 6) as f32 + 0.5, (born[1] + 5) as f32 + 0.5, (born[2] - 12) as f32],
+        [0.0, 0.0, 1.0],
+    );
+    bodies.out.clear();
+    bodies.advance(1.0 / 60.0);
+
+    let b = bodies.list.iter().find(|b| b.id == 1).expect("steel frame body must survive window shatter");
+    let glass_after = count_mat(b, GLASS);
+    let steel_after = count_mat(b, crate::kinds::STEEL);
+    assert!(
+        glass_after < glass_before.saturating_sub(4),
+        "rifle shot must shatter multiple GLASS cells out of the window (before={glass_before}, after={glass_after})"
+    );
+    assert_eq!(
+        steel_after, steel_before,
+        "shattering the glass window must not carve adjacent STEEL frame cells"
+    );
+
+    let mut saw_glass_dust = false;
+    let mut i = 0;
+    while i < bodies.out.len() {
+        let tag = bodies.out[i];
+        let len = bodies.out[i + 1] as usize;
+        if tag == DUST && len >= 5 && (bodies.out[i + 5] & 15) == GLASS as u32 && bodies.out[i + 6] >= 1 {
+            saw_glass_dust = true;
+        }
+        i += 2 + len;
+    }
+    assert!(saw_glass_dust, "shattering dynamic-body glass must emit MAT_GLASS DUST record");
+
+    // 2. Shoot the STEEL corner directly: steel stays intact and emits STEEL DUST for sparks.
+    let b_pos = bodies.origin.told(bodies.list.iter().find(|b| b.id == 1).unwrap().pos);
+    let b_com = bodies.list.iter().find(|b| b.id == 1).unwrap().com;
+    let b_rot = bodies.list.iter().find(|b| b.id == 1).unwrap().rot;
+    let steel_world = add(b_pos, turn(b_rot, sub([0.5, 0.5, 0.5], b_com)));
+    bodies.ballistics_fire(
+        crate::ballistics::Caliber::Rifle556,
+        [steel_world[0], steel_world[1], steel_world[2] - 12.0],
+        [0.0, 0.0, 1.0],
+    );
+    bodies.out.clear();
+    bodies.advance(1.0 / 60.0);
+    let b2 = bodies.list.iter().find(|b| b.id == 1).unwrap();
+    assert_eq!(count_mat(b2, crate::kinds::STEEL), steel_before, "rifle round must not carve STEEL frame");
+    let mut saw_steel_dust = false;
+    let mut j = 0;
+    while j < bodies.out.len() {
+        let tag = bodies.out[j];
+        let len = bodies.out[j + 1] as usize;
+        if tag == DUST && len >= 5 && (bodies.out[j + 5] & 15) == crate::kinds::STEEL as u32 && bodies.out[j + 6] >= 2 {
+            saw_steel_dust = true;
+        }
+        j += 2 + len;
+    }
+    assert!(saw_steel_dust, "hitting STEEL on a dynamic body must emit STEEL DUST for sparks");
+
+    // 3. Shoot the LAMP cell: lamp shatters out cleanly.
+    let b_pos = bodies.origin.told(b2.pos);
+    let lamp_world = add(b_pos, turn(b2.rot, sub([1.5, 1.5, 0.5], b2.com)));
+    bodies.ballistics_fire(
+        crate::ballistics::Caliber::Rifle556,
+        [lamp_world[0], lamp_world[1], lamp_world[2] - 12.0],
+        [0.0, 0.0, 1.0],
+    );
+    bodies.out.clear();
+    bodies.advance(1.0 / 60.0);
+    let b3 = bodies.list.iter().find(|b| b.id == 1).unwrap();
+    assert_eq!(count_mat(b3, crate::kinds::LAMP), 0, "rifle shot must shatter LAMP cell on dynamic body");
+}
+
+#[test]
+fn bullet_carves_wood_and_plaster_and_kicks_light_prop_within_stability_cap() {
+    let mut bodies = Bodies::new();
+    let ground = city::ground(X, Z);
+    let base_y = ground + 25;
+
+    // 4x4x4 solid WOOD crate (64 cells * 0.6 kg = 38.4 kg).
+    let size = [4, 4, 4];
+    let cells = vec![kind(WOOD, OWN); 64];
+    let born = [X + 20, base_y, Z + 20];
+    let mut crate_body = Body::new(1, cells, size, born);
+    crate_body.pos = bodies.origin.heard([born[0] as f32 + crate_body.com[0], born[1] as f32 + crate_body.com[1], born[2] as f32 + crate_body.com[2]]);
+    bodies.list.push(crate_body);
+
+    // 6x6x1 PLASTER panel beside it.
+    let p_size = [6, 6, 1];
+    let p_cells = vec![kind(crate::kinds::PLASTER, OWN); 36];
+    let p_born = [X + 40, base_y, Z + 20];
+    let mut plaster_body = Body::new(2, p_cells, p_size, p_born);
+    plaster_body.pos = bodies.origin.heard([p_born[0] as f32 + plaster_body.com[0], p_born[1] as f32 + plaster_body.com[1], p_born[2] as f32 + plaster_body.com[2]]);
+    bodies.list.push(plaster_body);
+    bodies.next = 3;
+
+    // Shoot the wooden crate slightly off-center with 5.56 rifle.
+    bodies.ballistics_fire(
+        crate::ballistics::Caliber::Rifle556,
+        [(born[0] + 3) as f32 + 0.5, (born[1] + 2) as f32 + 0.5, (born[2] - 10) as f32],
+        [0.0, 0.0, 1.0],
+    );
+    // Shoot the plaster panel center with 5.56 rifle.
+    bodies.ballistics_fire(
+        crate::ballistics::Caliber::Rifle556,
+        [(p_born[0] + 3) as f32 + 0.5, (p_born[1] + 3) as f32 + 0.5, (p_born[2] - 10) as f32],
+        [0.0, 0.0, 1.0],
+    );
+    bodies.out.clear();
+    bodies.advance(1.0 / 60.0);
+
+    let wood = bodies.list.iter().find(|b| b.id == 1).expect("wooden crate survives single bullet");
+    assert!(wood.count < 64, "rifle bullet must chip WOOD cells out of dynamic crate (left={})", wood.count);
+    let speed_z = wood.vel[2];
+    let speed = dot(wood.vel, wood.vel).sqrt();
+    let spin = dot(wood.spin, wood.spin).sqrt();
+    assert!(
+        speed_z > 3.0 && speed <= 90.0 && speed.is_finite(),
+        "light wooden crate must receive crisp bounded forward kick (vel={:?}, speed={speed:.2})",
+        wood.vel
+    );
+    assert!(
+        spin > 0.25 && spin <= 15.0 && spin.is_finite(),
+        "off-center hit on wooden crate must impart bounded tumble spin (spin={:?}, mag={spin:.2})",
+        wood.spin
+    );
+
+    let plaster = bodies.list.iter().find(|b| b.id == 2).expect("plaster panel survives single bullet");
+    assert!(plaster.count < 36, "rifle bullet must chip PLASTER cells out of dynamic panel (left={})", plaster.count);
+}
+
+#[test]
+fn shrapnel_shatters_dynamic_body_glass() {
+    let mut bodies = Bodies::new();
+    let ground = city::ground(X, Z);
+    let base_y = ground + 30;
+
+    // 10x10x1 GLASS pane hovering 10 cells away from a shockwave blast with 48 shrapnel rays.
+    let size = [10, 10, 1];
+    let cells = vec![kind(GLASS, OWN); 100];
+    let born = [X + 15, base_y, Z + 15];
+    let mut pane = Body::new(1, cells, size, born);
+    pane.pos = bodies.origin.heard([born[0] as f32 + pane.com[0], born[1] as f32 + pane.com[1], born[2] as f32 + pane.com[2]]);
+    bodies.list.push(pane);
+    bodies.next = 2;
+
+    bodies.shockwave_blast(
+        [(born[0] + 5) as f32, (born[1] + 5) as f32, (born[2] - 8) as f32],
+        12.0,
+        200.0,
+        48,
+    );
+    let mut saw_glass_dust = false;
+    for _ in 0..8 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        let mut i = 0;
+        while i < bodies.out.len() {
+            let tag = bodies.out[i];
+            let len = bodies.out[i + 1] as usize;
+            if tag == DUST && len >= 5 && (bodies.out[i + 5] & 15) == GLASS as u32 {
+                saw_glass_dust = true;
+            }
+            i += 2 + len;
+        }
+    }
+    let remaining_glass: usize = bodies
+        .list
+        .iter()
+        .map(|b| b.cells.iter().filter(|&&k| k != 0 && material(k) == GLASS).count())
+        .sum();
+    assert!(
+        remaining_glass < 100,
+        "blast shrapnel must shatter GLASS cells on nearby dynamic pane (remaining={remaining_glass})"
+    );
+    assert!(saw_glass_dust, "shrapnel shattering dynamic-body glass must emit MAT_GLASS DUST");
+}

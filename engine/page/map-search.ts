@@ -2,6 +2,7 @@
 // recent searches persistence, screen-space pin clustering, and vector category icons.
 import type { MapData } from './nav-data.ts'
 import type { PlacesPayload } from './neighborhood.ts'
+import { save } from './save.ts'
 
 export type SearchIconId =
   | 'coffee'
@@ -130,7 +131,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'coffee',
     label: 'Coffee Shops',
     singular: 'Coffee Shop',
-    color: '#c97b38',
+    color: '#232b36',
     icon: 'coffee',
     pill: true,
     aliases: ['coffee', 'coffee shop', 'coffee shops', 'cafe', 'cafes', 'espresso', 'latte', 'tea', 'boba', 'roaster', 'roasters'],
@@ -140,7 +141,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'restaurants',
     label: 'Restaurants',
     singular: 'Restaurant',
-    color: '#f27c24',
+    color: '#252c36',
     icon: 'utensils',
     pill: true,
     aliases: ['restaurant', 'restaurants', 'food', 'dining', 'dinner', 'lunch', 'eat', 'kitchen', 'sushi', 'ramen', 'thai', 'italian', 'mexican', 'chinese', 'indian'],
@@ -150,7 +151,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'fast_food',
     label: 'Fast Food',
     singular: 'Fast Food',
-    color: '#eb9428',
+    color: '#242b35',
     icon: 'burger',
     pill: true,
     aliases: ['fast food', 'burger', 'burgers', 'pizza', 'pizzeria', 'taco', 'tacos', 'taqueria', 'sandwich', 'burrito', 'quick bite'],
@@ -160,7 +161,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'barbershop',
     label: 'Barbershops',
     singular: 'Barber Shop',
-    color: '#d9a432',
+    color: '#222a34',
     icon: 'scissors',
     pill: true,
     aliases: ['barbershop', 'barbershops', 'barber', 'barbers', 'barber shop', 'barber shops', 'haircut', 'haircuts', 'fade', 'shave'],
@@ -170,7 +171,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'parks',
     label: 'Parks',
     singular: 'Park',
-    color: '#32b866',
+    color: '#1f2c2d',
     icon: 'tree',
     pill: true,
     aliases: ['park', 'parks', 'plaza', 'plazas', 'square', 'garden', 'gardens', 'hike', 'hikes', 'trail', 'beach', 'overlook', 'green'],
@@ -180,7 +181,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'landmarks',
     label: 'Landmarks',
     singular: 'Landmark',
-    color: '#8e62f5',
+    color: '#242b38',
     icon: 'star',
     pill: true,
     aliases: ['landmark', 'landmarks', 'sights', 'sightseeing', 'attraction', 'attractions', 'museum', 'museums', 'bridge', 'tower', 'pier', 'monument'],
@@ -190,7 +191,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'hospitals',
     label: 'Hospitals',
     singular: 'Hospital',
-    color: '#e64757',
+    color: '#2b252c',
     icon: 'cross',
     pill: true,
     aliases: ['hospital', 'hospitals', 'medical', 'medical center', 'clinic', 'clinics', 'urgent care', 'emergency', 'er', 'doctor', 'health', 'walk in'],
@@ -203,7 +204,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'gas',
     label: 'Gas Stations',
     singular: 'Gas Station',
-    color: '#3a98fa',
+    color: '#202a36',
     icon: 'fuel',
     pill: true,
     aliases: ['gas', 'gas station', 'gas stations', 'fuel', 'petrol', 'chevron', 'shell'],
@@ -218,7 +219,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'bars',
     label: 'Bars',
     singular: 'Bar & Tavern',
-    color: '#b05cf0',
+    color: '#252936',
     icon: 'martini',
     pill: true,
     aliases: ['bar', 'bars', 'pub', 'pubs', 'tavern', 'cocktail', 'cocktails', 'drinks', 'nightlife', 'brewery', 'lounge', 'wine bar'],
@@ -228,7 +229,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'groceries',
     label: 'Groceries',
     singular: 'Grocery',
-    color: '#29b69c',
+    color: '#1f2b30',
     icon: 'bag',
     pill: true,
     aliases: ['grocery', 'groceries', 'supermarket', 'supermarkets', 'market', 'markets', 'corner store', 'deli', 'farmers market', 'convenience'],
@@ -238,7 +239,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'pharmacies',
     label: 'Pharmacies',
     singular: 'Pharmacy',
-    color: '#de546d',
+    color: '#282630',
     icon: 'pill',
     pill: true,
     aliases: ['pharmacy', 'pharmacies', 'drugstore', 'drugstores', 'medicine', 'rx', 'walgreens', 'cvs'],
@@ -248,7 +249,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'gyms',
     label: 'Gyms',
     singular: 'Fitness Studio',
-    color: '#33b3d6',
+    color: '#1f2a34',
     icon: 'dumbbell',
     pill: true,
     aliases: ['gym', 'gyms', 'fitness', 'workout', 'yoga', 'pilates', 'studio', 'athletic'],
@@ -258,7 +259,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'salons',
     label: 'Salons',
     singular: 'Hair & Beauty',
-    color: '#d98a4a',
+    color: '#252b34',
     icon: 'scissors',
     pill: false,
     aliases: ['salon', 'salons', 'hair salon', 'beauty', 'spa', 'nails', 'nail salon'],
@@ -268,7 +269,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'bakeries',
     label: 'Bakeries',
     singular: 'Bakery',
-    color: '#de8254',
+    color: '#262b34',
     icon: 'croissant',
     pill: false,
     aliases: ['bakery', 'bakeries', 'pastry', 'pastries', 'bread', 'donut', 'donuts', 'cake', 'ice cream', 'dessert', 'gelato'],
@@ -278,7 +279,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'bookstores',
     label: 'Bookstores',
     singular: 'Bookstore',
-    color: '#5b7bf5',
+    color: '#222a38',
     icon: 'book',
     pill: false,
     aliases: ['book', 'books', 'bookstore', 'bookstores', 'bookshop', 'library'],
@@ -288,7 +289,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'cinemas',
     label: 'Cinemas',
     singular: 'Cinema & Arts',
-    color: '#e3528c',
+    color: '#262835',
     icon: 'film',
     pill: false,
     aliases: ['cinema', 'cinemas', 'movie', 'movies', 'theater', 'theatre', 'theaters', 'film'],
@@ -298,7 +299,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'banks',
     label: 'Banks',
     singular: 'Bank',
-    color: '#6382a6',
+    color: '#212a36',
     icon: 'bank',
     pill: false,
     aliases: ['bank', 'banks', 'atm', 'credit union', 'vault'],
@@ -308,7 +309,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     id: 'shopping',
     label: 'Shopping',
     singular: 'Shop',
-    color: '#e36498',
+    color: '#242a34',
     icon: 'shop',
     pill: false,
     aliases: ['shop', 'shops', 'shopping', 'boutique', 'store', 'stores', 'florist', 'flowers', 'hardware', 'clothing', 'retail'],
@@ -342,27 +343,27 @@ function classifyShop(rawCat: string, nameNorm: string, tagline: string): { cate
     return { categoryId: c.id, label: 'Gas Station', color: c.color, icon: c.icon }
   }
   switch (rawCat) {
-    case 'coffee': return { categoryId: 'coffee', label: 'Coffee Shop', color: '#c97b38', icon: 'coffee' }
-    case 'burger': return { categoryId: 'fast_food', label: 'Burgers', color: '#eb9428', icon: 'burger' }
-    case 'pizza': return { categoryId: 'fast_food', label: 'Pizzeria', color: '#f27c24', icon: 'utensils' }
-    case 'restaurant': return { categoryId: 'restaurants', label: 'Restaurant', color: '#f27c24', icon: 'utensils' }
-    case 'bar': return { categoryId: 'bars', label: 'Bar & Tavern', color: '#b05cf0', icon: 'martini' }
-    case 'salon': return { categoryId: 'salons', label: 'Hair & Salon', color: '#d98a4a', icon: 'scissors' }
-    case 'bakery': return { categoryId: 'bakeries', label: 'Bakery', color: '#de8254', icon: 'croissant' }
-    case 'ice_cream': return { categoryId: 'bakeries', label: 'Ice Cream', color: '#e46b8c', icon: 'croissant' }
-    case 'supermarket': return { categoryId: 'groceries', label: 'Supermarket', color: '#29b69c', icon: 'bag' }
-    case 'grocery': return { categoryId: 'groceries', label: 'Grocery', color: '#29b69c', icon: 'bag' }
-    case 'corner_store': return { categoryId: 'groceries', label: 'Corner Market', color: '#29b69c', icon: 'bag' }
-    case 'market': return { categoryId: 'groceries', label: 'Farmers Market', color: '#29b69c', icon: 'bag' }
-    case 'pharmacy': return { categoryId: 'pharmacies', label: 'Pharmacy', color: '#de546d', icon: 'pill' }
-    case 'fitness': return { categoryId: 'gyms', label: 'Fitness Studio', color: '#33b3d6', icon: 'dumbbell' }
-    case 'books': return { categoryId: 'bookstores', label: 'Bookstore', color: '#5b7bf5', icon: 'book' }
-    case 'cinema': return { categoryId: 'cinemas', label: 'Cinema & Arts', color: '#e3528c', icon: 'film' }
-    case 'bank': return { categoryId: 'banks', label: 'Bank', color: '#6382a6', icon: 'bank' }
-    case 'florist': return { categoryId: 'shopping', label: 'Florist', color: '#45b57c', icon: 'tree' }
-    case 'hardware': return { categoryId: 'shopping', label: 'Hardware', color: '#c47b47', icon: 'shop' }
-    case 'service': return { categoryId: 'shopping', label: 'Services', color: '#6c8aa8', icon: 'shop' }
-    default: return { categoryId: 'shopping', label: 'Shop', color: '#e36498', icon: 'shop' }
+    case 'coffee': return { categoryId: 'coffee', label: 'Coffee Shop', color: '#232b36', icon: 'coffee' }
+    case 'burger': return { categoryId: 'fast_food', label: 'Burgers', color: '#242b35', icon: 'burger' }
+    case 'pizza': return { categoryId: 'fast_food', label: 'Pizzeria', color: '#252c36', icon: 'utensils' }
+    case 'restaurant': return { categoryId: 'restaurants', label: 'Restaurant', color: '#252c36', icon: 'utensils' }
+    case 'bar': return { categoryId: 'bars', label: 'Bar & Tavern', color: '#252936', icon: 'martini' }
+    case 'salon': return { categoryId: 'salons', label: 'Hair & Salon', color: '#252b34', icon: 'scissors' }
+    case 'bakery': return { categoryId: 'bakeries', label: 'Bakery', color: '#262b34', icon: 'croissant' }
+    case 'ice_cream': return { categoryId: 'bakeries', label: 'Ice Cream', color: '#262b34', icon: 'croissant' }
+    case 'supermarket': return { categoryId: 'groceries', label: 'Supermarket', color: '#1f2b30', icon: 'bag' }
+    case 'grocery': return { categoryId: 'groceries', label: 'Grocery', color: '#1f2b30', icon: 'bag' }
+    case 'corner_store': return { categoryId: 'groceries', label: 'Corner Market', color: '#1f2b30', icon: 'bag' }
+    case 'market': return { categoryId: 'groceries', label: 'Farmers Market', color: '#1f2b30', icon: 'bag' }
+    case 'pharmacy': return { categoryId: 'pharmacies', label: 'Pharmacy', color: '#282630', icon: 'pill' }
+    case 'fitness': return { categoryId: 'gyms', label: 'Fitness Studio', color: '#1f2a34', icon: 'dumbbell' }
+    case 'books': return { categoryId: 'bookstores', label: 'Bookstore', color: '#222a38', icon: 'book' }
+    case 'cinema': return { categoryId: 'cinemas', label: 'Cinema & Arts', color: '#262835', icon: 'film' }
+    case 'bank': return { categoryId: 'banks', label: 'Bank', color: '#212a36', icon: 'bank' }
+    case 'florist': return { categoryId: 'shopping', label: 'Florist', color: '#1f2c2d', icon: 'tree' }
+    case 'hardware': return { categoryId: 'shopping', label: 'Hardware', color: '#242a34', icon: 'shop' }
+    case 'service': return { categoryId: 'shopping', label: 'Services', color: '#212a36', icon: 'shop' }
+    default: return { categoryId: 'shopping', label: 'Shop', color: '#242a34', icon: 'shop' }
   }
 }
 
@@ -478,7 +479,7 @@ export function buildSearchIndex(map: MapData | null, places: PlacesPayload | nu
           neighborhood: hood,
           tagline: 'HOSPITAL MEDICAL CENTER',
           source: 'hospital',
-          color: '#e64757',
+          color: '#2b252c',
           icon: 'cross',
           priority: 18,
           nameNorm,
@@ -497,7 +498,7 @@ export function buildSearchIndex(map: MapData | null, places: PlacesPayload | nu
           neighborhood: hood,
           tagline: 'PARK',
           source: 'park',
-          color: '#32b866',
+          color: '#1f2c2d',
           icon: 'tree',
           priority: 16,
           nameNorm,
@@ -516,7 +517,7 @@ export function buildSearchIndex(map: MapData | null, places: PlacesPayload | nu
           neighborhood: hood,
           tagline: 'LANDMARK',
           source: 'landmark',
-          color: '#8e62f5',
+          color: '#242b38',
           icon: 'star',
           priority: 20,
           nameNorm,
@@ -535,7 +536,7 @@ export function buildSearchIndex(map: MapData | null, places: PlacesPayload | nu
           neighborhood: 'San Francisco',
           tagline: 'NEIGHBORHOOD',
           source: 'hood',
-          color: '#6b94c7',
+          color: '#202833',
           icon: 'pin',
           priority: 12,
           nameNorm,
@@ -566,7 +567,7 @@ export function buildSearchIndex(map: MapData | null, places: PlacesPayload | nu
         neighborhood: hood,
         tagline: label.toUpperCase(),
         source: 'plaza',
-        color: '#32b866',
+        color: '#1f2c2d',
         icon: 'tree',
         priority: pl.hero ? 17 : 11,
         nameNorm,
@@ -640,7 +641,7 @@ export function buildSearchIndex(map: MapData | null, places: PlacesPayload | nu
         neighborhood: hood,
         tagline: 'STREET',
         source: 'street',
-        color: '#6b94c7',
+        color: '#202833',
         icon: 'road',
         priority: acc.maxTier >= 2 ? 5 : 2,
         nameNorm,
@@ -888,13 +889,13 @@ export function clusterSearchPins(
   return { items, dots }
 }
 
-// ── Recents persistence (bounded, privacy-safe localStorage) ──
+// ── Recents persistence (bounded, kept in the save: save.prefs) ──
 const RECENTS_KEY = 'voxelwright.map.recents.v1'
 const MAX_RECENTS = 6
 
 export function loadRecents(): SearchRecent[] {
   try {
-    const raw = globalThis.localStorage?.getItem(RECENTS_KEY)
+    const raw = save.prefs.getItem(RECENTS_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
@@ -911,14 +912,14 @@ export function saveRecent(entry: SearchRecent): SearchRecent[] {
   const key = `${entry.kind}:${normalizeQuery(entry.label)}:${entry.categoryId ?? ''}`
   const next = [entry, ...prev.filter((r) => `${r.kind}:${normalizeQuery(r.label)}:${r.categoryId ?? ''}` !== key)].slice(0, MAX_RECENTS)
   try {
-    globalThis.localStorage?.setItem(RECENTS_KEY, JSON.stringify(next))
+    save.prefs.setItem(RECENTS_KEY, JSON.stringify(next))
   } catch { /* ignore storage quota/privacy mode */ }
   return next
 }
 
 export function clearRecents(): void {
   try {
-    globalThis.localStorage?.removeItem(RECENTS_KEY)
+    save.prefs.removeItem(RECENTS_KEY)
   } catch { /* ignore */ }
 }
 
@@ -950,12 +951,12 @@ export function iconSvg(icon: SearchIconId, size = 14): string {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`
 }
 
-/** Draws a razor-sharp miniature white category glyph centered at (0, 0) inside a map pin circle of radius ~r. */
-export function drawPinGlyph(ctx: CanvasRenderingContext2D, icon: SearchIconId, r: number): void {
+/** Draws a razor-sharp monochrome category glyph centered at (0, 0) inside a map pin circle of radius ~r. */
+export function drawPinGlyph(ctx: CanvasRenderingContext2D, icon: SearchIconId, r: number, ink = '#ede7dc'): void {
   const s = r * 0.56
   ctx.save()
-  ctx.strokeStyle = '#ffffff'
-  ctx.fillStyle = '#ffffff'
+  ctx.strokeStyle = ink
+  ctx.fillStyle = ink
   ctx.lineWidth = Math.max(1.3, r * 0.145)
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
@@ -1057,7 +1058,7 @@ export function drawPinGlyph(ctx: CanvasRenderingContext2D, icon: SearchIconId, 
     case 'pill':
       ctx.beginPath()
       ctx.moveTo(-s * 0.55, s * 0.55); ctx.lineTo(s * 0.55, -s * 0.55)
-      ctx.lineWidth = Math.max(2.4, r * 0.34)
+      ctx.lineWidth = Math.max(2.2, r * 0.32)
       ctx.stroke()
       break
     case 'dumbbell':
@@ -1067,9 +1068,66 @@ export function drawPinGlyph(ctx: CanvasRenderingContext2D, icon: SearchIconId, 
       ctx.moveTo(s * 0.58, -s * 0.58); ctx.lineTo(s * 0.58, s * 0.58)
       ctx.stroke()
       break
+    case 'croissant':
+      ctx.beginPath()
+      ctx.arc(0, s * 0.15, s * 0.78, Math.PI, 0)
+      ctx.closePath()
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.moveTo(-s * 0.28, -s * 0.5); ctx.lineTo(-s * 0.28, s * 0.15)
+      ctx.moveTo(s * 0.28, -s * 0.5); ctx.lineTo(s * 0.28, s * 0.15)
+      ctx.stroke()
+      break
+    case 'book':
+      ctx.beginPath()
+      ctx.roundRect(-s * 0.65, -s * 0.78, s * 1.3, s * 1.56, s * 0.16)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.moveTo(-s * 0.65, s * 0.42); ctx.lineTo(s * 0.65, s * 0.42)
+      ctx.stroke()
+      break
+    case 'film':
+      ctx.beginPath()
+      ctx.roundRect(-s * 0.78, -s * 0.62, s * 1.56, s * 1.24, s * 0.14)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.moveTo(-s * 0.38, -s * 0.62); ctx.lineTo(-s * 0.38, s * 0.62)
+      ctx.moveTo(s * 0.38, -s * 0.62); ctx.lineTo(s * 0.38, s * 0.62)
+      ctx.stroke()
+      break
+    case 'bank':
+      ctx.beginPath()
+      ctx.moveTo(-s * 0.82, -s * 0.22); ctx.lineTo(0, -s * 0.82); ctx.lineTo(s * 0.82, -s * 0.22); ctx.closePath()
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.moveTo(-s * 0.52, -s * 0.22); ctx.lineTo(-s * 0.52, s * 0.62)
+      ctx.moveTo(0, -s * 0.22); ctx.lineTo(0, s * 0.62)
+      ctx.moveTo(s * 0.52, -s * 0.22); ctx.lineTo(s * 0.52, s * 0.62)
+      ctx.moveTo(-s * 0.82, s * 0.62); ctx.lineTo(s * 0.82, s * 0.62)
+      ctx.stroke()
+      break
+    case 'shop':
+      ctx.beginPath()
+      ctx.roundRect(-s * 0.72, -s * 0.15, s * 1.44, s * 0.92, s * 0.12)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.moveTo(-s * 0.82, -s * 0.15); ctx.lineTo(-s * 0.62, -s * 0.72); ctx.lineTo(s * 0.62, -s * 0.72); ctx.lineTo(s * 0.82, -s * 0.15)
+      ctx.stroke()
+      break
+    case 'road':
+      ctx.beginPath()
+      ctx.moveTo(-s * 0.45, -s * 0.78); ctx.lineTo(-s * 0.72, s * 0.78)
+      ctx.moveTo(s * 0.45, -s * 0.78); ctx.lineTo(s * 0.72, s * 0.78)
+      ctx.moveTo(0, -s * 0.55); ctx.lineTo(0, -s * 0.15)
+      ctx.moveTo(0, s * 0.2); ctx.lineTo(0, s * 0.6)
+      ctx.stroke()
+      break
     default:
       ctx.beginPath()
-      ctx.arc(0, 0, s * 0.44, 0, Math.PI * 2)
+      ctx.arc(0, -s * 0.14, s * 0.5, 0, Math.PI * 2)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.arc(0, -s * 0.14, s * 0.16, 0, Math.PI * 2)
       ctx.fill()
       break
   }

@@ -64,6 +64,11 @@ icon-led slim voxel thumb controls bottom-right, and suppresses the redundant fl
   corner fit under it (`layout()`'s `below`: the steering keys, with Boost over short arrows or beside a smaller wheel
   and the slide's mark beside Boost, or when left-handed a driving cluster only as tall as two short rows). `sf-hud.mjs` counts it among the controls that must not meet; `sf-drive-touch.mjs` shows it over
   each scheme in both hands.
+- **A narrow desk window (#712):** with a fine pointer the minimap stays bottom left and the speed (`drive-hud`) bottom
+  right, so the minimap narrows with the window (`--mm-w: min(244px, 100vw - 250px)`, 140 × 86 at 390 px wide) to keep
+  clear of the speed with DRIFT lit; the street's name and the wand's key over it stand on `--mm-h`. A browser check
+  sized like a phone without touch emulation gets this layout, not the phone's (`test/intro-hud.mjs` checks the two
+  apart in the intro's chase).
 
 **Direction (owner, November 26, #75):** the Make bar opened must always have a way out by touch: a × key before the
 line, a press anywhere on the picture (its click is swallowed, so it does nothing else), or Escape; each gives the keys
@@ -179,8 +184,8 @@ source for it. Don't treat an unverified claim as a rule. Measure it in the real
     expect movement and camera input to happen. Place secondary controls, like menus, at the top" (fetched).
 16. **Sizes.** Apple: 44 x 44 pt for frequent controls and 28 x 28 pt at the least (fetched). Android: 48 x 48 dp,
     8 dp apart ([Android accessibility](https://support.google.com/accessibility/android/answer/7101858),
-    fetched). XAG 107: 15 mm on a phone (fetched). Voxelwright's thumb keys are 44 px to hit (64 by 44), Use 60,
-    and `sf-hud.mjs` fails a key under 44 or larger than it needs (Use 64, the others 48 tall).
+    fetched). XAG 107: 15 mm on a phone (fetched). Voxelwright's thumb keys are 44 px to hit (64 by 44), Use 52 (50 landscape), Shoot 58 (60 landscape, set left and higher in the thumb arc when a weapon is equipped, replacing Use alongside a 44 px Reload and 46 px Aim/ADS key),
+    and `sf-hud.mjs` fails a key under 44 or larger than it needs (Use/Shoot 64, the others 48 tall).
 17. **Press feedback that shows past the thumb.** Apple: "a visual press state effect, such as a glow, that they
     can see even when their finger is covering the control" (fetched). The kit's keys travel and their light
     changes on pointer down.

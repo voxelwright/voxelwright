@@ -8,9 +8,11 @@ import { GLOBALS, GLOBALS_BYTES, SUNLIT, type Marcher, type OverlayTemporal, typ
 import { LIGHT_EXTRA, LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import { crashOpening } from './crash-opening.ts'
 import type { Piece } from './pieces.ts'
-import { deformPointCpu, type DeformState } from './deform.ts'
+import { deformPointCpu, ENGINE_FIRE, type DeformState } from './deform.ts'
 import { SmokeGrid, SMOKE_CELL_SIZE, SMOKE_GRID_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler } from './smoke-grid.ts'
+import type { HeroHeat } from './hero-mesh.ts'
 import { createBillows, type Billows } from './billows.ts'
+import { ventFace } from './vent-face.ts'
 
 export { SmokeGrid, SMOKE_CELL_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler }
 export type { Billows }
@@ -22,7 +24,7 @@ function rotate(point: Point, rotation: Piece['rot'], inverse = false): Point {
   const spin = inverse ? -w : w
   return [px + spin * tx + y * tz - z * ty, py + spin * ty + z * tx - x * tz, pz + spin * tz + x * ty - y * tx]
 }
-const vents = new WeakMap<Piece, { state: DeformState; revision: number; faces: Uint32Array; offset: Point }>()
+const vents = new WeakMap<Piece, { state: DeformState; revision: number; faces: Uint32Array; offset: Point; rest: Point }>()
 /** Find the grille, lamp or trim face nearest the front impact, then carry it with the car. */
 export function engineVent(piece: Piece, bonnet: readonly [number, number, number]): readonly [number, number, number] {
   const state = piece.deform
@@ -43,22 +45,11 @@ export function engineVent(piece: Piece, bonnet: readonly [number, number, numbe
       }
     }
     // A part without an opaque nose face vents over the front edge of its bounds.
-    let best = Infinity
-    let face: Point = [size[0] / 2, size[1], size[2] / 2]
-    face[front] = nose
-    face[across] = Math.max(0, Math.min(size[across], beside))
-    for (let i = 0; i < faces.length; i += 2) {
-      const start = faces[i], packed = faces[i + 1]
-      const axis = (packed >>> 8) & 3, side = (packed >>> 10) & 1, kind = packed >>> 16
-      if (axis !== front || side * 2 - 1 !== sign || (kind & 15) === 11) continue
-      const point: Point = [(start & 1023) + 0.5, ((start >>> 10) & 1023) + 0.5, ((start >>> 20) & 1023) + 0.5]
-      point[front] += side - 0.5
-      if (Math.abs(point[front] - nose) > size[front] * 0.24) continue
-      point[across] += Math.max(0, Math.min((packed & 255) - 1, beside - point[across]))
-      const paintPenalty = (kind & 128) ? 7 / piece.cell : 0
-      const distance = (point[across] - beside) ** 2 + 0.3 * (point[1] - hood[1]) ** 2 + (point[front] - nose) ** 2 + paintPenalty ** 2
-      if (distance < best) { best = distance; face = point }
-    }
+    const edge: Point = [size[0] / 2, size[1], size[2] / 2]
+    edge[front] = nose
+    edge[across] = Math.max(0, Math.min(size[across], beside))
+    // (The look's nose faces are listed once a look, not looked for among all its faces at every dent, #958.)
+    const face = ventFace(faces, size, front, sign, beside, hood[1], piece.cell, edge)
     // The flame, the missing outer skin and the recessed walls use the same mouth.
     const large = state.hoodDamage >= 0.7, prior = piece.opening
     const sameMouth = prior && prior.axis === front && prior.sign === sign && prior.large === large &&
@@ -71,12 +62,29 @@ export function engineVent(piece: Piece, bonnet: readonly [number, number, numbe
     const root = piece.opening?.root
     const bent = deformPointCpu(root ?? face, normal, state)
     for (let i = 0; i < 3; i++) offset[i] = (bent.pos[i] - com[i]) * piece.cell + (root ? 0 : bent.norm[i] * 0.16)
-    vent = { state, revision: state.revision, faces, offset }
+    vent = { state, revision: state.revision, faces, offset, rest: [...(root ?? face)] }
     vents.set(piece, vent)
   }
   const offset = rotate(vent.offset, piece.rot)
   return [piece.pos[0] + offset[0], piece.pos[1] + offset[1], piece.pos[2] + offset[2]]
 }
+/** Original-rest counterpart to the world-space vent, for thermal deposition. */
+export function engineVentRest(piece: Piece, bonnet: readonly [number,number,number], origin: readonly [number, number, number], scale = 1): Point {
+  engineVent(piece,bonnet)
+  const rest = piece.cell && piece.deform?.dentCount ? vents.get(piece)?.rest : undefined
+  const fallback = rotate([bonnet[0]-piece.pos[0],bonnet[1]-piece.pos[1],bonnet[2]-piece.pos[2]],piece.rot,true)
+  const p = rest ?? fallback.map((v,i) => piece.born.com[i]+v/(piece.cell || 1))
+  return [origin[0]+p[0]*scale,origin[1]+p[1]*scale,origin[2]+p[2]*scale]
+}
+
+export interface EngineVentHeat {
+  readonly field: HeroHeat
+  /** The same car's coarse far skin (`heroLod1`), scorched alongside so it matches at racing distance. */
+  readonly mirror?: HeroHeat
+  readonly rest: readonly [number,number,number]
+  readonly bodyLength: number
+}
+
 /** World horizontal outward direction of a damaged vehicle's nose so steam and smoke clear the hood from every heading (#92). */
 export function engineOut(piece: Piece): readonly [number, number, number] | undefined {
   const state = piece.deform
@@ -102,7 +110,7 @@ struct U {
   up: vec3f, resX: f32,
   forward: vec3f, resY: f32,
   sun: vec3f, day: f32,
-  hasWorld: u32, pad0: u32, pad1: u32, pad2: u32,
+  hasWorld: u32, smokeGain: f32, flameGain: f32, pad2: u32,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var depthTex: texture_depth_2d;
@@ -217,7 +225,14 @@ fn cloud(p: vec2f, seed: u32) -> f32 {
   return mix(mix(lump(c, seed), lump(c + vec2i(1, 0), seed), e.x), mix(lump(c + vec2i(0, 1), seed), lump(c + vec2i(1, 1), seed), e.x), e.y);
 }
 fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
-  return cloud(uv * 2.2 + drift, seed) * 0.62 + cloud(uv * 4.8 + drift * 1.7, seed + 7u) * 0.38;
+  let p1 = uv * 2.1 + drift;
+  let w0 = cloud(p1, seed);
+  let w1 = cloud(p1 + vec2f(5.2, 1.3), seed + 3u);
+  let warp = vec2f(w0 - 0.5, w1 - 0.5) * 0.58;
+  let p2 = (uv + warp) * 3.9 + drift * 1.55;
+  let rot = vec2f(uv.x * 0.8 - uv.y * 0.6, uv.x * 0.6 + uv.y * 0.8);
+  let p3 = rot * 7.8 + warp * 1.9 - drift * 1.2;
+  return w0 * 0.46 + cloud(p2, seed + 7u) * 0.35 + cloud(p3, seed + 19u) * 0.19;
 }
 @fragment fn fs(in: Out) -> @location(0) vec4f {
   // Manual scene depth comparison + soft-particle fade (reads to.depth without depth-attachment conflict).
@@ -233,21 +248,33 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   let seed = u32(in.more.y);
   if (in.more.w < 0.0) {
     if (fragLinearZ >= sceneLinearZ) { discard; }
+    // Turbulent multi-octave FBM rising engine fire (replaces smooth sine-wave teardrops, #584):
+    // domain-warped flickering flame tongues with ragged tips, blackbody gold->orange->crimson gradient & rising embers.
     let height = in.uv.y * 0.5 + 0.5;
     let phase = -in.more.w;
-    let sway = height * (0.17 * sin(phase + height * 6.0) + 0.09 * sin(2.1 * phase - height * 4.0));
-    let foot = 0.20 + 0.80 * smoothstep(0.0, 0.22, height);
-    let width = foot * pow(1.0 - height, 0.68) * (0.67 + 0.11 * sin(phase * 1.4 + height * 9.0));
-    let edge = abs(in.uv.x - sway) / max(width, 0.005);
-    let main = (1.0 - smoothstep(0.42, 1.0, edge)) * (1.0 - smoothstep(0.85, 1.0, height));
-    let forkHeight = 0.68 + 0.09 * sin(phase * 0.76);
-    let forkWidth = foot * 0.35 * max(0.0, 1.0 - height / forkHeight);
-    let forkEdge = abs(in.uv.x + foot * (0.34 + 0.13 * sin(phase - height * 8.0))) / max(0.005, forkWidth);
-    let tongue = max(main, (1.0 - smoothstep(0.3, 1.0, forkEdge)) * (1.0 - smoothstep(forkHeight - 0.16, forkHeight, height)));
-    let core = (1.0 - smoothstep(0.04, 0.64, edge)) * (1.0 - smoothstep(0.12, 0.68, height));
-    let colour = mix(vec3f(2.6, 0.22, 0.012), vec3f(5.5, 2.4, 0.32), core);
+    let scroll = vec2f(f32(seed & 31u) * 0.37, -phase * 0.92);
+    let n1 = billowAt(vec2f(in.uv.x * 1.45, height * 1.65), scroll, seed);
+    let n2 = billowAt(vec2f(in.uv.x * 2.85 + (n1 - 0.5) * 0.85, height * 3.10), scroll * 1.45 + vec2f(4.3, 1.9), seed + 13u);
+    let turb = n1 * 0.62 + n2 * 0.38;
+    let sway = (turb - 0.5) * (0.28 + 0.58 * height) + 0.09 * sin(phase * 1.3 + height * 5.0) * height;
+    let baseCone = mix(0.82, 0.14, pow(height, 0.78)) * smoothstep(0.0, 0.12, height);
+    let radial = abs(in.uv.x - sway) / max(baseCone, 0.04);
+    let lickMask = (1.0 - smoothstep(0.18, 1.05, radial + (0.52 - turb) * 0.92)) * (1.0 - smoothstep(0.62, 1.0, height + (0.48 - n2) * 0.45));
+    // Rising incandescent ember sparks drifting above the turbulent flame tips
+    let emberUv = vec2f(in.uv.x * 7.5, height * 8.5 - phase * 2.4);
+    let eCell = vec2i(floor(emberUv));
+    let eFrac = fract(emberUv) - 0.5;
+    let eRand = lump(eCell, seed + 41u);
+    let ember = select(0.0, (1.0 - smoothstep(0.04, 0.24, length(eFrac))) * smoothstep(0.25, 0.65, height) * (1.0 - smoothstep(0.75, 1.0, height)), eRand > 0.945 && abs(in.uv.x) < 0.72);
+    let fireDensity = max(lickMask, ember);
+    if (fireDensity <= 0.008) { discard; }
+    let temp = clamp(lickMask * (1.28 - height * 0.88) + (n2 - 0.38) * 0.45 + ember * 0.85, 0.0, 1.0);
+    let tipCol = vec3f(1.55, 0.075, 0.004);
+    let midCol = vec3f(3.85, 0.88, 0.045);
+    let coreCol = vec3f(6.4, 3.6, 0.95);
+    let colour = mix(mix(tipCol, midCol, smoothstep(0.14, 0.54, temp)), coreCol, smoothstep(0.56, 0.94, temp));
     let flameFade = saturate((sceneLinearZ - fragLinearZ) / max(in.radius * 0.45, 0.5));
-    return vec4f(colour * (tongue * flameFade), tongue * 0.44 * flameFade);
+    return vec4f(colour * (fireDensity * flameFade * u.flameGain), clamp((lickMask * 0.68 + ember * 0.35) * u.flameGain, 0.0, 0.84) * flameFade);
   }
   // A puff is a sculpted curling billow lit with warm sunlight on its sunward folds, world sun-map
   // shadow reception, cool sky fill in shadowed undersides, and nearby local fire/lamp lights.
@@ -264,7 +291,7 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   if (frontZ >= sceneLinearZ) { discard; }
   let drift = vec2f(f32(seed & 15u), age * 2.4 + f32((seed >> 4u) & 15u));
   let billow = billowAt(in.uv, drift, seed);
-  let body = (1.0 - smoothstep(0.42, 0.96, r + (billow - 0.5) * 0.82)) * (1.0 - r * r * r);
+  let body = (1.0 - smoothstep(0.24, 0.88, r + (billow - 0.5) * 1.12)) * pow(max(1.0 - r, 0.0), 1.22);
   if (body <= 0.004) { discard; }
   // Soft-particle depth fade proportional to puff radius eliminates hard wall/sidewalk billboard cuts
   // while capping back fadeDist so huge lingering clouds stay visible near walls.
@@ -275,7 +302,7 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   // The smoke a blast leaves comes late (more.w): it shows as the ball of fire goes out, not in front of it.
   let fade = smoothstep(in.more.w, in.more.w + 0.06, age) * (1.0 - smoothstep(0.55, 1.0, age));
   // While it burns it is fire and not smoke: its smoke shows as it cools.
-  let cover = in.colour.a * body * fade * (1.0 - 0.92 * smoothstep(0.05, 0.6, heat)) * softFade;
+  let cover = clamp(in.colour.a * body * fade * (1.0 - 0.92 * smoothstep(0.05, 0.6, heat)) * softFade * u.smokeGain, 0.0, 1.0);
   // Directional billow self-shadowing: sample slightly toward the sun in screen space so each lobe
   // has a bright sunlit crest and a cool shadowed underside matching the world's daylight.
   let round = vec3f(in.uv.x, in.uv.y, sphereZ);
@@ -308,12 +335,14 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   let sunTint = sunRadiance * (sunFace * 0.85 + rim * 0.28) * worldSun;
   var smoke = baseCol * (shadowTint + sunTint);
   // Warm local light reception on smoke from nearby fires, blasts, street lamps, and car headlights.
+  // Keep daytime dark oil soot reading as authentic charcoal-black smoke rather than glowing orange-peach fog.
   if (u.hasWorld != 0u) {
-    let localAlbedo = mix(baseCol, vec3f(0.26), 0.34);
+    let localAlbedo = mix(baseCol, vec3f(0.14), 0.14);
+    let nightSmokeScale = mix(0.28, 1.0, smoothstep(0.15, 0.75, 1.0 - u.day));
     if (localLights.info.x > 0u) {
       let localDiff = evalLocalLights(worldP, worldN, rd, localAlbedo, 0.95, 0.0, 0.0);
-      let localRim = evalSmokeScatter(worldP, worldN, rd, round.z, body) * mix(localAlbedo, vec3f(0.45), 0.35);
-      smoke += (localDiff + localRim) * (1.0 - smoothstep(0.25, 0.85, heat));
+      let localRim = evalSmokeScatter(worldP, worldN, rd, round.z, body) * mix(localAlbedo, vec3f(0.28), 0.22);
+      smoke += (localDiff + localRim) * nightSmokeScale * (1.0 - smoothstep(0.25, 0.85, heat));
     }
     if (g.weather.z > 0.0) {
       let townPool = puffTownLamps(worldP, worldN);
@@ -337,8 +366,9 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   let hasBody = step(0.01, in.colour.a);
   let fireOpac = hasBody * in.colour.a * body * fade * softFade * 0.72 * smoothstep(0.08, 0.50, heat);
   let outAlpha = clamp(cover + fireOpac, 0.0, 0.88);
-  let emitGain = mix(0.95 + pureJet * 0.85, 0.52, hasBody);
-  let glow = flame * smoothstep(0.0, 0.22, heat) * (0.35 + billow * 1.15) * body * fade * emitGain * softFade;
+  // A covered puff emits in proportion to its optical thickness; dense stacks converge to flame colour.
+  let additive = body * fade * softFade * (0.95 + pureJet * 0.85);
+  let glow = flame * smoothstep(0.0, 0.22, heat) * (0.35 + billow * 1.15) * mix(additive, fireOpac, hasBody) * u.flameGain;
   return vec4f(smoke * cover + glow, outAlpha);
 }
 `
@@ -358,14 +388,20 @@ export interface Puffs {
   spray(at: readonly [number, number, number], dt: number): void
   /** Steam off a fire that water or rain put out (#414): `amount` pale puffs that rise, swell and thin out in a few seconds. */
   steam(at: readonly [number, number, number], amount: number): void
+  /**
+   * Paint off a spray gun (#711, #733: a garage's respray), in a colour as the screen shows it: a fine puff thrown
+   * along `vel` (cells a second) in the gun's jet, or with `cloud` a soft mist off the panel it lands on. Both settle
+   * within a second where they are made, with no wind to carry them: the mist stays round the car in a closed bay.
+   */
+  paint(at: readonly [number, number, number], vel: readonly [number, number, number], colour: readonly [number, number, number], cloud?: boolean): void
   /** Tire smoke, dirt dust or wet road spray kicked up behind a sliding wheel (intensity 0 to 1). */
   tireSmoke(at: readonly [number, number, number], vel: readonly [number, number, number], intensity: number, colour?: readonly [number, number, number]): void
   /** Exhaust puff, backfire flame flash on upshift / overrun, or blue-white nitrous boost flame burst. */
   exhaust(at: readonly [number, number, number], dir: readonly [number, number, number], pop?: boolean, boost?: boolean): void
   /** A crash (#37): a little road dust and grit knocked up where two things met, `strength` 0 to 1; gone in two seconds. */
   crash(at: readonly [number, number, number], strength: number): void
-  /** A struck engine under a vehicle's bonnet (#37, #92), for one frame of `dt` seconds: white steam from `level` 0.35, thick dark smoke from 0.7, and flames in it from 0.92. `out` is the nose's outward world direction. */
-  engine(at: readonly [number, number, number], level: number, dt: number, out?: readonly [number, number, number]): void
+  /** A struck engine under a vehicle's bonnet (#37, #92, #584), for one frame of `dt` seconds: white radiator steam in Stage 1 (`0.25 <= level < 0.52`), dark-grey oil smoke with warm wisps in Stage 2 (`0.52 <= level < 0.78`), and roaring orange engine-bay fire + thick dark soot + firelight in Stage 3 (`level >= 0.78`). `out` is the nose's outward world direction (optional; works for stationary charred hulks when omitted). */
+  engine(at: readonly [number, number, number], level: number, dt: number, out?: readonly [number, number, number], thermal?: EngineVentHeat): void
   /** Incandescent molten sparks and heat glow for lightsaber cuts, parry clashes, and plasma slag (#166). */
   emitMoltenSparks(at: readonly [number, number, number], count?: number, dir?: readonly [number, number, number], colour?: readonly [number, number, number]): void
   /** Attaches (or clears) a voxel solidity sampler (and optional bulk box sampler) to drive room-colliding 32^3 volumetric smoke advection (#166). */
@@ -378,6 +414,9 @@ export interface Puffs {
   readonly billows: Billows
   /** Enables or disables solid explosion billows & 3D flame tongues (defaults to true unless `?billows=0`). */
   billowsEnabled: boolean
+  /** Live workbench gain multipliers (default 1.0 = neutral). */
+  smokeGain: number
+  flameGain: number
   /** Sets absolute simulation clock in seconds for Time Rewind (`age = clock - born`), rewinding both billows and puffs. */
   setClock(t: number): void
   /** Drops blasts, flame sites and puffs born after `t` seconds (called when Time Rewind lets go). */
@@ -395,14 +434,15 @@ export interface Puffs {
   /** Emits flickering warm firelight from active blasts, burning buildings, crash engine flames, and fireballs. */
   lights(sink: LocalLightSink): void
   readonly live: number
+  warm?(): Promise<void>
 }
 
-export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?: Marcher): Promise<Puffs> {
-  const [module, billowsInst] = await Promise.all([
-    shader(device, 'puffs', CODE),
-    createBillows(device, format),
-  ])
+export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?: Marcher, options?: { defer?: boolean }): Promise<Puffs> {
+  const defer = Boolean(options?.defer)
+  const billowsInst = await createBillows(device, format, { defer })
   let billowsEnabled = new URLSearchParams(globalThis.location?.search ?? '').get('billows') !== '0'
+  let smokeGain = 1.0
+  let flameGain = 1.0
   const both = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
   const ownLayout = device.createBindGroupLayout({
     entries: [
@@ -419,12 +459,24 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [ownLayout, worldLayout] })
   const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
-  const pipeline = await device.createRenderPipelineAsync({
-    label: 'puffs', layout,
-    vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: EACH * 4, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }, { shaderLocation: 2, offset: 32, format: 'float32x4' }] }] },
-    fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
-    primitive: { topology: 'triangle-strip', cullMode: 'none' },
-  })
+  let pipeline: GPURenderPipeline | null = null
+  let warming: Promise<void> | null = null
+  const warm = (): Promise<void> => {
+    if (pipeline) return billowsInst.warm?.() ?? Promise.resolve()
+    return (warming ??= Promise.all([
+      shader(device, 'puffs', CODE).then((module) => device.createRenderPipelineAsync({
+        label: 'puffs', layout,
+        vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: EACH * 4, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }, { shaderLocation: 2, offset: 32, format: 'float32x4' }] }] },
+        fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
+        primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      })),
+      billowsInst.warm?.() ?? Promise.resolve(),
+    ]).then(
+      ([p]) => { pipeline = p },
+      (e) => { warming = null; console.error('puffs pipeline failed', e) },
+    ))
+  }
+  if (!defer) await warm()
   const uniforms = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const instances = device.createBuffer({ label: 'puff instances', size: MOST * EACH * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   // Fallback world lighting group for standalone tests without a bound Marcher.
@@ -612,11 +664,16 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   const fireX = new Float64Array(6), fireY = new Float64Array(6), fireZ = new Float64Array(6)
   const fireW = new Float32Array(6), fireHeat = new Float32Array(6), fireSize = new Float32Array(6)
   return {
+    warm,
     get live() { return live + (grid ? grid.activeCount : 0) },
     get smokeGrid() { return grid },
     get billows() { return billowsInst },
     get billowsEnabled() { return billowsEnabled },
     set billowsEnabled(on: boolean) { billowsEnabled = on },
+    get smokeGain() { return smokeGain },
+    set smokeGain(v: number) { smokeGain = Number.isFinite(v) ? Math.max(0, v) : 1.0 },
+    get flameGain() { return flameGain },
+    set flameGain(v: number) { flameGain = Number.isFinite(v) ? Math.max(0, v) : 1.0 },
     get clock() { return billowsInst.clock },
     setClock(t) {
       if (!Number.isFinite(t)) return
@@ -701,17 +758,23 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
       if (!nc) return
       const flicker = 0.88 + 0.16 * Math.sin(flamePhase * 1.7)
-      const dayScale = 0.55 + 0.45 * Math.min(1, sink.dark * 1.4)
+      // Keep midday firelight a subtle warm edge glint on charred metal so bright sun doesn't paint fenders flat orange;
+      // at dusk and night (sink.dark -> 1), ramp up to full roaring firelight.
+      const dayScale = 0.20 + 0.80 * Math.min(1, sink.dark * 1.4)
       for (let c = 0; c < nc; c++) {
         const inv = 1 / fireW[c]
         const h = fireHeat[c]
         const s = fireSize[c]
-        const power = Math.min(5.5, (1.4 + h * 3.4) * Math.min(1.6, 0.7 + s * 0.08)) * flicker * dayScale
-        const range = Math.min(280, Math.max(95, 75 + s * 10))
+        // Keep localized car engine fires warm right inside the bay/bumper instead of flooding daytime asphalt/cabins orange.
+        const isCarFire = s < 9.5
+        const sizeScale = isCarFire ? Math.min(0.68, 0.24 + s * 0.06) : Math.min(1.55, 0.70 + s * 0.08)
+        const power = Math.min(5.2, (1.0 + h * 2.6) * sizeScale) * flicker * dayScale
+        const range = isCarFire ? Math.min(64, Math.max(30, 24 + s * 5)) : Math.min(260, Math.max(95, 75 + s * 10))
+        const dHalf = isCarFire ? 6.5 : range * 0.28
         sink.addPoint(
-          fireX[c] * inv, fireY[c] * inv + 1.5, fireZ[c] * inv,
-          1.0 * power, (0.36 + 0.34 * h) * power, (0.06 + 0.22 * h * h) * power,
-          range, range * 0.32, 1.15, 110 + h * 60, LIGHT_EXTRA,
+          fireX[c] * inv, fireY[c] * inv + 1.4, fireZ[c] * inv,
+          1.0 * power, (0.36 + 0.32 * h) * power, (0.06 + 0.20 * h * h) * power,
+          range, dHalf, 1.05, 110 + h * 60, LIGHT_EXTRA,
         )
       }
     },
@@ -747,8 +810,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       // and more. It is heavy in the air (the wind moves it a metre in ten seconds): lighter, it had left the
       // street it was made in before anyone looked. Two a blast, however big: they are wide, and wide things drawn over one another cost.
       if (r >= 12) for (let k = 2; k > 0; k--) {
-        const pale = rnd(0.5, 0.62)
-        puff(at, r * 1.2, rnd(4, 14), rnd(4, 10), { size: r * rnd(3, 4.4), grow: r * 0.12, life: rnd(70, 110), heat: 0, cool: 0, rise: 4, drag: 6, colour: [pale, pale * 0.97, pale * 0.92], cover: 0.3 })
+        const pale = rnd(0.36, 0.48)
+        puff(at, r * 1.2, rnd(4, 14), rnd(4, 10), { size: r * rnd(2.2, 3.0), grow: r * 0.12, life: rnd(70, 110), heat: 0, cool: 0, rise: 4, drag: 6, colour: [pale * 0.96, pale * 0.97, pale], cover: 0.16 })
       }
       feedGrid(at, Math.min(2.4, 0.75 + r * 0.08), 2.2, 18, true)
       billowsInst.spawnBlast(at, r)
@@ -797,6 +860,11 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       for (let k = Math.min(Math.max(1, Math.round(amount)), 8); k > 0; k--) {
         puff(at, 1.2, rnd(1, 4), rnd(14, 24), { size: rnd(2.5, 4.5), grow: rnd(3, 6), life: rnd(1.6, 3.2), heat: 0, cool: 0, rise: 18, drag: 1.1, colour: [0.88, 0.9, 0.92], cover: 0.28 })
       }
+    },
+    paint(at, vel, colour, cloud = false) {
+      if (worldRate <= 0) return
+      if (cloud) puff(at, 1.5, rnd(1, 3), rnd(0, 2), { size: rnd(2, 3), grow: rnd(2.5, 4), life: rnd(0.55, 0.85), heat: 0, cool: 0, rise: 1, drag: 3, colour, cover: 0.24, wind: 0 })
+      else puff(at, 0.3, 0, 0, { size: rnd(0.6, 1), grow: rnd(2.5, 4), life: rnd(0.28, 0.45), heat: 0, cool: 0, rise: 0.5, drag: 4, colour, cover: 0.42, wind: 0, drift: [vel[0] * 0.3, vel[1] * 0.3, vel[2] * 0.3] })
     },
     tireSmoke(at, vel, intensity, colour = [0.84, 0.86, 0.9]) {
       if (worldRate <= 0) return
@@ -884,43 +952,190 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         puff(at, 1.6, rnd(10, 24) * (0.5 + strength), rnd(3, 9), { size: rnd(1.3, 2.5), grow: rnd(2.8, 4.6), life: rnd(1.0, 1.8), heat: 0, cool: 0, rise: 4, drag: 2.6, colour: [pale, pale * 0.97, pale * 0.92], cover: 0.36 })
       }
     },
-    engine(at, level, dt, out) {
+    engine(at, level, dt, out, thermal) {
+      if (!Number.isFinite(level) || level < 0.25) return
       const wdt = Number.isFinite(dt) && dt > 0 ? dt * worldRate : 0
-      const ox = out ? out[0] : 0, oz = out ? out[2] : 0
+      if (wdt <= 0) return
+      const ox = out && Number.isFinite(out[0]) ? out[0] : 0
+      const oz = out && Number.isFinite(out[2]) ? out[2] : 0
+      const hasOut = out !== undefined && (ox !== 0 || oz !== 0)
       const forward = (speed: number): readonly [number, number, number] => [ox * speed, 0, oz * speed]
-      // Start in the open nose and drift gently forward/upward so steam and smoke clear the hood from every heading (#92).
-      if (level < 0.7) {
-        if (wdt <= 0) return
-        const frac = (level - 0.35) / 0.35
-        const origin: readonly [number, number, number] = out ? [at[0] + ox * 1.45, at[1] + 0.5, at[2] + oz * 1.45] : at
-        if (Math.random() < wdt * (14 + 12 * frac)) {
-          const w = rnd(0.84, 0.95)
-          puff(origin, 0, rnd(0.4, 1.0), rnd(14, 19), { size: rnd(0.35, 0.52), grow: rnd(2.1, 2.9), life: rnd(0.95, 1.45), heat: 0, cool: 0, rise: 18, drag: 1.45, colour: [w, w * 1.01, Math.min(0.97, w * 1.02)], cover: 0.19 + 0.06 * frac, late: 0.18, wind: 0.12, drift: forward(rnd(2.8, 4.6)) })
+
+      // Stage 1 (0.25 <= level < 0.52): bright sunlit white radiator steam curling steeply upward from the buckled hood/cowl seam.
+      if (level < 0.52) {
+        const frac = Math.max(0, Math.min(1, (level - 0.25) / 0.27))
+        const origin: readonly [number, number, number] = hasOut
+          ? [at[0] + ox * 0.55 + (Math.random() - 0.5) * 0.70, at[1] + 0.85, at[2] + oz * 0.55 + (Math.random() - 0.5) * 0.70]
+          : at
+        if (Math.random() < wdt * (42 + 18 * frac)) {
+          puff(origin, 0.45, rnd(1.4, 3.0), rnd(11, 16), {
+            size: rnd(1.05, 1.70), grow: rnd(2.2, 3.3), life: rnd(1.35, 1.95),
+            heat: 0, cool: 0, rise: 18 + 4 * frac, drag: 1.5,
+            colour: [0.995, 0.998, 1.0],
+            cover: 0.74 + 0.18 * frac, late: 0.06, wind: 0.24, drift: forward(rnd(0.20, 0.55)),
+          })
         }
         return
       }
-      const burning = level > 0.92
-      if (wdt > 0) {
-        // Emerge clear of the nose lip and directly from the upper flame tongue with no horizontal gap (#92).
-        const smokeAt: readonly [number, number, number] = [at[0] + ox * 1.45, at[1] + (burning ? 1.55 : 0.9), at[2] + oz * 1.45]
-        // A few lighter wisps mix with the darker engine smoke.
-        if (Math.random() < wdt * 14) {
-          const wisp = rnd(0.68, 0.79)
-          puff(smokeAt, 0, rnd(0.35, 0.95), rnd(13, 18), { size: rnd(0.44, 0.66), grow: rnd(1.7, 2.5), life: rnd(1.0, 1.5), heat: 0, cool: 0, rise: 20, drag: 1.4, colour: [wisp, wisp, wisp * 1.02], cover: 0.17, late: 0.02, wind: 0.12, drift: forward(rnd(3.2, 5.0)) })
+
+      // Stage 2 (0.52 <= level < 0.78): dark-grey oil & coolant smoke with warmer wisps, no open flame yet.
+      if (level < ENGINE_FIRE) {
+        const frac = Math.max(0, Math.min(1, (level - 0.52) / 0.26))
+        const smokeAt: readonly [number, number, number] = [at[0] + ox * 1.45, at[1] + 0.85, at[2] + oz * 1.45]
+        if (Math.random() < wdt * (8 + 5 * frac)) {
+          const wisp = rnd(0.68, 0.82)
+          puff(smokeAt, 0.7, rnd(2.2, 4.8), rnd(6, 11), {
+            size: rnd(0.95, 1.45), grow: rnd(2.8, 4.0), life: rnd(1.2, 1.8),
+            heat: 0, cool: 0, rise: 10, drag: 1.6,
+            colour: [Math.min(0.96, wisp * 1.06), wisp * 0.98, wisp * 0.88],
+            cover: 0.22 + 0.05 * frac, late: 0.04, wind: 0.72, drift: forward(rnd(3.0, 4.8)),
+          })
         }
-        // Oil smoke rises steadily from the upper flame without random droughts or a visible gap, staying clear of the hood.
-        smokeAcc = Math.min(smokeAcc + wdt, 0.14)
-        while (smokeAcc >= 0.042) {
-          smokeAcc -= 0.042
-          const grey = rnd(0.30, 0.43)
-          puff(smokeAt, 0, rnd(0.35, 0.95), rnd(13, 18), { size: rnd(0.45, 0.64), grow: rnd(1.8, 2.7), life: rnd(1.25, 1.75), heat: 0, cool: 0, rise: 21, drag: 1.35, colour: [grey, grey, grey * 1.03], cover: 0.21, late: 0.0, wind: 0.12, drift: forward(rnd(3.2, 5.0)) })
+        smokeAcc = Math.min(smokeAcc + wdt, 0.24)
+        while (smokeAcc >= 0.08) {
+          smokeAcc -= 0.08
+          const grey = Math.max(0.22, rnd(0.28, 0.42) - 0.06 * frac)
+          puff(smokeAt, 0.7, rnd(2.2, 5.0), rnd(6, 11), {
+            size: rnd(1.1, 1.8), grow: rnd(3.2, 4.6), life: rnd(1.5, 2.2),
+            heat: 0, cool: 0, rise: 10, drag: 1.6,
+            colour: [grey, grey * 0.99, grey * 1.02],
+            // Shown only once it has lifted off the bonnet (#584): born on the lip, it read as soot on the paint.
+            cover: 0.28 + 0.10 * frac, late: 0.12, wind: 0.72, drift: forward(rnd(3.0, 4.8)),
+          })
         }
+        return
       }
-      // Redraw one attached flame while the engine burns. Smoke alone drifts away.
-      // Do not feed the coarse 0.8 m Eulerian SmokeGrid from a vehicle engine vent: grid cells ignore dynamic
-      // vehicle geometry and advect giant billboards under full world wind back across the hood and windscreen (#92, #255).
-      if (burning) {
-        puff(at, 0, 0, 0, { size: 1.64 + 0.24 * Math.sin(flamePhase), grow: 0, life: 2, heat: 0.60, cool: 0, rise: 0, drag: 0, colour: [0.06, 0.05, 0.04], cover: 0.22, late: -1 - flamePhase })
+
+      // Stage 3 (level >= 0.78): roaring multi-tongue engine-bay fire + layered, billowing volumetric charcoal smoke
+      // with fire-underlit lower billows grading smoothly into softer translucent upper smoke and bright rising embers.
+      const s3 = Math.max(0, Math.min(1, (level - ENGINE_FIRE) / (1 - ENGINE_FIRE)))
+      if (thermal) {
+        // (A fire burns on: its heat is laid a slab of the car's volume a frame, `HeroHeat.burn`.)
+        thermal.field.burn(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
+        thermal.mirror?.burn(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
+      }
+      const rx = hasOut ? -oz : 0.85, rz = hasOut ? ox : 0.45
+      const curl = Math.sin(flamePhase * 0.45) * 2.2
+      const smokeDrift: readonly [number, number, number] = [
+        rx * (2.2 + curl * 0.65) + ox * 1.4,
+        0,
+        rz * (2.2 + curl * 0.65) + oz * 1.4,
+      ]
+      const smokeAt: readonly [number, number, number] = [
+        at[0] + ox * 0.45 + (Math.random() - 0.5) * 2.4,
+        at[1] + 0.95,
+        at[2] + oz * 0.45 + (Math.random() - 0.5) * 2.4,
+      ]
+      if (Math.random() < wdt * 14) {
+        // Outer curling translucent charcoal wisps widen the plume silhouette organically.
+        const wisp = rnd(0.11, 0.20)
+        puff(smokeAt, 1.35, rnd(2.8, 5.6), rnd(9, 14), {
+          size: rnd(2.5, 3.8), grow: rnd(4.6, 6.8), life: rnd(2.1, 3.3),
+          heat: 0, cool: 0, rise: 12.5, drag: 1.55,
+          colour: [wisp * 1.04, wisp * 1.00, wisp * 0.96],
+          cover: 0.32 + 0.07 * s3, late: 0.0, wind: 0.78, drift: smokeDrift,
+        })
+      }
+      if (Math.random() < wdt * (20 + 10 * s3)) {
+        // Warm fire-underlit lower smoke billows grading smoothly into dark charcoal smoke above.
+        const warmBase = rnd(0.18, 0.28)
+        const glowAt: readonly [number, number, number] = [
+          at[0] + ox * 0.25 + (Math.random() - 0.5) * 2.1,
+          at[1] + 0.75,
+          at[2] + oz * 0.25 + (Math.random() - 0.5) * 2.1,
+        ]
+        puff(glowAt, 0.85, rnd(1.8, 4.0), rnd(9, 15), {
+          size: rnd(2.1, 3.2), grow: rnd(3.4, 5.2), life: rnd(1.3, 2.0),
+          heat: 0.46 + 0.16 * s3, cool: 0.88, rise: 13.0, drag: 1.6,
+          colour: [warmBase * 1.12, warmBase * 0.94, warmBase * 0.82],
+          cover: 0.25 + 0.08 * s3, late: 0.0, wind: 0.65, drift: smokeDrift,
+        })
+      }
+      if (Math.random() < wdt * (26 + 18 * s3)) {
+        // Bright incandescent rising embers drifting up through the smoke column.
+        const emberAt: readonly [number, number, number] = [
+          at[0] + ox * 0.35 + (Math.random() - 0.5) * 2.6,
+          at[1] + 0.55,
+          at[2] + oz * 0.35 + (Math.random() - 0.5) * 2.6,
+        ]
+        puff(emberAt, 0.85, rnd(2.2, 5.4), rnd(15, 26), {
+          size: rnd(0.38, 0.82), grow: rnd(-0.2, 0.35), life: rnd(0.50, 1.05),
+          heat: 0.92 + 0.08 * s3, cool: 1.05, rise: 30, drag: 1.65,
+          colour: [0.24, 0.12, 0.04], cover: 0.05, late: 0.0, wind: 0.58, drift: smokeDrift,
+        })
+      }
+      smokeAcc = Math.min(smokeAcc + wdt, 0.28)
+      while (smokeAcc >= 0.048) {
+        smokeAcc -= 0.048
+        const soot = rnd(0.09, 0.17)
+        puff([
+          at[0] + ox * 0.35 + (Math.random() - 0.5) * 2.2,
+          at[1] + 1.15,
+          at[2] + oz * 0.35 + (Math.random() - 0.5) * 2.2,
+        ], 1.35, rnd(2.4, 5.0), rnd(10, 15), {
+          size: rnd(2.5, 3.7), grow: rnd(4.6, 6.6), life: rnd(2.3, 3.5),
+          heat: 0, cool: 0, rise: 13.5, drag: 1.5,
+          colour: [soot * 1.04, soot * 1.00, soot * 0.98],
+          cover: 0.34 + 0.07 * s3, late: 0.0, wind: 0.74, drift: smokeDrift,
+        })
+      }
+      if (Math.random() < wdt * (5 + 3 * s3)) {
+        // Upper layer: the column cools into broad, paler grey smoke above the charcoal core, so the plume reads in layers.
+        const ash = rnd(0.27, 0.36)
+        puff([
+          at[0] + ox * 0.2 + (Math.random() - 0.5) * 3.0,
+          at[1] + 3.2,
+          at[2] + oz * 0.2 + (Math.random() - 0.5) * 3.0,
+        ], 1.6, rnd(2.0, 4.2), rnd(8, 12), {
+          size: rnd(3.4, 4.6), grow: rnd(5.8, 7.8), life: rnd(3.0, 4.2),
+          heat: 0, cool: 0, rise: 12, drag: 1.45,
+          colour: [ash * 1.02, ash, ash * 0.97],
+          cover: 0.20 + 0.05 * s3, late: 0.12, wind: 0.86, drift: smokeDrift,
+        })
+      }
+      // Redraw 6 asymmetrically positioned, varied-height flickering flame tongues rooted in the open engine bay
+      // (`cover: 0.24, heat >= 0.82` on the primary tongue drives `lights()` firelight), bridging smoothly into the underlit billows.
+      puff([at[0], at[1] - 0.10, at[2]], 0, 0, 0, {
+        size: 4.35 + 0.65 * s3 + 0.48 * Math.sin(flamePhase), grow: 0, life: 2,
+        heat: 0.92 + 0.08 * s3, cool: 0, rise: 0, drag: 0,
+        colour: [0.06, 0.05, 0.04], cover: 0.24, late: -1 - flamePhase,
+      })
+      puff([at[0] - rx * 1.65 + ox * 0.50, at[1] + 0.15, at[2] - rz * 1.65 + oz * 0.50], 0, 0, 0, {
+        size: 3.70 + 0.50 * s3 + 0.42 * Math.sin(flamePhase * 1.25 + 1.7), grow: 0, life: 2,
+        heat: 0.82, cool: 0, rise: 0, drag: 0,
+        colour: [0.06, 0.05, 0.04], cover: 0.18, late: -1 - flamePhase * 1.15 - 1.3,
+      })
+      puff([at[0] + rx * 1.55 - ox * 0.30, at[1] + 0.35, at[2] + rz * 1.55 - oz * 0.30], 0, 0, 0, {
+        size: 3.30 + 0.48 * s3 + 0.38 * Math.sin(flamePhase * 0.95 + 3.1), grow: 0, life: 2,
+        heat: 0.80, cool: 0, rise: 0, drag: 0,
+        colour: [0.06, 0.05, 0.04], cover: 0.18, late: -1 - flamePhase * 0.95 - 2.6,
+      })
+      puff([at[0] - ox * 0.65 - rx * 0.55, at[1] + 0.70, at[2] - oz * 0.65 - rz * 0.55], 0, 0, 0, {
+        size: 3.10 + 0.45 * s3 + 0.40 * Math.cos(flamePhase * 1.4 + 0.8), grow: 0, life: 2,
+        heat: 0.95 + 0.05 * s3, cool: 0, rise: 0, drag: 0,
+        colour: [0.06, 0.05, 0.04], cover: 0.20, late: -1 - flamePhase * 1.35 - 0.7,
+      })
+      puff([at[0] + ox * 0.75 + rx * 0.70, at[1] + 0.05, at[2] + oz * 0.75 + rz * 0.70], 0, 0, 0, {
+        size: 2.65 + 0.38 * s3 + 0.34 * Math.sin(flamePhase * 1.65 + 2.2), grow: 0, life: 2,
+        heat: 0.88, cool: 0, rise: 0, drag: 0,
+        colour: [0.06, 0.05, 0.04], cover: 0.16, late: -1 - flamePhase * 1.55 - 1.9,
+      })
+      puff([at[0] + rx * 0.25 + ox * 0.15, at[1] + 1.15, at[2] + rz * 0.25 + oz * 0.15], 0, 0, 0, {
+        size: 2.45 + 0.42 * s3 + 0.45 * Math.sin(flamePhase * 1.8 + 4.1), grow: 0, life: 2,
+        heat: 0.86 + 0.10 * s3, cool: 0, rise: 0, drag: 0,
+        colour: [0.06, 0.05, 0.04], cover: 0.16, late: -1 - flamePhase * 1.7 - 3.2,
+      })
+      if (Math.random() < wdt * (22 + 14 * s3)) {
+        const lickAt: readonly [number, number, number] = [
+          at[0] + (Math.random() - 0.5) * 2.4,
+          at[1] + rnd(-0.10, 0.65),
+          at[2] + (Math.random() - 0.5) * 2.4,
+        ]
+        puff(lickAt, 0.45, rnd(1.5, 3.4), rnd(12, 19), {
+          size: rnd(1.1, 2.05), grow: rnd(-0.5, 0.45), life: rnd(0.26, 0.52),
+          heat: rnd(0.84, 1.0), cool: 2.4, rise: 25, drag: 1.65,
+          colour: [0.08, 0.05, 0.04], cover: 0.12, late: 0.0, wind: 0.55, drift: smokeDrift,
+        })
       }
     },
     emitMoltenSparks(at, count = 14, dir, colour) {
@@ -960,7 +1175,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       recenterEpoch++
       if (grid && solidSampler && h > 0) grid.step(h, 6, 0)
       billowsInst.step(h)
-      syncPuffs(billowsInst.clock, true)
+      syncPuffs(billowsInst.clock, h > 0)
     },
     draw(encoder, to, view, velocityView = null, temporal) {
       if (dirty) syncPuffs(billowsInst.clock, false)
@@ -1009,15 +1224,21 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           allOrder[k] = i
           allFar[k] = far[i]
         }
+        const jitter = 0.35 * SMOKE_CELL_SIZE
+        const jFrac = (h: number) => ((h & 1023) / 511.5) - 1
         for (let g = 0; g < gCount; g++) {
           const s = samples[g]
-          gridX[g] = s.x; gridY[g] = s.y; gridZ[g] = s.z
-          gridSize[g] = s.size; gridDens[g] = s.density
+          const seed0 = cellSeed(s.x, s.y, s.z)
+          const jx = s.x + jitter * jFrac(seed0)
+          const jy = s.y + jitter * jFrac(Math.imul(seed0, 2654435761) >>> 16)
+          const jz = s.z + jitter * jFrac(Math.imul(seed0 ^ 0x9e37, 2246822519) >>> 16)
+          gridX[g] = jx; gridY[g] = jy; gridZ[g] = jz
+          gridSize[g] = s.size * (1.1 + 0.18 * ((seed0 & 31) / 31)); gridDens[g] = s.density
           gridHeat[g] = Math.min(0.85, Math.max(0, (s.temp - 0.55) * 0.48))
-          gridSeed[g] = cellSeed(s.x, s.y, s.z)
+          gridSeed[g] = seed0
           const slot = n + g
           allOrder[slot] = MOST + g
-          allFar[slot] = (s.x - view.eye[0]) * view.forward[0] + (s.y - view.eye[1]) * view.forward[1] + (s.z - view.eye[2]) * view.forward[2]
+          allFar[slot] = (jx - view.eye[0]) * view.forward[0] + (jy - view.eye[1]) * view.forward[1] + (jz - view.eye[2]) * view.forward[2]
         }
         const total = n + gCount
         // Pack index array 0..total-1 sorted back-to-front by allFar.
@@ -1035,9 +1256,9 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           } else {
             const g = tag - MOST
             const dens = gridDens[g]
-            const grey = Math.max(0.16, 0.34 - Math.min(0.14, dens * 0.08))
+            const grey = Math.max(0.14, 0.24 - Math.min(0.10, dens * 0.06))
             packed[o] = gridX[g] - anchor[0]; packed[o + 1] = gridY[g] - anchor[1]; packed[o + 2] = gridZ[g] - anchor[2]; packed[o + 3] = gridSize[g]
-            packed[o + 4] = grey; packed[o + 5] = grey; packed[o + 6] = grey * 1.03; packed[o + 7] = Math.min(0.62, dens * 0.45)
+            packed[o + 4] = grey; packed[o + 5] = grey; packed[o + 6] = grey * 1.02; packed[o + 7] = Math.min(0.32, dens * 0.24)
             packed[o + 8] = gridHeat[g]; packed[o + 9] = gridSeed[g]; packed[o + 10] = 0.28; packed[o + 11] = 0
           }
         }
@@ -1046,6 +1267,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
 
       if (!n) return
+      if (!pipeline) { void warm(); return }
       const { group: wGroup, hasWorld } = worldFor()
       uF32.set([
         view.eye[0] - anchor[0], view.eye[1] - anchor[1], view.eye[2] - anchor[2], view.tanHalf,
@@ -1054,7 +1276,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         view.forward[0], view.forward[1], view.forward[2], to.size[1],
         sun[0] / sunLength, sun[1] / sunLength, sun[2] / sunLength, day,
       ], 0)
-      uU32[20] = hasWorld; uU32[21] = 0; uU32[22] = 0; uU32[23] = 0
+      uU32[20] = hasWorld; uF32[21] = smokeGain; uF32[22] = flameGain; uU32[23] = 0
       device.queue.writeBuffer(uniforms, 0, uBlock)
       // No depthStencilAttachment: to.depth is bound as texture_depth_2d for soft-particle fade.
       const pass = encoder.beginRenderPass({

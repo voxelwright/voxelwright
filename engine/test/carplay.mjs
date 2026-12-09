@@ -69,12 +69,14 @@ try {
   check(detectCarPlayProfile({ name: 'Marconi 3', controls: 'drive', size: [47, 14, 21], eye: [25.025, 9.8, 6.375] }, cabinParts) === 'saloon', 'detectCarPlayProfile identifies Marconi 3 as saloon')
   check(detectCarPlayProfile({ name: 'grey SUV', controls: 'drive', size: [47, 16, 22], eye: [25.025, 10.994, 6.461] }, cabinParts) === 'suv', 'detectCarPlayProfile identifies grey SUV as suv')
   check(detectCarPlayProfile({ name: 'Richter K3', controls: 'drive', size: [47, 16, 22], eye: [25.025, 10.994, 6.461] }, cabinParts) === 'suv', 'detectCarPlayProfile identifies Richter K3 as suv')
+  check(detectCarPlayProfile({ name: 'Adler V8 GT', controls: 'drive', size: [46, 13, 21], eye: [20.9, 9.7, 6.2], hero: {} }, cabinParts) === 'suv', 'detectCarPlayProfile routes low hero Adler V8 GT to centred suv layout')
+  check(detectCarPlayProfile({ name: 'Marconi Polygon', controls: 'drive', size: [57, 19, 24], eye: [32, 13, 7], hero: {} }, cabinParts) === 'suv', 'detectCarPlayProfile routes hero Marconi Polygon to suv despite marconi name')
   check(detectCarPlayProfile({ name: 'car', controls: 'drive', size: [42, 10, 18], eye: [19, 10, 5.5] }, [cabinParts[0]]) === null, 'detectCarPlayProfile skips vehicles without 1.25 cm cabin interior')
   check(detectCarPlayProfile({ name: 'grey saloon', controls: 'fly', size: [47, 14, 21] }, cabinParts) === null, 'detectCarPlayProfile skips non-drive control schemes')
 
   for (const [profile, eye, outSpec, expW, expH, expLeanDeg, expPix] of [
-    ['saloon', [25.025, 9.8, 6.375], { low: [0, -1, 0], size: [188, 60, 84], per: 4 }, 0.352, 0.202, 12, [512, 300]],
-    ['suv', [25.025, 10.994, 6.461], { low: [0, -2, 0], size: [188, 71, 87], per: 4 }, 0.276, 0.106, 14, [512, 200]],
+    ['saloon', [25.025, 9.8, 6.375], { low: [0, -1, 0], size: [188, 60, 84], per: 4 }, 0.352, 0.202, 12, [1024, 600]],
+    ['suv', [25.025, 10.994, 6.461], { low: [0, -2, 0], size: [188, 71, 87], per: 4 }, 0.276, 0.136, 14, [1024, 480]],
   ]) {
     const spec = computeCarPlayScreenLocal(profile, { eye, outside: outSpec, front: 0 })
     const rawN = cross(spec.hu, spec.hv)
@@ -129,6 +131,7 @@ try {
         e.alive.mount(e.alive.things.find((t) => t.alive))
       })
       await page.waitForTimeout(350)
+      await still(page)
     }
 
     const inspect = () => page.evaluate(() => {
@@ -154,6 +157,15 @@ try {
 
     // Measure pixel difference in the dashboard screen region (CarPlay ON vs OFF) to prove it renders visibly in WebGPU.
     const measureScreenDiff = async (shotPath) => {
+      await still(page)
+      // Suspend temporal passes (TAA Halton jitter, GI, ReSTIR) only across the A/B toggle so
+      // skyline edges across the clear windshield don't shift between frames (#621).
+      await page.evaluate(async () => {
+        const off = globalThis.engine.off
+        off.add('taa'); off.add('gi'); off.add('restir')
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      })
+      await page.waitForTimeout(80)
       const withCp = await shotBuffer(page)
       if (shotPath) writeFileSync(shotPath, withCp)
       await page.evaluate(async () => {
@@ -163,7 +175,8 @@ try {
       await page.waitForTimeout(120)
       const withoutCp = await shotBuffer(page)
       await page.evaluate(async () => {
-        globalThis.engine.off.delete('carplay')
+        const off = globalThis.engine.off
+        off.delete('carplay'); off.delete('taa'); off.delete('gi'); off.delete('restir')
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
       })
       return page.evaluate(async ([aB64, bB64]) => {
@@ -265,8 +278,8 @@ try {
       check(!restored.inside && !restored.mapDocked && restored.mmVisible, `${c.id}: exiting seat view restores bottom-left #minimap immediately (docked=${restored.mapDocked}, mmVisible=${restored.mmVisible})`)
     }
 
-    // 2e. Exit vehicle (E): CarPlay turns off cleanly.
-    await tap('KeyE')
+    // 2e. Exit vehicle (F): CarPlay turns off cleanly.
+    await tap('KeyF')
     await page.waitForTimeout(350)
     const onFoot = await inspect()
     check(!onFoot.carplay?.active && !onFoot.carplay?.visible && !onFoot.mapDocked, `exiting car hides CarPlay and keeps #minimap undocked`)

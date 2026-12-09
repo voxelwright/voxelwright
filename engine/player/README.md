@@ -28,7 +28,7 @@ node test/player.mjs      # measures it in Chrome and WebKit; pictures in ~/.vil
   (`player/`, `page/`, `probe/`, `landing/`, `blocks/`, `kit/`), so it can sit under any folder of a site. It also
   carries the kit's renderer, modules, stylesheet and the fonts the stylesheet names. The build copies Valet’s
   vehicle portraits to `dist/page/valet/`, preserving the paths the phone app uses to load each model and paint color.
-- **The host** (`serve.mjs`) serves plain files as a static host would: the usual types (including `.webmanifest`, `.pack`, `.mp3`, `.wav`, and `.ogg`), an ETag, ten minutes'
+- **The host** (`serve.mjs`) serves plain files as a static host would: the usual types (including character `.chr` packs, `.glb` models, `.webmanifest`, `.pack`, `.mp3`, `.wav`, `.ogg`, and the landing's gzipped `.gz` binaries), an ETag, ten minutes'
   keeping, and none of the page server's headers (no COOP, COEP or CSP). Unless asked to serve plainly, it also sends
   a file's `.br` copy to a browser that takes Brotli and keeps `releases/`, content-hashed asset bundles (`/assets/*`), `loading-*.webp` and hashed kit CSS a year (`immutable`), as the realm's host does. Tests
   import its `plain()`.

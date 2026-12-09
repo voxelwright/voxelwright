@@ -1,5 +1,6 @@
 // Builds the whole site into one directory.
 import { eggOverlay, landingVideos } from "../lib/egg-overlay.mjs";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { buildKit } from "./kit.mjs";
@@ -10,7 +11,7 @@ import { personalHomeOn, buildFrontAssets, frontPage } from "./front.mjs";
 import { voxelmorphismPage } from "./voxelmorphism.mjs";
 import { layout, blogPage, tagsPage, tagPage, postPage, notFoundPage } from "./pages.mjs";
 import { llmsTxt, atomFeed, sitemap, robotsTxt } from "./feeds.mjs";
-import { markdownTwin, postPath, slugify, normalizeBase, isMounted, sitePath, mountHeaders } from "../lib/paths.mjs";
+import { markdownTwin, postPath, slugify, normalizeBase, isMounted, sitePath, mountHeaders, HOME, LITE, frontTwin } from "../lib/paths.mjs";
 import { loadFeatures, inject } from "./features.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -108,6 +109,8 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
   });
   const vendor = path.join(siteDir, "vendor/village");
   await buildKit(vendor);
+  const kitCss = hashRename(path.join(vendor, "kit"), "voxelmorphism.css");
+  const siteCss = hashRename(siteDir, "site.css");
   if (eggOverlay && !mounted) {
     const dir = path.join(siteDir, "landing/eggs");
     fs.mkdirSync(dir, { recursive: true });
@@ -122,11 +125,11 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
   }
 
   for (const page of pages) {
-    write(outDir, path.join(page.path, "index.html"), inject(layout(page, site, { dev }), page, site, features));
+    write(outDir, path.join(page.path, "index.html"), inject(layout(page, site, { dev, kitCss, siteCss }), page, site, features));
     write(outDir, markdownTwin(page.path, base), page.markdown);
   }
   const notFound = notFoundPage(site);
-  write(outDir, "404.html", inject(layout(notFound, site, { dev }), notFound, site, features));
+  write(outDir, "404.html", inject(layout(notFound, site, { dev, kitCss, siteCss }), notFound, site, features));
 
   // Post folders: everything beside index.md is published with the post.
   for (const post of posts) {
@@ -138,17 +141,22 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
 
   // Optional personal front page at "/" while the blog stays mounted under its base. The sitemap and llms.txt
   // list it first: it is the origin's own page, though it lives outside the base.
-  let home = null;
+  // The same page again at /lite/ (#708): "/" is the realm's first view once deploy/assemble.mjs lays it over this one
+  // (deploy/landing.mjs), and /lite/ stays the quick, plain page.
+  const homes = [];
   if (front) {
     const frontCss = await buildFrontAssets(outDir, base);
-    home = frontPage(site, { dev, css: frontCss });
-    write(outDir, "index.html", home.html);
-    write(outDir, "index.md", home.markdown);
+    for (const at of [HOME, LITE]) {
+      const page = frontPage(site, { dev, css: frontCss, at });
+      write(outDir, path.join(at, "index.html"), page.html);
+      write(outDir, frontTwin(at), page.markdown);
+      homes.push(page);
+    }
   }
 
-  write(outDir, sitePath(base, "/llms.txt"), llmsTxt(site, posts, pages, home));
+  write(outDir, sitePath(base, "/llms.txt"), llmsTxt(site, posts, pages, homes));
   write(outDir, sitePath(base, "/feed.xml"), atomFeed(site, posts, rendered));
-  write(outDir, sitePath(base, "/sitemap.xml"), sitemap(site, pages, posts, home));
+  write(outDir, sitePath(base, "/sitemap.xml"), sitemap(site, pages, posts, homes));
   // crawlers read robots.txt only at the origin's root, wherever the site is mounted
   write(outDir, "robots.txt", robotsTxt(site));
 
@@ -157,7 +165,7 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
   for (const f of features) {
     if (!f.staticDir) continue;
     for (const rel of walk(f.staticDir)) {
-      if (fs.existsSync(path.join(siteDir, rel))) taken.push(`features/${f.name}/static/${rel} would replace a file the site already has.`);
+      if (fs.existsSync(path.join(siteDir, rel)) || fs.existsSync(path.join(ROOT, "static", rel))) taken.push(`features/${f.name}/static/${rel} would replace a file the site already has.`);
       // _headers, _redirects, .assetsignore and their kind are read by the host as rules for the whole site
       if (/^[._]/.test(rel.split(path.sep)[0])) taken.push(`features/${f.name}/static/${rel}: a name that starts with "." or "_" at the top of the site is configuration for the host, not a file to publish.`);
     }
@@ -174,6 +182,16 @@ function walk(dir, rel = "") {
     const next = path.join(rel, entry.name);
     return entry.isDirectory() ? walk(dir, next) : [next];
   });
+}
+
+function hashRename(dir, name) {
+  const from = path.join(dir, name);
+  const ext = path.extname(name);
+  const stem = name.slice(0, -ext.length);
+  const sum = createHash("sha256").update(fs.readFileSync(from)).digest("hex").slice(0, 8);
+  const hashed = `${stem}-${sum}${ext}`;
+  fs.renameSync(from, path.join(dir, hashed));
+  return hashed;
 }
 
 function write(outDir, rel, content) {

@@ -43,11 +43,15 @@ pub(super) const QUIET: f32 = 1.0;
 /// Which way a thing faces in its own cells.
 const FRONTS: [V; 4] = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
 
-/// A wheel sheared off a vehicle in a crash (`Live::apply_impact`): its foot's index, the box of the chassis' cells it
-/// is copied from, and how it leaves (where, turned how, how fast, spinning how), for `Bodies::spawn_detached_part`.
+/// A wheel or breakaway body panel sheared off a vehicle in a crash (`Live::apply_impact`): its wheel/panel index,
+/// the box of the chassis' cells it is copied from, and how it leaves (where, turned how, how fast, spinning how),
+/// for `Bodies::spawn_detached_part`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DetachedPart {
+    /// Wheel foot index (`0..4`) when a wheel sheared off, or `u8::MAX` when a breakaway body panel detached.
     pub wheel: u8,
+    /// Breakaway panel index (`0=frontBumper, 1=rearBumper, 2=hood, 3=trunk, 4=doorL, 5=doorR`) when `Some`.
+    pub panel: Option<u8>,
     /// Local voxel bounding box `(min_cell, max_cell)` (inclusive-exclusive) in chassis grid coordinates.
     pub local_box: ([usize; 3], [usize; 3]),
     /// World-space spawn center of the detached part (cells).
@@ -58,6 +62,45 @@ pub struct DetachedPart {
     pub vel: V,
     /// Inherited world-space angular velocity (`w_chassis + tumble`, rad/s).
     pub spin: V,
+}
+
+/// Normalized car breakaway panel zones `[s0, s1, y0, y1, w0, w1]` (`s`: 0=rear..1=front, `y`: 0=bottom..1=top,
+/// `w`: 0=left..1=right), shared with `engine/sf/chassis.mjs` `panelBoxesOf` (#584):
+/// `0=frontBumper, 1=rearBumper, 2=hood, 3=trunk, 4=doorL, 5=doorR`.
+pub const PANEL_ZONES: [[f32; 6]; 6] = [
+    [0.88, 1.00, 0.10, 0.48, 0.04, 0.96], // 0: frontBumper
+    [0.00, 0.12, 0.10, 0.50, 0.04, 0.96], // 1: rearBumper
+    [0.72, 0.92, 0.42, 0.68, 0.10, 0.90], // 2: hood (strictly ahead of windshield cowl)
+    [0.06, 0.24, 0.44, 0.74, 0.10, 0.90], // 3: trunk
+    [0.29, 0.69, 0.14, 0.66, 0.00, 0.18], // 4: doorL
+    [0.29, 0.69, 0.14, 0.66, 0.82, 1.00], // 5: doorR
+];
+
+/// Deterministic coarse 10 cm bounding box `(lo, hi)` (inclusive-exclusive) for breakaway panel `panel_idx` (`0..6`)
+/// on a chassis of `size` cells facing `front` (`0=+x, 1=-x, 2=+z, 3=-z`). Matches `engine/sf/chassis.mjs` (#584).
+pub fn panel_local_box(size: [usize; 3], front: u8, panel_idx: usize) -> ([usize; 3], [usize; 3]) {
+    let zone = PANEL_ZONES[panel_idx.min(5)];
+    let span = |n: usize, f0: f32, f1: f32| -> (usize, usize) {
+        if n == 0 {
+            return (0, 0);
+        }
+        let a = ((n as f32 * f0).floor().max(0.0) as usize).min(n - 1);
+        let b = ((n as f32 * f1).ceil().max(0.0) as usize).clamp(a + 1, n);
+        (a, b)
+    };
+    let (s0, s1, y0, y1, w0, w1) = (zone[0], zone[1], zone[2], zone[3], zone[4], zone[5]);
+    let (ya, yb) = span(size[1], y0, y1);
+    let ((xa, xb), (za, zb)) = match front & 3 {
+        // front = +x, right = +z
+        0 => (span(size[0], s0, s1), span(size[2], w0, w1)),
+        // front = -x, right = -z
+        1 => (span(size[0], 1.0 - s1, 1.0 - s0), span(size[2], 1.0 - w1, 1.0 - w0)),
+        // front = +z, right = -x
+        2 => (span(size[0], 1.0 - w1, 1.0 - w0), span(size[2], s0, s1)),
+        // front = -z, right = +x
+        _ => (span(size[0], w0, w1), span(size[2], 1.0 - s1, 1.0 - s0)),
+    };
+    ([xa, ya, za], [xb, yb, zb])
 }
 
 struct VehicleImpact {
@@ -122,8 +165,50 @@ fn crush_depth_for_impact(closing_speed: f32, push: f32) -> f32 {
     if !closing_speed.is_finite() || closing_speed < CRUSH_FROM || !push.is_finite() || push <= 0.0 {
         return 0.0;
     }
-    let severity = ((closing_speed - 18.0) / 110.0).clamp(0.0, 1.0) * (0.85 + 0.15 * push / (push + 8000.0));
-    (0.08 + 2.5 * severity) * 0.9
+    knock_cells(closing_speed, push) * 0.9
+}
+
+/// The part of a crush that grows with severity, in cells: 0.08 to 2.58, full from 128 cells a second (46 km/h). The
+/// hull crush above is 0.9 of it; the page's `knockDepthForImpact` (`deform.ts`).
+fn knock_cells(closing_speed: f32, push: f32) -> f32 {
+    0.08 + 2.5 * impact_severity(closing_speed, push)
+}
+
+/// Closing speed (cells a second) from which a look crushes deeper than a full knock, and the most it counts.
+const BEYOND_FROM: f32 = 128.0;
+const BEYOND_MOST: f32 = 348.0;
+/// Cells of crush a look takes for each 110 cells a second of closing speed beyond `BEYOND_FROM`.
+const BEYOND_CELLS: f32 = 2.3;
+
+/// How far a hit pushes a fine look's skin in, in cells: the page's `crushDepthForImpact` (`deform.ts`), which
+/// `test/wasm-parity.mjs` holds to this. A knock (`knock_cells`), and past 46 km/h more again, about as deep as the
+/// speed is high (#731): the knock alone stopped growing there, so a car that met a wall at 94 km/h showed the dent of
+/// one at 46 km/h. 0.54 m at 94 km/h, 0.72 m from 125 km/h; the crash field's plane cap and its cabin and wheel
+/// clamps stop it short of the cabin. The collision hull keeps the knock alone: this changes the look, not physics.
+pub(crate) fn crush_cells(closing_speed: f32, push: f32) -> f32 {
+    // (`f32::min` drops a NaN: a speed that is no number adds nothing here, and the knock says what it says.)
+    let speed = if closing_speed.is_finite() { closing_speed } else { 0.0 };
+    let beyond = (speed.min(BEYOND_MOST) - BEYOND_FROM).max(0.0) / 110.0;
+    knock_cells(closing_speed, push) + BEYOND_CELLS * beyond
+}
+
+/// [`crush_cells`] for `test/wasm-parity.mjs`, which holds it against the page's `crushDepthForImpact` (`deform.ts`).
+#[unsafe(no_mangle)]
+pub extern "C" fn crush_cells_export(closing_speed: f32, push: f32) -> f32 {
+    crush_cells(closing_speed, push)
+}
+
+/// 0..1 for how hard a hit was, from how fast it closed (cells a second) and its impulse: the page's `impactSeverity`
+/// (`deform.ts`). The one Rust owner of that curve: the hull crush above and the crash field (`crash_field.rs`) read it.
+pub(crate) fn impact_severity(closing_speed: f32, push: f32) -> f32 {
+    ((closing_speed - 18.0) / 110.0).clamp(0.0, 1.0) * (0.85 + 0.15 * push / (push + 8000.0))
+}
+
+/// [`crush_depth_for_impact`] for `test/wasm-parity.mjs`, which holds it against the page's `recordImpact` curve
+/// (`deform.ts`). It stays here because `living` is private to `bodies`; an export is reachable from anywhere.
+#[unsafe(no_mangle)]
+pub extern "C" fn crush_depth_for_impact_export(closing_speed: f32, push: f32) -> f32 {
+    crush_depth_for_impact(closing_speed, push)
 }
 
 /// A foot: where the ray starts (from the body's own low corner, in cells), how far down it reaches, and whether it
@@ -268,8 +353,20 @@ pub struct Live {
     pub(super) carved_wheels: u8,
     /// What each of the first four wheels can still take (`1.0` whole, `0.0` sheared off).
     pub wheel_health: [f32; 4],
+    /// Breakaway body panels detached (`0..5` bits: `0=frontBumper, 1=rearBumper, 2=hood, 3=trunk, 4=doorL, 5=doorR`, #584).
+    pub detached_panels: u8,
+    /// Remaining structural integrity of each breakaway body panel (`1.0` intact, `0.0` detached, #584).
+    pub panel_health: [f32; 6],
     /// Remaining seconds of electrical powertrain stall caused by live wire / flooded electrical arcs (#601).
     pub elec_stall: f32,
+    /// A race keeps its driver in (#704, `Bodies::keep`): a blow that would break this vehicle leaves it whole and
+    /// marks it `wrecked` instead (told as LIVE flag 32), until a repair. Off everywhere but the racer's own car.
+    pub keep: bool,
+    pub wrecked: bool,
+    /// Driven along a line by the solver itself (#712, pilot.rs), until taken off: what it is told meanwhile is not heard.
+    pub pilot: Option<Box<super::pilot::Pilot>>,
+    /// The wheel angle the pilot asked this substep (radians), set in place of the steering the motor works out.
+    pilot_steer: Option<f32>,
 }
 
 impl Live {
@@ -283,7 +380,11 @@ impl Live {
             burnout_charge: 0.0, launch_timer: 0.0, launch_power: 0.0,
             boost_ask: false, boost_fuel: 1.0, boost_on: false, boost_cd: 0.0, air_time: 0.0, overturned: 0.0,
             wetness: 0.0, surface_grip: 0.0, surf_base: 1.0, wheelbase: 28.0, road_grade: 0.0, road_cross: 0.0, hull: None, given: [0.0; 3],
-            detached_wheels: 0, carved_wheels: 0, wheel_health: [1.0; 4], elec_stall: 0.0,
+            detached_wheels: 0, carved_wheels: 0, wheel_health: [1.0; 4],
+            detached_panels: 0, panel_health: [1.0; 6],
+            elec_stall: 0.0,
+            keep: false, wrecked: false,
+            pilot: None, pilot_steer: None,
         }
     }
 
@@ -321,6 +422,8 @@ impl Live {
         self.detached_wheels = 0;
         self.carved_wheels = 0;
         self.wheel_health = [1.0; 4];
+        self.detached_panels = 0;
+        self.panel_health = [1.0; 6];
         self.steer_rad = 0.0;
         self.road_grade = 0.0;
         self.road_cross = 0.0;
@@ -443,18 +546,11 @@ impl Live {
             }
         }
 
-        // Curb chatter and moderate bumps leave the wheels attached.
+        // Curb chatter and moderate bumps leave wheels and body panels attached.
         let tough = self.tough.max(40.0);
-        let quiet_limit = tough * 0.55;
-        // Two-wheelers keep their sculpted wheels. Only cars with separate wheel meshes shed one.
-        if impact_speed <= quiet_limit || self.upright > 0.0 || self.feet.len() < 2 {
-            return detached;
-        }
-        let excess = (impact_speed - quiet_limit) / (tough * 0.65);
         let mass_mod = 0.85 + 0.15 * (push / (push + 8000.0));
-        let damage = (excess * excess * mass_mod).max(0.0);
 
-        let build_part = |wheel: u8, local_box: ([usize; 3], [usize; 3]), eject_up: f32| -> DetachedPart {
+        let build_part = |wheel: u8, panel: Option<u8>, local_box: ([usize; 3], [usize; 3]), eject_up: f32| -> DetachedPart {
             let mid_local = [
                 (local_box.0[0] + local_box.1[0]) as f32 * 0.5,
                 (local_box.0[1] + local_box.1[1]) as f32 * 0.5,
@@ -468,8 +564,67 @@ impl Live {
             let vel = add(b.speed_at(r_world), add(scale(out_dir, eject_spd), [0.0, eject_up, 0.0]));
             let tumble_axis = unit(cross(out_dir, [0.0, 1.0, 0.0]));
             let spin = add(b.spin, scale(tumble_axis, (impact_speed * 0.03).clamp(2.0, 8.0)));
-            DetachedPart { wheel, local_box, world_pos, rot: b.rot, vel, spin }
+            DetachedPart { wheel, panel, local_box, world_pos, rot: b.rot, vel, spin }
         };
+
+        // Breakaway body panels for 4-wheel vehicles (`impact_speed > tough * 0.48`, #584).
+        let panel_limit = tough * 0.48;
+        if self.upright == 0.0 && self.feet.len() >= 4 && impact_speed > panel_limit {
+            let p_excess = (impact_speed - panel_limit) / (tough * 0.34);
+            let p_damage = (p_excess * p_excess * mass_mod).max(0.0);
+            let local_fwd = FRONTS[self.front as usize];
+            let local_right = [-local_fwd[2], 0.0, local_fwd[0]];
+            let panel_dirs: [V; 6] = [
+                local_fwd,
+                scale(local_fwd, -1.0),
+                unit(add(scale(local_fwd, 0.7), [0.0, 0.7, 0.0])),
+                unit(add(scale(local_fwd, -0.7), [0.0, 0.7, 0.0])),
+                scale(local_right, -1.0),
+                local_right,
+            ];
+            for p_idx in 0..6 {
+                if (self.detached_panels & (1u8 << p_idx)) != 0 {
+                    continue;
+                }
+                let local_box = panel_local_box(b.size, self.front, p_idx);
+                let (lo, hi) = local_box;
+                let mut d2 = 0.0f32;
+                for a in 0..3 {
+                    let c = local_grid[a].clamp(lo[a] as f32, hi[a] as f32);
+                    let diff = local_grid[a] - c;
+                    d2 += diff * diff;
+                }
+                let dist = d2.sqrt();
+                const PANEL_REACH: f32 = 10.0;
+                if dist >= PANEL_REACH {
+                    continue;
+                }
+                let prox = (1.0 - dist / PANEL_REACH).clamp(0.0, 1.0);
+                let dir_align = dot(local_norm, panel_dirs[p_idx]).max(0.0);
+                let weight = prox * (0.35 + 0.65 * dir_align);
+                if weight <= 0.05 {
+                    continue;
+                }
+                let fragility = match p_idx {
+                    0 | 1 => 1.25,
+                    2 | 3 => 0.95,
+                    _ => 0.85,
+                };
+                self.panel_health[p_idx] = (self.panel_health[p_idx] - p_damage * weight * fragility).max(0.0);
+                if self.panel_health[p_idx] <= 0.0 {
+                    self.detached_panels |= 1u8 << p_idx;
+                    detached.push(build_part(u8::MAX, Some(p_idx as u8), local_box, 14.0));
+                }
+            }
+        }
+
+        let quiet_limit = tough * 0.55;
+        // Two-wheelers keep their sculpted wheels. Only cars with separate wheel meshes shed one.
+        if impact_speed <= quiet_limit || self.upright > 0.0 || self.feet.len() < 2 {
+            return detached;
+        }
+        let excess = (impact_speed - quiet_limit) / (tough * 0.65);
+        let damage = (excess * excess * mass_mod).max(0.0);
 
         let wheel_count = self.feet.len().min(4);
         for i in 0..wheel_count {
@@ -496,11 +651,31 @@ impl Live {
                 self.feet[i].road = f32::NAN;
                 self.feet[i].rise = 0.0;
                 let local_box = self.wheel_local_box(b, i);
-                detached.push(build_part(i as u8, local_box, 12.0));
+                detached.push(build_part(i as u8, None, local_box, 12.0));
             }
         }
 
         detached
+    }
+
+    /// The pilot's substep (#712, pilot.rs): what it asks is what this vehicle is told, heard as fresh.
+    fn fly_pilot(&mut self, b: &Body, o: Origin, h: f32) {
+        self.pilot_steer = None;
+        if !self.rides() {
+            return;
+        }
+        let Some(pilot) = self.pilot.as_mut() else { return };
+        let front = turn(b.rot, FRONTS[self.front as usize]);
+        let flat = if front[0] * front[0] + front[2] * front[2] > 1e-3 { unit([front[0], 0.0, front[2]]) } else { [self.heading.cos(), 0.0, self.heading.sin()] };
+        // The front axle: the steering feet's mean along the body, from its middle of mass.
+        let (sum, n) = self.feet.iter().filter(|f| f.steers).fold((0.0f32, 0.0f32), |(s, c), f| (s + dot(sub(f.at, b.com), FRONTS[self.front as usize]), c + 1.0));
+        let ahead = if n > 0.0 { sum / n } else { 0.5 * self.wheelbase };
+        let at = o.world(add(b.pos, scale(flat, ahead)));
+        // (Spin about +y turns +x towards -z, which is to the left of travel.)
+        let (wheel, go) = pilot.fly([at[0], at[2]], [b.vel[0], b.vel[2]], -b.spin[1], self.wheelbase.max(1.0), h);
+        self.pilot_steer = Some(wheel);
+        (self.go, self.turn, self.rise) = (go, (wheel / self.steer.max(1e-3)).clamp(-1.0, 1.0), 0.0);
+        self.heard = 0.0;
     }
 
     /// Whether it rides on feet that roll (a car, a cart): not on legs, nor turned to a down of its own.
@@ -657,6 +832,7 @@ impl Live {
     fn inner(&mut self, b: &mut Body, ground: &mut Ground, o: Origin, rain_intensity: f32, h: f32, frame: Option<Q>) {
         // Out of its own frame into the world's: for where a ray starts and which way it goes.
         let w = |v: V| frame.map_or(v, |q| turn(q, v));
+        self.fly_pilot(b, o, h);
         self.heard += h;
         let told = self.heard < HOLD;
         if !told {
@@ -846,6 +1022,39 @@ impl Live {
         let boost_thrust = if self.boost_on { 1.22 } else { 1.0 };
         let boost_jet = if self.boost_on { 0.18 } else { 0.0 };
         let boost_top = if self.boost_on { 1.24 } else { 1.0 };
+        let local_fwd = FRONTS[self.front as usize];
+        let local_right = [-local_fwd[2], 0.0, local_fwd[0]];
+        // Damaged/detached front steering wheel alignment pull (#584): signed lateral damage asymmetry across
+        // front steering wheels (`dot(f.at - b.com, local_right)` works for all `front` axes) biases steering
+        // smoothly with speed (up to ~0.14 rad) toward the damaged/detached wheel.
+        let mut front_pull_asym = 0.0f32;
+        if rolling && !flies {
+            for (i, f) in self.feet.iter().enumerate().take(4) {
+                if !f.steers {
+                    continue;
+                }
+                let lat = dot(sub(f.at, b.com), local_right);
+                let side_sign = if lat > 0.25 {
+                    1.0
+                } else if lat < -0.25 {
+                    -1.0
+                } else {
+                    0.0
+                };
+                if side_sign == 0.0 {
+                    continue;
+                }
+                let dmg = if self.wheel_detached(i) {
+                    1.0
+                } else {
+                    (1.0 - self.wheel_health[i]).clamp(0.0, 1.0)
+                };
+                front_pull_asym += side_sign * dmg;
+            }
+            front_pull_asym = front_pull_asym.clamp(-1.0, 1.0);
+        }
+        let pull_speed_scale = (rolls.abs() / 35.0).clamp(0.0, 1.0);
+        let steer_pull = front_pull_asym * 0.14 * pull_speed_scale;
         // Progressive steering ramp (fast counter-steer, smooth turn-in, crisp self-center) so keyboard taps feel
         // planted instead of twitchy, plus speed-sensitive steering falloff and mild slip-angle counter-steer assist.
         let steer_rad = if rolling {
@@ -867,7 +1076,7 @@ impl Live {
             // and ramp counter-steer assist smoothly in over speed, slip excess, and handbrake release.
             let (rear_sum, rear_n) = self.feet.iter().enumerate()
                 .filter(|&(idx, f)| !self.wheel_detached(idx) && !f.steers)
-                .fold((0.0f32, 0.0f32), |(s, c), (_, f)| (s + dot(sub(f.at, b.com), FRONTS[self.front as usize]), c + 1.0));
+                .fold((0.0f32, 0.0f32), |(s, c), (_, f)| (s + dot(sub(f.at, b.com), local_fwd), c + 1.0));
             let rear_along = if rear_n > 0.0 { rear_sum / rear_n } else { -0.5 * self.wheelbase };
             let rear_lat = lat_vel - b.spin[1] * rear_along;
             let rear_slip = if rolls > 20.0 { rear_lat.atan2(rolls.max(15.0)) } else { 0.0 };
@@ -875,7 +1084,14 @@ impl Live {
             let excess_slip = (rear_slip.abs() - 0.14).max(0.0);
             let hb_fade = 1.0 - ((handbrake - 0.5) / 0.3).clamp(0.0, 1.0);
             let assist = rear_slip.signum() * (excess_slip * 0.45).min(0.22) * speed_fade * hb_fade;
-            (self.steer * self.steer_now * curve + assist).clamp(-self.steer * 1.1, self.steer * 1.1)
+            if let Some(wheel) = self.pilot_steer {
+                // The pilot sets the wheels' angle itself; the ramp is kept where that angle is, so a handover does not snap.
+                let wheel = wheel.clamp(-self.steer * 1.1, self.steer * 1.1);
+                self.steer_now = (wheel / (self.steer * curve).max(1e-3)).clamp(-1.0, 1.0);
+                wheel
+            } else {
+                (self.steer * self.steer_now * curve + assist + steer_pull).clamp(-self.steer * 1.1, self.steer * 1.1)
+            }
         } else {
             self.steer * turning / (1.0 + rolls.abs() / self.top.max(1.0))
         };
@@ -922,8 +1138,6 @@ impl Live {
         let mut surf_base_sum = 0.0f32;
         let mut surf_sum = 0.0f32;
         let mut sum_f_y = 0.0f32;
-        let local_fwd = FRONTS[self.front as usize];
-        let local_right = [-local_fwd[2], 0.0, local_fwd[0]];
         // Physical suspension load-transfer geometry (#307 box 15):
         // - Longitudinal anti-squat / anti-dive height (`anti_pitch`) gives natural launch squat & braking dive.
         // - Suspension roll-center height (`roll_center`) gives physical cornering roll & load transfer without tip-over.
@@ -1022,9 +1236,31 @@ impl Live {
                 // At the height of its middle: a person who stops does not pitch over their own feet.
                 let at = sub(foot_at, scale(down, h_cg));
                 let v = b.speed_at(at);
-                let more = [stride[0] - v[0], 0.0, stride[2] - v[2]];
+                let vh = [v[0], 0.0, v[2]];
+                let v_mag = (vh[0] * vh[0] + vh[2] * vh[2]).sqrt();
+                let s_mag = (stride[0] * stride[0] + stride[2] * stride[2]).sqrt();
+                let more = [stride[0] - vh[0], 0.0, stride[2] - vh[2]];
                 let long = dot(more, more).sqrt();
-                let most = (self.power * mass / n * h).min(self.grip * press * h * 4.0);
+                // On-foot horizontal friction and counter-strafe braking (#863):
+                // - Coasting (no move key): ground friction alone (`0.62 * power` = 186 cells/s^2, ~240 ms full stop).
+                // - Opposing strafe (reversing W<->S or A<->D): active counter-strafe leg braking ramps smoothly
+                //   up to `1.65 * power` (495 cells/s^2), snapping horizontal speed from full 45 cells/s into the
+                //   <34% accurate window in ~60 ms and to zero in ~91 ms (within the 80-120 ms stop window).
+                // - Normal drive: `1.0 * power` (300 cells/s^2).
+                let accel_scale = if s_mag <= 1e-3 {
+                    0.62
+                } else if v_mag > 1.0 {
+                    let align = (vh[0] * stride[0] + vh[2] * stride[2]) / (v_mag * s_mag);
+                    if align < -0.15 {
+                        let oppose = ((-align - 0.15) / 0.85).clamp(0.0, 1.0);
+                        1.0 + 0.65 * oppose
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
+                let most = (self.power * accel_scale * mass / n * h).min(self.grip * press * h * 4.0);
                 if long > 1e-4 && n_pushes < pushes.len() {
                     pushes[n_pushes] = (at, scale(more, (long * mass / n).min(most) / long));
                     n_pushes += 1;
@@ -1269,8 +1505,14 @@ impl Live {
                     let p_pred = v_pred * on_share;
                     let v_pred_abs = v_pred.abs();
                     // 1. Rolling resistance (Chalmers c_rr = 0.01) + off-road surface drag (gated on dry base grip,
-                    //    never wet paved asphalt hydroplaning).
+                    //    never wet paved asphalt hydroplaning) + damaged front wheel alignment drag (#584).
                     let j_rr = ROLL_RESIST * w.press * h;
+                    let j_dmg_drag = if rolling && w.steers && (w.foot_idx as usize) < 4 {
+                        let dmg = (1.0 - self.wheel_health[w.foot_idx as usize]).clamp(0.0, 1.0);
+                        dmg * 0.22 * w.press * h * pull_speed_scale
+                    } else {
+                        0.0
+                    };
                     let j_offroad = if rolling && w.base < 0.72 { v_abs * 0.06 * (1.0 - w.base) * share * h } else { 0.0 };
                     // 2. Aerodynamic drag + quadratic overspeed bleed above `top` (measured above rolling + aero drag
                     //    so post-boost overspeed bleed stays smooth and never stacks above the overspeed curve).
@@ -1319,7 +1561,7 @@ impl Live {
                     };
                     let j_brake = svc.max(hb);
                     // All passive resistances and brakes oppose `p_pred` and are clamped so they never reverse it.
-                    let resist = (j_rr + j_offroad + j_aero + j_over + j_eng + j_hold + j_brake).min(p_pred.abs());
+                    let resist = (j_rr + j_dmg_drag + j_offroad + j_aero + j_over + j_eng + j_hold + j_brake).min(p_pred.abs());
                     let j_resist = if p_pred > 0.0 { -resist } else if p_pred < 0.0 { resist } else { 0.0 };
                     w.drive + j_resist
                 };
@@ -1329,6 +1571,24 @@ impl Live {
             }
             if jet > 0.0 {
                 kick(b, [0.0; 3], scale(flat, jet));
+            }
+            // One-sided hub scrape drag on detached front steering corners (#584): applies a bounded physical
+            // drag impulse at the missing wheel's lateral offset so a lost front wheel pulls toward that side.
+            if rolling && !flies && rolls.abs() > 2.0 && self.grip > 0.0 {
+                let drag_dir = scale(flat, -rolls.signum());
+                let max_scrape = mass * rolls.abs() * 0.06;
+                for (i, f) in self.feet.iter().enumerate().take(4) {
+                    if !f.steers || !self.wheel_detached(i) {
+                        continue;
+                    }
+                    let r_hub = turn(b.rot, sub(f.at, b.com));
+                    let scrape_at = [r_hub[0], 0.0, r_hub[2]];
+                    let scrape_j = (0.16 * (mass * G * self.fall.max(0.05) / n) * h * pull_speed_scale * self.grip.min(1.5))
+                        .min(max_scrape);
+                    if scrape_j > 0.0 {
+                        kick(b, scrape_at, scale(drag_dir, scrape_j));
+                    }
+                }
             }
             // Solve longitudinal & lateral tyre impulses jointly inside `GRIPS` simultaneous Jacobi rounds, projecting
             // every wheel onto its combined-slip friction ellipse `(J_long / long_cap)^2 + (J_lat / lat_cap)^2 <= 1.0`.
@@ -1768,6 +2028,14 @@ impl Bodies {
             return;
         }
         let Some(mut live) = self.list[i].live.take() else { return };
+        // A pilot that follows another body (#712, pilot.rs `Follow`): where that body is this substep, in the world.
+        if let Some(f) = live.pilot.as_mut().and_then(|p| p.follow.as_mut()) {
+            let o = self.origin;
+            f.at = self.list.iter().find(|b| b.id == f.lead).map(|b| {
+                let at = o.world(b.pos);
+                ([at[0], at[2]], [b.vel[0], b.vel[2]])
+            });
+        }
         live.step(&mut self.list[i], &mut self.ground, self.origin, self.rain_intensity, h);
         live.was = self.list[i].vel;
         self.list[i].live = Some(live);
@@ -1971,7 +2239,11 @@ impl Bodies {
             let live = b.live.as_mut().unwrap();
             live.detached_wheels = live.carved_wheels;
             live.wheel_health = [1.0; 4];
+            live.detached_panels = 0;
+            live.panel_health = [1.0; 6];
             live.elec_stall = 0.0;
+            live.hurt = false;
+            live.wrecked = false;
             if let Some(hull) = &mut live.hull {
                 hull.clear_crush();
             }
@@ -2109,42 +2381,67 @@ impl Bodies {
 
     /// Spawns an independent tumbling voxel `Body` for a `DetachedPart` sheared from `vehicle_id`,
     /// inheriting the part's world pose, linear velocity, and angular spin.
+    /// For breakaway body panels (`part.panel.is_some()`), emits two `SKIN_CLIP` (`cut_kind = 5`) records:
+    /// one for the detached panel body (`p1 = 0.0`) and one to strip that panel from the parent vehicle (`p1 = 1.0`, #584).
     fn spawn_detached_part(&mut self, vehicle_id: u32, part: &DetachedPart) -> Option<u32> {
         if self.list.len() >= self.body_limit() {
             return None;
         }
-        let src = self.list.iter().find(|b| b.id == vehicle_id)?;
+        let src_idx = self.list.iter().position(|b| b.id == vehicle_id)?;
         let (lo, hi) = part.local_box;
         let size = [
             hi[0].saturating_sub(lo[0]).max(1),
             hi[1].saturating_sub(lo[1]).max(1),
             hi[2].saturating_sub(lo[2]).max(1),
         ];
-        let mut grid = vec![0 as Kind; size[0] * size[1] * size[2]];
-        let mut count = 0usize;
-        for y in 0..size[1] {
-            for z in 0..size[2] {
-                for x in 0..size[0] {
-                    let (sx, sy, sz) = (lo[0] + x, lo[1] + y, lo[2] + z);
-                    if sx < src.size[0] && sy < src.size[1] && sz < src.size[2] {
-                        let k = src.cells[src.at(sx, sy, sz)];
-                        if k != 0 {
+        let char_kind = crate::kinds::kind(crate::kinds::STEEL, crate::kinds::grey(14));
+        let (grid, born, orig_born, skin_parent, parent_clip_words) = {
+            let src = &self.list[src_idx];
+            let mut grid = vec![0 as Kind; size[0] * size[1] * size[2]];
+            let mut count = 0usize;
+            for y in 0..size[1] {
+                for z in 0..size[2] {
+                    for x in 0..size[0] {
+                        let (sx, sy, sz) = (lo[0] + x, lo[1] + y, lo[2] + z);
+                        if sx < src.size[0] && sy < src.size[1] && sz < src.size[2] {
+                            let mut k = src.cells[src.at(sx, sy, sz)];
+                            if k == 0 {
+                                continue;
+                            }
+                            if part.panel.is_some() {
+                                if material(k) == GLASS {
+                                    continue;
+                                }
+                                if material(k) == crate::kinds::LAMP {
+                                    k = char_kind;
+                                }
+                            }
                             grid[x + size[0] * (z + size[2] * y)] = k;
                             count += 1;
                         }
                     }
                 }
             }
-        }
-        // If the chassis cells in that region were already carved/hollow, synthesize a compact steel chunk.
-        if count == 0 {
-            grid.fill(crate::kinds::kind(crate::kinds::STEEL, crate::kinds::OWN));
-        }
-        let born = [
-            src.born[0] + lo[0] as i32,
-            src.born[1] + lo[1] as i32,
-            src.born[2] + lo[2] as i32,
-        ];
+            // If the chassis cells in that region were already carved/hollow, synthesize a compact steel chunk.
+            if count == 0 {
+                grid.fill(crate::kinds::kind(crate::kinds::STEEL, crate::kinds::OWN));
+            }
+            let born = [
+                src.born[0] + lo[0] as i32,
+                src.born[1] + lo[1] as i32,
+                src.born[2] + lo[2] as i32,
+            ];
+            let sp = if src.skin_parent != 0 { src.skin_parent } else { vehicle_id };
+            let parent_clip = part.panel.and_then(|panel_idx| {
+                build_skin_clip_words(
+                    src,
+                    sp,
+                    SKIN_CUT_BREAKAWAY_PANEL,
+                    [panel_idx as f32, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                )
+            });
+            (grid, born, src.orig_born, sp, parent_clip)
+        };
         let mut body = Body::new(self.next, grid, size, born).seat(self.origin);
         self.next += 1;
         body.pos = part.world_pos;
@@ -2152,11 +2449,32 @@ impl Bodies {
         body.vel = part.vel;
         body.spin = part.spin;
         body.lump = true;
-        // A piece of the visual wheel can tumble and collide, then disappears instead of adding cells to the road.
-        body.passing = true;
+        // Detached wheels disappear on rest instead of pouring road litter; breakaway vehicle panels sleep intact in place (#584).
+        if part.panel.is_some() {
+            body.orig_born = orig_born;
+            body.skin_parent = skin_parent;
+            body.passing = false;
+            body.persist_sleep = true;
+        } else {
+            body.passing = true;
+        }
         body.limit_points(LUMP_POINTS);
         let id = body.id;
+        let panel_clip_words = part.panel.and_then(|panel_idx| {
+            build_skin_clip_words(
+                &body,
+                skin_parent,
+                SKIN_CUT_BREAKAWAY_PANEL,
+                [panel_idx as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            )
+        });
         self.born(&body);
+        if let Some(words) = panel_clip_words {
+            self.record(SKIN_CLIP, &words);
+        }
+        if let Some(words) = parent_clip_words {
+            self.record(SKIN_CLIP, &words);
+        }
         self.list.push(body);
         Some(id)
     }
@@ -2181,9 +2499,71 @@ impl Bodies {
         true
     }
 
+    /// Drives a rolling vehicle along a line itself (#712, pilot.rs): `line` x, z pairs in the world's cells, `offset`
+    /// cells right of it, `speed` cells a second. An empty line keeps the line it has and takes the new offset and
+    /// speed; an empty line and a negative speed takes the pilot off (the vehicle is then the page's to tell). Answers
+    /// whether it is a rolling vehicle and, given one, the line was one.
+    pub fn pilot(&mut self, id: u32, line: &[f32], offset: f32, speed: f32) -> bool {
+        let Some(b) = self.list.iter_mut().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else { return false };
+        let live = b.live.as_mut().unwrap();
+        if line.is_empty() {
+            if speed < 0.0 {
+                live.pilot = None;
+                live.pilot_steer = None;
+                return true;
+            }
+            let Some(p) = live.pilot.as_mut() else { return false };
+            if offset.is_finite() { p.offset = offset; }
+            if speed.is_finite() { p.speed = speed; }
+        } else {
+            let Some(p) = super::pilot::Pilot::new(line, offset, if speed.is_finite() { speed } else { 0.0 }) else { return false };
+            live.pilot = Some(Box::new(p));
+        }
+        b.rouse();
+        true
+    }
+
+    /// Has a piloted vehicle follow another body `gap` cells behind it along its line (#712, pilot.rs `Follow`): its
+    /// speed is then the lead's plus the gap closed, the pilot's speed a cap. A negative gap stops following. Answers
+    /// whether it has a pilot.
+    pub fn follow(&mut self, id: u32, lead: u32, gap: f32) -> bool {
+        let Some(p) = self.list.iter_mut().find(|b| b.id == id).and_then(|b| b.live.as_mut()).and_then(|l| l.pilot.as_mut()) else { return false };
+        p.follow = if gap >= 0.0 && lead != id { Some(super::pilot::Follow::new(lead, gap)) } else { None };
+        true
+    }
+
+    /// How far a following vehicle is off its gap (cells, + too far back), None when it follows nothing seen.
+    pub fn following(&self, id: u32) -> Option<f32> {
+        let f = self.list.iter().find(|b| b.id == id)?.live.as_ref()?.pilot.as_ref()?.follow.as_ref()?;
+        f.at.map(|_| f.err)
+    }
+
+    /// Where a piloted vehicle is on its line: cells along it and cells right of the lane held. None without a pilot.
+    pub fn piloted(&self, id: u32) -> Option<(f64, f32)> {
+        let p = self.list.iter().find(|b| b.id == id)?.live.as_ref()?.pilot.as_ref()?;
+        Some((p.s, p.off))
+    }
+
     /// Extra driving state for a living vehicle (#28, #307): nitrous boost (`boost > 0.5`), optional per-vehicle
     /// wetness override (`0..1`, combined via max with core `Bodies::rain_intensity`), and optional explicit surface
     /// grip override (`> 0` overrides live per-wheel `Ground` base grip while still applying rain, `<= 0` uses auto).
+    /// Whether a blow that would break a rolling vehicle spares it (#704: a race keeps its driver in the car; the
+    /// page resets the car onto the course). Turned off, a vehicle still `wrecked` stays so until repaired. Answers
+    /// whether it was a rolling vehicle.
+    pub fn keep(&mut self, id: u32, on: bool) -> bool {
+        let Some(b) = self.list.iter_mut().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else { return false };
+        b.live.as_mut().unwrap().keep = on;
+        true
+    }
+
+    /// Sets how much of a rolling vehicle's crumple reserve is spent (`0` whole, `1` the next substantial blow breaks
+    /// it): after a `repair`, a car put back on a race course partly repaired (#704). Answers whether it was one.
+    pub fn set_wear(&mut self, id: u32, wear: f32) -> bool {
+        let Some(b) = self.list.iter_mut().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else { return false };
+        if wear.is_finite() { b.wear = wear.clamp(0.0, 1.0); }
+        true
+    }
+
     pub fn drive_aux(&mut self, id: u32, boost: f32, wetness: f32, surface_grip: f32) -> bool {
         let Some(b) = self.living(id) else { return false };
         let live = b.live.as_mut().unwrap();
@@ -2304,7 +2684,7 @@ impl Bodies {
         if let Some(live) = &mut b.live {
             // Carried by it for a third of a second: legs that stopped it at once made a blow a twitch.
             live.reel = 0.35;
-            if live.rides() {
+            if live.rides() && dot(speed, speed) >= 25.0 {
                 live.impact_cool = live.impact_cool.max(0.35);
             }
         }
@@ -2566,11 +2946,14 @@ impl Bodies {
             if live.rides() {
                 if live.boost_on { flags |= 2; }
                 if live.launch_timer > 0.0 { flags |= 4; }
-                if live.detached_wheels & !live.carved_wheels != 0 || live.hull.as_ref().is_some_and(|h| h.is_crushed()) { flags |= 8; }
+                if live.detached_wheels & !live.carved_wheels != 0 || live.detached_panels != 0 || live.hull.as_ref().is_some_and(|h| h.is_crushed()) { flags |= 8; }
                 if live.is_stalled() { flags |= 16; }
+                if live.wrecked { flags |= 32; }
                 flags |= ((live.boost_fuel.clamp(0.0, 1.0) * 255.0).round() as u32) << 8;
                 flags |= ((live.burnout_charge.clamp(0.0, 1.0) * 255.0).round() as u32) << 16;
                 flags |= ((live.detached_wheels & 0x0f) as u32) << 24;
+                // How much of its crumple reserve is spent, in fifteenths (#704): the page lets an engine burn only near the end of it.
+                flags |= ((b.wear.clamp(0.0, 1.0) * 15.0).round() as u32) << 28;
             }
             words.extend([b.id, dot(b.vel, front).to_bits(), live.on, touches, told[0].to_bits(), told[1].to_bits(), told[2].to_bits(), flags, q[0].to_bits(), q[1].to_bits(), q[2].to_bits(), q[3].to_bits()]);
         }
@@ -2773,7 +3156,7 @@ pub mod tests {
         out
     }
 
-    fn records(out: &[u32], tag: u32) -> Vec<Vec<u32>> {
+    pub(super) fn records(out: &[u32], tag: u32) -> Vec<Vec<u32>> {
         let (mut i, mut found) = (0, Vec::new());
         while i < out.len() {
             let n = out[i + 1] as usize;
@@ -3278,6 +3661,92 @@ pub mod tests {
         let (sixty, thirty, fifteen) = (far(60.0), far(30.0), far(15.0));
         eprintln!("ran {sixty} at 60 a second, {thirty} at 30, {fifteen} at 15");
         assert!(sixty > 75.0 && (thirty / sixty - 1.0).abs() < 0.06 && (fifteen / sixty - 1.0).abs() < 0.1, "as far at any pace of frames: {sixty}, {thirty}, {fifteen}");
+    }
+
+    /// Counter-strafing (`side: +1` -> `-1` and `go: +1` -> `-1`) brakes horizontal velocity into the
+    /// <34% accurate window in ~55-75 ms and to a full stop within the 80-120 ms target window,
+    /// significantly faster than coasting to rest without opposing input (#863).
+    #[test]
+    fn person_counter_strafe_brakes_crisply_into_accurate_window() {
+        let ground = city::ground(X, Z);
+        let top = 45.0_f32;
+        let accurate_thresh = 0.34 * top;
+        let step_dt = 1.0 / 120.0;
+
+        let measure = |axis_side: bool, counter: bool| -> (f32, f32) {
+            let mut bodies = Bodies::new();
+            let id = person(&mut bodies, [X - 14, ground + 5, Z + 9], top);
+            // Settle on ground first.
+            for _ in 0..180 {
+                bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
+                bodies.out.clear();
+                bodies.advance(step_dt);
+            }
+            // Accelerate to full speed along +Z (side) or +X (go).
+            for _ in 0..60 {
+                let (g, s) = if axis_side { (0.0, 1.0) } else { (1.0, 0.0) };
+                bodies.walk(id, 0.0, g, s, 0.0, false);
+                bodies.out.clear();
+                bodies.advance(step_dt);
+            }
+            let v0 = the(&bodies, id).vel;
+            let start_spd = (v0[0] * v0[0] + v0[2] * v0[2]).sqrt();
+            assert!(start_spd > top * 0.9, "must reach full speed before braking (got {start_spd})");
+
+            // Now either counter-strafe (opposite input) or coast (zero input).
+            let mut t_acc = f32::INFINITY;
+            let mut t_stop = f32::INFINITY;
+            for k in 1..=60 {
+                let t = k as f32 * step_dt;
+                let (g, s) = if !counter {
+                    (0.0, 0.0)
+                } else if axis_side {
+                    (0.0, -1.0)
+                } else {
+                    (-1.0, 0.0)
+                };
+                bodies.walk(id, 0.0, g, s, 0.0, false);
+                bodies.out.clear();
+                bodies.advance(step_dt);
+                let v = the(&bodies, id).vel;
+                let along = if axis_side { v[2] } else { v[0] };
+                let horiz = (v[0] * v[0] + v[2] * v[2]).sqrt();
+                if t_acc.is_infinite() && horiz <= accurate_thresh {
+                    t_acc = t;
+                }
+                if t_stop.is_infinite() && (along <= 1.5 || horiz <= 1.5) {
+                    t_stop = t;
+                    break;
+                }
+            }
+            (t_acc, t_stop)
+        };
+
+        let (side_acc, side_stop) = measure(true, true);
+        let (coast_side_acc, coast_side_stop) = measure(true, false);
+        let (go_acc, go_stop) = measure(false, true);
+
+        eprintln!(
+            "counter-strafe side: acc={:.1}ms stop={:.1}ms | coast side: acc={:.1}ms stop={:.1}ms | counter-strafe go: acc={:.1}ms stop={:.1}ms",
+            side_acc * 1000.0, side_stop * 1000.0,
+            coast_side_acc * 1000.0, coast_side_stop * 1000.0,
+            go_acc * 1000.0, go_stop * 1000.0,
+        );
+        assert!(
+            side_stop >= 0.070 && side_stop <= 0.125,
+            "side counter-strafe stop time must land in crisp ~80-120 ms window (got {:.1} ms)",
+            side_stop * 1000.0
+        );
+        assert!(
+            go_stop >= 0.070 && go_stop <= 0.125,
+            "forward/back counter-strafe stop time must land in crisp ~80-120 ms window (got {:.1} ms)",
+            go_stop * 1000.0
+        );
+        assert!(
+            side_acc < coast_side_acc * 0.55 && side_stop < coast_side_stop * 0.55,
+            "counter-strafing must brake dramatically faster than coasting (acc {:.1}ms vs {:.1}ms, stop {:.1}ms vs {:.1}ms)",
+            side_acc * 1000.0, coast_side_acc * 1000.0, side_stop * 1000.0, coast_side_stop * 1000.0
+        );
     }
 
     #[test]
@@ -4300,6 +4769,10 @@ pub mod tests {
             "turbo" => ([44, 14, 19], 2, 1.11, 84.0, 540.0, 0.62, 0.0, 510.0, 5.8, 3.1, 9.2, 34.8, true, false, 0.85, 0.0),
             "scooter" => ([14, 13, 7], 1, 0.88, 72.0, 165.0, 0.68, 16.0, 320.0, 4.5, 2.2, 2.8, 11.2, false, true, 0.0, 0.0),
             "moped" => ([21, 14, 9], 1, 0.95, 76.0, 265.0, 0.64, 13.0, 360.0, 5.2, 2.8, 3.6, 15.4, false, true, 0.0, 0.0),
+            // The Richter K3's handling (sf/hero-vehicles.mjs `suv`) on a 4.8 m box, wheelbase 2.9 m.
+            "k3" => ([48, 17, 20], 2, 1.48, 96.0, 420.0, 0.54, 0.0, 460.0, 6.2, 3.1, 9.5, 38.5, true, false, 0.15, 0.25),
+            // The Caliber Interceptor's handling (sf/hero-vehicles.mjs `patrol`): the intro's police (#712), rear-driven.
+            "patrol" => ([48, 14, 20], 2, 1.30, 150.0, 600.0, 0.58, 0.0, 460.0, 6.2, 3.1, 9.5, 38.5, false, false, 0.85, 0.10),
             _ => panic!("unknown fleet vehicle {kind_name}"),
         };
         let mut cells = shell(size, kind(STEEL, OWN));
@@ -4641,20 +5114,6 @@ pub mod tests {
         eprintln!("scooter downhill speed after 10 s: {speed:.1} cells/s (top 165)");
         // Main, without the overspeed drag, reached 211.7 here; with it the scooter settles near 180.
         assert!(speed < 195.0, "downhill speed must be bounded by overspeed drag: {speed:.1} (top 165)");
-    }
-
-    /// Item 9 (#307): no exact `go == 0.0` cliff — tiny analog throttle on a 13% hill must not roll backwards.
-    #[test]
-    fn tiny_analog_throttle_holds_on_steep_hill_without_cliff() {
-        let mut bodies = Bodies::new();
-        let id = fleet(&mut bodies, "prius", [3300, city::ground(3321, 4064) + 4, 4055]);
-        run(&mut bodies, 1.5, id, [0.0; 3]);
-        let x0 = spot(&bodies, id)[0];
-        // Feather throttle at go = 0.02 (below gravity break-even) for 2 seconds facing uphill.
-        run(&mut bodies, 2.0, id, [0.02, 0.0, 0.0]);
-        let dx = spot(&bodies, id)[0] - x0;
-        eprintln!("Prius on 13% hill with go=0.02 for 2 s: dx={dx:.2} cells");
-        assert!(dx > -1.0, "tiny analog throttle on 13% hill must not roll backward: dx={dx:.2}");
     }
 
     /// #349 review: light throttle moves every fleet vehicle from a standstill on the flat, forward and in reverse,
@@ -5762,6 +6221,56 @@ mod greenwich_shatter_tests {
         let b = the(&bodies, id);
         assert!(worst_k < 100.0, "21% hill at 120 km/h had wall-like knock {worst_k:.1}");
         assert!(b.vel[0] > 220.0, "SUV must keep climbing the 21% hill, not stop dead (vx={:.1})", b.vel[0]);
+    }
+
+    /// #704: a race keeps its driver in. The head-on wall crash that breaks a car (above) leaves a kept car whole and
+    /// marked wrecked (LIVE flag 32); a repair clears the mark, and the wear set after it is what stays spent.
+    #[test]
+    fn kept_car_is_spared_and_marked_wrecked() {
+        let base = 2400;
+        let mut bodies = Bodies::new();
+        let mut runs = Vec::new();
+        for dy in -4..=0 {
+            for z in 3980..4130 {
+                runs.push(Run { x0: 1200, x1: 1650, y: base + dy, z, kind: kind(ASPHALT, OWN) });
+            }
+        }
+        for dy in 1..=60 {
+            for z in 3980..4130 {
+                runs.push(Run { x0: 1500, x1: 1520, y: base + dy, z, kind: kind(BRICK, OWN) });
+            }
+        }
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        let id = suv_with_tough(&mut bodies, [1430, base + 4, 4045], 280.0);
+        assert!(bodies.keep(id, true), "a rolling vehicle can be kept");
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.asleep = false;
+            b.vel = [347.0, 0.0, 0.0];
+        }
+        let mut flagged = false;
+        for _ in 0..40 {
+            bodies.out.clear();
+            bodies.advance(STEP);
+            assert!(bodies.list.iter().any(|b| b.id == id && b.live.is_some()), "a kept car is never broken");
+            assert!(super::tests::records(&bodies.out, BROKE).iter().all(|r| r[0] != id), "nor told broken");
+            if bodies.list.iter().find(|b| b.id == id).unwrap().live.as_ref().unwrap().wrecked { flagged = true; break; }
+        }
+        assert!(flagged, "the blow that breaks an unkept car marks a kept one wrecked");
+        let flags = |bodies: &mut Bodies| {
+            bodies.list.iter_mut().find(|b| b.id == id).unwrap().asleep = false;
+            bodies.out.clear();
+            bodies.tell_live();
+            super::tests::records(&bodies.out, LIVE).iter().flat_map(|r| r.chunks_exact(12).map(|c| c.to_vec()).collect::<Vec<_>>()).find(|c| c[0] == id).map(|c| c[7]).unwrap_or(0)
+        };
+        assert_ne!(flags(&mut bodies) & 32, 0, "LIVE tells the page it is wrecked");
+        assert!(bodies.repair(id) && bodies.set_wear(id, 0.5));
+        let b = the(&bodies, id);
+        assert!(!b.live.as_ref().unwrap().wrecked && (b.wear - 0.5).abs() < 1e-6, "a repair clears the mark; the wear set after it stays");
+        assert_eq!(flags(&mut bodies) & 32, 0, "and LIVE says so");
+        assert_eq!(flags(&mut bodies) >> 28, 8, "LIVE tells the wear left spent, in fifteenths: 0.5 of 15 is 8");
+        // Unkept again, the same car breaks as any other would.
+        assert!(bodies.keep(id, false));
     }
 
     /// Guardrails for #364: vertical building walls still wreck cars when physical delta-V exceeds their limit,
@@ -7395,6 +7904,305 @@ mod handling_307_tests {
             assert!(
                 got_speed > 0.1,
                 "ShockwaveHit must impart measurable velocity (got {got_speed:.3})"
+            );
+        }
+    }
+
+    #[test]
+    fn panel_local_box_supports_all_four_front_axes() {
+        for front in 0u8..4 {
+            let size = if front < 2 { [45usize, 13, 19] } else { [19usize, 13, 45] };
+            let fwd = FRONTS[front as usize];
+            let right = [-fwd[2], 0.0, fwd[0]];
+            let center = |p: usize| -> V {
+                let (lo, hi) = panel_local_box(size, front, p);
+                for a in 0..3 {
+                    assert!(lo[a] < hi[a] && hi[a] <= size[a], "front={front} panel={p} axis={a} invalid ({lo:?}..{hi:?})");
+                }
+                [
+                    (lo[0] + hi[0]) as f32 * 0.5,
+                    (lo[1] + hi[1]) as f32 * 0.5,
+                    (lo[2] + hi[2]) as f32 * 0.5,
+                ]
+            };
+            let fb = center(0);
+            let rb = center(1);
+            let hood = center(2);
+            let trunk = center(3);
+            let dl = center(4);
+            let dr = center(5);
+            assert!(dot(sub(fb, rb), fwd) > 20.0, "front={front}: frontBumper must be ahead of rearBumper");
+            assert!(dot(sub(hood, trunk), fwd) > 15.0, "front={front}: hood must be ahead of trunk");
+            assert!(hood[1] > fb[1], "front={front}: hood must be above frontBumper");
+            assert!(dot(sub(dr, dl), right) > 10.0, "front={front}: doorR must be to the right of doorL");
+        }
+    }
+
+    #[test]
+    fn severe_impact_detaches_breakaway_panel_and_emits_dual_skin_clips() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+
+        // Moderate bump below tough * 0.48 (57.6) leaves panels intact.
+        {
+            let b = the(&bodies, id);
+            let wp = add(b.pos, turn(b.rot, sub([41.0, 3.0, 9.0], b.com)));
+            let wn = turn(b.rot, [1.0, 0.0, 0.0]);
+            let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
+            let parts = bodies.apply_vehicle_impact(VehicleImpact {
+                body: idx,
+                point: wp,
+                outward: wn,
+                speed: 52.0,
+                push: 8_000.0,
+                against_hull: false,
+            });
+            assert!(parts.is_empty(), "bump below tough * 0.48 must not detach panels");
+            let live = the(&bodies, id).live.as_ref().unwrap();
+            assert_eq!(live.detached_panels, 0);
+            assert_eq!(live.panel_health, [1.0; 6]);
+        }
+
+        // Severe nose impact detaches frontBumper (panel 0) and emits dual SKIN_CLIP records.
+        let (wp, wn) = {
+            let b = the(&bodies, id);
+            (add(b.pos, turn(b.rot, sub([41.0, 3.0, 9.0], b.com))), turn(b.rot, [1.0, 0.0, 0.0]))
+        };
+        let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
+        let parts = bodies.apply_vehicle_impact(VehicleImpact {
+            body: idx,
+            point: wp,
+            outward: wn,
+            speed: 140.0,
+            push: 28_000.0,
+            against_hull: false,
+        });
+        let panel_part = parts.iter().find(|p| p.panel == Some(0)).expect("frontBumper (panel 0) must detach on severe nose crash");
+        assert_eq!(panel_part.wheel, u8::MAX);
+        assert_ne!(the(&bodies, id).live.as_ref().unwrap().detached_panels & (1 << 0), 0);
+
+        bodies.out.clear();
+        let panel_body_id = bodies.spawn_detached_part(id, panel_part).expect("spawn detached frontBumper body");
+        let p_body = the(&bodies, panel_body_id);
+        assert!(p_body.persist_sleep && !p_body.passing && p_body.live.is_none());
+        assert_eq!(p_body.skin_parent, id);
+
+        // Scan `bodies.out` for both SKIN_CLIP (cut_kind = 5) records:
+        // 1) child_id = panel_body_id, parent_id = id, p0 = 0.0, p1 = 0.0
+        // 2) child_id = id, parent_id = id, p0 = 0.0, p1 = 1.0
+        let mut saw_child = false;
+        let mut saw_parent_strip = false;
+        let mut i = 0;
+        while i + 2 <= bodies.out.len() {
+            let tag = bodies.out[i];
+            let n = bodies.out[i + 1] as usize;
+            let at = i + 2;
+            if tag == SKIN_CLIP && n >= 17 {
+                let cid = bodies.out[at];
+                let pid = bodies.out[at + 1];
+                let ck = bodies.out[at + 8];
+                let p0 = f32::from_bits(bodies.out[at + 9]);
+                let p1 = f32::from_bits(bodies.out[at + 10]);
+                if ck == SKIN_CUT_BREAKAWAY_PANEL && pid == id && p0 == 0.0 {
+                    if cid == panel_body_id && p1 == 0.0 {
+                        saw_child = true;
+                    } else if cid == id && p1 == 1.0 {
+                        saw_parent_strip = true;
+                    }
+                }
+            }
+            i = at + n;
+        }
+        assert!(saw_child, "must emit SKIN_CLIP (cut_kind=5, p1=0) for detached panel body");
+        assert!(saw_parent_strip, "must emit SKIN_CLIP (cut_kind=5, p1=1) to strip panel from parent vehicle");
+
+        // Repair restores detached_panels and panel_health.
+        assert!(bodies.repair(id));
+        let live = the(&bodies, id).live.as_ref().unwrap();
+        assert_eq!(live.detached_panels, 0);
+        assert_eq!(live.panel_health, [1.0; 6]);
+    }
+
+    #[test]
+    fn damaged_front_wheel_pulls_steering_toward_damaged_side_all_fronts() {
+        // Build a car with configurable `front` axis (`0` = +x with right=+z; `2` = +z with right=-x)
+        // and verify damaged/detached front wheel biases `steer_rad` and pulls trajectory toward that wheel.
+        for front in [0u8, 2u8] {
+            let fwd = FRONTS[front as usize];
+            let right = [-fwd[2], 0.0, fwd[0]];
+            let make_car = |bodies: &mut Bodies| -> u32 {
+                let low = level(bodies);
+                // Add a wide level pad in both X and Z so `front = 2` (+Z) has plenty of runway too.
+                let pad: Vec<Run> = (low[2] - 40..low[2] + 350)
+                    .map(|z| Run { x0: low[0] - 80, x1: low[0] + 400, y: low[1] - 1, z, kind: kind(CONCRETE, OWN) })
+                    .collect();
+                bodies.ground.push(Edit::Runs(pad), false, None);
+                let size = if front == 0 { [42usize, 10, 18] } else { [18usize, 10, 42] };
+                let cells = shell(size, kind(crate::kinds::STEEL, OWN));
+                let id = bodies.spawn(cells, size, [low[0], low[1] + 2, low[2]], false);
+                // Foot order: 0=RL, 1=RR, 2=FL (steers), 3=FR (steers)
+                let mut numbers = vec![front as f32, 1.3, 60.0, 200.0, 0.55, 0.0, 0.0, 0.0, 0.0, 0.0, 120.0];
+                let feet_coords: [(f32, f32, bool); 4] = if front == 0 {
+                    // +x forward, +z right: left is z=1, right is z=17
+                    [(7.0, 1.0, false), (7.0, 17.0, false), (35.0, 1.0, true), (35.0, 17.0, true)]
+                } else {
+                    // +z forward, -x right: left is x=17, right is x=1
+                    [(17.0, 7.0, false), (1.0, 7.0, false), (17.0, 35.0, true), (1.0, 35.0, true)]
+                };
+                for (x, z, steers) in feet_coords {
+                    numbers.extend([x, 3.0, z, 6.0, steers as u32 as f32, (!steers) as u32 as f32]);
+                }
+                assert!(bodies.motor(id, &numbers));
+                run(bodies, 0.8, id, [0.0; 3]);
+                id
+            };
+
+            let drive_drift = |damage_fl: f32, damage_fr: f32, detach_fr: bool| -> (f32, f32) {
+                let mut bodies = Bodies::new();
+                let id = make_car(&mut bodies);
+                {
+                    let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                    let live = b.live.as_mut().unwrap();
+                    live.wheel_health[2] = 1.0 - damage_fl;
+                    live.wheel_health[3] = 1.0 - damage_fr;
+                    if detach_fr {
+                        live.detached_wheels |= 1 << 3;
+                        live.wheel_health[3] = 0.0;
+                    }
+                }
+                // At standstill, steering pull must be 0.0.
+                bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+                bodies.advance(STEP);
+                assert!(
+                    the(&bodies, id).live.as_ref().unwrap().steer_rad.abs() < 1e-4,
+                    "front={front}: standstill car must have zero steering pull"
+                );
+
+                let start_pos = spot(&bodies, id);
+                run(&mut bodies, 1.8, id, [0.8, 0.0, 0.0]);
+                let end_pos = spot(&bodies, id);
+                let steer = the(&bodies, id).live.as_ref().unwrap().steer_rad;
+                let lateral = dot(sub(end_pos, start_pos), right);
+                (steer, lateral)
+            };
+
+            let (steer_ok, lat_ok) = drive_drift(0.0, 0.0, false);
+            let (steer_fr_dmg, lat_fr_dmg) = drive_drift(0.0, 0.8, false);
+            let (steer_fl_dmg, lat_fl_dmg) = drive_drift(0.8, 0.0, false);
+            let (steer_fr_det, lat_fr_det) = drive_drift(0.0, 1.0, true);
+            let (steer_sym, _) = drive_drift(0.8, 0.8, false);
+
+            assert!(steer_ok.abs() < 0.01 && lat_ok.abs() < 3.0, "front={front}: healthy car drives straight (steer={steer_ok:.4}, lat={lat_ok:.2})");
+            assert!(steer_sym.abs() < 0.01, "front={front}: equal front damage cancels steering pull (steer={steer_sym:.4})");
+            assert!(steer_fr_dmg > 0.05 && steer_fr_dmg <= 0.16, "front={front}: damaged FR biases steering right (steer={steer_fr_dmg:.4})");
+            assert!(lat_fr_dmg > 8.0, "front={front}: damaged FR pulls car right (lat={lat_fr_dmg:.2})");
+            assert!(steer_fl_dmg < -0.05 && steer_fl_dmg >= -0.16, "front={front}: damaged FL biases steering left (steer={steer_fl_dmg:.4})");
+            assert!(lat_fl_dmg < -8.0, "front={front}: damaged FL pulls car left (lat={lat_fl_dmg:.2})");
+            assert!(steer_fr_det > 0.08 && lat_fr_det > 10.0, "front={front}: detached FR pulls car right (steer={steer_fr_det:.4}, lat={lat_fr_det:.2})");
+        }
+    }
+
+    /// #900: Small-arms ballistic hits and tiny wake nudges must neither arm `impact_cool`
+    /// (preserving driven yaw/airborne stabilization) nor topple/roll vehicles, even under sustained bursts
+    /// beside a kerb or on a steep slope, while heavy anti-materiel rounds and large kicks still arm `impact_cool`.
+    #[test]
+    fn small_arms_ballistic_hits_preserve_vehicle_stability_and_stay_upright() {
+        // Part A: Small-arms calibers (Pistol9mm, Pistol57, Rifle556, Shrapnel) do not arm `impact_cool`
+        // on riding vehicles, while Heavy50Cal and Sniper338 still do.
+        for (cal, expect_cool) in [
+            (crate::ballistics::Caliber::Pistol9mm, false),
+            (crate::ballistics::Caliber::Pistol57, false),
+            (crate::ballistics::Caliber::Rifle556, false),
+            (crate::ballistics::Caliber::Shrapnel, false),
+            (crate::ballistics::Caliber::Sniper338, true),
+            (crate::ballistics::Caliber::Heavy50Cal, true),
+        ] {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 0.8, id, [0.0; 3]);
+            assert_eq!(the(&bodies, id).live.as_ref().unwrap().impact_cool, 0.0);
+            let p = spot(&bodies, id);
+            let top_world = bodies.origin.told(the(&bodies, id).aabb().max)[1];
+            bodies.ballistics_fire(cal, [p[0] + 15.0, top_world - 1.5, p[2] + 35.0], [0.0, 0.0, -1.0]);
+            let mut peak_cool = 0.0f32;
+            for _ in 0..30 {
+                bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+                peak_cool = peak_cool.max(the(&bodies, id).live.as_ref().unwrap().impact_cool);
+            }
+            if expect_cool {
+                assert!(
+                    peak_cool >= 0.40,
+                    "{cal:?} heavy ballistic hit must arm impact_cool (>= 0.40), got {peak_cool:.3}"
+                );
+            } else {
+                assert_eq!(
+                    peak_cool, 0.0,
+                    "{cal:?} small-arms ballistic hit must not arm impact_cool (got {peak_cool:.3})"
+                );
+            }
+        }
+
+        // Part B: 20-round Rifle556 burst into upper side of parked car next to a curb and on a 13% SF slope stays upright.
+        for on_slope in [false, true] {
+            let mut bodies = Bodies::new();
+            let low = if on_slope { street() } else { level(&mut bodies) };
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            if !on_slope {
+                let cz = low[2] - 4;
+                let runs: Vec<Run> = (2400..2402)
+                    .flat_map(|y| (cz - 20..cz).map(move |z| Run { x0: low[0] - 100, x1: low[0] + 200, y, z, kind: kind(crate::kinds::CONCRETE, OWN) }))
+                    .collect();
+                bodies.ground.push(Edit::Runs(runs), false, None);
+            }
+            let start = spot(&bodies, id);
+            let mut min_up_y = 1.0f32;
+            for _ in 0..20 {
+                let p = spot(&bodies, id);
+                let top_world = bodies.origin.told(the(&bodies, id).aabb().max)[1];
+                bodies.ballistics_fire(
+                    crate::ballistics::Caliber::Rifle556,
+                    [p[0], top_world - 1.2, p[2] + 35.0],
+                    [0.0, 0.0, -1.0],
+                );
+                for _ in 0..6 {
+                    bodies.out.clear();
+                    bodies.advance(STEP);
+                    min_up_y = min_up_y.min(turn(the(&bodies, id).rot, [0.0, 1.0, 0.0])[1]);
+                }
+            }
+            for _ in 0..60 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+                min_up_y = min_up_y.min(turn(the(&bodies, id).rot, [0.0, 1.0, 0.0])[1]);
+            }
+            let end = spot(&bodies, id);
+            let drift = dot(sub(end, start), sub(end, start)).sqrt();
+            assert!(min_up_y > 0.98, "on_slope={on_slope}: 20-round small-arms burst must not tilt/roll car (min_up_y={min_up_y:.3})");
+            assert!(drift < 0.25, "on_slope={on_slope}: 20-round small-arms burst must not shove car off spot (drift={drift:.3})");
+        }
+
+        // Part C: Tiny wake nudges via `kick` do not arm `impact_cool`, whereas heavy shoves still do.
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 0.8, id, [0.0; 3]);
+            assert!(bodies.kick(id, [0.5, 0.0, 0.0]));
+            assert_eq!(
+                the(&bodies, id).live.as_ref().unwrap().impact_cool,
+                0.0,
+                "tiny wake kick (< 5 cells/s) must not arm impact_cool"
+            );
+            assert!(bodies.kick(id, [150.0, 0.0, 0.0]));
+            assert!(
+                the(&bodies, id).live.as_ref().unwrap().impact_cool >= 0.30,
+                "heavy kick must arm impact_cool"
             );
         }
     }

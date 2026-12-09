@@ -9,9 +9,10 @@
 //   - `depth`:          standard-Z `depth24plus` (`NEAR = 1`, `FAR = 100000`)
 //
 // All WGSL helpers stay single-exit with zero dynamically-indexed local arrays for fast WebKit/Metal compilation.
-import { NEAR, FAR, GLOWS_OVER } from '../probe/gpu.ts'
+import { NEAR, FAR, BLOOM_DAY_KNEE, BLOOM_DAY_MATTE_OVER, BLOOM_DAY_OVER, BLOOM_MATTE_KNEE, BLOOM_NIGHT_OVER } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 import { VIS_SURF_TAG_WGSL } from './march-trace.ts'
+import { save } from './save.ts'
 
 export type LookThemeId = 'natural' | 'spiderverse' | 'ghibli' | 'noir' | 'blueprint' | 'retro16' | 'retrowave'
 
@@ -62,9 +63,9 @@ export const LOOK_THEMES: readonly LookThemeSpec[] = [
   {
     id: 'natural',
     mode: 0,
-    label: 'Natural AgX',
+    label: 'Natural',
     shortLabel: 'Natural',
-    description: 'Physically based linear HDR with AgX tonemapping and albedo-preserving bloom.',
+    description: 'Physically based linear HDR with the selected tone mapping and albedo-preserving bloom.',
     celSteps: 0,
     celSoftness: 0.1,
     inkStrength: 0,
@@ -214,10 +215,10 @@ export function isLookThemeId(value: string): value is LookThemeId {
 
 const LOOK_STORAGE_KEY = 'voxelwright.look.theme'
 
-/** Reads the persisted look theme from `localStorage`, failing soft if storage is blocked. */
+/** Reads the kept look theme from the save (`save.prefs`). */
 export function loadSavedLookTheme(): LookThemeId {
   try {
-    const raw = globalThis.localStorage?.getItem(LOOK_STORAGE_KEY)
+    const raw = save.prefs.getItem(LOOK_STORAGE_KEY)
     if (raw && isLookThemeId(raw)) return raw
   } catch {
     // Storage blocked or unavailable (private browsing / sandbox).
@@ -225,10 +226,10 @@ export function loadSavedLookTheme(): LookThemeId {
   return 'natural'
 }
 
-/** Persists the player's look theme in `localStorage`, failing soft if storage is blocked. */
+/** Keeps the player's look theme in the save (`save.prefs`). */
 export function saveLookTheme(theme: LookThemeId): void {
   try {
-    globalThis.localStorage?.setItem(LOOK_STORAGE_KEY, theme)
+    save.prefs.setItem(LOOK_STORAGE_KEY, theme)
   } catch {
     // Best-effort persistence.
   }
@@ -961,13 +962,13 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   let bloomScale = select(u.strength, u.strength * 0.45, mode == 4u);
   exposed += bloom * bloomScale;
 
-  // Lens vignette in linear space (gentle in blueprint so drafting lines stay even across frame).
+  // Lens vignette in linear space (gentle across themes so night corners never crush).
   let d = outUv - 0.5;
-  let vigAmt = select(0.42, 0.16, mode == 4u);
+  let vigAmt = select(0.26, 0.14, mode == 4u);
   exposed *= max(0.0, 1.0 - dot(d, d) * vigAmt);
 
-  // Tonemap linear HDR -> sRGB display space (AgX default, ACES optional).
-  var outCol = select(tonemapAgX(exposed), tonemapAces(exposed), u.extra.x > 0.5);
+  // Tonemap linear HDR -> sRGB display space.
+  var outCol = displayColor(exposed);
 
   let frontPane = mode == 6u && (v0.w & (1u << 24u)) != 0u && v1.y > 0.0 &&
     (!hasDepth || v1.y * dot(lookRay(sampleUv), lk.camF.xyz) <= lookLinearDepth(textureLoad(depthTex, auxPx, 0)) * 1.015);
@@ -1128,8 +1129,9 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
     }
   }
 
-  // Realm tint + optional cinema letterbox bars.
-  var finalRgb = clamp(outCol * u.tint.rgb, vec3f(0.0), vec3f(1.0));
+  // Realm tint, 8-bit triangular dither (skipped on Retro 16-bit palette quantization), and cinema letterbox bars.
+  let dither = select(dither8Bit(in.pos.xy), 0.0, mode == 5u && pixelGrid > 0.5);
+  var finalRgb = clamp(outCol * u.tint.rgb + vec3f(dither), vec3f(0.0), vec3f(1.0));
   if (inBars) {
     finalRgb = vec3f(0.0);
   }
@@ -1168,8 +1170,12 @@ fn softBloomAlbedo(c: vec3f, threshold: f32, knee: f32) -> vec3f {
   let hi = max(lo, u.uvClamp);
   let exposure = u.extra.y;
   let nightMask = min(u.strength * 1.45, 1.0);
-  let threshold = mix(${GLOWS_OVER.toFixed(2)} * 2.35, 1.10, nightMask);
-  let knee = 0.35;
+  // Lamps, emissives, glossy paint and sky bloom from a lower day threshold with a wider knee; matte surfaces keep the
+  // old ones, judged by their light (#810, probe/gpu.ts). Night is unchanged for both.
+  let threshold = mix(${BLOOM_DAY_OVER.toFixed(3)}, ${BLOOM_NIGHT_OVER.toFixed(3)}, nightMask);
+  let knee = mix(${BLOOM_DAY_KNEE.toFixed(3)}, ${BLOOM_MATTE_KNEE.toFixed(3)}, nightMask);
+  let matteThreshold = mix(${BLOOM_DAY_MATTE_OVER.toFixed(3)}, ${BLOOM_NIGHT_OVER.toFixed(3)}, nightMask);
+  let matteKnee = ${BLOOM_MATTE_KNEE.toFixed(3)};
   let auxSize = max(ba.info.xy, vec2f(1.0));
   let auxMax = vec2i(auxSize) - vec2i(1, 1);
   let flags = u32(ba.info.z + 0.5);
@@ -1184,7 +1190,8 @@ fn softBloomAlbedo(c: vec3f, threshold: f32, knee: f32) -> vec3f {
     let raw = lookCleanRgb(textureSampleLevel(picture, smooth_, suv, 0.0).rgb);
     let exposed = min(raw * exposure, vec3f(20.0));
 
-    var rawBloom = softBloomAlbedo(exposed, threshold, knee);
+    // Without the surface's albedo a lamp cannot be told from a wall: then the matte threshold holds for all.
+    var rawBloom = softBloomAlbedo(exposed, select(matteThreshold, threshold, preserve), select(matteKnee, knee, preserve));
     if (preserve) {
       let normUv = clamp(suv / max(u.uvMax, vec2f(1e-5)), vec2f(0.0), vec2f(0.9995));
       let apx = clamp(vec2i(floor(normUv * auxSize)), vec2i(0), auxMax);
@@ -1199,7 +1206,7 @@ fn softBloomAlbedo(c: vec3f, threshold: f32, knee: f32) -> vec3f {
         let alb = clamp(aux.rgb, vec3f(0.25), vec3f(1.0));
         let irrad = exposed / alb;
         // Extract excess light from demodulated irradiance and re-tint with surface albedo.
-        let excess = softBloomAlbedo(irrad, threshold, knee);
+        let excess = softBloomAlbedo(irrad, matteThreshold, matteKnee);
         rawBloom = excess * alb;
       } else {
         // Hue-preserving chromatic bloom for bright emissives/lamps.

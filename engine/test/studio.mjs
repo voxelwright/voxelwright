@@ -23,13 +23,14 @@
 // Pass `--shots <dir>` to also save full-size UI inspection PNGs (collapsed, drawer, lab, F9 bug).
 import { execFileSync, spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { posix, join, resolve } from 'node:path'
 import { arg, chrome, serve } from './kit.mjs'
 import * as kit from './kit.mjs'
 import { buildRegressionTestSource, createStudioBridge } from '../studio/bridge.mjs'
-import { DEVICE_PRESETS, GameSessionHub, resolveSfDist } from '../studio/game-hub.mjs'
+import { DEVICE_PRESETS, GameSessionHub, resolveSfDist, STUDIO_MODULE_PREFIX, studioModuleHandler } from '../studio/game-hub.mjs'
 import { CORE_GAME_TOOLS, createMcpHandler } from '../studio/mcp.mjs'
 import { applyWeather, applyWorldEdit, isWorldSettled, resolveToolIndex, vehiclesNear } from '../page/studio/agent-bridge.ts'
 import { StudioExtensionRegistry } from '../page/studio/ext.ts'
@@ -101,11 +102,22 @@ mkdirSync(workDir, { recursive: true })
   check(built.text.includes('t3-context://v1/game-frame/') && built.text.includes('t3-context://v1/game-pick/'), 'buildGameMessageContext embeds t3-context://v1 links')
   check(built.context?.records?.[2]?.payload?.truncated === true, 'buildGameMessageContext truncates payloads >62 KB')
 
-  // Public static bundle isolation check (`sf/build.mjs` regex MUST match zero studio modules!)
-  const mainSrc = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
+  // Public static bundle isolation check (`sf/build.mjs` regex MUST match zero studio modules after stripTypeScriptTypes!)
   const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
-  const studioMatches = [...mainSrc.matchAll(NAMED)].filter((m) => m[3].includes('studio'))
-  check(studioMatches.length === 0, 'sf/build.mjs NAMED import walker reaches 0 Studio files from page/main.ts')
+  const mainFiles = [
+    new URL('../page/main.ts', import.meta.url),
+    ...readdirSync(new URL('../page/main/', import.meta.url))
+      .filter((f) => f.endsWith('.ts'))
+      .sort()
+      .map((f) => new URL(`../page/main/${f}`, import.meta.url)),
+  ]
+  const studioMatches = mainFiles.flatMap((url) => {
+    const stripped = stripTypeScriptTypes(readFileSync(url, 'utf8'))
+    return [...stripped.matchAll(NAMED)]
+      .filter((m) => m[3].includes('studio'))
+      .map((m) => `${url.pathname.split('/page/')[1]} -> ${m[3]}.${m[4]}`)
+  })
+  check(studioMatches.length === 0, `sf/build.mjs NAMED import walker reaches 0 Studio files from page/main.ts and page/main/*.ts${studioMatches.length ? ` (${studioMatches.join('; ')})` : ''}`)
 
 
   // ── Release QA units (#255) ──
@@ -589,6 +601,40 @@ writeFileSync(join(import.meta.dirname, '..', 'page', 'core.wasm'), 'FRESH_CORE_
   } finally {
     studioSrv.stop()
   }
+}
+
+// A release page loads Studio from the hub's module host, which answers only page/studio/ and kit/src/ (#704). Ask the
+// real handler for every Studio module and each module it imports (value imports only: the served text is type-stripped,
+// so `import type` is already gone) and fail on any that it refuses, as it did when workbench-ext.ts reached ../workbench.ts.
+{
+  const handler = studioModuleHandler()
+  const serve = (rel) => {
+    let status = 0
+    let body = ''
+    const res = { writeHead: (code) => { status = code }, end: (text) => { body = String(text ?? '') } }
+    handler({ url: `${STUDIO_MODULE_PREFIX}${rel}` }, res)
+    return { status, body }
+  }
+  const studioDir = join(resolve(import.meta.dirname, '..'), 'page', 'studio')
+  const roots = readdirSync(studioDir).filter((f) => f.endsWith('.ts')).map((f) => `page/studio/${f}`)
+  const seen = new Set(roots)
+  const refused = []
+  for (const queue = [...roots]; queue.length;) {
+    const rel = queue.pop()
+    const { status, body } = serve(rel)
+    if (status !== 200) { refused.push(`${rel} (HTTP ${status})`); continue }
+    const code = body.replace(/\/\*[\s\S]*?\*\/|(^|[^:\\])\/\/.*$/gm, '$1')
+    for (const m of code.matchAll(/(?:^|[;\n])\s*(?:import|export)\s+(?:[^'"();\n]*?\bfrom\s*)?['"]([^'"]+)['"]|\bimport\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+      const spec = m[1] ?? m[2]
+      if (!spec.startsWith('.')) { refused.push(`${rel} imports ${spec}, which the page cannot resolve`); continue }
+      const target = posix.normalize(posix.join(posix.dirname(rel), spec))
+      if (!seen.has(target)) { seen.add(target); queue.push(target) }
+    }
+  }
+  check(
+    refused.length === 0 && seen.has('page/studio/workbench-ext.ts') && seen.has('page/studio/workbench-presets.ts'),
+    `every page/studio/*.ts module and what it imports is served by studioModuleHandler (${seen.size} modules${refused.length ? `; refused: ${refused.join(', ')}` : ''})`,
+  )
 }
 
 if (process.argv.includes('--unit')) {

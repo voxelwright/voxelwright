@@ -5,7 +5,7 @@
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { BUDGETS, releasePlacesData } from '../page/bay.ts'
+import { BUDGETS } from '../page/bay.ts'
 import { ball, boxes, rows, splitWideRemovals, stream, streamForColumn } from '../page/edits.ts'
 import { sortFaces } from '../page/pieces.ts'
 import { releaseBuffer, wasmView } from '../page/wasm.ts'
@@ -138,6 +138,27 @@ await check('#543b: Pool best-fit avoids splintering large free runs under small
     assert.ok(small >= 64, '128-word request fits')
     const large = pool.take(512)
     assert.ok(large >= 64, `512-word request must still fit without fragmentation (got ${large})`)
+  })
+})
+
+// ── 2b. #708: a resting world's pool is cut to what it holds and grows back ───────────────────
+await check('#708: Pool.end and resize keep what is held, cut or grow the free end, refuse to cut below it', async () => {
+  await withMockWorld({ poolWords: 64 + 1024, levels: 1, grid: [4, 4, 4] }, async ({ world }) => {
+    const pool = world.pool
+    const a = pool.take(256), b = pool.take(128)
+    assert.equal(pool.end(), 64 + 384)
+    pool.give(a, 256) // a hole below what is held: the end stays
+    assert.equal(pool.end(), 64 + 384)
+    pool.resize(64 + 384)
+    assert.equal(pool.capacity, 384)
+    assert.equal(pool.freeWords(), 256)
+    assert.equal(pool.take(512), -1, 'nothing past the cut end')
+    assert.throws(() => pool.resize(64 + 320), /cannot keep/)
+    pool.resize(64 + 2048)
+    assert.equal(pool.largestFree(), 2048 - 384)
+    assert.ok(pool.take(1024) >= 64 + 384, 'the grown end is taken')
+    pool.give(b, 128)
+    assert.ok(pool.take(384) === 64, 'the hole joins with its neighbour after a resize')
   })
 })
 
@@ -1048,8 +1069,8 @@ await check('#544j: streamForColumn & splitWideRemovals bound World.send() edit 
   assert.equal(unsplit.length, 1, 'mixed non-zero runs must stay unsplit to preserve exact ordering')
 })
 
-// ── 15. #544k: pieces.ts sortFaces bounded scratch reuse (zero stale smooth words/mask) & bay.ts releasePlacesData ─
-await check('#544k: pieces.ts sortFaces reuses words+mask scratch cleanly and bay.ts releases placesCache', async () => {
+// ── 15. #544k: pieces.ts sortFaces bounded scratch reuse (zero stale smooth words/mask) & the phone packCache budget ─
+await check('#544k: pieces.ts sortFaces reuses words+mask scratch cleanly and the phone packCache stays 8', async () => {
   let wordsAlloc = 0
   let maskAlloc = 0
   let wordsBuf = new Uint32Array(0)
@@ -1107,7 +1128,6 @@ await check('#544k: pieces.ts sortFaces reuses words+mask scratch cleanly and ba
   assert.equal(r4.count, 3, 'reused mask clears stale split bits so non-overlapping long=2 face stays unsplit')
   assert.deepEqual(r4.sorted.subarray(0, r4.count * 6), r3Snap, 'reused mask produces identical sorted output')
 
-  assert.equal(typeof releasePlacesData, 'function', 'bay.ts exports releasePlacesData to free raw places.json buffer')
   assert.equal(BUDGETS.phone.packCache, 8, 'phone packCache allows 8 small packs within 16 MiB packBytes cap')
 })
 

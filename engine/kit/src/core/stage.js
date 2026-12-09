@@ -20,6 +20,7 @@ export class Live {
     this.state = {};
     this.visible = true;
     this.dirty = true;
+    this.needsRetint = false;
     this.fxCount = 0;
     this.tintRevision = 0;
     this.canvas = document.createElement('canvas');
@@ -37,6 +38,7 @@ export class Live {
 
   /** Read the element's size and theme, and build the model again. */
   rebuild() {
+    this.needsRetint = false;
     const el = this.el, def = this.def;
     const cs = getComputedStyle(el);
     this.vx = parseFloat(cs.getPropertyValue('--vx')) || 4;
@@ -76,6 +78,7 @@ export class Live {
   }
 
   retint() {
+    this.needsRetint = false;
     const cs = getComputedStyle(this.el);
     const theme = cs.getPropertyValue('--vx-theme').trim() === 'night' ? 'night' : 'day';
     if (lookOf(cs) !== this.look) return this.rebuild(); // another look is another shape
@@ -381,6 +384,7 @@ export class Stage {
         const live = this.lives.get(e.target);
         if (!live) continue;
         live.visible = e.isIntersecting;
+        if (live.visible && live.needsRetint) live.retint();
         if (live.visible) this.resnapSoon(); // it may have been moved since it was last looked at
         if (live.visible && live.dirty) this.wake(live);
       }
@@ -395,9 +399,36 @@ export class Stage {
     document.fonts?.addEventListener?.('loadingdone', () => this.resnapSoon());
     // text reflowing above a part moves it without resizing it; the page's height gives that away
     if (document.body) new ResizeObserver(() => this.resnapSoon()).observe(document.body);
-    const retint = () => { for (const l of this.lives.values()) l.retint(); };
-    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', retint);
-    new MutationObserver(retint).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-vx-look', 'class'], subtree: true });
+    const retintLive = (l) => {
+      if (l.visible && l.el.isConnected) l.retint();
+      else l.needsRetint = true;
+    };
+    const retintAll = () => { for (const l of this.lives.values()) retintLive(l); };
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', retintAll);
+    new MutationObserver((records) => {
+      if (!this.lives.size) return;
+      let all = false;
+      let containers = null;
+      let singles = null;
+      for (let i = 0; i < records.length; i++) {
+        const t = records[i].target;
+        if (t === document.documentElement || t === document.body) { all = true; break; }
+        const own = this.lives.get(t);
+        if (own) (singles ??= new Set()).add(own);
+        if (t.childElementCount > 0) (containers ??= new Set()).add(t);
+      }
+      if (all) { retintAll(); return; }
+      if (containers) {
+        for (const l of this.lives.values()) {
+          if (singles?.has(l)) { retintLive(l); continue; }
+          for (const c of containers) {
+            if (c.contains(l.el)) { retintLive(l); break; }
+          }
+        }
+      } else if (singles) {
+        for (const l of singles) retintLive(l);
+      }
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-vx-look', 'class'], subtree: true });
     document.addEventListener('visibilitychange', () => { if (!document.hidden && this.awake.size) this.schedule(); });
   }
 

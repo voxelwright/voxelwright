@@ -12,13 +12,13 @@
 // Everything is in the body's own cells from its low corner, as the solver takes it (page/living.ts `Controls`):
 // x, then z, then y, its front along the motor's `front`. A part of the look is laid the same way in cells `per` to
 // one of the body's (4 or 8), named by material and colour as the body is: no kind number is taken from it. What a
-// look may be is what a page will draw (page/living.ts `fineWithin`, `FINE_FILLED`); the core clamps the motor's
+// look may be is what a page will draw (page/living.ts `lookWithin`: boxes and exposed faces); the core clamps the motor's
 // numbers; places are held near the body. `facts` are numbers a card or a rule may say ("0 to 100 in 6.3 s").
 //
 // It is data like any reply: nothing in it is run. The maker stands the body as the thing's cells with `controls` in
 // its record, sends each part of the look to the world first (`POST /world/fine`, kept by its sha256) so that the
 // record says where they are, and the world brings it to life.
-import { FINE_FILLED, FINE_PARTS, controlsOf, fineWithin } from '../page/living.ts'
+import { FINE_PARTS, controlsOf, exposedFaces, fineOver, lookOver } from '../page/living.ts'
 import { paletted, unrun } from './cells.mjs'
 import { FACINGS } from './form.mjs'
 
@@ -74,16 +74,19 @@ export function alive(living, size, shift = [0, 0, 0]) {
       if (!near(low, size) || !near(high, size)) no(`a part of a look lies on the body: at most ${OUT_MOST} cells outside it`)
       look.push({ size: p.size, per: p.per, low, palette: p.palette, runs: p.runs })
     }
-    if (!fineWithin(look)) no('a look is more cells than a page will draw: at most 8 million in a part and 12 million in all')
+    const big = fineOver(look)
+    if (big) no(`a look is more than a page will draw: ${big}`)
   }
-  let filled = 0
+  let faces = 0
   for (const p of look) {
     p.kinds = kindsOf(p)
     let n = 0
     for (let i = 0; i < p.kinds.length; i++) if (p.kinds[i]) n++
-    p.filled = n; filled += n
+    p.filled = n
+    faces += exposedFaces(p.kinds, p.size)
   }
-  if (filled > FINE_FILLED) no(`a look is at most ${FINE_FILLED} filled cells (it has ${filled})`)
+  const over = lookOver(look, faces)
+  if (over) no(`a look is more than a page will draw: ${over}`)
   const facts = living.facts === undefined ? undefined : factsOf(living.facts)
   const moved = shift.some((v) => v !== 0)
   const raw = !moved ? living : { ...living, motor: { ...living.motor, feet: motor.feet.map((f, i) => ({ ...living.motor.feet[i], at: f.at })) }, ...(seats ? { seats } : {}), ...(eye ? { eye } : {}), ...(look.length ? { look: look.map((p) => ({ size: p.size, per: p.per, low: p.low, palette: p.palette, runs: p.runs })) } : {}) }

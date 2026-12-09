@@ -34,7 +34,7 @@ const baseCtx = (over = {}) => ({
   ...over,
 })
 
-const makeHarness = (ground = () => 0) => {
+const makeHarness = (ground = () => 0, tune = undefined) => {
   const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
   let lens = { fovAdd: 0, rollAdd: 0, energy: 0, driftBlur: 0 }
   const cam = createDriveCam({
@@ -42,6 +42,7 @@ const makeHarness = (ground = () => 0) => {
     ground,
     stands: () => false,
     lens: (fovAdd, rollAdd, energy, driftBlur = 0) => { lens = { fovAdd, rollAdd, energy, driftBlur } },
+    tune,
   })
   cam.sync(0, 0, true)
   return { cam, pose, lens: () => lens }
@@ -618,6 +619,36 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
   const a = makeHarness(), b = makeHarness()
   for (let i = 0; i < 60; i++) { a.cam.frame(baseCtx()); b.cam.frame(baseCtx({ smoke: 0 })) }
   check(a.pose.y === b.pose.y && a.pose.z === b.pose.z && a.pose.pitch === b.pose.pitch, `with no tyre smoke the close chase stance is unchanged (y=${b.pose.y.toFixed(3)} m, pitch=${b.pose.pitch.toFixed(3)})`)
+}
+
+// 13. Wide desktop monitors keep normal 16:9 chase framing; chaseDistance/chaseHeight/chasePitch tune chase views only
+{
+  globalThis.innerWidth = 1280
+  globalThis.innerHeight = 720
+  const desk = makeHarness()
+  for (let i = 0; i < 60; i++) desk.cam.frame(baseCtx())
+  globalThis.innerWidth = 3440
+  globalThis.innerHeight = 1440
+  const ultrawide = makeHarness()
+  for (let i = 0; i < 60; i++) ultrawide.cam.frame(baseCtx())
+  check(Math.abs(ultrawide.pose.z - desk.pose.z) < 0.01 && Math.abs(ultrawide.pose.y - desk.pose.y) < 0.01,
+    `wide desktop monitor (3440x1440) keeps 16:9 chase framing (dist=${(ultrawide.pose.z - 100).toFixed(2)} m vs ${(desk.pose.z - 100).toFixed(2)} m)`)
+  globalThis.innerWidth = 1280
+  globalThis.innerHeight = 720
+
+  const tune = { chaseSpring: 1, chaseFov: 0, chaseDistance: 1.5, chaseHeight: 0.8, chasePitch: 5 }
+  const tuned = makeHarness(undefined, tune)
+  for (let i = 0; i < 60; i++) tuned.cam.frame(baseCtx())
+  check(tuned.pose.z > desk.pose.z + 2.5, `chaseDistance=1.5 pulls close chase back (${(tuned.pose.z - 100).toFixed(2)} m vs ${(desk.pose.z - 100).toFixed(2)} m)`)
+  check(Math.abs(tuned.pose.y - desk.pose.y - 0.8) < 0.05, `chaseHeight=0.8 raises close chase by 0.8 m (${tuned.pose.y.toFixed(2)} m vs ${desk.pose.y.toFixed(2)} m)`)
+  check(tuned.pose.pitch > desk.pose.pitch + 0.07, `chasePitch=5 tilts close chase up (${tuned.pose.pitch.toFixed(3)} vs ${desk.pose.pitch.toFixed(3)})`)
+
+  // Hood and bumper cameras ignore chaseDistance/chaseHeight/chasePitch.
+  const hoodBase = makeHarness(), hoodTuned = makeHarness(undefined, tune)
+  hoodBase.cam.setMode('hood'); hoodTuned.cam.setMode('hood')
+  for (let i = 0; i < 60; i++) { hoodBase.cam.frame(baseCtx()); hoodTuned.cam.frame(baseCtx()) }
+  check(Math.abs(hoodBase.pose.z - hoodTuned.pose.z) < 1e-4 && Math.abs(hoodBase.pose.y - hoodTuned.pose.y) < 1e-4 && Math.abs(hoodBase.pose.pitch - hoodTuned.pose.pitch) < 1e-4,
+    'hood camera ignores chaseDistance, chaseHeight, and chasePitch')
 }
 
 if (failures.length) {

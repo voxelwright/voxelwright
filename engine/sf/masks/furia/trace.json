@@ -1,0 +1,27 @@
+{
+  "review": "Pearl-white studio source (Tripo H3.5, split and faired), texture-seeded and traced with engine/sf/hero-mask-draft.mjs: windscreen, side glass (the quarter-light divider stays trim, the white mirrors are not glass); the pop-up headlamp lids closed and painted; amber indicators with their clear inboard lenses, round fog lamps in the black intakes, side markers front and rear; twin round tail lamps each side in black panels, the high centre stop lamp (the tail lamps' rims traced in the top view too, as four rectangles mirrored about y 196, the texture's own axis); the rear plate. Wing, engine-cover louvres, mesh panels, diffuser and the source's quad tips are dark trim from the seed. Mask written back from the semantic cut.",
+  "seed": { "trimLum": 92 },
+  "shapes": [
+    { "views": ["front"], "cls": "GLASS", "poly": [[103, 32], [273, 31], [318, 75], [68, 76]] },
+    { "views": ["front"], "cls": "LAMP", "poly": [[72, 128.5], [102.5, 128.5], [102.5, 138.5], [72, 138.5]], "mirror": true },
+    { "views": ["front"], "cls": "LAMP", "poly": [[90, 148], [115.5, 148], [115.5, 159], [90, 159]], "mirror": true },
+    { "views": ["front"], "cls": "TRIM", "poly": [[85, 161.5], [138, 161.5], [164, 168.5], [193, 170], [193, 172], [85, 172]], "mirror": true },
+    { "views": ["front"], "cls": "TRIM", "poly": [[46, 173.2], [338, 173.2], [338, 179.5], [46, 179.5]] },
+    { "views": ["rear"], "cls": "LAMP", "ring": [65, 74, 11.5], "mirror": true, "axis": 187.2 },
+    { "views": ["rear"], "cls": "LAMP", "ring": [90, 74, 11.5], "mirror": true, "axis": 187.2 },
+    { "views": ["rear"], "cls": "LAMP", "poly": [[170, 36.5], [208, 36.5], [208, 40.5], [170, 40.5]] },
+    { "views": ["rear"], "cls": "PLATE", "poly": [[163, 97], [213, 97], [213, 112], [163, 112]] },
+    { "views": ["left"], "cls": "GLASS", "poly": [[250, 62], [282, 40], [325, 34], [415, 37], [470, 50], [520, 72], [530, 80], [495, 88], [480, 86], [250, 64]] },
+    { "views": ["left"], "cls": "TRIM", "poly": [[304, 34], [331, 33], [331, 68], [304, 68]], "when": "dark" },
+    { "views": ["left"], "cls": "PAINT", "poly": [[466, 70], [500, 66], [515, 80], [510, 92], [470, 92]], "when": "light" },
+    { "views": ["left"], "cls": "LAMP", "poly": [[62, 119], [80, 119], [80, 126], [62, 126]] },
+    { "views": ["left"], "cls": "LAMP", "poly": [[625, 130], [645, 130], [645, 137], [625, 137]] },
+    { "views": ["top"], "cls": "LAMP", "poly": [[28, 63], [35, 63], [35, 82], [28, 82]] },
+    { "views": ["top"], "cls": "LAMP", "poly": [[22, 89], [29, 89], [29, 109], [22, 109]] },
+    { "views": ["top"], "cls": "LAMP", "poly": [[28, 310], [35, 310], [35, 329], [28, 329]] },
+    { "views": ["top"], "cls": "LAMP", "poly": [[22, 283], [29, 283], [29, 303], [22, 303]] },
+    { "views": ["top"], "cls": "GLASS", "poly": [[426, 107], [540, 62], [580, 90], [590, 190], [580, 295], [542, 320], [426, 277]] },
+    { "views": ["top"], "cls": "GLASS", "poly": [[247, 50], [500, 47], [520, 52], [410, 100], [320, 105], [280, 90]] },
+    { "views": ["top"], "cls": "GLASS", "poly": [[247, 334], [500, 337], [520, 332], [410, 284], [320, 279], [280, 294]] }
+  ]
+}

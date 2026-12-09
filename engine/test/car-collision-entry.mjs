@@ -3,7 +3,7 @@
 //    evicts farther unmoved parked cars along dense blocks with hysteresis, and protects cars within entry reach.
 // 2. Running on foot (`me`) into a physical drivable car in real Chrome stops the player cleanly,
 //    emits `STRUCK` with the figure flag bit (8/16), causes zero vehicle deformation, zero sparks/glint/crash bursts,
-//    and still allows entering the car with KeyE.
+//    and still allows entering the car with KeyF.
 //
 //   node test/car-collision-entry.mjs
 import { planParkedWakes } from '../page/street.ts'
@@ -128,10 +128,10 @@ try {
   kitCheck(res.damage === null, `running into the car left zero deformation (damage=${JSON.stringify(res.damage)})`)
   kitCheck(res.fx.crash === 0 && res.fx.glint === 0 && res.fx.burst === 0, `running into the car triggered zero crash/glint/spark bursts (${JSON.stringify(res.fx)})`)
 
-  // Pressing E beside the car enters it cleanly.
-  await page.keyboard.press('KeyE')
+  // Pressing F beside the car enters it cleanly.
+  await page.keyboard.press('KeyF')
   await page.waitForFunction(() => globalThis.engine.alive.riding?.id === globalThis.car.id, null, { timeout: 5_000 })
-  kitCheck(await page.evaluate(() => globalThis.engine.alive.riding?.id === globalThis.car.id), 'KeyE enters the car cleanly after bumping into it')
+  kitCheck(await page.evaluate(() => globalThis.engine.alive.riding?.id === globalThis.car.id), 'KeyF enters the car cleanly after bumping into it')
 } finally {
   for (const f of failures) kitCheck(false, f)
   await finish('car-collision-entry')

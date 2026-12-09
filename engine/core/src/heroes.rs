@@ -12,6 +12,7 @@
 //! A rule must say how it meets cells coarser than its detail: a member thinner than a cell is still there where
 //! the cell holds its middle line (a cable must not come and go), a pattern finer than a cell becomes its shade.
 
+use crate::arch::{self, InteriorStyle, VictorianPalette};
 use crate::hash::hash3;
 use crate::kinds::*;
 use crate::tree::Kind;
@@ -32,6 +33,8 @@ pub const BOTANICAL_GARDEN: u32 = 13;
 pub const CONSERVATORY: u32 = 14;
 pub const PAINTED_LADIES: u32 = 15;
 pub const DE_YOUNG: u32 = 16;
+pub const PIER_1_HALF: u32 = 17;
+pub const PIER_3: u32 = 18;
 
 /// The coarsest cells of the world a landmark is made in, in cells of 10 cm: 0.8 m, which are the far model's
 /// finest, so that where the two meet they are cells of one size. (At 1.6 m the pyramid from 880 m was half the
@@ -58,8 +61,9 @@ pub fn reach(sort: u32) -> Option<[f32; 6]> {
         JAPANESE_TEA_GARDEN => Some([-66.0, -10.0, -66.0, 66.0, 26.0, 66.0]),
         BOTANICAL_GARDEN => Some([-80.0, -10.0, -60.0, 80.0, 26.0, 60.0]),
         CONSERVATORY => Some([-50.0, -10.0, -22.0, 61.0, 24.0, 96.0]),
-        PAINTED_LADIES => Some([-28.5, -5.0, -11.5, 27.0, 21.0, 13.0]),
+        PAINTED_LADIES => Some([-28.5, -5.0, -11.5, 27.0, 21.5, 11.6]),
         DE_YOUNG => Some([-80.0, -8.0, -40.0, 78.0, 47.0, 44.0]),
+        PIER_1_HALF | PIER_3 => bulkhead_of(sort).map(|b| [b.lo - 1.0, -1.0, -BK_PROUD - 1.0, b.hi + 1.0, b.apex + b.pole + 2.5, b.deep + 1.0]),
         _ => None,
     }
 }
@@ -69,7 +73,12 @@ pub fn reach(sort: u32) -> Option<[f32; 6]> {
 pub fn owns(sort: u32, u: f32, y: f32, w: f32) -> bool {
     match sort {
         SALESFORCE | TRANSAMERICA | SUTRO_TOWER | FORT_POINT
-        | PAINTED_LADIES | DE_YOUNG => true,
+        | DE_YOUNG => true,
+        // Own only the seven rowhouse + porch + stair footprints so Steiner St sidewalk trees
+        // standing at w = 12.1..13.2 m keep their full grounded trunks and crowns intact.
+        PAINTED_LADIES => if u < -16.2 { w <= 8.8 } else { w <= 11.4 },
+        // The bulkhead's front strip only: the pier shed behind it stays the map's.
+        PIER_1_HALF | PIER_3 => bulkhead_of(sort).is_some_and(|b| (b.lo..=b.hi).contains(&u) && (-BK_PROUD - 0.5..=b.deep).contains(&w)),
         // Include the 1.5 m of trim that a generic tile facade may project outside its outline.
         FERRY_BUILDING => ferry_depth(u, w) >= -1.5,
         CITY_HALL => city_hall_footprint(u, w),
@@ -110,7 +119,15 @@ pub fn surface_at(sort: u32, u: f32, w: f32, _ground_m: f32, s: f32) -> Option<K
 /// World-aware landmark cell query receiving both `up` (metres above `h.foot`) and `over_g` (metres above local
 /// ground `c.g`), allowing gardens and sloped valley parterres to hug hills while buildings stay level (#60).
 pub fn kind_at_world(sort: u32, u: f32, up: f32, over_g: f32, w: f32, s: f32) -> Kind {
+    kind_at_world_on(sort, u, up, over_g, w, s, 1.0)
+}
+
+/// `kind_at_world` on a grid the landmark's frame is turned against: `slant` is the larger of its `u` axis's x and z
+/// parts (1 where its frame runs with the grid, 0.71 at 45 degrees). A painted line takes as many cells in every row
+/// of the grid it crosses by it (#712).
+pub fn kind_at_world_on(sort: u32, u: f32, up: f32, over_g: f32, w: f32, s: f32, slant: f32) -> Kind {
     match sort {
+        BAY_BRIDGE => bay_bridge_on(u, up, w, s, slant),
         GOLDEN_GATE if (u > GG_ANCHOR_N || u < GG_ANCHOR_S) && up - over_g >= gg_road(u) => 0,
         JAPANESE_TEA_GARDEN => japanese_tea_garden(u, over_g, w, s),
         BOTANICAL_GARDEN => botanical_garden(u, over_g, w, s),
@@ -148,6 +165,7 @@ pub fn kind_at(sort: u32, u: f32, y: f32, w: f32, s: f32) -> Kind {
         CONSERVATORY => conservatory(u, y, w, s),
         PAINTED_LADIES => painted_ladies(u, y, w, s),
         DE_YOUNG => de_young(u, y, w, s),
+        PIER_1_HALF | PIER_3 => bulkhead_of(sort).map_or(0, |b| bulkhead(&b, u, y, w, s)),
         _ => 0,
     }
 }
@@ -187,7 +205,8 @@ pub fn night(sort: u32) -> Option<[f32; 12]> {
         TRANSAMERICA => Some([TA_SPIRE, TA_TOP, 23.1 * (TA_TOP - TA_SPIRE) / (TA_TOP - TA_SKIRT), 0.0, 1.0, 0.95, 0.86, 0.9, 0.0, 4.0, 0.0, 0.0]),
         // No light of their own, and what glass they have is their windows already: lit a room at a time, as any.
         GOLDEN_GATE | BAY_BRIDGE | FERRY_BUILDING | SUTRO_TOWER | CITY_HALL | FINE_ARTS | FORT_POINT
-        | ACADEMY_SCIENCES | JAPANESE_TEA_GARDEN | BOTANICAL_GARDEN | CONSERVATORY | PAINTED_LADIES | DE_YOUNG => Some([0.0; 12]),
+        | ACADEMY_SCIENCES | JAPANESE_TEA_GARDEN | BOTANICAL_GARDEN | CONSERVATORY | PAINTED_LADIES | DE_YOUNG
+        | PIER_1_HALF | PIER_3 => Some([0.0; 12]),
         _ => None,
     }
 }
@@ -432,6 +451,191 @@ fn ferry_building(u: f32, y: f32, w: f32, s: f32) -> Kind {
         return trim;
     }
     stone
+}
+
+// ── The Embarcadero bulkheads (Piers 1½ and 3, 1918): white Beaux-Arts fronts on the pier sheds, two storeys under a
+// cornice, and on each a taller pavilion with a great round-arched portal under a gable pediment; Pier 3's is
+// lettered "PIER·3" and carries a flagpole. u runs north-west along the Embarcadero, w into the pier from the street
+// front (w = 0), y up from the pavement. Fronts and lengths: DataSF Building Footprints 201006.0000524 (Pier 1½,
+// the front beside the start of Bay to Broadway) and 201006.0003757 (Pier 3), in square 552.7_4183.5. Heights: the
+// 3DEP lidar of the same square, a 0.25 m grid sampled along the fronts: wings 10.9 m over the 3.0 m pavement,
+// Pier 3's pediment 16.6 m at its apex, Pier 1½'s pavilion 14.1 m. The portal, pediment, letters and flag after street photographs at the start
+// grid (Mapillary 167390519632939 and 1305366240189603, CC BY-SA 4.0).
+struct Bulkhead {
+    /// Its ends along the front, and how deep the bulkhead is before the shed (the map's) begins.
+    lo: f32,
+    hi: f32,
+    deep: f32,
+    /// The pavilion's middle, half its width, its cornice and its pediment's apex.
+    mid: f32,
+    half: f32,
+    cornice: f32,
+    apex: f32,
+    /// The portal's arch: half its opening and its crown.
+    arch: f32,
+    crown: f32,
+    /// The flagpole over the apex (0: none), and whether the pediment is lettered.
+    pole: f32,
+    lettered: bool,
+}
+
+/// Whether a member `half` either side of a line, thinner than a cell, holds a cell in a grid turned any way against
+/// it: a cell's middle lies within `s` times the half-diagonal of any point, so a band `0.75 s` wide always holds one.
+/// (`member` suits a grid in line with the landmark; Pier 3's front runs 54 degrees off the world's.)
+fn held(off: f32, half: f32, s: f32) -> bool {
+    off.abs() < half.max(s * 0.75)
+}
+
+/// How far the pavilion stands out of the wings' front.
+const BK_PROUD: f32 = 0.8;
+const BK_WING: f32 = 10.9;
+const BK_BAY: f32 = 6.0;
+
+fn bulkhead_of(sort: u32) -> Option<Bulkhead> {
+    match sort {
+        PIER_1_HALF => Some(Bulkhead { lo: -60.0, hi: 60.0, deep: 16.0, mid: 9.0, half: 11.0, cornice: 12.4, apex: 14.1, arch: 4.2, crown: 10.2, pole: 0.0, lettered: false }),
+        PIER_3 => Some(Bulkhead { lo: -33.4, hi: 33.4, deep: 15.0, mid: -2.5, half: 11.0, cornice: 12.4, apex: 16.6, arch: 6.4, crown: 11.0, pole: 10.5, lettered: true }),
+        _ => None,
+    }
+}
+
+/// "PIER·3" in a 5 by 7 face, a row a byte from the top, the highest bit leftmost; the dot is one column wide.
+const BK_LETTERS: [([u8; 7], u8); 6] = [
+    ([0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10], 5),
+    ([0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E], 5),
+    ([0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F], 5),
+    ([0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11], 5),
+    ([0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00], 1),
+    ([0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E], 5),
+];
+
+/// Whether a point is on a letter of the pediment's lettering: `a` metres from its middle towards the right of
+/// someone reading it from the street (so towards -u: the street is on the -w side), and `y` from its foot, in
+/// letters whose dots are `dot` metres with two dots between letters.
+fn bk_lettered(a: f32, y: f32, dot: f32) -> bool {
+    let wide: i32 = BK_LETTERS.iter().map(|l| l.1 as i32 + 2).sum::<i32>() - 2;
+    let col = ((a / dot) + wide as f32 / 2.0).floor() as i32;
+    let row = 6 - (y / dot).floor() as i32;
+    if !(0..7).contains(&row) || col < 0 {
+        return false;
+    }
+    let mut at = 0;
+    for (rows, w) in BK_LETTERS {
+        let w = w as i32;
+        if col < at + w {
+            return rows[row as usize] >> (w - 1 - (col - at)) & 1 == 1;
+        }
+        at += w + 2;
+    }
+    false
+}
+
+fn bulkhead(b: &Bulkhead, u: f32, y: f32, w: f32, s: f32) -> Kind {
+    if y < 0.0 || u < b.lo || u > b.hi {
+        return 0;
+    }
+    let wall = kind(PLASTER, colour(3, 0));
+    let trim = kind(PLASTER, WHITE);
+    let dark = kind(GLASS, colour(14, 9));
+    let a = u - b.mid;
+    let pav = a.abs() <= b.half;
+    // The flagpole stands from the pediment's apex, a little behind the front, and the flag hangs from its top, out
+    // to the north-west. Both are thinner than a cell and the landmark is turned against the world's grid, so each
+    // holds a cell wherever a middle falls within a cell's diagonal of its line (`held`), not only on an aligned grid.
+    if b.pole > 0.0 {
+        let top = b.apex + b.pole;
+        if y >= b.apex - 1.0 && y < top && held(a, 0.1, s) && held(w - 1.5, 0.1, s) {
+            return kind(STEEL, grey(3));
+        }
+        if (top - 1.6..top).contains(&y) && a > 0.0 && a < 2.4 && held(w - 1.5, 0.05, s) {
+            return kind(PLASTER, WHITE);
+        }
+    }
+    let front = if pav { -BK_PROUD } else { 0.0 };
+    if w < front - 0.4f32.max(s * 0.5) || w > b.deep {
+        return 0;
+    }
+    let face = w - front;
+    if pav {
+        // The pediment: a gable from the cornice to the apex, its raking cornice proud of the tympanum.
+        if y >= b.cornice {
+            let rise = (b.apex - b.cornice) * (1.0 - a.abs() / b.half);
+            let over = y - b.cornice;
+            if over >= rise.max(0.0) + 0.3 {
+                return 0;
+            }
+            if face < 0.0 {
+                return if over > rise - 0.6 { trim } else { 0 };
+            }
+            if b.lettered && s <= 0.2 && face < 0.3 && bk_lettered(-a, over - 0.9, 0.2) {
+                return kind(STEEL, grey(11));
+            }
+            return if over > rise - 0.6 { trim } else { wall };
+        }
+        // The cornice under it, the corner pilasters, and the plinth.
+        if y >= b.cornice - 0.9 {
+            return if face < 0.0 && y < b.cornice - 0.6 { 0 } else { trim };
+        }
+        if face < 0.0 {
+            return 0;
+        }
+        let pilaster = a.abs() > b.half - 1.6;
+        if pilaster || y < 0.8 {
+            return trim;
+        }
+        // The portal: a round arch on its springing, the voussoirs a band round it, the glazed lunette over a
+        // transom and the passage under it open.
+        let spring = b.crown - b.arch;
+        let r = (a * a + (y - spring).max(0.0).powi(2)).sqrt();
+        if r < b.arch + 1.0 && r >= b.arch && y > spring - 0.3 {
+            return trim;
+        }
+        if r < b.arch && y > 0.0 {
+            if face < 1.2 {
+                return 0;
+            }
+            if y > spring + 0.3 {
+                // Mullions fanning from the arch's middle, and its ring of glass.
+                let fan = (a.atan2(y - spring) / 0.3).rem_euclid(1.0);
+                return if s <= 0.4 && (fan < 0.12 || r > b.arch - 0.25) { kind(STEEL, grey(9)) } else { dark };
+            }
+            if y > spring - 0.3 {
+                return trim;
+            }
+            return if face < 3.0 { 0 } else { dark };
+        }
+        return wall;
+    }
+    // The wings: a plinth, two storeys of windows in bays, the cornice proud of the wall and a flat roof behind it.
+    if y >= BK_WING {
+        return 0;
+    }
+    if y >= BK_WING - 0.9 {
+        return if face < 0.0 && y < BK_WING - 0.6 { 0 } else { trim };
+    }
+    if face < 0.0 {
+        return 0;
+    }
+    if y < 0.8 || (5.0..5.5).contains(&y) {
+        return trim;
+    }
+    if s <= 0.8 && face < 0.6 {
+        let bay = (a + BK_BAY * 0.5).rem_euclid(BK_BAY) - BK_BAY * 0.5;
+        let door = (((a / BK_BAY).round() as i32).rem_euclid(3)) == 0;
+        let low = if door {
+            bay.abs() < 1.3 && y < 3.4 + (1.3f32.powi(2) - bay * bay).max(0.0).sqrt()
+        } else {
+            bay.abs() < 0.9 && (1.4..4.2).contains(&y)
+        };
+        let high = (bay.abs() - 1.1).abs() < 0.55 && (6.0..9.0).contains(&y);
+        if low || high {
+            return if face < 0.3 { 0 } else { dark };
+        }
+    }
+    if face > 1.0f32.max(s) && y < BK_WING - 1.0 {
+        return kind(CONCRETE, grey(9));
+    }
+    wall
 }
 
 // ── Sutro Tower (1973). Its frame: u towards the east, w towards the south, y up from the hilltop. Overture Maps
@@ -1032,7 +1236,7 @@ pub fn bridge_deck_m(sort: u32, u: f32, w: f32, layer_hint: i32) -> Option<f32> 
         GOLDEN_GATE if (GG_SOUTH..GG_NORTH).contains(&u) && gg_offset(u, w).abs() <= 15.0 => {
             Some(gg_road(u))
         }
-        BAY_BRIDGE if (BB_WEST..=BB_EAST).contains(&u) && w.abs() <= BB_PLANE + 2.5 => {
+        BAY_BRIDGE if (BB_WEST - BB_WEST_REACH..=BB_EAST).contains(&u) && w.abs() <= BB_PLANE + 2.5 => {
             let upper = bb_road(u);
             Some(if layer_hint <= 1 { upper - 7.6 } else { upper })
         }
@@ -1307,19 +1511,45 @@ const BB_EAST: f32 = 1436.4;
 const BB_PLANE: f32 = 10.1;
 const BB_PANEL: f32 = 9.14;
 const BB_ROAD: f32 = 66.0;
-/// Surveyed upper-deck height at the San Francisco west anchorage (Rincon Hill I-80 approach, #249).
-const BB_WEST_ROAD: f32 = 53.2;
+/// A lane's width, and where a roadway's edge lines are: five lanes of 3.3 m, the street's own lane (street.ts
+/// `LANE`), with the edge lines 0.35 m outside the outer two. The map draws each roadway's way 1.4 to 1.8 m right of
+/// the deck's middle and traffic rides four lanes about it, so it fills the four right-hand lanes to within 5 cm and
+/// the left one stays clear (#712).
+const BB_LANE: f32 = 3.3;
+const BB_EDGE: f32 = 8.6;
+/// Surveyed upper-deck height at the San Francisco west anchorage (Rincon Hill I-80 approach, #249): the first vertex
+/// of the surveyed span that carries the road on (sf/bridges-survey.json.br, way 8921938, 52.8 m to its top cell).
+/// At 53.2 the roadway met that span as a 0.3 m lip across all five lanes (#712).
+const BB_WEST_ROAD: f32 = 52.9;
+/// How far past its west end the upper roadway runs on, in its cells and in the height it answers with (m): the
+/// surveyed span begins 1.1 m on.
+const BB_WEST_REACH: f32 = 2.0;
+/// Half a tower leg's width across the bridge (m), about the cable's plane: its inner face stands 0.3 m outside the
+/// roadway's edge line. At 2.2 the legs stood 0.35 m into each outer lane, over the edge line (#712).
+const BB_LEG: f32 = 1.2;
 /// Each tower: where it stands along the bridge, and how high.
 const BB_TOWERS: [(f32, f32); 4] = [(-1082.4, 160.0), (-378.5, 160.0), (378.5, 160.0), (1082.4, 160.0)];
 
-/// Upper-deck height along the Bay Bridge western span: descends evenly west of the Rincon tower to meet I-80 at 53.2 m (#249).
+/// Where the upper roadway comes level with BB_ROAD: this far into the main span past the Rincon tower (m).
+const BB_CREST_PAST: f32 = 100.0;
+/// The upper roadway's grade where it meets the surveyed span at the west end (rise per metre eastward): the surveyed
+/// span falls 1.1 to 1.4% westward over its first 45 m (after sf/bridges.mjs PROFILE_FIXES).
+const BB_WEST_GRADE: f32 = 0.012;
+
+/// Upper-deck height along the Bay Bridge western span: from the surveyed span's height and grade at the west end up
+/// to BB_ROAD, level from BB_CREST_PAST metres past the Rincon tower, on one cubic (#249). The straight 3.75% it was
+/// broke 3.75% at the tower and 2.7% at the west joint, each within a metre: a crest and a dip a car at 160 km/h goes
+/// light or bottoms out over (#712).
 fn bb_road(u: f32) -> f32 {
-    if u < BB_TOWERS[0].0 {
-        let t = ((BB_TOWERS[0].0 - u) / (BB_TOWERS[0].0 - BB_WEST)).clamp(0.0, 1.0);
-        BB_ROAD + (BB_WEST_ROAD - BB_ROAD) * t
-    } else {
-        BB_ROAD
+    let end = BB_TOWERS[0].0 + BB_CREST_PAST;
+    if u >= end {
+        return BB_ROAD;
     }
+    let span = end - BB_WEST;
+    let t = ((u - BB_WEST) / span).clamp(0.0, 1.0);
+    // Hermite: height BB_WEST_ROAD and grade BB_WEST_GRADE at t = 0, BB_ROAD and level at t = 1.
+    let (t2, t3) = (t * t, t * t * t);
+    (2.0 * t3 - 3.0 * t2 + 1.0) * BB_WEST_ROAD + (t3 - 2.0 * t2 + t) * span * BB_WEST_GRADE + (3.0 * t2 - 2.0 * t3) * BB_ROAD
 }
 
 /// How high a cable's middle is: hung between the towers' tops, and from each end tower and each inner tower down
@@ -1349,6 +1579,11 @@ fn bb_cable(u: f32) -> Option<(f32, f32)> {
 }
 
 fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
+    bay_bridge_on(u, y, w, s, 1.0)
+}
+
+/// The Bay Bridge's cell `s` wide at (u, y, w), on a grid its frame is turned against by `slant` (kind_at_world_on).
+fn bay_bridge_on(u: f32, y: f32, w: f32, s: f32, slant: f32) -> Kind {
     let steel = kind(STEEL, grey(6));
     let concrete = kind(CONCRETE, grey(5));
     let aw = w.abs();
@@ -1379,17 +1614,17 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
             return 0;
         }
         let lw = aw - BB_PLANE;
-        if lw.abs() <= 2.2f32.max(s * 0.5) && du.abs() <= 3.2f32.max(s * 0.5) {
+        if lw.abs() <= BB_LEG.max(s * 0.5) && du.abs() <= 3.2f32.max(s * 0.5) {
             return steel;
         }
-        let between = BB_PLANE - 2.2 - aw;
+        let between = BB_PLANE - BB_LEG - aw;
         if between > 0.0 && du.abs() <= 1.6f32.max(s * 0.5) {
             // Over the upper roadway a portal, then panels of crossed braces to a strut at the top; under the lower
             // roadway one tall panel.
             let (foot, head) = (BB_ROAD + 9.0, high - 4.0);
             let panels = ((head - foot) / 24.0).round().max(1.0);
             let tall = (head - foot) / panels;
-            let wide = 2.0 * (BB_PLANE - 2.2);
+            let wide = 2.0 * (BB_PLANE - BB_LEG);
             let square = |tall: f32| 1.0 / (1.0 + (tall / wide) * (tall / wide)).sqrt();
             let t = (w + wide / 2.0) / wide;
             if y >= foot && y < head {
@@ -1419,6 +1654,15 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
             return steel;
         }
     }
+    // The upper roadway runs on BB_WEST_REACH past the west end, onto the surveyed span that carries the road on (#712:
+    // that span's cells begin 1.1 m past the end, and the metre between was a slot across all five lanes).
+    if (BB_WEST - BB_WEST_REACH..BB_WEST).contains(&u) {
+        if dy <= 0.0 && dy > -(0.8f32.max(s)) && aw <= BB_PLANE {
+            return if dy <= -(0.3f32.max(s)) { steel } else { kind(ASPHALT, OWN) };
+        }
+        // (Its rail too, as line `rail` below draws it.)
+        return if dy > 0.0 && dy <= 1.1f32.max(s) && s <= 1.0 && (aw - BB_PLANE).abs() <= 0.15f32.max(s * 0.5) { steel } else { 0 };
+    }
     if dy > 1.4 || dy < -9.2 - s * 0.5 || !(BB_WEST..BB_EAST).contains(&u) {
         return 0;
     }
@@ -1426,7 +1670,27 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
     for road in [0.0, -7.6] {
         let d = dy - road;
         if d <= 0.0 && d > -(0.8f32.max(s)) && aw <= BB_PLANE {
-            return if d > -(0.3f32.max(s)) { kind(ASPHALT, OWN) } else { steel };
+            if d <= -(0.3f32.max(s)) {
+                return steel;
+            }
+            // Five lanes one way on each roadway (#712): the upper runs west (to -u), the lower east. Dashed white
+            // between lanes (Caltrans' freeway dash: 12 ft of paint in every 48), a solid white line at the right
+            // edge and a yellow one at the left, as a one-way carriageway is painted.
+            if s <= 0.4 {
+                let left = if road == 0.0 { w } else { -w };
+                // Each line takes two cells in every row of the grid at the finest cells, one coarser: judged by a
+                // band of fixed width across the bridge, which is turned against the grid, a line took one cell in
+                // some rows and two in others and its dashes were zig-zags (#712).
+                let half = 0.5 * slant * if s < 0.15 { 0.2 } else { s };
+                let on = |off: f32| off >= -half && off < half;
+                if on(aw - BB_EDGE) {
+                    return if left > 0.0 { kind(PLASTER, colour(3, 4)) } else { kind(PLASTER, WHITE) };
+                }
+                if (on(aw - BB_LANE * 0.5) || on(aw - BB_LANE * 1.5)) && u.rem_euclid(14.6) < 3.7 {
+                    return kind(PLASTER, WHITE);
+                }
+            }
+            return kind(ASPHALT, OWN);
         }
     }
     if dy > 0.0 {
@@ -2638,217 +2902,767 @@ const STEINER_CORNER: &[(f32, f32)] = &[
     (-21.4, -10.2), (-19.9, -10.2), (-19.9, -8.7), (-16.6, -8.6),
 ];
 
-fn steiner_corner(u: f32, y: f32, w: f32, s: f32, body: Kind, trim: Kind) -> Kind {
+fn steiner_corner(u: f32, y: f32, w: f32, s: f32, pal: VictorianPalette, roof_k: Kind) -> Kind {
     if !inside(STEINER_CORNER, u, w) {
         return 0;
     }
-    // The squared bay ends a storey below the angled one. Behind it the main front stands at w=6.3.
+    let size = (s * 10.0).round().max(1.0) as i32;
+    let glass = kind(GLASS, colour(14, 9));
+    // Subtle cohesive heritage olive-sage shingle variation (same value range as body, never a pale checkerboard).
+    let shingle_hi = kind(PLASTER, colour(6, 8));
+
+    // The squared north bay ends at y = 7.0 with a hipped cap and a delicate balcony balustrade (y = 7.0..7.75).
     let square = (-24.8..=-22.8).contains(&u);
     if square && w > 6.3 {
-        if y > 7.0 { return 0; }
-        if y > 6.7 { return kind(ROOFING, grey(12)); }
+        if y > 7.75 {
+            return 0;
+        }
+        if y > 7.0 {
+            // Decorative Queen Anne balustrade crowning the 1-story square north bay (Image 2).
+            if w >= 7.45 || u <= -24.55 || u >= -23.05 {
+                let along = if w >= 7.45 { (u + 24.8) * 10.0 } else { (w - 6.3) * 10.0 };
+                let span = if w >= 7.45 { 20.0 } else { 15.0 };
+                let dy = ((y - 7.0) * 10.0).floor() as i32;
+                return arch::balustrade_cell(along, span, dy, 7, pal, size).unwrap_or(0);
+            }
+            return 0;
+        }
+        if y > 6.80 {
+            return if w > 7.55 { pal.trim } else { roof_k };
+        }
     }
-    if y < 0.0 { return kind(CONCRETE, grey(6)); }
-    // The setback and bay faces are measured. Sash positions are illustrative.
-    let front = if square && y < 7.0 { 7.8 } else if (-21.5..-20.4).contains(&u) { 6.3 + u + 21.5 }
-        else if (-20.4..=-18.6).contains(&u) { 7.4 }
-        else if (-18.6..-17.4).contains(&u) { 7.4 - (u + 18.6) * 1.4 / 1.2 }
-        else { 6.3 };
-    let face = front - w < s.max(0.4);
+    if y < 0.0 {
+        return kind(CONCRETE, grey(6));
+    }
+    // Raised sage-green plinth / low garden wall skirt at ground level.
+    if y < 1.35 && w > 6.3 {
+        return if y > 1.15 { pal.trim } else { kind(PLASTER, colour(7, 9)) };
+    }
+    // Measured setback and bay faces (OSM way 261412887): square bay on north, entry recessed at w=6.3,
+    // prominent octagonal bay on the south-west corner supporting the conical witch's-hat turret.
+    let (front, cos_n) = if square && y <= 7.0 {
+        (7.8, 1.0)
+    } else if (-21.5..-20.4).contains(&u) {
+        (6.3 + (u + 21.5), 0.707)
+    } else if (-20.4..=-18.6).contains(&u) {
+        (7.4, 1.0)
+    } else if (-18.6..-17.4).contains(&u) {
+        (7.4 - (u + 18.6) * 1.4 / 1.2, 0.65)
+    } else {
+        (6.3, 1.0)
+    };
+    let depth_in = (front - w) * cos_n;
+    let face = depth_in < s.max(0.45);
     let side = u < -25.05;
-    if face || side {
-        if (y - 2.1).abs() < 0.16 || (y - 5.6).abs() < 0.18 || y > 9.95 { return trim; }
-        if face && (-22.65..-21.65).contains(&u) && (2.15..4.85).contains(&y) {
-            return if y > 4.35 { kind(GLASS, colour(14, 9)) } else { kind(WOOD, colour(1, 8)) };
+
+    // Multi-tiered dentil cornice & burgundy-and-cream Queen Anne frieze crowning the 2nd storey.
+    if (face || side) && y >= 9.65 && y <= 10.4 {
+        let dy = ((y - 10.25) * 10.0).round() as i32;
+        let along = if side { (w + 10.0) * 10.0 } else { (u + 26.0) * 10.0 };
+        let far = if side { (u + 25.6).max(0.0) * 10.0 } else { depth_in.max(0.0) * 10.0 };
+        if dy == 1 || dy == 0 {
+            return pal.trim;
         }
-        let openings = if side { line(w, 3.0, 0.0, 1.2, s) } else {
-            [-24.25, -23.35, -20.83, -19.5, -18.2].iter().any(|mid| (u - mid).abs() < 0.38)
-        };
-        if openings && ((2.7..5.05).contains(&y) || (6.25..9.25).contains(&y)) {
-            return if (y - 3.9).abs() < 0.1 || (y - 7.8).abs() < 0.1 { trim } else { kind(GLASS, colour(14, 9)) };
+        if dy == -1 {
+            let a = along.floor() as i32;
+            return if a.rem_euclid(2) == 0 { pal.trim } else { pal.accent };
+        }
+        if dy == -2 {
+            return pal.trim;
+        }
+        if dy == -3 || dy == -4 {
+            let a = along.floor() as i32;
+            return if a.rem_euclid(4) == 0 && far < 2.0 { pal.trim } else { pal.accent };
         }
     }
-    body
+
+    if face || side {
+        // Molded story belt courses (ground plinth cap, 1st/2nd floor entablature with burgundy accent line).
+        if (y - 2.1).abs() < 0.14 || (y - 5.55).abs() < 0.16 {
+            return pal.trim;
+        }
+        if (y - 5.32).abs() < 0.12 {
+            return pal.accent;
+        }
+        // Recessed panelled front door with glass fanlight transom between the two bays.
+        if face && (-22.65..-21.65).contains(&u) && (2.15..4.95).contains(&y) {
+            if y > 4.75 || (u + 22.15).abs() > 0.42 {
+                return pal.trim;
+            }
+            if y > 4.25 {
+                return glass;
+            }
+            return if depth_in < 0.15 { 0 } else { kind(WOOD, colour(1, 9)) };
+        }
+        // Tall Victorian parlor & upper-story bay windows with headers, sills, stained transoms & interiors.
+        let floor_win = if (2.55..5.15).contains(&y) {
+            Some((0, 2.65, 5.05))
+        } else if (6.15..9.35).contains(&y) {
+            Some((1, 6.25, 9.20))
+        } else {
+            None
+        };
+        if let Some((fl, wy0, wy1)) = floor_win {
+            let (in_win, u_rel, bay_id) = if side {
+                let rel = (w + 10.0).rem_euclid(3.0) - 1.5;
+                (rel.abs() < 0.52, (rel / 0.52).clamp(-1.0, 1.0), ((w + 10.0) / 3.0) as i32)
+            } else if square && fl == 0 {
+                // Large signature parlor picture window on 722's square north bay.
+                let rel = u + 23.8;
+                (rel.abs() < 0.72, (rel / 0.72).clamp(-1.0, 1.0), 0)
+            } else {
+                let mids = [-24.15f32, -23.35, -20.85, -19.5, -18.15];
+                let mut found = (false, 0.0, 0);
+                for (bi, &mid) in mids.iter().enumerate() {
+                    let hw = if bi == 3 { 0.52 } else { 0.36 };
+                    if (u - mid).abs() < hw {
+                        found = (true, ((u - mid) / hw).clamp(-1.0, 1.0), bi as i32 + 1);
+                        break;
+                    }
+                }
+                found
+            };
+            if in_win {
+                if y >= wy1 || y <= wy0 {
+                    return if y >= wy1 + 0.08 { pal.accent } else { pal.trim };
+                }
+                let v_rel = ((y - wy0) / (wy1 - wy0)).clamp(0.0, 1.0);
+                let recess_d = if cos_n > 0.9 && s <= 0.15 { 0.12 } else { 0.0 };
+                if recess_d > 0.0 && depth_in < recess_d {
+                    return 0;
+                }
+                let glass_d = recess_d + if cos_n < 0.9 { 0.28 } else { 0.16 };
+                if depth_in < glass_d {
+                    let mid_bar = (v_rel - 0.50).abs() < 0.028;
+                    let trans_bar = fl == 1 && (v_rel - 0.80).abs() < 0.025;
+                    if mid_bar || trans_bar {
+                        return pal.trim;
+                    }
+                    if fl == 1 && v_rel > 0.82 {
+                        return arch::stained_transom_glass(722, u_rel, v_rel);
+                    }
+                    return glass;
+                }
+                let style = if fl == 0 && square {
+                    InteriorStyle::Curtains
+                } else {
+                    InteriorStyle::for_window(722, 1, fl, bay_id)
+                };
+                return arch::window_interior(style, 722, fl, bay_id, u_rel, v_rel, None);
+            }
+        }
+        // Subtle 2nd-story Queen Anne fishscale shingle pattern on 722's sage upper facade.
+        if y >= 5.7 && y < 9.65 {
+            let row = (y * 5.0).floor() as i32;
+            let col = ((if side { w } else { u }) * 5.0).floor() as i32;
+            if (row + col).rem_euclid(2) == 0 {
+                return shingle_hi;
+            }
+        }
+    }
+    pal.body
+}
+
+#[derive(Clone, Copy)]
+enum GableOrnament {
+    /// 710 Steiner: golden sunburst semicircle above paired attic windows + cream-and-gold lattice over umber recess.
+    SunburstLattice,
+    /// 712 & 716 Steiner: recessed colored flanking triangular panels framed in white molding + pedimented attic window.
+    SpandrelTriangles,
+    /// 714, 718, 720 Steiner: Queen Anne stick-panelled gable tympanum with collar beam & recessed triangular insets.
+    StickPanel,
+}
+
+#[derive(Clone, Copy)]
+struct LadySpec {
+    um: f32,
+    hw: f32,
+    base: f32,
+    pal: VictorianPalette,
+    roof_c: u8,
+    stair_c: u8,
+    gable: GableOrnament,
+    arched_porch: bool,
+    porch_pediment: bool,
+    side_finials: bool,
+    interior_style: InteriorStyle,
+    shade_tint: Option<u8>,
 }
 
 fn painted_ladies(u: f32, y: f32, w: f32, s: f32) -> Kind {
-    if !(-4.5..20.5).contains(&y) || u < -28.0 || u > 26.8 || w < -11.2 || w > 12.6 {
+    if !(-4.5..21.5).contains(&y) || u < -28.0 || u > 26.8 || w < -11.2 || w > 11.6 {
         return 0;
     }
-    // Exact surveyed (u_mid, half_width, base_rel_m, body_colour, accent_colour, trim_colour) from north (722) to south (710):
-    let houses: [(f32, f32, f32, u8, u8, u8); 7] = [
-        (-21.15, 4.55, 0.0, colour(15, 9), colour(14, 8), WHITE),          // 722 Steiner: deep charcoal-navy & crisp white
-        (-12.25, 3.55, 0.8, colour(6, 8), colour(4, 2), colour(4, 0)),    // 720 Steiner: warm olive-sage & cream trim
-        (-5.2, 3.6, 1.4, colour(10, 8), colour(11, 2), WHITE),         // 718 Steiner: muted slate-teal & crisp white
-        (1.85, 3.45, 2.2, colour(3, 1), colour(1, 2), WHITE),            // 716 Steiner: warm butter-cream & coral accent
-        (8.8, 3.5, 2.8, colour(21, 7), colour(20, 8), WHITE),          // 714 Steiner: soft lavender-taupe & dusty rose
-        (16.05, 3.45, 3.4, colour(12, 1), colour(13, 2), WHITE),         // 712 Steiner: pale robins-egg aqua & crisp white
-        (23.25, 3.45, 4.0, colour(4, 7), colour(3, 0), WHITE),           // 710 Steiner: pale cream & white trim (May 2022 photo)
+    let size = (s * 10.0).round().max(1.0) as i32;
+    // Surveyed lots from north (722 Steiner corner) uphill to south (710 Steiner), matched to Postcard Row photos:
+    // Every gabled lady has porch & stairs on the NORTH (left, lu < 0) and 2-story 3-sided bay on the SOUTH (right, lu > 0).
+    let houses: [LadySpec; 7] = [
+        // 722 Steiner (Shannon-Kavanaugh House): sage green shingled body, butter-cream trim, burgundy accents, brown roof & turret.
+        LadySpec {
+            um: -21.15, hw: 4.55, base: 0.0,
+            pal: VictorianPalette::new(colour(7, 8), colour(3, 0), colour(0, 5), grey(10), colour(3, 2)),
+            roof_c: colour(2, 9), stair_c: grey(4), gable: GableOrnament::StickPanel,
+            arched_porch: false, porch_pediment: false, side_finials: false,
+            interior_style: InteriorStyle::Curtains, shade_tint: None,
+        },
+        // 720 Steiner: warm pale cream-buff, crisp ivory trim, khaki-taupe accents, dark charcoal slate roof.
+        LadySpec {
+            um: -12.25, hw: 3.55, base: 0.8,
+            pal: VictorianPalette::new(colour(3, 0), WHITE, colour(3, 8), grey(10), colour(3, 2)),
+            roof_c: grey(12), stair_c: grey(3), gable: GableOrnament::StickPanel,
+            arched_porch: false, porch_pediment: false, side_finials: false,
+            interior_style: InteriorStyle::Curtains, shade_tint: None,
+        },
+        // 718 Steiner: muted heritage olive-sage green, warm cream trim, deeper olive/taupe accents, weathered slate roof.
+        LadySpec {
+            um: -5.20, hw: 3.60, base: 1.4,
+            pal: VictorianPalette::new(colour(5, 7), colour(3, 0), colour(6, 8), grey(10), colour(3, 2)),
+            roof_c: grey(11), stair_c: grey(3), gable: GableOrnament::StickPanel,
+            arched_porch: false, porch_pediment: false, side_finials: false,
+            interior_style: InteriorStyle::SheerDrapes, shade_tint: None,
+        },
+        // 716 Steiner: warm butter yellow, crisp white trim, iconic crimson/terracotta porch steps & gable triangles, brown-olive roof.
+        LadySpec {
+            um: 1.85, hw: 3.45, base: 2.2,
+            pal: VictorianPalette::new(colour(3, 1), WHITE, colour(0, 5), grey(10), colour(3, 2)),
+            roof_c: colour(2, 9), stair_c: colour(0, 5), gable: GableOrnament::SpandrelTriangles,
+            arched_porch: true, porch_pediment: false, side_finials: true,
+            interior_style: InteriorStyle::Curtains, shade_tint: None,
+        },
+        // 714 Steiner: soft periwinkle lavender-blue, crisp white trim, russet cedar-brown roof, warm ochre bay window shades.
+        LadySpec {
+            um: 8.80, hw: 3.50, base: 2.8,
+            pal: VictorianPalette::new(colour(16, 1), WHITE, colour(16, 8), grey(10), colour(3, 2)),
+            roof_c: colour(1, 6), stair_c: colour(16, 7), gable: GableOrnament::StickPanel,
+            arched_porch: false, porch_pediment: false, side_finials: true,
+            interior_style: InteriorStyle::WarmShade, shade_tint: Some(colour(2, 5)),
+        },
+        // 712 Steiner: Victorian powder/sky blue, ornate crisp white trim, slate-blue gable triangles, deep black slate roof, arched porch.
+        LadySpec {
+            um: 16.05, hw: 3.45, base: 3.4,
+            pal: VictorianPalette::new(colour(14, 1), WHITE, colour(15, 8), grey(10), colour(3, 2)),
+            roof_c: grey(13), stair_c: colour(14, 7), gable: GableOrnament::SpandrelTriangles,
+            arched_porch: true, porch_pediment: false, side_finials: true,
+            interior_style: InteriorStyle::SheerDrapes, shade_tint: Some(grey(3)),
+        },
+        // 710 Steiner: warm olive-taupe/khaki body, ivory trim, chocolate-umber & cream gable lattice + golden sunburst fan, dark slate roof.
+        LadySpec {
+            um: 23.25, hw: 3.45, base: 4.0,
+            pal: VictorianPalette::new(colour(3, 7), colour(3, 0), colour(2, 6), grey(10), colour(3, 4)),
+            roof_c: grey(12), stair_c: colour(3, 7), gable: GableOrnament::SunburstLattice,
+            arched_porch: false, porch_pediment: true, side_finials: true,
+            interior_style: InteriorStyle::LowerShutters, shade_tint: Some(colour(3, 0)),
+        },
     ];
-    let slate = kind(ROOFING, grey(12));
     let brick = kind(BRICK, colour(0, 6));
     let glass = kind(GLASS, colour(14, 9));
     let dark_room = kind(PLASTER, grey(13));
 
-    for (idx, &(um, hw, base, body_c, acc_c, trim_c)) in houses.iter().enumerate() {
-        let lu = u - um;
-        if lu.abs() > hw - 0.08 {
+    for (idx, h) in houses.iter().enumerate() {
+        let lu = u - h.um;
+        if lu.abs() > h.hw - 0.06 {
             continue;
         }
-        let body = kind(PLASTER, body_c);
-        let accent = kind(PLASTER, acc_c);
-        let trim = kind(PLASTER, trim_c);
-        let hy = y - base;
-        if hy < -4.2 || hy > 14.8 {
+        let pal = h.pal;
+        let roof_k = kind(ROOFING, h.roof_c);
+        let hy = y - h.base;
+        if hy < -4.2 || hy > 16.2 {
             continue;
         }
-        // Main house box: w from -9.0 (rear) to +7.8 (main front plane).
-        // Foundation skirt down to -4.2 m embeds cleanly into Steiner St's hillside.
-        if idx == 0 && hy < 10.4 {
-            return steiner_corner(u, hy, w, s, body, trim);
-        }
-        if hy < 0.0 {
-            return if w >= -9.0 && w <= 9.6 { kind(CONCRETE, grey(6)) } else { 0 };
-        }
-        // Brick chimney rising near the rear ridge.
-        if hy >= 9.0 && hy < 14.4 && (lu - 1.2).abs() < 0.55 && (w + 3.5).abs() < 0.55 {
-            return brick;
-        }
-        // Steep Queen Anne pitched front gable roof (hy = 9.4..13.5 m) running front-to-back!
-        let roof_eave = if idx == 0 { 10.4 } else { 9.4 };
-        let gable_peak = 13.4;
-        let slope_y = gable_peak - (lu.abs() / hw) * (gable_peak - roof_eave);
-        if hy >= roof_eave {
-            // Front bay-window decorative hipped turret cap & gable overhang.
-            let front_w = if idx == 0 { 7.6 } else { 8.6 };
+        // ── 722 Steiner Street (corner mansion with conical witch's-hat turret over south-west octagonal bay + hipped main roof).
+        if idx == 0 {
+            if hy < 10.4 {
+                return steiner_corner(u, hy, w, s, pal, roof_k);
+            }
+            // Conical witch's-hat turret crowning the south-west octagonal bay (centered at u=-19.5, w=5.6).
+            let tu = u + 19.5;
+            let tw = w - 5.6;
+            let tr = (tu * tu + tw * tw).sqrt();
+            if hy <= 15.8 && tr <= 2.35 {
+                let cone_top = 14.55 - (tr / 2.25) * (14.55 - 10.4);
+                // Turned turret spire finial rising cleanly above the witch's-hat cone.
+                let finial_r: f32 = if (14.95..=15.18).contains(&hy) { 0.20 } else { 0.12 };
+                if hy >= 14.3 && hy <= 15.7 && tr <= finial_r.max(s * 0.65) {
+                    return pal.trim;
+                }
+                if hy <= cone_top {
+                    return if hy < 10.65 && tr > 1.8 { pal.trim } else { roof_k };
+                }
+            }
+            let front_w = 7.6;
             if w > front_w || w < -9.2 {
                 return 0;
             }
-            // 722, the dark corner house, has no front gable: its roof is hipped on all sides, steep, and flat on top,
-            // a broad crown whose ridge runs along the street (Painted Ladies.jpg and the panorama it is cut from).
-            if idx == 0 {
-                let across = hw - lu.abs();
-                let depth = (front_w - w).min(w + 9.2);
-                // The lidar sections toward the front and rear rise about 0.83 m per metre.
-                let roof_top = (roof_eave + (across * CORNER_PITCH).min(depth * 0.83)).min(CORNER_CROWN);
-                if hy > roof_top {
-                    return 0;
+            // Hipped main roof with broad flat crown behind the corner turret.
+            let across = h.hw - lu.abs();
+            let depth = (front_w - w).min(w + 9.2);
+            let roof_top = (10.4 + (across * CORNER_PITCH).min(depth * 0.83)).min(CORNER_CROWN);
+            // Small crest finial on the north-west hip corner.
+            if hy >= 13.8 && hy <= 15.0 && (u + 23.6).abs() < 0.14f32.max(s * 0.6) && (w - 4.4).abs() < 0.14f32.max(s * 0.6) {
+                return pal.trim;
+            }
+            if hy > roof_top {
+                return 0;
+            }
+            if across.min(depth) < 0.55 && hy - 10.4 < 0.42 {
+                return pal.trim;
+            }
+            return if roof_top - hy < 0.55f32.max(s) { roof_k } else { pal.body };
+        }
+
+        if hy < 0.0 {
+            return if w >= -9.0 && w <= 9.6 { kind(CONCRETE, grey(6)) } else { 0 };
+        }
+        // Subtle staggered brick chimney set well back on the roof ridge so gables dominate the silhouette.
+        let ch_u = if idx % 2 == 0 { -h.hw + 0.9 } else { h.hw - 0.9 };
+        let ch_w = -5.4 - (idx as f32 * 0.5) % 2.0;
+        if hy >= 9.0 && hy < 12.7 && (lu - ch_u).abs() < 0.38 && (w - ch_w).abs() < 0.38 {
+            return if hy > 12.45 { pal.trim } else { brick };
+        }
+
+        // ── Steep Queen Anne Pitched Front Gable Roof & Ornamental Pediment (hy = 9.4..14.9 m).
+        let roof_eave = 9.4;
+        let gable_peak = 13.5;
+        let slope_y = gable_peak - (lu.abs() / h.hw) * (gable_peak - roof_eave);
+        if hy >= roof_eave {
+            let front_w = 8.65;
+            if w > front_w || w < -9.2 {
+                return 0;
+            }
+            // Turned central roof finial spire rising 1.35 m above the gable peak (iconic on all six ladies!).
+            if hy >= gable_peak - 0.2 && hy <= gable_peak + 1.35 && (w - 8.25).abs() <= 0.18f32.max(s * 0.6) {
+                let finial_r: f32 = if (gable_peak + 0.45..=gable_peak + 0.72).contains(&hy) {
+                    0.20 // turned ornamental collar orb
+                } else if hy > gable_peak + 1.05 {
+                    0.10
+                } else {
+                    0.13
+                };
+                if lu.abs() <= finial_r.max(s * 0.6) {
+                    return pal.trim;
                 }
-                if across.min(depth) < 0.6 && hy - roof_eave < 0.45 {
-                    return trim;
+            }
+            // Miniature eave corner finials on 716, 714, 712, 710 Steiner (Image 3).
+            if h.side_finials && hy <= roof_eave + 1.1 && (w - 8.35).abs() <= 0.16f32.max(s * 0.6) {
+                if (lu.abs() - (h.hw - 0.25)).abs() <= 0.13f32.max(s * 0.6) {
+                    return pal.trim;
                 }
-                return if roof_top - hy < 0.55f32.max(s) { slate } else { body };
             }
             if hy > slope_y {
                 return 0;
             }
-            // Front gable facade (w = 7.4..8.6): crisp white scalloped bargeboard verge, decorative attic window!
-            if w > 7.4 {
-                if (slope_y - hy) < 0.55 || (hy - roof_eave) < 0.45 {
-                    return trim;
+            // Sculpted front gable tympanum & bargeboard (w = 7.3..8.65).
+            if w > 7.3 {
+                let rake_d = slope_y - hy;
+                let base_d = hy - roof_eave;
+                // Projecting gable bargeboard fascia with dentil / scalloped inner edge.
+                if rake_d < 0.26 {
+                    return pal.trim;
                 }
-                if lu.abs() < 0.75 && hy > roof_eave + 0.8 && hy < gable_peak - 1.2 {
-                    return if w > 7.9 { 0 } else if lu.abs() < 0.14 || (hy - (roof_eave + 1.8)).abs() < 0.14 { trim } else { glass };
+                if rake_d < 0.46 {
+                    let dent = ((lu * 5.0).floor() as i32).rem_euclid(2) == 0;
+                    if w > 8.15 {
+                        return if dent { pal.trim } else { 0 };
+                    }
+                    return if dent { pal.trim } else { pal.body };
                 }
-                return if ((hy * 3.0) as i32) % 2 == 0 { accent } else { body };
+                // Molded gable eave cornice bar separating gable pediment from 2nd story.
+                if base_d < 0.34 {
+                    if base_d < 0.16 {
+                        let dent = ((lu * 5.0).floor() as i32).rem_euclid(2) == 0;
+                        return if dent || w <= 8.05 { pal.trim } else { pal.body };
+                    }
+                    return pal.trim;
+                }
+                // Recessed tympanum plane sits cleanly behind the projecting bargeboard (w <= 8.22).
+                if w > 8.22 {
+                    return 0;
+                }
+                // Pedimented double attic window centered in the gable (lu = -0.68..+0.68, hy = 10.1..11.85).
+                let aw_hw = 0.64;
+                let aw_y0 = roof_eave + 0.65;
+                let aw_y1 = roof_eave + 2.30;
+                // Window casing & stepped crown hood.
+                if lu.abs() <= aw_hw + 0.20 && hy >= aw_y0 - 0.18 && hy <= aw_y1 + 0.24 {
+                    if hy >= aw_y1 || hy <= aw_y0 || lu.abs() >= aw_hw {
+                        if w > 8.05 && hy >= aw_y1 + 0.08 {
+                            return pal.trim;
+                        }
+                        return pal.trim;
+                    }
+                    if w > 7.98 && s <= 0.15 {
+                        return 0; // crisp recessed attic window reveal
+                    }
+                    if w > 7.82 {
+                        let mullion = lu.abs() < 0.06f32.max(s * 0.4) || (hy - (aw_y0 + aw_y1) * 0.5).abs() < 0.055f32.max(s * 0.35);
+                        return if mullion { pal.trim } else { glass };
+                    }
+                    let u_rel = (lu / aw_hw).clamp(-1.0, 1.0);
+                    let v_rel = ((hy - aw_y0) / (aw_y1 - aw_y0)).clamp(0.0, 1.0);
+                    return arch::window_interior(h.interior_style, idx as u32 + 710, 2, 0, u_rel, v_rel, h.shade_tint);
+                }
+                // Individualized gable tympanum ornament (SunburstLattice, SpandrelTriangles, or StickPanel).
+                match h.gable {
+                    GableOrnament::SunburstLattice => {
+                        // 710 Steiner: Golden semicircular sunburst fan directly above the paired attic windows!
+                        let sb_dy = hy - (aw_y1 + 0.18);
+                        let sb_r = (lu * lu + sb_dy * sb_dy).sqrt();
+                        if sb_dy >= 0.0 && sb_r <= 0.68 {
+                            if sb_r > 0.56 {
+                                return pal.trim; // arched fan surround
+                            }
+                            let spoke = ((lu.atan2(sb_dy.max(0.01)) * 5.0).round() as i32) & 1 == 0;
+                            return if sb_r < 0.20 || spoke { pal.highlight } else { pal.accent };
+                        }
+                        // Flanking cream-and-gold 30 cm square latticework over recessed chocolate-umber backing!
+                        let gx = (lu * 3.33).rem_euclid(1.0);
+                        let gy = ((hy - roof_eave) * 3.33).rem_euclid(1.0);
+                        let on_bar = gx < 0.30 || gy < 0.30;
+                        if w > 7.98 {
+                            return if on_bar { pal.trim } else { 0 };
+                        }
+                        return if on_bar { pal.highlight } else { pal.accent };
+                    }
+                    GableOrnament::SpandrelTriangles => {
+                        // 712 & 716 Steiner: Crisp white inner triangular molding frames around recessed colored spandrels!
+                        let in_left_right = lu.abs() > aw_hw + 0.32 && rake_d > 0.62 && base_d > 0.52;
+                        let in_peak = hy > aw_y1 + 0.34 && rake_d > 0.62;
+                        if in_left_right || in_peak {
+                            let on_inner_frame = lu.abs() < aw_hw + 0.46 || rake_d < 0.78 || base_d < 0.66 || (in_peak && hy < aw_y1 + 0.48);
+                            if on_inner_frame {
+                                return pal.trim;
+                            }
+                            if w > 8.02 && s <= 0.15 {
+                                return 0; // recessed shadow relief inside spandrel triangles
+                            }
+                            return pal.accent;
+                        }
+                        return pal.body;
+                    }
+                    GableOrnament::StickPanel => {
+                        // 714, 718, 720 Steiner: Queen Anne stick-style collar beam & recessed flanking triangles.
+                        if (hy - (aw_y1 + 0.25)).abs() < 0.12 {
+                            return pal.trim;
+                        }
+                        if lu.abs() > aw_hw + 0.30 && rake_d > 0.60 && base_d > 0.48 {
+                            let on_frame = lu.abs() < aw_hw + 0.44 || rake_d < 0.74 || base_d < 0.62;
+                            if on_frame {
+                                return pal.trim;
+                            }
+                            if w > 8.05 && s <= 0.15 {
+                                return 0;
+                            }
+                            return if idx == 4 { pal.body } else { pal.accent };
+                        }
+                        return pal.body;
+                    }
+                }
             }
-            // Dark slate pitched roof over the house body.
+            // Pitched shingle roof covering the main house body.
             if (slope_y - hy) < 0.55f32.max(s) {
-                return slate;
+                return roof_k;
             }
-            return body;
+            return pal.body;
         }
-        // ── Prominent 2-Story 3-Sided Polygonal Bay Window on the north side of each house front (lu = -hw+0.3 .. +0.75).
-        let bay_u0 = -hw + 0.35;
-        let bay_u1 = 0.75;
+
+        // ── Corrected Real-World Layout:
+        // NORTH (left, lu < -0.45): Front Stairs, Arched/Columned 1st-Floor Porch & 2nd-Floor Loggia Balcony.
+        // SOUTH (right, lu >= -0.45): Prominent 2-Story 3-Sided Canted Polygonal Bay Window.
+        let split_u = -0.45;
+        let bay_u0 = split_u + 0.10;
+        let bay_u1 = h.hw - 0.18;
         let bay_mid = (bay_u0 + bay_u1) * 0.5;
         let bay_hw = (bay_u1 - bay_u0) * 0.5;
-        let in_bay_u = lu >= bay_u0 && lu <= bay_u1;
-        if w > 7.8 && in_bay_u {
-            let edge_t = ((lu - bay_mid).abs() - bay_hw * 0.55).max(0.0) / (bay_hw * 0.45);
-            let bay_proj = 7.8 + 1.55 * (1.0 - edge_t * 0.75); // crisp 3-sided polygonal bay bevel!
-            if w > bay_proj {
+
+        // ── Main Eave Dentil & Bracket Cornice Band wrapping across the whole front (hy = 8.95..9.40).
+        // Outer crown cap & fascia are crisp painted white/cream (`pal.trim`); dentils & corbels project out
+        // over a subtle body/frieze cove (so 716's crimson accent stays in its gable & stairs, never a red stripe).
+        if hy >= 8.95 && w > 7.8 {
+            let base_w = if lu >= bay_u0 && lu <= bay_u1 {
+                let edge_t = ((lu - bay_mid).abs() - bay_hw * 0.52).max(0.0) / (bay_hw * 0.48);
+                7.8 + 1.62 * (1.0 - edge_t * 0.72)
+            } else {
+                9.50
+            };
+            let far = (w - base_w) * 10.0; // cells projecting outward past the wall/bay plane
+            let cornice_pal = if idx == 3 {
+                VictorianPalette { accent: pal.body, ..pal }
+            } else {
+                pal
+            };
+            if far >= 0.0 {
+                let dy = ((hy - 9.30) * 10.0).round() as i32;
+                if let Some(ck) = arch::ornate_cornice(dy.clamp(-3, 1), (lu + h.hw) * 10.0, far, cornice_pal, idx as u32 + 710, size) {
+                    return ck;
+                }
                 return 0;
             }
-            // Bay roof cornice & floor belt courses.
-            if hy >= 8.95 || (hy - 5.5).abs() < 0.25 || (hy - 2.1).abs() < 0.25 {
-                return trim;
+            if hy >= 9.18 {
+                return pal.trim;
             }
-            // Ground-floor raised basement bay windows (0.4..1.8) + 2 tall Victorian stories (2.3..5.2 and 5.7..8.7).
-            let fy = if hy >= 5.5 { hy - 5.5 } else if hy >= 2.1 { hy - 2.1 } else { -1.0 };
-            let on_face = bay_proj - w < 0.45f32.max(s);
-            if fy >= 0.0 && on_face {
-                // Three tall narrow double-hung Victorian sash windows across the 3 facets of the bay!
-                let pane_c = (lu - bay_mid).abs() < 0.62;
-                let pane_side = ((lu - bay_mid).abs() - bay_hw * 0.68).abs() < 0.46;
-                if (pane_c || pane_side) && (0.45..2.85).contains(&fy) {
-                    let sash = (fy - 1.65).abs() < 0.12 || (fy - 0.45) < 0.14 || (2.85 - fy) < 0.14;
-                    return if sash { trim } else if bay_proj - w < 0.18 && s <= 0.25 { 0 } else { glass };
-                }
-                // Decorative Queen Anne spandrel panel below each window.
-                if fy < 0.45 {
-                    return accent;
-                }
-            }
-            if hy < 2.1 && on_face && (lu - bay_mid).abs() < 0.85 && (0.6..1.7).contains(&hy) {
-                return glass;
-            }
-            return body;
+            return cornice_pal.body;
         }
-        // ── Recessed Covered Front Entry Porch & Stairs on the south side of each house front (lu = +0.75 .. +hw-0.2).
-        if w > 7.8 && lu > bay_u1 {
-            // Elevated front porch stairs descending toward Steiner St sidewalk (w = 7.8..11.0).
-            if w <= 11.2 && hy < 2.2 {
-                let step_h = 2.15 * (1.0 - ((w - 8.2).max(0.0) / 3.0)).clamp(0.0, 1.0);
-                if hy <= step_h {
-                    return if (lu - (bay_u1 + 0.18)).abs() < 0.18 || (lu - (hw - 0.25)).abs() < 0.18 { trim } else { kind(CONCRETE, grey(4)) };
+
+        // ── SOUTH SIDE (right, lu >= bay_u0): Prominent 2-Story 3-Sided Canted Polygonal Bay Window.
+        if w > 7.8 && lu >= bay_u0 && lu <= bay_u1 {
+            let du = (lu - bay_mid).abs();
+            let flat_hw = bay_hw * 0.52;
+            let bevel_span = bay_hw - flat_hw;
+            let edge_t = (du - flat_hw).max(0.0) / bevel_span.max(0.1);
+            let bay_proj = 7.8 + 1.62 * (1.0 - edge_t * 0.72);
+            // Normal cosine correction on angled side facets so window recess never produces sawtooth slits!
+            let on_bevel = du > flat_hw;
+            let cos_n = if on_bevel { 0.62 } else { 1.0 };
+            let depth_in = (bay_proj - w) * cos_n;
+            // Stepped corbel/cornice overhangs on the bay itself.
+            let extra_proj = if (hy - 5.45).abs() < 0.22 || (hy - 2.05).abs() < 0.18 { 0.16 } else { 0.0 };
+            if w > bay_proj + extra_proj {
+                return 0;
+            }
+            // Inter-story bay cornice with dentil course & subtle frieze (hy = 5.15..5.68).
+            if (5.15..=5.68).contains(&hy) {
+                let cov = if idx == 3 { pal.body } else { pal.accent };
+                if hy >= 5.46 {
+                    return pal.trim;
+                }
+                if hy >= 5.32 {
+                    let dent = ((lu * 5.0).floor() as i32).rem_euclid(2) == 0;
+                    return if dent && depth_in < 0.22 { pal.trim } else { cov };
+                }
+                return if hy >= 5.22 { pal.trim } else { cov };
+            }
+            // Base belt course & raised basement plinth (hy = 1.92..2.22).
+            if (1.92..=2.22).contains(&hy) {
+                return if hy >= 2.04 { pal.trim } else { pal.body };
+            }
+            // Two tall Victorian bay stories (1st: 2.22..5.15, 2nd: 5.68..8.95).
+            let (fl, fy, win_lo, win_hi) = if hy >= 5.68 {
+                (1, hy - 5.68, 0.58, 2.95)
+            } else if hy >= 2.22 {
+                (0, hy - 2.22, 0.50, 2.68)
+            } else {
+                (-1, -1.0, 0.0, 0.0)
+            };
+            if fl >= 0 {
+                // Three tall double-hung sash windows: wide center front facet + two canted side facets.
+                let (in_pane, pane_u_rel, pane_id) = if du < flat_hw - 0.18 {
+                    (true, ((lu - bay_mid) / (flat_hw - 0.18).max(0.2)).clamp(-1.0, 1.0), 1)
+                } else if du > flat_hw + 0.22 && du < bay_hw - 0.20 {
+                    let side_mid = flat_hw + 0.22 + (bay_hw - flat_hw - 0.42) * 0.5;
+                    let side_hw = ((bay_hw - flat_hw - 0.42) * 0.5).max(0.15);
+                    (true, ((du - side_mid) / side_hw).clamp(-1.0, 1.0), if lu < bay_mid { 0 } else { 2 })
+                } else {
+                    (false, 0.0, -1)
+                };
+                // Outer corner pilasters & gilded capitals between the 3 bay facets (Image 3!).
+                if !in_pane && depth_in < 0.24 {
+                    if (du - flat_hw).abs() < 0.16 && fy > win_hi - 0.35 && fy <= win_hi + 0.12 {
+                        return pal.highlight; // gilded Corinthian capital tips
+                    }
+                    if (du - flat_hw).abs() < 0.16 && fy >= win_lo - 0.12 && fy <= win_hi {
+                        return pal.trim; // crisp vertical facet pilaster
+                    }
+                }
+                if in_pane {
+                    // Window header lintel & projecting sill ledge.
+                    if fy >= win_hi && fy <= win_hi + 0.18 && depth_in < 0.30 {
+                        return pal.trim;
+                    }
+                    if fy >= win_lo - 0.16 && fy < win_lo && depth_in < 0.30 {
+                        return pal.trim;
+                    }
+                    // Framed Victorian spandrel apron panel below each window sill (fy = 0.08..win_lo-0.16).
+                    if fy >= 0.08 && fy < win_lo - 0.16 && depth_in < 0.25 {
+                        let dy_below = ((win_lo - 0.16 - fy) * 10.0).ceil() as i32;
+                        let panel_h = ((win_lo - 0.24) * 10.0).round() as i32;
+                        if let Some(sp) = arch::spandrel_panel(pane_u_rel * 4.5, 4.5, dy_below, panel_h.max(3), pal) {
+                            return sp;
+                        }
+                    }
+                    // Clean normal-recessed window glazing + stained transom + slim 1-voxel sash + 3D interior!
+                    if fy >= win_lo && fy < win_hi {
+                        let v_rel = ((fy - win_lo) / (win_hi - win_lo)).clamp(0.0, 1.0);
+                        // Keep center facet crisply recessed 1 cell; angled facets flush-glazed with deeper glass slab so zero vertical slits bleed through.
+                        let recess_d = if !on_bevel && s <= 0.15 { 0.11 } else { 0.0 };
+                        let glass_d = recess_d + if on_bevel { 0.30 } else if s <= 0.15 { 0.14 } else { 0.24 };
+                        if recess_d > 0.0 && depth_in < recess_d {
+                            return 0;
+                        }
+                        if depth_in < glass_d {
+                            let mid_rail = (v_rel - 0.50).abs() < if s <= 0.15 { 0.024 } else { 0.038 };
+                            let trans_rail = fl == 1 && (v_rel - 0.80).abs() < 0.022;
+                            if mid_rail || trans_rail {
+                                return pal.trim;
+                            }
+                            if fl == 1 && v_rel > 0.82 && s <= 0.22 {
+                                return arch::stained_transom_glass(idx as u32 + 710, pane_u_rel, v_rel);
+                            }
+                            return glass;
+                        }
+                        return arch::window_interior(
+                            h.interior_style,
+                            idx as u32 + 710,
+                            fl,
+                            pane_id,
+                            pane_u_rel,
+                            v_rel,
+                            h.shade_tint,
+                        );
+                    }
                 }
             }
-            // Porch deck, white balustrade, turned white corner columns & porch cornice (w = 7.8..9.6).
-            if w <= 9.6 {
-                if (2.1..2.35).contains(&hy) || (5.3..5.65).contains(&hy) {
-                    return trim;
+            // Raised basement / under-bay garage door or basement sash window (hy = 0.0..1.92).
+            if hy < 1.92 && depth_in < 0.35 && du < 0.95 && hy >= 0.15 && hy <= 1.72 {
+                if hy >= 1.58 || du >= 0.82 {
+                    return pal.trim;
                 }
-                // Porch railing balusters.
-                if (2.35..3.15).contains(&hy) && w > 9.2 && lu < bay_u1 + 0.9 {
-                    return if hy > 3.0 || line(lu, 0.35, 0.0, 0.12, s) { trim } else { 0 };
+                if idx >= 4 {
+                    // Uphill houses (714, 712, 710) show classic SF under-bay garage / carriage doors (Image 4).
+                    let panel = ((hy * 2.5).floor() as i32) & 1 == 0;
+                    return if hy > 1.30 { glass } else if panel { kind(WOOD, h.stair_c) } else { pal.trim };
                 }
-                // Turned white porch columns supporting the second-floor porch roof.
-                if (2.3..5.35).contains(&hy) && w > 9.15 && ((lu - (bay_u1 + 0.2)).abs() < 0.2 || (lu - (hw - 0.35)).abs() < 0.2) {
-                    return trim;
+                return if (hy - 0.92).abs() < 0.08 { pal.sash } else { glass };
+            }
+            return pal.body;
+        }
+
+        // ── NORTH SIDE (left, lu < bay_u0): Front Stairs, Covered Entry Porch & 2nd-Floor Loggia Balcony.
+        if w > 7.8 && lu < bay_u0 {
+            let porch_u0 = -h.hw + 0.16;
+            let porch_u1 = bay_u0 - 0.06;
+            let porch_mid = (porch_u0 + porch_u1) * 0.5;
+            let porch_span = (porch_u1 - porch_u0).max(1.0);
+            let along_p = (lu - porch_u0) * 10.0;
+
+            // Front stair flight descending from porch deck (w=8.2, hy=2.15) to Steiner St sidewalk (w=11.2, hy=0.0).
+            if w <= 11.2 && hy < 2.95 {
+                let stair_frac = (1.0 - ((w - 8.2).max(0.0) / 3.0)).clamp(0.0, 1.0);
+                // Crisp 10 cm quantized concrete steps!
+                let step_h = (stair_frac * 21.5).floor() * 0.1;
+                let on_cheek = (lu - (porch_u0 + 0.18)).abs() < 0.20 || (lu - (porch_u1 - 0.16)).abs() < 0.20;
+                // Stepped / ramped cheek walls rising 0.65 m above the treads (crimson on 716 Steiner!).
+                if on_cheek && hy <= step_h + 0.68 {
+                    let cap = hy > step_h + 0.52;
+                    return if cap { pal.trim } else { kind(PLASTER, h.stair_c) };
                 }
-                // Upstairs decorative porch balcony rail (5.65..6.45).
-                if (5.65..6.45).contains(&hy) && w > 9.2 {
-                    return if hy > 6.3 || line(lu, 0.4, 0.0, 0.12, s) { trim } else { 0 };
+                if hy <= step_h {
+                    return kind(CONCRETE, grey(3));
+                }
+            }
+            // Porch structure (w = 7.8..9.6): deck, columns, arch/pediment, balustrades & upper spindlework valance!
+            if w <= 9.65 {
+                // 1st-floor deck & molded 2nd-floor balcony cornice beam.
+                if (2.05..=2.30).contains(&hy) {
+                    return pal.trim;
+                }
+                if (5.25..=5.65).contains(&hy) {
+                    if (5.25..5.40).contains(&hy) && w > 9.35 {
+                        let dent = ((lu * 5.0).floor() as i32).rem_euclid(2) == 0;
+                        return if dent { pal.trim } else { pal.body };
+                    }
+                    return pal.trim;
+                }
+                // 710 Steiner signature miniature triangular porch gable pediment above the 1st-floor entry (Image 3 & 4!).
+                if h.porch_pediment && (5.65..=6.55).contains(&hy) && w > 9.15 && w <= 9.65 {
+                    let ped_hw = (porch_span * 0.44).max(0.8);
+                    let ped_top = 6.50 - ((lu - porch_mid).abs() / ped_hw) * 0.85;
+                    if hy <= ped_top {
+                        let on_rake = (ped_top - hy) < 0.18 || (hy - 5.65) < 0.14;
+                        return if on_rake { pal.trim } else { pal.accent };
+                    }
+                }
+                // 1st-floor entry columns + optional semicircular Victorian porch arch (712 & 716 Steiner!).
+                if (2.30..5.25).contains(&hy) && w > 9.10 {
+                    let col_l = (lu - (porch_u0 + 0.22)).abs() < 0.18;
+                    let col_r = (lu - (porch_u1 - 0.18)).abs() < 0.18;
+                    if col_l || col_r {
+                        return if hy > 4.90 { pal.highlight } else { pal.trim };
+                    }
+                    if h.arched_porch && hy >= 4.15 {
+                        let arch_r = (porch_span * 0.44).max(0.8);
+                        let dx = lu - porch_mid;
+                        let dy = hy - 4.15;
+                        let dist = (dx * dx + dy * dy).sqrt();
+                        if dist >= arch_r - 0.12 {
+                            return if dist < arch_r + 0.08 { pal.trim } else { pal.body };
+                        }
+                    } else if hy >= 4.75 {
+                        // Hanging spindlework frieze under non-arched 1st-floor porch header.
+                        let dy_top = ((5.25 - hy) * 10.0).floor() as i32;
+                        if let Some(sp) = arch::spindle_valance(along_p, dy_top, 5, pal, size) {
+                            return sp;
+                        }
+                    }
+                }
+                // 2nd-floor balcony balustrade (hy = 5.65..6.45, w > 9.20).
+                if (5.65..=6.55).contains(&hy) && w > 9.20 {
+                    let dy = ((hy - 5.65) * 10.0).floor() as i32;
+                    if let Some(bk) = arch::balustrade_cell(along_p, porch_span * 10.0, dy, 8, pal, size) {
+                        return bk;
+                    }
+                }
+                // 2nd-floor loggia outer turned column (with gilded capital) & hanging Queen Anne spindlework valance!
+                if (6.45..8.95).contains(&hy) && w > 9.15 {
+                    let col_l = (lu - (porch_u0 + 0.22)).abs() < 0.18;
+                    if col_l {
+                        return if hy > 8.55 { pal.highlight } else { pal.trim };
+                    }
+                    // Iconic hanging spindlework valance across the top of the 2nd-floor porch (Image 3!).
+                    if hy >= 8.35 {
+                        let dy_top = ((8.95 - hy) * 10.0).floor() as i32;
+                        if let Some(sp) = arch::spindle_valance(along_p, dy_top, 6, pal, size) {
+                            return sp;
+                        }
+                    }
                 }
             }
             return 0;
         }
-        // ── Main Victorian house body (w = -9.0..+7.8).
+
+        // ── Main Victorian House Body (w = -9.0..+7.8).
         if w >= -9.0 && w <= 7.8 {
-            let on_front = 7.8 - w < 0.6f32.max(s);
+            let on_front = 7.8 - w < 0.65f32.max(s);
             let on_rear = w + 9.0 < 0.5f32.max(s);
             if on_front {
-                if hy >= 9.0 || (hy - 5.5).abs() < 0.22 || (hy - 2.1).abs() < 0.22 {
-                    return trim;
+                if hy >= 9.05 || (hy - 5.5).abs() < 0.20 || (hy - 2.1).abs() < 0.20 {
+                    return pal.trim;
                 }
-                // Recessed panelled front entry door with transom on porch side (lu > 0.9).
-                if lu > 1.1 && lu < hw - 0.6 && (2.2..4.9).contains(&hy) {
-                    if hy > 4.2 {
-                        return glass; // glass fanlight/transom
+                // Recessed panelled front entry door with glass fanlight transom on the NORTH porch wall (lu < bay_u0).
+                let porch_u0 = -h.hw + 0.55;
+                let porch_u1 = bay_u0 - 0.40;
+                if lu > porch_u0 && lu < porch_u1 && (2.25..4.95).contains(&hy) {
+                    if hy > 4.75 || lu < porch_u0 + 0.16 || lu > porch_u1 - 0.16 {
+                        return pal.trim;
                     }
-                    return if 7.8 - w < 0.25 { 0 } else { kind(WOOD, colour(1, 6)) };
+                    if hy > 4.25 {
+                        return glass; // glass fanlight transom
+                    }
+                    if 7.8 - w < 0.22 && s <= 0.15 {
+                        return 0;
+                    }
+                    return kind(WOOD, if idx % 2 == 0 { colour(1, 9) } else { colour(0, 9) });
                 }
-                // Tall upstairs sash window over the front porch.
-                if lu > 1.2 && lu < hw - 0.7 && (6.0..8.6).contains(&hy) {
-                    let sash = (hy - 7.3).abs() < 0.12 || (lu - (hw * 0.5 + 0.4)).abs() < 0.1;
-                    return if sash { trim } else if 7.8 - w < 0.2 && s <= 0.25 { 0 } else { glass };
+                // Tall upstairs sash window recessed behind the 2nd-floor porch loggia (with curtains/shutters!).
+                if lu > porch_u0 + 0.10 && lu < porch_u1 - 0.10 && (5.95..8.55).contains(&hy) {
+                    if hy >= 8.40 || hy <= 6.10 || lu <= porch_u0 + 0.24 || lu >= porch_u1 - 0.24 {
+                        return pal.trim;
+                    }
+                    let u_rel = ((lu - (porch_u0 + porch_u1) * 0.5) / ((porch_u1 - porch_u0) * 0.5 - 0.24).max(0.2)).clamp(-1.0, 1.0);
+                    let v_rel = ((hy - 6.10) / 2.30).clamp(0.0, 1.0);
+                    if 7.8 - w < 0.14 && s <= 0.15 {
+                        return 0;
+                    }
+                    if 7.8 - w < 0.30 {
+                        let rail = (v_rel - 0.50).abs() < 0.025;
+                        return if rail { pal.trim } else { glass };
+                    }
+                    return arch::window_interior(h.interior_style, idx as u32 + 710, 1, 5, u_rel, v_rel, h.shade_tint);
                 }
             }
             if on_rear && hy > 2.2 && hy < 8.6 && (hy - 2.2).rem_euclid(3.3) > 0.6 && (hy - 2.2).rem_euclid(3.3) < 2.6 && line(lu, 2.8, 0.0, 1.2, s) {
                 return glass;
             }
-            return if on_front || on_rear || (hw - lu.abs()) < 0.5 { body } else { dark_room };
+            return if on_front || on_rear || (h.hw - lu.abs()) < 0.5 { pal.body } else { dark_room };
         }
     }
     0
@@ -3154,6 +3968,8 @@ mod tests {
         save("pyramid-end-0.4", picture(TRANSAMERICA, 0.4, 0, [-30.0, 0.0, 30.0, 262.0]));
         save("pyramid-1.6", picture(TRANSAMERICA, 1.6, 2, [-30.0, 0.0, 30.0, 262.0]));
         save("pyramid-foot-0.1", picture(TRANSAMERICA, 0.1, 2, [-30.0, 0.0, 30.0, 40.0]));
+        save("pier3-front-0.1", picture(PIER_3, 0.1, 2, [-35.0, 0.0, 35.0, 28.0]));
+        save("pier1h-front-0.2", picture(PIER_1_HALF, 0.2, 2, [-62.0, 0.0, 62.0, 16.0]));
         save("ferry-front-0.2", picture(FERRY_BUILDING, 0.2, 2, [FB_NORTH - 2.0, 0.0, FB_SOUTH + 2.0, 72.0]));
         save("ferry-tower-0.1", picture(FERRY_BUILDING, 0.1, 2, [-10.0, 30.0, 10.0, 71.0]));
         save("ferry-front-1.6", picture(FERRY_BUILDING, 1.6, 2, [FB_NORTH - 2.0, 0.0, FB_SOUTH + 2.0, 72.0]));
@@ -3286,11 +4102,35 @@ mod tests {
             assert_ne!(bay_bridge(at, high - 0.05, BB_PLANE, 0.1), 0);
             assert_eq!(bay_bridge(at, high + 0.05, BB_PLANE, 0.1), 0);
         }
+        // A tower's legs stand clear of both roadways' lanes, edge lines included (#712: they stood on the lines).
+        for (at, _) in BB_TOWERS {
+            for deck in [bb_road(at) + 1.0, bb_road(at) - 6.6] {
+                for w in [BB_EDGE + 0.2, -BB_EDGE - 0.2] {
+                    assert_eq!(bay_bridge(at, deck, w, 0.1), 0, "a leg in the roadway at {at} m, {w} m across, {deck} m up");
+                }
+                assert_ne!(bay_bridge(at, deck, BB_PLANE, 0.1), 0, "the leg itself at {at} m");
+            }
+        }
         let middle = (BB_TOWERS[2].0 + BB_TOWERS[3].0) / 2.0;
         let cable = bb_cable(middle).unwrap().0;
         assert!(cable > BB_ROAD + 3.0 && cable < BB_ROAD + 14.0, "the cable is {cable} m up at the middle of a span");
         assert_eq!(material(bay_bridge(middle, BB_ROAD - 0.05, 0.05, 0.1)), ASPHALT);
         assert_eq!(material(bay_bridge(middle, BB_ROAD - 7.65, 0.05, 0.1)), ASPHALT);
+        // Each roadway is painted as five lanes one way (#712): dashes between lanes, an edge line each side (yellow
+        // on the left of the way it is driven: the upper deck runs west, to -u; the lower east), and plain asphalt
+        // in a lane's middle and between dashes. Far cells are not painted.
+        let (dash, gap) = (middle - middle.rem_euclid(14.6) + 1.0, middle - middle.rem_euclid(14.6) + 8.0);
+        for deck in [BB_ROAD - 0.05, BB_ROAD - 7.65] {
+            for lane in [-1.5, -0.5, 0.5, 1.5] {
+                assert_eq!(material(bay_bridge(dash, deck, lane * BB_LANE + 0.02, 0.1)), PLASTER, "a dash at {lane} lanes");
+                assert_eq!(material(bay_bridge(gap, deck, lane * BB_LANE + 0.02, 0.1)), ASPHALT, "a gap at {lane} lanes");
+            }
+            assert_eq!(material(bay_bridge(dash, deck, BB_LANE, 0.1)), ASPHALT, "a lane's middle");
+            assert_eq!(material(bay_bridge(dash, deck, 0.05, 0.8)), ASPHALT, "no paint in far cells");
+        }
+        let (white, yellow) = (kind(PLASTER, WHITE), kind(PLASTER, colour(3, 4)));
+        assert_eq!([bay_bridge(gap, BB_ROAD - 0.05, BB_EDGE, 0.1), bay_bridge(gap, BB_ROAD - 0.05, -BB_EDGE, 0.1)], [yellow, white], "upper deck, westbound");
+        assert_eq!([bay_bridge(gap, BB_ROAD - 7.65, BB_EDGE, 0.1), bay_bridge(gap, BB_ROAD - 7.65, -BB_EDGE, 0.1)], [white, yellow], "lower deck, eastbound");
         assert_eq!(bay_bridge(middle, BB_ROAD - 4.0, 0.05, 0.1), 0);
         assert_eq!(bay_bridge(middle, 30.0, 0.05, 0.1), 0);
     }
@@ -3365,8 +4205,47 @@ mod tests {
         let bb_up = bridge_deck_m(BAY_BRIDGE, BB_WEST, 0.0, 2).expect("Bay Bridge west upper deck");
         let bb_lo = bridge_deck_m(BAY_BRIDGE, BB_WEST, 0.0, 1).expect("Bay Bridge west lower deck");
         assert!((bb_up - BB_WEST_ROAD).abs() < 0.1 && (bb_up - bb_lo - 7.6).abs() < 0.1);
+        // The upper roadway's first lane line, the bridge turned against the world's grid: as many cells in every row
+        // (#712: one in some rows and two in others, and its dashes were zig-zags).
+        for degrees in [0.0f32, 21.0, 39.0, 58.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let slant = cos.abs().max(sin.abs());
+            let mut counts = std::collections::BTreeSet::new();
+            for row in 0..80 {
+                let mut count = 0;
+                for col in -200..200 {
+                    // World x along the grid's rows, z down them; the bridge's u along (cos, sin), w across it.
+                    let (x, z) = (col as f32 * 0.1 + 0.05, row as f32 * 0.1 + 0.05);
+                    let (x, z) = if cos.abs() >= sin.abs() { (z, x) } else { (x, z) };
+                    let (u, w) = (x * cos + z * sin, z * cos - x * sin);
+                    // (Within a dash of the upper roadway, 307 m west of the middle anchorage.)
+                    if w.abs() < 1.5 && bay_bridge_on(-14.6 * 21.0 + 0.3 + u.rem_euclid(3.0), BB_ROAD - 0.05, BB_LANE * 0.5 + w, 0.1, slant) == kind(PLASTER, WHITE) {
+                        count += 1;
+                    }
+                }
+                counts.insert(count);
+            }
+            assert_eq!(counts.into_iter().collect::<Vec<_>>(), vec![2], "the bridge turned {degrees} degrees");
+        }
+        // The roadway turns no faster than 1% in 8 m anywhere, and leaves the west end at the surveyed span's grade
+        // (#712: a straight 3.75% broke at the Rincon tower and at the west joint, each a crest or a dip at 160 km/h).
+        let mut u = BB_WEST + 8.0;
+        while u <= BB_EAST - 8.0 {
+            let turn = (bb_road(u + 8.0) - bb_road(u)) / 8.0 - (bb_road(u) - bb_road(u - 8.0)) / 8.0;
+            assert!(turn.abs() < 0.01, "the roadway turns {:.2}% in 8 m at {u} m", turn * 100.0);
+            u += 1.0;
+        }
+        assert!(((bb_road(BB_WEST + 4.0) - bb_road(BB_WEST)) / 4.0 - BB_WEST_GRADE).abs() < 0.002);
         assert_eq!(material(bay_bridge(BB_WEST + 2.0, bb_up - 0.05, 0.05, 0.1)), ASPHALT);
         assert_eq!(material(bay_bridge(BB_WEST + 2.0, bb_lo - 0.05, 0.05, 0.1)), ASPHALT);
+        // The upper roadway's cells run on past the west end to the surveyed span's (#712: a metre had none).
+        for past in [0.05f32, 1.0, 1.9] {
+            assert_eq!(material(bay_bridge(BB_WEST - past, bb_up - 0.05, 0.05, 0.1)), ASPHALT, "no road {past} m past the west end");
+            assert_eq!(material(bay_bridge(BB_WEST - past, bb_up - 0.05, BB_PLANE - 0.1, 0.1)), ASPHALT, "no road at its edge {past} m past the west end");
+        }
+        assert_eq!(bay_bridge(BB_WEST - BB_WEST_REACH - 0.1, bb_up - 0.05, 0.05, 0.1), 0);
+        assert_eq!(bay_bridge(BB_WEST - 1.0, bb_up + 0.5, 0.05, 0.1), 0, "nothing stands on it");
+        assert_ne!(bay_bridge(BB_WEST - 1.0, bb_up + 0.5, BB_PLANE, 0.1), 0, "its rail runs on with it");
     }
 
     #[test]
@@ -3399,10 +4278,127 @@ mod tests {
     }
 
     #[test]
+    fn pier_3_bulkhead_has_its_portal_pediment_letters_and_flagpole() {
+        let b = bulkhead_of(PIER_3).unwrap();
+        let k = |u: f32, y: f32, w: f32, s: f32| kind_at(PIER_3, u, y, w, s);
+        // The portal is open to the pier at street level and glazed in its lunette; the pavilion's wall stands beside it.
+        assert_eq!(k(b.mid, 2.0, 1.0, 0.1), 0);
+        assert_eq!(material(k(b.mid + 2.0, b.crown - 2.0, 2.0, 0.1)), GLASS);
+        assert_eq!(material(k(b.mid + b.half - 3.0, 3.0, 0.0, 0.1)), PLASTER);
+        // The pediment rises over the wings' cornice to its apex, and is lettered.
+        assert_ne!(k(b.mid, b.apex - 0.2, 0.5, 0.1), 0);
+        assert_eq!(k(b.mid + b.half + 3.0, b.cornice, 0.5, 0.1), 0);
+        let lettered = (0..80).filter(|i| material(k(b.mid - 4.0 + *i as f32 * 0.1, b.cornice + 1.5, -0.7, 0.1)) == STEEL).count();
+        assert!(lettered >= 8, "letters across the tympanum: {lettered}");
+        // The flagpole is there in cells coarser than itself, and the wings stay under their cornice.
+        assert_eq!(material(k(b.mid, b.apex + 5.0, 1.5, 0.4)), STEEL);
+        assert_eq!(k(b.lo + 4.0, BK_WING + 0.5, 1.0, 0.1), 0);
+        assert_ne!(k(b.lo + 4.0, BK_WING - 0.5, 1.0, 0.1), 0);
+        // It owns only its front strip: the shed behind is the map's.
+        assert!(owns(PIER_3, 0.0, 5.0, 3.0));
+        assert!(!owns(PIER_3, 0.0, 5.0, b.deep + 2.0));
+    }
+
+    /// "PIER·3" as a person standing in the street reads it: left to right is towards -u, since (u, y, w) is
+    /// right-handed with w into the pier. Each glyph is written out here on its own, not read back from BK_LETTERS.
+    #[test]
+    fn pier_3_lettering_reads_left_to_right_from_the_street() {
+        let b = bulkhead_of(PIER_3).unwrap();
+        let glyphs: [[&str; 7]; 6] = [
+            ["####.", "#...#", "#...#", "####.", "#....", "#....", "#...."],
+            [".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."],
+            ["#####", "#....", "#....", "####.", "#....", "#....", "#####"],
+            ["####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"],
+            [".", ".", ".", "#", ".", ".", "."],
+            ["####.", "....#", "....#", ".###.", "....#", "....#", "####."],
+        ];
+        for row in 0..7 {
+            let want: String = glyphs.iter().map(|g| g[row]).collect::<Vec<_>>().join("..");
+            assert_eq!(want.len(), 36);
+            // The street side of the tympanum, 0.7 m in front of the wall's own front, in cells of 10 cm.
+            let seen: String = (0..36)
+                .map(|col| {
+                    let right = (col as f32 + 0.5) * 0.2 - 3.6;
+                    let y = b.cornice + 2.2 - 0.2 * row as f32;
+                    if material(kind_at(PIER_3, b.mid - right, y, -0.7, 0.1)) == STEEL { '#' } else { '.' }
+                })
+                .collect();
+            assert_eq!(seen, want, "row {row} of the lettering, read from the street");
+        }
+    }
+
+    /// The flag hangs from the top of its pole: the cloth's top row is the pole's top row, with the cloth in the
+    /// cell beside the pole there, and never above it.
+    #[test]
+    fn pier_3_flag_cloth_hangs_from_the_top_of_the_pole() {
+        let b = bulkhead_of(PIER_3).unwrap();
+        let s = 0.1;
+        let mut pole_top = f32::MIN;
+        let mut cloth_top = f32::MIN;
+        let mut beside_top = false;
+        let mut y = b.apex;
+        while y < b.apex + b.pole + 1.0 {
+            if material(kind_at(PIER_3, b.mid, y, 1.5, s)) == STEEL {
+                pole_top = y;
+            }
+            let mut a = 0.15;
+            while a < 2.5 {
+                if material(kind_at(PIER_3, b.mid + a, y, 1.5, s)) == PLASTER {
+                    cloth_top = cloth_top.max(y);
+                }
+                a += 0.1;
+            }
+            y += s;
+        }
+        let mut a = 0.15;
+        while a < 0.5 {
+            beside_top |= material(kind_at(PIER_3, b.mid + a, pole_top, 1.5, s)) == PLASTER;
+            a += 0.1;
+        }
+        assert!(cloth_top <= pole_top + s * 0.5, "cloth {cloth_top} floats over the pole's top {pole_top}");
+        assert!(cloth_top >= pole_top - s * 0.5, "sky between the pole's top {pole_top} and the cloth's {cloth_top}");
+        assert!(beside_top, "no cloth beside the pole's top cell");
+    }
+
+    /// The landmark is turned against the world's grid (the front runs 54 degrees off it) and cells coarsen above
+    /// the first sector: a pole a tenth wide must still hold a cell's middle in every row, whichever way the
+    /// grid falls on it, or its top goes missing and the flag hangs in the sky.
+    #[test]
+    fn pier_3_flagpole_holds_a_cell_in_every_row_on_a_turned_grid() {
+        let b = bulkhead_of(PIER_3).unwrap();
+        let turn = (-126.3f32).to_radians();
+        let (ca, sa) = (turn.cos(), turn.sin());
+        let (px, pz) = (b.mid * ca - 1.5 * sa, b.mid * sa + 1.5 * ca);
+        for s in [0.2f32, 0.4, 0.8] {
+            for oi in 0..5 {
+                for oj in 0..5 {
+                    let (ox, oz) = (oi as f32 * s / 5.0, oj as f32 * s / 5.0);
+                    let reach = (1.5 / s) as i32 + 1;
+                    let (i0, j0) = ((px / s).floor() as i32 - reach, (pz / s).floor() as i32 - reach);
+                    let mut y = b.apex + s / 2.0;
+                    while y < b.apex + b.pole - s {
+                        let mut found = false;
+                        for i in i0..i0 + 2 * reach {
+                            for j in j0..j0 + 2 * reach {
+                                let (x, z) = ((i as f32 + 0.5) * s + ox, (j as f32 + 0.5) * s + oz);
+                                let (u, w) = (x * ca + z * sa, z * ca - x * sa);
+                                found |= material(bulkhead(&b, u, y, w, s)) == STEEL;
+                            }
+                        }
+                        assert!(found, "no pole cell at {y:.1} m in cells of {s} (grid offset {ox:.2}, {oz:.2})");
+                        y += s;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_sf_landmark_has_reach_night_and_distinct_geometry() {
         let all = [
             SALESFORCE, GOLDEN_GATE, TRANSAMERICA, BAY_BRIDGE, FERRY_BUILDING, SUTRO_TOWER, CITY_HALL, FINE_ARTS,
             FORT_POINT, ACADEMY_SCIENCES, JAPANESE_TEA_GARDEN, BOTANICAL_GARDEN, CONSERVATORY, PAINTED_LADIES, DE_YOUNG,
+            PIER_1_HALF, PIER_3,
         ];
         for sort in all {
             assert!(reach(sort).is_some(), "missing reach for sort {sort}");
@@ -3736,6 +4732,45 @@ mod tests {
             } else {
                 assert_ne!(painted_ladies(um, base + 12.4, 8.1, 0.2), 0, "house {idx} has a gable face");
             }
+        }
+    }
+
+    #[test]
+    fn painted_ladies_match_postcard_row_layout_turret_finials_colors_and_clear_sidewalk_trees() {
+        // 1. All 5 surveyed Steiner St sidewalk trees (w = 12.16..13.11 m) sit OUTSIDE owns(PAINTED_LADIES)
+        // so their trunks are never sliced off into floating bushes.
+        for &(u, w) in &[(-3.27f32, 12.84f32), (5.85, 12.79), (12.03, 12.16), (20.48, 13.11), (26.65, 12.57)] {
+            assert!(!owns(PAINTED_LADIES, u, 2.0, w), "sidewalk tree at u={u}, w={w} must not be owned/erased");
+        }
+        // 2. 722 Steiner corner mansion has its sage-green body and conical witch's-hat turret + finial above south bay.
+        assert_eq!(painted_ladies(-20.25, 3.5, 7.3, 0.1) >> 8, colour(7, 8) as u16, "722 body is heritage sage green");
+        assert_eq!(material(painted_ladies(-19.5, 13.5, 5.6, 0.1)), ROOFING, "722 conical turret roof over south bay");
+        assert_ne!(painted_ladies(-19.5, 15.2, 5.6, 0.1), 0, "722 turret finial spire");
+        // 3. All 6 gabled ladies (720..710 Steiner) have porch/stairs on NORTH (lu < 0) and 2-story bay on SOUTH (lu > 0),
+        // plus turned roof finial spires above the gable peak.
+        let gabled = [(-12.25f32, 0.8f32), (-5.2, 1.4), (1.85, 2.2), (8.8, 2.8), (16.05, 3.4), (23.25, 4.0)];
+        for (i, &(um, base)) in gabled.iter().enumerate() {
+            // North side (lu = -2.0): front stairs descend past w=9.8 at hy=0.4, while south bay (lu = +1.5) is air past w=9.6.
+            assert_ne!(painted_ladies(um - 2.0, base + 0.4, 10.2, 0.1), 0, "house {} stairs on north side", i + 1);
+            assert_eq!(painted_ladies(um + 1.5, base + 4.0, 10.2, 0.1), 0, "house {} no stairs on south bay side", i + 1);
+            // South side (lu = +1.5): solid 2nd-story bay projects out to w=9.35, while north porch open air at hy=7.4, w=9.0.
+            assert_ne!(painted_ladies(um + 1.5, base + 7.4, 9.2, 0.1), 0, "house {} bay projects on south side", i + 1);
+            assert_eq!(painted_ladies(um - 1.8, base + 7.4, 8.7, 0.1), 0, "house {} open upper porch loggia on north side", i + 1);
+            // Roof peak finial spire rises above gable_peak (13.5 m).
+            assert_ne!(painted_ladies(um, base + 14.3, 8.25, 0.1), 0, "house {} roof finial spire", i + 1);
+        }
+        // 4. Authentic Postcard Row signature colors: 716 crimson stair cheeks, 714 periwinkle body + russet roof,
+        // 712 powder blue, 710 golden sunburst above attic window.
+        assert_eq!(painted_ladies(1.85 - 3.11, 2.2 + 1.5, 9.0, 0.1) >> 8, colour(0, 5) as u16, "716 crimson stair cheek");
+        assert_eq!(painted_ladies(8.8 + 1.5, 2.8 + 5.75, 9.0, 0.1) >> 8, colour(16, 1) as u16, "714 periwinkle body");
+        assert_eq!(painted_ladies(8.8, 2.8 + 13.2, 0.0, 0.1), kind(ROOFING, colour(1, 6)), "714 russet brown roof");
+        assert_eq!(painted_ladies(16.05 + 1.5, 3.4 + 5.75, 9.0, 0.1) >> 8, colour(14, 1) as u16, "712 powder blue body");
+        assert_eq!(painted_ladies(23.25, 4.0 + 12.1, 8.1, 0.1) >> 8, colour(3, 4) as u16, "710 golden gable sunburst");
+        // 5. Angled bay side facets have zero diagonal sawtooth air slits inside glazing height.
+        for step in 0..10 {
+            let lu = 0.55 + step as f32 * 0.04;
+            let k = painted_ladies(16.05 + lu, 3.4 + 7.2, 8.65, 0.1);
+            assert_ne!(k, 0, "no sawtooth air slit on angled bay facet at lu={lu}");
         }
     }
     #[test]

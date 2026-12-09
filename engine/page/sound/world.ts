@@ -5,6 +5,7 @@
 // Body strikes are reported directly by the core (`told.struck` records), and turned into material-specific
 // impact sounds here.
 import { BUS, SET, type Play, type Sound } from './sound.ts'
+import { fast, tunnel, type Mixer, type RacingFlag } from './mixer.ts'
 import { applyRoomAcoustics, type AcousticProbe, type RoomAcoustics } from './acoustics.ts'
 import { BREAK, HIT, MATERIALS, WORLD } from './kinds.ts'
 import { LIKES } from './likes.ts'
@@ -17,6 +18,7 @@ import { createRadio } from './radio.ts'
 import { combatSound } from './combat.ts'
 import { speak, type Way } from './voice.ts'
 import type { Things } from '../things.ts'
+import { vehicleProbe } from './vehicle-probe.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
 
@@ -44,10 +46,11 @@ export interface Scene {
   riding?(): boolean
   /** Whether the listener is sitting inside an enclosed vehicle cabin (warms cabin acoustics and softens exterior weather). */
   inside?(): boolean
+  cabinSeal?(): number
   /** Whether a solver body id belongs to a person on foot (so bumps sound like a soft body thud, not a car crash). */
   person?(id: number): boolean
   /** Live driven car pose, speed (km/h), and nearby vehicles for car radio and Doppler pass-by whooshes. */
-  driving?(): { at: readonly [number, number, number]; yaw: number; kmh: number; nearby?: readonly (readonly [number, number, number])[] } | null
+  driving?(): { at: readonly [number, number, number]; yaw: number; kmh: number; nearby?: readonly (readonly [number, number, number])[]; carId?: number; ambient?: boolean } | null
   /** The made things, the layer over the picture and the keys, once the page has them: for things that sound and are played. */
   seam?(): { things: Things; hud: Hud; input: Input }
   /** Optional live voxel-acoustics probe (from `createWasmAcoustics`) for dynamic room reverb, early reflections, and wall occlusion/diffraction. */
@@ -75,10 +78,32 @@ export const HORN_TONES = [
 
 const M = 10, G = 98
 
-export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }: { music: boolean; query?: URLSearchParams }) {
+/** The racing mix's events from the page (`mixer.ts`): a near miss (`voxelwright:nearmiss`, which the street already sends), the Zone (`voxelwright:zone`, detail `{ active }`) and a smashed pursuit breaker (`voxelwright:pursuit-breaker-smash`). One listener set at a time: a newer `hearing()` replaces it. */
+let racingOff: (() => void) | null = null
+function listenRacing(mx: Mixer | undefined) {
+  racingOff?.(); racingOff = null
+  if (!mx || typeof addEventListener !== 'function') return
+  const near = () => mx.pulse('nearMiss')
+  const zone = (e: Event) => mx.set('zoneSlowMo', (e as CustomEvent<{ active?: boolean } | null>).detail?.active !== false)
+  const smash = () => mx.pulse('pursuitBreakerSmash')
+  addEventListener('voxelwright:nearmiss', near)
+  addEventListener('voxelwright:zone', zone)
+  addEventListener('voxelwright:pursuit-breaker-smash', smash)
+  racingOff = () => { removeEventListener('voxelwright:nearmiss', near); removeEventListener('voxelwright:zone', zone); removeEventListener('voxelwright:pursuit-breaker-smash', smash) }
+}
+
+export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, defaultStation }: { music: boolean; query?: URLSearchParams; defaultStation?: string }) {
   const music = withMusic ? conductor(voice) : null
-  const radio = createRadio(voice, { ambient: music, query })
+  const radio = createRadio(voice, { ambient: music, query, defaultStation })
+  const probeVehicle = voice.vehicleAcoustics ? vehicleProbe(scene.kind) : null
+  let wasDriving = false, vehLooked = -9, vehYaw = NaN, vehCarYaw = NaN
+  const vehSrc = [NaN, NaN, NaN], vehEye = [NaN, NaN, NaN]
+  let vehPacket: Float32Array | null = null
+  const SEA_DIST = [15, 45, 130] as const
+  const SEA_DX = Array.from({ length: 8 }, (_, a) => Math.sin((a * Math.PI) / 4))
+  const SEA_DZ = Array.from({ length: 8 }, (_, a) => -Math.cos((a * Math.PI) / 4))
   const combat = combatSound(voice)
+  listenRacing(voice.mixer)
   /** How much is going wrong near by, 0 to 1: blasts, things coming down, fire. It dies away over some seconds. */
   let threat = 0, snow = false, snowLooked = -9, place = ''
   /** Made things that sound and are played: there once the page's own parts are (asked each frame until they are). */
@@ -89,11 +114,14 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
    * `struck`, so their own speeding up and braking must never be read as a blow (a driven car rang like a steel plate). */
   const living = new Map<number, number>()
   let hornIds: number[] = []
+  let sirenId = 0, sirenPhase = 0, sirenLastClock = 0
   const eye = [0, 0, 0] as [number, number, number]
   let yaw = 0, last = [0, 0, 0], walked = 0, foot = 0, shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
   let roomState: RoomAcoustics | null = null, roomLooked = -9, roomDirty = true, roomYaw = NaN
   const roomEye = [NaN, NaN, NaN]
-  if (scene.acoustics) voice.setAcoustics?.(scene.acoustics)
+  // (`scene.acoustics` may come after the hearing does: the voice is given it when it does, `step` below.)
+  let voiceProbe: AcousticProbe | null = scene.acoustics ?? null
+  if (voiceProbe) voice.setAcoustics?.(voiceProbe)
   const pendingGrind: { due: number; level: number; pan: number }[] = []
   const audioNow = () => (typeof voice.context?.currentTime === 'number' && voice.context.currentTime > 0 ? voice.context.currentTime : clock)
   /** What it has played: blows heard as themselves, blows folded into the heap's grinding. */
@@ -123,7 +151,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
   // ── The Cleave and Time (#226) ──────────────────────────────────────────
   // Their own sounds are heard in the head (BUS.head): the world's bus is hushed and dulled round them, and they are not.
   /** How far the world is hushed for the Cleave's instant and for a blast's landing (each with how long it holds before it eases back), how dull a blast has left the ears, and how much the hills send back. */
-  let cutHush = 0, cutFor = 0, blastHush = 0, blastFor = 0, deaf = 0, hills = 0
+  let cutHush = 0, cutFor = 0, blastHush = 0, blastFor = 0, deaf = 0, hills = 0, simPaused = false
   let drawing = 0, time: 'live' | 'frozen' | 'rewinding' = 'live', wound = 1, tockIn = 0, tockAlt = false
   const inHead = (p: Patch, how: Play = {}) => voice.play(p, { ...how, bus: BUS.head })
   /** How hard the seam's held tone is begun, and how loud the synthesiser then makes it (dsp.ts `hold`: half the patch's gain times its force to the power 1.2). */
@@ -131,7 +159,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
   const stopDrawing = () => { if (drawing) voice.release(drawing); drawing = 0 }
   /** How hushed the world's bus is now, and how dull (Hz), and what the hills send back: told to the synthesiser. */
   const tellWorldBus = () => {
-    const hush = Math.max(cutHush, blastHush, time === 'live' ? 0 : 0.7)
+    const hush = simPaused ? 1 : Math.max(cutHush, blastHush, time === 'live' ? 0 : 0.7)
     voice.set(SET.worldHush, hush < 0.004 ? 0 : hush)
     voice.set(SET.earMuffle, Math.min(time === 'live' ? 20000 : 380, 20000 * (700 / 20000) ** deaf))
     voice.set(SET.hillGain, hills < 0.004 ? 0 : hills)
@@ -270,7 +298,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
   }
   /** Each frame: every sound that follows is put where its maker is shown, the nearest few sounded. */
   const followed = (eye: readonly [number, number, number], dt: number) => {
-    if (!following.size) return
+    if (simPaused || !following.size) return
     const now = voice.context.currentTime, placed: { f: Follow; at: readonly [number, number, number] }[] = []
     for (const f of following.values()) {
       const w = scene.who?.(f.on) ?? null
@@ -322,9 +350,40 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
   }
   return {
     voice, blast, count, music, radio, combat, sounded, tuned, follows,
+    /** The racing mix, for the page to tell what the race is doing: `racing('zoneSlowMo', true)`, `racingPulse('pursuitBreakerSmash')`. `highSpeed` and `inTunnel` are read from the driven car and the room each frame, when there is one. */
+    racing(flag: RacingFlag, on: boolean) { voice.mixer?.set(flag, on) },
+    racingPulse(flag: RacingFlag, seconds?: number) { voice.mixer?.pulse(flag, seconds) },
+    get mixer() { return voice.mixer },
     cleave, rewind, blastHush: blastHushed,
+    /** Silences continuous vehicle/world beds and hushes the world bus while the game is paused (music/radio and head/UI buses stay live). */
+    setPaused(on: boolean) {
+      if (on === simPaused) return
+      simPaused = on
+      if (on) {
+        voice.set(SET.engineRpm, 0)
+        voice.set(SET.engineLoad, 0)
+        voice.set(SET.engineTone, 0)
+        voice.set(SET.tireSlip, 0)
+        voice.set(SET.roadRoll, 0)
+        voice.set(SET.roadRough, 0)
+        voice.set(SET.turboBoost, 0)
+        voice.set(SET.policeSiren, 0)
+        voice.set(SET.waymoAvas, 0)
+        if (sirenId) { voice.release(sirenId); sirenId = 0 }
+        if (hornIds.length) {
+          for (const id of hornIds) voice.release(id)
+          hornIds = []
+          radio.setHorn(false)
+        }
+      }
+      tellWorldBus()
+      voice.flush()
+    },
     /** Updates the driven vehicle's continuous engine/motor, tire screech, and road roll beds (null silences them). */
-    drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: VehiclePowertrain } | null) {
+    drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: VehiclePowertrain; car?: string } | null) {
+      if (simPaused && v) return
+      // The car's own simulated engine, by its name (only combustion cars have one).
+      voice.ai?.engineCar(v && (v.kind ?? 'combustion') === 'combustion' ? v.car ?? '' : null)
       if (v?.kind) voice.set(SET.engineKind, POWERTRAIN_CODE[v.kind] ?? 0)
       else if (!v) voice.set(SET.engineKind, 0)
       voice.set(SET.engineRpm, v ? v.rpm : 0)
@@ -357,30 +416,30 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
         patch = map[kind]
       }
       if (!patch) return
-      voice.play(patch, { force: f, size: sz, gain: 0.75, room: 0.12 })
+      voice.play(patch, { force: f, size: sz, gain: 0.75, room: 0.12, bus: probeVehicle && kind === 'pop' ? BUS.vehicle : BUS.impact })
       if (kind === 'thump' && force > 0.55) radio.duck(force * 0.45, 0.2)
     },
     /** Plays a damped vehicle impact/crash at a world position (chassis thud, sheet-metal crunch at speed, glass shatter when severe). */
     carCrash(at: readonly [number, number, number], force: number, speed: number) {
       const f = Math.min(1, Math.max(0.12, force)) * (0.92 + 0.16 * Math.random())
-      voice.play(WORLD.carBump, { at, force: Math.min(1, f * 0.95), size: 0.95 + 0.35 * f, reach: 16, travels: false })
+      voice.play(WORLD.carBump, { at, force: Math.min(1, f * 0.95), size: 0.95 + 0.35 * f, reach: 16, travels: false, bus: BUS.impact })
       if (speed >= 36 || f >= 0.42) {
         const crunch = Math.min(1, Math.max(f * 0.75, (speed - 28) / 85))
-        voice.play(WORLD.carCrunch, { at, force: crunch, size: 0.9 + 0.3 * f, reach: 18, travels: false })
+        voice.play(WORLD.carCrunch, { at, force: crunch, size: 0.9 + 0.3 * f, reach: 18, travels: false, bus: BUS.impact })
       }
-      if (speed > 60) voice.play(BREAK.glass, { at, force: Math.min(0.85, (speed - 55) / 90), size: 0.95, reach: 16, travels: false })
+      if (speed > 60) voice.play(BREAK.glass, { at, force: Math.min(0.85, (speed - 55) / 90), size: 0.95, reach: 16, travels: false, bus: BUS.impact })
       if (speed > 32 || f > 0.45) radio.duck(f, 0.28)
     },
     /** Holds or releases a car horn, or rings a metallic handlebar bell on an electric scooter. */
     horn(on: boolean, powertrain: VehiclePowertrain = 'combustion') {
       radio.setHorn(on)
       if (powertrain === 'scooter') {
-        if (on) voice.play(WORLD.scooterBell, { force: 0.85, size: 0.97 + 0.06 * Math.random(), gain: 0.82, room: 0.18, bus: 0 })
+        if (on) voice.play(WORLD.scooterBell, { force: 0.85, size: 0.97 + 0.06 * Math.random(), gain: 0.82, room: 0.18, bus: BUS.impact })
         return
       }
       if (on && !hornIds.length) {
         for (const t of HORN_TONES) {
-          const id = voice.hold(WORLD.carHorn, { ...t, room: 0.2, bus: 0 })
+          const id = voice.hold(WORLD.carHorn, { ...t, room: 0.2, bus: BUS.impact })
           if (id) hornIds.push(id)
         }
       } else if (!on && hornIds.length) {
@@ -388,12 +447,12 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
         hornIds = []
       }
     },
-    /** Plays a spatialized short blast (or double-honk when annoyed) using the player car's dual-tone horn. */
+    /** Plays a spatialized short blast (or double-honk when annoyed) using the player car's dual-tone synth horn. */
     trafficHorn(at: readonly [number, number, number], annoyed = false) {
       const dur = annoyed ? 0.15 : 0.22
       for (const t of HORN_TONES) {
-        voice.play(WORLD.carHorn, { ...t, at, dur, reach: 18, travels: false, room: 0.2, bus: 0 })
-        if (annoyed) voice.play(WORLD.carHorn, { ...t, at, dur: 0.18, after: 0.21, reach: 18, travels: false, room: 0.2, bus: 0 })
+        voice.play(WORLD.carHorn, { ...t, at, dur, reach: 18, travels: false, room: 0.2, bus: BUS.ambient, synth: true })
+        if (annoyed) voice.play(WORLD.carHorn, { ...t, at, dur: 0.18, after: 0.21, reach: 18, travels: false, room: 0.2, bus: BUS.ambient, synth: true })
       }
     },
     /** Plays a spatialized lifelike autonomous robotaxi (Waymo/PayMo) exterior or stuck-in-traffic cue. */
@@ -408,11 +467,43 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
         yield: { patch: WORLD.waymoYield, force: 0.72, reach: 16 },
       }
       const c = cfg[kind]
-      voice.play(c.patch, { at, force: c.force * (0.94 + 0.12 * Math.random()), size: 0.96 + 0.08 * Math.random(), reach: c.reach, travels: false, room: 0.18 })
+      voice.play(c.patch, { at, force: c.force * (0.94 + 0.12 * Math.random()), size: 0.96 + 0.08 * Math.random(), reach: c.reach, travels: false, room: 0.18, bus: BUS.ambient })
+    },
+    /** Updates the continuous spatialized police siren (wail at low heat, fast yelp during hot pursuit; null silences). */
+    policeSiren(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null) {
+      if (simPaused || !info || info.intensity <= 0.02) {
+        voice.set(SET.policeSiren, 0)
+        if (sirenId) { voice.release(sirenId); sirenId = 0 }
+        return
+      }
+      const bed = info.yelp ? 'police_yelp' : 'police_wail'
+      const h = voice.hear(info.at, 26)
+      const bedLevel = Math.min(1, h.gain * (0.28 + info.intensity * 0.72))
+      voice.set(SET.policeSirenYelp, info.yelp ? 1 : 0)
+      voice.set(SET.policeSirenPan, h.pan)
+      voice.set(SET.policeSiren, bedLevel < 0.01 ? 0 : bedLevel)
+      if (voice.ai?.hasBed(bed)) {
+        if (sirenId) { voice.release(sirenId); sirenId = 0 }
+        return
+      }
+      const dtS = Math.min(0.1, Math.max(0, clock - sirenLastClock))
+      sirenLastClock = clock
+      // Wail: ~0.32 Hz slow sweep (620..1240 Hz); Yelp: ~1.55 Hz urgent sweep (680..1460 Hz).
+      const rate = info.yelp ? 1.55 : 0.32
+      sirenPhase = (sirenPhase + dtS * rate) % 1
+      const tri = sirenPhase < 0.5 ? sirenPhase * 2 : 2 - sirenPhase * 2
+      const hz = info.yelp ? 680 + tri * 780 : 620 + tri * 620
+      const level = Math.min(0.75, 0.18 + info.intensity * 0.57)
+      if (!sirenId) {
+        sirenId = voice.hold(WORLD.policeSiren, { at: info.at, pitch: hz, force: 0.65, reach: 26, travels: false, room: 0.22, bus: BUS.ambient })
+      } else {
+        voice.place(sirenId, info.at, 26, level)
+        voice.glide(sirenId, hz)
+      }
     },
     /** Updates the spatialized exterior AVAS hum for the nearest moving/maneuvering Waymo robotaxi in street traffic. */
     waymoNear(info: { at: readonly [number, number, number]; speed: number; stuck: boolean } | null) {
-      if (!info) {
+      if (simPaused || !info) {
         voice.set(SET.waymoAvas, 0)
         return
       }
@@ -438,7 +529,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
     markAcousticsDirty() { roomDirty = true },
     /** A tool was used and this is what it met (what the page's tools return): the stuff struck answers. */
     used(tool: string, hit: { at: readonly [number, number, number]; material: number } | null | undefined) {
-      if (tool === 'Cannon') { voice.play(WORLD.shot, { force: 0.9, reach: 20 }); return }
+      if (tool === 'Cannon') { combat.cannonFire({ force: 0.9, reach: 20 }); return }
       if (!hit) return
       const own = things?.hit(hit.at), ownBreak = things?.breaks(hit.at)
       const name = MATERIALS[hit.material] ?? 'brick', vary = { size: 0.9 + 0.2 * Math.random(), force: 0.75 + 0.2 * Math.random() }
@@ -455,7 +546,13 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
       count.tellings++; count.moved += told.moves.length
       for (const b of told.bursts) blast(b.at, b.radius)
       if (told.edits.length > 0 || told.bursts.length > 0) roomDirty = true
-      for (const d of told.dust) if ((d.kind & 15) === 11 && d.amount > 2) voice.play(BREAK.glass, { at: d.at, force: Math.min(1, 0.4 + d.amount / 40), reach: 8 })
+      let glassPlayed = 0
+      for (const d of told.dust) {
+        if ((d.kind & 15) === 11 && d.amount >= 1 && glassPlayed < 3) {
+          glassPlayed++
+          voice.play(BREAK.glass, { at: d.at, force: Math.min(1, 0.42 + d.amount / 40), reach: 8 })
+        }
+      }
       // Real impacts reported by the core for living things (people bumping into cars/walls, or cars hitting walls, kerbs, props, or each other).
       for (const l of told.live) living.set(l.id, now)
       for (const s of told.struck) {
@@ -531,10 +628,37 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
       clock += dt
       const under = scene.under(), ground = scene.ground(Math.round(eye[0]), Math.round(eye[2])), high = Math.max(0, (eye[1] - Math.max(ground, 0)) / M)
       const speed = Math.hypot(eye[0] - last[0], eye[1] - last[1], eye[2] - last[2]) / M / Math.max(dt, 1e-3)
-      const cabin = !under && !!scene.inside?.()
+      const driving = scene.driving?.()
+      const seal = probeVehicle && driving && !under ? scene.cabinSeal?.() ?? 0 : 0
+      if (probeVehicle && voice.running && (driving || wasDriving)) {
+        if (!driving) {
+          vehPacket = probeVehicle(null, eye, yaw, 0, seal)
+          vehSrc[0] = NaN; vehEye[0] = NaN; vehYaw = NaN; vehCarYaw = NaN; vehLooked = clock
+        } else {
+          const dxs = driving.at[0] - vehSrc[0], dys = driving.at[1] - vehSrc[1], dzs = driving.at[2] - vehSrc[2]
+          const dxe = eye[0] - vehEye[0], dye = eye[1] - vehEye[1], dze = eye[2] - vehEye[2]
+          const movedSq = dxs * dxs + dys * dys + dzs * dzs
+          const eyeSq = dxe * dxe + dye * dye + dze * dze
+          const sinceVeh = clock - vehLooked
+          const moved = movedSq > 16 || eyeSq > 16 || Math.abs(yaw - vehYaw) > 0.12 || Math.abs(driving.yaw - vehCarYaw) > 0.12
+          if (!vehPacket || !wasDriving || !Number.isFinite(movedSq) || (moved && sinceVeh >= 0.06) || sinceVeh >= 0.25) {
+            vehLooked = clock
+            vehSrc[0] = driving.at[0]; vehSrc[1] = driving.at[1]; vehSrc[2] = driving.at[2]
+            vehEye[0] = eye[0]; vehEye[1] = eye[1]; vehEye[2] = eye[2]
+            vehYaw = yaw; vehCarYaw = driving.yaw
+            vehPacket = probeVehicle(driving.at, eye, yaw, driving.yaw, seal)
+          } else {
+            vehPacket[0] = seal
+          }
+        }
+        voice.vehicleAcoustics?.(vehPacket, dt)
+        wasDriving = !!driving
+      }
+      const cabin = probeVehicle ? seal > 0 : !under && !!scene.inside?.()
       voice.set(SET.under, under ? 1 : 0)
-      voice.set(SET.muffle, under ? 650 : cabin ? 3400 : 20000)
-      voice.set(SET.cover, under ? 1 : cabin ? 0.45 : 0)
+      voice.set(SET.muffle, under ? 650 : cabin ? 20000 - 16600 * (probeVehicle ? seal : 1) : 20000)
+      voice.set(SET.cover, under ? 1 : cabin ? 0.45 * (probeVehicle ? seal : 1) : 0)
+      if ((scene.acoustics ?? null) !== voiceProbe) { voiceProbe = scene.acoustics ?? null; voice.setAcoustics?.(voiceProbe) }
       if (scene.acoustics) {
         const dxr = eye[0] - roomEye[0], dyr = eye[1] - roomEye[1], dzr = eye[2] - roomEye[2]
         const movedSq = dxr * dxr + dyr * dyr + dzr * dzr
@@ -547,6 +671,13 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
           roomState = scene.acoustics.probeRoom(eye, yaw)
           applyRoomAcoustics(voice.set, roomState, { under, cabin })
         }
+      }
+      // The racing mix: fast and in a tunnel are read from what is so here (the speed of the driven car, and the room the
+      // ears are in, which `acoustics.rs` measured above); a near miss, the Zone and a pursuit breaker come as events.
+      const mx = voice.mixer
+      if (mx) {
+        if (scene.driving) mx.set('highSpeed', fast(mx.racing.highSpeed, driving ? driving.kmh : 0))
+        if (scene.acoustics) mx.set('inTunnel', tunnel(mx.racing.inTunnel, driving && !under ? roomState : null))
       }
       voice.set(SET.rain, scene.rain())
       // Wind: a little always, more the higher the ears are over the land and the faster they go through the air.
@@ -565,14 +696,18 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
       if (clock - looked > 0.4) {
         looked = clock
         let level = 0, sx = 0, sz = 0
-        if (high < 300) for (const far of [15, 45, 130]) for (let a = 0; a < 8; a++) {
-          const dx = Math.sin((a * Math.PI) / 4), dz = -Math.cos((a * Math.PI) / 4)
-          if (scene.ground(Math.round(eye[0] + dx * far * M), Math.round(eye[2] + dz * far * M)) >= -1) continue
-          const w = 1 / (1 + far / 25)
-          level += w; sx += dx * w; sz += dz * w
+        if (high < 300) for (let fi = 0; fi < SEA_DIST.length; fi++) {
+          const far = SEA_DIST[fi], farM = far * M
+          for (let a = 0; a < 8; a++) {
+            const dx = SEA_DX[a], dz = SEA_DZ[a]
+            if (scene.ground(Math.round(eye[0] + dx * farM), Math.round(eye[2] + dz * farM)) >= -1) continue
+            const w = 1 / (1 + far / 25)
+            level += w; sx += dx * w; sz += dz * w
+          }
         }
         const pan = level ? voice.hear([eye[0] + (sx / level) * 300, eye[1], eye[2] + (sz / level) * 300]).pan * Math.min(1, Math.hypot(sx, sz) / level * 1.5) : 0
-        shore = { level: Math.min(1, level / 4) * Math.max(0, 1 - high / 300), pan }
+        shore.level = Math.min(1, level / 4) * Math.max(0, 1 - high / 300)
+        shore.pan = pan
       }
       voice.set(SET.surf, under ? 0 : shore.level)
       voice.set(SET.surfPan, shore.pan)
@@ -601,7 +736,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
           voice.play(sort >= 8 || sort >= 3 ? WORLD.step : sort === 1 ? WORLD.stepLoose : WORLD.stepSoft, { force: Math.min(0.8, 0.35 + speed / 14) * (0.85 + 0.3 * Math.random()), size: 0.92 + 0.16 * Math.random(), pan: foot ? 0.12 : -0.12 })
         }
       } else walked = 0
-      last = [eye[0], eye[1], eye[2]]
+      last[0] = eye[0]; last[1] = eye[1]; last[2] = eye[2]
       // The music follows the place. Danger first and at once; then making; then where the ears are.
       if (music) {
         threat = Math.max(threat * Math.exp(-dt / 7), Math.min(1, scene.bodies() / 150), fire > 6 ? 0.6 : 0)
@@ -625,8 +760,8 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
         music.tick()
       }
       if (scene.driving) {
-        const d = scene.driving()
-        radio.setDriving(!!d)
+        const d = driving
+        radio.setDriving(!!d, d ? { carId: d.carId, ambient: d.ambient } : undefined)
         if (d) radio.frame(d.at, d.yaw, dt, d.kmh, scene.kind, d.nearby)
         else radio.frame(eye, yaw, dt, 0, scene.kind)
       } else {

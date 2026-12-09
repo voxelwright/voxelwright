@@ -52,8 +52,8 @@ The repository enables `voxelwright-game` (`node engine/studio/mcp.mjs`) by defa
 
 Core tools exposed to AI agents:
 
-- Sessions: `game_session_list`, `game_session_spawn` (headless WebGPU Chrome; defaults `worktreePath` to the MCP server's checkout when omitted and reports `servedFrom`, `settled`, and `settleError`; spawning `realm: "sf"` from a worktree without `engine/dist-sf` throws instead of silently serving main's build — build with `node engine/sf/build.mjs` or `node engine/sf/build.mjs --fast --out /tmp/sf-qa`, or pass `url` explicitly), `game_session_close`
-- Observe: `game_status`, `game_snapshot`, `game_frame` (`color`, `heat`, `farIds`), `game_pick`, `game_perf`, `game_flight_recorder` (default 150 keyframes / 30 s, 23 anomaly detectors), `game_assert` (fails with `passed: false` and `unsupported` when headless-only flags `noPageErrors`/`noConsoleErrors`/`noHttpErrors` are requested on a live tab — spawn a headless session to assert those)
+- Sessions: `game_session_list`, `game_session_spawn` (`realm: "city" | "workbench" | "sf"` or `<id>`; headless WebGPU Chrome; defaults `worktreePath` to the MCP server's checkout when omitted and reports `servedFrom`, `settled`, and `settleError`; spawning `realm: "sf"` from a worktree without `engine/dist-sf` throws instead of silently serving main's build — build with `node engine/sf/build.mjs` or `node engine/sf/build.mjs --fast --out /tmp/sf-qa`, or pass `url` explicitly), `game_session_close`
+- Observe: `game_status`, `game_snapshot`, `game_frame` (`color`, `heat`, `farIds`, plus false-color fine-piece modes `beauty`, `role`, `material`, `atlas`, `normal`, `deform`), `game_pick` (includes `assetPick` + bake provenance when picking a workbench asset), `game_perf`, `game_flight_recorder` (default 150 keyframes / 30 s, 23 anomaly detectors), `game_assert` (fails with `passed: false` and `unsupported` when headless-only flags `noPageErrors`/`noConsoleErrors`/`noHttpErrors` are requested on a live tab — spawn a headless session to assert those)
 - Act & debug: `game_camera`, `game_act`, `game_world`, `game_debug` (pause/step/flags/`recoreUrl` with `coreReverted` & `moverRecored`), `game_wait_for`, `game_record_start`, `game_record_stop`, `game_eval`, `game_worktree_verify` (uses bridge-lifetime worktree-scoped wasm tokens, requires `act` access to hot-swap a live tab — if a human holds control, ask them to click **Let Agent Drive** or spawn a headless session via `game_session_spawn`; routes `bodies*` and non-root plugin worktrees through a worktree preview server and rebuilds the core wasm binary whenever `engine/core/` changed; waits for workers after `recore` to report `coreReverted`)
 - Dynamic extension tools: any `gameTools` registered on `engine.studio.registerExtension(...)` are advertised live as `game_ext_<ext>_<tool>` with an optional `sessionId` parameter.
 
@@ -61,13 +61,16 @@ Core tools exposed to AI agents:
 
 ## Extending Studio (`StudioExtension`)
 
-Built-in extensions (`voxel-inspector`, `render-lab`, `city-tiles`, `sound-lab`, `workshop-plus`) and engine plugins (`engine/plugins/*/page.ts`) register panels, context collectors, dynamic MCP tools, and quick-launch playbooks via `engine.studio?.registerExtension(...)`.
+Built-in extensions (`voxel-inspector`, `render-lab`, `city-tiles`, `sound-lab`, `workshop-plus`, `workbench`) and engine plugins (`engine/plugins/*/page.ts`) register panels, context collectors, dynamic MCP tools, and quick-launch playbooks via `engine.studio?.registerExtension(...)`.
+
+The **Asset Workbench** (`?stage=workbench`, `engine/core/src/podium.rs`, `engine/page/tube-lights.ts`, `engine/page/workbench.ts`, `engine/page/workbench-lights.ts`, `engine/page/workbench-vehicle.ts`, `engine/page/studio/workbench-ext.ts`, loopback `/workbench/*` routes in `serve.mjs`) defaults to a pure Studio Podium (`env=podium|city`) with analytical NFS-style linear LED light-tube rigs (`nfs-white`, `nfs-neon`, `nfs-cyber`, `zebra-tunnel`, `sunlight`, `golden-hour`, `overcast`, `street-night`), hot-swap loading (`piece` + `vehicle` adapters), 6 shader debug views, 3D DDA voxel-to-provenance picking (`.prov.json` / `.prov.bin`), cached Stage-1 GLB bakes (`engine/sf/bake-mesh.mjs`), 5-view semantic part masks (`engine/sf/asset-masks.mjs`), and the warm CLI daemon (`node sf/workbench.mjs`).
 
 ## Security
 
 - Studio Bridge binds strictly to `127.0.0.1`, refuses foreign `Host` and `Origin` headers (`403`), and requires `X-Studio-Secret` (`401`).
 - `/studio/api/worktree/core.wasm` serves built core WebAssembly binaries only from registered `git worktree list` paths of this repository.
-- `engine/page/main.ts` imports Studio lazily with a computed specifier gated by `!LOCAL`, so `sf/build.mjs` bundles zero Studio bytes into public deployments.
+- Loopback `/workbench/*` routes (`serve.mjs --studio` or `--workbench`) enforce host + socket loopback checks and block path traversal (`403`) outside `--workbench-dir`.
+- `engine/page/main.ts` imports Studio and Workbench lazily with computed specifiers gated by `!LOCAL`, so `sf/build.mjs` bundles zero Studio/Workbench bytes into public deployments.
 
 ## Check
 
@@ -75,4 +78,5 @@ Built-in extensions (`voxel-inspector`, `render-lab`, `city-tiles`, `sound-lab`,
 cd engine
 npm run typecheck
 node test/studio.mjs
+node test/asset-workbench.mjs
 ```

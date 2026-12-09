@@ -2,13 +2,18 @@
 // the realm's record (sf/realm.json) in the page, a pinned release of the city's tiles beside it (sf/release.md), and
 // its kept living things. Any host of plain files serves it: no page server, no world's process, no helper.
 //
-//   node sf/build.mjs [--out dist-sf] [--from <full_run.py output>] [--far <far.json>] [--staged <a staged sf folder>] [--street-manifest <a release manifest>] [--car <shelf record>] [--quality 11] [--fast [--reuse <an earlier build>]]
+//   node sf/build.mjs [--out dist-sf] [--from <full_run.py output>] [--far <far.json>] [--staged <a staged sf folder>] [--street-manifest <a release manifest>] [--car <shelf record>] [--quality 11] [--br-only releases/,bay/] [--fast [--reuse <an earlier build>]]
 //
 // `--fast` is for local QA and Studio sessions, never a release: the release's objects (tiles, far, names, graphs,
 // street life) are linked from the staged release rather than cloned (the city's 12k files and 6.6 GB), or with
 // `--reuse <dist>` from an earlier build of the same release (its manifest the same bytes), and nothing is
 // Brotli-compressed (a host sends the plain files). Only `packs/` is written, since it is the build's own. It needs
-// an `--out` of its own: never dist-sf, which deploy/assemble.mjs ships.
+// an `--out` of its own: never dist-sf, which deploy/assemble.mjs ships. `--extra-car <record.json>` (with `--fast`
+// only; repeatable) adds one baked car record kept outside the repository (sf/bake-mesh.mjs) to the build's street
+// cars beside the release's own, so a local run can show it (`?streetModel=<its id>`): the release's cars folder is
+// then a folder of links to its own files, with the record copied in and an index that lists both (#961).
+// `--husk <name>.bin` (with `--fast` only; repeatable) copies an HSK1 pack to `sf/husk/<name>.bin`, which
+// `?huskCar=<name>` draws over that model's nearest street cars (#961).
 //
 // By default the page takes the combined release the data lane staged (`450-city-paint/sf`: tiles, names, graphs,
 // street life, cars and the far model), copying its pointer and the one release it names; that release must be the one
@@ -31,13 +36,20 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { brotliCompressSync, constants } from 'node:zlib'
-import { marksBytes, marksIn, said, squaresBytes } from './marks.mjs'
+import { coreDecks, marksBytes, marksIn, said, squaresBytes, underDecks } from './marks.mjs'
 import { kerbsBytes, kerbsIn, said as kerbsSaid } from './kerbs.mjs'
 import { bridgesBin, said as bridgesSaid } from './bridges.mjs'
+import { said as wiresSaid, wiresForRelease } from './wires.mjs'
 import { buildMap } from './map.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
+import { SF_PLAYER_SKIN, sfPackedRoster, sfResidentRosterComplete } from '../page/sf-resident-roster.ts'
+import { wornLooks } from '../page/hero-limits.mjs'
 import { seated } from './boards.mjs'
+import { loaderPage } from './loading-page.mjs'
+import { bundlePage } from './bundle.mjs'
+import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
+import { writeLanding } from './landing.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -53,10 +65,17 @@ const quality = Number(arg('quality', '11'))
 const fast = process.argv.includes('--fast')
 const reuse = arg('reuse', null) ? resolve(arg('reuse', null)) : null
 if (reuse && !fast) { console.error('--reuse goes with --fast'); process.exit(1) }
+const extraCars = process.argv.flatMap((a, i) => (a === '--extra-car' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
+if (extraCars.length && !fast) { console.error('--extra-car goes with --fast: a release never carries a car from outside it'); process.exit(1) }
+const huskPacks = process.argv.flatMap((a, i) => (a === '--husk' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
+if (huskPacks.length && !fast) { console.error('--husk goes with --fast: a release never carries a generated car\'s pack'); process.exit(1) }
 // deploy/assemble.mjs ships engine/dist-sf as it finds it: a linked, uncompressed build must never land there.
 if (fast && (!arg('out', null) || out === resolve(root, 'dist-sf'))) { console.error('--fast needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)'); process.exit(1) }
 if (reuse && (reuse === out || reuse.startsWith(out + sep))) { console.error(`--reuse ${reuse} is inside --out ${out}, which the build clears first`); process.exit(1) }
 const realm = JSON.parse(readFileSync(join(root, 'sf', 'realm.json'), 'utf8'))
+// Stamp the built code commit so telemetry & F8 feedback tie each report to the exact deployed commit (not only the SF data pin).
+const rawCommit = (process.env.GITHUB_SHA || spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dirname(root), encoding: 'utf8' }).stdout || '').trim()
+if (/^[0-9a-f]{7,40}$/i.test(rawCommit)) realm.commit = rawCommit.slice(0, 12).toLowerCase()
 // Its billboards and banner (sf/boards.json, edited with sf/boards.mjs): in the page's own record, so nothing more is asked for.
 realm.signs = seated(JSON.parse(readFileSync(join(root, 'sf', 'boards.json'), 'utf8')))
 
@@ -116,155 +135,18 @@ if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built
 
 const sheet = readFileSync(join(root, 'kit/voxelmorphism.css'), 'utf8')
 let mainScriptHref = '../page/main.js'
+let coreAssetHref = '../page/core.wasm'
+/** The landing's bundle under assets/ (#708): written only where the page is bundled. */
+let landingScript = null
 let bundleCount = 0
 
 if (esbuild) {
-  // Content-hashed immutable bundles under assets/ (#82): cuts ~240 module fetches and repeat-visit revalidations
-  // to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
-  const coreBytes = readFileSync(join(root, 'page/core.wasm'))
-  const coreHash = createHash('sha256').update(coreBytes).digest('hex').slice(0, 8)
-  const coreAsset = `core-${coreHash}.wasm`
-  put(`assets/${coreAsset}`, coreBytes)
-
-  const sheetHash = createHash('sha256').update(sheet).digest('hex').slice(0, 8)
-  const sheetAsset = `voxelmorphism-${sheetHash}.css`
-  put(`kit/${sheetAsset}`, sheet)
-  for (const [, font] of sheet.matchAll(/url\("?(fonts\/[^")]+)/g)) {
-    mkdirSync(dirname(join(out, 'kit', font)), { recursive: true })
-    copyFileSync(join(root, 'kit', font), join(out, 'kit', font))
-    const ofl = join('kit', dirname(font), 'OFL.txt')
-    if (existsSync(join(root, ofl))) copyFileSync(join(root, ofl), join(out, ofl))
-  }
-
-  // AudioWorklet (sound/dsp.ts) is built as a single self-contained ES module for cross-browser addModule compatibility.
-  const stripOnly = {
-    name: 'vw-strip',
-    setup(build) {
-      build.onLoad({ filter: /\.ts$/ }, (a) => ({ contents: stripTypeScriptTypes(readFileSync(a.path, 'utf8')), loader: 'js' }))
-    },
-  }
-  const dspBuilt = await esbuild.build({
-    absWorkingDir: root,
-    entryPoints: ['page/sound/dsp.ts'],
-    bundle: true,
-    splitting: false,
-    format: 'esm',
-    minify: true,
-    target: 'es2022',
-    platform: 'browser',
-    write: false,
-    plugins: [stripOnly],
-  })
-  const dspBytes = Buffer.from(dspBuilt.outputFiles[0].contents)
-  const dspAsset = `dsp-${createHash('sha256').update(dspBytes).digest('hex').slice(0, 8)}.js`
-  put(`assets/${dspAsset}`, dspBytes)
-
-  const entries = {
-    main: 'page/main.ts',
-    worker: 'page/worker.ts',
-    mover: 'page/mover.ts',
-    streetfaces: 'page/streetfaces.ts',
-    'robotaxi-maker': 'page/robotaxi-maker.ts',
-    'far-unpack': 'page/far-unpack.ts',
-    'music-worker': 'page/sound/music/worker.ts',
-    kit: 'kit/src/index.js',
-    'fonts-index': 'kit/src/core/fonts/index.js',
-    'fonts-zakon': 'kit/src/core/fonts/zakon.js',
-    'fonts-zakon-text': 'kit/src/core/fonts/zakon-text.js',
-    'fonts-block': 'kit/src/core/fonts/block.js',
-    'fonts-sign': 'kit/src/core/fonts/sign.js',
-  }
-  const tokenForPath = {
-    'page/core.wasm': `./${coreAsset}`,
-    'kit/voxelmorphism.css': `../kit/${sheetAsset}`,
-    'page/sound/dsp.ts': `./${dspAsset}`,
-    'page/sound/ai/manifest.json': '../page/sound/ai/manifest.json',
-    ...Object.fromEntries(Object.entries(entries).map(([key, src]) => [src, `__VW_ASSET_${key}__`])),
-  }
-  const rewritePlugin = {
-    name: 'vw-strip-and-urls',
-    setup(build) {
-      build.onLoad({ filter: /\.(ts|js|mjs)$/ }, (a) => {
-        const raw = readFileSync(a.path, 'utf8')
-        let text = a.path.endsWith('.ts') ? stripTypeScriptTypes(raw) : raw
-        const fromDir = dirname(a.path)
-        const relSelf = relative(root, a.path).split(sep).join('/')
-        // Rewrite explicit `new URL('<relative>', import.meta.url)` asset/worker/kit references.
-        text = text.replace(/(new URL\(\s*['"`])(\.{1,2}\/[^'"`?$]+?\.(?:ts|js|mjs|wasm|css|json))(?=['"`$])/g, (match, lead, relPath) => {
-          const resolved = relative(root, resolve(fromDir, relPath)).split(sep).join('/')
-          const mapped = tokenForPath[resolved]
-          return mapped ? `${lead}${mapped}` : match
-        })
-        // Rewrite typeface.ts dynamic font glyph table addresses.
-        if (relSelf === 'page/typeface.ts') {
-          text = text.replace(/(at:\s*['"])(\.\.\/kit\/src\/core\/fonts\/[^'"]+\.js)(['"])/g, (match, lead, relPath, tail) => {
-            const resolved = relative(root, resolve(fromDir, relPath)).split(sep).join('/')
-            const mapped = tokenForPath[resolved]
-            return mapped ? `${lead}${mapped}${tail}` : match
-          })
-        }
-        return { contents: text, loader: 'js' }
-      })
-    },
-  }
-  const built = await esbuild.build({
-    absWorkingDir: root,
-    entryPoints: entries,
-    outdir: join(out, 'assets'),
-    bundle: true,
-    splitting: true,
-    format: 'esm',
-    minify: true,
-    target: 'es2022',
-    platform: 'browser',
-    external: ['node:*'],
-    metafile: true,
-    entryNames: '[name]-[hash]',
-    chunkNames: 'c-[name]-[hash]',
-    plugins: [rewritePlugin],
-  })
-  const resolvedTargets = {}
-  for (const [outPath, info] of Object.entries(built.metafile.outputs)) {
-    if (!info.entryPoint) continue
-    const entrySrc = info.entryPoint.split(sep).join('/')
-    const key = Object.entries(entries).find(([, src]) => src === entrySrc)?.[0]
-    if (key) resolvedTargets[`__VW_ASSET_${key}__`] = `./${basename(outPath)}`
-  }
-  const assetDir = join(out, 'assets')
-  const jsFiles = () => readdirSync(assetDir).filter((f) => f.endsWith('.js'))
-  for (const file of jsFiles()) {
-    let text = readFileSync(join(assetDir, file), 'utf8')
-    let changed = false
-    for (const [token, target] of Object.entries(resolvedTargets)) {
-      if (text.includes(token)) { text = text.replaceAll(token, target); changed = true }
-    }
-    if (changed) writeFileSync(join(assetDir, file), text)
-  }
-  // Compute deterministic content hashes once across the resolved chunk graph (handles cyclic ESM chunk imports cleanly).
-  const renames = new Map()
-  for (const file of jsFiles()) {
-    const m = /^(.+)-([A-Z0-9]{8})\.js$/.exec(file)
-    if (!m) continue
-    const nextHash = createHash('sha256').update(readFileSync(join(assetDir, file))).digest('hex').slice(0, 8)
-    const nextFile = `${m[1]}-${nextHash}.js`
-    if (nextFile !== file) renames.set(file, nextFile)
-  }
-  for (const [oldName, newName] of renames) renameSync(join(assetDir, oldName), join(assetDir, newName))
-  let mainFile = resolvedTargets.__VW_ASSET_main__.replace(/^\.\//, '')
-  if (renames.has(mainFile)) mainFile = renames.get(mainFile)
-  for (const file of jsFiles()) {
-    let text = readFileSync(join(assetDir, file), 'utf8')
-    let changed = false
-    for (const [oldName, newName] of renames) {
-      if (text.includes(oldName)) { text = text.replaceAll(oldName, newName); changed = true }
-    }
-    if (changed) writeFileSync(join(assetDir, file), text)
-  }
-  for (const file of jsFiles()) {
-    if (readFileSync(join(assetDir, file), 'utf8').includes('__VW_ASSET_')) fail(`unresolved asset token in assets/${file}`)
-  }
-  mainScriptHref = `../assets/${mainFile}`
-  bundleCount = jsFiles().length
+  // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit
+  // revalidations to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
+  // `landing` adds the landing's bundle (#708, page/landing.ts, sf/landing.mjs) beside the realm's.
+  let coreAsset = ''
+  ;({ mainScriptHref, coreAsset, bundleCount, landingScript } = await bundlePage({ root, out, esbuild, fail, landing: true }))
+  coreAssetHref = `../assets/${coreAsset}`
 } else {
   cpSync(join(root, 'page/core.wasm'), join(out, 'page/core.wasm'))
   // ── The realm's controls (page/realm-ui.ts): the Voxelmorphism kit beside the page ──
@@ -304,6 +186,18 @@ if (!page.includes('src="/page/main.ts"')) fail('page/index.html no longer loads
 const aiSoundDir = join(root, 'page/sound/ai')
 if (existsSync(join(aiSoundDir, 'manifest.json'))) {
   cpSync(aiSoundDir, join(out, 'page/sound/ai'), { recursive: true })
+}
+// Copy shipped animated characters (`sf/characters/`) when present so static builds serve them at `/characters/`.
+const shippedCharsDir = join(root, 'sf/characters')
+if (existsSync(shippedCharsDir) && readdirSync(shippedCharsDir).some((f) => f.endsWith('.chr') || f === 'manifest.json')) {
+  cpSync(shippedCharsDir, join(out, 'characters'), { recursive: true })
+  const characterManifest = join(shippedCharsDir, 'manifest.json')
+  if (existsSync(characterManifest)) {
+    const roster = sfPackedRoster(JSON.parse(readFileSync(characterManifest, 'utf8')))
+    const hasPack = slug => existsSync(join(shippedCharsDir, `${slug}.chr`))
+    realm.residentSkins = sfResidentRosterComplete(roster.residents.filter(hasPack)) || roster.specialists.some(hasPack)
+    if (hasPack(SF_PLAYER_SKIN)) realm.playerAvatar = SF_PLAYER_SKIN
+  }
 }
 
 // ── The city: a release, written by its owner, or as a run staged it ──
@@ -351,6 +245,7 @@ if (staged) {
       symlinkSync(join(linkFrom, entry), join(relDst, entry))
     }
     console.log(`  --fast: release ${named.release.slice(0, 12)} linked from ${linkFrom}`)
+    if (extraCars.length) addExtraCars(relDst, linkFrom)
   } else {
     // Not what a run keeps beside it for itself (`.bay-store`, a link to its store of objects): only the release's files.
     cloneTree(relSrc, relDst)
@@ -385,7 +280,9 @@ writeFileSync(join(out, 'bay/heroes.json'), heroesRaw)
 // 50 cm blocks of paint, so a build without them fails.
 const GRAPHS = arg('graphs', join(VILLAGE, 'bay', 'sf-450-city', 'packs', 'graph'))
 if (!existsSync(GRAPHS)) fail(`no street graphs for the road's marks at ${GRAPHS} (--graphs <the city run's packs/graph>)`)
-const marksMade = marksIn(GRAPHS), marks = marksBytes(marksMade)
+const bridges = bridgesBin()
+// Each mark under a deck carries that deck's height, so the march does not paint the street on the deck (#712).
+const marksMade = underDecks(marksIn(GRAPHS), await coreDecks({ wasm: readFileSync(join(root, 'page/core.wasm')), bridges, heroes: JSON.parse(heroesRaw) })), marks = marksBytes(marksMade)
 writeFileSync(join(out, 'bay/marks.bin'), marks)
 // The squares they cover alone, embedded in the page record (page/bay.ts) and written beside tiles; marks come later.
 const squaresBin = squaresBytes(marksMade)
@@ -395,9 +292,53 @@ console.log(`  road marks: ${said(marks)}`)
 const kerbs = kerbsBytes(kerbsIn(GRAPHS))
 writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
 console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)
-const bridges = bridgesBin()
 writeFileSync(join(out, 'bay/bridges.bin'), bridges)
 console.log(`  elevated bridges: ${bridgesSaid(bridges)}`)
+// Compact pole-to-pole catenary wire metadata (#836, sf/wires.mjs): exported beside tiles so future wire-free packs
+// and tools share one SFWR binary format; in `--fast --reuse` mode reuse the cached file when the release matches.
+const reusedWires = reuse && existsSync(join(reuse, 'bay/wires.bin')) && existsSync(join(reuse, 'sf', pointer.manifest))
+  && readFileSync(join(reuse, 'sf', pointer.manifest)).equals(readFileSync(join(out, 'sf', pointer.manifest)))
+  ? join(reuse, 'bay/wires.bin') : null
+const wiresBytes = reusedWires ? readFileSync(reusedWires) : wiresForRelease(join(out, 'sf', dirname(pointer.manifest)), manifest).bytes
+writeFileSync(join(out, 'bay/wires.bin'), wiresBytes)
+console.log(`  catenary wires: ${wiresSaid(wiresBytes)}${reusedWires ? ' (reused)' : ''}`)
+// The city's junction graph (#704, sf/junctions.mjs), folded from this release's own street graphs: races route their
+// rivals and police on it, and the page asks for it only when a race starts. A realm with street life and no graph
+// would race alone, so a build without one fails.
+if (realm.street) {
+  let made
+  try { made = junctionsFor(join(out, 'sf', dirname(pointer.manifest))) } catch (e) { fail(`no junction graph for races: ${e.message}`) }
+  writeFileSync(join(out, 'bay', JUNCTIONS_FILE), made.bytes)
+  realm.street.junctions = JUNCTIONS_FILE
+  console.log(`  junction graph: ${made.squares} squares, ${made.bytes.length} bytes${made.folded ? ' (folded now)' : ''}`)
+}
+
+/**
+ * `--extra-car` (#961): the linked release's `cars` link becomes a folder of links to its files, so nothing is written
+ * through to the staged release; each record is copied in beside them and listed in a new `index.json`.
+ */
+function addExtraCars(relDst, linkFrom) {
+  const carsDst = join(relDst, 'cars'), carsSrc = join(linkFrom, 'cars')
+  if (!existsSync(join(carsSrc, 'index.json'))) fail(`--extra-car: the release has no cars/index.json at ${carsSrc}`)
+  if (lstatSync(carsDst).isSymbolicLink()) {
+    rmSync(carsDst)
+    mkdirSync(carsDst)
+    for (const entry of readdirSync(carsSrc)) symlinkSync(join(carsSrc, entry), join(carsDst, entry))
+  }
+  const index = JSON.parse(readFileSync(join(carsSrc, 'index.json'), 'utf8'))
+  for (const file of extraCars) {
+    const record = JSON.parse(readFileSync(file, 'utf8')), id = basename(file, '.json')
+    if (!/^[a-z0-9_-]{1,64}$/i.test(id) || !Array.isArray(record.looks) || !record.motor) fail(`--extra-car ${file} is not a baked car record`)
+    if (record.heroMesh || record.heroSubMeshes || record.heroLod1 || record.heroSurfaceMask) fail(`--extra-car ${file} has sidecars, which this does not copy`)
+    if (index.cars.some((c) => c.id === id)) fail(`--extra-car ${id}: the release already has a car of that id`)
+    rmSync(join(carsDst, `${id}.json`), { force: true })
+    copyFileSync(file, join(carsDst, `${id}.json`))
+    index.cars.push({ id, name: record.name ?? id, kind: record.kind ?? 'car', size: record.size, front: record.motor.front ?? 0, path: `${id}.json` })
+    console.log(`  --extra-car ${id}: ${file}`)
+  }
+  rmSync(join(carsDst, 'index.json'))
+  writeFileSync(join(carsDst, 'index.json'), JSON.stringify(index))
+}
 
 // ── Release packs (#82): bundle tiny release objects into VXPK packs under releases/<pin>/packs/ without touching manifest.json ──
 if (!noPacks) {
@@ -440,7 +381,7 @@ if (!noPacks) {
   }
   // 3. Cars: index + all vehicle JSONs in one pack.
   if (manifest.cars?.index && manifest.cars?.objects && !streetManifest) {
-    const carPaths = [manifest.cars.index.path, ...Object.values(manifest.cars.objects).map((r) => r.path)]
+    const carPaths = [manifest.cars.index.path, ...Object.values(manifest.cars.objects).map((r) => r.path), ...extraCars.map((f) => `cars/${basename(f)}`)]
     packedFiles += writePack('cars.pack', carPaths); packCount++
     packsMeta.cars = 'packs/cars.pack'
   }
@@ -485,25 +426,23 @@ console.log(`  neighborhoods: ${placesMade.summary}`)
 const mapMade = buildMap({ releaseDir: join(out, 'sf', dirname(pointer.manifest)), graphDir: GRAPHS, extraPlaces: placesMade.mapPlaces })
 writeFileSync(join(out, 'bay/map.bin'), mapMade.bytes)
 console.log(`  3D map & GPS: ${mapMade.summary}`)
-// The loader (page/loading.html): the realm's name and its first view under fog, there from the first byte (just after
-// the engine's canvas, which main.ts takes as the page's first). Its pictures are sf/loading.json (sf/loading.mjs),
-// each written beside the page under a name of its bytes; the loader asks for the one its window frames, and lays its
-// fog from what the page carries of them (their size, sky and skyline) before it comes. Without them its fog lies over
-// the sky's colours alone. The page's script is asked for from the head (modulepreload), so that the loader's bytes
-// before its tag do not hold its request back on a slow link.
-const loadingAt = join(root, 'sf/loading.json'), shots = existsSync(loadingAt) ? JSON.parse(readFileSync(loadingAt, 'utf8')) : null
-if (!shots) console.log('  no sf/loading.json: the loader shows no picture (node sf/loading.mjs)')
-else if (shots.release !== pointer.release) console.log(`  sf/loading.json was taken from release ${shots.release.slice(0, 12)}, not this build's ${pointer.release.slice(0, 12)}: take it again if the first view changed (node sf/loading.mjs)`)
-const escaped = realm.name.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
-const pictures = shots && Object.fromEntries(['wide', 'upright'].map((k) => {
-  const bytes = Buffer.from(shots[k].picture.slice(shots[k].picture.indexOf(',') + 1), 'base64'), file = `loading-${k}-${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}.webp`
-  put(`sf/${file}`, bytes)
-  return [k, { file, size: shots[k].size, sky: shots[k].sky, skyline: shots[k].skyline }]
-}))
-const loader = readFileSync(join(root, 'page/loading.html'), 'utf8').replaceAll('{{name}}', () => escaped).replace('/*pictures*/null', () => JSON.stringify(pictures))
+// The loader (page/loading.html, sf/loading-page.mjs): the realm's name and what each way of loading shows (the first
+// view under fog, the podium's film, the postcards), there from the first byte (just after the engine's canvas, which
+// main.ts takes as the page's first), each of its files written beside the page under a name of its bytes. The page's
+// script is asked for from the head (modulepreload), so that the loader's bytes before its tag do not hold its
+// request back on a slow link.
+const loader = loaderPage({ root, name: realm.name, release: pointer.release, put })
+// Inline the pinned release pointer so bay.ts fetches manifest.json immediately (0-RTT instead of waiting on current.json).
+// Keep <head> fetch preloads minimal and low-priority so the loader's first picture (fetchPriority="high" in <body>)
+// always arrives within 1 s of first paint without being queued behind 25+ chunk/binary preloads.
+realm.pinned = { version: pointer.version, release: pointer.release, manifest: pointer.manifest }
+const preloads = [
+  `<link rel="preload" href="${coreAssetHref}" as="fetch" crossorigin fetchpriority="low">`,
+  `<link rel="preload" href="${pointer.manifest}" as="fetch" crossorigin fetchpriority="low">`,
+].join('')
 // The engine's page with the realm's record in it (as the release made it), and its script beside it.
 if (!page.includes('<body>\n<canvas></canvas>\n')) fail('page/index.html no longer opens its body with its canvas: change where the loader goes')
-put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}">`).replace('<body>\n<canvas></canvas>\n', () => `<body${eggOverlay ? ' data-egg-media' : ''}>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/page/main.ts">', `<script type="application/json" id="realm">${JSON.stringify(realm).replace(/</g, '\\u003c')}</script>\n<script type="module" src="${mainScriptHref}">`))
+put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}"><!--vw-preloads-->${preloads}<!--/vw-preloads-->`).replace('<body>\n<canvas></canvas>\n', () => `<body${eggOverlay ? ' data-egg-media' : ''}>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/page/main.ts">', `<script type="application/json" id="realm">${JSON.stringify(realm).replace(/</g, '\\u003c')}</script>\n<script type="module" src="${mainScriptHref}">`))
 
 // Only the private build installs media and gives its clips lockers.
 const MEMES = eggOverlay ? memes() : []
@@ -519,7 +458,27 @@ for (const k of realm.kept ?? []) {
   const releaseCar = !arg('car', null) ? join(out, 'sf', dirname(pointer.manifest), 'cars', basename(k.file)) : ''
   if (releaseCar && existsSync(releaseCar)) {
     const c = JSON.parse(readFileSync(releaseCar, 'utf8'))
-    const fine = (c.looks ?? []).filter((l) => l.per >= 4)
+    const fine = wornLooks(c.looks ?? [])
+    if (c.heroMesh) {
+      const sidecar = c.heroMesh.url
+      if (sidecar !== `${c.heroMesh.sha256}.hms` || !/^[a-f0-9]{64}\.hms$/.test(sidecar)) fail(`Invalid hero sidecar for ${k.file}`)
+      copyFileSync(join(dirname(releaseCar), sidecar), join(out, 'sf', dirname(k.file), sidecar))
+      if (c.heroLod1) {
+        const url = c.heroLod1.url
+        if (url !== `${c.heroLod1.sha256}.hms` || !/^[a-f0-9]{64}\.hms$/.test(url)) fail(`Invalid hero lod1 sidecar for ${k.file}`)
+        copyFileSync(join(dirname(releaseCar), url), join(out, 'sf', dirname(k.file), url))
+      }
+      if (c.heroSurfaceMask) {
+        const url = c.heroSurfaceMask.url
+        if (url !== `${c.heroSurfaceMask.sha256}.png` || !/^[a-f0-9]{64}\.png$/.test(url)) fail(`Invalid hero surface mask sidecar for ${k.file}`)
+        copyFileSync(join(dirname(releaseCar), url), join(out, 'sf', dirname(k.file), url))
+      }
+      for (const sub of c.heroSubMeshes ?? []) {
+        const url = sub?.descriptor?.url
+        if (url !== `${sub.descriptor.sha256}.hms` || !/^[a-f0-9]{64}\.hms$/.test(url)) fail(`Invalid hero sub-mesh sidecar for ${k.file}`)
+        copyFileSync(join(dirname(releaseCar), url), join(out, 'sf', dirname(k.file), url))
+      }
+    }
     writeFileSync(join(out, 'sf', k.file), JSON.stringify({
       name: c.name,
       size: c.size,
@@ -529,6 +488,7 @@ for (const k of realm.kept ?? []) {
       ...(c.seats ? { seats: c.seats } : {}),
       ...(c.eye ? { eye: c.eye } : {}),
       ...(c.detail ? { detail: c.detail } : {}),
+      ...(c.heroMesh ? { heroMesh: c.heroMesh, heroCharts: c.heroCharts, mechanical: c.mechanical, heroWheels: c.heroWheels, ...(c.heroSubMeshes ? { heroSubMeshes: c.heroSubMeshes } : {}), ...(c.heroLod1 ? { heroLod1: c.heroLod1, heroLod1Charts: c.heroLod1Charts } : {}), ...(c.heroSurfaceMask ? { heroSurfaceMask: c.heroSurfaceMask } : {}), ...(c.heroCockpit ? { heroCockpit: c.heroCockpit } : {}) } : {}),
       fine,
     }))
     console.log(`  kept ${k.file}: from release cars/${basename(k.file)} (${c.name}, ${fine.length} fine looks${c.detail ? ', detail atlas' : ''})`)
@@ -557,6 +517,9 @@ if (realm.rules?.making) {
   console.log(`  the shelf: ${index.length} kept things (${index.map((e) => e.name).join(', ')})`)
 }
 
+// ── Races (#704, page/features/racing.ts): the courses and the pursuit breakers, which the page (sf/index.html) asks for as races/<file> ──
+for (const file of ['sf-courses.json', 'breakers.json']) put(`sf/races/${file}`, readFileSync(join(root, 'sf', 'races', file), 'utf8'))
+
 // ── Street life (#450, page/street.ts) not in the release: each square's graph (sf/life.py) and the kept vehicles (sf/cars.mjs) ──
 if (realm.street && !(manifest.life && manifest.cars) && !streetManifest) {
   cpSync(join(root, 'sf/pilot-life'), join(out, 'sf', realm.street.life), { recursive: true })
@@ -575,6 +538,25 @@ put('sf/CREDITS.txt', [
   'Ground, buildings and trees in the baked squares: public domain (DataSF: PDDL). Planet tiles: ODbL 1.0, a derived database under the same licence; terrain: https://mapterhorn.com/attribution. Street colours from Mapillary: CC BY-SA 4.0. Neighborhood places & plazas: Overture Maps Foundation (CDLA-Permissive-2.0), OpenStreetMap contributors (ODbL 1.0), and DataSF Recreation & Parks (PDDL 1.0).',
   '',
 ].join('\n'))
+
+// ── The landing (#708, sf/landing.mjs): zahynailo.dev's front page, the first view alone, in landing/ ──
+// Its own folder, never part of the realm's: deploy/assemble.mjs puts it under the site, and nothing in it is Brotli'd
+// (its host sends its binary files as .gz, page/landing-setup.ts).
+if (landingScript) {
+  const made = writeLanding({ out, page: readFileSync(join(out, 'sf/index.html'), 'utf8'), realm, script: landingScript, pointer, manifest, graphs: GRAPHS })
+  console.log(`  the landing (landing/): ${made.files} files, ${made.mb} MB; ${made.code} code files, ${made.tiles} tiles (${made.tileMb} MB before gzip), ${made.names} squares of names`)
+} else console.log('  no landing: it needs the bundled page (esbuild)')
+
+// `--husk <name>.bin` (#961, with `--fast` only; repeatable): an HSK1 pack (sf/husk-pack.mjs) kept outside the
+// repository, copied to sf/husk/ (a --fast build compresses nothing) so the page's `?huskCar=<name>` draws street cars of model <name>
+// as its mesh (page/husk-car.ts). Never in a release: a release is not `--fast`.
+for (const file of huskPacks) {
+  const name = basename(file, '.bin')
+  if (!/^[a-z0-9_-]{1,80}$/i.test(name) || readFileSync(file).subarray(0, 4).toString('latin1') !== 'HSK1') fail(`--husk ${file} is not an HSK1 pack named <name>.bin`)
+  mkdirSync(join(out, 'sf', 'husk'), { recursive: true })
+  copyFileSync(file, join(out, 'sf', 'husk', `${name}.bin`))
+  console.log(`  --husk ${name}: ${file} (open sf/index.html?streetModel=${name}&huskCar=${name})`)
+}
 
 // ── --fast: no Brotli, and what was linked counted apart ──
 if (fast) {
@@ -599,7 +581,11 @@ if (fast) {
 // about 0.4 s a tile; parallel workers keep a full-city cold cache build to a few minutes).
 const CACHE = join(VILLAGE, 'sf', 'br')
 mkdirSync(CACHE, { recursive: true })
-const allFiles = files(out).filter((f) => !f.endsWith('.br'))
+// --br-only releases/,bay/ writes Brotli only for files under those folders (paths as the host serves them, sf/ dropped):
+// a deploy keeps no other .br (deploy/assemble.mjs drops them), so compressing the rest is wasted work.
+const brOnly = arg('br-only', null)?.split(',').filter(Boolean)
+const wantsBr = (f) => !brOnly || brOnly.some((prefix) => relative(out, f).split(sep).join('/').replace(/^sf\//, '').startsWith(prefix))
+const allFiles = files(out).filter((f) => !f.endsWith('.br') && wantsBr(f) && !relative(out, f).startsWith(`landing${sep}`))
 const uncached = []
 const entries = []
 for (const file of allFiles) {

@@ -1,0 +1,1304 @@
+// Mover & shadow worker lifecycles, loose-body pose extrapolation (`Went`, `drawAhead`),
+// rubble edit clustering (`put`, `change`), per-frame physics stepping (`fallOn`),
+// blast/strike helpers, and local player body/arrival (`me`, `settle`, `seated`)
+// extracted from `engine/page/main.ts`.
+import { actions } from '../actions.ts'
+import { BAY, STREAM, lists, share, silent } from '../bay.ts'
+import type { Cleave } from '../cleave.ts'
+import type { Crumbs } from '../crumbs.ts'
+import type { Door } from '../door.ts'
+import type { Edit, ball as ballFn, boxes as boxesFn, clusterBoxes as clusterBoxesFn, rows as rowsFn, splitWideRemovals as splitWideRemovalsFn, stream as streamFn } from '../edits.ts'
+import type { Far } from '../far.ts'
+import type { EngineFrame } from '../feature-registry.ts'
+import type { PoliceFeature } from '../features/police.ts'
+import type { First } from '../first.ts'
+import { HERO_SOOT } from '../hero-constants.ts'
+import type { Hud } from '../hud.ts'
+import type { Input } from '../input.ts'
+import type { Link } from '../link.ts'
+import type { Living } from '../living.ts'
+import { LOCAL } from '../local.ts'
+import type { Marcher, View } from '../march.ts'
+import type { Answer, Ask } from '../mover.ts'
+import { paceProbe } from '../pace-probe.ts'
+import type { NAMED } from '../moves.ts'
+import type { People, Person } from '../people.ts'
+import type { Me, behindAt as behindAtFn, person as personFn } from '../person.ts'
+import type { Piece, Pieces } from '../pieces.ts'
+import type { PillarsLoop } from '../pillars-loop.ts'
+import type { presence as presenceFn, seedOf as seedOfFn } from '../presence.ts'
+import type { Puffs } from '../puffs.ts'
+import type { RagdollLiveController } from '../ragdoll-live.ts'
+import type { Pose } from '../realms.ts'
+import type { Recorder } from '../recorder.ts'
+import type { Shock } from '../residents.ts'
+import type { Rewind } from '../rewind.ts'
+import { sampleStruckKind, type AvbdRubble } from '../avbd-rubble.ts'
+import type { shots as shotsFn } from '../shots.ts'
+import type { SocialCandidate } from '../social.ts'
+import type { hearing as rawHearingFn } from '../sound/world.ts'
+import { HELD, streamHeld, streamOn } from '../stream-probe.ts'
+import type { Street } from '../street.ts'
+import type { createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, read as readFn, readInto as readIntoFn } from '../told.ts'
+import type { Wand } from '../wand.ts'
+import { releaseBuffer, writeCoreEdits } from '../wasm.ts'
+import type { Flowing } from '../water.ts'
+import type { rehireDelay as rehireDelayFn } from '../worker-recovery.ts'
+import type { World } from '../world.ts'
+import type { Report } from '../../probe/tell.ts'
+import type { strikePedestrians as strikePedestriansFn } from '../vehicle-pedestrian.ts'
+import { M, type Core, type Went } from './types.ts'
+
+declare global { var VW_LANDING: boolean | undefined }
+
+export type { Went } from './types.ts'
+
+type V3 = [number, number, number]
+
+const EMPTY_FLAMES = new Float32Array(0)
+const livingIdsScratch = new Set<number>()
+
+export interface MoverFailure {
+  cause: string
+  message: string
+  stack?: string
+}
+
+export interface FellStats {
+  asks: number
+  pieces: number
+  cells: number
+  dust: number
+  ms: number
+  stepMs: number
+  worstMs: number
+  steps: number
+  worstSteps: number
+  tried: number
+  most: number
+  bursts: number
+}
+
+export interface MoverProxy {
+  postMessage(ask: Ask): void
+  onmessage: ((e: MessageEvent<Answer>) => void) | null
+  onerror: ((e: ErrorEvent) => void) | null
+}
+
+/** Creates double-buffered pose history for a loose body entering `drawAhead` extrapolation (#330). */
+export const makeWent = (
+  pos: readonly [number, number, number],
+  rot: readonly [number, number, number, number],
+): Went => ({
+  hasFrom: false,
+  fromPos: [pos[0], pos[1], pos[2]],
+  fromRot: [rot[0], rot[1], rot[2], rot[3]],
+  toPos: [pos[0], pos[1], pos[2]],
+  toRot: [rot[0], rot[1], rot[2], rot[3]],
+  drawPosA: [pos[0], pos[1], pos[2]],
+  drawPosB: [pos[0], pos[1], pos[2]],
+  drawRotA: [rot[0], rot[1], rot[2], rot[3]],
+  drawRotB: [rot[0], rot[1], rot[2], rot[3]],
+  flip: false,
+  at: 0,
+  took: 0,
+  step: -1,
+})
+
+const writePiecePose = (
+  piece: Piece,
+  w: Went,
+  px: number, py: number, pz: number,
+  qx: number, qy: number, qz: number, qw: number,
+): void => {
+  w.flip = !w.flip
+  const dp = w.flip ? w.drawPosA : w.drawPosB
+  const dr = w.flip ? w.drawRotA : w.drawRotB
+  dp[0] = px; dp[1] = py; dp[2] = pz
+  dr[0] = qx; dr[1] = qy; dr[2] = qz; dr[3] = qw
+  piece.pos = dp
+  piece.rot = dr
+}
+
+export interface MoverBridgeDeps {
+  readonly query: URLSearchParams
+  readonly stageWorkbench: boolean
+  readonly flying: boolean
+  readonly joined: Door | null
+  readonly moverBudget: { readonly tier: number; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
+  readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
+  readonly getInner: () => object
+  readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
+  readonly world: Pick<World, 'edit' | 'stats'>
+  readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
+  readonly farModel: Pick<Far, 'edited'>
+  readonly march: Pick<Marcher, 'rain' | 'pick'>
+  readonly staff: Pick<Wand, 'changed'>
+  readonly falling: Pick<Pieces, 'add'>
+  readonly smoke: Puffs
+  readonly debris: Crumbs
+  readonly water: Pick<Flowing, 'set' | 'landings'>
+  readonly ragdolls: Pick<RagdollLiveController, 'ingestPoses'>
+  readonly over: Hud
+  readonly pose: Pose
+  readonly view: () => View
+  readonly engineFrame: Pick<EngineFrame, 'eyeVelocity'>
+  readonly deliveryAsked: boolean
+  readonly scenarioAsked: string
+  readonly directLL: boolean
+  readonly afterDissolve: Promise<void>
+  readonly getDissolved: () => boolean
+  readonly getAhead: () => readonly [number, number, number] | null
+  readonly getPodiumActive: () => boolean
+  readonly isLost: () => boolean
+  readonly getResetInProgress: () => boolean
+  readonly getTicking: () => boolean
+  readonly setTicking: (v: boolean) => void
+  readonly getTickSentAt: () => number
+  readonly setTickSentAt: (v: number) => void
+  readonly getBodies: () => number
+  readonly setBodies: (v: number) => void
+  readonly getFlames: () => Float32Array
+  readonly setFlames: (v: Float32Array) => void
+  readonly getWorldPace: () => number
+  readonly getFrameMs: () => number
+  readonly getScale: () => number
+  readonly post: (stage: string) => Promise<boolean>
+  readonly report: Pick<Report, 'notes'> & { hand?: unknown }
+  readonly spent: Record<string, number>
+  readonly spoiled: Pick<Edit, 'box'>[]
+  readonly markGiEditPending: () => void
+  readonly trackLampEdit: (edit: Edit) => void
+  readonly shocks: Shock[]
+  readonly folkClock: { now(): number }
+  readonly folkSeen: Map<number, Person>
+  readonly off: ReadonlySet<string>
+  readonly colours: Float32Array
+  readonly stuff: Float32Array
+  readonly getAlive: () => Pick<Living, 'things' | 'riding' | 'chunks' | 'heard'>
+  readonly getMe: () => Pick<Me, 'edit' | 'heard'>
+  readonly getShadow: () => Worker | null
+  readonly loseShadow: (w: Worker | null, reason?: string) => void
+  readonly getCleave: () => Cleave | null
+  readonly getRewind: () => Pick<Rewind, 'state'> | null
+  readonly getRubble: () => Pick<AvbdRubble, 'refresh'> | null
+  readonly getPillars: () => Pick<PillarsLoop, 'onBlast'> | null
+  readonly getEars: () => ReturnType<typeof rawHearingFn> | null
+  readonly getStreetLife: () => Pick<Street, 'raycast' | 'hitCar'> | null
+  readonly getPoliceFeat: () => Pick<PoliceFeature, 'onVehicleHit'> | null
+  readonly getLocalRagdolls: () => boolean
+  readonly getKnockByVehicle: () => (p: Person, impulse: V3) => void
+  readonly getTelemetry: () => Pick<Recorder, 'edit'> | null
+  readonly blasted: (at: readonly [number, number, number], radius: number, color?: readonly [number, number, number]) => void
+  readonly shots: typeof shotsFn
+  readonly createToldScratch: typeof createToldScratchFn
+  readonly extrapolatePose: typeof extrapolatePoseFn
+  readonly readInto: typeof readIntoFn
+  readonly rehireDelay: typeof rehireDelayFn
+  readonly ball: typeof ballFn
+  readonly boxEdit: typeof boxesFn
+  readonly clusterBoxes: typeof clusterBoxesFn
+  readonly rows: typeof rowsFn
+  readonly splitWideRemovals: typeof splitWideRemovalsFn
+  readonly strikePedestrians: typeof strikePedestriansFn
+}
+
+export interface MoverBridge {
+  readonly sparks: boolean
+  readonly force: number
+  readonly far: Link | null
+  readonly mover: MoverProxy
+  readonly moverWorker: Worker | null
+  readonly moverWasmBytes: number
+  readonly lastMoverFailure: MoverFailure | null
+  moverPatience: number
+  moverAge: number
+  moverLosses: number
+  aheadOn: boolean
+  readonly moving: Map<number, Piece>
+  readonly went: WeakMap<Piece, Went>
+  lying: { piece: Piece; shown: number }[]
+  readonly putting: { runs: Int32Array<ArrayBuffer>; box: Edit['box'] }[]
+  readonly asked: boolean[]
+  heard: number
+  waiting: number
+  owed: number
+  burning: number
+  running: boolean
+  adopted: boolean
+  hangOwed: number
+  moverHanging: number
+  asleepUnsupported: NonNullable<Answer['asleepUnsupported']> | null
+  readonly fell: FellStats
+  readonly stale: { answers: number }
+  readonly wheelsOff: Map<number, number>
+  readonly ragdollMade: ((id: number) => void)[]
+  readonly cleftWaiters: (() => void)[]
+  readonly streaks: ReturnType<typeof shotsFn>
+  hue(kind: number): Float32Array
+  tellCore(words: Int32Array): void
+  change(edit: Edit, farToo?: boolean): void
+  clearPutting(): void
+  put(): void
+  drawAhead(now: number): void
+  leaning(): number
+  fallOn(dt: number): void
+  blockIfShielded(): boolean
+  blast(radius?: number, spark?: boolean): Promise<{ at: [number, number, number]; t: number; material: number; colour: number } | null>
+  strike(at: readonly [number, number, number], radius?: number, spark?: boolean): void
+  struck(at: readonly [number, number, number], radius: number, seen?: boolean): void
+  setMoverLost(fn: () => void): void
+}
+
+/**
+ * Connects the page to the `mover` physics worker (or shared-world `far` link), owns loose-body
+ * pose extrapolation (`drawAhead`), edit batching (`put`, `change`), `mover.onmessage` dispatch,
+ * `fallOn`, and blast/strike helpers.
+ */
+export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBridge> {
+  const {
+    query,
+    stageWorkbench,
+    flying,
+    joined,
+    moverBudget,
+    core,
+    getInner,
+    nearMain,
+    world,
+    merge,
+    farModel,
+    march,
+    staff,
+    falling,
+    smoke,
+    debris,
+    water,
+    ragdolls,
+    over,
+    pose,
+    view,
+    engineFrame,
+    deliveryAsked,
+    scenarioAsked,
+    directLL,
+    afterDissolve,
+    getDissolved,
+    getAhead,
+    getPodiumActive,
+    isLost,
+    getResetInProgress,
+    getTicking,
+    setTicking,
+    getTickSentAt,
+    setTickSentAt,
+    getBodies,
+    setBodies,
+    getFlames,
+    setFlames,
+    getWorldPace,
+    getFrameMs,
+    getScale,
+    post,
+    report,
+    spent,
+    spoiled,
+    markGiEditPending,
+    trackLampEdit,
+    shocks,
+    folkClock,
+    folkSeen,
+    off,
+    colours,
+    stuff,
+    getAlive,
+    getMe,
+    getShadow,
+    loseShadow,
+    getCleave,
+    getRewind,
+    getRubble,
+    getPillars,
+    getEars,
+    getStreetLife,
+    getPoliceFeat,
+    getLocalRagdolls,
+    getKnockByVehicle,
+    getTelemetry,
+    blasted,
+    shots,
+    createToldScratch,
+    extrapolatePose,
+    readInto,
+    rehireDelay,
+    ball,
+    boxEdit,
+    clusterBoxes,
+    rows,
+    splitWideRemovals,
+    strikePedestrians,
+  } = deps
+
+  // ── Breaking ────────────────────────────────────────────────────────────
+  // The sun's maps are spoiled where the world changed, once the sectors that reached have been made again.
+  // Retain only each edit's 6-number `box` (never `edit.words`) so pruned edits are not pinned across long drives (#544).
+  /** Whether blasts set things alight: `?fire=0` for checks that need a blast to be only a blast. */
+  const sparks = query.has('fire') ? query.get('fire') !== '0' : !stageWorkbench
+  /** How big a blast is, in cells: keys 1, 2 and 3 pick a hammer blow, a charge, a big one. */
+  const force = 12
+
+  // ── What comes loose ────────────────────────────────────────────────────
+  // After a blast a worker says what is no longer held (the core's support rule) and moves it: each piece is a
+  // body that falls, turns and strikes things, drawn as faces while it moves, and cells of the world again where
+  // it comes to rest (bodies.rs). The worker makes edits of its own (cells out, cells back); they are applied here
+  // in the order it made them, and it is told how many of them a blast came after.
+  // `?shared=1`: the world is the one the page server keeps for everyone (world.mjs), and this page is a view of
+  // it. It applies nothing of its own: what it asks comes back in the world's stream, in the world's order, with
+  // what everyone else asked.
+  // `?realm=id`: another realm that the server keeps (#264), in place of home.
+  const far: Link | null = joined
+    ? (await import('../link.ts')).link('/world', joined)
+    : query.has('realm')
+      ? (await import('../link.ts')).link(`/realm/${encodeURIComponent(query.get('realm')!)}/world`)
+      : query.has('shared')
+        ? (await import('../link.ts')).link()
+        : null
+  // The worker that moves things, hired again if it fails (#450): it ends without a word when a tab runs out of
+  // memory, so one that answers none of the page's pings for a while is taken for gone too (`moverLost`, below).
+  const heed: { message: ((e: MessageEvent<Answer>) => void) | null; error: ((e: ErrorEvent) => void) | null } = { message: null, error: null }
+  let moverWorker: Worker | null = null, moverLost = () => {}, moverWasmBytes = 0
+  /** How long the mover may say nothing, not even to the page's pings (bay.ts `share`), before it is taken for gone, ms. */
+  let moverPatience = 10_000
+  /** How many times the world was put back (`reset`): an answer about the world before the last is not this world's. */
+  let moverAge = 0
+  let lastMoverFailure: MoverFailure | null = null
+  const hireMover = (): Worker => {
+    const w = share(new Worker(new URL(`../mover.ts${BAY}`, import.meta.url), { type: 'module' }))
+    w.postMessage({ budget: moverBudget })
+    if (getPodiumActive()) w.postMessage({ podium: true })
+    w.onmessage = (e: MessageEvent<Answer | { wasmOnly: number }>) => {
+      if (e.data && 'wasmOnly' in e.data) { moverWasmBytes = e.data.wasmOnly; return }
+      heed.message?.(e as MessageEvent<Answer>)
+    }
+    w.onerror = (e) => { e.preventDefault(); heed.error?.(e); loseMover(w, { cause: 'error', message: (e.message || 'mover error').slice(0, 400) }) }
+    return w
+  }
+  /** Movers lost one after another with no clean step between (#398, #392): the next is hired at once, then 1, 2, 4 s ... 30 s later (worker-recovery.ts), as a shadow is. */
+  let moverLosses = 0
+  const loseMover = (w: Worker | null, failure?: MoverFailure): void => {
+    if (!w || w !== moverWorker) return
+    if (failure) lastMoverFailure = failure
+    moverWasmBytes = 0
+    w.terminate()
+    moverWorker = null
+    // The new one knows nothing: once it is there it is told the world again (`moverLost`), never before.
+    const rehire = () => { if (moverWorker || isLost()) return; moverWorker = hireMover(); moverLost() }
+    const wait = rehireDelay(++moverLosses)
+    if (wait > 0) setTimeout(rehire, wait)
+    else rehire()
+  }
+  // (The landing moves nothing, #708: no mover, and what is asked of it is let go, as while one is rehired.)
+  if (!far && !globalThis.VW_LANDING) moverWorker = hireMover()
+  const repositioned = new Set<number>()
+  const mover: MoverProxy = far ? (far as never) : {
+    // While a lost mover waits for the next (#398) there is nobody to ask: what is asked meanwhile is let go, as the next
+    // is told the world afresh (`moverLost`); a step let go is not waited for, so the stall watchdog does not fire on it.
+    postMessage: (ask: Ask) => {
+      if (moverWorker) {
+        const placement = ask.place ?? ask.pose
+        if (placement) repositioned.add(placement.id)
+        moverWorker.postMessage({ ...ask, age: moverAge })
+      } else if (ask.tick !== undefined) { setTicking(false); setTickSentAt(0) }
+    },
+    get onmessage() { return heed.message }, set onmessage(f) { heed.message = f },
+    get onerror() { return heed.error }, set onerror(f) { heed.error = f },
+  }
+  /** In a shared world: whose ask each answer that is still to come answers, in order (true for this page's own). */
+  const asked: boolean[] = []
+  // The Bay in tiles (#373): this page's core and the one that moves things hold what is round the eye, asked again as it moves.
+  // Moving fast, the tiles ahead are asked for too (#651, bay.ts `near`): the eye's velocity goes with it (not while
+  // flying to a place: `ahead` is already where it is going).
+  if (STREAM) {
+    const eagerNear = deliveryAsked || scenarioAsked || query.has('at') || directLL
+    const tell = () => {
+      if (!getDissolved() && !eagerNear) return
+      const ahead = getAhead()
+      const x = Math.round(ahead ? ahead[0] : pose.x * M), z = Math.round(ahead ? ahead[2] : pose.z * M), vel: [number, number] | undefined = ahead ? undefined : [engineFrame.eyeVelocity[0], engineFrame.eyeVelocity[1]]
+      void nearMain(getInner(), x, z, vel); mover.postMessage({ bay: [x, z], ...(vel ? { vel } : {}) } as never)
+    }
+    tell()
+    if (!eagerNear) void afterDissolve.then(tell)
+    setInterval(tell, 500)
+  }
+  const moving = new Map<number, Piece>()
+  // ── Where a moving thing is drawn (#73) ──
+  // The mover is asked once a frame to move things on by the time the last frame took, and what it answers is what the
+  // next frame draws: a thing is drawn where it was a frame ago. With every frame on time nobody can tell. But a frame
+  // that comes late shows it going half as fast and then twice as fast, and an answer that comes after the next frame
+  // has begun shows it standing still for a frame and then jumping (0.9 m at 200 km/h), with the eye that rides it:
+  // the faster it goes, the further. So a thing the last step moved is drawn on from where that step left it, the way
+  // it went in that step, to the time of the frame being drawn (a tenth of a second at most; not a thing that went
+  // faster than anything goes, which was set down somewhere else). A thing the last step did not move lies where it
+  // was said to. `?ahead=0`, or `engine.ahead = false`, draws things as they are said: for measuring.
+  /** A moving thing's last two places as the mover said them, with double-buffered draw tuples for zero-alloc extrapolation (#330). */
+  const went = new WeakMap<Piece, Went>()
+  let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickTook = 0, tickWorldDt = 0, stepped = 0
+  // A car must be driven throughout this solver step. Placing it starts a new path at its destination.
+  let drivingStep = 0
+  /** Draws each thing the last step moved on to the time of this frame. */
+  const drawAhead = (now: number): void => {
+    frameAt = now
+    if (!aheadOn) return
+    for (const piece of moving.values()) {
+      const w = went.get(piece)
+      if (!w || w.step !== stepped || !w.hasFrom) continue
+      const nextFlip = !w.flip
+      const dp = nextFlip ? w.drawPosA : w.drawPosB
+      const dr = nextFlip ? w.drawRotA : w.drawRotB
+      if (!extrapolatePose(w.fromPos, w.fromRot, w.toPos, w.toRot, (now - w.at) / 1000, w.took, dp, dr)) continue
+      w.flip = nextFlip
+      piece.pos = dp
+      piece.rot = dr
+    }
+  }
+  /** Bodies that are cells again, drawn where they lay until those cells are in the picture. */
+  let lying: { piece: Piece; shown: number }[] = []
+  let heard = 0, waiting = 0, owed = 0, burning = 0
+  /** Whether water is flowing, or may be: after anything is broken the mover is asked once, and says. */
+  let running = false
+  /** While a step is taken into a world whose sectors are already held (#264, the portal): they were made with these very edits. */
+  let adopted = false
+  let hangOwed = 0, moverHanging = 0, envTold = ''
+  let asleepUnsupported: NonNullable<Answer['asleepUnsupported']> | null = null
+  const wheelsOff = new Map<number, number>()
+  const ragdollMade: ((id: number) => void)[] = [], cleftWaiters: (() => void)[] = []
+  // This thread's own core is told of every edit too: it is asked what a cell is made of at once, where the mover could
+  // only answer a frame on (what is heard underfoot, and the eye behind a person, which must not be in a wall).
+  // Call `edits_room` BEFORE reading `core.memory.buffer`: growing WASM linear memory detaches the previous ArrayBuffer.
+  const tellCore = (words: Int32Array): void => writeCoreEdits(core, words)
+  /** `farToo` false: the far model keeps the tile (#450, the billboards: laid in every world, they are no reason to draw their whole tiles as cells from far off). */
+  const change = (edit: Edit, farToo = true): void => {
+    if (!adopted) world.edit(edit)
+    trackLampEdit(edit)
+    spoiled.push({ box: edit.box })
+    markGiEditPending()
+    if (farToo) farModel.edited(edit.box)
+    tellCore(edit.words)
+    staff.changed(edit, true)
+    getMe().edit(edit.words)
+    getRubble()?.refresh(edit.box)
+  }
+  /** Cells that bodies have become, waiting to be put in the world together. */
+  let putting: { runs: Int32Array<ArrayBuffer>; box: Edit['box'] }[] = [], putSince = 0
+  const clearPutting = (): void => { for (const p of putting) releaseBuffer(p.runs.buffer); putting = [] }
+  const put = (): void => {
+    if (!putting.length) return
+    // Spatially cluster settled rubble edits so distant debris does not union into one city-spanning AABB (#330).
+    const batch = putting
+    putting = []
+    for (const cluster of clusterBoxes(batch)) {
+      const box = cluster.box
+      const rowEdits = cluster.items.map((p) => rows(p.runs, p.box))
+      let all: Edit
+      try {
+        all = merge(rowEdits, 0, box[0], box[3], box[2], box[5])
+      } finally {
+        for (const r of rowEdits) releaseBuffer(r.words.buffer)
+        for (const p of cluster.items) releaseBuffer(p.runs.buffer)
+      }
+      change(all)
+    }
+  }
+  /** How far over the biggest body is, in degrees from upright: for a picture taken as a tall thing goes over. */
+  const leaning = (): number => {
+    let most = 0, lean = 0
+    for (const { born, rot: [x, , z] } of moving.values()) if (born.cells > most) { most = born.cells; lean = Math.acos(Math.max(-1, Math.min(1, 1 - 2 * (x * x + z * z)))) * 180 / Math.PI }
+    return lean
+  }
+  const fell: FellStats = { asks: 0, pieces: 0, cells: 0, dust: 0, ms: 0, stepMs: 0, worstMs: 0, steps: 0, worstSteps: 0, tried: 0, most: 0, bursts: 0 }
+  const hue = (kind: number): Float32Array => (kind >> 8 ? colours.subarray((kind >> 8) * 4, (kind >> 8) * 4 + 3) : stuff.subarray((kind & 15) * 8, (kind & 15) * 8 + 3))
+  const stale = { answers: 0 }
+  const moverTold = createToldScratch()
+  const ballCarHits = new WeakMap<Piece, Map<number, number>>()
+  mover.onmessage = (e: MessageEvent<Answer>) => {
+    const answer = e.data, t0 = performance.now()
+    let countHeard = false
+    try {
+      if (typeof answer.wasmBytes === 'number') moverWasmBytes = answer.wasmBytes
+      // An answer about the world as it was before it was put back, or arriving mid-reset teardown: never apply to the new world.
+      if (!far && (getResetInProgress() || answer.age !== moverAge)) { stale.answers++; return }
+      // A ragdoll made (#166): its id, and nothing else.
+      // A ragdoll that failed (#330: out of memory, a trap) is answered 0 and then handled as any failure: the mover is lost.
+      if (answer.ragdoll !== undefined) { ragdollMade.shift()?.(answer.ragdoll); if (!answer.failed) { setBodies(Math.max(getBodies(), answer.bodies)); return } }
+      countHeard = true
+      // Explicit `step` flag distinguishes real `fallOn` step replies from ball/ignite/figure/spawn/edit replies (#330).
+      const step = !far && getTicking() && !!answer.step
+      if (far) { if (answer.released && asked.shift()) waiting-- }
+      else if (answer.released) {
+        waiting--
+        // The mover just completed a queued blast/release: refresh the step watchdog so a busy blast queue never false-triggers `loseMover`.
+        if (getTicking() && !answer.failed) setTickSentAt(performance.now())
+      }
+      else if (answer.step) { setTicking(false); setTickSentAt(0) }
+      const alive = getAlive()
+      const me = getMe()
+      if (answer.failed) {
+        report.notes.push(`moving failed: ${answer.failed}`)
+        if (!far) {
+          // A birth that failed says 0 (#398): whoever waits for it is answered, in order, before the mover is let go.
+          if (answer.spawned !== undefined || answer.figure !== undefined) { const none = readInto(answer.words, moverTold); alive.heard(answer, none); me.heard(answer, none) }
+          // Every failure lets the mover go (#398): its core trapped, it has closed itself, and a kept one answered nothing more.
+          loseMover(moverWorker, { cause: 'failed', message: String(answer.failed).slice(0, 400), ...(answer.stack ? { stack: String(answer.stack).slice(0, 2048) } : {}) })
+        }
+        return
+      }
+      // Only a step the world took counts as a mover that works: a new one answers the births it is told again (`moverLost`)
+      // cleanly, and a world that traps on its first step after them would otherwise hire one every round trip (#398).
+      if (!far && answer.step) moverLosses = 0
+      if (!far && answer.hanging !== undefined) moverHanging = answer.hanging
+      if (!far && answer.asleepUnsupported) asleepUnsupported = answer.asleepUnsupported
+      const told = readInto(answer.words, moverTold)
+      const lapLiving = streamOn() ? performance.now() : 0
+      alive.heard(answer, told)
+      if (lapLiving) streamHeld(HELD['mover living'], performance.now() - lapLiving)
+      // What goes fast is seen in flight (shots.ts), once this page is up to date with its world.
+      if (!far || far.live) streaks.heard(told, far ? undefined : step ? tickWorldDt : 0)
+      if (!far) me.heard(answer, told)
+      const lapEdits = told.edits.length && streamOn() ? performance.now() : 0
+      for (const { runs, box, boxes: isBoxes } of told.edits) {
+        heard++
+        if (isBoxes) {
+          if (runs.length < 7) { releaseBuffer(runs.buffer); continue }
+          const be = boxEdit(runs, box)
+          releaseBuffer(runs.buffer)
+          put()
+          change(be)
+          continue
+        }
+        if (runs.length < 5) { releaseBuffer(runs.buffer); continue }
+        // Cells put back wait a moment for others near them: a heap comes down as hundreds of bodies, and the town
+        // is made again once for many of them. Cells taken out go at once, after whatever was waiting.
+        if (runs[4] !== 0) { if (!putting.length) putSince = performance.now(); putting.push({ runs, box }); continue }
+        const split = splitWideRemovals(runs, box)
+        releaseBuffer(runs.buffer)
+        put()
+        for (const edit of split) change(edit)
+      }
+      if (lapEdits) streamHeld(HELD['mover edits'], performance.now() - lapEdits)
+      const lapBorn = told.born.length && streamOn() ? performance.now() : 0
+      // Born first: a shard may be born and break again within the one answer. One born again under an id that is already
+      // drawn (a body cut, or charred by its fire, #332) replaces what was drawn: the old piece is let go, not left frozen.
+      for (const born of told.born) {
+        const was = moving.get(born.id), piece = falling.add(born)
+        if (was) {
+          // The way it was going goes on with it: a body charred by its fire is born again up to ten times a second, and
+          // without it was drawn a step behind each time (#332). Its places are moved by as far as its middle moved in
+          // it (weighed again, or cut), so the next step's way is not one of a jump.
+          const w = went.get(was)
+          if (w) {
+            const k = piece.cell, q = w.toRot
+            const d = [0, 1, 2].map((a) => ((born.low[a] + born.com[a]) - (was.born.low[a] + was.born.com[a])) * k)
+            // (d turned by q: v + 2w(u×v) + 2u×(u×v), u the quaternion's vector part)
+            const tx = 2 * (q[1] * d[2] - q[2] * d[1]), ty = 2 * (q[2] * d[0] - q[0] * d[2]), tz = 2 * (q[0] * d[1] - q[1] * d[0])
+            const s = [d[0] + q[3] * tx + q[1] * tz - q[2] * ty, d[1] + q[3] * ty + q[2] * tx - q[0] * tz, d[2] + q[3] * tz + q[0] * ty - q[1] * tx]
+            for (let a = 0; a < 3; a++) { w.fromPos[a] += s[a]; w.toPos[a] += s[a] }
+            went.set(piece, w)
+            piece.pos = [w.toPos[0], w.toPos[1], w.toPos[2]]; piece.rot = [q[0], q[1], q[2], q[3]]
+          }
+          was.destroy()
+        } else { fell.pieces++; fell.cells += born.cells }
+        moving.set(born.id, piece)
+      }
+      if (lapBorn) streamHeld(HELD['mover born'], performance.now() - lapBorn)
+      // How much a cut cut, for how hard it lands (cleave.ts `stats.much`), and whoever waits for it (`engine.cut`): all
+      // it freed, though a wide building or a tower comes loose over later answers.
+      const cleave = getCleave()
+      if (answer.cleft) { if (cleave) cleave.stats.much = Math.min(1, Math.max(answer.cleftCells ?? 0, told.born.reduce((n, b) => n + b.cells, 0)) / 20000); for (const done of cleftWaiters.splice(0)) done() }
+      if (told.poses.length) ragdolls.ingestPoses(told.poses)
+      for (const l of told.live) if (l.detachedWheels) wheelsOff.set(l.id, l.detachedWheels); else wheelsOff.delete(l.id)
+      if (!far || far.live) getEars()?.told(told, moving)
+      for (const id of told.broke) { moving.get(id)?.destroy(); moving.delete(id) }
+      // Something went up of itself: the cells it emptied came as edits, and this is its fire, smoke and shock.
+      if (!far || far.live) {
+        const pillars = getPillars()
+        for (const b of told.bursts) { smoke.blast(b.at, b.radius); shocks.push({ at: b.at, radius: b.radius, t: folkClock.now() }); pillars?.onBlast(b.at, b.radius); fell.bursts++ }
+      }
+      // What the last step moved and this one did not lies where that step left it, not where it was drawn on to.
+      if (step) {
+        stepped++
+        for (const piece of moving.values()) {
+          const w = went.get(piece)
+          if (w && w.step === stepped - 1) writePiecePose(piece, w, w.toPos[0], w.toPos[1], w.toPos[2], w.toRot[0], w.toRot[1], w.toRot[2], w.toRot[3])
+        }
+      }
+      // Where each thing a step moved was before it and is now, for drawing it on (`drawAhead`). Moved by anything else
+      // (set down, a blast), it has no way it went, and is drawn as said until two steps have moved it again.
+      for (let i = 0; i < told.moves.length; i++) {
+        const at = told.moves[i], piece = moving.get(at.id)
+        if (!piece) continue
+        let w = went.get(piece)
+        if (!w) { w = makeWent(at.pos, at.rot); went.set(piece, w) }
+        writePiecePose(piece, w, at.pos[0], at.pos[1], at.pos[2], at.rot[0], at.rot[1], at.rot[2], at.rot[3])
+        if (!step) {
+          w.hasFrom = false; w.step = -1
+          w.toPos[0] = at.pos[0]; w.toPos[1] = at.pos[1]; w.toPos[2] = at.pos[2]
+          w.toRot[0] = at.rot[0]; w.toRot[1] = at.rot[1]; w.toRot[2] = at.rot[2]; w.toRot[3] = at.rot[3]
+        } else {
+          // Told twice in one answer (a cut in the step, then the step's own word): the later place, the way kept.
+          if (w.step !== stepped) {
+            if (w.step === stepped - 1) {
+              w.hasFrom = true
+              w.fromPos[0] = w.toPos[0]; w.fromPos[1] = w.toPos[1]; w.fromPos[2] = w.toPos[2]
+              w.fromRot[0] = w.toRot[0]; w.fromRot[1] = w.toRot[1]; w.fromRot[2] = w.toRot[2]; w.fromRot[3] = w.toRot[3]
+            } else {
+              w.hasFrom = false
+            }
+          }
+          w.toPos[0] = at.pos[0]; w.toPos[1] = at.pos[1]; w.toPos[2] = at.pos[2]
+          w.toRot[0] = at.rot[0]; w.toRot[1] = at.rot[1]; w.toRot[2] = at.rot[2]; w.toRot[3] = at.rot[3]
+          w.at = tickAt; w.took = tickTook; w.step = stepped
+        }
+      }
+      const rider = alive.riding
+      if (step && rider && rider.id === drivingStep && folkSeen.size && getLocalRagdolls()) {
+        const piece = moving.get(rider.id), motion = piece && went.get(piece)
+        if (piece && motion?.hasFrom && motion.step === stepped) {
+          strikePedestrians(piece.born, motion, answer.steppedSeconds ?? tickWorldDt, folkSeen.values(), getKnockByVehicle())
+        }
+      }
+      const stepDt = answer.steppedSeconds ?? tickWorldDt
+      const streetLife = getStreetLife()
+      if (step && streetLife && stepDt > 0) {
+        const minStepSq = (150 * stepDt) ** 2
+        const nowMs = performance.now()
+        const policeFeat = getPoliceFeat()
+        livingIdsScratch.clear()
+        for (let i = 0; i < alive.things.length; i++) livingIdsScratch.add(alive.things[i].id)
+        for (const [id, piece] of moving) {
+          if (piece.born.cells > 512 || livingIdsScratch.has(id)) continue
+          const motion = went.get(piece)
+          if (!motion?.hasFrom || motion.step !== stepped) continue
+          const dx = motion.toPos[0] - motion.fromPos[0]
+          const dy = motion.toPos[1] - motion.fromPos[1]
+          const dz = motion.toPos[2] - motion.fromPos[2]
+          const distSq = dx * dx + dy * dy + dz * dz
+          if (distSq <= minStepSq || distSq >= 60 * 60) continue
+          const dist = Math.sqrt(distSq)
+          const dir: V3 = [dx / dist, dy / dist, dz / dist]
+          const ballR = Math.max(2, Math.min(6, piece.born.size[0] * (piece.cell || 1) * 0.5))
+          const carHit = streetLife.raycast(motion.fromPos, dir, dist + ballR)
+          if (!carHit) continue
+          let hitMap = ballCarHits.get(piece)
+          if (!hitMap) ballCarHits.set(piece, hitMap = new Map())
+          if (nowMs - (hitMap.get(carHit.id) ?? -9999) < 350) continue
+          hitMap.set(carHit.id, nowMs)
+          streetLife.hitCar(carHit.id, carHit.pos, dir, 'cannon', carHit.normal)
+          policeFeat?.onVehicleHit(carHit.id, carHit.emergency === 'police', 'cannon', carHit.pos)
+          debris.spark(carHit.pos, 14, { dir: carHit.normal, speed: 95, spread: 0.65, lasts: 0.4, size: 0.16 })
+          smoke.paint(carHit.pos, [carHit.normal[0] * 14, carHit.normal[1] * 14 + 5, carHit.normal[2] * 14], [0.48, 0.46, 0.44], true)
+          const vn = dir[0] * carHit.normal[0] + dir[1] * carHit.normal[1] + dir[2] * carHit.normal[2]
+          if (vn < 0 && !far) {
+            const speed = dist / stepDt
+            const bounceSpeed = Math.min(220, speed * 0.45)
+            const rx = dir[0] - 2 * vn * carHit.normal[0]
+            const ry = dir[1] - 2 * vn * carHit.normal[1]
+            const rz = dir[2] - 2 * vn * carHit.normal[2]
+            const bouncePos: V3 = [
+              carHit.pos[0] + carHit.normal[0] * (ballR + 0.5),
+              carHit.pos[1] + carHit.normal[1] * (ballR + 0.5),
+              carHit.pos[2] + carHit.normal[2] * (ballR + 0.5),
+            ]
+            const bounceVel: V3 = [rx * bounceSpeed, ry * bounceSpeed + 18, rz * bounceSpeed]
+            piece.pos = bouncePos
+            motion.hasFrom = false
+            motion.toPos[0] = bouncePos[0]; motion.toPos[1] = bouncePos[1]; motion.toPos[2] = bouncePos[2]
+            mover.postMessage({ pose: { id, pos: bouncePos, rot: [piece.rot[0], piece.rot[1], piece.rot[2], piece.rot[3]], vel: bounceVel, spin: [0, 0, 0] } } satisfies Ask)
+          }
+        }
+      }
+      for (let i = 0; i < told.gone.length; i++) {
+        const at = told.gone[i], piece = moving.get(at.id)
+        if (piece) { piece.pos = at.pos; piece.rot = at.rot }
+      }
+      for (const { id } of told.gone) {
+        const piece = moving.get(id)
+        if (!piece) continue
+        moving.delete(id)
+        lying.push({ piece, shown: 0 })
+        // Dust of what it is made of, where it came to rest.
+        const c = hue(piece.born.faces[1] >> 16), size = piece.born.size
+        // Paler than the stuff itself, and as the screen shows it.
+        if (piece.born.cells > 20) {
+          smoke.dust(piece.pos, (size[0] + size[2]) / 4, Math.min(8, 2 + Math.round(piece.born.cells / 120)), [0.35 + 0.5 * c[0] ** 0.45, 0.35 + 0.5 * c[1] ** 0.45, 0.35 + 0.5 * c[2] ** 0.45])
+          // And small bits of it, scattered round where it lies. They are for the eye only, and lie for most of a minute.
+          debris.burst(piece.pos, (size[0] + size[2]) / 4, Math.min(10, 1 + Math.round(piece.born.cells / 70)), [c[0], c[1], c[2]], 0.9, 40, 0.45)
+        }
+      }
+      if ((!far || far.live) && told.dust.length) {
+        const hulks = alive.chunks().filter(chunk => chunk.cutKind === 4)
+        let impactPuffs = 0
+        let steelSparks = 0
+        for (const d of told.dust) {
+          const mat = d.kind & 15
+          if (d.kind === (5 | (1 << 8))) {
+            debris.dust(d.at, d.kind, d.amount, [0.88, 0.9, 0.92])
+          } else if (mat === 11) {
+            const nearHulk = hulks.some(chunk => {
+              const at = moving.get(chunk.id)?.pos
+              const radius = Math.max(...chunk.size) / chunk.per * .8
+              return at && Math.hypot(d.at[0] - at[0], d.at[1] - at[1], d.at[2] - at[2]) < radius
+            })
+            const c = hue(d.kind)
+            const glassCol: [number, number, number] = nearHulk
+              ? [0.14, 0.19, 0.22]
+              : [0.55 + c[0] * 0.45, 0.65 + c[1] * 0.35, 0.72 + c[2] * 0.28]
+            debris.burst(d.at, 1.4, Math.min(48, Math.max(10, d.amount * 3)), glassCol, 0.14, 1.8, 0.72, true)
+          } else if (mat === 15) {
+            debris.burst(d.at, 1.2, Math.min(28, Math.max(8, d.amount * 3)), [0.95, 0.90, 0.72], 0.12, 1.5, 0.7, true)
+            if (steelSparks < 8) {
+              steelSparks++
+              debris.spark(d.at, Math.min(12, Math.max(4, d.amount * 2)), { speed: 75, lasts: 0.35, size: 0.14 })
+            }
+          } else {
+            const nearHulk = hulks.some(chunk => {
+              const at = moving.get(chunk.id)?.pos
+              const radius = Math.max(...chunk.size) / chunk.per * .8
+              return at && Math.hypot(d.at[0] - at[0], d.at[1] - at[1], d.at[2] - at[2]) < radius
+            })
+            const c = hue(d.kind)
+            const col: [number, number, number] = nearHulk ? [HERO_SOOT[0], HERO_SOOT[1], HERO_SOOT[2]] : [c[0], c[1], c[2]]
+            if (mat === 10) {
+              debris.burst(d.at, 1.3, Math.min(32, Math.max(6, d.amount * 3)), col, 0.24, 2.2, 0.55, 'splinter')
+              if (impactPuffs < 6 && d.amount >= 2) {
+                impactPuffs++
+                smoke.paint(d.at, [0, 4, 0], [0.45 + 0.45 * col[0], 0.42 + 0.45 * col[1], 0.36 + 0.45 * col[2]], true)
+              }
+            } else if (mat === 12) {
+              debris.dust(d.at, d.kind, Math.max(3, d.amount), col)
+              if (!nearHulk && steelSparks < 8) {
+                steelSparks++
+                debris.spark(d.at, Math.min(16, Math.max(6, d.amount * 3)), { speed: 95, lasts: 0.40, size: 0.15 })
+              }
+            } else if (mat === 2 || mat === 6 || mat === 7 || mat === 8 || mat === 9) {
+              debris.dust(d.at, d.kind, Math.max(3, d.amount), col)
+              if (impactPuffs < 6) {
+                impactPuffs++
+                smoke.paint(d.at, [0, 3.5, 0], [0.42 + 0.45 * col[0] ** 0.5, 0.42 + 0.45 * col[1] ** 0.5, 0.42 + 0.45 * col[2] ** 0.5], true)
+              }
+            } else {
+              debris.dust(d.at, d.kind, d.amount, col)
+            }
+          }
+          fell.dust += d.amount
+        }
+      }
+      setBodies(answer.bodies)
+      burning = answer.burning
+      running = answer.flowing || answer.released
+      if (told.water) water.set(told.water)
+      if (told.fire) setFlames(told.fire)
+      if (!burning && getFlames().length) setFlames(EMPTY_FLAMES)
+      fell.most = Math.max(fell.most, answer.bodies)
+      if (answer.released) {
+        fell.ms = answer.ms
+        // Broken by hand, a device says so too: what came loose and how the frames are.
+        if (!flying) { report.hand = { ...fell, fps: Math.round(1000 / getFrameMs()), scale: getScale() }; void post('hand') }
+      } else {
+        fell.stepMs = answer.ms
+        fell.worstMs = Math.max(fell.worstMs, answer.ms)
+        fell.tried = answer.tried
+        if (answer.step) {
+          const steps = answer.steps ?? Math.round((answer.steppedSeconds ?? tickWorldDt) * 120)
+          fell.steps = steps
+          fell.worstSteps = Math.max(fell.worstSteps, steps)
+          paceProbe.noteMoverStep(steps, answer.ms)
+        }
+      }
+    } finally {
+      const elapsed = performance.now() - t0
+      if (countHeard) spent.heard += elapsed
+      if (answer.words?.buffer) releaseBuffer(answer.words.buffer)
+      streamHeld(HELD.mover, elapsed)
+    }
+  }
+  // A world that refuses this page's ask says why, as text: a thing of someone else's in a lobby, or ground that has not come (#526).
+  mover.onerror = (e) => { waiting = 0; setTicking(false); setTickSentAt(0); report.notes.push(`mover: ${e.message}`); if (joined && e.message.startsWith('the world refused: ')) over.notice(`Not done: ${e.message.slice(19, 219)}`, 6000) }
+  // Things that live (#245): bodies that are kept, and driven by whoever rides them. In a shared world the world's
+  // own process moves them, and this page says only what a rider asks.
+  const streaks = shots(smoke, debris)
+
+  /** Moves what is loose on by `dt` seconds: the worker is asked once a frame, and not again until it has answered. */
+  const fallOn = (dt: number): void => {
+    owed = Math.min(owed + dt, 0.1)
+    if (putting.length && (performance.now() - putSince > 180 || getBodies() === 0)) put()
+    // (Time stopped or wound back, the mover is not stepped: where things are is time's, rewind.ts. What the Cleave
+    // holds up is moved on by the wall's clock with the step, `hang`.)
+    const rewind = getRewind()
+    const timeRuns = !rewind || rewind.state === 'live'
+    const shadow = getShadow()
+    // The sea and the rain that loose bodies meet (#166, `bodies_set_env`): told again when the rain changes, or the mover is new.
+    const env = `${moverAge}:${Math.round(march.rain * 20)}`
+    if (env !== envTold) { envTold = env; const msg = { env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask; if (!far) mover.postMessage(msg); shadow?.postMessage(msg) }
+    if (!far && timeRuns && (getBodies() > 0 || burning > 0 || running || hangOwed > 0) && !getTicking()) {
+      const rider = getAlive().riding
+      drivingStep = rider && !repositioned.has(rider.id) && (rider.controls ?? 'drive') === 'drive' ? rider.id : 0
+      repositioned.clear()
+      setTicking(true); setTickSentAt(performance.now()); tickAt = frameAt; tickTook = owed; tickWorldDt = owed * getWorldPace()
+      mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask)
+      owed = 0; hangOwed = 0
+    }
+    if (!far && (silent(moverWorker) > moverPatience || (getTicking() && getTickSentAt() > 0 && performance.now() - getTickSentAt() > moverPatience))) {
+      const stalled = getTicking() && silent(moverWorker) <= moverPatience
+      const ms = stalled ? Math.round(performance.now() - getTickSentAt()) : silent(moverWorker)
+      if (stalled) report.notes.push(`mover stalled on step (${ms} ms)`)
+      loseMover(moverWorker, { cause: stalled ? 'stalled' : 'silent', message: stalled ? `mover stalled on step (${ms} ms)` : `mover silent (${ms} ms)` })
+    }
+    if (shadow && silent(shadow) > moverPatience) loseShadow(shadow, `shadow silent (${silent(shadow)} ms)`)
+    if (getBodies() === 0 && burning === 0 && !running) owed = 0
+    const worldDt = dt * getWorldPace()
+    if (worldDt > 0) {
+      const flames = getFlames()
+      if (!off.has('flames')) for (let i = 0; i < flames.length; i += 3) smoke.flame([flames[i], flames[i + 1], flames[i + 2]], worldDt)
+      if (running) for (const at of water.landings) smoke.spray(at, worldDt)
+    }
+    // A body that is cells again is drawn until edited sectors (`stale`) finish rebuilding, without waiting on
+    // distant unstreamed sectors (`wanted`) and with a hard frame cap so settled pieces never leak GPU buffers.
+    const made = world.stats.stale === 0
+    lying = lying.filter((l) => { if ((++l.shown > 2 && made) || l.shown > 90) { l.piece.destroy(); return false } return true })
+  }
+
+  let shieldToldAt = -Infinity
+  const blockIfShielded = (): boolean => {
+    if (!(globalThis as unknown as { engine?: { eggs?: { shielded?(): boolean } } }).engine?.eggs?.shielded?.()) return false
+    const now = performance.now()
+    if (now - shieldToldAt > 1500) {
+      shieldToldAt = now
+      over.notice('IDDQD: the city cannot be broken. Say iddqd again to let it.', 3000)
+    }
+    return true
+  }
+
+  /** A blast as it is made in the world this page draws: the cells it empties, its fire and smoke. */
+  const struck = (at: readonly [number, number, number], radius: number, seen = true): void => {
+    put()
+    const struckKind = seen ? sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, radius) : 0
+    change(ball(at[0], at[1], at[2], radius, 0))
+    if (seen) {
+      const blastCol = struckKind ? hue(struckKind) : null
+      smoke.blast(at, radius)
+      shocks.push({ at, radius, t: folkClock.now() })
+      getEars()?.blast(at, radius)
+      blasted(at, radius, blastCol ? [blastCol[0], blastCol[1], blastCol[2]] : undefined)
+    }
+  }
+
+  /** A blast at a place (the world's finest cells), whatever is or is not there. */
+  const strike = (at: readonly [number, number, number], radius = force, spark = sparks): void => {
+    if (getResetInProgress() || blockIfShielded()) return
+    getTelemetry()?.edit({ op: 'strike', at: [at[0], at[1], at[2]], radius, spark })
+    fell.asks++
+    waiting++
+    // In local single-player (`!far`), apply blasts in FIFO arrival order (`after: -1`) so rapid clicking never
+    // rewinds before earlier solver edits and triggers `blast_stream_overlap` cache invalidation.
+    mover.postMessage({ blast: [at[0], at[1], at[2]], radius, after: far ? heard : -1, spark } satisfies Ask)
+    // In a shared world the blast is made when the world says so (its echo), for everyone at once.
+    if (!far) struck(at, radius)
+  }
+
+  /** Breaks what is straight ahead. What it is made of decides how far the break goes (the core's kinds), and what that leaves unheld falls. Returns where, or null for sky. */
+  const blast = async (radius = force, spark = sparks) => {
+    if (getResetInProgress()) return null
+    const age = moverAge, v = view(), hit = await march.pick(v)
+    if (!hit || getResetInProgress() || moverAge !== age) return null
+    // A little inside the face, so a wall is broken through and not grazed.
+    const at = v.eye.map((e, a) => Math.round(e + v.forward[a] * (hit.t + radius * 0.3))) as [number, number, number]
+    strike(at, radius, spark)
+    const colour = hit.colour ? colours.subarray(hit.colour * 4, hit.colour * 4 + 3) : stuff.subarray(hit.material * 8, hit.material * 8 + 3)
+    // Glass goes in many small pieces, the rest in fewer lumps; dust of the same stuff either way.
+    const glass = hit.material === 11
+    debris.burst(at, radius * (glass ? 2 : 1), Math.min(900, radius * radius * (glass ? 9 : 4)), [colour[0], colour[1], colour[2]], glass ? 0.5 : 1.1)
+    return { at, ...hit }
+  }
+
+  return {
+    sparks,
+    force,
+    far,
+    mover,
+    get moverWorker() { return moverWorker },
+    get moverWasmBytes() { return moverWasmBytes },
+    get lastMoverFailure() { return lastMoverFailure },
+    get moverPatience() { return moverPatience },
+    set moverPatience(ms: number) { moverPatience = ms },
+    get moverAge() { return moverAge },
+    set moverAge(age: number) { moverAge = age },
+    get moverLosses() { return moverLosses },
+    set moverLosses(n: number) { moverLosses = n },
+    get aheadOn() { return aheadOn },
+    set aheadOn(on: boolean) { aheadOn = on },
+    moving,
+    went,
+    get lying() { return lying },
+    set lying(next) { lying = next },
+    get putting() { return putting },
+    asked,
+    get heard() { return heard },
+    set heard(n: number) { heard = n },
+    get waiting() { return waiting },
+    set waiting(n: number) { waiting = n },
+    get owed() { return owed },
+    set owed(n: number) { owed = n },
+    get burning() { return burning },
+    set burning(n: number) { burning = n },
+    get running() { return running },
+    set running(on: boolean) { running = on },
+    get adopted() { return adopted },
+    set adopted(on: boolean) { adopted = on },
+    get hangOwed() { return hangOwed },
+    set hangOwed(n: number) { hangOwed = n },
+    get moverHanging() { return moverHanging },
+    set moverHanging(n: number) { moverHanging = n },
+    get asleepUnsupported() { return asleepUnsupported },
+    set asleepUnsupported(v) { asleepUnsupported = v },
+    fell,
+    stale,
+    wheelsOff,
+    ragdollMade,
+    cleftWaiters,
+    streaks,
+    hue,
+    tellCore,
+    change,
+    clearPutting,
+    put,
+    drawAhead,
+    leaning,
+    fallOn,
+    blockIfShielded,
+    blast,
+    strike,
+    struck,
+    setMoverLost: (fn: () => void) => { moverLost = fn },
+  }
+}
+
+export interface ArrivalState {
+  state: 'waiting' | 'standing' | 'eye' | 'moved'
+  round?: 'host' | 'own'
+  at?: number[]
+  yaw?: number
+}
+
+export interface PersonShadowDeps {
+  readonly query: URLSearchParams
+  readonly canvas: Pick<HTMLCanvasElement, 'clientWidth' | 'clientHeight'>
+  readonly far: Link | null
+  readonly mover: { postMessage(ask: Ask): void }
+  readonly mainBudget: { readonly tier: number; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
+  readonly core: Pick<Core, 'world_kind' | 'feet_at'>
+  readonly getInner: () => object
+  readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
+  readonly world: Pick<World, 'done' | 'onCoreReverted'>
+  readonly folk: People
+  readonly takenOff: Set<number>
+  readonly controls: Input
+  readonly over: Hud
+  readonly pose: Pose
+  readonly march: Pick<Marcher, 'rain'>
+  readonly first: Pick<First, 'engaged'> | null
+  readonly joined: Door | null
+  readonly report: Pick<Report, 'notes'>
+  readonly isLost: () => boolean
+  readonly getResetInProgress: () => boolean
+  readonly wakeBodies: () => void
+  readonly getAlive: () => Pick<Living, 'rider' | 'inside'>
+  readonly getTelemetry: () => Pick<Recorder, 'event'> | null
+  readonly jumpEye: (to: Partial<Pose>) => void
+  readonly setFov: (fov: number) => void
+  readonly setInTheWay: (fn: () => readonly (readonly [number, number, number])[]) => void
+  readonly person: typeof personFn
+  readonly behindAt: typeof behindAtFn
+  readonly presence: typeof presenceFn
+  readonly seedOf: typeof seedOfFn
+  readonly named: typeof NAMED
+  readonly stream: typeof streamFn
+  readonly read: typeof readFn
+  readonly rehireDelay: typeof rehireDelayFn
+}
+
+export interface PersonShadowController {
+  readonly others: ReturnType<typeof presenceFn> | null
+  readonly remoteActors: Map<string, SocialCandidate>
+  readonly shadow: Worker | null
+  readonly shadowAge: number
+  shadowLosses: number
+  shadowCoreReverted: boolean
+  readonly shadowLossesTotal: number
+  readonly lastShadowReason: string
+  recoreUrl: string | null
+  recoreModule: WebAssembly.Module | null
+  loseShadow(w: Worker | null, reason?: string): void
+  readonly me: Me
+  inTheWay(): readonly (readonly [number, number, number])[]
+  readonly arrival: ArrivalState
+  settle(told: unknown): Promise<void>
+}
+
+/**
+ * Sets up shared-world `presence` (`others`, `remoteActors`), the on-foot `shadow` worker
+ * lifecycle (`hireShadow`, `loseShadow`), the local player body (`me = person(...)`),
+ * lobby arrival placement (`settle`), and the `folk` rider/player source.
+ */
+export function createPersonShadow(deps: PersonShadowDeps): PersonShadowController {
+  const {
+    query,
+    canvas,
+    far,
+    mover,
+    mainBudget,
+    core,
+    getInner,
+    nearMain,
+    world,
+    folk,
+    takenOff,
+    controls,
+    over,
+    pose,
+    march,
+    first,
+    joined,
+    report,
+    isLost,
+    getResetInProgress,
+    wakeBodies,
+    getAlive,
+    getTelemetry,
+    jumpEye,
+    setFov,
+    setInTheWay,
+    person,
+    behindAt,
+    presence,
+    seedOf,
+    named,
+    stream,
+    read,
+    rehireDelay,
+  } = deps
+
+  // Others in a shared world: each person and agent is drawn as the one figure, their name over it (presence.ts).
+  // On foot a person is where their feet are, facing the way their body does; flying, where their eye is.
+  const others = far ? presence(far, folk, over, () => { const f = me.feet; return f ? { at: [f.at[0], f.at[1] + 16.5, f.at[2]], yaw: f.yaw, frame: f.frame } : { at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw } }, takenOff) : null
+  const remoteActors = new Map<string, SocialCandidate>()
+  if (far) {
+    const prevHere = far.onhere
+    far.onhere = (who) => {
+      prevHere?.(who)
+      if (who.gone) { remoteActors.delete(who.by); return }
+      if (who.by.includes('/')) {
+        remoteActors.set(who.by, { id: who.by, name: who.name || who.by.split('/').pop() || 'Resident', at: who.at, remote: true, seed: who.was ?? seedOf(who.name || who.by) })
+      }
+    }
+  }
+  // A person's own body (#264, person.ts): B gets down onto the feet and back up to fly; `?walk=1` starts on foot.
+  // This page moves it: in the core that moves everything else here, or in a shared world in a core of its own that
+  // is told every edit, so that the body walks on the world as it is.
+  let shadow: Worker | null = null
+  let shadowAge = 0, recoreUrl: string | null = null, recoreModule: WebAssembly.Module | null = null, shadowLosses = 0, shadowCoreReverted = false
+  world.onCoreReverted = (info) => {
+    report.notes.push(`core reverted (maker): ${info.url} after ${info.failures} failures (${info.message.slice(0, 120)})`)
+    getTelemetry()?.event('core_reverted', { which: 'maker', url: info.url, failures: info.failures, message: info.message.slice(0, 200) })
+  }
+  const hireShadow = (): Worker => {
+    const w = share(new Worker(new URL(`../mover.ts${BAY}`, import.meta.url), { type: 'module' }))
+    w.postMessage({ budget: mainBudget })
+    if (recoreUrl) w.postMessage(recoreModule ? { core: recoreUrl, module: recoreModule } : { core: recoreUrl })
+    w.postMessage({ env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask)
+    w.onmessage = (e: MessageEvent<Answer | { wasmOnly: number }>) => {
+      if (e.data && 'wasmOnly' in e.data) return
+      const ans = e.data as Answer
+      if (ans.age !== undefined && ans.age !== shadowAge) return
+      if (ans.failed) {
+        report.notes.push(`shadow failed: ${ans.failed}`)
+        // Every failure lets the shadow go (#398): its core trapped and it closed itself. Hired again later each time.
+        if (ans.figure !== undefined) me.heard(ans, read(ans.words))
+        loseShadow(w, `failed: ${ans.failed}`)
+        return
+      }
+      // As for the mover (#398): only a clean step resets the back-off, not the figure a new shadow makes first.
+      const t0 = streamOn() ? performance.now() : 0
+      if (ans.words) { if (ans.step) shadowLosses = 0; me.heard(ans, read(ans.words)) }
+      if (t0) streamHeld(HELD.shadow, performance.now() - t0)
+    }
+    w.onerror = (e) => { e.preventDefault(); report.notes.push(`shadow: ${e.message}`); loseShadow(w, `error: ${e.message || 'worker error'}`) }
+    return w
+  }
+  // One lost after another, until one answers, is hired again later each time, 30 s apart at most (#330), and a core
+  // from Studio that three in a row failed on is let go, as world.ts lets its makers' go: a shadow that fails every
+  // time was a worker, its core and the Bay's tiles made anew every 2 s for as long as the page lived.
+  let shadowLossesTotal = 0
+  let lastShadowReason = ''
+  const loseShadow = (w: Worker | null, reason = 'lost'): void => {
+    if (!w || w !== shadow) return
+    shadowLossesTotal++
+    lastShadowReason = reason.slice(0, 300)
+    const wasOn = me.on
+    w.terminate()
+    shadow = null
+    shadowAge++
+    if (wasOn) me.walk(false)
+    if (++shadowLosses >= 3 && recoreUrl) {
+      const droppedUrl = recoreUrl
+      recoreUrl = null
+      recoreModule = null
+      shadowCoreReverted = true
+      report.notes.push(`core reverted (shadow): ${droppedUrl} after ${shadowLosses} losses`)
+      getTelemetry()?.event('core_reverted', { which: 'shadow', url: droppedUrl, failures: shadowLosses })
+    }
+    setTimeout(() => {
+      if (shadow || isLost()) return
+      const hired = shadow = hireShadow()
+      if (STREAM) hired.postMessage({ bay: [Math.round(pose.x * M), Math.round(pose.z * M)] } as never)
+      const done = world.done()
+      if (done.length) hired.postMessage({ edit: stream(done), after: -1, age: shadowAge } satisfies Ask)
+      if (wasOn) me.walk(true)
+    }, rehireDelay(shadowLosses))
+  }
+  if (far) shadow = hireShadow()
+  const me = person({
+    kind: (x, y, z) => core.world_kind(x, y, z),
+    send: (ask) => far ? shadow?.postMessage({ ...ask, age: shadowAge }) : mover.postMessage(ask),
+    wake: () => { if (!far) wakeBodies() },
+    own: !!far,
+    input: controls,
+    hud: over,
+    pose,
+    folk,
+    seed: seedOf(others?.name ?? 'me'),
+    name: others?.name,
+  })
+  // The residents go round this person's own body when it is on its feet, and round everyone else who is here.
+  const waysFull: (readonly [number, number, number])[] = []
+  const inTheWay = (): readonly (readonly [number, number, number])[] => {
+    waysFull.length = 0
+    const f = me.feet
+    if (f) waysFull.push(f.at)
+    if (others) for (const at of others.standing()) waysFull.push(at)
+    return waysFull
+  }
+  setInTheWay(inTheWay)
+  // In the Bay in tiles the body's own core holds the ground round the eye too, asked again as it moves: without it a
+  // person who got down in a shared world fell through a world their core did not have (#526).
+  if (STREAM && far) { const tell = () => shadow?.postMessage({ bay: [Math.round(pose.x * M), Math.round(pose.z * M)] } as never); tell(); setInterval(tell, 500) }
+  // In a lobby (#526, arrival.ts): whoever joins is set down on their feet in a place of their own, round where the
+  // host's world says one arrives if this page finds something to stand on there, else round the realm's meeting place
+  // (local.ts `meet`), once the tiles there have come and the visitor is past the first view, if it is up (an address's
+  // join): nothing moves under the still picture. Until then the keys move nothing; if the eye is moved from where the
+  // page opened it anyway (the console, a check), it is left where it was put. `engine.arrival` says how it went.
+  const arrival: ArrivalState = { state: 'waiting' }
+  // (An address that says where the eye is, `?at=`, is kept as realms.ts keeps it: nothing is set down.)
+  let arriving = joined && !query.has('at') ? controls.push({ name: 'arriving', solid: true }) : null
+  const arrived = (state: ArrivalState['state']) => { if (arrival.state === 'waiting') arrival.state = state; arriving?.(); arriving = null }
+  // (A world that never says where one arrives, in a minute: the keys are given back, and the eye stays.)
+  let settling = false
+  if (joined) setTimeout(() => { if (!settling) arrived('eye') }, query.has('at') ? 0 : 60_000)
+  // (Any move counts: nothing of the page's own moves the eye while the keys are held still, and a check may put it a metre off.)
+  const openedAt = [pose.x, pose.y, pose.z], moved = () => Math.hypot(pose.x - openedAt[0], pose.y - openedAt[1], pose.z - openedAt[2]) > 0.05
+  const settle = async (told: unknown): Promise<void> => {
+    settling = true
+    const [{ LENS, said, stand }, within] = await Promise.all([import('../arrival.ts'), lists()])
+    const host = said(told), own = said(LOCAL?.meet ?? LOCAL?.arrive)
+    if (!own) return arrived('eye')
+    // A host that names no place sends the realm's own arrival (serve.mjs `groundWord`): the first view's eye, no place to stand.
+    const landing = LOCAL?.arrive ? said(LOCAL.arrive) : null
+    const named = host && within(host.x, host.z) && !(landing && Math.hypot(host.x - landing.x, host.z - landing.z) < 1) ? host : null
+    const middles = named ? [named, own] : [own]
+    for (const m of middles) { mover.postMessage({ bay: [m.x, m.z] } as never); shadow?.postMessage({ bay: [m.x, m.z] } as never) }
+    await Promise.race([Promise.all(middles.map((m) => nearMain(getInner(), m.x, m.z))), new Promise((r) => setTimeout(r, 20_000))])
+    // A moment for where everyone already here stands to be heard; and the first view, if it is up, left.
+    await new Promise((r) => setTimeout(r, 800))
+    while (first && !first.engaged && arrival.state === 'waiting') await new Promise((r) => setTimeout(r, 200))
+    if (arrival.state !== 'waiting') return
+    if (moved()) return arrived('moved')
+    const found = stand({ host: named, own, spot: joined!.spot, others: others?.standing() ?? [], ground: { within, feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)), kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) } })
+    if (!found) return arrived('eye')
+    const [x, f, z] = found.at
+    shadow?.postMessage({ bay: [x, z] } as never)
+    jumpEye({ x: x / M, y: (f + 18.5) / M, z: z / M, yaw: found.yaw, pitch: found.pitch })
+    // The realm's own lens, not the first view's long one: whoever stands beside is in the picture.
+    setFov(canvas.clientHeight > canvas.clientWidth ? LENS.upright : LENS.wide)
+    me.view = 'behind'
+    me.walk(true)
+    // Its feet, once its core has said: where it was set down, or it is taken up and left an eye over that place.
+    const stood = () => !!me.feet && Math.abs(me.feet.at[1] - f) <= 10 && Math.hypot(me.feet.at[0] - x, me.feet.at[2] - z) <= 10
+    for (const until = performance.now() + 8000; performance.now() < until && !stood();) await new Promise((r) => setTimeout(r, 100))
+    if (!stood()) { me.walk(false); jumpEye({ x: x / M, y: (f + 16.5) / M, z: z / M }); return arrived('eye') }
+    // The look from where the eye rides (behind and over the body; higher and further back on a phone held upright):
+    // at the ground 10 m ahead of the feet, so that a wish made at once is made there and not down the hill beyond.
+    // Where it rides turns on the look itself (person.ts `behindAt`), so the two are found together, from the feet;
+    // not from where the eye is this frame, which may be on its way there still (the look then fell 10.4 or 11.4 m
+    // ahead by which frame it was).
+    const ax = x + Math.sin(found.yaw) * 100, az = z - Math.cos(found.yaw) * 100, ay = core.feet_at(Math.round(ax), Math.round(az))
+    if (Number.isFinite(ay)) {
+      let pitch = found.pitch
+      for (let i = 0; i < 8; i++) { const eye = behindAt([x, f, z], found.yaw, pitch); pitch = Math.max(-0.6, Math.min(0.05, Math.atan2(ay - eye[1], Math.hypot(ax - eye[0], az - eye[2])))) }
+      pose.pitch = pitch
+    }
+    Object.assign(arrival, { round: found.round, at: found.at, yaw: found.yaw })
+    arrived('standing')
+  }
+  // Whoever rides from this page is seen in their seat (#367): from behind, the kart went up the street with nobody in it.
+  // The page places its own rider each frame where the thing is, so they are not the tenth of a second behind that others see them.
+  const seated: Person = { at: [0, 0, 0], yaw: 0, seed: seedOf(others?.name ?? 'me'), move: { move: named.drive, t: 10 }, own: true }
+  folk.from.push((_view, seconds) => {
+    const alive = getAlive()
+    const r = alive.rider
+    if (!r || alive.inside) return []
+    const [qx, qy, qz, qw] = r.frame
+    const headOff = r.enclosed && r.cabinHeight ? Math.max(6, r.cabinHeight - 1.5) : 12
+    // Rotate the head offset by the vehicle's frame so the near-camera hide check matches the inverted cabin.
+    const hx = 2 * (qx * qy - qw * qz) * headOff, hy = (1 - 2 * (qx * qx + qz * qz)) * headOff, hz = 2 * (qy * qz + qw * qx) * headOff
+    /* With the eye brought right in over them (a wall behind), their own figure is not drawn in its way: as on foot. */
+    if (Math.hypot(pose.x * M - (r.at[0] + hx), pose.y * M - (r.at[1] + hy), pose.z * M - (r.at[2] + hz)) < 9) return []
+    seated.at = r.at; seated.yaw = r.localYaw; seated.frame = r.frame; seated.time = seconds
+    seated.inCar = r.enclosed
+    seated.cabinHeight = r.cabinHeight
+    seated.cabinHalfW = r.cabinHalfW
+    seated.move = { move: r.enclosed ? named.drive : named.sit, t: 10 }
+    seated.look = me.carry ? { ...(me.limbs.look ?? {}), carry: me.carry } : me.limbs.look
+    return [seated]
+  })
+  const onFlyKey = () => { if (getResetInProgress()) return true; me.walk(!me.on); return true }
+  let boundFlyCode = actions.codeOf('fly')
+  let unbindFly: (() => void) | void = controls.always(boundFlyCode, onFlyKey)
+  actions.onChange(() => {
+    const next = actions.codeOf('fly')
+    if (next === boundFlyCode) return
+    unbindFly?.()
+    boundFlyCode = next
+    unbindFly = controls.always(boundFlyCode, onFlyKey)
+  })
+
+  return {
+    others,
+    remoteActors,
+    get shadow() { return shadow },
+    get shadowAge() { return shadowAge },
+    get shadowLosses() { return shadowLosses },
+    set shadowLosses(n: number) { shadowLosses = n },
+    get shadowCoreReverted() { return shadowCoreReverted },
+    set shadowCoreReverted(v: boolean) { shadowCoreReverted = v },
+    get shadowLossesTotal() { return shadowLossesTotal },
+    get lastShadowReason() { return lastShadowReason },
+    get recoreUrl() { return recoreUrl },
+    set recoreUrl(url: string | null) { recoreUrl = url },
+    get recoreModule() { return recoreModule },
+    set recoreModule(mod: WebAssembly.Module | null) { recoreModule = mod },
+    loseShadow,
+    me,
+    inTheWay,
+    arrival,
+    settle,
+  }
+}

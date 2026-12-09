@@ -91,11 +91,7 @@ const fakeCore = {
 await bay.hold({ pointer: 'https://test.local/current.json', read: mockRead, heroes: [], squares: null })
 
 const takenCalls = []
-const hasSetTaken = typeof bay.setTaken === 'function'
-check(hasSetTaken, 'bay.ts exports setTaken')
-if (hasSetTaken) {
-  bay.setTaken((c, x0, z0, size) => takenCalls.push({ c, x0, z0, size }))
-}
+bay.setTaken((c, x0, z0, size) => takenCalls.push({ c, x0, z0, size }))
 
 // 1a. Slow tile exceeds `within` -> returns 'slow' and sets resting=Infinity while resident.
 const slow1 = await bay.ground(fakeCore, 100, 100, 200, 200, 1, 30)
@@ -157,7 +153,6 @@ try {
 
 if (wasmMod) {
   const { wasmPtr, wasmView } = wasmMod
-  check(typeof wasmPtr === 'function' && typeof wasmView === 'function', 'wasm.ts exports wasmPtr and wasmView')
 
   const ptrCases = [
     [0, 0],
@@ -172,11 +167,6 @@ if (wasmMod) {
   }
 
   const mem = new WebAssembly.Memory({ initial: 1 })
-  // Confirm raw negative byteOffset throws RangeError on standard TypedArray.
-  let rawThrew = false
-  try { new Uint8Array(mem.buffer, -1024, 4) } catch (e) { rawThrew = e instanceof RangeError }
-  check(rawThrew, 'raw negative byteOffset throws RangeError in TypedArray')
-
   // Verify wasmView passes unsigned (ptr >>> 0) byteOffset to Ctor even for negative signed i32 pointers.
   class RecordingView {
     constructor(buffer, byteOffset, length) {

@@ -478,6 +478,24 @@ struct DvOut {
 
     // ── Test 1: All Look Themes render cleanly (0 faults/NaNs) & produce distinct outputs ────────
     renderScene(0, { velPx: 8 })
+    // Re-import with the player URL flag, then compare four renders of the same HDR texture.
+    const priorUrl = location.href
+    history.replaceState(null, '', '?tonemap=gt7')
+    const gt7 = await (await import('/page/glow.ts?calibration')).glow(gpu)
+    history.replaceState(null, '', priorUrl)
+    const captureGt7 = async (day, lowSun, pass = gt7) => {
+      const enc = device.createCommandEncoder()
+      pass(enc, srcA, outView, 0, 0, [1, 0], 1 - day, undefined, 0, 0, null, null, null, null, day, 1, lowSun)
+      device.queue.submit([enc.finish()])
+      return readRgba8(outTex)
+    }
+    const noon = await captureGt7(1, 0), horizon = await captureGt7(1, 1)
+    const midnight = await captureGt7(0, 0), moon = await captureGt7(0, 1)
+    const daylightDrop = horizon.reduce((sum, value, i) => sum + value - noon[i], 0) / (W * H * 3)
+    const nightEqual = midnight.every((v, i) => v === moon[i])
+    const defaultNoon = await captureGt7(1, 0, blit)
+    const defaultIsGt7 = noon.every((v, i) => v === defaultNoon[i])
+    gt7.destroy()
     /** @type {Record<string, Uint8Array>} */
     const themePixels = {}
     const themeLumas = {}
@@ -662,6 +680,41 @@ struct DvOut {
     const bloomHaloR = nightBloomPx[haloI + cR] / 255
     const bloomHaloG = nightBloomPx[haloI + cG] / 255
     const bloomHaloB = nightBloomPx[haloI + cB] / 255
+
+    // Render-resolution bloom sizing (#704): bloom scratch allocates at bloomAllocSize (render backing cap)
+    // and blooms at bloomSize while still compositing onto full output size with intact crimson lamp halo.
+    let fullBloomBytes = 0
+    let scaledBloomBytes = 0
+    let scaledHaloR = 0, scaledHaloG = 0, scaledHaloB = 0
+    {
+      const gFull = await glowMod.glow(gpu)
+      const b0 = gpu.ledger.snapshot().textureBytes
+      const enc0 = device.createCommandEncoder()
+      gFull(enc0, { ...srcA, bloomSize: [W, H], bloomAllocSize: [W, H] }, outView, 0, 0, [1.0, 0.0], 0.85, [1, 1, 1], 0, 0, null, depthView, null, {
+        theme: 'natural',
+        buffers,
+        albedoPreserveBloom: true,
+      })
+      device.queue.submit([enc0.finish()])
+      fullBloomBytes = gpu.ledger.snapshot().textureBytes - b0
+      gFull.destroy()
+
+      const gScaled = await glowMod.glow(gpu)
+      const b1 = gpu.ledger.snapshot().textureBytes
+      const enc1 = device.createCommandEncoder()
+      gScaled(enc1, { ...srcA, bloomSize: [W >> 1, H >> 1], bloomAllocSize: [W >> 1, H >> 1] }, outView, 0, 0, [1.0, 0.0], 0.85, [1, 1, 1], 0, 0, null, depthView, null, {
+        theme: 'natural',
+        buffers,
+        albedoPreserveBloom: true,
+      })
+      device.queue.submit([enc1.finish()])
+      scaledBloomBytes = gpu.ledger.snapshot().textureBytes - b1
+      const scaledBloomPx = await readRgba8(outTex)
+      scaledHaloR = scaledBloomPx[haloI + cR] / 255
+      scaledHaloG = scaledBloomPx[haloI + cG] / 255
+      scaledHaloB = scaledBloomPx[haloI + cB] / 255
+      gScaled.destroy()
+    }
 
     // ── Test 5: True McGuire Velocity-Tile Per-Object Motion Blur + Reduced-Motion / Cut Guards ────
     renderScene(1, { velPx: 18 })
@@ -984,6 +1037,29 @@ struct DvOut {
       }
     }
 
+    // ── Test 10: No legacy 8-tap radial/drift blur in glow.ts when Motion Blur is off ────────────
+    renderScene(0, { velPx: 0 })
+    const capturePlain = async (drive, drift) => {
+      const enc = device.createCommandEncoder()
+      blit(enc, srcA, outView, 0, 0, [1.0, 0.0], 0, [1, 1, 1], drive, drift)
+      device.queue.submit([enc.finish()])
+      return readRgba8(outTex)
+    }
+    const pxRest = await capturePlain(0, 0)
+    const pxDrift = await capturePlain(0, 1)
+    const pxDrive = await capturePlain(0.85, 1)
+    let driftMaxDiff = 0
+    for (let i = 0; i < pxRest.length; i += 4) {
+      const d = Math.max(
+        Math.abs(pxRest[i + cR] - pxDrift[i + cR]),
+        Math.abs(pxRest[i + cG] - pxDrift[i + cG]),
+        Math.abs(pxRest[i + cB] - pxDrift[i + cB]),
+      )
+      if (d > driftMaxDiff) driftMaxDiff = d
+    }
+    const brickContrastRest = measureBrickContrast(pxRest)
+    const brickContrastDrive = measureBrickContrast(pxDrive)
+
     await device.queue.onSubmittedWorkDone()
 
     // Clean teardown
@@ -996,7 +1072,7 @@ struct DvOut {
     genUbo.destroy(); readBufU8.destroy(); readBufF16.destroy()
 
     return {
-      warmedLook, sunChange, wallChange, lampRedOverGreen,
+      defaultIsGt7, daylightDrop, nightEqual, warmedLook, sunChange, wallChange, lampRedOverGreen,
       themeLumas,
       minPairDiff,
       minPairNames,
@@ -1009,11 +1085,13 @@ struct DvOut {
       ink: { spCornerInk, spInteriorL, spInteriorR, spSkyEdgeInk, spSkyOutside, spOnePxCheck, bpCornerInk, bpInteriorL, bpOnePxCheck },
       worldLockDiff,
       bloomHalo: { r: bloomHaloR, g: bloomHaloG, b: bloomHaloB },
+      renderResBloom: { fullBytes: fullBloomBytes, scaledBytes: scaledBloomBytes, r: scaledHaloR, g: scaledHaloG, b: scaledHaloB },
       motionBlur: { mbStaticMaxDiff, mbTrailOff, mbTrailOn, mbReducedMaxDiff, mbCutMaxDiff },
       dof: { maxFgRedBleed, maxFgSharpDiff, dofBgContrastOff, dofBgContrastOn, streakOffLuma, streakOnLuma },
       easu: { visRmse: easuVisStats.rmse, plainRmse: easuPlainStats.rmse, nonFinite: easuVisStats.nonFinite },
       interp: { midRmse: interpStats.rmse, crossfadeRmse: crossfadeStats.rmse, nonFinite: interpStats.nonFinite, resetRmse: interpResetStats.rmse, gpuMs: interpGpuMs },
       photo: { rmse1: photo1Err.rmse, rmse32: photo32Err.rmse, dropPct: photoRmseDropPct, nonFinite: photo32Err.nonFinite, stats: photoStats, letterboxTopSum, letterboxMidSum },
+      noLegacyBlur: { driftMaxDiff, brickContrastRest, brickContrastDrive },
       faults: [...gpu.faults],
     }
   })
@@ -1025,6 +1103,9 @@ struct DvOut {
     `Test 1 (7 look themes & plain compat): warmed=${report.warmedLook}, minPairDiff=${report.minPairDiff.toFixed(4)} (${report.minPairNames}), lumas=${JSON.stringify(Object.fromEntries(Object.entries(report.themeLumas).map(([k, v]) => [k, Number(v.toFixed(3))])))}`,
   )
 
+  check(report.defaultIsGt7, 'Default composite matches explicit calibrated GT7 pixel for pixel')
+  check(report.daylightDrop > 1 && report.nightEqual,
+    `GT7 daylight calibration darkens the fixture by ${report.daylightDrop.toFixed(2)} code values and preserves midnight: ${report.nightEqual}`)
   check(report.lampRedOverGreen > 125,
     `Retrowave preserves the red core of an HDR sign (red minus green=${report.lampRedOverGreen})`)
   check(report.sunChange > 120 && report.wallChange === 0,
@@ -1053,6 +1134,16 @@ struct DvOut {
     report.bloomHalo.r > report.bloomHalo.g * 1.15 &&
     report.bloomHalo.r > report.bloomHalo.b * 1.20,
     `Test 4 (3D world-locked grain & albedo-preserving bloom): ghibli shiftDiff=${report.worldLockDiff.toFixed(4)}, bloomHaloRGB=[${report.bloomHalo.r.toFixed(3)},${report.bloomHalo.g.toFixed(3)},${report.bloomHalo.b.toFixed(3)}]`,
+  )
+
+  const rb = report.renderResBloom
+  check(
+    rb.fullBytes > 0 &&
+    rb.scaledBytes > 0 &&
+    rb.scaledBytes <= rb.fullBytes * 0.40 &&
+    rb.r > rb.g * 1.15 &&
+    rb.r > rb.b * 1.20,
+    `Test 4b (render-res bloom sizing, #704): scaledBytes=${rb.scaledBytes} vs fullBytes=${rb.fullBytes} (${(rb.scaledBytes / Math.max(1, rb.fullBytes)).toFixed(2)}x), haloRGB=[${rb.r.toFixed(3)},${rb.g.toFixed(3)},${rb.b.toFixed(3)}]`,
   )
 
   const mb = report.motionBlur
@@ -1094,6 +1185,12 @@ struct DvOut {
     ph.letterboxTopSum === 0 &&
     ph.letterboxMidSum > 30,
     `Test 9 (32x Cinema Photo Mode): RMSE ${ph.rmse1.toFixed(4)} -> ${ph.rmse32.toFixed(4)} (-${ph.dropPct.toFixed(1)}%), samples=${ph.stats.samplesAccumulated}/32, letterboxTop=${ph.letterboxTopSum}, mid=${ph.letterboxMidSum}`,
+  )
+
+  const nb = report.noLegacyBlur
+  check(
+    nb.driftMaxDiff === 0 && nb.brickContrastDrive >= nb.brickContrastRest * 0.88,
+    `Test 10 (no legacy 8-tap drift/speed smear when Motion Blur is off): driftMaxDiff=${nb.driftMaxDiff} (expected 0), brickContrast ${nb.brickContrastRest.toFixed(4)} -> ${nb.brickContrastDrive.toFixed(4)}`,
   )
 
   check(

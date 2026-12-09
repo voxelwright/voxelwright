@@ -5,7 +5,8 @@
 // Metal, eliminates 2x2 fragment helper-quad waste on silhouette edges, skips empty sky/air at 1/16th pixel cost,
 // and keeps Metal shader compilation well under 1 s across every mode permutation.
 import type { World } from './world.ts'
-import { SKY_LUT_WGSL, skyLutBindings } from './sky-lut.ts'
+import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
+import { SKY_LUT_WGSL, skyLutBindings } from './march-shade-wgsl.ts'
 
 export interface TraceCodeDeps {
   GLOBALS: string
@@ -97,6 +98,13 @@ fn sameVoxelPlane(a: vec4u, b: vec4u) -> f32 {
 }
 `
 
+/**
+ * Whether the primary march and the sun's lines step over an empty 2 x 2 x 2 of a node's children in one step
+ * (#704): a node's mask says in one test that the eight children round the ray hold nothing, and the step is then
+ * as wide as two. The same things are met (test/skips.mjs asks with and without). `?octskip=0` steps a child at a time.
+ */
+export const OCTANT_SKIP = new URLSearchParams(globalThis.location?.search ?? '').get('octskip') !== '0'
+
 const TRACE_PARAMS_WGSL = /* wgsl */ `
 struct TraceParams {
   // Active full-res pixel rect: x=ox, y=oy, z=ow, w=oh
@@ -126,6 +134,8 @@ const UNIFORM = 0x80000000u;
 
 struct Hit { t: f32, kind: u32, n: vec3f, level: u32, cell: vec3i, left: bool, out: f32 }
 var<private> work: u32;
+var<private> visPx: vec2f = vec2f(0.0);
+var<private> ditherOn: bool = false;
 
 fn has(lo: u32, hi: u32, i: u32) -> bool {
   return ((select(lo, hi, i >= 32u) >> (i & 31u)) & 1u) != 0u;
@@ -685,6 +695,14 @@ fn farExit(ro: vec3f, rd: vec3f, inv: vec3f, p: vec3f, t: f32) -> f32 {
   return next;
 }
 ` : ''}
+// (#704) Whether the 2 x 2 x 2 of a node's children that child \`cc\` (0 to 3 each way) is in holds nothing: its
+// eight bits are one pattern in one word of the mask (a child's bit is x + 4z + 16y), so a ray in an empty child
+// steps over two at once where it would have met the same nothing in two or three steps.
+const OCTANT_SKIP: bool = ${OCTANT_SKIP ? 'true' : 'false'};
+fn emptyOctant(lo: u32, hi: u32, cc: vec3u) -> bool {
+  let at = (cc.x & 2u) + 4u * (cc.z & 2u) + 16u * (cc.y & 2u);
+  return (select(lo, hi, at >= 32u) & (0x00330033u << (at & 31u))) == 0u;
+}
 fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, through: bool, eyed: bool) -> Hit {
   var hit: Hit;
   hit.t = -1.0;
@@ -736,7 +754,11 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       supAt = 0xffffffffu;
       fresh = false;
       if (comeAt > t || leaveAt <= t) { if (t >= seaOut) { break; } L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
-      if (rd.y < 0.0 && ro.y + rd.y * t > roof && !plain) { t = min((roof - ro.y) * inv.y, leaveAt) + eps; }
+      if (rd.y < 0.0 && ro.y + rd.y * t > roof && !plain) {
+        let roofT = (roof - ro.y) * inv.y;
+        if (roofT < leaveAt) { n = vec3f(0.0, 1.0, 0.0); }
+        t = min(roofT, leaveAt) + eps;
+      }
     }
     if (t >= leaveAt) { if (rd.y > 0.0 && ro.y < g.sea && !through && t >= (g.sea - ro.y) * inv.y) { break; } L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
     var size = 0;
@@ -790,6 +812,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       } else if (!has(supLo, supHi, (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) {
         size = 64;
         low = kSec * 64;
+        if (OCTANT_SKIP && !plain && emptyOctant(supLo, supHi, w & vec3u(3u))) { size = 128; low = (kSec - vec3i(w & vec3u(1u))) * 64; }
       } else {
         entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
         if ((entry & UNIFORM) != 0u) {
@@ -823,6 +846,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       if (!has(rootLo, rootHi, bit)) {
         size = 16;
         low = kMid * 16;
+        if (OCTANT_SKIP && !plain && emptyOctant(rootLo, rootHi, cc)) { size = 32; low = (kMid & vec3i(-2)) * 16; }
       } else {
         let node = rootChild + 4u * before(rootLo, rootHi, bit);
         let info = pool[node + 3u];
@@ -850,6 +874,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       if (!has(midLo, midHi, bit)) {
         size = 4;
         low = kLeaf * 4;
+        if (OCTANT_SKIP && !plain && emptyOctant(midLo, midHi, cc)) { size = 8; low = (kLeaf & vec3i(-2)) * 4; }
       } else {
         let node = midChild + 4u * before(midLo, midHi, bit);
         let info = pool[node + 3u];
@@ -909,7 +934,8 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
     if (${withFarModel ? '((FAR_MODEL && skipping) || kind != 0u)' : 'kind != 0u'} && !through) {
       ${withFarModel ? `if (FAR_MODEL && eyed && looks.far.w > 0.0 && all(ro == g.eye)) {
         let p = ro + rd * (t + 0.25 * eps);
-        let reach = select(reachAt(p, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
+        let baseReach = select(reachAt(p, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
+        let reach = select(baseReach, ditherReach(baseReach, visPx), !plain && (g.flags & 256u) == 0u && ditherOn);
         if (t > reach && farHeld(p) && !edited(p)) {
           let next = farExit(ro, rd, inv, p, t);
           if (next <= t) { hit.t = -1.0; hit.left = true; return hit; }
@@ -981,8 +1007,9 @@ struct Looks { palette: array<vec4f, 256>, material: array<Material, 16>, far: v
 @group(1) @binding(1) var beamIn: texture_2d<f32>;
 @group(1) @binding(2) var vis0Out: texture_storage_2d<rgba32uint, write>;
 @group(1) @binding(3) var vis1Out: texture_storage_2d<rgba32float, write>;
-struct EdgeArgsRW { wgX: atomic<u32>, wgY: u32, wgZ: u32, count: atomic<u32> }
+struct EdgeArgsRW { wgX: atomic<u32>, wgY: atomic<u32>, wgZ: u32, count: atomic<u32> }
 struct EdgeArgsRO { wgX: u32, wgY: u32, wgZ: u32, count: u32 }
+const EDGE_WG_X: u32 = 32768u;
 
 @group(1) @binding(4) var vis0CoarseIn: texture_2d<u32>;
 @group(1) @binding(5) var vis1CoarseIn: texture_2d<f32>;
@@ -1063,6 +1090,8 @@ fn beamMinAt(px: vec2u) -> f32 {
 
 fn tracePixel(px: vec2u, storeCoord: vec2i) {
   work = 0u;
+  visPx = vec2f(px);
+  ditherOn = (g.flags & (64u | 256u)) == 0u;
   let rd = visRay(px);
   ${behind ? `let toward = dot(rd, g.starts.xyz);
   let begins = select(0.0, max(0.0, (g.starts.w - dot(g.eye, g.starts.xyz)) / toward), toward != 0.0);` : 'let begins = 0.0;'}
@@ -1268,8 +1297,9 @@ fn cs_vis_flat(
                   }
                   if (ok && FAR_MODEL && looks.far.w > 0.0) {
                     let pFar = g.eye + rd * (tPlane + 0.25 * (0.002 / lv.scale));
-                    let reach = select(reachAt(pFar, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
-                    if (tPlane > reach && farHeld(pFar) && !edited(pFar)) {
+                    let baseReach = select(reachAt(pFar, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
+                    let farMargin = select(0.0, min(250.0, baseReach * 0.05), baseReach >= 500.0 && (g.flags & (64u | 256u)) == 0u);
+                    if (tPlane > baseReach - farMargin && farHeld(pFar) && !edited(pFar)) {
                       ok = false;
                     }
                   }
@@ -1314,7 +1344,15 @@ fn cs_vis_flat(
     if (n > 0u) {
       let base = atomicAdd(&edgeArgsRW.count, n);
       wgBase = base;
-      atomicMax(&edgeArgsRW.wgX, (base + n + 63u) >> 6u);
+      // 2D indirect grid (wgX <= 32768, wgY = ceil(totalWg / 32768)): stays within WebGPU's 65535 per-dimension
+      // workgroup limit on ultrawide/4K canvases above 5.59 MP (e.g. 3840x2160 = 97,200 edge wgs), where 1D wgX > 65535 silently no-ops (#704).
+      let totalWg = (base + n + 63u) >> 6u;
+      if (totalWg <= EDGE_WG_X) {
+        atomicMax(&edgeArgsRW.wgX, totalWg);
+      } else {
+        atomicMax(&edgeArgsRW.wgX, EDGE_WG_X);
+        atomicMax(&edgeArgsRW.wgY, (totalWg + EDGE_WG_X - 1u) >> 15u);
+      }
     } else {
       wgBase = 0u;
     }
@@ -1333,11 +1371,93 @@ fn cs_vis_flat(
 // Stage 3: Indirect compacted edge pass — only full warps of silhouette/edge pixels run tracePixel().
 @compute @workgroup_size(64, 1, 1)
 fn cs_vis_edges(@builtin(global_invocation_id) gid: vec3u) {
-  let idx = gid.x;
+  let idx = gid.y * (EDGE_WG_X * 64u) + gid.x;
   if (idx >= edgeArgsRO.count) { return; }
   let packed = edgeListRO[idx];
   let px = vec2u(packed & 0xffffu, packed >> 16u);
   tracePixel(px, vec2i(px));
+}
+`
+}
+
+/**
+ * Generates Pass 1 analytic Studio Podium visibility compute shader WGSL (#584, #630).
+ * Replaces cs_beam + 3D octree cs_vis when rendering the pure flat studio floor (engine/core/src/podium.rs)
+ * with an exact closed-form plane intersection at world y = 256.0 (FLOOR_Y = 255) and identical
+ * turntable / ring / tick material classification.
+ */
+export function visPodiumCode(deps: Pick<TraceCodeDeps, 'GLOBALS'>): string {
+  return /* wgsl */ `
+${deps.GLOBALS}
+${TRACE_PARAMS_WGSL}
+${VIS_PACK_WGSL}
+
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(1) @binding(0) var<uniform> tp: TraceParams;
+@group(1) @binding(2) var vis0Out: texture_storage_2d<rgba32uint, write>;
+@group(1) @binding(3) var vis1Out: texture_storage_2d<rgba32float, write>;
+
+const PODIUM_FLOOR_Y: i32 = 255;
+const PODIUM_TOP_Y: f32 = 256.0;
+const PODIUM_TURNTABLE_R: i32 = 65;
+const PODIUM_RING_INNER_R: i32 = 62;
+const PODIUM_OUTER_FLOOR_KIND: u32 = 2825u;
+const PODIUM_TURNTABLE_KIND: u32 = 3081u;
+const PODIUM_RING_KIND: u32 = 1676u;
+const PODIUM_TICK_KIND: u32 = 2313u;
+
+fn podiumVisWVal(t: f32, rd: vec3f) -> f32 {
+  if ((g.flags & 12u) != 0u) { return select(1.0, 0.0, t < 0.0); }
+  if (t < 0.0) { return 1.0; }
+  return clamp(100000.0 / 99999.0 * (1.0 - 1.0 / max(t * dot(rd, g.forward), 1.0)), 0.0, 1.0);
+}
+
+fn podiumSurfaceKind(x: i32, z: i32) -> u32 {
+  if (abs(x) > PODIUM_TURNTABLE_R || abs(z) > PODIUM_TURNTABLE_R) {
+    return PODIUM_OUTER_FLOOR_KIND;
+  }
+  let r2 = x * x + z * z;
+  if (r2 > PODIUM_TURNTABLE_R * PODIUM_TURNTABLE_R) {
+    return PODIUM_OUTER_FLOOR_KIND;
+  }
+  if (r2 >= PODIUM_RING_INNER_R * PODIUM_RING_INNER_R) {
+    return PODIUM_RING_KIND;
+  }
+  if ((x == 0 && (z % 10) == 0) || (z == 0 && (x % 10) == 0) || (abs(x) <= 1 && abs(z) <= 1)) {
+    return PODIUM_TICK_KIND;
+  }
+  return PODIUM_TURNTABLE_KIND;
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_vis_podium(@builtin(global_invocation_id) gid: vec3u) {
+  let px = tp.onlyRect.xy + gid.xy;
+  if (px.x >= tp.onlyRect.x + tp.onlyRect.z || px.y >= tp.onlyRect.y + tp.onlyRect.w) { return; }
+  let at = vec2f(px) + vec2f(0.5) + tp.jitter.xy;
+  let uv = (at / g.res) * 2.0 - 1.0;
+  let rawRd = normalize(g.forward + g.right * (uv.x * g.tanHalf * g.aspect) - g.up * (uv.y * g.tanHalf));
+  let rd = select(rawRd, vec3f(0.00001), abs(rawRd) < vec3f(0.00001));
+  let dy = (PODIUM_TOP_Y + g.sea) - g.eye.y;
+  if (rd.y >= 0.0 || dy >= 0.0) {
+    textureStore(vis0Out, vec2i(px), vec4u(0u, 0u, 0u, 0u));
+    textureStore(vis1Out, vec2i(px), vec4f(-1.0, -1.0, 0.0, podiumVisWVal(-1.0, rd)));
+    return;
+  }
+  let t = dy / rd.y;
+  let hitWorldXZ = (g.eye.xz + rd.xz * t) + vec2f(g.fog.w, g.fogTint.a);
+  if (tp.jitter.z > 0.0 && length(hitWorldXZ) > tp.jitter.z) {
+    textureStore(vis0Out, vec2i(px), vec4u(0u, 0u, 0u, 0u));
+    textureStore(vis1Out, vec2i(px), vec4f(-1.0, -1.0, 0.0, podiumVisWVal(-1.0, rd)));
+    return;
+  }
+  let cx = i32(clamp(floor(hitWorldXZ.x), -1e7, 1e7));
+  let cz = i32(clamp(floor(hitWorldXZ.y), -1e7, 1e7));
+  let kind = podiumSurfaceKind(cx, cz);
+  let level = select(0u, 1u, g.levels > 1u);
+  let hitCell = select(vec3i(cx, PODIUM_FLOOR_Y, cz), vec3i(cx >> 1u, PODIUM_FLOOR_Y >> 1u, cz >> 1u), level == 1u);
+  let w = packVis0W(kind, level, 3u, true, false, 0u);
+  textureStore(vis0Out, vec2i(px), vec4u(bitcast<vec3u>(hitCell), w));
+  textureStore(vis1Out, vec2i(px), vec4f(t, -1.0, 0.0, podiumVisWVal(t, rd)));
 }
 `
 }
@@ -2067,6 +2187,10 @@ struct ShadeExtra {
   patDeep4: vec4f,
   patPuddle: vec4f,
   patRipple: vec4f,
+  hover: vec4u,
+  skyExposures: vec4f,
+  // x: reflected-sky whitening (0 = off), yzw: unused (Style C, #1051).
+  skyReflect: vec4f,
 }
 struct ReflParams {
   // x=fullW, y=fullH, z=reflW, w=reflH
@@ -2076,8 +2200,17 @@ struct ReflParams {
   // xy=prevReflDims, zw=prevFullDims
   prevDims: vec4f,
 }
-struct ReflArgsRW { wgX: atomic<u32>, wgY: u32, wgZ: u32, count: atomic<u32> }
+struct ReflArgsRW { wgX: atomic<u32>, wgY: atomic<u32>, wgZ: u32, count: atomic<u32> }
 struct ReflArgsRO { wgX: u32, wgY: u32, wgZ: u32, count: u32 }
+const REFL_WG_X: u32 = 32768u;
+struct EnvProbeParams {
+  // xyz: probe origin in march anchor-relative fine cells, w: t0 start distance
+  originT0: vec4f,
+  // x: faceStart (0..5), y: faceCount (1..6, wraps 5 -> 0), z: shadowsFlag (0 or 1), w: face size (0 = legacy 64)
+  faceInfo: vec4u,
+  // x: fogStrength (0..1), yzw: linear RGB coastal fog tint
+  fogInfo: vec4f,
+}
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var<storage, read> pool: array<u32>;
@@ -2099,6 +2232,8 @@ struct ReflArgsRO { wgX: u32, wgY: u32, wgZ: u32, count: u32 }
 @group(1) @binding(11) var reflMetaIn: texture_2d<f32>;
 @group(1) @binding(12) var reflHistOut: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(13) var reflMetaOut: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(14) var<uniform> envProbeParams: EnvProbeParams;
+@group(1) @binding(15) var envProbeOut: texture_storage_2d_array<rgba16float, write>;
 
 ${SKY_LUT_WGSL}
 ${skyLutBindings(2, 0)}
@@ -2148,17 +2283,20 @@ fn reflCloud(p: vec2f) -> f32 {
   return sum;
 }
 fn reflSkyBasePhys(rd: vec3f) -> vec3f {
-  let analytic = skyBase(rd);
+  let analytic = skyBaseRaw(rd) * g.skyGain.y;
   let lutBlend = shadeExtra.atmoInfo.x;
   if (lutBlend <= 0.001) { return analytic; }
   let physSun = shadeExtra.skySunDir.xyz;
-  let expo = shadeExtra.skySunDir.w;
+  let expo = shadeExtra.skyExposures.y;
   var phys = sampleSkyView(rd, physSun) * expo;
   if (rd.y < 0.0) {
     let horiz = sampleSkyView(normalize(vec3f(rd.x, 0.015, rd.z)), physSun) * expo;
     phys = mix(phys, horiz * 0.72, clamp(-rd.y * 6.0, 0.0, 1.0));
   }
   phys = phys / (vec3f(1.0) + max(phys - vec3f(2.2), vec3f(0.0)) * 0.38);
+  // Style C (#1051): the sky's cobalt hue is for the eye; reflections keep a pale sky by lifting each channel toward the brightest.
+  let whiten = shadeExtra.skyReflect.x;
+  if (whiten > 0.0) { phys = mix(phys, vec3f(max(phys.r, max(phys.g, phys.b))), whiten); }
   let dayFade = shadeExtra.skyOvercast.w;
   let ov = shadeExtra.skyOvercast.x;
   if (ov > 0.001) {
@@ -2304,7 +2442,11 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
       supAt = 0xffffffffu;
       fresh = false;
       if (comeAt > t || leaveAt <= t) { L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
-      if (rd.y < 0.0 && ro.y + rd.y * t > roof) { t = min((roof - ro.y) * inv.y, leaveAt) + eps; }
+      if (rd.y < 0.0 && ro.y + rd.y * t > roof) {
+        let roofT = (roof - ro.y) * inv.y;
+        if (roofT < leaveAt) { n = vec3f(0.0, 1.0, 0.0); }
+        t = min(roofT, leaveAt) + eps;
+      }
     }
     if (t >= leaveAt) { L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
     let q = q0 + rd * (t * lv.scale);
@@ -2651,7 +2793,13 @@ fn cs_refl_classify(
     if (n > 0u) {
       let base = atomicAdd(&reflArgsRW.count, n);
       wgReflBase = base;
-      atomicMax(&reflArgsRW.wgX, (base + n + 63u) >> 6u);
+      let totalWg = (base + n + 63u) >> 6u;
+      if (totalWg <= REFL_WG_X) {
+        atomicMax(&reflArgsRW.wgX, totalWg);
+      } else {
+        atomicMax(&reflArgsRW.wgX, REFL_WG_X);
+        atomicMax(&reflArgsRW.wgY, (totalWg + REFL_WG_X - 1u) >> 15u);
+      }
     } else {
       wgReflBase = 0u;
     }
@@ -2669,7 +2817,7 @@ fn cs_refl_classify(
 // Stage 2: Indirect compacted reflection trace — only full warps of reflective/wet/rough-GGX tiles trace secondary rays.
 @compute @workgroup_size(64, 1, 1)
 fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
-  let idx = gid.x;
+  let idx = gid.y * (REFL_WG_X * 64u) + gid.x;
   if (idx >= reflArgsRO.count) { return; }
   let packedItem = reflListRO[idx];
   let hpx = vec2u(packedItem & 0xfffu, (packedItem >> 12u) & 0xfffu);
@@ -2884,6 +3032,48 @@ fn cs_refl_denoise(@builtin(global_invocation_id) gid: vec3u) {
 
   textureStore(reflHistOut, vec2i(hpx), vec4f(min(max(outCol, vec3f(0.0)), vec3f(60000.0)), outReflT));
   textureStore(reflMetaOut, vec2i(hpx), vec4f(curTag, min(linZ, 65000.0), outLen, effRough));
+}
+
+${CUBE_FACE_DIR_WGSL}
+
+// Stage 4: tiered (64/128/256) HDR City Environment Reflection Cubemap raytracer (#584).
+// Traces mip 0 directly through the static 64-tree world around the active hero vehicle (lifted +1.2 m).
+// Rolling faces wrap modulo 6 so a 2-face slice starting at face 5 covers faces 5 and 0.
+@compute @workgroup_size(8, 8, 1)
+fn cs_env_probe(@builtin(global_invocation_id) gid: vec3u) {
+  let faceCount = envProbeParams.faceInfo.y;
+  let probeSize = select(${ENV_PROBE_SIZE}u, envProbeParams.faceInfo.w, envProbeParams.faceInfo.w != 0u);
+  let face = (envProbeParams.faceInfo.x + gid.z) % 6u;
+  if (gid.x >= probeSize || gid.y >= probeSize || gid.z >= faceCount) { return; }
+  let uv = (vec2f(gid.xy) + vec2f(0.5)) / f32(probeSize);
+  let rd = cubeFaceDir(face, uv);
+  let safe = select(rd, vec3f(0.00001), abs(rd) < vec3f(0.00001));
+  let ro = envProbeParams.originT0.xyz;
+  let t0 = envProbeParams.originT0.w;
+
+  // Cone footprint per texel: 0.016 rad/cell-distance was tuned for a 64 px face; scale it with the face size.
+  let coneSpread = 0.016 * ${ENV_PROBE_SIZE}.0 / f32(probeSize);
+  let hitR = reflTrace(ro, safe, t0, 0u, 52u, 0.25, coneSpread, true, false);
+  let reflectCloud = select(0.55, 0.35, shadeExtra.atmoInfo.y > 0.5);
+  var seen = reflSky(safe, reflectCloud);
+  let fogLvl = envProbeParams.fogInfo.x;
+  let fogCol = envProbeParams.fogInfo.yzw;
+  if (hitR.t >= 0.0) {
+    seen = air(reflLitHit(ro, safe, hitR, envProbeParams.faceInfo.z * 2u), safe, hitR.t);
+    if (fogLvl > 0.01) {
+      let fogAmt = 1.0 - exp(-max(hitR.t - 80.0, 0.0) * (0.0006 + 0.0022 * fogLvl) * fogLvl);
+      seen = mix(seen, fogCol, clamp(fogAmt, 0.0, 0.92));
+    }
+  } else {
+    if (safe.y < -0.02) {
+      let groundBounce = g.lightFill.rgb * 0.14;
+      seen = mix(seen, groundBounce, smoothstep(-0.02, -0.28, safe.y));
+    } else if (fogLvl > 0.01) {
+      let horizFog = (1.0 - smoothstep(0.0, 0.42, safe.y)) * clamp(fogLvl * 0.85, 0.0, 0.85);
+      seen = mix(seen, fogCol, horizFog);
+    }
+  }
+  textureStore(envProbeOut, vec2i(gid.xy), i32(face), vec4f(min(max(seen, vec3f(0.0)), vec3f(24.0)), 1.0));
 }
 `
 }

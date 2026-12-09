@@ -1,9 +1,11 @@
 """Regression tests for the upgraded multi-city pipeline (#60): Overture semantic tags, roof sculpting,
 OSM semantic extraction, inland water preservation, and ordinary-house facade rules."""
 
+import io
 import json
 import sys
 import unittest
+import zipfile
 from collections import Counter
 from pathlib import Path
 
@@ -15,8 +17,10 @@ import earth
 from coverage import landmark_extras
 from full_run import plan
 import street_detail
+import street_detail_sources
 import mapped_water
 import street_sources
+from street_graph import cells
 
 
 class TestMultiCityProcedure(unittest.TestCase):
@@ -205,6 +209,54 @@ class TestMultiCityProcedure(unittest.TestCase):
         # The path across the water and the island's crown keep their heights.
         np.testing.assert_array_equal(sq.ground[:, 10], before[:, 10])
         np.testing.assert_array_equal(sq.ground[16:18, 16:18], before[16:18, 16:18])
+
+    def test_palm_species_classification_and_trunk_tagging(self):
+        self.assertEqual(street_detail_sources.palm_kind("Washingtonia robusta :: Mexican Fan Palm"), "fan")
+        self.assertEqual(street_detail_sources.palm_kind("Phoenix canariensis :: Canary Island Date Palm"), "feather")
+        self.assertEqual(street_detail_sources.palm_kind("Syagrus romanzoffianum :: Queen Palm"), "feather")
+        self.assertIsNone(street_detail_sources.palm_kind("Acer palmatum :: Japanese Maple"))
+        self.assertIsNone(street_detail_sources.palm_kind("Cordyline australis :: Dracena Palm"))
+
+        lon0, lat0 = -122.42616, 37.76225  # Dolores St
+        lon1, lat1 = -122.42650, 37.76225
+        lon2, lat2 = -122.42680, 37.76225
+        x0, z0 = cells(lon0, lat0)
+        x1, z1 = cells(lon1, lat1)
+        x2, z2 = cells(lon2, lat2)
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("trees.geojson", json.dumps({
+                "type": "FeatureCollection",
+                "features": [
+                    {"type": "Feature", "properties": {"planttype": "Tree", "species": "Washingtonia robusta :: Mexican Fan Palm", "longitude": str(lon0), "latitude": str(lat0)}},
+                    {"type": "Feature", "properties": {"planttype": "Tree", "species": "Platanus x hispanica :: London Plane", "longitude": str(lon1), "latitude": str(lat1)}},
+                ],
+            }))
+        buf.seek(0)
+
+        class FakeTrunksSquare:
+            def __init__(self):
+                self.trunks = [
+                    [x0 + 2, z0 - 2, 240, 2 | (16 << 8)],
+                    [x1, z1, 220, 2 | (35 << 8)],
+                    [x2, z2, 230, 1 | (18 << 8)],
+                    [x2 + 200, z2 + 200, 250, 2 | (30 << 8)],  # unmatched park tree
+                ]
+
+        sq, stats = FakeTrunksSquare(), Counter()
+        with zipfile.ZipFile(buf) as src:
+            street_detail.trees(sq, src, {"osmTrees": [[99, x2, z2, "feather"]]}, stats)
+
+        self.assertEqual(stats["palmTrunks"], 2)
+        self.assertEqual(stats["broadleafTrunks"], 1)
+        self.assertEqual(sq.trunks[0][3] & (street_detail.TRUNK_PALM | street_detail.TRUNK_SPECIES_KNOWN | street_detail.TRUNK_PALM_FAN),
+                         street_detail.TRUNK_PALM | street_detail.TRUNK_SPECIES_KNOWN | street_detail.TRUNK_PALM_FAN)
+        self.assertEqual(sq.trunks[1][3] & (street_detail.TRUNK_PALM | street_detail.TRUNK_SPECIES_KNOWN),
+                         street_detail.TRUNK_SPECIES_KNOWN)
+        self.assertEqual(sq.trunks[2][3] & (street_detail.TRUNK_PALM | street_detail.TRUNK_SPECIES_KNOWN | street_detail.TRUNK_PALM_FAN),
+                         street_detail.TRUNK_PALM | street_detail.TRUNK_SPECIES_KNOWN)
+        self.assertEqual(sq.trunks[3][3] >> 16, 0)
 
 
 if __name__ == "__main__":

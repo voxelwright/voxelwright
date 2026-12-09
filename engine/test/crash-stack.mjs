@@ -390,9 +390,9 @@ if (!parts.includes('sf')) {
         check(woke && !!stood && stood.d < 6 && Math.abs(stood.high) < 4, `sf: it came to life where it stood (${stood ? `${round(stood.d)} cells from the middle of where it was drawn, its floor ${round(stood.high)} cells over the road` : 'nothing alive there'})`)
         check(motion.samples > 5 && motion.maxAbsDy < 0.25 && motion.cornerDrift < 0.5, `sf: waking parked car stays planted with no visible jump (max |dy|=${round(motion.maxAbsDy, 3)} cells, corner drift=${round(motion.cornerDrift, 2)} cells across ${motion.samples} frames)`)
         if (woke && stood?.near) {
-          await page.keyboard.press('KeyE')
+          await page.keyboard.press('KeyF')
           const riding = await page.waitForFunction(() => globalThis.engine.alive.riding !== null, null, { timeout: 10_000 }).then(() => true, () => false)
-          check(riding, 'sf: E gets in')
+          check(riding, 'sf: F gets in')
           await page.evaluate(() => globalThis.engine.alive.mount(null))
         } else check(false, `sf: the car woken is the one within reach (${stood?.name ?? 'none'})`)
       }

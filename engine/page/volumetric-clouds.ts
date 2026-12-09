@@ -1561,6 +1561,7 @@ export async function createVolumetricClouds(
   })
   const compSkyPl = device.createPipelineLayout({ label: 'vol-clouds-comp-sky-pl', bindGroupLayouts: [compSkyBgl] })
   const compSkyPipelines = new Map<GPUTextureFormat, GPURenderPipeline>()
+  const compSkyPending = new Set<GPUTextureFormat>()
   let compSkyUniformBuf: GPUBuffer | null = null
   const compSkyStaging = new Float32Array(new ArrayBuffer(COMPOSITE_SKY_UNIFORM_BYTES))
   let dummyFarDepthTex: GPUTexture | null = null
@@ -1607,10 +1608,12 @@ export async function createVolumetricClouds(
     }
   }
 
-  const getCompSkyPipeline = (format: GPUTextureFormat): GPURenderPipeline => {
-    let pipe = compSkyPipelines.get(format)
-    if (!pipe) {
-      pipe = device.createRenderPipeline({
+  const getCompSkyPipeline = (format: GPUTextureFormat): GPURenderPipeline | null => {
+    const pipe = compSkyPipelines.get(format)
+    if (pipe) return pipe
+    if (!compSkyPending.has(format)) {
+      compSkyPending.add(format)
+      void device.createRenderPipelineAsync({
         label: `vol-clouds-comp-sky-${format}`,
         layout: compSkyPl,
         vertex: { module: compSkyMod, entryPoint: 'vs' },
@@ -1626,10 +1629,12 @@ export async function createVolumetricClouds(
           }],
         },
         primitive: { topology: 'triangle-list' },
-      })
-      compSkyPipelines.set(format, pipe)
+      }).then(
+        (built) => { if (!destroyed) compSkyPipelines.set(format, built) },
+        (e) => { compSkyPending.delete(format); console.error(`vol-clouds-comp-sky-${format} failed`, e) },
+      )
     }
-    return pipe
+    return null
   }
 
   const self: VolumetricClouds = {
@@ -1907,6 +1912,8 @@ export async function createVolumetricClouds(
       compSkyStaging[17] = 0; compSkyStaging[18] = 0; compSkyStaging[19] = 0
       device.queue.writeBuffer(compSkyUniformBuf!, 0, compSkyStaging)
 
+      const pipe = getCompSkyPipeline(params.format)
+      if (!pipe) return
       const pass = encoder.beginRenderPass({
         label: 'vol-clouds-composite-sky',
         colorAttachments: [{ view: params.target, loadOp: 'load', storeOp: 'store' }],
@@ -1914,7 +1921,7 @@ export async function createVolumetricClouds(
       })
       pass.setViewport(0, 0, vw, vh, 0, 1)
       pass.setScissorRect(0, 0, vw, vh)
-      pass.setPipeline(getCompSkyPipeline(params.format))
+      pass.setPipeline(pipe)
       pass.setBindGroup(0, bg)
       pass.draw(3)
       pass.end()

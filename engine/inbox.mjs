@@ -12,6 +12,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { gunzipSync } from 'node:zlib'
 
 export const DEFAULT_INBOX = join(homedir(), '.village', 'engine', 'inbox')
 export const INBOX_BODY_MAX = 4 << 20 // 4 MiB
@@ -47,7 +48,7 @@ const stampId = (prefix) => {
   return `${prefix}-${iso}-${randomBytes(3).toString('hex')}`
 }
 
-async function readJsonBody(req, limit = INBOX_BODY_MAX) {
+async function readRawBody(req, limit = INBOX_BODY_MAX) {
   const parts = []
   let size = 0
   for await (const chunk of req) {
@@ -55,10 +56,63 @@ async function readJsonBody(req, limit = INBOX_BODY_MAX) {
     if (size > limit) return { status: 413, error: 'payload too large' }
     parts.push(chunk)
   }
+  return { status: 200, buf: Buffer.concat(parts) }
+}
+
+async function readJsonBody(req, limit = INBOX_BODY_MAX) {
+  const raw = await readRawBody(req, limit)
+  if (raw.status !== 200) return raw
   let parsed
-  try { parsed = JSON.parse(Buffer.concat(parts).toString('utf8')) } catch { return { status: 400, error: 'not JSON' } }
+  try { parsed = JSON.parse(raw.buf.toString('utf8')) } catch { return { status: 400, error: 'not JSON' } }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { status: 400, error: 'body must be a JSON object' }
   return { status: 200, body: parsed }
+}
+
+async function readFeedbackBody(req, limit = INBOX_BODY_MAX) {
+  const ct = String(req.headers['content-type'] || '').toLowerCase()
+  if (!ct.includes('multipart/form-data')) return readJsonBody(req, limit)
+  const raw = await readRawBody(req, limit)
+  if (raw.status !== 200) return raw
+  let form
+  try {
+    form = await new Response(raw.buf, { headers: { 'content-type': req.headers['content-type'] } }).formData()
+  } catch {
+    return { status: 400, error: 'malformed multipart/form-data' }
+  }
+  const metaField = form.get('meta')
+  if (typeof metaField !== 'string' && !(metaField instanceof Blob)) {
+    return { status: 400, error: 'missing meta field' }
+  }
+  let meta
+  try {
+    meta = JSON.parse(typeof metaField === 'string' ? metaField : await metaField.text())
+  } catch {
+    return { status: 400, error: 'malformed meta JSON' }
+  }
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+    return { status: 400, error: 'meta must be a JSON object' }
+  }
+  let trace = null
+  const traceField = form.get('trace')
+  if (traceField instanceof Blob && traceField.size > 0) {
+    try {
+      let buf = Buffer.from(await traceField.arrayBuffer())
+      if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) buf = gunzipSync(buf)
+      const parsedTrace = JSON.parse(buf.toString('utf8'))
+      if (parsedTrace && typeof parsedTrace === 'object' && !Array.isArray(parsedTrace)) trace = parsedTrace
+    } catch {
+      return { status: 400, error: 'malformed gzipped trace' }
+    }
+  }
+  let binaryShot = null
+  const shotField = form.get('screenshot')
+  if (shotField instanceof Blob && shotField.size >= 32 && shotField.size <= 3 << 20) {
+    const type = String(shotField.type || '').toLowerCase()
+    const ext = type.includes('webp') ? '.webp' : type.includes('png') ? '.png' : '.jpg'
+    binaryShot = { ext, bytes: Buffer.from(await shotField.arrayBuffer()) }
+  }
+  const merged = { ...(trace ?? {}), ...meta, ...(binaryShot ? { _binaryShot: binaryShot } : {}) }
+  return { status: 200, body: merged }
 }
 
 /** Extracts a base64 JPEG, WebP or PNG data URL into raw bytes + extension. */
@@ -77,10 +131,16 @@ export async function saveFeedback(inboxDir, body, meta = {}) {
   await mkdir(dir, { recursive: true })
   const id = stampId('fb')
   const receivedAt = new Date().toISOString()
-  const message = cleanText(body?.feedback?.message ?? body?.message, 2000)
-  if (!message) throw Object.assign(new Error('feedback message is required'), { status: 400 })
+  const rawCategory = cleanText(body?.feedback?.category ?? body?.category, 40)
+  const rawPin = body?.feedback?.pin ?? body?.pin
+  const hasPin = Array.isArray(rawPin) && rawPin.length === 2 && Number.isFinite(Number(rawPin[0])) && Number.isFinite(Number(rawPin[1]))
+  const rawMessage = cleanText(body?.feedback?.message ?? body?.message, 2000)
+  if (!rawMessage && !rawCategory && !hasPin) {
+    throw Object.assign(new Error('feedback message is required'), { status: 400 })
+  }
+  const message = rawMessage || (rawCategory === 'spot' ? 'This spot looks wrong' : rawCategory === 'bug' ? 'Bug / glitch' : rawCategory === 'feature' ? 'Request a place / feature' : 'Pinned spot')
 
-  const shot = decodeScreenshot(body.screenshot)
+  const shot = body._binaryShot ?? decodeScreenshot(body.screenshot)
   let screenshotFile = null
   if (shot) {
     screenshotFile = `${id}${shot.ext}`
@@ -96,13 +156,14 @@ export async function saveFeedback(inboxDir, body, meta = {}) {
     feedback: {
       ...(body.feedback && typeof body.feedback === 'object' ? body.feedback : {}),
       message,
-      category: cleanText(body?.feedback?.category, 40) || undefined,
+      category: rawCategory || undefined,
     },
     ...(screenshotFile ? { screenshotFile } : {}),
     screenshot: undefined, // kept on disk as image file, not duplicated inline in JSON
     ...(meta.userAgent ? { serverMeta: { userAgent: cleanText(meta.userAgent, 200) } } : {}),
   }
   delete stored.screenshot
+  delete stored._binaryShot
 
   const jsonPath = join(dir, `${id}.json`)
   await writeFile(jsonPath, JSON.stringify(stored, null, 2))
@@ -256,7 +317,7 @@ export function createInboxRoutes(inboxDir, { send, foreign }) {
       return true
     }
     void (async () => {
-      const read = await readJsonBody(req)
+      const read = path === '/api/feedback' ? await readFeedbackBody(req) : await readJsonBody(req)
       if (read.status !== 200) return send(res, read.status, JSON.stringify({ error: read.error }), 'application/json')
       const meta = { userAgent: req.headers['user-agent'] }
       if (path === '/api/feedback') {

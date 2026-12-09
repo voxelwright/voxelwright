@@ -1,0 +1,128 @@
+// The car assembler's node list (#1001) holds without running it: every node's program and modules are in
+// engine/sf/assemble, every input is a workflow input or made by an earlier node, and no two nodes write one file.
+// It reads only nodes.json and the folder, so it runs without Python, Blender or a GPU. It also proves it can fail:
+// the list with one program renamed, one input made later than it is read, and one output written twice must each fault.
+// The reference views have one owner (#1002): only the `views` node reads {views}; every other node reads the views it
+// writes, backdrop made white. When the assembler's venv is present, engine/sf/assemble/selftest.py also runs the views
+// node and the wheel finder on a synthetic grey-backdrop side view with badge-free black wheels (the old finder found none).
+//
+//   node test/car-assembler.mjs [nodes.json] [--no-python]   (default engine/sf/assemble/nodes.json)
+//
+// Without --no-python, a missing assembler Python venv fails instead of silently skipping selftest.py.
+
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { LIST, ROUTES, listFaults, loadList, resolveNode, routeNodes } from '../sf/assemble/run.mjs'
+
+let noPython = false
+let path = LIST
+let seenPath = false
+for (const a of process.argv.slice(2)) {
+  if (a === '--no-python') noPython = true
+  else if (a === '--help' || a === '-h') {
+    console.log('Usage: node test/car-assembler.mjs [nodes.json] [--no-python]')
+    process.exit(0)
+  } else if (a.startsWith('-')) {
+    console.error(`car-assembler: unknown option ${a}\nUsage: node test/car-assembler.mjs [nodes.json] [--no-python]`)
+    process.exit(2)
+  } else if (!seenPath) {
+    path = a
+    seenPath = true
+  } else {
+    console.error(`car-assembler: unexpected argument ${a}\nUsage: node test/car-assembler.mjs [nodes.json] [--no-python]`)
+    process.exit(2)
+  }
+}
+const list = loadList(path)
+const faults = listFaults(list)
+if (faults.length) {
+  console.error(`car-assembler: ${path} does not hold:\n  ${faults.join('\n  ')}`)
+  process.exit(1)
+}
+console.log(`  ok   ${list.nodes.length} nodes (${ROUTES.map((r) => `${routeNodes(list, r).length} on ${r}`).join(', ')}): every program present, every input made earlier or given, no output written twice, on each route`)
+
+const copy = () => structuredClone(list)
+const gone = copy(); gone.nodes.find((n) => n.name === 'photogate').program = 'no-such-program.py'
+assert.ok(listFaults(gone).some((f) => f.includes('program no-such-program.py is missing')), 'a missing program must fault')
+const early = copy(); early.nodes.unshift(early.nodes.splice(early.nodes.findIndex((n) => n.name === 'manifest'), 1)[0])
+assert.ok(listFaults(early).some((f) => f.includes('is made by no earlier node')), 'an input read before it is made must fault')
+const twice = copy(); twice.nodes.find((n) => n.name === 'photogate').outputs.push('{out}/gate.json')
+assert.ok(listFaults(twice).some((f) => f.includes('is also written by gate')), 'an output written twice must fault')
+const optional = copy(); delete optional.nodes.find((n) => n.name === 'sheetglass').when
+optional.nodes.find((n) => n.name === 'glassgate').inputs.push('{work}/sheetglass.npz')
+optional.nodes.find((n) => n.name === 'sheetglass').when = 'sheetWithGlass'
+assert.ok(listFaults(optional).some((f) => f.includes('runs only when sheetWithGlass')), 'a plain input from an optional node must fault')
+const choice = copy(); choice.nodes.find((n) => n.name === 'reduce').choices.blender.program = 'no-such-reduce.py'
+assert.ok(listFaults(choice).some((f) => f.includes('(reduce=blender): program no-such-reduce.py is missing')), 'a missing program in one choice must fault')
+const dec = copy(); dec.nodes.find((n) => n.name === 'reduce').uses.push('no-such-module.mjs')
+assert.ok(listFaults(dec).some((f) => f.includes('module no-such-module.mjs is missing')), 'a missing helper of the default choice must fault')
+const pick = copy(); pick.nodes.find((n) => n.name === 'reduce').default = 'nope'
+assert.ok(listFaults(pick).some((f) => f.includes('`default` that is one of them')), 'a default that is no choice must fault')
+const reduceNode = list.nodes.find((n) => n.name === 'reduce' && n.choices)
+assert.equal(resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'fast', route: 'twomesh' }, { python: 'py', blender: 'bl' }).cmd[0], 'py', 'the fast route runs in Python')
+assert.equal(resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'blender', route: 'twomesh' }, { python: 'py', blender: 'bl' }).cmd[0], 'bl', '--reduce blender runs Blender')
+assert.throws(() => resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'nope', route: 'twomesh' }, { python: 'py', blender: 'bl' }), /none of fast, blender/)
+console.log('  ok   a missing program, an input read too early, an output written twice and an optional input each fault; reduce picks fast or blender')
+
+const lampNode = list.nodes.find((n) => n.name === 'lampmask'), paintNode = list.nodes.find((n) => n.name === 'paintcheck')
+const lampVals = { work: '/w', out: '/o', body: '/b', keyViews: '/k', keyMeshViews: '/m' }
+assert.equal(resolveNode(lampNode, { ...lampVals, keyViews: undefined }, { python: 'py', blender: 'bl' }), null, 'lampmask is off without --key-views')
+assert.ok(resolveNode(paintNode, lampVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-masked.glb'), 'with key views the car is the masked one')
+assert.ok(!resolveNode(paintNode, { ...lampVals, keyViews: undefined }, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-masked.glb'), 'without key views the car is the painted one')
+console.log('  ok   lampmask runs only with --key-views, and then paintcheck takes the masked car')
+
+// The uncut route (#1002): one sealed mesh, no second mesh. No node of it may read the glass mesh, the labels, the classes, the panes or the split,
+// and the two-mesh nodes (the cabin, panes and pane gates) must be off.
+const uncut = routeNodes(list, 'uncut'), twomesh = routeNodes(list, 'twomesh')
+const gatherUncut = JSON.stringify(uncut.map((n) => [n.args, n.inputs, n.outputs, n.optional ?? []]))
+for (const banned of ['{glass}', 'labels.npy', 'panes', 'split.json', 'classes']) assert.ok(!gatherUncut.includes(banned), `no uncut node may touch ${banned}`)
+for (const name of ['views', 'classify', 'split', 'openings', 'glass', 'sheetglass', 'glassgate', 'photogate', 'gateclasses']) assert.ok(!uncut.some((n) => n.name === name), `${name} is a two-mesh node`)
+for (const name of ['wheels', 'wheelgate', 'gate']) assert.notEqual(uncut.find((n) => n.name === name)?.program, twomesh.find((n) => n.name === name)?.program, `${name} has its own program on the uncut route`)
+for (const [name, flag] of [['reduce', '--outside-only'], ['pack', '--outside-only'], ['manifest', 'uncut']]) assert.ok(uncut.find((n) => n.name === name).args.includes(flag), `uncut ${name} runs with ${flag}`)
+for (const name of ['maskgate', 'lampgate', 'wheelgate', 'gate']) assert.ok(uncut.some((n) => n.name === name), `the uncut gate has its ${name} row`)
+const leak = copy(); leak.nodes.find((n) => n.name === 'reduce' && n.routes?.[0] === 'uncut').args.push('{glass}')
+assert.ok(listFaults(leak).some((f) => f.includes('the uncut route has no {glass}')), 'an uncut node reading the glass mesh must fault')
+const stray = copy(); stray.nodes.find((n) => n.name === 'reduce' && n.routes?.[0] === 'uncut').inputs.push('{work}/labels.npy')
+assert.ok(listFaults(stray).some((f) => f.includes('the uncut route has no labels.npy')), 'an uncut node reading the labels must fault')
+const ghost = copy(); ghost.nodes.find((n) => n.name === 'gate' && n.routes?.[0] === 'uncut').routes = ['nowhere']
+assert.ok(listFaults(ghost).some((f) => f.includes('route nowhere is none of')), 'a route nobody runs must fault')
+assert.equal(resolveNode(list.nodes.find((n) => n.name === 'gate' && n.routes[0] === 'uncut'), { work: '/w', out: '/o', gates: '/g', route: 'twomesh' }, { python: 'py', blender: 'bl' }), null, 'an uncut node is off on the two-mesh route')
+console.log(`  ok   the uncut route runs ${uncut.length} nodes and reads no glass mesh, labels, classes, panes or split; its own reduce, wheels, pack, manifest and gates replace the two-mesh ones`)
+
+const readsViews = (l) => l.nodes.filter((n) => n.name !== 'views' && JSON.stringify([n.args, n.inputs, n.optional ?? []]).includes('{views}')).map((n) => n.name)
+const viewsFaults = (l) => [...(l.nodes[0]?.name === 'views' ? [] : ['the views node is not first']), ...readsViews(l).map((n) => `${n} reads {views}, not {work}/views`)]
+const vf = viewsFaults(list)
+if (vf.length) {
+  console.error(`car-assembler: ${vf.join('; ')}`)
+  process.exit(1)
+}
+const direct = copy(); direct.nodes.find((n) => n.name === 'wheelgate').args[1] = '{views}'
+assert.ok(viewsFaults(direct).some((f) => f.includes('wheelgate reads {views}')), 'a node reading the source views must fault')
+console.log('  ok   only the views node reads the source views; a node reading them directly faults')
+
+if (noPython) {
+  console.log('  skip selftest.py (--no-python): Python wheel, closed-body, lamp, and uncut self-tests did not run')
+} else {
+  const envPython = process.env.VW_ASSEMBLE_PYTHON
+  const python = envPython || join(homedir(), '.village/engine/assemble/venv/bin/python')
+  if (!existsSync(python)) {
+    console.error(
+      `car-assembler: missing assembler Python at ${python}` +
+      `${envPython ? ' (from VW_ASSEMBLE_PYTHON)' : ''}; cannot run selftest.py.\n` +
+      '  Create the venv (see .agents/skills/car-assembler/SKILL.md):\n' +
+      '    uv venv --python 3.13 ~/.village/engine/assemble/venv\n' +
+      '    uv pip install --python ~/.village/engine/assemble/venv/bin/python -r engine/sf/assemble/requirements.txt\n' +
+      '  Or set VW_ASSEMBLE_PYTHON=<path>, or pass --no-python to check nodes.json only.',
+    )
+    process.exit(1)
+  }
+  const r = spawnSync(python, ['-I', '-B', new URL('../sf/assemble/selftest.py', import.meta.url).pathname], { encoding: 'utf8' })
+  if (r.stdout.trim()) process.stdout.write(r.stdout.trimEnd().replace(/^/gm, '  ') + '\n')
+  if (r.error || r.status !== 0) {
+    console.error(`car-assembler: selftest.py failed (${r.error ? r.error.message : `exit ${r.status}`})\n${r.stderr}`)
+    process.exit(1)
+  }
+}

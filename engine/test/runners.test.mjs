@@ -114,6 +114,7 @@ test('sf-suite.mjs rejects unknown/empty --only, exits non-zero on empty --chang
     ['engine/test/chaos-soak.mjs', 'sf-chaos'],
     ['engine/test/stress-memory.mjs', 'sf-memory'],
     ['engine/test/scenarios.mjs', 'sf-scenarios'],
+    ['engine/test/play-gate.mjs', 'sf-play'],
     ['engine/test/webkit-footprint.mjs', 'sf-webkit'],
   ]
   for (const [file, step] of soaks) {
@@ -489,9 +490,9 @@ test('CORE_TIMING_TESTS covers newly added wall-clock tests and excludes warm-se
   const expected = [
     'bodies::living::handling_307_tests::box18_edited_sectors_phone_tier_no_kept_thrash',
     'bodies::sleeping::detector_scales_linearly_on_midair_clusters_and_hinged_door_piles',
-    'bodies::tests::blast_release_slices_fresh_sectors_without_stall_and_finishes_within_200ms',
-    'bodies::tests::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms',
-    'bodies::tests::sf_like_bay_barrage_profile_and_worst_step',
+    'bodies::tests::clocks::blast_release_slices_fresh_sectors_without_stall_and_finishes_within_200ms',
+    'bodies::tests::resting::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms',
+    'bodies::tests::streaming::sf_like_bay_barrage_profile_and_worst_step',
   ]
   for (const name of expected) {
     assert.ok(kit.CORE_TIMING_TESTS.has(name), `expected ${name} in CORE_TIMING_TESTS`)
@@ -510,15 +511,15 @@ thread 'bodies::sleeping::detector_scales_linearly_on_midair_clusters_and_hinged
 18 mid-air crates took 2.410 ms (expected < 2 ms)
 note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace
 
----- bodies::tests::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms stdout ----
+---- bodies::tests::resting::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms stdout ----
 buried 4096-cell lay_spilt (dense): 6.14 ms
-thread 'bodies::tests::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms' (34) panicked at src/bodies.rs:13063:9:
+thread 'bodies::tests::resting::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms' (34) panicked at src/bodies/tests/resting.rs:1063:9:
 buried 4096-cell lay_spilt (dense) took 6.14 ms (budget < 5 ms)
 
 
 failures:
     bodies::sleeping::detector_scales_linearly_on_midair_clusters_and_hinged_door_piles
-    bodies::tests::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms
+    bodies::tests::resting::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms
 
 test result: FAILED. 663 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.0s
 
@@ -526,7 +527,7 @@ error: test failed, to rerun pass \`--lib\`
 `
   assert.deepEqual(coreTimingFailures(twoTimingOut), [
     'bodies::sleeping::detector_scales_linearly_on_midair_clusters_and_hinged_door_piles',
-    'bodies::tests::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms',
+    'bodies::tests::resting::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms',
   ])
 
   // Logic failure in detector_scales_linearly must NOT be treated as a timing flake.
@@ -569,4 +570,12 @@ test result: FAILED. 664 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
 error: test failed, to rerun pass \`--lib\`
 `
   assert.equal(coreTimingFailures(warmOut), null)
+})
+
+test('a mesh car registry change runs every gate test that reads it (#798 changed the patrol wheel; only gates-geometry-2 pinned it)', () => {
+  for (const file of ['engine/sf/hero-vehicles.mjs', 'engine/sf/cars/patrol-cuts.mjs', 'engine/sf/hero-atlas.mjs']) {
+    const { names } = covering([file])
+    for (const check of ['gates-geometry', 'gates-geometry-2', 'gates-lights', 'gates-oracle', 'hero-mesh']) assert.ok(names.has(check), `${file} runs ${check}`)
+  }
+  for (const check of ['gates-geometry', 'gates-geometry-2', 'gates-lights']) assert.ok(covering(['engine/sf/gates/tyres.mjs']).names.has(check))
 })

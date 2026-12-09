@@ -350,7 +350,7 @@ test('docs.mjs inventory includes guide/*.mdx pages', () => {
   try {
     git(scratch, 'init', '-b', 'main')
     mkdirSync(join(scratch, 'scripts'), { recursive: true })
-    for (const file of ['docs.mjs', 'doc-options.mjs', 'doc-mentions.mjs', 'doc-site.mjs']) {
+    for (const file of ['docs.mjs', 'doc-options.mjs', 'doc-mentions.mjs', 'doc-site.mjs', 'json-merge.mjs']) {
       copyFileSync(join(REPO_ROOT, 'scripts', file), join(scratch, 'scripts', file))
     }
     writeFile(scratch, 'home/package.json', '{}\n')
@@ -389,11 +389,8 @@ test('setup docs include Playwright Chromium on Linux and uv', () => {
   }
 })
 
-test('sound and bay README commands match their stated working directories', () => {
-  const soundReadme = readFileSync(join(REPO_ROOT, 'engine/page/sound/README.md'), 'utf8')
-  assert.doesNotMatch(soundReadme, /node engine\/sound\/generate-ai-audio\.mjs/)
-  assert.match(soundReadme, /node sound\/generate-ai-audio\.mjs/)
-
+test('the bay README runs mapped_water.py by its path from the repository root', () => {
+  // The sound README's command is checked by the docs gate (node scripts/docs.mjs: missing command file).
   const bayReadme = readFileSync(join(REPO_ROOT, 'engine/bay/README.md'), 'utf8')
   assert.doesNotMatch(bayReadme, /`python mapped_water\.py\b/)
   assert.match(bayReadme, /engine\/bay\/mapped_water\.py/)

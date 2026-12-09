@@ -41,6 +41,32 @@ class Standing(unittest.TestCase):
         )
         self.assertEqual(standing_square(body + encode([lone])), body)
 
+    def test_split_wire_segments_and_sfwr_codec(self):
+        from street_furniture import (
+            DARK,
+            SENSED_POLE,
+            SPAN_WIRE,
+            WOOD,
+            decode_wires,
+            encode,
+            encode_wires,
+            split_wire_segments,
+            verify_tile_tail,
+        )
+
+        pole = (200, 2, 50, 200, 120, 50, SENSED_POLE, WOOD)
+        lidar_a = (200, 116, 50, 250, 108, 50, SPAN_WIRE, DARK)
+        lidar_b = (250, 108, 50, 300, 116, 50, SPAN_WIRE, DARK)
+        trolley = (100, 157, 40, 220, 157, 40, SPAN_WIRE, DARK)
+        fixtures, spans = split_wire_segments([pole, lidar_a, lidar_b, trolley])
+        self.assertEqual(fixtures, [pole])
+        self.assertEqual(len(spans), 2)
+        lidar_span = [s for s in spans if s[0] == 200 and s[3] == 300][0]
+        self.assertEqual(lidar_span[6], 800)  # 8 cells = 800 mm sag
+        blob = encode_wires(spans)
+        self.assertEqual(decode_wires(blob), spans)
+        verify_tile_tail(encode(fixtures) + blob, 0)
+
 
 class RoadFixtures(unittest.TestCase):
     def test_road_standing_lamp_hydrant_and_mid_road_lamp_are_cleaned(self):

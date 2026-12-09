@@ -16,6 +16,7 @@ export type ScenarioName =
   | 'settings-mid-chaos'
   | 'streaming-dash'
   | 'tower-collapse'
+  | 'night-police-chase'
 
 export interface ScenarioSpec {
   readonly name: ScenarioName
@@ -98,6 +99,16 @@ export const SCENARIO_SPECS: readonly ScenarioSpec[] = [
     hour: 15.6,
     rain: 0,
     fog: 0.05,
+  },
+  {
+    name: 'night-police-chase',
+    title: 'Night Police Chase',
+    location: 'Market St from 3rd St east through Montgomery & Embarcadero',
+    summary: 'Dense downtown night lighting with Polygon hero car summon, 4 traffic cars ahead on Market St, and 4-star police pursuit at speed.',
+    anchor: [52539.4, 67549.9],
+    hour: 21.5,
+    rain: 0,
+    fog: 0.15,
   },
 ] as const
 
@@ -192,6 +203,14 @@ export interface ScenarioEngine {
     flame?(at: readonly [number, number, number], dt: number): void
   }
   fineCar(low: [number, number, number]): unknown
+  carSummon?: {
+    summon?(choice?: { model: string; color: string }): Promise<{ id: number; alive: boolean; motor: { front: number } } | null>
+  }
+  police?: {
+    setWanted?(stars: number): void
+    readonly stars?: number
+    clear?(): void
+  }
   alive: {
     things: Array<{ id: number; alive: boolean; name?: string; controls?: string; motor: { front: number } }>
     riding: { id: number; alive: boolean; motor: { front: number } } | null
@@ -246,7 +265,7 @@ function qMul(
   ]
 }
 
-function headingQuat(front: number, heading: number, pitch = 0, roll = 0): [number, number, number, number] {
+export function headingQuat(front: number, heading: number, pitch = 0, roll = 0): [number, number, number, number] {
   const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][front] ?? 0
   const qy: [number, number, number, number] = [0, Math.sin((own - heading) * 0.5), 0, Math.cos((own - heading) * 0.5)]
   if (pitch === 0 && roll === 0) return qy
@@ -354,6 +373,7 @@ export function createScenarios(e: ScenarioEngine): ScenariosApi {
   let recordedFires: { at: [number, number, number]; radius: number }[] = []
 
   const clearScene = async () => {
+    e.police?.clear?.()
     if (e.map?.open) e.map.toggle(false)
     if (e.wand?.held) e.wand.held = false
     e.realmControls?.fold?.(true)
@@ -1133,6 +1153,113 @@ export function createScenarios(e: ScenarioEngine): ScenariosApi {
     }
   }
 
+  /**
+   * Scenario 8: Night police chase — Market St from 3rd St east through Montgomery & Embarcadero.
+   * Dense downtown night lighting, Polygon hero car summon, 4 staged traffic cars ahead (80–250 m),
+   * and 4-star police pursuit starting at high speed.
+   */
+  const setupNightPoliceChase = async (seed: number): Promise<{ state: ScenarioState; meta: Record<string, unknown> }> => {
+    const rng = mulberry32((seed * 2654435761) >>> 0)
+    const spec = SCENARIO_SPECS.find((s) => s.name === 'night-police-chase')!
+    e.hour = spec.hour
+    e.rain = spec.rain
+    if (e.fog !== undefined) e.fog = spec.fog
+    if (e.street) e.street.rng = (seed * 2654435761) >>> 0 || 1
+
+    const ox = 525394, oz = 675499
+    await warmLocation(ox / 10, oz / 10, { wantRoads: true })
+
+    const marketDir: [number, number] = [0.71, -0.70]
+    const road = findStraightRoad(ox, oz, 1200, { minLen: 550, preferDir: marketDir, maxDist: 650 })
+    const dx = road ? road.dx : marketDir[0]
+    const dz = road ? road.dz : marketDir[1]
+    const rx = -dz, rz = dx
+    const sx = ox + rx * 55
+    const sz = oz + rz * 55
+    const heading = Math.atan2(dz, dx)
+
+    // Stage 4 traffic cars ahead along Market St at 80–250 m.
+    let trafficSpawned = 0
+    for (let i = 0; i < 4; i++) {
+      const ahead = 800 + i * 520 + Math.round((rng() - 0.5) * 90)
+      const laneOff = (i % 2 === 0 ? 1 : -1) * 26 + (rng() - 0.5) * 6
+      const cx = Math.round(sx + dx * ahead + rx * laneOff)
+      const cz = Math.round(sz + dz * ahead + rz * laneOff)
+      const cy = streetSurfaceY(e, cx, cz)
+      if (cy <= -25 || isSolid(e, cx, cy + 12, cz)) continue
+      const car = await spawnPlacedCar({
+        x: cx,
+        y: cy + 5,
+        z: cz,
+        heading: heading + (rng() - 0.5) * 0.05,
+        role: 'traffic',
+        waitFine: i === 0,
+      })
+      if (car?.alive) trafficSpawned++
+    }
+
+    let px = Math.round(sx)
+    let pz = Math.round(sz)
+    for (const lat of [0, 28, -28, 56, -56]) {
+      const tx = Math.round(sx + rx * lat), tz = Math.round(sz + rz * lat)
+      const gy = streetSurfaceY(e, tx, tz)
+      if (gy > -25 && !isSolid(e, tx, gy + 12, tz) && !isSolid(e, tx, gy + 22, tz)) { px = tx; pz = tz; break }
+    }
+    const py = streetSurfaceY(e, px, pz)
+    Object.assign(e.pose, { x: px / 10, y: py / 10 + 1.5, z: pz / 10, yaw: yawLookingAt(px, pz, px + dx * 100, pz + dz * 100), pitch: -0.05 })
+
+    // Summon the heavy Polygon hero car to exercise mesh decode/VRAM, falling back to coupe if unavailable.
+    let summonedModel = 'coupe'
+    let playerCar = typeof e.carSummon?.summon === 'function'
+      ? await e.carSummon.summon({ model: 'polygon', color: 'Red' }).catch(() => null)
+      : null
+    if (playerCar?.alive) {
+      summonedModel = 'polygon'
+      await waitForFineLook(playerCar, 5000)
+      e.alive.place(playerCar, [px, py + 5, pz], headingQuat(playerCar.motor.front, heading))
+      trackedVehicles.push({ thing: playerCar, role: 'player', impacts: [], burning: false })
+    } else {
+      playerCar = await spawnPlacedCar({
+        x: px,
+        y: py + 5,
+        z: pz,
+        heading,
+        role: 'player',
+        waitFine: true,
+      })
+    }
+
+    const launchVel: [number, number, number] = [dx * 390, 0, dz * 390]
+    if (playerCar?.alive) {
+      await pause(220)
+      e.alive.mount(playerCar)
+      await pause(100)
+      e.alive.kick(playerCar, launchVel)
+      const rec = trackedVehicles.find((v) => v.thing === playerCar)
+      if (rec) rec.vel = launchVel
+    }
+
+    // Start 4-star police pursuit immediately once mounted on Market St.
+    e.police?.setWanted?.(4)
+
+    const focus: [number, number, number] = [Math.round(px + dx * 500), py + 10, Math.round(pz + dz * 500)]
+    const state = buildState('night-police-chase', spec.location, seed, focus, undefined, { dx, dz })
+    return {
+      state,
+      meta: {
+        location: spec.location,
+        vehicle: summonedModel,
+        trafficSpawned,
+        wantedStars: e.police?.stars ?? 0,
+        launchKmh: 140,
+        hour: e.hour,
+        rain: e.rain,
+        fog: e.fog ?? 0,
+        mounted: Boolean(playerCar?.alive && e.alive.riding === playerCar),
+      },
+    }
+  }
+
   const buildState = (
     scenario: ScenarioName,
     location: string,
@@ -1238,6 +1365,9 @@ export function createScenarios(e: ScenarioEngine): ScenariosApi {
         case 'tower-collapse':
           out = await setupTowerCollapse(seed)
           break
+        case 'night-police-chase':
+          out = await setupNightPoliceChase(seed)
+          break
       }
 
       const setupMs = Math.round(performance.now() - began)
@@ -1324,6 +1454,7 @@ export function createScenarios(e: ScenarioEngine): ScenariosApi {
           pitch: state.pose.pitch,
         })
       }
+      if (state.scenario === 'night-police-chase') e.police?.setWanted?.(4)
 
       lastState = state
       return {

@@ -44,15 +44,29 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
   clamp"; clipped colours "don't collect in box corners like clamping does". Pedersen clips "towards aabb center",
   stricter at speed ("higher velocity ⇒ closer to center texel").
 - Variance clip (Salvi 2016): a box of mean ± γσ. "We typically use gamma = 1"; "Larger gammas produced more
-  temporally stable results at the cost of increased ghosting". Ours scales γ dynamically from `1.28` (`1.48` when
-  luma-locked) down to `0.78` in motion, tightens under high `surfaceAux` albedo variance or `surfReactive`, drops to
-  `0.30` on depth/plane disocclusion, and pads bounds by `clipEps = vec3f(5e-4, 1.5e-3, 1.5e-3)` so `rgba16float`
-  quantization on collinear neutral hues cannot collapse `clipTowardMu` `t -> 0`. Under 1:1 native mode without
-  froxel fog, `taa.ts` accumulates demodulated irradiance (`color / max(albedo, 0.25)`) and remodulates in `cs_sharpen`.
+  temporally stable results at the cost of increased ghosting". Ours uses a rounded (3×3 + 5-tap cross) mean, stddev,
+  and AABB in both `cs_prepare` and `cs_resolve`, scales γ dynamically from `1.28` (`1.48` when luma-locked) down to
+  `0.78` in motion, tightens under high `surfaceAux` albedo variance or `surfReactive`, drops to `0.30` on depth/plane
+  disocclusion, and pads bounds by `clipEps = vec3f(5e-4, 1.5e-3, 1.5e-3)` so `rgba16float` quantization on collinear
+  neutral hues cannot collapse `clipTowardMu` `t -> 0`. Under 1:1 native mode, `main.ts` defers `froxelFog.apply` onto
+  TSR's post-remodulate output (`sharpView`) so `taa.ts` accumulates clean demodulated irradiance (`color / max(albedo, 0.25)`)
+  even when volumetric froxel fog is active.
 - Tone-mapped weights. Karis weights samples by `1 / (1 + luma)`; it "Maintains chroma" and, applied before post,
   gives "No more flickering bloom". Ours resolves in that space.
+- Work per render texel once, not per output pixel (#704). The resolve's inputs are render-size, so every output
+  pixel that lands on a texel re-reads it: 4 times at scale 0.5, 8 at 0.35. `taa.ts` `cs_prepare` runs a `10×10`
+  workgroup-shared tile once per render texel and writes two `rgba32uint` render-size textures (`taa-prepared`:
+  Karis colour f16, 16-bit log depth, face, plane tag, reactive weight and albedo; `taa-prep-stat`: rounded 3×3 + cross
+  YCoCg moments, 5-bit Chebyshev AABB ratios, closest-depth dilated velocity, depth/albedo span and bypass flag).
+  `cs_accumulate` then does an unrolled 2×2 scale-adaptive sub-pixel gather (`exp(-5.5 d²)` at 1:1 native, `exp(-4.2 d²)`
+  upscaled), separates valid smooth camera motion from disocclusion/clip invalidation so Quality/Balanced/Performance
+  preserve sub-pixel detail in motion, and falls back to 12-tap Silhouette-Guided EASU on bypass overlays, resets, and
+  strong disocclusions while upscaling. `cs_sharpen` applies scale-aware perceptual FSR RCAS. Anything new the resolve
+  reads per tap belongs in `cs_prepare`, not in `cs_accumulate`. `?tsr=legacy` keeps the single pass to compare.
 - "Temporal AA is a firewall" (Karis): G-buffer, lighting and translucency come before it; bloom, depth of field
-  and post come after, on an already stable image. Anything drawn after TAA is unfiltered (our rain).
+  and post come after, on an already stable image. Bloom scratch (`glow.ts` `bloomSize`/`bloomAllocSize`) still
+  sizes to the render resolution rather than the upscaled output canvas so bloom cost and VRAM shrink with dynamic
+  resolution (#704). Anything drawn after TAA is unfiltered (our rain).
 
 ## The other histories
 
@@ -62,7 +76,7 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
 | SVGF | α = 0.2; disocclusion found by "reprojected depths, normals and mesh IDs"; if no tap is consistent, "discard the temporal history"; for < 4 frames of history, estimate variance spatially; σz = 1, σn = 128, σl = 4; five à-trous levels (Schied 2017) | 3 à-trous passes, σz 1.5, σl 4, normal power 64, `maxHistory = 32`, `visSurfTag` (`halfMatView.a`) temporal & à-trous plane-ID rejection; a world edit resets it |
 | ReSTIR | temporal M "can in theory grow unbounded", so clamp it to "at most 20× of the current frame's"; reject neighbours whose depth differs by more than 10 % or normal by more than 25°; the biased form gives "over-darkening near geometric discontinuities" (Bitterli 2020) | `maxTemporalM: 20`; reprojects by half-size velocity with depth, normal, and `visSurfTag` (`material.a`) plane-ID rejection across temporal/spatial/denoise; `evalMode: 'scene'` weights target PDF by `halfAlbedoView` while outputting demodulated irradiance |
 | Clouds | update 1 pixel in 16 a frame, reproject, and fall back to a low-res buffer "where we could not reproject, like the edge of the screen" (Schneider) | the same Bayer pattern; traced pixels `mix(clampedHist, fresh, 0.90)` with a 3 × 3 clamp |
-| Froxels | 3D textures low-pass the volume and remove flicker; temporal reprojection and jitter as future work (Wronski 2014) | EMA with `temporalAlpha = 0.10`, no neighbourhood clamp |
+| Froxels | 3D textures low-pass the volume and remove flicker; temporal reprojection and jitter as future work (Wronski 2014) | EMA with `temporalAlpha = 0.10` at 60 Hz, as `1 - exp(-dt / tau)` per frame when the caller passes `dt` (#662), no neighbourhood clamp |
 | GI clipmap | feedback from the previous frame's radiance | feedback 0.85 (header says ≤ 0.65); scrolled with the eye; full revoxelise after an edit |
 
 Questions to ask of any history:
@@ -82,3 +96,5 @@ Questions to ask of any history:
   `?taa=0`, or behind a car that got the sentinel).
 - A pass that changes resolution (`steer`) without resetting or rescaling its history samples the wrong pixel for
   one frame: one frame of ghosted edges each time the GPU is busy.
+
+Every history tuned in 60 Hz frames (TAA's motion cap, lock and reactive decay, ReSTIR's denoise EMA and `M_max`, froxels) takes `dt` and blends by `1 - exp(-dt / tau)` through `taa.ts` `dtBlendAlpha` / `DT_BLEND_WGSL` (#662). Static sample caps keep their 60 Hz count below 60 Hz, and rejections stay per frame. A pass given no `dt` behaves as at 60 Hz. Do not let a pass time itself, because a test or an offline capture would then change its behaviour.
