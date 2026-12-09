@@ -1279,6 +1279,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         h.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO; h.writeVelocity = overlayTemporal?.writeVelocity ?? false
         h.sun = heroSunScratch; h.sunColour = march.overlaySun; h.ambient = march.overlayAmbient
         h.tubeLights = march.tubeLights.buffer; h.knobs = march.knobs.buffer
+        h.world = { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }
         drawHusk = husk.prepare(huskInputScratch as HuskStreetInput)
       }
       const drawSigns = !podiumActive && !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)
