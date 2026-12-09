@@ -7,7 +7,7 @@ import sys, os, json, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np, open3d as o3d
 import glbio
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.getcwd()  # its own CLI (no node runs it) writes report/ and classes/ in the working folder, not the checkout
 NAMES = ['outside', 'cabin', 'never', 'well']
 CAGE, RAY = 0.003, 0.012  # convert.py bake settings, model units
 

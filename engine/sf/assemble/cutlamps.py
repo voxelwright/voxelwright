@@ -205,7 +205,7 @@ class Cam:
     def mm_per_px(self): return 2.0 / (self.A[0] + self.A[1])
 
 def register_view(body, view, img):
-    """Orthographic silhouette fit (scale + shift per axis), the start guess for the local match (from husk5-lamps/lampcaps.py)."""
+    """Orthographic silhouette fit (scale + shift per axis), the start guess for the local match (from an earlier lamp-cap stage)."""
     t, r = VIEWS[view]; P = body.P; a, b = P @ r, P @ UP; step = 4.0
     ga = np.arange(a.min() - 20, a.max() + 20, step); gb = np.arange(b.min() - 20, b.max() + 20, step); AA, BB = np.meshgrid(ga, gb)
     O = AA.ravel()[:, None] * r + BB.ravel()[:, None] * UP + FAR * t

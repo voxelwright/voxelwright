@@ -32,7 +32,7 @@ uv pip install --python ~/.village/engine/assemble/venv/bin/python -r engine/sf/
 ```
 
 That is the runner's default Python. Elsewhere pass `--python` or set `VW_ASSEMBLE_PYTHON`. The four pins resolve
-together on CPython 3.13 (`uv pip install --dry-run`, December 8, 2026). A full install from scratch was not timed.
+together on CPython 3.13 (`uv pip install --dry-run`, December 8, 2026). A full install from scratch was not run.
 open3d 0.20 also resolves on CPython 3.14, but no stage has run there. Blender is a separate download. The runner
 uses `blender` on the PATH, or `--blender` or `VW_BLENDER`. Blender runs its own bundled Python and needs no venv.
 
