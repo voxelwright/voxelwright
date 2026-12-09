@@ -68,7 +68,7 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   aerialGain: 1.0,
   atmoHazeFloor: 0.15,
   rayleighScale: Object.freeze([0.1, 0.45, 1.4]) as readonly [number, number, number],
-  horizonWhiten: 0.8,
+  horizonWhiten: 0.6,
   clearCloudCover: 0.56,
   fogLowLying: 1,
 })
