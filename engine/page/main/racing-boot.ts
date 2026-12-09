@@ -14,7 +14,7 @@ import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
 import type { Link } from '../link.ts'
 import { fineCar, type Living, type Thing } from '../living.ts'
-import { LOCAL } from '../local.ts'
+import { LOCAL, PUBLIC_RELEASE } from '../local.ts'
 import type { Marcher } from '../march.ts'
 import type { Ask } from '../mover.ts'
 import type { PacingFeature } from '../features/pacing.ts'
@@ -78,7 +78,6 @@ export interface RacingBootDeps {
 export interface RacingBootHandle {
   readonly raceTuner: RaceTunerFeature | null
   readonly racing: RacingFeature | null
-  ensureRaceTuner(): Promise<RaceTunerFeature>
   readonly ensureRacing: (() => Promise<RacingFeature>) | null
 }
 
@@ -98,6 +97,7 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
     mixer: () => getEars()?.mixer,
     pursuit: () => (getStreetLife()?.trafficAiStats().activeEmergency ?? 0) > 0 || Boolean(getPoliceFeat()?.active),
   })
+  if (PUBLIC_RELEASE) return { racing: null, raceTuner: null, ensureRacing: null }
 
   let raceTuner: RaceTunerFeature | null = null
   let raceTunerPromise: Promise<RaceTunerFeature> | null = null
@@ -280,7 +280,6 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
   return {
     get raceTuner() { return raceTuner },
     get racing() { return racing },
-    ensureRaceTuner,
     ensureRacing,
   }
 }

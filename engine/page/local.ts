@@ -95,8 +95,11 @@ function read(): Local | null {
 
 /** The realm this page runs alone, or null where it is the engine's own page or a view of a world the server keeps. */
 export const LOCAL: Local | null = read()
+/** Set on the assembled public game by deploy/assemble.mjs. A URL cannot opt out of it. */
+export const PUBLIC_RELEASE = typeof document !== 'undefined' && document.documentElement?.dataset?.publicRelease !== undefined
 /** What this page may do: the local realm's rules, or everything. */
-export const RULES: Rules = LOCAL?.rules ?? OPEN
+const realmRules = LOCAL?.rules ?? OPEN
+export const RULES: Rules = PUBLIC_RELEASE ? { ...realmRules, lobbies: false } : realmRules
 /** Whether this page makes things itself (`Rules.making`): the one place the address is read for it, and only for a preview. */
 export const MAKING = RULES.making === true || (RULES.making === 'preview' && typeof location !== 'undefined' && new URLSearchParams(location.search).get('making') === '1')
 /**

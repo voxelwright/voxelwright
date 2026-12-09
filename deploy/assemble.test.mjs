@@ -12,9 +12,9 @@ import cloudflareConfig from './cloudflare.config.ts'
 import { landingFront } from './landing.mjs'
 import { securityHeaders } from './worker.mjs'
 
-const DEPLOY_FILES = ['assemble.mjs', 'landing.mjs', 'alpha.js', 'alpha-sign.webp', 'notice.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'manifest.webmanifest', 'sw.js', 'icons']
+const DEPLOY_FILES = ['assemble.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'logo-world.png', 'manifest.webmanifest', 'sw.js', 'icons']
 
-test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwright.world (realm only)', (t) => {
+test('assemble separates the personal site from the public realm', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'world-assembly-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const put = (path, text) => {
@@ -26,6 +26,7 @@ test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwr
   const realm = `<html><head><title>San Francisco</title><link rel="icon" href="data:,"></head><body><script>${loader}</script><script type="application/json">{"to":"/blog/"}</script><script type="module" src="../page/main.js"></script></body></html>`
   put('realm/sf/index.html', realm)
   put('realm/sf/eggs/clip.mp4', 'clip')
+  put('realm/sf/races/courses.json', '{}')
   put('realm/sf/releases/p/manifest.json', '{"version":1}')
   put('realm/sf/releases/p/manifest.json.br', 'compressed release')
   put('realm/sf/releases/p/tiles/0/1_2.bay', 'uncompressed tile')
@@ -67,15 +68,17 @@ test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwr
     assert.doesNotMatch(read(html), /alpha\.js/, `${html} must not get the realm alpha notice`)
   }
 
-  // deploy/dist-world: realm alone, with alpha notice and world metadata
+  // deploy/dist-world: single-player realm with browser fallback and social metadata
   assert.equal(existsSync(join(root, 'dist-world/blog')), false)
   assert.doesNotMatch(read('dist-world/_headers'), /Example: personal/)
   assert.match(read('dist-world/_headers'), /\/current\.json/)
   assert.match(read('dist-world/index.html'), /"to":"https:\/\/zahynailo\.dev\/blog\/"/)
-  assert.match(read('dist-world/index.html'), /rel="canonical" href="https:\/\/voxelwright\.world\/"/)
-  assert.match(read('dist-world/index.html'), /<script src="\/alpha\.js" defer><\/script>/)
+  assert.match(read('dist-world/index.html'), /rel="canonical" href="https:\/\/voxels\.world\/"/)
+  assert.match(read('dist-world/index.html'), /<html data-public-release data-opens="map"/)
+  assert.match(read('dist-world/index.html'), /<main id="public-fallback"/)
+  assert.doesNotMatch(read('dist-world/index.html'), /alpha\.js|<script type="module" src=/)
   assert.match(read('dist-world/404.html'), /href="https:\/\/zahynailo\.dev\/blog\/"/)
-  assert.match(read('dist-world/404.html'), /<script src="\/alpha\.js" defer><\/script>/)
+  assert.doesNotMatch(read('dist-world/404.html'), /<script/)
   assert.equal(read('dist-world/eggs/clip.mp4'), 'clip')
   assert.equal(read('dist-world/releases/p/manifest.json'), '{"version":1}')
   assert.equal(read('dist-world/releases/p/manifest.json.br'), 'compressed release')
@@ -88,23 +91,31 @@ test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwr
   assert.equal(existsSync(join(root, 'dist-world/bay/map.bin')), false, 'plain .bin skipped when .br exists')
   assert.equal(read('dist-world/bay/map.bin.br'), 'compressed map')
   assert.equal(read('dist-world/bay/plain-only.bin'), 'plain only')
-  assert.equal(existsSync(join(root, 'dist-world/alpha.js')), true)
-  assert.deepEqual(readFileSync(join(root, 'dist-world/alpha-sign.webp')), readFileSync(new URL('alpha-sign.webp', import.meta.url)))
+  for (const path of ['alpha.js', 'alpha-sign.webp', 'races']) {
+    assert.equal(existsSync(join(root, 'dist-world', path)), false, `${path} is excluded from the public build`)
+  }
 
   // the street graphs stay out, plain and Brotli
   assert.equal(existsSync(join(root, 'dist-world/releases/p/graph')), false)
 
   // its own share card, favicon, title and social metadata
-  assert.deepEqual(readFileSync(join(root, 'dist-world/og.png')), readFileSync(new URL('og-world.png', import.meta.url)))
-  assert.equal(read('dist-world/favicon.svg'), '<svg/>')
+  const og = readFileSync(join(root, 'dist-world/og.png'))
+  assert.deepEqual(og, readFileSync(new URL('og-world.png', import.meta.url)))
+  assert.deepEqual([og.readUInt32BE(16), og.readUInt32BE(20)], [1200, 630])
+  assert.equal(read('dist/blog/favicon.svg'), '<svg/>')
   const index = read('dist-world/index.html')
-  assert.match(index, /<title>Voxelwright — San Francisco<\/title>/)
-  assert.match(index, /<link rel="icon" href="\/favicon\.svg" type="image\/svg\+xml">/)
+  const logo = readFileSync(join(root, 'dist-world/logo.png'))
+  const icon = readFileSync(join(root, 'dist-world/icons/favicon.png'))
+  assert.deepEqual([logo.readUInt32BE(16), logo.readUInt32BE(20)], [869, 136])
+  assert.deepEqual([icon.readUInt32BE(16), icon.readUInt32BE(20)], [32, 32])
+  assert.match(index, /<title>voxels\.world — San Francisco<\/title>/)
+  assert.match(index, /<link rel="icon" href="\/icons\/favicon\.png" sizes="32x32" type="image\/png">/)
+  assert.match(index, /<img class="world-logo" src="\/logo\.png"[^>]* alt="voxels\.world">/)
   assert.doesNotMatch(index, /href="data:,"/)
   for (const [key, value] of [
-    ['og:site_name', 'Voxelwright'], ['og:title', 'Voxelwright — San Francisco'], ['og:image', 'https://voxelwright.world/og.png'],
+    ['og:site_name', 'voxels.world'], ['og:title', 'voxels.world — San Francisco'], ['og:image', 'https://voxels.world/og.png'],
     ['og:image:type', 'image/png'], ['og:image:width', '1200'], ['og:image:height', '630'],
-    ['twitter:card', 'summary_large_image'], ['twitter:title', 'Voxelwright — San Francisco'], ['twitter:image', 'https://voxelwright.world/og.png'],
+    ['twitter:card', 'summary_large_image'], ['twitter:title', 'voxels.world — San Francisco'], ['twitter:image', 'https://voxels.world/og.png'],
   ]) assert.ok(index.includes(`="${key}" content="${value}"`), `${key} is ${value}`)
   for (const key of ['description', 'og:description', 'og:image:alt', 'twitter:description', 'twitter:image:alt']) {
     assert.match(index, new RegExp(`="${key}" content="[^"]{20,}"`), `${key} is set`)
@@ -121,6 +132,8 @@ test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwr
   const all = headers.slice(headers.indexOf('/*\n'), headers.indexOf('/current.json'))
   const sha = (text) => `'sha256-${createHash('sha256').update(text).digest('base64')}'`
   const csp = all.match(/^ {2}Content-Security-Policy: (.+)$/m)[1]
+  const gate = /<script>(\(function startRealm[\s\S]*?)<\/script>/.exec(index)?.[1]
+  assert.ok(gate && csp.includes(sha(gate)), 'the compatibility gate is allowed by its hash')
   assert.ok(csp.includes(sha(loader)), 'the loader script is allowed by its hash')
   assert.ok(csp.includes(sha('{"to":"https://zahynailo.dev/blog/"}')), 'hashes are of the published bytes, after the blog links move')
   const scriptSrc = csp.split('; ').find((d) => d.startsWith('script-src '))
@@ -130,7 +143,7 @@ test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwr
   for (const [name, value] of Object.entries(securityHeaders())) {
     if (name !== 'Content-Security-Policy') assert.ok(all.includes(`  ${name}: ${value}\n`), `${name} on /*`)
   }
-  assert.match(headers, /\/\n {2}Link: <\/assets\/main-deadbeef\.js>; rel=modulepreload/)
+  assert.doesNotMatch(headers, /Link:.*rel=modulepreload/)
   assert.match(headers, /\/sw\.js\n {2}Cache-Control: no-cache/)
   assert.match(headers, /\/manifest\.webmanifest\n {2}Content-Type: application\/manifest\+json; charset=utf-8\n {2}Cache-Control: public, max-age=3600/)
   assert.match(headers, /\/icons\/\*\n {2}Cache-Control: public, max-age=604800, stale-while-revalidate=2592000/)
@@ -167,7 +180,9 @@ test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwr
   assert.ok(sw.includes('"/assets/core-cafebabe.wasm"'), 'sw precaches content-hashed core wasm')
   assert.ok(sw.includes('"/kit/voxelmorphism-12345678.css"'), 'sw precaches content-hashed kit stylesheet')
   assert.ok(sw.includes('"/manifest.webmanifest"'), 'sw precaches manifest')
-  assert.ok(sw.includes('"/alpha-sign.webp"'), 'sw precaches the notice\'s sign')
+  assert.ok(sw.includes('"/icons/favicon.png"'), 'sw precaches the favicon')
+  assert.ok(sw.includes('"/logo.png"'), 'sw precaches the wordmark')
+  assert.doesNotMatch(sw, /alpha-sign|alpha\.js/, 'sw excludes the early-alpha notice')
   assert.doesNotMatch(sw, /clip\.mp4/, 'sw never precaches egg video clips')
 })
 
@@ -334,11 +349,11 @@ test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, an
   assert.match(read('dist/_headers'), /\/current\.json\n {2}Cache-Control: no-cache/)
   assert.match(read('dist/_headers'), /Example: personal/)
 
-  // voxelwright.world: no landing files; its page opens on the map and carries Early Hints for main-<hash>.js
+  // Public realm: opens on the map and leaves module preloads to the compatibility gate.
   assert.equal(existsSync(join(root, 'dist-world/landing')), false)
   assert.equal(existsSync(join(root, 'dist-world/assets/landing-0badf00d.js')), false)
-  assert.match(read('dist-world/index.html'), /<html lang="en" data-opens="map">/)
-  assert.match(read('dist-world/_headers'), /\/\n {2}Link: <\/assets\/main-deadbeef\.js>; rel=modulepreload/)
+  assert.match(read('dist-world/index.html'), /<html data-public-release data-opens="map" lang="en">/)
+  assert.doesNotMatch(read('dist-world/_headers'), /Link:.*rel=modulepreload/)
   assert.doesNotMatch(read('dist/_headers'), /Link:.*rel=modulepreload/, 'zahynailo.dev / chooses its bundle inside the head gate')
   for (const file of ['dist/_headers', 'dist-world/_headers']) {
     for (const line of read(file).split('\n')) assert.ok(line.length < 2000, `${file} line length ${line.length} >= 2000`)

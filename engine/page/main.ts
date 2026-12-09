@@ -21,7 +21,7 @@ import { input } from './input.ts'
 import type { InteriorSystem } from './interiors.ts'
 import { loading } from './loading.ts'
 import { behind } from './main/behind-loader.ts'
-import { LOCAL } from './local.ts'
+import { LOCAL, PUBLIC_RELEASE } from './local.ts'
 import { createAtmosphere } from './main/atmosphere.ts'
 import { bootEngineShell } from './main/boot.ts'
 import { createCameraAndEntry } from './main/camera.ts'
@@ -48,6 +48,7 @@ import type { PodiumHost } from './podium.ts'
 import { initPwa } from './pwa.ts'
 import type { Recorder } from './recorder.ts'
 import type { Rewind } from './rewind.ts'
+import { save } from './save.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from './shader-probe.ts'
 import type { SocialController } from './social.ts'
 import type { RadioState } from './sound/radio.ts'
@@ -61,6 +62,7 @@ declare global {
 }
 
 const query = new URLSearchParams(location.search)
+if (PUBLIC_RELEASE) for (const key of ['boards', 'debug', 'status', 'headless', 'scenario']) query.delete(key)
 const canvas = document.querySelector('canvas')!
 const laid = { w: canvas.clientWidth, h: canvas.clientHeight }
 let onCanvasResize: ((w: number, h: number) => void) | null = null
@@ -89,6 +91,7 @@ let podiumActive = stageWorkbench && query.get('env') !== 'city'
 const headlessSession = query.get('headless') === '1'
 if (stageWorkbench) document.documentElement.classList.add('workbench')
 const flying = !LOCAL && !stageWorkbench && (query.get('fly') ?? (location.pathname === '/' ? '1' : '0')) === '1'
+let deviceLoss: DeviceLossState | null = null
 
 let explores: (() => void) | null = null
 let explored = false
@@ -132,7 +135,6 @@ async function main() {
     sourceDisplay: null as SourceDisplayPass | null,
   }
 
-  let deviceLoss: DeviceLossState | null = null
   let dismissArrivalCover: (() => void) | null = null
   let silenceAudioFn: (() => void) | null = null
 
@@ -156,6 +158,7 @@ async function main() {
     underfootPromise, releasedPromise, upright, directLL, arrive, startX, startZ,
     farAsked, askNowDefault,
   } = shell
+  if (deviceLoss?.isLost()) return
 
   let flags =
     ((shell.bootFeatures.shadows && query.get('shadows') !== '0') ? SHADOWS : 0)
@@ -456,6 +459,10 @@ async function main() {
     })
   }
 
+  if (PUBLIC_RELEASE) void pipelines.loaderDone.then(() => {
+    if (save.state === 'this-visit' && !deviceLoss?.isLost()) over.notice('This browser is blocking saves. Your progress will last for this visit.', 8000)
+  })
+
   // Tier 2 post-picture split (#840): defer non-Frame-1 bundles past `nearPicture` / `afterNearPaint`.
   const deferTier2 = Boolean(
     LOCAL && !shell.eagerAll && !camera.deliveryAsked && !camera.introAsked && !camera.scenarioAsked
@@ -475,4 +482,6 @@ async function main() {
   })
 }
 
-main().catch((e: unknown) => handleBootFailure(e, { over, report, post, podiumHost }))
+main().catch((e: unknown) => {
+  if (!deviceLoss?.isLost()) return handleBootFailure(e, { over, report, post, podiumHost })
+})

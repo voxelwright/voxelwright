@@ -32,7 +32,7 @@ import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
 import { unseen } from '../landing-view.ts'
 import { loading } from '../loading.ts'
-import { LOCAL, MASTER, MASTER_NAMED, RULES } from '../local.ts'
+import { LOCAL, MASTER, MASTER_NAMED, PUBLIC_RELEASE, RULES } from '../local.ts'
 import { bounded, FINE_ASKED, MAX_LEVELS } from '../march.ts'
 import {
   detectQualityTier,
@@ -211,6 +211,7 @@ export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinRe
     query.set('at', `${(p.x / 10).toFixed(1)},70,${(p.z / 10).toFixed(1)}`)
     query.set('look', `${((Math.atan2(p.dx, -p.dz) * 180) / Math.PI).toFixed(0)},-8`)
   }
+  if (PUBLIC_RELEASE) return { masterAt: null, agreed: () => false, askedYes: false, ticket: null, joined: null }
   // A lobby (#526): a world on someone else's machine, joined through its door (door.ts) before anything is made; a join that fails says why and the page goes on alone.
   // Only where the realm's rule allows (local.ts `MASTER`): a link alone takes nobody into a stranger's server. The way
   // in is the server list (lobbies.ts), which loads the page again with the lobby chosen in this tab's ticket, taken and

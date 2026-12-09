@@ -700,25 +700,26 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const onDissolveShown = () => farModel.shown()
 
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) return
+    const resume = () => {
+      if (document.hidden || isLost()) return
       const now = performance.now()
       frameClock.resumed = true
       frameClock.last = now
+      frameRan = now
       world.resetWatchdog(now)
       if (getTicking() && getTickSentAt() > 0) setTickSentAt(now)
       // WebKit/iOS can invalidate the WebGPU canvas swapchain while backgrounded even when the device survives.
-      if (!isLost()) {
-        try { context.configure({ device, format: gpu.format, alphaMode: getPortalAlpha() ? 'premultiplied' : 'opaque' }) } catch { /* handled on draw or device.lost */ }
-      }
-    })
+      try { context.configure({ device, format: gpu.format, alphaMode: getPortalAlpha() ? 'premultiplied' : 'opaque' }) } catch { /* handled on draw or device.lost */ }
+    }
+    document.addEventListener('visibilitychange', resume)
+    globalThis.addEventListener?.('pageshow', (event) => { if (event.persisted) resume() })
   }
 
   const frame = (now: number, inBurst?: boolean) => {
     if (isLost()) return
     const podiumActive = getPodiumActive ? getPodiumActive() : initialPodiumActive
     // (While a burst draws, the screen's own frames wait: the burst's frames are all the GPU is given.)
-    if (bursting && inBurst !== true) { requestAnimationFrame(frame); return }
+    if ((bursting || document.hidden) && inBurst !== true) { requestAnimationFrame(frame); return }
     streamProbe.raf(now)
     try {
       // At rest, a screen frame that comes too soon after the last one drawn is let go by, unseen by the watchers too: what

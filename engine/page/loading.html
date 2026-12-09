@@ -97,6 +97,8 @@
 </div>
 <script>
 (() => {
+  const html = document.documentElement
+  if (html.hasAttribute('data-public-release') && html.getAttribute('data-launch') !== 'ready') return
   /** Each picture's file (beside the page), size, sky (three colours, top to bottom, for the moment before it comes) and skyline (where the city meets the sky in each hundredth of its width, from the top). */
   const PICTURES = /*pictures*/null
   /** The podium's film, its poster and the stills of its moves, for each framing (sf/loading-podium.mjs). */
@@ -125,7 +127,7 @@
   const skipCallbacks = []
   /** The reel's next turn, its film, its cards (each with its image, whether it has come, and its pans), the card on top, the layers' order, and how far the bar shows. */
   let ticking = 0, film = null, slides = null, onTop = -1, layer = 0, reach = 0
-  const syncSkip = () => { skipRow.hidden = !(reached === SHADERS_STAGE && !finishing && !shadersSkipped && !over && !root.classList.contains('failed')) }
+  const syncSkip = () => { skipRow.hidden = html.hasAttribute('data-public-release') || !(reached === SHADERS_STAGE && !finishing && !shadersSkipped && !over && !root.classList.contains('failed')) }
   const say = () => {
     const now = Math.min(reached, STAGES.length - 1)
     card.textContent = STAGES[now][1]
@@ -564,6 +566,7 @@
     // The view it would have opened on, clear and dimmed, under the page's own words.
     fail() {
       if (over) return
+      free()
       // (The site's notices read this, #81: nothing else is shown over why the realm did not open.)
       document.documentElement.dataset.failed = '1'
       root.classList.add('failed'); root.removeAttribute('aria-valuenow'); root.setAttribute('aria-valuetext', 'Could not open'); syncSkip()
