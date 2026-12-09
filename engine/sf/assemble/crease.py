@@ -6,18 +6,21 @@
 # are dropped by the paint rule on both sides). Metric: median turn at those pixels (deg). A candidate passes when
 # its median is at least 80% of the reference's.
 import sys, json, numpy as np
-d, ref, tags = sys.argv[1], sys.argv[2], sys.argv[3:]
+FLOOR = 0.8
 def turn(N, k, ax):
     a = np.roll(N, k, ax); b = np.roll(N, -k, ax); return np.degrees(np.arccos(np.clip((a * b).sum(-1), -1, 1)))
-out = {}
-for v in ('side', 'front34'):
-    R = np.load(f'{d}/n-{ref}-{v}.npz'); N = R['N'].astype(np.float64); k = max(1, int(round(10 / float(R['mmpx'])))); pm = R['paint']
-    mask = np.zeros(pm.shape, bool)
-    for ax in (0, 1):
-        both = pm & np.roll(pm, k, ax) & np.roll(pm, -k, ax); t = turn(N, k, ax); mask |= both & (t > 15) & (t < 60)
-    out[v] = {'pixels': int(mask.sum())}
-    for t_ in [ref] + tags:
-        M = np.load(f'{d}/n-{t_}-{v}.npz')['N'].astype(np.float64)
-        tt = np.maximum(turn(M, k, 0), turn(M, k, 1))[mask]; out[v][t_] = round(float(np.median(tt)), 2)
-r = {t: round(min(out[v][t] / out[v][ref] for v in out), 3) for t in tags}
-print(json.dumps({'median_turn_deg': out, 'min_share_of_ref': r, 'pass_at_0.8': {t: r[t] >= 0.8 for t in tags}}))
+def measure(d, ref, tags):
+    out = {}
+    for v in ('side', 'front34'):
+        R = np.load(f'{d}/n-{ref}-{v}.npz'); N = R['N'].astype(np.float64); k = max(1, int(round(10 / float(R['mmpx'])))); pm = R['paint']
+        mask = np.zeros(pm.shape, bool)
+        for ax in (0, 1):
+            both = pm & np.roll(pm, k, ax) & np.roll(pm, -k, ax); t = turn(N, k, ax); mask |= both & (t > 15) & (t < 60)
+        out[v] = {'pixels': int(mask.sum())}
+        for t_ in [ref] + list(tags):
+            M = np.load(f'{d}/n-{t_}-{v}.npz')['N'].astype(np.float64)
+            tt = np.maximum(turn(M, k, 0), turn(M, k, 1))[mask]; out[v][t_] = round(float(np.median(tt)), 2)
+    r = {t: round(min(out[v][t] / out[v][ref] for v in out), 3) for t in tags}
+    return {'median_turn_deg': out, 'min_share_of_ref': r, 'pass_at_0.8': {t: r[t] >= FLOOR for t in tags}}
+if __name__ == '__main__':
+    print(json.dumps(measure(sys.argv[1], sys.argv[2], sys.argv[3:])))

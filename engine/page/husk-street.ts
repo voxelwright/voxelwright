@@ -12,6 +12,7 @@
 // street's lamp state for the car says (`HuskCarPose.lamps`, words 90 and 91) and its glass dark and glossy, and the
 // beams the street casts for the car's model start at the mask's lamp centres (`lampAt`, lights.ts `addVehicle`).
 import { CAR_REC_WORDS, LIT_WORDS, writeLitViewProj, type SourceDisplayInput } from './oracle-glb.ts'
+import { writeCarPaintRec, type HuskPaintOverride } from './husk-materials.ts'
 import { VIS_NORMAL_FORMAT } from './march.ts'
 import { createHuskGpu, type HuskLoaded, type HuskSlices, type HuskTextureSet, type HuskWorld } from './husk-view.ts'
 import { HUSK_LEVEL_COUNT, huskLampAt, huskModelMatrix, planHuskLevels, type HuskCamera, type HuskCarPose, type HuskPlanned, type HuskStreetPass } from './husk-car.ts'
@@ -30,6 +31,10 @@ export interface HuskStreet extends HuskStreetPass {
   recordAux(pass: GPURenderPassEncoder): void
   /** Resolves once every level is on the GPU (a whole-pack load resolves at once). */
   whenReady(): Promise<void>
+  /** Sets or clears a per-car paint colour & finish override by stable `HuskCarPose.key` (`null` restores pose/baked livery). */
+  setCarPaint(key: number, paint: HuskPaintOverride | null): void
+  /** True when at least one ready mesh car is visible in the frustum this frame (zero-allocation check for envProbe gating). */
+  readonly hasVisible: boolean
   /** Shows the voxel looks again and lets go of the GPU side. */
   unload(): void
 }
@@ -52,6 +57,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
   let carsSeen = 0, carsMeshed = 0
   const hidden = new Set<Piece>()
   const last = new Map<number, Last>()
+  const paintOverrides = new Map<number, HuskPaintOverride>()
   let frameNo = 0
   let velocity = false, auxFrames = 0
   let drawsNow = 0, trianglesNow = 0, queueBytes = 0
@@ -73,7 +79,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
     const group = device.createBindGroup({ label: 'husk-street-bg', layout: gpu.bindLayout, entries: [
       { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: set.colour }, { binding: 2, resource: gpu.sampler },
       { binding: 3, resource: { buffer: input.tubeLights } }, { binding: 4, resource: { buffer: input.knobs } }, { binding: 5, resource: set.normal },
-      { binding: 6, resource: set.mask }, { binding: 7, resource: { buffer: cars! } },
+      { binding: 6, resource: set.mask }, { binding: 7, resource: { buffer: cars! } }, { binding: 8, resource: set.material },
     ] })
     groups.set(set, { group, version: set.version })
     return group
@@ -154,6 +160,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
       recs.set(world, o); recs.set(prevWorld, o + 16)
       // Its lamps as the street drives its voxel look's (#961): the mask map's head lamps and tail lamps glow with them.
       recs[o + 32] = car.lamps ? Math.max(0, car.lamps[2]) : 0; recs[o + 33] = car.lamps ? Math.max(0, car.lamps[0]) : 0; recs[o + 34] = 0; recs[o + 35] = 0
+      writeCarPaintRec(recs, o, paintOverrides.get(car.key) ?? car.paint ?? null, loaded.paintRefLum)
     }
     device.queue.writeBuffer(cars, 0, recs.buffer, 0, shown.length * CAR_REC_WORDS * 4)
     words.set(vp, 0); words.set(prevVp, 32)
@@ -203,11 +210,16 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
     cars?.destroy(); cars = null; carCap = 0
     uniform.destroy()
     groups.clear()
-    levelOf.clear(); planned.length = 0
+    levelOf.clear(); planned.length = 0; paintOverrides.clear()
   }
 
   return {
     name,
+    get hasVisible() { return shown.length > 0 },
+    setCarPaint(key, paint) {
+      if (paint) paintOverrides.set(key, paint)
+      else paintOverrides.delete(key)
+    },
     async load(url) {
       const next = await gpu.loadSliced(url)
       if (loaded) gpu.destroy(loaded)
