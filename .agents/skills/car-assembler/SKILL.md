@@ -110,6 +110,11 @@ same file loaded again.
   view put the side views 50 mm out (the wheels pull the silhouette fit); against the wheelless mesh views it is 7 to 8 mm.
   `lampmask.py` therefore registers the mesh view to the body and the key view to the mesh view (`cutlamps.to_frame`, the same
   call `glassmask.py` uses; both import it from `cutlamps.py`). Do not write a second registration.
+- A vote that leaves a view out is a vote for the other views (#1002): `lampmask.py` casts rays only for texels within 12 px of a key colour in
+  that view, so a texel the rear view sees square and calls paint got no rear vote, and a side view's sliver of weight (cos 0.2) painted the
+  patrol's deck with tail lamp. `vote_texels` gives each texel that wins a class the vote (value 0) of any view that sees it more squarely than
+  every view that marked it. Do not count the more oblique views: the Furia's front key marks its head lamps and its side key leaves them
+  paint at 45 degrees.
 - The key views are a different size from the mesh views (the Rove's key views 1000 px, its mesh views 836 px): resize the key view to
   the mesh view's size before `fit_frame`, whose scale grid stops at 0.85 to 1.15.
 - `car.glb` has one writer, `paintcheck`. `lampmask` writes `car-masked.glb` and `paintcheck` copies that when `--key-views` is given, so
