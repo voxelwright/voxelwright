@@ -2590,7 +2590,7 @@ export function street(o: {
       if (th.alive === false || (th.controls ?? 'drive') !== 'drive') continue
       const w = o.alive.where(th)
       if (!w || Math.hypot(w.at[0] - eye[0], w.at[2] - eye[2]) > 470) continue
-      const rc = rollingCarOf(th.id ?? (ti + 1), w.at, w.front, th.size, th.state?.speed ?? 0, th.state?.go ?? 0, w.com, th.motor?.front)
+      const rc = rollingCarOf(th.id ?? (ti + 1), w.at, w.front, w.size ?? th.size, th.state?.speed ?? 0, th.state?.go ?? 0, w.com, th.motor?.front)
       if (rc) rollingCars.push(rc)
     }
     const preps: PedPrep[] = []
@@ -3137,9 +3137,20 @@ export function street(o: {
               st!.vx = prefVx * clamped; st!.vz = prefVz * clamped
               const [tx, tz] = separateFromBodies(st!.x + st!.vx * dt, st!.y, st!.z + st!.vz * dt, seed, panicRole || activeThreats.length ? 32 : 24)
               const ng = groundAt(tx, tz)
-              if (Number.isFinite(ng) && ng > -25) {
+              const nfy = Number.isFinite(ng) && ng > -25 ? surfaceFoot(o.land.feet_at(Math.round(tx), Math.round(tz)), ng) : -29
+              let hitWall = false
+              if (mode === 'yield' && Number.isFinite(ng) && ng > -25 && nfy > -25) {
+                const steps = Math.max(1, Math.ceil(Math.hypot(tx - prevX, tz - prevZ)))
+                for (let s = 1; s <= steps; s++) {
+                  const sx = Math.round(prevX + ((tx - prevX) * s) / steps)
+                  const sz = Math.round(prevZ + ((tz - prevZ) * s) / steps)
+                  const sfy = surfaceFoot(o.land.feet_at(sx, sz), groundAt(sx, sz))
+                  if (o.land.world_kind(sx, sfy + 6, sz) !== 0 || o.land.world_kind(sx, sfy + 14, sz) !== 0) { hitWall = true; break }
+                }
+              }
+              if (Number.isFinite(ng) && ng > -25 && !hitWall) {
                 st!.x = tx; st!.z = tz
-                st!.y = surfaceFoot(o.land.feet_at(Math.round(tx), Math.round(tz)), ng)
+                st!.y = nfy
               } else {
                 st!.vx = 0; st!.vz = 0
               }
@@ -3241,7 +3252,7 @@ export function street(o: {
         // At walking/driveway pace (`<= ROLL_YIELD_MAX_SPEED`), keep the vehicle in ORCA too so yielding
         // walkers never clip its bumper or side while stepping clear (#738).
         if (o.vehicleRagdolls && th === o.alive.riding && (th.controls ?? 'drive') === 'drive' && Math.abs(spd) > ROLL_YIELD_MAX_SPEED) continue
-        const box = vehicleBoxCenter(w.at, w.front, th.size, w.com, th.motor?.front)
+        const box = vehicleBoxCenter(w.at, w.front, w.size ?? th.size, w.com, th.motor?.front)
         if (!box) continue
         addBoxObst(box.cx, box.cy, box.cz, box.fx, box.fz, box.hl, box.hw, box.fx * spd, box.fz * spd)
       }
