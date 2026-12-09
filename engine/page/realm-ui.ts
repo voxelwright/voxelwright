@@ -82,6 +82,8 @@ export interface RealmPage extends RealmLookOptions {
         auto: boolean
         setup: GraphicsSetup
         autoDetected?: boolean
+        /** The tier the player chose, where this session lowered it (#941). */
+        chosen?: QualityTier | null
         detected?: QualityTier
         base?: QualityTier
         features?: QualityFeatures
@@ -2565,10 +2567,11 @@ export function realmControls(page: RealmPage) {
         })
       }
     })
-    // Clicking the already-checked tier when Auto is active locks that tier manually (`change` only fires on radio change).
+    // Clicking the already-checked tier when Auto is active locks that tier manually (`change` only fires on radio change);
+    // so does clicking the tier a chosen one was lowered to this session (#941): it becomes the choice kept.
     el.addEventListener('click', () => {
       const cur = res?.get()
-      if (el.checked && cur?.autoDetected && cur.setup === el.value) {
+      if (el.checked && (cur?.autoDetected || (cur?.chosen && cur.chosen !== el.value)) && cur.setup === el.value) {
         if (activeTab !== 'graphics') selectTab('graphics')
         res?.set({ setup: el.value as GraphicsSetup })
         syncRes()

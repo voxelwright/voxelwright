@@ -75,6 +75,11 @@ export interface GraphicsSetupState {
   readonly features: QualityFeatures
   /** Custom's frame-rate limit (the last one set, or the preset's lock Custom started from). */
   readonly limit: FpsLimit
+  /**
+   * The tier the player chose where this session lowered it (`lower`, #941), else null. What is kept stays the
+   * player's choice: the next visit starts from it and is lowered again only if it still does not hold the rate.
+   */
+  readonly chosen: QualityTier | null
 }
 
 export interface GraphicsSetupChoice extends GraphicsSetupState {
@@ -82,6 +87,12 @@ export interface GraphicsSetupChoice extends GraphicsSetupState {
   choose(next: GraphicsSetup, keep?: boolean): void
   /** Re-runs hardware auto-detection, sets `autoDetected = true`, and applies the detected tier live. */
   autoDetect(keep?: boolean): QualityTier
+  /**
+   * This session only: runs `tier` (lower than the chosen one) because the chosen tier does not hold the frame rate
+   * (auto-detect.ts `createAutoSettler`, #941). A detected tier stays detected; a chosen one is still what is kept
+   * (`chosen`). Choosing, auto-detecting or going Custom ends it.
+   */
+  lower(tier: QualityTier): void
   /** A control only Custom shows was used: switches to `custom` from the active tier without jumping. */
   custom(): void
   /** Updates one or more Custom feature toggles (switches to `custom`). */
@@ -116,9 +127,11 @@ export function createGraphicsSetup(
   let autoDetected = first !== 'custom'
   let features: QualityFeatures = qualityFeaturesOf(initialBase)
   let limit: FpsLimit = first === 'custom' ? { fps: 0 } : { fps: wiring.pacing.rate, from: 'performance' }
+  let chosen: QualityTier | null = null
   const { pacing } = wiring
 
   const applyPreset = (tier: QualityTier, saving: boolean, isAuto: boolean) => {
+    chosen = null
     base = tier
     setup = tier
     autoDetected = isAuto
@@ -127,6 +140,7 @@ export function createGraphicsSetup(
   }
 
   const enterCustom = () => {
+    chosen = null
     if (setup === 'custom') return
     setup = 'custom'
     autoDetected = false
@@ -138,6 +152,15 @@ export function createGraphicsSetup(
     get autoDetected() { return autoDetected },
     get features() { return features },
     get limit() { return limit },
+    get chosen() { return chosen },
+    lower(tier) {
+      if (setup === 'custom' || tier === base) return
+      // The player's own choice, from before the first lowering (a detected tier has none: it stays detected).
+      const from = autoDetected ? null : (chosen ?? base)
+      applyPreset(tier, false, autoDetected)
+      chosen = from
+      wiring.changed?.(setup, { autoDetect: autoDetected })
+    },
     choose(next, saving = true) {
       if (!parseSetup(next)) return
       if (next === 'custom') {
@@ -163,6 +186,7 @@ export function createGraphicsSetup(
       else {
         setup = 'custom'
         autoDetected = false
+        chosen = null
       }
       features = { ...features, ...patch }
       wiring.applyTier(base, features, saving)
@@ -210,7 +234,7 @@ export function createGraphicsSetup(
     kept() {
       return {
         v: RESOLUTION_VERSION,
-        setup,
+        setup: chosen ?? setup,
         autoDetect: autoDetected,
         ...(setup === 'custom' ? { base, features: { ...features } } : {}),
         ...(!limit.from || setup === 'custom' ? { limit } : {}),
