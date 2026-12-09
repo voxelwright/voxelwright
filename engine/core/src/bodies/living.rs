@@ -426,9 +426,6 @@ impl Live {
         self.wheel_health = [1.0; 4];
         self.detached_panels = 0;
         self.panel_health = [1.0; 6];
-        for saved in &mut self.detached_panel_cells {
-            saved.clear();
-        }
         self.steer_rad = 0.0;
         self.road_grade = 0.0;
         self.road_cross = 0.0;
@@ -8180,7 +8177,11 @@ mod handling_307_tests {
         let saw_parent_born = records(&bodies.out, BORN).iter().any(|r| r[0] == id);
         assert!(saw_parent_born, "detaching a panel must emit BORN for the updated parent chassis");
 
-        // Repair restores the cleared panel cells back into the parent's coarse grid.
+        // Repair restores the cleared panel cells back into the parent's coarse grid even after a motor retune.
+        let retune = [0.0, 1.0, 90.0, 180.0, 0.55, 0.0, 0.0, 0.0, 0.0, 0.0, 120.0,
+            6.0, 2.0, 3.0, 4.0, 0.0, 1.0, 6.0, 2.0, 15.0, 4.0, 0.0, 1.0,
+            34.0, 2.0, 3.0, 4.0, 1.0, 1.0, 34.0, 2.0, 15.0, 4.0, 1.0, 1.0];
+        assert!(bodies.motor(id, &retune), "retuning motor must succeed");
         bodies.out.clear();
         assert!(bodies.repair(id));
         let parent_repaired = the(&bodies, id);
