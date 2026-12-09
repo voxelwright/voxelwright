@@ -1889,6 +1889,9 @@ export function living(o: {
       }
       const kinds = carved ? carved.kinds : f.kinds
       const surface = carved ? (kept !== undefined ? kept ?? undefined : carved.surface) : rawSurface
+      // (Its glass found first: the part's look is then made and staged in one slice, so nothing made is ever unheld.)
+      const glass = interior ? EMPTY_GLASS : yield* glassSteps(kinds, f.size)
+      stat.glass += glass.length / 3
       let piece: Piece
       yield FRESH
       try {
@@ -1901,8 +1904,6 @@ export function living(o: {
       // Placed by its low corner, so that a part is where `low` says however it is turned.
       piece.born.com = [0, 0, 0]
       piece.cell = 0
-      const glass = interior ? EMPTY_GLASS : yield* glassSteps(kinds, f.size)
-      stat.glass += glass.length / 3
       // Keep unmounted/woken parked vehicle lamps explicitly off (lampAxis = front + 1) so pieces.ts never lights them as generic lamps.
       if ((thing.controls ?? 'drive') === 'drive') {
         piece.lamps = [0, 0, 0, thing.motor.front + 1]
