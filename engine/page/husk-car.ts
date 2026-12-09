@@ -144,10 +144,10 @@ export interface HuskStreetPass {
   /**
    * Cars of the model seen; `drawn` the cars drawn as the mesh (their voxel look hidden: every car once the pack is
    * loaded), of which `visible` are in the frustum and submitted and `culled` are not; `byLevel` the visible cars per
-   * level; draws and triangles this frame (all husk triangles submitted); pipelines; whether the last frame wrote motion
+   * level; `levels` each visible car's [key, level, height in px]; draws and triangles this frame (all husk triangles submitted); pipelines; whether the last frame wrote motion
    * vectors; and how many frames drew its TAA surface pass.
    */
-  stats(): { cars: number; drawn: number; visible: number; culled: number; byLevel: number[]; draws: number; pipelines: number; triangles: number; velocity: boolean; auxFrames: number }
+  stats(): { cars: number; drawn: number; visible: number; culled: number; byLevel: number[]; levels: number[][]; draws: number; pipelines: number; triangles: number; velocity: boolean; auxFrames: number }
   /** Where the model's lamps are (its mask map), for the beams the street casts for every car of the model; null without one. */
   readonly lampAt: VehicleLampAt | null
 }
