@@ -1,17 +1,29 @@
 #!/usr/bin/env bash
-# Run from deploy/ after assembling both targets. Actions supplies the commit and summary file.
+# Run from deploy/ after assembling target folders. Actions supplies the commit and summary file.
+# Usage: bash publish.sh [dev | production]
 set -euo pipefail
+target=${1:-production}
+if [[ -z "${CLOUDFLARE_API_TOKEN:-}" || -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
+  echo "Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID for target '$target'. Configure them in the GitHub environment secrets." >&2
+  exit 1
+fi
 publish() (
   set -e
-  local worker=$1 origin=$2 folder=$3
+  local worker=$1 mode=$2 origin=$3 folder=$4
   local args=(--message "$GITHUB_SHA") pages=() manifest="" pin=""
-  if [[ "$worker" == voxelwright ]]; then
-    args+=(--mode world)
+  if [[ -n "$mode" ]]; then
+    args+=(--mode "$mode")
+  fi
+  if [[ "$mode" == world || "$mode" == world-dev ]]; then
     pin="$(node -p "require('../engine/sf/pilot/current.json').release")"
     manifest="/$(node -p "require('../engine/sf/pilot/current.json').manifest")"
     pages=(/ /current.json "$manifest")
   else
     pages=(/ /blog/ /blog/feed.xml)
+  fi
+  local curl_auth=()
+  if [[ -n "${CF_ACCESS_CLIENT_ID:-}" && -n "${CF_ACCESS_CLIENT_SECRET:-}" ]]; then
+    curl_auth=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
   fi
   local deployed=false
   finish() {
@@ -32,7 +44,7 @@ publish() (
     fi
   }
   trap finish EXIT
-  # Both Workers build into the same .cloudflare/output next to cloudflare.config.ts, so two builds at once wipe each
+  # Workers build into the same .cloudflare/output next to cloudflare.config.ts, so two builds at once wipe each
   # other's output ("no root config found"). Take turns for the build and upload; the live checks still overlap.
   flock .cf-build.lock npx cf deploy "${args[@]}"
   deployed=true
@@ -45,9 +57,9 @@ publish() (
     local path=$1 want_pin=${2:-} attempt status
     for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
       if [[ -n "$want_pin" ]]; then
-        status=$(curl -sS --max-time 30 -o "body.$worker.tmp" -D "headers.$worker.txt" -w '%{http_code}' -H 'Cache-Control: no-cache' "$origin$path" || true)
+        status=$(curl -sS --max-time 30 -o "body.$worker.tmp" -D "headers.$worker.txt" -w '%{http_code}' "${curl_auth[@]}" -H 'Cache-Control: no-cache' "$origin$path" || true)
       else
-        status=$(curl -sS --max-time 30 -o /dev/null -D "headers.$worker.txt" -w '%{http_code}' -H 'Accept-Encoding: br, gzip' "$origin$path" || true)
+        status=$(curl -sS --max-time 30 -o /dev/null -D "headers.$worker.txt" -w '%{http_code}' "${curl_auth[@]}" -H 'Accept-Encoding: br, gzip' "$origin$path" || true)
       fi
       status=${status:-000}
       if [[ "$status" == 200 ]]; then
@@ -67,7 +79,7 @@ publish() (
   }
   local page status
   for page in "${pages[@]}"; do
-    if [[ "$worker" == voxelwright && "$page" == /current.json ]]; then
+    if [[ ( "$mode" == world || "$mode" == world-dev ) && "$page" == /current.json ]]; then
       status=$(get "$page" "$pin")
     else
       status=$(get "$page")
@@ -75,18 +87,31 @@ publish() (
     echo "$origin$page $status"
     test "$status" = 200
   done
-  if [[ "$worker" == voxelwright ]]; then
+  if [[ "$mode" == world || "$mode" == world-dev ]]; then
     grep -qi '^content-encoding: br' "headers.$worker.txt"
     grep -qi "^content-length: $(stat -c%s "$folder$manifest.br")"$'\r'"\?$" "headers.$worker.txt"
   fi
-  echo "- $worker deployed and passed the live check at $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
+  echo "- $worker ($origin) deployed and passed the live check at $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
 )
-# The two Workers are independent, so they deploy and are checked side by side, each with its own scratch files and its
-# own rollback. Each is waited on by itself: one failing never hides the other's outcome, and the step fails if either did.
-echo "Both Workers build one at a time, then are checked side by side; each rolls itself back if its own live check fails." >> "$GITHUB_STEP_SUMMARY"
-publish voxelwright https://voxels.world dist-world 2>&1 | sed -u 's/^/[voxelwright] /' & world=$!
-publish zahynailo https://zahynailo.dev dist 2>&1 | sed -u 's/^/[zahynailo] /' & site=$!
-rc=0
-wait "$world" || rc=1
-wait "$site" || rc=1
-exit $rc
+
+case "$target" in
+  dev)
+    echo "Deploying dev world Worker (voxelwright-dev at https://dev.voxels.world); rolls back if its live check fails." >> "$GITHUB_STEP_SUMMARY"
+    publish voxelwright-dev world-dev https://dev.voxels.world dist-world-dev 2>&1 | sed -u 's/^/[voxelwright-dev] /'
+    ;;
+  production|prod)
+    # The two Workers are independent, so they deploy and are checked side by side, each with its own scratch files and its
+    # own rollback. Each is waited on by itself: one failing never hides the other's outcome, and the step fails if either did.
+    echo "Both Workers build one at a time, then are checked side by side; each rolls itself back if its own live check fails." >> "$GITHUB_STEP_SUMMARY"
+    publish voxelwright world https://voxels.world dist-world 2>&1 | sed -u 's/^/[voxelwright] /' & world=$!
+    publish zahynailo "" https://zahynailo.dev dist 2>&1 | sed -u 's/^/[zahynailo] /' & site=$!
+    rc=0
+    wait "$world" || rc=1
+    wait "$site" || rc=1
+    exit $rc
+    ;;
+  *)
+    echo "Unknown deploy target '$target' (expected 'dev' or 'production')." >&2
+    exit 2
+    ;;
+esac

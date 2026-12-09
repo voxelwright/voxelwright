@@ -120,11 +120,9 @@ function isSameOriginFeedbackPost(request, url) {
 
 export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(Date.now() / 1000) } = {}) {
   const fetcher = (...args) => (fetchImpl ?? globalThis.fetch)(...args)
-  return {
-    async fetch(request, env, ctx) {
-      const url = new URL(request.url)
-      const method = request.method.toUpperCase()
-      const readable = method === 'GET' || method === 'HEAD'
+  async function handleRequest(request, env, ctx, url) {
+    const method = request.method.toUpperCase()
+    const readable = method === 'GET' || method === 'HEAD'
 
       if (url.pathname.startsWith('/api/')) {
         if (hasUnsafePath(url.pathname)) {
@@ -205,6 +203,16 @@ export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(
       }
       if (bay && (plain.status === 200 || plain.status === 304)) answer.headers.set('Cache-Control', BAY_CACHE)
       return answer
+  }
+  return {
+    async fetch(request, env, ctx) {
+      const url = new URL(request.url)
+      const response = await handleRequest(request, env, ctx, url)
+      if ((url.hostname === 'dev.voxels.world' || env?.WORLD_ENV === 'dev') && !response.headers.has('X-Robots-Tag')) {
+        // Every response from handleRequest already passes through secured() with mutable Headers; mutate in place to preserve encodeBody: 'manual'.
+        response.headers.set('X-Robots-Tag', 'noindex, nofollow')
+      }
+      return response
     },
   }
 }

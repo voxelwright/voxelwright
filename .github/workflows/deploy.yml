@@ -1,15 +1,29 @@
 name: deploy
 
-# Build once on main. Check each Worker after publishing it and record its outcome.
+# Push to main auto-deploys the SF realm to dev.voxels.world (when vars.DEV_DEPLOY == 'on').
+# Production deploys (voxels.world + zahynailo.dev) and GitHub Releases run only on manual workflow_dispatch.
 on:
   push:
     branches: [main]
     # What the deployed folder is made from; a merge that changes none of it leaves the site as it is. Markdown
-    # outside the blog's posts is documentation, so a docs-only merge does not redeploy either Worker.
+    # outside the blog's posts is documentation, so a docs-only merge does not redeploy.
     paths: [engine/**, site/**, deploy/**, .github/workflows/deploy.yml, '!**/*.md', site/posts/**]
   workflow_dispatch:
+    inputs:
+      target:
+        description: 'Deploy target (production = voxels.world + zahynailo.dev + release notes; dev = dev.voxels.world)'
+        required: true
+        default: production
+        type: choice
+        options:
+          - production
+          - dev
+      notes:
+        description: 'Optional curated overview notes prepended to the GitHub Release (production only)'
+        required: false
+        type: string
 
-# Read-only by default. Only the release job, after both Workers pass, may write (a tag and a GitHub Release).
+# Read-only by default. Only the release job, after production Workers pass, may write (a tag and a GitHub Release).
 permissions:
   contents: read
 
@@ -17,15 +31,19 @@ env:
   RUST: '1.96'
 
 concurrency:
-  group: deploy
+  group: deploy-${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') == 'production' && 'production' || 'dev' }}
   cancel-in-progress: false
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' && (
+        (github.event_name == 'push' && vars.DEV_DEPLOY == 'on') ||
+        github.event_name == 'workflow_dispatch'
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: production
+    environment: ${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') == 'production' && 'production' || 'staging' }}
     steps:
       # Shallow: the builds read no history (core/build.mjs only needs HEAD's tree). The release job keeps full history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -114,19 +132,38 @@ jobs:
       - run: node sf/build.mjs --br-only releases/,bay/
         working-directory: engine
 
-      # Both asset folders must build before either Worker moves.
-      - run: node assemble.mjs
+      # Assemble target folder(s) before deploying.
+      - name: assemble deploy folders
+        env:
+          TARGET: ${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') || 'dev' }}
+        run: |
+          if [[ "$TARGET" == dev ]]; then
+            node assemble.mjs --dev
+          else
+            node assemble.mjs
+          fi
         working-directory: deploy
-      - name: deploy and check both Workers
-        run: bash publish.sh
+      - name: deploy and check Workers
+        run: bash publish.sh "$TARGET"
         working-directory: deploy
         env:
+          TARGET: ${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') || 'dev' }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DEV_FEEDBACK_DB_ID: ${{ vars.DEV_FEEDBACK_DB_ID }}
+          DEV_FEEDBACK_DB_NAME: ${{ vars.DEV_FEEDBACK_DB_NAME }}
+          DEV_FEEDBACK_R2_NAME: ${{ vars.DEV_FEEDBACK_R2_NAME }}
+          FEEDBACK_R2: ${{ vars.FEEDBACK_R2 }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
 
-  # Runs only after both Workers passed their live checks, with the only write access in this workflow.
+  # Runs only after a manual production deploy passes live checks, with the only write access in this workflow.
   release:
     needs: deploy
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.target || 'production') == 'production'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -140,8 +177,14 @@ jobs:
         with:
           node-version: 25
       - name: record GitHub release
-        run: node release.mjs
+        run: |
+          if [[ -n "$RELEASE_NOTES" ]]; then
+            printf '%s\n' "$RELEASE_NOTES" | node release.mjs --notes-file -
+          else
+            node release.mjs
+          fi
         working-directory: deploy
         env:
           GH_TOKEN: ${{ github.token }}
           DEPLOY_BEFORE_SHA: ${{ github.event.before }}
+          RELEASE_NOTES: ${{ inputs.notes }}
