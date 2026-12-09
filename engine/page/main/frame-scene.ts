@@ -36,7 +36,7 @@ import type { QualityStep } from '../res-governor.ts'
 import type { RestirDIPass } from '../restir.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from '../shader-probe.ts'
 import { DEFAULT_ATMOSPHERE, type SkyLut } from '../sky-lut.ts'
-import { DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, getSkyControls, makeSkyControlsScratch, resolveSkyExposures, type ResolvedSkyExposures } from '../style.ts'
+import { DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, getSkyControls, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, type ResolvedSkyExposures } from '../style.ts'
 import type { Space } from '../space.ts'
 import type { TaaPass } from '../taa.ts'
 import { upscaleJitter, type UpscaleMode } from '../taa-config.ts'
@@ -817,7 +817,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
 
       // 2. Physically based Sky & Atmosphere LUTs (dirty-tracked; ~0.03 ms cached noop).
       // Style C's clear-day sky fades out as the sun nears the horizon (golden hour keeps today's warm sky), unless a fog bank lies on the scene (dawn keeps its clear warm sky).
-      const skyControls = fadeSkyControls(getSkyControls(), Math.max(1 - shown.low, Math.min(1, fogLvl * 2)), skyControlsScratch)
+      const skyControls = fadeSkyControls(getSkyControls(), Math.max(skyDayFade(physSun[1]), Math.min(1, fogLvl * 2)), skyControlsScratch)
       let skyExposure = DEFAULT_SKY_EXPOSURE
       let aerialStrength = 0
       if (skyLutActive && skyLut) {
