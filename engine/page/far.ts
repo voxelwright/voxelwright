@@ -41,6 +41,7 @@ import { LOCKERS, SLOTS } from './lockers.ts'
 import { PACKS_ENABLED } from './pack.ts'
 import { farFetcher } from './far-fetch.ts'
 import { releaseBuffer } from './wasm.ts'
+import { STYLE_C } from './style.ts'
 
 const query = new URLSearchParams(globalThis.location?.search ?? '')
 
@@ -56,6 +57,42 @@ export function samePath(said: string | null | undefined, here: string = globalT
   for (const s of [said, plain]) if (/^[a-z][a-z0-9+.-]*:/i.test(s) || s.includes('//') || s.includes('\\') || /(^|\/)\.\.(\/|$)/.test(s) || /[\u0000-\u001f]/.test(s)) return null
   try { const u = new URL(said, here); return u.origin === new URL(here).origin ? u.href : null } catch { return null }
 }
+
+/**
+ * How a far face is coloured, and the one place `?style=c` changes it (#1101; the far walls of #1103 go here too).
+ * `farPaint` is the colour before light: `wall` the baked face colour, `glass` its style's pane, `pane` the share of
+ * glass at this pixel, `up` the normal's y. `farFill` adds to the lit colour, given the same face lit by the sky alone.
+ * Style off, they are the plain mix of wall and glass and nothing added.
+ *
+ * The bake's glass is near-black (sRGB 36 to 58) and covers a third to three quarters of a tower, and the faces toward
+ * a noon camera are mostly in shade: downtown drew as black slabs, where the plates keep distant buildings mid-value.
+ * Under Style C by day, glass is no darker than a mid blue-grey, a dark wall is lifted to a floor, a wall takes more of
+ * the sky's light, and a pale flat top (a far roof, or pale far ground) comes down toward the near roofs' greys (bay.rs
+ * `roof_tint`). Trees are left alone. By night the face is as it was. Numbers are linear light.
+ */
+const FAR_PAINT = STYLE_C ? /* wgsl */ `
+fn farDay() -> f32 { return 1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0); }
+// Trees keep their own colour: a crown's section, or a face with no windows (style 0) that is plainly greener than it
+// is red or blue. (Some towers' glass was baked greenish too, and has windows.)
+fn farLeaf(wall: vec3f, style: u32) -> bool { return b.whole == 2u || (style == 0u && wall.g > max(wall.r, wall.b) * 1.25); }
+fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f {
+  if (farLeaf(wall, style)) { return mix(wall, glass, pane); }
+  let day = farDay();
+  let y = dot(wall, vec3f(0.2126, 0.7152, 0.0722));
+  // The floor scales the colour, so dark brick stays brick.
+  var face = (wall + vec3f(0.01)) * (sqrt(y * y + 0.2 * 0.2) / (y + 0.01));
+  if (up > 0.5) { face = wall * (min(y, 0.07 + (y - 0.07) * 0.2) / max(y, 0.001)); }
+  return mix(mix(wall, glass, pane), mix(face, max(glass, vec3f(0.15, 0.18, 0.22)), pane), day);
+}
+fn farFill(skyLit: vec3f, wall: vec3f, up: f32, style: u32) -> vec3f {
+  return skyLit * (1.1 * farDay() * f32(abs(up) < 0.5 && !farLeaf(wall, style)));
+}` : /* wgsl */ `
+fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f {
+  return mix(wall, glass, pane);
+}
+fn farFill(skyLit: vec3f, wall: vec3f, up: f32, style: u32) -> vec3f {
+  return vec3f(0.0);
+}`
 
 const CODE = /* wgsl */ `
 struct V {
@@ -97,6 +134,7 @@ ${LOCKERS}
 ${LANDMARK_LIGHT}
 ${NEON_LIGHT}
 ${LEAF_NIGHT}
+${FAR_PAINT}
 struct Out {
   @builtin(position) pos: vec4f,
   @location(0) seen: vec3f,
@@ -276,9 +314,10 @@ fn shadeFar(in: Out) -> vec4f {
     }
   }
   let photoFit = select(1.0, v.light.z, in.surveySkin != 0u);
-  var paint = mix(mix(surface, in.rgb, photoFit), st.glass.rgb, pane);
+  var paint = farPaint(mix(surface, in.rgb, photoFit), st.glass.rgb, pane, in.n.y, in.style);
   var rough = mix(surfaceRoughness, 0.35, pane);
   var col = shade(paint, in.n, rd, v.sun, direct, 1.0, rough, 0.0);
+  ${STYLE_C ? 'col += farFill(shade(paint, in.n, rd, v.sun, 0.0, 1.0, rough, 0.0), in.rgb, in.n.y, in.style);' : ''}
   // The light the faces' colours were fitted under (#423's light.json): the sky's and the ground's light fill times the
   // engine's, the whole gain times brighter. Drawn in the engine's own, the wedge's walls were a third darker than
   // the photograph, and its foreground (100 m on, through the park's lens) darker still. Only in the wedge, where the
@@ -440,7 +479,7 @@ fn neonFar(in: Out) -> vec4f {
   let ay = max(fwidth(fy), 0.0001);
   var pane = within(fract(fx), 0.5 - st.size.z * 0.5, 0.5 + st.size.z * 0.5, ax) * within(fract(fy), 0.26, 0.26 + st.size.w, ay);
   pane = mix(pane, st.size.z * st.size.w, smoothstep(0.3, 0.8, max(ax, ay))) * f32(in.style != 0u && in.style < 14u);
-  let paint = mix(in.rgb, st.glass.rgb, pane);
+  let paint = farPaint(in.rgb, st.glass.rgb, pane, in.n.y, in.style);
   let rough = mix(0.9, 0.35, pane);
   let dist = max(length(in.seen), 1.0);
   let rd = in.seen / dist;
