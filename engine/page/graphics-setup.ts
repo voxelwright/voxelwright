@@ -55,6 +55,8 @@ export interface GraphicsSetupWiring {
   }
   /** Hardware auto-detection (`detectQualityTier(budgetTier)`). Runs before boot and on Auto-detect click. */
   detect(): QualityTier
+  /** Default auto-detected frame rate (60, or 30 when even `min` cannot fit 60 fps on boot, #941). */
+  defaultRate?(): number
   /** Applies the active tier + feature toggles live to the engine (`march`, `main`, `flags`, `passes`). */
   applyTier(tier: QualityTier, features: QualityFeatures, keep: boolean): void
   /** Dynamic resolution on (optional legacy hook; Screen owns dynamic resolution independently). */
@@ -80,6 +82,8 @@ export interface GraphicsSetupState {
    * player's choice: the next visit starts from it and is lowered again only if it still does not hold the rate.
    */
   readonly chosen: QualityTier | null
+  /** Session-only locked frame rate applied when `'min'` is exhausted (`lowerRate`, #941), else null. */
+  readonly loweredRate: number | null
 }
 
 export interface GraphicsSetupChoice extends GraphicsSetupState {
@@ -93,6 +97,11 @@ export interface GraphicsSetupChoice extends GraphicsSetupState {
    * (`chosen`). Choosing, auto-detecting or going Custom ends it.
    */
   lower(tier: QualityTier): void
+  /**
+   * This session only: locks the frame rate (e.g. 30 fps once `'min'` cannot hold 60, #941) without changing the
+   * player's saved `limit`. Ignored in `custom`. Choosing, auto-detecting, setting a limit or going Custom ends it.
+   */
+  lowerRate(fps: number): void
   /** A control only Custom shows was used: switches to `custom` from the active tier without jumping. */
   custom(): void
   /** Updates one or more Custom feature toggles (switches to `custom`). */
@@ -128,10 +137,23 @@ export function createGraphicsSetup(
   let features: QualityFeatures = qualityFeaturesOf(initialBase)
   let limit: FpsLimit = first === 'custom' ? { fps: 0 } : { fps: wiring.pacing.rate, from: 'performance' }
   let chosen: QualityTier | null = null
+  let loweredRate: number | null = null
   const { pacing } = wiring
+
+  const applyLimitToPacer = (next: FpsLimit) => {
+    if (next.from) pacing.setMode(next.from)
+    else pacing.setLimit(next.fps)
+  }
+
+  const clearLoweredRate = () => {
+    if (loweredRate === null) return
+    loweredRate = null
+    applyLimitToPacer(limit)
+  }
 
   const applyPreset = (tier: QualityTier, saving: boolean, isAuto: boolean) => {
     chosen = null
+    clearLoweredRate()
     base = tier
     setup = tier
     autoDetected = isAuto
@@ -141,6 +163,7 @@ export function createGraphicsSetup(
 
   const enterCustom = () => {
     chosen = null
+    clearLoweredRate()
     if (setup === 'custom') return
     setup = 'custom'
     autoDetected = false
@@ -153,6 +176,7 @@ export function createGraphicsSetup(
     get features() { return features },
     get limit() { return limit },
     get chosen() { return chosen },
+    get loweredRate() { return loweredRate },
     lower(tier) {
       if (setup === 'custom' || tier === base) return
       // The player's own choice, from before the first lowering (a detected tier has none: it stays detected).
@@ -160,6 +184,11 @@ export function createGraphicsSetup(
       applyPreset(tier, false, autoDetected)
       chosen = from
       wiring.changed?.(setup, { autoDetect: autoDetected })
+    },
+    lowerRate(fps) {
+      if (setup === 'custom' || !(Number.isFinite(fps) && fps > 0)) return
+      loweredRate = fps
+      pacing.setRate(fps)
     },
     choose(next, saving = true) {
       if (!parseSetup(next)) return
@@ -174,6 +203,10 @@ export function createGraphicsSetup(
     autoDetect(saving = true) {
       const tier = wiring.detect()
       applyPreset(tier, saving, true)
+      if (limit.from) {
+        const rate = wiring.defaultRate?.() ?? 60
+        if (rate !== 60) self.lowerRate(rate)
+      }
       wiring.changed?.(tier, { autoDetect: true })
       if (saving) keep()
       return tier
@@ -196,22 +229,29 @@ export function createGraphicsSetup(
       }
     },
     setLimit(next, saving = true) {
+      loweredRate = null
       limit = next
-      if (next.from) pacing.setMode(next.from)
-      else pacing.setLimit(next.fps)
+      applyLimitToPacer(next)
       if (saving) keep()
     },
     setEngineerRate(fps) {
+      loweredRate = null
       pacing.setRate(fps)
       if (fps === 0) {
         limit = { fps: 0 }
       }
     },
     load(prefs) {
-      if (prefs?.limit) self.setLimit(prefs.limit, false)
-      else pacing.setRate(60)
+      if (prefs?.limit) {
+        limit = prefs.limit
+      } else {
+        limit = { fps: 60, from: 'performance' }
+      }
+      loweredRate = null
+      applyLimitToPacer(limit)
       if (prefs?.setup === 'custom') {
         autoDetected = false
+        chosen = null
         base = prefs.base ?? wiring.detect()
         setup = 'custom'
         features = { ...qualityFeaturesOf(base), ...prefs.features }
@@ -220,6 +260,10 @@ export function createGraphicsSetup(
         applyPreset(prefs.setup as QualityTier, false, false)
       } else {
         applyPreset(wiring.detect(), false, true)
+      }
+      if (!prefs?.limit && autoDetected) {
+        const rate = wiring.defaultRate?.() ?? 60
+        if (rate !== 60) self.lowerRate(rate)
       }
     },
     address(query) {

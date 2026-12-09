@@ -1,7 +1,7 @@
 // Dynamic resolution governor helpers, render-target sizing, quality tiers, upscaler switching, auto-detect runtime wiring, and Settings/console graphics APIs (#255, #704, #811).
 import { offscreen, type Gpu, type Offscreen } from '../../probe/gpu.ts'
-import type { AdapterHints, DisplayHints, GpuRates, MemoryTier, StorageLike } from '../auto-detect.ts'
-import { createAutoDetectController, type AutoDetectController, type BootAutoDetectResult } from '../auto-detect-runtime.ts'
+import { shouldDefaultTo30Fps, type AdapterHints, type DisplayHints, type GpuRates, type MemoryTier, type StorageLike } from '../auto-detect.ts'
+import { createAutoDetectController, type ApplyTierOutcome, type AutoDetectController, type BootAutoDetectResult } from '../auto-detect-runtime.ts'
 import { BUDGET, DEVICE, capCanvasSize } from '../bay.ts'
 import type { DynamicShadows } from '../dynamic-shadows.ts'
 import type { WindowEffect } from '../eggs-pictures.ts'
@@ -55,8 +55,8 @@ export type AutoDetectApi = (() => QualityTier) & {
   readonly rates: GpuRates
   readonly memoryTier: MemoryTier
   readonly probed: boolean
-  /** The session's settler (#941): tiers stepped down, eligible play counted and how long the tier has looked exhausted (ms), and the tier the player chose where it was lowered. */
-  readonly settler: { readonly downshifts: number; readonly activeMs: number; readonly floorMs: number; readonly cpuBoundMs: number; readonly exhaustedMs: number; readonly chosen: QualityTier | null }
+  /** The session's settler (#941): tiers stepped down, eligible play counted and how long the tier has looked exhausted (ms), whether locked to 30, and the tier the player chose where it was lowered. */
+  readonly settler: { readonly downshifts: number; readonly locked30: boolean; readonly activeMs: number; readonly floorMs: number; readonly cpuBoundMs: number; readonly exhaustedMs: number; readonly chosen: QualityTier | null; readonly loweredRate: number | null }
 }
 
 export interface ResolveGraphicsInput {
@@ -76,6 +76,8 @@ export interface GraphicsResolutionSnapshot {
   autoDetected: boolean
   /** The tier the player chose, where this session lowered it (#941); else null. */
   chosen: QualityTier | null
+  /** Session-only locked frame rate once `min` is exhausted (#941); else null. */
+  loweredRate: number | null
   detected: QualityTier
   base: QualityTier
   features: QualityFeatures
@@ -140,6 +142,7 @@ export interface GraphicsSettingsDeps {
     Marcher,
     'whenWarm' | 'fastShade' | 'autotile' | 'gtao' | 'detail' | 'taaMeta' | 'sparseVis' | 'splitRefl' | 'envProbeStats' | 'setEnvProbeSize'
   >
+  readonly farModel?: { detail: number }
   readonly over: Pick<Hud, 'notice'>
   readonly pacing: PacingFeature
   readonly off: ReadonlySet<string>
@@ -262,7 +265,7 @@ export interface GraphicsSettingsController {
 /** Coordinates dynamic resolution, render-target allocation, quality tiers, upscaler state, persistence, and Settings/auto-detect APIs. */
 export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSettingsController {
   const {
-    query, canvas, laid, gpu, device, march, over, pacing, off, phone,
+    query, canvas, laid, gpu, device, march, farModel, over, pacing, off, phone,
     budgetTier, hasCompute, stageWorkbench, podiumHost, eagerAll,
     adapterHints, bootAuto, bootDisplay, bootTier, bootFeatures,
     hasExplicitTier, hasSavedTier, savedResPrefs, savedLegacyGfx, savedUpPrefs,
@@ -432,6 +435,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   let settingsApplying = false
   let pendingSettingsApply = false
   let settingsApplyGen = 0
+  let lastApply: Promise<ApplyTierOutcome> | null = null
   let settingsNoticeClear: (() => void) | void = undefined
   const applyingListeners = new Set<(busy: boolean) => void>()
 
@@ -468,12 +472,13 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     }
   })
 
-  const finishSettingsApply = async (gen: number, startedAt: number, extra: readonly (Promise<unknown> | null)[] = []) => {
+  const finishSettingsApply = async (gen: number, startedAt: number, extra: readonly (Promise<unknown> | null)[] = []): Promise<ApplyTierOutcome> => {
+    let failed = false
     const deadline = startedAt + 15_000
-    const withTimeout = <T>(p: Promise<T>): Promise<T | void> => {
+    const withTimeout = <T>(p: Promise<T>): Promise<T | 'timeout'> => {
       const left = Math.max(0, deadline - performance.now())
-      if (!left) return Promise.resolve()
-      return Promise.race([p, new Promise<void>((r) => setTimeout(r, left))])
+      if (!left) return Promise.resolve('timeout')
+      return Promise.race([p, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), left))])
     }
     const pending: Promise<unknown>[] = [
       march.whenWarm(),
@@ -482,19 +487,25 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     for (const p of getOpeningPasses()) {
       if (p) pending.push(p)
     }
-    if (pending.length) await withTimeout(Promise.allSettled(pending))
-    if (gen !== settingsApplyGen) return
-    // Let one rendered frame submit with the newly warmed pipelines and wait for the GPU queue to drain.
-    await withTimeout(waitForPaint())
-    if (gen !== settingsApplyGen) return
-    if (typeof device.queue.onSubmittedWorkDone === 'function') {
-      await withTimeout(device.queue.onSubmittedWorkDone().catch(() => {}))
+    if (pending.length) {
+      const settled = await withTimeout(Promise.allSettled(pending))
+      if (settled === 'timeout' || settled.some((r) => r.status === 'rejected')) failed = true
     }
-    if (gen !== settingsApplyGen) return
+    if (gen !== settingsApplyGen) return 'superseded'
+    // Let one rendered frame submit with the newly warmed pipelines and wait for the GPU queue to drain.
+    const painted = await withTimeout(waitForPaint())
+    if (painted === 'timeout') failed = true
+    if (gen !== settingsApplyGen) return 'superseded'
+    if (typeof device.queue.onSubmittedWorkDone === 'function') {
+      const drained = await withTimeout(device.queue.onSubmittedWorkDone().then(() => 'ok' as const, () => 'err' as const))
+      if (drained !== 'ok') failed = true
+    }
+    if (gen !== settingsApplyGen) return 'superseded'
     const minWait = 220 - (performance.now() - startedAt)
     if (minWait > 0) await new Promise<void>((r) => setTimeout(r, minWait))
-    if (gen !== settingsApplyGen) return
+    if (gen !== settingsApplyGen) return 'superseded'
     setSettingsApplying(false)
+    return failed ? 'failed' : 'ok'
   }
 
   const setUpscaleMode = (next: UpscaleMode, keep = true) => {
@@ -514,11 +525,11 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
           const startedAt = performance.now()
           pendingSettingsApply = true
           setSettingsApplying(true)
-          void waitForPaint().then(async () => {
-            if (gen !== settingsApplyGen) return
+          lastApply = waitForPaint().then(async (): Promise<ApplyTierOutcome> => {
+            if (gen !== settingsApplyGen) return 'superseded'
             pendingSettingsApply = false
             ensureTaa(next)
-            await finishSettingsApply(gen, startedAt)
+            return await finishSettingsApply(gen, startedAt)
           })
         } else {
           ensureTaa(next)
@@ -625,6 +636,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
 
     const applyGpu = (): Promise<unknown> | null => {
       if (!query.has('detail')) march.detail = features.fastShade ? QUALITY_SPECS.min.marchDetail : 1
+      if (farModel && !query.has('fardetail')) farModel.detail = features.fastShade ? QUALITY_SPECS.min.farDetail : spec.farDetail
       if (fastShadeParam === null) march.fastShade = features.fastShade
       if (autotileParam === null) march.autotile = !features.fastShade
       if (gtaoParam === null) march.gtao = wantVol
@@ -646,20 +658,41 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       const startedAt = performance.now()
       pendingSettingsApply = true
       setSettingsApplying(true)
-      void waitForPaint().then(async () => {
-        if (gen !== settingsApplyGen) return
+      lastApply = waitForPaint().then(async (): Promise<ApplyTierOutcome> => {
+        if (gen !== settingsApplyGen) return 'superseded'
         pendingSettingsApply = false
-        const envResize = applyGpu()
-        await finishSettingsApply(gen, startedAt, [envResize])
+        try {
+          const envResize = applyGpu()
+          return await finishSettingsApply(gen, startedAt, [envResize])
+        } catch (err) {
+          if (gen === settingsApplyGen) setSettingsApplying(false)
+          getTelemetry()?.event('graphics_apply_failed', { tier, error: err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120) })
+          return 'failed'
+        }
       })
     } else {
-      void applyGpu()
+      try {
+        const envResize = applyGpu()
+        if (envResize) {
+          lastApply = Promise.resolve(envResize).then(() => 'ok' as const, () => 'failed' as const)
+        } else if (!pendingSettingsApply) {
+          lastApply = null
+        }
+      } catch (err) {
+        getTelemetry()?.event('graphics_apply_failed', { tier, error: err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120) })
+        lastApply = Promise.resolve('failed')
+      }
     }
   }
 
+  let autoDetectCtrlRef: AutoDetectController | null = null
   const choice = createGraphicsSetup({
     pacing,
     detect: () => autoTier,
+    defaultRate: () =>
+      shouldDefaultTo30Fps(autoDetectCtrlRef ? autoDetectCtrlRef.rates : bootAuto.rates, bootDisplay, bootAuto.memoryTier, autoTier, adapterHints)
+        ? 30
+        : 60,
     applyTier: (tier, features, keep) => applyTier(tier, features, keep),
     changed: (setup, meta) => getTelemetry()?.event('graphics_preset', { setup, ...(meta?.autoDetect !== undefined ? { autoDetect: meta.autoDetect } : {}) }),
   }, () => keepResolution(), bootTier)
@@ -759,12 +792,23 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       }
       if (choice.setup === 'custom') return
       // A tier the player chose that does not hold the rate is lowered for this session; the choice is still kept (#941).
-      if (!choice.autoDetected) { if (lowering) choice.lower(tier); return }
+      if (!choice.autoDetected) {
+        if (lowering) {
+          if (!pendingSettingsApply) lastApply = null
+          choice.lower(tier)
+          return lastApply ?? undefined
+        }
+        return
+      }
+      if (!pendingSettingsApply) lastApply = null
       choice.autoDetect(reason === 'manual-probe')
+      return lastApply ?? undefined
     },
+    applyLock30: () => { choice.lowerRate(30) },
     notify: (msg) => over.notice(msg, 4500),
     telemetry: (event, data) => getTelemetry()?.event(event, data),
   })
+  autoDetectCtrlRef = autoDetectCtrl
 
   const autoDetectApi = (() => choice.autoDetect()) as AutoDetectApi
   autoDetectApi.run = () => {
@@ -781,7 +825,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       enumerable: true,
       get: () => {
         const st = autoDetectCtrl.settler
-        return { downshifts: st.downshifts, activeMs: Math.round(st.activeMs), floorMs: Math.round(st.floorMs), cpuBoundMs: Math.round(st.cpuBoundMs), exhaustedMs: Math.round(st.exhaustedMs), chosen: choice.chosen }
+        return { downshifts: st.downshifts, locked30: st.locked30, activeMs: Math.round(st.activeMs), floorMs: Math.round(st.floorMs), cpuBoundMs: Math.round(st.cpuBoundMs), exhaustedMs: Math.round(st.exhaustedMs), chosen: choice.chosen, loweredRate: choice.loweredRate }
       },
     },
   })
@@ -804,6 +848,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
         setup: choice.setup,
         autoDetected: choice.autoDetected,
         chosen: choice.chosen,
+        loweredRate: choice.loweredRate,
         detected: autoTier,
         base: choice.base,
         features: choice.features,

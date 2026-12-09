@@ -103,6 +103,8 @@ export interface OverlayFrameInput {
   readonly isDebugOrPlain: boolean
   readonly cameraCut: boolean
   readonly taaActive: boolean
+  /** True only when a downstream pass (stylized look theme or DoF) reads overlay `surfaceAux` texels (#957). */
+  readonly overlayAuxNeeded?: boolean
   readonly taaReset: boolean
   readonly upscaleActive: boolean
   readonly upscaleMode: UpscaleMode
@@ -650,24 +652,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
 
   const overlayPass = createOverlayPass()
 
-  const voxelGlassColorAttach1: [GPURenderPassColorAttachment] = [
-    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
-  ]
-  const voxelGlassColorAttach2: [GPURenderPassColorAttachment, GPURenderPassColorAttachment] = [
-    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
-    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
-  ]
-  const voxelGlassDepthAttach: GPURenderPassDepthStencilAttachment = {
-    view: null as unknown as GPUTextureView,
-    depthLoadOp: 'load',
-    depthStoreOp: 'store',
-  }
-  const voxelGlassPassDesc: GPURenderPassDescriptor = {
-    label: 'overlay-voxel-glass',
-    colorAttachments: voxelGlassColorAttach1,
-    depthStencilAttachment: voxelGlassDepthAttach,
-  }
-
   const auxColorAttach: [GPURenderPassColorAttachment] = [
     { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
   ]
@@ -868,6 +852,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         isDebugOrPlain,
         cameraCut,
         taaActive,
+        overlayAuxNeeded = false,
         taaReset,
         upscaleActive,
         upscaleMode,
@@ -1100,16 +1085,20 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
         if (!heroEntriesScratch.length) return undefined
         heroEntriesScratch.sort(compareDepthDesc)
-        // Each hero with see-through glass costs two copies of the target and two passes (`recordHeroGlass`): with the
-        // street's cars drawn as meshes, only the nearest `heroGlassMax` keep it and the rest draw dark smoked panes.
-        // The same rule for an awake car and a sleeping one, so waking changes nothing (#584).
+        // Each hero with see-through glass costs behind-pane copies and glass passes (`recordHeroGlass`): only skins that
+        // actually carry glass (`skin.hasGlass !== false`, skipping opaque sub-meshes like cockpit/engine bay) count
+        // toward `HERO_GLASS_MAX` and trigger `recordHeroGlass` (#584, #957).
         if (getStreetMeshOn()) {
           let glassyCount = 0
-          for (let i = 0; i < heroEntriesScratch.length; i++) if (!heroEntriesScratch[i].instance.opaqueGlass) glassyCount++
+          for (let i = 0; i < heroEntriesScratch.length; i++) {
+            const inst = heroEntriesScratch[i].instance
+            if (!inst.opaqueGlass && inst.skin.hasGlass !== false) glassyCount++
+          }
           if (glassyCount > HERO_GLASS_MAX) {
             heroGlassyScratch.length = 0
             for (let i = 0; i < heroEntriesScratch.length; i++) {
-              if (!heroEntriesScratch[i].instance.opaqueGlass) heroGlassyScratch.push(heroEntriesScratch[i])
+              const inst = heroEntriesScratch[i].instance
+              if (!inst.opaqueGlass && inst.skin.hasGlass !== false) heroGlassyScratch.push(heroEntriesScratch[i])
             }
             heroGlassyScratch.sort(compareDistAsc)
             heroGlassSkinSet.clear()
@@ -1117,7 +1106,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             let overrideIdx = 0
             for (let i = 0; i < heroEntriesScratch.length; i++) {
               const inst = heroEntriesScratch[i].instance
-              if (!inst.opaqueGlass && !heroGlassSkinSet.has(inst.skin as unknown as object)) {
+              if (!inst.opaqueGlass && inst.skin.hasGlass !== false && !heroGlassSkinSet.has(inst.skin as unknown as object)) {
                 heroEntriesScratch[i].instance = acquireOpaqueInstance(overrideIdx++, inst)
               }
             }
@@ -1125,10 +1114,14 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
         heroFlatInstancesScratch.length = 0
         heroGlassSkinsScratch.length = 0
+        heroGlassSkinSet.clear()
         for (let i = 0; i < heroEntriesScratch.length; i++) {
           const inst = heroEntriesScratch[i].instance
           heroFlatInstancesScratch.push(inst)
-          if (!inst.opaqueGlass) heroGlassSkinsScratch.push(inst.skin)
+          if (!inst.opaqueGlass && inst.skin.hasGlass !== false && !heroGlassSkinSet.has(inst.skin as unknown as object)) {
+            heroGlassSkinSet.add(inst.skin as unknown as object)
+            heroGlassSkinsScratch.push(inst.skin)
+          }
         }
         const prevView = temporal?.prevView
         let prevVP: Float32Array | undefined
@@ -1213,28 +1206,59 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         target: Offscreen,
         prepared: HeroPrepResult,
         reflected: boolean,
+        tailVoxelGlass = false,
       ): void => {
-        for (let index = 0; index < prepared.glassSkins.length; index++) {
-          const skin = prepared.glassSkins[index]
-          heroGlassSkinSet.clear()
-          heroGlassSkinSet.add(skin)
-          for (let si = 0; si < 2; si++) {
-            const side = HERO_GLASS_SIDES[si]
-            const copy = heroSceneCopy(enc, target, reflected, !reflected && activeProbe ? 2 * index + side - 1 : 0)
-            if (!reflected && taaActive) {
-              glassColorAttach2[0].view = target.color
-              glassColorAttach2[1].view = march.velocityView
-              glassPassDesc.colorAttachments = glassColorAttach2
-            } else {
-              glassColorAttach1[0].view = target.color
-              glassPassDesc.colorAttachments = glassColorAttach1
+        if (!prepared.glassSkins.length) return
+        if (reflected || activeProbe) {
+          for (let index = 0; index < prepared.glassSkins.length; index++) {
+            const skin = prepared.glassSkins[index]
+            heroGlassSkinSet.clear()
+            heroGlassSkinSet.add(skin)
+            const lastSkin = index === prepared.glassSkins.length - 1
+            for (let si = 0; si < 2; si++) {
+              const side = HERO_GLASS_SIDES[si]
+              const copy = heroSceneCopy(enc, target, reflected, !reflected && activeProbe ? 2 * index + side - 1 : 0)
+              if (!reflected && taaActive) {
+                glassColorAttach2[0].view = target.color
+                glassColorAttach2[1].view = march.velocityView
+                glassPassDesc.colorAttachments = glassColorAttach2
+              } else {
+                glassColorAttach1[0].view = target.color
+                glassPassDesc.colorAttachments = glassColorAttach1
+              }
+              glassDepthAttach.view = target.depth
+              const pass = enc.beginRenderPass(glassPassDesc)
+              pass.setViewport(0, 0, target.size[0], target.size[1], 0, 1)
+              prepared.frame.recordGlass(pass, copy, heroGlassSkinSet as unknown as ReadonlySet<typeof skin>, side)
+              if (lastSkin && si === 1 && tailVoxelGlass && falling) falling.recordGlass(pass)
+              pass.end()
             }
-            glassDepthAttach.view = target.depth
-            const pass = enc.beginRenderPass(glassPassDesc)
-            pass.setViewport(0, 0, target.size[0], target.size[1], 0, 1)
-            prepared.frame.recordGlass(pass, copy, heroGlassSkinSet as unknown as ReadonlySet<typeof skin>, side)
-            pass.end()
           }
+          return
+        }
+        // Normal street play: batch all glassy skins into 2 passes total (all far-side panes, then all near-side panes)
+        // instead of 2 full-screen load/store TBDR passes per skin (#957). When two nearby (< 26 m) glassy cars overlap
+        // in screen space, the nearer car's same-side pane reads the pre-side scene copy — intentional TBDR tradeoff to
+        // bound hero-glass copies/passes to 2 regardless of car count; podium reflections and probes stay per-skin above.
+        heroGlassSkinSet.clear()
+        for (let index = 0; index < prepared.glassSkins.length; index++) heroGlassSkinSet.add(prepared.glassSkins[index])
+        for (let si = 0; si < 2; si++) {
+          const side = HERO_GLASS_SIDES[si]
+          const copy = heroSceneCopy(enc, target, reflected, 0)
+          if (!reflected && taaActive) {
+            glassColorAttach2[0].view = target.color
+            glassColorAttach2[1].view = march.velocityView
+            glassPassDesc.colorAttachments = glassColorAttach2
+          } else {
+            glassColorAttach1[0].view = target.color
+            glassPassDesc.colorAttachments = glassColorAttach1
+          }
+          glassDepthAttach.view = target.depth
+          const pass = enc.beginRenderPass(glassPassDesc)
+          pass.setViewport(0, 0, target.size[0], target.size[1], 0, 1)
+          prepared.frame.recordGlass(pass, copy, heroGlassSkinSet as unknown as ReadonlySet<HeroSkin>, side)
+          if (si === 1 && tailVoxelGlass && falling) falling.recordGlass(pass)
+          pass.end()
         }
       }
 
@@ -1419,7 +1443,15 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0)
       overlayPasses.mask = overlayMask
       overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0) + (drawHusk ? 1 : 0)
-      overlayPasses.passes = (overlayMask ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + 2 * (mainHero?.glassSkins.length ?? 0) + (mainHero && drawPieces ? 1 : 0) + ((mainHero || drawSource) && taaActive ? 1 : 0) + (drawHusk && taaActive ? 1 : 0)
+      // TSR (`taa.ts`) and albedo-preserving bloom (`looks.ts` `brightAlbedo`) only read `surfaceAux` on marched
+      // world pixels (`isMarchedDepth` / `lookIsMarched`), never overlays; skip the extra overlay aux geometry passes
+      // unless a stylized look theme or DoF actually reads overlay `surfaceAux` (#957).
+      const runOverlayAux = taaActive && overlayAuxNeeded && !off.has('heroAux')
+      const drawVoxelGlass = Boolean(drawPieces && falling?.hasGlass)
+      const hasHeroGlass = Boolean(mainHero && mainHero.glassSkins.length > 0 && !off.has('heroGlass'))
+      const heroGlassPasses = hasHeroGlass && mainHero ? (activeProbe ? 2 * mainHero.glassSkins.length : 2) : 0
+      const inlineCarplay = Boolean(overlayMask && !indoors && !off.has('pieces') && !off.has('carplay') && getCarplayUnit()?.prepareMips(encoder))
+      overlayPasses.passes = (overlayMask ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + heroGlassPasses + ((mainHero || drawSource) && runOverlayAux ? 1 : 0) + (drawHusk && runOverlayAux ? 1 : 0) + (drawPeople && folk?.hasSkinned && runOverlayAux ? 1 : 0)
       if (overlayMask) {
         if (indoors) {
           // Clear street-level world glass panes so exterior buildings never tint interior walls or NPCs via behindPane().
@@ -1436,6 +1468,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawWheels && carWheels) carWheels.record(pass)
         if (drawPieces && falling) { falling.record(pass); drewPieces = true }
         heroFrame?.recordOpaque(pass)
+        if (inlineCarplay) {
+          getCarplayUnit()?.record(pass, to, v, seconds, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, Boolean(taaActive && overlayTemporal.writeVelocity), overlayTemporal)
+        }
         if (drawSource && sourceDisplay) sourceDisplay.record(pass)
         if (drawHusk && husk) husk.record(pass)
         if (drawSigns && neighborhood) neighborhood.recordSigns(pass)
@@ -1449,29 +1484,13 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawTubes) march.tubeLights.record(tail)
         if (drawBeacons) racing?.recordBeacons(tail)
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
-        if (!mainHero && drawPieces && falling) falling.recordGlass(tail)
+        if (!hasHeroGlass && drawVoxelGlass && falling) falling.recordGlass(tail)
         if (drawSource && sourceDisplay) sourceDisplay.recordGlass?.(tail)
         if (drawHusk && husk) husk.recordGlass(tail)
         tail.end()
         if (mainHero) {
-          if (!off.has('carplay')) drawCarplay(encoder, to, v, seconds, taaActive, overlayTemporal)
-          if (!off.has('heroGlass')) recordHeroGlass(encoder, to, mainHero, false)
-          if (drawPieces && falling) {
-            if (taaActive) {
-              voxelGlassColorAttach2[0].view = to.color
-              voxelGlassColorAttach2[1].view = march.velocityView
-              voxelGlassPassDesc.colorAttachments = voxelGlassColorAttach2
-            } else {
-              voxelGlassColorAttach1[0].view = to.color
-              voxelGlassPassDesc.colorAttachments = voxelGlassColorAttach1
-            }
-            voxelGlassDepthAttach.view = to.depth
-            const glass = encoder.beginRenderPass(voxelGlassPassDesc)
-            glass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
-            falling.recordGlass(glass)
-            glass.end()
-          }
-          if (taaActive && !off.has('heroAux')) {
+          if (hasHeroGlass) recordHeroGlass(encoder, to, mainHero, false, drawVoxelGlass)
+          if (runOverlayAux) {
             auxColorAttach[0].view = march.surfaceAuxView
             auxDepthAttach.view = to.depth
             const aux = encoder.beginRenderPass(auxPassDesc)
@@ -1479,7 +1498,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             mainHero.frame.recordAux(aux)
             aux.end()
           }
-        } else if (drawSource && sourceDisplay && taaActive) {
+        } else if (drawSource && sourceDisplay && runOverlayAux) {
           auxColorAttach[0].view = march.surfaceAuxView
           auxDepthAttach.view = to.depth
           const aux = encoder.beginRenderPass(auxPassDesc)
@@ -1487,12 +1506,12 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           sourceDisplay.recordAux(aux)
           aux.end()
         }
-        if (drawHusk && husk && taaActive) {
+        if (drawHusk && husk && runOverlayAux) {
           auxColorAttach[0].view = march.surfaceAuxView; auxDepthAttach.view = to.depth
           const aux = encoder.beginRenderPass(auxPassDesc)
           aux.setViewport(0, 0, to.size[0], to.size[1], 0, 1); husk.recordAux(aux); aux.end()
         }
-        if (drawPeople && folk?.hasSkinned && taaActive) {
+        if (drawPeople && folk?.hasSkinned && runOverlayAux) {
           auxColorAttach[0].view = march.surfaceAuxView; auxDepthAttach.view = to.depth
           const aux = encoder.beginRenderPass(auxPassDesc)
           aux.setViewport(0, 0, to.size[0], to.size[1], 0, 1); folk.recordAux(aux); aux.end()
@@ -1519,7 +1538,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           }
         }
       }
-      if (!mainHero && !indoors && !off.has('pieces') && !off.has('carplay')) {
+      if (!overlayMask && !indoors && !off.has('pieces') && !off.has('carplay')) {
         drawCarplay(encoder, to, v, seconds, taaActive, overlayTemporal)
       }
       const census = overlayPasses.census
