@@ -605,7 +605,7 @@
   "guide/deploy.md": {
     "deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint|FEEDBACK_LIMITER|headSamplingRate",
     "deploy/worker.mjs": "lines:^export const WEATHER|cacheTtlByStatus|status: 406|max-age=31536000|pathname === '/weather'",
-    "deploy/feedback-store.mjs": "lines:^export const FEEDBACK_DAILY|RELEASE_BUDGET_SQL|const later|underAddressRate|await r2.put\\(key|return later\\(503",
+    "deploy/feedback-store.mjs": "lines:^export const FEEDBACK_DAILY|nth <= FEEDBACK_DAILY|RELEASE_BUDGET_SQL|const later|underAddressRate|await r2.put\\(key|return later\\(503",
     "engine/page/recorder.ts": "lines:const permanent = res.status",
     "deploy/encoding.mjs": "file",
     "deploy/assemble.mjs": "lines:^const SENT_BY_WORKER|^const BROTLI_ONLY_BINARY|all.length > 20000|biggest > 25|^if \\(!existsSync|^const worldOrigin|data-public-release",

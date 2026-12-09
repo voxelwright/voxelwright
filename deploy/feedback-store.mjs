@@ -712,6 +712,11 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
   const id = makeReportId(now)
   const spatial = deriveCityAndCell(meta)
   const datePrefix = createdAt.slice(0, 10)
+  // The report is prepared before the claim: between the claim and the row only guarded writes run.
+  const normalizedCategory = category || (hasPin ? 'spot' : 'other')
+  const storedMessage = message || (normalizedCategory === 'spot' ? 'This spot looks wrong' : normalizedCategory === 'bug' ? 'Bug / glitch' : normalizedCategory === 'feature' ? 'Request a place / feature' : 'Pinned spot')
+  const anomalies = Array.isArray(meta?.anomalies) ? meta.anomalies.slice(-12) : []
+  const contextJson = buildBoundedContextJson(meta, spatial, anomalies)
   let nth
   try {
     nth = await claimDailyReport(db, datePrefix)
@@ -722,11 +727,6 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
   const r2 = nth <= FEEDBACK_DAILY_BLOBS ? env.FEEDBACK_R2 || null : null
   let traceKey = r2 && traceBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${traceBlob.ext}` : null
   let shotKey = r2 && shotBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${shotBlob.ext}` : null
-
-  const normalizedCategory = category || (hasPin ? 'spot' : 'other')
-  const storedMessage = message || (normalizedCategory === 'spot' ? 'This spot looks wrong' : normalizedCategory === 'bug' ? 'Bug / glitch' : normalizedCategory === 'feature' ? 'Request a place / feature' : 'Pinned spot')
-  const anomalies = Array.isArray(meta?.anomalies) ? meta.anomalies.slice(-12) : []
-  const contextJson = buildBoundedContextJson(meta, spatial, anomalies)
 
   const r2Meta = {
     cityId: spatial.city_id,
