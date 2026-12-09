@@ -133,8 +133,10 @@ export async function driveStandIn(modPath, seed, seconds = SECONDS) {
             car.z += Math.sin(car.h) * car.v * dt
           }
           const before = { calls: street.count.calls, roads: street.count.roads, probes: street.count.probes }
+          const t0 = performance.now()
           timer?.()
-          perTick.push({ calls: street.count.calls - before.calls, roads: street.count.roads - before.roads, probes: street.count.probes - before.probes })
+          const ms = performance.now() - t0
+          perTick.push({ calls: street.count.calls - before.calls, roads: street.count.roads - before.roads, probes: street.count.probes - before.probes, ms })
         }
       }
       return vm.runInContext(`(${src})`, ctx)(a)
@@ -143,7 +145,7 @@ export async function driveStandIn(modPath, seed, seconds = SECONDS) {
   const chase = await runHighSpeedDriveBeat(page, { durationSec: 0, seed, waypoints: NIGHT_CHASE_WAYPOINTS, targetKmh: 165, weave: true })
   const first = perTick.findIndex((p) => p.calls > 0)
   const after = perTick.slice(first + 1)
-  const worst = after.reduce((m, p) => (p.roads > m.roads ? p : m), { roads: 0, calls: 0, probes: 0 })
+  const worst = after.reduce((m, p) => (p.roads > m.roads ? p : m), { roads: 0, calls: 0, probes: 0, ms: 0 })
   return {
     chase,
     inputs,
@@ -151,6 +153,11 @@ export async function driveStandIn(modPath, seed, seconds = SECONDS) {
     firstLook: perTick[first]?.roads ?? 0,
     worstTick: worst,
     mostProbes: Math.max(0, ...after.map((p) => p.probes)),
+    // Wall time on this machine, without the street's clearance probes (the stand-in has none): a floor, not a gate.
+    // (The tick taking the most roads, and the 99th percentile of ticks after the first 100: Node's own JIT and
+    // collector pauses make the slowest tick noise.)
+    worstMs: Math.round(worst.ms * 1000) / 1000,
+    p99Ms: Math.round((after.slice(100).map((p) => p.ms).sort((x, y) => x - y)[Math.floor((after.length - 100) * 0.99)] ?? 0) * 1000) / 1000,
     meanRoads: Math.round(after.reduce((s, p) => s + p.roads, 0) / Math.max(1, after.length)),
   }
 }
@@ -161,7 +168,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   for (const seed of [1, 2, 3]) {
     const got = await driveStandIn(resolve(here, 'test', 'scenarios.mjs'), seed)
     const { distM, unsticks, visited } = got.chase
-    console.log(`seed ${seed}: drove ${distM} m, ${unsticks} unsticks, ${visited.length} waypoints; the first look returned ${got.firstLook} roads; after it the most in one tick was ${got.worstTick.roads} (${got.worstTick.calls} asks), ${got.mostProbes} new probes at most, ${got.meanRoads} a tick on average; inputs ${got.hash}`)
+    console.log(`seed ${seed}: drove ${distM} m, ${unsticks} unsticks, ${visited.length} waypoints; the first look returned ${got.firstLook} roads; after it the most in one tick was ${got.worstTick.roads} (${got.worstTick.calls} asks), ${got.mostProbes} new probes at most, ${got.meanRoads} a tick on average, its tick ${got.worstMs} ms here, p99 ${got.p99Ms} ms; inputs ${got.hash}`)
     assert.ok(distM > 800 && unsticks >= 1 && visited.length >= 2, `seed ${seed}: the stand-in chase did not drive, unstick and move between waypoints, so it proves nothing`)
     const bound = Math.floor(got.firstLook * TICK_SHARE)
     if (got.worstTick.roads > bound) {
@@ -171,7 +178,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     if (against) {
       const other = await driveStandIn(resolve(against), seed)
       const same = other.hash === got.hash && other.inputs.length === got.inputs.length
-      console.log(`  against ${against}: inputs ${other.hash}, ${same ? 'the same' : 'DIFFERENT'} (${got.inputs.length} and ${other.inputs.length} inputs; the most roads in one tick there ${other.worstTick.roads})`)
+      console.log(`  against ${against}: inputs ${other.hash}, ${same ? 'the same' : 'DIFFERENT'} (${got.inputs.length} and ${other.inputs.length} inputs; the most roads in one tick there ${other.worstTick.roads}, its tick ${other.worstMs} ms, p99 ${other.p99Ms} ms)`)
       if (!same) {
         const k = got.inputs.findIndex((l, i) => l !== other.inputs[i])
         console.log(`  first difference at input ${k}: here "${got.inputs[k]}", there "${other.inputs[k]}"`)

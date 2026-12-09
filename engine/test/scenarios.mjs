@@ -309,15 +309,18 @@ export async function runHighSpeedDriveBeat(page, {
     const setBoost = (on) => { if (on !== state.boost) { e.input.hold('ShiftLeft', on); state.boost = on } }
     const releaseAll = () => { setSteer(0); setGas(false); setBrake(false); setBoost(false) }
 
-    // The roads the driver knows, kept between ticks and topped up a few at a time (#974). The street's `roads()` copies
-    // and clearance-probes every road it returns, so one 300 m look every 1.4 s held the page's thread 5 to 7 ms (M1
-    // Pro) and up to 8.9 ms on a ROG Ally, voiding play-gate runs. Instead: one whole look on the first tick, then at
-    // most ROAD_ASKS small asks a tick, each round one 70 m cell. The driver reads roads within 160 m of the car (the
-    // fallback 160 m, the unstick 110 m, the next roads at a road's end within 160 m), so every cell within that plus a
-    // cell's reach is kept fresh (asked again after 1.4 s, as the whole look was), and cells out to KNOW_R are known
-    // ahead, so even an unstick's jump (up to 115 m) lands among known roads.
+    // The roads the driver knows, kept between ticks and topped up a little at a time (#974). The street's `roads()`
+    // copies and clearance-probes every road it returns, so one 300 m look every 1.4 s held the page's thread 5 to 7 ms
+    // (M1 Pro) and up to 8.9 ms on a ROG Ally, voiding play-gate runs. Instead: one whole look on the first tick, then at
+    // most two small asks a tick (the nearest cell not yet known, the stalest near one), each round one 70 m cell. The
+    // driver reads roads within 160 m of the car (the fallback 160 m, the unstick 110 m, the next roads at a road's end
+    // within 160 m), so every cell within that plus a cell's reach is asked again after 1.4 s, as the whole look was,
+    // and cells out to KNOW_R are known ahead, so even an unstick's jump (up to 115 m) lands among known roads. Over the
+    // same roads it drives as the whole look did: test/drive-road-asks.mjs.
     const ROAD_CELL = 700, ROAD_REACH = Math.ceil(ROAD_CELL / Math.SQRT2), ROAD_NEED = 1600, ROAD_FRESH_MS = 1400
-    const KNOW_R = ROAD_NEED + ROAD_REACH + 1160, FORGET_R = KNOW_R + 1000, ROAD_ASKS = 2
+    const KNOW_R = ROAD_NEED + ROAD_REACH + 1160, FORGET_R = KNOW_R + 1000
+    // A cell's number (SF's cells are 0 to about 1.3 million, so i and j are under 4096 at 70 m).
+    const cellKey = (i, j) => i * 4096 + j
     const drivable = (r) => r.open !== false && !(r.flags & 4) && r.line && r.line.length >= 4
     const askRoads = (x, z, r) => {
       const got = e.street?.roads?.(x, z, r) ?? []
@@ -336,32 +339,29 @@ export async function runHighSpeedDriveBeat(page, {
         const j0 = Math.floor((cz - 3000) / ROAD_CELL), j1 = Math.floor((cz + 3000) / ROAD_CELL)
         for (let i = i0; i <= i1; i++) {
           for (let j = j0; j <= j1; j++) {
-            if (Math.hypot((i + 0.5) * ROAD_CELL - cx, (j + 0.5) * ROAD_CELL - cz) <= 3000 - ROAD_REACH) state.cells.set(`${i},${j}`, now)
+            if (Math.hypot((i + 0.5) * ROAD_CELL - cx, (j + 0.5) * ROAD_CELL - cz) <= 3000 - ROAD_REACH) state.cells.set(cellKey(i, j), now)
           }
         }
         return
       }
       const i0 = Math.floor((cx - KNOW_R) / ROAD_CELL), i1 = Math.floor((cx + KNOW_R) / ROAD_CELL)
       const j0 = Math.floor((cz - KNOW_R) / ROAD_CELL), j1 = Math.floor((cz + KNOW_R) / ROAD_CELL)
-      for (let ask = 0; ask < ROAD_ASKS; ask++) {
-        // First the nearest cell not yet known, then the stalest near one.
-        let newKey = null, newD = Infinity, newX = 0, newZ = 0, oldKey = null, oldAge = ROAD_FRESH_MS - 1, oldX = 0, oldZ = 0
-        for (let i = i0; i <= i1; i++) {
-          for (let j = j0; j <= j1; j++) {
-            const x = (i + 0.5) * ROAD_CELL, z = (j + 0.5) * ROAD_CELL, d = Math.hypot(x - cx, z - cz)
-            if (d > KNOW_R) continue
-            const key = `${i},${j}`, at = state.cells.get(key)
-            if (at === undefined) {
-              if (d < newD) { newD = d; newKey = key; newX = x; newZ = z }
-            } else if (d <= ROAD_NEED + ROAD_REACH && now - at > oldAge) {
-              oldAge = now - at; oldKey = key; oldX = x; oldZ = z
-            }
+      // At most two asks a tick: the nearest cell not yet known, and the stalest near one.
+      let newKey = -1, newD = Infinity, newX = 0, newZ = 0, oldKey = -1, oldAge = ROAD_FRESH_MS, oldX = 0, oldZ = 0
+      for (let i = i0; i <= i1; i++) {
+        for (let j = j0; j <= j1; j++) {
+          const x = (i + 0.5) * ROAD_CELL, z = (j + 0.5) * ROAD_CELL, d = Math.hypot(x - cx, z - cz)
+          if (d > KNOW_R) continue
+          const key = cellKey(i, j), at = state.cells.get(key)
+          if (at === undefined) {
+            if (d < newD) { newD = d; newKey = key; newX = x; newZ = z }
+          } else if (d <= ROAD_NEED + ROAD_REACH && now - at >= oldAge) {
+            oldAge = now - at; oldKey = key; oldX = x; oldZ = z
           }
         }
-        if (newKey) { askRoads(newX, newZ, ROAD_REACH); state.cells.set(newKey, now) }
-        else if (oldKey) { askRoads(oldX, oldZ, ROAD_REACH); state.cells.set(oldKey, now) }
-        else break
       }
+      if (newKey >= 0) { askRoads(newX, newZ, ROAD_REACH); state.cells.set(newKey, now) }
+      if (oldKey >= 0) { askRoads(oldX, oldZ, ROAD_REACH); state.cells.set(oldKey, now) }
       if (state.ticks % 32 === 0) {
         // Forget what is far behind: a road the driver could read has its start within ROAD_NEED + its length.
         for (const [key, r] of state.known) {
@@ -370,7 +370,7 @@ export async function runHighSpeedDriveBeat(page, {
           if (Math.hypot(r.line[0] - cx, r.line[1] - cz) > FORGET_R + len) state.known.delete(key)
         }
         for (const key of state.cells.keys()) {
-          const [i, j] = key.split(',').map(Number)
+          const i = Math.floor(key / 4096), j = key % 4096
           if (Math.hypot((i + 0.5) * ROAD_CELL - cx, (j + 0.5) * ROAD_CELL - cz) > FORGET_R) state.cells.delete(key)
         }
       }
