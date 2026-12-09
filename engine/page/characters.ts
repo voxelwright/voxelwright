@@ -54,6 +54,8 @@ const FRAME_DYN_ON = 47
  * receiver, for before/after frames and for the detectors in `test/character-shadow.mjs`.
  */
 const SKINNED_SHADOWS_DEFAULT = typeof location === 'undefined' || new URLSearchParams(location.search).get('charShadows') !== '0'
+/** `?charDebug=ao` draws only the characters' ambient occlusion term (white = open, black = enclosed). */
+const DEBUG_AO = typeof location !== 'undefined' && new URLSearchParams(location.search).get('charDebug') === 'ao'
 /** How far a body reaches sideways from the line through its feet (cells): an arm held out, a step. */
 const CASTER_REACH = 12
 /** How high a body reaches above its feet (cells): 17.6 standing, a raised hand or a jump above that. */
@@ -100,7 +102,9 @@ struct FrameU {
   prevVp: mat4x4f,
   eye: vec3f, hasPrevCam: f32,
   ndcJitter: vec2f, res: vec2f,
-  block: vec2f, lamps: f32, pad0: f32,
+  block: vec2f, lamps: f32,
+  // 1: draw only the ambient occlusion term (?charDebug=ao), to look at the bake on its own
+  debugAo: f32,
   // xyz: the anchor that every position here is relative to (absolute cells), w: dynamic sun shadow map is live
   anchor: vec3f, dynOn: f32,
 }
@@ -110,7 +114,8 @@ struct CharInst {
   jointOffset: u32,
   jointCount: u32,
   feetY: f32,
-  pad1: f32,
+  // 1 when the model carries a baked per-vertex ambient occlusion (#1066), else the height ramp stands in for it
+  hasAo: f32,
 }
 @group(0) @binding(0) var<uniform> u: FrameU;
 @group(0) @binding(1) var<storage, read> instances: array<CharInst>;
@@ -203,6 +208,8 @@ struct VertOut {
   @location(4) currClip: vec4f,
   @location(5) prevClip: vec4f,
   @location(6) @interpolate(flat) feetY: f32,
+  @location(7) ao: f32,
+  @location(8) @interpolate(flat) hasAo: f32,
 }
 
 @vertex fn vs(
@@ -213,6 +220,7 @@ struct VertOut {
   @location(3) uv: vec2f,
   @location(4) joints: vec4<u32>,
   @location(5) weights: vec4f,
+  @location(6) aoIn: vec4f,
 ) -> VertOut {
   let inst = instances[instIdx];
   let sm = skinMatrix(inst.jointOffset, inst.jointCount, joints, weights, false);
@@ -239,6 +247,8 @@ struct VertOut {
   out.currClip = currClip;
   out.prevClip = prevClip;
   out.feetY = inst.feetY;
+  out.ao = aoIn.x;
+  out.hasAo = inst.hasAo;
   return out;
 }
 
@@ -282,7 +292,15 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
       direct *= sampleDynamicSunShadow(in.worldPos + u.anchor, geomN);
     }
   }
-  let open = clamp(0.65 + 0.025 * (in.worldPos.y - in.feetY) + 0.2 * n.y, 0.48, 1.0);
+  // Ambient occlusion: the pack's bind-pose bake (armpits, collars, under brims, between the legs), with only a small
+  // darkening where the feet meet the ground; a model without the bake keeps the old height ramp.
+  let aboveFeet = in.worldPos.y - in.feetY;
+  var open = clamp(0.65 + 0.025 * aboveFeet + 0.2 * n.y, 0.48, 1.0);
+  if (in.hasAo > 0.5) {
+    open = clamp(in.ao, 0.0, 1.0) * mix(0.75, 1.0, smoothstep(0.0, 3.0, aboveFeet));
+  }
+  // Scaled into the picture's exposure so 1 reads light grey and the folds read dark, not all clipped to white.
+  if (u.debugAo > 0.5) { return vec4f(vec3f(open * 0.22), 1.0); }
   var col = shade(albedo, n, rd, g.sun, direct, open, rough, 0.0);
 
   // Add material emissive if present
@@ -354,6 +372,8 @@ interface GpuCharacterModel {
   readonly staticBuf: GPUBuffer
   readonly skinBuf: GPUBuffer
   readonly indexBuf: GPUBuffer
+  /** Baked ambient occlusion, `unorm8x4` per vertex (x used; all 255 when the pack has none). */
+  readonly aoBuf: GPUBuffer
   readonly textures: GPUTexture[]
   readonly materials: GpuMaterial[]
   readonly uploadMs: number
@@ -785,6 +805,7 @@ export function createCharacterRenderer(
             { shaderLocation: 5, offset: 8, format: 'unorm16x4' },
           ],
         },
+        { arrayStride: 4, attributes: [{ shaderLocation: 6, offset: 0, format: 'unorm8x4' }] },
       ],
     }
     const targets: GPUColorTargetState[] =
@@ -911,6 +932,7 @@ export function createCharacterRenderer(
     m.staticBuf.destroy()
     m.skinBuf.destroy()
     m.indexBuf.destroy()
+    m.aoBuf.destroy()
     for (const t of m.textures) t.destroy()
     for (const mat of m.materials) mat.uniform.destroy()
   }
@@ -968,6 +990,7 @@ export function createCharacterRenderer(
     let staticBuf: GPUBuffer
     let skinBuf: GPUBuffer
     let indexBuf: GPUBuffer
+    let aoBuf: GPUBuffer
     const textures: GPUTexture[] = []
     const materials: GpuMaterial[] = []
 
@@ -990,6 +1013,17 @@ export function createCharacterRenderer(
       })
       createdBuffers.push(skinBuf)
       device.queue.writeBuffer(skinBuf, 0, skinInterleaved)
+
+      // Baked ambient occlusion as `unorm8x4` (x used), or open sky where the pack has none (the shader then keeps its ramp).
+      const aoBytes = new Uint8Array(asset.vertexCount * 4)
+      for (let v = 0; v < asset.vertexCount; v++) aoBytes[v * 4] = asset.ao ? asset.ao[v] : 255
+      aoBuf = device.createBuffer({
+        label: `char-ao-${id}`,
+        size: Math.max(4, aoBytes.byteLength),
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      })
+      createdBuffers.push(aoBuf)
+      device.queue.writeBuffer(aoBuf, 0, aoBytes)
 
       indexBuf = device.createBuffer({
         label: `char-idx-${id}`,
@@ -1073,6 +1107,7 @@ export function createCharacterRenderer(
       staticBuf,
       skinBuf,
       indexBuf,
+      aoBuf,
       textures,
       materials,
       uploadMs: Math.round(performance.now() - t0),
@@ -1300,7 +1335,7 @@ export function createCharacterRenderer(
       instanceDataU32[io + 32] = jointCursor
       instanceDataU32[io + 33] = jCount
       instanceData[io + 34] = (p.ragdollPose?.feetPos[1] ?? p.at[1]) - anchorScratch[1]
-      instanceData[io + 35] = 0
+      instanceData[io + 35] = model.asset.ao ? 1 : 0
 
       currJointData.set(inst.currJoints, jointCursor * 16)
       prevJointData.set(inst.prevJoints, jointCursor * 16)
@@ -1365,7 +1400,7 @@ export function createCharacterRenderer(
       frameUniformData[40] = wrap(anchorScratch[0], 1280)
       frameUniformData[41] = wrap(anchorScratch[2], 800)
       frameUniformData[42] = town ? 1 : 0
-      frameUniformData[43] = 0
+      frameUniformData[43] = DEBUG_AO ? 1 : 0
       frameUniformData[44] = anchorScratch[0]
       frameUniformData[45] = anchorScratch[1]
       frameUniformData[46] = anchorScratch[2]
@@ -1397,6 +1432,7 @@ export function createCharacterRenderer(
         if (m !== lastModel) {
           pass.setVertexBuffer(0, m.staticBuf)
           pass.setVertexBuffer(1, m.skinBuf)
+          pass.setVertexBuffer(2, m.aoBuf)
           pass.setIndexBuffer(m.indexBuf, 'uint32')
           lastModel = m
         }
@@ -1425,6 +1461,7 @@ export function createCharacterRenderer(
         if (m !== lastModel) {
           pass.setVertexBuffer(0, m.staticBuf)
           pass.setVertexBuffer(1, m.skinBuf)
+          pass.setVertexBuffer(2, m.aoBuf)
           pass.setIndexBuffer(m.indexBuf, 'uint32')
           lastModel = m
         }

@@ -144,6 +144,11 @@ export interface CharacterAsset {
   readonly skinWeights: Uint16Array<ArrayBuffer>
   /** Triangle list indices (`uint32`). */
   readonly indices: Uint32Array<ArrayBuffer>
+  /**
+   * Per-vertex ambient occlusion baked in the bind pose at pack time (`engine/sf/character-ao.mjs`, #1066): one byte per
+   * vertex, 255 = sees all the sky over its surface. Absent on a raw `.glb` and on packs made before the bake.
+   */
+  readonly ao?: Uint8Array<ArrayBuffer>
   readonly vertexCount: number
   readonly triangleCount: number
   readonly primitives: readonly CharacterPrimitive[]
@@ -803,6 +808,7 @@ export function writeCharacterPack(asset: CharacterAsset): Uint8Array<ArrayBuffe
   addSection('weights', asset.skinWeights)
   addSection('indices', asset.indices)
   addSection('ibm', asset.inverseBindMatrices)
+  if (asset.ao) addSection('ao', asset.ao)
 
   const imagesMeta = asset.images.map((img, i) => ({
     mimeType: img.mimeType,
@@ -888,6 +894,8 @@ export function parseCharacterPack(buffer: ArrayBuffer): CharacterAsset {
   const skinWeights = u16('weights')
   const indices = u32('indices')
   const inverseBindMatrices = f32('ibm')
+  // Optional: packs made before the bake (#1066) have no `ao` section and stay readable.
+  const ao = header.sections.ao && header.sections.ao.byteLength >= header.vertexCount ? sectionBytes('ao') : undefined
   const images: CharacterImage[] = header.images.map((im) => ({ mimeType: im.mimeType, bytes: sectionBytes(im.section) }))
   const clips: CharacterClip[] = header.clips.map((c) => ({
     name: c.name,
@@ -926,6 +934,7 @@ export function parseCharacterPack(buffer: ArrayBuffer): CharacterAsset {
     skinJoints,
     skinWeights,
     indices,
+    ...(ao ? { ao } : {}),
     vertexCount: header.vertexCount,
     triangleCount: header.triangleCount,
     primitives: header.primitives,
