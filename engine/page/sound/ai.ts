@@ -944,7 +944,7 @@ export function createAiAudio(
   let ambienceCut = 20000
   const AMBIENCE_BEDS: ReadonlySet<string> = new Set([...AMBIENCE, 'rain', 'wind', 'fire', 'surf', 'waymo_avas', 'police_wail', 'police_yelp'])
   const ensureBed = (name: BedName): ActiveBed | null => {
-    if (mode !== 'ai' || !manifest || context.state !== 'running') return null
+    if (mode !== 'ai' || !manifest || context.state === 'closed') return null
     const entry = manifest.beds[name]
     if (!entry) return null
     const existing = activeBeds.get(name)
@@ -952,10 +952,11 @@ export function createAiAudio(
 
     const buf = touchBuffer(entry.file)
     if (!buf) {
-      void loadBuffer(entry.file).then((decoded) => { if (decoded) refreshBeds() })
+      if (context.state === 'running') void loadBuffer(entry.file).then((decoded) => { if (decoded) refreshBeds() })
       return null
     }
 
+    // A cached source can be scheduled while suspended. Its audio clock starts on resume.
     const src = context.createBufferSource()
     src.buffer = buf
     src.loop = true

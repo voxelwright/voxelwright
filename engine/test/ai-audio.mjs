@@ -12,7 +12,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,12 +21,13 @@ import { patch } from '../page/sound/patch.ts'
 import { cueOf, makeCeilingCurve } from '../page/sound/ai.ts'
 import { ENVIRONMENT_SFX, environmentSound } from '../page/sound/environment.ts'
 import { WORLD_PACK_SFX } from '../sound/packs/world-cues.mjs'
-import { findWorldHits } from '../sound/packs/build-world.mjs'
+import { findWorldHits, publishWorldBank } from '../sound/packs/build-world.mjs'
 import { BREAK, HIT, WORLD } from '../page/sound/kinds.ts'
 import { COMBAT_PATCHES } from '../page/sound/combat.ts'
 import { RADIO_PATCHES } from '../page/sound/radio.ts'
 import { MOODS, RADIO_MOODS } from '../page/sound/music/compose.ts'
 import { powertrainOf } from '../page/living.ts'
+import { CANOPY, person } from '../page/person.ts'
 import { PHONE_ORDER_PING_A, CASH_CHIME, DOOR_BELL } from '../page/delivery-sound.ts'
 import {
   ALL_CATALOG_ITEMS,
@@ -386,6 +387,59 @@ try {
     check(day.amb_park > 0 && day.amb_night === 0 && night.amb_night > 0 && night.amb_park === 0 && Object.values(ambience).every((v) => v === 0),
       'daytime park crossfades to night and surface ambience falls silent underwater')
 
+    const originalMatchMedia = globalThis.matchMedia
+    globalThis.matchMedia = () => ({ matches: false })
+    try {
+      const landings = []
+      const walker = person({
+        send() {}, wake() {}, own: false, kind: () => 0,
+        input: { push: () => () => {}, turn: () => [0, 0], stick: [0, 0], held: () => false },
+        pose: { x: 0, y: 20, z: 0, yaw: 0, pitch: 0 }, folk: { from: [] }, seed: 1,
+        onFoot: (event) => { if (event.kind === 'land') landings.push(event.speed) },
+      })
+      const report = (y, feet, aloft = false) => {
+        walker.heard({ figure: 1, bodies: 1 }, {
+          figures: [{ id: 1, com: [2, 7, 1.5] }],
+          moves: [{ id: 1, pos: [0, y, 0] }],
+          live: [{ id: 1, frame: [0, 0, 0, 1], feet, aloft }],
+        })
+        walker.frame(0.1)
+      }
+      walker.walk(true)
+      report(200, 2)
+      report(180, 0)
+      report(160, 0)
+      walker.canopy = true
+      const opened = walker.canopy
+      for (let y = 156; y >= 116; y -= 4) report(y, 0, true)
+      await new Promise((done) => setTimeout(done, 125))
+      report(112, 2)
+      check(opened && landings.length === 1 && landings[0] <= CANOPY.sink + 1,
+        `the canopy landing uses its descent speed after a fast fall (${landings.join(', ')} cells/s)`)
+
+    } finally {
+      if (originalMatchMedia) globalThis.matchMedia = originalMatchMedia
+      else delete globalThis.matchMedia
+    }
+
+    const bundled = join(work, 'published-nox')
+    const overlay = join(work, 'published-sonniss')
+    const row = (files) => ({
+      cue: 'test', kind: 'sfx', entry: { files },
+      clips: files.map((rel) => ({ rel, path: join(packDir, 'beds/rain.mp3') })),
+    })
+    publishWorldBank(bundled, [row(['sfx/test_0.mp3', 'sfx/test_1.mp3'])])
+    publishWorldBank(bundled, [row(['sfx/test_0.mp3'])])
+    const stamp = statSync(join(bundled, 'manifest.json')).mtimeMs
+    const old = 'recorded/sfx/test-0000000000000001.mp3'
+    const current = 'recorded/sfx/test-0000000000000002.mp3'
+    publishWorldBank(bundled, [])
+    publishWorldBank(overlay, [row([old])], { local: true })
+    publishWorldBank(overlay, [row([current])], { local: true })
+    check(!existsSync(join(bundled, 'sfx/test_1.mp3')) && !existsSync(join(overlay, old)) &&
+      existsSync(join(overlay, current)) && statSync(join(bundled, 'manifest.json')).mtimeMs === stamp,
+    'rebuilt banks prune superseded takes and an overlay-only batch leaves the bundled manifest alone')
+
     const command = fileURLToPath(new URL('../sound/packs/build-world.mjs', import.meta.url))
     const verified = execFileSync(process.execPath, [command, '--verify', ...(localPacks ? ['--local'] : [])], { encoding: 'utf8' }).trim()
     check(verified.startsWith('ok:'), verified)
@@ -491,10 +545,14 @@ try {
       check(Math.abs(arrived - 170 / 343) < 0.06, `distant AI SFX respects speed-of-sound delay (arrived at ${arrived.toFixed(2)}s vs ${(170 / 343).toFixed(2)}s)`)
 
       // C) Ambient AI bed (rain @ 880 Hz) + underwater lowpass muffle (SET.muffle = 350 Hz attenuates 880 Hz).
-      const tRain = await page.evaluate(() => {
+      const tRain = await page.evaluate(async () => {
         const { v, SET } = globalThis.__aiTest
+        const until = Date.now() + 3000
+        while (!v.ai.hasBed('rain') && Date.now() < until) await new Promise((done) => setTimeout(done, 30))
+        await v.context.suspend()
         v.set(SET.rain, 1)
         v.flush()
+        await v.context.resume()
         return v.context.currentTime
       })
       await page.waitForTimeout(500)
@@ -514,7 +572,7 @@ try {
         v.set(SET.muffle, 20000)
         v.flush()
       })
-      check(rainHz > 840 && rainHz < 920 && ears.rms(rainMuffled.l) < ears.rms(rainDry.l) * 0.45, `AI rain bed plays at ${rainHz.toFixed(0)} Hz and underwater muffle attenuates it by ${ears.db(ears.rms(rainMuffled.l) / Math.max(1e-6, ears.rms(rainDry.l))).toFixed(1)} dB`)
+      check(rainHz > 840 && rainHz < 920 && ears.rms(rainMuffled.l) < ears.rms(rainDry.l) * 0.45, `AI rain set while suspended starts on resume at ${rainHz.toFixed(0)} Hz and underwater muffle attenuates it by ${ears.db(ears.rms(rainMuffled.l) / Math.max(1e-6, ears.rms(rainDry.l))).toFixed(1)} dB`)
 
       // The realm's actual bundled MP3 bank, reached through the normal hearing API.
       const recorded = await page.evaluate(async (local) => {

@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DEFAULT_AI_OUT_DIR, MAX_PEAK_LINEAR, decodeStereoPcm, extractZipEntry, readFullManifest, SAMPLE_RATE } from './extract.mjs'
 import { DEFAULT_CATALOG_PATH, DEFAULT_DOWNLOADS_DIR } from './inventory.mjs'
-import { overlayDir, readRecordedOverlay, withRecordedOverlay } from './overlay.mjs'
+import { overlayClip, overlayDir, readRecordedOverlay, withRecordedOverlay } from './overlay.mjs'
 import { WORLD_PACK_BEDS, WORLD_PACK_SFX } from './world-cues.mjs'
 
 const entries = JSON.parse(readFileSync(DEFAULT_CATALOG_PATH, 'utf8')).entries
@@ -189,6 +189,42 @@ function writeManifest(root, manifest) {
   } finally { rmSync(tmp, { force: true }) }
 }
 
+const filesOf = (entry) => entry?.files ?? (entry?.file ? [entry.file] : [])
+const bundledClip = /^(?:sfx|beds)\/[a-z0-9_]+\.mp3$/
+
+/** Publish a verified batch to the bank it belongs to, then remove superseded clips. */
+export function publishWorldBank(root, batch, { local = false } = {}) {
+  if (!batch.length) return
+  mkdirSync(root, { recursive: true })
+  const valid = local ? overlayClip : bundledClip
+  // Serialize manifest updates while publishing. Rendering can still run in parallel.
+  const lock = join(root, '.world-audio-publish')
+  mkdirSync(lock)
+  try {
+    const bank = local ? readRecordedOverlay(root) : readFullManifest(root)
+    const replaced = new Set()
+    for (const { cue, kind, clips, entry } of batch) {
+      for (const rel of filesOf(bank[kind][cue])) replaced.add(rel)
+      for (const clip of clips) {
+        if (!valid.test(clip.rel)) throw new Error(`invalid world audio output: ${clip.rel}`)
+        const path = join(root, clip.rel)
+        mkdirSync(dirname(path), { recursive: true })
+        const tmp = join(lock, 'clip.mp3')
+        copyFileSync(clip.path, tmp)
+        renameSync(tmp, path)
+      }
+      bank[kind][cue] = entry
+    }
+    writeManifest(root, bank)
+    const live = new Set([...Object.values(bank.sfx), ...Object.values(bank.beds)].flatMap(filesOf))
+    for (const rel of replaced) {
+      if (valid.test(rel) && !live.has(rel)) rmSync(join(root, rel), { force: true })
+    }
+  } finally {
+    rmSync(lock, { recursive: true, force: true })
+  }
+}
+
 function main() {
   const args = process.argv.slice(2)
   const local = args.includes('--local')
@@ -200,8 +236,8 @@ function main() {
   for (const key of keys) if (!recipes.some((row) => row.key === key)) throw new Error(`unknown cue: ${key}`)
   const selected = recipes.filter((row) => (row.recipe.take.pack === 'nox' || local) && (!keys.length || keys.includes(row.key)))
   if (keys.some((key) => !selected.some((row) => row.key === key))) throw new Error('Sonniss cues require --local')
-  const manifest = readFullManifest(DEFAULT_AI_OUT_DIR)
   if (check) {
+    const manifest = readFullManifest(DEFAULT_AI_OUT_DIR)
     const bank = local ? withRecordedOverlay(manifest) : manifest
     let clips = 0
     for (const { cue, kind, recipe } of selected) {
@@ -225,20 +261,9 @@ function main() {
       try { return render(row, work, downloads) }
       catch (error) { throw new Error(`${row.key}: ${error.message}`, { cause: error }) }
     })
-    const overlay = local ? readRecordedOverlay() : null
-    for (const { cue, kind, recipe, clips, entry } of made) {
-      const bundled = recipe.take.pack === 'nox'
-      const root = bundled ? DEFAULT_AI_OUT_DIR : overlayDir
-      for (const clip of clips) {
-        const path = join(root, clip.rel)
-        mkdirSync(dirname(path), { recursive: true })
-        copyFileSync(clip.path, path)
-      }
-      const bank = bundled ? manifest : overlay
-      bank[kind][cue] = entry
-    }
-    writeManifest(DEFAULT_AI_OUT_DIR, manifest)
-    if (overlay) writeManifest(overlayDir, overlay)
+    const nox = made.filter(({ recipe }) => recipe.take.pack === 'nox')
+    publishWorldBank(DEFAULT_AI_OUT_DIR, nox)
+    publishWorldBank(overlayDir, made.filter(({ recipe }) => recipe.take.pack === 'sonniss'), { local: true })
     console.log(`built ${made.reduce((n, row) => n + row.clips.length, 0)} recorded clips for ${made.length} cues and beds`)
   } finally { rmSync(work, { recursive: true, force: true }) }
 }

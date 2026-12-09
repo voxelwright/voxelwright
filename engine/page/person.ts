@@ -187,6 +187,7 @@ export function person(o: {
     if (!on || !f || !off || canopy || can.fly > 0) return false
     for (let d = 1; d <= CANOPY.room; d++) if (o.kind?.(Math.floor(f.at[0]), Math.floor(f.at[1] - d), Math.floor(f.at[2]))) return false
     canopy = true; since = 0; opened = performance.now(); airborne = opened / 1000
+    fallSpeed = 0
     return true
   }
   /** How fast it is going down (cells a second, eased), and when it last left its feet or opened its canopy: for what its limbs do in the air. */
@@ -566,7 +567,8 @@ export function person(o: {
           if (instSpeed < 0.5 && moveSpeed < 1.5) moveSpeed = 0
         }
         if (dt > 0 && Math.abs(rise) < 60) sinking += (-rise / dt - sinking) * Math.min(1, dt * 10)
-        if (off) fallSpeed = Math.max(fallSpeed, sinking)
+        // Once the canopy is carrying the body, the impact follows its current descent.
+        if (off) fallSpeed = canopy && aloft ? sinking : Math.max(fallSpeed, sinking)
         const halfStride = Math.floor(stride * 2)
         if (halfStride !== footfall) {
           footfall = halfStride
