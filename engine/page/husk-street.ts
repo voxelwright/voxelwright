@@ -238,7 +238,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
       draw(pass, false)
     },
     stats() {
-      return { cars: carsSeen, drawn: carsMeshed, visible: shown.length, culled: carsMeshed - shown.length, byLevel: [...byLevel], levels: shown.map((p) => [p.car.key, p.level, Math.round(p.px)]), draws: drawsNow, pipelines: gpu.pipelines.size, triangles: trianglesNow, velocity, auxFrames, uploadQueueBytes: queueBytes, levelsReady: Array.from({ length: HUSK_LEVEL_COUNT }, (_, l) => slice?.ready(l) ?? false), uploadError: slice?.failed() ?? null }
+      return { cars: carsSeen, drawn: carsMeshed, visible: shown.length, culled: carsMeshed - shown.length, byLevel: [...byLevel], levels: shown.map((p) => [p.car.key, p.level, Math.round(p.px), ...p.car.pos, ...p.car.rot]), draws: drawsNow, pipelines: gpu.pipelines.size, triangles: trianglesNow, velocity, auxFrames, uploadQueueBytes: queueBytes, levelsReady: Array.from({ length: HUSK_LEVEL_COUNT }, (_, l) => slice?.ready(l) ?? false), uploadError: slice?.failed() ?? null }
     },
     get lampAt() { return lampAt },
     unload,
