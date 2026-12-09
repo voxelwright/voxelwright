@@ -1402,6 +1402,11 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           const aux = encoder.beginRenderPass(auxPassDesc)
           aux.setViewport(0, 0, to.size[0], to.size[1], 0, 1); husk.recordAux(aux); aux.end()
         }
+        if (drawPeople && folk?.hasSkinned && taaActive) {
+          auxColorAttach[0].view = march.surfaceAuxView; auxDepthAttach.view = to.depth
+          const aux = encoder.beginRenderPass(auxPassDesc)
+          aux.setViewport(0, 0, to.size[0], to.size[1], 0, 1); folk.recordAux(aux); aux.end()
+        }
         // On-demand scissored workbench shader probe pass reading final `to.depth` explicitly so occluded interior faces
         // can never overwrite frontmost visible surface samples regardless of driver early-Z behavior (#584).
         if (activeProbe && shaderProbeGpu && (drawShade || drawPieces || heroFrame)) {

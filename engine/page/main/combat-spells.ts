@@ -37,7 +37,7 @@ import type { Living, Thing } from '../living.ts'
 import { LOCAL } from '../local.ts'
 import type { Marcher, View } from '../march.ts'
 import type { Ask, Combat } from '../mover.ts'
-import type { Person } from '../people.ts'
+import { createWeaponAnimTracker, type Person } from '../people.ts'
 import type { Me } from '../person.ts'
 import type { Piece } from '../pieces.ts'
 import type { PillarsLoop } from '../pillars-loop.ts'
@@ -67,7 +67,8 @@ import type { WalkInManager } from '../walkin-interiors.ts'
 import type { Wand } from '../wand.ts'
 import { wasmView } from '../wasm.ts'
 import type { Flowing } from '../water.ts'
-import type { weaponPose as weaponPoseType } from '../weapon-pose.ts'
+import type { Extra } from '../wear.ts'
+import type { WEAPON_CARRY as WEAPON_CARRY_TYPE, weaponPose as weaponPoseType } from '../weapon-pose.ts'
 import type { World } from '../world.ts'
 import { M, type Core, type Went } from './types.ts'
 
@@ -217,6 +218,7 @@ export interface CombatSpellsDeps {
   readonly setHangOwed?: (v: number) => void
   readonly getMoverHanging?: () => number
   readonly setMoverHanging?: (v: number) => void
+  readonly hasSkinnedPlayer?: () => boolean
 }
 
 export interface CombatSpellsController {
@@ -784,25 +786,52 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   let weaponEquipTool: ToolName | null = null
   let weaponHeldFor = 0
   let weaponPoseFn: typeof weaponPoseType | null = null
+  let weaponCarryMap: typeof WEAPON_CARRY_TYPE | null = null
+  const weaponAnimTracker = createWeaponAnimTracker()
 
-  /** Keeps the third-person character's carried weapon model and upper-body aim/swing/recoil pose in sync with `combat`. */
+  /** Keeps the third-person character's carried weapon model, upper-body aim/swing/recoil pose, and skinned weapon transitions in sync with `combat`. */
   const syncWeapon = (dt: number, v: View, rate: number) => {
     const act = combat?.action(dt * rate) ?? null
     const f = me.feet
-    if (!act?.tool || !f || !me.on || me.view === 'head' || !!f.frame || !!alive.riding || !weaponPoseFn) {
+    if (!f || !me.on || me.view === 'head' || !!f.frame || !!alive.riding || !weaponPoseFn) {
       weaponEquipTool = null
       weaponHeldFor = 0
+      weaponAnimTracker.reset()
       me.weapon = null
       return
     }
-    if (act.tool !== weaponEquipTool) {
-      weaponEquipTool = act.tool
+    const curTool: ToolName | null = act?.tool ?? null
+    const fireAge = curTool && act && act.lastFireTool === curTool ? act.lastFireAge : Infinity
+    const ads = Boolean(lastShooterTelemetry.ads || (act?.zoomStage && act.zoomStage > 0))
+    const hasSkinned = Boolean(deps.hasSkinnedPlayer?.())
+    const tracked = weaponAnimTracker.step({
+      tool: curTool,
+      fireAge,
+      ads,
+      dt: dt * rate,
+      hasSkinnedPlayer: hasSkinned,
+    })
+    if (!curTool || !act) {
+      weaponEquipTool = null
+      weaponHeldFor = 0
+      if (tracked.anim) {
+        const outCarry = tracked.holsterCarryTool && weaponCarryMap
+          ? (weaponCarryMap[tracked.holsterCarryTool as ToolName] as Extra[] | undefined)
+          : undefined
+        me.weapon = { carry: outCarry, anim: tracked.anim }
+      } else {
+        me.weapon = null
+      }
+      return
+    }
+    if (curTool !== weaponEquipTool) {
+      weaponEquipTool = curTool
       weaponHeldFor = 0
     }
     weaponHeldFor += dt
     const d = v.forward
     let aimTarget: V3 = [v.eye[0] + d[0] * 240, v.eye[1] + d[1] * 240, v.eye[2] + d[2] * 240]
-    if (act.tool !== 'saber' && act.tool !== 'tennis') {
+    if (curTool !== 'saber' && curTool !== 'tennis') {
       const minAhead = Math.max(0, (f.at[0] - v.eye[0]) * d[0] + (f.at[1] + 13 - v.eye[1]) * d[1] + (f.at[2] - v.eye[2]) * d[2] + 8)
       let hit = rayHit(v.eye, d, 240)
       if (hit && hit.dist < minAhead && minAhead < 240) {
@@ -810,7 +839,17 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       }
       if (hit) aimTarget = [hit.pos[0], hit.pos[1], hit.pos[2]]
     }
-    me.weapon = weaponPoseFn(act, f.at, f.yaw, d, aimTarget, weaponHeldFor)
+    const poseOut = weaponPoseFn(act, f.at, f.yaw, d, aimTarget, weaponHeldFor)
+    if (!poseOut) {
+      me.weapon = null
+      return
+    }
+    let displayCarry = poseOut.carry
+    if (hasSkinned && tracked.swapCarryTool && weaponCarryMap) {
+      const prevCarry = weaponCarryMap[tracked.swapCarryTool as ToolName] as Extra[] | undefined
+      if (prevCarry) displayCarry = prevCarry
+    }
+    me.weapon = { ...poseOut, carry: displayCarry, anim: tracked.anim ?? undefined }
   }
 
   /** Where each grappled anchor sits on its body, in the body's own frame, so that the cable is drawn to it as the body moves. */
@@ -848,8 +887,9 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       const s = getShown()
       made.light(s.sun, s.day)
     }),
-    Promise.all([import('../combat-tools.ts'), import('../weapon-pose.ts'), import('../sports-court.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose }, { SportsWasm }]) => {
+    Promise.all([import('../combat-tools.ts'), import('../weapon-pose.ts'), import('../sports-court.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose, WEAPON_CARRY }, { SportsWasm }]) => {
       weaponPoseFn = weaponPose
+      weaponCarryMap = WEAPON_CARRY
       return createCombatTools(device, gpu.sceneFormat, {
         holder: weaponHolder,
         melee: hasMeleeExports(core) ? core : null,
@@ -1251,7 +1291,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     set weaponEquipTool(v: ToolName | null) { weaponEquipTool = v },
     get weaponHeldFor() { return weaponHeldFor },
     set weaponHeldFor(v: number) { weaponHeldFor = v },
-    clearWeaponPose() { weaponEquipTool = null; weaponHeldFor = 0; me.weapon = null },
+    clearWeaponPose() { weaponEquipTool = null; weaponHeldFor = 0; weaponAnimTracker.reset(); me.weapon = null },
     worldPace,
     startPillars,
     bootPillars,

@@ -1,0 +1,291 @@
+// Real WebGPU skinned character check: exercises `characters.ts` shader compilation, GPU buffer/texture
+// upload, live draw into the shared TBDR overlay pass, hot-swap re-import (Bug 2), corrupt-texture
+// error-scope & buffer cleanup (Bug 3), vault-clip gating (Regression 4), and voxel-only fallback
+// for phone reading (Regression 6) in headless Chrome with zero external asset files required.
+//
+//   node test/character-gpu.mjs
+import { shotBuffer, start, still } from './kit.mjs'
+import { parseGlbCharacter, writeCharacterPack } from '../page/character-format.ts'
+
+/** Builds a self-contained rigged glTF 2.0 `.glb` with a chosen RGB albedo and clips (`Idle`, `Walk`, `Vault Low Cover`). */
+function buildSyntheticGlb({ color = [0.95, 0.15, 0.12, 1], withVault = true, corruptImage = false } = {}) {
+  const s = 1.0
+  const boxes = [
+    { min: [-0.18 * s, -0.5 * s, -0.14 * s], max: [0.18 * s, 0.05 * s, 0.14 * s], joint: 0 },
+    { min: [-0.24 * s, 0.05 * s, -0.16 * s], max: [0.24 * s, 0.5 * s, 0.16 * s], joint: 1 },
+  ]
+  const posArr = [], nrmArr = [], uvArr = [], jntArr = [], wgtArr = []
+  const pushQuad = (a, b, c, d, n, j) => {
+    const verts = [a, b, c, a, c, d]
+    const uvs = [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]
+    for (let i = 0; i < 6; i++) {
+      posArr.push(...verts[i]); nrmArr.push(...n); uvArr.push(...uvs[i])
+      jntArr.push(j, 0, 0, 0); wgtArr.push(1, 0, 0, 0)
+    }
+  }
+  for (const bx of boxes) {
+    const [x0, y0, z0] = bx.min, [x1, y1, z1] = bx.max, j = bx.joint
+    pushQuad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [0, 0, 1], j)
+    pushQuad([x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [0, 0, -1], j)
+    pushQuad([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [1, 0, 0], j)
+    pushQuad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [-1, 0, 0], j)
+    pushQuad([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], [0, 1, 0], j)
+    pushQuad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], [0, -1, 0], j)
+  }
+  const nodes = [
+    { name: 'Root', translation: [0, 0.5 * s, 0], children: [1, 5] },
+    { name: 'mixamorigHips', translation: [0, 0, 0], children: [2, 3, 4] },
+    { name: 'mixamorigSpine', translation: [0, 0.1 * s, 0], children: [6] },
+    { name: 'mixamorigLeftArm', translation: [0.2 * s, 0.25 * s, 0] },
+    { name: 'mixamorigRightArm', translation: [-0.2 * s, 0.25 * s, 0], children: [7] },
+    { name: 'BodyMesh', mesh: 0, skin: 0 },
+    { name: 'mixamorigHead', translation: [0, 0.35 * s, 0] },
+    { name: 'mixamorigRightHand', translation: [-0.18 * s, -0.2 * s, 0] },
+  ]
+  const ibms = new Float32Array([
+    1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+    1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -0.1 * s, 0, 1,
+  ])
+  const times = new Float32Array([0, 1.0])
+  const qId = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1])
+
+  const chunks = [], bufferViews = [], accessors = []
+  let byteOffset = 0
+  const addAcc = (typed, type, compType) => {
+    const raw = new Uint8Array(typed.buffer, typed.byteOffset, typed.byteLength)
+    const pad = (4 - (raw.byteLength % 4)) % 4
+    const bvIdx = bufferViews.length
+    bufferViews.push({ buffer: 0, byteOffset, byteLength: raw.byteLength })
+    chunks.push(raw)
+    if (pad) chunks.push(new Uint8Array(pad))
+    byteOffset += raw.byteLength + pad
+    const comps = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 }[type]
+    const accIdx = accessors.length
+    accessors.push({ bufferView: bvIdx, componentType: compType, count: typed.length / comps, type })
+    return accIdx
+  }
+
+  const posAcc = addAcc(new Float32Array(posArr), 'VEC3', 5126)
+  const nrmAcc = addAcc(new Float32Array(nrmArr), 'VEC3', 5126)
+  const uvAcc = addAcc(new Float32Array(uvArr), 'VEC2', 5126)
+  const jntAcc = addAcc(new Uint16Array(jntArr), 'VEC4', 5123)
+  const wgtAcc = addAcc(new Float32Array(wgtArr), 'VEC4', 5126)
+  const ibmAcc = addAcc(ibms, 'MAT4', 5126)
+  const timeAcc = addAcc(times, 'SCALAR', 5126)
+  const rotAcc = addAcc(qId, 'VEC4', 5126)
+
+  const images = []
+  const textures = []
+  const mat = { name: 'suit', pbrMetallicRoughness: { baseColorFactor: color, metallicFactor: 0, roughnessFactor: 0.7 } }
+  if (corruptImage) {
+    const junk = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x00, 0xde, 0xad, 0xbe, 0xef])
+    const pad = (4 - (junk.byteLength % 4)) % 4
+    const bvIdx = bufferViews.length
+    bufferViews.push({ buffer: 0, byteOffset, byteLength: junk.byteLength })
+    chunks.push(junk)
+    if (pad) chunks.push(new Uint8Array(pad))
+    byteOffset += junk.byteLength + pad
+    images.push({ bufferView: bvIdx, mimeType: 'image/png' })
+    textures.push({ source: 0 })
+    mat.pbrMetallicRoughness.baseColorTexture = { index: 0 }
+  }
+
+  const animations = [
+    { name: 'Idle', samplers: [{ input: timeAcc, output: rotAcc, interpolation: 'LINEAR' }], channels: [{ sampler: 0, target: { node: 1, path: 'rotation' } }] },
+    { name: 'Walk', samplers: [{ input: timeAcc, output: rotAcc, interpolation: 'LINEAR' }], channels: [{ sampler: 0, target: { node: 1, path: 'rotation' } }] },
+  ]
+  if (withVault) {
+    animations.push({ name: 'Vault Low Cover', samplers: [{ input: timeAcc, output: rotAcc, interpolation: 'LINEAR' }], channels: [{ sampler: 0, target: { node: 1, path: 'rotation' } }] })
+  }
+
+  const gltf = {
+    asset: { version: '2.0', generator: 'voxelwright-gpu-test' },
+    scene: 0, scenes: [{ nodes: [0] }], nodes,
+    meshes: [{ primitives: [{ attributes: { POSITION: posAcc, NORMAL: nrmAcc, TEXCOORD_0: uvAcc, JOINTS_0: jntAcc, WEIGHTS_0: wgtAcc }, material: 0 }] }],
+    skins: [{ joints: [1, 2], inverseBindMatrices: ibmAcc }],
+    materials: [mat], images, textures, animations, bufferViews, accessors,
+    buffers: [{ byteLength: byteOffset }],
+  }
+  const binBuf = Buffer.concat(chunks)
+  let jsonBuf = Buffer.from(JSON.stringify(gltf), 'utf8')
+  const jsonPad = (4 - (jsonBuf.byteLength % 4)) % 4
+  if (jsonPad) jsonBuf = Buffer.concat([jsonBuf, Buffer.alloc(jsonPad, 0x20)])
+  const totalLen = 12 + 8 + jsonBuf.byteLength + 8 + binBuf.byteLength
+  const out = Buffer.alloc(totalLen)
+  out.writeUInt32LE(0x46546c67, 0); out.writeUInt32LE(2, 4); out.writeUInt32LE(totalLen, 8)
+  out.writeUInt32LE(jsonBuf.byteLength, 12); out.writeUInt32LE(0x4e4f534a, 16)
+  jsonBuf.copy(out, 20)
+  const binHdrOff = 20 + jsonBuf.byteLength
+  out.writeUInt32LE(binBuf.byteLength, binHdrOff); out.writeUInt32LE(0x004e4942, binHdrOff + 4)
+  binBuf.copy(out, binHdrOff + 8)
+  return out
+}
+
+function packSyntheticChr(opts) {
+  const glb = buildSyntheticGlb(opts)
+  const asset = parseGlbCharacter(glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength), { name: 'test-hero' })
+  return Array.from(writeCharacterPack(asset))
+}
+
+async function countChangedPixels(page, pngA, pngB) {
+  return page.evaluate(async ([a, b]) => {
+    const read = async (png) => {
+      const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob())
+      const ctx = new OffscreenCanvas(640, 360).getContext('2d')
+      ctx.drawImage(bitmap, 0, 0, 640, 360)
+      bitmap.close()
+      return ctx.getImageData(0, 0, 640, 360).data
+    }
+    const [p, q] = [await read(a), await read(b)]
+    // Sample central character viewport region (x 200..440, y 140..355) so sky/horizon changes never drown out avatar pixels
+    let changed = 0, dR = 0, dB = 0
+    for (let y = 140; y < 355; y++) {
+      for (let x = 200; x < 440; x++) {
+        const i = (y * 640 + x) * 4
+        const diff = Math.abs(p[i] - q[i]) + Math.abs(p[i + 1] - q[i + 1]) + Math.abs(p[i + 2] - q[i + 2])
+        if (diff > 45) {
+          changed++
+          dR += q[i] - p[i]
+          dB += q[i + 2] - p[i + 2]
+        }
+      }
+    }
+    return { changed, avgDR: changed ? dR / changed : 0, avgDB: changed ? dB / changed : 0 }
+  }, [pngA.toString('base64'), pngB.toString('base64')])
+}
+
+const waitFrames = (page, n = 4) => page.evaluate(async (count) => {
+  for (let i = 0; i < count; i++) await new Promise((r) => requestAnimationFrame(r))
+}, n)
+
+const { city, check, failures, finish } = await start()
+try {
+  const page = await city('scale=0.5&fire=0&people=0&rest=0&vol_clouds=0&froxel_fog=0')
+  const consoleErrors = []
+  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()) })
+
+  // Step onto feet on a sunlit street
+  await page.evaluate(() => {
+    const e = globalThis.engine
+    e.hour = 13.5
+    e.pose.x = 76; e.pose.z = 408.3; e.pose.y = e.ground(76, 408.3) + 3
+    e.pose.yaw = Math.PI / 2; e.pose.pitch = -0.14
+    e.me.walk(true)
+    e.me.standOff = 0
+  })
+  await page.waitForFunction(() => Boolean(globalThis.engine.me.feet), null, { timeout: 15_000 })
+  await still(page)
+
+  // 1. Zero-cost default before any avatar is loaded + Regression 4 (no auto-vault on voxel figure)
+  const init = await page.evaluate(() => ({
+    charsNull: globalThis.engine.folk.characters === null,
+    hasVault: globalThis.engine.me.hasVaultAnim,
+    loaded: globalThis.engine.avatar.status().loadedModels.length,
+  }))
+  check(init.charsNull && init.loaded === 0, 'zero-cost default: no GPU character renderer allocated before use')
+  check(init.hasVault === false, 'voxel figure has hasVaultAnim === false (Regression 4)')
+
+  const voxelShot = await shotBuffer(page)
+
+  // 2. Upload red synthetic CHR1 via real WebGPU pipeline and verify live draw + real RGB pixels changed
+  const redChr = packSyntheticChr({ color: [0.95, 0.12, 0.10, 1], withVault: true })
+  const redInfo = await page.evaluate(async (bytes) => {
+    const file = new File([new Uint8Array(bytes)], 'test-hero.chr', { type: 'application/octet-stream' })
+    const info = await globalThis.engine.avatar.loadFile(file, { equip: true })
+    return { id: info.id, tris: info.triangles, clips: info.clips, hasVault: globalThis.engine.me.hasVaultAnim }
+  }, redChr)
+  await waitFrames(page, 6)
+  const redStats = await page.evaluate(() => globalThis.engine.avatar.status())
+  const redShot = await shotBuffer(page)
+  const vsVoxel = await countChangedPixels(page, voxelShot, redShot)
+  check(redStats.drawnInstances === 1 && redStats.drawnTriangles === 24, `real WebGPU skinned draw ran (${redStats.drawnInstances} inst, ${redStats.drawnTriangles} tris)`)
+  check(vsVoxel.changed > 80, `skinned avatar visibly changed rendered RGB pixels vs voxel figure (${vsVoxel.changed} px)`)
+  check(redInfo.hasVault === true, 'hasVaultAnim flips true when equipped avatar includes Vault Low Cover')
+
+  // 3. Bug 2 regression: hot-swap the SAME slug ("test-hero") with a bright blue model without page reload
+  const blueChr = packSyntheticChr({ color: [0.08, 0.25, 0.98, 1], withVault: false })
+  await page.evaluate(async (bytes) => {
+    const file = new File([new Uint8Array(bytes)], 'test-hero.chr', { type: 'application/octet-stream' })
+    await globalThis.engine.avatar.loadFile(file, { equip: true })
+  }, blueChr)
+  await waitFrames(page, 6)
+  const blueState = await page.evaluate(() => ({
+    st: globalThis.engine.avatar.status(),
+    hasVault: globalThis.engine.me.hasVaultAnim,
+  }))
+  const blueShot = await shotBuffer(page)
+  const vsRed = await countChangedPixels(page, redShot, blueShot)
+  check(
+    blueState.st.loadedModels.length === 1 && vsRed.changed > 80 && vsRed.avgDR < -20 && vsRed.avgDB > 20,
+    `re-importing same slug replaces GPU model in place (${vsRed.changed} px shifted red->blue: dR=${vsRed.avgDR.toFixed(0)}, dB=${vsRed.avgDB.toFixed(0)}, ${blueState.st.loadedModels.length} model cached)`,
+  )
+  check(blueState.hasVault === false, 'hasVaultAnim updates to false when replacement avatar lacks Vault Low Cover')
+
+  // 4. Regression 6: phone reading declines skinned claim so voxel figure draws the phone
+  await page.evaluate(() => { globalThis.engine.me.phoneReading = true })
+  await waitFrames(page, 4)
+  const phoneDrawn = await page.evaluate(() => globalThis.engine.avatar.status().drawnInstances)
+  check(phoneDrawn === 0, 'skinned renderer declines player during phoneReading so voxel figure draws the phone')
+  await page.evaluate(() => { globalThis.engine.me.phoneReading = false })
+  await waitFrames(page, 4)
+
+  // 5. Bug 3 regression: corrupt texture rejects cleanly, pops error scope, and leaves GPU healthy for next load
+  const corruptChr = packSyntheticChr({ color: [1, 1, 1, 1], corruptImage: true })
+  const corruptResult = await page.evaluate(async (bytes) => {
+    let rejected = false
+    try {
+      const file = new File([new Uint8Array(bytes)], 'broken-hero.chr', { type: 'application/octet-stream' })
+      await globalThis.engine.avatar.loadFile(file, { equip: false })
+    } catch {
+      rejected = true
+    }
+    const dev = globalThis.engine.gpu.device
+    dev.pushErrorScope('validation')
+    await dev.queue.onSubmittedWorkDone()
+    const scopeErr = await dev.popErrorScope()
+    return { rejected, scopeErr: scopeErr?.message ?? null, drawn: globalThis.engine.avatar.status().drawnInstances }
+  }, corruptChr)
+  check(corruptResult.rejected && corruptResult.scopeErr === null && corruptResult.drawn === 1, 'corrupt texture upload rejects cleanly without dangling WebGPU error scopes or breaking rendering')
+
+  // 6. Clearing avatar resets hasVaultAnim & stops skinned draws
+  await page.evaluate(() => globalThis.engine.avatar.clear())
+  await waitFrames(page, 4)
+  const cleared = await page.evaluate(() => ({
+    drawn: globalThis.engine.avatar.status().drawnInstances,
+    hasVault: globalThis.engine.me.hasVaultAnim,
+  }))
+  check(cleared.drawn === 0 && cleared.hasVault === false, 'avatar.clear() restores voxel figure cleanly')
+
+  // The same resident seeds keep their models as people enter and leave the near draw range.
+  const slugs = ['resident-01-test', 'resident-02-test']
+  const chef = 'npc-s05-street-chef'
+  const loads = []
+  await page.route('**/characters/*.chr', async route => {
+    const slug = new URL(route.request().url()).pathname.split('/').at(-1).replace(/\.chr$/, '')
+    loads.push(slug)
+    await route.fulfill({ body: Buffer.from(slug === slugs[0] ? redChr : blueChr), contentType: 'application/octet-stream' })
+  })
+  await page.evaluate(({ slugs, chef }) => {
+    const e = globalThis.engine
+    const look = e.view()
+    const make = (seed, stride, sfResident) => {
+      const x = look.eye[0] + look.forward[0] * 42 + look.right[0] * stride
+      const z = look.eye[2] + look.forward[2] * 42 + look.right[2] * stride
+      return { seed, sfResident, at: [x, e.feet(x, z), z], yaw: e.pose.yaw + Math.PI }
+    }
+    const people = [make(0, -15, true), make(1, 15, true), make(2, 0, false),
+      { ...make(3, 0, false), sfSpecialist: chef }]
+    e.folk.from.push(() => people)
+    e.folk.characters.setResidentRoster(slugs, [chef])
+    globalThis.characterTestResidents = people
+  }, { slugs, chef })
+  await page.waitForFunction(() => globalThis.engine.avatar.status().drawnInstances === 3, null, { timeout: 25_000 })
+  const assigned = await page.evaluate(() => globalThis.characterTestResidents.map(p => globalThis.engine.folk.characters.avatarFor(p)))
+  check([...slugs, chef].every(slug => loads.filter(x => x === slug).length === 1), `near SF characters load each model once (${loads.join(', ')})`)
+  check(assigned[0] === slugs[1] && assigned[1] === slugs[0] && assigned[2] === null && assigned[3] === chef,
+    'the roster assigns distinct resident skins by seed and selects specialist skins by role')
+  check(consoleErrors.length === 0, `zero console/WebGPU errors (${consoleErrors.length}${consoleErrors.length ? ': ' + consoleErrors.join('; ') : ''})`)
+} catch (e) {
+  failures.push(String(e.stack ?? e))
+}
+await finish('character-gpu')

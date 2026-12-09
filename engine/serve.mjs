@@ -64,7 +64,7 @@ const handleInbox = createInboxRoutes(inboxDir, { send: (res, code, body, type) 
  * renderer's TypeScript the kit imports (blocks/*.ts, not its serve.mjs), never the server or its tests.
  */
 const OPEN = ['probe', 'page', 'kit']
-const TYPES = { '.webp': 'image/webp', '.html': 'text/html; charset=utf-8', '.ts': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wgsl': 'text/plain; charset=utf-8', '.wasm': 'application/wasm', '.hms': 'application/octet-stream', '.json': 'application/json', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4' }
+const TYPES = { '.webp': 'image/webp', '.html': 'text/html; charset=utf-8', '.ts': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wgsl': 'text/plain; charset=utf-8', '.wasm': 'application/wasm', '.hms': 'application/octet-stream', '.chr': 'application/octet-stream', '.glb': 'model/gltf-binary', '.json': 'application/json', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4' }
 /** A page that is its own origin's only reader may share memory with its workers and read a fine clock. */
 const HEADERS = { 'Cache-Control': 'no-store', 'Pragma': 'no-cache', 'Expires': '0', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' }
 const BODY_MOST = 2 << 20
@@ -1819,6 +1819,120 @@ const server = createServer((req, res) => {
       }
     } catch { /* no running bridge */ }
     return send(res, 200, JSON.stringify({ active: false }), TYPES['.json'])
+  }
+  if (req.method === 'GET' && url.pathname.startsWith('/characters/')) {
+    if (foreign(req)) { send(res, 403, 'not from another site'); return }
+    return void done((async () => {
+      const { LOCAL_CHARACTERS_DIR, SHIPPED_CHARACTERS_DIR, listPackedCharacters } = await import('./sf/character-pack.mjs')
+      const rel = decodeURIComponent(url.pathname.slice('/characters/'.length))
+      if (rel === 'manifest.json') {
+        const characters = listPackedCharacters().map(({ path: _p, ...pub }) => pub)
+        send(res, 200, JSON.stringify({ version: 1, characters }), TYPES['.json'])
+        return
+      }
+      if (!/^[a-z0-9._-]{1,96}\.(chr|glb)$/i.test(rel)) { send(res, 403, 'invalid character file'); return }
+      const dirs = [LOCAL_CHARACTERS_DIR, SHIPPED_CHARACTERS_DIR]
+      for (const dir of dirs) {
+        const cand = resolve(dir, rel)
+        if (isInsideDir(dir, cand) && existsSync(cand)) {
+          const mime = rel.toLowerCase().endsWith('.glb') ? TYPES['.glb'] : TYPES['.chr']
+          send(res, 200, await readFile(cand), mime)
+          return
+        }
+      }
+      send(res, 404, 'character not found')
+    })())
+  }
+  if (url.pathname === '/workbench/characters' || url.pathname === '/workbench/characters/import') {
+    if (!isLoopbackReq(req)) { send(res, 403, 'loopback only'); return }
+    return void done((async () => {
+      const {
+        JUST_ADD_Z_EXPORTS_DIR,
+        importCharacterGlb,
+        listJustAddZExports,
+        listPackedCharacters,
+      } = await import('./sf/character-pack.mjs')
+      if (req.method === 'GET' && url.pathname === '/workbench/characters') {
+        const characters = listPackedCharacters().map(({ path: _p, ...pub }) => pub)
+        const justAddZExports = listJustAddZExports().map(({ path: _p, ...pub }) => pub)
+        send(res, 200, JSON.stringify({ ok: true, characters, justAddZExports, exportsDir: JUST_ADD_Z_EXPORTS_DIR }), TYPES['.json'])
+        return
+      }
+      if (req.method === 'POST' && url.pathname === '/workbench/characters/import') {
+        try {
+          const ct = String(req.headers['content-type'] ?? '').toLowerCase()
+          let resObj
+          if (ct.includes('application/octet-stream') || ct.includes('model/gltf-binary')) {
+            const chunks = []
+            let total = 0
+            const MAX_GLB_UPLOAD = 320 << 20
+            for await (const ch of req) {
+              total += ch.length
+              if (total > MAX_GLB_UPLOAD) { send(res, 413, JSON.stringify({ ok: false, error: 'GLB exceeds 320 MB limit' }), TYPES['.json']); return }
+              chunks.push(ch)
+            }
+            const glbBytes = Buffer.concat(chunks)
+            const finiteParam = (raw, fallback) => {
+              if (raw === null || raw === undefined || raw === '') return fallback
+              const n = Number(raw)
+              return Number.isFinite(n) ? n : fallback
+            }
+            resObj = await importCharacterGlb({
+              glbBytes,
+              name: url.searchParams.get('name') ?? undefined,
+              targetTris: finiteParam(url.searchParams.get('tris'), 16000),
+              heightM: finiteParam(url.searchParams.get('heightM'), 1.76),
+              maxTexSize: finiteParam(url.searchParams.get('tex'), 1024),
+              faceOffsetDeg: finiteParam(url.searchParams.get('face'), 0),
+            })
+          } else {
+            const body = await readJsonBody(req, res)
+            if (!body) return
+            let glbPath = null
+            if (typeof body.file === 'string' && body.file.trim()) {
+              const fn = body.file.trim()
+              if (fn.includes('/') || fn.includes('\\') || fn.includes('..') || !fn.toLowerCase().endsWith('.glb')) {
+                send(res, 400, JSON.stringify({ ok: false, error: 'file must be a .glb filename in Just Add Z exports' }), TYPES['.json'])
+                return
+              }
+              const cand = resolve(JUST_ADD_Z_EXPORTS_DIR, fn)
+              if (!isInsideDir(JUST_ADD_Z_EXPORTS_DIR, cand) || !existsSync(cand)) {
+                send(res, 404, JSON.stringify({ ok: false, error: `export not found: ${fn}` }), TYPES['.json'])
+                return
+              }
+              glbPath = cand
+            } else {
+              const exports = listJustAddZExports()
+              if (!exports.length) {
+                send(res, 404, JSON.stringify({ ok: false, error: `no .glb exports in ${JUST_ADD_Z_EXPORTS_DIR}` }), TYPES['.json'])
+                return
+              }
+              glbPath = exports[0].path
+            }
+            const finiteBody = (raw, fallback) => {
+              if (raw === null || raw === undefined || raw === '') return fallback
+              const n = Number(raw)
+              return Number.isFinite(n) ? n : fallback
+            }
+            resObj = await importCharacterGlb({
+              glbPath,
+              name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined,
+              targetTris: finiteBody(body.tris, 16000),
+              heightM: finiteBody(body.heightM, 1.76),
+              maxTexSize: finiteBody(body.tex, 1024),
+              faceOffsetDeg: finiteBody(body.face, 0),
+              keepRootMotion: body.keepRootMotion === true,
+            })
+          }
+          const { outPath: _p, ...character } = resObj
+          send(res, 200, JSON.stringify({ ok: true, character }), TYPES['.json'])
+        } catch (e) {
+          send(res, 500, JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }), TYPES['.json'])
+        }
+        return
+      }
+      send(res, 405, 'GET or POST')
+    })())
   }
   if ((studioOn || workbenchOn) && url.pathname.startsWith('/workbench/')) return void done(handleWorkbenchRoute(req, res, url))
   if (handleInbox(req, res, url)) return
