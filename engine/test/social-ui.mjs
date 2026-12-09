@@ -117,9 +117,9 @@ function createMockDom() {
         const hit = doc.getElementById(sel.slice(1))
         return hit ? [hit] : []
       }
-      if (sel === '#realm .act :is(.use, .up, .down, .walks, .toolkey)') {
+      if (sel === '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)') {
         const act = doc.body.query((e) => e.id === 'realm')?.query((e) => e.className.split(/\s+/).includes('act'))
-        return act ? act.queryAll((e) => e.className.split(/\s+/).some((c) => ['use', 'up', 'down', 'walks', 'toolkey'].includes(c))) : []
+        return act ? act.queryAll((e) => e.className.split(/\s+/).some((c) => ['use', 'shoot', 'reload', 'aim', 'up', 'down', 'walks', 'toolkey'].includes(c))) : []
       }
       if (sel === '[data-panel="summon"] button') {
         const panel = doc.body.query((e) => e.dataset.panel === 'summon')

@@ -801,3 +801,223 @@ fn systemic_timesliced_support_job_no_stall() {
         "time-sliced SupportJob per-frame step must stay bounded (got max={max_slice_ms:.2} ms)"
     );
 }
+
+#[test]
+fn bullet_carves_glass_window_on_steel_frame_without_damaging_steel() {
+    let mut bodies = Bodies::new();
+    let ground = city::ground(X, Z);
+    let base_y = ground + 20;
+
+    // Build a dynamic body resembling a vehicle side/cabin: 12x8x6 steel frame with a 6x4 glass
+    // window on the -Z face and a lamp cell on the lower-left steel corner.
+    let size = [12, 8, 6];
+    let mut cells = vec![0 as Kind; size[0] * size[1] * size[2]];
+    let at_idx = |x: usize, y: usize, z: usize| x + size[0] * (z + size[2] * y);
+    for y in 0..size[1] {
+        for z in 0..size[2] {
+            for x in 0..size[0] {
+                let border = x == 0 || x == size[0] - 1 || y == 0 || y == size[1] - 1 || z == 0 || z == size[2] - 1;
+                if !border {
+                    continue;
+                }
+                let is_window = z == 0 && (3..9).contains(&x) && (3..7).contains(&y);
+                let is_lamp = z == 0 && x == 1 && y == 1;
+                cells[at_idx(x, y, z)] = if is_window {
+                    kind(GLASS, OWN)
+                } else if is_lamp {
+                    kind(crate::kinds::LAMP, OWN)
+                } else {
+                    kind(crate::kinds::STEEL, OWN)
+                };
+            }
+        }
+    }
+    let born = [X + 10, base_y, Z + 10];
+    let mut body = Body::new(1, cells, size, born);
+    body.pos = bodies.origin.heard([born[0] as f32 + body.com[0], born[1] as f32 + body.com[1], born[2] as f32 + body.com[2]]);
+    bodies.next = 2;
+    let count_mat = |b: &Body, mat: u8| b.cells.iter().filter(|&&k| k != 0 && material(k) == mat).count();
+    let glass_before = count_mat(&body, GLASS);
+    let steel_before = count_mat(&body, crate::kinds::STEEL);
+    let lamp_before = count_mat(&body, crate::kinds::LAMP);
+    assert_eq!(glass_before, 24);
+    assert_eq!(lamp_before, 1);
+    bodies.list.push(body);
+
+    // 1. Shoot a 5.56 rifle bullet straight into the center of the GLASS window.
+    bodies.ballistics_fire(
+        crate::ballistics::Caliber::Rifle556,
+        [(born[0] + 6) as f32 + 0.5, (born[1] + 5) as f32 + 0.5, (born[2] - 12) as f32],
+        [0.0, 0.0, 1.0],
+    );
+    bodies.out.clear();
+    bodies.advance(1.0 / 60.0);
+
+    let b = bodies.list.iter().find(|b| b.id == 1).expect("steel frame body must survive window shatter");
+    let glass_after = count_mat(b, GLASS);
+    let steel_after = count_mat(b, crate::kinds::STEEL);
+    assert!(
+        glass_after < glass_before.saturating_sub(4),
+        "rifle shot must shatter multiple GLASS cells out of the window (before={glass_before}, after={glass_after})"
+    );
+    assert_eq!(
+        steel_after, steel_before,
+        "shattering the glass window must not carve adjacent STEEL frame cells"
+    );
+
+    let mut saw_glass_dust = false;
+    let mut i = 0;
+    while i < bodies.out.len() {
+        let tag = bodies.out[i];
+        let len = bodies.out[i + 1] as usize;
+        if tag == DUST && len >= 5 && (bodies.out[i + 5] & 15) == GLASS as u32 && bodies.out[i + 6] >= 1 {
+            saw_glass_dust = true;
+        }
+        i += 2 + len;
+    }
+    assert!(saw_glass_dust, "shattering dynamic-body glass must emit MAT_GLASS DUST record");
+
+    // 2. Shoot the STEEL corner directly: steel stays intact and emits STEEL DUST for sparks.
+    let b_pos = bodies.origin.told(bodies.list.iter().find(|b| b.id == 1).unwrap().pos);
+    let b_com = bodies.list.iter().find(|b| b.id == 1).unwrap().com;
+    let b_rot = bodies.list.iter().find(|b| b.id == 1).unwrap().rot;
+    let steel_world = add(b_pos, turn(b_rot, sub([0.5, 0.5, 0.5], b_com)));
+    bodies.ballistics_fire(
+        crate::ballistics::Caliber::Rifle556,
+        [steel_world[0], steel_world[1], steel_world[2] - 12.0],
+        [0.0, 0.0, 1.0],
+    );
+    bodies.out.clear();
+    bodies.advance(1.0 / 60.0);
+    let b2 = bodies.list.iter().find(|b| b.id == 1).unwrap();
+    assert_eq!(count_mat(b2, crate::kinds::STEEL), steel_before, "rifle round must not carve STEEL frame");
+    let mut saw_steel_dust = false;
+    let mut j = 0;
+    while j < bodies.out.len() {
+        let tag = bodies.out[j];
+        let len = bodies.out[j + 1] as usize;
+        if tag == DUST && len >= 5 && (bodies.out[j + 5] & 15) == crate::kinds::STEEL as u32 && bodies.out[j + 6] >= 2 {
+            saw_steel_dust = true;
+        }
+        j += 2 + len;
+    }
+    assert!(saw_steel_dust, "hitting STEEL on a dynamic body must emit STEEL DUST for sparks");
+
+    // 3. Shoot the LAMP cell: lamp shatters out cleanly.
+    let b_pos = bodies.origin.told(b2.pos);
+    let lamp_world = add(b_pos, turn(b2.rot, sub([1.5, 1.5, 0.5], b2.com)));
+    bodies.ballistics_fire(
+        crate::ballistics::Caliber::Rifle556,
+        [lamp_world[0], lamp_world[1], lamp_world[2] - 12.0],
+        [0.0, 0.0, 1.0],
+    );
+    bodies.out.clear();
+    bodies.advance(1.0 / 60.0);
+    let b3 = bodies.list.iter().find(|b| b.id == 1).unwrap();
+    assert_eq!(count_mat(b3, crate::kinds::LAMP), 0, "rifle shot must shatter LAMP cell on dynamic body");
+}
+
+#[test]
+fn bullet_carves_wood_and_plaster_and_kicks_light_prop_within_stability_cap() {
+    let mut bodies = Bodies::new();
+    let ground = city::ground(X, Z);
+    let base_y = ground + 25;
+
+    // 4x4x4 solid WOOD crate (64 cells * 0.6 kg = 38.4 kg).
+    let size = [4, 4, 4];
+    let cells = vec![kind(WOOD, OWN); 64];
+    let born = [X + 20, base_y, Z + 20];
+    let mut crate_body = Body::new(1, cells, size, born);
+    crate_body.pos = bodies.origin.heard([born[0] as f32 + crate_body.com[0], born[1] as f32 + crate_body.com[1], born[2] as f32 + crate_body.com[2]]);
+    bodies.list.push(crate_body);
+
+    // 6x6x1 PLASTER panel beside it.
+    let p_size = [6, 6, 1];
+    let p_cells = vec![kind(crate::kinds::PLASTER, OWN); 36];
+    let p_born = [X + 40, base_y, Z + 20];
+    let mut plaster_body = Body::new(2, p_cells, p_size, p_born);
+    plaster_body.pos = bodies.origin.heard([p_born[0] as f32 + plaster_body.com[0], p_born[1] as f32 + plaster_body.com[1], p_born[2] as f32 + plaster_body.com[2]]);
+    bodies.list.push(plaster_body);
+    bodies.next = 3;
+
+    // Shoot the wooden crate slightly off-center with 5.56 rifle.
+    bodies.ballistics_fire(
+        crate::ballistics::Caliber::Rifle556,
+        [(born[0] + 3) as f32 + 0.5, (born[1] + 2) as f32 + 0.5, (born[2] - 10) as f32],
+        [0.0, 0.0, 1.0],
+    );
+    // Shoot the plaster panel center with 5.56 rifle.
+    bodies.ballistics_fire(
+        crate::ballistics::Caliber::Rifle556,
+        [(p_born[0] + 3) as f32 + 0.5, (p_born[1] + 3) as f32 + 0.5, (p_born[2] - 10) as f32],
+        [0.0, 0.0, 1.0],
+    );
+    bodies.out.clear();
+    bodies.advance(1.0 / 60.0);
+
+    let wood = bodies.list.iter().find(|b| b.id == 1).expect("wooden crate survives single bullet");
+    assert!(wood.count < 64, "rifle bullet must chip WOOD cells out of dynamic crate (left={})", wood.count);
+    let speed_z = wood.vel[2];
+    let speed = dot(wood.vel, wood.vel).sqrt();
+    let spin = dot(wood.spin, wood.spin).sqrt();
+    assert!(
+        speed_z > 3.0 && speed <= 90.0 && speed.is_finite(),
+        "light wooden crate must receive crisp bounded forward kick (vel={:?}, speed={speed:.2})",
+        wood.vel
+    );
+    assert!(
+        spin > 0.25 && spin <= 15.0 && spin.is_finite(),
+        "off-center hit on wooden crate must impart bounded tumble spin (spin={:?}, mag={spin:.2})",
+        wood.spin
+    );
+
+    let plaster = bodies.list.iter().find(|b| b.id == 2).expect("plaster panel survives single bullet");
+    assert!(plaster.count < 36, "rifle bullet must chip PLASTER cells out of dynamic panel (left={})", plaster.count);
+}
+
+#[test]
+fn shrapnel_shatters_dynamic_body_glass() {
+    let mut bodies = Bodies::new();
+    let ground = city::ground(X, Z);
+    let base_y = ground + 30;
+
+    // 10x10x1 GLASS pane hovering 10 cells away from a shockwave blast with 48 shrapnel rays.
+    let size = [10, 10, 1];
+    let cells = vec![kind(GLASS, OWN); 100];
+    let born = [X + 15, base_y, Z + 15];
+    let mut pane = Body::new(1, cells, size, born);
+    pane.pos = bodies.origin.heard([born[0] as f32 + pane.com[0], born[1] as f32 + pane.com[1], born[2] as f32 + pane.com[2]]);
+    bodies.list.push(pane);
+    bodies.next = 2;
+
+    bodies.shockwave_blast(
+        [(born[0] + 5) as f32, (born[1] + 5) as f32, (born[2] - 8) as f32],
+        12.0,
+        200.0,
+        48,
+    );
+    let mut saw_glass_dust = false;
+    for _ in 0..8 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        let mut i = 0;
+        while i < bodies.out.len() {
+            let tag = bodies.out[i];
+            let len = bodies.out[i + 1] as usize;
+            if tag == DUST && len >= 5 && (bodies.out[i + 5] & 15) == GLASS as u32 {
+                saw_glass_dust = true;
+            }
+            i += 2 + len;
+        }
+    }
+    let remaining_glass: usize = bodies
+        .list
+        .iter()
+        .map(|b| b.cells.iter().filter(|&&k| k != 0 && material(k) == GLASS).count())
+        .sum();
+    assert!(
+        remaining_glass < 100,
+        "blast shrapnel must shatter GLASS cells on nearby dynamic pane (remaining={remaining_glass})"
+    );
+    assert!(saw_glass_dust, "shrapnel shattering dynamic-body glass must emit MAT_GLASS DUST");
+}

@@ -17,7 +17,9 @@ import { BLADE_H, bladePlace, bladeSpec, fasciaSize, fasciaSpec, hash01, hashStr
 const M = 10 // 10 world cells per metre
 const GRID_CELL = 100 // 100 m spatial index bucket
 const SHOP_RADIUS = 115 // m: storefront signs & sidewalk props
+const SHOP_KEEP_RADIUS = 133 // m: hysteresis exit radius so signs/props don't flicker at the boundary
 const PLAZA_RADIUS = 195 // m: town squares, pavilions, benches, market stalls & gathering crowds
+const PLAZA_KEEP_RADIUS = 215 // m: hysteresis exit radius for active plazas
 const SIGN_MAX = 64
 
 export interface RawShop {
@@ -1079,15 +1081,15 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     let buildBudget = 4
     let morePending = false
     const wantedPlazas = new Set<string>()
-    const pgx0 = Math.floor((eyeXM - PLAZA_RADIUS) / GRID_CELL), pgx1 = Math.floor((eyeXM + PLAZA_RADIUS) / GRID_CELL)
-    const pgz0 = Math.floor((eyeZM - PLAZA_RADIUS) / GRID_CELL), pgz1 = Math.floor((eyeZM + PLAZA_RADIUS) / GRID_CELL)
+    const pgx0 = Math.floor((eyeXM - PLAZA_KEEP_RADIUS) / GRID_CELL), pgx1 = Math.floor((eyeXM + PLAZA_KEEP_RADIUS) / GRID_CELL)
+    const pgz0 = Math.floor((eyeZM - PLAZA_KEEP_RADIUS) / GRID_CELL), pgz1 = Math.floor((eyeZM + PLAZA_KEEP_RADIUS) / GRID_CELL)
     for (let gz = pgz0; gz <= pgz1; gz++) {
       for (let gx = pgx0; gx <= pgx1; gx++) {
         for (const p of plazaGrid.get(bucketKey(gx, gz)) ?? []) {
-          const d = Math.hypot(p.x - eyeXM, p.z - eyeZM)
-          if (d > PLAZA_RADIUS) continue
-          wantedPlazas.add(p.id)
           const existing = activePlazas.get(p.id)
+          const d = Math.hypot(p.x - eyeXM, p.z - eyeZM)
+          if (d > (existing ? PLAZA_KEEP_RADIUS : PLAZA_RADIUS)) continue
+          wantedPlazas.add(p.id)
           const curSig = plazaSig(p)
           if (curSig === null) continue
           if (!existing || existing.sig !== curSig) {
@@ -1113,13 +1115,13 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
 
     // 2. Stream nearby Storefronts (sorted closest first) & automatically re-mount if L0 facades/awnings stream in!
     const nearShops: { s: RawShop; d: number }[] = []
-    const sgx0 = Math.floor((eyeXM - SHOP_RADIUS) / GRID_CELL), sgx1 = Math.floor((eyeXM + SHOP_RADIUS) / GRID_CELL)
-    const sgz0 = Math.floor((eyeZM - SHOP_RADIUS) / GRID_CELL), sgz1 = Math.floor((eyeZM + SHOP_RADIUS) / GRID_CELL)
+    const sgx0 = Math.floor((eyeXM - SHOP_KEEP_RADIUS) / GRID_CELL), sgx1 = Math.floor((eyeXM + SHOP_KEEP_RADIUS) / GRID_CELL)
+    const sgz0 = Math.floor((eyeZM - SHOP_KEEP_RADIUS) / GRID_CELL), sgz1 = Math.floor((eyeZM + SHOP_KEEP_RADIUS) / GRID_CELL)
     for (let gz = sgz0; gz <= sgz1; gz++) {
       for (let gx = sgx0; gx <= sgx1; gx++) {
         for (const s of shopGrid.get(bucketKey(gx, gz)) ?? []) {
           const d = Math.hypot(s.x - eyeXM, s.z - eyeZM)
-          if (d <= SHOP_RADIUS) nearShops.push({ s, d })
+          if (d <= (activeShops.has(shopKey(s)) ? SHOP_KEEP_RADIUS : SHOP_RADIUS)) nearShops.push({ s, d })
         }
       }
     }
@@ -1180,13 +1182,13 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const signCandidates: { spec: SignSpec; prio: number }[] = []
     for (const b of activePlazas.values()) {
       const d = Math.hypot(b.plaza.x - eyeXM, b.plaza.z - eyeZM)
-      for (const spec of b.signs) signCandidates.push({ spec, prio: d * 0.4 - 40 })
+      for (const spec of b.signs) signCandidates.push({ spec: { ...spec, maxDistCells: PLAZA_KEEP_RADIUS * M }, prio: d * 0.4 - 40 })
     }
     for (const b of activeShops.values()) {
       const d = Math.hypot(b.shop.x - eyeXM, b.shop.z - eyeZM)
       for (const spec of b.signs) {
         // Prioritize fascia signs slightly over blade signs when near the 64-slot cap
-        signCandidates.push({ spec, prio: d + (spec.kind === 'blade' ? 16 : 0) })
+        signCandidates.push({ spec: { ...spec, maxDistCells: SHOP_KEEP_RADIUS * M }, prio: d + (spec.kind === 'blade' ? 16 : 0) })
       }
     }
     signCandidates.sort((a, b) => a.prio - b.prio)
@@ -1258,6 +1260,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         at: [sp.x, yNow, sp.z],
         yaw: sp.yaw,
         seed: sp.seed,
+        sfResident: true,
         time: seconds + phase,
         glance,
         ...(rain > 0.25 ? { umbrella: true } : {}),
@@ -1271,6 +1274,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         } else if (sp.role === 'perform' && Math.sin(seconds * 0.4 + phase) > 0.55) {
           // Occasional warm wave while performing on the town square stage
           person.move = { move: NAMED.wave, t: (seconds + phase) * 0.5 }
+          person.moveName = 'wave'
         }
       }
       folkList.push(person)

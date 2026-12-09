@@ -63,36 +63,45 @@ export interface Under {
   probe(pass: GPURenderPassEncoder, queryBuf: GPUBuffer, outBuf: GPUBuffer, depthView: GPUTextureView): void
   /** Darkens the ground under each thing; `ground(x, y, z)` is the height of what is under a place (cells), looked for down from `y`; `light` how much of the sky's light there is to keep out (0 to 1). */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, shades: readonly Shade[], ground: (x: number, y: number, z: number) => number, light: number, sun: readonly [number, number, number], sharedPass?: GPURenderPassEncoder): void
+  warm?(): Promise<void>
 }
 
 const MOST = 48, FLOATS = 6
 
-export async function under(device: GPUDevice, format: GPUTextureFormat): Promise<Under> {
-  const module = await shader(device, 'under', CODE)
+export async function under(device: GPUDevice, format: GPUTextureFormat, options?: { defer?: boolean }): Promise<Under> {
   const bgl = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl] })
-  const vertexState: GPUVertexState = {
-    module,
-    entryPoint: 'vs',
-    buffers: [{ arrayStride: FLOATS * 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x2' }, { shaderLocation: 2, offset: 20, format: 'float32' }] }],
-  }
+  const vertexBuffers: GPUVertexBufferLayout[] = [{ arrayStride: FLOATS * 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x2' }, { shaderLocation: 2, offset: 20, format: 'float32' }] }]
   const colorTarget: GPUColorTargetState = { format, blend: { color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }
-  const [pipeline, pipelineVel] = await Promise.all([
-    device.createRenderPipelineAsync({
-      label: 'under', layout: pipelineLayout,
-      vertex: vertexState,
-      fragment: { module, entryPoint: 'fs', targets: [colorTarget] },
-      primitive: { topology: 'triangle-list' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-    }),
-    device.createRenderPipelineAsync({
-      label: 'under-vel', layout: pipelineLayout,
-      vertex: vertexState,
-      fragment: { module, entryPoint: 'fs_vel', targets: [colorTarget, { format: VELOCITY_FORMAT, writeMask: 0 }] },
-      primitive: { topology: 'triangle-list' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-    }),
-  ])
+  let pipeline: GPURenderPipeline | null = null
+  let pipelineVel: GPURenderPipeline | null = null
+  let warming: Promise<void> | null = null
+  const warm = (): Promise<void> => {
+    if (pipeline && pipelineVel) return Promise.resolve()
+    return (warming ??= shader(device, 'under', CODE).then((module) => {
+      const vertexState: GPUVertexState = { module, entryPoint: 'vs', buffers: vertexBuffers }
+      return Promise.all([
+        device.createRenderPipelineAsync({
+          label: 'under', layout: pipelineLayout,
+          vertex: vertexState,
+          fragment: { module, entryPoint: 'fs', targets: [colorTarget] },
+          primitive: { topology: 'triangle-list' },
+          depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'under-vel', layout: pipelineLayout,
+          vertex: vertexState,
+          fragment: { module, entryPoint: 'fs_vel', targets: [colorTarget, { format: VELOCITY_FORMAT, writeMask: 0 }] },
+          primitive: { topology: 'triangle-list' },
+          depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+        }),
+      ])
+    }).then(
+      ([p, pv]) => { pipeline = p; pipelineVel = pv },
+      (e) => { warming = null; console.error('under pipeline failed', e) },
+    ))
+  }
+  if (!options?.defer) await warm()
   const uniforms = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const corners = device.createBuffer({ size: MOST * 6 * FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const bind = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: uniforms } }] })
@@ -137,7 +146,7 @@ ${SHADER_PROBE_FIND_WGSL}
     probePipeColor = device.createRenderPipeline({
       label: 'under-probe',
       layout: probeLayout,
-      vertex: { ...vertexState, module: probeMod },
+      vertex: { module: probeMod, entryPoint: 'vs', buffers: vertexBuffers },
       fragment: {
         module: probeMod,
         entryPoint: 'fs_probe',
@@ -147,7 +156,9 @@ ${SHADER_PROBE_FIND_WGSL}
     })
   }
   const self: Under = {
+    warm,
     prepare(to, view, shades, ground, light, sun, temporal, contactScale = 1.0, scorchScale = 1.0) {
+      if (!pipeline || !pipelineVel) { prepared = 0; void warm(); return false }
       preparedWriteVel = Boolean(temporal?.writeVelocity)
       let n = 0
       for (const s of shades) {
@@ -185,7 +196,7 @@ ${SHADER_PROBE_FIND_WGSL}
       return true
     },
     record(pass) {
-      if (!prepared) return
+      if (!prepared || !pipeline || !pipelineVel) return
       pass.setPipeline(preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(0, bind)
       pass.setVertexBuffer(0, corners)

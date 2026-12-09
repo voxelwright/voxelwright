@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import * as steerMod from '../page/steer.ts'
 import { createGovernor } from '../page/res-governor.ts'
@@ -36,7 +36,14 @@ const wasmBytes = readFileSync(wasmPath)
 // Read as text for the parts of D2, D11, D12, D14 and D16 that live in main.ts and are not yet driven in a page (#330): a
 // ragdoll pending as the mover is lost needs people struck, the shadow a shared world, the rewind's pose a moving body
 // read between steps, and recore a second core. The PR says which. Everything else is run, here or in the page.
-const mainSource = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
+const mainPageDir = new URL('../page/main/', import.meta.url)
+const readMain = (rel) => readFileSync(new URL(rel, new URL('../page/', import.meta.url)), 'utf8')
+const mainModules = ['main.ts', ...readdirSync(mainPageDir).filter((f) => f.endsWith('.ts')).sort().map((f) => `main/${f}`)].map((rel) => ({ rel, src: readMain(rel) }))
+const localUiSource = readMain('main/local-ui.ts')
+const tier2Source = readMain('main/tier2.ts')
+const physicsBridgeSource = readMain('main/physics-bridge.ts')
+const combatSpellsSource = readMain('main/combat-spells.ts')
+const toolsApiSource = readMain('main/tools-api.ts')
 
 const sha = (buf) => createHash('sha256').update(buf).digest('hex')
 const makeBayPack = (x0 = 0, z0 = 0) => {
@@ -72,6 +79,7 @@ function makeFakeElement(tag = 'div') {
     removeEventListener() {},
     querySelectorAll: () => [],
     querySelector: () => makeFakeElement('span'),
+    firstChild: { data: '' },
   }
 }
 
@@ -302,8 +310,21 @@ await check('D2: non-step mover replies never masquerade as step; bare { edit } 
 
     // The page's side is run in the page too (frame-worker-page.mjs case 5), but that case does not fail on the base
     // (aa8cb36d), so it is also read here: an ignite sets no `ticking`, and reset() clears `tickSentAt`.
-    assert.ok(!/ticking\s*=\s*true[^\n;]*[\n;]\s*mover\.postMessage\(\{\s*ignite/.test(mainSource), 'main.ts must not set ticking = true for ignite')
-    assert.ok(mainSource.includes('ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0)'), 'main.ts reset() clears tickSentAt = 0')
+    for (const { rel, src } of mainModules) {
+      assert.ok(!/(?:ticking\s*=\s*true|setTicking\(true\))[^\n;]*[\n;]\s*mover\.postMessage\(\{\s*ignite/.test(src), `${rel} must not set ticking = true for ignite`)
+    }
+    const resetBlock = localUiSource.slice(localUiSource.indexOf('const reset ='), localUiSource.indexOf('const moverLost ='))
+    assert.ok(
+      resetBlock.includes('setTicking(false)') && resetBlock.includes('setTickSentAt(0)') && resetBlock.includes('setOwed(0)') && resetBlock.includes('setFlames(new Float32Array(0))'),
+      'local-ui.ts reset() clears ticking, tickSentAt, owed, and flames',
+    )
+    assert.ok(
+      tier2Source.includes('setTicking: (v) => { slots.ticking = v }')
+        && tier2Source.includes('setTickSentAt: (v) => { slots.tickSentAt = v }')
+        && tier2Source.includes('setOwed: (v) => { moverBridge.owed = v }')
+        && tier2Source.includes('setFlames: (v) => { slots.flames = v }'),
+      'tier2.ts wires reset() setters to slots.ticking, slots.tickSentAt, moverBridge.owed, and slots.flames',
+    )
   } finally {
     w.restoreFetch()
   }
@@ -399,7 +420,7 @@ await check('D3: bay.ts ground() post-evict honors free() and deferred bay_drop 
 // ── D4: mover.ts serializes onmessage FIFO so { forget: true } never wipes later spawns ──────
 await check('D4: mover.ts FIFO queue prevents { forget: true } from reordering behind later { bay }/{ spawn }', async () => {
   const res = runFreshWorkerProbe(`
-    import { readFileSync } from 'node:fs'
+    import { readdirSync, readFileSync } from 'node:fs'
     const wasmBytes = readFileSync('./page/core.wasm')
     const listeners = []
     const posted = []
@@ -522,7 +543,7 @@ const treeWords = (n) => {
 // ── F4: { forget } still waits for a jump's tiles, so what a reset spawns after it stands on loaded ground ──
 await check('F4: mover.ts { forget } waits for the tiles of a jump before later asks run', async () => {
   const res = runFreshWorkerProbe(`
-    import { readFileSync } from 'node:fs'
+    import { readdirSync, readFileSync } from 'node:fs'
     const wasmBytes = readFileSync('./page/core.wasm')
     const listeners = []
     const posted = []
@@ -788,8 +809,8 @@ await check('D11: mover.ts catch replies ragdoll: 0 on failure and main.ts mover
     assert.ok(await waitFor(() => w.posted.some((m) => m.failed)), 'ragdoll catch posted failed reply')
     const ans = w.posted.find((m) => m.failed)
     assert.equal(ans.ragdoll, 0, `failed ragdoll ask must echo ragdoll: 0 (got ${ans.ragdoll})`)
-    assert.ok(mainSource.includes('ragdolls.clear(); limp.clear(); wheelsOff.clear()'), 'moverLost clears ragdolls/limp/wheelsOff')
-    assert.ok((mainSource.match(/ragdollMade\.splice\(0\)/g) ?? []).length >= 2, 'both reset() and moverLost() drain ragdollMade')
+    assert.ok(localUiSource.includes('ragdolls.clear(); limp.clear(); wheelsOff.clear()'), 'moverLost clears ragdolls/limp/wheelsOff')
+    assert.ok((localUiSource.match(/ragdollMade\.splice\(0\)/g) ?? []).length >= 2, 'both reset() and moverLost() drain ragdollMade')
   } finally {
     w.restoreFetch()
   }
@@ -823,7 +844,7 @@ await check('D12: person.ts walk(false) resets waiting and main.ts handles shado
     sent.length = 0
     me.frame(1 / 60)
     assert.equal(sent.filter((a) => a.walk && a.tick !== undefined).length, 1, 'after walk(false)->walk(true), waiting is cleared and steps resume')
-    assert.ok(mainSource.includes('loseShadow(') && mainSource.includes('silent(shadow) > moverPatience'), 'main.ts watches and recovers shadow worker')
+    assert.ok(physicsBridgeSource.includes('loseShadow(') && physicsBridgeSource.includes('silent(shadow) > moverPatience'), 'physics-bridge.ts watches and recovers shadow worker')
   } finally {
     globalThis.matchMedia = origMatch
   }
@@ -852,7 +873,7 @@ await check('D14: extrapolatePose clamps k<=2 & took>=4ms and rewind.record uses
   assert.equal(toldMod.extrapolatePose([0, 0, 0], [0, 0, 0, 1], [1, 0, 0], [0, 0, 0, 1], 0.1, 0.005, outPos, outRot), true)
   assert.ok(Math.abs(outPos[0] - (1 + toldMod.AHEAD_K_MOST)) < 1e-6, `position clamped to k=${toldMod.AHEAD_K_MOST} (got x=${outPos[0]})`)
   assert.equal(toldMod.AHEAD_MIN_TOOK, 4e-3)
-  assert.ok(mainSource.includes('w && w.step >= 0 ? w.toPos : p.pos'), 'rewind.record reads solver pose toPos rather than extrapolated piece.pos')
+  assert.ok(combatSpellsSource.includes('w && w.step >= 0 ? w.toPos : p.pos'), 'rewind.record reads solver pose toPos rather than extrapolated piece.pos')
 })
 
 // ── D15: World.refreshFar leaves FLYING slots as FLYING (not STALE_FLYING >= READY) ───────────
@@ -876,7 +897,7 @@ await check('D15: World.refreshFar leaves FLYING slots unready instead of promot
 // ── D16: recore calls dropped(prev) in workers/page and World caps bad recore URL respawns ────
 await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad recore URL after failures', async () => {
   const res = runFreshWorkerProbe(`
-    import { readFileSync } from 'node:fs'
+    import { readdirSync, readFileSync } from 'node:fs'
     const wasmBytes = readFileSync('./page/core.wasm')
     const listeners = []
     globalThis.self = {
@@ -925,13 +946,15 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
     const latest = workers.at(-1)
     assert.equal(latest.sent.some((m) => m.core === '/bad/core.wasm'), false, 'World clears failing recore URL after 3 failures')
   })
-  // Verify main.ts recore calls dropped, useFineCore, fine_cells, tellCore, and nearMain.
-  const recoreIdx = mainSource.indexOf('const recore = async')
-  const recoreSnippet = mainSource.slice(recoreIdx, recoreIdx + 900)
-  assert.ok(recoreSnippet.includes('dropped(prev)'), 'main.ts recore calls dropped(prev)')
-  assert.ok(recoreSnippet.includes('useFineCore(inner)'), 'main.ts recore calls useFineCore(inner)')
-  assert.ok(recoreSnippet.includes('tellCore('), 'main.ts recore replays world.done() via tellCore')
-  assert.ok(recoreSnippet.includes('nearMain('), 'main.ts recore reloads Bay tiles')
+  // Verify tools-api.ts recore calls dropped, useFineCore, fine_cells, tellCore, and nearMain.
+  const recoreIdx = toolsApiSource.indexOf('const recore = async')
+  assert.ok(recoreIdx >= 0, 'tools-api.ts defines recore')
+  const recoreSnippet = toolsApiSource.slice(recoreIdx, recoreIdx + 900)
+  assert.ok(recoreSnippet.includes('dropped(prev)'), 'tools-api.ts recore calls dropped(prev)')
+  assert.ok(recoreSnippet.includes('useFineCore(inner)'), 'tools-api.ts recore calls useFineCore(inner)')
+  assert.ok(recoreSnippet.includes('fine_cells'), 'tools-api.ts recore reapplies fine_cells')
+  assert.ok(recoreSnippet.includes('tellCore('), 'tools-api.ts recore replays world.done() via tellCore')
+  assert.ok(recoreSnippet.includes('nearMain('), 'tools-api.ts recore reloads Bay tiles')
 })
 
 // D17 (the frame loop survives a frame that throws) is run in the page: frame-worker-page.mjs case 4.
@@ -1144,6 +1167,249 @@ await check('D21: told.ts fits() enforces trailing strides for EDIT/EDIT_BOXES/B
 })
 
 // D22 (the smoother given up on when hung, kept when slow) is run in the page on a phone: frame-worker-page.mjs cases 1 and 2.
+
+// ── D23: World frustum-first scheduling defers back-hemisphere & coarse levels before seen.near ──
+await check('D23: World setFrustum/frustumProgress prioritizes opening frustum and defers back-hemisphere until cleared', async () => {
+  await withMockWorld({ grid: [8, 4, 8], levels: 2, workers: 1 }, async ({ world, workers }) => {
+    world.farFrom = 1
+    // Camera at origin looking strictly +X (east) with narrow horizontal half-FOV.
+    world.setFrustum({ eye: [0, 0, 0], forward: [1, 0, 0], right: [0, 0, 1], tanHalfX: 0.4 }, true)
+    world.update([0, 0, 0])
+    const askedCols = []
+    // Drain all asks while frustumOnly=true.
+    for (let step = 0; step < 80; step++) {
+      const sent = workers[0].sent.splice(0)
+      if (!sent.length) break
+      for (const m of sent) {
+        askedCols.push({ level: m.level, sx: m.sx, sz: m.sz })
+        const count = m.y1 - m.y0 + 1
+        workers[0].onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes: new Uint32Array(count), words: new Uint32Array(0), ms: 1, refused: 0 } })
+      }
+      world.update([0, 0, 0])
+    }
+    assert.ok(askedCols.length > 0 && askedCols.length < 16, `only in-frustum inner half-box columns were scheduled (${askedCols.length} of 64)`)
+    assert.equal(askedCols.some((c) => c.level >= 1), false, 'coarse levels >= farFrom are deferred while frustumOnly=true')
+    assert.equal(askedCols.some((c) => c.sx < -1), false, 'back-hemisphere columns behind the camera (sx < -1) are deferred while frustumOnly=true')
+    const fp = world.frustumProgress([world.levels[0]])
+    assert.equal(fp.done, true, `frustumProgress reports done once in-frustum inner half-box completes (${fp.ready}/${fp.total})`)
+    const w0 = world.levels[0].whole
+    assert.equal(w0.high[0] - w0.low[0] >= 3 && w0.high[2] - w0.low[2] >= 3, true, `level.whole grew cleanly across the forward AABB (${w0.low}..${w0.high})`)
+    assert.equal(w0.high.every((h, a) => h - w0.low[a] >= world.levels[0].grid[a] / 2), false, 'symmetric 360° half-box is not yet complete while back hemisphere is deferred')
+    // Clearing frustumOnly immediately queues back-hemisphere and coarse levels.
+    world.setFrustum(null, false)
+    world.update([0, 0, 0])
+    const afterSent = workers[0].sent.splice(0)
+    assert.ok(afterSent.length > 0, 'clearing frustumOnly immediately resumes back-hemisphere and coarse streaming')
+  })
+})
+
+// ── D24: Secondary pipeline warmup paces async slices sequentially with rAF + >= 32/50 ms yields (#903) ──
+await check('D24: runPacedSlices runs slices sequentially with frame + >=32/50 ms delays', async () => {
+  const prevLoc = globalThis.location
+  if (!prevLoc) globalThis.location = new URL('http://127.0.0.1/sf/index.html')
+  try {
+    const { runPacedSlices, secondarySliceDelayMs } = await import('../page/main/pipelines.ts')
+    assert.ok(secondarySliceDelayMs(true) >= 50, 'phone warmup slice delay >= 50 ms')
+    assert.ok(
+      secondarySliceDelayMs(false, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15') >= 50,
+      'Safari/WebKit warmup slice delay >= 50 ms',
+    )
+    assert.ok(
+      secondarySliceDelayMs(false, 'Mozilla/5.0 (Macintosh) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36') >= 32,
+      'desktop Chromium warmup slice delay >= 32 ms',
+    )
+    let inFlight = 0, maxInFlight = 0, yields = 0
+    const order = []
+    const waits = []
+    const slices = Array.from({ length: 9 }, (_, idx) => async () => {
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise((r) => setTimeout(r, 2))
+      order.push(idx)
+      inFlight--
+    })
+    await runPacedSlices(slices, {
+      delayMs: 32,
+      yieldFrame: async () => { yields++ },
+      waitMs: async (ms) => { waits.push(ms) },
+    })
+    assert.equal(maxInFlight, 1, `slices must execute sequentially without overlap (maxInFlight=${maxInFlight})`)
+    assert.deepEqual(order, [0, 1, 2, 3, 4, 5, 6, 7, 8], 'all 9 slices completed in order')
+    assert.equal(yields, 8, 'yields rAF between every pair of slices')
+    assert.equal(waits.length, 8)
+    assert.ok(waits.every((w) => w >= 32), 'all inter-slice delays >= 32 ms')
+  } finally {
+    if (prevLoc === undefined) delete globalThis.location
+    else globalThis.location = prevLoc
+  }
+})
+
+// ── D25: sound/ai.ts CORE_WARMUP queue caps concurrent fetch+decode jobs to <= 2 (#903) ──
+await check('D25: sound/ai.ts runLimitedQueue caps concurrent CORE_WARMUP fetch+decode jobs to <= 2', async () => {
+  const prevLoc = globalThis.location
+  if (!prevLoc) globalThis.location = new URL('http://127.0.0.1/sf/index.html')
+  try {
+    const { runLimitedQueue, CORE_WARMUP_CONCURRENCY } = await import('../page/sound/ai.ts')
+    assert.equal(CORE_WARMUP_CONCURRENCY, 2)
+    let inFlight = 0, maxInFlight = 0, done = 0
+    const items = Array.from({ length: 42 }, (_, i) => `cue_${i}`)
+    await runLimitedQueue(items, CORE_WARMUP_CONCURRENCY, async () => {
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise((r) => setTimeout(r, 2))
+      inFlight--
+      done++
+    })
+    assert.ok(maxInFlight >= 1 && maxInFlight <= 2, `max concurrency must be <= 2 (got ${maxInFlight})`)
+    assert.equal(done, 42, 'all 42 warmup items drained cleanly')
+  } finally {
+    if (prevLoc === undefined) delete globalThis.location
+    else globalThis.location = prevLoc
+  }
+})
+
+// ── D26: Forward-cone streaming priority ranks near-ahead fine columns ahead of rear coarse columns (#903) ──
+await check('D26: forward-cone streaming priority ranks near-ahead fine columns ahead of rear coarse columns and scales takeBudgetMs', async () => {
+  const prevLoc = globalThis.location
+  if (!prevLoc) globalThis.location = new URL('http://127.0.0.1/sf/index.html')
+  try {
+    const { columnAskRank } = await import('../page/world.ts')
+    const { worldTakeBudgetMs } = await import('../page/main/frame-loop.ts')
+
+    // When moving fast, forward-cone fine L0 ranks ahead of forward-cone coarse L2/L3 at equal normalized distance,
+    // and well ahead of rear/side coarse L3 even if rear L3 has a smaller normalized `far`.
+    const fwdL0 = columnAskRank({ far: 1.5, levelIndex: 0, inFrustum: true, inDriveCone: true, movingFast: true, farFrom: 4, stale: false })
+    const fwdL2 = columnAskRank({ far: 1.5, levelIndex: 2, inFrustum: true, inDriveCone: true, movingFast: true, farFrom: 4, stale: false })
+    const rearL3 = columnAskRank({ far: 0.5, levelIndex: 3, inFrustum: false, inDriveCone: false, movingFast: true, farFrom: 4, stale: false })
+    const sideL3 = columnAskRank({ far: 0.5, levelIndex: 3, inFrustum: true, inDriveCone: false, movingFast: true, farFrom: 4, stale: false })
+    assert.ok(fwdL0 < fwdL2, `forward L0 (${fwdL0}) must rank ahead of forward L2 (${fwdL2})`)
+    assert.ok(fwdL0 < sideL3, `forward L0 (${fwdL0}) must rank ahead of side L3 (${sideL3})`)
+    assert.ok(fwdL2 < rearL3, `forward L2 (${fwdL2}) must rank ahead of rear L3 (${rearL3})`)
+
+    // End-to-end World.update() check with driving velocity along +X: forward L0 beats rear L2.
+    await withMockWorld({ grid: [8, 4, 8], levels: 3, workers: 1 }, async ({ world, workers }) => {
+      world.leadAsks = true
+      world.farFrom = 3
+      const origNow = performance.now
+      let nowMs = 1000
+      performance.now = () => nowMs
+      try {
+        // Simulate 30 m/s (+300 cells/s) driving along +X; drain worker replies each step so busy slots free up,
+        // then jump forward and inspect the newly planned batch order.
+        for (let f = 0; f <= 8; f++) {
+          nowMs += 33
+          const x = f * 10
+          world.setFrustum({ eye: [x, 0, 0], forward: [1, 0, 0], right: [0, 0, 1], tanHalfX: 0.7 }, false)
+          world.update([x, 0, 0])
+          for (const m of workers[0].sent.splice(0)) {
+            const count = m.y1 - m.y0 + 1
+            workers[0].onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes: new Uint32Array(count), words: new Uint32Array(0), ms: 1, refused: 0 } })
+          }
+        }
+        nowMs += 33
+        const jumpX = 200
+        world.setFrustum({ eye: [jumpX, 0, 0], forward: [1, 0, 0], right: [0, 0, 1], tanHalfX: 0.7 }, false)
+        world.update([jumpX, 0, 0])
+        const firstBatch = workers[0].sent
+        assert.ok(firstBatch.length > 0, 'moving World dispatched asks')
+        assert.ok(firstBatch[0].level <= 1, `first dispatched ask while driving fast is fine level <= 1 (got L${firstBatch[0].level})`)
+      } finally {
+        performance.now = origNow
+      }
+    })
+
+    assert.equal(worldTakeBudgetMs(0, 100), 2.0, 'stationary keeps 2.0 ms takeBudgetMs')
+    assert.equal(worldTakeBudgetMs(30, 5), 2.0, 'low wanted keeps 2.0 ms takeBudgetMs')
+    const fastBudget = worldTakeBudgetMs(30, 64)
+    assert.ok(fastBudget >= 3.0 && fastBudget <= 3.5, `fast driving with high wanted scales takeBudgetMs into 3.0-3.5 ms (got ${fastBudget})`)
+  } finally {
+    if (prevLoc === undefined) delete globalThis.location
+    else globalThis.location = prevLoc
+  }
+})
+
+// ── D27: frame_stall anomaly detail includes rawCpuMs and stage laps (#903) ──
+await check('D27: frame_stall detail logs rawCpuMs and top laps (via perf() and rawPerf arg)', async () => {
+  const prevDoc = globalThis.document
+  const prevWin = globalThis.window
+  globalThis.document = makeFakeDoc()
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, innerWidth: 1280, innerHeight: 720, devicePixelRatio: 1 }
+  try {
+    const { createRecorder } = await import('../page/recorder.ts')
+    const makeRec = (withPerfFields) => createRecorder({
+      build: 'test',
+      localRealm: null,
+      bay: false,
+      env: () => ({}),
+      release: async () => null,
+      gpuFaults: () => [],
+      input: { held: () => false, stick: [0, 0], top: 'moving', locked: false },
+      pose: { x: 0, y: 10, z: 0, yaw: 0, pitch: 0 },
+      fov: () => 70,
+      view: () => ({ eye: [0, 100, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
+      march: { rain: 0, day: 1, night: 0, under: false, fog: 0 },
+      me: { id: 0, pos: [0, 100, 0], yaw: 0, speed: 0, aloft: false, canopy: false },
+      alive: { things: [], struck: [], riding: null, where: () => null, telemetry: null, damage: () => null },
+      street: () => null,
+      worldStats: () => ({ ready: 10, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords: 1000, made: 10, makeMs: 0, full: 0, refused: 0, wholeLevels: 1, crashed: 0, lastFailure: null, lacking: 0, boxes: [], tidiesAway: 0, tidiesKept: 0, tidiesDropped: 0 }),
+      mended: () => ({ movers: 0, makers: 0, shadows: 0, smoothers: 0 }),
+      tileFails: () => 0,
+      perf: () => ({
+        frameMs: 18,
+        gpuMs: 8,
+        cpuMs: 12,
+        ...(withPerfFields ? { rawCpuMs: 184.26, laps: { update: 142.84, street: 12.31, fallOn: 1.2, draw: 21.5, present: 4.1, steer: 0.2 } } : {}),
+        workCpuMs: 10,
+        presentWaitMs: 2,
+        scale: 0.75,
+        bodies: 3,
+        loose: 1,
+        burning: 0,
+        resting: false,
+        paused: false,
+        mapOpen: false,
+        firstStill: false,
+      }),
+      settings: () => ({ hour: 12, rain: 0, fog: 0, graphics: 'high', hud: null }),
+      clock: () => 0,
+      groundAt: () => 0,
+      topAt: () => 0,
+      worldKind: () => 0,
+      whereLabel: () => 'Test',
+      storage: null,
+      locks: null,
+      endpointBase: null,
+      feedbackEndpoint: null,
+      feedbackQueue: null,
+    })
+
+    const baseNow = performance.now()
+    const recA = makeRec(true)
+    recA.frame(0.016, 16, baseNow + 1000)
+    recA.frame(0.1, 210, baseNow + 5000)
+    const stallA = recA.anomalies.find((a) => a.kind === 'frame_stall')
+    assert.ok(stallA, 'frame_stall anomaly emitted via perf()')
+    assert.equal(stallA.detail.rawCpuMs, 184.3, 'rawCpuMs rounded in frame_stall detail')
+    assert.equal(stallA.detail.laps.update, 142.8)
+    assert.equal(stallA.detail.laps.street, 12.3)
+    assert.equal(stallA.detail.laps.fallOn, 1.2)
+    assert.equal(stallA.detail.laps.draw, 21.5)
+    assert.equal(stallA.detail.laps.present, 4.1)
+    assert.equal(stallA.detail.laps.steer, undefined, 'sub-0.5ms non-primary stage omitted')
+
+    const recB = makeRec(false)
+    recB.frame(0.016, 16, baseNow + 1000)
+    recB.frame(0.1, 225, baseNow + 5000, { rawCpuMs: 199.4, laps: { update: 12.0, street: 165.6, fallOn: 0.4, draw: 18.1, present: 2.3 } })
+    const stallB = recB.anomalies.find((a) => a.kind === 'frame_stall')
+    assert.ok(stallB, 'frame_stall anomaly emitted via rawPerf fallback')
+    assert.equal(stallB.detail.rawCpuMs, 199.4)
+    assert.equal(stallB.detail.laps.street, 165.6)
+    assert.equal(stallB.detail.laps.update, 12)
+  } finally {
+    globalThis.document = prevDoc
+    globalThis.window = prevWin
+  }
+})
 
 console.log(`\n${results.filter((r) => r.ok).length}/${results.length} frame-worker-fixes checks passed`)
 if (failures.length) {

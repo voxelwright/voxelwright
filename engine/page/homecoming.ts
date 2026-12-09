@@ -149,6 +149,8 @@ export interface Needs {
   /** Squares and shops built round this place (metres) rather than round the camera while it comes down, until null; and whether all are built. */
   hold?(atM: { x: number; z: number } | null): void
   settled?(): boolean
+  /** Whether what the game needs to be played has loaded (main/behind-loader.ts): the loader stays up until it has. */
+  playable?(): boolean
   /** Makes the last car again and parks it by `by` (cells); main.ts keeps what kind it is. */
   restore?(car: NonNullable<Goal['car']>, by: { x: number; z: number; ahead?: number }): Promise<unknown>
   /** The body sits (a bench, a café's table), and reads its phone (there or at a shop's front); off again as it moves. */
@@ -224,6 +226,8 @@ export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
       })
     },
     settled: () => n.settled?.() ?? true,
+    // (The last car is made again behind the loader too: its cells are cut on this page's thread.)
+    playable: () => arrived.car !== 'asked' && (n.playable?.() ?? true),
     here: () => { here = true; point() },
     drop: (i) => { arrived.dropped++; n.drop?.(i) },
     shown: () => n.shown?.(),
@@ -243,9 +247,10 @@ export function veil(doc: Document = document, mostMs = 25_000): () => void {
   el.style.cssText = 'position:fixed;inset:0;z-index:39;background:#0d4b82;pointer-events:none;transition:opacity .25s ease-out'
   doc.body.append(el)
   let on = true
-  const off = () => { if (!on) return; on = false; clearTimeout(most); el.style.opacity = '0'; setTimeout(() => el.remove(), 300) }
-  // An arrival that never began (no map, no way in) never leaves the page covered.
-  const most = setTimeout(off, mostMs)
+  const off = () => { if (!on) return; on = false; if (most !== undefined) clearTimeout(most); el.style.opacity = '0'; setTimeout(() => el.remove(), 300) }
+  // An arrival that never began (no map, no way in) never leaves the page covered; pass `mostMs <= 0` when the caller
+  // owns dismissal alongside `#loading` so a slow mobile load never drops the veil onto the first view early.
+  const most = mostMs > 0 ? setTimeout(off, mostMs) : undefined
   return off
 }
 

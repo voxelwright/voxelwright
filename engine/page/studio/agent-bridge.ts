@@ -4,6 +4,7 @@
 // & `engine.recorder`, detects live human input for instant `SessionControl` takeover, and maintains
 // an optional rolling WebM video ring buffer for `F10` ("What Just Happened?") & `game_record_*`.
 import type { BufferFrame } from '../buffer-qa.ts'
+import type { StructuralPaceBudgets, StructuralPaceSnapshot, StructuralPaceVerdict } from '../pace-probe.ts'
 import type { PieceDebugView } from '../pieces.ts'
 import type { PickInfo, VehicleSnap } from '../recorder.ts'
 import type { StudioExtensionRegistry } from './ext.ts'
@@ -131,7 +132,7 @@ type PlayEngine = StudioEngineHandle & {
 /** HUD controls always measured (test/sf-hud.mjs's list, the tool bar, notices and Studio's pill), beside every painted element (`hudElements`). */
 const HUD_CONTROLS = [
   '#tools > button', '#hud', '#notices > *', '#where', '#minimap', '#card', '#ask-row', '#aim',
-  '#realm .cue.on', '#realm .act :is(.use, .up, .down, .walks, .toolkey)', '#realm .held', '#realm .fold', '#realm .sky', '#realm .tools button',
+  '#realm .cue.on', '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)', '#realm .held', '#realm .fold', '#realm .sky', '#realm .tools button',
   '#realm .egg-line', '#realm .lobbies', '#realm .wheel .slot', '#realm .stick.on',
   '#first .credits', '#first .corner a',
   '[data-panel="wand-take"] button', '[data-panel="living"] button', '[data-panel="living"] .vx-recess', '[data-panel="living"] .dt-wheel',
@@ -334,6 +335,19 @@ export function createAgentBridge(opts: {
 }): AgentBridgeHandle {
   const { canvas, bridgeUrl, secret, headless, registry } = opts
   const engine = opts.engine as PlayEngine
+  const enginePace = () => (engine as unknown as {
+    pace?: {
+      structural?: () => StructuralPaceSnapshot
+      resetWindow?: () => void
+      hook?: () => { hooked: boolean; installed: boolean; missing: string[] }
+      analyseStructural?: (snap: StructuralPaceSnapshot, budgets?: StructuralPaceBudgets) => StructuralPaceVerdict
+      extension?: () => Parameters<StudioExtensionRegistry['register']>[0]
+    }
+  }).pace
+  if (!registry.list().some((e) => e.id === 'pace')) {
+    const ext = enginePace()?.extension?.()
+    if (ext) registry.register(ext)
+  }
   // Uncaught errors in this page, for a live tab's status (a headless session's are also seen by the hub's browser).
   const pageErrors: Array<{ at: string; message: string }> = []
   let pageErrorCount = 0
@@ -803,6 +817,7 @@ export function createAgentBridge(opts: {
       }
 
       case 'perf': {
+        const shaders = (engine as unknown as { shaders?: unknown }).shaders ?? null
         const base = {
           frameMs: Number((engine.frameMs ?? 0).toFixed(2)),
           gpuMs: Number((engine.gpuMs ?? 0).toFixed(2)),
@@ -811,6 +826,8 @@ export function createAgentBridge(opts: {
           flags: engine.flags,
           worldStats: engine.world?.stats ?? null,
           recorderSummary: engine.recorder?.summary?.() ?? null,
+          structural: enginePace()?.structural?.() ?? null,
+          shaders,
         }
         if (params.benchmark) {
           const pacedMs = typeof engine.paced === 'function' ? await engine.paced(engine.flags) : null
@@ -905,6 +922,23 @@ export function createAgentBridge(opts: {
           const s = engine.world?.stats
           failures.push(`World is not settled (settling=${Boolean(engine.settling)}, wanted=${s?.wanted ?? '?'}, stale=${s?.stale ?? '?'}, ready=${s?.ready ?? '?'})`)
         }
+        // Layout reads and storage writes are read before the HUD check below, whose own getBoundingClientRect calls
+        // would otherwise count once the hooks are in; the rest of the window is read after it, so a stall during its
+        // settle wait still counts.
+        const resetWindow = params.resetPaceWindow === true || params.resetWindow === true
+        const paceApi = enginePace()
+        const budgets: StructuralPaceBudgets = {}
+        if (params.noSyncPipelines === true) budgets.maxSyncCompilesAfterReady = 0
+        if (typeof params.maxInFlightPostBoot === 'number') budgets.maxInFlightPostBoot = params.maxInFlightPostBoot
+        if (typeof params.maxLayoutReadsPerSec === 'number') budgets.maxLayoutReadsPerSec = params.maxLayoutReadsPerSec
+        if (typeof params.maxStorageWritesPerSec === 'number') budgets.maxStorageWritesPerSec = params.maxStorageWritesPerSec
+        if (typeof params.maxMoverStepMs === 'number') budgets.maxMoverStepMs = params.maxMoverStepMs
+        if (typeof params.maxMoverStepsPeak === 'number') budgets.maxMoverStepsPeak = params.maxMoverStepsPeak
+        if (typeof params.maxWindowStalls === 'number') budgets.maxWindowStalls = params.maxWindowStalls
+        if (typeof params.maxWindowWorstGapMs === 'number') budgets.maxWindowWorstGapMs = params.maxWindowWorstGapMs
+        const hasStructuralBudgets = Object.keys(budgets).length > 0
+        if (resetWindow && !hasStructuralBudgets) paceApi?.resetWindow?.()
+        const preHud = paceApi?.structural?.() ?? null
         let hud: unknown = undefined
         if (params.hudClearOfBody === true) {
           const measureHud = () => {
@@ -943,7 +977,41 @@ export function createAgentBridge(opts: {
           const transient = m === first ? [] : [...new Set([...first.overBody, ...first.outside, ...first.inSafeArea])].filter((sel) => !m.overBody.has(sel) && !m.outside.has(sel) && !m.inSafeArea.has(sel))
           hud = { body: m.body, parts: m.parts, safeArea: m.safe, viewport: m.viewport, controls: m.boxes.length, overBody: list(m.overBody), outside: list(m.outside), inSafeArea: list(m.inSafeArea), transient, boxes: m.boxes.slice(0, 60) }
         }
-        return { passed: failures.length === 0, failures, status: buildStatus(), ...(hud !== undefined ? { hud } : {}) }
+        const shaders = (engine as unknown as {
+          shaders?: { ready?: boolean; warmed?: number; total?: number; syncAfterReady?: number; syncCompiles?: number }
+        }).shaders ?? null
+        const postHud = paceApi?.structural?.() ?? null
+        const rawSnap = postHud && preHud
+          ? { ...postHud, hooked: preHud.hooked, layoutReads: preHud.layoutReads, storageWrites: preHud.storageWrites, layoutReadsPerSec: preHud.layoutReadsPerSec, storageWritesPerSec: preHud.storageWritesPerSec }
+          : postHud
+        const snap = rawSnap && typeof shaders?.syncAfterReady === 'number'
+          ? { ...rawSnap, syncCompilesAfterReady: Math.max(rawSnap.syncCompilesAfterReady, shaders.syncAfterReady) }
+          : rawSnap
+        const structuralVerdict = snap && paceApi?.analyseStructural
+          ? paceApi.analyseStructural(snap, budgets)
+          : { ok: !hasStructuralBudgets, failures: hasStructuralBudgets ? ['structural pace probe unavailable on this engine build'] : [], snapshot: snap }
+        if (hasStructuralBudgets && !structuralVerdict.ok) {
+          failures.push(...structuralVerdict.failures)
+        }
+        // A layout or storage budget asked of a window that was not counting has failed above (analyseStructuralPace
+        // owns that rule). Start counting now, so the next assert measures real reads and writes (their rates count
+        // from the install, pace-probe.ts `structuralSnapshot`).
+        let structuralHooks: string | undefined
+        const wantsHooks = typeof budgets.maxLayoutReadsPerSec === 'number' || typeof budgets.maxStorageWritesPerSec === 'number'
+        if (wantsHooks && snap && !snap.hooked) {
+          const hooked = paceApi?.hook?.()
+          if (resetWindow) paceApi?.resetWindow?.()
+          if (hooked?.hooked) {
+            structuralHooks = `layout/storage hooks installed by this assert at ${Math.round(performance.now())} ms: layout reads and storage writes are counted from that moment. Measure, then assert again.`
+          } else {
+            structuralHooks = hooked
+              ? `layout/storage hooks could not be installed (missing: ${hooked.missing.join(', ')})`
+              : 'layout/storage hooks unavailable on this engine build (no engine.pace.hook)'
+          }
+        } else if (resetWindow && hasStructuralBudgets) {
+          paceApi?.resetWindow?.()
+        }
+        return { passed: failures.length === 0, failures, status: buildStatus(), structural: structuralVerdict.snapshot, shaders, ...(structuralHooks !== undefined ? { structuralHooks } : {}), ...(hud !== undefined ? { hud } : {}) }
       }
 
       case 'eval': {

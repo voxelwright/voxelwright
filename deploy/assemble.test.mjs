@@ -2,13 +2,17 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import vm from 'node:vm'
+import { gzipSync } from 'node:zlib'
 import cloudflareConfig from './cloudflare.config.ts'
+import { landingFront } from './landing.mjs'
 import { securityHeaders } from './worker.mjs'
 
-const DEPLOY_FILES = ['assemble.mjs', 'landing.mjs', 'alpha.js', 'alpha-sign.webp', 'notice.mjs', 'worker.mjs', 'encoding.mjs', 'og-world.png', 'manifest.webmanifest', 'sw.js', 'icons']
+const DEPLOY_FILES = ['assemble.mjs', 'landing.mjs', 'alpha.js', 'alpha-sign.webp', 'notice.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'manifest.webmanifest', 'sw.js', 'icons']
 
 test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwright.world (realm only)', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'world-assembly-'))
@@ -126,14 +130,18 @@ test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwr
   for (const [name, value] of Object.entries(securityHeaders())) {
     if (name !== 'Content-Security-Policy') assert.ok(all.includes(`  ${name}: ${value}\n`), `${name} on /*`)
   }
+  assert.match(headers, /\/\n {2}Link: <\/assets\/main-deadbeef\.js>; rel=modulepreload/)
   assert.match(headers, /\/sw\.js\n {2}Cache-Control: no-cache/)
   assert.match(headers, /\/manifest\.webmanifest\n {2}Content-Type: application\/manifest\+json; charset=utf-8\n {2}Cache-Control: public, max-age=3600/)
   assert.match(headers, /\/icons\/\*\n {2}Cache-Control: public, max-age=604800, stale-while-revalidate=2592000/)
   assert.match(headers, /\/loading-\*\.webp\n {2}Cache-Control: public, max-age=31536000, immutable/)
+  assert.match(headers, /\/loader-\*\n {2}Cache-Control: public, max-age=31536000, immutable/)
   assert.match(headers, /\/assets\/\*\n {2}Cache-Control: public, max-age=31536000, immutable/)
   assert.match(headers, /\/kit\/voxelmorphism-\*\.css\n {2}Cache-Control: public, max-age=31536000, immutable/)
   assert.match(headers, /\/kit\/fonts\/\*\n {2}Cache-Control: public, max-age=604800, stale-while-revalidate=2592000/)
   assert.match(csp, /manifest-src 'self'/)
+  for (const line of headers.split('\n')) assert.ok(line.length < 2000, `dist-world/_headers line length ${line.length} >= 2000`)
+  for (const line of read('dist/_headers').split('\n')) assert.ok(line.length < 2000, `dist/_headers line length ${line.length} >= 2000`)
   assert.doesNotMatch(read('dist/_headers'), /Content-Security-Policy: script-src/, 'zahynailo.dev keeps its own headers')
 
   // PWA assets, manifest, service worker and iOS/mobile meta tags live on voxelwright.world only
@@ -180,18 +188,121 @@ test('assemble refuses a site build missing its personal page at /', (t) => {
 })
 
 test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with the realm Worker', async () => {
-  const personal = (await cloudflareConfig({ mode: undefined, isPreview: false })).worker
-  const world = (await cloudflareConfig({ mode: 'world', isPreview: false })).worker
-  assert.equal(personal.name, 'zahynailo')
-  assert.equal(personal.entrypoint, undefined)
-  assert.equal(personal.env, undefined)
-  assert.equal(personal.assets.runWorkerFirst, undefined)
-  assert.equal(personal.assets.notFoundHandling, '404-page')
-  assert.equal(world.name, 'voxelwright')
-  assert.equal(world.entrypoint, './world-worker.mjs')
-  assert.deepEqual(world.assets.runWorkerFirst, ['/releases/*', '/bay/*', '/weather'])
-  assert.equal(personal.workersDev, false)
-  assert.equal(world.workersDev, false)
+  const prevFeedbackStorage = process.env.FEEDBACK_STORAGE
+  const prevFeedbackR2 = process.env.FEEDBACK_R2
+  try {
+    delete process.env.FEEDBACK_STORAGE
+    delete process.env.FEEDBACK_R2
+    const personal = (await cloudflareConfig({ mode: undefined, isPreview: false })).worker
+    const world = (await cloudflareConfig({ mode: 'world', isPreview: false })).worker
+    assert.equal(personal.name, 'zahynailo')
+    assert.equal(personal.entrypoint, undefined)
+    assert.equal(personal.env, undefined)
+    assert.equal(personal.assets.runWorkerFirst, undefined)
+    assert.equal(personal.assets.notFoundHandling, '404-page')
+    assert.equal(world.name, 'voxelwright')
+    assert.deepEqual(world.domains, ['voxels.world', 'www.voxels.world', 'voxelwright.world', 'www.voxelwright.world'])
+    assert.equal(world.entrypoint, './world-worker.mjs')
+    assert.deepEqual(world.assets.runWorkerFirst, ['/releases/*', '/bay/*', '/weather', '/api/feedback', '/api/admin/*'])
+    assert.equal(world.env.ASSETS.type, 'assets')
+    assert.equal(world.env.FEEDBACK_DB.type, 'd1')
+    assert.equal(world.env.FEEDBACK_DB.id, '3b394a2f-5733-4822-bc01-3be5bfc7e57d')
+    assert.equal(world.env.FEEDBACK_DB.name, 'voxelwright-feedback')
+    assert.equal(world.env.AI.type, 'ai')
+    assert.equal(world.env.FEEDBACK_R2, undefined)
+    assert.equal(personal.workersDev, false)
+    assert.equal(world.workersDev, false)
+
+    process.env.FEEDBACK_R2 = 'on'
+    const worldWithR2 = (await cloudflareConfig({ mode: 'world', isPreview: false })).worker
+    assert.equal(worldWithR2.env.FEEDBACK_DB.type, 'd1')
+    assert.equal(worldWithR2.env.FEEDBACK_R2.type, 'r2')
+    assert.equal(worldWithR2.env.AI.type, 'ai')
+
+    const publishScript = readFileSync(new URL('./publish.sh', import.meta.url), 'utf8')
+    assert.match(publishScript, /publish voxelwright world https:\/\/voxels\.world dist-world/)
+    assert.match(publishScript, /publish voxelwright-dev world-dev https:\/\/dev\.voxels\.world dist-world-dev/)
+  } finally {
+    if (prevFeedbackStorage === undefined) delete process.env.FEEDBACK_STORAGE
+    else process.env.FEEDBACK_STORAGE = prevFeedbackStorage
+    if (prevFeedbackR2 === undefined) delete process.env.FEEDBACK_R2
+    else process.env.FEEDBACK_R2 = prevFeedbackR2
+  }
+})
+
+test('cloudflare.config.ts world-dev isolates dev.voxels.world from prod D1/R2 and deploy.yml splits push vs manual prod release', async () => {
+  const prevDbId = process.env.DEV_FEEDBACK_DB_ID
+  const prevDbName = process.env.DEV_FEEDBACK_DB_NAME
+  const prevR2 = process.env.FEEDBACK_R2
+  const prevDevR2 = process.env.DEV_FEEDBACK_R2_NAME
+  try {
+    delete process.env.DEV_FEEDBACK_DB_ID
+    delete process.env.DEV_FEEDBACK_DB_NAME
+    delete process.env.FEEDBACK_R2
+    delete process.env.DEV_FEEDBACK_R2_NAME
+    const devWorker = (await cloudflareConfig({ mode: 'world-dev', isPreview: false })).worker
+    assert.equal(devWorker.name, 'voxelwright-dev')
+    assert.deepEqual(devWorker.domains, ['dev.voxels.world'])
+    assert.equal(devWorker.workersDev, false)
+    assert.equal(devWorker.entrypoint, './world-worker.mjs')
+    assert.equal(devWorker.env.FEEDBACK_DB, undefined)
+    assert.equal(devWorker.env.FEEDBACK_R2, undefined)
+    assert.equal(devWorker.env.AI.type, 'ai')
+
+    process.env.DEV_FEEDBACK_DB_ID = 'dev-d1-uuid'
+    process.env.DEV_FEEDBACK_DB_NAME = 'voxelwright-feedback-dev'
+    process.env.FEEDBACK_R2 = 'on'
+    process.env.DEV_FEEDBACK_R2_NAME = 'voxelwright-feedback-dev'
+    const devWithStorage = (await cloudflareConfig({ mode: 'world-dev', isPreview: false })).worker
+    assert.equal(devWithStorage.env.FEEDBACK_DB.id, 'dev-d1-uuid')
+    assert.equal(devWithStorage.env.FEEDBACK_DB.name, 'voxelwright-feedback-dev')
+    assert.equal(devWithStorage.env.FEEDBACK_R2.name, 'voxelwright-feedback-dev')
+
+    const wranglerSrc = readFileSync(new URL('./wrangler.config.ts', import.meta.url), 'utf8')
+    assert.match(wranglerSrc, /mode === "world-dev" \? "dist-world-dev"/)
+
+    const workflowSrc = readFileSync(new URL('../.github/workflows/deploy.yml', import.meta.url), 'utf8')
+    assert.match(workflowSrc, /workflow_dispatch:\s*\n\s+inputs:/)
+    assert.match(workflowSrc, /environment: \$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.target \|\| 'production'\) == 'production' && 'production' \|\| 'staging' \}\}/)
+    assert.match(workflowSrc, /release:\s*\n\s+needs: deploy\s*\n\s+if: >-\s*\n\s+github\.ref == 'refs\/heads\/main' &&\s*\n\s+github\.event_name == 'workflow_dispatch' &&\s*\n\s+inputs\.target != 'dev'/)
+  } finally {
+    if (prevDbId === undefined) delete process.env.DEV_FEEDBACK_DB_ID
+    else process.env.DEV_FEEDBACK_DB_ID = prevDbId
+    if (prevDbName === undefined) delete process.env.DEV_FEEDBACK_DB_NAME
+    else process.env.DEV_FEEDBACK_DB_NAME = prevDbName
+    if (prevR2 === undefined) delete process.env.FEEDBACK_R2
+    else process.env.FEEDBACK_R2 = prevR2
+    if (prevDevR2 === undefined) delete process.env.DEV_FEEDBACK_R2_NAME
+    else process.env.DEV_FEEDBACK_R2_NAME = prevDevR2
+  }
+})
+
+test('assemble --dev --world-only builds dist-world-dev with dev origin and noindex guards', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'world-assembly-dev-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const put = (path, text) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), text)
+  }
+  const read = (path) => readFileSync(join(root, path), 'utf8')
+  put('realm/sf/index.html', '<!doctype html><html lang="en"><head><title>San Francisco</title></head><body><script type="module" src="../assets/main-deadbeef.js"></script></body></html>')
+  put('realm/assets/main-deadbeef.js', 'console.log("hi")')
+  put('site/index.html', '<html><body>Personal</body></html>')
+  put('site/blog/index.html', '<html><body>Blog</body></html>')
+  put('site/blog/favicon.svg', '<svg/>')
+  for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
+  execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only'])
+
+  assert.equal(existsSync(join(root, 'dist')), false, '--world-only skips dist/')
+  assert.equal(existsSync(join(root, 'dist-world')), false, '--dev writes dist-world-dev instead of dist-world')
+  assert.equal(read('dist-world-dev/robots.txt'), 'User-agent: *\nDisallow: /\n')
+  const index = read('dist-world-dev/index.html')
+  assert.match(index, /<title>Voxelwright \(Dev\) — San Francisco<\/title>/)
+  assert.match(index, /<meta name="robots" content="noindex, nofollow">/)
+  assert.match(index, /rel="canonical" href="https:\/\/dev\.voxels\.world\/"/)
+  assert.match(index, /"og:image" content="https:\/\/dev\.voxels\.world\/og\.png"/)
+  const headers = read('dist-world-dev/_headers')
+  assert.match(headers, /  X-Robots-Tag: noindex, nofollow\n/)
 })
 
 test('the two zahynailo-realm rules use only Free-plan constructs and redirect only realm queries at /', () => {
@@ -299,8 +410,136 @@ test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, an
   assert.match(read('dist/_headers'), /\/current\.json\n {2}Cache-Control: no-cache/)
   assert.match(read('dist/_headers'), /Example: personal/)
 
-  // voxelwright.world: no landing files; its page opens on the map
+  // voxelwright.world: no landing files; its page opens on the map and carries Early Hints for main-<hash>.js
   assert.equal(existsSync(join(root, 'dist-world/landing')), false)
   assert.equal(existsSync(join(root, 'dist-world/assets/landing-0badf00d.js')), false)
   assert.match(read('dist-world/index.html'), /<html lang="en" data-opens="map">/)
+  assert.match(read('dist-world/_headers'), /\/\n {2}Link: <\/assets\/main-deadbeef\.js>; rel=modulepreload/)
+  assert.doesNotMatch(read('dist/_headers'), /Link:.*rel=modulepreload/, 'zahynailo.dev / chooses its bundle inside the head gate')
+  for (const file of ['dist/_headers', 'dist-world/_headers']) {
+    for (const line of read(file).split('\n')) assert.ok(line.length < 2000, `${file} line length ${line.length} >= 2000`)
+  }
+})
+
+test('landingFront gate imports landing bundle immediately in <head> when live and keeps DOMContentLoaded for plain', () => {
+  const front = '<!doctype html>\n<html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>.f{}</style><script>void 0</script></head><body><main class="front-column">Hi</main><script type="module" src="/blog/front/front.js"></script></body></html>'
+  const landing = '<!doctype html>\n<html lang="en" data-squeezed="gzip" data-play="https://voxelwright.world/"><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>.l{}</style></head><body><canvas></canvas><script type="application/json" id="realm">{}</script><script type="module" src="./assets/landing-0badf00d.js"></script></body></html>'
+  const merged = landingFront(front, landing)
+  const gateMatch = merged.match(/<script>\n(\{\n  const r = document\.documentElement[\s\S]*?\n\})\n<\/script>/)
+  assert.ok(gateMatch, 'head gate script found')
+
+  const runGate = ({ gpu }) => {
+    const imported = []
+    const domReady = []
+    const classes = new Set()
+    const dataset = {}
+    const styles = { 'front-style': { media: 'all' }, 'landing-style': { media: 'not all' } }
+    const viewport = { content: 'width=device-width, initial-scale=1' }
+    const sandbox = {
+      URLSearchParams,
+      location: { search: '' },
+      navigator: gpu ? { gpu: {} } : {},
+      matchMedia: () => ({ matches: false }),
+      MutationObserver: class { observe() {} },
+      addEventListener: (ev, fn) => { if (ev === 'DOMContentLoaded') domReady.push(fn) },
+      document: {
+        readyState: 'loading',
+        documentElement: {
+          dataset,
+          hasAttribute: () => false,
+          classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) },
+        },
+        getElementById: (id) => styles[id],
+        querySelector: () => viewport,
+        createElement: () => ({}),
+        head: { append() {} },
+      },
+    }
+    const code = gateMatch[1].replace(/\bimport\(/g, '__import(')
+    sandbox.__import = (spec) => { imported.push(spec); return Promise.resolve() }
+    vm.runInNewContext(code, sandbox)
+    return { imported, domReady, classes, styles }
+  }
+
+  const liveRun = runGate({ gpu: true })
+  assert.deepEqual(liveRun.imported, ['./assets/landing-0badf00d.js'], 'live visit starts importing landing bundle before DOMContentLoaded')
+  assert.equal(liveRun.domReady.length, 0, 'live visit registers no DOMContentLoaded wait for landing bundle')
+
+  const plainRun = runGate({ gpu: false })
+  assert.deepEqual(plainRun.imported, [], 'plain visit fetches nothing before DOMContentLoaded')
+  assert.equal(plainRun.domReady.length, 1, 'plain visit defers front.js to DOMContentLoaded')
+  plainRun.domReady[0]()
+  assert.deepEqual(plainRun.imported, ['/blog/front/front.js'], 'plain visit loads front.js on DOMContentLoaded')
+})
+
+test('landing-setup streams .gz decompression without buffering full response and handles Content-Encoding and 404s', async () => {
+  const src = readFileSync(new URL('../engine/page/landing-setup.ts', import.meta.url), 'utf8')
+  const js = stripTypeScriptTypes(src).replace(/\bexport \{\}\s*$/, '')
+  const calls = []
+  let customFetch
+  const handlers = new Map()
+  const sandbox = {
+    URL,
+    Request,
+    Response,
+    ReadableStream,
+    DecompressionStream,
+    Uint8Array,
+    Object,
+    location: { href: 'https://zahynailo.dev/', origin: 'https://zahynailo.dev' },
+    document: { documentElement: { dataset: { squeezed: 'gzip' } } },
+    fetch: async (input) => {
+      const u = new URL(input instanceof Request ? input.url : String(input), 'https://zahynailo.dev/')
+      calls.push(u.pathname)
+      return handlers.get(u.pathname)()
+    },
+  }
+  sandbox.globalThis = sandbox
+  vm.runInNewContext(js, sandbox)
+  customFetch = sandbox.fetch
+  assert.equal(sandbox.VW_LANDING, true)
+
+  // 1. True streaming: first unzipped chunk arrives while later .gz chunks are still pending, even across a 1-byte magic split.
+  const payload = Buffer.from('BAY1-' + 'voxelwright-streaming-tile-'.repeat(400))
+  const gz = gzipSync(payload, { level: 1 })
+  let pushRest
+  let restSent = false
+  handlers.set('/releases/p/tiles/0/1_2.bay.gz', () => new Response(new ReadableStream({
+    start(c) {
+      c.enqueue(new Uint8Array(gz.subarray(0, 1)))
+      c.enqueue(new Uint8Array(gz.subarray(1, Math.min(gz.length, 64))))
+      pushRest = () => {
+        restSent = true
+        c.enqueue(new Uint8Array(gz.subarray(Math.min(gz.length, 64))))
+        c.close()
+      }
+    },
+  }), { status: 200, headers: { 'Content-Type': 'application/gzip' } }))
+
+  const res = await customFetch('https://zahynailo.dev/releases/p/tiles/0/1_2.bay')
+  assert.equal(restSent, false, 'response resolves before full .gz stream finishes arriving')
+  pushRest()
+  const out = Buffer.from(await res.arrayBuffer())
+  assert.deepEqual(out, payload)
+
+  // 2. Host already decompressed via Content-Encoding: gzip -> passes stream straight through.
+  handlers.set('/bay/marks.bin.gz', () => new Response(new Uint8Array([0x1f, 0x8b, 0x01, 0x02]), {
+    status: 200,
+    headers: { 'Content-Encoding': 'gzip' },
+  }))
+  const ceRes = await customFetch('/bay/marks.bin')
+  assert.deepEqual(new Uint8Array(await ceRes.arrayBuffer()), new Uint8Array([0x1f, 0x8b, 0x01, 0x02]))
+
+  // 3. Plain bytes without gzip magic -> passed through without DecompressionStream error.
+  handlers.set('/bay/kerbs.bin.gz', () => new Response(Buffer.from('PLAIN_KERBS'), { status: 200 }))
+  const plainRes = await customFetch('/bay/kerbs.bin')
+  assert.equal(Buffer.from(await plainRes.arrayBuffer()).toString('utf8'), 'PLAIN_KERBS')
+
+  // 4. Missing .gz (404) falls back to the unsqueezed path.
+  calls.length = 0
+  handlers.set('/bay/bridges.bin.gz', () => new Response('missing', { status: 404 }))
+  handlers.set('/bay/bridges.bin', () => new Response(Buffer.from('BRIDGES'), { status: 200 }))
+  const fbRes = await customFetch('/bay/bridges.bin')
+  assert.equal(Buffer.from(await fbRes.arrayBuffer()).toString('utf8'), 'BRIDGES')
+  assert.deepEqual(calls, ['/bay/bridges.bin.gz', '/bay/bridges.bin'])
 })

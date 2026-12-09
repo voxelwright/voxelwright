@@ -43,6 +43,8 @@ export interface Local extends Realm {
   kept?: { file: string; at: [number, number, number]; yaw?: number; /** Set down at the kerb of a street near `at`, not at it (main.ts `kerbside`). */ kerb?: boolean }[]
   /** Where the world's tiles come from: a release pointer beside the page (sf/release.md), read once a page load. */
   release?: string
+  /** Build-inlined release pointer (sf/build.mjs), eliminating the cold-boot current.json RTT before manifest fetch. */
+  pinned?: { version: number; release: string; manifest: string }
   /** The eye's angle from top to bottom, degrees, where the address does not say. */
   fov?: number
   /**
@@ -65,10 +67,16 @@ export interface Local extends Realm {
   /** Street life (street.ts): where its graphs of each square (`life/index.json`) and its kept vehicles (`cars/index.json`) are, beside the page. Its people take the place of the town's residents.
    * `junctions` names the city's junction graph among the bay's files (bay.ts `bayFile`; sf/build.mjs writes it), which a race asks for. */
   street?: { life: string; cars: string; junctions?: string }
+  /** The release includes a complete packed San Francisco resident roster. */
+  residentSkins?: boolean
+  /** The packed character the player wears by default (#1059), when the release ships it: `sf-resident-roster.ts` `SF_PLAYER_SKIN`. */
+  playerAvatar?: string
   /** Embedded Bay metadata (sf/build.mjs): landmarks and road-mark square table, avoiding extra Worker requests on load. */
   bay?: { heroes?: unknown[]; marksSquares?: string }
   /** Release packs (sf/build.mjs, pack.ts): bundled small files under the release's packs/ folder. */
   packs?: PackConfig
+  /** Git commit SHA of this realm build (sf/build.mjs), for tying telemetry & feedback to a deployed commit. */
+  commit?: string
 }
 
 /** Rules where a page is in no local realm: as the engine's page always was. */

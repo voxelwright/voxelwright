@@ -148,7 +148,7 @@ pub struct FineBuf {
     pub filled: usize,
     // Reusable working arrays for smooth normals & flood fills (`queue` is reused as `slot` after BFS finishes).
     wall: Vec<u8>,
-    out_air: Vec<u8>,
+    pub out_air: Vec<u8>,
     queue: Vec<u32>,
     sum: Vec<i32>,
     shut: Vec<i32>,
@@ -1532,8 +1532,11 @@ fn outside_air_u8(solid: &[u8], w: usize, h: usize, d: usize, out: &mut Vec<u8>,
 
 fn outside_air_u16(kinds: &[Kind], w: usize, h: usize, d: usize, out: &mut Vec<u8>, queue: &mut Vec<u32>) {
     let n = w * h * d;
-    out.clear();
-    out.resize(n, 0);
+    resize_exact_zero(out, n);
+    if queue.capacity() < n {
+        queue.clear();
+        queue.reserve_exact(n);
+    }
     queue.resize(n, 0);
     let mut head = 0usize;
     let mut tail = 0usize;
@@ -1624,6 +1627,21 @@ fn outside_air_u16(kinds: &[Kind], w: usize, h: usize, d: usize, out: &mut Vec<u
         if y > 0 { push!(i - wd); }
         if y + 1 < h { push!(i + wd); }
     }
+}
+
+/// Computes the outside-air flood fill of `buf.cells[..w*h*d]` into `buf.out_air[..w*h*d]`.
+/// Returns `w * h * d` on success or `0` on invalid dimensions / under-sized input.
+pub fn outside_air(buf: &mut FineBuf, w: usize, h: usize, d: usize) -> usize {
+    let Some(n) = checked_volume(w, h, d) else {
+        buf.out_air.clear();
+        return 0;
+    };
+    if buf.cells.len() < n {
+        buf.out_air.clear();
+        return 0;
+    }
+    outside_air_u16(&buf.cells[..n], w, h, d, &mut buf.out_air, &mut buf.queue);
+    n
 }
 
 fn most_around(kinds: &[Kind], w: usize, h: usize, d: usize, i: usize, is_paint: impl Fn(Kind) -> bool) -> Kind {

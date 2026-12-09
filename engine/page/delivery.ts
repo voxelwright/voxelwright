@@ -10,6 +10,8 @@
 // - Hangout spots with clusters of NPC delivery guys & parked scooters/mopeds
 // - Garage: Electric Scooter, Moped, Prius Hybrid, Turbo Hatch + visual & practical upgrades
 import { CargoBay, type CargoImpactReport, type CargoItem, type FoodItemKind } from './delivery-cargo.ts'
+import { actions } from './actions.ts'
+import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
 import { playDeliverySfx, type DeliverySfx } from './delivery-sound.ts'
 import {
   buildDeliveryVehicle,
@@ -1402,7 +1404,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       notifyDriver({
         appId: 'doorsmash',
         title: `Cart Complete (${done}/${total})`,
-        body: 'Head to Checkout (E) or exit to load your vehicle!',
+        body: `Head to Checkout (${actions.glyph('interact', 'keyboard')}) or exit to load your vehicle!`,
         accent: '#10b981',
         durationMs: 3600,
       })
@@ -1859,7 +1861,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     const at = opts.alive.where(thing)
     const comY = at ? at.at[1] - low[1] : data.size[1] * 0.45
     opts.alive.place(thing, [spotX, spotY + comY + 1, spotZ], q)
-    opts.hud.notice(`${data.name} delivered to the curb! Press E to ride`, 3800)
+    opts.hud.notice(`${data.name} delivered to the curb! Press ${actions.glyph('vehicle', 'keyboard')} to ride`, 3800)
     sfx('cash')
     emit()
     return thing
@@ -2293,14 +2295,15 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       let bestAt: [number, number, number] = [0, 0, 0]
       let bestAct: (() => void) | null = null
 
+      const interactGlyph = actions.glyph('interact', 'keyboard')
       // Priority 1: Active order dropoff within 12 m
       for (const ord of activeOrders) {
         if (ord.status !== 'in_transit') continue
         const d = Math.hypot(ord.dropoff.x - p.x, ord.dropoff.z - p.z)
         if (d < 12) {
           const gy = opts.land.ground_at(Math.round(ord.dropoff.x * M), Math.round(ord.dropoff.z * M))
-          bestKey = `drop:${ord.id}`
-          bestText = `E  Deliver to ${ord.customerName} (${ord.code})`
+          bestKey = `drop:${ord.id}:${interactGlyph}`
+          bestText = `${interactGlyph}  Deliver to ${ord.customerName} (${ord.code})`
           bestAt = [ord.dropoff.x * M, gy + 22, ord.dropoff.z * M]
           bestAct = () => { deliverOrder(ord.id) }
           break
@@ -2316,8 +2319,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
             nearbyStore = ord.store
             if ((!opts.walkIn || opts.walkIn.needsSeparateRoom(ord.store)) && atDoor(ord.store, p)) {
               const gy = opts.land.ground_at(Math.round(ord.store.x * M), Math.round(ord.store.z * M))
-              bestKey = `enter:${ord.store.id}`
-              bestText = `E  Enter ${ord.store.name} (${ord.isSupermarket ? 'Shop' : 'Pickup'})`
+              bestKey = `enter:${ord.store.id}:${interactGlyph}`
+              bestText = `${interactGlyph}  Enter ${ord.store.name} (${ord.isSupermarket ? 'Shop' : 'Pickup'})`
               bestAt = [ord.store.x * M, gy + 22, ord.store.z * M]
               bestAct = () => { enterStore(ord.store) }
             }
@@ -2339,8 +2342,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           nearbyStore = store
           if ((!opts.walkIn || opts.walkIn.needsSeparateRoom(store)) && atDoor(store, p)) {
             const gy = opts.land.ground_at(Math.round(store.x * M), Math.round(store.z * M))
-            bestKey = `enter:${store.id}`
-            bestText = `E  Enter ${store.name}`
+            bestKey = `enter:${store.id}:${interactGlyph}`
+            bestText = `${interactGlyph}  Enter ${store.name}`
             bestAt = [store.x * M, gy + 22, store.z * M]
             bestAct = () => { enterStore(store) }
           }
@@ -2353,8 +2356,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           const d = Math.hypot(h.x - p.x, h.z - p.z)
           if (d < 10) {
             const gy = opts.land.ground_at(Math.round(h.x * M), Math.round(h.z * M))
-            bestKey = `hang:${h.id}`
-            bestText = `E  Hang out · 👍 Send Likes (${h.name})`
+            bestKey = `hang:${h.id}:${interactGlyph}`
+            bestText = `${interactGlyph}  Hang out · 👍 Send Likes (${h.name})`
             bestAt = [h.x * M, gy + 20, h.z * M]
             bestAct = () => { interactHangout(h.id) }
             break
@@ -2369,11 +2372,11 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           const act = bestAct
           const cue = opts.hud.cue(bestText, () => pos, act)
           worldCue = { key: bestKey, remove: cue.remove, act }
-          // Pushed now, so it is over the tools' mode: E does what the cue says and nothing under it.
+          // Pushed now, so it is over the tools' mode: interact key does what the cue says and nothing under it.
           cueKeys = opts.input?.push({
             name: 'door',
             key: (code, e) => {
-              if (code !== 'KeyE' || e.repeat || !worldCue || opts.interiors.active || opts.alive.riding || opts.alive.near) return false
+              if (!actions.matches('interact', code) || e.repeat || !worldCue || opts.interiors.active || opts.alive.riding || opts.alive.near) return false
               worldCue.act()
               return true
             },
@@ -2388,10 +2391,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     void seconds
   }
 
-  // Listen for E when standing by a delivery cue outside (with no input stack to ask: the keys' mode above has it otherwise)
+  // Listen for interact key when standing by a delivery cue outside (with no input stack to ask: the keys' mode above has it otherwise)
   if (typeof window !== 'undefined' && !opts.input) {
     window.addEventListener('keydown', (e) => {
-      if (e.code !== 'KeyE' || e.repeat || opts.interiors.active || opts.alive.riding || !worldCue) return
+      if (!actions.matches('interact', e.code) || e.repeat || opts.interiors.active || opts.alive.riding || !worldCue) return
       const target = e.target as HTMLElement | null
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
       if (opts.alive.near) return // Never steal E from getting into a car right beside you
@@ -2441,6 +2444,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           at: [px * M, gy, pz * M],
           yaw: Math.atan2(h.x - px, -(h.z - pz)),
           seed: h.seed + i * 37,
+          sfSpecialist: SF_SPECIALIST_SKINS.courier,
           time: seconds + i * 1.7,
           reading: i % 2 === 0 ? 0.9 : 0,
           glance: Math.sin(seconds * 0.6 + i) * 0.35,
@@ -2469,6 +2473,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
             at: [px * M, gy, pz * M],
             yaw: -Math.PI * 0.5,
             seed: hashStr(ord.id) + i * 29,
+            sfSpecialist: SF_SPECIALIST_SKINS.courier,
             time: seconds + i,
             reading: 0.92,
             says: i === 0 && ord.restaurantTrait === 'obnoxious' ? 'Still waiting on this kitchen...' : undefined,
@@ -2491,8 +2496,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           at: [ord.dropoff.x * M, gy, ord.dropoff.z * M],
           yaw: Math.atan2(eyeXM - ord.dropoff.x, -(eyeZM - ord.dropoff.z)),
           seed: ord.dropoff.seed,
+          sfResident: true,
           time: seconds,
           move: { move: NAMED.wave, t: seconds * 0.7 },
+          moveName: 'wave',
           name: ord.customerName,
           says: ord.middleFingerSent ? '😡 YOU BETTER NOT!' : ord.ateCustomerFood ? '😡 WHERE IS MY FOOD?!' : 'Over here!',
         })

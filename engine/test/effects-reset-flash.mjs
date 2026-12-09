@@ -197,13 +197,16 @@ try {
       gate.applyBlast(fx, { at: [0, 0, -50], radius: 16, t: 0.2, ink: true }, false)
       const preservedInk = fx.ink === -1
       const preservedBlaze = Math.abs(fx.blaze - 0.85) < 1e-6
+      const freshFx = postFx()
+      gate.applyBlast(freshFx, { at: [0, 0, -50], radius: 16, t: 0.01, ink: true }, false)
+      const noBlastFlash = freshFx.ink === 0 && freshFx.blaze === 0 && freshFx.shock.power > 0
       const v = { eye: [0, 20, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
       const canNear = blastCanInk([0, 20, -200], 16, v, 16 / 9)
       const skipBehind = !blastCanInk([0, 20, 200], 16, v, 16 / 9)
       const skipFar = !blastCanInk([0, 20, -1500], 16, v, 16 / 9)
       check(
-        rewindAllowed && blastBlockedSoon && blastAllowedLater && preservedInk && preservedBlaze && canNear && skipBehind && skipFar,
-        `item 3 unit: shared ink gate & C19 max blaze (rewind=${rewindAllowed}, soonBlocked=${blastBlockedSoon}, laterOk=${blastAllowedLater}, keepInk=${preservedInk}, keepBlaze=${preservedBlaze}, near=${canNear}, skipBehind=${skipBehind}, skipFar=${skipFar})`,
+        rewindAllowed && blastBlockedSoon && blastAllowedLater && preservedInk && preservedBlaze && noBlastFlash && canNear && skipBehind && skipFar,
+        `item 3 unit: shared ink gate & no blast flash (rewind=${rewindAllowed}, soonBlocked=${blastBlockedSoon}, laterOk=${blastAllowedLater}, keepInk=${preservedInk}, keepBlaze=${preservedBlaze}, noBlastFlash=${noBlastFlash}, near=${canNear}, skipBehind=${skipBehind}, skipFar=${skipFar})`,
       )
     }
   }
@@ -557,7 +560,9 @@ try {
         if (n > maxEventsIn1s) maxEventsIn1s = n
         if (i > 0) minGapMs = Math.min(minGapMs, eventTimes[i] - eventTimes[i - 1])
       }
-      return { elapsedMs: Math.round(performance.now() - t0), inkEvents: eventTimes.length, maxEventsIn1s, minGapMs, inkFrames }
+      const maxBlaze = probe.fxWrites.reduce((m, w) => Math.max(m, w.blaze), 0)
+      const maxShockPower = probe.fxWrites.reduce((m, w) => Math.max(m, w.shockPower), 0)
+      return { elapsedMs: Math.round(performance.now() - t0), inkEvents: eventTimes.length, maxEventsIn1s, minGapMs, inkFrames, maxBlaze, maxShockPower }
     })
     const barrageLums = await readSwapLums()
     let maxLumFlip = 0, lastDir = 0
@@ -579,8 +584,8 @@ try {
       if (n > maxFlashesIn1s) maxFlashesIn1s = n
     }
     check(
-      barrageRaw.maxEventsIn1s >= 1 && barrageRaw.maxEventsIn1s <= 2 && maxFlashesIn1s <= 3 && barrageLums.length >= 6 && maxLumFlip > 0.1,
-      `item 3a 6 blasts in 1 s rate-limited to <= 2 ink events/s & <= 3 WCAG flashes/s (eventsIn1s=${barrageRaw.maxEventsIn1s}, totalEvents=${barrageRaw.inkEvents}, minGapMs=${Number.isFinite(barrageRaw.minGapMs) ? Math.round(barrageRaw.minGapMs) : 'n/a'}, inkFrames=${barrageRaw.inkFrames}, maxLumFlip=${maxLumFlip.toFixed(3)}, wcagFlashesIn1s=${maxFlashesIn1s} over ${barrageRaw.elapsedMs}ms/${barrageLums.length}f)`,
+      barrageRaw.inkFrames === 0 && barrageRaw.maxBlaze === 0 && barrageRaw.maxShockPower > 0 && maxFlashesIn1s === 0 && barrageLums.length >= 6,
+      `item 3a 6 blasts in 1 s have no full-screen flash while shockwave still runs (inkFrames=${barrageRaw.inkFrames}, maxBlaze=${barrageRaw.maxBlaze.toFixed(3)}, maxShock=${barrageRaw.maxShockPower.toFixed(3)}, maxLumFlip=${maxLumFlip.toFixed(3)}, wcagFlashesIn1s=${maxFlashesIn1s} over ${barrageRaw.elapsedMs}ms/${barrageLums.length}f)`,
     )
 
     // 3b. Off-screen (behind camera) and far (> 120 m) blasts skip ink.
@@ -638,8 +643,8 @@ try {
     }
     await p.emulateMedia({ reducedMotion: 'no-preference' })
     check(
-      reducedRaw.matched && reducedRaw.inkFrames === 0 && reducedRaw.maxBlaze > 0.1 && reducedMaxFlip < 0.25,
-      `item 3c prefers-reduced-motion skips ink and falls back to blaze (matched=${reducedRaw.matched}, inkFrames=${reducedRaw.inkFrames}, maxBlaze=${reducedRaw.maxBlaze.toFixed(2)}, maxLumFlip=${reducedMaxFlip.toFixed(3)})`,
+      reducedRaw.matched && reducedRaw.inkFrames === 0 && reducedRaw.maxBlaze === 0 && reducedMaxFlip < 0.25,
+      `item 3c prefers-reduced-motion has no full-screen ink or blaze flash (matched=${reducedRaw.matched}, inkFrames=${reducedRaw.inkFrames}, maxBlaze=${reducedRaw.maxBlaze.toFixed(2)}, maxLumFlip=${reducedMaxFlip.toFixed(3)})`,
     )
 
     // 3d (C19). Active lastBlast (past its own ink beat) does not overwrite rewind's ink.

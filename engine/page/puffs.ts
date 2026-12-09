@@ -12,6 +12,7 @@ import { deformPointCpu, ENGINE_FIRE, type DeformState } from './deform.ts'
 import { SmokeGrid, SMOKE_CELL_SIZE, SMOKE_GRID_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler } from './smoke-grid.ts'
 import type { HeroHeat } from './hero-mesh.ts'
 import { createBillows, type Billows } from './billows.ts'
+import { ventFace } from './vent-face.ts'
 
 export { SmokeGrid, SMOKE_CELL_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler }
 export type { Billows }
@@ -44,22 +45,11 @@ export function engineVent(piece: Piece, bonnet: readonly [number, number, numbe
       }
     }
     // A part without an opaque nose face vents over the front edge of its bounds.
-    let best = Infinity
-    let face: Point = [size[0] / 2, size[1], size[2] / 2]
-    face[front] = nose
-    face[across] = Math.max(0, Math.min(size[across], beside))
-    for (let i = 0; i < faces.length; i += 2) {
-      const start = faces[i], packed = faces[i + 1]
-      const axis = (packed >>> 8) & 3, side = (packed >>> 10) & 1, kind = packed >>> 16
-      if (axis !== front || side * 2 - 1 !== sign || (kind & 15) === 11) continue
-      const point: Point = [(start & 1023) + 0.5, ((start >>> 10) & 1023) + 0.5, ((start >>> 20) & 1023) + 0.5]
-      point[front] += side - 0.5
-      if (Math.abs(point[front] - nose) > size[front] * 0.24) continue
-      point[across] += Math.max(0, Math.min((packed & 255) - 1, beside - point[across]))
-      const paintPenalty = (kind & 128) ? 7 / piece.cell : 0
-      const distance = (point[across] - beside) ** 2 + 0.3 * (point[1] - hood[1]) ** 2 + (point[front] - nose) ** 2 + paintPenalty ** 2
-      if (distance < best) { best = distance; face = point }
-    }
+    const edge: Point = [size[0] / 2, size[1], size[2] / 2]
+    edge[front] = nose
+    edge[across] = Math.max(0, Math.min(size[across], beside))
+    // (The look's nose faces are listed once a look, not looked for among all its faces at every dent, #958.)
+    const face = ventFace(faces, size, front, sign, beside, hood[1], piece.cell, edge)
     // The flame, the missing outer skin and the recessed walls use the same mouth.
     const large = state.hoodDamage >= 0.7, prior = piece.opening
     const sameMouth = prior && prior.axis === front && prior.sign === sign && prior.large === large &&
@@ -444,13 +434,12 @@ export interface Puffs {
   /** Emits flickering warm firelight from active blasts, burning buildings, crash engine flames, and fireballs. */
   lights(sink: LocalLightSink): void
   readonly live: number
+  warm?(): Promise<void>
 }
 
-export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?: Marcher): Promise<Puffs> {
-  const [module, billowsInst] = await Promise.all([
-    shader(device, 'puffs', CODE),
-    createBillows(device, format),
-  ])
+export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?: Marcher, options?: { defer?: boolean }): Promise<Puffs> {
+  const defer = Boolean(options?.defer)
+  const billowsInst = await createBillows(device, format, { defer })
   let billowsEnabled = new URLSearchParams(globalThis.location?.search ?? '').get('billows') !== '0'
   let smokeGain = 1.0
   let flameGain = 1.0
@@ -470,12 +459,24 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [ownLayout, worldLayout] })
   const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
-  const pipeline = await device.createRenderPipelineAsync({
-    label: 'puffs', layout,
-    vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: EACH * 4, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }, { shaderLocation: 2, offset: 32, format: 'float32x4' }] }] },
-    fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
-    primitive: { topology: 'triangle-strip', cullMode: 'none' },
-  })
+  let pipeline: GPURenderPipeline | null = null
+  let warming: Promise<void> | null = null
+  const warm = (): Promise<void> => {
+    if (pipeline) return billowsInst.warm?.() ?? Promise.resolve()
+    return (warming ??= Promise.all([
+      shader(device, 'puffs', CODE).then((module) => device.createRenderPipelineAsync({
+        label: 'puffs', layout,
+        vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: EACH * 4, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }, { shaderLocation: 2, offset: 32, format: 'float32x4' }] }] },
+        fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
+        primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      })),
+      billowsInst.warm?.() ?? Promise.resolve(),
+    ]).then(
+      ([p]) => { pipeline = p },
+      (e) => { warming = null; console.error('puffs pipeline failed', e) },
+    ))
+  }
+  if (!defer) await warm()
   const uniforms = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const instances = device.createBuffer({ label: 'puff instances', size: MOST * EACH * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   // Fallback world lighting group for standalone tests without a bound Marcher.
@@ -663,6 +664,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   const fireX = new Float64Array(6), fireY = new Float64Array(6), fireZ = new Float64Array(6)
   const fireW = new Float32Array(6), fireHeat = new Float32Array(6), fireSize = new Float32Array(6)
   return {
+    warm,
     get live() { return live + (grid ? grid.activeCount : 0) },
     get smokeGrid() { return grid },
     get billows() { return billowsInst },
@@ -1008,8 +1010,9 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       // with fire-underlit lower billows grading smoothly into softer translucent upper smoke and bright rising embers.
       const s3 = Math.max(0, Math.min(1, (level - ENGINE_FIRE) / (1 - ENGINE_FIRE)))
       if (thermal) {
-        thermal.field.deposit(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
-        thermal.mirror?.deposit(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
+        // (A fire burns on: its heat is laid a slab of the car's volume a frame, `HeroHeat.burn`.)
+        thermal.field.burn(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
+        thermal.mirror?.burn(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
       }
       const rx = hasOut ? -oz : 0.85, rz = hasOut ? ox : 0.45
       const curl = Math.sin(flamePhase * 0.45) * 2.2
@@ -1264,6 +1267,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
 
       if (!n) return
+      if (!pipeline) { void warm(); return }
       const { group: wGroup, hasWorld } = worldFor()
       uF32.set([
         view.eye[0] - anchor[0], view.eye[1] - anchor[1], view.eye[2] - anchor[2], view.tanHalf,

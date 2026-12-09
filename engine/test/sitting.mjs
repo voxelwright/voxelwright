@@ -194,7 +194,7 @@ parts.ride = async () => {
   await mark('ride-turn'); await page.keyboard.down('KeyW'); await keys(['KeyD'], 1200); await keys(['KeyA'], 2400); await keys(['KeyD'], 1200); await page.keyboard.up('KeyW')
   await shot('ride-turn')
   await mark('ride-stop'); await wait(2000)
-  await mark('ride-off'); await page.keyboard.press('KeyE'); await wait(2500)
+  await mark('ride-off'); await page.keyboard.press('KeyF'); await wait(2500)
   await shot('ride-off')
 }
 
@@ -313,7 +313,7 @@ parts.eye = async () => {
   await shot('eye-riding')
   await mark('eye-riding-go'); await keys(['KeyW'], 4000)
   await said('eye-riding-go')
-  await page.keyboard.press('KeyE'); await wait(1000)
+  await page.keyboard.press('KeyF'); await wait(1000)
 }
 
 const all = { rows: [], long: [], names: null, F: 13 }

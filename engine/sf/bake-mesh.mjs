@@ -25,6 +25,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { coarser, outsideAir, sealLeaks } from '../page/car-sculpt.ts'
+import { eyeToWindscreenFoot } from '../page/carplay.ts'
 import { decodeSurface, encodeSurface } from '../page/fine.ts'
 import { describeCoreFailure, getFineCore, wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
 import { palette } from '../page/march.ts'
@@ -41,6 +42,8 @@ import { buildMechanicalInterior } from './chassis.mjs'
 import { DETAIL_SIZE, detailOf, readPng, writePng } from './detail.mjs'
 import { HANDLING } from './fleet.mjs'
 import { HERO_VEHICLES } from './hero-vehicles.mjs'
+import { footStart, SUSPENSION_SAG, wheelLook } from '../page/wheel-spec.ts'
+import { manifestFloorMm, manifestWheelCells, readWheelManifest } from './wheel-manifest.mjs'
 import { paintBase, paintColour } from './paints.mjs'
 import { clipInteriorToShell, fillPockets, hollowShell, lightOf, paintOf } from './sculpt-cars.mjs'
 
@@ -135,10 +138,13 @@ const SEAM_LONG = 24, SEAM_WIDE = 6
 const MAT_PLASTER = 9, MAT_GLASS = 11, MAT_STEEL = 12, MAT_ROOFING = 14, MAT_LAMP = 15
 
 
-/** Drawn wheels by cabin (page/wheels.ts): the Marconi 3's silver turbine wheels, and each hero's own (sf/hero-vehicles.mjs). */
+/**
+ * Drawn wheels by cabin (page/wheels.ts): the Marconi 3's silver turbine wheels, and each hero's, derived from its wheel
+ * spec (sf/hero-vehicles.mjs `wheels`, page/wheel-spec.ts `wheelLook`).
+ */
 export const WHEEL_PRESETS = {
   saloon: { spokes: 10, swept: 0.4, wide: 0.085, rim: [0.76, 0.77, 0.8], caliper: [0.66, 0.07, 0.05], cap: [0.16, 0.16, 0.17], size: 0.72 },
-  ...Object.fromEntries(Object.values(HERO_VEHICLES).map((h) => [h.id, h.wheels])),
+  ...Object.fromEntries(Object.values(HERO_VEHICLES).map((h) => [h.id, wheelLook(h.wheels)])),
 }
 
 // ── Zero-dependency GLB v2 reader ──
@@ -3761,7 +3767,7 @@ function rebaseBakedCells(kinds, [w, h, d], classes, paintKind, prepared = false
 // ── Runs & roles encoding (matching sf/cars.mjs) ──
 
 const leb = (bytes, v) => { do { let b = v & 127; v = Math.floor(v / 128); if (v) b |= 128; bytes.push(b) } while (v) }
-function runsOf(cells) {
+export function runsOf(cells) {
   const kinds = [0], index = new Map([[0, 0]]), bytes = []
   for (let i = 0; i < cells.length;) {
     const k = cells[i]
@@ -3780,7 +3786,8 @@ function runsOf(cells) {
  * not the per-2 and per-1 levels) and draws none over living.ts `lookWithin` (`wear`: a console warning, then the hero
  * never loads): their boxes and their exposed faces, so the bake counts exactly those. Called on every finished
  * record: a full bake, a hero-only bake that keeps the old looks, and `cars.mjs --primary-only`, which puts a reused
- * cabin into a fresh record (#584). Returns what it counted, `{ looks: [{ per, size, box, faces }], faces }`.
+ * cabin into a fresh record (#584). Returns what it counted, `{ looks: [{ per, size, box, faces }], faces }`. It also
+ * holds the seat to `assertEyeBehindWindscreen`, so every record written passes through that check too.
  */
 export function assertPageDrawsLooks(record, id) {
   const worn = wornLooks(record?.looks ?? [])
@@ -3793,6 +3800,7 @@ export function assertPageDrawsLooks(record, id) {
   if (over) {
     throw new Error(`"${id}" look is more than the page draws: ${over} (the looks it wears: ${counts.map((c) => `per ${c.per} ${c.size.join('x')}: ${c.box} cells, ${c.faces} faces`).join('; ')})`)
   }
+  assertEyeBehindWindscreen(record, id)
   return { looks: counts, faces }
 }
 
@@ -4052,7 +4060,30 @@ function applyAtlasMaterials(kinds, [w, h, d], rgba) {
 
 // ── Automatic cabin seats & eye placement from baked shell ──
 
-function computeCabinSeatsAndEye(kinds, [w, h, d], per) {
+/**
+ * The driver's eye keeps at least this far (metres) behind the windscreen's foot at the car's middle, or is moved
+ * back to `EYE_FOOT_TARGET` (#584). 0.70 sits just under the least roomy car that was kept and looks right (the
+ * patrol's 0.72 m; the Richter's 0.86 and the Steiner's 0.83 stand further), so only a car seated nearer than any of
+ * them moves: the Adler V8 GT's 54%-of-length seat put its eye 0.42 m from its foot, the wheel 0.17 m from the eye and
+ * the dash 0.34 m (`dashStation`). 0.80 m is the median of those three, rounded.
+ */
+export const EYE_FOOT_MIN = 0.70
+export const EYE_FOOT_TARGET = 0.80
+/** The least a seat check (`assertEyeBehindWindscreen`) allows, in metres: the dash and wheel fit before the eye with room. */
+export const EYE_FOOT_FLOOR = 0.60
+/** Head room (m) the roof keeps over the eye, and the margin (m) the eye keeps ahead of where it ends going back. */
+const ROOF_HEADROOM = 0.20, ROOF_REAR_MARGIN = 0.15
+
+/**
+ * Where the driver and passenger sit and where the driver's eye is, in 10 cm body cells, read from the shell (the
+ * `{ palette: kinds }` outside look, `w x h x d` cells at `per` to a body cell). The seat stands at 54% of the car's
+ * length (the eye 4 cm behind it) unless that puts the eye nearer than `EYE_FOOT_MIN` to the windscreen's foot at the
+ * middle (`eyeToWindscreenFoot`): then the eye is put `EYE_FOOT_TARGET` behind the foot, no further back than 15 cm
+ * ahead of where the roof falls to less than 20 cm over it (`limitedBy: 'roof'`). The seats and the dash, wheel and
+ * pedals that follow them move with the eye. `windscreen.before` and `.distance` are the eye's distance to the foot
+ * (metres, null where no foot is read) with the 54% seat and as placed.
+ */
+export function computeCabinSeatsAndEye(kinds, [w, h, d], per) {
   // Find highest roof cell along the cabin middle, and measure actual cabin body width at beltline/window height
   // (excluding protruding wing mirrors so the driver's eye sits centered behind the steering wheel, NEVER jammed
   // against the left A-pillar!).
@@ -4084,13 +4115,61 @@ function computeCabinSeatsAndEye(kinds, [w, h, d], per) {
   const seatY = +(Math.max(2.6, eyeY - 7.3)).toFixed(2)
   const leftZ = +(midBodyZ - latOff).toFixed(2)
   const rightZ = +(midBodyZ + latOff).toFixed(2)
-  const eyeX = +(seatX - 0.40).toFixed(3)
+  const eye54 = +(seatX - 0.40).toFixed(3)
   const eyeZ = +(leftZ + 0.10).toFixed(3)
+  const outside = { low: [0, 0, 0], size: [w, h, d], per, cells: kinds }
+  const before = eyeToWindscreenFoot([eye54, eyeY, eyeZ], outside)
+  let eyeX = eye54, limitedBy = null
+  if (before !== null && before < EYE_FOOT_MIN) {
+    const footX = eye54 + before * 10
+    const want = footX - EYE_FOOT_TARGET * 10
+    // The roof over the eye: the run of columns (at the car's middle) whose top stands at least `ROOF_HEADROOM` over
+    // the eye, the one holding the wanted place, or the nearest one within half a metre. The eye stays in it and
+    // `ROOF_REAR_MARGIN` ahead of its rear end (where the rear window or boot drops under the head).
+    const roofTop = (x) => { for (let y = h - 1; y >= 0; y--) if (kinds[(y * d + midZ) * w + x]) return y; return -1 }
+    const needY = (eyeY + ROOF_HEADROOM * 10) * per
+    const ok = (x) => x >= 0 && x < w && roofTop(x) >= needY
+    let at = Math.max(0, Math.min(w - 1, Math.round(want * per)))
+    for (let step = 1; !ok(at) && step <= 5 * per; step++) {
+      if (ok(at - step)) at -= step
+      else if (ok(at + step)) at += step
+    }
+    let placed = want
+    if (ok(at)) {
+      let lo = at, hi = at
+      while (ok(lo - 1)) lo--
+      while (ok(hi + 1)) hi++
+      placed = Math.min(Math.max(want, lo / per + ROOF_REAR_MARGIN * 10), (hi + 1) / per)
+    }
+    eyeX = +Math.min(eye54, placed).toFixed(3)
+    limitedBy = Math.abs(placed - want) > 1e-6 ? 'roof' : 'foot'
+  }
+  const seatXPlaced = +(eyeX + 0.40).toFixed(2)
+  const eye = [eyeX, eyeY, eyeZ]
   return {
-    seats: [[seatX, seatY, leftZ], [seatX, seatY, rightZ]],
-    eye: [eyeX, eyeY, eyeZ],
+    seats: [[seatXPlaced, seatY, leftZ], [seatXPlaced, seatY, rightZ]],
+    eye,
+    windscreen: { before, distance: eyeToWindscreenFoot(eye, outside), moved: +(eye54 - eyeX).toFixed(3), limitedBy },
   }
 }
+
+/**
+ * Throws when a finished record's driver eye stands nearer than `EYE_FOOT_FLOOR` to the windscreen's foot at the car's
+ * middle (the Adler's 0.42 m at the 54% seat). Reads the record's own finest outside look and eye, the same way the
+ * page (`dashStation`) and the cabin do, so it covers a full bake, a hero-only bake that reuses an older cabin and a
+ * car remade by `cars.mjs`. A car with no foot to read (`eyeToWindscreenFoot` null: the Polygon's glass roof, a hood
+ * pane at the end of the search) passes.
+ */
+export function assertEyeBehindWindscreen(record, id) {
+  const look = (record?.looks ?? []).find((l) => l?.per === 4 && Array.isArray(l.low) && Math.abs(l.low[0]) < 0.5)
+  if (!look || !Array.isArray(record.eye)) return null
+  const distance = eyeToWindscreenFoot(record.eye, { low: look.low, size: look.size, per: look.per, cells: decodeRuns(look, look.size[0] * look.size[1] * look.size[2]) })
+  if (distance !== null && distance < EYE_FOOT_FLOOR) {
+    throw new Error(`"${id}" seats its driver ${distance.toFixed(2)} m behind its windscreen's foot (at least ${EYE_FOOT_FLOOR} m): the wheel and dash have no room before the eye. Rebake it in full (the seat is placed from the windscreen, computeCabinSeatsAndEye), not hero-only.`)
+  }
+  return distance
+}
+
 
 // ── Stage-1 geometry + 5-view raster disk cache & per-texel provenance (#630) ──
 
@@ -4186,6 +4265,44 @@ function withHeroLod1(record, hero) {
   return hero.heroLod1Bytes ? { ...rest, heroLod1Charts: hero.heroLod1Charts } : rest
 }
 
+/**
+ * Puts the ground `groundBelow.mm` under a body with no tyres (#961): one vertex no triangle uses, in the middle of the
+ * body's plan, that far below its lowest point (glTF's +y up; the car `groundBelow.lengthMm` long along its longer
+ * level axis). The pose takes its bounds over every vertex, so the body is posed that far over the box's floor and
+ * the tyres a wheel manifest gives stand on row 0, as a source's own tyres do; it makes no cell. `bakeGlbToCar`
+ * checks where the body landed.
+ */
+function withGroundPoint(glb, { mm, lengthMm }) {
+  const v = glb.verts, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
+  for (let i = 0; i < v.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], v[i + k]); hi[k] = Math.max(hi[k], v[i + k]) }
+  const units = mm * Math.max(hi[0] - lo[0], hi[2] - lo[2]) / lengthMm
+  const verts = new Float32Array(v.length + 3)
+  verts.set(v)
+  verts.set([(lo[0] + hi[0]) / 2, lo[1] - units, (lo[2] + hi[2]) / 2], v.length)
+  const uvs = new Float32Array(glb.uvs.length + 2)
+  uvs.set(glb.uvs)
+  glb.verts = verts
+  glb.uvs = uvs
+}
+
+/**
+ * A wheel manifest's wheels in a baked body's cells (#961), after checking the body landed where the pose was asked to
+ * put it: its lowest cell `manifestFloorMm` over the box's floor, and its front at +x as the manifest's is.
+ */
+function manifestCells(manifest, baked, { long, pad }) {
+  const [w, h, d] = baked.size
+  const lift = manifestFloorMm(manifest) / (manifest.lengthMm / long)
+  let low = -1
+  for (let y = 0; y < h && low < 0; y++) for (let i = y * w * d; i < (y + 1) * w * d; i++) if (baked.cells[i]) { low = y; break }
+  if (low < 0 || Math.abs(low - Math.floor(lift)) > 1) {
+    throw new Error(`wheel manifest: the body's lowest cell is row ${low}, not ${Math.floor(lift)} (${manifestFloorMm(manifest).toFixed(1)} mm over the ground): is the GLB +y up?`)
+  }
+  if (baked.metrics && baked.metrics.frontWasPlus === false) {
+    throw new Error('wheel manifest: the bake turned the body round (its front was -x), but the manifest has its front at +x')
+  }
+  return { ...manifestWheelCells(manifest, { long, pad, lift, depth: d }), lift }
+}
+
 export function bakeGlbGeometryStage(opts) {
   const {
     glbPath,
@@ -4201,6 +4318,7 @@ export function bakeGlbGeometryStage(opts) {
     heroOnly = false,
     cache = true,
     cacheDir = join(homedir(), '.village', 'engine', 'bake-cache'),
+    groundBelow = null,
   } = opts
   const s0 = performance.now()
   const glbBytes = readFileSync(glbPath)
@@ -4250,7 +4368,7 @@ export function bakeGlbGeometryStage(opts) {
   const hash = createHash('sha256')
     .update(`VWBK:${BAKE_CACHE_VERSION}:`)
     .update(glbBytes)
-    .update(JSON.stringify({ long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos, T, needViews }))
+    .update(JSON.stringify({ long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos, T, needViews, ...(groundBelow ? { groundBelow } : {}) }))
     .update(recipe?.cacheKey ?? '')
     .digest('hex')
   const cachePath = cache && !recipe ? join(resolve(cacheDir), `${hash}.vwbake.bin`) : ''
@@ -4293,6 +4411,7 @@ export function bakeGlbGeometryStage(opts) {
   }
 
   const glb = readGlb(glbBytes, { hero: Boolean(recipe) })
+  if (groundBelow && !recipe) withGroundPoint(glb, groundBelow)
   const baked = wasmBakeMesh(glb.verts, glb.indices, {
     long,
     pad,
@@ -4483,9 +4602,17 @@ export function bakeGlbToCar(opts) {
     outDir = '',
     existingJsonPath = '',
     existingRecord = null,
+    wheelManifest = null,
   } = opts
 
   const t0 = performance.now()
+  // Wheels from a manifest (#961, sf/wheel-manifest.mjs): a body with empty wells and no tyres, posed over the ground.
+  const manifest = wheelManifest
+    ? readWheelManifest(typeof wheelManifest === 'string' ? JSON.parse(readFileSync(wheelManifest, 'utf8')) : wheelManifest,
+      typeof wheelManifest === 'string' ? wheelManifest : 'wheel manifest')
+    : null
+  if (manifest && opts.hero) throw new Error('a wheel manifest is for a body with no wheels; a reviewed hero has its own')
+  if (manifest && (fitTall || fitWide)) throw new Error('a wheel manifest is in the car\'s own millimetres: bake it without fitTall/fitWide (--tall/--wide)')
   if (heroOnly && opts.hero) {
     let prev = existingRecord
     if (!prev) {
@@ -4594,11 +4721,13 @@ export function bakeGlbToCar(opts) {
     id, hero: opts.hero,
     cache,
     cacheDir,
+    ...(manifest ? { groundBelow: { mm: manifestFloorMm(manifest), lengthMm: manifest.lengthMm } } : {}),
   })
   const baked = stage1.baked
   const s2Start = performance.now()
 
   const [w, h, d] = baked.size
+  const fromManifest = manifest ? manifestCells(manifest, baked, { long, pad }) : null
   const per = 4
   const origCells = Uint16Array.from(baked.cells)
   let outsideKinds = Uint16Array.from(baked.cells)
@@ -4622,6 +4751,7 @@ export function bakeGlbToCar(opts) {
   }
 
   const useModeA = !stage1.hero && extSheetReady && (preferSheet || !stage1.hasBaseTex)
+  if (fromManifest && (useModeA || !stage1.views)) throw new Error('a wheel manifest needs a GLB with its own base-colour texture (no sheet)')
   if (useModeA) {
     // Mode A: External 5-view sheet + material map (fallback for untextured high-res geometry GLBs).
     const groundRow = (() => {
@@ -4760,7 +4890,7 @@ export function bakeGlbToCar(opts) {
       badges,
       brand,
       semanticMasks: semanticMasks ?? (maskDir || null),
-      preparedWells: stage1.hero?.source.wells,
+      preparedWells: stage1.hero?.source.wells ?? fromManifest?.wells,
     })
     outsideKinds = built.kinds
     if (built.voxelRule) voxelRule = built.voxelRule
@@ -5348,7 +5478,8 @@ export function bakeGlbToCar(opts) {
   const isPaint = (k) => k === paintKind
 
   // Compute cabin seats & driver eye from the baked shell.
-  const { seats, eye } = computeCabinSeatsAndEye(outsideKinds, baked.size, per)
+  const { seats, eye, windscreen } = computeCabinSeatsAndEye(outsideKinds, baked.size, per)
+  if (windscreen.moved) console.log(`seat: eye moved ${windscreen.moved.toFixed(2)} cells back for the windscreen (${windscreen.before.toFixed(2)} -> ${windscreen.distance?.toFixed(2)} m from its foot, limited by ${windscreen.limitedBy})`)
 
   // Clip the cabin to the shell. Use 11 mm cells on the hero for the driver’s close view of the rim.
   const cabX0 = Math.floor(w * 0.22), cabX1 = Math.ceil(w * 0.78)
@@ -5396,11 +5527,19 @@ export function bakeGlbToCar(opts) {
       }
     }
   }
-  const wheelRow = stage1.hero?.source.wheels.slice(2).sort((a,b) => a.z-b.z)
+  const wheelRow = (stage1.hero?.source.wheels ?? fromManifest?.wheels)?.slice(2).sort((a,b) => a.z-b.z)
   const footZLeft = +((wheelRow?.[0].z ?? zMin + 4) / per).toFixed(2)
   const footZRight = +((wheelRow?.[1].z ?? zMax - 4) / per).toFixed(2)
   const footY = +((frontW.y) / per).toFixed(2)
   const footReach = +Math.max(5.5, (frontW.r + 6.5) / per).toFixed(2)
+  // A hero's feet start so that standing still each hub rests its tyre's radius over the road (its wheel spec,
+  // page/wheel-spec.ts `footStart`); any other car's at its measured hub.
+  const spec = HERO_VEHICLES[cabin]?.wheels
+  const rearHubY = +(rearW.y / per).toFixed(2)
+  // A car with a wheel manifest the same way, with the manifest's tyre on each axle (#961).
+  const manifestStart = (well) => +(well.y / per + footReach * (1 - SUSPENSION_SAG) - well.r / per).toFixed(3)
+  const startOf = (axle) => (fromManifest ? manifestStart(axle === 'rear' ? rearW : frontW)
+    : spec ? footStart(spec, axle, axle === 'rear' ? rearHubY : footY, footReach) : footY)
   const frontX = +(frontW.x / per).toFixed(2)
   const rearX = +(rearW.x / per).toFixed(2)
 
@@ -5420,10 +5559,10 @@ export function bakeGlbToCar(opts) {
     tough: arch.tough,
     ...(opts.handling ? { sport: arch.sport ?? 0, heavy: arch.heavy ?? 0 } : {}),
     feet: [
-      { at: [frontX, footY, footZLeft], reach: footReach, steers: true, drives: false },
-      { at: [frontX, footY, footZRight], reach: footReach, steers: true, drives: false },
-      { at: [rearX, footY, footZLeft], reach: footReach, steers: false, drives: true },
-      { at: [rearX, footY, footZRight], reach: footReach, steers: false, drives: true },
+      { at: [frontX, startOf('front'), footZLeft], reach: footReach, steers: true, drives: false },
+      { at: [frontX, startOf('front'), footZRight], reach: footReach, steers: true, drives: false },
+      { at: [rearX, startOf('rear'), footZLeft], reach: footReach, steers: false, drives: true },
+      { at: [rearX, startOf('rear'), footZRight], reach: footReach, steers: false, drives: true },
     ],
     wheels,
   }
@@ -5489,7 +5628,9 @@ export function bakeGlbToCar(opts) {
   const cabSurfaceB64 = cabinLook?.surface?.length ? encodeSurface(cabinLook.surface) : ''
   // A mesh car's arches are baked empty, for the wheels page/wheels.ts draws; its outside looks get tyres and rims in
   // the same cylinders (`fillTyres`, #584), on copies: the physics body, the hero bake and the detail picture keep none.
-  const tyreProfile = stage1.hero ? { feet: heroWheelsOf(stage1.hero.source) } : null
+  // A manifest car's arches are empty too, and its looks take the manifest's tyres the same way (#961).
+  const tyreProfile = stage1.hero ? { feet: heroWheelsOf(stage1.hero.source, spec) }
+    : fromManifest ? { feet: heroWheelsOf(fromManifest, null) } : null
   const tyreKinds = tyreProfile ? tyreKindsOf(wheels, paintKind) : null
   const tyred = (kinds, size, lookPer) => {
     if (!tyreProfile) return kinds
@@ -5543,6 +5684,8 @@ export function bakeGlbToCar(opts) {
     if (hero.heroLamps) record.heroLamps = hero.heroLamps
   }
   if (mechanical) record.mechanical = mechanical
+  // Where a manifest car's wheels are, for the page to carve and draw them as said (page/wheel-carve.ts `own`, #961).
+  if (fromManifest) record.wheelProfile = tyreProfile.feet.map((f) => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, +v.toFixed(3)])))
   const totalMs = +(performance.now() - t0).toFixed(0)
   const stage2Ms = +(performance.now() - s2Start).toFixed(0)
 
@@ -5738,7 +5881,7 @@ if (isMain) {
   const outDir = arg('out')
   const id = arg('id', 'car')
   if (!glbPath || !outDir) {
-    console.error('usage: node sf/bake-mesh.mjs --glb <file.glb> --out <lib-dir> --id <id> [--name "..."] [--long 184] [--tall 0.307] [--wide 0.435] [--cabin saloon|suv] [--sheet <png> --mats <png>] [--masks <dir>] [--export-masks <dir>] [--hero-only] [--provenance] [--no-cache]')
+    console.error('usage: node sf/bake-mesh.mjs --glb <file.glb> --out <lib-dir> --id <id> [--name "..."] [--long 184] [--tall 0.307] [--wide 0.435] [--cabin saloon|suv] [--sheet <png> --mats <png>] [--masks <dir>] [--export-masks <dir>] [--wheels <manifest.json>] [--hero-only] [--provenance] [--no-cache]')
     process.exit(1)
   }
   const outAbs = resolve(outDir)
@@ -5766,6 +5909,7 @@ if (isMain) {
     ...(arg('cache') ? { cacheDir: resolve(arg('cache')) } : {}),
     ...(arg('masks') ? { maskDir: resolve(arg('masks')) } : {}),
     ...(arg('export-masks') ? { exportMasksDir: resolve(arg('export-masks')) } : {}),
+    ...(arg('wheels') ? { wheelManifest: resolve(arg('wheels')) } : {}),
     provenance: !flag('no-provenance'),
   })
   const entry = writeBakedCar(outAbs, id, record, { heroBytes, heroSubMeshes, heroLod1Bytes, heroSurfaceMaskBytes })

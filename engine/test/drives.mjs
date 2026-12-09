@@ -73,7 +73,7 @@ try {
   await ada.evaluate(() => globalThis.engine.say('bring it'))
   await ada.evaluate(() => { const e = globalThis.engine, w = e.alive.where(e.alive.things[0]); e.pose.x = w.at[0] / 10 - 2.5; e.pose.y = w.at[1] / 10 + 1.5; e.pose.z = w.at[2] / 10 + 4.5 })
   await ada.waitForFunction(() => globalThis.engine.alive.near, null, { timeout: 5000 })
-  await ada.keyboard.press('KeyE')
+  await ada.keyboard.press('KeyF')
   await ada.keyboard.down('KeyS')
   await ada.waitForTimeout(700)
   const from = await car(ada)
@@ -83,7 +83,7 @@ try {
   const back = (from.at[0] - backed.at[0]) * from.front[0] + (from.at[2] - backed.at[2]) * from.front[2]
   check(back > 10, `someone who gets on and holds S has it, though the rule says forward: it backs ${(back / 10).toFixed(1)} m`)
   // Off again, the rule's word holds again.
-  await ada.keyboard.press('KeyE')
+  await ada.keyboard.press('KeyF')
   await ada.waitForTimeout(1800)
   const left = await car(ada)
   await ada.waitForTimeout(1500)
@@ -145,7 +145,7 @@ try {
   const karted = await ada.evaluate(() => { const e = globalThis.engine, t = e.alive.riding, w = t && e.alive.where(t); return w ? w.at : null })
   if (shots) { await ben.evaluate(([x, y, z]) => { const e = globalThis.engine; Object.assign(e.pose, { x: x / 10 + 0.5, y: y / 10 + 1.3, z: z / 10 + 2.6, yaw: -0.2, pitch: -0.35 }) }, karted ?? [700, 165, 4074]); await ben.waitForTimeout(1200); await ben.screenshot({ path: join(shots, 'kart.png') }) }
   check(!!kart && kart.name === 'kart' && !kart.afoot && !!karted && karted[0] - kart.at[0] > 30, `said "a kart for me", the rule brings a kart beside her and seats her in it: her page has her on it (${kart?.ref}) and W drives it ${karted && kart ? ((karted[0] - kart.at[0]) / 10).toFixed(1) : '?'} m`)
-  await ada.keyboard.press('KeyE')
+  await ada.keyboard.press('KeyF')
   await ada.waitForTimeout(500)
   // What is not a living thing is refused, and the rule is told.
   await ada.evaluate(() => globalThis.engine.say('ghost'))

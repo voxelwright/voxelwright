@@ -9,21 +9,41 @@
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
 import type { World } from './world.ts'
 import { MARKS } from './marks.ts'
+import { ASPHALT_LOOK_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
-import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
-import { CLUSTER_GOBO_WGSL, clusterGoboBindings } from './lights-cluster.ts'
-import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './dynamic-shadows.ts'
-import { SKY_LUT_WGSL, skyLutBindings } from './sky-lut.ts'
-import { HOVER_HIGHLIGHT_WGSL } from './wand.ts'
-import { GTAO_WGSL } from './gtao.ts'
-import { NIGHT_SURFACE_WGSL } from './restir.ts'
+import {
+  CLUSTER_GOBO_WGSL,
+  DYNAMIC_SHADOW_WGSL,
+  GTAO_WGSL,
+  HOVER_HIGHLIGHT_WGSL,
+  NIGHT_SURFACE_WGSL,
+  SHADER_PROBE_FIND_WGSL,
+  SHADER_PROBE_STRUCTS_WGSL,
+  SKY_LUT_WGSL,
+  WIRE_SHADOW_WGSL,
+  clusterGoboBindings,
+  dynamicShadowBindings,
+  skyLutBindings,
+  wireShadowBindings,
+} from './march-shade-wgsl.ts'
 import { fineCellWgsl, RAIN_PUDDLE_WGSL, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
 
 /** `?stepwalls=0` (#255): a far wall's steps lit a face at a time, as they were (for A/B at one camera). */
 const STEP_WALLS = new URLSearchParams(globalThis.location?.search ?? '').get('stepwalls') !== '0'
+/**
+ * Whether the normals fitted from a cell's neighbours (a slope's steps, a wall off the grid) ask for those cells
+ * through `solidNear`, which keeps the walk down the tree to the last block of sixteen asked (#704): the same answers
+ * with about a third of the reads. `?nearprobes=0` asks each cell from the top, as before.
+ */
+export const NEAR_PROBES = new URLSearchParams(globalThis.location?.search ?? '').get('nearprobes') !== '0'
+/**
+ * Whether the sky a mirror shows is worked out only where no traced reflection takes its place (#704): the same
+ * picture. `?lazysky=0` works it out for every mirror, as before.
+ */
+export const LAZY_MIRROR_SKY = new URLSearchParams(globalThis.location?.search ?? '').get('lazysky') !== '0'
 
 export interface ShadeCodeDeps {
   GLOBALS: string
@@ -99,6 +119,10 @@ struct ShadeExtra {
   patRipple: vec4f,
   // Hover highlight target from wand.ts hoverUniform(hit) (all zeros = disabled).
   hover: vec4u,
+  // x: visibleSkyExposure, y: reflectedSkyExposure, z: skyShExposure, w: aerialExposure (#1042).
+  skyExposures: vec4f,
+  // x: reflected-sky whitening (0 = off), yzw: unused (Style C, #1051).
+  skyReflect: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -108,6 +132,7 @@ struct ShadeExtra {
 @group(0) @binding(4) var sunMap: texture_2d_array<f32>;
 @group(0) @binding(5) var screen: texture_2d<f32>;
 ${world.options.surveyedWalls ? MARKS : ''}
+${world.options.surveyedWalls ? ASPHALT_LOOK_WGSL : ''}
 ${world.options.surveyedWalls ? BROADWAY_WGSL : ''}
 ${LOCAL_LIGHTS_STRUCT}
 @group(0) @binding(7) var<uniform> localLights: LocalLights;
@@ -144,6 +169,8 @@ ${SKY_LUT_WGSL}
 ${skyLutBindings(3, 3)}
 ${deps.WATER_CAUSTICS_WGSL}
 ${deps.WATER_CAUSTICS_BINDING}
+${WIRE_SHADOW_WGSL}
+${wireShadowBindings(3, 9)}
 
 override MIRRORS: bool = true;
 override SPLIT_REFL: bool = false;
@@ -159,6 +186,19 @@ override USE_RESTIR: bool = false;
 override USE_WATER_CAUSTICS: bool = false;
 override AUTOTILE: bool = true;
 override TERRACE_SUN: bool = true;
+// Debug only (#704, scripts/frame-ledger.mjs \`march\`): parts of shading left out for costing them, as bits. The
+// ledger swaps this line through \`march.reshade\`, so what a bit turns off is compiled out, not branched round.
+// 1 floor (the surface's kind as a colour, every target still written), 2 normals fitted from neighbour cells,
+// 4 autotile and bevels, 8 the sun's shadow taps, 16 the night's own lights on walls, 32 road marks and the
+// surveyed-surface pass, 64 mirrors and glints, 128 haze, aerial perspective and fog, 256 the search for a shadow's
+// soft edge (the four taps round the point are kept: what the penumbra costs over a plain shadow), 512 the shadow
+// rays traced where the sun's maps have no tile drawn. 1024 is not a part left out but the near probes' audit: red
+// where \`solidNear\` or \`kindNear\` answers other than \`solidAt\` or \`kindAt\` for any cell round the one met.
+// 4096, 8192 and 16384 are tallies, shown by a step-count picture (\`COUNT\`) in place of the rays' steps, for costing
+// a cut with no clock: walks down the tree from the top made for the near probes, texels of the sun's maps read,
+// and road-mark segments walked, each a pixel.
+const SHADE_CUT: u32 = 0u;
+override FAST_SHADE: bool = false;
 
 const INDOORS = 0.45;
 // Retroreflective sheeting's return over a white diffuse surface under the same light, inside its cone (gameplay value:
@@ -179,6 +219,57 @@ fn screenOf(at: vec3f) -> vec4f {
 }
 
 ${treeCommonWgsl(world)}
+// (#704) Shading asked up to 16 cells round a wall's and up to 38 round a step's, each from the top of the tree: 13
+// reads in six hops a cell, when all of them lie in one or two blocks of sixteen. \`solidNear\` keeps the walk as far
+// as the block (its sector's entry and its mid node) and asks again only when a cell is in another: \`solidAt\`'s
+// answer, read for read from the block down. (A box is whole sectors, so a block is all inside it or all outside.)
+const NEAR_PROBES: bool = ${NEAR_PROBES ? 'true' : 'false'};
+const LAZY_MIRROR_SKY: bool = ${LAZY_MIRROR_SKY ? 'true' : 'false'};
+var<private> tally: u32 = 0u;
+var<private> nearHeld: bool = false;
+var<private> nearLevel: u32;
+var<private> nearBlock: vec3i;
+var<private> nearEntry: u32;
+var<private> nearMid: u32;
+fn nearSeek(c: vec3i, L: u32) {
+  let block = c >> vec3u(4u);
+  if (!nearHeld || L != nearLevel || any(block != nearBlock)) {
+    if ((SHADE_CUT & 4096u) != 0u) { tally += 1u; }
+    nearHeld = true; nearLevel = L; nearBlock = block;
+    let entry = sectorOf(c, L);
+    nearEntry = entry;
+    if (entry == 0u) { nearMid = 0u; }
+    else if ((entry & UNIFORM) != 0u) { nearMid = select(0u, 1u, (entry & 0xffffu) != 0u); }
+    else { nearMid = midOf(entry, pool[entry], pool[entry + 1u], pool[entry + 2u], c); }
+  }
+}
+fn solidNear(c: vec3i, L: u32) -> bool {
+  if (!NEAR_PROBES) { if ((SHADE_CUT & 4096u) != 0u) { tally += 1u; } return solidAt(c, L); }
+  nearSeek(c, L);
+  return solidInMid(nearEntry, nearMid, c);
+}
+// \`kindAt\`'s answer the same way (a block all of one kind answers 1, as it does there).
+fn kindNear(c: vec3i, L: u32) -> u32 {
+  if (!NEAR_PROBES) { if ((SHADE_CUT & 4096u) != 0u) { tally += 1u; } return kindAt(c, L); }
+  nearSeek(c, L);
+  let entry = nearEntry;
+  if (entry == 0u) { return 0u; }
+  if ((entry & UNIFORM) != 0u) { return entry & 0xffffu; }
+  let mid = nearMid;
+  if (mid < 2u) { return mid; }
+  let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
+  let midLo = pool[mid]; let midHi = pool[mid + 1u];
+  let bit = cl.x + 4u * cl.z + 16u * cl.y;
+  if (!has(midLo, midHi, bit)) { return 0u; }
+  let leaf = entry + (pool[mid + 2u] & 0xfffffu) + 4u * before(midLo, midHi, bit);
+  if ((pool[leaf + 3u] & UNIFORM) != 0u) { return pool[leaf + 3u] & 0xffffu; }
+  let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
+  let cc = vec3u(c) & vec3u(3u);
+  let cell = cc.x + 4u * cc.z + 16u * cc.y;
+  if (!has(leafLo, leafHi, cell)) { return 0u; }
+  let nth = before(leafLo, leafHi, cell);
+  return (pool[entry + pool[leaf + 2u] + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
+}
 ${VIS_PACK_WGSL}
 ${VIS_SURF_TAG_WGSL}
 ${HOVER_HIGHLIGHT_WGSL}
@@ -657,6 +748,7 @@ fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) ->
     let between = uvBase - 0.5;
     let low = vec2i(floor(between)) + ${deps.SUN_SIDE};
     let f = fract(between);
+    if ((SHADE_CUT & 8192u) != 0u) { tally += 4u; }
     let r00 = textureLoad(sunMap, low & wrap, L, 0).r;
     let r10 = textureLoad(sunMap, (low + vec2i(1, 0)) & wrap, L, 0).r;
     let r01 = textureLoad(sunMap, (low + vec2i(0, 1)) & wrap, L, 0).r;
@@ -667,8 +759,9 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d < r00)) | (bitc
     let s01 = step(r01, d);
     let s11 = step(r11, d);
     let baseVis = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
-    if (L > 2u) { return baseVis; }
+    if (L > 2u || (SHADE_CUT & 256u) != 0u) { return baseVis; }
 
+    if ((SHADE_CUT & 8192u) != 0u) { tally += 4u; }
     let nds = max(dot(nFace, g.sun), 0.18);
     let slopeU = -dot(g.sunU, nFace) / nds;
     let slopeV = -dot(g.sunV, nFace) / nds;
@@ -702,6 +795,7 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d < r00)) | (bitc
     penR *= mix(0.32, 1.0, onPlane);
 
     // 8-tap golden-angle Vogel disk PCF weighted smoothly with continuous bilinear center tap.
+    if ((SHADE_CUT & 8192u) != 0u) { tally += 8u; }
     let wBase = mix(2.2, 0.75, smoothstep(0.75, 2.4, penR));
     var sumLit = baseVis * wBase;
     var sumW = wBase;
@@ -740,7 +834,7 @@ fn microBevelNormal(n: vec3f, rd: vec3f, cellLocal: vec3i, level: u32, qc: vec3f
   if (du < BEVEL_W) {
     let su = select(-1, 1, fu >= 0.5);
     let dirU = uAxis * su;
-    if (!solidAt(cellLocal + dirU, level) && !solidAt(cellLocal + dirU + nInt, level)) {
+    if (!solidNear(cellLocal + dirU, level) && !solidNear(cellLocal + dirU + nInt, level)) {
       let t = 1.0 - smoothstep(0.0, BEVEL_W, du);
       let s = t * t * (3.0 - 2.0 * t);
       tilt += vec3f(dirU) * (s * 0.56 * bevelFade);
@@ -749,7 +843,7 @@ fn microBevelNormal(n: vec3f, rd: vec3f, cellLocal: vec3i, level: u32, qc: vec3f
   if (dv < BEVEL_W) {
     let sv = select(-1, 1, fv >= 0.5);
     let dirV = vAxis * sv;
-    if (!solidAt(cellLocal + dirV, level) && !solidAt(cellLocal + dirV + nInt, level)) {
+    if (!solidNear(cellLocal + dirV, level) && !solidNear(cellLocal + dirV + nInt, level)) {
       let t = 1.0 - smoothstep(0.0, BEVEL_W, dv);
       let s = t * t * (3.0 - 2.0 * t);
       tilt += vec3f(dirV) * (s * 0.56 * bevelFade);
@@ -801,14 +895,14 @@ fn skyBasePhys(rd: vec3f) -> vec3f {
   let lutBlend = shadeExtra.atmoInfo.x;
   if (lutBlend <= 0.001) { return analytic; }
   let physSun = shadeExtra.skySunDir.xyz;
-  let expo = shadeExtra.skySunDir.w;
+  let expo = shadeExtra.skyExposures.x;
   var phys = sampleSkyView(rd, physSun) * expo;
   if (rd.y < 0.0) {
     let horiz = sampleSkyView(normalize(vec3f(rd.x, 0.015, rd.z)), physSun) * expo;
     phys = mix(phys, horiz * 0.72, clamp(-rd.y * 6.0, 0.0, 1.0));
   }
-  // Soft-rolloff only extreme >2.2 linear sun-core Mie spikes so golden-hour sky stays rich without clipping.
-  phys = phys / (vec3f(1.0) + max(phys - vec3f(2.2), vec3f(0.0)) * 0.38);
+  // Soft-rolloff only extreme >3.0 linear sun-core Mie spikes so golden-hour sky keeps warm luminous glow (#810).
+  phys = phys / (vec3f(1.0) + max(phys - vec3f(3.0), vec3f(0.0)) * 0.28);
   let dayFade = shadeExtra.skyOvercast.w;
   let ov = shadeExtra.skyOvercast.x;
   if (ov > 0.001) {
@@ -849,9 +943,11 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
   ${useF16 ? 'var col = vec3<f16>(min(max(skyBasePhys(rd), vec3f(0.0)), vec3f(60000.0)));' : 'var col = skyBasePhys(rd);'}
   let toward = max(dot(rd, g.sun), 0.0);
   if (g.day > 0.0) {
-    let haloScale = mix(1.0, mix(0.26, 0.08, g.low), shadeExtra.atmoInfo.x);
-    let discScale = mix(1.0, mix(0.55, 0.18, g.low), shadeExtra.atmoInfo.x);
-    let sunGlow = min(g.lightSun.rgb * (pow(toward, 900.0) * g.cloudTintSun.a * discScale + pow(toward, 60.0) * 0.35 * haloScale) * g.day, vec3f(60000.0));
+    let haloScale = mix(1.0, mix(0.26, 0.12, g.low), shadeExtra.atmoInfo.x);
+    let discScale = mix(1.0, mix(0.55, 0.22, g.low), shadeExtra.atmoInfo.x);
+    let horizonBand = 1.0 - smoothstep(0.02, 0.36, max(rd.y, 0.0));
+    let goldenAureole = pow(toward, 10.0) * 0.20 * g.low * (1.0 - shadeExtra.skyOvercast.x) * horizonBand;
+    let sunGlow = min((g.lightSun.rgb * (pow(toward, 900.0) * g.cloudTintSun.a * discScale + pow(toward, 60.0) * 0.35 * haloScale) + g.lightSun.rgb * vec3f(1.06, 0.85, 0.58) * goldenAureole) * g.day, vec3f(60000.0));
     ${useF16 ? 'col += vec3<f16>(sunGlow);' : 'col += sunGlow;'}
   }
   let moonVis = shadeExtra.gtaoInfo.w;
@@ -1218,9 +1314,20 @@ fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 
   let u = select(p.x, p.z, sideways) * 0.1;
   let v = p.y * 0.1;
   // Procedural building windows (ci >= 248) already have real 10 cm voxel mullions from bay.rs:
-  // avoid overlaying misaligned world-grid mullion bars or fine >> 4u curtain cuts (#352).
+  // add room-coherent ceiling falloff, partial blinds, and soft interior depth without misaligned world mullions (#352).
+  // Use exact integer cell height (fine.y, 30 cells = 3 m floor) so blinds and gradients stay world-locked across anchor steps.
   if (ci >= 248u) {
-    return 0.86 + 0.14 * soft(vec2f(u * 0.65 + select(shadeExtra.patPaneS.x, shadeExtra.patPaneS.z, sideways), v * 0.65 + shadeExtra.patPaneS.y), 31u);
+    let roomH = hash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 53u);
+    let floorCell = f32(((fine.y % 30) + 30) % 30);
+    let floorV = floorCell * (1.0 / 30.0);
+    let ceilGrad = 0.56 + 0.44 * smoothstep(0.10, 0.88, floorV);
+    let slatFade = smoothstep(800.0, 200.0, dist);
+    let hasBlinds = step(0.55, roomH);
+    let blindDrop = 0.52 + 0.28 * fract(roomH * 13.7);
+    let slats = 0.44 + 0.10 * sin(floorCell * 2.6) * slatFade;
+    let blinds = mix(1.0, slats, hasBlinds * smoothstep(blindDrop - 0.04, blindDrop + 0.04, floorV));
+    let interior = 0.78 + 0.22 * soft(vec2f(u * 0.72 + select(shadeExtra.patPaneS.x, shadeExtra.patPaneS.z, sideways), v * 0.72 + shadeExtra.patPaneS.y), 31u);
+    return clamp(ceilGrad * blinds * interior * 1.18, 0.25, 1.15);
   }
   let pxM = max(dist, 1.0) * g.pixel * 0.1;
   let bayPx = 0.75 / max(pxM, 1e-4);
@@ -1258,14 +1365,14 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var slope = false;
   // A ground tread (or a riser lit as one, below) whose shade may be only the next terrace's (terraceUpSun).
   var tread = ground && faced && hit.n.y > 0.5 && hit.level <= 2u;
-  if (ground && faced && shadows == 1u && abs(n.y) < 0.5) {
+  if ((SHADE_CUT & 2u) == 0u && ground && faced && shadows == 1u && abs(n.y) < 0.5) {
     let c = hit.cell - lvh.cells;
-    let kerb = ${world.options.surveyedWalls ? 'stuff == 7u && ((kindAt(c + vec3i(n) - vec3i(0, 1, 0), hit.level) & 15u) == 6u || (kindAt(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) & 15u) == 6u)' : 'false'};
+    let kerb = ${world.options.surveyedWalls ? 'stuff == 7u && ((kindNear(c + vec3i(n) - vec3i(0, 1, 0), hit.level) & 15u) == 6u || (kindNear(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) & 15u) == 6u)' : 'false'};
     // (In far cells the ground before a step is three cells deep at least: a hill of one in three. A tower that
     // draws in as it rises is a ledge a cell or two deep every few storeys: lit as ground, each was a bright line
     // across a wall in shade, #255.)
-    let ledge = ${world.options.surveyedWalls && STEP_WALLS ? 'hit.level > 2u && !(solidAt(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) && solidAt(c + vec3i(n) * 3 - vec3i(0, 1, 0), hit.level))' : 'false'};
-    if (!kerb && !ledge && !solidAt(c + vec3i(0, 1, 0), hit.level) && solidAt(c + vec3i(n) - vec3i(0, 1, 0), hit.level)) {
+    let ledge = ${world.options.surveyedWalls && STEP_WALLS ? 'hit.level > 2u && !(solidNear(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) && solidNear(c + vec3i(n) * 3 - vec3i(0, 1, 0), hit.level))' : 'false'};
+    if (!kerb && !ledge && !solidNear(c + vec3i(0, 1, 0), hit.level) && solidNear(c + vec3i(n) - vec3i(0, 1, 0), hit.level)) {
       at = (vec3f(c) + vec3f(0.5, 1.0, 0.5)) / lvh.scale + lvh.boxMin;
       n = vec3f(0.0, 1.0, 0.0);
       face = n;
@@ -1273,26 +1380,31 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       tread = hit.level <= 2u;
     }
   }
-  ${world.options.surveyedWalls ? `if (ground && faced && hit.level <= 1u && (hit.kind & 64u) == 0u) {
+  ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && ground && faced && hit.level <= 1u && (hit.kind & 64u) == 0u) {
     let c = hit.cell - lvh.cells;
     let up = vec3i(0, 1, 0);
     var step = false;
     if (abs(hit.n.y) < 0.5) {
       let back = -vec3i(hit.n);
-      step = solidAt(c + back + up, hit.level) && solidAt(c + back * 2 + up * 2, hit.level);
-    } else if (!solidAt(c + up, hit.level)) {
+      step = solidNear(c + back + up, hit.level) && solidNear(c + back * 2 + up * 2, hit.level);
+    } else if (!solidNear(c + up, hit.level)) {
       let beside = array<vec3i, 4>(vec3i(1, 0, 0), vec3i(-1, 0, 0), vec3i(0, 0, 1), vec3i(0, 0, -1));
       for (var i = 0u; i < 4u && !step; i++) {
-        step = solidAt(c + beside[i] + up, hit.level) && solidAt(c + beside[i] * 2 + up * 2, hit.level)
-          && !solidAt(c + beside[i] + up * 4, hit.level);
+        step = solidNear(c + beside[i] + up, hit.level) && solidNear(c + beside[i] * 2 + up * 2, hit.level)
+          && !solidNear(c + beside[i] + up * 4, hit.level);
       }
     }
     if (step) {
       let around = array<vec3i, 13>(vec3i(3,0,0), vec3i(0,3,0), vec3i(0,0,3), vec3i(2,2,0), vec3i(2,-2,0), vec3i(2,0,2),
         vec3i(2,0,-2), vec3i(0,2,2), vec3i(0,2,-2), vec3i(2,2,2), vec3i(2,2,-2), vec3i(2,-2,2), vec3i(2,-2,-2));
+      // (One side of the cell, then the other: neighbours in one block of sixteen are asked one after another.)
+      var rear = 0u;
+      var fore = 0u;
+      for (var i = 0u; i < 13u; i++) { rear |= u32(solidNear(c - around[i], hit.level)) << i; }
+      for (var i = 0u; i < 13u; i++) { fore |= u32(solidNear(c + around[i], hit.level)) << i; }
       var grad = vec3f(0.0);
       for (var i = 0u; i < 13u; i++) {
-        grad += vec3f(around[i]) * (f32(solidAt(c - around[i], hit.level)) - f32(solidAt(c + around[i], hit.level)));
+        grad += vec3f(around[i]) * (f32((rear >> i) & 1u) - f32((fore >> i) & 1u));
       }
       if (grad.y > 0.0) {
         n = normalize(grad);
@@ -1301,14 +1413,17 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       }
     }
   }` : ''}
-  ${world.options.surveyedWalls ? `if (faced && abs(n.y) < 0.5 && (stuff == 8u || stuff == 9u || (stuff == 7u && !slope)) && hit.level <= 2u) {
+  ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && faced && abs(n.y) < 0.5 && (stuff == 8u || stuff == 9u || (stuff == 7u && !slope)) && hit.level <= 2u) {
     let c = hit.cell - lvh.cells;
     let ring = array<vec2i, 8>(vec2i(5,0),vec2i(4,2),vec2i(3,3),vec2i(2,4),
                                 vec2i(0,5),vec2i(-2,4),vec2i(-3,3),vec2i(-4,2));
+    var inward = 0u;
+    var outside = 0u;
+    for (var i = 0u; i < 8u; i++) { inward |= u32(solidNear(c - vec3i(ring[i].x, 0, ring[i].y), hit.level)) << i; }
+    for (var i = 0u; i < 8u; i++) { outside |= u32(solidNear(c + vec3i(ring[i].x, 0, ring[i].y), hit.level)) << i; }
     var outward = vec2f(0.0);
     for (var i = 0u; i < 8u; i++) {
-      let d = vec3i(ring[i].x, 0, ring[i].y);
-      let delta = i32(solidAt(c-d,hit.level)) - i32(solidAt(c+d,hit.level));
+      let delta = i32((inward >> i) & 1u) - i32((outside >> i) & 1u);
       outward += normalize(vec2f(ring[i])) * f32(delta);
     }
     if (length(outward) > 3.3 && dot(outward,n.xz) > 0.0) {
@@ -1326,7 +1441,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   // Whatever a building is made of: a tower that draws in as it rises has a row of roofing at every ledge.
   // By day only: it is the sun that tells the faces apart. Not at a level's very edge, past which a cell reads as air.
   var stepped = false;
-  ${world.options.surveyedWalls && STEP_WALLS ? `if (!slope && hit.level > 2u && g.sun.y > 0.0 && (hit.kind & 64u) == 0u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u) && (!faced || abs(hit.n.y) < 0.5)) {
+  ${world.options.surveyedWalls && STEP_WALLS ? `if ((SHADE_CUT & 2u) == 0u && !slope && hit.level > 2u && g.sun.y > 0.0 && (hit.kind & 64u) == 0u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u) && (!faced || abs(hit.n.y) < 0.5)) {
     let c = hit.cell - lvh.cells;
     if (all(c >= vec3i(1)) && all(c < vec3i(lvh.boxSize) - vec3i(1))) {
       var met = vec3i(hit.n);
@@ -1347,7 +1462,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
   }` : ''}
   var albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
-  if (AUTOTILE && !slope && faced && hit.level == 0u) { albedo = autotile(albedo, paintKind, hit.cell, hit.level, n, qc, 1.0 / (max(hit.t, 1.0) * g.pixel)); }
+  // (test/autotile.mjs switches the trims off by this line's first words: keep them.)
+  if (AUTOTILE && !slope && (SHADE_CUT & 4u) == 0u && faced && hit.level == 0u) { albedo = autotile(albedo, paintKind, hit.cell, hit.level, n, qc, 1.0 / (max(hit.t, 1.0) * g.pixel)); }
   if (seawallWater) { albedo *= 0.84; }
   if ((hit.kind & 16u) != 0u) { albedo = max(albedo, vec3f(0.16)); }
   var bwRough = 0.0;
@@ -1357,7 +1473,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var bwSky = 1.0;
   // Retroreflection share (see retroLocalLights): 1 for sign sheeting, RETRO_PAINT for beaded lane paint.
   var retro = 0.0;
-  ${world.options.surveyedWalls ? `let bw = bwSurface(albedo, n, stuff, ro, rd, hit.t, p.y - g.sea, hit.level);
+  ${world.options.surveyedWalls ? `if ((SHADE_CUT & 32u) == 0u) {
+  let bw = bwSurface(albedo, n, stuff, ro, rd, hit.t, p.y - g.sea, hit.level);
   albedo = bw.albedo;
   if (bw.smoothed) { n = bw.n; face = n; slope = true; at = p + n * (1.5 / lvh.scale); bwSmooth = true; bwAo = bw.ao; }
   bwRough = bw.rough;
@@ -1365,26 +1482,44 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   bwSky = bw.sky;
   // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
   if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
-  if (stuff == 6u && !bw.skipMarks) {
+  if ((stuff == 6u || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
     let bare = albedo;
-    albedo = marked(albedo, ro, rd, hit.t);
-    // Paint is the share of the pixel the mark brightened; beads flooded by rain return less.
-    let paint = clamp(dot(albedo - bare, vec3f(0.2126, 0.7152, 0.0722)) * 6.0, 0.0, 1.0);
-    retro = RETRO_PAINT * paint * (1.0 - 0.6 * g.weather.y);
+    let railsOnly = stuff == 7u;
+    albedo = marked(albedo, ro, rd, hit.t, railsOnly);
+    if (!railsOnly) {
+      // Paint is the share of the pixel the mark brightened; beads flooded by rain return less.
+      let paint = clamp(dot(albedo - bare, vec3f(0.2126, 0.7152, 0.0722)) * 6.0, 0.0, 1.0);
+      retro = RETRO_PAINT * paint * (1.0 - 0.6 * g.weather.y);
+    }
+  }
   }` : ''}
   let wide = 1.0 / (lvh.scale * max(hit.t, 1.0) * g.pixel);
   let geomN = face;
-  let canBevel = stuff == 2u || stuff == 6u || stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
-  if (faced && !slope && !bwSmooth && hit.level == 0u && canBevel && wide > 2.0) {
+  // Skip asphalt roads (stuff == 6u): convex edges on a sloped carriageway are 10 cm terrain terrace steps,
+  // and beveling them under satin asphalt roughness creates bright stitched glints and creases across crosswalks (#810).
+  let canBevel = stuff == 2u || stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
+  if (!FAST_SHADE && (SHADE_CUT & 4u) == 0u && faced && !slope && !bwSmooth && hit.level == 0u && canBevel && wide > 2.0) {
     n = microBevelNormal(n, rd, hit.cell - lvh.cells, hit.level, qc, wide);
   }
+  var asphRough = -1.0;
+  ${world.options.surveyedWalls ? `if (stuff == 6u && !bwSmooth && n.y > 0.5) {
+    let asphScale = f32(1u << hit.level);
+    let asph = asphaltLook(hit.cell * i32(1u << hit.level), qc * asphScale, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo, m.rough);
+    albedo = asph.albedo;
+    n = asph.n;
+    asphRough = asph.rough;
+  }` : ''}
   var direct = max(dot(n, g.sun), 0.0);
   var sunVisOut = 1.0;
-  if (shadows > 0u && direct > 0.0) {
+  if ((SHADE_CUT & 8u) == 0u && shadows > 0u && direct > 0.0) {
     var sunny = -1.0;
     ${world.options.bricks && !world.options.fineSun ? 'at += g.sun * (1.8 * f32((hit.kind >> 6u) & 1u));' : ''}
     sunBlock = 1e9;
-    if (g.sunMaps != 0u) { sunny = sunlitSoft(at, geomN, hit.level, px, v0Center); }
+    if (g.sunMaps != 0u) {
+      if (FAST_SHADE) { sunny = sunlit(at, geomN, hit.level); }
+      else { sunny = sunlitSoft(at, geomN, hit.level, px, v0Center); }
+    }
+    if ((SHADE_CUT & 512u) != 0u && sunny < 0.0) { sunny = 1.0; }
     if (sunny < 0.0 && (shadows == 1u || g.sunMaps == 0u)) {
       let o = at + geomN * (0.05 / lvh.scale);
       var past = 0.0;
@@ -1406,6 +1541,10 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       let dynVis = sampleDynamicSunShadow(select(p, at, bwSmooth) + shadeExtra.anchorInfo.xyz, geomN);
       sunVis = min(sunVis, dynVis);
     }
+    if (sunVis > 0.001 && wireShadow.params.x > 0.001) {
+      let wireVis = sampleCatenaryWireShadow(select(p, at, bwSmooth), geomN);
+      sunVis *= wireVis;
+    }
     sunVisOut = sunVis;
     direct *= sunVis;
   }
@@ -1422,7 +1561,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       specAo = mix(ao, 1.0, 0.25);
     }
   } else {
-    if (shadows == 1u && faced && !slope && (g.flags & 32u) == 0u && wide > 1.5${world.options.bricks ? ' && (hit.kind & 64u) == 0u' : ''}) {
+    if (!FAST_SHADE && shadows == 1u && faced && !slope && (g.flags & 32u) == 0u && wide > 1.5${world.options.bricks ? ' && (hit.kind & 64u) == 0u' : ''}) {
       let o = openness(p, hit.n, hit, ground && hit.n.y > 0.5);
       directOpen = mix(1.0, 0.1 + 0.9 * o * o, clamp(wide - 1.5, 0.0, 1.0));
     }
@@ -1442,7 +1581,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   }
   let ci = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
   let sign = stuff == 15u && ci != 46u;
-  let baseRough = select(select(m.rough, min(m.rough, bwRough), bwRough > 0.0), min(m.rough, 0.22), (hit.kind & 128u) != 0u);
+  let baseRoughRaw = select(select(m.rough, min(m.rough, bwRough), bwRough > 0.0), min(m.rough, 0.22), (hit.kind & 128u) != 0u);
+  let baseRough = select(baseRoughRaw, asphRough, asphRough >= 0.0);
   let surfRough = max(baseRough, mix(baseRough, 0.94, grimeRough));
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
   let linZPrimary = max(hit.t * dot(rd, g.forward), NEAR);
@@ -1470,15 +1610,29 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     effAmbientAo = mix(vec3f(1.0), ambientAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
     effSpecAo = mix(1.0, specAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
   }
+  if (shadeExtra.atmoInfo.x > 0.001 && g.day > 0.02) {
+    let shRaw = evalSkyIrradianceSH(n) * (shadeExtra.skyExposures.z * 0.31830989);
+    let shLum = max(dot(shRaw, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
+    let aboveSh = 0.5 + 0.5 * n.y;
+    let fillRef = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, aboveSh);
+    let refLum = max(dot(fillRef, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
+    let shBalanced = shRaw * clamp(refLum / shLum, 0.35, 2.2);
+    // Keep directional sky-SH shadow tint subtle cool-slate on walls and neutral on horizontal shaded roads (#810).
+    let shToned = mix(vec3f(refLum), shBalanced, 0.20);
+    let upSoft = 1.0 - 0.85 * smoothstep(0.4, 0.85, n.y);
+    let shMix = shadeExtra.atmoInfo.x * g.day * (1.0 - shadeExtra.skyOvercast.x * 0.72) * 0.34 * upSoft;
+    skyShIrr = vec4f(shToned, shMix);
+  }
   ${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet);'}
   giOverride = vec4f(0.0);
+  skyShIrr = vec4f(0.0);
   ${probe ? 'probeDiffuse = vec3f(col); probeClearcoat = vec3f(0.0); probeCoatFactor = 0.0; probeEnv = vec3f(0.0); probeRoughVal = surfRough;' : ''}
   if (USE_WATER_CAUSTICS && stuff != 5u && stuff != 15u && (g.flags & (4u | 8u | 16u | 32u)) == 0u) {
     let causticsIrr = evalWaterCaustics(p, n, sunVisOut, hit.t, max(hit.t, 1.0) * g.pixel);
     ${useF16 ? 'col += vec3<f16>(min(albedo * causticsIrr, vec3f(60000.0)));' : 'col += albedo * causticsIrr;'}
   }
   // Cell-thickness backlit subsurface scattering glow on foliage canopies and thin fabric awnings (#601).
-  if (g.day > 0.05 && g.sun.y > 0.04) {
+  if (!FAST_SHADE && g.day > 0.05 && g.sun.y > 0.04) {
     let cLocal = hit.cell - lvh.cells;
     if (stuff == 13u && hit.level <= 2u) {
       let thick = cellThickness(cLocal, g.sun, hit.level, 13u, 5);
@@ -1516,7 +1670,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   }
   var outAlpha = 1.0;
   let portalOn = g.portal.z > g.portal.x && g.air.z > 0.0;
-  if (NIGHT && (g.weather.z > 0.0 || portalOn)) {
+  if ((SHADE_CUT & 16u) == 0u && NIGHT && (g.weather.z > 0.0 || portalOn)) {
     let dark = g.weather.z;
     let letters = lettered(p, n, stuff == 15u && ci == 6u);
     let board = letters.board;
@@ -1903,6 +2057,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   let hitValid = ((packed >> 23u) & 1u) != 0u;
   let hasPane = MIRRORS && (((packed >> 24u) & 1u) != 0u) && v1.y >= 0.0;
   work = u32(max(v1.w, 0.0));
+  if ((SHADE_CUT & 28672u) != 0u) { work = 0u; }
 
   var hit: Hit;
   hit.t = select(-1.0, v1.x, hitValid);
@@ -1940,6 +2095,25 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     return ${probe ? 'vec4f(0.0)' : 'Drawn(vec4f(max(dp.col, vec3f(0.0)), 1.0), vel, deepAux, vec4f(0.0), d)'};
   }
 
+  ${probe ? '' : `if ((SHADE_CUT & 1u) != 0u) {
+    let kc = vec3f(f32(hit.kind & 15u) / 15.0, f32((hit.kind >> 8u) & 255u) / 255.0, select(0.0, 0.5, hitValid));
+    return Drawn(vec4f(kc, 1.0), motionVector(rd, hit.t, jitUV), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(1.0, depthOf(max(hit.t, 0.0), rd), hitValid));
+  }`}
+  ${probe ? '' : `if ((SHADE_CUT & 1024u) != 0u) {
+    // The near probes' audit (test/march-cuts.mjs): every cell within five of the one met (four down to four up) is
+    // asked both ways, a block at a time and from the top of the tree. Red where any answer differs, green where none.
+    var differ = 0u;
+    if (hitValid) {
+      let cAudit = hit.cell - g.level[hit.level].cells;
+      for (var az = -5; az <= 5; az++) { for (var ay = -4; ay <= 4; ay++) { for (var ax = -5; ax <= 5; ax++) {
+        let q = cAudit + vec3i(ax, ay, az);
+        if (solidNear(q, hit.level) != solidAt(q, hit.level)) { differ += 1u; }
+        if (kindNear(q, hit.level) != kindAt(q, hit.level)) { differ += 1u; }
+      } } }
+    }
+    let shown = select(vec3f(0.0, select(0.0, 0.3, hitValid), 0.0), vec3f(0.3, 0.0, 0.0), differ > 0u);
+    return Drawn(vec4f(shown, 1.0), vec2f(0.0), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(1.0, depthOf(max(hit.t, 0.0), rd), hitValid));
+  }`}
   // Fast pure-sky early exit (zero material/lighting/reflection work).
   if (!hasPane && hit.t < 0.0) {
     var col = sky(rd, select(1.0, 0.0, shadeExtra.atmoInfo.y > 0.5));
@@ -2110,13 +2284,16 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
       var add = own;
       var reflT = -1.0;
-      if ((mirror > 0.0 || isRoughSpec) && MIRRORS) {
+      if ((SHADE_CUT & 64u) == 0u && (mirror > 0.0 || isRoughSpec) && MIRRORS) {
         var back = reflect(rd, n);
         if (isWater && back.y < 0.02) { back = normalize(vec3f(back.x, 0.02, back.z)); }
         var safe = select(back, vec3f(0.00001), abs(back) < vec3f(0.00001));
         if (isWater) { safe = vec3f(abs(safe.x) * select(-1.0, 1.0, rd.x > 0.0), safe.y, abs(safe.z) * select(-1.0, 1.0, rd.z > 0.0)); }
         let reflectCloud = select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5);
-        var seen = sky(safe, reflectCloud) * 0.8;
+        var seen = vec3f(0.0);
+        // (#704) The sky a mirror shows is worked out only where nothing traced takes its place: a pixel that has a
+        // traced reflection paid for the sky's colour and threw it away.
+        var skyShown = true;
         if (SPLIT_REFL) {
           // Material-split path: read pre-traced & plane-ID denoised half-res reflTex with zero inline trace registers.
           if (ask) {
@@ -2124,9 +2301,12 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             if (rs.a >= 0.0) {
               seen = rs.rgb;
               reflT = select(-1.0, rs.a, rs.a < 59000.0);
+              skyShown = false;
             }
           }
-        } else if (ask) {
+        } else if (ask && !FAST_SHADE) { skyShown = false; }
+        if (skyShown || !LAZY_MIRROR_SKY) { seen = sky(safe, reflectCloud) * 0.8; }
+        if (!SPLIT_REFL && ask && !FAST_SHADE) {
           let traceDir = select(safe, select(ggxSampleDir(rd, n, effRough, vec2u(px), 0u), safe, effRough < 0.08), !isWater && !glass);
           let safeDir = select(traceDir, vec3f(0.00001), abs(traceDir) < vec3f(0.00001));
           let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
@@ -2214,7 +2394,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   }
 
   let studioDarkFs = tubeLights.header.y;
-  if (first >= 0.0) {
+  if ((SHADE_CUT & 128u) == 0u && first >= 0.0) {
     if (studioDarkFs > 0.001) {
       let pFirst = g.eye + rd * first;
       let dStage = length((pFirst - tubeLights.stage.xyz).xz);
@@ -2241,10 +2421,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
       if (apBlend > 0.001) {
         let ap = sampleAerialPerspective(jitUV, first * 0.0001);
-        var apScatter = ap.rgb * shadeExtra.skySunDir.w * shadeExtra.skyOvercast.w;
-        // Soft-compress extreme low-sun forward Mie glare in front of skyline silhouettes so distant
-        // towers keep warm golden rim light and lit-window contrast without washing out.
-        apScatter = apScatter / (vec3f(1.0) + apScatter * (0.40 + 1.15 * g.low));
+        var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
+        // Soft-compress extreme low-sun forward Mie glare in front of skyline silhouettes while preserving warm golden depth (#810, #835).
+        apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
         let phys = col * clamp(ap.a, 0.0, 1.0) + apScatter;
         col = mix(hazed, phys, apBlend);
       } else {
@@ -2252,7 +2431,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
     }
   }
-  if (FOGGY && studioDarkFs < 0.99) { col = mix(col, inFog(col, rd, select(1e7, first, first >= 0.0)), 1.0 - studioDarkFs); }
+  if ((SHADE_CUT & 128u) == 0u && FOGGY && studioDarkFs < 0.99) { col = mix(col, inFog(col, rd, select(1e7, first, first >= 0.0)), 1.0 - studioDarkFs); }
   ${probe ? `let ps = u32(probeSlot);
   let hdrOut = max(col, vec3f(0.0));
   let pRow = i32(ps);
@@ -2273,6 +2452,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, surfAux, seenThrough, depth);
   }
   if ((g.flags & 8u) != 0u) {
+    if ((SHADE_CUT & 28672u) != 0u) { work = tally; }
     return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, surfAux, seenThrough, depth);
   }
   if (hitValid && (g.flags & (4u | 8u | 16u)) == 0u) {

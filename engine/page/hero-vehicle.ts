@@ -6,7 +6,7 @@ import { palette } from './march.ts'
 import { CUT_PLANE } from './skin-clip.ts'
 import type { SkinClip } from './told.ts'
 import type { Piece } from './pieces.ts'
-import type { FootProfile, WheelProfile } from './wheels.ts'
+import type { FootProfile, WheelProfile } from './wheel-carve.ts'
 
 type V3 = readonly [number, number, number]
 /**
@@ -178,6 +178,14 @@ export function heroAppearance(livery: HeroLivery | undefined, paint: HeroPaint,
     : { ...(livery ? { liveryOn } : {}), ...heroPaintFinish(paint, outside, frequencies) }
 }
 
+export function parseHeroWheels(feet: unknown, url: string): WheelProfile | undefined {
+  if (feet === undefined) return undefined
+  if (!Array.isArray(feet) || feet.length !== 4 || feet.some(foot => !foot || typeof foot !== 'object'
+      || ![foot.centerLat, foot.restHubY, foot.minY, foot.radius, foot.width, foot.maxBump].every(Number.isFinite)
+      || foot.radius <= 0 || foot.width <= 0 || foot.maxBump < 0)) throw new Error(`Invalid hero wheel profile for ${url}`)
+  return { feet: feet as FootProfile[] }
+}
+
 /**
  * The hero of a car record `url` holds, in `paint` (every caller names it, so no spawn path forgets the livery rule),
  * finished as `heroPaintFinish` says from `outside`, the cells of its outside look as spawned (undefined when the
@@ -189,14 +197,7 @@ export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: reado
   if (!descriptor || typeof descriptor.url !== 'string' || descriptor.url !== `${descriptor.sha256}.hms`) {
     throw new Error(`Invalid heroMesh sidecar for ${url}`)
   }
-  const feet = doc.heroWheels
-  let wheels: WheelProfile | undefined
-  if (feet !== undefined) {
-    if (!Array.isArray(feet) || feet.length !== 4 || feet.some(foot => !foot || typeof foot !== 'object'
-        || ![foot.centerLat, foot.restHubY, foot.minY, foot.radius, foot.width, foot.maxBump].every(Number.isFinite)
-        || foot.radius <= 0 || foot.width <= 0 || foot.maxBump < 0)) throw new Error(`Invalid hero wheel profile for ${url}`)
-    wheels = { feet: feet as FootProfile[] }
-  }
+  const wheels = parseHeroWheels(doc.heroWheels, url)
   const base = new URL(url, location.href)
   const subMeshes = parseHeroSubMeshes(doc.heroSubMeshes, base, url)
   const cockpit = parseHeroCockpit(doc.heroCockpit, url)
@@ -325,7 +326,7 @@ export function releaseWornHero(hero: WornHero | undefined) {
  * What a hero is posed from: an awake car's worn piece, or a sleeping street car's pose (street-mesh.ts). The same
  * fields either way, so one path draws a car whatever level it is simulated at (#584).
  */
-export type HeroPosed = Pick<Piece, 'hero' | 'pos' | 'rot' | 'cell' | 'texOffset' | 'lamps' | 'lampMask' | 'charred' | 'deform' | 'cracks'>
+export type HeroPosed = Pick<Piece, 'hero' | 'pos' | 'rot' | 'cell' | 'texOffset' | 'lamps' | 'lampMask' | 'parked' | 'strobes' | 'charred' | 'deform' | 'cracks'>
   & { readonly born: Pick<Piece['born'], 'com' | 'size'> }
 
 /** Eye distance (world cells, 26 m) from which an intact hero car draws its coarse far exterior. */
@@ -383,14 +384,78 @@ export function clipHeroPlane(clip: SkinClip, shift: V3, per: number): HeroPlane
     -per * (side * ((x-shift[0])*ux + (y-shift[1])*uy + (z-shift[2])*uz) + half)]
 }
 
+export interface HeroFaceCoverer {
+  /** True when every voxel face of this piece is covered by the hero mesh (O(1) fast path for `sortFaces`). */
+  readonly allCovered: boolean
+  covered(x: number, y: number, z: number, axis: number, side: number, kind: number): boolean
+}
+
+/**
+ * Hoists per-piece hero coverage state (`texOffset`, `hasHeroEngineBay`, `hasHeroCockpit`, `exteriorAir`,
+ * `planes`) once outside `sortFaces`'s 200k-450k face loop so per-face checks allocate zero arrays/closures.
+ */
+export function createHeroFaceCoverer(piece: Piece): HeroFaceCoverer {
+  const hero = piece.hero
+  if (!hero) return { allCovered: false, covered: () => false }
+  if (hero.ejected && hero.partMask !== undefined && hero.partMask !== HERO_ALL_PARTS) {
+    return { allCovered: true, covered: () => true }
+  }
+  const bay = hasHeroEngineBay(hero)
+  if (hero.hulk && bay) {
+    return { allCovered: true, covered: () => true }
+  }
+  const texOff = piece.texOffset
+  const ox = texOff ? texOff[0] : 0
+  const oy = texOff ? texOff[1] : 0
+  const oz = texOff ? texOff[2] : 0
+  const { size: [w, h, d], kinds, cabinSill, mechanical } = hero.original
+  const sill = cabinSill ?? 0
+  if (hero.hulk) {
+    return {
+      allCovered: false,
+      covered(x, y, z) { return !mechanical(x + ox, y + oy, z + oz) },
+    }
+  }
+  const exteriorAir = hero.original.exteriorAir
+  const cockpit = hasHeroCockpit(hero)
+  const planes = hero.planes
+  const planeCount = planes.length
+  const wDashX = w * 0.62
+  const zMin = cockpit ? d * 0.14 : d * 0.30
+  const zMax = cockpit ? d * 0.86 : d * 0.55
+  const yMin = cockpit ? 12 : sill - 4
+  return {
+    allCovered: false,
+    covered(x, y, z, axis, side, kind) {
+      x += ox; y += oy; z += oz
+      if (mechanical(x, y, z)) return bay
+      if ((kind & 15) === 11) return true
+      if (!kinds[(y * d + z) * w + x]) return false
+      const step = side ? 1 : -1
+      if (axis === 0) x += step
+      else if (axis === 1) y += step
+      else z += step
+      for (let pi = 0; pi < planeCount; pi++) {
+        const p = planes[pi]
+        if (p[0] * (x + 0.5) + p[1] * (y + 0.5) + p[2] * (z + 0.5) + p[3] < 1.25) return true
+      }
+      if (x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d) return true
+      const neighbor = (y * d + z) * w + x
+      if (kinds[neighbor] && (kinds[neighbor] & 15) !== 11) return false
+      if (axis === 0 && side === 0 && x >= wDashX && y >= yMin && z > zMin && z < zMax) return true
+      return !exteriorAir || exteriorAir[neighbor] !== 0 || y >= sill
+    },
+  }
+}
+
 export function heroFaceCovered(piece: Piece, x: number, y: number, z: number, axis: number, side: number, kind: number): boolean {
   const hero = piece.hero
   if (!hero) return false
   // Hero-owned breakaway panels (cutKind === 5) render solely via HMS1 partMask:
   // suppress all voxel faces so zero hollow melted voxel troughs render on the asphalt.
   if (hero.ejected && hero.partMask !== undefined && hero.partMask !== HERO_ALL_PARTS) return true
-  const [ox, oy, oz] = piece.texOffset ?? [0, 0, 0]
-  x += ox; y += oy; z += oz
+  const texOff = piece.texOffset
+  if (texOff) { x += texOff[0]; y += texOff[1]; z += texOff[2] }
   const { size: [w, h, d], kinds, exteriorAir, cabinSill, mechanical } = hero.original
   // Hero-owned burned wreck hulks (cutKind === 4) render cleanly via HMS1 body + COCKPIT + ENGINE_BAY:
   // suppress coarse/fine voxel exterior shell faces so zero hollow blocky grey voxel shells poke through.
@@ -406,7 +471,11 @@ export function heroFaceCovered(piece: Piece, x: number, y: number, z: number, a
   else z += step
   // The exposed neighbor is one cell beyond the face. Let the sheared
   // ribbon own the cut wall and its adjacent stair steps.
-  if (hero.planes.some(p => p[0]*(x+.5) + p[1]*(y+.5) + p[2]*(z+.5) + p[3] < 1.25)) return true
+  const planes = hero.planes
+  for (let pi = 0; pi < planes.length; pi++) {
+    const p = planes[pi]
+    if (p[0] * (x + 0.5) + p[1] * (y + 0.5) + p[2] * (z + 0.5) + p[3] < 1.25) return true
+  }
   // The intact rest grid owns this classification. A face newly exposed by wear stays voxel.
   if (x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d) return true
   const neighbor = (y * d + z) * w + x
@@ -423,25 +492,39 @@ export function heroFaceCovered(piece: Piece, x: number, y: number, z: number, a
   return !exteriorAir || exteriorAir[neighbor] !== 0 || y >= (cabinSill ?? 0)
 }
 
-export function updateHeroOccupancy(piece: Piece, kinds: Uint16Array, size: V3) {
+/**
+ * The piece's hero occupancy is now `kinds`. `from` is the array `knownDirty` was measured from: on a first revision
+ * cut from the intact kinds (`hero.original.kinds`, uncropped), the box goes with it as `base`, so a renderer that
+ * filled those kinds ahead (`HeroRenderer.warmLive`) sends only the box (#958).
+ */
+export function updateHeroOccupancy(piece: Piece, kinds: Uint16Array, size: V3, knownDirty?: HeroCrop['dirty'], from?: ArrayLike<number>) {
   const hero = piece.hero
   if (!hero || (!hero.live && kinds === hero.original.kinds)) return
   const origin = piece.texOffset ?? [0, 0, 0]
   const prev = hero.live
   if (prev?.kinds === kinds && prev.origin === origin) return
   let dirty: HeroCrop['dirty']
+  if (!prev && knownDirty && from === hero.original.kinds && origin.every(n => n === 0)
+      && size.every((n, i) => n === hero.original.size[i])) {
+    hero.live = { kinds, size, origin, revision: 1, dirty: knownDirty, base: from }
+    return
+  }
   const before = prev?.kinds
   if (before && prev.size.every((n, i) => n === size[i]) && prev.origin.every((n, i) => n === origin[i])) {
-    const [w, h, d] = size
-    const low: [number, number, number] = [w, h, d], high: [number, number, number] = [-1, -1, -1]
-    for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
-      const i = (y * d + z) * w + x
-      if (Boolean(kinds[i]) === Boolean(before[i])) continue
-      low[0] = Math.min(low[0], x); low[1] = Math.min(low[1], y); low[2] = Math.min(low[2], z)
-      high[0] = Math.max(high[0], x); high[1] = Math.max(high[1], y); high[2] = Math.max(high[2], z)
+    if (knownDirty) {
+      dirty = knownDirty
+    } else {
+      const [w, h, d] = size
+      const low: [number, number, number] = [w, h, d], high: [number, number, number] = [-1, -1, -1]
+      for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+        const i = (y * d + z) * w + x
+        if (Boolean(kinds[i]) === Boolean(before[i])) continue
+        low[0] = Math.min(low[0], x); low[1] = Math.min(low[1], y); low[2] = Math.min(low[2], z)
+        high[0] = Math.max(high[0], x); high[1] = Math.max(high[1], y); high[2] = Math.max(high[2], z)
+      }
+      if (high[0] < 0) return
+      dirty = { low, size: [high[0] - low[0] + 1, high[1] - low[1] + 1, high[2] - low[2] + 1] }
     }
-    if (high[0] < 0) return
-    dirty = { low, size: [high[0] - low[0] + 1, high[1] - low[1] + 1, high[2] - low[2] + 1] }
   }
   hero.live = { kinds, size, origin, revision: (prev?.revision ?? 0) + 1, dirty }
 }
@@ -461,6 +544,19 @@ export function heroEyeDist(piece: HeroPosed, eye: V3): number {
   return Math.hypot(piece.pos[0] + cx - eye[0], piece.pos[1] + cy - eye[1], piece.pos[2] + cz - eye[2])
 }
 
+/** How much brighter a car's running tail lamps burn by day than with its headlamps on (#810). */
+export const HERO_DAY_TAIL_LIFT = 0.65
+
+/**
+ * A rear lamp's level (`lampMask` z and w): the brightest of brake, reverse and the running tails, with a little of the
+ * headlamps' light. With the headlamps off (day, golden hour) the running tails are lifted by `HERO_DAY_TAIL_LIFT`, to
+ * about where they burn at night with the headlamps on, so they read warm against a sunlit street and reach the bloom's
+ * soft knee; with the headlamps on (night) the level is what it was, and brakes stay well above both (#810).
+ */
+export function heroRearLamp(tail: number, reverse: number, running: number, head: number): number {
+  return Math.max(tail, reverse, running * (1 + HERO_DAY_TAIL_LIFT * Math.max(0, 1 - head))) + 0.18 * head
+}
+
 /** The piece's hero pose; `lod` picks the skin (`selectHeroSkin`), the full one when omitted. */
 export function heroInstance(piece: HeroPosed, origin: V3, lod?: HeroLodOptions): HeroInstance | undefined {
   const hero = piece.hero
@@ -476,7 +572,7 @@ export function heroInstance(piece: HeroPosed, origin: V3, lod?: HeroLodOptions)
   const lamps = piece.lamps
   const mask = piece.lampMask ?? [1, 1, 1, 1]
   const head = lamps?.[2] ?? 0, tail = lamps?.[0] ?? 0, reverse = lamps?.[1] ?? 0
-  const running = piece.charred ? 0 : 0.23
+  const running = piece.charred || piece.parked ? 0 : 0.23
   const damaged = !piece.charred && (piece.deform?.dentCount ?? 0) > 0
   const lampOut = (idx: number, base: number) => (damaged && mask[idx] < 0.05 ? -1.0 : base * mask[idx])
   let zone = 0
@@ -486,13 +582,13 @@ export function heroInstance(piece: HeroPosed, origin: V3, lod?: HeroLodOptions)
   const skin = lod ? selectHeroSkin(hero, lod) : hero.skin
   return {
     // The coarse skin has no cabin behind its panes: they draw as opaque smoked glass, never see-through.
-    skin, opaqueGlass: skin === hero.lod1, wrecked: !!hero.hulk || !!piece.charred, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
+    skin, opaqueGlass: skin === hero.lod1, wrecked: !!hero.hulk || !!piece.charred, ...(piece.strobes !== undefined ? { strobes: piece.strobes } : {}), worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
     deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, hasEngineBay: hasHeroEngineBay(hero), partMask: hero.partMask, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
     // A plain paint hides the livery's own kit (light bar, strobes); its grille and plates stay the car's.
     ...(hero.livery ? { livery: hero.livery, liveryOn: !!hero.liveryOn,
       ...(hero.liveryOn ? {} : { partMask: ((hero.partMask ?? HERO_ALL_PARTS) & ~hero.livery.equipmentParts) >>> 0 }) } : {}),
     ...(hero.lamps ? { lamps: hero.lamps } : {}),
-    paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [lampOut(0, head + 1.65 * running), lampOut(1, head + 1.65 * running), lampOut(2, Math.max(tail, reverse, running) + 0.18 * head), lampOut(3, Math.max(tail, reverse, running) + 0.18 * head)],
+    paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [lampOut(0, head + 1.65 * running), lampOut(1, head + 1.65 * running), lampOut(2, heroRearLamp(tail, reverse, running, head)), lampOut(3, heroRearLamp(tail, reverse, running, head))],
     glassCrack: crack?.[zone],
     crackCenter: center ? [center[0] + crop[0], center[1] + crop[1], center[2] + crop[2], 1] : undefined,
   }

@@ -3,13 +3,16 @@
 // vehicle's own style, fixed brake calipers, and rotating brake rotors that glow orange-red under sustained hard braking.
 // Zero GPU work when no drivable wheeled vehicle is visible.
 import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
-import { outsideAir } from './car-sculpt.ts'
 import { deformPointCpu, type DeformState } from './deform.ts'
 import type { Foot, Motor, WheelLook } from './living.ts'
-import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
+import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_BYTES, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
+import { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, rollsOnCarWheels, stripTyres, type FootProfile, type WheelProfile } from './wheel-carve.ts'
 import { releaseBuffer } from './wasm.ts'
+import { LIP_OVER_SEAT, TYRE_CROWN } from './wheel-spec.ts'
+
+export { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, rollsOnCarWheels, stripTyres, type FootProfile, type WheelProfile }
 
 /** Wheels drawn at once: 64 cars, so sleeping street cars drawn as their mesh (street-mesh.ts, within 80 m) keep theirs. */
 const MAX_WHEELS = 256
@@ -19,7 +22,8 @@ const INST_FLOATS = 32 // centerR(4), axisXW(4), axisYRoll(4), axisZHeat(4), pre
 /** What a face of the wheel is finished as, which the fragment shader draws its fine detail from (finish.x). */
 const PLAIN = 0, TREAD = 1, SIDEWALL = 2, MACHINED = 3, ROTOR = 4, CAP_KIND = 5
 
-const CODE = /* wgsl */ `
+/** The wheels' shader (exported for wgsl-dawn-check and the #948 wiring check). */
+export const WHEELS_WGSL = /* wgsl */ `
 struct U {
   eye: vec3f, tanHalf: f32,
   right: vec3f, aspect: f32,
@@ -36,6 +40,13 @@ ${TUBE_LIGHTS_STRUCT}
 @group(0) @binding(2) var<uniform> tubeLights: TubeLights;
 ${localLightsEval()}
 ${TUBE_LIGHTS_EVAL_WGSL}
+// The world's shadow on the wheel (#948): the march's own sun maps through its own \`sunlit\` (march.ts), at the point in
+// the march's anchor frame (\`in.seen + u.eye\`, the frame the pieces and the mesh car read them in), so a wheel in a
+// building's shadow darkens with the body above it. Off the maps (or with no world bound) it says -1: in the sun.
+${GLOBALS}
+@group(1) @binding(0) var<uniform> g: Globals;
+@group(1) @binding(1) var sunMap: texture_2d_array<f32>;
+${SUNLIT}
 
 struct Out {
   @builtin(position) pos: vec4f,
@@ -140,7 +151,26 @@ fn evalFs(in: Out) -> vec4f {
   var albedo = in.colour;
   var metal = in.fx.z;
   var rough = in.fx.w;
-  if (kind == ${TREAD}u) {
+  var rotorGlow = 1.0;
+  if (kind == ${TREAD}u && in.finish.y > 1.5) {
+    // A slick's crown: plain rubber, a touch less rough where it is scrubbed.
+    rough = rough * 0.94;
+  } else if (kind == ${TREAD}u && in.finish.y > 0.5) {
+    // Blocks (an all-terrain tyre): staggered lugs across the crown parted by wide voids, fading to their mean far off.
+    let z = p.z;
+    let rows = 36.0;
+    let u = ang / TAU * rows;
+    let lane = floor((z + 0.5) * 4.0);
+    let a = fract(u + lane * 0.5);
+    let aw = px / max(r, 0.5) * rows / TAU;
+    let gapA = 1.0 - smoothstep(0.16 - aw, 0.16 + aw, a) * (1.0 - smoothstep(0.84 - aw, 0.84 + aw, a));
+    let lz = fract((z + 0.5) * 4.0);
+    let gapZ = 1.0 - smoothstep(0.06 - pz * 4.0, 0.06 + pz * 4.0, lz) * (1.0 - smoothstep(0.94 - pz * 4.0, 0.94 + pz * 4.0, lz));
+    let fine = (1.0 - smoothstep(0.15, 0.7, aw));
+    let void_ = max(gapA, gapZ) * fine;
+    albedo *= mix(1.0, 0.35, void_);
+    rough = mix(rough, 1.0, void_);
+  } else if (kind == ${TREAD}u) {
     // Tread: four ribs parted by three grooves round the tyre, cut across by sipes; it fades to its mean far off.
     let z = abs(p.z);
     let grooveW = 0.022;
@@ -153,7 +183,8 @@ fn evalFs(in: Out) -> vec4f {
     albedo *= mix(1.0, 0.45, max(groove, sipe * 0.8) * fine);
     rough = mix(rough, 1.0, groove);
   } else if (kind == ${SIDEWALL}u) {
-    // Sidewall: matte rubber with two fine moulded rings, and a band of raised lettering on two arcs of it.
+    // Sidewall: matte rubber with two fine moulded rings, and a band of raised lettering on two arcs of it (a tyre kind
+    // without lettering runs its \`along\` past 1.5: no rings, no letters).
     let t = in.finish.y;
     let ringW = max(px * 1.5, 0.004);
     let ring = (1.0 - smoothstep(0.0, ringW * 4.0, abs(t - 0.16))) + (1.0 - smoothstep(0.0, ringW * 4.0, abs(t - 0.88)));
@@ -197,6 +228,8 @@ fn evalFs(in: Out) -> vec4f {
     let drillMask = (1.0 - smoothstep(0.14, 0.24, holeD)) * holeRing * fine;
     let vent = max(slotMask * 0.82, drillMask * 0.86);
     let brushAniso = 0.86 + 0.24 * abs(sin(ang * 2.0 + 0.4));
+    let faceMask = mix(0.28, 1.0, smoothstep(0.06, 0.102, abs(p.z - 0.085)));
+    rotorGlow = clamp(in.finish.y, 0.2, 1.0) * faceMask * (1.0 - vent * 0.55);
     albedo *= mix(groove * brushAniso, 0.14, vent);
     metal = mix(0.88, 0.15, vent);
     rough = mix(0.30, 0.90, vent);
@@ -261,7 +294,9 @@ fn evalFs(in: Out) -> vec4f {
   let ndl = max(dot(n, u.sun), 0.0);
   let nv = clamp(dot(n, v), 0.0, 1.0);
   let above = 0.5 + 0.5 * n.y;
-  let sunCol = vec3f(1.0, 0.94, 0.84) * 2.4 * u.sunDay * in.arch;
+  var sunSeen = 1.0;
+  if (ndl > 0.0) { let sunny = sunlit(in.seen + u.eye, n, 0u); if (sunny >= 0.0) { sunSeen = sunny; } }
+  let sunCol = vec3f(1.0, 0.94, 0.84) * 2.4 * u.sunDay * in.arch * sunSeen;
   // (At night as much light as the street gives the body, so the wheels do not fall into holes beside it.)
   let skyAmb = mix(vec3f(0.10, 0.095, 0.09), vec3f(0.30, 0.38, 0.50), above) * mix(0.35, 1.0, u.day) * mix(0.4, 1.0, in.arch);
   // (Never below a dielectric's 4%: a black or graphite wheel is clear-coated, and a metal tinted near black would
@@ -279,13 +314,13 @@ fn evalFs(in: Out) -> vec4f {
   let env = wheelEnv(blurred) * mix(1.0, 0.55, rough) * mix(0.3, 1.0, in.arch) * envKeep;
   var col = (albedo * (1.0 - metal) * (ndl * sunCol + skyAmb) + fres * (spec * sunCol)) * envKeep + fres * env;
 
-  // Thermal blackbody glow on brake rotors (and faint bounce inside the rim barrel) under hard braking.
+  // Thermal blackbody glow on brake rotors alone after sustained heavy braking.
   let heat = clamp(in.fx.x, 0.0, 1.0);
   let glowW = in.fx.y;
-  if (heat > 0.02 && glowW > 0.01) {
-    let h2 = heat * heat;
-    let glowCol = mix(vec3f(1.45, 0.14, 0.015), vec3f(5.8, 1.55, 0.22), h2);
-    col += glowCol * heat * glowW;
+  if (heat > 0.22 && glowW > 0.01) {
+    let t = smoothstep(0.22, 1.0, heat);
+    let glowCol = mix(vec3f(0.45, 0.022, 0.003), vec3f(2.05, 0.36, 0.028), t * t);
+    col += glowCol * pow(t, 0.85) * glowW * rotorGlow;
   }
 
   if (localLights.info.x > 0u) {
@@ -329,20 +364,6 @@ const FRONTS: readonly (readonly [number, number, number])[] = [
   [0, 0, 1],
   [0, 0, -1],
 ]
-
-/** Measured wheel-well dimensions for a vehicle's fine look so 3D wheels sit flush without z-fighting. */
-export interface FootProfile {
-  centerLat: number
-  restHubY: number
-  minY: number
-  maxBump: number
-  radius: number
-  width: number
-}
-
-export interface WheelProfile {
-  feet: FootProfile[]
-}
 
 /** Input snapshot for one wheeled vehicle in the current frame. */
 export interface WheelVehicle {
@@ -431,6 +452,7 @@ export interface Wheels {
   readonly count: number
   /** Per-vehicle runtime wheel states for checks and debugging. */
   readonly state: ReadonlyMap<number, { steer: number; wheels: readonly WheelDebug[] }>
+  warm?(): Promise<void>
 }
 
 const turned = (q: readonly number[], v: readonly number[]): [number, number, number] => {
@@ -580,6 +602,16 @@ export function decodeRimMesh(rim: NonNullable<WheelLook['rimMesh']>): Float32Ar
   return out
 }
 
+/** The look foot `foot` of a vehicle draws: a staggered car's rear look on the feet that do not steer. */
+export function axleLook(look: WheelLook | undefined, foot: { steers?: boolean }): WheelLook | undefined {
+  if (!look?.rear || foot.steers) return look
+  let rear = rearLooks.get(look)
+  // A baked rim centre is the car's, on both axles.
+  if (!rear) rearLooks.set(look, rear = { ...look.rear, ...(look.rimMesh && !look.rear.rimMesh ? { rimMesh: look.rimMesh } : {}) })
+  return rear
+}
+const rearLooks = new WeakMap<WheelLook, WheelLook>()
+
 export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
   const m = makeMeshBuilder()
   const TAU = Math.PI * 2
@@ -608,42 +640,48 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
   // The spokes' and lip's finish, the look's own when it has one (a painted wheel: [0, 0.5]).
   const M_ALLOY: Meta = look.rimFinish ? [1, 0, look.rimFinish[0], look.rimFinish[1]] : [1, 0, 0.78, 0.36]
   const M_LIP: Meta = look.rimFinish ? M_ALLOY : [1, 0, 0.92, 0.26]
-  const M_BARREL: Meta = [1, 0.28, 0.6, 0.5]
+  const M_BARREL: Meta = [1, 0, 0.6, 0.5]
   const M_DUST: Meta = [0, 0, 0.25, 0.78]
   const M_ROTOR: Meta = [1, 1, 0.85, 0.42]
-  const M_HAT: Meta = [1, 0.6, 0.4, 0.6]
+  const M_HAT: Meta = [1, 0, 0.4, 0.6]
   // Anodised calipers never glow: heat glow belongs to the rotor alone.
   const M_CALIPER: Meta = [0, 0, 0.28, 0.36]
   const M_CAP: Meta = [1, 0, 0.62, 0.22]
 
-  // How much of the wheel the rim is (0.64 a tall tyre; 0.72 a low one): the bead seat's radius.
+  // How much of the wheel the rim is (0.64 a tall tyre; 0.72 a low one): the bead seat's radius. A car's wheel spec
+  // derives it from its tyre size (page/wheel-spec.ts `rimShare`), with its tyre kind's tread, shoulder and lettering.
   const R = look.size ?? 0.64
   const SEG = 48
-  const crown = 0.985, h = crown - R
+  const crown = TYRE_CROWN, h = crown - R
+  // The crown's `along` tells the shader its tread (0 ribs, 1 blocks, 2 a slick's plain rubber); a sidewall without
+  // lettering runs its `along` past 1, beyond the moulded rings and the lettering band.
+  const treadAlong = look.tread === 'block' ? 1 : look.tread === 'slick' ? 2 : 0
+  const letterOff = look.lettering === false ? 2 : 0
 
   // 1. Tyre, inner bead to outer bead: inner sidewall, inner shoulder, crown, outer shoulder, outer sidewall.
-  const sh = Math.min(0.1, h * 0.4), shZ = 0.17, flat = 0.3
+  // A round shoulder (an all-terrain's) runs further round onto the crown and down the wall than a square one.
+  const sh = Math.min(0.1, h * 0.4) * (0.6 + 0.8 * (look.shoulder ?? 0.5)), shZ = 0.17, flat = 0.3
   const ellipse = (from: number, to: number, sign: number, n: number): Ring[] => Array.from({ length: n + 1 }, (_, i) => {
     const phi = from + ((to - from) * i) / n
-    return { r: crown - sh + sh * Math.cos(phi), z: sign * (flat + shZ * Math.sin(phi)), col: RUBBER_SIDE, along: 1 }
+    return { r: crown - sh + sh * Math.cos(phi), z: sign * (flat + shZ * Math.sin(phi)), col: RUBBER_SIDE, along: 1 + letterOff }
   })
   const top = crown - sh
   const wall = (f: number) => 0.47 + 0.014 * Math.sin(Math.PI * Math.min(1, f * 1.25)) - 0.045 * smooth(0.7, 1, f)
-  const outerWall: Ring[] = [0, 0.25, 0.5, 0.75, 0.9, 1].map((f) => ({ r: top - (top - (R + 0.006)) * f, z: wall(f), col: RUBBER_SIDE, along: 1 - f }))
+  const outerWall: Ring[] = [0, 0.25, 0.5, 0.75, 0.9, 1].map((f) => ({ r: top - (top - (R + 0.006)) * f, z: wall(f), col: RUBBER_SIDE, along: 1 - f + letterOff }))
   lathe(m, [
     { r: R + 0.006, z: -0.425, col: RUBBER_SIDE },
     { r: R + (top - R) * 0.5, z: -0.482, col: RUBBER_SIDE },
     { r: top, z: -0.47, col: RUBBER_SIDE },
   ], SEG, M_RUBBER, PLAIN)
   lathe(m, ellipse(Math.PI / 2, 0, -1, 2), SEG, M_RUBBER, PLAIN)
-  lathe(m, [{ r: crown, z: -flat, col: RUBBER_TREAD }, { r: crown, z: 0, col: RUBBER_TREAD }, { r: crown, z: flat, col: RUBBER_TREAD }], SEG, M_TREAD, TREAD)
+  lathe(m, [{ r: crown, z: -flat, col: RUBBER_TREAD, along: treadAlong }, { r: crown, z: 0, col: RUBBER_TREAD, along: treadAlong }, { r: crown, z: flat, col: RUBBER_TREAD, along: treadAlong }], SEG, M_TREAD, TREAD)
   lathe(m, ellipse(0, Math.PI / 2, 1, 3), SEG, M_RUBBER, SIDEWALL)
   lathe(m, outerWall, SEG, M_RUBBER, SIDEWALL)
 
   // 2. Rim: the lip over the bead, its machined face, and the barrel going in to a dark back.
   lathe(m, [
     { r: R + 0.013, z: 0.428, col: LIP },
-    { r: R + 0.016, z: 0.452, col: LIP },
+    { r: R + LIP_OVER_SEAT, z: 0.452, col: LIP },
     { r: R + 0.004, z: 0.47, col: LIP },
     { r: R - 0.022, z: 0.474, col: LIP },
     { r: R - 0.042, z: 0.464, col: LIP },
@@ -663,13 +701,17 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
   // 3. Brake disc behind the spokes, inner rotor face, central spindle/CV axle stub & hub hat.
   const disc = 0.8 * R
   lathe(m, [
-    { r: disc, z: -0.02, col: scale(DISC, 0.75) },
-    { r: disc, z: 0.19, col: DISC },
-    { r: 0.42 * R, z: 0.19, col: DISC },
+    { r: disc, z: -0.02, col: scale(DISC, 0.75), along: 0.25 },
+    { r: disc, z: 0.19, col: DISC, along: 0.25 },
+    { r: 0.73 * R, z: 0.19, col: DISC, along: 1.0 },
+    { r: 0.50 * R, z: 0.19, col: DISC, along: 1.0 },
+    { r: 0.42 * R, z: 0.19, col: DISC, along: 0.2 },
   ], 40, M_ROTOR, ROTOR)
   lathe(m, [
-    { r: 0.42 * R, z: -0.02, col: DISC },
-    { r: disc, z: -0.02, col: DISC },
+    { r: 0.42 * R, z: -0.02, col: DISC, along: 0.2 },
+    { r: 0.50 * R, z: -0.02, col: DISC, along: 1.0 },
+    { r: 0.73 * R, z: -0.02, col: DISC, along: 1.0 },
+    { r: disc, z: -0.02, col: DISC, along: 0.25 },
   ], 40, M_ROTOR, ROTOR)
   lathe(m, [{ r: 0.42 * R, z: 0.19, col: HAT }, { r: 0.38 * R, z: 0.25, col: HAT }, { r: 0.2 * R, z: 0.25, col: HAT }], 24, M_HAT, PLAIN)
   lathe(m, [
@@ -702,30 +744,49 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
   // 5. Spokes, dished out towards the lip, wider at the rim than at the hub; a paired look is a V of two arms.
   // A baked hero rim centre replaces only these procedural spokes; tyre, lip, barrel, rotor and caliper stay.
   const rimCentre = look.rimMesh ? decodeRimMesh(look.rimMesh) : undefined
-  const SPOKES = look.spokes ?? 5
+  // A steel wheel's spokes are under its hubcap.
+  const hubcap = look.hubcap === true || look.shape === 'steelie'
+  const SPOKES = hubcap ? 0 : look.spokes ?? 5
   const r0 = 0.2 * R, r1 = R - 0.03
-  const face = (t: number) => 0.398 + 0.057 * t
+  // How far the hub sits in from the lip: a deep dish's spokes rise from well inside it.
+  const dish = 0.057 * (0.6 + 1.4 * (look.dish ?? 0.3))
+  const face = (t: number) => 0.455 - dish * (1 - t)
   const deep = (t: number) => 0.11 - 0.05 * t
   const bend = look.swept ?? 0
+  // A mesh's arms part wide enough that a neighbour's nearly meets them.
+  const part = look.shape === 'mesh' ? Math.PI / SPOKES * 0.82 : 0.24
   for (let s = 0; s < (rimCentre ? 0 : SPOKES); s++) {
     const ang = (s / SPOKES) * TAU
     if (look.paired) {
       for (const [k, drop] of [[-1, 0], [1, 0.004]] as const) {
-        // The two arms share a stem out of the hub, then part in straight lines to the rim, 0.24 rad either side.
-        const fork = 0.4 * R, split = (fork - r0) / (r1 - r0), end = ang + k * 0.24 + bend
+        // The two arms share a stem out of the hub, then part in straight lines to the rim, `part` rad either side.
+        const fork = 0.4 * R, split = (fork - r0) / (r1 - r0), end = ang + k * part + bend
         const x0 = fork * Math.cos(ang), y0 = fork * Math.sin(ang), x1 = r1 * Math.cos(end), y1 = r1 * Math.sin(end)
         const at = (t: number) => {
           if (t <= split) return [r0 + (r1 - r0) * t, ang] as const
           const f = (t - split) / (1 - split), x = x0 + (x1 - x0) * f, y = y0 + (y1 - y0) * f
           return [Math.hypot(x, y), Math.atan2(y, x)] as const
         }
-        spoke(m, at, (t) => 0.048 + 0.014 * t, (t) => face(t) - drop, deep, ALLOY, M_ALLOY)
+        const thin = look.shape === 'mesh' ? 0.6 : 1
+        spoke(m, at, (t) => (0.048 + 0.014 * t) * thin, (t) => face(t) - drop, deep, ALLOY, M_ALLOY)
       }
     } else {
       const wide = look.wide ?? Math.min(0.06, 0.3 / SPOKES)
       const half = bend ? (t: number) => wide * (0.4 + 0.6 * t) : (t: number) => wide * (0.72 + 0.28 * t)
       spoke(m, (t) => [r0 + (r1 - r0) * t, ang + bend * t * t], half, face, deep, ALLOY, M_ALLOY, bend ? 0.03 : 0)
     }
+  }
+
+  // A hubcap: a pressed disc over the steel wheel, domed to its middle, with a ring of vents near its edge.
+  if (hubcap && !rimCentre) {
+    lathe(m, [
+      { r: R - 0.035, z: 0.40, col: scale(ALLOY, 0.7) },
+      { r: R - 0.06, z: 0.43, col: ALLOY },
+      { r: 0.62 * R, z: 0.436, col: scale(ALLOY, 0.85) },
+      { r: 0.55 * R, z: 0.425, col: scale(ALLOY, 0.6) },
+      { r: 0.45 * R, z: 0.44, col: ALLOY },
+      { r: 0.13 * R, z: 0.452, col: ALLOY },
+    ], SEG, M_ALLOY, MACHINED)
   }
 
   // 6. Hub: its face over the spokes' roots, the cap, and five lug nuts between the spokes.
@@ -745,7 +806,7 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
     { r: 0, z: 0.456, col: CAP, along: capR },
   ], 24, M_CAP, CAP_KIND)
   const lugR = (look.paired ? 0.19 : 0.235) * R, nut = look.paired ? 0.026 : 0.03
-  for (let k = 0; k < (rimCentre ? 0 : 5); k++) {
+  for (let k = 0; k < (rimCentre || hubcap ? 0 : 5); k++) {
     const a = (k / 5) * TAU + Math.PI / SPOKES
     const cx = lugR * Math.cos(a), cy = lugR * Math.sin(a)
     const corner = (j: number, z: number): V3 => [cx + nut * Math.cos((j / 6) * TAU), cy + nut * Math.sin((j / 6) * TAU), z]
@@ -783,400 +844,6 @@ export function wheelsFirst<V extends Pick<WheelVehicle, 'pos' | 'feet' | 'ridde
   let left = max
   for (const { v } of keyed) if (v.feet.length <= left) { out.push(v); left -= v.feet.length }
   return out
-}
-
-const carvedCache = new WeakMap<Uint16Array, { kinds: Uint16Array; profile: WheelProfile; carvedMask: Uint8Array }>()
-
-/**
- * Drops baked surface corner entries touching any cell carved by `carveWheelWells` (#262) so freshly carved
- * wheel-well liner walls fall back cleanly to cell-based smoothing while untouched painted fender lips keep
- * their exact baked true surface.
- */
-export function filterCarvedSurface(
-  surface: Uint32Array,
-  [w, h, d]: readonly [number, number, number],
-  carvedMask: Uint8Array,
-): Uint32Array<ArrayBuffer> {
-  const cw = w + 1, cd = d + 1
-  const packed = carvedMask.length < w * h * d
-  const out = new Uint32Array(surface.length)
-  try {
-    let n = 0
-    for (let i = 0; i + 1 < surface.length; i += 2) {
-      const cIdx = surface[i]
-      const cx = cIdx % cw, rem = (cIdx - cx) / cw, cz = rem % cd, cy = (rem - cz) / cd
-      let hit = false
-      for (let dy = -1; dy <= 0 && !hit; dy++) {
-        const yy = cy + dy
-        if (yy < 0 || yy >= h) continue
-        for (let dz = -1; dz <= 0 && !hit; dz++) {
-          const zz = cz + dz
-          if (zz < 0 || zz >= d) continue
-          for (let dx = -1; dx <= 0; dx++) {
-            const xx = cx + dx
-            if (xx >= 0 && xx < w) {
-              const idx = (yy * d + zz) * w + xx
-              if (packed ? (carvedMask[idx >> 3] & (1 << (idx & 7))) !== 0 : carvedMask[idx] !== 0) { hit = true; break }
-            }
-          }
-        }
-      }
-      if (!hit) { out[n++] = cIdx; out[n++] = surface[i + 1] }
-    }
-    return out.slice(0, n)
-  } finally {
-    releaseBuffer(out.buffer)
-  }
-}
-
-/**
- * Whether a driven thing rolls on car wheels this pass draws (and carves wells for): two or more feet and nothing
- * keeping it upright. A thing kept upright balances (`upright > 0`): legs (`steer` 0) or a two-wheeler, the
- * scooter and the moped, whose two centerline physics feet are not car wheels. Those keep their own sculpted wheels (#333).
- */
-export const rollsOnCarWheels = (motor: Pick<Motor, 'feet' | 'upright'>, controls: string = 'drive') =>
-  controls === 'drive' && motor.feet.length >= 2 && motor.upright === 0
-
-/**
- * Visits each cell of a look that lies in one of a mesh car's tyre cylinders (#584), the cylinders this pass draws its
- * wheels in (`profile`, the record's `heroWheels`, about `motor.feet`' hubs along the car). `share` is the cell's
- * distance from the hub over the tyre's radius, `angle` its angle round the hub (radians). The one owner of which cells a wheel takes: the bake fills them
- * (`fillTyres`) and a woken car empties them (`stripTyres`) before its arches are carved.
- */
-function eachTyreCell(
-  size: readonly [number, number, number], per: number, low: readonly [number, number, number],
-  motor: Pick<Motor, 'feet' | 'front'>, profile: WheelProfile, visit: (idx: number, share: number, angle: number) => void,
-): void {
-  const [w, h, d] = size
-  const alongX = (motor.front & 3) < 2
-  profile.feet.forEach((p, i) => {
-    const foot = motor.feet[i]
-    if (!foot) return
-    const hub = alongX ? foot.at[0] : foot.at[2]
-    const lowA = alongX ? low[0] : low[2], lowL = alongX ? low[2] : low[0]
-    const a0 = Math.max(0, Math.floor((hub - p.radius - lowA) * per)), a1 = Math.min((alongX ? w : d) - 1, Math.ceil((hub + p.radius - lowA) * per))
-    const l0 = Math.max(0, Math.floor((p.centerLat - p.width / 2 - lowL) * per)), l1 = Math.min((alongX ? d : w) - 1, Math.ceil((p.centerLat + p.width / 2 - lowL) * per))
-    const y0 = Math.max(0, Math.floor((p.restHubY - p.radius - low[1]) * per)), y1 = Math.min(h - 1, Math.ceil((p.restHubY + p.radius - low[1]) * per))
-    for (let y = y0; y <= y1; y++) {
-      const up = (y + 0.5) / per + low[1] - p.restHubY
-      for (let l = l0; l <= l1; l++) {
-        if (Math.abs((l + 0.5) / per + lowL - p.centerLat) > p.width / 2) continue
-        for (let a = a0; a <= a1; a++) {
-          const da = (a + 0.5) / per + lowA - hub, r = Math.hypot(da, up)
-          if (r > p.radius) continue
-          visit(alongX ? (y * d + l) * w + a : (y * d + a) * w + l, r / p.radius, Math.atan2(up, da))
-        }
-      }
-    }
-  })
-}
-
-/**
- * Whether a cell of a wheel's rim disc (`share` of the tyre's radius, at `angle`) is metal: the hub, the lip and the
- * spokes as `look` draws them (`spokes`, `paired` arms 0.24 rad either side of each), the gaps between them dark. A
- * disc all of the rim's colour reads as a toy's hubcap (#584).
- */
-export function rimMetal(share: number, angle: number, rimShare: number, look: Pick<WheelLook, 'spokes' | 'paired'> = {}): boolean {
-  if (share <= rimShare * 0.28 || share >= rimShare * 0.86) return true
-  const spokes = look.spokes ?? 5, step = (2 * Math.PI) / spokes
-  // A spoke about 7 cm wide on a 25 cm rim: its half angle at this radius, never under a cell's worth.
-  const half = Math.max(0.09, 0.075 / share)
-  const off = (x: number) => { const m = ((x % step) + step) % step; return Math.min(m, step - m) }
-  return look.paired ? Math.min(off(angle - 0.12), off(angle + 0.12)) < half * 0.6 : off(angle) < half
-}
-
-/**
- * Fills a mesh car's empty tyre cylinders in a look with `tyre` cells, and the inner `rim` share of each radius with
- * `rim` cells where it is metal (`rimMetal`), the rest `tyre`-dark (#584). A mesh car's arches are baked empty, for the
- * wheels this pass draws; but a parked car before it wakes, a traffic car and a garage portrait are drawn from its
- * looks alone, and without these they float. Only empty cells are filled. Returns how many it filled.
- */
-export function fillTyres(
-  kinds: Uint16Array, size: readonly [number, number, number], per: number, low: readonly [number, number, number],
-  motor: Pick<Motor, 'feet' | 'front'>, profile: WheelProfile, tyre: number, rim: number, rimShare: number,
-  look: Pick<WheelLook, 'spokes' | 'paired'> = {},
-): number {
-  let n = 0
-  eachTyreCell(size, per, low, motor, profile, (idx, share, angle) => {
-    if (kinds[idx]) return
-    kinds[idx] = share <= rimShare && rimMetal(share, angle, rimShare, look) ? rim : tyre
-    n++
-  })
-  return n
-}
-
-/**
- * A copy of a mesh car's look with every cell in its drawn wheels' cylinders emptied (#584): what a woken car is
- * carved from, so its tyres are drawn once, by this pass, and its arches are carved as they were before the bake
- * filled them (`fillTyres`). The look itself (shared with the parked car and the street) is never changed.
- */
-export function stripTyres(
-  kinds: Uint16Array, size: readonly [number, number, number], per: number, low: readonly [number, number, number],
-  motor: Pick<Motor, 'feet' | 'front'>, profile: WheelProfile,
-): Uint16Array {
-  const out = kinds.slice()
-  eachTyreCell(size, per, low, motor, profile, (idx) => { out[idx] = 0 })
-  return out
-}
-
-/**
- * Carves static baked wheel voxels out of a drivable vehicle's outer `fine` look so animated 3D wheels
- * steer, spin, and compress cleanly inside the wheel arches with zero z-fighting or double-wheel clipping.
- * Returns a cached copy (never mutates the source buffer used by parked street cars or ghosts).
- */
-export function carveWheelWells(
-  kinds: Uint16Array,
-  size: readonly [number, number, number],
-  per: number,
-  low: readonly [number, number, number],
-  motor: Motor,
-  thingSize: readonly [number, number, number],
-  surface?: Uint32Array | null,
-): { kinds: Uint16Array; profile: WheelProfile; surface?: Uint32Array<ArrayBuffer> } | null {
-  if (!rollsOnCarWheels(motor)) return null
-  // Only carve the full outside shell part, never an interior cabin sub-part.
-  const spanX = size[0] / per, spanZ = size[2] / per
-  if (spanX < thingSize[0] * 0.72 || spanZ < thingSize[2] * 0.72) return null
-
-  const hit = carvedCache.get(kinds)
-  if (hit) {
-    return {
-      kinds: hit.kinds,
-      profile: hit.profile,
-      ...(surface && surface.length ? { surface: filterCarvedSurface(surface, size, hit.carvedMask) } : {}),
-    }
-  }
-
-  const [w, h, d] = size
-  const alongX = motor.front < 2
-  const out = kinds.slice()
-  // Record which air cells were shut inside the watertight car shell before carving so we can seal the back of each
-  // carved wheel-well arch with matte-black fender liner and keep `facesWithSmooth` outside-air flood out of the cabin/doors.
-  const origOutside = outsideAir(kinds, size)
-  // Pack carved cells as a 1-bit mask (8x smaller than Uint8Array, ~0.6 MB vs ~4.8 MB for fine car looks, #544).
-  const carvedMask = new Uint8Array((out.length + 7) >> 3)
-  const isCarvedCell = (idx: number) => (carvedMask[idx >> 3] & (1 << (idx & 7))) !== 0
-  const markCarvedCell = (idx: number) => { carvedMask[idx >> 3] |= 1 << (idx & 7) }
-  const minReach = Math.min(...motor.feet.map((f) => f.reach))
-  const feetProfile: FootProfile[] = []
-  try {
-
-  // Detect dominant saturated hue of painted body panels so carving never bites into painted fenders.
-  const hueCounts = new Int32Array(24)
-  for (let i = 0; i < kinds.length; i += 4) {
-    const k = kinds[i]
-    const col = (k >> 8) & 255
-    if (k && (k & 15) === 12 && col >= 16) hueCounts[Math.floor((col - 16) / 10) % 24]++
-  }
-  let bodyHue = -1, bestHueCount = 20
-  for (let hu = 0; hu < 24; hu++) if (hueCounts[hu] > bestHueCount) { bestHueCount = hueCounts[hu]; bodyHue = hu }
-  const isPaint = (k: number) => {
-    if (bodyHue < 0) return false
-    const col = (k >> 8) & 255
-    if (col < 16) return false
-    const hu = Math.floor((col - 16) / 10) % 24
-    const diff = Math.abs(hu - bodyHue)
-    return Math.min(diff, 24 - diff) <= 1
-  }
-
-  for (const foot of motor.feet) {
-    const fAlong = alongX ? foot.at[0] : foot.at[2]
-    const fLat = alongX ? foot.at[2] : foot.at[0]
-    const latSpan = alongX ? thingSize[2] : thingSize[0]
-    const sideLow = fLat < latSpan * 0.5
-
-    // 1. Measure lowest occupied voxel (bottom of baked tire) and outermost lateral face near this foot.
-    let minY = Infinity
-    const aMin = Math.max(0, Math.floor((fAlong - 2.2 - (alongX ? low[0] : low[2])) * per))
-    const aMax = Math.min((alongX ? w : d) - 1, Math.ceil((fAlong + 2.2 - (alongX ? low[0] : low[2])) * per))
-    const lMin = Math.max(0, Math.floor((fLat - 3.0 - (alongX ? low[2] : low[0])) * per))
-    const lMax = Math.min((alongX ? d : w) - 1, Math.ceil((fLat + 3.0 - (alongX ? low[2] : low[0])) * per))
-
-    for (let y = 0; y < h; y++) {
-      let found = false
-      for (let l = lMin; l <= lMax && !found; l++) {
-        for (let a = aMin; a <= aMax; a++) {
-          const x = alongX ? a : l, z = alongX ? l : a
-          if (kinds[(y * d + z) * w + x]) {
-            minY = y / per + low[1]
-            found = true
-            break
-          }
-        }
-      }
-      if (found) break
-    }
-    if (!Number.isFinite(minY)) minY = low[1]
-
-    // Outermost lateral face in the lower tire band [minY, minY + 3.0].
-    let outerLat = sideLow ? Infinity : -Infinity
-    const yScanHi = Math.min(h - 1, Math.ceil((minY + 3.0 - low[1]) * per))
-    const yScanLo = Math.max(0, Math.floor((minY - low[1]) * per))
-    for (let y = yScanLo; y <= yScanHi; y++) {
-      for (let l = lMin; l <= lMax; l++) {
-        for (let a = aMin; a <= aMax; a++) {
-          const x = alongX ? a : l, z = alongX ? l : a
-          if (!kinds[(y * d + z) * w + x]) continue
-          const latPos = (l + (sideLow ? 0 : 1)) / per + (alongX ? low[2] : low[0])
-          if (sideLow) outerLat = Math.min(outerLat, latPos)
-          else outerLat = Math.max(outerLat, latPos)
-        }
-      }
-    }
-    if (!Number.isFinite(outerLat)) outerLat = sideLow ? 0 : latSpan
-
-    // Measure baked rubber tire height (ROOFING dark grey >= 13) near this foot so cars with low foot mounts
-    // (such as the Marconi 3 saloon & Richter K3 SUV) receive properly proportioned wheels that fill their real arches.
-    let tyreTopY = minY
-    const tLat0 = Math.max(0, Math.floor(((sideLow ? outerLat : outerLat - 1.4) - (alongX ? low[2] : low[0])) * per))
-    const tLat1 = Math.min((alongX ? d : w) - 1, Math.ceil(((sideLow ? outerLat + 1.4 : outerLat) - (alongX ? low[2] : low[0])) * per))
-    const tAlong0 = Math.max(0, Math.floor((fAlong - 1.2 - (alongX ? low[0] : low[2])) * per))
-    const tAlong1 = Math.min((alongX ? w : d) - 1, Math.ceil((fAlong + 1.2 - (alongX ? low[0] : low[2])) * per))
-    const tYMax = Math.min(h - 1, Math.ceil((minY + 9.2 - low[1]) * per))
-    for (let y = yScanLo; y <= tYMax; y++) {
-      let sawTyre = false
-      for (let l = tLat0; l <= tLat1 && !sawTyre; l++) {
-        for (let a = tAlong0; a <= tAlong1; a++) {
-          const x = alongX ? a : l, z = alongX ? l : a
-          const vk = kinds[(y * d + z) * w + x]
-          if (vk && (vk & 15) === 14 && ((vk >> 8) & 255) >= 13) { sawTyre = true; break }
-        }
-      }
-      if (sawTyre) tyreTopY = (y + 1) / per + low[1]
-      else if (tyreTopY > minY + 3.0) break
-    }
-    const bakedR = tyreTopY > minY + 5.6 ? (tyreTopY - minY) * 0.47 : 0
-
-    // 2. Derive universal wheel radius & width matching fineCar, SF saloons, SUVs, vans, and trucks.
-    const baseMinY = Math.floor(minY)
-    const maxCarR = thingSize[1] >= 16 ? 3.80 : 3.48
-    const fitR = Math.max(foot.at[1] - baseMinY + 0.12, bakedR)
-    const radius = thingSize[1] >= 22
-      ? Math.min(4.7, Math.max(3.2, thingSize[1] * 0.135))
-      : Math.max(2.9, Math.min(maxCarR, Math.min(fitR, minReach * 0.67)))
-    const width = Math.max(2.2, Math.min(3.2, radius * 0.74))
-    const centerLat = sideLow ? outerLat + width * 0.5 - 0.06 : outerLat - width * 0.5 + 0.06
-    const restHubY = baseMinY + radius
-
-    // 3. Carve the static tire & hub cylinder cleanly out of the outside look.
-    const carveR = radius + 0.20
-    const carveDepth = width + 0.25
-    const latLo = sideLow ? outerLat - 0.25 : outerLat - carveDepth
-    const latHi = sideLow ? outerLat + carveDepth : outerLat + 0.25
-    const cx = fAlong
-    const cy = restHubY
-
-    const ca0 = Math.max(0, Math.floor((cx - carveR - 0.4 - (alongX ? low[0] : low[2])) * per))
-    const ca1 = Math.min((alongX ? w : d) - 1, Math.ceil((cx + carveR + 0.4 - (alongX ? low[0] : low[2])) * per))
-    const cl0 = Math.max(0, Math.floor((latLo - (alongX ? low[2] : low[0])) * per))
-    const cl1 = Math.min((alongX ? d : w) - 1, Math.ceil((latHi - (alongX ? low[2] : low[0])) * per))
-    const cy0 = Math.max(0, Math.floor((baseMinY - 0.2 - low[1]) * per))
-    const cy1 = Math.min(h - 1, Math.ceil((cy + carveR + 0.25 - low[1]) * per))
-
-    for (let y = cy0; y <= cy1; y++) {
-      const by = (y + 0.5) / per + low[1]
-      const dy = by - cy
-      for (let l = cl0; l <= cl1; l++) {
-        for (let a = ca0; a <= ca1; a++) {
-          const ba = (a + 0.5) / per + (alongX ? low[0] : low[2])
-          const r = Math.hypot(ba - cx, dy)
-          // On painted cars (bodyHue >= 0), carve non-paint tire voxels generously so no jagged crescent remains in the arch;
-          // on greyscale cars (bodyHue < 0), keep a tight top boundary so dark fender flares remain intact.
-          const lim = dy > radius * 0.45 ? (bodyHue >= 0 ? carveR : radius + 0.05) : dy > 0 ? carveR : carveR + 0.14
-          if (r > lim) continue
-          const x = alongX ? a : l, z = alongX ? l : a
-          const idx = (y * d + z) * w + x
-          const k = out[idx]
-          if (!k) {
-            // Air that was outside already (a baked car's arch gap, #262) is not carved: the painted fender lip and
-            // arch cladding round it keep their baked true surface, and with it their detail picture. Marked, every
-            // corner touching the gap lost its smooth word and the lip was drawn as a stair of bare paint cells.
-            if (!origOutside[idx]) markCarvedCell(idx)
-            continue
-          }
-          // Preserve painted fender skin all around the arch so carving never bites a stair-step into the body (#61).
-          if (r > radius - 0.15 && isPaint(k)) continue
-          out[idx] = 0
-          markCarvedCell(idx)
-        }
-      }
-    }
-
-    // Line exposed recessed wheel-well walls with dark matte liner (#61) so no bright painted inner bulkhead peeks out behind the bent fender.
-    const LINER = 14 | ((1 + 13) << 8)
-    const linerDepth = width + 1.0
-    const ll0 = Math.max(0, Math.floor(((sideLow ? outerLat + width * 0.65 : outerLat - linerDepth) - (alongX ? low[2] : low[0])) * per))
-    const ll1 = Math.min((alongX ? d : w) - 1, Math.ceil(((sideLow ? outerLat + linerDepth : outerLat - width * 0.65) - (alongX ? low[2] : low[0])) * per))
-    const outStep = sideLow ? -1 : 1
-    for (let y = cy0; y <= cy1; y++) {
-      const by = (y + 0.5) / per + low[1]
-      const dy = by - cy
-      for (let l = ll0; l <= ll1; l++) {
-        const bLat = (l + 0.5) / per + (alongX ? low[2] : low[0])
-        const distIn = sideLow ? bLat - outerLat : outerLat - bLat
-        if (distIn < width * 0.65) continue
-        const lOut = l + outStep
-        if (lOut < 0 || lOut >= (alongX ? d : w)) continue
-        for (let a = ca0; a <= ca1; a++) {
-          const ba = (a + 0.5) / per + (alongX ? low[0] : low[2])
-          if (Math.hypot(ba - cx, dy) > carveR + 0.2) continue
-          const x = alongX ? a : l, z = alongX ? l : a
-          const idx = (y * d + z) * w + x
-          const k = out[idx]
-          if (!k) continue
-          const mat = k & 15
-          if (mat === 11 || mat === 15) continue
-          const ox = alongX ? a : lOut, oz = alongX ? lOut : a
-          if (!out[(y * d + oz) * w + ox]) out[idx] = LINER
-        }
-      }
-    }
-
-    // Seal every shut-interior air cell directly bordering the carved wheel-well cylinder with dark matte fender liner
-    // so outside air cannot flood through the wheel arch into hollow doors, hood, or cabin and bend smooth panel normals.
-    const sa0 = Math.max(0, ca0 - 1), sa1 = Math.min((alongX ? w : d) - 1, ca1 + 1)
-    const sl0 = Math.max(0, cl0 - 1), sl1 = Math.min((alongX ? d : w) - 1, cl1 + 1)
-    const sy0 = Math.max(0, cy0 - 1), sy1 = Math.min(h - 1, cy1 + 1)
-    for (let y = sy0; y <= sy1; y++) {
-      for (let l = sl0; l <= sl1; l++) {
-        for (let a = sa0; a <= sa1; a++) {
-          const x = alongX ? a : l, z = alongX ? l : a
-          const idx = (y * d + z) * w + x
-          if (isCarvedCell(idx) || out[idx] || origOutside[idx]) continue
-          if (
-            (x > 0 && isCarvedCell(idx - 1))
-            || (x + 1 < w && isCarvedCell(idx + 1))
-            || (z > 0 && isCarvedCell(idx - w))
-            || (z + 1 < d && isCarvedCell(idx + w))
-            || (y > 0 && isCarvedCell(idx - w * d))
-            || (y + 1 < h && isCarvedCell(idx + w * d))
-          ) {
-            out[idx] = LINER
-          }
-        }
-      }
-    }
-
-    feetProfile.push({
-      centerLat,
-      restHubY,
-      minY,
-      maxBump: Math.min(0.85, radius * 0.24),
-      radius,
-      width,
-    })
-  }
-  } finally {
-    releaseBuffer(origOutside.buffer)
-  }
-
-  const cached = { kinds: out, profile: { feet: feetProfile }, carvedMask }
-  carvedCache.set(kinds, cached)
-  return {
-    kinds: out,
-    profile: cached.profile,
-    ...(surface && surface.length ? { surface: filterCarvedSurface(surface, size, carvedMask) } : {}),
-  }
 }
 
 // ── Runtime Per-Vehicle Wheel State & Instanced WebGPU Pass ─────────────────
@@ -1232,8 +899,10 @@ interface ActiveWheel {
   state: VehicleState['wheels'][number]
 }
 
-export async function wheels(device: GPUDevice, format: GPUTextureFormat, localLightsBuffer: GPUBuffer, tubeLightsBuffer?: GPUBuffer): Promise<Wheels> {
-  const module = await shader(device, 'wheels', CODE)
+/** What the wheels read of the world for its shadow (#948): the march's globals uniform and its sun maps (\`march.sun.all\`). */
+export interface WheelsWorld { globals: GPUBuffer; sunMap: GPUTextureView }
+
+export async function wheels(device: GPUDevice, format: GPUTextureFormat, localLightsBuffer: GPUBuffer, tubeLightsBuffer?: GPUBuffer, options?: { defer?: boolean; world?: () => WheelsWorld }): Promise<Wheels> {
   // One mesh a look of wheel (the stock one, and each vehicle's own that it asks for), made the first time it is seen.
   const meshes = new Map<string, { buf: GPUBuffer; count: number; order: number }>()
   // A baked rim centre is keyed by identity, so its base64 payload is never stringified per frame.
@@ -1241,7 +910,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let rimCount = 0
   const keyOf = (look?: WheelLook) => {
     if (!look) return ''
-    const { rimMesh, ...rest } = look
+    // A front look's mesh does not depend on the rear axle's look it carries.
+    const { rimMesh, rear: _rear, ...rest } = look
     if (!rimMesh) return JSON.stringify(rest)
     let rim = rimKeys.get(rimMesh)
     if (rim === undefined) rimKeys.set(rimMesh, rim = ++rimCount)
@@ -1259,7 +929,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     }
     return m
   }
-  meshOf()
+  if (!options?.defer) meshOf()
   /** The wheels drawn last, a run of instances for each mesh. */
   const runs: { mesh: { buf: GPUBuffer; count: number; order: number }; first: number; count: number }[] = []
 
@@ -1270,60 +940,102 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
     ],
   })
-  const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindLayout] })
-  const vertexState: GPUVertexState = {
-    module,
-    entryPoint: 'vs',
-    buffers: [
-      {
-        arrayStride: VERT_FLOATS * 4,
-        stepMode: 'vertex',
-        attributes: [
-          { shaderLocation: 0, offset: 0, format: 'float32x3' },
-          { shaderLocation: 1, offset: 12, format: 'float32x3' },
-          { shaderLocation: 2, offset: 24, format: 'float32x3' },
-          { shaderLocation: 3, offset: 36, format: 'float32x4' },
-          { shaderLocation: 8, offset: 52, format: 'float32x2' },
-        ],
-      },
-      {
-        arrayStride: INST_FLOATS * 4,
-        stepMode: 'instance',
-        attributes: [
-          { shaderLocation: 4, offset: 0, format: 'float32x4' },
-          { shaderLocation: 5, offset: 16, format: 'float32x4' },
-          { shaderLocation: 6, offset: 32, format: 'float32x4' },
-          { shaderLocation: 7, offset: 48, format: 'float32x4' },
-          { shaderLocation: 9, offset: 64, format: 'float32x4' },
-          { shaderLocation: 10, offset: 80, format: 'float32x4' },
-          { shaderLocation: 11, offset: 96, format: 'float32x4' },
-          { shaderLocation: 12, offset: 112, format: 'float32x4' },
-        ],
-      },
+  // Group 1: the world's sun maps (#948). Without a world (a viewer, a test), a zeroed globals (no levels) and a 1x1
+  // map: \`sunlit\` finds no level and says -1, read as full sun.
+  const worldLayout = device.createBindGroupLayout({
+    label: 'wheels-world-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
     ],
+  })
+  const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindLayout, worldLayout] })
+  let noWorld: WheelsWorld | null = null
+  let worldBound: { key: WheelsWorld; group: GPUBindGroup } | null = null
+  const worldGroup = () => {
+    const w = options?.world?.() ?? (noWorld ??= {
+      globals: device.createBuffer({ label: 'wheels-no-world-globals', size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM }),
+      sunMap: device.createTexture({ label: 'wheels-no-world-sun', size: [1, 1, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING }).createView({ dimension: '2d-array' }),
+    })
+    if (worldBound?.key.globals !== w.globals || worldBound.key.sunMap !== w.sunMap) {
+      worldBound = { key: { globals: w.globals, sunMap: w.sunMap }, group: device.createBindGroup({ label: 'wheels-world-bg', layout: worldLayout, entries: [
+        { binding: 0, resource: { buffer: w.globals } }, { binding: 1, resource: w.sunMap },
+      ] }) }
+    }
+    return worldBound.group
   }
-  const wheelColour = (targetFormat: GPUTextureFormat): GPURenderPipelineDescriptor => ({
+  const vertexBuffers: GPUVertexBufferLayout[] = [
+    {
+      arrayStride: VERT_FLOATS * 4,
+      stepMode: 'vertex',
+      attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' },
+        { shaderLocation: 1, offset: 12, format: 'float32x3' },
+        { shaderLocation: 2, offset: 24, format: 'float32x3' },
+        { shaderLocation: 3, offset: 36, format: 'float32x4' },
+        { shaderLocation: 8, offset: 52, format: 'float32x2' },
+      ],
+    },
+    {
+      arrayStride: INST_FLOATS * 4,
+      stepMode: 'instance',
+      attributes: [
+        { shaderLocation: 4, offset: 0, format: 'float32x4' },
+        { shaderLocation: 5, offset: 16, format: 'float32x4' },
+        { shaderLocation: 6, offset: 32, format: 'float32x4' },
+        { shaderLocation: 7, offset: 48, format: 'float32x4' },
+        { shaderLocation: 9, offset: 64, format: 'float32x4' },
+        { shaderLocation: 10, offset: 80, format: 'float32x4' },
+        { shaderLocation: 11, offset: 96, format: 'float32x4' },
+        { shaderLocation: 12, offset: 112, format: 'float32x4' },
+      ],
+    },
+  ]
+  const wheelColour = (mod: GPUShaderModule, targetFormat: GPUTextureFormat): GPURenderPipelineDescriptor => ({
     label: 'wheels',
     layout: pipelineLayout,
-    vertex: vertexState,
-    fragment: { module, entryPoint: 'fs', targets: [{ format: targetFormat }] },
+    vertex: { module: mod, entryPoint: 'vs', buffers: vertexBuffers },
+    fragment: { module: mod, entryPoint: 'fs', targets: [{ format: targetFormat }] },
     primitive: { topology: 'triangle-list', cullMode: 'none' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
   })
-  const [pipeline, pipelineVel] = await Promise.all([
-    device.createRenderPipelineAsync(wheelColour(format)),
-    device.createRenderPipelineAsync({
-      label: 'wheels-vel',
-      layout: pipelineLayout,
-      vertex: vertexState,
-      fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
-    }),
-  ])
+  let wheelMod: GPUShaderModule | null = null
+  let pipeline: GPURenderPipeline | null = null
+  let pipelineVel: GPURenderPipeline | null = null
+  let alphaPipeline: GPURenderPipeline | undefined
+  let warming: Promise<void> | null = null
+  const warm = (): Promise<void> => {
+    if (pipeline && pipelineVel) return Promise.resolve()
+    return (warming ??= shader(device, 'wheels', WHEELS_WGSL).then((mod) => {
+      wheelMod = mod
+      const vertexState: GPUVertexState = { module: mod, entryPoint: 'vs', buffers: vertexBuffers }
+      return Promise.all([
+        device.createRenderPipelineAsync(wheelColour(mod, format)),
+        device.createRenderPipelineAsync({
+          label: 'wheels-vel',
+          layout: pipelineLayout,
+          vertex: vertexState,
+          fragment: { module: mod, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+        }),
+      ])
+    }).then(
+      ([p, pv]) => {
+        pipeline = p; pipelineVel = pv
+        if (format !== 'rgba16float' && !alphaPipeline && wheelMod) {
+          void device.createRenderPipelineAsync(wheelColour(wheelMod, 'rgba16float')).then((ap) => {
+            if (!alphaPipeline) alphaPipeline = ap
+          }, () => {})
+        }
+      },
+      (e) => { warming = null; console.error('wheels pipeline failed', e) },
+    ))
+  }
+  if (!options?.defer) await warm()
 
-  const instBuf = device.createBuffer({ size: MAX_WHEELS * INST_FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  const uniforms = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const instBuf = device.createBuffer({ label: 'wheels-instances', size: MAX_WHEELS * INST_FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const uniforms = device.createBuffer({ label: 'wheels-uniforms', size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const fallbackTubes = tubeLightsBuffer ?? device.createBuffer({ label: 'wheels-tubes-fallback', size: TUBE_LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
   const bind = device.createBindGroup({ layout: bindLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: localLightsBuffer } }, { binding: 2, resource: { buffer: fallbackTubes } }] })
 
@@ -1349,7 +1061,6 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let tick = 0
   let lastCount = 0
   let preparedWriteVel = false
-  let alphaPipeline: GPURenderPipeline | undefined
   let preparedAlpha = false
   /** Where the eye was when the wheels were last drawn (cells): the nearest vehicles get wheels first. */
   let lastEye: [number, number, number] | null = null
@@ -1437,7 +1148,6 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         const slip = v.slip ?? 0
         const burnout = v.burnout ?? 0
         const pinned = v.pinned ?? false
-        const decel = v.decel ?? 0
 
         // Use the physics core's reported steering angle (radians) directly; fall back to steerInput * steerLimit
         // only when a standalone caller did not supply core telemetry (#333).
@@ -1591,14 +1301,14 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           const gF = groundUnder(restW[0] + bodyFwd[0] * footSpan, rayY, restW[2] + bodyFwd[2] * footSpan)
           const gB = groundUnder(restW[0] - bodyFwd[0] * footSpan, rayY, restW[2] - bodyFwd[2] * footSpan)
           const groundY = Math.max(gC, Math.min(gC + 0.45, Math.max(gF, gB)))
-          const minDroop = -Math.min(4.8, Math.max(4.2, foot.reach * 0.82))
-          const rawDelta = (groundY + radius + 0.04 - restW[1]) / Math.max(0.35, bodyUp[1])
+          const minDroop = -Math.min(1.35, Math.max(0.85, Math.min(radius * 0.34, foot.reach * 0.24)))
+          const rawDelta = bodyUp[1] > 0.35 ? (groundY + radius + 0.04 - restW[1]) / bodyUp[1] : 0
           const clampedDelta = Math.max(minDroop, Math.min(maxBump, rawDelta))
           if (!ws.init) {
             ws.susp = clampedDelta
             ws.init = true
           } else if (calm) {
-            ws.susp += (Math.max(-4.5, Math.min(0.45, clampedDelta)) - ws.susp) * Math.min(1, clampedDt * 8)
+            ws.susp += (Math.max(Math.max(minDroop, -0.85), Math.min(0.45, clampedDelta)) - ws.susp) * Math.min(1, clampedDt * 8)
           } else {
             const dampRate = clampedDelta > ws.susp ? 24 : 14
             ws.susp += (clampedDelta - ws.susp) * Math.min(1, clampedDt * dampRate)
@@ -1622,18 +1332,18 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           if (calm) omega *= 0.45
           ws.roll = (ws.roll + omega * clampedDt) % (Math.PI * 2)
 
-          // Brake rotor thermal heating under sustained hard braking (front biased; rear also heats on handbrake).
+          // Brake rotor thermal heating under sustained heavy braking (front biased; cooling airflow scales with speed).
           const absSpd = Math.abs(fwdSpeed)
-          const spdFactor = Math.max(0, Math.min(1, (absSpd - 8) / 55))
-          const hardDecel = decel > 22 ? Math.min(1, (decel - 18) / 80) : 0
-          const serviceBrake = Math.max(brake, hardDecel) * spdFactor * (foot.steers ? 1.0 : 0.8)
-          const rearDrag = !foot.steers && handbrake ? spdFactor * 0.95 : 0
+          const spdFactor = Math.max(0, Math.min(1, (absSpd - 36) / 260))
+          const brakeForce = brake > 0.15 ? brake * brake : 0
+          const serviceBrake = (pinned && foot.steers ? 0 : brakeForce) * spdFactor * (foot.steers ? 1.0 : 0.6)
+          const rearDrag = !foot.steers && handbrake && throttle <= 0.25 ? spdFactor * 0.45 : 0
           const heatInput = Math.max(serviceBrake, rearDrag)
+          const coolRate = 0.075 + Math.min(0.14, absSpd * 0.0005)
           if (heatInput > 0.06) {
-            const heatRate = (calm ? 0.75 : 1.55) * heatInput
-            ws.heat = Math.min(1, ws.heat + heatRate * clampedDt)
+            const heatRate = (calm ? 0.26 : 0.44) * heatInput
+            ws.heat = Math.min(1, ws.heat + Math.max(0, heatRate - coolRate * 0.35) * clampedDt)
           } else {
-            const coolRate = 0.14 + Math.min(0.18, absSpd * 0.001)
             ws.heat = Math.max(0, ws.heat - coolRate * clampedDt)
           }
 
@@ -1692,7 +1402,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             az,
             roll: ws.roll,
             heat: isWrecked ? -1.0 : ws.heat,
-            mesh: meshOf(v.look),
+            mesh: meshOf(axleLook(v.look, foot)),
             state: ws,
           })
         }
@@ -1709,14 +1419,16 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         }
       }
     },
+    warm,
     prepare(to, view, temporal, advanceHistory = true) {
-      preparedAlpha = format !== 'rgba16float' && to.format === 'rgba16float'
-      if (preparedAlpha) alphaPipeline ??= device.createRenderPipeline(wheelColour('rgba16float'))
-      preparedWriteVel = Boolean(temporal?.writeVelocity)
-      if (!active.length) {
+      if (!active.length || !pipeline || !pipelineVel || !wheelMod) {
         lastCount = 0
+        if (active.length) void warm()
         return false
       }
+      preparedAlpha = format !== 'rgba16float' && to.format === 'rgba16float'
+      if (preparedAlpha) alphaPipeline ??= device.createRenderPipeline(wheelColour(wheelMod, 'rgba16float'))
+      preparedWriteVel = Boolean(temporal?.writeVelocity)
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
       if (advanceHistory) lastEye = [ex, ey, ez]
       const fx = view.forward[0], fy = view.forward[1], fz = view.forward[2]
@@ -1826,8 +1538,10 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     },
     record(pass) {
       if (!lastCount) return
+      if (!pipeline || !pipelineVel) return
       pass.setPipeline(preparedAlpha && alphaPipeline ? alphaPipeline : preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(0, bind)
+      pass.setBindGroup(1, worldGroup())
       pass.setVertexBuffer(1, instBuf)
       for (const r of runs) {
         pass.setVertexBuffer(0, r.mesh.buf)

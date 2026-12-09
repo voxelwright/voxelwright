@@ -7,12 +7,14 @@
 //   - A first visit (no save) lands at North Beach, with no car.
 //   - Reduced motion: fewer drops, still pictures.
 //   - A phone held upright lands the same way.
+//   - On a throttled phone with `boards.js` failing, `#loading` stays up until the 3D arrival map is drawn (never
+//     dismissing early onto the blue veil or Ina Coolbrith Park) and the arrival still completes.
 // Frames along the way are saved for looking at (`--shots`).
 //
-//   node test/sf-arrival.mjs [--no-build] [--dist dist-sf] [--shots ~/.village/engine/sf/arrival] [--only desk,first,still,phone] [--headed]
+//   node test/sf-arrival.mjs [--no-build] [--dist dist-sf] [--code <engine folder>] [--shots ~/.village/engine/sf/arrival] [--only desk,first,still,phone,throttled] [--headed]
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
@@ -32,7 +34,9 @@ if (!has('no-build')) {
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })
-const site = await plain(dist, '127.0.0.1', 0)
+// `--code <engine folder>` draws that checkout's page code over the built folder (test/sf-overlay.mjs), so a branch is
+// judged without a release build of its own.
+const site = has('code') ? await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here))) : await plain(dist, '127.0.0.1', 0)
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
 const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
@@ -55,13 +59,22 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
   // The street not in yet, as on the owner's phone (see `trip`): while `__unloaded` says so, the page's core holds
   // nothing in a square round a place, whatever has really come in there. (Only the page's own core: no worker's.)
   await ctx.addInitScript(() => {
-    const real = WebAssembly.instantiateStreaming
-    WebAssembly.instantiateStreaming = async (...a) => {
-      const got = await real.apply(WebAssembly, a), ex = got.instance.exports
-      if (typeof ex.world_kind !== 'function') return got
+    const wrapEx = (ex) => {
+      if (typeof ex.world_kind !== 'function') return ex
       const exports = Object.assign(Object.create(null), ex), kind = ex.world_kind
       exports.world_kind = (x, y, z) => { const h = globalThis.__unloaded; return h && performance.now() < h.until && Math.abs(x - h.x) < h.r && Math.abs(z - h.z) < h.r ? 0 : kind(x, y, z) }
-      return { module: got.module, instance: { exports } }
+      return exports
+    }
+    const real = WebAssembly.instantiateStreaming
+    WebAssembly.instantiateStreaming = async (...a) => {
+      const got = await real.apply(WebAssembly, a)
+      return { module: got.module, instance: { exports: wrapEx(got.instance.exports) } }
+    }
+    const realInst = WebAssembly.instantiate
+    WebAssembly.instantiate = async (...a) => {
+      const got = await realInst.apply(WebAssembly, a)
+      if (a[0] instanceof WebAssembly.Module) return { exports: wrapEx(got.exports) }
+      return { module: got.module, instance: { exports: wrapEx(got.instance.exports) } }
     }
   })
   if (records) await ctx.addInitScript((blob) => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('voxelwright.save', blob); sessionStorage.setItem('seeded', '1') } }, saved(records))
@@ -70,7 +83,10 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
   page.on('pageerror', (e) => errors.push(e.message))
   await page.goto(`${site.url}/sf/index.html`)
   await page.waitForFunction(() => globalThis.engine?.homecoming, null, { timeout: 120_000 })
-  const began = Date.now()
+  // The loader is held over the map until the game is playable (#1063): the arrival's own time starts when it goes.
+  const asked = Date.now()
+  await page.waitForFunction(() => { const l = document.getElementById('loading'); return !l || l.classList.contains('done') || globalThis.engine.homecoming.landed }, null, { timeout: 60_000, polling: 100 })
+  const began = Date.now(), holdMs = began - asked
   const frames = [], held = new Set(), states = new Set()
   let n = 0, hudShown = 0, builtAtLanding = null
   while (Date.now() - began < 40_000) {
@@ -110,7 +126,7 @@ async function arrive(name, { records = null, viewport = { width: 1280, height: 
     const over = [r, g, b].map((v) => v * a + 255 * (1 - a)).map(lin), lum = 0.2126 * over[0] + 0.7152 * over[1] + 0.0722 * over[2]
     return { contrast: 1.05 / (lum + 0.05), plate: st.backgroundColor }
   })
-  return { page, ctx, got, ms, held: [...held], states: [...states], errors, frames, hudShown, builtAtLanding, rise, through, title }
+  return { page, ctx, got, ms, holdMs, held: [...held], states: [...states], errors, frames, hudShown, builtAtLanding, rise, through, title }
 }
 
 /**
@@ -146,7 +162,7 @@ try {
     const r = await arrive('desk', { records: { place: PLACE, car: CAR, visit: { first: Date.now() - 86_400_000, last: Date.now() - 3_600_000, count: 3 } } })
     const { got } = r
     check(got.landed && got.engaged && got.state === 'in', `the arrival lands in the realm (${got.state}, in ${(r.ms / 1000).toFixed(1)} s from ready)`)
-    check(r.ms < 15_000, `it lands within 15 s of the realm being ready (${(r.ms / 1000).toFixed(1)} s)`)
+    check(r.ms < 15_000, `it lands within 15 s of the map being shown (${(r.ms / 1000).toFixed(1)} s; the loader was held ${(r.holdMs / 1000).toFixed(1)} s before it for the game to be playable)`)
     check(got.goal.from === 'saved' && got.dropped >= 3 && got.dropped <= 4, `from the saved place, in ${got.dropped} drops (3 to 4, then the swing)`)
     check(!r.states.some((s) => s.includes('picking')), `the map picker never opened (${r.states.join(', ')})`)
     check(r.held.includes('arrival') && !got.held.includes('arrival'), `nothing is remembered while it plays (${r.held.join(', ')}), and it is let go after (${got.held.join(', ') || 'none'})`)
@@ -200,6 +216,51 @@ try {
     check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)
     await trip(r, 'phone')
     await r.ctx.close()
+  }
+
+  console.log('\nthrottled phone (10 Mbit/s, 80 ms) with boards.js aborted: honest loader + resilient arrival')
+  if (runs('throttled')) {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
+    await ctx.addInitScript(() => {
+      const watch = globalThis.__loaderHonesty = { sawLoading: false, doneAt: null, mapReadyAtDone: false, exploreAtDone: null, veilAfterDone: 0 }
+      const tick = () => {
+        const l = document.getElementById('loading'), e = globalThis.engine
+        if (l) watch.sawLoading = true
+        const done = watch.sawLoading && (!l || l.classList.contains('done'))
+        if (done && watch.doneAt === null) {
+          watch.doneAt = Math.round(performance.now())
+          watch.mapReadyAtDone = Boolean(e?.map?.ready)
+          watch.exploreAtDone = e?.explore?.state ?? null
+        }
+        if (watch.sawLoading && !l && document.getElementById('arrival-veil')) watch.veilAfterDone++
+        if (!e?.homecoming?.landed || e?.explore?.state !== 'in') requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+    })
+    const page = await ctx.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    await ctx.route('**/boards*.js', (r) => r.abort())
+    const cdp = await ctx.newCDPSession(page)
+    await cdp.send('Network.enable')
+    await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 80, downloadThroughput: 10e6 / 8, uploadThroughput: 2e6 / 8 })
+    await page.goto(`${site.url}/sf/index.html`)
+    await page.waitForFunction(() => globalThis.engine?.homecoming?.landed === true && globalThis.engine?.explore?.state === 'in', null, { timeout: 60_000 })
+    const res = await page.evaluate(() => ({
+      honesty: globalThis.__loaderHonesty,
+      engaged: Boolean(globalThis.engine?.first?.engaged),
+      state: globalThis.engine?.explore?.state ?? null,
+      veilLeft: !!document.getElementById('arrival-veil'),
+      loadingLeft: !!document.getElementById('loading'),
+    }))
+    check(res.honesty.doneAt !== null && res.honesty.mapReadyAtDone && res.honesty.exploreAtDone === 'going',
+      `throttled phone: #loading stays up until the 3D arrival map is drawn (doneAt ${res.honesty.doneAt} ms, mapReady ${res.honesty.mapReadyAtDone}, explore ${res.honesty.exploreAtDone})`)
+    check(res.honesty.veilAfterDone === 0 && !res.veilLeft,
+      `throttled phone: #arrival-veil is never left bare after #loading goes (veilAfterDone ${res.honesty.veilAfterDone}, veilLeft ${res.veilLeft})`)
+    check(res.engaged && res.state === 'in',
+      `throttled phone: arrival still completes when boards.js fails (engaged ${res.engaged}, state ${res.state})`)
+    check(errors.length === 0, `throttled phone: no page errors (${errors.slice(0, 3).join(' | ')})`)
+    await ctx.close()
   }
 } finally {
   await browser.close()

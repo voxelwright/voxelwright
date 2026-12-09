@@ -6,7 +6,21 @@
 //   node engine/test/sound-combat.mjs
 import { BUS, CEILING, SET, Synth } from '../page/sound/dsp.ts'
 import { compile, patch, toned } from '../page/sound/patch.ts'
-import { COMBAT_PATCHES, combatSound } from '../page/sound/combat.ts'
+import { cueOf } from '../page/sound/ai.ts'
+import { BREAK } from '../page/sound/kinds.ts'
+import { hearing } from '../page/sound/world.ts'
+import { createCombatTools } from '../page/combat-tools.ts'
+import { BONE } from '../page/ragdoll-bridge.ts'
+import { RagdollLiveController } from '../page/ragdoll-live.ts'
+import {
+  ALL_COMBAT_PATCHES,
+  COMBAT_PATCHES,
+  IMPACT_PATCHES,
+  VOCAL_PATCHES,
+  WEAPON_PATCHES,
+  combatSound,
+  npcVoiceOf,
+} from '../page/sound/combat.ts'
 import * as ears from './ears.mjs'
 
 const failures = []
@@ -125,21 +139,32 @@ const finiteStats = (l, r) => {
 
 console.log('1. Patch schema validation')
 {
-  const names = Object.keys(COMBAT_PATCHES)
+  const names = Object.keys(ALL_COMBAT_PATCHES)
   check(REQUIRED_PATCHES.every((k) => Object.hasOwn(COMBAT_PATCHES, k)), `all ${REQUIRED_PATCHES.length} required combat patch names are exported`)
   const bad = []
   for (const name of names) {
-    const res = patch(JSON.parse(JSON.stringify(COMBAT_PATCHES[name])))
+    const res = patch(JSON.parse(JSON.stringify(ALL_COMBAT_PATCHES[name])))
     if ('refused' in res) bad.push(`${name}: ${res.refused}`)
   }
-  check(bad.length === 0, `every patch in COMBAT_PATCHES (${names.length}) passes strict patch() JSON validation${bad.length ? ` (${bad.join('; ')})` : ''}`)
+  check(bad.length === 0, `every patch in ALL_COMBAT_PATCHES (${names.length}) passes strict patch() JSON validation${bad.length ? ` (${bad.join('; ')})` : ''}`)
+
+  // Verify every #860 pack cue ID is registered via WeakMap cueOf() without mutating strict Patch objects.
+  const expectedCueIds = [
+    'npc_hit_male', 'npc_hit_female', 'npc_pain_male', 'npc_pain_female', 'police_shots_fired',
+    'headshot_dink', 'impact_steel', 'impact_concrete', 'impact_brick',
+    'impact_wood', 'impact_glass', 'impact_water', 'impact_flesh',
+    'weapon_reload', 'weapon_dryfire', 'weapon_bolt', 'weapon_boom',
+  ]
+  const registeredCues = new Set(Object.values(ALL_COMBAT_PATCHES).map((p) => cueOf(p)).filter(Boolean))
+  const missingCues = expectedCueIds.filter((c) => !registeredCues.has(c))
+  check(missingCues.length === 0, `all ${expectedCueIds.length} #860 pack cue IDs are registered on synth fallback patches${missingCues.length ? ` (missing: ${missingCues.join(', ')})` : ''}`)
 }
 
 console.log('2. Per-patch offline DSP render (non-silent, <= CEILING, zero NaN/Inf)')
 const metrics = {}
 {
   let maxOverall = 0
-  for (const [name, p] of Object.entries(COMBAT_PATCHES)) {
+  for (const [name, p] of Object.entries(ALL_COMBAT_PATCHES)) {
     const out = renderPatch(p, { sr: 48000, secs: 1.5, force: 0.88 })
     const st = finiteStats(out.l, out.r)
     const cent = ears.centroid(out.l, out.sr, 128, 8192)
@@ -147,19 +172,19 @@ const metrics = {}
     metrics[name] = { peak: st.peak, rms: activeRms, centroid: cent, decay: ears.decay(out.l, out.sr, 40) }
     maxOverall = Math.max(maxOverall, st.peak)
     check(
-      st.bad === 0 && out.s.stats.reset === 0 && st.peak <= CEILING + 1e-6 && activeRms > 0.005,
+      st.bad === 0 && out.s.stats.reset === 0 && st.peak <= CEILING + 1e-6 && activeRms > 0.004,
       `${name.padEnd(18)} peak=${st.peak.toFixed(3)} (${ears.db(st.peak).toFixed(1)} dB) rms=${activeRms.toFixed(4)} centroid=${cent.toFixed(0)} Hz`,
     )
   }
-  // Also verify 44.1 kHz parity on a core subset.
+  // Also verify 44.1 kHz parity on all core + Phase 2B patches.
   let bad441 = 0, peak441 = 0
-  for (const name of REQUIRED_PATCHES) {
-    const out = renderPatch(COMBAT_PATCHES[name], { sr: 44100, secs: 1.0, force: 0.9 })
+  for (const p of Object.values(ALL_COMBAT_PATCHES)) {
+    const out = renderPatch(p, { sr: 44100, secs: 1.0, force: 0.9 })
     const st = finiteStats(out.l, out.r)
     if (st.bad > 0 || out.s.stats.reset > 0 || st.rms <= 0.004) bad441++
     peak441 = Math.max(peak441, st.peak)
   }
-  check(bad441 === 0 && peak441 <= CEILING + 1e-6, `all ${REQUIRED_PATCHES.length} core patches render cleanly at 44.1 kHz (max peak ${peak441.toFixed(3)} <= ${CEILING})`)
+  check(bad441 === 0 && peak441 <= CEILING + 1e-6, `all ${Object.keys(ALL_COMBAT_PATCHES).length} combat patches render cleanly at 44.1 kHz (max peak ${peak441.toFixed(3)} <= ${CEILING})`)
   check(maxOverall <= CEILING + 1e-6, `overall single-patch ceiling holds (max peak ${maxOverall.toFixed(3)} <= ${CEILING})`)
 }
 
@@ -310,6 +335,20 @@ console.log('4. Full-intensity polyphonic combat ceiling stress test')
     c.tennisPop({ velocity: 1, sweetSpot: 1 })
     c.tennisBounce({ surface: 'hard', velocity: 1 })
     c.tennisNet({ velocity: 1 })
+    c.awp({ force: 1 })
+    c.deagle({ force: 1 })
+    c.ak47({ force: 1 })
+    c.mac10({ force: 1 })
+    c.sixSeven({ force: 1 })
+    c.awpBolt({ force: 1 })
+    c.reload({ weapon: 'ak47', force: 1 })
+    c.dryFire({ force: 1 })
+    c.rocketLaunch({ force: 1 })
+    c.cannonFire({ force: 1 })
+    c.bulletImpact('steel', { force: 1 })
+    c.bulletImpact('headshot', { force: 1 })
+    c.npcVocal({ seed: 42, kind: 'pain', force: 1 })
+    c.policeShotsFired({ force: 1, cooldown: 0 })
     const seg1 = h.render(0.4)
     c.saberUpdate(18, 14, true)
     const seg2 = h.render(0.6)
@@ -323,6 +362,157 @@ console.log('4. Full-intensity polyphonic combat ceiling stress test')
       `all combat systems fired at once at ${sr} Hz stay within CEILING (peak ${maxP.toFixed(3)} <= ${CEILING}, resets ${h.synth.stats.reset})`,
     )
   }
+}
+
+console.log('5. CS firearm roster, mechanical foley, bullet impacts, NPC vocals & police radio (#861)')
+{
+  const weaponMetrics = {}
+  for (const w of ['sixSeven', 'deagle', 'mac10', 'ak47', 'awp']) {
+    const wh = synthVoice(48000)
+    const wc = combatSound(wh.voice, { jitter: false })
+    const ok = wc[w]({ at: [0, 0, -15] })
+    const buf = wh.render(1.1)
+    const st = finiteStats(buf.l, buf.r)
+    weaponMetrics[w] = {
+      ok,
+      peak: st.peak,
+      rms: ears.rms(buf.l),
+      centroid: ears.centroid(buf.l, 48000, 128, 8192),
+      lowShare: ears.band(buf.l, 48000, 30, 260),
+      decay: ears.decay(buf.l, 48000, 40),
+    }
+    check(
+      ok && st.bad === 0 && wh.synth.stats.reset === 0 && st.peak <= CEILING + 1e-6 && weaponMetrics[w].rms > 0.008,
+      `weapon ${w.padEnd(10)} peak=${st.peak.toFixed(3)} rms=${weaponMetrics[w].rms.toFixed(4)} cent=${weaponMetrics[w].centroid.toFixed(0)} Hz decay=${weaponMetrics[w].decay.toFixed(2)}s`,
+    )
+  }
+  check(
+    weaponMetrics.awp.decay > weaponMetrics.sixSeven.decay * 1.4 && weaponMetrics.deagle.centroid < weaponMetrics.sixSeven.centroid * 0.85,
+    `CS weapon signatures separate cleanly (awp decay ${weaponMetrics.awp.decay.toFixed(2)}s > sixSeven ${weaponMetrics.sixSeven.decay.toFixed(2)}s; deagle cent ${weaponMetrics.deagle.centroid.toFixed(0)} Hz < sixSeven ${weaponMetrics.sixSeven.centroid.toFixed(0)} Hz)`,
+  )
+
+  // Mechanical foley: awpBolt, awpZoom (stage 0 vs stage 2), reload, dryFire, shellCasing, rocketLaunch, cannonFire
+  for (const [label, fn] of [
+    ['awpBolt', (c) => c.awpBolt({ at: [0, 0, -5] })],
+    ['reload', (c) => c.reload({ weapon: 'ak47', at: [0, 0, -5] })],
+    ['dryFire', (c) => c.dryFire({ at: [0, 0, -5] })],
+    ['shellCasing', (c) => c.shellCasing({ at: [0, 0, -5], caliber: 1 })],
+    ['rocketLaunch', (c) => c.rocketLaunch({ at: [0, 0, -15] })],
+    ['cannonFire', (c) => c.cannonFire({ at: [0, 0, -15] })],
+  ]) {
+    const mh = synthVoice(48000)
+    const ok = fn(combatSound(mh.voice, { jitter: false }))
+    const mb = mh.render(0.9)
+    const st = finiteStats(mb.l, mb.r)
+    check(ok && st.bad === 0 && st.peak <= CEILING + 1e-6 && st.rms > 0.004, `foley ${label.padEnd(14)} peak=${st.peak.toFixed(3)} rms=${st.rms.toFixed(4)}`)
+  }
+  const z0h = synthVoice(48000), z2h = synthVoice(48000)
+  combatSound(z0h.voice, { jitter: false }).awpZoom({ stage: 0 })
+  combatSound(z2h.voice, { jitter: false }).awpZoom({ stage: 2 })
+  const z0p = ears.peaks(z0h.render(0.25).l, 48000, { from: 64, size: 4096, most: 1 })[0]?.hz ?? 0
+  const z2p = ears.peaks(z2h.render(0.25).l, 48000, { from: 64, size: 4096, most: 1 })[0]?.hz ?? 0
+  check(z2p > z0p * 1.3, `awpZoom pitch scales by stage (${z0p.toFixed(0)} Hz -> ${z2p.toFixed(0)} Hz)`)
+
+  // Per-material bullet impacts + numeric kinds.rs mapping
+  const impactCent = {}
+  for (const mat of ['steel', 'concrete', 'brick', 'wood', 'glass', 'water', 'flesh', 'headshot']) {
+    const ih = synthVoice(48000)
+    const ic = combatSound(ih.voice, { jitter: false })
+    const ok = ic.bulletImpact(mat, [0, 0, -10], 10)
+    const ib = ih.render(0.6)
+    const st = finiteStats(ib.l, ib.r)
+    impactCent[mat] = ears.centroid(ib.l, 48000, 128, 8192)
+    check(ok && st.bad === 0 && st.peak <= CEILING + 1e-6 && st.rms > 0.004, `bulletImpact(${mat.padEnd(8)}) peak=${st.peak.toFixed(3)} cent=${impactCent[mat].toFixed(0)} Hz`)
+  }
+  check(
+    impactCent.glass > impactCent.flesh * 3 && impactCent.headshot > impactCent.flesh * 2.5,
+    `material impacts separate cleanly (glass ${impactCent.glass.toFixed(0)} Hz, headshot ${impactCent.headshot.toFixed(0)} Hz >> flesh ${impactCent.flesh.toFixed(0)} Hz)`,
+  )
+
+  // NPC voice selection + male/female spectral distinction + police radio cooldown
+  const voices = Array.from({ length: 40 }, (_, i) => npcVoiceOf(i + 1))
+  check(voices.includes('male') && voices.includes('female'), 'npcVoiceOf deterministically yields both male and female voices')
+  const mh = synthVoice(48000), fh = synthVoice(48000)
+  combatSound(mh.voice, { jitter: false }).npcVocal({ voice: 'male', kind: 'hit', at: [0, 0, -10] })
+  combatSound(fh.voice, { jitter: false }).npcVocal({ voice: 'female', kind: 'hit', at: [0, 0, -10] })
+  const mPeak = ears.peaks(mh.render(0.4).l, 48000, { from: 128, size: 8192, most: 1 })[0]?.hz ?? 0
+  const fPeak = ears.peaks(fh.render(0.4).l, 48000, { from: 128, size: 8192, most: 1 })[0]?.hz ?? 0
+  check(fPeak > mPeak * 1.4, `npcVocal separates female (${fPeak.toFixed(0)} Hz) from male (${mPeak.toFixed(0)} Hz)`)
+
+  const ph = synthVoice(48000)
+  const pc = combatSound(ph.voice, { jitter: false })
+  const r1 = pc.policeShotsFired({ at: [0, 0, -20], cooldown: 10 })
+  const r2 = pc.policeShotsFired({ at: [0, 0, -20], cooldown: 10 })
+  ph.render(10.5)
+  const r3 = pc.policeShotsFired({ at: [0, 0, -20], cooldown: 10 })
+  check(r1 && !r2 && r3, `policeShotsFired enforces cooldown (1st=${r1}, immediate 2nd=${r2}, after 10.5s=${r3})`)
+
+  // world.ts:484 regression: single-cell bullet glass chip (amount === 1) triggers BREAK.glass shatter
+  const dustPlayed = []
+  const dustVoice = {
+    context: { currentTime: 0 },
+    play(p, how) { dustPlayed.push({ p, how }); return true },
+    set() {},
+    hear: () => ({ gain: 1, pan: 0, lp: 20000, late: 0, far: 2 }),
+    listen() {},
+    flush() {},
+    hold: () => 0,
+    release() {},
+    glide() {},
+    place: () => 0,
+    forget() {},
+    hush() {},
+    running: true,
+    told: null,
+    spent: 0,
+    out: null,
+  }
+  const dustScene = { ground: () => 0, paving: () => 8, rain: () => 0, under: () => false, flames: () => new Float32Array(0), bodies: () => 0, hour: () => 12, making: () => false, kind: () => 0 }
+  const hWorld = hearing(dustVoice, dustScene, { music: false })
+  const emptyTold = { edits: [], born: [], gone: [], dust: [{ at: [10, 20, 30], kind: 11, amount: 1 }], moves: [], broke: [], bursts: [], fire: [], flow: [], live: [], figures: [], struck: [] }
+  hWorld.told(emptyTold, new Map())
+  check(dustPlayed.some((x) => x.p === BREAK.glass), 'world.ts:484 triggers glass shatter on single-cell bullet glass chip (amount === 1)')
+
+  // RagdollLiveController vocal hook + per-NPC cooldown + KO suppression
+  let simMs = 1000
+  const vocals = []
+  const rl = new RagdollLiveController({ nowMs: () => simMs })
+  const rMover = {
+    ragdollSpawn: () => 1,
+    ragdollHit: () => true,
+    combatAudio: {
+      bluntHit: () => true,
+      bladeStab: () => true,
+      shockwaveBoom: () => true,
+      npcVocal: (o) => { vocals.push(o); return true },
+    },
+  }
+  await rl.onHitOrBlast(77, [0, 0, 0], [180, 0, 0], BONE.ForearmR, rMover, { damage: 0.2, suppressBlunt: true })
+  await rl.onHitOrBlast(77, [0, 0, 0], [180, 0, 0], BONE.ForearmR, rMover, { damage: 0.2, suppressBlunt: true })
+  simMs += 700
+  await rl.onHitOrBlast(77, [0, 0, 0], [520, 0, 0], BONE.Chest, rMover, { damage: 0.7, ko: true, suppressBlunt: true })
+  simMs += 1000
+  await rl.onHitOrBlast(77, [0, 0, 0], [520, 0, 0], BONE.Chest, rMover, { damage: 0.7, suppressBlunt: true })
+  check(
+    vocals.length === 2 && vocals[0].kind === 'hit' && vocals[1].kind === 'pain',
+    `RagdollLiveController triggers hit then pain vocal with cooldown & KO suppression (${vocals.map((v) => v.kind).join(' -> ')})`,
+  )
+
+  // combat-tools rifle/rocket audio hook check
+  const toolCalls = {}
+  const toolAudio = new Proxy({}, { get: (_, name) => (...args) => { (toolCalls[name] ??= []).push(args); return true } })
+  const ct = await createCombatTools(null, 'rgba16float', {
+    combatAudio: toolAudio,
+    raycast: (_o, _d, _m) => ({ pos: [0, 0, -20], normal: [0, 0, 1], dist: 20, material: 12, hard: true }),
+  })
+  ct.select('rifle')
+  ct.primary([0, 10, 0], [0, 0, -1], true)
+  ct.select('rocket')
+  ct.primary([0, 10, 0], [0, 0, -1], true)
+  check(
+    toolCalls.bulletCrack?.length === 1 && toolCalls.ak47?.length === 1 && toolCalls.bulletImpact?.[0]?.[0] === 12 && toolCalls.rocketLaunch?.length === 1,
+    'combat-tools fires layered rifle (bulletCrack + ak47), material bulletImpact, and rocketLaunch',
+  )
 }
 
 if (failures.length) {

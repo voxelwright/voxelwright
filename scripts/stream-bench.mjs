@@ -286,7 +286,8 @@ try {
   page.on('pageerror', (e) => say(`page error: ${e.message}`))
   say(`opening ${address}`)
   await page.goto(address, { waitUntil: 'domcontentloaded', timeout: 120_000 })
-  await page.waitForFunction(() => Boolean(globalThis.engine?.world), null, { timeout: 180_000 })
+  await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || Boolean(globalThis.engine?.world && globalThis.engine?.explore), null, { timeout: 180_000 })
+  if (await page.evaluate(() => document.documentElement?.dataset?.failed === '1')) throw new Error('the page failed during boot')
   say('the page is up; waiting for the first whole view')
   await page.evaluate(async () => {
     if (globalThis.engine.studio) return
@@ -318,7 +319,9 @@ try {
     let opened = false
     for (let tries = 0; tries < 3 && !opened; tries++) {
       await page.keyboard.press('F6')
-      opened = await page.waitForFunction(() => globalThis.engine.features.get('racing').menu?.isOpen, null, { timeout: 15_000 }).then(() => true, () => false)
+      opened = await page.waitForFunction(() => {
+        try { return Boolean(globalThis.engine?.features?.get?.('racing')?.menu?.isOpen) } catch { return false }
+      }, null, { timeout: 15_000 }).then(() => true, () => false)
     }
     if (!opened) throw new Error('F6 did not open the Quick Race menu')
     const picked = await racing((id) => { const m = globalThis.engine.features.get('racing').menu; m.select({ course: id }); return m.selection.course }, opt.course)

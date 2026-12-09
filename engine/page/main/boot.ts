@@ -1,0 +1,956 @@
+// Early lobby join gating, GPU + WASM core boot, quality/tier resolution, WASM budgets,
+// arrival coordinates, World creation, opening frustum, and pass-flag setup extracted from `engine/page/main.ts`.
+import { openGpu, type Gpu } from '../../probe/gpu.ts'
+import { describe, environment, type Report } from '../../probe/tell.ts'
+import type { AdapterHints } from '../auto-detect.ts'
+import { resolveBootAutoDetect, type BootAutoDetectResult } from '../auto-detect-runtime.ts'
+import {
+  BUDGET,
+  budgetTierFor,
+  capCanvasSize,
+  DEVICE,
+  near,
+  need,
+  ON as BAY_ON,
+  open,
+  setBudgetTier,
+  setTaken,
+  setTileArrived,
+  START as BAY_START,
+  STREAM,
+  TIER,
+  TIER_CODE,
+  where,
+} from '../bay.ts'
+import type { Door } from '../door.ts'
+import type { Edit } from '../edits.ts'
+import { isEnvProbeSize, type EnvProbeSize } from '../env-probe.ts'
+import { samePath } from '../far.ts'
+import { useFineCore } from '../fine-core.ts'
+import { probeGpuCapacity } from '../gpu-probe.ts'
+import type { Hud } from '../hud.ts'
+import type { Input } from '../input.ts'
+import { unseen } from '../landing-view.ts'
+import { loading } from '../loading.ts'
+import { LOCAL, MASTER, MASTER_NAMED, RULES } from '../local.ts'
+import { bounded, FINE_ASKED, MAX_LEVELS } from '../march.ts'
+import {
+  detectQualityTier,
+  parseQualityTier,
+  parseTier,
+  qualityFeaturesOf,
+  qualitySpecFor,
+  QUALITY_SPECS,
+  readResolutionPrefs,
+  type BudgetTier,
+  type QualityFeatures,
+  type QualitySpec,
+  type QualityTier,
+} from '../perf-mode.ts'
+import type { PodiumHost } from '../podium.ts'
+import { save } from '../save.ts'
+import { setSunSide } from '../sun.ts'
+import { UPSCALE_MODES, type UpscaleMode } from '../taa-config.ts'
+import { mergeRows } from '../tidy.ts'
+import { SIDE, World } from '../world.ts'
+import { FINE, M, type Core } from './types.ts'
+
+declare global {
+  var VW_LANDING: boolean | undefined
+}
+
+const numbers = (query: URLSearchParams, name: string, fallback: number[]): number[] =>
+  query.get(name)?.split(',').map(Number) ?? fallback
+
+export const legacyPresetOf = (s: string | null): QualityTier | null =>
+  s === 'low' ? 'min' : s === 'medium' ? 'med' : s === 'high' ? 'high' : parseQualityTier(s)
+
+export const legacyFeaturesOf = (s: string | null): Partial<QualityFeatures> | undefined =>
+  s === 'low'
+    ? { shadows: false, mirrors: false, volumetrics: false, gi: false }
+    : s === 'medium'
+      ? { shadows: true, mirrors: false, volumetrics: true, gi: false }
+      : s === 'high'
+        ? { shadows: true, mirrors: true, volumetrics: true, gi: true }
+        : undefined
+
+/** The governor's range for an upscaler and quality tier: Performance goes below the tier's minimum only with TSR (#704). */
+export function scaleRangeFor(mode: UpscaleMode, tier: QualityTier, fastShade: boolean, phone = DEVICE === 'phone') {
+  const ultraFloor = tier === 'ultra' && !fastShade && !phone
+  const min = ultraFloor ? Math.max(BUDGET.minRenderScale, QUALITY_SPECS[tier].minRenderScale) : BUDGET.minRenderScale
+  return {
+    min,
+    max: BUDGET.maxRenderScale,
+    quality: BUDGET.qualityRenderScale,
+    driveMin: !ultraFloor && mode === 'tsr' ? BUDGET.driveMinRenderScale : min,
+  }
+}
+
+/** Env-probe cubemap face size by tier (capped by device class: phone 64, tablet/xr 128). */
+export function probeSizeFor(tier: QualityTier, phone: boolean, budgetTier: BudgetTier): EnvProbeSize {
+  const s = QUALITY_SPECS[tier].envProbeSize
+  if (phone) return 64
+  if (budgetTier === 'tablet' || budgetTier === 'xr') return (s > 128 ? 128 : s) as EnvProbeSize
+  return s
+}
+
+export interface CoreHandle {
+  readonly core: Core
+  getInner(): Core
+  swapInner(next: Core): void
+}
+
+/**
+ * Wraps the page's WASM core behind a handle that stays the same when the core is built again and swapped in (#264):
+ * whoever was handed `core`, or one of its functions, goes on using the one that is in.
+ * Fixed-arity dispatch avoids per-call rest-args array allocations and dynamic `inner[k]` lookups on hot Wasm queries.
+ */
+export function createCoreHandle(innerInit: Core): CoreHandle {
+  let inner = innerInit
+  const rebindCore: (() => void)[] = []
+  const CORE_ARITY: Record<string, number> = {
+    world_forget: 0,
+    merged_words: 0,
+    fine_refused: 0,
+    edits_room: 1,
+    world_edit: 1,
+    world_podium: 1,
+    world_memory_budget: 1,
+    core_mem_stat: 1,
+    fine_cells: 1,
+    ground_at: 2,
+    top_at: 2,
+    feet_at: 2,
+    paving_at: 2,
+    bay_tunnel_y: 2,
+    hero_night: 2,
+    hero_reach: 2,
+    world_kind: 3,
+    world_solid: 3,
+    town_shop_front: 3,
+    bay_bridge_y: 3,
+    world_under: 4,
+    world_budget: 4,
+    world_regrow: 4,
+    make_sector: 4,
+  }
+  const core = Object.defineProperties(
+    {},
+    Object.fromEntries(
+      Object.keys(inner).map((k) => {
+        const raw = (inner as unknown as Record<string, unknown>)[k]
+        if (typeof raw !== 'function') return [k, { get: () => (inner as unknown as Record<string, unknown>)[k] }]
+        let fn = raw as (...a: number[]) => number
+        rebindCore.push(() => {
+          fn = (inner as unknown as Record<string, (...a: number[]) => number>)[k]
+        })
+        const arity = CORE_ARITY[k]
+        const value =
+          arity === 0
+            ? () => (fn as () => number)()
+            : arity === 1
+              ? (a: number) => (fn as (a: number) => number)(a)
+              : arity === 2
+                ? (a: number, b: number) => (fn as (a: number, b: number) => number)(a, b)
+                : arity === 3
+                  ? (a: number, b: number, c: number) => (fn as (a: number, b: number, c: number) => number)(a, b, c)
+                  : arity === 4
+                    ? (a: number, b: number, c: number, d: number) =>
+                        (fn as (a: number, b: number, c: number, d: number) => number)(a, b, c, d)
+                    : (...a: number[]) => fn(...a)
+        return [k, { value }]
+      }),
+    ),
+  ) as Core
+  return {
+    core,
+    getInner: () => inner,
+    swapInner: (next: Core) => {
+      inner = next
+      for (let i = 0; i < rebindCore.length; i++) rebindCore[i]()
+    },
+  }
+}
+
+export interface JoinTicket {
+  readonly lobby: string
+  readonly name: string | null
+  readonly label: string
+}
+
+export interface LobbyJoinDeps {
+  readonly query: URLSearchParams
+  readonly over: Hud
+  readonly controls: Input
+}
+
+export interface LobbyJoinResult {
+  readonly masterAt: URL | null
+  readonly agreed: (what: 'join' | 'list') => boolean
+  readonly askedYes: boolean
+  readonly ticket: JoinTicket | null
+  readonly joined: Door | null
+}
+
+/**
+ * Applies `?delivery=1` / `?intro=1` opening coordinate hints and resolves early lobby join gating (#526, #711, #712)
+ * before GPU/WASM initialization creates the world.
+ */
+export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinResult> {
+  const { query, over, controls } = deps
+  // `?delivery=1` (#711) opens on South Van Ness, where the K3's delivery starts (garages.ts `DELIVERY_START`).
+  if (query.get('delivery') === '1' && !query.has('at')) {
+    const { DELIVERY_START } = await import('../garages.ts')
+    query.set('at', `${DELIVERY_START.x},8,${DELIVERY_START.z}`)
+    query.set('look', '0,-8')
+  }
+  // `?intro=1` (#712) opens on the Bay Bridge where the chase starts (intro/chase.ts `START_M`, or `?from=<metres>`).
+  if (query.get('intro') === '1' && !query.has('at')) {
+    const { Route, START_M } = await import('../intro/chase.ts')
+    const p = new Route().spot(Number(query.get('from') ?? START_M) * 10)
+    query.set('at', `${(p.x / 10).toFixed(1)},70,${(p.z / 10).toFixed(1)}`)
+    query.set('look', `${((Math.atan2(p.dx, -p.dz) * 180) / Math.PI).toFixed(0)},-8`)
+  }
+  // A lobby (#526): a world on someone else's machine, joined through its door (door.ts) before anything is made; a join that fails says why and the page goes on alone.
+  // Only where the realm's rule allows (local.ts `MASTER`): a link alone takes nobody into a stranger's server. The way
+  // in is the server list (lobbies.ts), which loads the page again with the lobby chosen in this tab's ticket, taken and
+  // forgotten here; an address names one only in a realm's preview (`?lobby=`, for the checks and the console).
+  /**
+   * Where a request to the master would go, read as the browser reads it (against this page: `//host` and a bare path
+   * are addresses too), or null where it is no address and nothing can be sent. The question shows its host only, so
+   * nothing a link's author wrote reaches the question but a host name.
+   */
+  const masterAt = (() => {
+    try {
+      const u = new URL(MASTER ?? '', location.href)
+      return /^https?:$/.test(u.protocol) ? u : null
+    } catch {
+      return null
+    }
+  })()
+  /**
+   * Whether the visitor agrees to a master the address named (local.ts `MASTER_NAMED`): asked once a tab for that
+   * master, before anything is sent to it. One this site's realm names, one on this site, or the engine's own page,
+   * needs no asking.
+   */
+  /** Whether the visitor answered the question yes in this load: a join they chose, as the list's own is (`ticket`). */
+  let askedYes = false
+  const agreed = (what: 'join' | 'list'): boolean => {
+    if (!MASTER_NAMED || !masterAt || masterAt.origin === location.origin) return true
+    const masterHost = masterAt.host
+    const kept = 'village.master.agreed'
+    try {
+      if (sessionStorage.getItem(kept) === MASTER) return true
+    } catch {
+      /* nothing kept: asked each time */
+    }
+    // The browser's own question: it is asked before the page has drawn anything of its own to ask on (the bar and its
+    // cards are hidden in the first view, hud.ts), and where a browser will not show it the answer is no.
+    const yes = globalThis.confirm(
+      what === 'join'
+        ? `This link wants to take you into a server found through ${masterHost}.\n\nThat is not this site. Servers run on players' own machines: the host will see your address and what you do there.\n\nJoin it?`
+        : `The link you followed names a server list at ${masterHost}.\n\nThat is not this site: it, and any server you join from it, will see your address.\n\nShow it?`,
+    )
+    if (!yes) return false
+    askedYes = true
+    try {
+      sessionStorage.setItem(kept, MASTER!)
+    } catch {
+      /* asked again next time */
+    }
+    return true
+  }
+  const ticket = ((): JoinTicket | null => {
+    try {
+      const t = sessionStorage.getItem('village.join')
+      sessionStorage.removeItem('village.join')
+      const v = t ? JSON.parse(t) : null
+      return MASTER && v && v.master === MASTER && typeof v.lobby === 'string' && Math.abs(Date.now() - v.at) < 60_000
+        ? { lobby: String(v.lobby), name: typeof v.name === 'string' ? v.name : null, label: String(v.label ?? '') }
+        : null
+    } catch {
+      return null
+    }
+  })()
+  const joined = ticket
+    ? await import('../lobbies.ts').then((l) => l.arrive({ master: MASTER!, ...ticket, hud: over, input: controls }))
+    : // (In a realm a link is not a choice: found on the live preview on November 25, a link with a master and a lobby
+      // had the page ask that master and join that server with no click. It asks first now, and says whose it is;
+      // until the visitor agrees nothing is sent to either, and the door's code is not fetched.)
+      query.has('lobby') && MASTER && RULES.lobbies === 'preview' && agreed('join')
+      ? await import('../door.ts').then((d) =>
+          d.enter({ master: MASTER!, lobby: query.get('lobby')!, name: query.get('name') }).then(
+            (door) => {
+              door.ongone = d.notice
+              door.ontold = (t) => over.notice(`The server says: ${t}`, 6000)
+              return door
+            },
+            (e: Error) => {
+              d.notice(e.message)
+              return null
+            },
+          ),
+        )
+      : null
+  return {
+    masterAt,
+    agreed,
+    get askedYes() {
+      return askedYes
+    },
+    ticket,
+    joined,
+  }
+}
+
+/** Opens the WebGPU adapter/device and the page's WASM core in parallel (#83). */
+export async function openGpuAndCore(): Promise<{ gpu: Gpu; innerInit: Core }> {
+  // Open GPU and the page's WASM core in parallel so core compilation overlaps adapter/device creation (#83).
+  // Defer awaiting kerbs.bin + bridges.bin so GPU pipelines, worker spin-up, and initial tiles overlap survey downloads.
+  const [gpu, innerInit] = await Promise.all([
+    openGpu(),
+    open<Core>(new URL('../core.wasm', import.meta.url).href, { deferSurvey: true }),
+  ])
+  useFineCore(innerInit)
+  return { gpu, innerInit }
+}
+
+export interface BootWorldDeps {
+  readonly gpu: Gpu
+  readonly innerInit: Core
+  readonly query: URLSearchParams
+  readonly canvas: HTMLCanvasElement
+  readonly laid: { readonly w: number; readonly h: number }
+  readonly phone: boolean
+  readonly stageWorkbench: boolean
+  readonly podiumActive: boolean
+  readonly podiumHost?: PodiumHost | undefined
+  readonly report: Pick<Report, 'env'> & { faults?: unknown }
+  readonly isLost: () => boolean
+}
+
+export interface BootWorldResult {
+  readonly device: GPUDevice
+  readonly context: GPUCanvasContext
+  readonly setPortal: (on: boolean) => void
+  readonly getPortalAlpha: () => boolean
+  readonly core: Core
+  getInner(): Core
+  swapInner(next: Core): void
+  readonly adapterHints: AdapterHints
+  readonly initDpr: number
+  readonly bootDisplay: {
+    readonly cssWidth: number
+    readonly cssHeight: number
+    readonly dpr: number
+    readonly refreshHz: number
+  }
+  readonly hasCompute: boolean
+  readonly bootAuto: BootAutoDetectResult
+  readonly hasExplicitTier: boolean
+  readonly hasSavedTier: boolean
+  readonly budgetTier: BudgetTier
+  autoTier: QualityTier
+  readonly savedResPrefs: ReturnType<typeof readResolutionPrefs>
+  readonly savedLegacyGfx: string | null
+  readonly savedUpPrefs: { mode?: unknown; sharpness?: unknown } | null
+  readonly savedBlurPref: string | null
+  readonly tierPinned: boolean
+  readonly bootTier: QualityTier
+  readonly bootFeatures: QualityFeatures
+  readonly bootSpec: QualitySpec
+  readonly MAIN_BUDGET: { readonly tier: 0 | 1 | 2; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
+  readonly MOVER_BUDGET: { readonly tier: 0 | 1 | 2; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
+  readonly applyMainBudget: () => void
+  readonly nearMain: (c: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
+  readonly upright: { yaw?: number; pitch?: number; fov?: number } | undefined
+  readonly directLL: boolean
+  readonly arrive: { readonly at: [number, number] | [number, number, number]; readonly yaw: number; readonly pitch: number } | null
+  readonly startX: number
+  readonly startZ: number
+  readonly underfootPromise: Promise<boolean>
+  readonly releasedPromise: Promise<Awaited<ReturnType<typeof where>> | null>
+  readonly grid: [number, number, number]
+  readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
+  readonly world: World
+  readonly farAsked: string | null
+  readonly expectFar: boolean
+  readonly askNowDefault: boolean
+  readonly earlyAt: number[]
+  readonly earlyLook: number[]
+  readonly earlyFov: number
+  readonly earlyYaw: number
+  readonly earlyPitch: number
+  readonly earlyEye: readonly [number, number, number]
+  readonly applyOpeningFrustum: (eye: readonly [number, number, number], yaw: number, pitch: number, fovDeg: number) => void
+  activeMaxCanvasPixels: number
+  readonly initMax: [number, number]
+  readonly initRenderScale: number
+  readonly renderMax: [number, number]
+  readonly halfInitMax: [number, number]
+  readonly taaAsked: boolean
+  readonly upscalePinned: boolean
+  upscaleMode: UpscaleMode
+  readonly scaleRangeFor: (
+    mode: UpscaleMode,
+    tier?: QualityTier,
+    fastShade?: boolean,
+  ) => { readonly min: number; readonly max: number; readonly quality: number; readonly driveMin: number }
+  taaEnabled: boolean
+  readonly sharpPinned: boolean
+  taaSharpness: number
+  userSetUpscale: boolean
+  userSetSharpness: boolean
+  userSetMotionBlur: boolean
+  readonly clusterLightsAsked: boolean
+  readonly dynShadowsParam: string | null
+  readonly dynShadowsAsked: boolean
+  readonly skyLutAsked: boolean
+  readonly volCloudsParam: string | null
+  readonly volCloudsAsked: boolean
+  readonly froxelFogParam: string | null
+  readonly froxelFogAsked: boolean
+  readonly giParam: string | null
+  readonly restirParam: string | null
+  readonly gtaoParam: string | null
+  readonly fastShadeParam: string | null
+  readonly autotileParam: string | null
+  readonly splitReflParam: string | null
+  readonly giAlloc: boolean
+  readonly restirAlloc: boolean
+  readonly gtaoAlloc: boolean
+  readonly sparseVisAlloc: boolean
+  readonly splitReflAlloc: boolean
+  readonly bootFastShade: boolean
+  readonly bootAutotile: boolean
+  giOverride: boolean | null
+  restirOverride: boolean | null
+  clusterLightsEnabled: boolean
+  dynShadowsEnabled: boolean
+  skyLutEnabled: boolean
+  volCloudsEnabled: boolean
+  froxelFogEnabled: boolean
+  readonly probeSizeAsked: number
+  readonly probeSizeFor: (tier: QualityTier) => EnvProbeSize
+  readonly envProbeSize: EnvProbeSize
+  readonly eagerAll: boolean
+  readonly eagerTaa: boolean
+  readonly eagerDynShadows: boolean
+  readonly eagerSkyLut: boolean
+  readonly eagerVolClouds: boolean
+  readonly eagerFroxelFog: boolean
+  readonly eagerGi: boolean
+  readonly eagerRestir: boolean
+  readonly eagerCluster: boolean
+  readonly eagerGtao: boolean
+  readonly eagerFog: boolean
+  readonly eagerSpace: boolean
+  readonly eagerNight: boolean
+  readonly deferPass: { readonly defer: boolean }
+}
+
+/**
+ * Configures the WebGPU canvas, wraps the hot-swappable WASM core proxy, resolves auto-detected quality tiers
+ * and saved preferences, sets WASM budgets, builds `World`, resolves arrival coordinates, and applies the opening frustum.
+ */
+export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorldResult> {
+  const { gpu, innerInit, query, canvas, laid, phone, stageWorkbench, podiumActive, podiumHost, report, isLost } = deps
+  const { device } = gpu
+  void describe(gpu).then(
+    (info) => {
+      report.env.gpu = info
+    },
+    () => {},
+  )
+  report.faults = gpu.faults
+  const context = canvas.getContext('webgpu')!
+  let portalAlpha = false
+  const setPortal = (on: boolean) => {
+    if (portalAlpha === on) return
+    portalAlpha = on
+    context.configure({ device, format: gpu.format, alphaMode: on ? 'premultiplied' : 'opaque' })
+  }
+  context.configure({ device, format: gpu.format, alphaMode: 'opaque' })
+
+  const { core, getInner, swapInner } = createCoreHandle(innerInit)
+
+  // Resolve hardware memory ceiling, GPU/display auto-detect tier, and saved/URL overrides before allocating World, workers, SunMaps, or GPU passes (#704, #811).
+  const adapterInfo = (gpu.adapter as GPUAdapter & { info?: GPUAdapterInfo }).info
+  const adapterFallback = (gpu.adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter
+  const hasCompute = typeof device.createComputePipelineAsync === 'function'
+  const adapterHints: AdapterHints = {
+    vendor: adapterInfo?.vendor,
+    architecture: adapterInfo?.architecture,
+    device: adapterInfo?.device,
+    description: adapterInfo?.description,
+    isFallbackAdapter: adapterFallback,
+    hasCompute,
+    canF16: gpu.canF16,
+    maxTextureDimension2D: gpu.adapter.limits.maxTextureDimension2D,
+    maxBufferSize: gpu.adapter.limits.maxBufferSize,
+    maxStorageBufferBindingSize: gpu.adapter.limits.maxStorageBufferBindingSize,
+  }
+  const initDpr = Math.min(devicePixelRatio || 1, 2)
+  const bootDisplay = {
+    cssWidth: laid.w || innerWidth || 1280,
+    cssHeight: laid.h || innerHeight || 720,
+    dpr: initDpr,
+    refreshHz: 60,
+  }
+  const bootAuto = await resolveBootAutoDetect({
+    gpu,
+    adapterHints,
+    memoryEnv: {
+      touch: navigator.maxTouchPoints ?? 0,
+      shortSide: Math.min(globalThis.screen?.width ?? 1e4, globalThis.screen?.height ?? 1e4),
+      ua: navigator.userAgent ?? '',
+      hasUaData: 'userAgentData' in navigator,
+      deviceMemory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory,
+      hardwareConcurrency: navigator.hardwareConcurrency,
+      maxBufferSize: gpu.adapter.limits.maxBufferSize,
+      override: query.get('tier'),
+    },
+    display: bootDisplay,
+    storage: save.prefs,
+    query,
+    isWebdriver: Boolean(navigator.webdriver),
+    isHidden: document.hidden,
+    isLost,
+    probe: probeGpuCapacity,
+  })
+  const explicitTierOverride = query.get('tier')
+  const hasExplicitTier = Boolean(explicitTierOverride && explicitTierOverride !== 'auto')
+  const savedTierChoice = save.prefs.getItem('vw.tier')
+  const hasSavedTier = Boolean(!hasExplicitTier && explicitTierOverride !== 'auto' && savedTierChoice && savedTierChoice !== 'auto')
+  const legacyBudgetTier = budgetTierFor(TIER, { adapterInfo, limits: gpu.adapter.limits, isFallbackAdapter: adapterFallback })
+  const budgetTier =
+    hasExplicitTier || hasSavedTier
+      ? legacyBudgetTier
+      : bootAuto.memoryTier === 'constrained'
+        ? 'phone'
+        : bootAuto.qualityTier === 'min'
+          ? 'igpu'
+          : bootAuto.budgetTier
+  setBudgetTier(budgetTier)
+  const autoTier: QualityTier = hasExplicitTier || hasSavedTier ? detectQualityTier(budgetTier) : bootAuto.qualityTier
+  let savedResPrefs: ReturnType<typeof readResolutionPrefs> = null
+  let savedLegacyGfx: string | null = null
+  let savedUpPrefs: { mode?: unknown; sharpness?: unknown } | null = null
+  let savedBlurPref: string | null = null
+  if (LOCAL || podiumHost) {
+    try {
+      savedLegacyGfx = save.prefs.getItem('village.graphics')
+      savedUpPrefs = JSON.parse(save.prefs.getItem('village.upscaler') ?? 'null') as { mode?: unknown; sharpness?: unknown } | null
+      savedResPrefs = readResolutionPrefs(JSON.parse(save.prefs.getItem('village.resolution') ?? 'null'))
+      savedBlurPref = save.prefs.getItem('vw.motionblur')
+    } catch {
+      /* storage may be unavailable */
+    }
+  }
+  const urlQuality = parseQualityTier(query.get('quality'))
+  const tierPinned = (() => {
+    const t = parseTier(query.get('tier'))
+    return t !== null && t !== 'auto'
+  })()
+  let bootTier: QualityTier = autoTier
+  let bootFeatures: QualityFeatures = qualityFeaturesOf(autoTier)
+  if (urlQuality) {
+    bootTier = urlQuality
+    bootFeatures = qualityFeaturesOf(urlQuality)
+  } else if (tierPinned) {
+    bootTier = autoTier
+    bootFeatures = qualityFeaturesOf(autoTier)
+  } else if (savedResPrefs?.setup === 'custom') {
+    bootTier = savedResPrefs.base ?? autoTier
+    bootFeatures = { ...qualityFeaturesOf(bootTier), ...legacyFeaturesOf(savedLegacyGfx), ...savedResPrefs.features }
+  } else if (savedResPrefs && savedResPrefs.autoDetect === false && parseQualityTier(savedResPrefs.setup)) {
+    bootTier = savedResPrefs.setup as QualityTier
+    bootFeatures = qualityFeaturesOf(bootTier)
+  }
+  const bootSpec = qualitySpecFor(bootTier, phone)
+  setSunSide(phone ? 512 : bootSpec.sunSide)
+  const POOL_MB = globalThis.VW_LANDING ? Math.min(BUDGET.pool, 160) : BUDGET.pool
+  const WORKERS = phone ? BUDGET.workers : Math.max(2, Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) - 2))
+
+  // Bound main-thread and mover WASM sector caches and play caps explicitly by device tier (#255).
+  const MAIN_KEEPS = BUDGET.mainKeeps
+  const MOVER_KEEPS = BUDGET.moverKeeps
+  const MAIN_BUDGET = { tier: TIER_CODE, keeps: MAIN_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
+  const MOVER_BUDGET = { tier: TIER_CODE, keeps: MOVER_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
+  const applyMainBudget = () => {
+    const cur = getInner()
+    if (typeof cur.world_budget === 'function') cur.world_budget(MAIN_BUDGET.tier, MAIN_BUDGET.keeps, MAIN_BUDGET.maxBodies, MAIN_BUDGET.maxFires)
+    else cur.world_memory_budget?.(MAIN_BUDGET.keeps)
+  }
+  applyMainBudget()
+  if (podiumActive) getInner().world_podium?.(1)
+  // A Bay tile this page's core takes after it was asked about the place (#398 box 4): its paths and anything its
+  // solver kept there are made again from the tile, as in the mover (mover.ts) and the world's process (world.mjs).
+  setTaken((c, x0, z0, size) => (c as Core).world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96))
+  // On phones, keep main-thread Bay tiles within `pageKeep` (L0 ±100 m = at most 4 tiles, L1 ±200 m, no L2) so
+  // `wasmPage` never holds 9+ simultaneous downtown packs in linear memory (#255).
+  // A phone keeps to the eye's own tiles (its whole budget is the 4 round it), whatever its speed; a bigger device is
+  // also given the place ahead of a fast eye (`velocity`, cells a second).
+  const nearMain = (c: object, x: number, z: number, velocity?: readonly [number, number]): Promise<boolean> =>
+    TIER_CODE === 2
+      ? Promise.all([need(c, x - 1000, z - 1000, x + 1000, z + 1000, 1), need(c, x - 2000, z - 2000, x + 2000, z + 2000, 16)]).then((w) => w.every(Boolean))
+      : near(c, x, z, undefined, velocity)
+  // Start on land, a little above a street — resolve arrival coordinates early so tile & release fetches overlap GPU pipeline creation (#83).
+  const upright = innerHeight > innerWidth && !query.has('look') ? LOCAL?.upright : undefined
+  const directLL = query.has('ll') && !!BAY_START
+  const arrive =
+    !query.has('at') && !directLL && LOCAL?.arrive?.at.length === 3
+      ? {
+          ...LOCAL.arrive,
+          ...(upright?.yaw !== undefined ? { yaw: upright.yaw } : {}),
+          ...(upright?.pitch !== undefined ? { pitch: upright.pitch } : {}),
+        }
+      : null
+  let startX = arrive ? arrive.at[0] : podiumActive ? 0 : BAY_START ? BAY_START[0] : BAY_ON ? 519_500 : 700
+  const startZ = arrive ? arrive.at[2]! : podiumActive ? 0 : BAY_START ? BAY_START[1] : BAY_ON ? 661_150 : 4070
+  // Before `seen.near`, fetch only the single L0 tile under the eye for `ground_at`/`feet_at` (full `nearMain` defers to `nearPicture`, #840).
+  const underfootPromise = STREAM && !podiumActive ? need(getInner(), startX - 250, startZ - 250, startX + 250, startZ + 250, 1) : Promise.resolve(true)
+  const releasedPromise = LOCAL?.release ? where().catch(() => null) : Promise.resolve(null)
+
+  const room = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize)
+  const poolMb = Math.min(bounded(query.get('pool'), POOL_MB, 16, 2048, true), Math.floor(room / (1 << 20)))
+  // (Three whole sizes from 2 to 32 sectors, #81, or the device's own: a link cannot ask for a box past the GPU.)
+  const gridAsked = numbers(query, 'grid', [])
+  const grid = (
+    gridAsked.length === 3 && gridAsked.every((n) => Number.isFinite(n))
+      ? gridAsked.map((n) => bounded(String(n), 8, 2, 32, true))
+      : phone
+        ? [8, 8, 8]
+        : [16, 8, 16]
+  ) as [number, number, number]
+  /** Edits, one after another, as one edit of rows a column of sectors reads the same after their balls and blasts (the core's `merge_rows`). */
+  const merge = (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number): Edit =>
+    mergeRows(core, edits, lod, x0, x1, z0, z1)
+  const world = new World(device, {
+    merge,
+    surveyedWalls: BAY_ON,
+    grid,
+    levels: bounded(query.get('levels'), (phone ? 8 : 9) + FINE_ASKED, 1, MAX_LEVELS, true),
+    poolWords: (poolMb << 20) / 4,
+    fine: FINE_ASKED,
+    // Cells may hold finer cells (#259): a made thing may be of cells of 2.5 or 1.25 cm (#372). `?bricks=1` from the
+    // start, `?bricks=0` never; otherwise from the moment this world first holds such a thing, so that a world
+    // without one pays nothing (world.ts `bricksLater`).
+    bricks: query.get('bricks') === '1' || (BAY_ON && query.get('bricks') !== '0'),
+    fineSun: query.get('bricks') === '1' && query.get('finesun') !== '0',
+    // Shadows at the thing's own grain are dear where a fine thing fills the view (#372: 47% of the frame against 30% without, a car 5 m off and a house front), so they are for `?finesun=1`; without, a fine thing shades as its cells of 10 cm.
+    bricksLater: !BAY_ON && query.get('bricks') === null ? { fineSun: query.get('finesun') === '1' } : undefined,
+    // Each maker holds its own core and the tiles round what it makes (bay.ts `HOLD`): a phone has two (#450).
+    workers: bounded(query.get('workers'), WORKERS, 1, 8, true),
+    podium: podiumActive,
+  })
+  // Start sector workers immediately so tile fetches and near-sector builds overlap WebGPU shader compilation (#840 Phase 2B).
+  const farAsked = query.get('far') === '' ? '' : query.has('far') ? samePath(query.get('far')) : null
+  if (query.has('far') && farAsked === null) console.warn("?far= names no path of this site: the realm's own far model is drawn")
+  const earlyFarReach = bounded(query.get('farreach'), 500, 0, 20_000)
+  const expectFar = farAsked !== '' && (farAsked !== null || !!LOCAL?.far || !!LOCAL?.release) && earlyFarReach > 0
+  if (expectFar) {
+    world.farFrom = world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < earlyFarReach * M).length
+  }
+  // A column's edits merged by a maker, not in `World.update` (#704); `?tidyhere=1` merges them on this thread as before.
+  // Phones keep the old way: a column's first ask would go out unmerged, against #544's bound on a maker's edits.
+  world.tidyOnMakers = query.get('tidyhere') !== '1' && !phone
+  // Keep workers fed as they answer on unconstrained desktops (where tidy runs off-thread) and lead asks along travel velocity
+  // so buildings stay at full detail ahead of the player at driving/flying speeds (`?asknow=0` / `?nearlead=0` opt out).
+  const askNowDefault = query.has('asknow') ? query.get('asknow') === '1' : world.tidyOnMakers
+  world.leadAsks = query.get('nearlead') !== '0'
+  // Keep workers fed immediately on answer while booting before `seen.near` (no edits yet, zero tidy cost); restored once `seen.near` clears.
+  world.askOnAnswer = true
+  // Wake any `lacking` columns immediately as soon as their Bay tile finishes fetching on the page.
+  setTileArrived((_lvl, x0, z0, size) => world.wakeLacking(x0, z0, x0 + size, z0 + size))
+  while (!BAY_ON && !podiumActive && core.ground_at(startX, startZ) < 120 && startX < 400_000) startX += 1280
+  const earlyAt = arrive
+    ? arrive.at.map((c) => c / M)
+    : stageWorkbench && !query.has('at')
+      ? podiumActive
+        ? [5.8, Math.max(0, core.ground_at(0, 0) / M) + 2.1, 5.0]
+        : [83.5, Math.max(-2, core.ground_at(760, 4074) / M) + 2.4, 412.9]
+      : numbers(query, 'at', [startX / M, Math.max(core.ground_at(startX, startZ), 0) / M + 12, startZ / M])
+  const earlyLook =
+    arrive && !query.has('look')
+      ? [(arrive.yaw * 180) / Math.PI, (arrive.pitch * 180) / Math.PI]
+      : stageWorkbench && !query.has('look')
+        ? podiumActive
+          ? [-131, -8.5]
+          : [-53.75, -8.56]
+        : numbers(query, 'look', directLL ? [0, -10] : BAY_ON ? [64, 4] : [20, -8])
+  const earlyFov = Number(query.get('fov') ?? (arrive && upright?.fov) ?? (directLL ? undefined : LOCAL?.fov) ?? 70)
+  const earlyYaw = (earlyLook[0] * Math.PI) / 180
+  const earlyPitch = (Math.max(-90, Math.min(90, earlyLook[1])) * Math.PI) / 180
+  const earlyEye: readonly [number, number, number] = [earlyAt[0] * M * FINE, earlyAt[1] * M * FINE, earlyAt[2] * M * FINE]
+  const applyOpeningFrustum = (eye: readonly [number, number, number], yaw: number, pitch: number, fovDeg: number) => {
+    if (podiumActive) return
+    const cp = Math.cos(pitch)
+    const aspect = (laid.w || innerWidth || 1280) / Math.max(1, laid.h || innerHeight || 720)
+    world.setFrustum(
+      {
+        eye,
+        forward: [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp],
+        right: [Math.cos(yaw), 0, Math.sin(yaw)],
+        tanHalfX: Math.tan((fovDeg * Math.PI) / 360) * Math.max(0.25, aspect),
+      },
+      true,
+    )
+  }
+  if (!globalThis.VW_LANDING) {
+    applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov)
+    world.update(earlyEye)
+  } else {
+    // Landing ships only the 24 wedge tiles: wait for `manifest.json`'s wedge before dispatching worker fetches.
+    void releasedPromise.then((r) => {
+      const w = (r?.farListing as { wedge?: Parameters<typeof unseen>[0] } | undefined)?.wedge
+      if (w && !world.unseen) world.unseen = (x0, z0, x1, z1) => unseen(w, x0, z0, x1, z1)
+      applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov)
+      world.update(earlyEye)
+    })
+  }
+  // Build ONLY the critical Frame-1 GPU pipelines in one concurrent Promise.all (#83, #840 Phase 2B);
+  // non-Frame-1 passes warm asynchronously after `firstPicture` unless explicitly forced by query flags.
+  const activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, bootFeatures.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : Infinity)
+  const initMax: [number, number] = capCanvasSize(
+    (laid.w || innerWidth || 1280) * initDpr,
+    (laid.h || innerHeight || 720) * initDpr,
+    activeMaxCanvasPixels,
+  )
+  const initRenderScale = query.has('scale') ? bounded(query.get('scale'), BUDGET.maxRenderScale, 0.25, 1.5) : BUDGET.maxRenderScale
+  const renderMax: [number, number] = [Math.max(1, Math.round(initMax[0] * initRenderScale)), Math.max(1, Math.round(initMax[1] * initRenderScale))]
+  const savedUpMode =
+    typeof savedUpPrefs?.mode === 'string' && (UPSCALE_MODES as readonly string[]).includes(savedUpPrefs.mode)
+      ? (savedUpPrefs.mode as UpscaleMode)
+      : null
+  const savedSharpness =
+    typeof savedUpPrefs?.sharpness === 'number' && Number.isFinite(savedUpPrefs.sharpness)
+      ? Math.round(Math.max(0, Math.min(1, savedUpPrefs.sharpness)) * 100) / 100
+      : null
+  const taaAsked = query.has('taa') ? query.get('taa') !== '0' : savedUpMode !== null ? savedUpMode !== 'off' : bootSpec.upscale !== 'off'
+  const upscalePinned = query.has('taa')
+  const upscaleMode: UpscaleMode = hasCompute && taaAsked ? (savedUpMode && savedUpMode !== 'off' && !upscalePinned ? savedUpMode : 'tsr') : 'off'
+  /** The governor's range for an upscaler and quality tier: Performance goes below the tier's minimum only with TSR (#704). */
+  const scaleRangeForBound = (mode: UpscaleMode, tier: QualityTier = bootTier, fastShade = bootFeatures.fastShade) =>
+    scaleRangeFor(mode, tier, fastShade, phone)
+  const taaEnabled = upscaleMode !== 'off' && hasCompute
+  const sharpPinned = query.has('taa_sharp')
+  const taaSharpness = sharpPinned ? bounded(query.get('taa_sharp'), 0.34, 0, 1) : savedSharpness ?? (bootSpec.taaSharp && !bootFeatures.fastShade ? 0.34 : 0)
+  const userSetUpscale = savedUpMode !== null || upscalePinned
+  const userSetSharpness = savedSharpness !== null || sharpPinned
+  const userSetMotionBlur = savedBlurPref !== null
+  const clusterLightsAsked = query.get('cluster_lights') !== '0'
+  const dynShadowsParam = query.get('dyn_shadows')
+  const dynShadowsAsked = dynShadowsParam !== null ? dynShadowsParam !== '0' : bootFeatures.shadows && !bootFeatures.fastShade && bootSpec.dynShadows
+  const skyLutAsked = query.get('sky_lut') !== '0'
+  const volCloudsParam = query.get('vol_clouds')
+  const volCloudsAsked = volCloudsParam !== null ? volCloudsParam !== '0' : bootFeatures.volumetrics && !bootFeatures.fastShade && bootSpec.volClouds
+  const froxelFogParam = query.get('froxel_fog')
+  const froxelFogAsked = froxelFogParam !== null ? froxelFogParam !== '0' : bootFeatures.volumetrics && !bootFeatures.fastShade && bootSpec.froxelFog
+  const giParam = query.get('gi')
+  const restirParam = query.get('restir')
+  const gtaoParam = query.get('gtao')
+  const fastShadeParam = query.get('fast_shade')
+  const autotileParam = query.get('autotile')
+  const splitReflParam = query.get('split_refl')
+  const bootGi = bootFeatures.gi && !bootFeatures.fastShade
+  const giAlloc = giParam === '1' || (giParam !== '0' && bootGi)
+  const restirAlloc = restirParam === '1' || (restirParam !== '0' && bootGi && budgetTier !== 'xr')
+  const gtaoAlloc = gtaoParam === '1' || (gtaoParam !== '0' && bootFeatures.volumetrics && !bootFeatures.fastShade)
+  const sparseVisAlloc = bootGi && !phone
+  const splitReflAlloc = splitReflParam !== '0' && sparseVisAlloc && bootFeatures.mirrors
+  const bootFastShade = fastShadeParam === '1' ? true : fastShadeParam === '0' ? false : bootFeatures.fastShade
+  const bootAutotile = autotileParam === '1' ? true : autotileParam === '0' ? false : !bootFastShade
+  const giOverride: boolean | null = giParam === '1' ? true : giParam === '0' ? false : null
+  const restirOverride: boolean | null = restirParam === '1' ? true : restirParam === '0' ? false : null
+  const halfInitMax: [number, number] = [Math.max(1, (renderMax[0] + 1) >> 1), Math.max(1, (renderMax[1] + 1) >> 1)]
+  const clusterLightsEnabled = clusterLightsAsked && hasCompute
+  const dynShadowsEnabled = dynShadowsAsked
+  const skyLutEnabled = skyLutAsked && hasCompute
+  const volCloudsEnabled = volCloudsAsked && hasCompute
+  const froxelFogEnabled = froxelFogAsked && hasCompute
+  // Env-probe cubemap face size by tier (capped by device class: phone 64, tablet/xr 128); `?probeSize=64|128|256` overrides (#584).
+  const probeSizeAsked = Number(query.get('probeSize'))
+  const probeSizeForBound = (tier: QualityTier): EnvProbeSize => probeSizeFor(tier, phone, budgetTier)
+  const envProbeSize: EnvProbeSize = isEnvProbeSize(probeSizeAsked) ? probeSizeAsked : probeSizeForBound(bootTier)
+  // Keep deterministic test paths waiting cleanly when explicitly requested by query flags or workbench mode.
+  const eagerAll = stageWorkbench
+  const eagerTaa = eagerAll || (query.has('taa') && taaAsked)
+  const eagerDynShadows = eagerAll || (query.has('shadows') && query.get('shadows') !== '0') || (dynShadowsParam !== null && dynShadowsParam !== '0')
+  const eagerSkyLut = eagerAll || query.get('sky_lut') === '1'
+  const eagerVolClouds = eagerAll || volCloudsParam === '1'
+  const eagerFroxelFog = eagerAll || froxelFogParam === '1'
+  const eagerGi = giParam === '1'
+  const eagerRestir = restirParam === '1'
+  const eagerCluster = eagerAll || query.get('cluster_lights') === '1' || eagerRestir || eagerGi
+  const eagerGtao = gtaoParam === '1'
+  const eagerFog = eagerAll || (query.has('fog') && Number(query.get('fog')) > 0)
+  const eagerSpace = earlyAt[1] > 6_000
+  const eagerNight = (() => {
+    const h = query.get('hour')
+    if (h === null) return false
+    const n = Number(h)
+    return Number.isFinite(n) && (n < 7 || n > 17.5)
+  })()
+  const deferPass = { defer: !eagerAll }
+
+  return {
+    device,
+    context,
+    setPortal,
+    getPortalAlpha: () => portalAlpha,
+    core,
+    getInner,
+    swapInner,
+    adapterHints,
+    initDpr,
+    bootDisplay,
+    hasCompute,
+    bootAuto,
+    hasExplicitTier,
+    hasSavedTier,
+    budgetTier,
+    autoTier,
+    savedResPrefs,
+    savedLegacyGfx,
+    savedUpPrefs,
+    savedBlurPref,
+    tierPinned,
+    bootTier,
+    bootFeatures,
+    bootSpec,
+    MAIN_BUDGET,
+    MOVER_BUDGET,
+    applyMainBudget,
+    nearMain,
+    upright,
+    directLL,
+    arrive,
+    startX,
+    startZ,
+    underfootPromise,
+    releasedPromise,
+    grid,
+    merge,
+    world,
+    farAsked,
+    expectFar,
+    askNowDefault,
+    earlyAt,
+    earlyLook,
+    earlyFov,
+    earlyYaw,
+    earlyPitch,
+    earlyEye,
+    applyOpeningFrustum,
+    activeMaxCanvasPixels,
+    initMax,
+    initRenderScale,
+    renderMax,
+    halfInitMax,
+    taaAsked,
+    upscalePinned,
+    upscaleMode,
+    scaleRangeFor: scaleRangeForBound,
+    taaEnabled,
+    sharpPinned,
+    taaSharpness,
+    userSetUpscale,
+    userSetSharpness,
+    userSetMotionBlur,
+    clusterLightsAsked,
+    dynShadowsParam,
+    dynShadowsAsked,
+    skyLutAsked,
+    volCloudsParam,
+    volCloudsAsked,
+    froxelFogParam,
+    froxelFogAsked,
+    giParam,
+    restirParam,
+    gtaoParam,
+    fastShadeParam,
+    autotileParam,
+    splitReflParam,
+    giAlloc,
+    restirAlloc,
+    gtaoAlloc,
+    sparseVisAlloc,
+    splitReflAlloc,
+    bootFastShade,
+    bootAutotile,
+    giOverride,
+    restirOverride,
+    clusterLightsEnabled,
+    dynShadowsEnabled,
+    skyLutEnabled,
+    volCloudsEnabled,
+    froxelFogEnabled,
+    probeSizeAsked,
+    probeSizeFor: probeSizeForBound,
+    envProbeSize,
+    eagerAll,
+    eagerTaa,
+    eagerDynShadows,
+    eagerSkyLut,
+    eagerVolClouds,
+    eagerFroxelFog,
+    eagerGi,
+    eagerRestir,
+    eagerCluster,
+    eagerGtao,
+    eagerFog,
+    eagerSpace,
+    eagerNight,
+    deferPass,
+  }
+}
+
+export interface BootEngineShellDeps {
+  readonly query: URLSearchParams
+  readonly canvas: HTMLCanvasElement
+  readonly laid: { readonly w: number; readonly h: number }
+  readonly phone: boolean
+  readonly stageWorkbench: boolean
+  readonly podiumActive: boolean
+  readonly podiumHost?: PodiumHost | undefined
+  readonly controls: Input
+  readonly over: Hud
+  readonly report: Pick<Report, 'env'> & { faults?: unknown }
+  readonly isLost: () => boolean
+  readonly onGpuReady?: (gpu: Gpu) => void
+}
+
+export interface BootShell extends LobbyJoinResult, BootWorldResult {
+  readonly gpu: Gpu
+}
+
+/**
+ * Runs the full early boot sequence: lobby join gating, parallel WebGPU + WASM core init,
+ * optional device-loss hook wiring, hardware/preset resolution, World creation, and opening frustum setup.
+ */
+export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootShell> {
+  deps.report.env = environment()
+  const lobby = await resolveLobbyJoin({ query: deps.query, over: deps.over, controls: deps.controls })
+  const { gpu, innerInit } = await openGpuAndCore()
+  deps.onGpuReady?.(gpu)
+  loading.step('gpu')
+  const worldBoot = await bootWorldAndConfig({
+    gpu,
+    innerInit,
+    query: deps.query,
+    canvas: deps.canvas,
+    laid: deps.laid,
+    phone: deps.phone,
+    stageWorkbench: deps.stageWorkbench,
+    podiumActive: deps.podiumActive,
+    podiumHost: deps.podiumHost,
+    report: deps.report,
+    isLost: deps.isLost,
+  })
+  return {
+    ...lobby,
+    gpu,
+    ...worldBoot,
+  }
+}

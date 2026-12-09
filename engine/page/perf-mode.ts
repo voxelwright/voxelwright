@@ -1,7 +1,7 @@
 // Quality vs Performance, frame pacing, and where the world is streamed ahead (#651 follow-up).
 //
 // Pure and import-free so the page, the far model, a worker and a Node test all read the same numbers.
-//   Tiers:    `phone | tablet | desktop | ultra | xr` (bay.ts `BUDGETS` owns every memory cap; this owns the clock).
+//   Tiers:    `phone | tablet | igpu | desktop | ultra | xr` (bay.ts `BUDGETS` owns every memory cap; this owns the clock).
 //   Modes:    `quality` is locked near 30 fps with a calibrated 180 degree shutter's motion blur; `performance` near 60.
 //             Each lock is a whole fraction of the display's refresh (#704): 33 and 55 on 165 Hz, 36 and 72 on 144 Hz.
 //             XR has no 30 fps: a headset below its stereo floor is sick-making, so both modes hold >= 72 fps and blur is off.
@@ -11,7 +11,7 @@
 //   Streaming: `lookahead` shifts the prefetch centre forward along the velocity (up to ~350-500 m at 150 mph).
 // Strictly erasable TypeScript (Node strips the types): no enums, namespaces or parameter properties.
 
-export type BudgetTier = 'phone' | 'tablet' | 'desktop' | 'ultra' | 'xr'
+export type BudgetTier = 'phone' | 'tablet' | 'igpu' | 'desktop' | 'ultra' | 'xr'
 export type PerfMode = 'quality' | 'performance'
 
 /** The frame the look (glow.ts `GlowLookInput.motionBlur`, `motionBlurMaxPx`) is given, with its clamps (`0..1`, `4..48`). */
@@ -54,6 +54,7 @@ interface TierPace {
 export const PACE: Readonly<Record<BudgetTier, TierPace>> = {
   phone: { simHz: 60, quality: { fps: 30, locked: true, floor: 24, shutter: 180, maxPx: 24 }, performance: { fps: 60, locked: false, floor: 30, shutter: 0, maxPx: 16 } },
   tablet: { simHz: 60, quality: { fps: 30, locked: true, floor: 24, shutter: 180, maxPx: 28 }, performance: { fps: 60, locked: false, floor: 30, shutter: 90, maxPx: 16 } },
+  igpu: { simHz: 60, quality: { fps: 30, locked: true, floor: 30, shutter: 0, maxPx: 16 }, performance: { fps: 60, locked: false, floor: 30, shutter: 0, maxPx: 16 } },
   desktop: { simHz: 120, quality: { fps: 30, locked: true, floor: 30, shutter: 180, maxPx: 32 }, performance: { fps: 60, locked: false, floor: 45, shutter: 90, maxPx: 20 } },
   ultra: { simHz: 240, quality: { fps: 30, locked: true, floor: 30, shutter: 180, maxPx: 36 }, performance: { fps: 120, locked: false, floor: 60, shutter: 90, maxPx: 24 } },
   xr: { simHz: 120, quality: { fps: 72, locked: true, floor: 72, shutter: 0, maxPx: 4 }, performance: { fps: 90, locked: false, floor: 72, shutter: 0, maxPx: 4 } },
@@ -79,13 +80,205 @@ export function writeMode(mode: PerfMode, storage: { setItem(k: string, v: strin
 }
 
 /**
- * The Graphics preset (#704): Quality and Performance are the two modes, each picking its frame rate from the display
- * (`refreshesPerFrame`) and its settings from `perfProfile`; Custom is the player's own graphics quality, individual
- * settings and frame-rate limit, started from the preset it was chosen on.
+ * The Graphics presets (#704, #811 follow-up): unified visual quality tiers (`min`, `med`, `high`, `ultra`) and `custom`.
+ * Each preset targets responsive frame pacing (`performance`, near 60 fps or display-matched, with dynamic resolution on),
+ * while hardware auto-detection selects the initial tier before boot (`detectQualityTier`) and can be re-triggered at any
+ * time from Settings. `custom` starts from the active tier and exposes individual graphics toggles, FPS limit, dynamic
+ * resolution, upscaling, and motion blur.
  */
-export type GraphicsSetup = PerfMode | 'custom'
-export const SETUPS: readonly GraphicsSetup[] = ['quality', 'performance', 'custom']
-export const parseSetup = (said: unknown): GraphicsSetup | null => (said === 'quality' || said === 'performance' || said === 'custom' ? said : null)
+export type QualityTier = 'min' | 'med' | 'high' | 'ultra'
+export const QUALITY_TIERS: readonly QualityTier[] = ['min', 'med', 'high', 'ultra']
+export const parseQualityTier = (said: unknown): QualityTier | null =>
+  said === 'min' || said === 'med' || said === 'high' || said === 'ultra' ? said : null
+
+export type GraphicsSetup = QualityTier | 'custom'
+export const SETUPS: readonly GraphicsSetup[] = ['min', 'med', 'high', 'ultra', 'custom']
+export const parseSetup = (said: unknown): GraphicsSetup | null =>
+  said === 'custom' ? 'custom' : parseQualityTier(said)
+
+/** Individual visual feature toggles configurable in `Custom` and preset per quality tier. */
+export interface QualityFeatures {
+  /** Sun shadow maps & dynamic entity shadows. */
+  readonly shadows: boolean
+  /** Water & glass reflections (and split-res reflection trace on High/Ultra). */
+  readonly mirrors: boolean
+  /** GTAO, volumetric clouds & froxel fog. */
+  readonly volumetrics: boolean
+  /** Voxel Global Illumination & ReSTIR-DI (and sparse vis / split reflections). */
+  readonly gi: boolean
+  /** 720p canvas pixel cap, `FAST_SHADE`, and coarser raymarch LOD (`1.75`) for integrated/low-power GPUs. */
+  readonly fastShade: boolean
+}
+
+export interface QualitySpec extends QualityFeatures {
+  readonly maxCanvasPixels: number
+  readonly marchDetail: number
+  readonly autotile: boolean
+  readonly dynShadows: boolean
+  readonly dynShadowSize: number
+  readonly gtao: boolean
+  readonly volClouds: boolean
+  readonly froxelFog: boolean
+  readonly froxelDims: readonly [number, number, number]
+  readonly restir: boolean
+  readonly sparseVis: boolean
+  readonly splitRefl: boolean
+  readonly upscale: 'tsr' | 'off'
+  readonly taaSharp: boolean
+  readonly taaMeta: boolean
+  readonly envProbeSize: 64 | 128 | 256
+  readonly motionBlur: boolean
+  readonly minRenderScale: number
+  readonly sunSide: number
+}
+
+export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
+  min: {
+    shadows: true,
+    mirrors: true,
+    volumetrics: false,
+    gi: false,
+    fastShade: true,
+    maxCanvasPixels: 921_600,
+    marchDetail: 1.75,
+    autotile: false,
+    dynShadows: false,
+    dynShadowSize: 512,
+    gtao: false,
+    volClouds: false,
+    froxelFog: false,
+    froxelDims: [80, 48, 32],
+    restir: false,
+    sparseVis: false,
+    splitRefl: false,
+    upscale: 'off',
+    taaSharp: false,
+    taaMeta: false,
+    envProbeSize: 64,
+    motionBlur: false,
+    minRenderScale: 0.5,
+    sunSide: 512,
+  },
+  med: {
+    shadows: true,
+    mirrors: true,
+    volumetrics: true,
+    gi: false,
+    fastShade: false,
+    maxCanvasPixels: Infinity,
+    marchDetail: 1,
+    autotile: true,
+    dynShadows: true,
+    dynShadowSize: 512,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    froxelDims: [80, 48, 32],
+    restir: false,
+    sparseVis: false,
+    splitRefl: false,
+    upscale: 'tsr',
+    taaSharp: false,
+    taaMeta: false,
+    envProbeSize: 128,
+    motionBlur: true,
+    minRenderScale: 0.5,
+    sunSide: 1024,
+  },
+  high: {
+    shadows: true,
+    mirrors: true,
+    volumetrics: true,
+    gi: true,
+    fastShade: false,
+    maxCanvasPixels: Infinity,
+    marchDetail: 1,
+    autotile: true,
+    dynShadows: true,
+    dynShadowSize: 1024,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    froxelDims: [160, 90, 64],
+    restir: true,
+    sparseVis: true,
+    splitRefl: true,
+    upscale: 'tsr',
+    taaSharp: true,
+    taaMeta: true,
+    envProbeSize: 256,
+    motionBlur: true,
+    minRenderScale: 0.5,
+    sunSide: 1024,
+  },
+  ultra: {
+    shadows: true,
+    mirrors: true,
+    volumetrics: true,
+    gi: true,
+    fastShade: false,
+    maxCanvasPixels: Infinity,
+    marchDetail: 1,
+    autotile: true,
+    dynShadows: true,
+    dynShadowSize: 2048,
+    gtao: true,
+    volClouds: true,
+    froxelFog: true,
+    froxelDims: [240, 135, 96],
+    restir: true,
+    sparseVis: true,
+    splitRefl: true,
+    upscale: 'tsr',
+    taaSharp: true,
+    taaMeta: true,
+    envProbeSize: 256,
+    motionBlur: true,
+    minRenderScale: 0.67,
+    sunSide: 1024,
+  },
+}
+
+export const qualityFeaturesOf = (tier: QualityTier): QualityFeatures => {
+  const s = QUALITY_SPECS[tier]
+  return { shadows: s.shadows, mirrors: s.mirrors, volumetrics: s.volumetrics, gi: s.gi, fastShade: s.fastShade }
+}
+
+/** Resolves the effective `QualitySpec` for a tier, capping VRAM-heavy pass dimensions on phone devices. */
+export function qualitySpecFor(tier: QualityTier, phone = false): QualitySpec {
+  const s = QUALITY_SPECS[tier]
+  if (!phone) return s
+  return {
+    ...s,
+    maxCanvasPixels: Math.min(s.maxCanvasPixels, 2_073_600),
+    dynShadowSize: Math.min(s.dynShadowSize, 1024),
+    froxelDims: s.froxelDims[0] > 120 ? [80, 48, 32] : s.froxelDims,
+    taaMeta: false,
+    sparseVis: false,
+    splitRefl: false,
+    envProbeSize: s.envProbeSize > 64 ? 64 : s.envProbeSize,
+    minRenderScale: Math.min(s.minRenderScale, 0.5),
+    sunSide: Math.min(s.sunSide, 512),
+  }
+}
+
+export const parseQualityFeatures = (said: unknown): Partial<QualityFeatures> | undefined => {
+  if (!said || typeof said !== 'object') return undefined
+  const o = said as Record<string, unknown>
+  const out: { shadows?: boolean; mirrors?: boolean; volumetrics?: boolean; gi?: boolean; fastShade?: boolean } = {}
+  for (const k of ['shadows', 'mirrors', 'volumetrics', 'gi', 'fastShade'] as const) {
+    if (typeof o[k] === 'boolean') out[k] = o[k]
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/** Auto-detected graphics quality tier from the resolved hardware tier. */
+export function detectQualityTier(hardwareTier: BudgetTier): QualityTier {
+  if (hardwareTier === 'igpu') return 'min'
+  if (hardwareTier === 'phone') return 'med'
+  if (hardwareTier === 'ultra') return 'ultra'
+  return 'high'
+}
 
 /** The frame-rate limits a player may type (Custom). */
 export const LIMIT_MIN = 20, LIMIT_MAX = 360
@@ -97,7 +290,7 @@ export const clampLimit = (typed: unknown): number | null => {
 /**
  * Custom's frame-rate limit. `fps` is the most frames a second drawn, 0 for every display refresh ("Match display"; a browser's
  * frames are the display's refreshes, so there is no faster). `from` says it is still the lock of the preset Custom was
- * started on (Quality's or Performance's own rounding, so nothing jumps) until the player edits it.
+ * started on until the player edits it.
  */
 export interface FpsLimit { readonly fps: number; readonly from?: PerfMode }
 export const parseLimit = (said: unknown): FpsLimit | null => {
@@ -113,30 +306,76 @@ export const parseLimit = (said: unknown): FpsLimit | null => {
 /** The refreshes a limit rounds to: the most frames, never over what was typed (`LIMIT_ROUNDING` in `refreshesPerFrame`). */
 export const limitRefreshes = (refreshHz: number, fps: number): number => refreshesPerFrame(refreshHz, fps, LIMIT_ROUNDING)
 
-/** The kept resolution choice (`village.resolution`, main.ts): `v` 3 since #704 keeps the Graphics preset and Custom's limit; v2 kept the frame rate (`target`). */
-export const RESOLUTION_VERSION = 3
-export interface ResolutionPrefs { readonly auto?: boolean; readonly scale?: number; readonly setup?: GraphicsSetup; readonly limit?: FpsLimit }
+/** The kept resolution and graphics preset choice (`village.resolution`, main.ts): `v` 4 stores unified quality tiers + autoDetect + custom features. */
+export const RESOLUTION_VERSION = 4
+export interface ResolutionPrefs {
+  readonly auto?: boolean
+  readonly scale?: number
+  readonly setup?: GraphicsSetup
+  readonly autoDetect?: boolean
+  readonly base?: QualityTier
+  readonly features?: Partial<QualityFeatures>
+  readonly limit?: FpsLimit
+}
 /**
  * What a kept resolution says (a parsed `village.resolution`), whatever version wrote it; null when it says nothing.
- * From before the preset was kept, the old frame rate makes one: 30 was Quality, 60 Performance, 0 (the screen's own
- * rate, Max FPS) Custom with Match display. A pin saved before v2 at the old landing default (TSR Quality's 0.67)
- * was the page's choice, not the player's: it is dynamic resolution, not a manual scale.
+ * Migrates older v1-v3 `quality` / `performance` saves to `autoDetect: true` so existing devices get hardware auto-detection,
+ * while preserving `custom` setups and manual resolution scales.
  */
 export function readResolutionPrefs(kept: unknown): ResolutionPrefs | null {
   if (!kept || typeof kept !== 'object') return null
-  const r = kept as { v?: unknown; auto?: unknown; scale?: unknown; target?: unknown; setup?: unknown; limit?: unknown }
-  const out: { auto?: boolean; scale?: number; setup?: GraphicsSetup; limit?: FpsLimit } = {}
-  const current = typeof r.v === 'number' && r.v >= 3
-  if (current) {
+  const r = kept as {
+    v?: unknown
+    auto?: unknown
+    scale?: unknown
+    target?: unknown
+    setup?: unknown
+    autoDetect?: unknown
+    base?: unknown
+    features?: unknown
+    limit?: unknown
+  }
+  const out: {
+    auto?: boolean
+    scale?: number
+    setup?: GraphicsSetup
+    autoDetect?: boolean
+    base?: QualityTier
+    features?: Partial<QualityFeatures>
+    limit?: FpsLimit
+  } = {}
+  const ver = typeof r.v === 'number' ? r.v : 0
+  if (ver >= 4) {
     const setup = parseSetup(r.setup)
     if (setup) out.setup = setup
+    if (typeof r.autoDetect === 'boolean') out.autoDetect = r.autoDetect
+    const base = parseQualityTier(r.base)
+    if (base && out.setup === 'custom') out.base = base
+    const features = parseQualityFeatures(r.features)
+    if (features && out.setup === 'custom') out.features = features
     const limit = parseLimit(r.limit)
-    if (limit && out.setup === 'custom') out.limit = limit
-  } else if (r.target === 30) out.setup = 'quality'
-  else if (r.target === 60) out.setup = 'performance'
-  else if (r.target === 0) { out.setup = 'custom'; out.limit = { fps: 0 } }
+    if (limit) out.limit = limit
+  } else if (ver >= 3) {
+    if (r.setup === 'custom') {
+      out.setup = 'custom'
+      out.autoDetect = false
+      const limit = parseLimit(r.limit)
+      if (limit) out.limit = limit
+    } else if (r.setup === 'quality' || r.setup === 'performance') {
+      out.autoDetect = true
+    } else {
+      const setup = parseSetup(r.setup)
+      if (setup) out.setup = setup
+    }
+  } else if (r.target === 30 || r.target === 60) {
+    out.autoDetect = true
+  } else if (r.target === 0) {
+    out.setup = 'custom'
+    out.autoDetect = false
+    out.limit = { fps: 0 }
+  }
   const scale = typeof r.scale === 'number' && Number.isFinite(r.scale) ? r.scale : undefined
-  const oldDefault = !(typeof r.v === 'number' && r.v >= 2) && r.auto === false && scale !== undefined && Math.abs(scale - 0.67) < 0.005
+  const oldDefault = !(ver >= 2) && r.auto === false && scale !== undefined && Math.abs(scale - 0.67) < 0.005
   if (r.auto === true || oldDefault) out.auto = true
   else if (r.auto === false || scale !== undefined) { out.auto = false; if (scale !== undefined) out.scale = scale }
   return out
@@ -144,7 +383,7 @@ export function readResolutionPrefs(kept: unknown): ResolutionPrefs | null {
 
 /** A tier the player (or QA) picked, or `auto`: the hardware decides (bay.ts `budgetTierFor`). */
 export type TierChoice = BudgetTier | 'auto'
-export const TIER_NAMES: readonly BudgetTier[] = ['phone', 'tablet', 'desktop', 'ultra', 'xr']
+export const TIER_NAMES: readonly BudgetTier[] = ['phone', 'tablet', 'igpu', 'desktop', 'ultra', 'xr']
 export const parseTier = (said: unknown): TierChoice | null => (said === 'auto' || (TIER_NAMES as readonly unknown[]).includes(said) ? (said as TierChoice) : null)
 const TIER_KEY = 'vw.tier'
 /** The saved tier choice; `auto` when none is saved, it is not a tier, or the store is blocked. */
@@ -168,8 +407,12 @@ export function writeTier(tier: TierChoice, storage: { setItem(k: string, v: str
 export const REFRESH_MIN_MS = 4
 /** The shortest gap read at all: under it is a duplicate callback. A 240 Hz panel's 4.17 ms gaps, with a third of a millisecond of rAF jitter, reach 3.3 ms: cut at `REFRESH_MIN_MS` those were dropped and the rest read 230 Hz. */
 const GAP_MIN_MS = 3
-/** The longest gap a refresh is measured from: longer ones are a hidden tab or a stall, never a refresh's multiple worth reading. */
+/** The longest gap a refresh is measured from in `refreshPeriodOf`: longer ones are a hidden tab or a stall, never a refresh's multiple worth reading. */
 const REFRESH_MAX_GAP_MS = 250
+/** Longest single/near-refresh rAF gap accepted by `createRefreshMeter` (rejects GPU-bound 30+ ms boot frames while still allowing 50 Hz and 165 Hz multi-refresh pairs). */
+const METER_MAX_GAP_MS = 25
+/** Longest physical display refresh period `createRefreshMeter` will latch (~45.45 Hz, covering 50–240 Hz panels without latching GPU-stalled frames). */
+const MAX_DISPLAY_PERIOD_MS = 22
 /** Sorted gaps further apart than this are in different clusters (a refresh's rAF jitter spreads a cluster ~2.5 ms wide
  *  at most, with no gap in it this big; clusters a refresh apart at 165 Hz are 3 ms or more apart). */
 const CLUSTER_SPLIT_MS = 1
@@ -249,7 +492,7 @@ export function createRefreshMeter(): RefreshMeter {
   let moved = false
   const estimate = () => {
     const p = refreshPeriodOf(filled < WINDOW ? gaps.subarray(0, filled) : gaps)
-    if (p === null) return
+    if (p === null || p > MAX_DISPLAY_PERIOD_MS) return
     if (!known) { period = p; known = true; pending = 0; return }
     const r = p / period
     if (Math.abs(r - 1) < 0.03) { period += (p - period) * 0.25; pending = 0; moved = false; return }
@@ -265,7 +508,7 @@ export function createRefreshMeter(): RefreshMeter {
     sample(nowMs: number) {
       const g = nowMs - last
       last = nowMs
-      if (!(g >= GAP_MIN_MS && g <= REFRESH_MAX_GAP_MS)) return
+      if (!(g >= GAP_MIN_MS && g <= METER_MAX_GAP_MS)) return
       gaps[at] = g; at = (at + 1) % WINDOW; if (filled < WINDOW) filled++
       if (++since >= (known && !moved ? 32 : 16)) { since = 0; estimate() }
     },
@@ -318,6 +561,14 @@ export interface FramePacer {
   readonly vsyncs: number
   /** Frames a second the lock gives on this display: `refreshHz / vsyncs` (33 for 30 at 165 Hz). */
   readonly lockedFps: number
+  /** Refreshes per drawn frame while `hold` holds drawing to fewer frames than the lock (2 for 30 on a 60 Hz display locked at 60); 0 when it does not. */
+  readonly held: number
+  /**
+   * Holds drawing to one frame every `refreshes` refreshes where that is fewer frames than the lock gives (the
+   * governor's, where the lock's rate cannot be held: res-governor.ts `lockMs`), by the same schedule; under 2, or no
+   * more than the lock's own, lets go. `interval`, `vsyncs` and `lockedFps` stay the lock's own. A change restarts the schedule.
+   */
+  hold(refreshes: number): void
   /** True when a frame is due at `nowMs` (and counts it): call once per display refresh (`requestAnimationFrame`). */
   due(nowMs: number): boolean
   /** Forget the schedule (after the tab was hidden, or the mode changed). */
@@ -340,12 +591,15 @@ export interface FramePacer {
  *     which gave the GPU half a budget and made the next frame late too;
  *   - early (more than half a period before the due time): let go by.
  * `fps` at or above the display's rate (or `0`) draws every refresh. `quality` is Quality's rate when `fps` is Performance's.
+ * `hold` draws fewer frames than that, as evenly: every `refreshes` refreshes, by the same admission (#941).
  * When the meter is told the window may have moved (`redetect`) the lock it has stays until a new refresh is agreed on,
  * and the schedule restarts, so a display being measured again never gets a half-measured lock.
  */
 export function createFramePacer(fps: number, rounding: number | 'nearest' = LOCK_ROUNDING.performance, meter: RefreshMeter = createRefreshMeter(), quality = 0): FramePacer {
   const want = fps > 0 && Number.isFinite(fps) ? fps : 0
   let seen = NaN, vsyncs = 1, interval = 0
+  // What `hold` asked for (0: nothing), and the frame drawing is paced at: the lock's, or the hold's where that is longer.
+  let asked = 0, pace = 0
   let next = -Infinity
   const fit = () => {
     const period = meter.periodMs
@@ -353,6 +607,7 @@ export function createFramePacer(fps: number, rounding: number | 'nearest' = LOC
     seen = period
     vsyncs = want > 0 ? refreshesPerFrame(1000 / period, want, rounding, quality) : 1
     interval = want > 0 ? vsyncs * period : 0
+    pace = asked > vsyncs ? asked * period : interval
   }
   fit()
   return {
@@ -362,15 +617,24 @@ export function createFramePacer(fps: number, rounding: number | 'nearest' = LOC
     get refreshHz() { return meter.hz },
     get vsyncs() { return vsyncs },
     get lockedFps() { return Math.round((10000 / meter.periodMs) / vsyncs) / 10 },
+    get held() { return asked > vsyncs ? asked : 0 },
+    hold(refreshes: number) {
+      const n = refreshes >= 2 && Number.isFinite(refreshes) ? Math.round(refreshes) : 0
+      if (n === asked) return
+      const was = pace
+      asked = n; seen = NaN
+      fit()
+      if (pace !== was) next = -Infinity
+    },
     due(nowMs: number): boolean {
       meter.sample(nowMs)
       fit()
-      if (interval === 0) return true
-      if (next === -Infinity) { next = nowMs + interval; return true }
+      if (pace === 0) return true
+      if (next === -Infinity) { next = nowMs + pace; return true }
       const period = meter.periodMs
       const late = nowMs - next
       if (late < -period * 0.5) return false
-      next = late > period * 0.75 ? nowMs + interval : next + interval + late * 0.1
+      next = late > period * 0.75 ? nowMs + pace : next + pace + late * 0.1
       return true
     },
     reset() { next = -Infinity },

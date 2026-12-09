@@ -1,0 +1,92 @@
+name: Wave trigger
+
+on:
+  issues:
+    types: [closed]
+
+permissions:
+  issues: write
+
+concurrency:
+  group: wave-trigger-${{ github.event.issue.milestone.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  advance-wave:
+    if: github.event.issue.milestone != null
+    runs-on: ubuntu-latest
+    steps:
+      - name: Label next wave issues with run-agent when milestone drains
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const closedMs = context.payload.issue.milestone;
+
+            const { data: ms } = await github.rest.issues.getMilestone({
+              owner,
+              repo,
+              milestone_number: closedMs.number,
+            });
+
+            if (ms.open_issues > 0) {
+              core.info(`Milestone "${ms.title}" still has ${ms.open_issues} open issue(s); waiting.`);
+              return;
+            }
+
+            const match = (ms.description || '').match(/^\s*next-wave:\s*(.+?)\s*$/im);
+            if (!match) {
+              core.info(`Milestone "${ms.title}" drained with no next-wave directive (manual gate).`);
+              return;
+            }
+
+            const nextTitle = match[1].trim();
+            const { data: milestones } = await github.rest.issues.listMilestones({
+              owner,
+              repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const nextMs = milestones.find((m) => m.title.trim() === nextTitle);
+            if (!nextMs) {
+              core.warning(`Next-wave milestone "${nextTitle}" not found among open milestones.`);
+              return;
+            }
+
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner,
+              repo,
+              milestone: String(nextMs.number),
+              state: 'open',
+              labels: 'queued',
+              per_page: 50,
+            });
+
+            let triggered = 0;
+            for (const issue of issues) {
+              if (issue.pull_request) continue;
+              if (issue.user?.login !== 'zahynailo') {
+                core.info(`Skipping #${issue.number}: author "${issue.user?.login}" is not zahynailo.`);
+                continue;
+              }
+              try {
+                await github.rest.issues.removeLabel({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  name: 'queued',
+                });
+              } catch (err) {
+                if (err.status !== 404) throw err;
+              }
+              await github.rest.issues.addLabels({
+                owner,
+                repo,
+                issue_number: issue.number,
+                labels: ['run-agent'],
+              });
+              triggered++;
+              core.info(`Labeled #${issue.number} (${issue.title}) with run-agent.`);
+            }
+
+            core.info(`Milestone "${ms.title}" drained -> triggered ${triggered} issue(s) in "${nextTitle}".`);

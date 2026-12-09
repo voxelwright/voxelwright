@@ -12,6 +12,7 @@
 //
 // The word of an offer, and every word shown, is text a rule wrote (and a rule is text someone or their model wrote): it is shown as
 // text, never as markup.
+import { actions, formatKeyCode } from './actions.ts'
 import type { Hud } from './hud.ts'
 import { FREE } from './keys.ts'
 import type { Input } from './input.ts'
@@ -56,19 +57,25 @@ export function hands(far: Link | null, keys: Input, over: Hud, aim: () => { fro
   const down = new Map<string, { offer: Offered; key: boolean }>()
   const panel = over.panel('offers')
   const name = (o: Offer) => `${o.rule}/${o.id}`
+  const dynId = (o: Offer) => `offer:${o.rule}/${o.id}`
+  const boundCode = (o: Offered) => (o.code ? actions.dynamicCodeOf(dynId(o)) || o.code : '')
+  let syncingOffers = false
   const send = (o: Offer, phase: 'down' | 'up') => { const a = aim(); far?.act(o.rule, o.id, phase, a.from, a.to) }
   const press = (o: Offered, key: boolean) => { if (down.has(name(o))) return; down.set(name(o), { offer: o, key }); send(o, 'down'); draw() }
   const lift = (o: Offer) => { if (!down.delete(name(o))) return; send(o, 'up'); draw() }
   // Holding: what this page's person holds, and the thing in reach of the eye.
   let reach: Thing | null = null, looking = false, since = 0
   const holding = () => { if (far && made) for (const t of made.all.values()) if (t.held === far.me) return t; return null }
-  const HOLD = 'KeyG', THROW = 'KeyT'
+  const actionGlyph = (id: 'grab' | 'rewind') => {
+    const padGlyph = keys.device === 'pad' ? actions.glyph(id, 'pad') : ''
+    return padGlyph && padGlyph !== '—' ? padGlyph : actions.glyph(id, 'keyboard')
+  }
   const grasp = () => { const h = holding(); if (h) self.put(); else if (reach) self.take(reach.id) }
   const draw = () => {
     const h = holding(), own: HTMLElement[] = []
     if (h || reach) {
       const b = document.createElement('button'), k = document.createElement('kbd')
-      k.textContent = HOLD.slice(3)
+      k.textContent = actionGlyph('grab')
       b.append(k, h ? `Put down ${h.name}` : `Pick up ${reach!.name}`)
       b.dataset.own = h ? 'put' : 'hold'
       b.addEventListener('click', () => { grasp(); b.blur() })
@@ -77,16 +84,24 @@ export function hands(far: Link | null, keys: Input, over: Hud, aim: () => { fro
     // A full hand can always throw: whether or not a realm offers a throw of its own.
     if (h) {
       const b = document.createElement('button'), k = document.createElement('kbd')
-      k.textContent = THROW.slice(3)
+      k.textContent = actionGlyph('rewind')
       b.append(k, `Throw ${h.name}`)
       b.dataset.own = 'throw'
       b.addEventListener('click', () => { self.toss(); b.blur() })
       own.push(b)
     }
     panel.replaceChildren(...own, ...offered.map((o) => {
-      const b = document.createElement('button'), k = document.createElement('kbd')
-      k.textContent = o.code.slice(3)
-      b.append(k, o.word)
+      const b = document.createElement('button')
+      const code = boundCode(o)
+      if (code) {
+        const k = document.createElement('kbd')
+        k.textContent = formatKeyCode(code)
+        b.append(k, o.word)
+      } else {
+        b.classList.add('no-key')
+        b.title = `${o.word} (click or press ${actions.glyph('quickMenu', 'keyboard')} for Quick menu)`
+        b.append(o.word)
+      }
       b.classList.toggle('on', down.has(name(o)))
       b.setAttribute('aria-label', o.word)
       if (o.hold) {
@@ -113,7 +128,7 @@ export function hands(far: Link | null, keys: Input, over: Hud, aim: () => { fro
     onchange: null,
     do(o, phase) { if (phase === 'up') lift(o); else if (o.hold) { const mine = offered.find((x) => name(x) === name(o)); if (mine) press(mine, false) } else send(o, 'down') },
     frame() {
-      for (const { offer, key } of [...down.values()]) if (key && !keys.held(offer.code)) lift(offer)
+      for (const { offer, key } of [...down.values()]) if (key && !keys.held(boundCode(offer))) lift(offer)
       // A few times a second, with things in the world and an empty hand: what made thing the eye is on.
       const now = performance.now()
       if (!made || !far || looking || now - since < 250 || !made.all.size) return
@@ -125,14 +140,31 @@ export function hands(far: Link | null, keys: Input, over: Hud, aim: () => { fro
   }
   if (far) far.onoffers = (all) => {
     // Those for everyone or for this page; each on the key it asked for if no other offer has it, or the next of the
-    // letters the page never listens for (keys.ts).
+    // letters the page never listens for (keys.ts). Overflow offers past FREE keep code === '' so they remain
+    // clickable in the offers panel, aimable on the wand, and accessible via Quick Menu.
     const mine = all.filter((o) => o.to === null || o.to.includes(far.me)), taken = new Set<string>()
+    const dynOverrides = actions.dynamicOverrides()
+    for (const o of mine) { const c = dynOverrides[dynId(o)]; if (c) taken.add(c) }
     const next: Offered[] = []
     for (const o of mine) if (o.key && !taken.has(o.key)) { taken.add(o.key); next.push({ ...o, code: o.key }) } else next.push({ ...o, code: '' })
     for (const o of next) if (!o.code) { o.code = FREE.find((k) => !taken.has(k)) ?? ''; taken.add(o.code) }
     // A hold whose offer is gone is let go of without a word: there is nobody to tell.
     for (const key of [...down.keys()]) if (!next.some((o) => name(o) === key)) down.delete(key)
-    offered = next.filter((o) => o.code)
+    offered = next
+    syncingOffers = true
+    try {
+      actions.syncDynamic(
+        offered.filter((o) => o.code).map((o) => ({
+          id: dynId(o),
+          label: o.word,
+          group: 'world' as const,
+          defaultCode: o.code,
+          scope: 'foot' as const,
+        })),
+      )
+    } finally {
+      syncingOffers = false
+    }
     draw()
     self.onchange?.()
   }
@@ -174,15 +206,17 @@ export function hands(far: Link | null, keys: Input, over: Hud, aim: () => { fro
     name: 'offered',
     key(code, e) {
       if (e.metaKey || e.ctrlKey || e.altKey) return false
-      if (code === HOLD && !e.repeat && (holding() || reach)) { grasp(); return true }
-      if (code === THROW && !e.repeat && holding()) { self.toss(); return true }
-      const o = offered.find((x) => x.code === code)
+      if (actions.matches('grab', code) && !e.repeat && (holding() || reach)) { grasp(); return true }
+      if (actions.matches('rewind', code) && !e.repeat && holding()) { self.toss(); return true }
+      const o = offered.find((x) => (x.code ? (actions.dynamicMatches(dynId(x), code) || (!actions.dynamicCodeOf(dynId(x)) && x.code === code)) : false))
       if (!o) return false
       if (e.repeat) return true
       if (o.hold) press(o, true); else send(o, 'down')
       return true
     },
   })
+  actions.onChange(() => { if (!syncingOffers) draw() })
+  keys.onDevice?.(() => draw())
   // A thing picked up or put down by anyone changes what the key says.
   made?.on(() => draw())
   draw()

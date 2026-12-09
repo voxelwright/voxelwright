@@ -19,6 +19,8 @@ import { HERO_LAYER, heroViewEvidence, segmentHeroMesh } from './hero-segment.mj
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID, heroSubrole } from '../page/hero-limits.mjs'
 import { HERO_VEHICLES, heroLamps, heroVehicle } from './hero-vehicles.mjs'
 import { buildHeroEquipment } from './hero-equipment.mjs'
+import { sizeProfile } from '../page/wheel-spec.ts'
+import { lampMirrorFault } from './lamp-mirror.mjs'
 import { bakeHeroRimCenter, bakeHeroSubMesh, cockpitScreenClearance, heroMeshTriangles } from './hero-modules.mjs'
 
 const DEFAULT_MASKS_ROOT = new URL('./masks/', import.meta.url)
@@ -54,6 +56,9 @@ export function reviewedHeroRecipe(id, glbBytes, pose, { masksRoot = DEFAULT_MAS
     views[name] = decodeReviewedHeroMask(name, png, recipe.maskSha256[name])
     hash.update(png)
   }
+  // A lamp pair is two of the same lamp: a lopsided mask is refused here, before the cut and the bake draw it (m21, #584).
+  const lopsided = lampMirrorFault(views, recipe.lampMirror, id)
+  if (lopsided) throw new Error(lopsided)
   return { ...recipe, id, masks: views, cacheKey: hash.digest('hex') }
 }
 
@@ -249,11 +254,14 @@ export function resolveHeroCutSpec(id, landmarks, cutSpecOverride = null) {
  * front left/right first, then rear left/right, as the motor lists its feet. The bake fills its looks' tyres from the
  * same profile (sf/bake-mesh.mjs, #584).
  */
-export const heroWheelsOf = (source) => [...source.wheels.slice(2).sort((a, b) => a.z - b.z), ...source.wheels.slice(0, 2).sort((a, b) => a.z - b.z)]
-  .map(wheel => ({
-    centerLat: wheel.z / 4, restHubY: wheel.y / 4, minY: wheel.ground / 4,
-    radius: wheel.r / 4, width: wheel.width / 4, maxBump: .85,
-  }))
+export const heroWheelsOf = (source, spec = null) => sizeProfile(
+  [...source.wheels.slice(2).sort((a, b) => a.z - b.z), ...source.wheels.slice(0, 2).sort((a, b) => a.z - b.z)]
+    .map(wheel => ({
+      centerLat: wheel.z / 4, restHubY: wheel.y / 4, minY: wheel.ground / 4,
+      radius: wheel.r / 4, width: wheel.width / 4, maxBump: .85,
+    })),
+  spec,
+)
 
 export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, seats, bodyCoarse, mechanical, cutSpec = null, modules = null }) {
   const t0 = performance.now()
@@ -266,7 +274,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     scale: recipe?.projection?.scale ?? null,
   })
   const resolvedCutSpec = resolveHeroCutSpec(vehicleId, landmarks, cutSpec)
-  const rawLabels = segmentLabels({ glb, baked, source, recipe })
+  const rawLabels = segmentLabels({ glb, baked, source, recipe, trimBoxes: resolvedCutSpec.trimBoxes ?? [] })
   const tSeg = performance.now()
 
   const { preFair, reduced } = prepareAndReduceHeroExterior(source.positions, source.indices, rawLabels, resolvedCutSpec)
@@ -354,8 +362,10 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     heroCharts: mesh.detailCharts,
     heroLod1Bytes: lod1.bytes,
     heroLod1Charts: lod1.charts,
-    // The simulation motor lists front left/right first, followed by rear left/right.
-    heroWheels: heroWheelsOf(source),
+    // The simulation motor lists front left/right first, followed by rear left/right. Where each wheel sits is the
+    // split's; its radius and width are its tyre's (the car's wheel spec, page/wheel-spec.ts), so the drawn wheel,
+    // the looks' tyres and the foot's reach agree.
+    heroWheels: heroWheelsOf(source, heroVehicle(vehicleId)?.wheels),
     heroBadges: resolvedCutSpec.badges || null,
     // The livery (page/hero-livery.ts) with the bolt-on part its equipment rides, which plain paints hide.
     ...(resolvedCutSpec.livery ? { heroLivery: { ...resolvedCutSpec.livery,
@@ -406,10 +416,12 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
 
 /** Reviewed segmentation of the posed source, cached by recipe and posed geometry (it is the slow step of a hero-only repack). */
 function segmentLabels(input, cacheDir = join(homedir(), '.village', 'engine', 'bake-cache')) {
-  const { source, recipe } = input
-  const key = createHash('sha256').update('richter-labels:1:').update(recipe.cacheKey)
+  const { source, recipe, trimBoxes = [] } = input
+  const hash = createHash('sha256').update('richter-labels:1:').update(recipe.cacheKey)
     .update(new Uint8Array(source.positions.buffer, source.positions.byteOffset, source.positions.byteLength))
-    .update(new Uint8Array(source.indices.buffer, source.indices.byteOffset, source.indices.byteLength)).digest('hex')
+    .update(new Uint8Array(source.indices.buffer, source.indices.byteOffset, source.indices.byteLength))
+  if (trimBoxes.length) hash.update(JSON.stringify(trimBoxes))
+  const key = hash.digest('hex')
   const path = join(cacheDir, `${key}.vwlabels`)
   if (existsSync(path)) {
     const bytes = readFileSync(path)
@@ -424,7 +436,7 @@ function segmentLabels(input, cacheDir = join(homedir(), '.village', 'engine', '
   return labels
 }
 
-function segmentFresh({ glb, baked, source, recipe }) {
+function segmentFresh({ glb, baked, source, recipe, trimBoxes = [] }) {
   const primitives = []
   for (let at = 0; at < source.materials.length;) {
     const material = source.materials[at]
@@ -433,8 +445,21 @@ function segmentFresh({ glb, baked, source, recipe }) {
     primitives.push({ firstTriangle: at, triangleCount: end - at, material })
     at = end
   }
+  const hasTex = trimBoxes.some((b) => b.maxLuma !== undefined) && glb?.uvs && glb?.baseTex?.data
+  const faceLuma = hasTex ? (f) => {
+    const { uvs, baseTex: { data, width, height } } = glb
+    let sum = 0
+    for (let k = 0; k < 3; k++) {
+      const i = source.indices[f * 3 + k]
+      const u = ((uvs[i * 2] % 1) + 1) % 1, v = ((uvs[i * 2 + 1] % 1) + 1) % 1
+      const px = Math.min(width - 1, Math.floor(u * width)), py = Math.min(height - 1, Math.floor(v * height))
+      const off = (py * width + px) * 4
+      sum += (0.2126 * data[off] + 0.7152 * data[off + 1] + 0.0722 * data[off + 2]) / 255
+    }
+    return sum / 3
+  } : null
   return segmentHeroMesh({
     positions: source.positions, indices: source.indices, size: baked.size, scale: recipe.projection.scale,
-    masks: recipe.masks, metadata: { primitives, materials: glb.hero.materials }, overrides: recipe.seeds,
+    masks: recipe.masks, metadata: { primitives, materials: glb.hero.materials }, overrides: recipe.seeds, trimBoxes, faceLuma,
   }).labels
 }

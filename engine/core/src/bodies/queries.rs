@@ -1202,6 +1202,23 @@ impl Ground {
             };
         }
         if !crate::bay::on() {
+            let slot = if key == self.last.0 {
+                Some(self.last.1 as usize)
+            } else {
+                self.sectors.get(&key).map(|&s| s as usize)
+            };
+            if let Some(s) = slot {
+                match &self.slots[s] {
+                    Sector::Air => return 0,
+                    Sector::Bits(bits, _, _) => {
+                        let i = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);
+                        if bits[i >> 6] >> (i & 63) & 1 == 0 {
+                            return 0;
+                        }
+                    }
+                    Sector::Solid => {}
+                }
+            }
             return self.kind(x, y, z);
         }
         if !self.sector_edits.contains_key(&key) {
@@ -1315,5 +1332,228 @@ impl Ground {
             at -= 1;
         }
         i32::MIN
+    }
+
+    /// Fast zero-allocation 3D Amanatides-Woo DDA line-of-sight check between world cell points `a` and `b`.
+    /// Returns `true` when no opaque solid voxel lies strictly between `a` and `b`, treating air (`0`),
+    /// water (`WATER`), glass (`GLASS`), and foliage (`LEAVES`) as transparent. Uses cached sector bitmasks
+    /// and unedited column fast paths with zero heap allocations.
+    pub fn world_los(&mut self, a: [f32; 3], b: [f32; 3]) -> bool {
+        if !a[0].is_finite()
+            || !a[1].is_finite()
+            || !a[2].is_finite()
+            || !b[0].is_finite()
+            || !b[1].is_finite()
+            || !b[2].is_finite()
+        {
+            return false;
+        }
+        let mut ix = a[0].floor() as i32;
+        let mut iy = a[1].floor() as i32;
+        let mut iz = a[2].floor() as i32;
+        let ex = b[0].floor() as i32;
+        let ey = b[1].floor() as i32;
+        let ez = b[2].floor() as i32;
+        if ix == ex && iy == ey && iz == ez {
+            return true;
+        }
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let dz = b[2] - a[2];
+        let axis = |origin: f32, delta: f32, cell: i32| -> (i32, f32, f32) {
+            if delta.abs() < 1e-8 {
+                return (0, f32::INFINITY, f32::INFINITY);
+            }
+            let inv = 1.0 / delta.abs();
+            if delta > 0.0 {
+                (1, inv, ((cell + 1) as f32 - origin) * inv)
+            } else {
+                (-1, inv, (origin - cell as f32) * inv)
+            }
+        };
+        let (step_x, t_delta_x, mut t_max_x) = axis(a[0], dx, ix);
+        let (step_y, t_delta_y, mut t_max_y) = axis(a[1], dy, iy);
+        let (step_z, t_delta_z, mut t_max_z) = axis(a[2], dz, iz);
+
+        let max_steps = ((ex - ix).abs() + (ey - iy).abs() + (ez - iz).abs()).clamp(1, 16_384);
+        let bay_on = crate::bay::on();
+        let mut steps = 0i32;
+
+        #[inline(always)]
+        #[allow(clippy::too_many_arguments)]
+        fn step_dda(
+            ix: &mut i32, iy: &mut i32, iz: &mut i32,
+            ex: i32, ey: i32, ez: i32,
+            step_x: i32, step_y: i32, step_z: i32,
+            t_delta_x: f32, t_delta_y: f32, t_delta_z: f32,
+            t_max_x: &mut f32, t_max_y: &mut f32, t_max_z: &mut f32,
+        ) -> bool {
+            let t_enter;
+            if *t_max_x <= *t_max_y && *t_max_x <= *t_max_z {
+                t_enter = *t_max_x;
+                *ix += step_x;
+                *t_max_x += t_delta_x;
+            } else if *t_max_y <= *t_max_z {
+                t_enter = *t_max_y;
+                *iy += step_y;
+                *t_max_y += t_delta_y;
+            } else {
+                t_enter = *t_max_z;
+                *iz += step_z;
+                *t_max_z += t_delta_z;
+            }
+            t_enter >= 1.0 || (*ix == ex && *iy == ey && *iz == ez)
+        }
+
+        if step_dda(
+            &mut ix, &mut iy, &mut iz,
+            ex, ey, ez,
+            step_x, step_y, step_z,
+            t_delta_x, t_delta_y, t_delta_z,
+            &mut t_max_x, &mut t_max_y, &mut t_max_z,
+        ) {
+            return true;
+        }
+        steps += 1;
+
+        while steps < max_steps {
+            let key = [ix >> 6, iy >> 6, iz >> 6];
+            let cached_slot = if key == self.last.0 {
+                Some(self.last.1 as usize)
+            } else if let Some(&s) = self.sectors.get(&key) {
+                self.asked = self.asked.wrapping_add(1);
+                self.sector_stamps[s as usize] = self.asked;
+                self.last = (key, s);
+                Some(s as usize)
+            } else {
+                None
+            };
+
+            if let Some(slot) = cached_slot {
+                match &self.slots[slot] {
+                    Sector::Air => {
+                        if (ex >> 6) == key[0] && (ey >> 6) == key[1] && (ez >> 6) == key[2] {
+                            return true;
+                        }
+                        while steps < max_steps && (ix >> 6) == key[0] && (iy >> 6) == key[1] && (iz >> 6) == key[2] {
+                            if step_dda(
+                                &mut ix, &mut iy, &mut iz,
+                                ex, ey, ez,
+                                step_x, step_y, step_z,
+                                t_delta_x, t_delta_y, t_delta_z,
+                                &mut t_max_x, &mut t_max_y, &mut t_max_z,
+                            ) {
+                                return true;
+                            }
+                            steps += 1;
+                        }
+                        continue;
+                    }
+                    Sector::Solid => return false,
+                    Sector::Bits(..) => {
+                        while steps < max_steps && (ix >> 6) == key[0] && (iy >> 6) == key[1] && (iz >> 6) == key[2] {
+                            let is_solid = match &self.slots[slot] {
+                                Sector::Bits(bits, _, _) => {
+                                    let i = at((ix & 63) as usize, (iy & 63) as usize, (iz & 63) as usize);
+                                    bits[i >> 6] >> (i & 63) & 1 != 0
+                                }
+                                _ => false,
+                            };
+                            if is_solid {
+                                let k = self.kind_no_alloc(ix, iy, iz);
+                                if !matches!(material(k), 0 | WATER | GLASS | LEAVES) {
+                                    return false;
+                                }
+                            }
+                            if step_dda(
+                                &mut ix, &mut iy, &mut iz,
+                                ex, ey, ez,
+                                step_x, step_y, step_z,
+                                t_delta_x, t_delta_y, t_delta_z,
+                                &mut t_max_x, &mut t_max_y, &mut t_max_z,
+                            ) {
+                                return true;
+                            }
+                            steps += 1;
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            if !bay_on && !self.sector_edits.contains_key(&key) {
+                let (first, last) = city::span(key[0], key[2], 0);
+                if key[1] > last {
+                    if (ex >> 6) == key[0] && (ey >> 6) == key[1] && (ez >> 6) == key[2] {
+                        return true;
+                    }
+                    while steps < max_steps && (ix >> 6) == key[0] && (iy >> 6) == key[1] && (iz >> 6) == key[2] {
+                        if step_dda(
+                            &mut ix, &mut iy, &mut iz,
+                            ex, ey, ez,
+                            step_x, step_y, step_z,
+                            t_delta_x, t_delta_y, t_delta_z,
+                            &mut t_max_x, &mut t_max_y, &mut t_max_z,
+                        ) {
+                            return true;
+                        }
+                        steps += 1;
+                    }
+                    continue;
+                }
+                if key[1] < first {
+                    return false;
+                }
+            }
+
+            while steps < max_steps && (ix >> 6) == key[0] && (iy >> 6) == key[1] && (iz >> 6) == key[2] {
+                if self.solid_no_alloc(ix, iy, iz) {
+                    let k = self.kind_no_alloc(ix, iy, iz);
+                    if !matches!(material(k), 0 | WATER | GLASS | LEAVES) {
+                        return false;
+                    }
+                }
+                if step_dda(
+                    &mut ix, &mut iy, &mut iz,
+                    ex, ey, ez,
+                    step_x, step_y, step_z,
+                    t_delta_x, t_delta_y, t_delta_z,
+                    &mut t_max_x, &mut t_max_y, &mut t_max_z,
+                ) {
+                    return true;
+                }
+                steps += 1;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kinds::{CONCRETE, GLASS, LEAVES, OWN, WATER, kind};
+
+    #[test]
+    fn world_los_distinguishes_clear_transparent_and_opaque_walls() {
+        let mut ground = Ground::new();
+        let gy = city::ground(100, 100);
+        let y = gy + 20;
+        assert!(ground.world_los([100.5, y as f32 + 0.5, 100.5], [140.5, y as f32 + 0.5, 100.5]));
+        // Transparent glass, water, and foliage do not block LOS.
+        for (idx, mat) in [GLASS, WATER, LEAVES].into_iter().enumerate() {
+            let x = 110 + idx as i32 * 4;
+            ground.push(Edit::Runs(vec![Run { x0: x, x1: x + 1, y, z: 100, kind: kind(mat, OWN) }]), false, None);
+        }
+        assert!(
+            ground.world_los([100.5, y as f32 + 0.5, 100.5], [140.5, y as f32 + 0.5, 100.5]),
+            "glass, water, and leaves must remain transparent to world_los"
+        );
+        // Solid concrete wall blocks LOS.
+        ground.push(Edit::Runs(vec![Run { x0: 125, x1: 126, y, z: 100, kind: kind(CONCRETE, OWN) }]), false, None);
+        assert!(
+            !ground.world_los([100.5, y as f32 + 0.5, 100.5], [140.5, y as f32 + 0.5, 100.5]),
+            "concrete wall must block world_los"
+        );
     }
 }

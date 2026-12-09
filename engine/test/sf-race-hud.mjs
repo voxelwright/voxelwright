@@ -286,9 +286,9 @@ try {
   const circuit = await watch('neon-alley-circuit', { id: 'neon-alley-circuit', name: 'Neon Alley Circuit', laps: 2 })
   check(circuit?.where === 'LAP 1/2', `a circuit alone shows its lap and no position (reads "${circuit?.where}")`)
   await finishCard('neon-alley-circuit', true)
-  // On foot with the HUD up (a wreck, or E, puts the player out of the car): none of the hints of walking is seen, so none
+  // On foot with the HUD up (a wreck, or F, puts the player out of the car): none of the hints of walking is seen, so none
   // can be drawn under the speedometer (they stood there: the lead's look, "Make", "Tab", "Charge" over the speed plate).
-  await page.keyboard.press('KeyE')
+  await page.keyboard.press('KeyF')
   const onFoot = await until(page, () => !globalThis.engine.alive?.riding, 15_000)
   await page.waitForTimeout(1500)
   const hints = await page.evaluate(() => [...document.querySelectorAll('#ask, #ask-row, #realm .held, #realm .act .walks, #realm .act .toolkey')]

@@ -55,12 +55,17 @@ const firstShot = (dir, names) => {
 const headLit = (d, i) => Math.min(d[i], d[i + 1], d[i + 2]) >= 215
 const tailLit = (d, i) => d[i] >= 150 && redLead(d, i) >= 70
 
-/** The lamps' extent in a frame: `{ xL, xR, yB, span }` over its lit blobs of `lit`, or null with fewer than two or a span under 8 px. */
+/** Minimum horizontal span (px) for a single continuous full-width light bar blob to establish lamp extent. */
+const SINGLE_BAR_MIN_SPAN = 80
+
+/** The lamps' extent in a frame: `{ xL, xR, yB, span }` over its lit blobs of `lit`, or null with a single narrow blob or span under 8 px. */
 export function lampExtent(img, lit) {
   const blobs = blobsIn(img, boxOf(img, CAR_LAMP_BOX), lit, 12)
-  if (blobs.length < 2) return null
+  if (!blobs.length) return null
   const xL = Math.min(...blobs.map((b) => b.x0)), xR = Math.max(...blobs.map((b) => b.x1)), yB = Math.max(...blobs.map((b) => b.y1))
-  return xR - xL < 8 ? null : { xL, xR, yB, span: xR - xL }
+  const span = xR - xL
+  if (blobs.length < 2 && span < SINGLE_BAR_MIN_SPAN) return null
+  return span < 8 ? null : { xL, xR, yB, span }
 }
 
 /** The road band under the lamps and the two control bands beside it, as pixel boxes. */

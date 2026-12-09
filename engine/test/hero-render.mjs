@@ -721,6 +721,11 @@ try {
         && smokedPane.probe[0].transmission.rgb.every(v=>v===0)
         && guardThrows({}) && !guardThrows({ opaqueGlass:true }),
       paneEvidence)
+    // A second deposit goes into the field's one texture, and only its rows (#942): the new place chars, the first stays charred.
+    repaired.heat.deposit([21.5,6.5,3.5],2,4)
+    r = await draw([pose(repaired)],[door,beside])
+    expect('a later deposit is written into the same heat texture, and the first char stays',
+      r.col[1].slice(0,3).every(v=>v>.05 && v<.18) && r.col[0].slice(0,3).every(v=>v>.05 && v<.18),r.col)
     const copies = await Promise.all(Array.from({length:32},(_,i)=>gpu.loadSkin(100+i,1,input)))
     await draw(copies.map((s,i)=>pose(s,{worldMat:[...identity.slice(0,12),i*31,0,0,1]})),[door])
     const shared = heroCacheStats(device)

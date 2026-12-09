@@ -2,13 +2,14 @@
 // seeded fuzz of 100 cases, so a change to one side that is not made to the other fails here instead of showing up as a
 // car that looks different on the page and in the world process:
 //   - the coupe sculptor: page/car-sculpt.ts `sculptCoupeScript` against core fine.rs `sculpt_coupe` (cell for cell);
-//   - the crash dent: page/deform.ts `crushDepthForImpact` against core living.rs `crush_depth_for_impact`.
+//   - the crash dent: page/deform.ts `knockDepthForImpact` against core living.rs `crush_depth_for_impact` (the hull's),
+//     and `crushDepthForImpact` against `crush_cells` (the look's, deeper past 46 km/h, #731).
 // The rule is no new mirrors (AGENTS.md): these two exist for now, and the Rust one is the truth.
 //   node test/wasm-parity.mjs [--seed N] [--cases N]      (after npm run core)
 import { readFile } from 'node:fs/promises'
 import { GT_COUPE, sculptCoupeScript } from '../page/car-sculpt.ts'
 import { wasmSculptCoupe } from '../page/fine-core.ts'
-import { crushDepthForImpact } from '../page/deform.ts'
+import { crushDepthForImpact, knockDepthForImpact } from '../page/deform.ts'
 
 const here = new URL('..', import.meta.url).pathname
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? Number(process.argv[i + 1]) : fallback }
@@ -60,9 +61,9 @@ const coupes = (n) => {
   if (typeof dent !== 'function') { fail('page/core.wasm has no crush_depth_for_impact_export: npm run core'); }
   else {
     // The core's hull dents nothing under 35 cells a second (12.6 km/h) and nothing without an impulse, and takes 0.9 of the
-    // page's depth above that (collision works on whole faces); the page's curve starts at 18. Everything else must agree.
+    // page's knock above that (collision works on whole faces); the page's curve starts at 18. Everything else must agree.
     const FROM = 35, HULL = 0.9
-    const wanted = (speed, push) => (speed < FROM || push <= 0 || !Number.isFinite(speed) || !Number.isFinite(push) ? 0 : HULL * crushDepthForImpact(speed, push))
+    const wanted = (speed, push) => (speed < FROM || push <= 0 || !Number.isFinite(speed) || !Number.isFinite(push) ? 0 : HULL * knockDepthForImpact(speed, push))
     const inputs = [[FROM, 1], [FROM - 0.01, 5000], [FROM + 0.01, 5000], [18, 1], [128, 0], [128, 8000], [1e9, 1e9], [NaN, 100], [100, NaN], [Infinity, 100], [100, Infinity], [-50, 100], [100, -1]]
     while (inputs.length < cases) inputs.push([rand() < 0.2 ? between(0, FROM) : between(FROM, 220), rand() < 0.1 ? 0 : 10 ** between(0, 5.5)])
     let worst = 0
@@ -74,6 +75,21 @@ const coupes = (n) => {
       if (!(error <= 4e-6 * Math.max(1, Math.abs(want)))) fail(`crush case ${n} (speed ${speed}, push ${push}): wasm ${got} vs page ${want}`)
     }
     console.log(`crush: ${inputs.length} impacts, worst difference ${worst.toExponential(2)} cells`)
+  }
+  // The look's crush (the crash field and the dents): the whole curve, past the knee at 128 cells a second as well.
+  const look = instance.exports.crush_cells_export
+  if (typeof look !== 'function') fail('page/core.wasm has no crush_cells_export: npm run core')
+  else {
+    const inputs = [[18, 1], [128, 8000], [129, 8000], [261, 9000], [348, 9000], [349, 9000], [1e9, 1e9], [Infinity, 100], [-50, 100], [100, 0]]
+    while (inputs.length < cases) inputs.push([between(0, 420), 10 ** between(0, 5.5)])
+    let worst = 0
+    for (const [n, [speed, push]] of inputs.entries()) {
+      const want = crushDepthForImpact(Math.fround(speed), Math.fround(push)), got = look(speed, push)
+      const error = Math.abs(got - want)
+      worst = Math.max(worst, error)
+      if (!(error <= 4e-6 * Math.max(1, Math.abs(want)))) fail(`look crush case ${n} (speed ${speed}, push ${push}): wasm ${got} vs page ${want}`)
+    }
+    console.log(`look crush: ${inputs.length} impacts, worst difference ${worst.toExponential(2)} cells`)
   }
 }
 

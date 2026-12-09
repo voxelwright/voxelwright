@@ -21,8 +21,13 @@ export const MAX_DENTS = 6
 /** 0..1 for how hard a hit was, from how fast it closed (cells a second) and its impulse. Core `living.rs` `crush_depth_for_impact` follows this curve (test/wasm-parity.mjs holds the two together). */
 export const impactSeverity = (closingSpeed: number, push: number): number =>
   Math.min(1, Math.max(0, (closingSpeed - 18) / 110)) * (0.85 + 0.15 * push / (push + 8000))
-/** How far a hit pushes the skin in, in cells, before the cell size divides it. The core's hull crush is 0.9 of this above 35 cells a second. */
-export const crushDepthForImpact = (closingSpeed: number, push: number): number => 0.08 + 2.5 * impactSeverity(closingSpeed, push)
+/** The part of a crush that grows with severity, in cells: full from 128 cells a second (46 km/h). The core's hull crush is 0.9 of this above 35 cells a second (living.rs `knock_cells`). */
+export const knockDepthForImpact = (closingSpeed: number, push: number): number => 0.08 + 2.5 * impactSeverity(closingSpeed, push)
+/** How far a hit pushes the skin in, in cells, before the cell size divides it: a knock, and past 46 km/h 2.3 cells more
+ * for each 110 cells a second, counted to 348 (125 km/h). The knock alone stopped growing at 46 km/h, so a car that met a
+ * wall at 94 km/h showed the dent of one at 46 (#731). Core living.rs `crush_cells` follows this (test/wasm-parity.mjs). */
+export const crushDepthForImpact = (closingSpeed: number, push: number): number =>
+  knockDepthForImpact(closingSpeed, push) + 2.3 * Math.max(0, Math.min(Number.isFinite(closingSpeed) ? closingSpeed : 0, 348) - 128) / 110
 export const DEFORM_BYTES = 16 * 13
 export type DeformVec3 = readonly [number, number, number]
 export interface BodyState {

@@ -14,7 +14,8 @@ import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { CEILING, SET } from '../page/sound/dsp.ts'
 import { patch } from '../page/sound/patch.ts'
 import { cueOf, makeCeilingCurve } from '../page/sound/ai.ts'
@@ -30,10 +31,20 @@ import {
   BED_ITEMS,
   FAL_SFX_ITEMS,
   MUSIC_ITEMS,
+  PACK_SFX_CUES,
+  PACK_SFX_ITEMS,
   RADIO_ITEMS,
   SFX_SOURCES,
   estimateCostUsd,
 } from '../sound/ai-catalog.mjs'
+import {
+  MAX_ONSET_MS,
+  MAX_PEAK_LINEAR,
+  encodeAndVerifyMp3,
+  extractPackCues,
+  inspectDecodedAudio,
+  trimAndNormalizePcm,
+} from '../sound/packs/extract.mjs'
 import {
   extractAudioFromInteraction,
   findOnsetWindows,
@@ -91,6 +102,20 @@ try {
       `all 16 continuous ambient/vehicle beds (combustion, EV, Waymo AVAS, e-scooter) are defined in catalog`,
     )
     check(FAL_SFX_ITEMS.length === 101, `all ${FAL_SFX_ITEMS.length} bespoke per-cue fal.ai ElevenLabs SFX items are defined`)
+    const REQUIRED_PACK_CUES = [
+      'npc_hit_male', 'npc_hit_female', 'npc_pain_male', 'npc_pain_female', 'police_shots_fired',
+      'headshot_dink', 'impact_steel', 'impact_concrete', 'impact_brick', 'impact_wood',
+      'impact_glass', 'impact_water', 'impact_flesh',
+      'weapon_reload', 'weapon_dryfire', 'weapon_bolt', 'weapon_boom',
+    ]
+    const packCueSet = new Set(PACK_SFX_CUES.map((c) => c.cue))
+    check(
+      REQUIRED_PACK_CUES.every((c) => packCueSet.has(c)) &&
+        PACK_SFX_ITEMS.length === PACK_SFX_CUES.length &&
+        PACK_SFX_ITEMS.every((i) => i.provider === 'pack' && i.pack && i.license && i.attribution) &&
+        estimateCostUsd(PACK_SFX_ITEMS) === 0,
+      `all ${REQUIRED_PACK_CUES.length} Sonniss/Nox pack combat cues registered in ai-catalog.mjs with pack attribution ($0.00 API cost)`,
+    )
     check(
       powertrainOf({ name: 'sports coupe' }) === 'combustion' &&
         powertrainOf({ name: 'PayMo Ojai' }) === 'electric' &&
@@ -266,6 +291,40 @@ try {
     const townDur = probeDuration(join(packDir, imp.manifest.music.town.file))
     const brickDur = probeDuration(join(packDir, imp.manifest.sfx.hit_brick.files[0]))
     check(townDur > 2 && brickDur > 0.15 && brickDur < 0.6, `processed MP3 durations valid (music/town ${townDur.toFixed(2)}s, sfx/hit_brick ${brickDur.toFixed(2)}s)`)
+
+    // Pack trimmer strips 80 ms leading silence (<5 ms onset) and clamps peak <= -1 dBFS.
+    const sr = 44100
+    const leadSamples = Math.round(0.08 * sr)
+    const totalSamples = Math.round(0.45 * sr)
+    const testPcm = new Float32Array(totalSamples * 2)
+    for (let f = leadSamples; f < totalSamples; f++) {
+      const env = Math.exp(-(f - leadSamples) / (sr * 0.08))
+      const v = Math.sin((2 * Math.PI * 660 * (f - leadSamples)) / sr) * env * 1.4
+      testPcm[f * 2] = v
+      testPcm[f * 2 + 1] = v
+    }
+    const trimmed = trimAndNormalizePcm(testPcm, { targetRmsDb: -16, minDurSec: 0.14, maxDurSec: 0.4 })
+    const packTestMp3 = join(work, 'pack-trim-test.mp3')
+    const trimMetrics = encodeAndVerifyMp3(trimmed, packTestMp3)
+    check(
+      trimMetrics.onsetMs < MAX_ONSET_MS && trimMetrics.peak <= MAX_PEAK_LINEAR && trimMetrics.nonFinite === 0,
+      `pack trimmer strips 80 ms lead silence (onset ${trimMetrics.onsetMs.toFixed(2)} ms < 5 ms, peak ${trimMetrics.peakDb.toFixed(2)} dB <= -1 dBFS)`,
+    )
+
+    // Committed pack catalog & extracted manifest/MP3 assets pass full verification.
+    const engineDir = dirname(dirname(fileURLToPath(import.meta.url)))
+    const packCatalog = JSON.parse(readFileSync(join(engineDir, 'sound', 'packs', 'catalog.json'), 'utf8'))
+    check(
+      packCatalog.packs?.nox?.wavCount === 1644 && packCatalog.packs?.sonniss?.wavCount === 347,
+      `committed pack metadata inventory matches downloads (nox=${packCatalog.packs?.nox?.wavCount}, sonniss=${packCatalog.packs?.sonniss?.wavCount})`,
+    )
+    const verifyRes = extractPackCues({ verifyOnly: true })
+    const maxOnset = Math.max(...verifyRes.results.map((r) => r.onsetMs))
+    const maxPeak = Math.max(...verifyRes.results.map((r) => r.peak))
+    check(
+      verifyRes.verified >= 55 && maxOnset < MAX_ONSET_MS && maxPeak <= MAX_PEAK_LINEAR,
+      `all ${verifyRes.verified} committed pack MP3s in manifest.json exist, onset < 5 ms (max ${maxOnset.toFixed(2)} ms), peak <= -1 dBFS (max ${maxPeak.toFixed(3)})`,
+    )
   }
 
   if (!nodeOnly) {

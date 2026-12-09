@@ -71,8 +71,9 @@
     ]
   },
   ".agents/skills/google-ai-audio/SKILL.md": {
-    "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MODEL_COST_USD|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES)",
+    "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MODEL_COST_USD|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES|PACK_SFX_CUES|PACK_SFX_ITEMS)",
     "engine/sound/generate-ai-audio.mjs": "lines:^export (async )?function (resolveApiKey|extractAudioFromInteraction|generateLyriaClip|importLocalAudio|generateCatalog)",
+    "engine/sound/packs/extract.mjs": "lines:^export (const|function) (SAMPLE_RATE|MAX_PEAK_LINEAR|MAX_ONSET_MS|extractPackCues)",
     "engine/page/sound/ai.ts": "lines:^export (interface|function) (AiManifest|AiAudio|createAiAudio|tagCue|tagCues|cueOf|makeCeilingCurve)"
   },
   ".agents/skills/jolt-physics/SKILL.md": {
@@ -80,6 +81,9 @@
       "dependencies.jolt-physics"
     ],
     "home/src/engine/jolt.ts": "lines:^import .*jolt-physics"
+  },
+  ".agents/skills/juice/SKILL.md": {
+    "AGENTS.md": "lines:^Before building or changing UI"
   },
   ".agents/skills/lead-orchestration/SKILL.md": {
     "AGENTS.md": "lines:^- The lead decides|^- GitHub's check workflows"
@@ -107,7 +111,9 @@
     "engine/core/build.mjs": "lines:^const REMAPPED|target\\.wasm32-unknown-unknown\\.rustflags|COPYFILE_FICLONE",
     "engine/core/src/scratch.rs": "lines:^pub const (FINE_BLOCKS|TREE_WORDS):|^const KEPT_BLOCKS:|pub fn start_raw\\(|pub\\(crate\\) struct BlastBounds",
     "engine/core/src/lib.rs": "lines:^static INSTANCE:|pub extern \"C\" fn (edits_room|merge_rows|core_mem_stat)\\(",
-    "engine/page/main.ts": "lines:^const (SUN_SHARE|REST_MS) =|^const sunMost =|^const clocked =|governor\\.frame\\(",
+    "engine/page/main/camera.ts": "lines:^export const REST_MS =",
+    "engine/page/main/frame-loop.ts": "lines:^export const SUN_SHARE =|^const sunMost =",
+    "engine/page/main/graphics-settings.ts": "lines:^const clocked =|governor\\.frame\\(",
     "engine/page/res-governor.ts": "lines:^export const GOVERNOR_DEFAULTS|^  aimShare:|^  cpuBoundShare:",
     "engine/page/bay.ts": "lines:^export function tierOf|^export const BUDGETS =|^export function share\\(",
     "engine/page/world.ts": "lines:^class Pool|^update\\(eye:|^private (replan|send|tidy|take|flush)\\(",
@@ -132,12 +138,12 @@
   ".agents/skills/rendering/SKILL.md": {
     "engine/probe/gpu.ts": "lines:^export const (NEAR|DEPTH|GLOWS_OVER)\\b",
     "engine/page/glow.ts": "lines:^const (DAY_EXPOSURE|NIGHT_EXPOSURE) =|let threshold = mix\\(",
-    "engine/page/taa.ts": "lines:^export const HALTON_COUNT",
+    "engine/page/taa-config.ts": "lines:^export const HALTON_COUNT",
     "engine/page/march-trace.ts": "lines:if \\(finalD < staticD",
     "engine/page/sky-lut.ts": "lines:^(planetRadiusKm|atmosphereRadiusKm|aerialMaxDistanceKm|sunIlluminance):",
     "engine/page/dynamic-shadows.ts": "lines:^export const DEFAULT_CASCADE_RADII|depthBiasSlopeScale:",
     "engine/page/gi.ts": "lines:^traceF32\\[(8|9|10)\\] = ",
-    "engine/page/main.ts": "lines:^const PRESETS = |let fov = Number\\(",
+    "engine/page/main/boot.ts": "lines:^const earlyFov = Number\\(",
     "engine/page/bay.ts": "lines:^(gi|restir|maxRenderScale|froxelDims): ",
     "engine/page/lights.ts": "lines:const scale = dHalf > 1 \\? dHalf \\* dHalf : 1",
     "engine/page/march-shade.ts": "lines:let srcR = max\\(l\\.extra\\.x, 1\\.0\\);|let ripple = vec2f\\(noise2\\(p\\.xz",
@@ -163,7 +169,7 @@
     "engine/core/src/ballistics.rs": "lines:fn (dda_ray_ex|swept_sphere_dda|step_projectile)\\(",
     "engine/core/src/bodies/living.rs": "lines:^const (ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE):|let j_(rr|offroad|aero|over|eng) = ",
     "engine/page/avbd-rubble.ts": "lines:^export const MAX_RUBBLE_BODIES|^const AVBD_ITERATIONS|stepF32\\[(2|6|7)\\] = |const clampedDt",
-    "engine/page/main.ts": "lines:rubble\\.step\\(encoder",
+    "engine/page/main/frame-scene.ts": "lines:rubble\\.step\\(encoder",
     "engine/world.mjs": "lines:Nobody else decides anything"
   },
   ".agents/skills/rust-wasm-core/SKILL.md": {
@@ -209,7 +215,8 @@
     "engine/core/Cargo.toml": "lines:^opt-level|^lto|^codegen-units|^panic",
     "engine/core/src/bay.rs": "lines:^//! The frame:",
     "engine/page/bay.ts": "lines:^export const FRAME|^export function place\\(",
-    "engine/page/main.ts": "lines:^const AHEAD_MOST =|^const drawAhead =|^const fallOn =|^const dt = Math\\.min\\(0\\.1,",
+    "engine/page/main/frame-loop.ts": "lines:stepFrameClock\\(frameClock,",
+    "engine/page/main/physics-bridge.ts": "lines:^const drawAhead =|^const fallOn =",
     "engine/page/mover.ts": "lines:bodies_advance\\(",
     "engine/world.mjs": "lines:core\\.bodies_advance\\(askDt\\)|const now = performance\\.now\\(\\), wallDt = Math\\.min\\(0\\.1,|bodies_last_dt",
     "engine/sf/realm.json": [
@@ -245,7 +252,7 @@
     "engine/page/billows.ts": "lines:^const (MAX_BLASTS|MAX_BLAST_AGE)\\b",
     "engine/page/steer.ts": "lines:const dt = Math\\.min\\(0\\.1",
     "engine/page/march-trace.ts": "lines:if \\(finalD < staticD",
-    "engine/page/main.ts": "lines:^const OVERLAY_STAGES = "
+    "engine/page/main/frame-overlays.ts": "lines:^export const OVERLAY_STAGES = "
   },
   ".agents/skills/webkit-footprint/SKILL.md": {
     "engine/test/webkit/host.swift": "file",
@@ -510,6 +517,11 @@
     "engine/bay/transport.py": "lines:\"0\" if k == \"layer\"|allWay=|cli.add_argument",
     "engine/sf/life.py": "lines:^ap.add_argument"
   },
+  "engine/sound/packs/README.md": {
+    "engine/sound/packs/inventory.mjs": "lines:^export (const|function) ",
+    "engine/sound/packs/extract.mjs": "lines:^export (const|function) ",
+    "engine/sound/ai-catalog.mjs": "lines:^export const (PACK_SFX_CUES|PACK_SFX_ITEMS)"
+  },
   "engine/studio/README.md": {
     "engine/studio/bridge.mjs": "lines:^export async function createStudioBridge|flag\\('(port|game|secret)'|--no-auto-t3",
     "engine/studio/mcp.mjs": "lines:name: 'game_",
@@ -559,7 +571,7 @@
     "engine/core/src/kinds.rs": "lines:^pub const [A-Z_]+: (u8|Kind) =|^pub const fn (kind|material|colour|grey)",
     "engine/core/src/bay.rs": "lines:^//! The frame|^fn pick\\(|^pub fn least_step",
     "engine/page/bay.ts": "lines:^export const FRAME",
-    "engine/page/main.ts": "lines:levels: bounded\\(query.get\\('levels'\\)",
+    "engine/page/main/boot.ts": "lines:levels: bounded\\(query\\.get\\('levels'\\)",
     "engine/serve.mjs": "lines:^const frame = \\(kind, seq, payload\\)|keep\\((ECHO|LOG),",
     "engine/page/frames.ts": "lines:^export const LOG"
   },
@@ -635,7 +647,9 @@
     "engine/page/world.ts": "lines:^const MISSING|^class Pool|^class Level|label: '(trees|boxes)'|^private hire\\(",
     "engine/page/march.ts": "lines:^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = ",
     "engine/page/march-shade.ts": "lines:^override (AUTOTILE|TERRACE_SUN)|^if \\(AUTOTILE|^fn terraceUpSun|^var<private> sunBlock",
-    "engine/page/main.ts": "lines:query\\.get\\('(pool|levels)'\\)|numbers\\('grid'",
+    "engine/page/main.ts": "lines:^async function main\\(\\)|bootTier2",
+    "engine/page/main/tier2.ts": "lines:^export async function bootTier2\\(",
+    "engine/page/main/boot.ts": "lines:query\\.get\\('(pool|levels)'\\)|numbers\\(query, 'grid'",
     "engine/package.json": [
       "scripts.serve",
       "scripts.typecheck"
@@ -668,7 +682,15 @@
     "engine/page/local.ts": "types:Rules"
   },
   "guide/engine.md": {
-    "engine/page/main.ts": "lines:^(march|farModel|marine|pluginDraws|staff)\\.draw\\(encoder, to, v|^if \\(!off\\.has\\('|off\\.has\\('spoil'\\)|^world\\.update\\(|^const off = new Set|^const frame = |^if \\(paused \\|\\| mapSys\\?\\.opaque\\)|portalDraw\\?\\.\\(encoder",
+    "engine/page/main.ts": "lines:^const off = new Set",
+    "engine/page/main/boot.ts": "lines:^world\\.update\\(",
+    "engine/page/main/camera.ts": "lines:^world\\.update\\(",
+    "engine/page/main/frame-loop.ts": "lines:^const frame = |^world\\.update\\(|^if \\(paused \\|\\||^if \\(mapSys\\?\\.opaque\\)|^if \\(!off\\.has\\('|off\\.has\\('spoil'\\)",
+    "engine/page/main/frame-overlays.ts": "lines:^if \\(!off\\.has\\('|pluginDraws\\.draw\\(encoder, to, v",
+    "engine/page/main/frame-scene.ts": "lines:^march\\.draw\\(|farModel\\.draw\\(encoder|portalDraw\\?\\.\\(encoder",
+    "engine/page/main/physics-bridge.ts": "lines:^if \\(!off\\.has\\('",
+    "engine/page/main/stage-boot.ts": "lines:^world\\.update\\(",
+    "engine/page/main/tools-api.ts": "lines:^(march|farModel|marine|pluginDraws|staff)\\.draw\\(encoder, to, v",
     "engine/page/bay.ts": "lines:^export async function open|instantiateStreaming",
     "engine/page/frames.ts": "lines:^export const LOG",
     "engine/serve.mjs": "lines:^// With --world it also keeps one shared world \\(world.mjs\\)|^const regenTtl|^const ANCHORS|'/world/anchors'|^const anchor = ",
@@ -702,7 +724,27 @@
     "engine/page/spells.ts": "lines:ROWS_MOST =",
     "engine/page/gps.ts": "lines:snapToRoad\\(map, [sd]x|arrived:",
     "engine/page/minimap.ts": "lines:offRouteM >|^const (BASE_SPAN|MAX_DRIVE_ZOOM) =|^targetAhead = |^targetSpeedGlow = |^targetDriftGlow = ",
-    "engine/page/main.ts": "lines:query\\.(get|has)\\('|^own\\.keys\\.set\\(|^controls\\.always\\('|^if \\(!t\\.alive [|][|] !rollsOnCarWheels\\(",
+    "engine/page/main.ts": "lines:query\\.(get|has)\\('",
+    "engine/page/main/atmosphere.ts": "lines:query\\.(get|has)\\('",
+    "engine/page/main/boot.ts": "lines:query\\.(get|has)\\('",
+    "engine/page/main/camera.ts": "lines:query\\.(get|has)\\('",
+    "engine/page/main/combat-spells.ts": "lines:query\\.(get|has)\\('",
+    "engine/page/main/frame-loop.ts": "lines:query\\.(get|has)\\('",
+    "engine/page/main/frame-overlays.ts": "lines:query\\.(get|has)\\('",
+    "engine/page/main/graphics-settings.ts": "lines:query\\.(get|has)\\('",
+    "engine/page/main/living-wiring.ts": "lines:query\\.(get|has)\\('|!rollsOnCarWheels\\(",
+    "engine/page/main/local-ui.ts": "lines:query\\.(get|has)\\('|^own\\.keys\\.set\\('",
+    "engine/page/main/map-nav.ts": "lines:controls\\.always\\(",
+    "engine/page/main/physics-bridge.ts": "lines:query\\.(get|has)\\('|^controls\\.always\\('",
+    "engine/page/main/pipelines.ts": "lines:query\\.(get|has)\\('",
+    "engine/page/main/play-features.ts": "lines:query\\.(get|has)\\('|^controls\\.always\\('",
+    "engine/page/main/racing-boot.ts": "lines:^controls\\.always\\('",
+    "engine/page/main/realms-making.ts": "lines:query\\.(get|has)\\('|^controls\\.always\\('",
+    "engine/page/main/street-kept.ts": "lines:query\\.(get|has)\\('",
+    "engine/page/main/stage-boot.ts": "lines:query\\.(get|has)\\('",
+    "engine/page/main/telemetry.ts": "lines:query\\.(get|has)\\('",
+    "engine/page/main/tier2.ts": "lines:query\\.(get|has)\\('",
+    "engine/page/main/tools-api.ts": "lines:query\\.(get|has)\\('|^own\\.keys\\.set\\('",
     "engine/page/far.ts": "lines:query\\.get\\('",
     "engine/page/bay.ts": "lines:query\\.(get|has)\\('",
     "engine/page/march.ts": "lines:\\.get\\('(through|panes|tries|walk|fine)'\\)",
@@ -714,7 +756,8 @@
     "engine/core/src/bodies/living.rs": "lines:^let boost_(thrust|top) =|^let (in_burnout|min_fuel|bonus|mult) = |^self\\.launch_timer = 0\\.8;|^self\\.(boost_fuel|burnout_charge) = \\(self\\.(boost_fuel|burnout_charge) [-+] |^if rolls > self\\.top \\* 0\\.45|^if self\\.on >= 2 && self\\.air_time >= |^GRASS [|] EARTH|^WATER => |^1\\.0 - 0\\.22 \\* wet|^self\\.surf_base = if|^\\(\\(self\\.(top|wheelbase) - ",
     "engine/page/summon.ts": "lines:^const MAX_R =|^if \\(opts\\.land\\.feet_at|^if \\(maxG - minG >|^candidates\\.sort|^if \\(w && Math\\.hypot|^front: 0, grip:",
     "engine/page/cockpit.ts": "lines:^const (WIPER_PARK|WIPER_PEAK|RAIN_ON|NIGHT_ON) =|^const (sweepDur|dwell) =",
-    "engine/page/wheels.ts": "lines:^const MAX_WHEELS =|^export function carveWheelWells|^export const rollsOnCarWheels|^export function wheelsFirst",
+    "engine/page/wheel-carve.ts": "lines:^export function carveWheelWells|^export const rollsOnCarWheels",
+    "engine/page/wheels.ts": "lines:^const MAX_WHEELS =|^export function wheelsFirst",
     "engine/page/sound/radio.ts": "lines:^\\{ id: '|^let remembered =|^if \\(raw === |^const TOAST_MS =",
     "engine/page/intro/chase-route.ts": "lines:^(name|release|metres|marks): |^\\{ at: ",
     "engine/sf/intro/route.mjs": "lines:^const (VIA|END|SKIP_M|MARKS) =",
@@ -846,7 +889,7 @@
     "engine/kit/package.json": [
       "name"
     ],
-    "deploy/cloudflare.config.ts": "lines:^name: world"
+    "deploy/cloudflare.config.ts": "lines:name:|domains:"
   },
   "guide/quickstart.md": {
     "world": "file",
@@ -899,13 +942,16 @@
     "engine/page/sound/sound.ts": "lines:^export async function sound|^export interface Sound|^const most = reach|^return \\{ gain, pan: side|^for \\(const type of|^if \\(session\\)",
     "engine/page/sound/world.ts": "lines:^export function hearing|^const BLOWS? =|^place = threat|^if \\(radius < 8\\)|^(used|told|drive|carEvent|horn|spoke)\\(|^voice\\.set\\(SET\\.(rain|wind|fire|surf|rumble|muffle|cover),|^if \\(walked > 0\\.75\\)|radio\\.duck\\(",
     "engine/page/sound/music/compose.ts": "lines:^export const (TRIES|MOODS|PACE|RADIO_MOODS)|^name: '(baydrive|twinpeaks|fillmore)'",
-    "engine/page/main.ts": "lines:query\\.get\\('sound'\\)|query\\.has\\('voices'\\)",
+    "engine/page/main/local-ui.ts": "lines:query\\.get\\('sound'\\)",
+    "engine/page/main/pipelines.ts": "lines:query\\.get\\('sound'\\)",
+    "engine/page/main/tools-api.ts": "lines:query\\.has\\('voices'\\)",
     "engine/ears/score.py": "lines:^\"(music|mix|oneshot|bed|tone|instrument)\": \\[|^lo, hi = \\(np\\.percentile|\"clip_ppm\", \"dc\", \"heard_median\"|^s = 100",
     "engine/test/judged.mjs": "lines:^const hard|^const fresh|^check\\(",
     "engine/test/all.mjs": "lines:^\\['(sound|music|heard|played|judged|sounded|radio|ai-audio)',",
     "engine/page/sound/ai.ts": "lines:^export function (createAiAudio|tagCue|tagCues|cueOf|makeCeilingCurve)",
-    "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES)",
+    "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES|PACK_SFX_CUES|PACK_SFX_ITEMS)",
     "engine/sound/generate-ai-audio.mjs": "lines:^export (async )?function (generateLyriaClip|importLocalAudio|generateCatalog)",
+    "engine/sound/packs/extract.mjs": "lines:^export (const|function) (MAX_PEAK_LINEAR|MAX_ONSET_MS|extractPackCues)",
     "engine/page/sound/radio.ts": "lines:^\\{ id: '|^(click|static|whoosh|whooshTail): \\{ how|^const (MIN_WHOOSH_KMH|TOAST_MS) =|^const (targetGain|amt) =|^let remembered =|^autoStartDelay = 0\\.|^for \\(const lateral of|^if \\(absSide > |^nearCarCool\\.set|^if \\(scanAcc <|^if \\(s [<>] 0\\) whooshCool",
     "engine/page/sound/music/conductor.ts": "lines:^cut\\(mood|^const \\[lo, hi\\] = steady",
     "engine/test/radio.mjs": "lines:^b?check\\(",
@@ -1075,14 +1121,14 @@
     "engine/sf-walks.mjs": "lines:^export const (RING[123]_RADIUS|DEFAULT_RING_CAPS) = ",
     "engine/mind/think.mjs": "lines:const (THOUGHT_MOST|TOGETHER_MOST)",
     "engine/page/street.ts": "lines:^const SLOW = 70|const PED_RVO_RADIUS = |const acc = effGather",
-    "engine/page/main.ts": "lines:if \\(LOCAL\\?\\.street && lively && !far"
+    "engine/page/main/street-kept.ts": "lines:if \\(LOCAL\\?\\.street && lively && !far"
   },
   ".agents/skills/code-craft/SKILL.md": {
     "engine/core/Cargo.toml": "lines:^edition = |^crate-type = |^panic = |^opt-level = ",
     "engine/tsconfig.json": "lines:\"(strict|erasableSyntaxOnly|verbatimModuleSyntax|allowJs|include)\"",
     "engine/core/src/lib.rs": "lines:static INSTANCE: RefCell<Instance>|pub extern \"C\" fn edits_room\\(|^pub mod |^mod ",
     "engine/page/mover.ts": "lines:^interface Core \\{|^self\\.onmessage = |^export interface AskFields \\{|^export type Ask = |^let dead = ",
-    "engine/page/main.ts": "lines:const wait = rehireDelay\\(\\+\\+moverLosses\\)|loseMover\\(moverWorker, \\{ cause: 'failed'"
+    "engine/page/main/physics-bridge.ts": "lines:const wait = rehireDelay\\(\\+\\+moverLosses\\)|loseMover\\(moverWorker, \\{ cause: 'failed'"
   },
   ".agents/skills/game-math/SKILL.md": {
     "engine/core/src/bay.rs": "lines:^//! The frame: a cell is 10 cm",
@@ -1141,5 +1187,38 @@
     "engine/test/all.mjs": "lines:'(junction-graph|racing-ai|racing-breakers)'",
     "engine/page/racing/pursuit-breakers.ts": "lines:^export const (STEP|CAR_ROOF|KERB_GAP_M|GANTRY_CLEARANCE_M|MIN_BLOCK_M|MIN_SPACING_M|ROAR_KMH|BREAKER_KINDS|CORRIDORS)|breakKmh: \\d+|releaseSec: |^export (function|class) ",
     "engine/sf/races/breakers.json": "lines:\"(id|kind|corridor)\":"
+  },
+  "engine/factory/README.md": {
+    "engine/factory/server.mjs": "lines:^port: \\{|^python: \\{|^offline: \\{|const PAGE_CSP",
+    "engine/factory/workflow.mjs": "lines:^'[a-z0-9/.-]+': \\{ label|^export const (EDITABLE|KINDS)",
+    "engine/factory/runner.mjs": "lines:slots = \\{|^const SECRET_ENV",
+    "engine/factory/mcp.mjs": "lines:^\\{ name: 'factory_"
+  },
+  "engine/sf/assemble/README.md": {
+    "engine/sf/assemble/run.mjs": "lines:^  '?[a-z-]+'?: \\{ type: |^export function (listFaults|staleBecause)",
+    "engine/sf/assemble/nodes.json": "lines:\"name\": \"\\w+\"|\"when\": \"\\w+\""
+  },
+  ".agents/skills/car-assembler/SKILL.md": {
+    "engine/sf/assemble/requirements.txt": "file",
+    "engine/sf/assemble/run.mjs": "lines:\\[tools\\.python, '-I', '-B'|'-b', '-P'|VW_ASSEMBLE_PYTHON|VW_BLENDER"
+  },
+  ".agents/skills/mesh-reduction/SKILL.md": {
+    "engine/sf/assemble/reduce_fast.py": "lines:^(PRE_FACTOR|CAGE, RAY|AGREE|NSMOOTH, FEAT|FIT_ITERS)|^(OUT_TRIS, CAB_TRIS)|po\\.padding|^def (fit|mikk|vertex_normals)",
+    "engine/sf/assemble/reduce_dec.mjs": "lines:NORMAL_WEIGHT|simplifyWithUpdate",
+    "engine/sf/assemble/requirements.txt": "lines:xatlas"
+  },
+  "release/v1-vision.md": {
+    "release/rubric.json": [
+      "milestone.title",
+      "milestone.number",
+      "levels"
+    ],
+    "release/lanes.json": [
+      "milestone",
+      "dispatchIntervalMinutes",
+      "lanes",
+      "machines"
+    ],
+    "scripts/release-status.mjs": "lines:^//   node scripts/release-status\\.mjs"
   }
 }

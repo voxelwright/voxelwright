@@ -165,13 +165,37 @@ fn crush_depth_for_impact(closing_speed: f32, push: f32) -> f32 {
     if !closing_speed.is_finite() || closing_speed < CRUSH_FROM || !push.is_finite() || push <= 0.0 {
         return 0.0;
     }
-    crush_cells(closing_speed, push) * 0.9
+    knock_cells(closing_speed, push) * 0.9
 }
 
-/// How far a hit pushes a fine look's skin in, in cells: the page's `crushDepthForImpact` (`deform.ts`). The hull
-/// crush above is 0.9 of it; the crash field (`crash_field.rs`) uses it whole.
-pub(crate) fn crush_cells(closing_speed: f32, push: f32) -> f32 {
+/// The part of a crush that grows with severity, in cells: 0.08 to 2.58, full from 128 cells a second (46 km/h). The
+/// hull crush above is 0.9 of it; the page's `knockDepthForImpact` (`deform.ts`).
+fn knock_cells(closing_speed: f32, push: f32) -> f32 {
     0.08 + 2.5 * impact_severity(closing_speed, push)
+}
+
+/// Closing speed (cells a second) from which a look crushes deeper than a full knock, and the most it counts.
+const BEYOND_FROM: f32 = 128.0;
+const BEYOND_MOST: f32 = 348.0;
+/// Cells of crush a look takes for each 110 cells a second of closing speed beyond `BEYOND_FROM`.
+const BEYOND_CELLS: f32 = 2.3;
+
+/// How far a hit pushes a fine look's skin in, in cells: the page's `crushDepthForImpact` (`deform.ts`), which
+/// `test/wasm-parity.mjs` holds to this. A knock (`knock_cells`), and past 46 km/h more again, about as deep as the
+/// speed is high (#731): the knock alone stopped growing there, so a car that met a wall at 94 km/h showed the dent of
+/// one at 46 km/h. 0.54 m at 94 km/h, 0.72 m from 125 km/h; the crash field's plane cap and its cabin and wheel
+/// clamps stop it short of the cabin. The collision hull keeps the knock alone: this changes the look, not physics.
+pub(crate) fn crush_cells(closing_speed: f32, push: f32) -> f32 {
+    // (`f32::min` drops a NaN: a speed that is no number adds nothing here, and the knock says what it says.)
+    let speed = if closing_speed.is_finite() { closing_speed } else { 0.0 };
+    let beyond = (speed.min(BEYOND_MOST) - BEYOND_FROM).max(0.0) / 110.0;
+    knock_cells(closing_speed, push) + BEYOND_CELLS * beyond
+}
+
+/// [`crush_cells`] for `test/wasm-parity.mjs`, which holds it against the page's `crushDepthForImpact` (`deform.ts`).
+#[unsafe(no_mangle)]
+pub extern "C" fn crush_cells_export(closing_speed: f32, push: f32) -> f32 {
+    crush_cells(closing_speed, push)
 }
 
 /// 0..1 for how hard a hit was, from how fast it closed (cells a second) and its impulse: the page's `impactSeverity`
@@ -1212,9 +1236,31 @@ impl Live {
                 // At the height of its middle: a person who stops does not pitch over their own feet.
                 let at = sub(foot_at, scale(down, h_cg));
                 let v = b.speed_at(at);
-                let more = [stride[0] - v[0], 0.0, stride[2] - v[2]];
+                let vh = [v[0], 0.0, v[2]];
+                let v_mag = (vh[0] * vh[0] + vh[2] * vh[2]).sqrt();
+                let s_mag = (stride[0] * stride[0] + stride[2] * stride[2]).sqrt();
+                let more = [stride[0] - vh[0], 0.0, stride[2] - vh[2]];
                 let long = dot(more, more).sqrt();
-                let most = (self.power * mass / n * h).min(self.grip * press * h * 4.0);
+                // On-foot horizontal friction and counter-strafe braking (#863):
+                // - Coasting (no move key): ground friction alone (`0.62 * power` = 186 cells/s^2, ~240 ms full stop).
+                // - Opposing strafe (reversing W<->S or A<->D): active counter-strafe leg braking ramps smoothly
+                //   up to `1.65 * power` (495 cells/s^2), snapping horizontal speed from full 45 cells/s into the
+                //   <34% accurate window in ~60 ms and to zero in ~91 ms (within the 80-120 ms stop window).
+                // - Normal drive: `1.0 * power` (300 cells/s^2).
+                let accel_scale = if s_mag <= 1e-3 {
+                    0.62
+                } else if v_mag > 1.0 {
+                    let align = (vh[0] * stride[0] + vh[2] * stride[2]) / (v_mag * s_mag);
+                    if align < -0.15 {
+                        let oppose = ((-align - 0.15) / 0.85).clamp(0.0, 1.0);
+                        1.0 + 0.65 * oppose
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
+                let most = (self.power * accel_scale * mass / n * h).min(self.grip * press * h * 4.0);
                 if long > 1e-4 && n_pushes < pushes.len() {
                     pushes[n_pushes] = (at, scale(more, (long * mass / n).min(most) / long));
                     n_pushes += 1;
@@ -1982,6 +2028,14 @@ impl Bodies {
             return;
         }
         let Some(mut live) = self.list[i].live.take() else { return };
+        // A pilot that follows another body (#712, pilot.rs `Follow`): where that body is this substep, in the world.
+        if let Some(f) = live.pilot.as_mut().and_then(|p| p.follow.as_mut()) {
+            let o = self.origin;
+            f.at = self.list.iter().find(|b| b.id == f.lead).map(|b| {
+                let at = o.world(b.pos);
+                ([at[0], at[2]], [b.vel[0], b.vel[2]])
+            });
+        }
         live.step(&mut self.list[i], &mut self.ground, self.origin, self.rain_intensity, h);
         live.was = self.list[i].vel;
         self.list[i].live = Some(live);
@@ -2469,6 +2523,21 @@ impl Bodies {
         true
     }
 
+    /// Has a piloted vehicle follow another body `gap` cells behind it along its line (#712, pilot.rs `Follow`): its
+    /// speed is then the lead's plus the gap closed, the pilot's speed a cap. A negative gap stops following. Answers
+    /// whether it has a pilot.
+    pub fn follow(&mut self, id: u32, lead: u32, gap: f32) -> bool {
+        let Some(p) = self.list.iter_mut().find(|b| b.id == id).and_then(|b| b.live.as_mut()).and_then(|l| l.pilot.as_mut()) else { return false };
+        p.follow = if gap >= 0.0 && lead != id { Some(super::pilot::Follow::new(lead, gap)) } else { None };
+        true
+    }
+
+    /// How far a following vehicle is off its gap (cells, + too far back), None when it follows nothing seen.
+    pub fn following(&self, id: u32) -> Option<f32> {
+        let f = self.list.iter().find(|b| b.id == id)?.live.as_ref()?.pilot.as_ref()?.follow.as_ref()?;
+        f.at.map(|_| f.err)
+    }
+
     /// Where a piloted vehicle is on its line: cells along it and cells right of the lane held. None without a pilot.
     pub fn piloted(&self, id: u32) -> Option<(f64, f32)> {
         let p = self.list.iter().find(|b| b.id == id)?.live.as_ref()?.pilot.as_ref()?;
@@ -2615,7 +2684,7 @@ impl Bodies {
         if let Some(live) = &mut b.live {
             // Carried by it for a third of a second: legs that stopped it at once made a blow a twitch.
             live.reel = 0.35;
-            if live.rides() {
+            if live.rides() && dot(speed, speed) >= 25.0 {
                 live.impact_cool = live.impact_cool.max(0.35);
             }
         }
@@ -3592,6 +3661,92 @@ pub mod tests {
         let (sixty, thirty, fifteen) = (far(60.0), far(30.0), far(15.0));
         eprintln!("ran {sixty} at 60 a second, {thirty} at 30, {fifteen} at 15");
         assert!(sixty > 75.0 && (thirty / sixty - 1.0).abs() < 0.06 && (fifteen / sixty - 1.0).abs() < 0.1, "as far at any pace of frames: {sixty}, {thirty}, {fifteen}");
+    }
+
+    /// Counter-strafing (`side: +1` -> `-1` and `go: +1` -> `-1`) brakes horizontal velocity into the
+    /// <34% accurate window in ~55-75 ms and to a full stop within the 80-120 ms target window,
+    /// significantly faster than coasting to rest without opposing input (#863).
+    #[test]
+    fn person_counter_strafe_brakes_crisply_into_accurate_window() {
+        let ground = city::ground(X, Z);
+        let top = 45.0_f32;
+        let accurate_thresh = 0.34 * top;
+        let step_dt = 1.0 / 120.0;
+
+        let measure = |axis_side: bool, counter: bool| -> (f32, f32) {
+            let mut bodies = Bodies::new();
+            let id = person(&mut bodies, [X - 14, ground + 5, Z + 9], top);
+            // Settle on ground first.
+            for _ in 0..180 {
+                bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
+                bodies.out.clear();
+                bodies.advance(step_dt);
+            }
+            // Accelerate to full speed along +Z (side) or +X (go).
+            for _ in 0..60 {
+                let (g, s) = if axis_side { (0.0, 1.0) } else { (1.0, 0.0) };
+                bodies.walk(id, 0.0, g, s, 0.0, false);
+                bodies.out.clear();
+                bodies.advance(step_dt);
+            }
+            let v0 = the(&bodies, id).vel;
+            let start_spd = (v0[0] * v0[0] + v0[2] * v0[2]).sqrt();
+            assert!(start_spd > top * 0.9, "must reach full speed before braking (got {start_spd})");
+
+            // Now either counter-strafe (opposite input) or coast (zero input).
+            let mut t_acc = f32::INFINITY;
+            let mut t_stop = f32::INFINITY;
+            for k in 1..=60 {
+                let t = k as f32 * step_dt;
+                let (g, s) = if !counter {
+                    (0.0, 0.0)
+                } else if axis_side {
+                    (0.0, -1.0)
+                } else {
+                    (-1.0, 0.0)
+                };
+                bodies.walk(id, 0.0, g, s, 0.0, false);
+                bodies.out.clear();
+                bodies.advance(step_dt);
+                let v = the(&bodies, id).vel;
+                let along = if axis_side { v[2] } else { v[0] };
+                let horiz = (v[0] * v[0] + v[2] * v[2]).sqrt();
+                if t_acc.is_infinite() && horiz <= accurate_thresh {
+                    t_acc = t;
+                }
+                if t_stop.is_infinite() && (along <= 1.5 || horiz <= 1.5) {
+                    t_stop = t;
+                    break;
+                }
+            }
+            (t_acc, t_stop)
+        };
+
+        let (side_acc, side_stop) = measure(true, true);
+        let (coast_side_acc, coast_side_stop) = measure(true, false);
+        let (go_acc, go_stop) = measure(false, true);
+
+        eprintln!(
+            "counter-strafe side: acc={:.1}ms stop={:.1}ms | coast side: acc={:.1}ms stop={:.1}ms | counter-strafe go: acc={:.1}ms stop={:.1}ms",
+            side_acc * 1000.0, side_stop * 1000.0,
+            coast_side_acc * 1000.0, coast_side_stop * 1000.0,
+            go_acc * 1000.0, go_stop * 1000.0,
+        );
+        assert!(
+            side_stop >= 0.070 && side_stop <= 0.125,
+            "side counter-strafe stop time must land in crisp ~80-120 ms window (got {:.1} ms)",
+            side_stop * 1000.0
+        );
+        assert!(
+            go_stop >= 0.070 && go_stop <= 0.125,
+            "forward/back counter-strafe stop time must land in crisp ~80-120 ms window (got {:.1} ms)",
+            go_stop * 1000.0
+        );
+        assert!(
+            side_acc < coast_side_acc * 0.55 && side_stop < coast_side_stop * 0.55,
+            "counter-strafing must brake dramatically faster than coasting (acc {:.1}ms vs {:.1}ms, stop {:.1}ms vs {:.1}ms)",
+            side_acc * 1000.0, coast_side_acc * 1000.0, side_stop * 1000.0, coast_side_stop * 1000.0
+        );
     }
 
     #[test]
@@ -4616,6 +4771,8 @@ pub mod tests {
             "moped" => ([21, 14, 9], 1, 0.95, 76.0, 265.0, 0.64, 13.0, 360.0, 5.2, 2.8, 3.6, 15.4, false, true, 0.0, 0.0),
             // The Richter K3's handling (sf/hero-vehicles.mjs `suv`) on a 4.8 m box, wheelbase 2.9 m.
             "k3" => ([48, 17, 20], 2, 1.48, 96.0, 420.0, 0.54, 0.0, 460.0, 6.2, 3.1, 9.5, 38.5, true, false, 0.15, 0.25),
+            // The Caliber Interceptor's handling (sf/hero-vehicles.mjs `patrol`): the intro's police (#712), rear-driven.
+            "patrol" => ([48, 14, 20], 2, 1.30, 150.0, 600.0, 0.58, 0.0, 460.0, 6.2, 3.1, 9.5, 38.5, false, false, 0.85, 0.10),
             _ => panic!("unknown fleet vehicle {kind_name}"),
         };
         let mut cells = shell(size, kind(STEEL, OWN));
@@ -7944,6 +8101,109 @@ mod handling_307_tests {
             assert!(steer_fl_dmg < -0.05 && steer_fl_dmg >= -0.16, "front={front}: damaged FL biases steering left (steer={steer_fl_dmg:.4})");
             assert!(lat_fl_dmg < -8.0, "front={front}: damaged FL pulls car left (lat={lat_fl_dmg:.2})");
             assert!(steer_fr_det > 0.08 && lat_fr_det > 10.0, "front={front}: detached FR pulls car right (steer={steer_fr_det:.4}, lat={lat_fr_det:.2})");
+        }
+    }
+
+    /// #900: Small-arms ballistic hits and tiny wake nudges must neither arm `impact_cool`
+    /// (preserving driven yaw/airborne stabilization) nor topple/roll vehicles, even under sustained bursts
+    /// beside a kerb or on a steep slope, while heavy anti-materiel rounds and large kicks still arm `impact_cool`.
+    #[test]
+    fn small_arms_ballistic_hits_preserve_vehicle_stability_and_stay_upright() {
+        // Part A: Small-arms calibers (Pistol9mm, Pistol57, Rifle556, Shrapnel) do not arm `impact_cool`
+        // on riding vehicles, while Heavy50Cal and Sniper338 still do.
+        for (cal, expect_cool) in [
+            (crate::ballistics::Caliber::Pistol9mm, false),
+            (crate::ballistics::Caliber::Pistol57, false),
+            (crate::ballistics::Caliber::Rifle556, false),
+            (crate::ballistics::Caliber::Shrapnel, false),
+            (crate::ballistics::Caliber::Sniper338, true),
+            (crate::ballistics::Caliber::Heavy50Cal, true),
+        ] {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 0.8, id, [0.0; 3]);
+            assert_eq!(the(&bodies, id).live.as_ref().unwrap().impact_cool, 0.0);
+            let p = spot(&bodies, id);
+            let top_world = bodies.origin.told(the(&bodies, id).aabb().max)[1];
+            bodies.ballistics_fire(cal, [p[0] + 15.0, top_world - 1.5, p[2] + 35.0], [0.0, 0.0, -1.0]);
+            let mut peak_cool = 0.0f32;
+            for _ in 0..30 {
+                bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+                peak_cool = peak_cool.max(the(&bodies, id).live.as_ref().unwrap().impact_cool);
+            }
+            if expect_cool {
+                assert!(
+                    peak_cool >= 0.40,
+                    "{cal:?} heavy ballistic hit must arm impact_cool (>= 0.40), got {peak_cool:.3}"
+                );
+            } else {
+                assert_eq!(
+                    peak_cool, 0.0,
+                    "{cal:?} small-arms ballistic hit must not arm impact_cool (got {peak_cool:.3})"
+                );
+            }
+        }
+
+        // Part B: 20-round Rifle556 burst into upper side of parked car next to a curb and on a 13% SF slope stays upright.
+        for on_slope in [false, true] {
+            let mut bodies = Bodies::new();
+            let low = if on_slope { street() } else { level(&mut bodies) };
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            if !on_slope {
+                let cz = low[2] - 4;
+                let runs: Vec<Run> = (2400..2402)
+                    .flat_map(|y| (cz - 20..cz).map(move |z| Run { x0: low[0] - 100, x1: low[0] + 200, y, z, kind: kind(crate::kinds::CONCRETE, OWN) }))
+                    .collect();
+                bodies.ground.push(Edit::Runs(runs), false, None);
+            }
+            let start = spot(&bodies, id);
+            let mut min_up_y = 1.0f32;
+            for _ in 0..20 {
+                let p = spot(&bodies, id);
+                let top_world = bodies.origin.told(the(&bodies, id).aabb().max)[1];
+                bodies.ballistics_fire(
+                    crate::ballistics::Caliber::Rifle556,
+                    [p[0], top_world - 1.2, p[2] + 35.0],
+                    [0.0, 0.0, -1.0],
+                );
+                for _ in 0..6 {
+                    bodies.out.clear();
+                    bodies.advance(STEP);
+                    min_up_y = min_up_y.min(turn(the(&bodies, id).rot, [0.0, 1.0, 0.0])[1]);
+                }
+            }
+            for _ in 0..60 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+                min_up_y = min_up_y.min(turn(the(&bodies, id).rot, [0.0, 1.0, 0.0])[1]);
+            }
+            let end = spot(&bodies, id);
+            let drift = dot(sub(end, start), sub(end, start)).sqrt();
+            assert!(min_up_y > 0.98, "on_slope={on_slope}: 20-round small-arms burst must not tilt/roll car (min_up_y={min_up_y:.3})");
+            assert!(drift < 0.25, "on_slope={on_slope}: 20-round small-arms burst must not shove car off spot (drift={drift:.3})");
+        }
+
+        // Part C: Tiny wake nudges via `kick` do not arm `impact_cool`, whereas heavy shoves still do.
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 0.8, id, [0.0; 3]);
+            assert!(bodies.kick(id, [0.5, 0.0, 0.0]));
+            assert_eq!(
+                the(&bodies, id).live.as_ref().unwrap().impact_cool,
+                0.0,
+                "tiny wake kick (< 5 cells/s) must not arm impact_cool"
+            );
+            assert!(bodies.kick(id, [150.0, 0.0, 0.0]));
+            assert!(
+                the(&bodies, id).live.as_ref().unwrap().impact_cool >= 0.30,
+                "heavy kick must arm impact_cool"
+            );
         }
     }
 }

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en" data-vx-look="slim" data-theme="dark" data-vx-finish="alloy">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Car Factory · Voxelwright</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2312171b'/%3E%3Crect x='2' y='8' width='12' height='4' fill='%23c46539'/%3E%3Crect x='5' y='5' width='6' height='3' fill='%23c46539'/%3E%3Crect x='3' y='12' width='3' height='2' fill='%234ee6d4'/%3E%3Crect x='10' y='12' width='3' height='2' fill='%234ee6d4'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/kit/voxelmorphism.css">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="deck">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <div>
+          <h1>Car Factory</h1>
+          <span class="brand-sub">Voxelwright · photos to the game car</span>
+        </div>
+      </div>
+      <nav class="tabs" role="tablist" aria-label="Sections">
+        <button role="tab" class="tab" data-view="queue" aria-selected="true">Queue <span class="count" id="count-active"></span></button>
+        <button role="tab" class="tab" data-view="workflows" aria-selected="false">Workflows</button>
+        <button role="tab" class="tab" data-view="garage" aria-selected="false">Garage</button>
+      </nav>
+      <div class="health" id="health" aria-live="polite"></div>
+    </header>
+
+    <main class="view" id="view-queue">
+      <aside class="side">
+        <form class="card new" id="new-car" autocomplete="off">
+          <h2>New car</h2>
+          <label class="drop" id="drop" tabindex="0">
+            <input type="file" id="photos" accept="image/png,image/jpeg,image/webp" multiple hidden>
+            <span class="drop-hint" id="drop-hint"><b>Drop photos</b> or click to choose<br><small>one or more, any angles</small></span>
+            <span class="thumbs" id="thumbs"></span>
+          </label>
+          <div class="row">
+            <label class="field grow">Name <input class="input" name="name" maxlength="80" placeholder="optional"></label>
+            <label class="field len">Length <span class="unit"><input class="input" name="lengthMm" type="number" min="2500" max="7000" step="10" placeholder="4600">mm</span></label>
+          </div>
+          <label class="field">Brand
+            <select class="input" name="brand" id="brand"></select>
+          </label>
+          <div class="newbrand" id="newbrand" hidden>
+            <label class="field">New brand name <input class="input" name="brandName" maxlength="60"></label>
+            <label class="drop small" id="badge-drop" tabindex="0">
+              <input type="file" id="badge" accept="image/png,image/jpeg,image/webp" hidden>
+              <span id="badge-hint">Badge picture, optional: without one a badge is drawn</span>
+            </label>
+          </div>
+          <label class="field">Workflow <select class="input" name="workflow" id="wf-pick"></select></label>
+          <p class="cost-note" id="cost-note"></p>
+          <button class="vx-button" data-vx-kind="main" type="submit" id="queue-btn" disabled>Queue car</button>
+          <p class="form-error" id="form-error" role="alert"></p>
+        </form>
+        <section class="jobs" aria-label="Jobs">
+          <h2>Jobs</h2>
+          <ol class="job-list" id="job-list"></ol>
+        </section>
+      </aside>
+      <section class="detail" id="detail" aria-live="polite">
+        <div class="empty">Drop photos of a car to queue it. Jobs keep running when this page is closed.</div>
+      </section>
+    </main>
+
+    <main class="view" id="view-workflows" hidden>
+      <aside class="side">
+        <section class="card">
+          <h2>Workflows</h2>
+          <ol class="wf-list" id="wf-list"></ol>
+        </section>
+      </aside>
+      <section class="detail" id="wf-detail"></section>
+    </main>
+
+    <main class="view" id="view-garage" hidden>
+      <section class="detail wide" id="garage"></section>
+    </main>
+  </div>
+
+  <dialog class="lightbox" id="lightbox">
+    <form method="dialog"><button class="vx-button close" aria-label="Close">✕</button></form>
+    <img id="lightbox-img" alt="">
+    <p id="lightbox-cap"></p>
+  </dialog>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

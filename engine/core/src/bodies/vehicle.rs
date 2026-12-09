@@ -69,6 +69,89 @@ pub(super) fn way_deep(p: V, cell: [i32; 3], r: V, mut solid: impl FnMut([i32; 3
     best
 }
 
+/// How far round a rolling vehicle's point a wall's face is read (`ride_wall_contact`, cells): 0.4 m, a riser and a
+/// half of a wall drawn 10 degrees off the grid (one every 0.6 m), and less than a lane, so a kerb across the road
+/// and the wall beside it are not read as one.
+const WALL_READ: i32 = 4;
+/// How far behind a wall's face a point may be and still be pushed out across it (cells): what a step at 200 km/h
+/// puts a corner into a wall it meets at 25 degrees. Deeper, it is the riser's business (`way_back`).
+const WALL_DEEP: f32 = 3.0;
+/// The grid's own way out of a wall (`way_back`) is kept while it is within 45 degrees of the face read round it
+/// (cosine): an axis-drawn wall's, a post's, a block's face near its end (whose read leans up to 35 degrees towards the
+/// end). A riser of a wall drawn 10 degrees off the grid is 80 degrees off its face, and is replaced.
+const RISER_COS: f32 = 0.707;
+
+/// For a rolling vehicle's point `p` in solid cell `cell` of a wall it does not ride up (a kerb's face, a tunnel's
+/// walkway, a building): the wall's own face, read from the cells round it at the point's height, and how far the
+/// point is behind it. A wall drawn at an angle to the grid is a staircase of cells whose risers face the way a car
+/// runs beside it. Pushed out through a riser (`way_back`), a car that met the Broadway Tunnel's walkway at 10 degrees
+/// and 60 km/h was stopped dead, at nearly its whole speed, and wrecked (#704). Pushed out through the face, it
+/// scrapes along it: the touch closes at only the part of its speed that goes into the wall.
+/// None where the grid's own way out will do (`RISER_COS`), or the cells round it make no one face (a slab's inside, a
+/// post, a ledge over air, a corner of three): the point is then `way_back`'s, as any other.
+pub(super) fn ride_wall_contact(p: V, cell: [i32; 3], r: V, origin: Origin, ground: &mut Ground) -> Option<(V, f32)> {
+    let at = origin.out(cell);
+    // A wall stands on what is under it: the underside of a ledge is not a face to slide along.
+    if !ground.solid(at[0], at[1] - 1, at[2]) {
+        return None;
+    }
+    // The face is read at the point's height or, for a point skimming the road at a wall's foot (its own cell the
+    // road's top, all solid round it), one cell up, where the road ends and the wall begins.
+    for up in 0..2 {
+        let y = at[1] + up;
+        if let Some(n) = wall_face(ground, [at[0], y, at[2]]) {
+            // Never out through a face that looks the way the point itself sticks out (as `way_back`): a nose half
+            // through a wall is held by its tail's side of it, not pushed on through.
+            let reach = dot(r, r).sqrt();
+            if reach > 0.0 && dot(n, r) > reach * 0.35 {
+                return None;
+            }
+            // The grid's own way out, kept unless it is a riser's (`RISER_COS`), or the point is buried past it.
+            let mut solid = |c: [i32; 3]| { let c = origin.out(c); ground.solid(c[0], c[1], c[2]) };
+            match way_back(p, cell, r, &mut solid).or_else(|| way_deep(p, cell, r, &mut solid)) {
+                Some((axis, _)) if dot(axis, n) >= RISER_COS => return None,
+                None => return None,
+                Some(_) => {}
+            }
+            // How far behind the face: walked out along it in quarter cells, at the height it was read at, to the
+            // first open cell.
+            let mut k = 1;
+            while (k as f32) * 0.25 <= WALL_DEEP {
+                let q = add(p, scale(n, k as f32 * 0.25));
+                let c = origin.out([q[0].floor() as i32, 0, q[2].floor() as i32]);
+                if !ground.solid(c[0], y, c[2]) {
+                    return Some((n, (k as f32 - 0.5) * 0.25));
+                }
+                k += 1;
+            }
+            return None;
+        }
+    }
+    None
+}
+
+/// The way out of a wall's face through the solid cell `at` (world cells), level: towards the open cells of the
+/// window round it at its height. None where they make no one face.
+fn wall_face(ground: &mut Ground, at: [i32; 3]) -> Option<V> {
+    let (mut gx, mut gz, mut open) = (0i32, 0i32, 0u32);
+    for dz in -WALL_READ..=WALL_READ {
+        for dx in -WALL_READ..=WALL_READ {
+            if dx * dx + dz * dz > WALL_READ * WALL_READ || (dx == 0 && dz == 0) {
+                continue;
+            }
+            if !ground.solid(at[0] + dx, at[1], at[2] + dz) {
+                gx += dx;
+                gz += dz;
+                open += 1;
+            }
+        }
+    }
+    // Half of the 48-cell window open sums to about 42 across a straight face; a quarter of that is still one face (a
+    // building's outer corner), less is a post, a slot or a wall open on both sides.
+    let g = ((gx * gx + gz * gz) as f32).sqrt();
+    (open >= 4 && g >= 10.0).then(|| [gx as f32 / g, 0.0, gz as f32 / g])
+}
+
 /// For a rolling vehicle point `p` inside solid cell `cell`, recovers the smooth outward normal and
 /// perpendicular depth of sloped voxel terrain (hills and ramps up to ~2 cells/cell) instead of snapping to
 /// an axis-aligned 90° riser or falling back to an inward-pinching `unit(-r)` wedge (#364).

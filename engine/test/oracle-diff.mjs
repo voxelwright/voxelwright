@@ -6,7 +6,8 @@ import assert from 'node:assert/strict'
 import { HERO_PART_ID } from '../page/hero-limits.mjs'
 import { HERO_SUBROLES } from '../page/hero-limits.mjs'
 import {
-  analyzeCapture, captureFields, compareWithBaseline, decodeCapture, encodeCapture, extractBlobs, GRILLE_INTAKE_SUBROLE, isListed, LAYER,
+  fitAffine, vertexTangentFrames,
+  albedoChannel, analyzeCapture, captureFields, compareWithBaseline, decodeCapture, encodeCapture, extractBlobs, GRILLE_INTAKE_SUBROLE, isListed, LAYER,
   linearDepth, NO_LAYER, normalizePaintTrim, paintTrimLevels, PROMOTE_MIN_SCORE, promoteChanged, readContainer,
   reflectionStraightness, SMOOTHNESS_DEFAULTS, smoothnessChannel, surfaceSmoothness, tolerantDifference, writeContainer,
 } from '../sf/oracle-diff.mjs'
@@ -149,6 +150,40 @@ function scene() {
   // A raw luminance diff would read the tint as a 0.05 error everywhere; the normalised one reads nothing.
   assert.deepEqual(paintTrimLevels(new Float32Array(4), new Uint8Array(4)), { lo: 0, hi: 1, split: 0.5, count: 0 }, "an empty mask falls back to 0..1")
   ok('paint/trim levels: Otsu split + medians; a uniform tint normalises out')
+}
+
+{
+  // Pure unimodal light paint (no trim in f.paintTrim): normal body shading must not be stretched into errors,
+  // while a dark trim leak on one side must still register.
+  const W = 16, H = 8, N = W * H
+  const makeAlbedo = (paintShade, darkPatch) => {
+    const out = new Uint8ClampedArray(N * 3)
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const p = y * W + x
+      let v = Math.round(255 * (y < 4 ? 0.96 : paintShade))
+      if (darkPatch && y >= 5 && x >= 10) v = Math.round(255 * 0.14)
+      out[p * 3] = v; out[p * 3 + 1] = v; out[p * 3 + 2] = v
+    }
+    return out
+  }
+  const f = {
+    W, H, N,
+    tol: 0,
+    paintTrim: new Uint8Array(N).fill(1),
+    nearUpgrade: new Uint8Array(N),
+    o: { albedoThreshold: 0.30 },
+  }
+  const clean = albedoChannel({
+    bakedAlbedo: makeAlbedo(0.84, false),
+    rawAlbedo: makeAlbedo(0.79, false),
+  }, f)
+  assert.equal(clean.err.filter((v) => v > 0).length, 0, 'unimodal light-paint shading produces zero trim error')
+  const leaked = albedoChannel({
+    bakedAlbedo: makeAlbedo(0.84, false),
+    rawAlbedo: makeAlbedo(0.79, true),
+  }, f)
+  assert.ok(leaked.err.filter((v) => v > 0).length >= 15, 'dark trim leak on one side still fails unimodal guard')
+  ok('albedoChannel: unimodal light-paint shading ignored while one-sided trim leak caught')
 }
 
 // ── Tolerant difference ──
@@ -342,6 +377,26 @@ function scene() {
   assert.ok(a.wobbleDeg < 2, `straight bending lines read straight (${JSON.stringify(a)})`)
   assert.ok(b.wobbleDeg > 3 * a.wobbleDeg && b.wobbleDeg > 4, `wavy lines read wavy (${JSON.stringify(a)} vs ${JSON.stringify(b)})`)
   ok(`straightness: clean ${a.wobbleDeg} degrees, wavy ${b.wobbleDeg}`)
+}
+
+{
+  // Tangent frames for a glTF (+Y up) normal map (#947): a quad in the XY plane facing +Z, glTF v growing downward
+  // (image rows), so B must point to +Y (image-up) and T to +X; mirrored UVs flip B, not T.
+  const pos = new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]), nrm = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1])
+  const idx = new Uint32Array([0, 1, 2, 0, 2, 3])
+  const f = vertexTangentFrames(pos, nrm, new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]), idx)
+  assert.deepEqual([...f.subarray(0, 9)].map((x) => Math.round(x) + 0), [1, 0, 0, 0, 1, 0, 0, 0, 1])
+  const m = vertexTangentFrames(pos, nrm, new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), idx)
+  assert.deepEqual([...m.subarray(0, 9)].map((x) => Math.round(x) + 0), [1, 0, 0, 0, -1, 0, 0, 0, 1])
+  // The affine fit recovers a scale, a turn and a shift exactly.
+  const raw = new Float32Array(300), posed = new Float32Array(300)
+  for (let i = 0; i < 100; i++) {
+    const [x, y, z] = [Math.sin(i * 1.3), Math.cos(i * 0.7), Math.sin(i * 2.9 + 1)]
+    raw.set([x, y, z], i * 3); posed.set([2 * z + 5, 3 * y - 1, -2 * x + 7], i * 3)
+  }
+  const fit = fitAffine(raw, posed, 1)
+  assert.ok(fit.max < 1e-5, `affine fit max ${fit.max}`)
+  ok('tangent frames are glTF +Y up; affine fit is exact on an affine pose')
 }
 
 assert.ok(Math.abs(linearDepth(depthAt(123), NEAR, FAR) - 123) < 1e-6)

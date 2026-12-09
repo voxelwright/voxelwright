@@ -12,15 +12,24 @@ impl Bodies {
             return;
         }
         // Single owner for the simulation step cap (#334): compute one shared clamped `world_dt`
-        // and feed it to every coupled subsystem (rigid bodies, queues, ballistics, ragdolls, fire, water, cooling).
-        // With few bodies awake a step costs next to nothing, and a call is given all the time it is owed up to a tenth
-        // of a second (#367): held to three steps, a frame of 33 ms moved everything on by 25, so at thirty frames a
-        // second a person walked at three quarters of their pace, and at twenty at half.
-        let most = if self.list.iter().filter(|b| !b.asleep).take(MANY + 1).count() > MANY { STEPS } else { FEW_STEPS };
-        let cap = STEP * most;
-        let world_dt = dt.min(cap);
+        // and feed it to coupled subsystems (queues, ballistics, fire, water, cooling), while capping rigid-body
+        // substeps to `FEW_STEPS = 5` whenever vehicles or >= 3 bodies are awake (or `STEPS = 3` past `MANY`) so
+        // frame hitches during multi-car crashes never cascade into 150–240 ms substep death spirals. A lone
+        // non-vehicle actor (e.g. a walking pedestrian at 15 fps) retains up to 8 substeps (1/15 s).
+        let awake_count = self.list.iter().filter(|b| !b.asleep).take(MANY + 1).count();
+        let has_vehicles = self.list.iter().any(|b| !b.asleep && b.live.as_ref().is_some_and(|l| l.rides()));
+        let most = if awake_count > MANY {
+            STEPS
+        } else if has_vehicles || awake_count > 2 {
+            FEW_STEPS
+        } else {
+            8.0
+        };
+        let world_cap = if awake_count > MANY { STEP * STEPS } else { 0.1 };
+        let step_cap = STEP * most;
+        let world_dt = dt.min(world_cap);
         self.last_dt = world_dt;
-        self.owed = (self.owed + world_dt).min(cap);
+        self.owed = (self.owed + dt.min(step_cap)).min(step_cap);
         // Queued work runs in 60 Hz slices of simulated time, at most `QUEUE_SLICES` a call so a slow frame never
         // multiplies sector and support cost on a phone; what a call owes beyond that is carried, so 30 frames a second
         // keep pace and a sped-up clock catches up over the next calls.
@@ -54,7 +63,7 @@ impl Bodies {
             };
             let gather_fast = 24usize;
             let support_cap: u32 = if bay_on { 3 } else if self.tier == Tier::Phone { 4 } else { 6 };
-            let frame_dt = dt.min(STEP * FEW_STEPS);
+            let frame_dt = dt.min(0.1);
             let support_backlog = QUEUE_TICK * (support_cap as f32 + 1.0);
             self.support_owed = (self.support_owed + frame_dt).min(support_backlog);
             let mut support_slices = 0u32;
@@ -604,6 +613,21 @@ impl Bodies {
             self.shockwaves.step(dt, &shock_targets, &mut events);
         }
 
+        let ballistic_dust_amount = |mat: u8| -> u32 {
+            match mat {
+                crate::kinds::GLASS => 5,
+                crate::kinds::LAMP => 4,
+                crate::kinds::WOOD | crate::kinds::PLASTER | crate::kinds::LEAVES => 4,
+                crate::kinds::BRICK
+                | crate::kinds::CONCRETE
+                | crate::kinds::ROCK
+                | crate::kinds::ASPHALT
+                | crate::kinds::ROOFING => 3,
+                crate::kinds::STEEL => 3,
+                _ => 2,
+            }
+        };
+
         let mut chip_runs: Vec<Run> = Vec::new();
         for ev in events.drain(..) {
             match ev {
@@ -616,32 +640,117 @@ impl Bodies {
                             (cell[1] as f32 + 0.5).to_bits(),
                             (cell[2] as f32 + 0.5).to_bits(),
                             kind as u32,
-                            1,
+                            ballistic_dust_amount(material(kind)),
                         ],
                     );
                 }
                 crate::ballistics::BallisticEvent::Ricochet { pos, material, .. } => {
                     self.record(
                         DUST,
-                        &[pos[0].to_bits(), pos[1].to_bits(), pos[2].to_bits(), material as u32, 2],
+                        &[
+                            pos[0].to_bits(),
+                            pos[1].to_bits(),
+                            pos[2].to_bits(),
+                            material as u32,
+                            ballistic_dust_amount(material),
+                        ],
                     );
                 }
-                crate::ballistics::BallisticEvent::BodyHit { body_id, pos, impulse, .. } => {
-                    let pos = o.heard(pos);
+                crate::ballistics::BallisticEvent::BodyHit { body_id, pos, dir, impulse, energy, is_pierce } => {
+                    let pos = self.origin.heard(pos);
                     if let Some((rid, bone)) = decode_ragdoll_target(body_id) {
                         if let Some(active) = self.ragdolls.iter_mut().find(|r| r.id == rid) {
                             active.hit(bone, pos, impulse, 0.0, false);
                         }
                     } else if let Some(idx) = self.list.iter().position(|b| b.id == body_id) {
                         self.wake_body_and_island(idx);
-                        let b = &mut self.list[idx];
-                        if b.inv_mass > 0.0 {
-                            let r = sub(pos, b.pos);
-                            b.vel = add(b.vel, scale(impulse, b.inv_mass));
-                            b.spin = add(b.spin, b.turn_resist(cross(r, impulse)));
-                            b.still = 0.0;
-                            if let Some(live) = &mut b.live {
-                                if live.rides() { live.impact_cool = live.impact_cool.max(0.45); }
+                        // Refine AABB entry point to the exact struck local voxel via `Body::ray_cell` (#862).
+                        let ray_dir = if dot(dir, dir) > 1e-8 {
+                            unit(dir)
+                        } else if dot(impulse, impulse) > 1e-8 {
+                            unit(impulse)
+                        } else {
+                            [0.0, 0.0, 0.0]
+                        };
+                        let refined = if dot(ray_dir, ray_dir) > 0.5 {
+                            let b = &self.list[idx];
+                            let ray_origin = sub(pos, scale(ray_dir, 0.75));
+                            let max_t = (b.radius * 2.0 + 3.0).max(6.0);
+                            b.ray_cell(ray_origin, ray_dir, 0.0, max_t)
+                                .map(|(t, cell, kind, _)| (add(ray_origin, scale(ray_dir, t)), cell, kind))
+                        } else {
+                            None
+                        };
+                        let hit_pos = refined.map(|(p, _, _)| p).unwrap_or(pos);
+                        {
+                            let b = &mut self.list[idx];
+                            if b.inv_mass > 0.0 {
+                                // Exact `dp = m * dv` for vehicles and heavy bodies; for light loose props
+                                // (< 240 kg), couple at most 3% of deposited kinetic energy into a bounded
+                                // spall/ejecta kick along `ray_dir` (strictly capped under 85 cells/s so
+                                // bullets never tunnel a prop through a 1-cell wall at 120 Hz).
+                                const MAX_PROP_DV: f32 = 85.0;
+                                const MAX_PROP_DSPIN: f32 = 12.0;
+                                let eff_impulse = if b.live.is_none() && energy.is_finite() && energy > 0.0 {
+                                    let mass = 1.0 / b.inv_mass;
+                                    let light_t = 1.0 - (mass / 240.0).clamp(0.0, 1.0);
+                                    if light_t > 0.0 && dot(ray_dir, ray_dir) > 0.5 {
+                                        let spall_mag = (2.0 * mass * 0.03 * light_t * energy).sqrt() * 10.0;
+                                        let base_mag = dot(impulse, impulse).sqrt();
+                                        if spall_mag > base_mag {
+                                            scale(ray_dir, spall_mag)
+                                        } else {
+                                            impulse
+                                        }
+                                    } else {
+                                        impulse
+                                    }
+                                } else {
+                                    impulse
+                                };
+                                let mut dv = scale(eff_impulse, b.inv_mass);
+                                let dv_len = dot(dv, dv).sqrt();
+                                if b.live.is_none() && dv_len > MAX_PROP_DV {
+                                    dv = scale(dv, MAX_PROP_DV / dv_len);
+                                }
+                                let r = sub(hit_pos, b.pos);
+                                let mut dspin = b.turn_resist(cross(r, eff_impulse));
+                                if b.live.is_none() {
+                                    let ds_len = dot(dspin, dspin).sqrt();
+                                    if ds_len > MAX_PROP_DSPIN {
+                                        dspin = scale(dspin, MAX_PROP_DSPIN / ds_len);
+                                    }
+                                }
+                                b.vel = add(b.vel, dv);
+                                b.spin = add(b.spin, dspin);
+                                b.still = 0.0;
+                                // Only heavy anti-materiel / shaped-charge hits (>= 90 kg*cells/s & >= 5 kJ)
+                                // or hits imparting a real velocity jolt (>= 0.5 cells/s) disarm vehicle assists.
+                                let imp_mag = dot(eff_impulse, eff_impulse).sqrt();
+                                let heavy_ballistic = (imp_mag >= 90.0 && energy >= 5_000.0) || dv_len >= 0.5;
+                                if heavy_ballistic {
+                                    if let Some(live) = &mut b.live {
+                                        if live.rides() { live.impact_cool = live.impact_cool.max(0.45); }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some((hit_world, local_cell, hit_kind)) = refined {
+                            let carved = self.carve_body(body_id, |b, next| {
+                                carve::carve_bullet_cells(b, local_cell, hit_kind, energy, is_pierce, next)
+                            });
+                            if carved == 0 {
+                                let wpos = self.origin.words(hit_world);
+                                self.record(
+                                    DUST,
+                                    &[
+                                        wpos[0],
+                                        wpos[1],
+                                        wpos[2],
+                                        hit_kind as u32,
+                                        ballistic_dust_amount(material(hit_kind)),
+                                    ],
+                                );
                             }
                         }
                     }
@@ -732,7 +841,8 @@ impl Bodies {
         // was driven into the road, and the one on its roof into it (#335, #370).
         let mut turn_of: Vec<bool> = self.list.iter().map(|b| !b.asleep).collect();
         let mut tried_pair = vec![false; pairs.len()];
-        loop {
+        const MAX_WAKE_PASSES: usize = 3;
+        for wake_pass in 0..MAX_WAKE_PASSES {
         // (who sleeps as this time through begins: whoever of them is awake at its end was woken in it)
         let slept: Vec<bool> = self.list.iter().map(|b| b.asleep && !b.ghostly()).collect();
         for i in 0..self.list.len() {
@@ -864,6 +974,12 @@ impl Bodies {
                         found.push((r, [0.0; 3], n, deep));
                         continue;
                     }
+                    // A wall beside it (a kerb's face, a walkway, a building) drawn off the grid: its own face, not
+                    // a riser of its staircase, so a graze scrapes and is not a head-on stop (#704).
+                    if let Some((n, deep)) = ride_wall_contact(p, cell, r, origin, &mut self.ground) {
+                        found.push((r, [0.0; 3], n, deep));
+                        continue;
+                    }
                 }
                 // Shut in deep: search up to 3 cells, then 4..=8 for fast vehicles; if still buried, push coherent
                 // opposite velocity for moving vehicles so symmetric corners never pinch inward along Z (#364).
@@ -938,14 +1054,31 @@ impl Bodies {
             }
             // Two rolling vehicles meet as whole hulls, parted one way (hull.rs): cell by cell a car in another's
             // hollow cabin touched nothing, and its shell was pushed the short way, into the cabin or up over the roof.
-            let hulls = a.live.as_ref().and_then(|live| live.hull.as_ref()).zip(b.live.as_ref().and_then(|live| live.hull.as_ref()));
-            if let Some((ha, hb)) = hulls {
+            // When a living vehicle (`hull`) meets a non-hulled living body (`figure` / `ghost`), collide against the
+            // solid `Hull` OBB instead of hollow 1-cell walls so people cannot walk through doors/windows.
+            let hull_a = a.live.as_ref().and_then(|live| live.hull.as_ref());
+            let hull_b = b.live.as_ref().and_then(|live| live.hull.as_ref());
+            let mut skip_cells = false;
+            if let (Some(ha), Some(hb)) = (hull_a, hull_b) {
                 self.paired += (a.points.len() + b.points.len()) as u32;
                 if let Some((n, deep)) = hull::meet(a, ha, b, hb, &mut found) {
                     self.parted.push((i, j, n, deep));
                 }
+                skip_cells = true;
+            } else if let Some(ha) = hull_a {
+                if b.live.is_some() {
+                    self.paired += (a.points.len() + b.points.len()) as u32;
+                    hull::meet_body(a, ha, b, true, &mut found);
+                    skip_cells = true;
+                }
+            } else if let Some(hb) = hull_b {
+                if a.live.is_some() {
+                    self.paired += (a.points.len() + b.points.len()) as u32;
+                    hull::meet_body(b, hb, a, false, &mut found);
+                    skip_cells = true;
+                }
             }
-            for (one, other, flip) in [(i, j, false), (j, i, true)].into_iter().take(if hulls.is_some() { 0 } else { 2 }) {
+            for (one, other, flip) in [(i, j, false), (j, i, true)].into_iter().take(if skip_cells { 0 } else { 2 }) {
                 let (a, b) = (&self.list[one], &self.list[other]);
                 self.paired += a.points.len() as u32;
                 // Precompute b's inverse rotation matrix (columns of b's rotation = rows of b^T) ONCE per pair
@@ -1008,6 +1141,19 @@ impl Bodies {
             keep(&mut found, i, j, self.list[i].rot, &mut self.touches);
         }
         // Whoever that woke has its turn: moved by its motor if it lives, then as everything awake was above.
+        // Bounded to `MAX_WAKE_PASSES` so a cascaded crash never stalls a substep; on the final pass, sync `live.was`
+        // for any newly woken body so next step's delta-V accounting is clean without running an un-collided motor step.
+        if wake_pass + 1 == MAX_WAKE_PASSES {
+            for i in 0..self.list.len() {
+                if slept[i] && !self.list[i].asleep {
+                    let vel = self.list[i].vel;
+                    if let Some(live) = &mut self.list[i].live {
+                        live.was = vel;
+                    }
+                }
+            }
+            break;
+        }
         let mut woke = false;
         for i in 0..self.list.len() {
             turn_of[i] = slept[i] && !self.list[i].asleep;
@@ -1242,7 +1388,9 @@ impl Bodies {
             while to < self.touches.len() && self.touches[to].a == a && self.touches[to].b == b {
                 let t = &self.touches[to];
                 to += 1;
-                let ease = ((t.depth - 0.05) * 0.2).clamp(0.0, 0.3);
+                let is_live = self.list[a].live.is_some() || (b != NONE && self.list[b].live.is_some());
+                let max_ease = if is_live && t.depth > 1.0 { 1.5 } else { 0.3 };
+                let ease = ((t.depth - 0.05) * 0.2).clamp(0.0, max_ease);
                 let mut face = faces[..count].iter().position(|f| dot(f.0, t.n) >= 0.8);
                 if face.is_none() && count == FACES {
                     face = (0..FACES).max_by(|&x, &y| dot(faces[x].0, t.n).total_cmp(&dot(faces[y].0, t.n)));
@@ -1370,23 +1518,29 @@ impl Bodies {
         self.since_crush += h;
         let crush_gap = if self.list.len() > 120 { 0.25 } else { 0.12 };
         if self.since_crush > crush_gap && self.list.len() < self.body_limit() {
-            let mut worst: Option<([i32; 3], f32, u32, Option<(V, V)>, bool)> = None;
+            let mut worst: Option<([i32; 3], f32, u32, Option<(V, V)>, bool, bool)> = None;
             for t in &self.touches {
                 let body = &self.list[t.a];
                 // A living thing may stand on a pavement for an hour: its weight alone breaks nothing, only a blow.
                 let vehicle = body.live.as_ref().is_some_and(|live| live.rides());
                 if vehicle && (self.since_crush < 0.32 || t.closing >= -35.0) { continue; }
+                // A vehicle that glances off a wall scrapes it (`GLANCE_SIN`, #704): masonry and steel are not broken so.
+                let glances = vehicle && body.live.as_ref().is_some_and(|live| {
+                    let met = add(live.was, cross(body.spin, t.ra));
+                    -t.closing < GLANCE_SIN * dot(met, met).sqrt()
+                });
                 if t.b == NONE && body.count >= 60 && !(body.lump && body.broken > 0) && t.pushed > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| t.pushed > w.1) {
                     let p = sub(add(body.pos, t.ra), scale(t.n, 0.5));
-                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0));
+                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0, glances));
                 }
             }
             // The ground and loose rubble itself are not broken by what lands on it: only intact built structure.
-            if let Some((at, push, id, live, fragments)) = worst {
+            if let Some((at, push, id, live, fragments, glances)) = worst {
                 // A living thing goes fast and what it hits may be thin: the cell it met is looked for.
                 let at = live.and_then(|(p, n)| self.met(p, n)).unwrap_or(at);
                 let hit_k = self.ground.kind(at[0], at[1], at[2]);
-                if !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) {
+                let hard = matches!(material(hit_k), CONCRETE | BRICK | crate::kinds::STEEL);
+                if !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) && !(glances && hard) {
                     self.since_crush = 0.0;
                     self.crushes += 1;
                     self.broke(id, met);
@@ -1399,6 +1553,20 @@ impl Bodies {
         // What was knocked harder than it can take breaks where it is.
         // Defer `shatter()` until after the pass so phone-cap retirement (`self.list.remove(idx)`) cannot shift
         // unvisited bodies at `i..` left past `i` and skip their `crumple()`, `live.jolt`, or breaking (#477).
+        // The hardest each rolling vehicle closed on what it met in this step, along that thing's face (cells a
+        // second): what its blow is judged by (`judge`), so a wall grazed at speed is the scrape it is (#704).
+        let mut closed: Vec<(usize, f32)> = Vec::new();
+        for t in &self.touches {
+            for k in [t.a, t.b] {
+                if k == NONE || !self.list[k].live.as_ref().is_some_and(|live| live.rides()) {
+                    continue;
+                }
+                match closed.iter_mut().find(|c| c.0 == k) {
+                    Some(c) => c.1 = c.1.max(-t.closing),
+                    None => closed.push((k, -t.closing)),
+                }
+            }
+        }
         let mut i = 0;
         let mut shattered: Vec<Body> = Vec::new();
         while i < self.list.len() {
@@ -1408,7 +1576,17 @@ impl Bodies {
             let (knock, takes) = match &b.live {
                 None => (b.knock, breaks_at(b.stuff) * (1.0 + b.broken as f32)),
                 // Bodywork gives against bodywork: of what another vehicle's hull took from it, `hull::YIELDS` is not counted.
-                Some(live) => { let lost = sub(sub(b.vel, live.was), scale(live.given, hull::YIELDS)); (if live.hurt { f32::MAX } else { dot(lost, lost).sqrt() }, live.tough) }
+                Some(live) => {
+                    let lost = sub(sub(b.vel, live.was), scale(live.given, hull::YIELDS));
+                    let lost = dot(lost, lost).sqrt();
+                    // A rolling vehicle's blow is the speed it closed on what it met along its face, never more than
+                    // it lost: what was rubbed off along a wall it scraped is no blow (`BLOW_BOUNCE`).
+                    let blow = match closed.iter().find(|c| c.0 == i) {
+                        Some(&(_, c)) if live.rides() => lost.min(c.max(0.0) * BLOW_BOUNCE),
+                        _ => lost,
+                    };
+                    (if live.hurt { f32::MAX } else { blow }, live.tough)
+                }
             };
             #[cfg(test)]
             if b.live.as_ref().is_some_and(|l| l.rides()) && knock > 30.0 && std::env::var_os("CRASH_TRACE").is_some() {

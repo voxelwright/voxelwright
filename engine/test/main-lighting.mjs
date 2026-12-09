@@ -250,6 +250,22 @@ try {
   check(highSun.crumbsDirect !== null && highSun.crumbsDirect > 0.9 && justBelow.crumbsDirect !== null && justBelow.crumbsDirect <= 0.01, `crumbs direct sun fades to 0 after sunset (h=17.5 direct=${highSun.crumbsDirect}, h=18.05 direct=${justBelow.crumbsDirect})`)
   check(maxHeldSunLuma < 0.02, `held sun direction casts no direct light once rawSun.y <= 0 (max luma from held direction=${maxHeldSunLuma.toFixed(4)})`)
 
+  // ── 4. #810: clear golden-hour froxel sky fill stays cool-neutral slate (no lavender/cobalt blue spike) ──
+  const goldenCheck = await page.evaluate(async () => {
+    const e = globalThis.engine
+    const wait = (n) => new Promise((r) => { let k = n; const f = () => (--k <= 0 ? r() : requestAnimationFrame(f)); requestAnimationFrame(f) })
+    e.fog = 0; e.rain = 0; e.cloud = 0; e.hour = 17.7
+    await wait(6)
+    const fr = globalThis.__gpuCap.froxel
+    const ambSky = fr ? [fr[44], fr[45], fr[46]] : null
+    return { ambSky, froxelWrites: globalThis.__gpuCap.froxelWrites }
+  })
+  if (goldenCheck.ambSky && goldenCheck.ambSky[0] > 1e-4) {
+    const brRatio = goldenCheck.ambSky[2] / goldenCheck.ambSky[0]
+    console.log(`  golden-hour clear froxel ambSky=[${goldenCheck.ambSky.map((v) => v.toFixed(3)).join(', ')}] (B/R=${brRatio.toFixed(3)})`)
+    check(brRatio <= 1.05, `golden-hour clear froxel sky fill stays warm-neutral without blue distance cast (B/R=${brRatio.toFixed(3)} <= 1.05)`)
+  }
+
   if (framesDir) {
     mkdirSync(framesDir, { recursive: true })
     await page.evaluate(() => {

@@ -23,32 +23,340 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, loadPlaywright, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 import { decodePng } from '../sf/corridor-shots.mjs'
+import { loaderPage } from '../sf/loading-page.mjs'
 
 const dist = resolve(here, arg('dist', 'dist-sf'))
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
-if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
-  if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
+
+/** Pure-Node checks for loading.html, sf/loading-page.mjs, loading.ts, and pipelines.ts shader warmup. */
+const runUnitChecks = async () => {
+  console.log('\nunit: loading.html, sf/loading-page.mjs, loading.ts, pipelines.ts')
+  const rawHtml = readFileSync(join(here, 'page/loading.html'), 'utf8')
+  const stagesMatch = /const STAGES = (\[[\s\S]*?\])\n/.exec(rawHtml)
+  const stages = stagesMatch ? JSON.parse(stagesMatch[1].replaceAll("'", '"')) : []
+  const sum = stages.reduce((n, s) => n + s[2], 0)
+  check(stages.length === 6 && stages[5]?.[0] === 'shaders' && stages[5]?.[1] === 'Warming graphics',
+    `loading.html declares 6 stages ending with shaders ("Warming graphics")`)
+  check(Math.abs(sum - 1.0) < 1e-9, `loading.html stage weights sum to 1.0 (sum=${sum})`)
+  check(/aria-valuemax="6"/.test(rawHtml), 'loading.html sets aria-valuemax="6"')
+  const pipsMatch = /<ol[^>]*>([\s\S]*?)<\/ol>/.exec(rawHtml)
+  const pipCount = (pipsMatch?.[1].match(/<li><\/li>/g) ?? []).length
+  check(pipCount === 6, `loading.html renders 6 progress pips (${pipCount})`)
+  check(/class="skip"/.test(rawHtml) && />Skip<\/button>/.test(rawHtml) && /May stutter briefly while graphics finish warming/.test(rawHtml),
+    'loading.html includes accessible Skip button and subtle helper note inside #loading')
+
+  const rendered = loaderPage({ root: here, name: 'San Francisco', release: '0'.repeat(64), put: () => {}, say: () => {} })
+  check(/aria-valuemax="6"/.test(rendered) && /San Francisco/.test(rendered) && />Skip<\/button>/.test(rendered),
+    'sf/loading-page.mjs preserves 6-stage markup and Skip button')
+
+  // Verify loading.ts gracefully no-ops optional methods when globalThis.villageLoading is absent (/city).
+  const prevLoading = globalThis.villageLoading
+  delete globalThis.villageLoading
+  const { loading: absentLoading } = await import(`../page/loading.ts?absent=${Date.now()}`)
+  let absentOk = true
+  try {
+    absentLoading.step('shaders')
+    absentLoading.shaderProgress?.(1, 4)
+    absentLoading.onSkipShaders?.(() => {})
+    absentLoading.done()
+  } catch {
+    absentOk = false
+  }
+  check(absentOk, 'loading.ts optional methods no-op cleanly when villageLoading is absent')
+  if (prevLoading !== undefined) globalThis.villageLoading = prevLoading
+
+  // Verify pipelines.ts warmActiveShadersBehindLoader, startSecondaryWarmup handoff, and ShaderWarmupStatus.
+  const prevDoc = globalThis.document
+  const prevLoc = globalThis.location
+  const prevNav = globalThis.navigator
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevBufUsage = globalThis.GPUBufferUsage
+  const prevTexUsage = globalThis.GPUTextureUsage
+  const prevShaderStage = globalThis.GPUShaderStage
+  const prevMapMode = globalThis.GPUMapMode
+
+  const makeMockDevice = (stepGate = null) => {
+    let pipeId = 1
+    const mockTex = () => ({ createView: () => ({}), destroy() {} })
+    const mockBuf = (size = 64) => ({ size, destroy() {}, mapAsync: async () => {}, getMappedRange: () => new ArrayBuffer(size), unmap() {} })
+    return {
+      features: new Set(),
+      limits: { maxStorageBufferBindingSize: 1 << 28, maxBufferSize: 1 << 28 },
+      createShaderModule: ({ label }) => ({ label, async getCompilationInfo() { return { messages: [] } } }),
+      createBuffer: (d) => mockBuf(d?.size ?? 64),
+      createTexture: mockTex,
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createComputePipeline: (d) => ({ __id: pipeId++, label: d?.label ?? 'compute', getBindGroupLayout: () => ({}) }),
+      createComputePipelineAsync: async (d) => { if (stepGate) await stepGate(); return { __id: pipeId++, label: d?.label ?? 'compute', getBindGroupLayout: () => ({}) } },
+      createRenderPipeline: (d) => ({ __id: pipeId++, label: d?.label ?? 'render', getBindGroupLayout: () => ({}) }),
+      createRenderPipelineAsync: async (d) => { if (stepGate) await stepGate(); return { __id: pipeId++, label: d?.label ?? 'render', getBindGroupLayout: () => ({}) } },
+      createCommandEncoder: () => ({
+        beginRenderPass: () => ({ setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }),
+        copyBufferToBuffer() {},
+        copyTextureToTexture() {},
+        beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, end() {} }),
+        finish: () => ({}),
+      }),
+      queue: { writeBuffer() {}, writeTexture() {}, submit() {}, onSubmittedWorkDone: async () => {} },
+      lost: new Promise(() => {}),
+    }
+  }
+
+  let loadingSink = {
+    step() {},
+    progress() {},
+    shaderProgress() {},
+    onSkipShaders() {},
+    view() {},
+    done() {},
+    fail() {},
+  }
+  globalThis.villageLoading = {
+    step: (s) => loadingSink.step(s),
+    progress: (p) => loadingSink.progress(p),
+    shaderProgress: (d, t) => loadingSink.shaderProgress(d, t),
+    onSkipShaders: (cb) => loadingSink.onSkipShaders(cb),
+    view: (v) => loadingSink.view(v),
+    done: () => loadingSink.done(),
+    fail: () => loadingSink.fail(),
+  }
+
+  const makeHarness = async ({ search = '', stepGate = null, stageWorkbench = false } = {}) => {
+    const progressCalls = []
+    const steps = []
+    let skipCb = null
+    let doneCount = 0
+    loadingSink = {
+      step(s) { steps.push(s) },
+      progress() {},
+      shaderProgress(done, total) { progressCalls.push([done, total]) },
+      onSkipShaders(cb) { skipCb = cb },
+      view() {},
+      done() { doneCount++ },
+      fail() {},
+    }
+    globalThis.document = {
+      getElementById: (id) => (id === 'realm' ? { textContent: JSON.stringify({ id: 'sf', name: 'San Francisco', rules: { models: false } }) } : null),
+    }
+    globalThis.location = new URL(`http://127.0.0.1/sf/index.html${search}`)
+    Object.defineProperty(globalThis, 'navigator', { value: { maxTouchPoints: 0, userAgent: 'Chrome' }, configurable: true })
+    globalThis.requestAnimationFrame = (cb) => setTimeout(() => cb(performance.now()), 0)
+    globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+    globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+    globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+    globalThis.GPUMapMode = { READ: 1, WRITE: 2 }
+
+    const { openPipelines } = await import('../page/main/pipelines.ts')
+    const device = makeMockDevice(stepGate)
+    const pipeStats = { declared: 0, stepped: 0, readyCalls: 0, syncAfterReady: 0, peakInFlightPostBoot: 1 }
+    const gpu = {
+      adapter: {},
+      device,
+      format: 'bgra8unorm',
+      sceneFormat: 'rgba16float',
+      canF16: false,
+      canTime: false,
+      faults: [],
+      ledger: { snapshot: () => ({ bufferBytes: 0, textureBytes: 0, totalBytes: 0, buffers: 0, textures: 0, peakBufferBytes: 0, peakTextureBytes: 0, peakBytes: 0 }) },
+      onLost() {},
+      pipelines: {
+        declareWarmSet(n) { pipeStats.declared = n },
+        markWarmStep(n = 1) { pipeStats.stepped += n },
+        markReady(v = true) { if (v) pipeStats.readyCalls++ },
+        get syncAfterReady() { return pipeStats.syncAfterReady },
+        get peakInFlightPostBoot() { return pipeStats.peakInFlightPostBoot },
+      },
+    }
+    const world = {
+      options: { grid: [8, 8, 8], surveyedWalls: false, bricks: false, fineSun: false, fine: 0 },
+      levels: Array.from({ length: 4 }, (_, i) => ({ index: i, grid: [8, 8, 8], origin: [0, 0, 0], whole: { low: [0, 0, 0], high: [8, 8, 8] }, roof: 1000, roofs: [1000, 1000, 1000, 1000] })),
+      stride: 1024,
+      poolBuffer: device.createBuffer({ size: 4096 }),
+      topBuffer: device.createBuffer({ size: 4096 }),
+      farFrom: 4,
+      farCovered: null,
+      unseen: null,
+      onPoolBuffer: null,
+      restsWhenWhole: false,
+      flush() {},
+      wholeFrom() { return 0 },
+      setFrustum() {},
+      refreshFar() {},
+      info() { return { origin: [0, 0, 0], wrap: [0, 0, 0], roof: 1000, roofs: [1000, 1000, 1000, 1000] } },
+    }
+    const bootSpec = {
+      shadows: true, mirrors: true, volumetrics: false, gi: false, fastShade: false,
+      maxCanvasPixels: 1280 * 720, marchDetail: 1, autotile: false, dynShadows: false, dynShadowSize: 512,
+      gtao: false, volClouds: false, froxelFog: false, froxelDims: [64, 32, 64], taaMeta: false,
+    }
+    const ctrl = await openPipelines({
+      gpu, world,
+      core: { memory: new WebAssembly.Memory({ initial: 1 }), ground_at: () => 0, paving_at: () => 0, feet_at: () => 0, edits_room: () => 0, world_edit: () => {}, world_kind: () => 0 },
+      controls: {}, over: {}, query: new URLSearchParams(search), canvas: { width: 1280, height: 720 },
+      pwa: { bindRadio() {} }, phone: false, stageWorkbench, podiumHost: undefined, hasCompute: true,
+      budgetTier: 'desktop', renderMax: [1280, 720], initMax: [1280, 720], halfInitMax: [640, 360], envProbeSize: 64,
+      bootSpec, bootFastShade: false, bootAutotile: false, gtaoAlloc: false, giAlloc: false, sparseVisAlloc: false, splitReflAlloc: false, restirAlloc: false,
+      taaAsked: false, dynShadowsAsked: false, skyLutAsked: false, volCloudsAsked: false, froxelFogAsked: false,
+      initialUpscaleMode: 'off', initialTaaEnabled: false, initialClusterLightsEnabled: false, initialDynShadowsEnabled: false,
+      initialSkyLutEnabled: false, initialVolCloudsEnabled: false, initialFroxelFogEnabled: false, initialGiOverride: null, initialRestirOverride: null,
+      eagerAll: false, eagerTaa: false, eagerDynShadows: false, eagerSkyLut: false, eagerVolClouds: false, eagerFroxelFog: false,
+      eagerGi: false, eagerRestir: false, eagerCluster: false, eagerGtao: false, eagerFog: false, eagerSpace: false, eagerNight: false,
+      giParam: null, restirParam: null, farAsked: null, releasedPromise: Promise.resolve(null),
+      earlyEye: [0, 20, 0], earlyYaw: 0, earlyPitch: 0, earlyFov: 60, applyOpeningFrustum() {},
+      getPodiumActive: () => false, getActiveTier: () => 'med', getActiveFeatures: () => bootSpec,
+      getScale: () => 1, getLost: () => false, getHour: () => 12, getFlames: () => new Float32Array(0), getBodies: () => 0,
+      getPlayHooks: () => null, getPillars: () => null, getFirst: () => null, getSyncRadioTriggers: () => null,
+    })
+    return { ctrl, pipeStats, progressCalls, steps, getSkipCb: () => skipCb, getDoneCount: () => doneCount }
+  }
+
+  try {
+    // 1. Full loader warmup completion + gpu.pipelines telemetry forwarding
+    {
+      const h = await makeHarness()
+      check(h.ctrl.shaders.phase === 'boot' && !h.ctrl.shaders.ready && !h.ctrl.shaders.skipped,
+        'shaders status starts in boot phase with ready=false, skipped=false')
+      await h.ctrl.warmActiveShadersBehindLoader({ maxMs: 5000 })
+      const s = h.ctrl.shaders
+      check(s.ready === true && s.skipped === false && s.phase === 'ready' && s.total > 0 && s.compiled === s.total,
+        `warmActiveShadersBehindLoader compiles full manifest (${s.compiled}/${s.total}, phase=${s.phase})`)
+      check(h.pipeStats.declared === s.total && h.pipeStats.stepped === s.total && h.pipeStats.readyCalls === 1,
+        `gpu.pipelines telemetry synced (declared=${h.pipeStats.declared}, stepped=${h.pipeStats.stepped}, readyCalls=${h.pipeStats.readyCalls})`)
+      check(h.progressCalls.length >= s.total && h.progressCalls[0][0] === 0 && h.progressCalls.at(-1)[0] === s.total,
+        `loading.shaderProgress reported monotonically from 0 to ${s.total}`)
+      check(h.steps.includes('shaders'), 'loading.step("shaders") called on full behind-loader completion')
+      h.ctrl.startSecondaryWarmup()
+      await new Promise((r) => setTimeout(r, 20))
+      check(h.pipeStats.stepped === s.total && h.ctrl.shaders.compiled === s.total,
+        'startSecondaryWarmup is idempotent after behind-loader completion (no duplicate compiles)')
+    }
+
+    // 2. Skip handoff mid-warmup
+    {
+      let releases = []
+      let gateOn = false
+      const h = await makeHarness({ stepGate: () => (gateOn ? new Promise((r) => releases.push(r)) : Promise.resolve()) })
+      gateOn = true
+      const warmP = h.ctrl.warmActiveShadersBehindLoader({ maxMs: 5000 })
+      await new Promise((r) => setTimeout(r, 15))
+      // Let first slice complete, pause on a later slice, then click Skip.
+      while (releases.length) releases.shift()()
+      await new Promise((r) => setTimeout(r, 15))
+      const compiledAtSkip = h.ctrl.shaders.compiled
+      h.getSkipCb()?.()
+      await warmP
+      check(h.ctrl.shaders.skipped === true && h.getDoneCount() === 1 && h.ctrl.loaderDismissed === true,
+        `Skip callback marks skipped=true and calls finishLoading/done immediately (compiled=${compiledAtSkip}/${h.ctrl.shaders.total})`)
+      // Drain remaining background slices without blocking.
+      gateOn = false
+      while (releases.length) releases.shift()()
+      for (let i = 0; i < 100 && !h.ctrl.shaders.ready; i++) await new Promise((r) => setTimeout(r, 15))
+      check(h.ctrl.shaders.ready === true && h.ctrl.shaders.phase === 'ready' && h.ctrl.shaders.compiled === h.ctrl.shaders.total && h.pipeStats.stepped === h.ctrl.shaders.total,
+        `after Skip, startSecondaryWarmup finishes remaining slices with zero duplicate compiles (${h.ctrl.shaders.compiled}/${h.ctrl.shaders.total})`)
+    }
+
+    // 3. Timeout handoff (maxMs)
+    {
+      let slowOnce = false
+      const h = await makeHarness({
+        stepGate: async () => {
+          if (slowOnce) { slowOnce = false; await new Promise((r) => setTimeout(r, 40)) }
+        },
+      })
+      slowOnce = true
+      await h.ctrl.warmActiveShadersBehindLoader({ maxMs: 10 })
+      check(!h.ctrl.shaders.ready && h.ctrl.shaders.phase === 'background',
+        `maxMs timeout hands off seamlessly to background phase (compiled=${h.ctrl.shaders.compiled}/${h.ctrl.shaders.total})`)
+      for (let i = 0; i < 80 && !h.ctrl.shaders.ready; i++) await new Promise((r) => setTimeout(r, 20))
+      check(h.ctrl.shaders.ready === true && h.ctrl.shaders.compiled === h.ctrl.shaders.total && h.pipeStats.stepped === h.ctrl.shaders.total,
+        `background phase after maxMs finishes all slices once (${h.ctrl.shaders.compiled}/${h.ctrl.shaders.total})`)
+    }
+
+    // 4. ?shader_warm=0, stageWorkbench, VW_LANDING, and /city (!LOCAL) do not block on loader stage
+    {
+      const h0 = await makeHarness({ search: '?shader_warm=0' })
+      await h0.ctrl.warmActiveShadersBehindLoader()
+      check(h0.ctrl.shaders.skipped === true && h0.progressCalls.length === 0,
+        '?shader_warm=0 skips behind-loader warmup immediately')
+
+      const hWb = await makeHarness({ stageWorkbench: true })
+      await hWb.ctrl.warmActiveShadersBehindLoader()
+      check(hWb.ctrl.shaders.phase === 'boot' && hWb.progressCalls.length === 0,
+        'stageWorkbench does not block on loader shader warmup')
+
+      globalThis.VW_LANDING = true
+      const hLand = await makeHarness()
+      await hLand.ctrl.warmActiveShadersBehindLoader()
+      delete globalThis.VW_LANDING
+      check(hLand.ctrl.shaders.phase === 'boot' && hLand.progressCalls.length === 0,
+        'VW_LANDING does not block on loader shader warmup')
+
+      const cityCheck = spawnSync(process.execPath, [
+        '--input-type=module',
+        '-e',
+        `import { LOCAL } from './page/local.ts'; process.exit(LOCAL === null ? 0 : 1)`,
+      ], { cwd: here })
+      check(cityCheck.status === 0, '/city (no #realm element -> LOCAL=null) keeps loader stage non-blocking')
+    }
+  } finally {
+    if (prevLoading === undefined) delete globalThis.villageLoading
+    else globalThis.villageLoading = prevLoading
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevLoc === undefined) delete globalThis.location
+    else globalThis.location = prevLoc
+    if (prevNav !== undefined) Object.defineProperty(globalThis, 'navigator', { value: prevNav, configurable: true })
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = prevRaf
+    if (prevBufUsage === undefined) delete globalThis.GPUBufferUsage
+    else globalThis.GPUBufferUsage = prevBufUsage
+    if (prevTexUsage === undefined) delete globalThis.GPUTextureUsage
+    else globalThis.GPUTextureUsage = prevTexUsage
+    if (prevShaderStage === undefined) delete globalThis.GPUShaderStage
+    else globalThis.GPUShaderStage = prevShaderStage
+    if (prevMapMode === undefined) delete globalThis.GPUMapMode
+    else globalThis.GPUMapMode = prevMapMode
+  }
 }
-const page0 = readFileSync(join(dist, 'sf/index.html'), 'utf8'), files = { wide: /loading-wide-[0-9a-f]+\.webp/.exec(page0)?.[0], upright: /loading-upright-[0-9a-f]+\.webp/.exec(page0)?.[0] }
-check(!!files.wide && !!files.upright, `the page names both pictures (${files.wide}, ${files.upright})`)
-check(/loader-podium-wide-[0-9a-f]+\.mp4/.test(page0) && /loader-podium-upright-[0-9a-f]+\.mp4/.test(page0), 'the page names the podium\'s films, wide and upright')
-check(/loader-card-0-[0-9a-f]+\.webp/.test(page0), 'the page names the postcards')
-// Every card and every film, poster and still that sf/loaders/ lists is in the page and beside it (a card missing
-// from the build is a black gap in the reel): as many cards as postcards.json has, each file there.
-{
-  const listed = JSON.parse(readFileSync(join(here, 'sf/loaders/postcards.json'), 'utf8')).cards.length
-  const named = [...new Set(page0.match(/loader-(?:card|podium)-[\w-]+?-[0-9a-f]{12}\.(?:webp|mp4)/g) ?? [])]
-  const cards = named.filter((f) => f.startsWith('loader-card-')), missing = named.filter((f) => !existsSync(join(dist, 'sf', f)))
-  check(cards.length === listed, `the page names every postcard (${cards.length} of ${listed})`)
-  check(named.length > listed && !missing.length, `every loader file the page names is beside it (${named.length} named${missing.length ? `; missing ${missing.join(', ')}` : ''})`)
+
+await runUnitChecks()
+if (has('unit')) {
+  console.log(failures.length ? `\n${failures.length} failed` : '\nall unit checks ok')
+  process.exit(failures.length ? 1 : 0)
 }
+
+const { chromium } = await loadPlaywright()
 const only = arg('only', null)
+let page0 = null
+let files = { wide: null, upright: null }
+if (only !== 'shaders') {
+  if (!has('no-build')) {
+    const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+    if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
+  }
+  page0 = readFileSync(join(dist, 'sf/index.html'), 'utf8')
+  files = { wide: /loading-wide-[0-9a-f]+\.webp/.exec(page0)?.[0], upright: /loading-upright-[0-9a-f]+\.webp/.exec(page0)?.[0] }
+  check(!!files.wide && !!files.upright, `the page names both pictures (${files.wide}, ${files.upright})`)
+  check(/loader-podium-wide-[0-9a-f]+\.mp4/.test(page0) && /loader-podium-upright-[0-9a-f]+\.mp4/.test(page0), 'the page names the podium\'s films, wide and upright')
+  check(/loader-card-0-[0-9a-f]+\.webp/.test(page0), 'the page names the postcards')
+  check(/aria-valuemax="6"/.test(page0) && /class="skip"/.test(page0), 'the built page carries the 6-stage loader and Skip control')
+  // Every card and every film, poster and still that sf/loaders/ lists is in the page and beside it (a card missing
+  // from the build is a black gap in the reel): as many cards as postcards.json has, each file there.
+  {
+    const listed = JSON.parse(readFileSync(join(here, 'sf/loaders/postcards.json'), 'utf8')).cards.length
+    const named = [...new Set(page0.match(/loader-(?:card|podium)-[\w-]+?-[0-9a-f]{12}\.(?:webp|mp4)/g) ?? [])]
+    const cards = named.filter((f) => f.startsWith('loader-card-')), missing = named.filter((f) => !existsSync(join(dist, 'sf', f)))
+    check(cards.length === listed, `the page names every postcard (${cards.length} of ${listed})`)
+    check(named.length > listed && !missing.length, `every loader file the page names is beside it (${named.length} named${missing.length ? `; missing ${missing.join(', ')}` : ''})`)
+  }
+}
 const back = await turn()
 const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
 
@@ -69,8 +377,9 @@ const visit = async (name, view, mobile) => {
     for (;;) {
       if (Date.now() > until) { check(false, `${name}: the park is shown within 120 s`); return }
       const r = await page.evaluate(() => {
-        const shown = globalThis.engine?.seen?.near > 0, canvas = document.querySelector('#loading canvas')
-        if (shown || !canvas?.width || document.getElementById('loading').classList.contains('done')) return { shown }
+        const l = document.getElementById('loading')
+        const shown = !l || l.classList.contains('done'), canvas = document.querySelector('#loading canvas')
+        if (shown || !canvas?.width) return { shown }
         const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data, W = canvas.width, H = canvas.height
         let same = 0, all = 0
         for (let y = 0; y + 4 <= H; y += 4) for (let x = 0; x + 4 <= W; x += 4) {
@@ -84,9 +393,9 @@ const visit = async (name, view, mobile) => {
       })
       if (r.flat !== undefined) flat.push([Math.round(r.at), Math.round(r.flat * 1000) / 1000])
       if (r.top === 255) drawn = true
-      if (!pressed && flat.length === 3) { await page.keyboard.press('Shift'); pressed = true }
       if (r.shown) break
-      await page.waitForTimeout(400)
+      if (!pressed && flat.length === 3) { await page.keyboard.press('Shift'); pressed = true }
+      await page.waitForTimeout(250)
     }
     console.log(`  .... ${name}: the place shown at ${await page.evaluate(() => Math.round(performance.now()))} ms`)
     const worst = flat.reduce((m, [, f]) => Math.max(m, f), 0)
@@ -161,12 +470,13 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
     await page.evaluate(() => { globalThis.keysHeard = 0; addEventListener('keydown', () => globalThis.keysHeard++) })
     const loader = await page.evaluate(() => document.getElementById('loading')?.dataset.loader)
     check(loader === kind, `${name}: the loader is the ${kind} (${loader})`)
-    let pressed = false, first = null, film = null, card = null
+    let pressed = false, first = null, film = null, card = null, ready = 0
     const until = Date.now() + 120_000
     for (;;) {
       if (Date.now() > until) { check(false, `${name}: the place is shown within 120 s`); return }
       const r = await page.evaluate(() => {
-        const shown = globalThis.engine?.seen?.near > 0, video = document.querySelector('#loading .reel video')
+        const l = document.getElementById('loading')
+        const shown = !l || l.classList.contains('done'), video = document.querySelector('#loading .reel video')
         // The first picture: when its bytes had come (the loader shows it as soon as it is decoded), after the first paint.
         const paint = performance.getEntriesByName('first-contentful-paint')[0]?.startTime
         const img = document.querySelector('#loading .reel img')
@@ -178,24 +488,23 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
       })
       if (first === null && r.came !== undefined && r.paint !== undefined) first = { paint: Math.round(r.paint), came: Math.round(r.came) }
       if (r.film) film = r.film
-      if (!pressed && r.at > 3000) { await page.keyboard.press('Shift'); pressed = true }
-      if (r.shown) break
-      if (card === null && r.full && r.at > 1500) card = await cardOnTop(page)
-      await page.waitForTimeout(250)
+      if (r.shown) { ready = Math.round(r.at); break }
+      if (!pressed && r.at > 1000) { await page.keyboard.press('Shift'); pressed = true }
+      if (card === null && r.paint !== undefined && r.full && r.at > 1500) card = await cardOnTop(page)
+      await page.waitForTimeout(100)
     }
-    const ready = await page.evaluate(() => Math.round(performance.now()))
+    // The handoff, looked at: capture dissolve screenshots immediately on `r.shown` before extra CDP evaluations so fast 950 ms dissolves on 3x DPR phones always record >= 3 frames.
+    const looks = [light(await page.screenshot())]
+    for (let i = 0; i < 12 && (await page.evaluate(() => !!document.getElementById('loading'))); i++) looks.push(light(await page.screenshot()))
+    const doneAt = await page.waitForFunction(() => { const l = document.getElementById('loading'); return !l || l.classList.contains('done') }, null, { timeout: 2000, polling: 16 }).then(() => true, () => false)
+    const gone = await page.waitForFunction(() => !document.getElementById('loading'), null, { timeout: 2000 }).then(() => true, () => false)
+    await page.waitForTimeout(200)
+    looks.push(light(await page.screenshot()))
     console.log(`  .... ${name}: the place shown at ${ready} ms`)
     check(!!first && first.came - first.paint < 1000, `${name}: its first picture came within a second of the first paint (painted at ${first?.paint} ms, came at ${first?.came} ms)`)
     check(card !== null && card > 6, `${name}: the card is drawn over the reel (its box ${card?.toFixed(1)} apart with it and without it, at least 6)`)
     if (kind === 'podium') check(!!film && film.time > 1 && film.total > 24 && film.dropped / film.total < 0.1, `${name}: the film plays while the engine starts (at ${film?.time.toFixed(1)} s, ${film?.dropped} of ${film?.total} frames dropped)`)
-    // The handoff, looked at: from the reel as it was, through the dissolve, to the live picture.
-    const looks = [light(await page.screenshot())]
-    const doneAt = await page.waitForFunction(() => { const l = document.getElementById('loading'); return !l || l.classList.contains('done') }, null, { timeout: 2000, polling: 16 }).then(() => true, () => false)
     const held = await page.evaluate(() => globalThis.keysHeard)
-    for (let i = 0; i < 12 && (await page.evaluate(() => !!document.getElementById('loading'))); i++) looks.push(light(await page.screenshot()))
-    const gone = await page.waitForFunction(() => !document.getElementById('loading'), null, { timeout: 2000 }).then(() => true, () => false)
-    await page.waitForTimeout(200)
-    looks.push(light(await page.screenshot()))
     await page.keyboard.press('Shift')
     const heard = await page.evaluate(() => globalThis.keysHeard)
     check(pressed && doneAt && held === 0 && heard === 1, `${name}: a key while it loads is held, and one once it is ready is the page's (${held} heard while loading, ${heard - held} after)`)
@@ -210,7 +519,127 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
   } finally { await context.close(); site.stop() }
 }
 
+/** Checks the `'shaders'` stage, 6 pips, Skip button accessibility & callback, and completion across a loader variant in Chromium. */
+const shadersStage = async (name, kind, ask, view, mobile) => {
+  const memFiles = new Map()
+  const loaderHtml = loaderPage({
+    root: here,
+    name: 'San Francisco',
+    release: '0'.repeat(64),
+    put: (rel, bytes) => { memFiles.set(`/${rel}`, bytes) },
+    say: () => {},
+  })
+  const pageHtml = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><canvas></canvas>${loaderHtml}</body></html>`
+  const context = await browser.newContext({ viewport: view, ...(mobile ? { deviceScaleFactor: 3, isMobile: true, hasTouch: true } : {}) })
+  try {
+    const page = await context.newPage()
+    const mime = (p) => (p.endsWith('.mp4') ? 'video/mp4' : p.endsWith('.webp') ? 'image/webp' : 'application/octet-stream')
+    await page.route('**/*', async (route) => {
+      const u = new URL(route.request().url())
+      if (u.pathname === '/sf/index.html') {
+        return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: pageHtml })
+      }
+      if (memFiles.has(u.pathname)) {
+        return route.fulfill({ status: 200, contentType: mime(u.pathname), body: memFiles.get(u.pathname) })
+      }
+      return route.abort()
+    })
+    await page.goto(`http://127.0.0.1/sf/index.html${ask}`)
+    await page.evaluate(() => { globalThis.keysHeard = 0; addEventListener('keydown', () => globalThis.keysHeard++) })
+
+    const init = await page.evaluate(() => {
+      const l = document.getElementById('loading')
+      return {
+        loader: l?.dataset.loader,
+        max: l?.getAttribute('aria-valuemax'),
+        pips: l?.querySelectorAll('ol li').length ?? 0,
+        skipHidden: document.querySelector('#loading .skip')?.hidden,
+      }
+    })
+    check(init.loader === kind && init.max === '6' && init.pips === 6 && init.skipHidden === true,
+      `${name}: opens ${kind} loader with aria-valuemax=6, 6 pips, and Skip hidden initially`)
+
+    // Advance through gpu -> engine -> skyline -> streets -> view, then enter shaders stage.
+    const entered = await page.evaluate(() => {
+      const vl = globalThis.villageLoading
+      vl.step('gpu'); vl.step('engine'); vl.step('skyline'); vl.step('streets')
+      vl.progress(0.8)
+      const beforeSkipHidden = document.querySelector('#loading .skip')?.hidden
+      vl.shaderProgress(0, 6)
+      const l = document.getElementById('loading')
+      const skip = document.querySelector('#loading .skip')
+      const btn = skip?.querySelector('button')
+      return {
+        beforeSkipHidden,
+        valNow: l?.getAttribute('aria-valuenow'),
+        label: document.querySelector('#loading .card p')?.textContent,
+        donePips: document.querySelectorAll('#loading ol li.done').length,
+        nowPips: document.querySelectorAll('#loading ol li.now').length,
+        skipHidden: skip?.hidden,
+        btnText: btn?.textContent,
+        noteText: skip?.querySelector('span')?.textContent,
+        insideRoot: !!(l && btn && l.contains(btn)),
+      }
+    })
+    check(entered.beforeSkipHidden === true && entered.valNow === '5' && entered.label === 'Warming graphics' &&
+      entered.donePips === 5 && entered.nowPips === 1 && entered.skipHidden === false &&
+      entered.btnText === 'Skip' && /May stutter briefly while graphics finish warming/.test(entered.noteText ?? '') &&
+      entered.insideRoot,
+      `${name}: entering shaders stage shows "Warming graphics", 5/6 pips, and accessible Skip inside #loading`)
+
+    // Progress updates keep Skip visible and advance bar on reel loaders; keyboard activation invokes onSkipShaders and leaves keysHeard=0.
+    await page.evaluate(() => {
+      globalThis.__skipFired = 0
+      globalThis.villageLoading.onSkipShaders(() => {
+        globalThis.__skipFired++
+        globalThis.villageLoading.done()
+      })
+      globalThis.villageLoading.shaderProgress(3, 6)
+      document.querySelector('#loading .skip button')?.focus()
+    })
+    const active = await page.evaluate(() => ({
+      focused: document.activeElement === document.querySelector('#loading .skip button'),
+      skipHidden: document.querySelector('#loading .skip')?.hidden,
+      barStyle: document.querySelector('#loading .bar i')?.style.transform ?? '',
+    }))
+    check(active.focused && active.skipHidden === false, `${name}: Skip button accepts focus inside #loading while shaderProgress updates`)
+    await page.keyboard.press('Enter')
+    const afterSkip = await page.evaluate(() => ({
+      skipFired: globalThis.__skipFired,
+      keysHeard: globalThis.keysHeard,
+      skipHidden: document.querySelector('#loading .skip')?.hidden,
+      doneClass: document.getElementById('loading')?.classList.contains('done'),
+    }))
+    check(afterSkip.skipFired === 1 && afterSkip.keysHeard === 0 && afterSkip.skipHidden === true && afterSkip.doneClass === true,
+      `${name}: pressing Enter on Skip invokes onSkipShaders once, keeps keys held (keysHeard=0), hides Skip, and calls done()`)
+
+    // Reload and verify normal shader completion path without clicking Skip.
+    await page.goto(`http://127.0.0.1/sf/index.html${ask}`)
+    const completed = await page.evaluate(() => {
+      const vl = globalThis.villageLoading
+      vl.step('gpu'); vl.step('engine'); vl.step('skyline'); vl.step('streets')
+      vl.shaderProgress(0, 4)
+      vl.shaderProgress(4, 4)
+      vl.step('shaders')
+      const l = document.getElementById('loading')
+      return {
+        valNow: l?.getAttribute('aria-valuenow'),
+        valText: l?.getAttribute('aria-valuetext'),
+        donePips: document.querySelectorAll('#loading ol li.done').length,
+        skipHidden: document.querySelector('#loading .skip')?.hidden,
+      }
+    })
+    check(completed.valNow === '6' && completed.valText === 'Ready' && completed.donePips === 6 && completed.skipHidden === true,
+      `${name}: completing shaders stage sets aria-valuenow=6, aria-valuetext="Ready", 6/6 pips, and hides Skip`)
+  } finally { await context.close() }
+}
+
 try {
+  if (!only || only === 'shaders') {
+    await shadersStage('shaders stage, fog wide', 'fog', '?loader=fog', { width: 1280, height: 720 }, false)
+    await shadersStage('shaders stage, podium wide', 'podium', '?loader=podium', { width: 1280, height: 720 }, false)
+    await shadersStage('shaders stage, postcards upright', 'postcards', '?loader=postcards', { width: 390, height: 844 }, true)
+  }
   if (!only || only === 'fog') {
     await visit('fog, wide (1280 x 720)', { width: 1280, height: 720 }, false)
     await visit('fog, upright phone (390 x 844)', { width: 390, height: 844 }, true)

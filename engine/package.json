@@ -13,6 +13,7 @@
     "serve": "node serve.mjs",
     "dev": "node serve.mjs --studio",
     "audio": "node sound/workbench/server.mjs",
+    "character": "node sf/character-pack.mjs",
     "studio": "node studio/bridge.mjs",
     "player": "npm run -s core && node player/build.mjs",
     "landing": "npm run -s player && node player/serve.mjs --port 5950",
@@ -29,6 +30,8 @@
   },
   "dependencies": {
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "meshoptimizer": "1.3.0",
+    "mikktspace": "1.1.1",
     "node-datachannel": "0.33.6",
     "quickjs-emscripten-core": "0.32.0"
   }

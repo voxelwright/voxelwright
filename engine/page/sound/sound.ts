@@ -45,6 +45,8 @@ export interface Play {
   pan?: number
   /** Whether it waits for sound to cross the distance (a blast does; default yes). */
   travels?: boolean
+  /** Force AudioWorklet synthesis instead of AI SFX sample playback (e.g. to match a held synth patch). */
+  synth?: boolean
 }
 export interface Told { voices: number; stolen: number; peak: number; held: number; dropped: number; reset: number; ms: number; worst: number; blocks: number; frame: number; /** The names of the held tones that sound now. */ named?: number[] }
 
@@ -89,6 +91,8 @@ export interface Sound {
   setAcoustics?(probe: AcousticProbe | null): void
   /** Applies a 20-float Rust `RoomSignature` buffer atomically to the synthesiser's room FDN and early-reflection taps. */
   acoustics?(room: RoomAcoustics | Float32Array): void
+  /** Permanently silences and suspends audio for this session (e.g. after fatal GPU loss) so visibility/touch never wakes it. */
+  silence?(): void
   flush(): void
 }
 
@@ -143,12 +147,22 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   }
 
   // Any touch or key starts it, and starts it again after a call, a lock or a switch of apps has stopped it.
-  let hidden = false
-  const wake = () => { if (context.state !== 'running' && !hidden) void context.resume().catch(() => {}) }
-  for (const type of ['pointerup', 'touchend', 'click', 'keydown']) addEventListener(type, wake, { capture: true, passive: true })
+  let hidden = false, silenced = false
+  const wake = () => { if (!silenced && context.state !== 'running' && !hidden) void context.resume().catch(() => {}) }
+  const wakeTypes = ['pointerup', 'touchend', 'click', 'keydown'] as const
+  for (const type of wakeTypes) addEventListener(type, wake, { capture: true, passive: true })
   // If audio init was deferred past first picture and the visitor already interacted meanwhile, resume right away.
   if (navigator.userActivation?.hasBeenActive) wake()
-  document.addEventListener('visibilitychange', () => { hidden = document.hidden; if (hidden) void context.suspend().catch(() => {}); else if (navigator.userActivation?.hasBeenActive ?? true) wake() })
+  const onVis = () => { hidden = document.hidden; if (hidden || silenced) void context.suspend().catch(() => {}); else if (navigator.userActivation?.hasBeenActive ?? true) wake() }
+  document.addEventListener('visibilitychange', onVis)
+  const silence = () => {
+    if (silenced) return
+    silenced = true
+    for (const type of wakeTypes) removeEventListener(type, wake, { capture: true })
+    document.removeEventListener('visibilitychange', onVis)
+    try { out.gain.setValueAtTime(0, context.currentTime) } catch { /* context closed */ }
+    void context.suspend().catch(() => {})
+  }
 
   const ids = new Map<Patch, number>(), spare: number[] = []
   let last = 0
@@ -169,10 +183,11 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   // given what was asked, the samples what was asked times the tier's gain).
   const racing = mixer()
   // The sample layer starts its music bus at 0.95 and nothing may ask for it before the radio does, so the duck starts from there.
-  const raw = new Float32Array(32), seen = Float32Array.of(1, 1, 1, OPEN_HZ, OPEN_HZ, OPEN_HZ), sent = new Float32Array(32)
+  const raw = new Float32Array(53), seen = Float32Array.of(1, 1, 1, OPEN_HZ, OPEN_HZ, OPEN_HZ), sent = new Float32Array(53)
+  const workletSent = new Float32Array(53).fill(NaN)
   raw[SET.music] = sent[SET.music] = 0.95
-  const tierOf = new Int8Array(32).fill(-1)
-  for (const w of [SET.rain, SET.wind, SET.fire, SET.surf, SET.waymoAvas]) tierOf[w] = TIER.ambience
+  const tierOf = new Int8Array(53).fill(-1)
+  for (const w of [SET.rain, SET.wind, SET.fire, SET.surf, SET.waymoAvas, SET.policeSiren]) tierOf[w] = TIER.ambience
   tierOf[SET.rumble] = TIER.world; tierOf[SET.music] = TIER.radio
   let mixAt = context.currentTime
   const duckTargets = [DUCK.world, DUCK.radio, DUCK.ambience, DUCK.worldLp, DUCK.radioLp, DUCK.ambienceLp]
@@ -191,7 +206,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       }
     }
     // What the sample layer plays is scaled the same way, when the scale moved.
-    for (let w = 0; w < 32; w++) {
+    for (let w = 0; w < raw.length; w++) {
       const tier = tierOf[w]
       if (tier < 0) continue
       const v = raw[w] * g[tier]
@@ -244,8 +259,8 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     }
     const whenSec = (how.when ?? context.currentTime + (how.after ?? 0)) + late
     // One-shot built-in cues use Google AI generated/sliced audio when available; held notes, playable instruments,
-    // custom realm-rule patches, and ungenerated cues fall back seamlessly to AudioWorklet synthesis.
-    if (name === 0) {
+    // custom realm-rule patches, explicit synth-forced calls, and ungenerated cues fall back seamlessly to AudioWorklet synthesis.
+    if (name === 0 && !how.synth) {
       const cue = cueOf(patch)
       const busId = how.bus ?? BUS.world
       const tier = busId === BUS.world ? TIER.world : busId === BUS.ambient ? TIER.ambience : -1
@@ -315,11 +330,16 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       const scaled = tier < 0 ? value : value * racing.gain[tier]
       if (tier >= 0) sent[which] = scaled
       const handledByAi = ai.set(which, scaled)
-      sets.push(which, handledByAi ? 0 : value)
+      const outVal = handledByAi ? 0 : value
+      if (which < 0 || which >= workletSent.length || workletSent[which] !== outVal) {
+        if (which >= 0 && which < workletSent.length) workletSent[which] = outVal
+        sets.push(which, outVal)
+      }
     },
     hush(bus) {
       if (bus === BUS.music) ai.hushMusic(0.08)
       node.port.postMessage({ hush: bus })
     },
+    silence,
   }
 }

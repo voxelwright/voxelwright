@@ -6,19 +6,19 @@
   "courses": [
     {
       "id": "bay-to-broadway",
-      "rev": 2,
+      "rev": 3,
       "name": "Bay to Broadway",
       "mode": "sprint",
       "laps": 1,
-      "blurb": "Off the Embarcadero, up Broadway and through the tunnel under Russian Hill, back across North Beach and up to the crest at Hyde and Lombard.",
+      "blurb": "From the Ferry Building up the Embarcadero and Broadway, through the tunnel under Russian Hill, back across North Beach, and down Hyde Street to the Bay at Aquatic Park.",
       "start": {
-        "at": [53213.5, 66524.4],
-        "headingDeg": -36.3,
+        "at": [53377.4, 66752],
+        "headingDeg": -36.7,
         "road": {
           "name": "The Embarcadero",
           "highway": "primary",
           "tunnel": false,
-          "segment": [[53214.3, 66531.4], [53190.5, 66499.0]]
+          "segment": [[53386.8, 66764.5], [53376.8, 66751]]
         }
       },
       "checkpoints": [
@@ -72,18 +72,30 @@
             "tunnel": false,
             "segment": [[51927.5, 66175], [51916.7, 66165.9]]
           }
+        },
+        {
+          "id": "chestnut-hyde",
+          "label": "Russian Hill: Chestnut Street into Hyde Street, the way down",
+          "at": [51073.4, 65886],
+          "radiusM": 12,
+          "road": {
+            "name": "Hyde Street",
+            "highway": "tertiary",
+            "tunnel": false,
+            "segment": [[51072.9, 65882], [51074.7, 65892.7]]
+          }
         }
       ],
       "finish": {
-        "id": "russian-hill-crest",
-        "label": "Russian Hill crest: Hyde Street at Lombard",
-        "at": [51091.8, 65995],
+        "id": "hyde-beach",
+        "label": "Hyde Street at Beach: the cable-car turnaround by Aquatic Park",
+        "at": [51004.4, 65469.5],
         "radiusM": 12,
         "road": {
           "name": "Hyde Street",
           "highway": "tertiary",
           "tunnel": false,
-          "segment": [[51091.8, 65995], [51093.1, 66002.3]]
+          "segment": [[51003.2, 65464.7], [51006.4, 65477.3]]
         }
       },
       "shortcuts": []

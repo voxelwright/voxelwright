@@ -5,11 +5,11 @@
 import type { Target } from '../probe/gpu.ts'
 import type { OverlayTemporal, View } from './march.ts'
 import type { Living, Thing } from './living.ts'
-import { powertrainOf } from './living.ts'
+import { kindsOf, powertrainOf } from './living.ts'
 import type { CockpitQuadAnchor } from './hero-vehicle.ts'
 import type { MapSystem } from './minimap.ts'
 import { formatDistance } from './gps.ts'
-import { screens as screensOf, type CameraDescriptor, type CameraFeed, type Screen, type Screens } from './screens.ts'
+import { screens as screensOf, type CameraDescriptor, type CameraFeed, type Screen, type Screens, type Under } from './screens.ts'
 import type { RadioState } from './sound/radio.ts'
 
 export type CarPlayProfile = 'saloon' | 'suv'
@@ -47,7 +47,8 @@ export interface CarPlayPaintState {
   readonly district: string
   readonly reducedMotion: boolean
   readonly mapReady: boolean
-  readonly mapCanvas: HTMLCanvasElement | null
+  /** The live minimap's last frame, a texture of the page's device (minimap.ts `kept`): laid under the paint on the GPU, never drawn with the pen. */
+  readonly mapKept: { view: GPUTextureView; w: number; h: number } | null
   readonly mapOverlayCanvas: HTMLCanvasElement | null
   readonly destination: { readonly x: number; readonly z: number; readonly name: string } | null
   readonly remainingM: number | null
@@ -138,19 +139,135 @@ export function cockpitQuadSpec(profile: CarPlayProfile, anchor: CockpitQuadAnch
  * without a physical dashboard screen bezel (e.g. hand-written coupe, hatch, van, truck, scooter) stay clean.
  */
 export function detectCarPlayProfile(
-  thing: { name?: string; controls?: string; size: readonly [number, number, number]; eye?: readonly [number, number, number] },
+  thing: { name?: string; controls?: string; size: readonly [number, number, number]; eye?: readonly [number, number, number]; hero?: unknown },
   parts: readonly { per: number; low: readonly [number, number, number]; size: readonly [number, number, number] }[],
 ): CarPlayProfile | null {
   if ((thing.controls ?? 'drive') !== 'drive') return null
   if (!parts.length) return null
   const hasCabin = parts.some((p, i) => i > 0 && p.per >= 8)
   if (!hasCabin) return null
+  // Hero vehicles all use cabin.mjs's centred dashDisplay layout ('suv' profile), regardless of roof height or name
+  // (e.g. "Adler V8 GT", "Marconi Polygon" whose name contains "marconi").
+  if (thing.hero) return 'suv'
   const n = (thing.name ?? '').toLowerCase()
   if (/\b(suv|richter)\b/.test(n)) return 'suv'
   if (/\b(saloon|marconi|sedan)\b/.test(n)) return 'saloon'
   // Geometry fallback for future renamed kept cabins with 1.25 cm interiors: SUV is taller (16 vs 14 cells, eye y ~11 vs ~9.8).
   if (thing.size[1] >= 15 || (thing.eye && thing.eye[1] >= 10.4)) return 'suv'
   return 'saloon'
+}
+
+/** Metres the dash face stands before the eye when the windscreen leaves it room (the Richter K3's and Marconi 3's). */
+export const DASH_REACH = 0.62
+/**
+ * Metres the dash face stays behind the windscreen's foot at the car's middle (#584): a hero's windscreen socket turns
+ * in and down about 13 cm behind its glass, and the display leans back from the face. Every hero that baked clear
+ * before has its middle foot at least 0.72 m before the eye (the patrol's, 2 cm to spare), so it keeps `DASH_REACH`;
+ * the Adler's, 0.42 m, brings its face to 0.34 m, 2.5 cm nearer than where its display rays stop clearing.
+ */
+export const DASH_SETBACK = 0.08
+
+type OutsideCells = { low: readonly [number, number, number]; size: readonly [number, number, number]; per: number; cells?: Uint16Array | string }
+
+/** How far before the eye `windscreenFoot` looks for glass (metres). */
+const FOOT_REACH = 1.6
+/**
+ * The windscreen's foot before the eye at depth `zM` (metres): the foremost glass cell from the eye to 1.6 m before
+ * it, between 45 cm under the eye and 40 cm over it, and the lowest glass in that column, in metres. Null when the
+ * outside look's cells are not in hand or no glass stands there.
+ */
+export function windscreenFoot(out: OutsideCells, eye: readonly [number, number, number], zM: number): readonly [number, number] | null {
+  if (!(out.cells instanceof Uint16Array) || out.cells.length !== out.size[0] * out.size[1] * out.size[2]) return null
+  const [ex, ey] = [eye[0] / M, eye[1] / M]
+  const [W, H, D] = out.size, P = out.per, LO = out.low, OK = out.cells
+  const ox = (X: number) => Math.floor((X * M - LO[0]) * P)
+  const oy = (Y: number) => Math.floor((Y * M - LO[1]) * P)
+  const zc = Math.floor((zM * M - LO[2]) * P)
+  if (zc < 0 || zc >= D) return null
+  let fx = -1, fy = 1e9
+  const x0 = Math.max(0, ox(ex)), x1 = Math.min(W, ox(ex + FOOT_REACH))
+  const y0 = Math.max(0, oy(ey - 0.45)), y1 = Math.min(H, oy(ey + 0.4))
+  for (let x = x0; x < x1; x++) {
+    for (let y = y0; y < y1; y++) {
+      const k = OK[x + W * (zc + D * y)]
+      if ((k & 15) === GLASS && (x > fx || (x === fx && y < fy))) {
+        if (x > fx) fy = 1e9
+        fx = x
+        fy = Math.min(fy, y)
+      }
+    }
+  }
+  return fx < 0 ? null : [(LO[0] + (fx + 0.5) / P) / M, (LO[1] + fy / P) / M]
+}
+
+/**
+ * Where a car's dash stands (#584), the one rule the live screens, the voxel cabin (`sf/cabin.mjs`) and the hero bake's
+ * clearance check (`sf/hero-cabin.mjs`) all read: its face `DASH_REACH` before the eye, or `DASH_SETBACK` behind the
+ * windscreen's foot at the car's middle (where the display stands) when that is nearer, so a long-hooded GT's display
+ * stays under its own glass instead of sinking into its cowl. A foot over the eye is no windscreen foot before the
+ * driver and is not read. `x` is the face in metres; `shift` how far it moved back (0 or less), which the wheel, the
+ * cluster and the hub move with; `foot` the middle foot read, if any.
+ */
+export function dashStation(eye: readonly [number, number, number], out: OutsideCells): { readonly x: number; readonly shift: number; readonly foot: readonly [number, number] | null } {
+  const ex = eye[0] / M, ey = eye[1] / M
+  const foot = windscreenFoot(out, eye, (out.low[2] + out.size[2] / out.per / 2) / M)
+  const reach = ex + DASH_REACH
+  const x = foot && foot[1] < ey ? Math.min(reach, foot[0] - DASH_SETBACK) : reach
+  return { x, shift: x - reach, foot }
+}
+
+/**
+ * How far the eye stands behind the windscreen's foot at the car's middle, in metres (#584), or null when the look has
+ * no windscreen foot to read: no glass there, a foot over the eye (the Polygon's glass roof), or one at the end of the
+ * search window (`FOOT_REACH`), which is the hood's glass or a roof pane running on, not a windscreen (the Pious's,
+ * Rove's and Furia's windows end at 1.56 m, with no glass on the middle between). The seat rule
+ * (`bake-mesh.mjs` `computeCabinSeatsAndEye`) and its bake check read the foot only here.
+ */
+export function eyeToWindscreenFoot(eye: readonly [number, number, number], out: OutsideCells): number | null {
+  const ex = eye[0] / M
+  const foot = windscreenFoot(out, eye, (out.low[2] + out.size[2] / out.per / 2) / M)
+  if (!foot || foot[1] >= eye[1] / M || foot[0] - ex <= 0 || foot[0] - ex >= FOOT_REACH - 0.15) return null
+  return foot[0] - ex
+}
+
+/** The dash top before the eye at the dash face `xf` (metres), under the sight line over the windscreen's foot at the driver's depth. */
+function dashTopAt(eye: readonly [number, number, number], out: OutsideCells, xf: number): number {
+  const [ex, ey, ez] = [eye[0] / M, eye[1] / M, eye[2] / M]
+  let top0 = ey - 0.215
+  const foot = windscreenFoot(out, eye, ez)
+  if (foot && Math.abs(foot[0] - ex) > 1e-4) top0 = Math.min(top0, ey + (xf - ex) * ((foot[1] - ey) / (foot[0] - ex)) - 0.03)
+  return top0
+}
+
+/**
+ * The Richter K3 layout's display on the dash (#584), metres, the one `cabin.mjs` lays its bezel by and the live screen
+ * stands on: its centre `x0`, `y0` (the bezel standing 1.2 cm over the dash top at `dashStation`'s face, leaning back
+ * 14 degrees) and its half height `dh` and half width `dw`, 8 and 15 cm. On a dash `dashStation` pulled back under
+ * its windscreen (the Adler's, with 10 cm of room under the driver's sight line over the windscreen's foot), the bezel
+ * keeps its top 1 cm under that line and is that much slimmer, as its interior references show a slim screen, and no
+ * its screen more than 3.2 times as wide as tall. Elsewhere the bezel stands as it always has: the patrol's, pious's,
+ * rove's and furia's measure over that line (their driver-seat frames were not looked at for this), so changing them
+ * needs its own look.
+ */
+export function dashDisplay(eye: readonly [number, number, number], out: OutsideCells): { readonly x0: number; readonly y0: number; readonly dh: number; readonly dw: number } {
+  const ex = eye[0] / M, ey = eye[1] / M
+  const lean = (14 * Math.PI) / 180, cosL = Math.cos(lean), sinL = Math.sin(lean)
+  const station = dashStation(eye, out), xf = station.x
+  const top0 = dashTopAt(eye, out, xf)
+  const x0 = xf + 0.05
+  let dh = 0.080, dw = 0.15
+  const foot = station.shift < 0 ? windscreenFoot(out, eye, eye[2] / M) : null
+  if (foot && foot[1] < ey && foot[0] - ex > 1e-4) {
+    // The bezel's top edge (x0 + sin dh, top0 + 0.012 + 2 dh cos) 1 cm under the sight line ey + (x - ex) slope.
+    const slope = (foot[1] - ey) / (foot[0] - ex)
+    const room = (ey + (x0 - ex) * slope - 0.01 - top0 - 0.012) / (2 * cosL - sinL * slope)
+    if (room < dh) {
+      dh = Math.max(0.035, room)
+      // Its screen (the bezel less 1.2 cm a side) at most 3.2:1, which a 480-row canvas paints in square pixels.
+      dw = Math.min(dw, 0.012 + 3.2 * (dh - 0.012))
+    }
+  }
+  return { x0, y0: top0 + 0.012 + dh * cosL, dh, dw }
 }
 
 /**
@@ -171,44 +288,11 @@ export function computeCarPlayScreenLocal(
     const base = profile === 'saloon' ? SALOON_PIXELS : SUV_PIXELS
     return cockpitQuadSpec(profile, opts.anchor, opts.front, anchoredPixels(anchorAspect(opts.anchor), base[1], 768, 1600))
   }
-  const [ex, ey, ez] = [opts.eye[0] / M, opts.eye[1] / M, opts.eye[2] / M]
   const out = opts.outside
   const middle = (out.low[2] + out.size[2] / out.per / 2) / M
-  const xf = ex + 0.62
-
-  // Match cabin.mjs `dashTop(xf) = Math.min(ey - 0.215, sight(xf) - 0.03)` when outside shell cells are available.
-  let top0 = ey - 0.215
-  if (out.cells instanceof Uint16Array && out.cells.length === out.size[0] * out.size[1] * out.size[2]) {
-    const [W, H, D] = out.size, P = out.per, LO = out.low, OK = out.cells
-    const ox = (X: number) => Math.floor((X * M - LO[0]) * P)
-    const oy = (Y: number) => Math.floor((Y * M - LO[1]) * P)
-    const oz = (Z: number) => Math.floor((Z * M - LO[2]) * P)
-    const zc = oz(ez)
-    if (zc >= 0 && zc < D) {
-      let fx = -1, fy = 1e9
-      const x0 = Math.max(0, ox(ex)), x1 = Math.min(W, ox(ex + 1.6))
-      const y0 = Math.max(0, oy(ey - 0.45)), y1 = Math.min(H, oy(ey + 0.4))
-      for (let x = x0; x < x1; x++) {
-        for (let y = y0; y < y1; y++) {
-          const k = OK[x + W * (zc + D * y)]
-          if ((k & 15) === GLASS && (x > fx || (x === fx && y < fy))) {
-            if (x > fx) fy = 1e9
-            fx = x
-            fy = Math.min(fy, y)
-          }
-        }
-      }
-      if (fx >= 0) {
-        const footX = (LO[0] + (fx + 0.5) / P) / M
-        const footY = (LO[1] + fy / P) / M
-        const denom = footX - ex
-        if (Math.abs(denom) > 1e-4) {
-          const sightXf = ey + (xf - ex) * ((footY - ey) / denom)
-          top0 = Math.min(top0, sightXf - 0.03)
-        }
-      }
-    }
-  }
+  // The dash face (`dashStation`) and its top under the driver's sight line, as `cabin.mjs` lays them.
+  const xf = dashStation(opts.eye, out).x
+  const top0 = dashTopAt(opts.eye, out, xf)
 
   let leanRad: number
   let cxM: number, cyM: number, czM: number
@@ -233,16 +317,15 @@ export function computeCarPlayScreenLocal(
     // Richter K3: 14 deg lean, bezel front a = +0.010 m, screen proud at a = +0.018 m (30 x 16 cm bezel).
     leanRad = (14 * Math.PI) / 180
     const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
-    const dx0 = xf + 0.05
-    const dh = 0.080, dw = 0.15
-    const dy0 = top0 + 0.012 + dh * cosL
+    const { x0: dx0, y0: dy0, dh, dw } = dashDisplay(opts.eye, out)
     const proud = 0.018
     cxM = dx0 - cosL * proud
     cyM = dy0 + sinL * proud
     czM = middle
     halfWM = dw - 0.012 // 0.138 m -> 0.276 m wide
     halfHM = dh - 0.012 // 0.068 m -> 0.136 m tall
-    pixels = SUV_PIXELS
+    // A slimmer display (`dashDisplay`) paints square pixels at its own aspect.
+    pixels = dh < 0.080 ? anchoredPixels(halfWM / halfHM, SUV_PIXELS[1], 768, 1600) : SUV_PIXELS
   }
 
   const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
@@ -277,35 +360,9 @@ function computeClusterLocal(
     front?: number
   },
 ): CarPlayScreenSpec {
-  const [ex, ey, ez] = [opts.eye[0] / M, opts.eye[1] / M, opts.eye[2] / M]
-  const out = opts.outside
-  const xf = ex + 0.62
-  let top0 = ey - 0.215
-  if (out.cells instanceof Uint16Array && out.cells.length === out.size[0] * out.size[1] * out.size[2]) {
-    const [W, H, D] = out.size, P = out.per, LO = out.low, OK = out.cells
-    const ox = (X: number) => Math.floor((X * M - LO[0]) * P)
-    const oy = (Y: number) => Math.floor((Y * M - LO[1]) * P)
-    const oz = (Z: number) => Math.floor((Z * M - LO[2]) * P)
-    const zc = oz(ez)
-    if (zc >= 0 && zc < D) {
-      let fx = -1, fy = 1e9
-      for (let x = Math.max(0, ox(ex)); x < Math.min(W, ox(ex + 1.6)); x++) {
-        for (let y = Math.max(0, oy(ey - 0.45)); y < Math.min(H, oy(ey + 0.4)); y++) {
-          const k = OK[x + W * (zc + D * y)]
-          if ((k & 15) === GLASS && (x > fx || (x === fx && y < fy))) {
-            if (x > fx) fy = 1e9
-            fx = x
-            fy = Math.min(fy, y)
-          }
-        }
-      }
-      if (fx >= 0) {
-        const footX = (LO[0] + (fx + 0.5) / P) / M
-        const footY = (LO[1] + fy / P) / M
-        if (Math.abs(footX - ex) > 1e-4) top0 = Math.min(top0, ey + (xf - ex) * ((footY - ey) / (footX - ex)) - 0.03)
-      }
-    }
-  }
+  const ez = opts.eye[2] / M
+  const xf = dashStation(opts.eye, opts.outside).x
+  const top0 = dashTopAt(opts.eye, opts.outside, xf)
   const leanRad = (10 * Math.PI) / 180
   const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
   const cxM = profile === 'saloon' ? xf - 0.008 : xf - 0.006
@@ -330,13 +387,13 @@ function computeClusterLocal(
 /** Computes the circular steering-wheel hub roundel quad flush on the Richter K3 airbag pad (`cabin.mjs`). */
 function computeHubBadgeLocal(
   profile: CarPlayProfile,
-  opts: { eye: readonly [number, number, number]; front?: number },
+  opts: { eye: readonly [number, number, number]; front?: number; /** `dashStation`'s shift: the wheel moves with the dash. */ shift?: number },
 ): CarPlayScreenSpec | undefined {
   if (profile !== 'suv') return undefined
   const [ex, ey, ez] = [opts.eye[0] / M, opts.eye[1] / M, opts.eye[2] / M]
   const leanRad = (22 * Math.PI) / 180
   const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
-  const wx = ex + 0.46, wy = ey - 0.272
+  const wx = ex + 0.46 + (opts.shift ?? 0), wy = ey - 0.272
   const offA = 0.029 // 3 mm proud of cabin.mjs hub front face (`a = 0.026 m`)
   const cxM = wx - cosL * offA
   const cyM = wy + sinL * offA
@@ -443,7 +500,7 @@ function paintRichterCluster(
   roundRectPath(ctx, 0, 0, w, h, 14)
   ctx.clip()
 
-  ctx.fillStyle = '#070b12'
+  ctx.fillStyle = '#17181c'
   ctx.fillRect(0, 0, w, h)
 
   const cy = h * 0.54
@@ -471,7 +528,7 @@ function paintRichterCluster(
     for (let i = 0; i <= 8; i++) {
       const a = aStart + (aSpan * i) / 8
       const rIn = r - 12, rOut = r - 5
-      ctx.strokeStyle = i >= 7 ? '#f97316' : 'rgba(226, 232, 240, 0.75)'
+      ctx.strokeStyle = i >= 7 ? '#d47245' : 'rgba(242, 236, 225, 0.75)'
       ctx.lineWidth = 2.5
       ctx.beginPath()
       ctx.moveTo(cx + Math.cos(a) * rIn, cy + Math.sin(a) * rIn)
@@ -480,23 +537,23 @@ function paintRichterCluster(
     }
 
     // Center digital readout
-    ctx.fillStyle = '#f8fafc'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 40px ${FONT_UI}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.fillText(valStr, cx, cy - 4)
-    ctx.fillStyle = '#94a3b8'
+    ctx.fillStyle = '#b4a698'
     ctx.font = `700 15px ${FONT_UI}`
     ctx.fillText(unit, cx, cy + 28)
   }
   const clamp01 = (v: number) => Math.max(0, Math.min(1, v))
 
   const speedFrac = clamp01(state.kmh / 200)
-  drawDial(w * 0.23, speedFrac, String(Math.round(state.kmh)), 'KM/H', '#38bdf8', true)
+  drawDial(w * 0.23, speedFrac, String(Math.round(state.kmh)), 'KM/H', '#5eead4', true)
   const parked = state.gearLabel === 'P' || state.gearLabel === 'N'
   const tachFrac = parked ? (state.isEv ? 0 : 0.09) : clamp01(state.rpm)
   const rpmNum = parked ? '0.8' : (0.8 + tachFrac * 6.7).toFixed(1)
-  drawDial(w * 0.77, tachFrac, state.isEv ? `${Math.round(tachFrac * 100)}%` : rpmNum, state.isEv ? 'PWR' : 'x1000', tachFrac > 0.78 ? '#f43f5e' : (state.isEv ? '#22d3ee' : '#f59e0b'), true)
+  drawDial(w * 0.77, tachFrac, state.isEv ? `${Math.round(tachFrac * 100)}%` : rpmNum, state.isEv ? 'PWR' : 'x1000', tachFrac > 0.78 ? '#e69775' : (state.isEv ? '#5eead4' : '#dcb382'), true)
 
   // Center gear + heading badge between twin dials (lifted cleanly above the steering-wheel hub!).
   const midX = w * 0.5
@@ -510,10 +567,10 @@ function paintRichterCluster(
   ctx.textBaseline = 'middle'
   ctx.fillText(state.gearLabel, midX, h * 0.13 + 17.5)
 
-  ctx.fillStyle = '#cbd5e1'
+  ctx.fillStyle = '#c7baab'
   ctx.font = `700 17px ${FONT_UI}`
   ctx.fillText(compassOf(state.headingDeg), midX, h * 0.44)
-  ctx.fillStyle = state.isEv ? '#22d3ee' : '#38bdf8'
+  ctx.fillStyle = '#5eead4'
   ctx.font = `700 15px ${FONT_UI}`
   ctx.fillText(state.isEv ? '94% · 412 KM' : 'AWD · AUTO', midX, h * 0.61)
 
@@ -600,10 +657,9 @@ function compassOf(deg: number): string {
 }
 
 function gearColors(label: string): { bg: string; fg: string } {
-  if (label === 'R') return { bg: '#ef4444', fg: '#ffffff' }
-  if (label === 'EV') return { bg: '#22c55e', fg: '#04130a' }
-  if (label === 'D') return { bg: '#38bdf8', fg: '#04121d' }
-  return { bg: '#334155', fg: '#e2e8f0' }
+  if (label === 'R') return { bg: '#96442f', fg: '#f2ece1' }
+  if (label === 'EV' || label === 'D') return { bg: '#5eead4', fg: '#172420' }
+  return { bg: '#393637', fg: '#e1d6c9' }
 }
 
 function radioDisplayOf(radio: RadioState | null): {
@@ -619,7 +675,7 @@ function radioDisplayOf(radio: RadioState | null): {
       title: 'Radio Off',
       subtitle: 'Press N to tune FM',
       badge: 'FM RADIO',
-      accent: '#64748b',
+      accent: '#b8aea2',
       playing: false,
       active: false,
     }
@@ -628,7 +684,6 @@ function radioDisplayOf(radio: RadioState | null): {
   const station = radio.station
   const playlist = radio.playlist
   const track = radio.track
-  const accent = playlist?.accent || station.accent || '#ff4fa0'
   const badge = prov === 'youtube' ? 'YOUTUBE'
     : prov === 'spotify' ? 'SPOTIFY'
       : prov === 'apple' ? 'APPLE'
@@ -642,13 +697,13 @@ function radioDisplayOf(radio: RadioState | null): {
     title,
     subtitle,
     badge,
-    accent,
+    accent: '#d47245',
     playing: radio.playing,
     active: true,
   }
 }
 
-/** Draws the live minimap GPU + 2D overlay canvases cleanly aspect-cropped inside `(mx, my, mw, mh)`. Returns true if blitted. */
+/** The live map card inside `(mx, my, mw, mh)`: its place left clear for the minimap's kept frame, aspect-cropped, with the 2D overlay drawn over it. Returns the frame to lay under the paint, or null where there is no map yet (a radar stands in). */
 function drawLiveMapCard(
   ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
   mx: number,
@@ -658,8 +713,9 @@ function drawLiveMapCard(
   r: number,
   state: CarPlayPaintState,
   compact: boolean,
-): boolean {
+): Under | null {
   let blitted = false
+  let under: Under | null = null
   ctx.save()
   roundRectPath(ctx, mx, my, mw, mh, r)
   ctx.clip()
@@ -668,9 +724,9 @@ function drawLiveMapCard(
   ctx.fillStyle = '#142530'
   ctx.fillRect(mx, my, mw, mh)
 
-  const src = state.mapCanvas
-  if (state.mapReady && src && src.width > 1 && src.height > 1) {
-    const sw = src.width, sh = src.height
+  const src = state.mapKept
+  if (state.mapReady && src && src.w > 1 && src.h > 1) {
+    const sw = src.w, sh = src.h
     const srcAspect = sw / sh, dstAspect = mw / mh
     let cx = 0, cy = 0, cw = sw, ch = sh
     if (srcAspect > dstAspect) {
@@ -681,10 +737,12 @@ function drawLiveMapCard(
       // Bias slightly downward so the player chevron in the lower third stays framed.
       cy = (sh - ch) * 0.65
     }
-    try {
-      ctx.drawImage(src, cx, cy, cw, ch, mx, my, mw, mh)
-      blitted = true
-    } catch { /* WebGPU canvas not ready on this frame */ }
+    // The map is the GPU's: its place is left clear (inside the card's rounded clip) and the screen lays it under the
+    // paint there (screens.ts `Under`). Drawn with the pen it was read back from the GPU, or crossed renderers (#942).
+    ctx.clearRect(mx, my, mw, mh)
+    const m = ctx.getTransform()
+    under = { view: src.view, rect: [m.a * mx + m.e, m.d * my + m.f, m.a * mw, m.d * mh], crop: [cx / sw, cy / sh, cw / sw, ch / sh] }
+    blitted = true
 
     const ov = state.mapOverlayCanvas
     if (blitted && ov && ov.width > 1 && ov.height > 1) {
@@ -717,9 +775,9 @@ function drawLiveMapCard(
     }
     // Centered navigation arrow.
     const px = mx + mw * 0.5, py = my + mh * 0.64
-    ctx.fillStyle = '#0ea5e9'
+    ctx.fillStyle = '#5eead4'
     ctx.beginPath(); ctx.arc(px, py, 12, 0, Math.PI * 2); ctx.fill()
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#172420'
     ctx.beginPath()
     ctx.moveTo(px, py - 6.5)
     ctx.lineTo(px + 5.5, py + 5.5)
@@ -729,14 +787,14 @@ function drawLiveMapCard(
     ctx.fill()
   }
 
-  // Top turn-by-turn Apple CarPlay emerald green banner when navigating to a GPS destination.
+  // Turn-by-turn banner when navigating to a destination.
   if (state.destination && state.remainingM !== null) {
     const pad = 6
     const bh = compact ? 48 : 54
     const bx = mx + pad, by = my + pad, bw = mw - pad * 2
     const grad = ctx.createLinearGradient(bx, by, bx, by + bh)
-    grad.addColorStop(0, '#16a34a')
-    grad.addColorStop(1, '#15803d')
+    grad.addColorStop(0, '#285e55')
+    grad.addColorStop(1, '#214842')
     ctx.fillStyle = grad
     roundRectPath(ctx, bx, by, bw, bh, 9)
     ctx.fill()
@@ -746,7 +804,7 @@ function drawLiveMapCard(
 
     // Crisp white directional arrow glyph on left.
     const ax = bx + (compact ? 19 : 21), ay = by + bh * 0.5
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.beginPath()
     ctx.moveTo(ax, ay - 10)
     ctx.lineTo(ax + 8, ay - 1)
@@ -770,7 +828,7 @@ function drawLiveMapCard(
     ctx.fillStyle = 'rgba(4, 24, 12, 0.45)'
     roundRectPath(ctx, ex, ey, etaW, 30, 7)
     ctx.fill()
-    ctx.fillStyle = '#dcfce7'
+    ctx.fillStyle = '#d0efeb'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.fillText(etaStr, ex + etaW * 0.5, ey + 15.5)
@@ -780,11 +838,11 @@ function drawLiveMapCard(
     const maxTextW = Math.max(40, ex - tx - 8)
     ctx.textAlign = 'left'
     ctx.textBaseline = 'alphabetic'
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 22px ${FONT_UI}`
     ctx.fillText(fitText(ctx, distStr, maxTextW), tx, by + (compact ? 23 : 25))
 
-    ctx.fillStyle = '#f0fdf4'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `700 17px ${FONT_UI}`
     const label = state.nextStreet || state.destination.name
     ctx.fillText(fitText(ctx, label, maxTextW), tx, by + (compact ? 43 : 46))
@@ -802,7 +860,7 @@ function drawLiveMapCard(
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)'
     ctx.lineWidth = 1.4
     ctx.stroke()
-    ctx.fillStyle = '#f8fafc'
+    ctx.fillStyle = '#f2ece1'
     ctx.textAlign = 'left'
     ctx.textBaseline = 'middle'
     ctx.fillText(fitText(ctx, pillText, pw - 18), px + 11, py + ph * 0.5 + 0.5)
@@ -816,7 +874,7 @@ function drawLiveMapCard(
   ctx.lineWidth = 1
   ctx.stroke()
 
-  return blitted
+  return under
 }
 
 function drawEqualizer(
@@ -861,13 +919,13 @@ function drawSignalBars(ctx: OffscreenCanvasRenderingContext2D | CanvasRendering
   }
 }
 
-/** Paints the complete Apple CarPlay split-screen dashboard onto `ctx`. Returns `{ mapBlitted }`. */
+/** Paints the complete Apple CarPlay split-screen dashboard onto `ctx`. Returns whether the live map is on it (`mapBlitted`) and, where it is, the map's frame for the screen to lay under the paint (`under`). */
 export function paintCarPlay(
   ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
   w: number,
   h: number,
   state: CarPlayPaintState,
-): { mapBlitted: boolean } {
+): { mapBlitted: boolean; under: Under | null } {
   const lh = state.profile === 'saloon' ? 300 : 240
   // The SUV layout keeps square logical pixels on a wider anchored canvas: the live map takes the extra width.
   const lw = state.profile === 'saloon' ? 512 : Math.max(512, Math.round((lh * w) / h))
@@ -883,21 +941,22 @@ export function paintCarPlay(
   ctx.save()
   ctx.scale(sx, sy)
 
-  // Deep obsidian dark-glass chassis with subtle station-accent glow top-right.
-  ctx.fillStyle = '#090d14'
+  // Warm charcoal with a subtle terracotta wash behind the media card.
+  ctx.fillStyle = '#17181c'
   ctx.fillRect(0, 0, lw, lh)
   const glow = ctx.createRadialGradient(lw * 0.86, lh * 0.14, 12, lw * 0.86, lh * 0.14, lw * 0.55)
-  glow.addColorStop(0, media.active ? `${media.accent}28` : 'rgba(56, 189, 248, 0.08)')
-  glow.addColorStop(1, 'rgba(9, 13, 20, 0)')
+  glow.addColorStop(0, media.active ? `${media.accent}28` : 'rgba(212, 114, 69, 0.06)')
+  glow.addColorStop(1, 'rgba(23, 24, 28, 0)')
   ctx.fillStyle = glow
   ctx.fillRect(0, 0, lw, lh)
 
   let mapBlitted = false
+  let under: Under | null = null
 
   if (state.profile === 'saloon') {
     // ── SALOON LAYOUT (logical 512 × 300 @ 1024×600): Left CarPlay Dock + Split-Screen Live Map + Radio & Status ──
     const dockX = 6, dockY = 6, dockW = 82, dockH = lh - 12
-    ctx.fillStyle = '#111827'
+    ctx.fillStyle = '#212329'
     roundRectPath(ctx, dockX, dockY, dockW, dockH, 12)
     ctx.fill()
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)'
@@ -907,7 +966,7 @@ export function paintCarPlay(
     const dcx = dockX + dockW * 0.5
 
     // Crisp clock at top of dock (no micro 4 px bars that smear on angled projections).
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 22px ${FONT_UI}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
@@ -918,10 +977,10 @@ export function paintCarPlay(
     ctx.fillRect(dockX + 12, 48, dockW - 24, 1.4)
 
     // Bold live speed readout + unit + gear pill.
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 38px ${FONT_UI}`
     ctx.fillText(String(Math.max(0, Math.round(state.kmh))), dcx, 78)
-    ctx.fillStyle = '#e2e8f0'
+    ctx.fillStyle = '#e1d6c9'
     ctx.font = `800 17px ${FONT_UI}`
     ctx.fillText('KM/H', dcx, 108)
 
@@ -938,10 +997,10 @@ export function paintCarPlay(
     ctx.fillRect(dockX + 12, 163, dockW - 24, 1.4)
 
     // Minimal CarPlay App Icons: Nav Pin, Radio Wave, Home Grid.
-    ctx.fillStyle = '#16a34a'
+    ctx.fillStyle = '#285e55'
     roundRectPath(ctx, dcx - 17, 174, 34, 34, 8)
     ctx.fill()
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.beginPath()
     ctx.moveTo(dcx, 181)
     ctx.lineTo(dcx + 8, 199)
@@ -950,10 +1009,10 @@ export function paintCarPlay(
     ctx.closePath()
     ctx.fill()
 
-    ctx.fillStyle = media.active ? media.accent : '#334155'
+    ctx.fillStyle = media.active ? media.accent : '#393637'
     roundRectPath(ctx, dcx - 17, 215, 34, 34, 8)
     ctx.fill()
-    ctx.strokeStyle = '#ffffff'
+    ctx.strokeStyle = media.active ? '#211915' : '#f2ece1'
     ctx.lineWidth = 2.4
     ctx.lineCap = 'round'
     ctx.beginPath()
@@ -966,7 +1025,7 @@ export function paintCarPlay(
     ctx.arc(dcx, 232, 8.2, Math.PI * 0.25, Math.PI * 0.75)
     ctx.stroke()
 
-    ctx.fillStyle = 'rgba(248, 250, 252, 0.85)'
+    ctx.fillStyle = 'rgba(242, 236, 225, 0.85)'
     for (let r = 0; r < 2; r++) {
       for (let c = 0; c < 4; c++) {
         roundRectPath(ctx, dcx - 14 + c * 7.8, 261 + r * 7.8, 5.2, 5.2, 1.5)
@@ -975,13 +1034,14 @@ export function paintCarPlay(
     }
 
     // ── Primary Split-Screen Live Map Card ──
-    mapBlitted = drawLiveMapCard(ctx, 94, 6, 224, lh - 12, 12, state, false)
+    under = drawLiveMapCard(ctx, 94, 6, 224, lh - 12, 12, state, false)
+    mapBlitted = !!under
 
     // ── Right Split-Screen Radio Now-Playing Card ──
     const rx = 324, ry = 6, rw = lw - rx - 6, rh = 212
     const rGrad = ctx.createLinearGradient(rx, ry, rx, ry + rh)
-    rGrad.addColorStop(0, '#161e2e')
-    rGrad.addColorStop(1, '#0e1420')
+    rGrad.addColorStop(0, '#282427')
+    rGrad.addColorStop(1, '#1b1b20')
     ctx.fillStyle = rGrad
     roundRectPath(ctx, rx, ry, rw, rh, 12)
     ctx.fill()
@@ -994,7 +1054,7 @@ export function paintCarPlay(
     ctx.arc(rx + 16, ry + 20, 5.5, 0, Math.PI * 2)
     ctx.fill()
 
-    ctx.fillStyle = '#f8fafc'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 18px ${FONT_UI}`
     ctx.textAlign = 'left'
     ctx.textBaseline = 'middle'
@@ -1004,7 +1064,7 @@ export function paintCarPlay(
     const ax = rx + 12, ay = ry + 40, aw = rw - 24, ah = 58
     const artGrad = ctx.createLinearGradient(ax, ay, ax + aw, ay + ah)
     artGrad.addColorStop(0, media.accent)
-    artGrad.addColorStop(1, '#1e293b')
+    artGrad.addColorStop(1, '#28262c')
     ctx.fillStyle = artGrad
     roundRectPath(ctx, ax, ay, aw, ah, 10)
     ctx.fill()
@@ -1015,11 +1075,11 @@ export function paintCarPlay(
 
     ctx.textAlign = 'left'
     ctx.textBaseline = 'alphabetic'
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 24px ${FONT_UI}`
     ctx.fillText(fitText(ctx, media.title, rw - 24), rx + 12, ry + 128)
 
-    ctx.fillStyle = '#cbd5e1'
+    ctx.fillStyle = '#c7baab'
     ctx.font = `700 18px ${FONT_UI}`
     const shortSub = media.subtitle.replace('Press N to tune FM', 'Press N · FM')
     ctx.fillText(fitText(ctx, shortSub, rw - 24), rx + 12, ry + 153)
@@ -1027,7 +1087,7 @@ export function paintCarPlay(
     const cy = ry + 184, cx = rx + rw * 0.5
     ctx.fillStyle = 'rgba(255, 255, 255, 0.96)'
     ctx.beginPath(); ctx.arc(cx, cy, 15, 0, Math.PI * 2); ctx.fill()
-    ctx.fillStyle = '#090d14'
+    ctx.fillStyle = '#17181c'
     if (media.playing) {
       ctx.fillRect(cx - 4.5, cy - 6, 3.2, 12)
       ctx.fillRect(cx + 1.4, cy - 6, 3.2, 12)
@@ -1049,7 +1109,7 @@ export function paintCarPlay(
 
     // ── Bottom-Right Driving / Route Quick Card ──
     const qy = ry + rh + 6, qh = lh - qy - 6
-    ctx.fillStyle = '#111827'
+    ctx.fillStyle = '#212329'
     roundRectPath(ctx, rx, qy, rw, qh, 12)
     ctx.fill()
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)'
@@ -1058,24 +1118,24 @@ export function paintCarPlay(
 
     if (state.destination && state.remainingM !== null && state.totalM && state.totalM > 0) {
       const pct = Math.max(0, Math.min(1, 1 - state.remainingM / state.totalM))
-      ctx.fillStyle = '#cbd5e1'
+      ctx.fillStyle = '#c7baab'
       ctx.font = `800 17px ${FONT_UI}`
       ctx.textAlign = 'left'
       ctx.textBaseline = 'alphabetic'
       ctx.fillText('ROUTE', rx + 12, qy + 22)
-      ctx.fillStyle = '#ffffff'
+      ctx.fillStyle = '#f2ece1'
       ctx.font = `800 19px ${FONT_UI}`
       ctx.fillText(fitText(ctx, state.destination.name, rw - 24), rx + 12, qy + 44)
       ctx.fillStyle = 'rgba(255, 255, 255, 0.16)'
       roundRectPath(ctx, rx + 12, qy + 53, rw - 24, 10, 5)
       ctx.fill()
-      ctx.fillStyle = '#22c55e'
+      ctx.fillStyle = '#5eead4'
       roundRectPath(ctx, rx + 12, qy + 53, Math.max(10, (rw - 24) * pct), 10, 5)
       ctx.fill()
     } else {
       const modeTag = state.drifting ? 'DRIFT' : state.boosting ? 'BOOST' : state.surface === 'wet' ? 'WET' : state.isEv ? 'EV' : 'SPORT'
-      const tagCol = state.drifting ? '#f43f5e' : state.boosting ? '#f59e0b' : state.surface === 'wet' ? '#38bdf8' : '#22c55e'
-      ctx.fillStyle = '#f1f5f9'
+      const tagCol = state.drifting ? '#e69775' : state.boosting ? '#dcb382' : state.surface === 'wet' ? '#5eead4' : '#5eead4'
+      ctx.fillStyle = '#f2ece1'
       ctx.font = `800 18px ${FONT_UI}`
       ctx.textAlign = 'left'
       ctx.textBaseline = 'alphabetic'
@@ -1090,7 +1150,7 @@ export function paintCarPlay(
       const barW = rw - 24, segW = (barW - segGap * (segs - 1)) / segs
       const lit = Math.max(1, Math.min(segs, Math.round(state.rpm * segs)))
       for (let i = 0; i < segs; i++) {
-        ctx.fillStyle = i < lit ? (i >= 7 ? '#ef4444' : i >= 5 ? '#f59e0b' : '#38bdf8') : 'rgba(255, 255, 255, 0.16)'
+        ctx.fillStyle = i < lit ? (i >= 7 ? '#ad5039' : i >= 5 ? '#dcb382' : '#5eead4') : 'rgba(255, 255, 255, 0.16)'
         roundRectPath(ctx, rx + 12 + i * (segW + segGap), qy + 37, segW, 18, 4)
         ctx.fill()
       }
@@ -1098,24 +1158,25 @@ export function paintCarPlay(
   } else {
     // ── SUV WIDESCREEN LAYOUT (logical 512+ × 240 @ 1024×480 or wider): Bold Split (Live Map | Telemetry + Radio) ──
     const rx = lw - 214, rw = lw - rx - 6
-    mapBlitted = drawLiveMapCard(ctx, 6, 6, rx - 12, lh - 12, 11, state, true)
+    under = drawLiveMapCard(ctx, 6, 6, rx - 12, lh - 12, 11, state, true)
+    mapBlitted = !!under
 
     // Top telemetry strip: Speed + Gear Pill + Bold SF Clock (no tiny signal bar clutter).
-    ctx.fillStyle = '#111827'
+    ctx.fillStyle = '#212329'
     roundRectPath(ctx, rx, 6, rw, 68, 11)
     ctx.fill()
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
     ctx.lineWidth = 1.2
     ctx.stroke()
 
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 36px ${FONT_UI}`
     ctx.textAlign = 'left'
     ctx.textBaseline = 'middle'
     const spdStr = String(Math.max(0, Math.round(state.kmh)))
     ctx.fillText(spdStr, rx + 10, 39)
     const spdW = ctx.measureText(spdStr).width
-    ctx.fillStyle = '#e2e8f0'
+    ctx.fillStyle = '#e1d6c9'
     ctx.font = `800 18px ${FONT_UI}`
     ctx.fillText('KM/H', rx + 14 + spdW, 43)
 
@@ -1129,7 +1190,7 @@ export function paintCarPlay(
     ctx.textAlign = 'center'
     ctx.fillText(state.gearLabel, gx + 19, 40)
 
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 24px ${FONT_UI}`
     ctx.textAlign = 'right'
     ctx.fillText(formatClock(state.hour), rx + rw - 8, 40)
@@ -1137,8 +1198,8 @@ export function paintCarPlay(
     // Bottom Now-Playing Radio Card (clean bold hierarchy legible at ~210px screen width).
     const ry = 80, rh = lh - ry - 6
     const rGrad = ctx.createLinearGradient(rx, ry, rx, ry + rh)
-    rGrad.addColorStop(0, '#161e2e')
-    rGrad.addColorStop(1, '#0e1420')
+    rGrad.addColorStop(0, '#282427')
+    rGrad.addColorStop(1, '#1b1b20')
     ctx.fillStyle = rGrad
     roundRectPath(ctx, rx, ry, rw, rh, 11)
     ctx.fill()
@@ -1149,7 +1210,7 @@ export function paintCarPlay(
     const ax = rx + 10, ay = ry + 14, aSize = 46
     const artGrad = ctx.createLinearGradient(ax, ay, ax + aSize, ay + aSize)
     artGrad.addColorStop(0, media.accent)
-    artGrad.addColorStop(1, '#1e293b')
+    artGrad.addColorStop(1, '#28262c')
     ctx.fillStyle = artGrad
     roundRectPath(ctx, ax, ay, aSize, aSize, 9)
     ctx.fill()
@@ -1167,16 +1228,16 @@ export function paintCarPlay(
 
     ctx.textAlign = 'left'
     ctx.textBaseline = 'alphabetic'
-    ctx.fillStyle = '#f8fafc'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 21px ${FONT_UI}`
     const shortBadge = media.badge.replace('FM RADIO', 'FM').replace('AI RADIO', 'RADIO')
     ctx.fillText(fitText(ctx, shortBadge, maxW - 16), tx + 15, ry + 32)
 
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#f2ece1'
     ctx.font = `800 25px ${FONT_UI}`
     ctx.fillText(fitText(ctx, media.title, rw - 20), rx + 10, ry + 86)
 
-    ctx.fillStyle = '#cbd5e1'
+    ctx.fillStyle = '#c7baab'
     ctx.font = `700 20px ${FONT_UI}`
     const shortSub = media.subtitle.replace('Press N to tune FM', 'Press N · FM')
     ctx.fillText(fitText(ctx, shortSub, rw - 20), rx + 10, ry + 111)
@@ -1184,7 +1245,7 @@ export function paintCarPlay(
     const cy = ry + 135, cx = rx + rw * 0.5
     ctx.fillStyle = 'rgba(255, 255, 255, 0.96)'
     ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2); ctx.fill()
-    ctx.fillStyle = '#090d14'
+    ctx.fillStyle = '#17181c'
     if (media.playing) {
       ctx.fillRect(cx - 4, cy - 5, 2.8, 10)
       ctx.fillRect(cx + 1.2, cy - 5, 2.8, 10)
@@ -1208,7 +1269,7 @@ export function paintCarPlay(
   ctx.stroke()
 
   ctx.restore()
-  return { mapBlitted }
+  return { mapBlitted, under }
 }
 
 export interface CarPlayOptions {
@@ -1251,8 +1312,8 @@ export function carPlayCameraView(kind: 'dashcam' | 'backup', vehicle: Pick<Thin
  */
 export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
   const scr: Screens = await screensOf(opts.device, opts.format)
-  const style = { ground: '#0a0d14', ink: '#f8fafc', glows: true, glow: 0.35, dim: 0.92 }
-  const hubStyle = { ground: 'transparent', ink: '#ffffff', glows: false, least: 0.34 }
+  const style = { ground: '#17181c', ink: '#f2ece1', glows: true, glow: 0.35, dim: 0.92 }
+  const hubStyle = { ground: 'transparent', ink: '#f2ece1', glows: false, least: 0.34 }
   // A screen's texture size is fixed when it is added, so each (role, pixel size) gets its own screen: the stock
   // saloon, SUV and cluster sizes up front, and an anchored modular-cockpit size the first time one is driven.
   const pool = new Map<string, Screen>()
@@ -1260,6 +1321,8 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
     const key = `${role}:${pixels[0]}x${pixels[1]}`
     let screen = pool.get(key)
     if (!screen) {
+      // The main screen's picture has the map on it, drawn from the map's own WebGPU canvas and its accelerated
+      // overlay: its paper is kept on the GPU, or every repaint reads both back while the page's thread waits (#942).
       screen = scr.add({ pixels: [pixels[0], pixels[1]], both: false, style })
       screen.hidden = true
       pool.set(key, screen)
@@ -1315,8 +1378,10 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
     const cached = specCache.get(thing)
     if (cached && cached.eyeKey === eyeKey) return cached
     const p0 = parts[0]
-    const rawCells = thing.fine?.[0]?.cells
-    const outside = { low: p0.low, size: p0.size, per: p0.per, ...(rawCells instanceof Uint16Array ? { cells: rawCells } : {}) }
+    // Its outside cells as kinds even while still base64: the dash's place (`dashStation`) is read from its glass, and
+    // the spec is cached by the eye alone.
+    const rawCells = thing.fine?.[0] ? kindsOf(thing.fine[0]) : null
+    const outside = { low: p0.low, size: p0.size, per: p0.per, ...(rawCells ? { cells: rawCells } : {}) }
     // A modular cockpit's bake publishes where its display, cluster recess and hub are (`record.heroCockpit`).
     const cockpit = thing.hero?.cockpit
     const front = thing.motor.front
@@ -1325,7 +1390,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       ? cockpitQuadSpec(profile, cockpit.cluster, front, anchoredPixels(anchorAspect(cockpit.cluster), CLUSTER_PIXELS[1], 384, 800))
       : computeClusterLocal(profile, { eye, outside, front })
     const hubBadgeSpec = cockpit?.hub === null ? undefined
-      : cockpit?.hub ? cockpitQuadSpec(profile, cockpit.hub, front, HUB_BADGE_PIXELS) : computeHubBadgeLocal(profile, { eye, front })
+      : cockpit?.hub ? cockpitQuadSpec(profile, cockpit.hub, front, HUB_BADGE_PIXELS) : computeHubBadgeLocal(profile, { eye, front, shift: dashStation(eye, outside).shift })
     const next = { eyeKey, spec, clusterSpec, hubBadgeSpec }
     specCache.set(thing, next)
     return next
@@ -1487,9 +1552,9 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
         surface: tel?.surface ?? 'paved',
         headingDeg: (riderYaw * 180) / Math.PI,
         district: opts.district?.() ?? '',
-        reducedMotion: reducedMotion.matches,
+        reducedMotion: reducedMotion.matches || document.documentElement.dataset.vxMotion === 'reduce',
         mapReady: !!mm?.ready,
-        mapCanvas: mm?.canvas ?? null,
+        mapKept: mm?.kept ?? null,
         mapOverlayCanvas: mm?.overlayCanvas ?? null,
         destination: dest,
         remainingM: dest && route ? (prog ? prog.remainingM : route.totalM) : null,
@@ -1501,6 +1566,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       targetScreen.paint((pen, pw, ph) => {
         const res = paintCarPlay(pen, pw, ph, paintState)
         mapBlitted = res.mapBlitted
+        return res.under
       })
       if (showCluster && clusterScreen) {
         clusterScreen.paint((pen, pw, ph) => {

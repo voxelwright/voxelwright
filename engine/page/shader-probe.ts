@@ -4,13 +4,24 @@
 // Zero GPU cost, zero memory allocation, and zero pipeline compiles during normal play.
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 
-export const SHADER_PROBE_MAX_SAMPLES = 64
-/** ProbeQuery uniform: 16-byte header + 64 * vec4i = 1040 bytes. */
-export const SHADER_PROBE_QUERY_BYTES = 16 + SHADER_PROBE_MAX_SAMPLES * 16
-/** ProbeSample storage: 8 * vec4f = 128 bytes per sample. */
-export const SHADER_PROBE_SAMPLE_FLOATS = 32
-export const SHADER_PROBE_SAMPLE_BYTES = SHADER_PROBE_SAMPLE_FLOATS * 4
-export const SHADER_PROBE_OUT_BYTES = SHADER_PROBE_MAX_SAMPLES * SHADER_PROBE_SAMPLE_BYTES
+import {
+  SHADER_PROBE_FIND_WGSL,
+  SHADER_PROBE_MAX_SAMPLES,
+  SHADER_PROBE_OUT_BYTES,
+  SHADER_PROBE_QUERY_BYTES,
+  SHADER_PROBE_SAMPLE_BYTES,
+  SHADER_PROBE_SAMPLE_FLOATS,
+  SHADER_PROBE_STRUCTS_WGSL,
+} from './march-shade-wgsl.ts'
+export {
+  SHADER_PROBE_FIND_WGSL,
+  SHADER_PROBE_MAX_SAMPLES,
+  SHADER_PROBE_OUT_BYTES,
+  SHADER_PROBE_QUERY_BYTES,
+  SHADER_PROBE_SAMPLE_BYTES,
+  SHADER_PROBE_SAMPLE_FLOATS,
+  SHADER_PROBE_STRUCTS_WGSL,
+} from './march-shade-wgsl.ts'
 
 export type ShaderProbeSource = 'none' | 'world' | 'sky' | 'piece-solid' | 'piece-glass' | 'hero-solid' | 'hero-glass'
 
@@ -30,43 +41,7 @@ export interface ShaderProbeBreakdown {
   hdrClipped: boolean
 }
 
-export const SHADER_PROBE_STRUCTS_WGSL = /* wgsl */ `
-struct ProbeQuery {
-  count: u32,
-  pad0: u32,
-  pad1: u32,
-  pad2: u32,
-  coords: array<vec4i, ${SHADER_PROBE_MAX_SAMPLES}>,
-}
-struct ProbeSample {
-  // xyz = albedo (linear RGB), w = roughness
-  albedoRough: vec4f,
-  // xyz = diffuse (linear RGB), w = source (0=none, 1=world, 2=sky, 3=piece-solid, 4=piece-glass, 5=hero-solid, 6=hero-glass)
-  diffuseSource: vec4f,
-  // xyz = clearcoat (linear RGB), w = clearcoat factor
-  clearcoat: vec4f,
-  // xyz = env/reflection (linear RGB), w = contactShadow (1.0 = unshadowed)
-  envContact: vec4f,
-  // xyz = glass transmission RGB, w = opacity (1.0 = opaque)
-  transOpacity: vec4f,
-  // xyz = preTonemapHdr (linear RGB), w = voidFade
-  hdrVoid: vec4f,
-  // x = hitFlag (>0 written), y = pieceKind, z = hero layer, w = hero subrole
-  info: vec4f,
-  reserved: vec4f,
-}
-`
 
-export const SHADER_PROBE_FIND_WGSL = /* wgsl */ `
-fn findProbeSlot(fragPos: vec2f) -> i32 {
-  let px = vec2i(fragPos);
-  let n = min(probeQuery.count, ${SHADER_PROBE_MAX_SAMPLES}u);
-  for (var i = 0u; i < n; i++) {
-    if (all(probeQuery.coords[i].xy == px)) { return i32(i); }
-  }
-  return -1;
-}
-`
 
 const COPY_WORLD_WGSL = /* wgsl */ `
 ${SHADER_PROBE_STRUCTS_WGSL}

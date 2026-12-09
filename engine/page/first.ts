@@ -109,7 +109,7 @@ html:has(#first-credits:popover-open) #realm .sky { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { :is(#hud, #aim, #where, #over, #realm, #realm *) { transition: none !important; } }
 `
 
-export function firstView(on: boolean, opts?: { onRadio?: () => void }): First {
+export function firstView(on: boolean, opts?: { onRadio?: () => void; deferKit?: Promise<void> }): First {
   const html = document.documentElement
   let engaged = !on
   const style = document.createElement('style')
@@ -130,19 +130,24 @@ export function firstView(on: boolean, opts?: { onRadio?: () => void }): First {
   const mapillary = root.querySelector<HTMLAnchorElement>('.credits-mapillary')!
   const list = root.querySelector<HTMLUListElement>('ul')!
   if (on) html.classList.add('first')
-  // The kit's stylesheet and look, as the realm's controls ask for them too (realm-ui.ts): these keys are there first.
-  const sheet = document.createElement('link')
-  sheet.rel = 'stylesheet'
-  sheet.href = new URL('../kit/voxelmorphism.css', import.meta.url).href
   html.dataset.vxLook = 'lit'
-  document.head.append(sheet, style)
-  legends()
+  document.head.append(style)
   document.body.append(root)
 
   const kitAt = new URL('../kit/src/index.js', import.meta.url).href
   type Kit = { adopt(root?: Element): void; live(el: Element): { play(effect: 'assemble' | 'crumble'): Promise<unknown> } | null }
   let kit: Kit | null = null
-  if (new URLSearchParams(location.search).get('kit') !== 'plain') void import(kitAt).then((k: Kit) => { kit = k; k.adopt(root) }).catch(() => {})
+  const loadKit = () => {
+    // The kit's stylesheet and look, as the realm's controls ask for them too (realm-ui.ts): adopted once the loader clears.
+    const sheet = document.createElement('link')
+    sheet.rel = 'stylesheet'
+    sheet.href = new URL('../kit/voxelmorphism.css', import.meta.url).href
+    document.head.append(sheet)
+    legends()
+    if (new URLSearchParams(location.search).get('kit') !== 'plain') void import(kitAt).then((k: Kit) => { kit = k; k.adopt(root) }).catch(() => {})
+  }
+  if (opts?.deferKit) void opts.deferKit.then(loadKit)
+  else loadKit()
 
   const starts: (() => () => void)[] = [], stops: (() => void)[] = []
   const engage = () => {

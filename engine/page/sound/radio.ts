@@ -140,7 +140,7 @@ export interface Radio {
   /** Set base radio volume (0..1), applied smoothly alongside horn/collision ducking. */
   setVolume(v: number): void
   /** Called when entering or exiting a driven car (remembers last station/playlist across trips). */
-  setDriving(on: boolean): void
+  setDriving(on: boolean, car?: { carId?: number; ambient?: boolean }): void
   /** Smoothly ducks radio volume briefly (e.g. loud collisions). */
   duck(strength: number, holdSec?: number): void
   /** Smoothly ducks radio while the car horn is held. */
@@ -167,6 +167,7 @@ export interface Radio {
 
 const M = 10
 const MIN_WHOOSH_KMH = 70
+const WHOOSH_LATERALS = [26, 46] as const
 const TOAST_MS = 2500
 const POSITION_SAVE_SEC = 1.5
 const PREF_STORAGE_KEY = 'voxelwright.radio.pref'
@@ -283,6 +284,33 @@ export function createRadio(
   let baseVolume = 1
   let hadSavedPref = false
   let posSaveAcc = 0
+  type CarRadioMemory =
+    | { kind: 'fm'; stationId: string; stationIndex: number }
+    | { kind: 'external'; playlist: PlaylistItem }
+    | { kind: 'off' }
+  let activeCarId: number | null = null
+  const carMemories = new Map<number, CarRadioMemory>()
+  const saveActiveCarMemory = () => {
+    if (!driving || activeCarId === null) return
+    if (activeProvider === 'fm') {
+      if (current > 0 && !pausedByUser) {
+        const st = fmStations[current]
+        if (st) carMemories.set(activeCarId, { kind: 'fm', stationId: st.id, stationIndex: current })
+      } else if (pendingAutoStart && lastSource.provider === 'fm' && lastSource.stationIndex > 0) {
+        carMemories.set(activeCarId, {
+          kind: 'fm',
+          stationId: lastSource.stationId ?? fmStations[lastSource.stationIndex]?.id ?? 'baydrive',
+          stationIndex: lastSource.stationIndex,
+        })
+      } else {
+        carMemories.set(activeCarId, { kind: 'off' })
+      }
+    } else if (activePlaylist && !pausedByUser) {
+      carMemories.set(activeCarId, { kind: 'external', playlist: activePlaylist })
+    } else {
+      carMemories.set(activeCarId, { kind: 'off' })
+    }
+  }
 
   // Restore last saved human preference & playback moments (never overrides explicit `?radio=`).
   if (qRadio !== null && qRadio !== undefined) {
@@ -782,6 +810,7 @@ export function createRadio(
     } else {
       explicitlyOff = true
     }
+    saveActiveCarMemory()
     persistPref()
     if (optsTune.playSfx) playTuneClick(!!st.mood)
     if (st.mood) {
@@ -840,6 +869,7 @@ export function createRadio(
     explicitlyOff = false
     hadSavedPref = true
     lastSource = { provider: playlist.provider, stationId: undefined, stationIndex: lastSource.stationIndex, playlist }
+    saveActiveCarMemory()
     persistPref()
 
     provider.setVolume(Math.max(0, Math.min(1, baseVolume * musicGain)))
@@ -860,8 +890,18 @@ export function createRadio(
     return true
   }
 
-  const setDriving = (on: boolean) => {
-    if (on === driving) return
+  const setDriving = (on: boolean, car?: { carId?: number; ambient?: boolean }) => {
+    const nextCarId = on && car?.carId !== undefined ? car.carId : null
+    if (on === driving && (!on || nextCarId === activeCarId || nextCarId === null)) return
+    if (driving && !on) {
+      saveActiveCarMemory()
+      activeCarId = null
+    } else if (driving && on && nextCarId !== activeCarId) {
+      saveActiveCarMemory()
+      activeCarId = nextCarId
+    } else if (on) {
+      activeCarId = nextCarId
+    }
     driving = on
     wasSolidL = false
     wasSolidR = false
@@ -871,7 +911,7 @@ export function createRadio(
     if (!on) {
       hornHeld = false
       // Cancel an unstarted car-entry auto-start if radio wasn't actually playing yet.
-      if (pendingAutoStart && !hadSavedPref && current === 0 && !activePlaylist) {
+      if (pendingAutoStart && current === 0 && !activePlaylist) {
         pendingAutoStart = false
         autoStartDelay = 0
       }
@@ -880,6 +920,79 @@ export function createRadio(
       persistPref()
       notify()
       return
+    }
+    // Entering an NPC (ambient) car: play a random station on first entry, or the last station used in that car on re-entry.
+    if (car?.ambient && car.carId !== undefined && !qSoundOff && qRadio !== '0') {
+      let remembered = carMemories.get(car.carId)
+      if (!remembered) {
+        const candidates = fmStations.slice(1)
+        if (candidates.length > 0) {
+          const picked = candidates[Math.floor(Math.random() * candidates.length)]
+          const pickedIdx = fmStations.indexOf(picked)
+          remembered = { kind: 'fm', stationId: picked.id, stationIndex: pickedIdx }
+          carMemories.set(car.carId, remembered)
+        }
+      }
+      if (remembered?.kind === 'off') {
+        pendingAutoStart = false
+        autoStartDelay = 0
+        if (isSourceActive()) applyStation(0, { playSfx: false, showUi: false })
+        else notify()
+        return
+      }
+      if (remembered?.kind === 'fm') {
+        const idx = findStationIndex(remembered.stationId, remembered.stationIndex)
+        if (activeProvider === 'fm' && current === idx && !pausedByUser && !pendingAutoStart) {
+          notify()
+          return
+        }
+        if (isSourceActive()) {
+          snapshotCurrentPosition()
+          suppressProcedural()
+          pauseAllExternal()
+          activeProvider = 'fm'
+          activePlaylist = null
+          current = 0
+        }
+        lastSource = { provider: 'fm', stationId: remembered.stationId, stationIndex: idx, playlist: null }
+        pausedByUser = false
+        explicitlyOff = false
+        hadSavedPref = true
+        pendingAutoStart = true
+        autoStartDelay = 0.42
+        notify()
+        return
+      }
+      if (remembered?.kind === 'external' && isExternalProvider(remembered.playlist.provider)) {
+        const pl = remembered.playlist
+        const extProvider = pl.provider
+        if (!isExternalProvider(extProvider)) return
+        if (activeProvider === extProvider && activePlaylist?.id === pl.id && !pausedByUser && !pendingAutoStart) {
+          notify()
+          return
+        }
+        if (isSourceActive()) {
+          snapshotCurrentPosition()
+          suppressProcedural()
+          pauseAllExternal()
+          activeProvider = 'fm'
+          activePlaylist = null
+          current = 0
+        }
+        const snap = providerMap[extProvider].snapshot()
+        if (snap.status === 'ready' || snap.status === 'connected') {
+          lastSource = { provider: pl.provider, stationId: undefined, stationIndex: lastSource.stationIndex, playlist: pl }
+        } else {
+          lastSource = { provider: 'fm', stationId: 'baydrive', stationIndex: 1, playlist: null }
+        }
+        pausedByUser = false
+        explicitlyOff = false
+        hadSavedPref = true
+        pendingAutoStart = true
+        autoStartDelay = 0.42
+        notify()
+        return
+      }
     }
     // Entering car: if already playing on foot, continue seamlessly with zero interruption!
     if (isSourceActive() && !pendingAutoStart) {
@@ -963,6 +1076,7 @@ export function createRadio(
         snapshotCurrentPosition()
         suppressProcedural()
         syncAmbient(false)
+        saveActiveCarMemory()
         persistPref()
       } else {
         explicitlyOff = false
@@ -975,6 +1089,7 @@ export function createRadio(
           if (c) { c.on = true; c.steady = true; c.drive = 0.72; c.cut(st.mood, 0.05, saved) }
           applyVolumeNow()
         }
+        saveActiveCarMemory()
         persistPref()
       }
       notify()
@@ -993,6 +1108,7 @@ export function createRadio(
       } else {
         await provider.resume()
       }
+      saveActiveCarMemory()
       persistPref()
     } else {
       snapshotCurrentPosition()
@@ -1000,6 +1116,7 @@ export function createRadio(
       await provider.pause()
       snapshotCurrentPosition()
       syncAmbient(false)
+      saveActiveCarMemory()
       persistPref()
     }
     notify()
@@ -1200,7 +1317,7 @@ export function createRadio(
     if (kind) {
       let solidL = false, closeL = 0
       let solidR = false, closeR = 0
-      for (const lateral of [26, 46]) {
+      for (const lateral of WHOOSH_LATERALS) {
         const lx = Math.round(at[0] - rx * lateral + fx * 10)
         const lz = Math.round(at[2] - rz * lateral + fz * 10)
         if ((kind(lx, baseY, lz) & 15) > 0 || (kind(lx, baseY + 12, lz) & 15) > 0) {

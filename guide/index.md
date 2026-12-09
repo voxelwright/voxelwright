@@ -3,7 +3,7 @@ title: Voxelwright
 description: One systemic, multiplayer world that people make by talking. Today it is San Francisco in 10 cm voxels.
 ---
 
-Voxelwright is a game and the stack that builds it: one systemic, multiplayer world that people make by talking, where their own agents live as characters. Today that world is San Francisco, 155 one-kilometre squares of public city data turned into 10 cm cells and drawn in the browser with raw WebGPU. It is live at [voxelwright.world](https://voxelwright.world), and `./world` runs the same city on your machine.
+Voxelwright is a game and the stack that builds it: one systemic, multiplayer world that people make by talking, where their own agents live as characters. Today that world is San Francisco, 155 one-kilometre squares of public city data turned into 10 cm cells and drawn in the browser with raw WebGPU. It is live at [voxels.world](https://voxels.world) (with [voxelwright.world](https://voxelwright.world) redirecting there), and `./world` runs the same city on your machine.
 
 A **realm** is a world with its own record of its name, where people arrive, its sky and what a visitor may do: San Francisco is a static realm whose record is `realm.json`, and a server can keep several more ([plugins, rules and realms](/engine-plugins)).
 
@@ -19,7 +19,7 @@ flowchart LR
     Kit["engine/kit<br/>Voxelmorphism controls"]
   end
   subgraph Cloudflare["deploy/: four Workers"]
-    Realm["voxelwright<br/>static realm, /releases, /bay, /weather"]
+    Realm["voxelwright<br/>static realm, /releases, /bay, /weather, /api/feedback"]
     AudioW["voxelwright-audio<br/>audio.voxelwright.world"]
     StudioW["voxelwright-studio<br/>static Car Podium builds"]
     SiteW["zahynailo<br/>static site and blog"]
@@ -46,7 +46,7 @@ flowchart LR
 ```
 
 - **The page and the core.** The page (`engine/page`) runs the frame loop, the ray marcher and everything drawn over the world. The core (`engine/core`) holds the cells. The same WebAssembly build runs in the page's workers and in a world server. See [the engine](/engine).
-- **The realm.** `engine/sf/build.mjs` turns the pinned city release into a static folder. The `voxelwright` Worker serves it at voxelwright.world, sends the city's binary files as stored Brotli, and answers `/weather` for the live sky. See [deploy](/deploy) and [the San Francisco release](/sf-release).
+- **The realm.** `engine/sf/build.mjs` turns the pinned city release into a static folder. The `voxelwright` Worker serves it at voxels.world (and keeps voxelwright.world bound for its redirect), sends the city's binary files as stored Brotli, and answers `/weather` for the live sky. See [deploy](/deploy) and [the San Francisco release](/sf-release).
 - **A shared world.** `engine/serve.mjs --world FILE` keeps one world for many pages. `engine/server.mjs` adds a door, so strangers reach it over WebRTC. The master lists lobbies and passes one offer and one answer for each join. Game traffic never goes through it. See [playing together](/multiplayer) and [the master server](/master).
 - **The kit and the site.** Voxelmorphism (`engine/kit`) draws the realm's controls and the site's. The site generator (`site/`) builds the owner's front page and blog, served by the `zahynailo` Worker. See [the kit](/kit) and [the site](/site).
 

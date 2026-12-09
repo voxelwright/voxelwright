@@ -140,6 +140,51 @@ globalThis.check = async () => {
   await stage.settle()
   out.throughWell = most(drawn([[{ ...sunk, well: [0, 0, 4, 4], groundShadow: 0 }, sc]])[0])
 
+  // Local emissive bounce (#812): a glowing cyan groove illuminates an adjacent dark keycap's face and sidewall
+  // strictly in `face()` (halo strength 0), and pressing the cap deeper toward z = 0 brightens it naturally.
+  const grooveFrame = (capZ, glow, extra = {}, dense = false) => {
+    const cubes = []
+    // Glowing cyan groove ring at z = 0 (dense = 28 cubes exercises 4x4 spatial clustering; sparse = 10 exercises direct emitters).
+    const gw = dense ? 9 : 5, gh = dense ? 7 : 3
+    for (let x = 0; x < gw; x++) for (let y = 0; y < gh; y++) {
+      if (x === 0 || y === 0 || x === gw - 1 || y === gh - 1) cubes.push([x + 0.5, y + 0.5, 0.5, 0.36, 0.96, 0.89, 1])
+    }
+    // Dark matte Carbon PBT cap (2 courses tall) inside the groove at height capZ (non-emissive, a = 0).
+    for (let x = 1; x < gw - 1; x++) for (let y = 1; y < gh - 1; y++) for (let z = 0; z < 2; z++) {
+      cubes.push([x + 0.5, y + 0.5, capZ + z + 0.5, 48 / 255, 54 / 255, 60 / 255, 0])
+    }
+    const pos = new Float32Array(cubes.length * 8), col = new Float32Array(cubes.length * 4), ao = new Uint32Array(cubes.length * 2)
+    cubes.forEach((c, idx) => { pos.set([c[0], c[1], c[2], 1, 0, 0, 0, 1], idx * 8); col.set([c[3], c[4], c[5], c[6]], idx * 4) })
+    return {
+      pos, col, ao, count: cubes.length,
+      wpx: (gw + 2 * PAD) * S, hpx: (gh + 2 * PAD) * S, ox: PAD * S, oy: PAD * S, s: S,
+      bounds: [-PAD, -PAD, gw + PAD, gh + PAD],
+      light: { ...light, glow }, shear: [0.5, 0.5], glows: true, glowStrength: 0, ...extra,
+    }
+  }
+  const sampleCap = (f, capZ) => {
+    const c = canvasFor(f)
+    const [px] = drawn([[f, c]])
+    // Visible -y sidewall of the cap above the z = 1 groove front edge, facing the y = 0 glowing groove (shear 0.5, 0.5).
+    const sz = capZ + 1.5
+    const side = green(px, Math.round(f.ox + (2.5 + 0.5 * sz) * S), Math.round(f.oy + (1.0 + 0.5 * sz) * S), f.wpx)
+    // Top (+z) face edge above the groove.
+    const tz = capZ + 2.0
+    const top = green(px, Math.round(f.ox + (2.5 + 0.5 * tz) * S), Math.round(f.oy + (1.5 + 0.5 * tz) * S), f.wpx)
+    return { side, top }
+  }
+  const FULL_GLOW = 1 / 0.36
+  const bUnlit = sampleCap(grooveFrame(0.2, 0), 0.2)
+  const bOff = sampleCap(grooveFrame(0.2, FULL_GLOW, { localBounce: 0 }), 0.2)
+  const bRest = sampleCap(grooveFrame(3.5, FULL_GLOW), 3.5)
+  const bPressed = sampleCap(grooveFrame(0.2, FULL_GLOW), 0.2)
+  const bClustered = sampleCap(grooveFrame(0.2, FULL_GLOW, {}, true), 0.2)
+  out.bounce = {
+    unlit: bUnlit.side, off: bOff.side, rest: bRest.side, pressed: bPressed.side,
+    clustered: bClustered.side, topUnlit: bUnlit.top, topPressed: bPressed.top,
+  }
+  await stage.settle()
+
   // At rest nothing is asked of the device, and what it drew through is let go.
   await stage.settle()
   out.heldDrawing = stage.bytes()

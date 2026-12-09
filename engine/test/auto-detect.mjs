@@ -1,0 +1,562 @@
+// Pure Node checks for hardware-, display-, and runtime-aware auto-detection (engine/page/auto-detect.ts).
+//
+//   node engine/test/auto-detect.mjs
+import assert from 'node:assert/strict'
+import {
+  AUTODETECT_STORAGE_KEY,
+  AUTODETECT_TTL_MS,
+  BENCH_VERSION,
+  CONSTRAINED_MAX_CANVAS_PIXELS,
+  clearAutoDetectCache,
+  createAutoSettler,
+  effectiveDisplayPixels,
+  hardwareFingerprint,
+  isAppleMobileWebKit,
+  isTouchOnlyInput,
+  memoryTierOf,
+  memoryTierToBudgetTier,
+  predictTierFrameMs,
+  priorRatesFor,
+  readAutoDetectCache,
+  selectQualityTier,
+  shouldReevalOnResize,
+  targetFrameMs,
+  writeAutoDetectCache,
+} from '../page/auto-detect.ts'
+import {
+  createAutoDetectController,
+  resolveBootAutoDetect,
+  tierDisplay,
+  shouldSkipBootProbe,
+} from '../page/auto-detect-runtime.ts'
+import { NOISY_SPREAD, PROBE_BW_SCALE, PROBE_MARCH_SCALE, probeGpuCapacity, summarize } from '../page/gpu-probe.ts'
+
+const check = (name, fn) => {
+  fn()
+  console.log(`  ok  ${name}`)
+}
+
+const memStorage = () => {
+  const m = new Map()
+  return {
+    getItem: (k) => m.get(k) ?? null,
+    setItem: (k, v) => { m.set(k, String(v)) },
+    removeItem: (k) => { m.delete(k) },
+    map: m,
+  }
+}
+
+console.log('auto-detect:')
+
+check('iOS, iPadOS (Safari/CriOS/desktop UA), and macOS WKWebView all detect as Apple mobile WebKit; touch Windows/Linux laptops do not', () => {
+  // iPhone Safari
+  assert.equal(isAppleMobileWebKit('Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Mobile/15E148 Safari/604.1', 5, false), true)
+  // iPhone Chrome (CriOS - still WebKit!)
+  assert.equal(isAppleMobileWebKit('Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.0.0 Mobile/15E148 Safari/604.1', 5, false), true)
+  // iPadOS desktop-mode Safari (reports Macintosh, touch > 1, no userAgentData, no Chrome/)
+  assert.equal(isAppleMobileWebKit('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Safari/605.1.15', 5, false), true)
+  // macOS WKWebView shaped like phone in webkit-footprint.mjs (no Safari/ token)
+  assert.equal(isAppleMobileWebKit('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)', 5, false), true)
+  // Real macOS desktop Safari (no touch)
+  assert.equal(isAppleMobileWebKit('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Safari/605.1.15', 0, false), false)
+  // Windows 32 GB touchscreen gaming laptop running Chrome (contains AppleWebKit/537.36 + Chrome/ + userAgentData)
+  assert.equal(isAppleMobileWebKit('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36', 10, true), false)
+  // Linux touchscreen Chrome even without userAgentData
+  assert.equal(isAppleMobileWebKit('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36', 10, false), false)
+})
+
+check('memoryTierOf unifies iPhone & iPad under constrained, protects Android/Playwright/4GB, and gates large on ultra GPU', () => {
+  const macDesktopUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Safari/605.1.15'
+  const winChromeUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
+
+  // iPhone 17 Pro Max -> constrained (2 GB WebKit jetsam)
+  assert.equal(memoryTierOf({ touch: 5, shortSide: 440, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15', hasUaData: false }), 'constrained')
+  // 13" M4 iPad Pro (1032x1376) -> ALSO constrained (same WebKit jetsam!)
+  assert.equal(memoryTierOf({ touch: 5, shortSide: 1032, ua: macDesktopUa, hasUaData: false }), 'constrained')
+  assert.equal(memoryTierToBudgetTier('constrained'), 'phone')
+  // Playwright PHONE_CONTEXT (Headless Chromium, 390x844, touch=5, deviceMemory=undefined) -> constrained
+  assert.equal(memoryTierOf({ touch: 5, shortSide: 390, ua: winChromeUa, hasUaData: true }), 'constrained')
+  // 4 GB non-touch laptop -> constrained
+  assert.equal(memoryTierOf({ touch: 0, shortSide: 1080, ua: winChromeUa, hasUaData: true, deviceMemory: 4 }), 'constrained')
+  // Windows 32 GB touchscreen laptop -> standard (NOT misclassified by AppleWebKit UA string)
+  assert.equal(memoryTierOf({ touch: 10, shortSide: 1080, ua: winChromeUa, hasUaData: true, deviceMemory: 8 }), 'standard')
+  // Core i9 + Intel UHD 770 (24 threads, 4 GiB maxBufferSize, quality='min') -> standard, NOT large!
+  assert.equal(memoryTierOf({ touch: 0, shortSide: 1440, ua: winChromeUa, hasUaData: true, hardwareConcurrency: 24, maxBufferSize: 4 * (1 << 30), qualityTier: 'min' }), 'standard')
+  // Core i9 + RTX 4090 (24 threads, 4 GiB maxBufferSize, quality='ultra') -> large
+  assert.equal(memoryTierOf({ touch: 0, shortSide: 1440, ua: winChromeUa, hasUaData: true, hardwareConcurrency: 24, maxBufferSize: 4 * (1 << 30), qualityTier: 'ultra' }), 'large')
+  assert.equal(memoryTierToBudgetTier('large'), 'ultra')
+  // XR stays orthogonal overlay
+  assert.equal(memoryTierToBudgetTier('standard', true), 'xr')
+  // Backwards-compatible ?tier= overrides
+  assert.equal(memoryTierOf({ touch: 0, shortSide: 1440, ua: winChromeUa, hasUaData: true, override: 'tablet' }), 'constrained')
+  assert.equal(memoryTierOf({ touch: 0, shortSide: 1440, ua: winChromeUa, hasUaData: true, override: 'ultra' }), 'large')
+  assert.equal(memoryTierOf({ touch: 5, shortSide: 390, ua: winChromeUa, hasUaData: true, override: 'desktop' }), 'standard')
+})
+
+check('isTouchOnlyInput keeps mouse & pointer-lock working on 4 GB laptops and iPad trackpads', () => {
+  // Phone without mouse -> touch-only
+  assert.equal(isTouchOnlyInput({ touch: 5, shortSide: 440, finePointer: false }), true)
+  // 4 GB non-touch laptop -> mouse works
+  assert.equal(isTouchOnlyInput({ touch: 0, shortSide: 1080, finePointer: true }), false)
+  // iPad with Magic Keyboard/trackpad -> mouse works
+  assert.equal(isTouchOnlyInput({ touch: 5, shortSide: 1024, finePointer: true }), false)
+  // iPad without trackpad (wide screen >= 600) -> still allows external mouse click if connected
+  assert.equal(isTouchOnlyInput({ touch: 5, shortSide: 820, finePointer: false }), false)
+})
+
+check('fingerprint cache stores resolution-independent rates and enforces version/TTL/mismatch', () => {
+  const store = memStorage()
+  const fp = hardwareFingerprint({ vendor: 'Intel', architecture: 'gen-12lp', description: 'Intel(R) UHD Graphics 770', canF16: true, maxStorageBufferBindingSize: 1 << 30 })
+  assert.equal(readAutoDetectCache(store, fp, 1000), null)
+  // Prior rates are never persisted as probe cache
+  assert.equal(writeAutoDetectCache(store, fp, { marchMpMs: 8.5, bwMpMs: 4.8, source: 'prior' }, 1000), false)
+  assert.equal(writeAutoDetectCache(store, fp, { marchMpMs: 7.25, bwMpMs: 4.12, source: 'probe' }, 1000), true)
+
+  const hit = readAutoDetectCache(store, fp, 1000 + 60_000)
+  assert.deepEqual(hit, { marchMpMs: 7.25, bwMpMs: 4.12, source: 'probe' })
+  // Different GPU fingerprint misses
+  assert.equal(readAutoDetectCache(store, `${fp}-other`, 1000 + 60_000), null)
+  // Expired entry misses
+  assert.equal(readAutoDetectCache(store, fp, 1000 + AUTODETECT_TTL_MS + 1), null)
+  // Stale benchVersion misses
+  store.setItem(AUTODETECT_STORAGE_KEY, JSON.stringify({ v: 1, benchVersion: BENCH_VERSION - 1, fingerprint: fp, marchMpMs: 1, bwMpMs: 1, measuredAt: 1000 }))
+  assert.equal(readAutoDetectCache(store, fp, 2000), null)
+  // Clear removes entry
+  writeAutoDetectCache(store, fp, { marchMpMs: 1.0, bwMpMs: 0.5, source: 'probe' }, 1000)
+  clearAutoDetectCache(store)
+  assert.equal(readAutoDetectCache(store, fp, 2000), null)
+})
+
+check('effectiveDisplayPixels clamps dpr to 2 and caps constrained iPad Pro G-buffers to 1080p', () => {
+  // iPhone dpr=3 clamped to dpr=2 (matches main.ts:448)
+  const iphonePx = effectiveDisplayPixels({ cssWidth: 440, cssHeight: 956, dpr: 3 }, 'med', 'constrained')
+  assert.equal(iphonePx, (440 * 2) * (956 * 2))
+  // 13" iPad Pro 1376x1032 at dpr=2 (5.68 MP) capped to 2,073,600 px on constrained memory
+  const ipadPx = effectiveDisplayPixels({ cssWidth: 1376, cssHeight: 1032, dpr: 2 }, 'med', 'constrained')
+  assert.equal(ipadPx, CONSTRAINED_MAX_CANVAS_PIXELS)
+  // Min quality caps desktop 4K to 921,600 px (720p)
+  const min4k = effectiveDisplayPixels({ cssWidth: 3840, cssHeight: 2160, dpr: 1 }, 'min', 'standard')
+  assert.equal(min4k, 921_600)
+})
+
+check('targetFrameMs matches refreshesPerFrame on 60/120/144/165/75 Hz and XR', () => {
+  assert.ok(Math.abs(targetFrameMs('high', { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 60 }) - 16.667) < 0.05)
+  assert.ok(Math.abs(targetFrameMs('high', { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 120 }) - 16.667) < 0.05)
+  // 144 Hz -> 2 refreshes = 72 fps = 13.89 ms
+  assert.ok(Math.abs(targetFrameMs('high', { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 144 }) - 13.889) < 0.05)
+  // 75 Hz -> 1 refresh = 75 fps = 13.33 ms
+  assert.ok(Math.abs(targetFrameMs('high', { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 75 }) - 13.333) < 0.05)
+  // min -> 30 fps playable floor = 33.33 ms
+  assert.ok(Math.abs(targetFrameMs('min', { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 144 }) - 33.333) < 0.05)
+  // XR -> >=72 fps
+  assert.ok(targetFrameMs('high', { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 72, xr: true }) <= 13.95)
+})
+
+check('analytical cost model classifies real GPU x display matrix accurately', () => {
+  const hd = { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 60 }
+  const qhd = { cssWidth: 2560, cssHeight: 1440, dpr: 1, refreshHz: 60 }
+  const uw = { cssWidth: 3440, cssHeight: 1440, dpr: 1, refreshHz: 60 }
+  const uhd4k = { cssWidth: 3840, cssHeight: 2160, dpr: 1, refreshHz: 60 }
+  const iphone = { cssWidth: 440, cssHeight: 956, dpr: 3, refreshHz: 120 }
+  const ipad = { cssWidth: 1376, cssHeight: 1032, dpr: 2, refreshHz: 120 }
+
+  // Intel UHD 770 (iGPU) -> min at 1080p and 21:9
+  const uhdRates = priorRatesFor({ vendor: 'intel', architecture: 'gen-12lp', description: 'Intel UHD Graphics 770' }, 'standard')
+  assert.equal(selectQualityTier(uhdRates, hd, 'standard').tier, 'min')
+  assert.equal(selectQualityTier(uhdRates, uw, 'standard').tier, 'min')
+
+  // Software fallback / no compute -> always min
+  assert.equal(selectQualityTier({ marchMpMs: 0.2, bwMpMs: 0.1, source: 'probe' }, hd, 'standard', { isFallbackAdapter: true }).tier, 'min')
+  assert.equal(selectQualityTier({ marchMpMs: 0.2, bwMpMs: 0.1, source: 'probe' }, hd, 'standard', { hasCompute: false }).tier, 'min')
+
+  // Mid-range discrete desktop GPU (RTX 3060 / 4060 class, marchMpMs=0.48, bwMpMs=0.26):
+  // High at 1080p, steps down to Med at 1440p and 4K! (0.52 / 0.28 put Med at 4K at 12.5 ms against a 13.3 ms budget:
+  // on the edge, where the decision band (#943) gives the lower tier, so the fixture sits clear of it.)
+  const midDesktop = { marchMpMs: 0.48, bwMpMs: 0.26, source: 'probe' }
+  const mid1080 = selectQualityTier(midDesktop, hd, 'standard')
+  const mid4k = selectQualityTier(midDesktop, uhd4k, 'standard')
+  assert.equal(mid1080.tier, 'high')
+  assert.equal(mid4k.tier, 'med')
+  assert.ok(predictTierFrameMs(midDesktop, uhd4k, 'high', 'standard').predictedMs > predictTierFrameMs(midDesktop, hd, 'high', 'standard').predictedMs)
+
+  // M1 Pro class (marchMpMs=1.0, bwMpMs=0.55): Med at 1080p (honestly skips GI/ReSTIR to hold 60 fps)
+  assert.equal(selectQualityTier({ marchMpMs: 1.0, bwMpMs: 0.55, source: 'probe' }, hd, 'standard').tier, 'med')
+
+  // Flagship RTX 4090 / 5090 (marchMpMs=0.16, bwMpMs=0.10) -> Ultra at 1440p and 4K
+  const flagship = { marchMpMs: 0.16, bwMpMs: 0.10, source: 'probe' }
+  assert.equal(selectQualityTier(flagship, qhd, 'large').tier, 'ultra')
+  assert.equal(selectQualityTier(flagship, uhd4k, 'large').tier, 'ultra')
+
+  // Fast mobile chip (iPhone 17 Pro Max, constrained memory) -> Med (jetsam-safe cap), never Ultra
+  const fastPhone = { marchMpMs: 0.85, bwMpMs: 0.45, source: 'probe' }
+  assert.equal(selectQualityTier(fastPhone, iphone, 'constrained').tier, 'med')
+  // Slow/older mobile or throttled iPad (marchMpMs=4.5, bwMpMs=2.6) -> Min
+  const slowMobile = { marchMpMs: 4.5, bwMpMs: 2.6, source: 'probe' }
+  assert.equal(selectQualityTier(slowMobile, ipad, 'constrained').tier, 'min')
+
+  // Higher refresh target (144 Hz -> 72 fps / 13.89 ms) is stricter than 60 Hz (16.67 ms)
+  const borderline = { marchMpMs: 0.72, bwMpMs: 0.38, source: 'probe' }
+  const at60 = predictTierFrameMs(borderline, qhd, 'high', 'standard')
+  const at144 = predictTierFrameMs(borderline, { ...qhd, refreshHz: 144 }, 'high', 'standard')
+  assert.ok(at144.headroomMs < at60.headroomMs)
+})
+
+check('shouldReevalOnResize triggers only on >= 25% pixel count changes', () => {
+  assert.equal(shouldReevalOnResize(1920 * 1080, 1920 * 1080), false)
+  assert.equal(shouldReevalOnResize(1920 * 1080, 2000 * 1100), false)
+  assert.equal(shouldReevalOnResize(1920 * 1080, 3840 * 2160), true)
+  assert.equal(shouldReevalOnResize(3840 * 2160, 1920 * 1080), true)
+})
+
+check('AutoSettler catches #841 0.35 muddy limbo, respects CPU-bound & eligibility, never upshifts, and caps downshifts', () => {
+  const settler = createAutoSettler()
+  const base = {
+    dtMs: 100,
+    eligible: true,
+    tier: 'high',
+    driving: true,
+    scale: 0.40, // muddy < 0.50 limbo while floor is 0.35 and shed is 0!
+    floor: 0.35,
+    shed: 0,
+    clocked: true,
+    totalGpuMs: 14.0,
+    budgetMs: 16.67,
+    lateShare: 0.05,
+    workCpuMs: 4.0,
+  }
+
+  // Ineligible frames (landing / calm / podium / compiling) never accumulate
+  for (let i = 0; i < 100; i++) assert.equal(settler.update({ ...base, eligible: false }), null)
+  // CPU-bound frames never downshift GPU quality
+  for (let i = 0; i < 120; i++) assert.equal(settler.update({ ...base, workCpuMs: 13.0 }), null)
+
+  // Real GPU-bound muddy 0.40 limbo: warmup (3.5s) + dwell (4.5s) = 8.0s -> downshifts high -> med
+  let shifted = null
+  for (let i = 0; i < 90 && !shifted; i++) shifted = settler.update(base)
+  assert.equal(shifted, 'med')
+  assert.equal(settler.downshifts, 1)
+
+  // During 5s cooldown, even floor exhaustion does not double-drop
+  for (let i = 0; i < 45; i++) {
+    assert.equal(settler.update({ ...base, tier: 'med', scale: 0.50, floor: 0.50, shed: 3, lateShare: 0.6 }), null)
+  }
+
+  // Unclocked (iOS Safari) floor exhaustion with lateShare > 0.35 -> steps med -> min
+  shifted = null
+  for (let i = 0; i < 60 && !shifted; i++) {
+    shifted = settler.update({ ...base, tier: 'med', clocked: false, scale: 0.50, floor: 0.50, shed: 0, lateShare: 0.50 })
+  }
+  assert.equal(shifted, 'min')
+  assert.equal(settler.downshifts, 2)
+
+  // Session cap (max 2 downshifts) prevents further shifts even if hypothetically called on 'high'
+  for (let i = 0; i < 100; i++) assert.equal(settler.update({ ...base, tier: 'high', scale: 0.35, shed: 5 }), null)
+
+  // Reset restores fresh budget (manual Settings Auto-detect click)
+  settler.reset()
+  assert.equal(settler.downshifts, 0)
+})
+
+await (async () => {
+  const winUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
+  const fakeGpu = (onDrain) => ({
+    device: {
+      lost: new Promise(() => {}),
+      queue: { onSubmittedWorkDone: async () => { onDrain?.() } },
+    },
+  })
+
+  // 1. Boot probe skips on webdriver, hidden tab, fallback, or ?bench=0; runs on normal cold boot & caches
+  {
+    const q = new URLSearchParams('')
+    const hints = { vendor: 'nvidia', architecture: 'ada', description: 'RTX 4060', canF16: true, hasCompute: true, maxStorageBufferBindingSize: 2 * (1 << 30) }
+    assert.equal(shouldSkipBootProbe({ query: q, isWebdriver: true, isHidden: false, adapterHints: hints }), true)
+    assert.equal(shouldSkipBootProbe({ query: new URLSearchParams('bench=1'), isWebdriver: true, isHidden: false, adapterHints: hints }), false)
+    assert.equal(shouldSkipBootProbe({ query: q, isWebdriver: false, isHidden: true, adapterHints: hints }), true)
+    assert.equal(shouldSkipBootProbe({ query: new URLSearchParams('bench=0'), isWebdriver: false, isHidden: false, adapterHints: hints }), true)
+
+    const store = memStorage()
+    let probeCalls = 0
+    const mockProbe = async () => {
+      probeCalls++
+      return { rates: { marchMpMs: 0.16, bwMpMs: 0.10, source: 'probe' }, rawMarchMpMs: 0.20, rawBwMpMs: 0.045, wallMs: 55, marchBatches: 3, bwBatches: 3 }
+    }
+    const boot1 = await resolveBootAutoDetect({
+      gpu: fakeGpu(),
+      adapterHints: hints,
+      memoryEnv: { touch: 0, shortSide: 1440, ua: winUa, hasUaData: true, hardwareConcurrency: 24, maxBufferSize: 4 * (1 << 30) },
+      display: { cssWidth: 2560, cssHeight: 1440, dpr: 1, refreshHz: 60 },
+      storage: store,
+      query: q,
+      isWebdriver: false,
+      isHidden: false,
+      nowMs: () => 10_000,
+      probe: mockProbe,
+    })
+    assert.equal(probeCalls, 1)
+    assert.equal(boot1.probed, true)
+    assert.equal(boot1.qualityTier, 'ultra')
+    assert.equal(boot1.memoryTier, 'large', 'high-core desktop + ultra probe upgrades to large memory tier')
+    assert.equal(boot1.budgetTier, 'ultra')
+
+    // Second boot with same GPU hits cache -> 0 probe calls!
+    const boot2 = await resolveBootAutoDetect({
+      gpu: fakeGpu(),
+      adapterHints: hints,
+      memoryEnv: { touch: 0, shortSide: 1440, ua: winUa, hasUaData: true, hardwareConcurrency: 24, maxBufferSize: 4 * (1 << 30) },
+      display: { cssWidth: 3840, cssHeight: 2160, dpr: 1, refreshHz: 60 },
+      storage: store,
+      query: q,
+      isWebdriver: false,
+      isHidden: false,
+      nowMs: () => 20_000,
+      probe: mockProbe,
+    })
+    assert.equal(probeCalls, 1, 'repeat boot uses cached GPU rates without re-probing')
+    assert.equal(boot2.probed, false)
+    assert.equal(boot2.qualityTier, 'ultra')
+    console.log('  ok  resolveBootAutoDetect caches probe rates, skips on webdriver/hidden, and gates large memory on ultra')
+  }
+
+  // 2. Manual Auto-detect pauses frame loop, drains GPU queue, dedupes concurrent clicks, resumes on error, and settler never poisons cache
+  {
+    const store = memStorage()
+    const events = []
+    const applied = []
+    const notices = []
+    let autoDetected = true
+    let curDisplay = { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 60 }
+    const hints = { vendor: 'nvidia', architecture: 'ampere', description: 'RTX 3060', canF16: true, hasCompute: true }
+    const fp = hardwareFingerprint(hints)
+    writeAutoDetectCache(store, fp, { marchMpMs: 0.48, bwMpMs: 0.26, source: 'probe' }, 1000)
+
+    let releaseProbe
+    const ctrl = createAutoDetectController({
+      gpu: fakeGpu(() => events.push('drain')),
+      adapterHints: hints,
+      memoryTier: 'standard',
+      fingerprint: fp,
+      initialRates: { marchMpMs: 0.48, bwMpMs: 0.26, source: 'probe' },
+      initialDisplay: curDisplay,
+      storage: store,
+      probe: async () => {
+        events.push('probe')
+        await new Promise((r) => { releaseProbe = r })
+        return { rates: { marchMpMs: 0.48, bwMpMs: 0.26, source: 'probe' }, rawMarchMpMs: 0.6, rawBwMpMs: 0.117, wallMs: 140, marchBatches: 5, bwBatches: 5, noisy: false }
+      },
+      getDisplay: () => curDisplay,
+      isAutoDetected: () => autoDetected,
+      isHidden: () => false,
+      isLost: () => false,
+      setPaused: (p) => events.push(p ? 'pause' : 'resume'),
+      applyAutoTier: (t, reason) => applied.push(`${reason}:${t}`),
+      notify: (msg) => notices.push(msg),
+      nowMs: () => 5000,
+    })
+
+    // Re-entrant double click deduplicates to one probe run
+    const p1 = ctrl.runManualAutoDetect()
+    const p2 = ctrl.runManualAutoDetect()
+    assert.equal(p1, p2)
+    assert.equal(ctrl.testing, true)
+    // Wait a microtask for drain -> probe
+    await new Promise((r) => setTimeout(r, 0))
+    releaseProbe()
+    const tier = await p1
+    assert.equal(tier, 'high')
+    assert.equal(ctrl.testing, false)
+    assert.deepEqual(events, ['pause', 'drain', 'probe', 'resume'])
+    assert.deepEqual(applied, ['manual-probe:high'])
+
+    // Resize 1080p -> 4K re-evaluates in 0 ms from cached rates: high -> med
+    curDisplay = { cssWidth: 3840, cssHeight: 2160, dpr: 1, refreshHz: 60 }
+    assert.equal(ctrl.onViewportChanged(curDisplay), 'med')
+    assert.equal(applied.at(-1), 'resize:med')
+
+    // Refresh meter flips known at 144 Hz -> re-evaluates once in 0 ms
+    curDisplay = { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 144 }
+    assert.equal(ctrl.onRefreshKnown(144), 'high')
+    assert.equal(ctrl.onRefreshKnown(144), null, 'refresh re-eval runs once')
+
+    // Closed-loop settler downshift is session-only and does NOT overwrite the 30-day cached rates!
+    const cacheBefore = store.getItem(AUTODETECT_STORAGE_KEY)
+    let settled = null
+    for (let i = 0; i < 90 && !settled; i++) {
+      settled = ctrl.tickSettler({
+        dtMs: 100,
+        eligible: true,
+        tier: 'high',
+        driving: true,
+        scale: 0.40,
+        floor: 0.35,
+        shed: 0,
+        clocked: true,
+        totalGpuMs: 14.0,
+        budgetMs: 16.67,
+        lateShare: 0.05,
+        workCpuMs: 3.0,
+      })
+    }
+    assert.equal(settled, 'med')
+    assert.equal(notices.length, 1)
+    assert.equal(store.getItem(AUTODETECT_STORAGE_KEY), cacheBefore, 'settler must never poison the 30-day GPU cache')
+
+    // Manual tier selection stops resize re-evaluation
+    autoDetected = false
+    assert.equal(ctrl.onViewportChanged({ cssWidth: 1280, cssHeight: 720, dpr: 1, refreshHz: 60 }), null)
+    console.log('  ok  createAutoDetectController pauses/drains on manual probe, re-evals on resize/refresh, and keeps settler session-only')
+  }
+})()
+
+// A first visit gets the same tier every time on one machine (#943). Recorded on 2026-12-08 on an M1 Pro (Chrome, Metal,
+// 1920x1080 window, 60 Hz), six and then eight first-visit boots of the same code, no other GPU work, no cached answer.
+await (async () => {
+  const hd = { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 60 }
+  const ratesOf = (rawMarch, rawBw) => ({ marchMpMs: rawMarch / PROBE_MARCH_SCALE, bwMpMs: rawBw / PROBE_BW_SCALE, source: 'probe' })
+  const tierOn = (rates, display = hd) => selectQualityTier(rates, display, 'standard', { hasCompute: true }).tier
+
+  // What the probe read (ms per megapixel, fence time inside the reading): march 2.63 to 3.53, bw 0.14 to 0.22, and the
+  // page that boot decided `min` ended on `med` after its refresh was known, because that look judged the display with the
+  // canvas cap the `min` decision itself had set (a 720p canvas, a cheap `med`).
+  const OLD_BOOTS = [[2.63, 0.14], [3.14, 0.18], [3.22, 0.22], [3.14, 0.16], [3.53, 0.18], [3.10, 0.20]]
+  // After the fence is taken off and the GPU's clock has ramped up: march 1.75 to 1.99, bw 0.09 to 0.10 (medians of five).
+  const NEW_BOOTS = [[1.82, 0.09], [1.76, 0.09], [1.77, 0.09], [1.80, 0.10], [1.76, 0.09], [1.99, 0.09], [1.79, 0.09], [1.75, 0.09], [1.94, 0.10], [1.86, 0.10], [1.84, 0.10]]
+
+  check('one machine: every recorded boot reading, and readings 4% either side of them, select one tier', () => {
+    for (const set of [OLD_BOOTS, NEW_BOOTS]) {
+      const tiers = new Set()
+      for (const [m, b] of set) for (const k of [0.96, 1, 1.04]) tiers.add(tierOn(ratesOf(m * k, b * k)))
+      assert.equal(tiers.size, 1, `the recorded readings picked ${[...tiers].join(' and ')}`)
+    }
+    // The edge itself: this machine's `med` costs 12.8 to 14.4 ms against a 13.3 ms budget, so none of them is given `med`.
+    for (const [m, b] of NEW_BOOTS) assert.equal(tierOn(ratesOf(m, b)), 'min')
+  })
+
+  check('a look after boot judges the display the boot did: the canvas cap the min decision set cannot raise the tier', () => {
+    const hints = { vendor: 'apple', architecture: 'metal-3', description: 'Apple M1 Pro', canF16: true, hasCompute: true }
+    const rates = ratesOf(1.80, 0.09)
+    const applied = []
+    // `currentDisplayHints` in graphics-settings.ts: the budget tier's caps ride along (`igpu`: 1280x720, a 0.75 scale).
+    const capped = { ...hd, budgetMaxCanvasPixels: 921_600, budgetMaxRenderScale: 0.75 }
+    assert.deepEqual(tierDisplay(capped), hd)
+    const ctrl = createAutoDetectController({
+      gpu: { device: { lost: new Promise(() => {}), queue: {} } },
+      adapterHints: hints, memoryTier: 'standard', fingerprint: hardwareFingerprint(hints),
+      initialRates: rates, initialDisplay: hd, storage: memStorage(), probe: async () => null,
+      getDisplay: () => capped, isAutoDetected: () => true, isHidden: () => false, isLost: () => false,
+      setPaused: () => {}, applyAutoTier: (t, reason) => applied.push(`${reason}:${t}`), nowMs: () => 1,
+    })
+    const boot = tierOn(rates)
+    assert.equal(boot, 'min')
+    assert.equal(ctrl.onRefreshKnown(60), boot, 'the refresh look kept the boot tier')
+    assert.equal(ctrl.onViewportChanged({ ...capped, cssWidth: 3440, cssHeight: 1440 }), 'min')
+  })
+
+  check('summarize keeps the lower quartile and calls a spread over the limit noisy', () => {
+    assert.equal(summarize([1.8, 1.8, 1.8, 1.8, 1.8]).noisy, false)
+    assert.equal(summarize([1.8, 1.8, 2.8, 3.0, 3.2]).noisy, true)
+    assert.equal(summarize([1.8, 1.8]).noisy, true, 'two batches are not a reading')
+    assert.equal(summarize([1.8, 1.9, 1.85, 1.8, 2.0]).value, 1.8)
+    assert.ok(NOISY_SPREAD > 0.05 && NOISY_SPREAD < 0.5)
+  })
+
+  // The probe itself, on a virtual GPU with a virtual clock: a clock that ramps up from 3.5x cost, a fence that costs a
+  // millisecond and more on a bad turn, and noise that only adds time (a busy GPU), from a seeded generator.
+  const MARCH_MS_MP = 2.9, BW_MS_MP = 0.098, MARCH_MP = 0.147456, BW_MP = 0.2304
+  function virtualGpu(seed, { fence = 1.0, jitter = 0.35, busy = 0 } = {}) {
+    let s = seed >>> 0
+    const rand = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296 }
+    let t = 0, busyUntil = 0
+    const born = () => t
+    const lost = new Promise(() => {})
+    const obj = (extra = {}) => ({ destroy() {}, createView: () => ({}), getBindGroupLayout: () => ({}), ...extra })
+    const kindOf = (label) => (label ?? '').includes('march') ? 'march' : (label ?? '').includes('probe-bw') && !(label ?? '').includes('init') ? 'bw' : 'init'
+    let first = -1
+    const encoder = () => {
+      const work = []
+      let kind = 'init', n = 0
+      const pass = () => ({
+        setPipeline(p) { kind = kindOf(p.label) },
+        setBindGroup() {}, setViewport() {},
+        draw() { n++ }, dispatchWorkgroups() { n++ },
+        end() { work.push({ kind, n }); n = 0 },
+      })
+      return { beginRenderPass: pass, beginComputePass: pass, copyTextureToBuffer() {}, finish: () => work }
+    }
+    const device = {
+      lost,
+      createShaderModule: () => ({}),
+      createComputePipelineAsync: async (d) => obj({ label: d.label }),
+      createRenderPipelineAsync: async (d) => obj({ label: d.label }),
+      createBuffer: () => obj({
+        async mapAsync() {
+          t = Math.max(t, busyUntil)
+          t += fence * (1 + jitter * rand() * rand()) + (busy && rand() < busy ? 4 + 12 * rand() : 0)
+        },
+        getMappedRange: () => new ArrayBuffer(4), unmap() {},
+      }),
+      createTexture: () => obj(),
+      createBindGroup: () => ({}),
+      createCommandEncoder: encoder,
+      queue: {
+        writeBuffer() {},
+        submit(lists) {
+          for (const work of lists) for (const w of work) {
+            if (first < 0) first = t
+            if (w.kind === 'init') { busyUntil = Math.max(busyUntil, t) + 1; continue }
+            const ramp = 1 + 2.5 * Math.exp(-(t - first) / 18) // cold: 3.5x, settled in about fifty ms (the M1 Pro's warm-up batches read 6.4 -> 1.9)
+            const per = w.kind === 'march' ? MARCH_MS_MP * MARCH_MP : BW_MS_MP * BW_MP
+            const noise = 1 + (busy ? busy * 2 * rand() * rand() : 0.02 * rand())
+            busyUntil = Math.max(busyUntil, t) + w.n * per * ramp * noise
+          }
+        },
+      },
+    }
+    return { gpu: { device, sceneFormat: 'rgba16float', canF16: false }, now: () => t, born }
+  }
+  const g = globalThis
+  g.GPUMapMode = { READ: 1 }
+  g.GPUBufferUsage = { STORAGE: 1, UNIFORM: 2, COPY_DST: 4, MAP_READ: 8 }
+  g.GPUTextureUsage = { RENDER_ATTACHMENT: 1, COPY_SRC: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8 }
+
+  await (async () => {
+    const tiers = new Set(), marchRaw = [], bwRaw = [], walls = []
+    for (let seed = 1; seed <= 24; seed++) {
+      const v = virtualGpu(seed * 7919, { fence: 0.8 + (seed % 5) * 0.25 })
+      const r = await probeGpuCapacity(v.gpu, { budgetMs: 180, batches: 5, now: v.now })
+      assert.ok(r, `seed ${seed}: the probe returned nothing`)
+      tiers.add(tierOn(r.rates)); marchRaw.push(r.rawMarchMpMs); bwRaw.push(r.rawBwMpMs); walls.push(r.wallMs)
+    }
+    const near = (x, want, tol) => Math.abs(x - want) <= tol * want
+    assert.ok(marchRaw.every((x) => near(x, MARCH_MS_MP, 0.10)), `march readings off the true ${MARCH_MS_MP} ms/MP: ${marchRaw.map((x) => x.toFixed(2))}`)
+    assert.ok(bwRaw.every((x) => near(x, BW_MS_MP, 0.15)), `bw readings off the true ${BW_MS_MP} ms/MP (the fence read as work?): ${bwRaw.map((x) => x.toFixed(3))}`)
+    assert.equal(tiers.size, 1, `24 first visits to one virtual GPU picked ${[...tiers].join(' and ')}`)
+    assert.ok(Math.max(...walls) < 330, `the probe took ${Math.max(...walls)} ms of virtual time`)
+    console.log(`  ok  the probe on a virtual GPU (cold clock, 0.8 to 1.8 ms fence): 24 first visits, raw march ${Math.min(...marchRaw).toFixed(2)}-${Math.max(...marchRaw).toFixed(2)} (true ${MARCH_MS_MP}), bw ${Math.min(...bwRaw).toFixed(3)}-${Math.max(...bwRaw).toFixed(3)} (true ${BW_MS_MP}), one tier (${[...tiers]}), at most ${Math.max(...walls)} ms`)
+  })()
+
+  await (async () => {
+    // A busy GPU (another page drawing): readings may rise but are called noisy, and a noisy reading is not kept for 30 days.
+    let noisy = 0
+    for (let seed = 1; seed <= 12; seed++) {
+      const v = virtualGpu(seed * 104729, { fence: 1.2, busy: 0.7 })
+      const r = await probeGpuCapacity(v.gpu, { budgetMs: 180, batches: 5, now: v.now })
+      assert.ok(r)
+      if (r.noisy) noisy++
+    }
+    assert.ok(noisy >= 6, `a GPU busy half the time was called noisy in only ${noisy} of 12 probes`)
+    const store = memStorage()
+    const hints = { vendor: 'apple', architecture: 'metal-3', description: 'Apple M1 Pro', canF16: true, hasCompute: true }
+    const boot = await resolveBootAutoDetect({
+      gpu: { device: { lost: new Promise(() => {}), queue: {} } }, adapterHints: hints,
+      memoryEnv: { touch: 0, shortSide: 1080, ua: 'Mozilla/5.0 (Macintosh) Chrome/140', hasUaData: true, hardwareConcurrency: 10, maxBufferSize: 4 * (1 << 30) },
+      display: hd, storage: store, query: new URLSearchParams(''), isWebdriver: false, isHidden: false, nowMs: () => 1000,
+      probe: async () => ({ rates: ratesOf(9, 0.5), rawMarchMpMs: 9, rawBwMpMs: 0.5, wallMs: 150, marchBatches: 5, bwBatches: 5, noisy: true }),
+    })
+    assert.equal(boot.probed, true)
+    assert.equal(store.getItem(AUTODETECT_STORAGE_KEY), null, 'a noisy probe is used for this visit only')
+    console.log(`  ok  a busy GPU's probe is called noisy (${noisy} of 12) and is not kept in the 30-day cache`)
+  })()
+})()
+
+console.log('auto-detect: all checks passed')

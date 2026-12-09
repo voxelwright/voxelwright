@@ -11,6 +11,15 @@
 //     one locked to, not screen metadata. It is measured again when the window moves (`watchDisplay`: the screen's
 //     change event, a pixel-ratio change, fullscreen, and the poll in `due` as the fallback), keeping the lock it
 //     has until the new refresh is agreed on (`lockedFps` says what it gives);
+//   - the governor's lock (#941): where no picture holds the mode's rate, the governor asks for the next whole
+//     fraction of the refresh that can be held (`governor.lockMs`: 30 under 60 on 60 Hz; 41.25 then 33 under 55 on
+//     165 Hz; 40 then 30 under 60 on 120 Hz; never under Quality's lock, `slowestMs`), and `due` holds the same pacer
+//     to it (`FramePacer.hold`), so frames come evenly at the lower rate, not at two rates mixed. `interval` and
+//     `lockedFps` stay the mode's own (the governor's budget, the Settings' line); `heldFps` says what is drawn. The
+//     hold is counted in refreshes of the display as it is measured now, never more than Quality's own, so a lock
+//     carried to another display is right from its first frame there (33.3 ms from 60 Hz is Quality's 36 on 144 Hz,
+//     not five refreshes); held at Quality's lock, the frame has Quality's shutter too. With Dynamic resolution off
+//     or the scale pinned (`?scale=`) the governor is off and holds nothing: drawing is at the mode's rate as it comes;
 //   - the mode: a rate at or under the tier's Quality rate (30 on a desk or phone) is `quality`, anything faster is
 //     `performance`, and the mode's profile (`perfProfile`) gives the shutter: 180 degrees at 30, 90 above;
 //   - the fixed sim step: `createFixedStep` at the tier's sim rate (60/120/240 Hz) writes the frame's `steps`,
@@ -23,10 +32,10 @@
 // scale between the tier's min and max to hold the rate; Quality is a safety net resting at its ceiling), Settings'
 // Dynamic resolution switch and `?scale=` pin and unpin it (main.ts `resolve`), and main.ts feeds it each frame.
 // Strictly erasable TypeScript, so Node tests it as it is (engine/test/feature-registry.mjs).
-import { createFixedStep, createFramePacer, createRefreshMeter, LIMIT_ROUNDING, LOCK_ROUNDING, parseMode, perfProfile, type BudgetTier, type FixedStep, type FramePacer, type PerfMode, type PerfProfile } from '../perf-mode.ts'
+import { createFixedStep, createFramePacer, createRefreshMeter, LIMIT_ROUNDING, LOCK_ROUNDING, parseMode, perfProfile, refreshesPerFrame, type BudgetTier, type FixedStep, type FramePacer, type PerfMode, type PerfProfile } from '../perf-mode.ts'
 import type { EngineFrame, EnginePerf, Feature } from '../feature-registry.ts'
 import { save } from '../save.ts'
-import { createGovernor, type Governor, type GovernorRange } from '../res-governor.ts'
+import { createGovernor, createGovernorFeed, REFRESH_SLACK, type Governor, type GovernorFeed, type GovernorRange } from '../res-governor.ts'
 
 type Store = { getItem(k: string): string | null; setItem(k: string, v: string): void }
 const BLUR_KEY = 'vw.motionblur'
@@ -62,11 +71,17 @@ export interface PacingFeature extends Feature<'pacing', PacingInit>, EnginePerf
   setMotionBlur(strength: number, keep?: boolean): void
   /** Whether this display refresh should be drawn: always, except between the locked frames. */
   due(nowMs: number): boolean
-  /** Milliseconds between drawn frames at the lock (a whole number of refreshes), 0 when every refresh is drawn. */
+  /** Milliseconds between drawn frames at the mode's lock (a whole number of refreshes), 0 when every refresh is drawn: the frame the mode aims at, whatever the governor holds drawing to. */
   readonly interval: number
+  /** Frames a second the governor's lock holds drawing to on this display (30 under a 60 it cannot hold), 0 when it holds nothing. */
+  readonly heldFps: number
+  /** The longest frame the governor may ask the pacer to hold, ms: Quality's lock on this display (33.3 on 60 Hz, 30.3 on 165). */
+  readonly slowestMs: number
   /** The display's refresh as measured from the rAF timestamps, Hz, and its period, ms. */
   readonly refreshHz: number
   readonly refreshMs: number
+  /** True once `RefreshMeter` has measured the panel's real refresh rate (not the initial 60 Hz assumption). */
+  readonly refreshKnown: boolean
   /** Frames a second the lock gives on this display (33 for 30 on 165 Hz); the refresh when every refresh is drawn. */
   readonly lockedFps: number
   /** Feeds a drawn frame's milliseconds into the fixed step and writes `steps`, `stepDt` and `alpha` into `frame`. */
@@ -77,6 +92,8 @@ export interface PacingFeature extends Feature<'pacing', PacingInit>, EnginePerf
   remeasure(): void
   /** The dynamic resolution governor: its role follows the mode; main.ts pins it (manual resolution) and feeds it. */
   readonly governor: Governor
+  /** What the governor was fed and answered, frame by frame, for a check to replay (`engine.governor.feed`): whoever calls its `sample` or `frame` notes the same here. */
+  readonly feed: GovernorFeed
 }
 
 /** The pieces of the page that say a display changed: all optional, since a browser has some of them (`watchDisplay`). */
@@ -147,6 +164,7 @@ let blurStrength = 1
 let opts: PacingInit | null = null
 const DEFAULT_RANGE: GovernorRange = { min: 0.5, max: 1, quality: 0.67 }
 let governor: Governor = createGovernor(DEFAULT_RANGE)
+const feed = createGovernorFeed()
 
 const store = (): Store | null | undefined => (opts?.storage === undefined ? save.prefs : opts.storage)
 
@@ -160,10 +178,18 @@ const parseBlur = (raw: string | null | undefined): number => {
 /** The mode a rate is: at or under the tier's Quality rate is Quality. */
 const modeOf = (fps: number): PerfMode => (fps > 0 && fps <= perfProfile(tier, 'quality').targetFps ? 'quality' : 'performance')
 
+/** Quality's lock on this display, in refreshes a frame: the most the governor may hold drawing to. */
+const qualityRefreshes = () => refreshesPerFrame(pacer.refreshHz, perfProfile(tier, 'quality').targetFps, LOCK_ROUNDING.quality)
+/** Whether the governor holds drawing at Quality's own lock (kept through its visits to the floor, which let the pacer go for a few frames). */
+let heldAtQuality = false
+
 const applyBlur = () => {
   if (!opts) return
   const reduced = opts.reducedMotion?.() ?? false
-  opts.blur(reduced ? 0 : profile.look.motionBlur * blurStrength, profile.look.motionBlurMaxPx)
+  // Held at Quality's lock, the frame is Quality's and so is its shutter: Performance's is half of it, and at the
+  // same 30 frames a second read as sharp frames stepping.
+  const look = heldAtQuality ? perfProfile(tier, 'quality').look : profile.look
+  opts.blur(reduced ? 0 : look.motionBlur * blurStrength, look.motionBlurMaxPx)
 }
 
 const apply = () => {
@@ -173,6 +199,7 @@ const apply = () => {
   pacer = limited ? createFramePacer(rate, LIMIT_ROUNDING, meter) : createFramePacer(rate, LOCK_ROUNDING[mode], meter, mode === 'performance' ? perfProfile(tier, 'quality').targetFps : 0)
   if (profile.simHz !== simHz) fixed = createFixedStep(profile.simHz)
   governor.setRole(mode === 'quality' ? 'guard' : 'drive')
+  heldAtQuality = false
   applyBlur()
 }
 
@@ -186,8 +213,12 @@ export const pacingFeature: PacingFeature = {
   get interval() { return pacer.interval },
   get refreshHz() { return pacer.refreshHz },
   get refreshMs() { return pacer.period },
+  get refreshKnown() { return meter.known },
   get lockedFps() { return pacer.lockedFps },
+  get heldFps() { return pacer.held > 0 ? Math.round(10 * pacer.refreshHz / pacer.held) / 10 : 0 },
+  get slowestMs() { return qualityRefreshes() * pacer.period },
   get governor() { return governor },
+  get feed() { return feed },
   init(init: PacingInit) {
     unwatch()
     opts = init
@@ -234,6 +265,15 @@ export const pacingFeature: PacingFeature = {
       if (screenKey && key !== screenKey) pacer.redetect()
       screenKey = key
     }
+    // The governor's lock, in refreshes of the display as it is measured now (a pacer made since keeps it): the whole
+    // number that makes the frame no shorter (`REFRESH_SLACK`), and never more than Quality's own. So a lock carried
+    // to another display holds Quality's rate there or better from the first frame, before the governor has fitted
+    // it to the new refresh (res-governor.ts does at its next frame).
+    const lock = governor.lockMs, most = qualityRefreshes()
+    const n = lock > 0 ? Math.min(Math.ceil(lock / pacer.period - REFRESH_SLACK), most) : 0
+    pacer.hold(n)
+    const atQuality = governor.given && (lock > 0 ? n >= most && pacer.held > 0 : heldAtQuality)
+    if (atQuality !== heldAtQuality) { heldAtQuality = atQuality; applyBlur() }
     return pacer.due(nowMs)
   },
   remeasure() {

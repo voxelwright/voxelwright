@@ -1,0 +1,20 @@
+{
+  "id": "tiny",
+  "name": "Tiny",
+  "about": "The factory check's workflow: every kind of step, with stand-in programs.",
+  "inputs": {
+    "photos": { "type": "images", "label": "Photos", "min": 1, "max": 4 },
+    "name": { "type": "text", "label": "Name", "optional": true },
+    "brand": { "type": "brand", "label": "Brand", "optional": true },
+    "lengthMm": { "type": "number", "label": "Length", "default": 4600, "min": 2500, "max": 7000 }
+  },
+  "nodes": [
+    { "id": "badge", "label": "Badge", "kind": "image", "provider": "fal", "model": "fal-ai/nano-banana-pro", "when": "brand.needsBadge", "saves": "brandBadge", "prompt": "A badge for {input.brand.name}", "out": { "image": "badge.png" } },
+    { "id": "sheet", "label": "Sheet", "kind": "image", "provider": "fal", "model": "fal-ai/nano-banana-pro/edit", "prompt": "A sheet of this car", "params": { "resolution": "2K" }, "images": ["{input.photos}"], "out": { "image": "sheet.png" } },
+    { "id": "edit", "label": "Edit", "kind": "image", "provider": "import", "model": "fal-ai/nano-banana-pro/edit", "prompt": "Remove the glass", "images": ["{sheet.image}"], "out": { "image": "edit.png" } },
+    { "id": "mesh", "label": "Mesh", "kind": "mesh", "provider": "fal", "model": "tripo-h35", "params": { "textureQuality": "extreme" }, "views": "{edit.image}", "out": { "glb": "raw.glb" } },
+    { "id": "fair", "label": "Fair", "kind": "program", "tool": "node", "program": "engine/test/fixtures/factory/step.mjs", "slot": "heavy", "args": ["fair", "{mesh.glb}", "{dir}/fair.glb"], "out": { "glb": "fair.glb" } },
+    { "id": "assemble", "label": "Assemble", "kind": "program", "tool": "node", "program": "engine/test/fixtures/factory/step.mjs", "assembler": true, "incremental": true, "args": ["assemble", "{fair.glb}", "{dir}/out"], "out": { "car": "out/car.glb", "manifest": "out/car.json", "gate": "out/gate.json", "pics": "out/work/pics" } },
+    { "id": "pack", "label": "Pack", "kind": "program", "tool": "node", "program": "engine/test/fixtures/factory/step.mjs", "args": ["pack", "{assemble.car}", "{dir}/car.bin"], "out": { "pack": "car.bin" } }
+  ]
+}

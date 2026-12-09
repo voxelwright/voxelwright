@@ -18,7 +18,7 @@
 // says the footprint against time and distance driven. `--rockets` adds, after the drive, a minute of rockets into a
 // wall and Settings opened (test/stress-memory.mjs's lap, in short).
 //
-//   node test/webkit-footprint.mjs [--dist <an SF build>] [--minutes 10] [--rockets] [--out <folder>] [--guard]
+//   node test/webkit-footprint.mjs [--dist <an SF build>] [--minutes 10] [--rockets] [--polygon] [--max-freeze-ms 500] [--out <folder>] [--guard]
 //
 // `--guard` is the check (`npm run sf` runs it as `sf-webkit`): `GUARD_MINUTES` of the drive and the rockets, failing
 // where the WebContent process's footprint is ever over `BUDGET_MB`. Where this Mac cannot run the host (not macOS, no
@@ -49,6 +49,8 @@ const GUARD_MINUTES = 4
 const guard = has('guard')
 const minutes = Number(arg('minutes', guard ? String(GUARD_MINUTES) : '10'))
 const rockets = guard || has('rockets')
+const polygon = guard || has('polygon')
+const maxFreezeMs = Number(arg('max-freeze-ms', '500'))
 const dist = resolve(here, arg('dist', 'dist-sf'))
 const out = resolve(arg('out', join(tmpdir(), `voxelwright-webkit-footprint-${Date.now()}`)))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -92,9 +94,26 @@ const inPage = () => {
     GPUTexture.prototype.destroy = function () { free(this); return endTexture.call(this) }
   }
   globalThis.__led = led
-  // Frames drawn: a page that stops drawing holds less, and would pass for one that holds little.
+  // Frames drawn and rAF gaps (armed once the first drive starts so boot is not counted).
+  const pace = (globalThis.__pace = { frames: 0, stallsOver100: 0, freezesOver250: 0, freezesOverMax: 0, worstGapMs: 0, armed: false, freezeMs: 500, lastAt: 0 })
   globalThis.__frames = 0
-  const count = () => { globalThis.__frames++; requestAnimationFrame(count) }
+  const count = (now) => {
+    globalThis.__frames++
+    if (pace.armed) {
+      if (pace.lastAt > 0) {
+        const gap = now - pace.lastAt
+        pace.frames++
+        if (gap > pace.worstGapMs) pace.worstGapMs = gap
+        if (gap > 100) pace.stallsOver100++
+        if (gap > 250) pace.freezesOver250++
+        if (gap > pace.freezeMs) pace.freezesOverMax++
+      }
+      pace.lastAt = now
+    } else {
+      pace.lastAt = 0
+    }
+    requestAnimationFrame(count)
+  }
   requestAnimationFrame(count)
 }
 
@@ -224,12 +243,13 @@ const startDrive = async ({ route, kmh }) => {
 
 /** In the page: what the page's own counters say (GPU bytes, every WebAssembly memory) and how the play goes. */
 const counters = async () => {
-  const e = globalThis.engine, m = await e.tiles.memory().catch(() => null), d = globalThis.__drive
+  const e = globalThis.engine, m = await e.tiles.memory().catch(() => null), d = globalThis.__drive, p = globalThis.__pace
   return {
     gpu: globalThis.__led?.bytes ?? 0, gpuMost: globalThis.__led?.most ?? 0,
     wasm: m ? m.page + m.workers.reduce((a, b) => a + b, 0) : null, wasmPage: m?.page ?? null, tiles: m?.tiles ?? null,
     canvas: [...document.querySelectorAll('canvas')].reduce((n, c) => n + c.width * c.height * 4, 0),
     frames: globalThis.__frames ?? null, scale: e.scale, visible: document.visibilityState,
+    pace: p ? { frames: p.frames, stallsOver100: p.stallsOver100, freezesOver250: p.freezesOver250, freezesOverMax: p.freezesOverMax, worstGapMs: Math.round(p.worstGapMs * 10) / 10 } : null,
     drive: d ? { leg: d.leg, place: d.place, metres: Math.round(d.metres), kmh: Math.round(d.kmh), resets: d.resets, roads: d.roads, at: d.at, error: d.error } : null,
     failed: document.documentElement.dataset.failed === '1',
   }
@@ -268,6 +288,13 @@ phase = 'in'; await sleep(3000); say(rows.at(-1))
 phase = 'drive'
 const began = await page.evaluate(startDrive, { route: ROUTE, kmh: 50 }, 120_000)
 console.log(`driving ${began?.car ?? '?'} from ${ROUTE[0][0]}: ${JSON.stringify(began)}`)
+await page.evaluate((ms) => {
+  if (globalThis.__pace) {
+    globalThis.__pace.freezeMs = ms
+    globalThis.__pace.lastAt = 0
+    globalThis.__pace.armed = true
+  }
+}, maxFreezeMs).catch(() => {})
 const driveEnd = Date.now() + minutes * 60_000
 while (Date.now() < driveEnd && !page.gone) {
   await sleep(15_000)
@@ -276,6 +303,35 @@ while (Date.now() < driveEnd && !page.gone) {
 }
 await page.evaluate(() => globalThis.__drive?.stop?.()).catch(() => {})
 const drove = rows.filter((r) => r.drive).at(-1)?.drive ?? null
+
+let polygonBeat = null
+if (polygon && !page.gone) {
+  phase = 'polygon'
+  polygonBeat = await page.evaluate(async () => {
+    const e = globalThis.engine, sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+    if (e.alive.riding) e.alive.mount(null)
+    await sleep(650)
+    let poly = null
+    for (let tries = 0; tries < 4 && !poly; tries++) {
+      poly = e.carSummon?.summon
+        ? await e.carSummon.summon({ model: 'polygon', color: 'Red' }).catch(() => null)
+        : await e.summonCar().catch(() => null)
+      if (!poly) await sleep(800)
+    }
+    if (!poly) return { ok: false, error: 'could not summon polygon' }
+    e.alive.mount(poly)
+    await sleep(1500)
+    e.input.hold('KeyW', true)
+    await sleep(2500)
+    e.input.hold('KeyW', false)
+    const kmh = Math.round(Math.abs(e.alive.telemetry?.kmh ?? 0))
+    const name = poly.name ?? 'polygon'
+    e.alive.mount(null)
+    return { ok: true, name, kmh }
+  }, null, 120_000).catch((x) => ({ ok: false, error: x.message }))
+  console.log(`polygon summon beat: ${JSON.stringify(polygonBeat)}`)
+  say(rows.at(-1))
+}
 
 let played = null
 if (rockets && !page.gone) {
@@ -296,6 +352,10 @@ if (rockets && !page.gone) {
   say(rows.at(-1))
 }
 phase = 'settled'; await sleep(20_000); say(rows.at(-1))
+const finalPace = await page.evaluate(() => {
+  const p = globalThis.__pace
+  return p ? { frames: p.frames, stallsOver100: p.stallsOver100, freezesOver250: p.freezesOver250, freezesOverMax: p.freezesOverMax, worstGapMs: Math.round(p.worstGapMs * 10) / 10 } : null
+}).catch(() => null)
 await page.shot(join(out, 'end.png')).catch(() => {})
 sampling = false; await sampler
 
@@ -312,11 +372,19 @@ const summary = {
   unseenMB: unseen.length ? { least: +mb(Math.min(...unseen)), most: +mb(Math.max(...unseen)), atMost: +mb(most.footprint - most.gpu - (most.wasm ?? 0)) } : null,
   crossed2048: crossed ? { t: crossed.t, km: crossed.drive ? crossed.drive.metres / 1000 : null } : null,
   gpuProcessMostMB: +mb(Math.max(...rows.map((r) => r.gpuProcess ?? 0))),
+  worstGapMs: finalPace?.worstGapMs ?? null,
+  stallsOver100: finalPace?.stallsOver100 ?? null,
+  freezesOver250: finalPace?.freezesOver250 ?? null,
+  maxFreezeMs,
+  freezesOverMax: finalPace?.freezesOverMax ?? null,
+  paceFrames: finalPace?.frames ?? null,
+  polygon: polygonBeat,
 }
 // The footprint against the distance driven: the most at each half kilometre.
 const byKm = new Map()
 for (const r of rows) if (r.drive && r.phase === 'drive') { const k = Math.floor(r.drive.metres / 500) / 2; byKm.set(k, Math.max(byKm.get(k) ?? 0, r.footprint)) }
 console.log(`\nWebContent's footprint by distance driven (the most in each half kilometre):\n  ${[...byKm].map(([k, b]) => `${k.toFixed(1)} km ${mb(b)} MB`).join(', ')}`)
+if (finalPace) console.log(`rAF pace (post-boot): ${finalPace.frames} frames, worstGapMs ${finalPace.worstGapMs} ms, stallsOver100 ${finalPace.stallsOver100}, freezesOver250 ${finalPace.freezesOver250}, freezesOver${maxFreezeMs}ms ${finalPace.freezesOverMax}`)
 summary.byKm = Object.fromEntries([...byKm].map(([k, b]) => [k.toFixed(1), +mb(b)]))
 writeFileSync(join(out, 'samples.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n')
 writeFileSync(join(out, 'summary.json'), JSON.stringify(summary, null, 2))
@@ -331,7 +399,9 @@ const minutesOf = new Map()
 for (const r of rows.filter((r) => r.frames != null)) { const k = Math.floor(r.t / 60), was = minutesOf.get(k); minutesOf.set(k, was ? [was[0], r] : [r, r]) }
 const fps = [...minutesOf.values()].filter(([a, b]) => b.t - a.t >= 20).map(([a, b]) => (b.frames - a.frames) / (b.t - a.t))
 check(fps.length > 0 && Math.min(...fps) >= 10 && rows.every((r) => r.visible == null || r.visible === 'visible'), `the page drew all along (${fps.length ? `${Math.round(Math.min(...fps))} to ${Math.round(Math.max(...fps))}` : 'no'} frames a second by the minute, never hidden)`)
+if (polygon) check(Boolean(polygonBeat?.ok), `the Marconi Polygon hero car was summoned and driven (${JSON.stringify(polygonBeat)})`)
 if (rockets) check(!played?.error && played?.blasts >= 4 && played?.opened >= 2, `the rockets were fired and Settings opened (${JSON.stringify(played)})`)
 check((drove?.metres ?? 0) >= minutes * 60 * 3, `the car was driven (${((drove?.metres ?? 0) / 1000).toFixed(2)} km in ${minutes} min, ${drove?.resets ?? 0} times set back on the road; at least ${(minutes * 0.18).toFixed(2)} km)`)
 if (guard) check((peak?.max ?? Infinity) <= BUDGET_MB * MB, `WebContent's footprint at most ${BUDGET_MB} MB at any moment (most ${mb(peak?.max ?? 0)} MB; jetsam's limit ${LIMIT_MB} MB)`)
+if (guard) check((finalPace?.frames ?? 0) > 0 && (finalPace?.freezesOverMax ?? 0) === 0, `no WebKit frame freeze over ${maxFreezeMs} ms (worst ${finalPace?.worstGapMs ?? '?'} ms, >250ms: ${finalPace?.freezesOver250 ?? '?'}, >100ms: ${finalPace?.stallsOver100 ?? '?'})`)
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); end(1) } else { console.log('webkit-footprint: ok'); end(0) }

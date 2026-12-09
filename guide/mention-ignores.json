@@ -119,6 +119,9 @@
   "engine/ears/README.md": {
     ".venv/": "Python virtual environment created by uv sync, ignored by git."
   },
+  "engine/factory/README.md": {
+    "engine/page/core.wasm": "Build output of npm --prefix engine run core."
+  },
   "engine/landing/ina/README.md": {
     "engine/page/matte.ts": "Original renderer in the historical Ina checkout."
   },
@@ -224,5 +227,10 @@
     "stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder.",
     "out/stream/v20/stream.json": "Written by scripts/stream-bench.mjs into its --out folder.",
     "out/stream/stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder."
+  },
+  ".agents/skills/juice/SKILL.md": {
+    "juice.html": "File the skill tells an agent to download a Juice generation to; not in the repository.",
+    "juice-1.html": "File the skill tells an agent to download a Juice generation to; not in the repository.",
+    "juice-2.html": "File the skill tells an agent to download a Juice generation to; not in the repository."
   }
 }

@@ -669,12 +669,15 @@ ${seg('size', 'Key size', [['0.85', 'Small'], ['1', 'Medium'], ['1.2', 'Large']]
   }
 
   let lastFrame = 0
+  let lastDomPoll = -1e9
+  let cachedOver = false
   return {
     get settings() { return settings },
     set,
     show(on) {
       if (on === shown && (!on || cluster)) return cluster ? [cluster] : []
       shown = on
+      lastDomPoll = -1e9
       releaseAll()
       autoGo = false
       wheelTurnNow = 0
@@ -695,13 +698,16 @@ ${seg('size', 'Key size', [['0.85', 'Small'], ['1', 'Medium'], ['1.2', 'Large']]
         if (wheelTurnNow === 0) wheelBack = false
       }
       if (!shown || !cluster) return zero
-      // The YouTube player come or gone, or moved: the steering keys go under it.
-      const yt = document.querySelector<HTMLElement>('[data-panel="radio-yt"]')
-      const ytNow = yt && yt.checkVisibility() ? Math.round(yt.getBoundingClientRect().bottom / 8) * 8 : 0
-      if (ytNow !== ytBelow) { ytBelow = ytNow; relay() }
+      // Poll DOM overlay/YouTube visibility at ~10 Hz instead of forcing querySelector + checkVisibility every frame.
+      if (now - lastDomPoll >= 100) {
+        lastDomPoll = now
+        const yt = document.querySelector<HTMLElement>('[data-panel="radio-yt"]')
+        const ytNow = yt && yt.checkVisibility() ? Math.round(yt.getBoundingClientRect().bottom / 8) * 8 : 0
+        if (ytNow !== ytBelow) { ytBelow = ytNow; relay() }
+        cachedOver = !!document.querySelector('#ask.open, #radio-picker[open], #realm.open') || !cluster.checkVisibility()
+      }
       // Nothing under the thumbs while something is over the keys, or the page is away: auto gas stops too, until touched again.
-      const over = document.hidden || !!sheet?.open || !cluster.isConnected || html.matches('.map-open, .drawer, .choosing')
-        || !!document.querySelector('#ask.open, #radio-picker[open], #realm.open') || !cluster.checkVisibility()
+      const over = document.hidden || !!sheet?.open || !cluster.isConnected || html.matches('.map-open, .drawer, .choosing') || cachedOver
       if (over) { if (held.size || autoGo) { releaseAll(); autoGo = false } return zero }
       const steer = steerNow()
       let turn = 0

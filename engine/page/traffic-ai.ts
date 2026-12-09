@@ -243,7 +243,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.88, 1.00, r2),
         speedBias: lerp(1.16, 1.22, r3),
         rainBrakeScale: lerp(1.15, 1.26, r4),
-        hornImpatience: lerp(0.50, 0.90, r5),
+        hornImpatience: lerp(1.50, 2.40, r5),
         laneChangeWillingness: lerp(0.94, 0.99, r6),
         followGapCells: lerp(16, 20, r1),
       }
@@ -254,7 +254,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.84, 0.98, r2),
         speedBias: lerp(1.14, 1.22, r3),
         rainBrakeScale: lerp(1.15, 1.24, r4),
-        hornImpatience: lerp(0.55, 0.90, r5),
+        hornImpatience: lerp(1.60, 2.50, r5),
         laneChangeWillingness: lerp(0.92, 0.99, r6),
         followGapCells: lerp(17, 22, r1),
       }
@@ -265,7 +265,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.80, 0.96, r2),
         speedBias: lerp(1.15, 1.22, r3),
         rainBrakeScale: lerp(1.15, 1.28, r4),
-        hornImpatience: lerp(0.60, 0.95, r5),
+        hornImpatience: lerp(1.70, 2.60, r5),
         laneChangeWillingness: lerp(0.92, 0.99, r6),
         followGapCells: lerp(19, 24, r1),
       }
@@ -276,7 +276,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.28, 0.56, r2),
         speedBias: lerp(0.88, 1.00, r3),
         rainBrakeScale: lerp(1.36, 1.65, r4),
-        hornImpatience: lerp(1.75, 2.85, r5),
+        hornImpatience: lerp(2.80, 4.40, r5),
         laneChangeWillingness: lerp(0.48, 0.72, r6),
         followGapCells: lerp(28, 35, r1),
       }
@@ -288,7 +288,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.05, isRT ? 0.20 : 0.28, r2),
         speedBias: lerp(0.82, 0.94, r3),
         rainBrakeScale: lerp(1.48, 1.75, r4),
-        hornImpatience: lerp(isRT ? 3.8 : 3.2, 4.6, r5),
+        hornImpatience: lerp(isRT ? 6.5 : 5.5, 8.0, r5),
         laneChangeWillingness: lerp(0.40, 0.62, r6),
         followGapCells: lerp(30, 38, r1),
       }
@@ -300,7 +300,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.26, 0.56, r2),
         speedBias: lerp(0.94, 1.06, r3),
         rainBrakeScale: lerp(1.30, 1.54, r4),
-        hornImpatience: lerp(2.00, 3.20, r5),
+        hornImpatience: lerp(3.50, 5.20, r5),
         laneChangeWillingness: lerp(0.56, 0.80, r6),
         followGapCells: lerp(24, 31, r1),
       }
@@ -311,7 +311,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.56, 0.80, r2),
         speedBias: lerp(1.04, 1.15, r3),
         rainBrakeScale: lerp(1.20, 1.42, r4),
-        hornImpatience: lerp(1.20, 2.05, r5),
+        hornImpatience: lerp(2.20, 3.60, r5),
         laneChangeWillingness: lerp(0.74, 0.92, r6),
         followGapCells: lerp(20, 26, r1),
       }
@@ -322,7 +322,7 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
         aggression: lerp(0.78, 1.00, r2),
         speedBias: lerp(1.12, 1.22, r3),
         rainBrakeScale: lerp(1.15, 1.32, r4),
-        hornImpatience: lerp(0.72, 1.30, r5),
+        hornImpatience: lerp(1.60, 2.60, r5),
         laneChangeWillingness: lerp(0.85, 0.99, r6),
         followGapCells: lerp(18, 23, r1),
       }
@@ -881,31 +881,52 @@ export function emitEmergencyFlashers(
   simTime: number,
 ): void {
   if (!car.sirenActive) return
-  const freq = car.emergency === 'police' ? 3.4 : 2.6
+  const freq = car.emergency === 'police' ? 2.5 : 2.2
   const phase = (simTime * freq + (car.seed & 15) * 0.13) % 1
-  const rx = -Math.sin(car.heading), rz = Math.cos(car.heading)
-  const roofY = car.y + car.height + 2.5
-  const barOff = 4.2
+  const fx = Math.cos(car.heading), fz = Math.sin(car.heading)
+  const rx = -fz, rz = fx
+  const roofY = car.y + car.height + 2.8
+  const doorY = car.y + car.height * 0.62
+  const barOff = 4.4
+  const sillOff = 12.2
 
-  // Alternating crisp red (left) and blue (right) roof bar strobe pulses (ambulance adds bright white-red alternating pulse).
-  const redPulse = phase < 0.45 ? (phase < 0.16 || (phase > 0.24 && phase < 0.42) ? 1.0 : 0.22) : 0.06
-  const bluePulse = phase >= 0.50 ? (phase < 0.68 || (phase > 0.76 && phase < 0.94) ? 1.0 : 0.22) : 0.06
+  // Alternating crisp double-pulse red (left) and blue (right) roof bar + near-body sill/hood strobes.
+  // Wide roof lights wash surrounding street facades & smoke; tight near-body lights reflect sharply on
+  // the patrol car's own glossy bodywork (white doors, hood, roof, trunk) and the asphalt beneath.
+  const redPulse = phase < 0.48 ? (phase < 0.17 || (phase > 0.25 && phase < 0.44) ? 1.0 : 0.25) : 0.08
+  const bluePulse = phase >= 0.50 ? (phase < 0.69 || (phase > 0.77 && phase < 0.96) ? 1.0 : 0.25) : 0.08
+  const isAmb = car.emergency === 'ambulance'
 
   if (redPulse > 0.15) {
-    const p = 3.8 * redPulse
+    const pEnv = 16.0 * redPulse
     sink.addPoint(
       car.x - rx * barOff, roofY, car.z - rz * barOff,
-      p, 0.08 * p, 0.06 * p,
-      245, 58, 1.5, 250, 0,
+      pEnv, 0.05 * pEnv, 0.04 * pEnv,
+      400, 44, 3.2, 255, 0,
+    )
+    // Tight near-body self-reflection light on left door / hood / roof & ground
+    const pSelf = 10.5 * redPulse
+    sink.addPoint(
+      car.x - rx * sillOff + fx * 3.0, doorY, car.z - rz * sillOff + fz * 3.0,
+      pSelf, 0.04 * pSelf, 0.03 * pSelf,
+      58, 8, 4.4, 255, 1,
     )
   }
   if (bluePulse > 0.15) {
-    const p = 3.6 * bluePulse
-    const isAmb = car.emergency === 'ambulance'
+    const pEnv = 15.0 * bluePulse
+    const br = isAmb ? 0.85 : 0.06
+    const bg = isAmb ? 0.92 : 0.34
     sink.addPoint(
       car.x + rx * barOff, roofY, car.z + rz * barOff,
-      (isAmb ? 0.85 : 0.10) * p, (isAmb ? 0.92 : 0.36) * p, p,
-      245, 58, 1.5, 245, 0,
+      br * pEnv, bg * pEnv, pEnv,
+      400, 44, 3.2, 255, 0,
+    )
+    // Tight near-body self-reflection light on right door / hood / roof & ground
+    const pSelf = 10.0 * bluePulse
+    sink.addPoint(
+      car.x + rx * sillOff + fx * 3.0, doorY, car.z + rz * sillOff + fz * 3.0,
+      br * pSelf, bg * pSelf, pSelf,
+      58, 8, 4.4, 255, 1,
     )
   }
 }

@@ -1,0 +1,6 @@
+# The car assembler's Python stages (engine/sf/assemble, #1001), on CPython 3.13. See .agents/skills/car-assembler.
+numpy==2.5.5
+scipy==1.18.1
+open3d==0.20.0
+pillow==13.0.0
+xatlas==0.0.11

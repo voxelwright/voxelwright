@@ -77,13 +77,14 @@ const TOOL_TABS: readonly { readonly id: Tool; readonly label: string }[] = [
 
 const styleText = `
 .pillars {
-  --p-accent: #ff4fa0;
-  --p-bg: rgba(13, 17, 24, 0.94);
-  --p-surface: rgba(255, 255, 255, 0.07);
+  --p-accent: var(--vx-hw-terra-hi, #d47245);
+  --p-accent-hi: var(--vx-hw-cyan, #6ef7e6);
+  --p-bg: var(--vx-hw-face, linear-gradient(180deg, #2a363f 0%, #212c34 100%));
+  --p-surface: var(--vx-hw-cap-top, linear-gradient(180deg, #3a3f44 0%, #272b2f 100%));
   --p-surface-hover: rgba(255, 255, 255, 0.14);
-  --p-border: rgba(255, 255, 255, 0.12);
-  --p-ink: #f2f5fa;
-  --p-muted: rgba(226, 232, 242, 0.72);
+  --p-border: var(--vx-hw-rim-hi, rgba(196, 222, 236, 0.28));
+  --p-ink: var(--vx-hw-ink, #e2ebf0);
+  --p-muted: var(--vx-hw-ink-dim, rgba(212, 226, 236, 0.66));
 }
 .pillars [hidden], .pillars[hidden] { display: none !important; }
 .pillars * { box-sizing: border-box; }
@@ -93,20 +94,22 @@ const styleText = `
   box-sizing: border-box;
   color: var(--p-ink);
   background: var(--p-bg);
-  border: 1px solid var(--p-border);
-  border-radius: 16px;
-  padding: 12px 14px;
-  font: 500 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  border: 2px solid var(--p-border);
+  border-radius: 6px;
+  padding: 9px 11px;
+  font: 500 12px/1.35 var(--vx-font, "IBM Plex Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   color-scheme: dark;
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
-  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+  backdrop-filter: var(--vx-hw-blur, none);
+  -webkit-backdrop-filter: var(--vx-hw-blur, none);
+  box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.26)) inset, 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset, 0 12px 28px rgba(0, 0, 0, 0.5);
   max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
-  max-height: 45dvh;
+  max-height: 44dvh;
   overflow: auto;
+  overscroll-behavior: contain;
   overflow-wrap: anywhere;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 .pillars section {
   right: calc(12px + env(safe-area-inset-right, 0px));
@@ -143,9 +146,10 @@ const styleText = `
   color: var(--p-muted);
 }
 .pillars .pillars-tab.on {
-  background: rgba(255, 255, 255, 0.16);
-  border-color: rgba(255, 255, 255, 0.24);
-  color: #fff;
+  background: var(--vx-hw-cap-on, linear-gradient(180deg, #2c4143 0%, #1d2c2e 100%));
+  border-color: rgb(110 247 230 / 0.82);
+  box-shadow: 0 0 7px rgb(92 242 224 / 0.36);
+  color: #f4faf9;
 }
 .pillars .pillars-close {
   margin-inline-start: auto;
@@ -182,29 +186,34 @@ const styleText = `
   min-height: 34px;
   padding: 0 13px;
   border: 1px solid var(--p-border);
-  border-radius: 10px;
+  border-radius: 4px;
   background: var(--p-surface);
   color: var(--p-ink);
-  font: 600 12.5px/1 -apple-system, system-ui, sans-serif;
+  font: 600 11.5px/1 var(--vx-font, -apple-system, system-ui, sans-serif);
+  letter-spacing: 0.03em;
   cursor: pointer;
   touch-action: manipulation;
   white-space: nowrap;
-  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.14) inset, 0 2px 0 var(--vx-hw-cap-side, #15181b);
+  transition: transform 0.1s ease, opacity 0.12s ease;
 }
-.pillars button:hover:not(:disabled) { background: var(--p-surface-hover); border-color: rgba(255, 255, 255, 0.22); }
-.pillars button:active:not(:disabled) { transform: scale(0.97); }
+@media (hover: hover) and (pointer: fine) {
+  .pillars button:hover:not(:disabled) { filter: brightness(1.08); border-color: rgba(196, 222, 236, 0.4); }
+  .pillars button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+}
+.pillars button:active:not(:disabled) { transform: translateY(1px); }
 .pillars button:disabled { opacity: 0.45; cursor: not-allowed; }
 .pillars button.primary {
-  background: var(--p-accent);
-  border-color: color-mix(in srgb, var(--p-accent) 76%, #fff);
-  color: #0a0d12;
+  background: linear-gradient(180deg, var(--vx-hw-terra-hi, #d47245) 0%, var(--vx-hw-terra, #b85e36) 100%);
+  border-color: rgb(255 224 200 / 0.34);
+  color: #fff6f0;
   font-weight: 700;
-  box-shadow: 0 4px 16px color-mix(in srgb, var(--p-accent) 36%, transparent);
+  box-shadow: 0 1px 0 rgb(255 224 200 / 0.32) inset, 0 2px 0 var(--vx-hw-terra-lo, #7a391c);
 }
-.pillars button.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--p-accent) 88%, #fff);
-  border-color: color-mix(in srgb, var(--p-accent) 55%, #fff);
+@media (prefers-reduced-transparency: reduce) {
+  .pillars section, .pillars dialog { background: #1e272e; backdrop-filter: none; -webkit-backdrop-filter: none; }
 }
+html[data-vx-solid="1"] .pillars :is(section, dialog) { background: #1e272e; backdrop-filter: none; -webkit-backdrop-filter: none; }
 .pillars select {
   min-height: 34px;
   padding: 4px 10px;

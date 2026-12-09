@@ -58,10 +58,10 @@ seconds and kilograms.
   | Jolt penetration slop 0.02 m; speculative distance 0.02 m | 0.2 cells |
 
 - **The step.** `Bodies::advance` keeps an accumulator (`owed`) and runs `Bodies::step` at `STEP`, at most
-  `STEPS = 3` steps a call with more than `MANY = 48` bodies awake and `FEW_STEPS = 12` otherwise; time beyond
+  `STEPS = 3` steps a call with more than `MANY = 48` bodies awake, `FEW_STEPS = 5` for vehicles or more than two awake bodies (`8` for up to two non-vehicle bodies), while `world_dt` caps at `0.1` s; time beyond
   that is dropped and the world slows. In `step`: motors (`living.rs`), gravity and spin damping
   `1.0 - 0.4 * h`, buoyancy, world touches (each body point inside a solid cell, pushed out by `ride_slope_contact` on sloped terrain for rolling vehicles, then `way_back`, `way_deep` up to 8 cells for fast vehicles, and a pinch-free velocity/axis fallback), body
-  pairs from `broadphase.rs` (cell points against the other's cells, or `hull::meet` for two vehicles),
+  pairs from `broadphase.rs` (cell points against the other's cells, `hull::meet` for two vehicles with guaranteed OBB overlap fallback, or `hull::meet_body` for non-hulled living figures against a vehicle's solid `Hull`),
   `keep` keeps all of a body's world touches or a pair's touches up to 16 (`KEPT`); of more it sorts them into
   faces by the way they push and keeps each face's deepest touch and its corners (9 a face, 5 with more than two
   faces), then 8 rounds (`ROUNDS`) of sequential impulses with

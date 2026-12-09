@@ -4,8 +4,9 @@
 // falling chunks, and debris — into a 2-cascade texel-snapped orthographic directional
 // shadow map (`1024 x 1024 x 2`, `depth32float`) so dynamic objects cast crisp, shimmer-free
 // sun shadows onto the static world and onto each other:
-//   - Cascade 0 (near): 480 cells (48 m) radius around the eye
-//   - Cascade 1 (mid):  1600 cells (160 m) radius around the eye
+//   - Cascade 0 (near): 220 cells (22 m) radius around the eye: 4.3 cm texels at 1024 (#810, was 48 m / 9.4 cm),
+//     so a low sun's long shadow of the player's car is crisp and anchored to its wheels across the lane lines
+//   - Cascade 1 (mid):  1100 cells (110 m) radius around the eye (#810, was 160 m)
 //   - Texel snapping in light-space (U, V, S) prevents edge crawl & shimmer during smooth driving
 //   - Depth-only instanced OBB/proxy box caster pipeline (up to 2,048 boxes in 1 draw call)
 //   - Depth-only rigid triangle-list mesh caster (`drawMesh`) + `pieces.ts` merged-face caster (`drawPieceFaces`)
@@ -22,7 +23,7 @@ export type Quat = readonly [number, number, number, number]
 
 export const DEFAULT_SHADOW_RESOLUTION = 1024
 export const SHADOW_CASCADE_COUNT = 2 as const
-export const DEFAULT_CASCADE_RADII: readonly [number, number] = [480, 1600]
+export const DEFAULT_CASCADE_RADII: readonly [number, number] = [220, 1100]
 export const DEFAULT_CASCADE_DEPTH_HALVES: readonly [number, number] = [2400, 4800]
 export const MAX_BOX_CASTERS = 2048
 export const MAX_MESH_DRAWS = 1024
@@ -38,7 +39,7 @@ const MESH_PAYLOAD_FLOATS = 16
 const MESH_PAYLOAD_BYTES = MESH_PAYLOAD_FLOATS * 4
 
 export interface DynamicShadowOptions {
-  /** Half-width/height of Cascade 0 and Cascade 1 in world cells (default `[480, 1600]`, i.e. 48 m and 160 m). */
+  /** Half-width/height of Cascade 0 and Cascade 1 in world cells (default `[220, 1100]`, i.e. 22 m and 110 m). */
   readonly cascadeRadii?: readonly [number, number]
   /** Half-depth span along the sun ray for each cascade in world cells (default `[2400, 4800]`). */
   readonly cascadeDepthHalves?: readonly [number, number]
@@ -68,6 +69,11 @@ export interface DynamicShadowStats {
   readonly meshDraws: number
   readonly texelSizes: readonly [number, number]
   readonly cascadeRadii: readonly [number, number]
+  /**
+   * Light-space half-size (cells) within which a receiver reads cascade 0 alone: the start of the 0→1 cross-fade
+   * band, exactly as `sampleDynamicSunShadow` computes it. A caster wholly inside it need not be drawn into cascade 1.
+   */
+  readonly cascade0Alone: number
   readonly snappedOrigins: readonly [readonly [number, number, number], readonly [number, number, number]]
   readonly sunDir: readonly [number, number, number]
 }
@@ -157,138 +163,8 @@ export interface DynamicShadows {
  *   - `@binding(start + 1)` `dynShadowTex`: `texture_depth_2d_array`
  *   - `@binding(start + 2)` `dynShadowCmp`: `sampler_comparison`
  */
-export function dynamicShadowBindings(group: number, startBinding = 0): string {
-  return /* wgsl */ `
-@group(${group}) @binding(${startBinding}) var<uniform> dynShadow: DynShadowUniforms;
-@group(${group}) @binding(${startBinding + 1}) var dynShadowTex: texture_depth_2d_array;
-@group(${group}) @binding(${startBinding + 2}) var dynShadowCmp: sampler_comparison;
-`
-}
-
-/**
- * Shared WGSL struct definitions for cascade projection (used by caster & receiver shaders).
- */
-const DYN_SHADOW_STRUCTS_WGSL = /* wgsl */ `
-struct DynShadowCascade {
-  // xyz: texel-snapped world origin (cells), w: 1.0 / radius
-  originInvR: vec4f,
-  // xyz: light-space right axis U, w: texelSize (cells)
-  axisUTexel: vec4f,
-  // xyz: light-space up axis V, w: 1.0 / (2.0 * depthHalf)
-  axisVInvDepth: vec4f,
-  // xyz: light-space toward-sun axis S, w: depthHalf (cells)
-  axisSDepthHalf: vec4f,
-}
-
-struct DynShadowUniforms {
-  // x: active (1.0 active, 0.0 empty), y: resolution, z: invResolution, w: cascadeBlendFraction
-  params: vec4f,
-  // xyz: unit sun direction (toward sun), w: pcfRadiusTexels
-  sunPcf: vec4f,
-  // x: normalBiasBase (texels), y: normalBiasSlope (texels), z: depthBiasTexels, w: outerFadeFraction
-  biasParams: vec4f,
-  cascades: array<DynShadowCascade, 2>,
-}
-`
-
-/**
- * Reusable Safari-safe WGSL sampling library for dynamic-object directional shadows.
- *
- * Requires `dynamicShadowBindings(group, startBinding)` in the host shader module.
- * Uses `textureSampleCompareLevel` (explicitly verified Safari-safe inside branches & loops)
- * with a deterministic 4-tap rotated-grid PCF kernel (each tap hardware 2x2 bilinear PCF),
- * normal-offset receiver bias, and smooth Cascade 0 -> Cascade 1 cross-fade.
- *
- * Exports:
- *   - `sampleDynamicSunShadow(worldPos: vec3f, worldNormal: vec3f) -> f32`
- *     Returns `1.0` (fully lit) to `0.0` (in dynamic shadow); combine with static sun shadows
- *     as `min(staticSunShadow, sampleDynamicSunShadow(worldPos, worldNormal))`.
- */
-export const DYNAMIC_SHADOW_WGSL = /* wgsl */ `
-${DYN_SHADOW_STRUCTS_WGSL}
-
-// Deterministic 4-tap rotated-grid PCF offsets (N-Queens pattern; world-stable across camera moves).
-const DYN_SHADOW_PCF = array<vec2f, 4>(
-  vec2f(-0.375, -0.875),
-  vec2f( 0.875, -0.375),
-  vec2f(-0.875,  0.375),
-  vec2f( 0.375,  0.875),
-);
-
-fn dynShadowProject(c: DynShadowCascade, worldPos: vec3f) -> vec3f {
-  let rel = worldPos - c.originInvR.xyz;
-  let ndcX = dot(rel, c.axisUTexel.xyz) * c.originInvR.w;
-  let ndcY = dot(rel, c.axisVInvDepth.xyz) * c.originInvR.w;
-  let depth = (c.axisSDepthHalf.w - dot(rel, c.axisSDepthHalf.xyz)) * c.axisVInvDepth.w;
-  return vec3f(ndcX * 0.5 + 0.5, 0.5 - ndcY * 0.5, depth);
-}
-
-fn dynShadowSampleCascade(layer: i32, worldPos: vec3f, worldNormal: vec3f) -> f32 {
-  let c = dynShadow.cascades[layer];
-  let ndotl = clamp(dot(worldNormal, dynShadow.sunPcf.xyz), 0.0, 1.0);
-  let sinTheta = sqrt(max(1.0 - ndotl * ndotl, 0.0));
-  let texelSize = c.axisUTexel.w;
-  let nOffset = texelSize * (dynShadow.biasParams.x + dynShadow.biasParams.y * sinTheta);
-  let biasedPos = worldPos + worldNormal * nOffset;
-  let proj = dynShadowProject(c, biasedPos);
-  let depthBias = texelSize * dynShadow.biasParams.z * c.axisVInvDepth.w;
-  let refDepth = proj.z - depthBias;
-  if (refDepth <= 0.0 || refDepth >= 1.0) {
-    return 1.0;
-  }
-  let invRes = dynShadow.params.z;
-  let pcfStep = dynShadow.sunPcf.w * invRes;
-  let uvMin = vec2f(invRes * 0.5);
-  let uvMax = vec2f(1.0 - invRes * 0.5);
-  var sum = 0.0;
-  for (var i = 0u; i < 4u; i = i + 1u) {
-    let uv = clamp(proj.xy + DYN_SHADOW_PCF[i] * pcfStep, uvMin, uvMax);
-    sum += textureSampleCompareLevel(dynShadowTex, dynShadowCmp, uv, layer, refDepth);
-  }
-  return sum * 0.25;
-}
-
-fn sampleDynamicSunShadow(worldPos: vec3f, worldNormal: vec3f) -> f32 {
-  if (dynShadow.params.x < 0.5 || dynShadow.sunPcf.y <= 0.005) {
-    return 1.0;
-  }
-  let c0 = dynShadow.cascades[0];
-  let rel0 = worldPos - c0.originInvR.xyz;
-  let ext0 = max(abs(dot(rel0, c0.axisUTexel.xyz)), abs(dot(rel0, c0.axisVInvDepth.xyz))) * c0.originInvR.w;
-
-  let c1 = dynShadow.cascades[1];
-  let rel1 = worldPos - c1.originInvR.xyz;
-  let ext1 = max(abs(dot(rel1, c1.axisUTexel.xyz)), abs(dot(rel1, c1.axisVInvDepth.xyz))) * c1.originInvR.w;
-
-  let margin = max(dynShadow.sunPcf.w + 1.0, 2.0) * dynShadow.params.z;
-  let edge1 = 1.0 - margin;
-  if (ext1 >= edge1) {
-    return 1.0;
-  }
-
-  let edge0 = 1.0 - margin;
-  let blendStart = max(0.0, edge0 - dynShadow.params.w);
-
-  var vis = 1.0;
-  if (ext0 <= blendStart) {
-    vis = dynShadowSampleCascade(0, worldPos, worldNormal);
-  } else if (ext0 < edge0) {
-    let s0 = dynShadowSampleCascade(0, worldPos, worldNormal);
-    let s1 = dynShadowSampleCascade(1, worldPos, worldNormal);
-    let blend = smoothstep(blendStart, edge0, ext0);
-    vis = mix(s0, s1, blend);
-  } else {
-    vis = dynShadowSampleCascade(1, worldPos, worldNormal);
-  }
-
-  let fadeStart = max(0.0, edge1 - dynShadow.biasParams.w);
-  if (ext1 > fadeStart) {
-    let fade = smoothstep(fadeStart, edge1, ext1);
-    vis = mix(vis, 1.0, fade);
-  }
-  return vis;
-}
-`
+import { DYN_SHADOW_STRUCTS_WGSL } from './march-shade-wgsl.ts'
+export { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './march-shade-wgsl.ts'
 
 const CASTER_WGSL = /* wgsl */ `
 ${DYN_SHADOW_STRUCTS_WGSL}
@@ -435,6 +311,9 @@ export async function createDynamicShadows(
   const pcfRadiusTexels = options.pcfRadiusTexels ?? 1.25
   const cascadeBlendFraction = options.cascadeBlendFraction ?? 0.15
   const outerFadeFraction = options.outerFadeFraction ?? 0.12
+  // The biases are in texels, so they shrink with the cascade (#810: 4.3 cm texels at 22 m): a car's shadow keeps its
+  // contact with the road, and the caster's own surfaces keep the same margin against acne at any radius. A low sun
+  // only lengthens the shadow; the slope term already grows with the receiver's angle to it.
   const normalBiasBase = options.normalBiasBase ?? 0.25
   const normalBiasSlope = options.normalBiasSlope ?? 0.65
   const depthBiasTexels = options.depthBiasTexels ?? 0.35
@@ -696,6 +575,8 @@ export async function createDynamicShadows(
   uniformData[9] = normalBiasSlope
   uniformData[10] = depthBiasTexels
   uniformData[11] = outerFadeFraction
+  // `sampleDynamicSunShadow`'s blendStart: 1 - max(pcf + 1, 2) / res - blend, in units of cascade 0's radius.
+  const cascade0Alone = cascadeRadii[0] * Math.max(0, 1 - Math.max(pcfRadiusTexels + 1, 2) / res - cascadeBlendFraction)
 
   function updateView(eye: Vec3, sunDir: Vec3): void {
     const len = Math.hypot(sunDir[0], sunDir[1], sunDir[2])
@@ -991,6 +872,7 @@ export async function createDynamicShadows(
       meshDraws,
       texelSizes: [texelSizes[0], texelSizes[1]],
       cascadeRadii,
+      cascade0Alone,
       snappedOrigins: [
         [origins[0][0], origins[0][1], origins[0][2]],
         [origins[1][0], origins[1][1], origins[1][2]],

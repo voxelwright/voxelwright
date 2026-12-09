@@ -29,7 +29,7 @@ await test('every knob has a range, a step and a default inside it; keys are uni
     assert.ok(k.min < k.max && k.step > 0 && k.default >= k.min && k.default <= k.max, `${k.key} range`)
     assert.ok(k.label && k.hint && k.group, `${k.key} words`)
   }
-  for (const wanted of ['tireGrip', 'driftBias', 'steerCurve', 'chaseSpring', 'chaseFov', 'motionBlur', 'neonIntensity', 'duckGain']) {
+  for (const wanted of ['tireGrip', 'driftBias', 'steerCurve', 'chaseSpring', 'chaseFov', 'chaseDistance', 'chaseHeight', 'chasePitch', 'motionBlur', 'neonIntensity', 'duckGain']) {
     assert.ok(KNOB_KEYS.includes(wanted), `knob ${wanted}`)
   }
 })

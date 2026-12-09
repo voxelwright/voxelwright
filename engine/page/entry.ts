@@ -46,7 +46,9 @@ export interface EntryTarget {
   yaw?: number
 }
 
-export interface EntryNeeds extends ExploreNeeds {
+export interface EntryNeeds extends Omit<ExploreNeeds, 'board' | 'boards'> {
+  board?: ExploreNeeds['board']
+  boards?: ExploreNeeds['boards']
   map: MapSystem | null
   /** Triggers lazy MAP1 load if not already requested; resolves true when `map.ready` becomes true. */
   ensureMap(): Promise<boolean>
@@ -80,6 +82,12 @@ export interface Arrival {
   landed?(at: { at: V3; yaw: number }, spotted: boolean): void
   /** Whether what stands round the place (squares, shops, their tables and planters) is all built: the map waits for it before it gives way. */
   settled?(): boolean
+  /**
+   * Whether the game is loaded enough to be played (its pieces, its shaders, the last car): the map waits under the
+   * loader for it, and for the place itself, before it is shown, so that the player can play the moment they are down
+   * (owner, 2026-12-09). Without it the map is shown as soon as it is drawn.
+   */
+  playable?(): boolean
   /** Each drop of the camera begins (its number from 0): a sound. */
   drop?(i: number): void
   /** The player is down and the title is up: what is theirs round them may be pointed out. */
@@ -102,6 +110,8 @@ export interface EntryController {
   cancelDive(): void
   /** Returns to the Ina Coolbrith Park first view cleanly. */
   back(): Promise<void>
+  /** Furnishes realm UI controls once `realm-ui.ts` mounts if the player is already in the realm. */
+  syncUi(): void
   /** `Explore` interface wired into `main.ts` (`engine.explore`). */
   readonly explore: Explore
 }
@@ -240,14 +250,14 @@ const mix3 = (a: readonly number[], b: readonly number[], t: number): V3 => [
 ]
 
 export function createEntry(o: EntryNeeds): EntryController {
-  const { board, pose } = o
+  const { pose } = o
   const still = matchMedia('(prefers-reduced-motion: reduce)')
   const style = document.createElement('style')
   style.textContent = STYLE
   document.head.append(style)
 
   let state: Explore['state'] = o.first.engaged ? 'in' : 'idle'
-  const times = { armed: 0, went: 0, loaded: 0, settled: 0, waited: 0 }
+  const times = { armed: 0, went: 0, loaded: 0, shown: 0, settled: 0, waited: 0 }
   let resolvedStand = { x: DEFAULT_TARGET.x * M, z: DEFAULT_TARGET.z * M, yaw: DEFAULT_TARGET.yaw }
   let activeRun: Promise<void> | null = null
   let cancelRun: (() => void) | null = null
@@ -492,6 +502,9 @@ export function createEntry(o: EntryNeeds): EntryController {
 
   const skipping = (since: number, allowMapKey: boolean, cut: () => void) => {
     const skip = (e: Event) => {
+      // Never swallow taps/keys aimed at visible UI dialogs, Settings, or failure cards.
+      // (Nor the loader's own buttons: Skip, Reload.)
+      if (e.target instanceof Element && e.target.closest('#loading, #realm-sky, #realm .fold, .vw-fail, dialog[open], [popover]:popover-open')) return
       const key = e instanceof KeyboardEvent ? e : null
       if (key && (['Shift', 'Control', 'Alt', 'Meta'].includes(key.key) || key.ctrlKey || key.metaKey || key.altKey || /^F\d+$/.test(key.key))) return
       // During Map Visit fast-travel, let plain `M` pass through to reopen the map cleanly (cancelling the dive).
@@ -508,17 +521,22 @@ export function createEntry(o: EntryNeeds): EntryController {
   }
 
   // ── 3D Map-to-Reality Optical Dive (World Entry & Map Visit) ──
-  const runMapDive = async (target: EntryTarget, fromMap?: MapCameraSnapshot): Promise<void> => {
+  const runMapDive = async (target: EntryTarget, fromMap?: MapCameraSnapshot, onShown?: () => void): Promise<void> => {
     // The trip is asked for: a Cleave under way is over now, not when the eye lands (#332). The mover's world goes
     // to the place at once (`warmSpot`), and a strike stepped on during the trip cut where it no longer is.
     o.jumped()
     cancelRun?.()
+    o.ui?.fold(true)
     if (o.map?.picking) o.map.closeEntry()
     o.prewarmShared?.()
     let cancelled = false
     const stops: (() => void)[] = []
     let resolvePending: (() => void) | null = null
     const entering = !o.first.engaged
+    const hideChrome = Boolean(onShown)
+    let shownCalled = false
+    const notifyShown = () => { if (!shownCalled) { shownCalled = true; onShown?.() } }
+    const arriving = (on: boolean) => document.documentElement.classList.toggle('arriving', on)
 
     const cleanup = () => {
       if (cancelled) return
@@ -528,6 +546,8 @@ export function createEntry(o: EntryNeeds): EntryController {
       o.focus(null)
       o.map?.setDive(null)
       setGoing(false)
+      if (hideChrome) arriving(false)
+      notifyShown()
       if (o.first.engaged) {
         o.setFov(openFov())
         state = 'in'
@@ -542,6 +562,7 @@ export function createEntry(o: EntryNeeds): EntryController {
 
     state = 'going'
     setGoing(true)
+    if (hideChrome) arriving(true)
     times.went = performance.now()
     o.alight()
     if (o.me.on) o.me.walk(false)
@@ -559,6 +580,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       stage.setAttribute('role', 'status')
       stage.setAttribute('aria-live', 'polite')
       document.body.append(held, stage)
+      notifyShown()
       let waitTimer: ReturnType<typeof setTimeout> | undefined
       const timedOut = new Promise<void>((r) => {
         waitTimer = setTimeout(r, 4500)
@@ -581,6 +603,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       times.loaded = times.settled = performance.now()
       state = 'in'
       setGoing(false)
+      if (hideChrome) arriving(false)
       if (entering) o.first.engage()
       furnishRealm()
       showTitle(destName, entering ? 'San Francisco' : '')
@@ -670,6 +693,7 @@ export function createEntry(o: EntryNeeds): EntryController {
         o.focus(null)
         o.map?.setDive(null)
         setGoing(false)
+        if (hideChrome) arriving(false)
         for (const s of stops.splice(0)) s()
         // (Only ever called once there is footing: the skip and the swing wait for it.)
         spawnAtSpot(spot!)
@@ -697,6 +721,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       o.shot({
         after() {
           if (cancelled) return
+          notifyShown()
           const now = performance.now()
           const elapsed = (now - began) / 1000
 
@@ -775,6 +800,7 @@ export function createEntry(o: EntryNeeds): EntryController {
   const runArrival = async (a: Arrival): Promise<void> => {
     o.jumped()
     cancelRun?.()
+    o.ui?.fold(true)
     if (o.map?.picking) o.map.closeEntry()
     o.prewarmShared?.()
     let cancelled = false
@@ -783,6 +809,9 @@ export function createEntry(o: EntryNeeds): EntryController {
     const entering = !o.first.engaged
     const g = a.goal
     const arriving = (on: boolean) => document.documentElement.classList.toggle('arriving', on)
+    // (Said once: when the map is shown, or else when the arrival ends or is cancelled before it was.)
+    let toldShown = false
+    const tellShown = () => { if (!toldShown) { toldShown = true; a.shown?.() } }
     const cleanup = () => {
       if (cancelled) return
       cancelled = true
@@ -793,12 +822,11 @@ export function createEntry(o: EntryNeeds): EntryController {
       setGoing(false)
       arriving(false)
       if (o.first.engaged) { o.setFov(openFov()); state = 'in' } else { o.setFov(o.home().fov); state = 'idle' }
-      a.shown?.()
+      tellShown()
       resolvePending?.()
       resolvePending = null
     }
     cancelRun = cleanup
-    state = 'going'
     setGoing(true)
     arriving(true)
     times.went = performance.now()
@@ -808,10 +836,11 @@ export function createEntry(o: EntryNeeds): EntryController {
     const streamP = warmSpot(g.x, g.z)
     let streamDone = false
     void streamP.then(() => { streamDone = true; times.loaded ||= performance.now() })
-    // The arrival opens on the map: it waits for it (it is fetched as the page loads), and without it is the dive.
-    const mapOk = await Promise.race([o.ensureMap(), new Promise<false>((r) => setTimeout(() => r(false), 9000))])
+    // The arrival opens on the map: wait generously for `map.bin` on slow mobile connections while `#loading` stays up
+    // (resolve early if `ensureMap()` itself reports fetch failure), falling back to the dive only if the map cannot load.
+    const mapOk = await Promise.race([o.ensureMap(), new Promise<false>((r) => setTimeout(() => r(false), 25_000))])
     if (cancelled) return
-    if (!mapOk || !o.map?.ready) { cancelRun = null; arriving(false); a.shown?.(); return runMapDive({ x: g.x, z: g.z, name: g.name, yaw: g.yaw }) }
+    if (!mapOk || !o.map?.ready) { cancelRun = null; return runMapDive({ x: g.x, z: g.z, name: g.name, yaw: g.yaw }, undefined, a.shown) }
 
     // Where they will be: the goal itself where a saved place has footing, else the nearest clear street place; and
     // what they are doing near there (a seat, a shop's front), found as soon as the tiles are in, so that the last
@@ -839,6 +868,8 @@ export function createEntry(o: EntryNeeds): EntryController {
     // The map never turns (a drifting opening, then drops straight down); the swing into the body turns to their facing.
     let plan: Drop[] = []
     const OPEN = reduced ? 1.0 : 1.3, OPEN_MOST = 2.6, SWING = 1.3, WAIT_MOST = 3.2
+    /** The longest the loader is held over the map for the place and the game to be ready (s): past it, the map is shown as things are. */
+    const HOLD_MOST = 45
     let yawNow = a.from.yaw
     const pinName = () => (placeName && g.pin && g.pin !== g.name ? `${g.pin} · ${placeName}` : g.pin ?? g.name)
     const aspect = () => Math.max(0.4, (o.canvas.clientWidth || innerWidth) / Math.max(1, o.canvas.clientHeight || innerHeight))
@@ -870,11 +901,18 @@ export function createEntry(o: EntryNeeds): EntryController {
       return { cx: p.cx + (q.cx - p.cx) * e, cz: p.cz + (q.cz - p.cz) * e, yaw: p.yaw + turnTo(p.yaw, q.yaw) * e, tilt: p.tilt + (q.tilt - p.tilt) * e, span: p.span * Math.pow(q.span / p.span, e) }
     }
     show(a.from, 1)
+    // Enter `'going'` only once the camera is placed at the overhead map (`show(a.from, 1)`), never while awaiting deferred `map.bin` (#840).
+    state = 'going'
 
     await new Promise<void>((resolve) => {
       resolvePending = resolve
       // Segments: the opening (-1), each drop, then the swing into the body.
       let seg = -1, began = performance.now(), cutRequested = false, waited = 0, last = began
+      // Until the map is shown (`a.shown`), the loader is over it: the map stands still under it, and the opening's
+      // time starts once it is seen.
+      let hidden = true
+      /** Everything the player will need the moment they are down: ground to stand on, the street round it drawn, the squares built, the game loaded. */
+      const ready = () => !a.playable || (streamDone && !!standing() && nearDone && (a.settled?.() ?? true) && a.playable())
       let swingFrom: { at: V3; yaw: number; pitch: number; fov: number } | null = null
       /** Where the swoop's arc bends (homecoming.ts `swoopBend`): round what stands near the player (a trunk, a crown), not through it. */
       let bend: V3 | null = null, swoopEnd: V3 | null = null
@@ -902,7 +940,7 @@ export function createEntry(o: EntryNeeds): EntryController {
         if (entering) o.first.engage()
         furnishRealm()
         cancelRun = null
-        a.shown?.()
+        tellShown()
         a.here?.()
         resolve()
       }
@@ -922,7 +960,8 @@ export function createEntry(o: EntryNeeds): EntryController {
         seg = plan.length
         began = performance.now()
       }
-      stops.push(skipping(times.went, false, () => { cutRequested = true; if (streamDone && standing()) { if (!swingFrom) down(); finish() } }))
+      // (Not while the loader is held over the map: a tap there lands no one before what they need is in.)
+      stops.push(skipping(times.went, false, () => { if (hidden) return; cutRequested = true; if (streamDone && standing()) { if (!swingFrom) down(); finish() } }))
       o.shot({
         after() {
           if (cancelled) return
@@ -930,11 +969,20 @@ export function createEntry(o: EntryNeeds): EntryController {
           last = now
           if (streamDone) standing()
           if (seg === -1) {
+            if (hidden) {
+              show({ ...a.from, yaw: yawNow }, 1)
+              // (The map has drawn over the canvas, and what the player will need is in: the loader and cover over the page may dissolve now.)
+              if ((t > 0.15 && ready()) || t > HOLD_MOST) {
+                hidden = false
+                times.shown = now
+                tellShown()
+                began = now
+              }
+              return
+            }
             // The opening: the map over downtown, drifting round a little as it waits (and finds where they will be).
             yawNow += 0.05 * dt
             show({ ...a.from, yaw: yawNow }, 1)
-            // (The map has drawn for a while now: the cover over the page may go.)
-            if (t > 0.3) a.shown?.()
             if ((t >= OPEN && (stood || t >= OPEN_MOST)) || cutRequested) {
               plan = drops({ ...a.from, yaw: yawNow }, { x: g.x, z: g.z, yaw: yawNow }, reduced)
               seg = 0; began = now; a.drop?.(0)
@@ -1108,6 +1156,7 @@ export function createEntry(o: EntryNeeds): EntryController {
     visit,
     cancelDive,
     back,
+    syncUi() { if (state === 'in') furnishRealm() },
     explore: exploreApi,
   }
 }
