@@ -83,7 +83,7 @@ function recordingDevice() {
           texture.cells[((z + origin[2]) * th + y + origin[1]) * tw + x + origin[0]] = data[z * rowsPerImage * bytesPerRow + y * bytesPerRow + x]
         }
       },
-      onSubmittedWorkDone: () => Promise.resolve(),
+      onSubmittedWorkDone: () => new Promise(() => {}),
     },
   }
   return { device, made, written, sent: () => cellsSent, writes: (label) => writes.get(label) ?? 0 }
@@ -115,10 +115,13 @@ async function withRenderer(run) {
     const skin = renderer.forkSkin(root, 'car:1', 2)
     const view = { vp: new Float32Array(16), eye: [0, 0, 0], sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1],
       ambient: [.2, .2, .2, 1], tubeAnchor: [0, 0, 0], tubeLights: {}, knobs: {}, lighting: { globals: {}, sunMap: {}, localLights: {} } }
-    const frame = (live, more) => {
+    // `inFlight`: the frame is submitted and the GPU never says it is done, as in a page where the next frame is
+    // prepared before the last has finished; otherwise it is let go at once.
+    const frame = (live, more, inFlight = false) => {
       const instance = { skin, worldMat: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 5, 1], ...(live ? { live } : {}), ...more }
       const before = rec.sent()
-      renderer.prepare(view, { width: 64, height: 64, format: 'rgba16float' }, { ndcJitter: [0, 0], writeVelocity: true, main: true }, [instance]).discard()
+      const made = renderer.prepare(view, { width: 64, height: 64, format: 'rgba16float' }, { ndcJitter: [0, 0], writeVelocity: true, main: true }, [instance])
+      if (inFlight) made.submitted(); else made.discard()
       return rec.sent() - before
     }
     await run({ renderer, skin, kinds, frame, rec, liveTextures: () => rec.made.slice(loaded) })
@@ -143,11 +146,12 @@ test('a blow sends only its own box when the car was filled ahead, and the car d
     const live = liveTextures().filter((t) => !t.destroyed)
     assert.equal(live.length, 1, 'the car draws from one live texture')
     assert.deepEqual(asKinds(live[0]), binary(after), 'it holds exactly the struck kinds, as a whole write would')
-    // The next blow writes its own box into the same texture, as before.
+    // The next blows write their own box into the same texture, even while the frame before is still on the GPU.
+    frame({ kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: kinds }, undefined, true)
     const again = after.slice(); again[at(20, 19, 15)] = 0
-    const next = frame({ kinds: again, size: SIZE, origin: [0, 0, 0], revision: 2, dirty: { low: [20, 19, 15], size: [1, 1, 1] } })
-    assert.equal(next, 1, 'a second blow sends its one cell')
-    assert.deepEqual(asKinds(live[0]), binary(again))
+    const next = frame({ kinds: again, size: SIZE, origin: [0, 0, 0], revision: 2, dirty: { low: [20, 19, 15], size: [1, 1, 1] } }, undefined, true)
+    assert.equal(next, 1, `a second blow, its last frame still on the GPU, sends its one cell (sent ${next})`)
+    assert.deepEqual(asKinds(liveTextures().filter((t) => !t.destroyed)[0]), binary(again))
   })
 })
 

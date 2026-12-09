@@ -4446,7 +4446,10 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
                 throw new RangeError('Invalid hero occupancy update')
               }
               const warm = state.warm
-              if (sameLayout && priorLive.gpu.exclusive) {
+              // In place even while a frame drawn from it is still on the GPU (it holds the texture until then): the queue
+              // runs this write after the work already sent, and no other skin shares a car's live texture. Asking for
+              // `exclusive` here made every revision after the first a new texture packed whole (#958).
+              if (sameLayout) {
                 const box = priorLive.revision+1 === live.revision ? dirty : undefined
                 writeVolume(device,priorLive.gpu.value,live.size,live.kinds,box)
                 occupancyWrites[box ? 'box' : 'whole']++
