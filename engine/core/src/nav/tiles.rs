@@ -557,8 +557,8 @@ impl TileCache {
                 let db = tile_dist_sq(bx, bz, fx, fz);
                 db.total_cmp(&da)
             });
-            // It stays in `dirty_set` (and counted dirty) until its bake commits.
-            let Some(key) = self.dirty_queue.pop() else { return false };
+            // It stays queued and dirty until its bake commits, so a whole rebake can still find it.
+            let Some(&key) = self.dirty_queue.last() else { return false };
             (key, true)
         } else {
             let r = radius_tiles.clamp(0, 16);
