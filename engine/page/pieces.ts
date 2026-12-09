@@ -1509,6 +1509,10 @@ export interface Pieces {
   debugView: PieceDebugView
   /** Diagnostic (`engine.off` `fineFar`, #957): pieces whose middle is farther than this from the eye, in world cells, are not drawn. Infinity draws all. */
   farCut: number
+  /** Pixels a length of one at a distance of one covers in the picture the pieces were last drawn into: its height over
+   *  twice the lens's half-angle tangent (as far.ts sizes its faces). 0 before the first. A cell of size s at distance d
+   *  is `s * focal / d` pixels across (#957, living.ts chooses a cabin's look by it). */
+  readonly focal: number
   warm?(): Promise<void>
 }
 
@@ -2201,6 +2205,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   let shaped = true
   let debugView: PieceDebugView = 'beauty'
   let farCut = Infinity
+  let focal = 0
   const self: Pieces = {
     detail(key, image, replace = false) {
       let layer = detailHeld.findIndex((d) => d.key === key)
@@ -2234,6 +2239,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     get debugView() { return debugView },
     set debugView(mode: PieceDebugView) { debugView = mode in DEBUG_VIEW_CODES ? mode : 'beauty' },
     get farCut() { return farCut },
+    get focal() { return focal },
     set farCut(cells: number) { farCut = cells > 0 ? cells : Infinity },
     list() { return liveList },
     get count() { return liveList.length },
@@ -2388,6 +2394,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       const jx = temporal?.ndcJitter[0] ?? 0
       const jy = temporal?.ndcJitter[1] ?? 0
       const aspect = to.size[0] / to.size[1]
+      focal = to.size[1] / (2 * view.tanHalf)
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
       const anchorX = Math.floor(ex / 64) * 64, anchorY = Math.floor(ey / 64) * 64, anchorZ = Math.floor(ez / 64) * 64
       const rx = view.right[0], ry = view.right[1], rz = view.right[2]

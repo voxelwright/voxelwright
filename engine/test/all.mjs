@@ -82,6 +82,7 @@ let checks = [
   ['stream-at-speed', 'node', ['test/stream-at-speed.mjs'], false, here, { noCore: true }],
   ['traversal-stutter', 'node', ['--test', 'test/traversal-stutter.mjs'], false, here, { noCore: true }],
   ['piece-refit-upload', 'node', ['test/piece-refit-upload.mjs'], false, here, { noCore: true }],
+  ['cabin-pixels', 'node', ['test/cabin-pixels.mjs'], false],
   ['refit-look', 'node', ['test/refit-look.mjs'], false],
   ['tidy-off-thread', 'node', ['test/tidy-off-thread.mjs'], false],
   ['pillars-ui', 'node', ['--test', 'test/pillars-ui.mjs'], false, here, { noCore: true }],

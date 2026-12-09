@@ -75,7 +75,7 @@ export interface LivingWiringDeps {
     onDrop?: () => void,
   ) => void
   readonly refitNow: boolean
-  readonly falling: Pick<Pieces, 'add' | 'refit'>
+  readonly falling: Pick<Pieces, 'add' | 'refit' | 'focal'>
   readonly smoke: Puffs
   readonly debris: Crumbs
   readonly roadTracks: Tracks
@@ -226,7 +226,8 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
         now: refitNow,
       })
     },
-    input: controls, hud: over, pose,
+    // (`?cabinpx=0`: the ridden car's cabin look drawn at any size, as before #957, for measuring what it costs.)
+    input: controls, hud: over, pose, ...(query.get('cabinpx') === '0' ? {} : { focal: () => falling.focal }),
     ground: (x, z) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M,
     world: far, made: getMade,
     ridden: (on) => {

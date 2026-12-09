@@ -401,6 +401,14 @@ export function factsLine(value: unknown): string {
   const top = pick('top_kmh'), sprint = pick('zero_to_100_s')
   return [top !== undefined ? `${Math.round(top)} km/h` : '', sprint !== undefined ? `0 to 100 in ${sprint.toFixed(1)} s` : ''].filter(Boolean).join(', ')
 }
+/**
+ * Whether a cabin look of `per` cells to a 10 cm cell, `away` 10 cm cells from the eye, is drawn in a picture of
+ * `focal` (pieces.ts `focal`): while one of its cells covers a pixel; once shown, until it covers under 0.8 (#957).
+ */
+export function cabinSeen(focal: number, per: number, away: number, shown: boolean): boolean {
+  const px = focal / (per * Math.max(away, 1))
+  return shown ? px >= 0.8 : px >= 1
+}
 /** Measured interior cabin envelope around a driver's seat (in vehicle local 10 cm body cells) so a seated rider stays strictly inside the roof, floorpan, and doors. */
 export interface CabinFit {
   /** Local seat floor anchor [x, y, z] where the seated figure's feet root sits. */
@@ -860,6 +868,8 @@ export function living(o: {
   hud: Hud
   /** The eye: metres, and which way it looks; `tilt` turns its whole frame (main.ts `view`), as it does in the seat. */
   pose: { x: number; y: number; z: number; yaw: number; pitch: number; tilt?: [number, number, number, number] }
+  /** Pixels a metre covers a metre away in the picture as drawn (pieces.ts `focal`): what a cabin's look is chosen by. */
+  focal?: () => number
   /** Draws a block of finer cells as a piece (pieces.ts), for a thing's fine look: placed each frame where the body is. */
   look?: (kinds: Uint16Array, size: [number, number, number], opts?: { smooth?: boolean; fallback?: Uint16Array; surface?: Uint32Array }) => Piece
   /** Updates an existing fine-look Piece in place after local skin destruction or repair (#584). */
@@ -922,6 +932,8 @@ export function living(o: {
   const M = 10
   const things: Thing[] = [], waiting: { making: Making; done: (thing: Thing) => void }[] = [], struck: Struck[] = []
   let riding: Thing | null = null, near: Thing | null = null
+  /** Whether the ridden car's cabin look is drawn (`follow`, by the size of its cells in the picture, #957). */
+  let cabinShown = true
   // The eye that rides: how much of the way back it is (0 to 1), and what it is kept out of.
   let room = 1, was: number[] | null = null
   const stands = standsBy(o.kind)
@@ -1973,11 +1985,23 @@ export function living(o: {
       }
     }
     const ex = o.pose.x * M, ey = o.pose.y * M, ez = o.pose.z * M
+    const focal = o.focal?.() ?? 0
     for (const [thing, worn] of looks) {
       const body = o.piece(thing.id)
       // Its own cells are not drawn while it wears a look; broken, its pieces are drawn as they are.
       if (body) body.cell = 0
-      const farInterior = body && thing !== riding && ((body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2) > 120 * 120
+      const away = body ? Math.sqrt((body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2) : 0
+      // The cabin's own look (its seats and dash, cells of 1.25 cm): past 12 m it is not drawn. The ridden car's is
+      // drawn while one of its cells covers a pixel of the picture as drawn (#957): always from the seat; from the
+      // chase camera 6 to 7 m back at a render scale of 0.5 (360 rows) a cell is half a pixel, seen through the glass,
+      // and its 200,000 faces were 30% of the frame's. (Shown again over 1 pixel, left out under 0.8, so a camera
+      // that sways at the edge does not make it come and go.)
+      let farInterior = body !== undefined && thing !== riding && away > 120
+      if (body && thing === riding && focal > 0) {
+        const per = worn.find((w, i) => i > 0 && w.per > 4)?.per
+        if (per) cabinShown = cabinSeen(focal, per, away, cabinShown)
+        farInterior = !cabinShown
+      }
       const driveable = (thing.controls ?? 'drive') === 'drive'
       const isParked = driveable ? (thing === riding ? false : (thing.parked ?? true)) : undefined
       const strobesOn = driveable ? (thing === riding ? (Boolean(worn[0]?.piece.hero?.liveryOn) && policeHornSiren.sirenOn) : (thing.strobes ?? false)) : undefined
