@@ -329,16 +329,25 @@
       "summary": "Browser/webview fallback, new logo/favicon/OG card, Cloudflare viral cost protection, staging auto-deploy vs manual prod release, F8 feedback.",
       "gates": [
         "npm --prefix deploy test",
-        "npm --prefix site run check"
+        "npm --prefix site run check",
+        "node engine/test/public-launch.mjs"
       ],
       "watchedPaths": [
         "deploy/",
         ".github/workflows/deploy.yml",
-        "engine/page/loading.html"
+        "engine/page/boards-gate.ts",
+        "engine/page/first.ts",
+        "engine/page/loading.html",
+        "engine/page/main.ts",
+        "engine/page/main/boot.ts",
+        "engine/page/main/fail-card.ts",
+        "engine/page/main/frame-loop.ts",
+        "engine/page/main/racing-boot.ts",
+        "engine/page/local.ts"
       ],
       "subchecks": [
         { "id": "public-fallback", "text": "Friendly WebGPU fallback for unsupported browsers & social in-app webviews", "done": false },
-        { "id": "public-branding", "text": "Updated voxels.world logo, favicon & social share OG image", "done": false },
+        { "id": "public-branding", "text": "Voxel globe favicon, Vox Zakon voxels.world wordmark and branded social share image", "done": false },
         { "id": "public-cloudflare-audit", "text": "Cloudflare setup, caching, asset delivery & viral billing-spike audit completed", "done": false },
         { "id": "public-deploy-split", "text": "Auto-deploy main to dev/staging; manual workflow_dispatch for prod + release notes", "done": false },
         { "id": "public-feedback", "text": "In-game bug report button (F8) cleanly active & dev banners stripped from prod", "done": false }

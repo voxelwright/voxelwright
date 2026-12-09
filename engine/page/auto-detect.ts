@@ -530,7 +530,7 @@ export interface AutoSettlerConfig {
   readonly cpuBoundShare: number
   /** Cooldown (ms) after a downshift before evaluating the new tier. */
   readonly cooldownMs: number
-  /** Maximum automatic downshifts allowed in one session. */
+  /** Maximum automatic downshifts allowed in one session (3: Ultra may come down to Min). */
   readonly maxDownshifts: number
 }
 
@@ -543,7 +543,7 @@ export const AUTO_SETTLER_DEFAULTS: AutoSettlerConfig = {
   lateShareTrigger: 0.35,
   cpuBoundShare: 0.65,
   cooldownMs: 5000,
-  maxDownshifts: 2,
+  maxDownshifts: 3,
 }
 
 /** Allocation-free per-frame snapshot passed from `main.ts` / `res-governor.ts` into `AutoSettler.update`. */
@@ -564,10 +564,23 @@ export interface AutoSettlerSample {
   readonly budgetMs: number
   readonly lateShare: number
   readonly workCpuMs: number
+  /**
+   * The governor gave the picture back because its floor, every step shed, does not hold the mode's frame
+   * (res-governor.ts `given`, #941): the tier does not fit, wherever the scale has climbed back to under the lock.
+   */
+  readonly given?: boolean
+  /** The governor reads the frame's whole GPU cost (res-governor.ts `whole`), not late intervals alone. */
+  readonly whole?: boolean
 }
 
 export interface AutoSettler {
   readonly downshifts: number
+  /** Eligible play counted (ms), and how long the tier has looked exhausted (ms): what a check reads to say why it did or did not step down. */
+  readonly activeMs: number
+  readonly floorMs: number
+  /** Eligible play the frame was called the thread's (ms), and play that looked exhausted (ms), over the session. */
+  readonly cpuBoundMs: number
+  readonly exhaustedMs: number
   /** Feeds one frame's governor telemetry. Returns the next lower tier when a downshift should occur, else `null`. */
   update(sample: AutoSettlerSample): AutoQualityTier | null
   /** Resets timers and session downshift budget (call after manual Settings Auto-detect click). */
@@ -587,11 +600,26 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
   let floorMs = 0
   let cooldownMs = 0
   let downshifts = 0
+  let cpuBoundMs = 0, exhaustedMs = 0
+  let lastTier: AutoQualityTier | null = null
 
   return {
     get downshifts() { return downshifts },
+    get activeMs() { return activeMs },
+    get floorMs() { return floorMs },
+    get cpuBoundMs() { return cpuBoundMs },
+    get exhaustedMs() { return exhaustedMs },
     update(s: AutoSettlerSample): AutoQualityTier | null {
-      if (!s.eligible || !s.driving || downshifts >= c.maxDownshifts) {
+      // Another tier (the settler's own step, or one the player chose) starts its dwell from nothing.
+      if (s.tier !== lastTier) { lastTier = s.tier; lowScaleMs = 0; floorMs = 0 }
+      // Not play (a menu, the map, a cold pipeline): the time is not counted. Where the GPU's whole cost is read, what
+      // was counted is kept (it was cleared, so a chase with a cold draw every few seconds never added up to a dwell,
+      // #941); on late intervals alone (a phone) it is cleared, as the late frames around such a frame are not trusted.
+      if (!s.eligible) {
+        if (!s.whole) { lowScaleMs = 0; floorMs = 0 }
+        return null
+      }
+      if (!s.driving || downshifts >= c.maxDownshifts) {
         lowScaleMs = 0
         floorMs = 0
         return null
@@ -616,8 +644,13 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
       if (activeMs < c.warmupMs) return null
 
       const budget = s.budgetMs > 0 ? s.budgetMs : 16.67
-      const cpuBound = s.workCpuMs > budget * c.cpuBoundShare
+      // The thread's work over its share of the frame is CPU-bound, unless the GPU's whole cost is both over the frame
+      // and longer than the thread's: then fewer pixels do buy the rate (#941: a Steam Deck's thread works 10 to 11 ms
+      // of every 16.7 at Ultra while its GPU takes 19 to 23, and the guard alone kept Ultra for the whole session).
+      const gpuLonger = !!s.whole && s.totalGpuMs > budget && s.totalGpuMs > s.workCpuMs
+      const cpuBound = s.workCpuMs > budget * c.cpuBoundShare && !gpuLonger
       if (cpuBound) {
+        cpuBoundMs += dt
         lowScaleMs = Math.max(0, lowScaleMs - dt * 2)
         floorMs = Math.max(0, floorMs - dt * 2)
         return null
@@ -634,7 +667,7 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
       const gpuExhausted = s.shed >= c.shedTrigger
         || s.lateShare > c.lateShareTrigger
         || (s.clocked && s.totalGpuMs > budget * 1.02)
-      if (atFloor && gpuExhausted) floorMs += dt
+      if ((atFloor && gpuExhausted) || s.given) { floorMs += dt; exhaustedMs += dt }
       else floorMs = Math.max(0, floorMs - dt * 2)
 
       if (lowScaleMs >= c.lowScaleDwellMs || floorMs >= c.floorDwellMs) {
@@ -647,6 +680,9 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
       return null
     },
     reset() {
+      lastTier = null
+      cpuBoundMs = 0
+      exhaustedMs = 0
       activeMs = 0
       lowScaleMs = 0
       floorMs = 0
