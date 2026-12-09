@@ -202,7 +202,7 @@ export const GOVERNOR_DEFAULTS: GovernorConfig = {
   staleFrames: 90,
   fitReadings: 3,
   fitWeight: 0.3,
-  fitSpan: 0.03,
+  fitSpan: 0.05,
 }
 
 /** One frame's signals (see the header). */
@@ -562,6 +562,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (panic) {
       panic = false
       changed = setScale(bound(Math.min(w, scale))) || changed
+      // (No fit across a panic drop: the scene has just changed, and a burst that passes would read as pixels saved.)
+      fitS = 0
     } else if (w < scale - c.quantum * 0.5 && costAt(scale) > aim(budget) * (1 + c.dropBand)) {
       raiseRun = 0
       if (sinceChange >= c.minChangeFrames) changed = setScale(bound(w)) || changed
