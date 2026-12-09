@@ -221,11 +221,11 @@ try {
   )
   check(blueState.hasVault === false, 'hasVaultAnim updates to false when replacement avatar lacks Vault Low Cover')
 
-  // 4. Regression 6: phone reading declines skinned claim so voxel figure draws the phone
+  // 4. Reading a phone keeps the skinned character (#1059: it used to hand the player back to the voxel figure).
   await page.evaluate(() => { globalThis.engine.me.phoneReading = true })
   await waitFrames(page, 4)
-  const phoneDrawn = await page.evaluate(() => globalThis.engine.avatar.status().drawnInstances)
-  check(phoneDrawn === 0, 'skinned renderer declines player during phoneReading so voxel figure draws the phone')
+  const phone = await page.evaluate(() => ({ drawn: globalThis.engine.avatar.status().drawnInstances, declined: globalThis.engine.avatar.status().declined }))
+  check(phone.drawn === 1 && !Object.keys(phone.declined ?? {}).length, `the player stays skinned while reading a phone (${phone.drawn} drawn, declined ${JSON.stringify(phone.declined)})`)
   await page.evaluate(() => { globalThis.engine.me.phoneReading = false })
   await waitFrames(page, 4)
 
@@ -279,11 +279,12 @@ try {
     e.folk.characters.setResidentRoster(slugs, [chef])
     globalThis.characterTestResidents = people
   }, { slugs, chef })
-  await page.waitForFunction(() => globalThis.engine.avatar.status().drawnInstances === 3, null, { timeout: 25_000 })
+  await page.waitForFunction(() => globalThis.engine.avatar.status().drawnInstances === 4, null, { timeout: 25_000 })
   const assigned = await page.evaluate(() => globalThis.characterTestResidents.map(p => globalThis.engine.folk.characters.avatarFor(p)))
   check([...slugs, chef].every(slug => loads.filter(x => x === slug).length === 1), `near SF characters load each model once (${loads.join(', ')})`)
-  check(assigned[0] === slugs[1] && assigned[1] === slugs[0] && assigned[2] === null && assigned[3] === chef,
-    'the roster assigns distinct resident skins by seed and selects specialist skins by role')
+  // A person the street did not name as a resident still wears a roster skin (#1059), so no one near is voxel.
+  check(assigned[0] === slugs[1] && assigned[1] === slugs[0] && slugs.includes(assigned[2]) && assigned[3] === chef,
+    `the roster assigns distinct resident skins by seed, gives unnamed people one too, and selects specialist skins by role (${assigned.join(', ')})`)
   check(consoleErrors.length === 0, `zero console/WebGPU errors (${consoleErrors.length}${consoleErrors.length ? ': ' + consoleErrors.join('; ') : ''})`)
 } catch (e) {
   failures.push(String(e.stack ?? e))
