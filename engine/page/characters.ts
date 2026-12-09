@@ -54,8 +54,43 @@ const FRAME_DYN_ON = 47
  * receiver, for before/after frames and for the detectors in `test/character-shadow.mjs`.
  */
 const SKINNED_SHADOWS_DEFAULT = typeof location === 'undefined' || new URLSearchParams(location.search).get('charShadows') !== '0'
-/** How far a body reaches from its root in light space (cells): arms out, a step, a hat. */
+/** How far a body reaches sideways from the line through its feet (cells): an arm held out, a step. */
 const CASTER_REACH = 12
+/** How high a body reaches above its feet (cells): 17.6 standing, a raised hand or a jump above that. */
+const CASTER_HEIGHT = 21
+
+/**
+ * Which dynamic shadow cascades a skinned body must be drawn into (bit 0: cascade 0, bit 1: cascade 1). `feet0` and
+ * `feet1` are the body's feet relative to each cascade's snapped origin (cells), `u` and `v` the light basis
+ * `dynamic-shadows.ts` builds, `radii` the cascades' half-sizes and `alone0` the half-size within which a receiver
+ * reads cascade 0 alone (`DynamicShadowStats.cascade0Alone`).
+ *
+ * A caster darkens only receivers at its own light-space (u, v), so the body is the light-space footprint of the
+ * segment from its feet to `CASTER_HEIGHT` above them, widened by `CASTER_REACH`. It goes into cascade 0 when that
+ * footprint touches cascade 0's square, and into cascade 1 unless it lies wholly where cascade 0 answers alone.
+ */
+export function shadowCascadeMask(
+  feet0: readonly [number, number, number],
+  feet1: readonly [number, number, number],
+  u: readonly [number, number, number],
+  v: readonly [number, number, number],
+  radii: readonly [number, number],
+  alone0: number,
+): number {
+  // u is horizontal, so a vertical body keeps one u and spans v from its feet to its head.
+  const span = (f: readonly [number, number, number]): [number, number] => {
+    const du = Math.abs(f[0] * u[0] + f[2] * u[2])
+    const v0 = f[0] * v[0] + f[1] * v[1] + f[2] * v[2], v1 = v0 + CASTER_HEIGHT * v[1]
+    const near = v0 * v1 <= 0 ? 0 : Math.min(Math.abs(v0), Math.abs(v1))
+    return [Math.max(du, near), Math.max(du, Math.abs(v0), Math.abs(v1))]
+  }
+  const [near0, far0] = span(feet0)
+  const [near1] = span(feet1)
+  let mask = 0
+  if (near0 <= radii[0] + CASTER_REACH) mask |= 1
+  if (near1 <= radii[1] + CASTER_REACH && !((mask & 1) && far0 + CASTER_REACH <= alone0)) mask |= 2
+  return mask
+}
 /** Floats per `CharMaterialU` uniform (baseColor 4 + emissive/metallic 4 + rough/cutoff/hasNormal/isMask 4 = 12 floats = 48 bytes). */
 const MAT_UNIFORM_FLOATS = 12
 
@@ -242,6 +277,8 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
     // offset uses the interpolated surface normal, not the normal map's, so the bias follows the real surface.
     if (u.dynOn > 0.5 && direct > 0.0) {
       let geomN = normalize(in.worldNrm) * select(-1.0, 1.0, front);
+      // Absolute cells, as dynamic-shadows.ts keeps its cascade origins (f32 spacing is 0.06 cells at SF's far corner,
+      // 0.3 of an Ultra texel). If those origins become anchor-relative, pass in.worldPos alone.
       direct *= sampleDynamicSunShadow(in.worldPos + u.anchor, geomN);
     }
   }
@@ -513,6 +550,8 @@ export function createCharacterRenderer(
   const castsOwnShadows = SKINNED_SHADOWS_DEFAULT
   /** Per queued draw, which cascades it is drawn into (bit 0: cascade 0, bit 1: cascade 1). */
   const shadowCascades = new Uint8Array(MAX_CHAR_INSTANCES)
+  const feet0: [number, number, number] = [0, 0, 0], feet1: [number, number, number] = [0, 0, 0]
+  const basisU: [number, number, number] = [1, 0, 0], basisV: [number, number, number] = [0, 1, 0]
   const shadowSelData = new Float32Array(4)
   let shadowCasterCount = 0
 
@@ -1423,24 +1462,15 @@ export function createCharacterRenderer(
         shadowSelData[3] = c
         device.queue.writeBuffer(gpu.shadowSel[c], 0, shadowSelData)
       }
-      // A caster only darkens receivers at its own light-space (u, v), so a body is drawn into cascade 0 when its
-      // footprint touches that cascade's square, and into cascade 1 unless cascade 0 alone answers for every receiver
-      // under it (inside the cross-fade band's start).
-      const r0 = st.cascadeRadii[0], r1 = st.cascadeRadii[1]
-      const inner0 = r0 * (1 - 0.15) - CASTER_REACH - 4
+      basisU[0] = ux; basisU[2] = uz
+      basisV[0] = vx; basisV[1] = vy; basisV[2] = vz
+      const o0 = st.snappedOrigins[0], o1 = st.snappedOrigins[1]
       for (let i = 0; i < queued.length; i++) {
         const io = queued[i].slot * INSTANCE_FLOATS
-        let mask = 0
-        for (let c = 0; c < 2; c++) {
-          const o = st.snappedOrigins[c]
-          const dx = anchorScratch[0] + instanceData[io + 12] - o[0]
-          const dy = anchorScratch[1] + instanceData[io + 13] - o[1]
-          const dz = anchorScratch[2] + instanceData[io + 14] - o[2]
-          const du = Math.abs(dx * ux + dz * uz), dv = Math.abs(dx * vx + dy * vy + dz * vz)
-          const ext = Math.max(du, dv)
-          if (c === 0 && ext <= r0 + CASTER_REACH) mask |= 1
-          if (c === 1 && ext <= r1 + CASTER_REACH && !((mask & 1) && ext <= inner0)) mask |= 2
-        }
+        const fx = anchorScratch[0] + instanceData[io + 12], fy = anchorScratch[1] + instanceData[io + 13], fz = anchorScratch[2] + instanceData[io + 14]
+        feet0[0] = fx - o0[0]; feet0[1] = fy - o0[1]; feet0[2] = fz - o0[2]
+        feet1[0] = fx - o1[0]; feet1[1] = fy - o1[1]; feet1[2] = fz - o1[2]
+        const mask = shadowCascadeMask(feet0, feet1, basisU, basisV, st.cascadeRadii, st.cascade0Alone)
         shadowCascades[i] = mask
         if (mask) shadowCasterCount++
       }
@@ -1466,6 +1496,9 @@ export function createCharacterRenderer(
         }
         for (let pi = 0; pi < m.asset.primitives.length; pi++) {
           const prim = m.asset.primitives[pi]
+          // The depth-only pass has no alpha test, so a cut-out or see-through primitive (hair cards, lace) would
+          // cast its whole quad; it casts nothing instead. Every shipped pack is opaque.
+          if ((m.asset.materials[prim.materialIndex] ?? m.asset.materials[0])?.alphaMode !== 'OPAQUE') continue
           pass.drawIndexed(prim.indexCount, 1, prim.firstIndex, 0, q.slot)
         }
       }

@@ -35,15 +35,6 @@ const luma = (png, x, y) => {
   const lin = (c) => (c / 255) ** 2.2
   return 0.2126 * lin(png.data[i]) + 0.7152 * lin(png.data[i + 1]) + 0.0722 * lin(png.data[i + 2])
 }
-const boxLuma = (png, fx, fy, r) => {
-  let s = 0, n = 0
-  const cx = fx * png.w, cy = fy * png.h
-  for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) {
-    if (x < 0 || y < 0 || x >= png.w || y >= png.h) continue
-    s += luma(png, x, y); n++
-  }
-  return n ? s / n : 0
-}
 
 /** Whether the ray from `p` toward the sun passes through the proxy box of a person at `at` turned `yaw`. */
 function inProxyShadow(p, at, yaw, sun) {

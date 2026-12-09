@@ -101,7 +101,7 @@ try {
         skinnedLegs: proj([a.at[0], a.at[1] + 5, a.at[2]]),
         voxelChest: proj([b.at[0], b.at[1] + 13, b.at[2]]),
         wall: proj([mid[0], mid[1] + 13, mid[2]]),
-        ground: proj([mid[0] - (b.at[0] - a.at[0]) * 0, mid[1], mid[2]]),
+        ground: proj(mid),
         drawn: s.drawnInstances,
         dynActive: Boolean(d?.active),
         preset: e.graphics?.preset,

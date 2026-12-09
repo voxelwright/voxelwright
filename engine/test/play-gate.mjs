@@ -342,7 +342,8 @@ try {
         }
         e.folk.from.push(() => people)
         for (let i = 0; i < count; i++) await e.avatar.setNpc(95000 + i, `/characters/${packs[i % packs.length]}.chr`)
-        for (let t = 0; t < 100 && e.avatar.status().drawnInstances < count * 0.9; t++) await new Promise((r) => setTimeout(r, 100))
+        // The renderer draws at most 62 people other than the player (`MAX_CHAR_INSTANCES` less the player's slots).
+        for (let t = 0; t < 100 && e.avatar.status().drawnInstances < Math.min(count, 62) * 0.9; t++) await new Promise((r) => setTimeout(r, 100))
         return e.avatar.status().drawnInstances
       }, crowd)
       console.log(`a crowd of ${crowd} skinned people stood in front of the eye: ${drawn} drawn before the window`)
