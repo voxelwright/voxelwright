@@ -376,13 +376,22 @@ for (let i = 1; i <= 10; i++) {
 sceneWorld.voice.flush()
 check(noteCount() >= 1, 'footstep stride triggers when body updates span multiple 120 Hz render frames')
 
-// A fast step reply can report the descent and contact between two draws.
+// At 10 Hz a road jump can regain foot contact while its measured descent is only 15 cells/s.
+// Descent and contact can both arrive between draws.
 postedWorklet.length = 0
-bodyFrame(40, 610, 0, 0.1)
+bodyFrame(40, 604, 0, 0.1)
 bodyFrame(40, 603, 0, 0.1, false)
+bodyFrame(40, 601.5, 0, 0.1, false)
 bodyFrame(40, 600, 2, 0.1)
+bodyFrame(40, 600, 2)
 sceneWorld.voice.flush()
-check(noteCount() === 1, 'on-foot landing produces one impact when descent and contact arrive between draws')
+check(noteCount() === 1, 'a low-rate road jump produces one impact when descent and contact arrive between draws')
+
+postedWorklet.length = 0
+bodyFrame(40, 600.3, 0)
+bodyFrame(40, 600, 2)
+sceneWorld.voice.flush()
+check(noteCount() === 0, 'brief contact loss over a road seam produces no landing')
 
 // Flying noclip near ground must stay silent.
 walker.walk(false)

@@ -457,11 +457,10 @@ export function person(o: {
         // Its feet on something, the canopy is done: the air had it and has let it go, or it never took the air at all.
         if (canopy && !l.aloft && (aloft || (l.feet > 0 && performance.now() - opened > 300))) canopy = false
         aloft = l.aloft; off = l.feet === 0
-        if (feetKnown && wasOff && !off && can.fly === 0 && o.onFoot) {
+        // The suspension ray can regain contact before the body settles. Keep light jumps audible.
+        if (feetKnown && wasOff && !off && can.fly === 0 && fallSpeed >= 12 && airSeconds >= 0.12 && o.onFoot) {
           const landing = feet()
-          if (landing && fallSpeed >= 24 && airSeconds >= 0.12) {
-            o.onFoot({ kind: 'land', at: landing.at, speed: fallSpeed })
-          }
+          if (landing) o.onFoot({ kind: 'land', at: landing.at, speed: fallSpeed })
         }
         feetKnown = true
       }
