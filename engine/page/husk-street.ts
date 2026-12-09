@@ -7,11 +7,14 @@
 // shader in the overlay pass. The world's light reaches it as it reaches the voxel pieces (#948, husk-view.ts
 // `HUSK_WORLD_WGSL`): the sun's maps shade each pixel, so a building's shadow edge crosses the body as it crosses the
 // road, and the local lights (street lamps, shop fronts, other cars' lamps) light its paint and glass. What it lacks:
-// reflections, dents, lamps and levels of detail.
+// reflections, dents and levels of detail. Its lamps (#961): the pack's mask map makes its head and tail lamps glow as the
+// street's lamp state for the car says (`HuskCarPose.lamps`, words 90 and 91) and its glass dark and glossy, and the
+// beams the street casts for the car's model start at the mask's lamp centres (`lampAt`, lights.ts `addVehicle`).
 import { LIT_WORDS, writeLitViewProj, type SourceDisplayInput } from './oracle-glb.ts'
 import { VIS_NORMAL_FORMAT } from './march.ts'
 import { createHuskGpu, type HuskLoaded, type HuskWorld } from './husk-view.ts'
-import { huskModelMatrix, type HuskCarPose, type HuskStreetPass } from './husk-car.ts'
+import { huskLampAt, huskModelMatrix, type HuskCarPose, type HuskStreetPass } from './husk-car.ts'
+import type { VehicleLampAt } from './lights.ts'
 import type { Piece } from './pieces.ts'
 import { FAR, NEAR } from '../probe/gpu.ts'
 
@@ -38,6 +41,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
   const gpu = createHuskGpu(device)
   let loaded: HuskLoaded | null = null
   let triangles = 0
+  let lampAt: VehicleLampAt | null = null
   const slots: Slot[] = []
   const shown: HuskCarPose[] = []
   let carsSeen = 0
@@ -96,6 +100,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
         slot.groups = loaded.draws.map((d) => device.createBindGroup({ label: 'husk-street-bg', layout: gpu.bindLayout, entries: [
           { binding: 0, resource: { buffer: slot.uniform } }, { binding: 1, resource: d.colour }, { binding: 2, resource: gpu.sampler },
           { binding: 3, resource: { buffer: input.tubeLights } }, { binding: 4, resource: { buffer: input.knobs } }, { binding: 5, resource: d.normal },
+          { binding: 6, resource: d.mask },
         ] }))
         slot.tube = input.tubeLights; slot.knobs = input.knobs
       }
@@ -114,7 +119,8 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
       words[68] = eye[0]; words[69] = eye[1]; words[70] = eye[2]; words[71] = usePrev ? 1 : 0
       words.set(input.sun, 72); words.set(input.sunColour, 76); words.set(input.ambient, 80)
       words[84] = -1e9; words[85] = 0.35; words[86] = 1.0; words[87] = 0.04
-      words[88] = 1; words[89] = 1; words[90] = 0; words[91] = 0
+      // Its lamps as the street drives its voxel look's (#961): the mask map's head lamps and tail lamps glow with them.
+      words[88] = 1; words[89] = 1; words[90] = car.lamps ? Math.max(0, car.lamps[2]) : 0; words[91] = car.lamps ? Math.max(0, car.lamps[0]) : 0
       device.queue.writeBuffer(slot.uniform, 0, words)
     }
     if (last.size > 4 * HUSK_MAX) for (const [k, l] of last) if (l.seen < frameNo - 2) last.delete(k)
@@ -147,6 +153,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
     active = null
     if (loaded) gpu.destroy(loaded)
     loaded = null
+    lampAt = null
     for (const s of slots) s.uniform.destroy()
     slots.length = 0
   }
@@ -157,6 +164,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
       const { loaded: next, bytes, triangles: tris, uploadMs } = await gpu.load(url)
       if (loaded) gpu.destroy(loaded)
       loaded = next; triangles = tris
+      lampAt = huskLampAt(next.header.lamps)
       return { bytes, triangles: tris, uploadMs }
     },
     collect,
@@ -181,6 +189,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
       const per = loaded?.draws.length ?? 0
       return { cars: carsSeen, drawn: shown.length, draws: per * shown.length, pipelines: gpu.pipelines.size, triangles: triangles * shown.length, velocity, auxFrames }
     },
+    get lampAt() { return lampAt },
     unload,
   }
 }

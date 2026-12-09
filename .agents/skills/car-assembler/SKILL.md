@@ -1,6 +1,6 @@
 ---
 name: car-assembler
-description: "The stack under Voxelwright's car assembler (engine/sf/assemble, #1001): the Python venv (CPython 3.13, open3d 0.20, SciPy, NumPy, Pillow) and Blender 4.2 LTS, how to make the venv from scratch, how the runner calls each, measured node times, and the traps met moving it from a scratch folder. Load before running the assembler, changing nodes.json or a stage program, or upgrading its Python packages or Blender."
+description: "The stack under Voxelwright's car assembler (engine/sf/assemble, #1001): the Python venv (CPython 3.13, open3d 0.20, SciPy, NumPy, Pillow, xatlas) and Blender 4.2 LTS, how to make the venv from scratch, how the runner calls each, measured node times, and the traps met moving it from a scratch folder. Load before running the assembler, changing nodes.json or a stage program, or upgrading its Python packages or Blender."
 ---
 
 # Car assembler stack
@@ -19,9 +19,11 @@ Measured on knz-omarchy, December 8, 2026 (`pip list` in the venv the acceptance
 | scipy | 1.18.1 | `ndimage`, `sparse`, `spatial.cKDTree`, `Delaunay`, `optimize` |
 | open3d | 0.20.0 | `t.geometry.RaycastingScene` (ray casts in classify, panes, gates), mesh welding |
 | Pillow | 13.0.0 | reading views and GLB textures, writing pictures |
-| Blender | 4.2.23 LTS | `reduce.py` (decimate, unwrap, bake), `pack.py` (glTF export), `render5.py` (Cycles renders) |
+| xatlas | 0.0.11 | `reduce_fast.py` (UV atlas) |
+| Node (the one running `run.mjs`) with `meshoptimizer` 1.3.0 and `mikktspace` 1.1.1 from `engine/node_modules` | Node 26.12 here | `reduce_dec.mjs`, `reduce_mikk.mjs`, called by `reduce_fast.py` as `VW_NODE` (settings in [mesh-reduction](../mesh-reduction/SKILL.md)) |
+| Blender | 4.2.23 LTS | `pack.py` (glTF export), `render5.py` (Cycles renders), and `reduce.py` (decimate, unwrap, bake) only with `--reduce blender` |
 
-The pins are in `engine/sf/assemble/requirements.txt`. open3d pulls in dash, plotly, Flask, nbformat and others; the
+The pins are in `engine/sf/assemble/requirements.txt` (the npm pins are in `engine/package.json`; `npm --prefix engine ci` installs them). open3d pulls in dash, plotly, Flask, nbformat and others; the
 stages use none of them.
 
 ## Make the venv
@@ -31,7 +33,7 @@ uv venv --python 3.13 ~/.village/engine/assemble/venv
 uv pip install --python ~/.village/engine/assemble/venv/bin/python -r engine/sf/assemble/requirements.txt
 ```
 
-That is the runner's default Python. Elsewhere pass `--python` or set `VW_ASSEMBLE_PYTHON`. The four pins resolve
+That is the runner's default Python. Elsewhere pass `--python` or set `VW_ASSEMBLE_PYTHON`. The five pins resolve
 together on CPython 3.13 (`uv pip install --dry-run`, December 8, 2026). A full install from scratch was not run.
 open3d 0.20 also resolves on CPython 3.14, but no stage has run there. Blender is a separate download. The runner
 uses `blender` on the PATH, or `--blender` or `VW_BLENDER`. Blender runs its own bundled Python and needs no venv.
@@ -43,6 +45,8 @@ uses `blender` on the PATH, or `--blender` or `VW_BLENDER`. Blender runs its own
   its siblings (`glbio`, `open_parts`, `report`, `glbx`, `glbw`, `wheelview`, `meshside`, `glbslice`, `cutlamps`). `-B`
   keeps `__pycache__` out of the checkout: `-I` ignores `PYTHONDONTWRITEBYTECODE`.
 - Blender stages: `nice <blender> -b -P <program> -- <args>`.
+- A node with `choices` (`reduce`) runs the choice the run picked (`--reduce fast|blender`, default fast); the choice is in `<out>/work/args.json`, so
+  switching reruns it and everything after. The runner exports its own Node as `VW_NODE` for the Python stages that call Node.
 - A node is fresh when all its outputs are newer than its inputs, its program, its `uses` modules and `<out>/work/args.json`.
   The runner rewrites `<out>/work/args.json` only when the arguments change.
 
@@ -60,7 +64,9 @@ jobs held the load average at 4 to 10. Times are in seconds:
 | 0.0 | 4.3 | 0.7 | 0.1 | 20.2 | 78.2 | 0.0 | 2.2 | 28.8 | 4.7 | 0.2 |
 
 The total is 329 s with the optional sheet node. No node takes 5 minutes; `reduce` (Blender) and `render` (pictures for
-people) are 60% of it.
+people) were 60% of it. Since #1002 `reduce` runs the fast route by default: 26.9 s on that car and 26.3 s on a second, against 118 s
+and 134 s for `--reduce blender` (a forced Rove run at load 6 to 12; at load 40 the same node took 84 s). The table above is the Blender
+`reduce` (118.1 s), so the total with the fast route is about 240 s.
 
 `openings` and `gate` were 148 s and 58 s until both loaded the envelope grid once (`dict(np.load(...))`): `np.load` on
 an `.npz` returns a lazy file, so every `env['depth']` decompressed the whole grid again, 1,087 times in `openings`
@@ -78,6 +84,14 @@ same file loaded again.
   the lower arc is scored; and a loaded tyre's hub sits a few pixels nearer the floor than its outline radius, so the fit
   lets the outline's bottom fall up to 0.08 R below the floor. `selftest.py` (run by `engine/test/car-assembler.mjs` when
   the venv is present) covers both on a synthetic view.
+- Tripo can return a "glassless" body whose windows are closed: solid surfaces painted to look like glass (#1002). The
+  assembler did not notice: `split` gave a cabin of 28,545 of 4,998,656 faces (0.6%), `reduce` spent 200 s on it, `openings`
+  wrote `{"openings_found": 0, "panes": []}` and exited 0, and `glass` died on `np.concatenate` of an empty list. Cabin /
+  faces measured 0.27 to 0.42 on every good body (0.272 car 2, 0.366 the Rove, 0.400 husk5, 0.422 husk4) and 0.0057 on the
+  closed one. `split.py` now stops under `MIN_CABIN_SHARE` (0.05) with the share, the floor and what to do, and `panes.py`
+  exits non-zero when it finds no opening. The runner removes a failed node's outputs, so the number survives in the
+  node's log and the runner's `last line:`. `selftest.py` holds a synthetic open and closed box for it. The fix for the
+  stop is upstream: generate the glassless body again, never lower the floor to pass one car.
 - `classify.py` and `wells.py` used to write their `classes`, `envelope` and `wells` folders beside the program. Run from the
   checkout, that put mesh-derived files in the repository. They now write to the working directory.
 - `glasspanes.py` rewrote the panes' `.npz` and `.json` in place. It also preferred a stale `panes-holefit.npz` left by an

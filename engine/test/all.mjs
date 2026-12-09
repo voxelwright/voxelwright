@@ -220,6 +220,7 @@ let checks = [
   ['car-assembler', 'node', ['test/car-assembler.mjs'], false],
   ['factory', 'node', ['test/factory.mjs'], false, here, { noCore: true }],
   ['husk-car', 'node', ['test/husk-car.mjs'], false],
+  ['husk-lamps', 'node', ['test/husk-lamps.mjs'], true],
   ['wheel-stance', 'node', ['test/wheel-stance.mjs'], false],
   ['source-gate', 'node', ['test/source-gate.mjs'], false],
   ['gates-oracle', 'node', ['test/gates-oracle.mjs'], false],

@@ -17,7 +17,7 @@
 import { actions } from './actions.ts'
 import { heroPaintFinish, parseHeroWheels, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
 import { introPlant } from './intro/plant.ts'
-import type { HuskCarPose } from './husk-car.ts'
+import { huskStreet, type HuskCarPose } from './husk-car.ts'
 import { createStreetMesh, STREET_MESH_CONSTRAINED_DIST, STREET_MESH_DIST, STREET_WHEEL_ID, streetMeshOn, streetMeshWanted, type StreetMeshCar } from './street-mesh.ts'
 import type { HeroRenderer } from './hero-mesh.ts'
 import type { WheelVehicle } from './wheels.ts'
@@ -7856,14 +7856,14 @@ export function street(o: {
         const { body, worn } = o.alive.pieces(t)
         if (!body) continue
         const b = body.born
-        out.push({ key: t.id, pos: body.pos, rot: body.rot, size: c.model.size, hide: worn,
+        out.push({ key: t.id, pos: body.pos, rot: body.rot, size: c.model.size, hide: worn, lamps: body.lamps,
           off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]] })
       }
       for (const c of drawn) {
         const p = c.piece
         if (c.model.id !== id || !p || c.thing?.alive) continue
         // Drawn standing: the middle of its foot is where it is (meshCars' wheels pose it so).
-        out.push({ key: -1 - c.id, pos: [c.x, c.y, c.z], rot: p.rot, size: c.model.size, hide: [p], off: [c.model.size[0] / 2, 0, c.model.size[2] / 2] })
+        out.push({ key: -1 - c.id, pos: [c.x, c.y, c.z], rot: p.rot, size: c.model.size, hide: [p], lamps: p.lamps, off: [c.model.size[0] / 2, 0, c.model.size[2] / 2] })
       }
       return out
     },
@@ -8630,6 +8630,8 @@ export function street(o: {
     lights(sink) {
       if (!on) return
       const nowSec = simTime
+      // A mesh car's model knows where its lamps are (#961, its mask map): its beams start there.
+      const husk = huskStreet()
       const emitList = (list: readonly Car[]) => {
         for (let i = 0; i < list.length; i++) {
           const c = list[i]
@@ -8651,6 +8653,7 @@ export function street(o: {
             -ch * sp, cp, -sh * sp,
             c.model.long * 0.5, c.model.wide * 0.5, c.model.size[1],
             ls.head, ls.brake, 0, ls.hazard, 0, false,
+            undefined, husk?.name === c.model.id ? husk.lampAt : null,
           )
         }
       }

@@ -5,7 +5,8 @@
     "glass": "the with-glass faired mesh of the same car (.glb)",
     "views": "the reference views folder (front, left, rear, right .png), any flat or smoothly shaded backdrop: only the views node reads it",
     "lengthMm": "the car's length in mm",
-    "out": "the output folder"
+    "out": "the output folder",
+    "reduce": "the reduce route: fast (default; meshoptimizer, open3d, xatlas, ray-cast transfer) or blender (the old Blender stage)"
   },
   "optionalInputs": {
     "baseline": "a one-mesh copy of the car (.glb): the main gate's holes row counts only holes this copy does not have",
@@ -52,7 +53,9 @@
       "outputs": ["{work}/labels.npy", "{work}/split.json"]
     },
     {
-      "name": "reduce", "tool": "blender", "program": "reduce.py",
+      "name": "reduce", "tool": "python", "program": "reduce_fast.py", "uses": ["glbio.py", "reduce_dec.mjs", "reduce_mikk.mjs"],
+      "choose": "reduce", "default": "fast",
+      "choices": { "fast": {}, "blender": { "tool": "blender", "program": "reduce.py", "uses": [] } },
       "args": ["{body}", "{work}/labels.npy", "{work}"],
       "inputs": ["{body}", "{work}/labels.npy"],
       "outputs": ["{work}/outside.glb", "{work}/cabin.glb", "{work}/outside-base.png", "{work}/outside-normal.png", "{work}/outside-normal-nosrc.png", "{work}/cabin-base.png", "{work}/reduce.json"]

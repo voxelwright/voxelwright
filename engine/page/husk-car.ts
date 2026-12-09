@@ -10,6 +10,7 @@
 // (p.x / 4 + size.x / 2, p.y / 4, p.z / 4 + size.z / 2), and the body point b is drawn at pos + rot (b - off), as
 // wheels.ts poses the vehicle's own wheels.
 import type { Piece } from './pieces.ts'
+import type { VehicleLampAt } from './lights.ts'
 
 type V3 = readonly [number, number, number]
 type Q = readonly [number, number, number, number]
@@ -30,6 +31,26 @@ export interface HuskCarPose {
   readonly size: V3
   /** The pieces that draw its voxel look, hidden while the mesh is drawn. */
   readonly hide: readonly Piece[]
+  /** Its voxel look's lamp state (pieces.ts `Piece.lamps`: brake, reverse, head, front axis), which the mesh's lamps show. */
+  readonly lamps?: readonly [number, number, number, number]
+}
+
+/**
+ * The pack's lamp centres (fine cells, left then right) as lights.ts places a car's beams: world cells from the bottom
+ * middle of the box, forward (back for the tail), up and out to the side, both sides averaged. The pack's origin is
+ * that bottom middle (husk-pack.mjs), so it is a scale. Null where the mask map marks no lamp.
+ */
+export function huskLampAt(lamps: { head: (readonly number[] | null)[] | null; tail: (readonly number[] | null)[] | null } | undefined): VehicleLampAt | null {
+  const mean = (pair: (readonly number[] | null)[] | null, sign: number): [number, number, number] | null => {
+    const sides = (pair ?? []).filter((p): p is readonly number[] => p !== null && p.length === 3 && p.every(Number.isFinite))
+    if (!sides.length) return null
+    let x = 0, y = 0, z = 0
+    for (const p of sides) { x += p[0]; y += p[1]; z += Math.abs(p[2]) }
+    const n = sides.length
+    return [sign * x / n * HUSK_UNIT, y / n * HUSK_UNIT, z / n * HUSK_UNIT]
+  }
+  const head = mean(lamps?.head ?? null, 1), tail = mean(lamps?.tail ?? null, -1)
+  return head || tail ? { head, tail } : null
 }
 
 /**
@@ -67,6 +88,8 @@ export interface HuskStreetPass {
   collect(cars: readonly HuskCarPose[], eye: V3): void
   /** Cars of the model seen, drawn as the mesh, draws, pipelines, triangles, whether the last frame wrote motion vectors, and how many frames drew its TAA surface pass. */
   stats(): { cars: number; drawn: number; draws: number; pipelines: number; triangles: number; velocity: boolean; auxFrames: number }
+  /** Where the model's lamps are (its mask map), for the beams the street casts for every car of the model; null without one. */
+  readonly lampAt: VehicleLampAt | null
 }
 
 let current: HuskStreetPass | null = null

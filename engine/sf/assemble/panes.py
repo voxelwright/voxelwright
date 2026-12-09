@@ -243,6 +243,9 @@ for p in panes:
 for side in ('left', 'right'):
     sp = sorted([p for p in panes if p.get('side') == side], key=lambda p: -front_sign * p['centre_mm'][0])
     for i, p in enumerate(sp): p['name'] = f'pane_{side}_' + (['front_door', 'rear_door', 'quarter'][i] if i < 3 else f'extra{i}')
+if not panes:   # an empty report would only crash `glass` on an empty concatenate (#1002)
+    sys.exit(f"no window opening found: {nl} cabin boundary loops, {len(cands)} on the frame surface and large enough; "
+             f"the glassless body's windows are probably closed (see split.json cabin_share), so generate the glassless body again")
 aps = {}
 for p in panes:
     arrays[p['name'] + '_V'] = p.pop('_V').astype(np.float32); arrays[p['name'] + '_T'] = p.pop('_T'); arrays[p['name'] + '_N'] = p.pop('_N').astype(np.float32)

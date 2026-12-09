@@ -346,7 +346,9 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         }
         // The staged car's middle: its pieces' own centres of mass need not be (a hero is a cropped skin).
         const origin = (workbench.status().asset as { origin?: readonly number[] } | null)?.origin
-        h.setAnchor(origin ? [origin[0], origin[2]] : null)
+        // (No staged car: the podium's middle.)
+        const mid = march.tubeLights.stageCenter
+        h.setAnchor(origin ? [origin[0], origin[2]] : [mid[0], mid[2]])
         h.setDisplay(true)
         huskOn = true
         deps.setSourceDisplay(h)
@@ -355,6 +357,8 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
       }
       Object.assign((globalThis as unknown as { engine: object }).engine, {
         oracle: ensureOracle,
+        // The mesh car's lamp state (dev: a check or a person sets it); nothing is made until a pack is shown.
+        huskLamps: async (head: number, brake: number) => { if (husk) (await husk).setLamps(head, brake) },
         husk: async () => husk ? { ...(await husk).stats(), on: huskOn, name: huskName, load: huskLoad && { bytes: huskLoad.bytes, parts: huskLoad.parts, triangles: huskLoad.triangles, uploadMs: huskLoad.uploadMs } } : null,
       })
       Object.assign(workbench, {
