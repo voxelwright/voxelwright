@@ -31,6 +31,7 @@ import type { Person } from './people.ts'
 import { detailImage, type Piece, type Pieces } from './pieces.ts'
 import type { Fine, Living, Making, Motor, Thing } from './living.ts'
 import { isWornLook } from './living.ts'
+import { KIT_REACH, KITS_PER_SECOND, kitBytes, kitPacer, kitStats, kitsWanted, type LookKit } from './look-kit.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { Born } from './told.ts'
@@ -2026,7 +2027,10 @@ export function street(o: {
         if (cellsAsked.has(k)) continue
         fineKept.delete(k)
         fineKeptAt.delete(k)
+        // (And its cells and kit with it: kept here they were held past the bound, #958.)
+        fineKeptSync.delete(k)
       }
+      countKept()
     }
   }
   let wantedEyeX = Infinity, wantedEyeZ = Infinity, wantedAheadX = Infinity, wantedAheadZ = Infinity, wantedAt = -Infinity
@@ -3597,7 +3601,7 @@ export function street(o: {
   }
   // Had only while a look is owed (lent.ts): its core was left holding 111 MB once the street's looks were made.
   let asking = 0
-  const madeFaces = (e: MessageEvent<{ key: string | number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled?: number; cells?: Uint16Array; wheelProfile?: WheelProfile; carvedSurface?: Uint32Array<ArrayBuffer>; error?: string }>) => {
+  const madeFaces = (e: MessageEvent<{ key: string | number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled?: number; cells?: Uint16Array; wheelProfile?: WheelProfile; carvedSurface?: Uint32Array<ArrayBuffer>; kit?: LookKit; error?: string }>) => {
     if (typeof e.data?.key !== 'string') return
     if (e.data.error) {
       const req = cellsAsked.get(e.data.key)
@@ -3620,6 +3624,7 @@ export function street(o: {
         cells: e.data.cells,
         ...(e.data.wheelProfile ? { wheelProfile: e.data.wheelProfile } : {}),
         ...(e.data.carvedSurface ? { carvedSurface: e.data.carvedSurface } : {}),
+        ...(e.data.kit ? { kit: e.data.kit } : {}),
       }
       fineKept.delete(k)
       fineKeptAt.delete(k)
@@ -3633,6 +3638,12 @@ export function street(o: {
       fineKept.set(k, Promise.resolve(result))
       fineKeptAt.set(k, performance.now())
       fineKeptSync.set(k, result)
+      if (result.kit) {
+        kitStats.made++
+        const bytes = kitBytes(result.kit) + result.cells.byteLength + (result.carvedSurface?.byteLength ?? 0)
+        kitStats.mostBytes = Math.max(kitStats.mostBytes, bytes)
+      }
+      countKept()
       const req = cellsAsked.get(k)
       cellsAsked.delete(k)
       req?.done(result)
@@ -4470,6 +4481,7 @@ export function street(o: {
         ...(surface ? { surface } : {}),
         ...(got.wheelProfile ? { wheelProfile: got.wheelProfile } : {}),
         ...(carvedFallback ? { carvedFallback } : {}),
+        ...(got.kit ? { kit: got.kit } : {}),
       }
     })
   }
@@ -4576,7 +4588,7 @@ export function street(o: {
   let wakeLag = 0.05
   const wakeLags: number[] = []
   /** A look's cells in a colour, made once and kept: the page's faces for a look are kept by its cells (main.ts), so a second car of a kind makes nothing. */
-  type FineCells = { cells: Uint16Array; wheelProfile?: WheelProfile; carvedSurface?: Uint32Array<ArrayBuffer> }
+  type FineCells = { cells: Uint16Array; wheelProfile?: WheelProfile; carvedSurface?: Uint32Array<ArrayBuffer>; /** Its look kit (look-kit.ts, #958): not on a phone. */ kit?: LookKit }
   type CellsReq = { done: (res: FineCells) => void; fail: (err: Error) => void; retry: () => void; retries: number }
   const preFallbackKeys = new WeakMap<Born, Uint16Array>()
   const fineKept = new Map<string, Promise<FineCells>>(), fineKeptSync = new Map<string, FineCells>(), fineKeptAt = new Map<string, number>(), cellsAsked = new Map<string, CellsReq>()
@@ -4630,7 +4642,9 @@ export function street(o: {
     if (!k) {
       const l = m.looks[i]
       const carve = carveSpecOf(m, i)
-      const post = () => maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, cells: true, ...(carve ? { carve } : {}) })
+      // With its look kit (#958), but not on a phone: a kit holds a byte a cell of outside air beside the cells.
+      const kit = DEVICE !== 'phone' && m.motor ? { per: l.per, front: m.motor.front, outside: l.per <= 4 } : undefined
+      const post = () => maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, cells: true, ...(carve ? { carve } : {}), ...(kit ? { kit } : {}) })
       fineKept.set(key, k = new Promise((done, fail) => { cellsAsked.set(key, { done, fail, retry: post, retries: 0 }) }))
       fineKeptAt.set(key, performance.now())
       try {
@@ -4645,6 +4659,44 @@ export function street(o: {
       }
     }
     return k
+  }
+  /** What the kept cells and their kits hold now (`kitStats`, read by the play gate). */
+  const countKept = () => {
+    let kept = 0, bytes = 0
+    for (const f of fineKeptSync.values()) if (f.kit) { kept++; bytes += kitBytes(f.kit) + f.cells.byteLength + (f.carvedSurface?.byteLength ?? 0) }
+    kitStats.kept = kept; kitStats.keptBytes = bytes
+  }
+  /**
+   * Looks made ahead of a crash (#958): the cells and kit of the cars nearest the eye, within `KIT_REACH`, so that a car
+   * struck as it wakes puts its look on as it is born (`wake` finds them in `fineKeptSync`) and is never drawn as its own
+   * cells. One at a time, `KITS_PER_SECOND` at most, the nearest first, and only the nearest `BUDGET.maxFineKept` parts,
+   * so that what was made for a near car is not dropped for a farther one. Not on a phone (no kits there).
+   */
+  const kitPace = kitPacer(KITS_PER_SECOND, () => performance.now())
+  let kitsLookedAt = -Infinity
+  const warmKits = (eye: readonly number[]) => {
+    if (DEVICE === 'phone' || !kitPace.due()) return
+    // (Looked for as often as one may be asked, not every frame.)
+    const now = performance.now()
+    if (now - kitsLookedAt < 1000 / KITS_PER_SECOND) return
+    kitsLookedAt = now
+    const cars = [...parked.values(), ...traffic].filter((c) => !c.thing && !c.evicted && c.model.motor)
+    const keyOf = (m: Model, paint: number, i: number) => `${m.id}/${paint}/${i}`
+    const want = kitsWanted(cars, eye, KIT_REACH, BUDGET.maxFineKept, (c) => [c.x, c.y, c.z], (c) => wakeParts(c.model, false).map(({ i }) => keyOf(c.model, c.paint, i)))
+    // Those kept already are kept longest, the nearest last of all: the least lately used is what is dropped.
+    for (let k = want.length - 1; k >= 0; k--) {
+      const v = fineKept.get(want[k])
+      if (v) { fineKept.delete(want[k]); fineKept.set(want[k], v) }
+    }
+    for (const key of want) {
+      if (fineKept.has(key)) continue
+      const c = cars.find((x) => wakeParts(x.model, false).some(({ i }) => keyOf(x.model, x.paint, i) === key))!
+      const i = Number(key.slice(key.lastIndexOf('/') + 1))
+      kitStats.asked++
+      kitPace.asked()
+      void fineCells(c.model, c.paint, i).then(kitPace.answered, kitPace.answered)
+      return
+    }
   }
   /** Sleeping cars of a mesh model drawn as their hero mesh (street-mesh.ts, #584). */
   const streetMesh = o.heroRenderer ? createStreetMesh({ renderer: o.heroRenderer, cars: o.cars,
@@ -7787,6 +7839,7 @@ export function street(o: {
       lastFrameIngestAt = t0
       if (activeIngest || ingestQueue.length) stepIngest(3.5)
       wanted(eye)
+      warmKits(eye)
       // Cap initial road clearance probes per frame so post-reset/teleport frames never stall on 400× land queries (#255).
       probes = filled ? 8 : 48
       // Moved far at once (a jump, a portal, the checks): the traffic round the new place is there already.
