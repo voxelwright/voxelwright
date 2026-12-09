@@ -1983,12 +1983,14 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
         }
         255
     };
-    let ground_at = |x: f32, z: f32| -> Option<f32> {
+    let ground_at = |x: f32, z: f32| -> f32 {
         let (xi, zi) = (x.floor() as i32, z.floor() as i32);
-        // The class grid extends past the tile's DEM. Use the tile holding the ground at the probe.
+        // The class grid extends past the tile's DEM. Use the tile holding the ground at the probe. Until it is
+        // loaded, this tile's edge stands in, so a flat span at a seam still opens.
         std::iter::once(p).chain(others)
             .find(|q| (1..=10).contains(&q.tstep) && q.holds(xi, zi))
-            .map(|q| q.ground_height(xi, zi))
+            .unwrap_or(p)
+            .ground_height(xi, zi)
     };
     let sample_pack_h = |q: &Pack, x: f32, z: f32| -> Option<i32> {
         let xi = x.floor() as i32;
@@ -2142,8 +2144,7 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
                     }
                     road_pairs += 1;
                     // A switchback can put road on both sides of a building, several metres apart in height.
-                    let (Some(y1), Some(y2)) = (ground_at(x1, z1), ground_at(x2, z2)) else { continue };
-                    if (y2 - y1).abs() > 2.0 * out_d * SKYBRIDGE_MAX_ROAD_GRADE {
+                    if (ground_at(x2, z2) - ground_at(x1, z1)).abs() > 2.0 * out_d * SKYBRIDGE_MAX_ROAD_GRADE {
                         continue;
                     }
                     crossings += 1;
@@ -11963,13 +11964,14 @@ mod tests {
         clear();
     }
 
-    fn wide_skybridge_tile(rise_per_metre: i16) -> Vec<u8> {
+    fn wide_skybridge_tile(rise_per_metre: i16, gw: i32) -> Vec<u8> {
         // Reproduces Two Embarcadero Center's 9.5 m wide landscaped pedestrian skybridge over Davis St:
         // - Road runs N-S across x in 120..280 (16 m wide), ground at y = 25.
         // - Skybridge spans E-W across x in 60..355 (29.5 m long), z in 150..245 (9.5 m wide),
         //   with a collinear split + duplicate vertex on the north edge (60 -> 325 -> 325 -> 355).
         // - Middle walkway slab sits at y = 81 (5.6 m above ground) between 8.0 m (y = 105) planter edges.
-        let (gw, gstep, tw, tstep) = (41i32, 10i32, 80i32, 5i32);
+        // `gw` is the ground grid's samples a side, 10 cells apart; 41 covers the whole class grid.
+        let (gstep, tw, tstep) = (10i32, 80i32, 5i32);
         let verts: &[[i32; 3]] = &[
             [60, 150, 3],
             [325, 150, 3],
@@ -12021,7 +12023,7 @@ mod tests {
     fn a_building_between_two_legs_of_a_steep_switchback_stays_solid() {
         // The opposing road samples differ by 8.7 m over 14.5 m. The high roof of the
         // building between them gives clearance, so the old detector accepted the road pair.
-        let bytes = wide_skybridge_tile(6);
+        let bytes = wide_skybridge_tile(6, 41);
         clear();
         let at = room(bytes.len());
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
@@ -12032,8 +12034,21 @@ mod tests {
     }
 
     #[test]
+    fn a_flat_skybridge_whose_far_road_is_past_the_loaded_ground_still_opens() {
+        // The ground stops at z = 260, short of the south road probes at z = 270, as at a tile seam
+        // before the neighbour loads. The class grid still says road there.
+        let bytes = wide_skybridge_tile(0, 27);
+        clear();
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+        assert_eq!(kind_single(200, 40, 198), 0, "open air at car height under the bridge");
+        clear();
+    }
+
+    #[test]
     fn wide_skybridge_with_split_edge_stays_open_and_paints_asphalt_across_full_width() {
-        let bytes = wide_skybridge_tile(0);
+        let bytes = wide_skybridge_tile(0, 41);
         clear();
         let at = room(bytes.len());
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
