@@ -241,6 +241,35 @@ const fakeDisplay = () => {
   }
   return { env, screen, doc, queries, setRatio: (r) => { ratio = r }, setKey: (k) => { key = k } }
 }
+ok('where the governor finds the mode\'s rate cannot be held, drawing is held to the next whole fraction of the refresh (#941)', () => {
+  pacingFeature.init({ tier: 'desktop', blur: () => {}, storage: null, scaleRange: { min: 0.5, max: 1, quality: 0.67 } })
+  const g = pacingFeature.governor, B60 = 1000 / 60
+  let t = 0
+  /** A second of refreshes offered; returns how many were drawn. */
+  const second = () => { let drawn = 0; for (let i = 0; i < 60; i++) if (pacingFeature.due((t += B60))) drawn++; return drawn }
+  second() // (the refresh is measured in the first of them)
+  assert.equal(second(), 60, 'Performance on 60 Hz draws every refresh')
+  assert.equal(pacingFeature.heldFps, 0)
+  assert.ok(Math.abs(pacingFeature.slowestMs - 2 * B60) < 0.05, `Quality's lock on 60 Hz is the longest frame it may be held to (${pacingFeature.slowestMs} ms)`)
+  // A tile-based GPU whose floor takes two refreshes a frame (a partial clock's readings, every interval late).
+  for (let i = 0; i < 400 && !(g.lockMs > 0); i++) {
+    if (i % 3 === 0) g.sample(g.scale, 8 * g.scale * g.scale, 2)
+    g.frame({ budgetMs: B60, intervalMs: 2 * B60, workCpuMs: 3, heldMs: 3, workMs: 3, refreshMs: B60, slowestMs: pacingFeature.slowestMs })
+  }
+  assert.ok(Math.abs(g.lockMs - 2 * B60) < 0.05, `the governor asks for two refreshes a frame (${g.lockMs} ms)`)
+  second()
+  assert.equal(second(), 30, 'and every other refresh is drawn')
+  assert.equal(pacingFeature.heldFps, 30)
+  assert.equal(pacingFeature.lockedFps, 60, 'the mode\'s own lock is still what Settings shows')
+  assert.ok(Math.abs(pacingFeature.interval - B60) < 0.05, `and the mode's frame is still what the governor is given as its budget (${pacingFeature.interval} ms)`)
+  // The mode changes (a new pacer): the governor starts afresh, and so does the hold.
+  pacingFeature.setMode('quality')
+  assert.equal(g.lockMs, 0)
+  assert.equal(second(), 30, 'Quality\'s own 30')
+  assert.equal(pacingFeature.heldFps, 0, 'nothing held under it')
+  pacingFeature.destroy()
+})
+
 /** Frames at `hz`, as the pacing feature is called by the page: `due` on every refresh. Returns the time after. */
 const frames = (hz, seconds, t = 0) => { for (let i = 0; i < hz * seconds; i++) pacingFeature.due((t += 1000 / hz)); return t }
 ok('the window moving or the display changing (screen change, pixel ratio, fullscreen, or the poll) measures the refresh again, at once, keeping the lock until it is agreed', () => {

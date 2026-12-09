@@ -33,21 +33,39 @@
 //                   (an interval of two frames counts two), so they take as long at 30 a second as at 60.
 //
 // Where no picture holds the mode's frame (the floor with every step shed is still over), the picture was given up for
-// nothing: the governor then gives the picture back (`given`) and fits it to the frame the floor does give (`paceMs`,
-// a whole number of refreshes). With a whole cost that is read off the model; with a partial clock it is asked of the
-// floor itself, by a visit: every step shed at once for `visitFrames`, and the intervals measured there. Where the
-// thread had a hand in most of the floor's late frames the frame stays the mode's, and the picture may only have the
-// late frames the floor had. It asks the floor again by the same visit: after 10 s, then 20, 40, 80 and every 160
-// (`visitHolds`), and at once when the cost it can see drops a fifth; a visit that finds the mode's frame keeps it.
-// Without any clock the floor is kept as before, steps shed one every `stepHold`. It never asks the pacer for a lower
-// rate: that is a separate decision.
+// nothing: the governor then gives the picture back (`given`), fits it to the frame the floor does give (`paceMs`, the
+// next whole number of refreshes, never longer than Quality's lock, `slowestMs`) and asks the pacer to draw at that
+// frame, evenly (`lockMs`, #941: features/pacing.ts holds the pacer to it). Frames of one and two refreshes mixed are
+// judder on a display that cannot vary its refresh; the same frames all two refreshes long are not.
+//   whole cost      read off the model (the floor with every step shed over the whole frame for `shedDwell`).
+//   partial clock   the rate is not held where over one frame in ten is late by the GPU's doing alone (`missShare`: the
+//                   play gate's own bound for even frames, on an average of about a second, `missWeight`; a late frame
+//                   the thread had a hand in is not counted here, and counts for half in `lateShare`). That brings the
+//                   scale down as a fast rise of late frames does (`lateShare`), and at the floor it is asked of the
+//                   floor itself, by a visit: every step shed at once, frames drawn as they come, each counted
+//                   against the mode's frame, ended at the late frame that settles it. A first visit takes the lock
+//                   where one in ten of its `visitPacedFrames` (2 s) is late; a later one lets a lock go only where
+//                   under one in forty of its `releaseFrames` (4 s) is (`releaseShare`): a floor at one in twenty
+//                   late fails a first visit one time in a hundred and passes a later one one time in fifty. (Two
+//                   seconds and one in twenty let the MacBook's lock go on a light stretch of the chase, 5 s before
+//                   it was taken again.) Where the thread had a hand in most of the floor's late frames the frame
+//                   stays the mode's, and no lock is taken.
+// The lock is let go by a visit alone. The floor is asked again after 10 s, then 20, 40, 80 and every 160
+// (`visitHolds`), and when the cost the clock sees drops a fifth, never sooner than 10 s after the last: so a lock is
+// kept 10 s at least. A partial clock's visit lets the lock go while it lasts (only frames drawn as they come say
+// whether the mode's rate can be had); a whole cost's keeps it (the passes read at the floor say it at any rate). A
+// visit that finds the mode's frame keeps it, and on intervals keeps what it proved: every step shed, given back one
+// at a time while the frames stay on time. A lock taken again sooner after a release than the next hold starts from
+// that hold, so a floor that wavers changes the rate twice in 20 s, then twice in 40, to twice in 160 at most.
+// Without any clock (phones) the floor is kept as before, steps shed one every `stepHold`, and no lock is taken.
 //
 // What keeps the scale from chasing noise or oscillating (each a field of `GovernorConfig`, so a check can turn it off):
 //   smoothing (`history`), a lone outlier held back until confirmed (`outlierRatio`), a panic drop only after
 //   `panicConfirm` over-budget readings in a row, `minChangeFrames` between changes, a band over the aim before any
 //   drop (`dropBand`), a deadband and a dwell before any raise (`deadband`, `raiseDwell`), raises amortised
 //   (`raiseShare`, `maxRaise`), the fitted split (`fitWeight`), quality steps shed and restored on long dwells with
-//   their measured saving; on intervals, a single drop keeps the wait its failed probes earned (`dropHolds`). Sources: .agents/skills/performance/references/dynamic-resolution.md.
+//   their measured saving; on intervals, a single drop keeps the wait its failed probes earned (`dropHolds`); a lock
+//   taken at one in ten late and let go only at one in forty, by visits whose holds double. Sources: .agents/skills/performance/references/dynamic-resolution.md.
 // Strictly erasable TypeScript (Node strips the types): engine/test/res-governor.mjs imports it as it is.
 
 export type GovernorRole = 'drive' | 'guard' | 'off'
@@ -144,8 +162,16 @@ export interface GovernorConfig {
   readonly paceTolerance: number
   /** Fitted to the floor's frame with a partial clock: the clock's cost at the floor under this share of what it was says the cost changed. */
   readonly rearmShare: number
-  /** Frames of a visit to the floor (every step shed) that asks whether the mode's frame can be had there. */
+  /** Whole cost: frames of a visit to the floor (every step shed), judged by the passes read there. */
   readonly visitFrames: number
+  /** On intervals: frames (of the mode's rate) of a first visit, which takes a lock where `missShare` of them are late (`lateShare` where that is off). */
+  readonly visitPacedFrames: number
+  /** On intervals: frames of a later visit, which lets a lock go only where under `releaseShare` of them are late. */
+  readonly releaseFrames: number
+  readonly releaseShare: number
+  /** With a partial clock: a share of frames late by the GPU alone over this, on an average of weight `missWeight` a frame, says the rate is not held (the play gate's bound for even frames). Infinity: only `lateShare` says so. */
+  readonly missShare: number
+  readonly missWeight: number
   /** Given back: frames before the floor is asked again, by how many visits in a row found it still late (the last one repeats). */
   readonly visitHolds: readonly number[]
   /** A late interval whose `heldMs` is over this share of the frame was partly the thread's: it counts for half, and where most of the floor's late frames are such the frame stays the mode's. */
@@ -194,6 +220,11 @@ export const GOVERNOR_DEFAULTS: GovernorConfig = {
   paceTolerance: 0.05,
   rearmShare: 0.8,
   visitFrames: 30,
+  visitPacedFrames: 120,
+  releaseFrames: 240,
+  releaseShare: 0.025,
+  missShare: 0.1,
+  missWeight: 1 / 60,
   visitHolds: [600, 1200, 2400, 4800, 9600],
   jointShare: 0.5,
   stepHold: 150,
@@ -230,6 +261,8 @@ export interface GovernorFrame {
   readonly arriving?: boolean
   /** The display's refresh, ms: a frame that does not fit takes a whole number of these. Unset: the budget. */
   readonly refreshMs?: number
+  /** The longest frame the picture may be fitted to and the pacer asked to hold, ms (Quality's lock on this display). Unset: no bound. */
+  readonly slowestMs?: number
 }
 
 export interface Governor {
@@ -244,6 +277,14 @@ export interface Governor {
   readonly whole: boolean
   /** The frame the picture is fitted to where the floor cannot hold the mode's, ms (a whole number of refreshes); 0: the mode's own. */
   readonly paceMs: number
+  /**
+   * The frame the pacer is asked to draw at, evenly, ms; 0: the mode's own. It is `paceMs`, except through a visit to
+   * the floor: a partial clock's lets the lock go (its frames are drawn as they come), a whole cost's keeps it.
+   */
+  readonly lockMs: number
+  /** Times `lockMs` changed since the page began (a lock taken, let go, or let go and taken again by a visit), and visits begun. */
+  readonly lockChanges: number
+  readonly visits: number
   /** Whether the picture was given back because the floor did not buy the mode's frame (it is asked again by timed visits). */
   readonly given: boolean
   /** Whole cost: what shrinks with the pixels over the march's own span, as fitted (1: the march alone). */
@@ -303,7 +344,11 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   // The picture given back where the floor does not buy the mode's frame (`given`): the frame it is fitted to
   // (`paceMs`, 0: the mode's own), the floor's share of frames later than that and later than the mode's, the cost
   // seen when the floor was last asked, and the share of frames late against the mode's since.
-  let given = false, paceMs = 0, floorLate = 0, floorBase = 1, refCost = 0, baseLate = 1, fitRun = 0
+  let given = false, paceMs = 0, floorLate = 0, refCost = 0, baseLate = 1, fitRun = 0
+  // The share of frames late by the GPU alone on the slow average (`missShare`); the lock as the pacer was last
+  // asked for it and how often that changed; visits begun; and, since a visit last let a lock go, the frames and the
+  // rung of `visitHolds` it had reached (a lock taken again soon starts from the next).
+  let miss = 0, lockWas = 0, lockChanges = 0, visitsMade = 0, sinceRelease = 1e6, rungWas = 0
   // A visit to the floor (frames left; `trial`: the first one, which decides), what it found, the picture to go back
   // to, visits in a row that found the floor still late, and the frames until the next and since the last.
   let visiting = 0, trial = false, vN = 0, vLate = 0, vSum = 0, vReads = 0
@@ -325,7 +370,28 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   /** The frame the picture is fitted to: the mode's, or the longer one the floor gives. */
   const fitted = (f: GovernorFrame) => (paceMs > f.budgetMs ? paceMs : f.budgetMs)
   const refreshOf = (f: GovernorFrame) => (f.refreshMs !== undefined && f.refreshMs > 0 ? f.refreshMs : f.budgetMs)
-  const settle = () => { given = false; paceMs = 0; fitRun = 0; floorLate = 0; floorBase = 1; refCost = 0; baseLate = 1; visiting = 0; trial = false; visits = 0; visitIn = 0 }
+  /**
+   * The interval over which a frame fitted to `ms` is late: `lateFactor` times it, and never more than half a refresh
+   * over it (a lock of four refreshes or more: 30 on 120 Hz, 41.25 on 165 Hz, where a frame a whole refresh late is
+   * 1.25 times the lock or less and was not late by the factor alone).
+   */
+  const lateOver = (f: GovernorFrame, ms: number) => Math.min(ms * c.lateFactor, ms + refreshOf(f) * 0.5)
+  const slowestOf = (f: GovernorFrame) => (f.slowestMs !== undefined && f.slowestMs > 0 ? f.slowestMs : Infinity)
+  const settle = () => { given = false; paceMs = 0; fitRun = 0; floorLate = 0; refCost = 0; baseLate = 1; visiting = 0; trial = false; visits = 0; visitIn = 0 }
+  const lock = () => (visiting > 0 ? (whole ? savedPace : 0) : paceMs)
+  /**
+   * On intervals: a visit's frames, and the late ones at which it has not found the mode's frame. A first visit, which
+   * decides whether a lock is taken, at the share that says the rate is not held; a later one, which may let a lock go,
+   * is longer and asks more. Between the two a floor keeps what it has, lock or none.
+   */
+  const visitFramesOf = () => (whole ? c.visitFrames : trial ? c.visitPacedFrames : c.releaseFrames)
+  const visitBar = () => (trial ? Math.min(c.missShare, c.lateShare) * c.visitPacedFrames : c.releaseShare * c.releaseFrames)
+  /** The picture given back: the first rung of `visitHolds`, or the next after the one a release that did not last had reached. */
+  const firstHold = () => {
+    const last = c.visitHolds.length - 1, next = Math.min(rungWas + 1, last)
+    visits = sinceRelease < c.visitHolds[next] ? next : 0
+    visitIn = c.visitHolds[Math.min(visits, last)]; sinceVisit = 0
+  }
 
   const setScale = (next: number): boolean => {
     if (Math.abs(next - scale) < 1e-6) return false
@@ -414,9 +480,15 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
    */
   const lateness = (f: GovernorFrame, budget: number): void => {
     const held = f.heldMs ?? 0, work = f.workMs ?? held
-    lateNow = !f.calm && f.intervalMs > budget * c.lateFactor
+    lateNow = !f.calm && f.intervalMs > lateOver(f, budget)
     taught = !f.calm && !(lateNow && held > budget * c.heldShare)
-    if (taught) late += ((lateNow ? (work > budget * c.jointShare ? 0.5 : 1) : 0) - late) * c.lateWeight
+    if (taught) {
+      const joint = work > budget * c.jointShare
+      late += ((lateNow ? (joint ? 0.5 : 1) : 0) - late) * c.lateWeight
+      // (The slow average counts only what the GPU made alone: one frame in four late under a busy thread is 12% by
+      // halves, and a picture brought down for it bought nothing.)
+      miss += ((lateNow && !joint ? 1 : 0) - miss) * c.missWeight
+    }
     cpuBound = f.workCpuMs > budget * c.cpuBoundShare
   }
 
@@ -424,8 +496,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   const startVisit = (first: boolean): boolean => {
     savedScale = scale; savedShed = shed; savedPace = paceMs; savedK = k; savedFixed = fixed
     trial = first
-    paceMs = 0; shed = ALL; late = 0
-    visiting = c.visitFrames; vN = 0; vLate = 0; vSum = 0; vReads = 0
+    paceMs = 0; shed = ALL; late = 0; miss = 0
+    visiting = visitFramesOf(); vN = 0; vLate = 0; vSum = 0; vReads = 0; visitsMade++
     setScale(floor())
     sinceChange = 0; sinceStep = 0; gapN = 0; fitRun = 0
     return true
@@ -433,46 +505,57 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
 
   /**
    * Partial clock, at the floor with every step shed and the frames still late: the picture is given back, fitted to the
-   * frame the floor gives. Where the thread had a hand in most of the late frames that is the mode's own frame: nothing
-   * says the GPU's floor is slower, so the picture may never fill a longer one.
+   * frame the floor gives (the next whole number of refreshes or the floor's usual one, `slowestMs` at most), which the
+   * pacer is then asked to hold. Where the thread had a hand in most of the late frames that is the mode's own frame:
+   * nothing says the GPU's floor is slower, so the picture may never fill a longer one and no lock is taken.
    */
   const decide = (f: GovernorFrame): boolean => {
     const n = Math.min(gapN, gaps.length)
     if (n < 8) return false
     const refresh = refreshOf(f), top = fitted(f)
-    let sum = 0, lateN = 0, joint = 0, base = 0
+    let sum = 0, lateN = 0, joint = 0
     for (let i = 0; i < n; i++) {
       sum += gaps[i]
-      if (gaps[i] > top * c.lateFactor) { lateN++; if (helds[i] > top * c.jointShare) joint++ }
-      if (gaps[i] > f.budgetMs * c.lateFactor) base++
+      if (gaps[i] > lateOver(f, top)) { lateN++; if (helds[i] > top * c.jointShare) joint++ }
     }
-    const next = joint * 2 >= lateN ? top : Math.max(Math.round(top / refresh) + 1, Math.round(sum / n / refresh)) * refresh
+    const next = joint * 2 >= lateN ? top : Math.min(Math.max(top, slowestOf(f)), Math.max(Math.round(top / refresh) + 1, Math.round(sum / n / refresh)) * refresh)
     // The floor's own share of frames later than that: the picture given back may have this and `paceTolerance` more.
     let over = 0
-    for (let i = 0; i < n; i++) if (gaps[i] > next * c.lateFactor) over += helds[i] > next * c.jointShare ? 0.5 : 1
+    for (let i = 0; i < n; i++) if (gaps[i] > lateOver(f, next)) over += helds[i] > next * c.jointShare ? 0.5 : 1
+    const first = !given
     given = true; paceMs = next > f.budgetMs + 1e-3 ? next : 0
-    floorLate = over / n; floorBase = base / n; refCost = costAt(floor()); baseLate = 1; fitRun = 0
-    visits = 0; visitIn = c.visitHolds[0]; sinceVisit = 0
+    // (Under a lock at most half the bound for even frames: with `paceTolerance` that is the bound itself. A floor
+    // later than that against the lock does not hold the lock's frame either, and a visit's dozen frames, one of them
+    // three refreshes long, said 8%: the picture then rose until one frame in four was late, at 25 a second.)
+    floorLate = paceMs > 0 ? Math.min(over / n, c.missShare * 0.5) : over / n
+    refCost = costAt(floor()); baseLate = 1; fitRun = 0
+    if (first) firstHold(); else { visitIn = c.visitHolds[Math.min(visits, c.visitHolds.length - 1)]; sinceVisit = 0 }
     // Every step back at once: they bought nothing. The scale then climbs while the frames stay the floor's.
-    shed = 0; late = floorLate; backoffs = 0; climbing = true; lastRaise = false; calmRun = 0; hold = c.descendHold; sinceChange = 0; sinceStep = 0; gapN = 0
+    shed = 0; late = floorLate; miss = 0; backoffs = 0; climbing = true; lastRaise = false; calmRun = 0; hold = c.descendHold; sinceChange = 0; sinceStep = 0; gapN = 0
     return true
   }
 
   /**
-   * The visit's end. The mode's frame found at the floor (the passes read there fit the aim; on intervals, late frames
-   * no more than half the floor had, and under `lateShare`) is kept, and the picture climbs from there. Else a first
-   * visit decides what the floor gives, and a later one goes back to the picture and the frame held before, and waits longer.
+   * The visit's end. The mode's frame found at the floor (the passes read there fit the aim; on intervals, fewer late
+   * frames than `visitBar`) is kept, and the picture climbs from there. Else a first visit
+   * decides what the floor gives, and a later one goes back to the picture and the frame held before, and waits longer.
    */
   const visited = (f: GovernorFrame): boolean => {
     const share = vN > 0 ? vLate / vN : 1
-    const ok = whole && vReads >= 3 ? vSum / vReads <= aim(f.budgetMs) : vN >= 8 && share <= Math.min(c.lateShare, floorBase * 0.5)
+    visiting = 0
+    const ok = whole && vReads >= 3 ? vSum / vReads <= aim(f.budgetMs) : vN >= 8 && vLate < visitBar()
     sinceVisit = 0
     if (ok) {
-      // The floor holds the mode's frame: the steps shed for the asking go back as they were, and the scale climbs from here.
-      const back = shed !== savedShed
+      // A lock let go: remembered, so that one taken again soon is held longer before the floor is next asked.
+      if (savedPace > 0) { rungWas = visits; sinceRelease = 0 }
+      // The floor holds the mode's frame. With a whole cost the steps shed for the asking go back as they were (the
+      // model says what each costs). On intervals nothing does: what the visit proved is kept, every step shed, and
+      // they are given back one at a time while the frames stay on time (as they were, the floor may be late again).
+      const back = whole && shed !== savedShed
       settle()
-      shed = savedShed; sinceStep = 0
-      late = 0; backoffs = 0; climbing = true; lastRaise = false; calmRun = 0; hold = 0
+      if (whole) shed = savedShed
+      sinceStep = 0
+      late = 0; miss = 0; backoffs = 0; climbing = true; lastRaise = false; calmRun = 0; hold = 0
       overMinRun = 0; restoreRun = 0; raiseRun = 0
       return back
     }
@@ -499,24 +582,31 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
    * and the floor is asked again after the first of `visitHolds`.
    */
   const callOff = (): boolean => {
+    // (A first visit called off is made again a step's wait after the arrival, not `visitHolds[0]`: the pipelines its
+    // shedding compiled are warm by then, and 10 s of steps shed one at a time is 10 s of late frames.)
+    sinceVisit = trial ? Math.max(0, c.visitHolds[0] - c.stepHold) : 0; visitIn = Math.max(visitIn, c.visitHolds[0])
     visiting = 0; trial = false
     paceMs = savedPace; shed = savedShed; k = savedK; fixed = savedFixed
-    sinceVisit = 0; visitIn = Math.max(visitIn, c.visitHolds[0])
     setScale(bound(savedScale))
     sinceChange = 0; sinceStep = 0
     return true
   }
 
-  /** A frame of a visit: its interval is kept unless the thread held it (the first three are still the last picture's). */
+  /**
+   * A frame of a visit: its interval is kept unless the thread held it (the first three are still the last picture's).
+   * On intervals the visit ends at the late frame that says it cannot find the mode's frame (once it has the frames
+   * `decide` needs): a floor far from the rate is left within a quarter of a second.
+   */
   const visit = (f: GovernorFrame): boolean => {
-    const held = f.heldMs ?? 0, work = f.workMs ?? held, isLate = f.intervalMs > f.budgetMs * c.lateFactor
-    if (!f.calm && visiting <= c.visitFrames - 3 && !(isLate && held > f.budgetMs * c.heldShare)) {
+    const held = f.heldMs ?? 0, work = f.workMs ?? held, isLate = f.intervalMs > lateOver(f, f.budgetMs)
+    if (!f.calm && visiting <= visitFramesOf() - 3 && !(isLate && held > f.budgetMs * c.heldShare)) {
       vN++
       if (isLate) vLate += work > f.budgetMs * c.jointShare ? 0.5 : 1
       gaps[gapN % gaps.length] = f.intervalMs; helds[gapN % gaps.length] = work; gapN++
     }
     visiting -= whole ? 1 : tk
-    return visiting > 0 ? false : visited(f)
+    const lost = !whole && vN >= 8 && vLate >= visitBar()
+    return visiting > 0 && !lost ? false : visited(f)
   }
 
   /**
@@ -548,9 +638,9 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (scale <= floor() + 1e-6 && shed >= ALL && costAt(floor()) > top) {
       if (++overMinRun < c.shedDwell) return false
       overMinRun = 0
-      const next = slots(costAt(floor()))
+      const next = Math.min(Math.max(top, slowestOf(f)), slots(costAt(floor())))
       if (next > top + 1e-3) {
-        if (!given) { visits = 0; visitIn = c.visitHolds[0]; sinceVisit = 0 }
+        if (!given) firstHold()
         given = true; paceMs = next; fitRun = 0; refCost = costAt(floor())
         return true
       }
@@ -615,7 +705,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     sinceVisit += tk
     if (given) {
       // Let go when frames come at the mode's rate by themselves; else the floor is asked again when that is due.
-      const onBase = f.intervalMs <= f.budgetMs * c.lateFactor
+      const onBase = f.intervalMs <= lateOver(f, f.budgetMs)
       if (taught || onBase) baseLate += ((onBase ? 0 : 1) - baseLate) * c.lateWeight
       if (baseLate < 0.1) { settle(); late = 0; return false }
       if (due(f)) return startVisit(false)
@@ -624,14 +714,20 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     const limit = given ? Math.min(0.9, floorLate + c.paceTolerance + 2 * Math.sqrt(floorLate * (1 - floorLate) * c.lateWeight / (2 - c.lateWeight))) : c.lateShare
     // A probing raise is on trial for ten seconds, against a stricter share: it was made with the frames on time.
     const probing = lastRaise && sinceChange <= 600
-    if (late > (probing && !given ? Math.min(limit, c.probeShare) : limit) && !cpuBound) {
+    // (With a clock: over one frame in ten late on the slow average is a rate not held, the mode's or the lock's,
+    // though no second of it passes `lateShare`. A phone keeps `lateShare` alone, and so does a picture given back at
+    // the mode's own frame: its late frames are the thread's too.)
+    const missed = clocked && (!given || paceMs > 0) && miss > c.missShare
+    // (A probing raise is judged as strictly under a lock as without one: the lock is there for even frames. Read
+    // against the floor's own share alone, the MacBook's picture rose under it until one frame in ten took three refreshes.)
+    if ((missed || late > (probing && (!given || paceMs > 0) ? Math.min(limit, c.probeShare) : limit)) && !cpuBound) {
       calmRun = 0
       // Late within ten seconds of a probing raise: the probe failed. It is undone as soon as the frames say so (the
       // holds are between drops, never a wait with a picture that is late), and the next one waits longer.
       if (probing) {
         if (sinceChange < c.minChangeFrames) return false
         lastRaise = false
-        late = given ? floorLate : 0
+        late = given ? floorLate : 0; miss *= 0.75
         backoffs++
         climbing = false
         descents = 0
@@ -639,7 +735,9 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
         if (lastRaiseStep) { shed++; sinceChange = 0; sinceStep = 0; gapN = 0; return true }
         return setScale(bound(scale - 2 * c.quantum))
       }
-      if (sinceChange < hold) return false
+      // (The slow average over the bound is a second of evidence: it waits a drop's own hold, not the longer one a
+      // failed probe earned, which is the wait before the next probe and no time to sit with late frames.)
+      if (sinceChange < (missed ? Math.min(hold, c.descendHold) : hold)) return false
       lastRaise = false
       if (scale > floor() + 1e-6) {
         // Down by a tenth at a time, quickly. Two drops running are a load that grew: what earlier probes found was for
@@ -647,19 +745,26 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
         // keeps the wait its failed probes earned.
         descents = sinceDrop <= 3 * c.descendHold ? descents + 1 : 1
         if (descents >= 2) { climbing = true; backoffs = 0 }
-        late = given ? floorLate : 0
+        const next = bound(scale * 0.9)
+        // (The slow average starts from three quarters of what it was: a tenth off the scale is evidence to gather
+        // again, a third of a second of it where one frame in five is late. Not at the floor: the visit there is its
+        // own evidence.)
+        late = given ? floorLate : 0; if (next > floor() + 1e-6) miss *= 0.75
         hold = c.descendHold
-        return setScale(bound(scale * 0.9))
+        return setScale(next)
       }
       // The floor. With a clock to say when the cost changes, the floor itself is asked whether every step shed buys
-      // the frame (one visit, not seven steps a few frames apart), at most once in `visitHolds[0]`.
+      // the frame (one visit, not seven steps a few frames apart), at most once in `visitHolds[0]`; with every step
+      // shed already (a visit that found the frame left them so) a visit changes nothing on screen, and is made at once.
       if (c.returnPicture && clocked) {
-        if (shed >= ALL) return decide(f)
-        if (sinceVisit >= c.visitHolds[0]) return startVisit(true)
+        // Fitted to a longer frame already: no visit (it would let the lock go to ask what the lock's own late frames
+        // have answered). With every step shed the floor gives the next frame, if there is one (`slowestMs`).
+        if (paceMs > 0) { if (shed >= ALL) return budget + 1e-3 < slowestOf(f) ? decide(f) : false }
+        else if (shed >= ALL || sinceVisit >= c.visitHolds[0]) return startVisit(true)
       }
       // Else the steps go one at a time, slowly: nothing says what a step saves, and each changes the lighting.
       if (shed >= ALL || sinceStep < c.stepHold) return false
-      late = 0
+      late = 0; miss = 0
       hold = c.descendHold
       shed++; sinceChange = 0; sinceStep = 0; gapN = 0
       return true
@@ -728,6 +833,32 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     return false
   }
 
+  /** Steps one frame; returns whether `scale` or `shed` changed. */
+  const step = (f: GovernorFrame): boolean => {
+    // While the world arrives, readings are of a frame that will not last and late frames are the loading's. (The
+    // readings of its last frames come a few frames after it: they are let go by too.)
+    if (role === 'off' || f.arriving) { pending = false; arrived = 4; return visiting > 0 && role !== 'off' ? callOff() : false }
+    if (arrived > 0) { arrived--; pending = false }
+    tk = f.calm ? 1 : clamp(Math.round(f.intervalMs / f.budgetMs), 1, 4)
+    // Whole cost: readings that stop (a GPU whose frames the frame clock times every one of) leave a model that
+    // says what the last one said for good. It is let go, and intervals steer until a reading comes.
+    if (whole && role === 'drive' && !pending && !f.calm && (sinceRead += tk) > c.staleFrames) {
+      const was = visiting > 0
+      whole = false; clocked = false; k = 0; fixed = 0; overRun = 0; outliers = 0; panic = false; measureIn = 0; fitS = 0; recentN = 0; sinceRead = 0
+      if (was) shed = savedShed
+      settle()
+      late = 0; backoffs = 0; climbing = true; lastRaise = false; calmRun = 0; hold = 0
+    }
+    if (pending) take(fitted(f))
+    const paced = role === 'drive' && !whole
+    sinceChange += paced ? tk : 1
+    sinceDrop += paced ? tk : 1
+    sinceStep += tk
+    sinceRelease += tk
+    if (role === 'guard') return guard(f)
+    return whole ? driveWhole(f) : drivePaced(f)
+  }
+
   return {
     get role() { return role },
     get scale() { return scale },
@@ -735,6 +866,9 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     get clocked() { return clocked },
     get whole() { return whole },
     get paceMs() { return paceMs },
+    get lockMs() { return lock() },
+    get lockChanges() { return lockChanges },
+    get visits() { return visitsMade },
     get given() { return given },
     get grow() { return grow },
     get changes() { return changes },
@@ -788,27 +922,9 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       pFixed = pWhole ? pFrame - pScaled : Math.max(0, fixedMs)
     },
     frame(f: GovernorFrame): boolean {
-      // While the world arrives, readings are of a frame that will not last and late frames are the loading's. (The
-      // readings of its last frames come a few frames after it: they are let go by too.)
-      if (role === 'off' || f.arriving) { pending = false; arrived = 4; return visiting > 0 && role !== 'off' ? callOff() : false }
-      if (arrived > 0) { arrived--; pending = false }
-      tk = f.calm ? 1 : clamp(Math.round(f.intervalMs / f.budgetMs), 1, 4)
-      // Whole cost: readings that stop (a GPU whose frames the frame clock times every one of) leave a model that
-      // says what the last one said for good. It is let go, and intervals steer until a reading comes.
-      if (whole && role === 'drive' && !pending && !f.calm && (sinceRead += tk) > c.staleFrames) {
-        const was = visiting > 0
-        whole = false; clocked = false; k = 0; fixed = 0; overRun = 0; outliers = 0; panic = false; measureIn = 0; fitS = 0; recentN = 0; sinceRead = 0
-        if (was) shed = savedShed
-        settle()
-        late = 0; backoffs = 0; climbing = true; lastRaise = false; calmRun = 0; hold = 0
-      }
-      if (pending) take(fitted(f))
-      const paced = role === 'drive' && !whole
-      sinceChange += paced ? tk : 1
-      sinceDrop += paced ? tk : 1
-      sinceStep += tk
-      if (role === 'guard') return guard(f)
-      return whole ? driveWhole(f) : drivePaced(f)
+      const changed = step(f)
+      if (lock() !== lockWas) { lockWas = lock(); lockChanges++ }
+      return changed
     },
   }
 }

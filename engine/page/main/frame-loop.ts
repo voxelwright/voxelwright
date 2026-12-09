@@ -64,6 +64,8 @@ export const SUN_SHARE = 1 / 12
 /**
  * Computes the governor's target frame budget (ms) from display/target pacing rather than observed `screenMs`,
  * so GPU-bound 70-88 ms rAF gaps never inflate `budget` and convince `res-governor` that 80 ms/frame is healthy.
+ * `pacing.interval` is the mode's own frame: where the governor holds the pacer to a lower rate (`lockMs`, #941) the
+ * budget is still the mode's, and the governor fits the picture to its own `paceMs`.
  */
 export function governorBudgetMs(pacing: Pick<PacingFeature, 'interval' | 'refreshMs' | 'refreshKnown' | 'rate' | 'mode'>): number {
   const target = pacing.interval > 0 ? pacing.interval : pacing.refreshMs
