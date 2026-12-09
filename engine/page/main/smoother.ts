@@ -19,6 +19,8 @@ export type FaceAnswer = {
   coarseSize?: [number, number, number]
   filled?: number
   robotaxis?: RobotaxiModel[]
+  /** The outside air of `raw`, when asked with `outsideAir` (streetfaces.ts, #958). */
+  air?: Uint8Array<ArrayBuffer>
   error?: string
 }
 

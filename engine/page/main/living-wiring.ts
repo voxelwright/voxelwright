@@ -74,6 +74,8 @@ export interface LivingWiringDeps {
     surface?: Uint32Array,
     onDrop?: () => void,
   ) => void
+  /** A look's outside air, made off the page's thread (streetfaces.ts, #958). */
+  readonly outsideAir: (kinds: Uint16Array, size: readonly [number, number, number]) => Promise<Uint8Array>
   readonly refitNow: boolean
   readonly falling: Pick<Pieces, 'add' | 'refit'>
   readonly smoke: Puffs
@@ -136,6 +138,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     lookFaces,
     smoothing,
     smoothen,
+    outsideAir,
     refitNow,
     falling,
     smoke,
@@ -226,6 +229,10 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
         now: refitNow,
       })
     },
+    outsideAir,
+    // A look that arrives is made a slice a frame (#958): 2 ms of each, and a slice that cannot be cut (a part's look,
+    // about 2 to 4 ms on a ROG Ally) starts a frame's share, so a frame gives it at most about 5 ms.
+    arrivalMs: 2,
     input: controls, hud: over, pose,
     ground: (x, z) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M,
     world: far, made: getMade,

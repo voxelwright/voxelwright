@@ -3,8 +3,9 @@
 // palette to read them with; the answer is its outside faces (fine.ts `faces`), handed back without a copy. Asked with
 // `cells`, the answer is the look's cells themselves instead, for a car brought to life (decoding them on the page's
 // thread cost a frame when someone got in). Asked with `reach`, its faces come with their smooth words too (#38,
-// fine.ts `facesWithSmooth`): an outside look's, and the kept cars' finer look of their cabin (sf/cabin.mjs).
-import { coarser, sculptCoupe, sculptKart, type CoupeSpec } from './car-sculpt.ts'
+// fine.ts `facesWithSmooth`): an outside look's, and the kept cars' finer look of their cabin (sf/cabin.mjs). Asked
+// with `outsideAir`, the answer is the look's outside air, for finding its windows (living.ts, #958).
+import { coarser, outsideAir, sculptCoupe, sculptKart, type CoupeSpec } from './car-sculpt.ts'
 import { decodeSurface, faces, facesWithSmooth } from './fine.ts'
 import { loadFineCore, wasmSculptCoupeBundle, wasmUnrunAndFaces } from './fine-core.ts'
 import { buildRobotaxiModel } from './robotaxi.ts'
@@ -41,6 +42,9 @@ type AskMsg = {
   sculptCoupe?: CoupeSpec
   coarserBy?: number
   buildRobotaxis?: boolean
+  /** With `raw` and `size`: the look's outside air (car-sculpt.ts `outsideAir`) instead, for finding its windows off
+   * the page's thread (#958: 7 to 16 ms on the page's thread on a ROG Ally, a car at a time in a crash). */
+  outsideAir?: boolean
 }
 
 const worker = self as unknown as Worker
@@ -53,6 +57,11 @@ let chain: Promise<void> = boot.then(() => {})
 
 function handle(data: AskMsg) {
   const { key } = data
+  if (data.outsideAir && data.raw && data.size) {
+    const air = outsideAir(data.raw, data.size)
+    worker.postMessage({ key, air }, [air.buffer])
+    return
+  }
   // Phone tier shares this single lent Wasm worker for robotaxi sculpting too so two fine-core instances never overlap (#255).
   if (data.buildRobotaxis) {
     worker.postMessage({ key, robotaxis: ROBOTAXI_SERVICES.map(buildRobotaxiModel) })

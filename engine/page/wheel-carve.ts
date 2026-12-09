@@ -28,10 +28,27 @@ const carvedCache = new WeakMap<Uint16Array, { kinds: Uint16Array<ArrayBuffer>; 
  */
 export function filterCarvedSurface(
   surface: Uint32Array,
-  [w, h, d]: readonly [number, number, number],
+  size: readonly [number, number, number],
   carvedMask: Uint8Array,
   box?: { readonly low: readonly [number, number, number]; readonly size: readonly [number, number, number] },
 ): Uint32Array<ArrayBuffer> {
+  const steps = filterCarvedSurfaceSteps(surface, size, carvedMask, box, Infinity)
+  let step = steps.next()
+  while (!step.done) step = steps.next()
+  return step.value
+}
+
+/**
+ * `filterCarvedSurface` a slice at a time (#958): it yields after about `chunk` corners, so a look arriving with its
+ * blows (living.ts) spreads it over frames. Each yield says how many corners that slice looked at.
+ */
+export function* filterCarvedSurfaceSteps(
+  surface: Uint32Array,
+  [w, h, d]: readonly [number, number, number],
+  carvedMask: Uint8Array,
+  box: { readonly low: readonly [number, number, number]; readonly size: readonly [number, number, number] } | undefined,
+  chunk: number,
+): Generator<number, Uint32Array<ArrayBuffer>, void> {
   const cw = w + 1, cd = d + 1
   const packed = carvedMask.length < w * h * d
   // A corner touches the cells one below it to its own on each axis: it can touch the box only from low to high + 1.
@@ -40,8 +57,10 @@ export function filterCarvedSurface(
   const z0 = box ? box.low[2] : 0, z1 = box ? box.low[2] + box.size[2] : cd
   const out = new Uint32Array(surface.length)
   try {
-    let n = 0
+    let n = 0, done = 0
     for (let i = 0; i + 1 < surface.length; i += 2) {
+      // (Yields the corners looked at since the last slice.)
+      if (++done > chunk) { yield done - 1; done = 1 }
       const cIdx = surface[i]
       const cx = cIdx % cw, rem = (cIdx - cx) / cw, cz = rem % cd, cy = (rem - cz) / cd
       if (cx < x0 || cx > x1 || cy < y0 || cy > y1 || cz < z0 || cz > z1) { out[n++] = cIdx; out[n++] = surface[i + 1]; continue }
