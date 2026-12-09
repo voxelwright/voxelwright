@@ -81,13 +81,73 @@ export function transformPoint(m: ArrayLike<number>, p: V3): [number, number, nu
   return [m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13], m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]]
 }
 
+/** Levels of detail (#961): the pack's five (sf/husk-pack.mjs `HUSK_LEVELS`). A car's level comes from its height on screen. */
+export const HUSK_LEVEL_COUNT = 5
+/** A car at least this many pixels tall draws at level 0, 1, 2, 3 (below the last: level 4). */
+export const HUSK_LEVEL_PX: readonly number[] = [400, 150, 50, 15]
+/** A car changes level only once its height has passed a threshold by this share, so a car at the edge does not flicker. */
+export const HUSK_HYSTERESIS = 0.1
+/** At most this many cars draw at level 0 (the nearest; the rest take level 1). */
+export const HUSK_MAX_L0 = 2
+
+/** A car `length` cells long at `dist` cells, on a viewport `viewportH` px tall with vertical half field of view `tanHalf`. */
+export const huskScreenPx = (length: number, dist: number, viewportH: number, tanHalf: number) => length / Math.max(dist, 0.5) * viewportH / (2 * tanHalf)
+
+const levelAt = (px: number) => { let l = 0; while (l < HUSK_LEVEL_COUNT - 1 && px < HUSK_LEVEL_PX[l]) l++; return l }
+/** The level for a car `px` tall; `last` (the level it drew at, -1 if none) is kept while `px` is within the hysteresis of it. */
+export function huskLevelFor(px: number, last = -1): number {
+  if (last < 0) return levelAt(px)
+  const detail = levelAt(px * (1 + HUSK_HYSTERESIS)), coarse = levelAt(px / (1 + HUSK_HYSTERESIS))
+  return last < detail ? detail : last > coarse ? coarse : last
+}
+
+/** The camera as the street pass reads it (march.ts `View`'s part). */
+export interface HuskCamera { eye: readonly [number, number, number]; forward: readonly [number, number, number]; right: readonly [number, number, number]; up: readonly [number, number, number]; tanHalf: number }
+/** A car's level this frame, and whether any of its sphere is in the frustum. */
+export interface HuskPlanned { car: HuskCarPose; level: number; px: number; visible: boolean; d2: number }
+
+/**
+ * Gives every car of the model a level (never none), by its height on screen with hysteresis (`last`: key to level,
+ * kept across frames), then caps level 0 at `maxL0` of the nearest visible cars (a car that held it keeps it on a tie).
+ * `out` is refilled in place. A car outside the frustum has a level too (so it does not pop when it turns in) but is not `visible`.
+ */
+export function planHuskLevels(cars: readonly HuskCarPose[], cam: HuskCamera, width: number, height: number, lengthCells: number, last: Map<number, number>, out: HuskPlanned[], maxL0 = HUSK_MAX_L0): void {
+  const r = lengthCells * 0.55, aspect = width / Math.max(height, 1), th = cam.tanHalf, tw = th * aspect
+  const ky = Math.sqrt(1 + th * th), kx = Math.sqrt(1 + tw * tw)
+  out.length = 0
+  for (const car of cars) {
+    const rx = car.pos[0] - cam.eye[0], ry = car.pos[1] - cam.eye[1], rz = car.pos[2] - cam.eye[2]
+    const d2 = rx * rx + ry * ry + rz * rz, dist = Math.sqrt(d2)
+    const px = huskScreenPx(lengthCells, dist, height, th)
+    const level = huskLevelFor(px, last.get(car.key) ?? -1)
+    const z = rx * cam.forward[0] + ry * cam.forward[1] + rz * cam.forward[2]
+    const x = rx * cam.right[0] + ry * cam.right[1] + rz * cam.right[2], y = rx * cam.up[0] + ry * cam.up[1] + rz * cam.up[2]
+    const visible = z + r > 0 && Math.abs(y) <= z * th + r * ky && Math.abs(x) <= z * tw + r * kx
+    out.push({ car, level, px, visible, d2 })
+  }
+  const l0 = out.filter((p) => p.level === 0 && p.visible)
+  if (l0.length > maxL0) {
+    l0.sort((a, b) => a.d2 * (last.get(a.car.key) === 0 ? 0.81 : 1) - b.d2 * (last.get(b.car.key) === 0 ? 0.81 : 1))
+    for (let i = maxL0; i < l0.length; i++) l0[i].level = 1
+  }
+  // A car out of view at level 0 would otherwise return at it past the cap: it takes level 1 too.
+  for (const p of out) if (p.level === 0 && !p.visible && maxL0 >= 0) p.level = 1
+  if (last.size > cars.length * 2 + 8) last.clear()
+  for (const p of out) last.set(p.car.key, p.level)
+}
+
 /** What the frame asks of the pass (husk-street.ts), set once the pass is made. */
 export interface HuskStreetPass {
   readonly name: string
-  /** Takes this frame's cars of the model, nearest first up to the cap, and hides their voxel looks. */
-  collect(cars: readonly HuskCarPose[], eye: V3): void
-  /** Cars of the model seen, drawn as the mesh, draws, pipelines, triangles, whether the last frame wrote motion vectors, and how many frames drew its TAA surface pass. */
-  stats(): { cars: number; drawn: number; draws: number; pipelines: number; triangles: number; velocity: boolean; auxFrames: number }
+  /** Takes this frame's cars of the model, gives each a level by its height on screen, and hides all their voxel looks. */
+  collect(cars: readonly HuskCarPose[], cam: HuskCamera, width: number, height: number): void
+  /**
+   * Cars of the model seen; `drawn` the cars drawn as the mesh (their voxel look hidden: every car once the pack is
+   * loaded), of which `visible` are in the frustum and submitted and `culled` are not; `byLevel` the visible cars per
+   * level; draws and triangles this frame (all husk triangles submitted); pipelines; whether the last frame wrote motion
+   * vectors; and how many frames drew its TAA surface pass.
+   */
+  stats(): { cars: number; drawn: number; visible: number; culled: number; byLevel: number[]; draws: number; pipelines: number; triangles: number; velocity: boolean; auxFrames: number }
   /** Where the model's lamps are (its mask map), for the beams the street casts for every car of the model; null without one. */
   readonly lampAt: VehicleLampAt | null
 }

@@ -17,11 +17,19 @@
 // premultiply or drop texels whose alpha is 0), and puts each side's head and tail lamp centre in the header (`lamps`,
 // fine cells) so the light the lamps cast starts where they are.
 //
+// Levels of detail (#961): the pack also holds the car at five budgets (HUSK_LEVELS), each made by one meshoptimizer
+// simplify per part from level 0: sections `<part>.L<n>.vertex|index|frame`, listed in `header.levels` (the header's
+// `parts` and the plain `<part>.*` sections are level 0, which is all a version 1 pack has). Level building reads only
+// part kinds, never names, so a route that cuts no glass panes (one uncut body plus the mask map) packs at every level:
+// pane budgets apply only where panes exist. From level 2 the cabin is dropped and no part keeps a tangent frame (the
+// street binds the flat normal map there); from level 2 the page draws what panes are left as opaque dark parts.
+//
 //   node sf/husk-pack.mjs <car.glb> <car.json> <out.bin>
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { deflateSync } from 'node:zlib'
+import { MeshoptSimplifier as Simplifier } from 'meshoptimizer'
 import { readPng } from './detail.mjs'
 import { PACK_VERTEX_FLOATS, readContainer, vertexTangentFrames, wheelArchFit, writeContainer } from './oracle-diff.mjs'
 
@@ -29,6 +37,20 @@ export const HUSK_MAGIC = 'HSK1'
 export const MM_PER_FINE = 25
 /** The vertex's ninth float: 0 paint, 2 cabin, 3 glass (1 is ORC1's wheel flag, left unused here). */
 export const PART_KINDS = Object.freeze({ paint: 0, cabin: 2, glass: 3 })
+await Simplifier.ready
+/**
+ * The budgets (triangles) of each level: `body` is shared by the paint parts (outside and lamps), `cabin` by the cabin,
+ * `pane` is one pane's, `glass` all panes' together. 0 drops the kind. Screen height thresholds are the street's
+ * (page/husk-street.ts). A part already under its budget (or within 5 %) is kept as it is.
+ */
+export const HUSK_LEVELS = Object.freeze([
+  Object.freeze({ level: 0, body: 60000, cabin: 8000, pane: 2000, glass: 8000 }),
+  Object.freeze({ level: 1, body: 15000, cabin: 2000, pane: 200, glass: 2000 }),
+  Object.freeze({ level: 2, body: 4000, cabin: 0, pane: 40, glass: 400 }),
+  Object.freeze({ level: 3, body: 1200, cabin: 0, pane: 12, glass: 120 }),
+  Object.freeze({ level: 4, body: 300, cabin: 0, pane: 0, glass: 0 }),
+])
+export const BUDGET_SLACK = 1.05
 export const partKind = (name) => name === 'outside' || /^lamp_[a-z0-9_]+$/.test(name) ? 'paint' : name === 'cabin' ? 'cabin' : /^pane_[a-z0-9_]+$/.test(name) ? 'glass' : null
 
 /** Every node of a GLB with one primitive each: name, positions, normals, UVs (or null), u32 indices and its material. */
@@ -137,12 +159,64 @@ export function huskArchFit(vertex, wheels, { band = 4 } = {}) {
   return wheelArchFit(vertex, wheels.map((w) => ({ centre: [w.centre[0], w.centre[1], Math.sign(w.centre[2]) * w.lip], radius: w.radius, width: 0 })), { slab: band })
 }
 
+const F = PACK_VERTEX_FLOATS
+
+/** One part's vertices and indices cut down to `target` triangles (simplify, then sloppy where that stalls), vertices compacted. */
+function simplifyPart(part, target) {
+  const tris = part.index.length / 3
+  if (tris <= Math.max(target, 1) * BUDGET_SLACK) return part
+  const n = part.vertex.length / F
+  const pos = new Float32Array(n * 3), attr = new Float32Array(n * 5)
+  for (let i = 0; i < n; i++) {
+    const o = i * F
+    pos[i * 3] = part.vertex[o]; pos[i * 3 + 1] = part.vertex[o + 1]; pos[i * 3 + 2] = part.vertex[o + 2]
+    attr.set(part.vertex.subarray(o + 3, o + 8), i * 5)
+  }
+  // Normals and UVs ride along so a collapse that would smear a chart or flip a shading edge costs more. Permissive lets the
+  // simplifier cross the atlas's chart seams (without it the body stalls near 4,100 triangles with 1,700 charts).
+  let [idx] = Simplifier.simplifyWithAttributes(part.index.slice(), pos, 3, attr, 5, [0.05, 0.05, 0.05, 1, 1], null, target * 3, 1.0, ['Permissive'])
+  if (idx.length / 3 > target * 1.15) [idx] = Simplifier.simplifySloppy(part.index.slice(), pos, 3, null, target * 3, 1.0)
+  const to = new Int32Array(n).fill(-1)
+  let used = 0
+  for (let i = 0; i < idx.length; i++) if (to[idx[i]] < 0) to[idx[i]] = used++
+  const vertex = new Float32Array(used * F), frame = part.frame ? new Float32Array(used * 9) : null
+  for (let i = 0; i < n; i++) {
+    const j = to[i]
+    if (j < 0) continue
+    vertex.set(part.vertex.subarray(i * F, i * F + F), j * F)
+    if (frame) frame.set(part.frame.subarray(i * 9, i * 9 + 9), j * 9)
+  }
+  return { ...part, vertex, index: idx.map((v) => to[v]), frame }
+}
+
+/**
+ * The car at each of HUSK_LEVELS from its level-0 parts `{ name, kind, vertex, index, frame }` (vertices as the pack holds
+ * them). Works by kind only: paint parts share `body`, the cabin has `cabin`, panes (if any) each take
+ * min(`pane`, `glass` / panes). Level 2 and below drop the tangent frames; a kind with budget 0 is dropped.
+ */
+export function buildLevels(parts, levels = HUSK_LEVELS) {
+  return levels.map((b) => {
+    const out = []
+    const share = (group, budget) => {
+      const total = group.reduce((a, p) => a + p.index.length / 3, 0)
+      for (const p of group) out.push(simplifyPart(p, Math.max(8, Math.round(budget * (p.index.length / 3) / total))))
+    }
+    const paint = parts.filter((p) => p.kind === 'paint'), cabin = parts.filter((p) => p.kind === 'cabin'), glass = parts.filter((p) => p.kind === 'glass')
+    if (paint.length && b.body > 0) share(paint, b.body)
+    if (cabin.length && b.cabin > 0) share(cabin, b.cabin)
+    const pane = glass.length ? Math.min(b.pane, Math.floor(b.glass / glass.length)) : 0
+    if (pane >= 4) for (const p of glass) out.push(simplifyPart(p, pane))
+    const kept = b.level >= 2 ? out.map((p) => ({ ...p, frame: null })) : out
+    return { level: b.level, parts: kept }
+  })
+}
+
 /** Parts (as `readGlbParts` gives them) and the manifest into an HSK1 container. */
 export function packHusk(parts, manifest, { source = '' } = {}) {
   const outside = parts.find((p) => p.name === 'outside')
   if (!outside) throw new Error('the GLB has no node named outside')
   const frame = huskFrame(outside, manifest)
-  const sections = {}, metas = []
+  const sections = {}, metas = [], base = []
   const lampSums = { head: [[0, 0, 0, 0], [0, 0, 0, 0]], tail: [[0, 0, 0, 0], [0, 0, 0, 0]] }
   for (const p of parts) {
     const kind = partKind(p.name)
@@ -156,8 +230,7 @@ export function packHusk(parts, manifest, { source = '' } = {}) {
       const nl = Math.hypot(nx, ny, nz) || 1
       vertex.set([P[0], P[1], P[2], nx / nl, ny / nl, nz / nl, p.uvs ? p.uvs[i * 2] : 0, p.uvs ? p.uvs[i * 2 + 1] : 0, PART_KINDS[kind]], i * PACK_VERTEX_FLOATS)
     }
-    sections[`${p.name}.vertex`] = vertex
-    sections[`${p.name}.index`] = p.indices
+    base.push({ name: p.name, kind, vertex, index: p.indices, frame: null })
     const meta = { name: p.name, kind, vertexCount: n, indexCount: p.indices.length, triangles: p.indices.length / 3, colour: null, normal: null, mask: null, frame: false, roughness: p.roughness, tint: null }
     if (kind === 'glass') meta.tint = p.baseColor
     if (p.basePng) { sections[`${p.name}.colour`] = p.basePng; meta.colour = `${p.name}.colour` }
@@ -171,19 +244,35 @@ export function packHusk(parts, manifest, { source = '' } = {}) {
       // Turning about y keeps handedness, so the frames turn like the normals.
       const f = vertexTangentFrames(p.positions, p.normals, p.uvs, p.indices)
       if (frame.sx < 0) for (let i = 0; i < f.length; i += 3) { f[i] = -f[i]; f[i + 2] = -f[i + 2] }
-      sections[`${p.name}.frame`] = f
+      base[base.length - 1].frame = f
       sections[`${p.name}.normal`] = p.normalPng
       meta.normal = `${p.name}.normal`
       meta.frame = true
     }
     metas.push(meta)
   }
+  const levels = buildLevels(base).map((L) => ({
+    level: L.level,
+    triangles: L.parts.reduce((a, p) => a + p.index.length / 3, 0),
+    parts: L.parts.map((p) => {
+      const stem = L.level === 0 ? p.name : `${p.name}.L${L.level}`
+      sections[`${stem}.vertex`] = p.vertex
+      sections[`${stem}.index`] = p.index
+      if (p.frame) sections[`${stem}.frame`] = p.frame
+      return { name: p.name, kind: p.kind, vertexCount: p.vertex.length / F, indexCount: p.index.length, triangles: p.index.length / 3, frame: p.frame !== null }
+    }),
+  }))
+  // The header's parts are level 0's: counts as reduced, textures as the node had them.
+  for (const m of metas) {
+    const l0 = levels[0].parts.find((p) => p.name === m.name)
+    m.vertexCount = l0.vertexCount; m.indexCount = l0.indexCount; m.triangles = l0.triangles; m.frame = l0.frame
+  }
   const header = {
-    version: 1, source,
+    version: 2, source,
     frame: 'fine cells (2.5 cm); x forward, y up, z right; origin: outside box middle on the lowest tyre bottom',
     lengthMm: frame.lengthMm, mmPerUnit: frame.mmPerUnit, groundMm: frame.groundMm, turned: frame.sx < 0,
     parts: metas, wheels: huskWheels(manifest, frame),
-    lamps: lampCentres(lampSums),
+    lamps: lampCentres(lampSums), levels,
   }
   return writeContainer(HUSK_MAGIC, header, sections)
 }
@@ -245,16 +334,29 @@ function lampCentres(sums) {
 export function decodeHuskPack(buf) {
   const { header, section } = readContainer(buf, HUSK_MAGIC)
   const copy = (name, Ctor) => { const s = section(name); return new Ctor(s.buffer.slice(s.byteOffset, s.byteOffset + s.byteLength)) }
+  const textures = (m) => ({ colourBytes: m.colour ? section(m.colour) : null, normalBytes: m.normal ? section(m.normal) : null, maskBytes: m.mask ? section(m.mask) : null })
   const parts = header.parts.map((m) => ({
     ...m,
     vertex: copy(`${m.name}.vertex`, Float32Array),
     index: copy(`${m.name}.index`, Uint32Array),
     frameData: m.frame ? copy(`${m.name}.frame`, Float32Array) : null,
-    colourBytes: m.colour ? section(m.colour) : null,
-    normalBytes: m.normal ? section(m.normal) : null,
-    maskBytes: m.mask ? section(m.mask) : null,
+    ...textures(m),
   }))
-  return { header, parts }
+  // A version 1 pack has level 0 only.
+  const levels = (header.levels ?? [{ level: 0, triangles: parts.reduce((a, p) => a + p.triangles, 0), parts: header.parts }]).map((L) => ({
+    level: L.level,
+    triangles: L.triangles,
+    parts: L.level === 0 && !header.levels ? parts : L.parts.map((m) => {
+      const stem = L.level === 0 ? m.name : `${m.name}.L${L.level}`
+      return {
+        ...header.parts.find((h) => h.name === m.name), ...m,
+        vertex: copy(`${stem}.vertex`, Float32Array),
+        index: copy(`${stem}.index`, Uint32Array),
+        frameData: m.frame ? copy(`${stem}.frame`, Float32Array) : null,
+      }
+    }),
+  }))
+  return { header, parts, levels }
 }
 
 export function buildHuskPack({ glbPath, manifestPath, outPath }) {
@@ -276,8 +378,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   }
   const t0 = performance.now()
   const out = buildHuskPack({ glbPath, manifestPath, outPath })
-  const { header } = decodeHuskPack(readFileSync(outPath).buffer)
+  const { header, levels } = decodeHuskPack(readFileSync(outPath).buffer)
   console.log(`${out.path}: ${out.bytes} bytes in ${Math.round(performance.now() - t0)} ms`)
+  for (const L of levels) console.log(`  L${L.level}: ${String(L.triangles).padStart(6)} tris  ${L.parts.map((p) => `${p.name} ${p.triangles}`).join(', ')}`)
   for (const p of header.parts) console.log(`  ${p.name.padEnd(22)} ${p.kind.padEnd(6)} ${String(p.triangles).padStart(6)} tris${p.colour ? ' colour' : ''}${p.normal ? ' normal' : ''}${p.mask ? ' mask' : ''}`)
   if (header.lamps.head || header.lamps.tail) console.log(`  lamps (fine cells, left then right): head ${JSON.stringify(header.lamps.head)} tail ${JSON.stringify(header.lamps.tail)}`)
 }

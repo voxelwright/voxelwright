@@ -871,7 +871,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           streetMeshCars = streetLife ? streetLife.meshCars(v) : EMPTY_STREET_MESH_CARS
           // A generated car drawn as its mesh (#961, `?huskCar=`): after meshCars, which shows every voxel look again.
           const husk = huskStreet()
-          if (husk && streetLife) husk.collect(streetLife.huskCars(husk.name, huskCarsScratch), v.eye)
+          if (husk && streetLife) husk.collect(streetLife.huskCars(husk.name, huskCarsScratch), v, to.size[0], to.size[1])
         }
         lap('street')
       } else {
