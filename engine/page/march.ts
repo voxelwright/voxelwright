@@ -5637,8 +5637,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       }
     },
     get envProbeStats() { return (pendingEnvProbe ?? envProbe)?.stats ?? null },
-    // Also re-reads the style's night sky and fill (#1117): `engine.style.setSky` calls this after a change.
-    invalidateEnvProbe() { colours(); envProbe?.invalidate(); pendingEnvProbe?.invalidate() },
+    // Under ?style=c also re-reads the style's night sky and fill (#1117): `engine.style.setSky` calls this after a change.
+    // Without the switch this call is main's: the probe only.
+    invalidateEnvProbe() { if (STYLE_C) colours(); envProbe?.invalidate(); pendingEnvProbe?.invalidate() },
     async setEnvProbeSize(size) {
       if (!isEnvProbeSize(size)) throw new Error(`env probe size must be 64, 128 or 256 (got ${String(size)})`)
       requestedEnvProbeSize = size
