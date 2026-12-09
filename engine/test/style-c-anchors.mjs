@@ -7,7 +7,7 @@
 //   node engine/test/style-c-anchors.mjs [--prefs ultra|min|med|high|auto] [--profile desktop-ultrawide|desktop|phone]
 //       [--query "style=c"] [--only hill-day-car,skyline-day] [--out DIR] [--label NAME]
 //       [--repeat 3] [--plates DIR] [--dist DIR | --url URL] [--built] [--code DIR] [--headed]
-//       [--settle-frames 32] [--sky JSON] [--sweep JSON-ARRAY [--sweep-frames 120]] [--self-check]
+//       [--settle-frames 32] [--sky JSON] [--sweep JSON-ARRAY [--sweep-frames 120] [--sweep-save]] [--self-check]
 //
 // A visual QA tool, not a pass/fail suite check (registered in test/changed.mjs OUTSIDE_RUNNERS as kind: 'tool').
 import { spawnSync } from 'node:child_process'
@@ -876,7 +876,9 @@ async function runCli() {
         for (const [i, patch] of skySweep.entries()) {
           await page.evaluate((p) => { const e = globalThis.engine; if ('fadeHi' in p) e.style.fadeRange.hi = p.fadeHi; e.style.setSky(p); e.taa?.reset?.(); e.volClouds?.reset?.() }, { ...(skyPatch ?? {}), ...patch })
           await page.evaluate((frames) => new Promise((done) => { let n = 0; const t = () => (++n >= frames ? done() : requestAnimationFrame(t)); requestAnimationFrame(t) }), Number(arg('sweep-frames', '120')))
-          const m = measureFrame(await page.screenshot({ type: 'png', timeout: 120_000 }), cam.patches)
+          const sweepPng = await page.screenshot({ type: 'png', timeout: 120_000 })
+          if (has('sweep-save')) writeFileSync(join(outDir, `${stem}-sweep${i}.png`), sweepPng)
+          const m = measureFrame(sweepPng, cam.patches)
           console.log(`  sweep ${i} ${cam.name.padEnd(14)} ${JSON.stringify(patch)}  zenith=(${formatRgb(m.skyZenithRgb)}) horiz=(${formatRgb(m.horizonBandRgb)}) nw=${(m.horizonNearWhiteShare * 100).toFixed(1)}%` + (m.carHoodRgb ? ` hood=(${formatRgb(m.carHoodRgb)}) top5=(${formatRgb(m.carHoodTop5Rgb)})` : ''))
         }
         if (skySweep.length) await page.evaluate((p) => { const e = globalThis.engine; e.style.resetSky(); if (p) e.style.setSky(p) }, skyPatch)
