@@ -28,6 +28,7 @@ CAR_MM = float(os.environ['CAR_MM'])
 EDGE_DEG_PER_MM, EDGE_LUM_PER_MM, SEAM_MM, INSET_MM, DIR_MM, WIN_MM, SIDE_MM, GAP_DARK = 3.0, 0.02, 3.0, 12.0, 20.0, 12.0, 6.0, 0.10
 LIMIT_WOBBLE_DEG = float(os.environ.get('SEAM_LIMIT_WOBBLE_DEG', '1.5'))
 LIMIT_STRAY_MM = float(os.environ.get('SEAM_LIMIT_STRAY_MM', '1.0'))
+MIN_COVERAGE = 0.8   # share of the reference's gap and crease pixels that must get a reading on the tested mesh
 LUMA = np.array([0.2126, 0.7152, 0.0722])
 
 def cameras(lo, hi, front):
@@ -37,10 +38,14 @@ def cameras(lo, hi, front):
             'rear34': (mid, -fwd * 0.8 + left * 0.6 + up * 0.28, L * 1.6, 1.8)}
 
 def render(path, views, mmpx, wheels=None, wells=None, control=False, use_nmap=True, frame=None):
-    """Shade the views; frame = (lo, hi, front) of another mesh to use its cameras (the same rays, up to the scale of each mesh)."""
-    front = json.load(open(wells))['front_is'] if wells else zebra.FRONT
+    """Shade the views; frame = (lo, hi, front) of another mesh to use its cameras and tyres, so both meshes are seen along the
+    same rays even when their bounds differ (the tested mesh is always drawn in the reference's frame)."""
     parts = zebra.load(path, control, use_nmap)
-    allp = np.concatenate([p['pos'] for p in parts]); lo, hi = allp.min(0), allp.max(0); MM = CAR_MM / (hi - lo)[0]
+    if frame: lo, hi, front = frame
+    else:
+        front = json.load(open(wells))['front_is'] if wells else zebra.FRONT
+        allp = np.concatenate([p['pos'] for p in parts]); lo, hi = allp.min(0), allp.max(0)
+    MM = CAR_MM / (hi - lo)[0]
     scene, tyre = zebra.scene_of(parts, wheels, lo, hi, MM, front)
     cams = cameras(lo, hi, front); t = math.tan(math.atan(18 / 50)); out = {}
     for v in views:
@@ -119,17 +124,20 @@ def summarise(rows):
 
 def run(path, tag, out, ref=None, views=('side', 'front34', 'rear34'), mmpx=1.25, wheels=None, wells=None, control=False, use_nmap=True):
     t0 = time.time(); os.makedirs(out, exist_ok=True)
-    per, frame = render(path, views, mmpx, wheels, wells, control, use_nmap)
-    rper = render(ref, views, mmpx, wheels, wells)[0] if ref else per
+    if ref:
+        rper, frame = render(ref, views, mmpx, wheels, wells)
+        per, _ = render(path, views, mmpx, wheels, wells, control, use_nmap, frame=frame)
+    else: per, frame = rper, _ = render(path, views, mmpx, wheels, wells, control, use_nmap)
     rpaint, _ = paint_mask(rper)
     res = {'tag': tag, 'glb': path, 'ref': ref, 'control': control, 'normal_map': use_nmap, 'mm_per_px': mmpx,
            'limit_wobble_deg': LIMIT_WOBBLE_DEG, 'limit_stray_mm': LIMIT_STRAY_MM, 'views': {}}
-    rows = []
+    rows = []; gc_ref = gc_got = 0
     for vn in views:
         v, rv = per[vn], rper[vn]
         if v['N'].shape != rv['N'].shape: raise ValueError(f'seamgate: {vn} renders differ in size {v["N"].shape} vs {rv["N"].shape}')
         sm = seams(rv, rpaint[vn]); wob, stray = measure(v, sm)
         row = dict(wob=wob, stray=stray, kind=sm['kind'], mmpx=mmpx); rows.append(row)
+        gc_ref += int((sm['kind'] < 2).sum()); gc_got += int(((sm['kind'] < 2) & np.isfinite(wob)).sum())
         res['views'][vn] = summarise([row])
         img = np.zeros(v['N'].shape[:2] + (3,), np.float32)
         sh = np.clip((v['N'] * np.array([0.3, 0.8, 0.5])).sum(-1), 0, 1) * 0.35 + 0.1; img[v['valid']] = sh[v['valid'], None]
@@ -139,9 +147,13 @@ def run(path, tag, out, ref=None, views=('side', 'front34', 'rear34'), mmpx=1.25
     gc = [car[k] for k in ('gap', 'crease') if car[k]['wobble_deg_mean'] is not None]
     wl = sum(c['wobble_deg_mean'] * c['length_m'] for c in gc) / max(sum(c['length_m'] for c in gc), 1e-9)
     res['gap_crease_wobble_deg'] = round(wl, 2)
+    cover = gc_got / gc_ref if gc_ref else 0.0; res['gap_crease_coverage'] = round(cover, 3)
     fails = []
+    # a seam the tested mesh no longer has a whole window of surface along (an opening, a melted panel) is not a smooth one
+    if cover < MIN_COVERAGE: fails.append(f'measured {cover:.2f} of the reference gap and crease pixels < {MIN_COVERAGE}')
     if wl > LIMIT_WOBBLE_DEG: fails.append(f'gap+crease wobble {wl:.2f} deg > {LIMIT_WOBBLE_DEG}')
     sp = car['gap']['stray_mm_p90']
+    if sp is None and any((r['kind'] == 0).any() for r in rows): fails.append('the reference has gaps but the tested mesh gave no colour stray reading')
     if sp is not None and sp > LIMIT_STRAY_MM: fails.append(f'gap colour stray p90 {sp} mm > {LIMIT_STRAY_MM}')
     res['verdict'] = 'FAIL' if fails else 'PASS'; res['fails'] = fails; res['seconds'] = round(time.time() - t0, 1)
     json.dump(res, open(f'{out}/seam-{tag}.json', 'w'), indent=1)
