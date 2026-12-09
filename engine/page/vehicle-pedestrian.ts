@@ -231,9 +231,15 @@ export function evaluateRollingCarYield(
       // between forward and reverse keeps the walker stepping away on the same world-space side.
       const prevTravelSide: 1 | -1 | undefined =
         sameCar && (prevSide === 1 || prevSide === -1) ? ((prevSide * c.travelSign) as 1 | -1) : undefined
+      // Only consider switching to the opposite side when ahead of the leading bumper; alongside the
+      // hull (`bumperDist < 0`), crossing to the other side would route directly through the car.
+      const alongsideHull = bumperDist < 0
+      const sideOfHull: 1 | -1 = across >= 0 ? 1 : -1
 
       let sideInTravel: 1 | -1
-      if (prevTravelSide !== undefined) {
+      if (alongsideHull) {
+        sideInTravel = sideOfHull
+      } else if (prevTravelSide !== undefined) {
         const curClear = prevTravelSide > 0 ? clearPlus : clearMinus
         const altClear = prevTravelSide > 0 ? clearMinus : clearPlus
         sideInTravel = curClear < 6 && altClear >= 12 ? (prevTravelSide > 0 ? -1 : 1) : prevTravelSide
@@ -242,14 +248,24 @@ export function evaluateRollingCarYield(
       } else if (clearMinus < reqMinus && clearPlus >= reqPlus) {
         sideInTravel = 1
       } else if (absAcross >= 3.5) {
-        sideInTravel = across >= 0 ? 1 : -1
+        sideInTravel = sideOfHull
       } else {
         const latWant = wantVx * rx + wantVz * rz
         if (Math.abs(latWant) > 1.5) sideInTravel = latWant >= 0 ? 1 : -1
-        else sideInTravel = across >= 0 ? 1 : -1
+        else sideInTravel = sideOfHull
       }
 
       const chosenClear = sideInTravel > 0 ? clearPlus : clearMinus
+      // Alongside the hull, already outside the car body, with a wall blocking further outward step:
+      // hold still at the wall until the car finishes passing rather than pressing into the wall or car.
+      if (alongsideHull && absAcross >= c.hw + pedRadius && chosenClear < 6) {
+        const score = 100 + urgency * 50 - absAcross
+        if (score > bestScore) {
+          bestScore = score
+          best = { carId: c.id, action: 'wait', side: (sideInTravel * c.travelSign) as 1 | -1, dirX: 0, dirZ: 0, towardCar, urgency }
+        }
+        continue
+      }
       let dirX = rx * sideInTravel
       let dirZ = rz * sideInTravel
       if (chosenClear < 6 && bumperDist > -2) {

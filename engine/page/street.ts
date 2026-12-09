@@ -3149,9 +3149,10 @@ export function street(o: {
           } else if (dt <= 1e-4 && !stale) {
             x = st!.x; z = st!.z; y = st!.y
           } else if (lod === 1) {
+            const prevX = st!.x, prevZ = st!.z
             // Preserve kinematic yield displacement when returning to normal walk so non-WASM walkers glide back instead of jumping.
             if (prevMode === 'yield' && !stale) {
-              held.set(seed, { x: st!.x - x, z: st!.z - z, at: seconds })
+              held.set(seed, { x: prevX - x, z: prevZ - z, at: seconds })
             }
             let a = held.get(seed)
             if (want || hdx || hdz || rtdx || rtdz || a) {
@@ -3165,6 +3166,11 @@ export function street(o: {
             ;[x, z] = separateFromBodies(x, y, z, seed, panicRole || activeThreats.length ? 32 : 24)
             y = smoothFeetAt(x, z, hx, hz, feetAt(x, z))
             st!.x = x; st!.z = z; st!.y = y
+            if (dt > 1e-4) {
+              st!.vx = (x - prevX) / dt
+              st!.vz = (z - prevZ) / dt
+              movedSpeed = Math.hypot(st!.vx, st!.vz)
+            }
           } else {
             st!.x = x; st!.z = z; st!.y = y
           }

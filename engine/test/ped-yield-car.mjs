@@ -127,6 +127,11 @@ console.log('1. vehicle-pedestrian.ts rolling-car yield geometry, wall probe, re
   const sRev = evaluateRollingCarYield(0, 0, 18, 0, -12, 3.05, [revMid], 77, sFwd?.side, sFwd?.action)
   check(sFwd?.action === 'step' && sFwd.dirZ > 0.8 && sRev?.action === 'step' && sRev.dirZ > 0.8,
     `reversing mid-yield keeps escaping +Z away from hull (fwd dirZ=${sFwd?.dirZ?.toFixed(2)}, rev dirZ=${sRev?.dirZ?.toFixed(2)})`)
+
+  // 1l. Walker alongside the hull with a wall blocking further outward movement waits instead of crossing through the car.
+  const sideWall = evaluateRollingCarYield(0, 0, 18, 0, -12, 3.05, [fwdMid], undefined, undefined, undefined, (_px, _py, _pz, _rx, _rz, sign) => (sign === 1 ? 0 : 24))
+  check(sideWall?.action === 'wait',
+    `walker alongside hull with outward wall waits instead of routing through the car (action=${sideWall?.action}, dirZ=${sideWall?.dirZ})`)
 }
 
 // ── Shared Headless `street.ts` + Real `core.wasm` Driveway Harness ─────────
