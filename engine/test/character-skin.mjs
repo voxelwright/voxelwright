@@ -956,6 +956,8 @@ if (existsSync(shippedManifest)) {
   // The cross-fade test reads cascade 0's own origin, not cascade 1's (they differ by up to a texel of cascade 1).
   assert.equal(mask([0, 0, 0], [0, 180 / sz, 0]), 1, "cascade 1's origin does not decide whether cascade 0 answers alone")
   ok('shadow cascades: a body is drawn wherever its feet-to-head footprint reaches, and into cascade 1 unless cascade 0 alone shades all of it')
+}
+
 // ── #1066: every shipped pack carries its bind-pose ambient occlusion, and the bake is the same every time ──
 {
   const { bakeCharacterAo } = await import('../sf/character-ao.mjs')

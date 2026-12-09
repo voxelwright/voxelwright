@@ -10,8 +10,9 @@
 // character with the same numbers; nothing is tuned per character.
 //
 // The rays and their order are fixed (a Fibonacci hemisphere turned per vertex by a hash of its index), so a pack bakes
-// to the same bytes every time. Cost: about a second for 8k triangles and 6k vertices at 48 rays (measured in
-// test/character-ao.mjs).
+// to the same bytes every time. Cost: 200 to 400 ms a pack at 48 rays on an M-series Mac (`node
+// engine/sf/character-ao.mjs` prints each). test/character-skin.mjs checks every shipped pack carries it and re-bakes
+// to the same bytes.
 import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -149,7 +150,7 @@ export function bakeCharacterAo(asset, { rays = AO_RAYS, reach = AO_REACH } = {}
     // A tangent frame about the normal, turned by a hash of the vertex so neighbours sample different directions.
     const ax = Math.abs(nx) < 0.9 ? 1 : 0, ay = ax ? 0 : 1
     let tx = ay * nz, ty = -ax * nz, tz = ax * ny - ay * nx
-    const tl = Math.hypot(tx, ty, tz); tx /= tl; ty /= tl; tz /= tl
+    const tl = Math.hypot(tx, ty, tz) || 1; tx /= tl; ty /= tl; tz /= tl
     const bx = ny * tz - nz * ty, by = nz * tx - nx * tz, bz = nx * ty - ny * tx
     const turn = ((Math.imul(v, 2654435761) >>> 0) / 4294967296) * 2 * Math.PI, c = Math.cos(turn), s = Math.sin(turn)
     const ox = pos[v * 3] + nx * AO_BIAS, oy = pos[v * 3 + 1] + ny * AO_BIAS, oz = pos[v * 3 + 2] + nz * AO_BIAS
@@ -182,7 +183,11 @@ export function rebakeFolder(dir) {
     for (const x of ao) sum += x
     done.push({ file, vertices: asset.vertexCount, ms: Math.round(ms), mean: +(sum / ao.length / 255).toFixed(3) })
   }
-  if (manifest) writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+  if (manifest) {
+    const tmp = `${manifestPath}.tmp.${process.pid}`
+    writeFileSync(tmp, `${JSON.stringify(manifest, null, 2)}\n`)
+    renameSync(tmp, manifestPath)
+  }
   return done
 }
 
