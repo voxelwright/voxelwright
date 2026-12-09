@@ -16,6 +16,11 @@
 //   --url      a deployed site (what players have now); otherwise this checkout's page (or `--code`'s) over a built
 //              folder (`--dist`, ENGINE_SF_DIST or dist-sf), or with `--built` that folder as it was built
 //   --stand    no chase: the page stands where it lands for `--seconds` (what the place itself costs)
+//   --burst    with --ablate: each reading is `engine.burst`'s (frames drawn back to back, no refresh waited for), so
+//              it is not snapped to the refresh and can read under one; `--no-scales` leaves the render scales out.
+//              A part may also be a probe of one pass by its label (test/play-census.mjs, which is then loaded):
+//              `frag:far` (its drawing cut to a pixel), `nodraw:far` (its draws left out, its targets still loaded and
+//              stored), `clear:far` (what it loads cleared instead) and `nostore:far`.
 //   --ablate   after the verdict, in the scene the chase ended in: each part of the frame left out in turn
 //              (`engine.off`, or the names given) and each render scale pinned in turn, with the time between frames
 //              read for each. Where the GPU is what holds the frame, that time is the frame's whole cost on the GPU
@@ -102,7 +107,8 @@ if (prefs !== 'auto') {
 }
 // Every frame, from before the page's own code: its gap, and once a second what the page says of itself.
 await context.addInitScript(markScript)
-if (has('census')) await context.addInitScript(censusScript)
+// (The census also holds the probes of single passes that `--ablate frag:far` and its like ask for.)
+if (has('census') || ablateNames.some((name) => name.includes(':'))) await context.addInitScript(censusScript)
 await context.addInitScript((LAPS) => {
   // Every frame's start on the page's clock and its laps, in arrays made once: nothing is allocated as frames pass.
   const CAP = 40_000
@@ -294,35 +300,55 @@ try {
   if (ablating) {
     // In one page, one after another: the scene as it stands (again between every four parts, since the scene and
     // the GPU drift), then without a part. The governor is held where it stood so only the part changes.
-    ablation = await page.evaluate(async ({ names, scales }) => {
+    ablation = await page.evaluate(async ({ names, scales, burst }) => {
       const e = globalThis.engine, raf = () => new Promise((r) => requestAnimationFrame(r))
       const read = async (settleMs = 500, ms = 2200) => {
         const until = performance.now() + settleMs
         while (performance.now() < until) await raf()
+        if (burst && e.burst) {
+          // Frames drawn back to back with no refresh waited for (`engine.burst`): a short burst and a long one, and
+          // the frame's time is the slope between them, twice over. Not snapped to refreshes, and not floored at one.
+          let sum = 0
+          for (let k = 0; k < 2; k++) { const a = await e.burst(6), b = await e.burst(30); sum += (b.ms * 30 - a.ms * 6) / 24; cpu = b.cpuMs }
+          return sum / 2
+        }
         const t0 = await raf(); let n = 0, last = t0
         while (last - t0 < ms) { last = await raf(); n++ }
         return (last - t0) / n
       }
+      let cpu = 0
       const scaleWas = e.scale, r2 = (n) => Math.round(n * 100) / 100
       e.scale = scaleWas // pinned: the governor stops driving it
+      // (A burst's frames come sooner than a refresh: the frame-rate lock would let them go by undrawn.)
+      const rateWas = e.perf?.rate, bursting = Boolean(burst && e.burst)
+      if (bursting && e.perf) e.perf.rate = 0
       const parts = [], bases = []
       let base = await read(800)
       bases.push(base)
       for (let i = 0; i < names.length; i++) {
-        if (i && i % 4 === 0) { base = await read(); bases.push(base) }
+        // (By refreshes: the scene as it stands again between every four parts. By bursts, which are short: before and
+        // after every part, and the part is set against the mean of the two, so the scene's own drift cancels.)
+        if (!bursting && i && i % 4 === 0) { base = await read(); bases.push(base) }
         e.off.add(names[i])
         const without = await read()
         e.off.delete(names[i])
-        parts.push({ part: names[i], ms: r2(without), saves: r2(base - without) })
+        if (bursting) { const after = await read(); bases.push(after); parts.push({ part: names[i], ms: r2(without), saves: r2((base + after) / 2 - without), cpuMs: r2(cpu) }); base = after }
+        else parts.push({ part: names[i], ms: r2(without), saves: r2(base - without), cpuMs: r2(cpu) })
       }
       const atScale = []
       for (const s of scales) { e.scale = s; atScale.push({ scale: s, ms: r2(await read(700)) }) }
       e.scale = scaleWas
-      return { scale: scaleWas, baseMs: bases.map(r2), parts, atScale, gpuClockMs: r2(e.gpuMs ?? 0) }
-    }, { names: ablateNames, scales: SCALES })
+      if (burst && e.burst && e.perf && rateWas !== undefined) e.perf.rate = rateWas
+      return { scale: scaleWas, baseMs: bases.map(r2), parts, atScale, gpuClockMs: r2(e.gpuMs ?? 0), burst: Boolean(burst && e.burst), cpuMs: r2(cpu) }
+    }, { names: ablateNames, scales: has('no-scales') ? [] : SCALES, burst: has('burst') })
     const b = ablation.baseMs
-    console.log(`\nablation at scale ${ablation.scale} (the time between frames, ms; the page's GPU clock says ${ablation.gpuClockMs}): as it stands ${Math.min(...b)} to ${Math.max(...b)} over ${b.length} readings`)
-    const noise = Math.max(...b) - Math.min(...b)
+    // A probe that breaks drawing must say so: what the GPU refused while parts were left out.
+    const refused = (await page.evaluate(() => globalThis.__play.gpuErrors)).slice(got.gpuErrors?.length ?? 0)
+    ablation.gpuErrors = refused
+    if (refused.length) console.log(`\n  the GPU refused commands while parts were left out (${refused.length}): ${refused[0]}`)
+    console.log(`\nablation at scale ${ablation.scale} (${ablation.burst ? `a frame's time drawn back to back, ms, of which ${ablation.cpuMs} is the page's thread` : 'the time between frames, ms'}; the page's GPU clock says ${ablation.gpuClockMs}): as it stands ${Math.min(...b)} to ${Math.max(...b)} over ${b.length} readings`)
+    // (By bursts each part has its own two baselines: the spread that matters is between neighbours, not over the minutes.)
+    const noise = ablation.burst ? Math.max(...b.slice(1).map((x, i) => Math.abs(x - b[i]))) : Math.max(...b) - Math.min(...b)
     for (const x of [...ablation.parts].sort((p, q) => q.saves - p.saves)) console.log(`  ${String(x.saves).padStart(7)} ms saved without ${x.part.padEnd(14)} (${x.ms})${Math.abs(x.saves) <= noise ? '  within the readings\' spread' : ''}`)
     console.log(`  by render scale: ${ablation.atScale.map((x) => `${x.scale}: ${x.ms}`).join(' · ')}`)
   }

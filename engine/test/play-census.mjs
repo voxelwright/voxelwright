@@ -17,12 +17,53 @@ export function censusScript() {
   const C = (g.__census = { passes: {}, writes: {}, made: {}, submits: 0, copies: 0 })
   const on = () => g.__play?.on === true
   const fold = (label) => String(label || '(no label)').replace(/\d+/g, '#').slice(0, 64)
-  const passOf = new WeakMap()
   const wrap = (proto, name, around) => {
     const made = proto?.[name]
     if (typeof made !== 'function') return
     proto[name] = function () { return around(this, arguments, made) }
   }
+  // A pass with no label is named by where the page begins it (`at glow.js:1348`), so twelve of them are twelve rows.
+  const begunAt = () => {
+    // (The first line of the stack that is the page's own file: the wrappers above it are this script's.)
+    for (const line of String(new Error().stack).split('\n')) {
+      const m = /https?:\/\/[^/]+\/(?:[^\s)]*\/)?([\w.-]+\.(?:js|ts|mjs)):(\d+):\d+\)?\s*$/.exec(line)
+      if (m) return `at ${m[1]}:${m[2]}`
+    }
+    return '(no label)'
+  }
+  const nameOf = (descriptor) => (descriptor?.label ? fold(descriptor.label) : begunAt())
+  const passOf = new WeakMap()
+  // What a view is a view of: its size in pixels (at its mip level) and a number that tells one view from another.
+  const viewOf = new WeakMap()
+  let views = 0
+  wrap(g.GPUTexture?.prototype, 'createView', (self, args, made) => {
+    const view = made.apply(self, args)
+    const mip = args[0]?.baseMipLevel ?? 0
+    viewOf.set(view, { id: ++views, w: Math.max(1, self.width >> mip), h: Math.max(1, self.height >> mip) })
+    return view
+  })
+  // The probes (`engine.off` names the gate's `--ablate` sets, read here so that any pass can be probed with no code of
+  // its own in the page): `frag:<pass>` cuts the pass's drawing to one pixel (its vertices and commands stay, its
+  // fragments go), `nodraw:<pass>` leaves its draws and dispatches out (its targets are still loaded and stored),
+  // `clear:<pass>` clears what it would load and `nostore:<pass>` discards what it would store. The last two break the
+  // picture: they are for timing a load or a store, never for looking at.
+  const scissored = new WeakSet(), muted = new WeakSet(), againOf = new WeakMap()
+  wrap(g.GPURenderPassEncoder?.prototype, 'end', (self, args, made) => {
+    const out = made.apply(self, args)
+    const again = againOf.get(self)
+    if (again) for (let i = 0; i < again.n; i++) again.begin.call(again.encoder, again.descriptor).end()
+    return out
+  })
+  const probed = (descriptor, name, off) => {
+    if (!off.has(`clear:${name}`) && !off.has(`nostore:${name}`)) return descriptor
+    const clear = off.has(`clear:${name}`), nostore = off.has(`nostore:${name}`)
+    const d = { ...descriptor }
+    d.colorAttachments = Array.from(descriptor.colorAttachments ?? [], (a) => a && { ...a, ...(clear ? { loadOp: 'clear' } : {}), ...(nostore ? { storeOp: 'discard' } : {}) })
+    const z = descriptor.depthStencilAttachment
+    if (z) d.depthStencilAttachment = { ...z, ...(clear && z.depthLoadOp ? { depthLoadOp: 'clear', depthClearValue: z.depthClearValue ?? 1 } : {}), ...(nostore && z.depthStoreOp ? { depthStoreOp: 'discard' } : {}) }
+    return d
+  }
+  let lastTargets = ''
   // The GPU's own time in each pass, where the device times passes (`timestamp-query`): a pass the page does not time
   // itself is given a query at its start and its end, resolved when its encoder finishes and read back after the
   // submit. On a tile-based GPU (Apple's) a pass's vertex work and the next pass's may run together, so these are a
@@ -60,21 +101,63 @@ export function censusScript() {
   }
   for (const [kind, name] of [['render', 'beginRenderPass'], ['compute', 'beginComputePass']]) {
     wrap(g.GPUCommandEncoder?.prototype, name, (self, args, made) => {
-      if (!on()) return made.apply(self, args)
-      const row = (C.passes[`${kind} ${fold(args[0]?.label)}`] ??= { n: 0, draws: 0, indirect: 0, verts: 0, binds: 0, pipelines: 0, buffers: 0, other: 0, gpuNs: 0, timed: 0, own: 0 })
-      row.n++
+      const off = g.engine?.off
+      let probing = false
+      if (off && off.size > 0) for (const name of off) if (name.includes(':')) { probing = true; break }
+      if (!on() && !probing) return made.apply(self, args)
       let descriptor = args[0]
-      if (descriptor?.timestampWrites) row.own++
-      else {
-        const t = timerOf(self)
-        if (t && t.rows.length < PASSES) {
-          const i = t.rows.length
-          t.rows.push(row)
-          descriptor = { ...descriptor, timestampWrites: { querySet: t.set, beginningOfPassWriteIndex: i * 2, endOfPassWriteIndex: i * 2 + 1 } }
+      const label = nameOf(descriptor)
+      if (probing && kind === 'render') descriptor = probed(descriptor, label, off)
+      let row = null
+      if (on()) {
+        row = (C.passes[`${kind} ${label}`] ??= { n: 0, draws: 0, indirect: 0, verts: 0, binds: 0, pipelines: 0, buffers: 0, other: 0, gpuNs: 0, timed: 0, own: 0, attach: 0, loads: 0, loadPx: 0, clears: 0, clearPx: 0, stores: 0, storePx: 0, w: 0, h: 0, viewPx: 0, viewN: 0, follows: 0, groups: 0 })
+        row.n++
+        if (kind === 'render') {
+          // Its targets: how many it loads, clears and stores, and how many pixels each of those is (the whole
+          // attachment: a load or a store has no viewport). `follows`: the pass before it drew into the very same ones.
+          let targets = ''
+          const count = (view, load, store) => {
+            const t = viewOf.get(view)
+            const px = t ? t.w * t.h : 0
+            targets += `${t?.id ?? '?'},`
+            row.attach++
+            if (load === 'load') { row.loads++; row.loadPx += px } else if (load) { row.clears++; row.clearPx += px }
+            if (store === 'store') { row.stores++; row.storePx += px }
+            if (t && px >= row.w * row.h) { row.w = t.w; row.h = t.h }
+          }
+          for (const a of descriptor?.colorAttachments ?? []) if (a) count(a.view, a.loadOp, a.storeOp)
+          const z = descriptor?.depthStencilAttachment
+          if (z) count(z.view, z.depthLoadOp ?? z.stencilLoadOp, z.depthStoreOp ?? z.stencilStoreOp)
+          if (targets && targets === lastTargets) row.follows++
+          lastTargets = targets
+        } else lastTargets = ''
+        if (descriptor?.timestampWrites) row.own++
+        else {
+          const t = timerOf(self)
+          if (t && t.rows.length < PASSES) {
+            const i = t.rows.length
+            t.rows.push(row)
+            descriptor = { ...descriptor, timestampWrites: { querySet: t.set, beginningOfPassWriteIndex: i * 2, endOfPassWriteIndex: i * 2 + 1 } }
+          }
         }
       }
       const pass = made.call(self, descriptor)
-      passOf.set(pass, row)
+      if (row) passOf.set(pass, row)
+      if (probing) {
+        if (off.has(`nodraw:${label}`)) muted.add(pass)
+        if (kind === 'render' && off.has(`frag:${label}`)) { pass.setScissorRect(0, 0, 1, 1); scissored.add(pass) }
+        // `again8:<pass>`: after it ends, eight more passes on its attachments that load them, draw nothing and store
+        // them: what a pass costs for being a pass (a split of one pass in two is one of these).
+        if (kind === 'render') for (const name of off) {
+          const m = /^again(\d+):(.*)$/.exec(name)
+          if (m && m[2] === label) {
+            const d = { colorAttachments: Array.from(descriptor.colorAttachments ?? [], (a) => a && { view: a.view, loadOp: 'load', storeOp: 'store' }) }
+            const z = descriptor.depthStencilAttachment
+            if (z && !z.depthReadOnly) d.depthStencilAttachment = { view: z.view, depthLoadOp: 'load', depthStoreOp: 'store' }
+            againOf.set(pass, { encoder: self, descriptor: d, n: Number(m[1]), begin: made })
+          }
+        }
+      }
       return pass
     })
   }
@@ -101,26 +184,31 @@ export function censusScript() {
       t.pool.push(t)
     }).catch(() => {})
   }
-  const counted = (proto, names, field, also) => {
+  const counted = (proto, names, field, also, held) => {
     for (const name of names) {
       wrap(proto, name, (self, args, made) => {
         const row = passOf.get(self)
         if (row) { row[field]++; if (also) also(row, args) }
+        if (held?.has(self)) return undefined
         return made.apply(self, args)
       })
     }
   }
   const R = g.GPURenderPassEncoder?.prototype, K = g.GPUComputePassEncoder?.prototype
   // Vertices run: a draw's count times its instances (an indirect draw's are on the GPU and are counted as a draw only).
-  counted(R, ['draw', 'drawIndexed'], 'draws', (row, args) => { row.verts += (args[0] ?? 0) * (args[1] ?? 1) })
-  counted(R, ['drawIndirect', 'drawIndexedIndirect'], 'draws', (row) => { row.indirect++ })
-  counted(K, ['dispatchWorkgroups', 'dispatchWorkgroupsIndirect'], 'draws')
+  counted(R, ['draw', 'drawIndexed'], 'draws', (row, args) => { row.verts += (args[0] ?? 0) * (args[1] ?? 1) }, muted)
+  counted(R, ['drawIndirect', 'drawIndexedIndirect'], 'draws', (row) => { row.indirect++ }, muted)
+  counted(K, ['dispatchWorkgroups'], 'draws', (row, args) => { row.groups += (args[0] ?? 0) * (args[1] ?? 1) * (args[2] ?? 1) }, muted)
+  counted(K, ['dispatchWorkgroupsIndirect'], 'draws', undefined, muted)
   for (const proto of [R, K]) {
     counted(proto, ['setBindGroup'], 'binds')
     counted(proto, ['setPipeline'], 'pipelines')
   }
   counted(R, ['setVertexBuffer', 'setIndexBuffer'], 'buffers')
-  counted(R, ['setViewport', 'setScissorRect', 'setStencilReference', 'setBlendConstant', 'executeBundles'], 'other')
+  // (The pixels a pass is set to draw into: its viewport, where it sets one.)
+  counted(R, ['setViewport'], 'other', (row, args) => { row.viewPx += (args[2] ?? 0) * (args[3] ?? 0); row.viewN++ })
+  counted(R, ['setScissorRect'], 'other', undefined, scissored)
+  counted(R, ['setStencilReference', 'setBlendConstant', 'executeBundles'], 'other')
   // A separate write to a buffer or a texture: how many a frame and how many bytes, by what is written.
   const bytesOf = (data, dataOffset, size) => {
     const each = data?.BYTES_PER_ELEMENT ?? 1
@@ -153,7 +241,7 @@ export function censusScript() {
   }
 }
 
-const r1 = (n) => Math.round(n * 10) / 10
+const r1 = (n) => Math.round(n * 10) / 10, r2 = (n) => Math.round(n * 100) / 100
 
 /**
  * The census as a frame's averages. `commands` is every call counted (a pass's begin and end, its draws and state
@@ -167,6 +255,14 @@ export function summarizeCensus(census, frames) {
     commands: r1((p.n * 2 + p.draws + p.binds + p.pipelines + p.buffers + p.other) / f),
     // The GPU's time in it a frame: its mean where timed, times how often it runs a frame. null: the page times it itself, or nothing does.
     gpuMs: p.timed ? Math.round((p.gpuNs / p.timed / 1e6) * (p.n / f) * 100) / 100 : null, own: (p.own ?? 0) > 0,
+    // Its targets (a render pass): the largest one's size, how many attachments a frame it loads, clears and stores and
+    // how many megapixels each of those is, the viewport it sets (megapixels, a pass's mean; null: none set, so all of
+    // the target), and how often a frame it follows a pass that drew into the very same attachments.
+    target: p.w ? [p.w, p.h] : null, loads: r1((p.loads ?? 0) / f), clears: r1((p.clears ?? 0) / f), stores: r1((p.stores ?? 0) / f),
+    loadMp: r2((p.loadPx ?? 0) / f / 1e6), clearMp: r2((p.clearPx ?? 0) / f / 1e6), storeMp: r2((p.storePx ?? 0) / f / 1e6),
+    viewMp: p.viewN ? r2(p.viewPx / p.viewN / 1e6) : null, follows: r1((p.follows ?? 0) / f),
+    // A compute pass: the workgroups it dispatches a frame.
+    groups: Math.round((p.groups ?? 0) / f),
   })).sort((a, b) => b.commands - a.commands)
   const writes = Object.entries(census?.writes ?? {}).map(([name, w]) => ({ name, aFrame: r1(w.n / f), bytes: Math.round(w.bytes / f) })).sort((a, b) => b.aFrame - a.aFrame)
   const made = Object.entries(census?.made ?? {}).map(([name, n]) => ({ name, aFrame: r1(n / f) })).filter((m) => m.aFrame >= 0.1).sort((a, b) => b.aFrame - a.aFrame)
@@ -177,6 +273,11 @@ export function summarizeCensus(census, frames) {
     submits: r1((census?.submits ?? 0) / f), copies: r1((census?.copies ?? 0) / f),
   }
   totals.gpuMs = Math.round(passes.reduce((n, p) => n + (p.gpuMs ?? 0), 0) * 100) / 100
+  // What the frame's render passes load, clear and store: attachments, and megapixels of them. On a tile-based GPU
+  // (Apple's, a phone's) each is a copy between memory and the tiles, paid whatever is drawn.
+  totals.loads = r1(sum(passes, 'loads')); totals.clears = r1(sum(passes, 'clears')); totals.stores = r1(sum(passes, 'stores'))
+  totals.loadMp = r2(sum(passes, 'loadMp')); totals.clearMp = r2(sum(passes, 'clearMp')); totals.storeMp = r2(sum(passes, 'storeMp'))
+  totals.follows = r1(sum(passes, 'follows'))
   totals.commands = Math.round(sum(passes, 'commands') + totals.writes + totals.made + totals.submits + totals.copies)
   return { frames, totals, passes, writes, made }
 }
@@ -192,6 +293,13 @@ export function sayCensus(s, { top = 14 } = {}) {
     const own = s.passes.filter((p) => p.own).map((p) => p.name)
     if (own.length) lines.push(`      timed by the page itself (its GPU clock): ${own.join(', ')}`)
   }
+  const drawn = s.passes.filter((p) => p.target).sort((a, b) => b.loadMp + b.storeMp + b.clearMp - (a.loadMp + a.storeMp + a.clearMp))
+  if (drawn.length) {
+    lines.push(`    what the render passes load and store, a frame: ${t.loads} attachments loaded (${t.loadMp} megapixels) · ${t.clears} cleared (${t.clearMp}) · ${t.stores} stored (${t.storeMp}) · ${t.follows} passes follow one on the same attachments`)
+    for (const p of drawn.slice(0, top + 10)) lines.push(`      ${p.name}: ${p.aFrame} a frame on ${p.target[0]}x${p.target[1]}${p.viewMp === null ? '' : `, drawn at ${p.viewMp} MP`} · loads ${p.loads} (${p.loadMp} MP) · clears ${p.clears} (${p.clearMp} MP) · stores ${p.stores} (${p.storeMp} MP)${p.follows ? ` · follows its like ${p.follows}` : ''}`)
+  }
+  const dispatched = s.passes.filter((p) => p.groups > 0).sort((a, b) => b.groups - a.groups)
+  if (dispatched.length) lines.push(`    compute, by workgroups a frame: ${dispatched.slice(0, 16).map((p) => `${p.name.replace(/^compute /, '')} ${p.groups.toLocaleString('en-US')}`).join(' · ')}`)
   lines.push('    passes, by commands a frame:')
   for (const p of s.passes.slice(0, top)) lines.push(`      ${p.name}: ${p.commands} commands (${p.aFrame} a frame · ${p.draws} draws${p.indirect ? `, ${p.indirect} indirect` : ''} · ${p.verts.toLocaleString('en-US')} vertices · ${p.binds} bind groups · ${p.pipelines} pipelines · ${p.buffers} vertex/index buffers)`)
   if (s.passes.length > top) lines.push(`      and ${s.passes.length - top} more passes, ${r1(s.passes.slice(top).reduce((n, p) => n + p.commands, 0))} commands`)
@@ -207,10 +315,13 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   let failed = 0
   const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++ }
   const g = globalThis
-  class Pass { draw() {} drawIndexed() {} drawIndirect() {} setBindGroup() {} setPipeline() {} setVertexBuffer() {} setIndexBuffer() {} setViewport() {} end() {} }
+  // (The stand-ins keep what they were asked: every pass begun with its descriptor, its draws and its scissors.)
+  const begun = []
+  class Pass { constructor(d) { this.d = d; this.drawn = 0; this.scissors = []; begun.push(this) } draw() { this.drawn++ } drawIndexed() { this.drawn++ } drawIndirect() { this.drawn++ } setBindGroup() {} setPipeline() {} setVertexBuffer() {} setIndexBuffer() {} setViewport() {} setScissorRect(...r) { this.scissors.push(r) } end() {} }
   class Compute { dispatchWorkgroups() {} setBindGroup() {} setPipeline() {} end() {} }
   g.GPURenderPassEncoder = Pass; g.GPUComputePassEncoder = Compute
-  g.GPUCommandEncoder = class { beginRenderPass() { return new Pass() } beginComputePass() { return new Compute() } copyTextureToTexture() {} }
+  g.GPUCommandEncoder = class { beginRenderPass(d) { return new Pass(d) } beginComputePass() { return new Compute() } copyTextureToTexture() {} }
+  g.GPUTexture = class { constructor(width, height) { this.width = width; this.height = height } createView() { return {} } }
   g.GPUQueue = class { writeBuffer() {} writeTexture() {} submit() {} }
   g.GPUDevice = class { createBindGroup() { return {} } createBuffer() { return {} } createTexture() { return {} } }
   g.__play = { on: false }
@@ -247,6 +358,46 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   check(s.made[0]?.name === 'createBindGroup tile #' && s.made[0].aFrame === 1, 'a thing made a frame is said')
   check(s.totals.commands === 14 + 5 + 3 + 1 + 1 + 1 && s.totals.submits === 1 && s.totals.copies === 1, `the frame's commands are all of them (${s.totals.commands})`)
   check(/2 frames/.test(sayCensus(s)) && /render far: 14 commands/.test(sayCensus(s)), 'and it is said in words')
+  // A render pass's targets: what it loads, clears and stores, in attachments and megapixels of the whole attachment,
+  // the viewport it sets, and whether it follows a pass on the very same attachments.
+  const colour = new g.GPUTexture(1280, 720).createView(), velocity = new g.GPUTexture(1280, 720).createView(), depth = new g.GPUTexture(1280, 720).createView()
+  const small = new g.GPUTexture(320, 180).createView({ baseMipLevel: 1 })
+  const scene = () => ({ label: 'overlay', colorAttachments: [{ view: colour, loadOp: 'load', storeOp: 'store' }, { view: velocity, loadOp: 'clear', storeOp: 'store' }], depthStencilAttachment: { view: depth, depthLoadOp: 'load', depthStoreOp: 'discard' } })
+  const targets = () => {
+    const a = enc.beginRenderPass(scene()); a.setViewport(0, 0, 640, 360, 0, 1); a.setScissorRect(0, 0, 640, 360); a.draw(3); a.end()
+    const b = enc.beginRenderPass(scene()); b.draw(3); b.end()
+    const c = enc.beginRenderPass({ label: 'bloom', colorAttachments: [{ view: small, loadOp: 'clear', storeOp: 'store' }] }); c.draw(3); c.end()
+    return [a, b, c]
+  }
+  g.__census.passes = {}
+  g.__play.on = true
+  targets()
+  g.__play.on = false
+  const t = summarizeCensus(g.__census, 1), overlay = t.passes.find((p) => p.name === 'render overlay'), bloom = t.passes.find((p) => p.name === 'render bloom')
+  check(overlay?.loads === 4 && overlay.clears === 2 && overlay.stores === 4 && overlay.loadMp === 3.69 && overlay.storeMp === 3.69 && overlay.clearMp === 1.84, `a pass's loads, clears and stores, and their megapixels (${JSON.stringify({ loads: overlay?.loads, clears: overlay?.clears, stores: overlay?.stores, loadMp: overlay?.loadMp, clearMp: overlay?.clearMp, storeMp: overlay?.storeMp })})`)
+  check(overlay?.target?.join('x') === '1280x720' && overlay.viewMp === 0.23 && overlay.follows === 1, `its target's size, the viewport it draws at, and that it follows a pass on the same attachments (${overlay?.target}, ${overlay?.viewMp}, ${overlay?.follows})`)
+  check(bloom?.target?.join('x') === '160x90' && bloom.viewMp === null && bloom.follows === 0, `a view of a mip level is that level's size, and no viewport is said as none (${bloom?.target})`)
+  check(t.totals.loads === 4 && t.totals.stores === 5 && t.totals.follows === 1 && /4 attachments loaded \(3\.69 megapixels\)/.test(sayCensus(t)), `the frame's loads and stores are totalled and said (${t.totals.loads}, ${t.totals.stores})`)
+  // The probes (`engine.off` names): a pass's fragments cut to a pixel, its draws left out, its loads cleared, its
+  // stores discarded, and empty passes after it. They work whether or not the census is counting.
+  g.engine = { off: new Set(['shade']) }
+  let [a] = targets()
+  check(a.drawn === 1 && a.scissors.length === 1 && a.d.colorAttachments[0].loadOp === 'load', 'a name that is not a probe changes no pass')
+  g.engine.off = new Set(['frag:overlay'])
+  ;[a] = targets()
+  check(a.scissors.length === 1 && a.scissors[0].join() === '0,0,1,1' && a.drawn === 1, `frag: the pass draws into one pixel and the page's own scissor is held off (${JSON.stringify(a.scissors)})`)
+  g.engine.off = new Set(['nodraw:overlay'])
+  let c
+  ;[a, , c] = targets()
+  check(a.drawn === 0 && c.drawn === 1, 'nodraw: its draws are left out, and another pass keeps its own')
+  g.engine.off = new Set(['clear:overlay', 'nostore:overlay'])
+  ;[a] = targets()
+  check(a.d.colorAttachments[0].loadOp === 'clear' && a.d.colorAttachments[0].storeOp === 'discard' && a.d.depthStencilAttachment.depthLoadOp === 'clear' && a.d.depthStencilAttachment.depthClearValue === 1, 'clear and nostore: what it loads is cleared and what it stores is discarded, depth too')
+  g.engine.off = new Set(['again3:bloom'])
+  const before = begun.length
+  targets()
+  const extra = begun.slice(before).filter((p) => !p.d.label)
+  check(begun.length - before === 6 && extra.length === 3 && extra.every((p) => p.d.colorAttachments[0].view === small && p.d.colorAttachments[0].loadOp === 'load' && p.drawn === 0), `again3: three empty passes on its attachments after it (${begun.length - before} begun)`)
   console.log(failed ? `play-census: ${failed} FAILED` : 'play-census: ok')
   process.exit(failed ? 1 : 0)
 }

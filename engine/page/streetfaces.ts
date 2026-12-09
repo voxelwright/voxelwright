@@ -20,6 +20,8 @@ export interface WorkerCarveSpec {
   motor: CarveMotor
   thingSize: [number, number, number]
   heroFeet?: WheelProfile
+  /** The record's own wheels (`wheelProfile`, #961): carved where it says, not measured. */
+  ownFeet?: WheelProfile
   surface?: string
 }
 
@@ -92,12 +94,12 @@ function handle(data: AskMsg) {
   const cells = data.raw ?? unrun(runs!, size[0] * size[1] * size[2], kinds!)
   if (data.cells) {
     if (data.carve) {
-      const { per, low, motor, thingSize, heroFeet, surface } = data.carve
+      const { per, low, motor, thingSize, heroFeet, ownFeet, surface } = data.carve
       const uncarved = heroFeet && heroFeet.feet.length === motor.feet.length
         ? stripTyres(cells, size, per, low, motor, heroFeet) : cells
       const rawSurface = surface ? decodeSurface(surface) : null
       try {
-        const carved = carveWheelWells(uncarved, size, per, low, motor, thingSize, rawSurface, { cache: false })
+        const carved = carveWheelWells(uncarved, size, per, low, motor, thingSize, rawSurface, { cache: false, ...(ownFeet ? { own: ownFeet } : {}) })
         if (carved) {
           const outCells = carved.kinds
           const outSurf = carved.surface
@@ -126,12 +128,12 @@ function handle(data: AskMsg) {
   let wheelProfile: WheelProfile | undefined
   let carvedTemp = false
   if (data.carve) {
-    const { per, low, motor, thingSize, heroFeet, surface } = data.carve
+    const { per, low, motor, thingSize, heroFeet, ownFeet, surface } = data.carve
     const uncarved = heroFeet && heroFeet.feet.length === motor.feet.length
       ? stripTyres(cells, size, per, low, motor, heroFeet) : cells
     const rawSurface = surface ? decodeSurface(surface) : null
     try {
-      const carved = carveWheelWells(uncarved, size, per, low, motor, thingSize, rawSurface, { cache: false })
+      const carved = carveWheelWells(uncarved, size, per, low, motor, thingSize, rawSurface, { cache: false, ...(ownFeet ? { own: ownFeet } : {}) })
       if (carved) {
         meshCells = carved.kinds
         meshSurface = carved.surface ?? null

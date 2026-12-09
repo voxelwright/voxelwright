@@ -1,6 +1,7 @@
 // Main render loop (`frame`), GPU timestamp frame clock, sun-map tile budget (`SUN_SHARE`, `sunMost`),
 // TAA/TSR resolve, glow blit, readiness milestones (`seen`), `burst()`, and road marks loader
 // extracted from `engine/page/main.ts` (#73, #140, #165, #255, #330, #450, #704, #840).
+import { huskStreet, type HuskCarPose } from '../husk-car.ts'
 import { readMappedTimestampBuffer, type Gpu, type Offscreen } from '../../probe/gpu.ts'
 import type { Report } from '../../probe/tell.ts'
 import type { AutoSettlerSample } from '../auto-detect.ts'
@@ -173,7 +174,7 @@ export interface FrameLoopDeps {
   readonly isLost: () => boolean
   readonly getLostWhy: () => string
   readonly getPortalAlpha: () => boolean
-  readonly core: Pick<Core, 'ground_at'>
+  readonly core: Pick<Core, 'ground_at' | 'world_kind'>
   readonly world: World
   readonly march: Marcher
   readonly farModel: Far
@@ -464,6 +465,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let giSunPending = false
   let podiumPicturePending: 'hero' | 'pieces' | null = null
   let streetMeshCars: readonly StreetMeshCar[] = EMPTY_STREET_MESH_CARS
+  const huskCarsScratch: HuskCarPose[] = []
+  const huskKindAt = (x: number, y: number, z: number) => core.world_kind(x, y, z)
   let probeSrgbCanvas: OffscreenCanvas | null = null
   let coldShadeSeen = 0
   let lastColdShadeDrawAt = 0
@@ -825,6 +828,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           }
           // Posed now, so the wheels stepped below and the meshes drawn this frame agree.
           streetMeshCars = streetLife ? streetLife.meshCars(v) : EMPTY_STREET_MESH_CARS
+          // A generated car drawn as its mesh (#961, `?huskCar=`): after meshCars, which shows every voxel look again.
+          const husk = huskStreet()
+          if (husk && streetLife) husk.collect(streetLife.huskCars(husk.name, huskCarsScratch), v.eye, march.sun.s, huskKindAt)
         }
         lap('street')
       } else {
@@ -1004,6 +1010,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         taaInputScratch.dt = dt
         taaInputScratch.sharpness = getTaaSharpness()
         taaInputScratch.mode = upscaleMode === 'easu' ? 'easu' : 'tsr'
+        // (`engine.off` `tsrPrepared` / `tsrLegacy`: the other resolve path, to cost one against the other in one page.)
+        taaInputScratch.prepared = off.has('tsrPrepared') ? true : off.has('tsrLegacy') ? false : undefined
         const resolvedView = taaPass.resolve(
           encoder,
           taaInputScratch,

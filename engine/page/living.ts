@@ -316,6 +316,7 @@ export interface Making {
   /** True only for ambient street traffic or parked cars woken by street.ts (eligible for tier vehicle caps); kept, summoned, and owned vehicles omit this and are never auto-retired (#255). */ ambient?: boolean
   /** True when the vehicle is parked / engine off (running DRLs and tail lamps off); defaults to true for driveable vehicles until mounted unless explicitly false (workbench / AI traffic). */ parked?: boolean
   /** True when a patrol vehicle's emergency lightbar strobes are active; defaults to false until mounted or explicitly enabled. */ strobes?: boolean
+  /** Where its record says its wheels are (`wheelProfile`, a body baked from a wheel manifest, #961): its arches are carved and its wheels drawn as said, not measured off its look. */ ownWheels?: WheelProfile
 }
 /**
  * Whether `living.ts` should project dynamic police emergency flasher point lights for a living vehicle:
@@ -486,6 +487,8 @@ export interface Living {
   /** Puts the eye of whoever rides in the seat (true) or behind (false), as V does. */
   view(inside: boolean): void
   /** A living thing's look as drawn now, for a check: how big a cell of its own body is drawn (0: not drawn; null: no body), and each part of its fine look, where its low corner is (the world's cells), its turn and how big a cell of it is drawn. */
+  /** A living thing's body piece and the pieces of its look as drawn now (husk-car.ts, #961: a dev view hides them). */
+  pieces(thing: Thing): { body: Piece | undefined; worn: Piece[] }
   look(thing: Thing): { body: number | null; parts: { pos: [number, number, number]; rot: [number, number, number, number]; cell: number; size: [number, number, number]; low: [number, number, number]; per: number; cracks: (readonly [number, number, number] | null)[] | null }[] }
   /** Where whoever rides from this page sits now, which way they face (world yaw & local seat yaw; 0 is north), the vehicle's full 3D orientation quaternion (`frame`), and cabin-fit metadata for enclosed vehicles so the rider stays strictly inside the roof, floorpan, and doors. Null when nobody rides. */
   readonly rider: { at: [number, number, number]; yaw: number; localYaw: number; frame: [number, number, number, number]; enclosed: boolean; cabinHeight?: number; cabinHalfW?: number } | null
@@ -809,6 +812,42 @@ export function pickAmbientVictim<T extends { alive: boolean; ambient?: boolean 
   return null
 }
 
+/**
+ * The drive HUD's panel (speed, gear, RPM bar, boost bar, the camera toast and note, DRIFT), built once, and the
+ * update a driving frame calls. Speed and gear change most frames: each is written into its own kept text node, never
+ * `textContent`, so no child list changes under the page. A child list change there made the browser restyle about
+ * sixty elements of other panels a frame (#974); test/hud-mutations.mjs counts them.
+ */
+export function driveReadout(panel: HTMLElement) {
+  panel.innerHTML = '<div class="dh-cam" hidden></div><div class="dh-note" hidden></div><div class="dh-top"><span class="dh-spd">0</span><span class="dh-unit">km/h</span><span class="dh-gear">N</span><span class="dh-drift" style="display:none">DRIFT</span></div><div class="dh-rpm">' + '<i></i>'.repeat(12) + '</div><div class="dh-boost"><i style="width:100%"></i></div>'
+  const spd = panel.querySelector<HTMLElement>('.dh-spd')!.firstChild as Text
+  const gear = panel.querySelector<HTMLElement>('.dh-gear')!.firstChild as Text
+  const drift = panel.querySelector<HTMLElement>('.dh-drift')!
+  const bars = [...panel.querySelectorAll<HTMLElement>('.dh-rpm i')]
+  const boost = panel.querySelector<HTMLElement>('.dh-boost i')!
+  let lastSpd = -1, lastGear = '', lastBars = -1, lastDrift = false, lastBoost = -1, lastBoosting = false, lastBurn = false
+  const update = (kmh: number, g: number, r: number, drifting: boolean, boostFuel = 1, boosting = false, burnoutCharge = 0) => {
+    const s = Math.max(0, Math.round(kmh))
+    if (s !== lastSpd) { spd.data = String(s); lastSpd = s }
+    const gl = g < 0 ? 'R' : g === 0 ? 'N' : String(g)
+    if (gl !== lastGear) { gear.data = gl; lastGear = gl }
+    const lit = Math.max(0, Math.min(12, Math.round(((r - 0.14) / 0.84) * 12)))
+    if (lit !== lastBars) {
+      for (let i = 0; i < 12; i++) bars[i].className = i < lit ? (i >= 10 ? 'red' : i >= 7 ? 'hot' : 'on') : ''
+      lastBars = lit
+    }
+    // (DRIFT is shown and put away by its style, not `hidden`: rules on the page watch `hidden` inside html:has(), so
+    // each toggle restyled other panels, #974.)
+    if (drifting !== lastDrift) { drift.style.display = drifting ? '' : 'none'; lastDrift = drifting }
+    const burn = burnoutCharge > 0.05
+    const pct = Math.max(0, Math.min(100, Math.round((burn ? burnoutCharge : boostFuel) * 100)))
+    if (pct !== lastBoost) { boost.style.width = `${pct}%`; lastBoost = pct }
+    if (boosting !== lastBoosting) { panel.classList.toggle('boost', boosting); lastBoosting = boosting }
+    if (burn !== lastBurn) { panel.classList.toggle('burn', burn); lastBurn = burn }
+  }
+  return { cam: panel.querySelector<HTMLElement>('.dh-cam')!, note: panel.querySelector<HTMLElement>('.dh-note')!, update }
+}
+
 export function living(o: {
   /** Optional ambient vehicle cap override (defaults to `BUDGET.maxLiving`, #255). */
   maxAmbient?: number
@@ -950,42 +989,14 @@ export function living(o: {
   const cabin = cockpit(o.hud)
   // Sleek speed, gear, RPM bar, subtle boost bar, camera-mode toast and DRIFT indicator shown while driving a car.
   const drivePanel = o.hud.panel('drive-hud')
-  drivePanel.innerHTML = '<div class="dh-cam" hidden></div><div class="dh-note" hidden></div><div class="dh-top"><span class="dh-spd">0</span><span class="dh-unit">km/h</span><span class="dh-gear">N</span><span class="dh-drift" hidden>DRIFT</span></div><div class="dh-rpm">' + '<i></i>'.repeat(12) + '</div><div class="dh-boost"><i style="width:100%"></i></div>'
-  const dhCam = drivePanel.querySelector<HTMLElement>('.dh-cam')!
-  const dhNote = drivePanel.querySelector<HTMLElement>('.dh-note')!
+  const { cam: dhCam, note: dhNote, update: updateDriveHud } = driveReadout(drivePanel)
   let lastNote = ''
-  const dhSpd = drivePanel.querySelector<HTMLElement>('.dh-spd')!
-  const dhGear = drivePanel.querySelector<HTMLElement>('.dh-gear')!
-  const dhDrift = drivePanel.querySelector<HTMLElement>('.dh-drift')!
-  const dhBars = [...drivePanel.querySelectorAll<HTMLElement>('.dh-rpm i')]
-  const dhBoost = drivePanel.querySelector<HTMLElement>('.dh-boost i')!
   let camToastTimer: ReturnType<typeof setTimeout> | undefined
   const showCamToast = () => {
     clearTimeout(camToastTimer)
     dhCam.textContent = `CAM · ${cam.label}`
     dhCam.hidden = false
     camToastTimer = setTimeout(() => { dhCam.hidden = true }, 1500)
-  }
-  let lastHudSpd = -1, lastHudGear = '', lastHudBars = -1, lastHudDrift = false, lastHudBoost = -1, lastHudBoosting = false, lastHudBurn = false
-  const updateDriveHud = (kmh: number, g: number, r: number, drifting: boolean, boostFuel = 1, boosting = false, burnoutCharge = 0) => {
-    const s = Math.max(0, Math.round(kmh))
-    if (s !== lastHudSpd) { dhSpd.textContent = String(s); lastHudSpd = s }
-    const gl = g < 0 ? 'R' : g === 0 ? 'N' : String(g)
-    if (gl !== lastHudGear) { dhGear.textContent = gl; lastHudGear = gl }
-    const lit = Math.max(0, Math.min(12, Math.round(((r - 0.14) / 0.84) * 12)))
-    if (lit !== lastHudBars) {
-      for (let i = 0; i < 12; i++) {
-        const b = dhBars[i]
-        b.className = i < lit ? (i >= 10 ? 'red' : i >= 7 ? 'hot' : 'on') : ''
-      }
-      lastHudBars = lit
-    }
-    if (drifting !== lastHudDrift) { dhDrift.hidden = !drifting; lastHudDrift = drifting }
-    const burn = burnoutCharge > 0.05
-    const pct = Math.max(0, Math.min(100, Math.round((burn ? burnoutCharge : boostFuel) * 100)))
-    if (pct !== lastHudBoost) { dhBoost.style.width = `${pct}%`; lastHudBoost = pct }
-    if (boosting !== lastHudBoosting) { drivePanel.classList.toggle('boost', boosting); lastHudBoosting = boosting }
-    if (burn !== lastHudBurn) { drivePanel.classList.toggle('burn', burn); lastHudBurn = burn }
   }
   const resetDriveState = () => {
     cam.reset()
@@ -1650,7 +1661,7 @@ export function living(o: {
       const heroFeet = thing.hero?.wheels
       const uncarved = carving && !preCarved && heroFeet && heroFeet.feet.length === thing.motor.feet.length
         ? strippedTyres(f.kinds, f.size, f.per, f.low, thing.motor, heroFeet) : f.kinds
-      let carved = carving && !preCarved ? carveWheelWells(uncarved, f.size, f.per, f.low, thing.motor, thing.size, kept !== undefined ? null : rawSurface) : null
+      let carved = carving && !preCarved ? carveWheelWells(uncarved, f.size, f.per, f.low, thing.motor, thing.size, kept !== undefined ? null : rawSurface, thing.ownWheels ? { own: thing.ownWheels } : undefined) : null
       if (preCarved && !thing.wheelProfile) thing.wheelProfile = f.wheelProfile
       else if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
       if (carved && f.surface && kept === undefined) {
@@ -2265,6 +2276,7 @@ export function living(o: {
     get cockpit() { return cabin.state },
     get wheelDrive() { return wheelDriveNow },
     touch,
+    pieces: (thing) => ({ body: o.piece(thing.id), worn: (looks.get(thing) ?? []).map((w) => w.piece) }),
     look: (thing) => ({ body: o.piece(thing.id)?.cell ?? null, parts: (looks.get(thing) ?? []).map((w) => { const p = w.piece; return { pos: [...p.pos] as [number, number, number], rot: [...p.rot] as [number, number, number, number], cell: p.cell, size: w.size, low: w.low, per: w.per, cracks: p.cracks ? p.cracks.map((c) => (c ? ([...c] as [number, number, number]) : null)) : null } }) }),
     get rider() {
       const at = riding && where(riding)
