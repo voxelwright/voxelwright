@@ -41,6 +41,7 @@ import { EACH, createWeaponAnimTracker, drawHandCarry } from '../page/people.ts'
 import { WEAPON_CARRY } from '../page/weapon-pose.ts'
 import { plain } from '../player/serve.mjs'
 import { importCharacterGlb, listPackedCharacters, SHIPPED_CHARACTERS_DIR, slugifyCharacterName } from '../sf/character-pack.mjs'
+import { bakeFacetNormalMap, shadingNormalField } from '../sf/character-facets.mjs'
 
 let passed = 0
 const ok = (msg) => { passed++; console.log(`  ok  ${msg}`) }
@@ -311,6 +312,53 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
     rmSync(scratch, { recursive: true, force: true })
   }
   ok('character-pack.mjs welding, root-motion stripping, CHR1 output, and manifest listing')
+}
+
+// ── 3b. Facet bake (#1065): a source's facets baked onto a flat low mesh read back as the source's normals ──
+{
+  // Low: one flat quad facing +Z. Source: the same quad folded into a ridge along its diagonal, two planes 22 deg apart.
+  const quad = [[0, 0], [1, 0], [1, 1], [0, 1]]
+  const low = {
+    pos: Float32Array.from(quad.flatMap(([x, y]) => [x, y, 0])),
+    nrm: Float32Array.from(quad.flatMap(() => [0, 0, 1])),
+    tan: Float32Array.from(quad.flatMap(() => [1, 0, 0, 1])),
+    uv: Float32Array.from(quad.flatMap(([x, y]) => [x, y])),
+    indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+  }
+  const ridge = [[0, 0, 0], [1, 0, 0.2], [0, 1, 0.2], [1, 0, 0.2], [1, 1, 0], [0, 1, 0.2]]
+  const faceNormal = (a, b, c) => {
+    const u = [0, 1, 2].map((k) => b[k] - a[k]), v = [0, 1, 2].map((k) => c[k] - a[k])
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    const l = Math.hypot(...n)
+    return n.map((x) => x / l)
+  }
+  const planes = [faceNormal(ridge[0], ridge[1], ridge[2]), faceNormal(ridge[3], ridge[4], ridge[5])]
+  const source = {
+    pos: Float32Array.from(ridge.flat()),
+    nrm: Float32Array.from([planes[0], planes[0], planes[0], planes[1], planes[1], planes[1]].flat()),
+    // The source's UV island sits a texel inside the low quad's, as decimated islands reach past their source's: the
+    // border must still take the facet beside it, not the low surface's own normal (a dark line along every seam).
+    uv: Float32Array.from(ridge.flatMap(([x, y]) => [0.5 + (x - 0.5) * 0.97, 0.5 + (y - 0.5) * 0.97])),
+    indices: Uint32Array.from([0, 1, 2, 3, 4, 5]),
+  }
+  const size = 64
+  const { rgba, stats } = bakeFacetNormalMap({ source: [source], low: [low], size })
+  assert.equal(stats.sourceOverlap, 0)
+  const staticVertices = new Float32Array(4 * CHR_STATIC_FLOATS)
+  for (let v = 0; v < 4; v++) {
+    staticVertices.set([...low.pos.subarray(v * 3, v * 3 + 3), ...low.nrm.subarray(v * 3, v * 3 + 3), ...low.tan.subarray(v * 4, v * 4 + 4), ...low.uv.subarray(v * 2, v * 2 + 2)], v * CHR_STATIC_FLOATS)
+  }
+  const asset = { staticVertices, vertexCount: 4, indices: low.indices, primitives: [{ firstIndex: 0, indexCount: 6, materialIndex: 0 }], materials: [{ normalImage: 0 }], images: [{}] }
+  const field = shadingNormalField(asset, 0, { width: size, height: size, data: rgba }, size)
+  let worst = 0
+  for (const [u, v, plane] of [[0.2, 0.2, 0], [0.8, 0.8, 1], [0.3, 0.5, 0], [0.7, 0.5, 1], [0.001, 0.5, 0], [0.999, 0.5, 1]]) {
+    const p = Math.floor(v * size) * size + Math.floor(u * size)
+    const n = planes[plane]
+    const d = field.normal[p * 3] * n[0] + field.normal[p * 3 + 1] * n[1] + field.normal[p * 3 + 2] * n[2]
+    worst = Math.max(worst, (Math.acos(Math.min(1, d)) * 180) / Math.PI)
+  }
+  assert.ok(worst < 1.5, `baked map reads back the source planes through the shader's tangent frame (worst ${worst.toFixed(2)} deg)`)
+  ok('facet bake round trip: a ridge baked onto a flat quad shades as the ridge (#1065)')
 }
 
 // ── 4. URL / slug helpers & zero-cost-when-off guard ──
