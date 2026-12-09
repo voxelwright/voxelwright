@@ -1,31 +1,29 @@
 // A generated car's HSK1 mesh drawn on the street in place of its voxel record (#961), development only, imported by
 // stage-boot.ts only when `?huskCar=<name>` asks (husk-car.ts holds the switch, the pose maths and the slot). Each
-// frame `collect` takes the street's cars of the model (street.ts `huskCars`), keeps the nearest HUSK_MAX, and hides
-// their voxel looks from the colour passes (`Piece.meshDrawn`: they still cast the sun's shadow and keep their
-// wheels, physics, seats and picks). `prepare` writes one small uniform per car (its model matrix this frame and
-// last, for motion vectors under TAA) and `record`/`recordGlass`/`recordAux` draw the pack with husk-view.ts's lit
+// frame `collect` takes the street's cars of the model (street.ts `huskCars`), gives every one a level of detail by
+// its height on screen (husk-car.ts `planHuskLevels`: hysteresis, at most two cars at level 0), and hides all their voxel
+// looks from the colour passes (`Piece.meshDrawn`: they still cast the sun's shadow and keep their wheels, physics, seats
+// and picks). `prepare` writes one small uniform per car in the frustum (its model matrix this frame and
+// last, for motion vectors under TAA) and `record`/`recordGlass`/`recordAux` draw the pack at the car's level with husk-view.ts's lit
 // shader in the overlay pass. The world's light reaches it as it reaches the voxel pieces (#948, husk-view.ts
 // `HUSK_WORLD_WGSL`): the sun's maps shade each pixel, so a building's shadow edge crosses the body as it crosses the
 // road, and the local lights (street lamps, shop fronts, other cars' lamps) light its paint and glass. What it lacks:
-// reflections, dents and levels of detail. Its lamps (#961): the pack's mask map makes its head and tail lamps glow as the
+// reflections and dents. Its lamps (#961): the pack's mask map makes its head and tail lamps glow as the
 // street's lamp state for the car says (`HuskCarPose.lamps`, words 90 and 91) and its glass dark and glossy, and the
 // beams the street casts for the car's model start at the mask's lamp centres (`lampAt`, lights.ts `addVehicle`).
 import { LIT_WORDS, writeLitViewProj, type SourceDisplayInput } from './oracle-glb.ts'
 import { VIS_NORMAL_FORMAT } from './march.ts'
-import { createHuskGpu, type HuskLoaded, type HuskWorld } from './husk-view.ts'
-import { huskLampAt, huskModelMatrix, type HuskCarPose, type HuskStreetPass } from './husk-car.ts'
+import { createHuskGpu, type HuskLoaded, type HuskTextureSet, type HuskWorld } from './husk-view.ts'
+import { HUSK_LEVEL_COUNT, huskLampAt, huskModelMatrix, planHuskLevels, type HuskCamera, type HuskCarPose, type HuskPlanned, type HuskStreetPass } from './husk-car.ts'
 import type { VehicleLampAt } from './lights.ts'
 import type { Piece } from './pieces.ts'
 import { FAR, NEAR } from '../probe/gpu.ts'
-
-/** The nearest cars of the model drawn as the mesh; the rest stay their voxel look. */
-export const HUSK_MAX = 4
 
 type V3 = readonly [number, number, number]
 export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'format' | 'view' | 'prevView' | 'prevAspect' | 'ndcJitter' | 'writeVelocity' | 'cameraCut' | 'sun' | 'sunColour' | 'ambient' | 'tubeLights' | 'knobs'> & { world: HuskWorld }
 
 export interface HuskStreet extends HuskStreetPass {
-  load(url: string): Promise<{ bytes: number; triangles: number; uploadMs: number }>
+  load(url: string): Promise<{ bytes: number; triangles: number; levelTriangles: number[]; uploadMs: number }>
   prepare(input: HuskStreetInput): boolean
   record(pass: GPURenderPassEncoder): void
   recordGlass(pass: GPURenderPassEncoder): void
@@ -34,45 +32,51 @@ export interface HuskStreet extends HuskStreetPass {
   unload(): void
 }
 
-interface Slot { uniform: GPUBuffer; groups: GPUBindGroup[]; tube: GPUBuffer | null; knobs: GPUBuffer | null }
+interface Slot { uniform: GPUBuffer; groups: Map<HuskTextureSet, GPUBindGroup>; tube: GPUBuffer | null; knobs: GPUBuffer | null }
 interface Last { pos: [number, number, number]; rot: [number, number, number, number]; off: [number, number, number]; size: V3; seen: number }
 
 export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
   const gpu = createHuskGpu(device)
   let loaded: HuskLoaded | null = null
-  let triangles = 0
   let lampAt: VehicleLampAt | null = null
   const slots: Slot[] = []
-  const shown: HuskCarPose[] = []
-  let carsSeen = 0
+  const planned: HuskPlanned[] = []
+  /** The cars in the frustum this frame, with their level; slot i is shown[i]'s uniform. */
+  const shown: HuskPlanned[] = []
+  const levelOf = new Map<number, number>()
+  const byLevel = new Array<number>(HUSK_LEVEL_COUNT).fill(0)
+  let carsSeen = 0, carsMeshed = 0
   const hidden = new Set<Piece>()
   const last = new Map<number, Last>()
   let frameNo = 0
   let velocity = false, auxFrames = 0
+  let drawsNow = 0, trianglesNow = 0
   let active: { count: number; lit: GPURenderPipeline; glass: GPURenderPipeline; world: GPUBindGroup } | null = null
   const words = new Float32Array(LIT_WORDS)
   const vp = new Float32Array(16), prevVp = new Float32Array(16), world = new Float32Array(16), prevWorld = new Float32Array(16)
   const eye: [number, number, number] = [0, 0, 0], prevEye: [number, number, number] = [0, 0, 0], origin: [number, number, number] = [0, 0, 0]
-  const byDist: { car: HuskCarPose; d: number }[] = []
 
   const slotAt = (i: number): Slot => {
-    while (slots.length <= i) slots.push({ uniform: device.createBuffer({ label: `husk-street-u-${slots.length}`, size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), groups: [], tube: null, knobs: null })
+    while (slots.length <= i) slots.push({ uniform: device.createBuffer({ label: `husk-street-u-${slots.length}`, size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), groups: new Map(), tube: null, knobs: null })
     return slots[i]
   }
 
-  function collect(cars: readonly HuskCarPose[], at: V3) {
+  function collect(cars: readonly HuskCarPose[], cam: HuskCamera, width: number, height: number) {
     for (const p of hidden) p.meshDrawn = false
     hidden.clear()
     shown.length = 0
     carsSeen = cars.length
+    carsMeshed = 0
+    byLevel.fill(0)
     if (!loaded) return
-    byDist.length = 0
-    for (const car of cars) byDist.push({ car, d: (car.pos[0] - at[0]) ** 2 + (car.pos[1] - at[1]) ** 2 + (car.pos[2] - at[2]) ** 2 })
-    byDist.sort((a, b) => a.d - b.d)
-    for (let i = 0; i < byDist.length && shown.length < HUSK_MAX; i++) {
-      const car = byDist[i].car
-      shown.push(car)
-      for (const p of car.hide) { p.meshDrawn = true; hidden.add(p) }
+    planHuskLevels(cars, cam, width, height, loaded.header.lengthMm / 100, levelOf, planned)
+    // Every car of the model is the mesh (its voxel look hidden), so none flickers back to voxels as it crosses the frustum.
+    for (const p of planned) {
+      carsMeshed++
+      for (const piece of p.car.hide) { piece.meshDrawn = true; hidden.add(piece) }
+      if (!p.visible) continue
+      shown.push(p)
+      byLevel[p.level]++
     }
   }
 
@@ -94,15 +98,17 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
       writeLitViewProj(prevVp, prevEye, pv, input.prevAspect ?? aspect, NEAR, FAR)
     } else prevVp.set(vp)
     for (let i = 0; i < shown.length; i++) {
-      const car = shown[i]
+      const car = shown[i].car
       const slot = slotAt(i)
-      if (slot.tube !== input.tubeLights || slot.knobs !== input.knobs || slot.groups.length !== loaded.draws.length) {
-        slot.groups = loaded.draws.map((d) => device.createBindGroup({ label: 'husk-street-bg', layout: gpu.bindLayout, entries: [
+      if (slot.tube !== input.tubeLights || slot.knobs !== input.knobs) { slot.groups.clear(); slot.tube = input.tubeLights; slot.knobs = input.knobs }
+      // A bind group per texture set, made the first time this slot draws it: levels that draw a part alike share it.
+      for (const d of loaded.levels[shown[i].level].draws) {
+        if (slot.groups.has(d.set)) continue
+        slot.groups.set(d.set, device.createBindGroup({ label: 'husk-street-bg', layout: gpu.bindLayout, entries: [
           { binding: 0, resource: { buffer: slot.uniform } }, { binding: 1, resource: d.colour }, { binding: 2, resource: gpu.sampler },
           { binding: 3, resource: { buffer: input.tubeLights } }, { binding: 4, resource: { buffer: input.knobs } }, { binding: 5, resource: d.normal },
           { binding: 6, resource: d.mask },
         ] }))
-        slot.tube = input.tubeLights; slot.knobs = input.knobs
       }
       huskModelMatrix(world, car, origin)
       // Last frame's pose, absolute, rebased on this frame's origin; a car first seen (or after a cut) has no motion.
@@ -123,8 +129,10 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
       words[88] = 1; words[89] = 1; words[90] = car.lamps ? Math.max(0, car.lamps[2]) : 0; words[91] = car.lamps ? Math.max(0, car.lamps[0]) : 0
       device.queue.writeBuffer(slot.uniform, 0, words)
     }
-    if (last.size > 4 * HUSK_MAX) for (const [k, l] of last) if (l.seen < frameNo - 2) last.delete(k)
+    if (last.size > 2 * carsSeen + 8) for (const [k, l] of last) if (l.seen < frameNo - 2) last.delete(k)
     velocity = input.writeVelocity
+    drawsNow = 0; trianglesNow = 0
+    for (const p of shown) { const L = loaded.levels[p.level]; drawsNow += L.draws.length; trianglesNow += L.triangles }
     active = { count: shown.length, lit: gpu.pipelineFor('lit', input.format, input.writeVelocity), glass: gpu.pipelineFor('glass', input.format, input.writeVelocity), world: gpu.worldGroup(input.world) }
     return true
   }
@@ -137,10 +145,11 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
     pass.setIndexBuffer(loaded.index, 'uint32')
     for (let i = 0; i < count; i++) {
       const groups = slots[i].groups
-      for (let j = 0; j < loaded.draws.length; j++) {
-        const d = loaded.draws[j]
+      for (const d of loaded.levels[shown[i].level].draws) {
         if (d.glass !== glass) continue
-        pass.setBindGroup(0, groups[j])
+        const group = groups.get(d.set)
+        if (!group) continue
+        pass.setBindGroup(0, group)
         pass.drawIndexed(d.indexCount, 1, d.firstIndex)
       }
     }
@@ -156,16 +165,17 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
     lampAt = null
     for (const s of slots) s.uniform.destroy()
     slots.length = 0
+    levelOf.clear(); planned.length = 0
   }
 
   return {
     name,
     async load(url) {
-      const { loaded: next, bytes, triangles: tris, uploadMs } = await gpu.load(url)
+      const { loaded: next, bytes, triangles: tris, levelTriangles, uploadMs } = await gpu.load(url)
       if (loaded) gpu.destroy(loaded)
-      loaded = next; triangles = tris
+      loaded = next
       lampAt = huskLampAt(next.header.lamps)
-      return { bytes, triangles: tris, uploadMs }
+      return { bytes, triangles: tris, levelTriangles, uploadMs }
     },
     collect,
     prepare,
@@ -175,7 +185,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
       draw(pass, false, active.count)
     },
     recordGlass(pass) {
-      if (!active || !loaded?.draws.some((d) => d.glass)) return
+      if (!active || !loaded?.levels.some((l) => l.draws.some((d) => d.glass))) return
       pass.setPipeline(active.glass)
       draw(pass, true, active.count)
     },
@@ -186,8 +196,7 @@ export function createHuskStreet(device: GPUDevice, name: string): HuskStreet {
       draw(pass, false, active.count)
     },
     stats() {
-      const per = loaded?.draws.length ?? 0
-      return { cars: carsSeen, drawn: shown.length, draws: per * shown.length, pipelines: gpu.pipelines.size, triangles: triangles * shown.length, velocity, auxFrames }
+      return { cars: carsSeen, drawn: carsMeshed, visible: shown.length, culled: carsMeshed - shown.length, byLevel: [...byLevel], levels: shown.map((p) => [p.car.key, p.level, Math.round(p.px)]), draws: drawsNow, pipelines: gpu.pipelines.size, triangles: trianglesNow, velocity, auxFrames }
     },
     get lampAt() { return lampAt },
     unload,

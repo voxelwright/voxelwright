@@ -35,7 +35,11 @@ interface PartMeta {
 interface WheelMeta { name: string; axle: 'front' | 'rear'; centre: [number, number, number]; radius: number; width: number }
 /** Each side's head and tail lamp centre (fine cells, left then right), from the mask map; null without one. */
 export interface HuskLamps { head: ([number, number, number] | null)[] | null; tail: ([number, number, number] | null)[] | null }
-export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; lamps?: HuskLamps }
+/** One level of the pack (sf/husk-pack.mjs `HUSK_LEVELS`): its parts' counts; sections `<part>.L<n>.*` (level 0: `<part>.*`). A version 1 pack has none. */
+export interface HuskLevelMeta { level: number; triangles: number; parts: { name: string; kind: PartMeta['kind']; vertexCount: number; indexCount: number; triangles: number; frame: boolean }[] }
+export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; lamps?: HuskLamps; levels?: HuskLevelMeta[] }
+/** From this level the cabin is gone, the flat normal map is bound and panes draw as opaque dark parts. */
+export const HUSK_FLAT_FROM = 2
 
 /**
  * The world's light on the mesh car (#948), group 1: the march's globals and sun maps for the world's shadow on each
@@ -117,17 +121,26 @@ export const GLASS_WGSL = /* wgsl */ `
   return vec4f(body * a + refl, a);
 }`
 
-/** Parts in draw order (opaque, then glass) packed into one vertex, frame and index buffer: what the GPU loads. */
-export function huskDrawPlan(header: HuskHeader) {
-  const order = [...header.parts].sort((a, b) => Number(a.kind === 'glass') - Number(b.kind === 'glass'))
+/**
+ * A level's parts in draw order (opaque, then glass) packed into one vertex, frame and index range: what the GPU loads.
+ * The header's `parts` give each part's textures; the level's own list gives its counts. From `HUSK_FLAT_FROM` the
+ * panes that are left draw as opaque parts (nothing sits behind them once the cabin is gone) and no normal map is read.
+ */
+export function huskDrawPlan(header: HuskHeader, level = 0) {
+  const meta = new Map(header.parts.map((p) => [p.name, p]))
+  const src = header.levels?.find((l) => l.level === level)?.parts ?? header.parts
+  if (header.levels && !header.levels.some((l) => l.level === level)) throw new Error(`husk pack has no level ${level}`)
+  const flat = level >= HUSK_FLAT_FROM
+  const order = src.map((p) => ({ ...meta.get(p.name)!, ...p })).sort((a, b) => Number(a.kind === 'glass') - Number(b.kind === 'glass'))
   let vertices = 0, indices = 0
+  const stem = (name: string) => level === 0 ? name : `${name}.L${level}`
   const ranges = order.map((p) => {
-    const r = { part: p, baseVertex: vertices, firstIndex: indices }
+    const r = { part: p, stem: stem(p.name), baseVertex: vertices, firstIndex: indices }
     vertices += p.vertexCount; indices += p.indexCount
     return r
   })
   // One draw per texture set: the opaque parts each have their own; panes sharing a tint are one draw.
-  const draws: { key: string; glass: boolean; firstIndex: number; indexCount: number; parts: string[]; colour: string | null; normal: string | null; mask: string | null; tint: number[] | null }[] = []
+  const draws: { key: string; glass: boolean; opaque: boolean; firstIndex: number; indexCount: number; parts: string[]; colour: string | null; normal: string | null; mask: string | null; tint: number[] | null }[] = []
   for (const r of ranges) {
     const glass = r.part.kind === 'glass'
     const key = glass ? `glass:${JSON.stringify(r.part.tint)}` : `part:${r.part.name}`
@@ -135,10 +148,10 @@ export function huskDrawPlan(header: HuskHeader) {
     if (last && last.key === key && last.firstIndex + last.indexCount === r.firstIndex) {
       last.indexCount += r.part.indexCount; last.parts.push(r.part.name)
     } else {
-      draws.push({ key, glass, firstIndex: r.firstIndex, indexCount: r.part.indexCount, parts: [r.part.name], colour: r.part.colour, normal: r.part.normal, mask: r.part.mask ?? null, tint: r.part.tint })
+      draws.push({ key, glass: glass && !flat, opaque: glass && flat, firstIndex: r.firstIndex, indexCount: r.part.indexCount, parts: [r.part.name], colour: r.part.colour, normal: flat ? null : r.part.normal, mask: r.part.mask ?? null, tint: r.part.tint })
     }
   }
-  return { order, ranges, draws, vertices, indices }
+  return { level, order, ranges, draws, vertices, indices }
 }
 
 /** The parked vehicle the wheels instance steps: the pack's wheels, in world cells, in a 0..size box as wheels.ts expects. */
@@ -174,8 +187,12 @@ export interface HuskView extends SourceDisplayPass {
 }
 
 /** A drawn pack's GPU side: its buffers, textures and one draw per texture set, with a bind group per slot. */
-export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; colour: GPUTextureView; normal: GPUTextureView; mask: GPUTextureView; groups: [GPUBindGroup | null, GPUBindGroup | null] }
-export interface HuskLoaded { vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; header: HuskHeader }
+export interface HuskTextureSet { colour: GPUTextureView; normal: GPUTextureView; mask: GPUTextureView }
+/** `set` is shared by every level that draws the part the same way, so a bind group is made once for it. */
+export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; colour: GPUTextureView; normal: GPUTextureView; mask: GPUTextureView; set: HuskTextureSet; groups: [GPUBindGroup | null, GPUBindGroup | null] }
+export interface HuskLevelGpu { level: number; triangles: number; draws: HuskDraw[] }
+/** `draws` are level 0's (the workbench view draws only it); `levels` hold every level's. */
+export interface HuskLoaded { vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; levels: HuskLevelGpu[]; header: HuskHeader }
 
 /** What a pack's views share: the lit shader, its layout, its pipelines by target, and the pack loader. */
 export function createHuskGpu(device: GPUDevice) {
@@ -279,19 +296,28 @@ export function createHuskGpu(device: GPUDevice) {
     const buf = await res.arrayBuffer()
     const { header: raw, section } = readContainer(buf, 'HSK1')
     const header = raw as unknown as HuskHeader
-    const plan = huskDrawPlan(header)
-    const vertexData = new Float32Array(plan.vertices * VERTEX_FLOATS)
-    const frameData = new Float32Array(plan.vertices * 9)
-    const indexData = new Uint32Array(plan.indices)
-    for (const r of plan.ranges) {
-      const v = section(`${r.part.name}.vertex`), ix = section(`${r.part.name}.index`)
-      if (v.byteLength !== r.part.vertexCount * VERTEX_FLOATS * 4 || ix.byteLength !== r.part.indexCount * 4) throw new Error(`husk pack: ${r.part.name} does not match its header`)
-      vertexData.set(new Float32Array(v.slice().buffer), r.baseVertex * VERTEX_FLOATS)
-      const src = new Uint32Array(ix.slice().buffer)
-      for (let i = 0; i < src.length; i++) indexData[r.firstIndex + i] = src[i] + r.baseVertex
-      // Parts without a normal map keep zero frames: the shader then falls back to the vertex normal.
-      if (r.part.frame) frameData.set(new Float32Array(section(`${r.part.name}.frame`).slice().buffer), r.baseVertex * 9)
-    }
+    const levelNos = header.levels ? header.levels.map((l) => l.level) : [0]
+    const plans = levelNos.map((n) => huskDrawPlan(header, n))
+    const totalVertices = plans.reduce((a, pl) => a + pl.vertices, 0), totalIndices = plans.reduce((a, pl) => a + pl.indices, 0)
+    const vertexData = new Float32Array(totalVertices * VERTEX_FLOATS)
+    const frameData = new Float32Array(totalVertices * 9)
+    const indexData = new Uint32Array(totalIndices)
+    let vBase = 0, iBase = 0
+    const placed = plans.map((plan) => {
+      for (const r of plan.ranges) {
+        const v = section(`${r.stem}.vertex`), ix = section(`${r.stem}.index`)
+        if (v.byteLength !== r.part.vertexCount * VERTEX_FLOATS * 4 || ix.byteLength !== r.part.indexCount * 4) throw new Error(`husk pack: ${r.stem} does not match its header`)
+        const gv = vBase + r.baseVertex, gi = iBase + r.firstIndex
+        vertexData.set(new Float32Array(v.slice().buffer), gv * VERTEX_FLOATS)
+        const src = new Uint32Array(ix.slice().buffer)
+        for (let i = 0; i < src.length; i++) indexData[gi + i] = src[i] + gv
+        // Parts without a normal map keep zero frames: the shader then falls back to the vertex normal.
+        if (r.part.frame) frameData.set(new Float32Array(section(`${r.stem}.frame`).slice().buffer), gv * 9)
+      }
+      const at = iBase
+      vBase += plan.vertices; iBase += plan.indices
+      return at
+    })
     device.pushErrorScope('validation')
     const make = (label: string, data: Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>, usage: number) => {
       const b = device.createBuffer({ label, size: data.byteLength, usage: usage | GPUBufferUsage.COPY_DST })
@@ -302,21 +328,33 @@ export function createHuskGpu(device: GPUDevice) {
     const frame = make('husk-frame', frameData, GPUBufferUsage.VERTEX)
     const index = make('husk-index', indexData, GPUBufferUsage.INDEX)
     const textures: GPUTexture[] = []
-    const draws: HuskDraw[] = []
-    for (const d of plan.draws) {
-      const colourTex = d.glass ? solid(d.tint ?? [0.02, 0.025, 0.03, 0.75], `husk-tint-${d.parts[0]}`) : await mipped(section(d.colour!), `husk-colour-${d.parts[0]}`, 'rgba8unorm-srgb')
-      textures.push(colourTex)
-      let normal = flatView
-      if (d.normal) { const t = await mipped(section(d.normal), `husk-normal-${d.parts[0]}`, 'rgba8unorm'); textures.push(t); normal = t.createView() }
-      let mask = noMaskView
-      if (d.mask) { const t = await mipped(section(d.mask), `husk-mask-${d.parts[0]}`, 'rgba8unorm'); textures.push(t); mask = t.createView() }
-      draws.push({ glass: d.glass, firstIndex: d.firstIndex, indexCount: d.indexCount, colour: colourTex.createView(), normal, mask, groups: [null, null] })
+    // A texture set is made once per part and shared by every level that draws it the same way.
+    const sets = new Map<string, HuskTextureSet>()
+    const levels: HuskLevelGpu[] = []
+    for (let li = 0; li < plans.length; li++) {
+      const plan = plans[li], draws: HuskDraw[] = []
+      for (const d of plan.draws) {
+        const setKey = `${d.key}|${d.normal ? 'n' : 'f'}`
+        let set = sets.get(setKey)
+        if (!set) {
+          const colourTex = d.glass || d.opaque ? solid(d.tint ?? [0.02, 0.025, 0.03, 0.75], `husk-tint-${d.parts[0]}`) : await mipped(section(d.colour!), `husk-colour-${d.parts[0]}`, 'rgba8unorm-srgb')
+          textures.push(colourTex)
+          let normal = flatView
+          if (d.normal) { const t = await mipped(section(d.normal), `husk-normal-${d.parts[0]}`, 'rgba8unorm'); textures.push(t); normal = t.createView() }
+          let mask = noMaskView
+          if (d.mask) { const t = await mipped(section(d.mask), `husk-mask-${d.parts[0]}`, 'rgba8unorm'); textures.push(t); mask = t.createView() }
+          set = { colour: colourTex.createView(), normal, mask }
+          sets.set(setKey, set)
+        }
+        draws.push({ glass: d.glass, firstIndex: placed[li] + d.firstIndex, indexCount: d.indexCount, colour: set.colour, normal: set.normal, mask: set.mask, set, groups: [null, null] })
+      }
+      levels.push({ level: plan.level, triangles: plan.indices / 3, draws })
     }
     await device.queue.onSubmittedWorkDone()
     const error = await device.popErrorScope()
     if (error) throw new Error(`husk load: ${error.message}`)
-    const loaded: HuskLoaded = { vertex, frame, index, textures, draws, header }
-    return { loaded, bytes: buf.byteLength, parts: header.parts.length, triangles: plan.indices / 3, uploadMs: Math.round(performance.now() - t0), header }
+    const loaded: HuskLoaded = { vertex, frame, index, textures, draws: levels[0].draws, levels, header }
+    return { loaded, bytes: buf.byteLength, parts: header.parts.length, triangles: plans[0].indices / 3, levelTriangles: levels.map((l) => l.triangles), uploadMs: Math.round(performance.now() - t0), header }
   }
 
   const destroy = (l: HuskLoaded) => { l.vertex.destroy(); l.frame.destroy(); l.index.destroy(); for (const t of l.textures) t.destroy() }
