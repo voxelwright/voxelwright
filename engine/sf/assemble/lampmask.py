@@ -19,6 +19,9 @@ import glbw
 import lampgate
 
 SIZE, VIS_MM, DILATE, KEY_TOL, MIN_GRAZE = 1024, 6.0, 2, 60, 0.15
+# Chart-isolated glass edge cleanup (#961): fill small raycast dropouts, drop detached specks on painted UV charts,
+# smooth 1-3 px sawtooth teeth into a sub-texel anti-aliased ramp centred at 0.5, then bleed into uncovered UV gutters.
+GLASS_SMOOTH_SIGMA, GLASS_RAMP_GAIN, GLASS_MIN_INTERIOR_SPECK, GLASS_MIN_BORDER_SPECK, GLASS_MAX_HOLE = 1.6, 1.35, 50, 16, 250
 CLASSES = ('glass', 'head', 'tail', 'reflector')          # the channels R, G, B, A
 KEYS = {'glass': (255, 0, 255), 'head': (0, 255, 0), 'tail': (0, 0, 255), 'reflector': (255, 255, 0)}
 
@@ -94,11 +97,72 @@ def vote_texels(scn, cams, masks, pt, nr, second_pass=True):
     return num, den, seen, added
 
 
+def clean_glass_mask(raw_bin, covered, smooth_sigma=GLASS_SMOOTH_SIGMA, ramp_gain=GLASS_RAMP_GAIN,
+                     min_interior_speck=GLASS_MIN_INTERIOR_SPECK, min_border_speck=GLASS_MIN_BORDER_SPECK, max_hole=GLASS_MAX_HOLE):
+    """Cleans a binary glass mask per UV chart (no cross-chart bleed) into a smooth 0..255 anti-aliased ramp centred
+    at 0.5 (127.5), and Voronoi-bleeds into uncovered atlas gutters so bilinear/mipmap sampling never pulls 0 into glass."""
+    H, W = covered.shape
+    out = np.zeros((H, W), np.float32)
+    struct8 = np.ones((3, 3), int)
+    chart_id, _ = ndi.label(covered, structure=struct8)
+    slices = ndi.find_objects(chart_id)
+    glass_charts = np.unique(chart_id[raw_bin & covered])
+    glass_charts = glass_charts[glass_charts > 0]
+    pad = int(np.ceil(smooth_sigma * 3 + 4))
+    for cid in glass_charts:
+        sl = slices[cid - 1]
+        y0 = max(0, sl[0].start - pad); y1 = min(H, sl[0].stop + pad)
+        x0 = max(0, sl[1].start - pad); x1 = min(W, sl[1].stop + pad)
+        sub_cov = (chart_id[y0:y1, x0:x1] == cid)
+        sub_g = raw_bin[y0:y1, x0:x1] & sub_cov
+        cov_px = int(sub_cov.sum()); g_px = int(sub_g.sum())
+        if g_px == 0: continue
+        if g_px >= 0.98 * cov_px or (cov_px < min_interior_speck and g_px >= 0.5 * cov_px):
+            out[y0:y1, x0:x1][sub_cov] = 1.0
+            continue
+        sub_border = sub_cov & ndi.binary_dilation(~sub_cov, structure=struct8)
+        _, idx = ndi.distance_transform_edt(~sub_cov, return_indices=True)
+        pad_g = sub_g[idx[0], idx[1]]
+        holes = ndi.binary_fill_holes(pad_g) & ~pad_g
+        if holes.any():
+            hl, _ = ndi.label(holes); hs = np.bincount(hl.ravel()); hs[0] = 0
+            small_h = np.where((hs > 0) & (hs <= max_hole))[0]
+            if len(small_h): pad_g = pad_g | np.isin(hl, small_h)
+        # Drop 1-px spikes and notches without corner shrinkage, then drop detached specks (preserving UV-seam strips >= min_border_speck)
+        pad_g = ndi.binary_opening(ndi.binary_closing(pad_g, iterations=1), iterations=1)
+        sub_g2 = pad_g & sub_cov
+        gl, gn = ndi.label(sub_g2)
+        if gn > 0:
+            gs = np.bincount(gl.ravel()); gs[0] = 0
+            keep = [i for i in range(1, gn + 1) if gs[i] >= (min_border_speck if ((gl == i) & sub_border).any() else min_interior_speck)]
+            sub_g2 = np.isin(gl, keep)
+        if not sub_g2.any(): continue
+        sm = ndi.gaussian_filter(sub_g2[idx[0], idx[1]].astype(np.float32), smooth_sigma)
+        # Re-check detached pieces clipped to this chart's covered texels after smoothing
+        sub_clean = (sm > 0.5) & sub_cov
+        gl2, gn2 = ndi.label(sub_clean)
+        if gn2 > 0:
+            gs2 = np.bincount(gl2.ravel()); gs2[0] = 0
+            drop = [i for i in range(1, gn2 + 1) if gs2[i] < (min_border_speck if ((gl2 == i) & sub_border).any() else min_interior_speck)]
+            if drop:
+                kept = sub_clean & ~np.isin(gl2, drop)
+                if not kept.any(): continue
+                sm = ndi.gaussian_filter(kept[idx[0], idx[1]].astype(np.float32), smooth_sigma)
+        ramp = np.clip(0.5 + (sm - 0.5) * ramp_gain, 0.0, 1.0)
+        out[y0:y1, x0:x1][sub_cov] = ramp[sub_cov]
+    if covered.any() and not covered.all():
+        _, near = ndi.distance_transform_edt(~covered, return_indices=True)
+        out[~covered] = out[near[0][~covered], near[1][~covered]]
+    return np.clip(np.round(out * 255.0), 0, 255).astype(np.uint8)
+
+
 def paint_texels(body_path, car_path, key_dir, mesh_dir, size=SIZE):
     """Returns (rgba uint8 (size, size, 4), report dict, per-texel covered-triangle ids, outside part in mesh mm)."""
     t0 = time.time(); mm = float(os.environ['CAR_MM'])
     body = CL.Body(CL.read_glb(body_path)[0], mm)
-    out = [p for p in CL.read_glb(car_path) if p['name'] == 'outside'][0]
+    parts = CL.read_glb(car_path)
+    out = [p for p in parts if p['name'] == 'outside'][0]
+    has_panes = any(p['name'].startswith('pane_') for p in parts)
     P = (out['pos'] - body.c0) * body.MM; N = out['nrm'] / np.maximum(np.linalg.norm(out['nrm'], axis=1, keepdims=True), 1e-12)
     ids = raster_ids(out['uv'], out['idx'], size)
     yy, xx, tri, pt, nr = texel_points(P, N, out['uv'], out['idx'], ids, size)
@@ -116,11 +180,16 @@ def paint_texels(body_path, car_path, key_dir, mesh_dir, size=SIZE):
     num, den, seen, extra = vote_texels(body.scn, cams, masks, pt, nr)
     for v in cams: rep[v]['texels_seen'] = seen[v]
     rep['unmarked_votes_added'] = extra
+    rep['has_panes'] = has_panes
     rgba = np.zeros((size, size, 4), np.uint8); covered = np.zeros((size, size), bool); covered[yy, xx] = True
     for k, c in enumerate(CLASSES):
+        if c == 'glass' and has_panes: continue              # two-mesh cars draw glass on pane_* parts, never on outside paint/roof lips
         m = np.zeros((size, size), bool); on = den > 0.05; m[yy[on], xx[on]] = (num[c][on] / den[on]) > 0.5
-        if c != 'glass': m = ndi.binary_dilation(ndi.binary_fill_holes(ndi.binary_closing(m, iterations=2)), iterations=DILATE)   # close the gaps a rough lamp surface leaves, then the filter margin
-        rgba[..., k] = m.astype(np.uint8) * 255
+        if c == 'glass':
+            rgba[..., k] = clean_glass_mask(m, covered)
+        else:
+            m = ndi.binary_dilation(ndi.binary_fill_holes(ndi.binary_closing(m, iterations=2)), iterations=DILATE)   # close the gaps a rough lamp surface leaves, then the filter margin
+            rgba[..., k] = m.astype(np.uint8) * 255
     rep['s'] = round(time.time() - t0, 1)
     return rgba, rep, ids, out, body
 
@@ -143,11 +212,11 @@ def main():
     rgba, rep, ids, out, body = paint_texels(body_p, car_p, key_dir, mesh_dir)
     buf = io.BytesIO(); Image.fromarray(rgba, 'RGBA').save(buf, 'PNG'); png = buf.getvalue()
     open(png_out, 'wb').write(png); attach_mask(car_p, glb_out, png)
-    rep['areas_cm2'] = lampgate.lamp_areas(glb_out); rep['texels'] = {c: int((rgba[..., k] > 127).sum()) for k, c in enumerate(CLASSES)}
+    rep['areas_cm2'] = lampgate.lamp_areas(glb_out); rep['texels'] = {c: int(((rgba[..., k] > 127) & ((k != 0) | (ids > 0))).sum()) for k, c in enumerate(CLASSES)}
     json.dump(rep, open(json_out, 'w'), indent=1); print(json.dumps(rep))
     if dbg:
         t = np.zeros((SIZE, SIZE, 3), np.uint8); t[ids > 0] = 60
-        for k, col in enumerate([(255, 0, 255), (0, 255, 0), (60, 60, 255), (255, 255, 0)]): t[rgba[..., k] > 127] = col
+        for k, col in enumerate([(255, 0, 255), (0, 255, 0), (60, 60, 255), (255, 255, 0)]): t[(rgba[..., k] > 127) & ((k != 0) | (ids > 0))] = col
         Image.fromarray(t).save(dbg)
 
 

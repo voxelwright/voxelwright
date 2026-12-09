@@ -74,10 +74,14 @@ fn litLocal(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, coat: f32)
   return evalLocalLights(p, n, rd, albedo, rough, coat, 0.0);
 }
 // The part's mask map (#961, sf/husk-pack.mjs), alpha stored inverted; a part without one binds a texel of nothing.
+// R carries a smooth anti-aliased glass edge ramp centred at 0.5 (lampmask.py): sharpen by screen-space derivative so
+// close-up glass/paint seams stay crisp and sub-texel smooth without a blurry dark fringe or texel stair-stepping.
 @group(0) @binding(6) var maskTex: texture_2d<f32>;
 fn litMask(uv: vec2f) -> vec4f {
   let m = textureSample(maskTex, albedoSampler, uv);
-  return vec4f(m.rgb, 1.0 - m.a);
+  let fw = clamp(fwidth(m.r) * 0.65, 0.015, 0.49);
+  let glass = smoothstep(0.5 - fw, 0.5 + fw, m.r);
+  return vec4f(glass, m.gb, 1.0 - m.a);
 }
 `
 

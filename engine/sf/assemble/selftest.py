@@ -279,6 +279,31 @@ def paint_map_steps(bad):
         e = r['edge_mm_p95']; ok = r['measured_m2'] >= 0.05 and e is not None and ((e <= 15) == want_pass)
         if not ok: bad.append(f'paint map {name}: stripe-edge p95 {e} mm over {r["measured_m2"]} m2, want {"at most" if want_pass else "over"} 15')
         else: print(f'  ok   paint map {name}: stripe-edge p95 {e} mm over {r["measured_m2"]} m2 ({"passes" if want_pass else "fails"} 15)')
+def glass_edge_check(bad):
+    # #961: a ragged binary glass mask (sawtooth seam, detached specks on a painted chart, interior hole, unbled UV
+    # gutter) must FAIL maskgate's edge-quality detector; lampmask.clean_glass_mask on the same mask must PASS it
+    # without bleeding across a 2 px gutter onto a neighboring painted UV chart.
+    import lampmask as LM, maskgate as MG
+    S = 256; yy, xx = np.mgrid[:S, :S]
+    chart_a = (xx >= 20) & (xx < 180) & (yy >= 20) & (yy < 236)
+    chart_b = (xx >= 182) & (xx < 236) & (yy >= 20) & (yy < 236)      # 2 px UV gutter separating an unrelated painted chart
+    covered = chart_a | chart_b
+    dist = (xx - 105) * 0.6 + (yy - 128) * 0.8
+    rng = np.random.default_rng(7)
+    raw = ((dist + rng.normal(0, 2.2, (S, S))) > 0) & chart_a
+    raw[140:146, 130:136] = False                                     # interior dropout hole
+    for sx, sy in ((35, 40), (50, 55), (65, 45), (40, 85), (55, 100), (45, 130), (60, 145), (35, 165)):
+        raw[sy:sy + 3, sx:sx + 3] = True                              # detached specks on paint side
+    old_r = raw.astype(np.uint8) * 255
+    q_old = MG.judge_edge_quality(MG.glass_edge_quality(old_r, covered))
+    if q_old['PASS']: bad.append(f'maskgate.judge_edge_quality: a ragged binary glass mask passed: {q_old}')
+    new_r = LM.clean_glass_mask(raw, covered)
+    q_new = MG.judge_edge_quality(MG.glass_edge_quality(new_r, covered))
+    leak = int((new_r[chart_b] > 0).sum())
+    if not q_new['PASS'] or leak > 0:
+        bad.append(f'lampmask.clean_glass_mask: fixed glass mask failed ({q_new}) or leaked {leak} px into neighboring chart')
+    if not q_old['PASS'] and q_new['PASS'] and leak == 0:
+        print(f'  ok   glass edge gate: ragged binary fails ({q_old["jaggy_ratio"]} jaggy, {q_old["speck_px"]} speck px, gutter {q_old["gutter_miss_share"]}), clean_glass_mask passes ({q_new["jaggy_ratio"]} jaggy, {q_new["speck_px"]} speck px, aa {q_new["aa_seam_share"]}, 0 cross-chart leak)')
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -299,6 +324,7 @@ def main():
     wells_cases(bad)
     lamp_shape(bad)
     lamp_spill(bad)
+    glass_edge_check(bad)
     lamp_gate(bad)
     uncut_wheels(bad)
     squared_flare(bad)
