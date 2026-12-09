@@ -162,6 +162,8 @@ export interface GovernorConfig {
   readonly fitReadings: number
   readonly fitWeight: number
   readonly fitSpan: number
+  /** Whole cost: the least the fitted share may be. Under 1, since the march's span is not all pixels (its clears and its targets' loads cost the same at any scale), so the span over the scale squared overstates what a pixel costs where little of the frame shrinks (a Min tier). */
+  readonly fitLeast: number
 }
 
 export const GOVERNOR_DEFAULTS: GovernorConfig = {
@@ -203,6 +205,7 @@ export const GOVERNOR_DEFAULTS: GovernorConfig = {
   fitReadings: 3,
   fitWeight: 0.3,
   fitSpan: 0.05,
+  fitLeast: 0.5,
 }
 
 /** One frame's signals (see the header). */
@@ -355,7 +358,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
         const span = fitS * fitS - scale * scale, after = fitSum / fitN, march = pScaled / (pScale * pScale)
         if (march > 0 && Math.abs(span) >= c.fitSpan) {
           const was = grow, at = costAt(scale)
-          grow += (clamp((fitC - after) / span / march, 1, Math.max(1, after / (scale * scale) / march)) - grow) * c.fitWeight
+          grow += (clamp((fitC - after) / span / march, c.fitLeast, Math.max(1, after / (scale * scale) / march)) - grow) * c.fitWeight
           // (The model keeps the cost it has at this scale: only its split moves.)
           if (k > 0) { k *= grow / was; fixed = Math.max(0, at - k * scale * scale) }
         }
