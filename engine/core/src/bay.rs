@@ -3288,6 +3288,24 @@ fn style_c_loud(hue: u8) -> bool {
     matches!(hue, 4..=11 | 17..=19)
 }
 
+/// The colour a roof is drawn in. The bake's roof tints are aerial greys 2 to 9 (sRGB 0.80 to 0.40, most of them 0.80
+/// to 0.57: tar and gravel read light from above), far lighter than roofing's own colour (0.29), and a flat roof under
+/// a high sun comes out near-white (#1101). Under Style C a grey roof is moved into the mid greys 6 to 11 (sRGB 0.57 to
+/// 0.29), keeping its order, so roofs sit under the walls as the plates draw them. Darker greys, hues and the
+/// material's own colour are left. Style off returns the tint as it is.
+#[inline]
+fn roof_tint(tint: u8) -> u8 {
+    if is_style_c() { style_c_roof(tint) } else { tint }
+}
+
+/// Style C's roof grey (`roof_tint`): colour bytes 1 to 9 (white to grey 8) become 6 to 11.
+fn style_c_roof(tint: u8) -> u8 {
+    match tint {
+        1..=9 => 6 + (tint.max(2) - 2) * 5 / 7,
+        _ => tint,
+    }
+}
+
 /// Whether a wall's colour is a pale painted tone, which Style C makes more vivid (`style_c_boost`).
 fn style_c_pale(k: Kind) -> bool {
     let c = (k >> 8) as u8;
@@ -9049,7 +9067,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 if living_roof_foliage(*tint) {
                     kind(GRASS, *tint)
                 } else {
-                    kind(ROOFING, *tint)
+                    kind(ROOFING, roof_tint(*tint))
                 }
             } else if mid < clear_y + 4 {
                 kind(CONCRETE, grey(5))
@@ -9081,7 +9099,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 } else if living_roof_foliage(*tint) {
                     kind(GRASS, *tint)
                 } else {
-                    kind(ROOFING, *tint)
+                    kind(ROOFING, roof_tint(*tint))
                 }
             } else if let Some(form) = tower_base(b, p, mid - c.g, size) {
                 form
@@ -9102,7 +9120,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             }
         }
         What::Mass(roof, tint, wall) => if mid > *roof { 0 } else if mid > *roof - size {
-            if material(*wall) == GLASS { kind(GLASS, colour(14, 7)) } else if living_roof_foliage(*tint) { kind(GRASS, *tint) } else { kind(ROOFING, *tint) }
+            if material(*wall) == GLASS { kind(GLASS, colour(14, 7)) } else if living_roof_foliage(*tint) { kind(GRASS, *tint) } else { kind(ROOFING, roof_tint(*tint)) }
         } else { *wall },
         What::By(b, p, roof, stepped) => {
             if size == 1 && mid <= c.g + c.kerb {
@@ -14733,6 +14751,29 @@ mod style_c_walls_tests {
 }
 
 #[cfg(test)]
+mod style_c_roofs {
+    use super::*;
+
+    /// #1101: under Style C no grey roof is lighter than grey 5 (sRGB 0.57); the order of the greys is kept; hues, own
+    /// and dark greys are left; and with the style off every tint is drawn as it is.
+    #[test]
+    fn style_c_roofs_are_mid_greys_and_style_off_is_unchanged() {
+        style(false);
+        for t in 0..=255u8 { assert_eq!(roof_tint(t), t, "style off changed roof tint {t}"); }
+        style(true);
+        let mut last = 0;
+        for t in 1..=9u8 {
+            let r = roof_tint(t);
+            assert!((grey(5)..=grey(10)).contains(&r), "roof grey {t} -> {r}, not a mid grey");
+            assert!(r >= last, "roof grey order lost at {t}");
+            last = r;
+        }
+        for t in (0..=0u8).chain(10..=255) { assert_eq!(roof_tint(t), t, "style on changed non-pale roof tint {t}"); }
+        style(false);
+    }
+}
+
+#[cfg(test)]
 mod style_c_census {
     use super::*;
 
@@ -14776,5 +14817,57 @@ mod style_c_census {
         println!("tiles raw {raw}, other {other}");
         println!("plaster walls [own, grey, hue] {plaster:?}; changed {changed:?}; changed hued by tone {tones:?}");
         println!("buildings {all}, repainted {ruled} ({:.0}%), homes among them {homes}", 100.0 * ruled as f64 / all.max(1) as f64);
+    }
+    /// Roof tint bytes over built samples of the densest packs (#1101): `VW_STYLE_C_TILES=<dir> cargo test --lib
+    /// style_c_census::roofs -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn roofs() {
+        let Ok(dir) = std::env::var("VW_STYLE_C_TILES") else { return };
+        let mut files: Vec<_> = std::fs::read_dir(dir).expect("dir").flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "bay"))
+            .map(|e| (e.metadata().map_or(0, |m| m.len()), e.path())).collect();
+        files.sort();
+        let mut hist = std::collections::BTreeMap::<u8, usize>::new();
+        let mut n = 0usize;
+        for (_, path) in files.iter().rev().take(40) {
+            let bytes = std::fs::read(path).expect("read");
+            let Some(p) = read_bay1(&bytes, false) else { println!("unread {}", path.display()); continue };
+            for j in 0..p.tw {
+                for i in 0..p.tw {
+                    let (x, z) = (p.tx0 + i * p.tstep + p.tstep / 2, p.tz0 + j * p.tstep + p.tstep / 2);
+                    if !matches!(p.building_idx(x, z), Some((_, probe)) if probe.inside) { continue }
+                    *hist.entry(p.tint[(j * p.tw + i) as usize]).or_default() += 1;
+                    n += 1;
+                }
+            }
+        }
+        let mut v: Vec<_> = hist.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        println!("built samples {n}");
+        for (t, k) in v.iter().take(30) { println!("tint {t:3}: {k:8} ({:.1}%)", 100.0 * *k as f64 / n as f64); }
+    }
+    /// Tall buildings' wall kinds over every pack (#1101): `VW_STYLE_C_TILES=<dir> cargo test --lib
+    /// style_c_census::towers -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn towers() {
+        let Ok(dir) = std::env::var("VW_STYLE_C_TILES") else { return };
+        let mut hist = std::collections::BTreeMap::<(u8, u8), usize>::new();
+        let mut n = 0usize;
+        for e in std::fs::read_dir(dir).expect("dir").flatten() {
+            if !e.path().extension().is_some_and(|x| x == "bay") { continue }
+            let bytes = std::fs::read(e.path()).expect("read");
+            let Some(p) = read_bay1(&bytes, false) else { continue };
+            for b in &p.buildings {
+                if b.eave_med - b.base < 400 { continue }
+                *hist.entry((material(b.wall), (b.wall >> 8) as u8)).or_default() += 1;
+                n += 1;
+            }
+        }
+        let mut v: Vec<_> = hist.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        println!("towers over 40 m {n}");
+        for ((m, c), k) in v.iter().take(25) { println!("material {m:2} colour {c:3}: {k:5}"); }
     }
 }
