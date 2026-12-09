@@ -25,7 +25,7 @@ const element = () => {
     style: { setProperty() {}, removeProperty() {} },
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
     append() {}, replaceChildren() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {},
-    querySelector: () => element(), querySelectorAll: () => Array.from({ length: 12 }, element),
+    querySelector: () => element(), querySelectorAll: () => Array.from({ length: 12 }, element), firstChild: { data: '' },
   }
   return el
 }

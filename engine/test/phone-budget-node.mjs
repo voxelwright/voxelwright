@@ -34,6 +34,7 @@ const makeEl = () => ({
   remove() {},
   setAttribute() {},
   querySelector: () => makeEl(),
+  firstChild: { data: '' },
   querySelectorAll: () => Array.from({ length: 16 }, () => makeEl()),
   getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
 })
@@ -46,6 +47,7 @@ globalThis.document = {
   createElementNS: () => makeEl(),
   getElementById: () => null,
   querySelector: () => makeEl(),
+  firstChild: { data: '' },
   addEventListener() {},
   removeEventListener() {},
 }
