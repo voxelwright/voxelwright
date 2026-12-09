@@ -424,7 +424,9 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     try { storage.setItem?.('village.resolution', JSON.stringify({ ...choice.kept(), auto: steered(), scale })) } catch { /* this visit only */ }
   }
   const keepUpscaler = () => {
-    try { storage.setItem?.('village.upscaler', JSON.stringify({ mode: upscaleMode, sharpness: taaSharpness })) } catch { /* this visit only */ }
+    // The mode is kept only where the player set it: a tier lowered for the session (#941) may run without the upscaler,
+    // and a Sharpness edit then must not save that as theirs (boot reads a kept mode as the player's choice).
+    try { storage.setItem?.('village.upscaler', JSON.stringify({ ...(userSetUpscale ? { mode: upscaleMode } : {}), sharpness: taaSharpness })) } catch { /* this visit only */ }
   }
 
   let settingsApplying = false
