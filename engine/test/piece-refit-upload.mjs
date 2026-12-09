@@ -96,11 +96,9 @@ const written = buffers.find((b) => b.label === 'piece faces' && b.size === byte
 check(written !== undefined && written.bytes.length === bytes && car.faces === written, 'the piece draws the buffer that was filled')
 let wrong = 0
 if (written) {
-  const words = new Uint32Array(written.bytes.buffer)
-  for (let f = 0; f < 90_000; f++) {
-    if (words[f * 6] !== smoothLook.faces[f * 2] || words[f * 6 + 1] !== smoothLook.faces[f * 2 + 1]) wrong++
-    for (let k = 0; k < 4; k++) if (words[f * 6 + 2 + k] !== smoothLook.smooth[f * 4 + k]) wrong++
-  }
+  // (In `sortFaces`'s order: a large look's solid faces are put in runs by the way they face, #957.)
+  const words = new Uint32Array(written.bytes.buffer), want = sortFaces({ faces: smoothLook.faces, smooth: smoothLook.smooth }, undefined, []).sorted
+  for (let w = 0; w < 90_000 * 6; w++) if (words[w] !== want[w]) wrong++
 }
 check(wrong === 0, `the bytes are the faces and their smooth words (${wrong} wrong)`)
 

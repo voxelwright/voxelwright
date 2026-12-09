@@ -163,7 +163,8 @@ async function main() {
     | (query.get('flat') === '1' ? FLAT : 0)
 
   const started = performance.now()
-  const off = new Set<string>()
+  // Parts left out from the start (`?off=a,b`): the same names as `engine.off`, for a run measured without one.
+  const off = new Set<string>(query.get('off')?.split(',').filter(Boolean) ?? [])
   const spoiled: Pick<Edit, 'box'>[] = []
   const tempo = { rate: 1 }
   const folkSeen = new Map<number, Person>()

@@ -27,7 +27,7 @@ import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
 import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
 import type { Born } from './told.ts'
 import { releaseBuffer } from './wasm.ts'
-import { sortFaces, type SortFacesScratch, type SortedFaces } from './sort-faces.ts'
+import { eyeInCells, GROUP_WORDS, MAX_RUNS, RUN_GAP, runsToDraw, sortFaces, type SortFacesScratch, type SortedFaces } from './sort-faces.ts'
 
 export { sortFaces, type SortFacesScratch, type SortedFaces }
 
@@ -1448,6 +1448,9 @@ export interface PiecesStats {
   gpuCullerDispatches: number
   lastStagedCount: number
   lastPrepareMs: number
+  /** Draws of solid faces made for pieces whose faces come in runs, and the faces left out as turned away (#957), last frame. */
+  runsDrawn: number
+  facesTurnedAway: number
 }
 
 export type PieceDebugView = 'beauty' | 'role' | 'material' | 'atlas' | 'normal' | 'deform'
@@ -1509,6 +1512,10 @@ export interface Pieces {
   debugView: PieceDebugView
   /** Diagnostic (`engine.off` `fineFar`, #957): pieces whose middle is farther than this from the eye, in world cells, are not drawn. Infinity draws all. */
   farCut: number
+  /** Whether a run of solid faces turned away from the eye is left out (#957; `engine.off` `faceRuns` draws every face, for costing it). */
+  faceRuns: boolean
+  /** The fewest faces a run turned away must hold to be left out (a draw more for fewer costs more than it saves). */
+  runGap: number
   warm?(): Promise<void>
 }
 
@@ -1884,7 +1891,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   }
 
   /** count: all its faces; first: base instance offset in `faces`; glass: how many of them, the last ones, are glass. */
-  interface Faces { faces: GPUBuffer; first: number; count: number; glass: number; hasLamp: boolean; slab?: FaceSlab; slabSize?: number }
+  interface Faces { faces: GPUBuffer; first: number; count: number; glass: number; hasLamp: boolean; slab?: FaceSlab; slabSize?: number; /** Its solid faces' runs by the way they face (sort-faces.ts `faceGroups`, #957). */ groups?: Float32Array }
   interface Shared extends Faces { users: number }
   interface Held extends Piece {
     bent?: {
@@ -1901,6 +1908,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     count: number
     glass: number
     hasLamp: boolean
+    groups?: Float32Array
     held: Shared
     slot: number
     prevPos: [number, number, number]
@@ -1944,17 +1952,17 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     try {
       const res = sortFaces(born, deform, openings, sortScratch, heroPiece ? createHeroFaceCoverer(heroPiece) : undefined)
       sorted = res.sorted
-      const { count, glass, hasLamp } = res
+      const { count, glass, hasLamp, groups } = res
       if (useSlab && count > 0 && count <= SLAB_MAX_PIECE) {
         const alloc = allocSlab(count)
         if (alloc) {
           device.queue.writeBuffer(alloc.slab.buffer, alloc.first * 24, sorted)
-          return { faces: alloc.slab.buffer, first: alloc.first, count, glass, hasLamp, slab: alloc.slab, slabSize: alloc.size }
+          return { faces: alloc.slab.buffer, first: alloc.first, count, glass, hasLamp, groups, slab: alloc.slab, slabSize: alloc.size }
         }
       }
       const faces = device.createBuffer({ label: openings.length ? 'torn body mesh' : 'piece faces', size: Math.max(24, sorted.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
       if (sorted.byteLength > 0) device.queue.writeBuffer(faces, 0, sorted)
-      return { faces, first: 0, count, glass, hasLamp }
+      return { faces, first: 0, count, glass, hasLamp, groups }
     } finally {
       if (sorted && sorted.buffer !== sortWords.buffer) releaseBuffer(sorted.buffer)
       for (const m of unpooledMasks) releaseBuffer(m.buffer)
@@ -1983,7 +1991,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     let look = refitLooks.get(faces)
     if (!look || look.smooth !== smooth) refitLooks.set(faces, look = { faces, smooth, res: null, users: 0 })
     // Words that are not one sorted copy of these faces (an older worker, a detached buffer) are not used: sorted here.
-    if (!look.res && sorted && sorted.count * 2 === faces.length && sorted.sorted.length === sorted.count * 6 && sorted.glass <= sorted.count) look.res = sorted
+    if (!look.res && sorted && sorted.count * 2 === faces.length && sorted.sorted.length === sorted.count * 6 && sorted.glass <= sorted.count) {
+      // Runs that do not cover its solid faces end to end are not used: it is drawn whole.
+      const g = sorted.groups, runs = g ? g.length / GROUP_WORDS : 0
+      look.res = g && !(runs >= 1 && g[0] === 0 && g[(runs - 1) * GROUP_WORDS] + g[(runs - 1) * GROUP_WORDS + 1] === sorted.count - sorted.glass) ? { ...sorted, groups: undefined } : sorted
+    }
     look.users++
     return look
   }
@@ -2046,8 +2058,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       refitting.shift()
       const piece = r.piece
       release(piece.held)
-      piece.held = { faces: r.buffer, first: 0, count: res.count, glass: res.glass, hasLamp: res.hasLamp, users: 1 }
-      piece.faces = piece.held.faces; piece.first = 0; piece.count = res.count; piece.glass = res.glass; piece.hasLamp = res.hasLamp
+      piece.held = { faces: r.buffer, first: 0, count: res.count, glass: res.glass, hasLamp: res.hasLamp, groups: res.groups, users: 1 }
+      piece.faces = piece.held.faces; piece.first = 0; piece.count = res.count; piece.glass = res.glass; piece.hasLamp = res.hasLamp; piece.groups = res.groups
       piece.hasPrev = false
       r.buffer = null
       letLook(look)
@@ -2137,6 +2149,12 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const visiblePieces: Held[] = []
   const visibleFaces: Faces[] = []
   const visibleOffsets: number[] = []
+  // Of each piece drawn this frame whose solid faces come in runs (#957): the eye in its own cells, and whether its
+  // runs are tested (0: drawn whole, 1: its flat runs, 2: its smooth runs too, its corners being moved as drawn).
+  const visibleEye: number[] = []
+  const visibleRuns: number[] = []
+  const runRanges = new Uint32Array(MAX_RUNS * 2)
+  let runGap = RUN_GAP
   let visibleCount = 0
   // Pre-allocated parallel arrays for dynamic directional shadow hero meshes (zero per-frame allocations).
   const MAX_SHADOW_HERO_PIECES = 16
@@ -2168,6 +2186,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     gpuCullerDispatches: 0,
     lastStagedCount: 0,
     lastPrepareMs: 0,
+    runsDrawn: 0,
+    facesTurnedAway: 0,
   }
   onCullerReady = (c) => {
     telemetry.gpuCullerReady = c !== null
@@ -2201,6 +2221,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   let shaped = true
   let debugView: PieceDebugView = 'beauty'
   let farCut = Infinity
+  let runsOn = true
   const self: Pieces = {
     detail(key, image, replace = false) {
       let layer = detailHeld.findIndex((d) => d.key === key)
@@ -2229,6 +2250,10 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     },
     get smooth() { return smooth },
     set smooth(on: boolean) { smooth = on },
+    get faceRuns() { return runsOn },
+    set faceRuns(on: boolean) { runsOn = on },
+    get runGap() { return runGap },
+    set runGap(n: number) { runGap = n },
     get shaped() { return shaped },
     set shaped(on: boolean) { shaped = on },
     get debugView() { return debugView },
@@ -2258,6 +2283,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         count: held.count,
         glass: held.glass,
         hasLamp: held.hasLamp,
+        groups: held.groups,
         held,
         slot: liveList.length,
         prevPos: [born.low[0] + born.com[0], born.low[1] + born.com[1], born.low[2] + born.com[2]],
@@ -2538,6 +2564,14 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         else f.fill(0, tOff + 16, tOff + 32)
         const faces = facesOf(piece, true, t0, uploadBudget)
         if (faces.glass) { preparedGlass = true; glassPieces++ }
+        // The eye in the piece's own cells, where its faces' runs were bounded: p = com + turn⁻¹ (eye - pos) / cell.
+        // A dented piece's corners move (deform.ts), so it is drawn whole.
+        let runs = 0
+        if (faces.groups && runsOn && !piece.deform?.dentCount && eyeInCells(piece.rot, piece.pos, cell, b.com, view.eye, visibleEye, visibleCount * 3)) {
+          // Corners are moved only on a thing of finer cells with its smooth words, smoothOn 2 (pieces.ts `vs`).
+          runs = piece.born.smooth && smoothF === 2 && cell < 1 ? 2 : 1
+        }
+        visibleRuns[visibleCount] = runs
         drawnFaces += faces.count
         visiblePieces[visibleCount] = piece
         visibleFaces[visibleCount] = faces
@@ -2549,6 +2583,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         visiblePieces.length = visibleCount
         visibleFaces.length = visibleCount
         visibleOffsets.length = visibleCount
+        visibleRuns.length = visibleCount
       }
 
       if (visibleCount > 0) {
@@ -2597,6 +2632,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       pass.setPipeline(preparedAlpha && alphaPipes ? alphaPipes[0] : preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(1, litFor(preparedPanes))
       let boundVbo: GPUBuffer | null = null
+      let runsDrawn = 0, facesLeft = 0
       for (let i = 0; i < visibleCount; i++) {
         const faces = visibleFaces[i], solid = faces.count - faces.glass
         // The solid faces.
@@ -2606,9 +2642,18 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
             pass.setVertexBuffer(0, faces.faces)
             boundVbo = faces.faces
           }
-          pass.draw(4, solid, 0, faces.first)
+          const groups = faces.groups, runs = visibleRuns[i]
+          if (!groups || !runs) { pass.draw(4, solid, 0, faces.first); continue }
+          // Its runs in order, those next to each other drawn as one; one turned away is left out (sort-faces.ts).
+          const n = runsToDraw(groups, visibleEye[i * 3], visibleEye[i * 3 + 1], visibleEye[i * 3 + 2], runs === 2, runGap, runRanges)
+          let kept = 0
+          for (let r = 0; r < n; r++) { pass.draw(4, runRanges[r * 2 + 1], 0, faces.first + runRanges[r * 2]); kept += runRanges[r * 2 + 1] }
+          runsDrawn += n
+          facesLeft += solid - kept
         }
       }
+      telemetry.runsDrawn = runsDrawn
+      telemetry.facesTurnedAway = facesLeft
     },
     recordGlass(pass) {
       if (!visibleCount || !preparedPanes) return
