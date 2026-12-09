@@ -118,3 +118,14 @@ test('a database that refuses (its daily limit) is a 503 the page can send again
   assert.equal(res.status, 503)
   assert.equal(res.headers.get('Retry-After'), '3600')
 })
+
+test('an R2 upload that fails keeps the report once, with no key to a missing blob: a retry would store it twice', async () => {
+  const { env } = world()
+  env.FEEDBACK_R2 = { async put() { throw new Error('R2 is not answering') } }
+  const res = await post(env)
+  assert.equal(res.status, 202)
+  const body = await res.json()
+  assert.deepEqual([body.traceKey, body.storage.r2], [null, false])
+  assert.equal(count(env.FEEDBACK_DB, 'feedback_reports'), 1)
+  assert.equal(env.FEEDBACK_DB.sql.prepare('SELECT r2_trace_key AS k FROM feedback_reports').get().k, null)
+})

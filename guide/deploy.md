@@ -103,7 +103,58 @@ Every WebGPU browser sends `Accept-Encoding: br`, so dropping the plain binaries
 
 `POST /api/feedback` accepts same-origin `multipart/form-data` (compact `meta` JSON, gzipped `trace`, and binary JPEG/WebP/PNG `screenshot`) or JSON submissions, stores report metadata, compact sanitized `context_json` (preserving `sessionId`, deployed code `commit` from `build`, client viewport/settings plus the adapter (`gpu`: vendor, architecture, device, description), the resolution governor (`governor`), `targetFps` and the resolution setup (`resolution`), copied field by field and never the user agent, numeric session `summary`, looked-at `pick.material`/`pick.distanceM`/`pick.nearVehicle`, and up to the 12 most recent structured anomalies with `where` and `detail` fields within the 8 KiB cap), and `(city_id, grid_cell)` hotspot rows in D1 (`FEEDBACK_DB`, `voxelwright-feedback`, migrations `deploy/migrations/0001_feedback.sql` and `0002_feedback_triage.sql`) plus raw blobs in R2 (`FEEDBACK_R2`) when bound, and returns `202 Accepted`. In `deploy/cloudflare.config.ts`, `FEEDBACK_DB` (by explicit UUID) and `AI` are bound on `world`, while `FEEDBACK_R2` stays behind `FEEDBACK_R2=on` (or `FEEDBACK_STORAGE=on`) until R2 is enabled on the Cloudflare account; if `FEEDBACK_DB` is unavailable, `/api/feedback` returns `503` and clients queue submissions offline in IndexedDB. Classification runs asynchronously inside `ctx.waitUntil(...)` via `deploy/jev-classifier.mjs` (`env.JEV_URL`, Cloudflare Workers AI `env.AI` defaulting to `@cf/ibm-granite/granite-4.0-h-micro`, or deterministic fallback), outputting `{ bucket, pipeline_system, canonical_issue, severity }`, while keeping `spot` chip reports (including comment-free `"This spot looks wrong"` submissions about a building or road) anchored to `spot_wrong` / `bay_geometry` rather than background session anomalies or `hud_ux`.
 
+What the endpoint can cost is bounded (`deploy/feedback-store.mjs`), whoever is asking:
+
+| Limit | Value | Past it |
+| --- | --- | --- |
+| Reports from one address (`FEEDBACK_LIMITER`, a rate limit binding; counted per Cloudflare location, so approximate) | 5 a minute | `429`, `Retry-After: 60`, before the body is read |
+| Reports stored in a UTC day (`FEEDBACK_DAILY_REPORTS`, counted in the D1 table `feedback_budget`, migration `0003`) | 500 | `429` with `Retry-After` until midnight; nothing is written |
+| Reports a day classified by a model (`FEEDBACK_DAILY_AI`) | 300 | The deterministic heuristic classifies |
+| Reports a day that keep a trace and screenshot in R2 (`FEEDBACK_DAILY_BLOBS`) | 75 | Only the D1 row is kept |
+
+A D1 write that is refused (a daily quota used up, or a full database) answers `503` with `Retry-After`. An R2 upload that fails loses only that file: the report is still stored, without its key. The page keeps a report that got `429` or `503` and sends it again on a later visit or when the network returns. One address sending steadily can use up a day's 500 reports; the limit protects the bill, not the queue. Nothing prunes the database, which holds 500 MB on the Free plan, about 50,000 reports.
+
+Before turning R2 on, give the bucket a 30-day expiry, or its storage and bill only grow:
+
+```sh
+cd deploy
+npx wrangler r2 bucket lifecycle add voxelwright-feedback expire-reports --expire-days 30
+```
+
 All report text and classifier outputs are tagged `untrusted` (`trust_policy.never_feed_to_coding_agents: true`). `GET /api/admin/hotspots` and `PATCH /api/admin/hotspots` are gated by Cloudflare Zero Trust Access (`deploy/access.mjs`, Access application covering `voxels.world/api/admin/*` and `voxelwright.world/api/admin/*`) with `Cache-Control: no-store` and `X-Robots-Tag: noindex`. Instead of opening one raw GitHub issue per player click, [hotspots.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/hotspots.mjs) lets the owner review clustered `(city_id, grid_cell)` hotspots (`list`), promote verified clusters into one deduplicated GitHub issue (`promote`, wrapping untrusted player text for human triage), and mark them resolved for a release (`resolve` — automatically re-opening to `open` if a new report arrives in that grid cell later).
+
+## What traffic costs
+
+voxels.world earns nothing, so a viral week must not become a bill. Requests for static assets (the page, the engine's JavaScript and WebAssembly, fonts, pictures, audio) are [free and unlimited](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/). Requests for `/releases/*`, `/bay/*`, `/weather` and `/api/*` run the Worker, and those are what is counted.
+
+Measured on voxels.world on December 9, 2026, with a new visitor in headless Chromium on a desktop-sized window:
+
+- At 25 Mbit/s and 40 ms: the first frame at 9 s, the whole view at 21 s, after 474 requests and 28 MB.
+- About **220 Worker requests** by the time the view around the player has settled. Standing still adds none, and two minutes of walking (about 100 m) added two. Driving across the city loads more, which was not measured, so the table below also takes 1,000.
+
+### On the Workers Free plan
+
+The bill is always $0, and the risk is an outage instead. The account gets 100,000 Worker requests a day, shared by all its Workers (`voxelwright-audio` too). That is about **400 visitors a day**, or 100 who drive around for long. Past it the city's tiles answer `429` until midnight UTC, even though the files are there.
+
+### On Workers Paid
+
+An estimate of one month's bill, from the [Workers](https://developers.cloudflare.com/workers/platform/pricing/) and [Workers Logs](https://developers.cloudflare.com/observability/pricing/) prices read on December 9, 2026: $5, which includes 10 million requests and 30 million CPU milliseconds, then $0.30 per million requests and $0.02 per million CPU milliseconds.
+
+| Visits in the month | 250 Worker requests a visit | 1,000 Worker requests a visit |
+| --- | --- | --- |
+| 10,000 | $5 | $5 |
+| 100,000 | $10 | $35 |
+| 1,000,000 | $86 | $354 |
+
+It assumes 2 ms of CPU and 2 KB of log per request, neither measured. The `voxelwright` Worker logs one request in twenty (`headSamplingRate`); logging every one would make the last cell about $830.
+
+### Storage and models
+
+`/api/feedback` is the only way a visitor makes the Worker write or run a model, and [its daily limits](#community-pin-reporting) keep each below its free allowance: at most about 6,500 D1 rows written a day (100,000 free), about 900 Workers AI neurons (10,000 free), and, once R2 is on with its 30-day expiry, under 9 GB stored (10 GB free).
+
+### What code cannot stop
+
+A request that reaches the Worker counts even when the answer is `429`. A flood aimed at those paths uses up the Free day, or adds to the Paid bill. The one hard stop is a [Workers spending limit](https://developers.cloudflare.com/workers/platform/spend-management/) (Paid; in the dashboard under **Billing**, **Spend Management**). When it trips, Worker paths answer error `1103` until the next billing period or until it is raised, and static assets stay up. It takes effect with some delay, and it covers Worker requests and CPU only. Changing the plan or setting the limit is the owner's call.
 
 ## The data bundle
 

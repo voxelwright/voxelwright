@@ -21,12 +21,14 @@ export const VALID_HOTSPOT_STATUSES = new Set(['open', 'promoted', 'resolved', '
 
 // Cost guardrails (#1090): the site earns nothing, so what all visitors together can make it spend in a UTC day is
 // bounded here, and what one address can send by the FEEDBACK_LIMITER binding (cloudflare.config.ts).
-// A stored report writes about 13 D1 rows (free: 100,000 a day) and keeps up to 8 KiB of context (free: 5 GB).
-export const FEEDBACK_DAILY_REPORTS = 1000
+// A stored report writes about 13 D1 rows (free: 100,000 a day) and about 10 KiB. The database holds 500 MB on the
+// free plan and nothing prunes it, so at this cap every day it fills in about 100 days.
+export const FEEDBACK_DAILY_REPORTS = 500
 // A Jev classification is about 3 Workers AI neurons (free: 10,000 a day). Past this the heuristic classifies.
-export const FEEDBACK_DAILY_AI = 500
-// A report's trace and screenshot are up to 4 MiB in R2 (free: 10 GB). Past this a report keeps only its D1 row.
-export const FEEDBACK_DAILY_BLOBS = 100
+export const FEEDBACK_DAILY_AI = 300
+// A report's trace and screenshot are up to 4 MiB in R2. With the bucket expiring objects after 30 days
+// (deploy/README.md), this stays under the 10 GB free tier. Past it a report keeps only its D1 row.
+export const FEEDBACK_DAILY_BLOBS = 75
 
 const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS feedback_reports (
@@ -717,8 +719,8 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
   }
   if (nth === null) return later(429, secondsToUtcMidnight(now), 'Today’s reports are full; this one can be sent tomorrow')
   const r2 = nth <= FEEDBACK_DAILY_BLOBS ? env.FEEDBACK_R2 || null : null
-  const traceKey = r2 && traceBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${traceBlob.ext}` : null
-  const shotKey = r2 && shotBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${shotBlob.ext}` : null
+  let traceKey = r2 && traceBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${traceBlob.ext}` : null
+  let shotKey = r2 && shotBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${shotBlob.ext}` : null
 
   const normalizedCategory = category || (hasPin ? 'spot' : 'other')
   const storedMessage = message || (normalizedCategory === 'spot' ? 'This spot looks wrong' : normalizedCategory === 'bug' ? 'Bug / glitch' : normalizedCategory === 'feature' ? 'Request a place / feature' : 'Pinned spot')
@@ -731,26 +733,25 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
     trustLevel: 'untrusted',
   }
 
-  const writes = []
-  if (r2 && traceKey && traceBlob) {
-    writes.push(
-      r2.put(traceKey, traceBlob.bytes, {
-        httpMetadata: {
-          contentType: traceBlob.contentType,
-          ...(traceBlob.contentEncoding ? { contentEncoding: traceBlob.contentEncoding } : {}),
-        },
-        customMetadata: r2Meta,
-      }),
-    )
+  // The blobs go first, and one that fails only loses itself: the report's row is still written, without its key.
+  // Failing the request after the row was written would make the page send the report, and count it, twice.
+  const put = async (key, bytes, httpMetadata) => {
+    try {
+      await r2.put(key, bytes, { httpMetadata, customMetadata: r2Meta })
+      return key
+    } catch {
+      return null
+    }
   }
-  if (r2 && shotKey && shotBlob) {
-    writes.push(
-      r2.put(shotKey, shotBlob.bytes, {
-        httpMetadata: { contentType: shotBlob.contentType },
-        customMetadata: r2Meta,
-      }),
-    )
-  }
+  ;[traceKey, shotKey] = await Promise.all([
+    traceKey
+      ? put(traceKey, traceBlob.bytes, {
+        contentType: traceBlob.contentType,
+        ...(traceBlob.contentEncoding ? { contentEncoding: traceBlob.contentEncoding } : {}),
+      })
+      : null,
+    shotKey ? put(shotKey, shotBlob.bytes, { contentType: shotBlob.contentType }) : null,
+  ])
 
   const initialBucket = normalizedCategory === 'spot' || normalizedCategory === 'building'
     ? 'spot_wrong'
@@ -852,9 +853,8 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
     )
   }
 
-  writes.push(dbWrite())
   try {
-    await Promise.all(writes)
+    await dbWrite()
   } catch {
     return later(503, 3600, STORAGE_DOWN)
   }
@@ -895,7 +895,7 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
       grid_cell: spatial.grid_cell,
       traceKey,
       shotKey,
-      storage: { d1: true, r2: Boolean(r2) },
+      storage: { d1: true, r2: Boolean(traceKey || shotKey) },
     },
     asyncWork,
   }

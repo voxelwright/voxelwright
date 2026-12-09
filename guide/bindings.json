@@ -605,6 +605,7 @@
   "guide/deploy.md": {
     "deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint",
     "deploy/worker.mjs": "lines:^export const WEATHER|cacheTtlByStatus|status: 406|max-age=31536000|pathname === '/weather'",
+    "deploy/feedback-store.mjs": "lines:^export const FEEDBACK_DAILY",
     "deploy/encoding.mjs": "file",
     "deploy/assemble.mjs": "lines:^const SENT_BY_WORKER|^const BROTLI_ONLY_BINARY|all.length > 20000|biggest > 25|^if \\(!existsSync",
     "deploy/ship.mjs": "lines:const known =|steps.push|fetch\\('https",
