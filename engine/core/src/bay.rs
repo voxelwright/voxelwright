@@ -3290,18 +3290,21 @@ fn style_c_loud(hue: u8) -> bool {
 
 /// The colour a roof is drawn in. The bake's roof tints are aerial greys 2 to 9 (sRGB 0.80 to 0.40, most of them 0.80
 /// to 0.57: tar and gravel read light from above), far lighter than roofing's own colour (0.29), and a flat roof under
-/// a high sun comes out near-white (#1101). Under Style C a grey roof is moved into the mid greys 6 to 11 (sRGB 0.57 to
-/// 0.29), keeping its order, so roofs sit under the walls as the plates draw them. Darker greys, hues and the
+/// a high sun comes out near-white (#1101). Sunlight lifts a flat top about half again over its grey (roofing and
+/// asphalt alike), and the day plates draw roof decks at luma 90 to 150 of 255. So under Style C a grey roof is moved
+/// into colour bytes 9 to 11 (sRGB about 0.40 to 0.29), keeping its order. Darker greys, hues and the
 /// material's own colour are left. Style off returns the tint as it is.
 #[inline]
 fn roof_tint(tint: u8) -> u8 {
     if is_style_c() { style_c_roof(tint) } else { tint }
 }
 
-/// Style C's roof grey (`roof_tint`): colour bytes 1 to 9 (white to grey 8) become 6 to 11.
+/// Style C's roof grey (`roof_tint`): colour bytes 1 to 3 become 9, 4 to 6 become 10 and 7 to 11 become 11.
 fn style_c_roof(tint: u8) -> u8 {
     match tint {
-        1..=9 => 6 + (tint.max(2) - 2) * 5 / 7,
+        1..=3 => 9,
+        4..=6 => 10,
+        7..=11 => 11,
         _ => tint,
     }
 }
@@ -14754,21 +14757,21 @@ mod style_c_walls_tests {
 mod style_c_roofs {
     use super::*;
 
-    /// #1101: under Style C no grey roof is lighter than grey 5 (sRGB 0.57); the order of the greys is kept; hues, own
-    /// and dark greys are left; and with the style off every tint is drawn as it is.
+    /// #1101: under Style C no grey roof is lighter than grey 8 (colour byte 9); the order of the greys is kept; hues,
+    /// own and dark greys are left; and with the style off every tint is drawn as it is.
     #[test]
     fn style_c_roofs_are_mid_greys_and_style_off_is_unchanged() {
         style(false);
         for t in 0..=255u8 { assert_eq!(roof_tint(t), t, "style off changed roof tint {t}"); }
         style(true);
         let mut last = 0;
-        for t in 1..=9u8 {
+        for t in 1..=11u8 {
             let r = roof_tint(t);
-            assert!((grey(5)..=grey(10)).contains(&r), "roof grey {t} -> {r}, not a mid grey");
+            assert!((grey(8)..=grey(10)).contains(&r), "roof grey {t} -> {r}, not a mid grey");
             assert!(r >= last, "roof grey order lost at {t}");
             last = r;
         }
-        for t in (0..=0u8).chain(10..=255) { assert_eq!(roof_tint(t), t, "style on changed non-pale roof tint {t}"); }
+        for t in (0..=0u8).chain(12..=255) { assert_eq!(roof_tint(t), t, "style on changed non-pale roof tint {t}"); }
         style(false);
     }
 }
