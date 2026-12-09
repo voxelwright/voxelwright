@@ -338,6 +338,8 @@ export interface CharacterRenderer {
   recordAux(pass: GPURenderPassEncoder): void
   /** Current status & diagnostics. */
   stats(): CharacterRendererStats
+  /** The animation state drawn for a person (by seed) last frame, for Studio and check probes that measure the drawn joints (#1059); read only. */
+  animOf(seed: number): Readonly<CharacterAnimInstance> | undefined
   /** Unloads a cached character model by id (or all models if omitted). */
   unload(id?: string): void
 }
@@ -1251,6 +1253,9 @@ export function createCharacterRenderer(
           pass.drawIndexed(prim.indexCount, 1, prim.firstIndex, 0, q.slot)
         }
       }
+    },
+    animOf(seed) {
+      return animInstances.get(seed)
     },
     stats() {
       return {

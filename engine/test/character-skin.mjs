@@ -35,7 +35,7 @@ import {
 import { avatarParam, canClaimSkinnedPerson, resolveCharacterUrl } from '../page/characters.ts'
 import { ragdollRigFor } from '../page/character-ragdoll.ts'
 import { borrowClips } from '../page/character-borrow.ts'
-import { poseToLimbTransforms } from '../page/ragdoll-bridge.ts'
+import { createWalkBack, poseToLimbTransforms } from '../page/ragdoll-bridge.ts'
 import { NAMED } from '../page/moves.ts'
 import { EACH, createWeaponAnimTracker, drawHandCarry } from '../page/people.ts'
 import { WEAPON_CARRY } from '../page/weapon-pose.ts'
@@ -869,9 +869,26 @@ if (existsSync(shippedManifest)) {
       step({ ...walker(0, 0, 0), at: [at[0], 0, at[2] + 6], ragdollPose: ragdoll([at[0], 0, at[2] + 6], q(1, 0, 0, (1 - up) * Math.PI / 2), 1.6 + up * 7.85) }, `get-up frame ${i}`)
     }
     for (let i = 0; i < 60; i++) step({ ...walker(0, 0, 0), at: [at[0], 0, at[2] + 6] }, 'ragdoll let go')
+    // Thrown: an AK47 round threw one 10.8 m (live, Columbus Ave). The street still has them where they were, so after
+    // getting up there they walk back to it (createWalkBack) instead of being drawn at their place on it at once.
+    const walkBack = createWalkBack()
+    let s = 100, drawn = null
+    const far = [at[0] + 108, 0, at[2]]
+    // The flight there is fast for real (26 m/s); measuring starts with the body lying where it landed.
+    const thrown = ragdoll(far, q(1, 0, 0, Math.PI / 2), 1.6)
+    for (let i = 0; i < 30; i++) { drawn = walkBack.step({ ...walker(0, 0, 0), ragdollPose: thrown }, thrown, s); s += STEP; stepCharacterAnim(inst, drawn, [0, 0, 0], t); t += STEP }
+    prev = null
+    for (let i = 0; i <= 40; i++) {
+      const up = Math.min(1, i / 36)
+      const pose = ragdoll(far, q(1, 0, 0, (1 - up) * Math.PI / 2), 1.6 + up * 7.85)
+      drawn = walkBack.step({ ...walker(0, 0, 0), ragdollPose: pose }, pose, s); s += STEP
+      step(drawn, `thrown get-up frame ${i}`)
+    }
+    for (let i = 0; i < 600; i++) { drawn = walkBack.step(walker(0, 0, 0), null, s); s += STEP; step(drawn, 'walk back to the street') }
     assert.ok(worst <= MOST, `${slug}: worst joint step ${worst.toFixed(2)} cells in one frame (${where}), at most ${MOST}`)
+    assert.ok(Math.hypot(drawn.at[0] - at[0], drawn.at[2] - at[2]) < 1e-6 && !walkBack.active, `${slug}: back at their place on the street after walking (${drawn.at.map((v) => v.toFixed(1))})`)
   }
-  ok(`the ragdoll drives all ${assets.size} shipped skeletons, lent clips fill every street pack, and joints never jump (blends of ${RAGDOLL_OUT_SECONDS} s out of a ragdoll)`)
+  ok(`the ragdoll drives all ${assets.size} shipped skeletons, lent clips fill every street pack, and joints never jump (blends of ${RAGDOLL_OUT_SECONDS} s out of a ragdoll, a walk back after being thrown)`)
 }
 
 console.log(`character-skin: ${passed} checks passed`)

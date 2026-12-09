@@ -4,6 +4,7 @@
 import { huskCarParam, setHuskStreet } from '../husk-car.ts'
 import { createAvatarController } from '../avatar-ctrl.ts'
 import { SF_PLAYER_SKIN } from '../sf-resident-roster.ts'
+import { createWalkBack } from '../ragdoll-bridge.ts'
 import type { Report } from '../../probe/tell.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
 import { WORLD } from '../bay.ts'
@@ -190,6 +191,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   let racingBoot: RacingBootHandle | null = null
 
   const EMPTY_PEOPLE: readonly Person[] = []
+  // People walk back to their place on the street after a ragdoll lets go far from it (#1059).
+  const walkBack = createWalkBack()
   const observeNpcFolk = (src: (v: View, s: number) => readonly Person[], outdoorOnly = false) => (v: View, s: number) => {
     if (outdoorOnly && playFeat?.interiors?.active) return EMPTY_PEOPLE
     const list = src(v, s)
@@ -197,10 +200,12 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     for (let i = 0; i < list.length; i++) { const p = list[i]; folkSeen.set(p.seed, p) }
     const r = pipelines.ragdolls
     const limpSize = combatSpells?.limp.size ?? 0
-    if (!r || (!limpSize && !r.activeCount && !shotFolkSeeds.size)) return list
+    if (!r || (!limpSize && !r.activeCount && !shotFolkSeeds.size && !walkBack.active)) return list
     return list.map((p) => {
       const ragdollPose = r.poseFor(p.seed)
       const shot = shotFolkSeeds.has(p.seed)
+      const walked = walkBack.step(p, ragdollPose, s)
+      if (walked !== p) { folkSeen.set(p.seed, walked); return walked }
       if (!ragdollPose && !shot) return p
       return { ...p, ...(ragdollPose ? { ragdollPose } : {}), ...(shot || ragdollPose ? { filming: 0, says: undefined } : {}) }
     })
