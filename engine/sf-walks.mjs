@@ -107,6 +107,9 @@ export function schedulePhase(hour) {
   return 'late_quiet'
 }
 
+/** A route's plan key by phase and shelter (`${phase}:${shelter}`), made once rather than per placement (#974). */
+const PLAN_KEYS = Object.fromEntries(['morning_commute', 'work_day', 'evening_commute', 'nightlife', 'late_quiet'].map((p) => [p, [`${p}:0`, `${p}:1`]]))
+
 /**
  * Deterministic resident archetype from seed and home walk `busy` score (0..100).
  */
@@ -137,6 +140,19 @@ export function archetypeOf(seed, busy = 40) {
 }
 
 /**
+ * How likely a resident is out, from the hour's curves (`homeHours`, `SHOPS` and its archetype's, each read at the
+ * hour) and whether it rains. The only part of a routine that moves with the hour between phases: the walk graph reads
+ * the curves once a query and calls this per resident (#974).
+ */
+export function presenceOf(archetype, busy, home, shops, archCurve, wet) {
+  const baseDistrict = home + (shops - home) * Math.min(1, busy / 60)
+  // Blend archetype schedule with district curve; rain slightly reduces casual outdoor turnout.
+  let presence = baseDistrict * 0.45 + archCurve * 0.55
+  if (wet) presence *= archetype === 'commuter' || archetype === 'shopkeeper' ? 0.92 : 0.78
+  return Math.max(0.02, Math.min(1, presence))
+}
+
+/**
  * District-clocked daily routine profile for one resident at `(hour, rain)`.
  * Anchored deterministically to `(seed, busy, phase, wet)` so routes & plans stay continuous.
  */
@@ -144,12 +160,7 @@ export function routineOf(seed, busy, hour, rain = 0) {
   const archetype = archetypeOf(seed, busy)
   const phase = schedulePhase(hour)
   const wet = rain > 0.3
-  const baseDistrict = homeHours(hour) + (hourly(SHOPS, hour) - homeHours(hour)) * Math.min(1, busy / 60)
-  const archCurve = hourly(ARCHETYPE_HOURS[archetype], hour)
-  // Blend archetype schedule with district curve; rain slightly reduces casual outdoor turnout.
-  let presence = baseDistrict * 0.45 + archCurve * 0.55
-  if (wet) presence *= archetype === 'commuter' || archetype === 'shopkeeper' ? 0.92 : 0.78
-  presence = Math.max(0.02, Math.min(1, presence))
+  const presence = presenceOf(archetype, busy, homeHours(hour), hourly(SHOPS, hour), hourly(ARCHETYPE_HOURS[archetype], hour), wet)
 
   // Weather shelter shift when rain > 0.3 (most people hurry toward covered/busy storefronts).
   const shelter = wet && !(archetype === 'runner' && chance(seed, 402) < 0.25)
@@ -320,6 +331,33 @@ export function createWalkGraph() {
   const roadsTo = new Map()
   const junctions = new Map()
   const routes = new Map()
+  /**
+   * What a resident's place needs that changes only with its round, its phase or the rain, by seed (#974): its
+   * routine and its route, so a query does not build a string key and look the route up for every resident every
+   * frame. Cleared with `routes`; a route evicted from `routes` is marked `gone` and looked up again.
+   */
+  const held = new Map()
+  /** Work done, counted for the checks: `placed` residents placed in full, `routed` route lookups by key, `routines` routines worked out. */
+  const work = { placed: 0, routed: 0, routines: 0 }
+  let routeEpoch = 0
+  const dropRoutes = () => { routes.clear(); held.clear(); routeEpoch++ }
+  /** The memo for one seed, made on first sight. */
+  const heldOf = (seed) => {
+    let m = held.get(seed)
+    if (!m) {
+      if (held.size > 16000) held.clear()
+      m = { busy: -1, phase: '', wet: false, routine: null, r: null, k: 0, bias: '', id: null }
+      held.set(seed, m)
+    }
+    return m
+  }
+  /** `routineOf` for a seed, kept while its walk's busyness, the phase and whether it rains stay the same (its `presence` is stale: use `presenceOf`). */
+  const routineHeld = (m, seed, busy, hour, rain, phase = schedulePhase(hour), wet = rain > 0.3) => {
+    if (m.routine && m.busy === busy && m.phase === phase && m.wet === wet) return m.routine
+    work.routines++
+    m.busy = busy; m.phase = phase; m.wet = wet
+    return (m.routine = routineOf(seed, busy, hour, rain))
+  }
   const squares = new Set()
   /** Per-square ingested records so distant street-life squares can be evicted on phones (#255). */
   const squareData = new Map()
@@ -462,7 +500,7 @@ export function createWalkGraph() {
           if (ingesting.get(name) === cancel) ingesting.delete(name)
           squares.add(name)
           squareData.set(name, { walkIds, gridKeys, roadEntries })
-          routes.clear()
+          dropRoutes()
           junctions.clear()
           phase = 3
           done = true
@@ -567,17 +605,18 @@ export function createWalkGraph() {
   /** Builds or retrieves a deterministic origin -> destination walk route for round `k` and `bias`. */
   function routeOf(wi, u, seed, k, want, bias) {
     const w = walks[wi]
+    work.routed++
     const key = `${seed}:${k}:${bias}`
     let r = routes.get(key)
     if (r) { r.used = k; return r }
     if (routes.size > 12000) {
       let n = 0
-      for (const rk of routes.keys()) { routes.delete(rk); if (++n > 3000) break }
+      for (const [rk, old] of routes) { old.gone = true; routes.delete(rk); if (++n > 3000) break }
     }
     r = {
       p: [], cum: [0], kinds: [], sigs: [], len: 0, used: k,
       P: new Float64Array(0), C: new Float64Array(0),
-      crossings: [], plans: new Map(),
+      crossings: [], plans: new Map(), gone: false,
       originX: 0, originZ: 0, destX: 0, destZ: 0, destBusy: w.busy,
       x0: 0, z0: 0, x1: 0, z1: 0,
     }
@@ -743,7 +782,8 @@ export function createWalkGraph() {
    */
   function placeOf(wi, seed, t, hour = 11, rain = 0, out = {}, clip = null) {
     const w = walks[wi]
-    const routine = routineOf(seed, w.busy, hour, rain)
+    const m = heldOf(seed)
+    const routine = routineHeld(m, seed, w.busy, hour, rain)
     const T = 180 + 180 * chance(seed, 1)
     const baseSpeed = 11 + 4 * chance(seed, 2)
     const v = Math.max(8, Math.min(26, baseSpeed * routine.speedScale))
@@ -755,12 +795,16 @@ export function createWalkGraph() {
     const rest = Math.max(6, Math.min(68, rawRest))
     const wantScale = routine.shelter ? 0.78 : routine.archetype === 'runner' ? 1.15 : 1
     const want = Math.max(180, Math.min(WALK_MOST, ((v * (T - rest - 15 - 90)) / 2) * wantScale))
-    const r = routeOf(wi, homePos, seed, k, want, routine.destinationBias)
+    // The same key as `routeOf`'s (seed, round, bias), held per seed so it is not built and looked up each frame.
+    let r = m.r
+    if (r && !r.gone && m.k === k && m.bias === routine.destinationBias) r.used = k
+    else { r = m.r = routeOf(wi, homePos, seed, k, want, routine.destinationBias); m.k = k; m.bias = routine.destinationBias }
     if (clip) {
       const pad = clip[2] + 20
       if (r.x1 < clip[0] - pad || r.x0 > clip[0] + pad || r.z1 < clip[1] - pad || r.z0 > clip[1] + pad) return null
     }
-    const planKey = `${routine.phase}:${routine.shelter ? 1 : 0}`
+    work.placed++
+    const planKey = PLAN_KEYS[routine.phase][routine.shelter ? 1 : 0]
     let plan = r.plans.get(planKey)
     while (!plan) {
       const p = planOf(r, v, T, rest, k * T - chance(seed, 3) * T)
@@ -834,7 +878,7 @@ export function createWalkGraph() {
     else if (still) activity = routine.shelter ? 'sheltering' : 'pausing_home'
 
     out.seed = seed
-    out.id = residentId(seed)
+    out.id = m.id ??= residentId(seed)
     out.x = x
     out.z = z
     out.hx = hx
@@ -870,6 +914,26 @@ export function createWalkGraph() {
 
   const SHOCK_SCRATCH = {}
   const SHOCK_CLIP = [0, 0, 0]
+  const shockPlaces = new WeakMap()
+
+  /**
+   * Where a resident was when `shock` went off (`placeOf` at its time, clipped to `maxR` round it), or null when out of
+   * that reach. Kept per shock and seed while what the place depends on holds (the walk, its busyness, the phase, the
+   * rain, the routes), so a resident is placed once per shock and not again each frame (#974).
+   */
+  function shockPlace(shock, wi, seed, hour, rain, maxR) {
+    const phase = schedulePhase(hour), wet = rain > 0.3, busy = walks[wi].busy
+    let here = shockPlaces.get(shock)
+    if (!here) shockPlaces.set(shock, (here = new Map()))
+    let e = here.get(seed)
+    if (e && e.wi === wi && e.busy === busy && e.phase === phase && e.wet === wet && e.epoch === routeEpoch) return e.hit ? e : null
+    SHOCK_CLIP[0] = shock.at[0]; SHOCK_CLIP[1] = shock.at[2]; SHOCK_CLIP[2] = maxR
+    const hit = !!placeOf(wi, seed, shock.t, hour, rain, SHOCK_SCRATCH, SHOCK_CLIP)
+    if (!e) here.set(seed, (e = { wi, busy, phase, wet, epoch: 0, hit, x: 0, z: 0 }))
+    e.wi = wi; e.busy = busy; e.phase = phase; e.wet = wet; e.epoch = routeEpoch; e.hit = hit
+    if (hit) { e.x = SHOCK_SCRATCH.x; e.z = SHOCK_SCRATCH.z }
+    return hit ? e : null
+  }
 
   /** Evaluates startle (blast or crash shock) on one pedestrian at `(wi, seed, t)`. */
   function startleOf(wi, seed, t, hour, rain, shocks, crashShocks, feetAt, out = {}) {
@@ -884,10 +948,10 @@ export function createWalkGraph() {
         const close = crash ? 28 : shock.radius * 2.5 + 10
         const maxR = Math.max(reach, close)
         if (Math.abs(w.mx - shock.at[0]) > maxWalkReach + maxR || Math.abs(w.mz - shock.at[2]) > maxWalkReach + maxR) continue
-        SHOCK_CLIP[0] = shock.at[0]; SHOCK_CLIP[1] = shock.at[2]; SHOCK_CLIP[2] = maxR
-        if (!placeOf(wi, seed, shock.t, hour, rain, SHOCK_SCRATCH, SHOCK_CLIP)) continue
-        const sy = feetAt ? feetAt(SHOCK_SCRATCH.x, SHOCK_SCRATCH.z) + 9 : (shock.at[1] ?? 0)
-        const far = Math.hypot(SHOCK_SCRATCH.x - shock.at[0], SHOCK_SCRATCH.z - shock.at[2], sy - shock.at[1])
+        const was = shockPlace(shock, wi, seed, hour, rain, maxR)
+        if (!was) continue
+        const sy = feetAt ? feetAt(was.x, was.z) + 9 : (shock.at[1] ?? 0)
+        const far = Math.hypot(was.x - shock.at[0], was.z - shock.at[2], sy - shock.at[1])
         const isClose = far < close
         if (!isClose && far >= reach) continue
         const held = isClose ? (crash ? 2.4 : 4.4) + 1.4 * chance(seed, 31) : (crash ? 0.9 : 1.2) + 0.8 * chance(seed, 31)
@@ -900,7 +964,7 @@ export function createWalkGraph() {
             out.flinch = ease(age / 0.12) * (1 - ease((age - held + 0.6) / 0.6))
             if (crash) out.turned = ease(age / 0.2) * (1 - ease((age - held + 0.6) / 0.6)) * 0.85
           }
-          out.towards = Math.atan2(shock.at[0] - SHOCK_SCRATCH.x, -(shock.at[2] - SHOCK_SCRATCH.z))
+          out.towards = Math.atan2(shock.at[0] - was.x, -(shock.at[2] - was.z))
         } else {
           out.when = Math.min(t, shock.t + (age - held) * 1.7)
         }
@@ -975,6 +1039,8 @@ export function createWalkGraph() {
   }
 
   let scanStamp = 1
+  /** Each archetype's curve at the hour of the query running now. */
+  const CURVES = Object.fromEntries(ARCHETYPES.map((a) => [a, 0]))
   const walkStamp = new Map()
   const seenWalks = []
 
@@ -1019,7 +1085,10 @@ export function createWalkGraph() {
     const activeCrash = crashShocks?.length ? crashShocks.filter((s) => { const a = t - s.t; return a >= 0 && a <= 18 }) : null
     const hasShocks = !!((activeShocks && activeShocks.length) || (activeCrash && activeCrash.length))
     const queryClip = [eye[0], eye[1], reach]
-    const evScratch = {}
+    // Placed into, and kept as the candidate when it is in reach (a fresh one takes its place): no copy per person.
+    let evScratch = {}
+    const homeNow = homeHours(hour), shopsNow = hourly(SHOPS, hour), wetNow = rain > 0.3, phaseNow = schedulePhase(hour)
+    for (let a = 0; a < ARCHETYPES.length; a++) CURVES[ARCHETYPES[a]] = hourly(ARCHETYPE_HOURS[ARCHETYPES[a]], hour)
 
     for (let sIdx = 0; sIdx < seenWalks.length; sIdx++) {
       const wi = seenWalks[sIdx]
@@ -1028,8 +1097,8 @@ export function createWalkGraph() {
       const mx = Math.round(w.mx), mz = Math.round(w.mz)
       for (let h = 0; h < w.homes; h++) {
         const seed = mix(w.seed, h)
-        const routine = routineOf(seed, w.busy, hour, rain)
-        if (chance(seed, 20) >= routine.presence) continue
+        const { archetype } = routineHeld(heldOf(seed), seed, w.busy, hour, rain, phaseNow, wetNow)
+        if (chance(seed, 20) >= presenceOf(archetype, w.busy, homeNow, shopsNow, CURVES[archetype], wetNow)) continue
         if (taken?.has(seed)) { suppressedTaken++; continue }
         if (hasShocks) startleOf(wi, seed, t, hour, rain, activeShocks, activeCrash, feetAt, shockState)
         else { shockState.when = t; shockState.down = 0; shockState.flinch = 0; shockState.towards = 0; shockState.turned = 0; shockState.frozen = false }
@@ -1042,7 +1111,8 @@ export function createWalkGraph() {
         const lod = classifyLod(dist)
         if (lod === 0) continue
 
-        const ev = { ...evScratch }
+        const ev = evScratch
+        evScratch = {}
         let yaw = ev.yaw
         if (shockState.turned) {
           let by = shockState.towards - yaw
@@ -1222,7 +1292,7 @@ export function createWalkGraph() {
     }
     squareData.delete(name)
     squares.delete(name)
-    routes.clear()
+    dropRoutes()
     junctions.clear()
     return true
   }
@@ -1243,5 +1313,6 @@ export function createWalkGraph() {
     query,
     countRing3,
     trace,
+    work,
   }
 }

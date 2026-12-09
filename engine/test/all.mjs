@@ -262,6 +262,7 @@ let checks = [
   ['living-city-hybrid', 'node', ['test/living-city-hybrid.mjs'], false],
   ['nav-rvo', 'node', ['test/nav-rvo.mjs'], false],
   ['sf-residents', 'node', ['test/sf-residents.mjs'], false],
+  ['walk-work', 'node', ['test/walk-work.mjs'], false],
   ['social-ui', 'node', ['test/social-ui.mjs'], false],
   ['witness-dispatch', 'node', ['test/witness-dispatch.mjs'], false],
   ['world-living-city', 'node', ['test/world-living-city.mjs'], false],
