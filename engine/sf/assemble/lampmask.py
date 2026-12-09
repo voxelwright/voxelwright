@@ -53,6 +53,47 @@ def texel_points(P, N, uv, idx, ids, size):
     return yy, xx, tri, pt, nr / np.maximum(np.linalg.norm(nr, axis=1, keepdims=True), 1e-12)
 
 
+def vote_texels(scn, cams, masks, pt, nr, second_pass=True):
+    """The votes: (num per class, den, texels seen per view, unmarked votes added). Each view that sees a texel square votes its key colour's weight
+    clip((cos - MIN_GRAZE) / 0.3, 0, 1); a texel is visible to a view when a ray from it hits the body within VIS_MM of the texel.
+    second_pass=False is the first pass alone (selftest.py holds that it spills). cams {view: Cam}; masks {view: {class: (H, W) float}} in the mesh views' frames; pt, nr the texels' points and unit normals."""
+    n = len(pt); num = {c: np.zeros(n) for c in CLASSES}; den = np.zeros(n); seen, left_out = {}, {}; best = {c: np.zeros(n) for c in CLASSES}
+    for v, cam in cams.items():
+        H, W = masks[v]['glass'].shape; u, w = cam.proj(pt)
+        wt = np.clip((nr @ cam.t - MIN_GRAZE) / 0.3, 0, 1)
+        inside = (u > 1) & (u < W - 2) & (w > 1) & (w < H - 2)
+        vals = {c: np.zeros(n) for c in CLASSES}
+        for c in CLASSES: vals[c][inside] = ndi.map_coordinates(masks[v][c], [w[inside], u[inside]], order=1, mode='constant')
+        # rays go only to texels near a key colour (12 px); the rest are left for the second pass below, which only the texels that win a class need
+        reach = np.zeros((H, W), bool)
+        for c in CLASSES: reach |= masks[v][c] > 0.01
+        reach = ndi.binary_dilation(reach, iterations=12)
+        cand = np.where(inside & (wt > 0) & reach[np.clip(w.astype(int), 0, H - 1), np.clip(u.astype(int), 0, W - 1)])[0]
+        O, D = cam.rays(u[cand], w[cand]); th = CL.cast(scn, O, D)['t_hit'] - CL.FAR
+        cand = cand[np.abs(th + pt[cand] @ cam.t) < VIS_MM]
+        for c in CLASSES:
+            num[c][cand] += wt[cand] * vals[c][cand]; best[c][cand] = np.maximum(best[c][cand], wt[cand] * (vals[c][cand] > 0.5))
+        den[cand] += wt[cand]
+        seen[v] = int(len(cand)); left_out[v] = (cam, u, w, wt, inside & (wt > 0), cand)
+    # Second pass (#1002, the tail-lamp spill): a view that sees a texel but marks nothing within reach of it was left out above, so a texel the
+    # rear view sees square and calls paint could still win a lamp from a side view's sliver of weight (the patrol's deck and spoiler took the
+    # tail lamp from the side views' wrap-around lamp ends: 1800 px a side over the rear lamps). A texel that wins a class takes the vote of a
+    # view that was left out (value 0, its weight) when that view sees it more squarely than every view that marked the class: the squarest
+    # view has to agree. A view that sees it more obliquely does not veto (a head lamp the front key marks and the side key leaves paint at 45 deg
+    # stays a lamp), and the vote is taken again.
+    cls = np.argmax(np.stack([num[c] for c in CLASSES]), 0); wbest = np.stack([best[c] for c in CLASSES])[cls, np.arange(n)]
+    won = np.zeros(n, bool)
+    for c in CLASSES: won |= (den > 0.05) & (num[c] > 0.5 * den)
+    won &= second_pass; added = 0
+    for v, (cam, u, w, wt, sees, cand) in left_out.items():
+        was = np.zeros(n, bool); was[cand] = True
+        todo = np.where(won & sees & ~was & (wt > wbest))[0]
+        if not len(todo): continue
+        O, D = cam.rays(u[todo], w[todo]); th = CL.cast(scn, O, D)['t_hit'] - CL.FAR
+        todo = todo[np.abs(th + pt[todo] @ cam.t) < VIS_MM]; den[todo] += wt[todo]; added += len(todo)
+    return num, den, seen, added
+
+
 def paint_texels(body_path, car_path, key_dir, mesh_dir, size=SIZE):
     """Returns (rgba uint8 (size, size, 4), report dict, per-texel covered-triangle ids, outside part in mesh mm)."""
     t0 = time.time(); mm = float(os.environ['CAR_MM'])
@@ -72,23 +113,9 @@ def paint_texels(body_path, car_path, key_dir, mesh_dir, size=SIZE):
             m = np.asarray(Image.fromarray(key_mask(k8, KEYS[c]).astype(np.float32), 'F').resize((W, H), Image.Resampling.BILINEAR))
             masks[v][c] = ndi.gaussian_filter(CL.warp_frame(q, m, (H, W)), 0.7)
         rep[v] = dict(mesh_reg_mm=reg, key_fit=fit, key_px={c: int((masks[v][c] > 0.5).sum()) for c in CLASSES})
-    n = len(pt); num = {c: np.zeros(n) for c in CLASSES}; den = np.zeros(n)
-    for v, cam in cams.items():
-        H, W = masks[v]['glass'].shape; u, w = cam.proj(pt)
-        wt = np.clip((nr @ cam.t - MIN_GRAZE) / 0.3, 0, 1)
-        inside = (u > 1) & (u < W - 2) & (w > 1) & (w < H - 2)
-        vals = {c: np.zeros(n) for c in CLASSES}
-        for c in CLASSES: vals[c][inside] = ndi.map_coordinates(masks[v][c], [w[inside], u[inside]], order=1, mode='constant')
-        # a view that sees a texel but marks nothing there still counts against it; rays go only to texels near a key colour (12 px), the rest cannot reach a half vote
-        reach = np.zeros((H, W), bool)
-        for c in CLASSES: reach |= masks[v][c] > 0.01
-        reach = ndi.binary_dilation(reach, iterations=12)
-        cand = np.where(inside & (wt > 0) & reach[np.clip(w.astype(int), 0, H - 1), np.clip(u.astype(int), 0, W - 1)])[0]
-        O, D = cam.rays(u[cand], w[cand]); th = CL.cast(body.scn, O, D)['t_hit'] - CL.FAR
-        cand = cand[np.abs(th + pt[cand] @ cam.t) < VIS_MM]
-        for c in CLASSES: num[c][cand] += wt[cand] * vals[c][cand]
-        den[cand] += wt[cand]
-        rep[v]['texels_seen'] = int(len(cand))
+    num, den, seen, extra = vote_texels(body.scn, cams, masks, pt, nr)
+    for v in cams: rep[v]['texels_seen'] = seen[v]
+    rep['unmarked_votes_added'] = extra
     rgba = np.zeros((size, size, 4), np.uint8); covered = np.zeros((size, size), bool); covered[yy, xx] = True
     for k, c in enumerate(CLASSES):
         m = np.zeros((size, size), bool); on = den > 0.05; m[yy[on], xx[on]] = (num[c][on] / den[on]) > 0.5

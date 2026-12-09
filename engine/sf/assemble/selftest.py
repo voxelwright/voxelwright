@@ -114,6 +114,37 @@ def lamp_shape(bad):
     rows2, ok2 = LS.judge(shifted, ref, seen)
     if ok1 or ok2 or rows1['image_right']['iou'] < 0.9: bad.append(f'lampshape.judge: a lamp with a ring removed passed ({rows1}) or a lamp shifted a ring along passed ({rows2})')
     else: print(f'  ok   lampshape.judge passes the matching lamp {[r["iou"] for r in rows.values()]}, fails a lamp with one ring removed {[r["iou"] for r in rows1.values()]} and one shifted {[r["iou"] for r in rows2.values()]}')
+def lamp_spill(bad):
+    # lampmask.vote_texels (#1002, the tail-lamp spill). A plate of texels seen by a rear camera and a left camera (the cameras of cutlamps.VIEWS,
+    # 1 px/mm). The rear key view marks nothing on it and the left key view marks tail lamp all over it. (1) A rear-facing plate tilted 11 deg toward
+    # the left camera: the rear sees it square (weight 1) and calls it paint, the left sees a sliver (cos 0.2, weight 0.17) and calls it a lamp. The
+    # first pass alone counted only the left (the rear marks nothing near, so no ray was cast for it) and painted a lamp on it: the patrol's deck and
+    # spoiler. It must stay paint. (2) A plate facing the left camera only (a lamp wrapped round the corner, the rear cannot see it): the lamp. (3) A
+    # plate facing the rear with the rear marking the tail lamp: the lamp, and so is a corner plate (45 deg) the rear marks and the left key leaves paint
+    # (a view that sees it no more squarely does not veto; the Furia's head lamps).
+    import cutlamps as CL, lampmask as LM
+    Hh, Ww = 400, 600; A = (1.0, 1.0, Ww / 2, Hh / 2)
+    cams = {'rear': CL.Cam('rear', A), 'left': CL.Cam('left', A)}
+    def run(normal, rear_tail, left_tail, second_pass=True):
+        n = np.asarray(normal, float); n /= np.linalg.norm(n); a = np.cross(n, [0.0, 1.0, 0.0]); a /= np.linalg.norm(a)
+        g = np.arange(-80.0, 81.0, 10.0); pt = np.array([s * a + q * np.array([0.0, 1.0, 0.0]) for s in g for q in g])
+        P = np.array([-300 * a - 300 * np.array([0, 1.0, 0]), 300 * a - 300 * np.array([0, 1.0, 0]), 300 * a + 300 * np.array([0, 1.0, 0]), -300 * a + 300 * np.array([0, 1.0, 0])])
+        body = CL.Body.__new__(CL.Body); body.scn = CL.scene_of(P, np.array([[0, 1, 2], [0, 2, 3]]))
+        zeros = np.zeros((Hh, Ww), np.float32); one = np.ones((Hh, Ww), np.float32)
+        masks = {'rear': {c: zeros for c in LM.CLASSES}, 'left': {c: zeros for c in LM.CLASSES}}
+        if rear_tail: masks['rear']['tail'] = one
+        if left_tail: masks['left']['tail'] = one
+        num, den, seen, extra = LM.vote_texels(body.scn, cams, masks, pt, np.tile(n, (len(pt), 1)), second_pass=second_pass)
+        return float(((den > 0.05) & (num['tail'] > 0.5 * den)).mean())
+    tilt = (-0.98, 0.0, -0.2)                                  # n . rear.t 0.98, n . left.t 0.2
+    first, fixed = run(tilt, False, True, second_pass=False), run(tilt, False, True)
+    wrap, lamp = run((0.0, 0.0, -1.0), False, True), run((-1.0, 0.0, 0.0), True, False)
+    oblique = run((-0.85, 0.0, -0.53), True, False)            # a corner lamp: the rear key marks it, the left key (45 deg, weight 1 as well) leaves it paint
+    if first < 0.9: bad.append(f'lampmask.vote_texels: the first pass alone no longer reproduces the spill ({first:.2f} of the sliver plate called lamp, want 1: the test lost its fault)')
+    if fixed > 0.05: bad.append(f'lampmask.vote_texels: a texel the rear view sees square and calls paint took the tail lamp from the left view\'s sliver ({fixed:.2f} of the plate)')
+    if wrap < 0.9 or lamp < 0.9 or oblique < 0.9: bad.append(f'lampmask.vote_texels: a lamp lost its vote (wrapped round the side {wrap:.2f}, seen square by the rear {lamp:.2f}, a corner lamp one view leaves paint {oblique:.2f}, want 1)')
+    if not (fixed <= 0.05 and wrap >= 0.9 and lamp >= 0.9 and oblique >= 0.9 and first >= 0.9): return
+    print(f'  ok   lampmask: a deck seen square by the rear and by a left sliver is paint ({fixed:.2f}; the first pass alone said lamp, {first:.2f}), a lamp wrapped round the side ({wrap:.2f}) one the rear sees square ({lamp:.2f}) and a corner lamp the side key leaves paint ({oblique:.2f}) are kept')
 def closed_body_stop(bad):
     import subprocess
     d = tempfile.mkdtemp(prefix='vw-split-'); MADE.append(d); nf = box_glb(f'{d}/body.glb'); here = os.path.dirname(os.path.abspath(__file__))
@@ -267,6 +298,7 @@ def main():
     closed_body_stop(bad)
     wells_cases(bad)
     lamp_shape(bad)
+    lamp_spill(bad)
     lamp_gate(bad)
     uncut_wheels(bad)
     squared_flare(bad)
