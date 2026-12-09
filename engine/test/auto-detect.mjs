@@ -264,7 +264,7 @@ check('AutoSettler catches #841 0.35 muddy limbo, respects CPU-bound & eligibili
 check('AutoSettler (#941): a lock the governor took is exhaustion wherever the scale climbed, and frames that are not play pause the count', () => {
   const play = {
     dtMs: 100, eligible: true, tier: 'ultra', driving: true, scale: 0.67, floor: 0.67, shed: 7, clocked: true,
-    totalGpuMs: 22.8, budgetMs: 16.67, lateShare: 0.1, workCpuMs: 5, given: false,
+    totalGpuMs: 22.8, budgetMs: 16.67, lateShare: 0.1, workCpuMs: 5, given: false, whole: true,
   }
   // Under a lock the picture is given back above the floor (scale 0.9, nothing shed, the cost under the lock's frame):
   // by the old test nothing was exhausted, so a chosen Ultra that only holds 30 was never lowered.
@@ -286,12 +286,28 @@ check('AutoSettler (#941): a lock the governor took is exhaustion wherever the s
   shifted = null
   for (let i = 0; i < 20 && !shifted; i++) shifted = s2.update(play)
   assert.equal(shifted, 'high')
+  // On late intervals alone (a phone) the same ineligible frame clears it.
+  const s4 = createAutoSettler(), phone = { ...play, whole: false, clocked: false }
+  for (let i = 0; i < 55; i++) s4.update(phone)
+  assert.ok(s4.floorMs >= 1900)
+  s4.update({ ...phone, eligible: false })
+  assert.equal(s4.floorMs, 0)
   // A Steam Deck at Ultra: the thread works 11 ms of 16.7 (over the CPU-bound share) but the GPU takes 22.8, longer:
   // fewer pixels buy the rate, so it is not the thread's. A thread longer than the GPU still is.
   const deck = createAutoSettler()
   shifted = null
   for (let i = 0; i < 200 && !shifted; i++) shifted = deck.update({ ...play, workCpuMs: 11 })
   assert.equal(shifted, 'high')
+  // A partial clock (not the whole cost) is no proof the GPU is the longer pole: the thread's share still decides.
+  const partial = createAutoSettler()
+  for (let i = 0; i < 200; i++) assert.equal(partial.update({ ...play, workCpuMs: 11, whole: false }), null)
+  // Another tier starts its dwell from nothing: 3.4 s of Ultra, a pause, then High is not lowered at its first frame.
+  const swap = createAutoSettler()
+  for (let i = 0; i < 35; i++) swap.update(play)
+  for (let i = 0; i < 34; i++) swap.update(play)
+  swap.update({ ...play, eligible: false })
+  assert.equal(swap.update({ ...play, tier: 'high' }), null)
+  assert.ok(swap.floorMs <= 100, `the new tier's dwell starts over (${swap.floorMs} ms)`)
   const thread = createAutoSettler()
   for (let i = 0; i < 200; i++) assert.equal(thread.update({ ...play, workCpuMs: 12, totalGpuMs: 11.5 }), null)
   assert.ok(thread.cpuBoundMs > 10_000 && thread.exhaustedMs === 0)

@@ -569,6 +569,8 @@ export interface AutoSettlerSample {
    * (res-governor.ts `given`, #941): the tier does not fit, wherever the scale has climbed back to under the lock.
    */
   readonly given?: boolean
+  /** The governor reads the frame's whole GPU cost (res-governor.ts `whole`), not late intervals alone. */
+  readonly whole?: boolean
 }
 
 export interface AutoSettler {
@@ -599,6 +601,7 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
   let cooldownMs = 0
   let downshifts = 0
   let cpuBoundMs = 0, exhaustedMs = 0
+  let lastTier: AutoQualityTier | null = null
 
   return {
     get downshifts() { return downshifts },
@@ -607,9 +610,15 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
     get cpuBoundMs() { return cpuBoundMs },
     get exhaustedMs() { return exhaustedMs },
     update(s: AutoSettlerSample): AutoQualityTier | null {
-      // Not play (a menu, the map, the world still arriving): the time is not counted, and what was counted is kept.
-      // (It was cleared here, so a chase whose streaming went stale every few seconds never added up to a dwell, #941.)
-      if (!s.eligible) return null
+      // Another tier (the settler's own step, or one the player chose) starts its dwell from nothing.
+      if (s.tier !== lastTier) { lastTier = s.tier; lowScaleMs = 0; floorMs = 0 }
+      // Not play (a menu, the map, a cold pipeline): the time is not counted. Where the GPU's whole cost is read, what
+      // was counted is kept (it was cleared, so a chase with a cold draw every few seconds never added up to a dwell,
+      // #941); on late intervals alone (a phone) it is cleared, as the late frames around such a frame are not trusted.
+      if (!s.eligible) {
+        if (!s.whole) { lowScaleMs = 0; floorMs = 0 }
+        return null
+      }
       if (!s.driving || downshifts >= c.maxDownshifts) {
         lowScaleMs = 0
         floorMs = 0
@@ -638,7 +647,7 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
       // The thread's work over its share of the frame is CPU-bound, unless the GPU's whole cost is both over the frame
       // and longer than the thread's: then fewer pixels do buy the rate (#941: a Steam Deck's thread works 10 to 11 ms
       // of every 16.7 at Ultra while its GPU takes 19 to 23, and the guard alone kept Ultra for the whole session).
-      const gpuLonger = s.clocked && s.totalGpuMs > budget && s.totalGpuMs > s.workCpuMs
+      const gpuLonger = !!s.whole && s.totalGpuMs > budget && s.totalGpuMs > s.workCpuMs
       const cpuBound = s.workCpuMs > budget * c.cpuBoundShare && !gpuLonger
       if (cpuBound) {
         cpuBoundMs += dt
@@ -671,6 +680,7 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
       return null
     },
     reset() {
+      lastTier = null
       cpuBoundMs = 0
       exhaustedMs = 0
       activeMs = 0

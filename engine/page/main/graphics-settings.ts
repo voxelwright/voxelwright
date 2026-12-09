@@ -74,6 +74,8 @@ export interface GraphicsResolutionSnapshot {
   auto: boolean
   setup: GraphicsSetup
   autoDetected: boolean
+  /** The tier the player chose, where this session lowered it (#941); else null. */
+  chosen: QualityTier | null
   detected: QualityTier
   base: QualityTier
   features: QualityFeatures
@@ -799,6 +801,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
         auto: steered(),
         setup: choice.setup,
         autoDetected: choice.autoDetected,
+        chosen: choice.chosen,
         detected: autoTier,
         base: choice.base,
         features: choice.features,

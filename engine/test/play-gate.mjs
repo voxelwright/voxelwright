@@ -321,7 +321,7 @@ try {
     if (holdOff.length) console.log(`held off for the whole chase${toggleMs ? `, in turns of ${toggleMs} ms` : ''}: ${holdOff.join(', ')}`)
     if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
     if (tracing) trace = await startTrace(context, page)
-    await page.evaluate(() => { const G = globalThis.__play; G.openedAt = G.lastSample = performance.now(); G.on = true; globalThis.engine.huskGo?.() })
+    await page.evaluate(() => { const G = globalThis.__play, g = globalThis.engine.graphics; G.tierAtOpen = { preset: g?.preset ?? null, downshifts: g?.autoDetect?.settler?.downshifts ?? 0 }; G.openedAt = G.lastSample = performance.now(); G.on = true; globalThis.engine.huskGo?.() })
     const shooting = shoot(page)
     chase = await runHighSpeedDriveBeat(page, { durationSec: seconds, seed: setup.seed, waypoints: NIGHT_CHASE_WAYPOINTS, targetKmh: 165, weave: true })
     shooting.stop()
@@ -350,12 +350,12 @@ try {
     }
     if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
     if (tracing) trace = await startTrace(context, page)
-    await page.evaluate(() => { const G = globalThis.__play; G.openedAt = G.lastSample = performance.now(); G.on = true; globalThis.engine.huskGo?.() })
+    await page.evaluate(() => { const G = globalThis.__play, g = globalThis.engine.graphics; G.tierAtOpen = { preset: g?.preset ?? null, downshifts: g?.autoDetect?.settler?.downshifts ?? 0 }; G.openedAt = G.lastSample = performance.now(); G.on = true; globalThis.engine.huskGo?.() })
     const shooting = shoot(page)
     await page.waitForTimeout(seconds * 1000)
     shooting.stop()
   }
-  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.slowCalls, husk: (() => { const e = globalThis.engine; const st = e.huskStreet?.(); return e.huskLoad ? { load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, arrivals: (() => { const a = globalThis.engine.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: globalThis.engine.governor ?? null, tiered: (() => { const g = globalThis.engine.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null } : null })(), characters: (() => { const st = globalThis.engine.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(globalThis.engine.dynShadows?.active), dynamicShadowsMs: globalThis.engine.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })() } })
+  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.slowCalls, husk: (() => { const e = globalThis.engine; const st = e.huskStreet?.(); return e.huskLoad ? { load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, arrivals: (() => { const a = globalThis.engine.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: globalThis.engine.governor ?? null, tiered: (() => { const g = globalThis.engine.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = globalThis.engine.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(globalThis.engine.dynShadows?.active), dynamicShadowsMs: globalThis.engine.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })() } })
   // (The governor's feed is kept in a file of its own: 4096 rows.)
   const feed = got.governor?.feed ?? null
   if (got.governor) delete got.governor.feed
@@ -397,7 +397,8 @@ try {
   // Where the tier the run began on did not hold the rate, the page lowers it for the session (auto-detect.ts
   // `createAutoSettler`, #941): which tier the window ended on, and how long the last one has looked exhausted.
   const tiered = got.tiered, st = tiered?.settler
-  if (tiered) console.log(`  the tier: began ${device.preset}, ended ${tiered.preset}${st ? `; lowered ${st.downshifts} times by the settler${st.chosen ? ` (the player's choice, ${st.chosen}, still kept)` : ''}, ${Math.round(st.activeMs / 100) / 10} s of play counted (${Math.round(st.exhaustedMs / 100) / 10} s looking exhausted, ${Math.round(st.cpuBoundMs / 100) / 10} s called the thread's), ${Math.round(st.floorMs / 100) / 10} s exhausted since the last step` : ''}`)
+  const opened = tiered?.atOpen
+  if (tiered) console.log(`  the tier: ${device.preset} at boot, ${opened?.preset ?? '?'} when the window opened, ${tiered.preset} at its end${st ? `; lowered ${st.downshifts - (opened?.downshifts ?? 0)} times in the window (${st.downshifts} in the session) by the settler${st.chosen ? ` (the player's choice, ${st.chosen}, still kept)` : ''}, ${Math.round(st.activeMs / 100) / 10} s of play counted (${Math.round(st.exhaustedMs / 100) / 10} s looking exhausted, ${Math.round(st.cpuBoundMs / 100) / 10} s called the thread's), ${Math.round(st.floorMs / 100) / 10} s exhausted since the last step` : ''}`)
   // Each lap over the run's frames: the usual frame, the slow one in twenty, and the worst.
   const lapRows = LAPS.map((name, i) => {
     const xs = []

@@ -1074,6 +1074,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
         settle()
         sinceVisit = 1e9
       }
+      // (Another tier: a reading still waiting was the old picture's, and so were the late frames averaged.)
+      if (fresh) { pending = false; late = 0; miss = 0 }
       if (!pinned) scale = clamp(scale, floor(), ceiling())
     },
     setRole(next: 'drive' | 'guard') {

@@ -623,11 +623,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const settlerSample: {
     dtMs: number; eligible: boolean; tier: QualityTier; driving: boolean
     scale: number; floor: number; shed: number; clocked: boolean
-    totalGpuMs: number; budgetMs: number; lateShare: number; workCpuMs: number; given: boolean
+    totalGpuMs: number; budgetMs: number; lateShare: number; workCpuMs: number; given: boolean; whole: boolean
   } = {
     dtMs: 0, eligible: false, tier: getActiveTier(), driving: false,
     scale: 1, floor: 0.5, shed: 0, clocked: false,
-    totalGpuMs: 0, budgetMs: 16.67, lateShare: 0, workCpuMs: 0, given: false,
+    totalGpuMs: 0, budgetMs: 16.67, lateShare: 0, workCpuMs: 0, given: false, whole: false,
   }
 
   // In-flight timestamp readback metadata (guarded by `clock.busy` so at most one readback runs at a time).
@@ -1307,6 +1307,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         settlerSample.lateShare = g.lateShare
         settlerSample.workCpuMs = workCpuMs
         settlerSample.given = g.given
+        settlerSample.whole = g.whole
         autoDetectCtrl.tickSettler(settlerSample as AutoSettlerSample)
       }
       paceProbe.noteStructuralFrame(gap)

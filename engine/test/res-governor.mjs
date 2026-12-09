@@ -706,6 +706,7 @@ const lockedAt = (a, from = 0) => { for (let i = from; i < a.locks.length; i++) 
   assert.ok(h.given, 'tier: held before the change')
   h.setRange({ ...RANGE }, true)
   assert.ok(h.paceMs === 0 && !h.given, `tier: a new tier on the same range lets the hold go (fitted to ${h.paceMs})`)
+  assert.ok(h.lateShare === 0 && h.slowLateShare === 0, 'tier: and the late frames averaged for the old tier are let go')
   g.setRange({ ...RANGE, min: 0.35 })
   assert.ok(g.paceMs === 0 && !g.given, `tier: a new floor lets the hold go (fitted to ${g.paceMs})`)
   // Readings only for frames that take over 70% of the refresh (a GPU that answers the frame clock before the next
