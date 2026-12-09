@@ -243,7 +243,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     pipelines.marine ? Promise.resolve(pipelines.marine) : fog(device, gpu.sceneFormat, march, { defer: !eagerFog }),
     pipelines.folk ? Promise.resolve(pipelines.folk) : people(device, gpu.sceneFormat, march, deferPass),
     pipelines.staff ? Promise.resolve(pipelines.staff) : wand(device, gpu.sceneFormat, march, core, controls, over, deferPass),
-    pipelines.carWheels ? Promise.resolve(pipelines.carWheels) : wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer, deferPass),
+    pipelines.carWheels ? Promise.resolve(pipelines.carWheels) : wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer, { ...deferPass, world: () => ({ globals: march.globals, sunMap: march.sun.all }) }),
   ])
   Object.assign(pipelines, { debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels })
 

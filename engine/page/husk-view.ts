@@ -9,7 +9,7 @@
 // engine's own stock wheels stand at the manifest's centres, from a second `wheels()` instance stepped with one parked
 // vehicle. The car stands at the staged asset's middle, facing the staged car's front, on the podium floor.
 import { LIT_WGSL, LIT_WORDS, readContainer, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
-import { GLOBALS, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
+import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import type { Piece } from './pieces.ts'
 import { wheels as createWheels, type WheelVehicle, type Wheels } from './wheels.ts'
@@ -48,11 +48,18 @@ ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(1) var sunMap: texture_2d_array<f32>;
 @group(1) @binding(2) var<uniform> localLights: LocalLights;
 ${SUNLIT}
+${LIGHT}
 ${localLightsEval()}
 // In the world's shadow where the sun's maps say so; where they cannot say, in the sun (as pieces.ts reads them).
 fn litSunSeen(p: vec3f, n: vec3f) -> f32 {
   let sunny = sunlit(p, n, 0u);
   return select(1.0, sunny, sunny >= 0.0);
+}
+// The light from all about the point besides the sun, as every voxel surface takes it (march.ts \`ambientLight\`): the
+// sky by how far the face looks up, the street's bounce, the shaded face's room light and the night's fill. Not the
+// overlay's flat \`u.ambient\` (the sky's fill alone): a door took a fifth of the voxel car's light at night (#948).
+fn litAmbient(n: vec3f, v: vec3f, direct: f32, l: vec3f, fallback: vec3f) -> vec3f {
+  return ambientLight(n, max(dot(n, v), 0.001), l, direct).irrad;
 }
 fn litLocal(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, coat: f32) -> vec3f {
   if (localLights.info.x == 0u) { return vec3f(0.0); }
@@ -75,7 +82,9 @@ export const GLASS_WGSL = /* wgsl */ `
   let r = reflect(-v, n);
   let gloss = 0.05;
   let studio = 1.0 - min(tubeLights.header.w, 1.0) * 0.90;
-  let amb = u.ambient.rgb * knobs.lighting0.z * studio;
+  let l = u.sun.xyz;
+  let nl = max(dot(n, l), 0.0) * litSunSeen(in.world, n);
+  let amb = litAmbient(n, v, nl, l, u.ambient.rgb) * knobs.lighting0.z * studio;
   let solar = u.sunColour.rgb * u.sun.w * knobs.lighting0.y * PI * studio;
   var sky = amb * knobs.lamps0.w * studio;
   if (tubeLights.header.w > 1.2) {
@@ -86,10 +95,8 @@ export const GLASS_WGSL = /* wgsl */ `
     let ground = 0.058 * (amb + solar * max(u.sun.y, 0.0) / PI);
     sky = mix(ground, amb * 1.4, smoothstep(0.0, 0.4, r.y)) * knobs.lamps0.w * studio;
   }
-  let l = u.sun.xyz;
   let h0 = v + l;
   let h = h0 * inverseSqrt(max(dot(h0, h0), 1e-12));
-  let nl = max(dot(n, l), 0.0) * litSunSeen(in.world, n);
   let sunSpec = schlickF(max(dot(v, h), 0.0), vec3f(0.04)) * ggxSpec(gloss, nv, nl, clamp(dot(n, h), 0.0, 1.0)) * nl * solar;
   let tubes = evalTubeGlass(in.world, n, -v, fres) * knobs.lighting0.w;
   let exposure = u.ambient.w * knobs.lighting0.x;
@@ -332,7 +339,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
   // Made on the first main frame shown, for that frame's scene format, so a page that never shows the car never pays.
   function ensureWheels(format: GPUTextureFormat) {
     if (wheels || wheelsPending) return
-    wheelsPending = createWheels(device, format, world().localLights, tubeLights)
+    wheelsPending = createWheels(device, format, world().localLights, tubeLights, { world })
     void wheelsPending.then((w) => { wheels = w; wheelsReady = true }).catch((e: unknown) => console.warn(`husk wheels: ${e instanceof Error ? e.message : String(e)}`))
   }
 
